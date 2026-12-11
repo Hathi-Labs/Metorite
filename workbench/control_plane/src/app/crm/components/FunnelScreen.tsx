@@ -11,9 +11,12 @@
  * Interaction: a member picks a funnel, a date range, a source and an owner,
  * and sees the steps with their counts. A click on the "dropped" line of a step
  * opens the records that stopped there, with their lost reasons.
+ *
+ * With `saved` (CRX 5e), the member saves the funnel on show with a name, and a
+ * press of its chip puts each choice back. `SavedFunnelsBar.tsx` draws the chips.
  */
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import Icon from "@/components/Icon";
 import { ModeSwitch } from "@/components/ModeSwitch";
@@ -52,10 +55,13 @@ import {
   type RangeKey,
 } from "../lib/funnel";
 import { ME } from "../lib/filterBar";
+import { FIRST_CHOICES, goneText, pickOf, savedChoice, withFresh, type FunnelChoices, type SavedFunnel } from "../lib/savedFunnels";
+import { useSavedFunnels } from "../lib/useSavedViews";
 import { useLeadPipelines, useOwners } from "../lib/useCrmMode";
 import { useValueGroups } from "../lib/useValueGroups";
 import { sourceChoices } from "../lib/valueGroups";
 import type { DealPipeline } from "../lib/types";
+import SavedFunnelsBar from "./SavedFunnelsBar";
 
 type Read =
   | { state: "loading" }
@@ -66,18 +72,34 @@ export default function FunnelScreen({
   pipelines,
   pipelineId,
   reloadToken = 0,
+  saved = null,
 }: {
   pipelines: DealPipeline[] | null;
   /** The pipeline at the top of the Reports tab, or null for all of them. */
   pipelineId: string | null;
   /** One more for each press of Refresh. It reads the funnel again. */
   reloadToken?: number;
+  /** CRX 5e: the saved funnels, or null for an org off `CRM_SAVED_FUNNELS_ORGS`. */
+  saved?: {
+    /** The saved funnel of the link, or null. */
+    id: string | null;
+    isAdmin: boolean;
+    me: string | null;
+    onOpen: (id: string | null) => void;
+  } | null;
 }) {
   const { pipelines: leadPipelines, loading: leadsLoading } = useLeadPipelines(true);
   const owners = useOwners(true);
   const choices = useMemo(() => funnelChoices(pipelines, leadPipelines), [pipelines, leadPipelines]);
   const [picked, setPicked] = useState<FunnelPick | null>(null);
-  const choice = shownChoice(choices, picked, pipelineId);
+  const { funnels: listed, error: listError, refresh: refreshFunnels } = useSavedFunnels(saved !== null);
+  const [fresh, setFresh] = useState<SavedFunnel | null>(null);
+  const funnels = useMemo(() => withFresh(listed ?? [], fresh), [listed, fresh]);
+  const savedId = saved?.id ?? null;
+  const active = savedId ? (funnels.find((f) => f.id === savedId) ?? null) : null;
+  // While the pick is the one of the saved funnel, a pipeline that is gone shows no funnel.
+  const onSaved = active !== null && picked?.value === pickOf(active.filters) && picked.under === pipelineId;
+  const choice = onSaved ? savedChoice(choices, active) : shownChoice(choices, picked, pipelineId);
   const [range, setRange] = useState<RangeKey>("90");
   const [sourceText, setSourceText] = useState("");
   const [source, setSource] = useState("");
@@ -87,7 +109,8 @@ export default function FunnelScreen({
   const { refresh: refreshSources } = groups;
   useEffect(() => {
     if (reloadToken > 0) refreshSources();
-  }, [reloadToken, refreshSources]);
+    if (reloadToken > 0) refreshFunnels();
+  }, [reloadToken, refreshSources, refreshFunnels]);
   const [owner, setOwner] = useState(ANYONE);
   const [recordedOnly, setRecordedOnly] = useState(false);
   const [basis, setBasis] = useState<FunnelBasis>("previous");
@@ -95,6 +118,34 @@ export default function FunnelScreen({
   const [attempt, setAttempt] = useState(0);
   // The zone of the last answer. The days of a range are days of that zone (contract of 4c).
   const [zone, setZone] = useState<string | undefined>(undefined);
+
+  // CRX 5e: a saved funnel that opens puts each choice back.
+  const [applied, setApplied] = useState<string | null>(null);
+  const apply = useCallback(
+    (f: Omit<FunnelChoices, "pipeline" | "chain">, pick: FunnelPick | null) => {
+      setPicked(pick);
+      setRange(f.range);
+      setSourceText(f.source);
+      setSource(f.source);
+      setOwner(f.owner);
+      setRecordedOnly(f.recorded_only);
+      setBasis(f.basis);
+    },
+    [],
+  );
+  const applySaved = (f: SavedFunnel) => {
+    apply(f.filters, { value: pickOf(f.filters), under: pipelineId });
+    setApplied(f.id);
+  };
+  useEffect(() => {
+    if (active && applied !== active.id) applySaved(active);
+    if (!savedId && applied) setApplied(null);
+    // Only another saved funnel puts its choices on the screen. A new read of the list does not.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active?.id, savedId, applied]);
+  // The first read is the one of the saved funnel, and never of another funnel before it.
+  const opening = savedId !== null && (active ? applied !== active.id : listed === undefined && !listError);
+  const lost = savedId !== null && !active && !opening;
 
   // A typed source reads after the member stops typing. A picked one reads at once.
   useEffect(() => {
@@ -116,6 +167,7 @@ export default function FunnelScreen({
   useEffect(() => {
     // Wait for the lead pipelines, so the first read is the one of the funnel on show.
     if (!query || leadsLoading) return;
+    if (opening) return;
     const ctl = new AbortController();
     setRead((r) => (r.state === "ready" ? r : { state: "loading" }));
     getFunnelV2(query, ctl.signal)
@@ -138,15 +190,30 @@ export default function FunnelScreen({
     return () => ctl.abort();
     // `queryKey` stands for `query`, and `attempt` is the retry.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [queryKey, attempt, leadsLoading]);
+  }, [queryKey, attempt, leadsLoading, opening]);
+
+  const screen: FunnelChoices | null =
+    choice && !opening
+      ? { pipeline: choice.pipeline, chain: choice.chain, range, source: sourceText, owner, recorded_only: recordedOnly, basis }
+      : null;
+  // Each part of the saved funnel that is gone, while the screen still asks for it.
+  const warnings = active && !opening
+    ? [
+        onSaved ? goneText(active, "pipeline") : null,
+        owner === active.filters.owner ? goneText(active, "owner") : null,
+        sourceText === active.filters.source ? goneText(active, "source") : null,
+      ].filter((m): m is string => m !== null)
+    : [];
 
   const ownerOptions = useMemo(
     () => [
       { value: ANYONE, label: "Anyone" },
       { value: ME, label: "Me" },
       ...(owners ?? []).map((o) => ({ value: o.email, label: o.name || o.email })),
+      // A saved funnel can name an owner who left. The picker still says who.
+      ...(owner && owner !== ME && owners && !owners.some((o) => o.email === owner) ? [{ value: owner, label: owner }] : []),
     ],
-    [owners],
+    [owners, owner],
   );
 
   const controls = (
@@ -229,6 +296,24 @@ export default function FunnelScreen({
       data-crm-funnel=""
       aria-label="Funnel"
     >
+      {saved ? (
+        <SavedFunnelsBar
+          funnels={funnels}
+          active={active}
+          screen={screen}
+          isAdmin={saved.isAdmin}
+          me={saved.me}
+          onOpen={(id) => {
+            if (id === null) apply(FIRST_CHOICES, null);
+            saved.onOpen(id);
+          }}
+          onSaved={(f) => {
+            setFresh(f);
+            if (f) applySaved(f);
+          }}
+          onReset={() => active && applySaved(active)}
+        />
+      ) : null}
       <h2 className="text-sm font-semibold text-foreground">Funnel</h2>
       <p className="mt-0.5 flex items-center gap-1 text-xs text-muted-foreground">
         How far records came, and where they dropped off.
@@ -238,7 +323,29 @@ export default function FunnelScreen({
       </p>
       <div className="mt-4 space-y-4">
         {controls}
-        {!choice ? (
+        {lost || warnings.length > 0 ? (
+          <div role="status" className="flex items-start gap-3 rounded-lg border border-warning/40 bg-warning/10 p-3" data-funnel-gone="">
+            <Icon name="AlertTriangle" className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning" />
+            <div className="min-w-0 flex-1 space-y-1 break-words text-xs text-foreground">
+              {lost ? (
+                <p>
+                  {listError
+                    ? "The saved funnels did not load, so this is the standard funnel."
+                    : "That saved funnel is gone, or it is private to another member. This is the standard funnel."}
+                </p>
+              ) : null}
+              {warnings.map((m) => <p key={m}>{m}</p>)}
+            </div>
+            {lost && listError ? (
+              <Button variant="secondary" size="sm" onClick={refreshFunnels}>
+                Try again
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
+        {opening ? (
+          <SkeletonRows count={5} label="Opening the saved funnel" />
+        ) : !choice && onSaved ? null : !choice ? (
           <Empty>No pipeline to read yet.</Empty>
         ) : read.state === "loading" || leadsLoading ? (
           <SkeletonRows count={5} label="Reading the funnel" />

@@ -630,6 +630,25 @@ def funnel_allowed(organization_id: str | None) -> bool:
     return ALL_ORGS in orgs or org in orgs
 
 
+def crm_saved_funnels_orgs() -> frozenset[str]:
+    """The organization ids that save a funnel (CRX 5e). Empty means none."""
+    return _parse_orgs(str(get_settings().crm_saved_funnels_orgs or ""))
+
+
+def saved_funnels_allowed(organization_id: str | None) -> bool:
+    """True when this org saves a funnel and pins it to the CRM Home (CRX 5e).
+
+    It needs the funnel (:func:`funnel_allowed`) AND a place on
+    ``CRM_SAVED_FUNNELS_ORGS``, or ``*`` there. It reads the settings on each
+    call, so a SIGHUP reload applies a flip (``docs/flag_reload.md``).
+    """
+    if not funnel_allowed(organization_id):
+        return False
+    org = str(organization_id).strip().lower()
+    orgs = crm_saved_funnels_orgs()
+    return ALL_ORGS in orgs or org in orgs
+
+
 def crm_touch_orgs() -> frozenset[str]:
     """The organization ids that keep a touch (CRX 2a). Empty means none."""
     return _parse_orgs(str(get_settings().crm_touch_orgs or ""))
@@ -1073,6 +1092,18 @@ async def require_crm_funnel(
     reads ``user.organization_id`` and nothing else from the request.
     """
     if not funnel_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail="Not Found")
+
+
+async def require_saved_funnels(
+    user: Annotated[UserContext, Depends(get_current_user)],
+) -> None:
+    """404 unless the caller's organization saves funnels (CRX 5e).
+
+    It is a dependency of each pin route. It reads ``user.organization_id`` and
+    nothing else from the request.
+    """
+    if not saved_funnels_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail="Not Found")
 
 

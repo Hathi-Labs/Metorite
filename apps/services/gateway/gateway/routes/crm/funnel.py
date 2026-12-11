@@ -637,6 +637,20 @@ async def _halves(db: Any, ask: FunnelAsk) -> tuple[_Half, ...]:
     return lead, await _deal_half(db, await _pipeline(db, target))
 
 
+async def pipeline_refusal(db: Any, pipeline: str, chain: bool) -> str | None:
+    """Why a saved funnel cannot read its pipeline now, in words, or None (5e).
+
+    It asks :func:`_halves`, so a saved funnel and the funnel never disagree."""
+    ask = FunnelAsk(pipeline, chain, None, None, None, None, False)
+    try:
+        await _halves(db, ask)
+    except HTTPException as exc:
+        if exc.status_code == 404:
+            return "The pipeline of this funnel is gone. Pick another one."
+        return str(exc.detail)
+    return None
+
+
 async def _funnel(db: Any, ask: FunnelAsk) -> _Funnel:
     halves = await _halves(db, ask)
     first = halves[0].kind.word

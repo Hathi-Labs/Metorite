@@ -7,7 +7,10 @@
 // (`src/lib/savedViews`). The rules live in `savedViews.ts`.
 
 import { invalidateViews as invalidateScoped, useScopedViews } from "@/lib/savedViews/useScopedViews";
+import { useCachedResource } from "@/lib/useCachedResource";
+
 import * as api from "./api";
+import type { SavedFunnel } from "./savedFunnels";
 import type { SavedView, ViewEntity } from "./savedViews";
 import type { EntitySlug } from "./types";
 
@@ -30,4 +33,18 @@ export function useAllSavedViews(): Record<EntitySlug, SavedView[]> {
   const organizations = useCrmViews("organizations");
   const deals = useCrmViews("deals");
   return { leads, contacts, organizations, deals };
+}
+
+/**
+ * The saved funnels that this member sees (CRX 5e). `on` is the flag. Each other
+ * reader gives no views for a failed read, and this one says the failure: a link
+ * to a saved funnel must not open another funnel with no word.
+ */
+export function useSavedFunnels(on: boolean): {
+  funnels: SavedFunnel[] | undefined;
+  error: string | null;
+  refresh: () => void;
+} {
+  const res = useCachedResource<SavedFunnel[]>(on ? `${KEY}funnel` : null, () => api.listFunnels());
+  return { funnels: res.data, error: res.error, refresh: res.refresh };
 }

@@ -190,6 +190,7 @@ import {
   useFieldLayout,
   useModulesFlag,
   useFunnelFlag,
+  useSavedFunnelsFlag,
   useJourneyFlag,
   useOwners,
   useLeadPipelines,
@@ -282,6 +283,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   const modulesFlag = useModulesFlag(ctx.mode === "native");
   // CRX 4d (task 6059): the Funnel screen of the Reports tab. Native and `CRM_FUNNEL_ORGS` on.
   const funnelFlag = useFunnelFlag(ctx.mode === "native");
+  // CRX 5e: a funnel with a name, and its pin on the CRM Home.
+  const savedFunnelsFlag = useSavedFunnelsFlag(ctx.mode === "native");
   // CRX 5a (task 6105): the journey strip on a lead and a deal. The server says it for a
   // Native CRM on `CRM_JOURNEY_STRIP_ORGS` only, so `ctx.mode` adds nothing (see `labels`).
   const journeyFlag = useJourneyFlag(true);
@@ -1502,7 +1505,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                 go(selectPipeline(view, id));
               }}
               notice={reportNotice}
-              funnelScreen={funnelFlag ? <FunnelScreen pipelines={pipelines} pipelineId={reportPipeline} reloadToken={funnelReload} /> : null}
+              funnelScreen={funnelFlag ? <FunnelScreen pipelines={pipelines} pipelineId={reportPipeline} reloadToken={funnelReload} saved={savedFunnelsFlag ? { id: view.funnelId ?? null, isAdmin: ctx.isAdmin, me: access.email || null, onOpen: (id) => go({ ...view, funnelId: id }) } : null} /> : null}
             />
           ) : view.tab === "forms" ? (
             // CRM-FORMS-UI (task 4934): its own loads and writes, through `FormsApi`.

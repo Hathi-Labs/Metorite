@@ -272,6 +272,15 @@ export function useFunnelFlag(enabled: boolean): boolean {
 }
 
 /**
+ * CRX 5e: true when this Native CRM saves a funnel and pins it to the CRM Home
+ * (`saved_funnels` of `GET /crm/mode`, behind `CRM_SAVED_FUNNELS_ORGS`). The same
+ * one read as the labels. Each route checks the flag again.
+ */
+export function useSavedFunnelsFlag(enabled: boolean): boolean {
+  return useModeBody(enabled)?.saved_funnels === true;
+}
+
+/**
  * CRX 5a (task 6105): true when this Native CRM shows the journey strip of a
  * record (`journey` of `GET /crm/mode`, behind `CRM_JOURNEY_STRIP_ORGS`). The same
  * one read as the labels. The route checks the flag again.

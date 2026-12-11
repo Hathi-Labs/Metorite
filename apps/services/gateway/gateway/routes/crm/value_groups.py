@@ -796,6 +796,13 @@ async def pin_filters(db: Any, slug: str, filters: dict[str, Any]) -> dict[str, 
     return {**filters, "custom": out}
 
 
+async def pin_word(db: Any, slug: str, key: str, word: str) -> str:
+    """One word of a group field as its token (``vg.pinned``), for a saved
+    funnel (CRX 5e). With the flag off, the word stays as it is."""
+    field = field_of(slug, key)
+    return word if field is None or not word else vg.pinned(word, await _rows(db, field))
+
+
 async def counted_values(db: Any, field: GroupField, asked: Iterable[str]) -> list[str]:
     """The stored values of *field* that the words of *asked* count
     (``vg.counted``). The filter of a list, a total and the funnel

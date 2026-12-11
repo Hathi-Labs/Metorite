@@ -6,6 +6,11 @@ Spec: ``project-docs/specs/crm_platform.md`` §5.3, §6 and §18.5.
     POST   /crm/views               create a view (private, unless an admin shares it)
     PATCH  /crm/views/{id}          rename, change or share (the owner, or an admin)
     DELETE /crm/views/{id}          the owner, or an admin
+    PUT    /crm/views/{id}/pin      a saved funnel on the caller's CRM Home
+    DELETE /crm/views/{id}/pin      and off it
+
+A saved funnel is a view of the entity ``funnel`` (CRX 5e). Its rules are in
+``saved_funnels.py``, and an org outside ``CRM_SAVED_FUNNELS_ORGS`` has none.
 
 A view is a saved list: the filters, the sort, the chosen custom columns, the
 layout and the deal pipeline. It follows the shape of ``pm_views``.
@@ -47,7 +52,7 @@ from typing import Any, Literal
 
 from acb_auth import UserContext, get_current_user
 from fastapi import Depends, HTTPException, Query, Request, Response
-from gateway.routes.crm import change_log
+from gateway.routes.crm import change_log, saved_funnels
 from gateway.routes.crm.access import ADMIN_PERMISSION
 from gateway.routes.crm.change_log import Change, Logged, log_change, quoted
 from gateway.routes.crm.core import (
@@ -68,9 +73,10 @@ from gateway.routes.crm.field_sql import (
     core_word_name,
 )
 from gateway.routes.crm.fields import custom_defs
-from gateway.routes.crm.flags import core_filter_words_allowed
+from gateway.routes.crm.flags import core_filter_words_allowed, require_saved_funnels
+from gateway.routes.crm.saved_funnels import FUNNEL, FunnelProblem
 from gateway.routes.crm.value_groups import pin_filters
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import text
 
 #: The longest name a view may have.
@@ -109,7 +115,10 @@ MODULE_ENTITY = re.compile(r"module:[A-Za-z][A-Za-z0-9_]{0,99}")
 
 
 def check_entity(value: str) -> str:
-    """*value* when it names a core entity or ``module:<api_name>``, else 422-able."""
+    """*value* when it names a core entity, ``module:<api_name>`` or, for an org
+    with saved funnels, ``funnel`` (CRX 5e). Else 422-able."""
+    if value == FUNNEL and saved_funnels.allowed():
+        return value
     if value in CORE_ENTITIES or MODULE_ENTITY.fullmatch(value or ""):
         return value
     raise ValueError(
@@ -125,7 +134,7 @@ def _entity_query(entity: str = Query(...)) -> str:
 
 _COLUMNS = (
     "id, entity, name, owner_email, shared, layout, filters, sort, columns, "
-    "pipeline_id, position, created_at, updated_at"
+    "pipeline_id, position, pinned_by, created_at, updated_at"
 )
 
 
@@ -176,6 +185,11 @@ class ViewOut(BaseModel):
     #: CRM-UI-1g: each word of ``custom_words`` that the list cannot apply
     #: now goes here too (:func:`_without_retired`).
     skipped_filters: list[str] = []
+    #: CRX 5e, a saved funnel only: the caller pinned it to the CRM Home.
+    pinned: bool | None = Field(default=None, exclude_if=lambda value: value is None)
+    #: CRX 5e, the list of saved funnels only: each part that is gone, in words.
+    problems: list[FunnelProblem] | None = Field(
+        default=None, exclude_if=lambda value: value is None)
     created_at: str | None = None
     updated_at: str | None = None
 
@@ -191,6 +205,7 @@ def _wire(row: Any, me: str) -> ViewOut:
         pipeline_id=str(row.pipeline_id) if row.pipeline_id else None,
         position=int(row.position or 0),
         mine=(row.owner_email or "").lower() == me,
+        pinned=saved_funnels.pinned_for(row, me),
         created_at=iso(row.created_at), updated_at=iso(row.updated_at),
     )
 
@@ -209,6 +224,14 @@ def _clean_name(name: str) -> str:
 def _check_json(label: str, value: Any) -> None:
     if len(json.dumps(value)) > MAX_JSON_BYTES:
         raise HTTPException(status_code=422, detail=f"The view {label} is too large.")
+
+
+def _check_view_filters(entity: str, filters: dict[str, Any]) -> None:
+    """The filters of a list, or the choices of a saved funnel (CRX 5e)."""
+    if entity == FUNNEL:
+        saved_funnels.check_choices(filters)
+    else:
+        _check_filters(filters)
 
 
 def _check_filters(filters: dict[str, Any]) -> None:
@@ -360,6 +383,9 @@ def _check_shape(
     columns: list[str] | None, pipeline_id: str | None,
 ) -> str | None:
     """Check the parts of a view that the entity limits. Returns the pipeline id."""
+    if entity == FUNNEL:
+        saved_funnels.check_shape(layout, sort, columns, pipeline_id)
+        return None
     if layout == "board" and entity not in ("deals", "leads"):  # a module has none
         raise HTTPException(
             status_code=422, detail=f"{entity} have no board. Use the list layout.",
@@ -394,13 +420,18 @@ def _is_admin(user: UserContext) -> bool:
 
 async def _load(db: Any, view_id: str, me: str) -> Any:
     """The view, or a 404. Another member's private view is a 404 as well, so
-    its id does not leak."""
+    its id does not leak. So is a saved funnel of an org with none (CRX 5e),
+    and in Mirror mode it is a 409."""
     row = (await db.execute(
         text(f"SELECT {_COLUMNS} FROM crm_views WHERE id = CAST(:id AS uuid)"),
         {"id": checked_uuid(view_id, "id")},
     )).first()
     if row is None or not (row.shared or (row.owner_email or "").lower() == me):
         raise HTTPException(status_code=404, detail="View not found.")
+    if row.entity == FUNNEL:
+        if not saved_funnels.allowed():
+            raise HTTPException(status_code=404, detail="View not found.")
+        await saved_funnels.refuse_in_mirror(db)
     return row
 
 
@@ -421,6 +452,12 @@ async def list_views(
             ),
             {"entity": entity, "me": me},
         )).fetchall()
+        if entity == FUNNEL:
+            await saved_funnels.refuse_in_mirror(db)
+            gone = await saved_funnels.problems(db, rows)
+            response.headers[ADMIN_HEADER] = "1" if _is_admin(user) else "0"
+            return [_wire(r, me).model_copy(update={"problems": gone[str(r.id)]})
+                    for r in rows]
         retired = await _retired_keys(db, entity)
         # CRM-UI-1g: the words of a core list, for an org on the flag only.
         # One read of the defs checks each word of each view.
@@ -490,6 +527,8 @@ def _without_retired(view: ViewOut, retired: frozenset[str], *,
 async def _pinned(db: Any, entity: str, filters: dict[str, Any]) -> dict[str, Any]:
     """CRX 2b: the filters with each value group by its id, so a rename changes
     no saved view. An id is longer than a word, so the size is checked again."""
+    if entity == FUNNEL:
+        return await saved_funnels.check_save(db, saved_funnels.check_choices(filters))
     out = await pin_filters(db, entity, filters)
     _check_json("filters", out)
     return out
@@ -512,13 +551,15 @@ async def create_view(
     if payload.shared and not _is_admin(user):
         raise HTTPException(status_code=403, detail="Only an admin shares a view.")
     name = _clean_name(payload.name)
-    _check_filters(payload.filters)
+    _check_view_filters(payload.entity, payload.filters)
     pipeline = _check_shape(
         payload.entity, payload.layout, payload.sort, payload.columns,
         payload.pipeline_id,
     )
     via = await _via(request)
     async with _tenant_session() as db:
+        if payload.entity == FUNNEL:
+            await saved_funnels.refuse_in_mirror(db)
         await _check_words_now(db, user, payload.entity, payload.filters)
         filters = await _pinned(db, payload.entity, payload.filters)
         if pipeline:
@@ -552,7 +593,7 @@ async def create_view(
         )).first()
         await log_change(db, user, Change(
             area="view", action=change_log.CREATE,
-            summary=f"Saved the view {quoted(row.name)}",
+            summary=f"Saved the {_noun(row)} {quoted(row.name)}",
             ladder=change_log.OWN, entity_id=str(row.id),
             after=_snapshot(row), private_to=_private_to(row),
         ), via=via)
@@ -595,11 +636,16 @@ def _private_to(*rows: Any) -> str | None:
     return (rows[0].owner_email or "").lower() or None
 
 
+def _noun(row: Any) -> str:
+    """The word of a view in a summary."""
+    return "funnel" if row.entity == FUNNEL else "view"
+
+
 def _view_summary(row: Any, before: dict[str, Any], after: dict[str, Any]) -> str:
     if set(after) == {"name"}:
-        return f"Renamed the view {quoted(before['name'])} to {quoted(after['name'])}"
+        return f"Renamed the {_noun(row)} {quoted(before['name'])} to {quoted(after['name'])}"
     words = sorted({_VIEW_WORDS.get(k, k) for k in after})
-    return f"Changed the view {quoted(row.name)}: {', '.join(words)}"
+    return f"Changed the {_noun(row)} {quoted(row.name)}: {', '.join(words)}"
 
 
 @router.patch("/views/{view_id}", response_model=ViewOut)
@@ -639,7 +685,7 @@ async def patch_view_in(
         sets.append("name = :name")
         bound["name"] = _clean_name(payload.name or "")
     if "filters" in given and payload.filters is not None:
-        _check_filters(payload.filters)
+        _check_view_filters(row.entity, payload.filters)
         if undoes is None:
             # CRM-UI-1g: a PATCH checks its words on the fields of today. An
             # Undo puts back a stored state, and the read leaves out each
@@ -715,6 +761,35 @@ async def delete_view(
     return {"deleted": str(row.id)}
 
 
+async def _set_pin(view_id: str, user: UserContext, *, pinned: bool) -> ViewOut:
+    """Pin a saved funnel for the caller, or take the pin off (CRX 5e). Each
+    member who sees the funnel may. It changes no view, so it logs no row."""
+    me = actor(user).lower()
+    async with _tenant_session() as db:
+        row = await _load(db, view_id, me)
+        await saved_funnels.set_pin(db, row, me, pinned=pinned)
+        row = await _load(db, view_id, me)
+    return _wire(row, me)
+
+
+@router.put("/views/{view_id}/pin", response_model=ViewOut,
+            dependencies=[Depends(require_saved_funnels)])
+async def pin_view(
+    view_id: str, user: UserContext = Depends(get_current_user),
+) -> ViewOut:
+    """Put a saved funnel on the caller's CRM Home."""
+    return await _set_pin(view_id, user, pinned=True)
+
+
+@router.delete("/views/{view_id}/pin", response_model=ViewOut,
+               dependencies=[Depends(require_saved_funnels)])
+async def unpin_view(
+    view_id: str, user: UserContext = Depends(get_current_user),
+) -> ViewOut:
+    """Take a saved funnel off the caller's CRM Home."""
+    return await _set_pin(view_id, user, pinned=False)
+
+
 async def delete_view_in(
     db: Any, user: Any, view_id: str, *, undoes: str | None = None,
     via: str = change_log.VIA_UI,
@@ -734,7 +809,7 @@ async def delete_view_in(
     )
     await log_change(db, user, Change(
         area="view", action=change_log.DELETE,
-        summary=f"Deleted the view {quoted(row.name)}",
+        summary=f"Deleted the {_noun(row)} {quoted(row.name)}",
         ladder=change_log.OWN, entity_id=str(row.id),
         before=_snapshot(row, owner=True), private_to=_private_to(row),
     ), via=via, undoes=undoes)
@@ -792,10 +867,15 @@ async def _undo_view(db: Any, user: Any, logged: Logged) -> None:
         text("SELECT id FROM crm_views WHERE id = CAST(:id AS uuid)"), {"id": view_id},
     )).first() is not None:
         raise change_log.changed_since()
-    entity = check_entity(str(before.get("entity") or ""))
+    try:
+        entity = check_entity(str(before.get("entity") or ""))
+    except ValueError as exc:  # a saved funnel of an org with none (CRX 5e)
+        raise HTTPException(status_code=404, detail="View not found.") from exc
+    if entity == FUNNEL:
+        await saved_funnels.refuse_in_mirror(db)
     name = _clean_name(str(before.get("name") or ""))
     filters = before.get("filters") or {}
-    _check_filters(filters)
+    _check_view_filters(entity, filters)
     pipeline = _check_shape(
         entity, before.get("layout"), before.get("sort"), before.get("columns"),
         before.get("pipeline_id"),
@@ -812,7 +892,7 @@ async def _undo_view(db: Any, user: Any, logged: Logged) -> None:
     })).first()
     await log_change(db, user, Change(
         area="view", action=change_log.CREATE,
-        summary=f"Brought back the view {quoted(row.name)}",
+        summary=f"Brought back the {_noun(row)} {quoted(row.name)}",
         ladder=change_log.OWN, entity_id=str(row.id),
         after=_snapshot(row), private_to=_private_to(row),
     ), undoes=logged.id)

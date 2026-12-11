@@ -262,6 +262,8 @@ export type CrmView = {
   formTab?: FormTab;
   /** The range of the Results tab (`?fdays=`). All time unless the URL names one. */
   formRange?: FormRange;
+  /** The saved funnel open on the Reports tab (`?funnel=<id>`, CRX 5e). Absent reads as none. */
+  funnelId?: string | null;
   /** `?answers=failed` of the Results tab: the failed answers only (task 5568). The bell opens it. */
   failedAnswers?: boolean;
 };
@@ -294,6 +296,7 @@ export const DEFAULT_VIEW: CrmView = {
   formTab: "edit",
   formRange: "all",
   failedAnswers: false,
+  funnelId: null,
 };
 
 export function isEntity(value: string | null): value is EntitySlug {
@@ -371,6 +374,7 @@ export function parseView(search: string | URLSearchParams): CrmView {
     // A new form has no Embed tab, so it always opens on Edit.
     formTab: tab === "forms" && params.get("form") ? parseNewTab(params.get("form"), params.get("ftab")) : "edit",
     formRange: tab === "forms" && params.get("form") ? (FORM_RANGES.find((r) => r === params.get("fdays")) ?? "all") : "all",
+    funnelId: tab === "reports" ? params.get("funnel") || null : null,
     // Only the Results tab of an open form has answers.
     failedAnswers: tab === "forms" && !!params.get("form") && params.get("ftab") === "results" && params.get("answers") === "failed",
   };
@@ -514,6 +518,7 @@ export function serializeView(view: CrmView): string {
   if (view.tab !== "deals") params.set("tab", view.tab);
   if (view.tab === "module" && view.module) params.set("module", view.module);
   if (view.tab === "settings" && view.section) params.set("section", view.section);
+  if (view.tab === "reports" && view.funnelId) params.set("funnel", view.funnelId);
   if (view.tab === "forms" && view.form) {
     params.set("form", view.form);
     if (view.formTab && view.formTab !== "edit" && (view.form !== NEW_FORM || view.formTab === "answers")) params.set("ftab", view.formTab);
@@ -659,6 +664,7 @@ export function selectTab(view: CrmView, tab: CrmView["tab"]): CrmView {
     formTab: "edit",
     formRange: "all",
     failedAnswers: false,
+    funnelId: null,
   };
 }
 

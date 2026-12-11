@@ -663,7 +663,7 @@ recorded says so in words. No slice needs a migration. A slice that finds that i
 - **Done when:** the totals of the sources equal the totals of all leads, with "No source" as one row.
 - **Owner question, with the default:** which touch opens first? Default: the first touch.
 
-### 5e. Saved funnels on the CRM Home. STANDARD
+### 5e. Saved funnels on the CRM Home. STANDARD. BUILT 2026-12-11 (branch `crm-saved-funnels`, awaiting merge)
 - **Why:** The owner picks the same pipeline, dates and source each Monday.
 - **A member can then:** save a funnel with a name, share it, and pin it to the CRM Home as a tile with its numbers.
 - **Today:** `crm_views` saves a list for a core entity or a module. Its `filters` is JSON. A tile of the Home has its own read (`home.py`).
@@ -671,6 +671,11 @@ recorded says so in words. No slice needs a migration. A slice that finds that i
 - **Files:** `views.py`, `home.py`, `FunnelScreen.tsx`, `lib/crmHome.ts`.
 - **Must not:** store a number, or show a shared funnel to a member with no CRM access.
 - **Done when:** a saved funnel opens with each choice back, and its tile shows the numbers of the screen.
+- **Built as:** the rules are in `routes/crm/saved_funnels.py`, and `views.py` keeps the routes. A migration was needed: the CHECK of `crm_views.entity` refused the word, and a pin needs a place (`crm_views.pinned_by`). Two routes are new: `PUT` and `DELETE /crm/views/{id}/pin`. A dark org gets the 422 of an unknown entity.
+- **The range is a word,** such as "Last 90 days", so a saved funnel moves with the day. `GET /crm/home` does not change: the Home reads the pins from `/crm/views`, and each tile reads 4c when it comes into view.
+- **A part that is gone** is said in words (`problems` of the list): the pipeline, the owner or the source group. With no pipeline, the screen shows no funnel.
+- **Fences:** `test_crm_saved_funnels_r8.py` (R8), `crmSavedFunnels.test.ts`.
+- **Not built:** a chat tool. The chat lists no saved funnel.
 - **Owner question, with the default:** how many pins? Default: 4 for each member.
 
 ### 5f. The CRM reads for the chat's scripts. HIGH (the door)
