@@ -85,6 +85,16 @@ let latestRelated = "";
 let latestRecord = "";
 
 /**
+ * The one guard of a late answer (CRM record race, task 6070). A write or a
+ * re-read that finishes after the member moved to another record must not
+ * touch the record on screen. Each such step asks this first. Only
+ * `loadRecord` changes `latestRecord`, and only a move of the member calls it.
+ */
+function isCurrentRecord(entity: string, id: string): boolean {
+  return latestRecord === `${entity}:${id}`;
+}
+
+/**
  * The list read asked for last (CRM-X1). `loadList` counts up, and an answer
  * for an older count is dropped, so a slow page of an old view never lands
  * on the new one. The same latest-wins rule as `latestRelated`.
@@ -238,6 +248,12 @@ type CrmState = {
    */
   exportList: (entity: EntitySlug, view: CrmView, format?: ExportFormat) => Promise<void>;
   loadRecord: (entity: EntitySlug, id: string) => Promise<void>;
+  /**
+   * Re-read the record on screen after a write, with no blank in between, so
+   * the page stays mounted. It does nothing when the sheet names another
+   * record by now (`isCurrentRecord`).
+   */
+  refreshRecord: (entity: EntitySlug, id: string) => Promise<void>;
   loadRelated: (entity: EntitySlug, id: string) => Promise<void>;
   loadDirectories: () => Promise<void>;
   moveDeal: (move: DealMove, extra?: Record<string, unknown>) => Promise<void>;
@@ -679,6 +695,28 @@ export const useCrmStore = create<CrmState>((set, get) => ({
     if (latestRecord === asked) await get().loadRelated(entity, id);
   },
 
+  async refreshRecord(entity, id) {
+    if (!isCurrentRecord(entity, id)) return;
+    try {
+      const [record, timeline] = await Promise.all([
+        api.getRecord<Record<string, unknown>>(entity, id),
+        api.getTimeline(entity, id),
+      ]);
+      if (!isCurrentRecord(entity, id)) return;
+      set({ record, timeline: timeline.entries });
+      if (entity === "deals") {
+        const people = await api.listDealContacts(id);
+        if (!isCurrentRecord(entity, id)) return;
+        set({ dealContacts: people.rows });
+      }
+    } catch {
+      // The write already landed, or its refusal is on screen. A failed re-read
+      // keeps what the sheet shows, and the next open reads it again.
+      return;
+    }
+    if (isCurrentRecord(entity, id)) await get().loadRelated(entity, id);
+  },
+
   async loadRelated(entity, id) {
     // A company shows its contacts and deals. A contact shows its deals. Both
     // are the existing list routes with a filter, so a related row is the same
@@ -773,7 +811,8 @@ export const useCrmStore = create<CrmState>((set, get) => ({
         id,
         body
       );
-      set({ record });
+      // A late answer for another record never replaces the one on screen.
+      if (isCurrentRecord(entity, id)) set({ record });
       // The sheet is open OVER a list, and the list is showing the row that
       // was just edited: renaming a deal and watching the card behind the
       // sheet keep the old name is the same class of lie as a stale row
@@ -782,10 +821,15 @@ export const useCrmStore = create<CrmState>((set, get) => ({
       return true;
     } catch (err) {
       const text = message(err);
-      set({ error: text, refusal: refusalOf(err, text) });
       // Re-read on EVERY response, refusals included: a stale row after a 409
-      // reads as success.
-      await get().loadRecord(entity, id);
+      // reads as success. It reads only while the sheet still names this record.
+      await get().refreshRecord(entity, id);
+      // The words come AFTER the re-read, so nothing clears them. The card
+      // refusal belongs to the record on screen only.
+      set({
+        error: text,
+        refusal: isCurrentRecord(entity, id) ? refusalOf(err, text) : null,
+      });
       return false;
     } finally {
       set({ saving: false });
