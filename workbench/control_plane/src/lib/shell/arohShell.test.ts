@@ -548,9 +548,10 @@ describe("the accessibility rules of the Aroh shell (§6a, decisions 21 to 23)",
     const rove = code(read("lib/shell/rovingFocus.ts"));
     // The DOM form calls the two pure parts of the helper. It has no key logic of its own.
     const dom = rove.slice(rove.indexOf("export function useRovingRows"));
-    expect(dom).toContain("roveStep(event.key, rows.indexOf(from), rows.length)");
-    expect(dom).toContain("roveStop(rows.length,");
-    expect(dom).not.toMatch(/Arrow|"Home"|"End"/);
+    expect(dom).toContain("roveKey(event,");
+    expect(dom).toContain("roveMoved(");
+    expect(dom).toContain("roveStop(rows.length, preferred, last)");
+    expect(dom).not.toMatch(/Arrow|"Home"|"End"|altKey|roveStep/);
     expect(rove).not.toMatch(/arohLook|brand/i);
     // Only an Aroh build turns it on.
     expect(SIDEBAR).toContain("useRovingRows(AROH_NAV_ROWS, aroh)");

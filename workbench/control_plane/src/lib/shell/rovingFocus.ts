@@ -143,7 +143,7 @@ export function useRovingFocus(opts: {
  * sidebar, whose rows come from several parts, so no row knows its place.
  * It gives back a ref for the element that holds the rows. It then keeps
  * `tabindex` on each row itself: 0 on the one Tab stop of `roveStop`, and -1
- * on each other row. The keys are those of `roveStep`. The active row is the
+ * on each other row. The keys are those of `roveKey`. The active row is the
  * row with `aria-current="page"`.
  *
  * With `on` false it does nothing, and the rows keep the tab order of the
@@ -154,12 +154,19 @@ export function useRovingRows(selector: string, on: boolean): (list: HTMLElement
 
   useEffect(() => {
     if (!on || !list) return;
-    let moved: HTMLElement | null = null;
+    // The row that had the focus last, with the active row of that moment.
+    let moved: { row: HTMLElement; preferred: number | null } | null = null;
+
+    const activeOf = (rows: HTMLElement[]): number | null => {
+      const at = rows.findIndex((row) => row.getAttribute("aria-current") === "page");
+      return at < 0 ? null : at;
+    };
 
     const sync = () => {
       const rows = rowsOf(list, selector);
-      const active = rows.findIndex((row) => row.getAttribute("aria-current") === "page");
-      const stop = roveStop(rows.length, active < 0 ? null : active, moved ? rows.indexOf(moved) : null);
+      const preferred = activeOf(rows);
+      const last = moved ? roveMoved({ at: rows.indexOf(moved.row), preferred: moved.preferred }, preferred) : null;
+      const stop = roveStop(rows.length, preferred, last);
       rows.forEach((row, at) => {
         const want = at === stop ? "0" : "-1";
         if (row.getAttribute("tabindex") !== want) row.setAttribute("tabindex", want);
@@ -167,11 +174,9 @@ export function useRovingRows(selector: string, on: boolean): (list: HTMLElement
     };
 
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
       const from = event.target as HTMLElement;
-      if (!from.matches?.(selector)) return;
       const rows = rowsOf(list, selector);
-      const next = roveStep(event.key, rows.indexOf(from), rows.length);
+      const next = roveKey(event, from.matches?.(selector) ? rows.indexOf(from) : -1, rows.length);
       if (next === null) return;
       event.preventDefault();
       rows[next].focus();
@@ -180,7 +185,7 @@ export function useRovingRows(selector: string, on: boolean): (list: HTMLElement
     const onFocusIn = (event: FocusEvent) => {
       const from = event.target as HTMLElement;
       if (!from.matches?.(selector)) return;
-      moved = from;
+      moved = { row: from, preferred: activeOf(rowsOf(list, selector)) };
       sync();
     };
 
