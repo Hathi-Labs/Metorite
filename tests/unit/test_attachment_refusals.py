@@ -275,7 +275,7 @@ class TestAnOlderOfficeName:
         (".doc", _docx_of("Total"), "docx", "Total"),
         (".doc", b"Total due: 50", "txt", "Total due: 50"),
         (".ppt", _pptx("Total"), "pptx", "Total"),
-    ])
+    ], ids=["html", "a-table", "tsv", "utf-16", "xml", "xlsx", "rtf", "docx", "txt", "pptx"])
     def test_a_file_of_another_kind_reads(self, suffix, data, kind, words) -> None:
         got = at.extract_text(data, suffix)
         assert got.kind == kind and words in got.text
