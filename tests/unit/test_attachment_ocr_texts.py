@@ -184,6 +184,17 @@ def test_the_chat_tools_send_a_scan_to_the_free_reader_with_ocr_on(ocr) -> None:
         assert word in look, word
 
 
+def test_a_run_holds_the_form_that_the_flag_gives(ocr) -> None:
+    """The list that the injection gives to every agent, and not the helper."""
+    from orchestrator import _tool_injection as ti
+
+    for on in (False, True):
+        ocr(on)
+        held = {getattr(fn, "__name__", ""): fn for fn in ti._collect_injectable_platform_tools()}
+        assert (IT_READS in _flat(held["read_attachment"].__doc__)) is on
+        assert ("call read_attachment first" in _flat(held["analyze_image"].__doc__)) is on
+
+
 def test_the_form_of_a_tool_is_the_tool(ocr) -> None:
     """The model sees the same parameters, and the call runs the same body."""
     from acb_skills import attachment_tools as tools
