@@ -5396,7 +5396,49 @@ async def crm_list_modules(page: int = 1) -> str:
     if body is None:
         return await _modules_answer(page)
     # CRM-Q30b: the short-read lines of the modules, as the old answer has.
-    return _catalogue_answer(body, page) + await _short_note(None)
+    # CRX-1b: the catalogue holds the Zoho modules only, so the company's own follow it.
+    return (_catalogue_answer(body, page) + _own_modules_block(await _own_module_rows())
+            + await _short_note(None))
+
+
+#: The line of the modules that the company made (CRX-1b). The CRM never
+#: calls them Zoho modules. A write tool of the pack ``crm-modules`` adds a record.
+OWN_MODULES_HEAD = "Your own modules (made in this CRM, not imported from Zoho):"
+OWN_MODULES_HINT = (
+    "To read the records of one, call crm_list_module_records. To add a record "
+    "or to make a module, load the tool pack crm-modules with load_skill_tools, "
+    "then call crm_add_module_record or crm_create_module."
+)
+
+
+async def _own_module_rows() -> list[dict[str, Any]]:
+    """The modules that the company made, from ``GET /crm/modules``. An org off
+    CRM_MODULES_ORGS has none, and the read does not happen (CRX-1b)."""
+    from acb_common.db import current_tenant
+
+    from acb_skills.tool_packs import modules_flag_on
+
+    if not modules_flag_on(current_tenant()):
+        return []
+    try:
+        rows = await _get("/crm/modules")
+    except Exception:  # advice only: the answer of the catalogue stands without it
+        return []
+    return [m for m in rows or [] if isinstance(m, dict) and m.get("own") is True]
+
+
+def _own_module_lines(rows: list[dict[str, Any]]) -> str:
+    return "\n".join(
+        f"- {_fenced(m.get('label'))} (api_name {m.get('api_name')}): {m.get('count', 0)} records"
+        for m in rows
+    )
+
+
+def _own_modules_block(rows: list[dict[str, Any]]) -> str:
+    """The block of the company's own modules, or "" for a company with none."""
+    if not rows:
+        return ""
+    return f"\n{OWN_MODULES_HEAD}\n{_own_module_lines(rows)}\n{OWN_MODULES_HINT}"
 
 
 async def _modules_answer(page: int | None) -> str:

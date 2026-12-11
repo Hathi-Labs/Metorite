@@ -72,11 +72,14 @@ def test_the_email_docs_say_ocr_is_a_condition() -> None:
 
 def test_the_two_email_docs_hold_the_same_sentence() -> None:
     texts = _texts()
-    sentence = "It reads no older .doc, .xls or .ppt file and no attached mail."
+    # Task 6040: it reads an attached mail now.
+    sentence = "It reads no older .doc, .xls or .ppt file."
     assert sentence in texts["read_email_attachment"]
     assert sentence in texts["save_file_form"]
     assert OCR_SENTENCE in texts["read_email_attachment"]
     assert OCR_SENTENCE in texts["save_file_form"]
+    for name, text in texts.items():
+        assert "no attached mail" not in text, name
 
 
 def test_instructions_tell_the_member_in_chat_for_any_unread_file() -> None:
