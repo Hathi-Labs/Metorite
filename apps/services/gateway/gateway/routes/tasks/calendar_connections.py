@@ -270,7 +270,10 @@ async def connect(
                     if c.status != store.STATUS_DISCONNECTED
                     and connections.PROVIDER_WORDS.get(c.provider, c.provider) == provider]
         if flags.multi_account_allowed(org, me):
-            here = next((c for c in live if connections.account_address(c) == want), None)
+            # One address may be a personal and a work account, so two rows. The
+            # one that needs the consent is meant.
+            here = max((c for c in live if connections.account_address(c) == want),
+                       key=lambda c: _needs_consent(c, org, me), default=None)
             if here is None and (provider, want) not in mine:
                 raise HTTPException(status_code=422, detail="unknown_mailbox")
             if here is None and len(live) >= MAX_ACCOUNTS:

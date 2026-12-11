@@ -432,14 +432,14 @@ export function reconnectHint(list: ConnectionsList, row: Pick<CalendarConnectio
 }
 
 /**
- * The line when the member signed in to another account than the one that needs it. Anybody can
+ * The line after a connect, when another account of the member still needs a sign-in. Anybody can
  * craft the link, so it shows only for an account that the list holds in that state.
  */
 export function stillReconnectLine(list: ConnectionsList, notice: ReturnNotice | null): string | null {
   if (notice?.kind !== "connected" || !notice.reconnect) return null;
   const want = notice.reconnect.toLowerCase();
   const row = list.connections.find((r) => rowState(r) === "needs_reconnect" && r.account_email.toLowerCase() === want);
-  return row ? `You signed in to another account. ${row.account_email} still needs you to sign in. Press Reconnect in its row.` : null;
+  return row ? `${row.account_email} still needs you to sign in. Press Reconnect in its row.` : null;
 }
 
 /** Show the Connect UI at all? */

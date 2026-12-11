@@ -313,6 +313,8 @@ export interface AccountCardProps {
   tickLine: string | undefined;
   /** The one success line, drawn when this account was just connected. */
   justConnected: boolean;
+  /** This row is the one that connects now. Two rows may share a provider. */
+  reconnecting: boolean;
   onReconnect: () => void;
   onSync: (row: CalendarConnection) => void;
   onAskDisconnect: (row: CalendarConnection) => void;
@@ -332,6 +334,7 @@ export function AccountCard({
   ticking,
   tickLine,
   justConnected,
+  reconnecting,
   onReconnect,
   onSync,
   onAskDisconnect,
@@ -339,16 +342,10 @@ export function AccountCard({
   const state = rowState(row);
   const failing = hasSyncError(row);
   const warn = state === "needs_reconnect" || failing;
-  // Two rows may share a provider, so only the pressed row spins.
-  const [pressed, setPressed] = useState(false);
-  const reconnect = () => {
-    setPressed(true);
-    onReconnect();
-  };
   const menu =
     state === "needs_reconnect"
       ? [
-          { label: "Reconnect", icon: "RefreshCw", onSelect: reconnect },
+          { label: "Reconnect", icon: "RefreshCw", onSelect: onReconnect },
           { label: "Disconnect", icon: "Unplug", danger: true, onSelect: () => onAskDisconnect(row) },
         ]
       : [
@@ -377,9 +374,9 @@ export function AccountCard({
             type="button"
             variant="primary"
             size="sm"
-            loading={pressed && connecting === row.provider}
+            loading={reconnecting}
             disabled={connecting !== null}
-            onClick={reconnect}
+            onClick={onReconnect}
           >
             Reconnect
           </Button>
@@ -463,6 +460,8 @@ export function AddCalendarMenu({
 }
 
 export function ConnectedCalendarsView(p: SectionViewProps) {
+  // The id of the last row that the member pressed Reconnect on.
+  const [pressedId, setPressedId] = useState<string | null>(null);
   if (!isEnabled(p.list)) return null;
   const list = p.list;
   const offer = connectable(list);
@@ -518,7 +517,11 @@ export function ConnectedCalendarsView(p: SectionViewProps) {
               ticking={p.tickingId === row.id}
               tickLine={p.tickLines?.[row.id]}
               justConnected={cardRow?.id === row.id}
-              onReconnect={() => p.onConnect(row.provider, reconnectHint(list, row))}
+              reconnecting={pressedId === row.id && p.connecting === row.provider}
+              onReconnect={() => {
+                setPressedId(row.id);
+                p.onConnect(row.provider, reconnectHint(list, row));
+              }}
               onSync={p.onSync}
               onAskDisconnect={p.onAskDisconnect}
             />

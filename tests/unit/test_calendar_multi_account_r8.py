@@ -563,6 +563,16 @@ async def test_r8_a_reconnect_takes_the_own_address_of_the_row(w) -> None:
     assert (await press(w, C)).status_code == 409
     set_row(w, rows(w)[C].id, "status = 'needs_reconnect'")
     assert (await press(w, C)).status_code == 200 and w.google.hints == [C]
+    # A personal and a work account of one address: the broken one is meant.
+    with w.p.admin_engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO integration_connections (organization_id, provider, owning_app, scope_kind, "
+            "member_email, status, provider_meta, created_at) SELECT organization_id, provider, "
+            "owning_app, scope_kind, member_email, 'connected', provider_meta || "
+            "'{\"account_id\": \"other\"}'::jsonb, created_at - interval '1 day' "
+            "FROM integration_connections WHERE id = CAST(:i AS uuid)"), {"i": rows(w)[C].id})
+    assert (await press(w, C)).status_code == 200
+    w.google.hints.pop()
     # The row of a colleague names nothing for me.
     bad = await press(w, C, member=BOB)
     assert bad.status_code == 422 and w.google.hints == [C]
