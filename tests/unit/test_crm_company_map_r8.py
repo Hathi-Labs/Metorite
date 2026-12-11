@@ -255,7 +255,9 @@ async def test_not_answered_has_a_count_and_never_a_value(m) -> None:
     ("New 2", 2.5, False),
     # Mutation: the move term left out. It moved, and it came back to New.
     ("New 2 > Contacted 3 > New 4", None, False),
-    # Mutation: the type term left out. Contacted is `ongoing`.
+    # Mutation: the type term left out. Contacted is `ongoing`: the lead came in
+    # there, so a person already spoke to it, and it never moved.
+    ("Contacted 2", None, False),
     ("New 2 > Contacted 3", None, False),
     ("New 2 > Lost 4", None, False),
 ])
