@@ -521,13 +521,15 @@ Rung 1 holds the list, the messages and the dialog. Rung 2 adds "What happened" 
 | Team | `across` |
 | Purpose | Read and ask about the company's group chats |
 | Pane | `/team-chats`, `preview`, feature `chat` |
-| Jobs | "Add a group" (an admin). "Ask about a group" |
+| Jobs | "Add a group" (an admin). "Ask about a group". Both are built dark. They show only where the pane shows. The first opens the add form for an admin only, and the page decides that. The job is not an admin job of the coordinator. The second puts a start text in the composer and sends nothing. |
 | Search | None. TC-7 is a chat tool, and the Shell search never names a group (D-TCH-12) |
 | Needs you | None. My Day holds a block of its own (D-TCH-10, §6.3) |
 | Cards | None at rung 1 |
 | Agent | Mira |
 
 The app declares no palette, no bell, no rail and no key listener of its own (D89).
+
+A web address in a message is a link (`lib/links.ts`). It must start with `http://` or `https://`, hold only plain ASCII, and have no user or password. It opens in a new tab with `noopener noreferrer nofollow`. A link shows its real address. The marks `. , ) ! ?` at its end stay outside it.
 
 **The notice.** "Our AI, Mira, reads this group for the company. These people can look it up: (the names). Ask (the admin) if you have a question."
 
