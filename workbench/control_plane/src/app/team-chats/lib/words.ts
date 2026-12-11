@@ -21,6 +21,7 @@ export const SOMETHING_WRONG = "That did not work. Try again in a minute.";
 const ERRORS: Readonly<Record<string, string>> = {
   // The page itself.
   off: "Team chats is not on for your company yet.",
+  not_found: "Team chats is not on for your company yet.",
   signed_out: "You are signed out. Sign in again.",
   not_allowed: "Only an admin can do this. Ask an admin in your company.",
   offline: "The connection dropped. Check your internet, and try again.",
@@ -51,6 +52,8 @@ const ERRORS: Readonly<Record<string, string>> = {
   bad_page: "We could not open that place in the group. Try again.",
   no_words: "Type a word to search for.",
   bad_search: "That search did not work. Try other words.",
+  bad_time: "We could not read that date. Try again.",
+  bad_request: "That did not work. Try again.",
   zip_bad: "This file is damaged. Export the chat again, and choose the new file.",
   zip_encrypted: "This file has a password, so we cannot open it. Export the chat again.",
   zip_no_chat: "There is no chat in this file. Export the group from WhatsApp again.",

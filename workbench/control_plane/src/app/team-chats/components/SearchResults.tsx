@@ -81,7 +81,7 @@ export default function SearchResults({
     if (!last || older === "busy") return;
     setOlder("busy");
     try {
-      const page = await searchMessages(chatId, from.words, last);
+      const page = await searchMessages(chatId, from.words, last.id);
       setAnswer((cur) =>
         cur?.words === from.words
           ? {

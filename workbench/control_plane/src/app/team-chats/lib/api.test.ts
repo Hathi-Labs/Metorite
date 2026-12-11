@@ -48,11 +48,9 @@ describe("the requests", () => {
     expect(JSON.parse(String(calls[0].init.body))).toEqual({ q: "salary ramesh", chat: "c1" });
   });
 
-  it("the next older hits start at the last one, at the exact time of the server", async () => {
-    await searchMessages("c1", "ok", { id: "m9", sent_at: "2026-12-09T04:30:00.123456Z" });
-    expect(JSON.parse(String(calls[0].init.body))).toEqual({
-      q: "ok", chat: "c1", before: "2026-12-09T04:30:00.123456Z", before_id: "m9",
-    });
+  it("the next older hits are the same search after the last hit", async () => {
+    await searchMessages("c1", "ok", "m9");
+    expect(JSON.parse(String(calls[0].init.body))).toEqual({ q: "ok", chat: "c1", before_id: "m9" });
   });
 
   it("a page of messages names one place", async () => {
@@ -108,7 +106,7 @@ describe("the list", () => {
   });
 
   it("the 404 of the flag says that Team chats is not on", async () => {
-    answer = () => json({ detail: "Not Found" }, 404);
+    answer = () => json({ detail: { code: "not_found", message: "x" } }, 404);
     expect(await listTeamChats()).toEqual({ on: false });
     answer = () => json({ chats: [chat({})], can_manage: true });
     expect(await listTeamChats()).toMatchObject({ on: true, canManage: true });
@@ -117,6 +115,7 @@ describe("the list", () => {
 
 describe("a failed answer", () => {
   it("sorts the three 404s by their code", () => {
+    expect(codeOf(404, { detail: { code: "not_found", message: "x" } }).code).toBe("off");
     expect(codeOf(404, { detail: "Not Found" }).code).toBe("off");
     expect(codeOf(404, { detail: { code: "no_chat", message: "x" } }).code).toBe("no_chat");
     expect(codeOf(404, { detail: { code: "no_message", message: "x" } }).code).toBe("no_message");
@@ -126,6 +125,9 @@ describe("a failed answer", () => {
     expect([codeOf(401, null).code, codeOf(403, { detail: "no" }).code, codeOf(500, null).code]).toEqual([
       "signed_out", "not_allowed", "no_answer",
     ]);
+    expect(codeOf(422, { detail: { code: "unknown_reader", emails: ["a@x.test", 4] } })).toEqual({
+      code: "unknown_reader", emails: ["a@x.test"],
+    });
   });
 
   it("shows our sentence, and never the one of the server", async () => {

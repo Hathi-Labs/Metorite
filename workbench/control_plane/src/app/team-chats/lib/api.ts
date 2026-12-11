@@ -84,14 +84,15 @@ export function codeOf(status: number, body: unknown): { code: string; emails: s
     const { code, emails } = detail as { code?: unknown; emails?: unknown };
     if (typeof code === "string") {
       return {
-        code,
+        // `not_found` is the flag: Team chats is not on for the company.
+        code: code === "not_found" ? "off" : code,
         emails: Array.isArray(emails) ? emails.filter((e): e is string => typeof e === "string") : [],
       };
     }
   }
   if (status === 401) return { code: "signed_out", emails: [] };
   if (status === 403) return { code: "not_allowed", emails: [] };
-  // The 404 of the flag holds a plain text and no code (§7.2 item 1).
+  // A 404 with no code is the flag too, and never a group.
   if (status === 404) return { code: "off", emails: [] };
   return { code: "no_answer", emails: [] };
 }
@@ -170,21 +171,17 @@ export async function readMessages(
 
 /**
  * The messages of one group that hold each word, newest first. The words go in
- * the body. `olderThan` is the last hit on the screen, and the answer holds the
- * hits before it.
+ * the body. `lastHit` is the id of the last hit on the screen, and the answer
+ * holds the hits after it. Many messages share one minute, so a time cannot say
+ * where a page ends (`team_chats.md` §7.2).
  */
 export async function searchMessages(
   chatId: string,
   words: string,
-  olderThan?: Pick<ChatMessage, "id" | "sent_at"> | null,
+  lastHit?: string | null,
   signal?: AbortSignal,
 ): Promise<FoundPage> {
-  const ask = {
-    q: words,
-    chat: chatId,
-    // The time of the server, as it came: it names its zone, and a time with none is refused.
-    ...(olderThan ? { before: olderThan.sent_at, before_id: olderThan.id } : {}),
-  };
+  const ask = { q: words, chat: chatId, ...(lastHit ? { before_id: lastHit } : {}) };
   const body = (await send(() =>
     fetch("/api/team-chats/search", {
       method: "POST",
