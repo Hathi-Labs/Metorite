@@ -26,6 +26,7 @@ import base64
 import email.policy
 import imaplib
 import threading
+import time
 import uuid
 import zlib
 from contextlib import asynccontextmanager
@@ -417,6 +418,62 @@ def test_an_attached_mail_keeps_each_header_as_it_came() -> None:
     want = imap_mod.FileWanted("1", "attachment-0", 0)
     [got] = imap_mod._files_of_mail(raw, imap_mod._parse_as_import(raw), [want])
     assert got == inner
+
+
+def _mails_in_mails(levels: int, body: bytes) -> bytes:
+    """Attached mails inside each other, and a file beside them."""
+    head = b"".join(
+        b"Content-Type: message/rfc822\r\nContent-Disposition: attachment;"
+        b' filename="a%d.eml"\r\n\r\n' % n for n in range(levels))
+    return (b"From: a@contoso.test\r\nSubject: s\r\nMIME-Version: 1.0\r\n"
+            b'Content-Type: multipart/mixed; boundary="B"\r\n\r\n--B\r\n' + head
+            + b"Subject: inner\r\n\r\n" + body + b"\r\n--B\r\n"
+            b'Content-Type: application/pdf\r\nContent-Disposition: attachment; filename="a.pdf"'
+            b"\r\n\r\n%PDF\r\n--B--\r\n")
+
+
+def _wanted(raw: bytes) -> list[Any]:
+    parsed = imap_mod._parse_as_import(raw)
+    return [imap_mod.FileWanted(x.place, x.filename, x.size)
+            for x in imap_mod._file_parts(parsed)]
+
+
+def test_mails_inside_each_other_have_one_budget_of_bytes(monkeypatch) -> None:
+    """The reviewer's mail: 100 mails of 10 MB inside each other gave 1 GB and
+    took 43 s for a read of ANY file. Each level holds almost the whole mail."""
+    monkeypatch.setattr(imap_mod, "FILE_MAIL_MAX_BYTES", 3_000_000)
+    raw = _mails_in_mails(100, b"x" * 76 + b"\r\n" + (b"y" * 76 + b"\r\n") * 13_000)
+    wanted = _wanted(raw)
+    found = imap_mod._files_of_mail(raw, imap_mod._parse_as_import(raw), wanted)
+    assert len(found) == 101 and found[-1].strip() == b"%PDF"
+    mails = [x for x in found[:-1] if isinstance(x, bytes)]
+    assert [len(x) // 1_000_000 for x in mails] == [1, 1, 1]
+    refused = [x for x in found if not isinstance(x, bytes)]
+    assert len(refused) == 97 and {(x.code, x.status) for x in refused} == {("too_large", 413)}
+
+
+def test_mails_inside_each_other_have_one_budget_of_time(monkeypatch) -> None:
+    raw = _mails_in_mails(4, b"x")
+    monkeypatch.setattr(imap_mod, "FILE_BUILD_S", -1.0)
+    found = imap_mod._files_of_mail(raw, imap_mod._parse_as_import(raw), _wanted(raw))
+    assert found[-1].strip() == b"%PDF"
+    # 503 is not kept, so the next open tries again.
+    assert {(x.code, x.status) for x in found[:-1]} == {("slow", 503)}
+
+
+def test_a_base64_mail_never_runs_the_charset_of_the_sender() -> None:
+    """Python decodes a body in the charset of its sender, and ``punycode``
+    took 152 s at 512 KB."""
+    raw = (b'Content-Type: multipart/mixed; boundary="B"\r\n\r\n--B\r\n'
+           b"Content-Type: message/rfc822\r\nContent-Disposition: attachment\r\n"
+           b"Content-Transfer-Encoding: base64\r\n\r\n"
+           b"Content-Type: text/plain; charset=punycode\r\n\r\n\xe9 x-" + b"a" * 524_288
+           + b"\r\n--B--\r\n")
+    start = time.monotonic()
+    [got] = imap_mod._files_of_mail(raw, imap_mod._parse_as_import(raw), _wanted(raw))
+    assert got.startswith(b"Content-Type: text/plain; charset=punycode")
+    assert imap_mod._decode_body(b"x-" + b"a" * 524_288, "Punycode").startswith("x-aaa")
+    assert time.monotonic() - start < 30.0
 
 
 @pytest.mark.parametrize("name", list(MAILS))

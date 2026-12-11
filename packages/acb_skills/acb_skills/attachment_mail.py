@@ -17,8 +17,8 @@ parser, so the caps below stand IN FRONT of it:
   costs a frame and a test of each line, so this also bounds the depth.
 * A mail inside a mail is read to a depth of :data:`MAX_MAIL_DEPTH`. A deeper
   one is only named.
-* A charset that decodes in quadratic time is read as UTF-8
-  (:data:`_SLOW_CODECS`).
+* A charset that is not on the list of :data:`_MAIL_CODECS` is read as UTF-8.
+  A sender chooses it, and ``punycode`` decodes in quadratic time.
 
 Fence: ``tests/unit/test_attachment_mail.py``.
 """
@@ -37,6 +37,7 @@ from typing import Any
 
 from acb_skills.attachment_text import (
     MAX_EXTRACT_CHARS,
+    MAX_HTML_CHARS,
     AttachmentRefused,
     Extracted,
     _Deadline,
@@ -63,8 +64,12 @@ _SHOWN_HEADER = 2_000
 _SHOWN_NAME = 200
 _FEED_BYTES = 8 * 1024
 _EOL = re.compile(rb"\r\n|\r|\n")
-#: The codecs whose decode is quadratic. A sender chooses the charset.
-_SLOW_CODECS = frozenset({"punycode", "idna"})
+#: The codecs that a mail may name, by the name that Python gives each one.
+#: Each decodes in C, in linear time.
+_MAIL_CODECS = re.compile(
+    r"utf-(?:7|8|8-sig|16|16-le|16-be|32|32-le|32-be)|ascii|iso8859-\d{1,2}|cp\d{3,5}"
+    r"|koi8-[rtu]|kz1048|mac-[a-z]+|tis-620|ptcp154|gb2312|gbk|gb18030|hz|big5(?:hkscs)?"
+    r"|johab|(?:euc|shift|iso2022)_[a-z0-9_]+")
 #: The headers that the text shows, in this order.
 _SHOWN = ("From", "To", "Cc", "Date", "Subject")
 #: A file with none of these headers is no mail.
@@ -120,14 +125,12 @@ def _cut_lines(data: bytes) -> tuple[bytes, bool]:
 
 
 def _codec(name: str | None) -> str:
-    """A safe text codec for the charset *name* of a sender, else UTF-8."""
+    """The codec of the charset *name* of a sender, else UTF-8."""
     try:
-        found = codecs.lookup(name or "utf-8")
+        found = codecs.lookup(name or "utf-8").name
     except (LookupError, ValueError):
         return "utf-8"
-    if found.name in _SLOW_CODECS or not getattr(found, "_is_text_encoding", True):
-        return "utf-8"
-    return found.name
+    return found if _MAIL_CODECS.fullmatch(found) else "utf-8"
 
 
 def _words(value: str, limit: int) -> str:
@@ -138,7 +141,7 @@ def _words(value: str, limit: int) -> str:
         line = "".join(
             part if isinstance(part, str)
             else part.decode(_codec(charset) if charset else "raw-unicode-escape", "replace")
-            for part, charset in decode_header(line[:limit * 4]))
+            for part, charset in decode_header(line[:limit * 2]))
     line = " ".join(line.split())
     return line if len(line) <= limit else line[:limit] + "..."
 
@@ -181,9 +184,12 @@ def _inner(part: Message, deadline: _Deadline) -> Message:
     RFC 2046 gives such a part no base64, and some senders use it. The parser
     then reads the base64 text as the body of a mail with no header."""
     mail = part.get_payload(0)
-    if str(part.get("Content-Transfer-Encoding", "")).strip().lower() == "base64":
+    encoding = str(part.get("Content-Transfer-Encoding", "")).strip().lower()
+    if encoding == "base64" and not len(mail):
+        # ``decode=True`` gives the bytes. Without it, the parser decodes them
+        # in the charset that the sender names.
         try:
-            return _parse(base64.b64decode("".join(str(mail.get_payload()).split())), deadline)
+            return _parse(base64.b64decode(mail.get_payload(decode=True) or b""), deadline)
         except ValueError:  # it was no base64 (AttachmentRefused is one too)
             deadline.check()
     return mail
@@ -195,16 +201,18 @@ def _is_file(part: Message) -> bool:
             or disposition.startswith("attachment") or bool(_file_name(part)))
 
 
-def _decoded(part: Message) -> str:
-    """The text of a text part, in the charset that it names."""
+def _decoded(part: Message) -> tuple[str, bool]:
+    """The text of a text part, in the charset that it names, and whether a
+    cap cut it. The lines of a longer text would cost hundreds of MB."""
     raw = part.get_payload(decode=True)
     if not isinstance(raw, bytes):
-        return ""
+        return "", False
     try:
         charset = part.get_content_charset()
     except Exception:  # a broken charset parameter
         charset = None
-    return raw.decode(_codec(charset), "replace")
+    text = raw[:MAX_HTML_CHARS].decode(_codec(charset), "replace")
+    return text, len(raw) > MAX_HTML_CHARS
 
 
 class _Reader:
@@ -234,12 +242,12 @@ class _Reader:
                 self.add(f"{name}: {value}")
         plain: list[Message] = []
         html: list[Message] = []
-        inner: list[Message] = []
+        inner: list[tuple[Message, Message]] = []
         names: list[str] = []
         for part in _leaves(mail):
             self.deadline.check()
             if _is_mail(part):
-                inner.append(part)
+                inner.append((part, _inner(part, self.deadline)))
             elif _is_file(part):
                 name = _file_name(part)
                 if name:
@@ -248,8 +256,8 @@ class _Reader:
                 (html if part.get_content_type() == "text/html" else plain).append(part)
         # A mail past the depth is only named, as a file is.
         deep = depth >= MAX_MAIL_DEPTH
-        for part in inner:
-            subject = _header(_inner(part, self.deadline), "Subject")
+        for part, attached in inner:
+            subject = _header(attached, "Subject")
             names.append(_file_name(part) or (f"{subject}.eml" if subject else "attached.eml"))
         if names:
             more = len(names) - MAX_MAIL_FILES
@@ -257,25 +265,29 @@ class _Reader:
             self.add("Files in this mail: " + "; ".join(names))
         self.add("")
         self.body(plain, html)
-        for number, part in enumerate(inner, start=1):
+        for number, (_part, attached) in enumerate(inner, start=1):
             if deep or self.chars >= MAX_EXTRACT_CHARS:
                 self.stopped = True
                 return
             self.add(f"\n--- Attached mail {number} ---")
-            self.read(_inner(part, self.deadline), depth + 1)
+            self.read(attached, depth + 1)
 
     def body(self, plain: list[Message], html: list[Message]) -> None:
         """The plain text of the mail. With none, the text of its HTML."""
         words = False
         for part in plain:
             self.deadline.check()
-            text = "\n".join(line.rstrip() for line in _decoded(part).splitlines()).strip()
+            text, cut = _decoded(part)
+            self.stopped = self.stopped or cut
+            text = "\n".join(line.rstrip() for line in text.splitlines()).strip()
             if text:
                 words = True
                 self.add(text)
         for part in [] if words else html:
+            text, cut = _decoded(part)
+            self.stopped = self.stopped or cut
             try:
-                lines, stopped = html_to_lines(_decoded(part), self.deadline)
+                lines, stopped = html_to_lines(text, self.deadline)
             except AttachmentRefused:
                 raise
             except Exception:  # a broken HTML body keeps the headers of the mail
