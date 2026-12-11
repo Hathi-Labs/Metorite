@@ -761,12 +761,15 @@ def _announce_offenders(root: Path) -> set[str]:
     return found
 
 
-def test_only_the_parked_gate_sends_no_created_event() -> None:
+def test_only_three_callers_send_no_created_event() -> None:
     """``announce=False`` takes a task out of every automation, so only the
     parked gate may pass it, and the human step of STU-E4 (the same loop
-    reason: its task could start the workflow that made it). A ``**``
-    expansion counts as a pass too."""
+    reason: its task could start the workflow that made it). And a task from a
+    team chat (TC-6): its title can hold the words of a private group, and
+    each member with Workflows reads the payload of a run. A ``**`` expansion
+    counts as a pass too."""
     assert _announce_offenders(_ROOT) == {
+        "apps/services/gateway/gateway/routes/team_chats/my_day.py",
         "apps/services/gateway/gateway/routes/workflows/human_step.py",
         "apps/services/gateway/gateway/routes/workflows/park.py",
     }

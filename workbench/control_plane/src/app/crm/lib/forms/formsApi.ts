@@ -8,17 +8,20 @@
 // Each call goes through `call` of `../api`, so a refusal keeps
 // its status and its code. `formsErrors.ts` turns them into words.
 
+import { invalidate } from "@/lib/dataCache";
 import { call, listLeadPipelines, listOwners, listPipelines } from "../api";
 import type {
   Form,
   FormEmbed,
   FormFieldType,
   FormIn,
+  FormModuleMade,
   FormPage,
   FormTargetDef,
   FormTestResult,
   FormsApi,
   FormsLists,
+  PictureMade,
   SubmissionPage,
 } from "./types";
 
@@ -28,6 +31,11 @@ const post = <T,>(path: string) => call<T>(path, { method: "POST" });
 /** The server stores `textarea` as the `studio_fields` type `longText`. The UI says `textarea`. */
 function typeOf(value: string): FormFieldType {
   return (value === "longText" ? "textarea" : value) as FormFieldType;
+}
+
+/** A target with the field types in the words of the UI. */
+function shown(target: FormTargetDef): FormTargetDef {
+  return { ...target, fields: target.fields.map((f) => ({ ...f, types: f.types.map(typeOf) })) };
 }
 
 export function createFormsApi(): FormsApi {
@@ -46,6 +54,12 @@ export function createFormsApi(): FormsApi {
     remove: async (id) => {
       await call<void>(at(id), { method: "DELETE" });
     },
+    makeModule: async (id, body) => {
+      const made = await call<FormModuleMade>(`${at(id)}/module`, { method: "POST", body: JSON.stringify(body) });
+      // The rail of the CRM lists the modules.
+      invalidate("crm:modules");
+      return { ...made, target: shown(made.target) };
+    },
     embed: (id) => call<FormEmbed>(`${at(id)}/embed`),
     // Not `call`: the answer is a page and not JSON, and a preview changes
     // nothing, so it must not drop the counts of the saved views.
@@ -61,6 +75,8 @@ export function createFormsApi(): FormsApi {
       if (!res.ok || res.redirected || !html) throw new Error("The preview did not load.");
       return res.text();
     },
+    picture: (data, name) => call<PictureMade>("/forms/pictures", { method: "POST", body: JSON.stringify({ data, name }) }),
+    pictureNames: (ids) => call(`/forms/pictures?ids=${ids.map(encodeURIComponent).join(",")}`),
     submissions: (id, cursor) =>
       call<SubmissionPage>(`${at(id)}/submissions?detail=1${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`),
     test: (id, body) => call<FormTestResult>(`${at(id)}/test`, { method: "POST", body: JSON.stringify(body) }),
@@ -78,10 +94,7 @@ export function createFormsApi(): FormsApi {
         leadPipelines: leadPipelines ?? [],
         // Only a member can own a lead (422 `owner_not_member`).
         owners: owners.filter((o) => o.member),
-        targets: targets.items.map((t) => ({
-          ...t,
-          fields: t.fields.map((f) => ({ ...f, types: f.types.map(typeOf) })),
-        })),
+        targets: targets.items.map(shown),
       };
     },
   };

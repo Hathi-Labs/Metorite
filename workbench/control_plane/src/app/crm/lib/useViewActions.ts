@@ -18,6 +18,7 @@ import * as api from "./api";
 import { CrmError } from "./api";
 import {
   applyView,
+  cannotSave,
   captureView,
   clearFilters,
   deleteCopy,
@@ -31,7 +32,7 @@ import { invalidateViews, useCrmViews } from "./useSavedViews";
 export type ViewActionsInput = {
   scope: ViewEntity | null;
   view: CrmView;
-  /** The deal pipeline in effect, for a deals view. */
+  /** The pipeline in effect: of the deals, or of the leads (CRM-M4b). */
   pipelineId: string | null;
   /** The columns this browser keeps for the default view, or null. */
   defaultColumns: string[] | null;
@@ -116,8 +117,9 @@ export function useViewActions({
       go(saved ? applyView(saved) : defaultViewOf(view));
     },
     save: async (name, shared) => {
-      // A relation filter or a CRM Home filter (AH-5): a view cannot hold it.
-      if (!scope || listOnly(view)) return;
+      // A relation filter or a CRM Home filter (AH-5): a view cannot hold it. Nor the
+      // default lead list (CRM-M4b).
+      if (!scope || cannotSave(view)) return;
       await run(async () => {
         const state = captureView(view, columns, pipelineId);
         const made = await api.createView({ entity: scope, name, shared, ...state });
@@ -128,7 +130,7 @@ export function useViewActions({
       }, "The view was not saved.");
     },
     update: async () => {
-      if (!active || listOnly(view)) return;
+      if (!active || cannotSave(view)) return;
       await run(async () => {
         await api.patchView(active.id, captureView(view, columns, pipelineId));
         invalidateViews();

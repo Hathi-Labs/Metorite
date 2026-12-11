@@ -25,16 +25,21 @@ import { useToast } from "@/components/ui/Toast";
 import { useFrontendTool } from "@/hooks/useFrontendTool";
 import { useAssistantFacts } from "@/lib/shell/assistant";
 import { formsAssistantFacts } from "../../lib/forms/assistantFacts";
-import { newerDetail, OPEN_FORM_TOOL, openFormPlan } from "../../lib/forms/followServer";
+import { newerDetail, OPEN_FORM_TOOL, openFormPlan, startSide } from "../../lib/forms/followServer";
 import type { FormsGate } from "../../lib/forms/formsFlag";
 import { getFormsApi } from "../../lib/forms/formsApi";
 import { codeOfError, FORM_GONE, formsErrorMessage, PRIVACY_CODE } from "../../lib/forms/formsErrors";
 import { formsDirty } from "../../lib/forms/leaveGuard";
 import type { RowAction } from "../../lib/forms/listModel";
+import { makeModuleOf, withTarget, type NewModuleAsk } from "../../lib/forms/moduleFromForm";
+import { type moduleBody } from "../../lib/ownModules";
 import { publishWords } from "../../lib/forms/publishWords";
 import type { Form, FormIn, FormSummary, FormsLists } from "../../lib/forms/types";
 import { closeForm, NEW_FORM, openForm, selectFormTab, type CrmView } from "../../lib/urlState";
+import { CrmError } from "../../lib/api";
+import type { CreateRefusal } from "../NewModuleDialog";
 import FormEditor, { CLOSE_WORDS, type StatusAction } from "./FormEditor";
+import FormModuleDialog from "./FormModuleDialog";
 import FormsList from "./FormsList";
 
 export const GATE_LINES: Record<"mirror" | "off", { message: string; hint: string }> = {
@@ -48,21 +53,35 @@ export const GATE_LINES: Record<"mirror" | "off", { message: string; hint: strin
   },
 };
 
+/** The answer of the "New module" dialog when someone else saved the form. */
+export const VERSION_WORDS = "Someone else saved this form. Close this window and look at their changes, then try again.";
+
 export const STATUS_DONE: Record<StatusAction, string> = { publish: "Form is live", pause: "Form paused", close: "Form closed" };
 
 /** The list row of a full form. The 7 day count comes from the list only. */
 function rowOf(form: Form, old?: FormSummary): FormSummary {
   const { id, name, target, status, updated_at } = form;
-  return { id, name, target, status, updated_at, submissions_7d: old?.submissions_7d ?? 0 };
+  return {
+    id, name, target, status, updated_at,
+    submissions_7d: old?.submissions_7d ?? 0,
+    submissions_total: form.submissions_total,
+    seen_host: form.seen_on?.[0]?.host ?? null,
+  };
 }
 
 export default function FormsSection({
   gate,
+  landing = false,
+  canMakeModule = false,
   view,
   onNavigate,
   reloadToken = 0,
 }: {
   gate: FormsGate;
+  /** `form_landing` of `GET /crm/mode`: the Page card shows (WF-4). */
+  landing?: boolean;
+  /** The member may make a module (`makeModuleOffered`), so "Where do submissions go?" offers one (WF-2d). */
+  canMakeModule?: boolean;
   view: CrmView;
   /** Push a view, or replace the address when `replace` is true. */
   onNavigate: (next: CrmView, replace?: boolean) => void;
@@ -83,6 +102,22 @@ export default function FormsSection({
   const on = gate === "on";
   // The form that a publish from the list refused for its privacy contact.
   const [contactFor, setContactFor] = useState<string | null>(null);
+
+  // The form that the chat opened last. The editor of that form starts on the Preview in a narrow pane.
+  const [chatOpened, setChatOpened] = useState<string | null>(null);
+
+  // WF-2d: the form that "New module" was picked in, and the version that the dialog saved.
+  const [making, setMaking] = useState<NewModuleAsk | null>(null);
+  const [makingNow, setMakingNow] = useState(false);
+  const [madeForm, setMadeForm] = useState<Pick<Form, "id" | "version"> | null>(null);
+  // The dialog is for one form. Another form in the URL closes it. The draft that this flow
+  // makes is the same form, so it stays.
+  useEffect(() => {
+    setMaking((was) => {
+      if (!was) return was;
+      return view.form === (was.form ? was.form.id : NEW_FORM) ? was : null;
+    });
+  }, [view.form]);
 
   const [attempt, setAttempt] = useState(0);
   const retry = () => {
@@ -154,6 +189,7 @@ export default function FormsSection({
     handler: (args) => {
       const plan = openFormPlan(args, { on, openId, dirty: formsDirty() });
       if ("stay" in plan) return plan.stay;
+      setChatOpened(plan.open);
       onNavigate(openForm(view, plan.open));
       return "opened";
     },
@@ -194,6 +230,42 @@ export default function FormsSection({
     return out;
   }
 
+  /**
+   * Make the module of the dialog, and send the answers of the form there (WF-2d). A form that nobody saved
+   * yet is saved as a draft first (`makeModuleOf`).
+   */
+  async function makeModule(body: ReturnType<typeof moduleBody>): Promise<CreateRefusal | null> {
+    if (!making) return null;
+    const api = getFormsApi();
+    setMakingNow(true);
+    let form = making.form;
+    try {
+      const made = await makeModuleOf(api, making, body, (draft) => {
+        form = adopt(draft);
+        setMaking({ form: draft, model: making.model, dirty: false });
+        onNavigate(openForm(view, draft.id), true);
+      });
+      setLists((was) => (was ? withTarget(was, made.target) : was));
+      setMadeForm(made.form);
+      adopt(made.form);
+      setMaking(null);
+      say(`Made ${made.target.label}. This form sends its answers there.`);
+      return null;
+    } catch (e) {
+      // Show the newer version of the form behind the dialog, so the next try starts from it.
+      if (codeOfError(e) === "version_conflict" && form) {
+        const id = form.id;
+        void api.get(id).then((read) => setDetail((was) => newerDetail(was, read))).catch(() => undefined);
+        return { message: VERSION_WORDS };
+      }
+      // The server says it in plain words, and it names the part.
+      const said = e instanceof CrmError && e.status < 500 && e.status !== 404 ? e.message : formsErrorMessage(e);
+      return { message: said, field: e instanceof CrmError ? (e.field ?? null) : null };
+    } finally {
+      setMakingNow(false);
+    }
+  }
+
   /** Ask before a publish, with what the form does now (WF-6a). The row of the list does not hold it. */
   async function askPublish(row: FormSummary) {
     try {
@@ -208,6 +280,7 @@ export default function FormsSection({
     if (!row) return;
     // Open from a fresh read, so the editor holds the newest version.
     if (action === "edit" || action === "embed") {
+      setChatOpened(null);
       setDetail(null);
       return onNavigate(openForm(view, id, action === "embed" ? "embed" : "edit"));
     }
@@ -269,7 +342,7 @@ export default function FormsSection({
         open={asking?.kind === "publish"}
         title="Go live?"
         subject={asking?.row.name}
-        body={asking?.kind === "publish" ? publishWords(asking.form) : ""}
+        body={asking?.kind === "publish" ? publishWords(asking.form, landing) : ""}
         confirmLabel="Go live"
         confirmVariant="primary"
         icon="Radio"
@@ -325,15 +398,22 @@ export default function FormsSection({
         <FormEditor
           key={view.form}
           form={current}
+          landingOn={landing}
           lists={lists}
           tab={view.formTab ?? "edit"}
           onTab={(tab) => onNavigate(selectFormTab(view, tab), true)}
           contactRefused={contactFor === view.form}
+          startOn={startSide(chatOpened, isNew ? null : view.form)}
           onBack={() => {
+            setChatOpened(null);
             setContactFor(null);
             setDetail(null);
             onNavigate(closeForm(view));
           }}
+          onSayGone={(words) => say(words, "error")}
+          onSeen={(id, seen) =>
+            setRows((all) => all?.map((r) => (r.id === id ? { ...r, seen_host: seen[0]?.host ?? null } : r)) ?? all)
+          }
           onSave={async (input: FormIn, version: number | null) => {
             const api = getFormsApi();
             if (!current || version === null) {
@@ -352,6 +432,8 @@ export default function FormsSection({
           }
           onReload={async () => adopt(await getFormsApi().get(view.form as string))}
           onApproveMail={async (version) => adopt(await getFormsApi().approveMail(view.form as string, version))}
+          onNewModule={canMakeModule ? setMaking : undefined}
+          madeVersion={madeForm?.id === view.form ? madeForm.version : null}
           onRotate={async () => {
             const api = getFormsApi();
             const id = view.form as string;
@@ -360,6 +442,7 @@ export default function FormsSection({
             return adopt(await api.get(id));
           }}
         />
+        <FormModuleDialog ask={making} lists={lists} saving={makingNow} onClose={() => setMaking(null)} onMake={makeModule} />
         {dialogs}
       </>
     );

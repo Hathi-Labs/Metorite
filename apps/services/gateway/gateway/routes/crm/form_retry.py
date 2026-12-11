@@ -53,7 +53,7 @@ _log = get_logger("gateway.crm.form_retry")
 KIND = public_form.RETRY_KIND
 #: What the kind may do (BR-7a).
 POLICY = (
-    "UX-1b: finds or makes the CRM lead or deal of ONE stored form submission, "
+    "UX-1b: finds or makes the CRM lead, deal or module record of ONE stored form submission, "
     "through the form target's create, as the door does. Only an org on "
     "CRM_FORMS_ORGS in Native mode, for a submission under 1 hour old. Acts "
     "only on a retrying row, under the form lock. Never more than one record"
@@ -114,7 +114,7 @@ async def retry(org: str, payload: dict[str, Any], claim: queue.Claim) -> None:
     if result.state == "done" and made is not None and form is not None:
         await core_events.emit_form_submitted(
             str(org), str(form.id), str(form.target), made.record_kind, made.record_id,
-            made.outcome, result.tag)
+            made.outcome, result.tag, made.new)
 
 
 def register_jobs(*, replace: bool = False) -> None:

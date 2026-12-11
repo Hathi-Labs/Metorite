@@ -802,7 +802,7 @@ html[data-look="glass"][data-brand="aroh"].light {
   }
   /* The icon tile: an accent glyph on a neutral tile. The tile is close to
      the card under it (and equal to a raised card in dark mode), so a 1 px
-     inner line of the card colour gives it its edge. The line is inside, so
+     inner line of the line colour gives it its edge. The line is inside, so
      the tile keeps its size. */
   html[data-brand="aroh"] .aroh-icon-tile {
     display: grid;
@@ -3701,6 +3701,14 @@ html[data-look="glass"] nav[data-more-above][data-more-below] {
   }
 }
 
+/* The CRM won and lost lane (CRM tidy 3a): narrow, dashed, no fill. It is a place to
+   drop a card. The CRM board marks its own lane, and the shared lane is not changed. */
+[data-quiet-lane] {
+  width: 14rem;
+  border-style: dashed;
+  background-color: transparent;
+}
+
 /* ── DESIGN REFRESH, stage 8c: the CRM page (AROH-8, task 4947) ──────────
    `crm/page.tsx` sets `data-design-refresh="crm"` on its page root, and
    marks the body row and the rail of views. `FilterBar.tsx` marks its root.
@@ -3745,6 +3753,13 @@ html[data-refresh] [data-design-refresh="crm"] [data-rf-crm-filters] {
 html[data-refresh] [data-design-refresh="crm"] [data-rf-crm-lane] {
   border-color: transparent;
   background: color-mix(in srgb, var(--rf-card-line) 30%, transparent);
+}
+/* The won and lost lane keeps its dashed edge and no fill: it is a place to drop. */
+html[data-refresh] [data-design-refresh="crm"] [data-rf-crm-lane][data-quiet-lane] {
+  border-color: var(--border);
+  border-style: dashed;
+  background: transparent;
+  width: 14rem;
 }
 html[data-refresh] [data-design-refresh="crm"] [data-rf-crm-lane] > header > span[title] {
   font-size: 0.875rem;

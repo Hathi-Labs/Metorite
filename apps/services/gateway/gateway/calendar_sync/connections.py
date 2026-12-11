@@ -68,12 +68,17 @@ _DELETE_EXTERNAL_SQL = (
     "DELETE FROM calendar_entries WHERE organization_id = CAST(:org AS uuid) "
     "AND connection_id = CAST(:id AS uuid) AND kind = 'external'")
 
+#: Step 2 of §8.1 item 3. A meeting that waits to send names the account in
+#: ``push_connection_id`` only (MEET-1, migration 699), so the step also
+#: matches it, and clears it (§8.5 rule 12).
 _CLEAR_OWN_SQL = (
     "UPDATE calendar_entries SET connection_id = NULL, external_id = NULL, "
     "etag = NULL, external_url = NULL, push_to_provider = NULL, "
-    "provider_sync_state = NULL, provider_sync_error = NULL, updated_at = now() "
+    "provider_sync_state = NULL, provider_sync_error = NULL, "
+    "push_connection_id = NULL, call_kind = NULL, updated_at = now() "
     "WHERE organization_id = CAST(:org AS uuid) "
-    "AND connection_id = CAST(:id AS uuid) AND kind <> 'external'")
+    "AND (connection_id = CAST(:id AS uuid) OR push_connection_id = CAST(:id AS uuid)) "
+    "AND kind <> 'external'")
 
 _COUNT_SQL = (
     "SELECT connection_id, count(*) AS n FROM calendar_entries "
@@ -126,7 +131,19 @@ async def fresh_credential(
         refresh=provider.refresh, needs_refresh=provider.needs_refresh,
         now=lambda: datetime.now(UTC),
         scope_kind=store.SCOPE_MEMBER, member_email=conn.member_email,
+        connection_id=conn.id,  # CE-10i-2: never by provider, see shared_token
     )
+
+
+def account_id(conn: store.Connection) -> str:
+    value = conn.provider_meta.get(META_ACCOUNT_ID)
+    return value if isinstance(value, str) else ""
+
+
+def account_address(conn: store.Connection) -> str:
+    """The lower-case address of the account, or ''."""
+    value = conn.provider_meta.get(META_ACCOUNT_EMAIL)
+    return value.strip().lower() if isinstance(value, str) else ""
 
 
 def cursor(conn: store.Connection) -> str | None:
@@ -306,8 +323,7 @@ async def purge_calendar_member(db: Any, org: str, email: str) -> int:
         await store.lock_by_id(db, org, conn.id)
         await db.execute(text(_DELETE_EXTERNAL_SQL), {"org": org, "id": conn.id})
         await db.execute(text(_CLEAR_OWN_SQL), {"org": org, "id": conn.id})
-        await store.delete(db, org, conn.provider, OWNING_APP,
-                           scope_kind=store.SCOPE_MEMBER, member_email=conn.member_email)
+        await store.delete_by_id(db, org, conn.id)
         count += 1
     if count:
         _log.info("calendar_sync.connections_purged", organization_id=org, count=count)

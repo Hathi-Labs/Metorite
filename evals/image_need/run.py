@@ -95,15 +95,18 @@ def request_problems(case: Case, model: ReplyModel, *, image_on: bool = True) ->
         problems.append(f"{case.id}: the first request does not offer {hs.TOOL}")
     if not image_on and hs.TOOL in tools:
         problems.append(f"{case.id}: the first request offers {hs.TOOL} with the flag off")
-    from acb_skills.addendum import IMAGE_CALL_RULE
+    from acb_skills.addendum import IMAGE_CALL_RULE, IMAGE_CALL_RULE_OCR
+    from acb_skills.attachment_ocr import ocr_words
 
+    # The rule has two forms, and ATTACHMENT_OCR picks one (task 6040).
+    rule = ocr_words(IMAGE_CALL_RULE, IMAGE_CALL_RULE, IMAGE_CALL_RULE_OCR)
     # The one assistant reads no addendum for this tool. The rule reaches the
     # model in the description of the tool, which is the docstring (§31.5).
     described = " ".join(
         str((t.get("function") or t).get("description") or "")
         for t in first.get("tools") or []
         if (t.get("function") or t).get("name") == hs.TOOL)
-    if image_on and _flat(IMAGE_CALL_RULE) not in _flat(described):
+    if image_on and _flat(rule) not in _flat(described):
         problems.append(f"{case.id}: the tool description does not hold the image call rule")
     text = _flat(" ".join(
         str(m.get("content") if isinstance(m.get("content"), str) else json.dumps(m.get("content")))

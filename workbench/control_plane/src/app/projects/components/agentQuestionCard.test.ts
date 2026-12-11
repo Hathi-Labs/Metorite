@@ -23,7 +23,7 @@ import { describe, expect, it, vi } from "vitest";
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }) }));
 
-import { questionActivity, questionsPage } from "../lib/agentQuestions";
+import { goneOfRow, questionActivity, questionsPage } from "../lib/agentQuestions";
 import {
   AGENT_IMAGES_MAX,
   type AgentActivity,
@@ -40,6 +40,7 @@ import {
   REMOVED_TEXT,
   REMOVED_TIP,
 } from "./AgentImageStrip";
+import { AgentPill } from "./AgentPill";
 import { AgentQuestionCard, type AgentQuestionCardProps } from "./AgentQuestionCard";
 import { AttachmentViewer, ImageStage, SWIPE_MIN_PX, neighbours } from "./AttachmentViewer";
 
@@ -103,7 +104,9 @@ describe("an open question", () => {
   });
 
   it("offers a free-text field beside the options", () => {
-    expect(html).toContain("<textarea");
+    // ASK-2 (task 5888): "Something else…" opens the line.
+    expect(html).toContain("data-elicitation-other");
+    expect(html).toContain("Something else…");
   });
 
   it("names the agent in the line beside Submit", () => {
@@ -152,8 +155,89 @@ describe("a question that nobody can answer (SW-121e2)", () => {
       fileURLToPath(new URL("./AgentRunPanel.tsx", import.meta.url)),
       "utf8",
     );
-    expect(panel).toContain("goneAddressee(run.open_elicitation, elicitation, activities)");
+    expect(panel).toContain("goneAddressee(live.open_elicitation, elicitation, activities)");
     expect(panel).toContain("addresseeGone={");
+  });
+});
+
+describe("the Questions list is the second host of the gone line (SW-121e3)", () => {
+  const source = (name: string) =>
+    readFileSync(fileURLToPath(new URL(name, import.meta.url)), "utf8");
+
+  it("passes the server's key to the card, and draws the gone line with no control", () => {
+    const view = source("./QuestionsView.tsx");
+    expect(view).toContain("addresseeGone={goneOfRow(row)}");
+    expect(view).toContain("whyTag(row.why, row.addressee, row.addressee_gone === true)");
+    const [row] = questionsPage({
+      rows: [{
+        run_id: "r1", activity_id: "a1", task_id: "t1", task_title: "T",
+        question: { body: "Which database?", options: [{ label: "pg" }] },
+        can_answer: true, why: "asked_you", addressee_gone: true,
+        addressee: { name: "Lena Berg", is_you: false },
+      }],
+    }).rows;
+    const html = draw({ canAnswer: row.can_answer, addresseeGone: goneOfRow(row) });
+    expect(html).toContain("data-agent-question-gone");
+    expect(html).toContain("Lena can no longer open this task. The agent must ask again.");
+    expect(html).not.toContain('data-elicitation-card="open"');
+    expect(html).not.toContain("<textarea");
+  });
+
+  it("the pill of the task panel reads the run's key, and the run panel merges it", () => {
+    const pill = (task: Record<string, unknown>) =>
+      renderToStaticMarkup(
+        createElement(AgentPill, {
+          state: task.agent_state as string,
+          size: "sm",
+          memberEmail: task.agent_member_email as string,
+          viewerEmail: "ravi@example.com",
+          gone: task.agent_addressee_gone === true,
+        }),
+      );
+    const row = { agent_state: "awaiting", agent_member_email: "ravi@example.com" };
+    // A gone run: neither "Needs you" nor "Waiting for".
+    for (const viewer of ["ravi@example.com", "other@example.com"]) {
+      const html = renderToStaticMarkup(
+        createElement(AgentPill, {
+          state: "awaiting", memberEmail: "ravi@example.com", viewerEmail: viewer, gone: true,
+        }),
+      );
+      expect(html).toContain("Ask again");
+      expect(html).not.toContain("Needs you");
+      expect(html).not.toContain("Waiting for");
+    }
+    // Flag off, no key: the pill reads as on main.
+    expect(pill(row)).toContain("Needs you");
+    expect(pill({ ...row, agent_addressee_gone: false })).toContain("Needs you");
+    expect(pill({ ...row, agent_member_email: "lena@example.com" })).toContain("Waiting for");
+    // The hosts: the run panel reports the fact, the task panel keeps it in
+    // its own state, and the task row (a save replaces it) never holds it.
+    const panel = source("./TaskPanel.tsx");
+    expect(panel).toContain("gone={gone.id === task.id && gone.gone}");
+    expect(panel).toContain("onRunGone={(id, g) => setGone({ id, gone: g })}");
+    expect(source("./TaskBody.tsx")).toContain("onRunGone={onRunGone}");
+    const run = source("./AgentRunPanel.tsx");
+    expect(run).toContain("useRunGone(run, task.id, enabled === true, onRunGone)");
+    const hook = source("./useRunGone.ts");
+    expect(hook).toContain("goneReport(() => callback.current, taskId, gone)");
+    // No DOM test tool runs an effect here, so the wiring is pinned: the task
+    // id is a dependency, and an effect (never a render) writes the ref.
+    expect(hook).toContain("[gone, taskId]);");
+    expect(hook).toMatch(/useEffect\(\(\) => \{\s*callback\.current = onRunGone;\s*\}, \[onRunGone\]\);/);
+    expect(hook.match(/callback\.current = /g)).toHaveLength(1);
+    // The longer gone title wraps. The live title keeps its one line.
+    expect(run).toContain("wrap={asking && gone !== null}");
+    expect(run).toContain("BLOCK_COPY.asksAgain(who)");
+    for (const text of [panel, run, source("../lib/api.ts")]) {
+      expect(text).not.toContain("agent_addressee_gone");
+    }
+  });
+
+  it("offers no stand-in button on a gone question", () => {
+    const onStandIn = vi.fn();
+    expect(draw({ onStandIn })).toContain("data-stand-in-card-action");
+    expect(draw({ onStandIn, addresseeGone: "Lena" })).not.toContain("data-stand-in-card-action");
+    expect(draw({ onStandIn, addresseeGone: "" })).not.toContain("data-stand-in-card-action");
   });
 });
 
@@ -263,7 +347,7 @@ describe("one component, no copy", () => {
   });
 
   it("the run panel reads can_answer off the run, and reads an absent flag as true", () => {
-    expect(panel).toContain("run.can_answer !== false");
+    expect(panel).toContain("live.can_answer !== false");
   });
 
   it("a failed send resets the exit gate and never remounts the card", () => {

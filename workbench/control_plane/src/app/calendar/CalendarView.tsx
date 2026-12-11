@@ -62,12 +62,22 @@ import { EndOfDayReview } from "./components/EndOfDayReview";
 import { ScheduleSheet } from "./components/ScheduleSheet";
 import { PlanDayPanel } from "./components/PlanDayPanel";
 import { CalendarSettings } from "./components/CalendarSettings";
-import { CalendarConnectPrompt, CalendarConnectReturn } from "./components/CalendarConnections";
+import { CalendarConnectReturn } from "./components/CalendarConnections";
+import { useCalendarConnections } from "./lib/useCalendarConnect";
+import { showsPrompt } from "./lib/calendarConnections";
+import { NoticeLine } from "./components/NoticeLine";
+import { inviteNotice, overdueWords, type Notice } from "./lib/notices";
 import type { ReturnNotice } from "./lib/calendarConnections";
 import { TimeGrid } from "./components/TimeGrid";
 import { MonthGrid } from "@/components/calendar/MonthGrid";
 import { monthEventsForDay, openMonthEvent } from "./lib/gridAdapter";
 import { UnscheduledRail } from "./components/UnscheduledRail";
+import { SidePanel, type SideTab } from "./components/SidePanel";
+import { BarMenu } from "./components/BarMenu";
+import { DateMenu } from "./components/DateMenu";
+import { dayKeyOf, newRows, planRows } from "./lib/calendarBar";
+import { CalendarsTab, TASKS_KEY } from "./components/CalendarsTab";
+import { useHiddenCalendars } from "./lib/hiddenCalendars";
 import { CalendarDeepLink } from "./components/CalendarDeepLink";
 import { scrollTopFor, type CalendarLink, type ClockTime } from "./lib/calendarLink";
 import { ReminderFormModal, type ReminderFormValue } from "./components/ReminderFormModal";
@@ -88,8 +98,15 @@ import {
 } from "./lib/reminders";
 import { calendarEventsOn } from "@/lib/shell/calendarEventsFlag";
 import { ExternalSheet } from "./components/ExternalSheet";
-import { NewInvites } from "./components/NewInvites";
+import { useNewInvites } from "./components/NewInvites";
+import { whenWords } from "./lib/externalEntries";
 import { useExternalEntries, visibleWindow } from "./lib/useExternalEntries";
+import { NewEventModal } from "./components/NewEventModal";
+import { useCreatedEvents } from "./lib/useCreatedEvents";
+import ConfirmDialog from "@/components/ui/ConfirmDialog";
+import { changeConfirm, movePatch, movedView, type MeetingPatch } from "./lib/meetingChange";
+import type { ExternalView } from "./lib/externalEntries";
+import { defaultWhen } from "@/lib/reminderClock";
 import { runReminderAct } from "@/lib/shell/reminderOpen";
 import { ShellJob } from "@/lib/shell/doJob";
 import { browserTimeZone } from "@/app/tasks/lib/utils";
@@ -131,6 +148,9 @@ export function CalendarView() {
   // "replan" reorganizes the rest of today's flexible blocks from now. null = shut.
   const [planMode, setPlanMode] = useState<null | "plan" | "replan">(null);
   const [reviewOpen, setReviewOpen] = useState(false);
+  // "New > Task" asks the side panel for its To schedule tab.
+  const [sideAsk, setSideAsk] = useState<SideTab | null>(null);
+  const [sideAskKey, setSideAskKey] = useState(0);
   // Mobile / tap-to-schedule sheet. `at` set ⇒ a tapped slot (schedule at that
   // exact time); absent ⇒ opened from the FAB (auto-place into the first free
   // slot of `day`). The rail is desktop-only, so this is the phone path.
@@ -148,18 +168,62 @@ export function CalendarView() {
   const remZone = gridZone(browserTimeZone());
   // Google and Outlook events (CE-5a). Flag off: no read, an empty list.
   const [externalId, setExternalId] = useState<string | null>(null);
-  const { views: externals, note: externalNote, declined, refresh: readExternals, served: invitesServed } = useExternalEntries(
+  // The calendars that this device hides (CAL-UX-4). No API: the sync goes on.
+  const { hidden: hiddenCalendars, toggle: toggleCalendar } = useHiddenCalendars();
+  const { views: read, all: readAll, note: externalNote, showDeclined, setShowDeclined, refresh: readExternals, served: invitesServed } = useExternalEntries(
     mode === "month"
       ? visibleWindow(startOfMonthGrid(anchor), addDays(startOfMonthGrid(anchor), 42))
       : mode === "week"
         ? visibleWindow(startOfWeek(anchor), addDays(startOfWeek(anchor), 7))
         : visibleWindow(anchor, addDays(anchor, 1)),
+    hiddenCalendars,
+  );
+  // "My tasks" unticked: the blocks of tasks leave the grid, and the list keeps them.
+  const gridItems = useMemo(
+    () => (hiddenCalendars.has(TASKS_KEY) ? items.filter((i) => !i.scheduledStart) : items),
+    [items, hiddenCalendars],
+  );
+  // My own events (MEET-2): drawn at once, with the state of their send. The window of New event.
+  const sayEvent = useCallback(
+    (variant: "success" | "error", title: string) => toast.show({ key: "calendar-event", variant, title }),
+    [toast],
+  );
+  const {
+    views: externals,
+    create: createEvent,
+    retry: retryEvent,
+    change: changeMeeting,
+    cancel: cancelMeeting,
+    preview: previewMeeting,
+    unpreview: unpreviewMeeting,
+  } = useCreatedEvents(read, readExternals, sayEvent);
+  // MEET-3: the change window of a sent meeting, and the confirm of a drag.
+  const [editMeeting, setEditMeeting] = useState<ExternalView | null>(null);
+  const [moveAsk, setMoveAsk] = useState<{ view: ExternalView; patch: MeetingPatch } | null>(null);
+  // A hidden calendar still holds my time, so the clash line of both windows reads it.
+  const eventsOfMyTime = [...externals, ...readAll.filter((a) => !a.declined && !externals.some((x) => x.id === a.id))];
+  const [newEvent, setNewEvent] = useState<{ date: string; time: string } | null>(null);
+  const eventsOffered = calendarEventsOn() && invitesServed;
+  const openNewEvent = (at?: Date) =>
+    setNewEvent(at ? wallInputs(at.getTime(), remZone) : defaultWhen(Date.now(), remZone));
+  const copyCallLink = useCallback(
+    async (url: string) => {
+      try {
+        await navigator.clipboard.writeText(url);
+        sayEvent("success", "Link copied");
+      } catch {
+        sayEvent("error", "Could not copy the link. Open the event and copy it by hand.");
+      }
+    },
+    [sayEvent],
   );
   const externalOpen = externalId ? externals.find((x) => x.id === externalId) : undefined;
   const [remForm, setRemForm] = useState<{ mode: "new"; title?: string } | { mode: "move"; id: string } | null>(null);
   // `/calendar?reminder=<id>` (RX-2): the Reminders panel marks this row.
   const [markReminder, setMarkReminder] = useState<string | null>(null);
   const [remSheet, setRemSheet] = useState(false);
+  // The phone has no side panel, so its Calendars list opens as a sheet (CAL-UX-5).
+  const [calSheet, setCalSheet] = useState(false);
   // The flag turned off (list "absent"): close the forms and the sheet.
   if (!remShown && remList.status === "absent" && (remForm || remSheet)) {
     setRemForm(null);
@@ -584,6 +648,13 @@ export function CalendarView() {
     );
   };
 
+  // The days of the small month that hold something.
+  const markedDays = useMemo(() => {
+    const out = new Set<string>();
+    for (const i of items) if (i.scheduledStart) out.add(dayKeyOf(new Date(i.scheduledStart)));
+    return out;
+  }, [items]);
+
   const step = (dir: 1 | -1) =>
     pickAnchor(
       mode === "month"
@@ -626,98 +697,49 @@ export function CalendarView() {
     </div>
   );
 
-  // The day's tools: due soon, the rituals, the planner, the settings and
-  // the mode switch. The settings popover anchors to the box that holds them.
-  // Due soon, Start day, Review and "Fit what's left" show their words from
-  // 2xl only, so the common 1280 to 1440 case stays one clean row with every
-  // tool up. Each keeps its icon, its aria-label and its title. Narrower than
-  // that, the app bar wraps its tools to a second line (`AppTopBar`).
+  // The bar's right side (CAL-UX-2): "Plan my day" and "New" are menus, then
+  // the Day, Week and Month switch and the settings. Each tool has words. The
+  // "due soon" count stands in the side panel. The settings popover anchors to
+  // the box that holds them.
+  const pickPlan = (id: string) => {
+    if (id === "start") setStartupOpen(true);
+    else if (id === "rebuild") setPlanMode("plan");
+    else if (id === "fit") setPlanMode("replan");
+    else if (id === "review") setReviewOpen(true);
+  };
+  const pickNew = (id: string) => {
+    if (id === "event") openNewEvent();
+    else if (id === "reminder") setRemForm({ mode: "new" });
+    else if (id === "task") {
+      if (isMobile) setSheet({ day: mode === "week" ? startOfWeek(anchor) : anchor });
+      else {
+        setSideAsk("schedule");
+        setSideAskKey((n) => n + 1);
+      }
+    }
+  };
   const dayTools = (
     <>
-      {dueSoon.length > 0 && (
-        <span
-          title={`${dueSoon.length} unscheduled task(s) due within 2 weeks`}
-          className="inline-flex items-center gap-1 whitespace-nowrap rounded-full bg-warning/15 px-2 py-0.5 text-[11px] font-medium text-warning"
-        >
-          <Icon name="AlertTriangle" className="h-3 w-3" />
-          {dueSoon.length}
-          <span className="sr-only 2xl:not-sr-only">due soon</span>
-        </span>
+      {isMobile && (
+        <Button variant="secondary" size="none" radius="keep" layout="" type="button" aria-haspopup="dialog" onClick={() => setCalSheet(true)} className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 py-1.5 text-xs font-medium">
+          <Icon name="CalendarDays" className="h-3.5 w-3.5" />
+          Calendars
+        </Button>
       )}
-      {/* (Re)start the day — the ritual is never locked out: skipped the
-          morning banner, or want to re-pick the One Thing? Run it again. */}
-      {!dayClosed && (
-        <button
-          type="button"
-          onClick={() => setStartupOpen(true)}
-          title="Start (or restart) your day — breathe · review · commit the One Thing"
-          aria-label="Start day"
-          className="tech-transition inline-flex items-center gap-1.5 rounded-md bg-secondary px-2.5 py-1.5 text-xs font-medium text-muted-foreground hover:bg-secondary/70 hover:text-foreground"
-        >
-          <Icon name="Sun" className="h-3.5 w-3.5" />
-          <span className="hidden 2xl:inline">Start day</span>
-        </button>
-      )}
-      {hasTodayActivity && (
-        <button
-          type="button"
-          onClick={() => setReviewOpen(true)}
-          title="End-of-day review — what got done, what carries forward, estimate accuracy"
-          aria-label="Review"
-          className="tech-transition inline-flex items-center gap-1.5 rounded-md bg-secondary px-2.5 py-1.5 text-xs font-medium text-muted-foreground hover:bg-secondary/70 hover:text-foreground"
-        >
-          <Icon name="ClipboardCheck" className="h-3.5 w-3.5" />
-          <span className="hidden 2xl:inline">Review</span>
-        </button>
-      )}
-      {canReplan && (
-        <button
-          type="button"
-          onClick={() => setPlanMode("replan")}
-          title="Fit what's left: reshuffle today's not-done tasks into the time you have left, and move anything that no longer fits back to your list. Adds no new tasks."
-          aria-label="Fit what's left"
-          className="tech-transition inline-flex items-center gap-1.5 rounded-md bg-secondary px-2.5 py-1.5 text-xs font-medium text-muted-foreground hover:bg-secondary/70 hover:text-foreground"
-        >
-          <Icon name="CalendarClock" className="h-3.5 w-3.5" />
-          <span className="hidden 2xl:inline">Fit what&apos;s left</span>
-        </button>
-      )}
-      <button
-        type="button"
-        onClick={() => setPlanMode("plan")}
-        title="Rebuild my day: reshuffle what's on your calendar into the time left, trim the overflow back to your list, and fill any remaining room from My tasks."
-        className="tech-transition inline-flex items-center gap-1.5 rounded-md bg-primary/10 px-2.5 py-1.5 text-xs font-medium text-primary hover:bg-primary/20"
-      >
-        <Icon name="Wand2" className="h-3.5 w-3.5" />
-        <span className="hidden sm:inline">Rebuild my day</span>
-      </button>
-      {remShown && !isMobile && (
-        <button
-          type="button"
-          onClick={() => setRemForm({ mode: "new" })}
-          title="New reminder: set a time and a title"
-          aria-label="New reminder"
-          className="tech-transition inline-flex items-center gap-1.5 rounded-md bg-secondary px-2.5 py-1.5 text-xs font-medium text-muted-foreground hover:bg-secondary/70 hover:text-foreground"
-        >
-          <Icon name="BellPlus" className="h-3.5 w-3.5" />
-          <span className="hidden 2xl:inline">New reminder</span>
-        </button>
-      )}
-      <button
-        type="button"
-        onClick={() => setSettingsOpen((v) => !v)}
-        aria-label="Calendar settings"
-        title="Day window, capacity, energy windows"
-        className={[
-          "tech-transition rounded-md p-1.5",
-          settingsOpen
-            ? "bg-secondary text-foreground"
-            : "text-muted-foreground hover:bg-secondary hover:text-foreground",
-        ].join(" ")}
-      >
-        <Icon name="Settings2" className="h-4 w-4" />
-      </button>
-      <div className="ml-auto flex rounded-lg bg-secondary p-0.5 text-xs sm:ml-0" {...(DESIGN_REFRESH ? { "data-rf-cal-modes": "" } : {})}>
+      <BarMenu
+        label="Plan my day"
+        icon="Sparkles"
+        rows={planRows({ dayClosed, canFit: canReplan, hasTodayActivity })}
+        onPick={pickPlan}
+      />
+      <BarMenu
+        label="New"
+        icon="Plus"
+        primary
+        rows={newRows({ canPlaceTask: mode !== "month", eventsOn: eventsOffered, remindersOn: remShown })}
+        onPick={pickNew}
+      />
+      <div className="flex rounded-lg bg-secondary p-0.5 text-xs" {...(DESIGN_REFRESH ? { "data-rf-cal-modes": "" } : {})}>
         {(["day", "week", "month"] as Mode[]).map((m) => (
           <button
             key={m}
@@ -735,10 +757,28 @@ export function CalendarView() {
           </button>
         ))}
       </div>
+      <button
+        type="button"
+        onClick={() => setSettingsOpen((v) => !v)}
+        aria-label="Calendar settings"
+        title="Day window, capacity, energy windows"
+        className={[
+          "tech-transition inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium",
+          settingsOpen
+            ? "bg-secondary text-foreground"
+            : "text-muted-foreground hover:bg-secondary hover:text-foreground",
+        ].join(" ")}
+      >
+        <Icon name="Settings2" className="h-3.5 w-3.5" />
+        Settings
+      </button>
       {settingsOpen && (
         <CalendarSettings
           settings={settings}
-          onChange={(patch) => void updateSettings(patch)}
+          onChange={async (patch) => {
+            // The "Saved" mark of the window shows a failure only when this rejects.
+            if (!(await updateSettings(patch))) throw new Error("That did not save. Try again.");
+          }}
           onClose={() => {
             setSettingsOpen(false);
             setGuideOpen(false);
@@ -750,6 +790,47 @@ export function CalendarView() {
       )}
     </>
   );
+
+  // The notices above the grid (CAL-UX-3). The order is in `lib/notices.ts`.
+  const invites = useNewInvites({ zone: remZone, served: invitesServed, onChanged: readExternals });
+  const connections = useCalendarConnections().data;
+  const notices: Notice[] = [];
+  const inviteLine = inviteNotice(invites.invites.map((i) => ({ title: i.entry.title, when: whenWords(i.entry, remZone) })));
+  if (inviteLine) notices.push({ id: "invite", ...inviteLine, action: { label: "Answer", onClick: invites.openSheet } });
+  if (overdueCount > 0) {
+    notices.push({ id: "overdue", text: overdueWords(overdueCount), action: { label: "Move to my list", onClick: rollOver } });
+  }
+  if (startupOffered && !startupOpen && !dayClosed) {
+    notices.push({
+      id: "start",
+      text: "Start your day: breathe, review, commit the One Thing.",
+      action: { label: "Begin (5 min)", onClick: () => setStartupOpen(true) },
+      secondary: {
+        label: "Skip",
+        onClick: () => {
+          saveFocusPrefs({ startupDoneOn: dayKey() });
+          setStartupOffered(false);
+        },
+      },
+    });
+  }
+  if (showsPrompt(connections)) {
+    notices.push({
+      id: "connect",
+      text: "Bring your Google or Outlook events into Calendar.",
+      action: {
+        label: "Connect a calendar",
+        onClick: () => {
+          setGuideOpen(false);
+          setSettingsOpen(true);
+        },
+      },
+    });
+  }
+  if (externalNote) notices.push({ id: "note", text: externalNote, action: { label: "Try again", onClick: readExternals } });
+  if (invites.readFailed) {
+    notices.push({ id: "note", text: "Could not read your new invites. Try again in a minute." });
+  }
 
   return (
     <div className="relative isolate flex h-full min-h-0 flex-col bg-background">
@@ -784,7 +865,9 @@ export function CalendarView() {
           actions={
             <>
               {dayNav}
-              <span className="whitespace-nowrap text-xs font-medium text-foreground" {...(DESIGN_REFRESH ? { "data-rf-cal-date": "" } : {})}>{title}</span>
+              <span {...(DESIGN_REFRESH ? { "data-rf-cal-date": "" } : {})}>
+                <DateMenu title={title} anchor={anchor} marked={markedDays} onPick={(d) => pickAnchor(startOfDay(d))} />
+              </span>
             </>
           }
           tools={<div className="relative flex flex-wrap items-center justify-end gap-2">{dayTools}</div>}
@@ -810,74 +893,10 @@ export function CalendarView() {
         }}
       />
 
-      {/* CE-10c: offer Connect Google Calendar / Outlook when none is connected. Draws nothing
-          until the gateway says the feature is on. */}
-      <CalendarConnectPrompt
-        onOpenGuide={() => {
-          setGuideOpen(true);
-          setSettingsOpen(true);
-        }}
-      />
-
-      {/* Startup ritual offer — once per local day, dismissible. Habits form
-          around rituals; the banner invites, it never ambushes. */}
-      {startupOffered && !startupOpen && !dayClosed && (
-        <div className="flex items-center gap-2 border-b border-border bg-warning/5 px-4 py-2 text-xs glass:mx-3 glass:mt-2 glass:rounded-xl glass:border-0">
-          <Icon name="Sun" className="h-4 w-4 shrink-0 text-warning" />
-          <span className="min-w-0 flex-1 text-foreground">
-            Start your day — breathe · review · commit the One Thing.
-          </span>
-          <button
-            type="button"
-            onClick={() => setStartupOpen(true)}
-            {...(DESIGN_REFRESH ? { "data-rf-cal-warn": "" } : {})}
-            className="tech-transition shrink-0 rounded-md bg-warning/20 px-2.5 py-1 font-medium text-warning hover:bg-warning/30"
-          >
-            Begin (5 min)
-          </button>
-          <Button variant="text" size="none" radius="keep" layout="" type="button" onClick={() => {
-              saveFocusPrefs({ startupDoneOn: dayKey() });
-              setStartupOffered(false);
-            }} className="shrink-0 rounded-md px-2 py-1">
-            Skip
-          </Button>
-        </div>
-      )}
-
-      <NewInvites zone={remZone} served={invitesServed} onChanged={readExternals} />
-      {declined && (
-        <div className="flex justify-end border-b border-border px-4 py-1">
-          <Button variant="ghost" size="sm" onClick={declined.toggle}>
-            {declined.label}
-          </Button>
-        </div>
-      )}
-
-      {externalNote && (
-        <div role="status" className="border-b border-border px-4 py-1.5 text-xs text-muted-foreground">
-          {externalNote}
-        </div>
-      )}
-
-      {overdueCount > 0 && (
-        <div className="flex items-center gap-2 border-b border-warning/40 bg-warning/10 px-4 py-2 text-xs glass:mx-3 glass:mt-2 glass:rounded-xl glass:border-0">
-          <Icon name="AlertTriangle" className="h-4 w-4 shrink-0 text-warning" />
-          <span className="min-w-0 flex-1 text-foreground">
-            {overdueCount} unfinished task{overdueCount === 1 ? "" : "s"} from
-            earlier {overdueCount === 1 ? "is" : "are"} still on your calendar.
-          </span>
-          <button
-            type="button"
-            onClick={rollOver}
-            {...(DESIGN_REFRESH ? { "data-rf-cal-warn": "" } : {})}
-            title="Clear their times and move them back to your unscheduled list, so you can re-plan them (drag, or Rebuild my day)."
-            className="tech-transition inline-flex shrink-0 items-center gap-1.5 rounded-md bg-warning/20 px-2.5 py-1 font-medium text-warning hover:bg-warning/30"
-          >
-            <Icon name="RotateCcw" className="h-3.5 w-3.5" />
-            Move to my list
-          </button>
-        </div>
-      )}
+      {/* The one line of notices (CAL-UX-3): the most important notice with its
+          one button, and "N more" for the rest. Fixed height, so the grid stays still. */}
+      <NoticeLine notices={notices} />
+      {invites.sheet}
 
       <div className="flex min-h-0 flex-1">
         <div ref={gridScrollRef} className="min-w-0 flex-1 overflow-auto">
@@ -885,7 +904,7 @@ export function CalendarView() {
             <MonthGrid
               anchor={anchor}
               eventsForDay={(day) =>
-                monthEventsForDay(day, items, remShown ? remList.rows : [], remZone, externals)
+                monthEventsForDay(day, gridItems, remShown ? remList.rows : [], remZone, externals)
               }
               onPickDay={(d) => {
                 pickAnchor(d);
@@ -902,7 +921,7 @@ export function CalendarView() {
           ) : (
             <TimeGrid
               days={days}
-              items={items}
+              items={gridItems}
               now={now}
               dayStart={0}
               dayEnd={24}
@@ -939,53 +958,75 @@ export function CalendarView() {
               externals={externals}
               reserveAllDay={calendarEventsOn()}
               onOpenExternal={setExternalId}
+              onMeetingCopy={(url) => void copyCallLink(url)}
+              onMoveMeeting={(id, to) => {
+                const v = externals.find((x) => x.id === id);
+                const patch = v ? movePatch(v, to.ms, to.iso, remZone) : null;
+                if (!v || !patch) return;
+                // The block moves at once, and goes back on "Keep as it was".
+                previewMeeting(movedView(v, patch));
+                setMoveAsk({ view: v, patch });
+              }}
+              onMeetingRetry={(id) => {
+                const v = externals.find((x) => x.id === id);
+                if (v) void retryEvent(id, v);
+              }}
             />
           )}
         </div>
 
-        {/* Unscheduled rail — click a task to timebox it into the focused day.
-            Hidden in month mode. */}
-        {(mode !== "month" || remShown) && (
-          <div className="hidden min-h-0 shrink-0 flex-col md:flex">
-            {/* Reminders panel — in every mode, so month mode keeps it. On a
-                phone the title bar's Reminders button opens it as a sheet. */}
-            {remShown && (
+        {/* The side panel (CAL-UX-4): To schedule, Reminders and Calendars in
+            one column that folds. Month has no To schedule tab. On a phone the
+            bottom bar opens the sheets instead. */}
+        <SidePanel
+          tabs={[...(mode !== "month" ? ["schedule" as SideTab] : []), ...(remShown ? ["reminders" as SideTab] : []), "calendars" as SideTab]}
+          openTab={sideAsk ?? (markReminder && remShown ? "reminders" : null)}
+          askKey={sideAskKey}
+        >
+          {{
+            schedule: (
+              <UnscheduledRail
+                embedded
+                tasks={unscheduled}
+                capacityMins={leverageStats.totalMins}
+                capacityTarget={capacityTarget}
+                leveragedMins={leverageStats.leveragedMins}
+                oneThingId={oneThingId}
+                onToggleOneThing={handleToggleOneThing}
+                dueSoon={dueSoon}
+                urgentWindowHours={settings.urgentWindowHours}
+                doneStats={doneStats}
+                onPlan={() => setPlanMode("plan")}
+                onOpen={openFocus}
+                onTimebox={(t) => schedule(t, mode === "week" ? startOfWeek(anchor) : anchor)}
+                onReschedulePopup={openSchedule}
+                onDelete={(id) => requestDelete([id])}
+              />
+            ),
+            reminders: (
               <RemindersPanel
+                embedded
                 rows={remList.rows}
                 total={remList.total}
                 zone={remZone}
-                fill={mode === "month"}
                 marked={markReminder}
                 onNew={() => setRemForm({ mode: "new" })}
                 onOpen={openReminder}
                 onMove={(id) => setRemForm({ mode: "move", id })}
                 onResolve={(id, action) => void resolveReminderAs(id, action)}
               />
-            )}
-            {mode !== "month" && (
-              <div className="flex min-h-0 flex-1">
-                <UnscheduledRail
-                  tasks={unscheduled}
-                  capacityMins={leverageStats.totalMins}
-                  capacityTarget={capacityTarget}
-                  leveragedMins={leverageStats.leveragedMins}
-                  oneThingId={oneThingId}
-                  onToggleOneThing={handleToggleOneThing}
-                  dueSoon={dueSoon}
-                  urgentWindowHours={settings.urgentWindowHours}
-                  doneStats={doneStats}
-                  onPlan={() => setPlanMode("plan")}
-                  onOpen={openFocus}
-                  onTimebox={(t) =>
-                    schedule(t, mode === "week" ? startOfWeek(anchor) : anchor)
-                  }
-                  onReschedulePopup={openSchedule}
-                  onDelete={(id) => requestDelete([id])}
-                />
-              </div>
-            )}
-          </div>
-        )}
+            ),
+            calendars: (
+              <CalendarsTab
+                hidden={hiddenCalendars}
+                onToggle={toggleCalendar}
+                showDeclined={showDeclined}
+                onShowDeclined={setShowDeclined}
+                onOpenSettings={() => setSettingsOpen(true)}
+              />
+            ),
+          }}
+        </SidePanel>
       </div>
 
       {remShown && remForm?.mode === "new" && (
@@ -1035,8 +1076,91 @@ export function CalendarView() {
         </Modal>
       )}
 
+      {calSheet && (
+        <Modal open onClose={() => setCalSheet(false)} title="Calendars" icon="CalendarDays" placement="sheet" size="md" className="max-h-[80dvh]">
+          <CalendarsTab
+            hidden={hiddenCalendars}
+            onToggle={toggleCalendar}
+            showDeclined={showDeclined}
+            onShowDeclined={setShowDeclined}
+            onOpenSettings={() => {
+              setCalSheet(false);
+              setSettingsOpen(true);
+            }}
+          />
+        </Modal>
+      )}
+
       {externalOpen && (
-        <ExternalSheet entry={externalOpen} zone={remZone} onClose={() => setExternalId(null)} onAnswered={readExternals} />
+        <ExternalSheet
+          entry={externalOpen}
+          zone={remZone}
+          onClose={() => setExternalId(null)}
+          onAnswered={readExternals}
+          onCopy={(url) => void copyCallLink(url)}
+          onRetry={(id) => void retryEvent(id, externalOpen)}
+          onChange={(v) => {
+            setExternalId(null);
+            setEditMeeting(v);
+          }}
+          onCancelMeeting={(v) => {
+            setExternalId(null);
+            void cancelMeeting(v);
+          }}
+        />
+      )}
+
+      {eventsOffered && editMeeting && (
+        <NewEventModal
+          zone={remZone}
+          at={defaultWhen(Date.now(), remZone)}
+          busy={eventsOfMyTime}
+          edit={editMeeting}
+          onClose={() => setEditMeeting(null)}
+          onSave={() => setEditMeeting(null)}
+          onUpdate={(v, patch) => {
+            setEditMeeting(null);
+            void changeMeeting(v, patch);
+          }}
+        />
+      )}
+
+      {moveAsk && (() => {
+        const words = changeConfirm(moveAsk.view, moveAsk.patch);
+        return (
+          <ConfirmDialog
+            open
+            title={words.title}
+            subject={words.subject}
+            body={words.body}
+            confirmLabel={words.confirmLabel}
+            cancelLabel={words.cancelLabel}
+            icon="Send"
+            confirmVariant="primary"
+            onConfirm={() => {
+              unpreviewMeeting(moveAsk.view.id);
+              setMoveAsk(null);
+              void changeMeeting(moveAsk.view, moveAsk.patch);
+            }}
+            onCancel={() => {
+              unpreviewMeeting(moveAsk.view.id);
+              setMoveAsk(null);
+            }}
+          />
+        );
+      })()}
+
+      {eventsOffered && newEvent && (
+        <NewEventModal
+          zone={remZone}
+          at={newEvent}
+          busy={eventsOfMyTime}
+          onClose={() => setNewEvent(null)}
+          onSave={(body) => {
+            setNewEvent(null);
+            void createEvent(body);
+          }}
+        />
       )}
 
       {sheet && (
@@ -1063,6 +1187,14 @@ export function CalendarView() {
             setSheet(null);
             setPlanMode("plan");
           }}
+          onNewEvent={
+            eventsOffered
+              ? (at) => {
+                  setSheet(null);
+                  openNewEvent(at);
+                }
+              : undefined
+          }
           onClose={() => setSheet(null)}
         />
       )}

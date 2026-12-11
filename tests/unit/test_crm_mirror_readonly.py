@@ -74,7 +74,11 @@ _GUARD_NAMES = {"assert_writable", "insert_row", "update_row"}
 #: (task 4936). ``test_crm_forms_r8.py`` proves the 409 for each write.
 #: CRM-M10-UX-4 (task 5014): the test submit imports ``_refuse_mirror`` of
 #: ``forms.py`` and calls it before it reads the form.
-_MODULE_GUARDS = {"forms.py": {"_refuse_mirror"}, "form_test.py": {"_refuse_mirror"}}
+#: WF-4 LP-3 (task 5900): the picture of a page does the same.
+#: WF-2d (task 5897): so does the module from a form, before it reads the form.
+#: ``test_crm_module_from_form_r8.py`` proves the 409.
+_MODULE_GUARDS = {"forms.py": {"_refuse_mirror"}, "form_test.py": {"_refuse_mirror"},
+                  "form_pictures.py": {"_refuse_mirror"}, "form_new_module.py": {"_refuse_mirror"}}
 
 #: Write routes that may skip the guard, each with the reason.
 #: ⚠️ The legacy Zoho sync must be OFF in Mirror mode, and CRM-Z5 replaces it.
