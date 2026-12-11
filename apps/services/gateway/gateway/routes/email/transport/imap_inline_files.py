@@ -117,7 +117,9 @@ _ROWS_SQL = (
     "  WHERE ea.id = email_messages.account_id AND ea.provider = 'imap')"
     " AND NOT EXISTS (SELECT 1 FROM email_attachments a"
     "  WHERE a.message_id = email_messages.id AND a.provider_part_id LIKE 'i%')"
-    " ORDER BY received_at DESC, id DESC LIMIT :mails")
+    # A row with no time is out by the test above. NULLS FIRST is the order of
+    # the index (account_id, received_at DESC).
+    " ORDER BY received_at DESC NULLS FIRST, id DESC LIMIT :mails")
 
 #: The row still holds the mail that was read. A sync can give it another one.
 _SAME_MAIL_SQL = (
