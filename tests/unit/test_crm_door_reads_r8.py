@@ -371,6 +371,32 @@ async def test_a_script_takes_no_long_read(door: Any, monkeypatch: pytest.Monkey
     assert answer.status_code == 200, answer.text
 
 
+async def test_a_slow_read_of_a_script_is_never_told_of_the_long_read(
+        door: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The answer that is too slow offers ``long_read`` to a person only.
+
+    Mutation: offer it at the door too -> red."""
+    from gateway.routes.crm import aggregate
+
+    monkeypatch.setattr(aggregate, "long_read_allowed", lambda _org: True)
+    monkeypatch.setattr(aggregate, "current_tenant", lambda: "org")
+
+    async def compute(*_a: Any, **kw: Any) -> Any:
+        return kw["timed_out"]
+
+    monkeypatch.setattr(aggregate, "_compute", compute)
+
+    async def told(script: bool) -> bool:
+        token = aggregate._AT_THE_DOOR.set(script)
+        try:
+            got = await aggregate.compute("deals", params=None)
+        finally:
+            aggregate._AT_THE_DOOR.reset(token)
+        return "long_read" in got
+
+    assert (await told(False), await told(True)) == (True, False)
+
+
 async def test_the_list_of_a_drop_and_a_journey_hold_the_columns_of_the_screen(
         door: Any) -> None:
     """An exact list, so a new column of the answer asks if a script may read it."""
@@ -404,15 +430,16 @@ async def test_the_aggregate_cannot_group_by_the_touch_or_a_form(door: Any) -> N
 
 
 async def test_the_size_of_an_answer_is_bounded(door: Any) -> None:
-    """A page of a drop is 50 rows, and no query key makes it longer."""
+    """A page of a drop is 50 rows, and 100 at most. A bad ``page_size`` is a 422."""
     token = await door.mint()
     ask = paths(door.world.a)
-    for more in ("", "&page_size=100", "&limit=100"):
+    for more, size, rows in (("", 50, 50), ("&limit=100", 50, 50), ("&page_size=100", 100, 61),
+                             ("&page_size=20", 20, 20), ("&page=4&page_size=20", 20, 1)):
         page = (await door.send(token, ask["dropped"] + more)).json()
-        assert (len(page["rows"]), page["total"]) == (50, 61), more
+        assert (len(page["rows"]), page["total"], page["page_size"]) == (rows, 61, size), more
     rest = (await door.send(token, ask["dropped"] + "&page=2")).json()
     assert len(rest["rows"]) == 11
-    for more in ("&page_size=101", "&limit=1000"):
+    for more in ("&page_size=101", "&page_size=0", "&limit=1000"):
         assert (await door.send(token, ask["dropped"] + more)).status_code == 422
     # The log of one record has a bound of its own, and the aggregate 50 groups.
     from gateway.routes.crm.aggregate import GROUP_PAGE_MAX, MAX_GROUPS

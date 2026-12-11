@@ -8591,7 +8591,7 @@ def _funnel_text(got: dict[str, Any], source: str) -> str:
     window = window or " for all dates"  # one date alone is an open end (task 6059)
     lines = [f"{head}{window}. A day is a day in {got.get('zone')}. {_FUNNEL_NOTE}"]
     if got.get("source_values") is not None and not got["source_values"]:
-        lines.append(f"No lead has the source {data(source)}, so every count is 0. "
+        lines.append(f"No record has the source {data(source)}, so every count is 0. "
                      "Say that, and do not say that nothing dropped.")
     elif int(got.get("entered") or 0) == 0:
         lines.append("No record entered this funnel in these dates.")

@@ -30,6 +30,7 @@ import asyncio
 import json
 import re
 import uuid
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -390,6 +391,21 @@ async def test_go_back_then_update_restores_the_old_page(on) -> None:
     assert _live(old) == _live(form)
     items = await _versions(on, form)
     assert [(i["number"], i["live"]) for i in items] == [(3, True), (2, False), (1, True)]
+
+
+@_DB_GATE
+async def test_an_update_and_its_change_history_row_have_one_moment(on) -> None:
+    """The History dialog leaves out each row that a version shows, by its time
+    (``isVersion`` of ``lib/forms/drafts.ts``, task 5671)."""
+    form = await _form(on, on.org_a)
+    await _update(on, await _save(on, form, name="Two"))
+    res = await _call(on, _admin(on.org_a), "GET",
+                      f"/change-history?area=form&entity={form['id']}")
+    rows = {r["summary"]: r["at"] for r in res.json()["rows"]}
+    at = [datetime.fromisoformat(v["at"]) for v in await _versions(on, form)]
+    moments = {words: datetime.fromisoformat(when) in at for words, when in rows.items()}
+    assert [w.split(" ")[0] for w, same in moments.items() if same] == ["Changed"], rows
+    assert not any(same for w, same in moments.items() if not w.startswith("Changed"))
 
 
 @_DB_GATE

@@ -373,6 +373,8 @@ async def _check_stage_in_pipeline(
     """422 ``stage_not_in_pipeline`` when a pipeline lists stages and the deal's
     stage is not one of them. A pipeline with no listed stage allows any.
     *lead*: the status of a new lead in its lead pipeline (CRM-M4b)."""
+    words = ("This status is not in the lead's pipeline." if lead
+             else "This stage is not in the deal's pipeline.")
     if not lead:
         # CRM-M3c: hold the place before the read, so no removal lands between
         # this check and the write.
@@ -380,6 +382,7 @@ async def _check_stage_in_pipeline(
         if not held and not pipeline_id:
             # The default board shows a deal with no pipeline, so its stages count.
             pipeline_id = await default_pipeline_id(db)
+            words = "This stage is not on the board of the default pipeline."
     if not pipeline_id or not status_id:
         return
     row = (await db.execute(
@@ -394,10 +397,7 @@ async def _check_stage_in_pipeline(
     if row is not None and int(row.total or 0) and not int(row.hit or 0):
         raise HTTPException(status_code=422, detail={
             "code": "stage_not_in_pipeline",
-            "message": (
-                "This status is not in the lead's pipeline." if lead
-                else "This stage is not in the deal's pipeline."
-            ),
+            "message": words,
         })
 
 
@@ -587,7 +587,9 @@ async def patch_record(
             values.get("status_id") is not None
             and str(values["status_id"]) != str(getattr(record, "status_id", "") or "")
         )
-        if entity is DEALS and ("pipeline_id" in values or stage_changes):
+        pipeline_changes = "pipeline_id" in values and (
+            str(values["pipeline_id"] or "") != str(getattr(record, "pipeline_id", "") or ""))
+        if entity is DEALS and (pipeline_changes or stage_changes):
             await _check_stage_in_pipeline(
                 db,
                 values.get("pipeline_id", getattr(record, "pipeline_id", None)),

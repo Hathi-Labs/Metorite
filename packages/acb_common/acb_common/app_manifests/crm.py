@@ -410,7 +410,8 @@ CRM = App(
               off_door=_DOOR_READ, sandbox=True),
         # CRX 4c (task 6059), dark behind CRM_FUNNEL_ORGS. 4f gives the first row a tool.
         # The list of the records of a drop reads the cohort of the first row, so the
-        # chat says its numbers through crm_funnel. A script of 5f reads its names.
+        # chat says its numbers through crm_funnel. ⚠️ crm_funnel gives the numbers only:
+        # no chat tool names the records of a drop. A script of 5f reads their names.
         Route("GET", "/crm/reports/funnel/v2", "crm_funnel", "A", off_door=_DOOR_READ,
               sandbox=True),
         Route("GET", "/crm/reports/funnel/v2/dropped", "crm_funnel", "A",
