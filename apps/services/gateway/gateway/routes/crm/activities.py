@@ -49,13 +49,14 @@ from gateway.routes.crm.core import (
     bump_last_activity,
     current_tenant,
     insert_row,
+    is_mirror_mode,
     require_row,
     router,
     row_to_dict,
     update_row,
     wire,
 )
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import text
 
 #: Types a human may log through this API. ``status_change`` is deliberately
@@ -106,6 +107,10 @@ class TimelineResponse(BaseModel):
     #: Set only when the caller pages (``offset``): whether an older entry
     #: exists past this page. The unpaged read leaves it out.
     has_more: bool | None = None
+    #: CRX 5a (task 6105): the journey of a lead or a deal (``journey.Journey``), on
+    #: the first page of a paged read, so ``get_timeline`` of the chat says it. An org
+    #: off ``CRM_JOURNEY_STRIP_ORGS`` leaves it OUT, and it costs no SQL there.
+    journey: dict | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 #: The deepest ``offset`` a timeline page may start at. Each source reads
@@ -191,11 +196,27 @@ async def _timeline(
         ))
         if strict:
             page, more = merge_page(entries, offset or 0, limit)
-            return TimelineResponse(entries=page, has_more=more)
+            return TimelineResponse(
+                entries=page, has_more=more,
+                journey=await _journey(db, entity, record_id) if offset == 0 else None,
+            )
         # Newest first. `at` is None only for a row with no timestamp at all,
         # which sorts last rather than crashing the comparison.
         entries.sort(key=lambda e: (e.at or ""), reverse=True)
         return TimelineResponse(entries=entries[:limit])
+
+
+async def _journey(db: Any, entity: Entity, record_id: str) -> dict | None:
+    """The journey of a lead or a deal (CRX 5a), or None for each other record,
+    for an org off the flag and for a Mirror CRM."""
+    from gateway.routes.crm.flags import journey_strip_allowed
+    from gateway.routes.crm.journey import journey_of
+
+    if entity not in (LEADS, DEALS) or not journey_strip_allowed(current_tenant()):
+        return None
+    if await is_mirror_mode(db, current_tenant()):
+        return None
+    return (await journey_of(db, entity, record_id)).model_dump()
 
 
 #: The column of ``crm_activities`` that names a generic module record

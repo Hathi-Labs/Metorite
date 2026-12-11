@@ -47,6 +47,7 @@ import type { BusinessRule, MyChoice, RuleScope, RulesBody } from "./rules";
 import { CHANGE_PAGE_SIZE, type ChangeList } from "./changeHistory";
 import type { PipelinePlan } from "./newPipeline";
 import { funnelParams, type FunnelDropped, type FunnelQuery, type FunnelReportV2 } from "./funnel";
+import type { Journey, JourneyEntity } from "./journey";
 import type { RecordCounts, ResetThen } from "./setup";
 import type { ResetResult } from "./startOver";
 import type {
@@ -556,6 +557,11 @@ export function getFunnelDropped(
   );
 }
 
+/** The journey of one lead or deal (CRX 5a, task 6105). Behind `CRM_JOURNEY_STRIP_ORGS`. */
+export function getJourney(entity: JourneyEntity, id: string): Promise<Journey> {
+  return call<Journey>(`/${entity}/${encodeURIComponent(id)}/journey`);
+}
+
 export function getWinLossReport(pipelineId?: string | null): Promise<WinLossReport> {
   const params = new URLSearchParams();
   if (pipelineId) params.set("pipeline_id", pipelineId);
@@ -759,6 +765,11 @@ export type CrmModeBody = {
    * funnel of drop-offs. Each other CRM leaves it out.
    */
   funnel?: boolean;
+  /**
+   * CRX 5a (task 6105): true when `CRM_JOURNEY_STRIP_ORGS` gives this Native org the
+   * journey strip of a record. Each other CRM leaves it out.
+   */
+  journey?: boolean;
 };
 
 /**

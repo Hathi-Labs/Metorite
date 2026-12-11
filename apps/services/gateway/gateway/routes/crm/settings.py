@@ -137,6 +137,7 @@ from gateway.routes.crm.flags import (
     form_studio_allowed,
     forms_allowed,
     funnel_allowed,
+    journey_strip_allowed,
     modules_allowed,
     pipelines_allowed,
     value_groups_allowed,
@@ -475,6 +476,12 @@ class CrmModeModel(BaseModel):
     funnel: bool | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
+    #: CRX 5a (task 6105): ``true`` when ``CRM_JOURNEY_STRIP_ORGS`` gives this
+    #: Native CRM the journey strip of a record. Each other CRM leaves it OUT. Each
+    #: journey route checks the flag again (404).
+    journey: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
     #: CRX 2b (task 6056): ``true`` when ``CRM_VALUE_GROUPS_ORGS`` holds the org.
     #: The settings of an admin then show "Group values", and the filter bar of
     #: the leads shows the lead source. Each other CRM leaves it OUT.
@@ -534,6 +541,7 @@ async def get_crm_mode(
         modules=True if mode == "native" and modules_allowed(org) else None,
         form_landing=True if mode == "native" and form_landing_allowed(org) else None,
         funnel=True if mode == "native" and funnel_allowed(org) else None,
+        journey=True if mode == "native" and journey_strip_allowed(org) else None,
         value_groups=True if mode and value_groups_allowed(org) else None,
         form_studio=True if mode == "native" and form_studio_allowed(org) else None,
     )

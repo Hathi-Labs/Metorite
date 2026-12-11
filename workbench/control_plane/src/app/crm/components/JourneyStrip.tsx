@@ -1,0 +1,182 @@
+"use client";
+
+/**
+ * The journey strip on the page of a lead and of a deal (CRX 5a, task 6105). It
+ * shows only for an org on `CRM_JOURNEY_STRIP_ORGS` (`GET /crm/mode` says
+ * `journey`). ⚠️ It computes nothing: `../lib/journey.ts` holds the words, and the
+ * route holds each time.
+ *
+ * Interaction: a member opens a deal and sees each stage that it went through,
+ * from its first day as a lead, with the time in each one. A press on "Open the
+ * lead" shows that lead.
+ *
+ * `JourneyStrip` reads. `JourneyView` draws from props, so a test needs no DOM.
+ */
+
+import { useState } from "react";
+import Icon from "@/components/Icon";
+import Button from "@/components/ui/Button";
+import { SkeletonRows } from "@/components/ui/Skeleton";
+import { useCachedResource } from "@/lib/useCachedResource";
+import { getJourney } from "../lib/api";
+import {
+  cellLine,
+  cellMarks,
+  cellTitle,
+  emptyLine,
+  journeyNotes,
+  journeyShown,
+  otherRecord,
+  type Journey,
+  type JourneyEntity,
+  type JourneyItem,
+} from "../lib/journey";
+import type { EntitySlug } from "../lib/types";
+
+type Open = (entity: EntitySlug, id: string) => void;
+
+export default function JourneyStrip({
+  entity,
+  id,
+  stageId,
+  onOpen,
+}: {
+  entity: JourneyEntity;
+  id: string;
+  /** The stage of the record. It is in the key, so a move reads again. */
+  stageId: string | null;
+  onOpen?: Open;
+}) {
+  const res = useCachedResource<Journey>(`crm:journey:${entity}:${id}:${stageId ?? ""}`, () =>
+    getJourney(entity, id),
+  );
+  return (
+    <JourneyView
+      journey={res.data ?? null}
+      failed={!res.data && res.error !== null}
+      entity={entity}
+      onRetry={res.refresh}
+      onOpen={onOpen}
+    />
+  );
+}
+
+export function JourneyView({
+  journey,
+  failed = false,
+  entity,
+  onRetry,
+  onOpen,
+  all = false,
+}: {
+  journey: Journey | null;
+  failed?: boolean;
+  entity: JourneyEntity;
+  onRetry?: () => void;
+  onOpen?: Open;
+  /** Start with each stage on show. */
+  all?: boolean;
+}) {
+  const [open, setOpen] = useState(all);
+  const items = journey?.items ?? [];
+  const { rows, hidden } = journeyShown(items, open);
+  const empty = emptyLine(items, entity);
+  return (
+    <section
+      aria-label="Journey"
+      data-journey-strip=""
+      className="@container border-b border-border px-4 py-3"
+    >
+      <div className="mb-2 flex min-h-6 items-center justify-between gap-2">
+        <h3 className="text-xs font-medium text-muted-foreground">Journey</h3>
+        {open && journeyShown(items, false).hidden > 0 && (
+          <Button variant="ghost" size="sm" onClick={() => setOpen(false)}>
+            Show fewer
+          </Button>
+        )}
+      </div>
+      {failed ? (
+        <p role="alert" className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+          <Icon name="AlertTriangle" className="h-3.5 w-3.5 text-warning" />
+          The journey did not load.
+          <Button variant="secondary" size="sm" onClick={onRetry}>
+            Try again
+          </Button>
+        </p>
+      ) : !journey ? (
+        <SkeletonRows count={1} label="Reading the journey" />
+      ) : (
+        <>
+          <ol className="grid grid-cols-1 gap-x-2 gap-y-1 @sm:grid-cols-2 @lg:grid-cols-[repeat(auto-fill,minmax(8.5rem,1fr))] @lg:gap-y-2">
+            {rows.map((item, i) =>
+              item ? (
+                <Cell key={`${item.kind}-${i}`} item={item} journey={journey} entity={entity} onOpen={onOpen} />
+              ) : (
+                <li key="fold" className="flex items-center">
+                  <Button variant="ghost" size="sm" aria-expanded={false} onClick={() => setOpen(true)}>
+                    {`Show ${hidden} more`}
+                  </Button>
+                </li>
+              ),
+            )}
+          </ol>
+          {empty && <p className="mt-2 text-xs text-muted-foreground">{empty}</p>}
+          {journeyNotes(items).map((note) => (
+            <p key={note} className="mt-2 text-xs text-muted-foreground">
+              {note}
+            </p>
+          ))}
+        </>
+      )}
+    </section>
+  );
+}
+
+/** The look of one mark. The icon carries the colour, and the words stay readable. */
+const MARK = {
+  neutral: { icon: "RotateCcw", tint: "text-muted-foreground" },
+  primary: { icon: "MapPin", tint: "text-primary" },
+  success: { icon: "CheckCircle2", tint: "text-success" },
+  destructive: { icon: "XCircle", tint: "text-destructive" },
+} as const;
+
+function Cell({
+  item,
+  journey,
+  entity,
+  onOpen,
+}: {
+  item: JourneyItem;
+  journey: Journey;
+  entity: JourneyEntity;
+  onOpen?: Open;
+}) {
+  const other = item.kind === "converted" ? otherRecord(journey, entity) : null;
+  const line = cellLine(item);
+  return (
+    <li
+      aria-current={item.now ? "step" : undefined}
+      className={`min-w-0 rounded-md border-l-2 px-2.5 py-1 ${
+        item.now
+          ? "border-primary bg-primary/10"
+          : item.kind === "converted"
+            ? "border-foreground/40 bg-muted/60"
+            : "border-border"
+      }`}
+    >
+      <p className="break-words text-xs font-medium text-foreground">{cellTitle(item)}</p>
+      {cellMarks(item).map((mark) => (
+        <p key={mark.text} className="flex min-w-0 items-start gap-1 text-xs text-foreground">
+          <Icon name={MARK[mark.tone].icon} className={`mt-0.5 h-3 w-3 shrink-0 ${MARK[mark.tone].tint}`} />
+          <span className="min-w-0 break-words">{mark.text}</span>
+        </p>
+      ))}
+      {line && <p className="text-xs text-muted-foreground">{line}</p>}
+      {other && onOpen && (
+        <Button variant="text" size="sm" onClick={() => onOpen(other.entity, other.id)}>
+          {other.label}
+        </Button>
+      )}
+    </li>
+  );
+}

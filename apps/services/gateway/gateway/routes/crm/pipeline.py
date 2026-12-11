@@ -236,6 +236,22 @@ def _move_ids(
     }
 
 
+async def stage_log(db: Any, entity: Entity, record_id: str) -> list[Any]:
+    """Each row of the stage log of one record, the oldest first (CRX 5a). Of two
+    rows at one instant, the entry row comes first, as in ``funnel.py``."""
+    return list((await db.execute(
+        text(
+            "SELECT event, origin, changed_at, from_status, to_status, "
+            "from_status_id, to_status_id, to_kind FROM crm_status_changes "
+            "WHERE organization_id = CAST(:org AS uuid) "
+            "AND entity_type = :entity_type AND entity_id = CAST(:id AS uuid) "
+            f"ORDER BY changed_at, (event <> '{EVENT_ENTERED}'), id"
+        ),
+        {"org": current_tenant(), "entity_type": ENTITY_TYPES[entity.slug],
+         "id": record_id},
+    )).fetchall())
+
+
 # ── Status transitions ──────────────────────────────────────────────────────
 
 async def _dwell_since(db: Any, entity: Entity, record: Any) -> Any:
