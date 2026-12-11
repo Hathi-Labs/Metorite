@@ -27,6 +27,8 @@ export function isTypingTarget(
         tagName?: string;
         isContentEditable?: boolean;
         getAttribute?: (name: string) => string | null;
+        classList?: { contains: (name: string) => boolean };
+        closest?: (selector: string) => unknown;
       }
     | null
     | undefined,
@@ -34,6 +36,11 @@ export function isTypingTarget(
   if (!target) return false;
   if (target.isContentEditable === true) return true;
   if (target.getAttribute?.("role") === "option") return true;
+  // Monaco 0.55 types into a `div.native-edit-context` (the EditContext API),
+  // which is not a field and is not contentEditable. Anything inside a Monaco
+  // editor counts, so "/" and the other single keys stay in the text.
+  if (target.classList?.contains("native-edit-context")) return true;
+  if (target.closest?.(".monaco-editor, .native-edit-context")) return true;
   const tag = (target.tagName ?? "").toLowerCase();
   return tag === "input" || tag === "textarea" || tag === "select";
 }
