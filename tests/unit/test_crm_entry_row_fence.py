@@ -65,6 +65,8 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("routes/crm/import_zoho.py", "ensure_status"): _STATUS,
     ("routes/crm/admin.py", "create_status_in"): _STATUS,
     ("routes/crm/pipelines.py", "create_pipeline_in"): _STATUS,
+    ("routes/crm/recycle.py", "_put_record"): (
+        "CRX 6d: the record was here before, and its entry row stayed at its delete"),
     ("crm_sync/engine.py", "_STATUS_INSERT_SQL"): _STATUS,
     ("crm_sync/engine.py", "_PICKLIST_INSERT_SQL"): _STATUS,
 }

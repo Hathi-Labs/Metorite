@@ -195,6 +195,14 @@ or an Excel file, with Undo (migration 716, ``crm_import_runs`` and
 ``crm_import_rows``). ``import_plan.py`` is its pure half. An org outside
 ``CRM_IMPORT_ORGS`` gets 404.
 
+``bulk_edit.py`` is CRX rung 6c (task 6130) — ``/crm/bulk``, one change of many
+records, with Undo. It uses the runs, the job and the Undo of ``imports.py``. An
+org outside ``CRM_BULK_EDIT_ORGS`` gets 404.
+
+``recycle.py`` is CRX rung 6d (task 6114) — ``/crm/recycle``, the Recycle bin: each
+deleted record for 30 days (migration 727, ``crm_deleted_records``). An org outside
+``CRM_RECYCLE_BIN_ORGS`` gets 404, and its deletes keep nothing.
+
 ``form_module.py`` is WF-2c (task 5896): a module of the company as the place
 of a form's answers. It adds no route. It is one ``TargetSource`` of
 ``gateway/form_targets.py``.
@@ -263,6 +271,7 @@ from gateway.routes.crm import activities as _activities  # noqa: F401
 from gateway.routes.crm import admin as _admin  # noqa: F401
 from gateway.routes.crm import aggregate as _aggregate  # noqa: F401
 from gateway.routes.crm import analysis as _analysis  # noqa: F401
+from gateway.routes.crm import bulk_edit as _bulk_edit  # noqa: F401
 from gateway.routes.crm import catalogue as _catalogue  # noqa: F401
 from gateway.routes.crm import change_log as _change_log  # noqa: F401
 from gateway.routes.crm import cohorts as _cohorts  # noqa: F401
@@ -300,6 +309,7 @@ from gateway.routes.crm import products as _products  # noqa: F401
 from gateway.routes.crm import public_form as _public_form  # noqa: F401
 from gateway.routes.crm import questions as _questions  # noqa: F401
 from gateway.routes.crm import records as _records  # noqa: F401
+from gateway.routes.crm import recycle as _recycle  # noqa: F401
 from gateway.routes.crm import reports as _reports  # noqa: F401
 from gateway.routes.crm import rules as _rules  # noqa: F401
 from gateway.routes.crm import settings as _settings  # noqa: F401

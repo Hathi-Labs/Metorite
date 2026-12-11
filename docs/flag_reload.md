@@ -779,6 +779,16 @@ They are `crm.lead.created`, `crm.deal.created`, `crm.deal.stage_changed`,
 `crm.deal.won` and `crm.deal.lost` (`crm_complete.md` §7 4b). The journey-log
 flag does not matter for them.
 
+`CRM_BULK_EDIT_ORGS` turns on the bulk edit of the CRM (`crm_complete.md` §12,
+slice 6c). For each listed org, a CRM admin of a Native CRM ticks rows of a list
+and changes the owner or one field. `*` lists every org, and the default is
+empty. Empty answers 404 on the bulk paths, and no list shows a checkbox. A run
+then pauses, and the records that it changed stay.
+
+Its one reader is `gateway.routes.crm.flags.bulk_edit_allowed`. Each route and
+each batch asks it. A reload applies a change. A name in the list spends
+nothing, so the flip is `enforcement-flip`.
+
 `CRM_COHORTS_ORGS` turns on "Leads by month" and "Which source pays" in the CRM
 (`crm_complete.md` §7a, slice 5d). For each listed org, `GET /crm/reports/cohorts`
 and `/sources` answer, and `GET /crm/mode` says `cohorts`. An org needs
@@ -1007,6 +1017,16 @@ the system package `crm`.
 
 Its one reader is `gateway.routes.crm.flags.products_allowed`. Each route asks
 it on each call. A reload applies a change. A name in the list spends nothing,
+so the flip is `enforcement-flip`.
+
+`CRM_RECYCLE_BIN_ORGS` turns on the Recycle bin of the CRM (`crm_complete.md`
+§12, slice 6d). For each listed org, a deleted record stays for 30 days, and a
+CRM admin puts it back in CRM settings. `*` lists every org, and the default is
+empty. Empty keeps nothing at a delete and answers 404 on the bin paths. The
+records that the bin holds then still go after 30 days.
+
+Its one reader is `gateway.routes.crm.flags.recycle_bin_allowed`. Each delete and
+each route asks it. A reload applies a change. A name in the list spends nothing,
 so the flip is `enforcement-flip`.
 
 `CRM_SAVED_FUNNELS_ORGS` lets a member save a funnel of the CRM and pin it to the

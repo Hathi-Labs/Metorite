@@ -59,6 +59,9 @@ class _State:
         self.deal_reads = 0
         self.page_reads = 0
         self.link_reads = 0
+        #: CRX 6d: the other keys of ``GET /crm/mode``, and of the delete.
+        self.more_mode: dict[str, Any] = {}
+        self.more_deleted: dict[str, Any] = {}
         #: Applied from the second read on.
         self.deal_after: dict[str, Any] | None = None
         self.timeline_after: dict[str, Any] | None = None
@@ -74,7 +77,7 @@ def _gateway(monkeypatch: pytest.MonkeyPatch, state: _State | None = None) -> li
     def responder(call: dict) -> Any:
         path, method = call["path"], call["method"]
         if path == "/crm/mode":
-            return {"mode": state.mode}
+            return {"mode": state.mode, **state.more_mode}
         if path == deal and method == "GET":
             state.deal_reads += 1
             if state.deal_after is not None and state.deal_reads > 1:
@@ -98,6 +101,8 @@ def _gateway(monkeypatch: pytest.MonkeyPatch, state: _State | None = None) -> li
         out = fx.record_answer(call)
         if out is fx.NOT_MINE:
             raise AssertionError(f"a tool reached an unexpected route: {method} {path}")
+        if method == "DELETE" and path == deal:
+            return {**out, **state.more_deleted}
         return out
 
     return fake_gateway(_M, monkeypatch, responder, user=_USER)
@@ -231,6 +236,42 @@ def test_the_zoho_line_holds_while_no_engine_sends_a_tombstone() -> None:
     assert "push_tombstones" in sync_zoho.__dict__
     source = sync_zoho.start_crm_zoho_sync.__code__
     assert "_start_sync_task" not in source.co_names, "a loop starts: change the card"
+
+
+async def test_the_card_and_the_answer_name_the_recycle_bin(monkeypatch) -> None:
+    """CRX 6d (task 6114). With the bin on, no word says that the record goes for
+    good. Mutation: the answer reads the mode and not the row of the delete, so it
+    promises a copy that the route did not keep."""
+    for kept in ({"recycle_id": "e1"}, {}):
+        state = _State()
+        state.more_mode, state.more_deleted = {"recycle": True}, kept
+        cards = approve(monkeypatch)
+        calls = _gateway(monkeypatch, state)
+        out = await _M.crm_delete_record("deals", fx.DEAL)
+        card = cards[0]
+        assert card["title"] == "Delete the deal «Acme pumps AMC»?"
+        assert "goes to the Recycle bin for 30 days" in card["context"]
+        assert "for good" not in card["context"] and "no Undo" not in card["context"]
+        assert _wire(calls) == [("DELETE", f"/crm/deals/{fx.DEAL}")]
+        assert ("It is in the Recycle bin for 30 days." in out) is bool(kept)
+        assert ("There is no Undo." in out) is not bool(kept)
+
+
+async def test_a_fault_of_the_mode_read_stops_no_delete(monkeypatch) -> None:
+    """The extra read of CRX 6d is for the words only. Mutation: no `except`."""
+    cards = approve(monkeypatch)
+    calls = _gateway(monkeypatch)
+    real = _M._get
+
+    async def down(path: str, *args: Any) -> Any:
+        if path == "/crm/mode":
+            raise RuntimeError("down")
+        return await real(path, *args)
+
+    monkeypatch.setattr(_M, "_get", down)
+    out = await _M.crm_delete_record("deals", fx.DEAL)
+    assert _wire(calls) == [("DELETE", f"/crm/deals/{fx.DEAL}")], out
+    assert "There is no Undo." in cards[0]["context"]
 
 
 async def test_a_record_with_no_zoho_twin_says_nothing_goes_to_zoho(monkeypatch) -> None:

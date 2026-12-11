@@ -4,7 +4,7 @@ Spec: ``project-docs/specs/crm_complete.md`` §7, "4c. H3, funnel route v2".
 The contract of the answer, with one worked example, is there too.
 
     GET /crm/reports/funnel/v2           the steps of one pipeline, and each drop
-    GET /crm/reports/funnel/v2/dropped   the records behind one drop, 50 a page
+    GET /crm/reports/funnel/v2/dropped   the records behind one drop, in pages
 
 **Read only, and dark.** The CRM router runs the kill switch (404),
 ``feature:crm`` (403) and the access rule (403), as for each other report. Then
@@ -163,6 +163,8 @@ IDLE_DAYS = 14
 MEDIAN_SAMPLES = 5
 #: The records on one page of a drop (rule 4).
 PAGE_SIZE = 50
+#: The longest page, as the page cap of the sandbox door.
+PAGE_MAX = 100
 
 #: The keys of the steps that are no stage. A stage step has the stage id.
 ENTRY, DEAL_CREATED, WON = "entry", "deal_created", "won"
@@ -1020,7 +1022,8 @@ SELECT t.total, s.id, s.name, s.owner_email, s.stage, s.lost, s.reason, s.estima
   CASE WHEN s.life_at IS NOT NULL THEN GREATEST(0, FLOOR(
     EXTRACT(EPOCH FROM CAST(:now AS timestamptz) - s.life_at) / 86400)) END AS idle_days
 FROM (SELECT count(*) AS total FROM stopped) t
-LEFT JOIN stopped s ON s.nth > CAST(:skip AS bigint) AND s.nth <= CAST(:skip AS bigint) + {size}
+LEFT JOIN stopped s ON s.nth > CAST(:skip AS bigint)
+  AND s.nth <= CAST(:skip AS bigint) + CAST(:size AS bigint)
 ORDER BY s.nth
 """
 
@@ -1161,9 +1164,10 @@ async def funnel_v2_dropped(
     ask: FunnelAsk = Depends(),
     step: str = Query(description="The key of a step of the funnel."),
     page: int = Query(1, ge=1, le=1_000_000),
+    page_size: int = Query(PAGE_SIZE, ge=1, le=PAGE_MAX),
     user: UserContext = Depends(get_current_user),
 ) -> FunnelDropped:
-    """The records that stopped at one step, 50 a page.
+    """The records that stopped at one step, 50 a page, or *page_size*.
 
     It reads the cohort of :func:`funnel_v2` with the same inputs, so ``total``
     is the ``drop.records`` of the step. 404: no such step. 422: the last step,
@@ -1182,14 +1186,14 @@ async def funnel_v2_dropped(
                 status_code=422, detail="Nothing drops off at the last step.")
         moment = now()
         found = (await db.execute(
-            text(_DROPPED_SQL.format(cohort=cohort.sql, size=PAGE_SIZE)),
-            {**cohort.binds, "step": at, "skip": (page - 1) * PAGE_SIZE,
+            text(_DROPPED_SQL.format(cohort=cohort.sql)),
+            {**cohort.binds, "step": at, "skip": (page - 1) * page_size, "size": page_size,
              "idle_before": _idle_before(moment), "now": moment},
         )).fetchall()
     kind = funnel.halves[0].kind.word
     return FunnelDropped(
         step=funnel.steps[at].key, label=funnel.steps[at].label,
-        total=int(found[0].total) if found else 0, page=page,
+        total=int(found[0].total) if found else 0, page=page, page_size=page_size,
         rows=[
             FunnelRecord(
                 id=str(r.id), kind=kind, name=r.name or "", owner_email=r.owner_email,
