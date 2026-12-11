@@ -673,7 +673,7 @@ def _diagnostics(args: argparse.Namespace) -> int:
         diagnostics.build_diagnostics(
             version=__version__,
             link_note="not known (open the setup page for the state)",
-            proxy_set=diagnostics.proxy_variable_set(os.environ),
+            proxy_set=diagnostics.proxy_in_use(os.environ),
             log_lines=lines,
             company_names=list(settings.allowed_companies),
         ),

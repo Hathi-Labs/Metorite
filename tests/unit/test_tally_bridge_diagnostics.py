@@ -647,6 +647,18 @@ LEAK_CASES = [
     ("token is abc123xyz", "abc123xyz"),
     ("sent Bearer abc123def", "abc123def"),
     ("jwt eyJhbGci.eyJzdWIi.abcdefgh", "eyJzdWIi"),
+    ("password: my secret phrase", "phrase"),
+    ("passphrase := hunter2", "hunter2"),
+    ("password%3Dhunter2", "hunter2"),
+    ("client_secret%3Dabcdef", "abcdef"),
+    ("proxy user:hunter2@10.0.0.1 failed", "hunter2"),
+    ("auth=abc123", "abc123"),
+    ("session=deadbeef", "deadbeef"),
+    ("sig=deadbeef", "deadbeef"),
+    ("user=alice pw=foo", "foo"),
+    ("credentials: ['aaa', 'bbb']", "bbb"),
+    ("the pairing code abcd efgh", "efgh"),
+    ("token\uff1aabc", "abc"),
 ]
 
 
@@ -663,3 +675,15 @@ def test_each_leak_case_is_scrubbed_without_the_second_guard(
     may not carry them (a mutation of one step used to pass every test)."""
     monkeypatch.setattr(diagnostics, "_SUSPICIOUS", re.compile(r"(?!x)x"))
     assert secret not in diagnostics.redact_line(line)
+
+
+def test_a_system_proxy_counts_even_without_a_variable(monkeypatch: pytest.MonkeyPatch) -> None:
+    """On Windows httpx reads the Internet Settings proxy too (the case of a
+    support call). The value never shows."""
+    import urllib.request
+
+    monkeypatch.setattr(urllib.request, "getproxies", lambda: {"https": "http://u:pw@p:8080"})
+    assert diagnostics.proxy_in_use({"PATH": "/bin"}) is True
+    monkeypatch.setattr(urllib.request, "getproxies", lambda: {})
+    assert diagnostics.proxy_in_use({"PATH": "/bin"}) is False
+    assert diagnostics.proxy_in_use({"HTTPS_PROXY": "http://p:1"}) is True

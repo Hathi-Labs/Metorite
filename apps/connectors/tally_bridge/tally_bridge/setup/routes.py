@@ -365,7 +365,7 @@ class _SetupApi:
             tally_release=release,
             link_mode=str(link.get("mode", "off")),
             last_call=calllog.last_call_at(),
-            proxy_set=diagnostics.proxy_variable_set(os.environ),
+            proxy_set=diagnostics.proxy_in_use(os.environ),
             log_lines=diagnostics.ring_lines(),
             company_names=names,
         )

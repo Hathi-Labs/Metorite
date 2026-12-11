@@ -76,14 +76,17 @@ def _is_allowed_logger(name: str) -> bool:
 
 _SECRET_WORDS = (
     r"token|secret|password|passwd|pwd|pass|pin|otp|apikey|api-key|credential|key|code"
-    r"|authorization|cookie"
+    r"|authorization|cookie|auth|session|sig|pw"
 )
 _BEARER = re.compile(r"(?i)\b(bearer|basic)\s+[^\s\"',;]+")
 _USERINFO = re.compile(r"(?i)(://)[^/\s@]+@")
+#: Userinfo with no scheme, for example ``user:pass@10.0.0.1``.
+_BARE_USERINFO = re.compile(r"[^\s/@:]+:[^\s/@]+@(?=[\w.\[-])")
 _QUERY = re.compile(r"\?\S+")
+_SEP = r"(?:%3[DdAa]|:=|[=:\uff1a])"
 _PAIR = re.compile(
-    r"(?i)([\w.-]{0,40}(?:" + _SECRET_WORDS + r")[\w.-]{0,40}[\"']?)(\s{0,5}[=:]\s{0,5})"
-    r"(\"[^\"]*\"|'[^']*'|[^\s,;&}]+)"
+    r"(?i)([\w.-]{0,40}(?:" + _SECRET_WORDS + r")[\w.-]{0,40}[\"']?)(\s{0,5}" + _SEP + r"\s{0,5})"
+    r"(\"[^\"]*\"|'[^']*'|[\[{][^\n]*|[^\n,;}]+)"
 )
 #: An Authorization header keeps no part of its value, scheme word included.
 _AUTH_HEADER = re.compile(r"(?i)\bauthorization\s*[=:]\s*[^\n,;]+")
@@ -99,7 +102,7 @@ _SHORT_K = re.compile(r"(?i)\bk\s*=\s*[^\s,;&}]+")
 _ENCODED_K = re.compile(r"(?i)(?:\?|%3F|&|%26)k(?:=|%3D)\S*")
 #: A user code after one of its words, in any letter case, with or without the dash.
 _CODE_AFTER_WORD = re.compile(
-    r"(?i)(\b(?:code|pair|pairing|user|device)\b[^\n]{0,30}?)\b[a-z0-9]{4}-?[a-z0-9]{4}\b"
+    r"(?i)(\b(?:code|pair|pairing|user|device)\b[^\n]{0,30}?)(?<!\[)\b(?:[a-z0-9]{4}(?:[- ][a-z0-9]{4}\b)+|[a-z0-9]{8}\b)"
 )
 #: The shape of a call log line, and the words of a refused call. The books own that text.
 _BOOKS_TEXT = re.compile(r"(?i)[\"\\]*inputs[\"\\]*\s*:|could not find|tally refused")
@@ -139,6 +142,7 @@ def redact_line(line: str, company_names: Iterable[str] = ()) -> str:
         for form in sorted(forms, key=len, reverse=True):
             text = re.sub(re.escape(form), COMPANY, text, flags=re.IGNORECASE)
     text = _USERINFO.sub(r"\1" + HIDDEN + "@", text)
+    text = _BARE_USERINFO.sub(HIDDEN + "@", text)
     text = _BEARER.sub(lambda m: f"{m.group(1)} {HIDDEN}", text)
     text = _ENCODED_K.sub("?k=" + HIDDEN, text)
     text = _QUERY.sub("?" + HIDDEN, text)
@@ -154,6 +158,15 @@ def redact_line(line: str, company_names: Iterable[str] = ()) -> str:
     if _SUSPICIOUS.search(text):
         return REMOVED
     return text[:MAX_LINE]
+
+
+def proxy_in_use(environ: Mapping[str, str]) -> bool:
+    """True when a proxy variable is set, or the system names a proxy (on
+    Windows, the Internet Settings registry key, which httpx also reads).
+    It never returns a value."""
+    import urllib.request
+
+    return proxy_variable_set(environ) or bool(urllib.request.getproxies())
 
 
 def proxy_variable_set(environ: Mapping[str, str]) -> bool:
