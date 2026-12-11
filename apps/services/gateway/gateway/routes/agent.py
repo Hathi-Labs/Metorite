@@ -3999,8 +3999,10 @@ async def run_agent_stream_endpoint(
     # personal store — both directions are wrong, and the second is worse
     # because it is silent (groups_sessions_authority.md §3, "personal memory
     # in shared rooms"). Agent and org memory are unaffected: they were never
-    # one person's. A room of one takes neither branch.
-    _room_is_shared = room is not None and room.is_shared
+    # one person's. Task 6098: a room of one that other members can read
+    # (visibility org or people) counts as shared too (`room_reads_as_shared`).
+    from gateway.rooms import room_reads_as_shared
+    _room_is_shared = room_reads_as_shared(room)
 
     # Which compartments this run may read, and the one it may write. Solo
     # resolves to exactly the three scopes and the write target it always had.
