@@ -258,6 +258,15 @@ def _unbound():
         m._READING.clear()
 
 
+@pytest.fixture
+def ocr_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``ATTACHMENT_OCR=false``. It is on by default (task 6040), and
+    ``test_attachment_ocr.py`` holds the answers of the route with it on."""
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "attachment_ocr", False, raising=False)
+
+
 def _user(email: str = OWNER, org: str | None = ORG_A) -> UserContext:
     return UserContext(email=email, role=UserRole.EMPLOYEE, organization_id=org)
 
@@ -381,7 +390,7 @@ class TestTheTextRoute:
         """
         body = ("0123456789" * 6_000).encode()
         h = _Harness(monkeypatch, filename="long.txt", payload=body)
-        h.text_redis.store[f"cc:{ORG_A}:email-att-text:{ATT_ID}"] = json.dumps({
+        h.text_redis.store[f"cc:{ORG_A}:email-att-text-ocr:{ATT_ID}"] = json.dumps({
             "kind": "txt", "text": body.decode()[:48_000], "truncated": True,
             "chars": 60_000, "reason": None,
         })
@@ -392,7 +401,7 @@ class TestTheTextRoute:
         """Task 5890: an entry cut at 200,000 reads again, since the cap is higher."""
         body = ("0123456789" * 40_000).encode()
         h = _Harness(monkeypatch, filename="huge.txt", payload=body)
-        h.text_redis.store[f"cc:{ORG_A}:email-att-text:{ATT_ID}"] = json.dumps({
+        h.text_redis.store[f"cc:{ORG_A}:email-att-text-ocr:{ATT_ID}"] = json.dumps({
             "kind": "txt", "text": body.decode()[:200_000], "truncated": True,
             "chars": 200_000, "reason": None, "whole": True,
         })
@@ -515,14 +524,14 @@ class TestTheTextRoute:
         ("photo", "image/jpeg"),
         ("scan.JPG", "application/octet-stream"),
     ], ids=["png", "jpeg-by-type", "jpg-by-name"])
-    async def test_an_image_gives_no_text(self, monkeypatch, filename, mime) -> None:
+    async def test_an_image_gives_no_text(self, monkeypatch, ocr_off, filename, mime) -> None:
         h = _Harness(monkeypatch, filename=filename, payload=b"\x89PNG", mime=mime)
         got = await _text()
         assert (got.kind, got.text) == ("no_text", "")
         assert "OCR" in (got.reason or "")
         assert h.provider_calls == 0
 
-    async def test_a_pdf_with_no_text_layer_answers_no_text(self, monkeypatch) -> None:
+    async def test_a_pdf_with_no_text_layer_answers_no_text(self, monkeypatch, ocr_off) -> None:
         _Harness(monkeypatch, filename="scan.pdf", payload=_pdf(["", ""]))
         got = await _text()
         assert (got.kind, got.text) == ("no_text", "")
@@ -571,7 +580,7 @@ class TestTheTextRoute:
         assert got.text
         assert h.provider_calls == 1
 
-    async def test_a_pdf_whose_every_page_fails_is_unreadable(self, monkeypatch) -> None:
+    async def test_a_pdf_whose_every_page_fails_is_unreadable(self, monkeypatch, ocr_off) -> None:
         """Review round 1, P2. The reader puts a placeholder line for a page
         that does not parse. Placeholders only are not text."""
         import pypdf
@@ -639,7 +648,7 @@ class TestTheTextRoute:
         for spelling in spellings:
             got = await _text(att=spelling)
             assert got.text == "cached words"
-        assert list(h.text_redis.store) == [f"cc:{ORG_A}:email-att-text:{ATT_ID}"]
+        assert list(h.text_redis.store) == [f"cc:{ORG_A}:email-att-text-ocr:{ATT_ID}"]
         assert {p["aid"] for p in h.params} == {ATT_ID}, "the query took a raw spelling"
 
     async def test_a_second_read_serves_the_cached_text_with_no_parse(
@@ -653,7 +662,7 @@ class TestTheTextRoute:
         assert first == second and first.kind == "pdf"
         assert parses == [".pdf"], "the second read parsed the file again"
         assert h.provider_calls == 1
-        assert list(h.text_redis.store) == [f"cc:{ORG_A}:email-att-text:{ATT_ID}"]
+        assert list(h.text_redis.store) == [f"cc:{ORG_A}:email-att-text-ocr:{ATT_ID}"]
 
     async def test_a_cached_read_answers_while_another_read_holds_the_hold(
         self, monkeypatch,
@@ -1271,8 +1280,12 @@ def _get(client: TestClient, route: str) -> httpx.Response:
     return client.get(_ROUTES[route], headers={"x-user-email": OWNER})
 
 
+@pytest.mark.usefixtures("ocr_off")
 class TestTheSessionFaultsReachTheHandlers:
-    """Each route opens its session OUTSIDE its ``try``, as the download route
+    """With ``ATTACHMENT_OCR`` off. ``TestTheSessionFaultsWithOcr`` of
+    ``test_attachment_ocr.py`` holds the same with it on.
+
+    Each route opens its session OUTSIDE its ``try``, as the download route
     did on main. Inside the ``try``, ``TenantUnbound`` became "Failed to
     download attachment" (500) and "The mail provider did not give the file"
     (502), and a refused connect did the same."""
@@ -1685,8 +1698,8 @@ class TestTheOwnerCheckOnARealDatabase:
                 "only the two owner reads may reach the provider"
             )
             assert sorted(fake_provider["redis"].store) == sorted([
-                f"cc:{p.org_b}:email-att:{att_a}", f"cc:{p.org_b}:email-att-text:{att_a}",
-                f"cc:{p.org_a}:email-att:{att_c}", f"cc:{p.org_a}:email-att-text:{att_c}",
+                f"cc:{p.org_b}:email-att:{att_a}", f"cc:{p.org_b}:email-att-text-ocr:{att_a}",
+                f"cc:{p.org_a}:email-att:{att_c}", f"cc:{p.org_a}:email-att-text-ocr:{att_c}",
             ]), "one entry for each row, whatever the spelling"
         finally:
             _purge(p.admin_engine, [acc_a, acc_c])
