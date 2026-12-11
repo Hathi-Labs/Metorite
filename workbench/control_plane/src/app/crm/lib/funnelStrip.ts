@@ -1,12 +1,13 @@
 // ── The conversion strip above a board (CRX 4e, task 6059) ─────────────────
 //
-// One call of `GET /crm/reports/funnel/v2` (4c). The Leads board reads the
-// default list as a chain into the deal pipeline, and the Deals board reads
+// One call of `GET /crm/reports/funnel/v2` (4c). The Leads board reads the lead
+// pipeline on show (else the default list) as a chain into the deal pipeline, and the Deals board reads
 // the deal pipeline on show. The strip draws the steps and the share that moved
 // on between two of them. ⚠️ It computes nothing: each number is the route's.
 //
 // Pure, so the rules have tests without a browser.
 
+import { DEFAULT_LEAD_LIST } from "./pipelines";
 import { funnelRows, medianLine, percentText, DEFAULT_LEADS, type FunnelQuery, type FunnelReportV2, type FunnelStep } from "./funnel";
 
 export type StripEntity = "leads" | "deals";
@@ -24,16 +25,22 @@ export type StripCell = {
   gap: { percent: string; words: string } | null;
 };
 
+/** The lead pipeline that the Leads strip reads, or null for the default list. */
+function ownLeadPipeline(id: string | null | undefined): string | null {
+  return id && id !== DEFAULT_LEAD_LIST ? id : null;
+}
+
 /** The query of the strip, or null when the board has no pipeline to read. */
 export function stripQuery(
   entity: StripEntity,
   dealPipelineId: string | null,
   days: { from: string; to: string },
   owner = "",
+  leadPipelineId: string | null = null,
 ): FunnelQuery | null {
   if (entity === "deals" && !dealPipelineId) return null;
   return {
-    pipeline: entity === "leads" ? DEFAULT_LEADS : dealPipelineId!,
+    pipeline: entity === "leads" ? (ownLeadPipeline(leadPipelineId) ?? DEFAULT_LEADS) : dealPipelineId!,
     chain: entity === "leads",
     from: days.from,
     to: days.to,
@@ -90,8 +97,14 @@ export function stripDealPipeline(
 }
 
 /** What the strip counts, in words. The board under it may show more. */
-export function stripScope(entity: StripEntity, owner: string, zone: string): string {
-  const what = entity === "leads" ? "Leads of the default list" : "Deals of this pipeline";
+export function stripScope(
+  entity: StripEntity,
+  owner: string,
+  zone: string,
+  leadPipelineId: string | null = null,
+): string {
+  const leads = ownLeadPipeline(leadPipelineId) ? "Leads of this pipeline" : "Leads of the default list";
+  const what = entity === "leads" ? leads : "Deals of this pipeline";
   const who = owner ? (owner === "me" ? "owner: me" : `owner: ${owner}`) : "all owners";
   return `${what}, ${who}, last ${STRIP_DAYS} days, a day in ${zone}.`;
 }

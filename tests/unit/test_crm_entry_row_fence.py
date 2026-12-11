@@ -316,14 +316,16 @@ def test_every_insert_of_a_lead_or_a_deal_writes_its_entry_row() -> None:
     )
 
 
-def test_the_scan_finds_the_four_create_paths() -> None:
-    """A scan that reads nothing passes. These four are the create paths of
-    4a. A fifth one shows here, and its test goes in the R8 suite."""
+def test_the_scan_finds_the_five_create_paths() -> None:
+    """A scan that reads nothing passes. These are the four create paths
+    of 4a, and the import of a file (CRX 6a, `test_crm_imports_r8.py`). A sixth one
+    shows here, and its test goes in the R8 suite."""
     assert covered(SCAN_ROOTS) == {
         ("routes/crm/records.py", "create_record"),
         ("routes/crm/pipeline.py", "_create_deal"),
         ("routes/crm/form_lead.py", "_insert_lead"),
         ("routes/crm/form_deal.py", "_new_deal"),
+        ("routes/crm/imports.py", "_make"),
     }
 
 

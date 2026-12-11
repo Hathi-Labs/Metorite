@@ -272,12 +272,52 @@ export function useFunnelFlag(enabled: boolean): boolean {
 }
 
 /**
+ * CRX 6a (task 2735): true when an admin of this Native CRM may import a file
+ * (`imports` of `GET /crm/mode`, behind `CRM_IMPORT_ORGS`). The same one read as
+ * the labels. Each route checks the flag and the admin again.
+ */
+export function useImportFlag(enabled: boolean): boolean {
+  return useModeBody(enabled)?.imports === true;
+}
+
+/**
+ * CRX 5c (task 6113): true when this Native CRM gets the flow charts (`flow` of
+ * `GET /crm/mode`, behind `CRM_FLOW_ORGS`). Each route checks the flag again.
+ */
+export function useFlowFlag(enabled: boolean): boolean {
+  return useModeBody(enabled)?.flow === true;
+}
+
+/**
+ * CRX 5d (task 6126): true when this Native CRM shows "Leads by month" and "Which
+ * source pays" (`cohorts` of `GET /crm/mode`, behind `CRM_COHORTS_ORGS`). The same
+ * one read as the labels. The routes check the flag again.
+ */
+export function useLeadReportsFlag(enabled: boolean): boolean {
+  return useModeBody(enabled)?.cohorts === true;
+}
+
+/**
+ * CRX 5e: true when this Native CRM saves a funnel and pins it to the CRM Home
+ * (`saved_funnels` of `GET /crm/mode`, behind `CRM_SAVED_FUNNELS_ORGS`). The same
+ * one read as the labels. Each route checks the flag again.
+ */
+export function useSavedFunnelsFlag(enabled: boolean): boolean {
+  return useModeBody(enabled)?.saved_funnels === true;
+}
+
+/**
  * CRX 5a (task 6105): true when this Native CRM shows the journey strip of a
  * record (`journey` of `GET /crm/mode`, behind `CRM_JOURNEY_STRIP_ORGS`). The same
  * one read as the labels. The route checks the flag again.
  */
 export function useJourneyFlag(enabled: boolean): boolean {
   return useModeBody(enabled)?.journey === true;
+}
+
+/** CRX 5b (task 6112): true when this Native CRM shows the time-in-stage card. */
+export function useStageTimeFlag(enabled: boolean): boolean {
+  return useModeBody(enabled)?.stage_time === true;
 }
 
 export type CoreStatesState = {

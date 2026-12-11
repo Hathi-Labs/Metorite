@@ -27,10 +27,8 @@ multi-select take values split on ``;``. A person, a relation, a file, a geo
 point, a quantity and a lines field take no CSV cell: the plan refuses a map
 to them, and says so once.
 
-**One mapping engine (D205).** This module is the Studio side of the one
-import planner. The CRM planner (CRX-2, task 2735) has not landed. When it
-does, the shared parts (the header match, the error list) move to it. The
-fence ``tests/unit/test_studio_csv_import.py`` pins the contract here.
+**One mapping engine (D205).** The separator and the match of a header to a field
+are in :mod:`gateway.table_file`, which the CRM import (CRX-2, task 2735) uses too.
 """
 
 from __future__ import annotations
@@ -46,6 +44,7 @@ from typing import Any
 from acb_common import studio_fields
 from acb_common.studio_fields import NAME_PATTERN, FieldError, FieldSpec, RecordError
 
+from gateway import table_file
 from gateway.studio.batch_store import MAX_BATCH_ITEMS, BatchItem, list_digest
 from gateway.studio.objects_store import Write
 
@@ -132,7 +131,7 @@ def parse_csv(text: str) -> Table:
         raise CsvImportError("The CSV holds a NUL character.")
     if not text.strip():
         raise CsvImportError("The CSV is empty.")
-    delimiter = _delimiter(text)
+    delimiter = table_file.delimiter(text)
     grid: list[list[str]] = []
     try:
         for r in csv.reader(io.StringIO(text, newline=""), delimiter=delimiter, strict=True):
@@ -157,45 +156,17 @@ def parse_csv(text: str) -> Table:
     return Table(headers=headers, rows=tuple(tuple(c.strip() for c in r) for r in body))
 
 
-def _delimiter(text: str) -> str:
-    """The separator that gives the first record the most columns, read with
-    the quotes. A quoted header that holds a ``;`` does not count."""
-    best, width = ",", 0
-    for d in (",", ";", "\t"):
-        try:
-            first = next(
-                csv.reader(io.StringIO(text.lstrip("\r\n"), newline=""), delimiter=d, strict=True),
-                [],
-            )
-        except csv.Error:
-            continue
-        if len(first) > width:
-            best, width = d, len(first)
-    return best
-
-
 # --- the map ------------------------------------------------------------------
-
-
-def _norm(text: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "", text.casefold())
 
 
 def suggest_mapping(headers: Sequence[str], fields: Sequence[FieldSpec]) -> dict[str, str]:
     """A first map: a header that equals a field key or label (case and
-    punctuation ignored) maps to it. A field takes one header at most."""
-    out: dict[str, str] = {}
-    taken: set[str] = set()
-    for h in headers:
-        n = _norm(h)
-        for f in fields:
-            if f.key in taken or f.lines is not None or f.type in UNMAPPABLE:
-                continue
-            if n and n in (_norm(f.key), _norm(f.label or "")):
-                out[h] = f.key
-                taken.add(f.key)
-                break
-    return out
+    punctuation ignored) maps to it. A field takes one header at most. The match
+    is the one of ``gateway.table_file``, which the CRM import uses too."""
+    return table_file.match_headers(headers, {
+        f.key: (f.label or "",) for f in fields
+        if f.lines is None and f.type not in UNMAPPABLE
+    })
 
 
 def _check_mapping(
