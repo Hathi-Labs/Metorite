@@ -52,9 +52,9 @@ export function useScreenAsk(door: StudioDataDoor): ScreenAsk {
   const card = open ? (
     <div data-screen-ask="" className="mt-2">
       <AppRequestCard key={open.request.request_id} request={open.request} onDecide={open.decide}
-        busy={open.busy} error={open.retry ? null : open.error} asker="app"
-        note={open.retry ? open.error : null}
-        act={open.retry ? { label: open.retrying ? "Trying again…" : "Try again", icon: "RefreshCw", onClick: open.retry } : null} />
+        busy={open.busy} error={open.retry ? null : open.error} note={open.retry ? open.error : null}
+        act={open.retry ? { label: open.retrying ? "Trying again…" : "Try again", icon: "RefreshCw", onClick: open.retry } : null}
+        asker="app" />
     </div>
   ) : null;
   return { onAsk, card };
