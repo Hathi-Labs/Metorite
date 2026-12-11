@@ -16,7 +16,9 @@ import { enterSends } from "./chatSteer";
 import {
   MOVE_COPY,
   MOVE_LABEL,
+  MOVE_VIA,
   dropFrom,
+  isMoveVia,
   moveCopy,
   moveKey,
   moveOffered,
@@ -60,6 +62,37 @@ describe("the shortcut", () => {
     const send = down.indexOf("if (enterSends(");
     expect(move).toBeGreaterThan(0);
     expect(send).toBeGreaterThan(move);
+  });
+});
+
+describe("the via code (CO-19b)", () => {
+  it("is one of three codes, and nothing else passes", () => {
+    expect([...MOVE_VIA]).toEqual(["key", "menu", "offer"]);
+    for (const v of MOVE_VIA) expect(isMoveVia(v)).toBe(true);
+    for (const v of ["", "KEY", "enter", "typed words", 1, null, undefined, ["key"]]) {
+      expect(isMoveVia(v)).toBe(false);
+    }
+  });
+
+  it("each path of the chat names its own code, and only a tap on the line sends `offer`", () => {
+    const chat = readFileSync(new URL("../components/AgentChat.tsx", import.meta.url), "utf-8");
+    const down = chat.slice(chat.indexOf("const handleKeyDown"), chat.indexOf("/** Send an MCQ choice"));
+    expect(down).toContain('void handleMove("key")');
+    // Enter never moves: the key handler never calls the offer path.
+    expect(down).not.toContain('"offer"');
+    expect(chat).toContain('via: "menu"');
+    const line = chat.slice(chat.indexOf("{moveOfferShown && ("), chat.indexOf("{/* The message box (owner"));
+    expect(line).toContain('onClick={() => { void handleMove("offer"); }}');
+    expect(chat.match(/handleMove\("offer"\)/g)).toHaveLength(1);
+  });
+
+  it("the BFF route passes only a code of the list to the gateway", () => {
+    const route = readFileSync(
+      path.join(process.cwd(), "src/app/api/chat/sessions/[sessionId]/continue/route.ts"), "utf-8",
+    );
+    expect(route).toContain("isMoveVia(body.via)");
+    // The route never passes the browser's body on as it came.
+    expect(route).not.toContain("JSON.stringify(body)");
   });
 });
 

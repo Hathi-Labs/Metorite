@@ -279,6 +279,37 @@ def assert_reads_in_time(
                           attempts=tries, budget_s=5.0)
 
 
+#: The input of the charset fence.
+DECODE_SIZE = 80_000
+#: A decode of that size under this CPU time is linear enough. A linear one
+#: takes well under 1 ms, and a quadratic one takes seconds (512 KB of
+#: ``charset=punycode`` took 152 s). A copy of the text on each byte, the
+#: mildest quadratic, takes about 75 ms.
+DECODE_FAST_S = 0.01
+
+
+def assert_decodes_in_time(codec: str | None, piece: bytes, *, size: int = DECODE_SIZE,
+                           decode: Callable[[bytes, str | None], object] = linear_text.decode) -> None:
+    """Fail when ``decode`` grows faster than linearly on ``piece * k``.
+
+    Most codecs decode 80 KB in under a millisecond, and a ratio of two such
+    times is noise (task 6125: 0.27 ms against 0.06 ms, ratio 4.3, bound 2). So
+    the fence gates on CPU time, as :func:`assert_reads_in_time` does. A call
+    under ``DECODE_FAST_S`` passes. A slower one meets the ratio of
+    ``assert_linear``, with its bound of 2 unchanged. The best of three calls
+    decides the gate, so one pause of the scheduler cannot send a fast codec to
+    the ratio."""
+    decode(piece, codec)  # Warm up: a lazy import of the codec is not the work.
+    data = piece * size
+    best = float("inf")
+    for _ in range(3):
+        start = time.process_time()
+        decode(data, codec)
+        best = min(best, time.process_time() - start)
+    if best > DECODE_FAST_S:
+        assert_linear(lambda k: partial(decode, piece * k, codec), size, attempts=30, budget_s=2.0)
+
+
 #: Each codec of Python that the charset of a mail can name.
 CODECS = sorted({m.name for m in pkgutil.iter_modules(encodings.__path__)} - {"aliases"})
 #: A name that is no charset.
@@ -371,9 +402,7 @@ class TestTheTime:
         for codec in [*CODECS, *NO_CHARSET]:
             for piece in (b"a", b"a-", b"-", b"\xff", b"\x81", b"+", b"\\", b"~{", b"xn--a."):
                 try:
-                    assert_linear(
-                        lambda k, p=piece, c=codec: partial(linear_text.decode, p * k, c),
-                        80_000, attempts=30, budget_s=2.0)
+                    assert_decodes_in_time(codec, piece)
                 except AssertionError as exc:
                     pytest.fail(f"{str(codec)[:40]!r} on {piece!r}: {exc}")
 
@@ -389,6 +418,20 @@ class TestTheTime:
             for arg in [*node.args, *(k.value for k in node.keywords)]
             if not isinstance(arg, ast.Constant)]
         assert not found
+
+    def test_the_charset_fence_fails_on_a_quadratic_decode(self) -> None:
+        """The fence itself (R7, task 6125). A quadratic decode must fail on the
+        input that a hostile mail sends, and a linear one must pass."""
+        def quadratic(data: bytes, charset: str | None) -> object:
+            out = b""
+            for i in range(len(data)):  # a copy of the whole text on each byte
+                out = out + data[i:i + 1]
+            return out.decode("latin-1")
+
+        with pytest.raises(AssertionError, match="not linear"):
+            assert_decodes_in_time("latin-1", b"a", decode=quadratic)
+        for _ in range(100):  # a fast linear decode must never fail the fence
+            assert_decodes_in_time("iso8859_1", b"xn--a.")
 
     def test_many_quotes_in_one_body(self) -> None:
         """The slice of the lines for each "On ... wrote:" shows only on a

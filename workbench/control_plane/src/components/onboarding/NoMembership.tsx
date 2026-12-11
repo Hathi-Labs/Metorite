@@ -15,7 +15,12 @@
  * only after a press, because each of them signed in here.
  *
  * The design refresh (AROH-8, `NEXT_PUBLIC_DESIGN_REFRESH=1`) puts the same
- * screen in its onboarding frame.
+ * screen in its onboarding frame. An Aroh build does it with no flag
+ * (AROH-10f, task 6050), and its three acts are the pills of the look: one
+ * main act, and each other act a second one. With the default brand an
+ * `OnboardingAct` is the shared `Button` at size `lg`. In an Aroh build the
+ * place of the heading holds the title of the page, and the fact is a notice
+ * in the card, above the acts (owner, 2026-12-11).
  *
  * Fence: `noMembership.test.tsx`.
  */
@@ -23,11 +28,12 @@ import { useState } from "react";
 
 import Icon from "@/components/Icon";
 import { OrglessAccounts } from "@/components/AccountSwitcher";
-import { OnboardingFrame } from "@/components/onboarding/OnboardingFrame";
+import { OnboardingAct } from "@/components/onboarding/OnboardingAct";
+import { OnboardingFrame, OnboardingNotice } from "@/components/onboarding/OnboardingFrame";
 import Button from "@/components/ui/Button";
 import { addAccount, fetchAccounts, readAccounts, signOutAll, signOutThis, type Accounts } from "@/lib/accountSwitch";
-import { productName } from "@/lib/brand";
-import { DESIGN_REFRESH } from "@/lib/designRefresh";
+import { arohLook, productName } from "@/lib/brand";
+import { onboardingFrameOn } from "@/lib/designRefresh";
 
 export const NO_MEMBERSHIP_TITLE = "This address is not a member of any company here";
 
@@ -133,27 +139,24 @@ export function NoMembershipActs({ email, onCheckAgain }: { email: string; onChe
   return (
     <div>
       <div className="space-y-2">
-        <Button
-          size="lg"
+        <OnboardingAct
           icon="UserPlus"
-          className="w-full"
           loading={busy === "switch"}
           disabled={busy !== null}
           onClick={() => void anotherAddress()}
         >
           Sign in with another address
-        </Button>
+        </OnboardingAct>
         {/* The accounts this browser holds, each with its own sign-out. */}
         {showHeld && <OrglessAccounts />}
-        <Button
+        <OnboardingAct
+          rank="second"
           variant="secondary"
-          size="lg"
           icon={copied === "yes" ? "Check" : "Copy"}
-          className="w-full"
           onClick={() => void copyMessage()}
         >
           Ask an admin
-        </Button>
+        </OnboardingAct>
         <p role="status" className="text-center text-xs text-muted-foreground">
           {copied === "yes"
             ? "Message copied. Send it to an admin of your company."
@@ -167,17 +170,16 @@ export function NoMembershipActs({ email, onCheckAgain }: { email: string; onChe
           </p>
         )}
         {!showHeld && (
-          <Button
+          <OnboardingAct
+            rank="second"
             variant="secondary"
-            size="lg"
             icon="LogOut"
-            className="w-full"
             loading={busy === "signout"}
             disabled={busy !== null}
             onClick={() => void signOut()}
           >
             Sign out
-          </Button>
+          </OnboardingAct>
         )}
       </div>
       {error && (
@@ -214,9 +216,19 @@ export function NoMembership({ email, onCheckAgain }: { email: string; onCheckAg
     </>
   );
   const acts = <NoMembershipActs email={email} onCheckAgain={onCheckAgain} />;
-  if (DESIGN_REFRESH) {
+  if (arohLook()) {
     return (
-      <OnboardingFrame full heading={NO_MEMBERSHIP_TITLE} lead={lead}>
+      <OnboardingFrame full scene="welcome" heading={`Welcome to ${productName()}`} lead={lead}>
+        <div className="mb-5">
+          <OnboardingNotice>{NO_MEMBERSHIP_TITLE}.</OnboardingNotice>
+        </div>
+        {acts}
+      </OnboardingFrame>
+    );
+  }
+  if (onboardingFrameOn()) {
+    return (
+      <OnboardingFrame full scene="welcome" heading={NO_MEMBERSHIP_TITLE} lead={lead}>
         {acts}
       </OnboardingFrame>
     );

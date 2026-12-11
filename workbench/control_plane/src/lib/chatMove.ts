@@ -22,6 +22,20 @@
 import { isEvidenceTool } from "@/lib/chatPlacement";
 import { parseUploadNote } from "@/lib/chatUpload";
 
+/**
+ * CO-19b: how the member asked for the move. `key` is Ctrl+Shift+Enter,
+ * `menu` is the entry of the newest message, and `offer` is the offer line
+ * (`lib/chatMoveOffer.ts`). The body carries the code, and the gateway logs
+ * it on `chat.moved` (`move_via`). The gateway takes only these three.
+ */
+export const MOVE_VIA = ["key", "menu", "offer"] as const;
+export type MoveVia = (typeof MOVE_VIA)[number];
+
+/** Is *value* one of the `MOVE_VIA` codes? */
+export function isMoveVia(value: unknown): value is MoveVia {
+  return typeof value === "string" && (MOVE_VIA as readonly string[]).includes(value);
+}
+
 /** The words of the menu entry. */
 export const MOVE_LABEL = "Move to a new chat";
 

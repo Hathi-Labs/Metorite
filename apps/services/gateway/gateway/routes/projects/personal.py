@@ -728,9 +728,11 @@ async def create_personal_task(
 
     **`announce=False` sends no `pm.task.created` event** (WS-AUTO AUTO-7b).
     The parked gate of a workflow run passes it (`routes/workflows/park.py`),
-    and so does a task from a team chat (`routes/team_chats/my_day.py`): its
-    title can hold what a private group said, and each member with Workflows
-    reads the payload of a run. The gate's reason is a loop. Its task holds a question for the owner, and
+    with the human step of STU-E4. So does a task from a team chat
+    (`routes/team_chats/my_day.py`): its title can hold what a private group
+    said, and each member with Workflows reads the payload of a run. So does
+    the park of a team channel write (`team_channels/acts.py`, FO-43c-2a).
+    The gate's reason is a loop. Its task holds a question for the owner, and
     an event could start a workflow that parks and makes the next task, with
     no end. Every other caller keeps the default, and a source scan holds
     that. With no event, the `shell.cache.on_event` sink moves no My Day

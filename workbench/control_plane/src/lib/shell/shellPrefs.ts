@@ -97,6 +97,8 @@ onClear(() => {
   setChatPin(false);
   // A new member: the chat move is off until their own read says so (CO-19a).
   setChatMove(false);
+  // A new member: the offer line is off until their own read says so (CO-19b).
+  setChatMoveOffer(false);
   // A new member: the chat topics are off until their own read says so (CO-2b).
   setChatTopics(false);
   // A new member: a chat's files go with it until their own read says so (AM-10).
@@ -353,6 +355,56 @@ export function useChatMoveOn(): boolean {
 /** Tests only: set what the shell read said about the chat move. */
 export function __setChatMoveForTests(on: boolean): void {
   setChatMove(on);
+}
+
+// ── The offer line of a new request (WS-CO CO-19b, `chat_organization.md` §7.4) ─
+//
+// `chat_move_offer` is a fact of the server: `CHAT_MOVE_OFFER_ORGS` and
+// `CHAT_MOVE_ORGS` both hold the member's org. The chat shows the line
+// "Looks like a new request" only when it is true. The shell read is the one
+// writer. Before the read answers, after a failed read and after a member
+// change, it reads as off.
+
+let chatMoveOfferHere = false;
+const chatMoveOfferListeners = new Set<() => void>();
+
+function setChatMoveOffer(on: boolean): void {
+  if (chatMoveOfferHere === on) return;
+  chatMoveOfferHere = on;
+  chatMoveOfferListeners.forEach((l) => l());
+}
+
+/**
+ * The offer switch in an answer: true only when the gateway says
+ * `chat_move_offer: true`. A missing field, as from an older gateway, is off.
+ */
+export function chatMoveOfferOn(body: unknown): boolean {
+  return !!body && typeof body === "object"
+    && (body as { chat_move_offer?: unknown }).chat_move_offer === true;
+}
+
+/** What the last shell read of this page said about the offer line. */
+export function chatMoveOfferAllowed(): boolean {
+  return chatMoveOfferHere;
+}
+
+/** Live: whether the chat may show the offer line of a new request (CO-19b). */
+export function useChatMoveOfferOn(): boolean {
+  return useSyncExternalStore(
+    (l) => {
+      chatMoveOfferListeners.add(l);
+      return () => {
+        chatMoveOfferListeners.delete(l);
+      };
+    },
+    chatMoveOfferAllowed,
+    () => false,
+  );
+}
+
+/** Tests only: set what the shell read said about the offer line. */
+export function __setChatMoveOfferForTests(on: boolean): void {
+  setChatMoveOffer(on);
 }
 
 // ── The files of a deleted chat (WS-60 AM-10, `artifact_management.md`) ────
@@ -797,6 +849,8 @@ export async function readShellPrefs(): Promise<StoredShell> {
   setChatPin(chatPinOn(body));
   // And it tells the dock whether the chat offers the move to a new chat (CO-19a).
   setChatMove(chatMoveOn(body));
+  // And it tells the chat whether it shows the offer line of a new request (CO-19b).
+  setChatMoveOffer(chatMoveOfferOn(body));
   // And it tells the chat whether it shows the topic groups and chip (CO-2b).
   setChatTopics(chatTopicsOn(body));
   chatFilesStayHere = chatFilesStayOn(body);
