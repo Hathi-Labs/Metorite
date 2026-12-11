@@ -871,6 +871,18 @@ def test_an_oom_kill_under_oompolicy_continue_still_raises_the_alert(
 
 
 @needs_bash
+def test_the_words_of_a_log_line_are_no_oom_alert(box: Box) -> None:
+    """Task 6040. The gateway writes to the same journal. Only the whole
+    sentence of systemd counts, and not words that a log line holds."""
+    unit = "acb-gateway.service"
+    env = _mem_box(box, avail_pct=40, mem={unit: 900 * MIB}, results={unit: "success"},
+                   journal=[f"{unit}: attachment.read text='it was killed by the OOM killer'"])
+    r, lines = _watchdog(box, **env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert _alerts(lines) == [], lines
+
+
+@needs_bash
 def test_a_clean_journal_raises_no_oom_alert(box: Box) -> None:
     unit = "acb-customer-console.service"
     env = _mem_box(box, avail_pct=40, mem={unit: 300 * MIB}, results={unit: "success"},
