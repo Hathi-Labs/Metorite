@@ -403,7 +403,21 @@ describe("3. text passes 4.5 : 1 on the photographs and on the glass over them",
       expect(pair("--ao-pill-ink", "--ao-pill")).toBeGreaterThanOrEqual(AA_NORMAL_TEXT);
       expect(pair("--ao-seed-ink", "--ao-seed")).toBeGreaterThanOrEqual(AA_NORMAL_TEXT);
       expect(pair("--ao-off-ink", "--ao-off")).toBeGreaterThanOrEqual(AA_NORMAL_TEXT);
+      // The edge of a field is 3 : 1 or more on the field (WCAG 1.4.11, spec §3.1).
+      expect(pair("--ao-edge", "--ao-field"), "the field edge").toBeGreaterThanOrEqual(3);
     }
+    expect(layoutRule(".ao-card input.cc-control,\n.ao-card select.cc-control") || LAYOUT).toContain("border-color: var(--ao-edge);");
+  });
+
+  it("forced colours: the card and each act get a real edge, and the ring is the system highlight", () => {
+    const start = LAYOUT.indexOf("@media (forced-colors: active) {");
+    expect(start).toBeGreaterThan(-1);
+    const block = LAYOUT.slice(start, LAYOUT.indexOf(MOTION));
+    expect(block).toMatch(/\.ao-card \{\s+border: 1px solid CanvasText;/);
+    expect(block).toMatch(/\.ao-card \.cc-button\.ao-act \{\s+border: 1px solid ButtonText;/);
+    expect(block).toMatch(/:focus-visible \{\s+outline-color: Highlight;/);
+    // Outside that block, no rule names a system colour.
+    expect(LAYOUT.slice(0, start) + MOVING).not.toMatch(/\b(CanvasText|ButtonText|Highlight|GrayText)\b/);
   });
 });
 
