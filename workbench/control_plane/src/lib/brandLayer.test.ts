@@ -565,10 +565,12 @@ describe("6. the look blocks (AROH-10b, task 6046, aroh_look.md §3.1, §4, §6)
       primary: resolve(t, "--accent"),
       onPrimary: resolve(t, "--on-accent"),
       fresh: resolve(t, "--aroh-fresh"),
+      controlEdge: resolve(t, "--aroh-control-edge"),
     });
-    // The console has no icon tile, no active row and no control edge token.
-    const { elevated: _d, controlEdge: _d1, tile: _d2, tileInk: _d3, activeInk: _d4, ...ocWantDark } = AROH_LOOK.dark;
-    const { elevated: _l, controlEdge: _l1, tile: _l2, tileInk: _l3, activeInk: _l4, ...ocWantLight } = AROH_LOOK.light;
+    // The console has no icon tile and no active row. It has fields, so it
+    // has the control edge.
+    const { elevated: _d, tile: _d2, tileInk: _d3, activeInk: _d4, ...ocWantDark } = AROH_LOOK.dark;
+    const { elevated: _l, tile: _l2, tileInk: _l3, activeInk: _l4, ...ocWantLight } = AROH_LOOK.light;
     expect(oc(ocDark)).toEqual(ocWantDark);
     expect(oc(ocLight)).toEqual(ocWantLight);
     // The raised step of the console is the elevated role in dark mode.
@@ -748,6 +750,20 @@ describe("6b. the contrast of aroh_look.md §3.2", () => {
     const dark = block(CP.layer, LOOK.dark);
     expect(dark["--input"]).toBe("var(--aroh-control-edge)");
     expect(block(CP.layer, LOOK.light)["--input"]).toBeUndefined();
+  });
+
+  it("operator console: a field takes the control edge, 3 : 1 on the page and on the panel", () => {
+    // A console field has the page colour as its ground, and it sits on a panel.
+    for (const m of [L, D]) {
+      for (const ground of [m.background, m.surface]) {
+        expect(ratio(m.controlEdge, ground), `${m.controlEdge} on ${ground}`).toBeGreaterThanOrEqual(3);
+      }
+    }
+    // One rule, under the brand only. The focused field keeps the accent edge.
+    expect(OC.layer).toContain(
+      ':root[data-brand="aroh"] :is(input, select, textarea):not(:focus) {\n  border-color: var(--aroh-control-edge);\n}',
+    );
+    expect(OC.layer.match(/--aroh-control-edge/g)?.length).toBe(3);
   });
 
   it("keeps the icon tile neutral in light mode, never a tint of the accent (decision 20)", () => {
@@ -1216,7 +1232,7 @@ describe("4. each brand accent passes AA", () => {
     expect(Object.keys(block(OC.layer, OC_LOOK.dark)).sort()).toEqual(
       [
         "--bg", "--bg-subtle", "--panel", "--panel-2", "--panel-3", "--border", "--border-strong", "--text", "--muted", "--faint",
-        "--accent", "--accent-soft", "--accent-line", "--accent-2", "--on-accent", "--aroh-fresh", "--bg-glow",
+        "--accent", "--accent-soft", "--accent-line", "--accent-2", "--on-accent", "--aroh-fresh", "--aroh-control-edge", "--bg-glow",
         "--r-sm", "--r", "--r-lg", "--shadow-1", "--shadow-2", "--lift",
       ].sort(),
     );

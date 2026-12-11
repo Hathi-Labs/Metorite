@@ -78,6 +78,8 @@ Rules for the slots:
   nothing else.
 - A brand colour appears only in the brand blocks, and in the `AROH_LOOK`
   mirror of `workbench/control_plane/src/lib/theme/themes.ts`.
+  The nine gradient stops of the Aroh mark are the one exception. They appear
+  in the files of the mark.
   `workbench/control_plane/src/lib/brandLayer.test.ts` fails on any other copy.
 - Every rule of a brand block names `data-brand`. A Metorite page has no such
   attribute, so it matches no rule of the block. The same test fails on a
@@ -94,7 +96,8 @@ Rules for the slots:
   the `components` cascade layer. A Tailwind utility on the same element wins.
 - The edge of a control reads `--input`, which is the control edge of the
   look. It has a contrast of 3 : 1 or more on its ground. A card edge reads
-  `--border`. The same test holds both.
+  `--border`. In the operator console, a field reads `--aroh-control-edge`.
+  The same test holds each of them.
 - The icon tile is neutral, and it is never a tint of the accent. The glyph
   reads `--aroh-tile-ink`. The active row reads `--aroh-active-ink` and
   `--aroh-active-weight`.
