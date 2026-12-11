@@ -313,6 +313,8 @@ function QuickButton({
         // The toggle reads as ON at a glance rather than by its colour alone
         // — colour is the cue some people do not get.
         strokeWidth={item.active ? 3 : 2}
+        // The filled pack has no stroke, so the weight carries the same cue.
+        weight={item.active ? "fill" : "bold"}
       />
     </Button>
   );

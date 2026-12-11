@@ -71,7 +71,7 @@ AROH-10h (task 6080) added the fourth slot, the icon pack.
 | Logo and mark | The masters go in this folder, as `aroh-logo.svg` (for light surfaces) and `aroh-logo-dark.svg` (for dark surfaces). | `components/ProductMark.tsx` draws the mark of the build. Every surface that shows our mark goes through it. |
 | Tab and home-screen icons | `workbench/control_plane/public/brand/<key>/`, with the Metorite names: `favicon.ico`, `icon.svg`, `apple-icon.png`, `icon-192.png`, `icon-512.png`, `icon-maskable-512.png` and the four `favicon-needs` and `favicon-reply` dot icons. | `next.config.ts` adds a `beforeFiles` rewrite from the Metorite path to each brand file that exists at build time. `src/lib/brandIcons.ts` holds the list. |
 | Look | The brand block between the `BRAND-LAYER-START` and `BRAND-LAYER-END` markers of each `globals.css` (the control plane and the operator console). It holds the colours, the font, the corners, the shadows, the gradients and the motion of the brand. | `layout.tsx` sets `data-brand` on `<html>` only for a brand that is not Metorite. |
-| Icon pack | The table `PHOSPHOR` in `workbench/control_plane/src/lib/icons.tsx`: one Phosphor glyph for each Lucide name that the app uses. | `resolveIcon()` in the same file. `components/Icon.tsx` draws each icon through it, and takes `weight` (`bold`, `fill`, `duotone`). |
+| Icon pack | The table `PHOSPHOR` in `workbench/control_plane/src/lib/icons.tsx`: one Phosphor glyph for each Lucide name that the app uses. | `resolveIcon()` in the same file. `components/Icon.tsx` draws each icon through it, and draws Fill by default. |
 
 Rules for the slots:
 

@@ -27,6 +27,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const SRC = fileURLToPath(new URL("..", import.meta.url));
 const SEAM = "lib/icons.tsx";
+/** In two parts, so Tailwind does not read a class name from this file. */
+const NO_FILL = "fill-" + "none";
 
 const read = (rel: string) => readFileSync(join(SRC, rel), "utf8");
 
@@ -223,11 +225,19 @@ describe("an Aroh build draws Phosphor", SLOW, () => {
     expect(draw({ name: "Square", fill: "currentColor" })).toBe(draw({ name: "Square", weight: "fill" }));
   });
 
+  it("the toggles of a task card show on and off by shape, not by colour alone", () => {
+    const { draw } = aroh;
+    expect(read("app/projects/components/TaskCardActions.tsx")).toContain('weight={item.active ? "fill" : "bold"}');
+    for (const name of ["CheckSquare", "Check"]) {
+      expect(draw({ name, weight: "fill" }), name).not.toBe(draw({ name, weight: "bold" }));
+    }
+  });
+
   it("a caller that asks for no fill gets the outline", () => {
     const { draw } = aroh;
     expect(draw({ name: "Home", fill: "none" })).toBe(draw({ name: "Home", weight: "bold" }));
-    expect(draw({ name: "Home", className: "fill-none" })).toBe(
-      draw({ name: "Home", weight: "bold", className: "fill-none" }),
+    expect(draw({ name: "Home", className: NO_FILL })).toBe(
+      draw({ name: "Home", weight: "bold", className: NO_FILL }),
     );
   });
 
@@ -257,8 +267,8 @@ describe("an Aroh build draws Phosphor", SLOW, () => {
     const svg = draw({ name: "Star", fill: "none" });
     expect(svg).toBe(draw({ name: "Star" }));
     expect(svg).not.toContain('fill="none"');
-    expect(draw({ name: "Star", className: "fill-none" })).not.toBe(
-      draw({ name: "Star", weight: "fill", className: "fill-none" }),
+    expect(draw({ name: "Star", className: NO_FILL })).not.toBe(
+      draw({ name: "Star", weight: "fill", className: NO_FILL }),
     );
   });
 

@@ -1582,7 +1582,7 @@ export function EmailDetail({ email }: EmailDetailProps) {
             )}
             {flagged && (
               <span className="inline-flex items-center gap-0.5 text-[9px] px-1.5 py-0.5 bg-warning/15 text-warning rounded-full">
-                <AppIcon name="Flag" size={9} /> Flagged
+                <AppIcon name="Flag" size={9} weight="fill" /> Flagged
               </span>
             )}
             {!read && (
