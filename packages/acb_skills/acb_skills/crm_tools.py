@@ -2457,17 +2457,13 @@ async def _report_pipeline(wanted: str) -> tuple[str | None, str]:
 @_read_tool
 async def crm_report(kind: str, page: int = 1, make_report: bool = False,
                      pipeline: str | None = None) -> str:
-    """A CRM report: kind 'pipeline' (forecast by open stage), 'funnel'
-    (entered, conversion and median dwell by stage), 'win-loss' (the last 90
-    days), 'owners' (each owner's open deals, weighted and won), 'home'
-    (the CRM Home: how the CRM is doing and what needs me) or 'lead-pipelines'
-    (the leads and the conversions of each lead pipeline). For one deal
-    pipeline, give its name in `pipeline` (kinds pipeline, funnel and
-    win-loss only). It is the name that crm_list_pipelines shows. With no
-    `pipeline`, the report reads every pipeline. For a
-    report the member keeps, pass make_report=true, only when you hold
-    make_report: code then makes the report card and its PDF from the same
-    numbers, with no number from you."""
+    """A CRM report: kind 'pipeline' (forecast by open stage), 'funnel' (entered,
+    conversion, median dwell by stage), 'win-loss' (last 90 days), 'owners'
+    (each owner's open deals, weighted and won), 'home' (the CRM Home) or
+    'lead-pipelines' (leads and conversions of each lead pipeline). `pipeline`
+    is a deal pipeline name for kinds pipeline, funnel, win-loss. For a kept
+    report pass make_report=true, only when you hold make_report: code makes
+    the card and PDF from the same numbers."""
     report = _report_kind(kind)
     scope: dict[str, Any] | None = None
     pipeline_line: list[str] = []
