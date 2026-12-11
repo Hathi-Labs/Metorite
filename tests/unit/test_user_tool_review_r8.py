@@ -1138,3 +1138,36 @@ def test_a_share_never_gives_version_n_plus_1(routes_on) -> None:
     assert _ran(out["cat_alone"]) == (2, None, None, store.TOOL_NOT_APPROVED,
                                       store.VIA_INSTALL), "no files of version 2 for CAT"
     assert out["ana_alone"] is None
+
+
+def test_the_menus_do_not_change_when_the_pin_goes(world) -> None:
+    """SBX-12d D6 (``agent_sandbox.md`` §12.12). An org install pins the
+    approved version 1. DAN repairs it, so version 2 is his pin. The menu of
+    DAN shows the widest install, the org install at version 1, with the pin
+    and again after the removal. The menu of ANA, the third member, shows the
+    same row at each step. The removal changes what DAN runs (version 2 to
+    version 1), and the menu never listed the pin.
+
+    Mutations: show the pin in the menu of its author, or let the removal
+    move the org install -> red."""
+    a = world.a
+
+    async def go() -> dict[str, Any]:
+        pid = await _tool(a)
+        await approve_live(a, OWEN, pid, ABE)
+        await _install(a, pid, "org")
+        assert (await _repair_by(a, DAN, pid)).version == 2
+        out: dict[str, Any] = {"dan_pin": await _menu(a, DAN), "ana_pin": await _menu(a, ANA),
+                               "run_pin": await _read(a, DAN, pid)}
+        async with tenant_session(a) as db:
+            out["removed"] = await store.remove_member_pin(db, DAN, pid)
+        out.update(dan_after=await _menu(a, DAN), ana_after=await _menu(a, ANA),
+                   run_after=await _read(a, DAN, pid))
+        return out
+
+    out = _go(world, go)
+    assert out["removed"] == 2
+    for key in ("dan_pin", "ana_pin", "dan_after", "ana_after"):
+        assert out[key] == [("org", 1)], (key, out[key])
+    assert out["run_pin"].version == 2 and out["run_pin"].via == store.VIA_PIN
+    assert _ran(out["run_after"]) == (1, FILES_ONE, _sha(FILES_ONE), None, store.VIA_INSTALL)

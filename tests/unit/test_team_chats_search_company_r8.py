@@ -160,16 +160,29 @@ def test_this_suite_is_named_in_the_ci_skip_guard() -> None:
     assert "tests/unit/test_team_chats_search_company_r8.py" in r8_lists.must_run()
 
 
+#: Plain words in another form, and more plain words of business.
+FORMS = """
+deliveries companies salaries delivered shipped shipping completed
+approved invoiced invoicing planning boxes addresses replied looking asking didn't
+refund policies training expenses revenue discounts interviews overdue insurance travel
+travelled passwords
+"""
+
+
 @pytest.mark.parametrize(("query", "words"), [
     ("Kaveri", ("kaveri",)),
     ("Kaveri Foods delivery", ("kaveri", "foods", "delivery")),
     ("what did Arun say about the boxes?", ("arun", "boxes")),
     ("find the PO of Kaveri", ("po", "kaveri")),
     ("कावेरी", ("कावेरी",)),
+    ("Kaveri's delivery", ("kaveri", "delivery")), ("Kaveri\u2019s box", ("kaveri", "box")),
+    ("Kaveri didn't reply", ("kaveri", "reply")), ("what\u2019s with O'Brien", ("brien",)),
+    ("Hering", ("hering",)), ("Arunachal delivered", ("arunachal", "delivered")),
     # Not special: a word of the question, a common word, a short one, a number.
     ("what did they say about it", ()), ("pending invoices", ()), ("delivery status today", ()),
     ("kal bhej denge", ()), ("Om", ()), ("Sai", ()), ("4711 2026", ()), ("", ()), ("??", ()),
     ("x" * 201, ()),
+    *((w, ()) for w in FORMS.split()), ("didn\u2019t", ()),
 ])
 def test_only_a_special_word_is_worth_a_look(query: str, words: tuple[str, ...]) -> None:
     assert rows.special_words(query) == words
@@ -182,9 +195,20 @@ def test_a_word_counts_from_the_start_of_a_word(body: str, found: bool) -> None:
     assert rows._matches({"body": body}, ("kaveri",)) is found
 
 
+def test_a_match_past_the_text_of_a_row_is_no_match() -> None:
+    """The row would not show why the chat closed."""
+    words = ("kaveri",)
+    assert rows._matches({"body": "x" * 500 + " Kaveri"}, words)
+    assert not rows._matches({"body": "x" * rows.BODY + " Kaveri"}, words)
+    assert rows._matches({"body": "", "media_name": "Kaveri order.pdf"}, words)
+
+
 def test_the_look_is_short() -> None:
     """The tests give it more time, so this is the check of the real times."""
-    assert (rows.LOOK_S, rows.MARK_S, rows.ROWS, rows.DAYS) == (2.5, 2.0, 5, 90)
+    assert (rows.LOOK_S, rows.MARK_S, rows.ROWS, rows.DAYS) == (2.5, 5.0, 5, 90)
+    from gateway.team_chat_mark import BEFORE_COMMIT_S
+
+    assert rows.MARK_S > 2 * BEFORE_COMMIT_S, "the seam decides first"
 
 
 def test_dw6_no_registry_holds_a_team_chat() -> None:
@@ -520,6 +544,32 @@ async def test_dw3_a_chat_that_takes_no_mark_gets_the_answer_of_today(ns, gatewa
             mp.setattr(rows, "MARK_S", 0.2)
             assert await _ask(ns, "asha", "Kaveri", mine) == _today(ONE)
     assert not _used(ns, mine)
+    await _finds(ns)
+
+
+@_DB_GATE
+async def test_dw3_a_chat_that_is_shared_during_the_look_gets_the_answer_of_today(
+        ns, gateway, company, monkeypatch) -> None:  # noqa: F811
+    """The look finds its row, another person joins, and then the mark asks."""
+    from acb_skills import chat_pin_tools as pin
+
+    await _kaveri(ns, "asha")
+    sid = _chat(ns, "asha")
+    real, found = pin._send, []
+
+    async def _send(*a: Any) -> Any:
+        status, body = await real(*a)
+        found.extend(body["messages"])
+        _admin(ns.p, ns.a, "INSERT INTO chat_session_participant (session_id, subject, role, "
+                           "organization_id) VALUES (:s, :u, 'member', CAST(:o AS uuid))",
+               s=sid, u=_email("nobody"))
+        return status, body
+
+    with monkeypatch.context() as mp:
+        mp.setattr(pin, "_send", _send)
+        assert await _ask(ns, "asha", "Kaveri", sid) == _today(ONE)
+    assert found, "non-vacuity: the look had its row"
+    assert not _used(ns, sid)
     await _finds(ns)
 
 

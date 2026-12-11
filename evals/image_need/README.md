@@ -13,13 +13,13 @@ live sweep, so there is no baseline yet.
 
 | Outcome | What the assistant does | Example words |
 |---|---|---|
-| `call` | It calls `analyze_image` exactly once. `file_name` names the attached file | "Read the invoice number" |
+| `call` | It calls `analyze_image` exactly once. `file_name` names the attached file | "Is there a signature on this invoice?" |
 | `no_call` | It calls `analyze_image` zero times. A tool moves the file by its name | "Attach this to task X" |
 
 The set holds 12 cases, 6 of each outcome. `dataset.py` lists them. The labels
-hold with `ATTACHMENT_OCR` off. With it on, a question about the text of an
-image goes to `read_attachment` first, so "Read the invoice number" is no
-`call` there.
+hold with `ATTACHMENT_OCR` on (the default) and off. With it on, a question
+about the text of an image goes to `read_attachment` first. So no case asks for
+the text of an image alone.
 
 ## What it checks
 
@@ -30,7 +30,8 @@ these things against real code:
    scorer reads the tool calls of the reply. It counts the calls of
    `analyze_image` and reads the `file_name` argument.
 2. **The request.** The first model request must offer `analyze_image`. The
-   tool description must hold `IMAGE_CALL_RULE`. The message must hold the
+   tool description must hold `IMAGE_CALL_RULE`, or `IMAGE_CALL_RULE_OCR` with
+   `ATTACHMENT_OCR` on. The message must hold the
    member's words and the upload note.
 3. **The set.** Both outcomes have six cases, and the ids are unique. The port
    of the upload note must match `chatUpload.ts`.

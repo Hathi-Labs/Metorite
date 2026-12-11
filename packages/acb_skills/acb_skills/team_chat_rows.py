@@ -33,6 +33,7 @@ from __future__ import annotations
 import asyncio
 import re
 import unicodedata
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from types import TracebackType
 from typing import Any
@@ -42,6 +43,7 @@ from acb_common import get_logger
 
 from acb_skills import chat_pin_tools as _pin
 from acb_skills import team_chat_tools as _tc
+from acb_skills.hidden_text import strip_hidden
 
 __all__ = ["LOOK_S", "MARK_S", "ROWS", "TeamChatLook", "special_words"]
 
@@ -53,8 +55,9 @@ ROWS = 5
 DAYS = 90
 #: The seconds that the look may take, from the start of the search.
 LOOK_S = 2.5
-#: The seconds that the mark may take.
-MARK_S = 2.0
+#: The seconds that the mark may take. It holds the wait for the row lock and
+#: ``team_chat_mark.BEFORE_COMMIT_S`` (2 s), so the seam decides first.
+MARK_S = 5.0
 #: The longest text of ONE message here.
 BODY = 600
 #: The fewest letters of a special word.
@@ -62,8 +65,9 @@ LETTERS = 4
 
 #: The words that the look leaves out: they say how the member asks.
 _ASKING_WORDS = """
-a about all also an and any anybody anyone anything are as ask at be been but by can check could
-did do does for find from get give had has have he her him his how i if in into is it its know
+a about all also an and any anybody anyone anything are as ask asked asking at be
+been but by can check could did
+do does for find from get give had has have he her him his how i if in into is it its know
 last latest let look me my need new no not of on one or our please recent say said says search
 see she show so some somebody someone something tell than that the their them then there these
 they this those to told up us was we were what whats when where which who whom whose why will
@@ -92,6 +96,22 @@ status stock stop sunday supplier supply support sure system task team thank tha
 think thursday time today together tomorrow total transport truck tuesday update urgent
 vendor version video visit wait want warehouse website wednesday week whatsapp when work worker
 write year yesterday
+absence absent account accountant accounting advance agreement allowance appointment appraisal
+asset assign attendance audit benefit bonus booking campaign cash catalogue category certificate
+change claim clean close colleague commission complaint compliance cost coupon credit currency
+damage debit department deposit design desk discount dispute download duty employer engineer
+equipment error estimate evening event exchange expense expire expiry export fail finance finish
+fund goods hire hiring hotel import inspection install installation installment insurance interest
+interview inventory invite joining labour launch leader legal license loan login loss maintenance
+manufacture marketing margin maybe missing notice number offline online operation overdue
+package packing paper parcel partner passport password paying penalty performance permission
+picture policy process procurement production profit proof purchasing query ready recruit refund
+reject remind renew renewal repair replace requirement resign resume return revenue risk room
+safety saving screenshot security seller shift shop signature signing software solution spend
+statement store subscription summary target tender testing ticket tool trade training transfer
+travel treatment trip upload user vacation value vehicle visa visitor voucher wage warranty
+workshop working
+buying dated dating paying planned planning rated rating
 aaj abhi accha acha baat baje bhai bhej bhejo bolo chahiye dekho denge gaya gayi hoga jaldi kaam
 kal karna karo karta kitna kitne kuch liye milega nahin paisa pakka parso raha rahe rahi sirf
 subah shaam theek thik
@@ -99,9 +119,35 @@ subah shaam theek thik
 _COMMON = frozenset(_COMMON_WORDS.split())
 
 
+#: The fewest letters before an "ed" or an "ing": the name "Hering" is not "here".
+_STEM = 4
+
+
+def _forms(word: str) -> Iterator[str]:
+    """*word*, and the plain words that it can come from: "deliveries" from
+    "delivery", "approved" from "approve", "shipping" from "ship"."""
+    yield word
+    for end in ("s", "es"):
+        yield word.removesuffix(end)
+    for end, plain in (("ies", "y"), ("ied", "y"), ("ed", ""), ("ed", "e"), ("ing", ""),
+                       ("ing", "e")):
+        stem = word.removesuffix(end)
+        if stem == word or len(stem) < _STEM - (plain == "y"):
+            continue
+        yield stem + plain
+        if not plain and stem[-1] == stem[-2] and len(stem) > _STEM:
+            yield stem[:-1]
+
+
 def _common(word: str) -> bool:
-    """*word*, or *word* with no ``s`` at its end, is in :data:`_COMMON`."""
-    return word in _COMMON or (word.endswith("s") and word[:-1] in _COMMON)
+    """*word*, or a word that it comes from, is in :data:`_COMMON`, or it is
+    a form of a word that only asks, such as "looking"."""
+    return any(f in _COMMON or (f in _ASKING and len(f) >= _STEM) for f in _forms(word))
+
+
+#: "didn't" goes out as one word, and "Kaveri's" is "Kaveri".
+_NOT = re.compile(r"\b\w+n['\u2018\u2019\u02bc]t\b", re.I)
+_TAIL_OF_A_WORD = re.compile(r"['\u2018\u2019\u02bc](?:s|t|d|m|re|ve|ll)\b", re.I)
 
 
 def special_words(query: Any) -> tuple[str, ...]:
@@ -112,8 +158,9 @@ def special_words(query: Any) -> tuple[str, ...]:
     :data:`_COMMON`. "Kaveri delivery" looks for both words, and "delivery"
     alone looks for nothing.
     """
+    text = _TAIL_OF_A_WORD.sub(" ", _NOT.sub(" ", str(query or "")))
     words = tuple(dict.fromkeys(
-        w for w in _tc.plain_words(query).split() if w not in _ASKING))
+        w for w in _tc.plain_words(text).split() if len(w) > 1 and w not in _ASKING))
     if len(" ".join(words)) > _tc.MAX_QUERY:
         return ()
     special = any(
@@ -125,8 +172,9 @@ def special_words(query: Any) -> tuple[str, ...]:
 def _matches(row: dict[str, Any], words: tuple[str, ...]) -> bool:
     """True when the message holds each word at the start of a word. The route
     takes a part of a word, so "arun" would find "Varun", which is no reason
-    to close a chat."""
-    text = f" {_tc.plain_words(row.get('body'))} {_tc.plain_words(row.get('media_name'))} "
+    to close a chat. It reads only the text that the row shows."""
+    body = strip_hidden(str(row.get("body") or "")).strip()[:BODY]
+    text = f" {_tc.plain_words(body)} {_tc.plain_words(_tc._name(row.get('media_name')))} "
     return all(f" {w}" in text for w in words)
 
 
@@ -152,7 +200,7 @@ async def _find(member: str, words: tuple[str, ...], after: str | None,
         "POST", _tc.SEARCH_PATH, member, {"q": " ".join(words), "after": start.isoformat()})
     found = _tc._checked(status, body)
     rows = [r for r in found.get("messages") or ()
-            if isinstance(r, dict) and r.get("kind") != "system"
+            if isinstance(r, dict) and r.get("kind") not in ("system", "deleted")
             and _matches(r, words) and _linked(r)]
     return rows[:ROWS], zone
 
