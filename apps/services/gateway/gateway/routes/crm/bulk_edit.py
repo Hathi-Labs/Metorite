@@ -48,7 +48,7 @@ from typing import Any, Literal
 from acb_auth import UserContext, get_current_user, require_permission
 from acb_common import get_logger
 from fastapi import Depends, HTTPException, Query, Request, Response
-from gateway.routes.crm import change_log, flags, imports, records
+from gateway.routes.crm import change_log, flags, imports, records, tags
 from gateway.routes.crm.access import ADMIN_PERMISSION
 from gateway.routes.crm.core import (
     ENTITIES,
@@ -96,6 +96,9 @@ _NAMES = {
     "leads": "lead_name", "deals": "name", "organizations": "name",
     "contacts": "concat_ws(' ', NULLIF(btrim(first_name), ''), NULLIF(btrim(last_name), ''))",
 }
+#: The two changes of a tag (CRX 6e). The value is the id of the tag.
+TAG_ADD = tags.KEY + ".add"
+TAG_DROP = tags.KEY + ".drop"
 _ADMIN = [Depends(flags.require_crm_bulk_edit), require_permission(ADMIN_PERMISSION)]
 _MIRROR = "Your CRM shows a copy of Zoho. Change the records in Zoho."
 _GONE = "This record was deleted."
@@ -197,7 +200,14 @@ async def _field_defs(db: Any, slug: str) -> list[FieldDef]:
         elif f.key in FIELDS[slug]:
             out[f.key] = f
     order = {key: n for n, key in enumerate(FIELDS[slug])}
-    return sorted(out.values(), key=lambda f: order.get(f.key, len(order)))
+    found = sorted(out.values(), key=lambda f: order.get(f.key, len(order)))
+    named = await tags.read_tags(db) if flags.tags_allowed(imports._org()) else []
+    if named:
+        options = [{"value": t.id, "label": t.name} for t in named]
+        found += [FieldDef(key=key, label=label, type="select", position=0, visible=True,
+                           source="native", options=options)
+                  for key, label in ((TAG_ADD, "Add a tag"), (TAG_DROP, "Remove a tag"))]
+    return found
 
 
 def _payload(entity: Entity, key: str, value: Any) -> BaseModel:
@@ -261,6 +271,12 @@ async def _checked(db: Any, entity: Entity, body: BulkIn) -> tuple[dict[str, Any
         raise imports._refuse(422, "value", f"Give a value for {field.label}.")
     said = None
     records.refuse_nul_tree(value)
+    if field.key in (TAG_ADD, TAG_DROP):
+        tag = await tags.live(db, value)
+        if tag is None:
+            raise imports._refuse(422, "value", "Pick one of your tags.")
+        act = "added" if field.key == TAG_ADD else "removed"
+        return {"field": field.key, "value": str(tag.id)}, f"Tag {tag.name} {act}"
     if field.key == "owner_email":
         value, said = await _member(db, value)
     elif field.key.startswith(CUSTOM):
@@ -283,6 +299,8 @@ async def _checked(db: Any, entity: Entity, body: BulkIn) -> tuple[dict[str, Any
 
 def _holds(key: str, stored: Any, value: Any) -> bool:
     """True when the record holds the value already, so nothing changes."""
+    if key in (TAG_ADD, TAG_DROP):
+        return bool(stored) == (key == TAG_ADD)
     if key == "owner_email":
         return str(stored or "").strip().lower() == value
     return wire(stored) == value
@@ -305,6 +323,11 @@ async def _freeze(db: Any, entity: Entity, body: BulkIn, params: records.ListPar
         args.update(query.params)
     custom = key.removeprefix(CUSTOM) if key.startswith(CUSTOM) else None
     held = "custom" if custom else key
+    if key in (TAG_ADD, TAG_DROP):
+        held = ("EXISTS (SELECT 1 FROM crm_record_tags r WHERE r.organization_id = "
+                "CAST(:bulk_org AS uuid) AND r.entity = :bulk_entity "
+                f"AND r.tag_id = CAST(:bulk_tag AS uuid) AND r.record_id = {entity.table}.id)")
+        args.update(bulk_org=imports._org(), bulk_entity=entity.slug, bulk_tag=change["value"])
     found = (await db.execute(text(
         f"SELECT id, {_NAMES[entity.slug]} AS bulk_name, {held} AS bulk_held "
         f"FROM {entity.table}{where} ORDER BY id LIMIT :bulk_limit"), args)).fetchall()
@@ -332,7 +355,9 @@ class _Tried(Exception):
 async def _try_one(db: Any, entity: Entity, rows: Sequence[Mapping[str, Any]],
                    change: Mapping[str, Any], user: UserContext) -> None:
     """Write one record and take it back. A value that the database refuses is a
-    422 now, and not ten thousand refusals later."""
+    422 now, and not ten thousand refusals later. A tag has no value to refuse."""
+    if change["field"] in (TAG_ADD, TAG_DROP):
+        return
     try:
         async with savepoint(db):
             await records.patch_record(
@@ -359,6 +384,8 @@ async def _write_one(db: Any, entity: Entity, rid: str, change: Mapping[str, Any
     record = await load_row(db, entity.table, rid, lock=True)
     if record is None:
         return "bad", _GONE, None
+    if key in (TAG_ADD, TAG_DROP):
+        return await _tag_one(db, entity, record, key, value)
     old = row_to_dict(record, entity.model)
     custom = key.removeprefix(CUSTOM) if key.startswith(CUSTOM) else None
     if _holds(key, old["custom"].get(custom) if custom else old.get(key), value):
@@ -374,6 +401,26 @@ async def _write_one(db: Any, entity: Entity, rid: str, change: Mapping[str, Any
         "custom_before": {k: old["custom"][k] for k in [custom] if k in old["custom"]},
         "custom_after": {custom: new["custom"][custom]} if custom else {},
     }]
+
+
+async def _tag_one(db: Any, entity: Entity, record: Any, key: str, tag: str,
+                   ) -> tuple[str, str | None, list[dict[str, Any]] | None]:
+    """The tag change of one record, which the caller holds."""
+    rid = str(record.id)
+    if key == TAG_ADD:
+        if await tags.live(db, tag, hold=True) is None:
+            return "bad", "The tag was deleted.", None
+        done = await tags.put(db, entity.slug, rid, tag)
+        if done == "full":
+            return "bad", f"It has {tags.MAX_ON_RECORD} tags, which is the most.", None
+        changed = done == "put"
+    else:
+        changed = bool(await tags.take_off(db, entity.slug, [rid], tag))
+    if not changed:
+        return "skipped", None, None
+    return "changed", None, [{"e": entity.slug, "id": rid, "tag": tag,
+                              "a": "tagged" if key == TAG_ADD else "untagged",
+                              "at": wire(record.updated_at)}]
 
 
 def _why(exc: HTTPException) -> str:

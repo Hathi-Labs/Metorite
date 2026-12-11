@@ -1779,11 +1779,15 @@ async def _custom_filters(
     # taken and no statement runs.
     from gateway.routes.crm.value_groups import list_filters
 
-    left, group_clauses, group_bound = await list_filters(db, entity, custom, known)
+    # CRX 6e (task 6132): the tag filter, on the same terms.
+    from gateway.routes.crm import tags
+
+    left, tag_clauses, tag_bound = await tags.list_filters(db, entity, custom)
+    left, group_clauses, group_bound = await list_filters(db, entity, left, known)
     grouped, worded = _parse_custom(entity, tuple(left), known, retired)
     clauses, bound = custom_value_clauses("custom", grouped)
-    clauses.extend(group_clauses)
-    bound.update(group_bound)
+    clauses.extend([*tag_clauses, *group_clauses])
+    bound.update({**tag_bound, **group_bound})
     if worded:
         more, more_bound = await _word_clauses(db, entity, worded, zoned=zoned)
         clauses.extend(more)
@@ -4030,6 +4034,8 @@ RESET_TABLES: tuple[str, ...] = (
     # CRX 6a (task 2735): an import names the records above, and it holds the
     # rows of a file of the old account.
     "crm_import_rows", "crm_import_runs",
+    # CRX 6e (task 6132): the tags name the records above.
+    "crm_record_tags", "crm_tags",
 )
 
 #: What the start over keeps: the access rule and the mode row, the saved

@@ -1003,6 +1003,15 @@ Its one reader is `gateway.routes.crm.flags.stage_time_allowed`. Each request as
 it, so a reload applies a change. It only reads, so the flip is `enforcement-flip`.
 The strip needs `CRM_JOURNEY_STRIP_ORGS` too.
 
+`CRM_TAGS_ORGS` turns on the tags of the CRM records (`crm_complete.md` §12,
+slice 6e). For each listed org, a member of a Native CRM tags a record and
+filters a list by a tag. `*` lists every org, and the default is empty. Empty
+answers 404 on the tag paths, no screen shows a tag, and a list refuses a tag
+filter by name. The stored tags stay.
+
+Its one reader is `gateway.routes.crm.flags.tags_allowed`. A reload applies a
+change. A name in the list spends nothing, so the flip is `enforcement-flip`.
+
 `CRM_TAX_ID_TERM_ORGS` turns on the tax id term of the CRM (`semantic_model.md`
 §10.2, SEM-22). For each listed org, the open questions ask a CRM admin which
 text field of the companies holds the tax id. The answer goes in the store of

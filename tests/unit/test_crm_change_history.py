@@ -104,6 +104,8 @@ LOGGED: dict[str, str] = {
     # pipeline (team). Undo puts the old values back.
     "PATCH /crm/pipelines/{pipeline_id}/stages/{status_id}":
         "a stage value in one pipeline (team); Undo puts it back",
+    "PATCH /crm/tags/{tag_id}": "a tag rename or colour (team); Undo puts it back",
+    "DELETE /crm/tags/{tag_id}": "a tag delete (team); the screen asks first",
     "POST /crm/views": "a saved view (own)",
     "PATCH /crm/views/{view_id}": "a saved view edit (own)",
     "DELETE /crm/views/{view_id}": "a saved view delete (own); Undo brings it back",
@@ -185,6 +187,9 @@ PENDING: dict[str, str] = {
 OUT: dict[str, str] = {
     "POST /crm/bulk": "counts what a bulk edit would do; it changes no record",
     "DELETE /crm/bulk/{run_id}": "the delete of that draft",
+    "POST /crm/tags": "a new tag name; it is on no record yet",
+    "POST /crm/tags/on/{entity}/{record_id}": "a tag on one record: data, not a set-up value",
+    "DELETE /crm/tags/on/{entity}/{record_id}/{tag_id}": "a tag off one record: data",
     "POST /crm/imports": "reads a file into a draft; it makes no record and changes no set-up value",
     "PATCH /crm/imports/{import_id}": "an edit of that draft",
     "DELETE /crm/imports/{import_id}": "the delete of that draft",

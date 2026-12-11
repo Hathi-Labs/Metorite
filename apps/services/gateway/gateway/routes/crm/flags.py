@@ -108,6 +108,13 @@ gateway reads them.
   shows a checkbox, and a run pauses. :func:`bulk_edit_allowed` is the one
   check. A name in the list spends nothing, so its flip is gate
   ``enforcement-flip``. Fence: ``tests/unit/test_crm_bulk_edit_r8.py``.
+* ``CRM_TAGS_ORGS`` — the organization ids whose members may tag the records of
+  their CRM (CRX rung 6e, task 6132, ``crm_complete.md`` §12). The grammar is
+  the one of ``CRM_ORGS``. An empty list allows no organization: each
+  ``/crm/tags`` path answers 404, ``GET /crm/mode`` leaves out ``tags``, and a
+  list refuses a tag filter. :func:`tags_allowed` is the one check. A name in
+  the list spends nothing, so its flip is gate ``enforcement-flip``. Fence:
+  ``tests/unit/test_crm_tags_r8.py``.
 * ``CRM_IMPORT_ORGS`` — the organization ids whose admins may import a CSV or an
   Excel file (CRX rung 6a, task 2735, ``crm_complete.md`` §12). The grammar is
   the one of ``CRM_ORGS``. An empty list allows no organization: each
@@ -830,6 +837,23 @@ def bulk_edit_allowed(organization_id: str | None) -> bool:
     return ALL_ORGS in orgs or org in orgs
 
 
+def crm_tags_orgs() -> frozenset[str]:
+    """The organizations whose members may tag a record, lower-cased."""
+    return _parse_orgs(str(get_settings().crm_tags_orgs or ""))
+
+
+def tags_allowed(organization_id: str | None) -> bool:
+    """True when the members of this org may tag records (CRX 6e, task 6132). It
+    needs the CRM switch with the CRM list (:func:`crm_org_allowed`) AND a place
+    on ``CRM_TAGS_ORGS``, or ``*`` there. It reads the settings and nothing else,
+    so a SIGHUP reload applies a flip (``docs/flag_reload.md``)."""
+    if not crm_org_allowed(organization_id):
+        return False
+    org = str(organization_id).strip().lower()
+    orgs = crm_tags_orgs()
+    return ALL_ORGS in orgs or org in orgs
+
+
 def value_groups_allowed(organization_id: str | None) -> bool:
     """True when this org groups the values of a CRM field (CRX 2b, task 6056).
 
@@ -1309,6 +1333,16 @@ async def require_crm_bulk_edit(
     body. It reads ``user.organization_id`` and nothing else from the request.
     """
     if not bulk_edit_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail="Not Found")
+
+
+async def require_crm_tags(
+    user: Annotated[UserContext, Depends(get_current_user)],
+) -> None:
+    """404 unless the caller's organization may tag records (CRX 6e). It runs
+    before the admin check (403) and before the handler reads the body. It reads
+    ``user.organization_id`` and nothing else from the request."""
+    if not tags_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail="Not Found")
 
 

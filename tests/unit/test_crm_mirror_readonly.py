@@ -162,6 +162,9 @@ _EXEMPT = {
     # the start, each batch and the Undo refuse a Mirror CRM too, and
     # `test_crm_bulk_edit_r8.py` proves it.
     "bulk_edit.py",
+    # CRX 6e (task 6132): the tags. They write `crm_tags` and `crm_record_tags` and
+    # no record table, and each write route refuses Mirror mode by itself.
+    "tags.py",
 }
 
 

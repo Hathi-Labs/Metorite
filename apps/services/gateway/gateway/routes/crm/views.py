@@ -47,7 +47,7 @@ from typing import Any, Literal
 
 from acb_auth import UserContext, get_current_user
 from fastapi import Depends, HTTPException, Query, Request, Response
-from gateway.routes.crm import change_log
+from gateway.routes.crm import change_log, tags
 from gateway.routes.crm.access import ADMIN_PERMISSION
 from gateway.routes.crm.change_log import Change, Logged, log_change, quoted
 from gateway.routes.crm.core import (
@@ -68,7 +68,7 @@ from gateway.routes.crm.field_sql import (
     core_word_name,
 )
 from gateway.routes.crm.fields import custom_defs
-from gateway.routes.crm.flags import core_filter_words_allowed
+from gateway.routes.crm.flags import core_filter_words_allowed, tags_allowed
 from gateway.routes.crm.value_groups import pin_filters
 from pydantic import BaseModel, field_validator
 from sqlalchemy import text
@@ -422,6 +422,9 @@ async def list_views(
             {"entity": entity, "me": me},
         )).fetchall()
         retired = await _retired_keys(db, entity)
+        if not tags_allowed(user.organization_id):
+            # CRX 6e: the list refuses a tag filter, so the view opens without it.
+            retired |= {tags.KEY}
         # CRM-UI-1g: the words of a core list, for an org on the flag only.
         # One read of the defs checks each word of each view.
         words = await word_check(db, entity) if words_on(entity, user) else None
@@ -489,8 +492,8 @@ def _without_retired(view: ViewOut, retired: frozenset[str], *,
 
 async def _pinned(db: Any, entity: str, filters: dict[str, Any]) -> dict[str, Any]:
     """CRX 2b: the filters with each value group by its id, so a rename changes
-    no saved view. An id is longer than a word, so the size is checked again."""
-    out = await pin_filters(db, entity, filters)
+    no saved view. CRX 6e: each tag by its id too. An id is longer than a word, so the size is checked again."""
+    out = await tags.pin(db, await pin_filters(db, entity, filters))
     _check_json("filters", out)
     return out
 

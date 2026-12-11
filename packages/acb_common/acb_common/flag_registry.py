@@ -1445,6 +1445,17 @@ class FlagRegistry(BaseSettings):
     # box is gate `enforcement-flip`. Fence: tests/unit/test_crm_stage_time_r8.py.
     crm_stage_time_orgs: str = ""
 
+    # `crm_tags_orgs` (CRX rung 6e, task 6132, 2026-12-11) lists the
+    # organization ids whose members may tag the records of their CRM
+    # (`crm_complete.md` §12), in the grammar of `crm_orgs`, or `*`. Default
+    # empty means NO organization (fail closed): each tag path answers 404 and
+    # a list refuses a tag filter. The one reader is
+    # `gateway.routes.crm.flags.tags_allowed`. A `*_ORGS` key, so a SIGHUP
+    # reload applies it (`docs/flag_reload.md`). A name in the list spends
+    # nothing, so the flip is gate `enforcement-flip`. Fence:
+    # tests/unit/test_crm_tags_r8.py.
+    crm_tags_orgs: str = ""
+
     # `crm_tax_id_term_orgs` (WS-SEM SEM-22, task 4247, 2026-11-29) lists the
     # organization ids whose CRM admin may certify one text field of the
     # companies as the identifier term `tax_id` (`semantic_model.md` §10.2).
