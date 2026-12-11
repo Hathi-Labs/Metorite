@@ -560,17 +560,29 @@ def install_annotations(wrapper: Any, tool: str, *, refuse: bool = False) -> int
 SHAPES_ATTR = "__tool_arg_shapes__"
 
 
-def _arg_refusal(param: str, shape: str) -> Exception | None:
-    """The argument error of MAF with :func:`bad_shape_text`, or None.
+@functools.lru_cache(maxsize=1)
+def _refusal_class() -> type[Exception] | None:
+    """A subclass of the argument error of MAF that this module owns, or None.
 
-    MAF answers this class with its text, and the body never runs. It is a
-    private class of MAF, so a release without it gives None, and the caller
-    then lets MAF refuse the call with its own text."""
+    MAF answers its argument error with the text, and the body never runs.
+    The subclass has a module of ours, so ``failure_log.mcp_error_code``
+    reads it as ``mcp_exception`` in each install. Then the MCP gate never
+    answers it as a write that may have run. It is a private class of MAF, so
+    a release without it gives None."""
     try:
         from agent_framework._tools import _FunctionArgumentValidationError
     except ImportError:
         return None
-    return _FunctionArgumentValidationError(bad_shape_text(param, shape))
+    return type("ArgumentShapeRefused", (_FunctionArgumentValidationError,),
+                {"__module__": __name__})
+
+
+def _arg_refusal(param: str, shape: str) -> Exception | None:
+    """The refusal of a *param* that does not read as *shape*, as an argument
+    error of MAF (:func:`_refusal_class`), or None. With None, the caller lets
+    MAF refuse the call with its own text."""
+    cls = _refusal_class()
+    return None if cls is None else cls(bad_shape_text(param, shape))
 
 
 def _tool_shapes(tool: Any) -> tuple[dict[str, str], dict[str, str]]:

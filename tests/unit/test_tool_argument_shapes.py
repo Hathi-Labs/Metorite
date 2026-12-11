@@ -607,12 +607,17 @@ async def test_each_load_of_the_mcp_list_installs_the_shapes_once(monkeypatch) -
 def test_the_refusal_class_of_maf_is_there() -> None:
     """The refusal of a tool with no guard is MAF's own argument error, which
     MAF answers with its text. Mutation (a MAF release): the class leaves →
-    the refusal falls back to MAF's text → red here first."""
+    the refusal falls back to MAF's text → red here first. The failure log
+    reads it as an error of ours in each install, with no traceback, so the
+    MCP gate never answers it as a write that may have run. Mutation: raise
+    the class of MAF itself → ``mcp_unreachable`` → red."""
+    from acb_common import failure_log
     from agent_framework._tools import _FunctionArgumentValidationError
 
     error = ptg._arg_refusal("body", "object")
     assert isinstance(error, _FunctionArgumentValidationError)
     assert str(error) == ptg.bad_shape_text("body", "object")
+    assert failure_log.mcp_error_code(error) == "mcp_exception"
 
 
 def _floor_tools(monkeypatch, on: bool = True) -> dict[str, FunctionTool]:
