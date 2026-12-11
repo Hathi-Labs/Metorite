@@ -47,6 +47,10 @@ DEFAULT_BATCH = 32
 _MAX_EMBED_CHARS = 8000
 
 
+#: Every character that Python's ``str.strip()`` removes. ``_embed_text`` strips
+#: with it, so the SQL below must strip the same set (task 6158).
+_PY_WHITESPACE = "".join(sorted(c for c in map(chr, range(0x3100)) if c.isspace()))
+
 #: The candidate predicate: messages with a body but no current embedding, OR
 #: whose stored embedding was made from a different content_hash (body edited
 #: or backfilled). ``select_pending_embeddings`` and ``count_pending`` share it,
@@ -55,6 +59,8 @@ _PENDING_FROM_WHERE = """FROM email_messages em
              LEFT JOIN email_embeddings ee ON ee.message_id = em.id
             WHERE em.account_id = :aid
               AND em.body_text IS NOT NULL AND em.body_text <> ''
+              AND btrim(coalesce(em.subject,'') || coalesce(em.body_text,''),
+                        '""" + _PY_WHITESPACE + """') <> ''
               AND (ee.message_id IS NULL
                    OR ee.content_hash <> encode(
                         sha256(convert_to(
