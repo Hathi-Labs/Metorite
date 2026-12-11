@@ -49,7 +49,11 @@ export function CardTile({ href, title, line, icon, detail, shape = "stack" }: C
     return (
       <Link href={href} data-card-tile="row" className={`cc-link flex min-w-0 items-center gap-3 ${TILE_SURFACE}`}>
         {icon ? (
-          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary" aria-hidden>
+          // The neutral icon tile of the Aroh look (aroh_look.md §3.1, decision
+          // 20): the class of 10b sets the tile, the glyph colour and the
+          // radius. No tint of the accent here. The class does nothing in a
+          // Metorite build, and no Metorite screen uses the row shape.
+          <span className="aroh-icon-tile h-9 w-9 shrink-0" aria-hidden>
             <Icon name={icon} size={18} />
           </span>
         ) : null}

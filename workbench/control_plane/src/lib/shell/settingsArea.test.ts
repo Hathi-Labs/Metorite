@@ -562,11 +562,11 @@ describe("the area page", () => {
     expect(html.indexOf("<h2")).toBeGreaterThan(html.indexOf('href="/integrations"'));
   });
 
-  it("draws each item as a row: a tinted glyph, the name over its line, and a chevron", () => {
+  it("draws each item as a row: a glyph on the neutral tile, the name over its line, and a chevron", () => {
     as(member(ALL, true), "/settings");
     const html = home();
     expect(html.match(/data-card-tile="row"/g)).toHaveLength(4);
-    expect(html.match(/bg-primary\/10 text-primary/g)).toHaveLength(4);
+    expect(html.match(/aroh-icon-tile/g)).toHaveLength(4);
     expect(html).toContain("Members, roles, seats and your brand");
   });
 });
@@ -583,6 +583,13 @@ describe("the row shape leaves the one place tile as it was", () => {
     );
     expect(html).not.toContain("bg-primary/10");
     expect(tile({ shape: "stack" })).toBe(html);
+  });
+
+  it("the glyph of a row sits on the neutral tile of the look, with no tint of the accent (decision 20)", () => {
+    const html = tile({ shape: "row" });
+    expect(html).toContain('class="aroh-icon-tile h-9 w-9 shrink-0"');
+    expect(html).not.toMatch(/bg-primary|text-primary/);
+    expect(tile({})).not.toContain("aroh-icon-tile");
   });
 
   it("the row is still one link, on the same surface", () => {
