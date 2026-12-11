@@ -357,6 +357,7 @@ class TestTheRun:
         Mutation: drop the org of `_page` -> red."""
         url = old.admin_engine.url.render_as_string(hide_password=False)
         async with tenant_engine_scope(url):
+            assert (await job.run(old.org_a)).rows == _hand_rows(old)
             told = await job.run(old.org_a, apply=True, pause_s=0)
             assert told.total == 9 and _log(old, old.org_b) == []
             assert {str(r.organization_id) for r in _mine(old)} == {old.org_a}
