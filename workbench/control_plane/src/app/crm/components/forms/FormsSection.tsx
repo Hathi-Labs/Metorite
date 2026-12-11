@@ -350,6 +350,7 @@ export default function FormsSection({
             setDetail(null);
             onNavigate(closeForm(view));
           }}
+          onSayGone={(words) => say(words, "error")}
           onSeen={(id, seen) =>
             setRows((all) => all?.map((r) => (r.id === id ? { ...r, seen_host: seen[0]?.host ?? null } : r)) ?? all)
           }
