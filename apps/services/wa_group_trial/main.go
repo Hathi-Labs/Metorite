@@ -103,12 +103,7 @@ func start(ctx context.Context, args []string, getenv func(string) string, scree
 	}
 
 	if args[0] == "run" {
-		path := filepath.Join(c.stateDir, stateFile)
-		away := lastSaved(path)
-		st := newState(path)
-		if !away.IsZero() {
-			st.away(away)
-		}
+		st, away := runState(filepath.Join(c.stateDir, stateFile))
 		st.stoppedGroups(len(stopped))
 		r := &relay{
 			ctx: ctx, gateway: newGateway(c), store: sessions, state: st, log: out,
@@ -130,6 +125,17 @@ func start(ctx context.Context, args []string, getenv func(string) string, scree
 		return exitFailed
 	}
 	return exitDone
+}
+
+// runState starts the state file of a run. It carries the start of a time
+// away that the gateway has not taken, so a second restart still knows it.
+func runState(path string) (*state, time.Time) {
+	away := lastSaved(path)
+	st := newState(path)
+	if !away.IsZero() {
+		st.away(away)
+	}
+	return st, away
 }
 
 // listen runs until a signal, or until the relay ends the process.

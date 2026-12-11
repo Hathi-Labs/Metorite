@@ -225,10 +225,20 @@ func (r *relay) markAway() {
 // onBack reports a long time away as a hole of every group. The state file
 // keeps the start until the gateway takes the gap.
 func (r *relay) onBack() {
+	r.settleAway(r.endAway())
+}
+
+// endAway ends the time away in memory, and gives its start.
+func (r *relay) endAway() time.Time {
 	r.mu.Lock()
+	defer r.mu.Unlock()
 	from := r.awayFrom
 	r.awayFrom = time.Time{}
-	r.mu.Unlock()
+	return from
+}
+
+// settleAway reports a long time away, and forgets a short one.
+func (r *relay) settleAway(from time.Time) {
 	if from.IsZero() {
 		return
 	}

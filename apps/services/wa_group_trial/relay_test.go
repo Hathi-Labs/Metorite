@@ -844,3 +844,36 @@ func TestNoHoleForAMessageThatNeverComes(t *testing.T) {
 		}
 	})
 }
+
+// A second restart before the gateway takes the gap still knows the start.
+func TestTwoRestartsKeepTheStartOfTheTimeAway(t *testing.T) {
+	path := filepath.Join(t.TempDir(), stateFile)
+	const from = "2026-12-01T00:00:00Z"
+	if err := os.WriteFile(path, []byte(`{"updated_at": "2026-12-01T06:00:00Z", "away_since": "`+from+`"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st, away := runState(path)
+	if away.Format(time.RFC3339) != from {
+		t.Fatalf("the first restart reads %s", away)
+	}
+	st.save() // the ticker of the new run
+	if _, again := runState(path); again.Format(time.RFC3339) != from {
+		t.Errorf("the second restart reads %s", again)
+	}
+}
+
+// whatsmeow dispatches each event in its own goroutine, so a Disconnected
+// event can come between the two steps of onBack. This runs that order.
+func TestAShortBreakKeepsANewerTimeAway(t *testing.T) {
+	b := newBench(t, newDoor(t, 200).URL)
+	b.onEvent(&events.Disconnected{}) // a short break begins
+	from := b.endAway()               // Connected: the first step of onBack
+	b.markAway()                      // a second Disconnected runs here
+	b.mu.Lock()
+	newer := b.awayFrom.UTC().Format(time.RFC3339)
+	b.mu.Unlock()
+	b.settleAway(from) // the second step of onBack
+	if got := b.counts().AwaySince; got != newer {
+		t.Errorf("away since %q, want the newer start %q", got, newer)
+	}
+}
