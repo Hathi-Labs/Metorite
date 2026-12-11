@@ -575,6 +575,18 @@ describe("5. one frame, one control, one main act", () => {
     // The main act is the one that changes the address, and no other act.
     const mainAct = noCompany.split("<button").find((part) => part.includes('data-variant="primary"')) ?? "";
     expect(mainAct.split("</button>")[0]).toContain("Sign in with another address");
+    // The place of the heading holds a title. The fact is a notice in the card,
+    // before the first act (owner, 2026-12-11).
+    const headingOf = (html: string) => html.split(/<h1\b[^>]*>/)[1]?.split("</h1>")[0] ?? "";
+    expect(headingOf(noCompany)).toBe("Welcome to Aroh");
+    const card = noCompany.split('class="ao-card"')[1] ?? "";
+    const notice = card.indexOf("data-onboarding-notice");
+    expect(notice).toBeGreaterThan(-1);
+    expect(card.indexOf("This address is not a member of any company here.")).toBeGreaterThan(notice);
+    expect(card.indexOf("<button")).toBeGreaterThan(notice);
+    // The page of a deployment with signup off has the same shape, in the source.
+    const off = read("../../app/signup/page.tsx");
+    expect(off).toMatch(/if \(arohLook\(\)\) \{\s+return \(\s+<OnboardingFrame full scene="welcome" heading="Create your organization">\s+<OnboardingNotice>Signup is off here\./);
     const setup = renderToStaticMarkup(<SignUpForm providers={[google, microsoft]} />);
     expect(setup).toContain('data-aroh-onboarding="setup"');
     expect(mains(setup)).toBe(1);
@@ -624,6 +636,8 @@ describe("5. one frame, one control, one main act", () => {
     );
     expect(html.match(/<h1\b/g)?.length).toBe(1);
     // The shared frame owns the heading element, and the Aroh frame gives its class.
+    // A regex, and not a string with the tag: pageHeading.test.ts counts each
+    // file that holds the tag as text, test files too.
     expect(html).toMatch(/<h1\sclass="ao-display">Set up your company<\/h1>/);
     expect(read("./ArohOnboardingFrame.tsx")).not.toMatch(/<h1[\s>]/);
     expect(html).toContain('data-aroh-onboarding="welcome"');

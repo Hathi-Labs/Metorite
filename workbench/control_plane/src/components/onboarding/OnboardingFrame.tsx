@@ -31,6 +31,7 @@
 import Image from "next/image";
 import type { ReactNode } from "react";
 
+import Icon from "@/components/Icon";
 import { ProductMark } from "@/components/ProductMark";
 import { ArohOnboardingFrame, type OnboardingScene } from "@/components/onboarding/ArohOnboardingFrame";
 import { useForceLight } from "@/components/onboarding/ForcedLight";
@@ -50,6 +51,21 @@ export function homePictures(key: string): { light: string; dark: string } {
   if (key === "aroh") return { light: "/onboarding/aroh-home.webp", dark: "/onboarding/aroh-home-dark.webp" };
   const one = onboardingPicture(key);
   return { light: one, dark: one };
+}
+
+/**
+ * A fact that the person must read before the acts, such as "no company" or
+ * "signup is off". It goes in the card, above the acts. The place of the
+ * heading is for the title of the page, not for a message (owner, 2026-12-11,
+ * task 6050).
+ */
+export function OnboardingNotice({ children }: { children: ReactNode }) {
+  return (
+    <p role="status" data-onboarding-notice="" className="flex items-start gap-2 text-left text-sm font-medium text-foreground">
+      <Icon name="Info" size={16} className="mt-0.5 shrink-0" />
+      <span>{children}</span>
+    </p>
+  );
 }
 
 export function OnboardingFrame({
