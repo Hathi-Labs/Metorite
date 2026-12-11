@@ -4140,7 +4140,8 @@ async def run_agent_stream_endpoint(
         try:
             from acb_skills.egress import run_holds_mail  # noqa: PLC0415
             _holds_mail = await run_holds_mail(
-                agent_name, {"session_id": thread_id, "member": _mem_user})
+                agent_name, {"session_id": thread_id, "member": _mem_user,
+                             "run_id": run_id})
         except Exception:  # noqa: BLE001 — fail closed: the run holds mail
             _holds_mail = True
         folded = await persist_final_assistant_message(

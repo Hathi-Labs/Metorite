@@ -57,6 +57,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from acb_auth import UserContext, get_current_user, require_internal_auth
+from acb_common.brand import branded
 from fastapi import Depends, HTTPException, Query, Request
 from gateway.routes.crm.access import ADMIN_PERMISSION
 from gateway.routes.crm.core import (
@@ -81,6 +82,13 @@ VIA_UI = "ui"
 VIA_CHAT = "chat"
 VIA_WHATSAPP = "whatsapp"
 VIAS: tuple[str, ...] = (VIA_UI, VIA_CHAT, VIA_WHATSAPP, "ai_proposal", "system")
+
+#: The actor of a change that our own staff made (task 5900). It is no address,
+#: so no member has it. The company reads the name of the product instead.
+STAFF_ACTOR = "operator"
+#: The key of ``after`` that names the person. It is for us: :func:`_row_out`
+#: is the one shape of a row on the wire, and it takes the key out.
+STAFF_KEY = "staff"
 
 #: The header in which an in-product agent names itself (``chat:crm-assistant``).
 #: The Projects skill sends the same header (``routes/projects/core.ACTOR_VIA``).
@@ -584,16 +592,21 @@ def _row_out(row: Any, names: dict[str, str], *, admin: bool, me: str,
     area = str(row.area)
     allowed = admin if area in ADMIN_AREAS else (str(row.actor_email) == me or admin)
     undone = row.undone_by is not None
+    after = from_jsonb(row.after)
+    who, name, approver = str(row.actor_email), names.get(str(row.actor_email)), row.approved_by
+    if who == STAFF_ACTOR:
+        who = name = approver = branded("Metorite")
+        after = {k: v for k, v in (after or {}).items() if k != STAFF_KEY}
     return ChangeOut(
         id=str(row.id),
         at=(
             row.at.astimezone(UTC).isoformat() if isinstance(row.at, datetime)
             else str(row.at)
         ),
-        actor_email=str(row.actor_email),
-        actor_name=names.get(str(row.actor_email)),
+        actor_email=who,
+        actor_name=name,
         via=str(row.via),
-        approved_by=row.approved_by,
+        approved_by=approver,
         ladder_level=str(row.ladder_level),
         area=area,
         area_label=AREAS.get(area, area),
@@ -601,7 +614,7 @@ def _row_out(row: Any, names: dict[str, str], *, admin: bool, me: str,
         entity_id=row.entity_id,
         summary=str(row.summary),
         before=from_jsonb(row.before),
-        after=from_jsonb(row.after),
+        after=after,
         mode=row.mode,
         reversible=bool(row.reversible),
         undoes_id=str(row.undoes_id) if row.undoes_id else None,
