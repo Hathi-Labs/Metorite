@@ -11,7 +11,7 @@
  * reads its markup.
  */
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import Icon from "@/components/Icon";
 import Badge from "@/components/ui/Badge";
@@ -186,7 +186,7 @@ function CompareView({ two, picks, busy, handlers }: {
       </section>
       <section className={`${PART} space-y-1 text-xs text-muted-foreground`} aria-label="What moves">
         <h3 className={PART_TITLE}>What moves to {two.keep.title}</h3>
-        <p>{two.moves.length > 0 ? two.moves.join(" · ") : "Nothing. No row names the record that goes."}</p>
+        <p>{two.moves.length > 0 ? two.moves.join(" · ") : "Nothing moves."}</p>
         {two.notes.map((note) => (
           <p key={note}>{note}</p>
         ))}
@@ -370,9 +370,14 @@ export default function DuplicatesCard({ onOpen }: {
     wakeCrm();
   };
   const ask = two ? mergeCopy(entity, two) : null;
+  // The result, the Undo and the two records are at the top of the card.
+  const page = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    page.current?.scrollTo?.({ top: 0 });
+  }, [two, done, undone, actionError]);
 
   return (
-    <div className="flex-1 space-y-6 overflow-y-auto p-4 sm:p-6">
+    <div ref={page} className="flex-1 space-y-6 overflow-y-auto p-4 sm:p-6">
       <DuplicatesView
         entity={entity}
         data={res.data}

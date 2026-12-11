@@ -389,8 +389,9 @@ async def _notes(db: Any, entity: Entity, kept: Any, other: Any) -> list[str]:
         stage = await load_row(db, "crm_lead_statuses", str(kept.status_id))
         if stage is not None and other.status_id != kept.status_id:
             said.append(f"The stage stays {stage.name}.")
-        if flags.touch_allowed(_org()):
-            said.append("Where the lead came from: the first visit of the two stays.")
+        if flags.touch_allowed(_org()) and all(
+                isinstance(_value(r, "first_touch"), dict) for r in (kept, other)):
+            said.append("The older first visit stays as the place that the lead came from.")
     held = (await db.execute(text(
         "SELECT count(*) FROM package_field_value WHERE record_kind = :k "
         "AND record_id = CAST(:id AS uuid)"),
