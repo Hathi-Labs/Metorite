@@ -370,7 +370,7 @@ async def _merged_into(db: Any, slug: str, record_id: str, table: str, column: s
             "SELECT id, merged ->> 'kept' AS kept FROM crm_deleted_records "
             "WHERE organization_id = CAST(:org AS uuid) AND entity = :entity "
             f"AND record_id = CAST(:record AS uuid) AND {_FRESH} AND merged IS NOT NULL "
-            "ORDER BY deleted_at DESC LIMIT 1 FOR UPDATE"),
+            "ORDER BY deleted_at DESC NULLS LAST LIMIT 1 FOR UPDATE"),
             {"org": _org(), "entity": slug, "record": now})).first()
         if row is None:
             return None
