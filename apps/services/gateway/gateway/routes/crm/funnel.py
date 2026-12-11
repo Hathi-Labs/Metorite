@@ -544,7 +544,7 @@ def _climb(
 
 _PIPELINE_SQL = (
     "SELECT id, name, kind, feeds_pipeline_id FROM crm_pipelines "
-    "WHERE organization_id = CAST(:org AS uuid) AND id = CAST(:id AS uuid)"
+    "WHERE id = CAST(:id AS uuid) AND organization_id = CAST(:org AS uuid)"
 )
 
 
