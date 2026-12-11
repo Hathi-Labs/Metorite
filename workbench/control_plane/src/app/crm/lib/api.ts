@@ -27,6 +27,7 @@ import type {
 } from "./fieldMap";
 import type { CrmOwner } from "./filterBar";
 import type { FunnelChoices, SavedFunnel } from "./savedFunnels";
+import type { AggregateBody } from "./explore";
 import type { SavedView, SavedViewBody, ViewEntity } from "./savedViews";
 import type { SyncHealth, SyncHold } from "./syncHealth";
 import type { SourceLabels } from "./views";
@@ -270,6 +271,17 @@ export function deleteRecord(
   recycle_id?: string;
 }> {
   return call(`/${entity}/${id}`, { method: "DELETE" });
+}
+
+// ── Explore (CRX 9a) ───────────────────────────────────────────────────────
+
+/**
+ * One aggregate read. `query` holds the parameters of `GET /crm/aggregate`, built
+ * by `exploreQuery` (`lib/explore.ts`). `signal` stops a read that a newer choice
+ * replaced.
+ */
+export function getAggregate(query: Record<string, string>, signal?: AbortSignal): Promise<AggregateBody> {
+  return call<AggregateBody>(`/aggregate${reportParams(query)}`, { signal });
 }
 
 // ── Field definitions (CRM-Q4) ────────────────────────────────────────────
@@ -898,6 +910,8 @@ export type CrmModeBody = {
   funnel?: boolean;
   /** CRX 5e: true when `CRM_SAVED_FUNNELS_ORGS` lets this Native org save a funnel and pin it. */
   saved_funnels?: boolean;
+  /** CRX 9a: true when `CRM_EXPLORE_ORGS` gives this Native org the Explore screen under Reports. */
+  explore?: boolean;
   /**
    * CRX 6a (task 2735): true when `CRM_IMPORT_ORGS` lets an admin of this Native
    * CRM import a file. Each other CRM leaves it out.

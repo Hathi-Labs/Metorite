@@ -809,6 +809,17 @@ list filters and the read of the saved views ask it on each call. A reload
 applies a change. A name in the list spends nothing, so the flip is
 `enforcement-flip`.
 
+`CRM_EXPLORE_ORGS` turns on the Explore screen of the CRM (`crm_complete.md` §15,
+slice 9a, task 6149). For each listed org, a member of the Reports tab picks a
+record kind, a measure, a group and the filters, and sees a chart with its table.
+`*` lists every org, and the default is empty. Empty keeps the Reports tab as
+before, and `GET /crm/mode` leaves out `explore`. The screen adds no route: it
+reads `GET /crm/aggregate`, which every member of the CRM can read.
+
+Its one reader is `gateway.routes.crm.flags.explore_allowed`. Each request of
+`GET /crm/mode` asks it, so a reload applies a change. The screen only reads, so
+the flip is `enforcement-flip`.
+
 `CRM_FLOW_ORGS` turns on the flow chart and the cumulative flow of the CRM
 (`crm_complete.md` §7a, slice 5c). For each listed org, the two charts show under
 the funnel of the Reports tab. `*` lists every org, and the default is empty.

@@ -135,6 +135,7 @@ from gateway.routes.crm.flags import (
     bulk_edit_allowed,
     cohorts_allowed,
     crm_mirror_allowed,
+    explore_allowed,
     flow_allowed,
     form_draft_allowed,
     form_kit_allowed,
@@ -506,6 +507,12 @@ class CrmModeModel(BaseModel):
     cohorts: bool | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
+    #: CRX 9a (task 6149): ``true`` when ``CRM_EXPLORE_ORGS`` gives this Native
+    #: CRM the Explore screen under Reports. Each other CRM leaves it OUT. The
+    #: screen reads ``GET /crm/aggregate``, and no route checks this flag.
+    explore: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
     #: CRX 5e: ``true`` when ``CRM_SAVED_FUNNELS_ORGS`` lets this Native CRM save
     #: a funnel and pin it to the CRM Home. It needs the funnel too. Each other
     #: CRM leaves it OUT. Each route checks the flag again.
@@ -622,6 +629,7 @@ async def get_crm_mode(
         flow=True if mode == "native" and flow_allowed(org) else None,
         cohorts=True if mode == "native" and cohorts_allowed(org) else None,
         saved_funnels=True if mode == "native" and saved_funnels_allowed(org) else None,
+        explore=True if mode == "native" and explore_allowed(org) else None,
         journey=True if mode == "native" and journey_strip_allowed(org) else None,
         stage_time=True if mode == "native" and stage_time_allowed(org) else None,
         value_groups=True if mode and value_groups_allowed(org) else None,

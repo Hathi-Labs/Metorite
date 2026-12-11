@@ -1155,6 +1155,19 @@ class FlagRegistry(BaseSettings):
     # does not cover it. Fence: tests/unit/test_crm_digest.py.
     crm_digest_orgs: str = ""
 
+    # `crm_explore_orgs` (CRX rung 9a, task 6149, 2026-12-12) lists the
+    # organization ids whose CRM gets the "Explore" screen under Reports: a
+    # member picks a record kind, a measure, a group and the filters, and sees
+    # a chart with its table (`crm_complete.md` §15, 9a), in the grammar of
+    # `crm_orgs`. Default empty means NO organization: `GET /crm/mode` leaves
+    # out `explore`, and the screen does not show. It adds no route. The
+    # screen reads `GET /crm/aggregate`, which every member of the CRM can
+    # read. The one reader is `gateway.routes.crm.flags.explore_allowed`. A
+    # `*_ORGS` key, so a SIGHUP reload applies it (`docs/flag_reload.md`). The
+    # screen reads only, so a flip on a box is gate `enforcement-flip`. Fence:
+    # tests/unit/test_crm_explore.py and the vitest file crmExplore.test.ts.
+    crm_explore_orgs: str = ""
+
     # `crm_field_studio_orgs` (WS-53 CRM-C4a, 2026-10-13) lists the
     # organization ids that may use the field studio of a Native CRM, in the
     # grammar of `crm_orgs`. Default empty means NO organization (fail
