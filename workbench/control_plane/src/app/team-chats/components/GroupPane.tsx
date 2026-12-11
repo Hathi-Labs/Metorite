@@ -1,7 +1,9 @@
 "use client";
 
 /**
- * One group (TC-4): its header, the search inside it, and its messages.
+ * One group (TC-4): its header, the search inside it, and its two tabs. One is
+ * its messages, and the other is what happened in it (TC-5b). The tab is in the
+ * address, so Back closes it. A person who is not on the list sees no tab.
  *
  * On a phone the header is the app's one bar, with the way back to the list.
  */
@@ -11,6 +13,7 @@ import { useRef, useState } from "react";
 
 import { AppTopBar } from "@/components/AppTopBar";
 import { EmptyState } from "@/components/EmptyState";
+import Tabs from "@/components/Tabs";
 import Button from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { OverflowTip } from "@/components/ui/OverflowTip";
@@ -20,9 +23,18 @@ import { whatIsKept, whoReads } from "../lib/words";
 import GroupMenu, { type GroupAct } from "./GroupMenu";
 import MessageThread, { type Target } from "./MessageThread";
 import SearchResults, { MIN_WORDS } from "./SearchResults";
+import WhatHappened from "./WhatHappened";
 
 export const groupHref = (chatId: string, messageId?: string | null) =>
   messageId ? `/team-chats/${chatId}?message=${messageId}` : `/team-chats/${chatId}`;
+
+const happenedHref = (chatId: string) => `/team-chats/${chatId}?view=happened`;
+
+const TABS = [
+  { id: "happened", label: "What happened" },
+  { id: "messages", label: "Messages" },
+];
+const PANEL = "team-chat-panel";
 
 const BACK = { href: "/team-chats", label: "Back to the groups" };
 
@@ -37,6 +49,7 @@ export default function GroupPane({
   me,
   isMobile,
   messageId,
+  happened,
   onAct,
   onGone,
 }: {
@@ -46,6 +59,8 @@ export default function GroupPane({
   isMobile: boolean;
   /** The message of the address, or null. */
   messageId: string | null;
+  /** The tab "What happened" of the address. */
+  happened: boolean;
   /** An act of the menu, or undefined for a person who is no admin. */
   onAct?: (act: GroupAct) => void;
   onGone: () => void;
@@ -54,7 +69,8 @@ export default function GroupPane({
   const [target, setTarget] = useState<Target>({ id: messageId, n: 0 });
   // The address can change while the group stays: a link to another message, or Back.
   const [seen, setSeen] = useState(messageId);
-  if (seen !== messageId) {
+  // The other tab has no message in its address, and the messages keep their place under it.
+  if (!happened && seen !== messageId) {
     setSeen(messageId);
     if (messageId !== target.id) setTarget({ id: messageId, n: target.n + 1 });
   }
@@ -62,6 +78,15 @@ export default function GroupPane({
     setTarget((t) => ({ id, n: t.n + 1 }));
     router.replace(groupHref(chat.id, id), { scroll: false });
   };
+
+  /** Open the messages at the message of an item. Back comes back to the items. */
+  const openItem = (id: string) => {
+    setTarget((t) => ({ id, n: t.n + 1 }));
+    router.push(groupHref(chat.id, id), { scroll: false });
+  };
+  // The items stay under the messages once they were open, so they keep their place too.
+  const [wasHappened, setWasHappened] = useState(happened);
+  if (happened && !wasHappened) setWasHappened(true);
 
   const [search, setSearch] = useState<{ words: string; results: boolean } | null>(null);
   const field = useRef<HTMLInputElement>(null);
@@ -106,6 +131,20 @@ export default function GroupPane({
         </header>
       )}
 
+      {chat.can_read ? (
+        <Tabs
+          variant="underline"
+          tabs={TABS}
+          activeTab={happened ? "happened" : "messages"}
+          panelId={PANEL}
+          onTabChange={(id) => {
+            setSearch(null);
+            if (happened === (id === "happened")) return;
+            router.push(id === "happened" ? happenedHref(chat.id) : groupHref(chat.id, seen), { scroll: false });
+          }}
+        />
+      ) : null}
+
       {search && chat.can_read ? (
         <div className="flex shrink-0 items-center gap-2 border-b border-border px-4 py-2">
           <Input
@@ -144,11 +183,29 @@ export default function GroupPane({
       ) : null}
 
       {chat.can_read ? (
-        <div className="relative flex min-h-0 flex-1 flex-col">
-          {/* The messages stay under the results, so they keep their place. */}
-          <div className={`flex min-h-0 flex-1 flex-col ${showResults ? "invisible" : ""}`}>
+        <div
+          id={PANEL}
+          role="tabpanel"
+          aria-labelledby={`${PANEL}-tab-${happened ? "happened" : "messages"}`}
+          className="relative flex min-h-0 flex-1 flex-col"
+        >
+          {/* The messages stay under the results and the other tab, so they keep their place. */}
+          <div className={`flex min-h-0 flex-1 flex-col ${showResults || happened ? "invisible" : ""}`}>
             <MessageThread chat={chat} target={target} onNewest={() => go(null)} onGone={onGone} />
           </div>
+          {wasHappened ? (
+            <div className={`absolute inset-0 overflow-y-auto ${showResults || !happened ? "invisible" : ""}`}>
+              <div className="mx-auto flex min-h-full max-w-3xl flex-col">
+                <WhatHappened
+                  chatId={chat.id}
+                  shown={happened}
+                  hrefOf={(id) => groupHref(chat.id, id)}
+                  onPick={openItem}
+                  onGone={onGone}
+                />
+              </div>
+            </div>
+          ) : null}
           {showResults ? (
             <div className="absolute inset-0 overflow-y-auto">
               <div className="mx-auto max-w-3xl">

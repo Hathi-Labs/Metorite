@@ -244,7 +244,14 @@ def spawn_trap(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", _trap("create_subprocess_exec"))
     monkeypatch.setattr(subprocess, "run", _trap("subprocess.run"))
-    monkeypatch.setattr(subprocess, "Popen", _trap("subprocess.Popen"))
+    real, refuse = subprocess.Popen, _trap("subprocess.Popen")
+
+    def _popen(argv: Any, *a: Any, **k: Any) -> Any:
+        # The text reader has a child of its own (task 6072). It is no OCR.
+        text_reader = any(str(part).endswith("attachment_text_worker.py") for part in argv)
+        return real(argv, *a, **k) if text_reader else refuse(argv)
+
+    monkeypatch.setattr(subprocess, "Popen", _popen)
     return calls
 
 

@@ -420,6 +420,8 @@ class TestTheTextRoute:
 
     async def test_a_read_that_the_reader_stopped_is_truncated_too(self, monkeypatch) -> None:
         monkeypatch.setattr(at, "MAX_TEXT_LINES", 2)
+        # The readers run here for this test. The child has its own (task 6072).
+        monkeypatch.setattr(tools, "extract_text", at.extract_text)
         _Harness(monkeypatch, filename="rows.csv", payload=b"a\nb\nc\nd")
         got = await _text()
         assert (got.text, got.truncated) == ("a\nb", True)
@@ -587,6 +589,8 @@ class TestTheTextRoute:
             raise ValueError("a page that does not parse")
 
         monkeypatch.setattr(pypdf.PageObject, "extract_text", _fails)
+        # The readers run here for this test. The child has its own (task 6072).
+        monkeypatch.setattr(tools, "extract_text", at.extract_text)
         h = _Harness(monkeypatch, filename="broken.pdf", payload=_pdf(["one", "two"]))
         got = await _text()
         assert (got.kind, got.text, got.chars) == ("unreadable", "", 0), got
@@ -606,6 +610,8 @@ class TestTheTextRoute:
             return real(page, *a, **k)
 
         monkeypatch.setattr(pypdf.PageObject, "extract_text", _first_fails)
+        # The readers run here for this test. The child has its own (task 6072).
+        monkeypatch.setattr(tools, "extract_text", at.extract_text)
         _Harness(monkeypatch, filename="half.pdf", payload=_pdf(["lost", "kept words"]))
         got = await _text()
         assert got.kind == "pdf", got

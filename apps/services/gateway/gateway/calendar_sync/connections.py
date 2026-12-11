@@ -131,7 +131,19 @@ async def fresh_credential(
         refresh=provider.refresh, needs_refresh=provider.needs_refresh,
         now=lambda: datetime.now(UTC),
         scope_kind=store.SCOPE_MEMBER, member_email=conn.member_email,
+        connection_id=conn.id,  # CE-10i-2: never by provider, see shared_token
     )
+
+
+def account_id(conn: store.Connection) -> str:
+    value = conn.provider_meta.get(META_ACCOUNT_ID)
+    return value if isinstance(value, str) else ""
+
+
+def account_address(conn: store.Connection) -> str:
+    """The lower-case address of the account, or ''."""
+    value = conn.provider_meta.get(META_ACCOUNT_EMAIL)
+    return value.strip().lower() if isinstance(value, str) else ""
 
 
 def cursor(conn: store.Connection) -> str | None:
@@ -311,8 +323,7 @@ async def purge_calendar_member(db: Any, org: str, email: str) -> int:
         await store.lock_by_id(db, org, conn.id)
         await db.execute(text(_DELETE_EXTERNAL_SQL), {"org": org, "id": conn.id})
         await db.execute(text(_CLEAR_OWN_SQL), {"org": org, "id": conn.id})
-        await store.delete(db, org, conn.provider, OWNING_APP,
-                           scope_kind=store.SCOPE_MEMBER, member_email=conn.member_email)
+        await store.delete_by_id(db, org, conn.id)
         count += 1
     if count:
         _log.info("calendar_sync.connections_purged", organization_id=org, count=count)
