@@ -291,7 +291,8 @@ describe("CRM-Z10b the two switches have names that say what happens to the reco
       const off = drawScreen(state, connection, preview({ can_switch: false }));
       expect(timesIn(off, KEEP_RECORDS_SWITCH.label), state).toBe(0);
       expect(timesIn(off, START_EMPTY.label), state).toBe(1);
-      expect(buttonWith(off, START_EMPTY.label)).not.toContain("text-destructive");
+      // CRM 1c (task 6054): every button that removes the records is danger.
+      expect(buttonWith(off, START_EMPTY.label)).toContain("text-destructive");
     }
   });
 

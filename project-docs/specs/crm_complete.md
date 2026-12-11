@@ -105,7 +105,7 @@ names its deal. The history still sits in Zoho while the Zoho account lives.
 - **Done when:** on the Fracktal org the dry run reports counts of deals read, rows to write and links to write. After the apply, the Funnel report shows more than 18 moves, and a converted lead opens its deal.
 - **Owner says:** "Run the Zoho history read for the Fracktal org, after the dry run." It writes to a live org and calls the live Zoho account. The Zoho account must stay open until the run ends. The owner states the end date of that account (Q10 B asks for it).
 
-### 1c. The imported CRM reads clean. LOW, AGENT-SAFE
+### 1c. The imported CRM reads clean. LOW, AGENT-SAFE. BUILT 2026-12-11 (task 6054, branch `crm-clean`, awaiting merge)
 - **Why:** The New lead form shows Zoho system fields as inputs. "No next step" is red on nearly every card.
 - **A member can then:** add a lead with only the fields a person types, and see red only for what is late.
 - **Today:** `workbench/control_plane/src/app/crm/components/` `QuickCreateModal.tsx`, `FieldsPanel.tsx`, `FieldsCard.tsx`, `RecordSheet.tsx`, `StartOverDialog.tsx`, `CrmHome.tsx`, `Reports.tsx`, `lib/board.ts` and `lib/boardShape.ts`.
@@ -113,6 +113,7 @@ names its deal. The history still sits in Zoho while the Zoho account lives.
 - **Migration:** no. **Flag:** none. **Tier:** LOW. **Fence:** `crmUx0.test.ts`, `crmListPolish.test.ts` and a new `crmClean.test.ts` that lists the hidden keys.
 - **Done when:** a capture at light mode, compact density and 390 px shows the form with no system field.
 - **Note:** `workbench/control_plane/DESIGN_SYSTEM.md` binds. Look at it beside its neighbour.
+- **As built:** `crmClean.test.ts` holds the fences. The rule for a system field reads the Zoho name, never the label: `isImportedSystemField` in `lib/fields.ts`. One owner name: `ownerName` in `lib/fields.ts`. Build note: in Native mode a stored colour that equals the hue of the stage name, or `gray`, reads as automatic, because no read tells a pick from a seed. An admin pick of that exact hue shows by kind. Mirror passes `ui_color` unchanged. The member name in the report of owners needs the server, so a Zoho-only owner still reads Unassigned there.
 
 **Close of rung 1.** The live walk in the Fracktal org shows four things. The funnel
 narrows. The win rate is true. A converted lead opens its deal. The form is clean.
@@ -170,16 +171,19 @@ Today the stage editor is not merged (`PipelineSettings.tsx:546`). Rename, add a
 a stage work (`pipelines.py:1096,1133,1232`). Create is behind `CRM_PIPELINES_ORGS`
 (`flag_registry.py:1192`). The Fracktal org has it on.
 
-### 3a. Tidy the stages. STANDARD, no migration
+### 3a. Tidy the stages. STANDARD, no migration. BUILT 2026-12-11 (task 6057, branch `crm-tidy-stages`, awaiting review)
 - **Why:** Re-Evaluate (Lost) is column 1. "Rejected" holds 602 leads and is not Lost.
 - **A member can then:** see won and lost at the end of the board as drop targets, and fix lookalike stages in one click.
 - **Today:** the stage order is the `position` of `crm_deal_statuses` and `crm_lead_statuses` (`144_crm.sql:185-206`), members in `crm_pipeline_stages` (`247:90`) and `crm_lead_pipeline_stages` (`386`). Board code: `KanbanBoard.tsx`, `lib/boardShape.ts`.
 - **Change:** the board draws open stages in order, then won and lost apart. A setup check lists proposals ("Rejected holds 602 leads and is not marked Lost", "New Lead and New Leads look the same"). The admin decides each. A proposal writes through the existing stage routes, and each write goes to the change log with Undo (CRM-M1). The check never writes alone.
 - **Flag:** none (reads and proposals). **Fence:** `tests/unit/test_crm_stage_card_order_r8.py` (extend) and `crmM3.test.ts`.
-- **Done when:** the Fracktal board shows Won and Lost last and the phone opens on the first open stage.
+- **Done when:** the option "Won and Lost at the end" puts Won and Lost last on the Fracktal board. The phone opens on the first open stage. With the option off, the board shows the saved order.
+- **Built:** the Board option "Won and Lost at the end" draws one narrow lane for the won and lost stages, for leads and deals. It is an option, off by default, because D137 holds. The owner decides the default.
+- **Setup check:** `StageTidyCard.tsx` in CRM settings shows it, to an admin of a Native CRM. It writes only through `PATCH /crm/statuses/{kind}/{id}`. No route moves records in bulk, so two lookalike stages get "Rename one". No figure of a lead reads its status type, so a lead proposal claims no count change. A move into a lost status asks for a lost reason, on the record page too.
+- **Fences:** `crmTidy3a.test.ts` and `crmX8b.test.ts`.
 - **Owner says:** each applied fix on the Fracktal org writes a live org. The admin member of that org clicks it. A session does not click it.
 
-### 3b. Colour by stage kind. STANDARD, no migration
+### 3b. Colour by stage kind. STANDARD, no migration. BUILT 2026-12-11 (task 6054, branch `crm-clean`, awaiting merge)
 - **Why:** "Discovery Meeting Done" draws green as if won. Every report bar is the red accent.
 - **A member can then:** read colour as open, won or lost.
 - **Today:** `workbench/control_plane/src/app/crm/lib/board.ts` `stageAccent` passes the stage name to `statusAccent`, and `lib/statusAccent.ts:357` `resolveHue` reads words. `Reports.tsx` bars use the main accent.

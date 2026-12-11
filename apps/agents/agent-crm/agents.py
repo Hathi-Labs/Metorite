@@ -9062,10 +9062,36 @@ async def _form_pick(form: str) -> tuple[str, str]:
     return _record_uuid(str(found[0].get("id") or "")), ""
 
 
-def _form_row_line(row: dict[str, Any]) -> str:
+async def _form_modules(*targets: Any) -> dict[str, str]:
+    """The label of each module of the company that a form can fill, by its
+    target id (WF-2c). It reads nothing when no target of *targets* is a module."""
+    if not any(_form_is_module(t) for t in targets):
+        return {}
+    got, refusal = await _forms_get("/crm/forms/targets")
+    rows = [] if refusal else _rows_of((got if isinstance(got, dict) else {}).get("items"))
+    return {str(r.get("target_id")): str(r.get("label") or "") for r in rows
+            if _form_is_module(r.get("target_id"))}
+
+
+def _form_is_module(target: Any) -> bool:
+    """True for the target id of a module that the company made (WF-2c)."""
+    return str(target or "").startswith("m_")
+
+
+def _form_target_words(target: Any, names: dict[str, str]) -> str:
+    """A form target in words: the name of a module, or the id. Fenced."""
+    if not _form_is_module(target):
+        return _form_value(target)
+    label = names.get(str(target))
+    return f"the module {data(label)}" if label else f"a module that is gone, id {data(target)}"
+
+
+def _form_row_line(row: dict[str, Any], names: dict[str, str] | None = None) -> str:
     """One form of the list. The name is fenced."""
+    target = row.get("target")
+    to = _form_target_words(target, names or {}) if _form_is_module(target) else data(target)
     return (f"- {data(row.get('name'))} (id={row.get('id')}): {row.get('status')}, "
-            f"target {data(row.get('target'))}, "
+            f"target {to}, "
             f"{int(row.get('submissions_7d') or 0)} submissions in 7 days, "
             f"{int(row.get('submissions_total') or 0)} in all, "
             f"changed {row.get('updated_at') or 'at an unknown time'}")
@@ -9099,7 +9125,9 @@ async def crm_list_forms(status: str = "", cursor: str = "") -> str:
                 f"{' on this page' if cursor else ''}.")
     head = f"Web forms ({len(rows)} on this page). {_FORMS_DATA_NOTE}"
     line = page_line(None, 0, len(rows), cursor=nxt, noun="forms")
-    return "\n".join([head, *(_form_row_line(r) for r in rows), *([line] if line else [])])
+    names = await _form_modules(*(r.get("target") for r in rows))
+    return "\n".join([head, *(_form_row_line(r, names) for r in rows),
+                      *([line] if line else [])])
 
 
 @_annotate_risk(read_only=True, idempotent=True, open_world=False)
@@ -9114,6 +9142,10 @@ async def crm_form_targets() -> str:
     if not targets:
         return "The CRM has no form target."
     out = [f"Form targets. {_FORMS_DATA_NOTE}"]
+    if any(_form_is_module(t.get("target_id")) for t in targets):
+        out.append("A target whose id starts with m_ is a module that this company made. A form "
+                   "takes that id as its target, and each answer becomes a record of the module. "
+                   "Such a form takes no pipeline and no routing.")
     for target in targets:
         out.append(f"Target {data(target.get('label'))} (id {data(target.get('target_id'))}):")
         fields = _rows_of(target.get("fields"))
@@ -9194,9 +9226,9 @@ def _form_site_lines(form: dict[str, Any]) -> list[str]:
     return []
 
 
-def _form_lines(form: dict[str, Any]) -> list[str]:
+def _form_lines(form: dict[str, Any], names: dict[str, str] | None = None) -> list[str]:
     """One form as lines. It names each field that it prints, so the token
-    of a live form never reaches the model."""
+    of a live form never reaches the model. *names* is :func:`_form_modules`."""
     record = _record_uuid(str(form.get("id") or "")) if form.get("id") else ""
     fields = _rows_of(form.get("fields"))
     tags = [t for t in form.get("source_tags") or [] if t]
@@ -9204,7 +9236,9 @@ def _form_lines(form: dict[str, Any]) -> list[str]:
     out = [
         f"Form {data(form.get('name'))} (id={record}). {_FORMS_DATA_NOTE}",
         f"Status: {form.get('status')}. Version {form.get('version')}. "
-        f"Target: {data(form.get('target'))}.",
+        f"Target: {data(form.get('target'))}"
+        + (f", {_form_target_words(form.get('target'), names or {})}."
+           if _form_is_module(form.get("target")) else "."),
         f"Submissions in all: {int(form.get('submissions_total') or 0)}. "
         f"Daily cap: {form.get('daily_cap')}.",
     ]
@@ -9259,7 +9293,8 @@ async def crm_get_form(form: str) -> str:
     got, refusal = await _forms_get(f"/crm/forms/{record}")
     if refusal:
         return refusal
-    return "\n".join(_form_lines(got if isinstance(got, dict) else {}))
+    got = got if isinstance(got, dict) else {}
+    return "\n".join(_form_lines(got, await _form_modules(got.get("target"))))
 
 
 def _since_instant(since: str) -> tuple[datetime | None, str]:
@@ -9297,7 +9332,10 @@ def _submission_line(item: dict[str, Any]) -> str:
     if item.get("page_url"):
         bits.append(f"page {data(item.get('page_url'))}")
     rec = item.get("record") if isinstance(item.get("record"), dict) else None
-    if rec and rec.get("id"):
+    if rec and rec.get("id") and _form_is_module(rec.get("kind")):
+        bits.append(f"made a record of the module {data(rec.get('kind'))} id={data(rec.get('id'))}, "
+                    "read it with crm_get_module_record")
+    elif rec and rec.get("id"):
         bits.append(f"made {data(rec.get('kind'))} id={data(rec.get('id'))}")
     else:
         bits.append("made no record")
@@ -9758,10 +9796,11 @@ def _form_key_card(key: str, value: Any) -> str:
     return _form_value(value)
 
 
-async def _form_place_names() -> dict[str, str]:
-    """The name of each pipeline and each stage by id, for a card (WF-2b). An id
-    with no name that the chat can read shows as the id."""
-    names: dict[str, str] = {}
+async def _form_place_names(*targets: Any) -> dict[str, str]:
+    """The name of each pipeline and each stage by id, for a card (WF-2b), and
+    of each module when one of *targets* is one (WF-2c). An id with no name that
+    the chat can read shows as the id."""
+    names: dict[str, str] = await _form_modules(*targets)
     for params in (None, {"kind": "lead"}):
         try:
             rows = _rows_of(await _get("/crm/pipelines", params))
@@ -9775,6 +9814,8 @@ async def _form_place_names() -> dict[str, str]:
 
 def _form_spot_words(target: Any, pipeline: Any, stage: Any, names: dict[str, str]) -> str:
     """One place: the pipeline, and the stage of a deal. Each name is fenced."""
+    if _form_is_module(target):
+        return _form_target_words(target, names)
     if not pipeline:
         return "no pipeline" if target == "deal" else "the leads, with no pipeline"
     out = data(names.get(str(pipeline)) or pipeline)
@@ -10034,7 +10075,11 @@ async def _form_change_card(row: dict[str, Any], sent: dict[str, Any], title: st
                 else f"{_form_key_card(key, row.get(key))} → {_form_key_card(key, value)}")
         card["what changes"] = "Only the values above."
     if any(k in sent for k in _FORM_PLACE_KEYS):
-        after, names = {**row, **sent}, await _form_place_names()
+        after = {**row, **sent}
+        names = await _form_place_names(row.get("target"), after.get("target"))
+        if _form_card_key("target") in card:
+            card[_form_card_key("target")] = (f"{_form_target_words(row.get('target'), names)} → "
+                                              f"{_form_target_words(after.get('target'), names)}")
         if _form_card_key("routing") in card:
             card[_form_card_key("routing")] = (f"{_form_routing_words(row, names)} → "
                                                f"{_form_routing_words(after, names)}")
@@ -10203,6 +10248,8 @@ async def _form_answer_becomes(row: dict[str, Any]) -> str:
     """What each answer of a form makes, with the names of its pipeline and
     stage. An id with no name that the chat can read shows as the id."""
     target = str(row.get("target") or "")
+    if _form_is_module(target):
+        return f"a new record in {_form_target_words(target, await _form_modules(target))}"
     out = {"lead": "a new lead", "deal": "a new deal"}.get(target) or f"a new {data(target)}"
     deal = target == "deal"
     pipeline = row.get("deal_pipeline_id" if deal else "lead_pipeline_id")
@@ -10398,6 +10445,8 @@ async def crm_create_form(
                 card[_form_card_key(key)] = _form_key_card(key, body[key])
         if "owner_rule" not in body:
             card[_form_card_key("owner_rule")] = "you"
+    if _form_card_key("target") in card and _form_is_module(target):
+        card[_form_card_key("target")] = _form_target_words(target, await _form_modules(target))
     if _form_card_key("routing") in card:
         card[_form_card_key("routing")] = _form_routing_words(body, await _form_place_names())
     card["what changes"] = ("The CRM keeps a new draft form. It takes no answer until a "
@@ -10784,6 +10833,29 @@ def _form_test_place(place: dict[str, Any], kind: str) -> str:
     return out
 
 
+def _form_test_module(got: dict[str, Any], outcome: str) -> str:
+    """What a real post does in a module of the company (WF-2c), or in the place
+    of a form whose module is gone. The ``pipeline`` of the place is the name of
+    the module."""
+    if not _form_is_module(got.get("record_kind")):
+        return ("The module that this form sends its answers to is gone, or the CRM has no room "
+                "for one more record. A real post keeps its answers in the Results of the form, "
+                "marked to fix"
+                + (", and makes the contact of the person." if got.get("record_kind") else ".")
+                + " An admin must pick another place, or delete records.")
+    if outcome not in ("created", "linked", "needs_fix"):
+        return _FORM_TEST_OUTCOMES.get(outcome, f"The outcome is {data(outcome)}.")
+    place = got.get("place") if isinstance(got.get("place"), dict) else {}
+    out = f"A real post with these answers makes a new record in the module {data(place.get('pipeline'))}"
+    out += f", at {data(place.get('stage'))}." if place.get("stage") else "."
+    if outcome == "linked":
+        out += " It links to a contact whom the CRM has already."
+    if outcome == "needs_fix":
+        out += (" The CRM marks the submission to fix, because a field of the form saves to no "
+                "field of the module now, or the full write failed. Every answer is on the record.")
+    return out
+
+
 def _form_test_lines(got: dict[str, Any], record: str) -> list[str]:
     """The answer of a test as lines. Each value of a record is fenced."""
     outcome = str(got.get("outcome") or "")
@@ -10795,9 +10867,13 @@ def _form_test_lines(got: dict[str, Any], record: str) -> list[str]:
         out.append(f"A real post to this form NOW gets no record, because {why}. "
                    "The lines below say what a post does when the form takes posts.")
     out.append(f"Test of the form (id={record}). {_FORM_TEST_KEPT_NOTHING} {_FORMS_DATA_NOTE}")
+    module = _form_is_module(kind)
     if outcome == "linked" and kind == "deal":
         out.append("A real post with these answers makes a new deal for a contact whom the "
                    "CRM has already.")
+    elif module or (outcome == "needs_fix" and kind in ("contact", "record")):
+        out.append(_form_test_module(got, outcome))
+        kind = "record"
     else:
         out.append(_FORM_TEST_OUTCOMES.get(outcome, f"The outcome is {data(outcome)}.")
                    .format(kind=kind))
@@ -10809,7 +10885,7 @@ def _form_test_lines(got: dict[str, Any], record: str) -> list[str]:
         owner = rec.get("owner_email")
         out.append(f"Its owner would be {data(owner)}." if owner else "It would have no owner.")
     place = got.get("place") if isinstance(got.get("place"), dict) else None
-    if place is not None:
+    if place is not None and not module:
         out.append(_form_test_place(place, kind))
     task_to = got.get("task_to")
     if task_to == "match_owner":

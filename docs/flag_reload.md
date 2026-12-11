@@ -312,6 +312,15 @@ shows no answer button, and the route answers 404. Its one reader is
 `gateway.calendar_sync.flags.rsvp_allowed`. A reload applies a change. The flip
 is OWNER-GATE (`enforcement-flip`).
 
+`CALENDAR_SEND_INVITES_ORGS` lets a member make a meeting with guests in
+Metorite (`calendar_events_reminders.md` §8.5, MEET-1). Google or Microsoft then
+sends the invite to each guest, a real person, from the member's own account.
+The org also needs `CALENDAR_EVENTS` and `CALENDAR_SYNC_READ`. `*` lists every
+org, and the default is empty. Empty refuses guests, an account and a call, and
+the Google connect asks no new scope. Its one reader is
+`gateway.calendar_sync.flags.send_invites_allowed`. A reload applies a change.
+The flip is OWNER-GATE (`enforcement-flip`).
+
 `CHAT_CARD_PRECONDITION_ORGS` turns on the version check of a card
 (`chat_failure_modes.md` §6 row HRD-10a). For each listed org, `update_task`
 sends the `updated_at` of the read that the card shows as `If-Match`. A task
@@ -1884,6 +1893,15 @@ stored policy whatever the flag says.
 Its one reader is `gateway.team_channels.flags.team_channels_allowed`. Each
 request asks it, so a reload applies at once. The flip waits for the owner,
 and it stays OWNER-GATE (`enforcement-flip`).
+
+`TEAM_CHATS_ORGS` opens Team chats for each listed org (`team_chats.md`,
+D271). On, the org keeps the messages of a work group, and a named person
+reads them. `*` lists every org, and the default is empty. TC-2a builds the
+store only, so the flag opens nothing yet.
+
+Its one reader is `gateway.team_channels.flags.team_chats_allowed`. A reload
+applies a change. Any value other than empty is OWNER-ONLY (`work_plan.md` §6
+D4), because the store holds the words of real people.
 
 `TODAY_RULE_ORGS` moves the Today chip of My work and its count to the one
 Today rule (`my_day_command_centre.md` §9.2). A reload applies it, and the flip

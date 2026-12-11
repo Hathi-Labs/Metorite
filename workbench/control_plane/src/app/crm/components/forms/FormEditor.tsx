@@ -38,6 +38,7 @@ import {
   DEFAULT_THANKS,
   canSave,
   isDirty,
+  isModuleTarget,
   saveNote,
   MESSAGE_MAX,
   modelOf,
@@ -70,11 +71,13 @@ import { Card } from "../SettingsCards";
 import ConsentWordingView from "./ConsentWordingView";
 import ChipsInput, { ANY_SITE_WARNING, takeOrigins, takeTags } from "./ChipsInput";
 import EmbedTab from "./EmbedTab";
-import LeadPipelinePicker, { PLACE_LOCKED } from "./LeadPipelinePicker";
+import LeadPipelinePicker from "./LeadPipelinePicker";
+import PlacePicker from "./PlacePicker";
 import ResultsTab from "./ResultsTab";
 import RoutingRules from "./RoutingRules";
 import FieldRow from "./FieldRow";
 import FormPreview from "./FormPreview";
+import LandingCard from "./LandingCard";
 import LookCard from "./LookCard";
 import { ThankYouMailSection } from "./ThankYouMailCard";
 import NewerVersionNotice from "./NewerVersionNotice";
@@ -101,8 +104,8 @@ function liveAcked(): boolean {
 function IssueLines({ issues }: { issues: Issue[] }) {
   return (
     <>
-      {issues.map((i) => (
-        <p key={i.message} className="text-xs text-destructive" role="alert">
+      {issues.map((i, n) => (
+        <p key={`${n}-${i.message}`} className="text-xs text-destructive" role="alert">
           {i.message}
         </p>
       ))}
@@ -123,6 +126,7 @@ export default function FormEditor({
   onBack,
   onSeen,
   contactRefused = false,
+  landingOn = false,
   startOn = "settings",
 }: {
   /** Null makes a new form. A newer version of the open form follows `lib/forms/followServer.ts`. */
@@ -145,6 +149,8 @@ export default function FormEditor({
   onSeen?: (id: string, seen: NonNullable<Form["seen_on"]>) => void;
   /** A publish from the list got 422 `privacy_contact_required`. Open at the field. */
   contactRefused?: boolean;
+  /** `form_landing` of `GET /crm/mode`: the Page card shows (WF-4). Off: no card. */
+  landingOn?: boolean;
   /** The side of a narrow pane that the editor opens on. It is read once, so it never moves under a member who types. */
   startOn?: "settings" | "preview";
 }) {
@@ -316,7 +322,6 @@ export default function FormEditor({
   const asked = asking !== null && typeof asking === "object" ? asking.publish : null;
   const note = saveNote(!!saved, dirty);
   const title = saved?.name || model.name.trim() || "New form";
-  const dealTargetDef = lists.targets.some((t) => t.target_id === "deal");
   const pipelines = [...lists.pipelines].sort((a, b) => a.position - b.position);
   const stages = openStages(pipelines.find((p) => p.id === model.deal_pipeline_id));
   // A closed form takes no answers, so the route refuses a move of it (WF-2a).
@@ -338,6 +343,12 @@ export default function FormEditor({
         <IssueLines issues={bySection("look")} />
       </LookCard>
 
+      {landingOn ? (
+        <LandingCard landing={model.landing ?? null} onChange={(landing) => setModel((m) => patchModel(m, { landing }))}>
+          <IssueLines issues={bySection("landing")} />
+        </LandingCard>
+      ) : null}
+
       <Card title="Name" note={model.design?.headline?.trim() ? NAME_HIDDEN : NAME_SHOWS}>
         <div className="space-y-1 p-4">
           <label htmlFor={`${uid}-name`} className="block text-xs font-medium text-foreground">Form name</label>
@@ -356,69 +367,63 @@ export default function FormEditor({
 
       <Card title="Where do submissions go?">
         <div className="space-y-3 p-4">
-          <Tabs
-            tabs={[
-              { id: "lead", label: "Lead", disabled: placeLocked },
-              { id: "deal", label: "Deal", disabled: !dealTargetDef || placeLocked },
-            ]}
-            activeTab={model.target}
-            onTabChange={(id) => {
-              if (placeLocked || (id === "deal" && !dealTargetDef)) return;
-              setModel((m) => retarget(setTarget(m, id, lists), lists));
-            }}
-            variant="segmented"
-            chrome="inline"
-          />
-          {!dealTargetDef ? <p className="text-xs text-muted-foreground">Deals are not available for forms yet.</p> : null}
-          {placeLocked ? <p className="text-xs text-muted-foreground">{PLACE_LOCKED}</p> : null}
-          <RoutingRules
-            key={generation}
-            model={model}
-            lists={lists}
+          <PlacePicker
+            id={`${uid}-place`}
+            target={model.target}
+            targets={lists.targets}
             locked={placeLocked}
-            issues={ruleIssues}
-            onStart={setModel}
-            onChange={(routing) => set({ routing })}
-            onAddQuestion={() => setModel((m) => addSwitchQuestion(m, lists))}
-          >
-            {model.target === "lead" ? (
-              <LeadPipelinePicker
-                id={`${uid}-leadpipe`}
-                pipelines={lists.leadPipelines ?? []}
-                value={model.lead_pipeline_id}
-                locked={placeLocked}
-                onChange={(v) => set({ lead_pipeline_id: v })}
-              />
-            ) : null}
-            {model.target === "deal" ? (
-              <div className="grid gap-3 @md:grid-cols-2">
-                <div className="space-y-1">
-                  <label htmlFor={`${uid}-pipe`} className="block text-xs font-medium text-foreground">Pipeline</label>
-                  <SelectButton
-                    id={`${uid}-pipe`}
-                    label="Pipeline"
-                    value={model.deal_pipeline_id ?? ""}
-                    options={pipelines.map((p) => ({ value: p.id, label: p.name }))}
-                    onChange={(v) => set(dealPlace(lists, v))}
-                    disabled={placeLocked}
-                    widthClass="w-full"
-                  />
+            onPick={(id) => setModel((m) => retarget(setTarget(m, id, lists), lists))}
+          />
+          {isModuleTarget(model.target) ? null : (
+            <RoutingRules
+              key={generation}
+              model={model}
+              lists={lists}
+              locked={placeLocked}
+              issues={ruleIssues}
+              onStart={setModel}
+              onChange={(routing) => set({ routing })}
+              onAddQuestion={() => setModel((m) => addSwitchQuestion(m, lists))}
+            >
+              {model.target === "lead" ? (
+                <LeadPipelinePicker
+                  id={`${uid}-leadpipe`}
+                  pipelines={lists.leadPipelines ?? []}
+                  value={model.lead_pipeline_id}
+                  locked={placeLocked}
+                  onChange={(v) => set({ lead_pipeline_id: v })}
+                />
+              ) : null}
+              {model.target === "deal" ? (
+                <div className="grid gap-3 @md:grid-cols-2">
+                  <div className="space-y-1">
+                    <label htmlFor={`${uid}-pipe`} className="block text-xs font-medium text-foreground">Pipeline</label>
+                    <SelectButton
+                      id={`${uid}-pipe`}
+                      label="Pipeline"
+                      value={model.deal_pipeline_id ?? ""}
+                      options={pipelines.map((p) => ({ value: p.id, label: p.name }))}
+                      onChange={(v) => set(dealPlace(lists, v))}
+                      disabled={placeLocked}
+                      widthClass="w-full"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label htmlFor={`${uid}-stage`} className="block text-xs font-medium text-foreground">Stage</label>
+                    <SelectButton
+                      id={`${uid}-stage`}
+                      label="Stage"
+                      value={model.deal_stage_id ?? ""}
+                      options={stages.map((s) => ({ value: s.id, label: s.name }))}
+                      onChange={(v) => set({ deal_stage_id: v })}
+                      disabled={placeLocked}
+                      widthClass="w-full"
+                    />
+                  </div>
                 </div>
-                <div className="space-y-1">
-                  <label htmlFor={`${uid}-stage`} className="block text-xs font-medium text-foreground">Stage</label>
-                  <SelectButton
-                    id={`${uid}-stage`}
-                    label="Stage"
-                    value={model.deal_stage_id ?? ""}
-                    options={stages.map((s) => ({ value: s.id, label: s.name }))}
-                    onChange={(v) => set({ deal_stage_id: v })}
-                    disabled={placeLocked}
-                    widthClass="w-full"
-                  />
-                </div>
-              </div>
-            ) : null}
-          </RoutingRules>
+              ) : null}
+            </RoutingRules>
+          )}
           <p className="break-words text-sm text-muted-foreground">{model.routing ? rulesSentence(model, lists) : targetSentence(model, lists)}</p>
           <IssueLines issues={bySection("target")} />
         </div>
@@ -779,12 +784,12 @@ export default function FormEditor({
               <div className="mx-auto grid max-w-6xl grid-cols-[minmax(0,1fr)] items-start gap-6 @4xl:grid-cols-[minmax(22rem,1fr)_minmax(0,28rem)]">
                 <div className={`@container ${mobilePreview ? "hidden @4xl:block" : ""}`}>{settings}</div>
                 <div className={`min-w-0 ${mobilePreview ? "" : "hidden @4xl:block"} @4xl:sticky @4xl:top-0`}>
-                  <FormPreview form={model} wording={previewWording} />
+                  <FormPreview form={model} wording={previewWording} landing={landingOn} />
                 </div>
               </div>
             </div>
           </div>
-          <footer className="flex flex-wrap items-center gap-3 border-t border-border bg-card px-4 py-2.5">
+          <footer className="pb-askbar flex flex-wrap items-center gap-3 border-t border-border bg-card px-4 py-2.5">
             <div className="min-w-0 flex-1 text-xs">
               {error ? (
                 <span className="text-destructive" role="alert">{error} Your edits are kept.</span>
@@ -824,7 +829,7 @@ export default function FormEditor({
       <ConfirmDialog
         open={asked !== null}
         title="Go live?"
-        body={asked ? publishWords(asked) : ""}
+        body={asked ? publishWords(asked, landingOn) : ""}
         confirmLabel="Go live"
         confirmVariant="primary"
         icon="Radio"

@@ -352,7 +352,7 @@ describe("the state of the generic record sheet (review notes 2 and 3)", () => {
     const html = renderToStaticMarkup(
       createElement(ModuleRecordBody, { page: PAGE, tab: "related", onTab: noop, onOpenLink: noop }),
     );
-    expect(html).toContain("priya@fracktal.in");
+    expect(html).toContain("Priya");
     expect(html).toContain(">Modified<");
     expect(html).toContain(">Overview<");
     expect(html).toContain(">Related<");
