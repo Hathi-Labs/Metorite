@@ -97,6 +97,8 @@ onClear(() => {
   setChatPin(false);
   // A new member: the chat topics are off until their own read says so (CO-2b).
   setChatTopics(false);
+  // A new member: a chat's files go with it until their own read says so (AM-10).
+  chatFilesStayHere = false;
   // A new member: the Agents lenses are off until their own read says so (AMR-1).
   setAgentLenses(false);
   // A new member: the catalog console is off until their own read says so (INT-UX).
@@ -118,6 +120,8 @@ export function __newShellPageForTests(): void {
   askedHere = false;
   confirmedSeq = saveSeq;
   tourSeenHere = false;
+  markTries = 0;
+  markNextAt = 0;
 }
 
 export function markAsked(): void {
@@ -298,6 +302,30 @@ export function useChatPinOn(): boolean {
 /** Tests only: set what the shell read said about the chat pin. */
 export function __setChatPinForTests(on: boolean): void {
   setChatPin(on);
+}
+
+// ── The files of a deleted chat (WS-60 AM-10, `artifact_management.md`) ────
+//
+// `chat_files_stay` is a fact of the server: the artifact registry is on, so a
+// chat delete keeps the chat's files. The delete question reads it
+// (`lib/chatDelete.ts`). Before the read answers, after a failed read and
+// after a member change, it reads as off, and the question warns of a loss.
+
+let chatFilesStayHere = false;
+
+/** True only when the gateway says `chat_files_stay: true`. */
+export function chatFilesStayOn(body: unknown): boolean {
+  return !!body && typeof body === "object" && (body as { chat_files_stay?: unknown }).chat_files_stay === true;
+}
+
+/** What the last shell read of this page said about the files of a chat. */
+export function chatFilesStay(): boolean {
+  return chatFilesStayHere;
+}
+
+/** Tests only: set what the shell read said about the files of a chat. */
+export function __setChatFilesStayForTests(on: boolean): void {
+  chatFilesStayHere = on;
 }
 
 // ── The chat topics (WS-CO CO-2b, `chat_organization.md` §6) ───────────────
@@ -718,6 +746,7 @@ export async function readShellPrefs(): Promise<StoredShell> {
   setChatPin(chatPinOn(body));
   // And it tells the chat whether it shows the topic groups and chip (CO-2b).
   setChatTopics(chatTopicsOn(body));
+  chatFilesStayHere = chatFilesStayOn(body);
   // And it tells the Agents view of Projects whether it draws the lenses (AMR-1).
   setAgentLenses(agentLensesOn(body));
   // And it tells Integrations whether it draws the catalog console (INT-UX).
@@ -871,7 +900,25 @@ export { NUDGE_PREFIX, nudgeKey, readNudgeRetired } from "./shellCache";
 // and a second call does nothing.
 let nudgeRetiredHere = false;
 const nudgeListeners = new Set<() => void>();
+
+/**
+ * The wait before each write of the mark, after the last one failed. Its
+ * length is the most writes of one page (task 6025): each message wrote the
+ * mark again while the server refused it, 276 times in 15 minutes.
+ */
+export const MARK_WAITS_MS: readonly number[] = [0, 30_000, 120_000];
+let markTries = 0;
+let markNextAt = 0;
+
+/** A 401 or a 403 is final. Any other failure waits for its next turn. */
+function markFailed(status: number | null): void {
+  markTries = status === 401 || status === 403 ? MARK_WAITS_MS.length : markTries + 1;
+  markNextAt = Date.now() + (MARK_WAITS_MS[markTries] ?? 0);
+}
+
 onClear(() => {
+  markTries = 0;
+  markNextAt = 0;
   nudgeRetiredHere = false;
   nudgeListeners.forEach((l) => l());
 });
@@ -944,7 +991,8 @@ export function nudgeShows(a: {
  * star another device saved later is never written over (review of #1206).
  * A layout the page already holds as stamped is left alone.
  *
- * A second call, and every call after the server said yes, does nothing.
+ * A second call, and every call after the server said yes, does nothing. A
+ * write that failed goes again with a later message, `MARK_WAITS_MS` times.
  */
 export async function markChatFirstMessage(scope: string | null | undefined): Promise<void> {
   if (!nudgeRetiredHere) {
@@ -954,6 +1002,7 @@ export async function markChatFirstMessage(scope: string | null | undefined): Pr
   writeNudgeRetired(scope);
   const latest = latestShell() ?? confirmed;
   if (latest?.chat_first_message_at) return;
+  if (markTries >= MARK_WAITS_MS.length || Date.now() < markNextAt) return;
   const now = new Date().toISOString();
   // The screen takes the mark at once, so the bubble never comes back
   // while the write is out. The server's merged answer replaces it.
@@ -964,12 +1013,16 @@ export async function markChatFirstMessage(scope: string | null | undefined): Pr
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ chat_first_message_at: now }),
     });
-    if (!res.ok) return;
+    if (!res.ok) {
+      markFailed(res.status);
+      return;
+    }
     const saved = asLayout(await res.json());
     if (!saved) return;
     confirmed = saved;
     put(SHELL_PREFS_PATH, saved);
   } catch {
+    markFailed(null);
     /* the browser copy holds for this device; another device shows it once */
   }
 }

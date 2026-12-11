@@ -2574,12 +2574,13 @@ def _checks(read: _Read, measure: str, covered: dict[str, Any] | None, *,
 
 #: Median and 90th percentile of the measured departures from each stage.
 #: The log stores status NAMES (``reports.py`` fact 2), so the join is by name.
+#: An ``entered`` row (CRX 4a) is a visit with no departure, so it is no sample.
 _DWELL_SQL = (
     "SELECT from_status AS name, count(*) AS samples, "
     "percentile_cont(0.5) WITHIN GROUP (ORDER BY dwell_seconds) AS p50, "
     "percentile_cont(0.9) WITHIN GROUP (ORDER BY dwell_seconds) AS p90 "
     "FROM crm_status_changes "
-    "WHERE entity_type = 'deal' AND from_status IS NOT NULL "
+    "WHERE entity_type = 'deal' AND event = 'move' AND from_status IS NOT NULL "
     "AND dwell_seconds IS NOT NULL GROUP BY from_status"
 )
 

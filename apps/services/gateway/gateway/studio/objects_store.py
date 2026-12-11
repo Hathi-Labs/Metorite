@@ -783,6 +783,13 @@ _SET_HOT_SQL = (
     "AND key = :key"
 )
 
+#: CRX-1a. The spec of one field (:func:`set_field_options`).
+_SET_SPEC_SQL = (
+    "UPDATE studio_object_fields SET spec = CAST(:spec AS jsonb) "
+    f"WHERE organization_id = {_BOUND_ORG} AND object_id = CAST(:oid AS uuid) "
+    "AND key = :key"
+)
+
 _UNHOT_SQL = (
     "DELETE FROM studio_record_hot "
     f"WHERE organization_id = {_BOUND_ORG} AND object_id = CAST(:oid AS uuid) "
@@ -1051,6 +1058,10 @@ class LookupBudgetExceeded(BudgetExceeded):
     the write."""
 
 
+class OptionGone(ObjectStoreError):
+    """A new list of options leaves out a stored option (CRX-1a)."""
+
+
 class RecordNotFound(ObjectStoreError):
     """A write names no such object or record in the package of the batch."""
 
@@ -1279,8 +1290,9 @@ def _sqlstate(exc: DBAPIError) -> str | None:
     return None if code is None else str(code)
 
 
-async def _lock_org(db: Any, share_package: str | None = None) -> bool:
-    """Take the advisory lock of the org, and wait at most
+async def _lock_org(db: Any, share_package: str | None = None, *,
+                    wait_ms: int | None = None) -> bool:
+    """Take the advisory lock of the org, and wait at most *wait_ms*, or
     :data:`ORG_LOCK_WAIT_MS`. Each write and each registry change comes here.
 
     The wait sits in its own SAVEPOINT, because a lock timeout aborts the
@@ -1309,7 +1321,8 @@ async def _lock_org(db: Any, share_package: str | None = None) -> bool:
     ``_SHARE_PACKAGE_SQL`` in place of the org lock and answers True when the
     row is there. The bounded wait stays in this one function.
     """
-    wait = await db.execute(text(_LOCK_WAIT_SQL), {"ms": str(ORG_LOCK_WAIT_MS)})
+    wait = await db.execute(text(_LOCK_WAIT_SQL), {
+        "ms": str(ORG_LOCK_WAIT_MS if wait_ms is None else wait_ms)})
     old = str(wait.one()[0])
     found = True
     try:
@@ -1597,6 +1610,43 @@ async def set_field_hot(db: Any, object_id: str, key: str, hot: bool) -> bool:
             f"This object holds more than {MAX_HOT_BACKFILL} records, so a field cannot turn hot.")
     await db.execute(text(_SET_HOT_SQL), {"oid": oid, "key": key, "hot": True})
     await _backfill(db, oid, field)
+    await db.execute(text(_TOUCH_OBJECT_SQL), {"oid": oid})
+    return True
+
+
+async def set_field_options(db: Any, object_id: str, key: str,
+                            options: Sequence[str]) -> bool:
+    """Give the select field *key* of the object *object_id* a longer list of
+    *options*, in any order (CRX-1a, the stages of a CRM module).
+
+    Each stored option stays, so no record holds an option that is not in the
+    list: a list that leaves one out raises :class:`OptionGone`. The order is
+    for a reader only. No record and no hot row reads it. Each new option goes
+    through ``studio_fields.parse_field_spec``, which raises
+    :class:`~acb_common.studio_fields.FieldError`. Answers False when the bound
+    org holds no such select field.
+
+    The locks are those of :func:`set_field_hot`: the org, then the object row.
+    ⚠️ A sync compares the options of a manifest with the stored ones
+    (``field_changed``), so the caller changes the manifest in the same
+    transaction. The one caller is ``packages_store.set_org_object_options``."""
+    oid = _uuid(object_id, "object_id")
+    await _lock_org(db)
+    if (await db.execute(text(_LOCK_OBJECT_SQL), {"oid": oid})).first() is None:
+        return False
+    current = next((f for f in await _fields(db, oid) if f.key == key), None)
+    # Only a select field holds options (``studio_fields._check_options``).
+    if current is None or not current.options:
+        return False
+    wanted = tuple(str(o) for o in options)
+    if set(current.options or ()) - set(wanted):
+        raise OptionGone("An option of a stored field cannot go.")
+    if wanted == current.options:
+        return True
+    spec = replace(current, options=wanted).stored_spec()
+    parse_field_spec({**spec, "key": key, "type": current.type, "hot": current.hot})
+    await db.execute(text(_SET_SPEC_SQL), {
+        "oid": oid, "key": key, "spec": json.dumps(spec, ensure_ascii=False)})
     await db.execute(text(_TOUCH_OBJECT_SQL), {"oid": oid})
     return True
 
@@ -2001,9 +2051,10 @@ async def _plan_fields(db: Any, item: _Item, row: StudioObject,
                 "A published field cannot go yet."))
 
 
-async def _plan_sync(db: Any, rows: Sequence[StudioObject],
-                     objects: Sequence[Any]) -> tuple[list[_Item], list[SyncProblem]]:
-    """The whole plan, from reads only. A problem in the list means no write."""
+async def _plan_sync(db: Any, rows: Sequence[StudioObject], objects: Sequence[Any],
+                     keep: Collection[str] = ()) -> tuple[list[_Item], list[SyncProblem]]:
+    """The whole plan, from reads only. A problem in the list means no write.
+    *keep* names stored objects that the plan does not touch."""
     problems: list[SyncProblem] = []
     items: list[_Item] = []
     by_name = {r.name: r for r in rows}
@@ -2027,7 +2078,8 @@ async def _plan_sync(db: Any, rows: Sequence[StudioObject],
         items.append(item)
     kept = {i.name for i in items}
     for row in rows:
-        if row.name not in kept and not any(p.object == row.name for p in problems):
+        if (row.name not in kept and row.name not in keep
+                and not any(p.object == row.name for p in problems)):
             problems.append(SyncProblem(
                 OBJECT_REMOVED, row.name,
                 message=f"Object `{row.name}` is not in the manifest. A published object "
@@ -2283,8 +2335,8 @@ async def _apply_sync(db: Any, who: str, pid: str, items: Sequence[_Item]) -> Sy
         tuple(done.accessed), tuple(done.optioned))
 
 
-async def sync_objects(db: Any, actor: str, *, package_id: str,
-                       objects: Sequence[Any]) -> SyncResult | None:
+async def sync_objects(db: Any, actor: str, *, package_id: str, objects: Sequence[Any],
+                       keep: Collection[str] = ()) -> SyncResult | None:
     """Bring the stored objects of the package *package_id* to the list
     *objects*, the ``objects`` of one manifest (STU-A5, ``ai_studio.md`` §14).
 
@@ -2307,6 +2359,11 @@ async def sync_objects(db: Any, actor: str, *, package_id: str,
     records. A problem raises :class:`ObjectsOutOfSync` with the list, and the write phase
     runs in a SAVEPOINT, so no part of it stays. Records are never rewritten.
 
+    *keep* names stored objects that this call leaves as they are, and that
+    *objects* does not hold. ``packages_store._sync_system`` passes the objects
+    that an org made in a system package (CRX-1a), so a rule of a field that a
+    later release makes stricter never refuses a stored one of them.
+
     Answers None when the bound org holds no Studio package of the id, and the
     :class:`SyncResult` otherwise. It raises :class:`StoreBusy` when the org
     lock does not come in time.
@@ -2325,7 +2382,7 @@ async def sync_objects(db: Any, actor: str, *, package_id: str,
     if (await db.execute(text(_PACKAGE_SQL), {"pid": pid})).first() is None:
         return None
     rows = await list_objects(db, pid)
-    items, problems = await _plan_sync(db, rows, objects)
+    items, problems = await _plan_sync(db, rows, objects, keep)
     if problems:
         raise ObjectsOutOfSync(problems)
     return await _apply_sync(db, who, pid, items)
@@ -2426,13 +2483,17 @@ class ObjectCount:
     capped: bool
 
 
-async def lock_org(db: Any) -> None:
+async def lock_org(db: Any, *, wait_ms: int | None = None) -> None:
     """Take the advisory lock of the org with the bound of :func:`_lock_org`.
 
     The delete of a package (A5c-1) calls it right after it locks the
     ``apps`` row ``FOR UPDATE``: the one lock order. The lock holds to the end
-    of the caller's transaction. Raises :class:`StoreBusy` at the bound."""
-    await _lock_org(db)
+    of the caller's transaction. Raises :class:`StoreBusy` at the bound.
+
+    *wait_ms* is a shorter bound. The post of a web form passes one (WF-2c),
+    because a visitor must not hold a pool connection while a publish runs. A
+    write after it finds the lock held, so it waits no more."""
+    await _lock_org(db, wait_ms=wait_ms)
 
 
 async def lock_package(db: Any, package_id: str) -> bool:

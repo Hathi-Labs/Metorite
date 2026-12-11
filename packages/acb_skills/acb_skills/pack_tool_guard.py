@@ -28,6 +28,21 @@ before you retry." A tool with no risk annotation counts as a write.
 The log line holds the tool name and the exception class, and nothing else.
 A message of an exception can hold what a member typed.
 
+**A read that timed out runs one more time (task 6024).**
+:func:`with_second_try` wraps the call of a read tool. The tool runs one time
+more when three things hold:
+
+* its risk annotation says that it only reads, that a second call changes
+  nothing more, and that it reaches nothing outside (:func:`_may_repeat`);
+* the request that timed out is a GET (:func:`_late_get`). A wait for the
+  member and a POST never count;
+* the first try took at most :data:`SECOND_TRY_WITHIN_S`.
+
+``_pack_call`` puts it INSIDE its own wrapper, so the notes and the marks of
+one call run once. :func:`guard` adds it to a tool that has none. ⚠️ A write
+never runs twice: it may have changed something before it timed out, so the
+text above asks the model to check first.
+
 **B3: an argument has the shape that its schema declares.** A model sends a
 JSON object as a string, and MAF refuses it before the tool body runs
 ("Invalid arguments for 'studio_patch'"). It also sends a native list for a
@@ -68,6 +83,7 @@ import contextvars
 import functools
 import json
 import os
+import time
 import types
 import typing
 from collections import deque
@@ -88,6 +104,7 @@ _log = get_logger("acb_skills.pack_tool_guard")
 __all__ = [
     "GUARDED_ATTR",
     "REFUSAL_STATUSES",
+    "SECOND_TRY_WITHIN_S",
     "STRING_PARAMS",
     "arg_shapes_enabled",
     "bad_shape_text",
@@ -99,10 +116,17 @@ __all__ = [
     "install_tool_shapes",
     "shape_of",
     "take_bad",
+    "with_second_try",
 ]
 
 #: Marks the wrapper that :func:`guard` made. The fence reads it.
 GUARDED_ATTR = "__pack_tool_guarded__"
+
+#: Marks a tool whose call has its second try already (:func:`with_second_try`).
+SECOND_TRY_ATTR = "__pack_tool_second_try__"
+#: A read that took longer than this gets no second try, so two tries stay
+#: far under the tool limit of the watchdog (300 s).
+SECOND_TRY_WITHIN_S = 60.0
 
 #: The tools whose ``str`` parameter holds a batch that the tool parses as
 #: JSON (``json``), or as one title on each line (``lines``). A model that
@@ -122,6 +146,11 @@ _NEXT_READ = (
     "Next: tell the member that this step failed, or use a different tool. "
     "Do not call this tool again with the same arguments."
 )
+_NEXT_READ_LATE = (
+    "Next: answer with each part that you have, and name the part that is missing. "
+    "Ask the member to write again in a few minutes. You cannot start by yourself. Do not "
+    "call this tool again in this answer."
+)
 _NEXT_WRITE = (
     "Next: read the object again with a read tool, and tell the member what "
     "you find. Do not call this tool again with the same arguments before you check."
@@ -138,13 +167,27 @@ def arg_shapes_enabled() -> bool:
         return False
 
 
-def _read_only(fn: Any) -> bool:
-    """True when *fn* says in its ``__tool_risk__`` that it only reads."""
+def _risk(fn: Any) -> Mapping[str, Any]:
+    """The ``__tool_risk__`` of *fn*, or of the function that it holds."""
     for obj in (fn, getattr(fn, "func", None)):
         hints = getattr(obj, "__tool_risk__", None)
         if isinstance(hints, Mapping):
-            return hints.get("read_only") is True
-    return False
+            return hints
+    return {}
+
+
+def _read_only(fn: Any) -> bool:
+    """True when *fn* says in its ``__tool_risk__`` that it only reads."""
+    return _risk(fn).get("read_only") is True
+
+
+def _may_repeat(fn: Any) -> bool:
+    """True when a second call of *fn* is safe (task 6024). Each of the three
+    marks must be there. A read that reaches outside can ask the member's
+    card at each call, so it is not one."""
+    risk = _risk(fn)
+    return (risk.get("read_only") is True and risk.get("idempotent") is True
+            and risk.get("open_world") is False)
 
 
 def failure_text(exc: BaseException, *, read_only: bool) -> str:
@@ -153,12 +196,59 @@ def failure_text(exc: BaseException, *, read_only: bool) -> str:
     Only the class of the exception shows. Its message can hold what a
     member typed, a host or a query."""
     kind = type(exc).__name__
+    if read_only and _is_timeout(exc):
+        return f"{FAILED}{kind}). It did not answer in time. Nothing changed. {_NEXT_READ_LATE}"
     if read_only:
         return f"{FAILED}{kind}). Nothing changed. {_NEXT_READ}"
     return (
         f"{FAILED}{kind}). It may have changed part of it. Check before you "
         f"retry. {_NEXT_WRITE}"
     )
+
+
+# ── The second try of a read (task 6024) ────────────────────────────────────
+
+
+def _is_timeout(exc: BaseException) -> bool:
+    """True when *exc* says that something did not answer in time."""
+    import httpx
+
+    return isinstance(exc, (TimeoutError, httpx.TimeoutException))
+
+
+def _late_get(exc: BaseException) -> bool:
+    """True when *exc* is the timeout of a GET. Some tools that "only read"
+    ask the member or send a POST, and a second one of those is not safe."""
+    import httpx
+
+    if not isinstance(exc, httpx.TimeoutException):
+        return False
+    try:
+        return exc.request.method.upper() in ("GET", "HEAD")
+    except RuntimeError:  # an error with no request
+        return False
+
+
+def with_second_try(fn: Any, *, name: str) -> Any:
+    """*fn*, which runs one time more when it is a read tool and its first try
+    timed out (module docstring). A write tool, and a tool that has its second
+    try already, come back as they are."""
+    if not _may_repeat(fn) or getattr(fn, SECOND_TRY_ATTR, False):
+        return fn
+
+    @functools.wraps(fn)
+    async def tried(*args: Any, **kwargs: Any) -> Any:
+        started = time.monotonic()
+        try:
+            return await fn(*args, **kwargs)
+        except Exception as exc:
+            if not _late_get(exc) or time.monotonic() - started > SECOND_TRY_WITHIN_S:
+                raise
+            _log.warning("pack_tool_guard.second_try", tool=name, error_type=type(exc).__name__)
+        return await fn(*args, **kwargs)
+
+    setattr(tried, SECOND_TRY_ATTR, True)
+    return tried
 
 
 # ── The shapes ──────────────────────────────────────────────────────────────
@@ -503,12 +593,14 @@ def guard(fn: Any, *, name: str, shapes: bool = False) -> Any:
     wrapper below it stays reachable. *shapes* installs the reading
     validators (:func:`install_annotations`) and so is ``arg_shapes_enabled()``
     of the caller. A call with a string that did not read (:func:`take_bad`)
-    gets the refusal of :func:`bad_shape_text` and runs nothing.
+    gets the refusal of :func:`bad_shape_text` and runs nothing. A read that
+    timed out runs one more time (:func:`with_second_try`).
 
     ``asyncio.CancelledError`` and the other ``BaseException`` kinds still
     propagate, so a stopped run stops, and they write no failure record.
     Each branch that answers a failure records it once (C1, C2)."""
     read_only = _read_only(fn)
+    run = with_second_try(fn, name=name)
 
     @functools.wraps(fn)
     async def guarded(*args: Any, **kwargs: Any) -> Any:
@@ -517,7 +609,7 @@ def guard(fn: Any, *, name: str, shapes: bool = False) -> Any:
             _record(None, name)  # C2 (TOF-2c)
             return bad_shape_text(*bad[0])
         try:
-            return await fn(*args, **kwargs)
+            return await run(*args, **kwargs)
         except Exception as exc:
             _log.warning("pack_tool_guard.failed", tool=name, error_type=type(exc).__name__)
             _record(exc, name)  # C1 (TOF-2c), inside the except: the traceback is there

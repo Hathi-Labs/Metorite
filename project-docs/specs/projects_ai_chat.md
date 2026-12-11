@@ -4241,6 +4241,14 @@ as the app role under FORCE RLS.
 4. `POST /agent/respond-input` checks `resolve_room_access(...).can_send`
    in the caller's tenant before it resolves or relays an answer. Fix round
    1 made the thread required, and the thread must own the request.
+5. Task 6063, built 2026-12-11, no flag. `query_history` answers from a
+   member's chats only in that member's own chat. The run boundary says which
+   run that is (`executor.run_is_solo`), and no input of the model does.
+   - A delegated run has the answer of its parent.
+   - The web chat and WhatsApp name the member's own chat as before.
+   - Each other run gets one sentence, `NOT_OWN_CHAT`, and reads nothing. That
+     is a room, a workflow, a project task run, a background run, a headless
+     turn and `POST /agent/run`.
 
 **Two faults that R8 found in `query_history`.** The join named a
 `thread_id` column that neither chat table has. Also, psycopg 3 sends a NULL
@@ -4276,6 +4284,7 @@ shows the following:
 | `query_history` back to `get_session()` | 2 |
 | `_member_graph_session` back to `get_session()` | 4 |
 | the room check removed from `respond-input` | 1 |
+| the own-chat check of `query_history` removed (task 6063) | 3 |
 
 **Fix round 1.** The review found that the bind made three dormant holes
 live. Each one blocked the merge.
@@ -6706,6 +6715,14 @@ pass. A card fails the first test, so it goes in the thread.
   (`lib/typedAnswer.ts`). *Amended 2026-11-27 (§24.11):* with the dock on,
   typed text follows WD-D4 from slice WD-3. This fast path stays first, and
   typed text never approves a card.
+  *Amended 2026-12-10 (ASK-2, task 5888, owner).* Each question of a card takes
+  a typed answer in the card too. "Something else…" is its last option, and it
+  opens one text line. A closed line answers nothing. A CRM question keeps its
+  picks only. On a question with several choices, the ticks and the typed
+  words both go. A digit in the message box is text, and it picks nothing.
+  While a question waits, the line over the box reads "Answering:"
+  and the question, and Send is named "Answer". Fence:
+  `e2e/chat-question-own-answer.spec.ts`.
 - **C7 — A card that sends shows all that it sends.** Each recipient and the
   whole text are in the thread, with no box that hides the end. This
   carries the §21 rule of the email plan ("a send card never shows less
@@ -6979,6 +6996,24 @@ write. A generative-UI card that is the answer keeps its place (§24.2 rule 4).
 Code: `lib/receiptPlace.ts`, `genUiFlow` in `lib/chatPlacement.ts` and
 `MessageBubble.tsx`. Fences: `lib/receiptPlace.test.ts` and
 `e2e/chat-receipt-order.spec.ts`.
+
+**Amended 2026-12-10 (ASK-1b, task 5887, owner).** The owner saw an approval
+card above the answered questions that came before it. Two rules now hold:
+
+1. **The order is the order of time.** A card that came first stands above a
+   card that came later. An answered question card stands where the run asked
+   it. In a Studio build chat, that place is after the step that asked it. The
+   order is the same in the live run, after a reload and in a second tab.
+2. **An answered approval card never comes back as waiting.** A card goes only
+   on PROOF: the server says that the row of that card is answered or closed.
+   A card that no list names proves nothing, because the row of a live card
+   can fail to write or come late. A failed read is an error and proves
+   nothing. The chat sends no answer. Typed words never approve a card.
+
+Code: `lib/cardSlots.ts`, `turnRecords` in `lib/receiptPlace.ts`,
+`fetchSettledAsks` in `lib/pendingAsks.ts` and `pending_ask.settled_asks`.
+Fences: `e2e/chat-card-order.spec.ts`, `lib/cardSlots.test.ts`,
+`lib/pendingAsks.test.ts` and `tests/unit/test_pending_ask_flow.py`.
 
 ### 24.13 The step lines of a long turn (owner, 2026-12-09, task 5843)
 

@@ -254,7 +254,10 @@ async def connect(
         raise HTTPException(status_code=503, detail="signing_unavailable") from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail="invalid_member") from exc
-    return {"url": prov.consent_url(state=state, login_hint=hint)}
+    # MEET-1 (§8.5 rule 8): the Google send scope only for an org that the
+    # send flag names. Outlook asks nothing new.
+    send = flags.send_invites_allowed(org, me)
+    return {"url": prov.consent_url(state=state, login_hint=hint, send=send)}
 
 
 #: The word of the mail callback path -> the calendar provider word. The

@@ -48,7 +48,7 @@ def form_answer(call: dict) -> Any:
     """The answer of one of these routes, or :data:`NOT_MINE`."""
     path, method, body = call["path"], call["method"], call.get("json") or {}
     if method == "GET" and path == "/crm/mode":
-        return {"mode": "native", "forms": True}
+        return {"mode": "native", "forms": True, "modules": True}
     if method == "GET" and path == "/crm/forms":
         return {"items": [{"id": FORM_ID, "name": FORM["name"], "status": "live"}],
                 "next_cursor": None}
@@ -65,6 +65,9 @@ def form_answer(call: dict) -> Any:
         act = path.rsplit("/", 1)[-1]
         if act == "rotate-token":
             return {"token": TOKEN + "-new"}
+        if act == "module":  # WF-2d: the form, and the module that it feeds now
+            made = {"target_id": "m_0123456789ab", "label": body.get("name"), "fields": []}
+            return {"form": {**copy.deepcopy(FORM), "target": made["target_id"]}, "target": made}
         if act in _MOVES:
             return {**copy.deepcopy(FORM), "status": _MOVES[act]}
     return NOT_MINE

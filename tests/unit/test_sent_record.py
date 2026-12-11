@@ -13,7 +13,7 @@ Mutations, each red here:
 * drop the frame check of ``ask_tools.note_sent_message``: the case of a card
   of another tool call writes a send;
 * drop the ``_LAST_APPROVED.set(None)`` of ``card_call``: the same case;
-* call ``_note_sent`` before ``_post("/email/send")``: the failed-send case
+* call ``_note_sent`` before ``_post_mail("/email/send")``: the failed-send case
   writes a send.
 """
 
@@ -409,8 +409,8 @@ def _source() -> str:
 
 
 @pytest.mark.parametrize("act", [
-    'res = await _post("/email/send", payload)',
-    'res = await _post("/email/forward", payload)',
+    'res = await _post_mail("/email/send", payload)',
+    'res = await _post_mail("/email/forward", payload)',
 ])
 def test_a_plain_send_notes_after_the_post(act) -> None:
     src = _source()

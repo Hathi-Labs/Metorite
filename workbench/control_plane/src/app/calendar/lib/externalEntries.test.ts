@@ -9,6 +9,7 @@ import {
   externalChips,
   shownViews,
   externalViews,
+  entryLabel,
   laneSegments,
   splitByTasks,
   taskInset,
@@ -338,5 +339,47 @@ describe("the overlap strip widths", () => {
     const grid = readFileSync(new URL("../components/TimeGrid.tsx", import.meta.url), "utf8");
     expect(grid).toContain("line-clamp-2");
     expect(grid).toContain("taskInset(");
+  });
+});
+
+describe("my own events (MEET-2)", () => {
+  const mine = {
+    id: "m1",
+    kind: "event",
+    source: "metorite",
+    is_mine: true,
+    title: "Plan",
+    all_day: false,
+    starts_at: "2026-12-14T14:30:00Z",
+    ends_at: "2026-12-14T15:30:00Z",
+    status: "confirmed",
+    busy: true,
+  };
+
+  it("reads my event as a row of the grid", () => {
+    expect(readExternal(mine)).toMatchObject({ id: "m1", source: "metorite", title: "Plan", meeting: null, pending: false });
+  });
+
+  it("drops an event of a colleague and one with another source", () => {
+    expect(readExternal({ ...mine, is_mine: false })).toBeNull();
+    expect(readExternal({ ...mine, source: "google" })).toBeNull();
+  });
+
+  it("reads the state of the send, the short code and the call", () => {
+    const v = readExternal({ ...mine, invite_state: "failed", invite_error: "no_teams", call: "teams" });
+    expect(v?.meeting).toEqual({ state: "failed", error: "no_teams", call: "teams" });
+    expect(readExternal({ ...mine, invite_state: "pending" })?.pending).toBe(true);
+    expect(readExternal({ ...mine, invite_state: "weird" })?.meeting).toBeNull();
+    expect(readExternal({ ...mine, invite_state: "failed", invite_error: "<script>" })?.meeting?.error).toBeNull();
+  });
+
+  it("keeps the read-only look of an external row, with no meeting", () => {
+    expect(readExternal({ ...base, invite_state: "sent" })?.meeting).toBeNull();
+  });
+
+  it("words the sheet and the screen reader label", () => {
+    const v = readExternal(mine) as ExternalView;
+    expect(sheetFacts(v, "UTC").source).toBe("Made in Metorite.");
+    expect(entryLabel(v)).toBe("Event: Plan");
   });
 });

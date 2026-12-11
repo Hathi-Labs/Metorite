@@ -103,13 +103,13 @@ forms.{{BASE}} {
 
 # --- The MCP edge for outside agents (AROH-7b, task 4927) ---
 # As the MCP host of deploy/hostinger/caddy/Caddyfile (WS-55 EA-10b).
-# 6MiB is 6291456 bytes, the edge's own cap of one upload_task_image call
-# (agent_edge.mcp.MAX_UPLOAD_BODY_BYTES). Every other call keeps the edge's
-# cap of 1 MiB.
+# 10MiB is 10485760 bytes, the edge's own cap of one file of attach_task_file
+# (acb_auth.agent_oauth.AGENT_FILE_MAX_BYTES, FORGE-W6). The edge caps each
+# other path itself.
 mcp.{{BASE}} {
 	{{TLS}}
 	request_body {
-		max_size 6MiB
+		max_size 10MiB
 	}
 	reverse_proxy 127.0.0.1:8091 {
 		lb_try_duration 30s

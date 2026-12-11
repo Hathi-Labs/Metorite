@@ -103,7 +103,8 @@ describe("the window", () => {
   });
 
   it("writes through the one onChange and no other store", () => {
-    expect(src).toContain("onChange(patch)");
+    expect(src).toContain("useSettingsSave(onChange, settings)");
+    expect(src).toContain("send.current(p)");
     expect(src).not.toContain("fetch(");
   });
 

@@ -448,6 +448,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # WS-OPS OPM-1: OPS_APPS_ORGS opens the Operations listings for an org. A
     # tenant that set it could open them for every org on the box.
     "OPS_APPS_ORGS",
+    # FORGE-W4: AGENT_CHAT_START_ORGS lets the chat of an org start a coding
+    # agent on a machine of the member. A tenant that set it could open it for
+    # every org on the box, so only the operator writes it.
+    "AGENT_CHAT_START_ORGS",
     # SW-45: AGENT_CLAIM_SCOPE_MODES warns on or refuses an agent claim outside
     # the member's own apps. A tenant that set it would change the claims of
     # every org, so only the operator writes it.
@@ -518,6 +522,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # team channel for an org. A policy decides what the bot posts in a group,
     # so only the owner writes it (D-CHT-6).
     "TEAM_CHANNELS_ORGS",
+    # D271 TC-2a (task 6036): TEAM_CHATS_ORGS opens the history of a work
+    # group for an org. A tenant must not open it, so only the owner writes it.
+    "TEAM_CHATS_ORGS",
     # WS-MCP MCP-P1b-1: APP_REQUESTS_ORGS opens the approval store of the app
     # door for an org. A request waits for a member and can then run, so only
     # the owner writes it.
@@ -540,6 +547,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # teammate's agent run. It widens who may write to a run, so only the
     # owner writes it.
     "APP_LEAD_RUNS_ORGS",
+    # WS-MCP FORGE-W6: MCP_FILE_UPLOAD_ORGS lets an outside agent attach a
+    # file to a task. A tenant must not open it for another org, so only the
+    # owner writes it.
+    "MCP_FILE_UPLOAD_ORGS",
     # WS-55 CIV-14b: MCP_IMAGE_UPLOAD_ORGS lets an outside agent upload an
     # image to a task and show it on a question. A tenant must not open it
     # for another org, so only the owner writes it.
@@ -906,6 +917,9 @@ PLATFORM_ENV_PREFIXES: tuple[str, ...] = (
     # WS-CAL CE-19: an answer from Metorite sends a reply to a real person. A
     # tenant that set it could send replies for every org.
     "CALENDAR_RSVP_ORGS",
+    # MEET-1: a send makes Google or Microsoft mail each guest, a real
+    # person. A tenant that set it could send invites for every org.
+    "CALENDAR_SEND_INVITES_ORGS",
     # WS-BRIEF BR-1a: the shared job queue. JOB_QUEUE is the switch of the job
     # worker, so a tenant that set it could start the worker for every org.
     "JOB_QUEUE",

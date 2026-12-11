@@ -13,16 +13,16 @@
  * Fence: `CalendarSettings.test.tsx`.
  */
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import Modal from "@/components/ui/Modal";
 import SaveMark from "@/components/ui/SaveMark";
 import RailTabs from "@/components/RailTabs";
 import type { TabDef } from "@/components/Tabs";
-import { useAction } from "@/lib/useAction";
 import type { TaskSettings } from "@/app/tasks/lib/api";
 
 import { isEnabled, type ReturnNotice } from "../lib/calendarConnections";
+import { createSettingsSave, NOT_SAVED_WORDS, type SaveState } from "../lib/settingsSave";
 import { useCalendarConnections } from "../lib/useCalendarConnect";
 import { ConnectedCalendarsSection } from "./CalendarConnections";
 import { FocusTab, PlannerTab, WorkingHoursTab } from "./CalendarSettingsTabs";
@@ -38,6 +38,57 @@ export const SETTINGS_TABS: readonly TabDef[] = [
 ];
 
 const PANEL_ID = "cal-settings-panel";
+
+/** The mark of the window, from the tracker of `lib/settingsSave.ts`. */
+function useSettingsSave(
+  onChange: (patch: Partial<TaskSettings>) => Promise<void> | void,
+  settings: TaskSettings,
+) {
+  const [state, setState] = useState<SaveState>({ running: 0, failed: new Set(), saved: false });
+  const [pending, setPending] = useState(false);
+  const [fresh, setFresh] = useState(false);
+  const send = useRef(onChange);
+  const shown = useRef(settings);
+  useEffect(() => {
+    send.current = onChange;
+    shown.current = settings;
+  });
+  const [tracker] = useState(() => createSettingsSave<TaskSettings>((p) => send.current(p), setState));
+  const busy = state.running > 0;
+  // "Saving…" shows only for a write that takes longer than 300 ms, and "Saved" fades after 1.5 s.
+  useEffect(() => {
+    if (!busy) return;
+    const t = setTimeout(() => setPending(true), 300);
+    return () => {
+      clearTimeout(t);
+      setPending(false);
+    };
+  }, [busy]);
+  const done = !busy && state.saved && state.failed.size === 0;
+  useEffect(() => {
+    /* eslint-disable react-hooks/set-state-in-effect -- the words show, then fade */
+    if (!done) return;
+    setFresh(true);
+    const t = setTimeout(() => setFresh(false), 1500);
+    return () => {
+      clearTimeout(t);
+      setFresh(false);
+    };
+    /* eslint-enable react-hooks/set-state-in-effect */
+  }, [done]);
+  const failed = !busy && state.failed.size > 0;
+  return {
+    change: (patch: Partial<TaskSettings>) => void tracker.change(patch),
+    mark: {
+      phase: busy ? ("running" as const) : failed ? ("failed" as const) : fresh ? ("done" as const) : ("idle" as const),
+      pending,
+      error: failed ? NOT_SAVED_WORDS : null,
+      saved: done,
+      canUndo: false,
+      retry: () => void tracker.retry(shown.current),
+    },
+  };
+}
 
 export function CalendarSettings({
   settings,
@@ -62,21 +113,8 @@ export function CalendarSettings({
   const hideCalendars = conns === null || (conns !== undefined && !isEnabled(conns));
   const tabs = hideCalendars ? SETTINGS_TABS.filter((t) => t.id !== "calendars") : [...SETTINGS_TABS];
   const tab: SettingsTabId = hideCalendars && picked === "calendars" ? "hours" : picked;
-  const save = useAction();
-  // The write goes out at once, as before. The mark only reports it. A busy mark skips itself, never the write.
-  const change = (patch: Partial<TaskSettings>) => {
-    let sent: Promise<unknown> | null = Promise.resolve(onChange(patch));
-    // A write that fails shows on the mark. A skipped run must not leave an unhandled rejection.
-    sent.catch(() => undefined);
-    // "Try again" on the mark sends the change again, not the first answer.
-    void save.run({
-      write: () => {
-        const p = sent ?? Promise.resolve(onChange(patch));
-        sent = null;
-        return p;
-      },
-    });
-  };
+  const save = useSettingsSave(onChange, settings);
+  const change = save.change;
 
   return (
     <Modal
@@ -86,7 +124,7 @@ export function CalendarSettings({
       icon="Settings2"
       size="4xl"
       closeLabel="Close calendar settings"
-      headerEnd={<SaveMark action={save} className="w-24 sm:w-48" />}
+      headerEnd={<SaveMark action={save.mark} className="w-24 sm:w-48" />}
       // The window takes the focus, with no ring (it has outline-none). The first Tab key press then reaches
       // the selected tab, with the normal ring. A ring on the X or on a tab at open reads like an alarm.
       initialFocus={() =>
