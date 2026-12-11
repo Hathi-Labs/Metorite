@@ -49,7 +49,7 @@ the column.
   :func:`update_oauth_public` and :func:`set_status`. The hook reads the status
   and the scope from that row, never from the call. Fence:
   ``tests/unit/test_studio_connection_ask.py``.
-* **A break writes a ``broken`` row (WS-STU I10a-1).** Each of the seven
+* **A break writes a ``broken`` row (WS-STU I10a-1).** Each of the eight
   writers that can leave an org row not ``connected`` calls :func:`_on_break`
   with the row that its statement returned: :func:`set_status`,
   :func:`mark_needs_reconnect`, :func:`mark_needs_reset`, :func:`disconnect`,
