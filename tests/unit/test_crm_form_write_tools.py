@@ -1851,11 +1851,13 @@ def folder(monkeypatch: pytest.MonkeyPatch) -> dict[str, bytes]:
     files: dict[str, Any] = {"printer.jpg": _JPEG, "reads": []}
 
     async def read(name: str) -> tuple[str, bytes] | str:
+        # The real reader keeps the last part of the name too (``_where``).
         files["reads"].append(name)
-        held = files.get(name)
+        real = name.replace("\\", "/").rsplit("/", 1)[-1].strip()
+        held = files.get(real)
         if not isinstance(held, bytes):
-            return f"No file named {name} was attached in this chat. Files attached here: none."
-        return name, held
+            return f"No file named {real} was attached in this chat. Files attached here: none."
+        return real, held
 
     monkeypatch.setattr(attachment_tools, "read_attachment_bytes", read)
     return files
@@ -1952,6 +1954,31 @@ async def test_nothing_goes_up_before_a_yes(folder, monkeypatch) -> None:
     with _chat():
         await _M.crm_update_form(FORM_ID, {"landing": page, "version": 3})
     assert [c["path"] for c in writes(calls)] == ["/crm/forms/pictures", f"/crm/forms/{FORM_ID}"]
+
+
+@pytest.mark.parametrize("given", ["our-printer.jpg/passport.jpg", "C:\\our-printer.jpg\\passport.jpg"])
+async def test_a_card_names_the_file_that_goes_up(given: str, folder, monkeypatch, page_calls) -> None:
+    """The finding of the second review. The model can write a name that reads as
+    another file. The card, the answer and the server get the name that the
+    reader of the chat found. Mutation: show the name of the model -> red."""
+    folder["passport.jpg"] = _JPEG
+    page = {"parts": [{**_PHOTO, "file": given}, {"kind": "form"}]}
+    cards = approve(monkeypatch)
+    calls = _upload_gateway(monkeypatch, "live", landing={"parts": [{"kind": "form"}]})
+    with _chat():
+        await _M.crm_update_form(FORM_ID, {"version": 3, "landing": page})
+    shown = _card_text(cards[0])
+    assert "the file «passport.jpg» from this chat" in shown and "a picture «passport.jpg»" in shown
+    assert "our-printer" not in shown
+    assert writes(calls)[0]["json"]["name"] == "passport.jpg"
+    _upload_gateway(monkeypatch)
+    with _chat():
+        out = await _M.crm_create_form("Launch", _FIELDS, landing=page)
+        assert "the file «passport.jpg» from this chat" in out and "our-printer" not in out
+    with _chat(no_egress=True):  # a chat that read outside text: a card for a new draft
+        await _M.crm_create_form("Launch", _FIELDS, landing=page)
+    assert "a picture «passport.jpg»" in _card_text(cards[-1])
+    assert "our-printer" not in _card_text(cards[-1])
 
 
 @pytest.mark.parametrize(("status", "code"), [

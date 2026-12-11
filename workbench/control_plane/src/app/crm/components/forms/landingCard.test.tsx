@@ -104,8 +104,12 @@ describe("a picture in the Page card (LP-3)", () => {
     const editor = readFileSync(new URL("./FormEditor.tsx", import.meta.url), "utf-8");
     expect(list).toContain("if (!patchById(id, { id: made.id })) onLate(was, made.id);");
     expect(list).toContain("if (!here.current || !now || at < 0) return false;");
-    expect(editor).toContain("placePicture(latest.current.landing, was, id)");
-    expect(editor).toContain("else setError(LATE_PICTURE);");
+    expect(editor).toContain("here.current ? placePicture(latest.current.landing, was, id) : null");
+    expect(editor).toContain("else sayLate(LATE_PICTURE);");
+    // The first save of a new form mounts another editor, so the section says it.
+    expect(editor).toContain("(here.current ? setError(words) : onSayGone?.(words))");
+    const section = readFileSync(new URL("./FormsSection.tsx", import.meta.url), "utf-8");
+    expect(section).toContain('onSayGone={(words) => say(words, "error")}');
     // A refusal that arrives late is said too.
     expect(src).toContain("else onSay(words);");
   });
