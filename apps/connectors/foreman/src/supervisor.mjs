@@ -14,7 +14,7 @@ import { StringDecoder } from 'node:string_decoder';
 import { readJson, writeJson, testOn } from './store.mjs';
 import { getAdapter } from './adapters.mjs';
 import { MODE_ERROR, scrubEnv, validSessionId } from './safety.mjs';
-import { endTree, politeEnd } from './tree.mjs';
+import { endAfterExit, endTree, politeEnd } from './tree.mjs';
 
 const dir = process.argv[2];
 const spec = readJson(path.join(dir, 'spec.json'), null);
@@ -141,7 +141,8 @@ function finish(code, spawnError) {
   if (lineBuf && !dropping) onLine(lineBuf);
   const stopped = fs.existsSync(stopFile);
   // A polite stop: what is left of the tree of the child ends now (FORGE-7).
-  if (stopSeenAt && child) endTree(child.pid);
+  // The child has exited, so Windows ends nothing here (endAfterExit).
+  if (stopSeenAt && child) endAfterExit(child.pid);
   let status = 'done';
   let error = res.error;
   if (spawnError) { status = 'failed'; error = spawnError; }
@@ -174,14 +175,15 @@ let hardEnded = false;
 function onStop() {
   const polite = Number.isInteger(spec.politeMs) && spec.politeMs > 0;
   if (!polite) { killChildTree(); setTimeout(() => finish(-1), 2000).unref(); return; }
+  // A monotonic clock: a wall clock moved back must not delay the end of the tree.
   if (!stopSeenAt) {
-    stopSeenAt = Date.now();
+    stopSeenAt = performance.now();
     if (child && child.exitCode === null) politeEnd(child.pid);
     return;
   }
-  if (!hardEnded && Date.now() - stopSeenAt >= spec.politeMs) {
+  if (!hardEnded && performance.now() - stopSeenAt >= spec.politeMs) {
     hardEnded = true;
-    if (child) endTree(child.pid);
+    if (child) (child.exitCode === null && child.signalCode === null ? endTree : endAfterExit)(child.pid);
     setTimeout(() => finish(-1), 2000).unref();
   }
 }

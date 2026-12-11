@@ -30,7 +30,7 @@ import { FINAL, agentsReport, loadJob, requestStop, runningCount, startJob } fro
 import { createSyncer, MetoriteError } from './metorite.mjs';
 import { findProgram } from './resolve.mjs';
 import { homeDir, jobDir, jobFolder, politeStopMs, readJson, settings, writeFileAtomic } from './store.mjs';
-import { isAdmin, procStart, sameProcess } from './tree.mjs';
+import { isAdmin, matchProcess, procStart } from './tree.mjs';
 import { floorMb, freeMb, placeFor, promptFor, uuid } from './watch.mjs';
 
 // ---- The wire of FORGE-4a (pull request 4436). Pinned by test/forge-wire.test.mjs. ----
@@ -61,8 +61,12 @@ export const MAX_WAIT_S = 300;
 export const MIN_GAP_MS = 2000;
 /** Two `revoked` answers in a row stop each job. */
 export const REVOKED_IN_A_ROW = 2;
-/** A result stays on disk this long. */
+/** A result that Metorite had stays on disk this long, by the time of its file. */
 export const KEEP_MS = 7 * 24 * 3600 * 1000;
+/** The most files in the journal. Over it, a new order gets no file and starts nothing. */
+export const JOURNAL_MAX = 2000;
+/** A loop lock that nobody touched for this long belongs to a Foreman that hangs or ended. */
+export const LOCK_STALE_MS = 15 * 60 * 1000;
 /** A journal file that never got past its checks after this long is a start that a crash cut. */
 const CUT_MS = 120 * 1000;
 const MAX_LOG = 256 * 1024;
@@ -129,18 +133,26 @@ export function claimStart(e) {
   }
 }
 
-/** Remove each result that is older than 7 days. A live job stays. @param {number} now */
+/**
+ * Remove each result that Metorite had, when its file is older than 7 days.
+ * A live job stays. A result that Metorite has not had stays, whatever the
+ * clock says, so a clock that jumps forward loses no result.
+ * @param {number} now
+ */
 export function prune(now) {
   for (const name of fs.readdirSync(journalDir())) {
     const file = path.join(journalDir(), name);
     try {
       const e = readJson(file, null);
-      const ended = e && (e.state === 'ended' || e.state === 'refused') ? Date.parse(e.endedAt) : NaN;
-      const age = Number.isFinite(ended) ? now - ended : (e ? -1 : now - fs.statSync(file).mtimeMs);
-      if (age > KEEP_MS) fs.unlinkSync(file);
+      const old = now - fs.statSync(file).mtimeMs > KEEP_MS;
+      const sentResult = e && (e.state === 'ended' || e.state === 'refused') && Boolean(e.sentAt);
+      if (old && (sentResult || !e)) fs.unlinkSync(file);
     } catch { /* gone */ }
   }
 }
+
+/** The number of files in the journal. */
+const journalCount = () => fs.readdirSync(journalDir()).length;
 
 // ---- The Foreman ----
 
@@ -150,7 +162,7 @@ export function prune(now) {
  * @typedef {{instance:string,machine:string,folders:Folder[],agents:AgentRow[],
  *   syncer:(token:string)=>{sync:(body:any)=>Promise<any>},token:()=>string,now:()=>number,random:()=>number,
  *   sleep:(ms:number,signal?:AbortSignal,changed?:()=>boolean)=>Promise<void>,say:(t:string)=>void,sys:any,
- *   fails:number,revoked:number}} Foreman
+ *   fails:number,revoked:number,saidFull?:boolean}} Foreman
  */
 
 /** The CLIs of this machine, as the report names them (§7). @returns {AgentRow[]} */
@@ -161,11 +173,15 @@ export function agentRows() {
   });
 }
 
-/** Wait, and wake early when a job of the loop ends. Never less than 2 seconds. */
-async function pause(ms, signal, changed) {
-  const end = Date.now() + Math.max(MIN_GAP_MS, ms);
-  while (!signal?.aborted && Date.now() < end) {
-    await new Promise((r) => { const t = setTimeout(r, Math.min(MIN_GAP_MS, end - Date.now())); signal?.addEventListener('abort', () => { clearTimeout(t); r(undefined); }, { once: true }); });
+/**
+ * Wait, and wake early when a job of the loop ends. Never less than 2 seconds.
+ * The clock is monotonic, so a wall clock moved back does not stall the loop.
+ * @param {number} ms @param {AbortSignal} [signal] @param {()=>boolean} [changed] @param {()=>number} [mono]
+ */
+export async function pause(ms, signal, changed, mono = () => performance.now()) {
+  const end = mono() + Math.max(MIN_GAP_MS, ms);
+  while (!signal?.aborted && mono() < end) {
+    await new Promise((r) => { const t = setTimeout(r, Math.max(1, Math.min(MIN_GAP_MS, end - mono()))); signal?.addEventListener('abort', () => { clearTimeout(t); r(undefined); }, { once: true }); });
     if (changed && changed()) return;
   }
 }
@@ -184,7 +200,7 @@ export function newForeman(o) {
   return {
     instance, machine: o.machine, folders, agents: o.agents ?? agentRows(),
     syncer: o.syncer ?? createSyncer, token: o.token ?? (() => loadToken()), now: o.now ?? Date.now, random: o.random ?? Math.random,
-    sleep: o.sleep ?? pause, say: o.say ?? ((t) => { log(t); }), sys: o.sys ?? {}, fails: 0, revoked: 0,
+    sleep: o.sleep ?? pause, say: o.say ?? ((t) => { log(t); }), sys: o.sys ?? {}, fails: 0, revoked: 0, saidFull: false,
   };
 }
 
@@ -200,8 +216,22 @@ function resultOf(id) {
 }
 
 /**
- * Read the state of each job of the journal again, and save each change. A job
- * lives only while its supervisor has the pid AND the start time of the journal.
+ * Does the job of a journal entry still live? Its supervisor pid must live.
+ * A known start time that differs means the system gave the pid to another
+ * process. A start time that could not be read is not known, and never
+ * "different": then the heartbeat of the job decides.
+ * @param {Foreman} f @param {Entry} e
+ */
+function lives(f, e) {
+  const match = matchProcess(/** @type {number} */ (e.pid), e.procStart, f.sys);
+  if (match !== 'unknown') return match === 'same';
+  let job;
+  try { job = loadJob(/** @type {string} */ (e.jobId)); } catch { return false; }
+  return job.status === 'running' || job.status === 'starting' || job.status === 'not answering';
+}
+
+/**
+ * Read the state of each job of the journal again, and save each change.
  * @param {Foreman} f @param {Entry[]} entries @returns {Entry[]}
  */
 export function refresh(f, entries) {
@@ -210,7 +240,7 @@ export function refresh(f, entries) {
     let next = e;
     if (e.state === 'running') {
       let result = e.jobId ? resultOf(e.jobId) : 'lost';
-      if (result === null && !sameProcess(/** @type {number} */ (e.pid), e.procStart, f.sys)) result = (e.jobId && resultOf(e.jobId)) || 'lost';
+      if (result === null && !lives(f, e)) result = (e.jobId && resultOf(e.jobId)) || 'lost';
       if (result !== null) next = { ...e, state: 'ended', result, endedAt: new Date(now).toISOString(), sentAt: null };
     } else if (e.state === 'checking' && now - Date.parse(e.takenAt) > CUT_MS) {
       next = { ...e, state: 'ended', result: 'lost', endedAt: new Date(now).toISOString(), sentAt: null };
@@ -269,6 +299,7 @@ export function checkStart(f, order) {
 export async function handleStart(f, order) {
   const sid = uuid(order && order.start_id);
   if (!sid || typeof order.start_id !== 'string' || order.start_id !== sid) { f.say('A start order with no valid id started nothing.'); return 'dropped'; }
+  if (full(f)) return 'dropped';
   const at = new Date(f.now()).toISOString();
   /** @type {Entry} */
   const entry = { v: 1, startId: sid, state: 'checking', takenAt: at, sentAt: null };
@@ -296,6 +327,16 @@ export async function handleStart(f, order) {
   return 'started';
 }
 
+/**
+ * True when the journal holds JOURNAL_MAX files. The loop says it once in a
+ * sync, and the order gets no file. @param {Foreman} f
+ */
+function full(f) {
+  if (journalCount() < JOURNAL_MAX) return false;
+  if (!f.saidFull) { f.saidFull = true; f.say(`The journal holds ${JOURNAL_MAX} files, which is the limit. New orders start nothing.`); }
+  return true;
+}
+
 /** Ask one job of the journal to stop. @param {Entry} e @param {Foreman} f */
 function askStop(f, e) {
   try { if (e.jobId) requestStop(e.jobId); } catch { /* the job folder is gone: the next refresh reads it */ }
@@ -311,6 +352,7 @@ export function handleStop(f, order) {
   const sid = sameKeys(order, STOP_KEYS) ? uuid(order.start_id) : null;
   if (!sid || order.start_id !== sid) { f.say('A stop order that Foreman cannot read stopped nothing.'); return 'dropped'; }
   const at = new Date(f.now()).toISOString();
+  if (!fs.existsSync(journalFile(sid)) && full(f)) return 'dropped';
   if (claimStart({ v: 1, startId: sid, state: 'ended', result: 'stopped', takenAt: at, endedAt: at, sentAt: null })) return 'unknown';
   const e = readJson(journalFile(sid), null);
   if (!e || e.startId !== sid) return 'dropped';
@@ -332,10 +374,12 @@ export function backoffMs(f, e) {
  * One sync: read the journal, send the report, act on the orders. Returns the
  * wait until the next one, in milliseconds.
  * @param {Foreman} f
- * `acted` counts the start orders that were new to the journal.
+ * `acted` counts the start orders that started a job or failed to start one.
+ * A refused or a dropped order does not count, so the wait stays normal.
  * @returns {Promise<{waitMs:number,error?:string,acted:number,stopped:number}>}
  */
 export async function cycle(f) {
+  f.saidFull = false;
   prune(f.now());
   const entries = refresh(f, readJournal()); // the jobs load before the first sync
   const body = bodyOf(f, entries);
@@ -369,7 +413,7 @@ export async function cycle(f) {
   let stopped = 0;
   let acted = 0;
   for (const o of list(answer.stop)) if (handleStop(f, o) === 'stopping') stopped += 1;
-  for (const o of list(answer.start)) if ((await handleStart(f, o)) !== 'known') acted += 1;
+  for (const o of list(answer.start)) if (['started', 'failed'].includes(await handleStart(f, o))) acted += 1;
   const waitS = Number.isInteger(answer.wait_s) ? Math.min(MAX_WAIT_S, Math.max(MIN_WAIT_S, answer.wait_s)) : WIRE.WAIT_S;
   return { waitMs: acted || stopped ? MIN_GAP_MS : waitS * 1000, acted, stopped };
 }
@@ -381,12 +425,58 @@ function jobsChanged() {
   } catch { return false; }
 }
 
+// ---- One loop on one machine (metorite_forge.md §14.2 FORGE-7: the lock file) ----
+
+const lockFile = () => path.join(forgeDir(), 'loop.lock');
+
+/**
+ * Take the lock of the loop, or throw one sentence when another Foreman holds
+ * it. The lock holds the pid and the start time of its process. A lock is
+ * taken over only when its process is gone, when its known start time
+ * differs, or when nobody touched it for LOCK_STALE_MS while its start time
+ * is not known. Returns the function that gives the lock back.
+ * @param {Foreman} f @returns {{touch:()=>void,release:()=>void}}
+ */
+export function takeLoopLock(f) {
+  const mine = JSON.stringify({ pid: process.pid, start: procStart(process.pid, f.sys), instance: f.instance });
+  for (let i = 0; i < 3; i++) {
+    try {
+      fs.writeFileSync(lockFile(), mine, { flag: 'wx', mode: 0o600 });
+      return {
+        touch: () => { try { const t = new Date(); fs.utimesSync(lockFile(), t, t); } catch { /* gone */ } },
+        release: () => { try { if (fs.readFileSync(lockFile(), 'utf8') === mine) fs.unlinkSync(lockFile()); } catch { /* gone */ } },
+      };
+    } catch (e) {
+      if (/** @type {any} */ (e).code !== 'EEXIST') throw e;
+    }
+    const held = readJson(lockFile(), null);
+    let age = 0;
+    try { age = Date.now() - fs.statSync(lockFile()).mtimeMs; } catch { continue; }
+    const match = held && Number.isInteger(held.pid) ? matchProcess(held.pid, held.start, f.sys) : 'different';
+    if (match === 'same' || (match === 'unknown' && Math.abs(age) < LOCK_STALE_MS)) break;
+    // Only one taker wins this rename, so two Foremen never both take the lock.
+    const aside = `${lockFile()}.${crypto.randomBytes(4).toString('hex')}`;
+    try { fs.renameSync(lockFile(), aside); fs.unlinkSync(aside); } catch { /* another taker won */ }
+  }
+  throw new Error('Another Foreman runs this loop on this machine. This one ends.');
+}
+
 /**
  * The loop. It ends only when `signal` aborts. Each wait is at least 2 seconds.
+ * A second loop on the same machine ends at once (the lock).
  * @param {Foreman} f @param {{signal?:AbortSignal}} [o]
  */
 export async function runForeman(f, o = {}) {
+  const lock = takeLoopLock(f);
+  try {
+    await loop(f, o, lock);
+  } finally { lock.release(); }
+}
+
+/** @param {Foreman} f @param {{signal?:AbortSignal}} o @param {{touch:()=>void}} lock */
+async function loop(f, o, lock) {
   while (!o.signal?.aborted) {
+    lock.touch();
     let waitMs;
     try {
       waitMs = (await cycle(f)).waitMs;

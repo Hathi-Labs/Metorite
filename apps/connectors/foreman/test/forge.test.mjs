@@ -283,21 +283,45 @@ test('the journal file is made with wx: a file that exists stops the start', T, 
   if (!WIN) assert.equal(fs.statSync(w.m.journalFile(e.startId)).mode & 0o777, 0o600);
 }));
 
-test('a result stays 7 days, then it goes. A live job stays', T, () => world(async (w) => {
+test('a result that Metorite had stays 7 days by its file time, and an unsent one never goes', T, () => world(async (w) => {
   const now = Date.now();
   const day = 24 * 3600 * 1000;
-  const put = (state, endedDaysAgo, takenDaysAgo = endedDaysAgo) => {
-    const e = { v: 1, startId: crypto.randomUUID(), state, result: state === 'running' ? null : 'done', takenAt: new Date(now - takenDaysAgo * day).toISOString(), ...(state === 'running' ? {} : { endedAt: new Date(now - endedDaysAgo * day).toISOString() }) };
-    fs.writeFileSync(w.m.journalFile(e.startId), JSON.stringify(e));
+  const put = (state, fileDaysAgo, sent) => {
+    const e = { v: 1, startId: crypto.randomUUID(), state, result: state === 'running' ? null : 'done', takenAt: new Date(now).toISOString(), sentAt: sent ? new Date(now).toISOString() : null, ...(state === 'running' ? {} : { endedAt: new Date(now).toISOString() }) };
+    const file = w.m.journalFile(e.startId);
+    fs.writeFileSync(file, JSON.stringify(e));
+    const t = new Date(now - fileDaysAgo * day);
+    fs.utimesSync(file, t, t);
     return e.startId;
   };
-  const old = [put('ended', 8), put('refused', 7.5)];
-  const young = [put('ended', 6), put('refused', 1)];
-  const live = put('running', 0, 30);
+  const old = [put('ended', 8, true), put('refused', 7.5, true)];
+  const kept = [put('ended', 6, true), put('refused', 1, true), put('ended', 30, false), put('refused', 30, false), put('running', 30, false)];
   w.m.prune(now);
   for (const sid of old) assert.ok(!fs.existsSync(w.m.journalFile(sid)), sid);
-  for (const sid of [...young, live]) assert.ok(fs.existsSync(w.m.journalFile(sid)), sid);
+  for (const sid of kept) assert.ok(fs.existsSync(w.m.journalFile(sid)), sid);
+  // A clock that jumps forward by a year drops no result that Metorite has not had.
+  w.m.prune(now + 365 * day);
+  assert.equal(fs.readdirSync(w.m.journalDir()).length, 3);
 }));
+
+test('a wall clock moved back does not stall the wait of the loop', T, async () => {
+  const { pause } = await import('../src/forge.mjs');
+  const real = Date.now;
+  const t0 = performance.now();
+  let calls = 0;
+  Date.now = () => { calls += 1; return real() - (calls > 1 ? 10 * 3600 * 1000 : 0); };
+  try {
+    const done = await Promise.race([pause(2100).then(() => 'woke'), new Promise((r) => setTimeout(() => r('stalled'), 8000))]);
+    assert.equal(done, 'woke');
+  } finally { Date.now = real; }
+  const took = performance.now() - t0;
+  assert.ok(took >= 2000 && took < 8000, String(took));
+  // The monotonic clock is the one that counts: a fake one ends the wait at once.
+  let mono = 0;
+  const t1 = performance.now();
+  await pause(60000, undefined, undefined, () => (mono += 30000));
+  assert.ok(performance.now() - t1 < 5000);
+});
 
 test('the loop never spins: each wait is at least 2 seconds, and a failure waits 5 seconds up to 5 minutes', T, () => world(async (w) => {
   const fakes = [
@@ -338,4 +362,102 @@ test('the CLIs of the report come from the adapters, short and plain', T, () => 
   const claude = rows.find((r) => r.agent === 'claude');
   assert.deepEqual(claude, { agent: 'claude', version: '9.9.9 (Fake Claude)', signed_in: 'yes', proof: 'live' });
   for (const r of rows) { assert.match(r.agent, w.m.CLI_KEY); assert.ok(r.version === null || r.version.length <= 20); }
+}));
+
+// ---- A start time that could not be read (review P1) ----
+
+/** A system on which no start time reads: /proc throws, and PowerShell or ps fails. */
+const NO_START = { readFile: () => { throw new Error('no /proc'); }, run: () => ({ status: 1, stdout: '' }) };
+
+test('a start time that could not be read keeps a live job running, and a later stop still stops it', T, () => world(async (w) => {
+  const o = order();
+  w.answer({ start: [o] });
+  const a = w.make({ sys: NO_START });
+  await w.m.cycle(a);
+  const [p] = await started(w, 1);
+  assert.equal(w.entry(o.start_id).procStart, null);
+  w.answer({});
+  await w.m.cycle(a);
+  await w.m.cycle(w.make({ sys: NO_START })); // and after a restart
+  assert.deepEqual(w.syncs().at(-1).body.jobs, [{ start_id: o.start_id, state: 'running' }], 'unknown is not different');
+  w.answer({ stop: [{ start_id: o.start_id }] });
+  assert.equal((await w.m.cycle(a)).stopped, 1);
+  await until(() => !alive(p.child), 30000);
+}));
+
+test('the stop of two revoked answers reaches a job whose start time could not be read', T, () => world(async (w) => {
+  const o = order();
+  w.answer({ start: [o] });
+  const a = w.make({ sys: NO_START });
+  await w.m.cycle(a);
+  const [p] = await started(w, 1);
+  w.refuse(401, { error: 'revoked' });
+  await w.m.cycle(a);
+  assert.equal((await w.m.cycle(a)).stopped, 1);
+  await until(() => !alive(p.child), 30000);
+}));
+
+// ---- Start ids that are no plain UUID (verifier P2) ----
+
+test('a start or stop id that is a path, a device name or no plain UUID writes no file and starts nothing', T, () => world(async (w) => {
+  const a = w.make();
+  w.m.journalDir();
+  const forgeDir = path.join(w.f.home, 'forge');
+  const names = (d) => fs.readdirSync(d).filter((n) => !/^forge\.log/.test(n)).sort();
+  const before = { home: names(w.f.home), forge: names(forgeDir), journal: names(w.m.journalDir()) };
+  const ids = ['..', 'x/../../evil', '../../../evil', 'a/b', 'a\\b', `${crypto.randomUUID()}\u0000`, crypto.randomUUID().toUpperCase(), 'a'.repeat(300), 'CON', 'NUL', 'COM1.json', '', null, 7];
+  for (const id of ids) {
+    assert.equal(await w.m.handleStart(a, order({ start_id: id })), 'dropped', String(id));
+    assert.equal(w.m.handleStop(a, { start_id: id }), 'dropped', String(id));
+  }
+  assert.deepEqual({ home: names(w.f.home), forge: names(forgeDir), journal: names(w.m.journalDir()) }, before);
+  assert.ok(!fs.existsSync(path.join(path.dirname(w.f.home), 'evil.json')));
+  assert.equal(w.forgeJobs().length, 0);
+}));
+
+// ---- One loop on one machine: the lock (verifier P2) ----
+
+test('a second loop on the same machine ends at once, and a stale lock is taken over', T, () => world(async (w) => {
+  const lock = path.join(w.f.home, 'forge', 'loop.lock');
+  const first = w.m.takeLoopLock(w.make());
+  const ctl = new AbortController();
+  await assert.rejects(w.m.runForeman(w.make({ sleep: async () => ctl.abort() }), { signal: ctl.signal }), /Another Foreman runs this loop/);
+  first.release();
+  assert.ok(!fs.existsSync(lock));
+  const { procStart } = await import('../src/tree.mjs');
+  const take = (held, ageMs = 0) => {
+    fs.writeFileSync(lock, typeof held === 'string' ? held : JSON.stringify(held));
+    const t = new Date(Date.now() - ageMs);
+    fs.utimesSync(lock, t, t);
+    try { w.m.takeLoopLock(w.make()).release(); return 'taken'; } catch { return 'refused'; } finally { try { fs.unlinkSync(lock); } catch { /* gone */ } }
+  };
+  const gone = Number((await import('node:child_process')).spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { encoding: 'utf8' }).stdout);
+  assert.equal(take({ pid: process.pid, start: procStart(process.pid) }), 'refused', 'a live holder');
+  assert.equal(take({ pid: gone, start: 'linux:1' }), 'taken', 'a holder that is gone');
+  assert.equal(take({ pid: process.pid, start: 'linux:1' }), 'taken', 'a pid that another process has now');
+  assert.equal(take({ pid: process.pid, start: null }), 'refused', 'an unknown start time and a fresh lock');
+  assert.equal(take({ pid: process.pid, start: null }, 20 * 60 * 1000), 'taken', 'an unknown start time and a lock that nobody touched');
+  assert.equal(take('not json'), 'taken');
+}));
+
+// ---- The cap of the journal, and the wait after a refusal (review P3) ----
+
+test('a full journal takes no new order, and says so once in a sync', T, () => world(async (w) => {
+  for (let i = 0; i < w.m.JOURNAL_MAX; i++) fs.writeFileSync(path.join(w.m.journalDir(), `old-${i}`), '');
+  const said = [];
+  const a = w.make({ say: (t) => said.push(t) });
+  w.answer({ start: [order(), order()], stop: [{ start_id: crypto.randomUUID() }] });
+  const r = await w.m.cycle(a);
+  assert.equal(r.acted, 0);
+  assert.equal(fs.readdirSync(w.m.journalDir()).length, w.m.JOURNAL_MAX);
+  assert.equal(said.filter((t) => /which is the limit/.test(t)).length, 1);
+  assert.equal(w.forgeJobs().length, 0);
+}));
+
+test('a refused or a dropped order does not shorten the wait', T, () => world(async (w) => {
+  const a = w.make();
+  w.answer({ start: [order({ folder: 'other' }), order({ start_id: 'x' })] });
+  const r = await w.m.cycle(a);
+  assert.equal(r.acted, 0);
+  assert.equal(r.waitMs, 60000);
 }));

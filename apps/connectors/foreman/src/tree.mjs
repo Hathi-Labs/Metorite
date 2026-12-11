@@ -69,13 +69,36 @@ export function alive(pid, o = {}) {
 }
 
 /**
- * True when the process with this pid is the one that started at `start`.
- * A pid that the system gave again to another process does not match.
- * @param {number} pid @param {string|null|undefined} start @param {Sys} [o]
+ * Compare two start times. `unknown` when one of them could not be read: a
+ * PowerShell that timed out, or a constrained one. macOS gives whole seconds,
+ * so its times match inside 1 second.
+ * @param {string|null|undefined} a @param {string|null|undefined} b
+ * @returns {'same'|'different'|'unknown'}
  */
-export function sameProcess(pid, start, o = {}) {
-  return typeof start === 'string' && start !== '' && alive(pid, o) && procStart(pid, o) === start;
+export function compareStart(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || !a || !b) return 'unknown';
+  if (a === b) return 'same';
+  const mac = (t) => (t.startsWith('darwin:') ? Date.parse(t.slice(7)) : NaN);
+  const [x, y] = [mac(a), mac(b)];
+  if (Number.isFinite(x) && Number.isFinite(y)) return Math.abs(x - y) <= 1000 ? 'same' : 'different';
+  return 'different';
 }
+
+/**
+ * Is the process with this pid the one that started at `start`?
+ * `different`: no process has the pid, or the system gave the pid to another
+ * process (a known start time that differs). `unknown`: the pid lives, and a
+ * start time could not be read. The caller then asks the heartbeat.
+ * @param {number} pid @param {string|null|undefined} start @param {Sys} [o]
+ * @returns {'same'|'different'|'unknown'}
+ */
+export function matchProcess(pid, start, o = {}) {
+  if (!alive(pid, o)) return 'different';
+  return compareStart(start, procStart(pid, o));
+}
+
+/** True only when the pid is known to be the same process. @param {number} pid @param {string|null|undefined} start @param {Sys} [o] */
+export const sameProcess = (pid, start, o = {}) => matchProcess(pid, start, o) === 'same';
 
 /**
  * Ask a process tree to end. POSIX: SIGTERM to the process group of the child,
@@ -91,6 +114,21 @@ export function politeEnd(pid, o = {}) {
     if (s.platform === 'win32') s.run(winExe(s.env, 'taskkill.exe'), ['/PID', String(pid), '/T'], { windowsHide: true, shell: false, timeout: 15000, stdio: 'ignore' });
     else s.kill(-pid, 'SIGTERM');
   } catch { /* gone */ }
+}
+
+/**
+ * End what is left of a tree after its root child exited. POSIX: SIGKILL to
+ * the process group. The kernel does not give the group id to a new process
+ * while one member of the group lives, so the signal reaches only that tree.
+ * Windows: nothing. The pid of an exited child can go to another process, and
+ * taskkill would end that one.
+ * @param {number} pid @param {Sys} [o]
+ */
+export function endAfterExit(pid, o = {}) {
+  if (!plainPid(pid)) return;
+  const s = sys(o);
+  if (s.platform === 'win32') return;
+  try { s.kill(-pid, 'SIGKILL'); } catch { /* gone */ }
 }
 
 /**
@@ -110,13 +148,21 @@ export function endTree(pid, o = {}) {
 
 /**
  * True when this process runs as root, or as an elevated Windows administrator.
- * Windows: `fltmc.exe` ends with code 0 only in an elevated process.
+ * It fails closed: on Windows, only a clean answer "False" from PowerShell
+ * means an ordinary user. A timeout, an error, another code or another text
+ * reads as an administrator, so no job starts.
  * @param {Sys & {uid?: number}} [o]
  */
 export function isAdmin(o = {}) {
   const s = sys(o);
   if (s.platform === 'win32') {
-    try { return s.run(winExe(s.env, 'fltmc.exe'), [], { windowsHide: true, shell: false, timeout: 15000, stdio: 'ignore' }).status === 0; } catch { return false; }
+    const script = '([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)';
+    try {
+      const r = s.run(winExe(s.env, 'WindowsPowerShell', 'v1.0', 'powershell.exe'), ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script], {
+        encoding: 'utf8', windowsHide: true, shell: false, timeout: 15000, stdio: ['ignore', 'pipe', 'ignore'],
+      });
+      return !(r && !r.error && r.status === 0 && String(r.stdout).trim() === 'False');
+    } catch { return true; }
   }
   const uid = o.uid ?? process.getuid?.();
   return uid === 0;
