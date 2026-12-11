@@ -674,6 +674,12 @@ async def test_a_live_row_with_no_pipeline_is_of_the_default_one(w) -> None:
     assert (await w.funnel(w.machines))["unmatched"]["records"] == 0
     sales = await w.funnel(w.sales())
     assert sales["entered"] == 1 and reached(sales)["Proposal"] == 1
+    # A row of the backfill names no pipeline for the same reason.
+    later = w.deal("backfilled, then put in Machines", "Meet 5", w.machines, log="none")
+    w.row("deal", later, "Proposal", 2, event="entered", pipeline=None,
+          origin="backfill_current", to_id=w.stage_id("Proposal"))
+    body = await w.funnel(w.machines)
+    assert (body["entered"], body["unmatched"]["records"]) == (2, 0)
 
 
 # ── Rule 4: idle ────────────────────────────────────────────────────────────
