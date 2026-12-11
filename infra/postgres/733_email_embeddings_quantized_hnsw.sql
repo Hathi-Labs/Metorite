@@ -20,16 +20,16 @@
 --     (4.8 s cold), and another read 21,948 pages (11.3 s, on two runs).
 --
 -- A binary-quantized vector is 192 bytes, not 6,152. On a scratch database
--- with 150,000 vectors (2026-12-12), this index took 72 MB and the ivfflat
--- index 1,173 MB. The read takes VECTOR_CANDIDATES rows in the order of this
--- index, then computes the exact cosine distance of only those rows. On
--- production, the 40 nearest by Hamming distance held 27 of the 30 exact
--- top-10 hits of three queries.
+-- with 150,000 vectors (2026-12-12), this index took 60 to 72 MB and the
+-- ivfflat index 1,173 MB. The read takes VECTOR_CANDIDATES (80) rows in the
+-- order of this index, then computes the exact cosine distance of only those
+-- rows. On production, at the scope of 57,366 vectors, the 80 nearest by
+-- Hamming distance held 119 of the 120 exact top-10 hits of 12 queries.
 --
 -- Under FORCE ROW LEVEL SECURITY this index gives its ORDER to the read. It
 -- gives no index condition, and the read needs none: the tenant policy and
--- the mailbox scope filter the rows that the index gives, and pgvector's
--- iterative scan goes on until the read has enough rows
+-- the scope (mailboxes, folders, date) filter the rows that the index gives,
+-- and pgvector's iterative scan goes on until the read has enough rows
 -- (`docs/rls_and_indexes.md`). The R8 test
 -- `test_company_search_vector_read_r8.py` reads the plan as the app role.
 --
@@ -40,10 +40,12 @@
 -- (`automation/drafting.py`) still orders by the full vector. A later
 -- release can retrain or drop it (contract, not here).
 --
--- The new read needs this index. The deploy applies migrations before it
--- restarts the gateway, so the new code meets the index. With no index, the
--- read sorts the whole scope, which is too slow. Company search then gives
--- its word hits and names the meaning half `timed_out`, as before this file.
+-- Only the read behind `MAIL_SEARCH_VECTOR_ORGS` (default off) uses this
+-- index. With the flag off, the read sends the SQL of before, so a failed
+-- build changes nothing. Flip the flag only after this index is valid. With
+-- no index the flagged read sorts the whole scope, which is too slow on a
+-- large mailbox. Company search then gives its word hits and names the
+-- meaning half `timed_out`, as before this file.
 --
 -- ── The lock and the build ──────────────────────────────────────────────────
 --

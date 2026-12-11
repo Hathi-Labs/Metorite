@@ -553,7 +553,9 @@ VECTOR_MIN_SIM = 0.30
 #: colder disk.
 VECTOR_EXACT_MAX = 5000
 #: The candidates of the INDEX path that get their exact distance.
-#: Production, 2026-12-12, at the 57,000 scope: see the PR of task 6027.
+#: Production, 2026-12-12, at the scope of 57,366 vectors, 12 queries: the 80
+#: nearest by Hamming distance held 119 of the 120 exact top-10 hits, and the
+#: 40 nearest held 114.
 VECTOR_CANDIDATES = 80
 #: ``hnsw.ef_search`` of the INDEX path. It must be at least VECTOR_CANDIDATES,
 #: or the index gives fewer candidates than the read asks for.
