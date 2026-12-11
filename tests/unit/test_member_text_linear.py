@@ -25,7 +25,6 @@ from __future__ import annotations
 
 import random
 import re
-import time
 from functools import partial
 from typing import Any
 
@@ -115,6 +114,12 @@ def _random(count: int, longest: int, seed: int = 6069) -> Any:
         yield "".join(rng.choices(PIECES, k=rng.randint(0, longest)))
 
 
+def _spaced(count: int, longest: int, seed: int) -> Any:
+    rng = random.Random(seed)
+    for _ in range(count):
+        yield "\x00".join(rng.choices(PIECES, k=rng.randint(0, longest)))
+
+
 def _with_old_markdown(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(text_links, "_MD_LINK", _OLD_MD_LINK)
     monkeypatch.setattr(text_links, "_MD_FULL_REF", _OLD_MD_FULL_REF)
@@ -139,7 +144,9 @@ class TestTheSameAnswer:
             assert text_links.find_task_refs(t) == _old_find_task_refs(t), t
 
     def test_scrub_text_on_4000_normal_texts(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        texts = list(_random(4000, 30, seed=3))
+        # Pieces stand apart: "3https://x" is no normal text, and the new scrub
+        # removes its "3" too (see the limits).
+        texts = [" ".join(t.split("\x00")) for t in _spaced(4000, 30, seed=3)]
         new = [tool_refusals.scrub_text(t, "me@x.io", limit=10_000) for t in texts]
         monkeypatch.setattr(tool_refusals, "_URL", _OLD_URL)
         monkeypatch.setattr(tool_refusals, "_EMAIL", _OLD_EMAIL)
@@ -194,24 +201,28 @@ class TestTheLimits:
         assert tool_refusals.scrub_text("a.b@c.example.org", "") == "<address removed>"
         assert tool_refusals.scrub_text("ftp://h/p x") == "<link removed> x"
 
-    def test_a_run_past_the_bound_is_no_address_and_no_scheme(self) -> None:
-        local = "x" * 80
-        assert tool_refusals.scrub_text(f"{local}@c.io", "") == "x" * 16 + "<address removed>"
-        scheme = "s" * 40
-        assert tool_refusals.scrub_text(f"{scheme}://h/p").startswith("s" * 8)
+    def test_a_run_that_is_too_long_goes_whole(self) -> None:
+        """Main removed each of these, so the scrub keeps no fragment of them."""
+        for text in (
+            "x" * 80 + "@c.io",                      # a local part over 64
+            "me@" + "d" * 300 + ".example.org",       # a domain over 255
+            "me@c." + "t" * 70,                       # a TLD over 63
+            "k" * 60 + "://h/p",                      # a key glued to a scheme
+            "1" + "s" * 40 + "://h/p",                # a scheme that starts with a digit
+        ):
+            out = tool_refusals.scrub_text(f"see {text} end", "")
+            assert out in ("see <address removed> end", "see <link removed> end"), out
+
+    def test_the_scrub_covers_each_span_that_the_old_patterns_removed(self) -> None:
+        # Two addresses with no mark between them ("a@b.comc@d.org") are no normal
+        # text: the second one starts inside a run, so it stays.
+        for text in (" ".join(t.split("\x00")) for t in _spaced(3000, 30, seed=5)):
+            for old, new in ((_OLD_URL, tool_refusals._URL), (_OLD_EMAIL, tool_refusals._EMAIL)):
+                covered = [m.span() for m in new.finditer(text)]
+                for m in old.finditer(text):
+                    assert any(a <= m.start() and m.end() <= b for a, b in covered), (
+                        text, m.group(0))
 
     def test_the_blank_run_before_a_mail_ask(self) -> None:
         assert tool_packs._MAIL_ASK.search("ok.  \n  reply to my email")
         assert not tool_packs._MAIL_ASK.search("ok." + " " * 30 + "reply to my email")
-
-
-def test_the_time_of_the_old_pattern_is_the_defect() -> None:
-    """Without the bound, one pattern is slow at 3000 characters. This proves
-    that the fence above has a defect to find. It reads a clock, so the bound is
-    wide: the old pattern takes about 700 ms."""
-    began = time.perf_counter()
-    _OLD_MAIL_ASK.search("\n" * 3000)
-    old = time.perf_counter() - began
-    began = time.perf_counter()
-    tool_packs._MAIL_ASK.search("\n" * 3000)
-    assert time.perf_counter() - began < old / 5

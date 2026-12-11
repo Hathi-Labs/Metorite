@@ -252,16 +252,18 @@ _LEAK_MARKERS = (
     "detail:  key (",
 )
 #: A URL or a DSN (``postgresql://user:pass@host/db``), in any scheme.
-#: Task 6069: a scheme holds at most 32 characters and an address at most 64
-#: before its ``@`` and 255 after, as RFC 3986 and RFC 5321 set. A run past
-#: that is not a scheme or an address. A pattern with no bound read to the end of
-#: a long run of letters from each letter of it: the square of the length.
-_URL = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]{0,31}+://\S+")
+#: Task 6069: a match starts at the start of its run (the lookbehind), and a run
+#: is read once and never given back (possessive). So a long run is removed
+#: whole, and it costs one read and not one for each of its letters. A scheme
+#: that starts with a digit is removed with its digits.
+_URL = re.compile(r"(?<![A-Za-z0-9+.\-])[A-Za-z0-9+.\-]++://\S+")
 #: A bearer value, and the key shapes the platform issues or holds. The list
 #: lives in ``secret_shapes`` (task 1272), and this tuple only names the views.
 _SECRETS = (REDACTION_BEARER, *REDACTION_SHAPES)
 #: An email address. Only the acting member's own address stays.
-_EMAIL = re.compile(r"[A-Za-z0-9._%+\-]{1,64}+@[A-Za-z0-9.\-]{1,255}\.[A-Za-z]{2,63}")
+_EMAIL = re.compile(
+    r"(?<![A-Za-z0-9._%+\-])[A-Za-z0-9._%+\-]++@(?:[A-Za-z0-9\-]*+\.)+[A-Za-z]{2,}"
+)
 #: An absolute path on a server, or on a Windows box.
 _PATH = re.compile(r"(?:/(?:opt|home|srv|var)/|\b[A-Za-z]:\\)\S*")
 
