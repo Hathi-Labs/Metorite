@@ -690,6 +690,12 @@ ENTITIES: dict[str, Entity] = {
     e.slug: e for e in (LEADS, DEALS, CONTACTS, ORGANIZATIONS)
 }
 
+#: ``crm_status_changes.event`` of the birth of a record in its first stage
+#: (CRX 4a). It is no stage change, so each reader of moves
+#: leaves it out. The other event is ``move``, the column default, so a writer
+#: that names no event writes a move.
+EVENT_ENTERED = "entered"
+
 #: Activity target column → the table whose recency that target drives.
 #: :func:`record_activity` bumps through this, so no caller can forget to.
 TABLE_BY_ACTIVITY_TARGET: dict[str, str] = {
@@ -2754,7 +2760,8 @@ NOT_NULL_DEFAULTED: dict[str, frozenset[str]] = {
     # Platform-written only (pipeline.apply_status_transition), and named here
     # anyway: the map is keyed by table, so a table left out is silently
     # unguarded rather than loudly wrong.
-    "crm_status_changes": frozenset({"changed_at"}),
+    # `event` came with the journey log (CRX 4a). No request body names it.
+    "crm_status_changes": frozenset({"changed_at", "event"}),
 }
 
 
@@ -3397,7 +3404,8 @@ async def merge_status_from_source(
       references to a status id: the foreign keys of ``crm_deals``,
       ``crm_leads``, ``crm_pipeline_stages`` and ``crm_lead_pipeline_stages``
       (CRM-M4a), and the ``status`` filter of a view.
-    * ``crm_status_changes`` stores names, not ids, so it needs no change.
+    * ``crm_status_changes`` keeps the names and, since CRX 4a, the stage ids
+      of the time of the move. A row that names the merged stage keeps its id.
     * **The overlay rule** (task #1096). The kept row's overlay wins. A NULL
       overlay column of the kept row takes the value of the folded row, so a
       value that only the folded row holds does not go. The columns are
