@@ -214,7 +214,14 @@ A pack, `team-chats`, gives three tools in the member's own run. Each tool calls
 
 **What stays open.** A member can copy a message by hand. A task, a mail or a file that the member asks for can hold a message, behind its card. Those are acts of the member, and D271 lets the member read the group.
 
-**Three limits.** A chat that the member deletes in the middle of a run comes back with no mark, when that run saves its answer. A reply that the member SENDS teaches the mailbox, as each sent reply does (`_learn_from_sent`). And a draft goes to Drafts with no card, so in a shared mailbox a colleague can read it.
+**A chat that comes back.** A member can delete the chat in the middle of a run, or while another tab shows it. The run saves its answer, or the tab saves its messages, and the row comes back. The process that set the mark writes the column back in that same transaction (`team_chat_mark.keep_mark`). After a restart it takes the mark from Redis.
+
+**What stays open, by name.**
+
+- When Redis loses the mark, the cards of a held chat are off until the next hold reads the column. The end of each run is such a hold.
+- A reply that the member SENDS teaches the mailbox, as each sent reply does (`_learn_from_sent`).
+- A draft goes to Drafts with no card, so in a shared mailbox a colleague can read it.
+- A code save of a Studio app that is not live shows no card for an org on `STUDIO_CODE_FIRST_ORGS`. The people of that app read its code.
 
 ---
 

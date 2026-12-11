@@ -312,6 +312,43 @@ async def test_1_the_column_holds_a_run_when_redis_lost_the_mark(db, mem0) -> No
             assert await egress.run_holds_mail("orchestrator") is False
 
 
+async def test_1_a_thanks_sends_no_history_to_memory(db, monkeypatch) -> None:  # noqa: F811
+    """The run end sends the WHOLE history of the chat to Mem0. A later turn
+    that reads nothing must not send the messages of an earlier one."""
+    import acb_memory
+    from acb_common.db import bind_tenant, release_tenant
+    from gateway.routes import agent as routes_agent
+    from orchestrator import executor
+
+    from tests.unit._egress_mark_store import clear_marks
+
+    stored: list[Any] = []
+
+    async def _add(*_a: Any, **_k: Any) -> None:
+        stored.append(_a)
+
+    monkeypatch.setattr(acb_memory, "add_memories_background", _add)
+    monkeypatch.setattr(acb_memory, "add_episode", _add)
+    monkeypatch.setattr(executor, "run_was_no_egress", lambda _rid: False)
+
+    async def _end(sid: str) -> bool:
+        clear_marks()  # Redis lost the mark
+        token = bind_tenant(db.org_a)
+        try:
+            return await routes_agent._extract_run_memory(
+                "run-1", _ALICE, [{"role": "assistant", "content": "The group said: later."}],
+                "thanks", {"content": "Any time."}, agent_name="orchestrator",
+                thread_id=sid, member=_ALICE, organization_id=db.org_a)
+        finally:
+            release_tenant(token)
+
+    async with tenant_engine_scope(_app_dsn(db)):
+        sid, other = (_chat(db, org=db.org_a, owner=_ALICE) for _ in range(2))
+        _used(db, sid)
+        assert await _end(sid) is False and stored == []
+        assert await _end(other) is True and len(stored) == 2
+
+
 async def test_1_the_search_of_past_chats_reads_the_column(db, monkeypatch) -> None:  # noqa: F811
     """Redis lost the mark, so only the column says it."""
     from acb_skills import egress
