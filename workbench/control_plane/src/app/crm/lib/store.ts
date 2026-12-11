@@ -824,12 +824,8 @@ export const useCrmStore = create<CrmState>((set, get) => ({
       // Re-read on EVERY response, refusals included: a stale row after a 409
       // reads as success. It reads only while the sheet still names this record.
       await get().refreshRecord(entity, id);
-      // The words come AFTER the re-read, so nothing clears them. The card
-      // refusal belongs to the record on screen only.
-      set({
-        error: text,
-        refusal: isCurrentRecord(entity, id) ? refusalOf(err, text) : null,
-      });
+      // The words come AFTER the re-read, so nothing clears them.
+      set({ error: text, refusal: refusalOf(err, text) });
       return false;
     } finally {
       set({ saving: false });

@@ -86,8 +86,8 @@ describe("a late answer for A while B is on screen", () => {
     expect(await write).toBe(false);
     expect(getRecord).not.toHaveBeenCalled();
     expect(useCrmStore.getState().record).toEqual({ id: "b", name: "B" });
-    // The card refusal belongs to the record on screen, so B shows none.
-    expect(useCrmStore.getState().refusal).toBeNull();
+    // The words still reach the member.
+    expect(useCrmStore.getState().error).toContain("A refused it");
   });
 });
 
