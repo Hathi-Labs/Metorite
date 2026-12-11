@@ -97,6 +97,7 @@ export const FIXTURE: CompanyMapReport = {
     { key: "kept", label: "Kept" },
   ],
   undated: 12,
+  converted_apart: 0,
   estimated: 0,
   answer_days: 3,
   answer_grace_hours: 1,

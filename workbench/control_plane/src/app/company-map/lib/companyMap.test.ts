@@ -96,6 +96,25 @@ describe("the canvas", () => {
     expect(option.series[0].type).toBe("custom");
     expect(height).toBeGreaterThan(400);
   });
+  it("draws a map with no order won, with no quote, and with a loss in another currency", () => {
+    const noWon = copy();
+    noWon.stages[2] = { ...noWon.stages[2], records: 0, value: 0, parts: [] };
+    const noQuote = copy();
+    for (const s of noQuote.stages) { s.value = 0; s.parts = s.parts.map((p) => ({ ...p, value: 0 })); }
+    noQuote.stages[1].records = 0;
+    noQuote.money_leaks = [];
+    const dollars = copy();
+    dollars.money_leaks[0] = { ...dollars.money_leaks[0], value: 0, parts: dollars.money_leaks[0].parts.map((p) => ({ ...p, value: 0 })) };
+    for (const report of [noWon, noQuote, dollars]) {
+      const spec = mapSpec(report, null);
+      expect(() => chartOption(spec, { width: 1080 })).not.toThrow();
+    }
+    expect((mapSpec(noWon, null).bands as unknown[]).length).toBe(1);
+    expect((mapSpec(noQuote, null).bands as unknown[]).length).toBe(0);
+    const lost = (mapSpec(dollars, null).leaks as { label: string; count?: boolean; lines: string[] }[])
+      .find((l) => l.label === "Quotes lost");
+    expect(lost).toMatchObject({ count: true, lines: ["104 quotes"] });
+  });
   it("a leak of a count draws no band, and a leak with money draws its parts", () => {
     const leaks = mapSpec(copy(), null).leaks as { label: string; count?: boolean; parts?: unknown[] }[];
     expect(leaks.find((l) => l.label === "Enquiries not answered")).toMatchObject({ count: true });
@@ -179,6 +198,9 @@ describe("the words", () => {
     expect(notes[0]).toMatch(/^Every enquiry and deal/);
     expect(notes.some((n) => n.startsWith("Discounts do not show"))).toBe(true);
     expect(notes.some((n) => n.startsWith("12 records have no entry date"))).toBe(true);
+    expect(notes.some((n) => n.includes("converted lead"))).toBe(false);
+    expect(mapNotes({ ...copy(), converted_apart: 2 })).toContain(
+      "2 converted leads count as their deals, because no deal names them.");
     const mine = { ...copy(), scope: "owner" as const, discounts_known: true, undated: 0 };
     expect(mapNotes(mine)[0]).toBe("Only your enquiries and deals.");
     expect(mapNotes(mine).some((n) => n.startsWith("Discounts"))).toBe(false);

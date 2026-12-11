@@ -32,7 +32,10 @@ their number there.
    enquiry. The period is the last 12 months in the CRM zone, and both days
    are inside. An enquiry counts when its entry day (rule 1 of the funnel) is
    in the period. An imported record with no entry day is in no period, and
-   ``undated`` counts it.
+   ``undated`` counts it. A lead that converted (``core.OPEN_LEAD_SQL`` is
+   false) while no deal names it in ``lead_id`` is left out: its deal, if the
+   CRM holds it, counts as a deal with no lead. So no enquiry counts twice, and
+   ``converted_apart`` counts those leads of the period.
 2. **The three stages.**
    * Enquiries: each enquiry of the period.
    * Quotes: an enquiry whose deal has a first quote. The CRM keeps no quote
@@ -110,6 +113,7 @@ from gateway.routes.crm.cohorts import (
     _open,
 )
 from gateway.routes.crm.core import (
+    OPEN_LEAD_SQL,
     _tenant_session,
     current_tenant,
     now,
@@ -292,6 +296,9 @@ class CompanyMapReport(BaseModel):
     later: list[LaterStage]
     #: The records with no entry day. The period leaves them out.
     undated: int
+    #: The leads of the period that converted to a deal that does not name them
+    #: (an import). The deal counts as the enquiry, so the lead is left out.
+    converted_apart: int
     #: The enquiries of the period whose way is an estimate (rule 5 of the funnel).
     estimated: int
     #: The rule of "not answered", for the words of the screen.
@@ -406,6 +413,10 @@ SELECT p.id, 'lead' AS kind, p.name, p.owner_email, p.stage, p.entered_at, p.est
       WHERE sc.organization_id = CAST(:org AS uuid) AND sc.entity_type = 'lead'
         AND sc.entity_id = p.id AND sc.event IS DISTINCT FROM 'entered')
   ) AS unanswered,
+  (x.id IS NULL AND NOT EXISTS (
+    SELECT 1 FROM crm_leads o
+    WHERE o.id = p.id AND o.organization_id = CAST(:org AS uuid) AND {open_lead})
+  ) AS apart,
   t.t_entry, t.t_quote, t.t_won
 FROM person p
 LEFT JOIN cohort c ON c.id = p.id
@@ -431,7 +442,7 @@ SELECT p.id, 'deal' AS kind, p.name, p.owner_email, p.stage, p.entered_at, p.est
   p.lost, (c.id IS NOT NULL) AS counted, x.id AS deal, x.name AS deal_name, x.amount,
   x.currency, dm.type AS deal_type, lr.label AS reason,
   NULLIF(trim(co.industry), '') AS segment, NULLIF(trim(x.lead_source), '') AS source,
-  false AS unanswered, t.t_entry, t.t_entry AS t_quote, t.t_won
+  false AS unanswered, false AS apart, t.t_entry, t.t_entry AS t_quote, t.t_won
 FROM person p
 LEFT JOIN cohort c ON c.id = p.id
 JOIN crm_deals x ON x.id = p.id AND x.organization_id = CAST(:org AS uuid)
@@ -485,10 +496,13 @@ async def _rows(db: Any, ask: MapAsk, user: Any) -> tuple[list[_Row], dict[str, 
         "answer_by": moment - timedelta(days=ANSWER_DAYS), "grace": ANSWER_GRACE,
     }
     found = (await db.execute(
-        text(_CHAIN_ROWS.format(cohort=plan.cohort.sql, times=_times_sql(plan.funnel))),
+        text(_CHAIN_ROWS.format(cohort=plan.cohort.sql, times=_times_sql(plan.funnel),
+                                open_lead=OPEN_LEAD_SQL)),
         {**plan.cohort.binds, **binds},
     )).fetchall()
-    rows = [_row(r, alone=False) for r in found]
+    # Rule 1: a lead that converted with no deal that names it is its deal.
+    apart = sum(1 for r in found if r.apart and r.counted)
+    rows = [_row(r, alone=False) for r in found if not r.apart]
     # Rule 6 of the cohorts: the deals that came from no lead.
     half = _DealsWithNoLead(_DEAL, None, "Deals with no lead", takes_unset=True)
     lone = await _built(db, (half,))
@@ -501,7 +515,7 @@ async def _rows(db: Any, ask: MapAsk, user: Any) -> tuple[list[_Row], dict[str, 
     owner = alone.binds.get("owner")
     frame = {
         "date_from": since.isoformat(), "date_to": today.isoformat(), "zone": plan.zone,
-        "scope": "owner" if owner else "all", "owner": owner,
+        "scope": "owner" if owner else "all", "owner": owner, "converted_apart": apart,
     }
     return rows, frame
 

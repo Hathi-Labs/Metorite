@@ -198,7 +198,7 @@ async def test_the_stretch_matches_the_hand_count(m) -> None:
     assert (enq["median_days"], enq["median_samples"]) == (2.0, 5)
     # Days to Won: 17, 7 and 6. Three samples give no median.
     assert (quo["median_days"], quo["median_samples"]) == (None, 3)
-    assert (body["undated"], body["estimated"]) == (1, 0)
+    assert (body["undated"], body["estimated"], body["converted_apart"]) == (1, 0, 0)
 
     # The parts, by quoted money: Medical (X7, D15), Auto (X8, X16), Tools.
     assert parts(enq) == {"Medical": (4, 140000), "Auto": (3, 60000), "Tools": (1, 0),
@@ -271,6 +271,21 @@ async def test_a_lead_with_a_deal_is_answered(m) -> None:
     lead = m.lead("Q", "New 2")
     m.deal("D", "Meet 3", m.machines, lead=lead)
     assert leak(await read(m), "not_answered")["records"] == 0
+
+
+async def test_a_converted_lead_whose_deal_does_not_name_it_counts_once(m) -> None:
+    """Rule 1. An import converts a lead to a deal with no ``lead_id``. The deal
+    stands for the enquiry, so the lead never waits and never counts twice.
+    Mutation: the converted lead kept (2 enquiries, and 1 waiting)."""
+    deal = worth(m, m.deal("D", "Meet 3", m.machines), 5000)
+    lead = m.lead("L", "New 2")
+    m.one("UPDATE crm_leads SET converted_deal_id = CAST(:d AS uuid), converted_at = :t "
+          "WHERE id = CAST(:i AS uuid)", d=deal, t=day(3), i=lead)
+    body = await read(m)
+    enq = stage(body, "enquiries")
+    assert (enq["records"], enq["now_records"], body["converted_apart"]) == (1, 0, 1)
+    assert stage(body, "quotes")["records"] == 1
+    assert leak(body, "not_answered")["records"] == 0
 
 
 async def test_the_period_is_the_last_twelve_months_with_both_ends(m) -> None:

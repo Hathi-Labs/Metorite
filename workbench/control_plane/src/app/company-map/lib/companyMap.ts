@@ -64,6 +64,8 @@ export type CompanyMapReport = {
   count_leaks: CountLeak[];
   later: { key: string; label: string }[];
   undated: number;
+  /** Leads that converted to a deal that does not name them: the deal counts for them. */
+  converted_apart: number;
   estimated: number;
   answer_days: number;
   answer_grace_hours: number;
@@ -156,6 +158,7 @@ export function mapSpec(report: CompanyMapReport, pick: MapPick | null, system?:
   const won = report.stages[report.stages.length - 1];
   const fade = (key: string) => pick !== null && pick.kind === "stage" && pick.key !== key;
   const leaks = allLeaks(report).filter((l) => l.records > 0);
+  const drawn = (parts: MapPart[]) => parts.filter((p) => p.value > 0).map((p) => ({ value: p.value, slot: slotOf(p.key) }));
   return {
     type: "valueflow",
     labels: enquiries.parts.filter((p) => p.value > 0).map((p) => `${p.label} · ${money(p.value, report.currency, system)}`),
@@ -163,18 +166,24 @@ export function mapSpec(report: CompanyMapReport, pick: MapPick | null, system?:
       ...report.stages.map((s) => ({ label: s.label, lines: stageLines(s, report, system), value: s.value, fade: fade(s.key) })),
       ...report.later.map((l, i) => ({ label: l.label, lines: i === 0 ? [LATER_LINE] : [], value: 0, grey: true })),
     ],
+    // A band or a leak with no money in the currency of the map draws no band:
+    // the kind refuses an empty list, and a figure of 0 has no width.
     bands: [
       // From Enquiries to Quotes: the quotes of each part.
-      { from: 0, parts: enquiries.parts.filter((p) => p.value > 0).map((p) => ({ value: p.value, slot: slotOf(p.key) })) },
+      { from: 0, parts: drawn(enquiries.parts) },
       // From Quotes to Orders won: the won money of each part.
-      { from: 1, parts: won.parts.filter((p) => p.value > 0).map((p) => ({ value: p.value, slot: slotOf(p.key) })) },
-    ],
-    leaks: leaks.map((l) => ({
-      at: at.get(l.at) ?? 0,
-      label: l.label,
-      lines: leakLines(l, report, system),
-      ...(isMoney(l) ? { parts: l.parts.filter((p) => p.value > 0).map((p) => ({ value: p.value, slot: slotOf(p.key) })) } : { count: true }),
-    })),
+      { from: 1, parts: drawn(won.parts) },
+    ].filter((b) => b.parts.length > 0),
+    leaks: leaks.map((l) => {
+      const parts = isMoney(l) ? drawn(l.parts) : [];
+      return {
+        at: at.get(l.at) ?? 0,
+        label: l.label,
+        // A leak with money in another currency only: its count, in its own tone.
+        lines: parts.length > 0 || !isMoney(l) ? leakLines(l, report, system) : [plural(l.records, "quote", "quotes")],
+        ...(parts.length > 0 ? { parts } : { count: true, ...(isMoney(l) ? { tone: "red" } : {}) }),
+      };
+    }),
   };
 }
 
@@ -336,6 +345,9 @@ export function mapNotes(report: CompanyMapReport): string[] {
   if (!report.discounts_known) out.push("Discounts do not show: the CRM keeps no history of a deal amount.");
   if (report.undated > 0) {
     out.push(`${plural(report.undated, "record has", "records have")} no entry date, so the 12 months leave ${report.undated === 1 ? "it" : "them"} out.`);
+  }
+  if (report.converted_apart > 0) {
+    out.push(`${plural(report.converted_apart, "converted lead counts", "converted leads count")} as ${report.converted_apart === 1 ? "its deal" : "their deals"}, because no deal names ${report.converted_apart === 1 ? "it" : "them"}.`);
   }
   if (report.estimated > 0) {
     out.push(`${plural(report.estimated, "enquiry has", "enquiries have")} no recorded moves, so ${report.estimated === 1 ? "its" : "their"} way is an estimate.`);
