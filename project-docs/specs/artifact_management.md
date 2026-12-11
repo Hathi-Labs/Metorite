@@ -25,6 +25,12 @@ file opens at `/artifacts/<id>` and reads the content route, also when its chat
 is gone. The Files panel of a chat links to the list of that chat. With the flag
 off, `GET /artifacts` answers 404 and the page is as before. AM-2b is next.
 
+**Check before the flip.** The page draws the page of today until its probe says
+on, and then it adds the Library tab. A positive answer stays in `sessionStorage`
+for each member and organization. So the first visit of a session, with the flag
+on, can swap once from Chats to Library. Look at that swap before the owner
+flips the flag.
+
 **What this spec owns.** What an artifact is, where its row lives, and who
 can see it. How a member finds it again, and how long it stays. How every
 surface reaches the same artifact: chat, Projects, Email, WhatsApp and

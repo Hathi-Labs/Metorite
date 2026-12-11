@@ -28,6 +28,13 @@ export async function GET(
       headers: await gatewayHeaders(),
       signal: AbortSignal.timeout(30_000),
     });
+    if (res.status === 422) {
+      // The reader's reason, in its own words: the viewer shows it as it stands.
+      return new NextResponse(await res.text(), {
+        status: 422,
+        headers: { "content-type": res.headers.get("content-type") ?? "application/json" },
+      });
+    }
     if (!res.ok) return NextResponse.json({ error: "Not available" }, { status: res.status });
     const headers = new Headers();
     for (const name of ["content-type", "content-disposition", "x-content-type-options"]) {

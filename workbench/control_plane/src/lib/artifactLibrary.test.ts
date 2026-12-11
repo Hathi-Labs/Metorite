@@ -22,6 +22,7 @@ import {
   fromChatLabel,
   listQuery,
   madeByLabel,
+  probeKey,
   registryIsOn,
   viewerEntry,
 } from "./artifactLibrary";
@@ -94,7 +95,7 @@ describe("with the registry off, the page is the page it was", () => {
 
   it("falls back from the library tab to the chats", () => {
     expect(page).toContain('picked === "library" ? "chats" : picked');
-    expect(page).toContain("const libraryOn = probe === true;");
+    expect(page).toContain("const libraryOn = useLibraryOn() === true;");
   });
 
   it("adds the Library tab only while the registry is on", () => {
@@ -182,15 +183,35 @@ describe("AM-2a repairs", () => {
     expect(src).not.toContain("req.nextUrl.search)");
   });
 
-  it("the page holds its bar and body until the probe answers", () => {
+  it("with no cached answer, the first render holds the Chats tab and no skeleton", () => {
     const page = read("app/artifacts/page.tsx");
-    expect(page).toContain("probe === null ? undefined");
-    expect(page).toContain("{probe === null ? (");
+    expect(page).not.toContain("SkeletonRows");
+    expect(page).not.toContain("probe === null");
+    // The tab is the picked one, and Library needs a positive answer.
+    expect(page).toContain("const libraryOn = useLibraryOn() === true;");
+    expect(page).toContain('picked === "library" ? "chats" : picked');
+    const hook = read("lib/artifactLibrary.ts");
+    expect(hook).toContain("useState<boolean | null>(answer)");
+    expect(hook).toContain("sessionStorage");
+    expect(hook).toContain("if (answer === null && remembered()) setOn(true);");
   });
 
-  it("the chat chip keeps a title and never reads 'One chat'", () => {
+  it("keeps a positive answer for each member and organization", () => {
+    expect(probeKey("a@x|org1")).not.toBe(probeKey("a@x|org2"));
+    expect(probeKey(null)).toBe("cc-artifact-library:");
+  });
+
+  it("the chat chip reads plainly, with no title logic", () => {
     const lib = read("app/artifacts/Library.tsx");
-    expect(lib).not.toContain("One chat");
-    expect(lib).toContain("seen.current");
+    expect(lib).not.toContain("seen.current");
+    expect(lib).not.toContain("One chat\"");
+    expect(lib).toContain("From one chat");
+  });
+
+  it("the content relay passes the body of a gateway 422 through", () => {
+    const src = read("app/api/artifacts/[id]/content/route.ts");
+    expect(src).toContain("res.status === 422");
+    expect(src).toContain("new NextResponse(await res.text(), {");
+    expect(src.indexOf("res.status === 422")).toBeLessThan(src.indexOf("if (!res.ok)"));
   });
 });

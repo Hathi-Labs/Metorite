@@ -9,7 +9,7 @@
  * The list is `GET /api/artifacts`. The gateway answers 404 while
  * `ARTIFACT_REGISTRY_ENABLED` is off, and then the page shows as it did before.
  */
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
 
 import type { FileEntry } from "@/components/ArtifactSidebar";
 
@@ -162,12 +162,44 @@ export function kindIcon(kind: string): string {
 let answer: boolean | null = null;
 let pending: Promise<boolean> | null = null;
 
+/** The key of a positive answer, one for each member and organization. */
+export function probeKey(scope: string | null): string {
+  return `cc-artifact-library:${scope ?? ""}`;
+}
+
+function scopeNow(): string | null {
+  try {
+    return window.localStorage.getItem("cc-appearance-scope");
+  } catch {
+    return null;
+  }
+}
+
+function remember(on: boolean): void {
+  try {
+    const key = probeKey(scopeNow());
+    if (on) window.sessionStorage.setItem(key, "1");
+    else window.sessionStorage.removeItem(key);
+  } catch {
+    /* A private window keeps no answer, and the next visit asks again. */
+  }
+}
+
+function remembered(): boolean {
+  try {
+    return window.sessionStorage.getItem(probeKey(scopeNow())) === "1";
+  } catch {
+    return false;
+  }
+}
+
 function probe(): Promise<boolean> {
   pending ??= fetch("/api/artifacts?limit=1", { cache: "no-store" })
     .then((res) => registryIsOn(res.status))
     .catch(() => false)
     .then((on) => {
       answer = on;
+      remember(on);
       return on;
     });
   return pending;
@@ -179,8 +211,17 @@ export function resetLibraryProbe(): void {
   pending = null;
 }
 
+/**
+ * Whether the registry is on. `null` until the probe answers, and a caller draws
+ * the page of today for `null`, so a box with the flag off shows no change. A
+ * positive answer of this session is kept, so the next visit starts with the
+ * Library at once. The first visit with the flag on may swap once.
+ */
 export function useLibraryOn(): boolean | null {
   const [on, setOn] = useState<boolean | null>(answer);
+  useLayoutEffect(() => {
+    if (answer === null && remembered()) setOn(true);
+  }, []);
   useEffect(() => {
     let live = true;
     void probe().then((v) => {
