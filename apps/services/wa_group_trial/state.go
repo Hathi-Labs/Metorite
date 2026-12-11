@@ -19,15 +19,18 @@ type state struct {
 }
 
 type stateFields struct {
-	Connected       bool         `json:"connected"`
-	LastConnectedAt string       `json:"last_connected_at"`
-	LastError       string       `json:"last_error"` // a short code
-	StartedAt       string       `json:"started_at"`
-	UpdatedAt       string       `json:"updated_at"`
-	Delivered       int          `json:"delivered"`
-	NotTaken        int          `json:"not_taken"`      // deliveries that failed
-	StoppedGroups   int          `json:"stopped_groups"` // groups that asked for privacy
-	Dropped         map[drop]int `json:"dropped"`
+	Connected       bool   `json:"connected"`
+	LastConnectedAt string `json:"last_connected_at"`
+	LastError       string `json:"last_error"` // a short code
+	StartedAt       string `json:"started_at"`
+	UpdatedAt       string `json:"updated_at"`
+	Delivered       int    `json:"delivered"`
+	NotTaken        int    `json:"not_taken"`      // deliveries that failed
+	StoppedGroups   int    `json:"stopped_groups"` // groups that asked for privacy
+	// AwaySince is the start of a time away that the gateway has not taken as
+	// a gap yet. A restart reads it, so the hole is not lost.
+	AwaySince string       `json:"away_since,omitempty"`
+	Dropped   map[drop]int `json:"dropped"`
 }
 
 func newState(path string) *state {
@@ -47,7 +50,11 @@ func lastSaved(path string) time.Time {
 	if json.Unmarshal(raw, &before) != nil {
 		return time.Time{}
 	}
-	at, err := time.Parse(time.RFC3339, before.UpdatedAt)
+	when := before.UpdatedAt
+	if before.AwaySince != "" {
+		when = before.AwaySince
+	}
+	at, err := time.Parse(time.RFC3339, when)
 	if err != nil || at.After(time.Now()) {
 		return time.Time{}
 	}
@@ -59,6 +66,30 @@ func (s *state) connected(yes bool) {
 	s.now.Connected = yes
 	if yes {
 		s.now.LastConnectedAt = stamp()
+	}
+	s.mu.Unlock()
+	s.save()
+}
+
+// away keeps the earliest start of a time away until the gateway takes it.
+func (s *state) away(from time.Time) {
+	s.mu.Lock()
+	if s.now.AwaySince == "" {
+		s.now.AwaySince = from.UTC().Format(time.RFC3339)
+	}
+	s.mu.Unlock()
+	s.save()
+}
+
+// back ends the time away that started at `from`. `next` is a newer time away
+// that started since, or zero.
+func (s *state) back(from string, next time.Time) {
+	s.mu.Lock()
+	if s.now.AwaySince == from || from == "" {
+		s.now.AwaySince = ""
+		if !next.IsZero() {
+			s.now.AwaySince = next.UTC().Format(time.RFC3339)
+		}
 	}
 	s.mu.Unlock()
 	s.save()

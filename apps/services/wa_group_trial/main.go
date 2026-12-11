@@ -106,6 +106,9 @@ func start(ctx context.Context, args []string, getenv func(string) string, scree
 		path := filepath.Join(c.stateDir, stateFile)
 		away := lastSaved(path)
 		st := newState(path)
+		if !away.IsZero() {
+			st.away(away)
+		}
 		st.stoppedGroups(len(stopped))
 		r := &relay{
 			ctx: ctx, gateway: newGateway(c), store: sessions, state: st, log: out,

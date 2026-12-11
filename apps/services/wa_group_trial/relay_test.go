@@ -768,3 +768,78 @@ func TestAListThatNeverComesEndsTheProcess(t *testing.T) {
 		t.Error("the process goes on")
 	}
 }
+
+// The second review: a hole survives a restart, and no hole is false.
+func TestAHoleSurvivesARestart(t *testing.T) {
+	d := newDoor(t, 503)
+	b := newBench(t, d.URL)
+	b.stay()
+	from := time.Now().Add(-time.Hour).Truncate(time.Second)
+	b.mu.Lock()
+	b.awayFrom = from // the break began an hour ago
+	b.mu.Unlock()
+	b.onEvent(&events.Disconnected{})
+	b.state.save() // the ticker saves while the service is away
+	if at := lastSaved(b.state.path); !at.Equal(from) {
+		t.Fatalf("a restart reads %s, and the time away began at %s", at, from)
+	}
+	// The gap goes, but the gateway does not take it: the start stays.
+	b.onEvent(&events.Connected{})
+	if b.counts().AwaySince == "" {
+		t.Fatal("a gap that nobody took was forgotten")
+	}
+	// Now the gateway takes it, and the start goes.
+	b.mu.Lock()
+	held := b.held
+	b.held = nil
+	b.holding = false
+	b.mu.Unlock()
+	d.answer.Store(200)
+	for _, h := range held {
+		b.report(h)
+	}
+	// The hold left WhatsApp again, so a newer time away may stand. The old
+	// one, which the gateway took, must not.
+	if got := b.counts().AwaySince; got == from.UTC().Format(time.RFC3339) {
+		t.Errorf("away since %q after the gateway took the gap", got)
+	}
+}
+
+func TestNoHoleForAMessageThatNeverComes(t *testing.T) {
+	info := groupEvent(textOf("x")).Info
+	for name, e := range map[string]*events.UndecryptableMessage{
+		"a view-once":   {Info: info, IsUnavailable: true, UnavailableType: events.UnavailableTypeViewOnce},
+		"a sender drop": {Info: info, IsUnavailable: true, UnavailableType: events.UnavailableTypeSenderDrop},
+		"a hidden kind": {Info: info, DecryptFailMode: events.DecryptFailHide},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := newDoor(t, 200)
+			b := newBench(t, d.URL)
+			if !b.onEvent(e) || len(d.got()) != 0 {
+				t.Errorf("the gateway got %+v", d.got())
+			}
+		})
+	}
+	t.Run("a group with a timer", func(t *testing.T) {
+		d := newDoor(t, 200)
+		b := newBench(t, d.URL)
+		b.known = map[string]*groupFacts{testGroup.String(): {timer: true}}
+		b.onEvent(&events.UndecryptableMessage{Info: info})
+		if len(d.got()) != 0 || b.device.groupsAsked != 0 {
+			t.Errorf("the gateway got %+v, WhatsApp was asked %d times", d.got(), b.device.groupsAsked)
+		}
+	})
+	t.Run("one gap a minute from one sender", func(t *testing.T) {
+		d := newDoor(t, 200)
+		b := newBench(t, d.URL)
+		for range 5 {
+			b.onEvent(&events.UndecryptableMessage{Info: info})
+		}
+		other := info
+		other.Sender = types.NewJID("888000111222333", types.HiddenUserServer)
+		b.onEvent(&events.UndecryptableMessage{Info: other})
+		if len(d.got()) != 2 {
+			t.Errorf("%d gaps", len(d.got()))
+		}
+	})
+}

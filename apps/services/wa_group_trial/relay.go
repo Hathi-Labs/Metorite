@@ -48,7 +48,12 @@ type relay struct {
 	groups  sync.Mutex
 	known   map[string]*groupFacts // nil means "ask WhatsApp"
 	stopped map[string]bool
+	gapFrom map[string]time.Time // the last gap of each sender, for the limit
 }
+
+// gapEvery is the limit of undecryptable gaps from one sender. One member can
+// send many messages that do not decrypt.
+const gapEvery = time.Minute
 
 // groupFacts is what the service must know of a group before a message of it
 // passes. WhatsApp gives both with the list of the groups.
@@ -181,32 +186,82 @@ func (r *relay) groupsUnknown() bool {
 // gateway may see the message later, when the sender sends it again.
 func (r *relay) onUnreadable(e *events.UndecryptableMessage) {
 	id := clean(e.Info.ID, maxLabel)
-	if e.Info.Chat.Server != types.GroupServer || e.Info.IsFromMe || id == "" || r.isStopped(e.Info.Chat.String()) {
+	if e.Info.Chat.Server != types.GroupServer || e.Info.IsFromMe || id == "" {
+		return
+	}
+	// WhatsApp never gives these to a linked device, and never sends them
+	// again. A gap for one would never close. A "hide" message is a reaction
+	// or a vote, which the service drops anyway.
+	if e.DecryptFailMode == events.DecryptFailHide || (e.IsUnavailable &&
+		(e.UnavailableType == events.UnavailableTypeViewOnce || e.UnavailableType == events.UnavailableTypeSenderDrop)) {
+		return
+	}
+	if !r.mayReportGap(e.Info.Chat.String(), e.Info.Sender.ToNonAD().String()) {
 		return
 	}
 	at := e.Info.Timestamp.UTC().Format(time.RFC3339)
 	r.report(batch{GroupID: e.Info.Chat.String(), Gap: &gap{Reason: "undecryptable", From: at, To: at, MessageID: id}})
 }
 
-// markAway notes the start of a time away from WhatsApp.
+// mayReportGap says whether an undecryptable gap of this sender may go now.
+// A group that the service does not read gives none: a stopped group, and a
+// group with a timer that the service knows of. It never asks WhatsApp here.
+func (r *relay) mayReportGap(group, sender string) bool {
+	r.groups.Lock()
+	defer r.groups.Unlock()
+	if r.stopped[group] || (r.known[group] != nil && r.known[group].timer) {
+		return false
+	}
+	now := time.Now()
+	if last, ok := r.gapFrom[sender]; ok && now.Sub(last) < gapEvery {
+		return false
+	}
+	if r.gapFrom == nil || len(r.gapFrom) > 1000 {
+		r.gapFrom = map[string]time.Time{}
+	}
+	r.gapFrom[sender] = now
+	return true
+}
+
+// markAway notes the start of a time away from WhatsApp, in memory and in the
+// state file, so that a restart does not lose it.
 func (r *relay) markAway() {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	if r.awayFrom.IsZero() {
 		r.awayFrom = time.Now()
 	}
+	from := r.awayFrom
+	r.mu.Unlock()
+	r.state.away(from)
 }
 
-// onBack reports a long time away as a hole of every group.
+// onBack reports a long time away as a hole of every group. The state file
+// keeps the start until the gateway takes the gap.
 func (r *relay) onBack() {
 	r.mu.Lock()
 	from := r.awayFrom
 	r.awayFrom = time.Time{}
 	r.mu.Unlock()
-	if now := time.Now(); !from.IsZero() && now.Sub(from) >= minGap {
-		r.report(batch{Gap: &gap{
-			Reason: "offline", From: from.UTC().Format(time.RFC3339), To: now.UTC().Format(time.RFC3339),
-		}})
+	if from.IsZero() {
+		return
+	}
+	stamp := from.UTC().Format(time.RFC3339)
+	if now := time.Now(); now.Sub(from) >= minGap {
+		r.report(batch{Gap: &gap{Reason: "offline", From: stamp, To: now.UTC().Format(time.RFC3339)}})
+		return
+	}
+	r.state.back(stamp, time.Time{})
+}
+
+// took counts an answer of the gateway. A taken gap of a time away ends that
+// time in the state file.
+func (r *relay) took(b batch, answer verdict) {
+	r.count(answer)
+	if b.Gap != nil && b.Gap.Reason == "offline" {
+		r.mu.Lock()
+		next := r.awayFrom
+		r.mu.Unlock()
+		r.state.back(b.Gap.From, next)
 	}
 }
 
@@ -223,7 +278,7 @@ func (r *relay) report(b batch) {
 		r.hold(&b)
 		return
 	}
-	r.count(answer)
+	r.took(b, answer)
 }
 
 // openSecretEdit turns a secret edit into an ordinary one. Newer clients may
@@ -262,7 +317,7 @@ func (r *relay) deliver(b batch) bool {
 		r.hold(&b)
 		return false
 	}
-	r.count(answer)
+	r.took(b, answer)
 	return true
 }
 
@@ -345,7 +400,7 @@ func (r *relay) sendHeld() bool {
 			r.state.save()
 			return false
 		}
-		r.count(answer)
+		r.took(next, answer)
 		r.mu.Lock()
 		r.held = r.held[1:]
 		r.mu.Unlock()
