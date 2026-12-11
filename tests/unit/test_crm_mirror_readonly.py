@@ -94,6 +94,9 @@ _EXEMPT = {
     # Re-run AI analysis: starts the mapping, labels and questions steps that
     # end a sync run. It writes no record table, and works in Mirror mode only.
     "analysis.py",
+    # CRM-FORMS WF-1a (task 5891): the preview of a form. It is a POST because
+    # a form does not fit in a URL. It is a read, and it writes nothing.
+    "form_preview.py",
     # CRM-Q8: saved views. A view is a member's saved list, not a CRM record, so
     # it works in Mirror mode. It writes `crm_views` and no record table.
     "views.py",

@@ -112,6 +112,8 @@ describe("the code maps to the product's words", () => {
       code: "connection",
       ref: null,
       raw: "Gateway unreachable: fetch failed",
+      // Task 5635: the card reads the status for the words of a refusal.
+      status: 502,
     });
     expect(runErrorView({ raw: "Payment required", status: 402 }).code).toBe("credits");
   });

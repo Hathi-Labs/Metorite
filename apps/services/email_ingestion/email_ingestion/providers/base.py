@@ -249,6 +249,21 @@ class ProviderMailTooLarge(Exception):
             f"The provider refused a mail of {size} bytes as too large.")
 
 
+class ProviderFileRefused(Exception):
+    """A provider does not hand over a file of a mail (task 6029).
+
+    ``reason`` is a sentence for the member, with no name and no address. The
+    gateway answers it with ``status``: 404 when the mailbox no longer holds
+    that file, 413 when its mail is too large to read, and 503 when the search
+    for it did not finish. ``code`` is one word for the log line."""
+
+    def __init__(self, code: str, reason: str, status: int = 404) -> None:
+        self.code = code
+        self.reason = reason
+        self.status = status
+        super().__init__(reason)
+
+
 class _RefreshableProvider(Protocol):
     """What :class:`RefreshingBearer` reads from an OAuth provider."""
 
@@ -470,10 +485,11 @@ def canonical_folder(name: str | None) -> str:
 
 
 # Anchor tags + the words that signal an unsubscribe / opt-out link in a body.
-_UNSUB_ANCHOR_RE = re.compile(
-    r'<a\b[^>]*\bhref\s*=\s*["\']([^"\']+)["\'][^>]*>(.*?)</a>',
-    re.IGNORECASE | re.DOTALL,
-)
+# 🔴 In linear time (task 6029). One pattern for the anchor and its text tried
+# each ``<a`` to the end of the mail. Any sender could hold the process with it.
+_ANCHOR_OPEN = re.compile(r"<a\b([^<>]*)>", re.IGNORECASE)
+_ANCHOR_CLOSE = re.compile(r"</a>", re.IGNORECASE)
+_ANCHOR_HREF = re.compile(r"""\bhref\s*=\s*["']([^"']+)["']""", re.IGNORECASE)
 _UNSUB_WORDS = (
     "unsubscribe", "opt out", "opt-out", "optout", "manage preferences",
     "manage your subscription", "manage subscription", "email preferences",
@@ -493,11 +509,22 @@ def find_unsubscribe_link_in_html(html: str | None) -> str | None:
     """
     if not html:
         return None
-    for m in _UNSUB_ANCHOR_RE.finditer(html):
-        href = (m.group(1) or "").strip()
+    pos = 0
+    while (tag := _ANCHOR_OPEN.search(html, pos)) is not None:
+        pos = tag.end()
+        hrefs = _ANCHOR_HREF.findall(tag.group(1))
+        if not hrefs:
+            continue
+        close = _ANCHOR_CLOSE.search(html, pos)
+        if close is None:
+            return None  # no later anchor closes either
+        inner, pos = html[pos:close.start()], close.end()
+        href = hrefs[-1].strip()
         if not href.lower().startswith("http"):
             continue
-        text = re.sub(r"<[^>]+>", " ", m.group(2) or "").lower()
+        # No `<` after the last `>` is a tag, and the pattern would look for one.
+        cut = inner.rfind(">") + 1
+        text = (re.sub(r"<[^>]+>", " ", inner[:cut]) + inner[cut:]).lower()
         haystack = f"{href.lower()} {text}"
         if any(word in haystack for word in _UNSUB_WORDS):
             # Decode the entity-escaped ampersands mailers put in href query
@@ -677,6 +704,11 @@ class EmailMessage:
     # item with no ``receivedDateTime`` that is not a draft with a
     # ``lastModifiedDateTime``. The upsert then keeps a stored date.
     received_at_estimated: bool = False
+    # True when the server can give ``provider_message_id`` to ANOTHER mail
+    # later (task 6029). Only the IMAP parse sets it: an IMAP UID names another
+    # mail after the server builds the folder again. Gmail and Outlook never
+    # use an id twice. ``persist.upsert_message`` then empties the row first.
+    provider_id_reusable: bool = False
 
 
 @dataclass

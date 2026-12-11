@@ -13,7 +13,7 @@ web_search(query, max_results=5, source="web") -> str
     Returns up to *max_results* results as a plain-text block with title,
     URL, and a snippet for each hit; failures name each provider tried.
 
-fetch_page(url, max_chars=8000, render=False) -> str
+fetch_page(url, max_chars=40000, render=False) -> str
     Read one public web page and return its text, marked as outside text.
     WEB-1 (spec ``project-docs/specs/web_research.md`` section 3.1) puts each
     read behind ONE guard. The rules, in order:
@@ -325,7 +325,7 @@ FRAME_LABEL = "WEB PAGE"
 #: The fewest characters that a caller can ask for, the default and the most.
 #: The ceiling keeps the frame's pass over the text short on the event loop.
 MIN_CHARS = 500
-DEFAULT_CHARS = 8000
+DEFAULT_CHARS = 40_000
 MAX_CHARS = 100_000
 #: The most bytes of HTML that the direct read decodes and strips. The strip
 #: runs on the event loop, so this bound is the bound of its stall.
@@ -1505,7 +1505,7 @@ def frame_page(text: str, url: object, content_type: str = "",
     return out
 
 
-async def fetch_page(url: str, max_chars: int = 8000, render: bool = False) -> str:
+async def fetch_page(url: str, max_chars: int = DEFAULT_CHARS, render: bool = False) -> str:
     """Fetch a public web page and return its text.
 
     A reader gives Markdown. If it fails, the page's HTML is stripped
@@ -1518,7 +1518,7 @@ async def fetch_page(url: str, max_chars: int = 8000, render: bool = False) -> s
 
     Args:
         url:       The full URL (must include https:// or http://).
-        max_chars: Truncate to this many characters. Default 8000, 500 to 100000.
+        max_chars: Truncate to this many characters. Default 40000, 500 to 100000.
         render:    True draws the page in a browser first, for a page that
                    builds its text with JavaScript. Slower.
 

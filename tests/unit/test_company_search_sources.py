@@ -130,7 +130,7 @@ class Apps:
              "highlight": "the <mark>invoice</mark> for March", "snippet": "plain",
              "received_at": "2026-10-01T08:00:00+00:00"},
             {"id": "m-2", "subject": "  ", "from_address": {"email": "q@x.test"},
-             "highlight": "", "snippet": "x" * 900, "received_at": None},
+             "highlight": "", "snippet": "x" * 3000, "received_at": None},
         ], "total": 2}
 
     async def people(self, **kw):
@@ -192,7 +192,7 @@ class Apps:
              "text": "second chunk", "score": 0.02,
              "updated_at": "2026-10-05T00:00:00+00:00", "href": "/knowledge/pages/k-1"},
             {"page_id": "k-2", "space_id": "s-2", "space_name": "Ops",
-             "title": "", "heading_path": None, "text": "y" * 900, "score": 0.01,
+             "title": "", "heading_path": None, "text": "y" * 3000, "score": 0.01,
              "updated_at": None, "href": "/knowledge/pages/k-2"},
         ]}
 

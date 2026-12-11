@@ -388,7 +388,10 @@ class TestThePublishChecks:
         assert _code(res) == (422, "stage_closed"), "a PATCH of a paused form runs the publish checks"
         res = await _call(p, admin, "PATCH", f"/forms/{form['id']}",
                           {"version": live.version, "deal_stage_id": p.deal[a]["new"]})
-        assert _code(res) == (409, "form_live"), "the form_live rule stays (B5)"
+        assert res.status_code == 200, "WF-2a: a CRM admin moves a form that is in use"
+        assert res.json()["deal_stage_id"] == p.deal[a]["new"]
+        res = await _call(p, admin, "POST", f"/forms/{form['id']}/publish")
+        assert res.status_code == 200 and res.json()["status"] == "live"
 
 
 # ── 4. A stage or a pipeline that is gone at post time ──────────────────────
@@ -408,7 +411,7 @@ class TestTheGoneStage:
         assert deal.probability == 10
         assert _subs(p, form)[0].outcome == "needs_fix"
         body = _task(p, deal.id).body
-        assert "Qualified" in body and "Make a copy of the form" in body
+        assert "Qualified" in body and "Change the form to pick an open stage" in body
 
     async def test_a_stage_that_closed_keeps_the_post(self, deal_ns) -> None:
         p, a = deal_ns, deal_ns.org_a

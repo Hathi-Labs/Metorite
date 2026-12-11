@@ -27,7 +27,8 @@ pipeline:
 5. The deal, in the stage of the form (B4). A stage that is gone or closed
    gives the start stage of the form's pipeline. A pipeline that is gone gives
    the start stage of the default deal pipeline. Each of these is
-   ``needs_fix``, and the task says to make a copy of the form (B5).
+   ``needs_fix``, and the task says to change the form (B5, WF-2a). The
+   stage is the one that ``form_routing.place_for`` picked for the post.
 6. ``core.link_deal_contact(is_primary=True)``, then one task on the deal.
 
 **The outcome.** ``needs_fix`` for a broken mapping or a stage of B4, else
@@ -265,12 +266,12 @@ async def deal_place(db: Any, pipeline_id: str | None, stage_id: str | None) -> 
             "The stage of this form is gone"
         return Place(pipeline_id, start, (
             f"{missing}, so the deal starts in {start.name}. "
-            "Make a copy of the form to pick an open stage."))
+            "Change the form to pick an open stage."))
     default = await default_pipeline_id(db)
     start = await load_pipeline_start_status(db, STATUS_TABLE, default)
     return Place(default, start, (
         f"The pipeline of this form is gone, so the deal starts in {start.name} of the "
-        "default pipeline. Make a copy of the form to pick a pipeline and a stage."))
+        "default pipeline. Change the form to pick a pipeline and a stage."))
 
 
 async def _stage_name(db: Any, stage_id: str | None) -> str | None:
@@ -382,7 +383,8 @@ async def _full(ctx: SubmitContext) -> Made:
         values["company_id"] = company_id
     deal_id = await _new_deal(ctx, place, values, custom, owner)
     await link_deal_contact(ctx.db, deal_id, contact_id, is_primary=True)
-    await _task(ctx, deal_id, owner, place.fix, await open_lead_line(ctx.db, email, phone))
+    await _task(ctx, deal_id, owner, ctx.place_note, place.fix,
+                await open_lead_line(ctx.db, email, phone))
     if ctx.broken or place.fix:
         outcome = "needs_fix"
     else:
@@ -411,7 +413,7 @@ async def _minimal(ctx: SubmitContext) -> Made:
               "description": ctx.summary[:DESCRIPTION_MAX]}
     deal_id = await _new_deal(ctx, place, values, None, owner)
     await link_deal_contact(ctx.db, deal_id, contact_id, is_primary=True)
-    await _task(ctx, deal_id, owner, place.fix)
+    await _task(ctx, deal_id, owner, ctx.place_note, place.fix)
     return Made("needs_fix", "deal", deal_id)
 
 

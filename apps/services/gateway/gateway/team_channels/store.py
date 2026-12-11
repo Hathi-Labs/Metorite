@@ -3,6 +3,14 @@
 This module is the ONE writer of ``team_channel_participants`` and of
 ``team_channels.participants_version`` (migration 647).
 
+TC-2a (task 6036, ``project-docs/specs/team_chats.md`` §3) makes it the ONE
+writer of the ``team_channels`` row too, and of ``team_channel_readers``:
+:func:`create_channel`, :func:`rename_channel`, :func:`set_keep_days`,
+:func:`set_readers` and :func:`archive_channel`. A reader list names people,
+and never a group (D-TCH-3). Nothing here writes a ``team_channel_policies``
+row: a policy rebinds a group for posts, and it must never open the history.
+The one read rule of the history is ``chat_read.readable_channels``.
+
 Rules that must stay true:
 
 * Each read and write runs in the caller's tenant session. Each statement
@@ -22,10 +30,12 @@ from __future__ import annotations
 
 import re
 import uuid
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
 CHANNEL_KINDS: tuple[str, ...] = ("whatsapp_group", "email", "slack", "teams")
 ADDRESS_KINDS: tuple[str, ...] = ("wa_id", "wa_user_id", "email", "slack_user", "teams_user")
@@ -49,6 +59,19 @@ _PHONE_CHARS = re.compile(r"^[0-9+()\- ]+$")
 _EMAIL = re.compile(r"^[^@\s]+@[^@\s]+$")
 _MAX_ADDRESS = 254
 
+#: The periods that an admin may pick, in days (D-TCH-6). None means "until I
+#: remove the group".
+KEEP_DAYS: tuple[int, ...] = (30, 90, 365)
+DEFAULT_KEEP_DAYS = 365
+
+#: The provider id of a group that comes from a file (D-TCH-5). The live
+#: source replaces it later.
+IMPORT_PREFIX = "import:"
+#: The provider id of a removed group: this and the id of the channel.
+REMOVED_PREFIX = "removed:"
+
+_MAX_TITLE = 120
+
 
 class TeamChannelError(ValueError):
     """A participant write that this module refuses. ``code`` names the rule."""
@@ -58,9 +81,48 @@ class TeamChannelError(ValueError):
         self.code = code
 
 
+class ReaderError(TeamChannelError):
+    """A reader list that this module refuses.
+
+    ``emails`` names the people of the refusal, so that a route can show
+    them. The message holds no address, because an error handler may log it.
+    """
+
+    def __init__(self, code: str, message: str, emails: Iterable[str] = ()) -> None:
+        super().__init__(code, message)
+        self.emails = tuple(emails)
+
+
+class TeamStoreError(TeamChannelError):
+    """The database refused a statement that holds the address of a member. The
+    error holds no value of it, and no link to the error of the database."""
+
+
+def _failure(exc: SQLAlchemyError) -> str:
+    """The class and the SQLSTATE of a database error. Its text holds the
+    values of the statement, so it never leaves the package."""
+    state = getattr(getattr(exc, "orig", None), "sqlstate", None)
+    return f"{type(exc).__name__}:{state}" if state else type(exc).__name__
+
+
+async def _execute(db: Any, sql: str, params: dict[str, Any]) -> Any:
+    """Run a statement that holds the address of a member. A timeout or a
+    refusal raises :class:`TeamStoreError`, which shows no address."""
+    try:
+        return await db.execute(text(sql), params)
+    except SQLAlchemyError as exc:
+        failed = _failure(exc)
+    # Outside the `except`, so the new error keeps no link to the old one.
+    raise TeamStoreError("store_failed", f"the database refused the statement ({failed})")
+
+
 @dataclass(frozen=True)
 class TeamChannel:
-    """One row of ``team_channels``, as the bound session reads it."""
+    """One row of ``team_channels``, as the bound session reads it.
+
+    ``keep_days`` is how long the org keeps the messages. None means "until a
+    person removes the group".
+    """
 
     id: str
     organization_id: str
@@ -70,6 +132,28 @@ class TeamChannel:
     created_by: str
     state: str
     participants_version: int
+    keep_days: int | None = None
+
+
+@dataclass(frozen=True)
+class ReaderChange:
+    """The result of :func:`set_readers`: who came onto the list and who left
+    it, by email. A person whose member row the org no longer reads shows as
+    the id of that row."""
+
+    channel_id: str
+    added: tuple[str, ...]
+    removed: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class RemovedChannel:
+    """What :func:`archive_channel` deleted, as counts."""
+
+    channel_id: str
+    messages: int
+    imports: int
+    readers: int
 
 
 @dataclass(frozen=True)
@@ -122,16 +206,16 @@ def _channel_uuid(channel_id: Any) -> str | None:
         return None
 
 
-_CHANNEL_COLUMNS = """
-SELECT id::text AS id, organization_id::text AS organization_id, kind,
-       provider_id, title, created_by, state, participants_version
+_COLUMNS = """id::text AS id, organization_id::text AS organization_id, kind,
+       provider_id, title, created_by, state, participants_version, keep_days"""
+
+_RESOLVE_SQL = f"""
+SELECT {_COLUMNS}
   FROM team_channels
  WHERE id = CAST(:cid AS uuid)
-   AND organization_id = {bound}
+   AND organization_id = {_BOUND_ORG}
 """
-
-_RESOLVE_SQL = _CHANNEL_COLUMNS.format(bound=_BOUND_ORG)
-_LOCK_SQL = _CHANNEL_COLUMNS.format(bound=_BOUND_ORG) + " FOR UPDATE"
+_LOCK_SQL = _RESOLVE_SQL + " FOR UPDATE"
 
 _ADD_SQL = """
 INSERT INTO team_channel_participants
@@ -173,6 +257,7 @@ def _channel(row: Any) -> TeamChannel:
         created_by=m["created_by"],
         state=m["state"],
         participants_version=int(m["participants_version"]),
+        keep_days=m["keep_days"],
     )
 
 
@@ -263,3 +348,263 @@ async def remove_participant(
     if left is None:
         return ParticipantChange(cid, address_kind, value, False, channel.participants_version)
     return ParticipantChange(cid, address_kind, value, True, await _bump(db, cid))
+
+
+# ── The record of a team chat (TC-2a, task 6036) ─────────────────────────────
+#
+# `team_chats.md` §3. Each function below acts on an ACTIVE channel of the
+# bound org. An unknown id, a bad id, a channel of another org and a removed
+# channel all give None.
+
+_INSERT_CHANNEL_SQL = f"""
+INSERT INTO team_channels
+       (organization_id, kind, provider_id, title, created_by, keep_days)
+VALUES ({_BOUND_ORG}, 'whatsapp_group', :provider, :title, :by, CAST(:keep AS integer))
+RETURNING {_COLUMNS}
+"""
+
+_RENAME_SQL = f"""
+UPDATE team_channels
+   SET title = :title, updated_at = now()
+ WHERE id = CAST(:cid AS uuid)
+   AND organization_id = {_BOUND_ORG}
+   AND state = 'active'
+RETURNING {_COLUMNS}
+"""
+
+_KEEP_SQL = f"""
+UPDATE team_channels
+   SET keep_days = CAST(:keep AS integer), updated_at = now()
+ WHERE id = CAST(:cid AS uuid)
+   AND organization_id = {_BOUND_ORG}
+   AND state = 'active'
+RETURNING {_COLUMNS}
+"""
+
+#: One provider id binds one channel, in any state (migration 647). So a removed
+#: group gives its id back, and an admin can add the same group again.
+_ARCHIVE_SQL = f"""
+UPDATE team_channels
+   SET state = 'archived', archived_at = now(), updated_at = now(),
+       provider_id = CASE WHEN provider_id IS NOT NULL
+                          THEN '{REMOVED_PREFIX}' || id::text END
+ WHERE id = CAST(:cid AS uuid)
+   AND organization_id = {_BOUND_ORG}
+   AND state = 'active'
+RETURNING id
+"""
+
+#: What a remove takes, in the transaction of the archive.
+_CHILD_TABLES: tuple[str, ...] = (
+    "team_channel_messages", "team_channel_imports", "team_channel_readers",
+)
+
+#: ``app_user`` is read in the bound org by name. A foreign key to it does not
+#: name the org, so this statement is what keeps a reader in the org.
+#: FOR SHARE: a naming and a change of the member's status take turns. So the
+#: naming sees the new status, or :func:`drop_reader` sees the new row.
+_PEOPLE_SQL = f"""
+SELECT id::text AS id, lower(email) AS email, status
+  FROM app_user
+ WHERE organization_id = {_BOUND_ORG}
+   AND lower(email) = ANY(CAST(:emails AS text[]))
+   FOR SHARE
+"""
+
+_READER_ROWS_SQL = f"""
+SELECT r.user_id::text AS id, COALESCE(lower(u.email), r.user_id::text) AS email
+  FROM team_channel_readers r
+  LEFT JOIN app_user u
+         ON u.id = r.user_id
+        AND u.organization_id = r.organization_id
+ WHERE r.organization_id = {_BOUND_ORG}
+   AND r.channel_id = CAST(:cid AS uuid)
+ ORDER BY 2
+"""
+
+_ADD_READERS_SQL = f"""
+INSERT INTO team_channel_readers (organization_id, channel_id, user_id, added_by)
+SELECT {_BOUND_ORG}, CAST(:cid AS uuid), u.id, CAST(:by AS text)
+  FROM app_user u
+ WHERE u.organization_id = {_BOUND_ORG}
+   AND u.status = 'active'
+   AND u.id = ANY(CAST(:ids AS uuid[]))
+ON CONFLICT (organization_id, channel_id, user_id) DO NOTHING
+"""
+
+_DROP_READERS_SQL = f"""
+DELETE FROM team_channel_readers
+ WHERE organization_id = {_BOUND_ORG}
+   AND channel_id = CAST(:cid AS uuid)
+   AND user_id = ANY(CAST(:ids AS uuid[]))
+"""
+
+_DROP_READER_SQL = f"""
+DELETE FROM team_channel_readers
+ WHERE organization_id = {_BOUND_ORG}
+   AND user_id = CAST(:uid AS uuid)
+"""
+
+
+def clean_text(value: str, limit: int) -> str:
+    """*value* as Postgres can store it, cut to *limit* characters.
+
+    A NUL character and a lone surrogate break an insert, and an export can
+    hold each one. So a NUL goes, and a lone surrogate reads as ``?``.
+    """
+    return value.replace("\x00", "").encode("utf-8", "replace").decode("utf-8")[:limit]
+
+
+def _title(title: str) -> str:
+    # The NUL goes first. Else a title of NULs and spaces is empty in the table only.
+    value = clean_text(title or "", len(title or "")).strip()
+    if not value or len(value) > _MAX_TITLE:
+        raise TeamChannelError("bad_title", "a title has 1 to 120 characters")
+    return value
+
+
+def _keep(keep_days: int | None) -> int | None:
+    if keep_days is None:
+        return None
+    if isinstance(keep_days, bool) or keep_days not in KEEP_DAYS:
+        raise TeamChannelError("bad_keep_days", "the period is 30, 90 or 365 days, or no end")
+    return int(keep_days)
+
+
+def _actor(email: str) -> str:
+    value = (email or "").strip().lower()
+    if not 3 <= len(value) <= _MAX_ADDRESS or not value.isprintable():
+        raise TeamChannelError("bad_actor", "a write names the member who did it")
+    return value
+
+
+async def _people(db: Any, readers: Iterable[str]) -> dict[str, str]:
+    """The ids of the named people, ``{id: email}``. Each one is an active
+    member of the bound org, and stays so until the caller's transaction ends.
+    Raises :class:`ReaderError` for anyone else and for an empty list."""
+    wanted = list(dict.fromkeys(r.strip().lower() for r in readers if r and r.strip()))
+    if not wanted:
+        raise ReaderError("no_readers", "a group needs one reader or more")
+    # `isprintable` keeps a NUL out of the statement. No address holds one.
+    asked = [e for e in wanted if _EMAIL.match(e) and e.isprintable()]
+    rows = (await _execute(db, _PEOPLE_SQL, {"emails": asked})).all()
+    found = {r._mapping["email"]: r._mapping for r in rows}
+    unknown = [e for e in wanted if e not in found]
+    if unknown:
+        raise ReaderError("unknown_reader", "a reader is not a member of the org", unknown)
+    idle = [e for e in wanted if found[e]["status"] != "active"]
+    if idle:
+        raise ReaderError("inactive_reader", "a reader is not an active member", idle)
+    return {found[e]["id"]: e for e in wanted}
+
+
+async def create_channel(
+    db: Any,
+    *,
+    title: str,
+    created_by: str,
+    readers: Iterable[str],
+    keep_days: int | None = DEFAULT_KEEP_DAYS,
+) -> TeamChannel:
+    """Make the record of one WhatsApp group that comes from a file.
+
+    The group gets an ``import:`` id, the period and its readers, in the
+    caller's transaction. ``readers`` holds emails. ``keep_days`` is one of
+    :data:`KEEP_DAYS`, and None means "until I remove the group".
+
+    Raises ``TeamChannelError`` (``bad_title``, ``bad_keep_days``,
+    ``bad_actor``) and :class:`ReaderError` (``no_readers``,
+    ``unknown_reader``, ``inactive_reader``). Each one comes before the first
+    write.
+    """
+    name, keep, by = _title(title), _keep(keep_days), _actor(created_by)
+    people = await _people(db, readers)
+    row = (await _execute(db, _INSERT_CHANNEL_SQL, {
+        "provider": f"{IMPORT_PREFIX}{uuid.uuid4()}", "title": name, "by": by, "keep": keep,
+    })).one()
+    channel = _channel(row)
+    await _execute(db, _ADD_READERS_SQL, {"cid": channel.id, "ids": list(people), "by": by})
+    return channel
+
+
+async def _change(db: Any, sql: str, channel_id: Any, **params: Any) -> TeamChannel | None:
+    cid = _channel_uuid(channel_id)
+    if cid is None:
+        return None
+    row = (await db.execute(text(sql), {"cid": cid, **params})).first()
+    return _channel(row) if row is not None else None
+
+
+async def rename_channel(db: Any, channel_id: Any, title: str) -> TeamChannel | None:
+    """Give the channel a new title. Raises ``bad_title``."""
+    return await _change(db, _RENAME_SQL, channel_id, title=_title(title))
+
+
+async def set_keep_days(db: Any, channel_id: Any, keep_days: int | None) -> TeamChannel | None:
+    """Set how long the org keeps the messages. Raises ``bad_keep_days``.
+
+    It deletes nothing. The sweep of TC-2b deletes a message that is older
+    than the period.
+    """
+    return await _change(db, _KEEP_SQL, channel_id, keep=_keep(keep_days))
+
+
+async def set_readers(
+    db: Any, channel_id: Any, readers: Iterable[str], *, changed_by: str,
+) -> ReaderChange | None:
+    """Make *readers* the whole reader list of the channel, by email.
+
+    A person who is not in the list loses the read at the next call. Raises
+    :class:`ReaderError` as :func:`create_channel` does, and then the list
+    stays as it was.
+    """
+    by = _actor(changed_by)
+    cid = _channel_uuid(channel_id)
+    if cid is None:
+        return None
+    channel = await _lock_channel(db, cid)
+    if channel is None or channel.state != "active":
+        return None
+    people = await _people(db, readers)
+    rows = (await db.execute(text(_READER_ROWS_SQL), {"cid": cid})).all()
+    before = {r._mapping["id"]: r._mapping["email"] for r in rows}
+    gone = [uid for uid in before if uid not in people]
+    new = [uid for uid in people if uid not in before]
+    if gone:
+        await db.execute(text(_DROP_READERS_SQL), {"cid": cid, "ids": gone})
+    if new:
+        await _execute(db, _ADD_READERS_SQL, {"cid": cid, "ids": new, "by": by})
+    return ReaderChange(cid, tuple(sorted(people[u] for u in new)),
+                        tuple(sorted(before[u] for u in gone)))
+
+
+async def drop_reader(db: Any, user_id: str) -> int:
+    """Take one member off the reader list of each channel of the bound org.
+
+    ``routes/admin/members.drop_team_chat_reads`` calls it when the status of
+    the member changes. Returns the count of channels.
+    """
+    return int((await db.execute(text(_DROP_READER_SQL), {"uid": user_id})).rowcount or 0)
+
+
+async def archive_channel(db: Any, channel_id: Any) -> RemovedChannel | None:
+    """Remove a group: its messages, its imports and its readers go, and the
+    channel reads ``archived``. All of it is in the caller's transaction. A new
+    channel can take the provider id of the group.
+
+    The archive comes first, because it takes the row lock that an import
+    holds (``ingest.ingest_messages``). So no message comes in after the
+    deletes.
+    """
+    cid = _channel_uuid(channel_id)
+    if cid is None:
+        return None
+    if (await db.execute(text(_ARCHIVE_SQL), {"cid": cid})).first() is None:
+        return None
+    gone: list[int] = []
+    for table in _CHILD_TABLES:
+        result = await db.execute(text(
+            f"DELETE FROM {table} WHERE organization_id = {_BOUND_ORG} "
+            "AND channel_id = CAST(:cid AS uuid)"), {"cid": cid})
+        gone.append(int(result.rowcount or 0))
+    return RemovedChannel(cid, *gone)

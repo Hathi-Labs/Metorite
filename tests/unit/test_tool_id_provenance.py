@@ -74,7 +74,9 @@ PRINTED: dict[str, tuple[str, list[str]]] = {
     "page_id": ("page_id", ["skill_projects.inbox:project_authorities"]),
     "pin_id": ("pin_id", ["skill_projects.inbox:project_authorities"]),
     # Agent questions: the run and the option ids that answer_agent_question takes.
-    "run_id": ("run_id:", ["skill_projects.reads:_question_lines"]),
+    # FORGE-W4: and the run of an agent session, which stop_agent takes.
+    "run_id": ("run_id:", ["skill_projects.reads:_question_lines",
+                           "skill_projects.agent_starts:_session_lines"]),
     "option_ids": ("option['id']", ["skill_projects.reads:_option_text"]),
     # AP-10a (task 4371): withdraw_ask with no ask_id reads the asks of the
     # member on the task. With several open asks it prints each ask_id and

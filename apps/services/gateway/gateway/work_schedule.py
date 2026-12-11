@@ -363,6 +363,81 @@ def working_hours_between(schedule: dict[str, Any], start: Any, end: Any,
     return round(working_days_between(schedule, start, end, absences) * hours, 2)
 
 
+#: The most days that :func:`working_minutes_between` walks. A longer span
+#: counts as this many days, which is far past any bound that a caller asks for.
+MAX_WALK_DAYS = 400
+
+
+def _policy_zone(policy: dict[str, Any]) -> Any:
+    """The zone of the company's week, or UTC when the name does not load."""
+    from datetime import UTC
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+    try:
+        return ZoneInfo(str(policy.get("default_timezone") or "UTC"))
+    except (ZoneInfoNotFoundError, ValueError):
+        return UTC
+
+
+def _day_windows(policy: dict[str, Any]) -> list[tuple[int, int]]:
+    """The working spans of one day of the company's week, in minutes after
+    midnight. No clock gives the whole day. An end at or before the start is a
+    night: the day works from the start to midnight, and from midnight to the end."""
+    def minute(value: Any) -> int | None:
+        text = _clean_time(value)
+        return None if text is None else int(text[:2]) * 60 + int(text[3:])
+
+    start, end = minute(policy.get("start")), minute(policy.get("end"))
+    if start is None or end is None:
+        return [(0, 24 * 60)]
+    if end > start:
+        return [(start, end)]
+    return [(start, 24 * 60), (0, end)]
+
+
+def working_minutes_between(policy: Any, start: Any, end: Any, *,
+                            cap: float | None = None) -> float:
+    """The minutes of the COMPANY's working week between two instants (LCJ-5).
+
+    Layer 1 only (:data:`POLICY_KEY`): the working days, the standard day
+    (``start`` to ``end``), the holidays and ``default_timezone``. A person
+    override does not apply, because the question is about the company, such
+    as "a connection of the org has been down for 2 working hours". Pure, with
+    no I/O. A naive instant is UTC. *cap* stops the walk as soon as the count
+    reaches it, so a long span costs little.
+    """
+    from datetime import UTC, datetime, timedelta
+
+    if not isinstance(start, datetime) or not isinstance(end, datetime):
+        return 0.0
+    start = start if start.tzinfo is not None else start.replace(tzinfo=UTC)
+    end = end if end.tzinfo is not None else end.replace(tzinfo=UTC)
+    if end <= start:
+        return 0.0
+    policy = normalise_policy(policy)
+    zone = _policy_zone(policy)
+    days = set(policy["working_days"])
+    holidays = set(policy["holidays"])
+    windows = _day_windows(policy)
+    total = 0.0
+    day = start.astimezone(zone).date()
+    last = end.astimezone(zone).date()
+    for _ in range(MAX_WALK_DAYS):
+        if day > last:
+            break
+        if day.isoweekday() in days and day.isoformat() not in holidays:
+            midnight = datetime(day.year, day.month, day.day, tzinfo=zone)
+            for lo, hi in windows:
+                left = max(start, midnight + timedelta(minutes=lo))
+                right = min(end, midnight + timedelta(minutes=hi))
+                if right > left:
+                    total += (right - left).total_seconds() / 60
+        if cap is not None and total >= cap:
+            return total
+        day += timedelta(days=1)
+    return total
+
+
 def absent_on(day: Any, absences: list[dict[str, Any]] | None) -> dict[str, Any] | None:
     """The absence covering ``day``, or None.
 

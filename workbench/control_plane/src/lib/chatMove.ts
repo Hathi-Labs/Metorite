@@ -113,12 +113,12 @@ export function moveOffered(a: {
 }
 
 /**
- * The words that a sent message moves with. The note of its files stays
- * behind: the files of the old chat never travel (§7.4 item 6).
+ * The words that a sent message moves with. A message with files gives none, so
+ * it offers no move: the files of the old chat never travel (§7.4 item 6), and
+ * the undo removes the turn that names them.
  */
 export function moveWords(content: string): string {
-  const note = parseUploadNote(content);
-  return (note ? note.words : content).trim();
+  return parseUploadNote(content) ? "" : content.trim();
 }
 
 /** The ids that leave the screen when the undo removes the turn of *messageId*. */

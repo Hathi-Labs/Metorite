@@ -1110,6 +1110,7 @@ EMAIL_AI_FEATURES: frozenset[str] = frozenset({
     "rule_match", "thread_status", "cold_check", "sender_pin", "draft",
     "compose_assist", "draft_consult", "reply_memory", "voice_profile",
     "digest", "template_fill", "rules_generate", "insights_screen",
+    "insights_extract",
 })
 
 

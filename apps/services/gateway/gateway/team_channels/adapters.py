@@ -1,0 +1,103 @@
+"""The adapter registry of team channels (CH-TEAM-1b, task 5124).
+
+Spec: ``project-docs/specs/whatsapp_assistant_channel.md`` §19.3 CH-TEAM-1,
+"The adapters". CH-TEAM-1b builds the registry with NO real adapter.
+CH-TEAM-2 adds the email adapter, CH-TEAM-4 the WhatsApp adapter and
+CH-TEAM-6 the Slack adapter.
+
+Rules that must stay true:
+
+* :func:`send_to_channel` is the ONE path to an adapter. It runs
+  ``send_check.send_check`` first, and it gives the adapter only the
+  :class:`~gateway.team_channels.send_check.CheckedMessage` of that check.
+  No other code of the gateway calls ``deliver_checked``.
+* An adapter takes a checked message only. :func:`send_to_channel` checks
+  the seal again before it calls the adapter.
+* A paused channel, a channel of another org and a text that is empty after
+  the check send nothing.
+* The path is dark: while ``TEAM_CHANNELS_ORGS`` does not hold the org,
+  nothing goes out. No slice of §19 sends a live message (D-CHT-6).
+
+Fence: ``tests/unit/test_team_channel_read_scope_r8.py`` (done-when 6).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, Protocol
+
+from gateway.team_channels.flags import team_channels_allowed
+from gateway.team_channels.send_check import (
+    CheckedMessage,
+    SendRefused,
+    SendVerdict,
+    is_checked,
+    send_check,
+)
+from gateway.team_channels.store import CHANNEL_KINDS, TeamChannel, resolve_channel
+
+
+class ChannelAdapter(Protocol):
+    """One way out to one kind of channel."""
+
+    #: A kind of ``store.CHANNEL_KINDS``.
+    kind: str
+
+    async def deliver_checked(self, channel: TeamChannel, message: CheckedMessage) -> None:
+        """Send *message* to *channel*. It gets only a checked message."""
+
+
+_ADAPTERS: dict[str, ChannelAdapter] = {}
+
+
+def register_adapter(adapter: ChannelAdapter) -> None:
+    """Add *adapter* for its kind. One adapter for each kind."""
+    kind = str(getattr(adapter, "kind", "") or "")
+    if kind not in CHANNEL_KINDS:
+        raise ValueError(f"unknown channel kind {kind!r}")
+    if kind in _ADAPTERS:
+        raise ValueError(f"an adapter for {kind!r} is already registered")
+    _ADAPTERS[kind] = adapter
+
+
+def unregister_adapter(kind: str) -> None:
+    """Remove the adapter of *kind*, if one is registered."""
+    _ADAPTERS.pop(kind, None)
+
+
+def registered_kinds() -> tuple[str, ...]:
+    """The kinds that have an adapter, sorted."""
+    return tuple(sorted(_ADAPTERS))
+
+
+@dataclass(frozen=True)
+class SendResult:
+    """What :func:`send_to_channel` did. ``sent`` is True only when the
+    adapter took the checked message."""
+
+    sent: bool
+    reason: str | None
+    verdict: SendVerdict | None = None
+
+
+async def send_to_channel(db: Any, run: Any, text: str) -> SendResult:
+    """Send *text* of the channel run *run*, through the send check.
+
+    *run* is a ``run_tools.ChannelRun``. It runs in the caller's tenant
+    session.
+    """
+    channel = await resolve_channel(db, run.channel_id)
+    if channel is None:
+        return SendResult(False, "no_channel")
+    if not team_channels_allowed(channel.organization_id):
+        return SendResult(False, "flag_off")
+    adapter = _ADAPTERS.get(channel.kind)
+    if adapter is None:
+        return SendResult(False, "no_adapter")
+    verdict = await send_check(db, run, text)
+    if verdict.message is None:
+        return SendResult(False, verdict.reason, verdict)
+    if not is_checked(verdict.message):
+        raise SendRefused("A send needs the message of the send check.")
+    await adapter.deliver_checked(channel, verdict.message)
+    return SendResult(True, None, verdict)

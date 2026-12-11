@@ -304,8 +304,8 @@ test.describe("One predictable run status (§4.10)", () => {
     // The card waits: the row says so, not "working".
     await expect(composerRow(page)).toHaveAttribute("data-run-tone", "waiting", { timeout: 15_000 });
     await expect(page.getByText("Which project should I use?").first()).toBeVisible({ timeout: 15_000 });
+    // ASK-2: one tap answers a card of one question with one choice.
     await page.getByRole("button", { name: "Apollo" }).click();
-    await page.getByRole("button", { name: "Submit", exact: true }).click();
     await expect(page.getByText(ASK_NEXT).first()).toBeVisible({ timeout: 15_000 });
     await expect(page.locator('[data-elicitation-card="answered"]')).toHaveCount(1);
     // Away and back, while the run goes on.
@@ -350,8 +350,8 @@ test.describe("One predictable run status (§4.10)", () => {
     await expect(page.getByText("Which project should I use?").first()).toBeVisible();
     await expect(composerRow(page)).toHaveAttribute("data-run-tone", "waiting", { timeout: 15_000 });
     // One answer, and the run goes on.
+    // ASK-2: one tap answers a card of one question with one choice.
     await page.getByRole("button", { name: "Apollo" }).click();
-    await page.getByRole("button", { name: "Submit", exact: true }).click();
     await expect(page.getByText(ASK_NEXT).first()).toBeVisible({ timeout: 15_000 });
     await expect(page.locator('[data-elicitation-card="answered"]')).toHaveCount(1);
     await page.waitForTimeout(1_000);

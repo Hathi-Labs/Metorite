@@ -588,8 +588,8 @@ no control to the composer, only the key.
   is not a known read counts as a write. So do an approval card, a question
   card, a form card and an artifact. When the rule cannot tell, the entry hides
   (`moveOffered`, `lib/chatMove.ts`). The act calls the existing undo,
-  `POST /chat/sessions/{id}/supersede`, and then moves the same words. The
-  files of the sent message stay in the old chat.
+  `POST /chat/sessions/{id}/supersede`, and then moves the same words. A
+  message with files hides the entry, because its files cannot travel.
 - **F. One mark.** The new chat shows "Continued from <title>" through the one
   `ContinuedMark`. The task asks for "From <old chat>". This build keeps
   "Continued from", because the mark serves WT-2 too. §19 question 10 holds the

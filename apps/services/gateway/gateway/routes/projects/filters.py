@@ -1287,10 +1287,18 @@ AGENT_RUN_STATE_SQL = (
 
 # ── WS-55 SW-10a: stranded runs (external_agent_access.md §12.6) ───────────
 
-#: The two reasons of a strand. ``answer_unread``: a member answered and no
-#: agent read it. ``agent_quiet``: the agent sent nothing. The CHECK of the
-#: ``pm_agent_run_strands`` migration lists the same two.
+#: The two reasons of a strand of ONE run. ``answer_unread``: a member
+#: answered and no agent read it. ``agent_quiet``: the agent sent nothing.
 STRAND_REASONS: tuple[str, ...] = ("agent_quiet", "answer_unread")
+
+#: SW-62 item 1. The kind of the ONE strand row that holds many runs of one
+#: org: the digest of a backlog. It is not a reason of a run, so it is not in
+#: :data:`STRAND_REASONS`, and the edge never sends it.
+DIGEST_REASON = "digest"
+
+#: Every value of ``pm_agent_run_strands.reason``. The last CHECK of the
+#: ladder lists the same three (``test_agent_run_sweep_r8.py`` reads it).
+STRAND_KINDS: tuple[str, ...] = (*STRAND_REASONS, DIGEST_REASON)
 
 #: The reason of a stranded run, in SQL, over the alias ``r``.
 STRAND_REASON_SQL = (
@@ -1407,6 +1415,50 @@ def open_recovery_sql(strand: str, run: str) -> str:
     of the sweep writes ``cleared_at``.
     """
     return f"({strand}.recovered_at IS NOT NULL AND {strand_fits_sql(strand, run)})"
+
+
+# ── SW-62 items 1 to 3: the digest of a backlog ────────────────────────────
+# Spec: ``agent_coordination.md`` SW-62. ONE strand row of the kind
+# :data:`DIGEST_REASON` holds many runs of one org. ``evidence -> 'runs'``
+# holds one entry for each run: ``run_id``, ``reason`` and
+# ``seen_activity_at``, the life clock of the run when it joined.
+
+
+def digest_entry_fits_sql(entry: str, run: str) -> str:
+    """True in SQL when the digest entry *entry* (a jsonb element) still fits
+    the run *run*: the same run, the run is still ``in_progress``, and its
+    life clock did not move since it joined. The rule of
+    :func:`strand_fits_sql`, for an entry. So a run that a session takes
+    again, a run that ends and a run of a new activity leave the digest at
+    once, before the next tick prunes the entry."""
+    return (
+        f"(CAST({entry} ->> 'run_id' AS uuid) = {run}.id AND {run}.status = 'in_progress'"
+        f" AND CAST({entry} ->> 'seen_activity_at' AS timestamptz) = {run_life_at_sql(run)})"
+    )
+
+
+def open_digest_from_sql(digest: str, entry: str) -> str:
+    """The FROM part of a read of the entries of the open digest of the
+    bound org: the strand *digest* of the kind :data:`DIGEST_REASON`, not
+    cleared, and one row for each entry *entry*. The tenant session binds
+    the org, so RLS shows only that org's digest."""
+    return (
+        f"pm_agent_run_strands {digest}"
+        f" CROSS JOIN LATERAL jsonb_array_elements("
+        f"coalesce({digest}.evidence -> 'runs', '[]'::jsonb)) {entry}"
+    )
+
+
+def in_open_digest_sql(run: str) -> str:
+    """True in SQL when an open digest holds the run *run* and still fits it
+    (:func:`digest_entry_fits_sql`). ONE text for the sweep, which never
+    nudges such a run, and for Needs attention, which never lists it twice."""
+    return (
+        f"EXISTS (SELECT 1 FROM {open_digest_from_sql('dg', 'de')}"
+        f" WHERE dg.reason = '{DIGEST_REASON}' AND dg.cleared_at IS NULL"
+        f" AND dg.organization_id = {run}.organization_id"
+        f" AND {digest_entry_fits_sql('de', run)})"
+    )
 
 
 # ── EOS-5 (task 5465): an early nudge for a quiet run that blocks open work ─

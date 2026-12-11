@@ -153,6 +153,14 @@ decides, and an empty list is nobody. :func:`code_open_allowed` is its one
 reader, and it also needs ``STUDIO_ORGS``. A flip in production is the gate
 ``enforcement-flip``.
 
+``STUDIO_FILE_UPLOAD_ORGS`` (STU-FILE, ``ai_studio_rows/STU-FILE.md``) has the
+same grammar and the same default. It opens the upload route of a ``file``
+field, ``POST /studio/packages/{id}/objects/{name}/files``. With the org off
+the list, the route answers 404 with no session and no body read.
+:func:`file_upload_allowed` is its one reader, and it also needs
+``STUDIO_ORGS``. A flip in production is the gate ``enforcement-flip``, after
+MT-1g-2 (the bucket) and the sweep of removed files.
+
 ``STUDIO_LOGO_ORGS`` (STU-LOGO, task 5588, dark by STU-LAND, task 5554) has the
 same grammar and the same default. It opens the logo routes of a Studio app:
 the read, the make and the upload. Each make buys one picture. With the org off
@@ -223,6 +231,17 @@ def documents_allowed(organization_id: str | None) -> bool:
     if not organization_id:
         return False
     listed = _parse_orgs(str(getattr(get_settings(), "studio_documents_orgs", "") or ""))
+    return "*" in listed or str(organization_id).strip().lower() in listed
+
+
+def file_upload_allowed(organization_id: str | None) -> bool:
+    """True when ``STUDIO_FILE_UPLOAD_ORGS`` holds the org, or holds ``*``, and
+    ``STUDIO_ORGS`` holds it too (STU-FILE). Default OFF. The one reader of
+    the setting. The org comes from the session, never from request input
+    (R5)."""
+    if not organization_id or not studio_allowed(organization_id):
+        return False
+    listed = _parse_orgs(str(getattr(get_settings(), "studio_file_upload_orgs", "") or ""))
     return "*" in listed or str(organization_id).strip().lower() in listed
 
 

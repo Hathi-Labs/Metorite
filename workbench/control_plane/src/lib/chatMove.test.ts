@@ -93,9 +93,9 @@ describe("rule E: the menu entry", () => {
 });
 
 describe("what travels", () => {
-  it("moves the words of a sent message, and never the note of its files", () => {
+  it("moves the words of a sent message, and offers no move for a message with files", () => {
     const sent = `Plan the launch\n\n${uploadNote([{ name: "a.pdf", path: "uploads/a.pdf" }])}`;
-    expect(moveWords(sent)).toBe("Plan the launch");
+    expect(moveWords(sent)).toBe("");
     expect(moveWords("  just words  ")).toBe("just words");
   });
 

@@ -393,7 +393,9 @@ def test_hitl_handler_emits_prompt_parks_then_returns_answer(monkeypatch):
     assert frame.get("name") == "user_input_requested"
     assert frame["value"]["question"] == "Pick one?"
     assert frame["value"]["choices"] == ["a", "b"]
-    assert frame["value"]["allowFreeform"] is False
+    # ASK-1 (task 5887): every ask_user card takes typed text, whatever the
+    # model asked, so words typed while it waits never sit unread.
+    assert frame["value"]["allowFreeform"] is True
 
 
 # ── Loop detection: identical repeated tool calls must trip CLEANLY ─────────

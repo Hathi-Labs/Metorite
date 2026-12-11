@@ -50,6 +50,8 @@ OA-9b hardening is BUILT (2026-10-28, "As built, OA-9b hardening" in §4.5). It 
 
 PERM-1b (task 5527, 2026-12-07, dark behind `PERM_READ_GRANT_ORGS`) amends the OA-7b hold. In a member's chat that read mail, a held pack keeps each platform read of its owner, and each write and send stays dropped. The owner said: "Those kinds of restrictions should not be there across the app." `agent_architecture.md` §12.2 item 35 owns the rule. D-number: requested in the PR.
 
+Task 6023 (2026-12-10, the same flag) amends the MCP rule of layer (b) and of `find_tools`. With the flag on, a mail pack loads in a run that holds a connected system. `_beside_mcp` refuses only where `tool_packs.mail_joins_connected` is False. `agent_architecture.md` §12.2 item 36 owns the rule.
+
 Task 2492 NARROWS the pack mark (2026-11-09, "Each call" in "As built, OA-7b"). Only a pack call whose answer can bring outside text marks the chat. A new `send_email` leaves the chat clear. `send_draft`, `schedule_send` and `manage_inbox` mark, because their answer can quote a draft or a mail. The map is `tool_packs.PACK_OUTSIDE_TEXT`, and the fence is `tests/unit/test_pack_outside_text.py`.
 
 Task 4053 is BUILT (2026-11-27). The map keys on the pair `(owner, tool)`, so two owners never share an entry. `tests/unit/test_pack_outside_text_digest.py` pins the source of each tool that does not always mark, and of the helpers that build its answer. An edit fails that test until a person classifies the tool again.
@@ -1013,6 +1015,7 @@ calls only.
 | The chat tool `read_attachment` (`attachment_tools.py`) | none: a tool call | yes |
 | The email text route `GET /email/attachments/{id}/text` (`attachment_text`), for `read_email_attachment` | 60 s | yes, inside a deadline of 55 s |
 | The reply drafter `draft_files._read_text`: the reply card, the composer and a rule draft | 10 s, 8 s and 20 s for all files | no (`ocr=False`) |
+| The Insights job `insights_job._read_file` (task 5644): a background batch | the batch, with text files only | no (`ocr=False`) |
 | The viewer text preview `table_preview.text_response` (FV-4): an OpenDocument text, never a scan | the 20 s of the parse | no (`ocr=False`) |
 
 A no-OCR read also uses the flag-off cache name. So it never writes a "no
@@ -1089,9 +1092,10 @@ waited there answered 504 before the gateway asked the provider.
 
 - The seccomp filter is a DENY list. It refuses each call that it names, and
   it passes each call that nobody named. The probes prove the calls in the
-  table, and no more. Condition 3 replaces this with an allow list.
+  table, and no more. Condition 3 replaces this with an allow list. **Closed
+  on 2026-12-11 (§4.1.2).**
 - A confined child can still read the Python and library dirs, which hold no
-  secret.
+  secret. **Closed on 2026-12-11 (§4.1.2).**
 - A Windows dev box runs the child unconfined, because Windows has no
   Landlock and no seccomp.
 
@@ -1110,10 +1114,176 @@ these three, and build none of them:
 3. **An allow list from a trace.** Trace the system calls of a real OCR read
    on the box, for a PDF scan and for an image. Build an allow list from
    that trace. Then review the deny list against it, or replace the deny
-   list with it.
+   list with it. **Built and reviewed on 2026-12-11 (§4.1.2).**
 
 Fence: `tests/unit/test_attachment_ocr.py`. Its Linux class
 `TestTheConfinement` runs on the Linux CI.
+
+#### 4.1.1 · C1 as built: a share for each organization
+
+**Status.** Built and dark, 2026-12-11, task 6040. No migration. The flag
+`ATTACHMENT_OCR` is unchanged and stays off. The flip is the owner's gate.
+
+Risk HIGH (a tenant key and concurrency). Gate AGENT-SAFE, because it is dark.
+
+**What changed.** The process has two child slots (`MAX_OCR_CHILDREN = 2`),
+and the pool for the blocking path has two workers. One organization holds at
+most one child (`MAX_OCR_PER_ORG = 1`). The organization is the bound tenant.
+
+`ocr_bounded` reads it from `acb_common.db.current_tenant()`, in the caller.
+It reads it before any hop to a pool thread. It is never a parameter and never
+request input (R5). A read with no bound tenant answers busy and starts no
+child.
+
+The count of an organization is released on every way out. These are an
+answer, a time kill, a cancel, a cancel in the slot wait and an exception.
+The 55 s worst case and the flag-off path do not change.
+
+**The worst case for a second organization.** It gets busy only when the same
+organization already scans, or when both slots run. A second read of the same
+organization answers busy at once. It does not wait the 3 s.
+
+**Capacity note for the flip task.** Two children can take both cores of the
+2-core box for 28 s. The box has no swap. Each child peaks near 874 MB and is
+capped at 1.5 GB. Each child is a child process of the gateway, so systemd counts
+its memory in the cgroup of `acb-gateway`. That unit has no `MemoryMax`. The
+`RLIMIT_AS` of 1.5 GB caps each child and does not cap the sum. When
+`MemAvailable` falls under `MEM_PRESSURE_PCT` (10 %), the watchdog
+(`deploy/hostinger/health-watchdog.sh`, task 5675) restarts the `acb-*` unit with
+the largest `MemoryCurrent`. That is the gateway, and the restart cuts the
+requests in flight of every organization. The flip task must measure the memory
+of the gateway cgroup with two children at work, and not only the load.
+
+**Fence.** `TestTheShare` in `tests/unit/test_attachment_ocr.py` (R7). Four
+mutations make it fail. They drop the share for each organization, read the
+organization from a parameter, skip the release on an exception, and set
+`MAX_OCR_CHILDREN` back to 1. A fifth skips the check for no tenant.
+
+**Verify.** `timeout 900 uv run pytest tests/unit/test_attachment_ocr.py -n 2 -q`
+
+#### 4.1.2 · C3 as built: an allow list for the parse
+
+**Status.** Built and dark, 2026-12-11, task 6040. No migration. The flag
+`ATTACHMENT_OCR` is unchanged and stays off. The flip is the owner's gate.
+
+Risk HIGH (the isolation of hostile bytes). Gate AGENT-SAFE, because it is dark.
+
+**The verdict of the review.**
+
+1. The deny list was too wide. It let 18 of the 23 dangerous calls of the probe
+   reach the kernel. Landlock or a limit then stopped some, such as `execve` and
+   `fork`. Nothing stopped others, such as `userfaultfd` and a mapping of new
+   code. A bug in a decoder could use those on the kernel.
+2. The child now parses inside an allow list of twelve calls. It cannot open a
+   file, start a thread or a process, make a socket, or map code.
+3. The trace also found a fault that stops the flip on its own. The telemetry
+   of onnxruntime crashed each read that took longer than about 9 seconds. It
+   is now off.
+
+**Two filters, and the kernel takes the stricter answer.** `confine` installs
+the deny list first, as before. Then the child loads its libraries and its
+models. It has read no byte of the file, so only our own pinned code runs
+there. `allow_only` installs the allow list last. Then the child reads the file.
+
+The load needs 28 calls, and some of them open files and map code. The parse
+needs 11. One list for both steps would keep the 28 while a hostile file runs.
+
+**The trace.** `strace -f` followed the real worker on `aroh-dev-1` (kernel 7.0,
+glibc 2.39, Python 3.12 and 3.13). It read 69 made-up files:
+
+- PNG and JPEG in each mode, with EXIF, ICC, XMP, transparency and a second
+  picture. Also an animated PNG, an interlaced one, and one that claims too
+  many pixels.
+- PDFs of 1, 15, 20 and 400 pages. Pictures in JPEG2000, JBIG2, CCITT,
+  LZW, DCT and Flate.
+- PDFs with 120 fonts, with built-in fonts, with a form, with a huge page, and
+  with RC4 and AES, with and without a password.
+- Cut files, and files with damaged bytes.
+
+Other runs ended by a time kill, a CPU kill and a memory limit at seven sizes.
+Inside the list, the kernel refused only these: the search of PDFium for system
+fonts, the source lines of a Python traceback, and one signal reset at the exit.
+Not one changed an answer. The worker of `main` and the new worker gave the same
+answer for 68 files. The worker of `main` crashed on the other one.
+
+**The twelve calls.**
+
+| Call | What passes | Why the parse needs it | Why that is safe |
+|---|---|---|---|
+| `read` | descriptor 0 | the bytes of the file | It reaches stdin alone. |
+| `write` | descriptors 1 and 2 | the answer | 1 is the pipe to the parent, and 2 is `/dev/null`. |
+| `mmap` | anonymous memory, no `PROT_EXEC` | memory for a page | No file maps, and no new code runs. |
+| `mprotect` | no `PROT_EXEC` | `malloc` under memory pressure (reasoned, not seen) | Data never turns into code. |
+| `munmap`, `brk`, `mremap` | any argument | memory | They act on the child alone, under `RLIMIT_AS`. |
+| `madvise` | `DONTNEED`, `FREE`, `HUGEPAGE` | `malloc` and numpy | Each is a hint. The others are refused. |
+| `futex` | the wait and wake forms | the lock of a C++ static | The requeue and priority forms had privilege bugs, and they are refused. |
+| `clock_gettime` | any argument | the soft deadline, on a box whose clock asks the kernel (reasoned) | It reads a clock. |
+| `exit`, `exit_group` | any argument | the end | They end the child. |
+
+**The dangerous calls, and why each one is out.**
+
+| Call | Who makes it | Verdict |
+|---|---|---|
+| `execve`, `fork`, `pipe2`, `wait4`, `chmod` | The telemetry of onnxruntime, in the load. It ran a shell for `blkid; hostname`. | Out. The telemetry is off. |
+| `clone`, `clone3` | The thread of the telemetry, in the load. | Out. A filter cannot read the flags of `clone3`. No thread starts after the load, so the question does not arise. |
+| `socket` | urllib3 asks for IPv6 when it loads. rapidocr imports it. | Out. The deny list refuses it in the load too. |
+| `openat`, the `stat` family, `readlink`, `getdents64` | Python, in the load. | Out in the parse. `_preload` imports each module that a read can need. |
+| `mmap` and `mprotect` with `PROT_EXEC` | The loader of libraries, in the load. | Out in the parse. |
+| `ioctl`, `fcntl`, `prctl` | Python and the libraries, in the load. | Out in the parse. No argument check is left to get wrong. |
+| `rt_sigaction`, `rt_sigreturn` | Python, when it exits. | Out. The child runs no handler, and an exploit can abuse `rt_sigreturn`. |
+| `ptrace`, `process_vm_readv`, `io_uring_setup`, `bpf`, `userfaultfd`, `keyctl`, `perf_event_open`, `unshare`, `memfd_create` | Nothing. | Out. |
+
+**A refused call answers EPERM. It does not kill the child.** A refused call
+does nothing in both cases. With EPERM, a library that can do without the call
+reads on, as PDFium does with no fonts. A call of another architecture kills
+the child.
+
+**It fails closed.** The child answers "unavailable" when the filter does not
+install, when one thread stays unbound, or on another machine than x86-64. Then
+it reads no byte. The member reads "I cannot read scanned files on this server".
+The parent logs `attachment_ocr.unavailable` as an error.
+
+**The telemetry.** The wheel of onnxruntime 1.30.0 reports to Microsoft by
+default, also on Linux. The confinement refused the shell, the device id and the
+socket. But the thread then crashed the child (SIGSEGV) about 9 seconds after
+the start, in 4 of 4 reads. With `ORT_DISABLE_TELEMETRY=1`, 0 of 2 reads crashed.
+The worker sets that switch before the import. The web reader
+(`web_reader_worker.py`) loads the same wheel and does not set it. That is a
+task of its own.
+
+**What Landlock adds.** It holds from before the load, and it does not depend on
+the list. The child can read the Python and library dirs only, write nowhere,
+and not use TCP. So a mistake in the list alone opens no file of the gateway.
+
+**The risk that is left.**
+
+- A bug of the kernel in one of the twelve calls. Keep the kernel of the box
+  current.
+- A hostile file can make the child write a false text. That text goes to the
+  assistant of the same organization, as each text of a stranger does. The
+  parent checks the shape of each line and stops at 4 MiB.
+- A hostile file can use the CPU and the memory of one child, up to its caps.
+- A new version of a library can need one more call or one more module. Then the
+  read fails and nothing opens. `TestTheReader` fails first, in CI.
+- A rare file can reach a module that no test file reached. The member reads that
+  the file did not read.
+- The load runs inside the deny list alone. A hostile wheel is out of scope here.
+- A Windows dev box has no filter.
+
+**What to check on the box (kernel 6.8).** The trace ran on kernel 7.0. Before
+the flip, run this as the user of the gateway. It reads three made-up pages and
+opens no customer file, no database and no network:
+
+`.venv/bin/python scripts/ocr_confine_probe.py`
+
+The last line must be `PASS`. It proves that the three pages read, that the child
+has one thread and two filters, and that 23 dangerous calls are refused.
+
+**Fence.** `tests/unit/test_attachment_ocr_allow_list.py` (R7). It fails when a
+call joins the list, when `main` reads the file before the list, when a parse
+opens a file, and when the deny list of the other children changes.
+
+**Verify.** `timeout 900 uv run pytest tests/unit/test_attachment_ocr_allow_list.py tests/unit/test_attachment_ocr.py tests/unit/test_web_reader_confine.py -n 2 -q`
 
 ### 4.2 OA-7: the email tool pack, and the pack mechanism
 
@@ -1366,7 +1536,9 @@ OA-5 §7 named OA-4 as the home of the rule (report `:324-326`). The owner chose
 - **`TOOL_PACKS`** is a comma list of pack slugs, or `*`. Empty means off.
 - **`TOOL_PACKS_ORGS`** lists the organization ids that may use packs, or `*`. Empty allows none.
 - **The one reader** is `acb_skills.tool_packs.packs_on(org)`. It fails closed.
-- **A pack follows its parent** (owner decisions "Inherit", 2026-11-04, task 1479). `packs_on` adds each pack of `tool_packs.FOLLOWS` wherever the list names its parent. `projects-reports` follows `projects-plan` (PJP-2), `projects-authority` follows `projects` (ALN-4), and `calendar-day` follows `projects` (CAL-1a, task 1675). See `project_planning.md` §3.3. So a new pack of an owner turns no tool off on a box with an explicit list. An admin who turns a parent family off for an agent turns its following pack off too (`with_followers`). Fence: `tests/unit/test_tool_packs_registry.py`.
+- **A pack follows its parent** (owner decisions "Inherit", 2026-11-04, task 1479). `packs_on` adds each pack of `tool_packs.FOLLOWS` wherever the list names its parent. `projects-reports` follows `projects-plan` (PJP-2), `projects-authority` follows `projects` (ALN-4), and `calendar-day` follows `projects` (CAL-1a, task 1675). `crm-forms` follows `crm-records` (CRM-M10 WF-6a, task 5905). See `project_planning.md` §3.3. So a new pack of an owner turns no tool off on a box with an explicit list. An admin who turns a parent family off for an agent turns its following pack off too (`with_followers`). Fence: `tests/unit/test_tool_packs_registry.py`.
+- **WF-6a: the `crm-forms` pack** (BUILT, 2026-12-10, task 5905, in review). It holds the 13 web form tools of `crm-assistant`, and it follows `crm-records`. So the merge turns it on in production, and the owner approves the merge. `crm_conversational.md`, "WF-6a build notes", owns the rules. Three rules are new here. The page of a part of an app can name its own surface (`AssistantFacts.surface`), and the Forms tab sends `crm-forms`. `Pack.quiet_on` names the surfaces where the words of a pack do not load it. `TURN_KEEPS` names the packs that the cap moves out last, while the page or an explicit act names them. The words of the turn win over the page. `CLOSES_WITH_ONE_PACK` names the owners whose hand-off closes while the run holds one of their packs. Fences: `tests/unit/test_crm_forms_pack.py` and `tests/unit/test_tool_packs_choice.py`.
+- **FORGE-W4: the `projects-agents` pack** (BUILT, 2026-12-11, task 5993, dark). It holds the four tools of the member's coding agents, and `metorite_forge.md` §11.5 owns them. `tool_packs.hidden_packs` hides it for each organization that `AGENT_CHAT_START_ORGS` does not name, also where `TOOL_PACKS` is `*`. For a named one it follows `projects`. `owner_packs` leaves it out, so it changes no hand-off. Fence: `tests/unit/test_agents_pack_off.py`.
 - **CAL-1a: the `calendar-day` pack** (BUILT, 2026-11-07, task 1675). The pack is NOT dark. It follows `projects`, and production's `TOOL_PACKS` names `projects`, so the pack is on at the next release. The main chat gets the day planner. The pack holds eight `skill_my_tasks` tools: `my_tasks_plan_day`, `my_tasks_replan_day`, `my_tasks_rollover`, `my_tasks_day_digest`, `my_tasks_set_one_thing`, `my_tasks_schedule`, `my_tasks_unschedule` and `my_tasks_list_schedule`. The owner is `projects-assistant`. Its `_agent_tools()` builds them, and its `_own_tools()` stays `skill_projects.__all__`, so the specialist and `own_tool_scope` do not change. The pack comes before `studio` in `PACKS`, so the cap drops `studio` first and this pack second. `REACH_MIN_TOOLS` is 9, so these eight tools do not count as a way to reach the owner. In a held chat the pack keeps its two reads and holds off its six writes (`egress.HELD_OFF_PACK_WRITES`). The Tasks assistant keeps all eight. Fences: `tests/unit/test_calendar_day_pack.py` and `tests/unit/test_calendar_day_held.py`.
 - **CAL-2: calendar settings in the `calendar-day` pack** (BUILT, 2026-11-07, task 1676). The pack holds ten tools now. The two new ones are `my_tasks_get_calendar_settings` (read only) and `my_tasks_update_calendar_settings`. They cover the calendar fields of `GET` and `PUT /tasks/settings` only: the standing instruction, the working hours, capacity, buffer, focus run, break, lunch, energy windows, auto rollover and time zone. The tools have no parameter for a model choice, a sync flag, `capture_dedup` or `day_templates`, and the strict tool refuses such an argument by name. The write has no card. It proposes first, as the planner does: `confirmed=False` writes nothing and returns the lines "Working hours: 9-17 -> 8-18", and `confirmed=True` saves only the fields given. Hour 0 stays 0. `REACH_MIN_TOOLS` is 11, so the ten tools still do not count as a way to reach the owner. In a held chat the pack holds off the write too (seven writes, two reads). The Tasks assistant does not get the tools. Fence: `tests/unit/test_calendar_settings_tools.py`.
 - **CAL-3: day rules in the `calendar-day` pack** (BUILT, 2026-11-07, task 1677). The pack holds fourteen tools now. The four new ones are `my_tasks_list_day_rules` (read only, numbered "1. Mon-Fri 8-11 focus 'Deep work'"), `my_tasks_add_day_rule`, `my_tasks_edit_day_rule` and `my_tasks_delete_day_rule`. They read and write `day_templates` of `/tasks/settings`. Each write proposes first (`confirmed=False` writes nothing and shows "Version: <token>"), applies only with that version (no version: refused, changed list: refused with nothing written, because a rule number is valid only for the list the member saw), checks the rule as the server normaliser does and refuses in text instead of dropping it, and edits by the number shown in the list. A write saves the whole list, so `PUT /tasks/settings` takes an optional `If-Match` header. The token is the sha256 hex of the canonical JSON (sorted keys) of the normalised list, and `GET` and `PUT` return it in `ETag`. With `If-Match` the server locks the member's row in the same transaction and answers 412 with nothing written when the token differs. With no header the write is as before, so the Calendar sheet is unchanged. The tool answers a 412 with "The day rules changed since I read them. Read the list again." `REACH_MIN_TOOLS` stays 11, and `tool_packs.REACH_NOT_WORK` names `calendar-day`, because a count cannot tell a pack of 14 tools from `projects-reports` with 11. In a held chat the pack holds off ten writes and keeps four reads. Fences: `tests/unit/test_day_rules_tools.py` and `tests/unit/test_day_rules_if_match_r8.py`.
@@ -3495,7 +3667,7 @@ These are the gaps that the retirement must close first.
 2. **A covered org.** Row K of §10.4. The run 5 report found the `projects` target in production `MAF_CODING_SCOPE` for three orgs on 2026-10-30. RSA-2 reads the scope on production again, read only, before any flip.
 3. **WhatsApp writes.** Row E of §10.4. The G2 record replaces no owner, so the specialist does each write of a WhatsApp turn (`acb_skills/tool_packs.py:2900-2933`).
 4. **A load past a cap.** `LOAD_NO_PATH`, `LOAD_PAST_CAP` and `LOAD_MADE_ROOM_HAND_OFF` send the work to the specialist today. With no specialist, a write that does not fit cannot run in that turn. The answer then tells the member what did not run, and that the next message can do it.
-5. **Email beside an MCP tool.** A pack of email never joins a run that holds a tool of a registry MCP server (`LOAD_BESIDE_MCP`, `acb_skills/tool_packs.py:4475`). Today the specialist takes that work. With no specialist, the answer is a plain sentence.
+5. **Email beside an MCP tool.** A pack of email never joins a run that holds a tool of a registry MCP server (`LOAD_BESIDE_MCP`, `acb_skills/tool_packs.py:4475`). Today the specialist takes that work. With no specialist, the answer is a plain sentence. Task 6023 closes this gap while `PERM_READ_GRANT_ORGS` names the org: the pack joins.
 6. **Runs that start no pack turn.** Item 4 of §10.3. A shared room, a delegated run and a run with no cards load no pack. Today the specialist does their app work. RSA-2 acts only in a run that holds a pack record. So these runs keep the specialist until RSA-3 moves them.
 7. **A family that an admin turned off.** `_load_disabled_skill_families` (def at `orchestrator/_tool_injection.py:653`, use at `:4912`) removes a pack, and the specialist then keeps that work. With no specialist, the work leaves the chat, as the admin asked. The pack is not offered, so `PackRun.refusal` and `PackRun._admit` never run for it, and no load fails. RSA-2 adds one path for this case (§10.7, point B4): `tool_packs.retired_off_line`, called from `executor._pack_left_block`. It puts one plain sentence in the context of the turn, and a named test proves it.
 8. **Instructions.** RSA-1 did not compare the instructions of each specialist with the rules of its packs. Each of `apps/agents/agent-crm/instructions.md`, `apps/agents/agent-projects/instructions.md` and `apps/agents/agent-email-assistant/instructions.md` needs that compare. RSA-2 lists each rule as carried, or as dropped with a reason.

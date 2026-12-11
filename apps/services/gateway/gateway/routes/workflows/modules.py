@@ -331,7 +331,7 @@ async def generate_module(
     prompt = body.prompt.strip()
     if body.current_code:
         prompt = (
-            f"Current module code:\n```python\n{body.current_code[:8000]}\n```\n\n"
+            f"Current module code:\n```python\n{body.current_code[:20_480]}\n```\n\n"
             f"Requested change: {prompt}"
         )
     messages.append({"role": "user", "content": prompt})

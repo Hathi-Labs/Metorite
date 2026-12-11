@@ -23,7 +23,9 @@ from gateway.routes.email.transport import attachments as m
 
 
 def test_download_uses_provider_session_not_a_raw_instantiate() -> None:
-    src = inspect.getsource(m._fetch_owned_attachment)
+    # EM-T14b-2: the one inner fetch of both callers holds the provider call.
+    src = inspect.getsource(m._bytes_of_row)
+    assert "_bytes_of_row(" in inspect.getsource(m._fetch_owned_attachment)
     assert "provider_session(" in src
     assert "_instantiate_provider" not in src, (
         "the attachment fetch went back to a raw provider instantiate — that "
