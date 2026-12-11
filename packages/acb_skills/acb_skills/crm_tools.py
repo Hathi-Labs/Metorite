@@ -3472,18 +3472,21 @@ async def crm_stage_dwell(days: int | None = None, page: int = 1, entity: str = 
                           pipeline: str = "") -> str:
     """How long deals sit in each stage (median and 90th percentile days),
     and the open deals past their stage's limit. Pass days to use one limit
-    for every stage instead. entity 'deals' or 'leads', or a pipeline's name,
-    counts recorded stays only."""
+    for every stage instead. entity 'leads', or a pipeline's name, gives those."""
     number = _page(page)
     ask: dict[str, Any] = {"days": days, "page": number, "page_size": LIST_PAGE}
     wanted = str(pipeline or "").strip()
     if wanted.lower() in _ALL_PIPELINES_WORDS:
         wanted = ""
-    if str(entity or "").strip() or wanted:
-        return await _stage_time(str(entity or "").strip().lower(), wanted, ask)
+    return await _stage_time(str(entity or "").strip().lower(), wanted, ask)
+
+
+async def _stage_dwell_old(ask: dict[str, Any]) -> str:
+    """The numbers of an org outside ``CRM_STAGE_TIME_ORGS``."""
     data = await _get("/crm/aggregate/stage-dwell", ask) or {}
     if data.get("reason"):
         return str(data["reason"])
+    number = ask["page"]
     lines = ["Days in each deal stage:"]
     for s in data.get("stages") or []:
         if not s.get("samples"):
@@ -3532,16 +3535,16 @@ async def _stage_time(entity: str, pipeline: str, ask: dict[str, Any]) -> str:
         if exc.code != STAGE_TIME_OFF:
             raise
         if kind == "deal" and not pipeline:
-            return await crm_stage_dwell(days=ask["days"], page=ask["page"])
+            return await _stage_dwell_old(ask)
         return ("The time in stage of leads, or of one pipeline, is not on for this CRM. "
-                "crm_stage_dwell with no entity and no pipeline gives all deals.")
+                "crm_stage_dwell with no input gives all deals.")
     if data.get("reason"):
         return str(data["reason"])
-    lines = [f"Days in each {kind} stage{where}. Only stays that ended, with both days "
+    lines = [f"Days in each {kind} stage{where}. Only visits that ended, with both days "
              "recorded, count:"]
     for s in data.get("stages") or []:
-        days = (f"median {s['median_days']} · p90 {s['p90_days']} over {s['samples']} stays"
-                if s.get("median_days") is not None else "too few recorded stays for a median")
+        days = (f"median {s['median_days']} · p90 {s['p90_days']} over {s['samples']} visits"
+                if s.get("median_days") is not None else "too few recorded visits for a median")
         limit = f" · limit {s['max_dwell_days']}" if s.get("max_dwell_days") else ""
         lines.append(f"- {s['name']}: {days}{limit}")
     if kind == "lead":

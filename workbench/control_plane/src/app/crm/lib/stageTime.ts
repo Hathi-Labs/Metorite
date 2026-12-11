@@ -12,7 +12,7 @@ export type StageTimeStage = {
   type: string;
   max_dwell_days: number | null;
   samples: number;
-  /** Null under 5 recorded stays. */
+  /** Null under 5 recorded visits. */
   median_days: number | null;
 };
 
@@ -23,6 +23,11 @@ export type StageTimeQuery = { entity: "deals" | "leads"; pipeline: string | nul
 /** "9 days" from a number of days. */
 export function medianLabel(days: number): string {
   return dwellLabel(days * 86_400) ?? "";
+}
+
+/** The one wording of a time that is past the warning days. */
+export function longerThanLimit(days: number): string {
+  return `Longer than the ${days}-day limit`;
 }
 
 const DEALS = "deals";
@@ -51,15 +56,16 @@ export function stagesShown(stages: StageTimeStage[]): StageTimeStage[] {
   return stages.filter((s) => s.median_days !== null || (s.type !== "won" && s.type !== "lost"));
 }
 
-/** The words of one stage. A median never shows without the stays that it is over. */
+/** The words of one stage. A median never shows without the visits that it is over. */
 export function stageTimeLine(stage: StageTimeStage): string {
-  if (stage.median_days === null) return "Not enough recorded stays yet";
-  return `${medianLabel(stage.median_days)} · ${stage.samples} stays`;
+  if (stage.median_days === null) return "Not enough recorded visits yet";
+  return `${medianLabel(stage.median_days)} · ${stage.samples} visits`;
 }
 
-/** "Limit 10 days", or "" for a stage with no warning days. */
+/** The warning days of a stage in words, or "" for a stage with none. */
 export function stageLimit(stage: StageTimeStage): string {
-  return stage.max_dwell_days ? `Limit ${medianLabel(stage.max_dwell_days)}` : "";
+  if (!stage.max_dwell_days) return "";
+  return pastLimit(stage) ? longerThanLimit(stage.max_dwell_days) : `Limit ${medianLabel(stage.max_dwell_days)}`;
 }
 
 /** True when the median of a stage is past its own warning days. */

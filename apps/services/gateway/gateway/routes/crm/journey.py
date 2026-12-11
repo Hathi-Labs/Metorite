@@ -35,11 +35,13 @@ They follow ``funnel.py``. Each one has a test in
 4. **How sure a time is.** ``basis`` has three values:
 
    * ``recorded``: the log, or the birth of a record made here, dates both ends.
+     The times of the Zoho history (``origin = 'zoho_history'``) are recorded.
    * ``estimated``: the start is the day that the record came in, and no move was
      recorded since. A row of the backfill (``origin = 'backfill_current'``)
      gives a date and no history, so its time is an estimate too.
    * ``unknown``: no date gives it. An imported record with no entry row has no
-     start, because the import day is never a date. A change of stage with no row
+     start, because the import day is never a date. Nor has a file import: its
+     entry row holds that day. A change of stage with no row
      in the log has none either, and no start is known for a record with more rows
      than ``pipeline.STAGE_LOG_MOST``. ``seconds`` is then null.
 
@@ -50,8 +52,8 @@ They follow ``funnel.py``. Each one has a test in
    A lead in a Won stage that is no deal yet is ``now`` too.
 6. **The usual time** (CRX 5b, task 6112). For an org on ``CRM_STAGE_TIME_ORGS``,
    the item that is ``now`` holds the median of the recorded stays in that stage
-   and pipeline (``stage_time.py``), and the warning days that it passed. A time
-   that is not known passes no limit. Fence: ``test_crm_stage_time_r8.py``.
+   and pipeline (``stage_time.py``), and the warning days that it passed. Only
+   a ``recorded`` time passes a limit: an estimate cannot say it. Fence: ``test_crm_stage_time_r8.py``.
 
 Fences: ``tests/unit/test_crm_journey_strip_r8.py`` (R8).
 """
@@ -83,6 +85,7 @@ from gateway.routes.crm.flags import require_journey_strip, stage_time_allowed
 from gateway.routes.crm.pipeline import (
     ENTITY_TYPES,
     ORIGIN_BACKFILL,
+    ORIGIN_LIVE,
     STAGE_LOG_MOST,
     stage_log,
 )
@@ -221,7 +224,11 @@ def _same(a: _Stage, b: _Stage) -> bool:
 
 
 def _born(record: Any, entry: Any) -> datetime | None:
-    """When the record came in (rule 1 of ``funnel.py``)."""
+    """When the record came in, or None. The day of an import is no such day. The
+    ``entered`` row of a file import holds that day. One from Zoho does not."""
+    if getattr(record, "source", None) == "import" and (
+            entry is None or entry.origin == ORIGIN_LIVE):
+        return None
     if entry is not None:
         return entry.changed_at
     if getattr(record, "ext_source", None) or getattr(record, "zoho_id", None):
@@ -320,7 +327,7 @@ async def _usual(db: Any, item: JourneyItem, entity: Entity, record: Any) -> Non
     if found.time is not None and found.time.p50 is not None:
         item.usual = JourneyUsual(
             median_days=round(found.time.p50 / 86_400, 1), samples=found.time.samples)
-    if found.limit_days and item.seconds is not None \
+    if found.limit_days and item.basis == RECORDED and item.seconds is not None \
             and item.seconds > found.limit_days * 86_400:
         item.past_limit_days = found.limit_days
 

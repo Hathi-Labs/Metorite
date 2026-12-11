@@ -16,9 +16,11 @@ A stay
 A stay is one visit to a stage that **ended** with a move in the log.
 
 1. **Both days are recorded.** A stay starts at the row before the move, or at
-   the birth of a record that was made here. An import day is never a start. A
-   stay that starts at an ``entered`` row counts only for a live row. A row of
-   the backfill or of the Zoho history is no start. The row before has to name the stage that the move leaves. If not, a change was not recorded.
+   the birth of a record that was made here. A move from the Zoho history, and
+   the first day that it gives, count: Zoho recorded them (1b). An import day is
+   never a start, so no ``entered`` row of a file import is one. Nor is a row of
+   the backfill. The row before has to name the stage that the move leaves. If
+   not, a change was not recorded.
 2. **The stage.** The id decides. The name decides for a row with no id, or
    with an id that names no stage now.
 3. **The pipeline.** It is the one that the row before names, else the one of the
@@ -44,9 +46,11 @@ from gateway.routes.crm.core import (
     EVENT_ENTERED,
     Entity,
     default_deal_pipeline_sql,
+    default_pipeline_id,
     load_row,
 )
-from gateway.routes.crm.pipeline import ENTITY_TYPES, ORIGIN_LIVE
+from gateway.routes.crm.flags import stage_edit_allowed
+from gateway.routes.crm.pipeline import ENTITY_TYPES, ORIGIN_LIVE, ORIGIN_ZOHO
 from sqlalchemy import text
 
 #: The ``detail.code`` of the 404 of an org off ``CRM_STAGE_TIME_ORGS``.
@@ -106,9 +110,10 @@ def _stays_sql(entity: Entity, pipeline: str | None, one_stage: bool) -> str:
         "ORDER BY q.changed_at DESC, (q.event <> :entered) DESC, q.id DESC LIMIT 1) p ON true "
         "WHERE m.organization_id = CAST(:org AS uuid) AND m.entity_type = :kind "
         "AND m.event = 'move' "
-        "AND CASE WHEN p.id IS NULL THEN "
-        "COALESCE(r.ext_source, '') = '' AND r.zoho_id IS NULL "
-        "WHEN p.event = :entered AND p.origin IS DISTINCT FROM :live "
+        "AND CASE WHEN p.id IS NULL THEN COALESCE(r.ext_source, '') = '' "
+        "AND r.zoho_id IS NULL AND r.source IS DISTINCT FROM 'import' "
+        "WHEN p.event = :entered AND p.origin IS DISTINCT FROM :zoho "
+        "AND (p.origin IS DISTINCT FROM :live OR r.source = 'import') "
         "THEN false "
         "WHEN p.to_status_id IS NOT NULL AND m.from_status_id IS NOT NULL "
         "THEN p.to_status_id = m.from_status_id "
@@ -128,7 +133,7 @@ async def stage_times(
     :data:`NO_PIPELINE`, or None for all of them."""
     bound = {
         "org": current_tenant(), "kind": ENTITY_TYPES[entity.slug],
-        "entered": EVENT_ENTERED, "live": ORIGIN_LIVE,
+        "entered": EVENT_ENTERED, "live": ORIGIN_LIVE, "zoho": ORIGIN_ZOHO,
     }
     if pipeline not in (None, NO_PIPELINE):
         bound["pipeline"] = pipeline
@@ -154,8 +159,8 @@ async def known_pipeline(db: Any, entity: Entity, pipeline: str) -> bool:
 
 
 async def lanes(db: Any, entity: Entity, pipeline: str | None) -> list[Any]:
-    """The stages to list, in the order of the organization, with the warning
-    days of a deal stage (CRM-M3b). With a pipeline: its own stages."""
+    """The stages to list, in the order of the board (``funnel.py``), with the
+    warning days of a deal stage (CRM-M3b). With a pipeline: its own stages."""
     deal = entity.slug == DEALS.slug
     named = pipeline not in (None, NO_PIPELINE)
     members = _MEMBERS[entity.slug]
@@ -166,11 +171,15 @@ async def lanes(db: Any, entity: Entity, pipeline: str | None) -> list[Any]:
         f"{'JOIN' if named else 'LEFT JOIN'} {members} ps ON ps.status_id = s.id "
         f"AND ps.organization_id = s.organization_id AND ps.pipeline_id = {at} "
     ) if named or deal else ""
+    # CRM-M3c: the own order of a deal pipeline that is not the default.
+    own = named and deal and stage_edit_allowed(current_tenant()) \
+        and pipeline != await default_pipeline_id(db)
+    order = "ps.position, " if own else ""
     return list((await db.execute(
         text(
             f"SELECT s.id, s.name, s.type, s.hidden, {limit} AS max_dwell_days "
             f"FROM {entity.status_table} s {join}"
-            "WHERE s.organization_id = CAST(:org AS uuid) ORDER BY s.position, s.name"),
+            f"WHERE s.organization_id = CAST(:org AS uuid) ORDER BY {order}s.position, s.name"),
         {"org": current_tenant(), **({"pipeline": pipeline} if named else {})},
     )).fetchall())
 

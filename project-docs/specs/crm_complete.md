@@ -635,8 +635,8 @@ recorded says so in words. No slice needs a migration. A slice that finds that i
 - **Why:** "12 days" means nothing with no measure beside it.
 - **A member can then:** see "median here is 9 days" on the stage of now, and a mark when a deal stays too long.
 - **Today:** `aggregate.py` `GET /crm/aggregate/stage-dwell` gives the median of each deal stage, with samples. It gives none for leads, and it counts moves of all pipelines. The warning days are `max_dwell_days`, for each pipeline (CRM-M3b).
-- **Change:** the read takes `entity` and `pipeline_id`. `routes/crm/stage_time.py` owns the rules: a stay counts when it ended and both days are recorded. The item of now in the journey holds the median from 5 stays up, and the warning days that the deal passed. The time-in-stage card in Reports lists each stage.
-- **Chat:** no new tool. `get_timeline` says the median of the stage of now. `crm_stage_dwell` takes `entity` and `pipeline`.
+- **Change:** the read takes `entity` and `pipeline_id`. `routes/crm/stage_time.py` owns the rules: a stay counts when it ended and both days are recorded. A time of the Zoho history (1b) is recorded. The day of an import, and a row of the backfill, are not. The item of now in the journey holds the median from 5 stays up, and the warning days that a recorded time passed. The time-in-stage card in Reports lists each stage.
+- **Chat:** no new tool. `get_timeline` says the median of the stage of now. `crm_stage_dwell` reads the same numbers, and takes `entity` and `pipeline`. With the flag off it reads the numbers of before.
 - **Files:** `stage_time.py`, `aggregate.py`, `journey.py`, `JourneyStrip.tsx`, `StageTime.tsx`. **Fences:** `test_crm_stage_time_r8.py` (R8), `test_crm_stage_time_tool.py`, `crmStageTime.test.ts`.
 - **Must not:** change the answer for a caller that sends no new input.
 - **Done when:** the median on the strip equals the one of `stage-dwell` for the same stage and pipeline. The median of 4c is another number: the days from the step before.

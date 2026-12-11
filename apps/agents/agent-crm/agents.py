@@ -1005,7 +1005,7 @@ def _journey_usual(item: dict[str, Any]) -> str:
     usual = item.get("usual")
     if isinstance(usual, dict) and usual.get("median_days") is not None:
         said.append(f"the median in this stage is {usual['median_days']} days, over "
-                    f"{usual.get('samples')} recorded stays that ended")
+                    f"{usual.get('samples')} recorded visits that ended")
     if item.get("past_limit_days"):
         said.append(f"past its limit of {item['past_limit_days']} days")
     return f" ({', '.join(said)})" if said else ""

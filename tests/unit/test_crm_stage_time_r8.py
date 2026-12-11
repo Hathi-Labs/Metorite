@@ -98,15 +98,16 @@ async def test_under_five_stays_there_is_no_number(s) -> None:
 
 async def test_only_recorded_stays_count(s) -> None:
     meets(s, s.machines)
-    # The import day is no start, and nor is a row of the backfill.
+    # The import day is no start, and nor is a row of the backfill. An entry
+    # row of a file import holds the import day, and a file has no other id.
     s.deal("imported", "Meet 1 > Quote 29", s.machines, log="moves", imported=True)
     backfilled = s.deal("backfilled", "Meet 1", s.machines, log="backfill", imported=True)
-    zoho = s.deal("zoho", "Meet 1", s.machines, log="none", imported=True)
-    s.row("deal", zoho, "Meet", 1, event="entered", origin="zoho_history",
-          to_id=s.stage_id("Meet"), pipeline=s.machines)
+    s.deal("file", "Meet 1 > Quote 29", s.machines)
+    s.deal("file2", "Meet 1 > Quote 29", s.machines, log="moves")
+    s.one("UPDATE crm_deals SET source = 'import' WHERE name LIKE 'file%'")
     # A gap: the row before put it in Trial, and the move leaves Meet.
     gap = s.deal("gap", "Trial 1", s.machines)
-    for deal in (backfilled, zoho, gap):
+    for deal in (backfilled, gap):
         s.row("deal", deal, "Quote", 29, from_="Meet", pipeline=s.machines,
               from_id=s.stage_id("Meet"), to_id=s.stage_id("Quote"))
     seen = await dwell(s, entity="deals", pipeline_id=s.machines)
@@ -115,6 +116,56 @@ async def test_only_recorded_stays_count(s) -> None:
     # The next stay of an imported deal has both its days.
     s.deal("later", "Meet 1 > Quote 10 > Trial 13", s.machines, log="moves", imported=True)
     assert (await dwell(s, entity="deals", pipeline_id=s.machines))["Quote"][0] == 1
+
+
+async def test_the_times_of_the_zoho_history_count(s) -> None:
+    """A deal of the import, as ``zoho_history.py`` leaves it: the true first day
+    and the true moves. It was imported on day 25."""
+    from gateway.routes.crm import pipeline
+    from gateway.routes.crm.core import DEALS
+
+    assert pipeline.ORIGIN_ZOHO == "zoho_history" and DEALS.slug == "deals"
+    for n, days in enumerate(STAYS):
+        deal = s.deal(f"Z{n}", f"Meet 1 > Quote {1 + days}", s.machines, log="none",
+                      imported=True, made=25)
+        s.one("UPDATE crm_deals SET source = 'import' WHERE id = CAST(:d AS uuid)", d=deal)
+        s.row("deal", deal, "Meet", 1, event="entered", origin="zoho_history",
+              to_id=s.stage_id("Meet"), pipeline=s.machines)
+        s.row("deal", deal, "Quote", 1 + days, from_="Meet", origin="zoho_history",
+              from_id=s.stage_id("Meet"), to_id=s.stage_id("Quote"), pipeline=s.machines)
+    assert (await dwell(s, entity="deals", pipeline_id=s.machines))["Meet"] == (5, 6.0, 15.2)
+    items = (await read(s, "deal", deal))["items"]
+    assert [(i["basis"], i["seconds"], i["note"]) for i in items] == [
+        ("recorded", 20 * 86_400, None), ("recorded", 9 * 86_400, None)]
+    # A move here after the switch ends a stay that Zoho started.
+    s.row("deal", deal, "Trial", 24, from_="Quote", pipeline=s.machines,
+          from_id=s.stage_id("Quote"), to_id=s.stage_id("Trial"))
+    assert (await dwell(s, entity="deals", pipeline_id=s.machines))["Quote"][0] == 1
+
+
+async def test_the_day_of_a_file_import_is_not_recorded_on_the_strip(s) -> None:
+    for log in ("full", "moves"):
+        deal = s.deal(log, "Meet 1 > Quote 11", s.machines, log=log)
+        s.one("UPDATE crm_deals SET source = 'import' WHERE id = CAST(:d AS uuid)", d=deal)
+        items = (await read(s, "deal", deal))["items"]
+        assert [(i["stage"], i["at"] is None, i["basis"]) for i in items] == [
+            ("Meet", True, "unknown"), ("Quote", False, "recorded")]
+        assert "imported" in items[0]["note"]
+
+
+async def test_the_stages_are_in_the_order_of_the_board(s, monkeypatch) -> None:
+    ask = {"entity": "deals", "pipeline_id": s.machines}
+    plain = list(await dwell(s, **ask))
+    for place, name in enumerate(reversed(plain)):
+        s.one("UPDATE crm_pipeline_stages SET position = :n WHERE pipeline_id = "
+              "CAST(:p AS uuid) AND status_id = (SELECT id FROM crm_deal_statuses WHERE "
+              "name = :name AND organization_id = CAST(:o AS uuid))",
+              n=place, p=s.machines, name=name, o=s.a)
+    s.sales()
+    assert list(await dwell(s, **ask)) == plain
+    monkeypatch.setattr(get_settings(), "crm_pipelines_orgs", "*", raising=False)
+    monkeypatch.setattr(get_settings(), "crm_stage_edit_orgs", "*", raising=False)
+    assert list(await dwell(s, **ask)) == plain[::-1]
 
 
 async def test_the_birth_of_a_record_made_here_is_a_start(s) -> None:
@@ -166,6 +217,7 @@ async def test_a_record_with_no_pipeline(s) -> None:
 
 async def test_the_warning_days_of_the_stage(s) -> None:
     over = s.deal("over", "Meet 10", s.machines)
+    guess = s.deal("guess", "Meet 10", s.machines, log="none")
     under = s.deal("under", "Meet 25", s.machines)
     unknown = s.deal("unknown", "Meet 1", s.machines, log="none", imported=True)
     # No warning days: no mark (the default of the owner).
@@ -174,7 +226,8 @@ async def test_the_warning_days_of_the_stage(s) -> None:
           "pipeline_id = CAST(:p AS uuid) AND status_id = CAST(:s AS uuid)",
           p=s.machines, s=s.stage_id("Meet"))
     assert (await now_item(s, "deal", over))["past_limit_days"] == 10
-    for deal in (under, unknown):
+    # A time that is an estimate, or not known, passes no limit.
+    for deal in (under, unknown, guess):
         assert "past_limit_days" not in await now_item(s, "deal", deal)
     # A deal that is won is not in a stage now.
     won = await now_item(s, "deal", s.deal("won", "Meet 1 > Won 2", s.machines))

@@ -36,27 +36,27 @@ const view = (stages: StageTimeStage[]) =>
 
 describe("the stage of now on the strip", () => {
   it("says the median with the stays that it is over", () => {
-    expect(cellUsual(item({ usual }))).toBe("Median 9 days · 12 recorded stays");
-    expect(cellUsual(item({ usual, now: false }))).toBe("");
-    expect(cellUsual(item())).toBe("");
+    expect(cellUsual(item({ usual }))).toEqual({ median: "Median 9 days", visits: "12 visits" });
+    expect(cellUsual(item({ usual, now: false }))).toBeNull();
+    expect(cellUsual(item())).toBeNull();
   });
   it("marks a deal past its limit, and draws both", () => {
-    expect(cellMarks(item({ past_limit_days: 10 }))).toEqual([{ text: "Past the 10-day limit", tone: "warning" }]);
+    expect(cellMarks(item({ past_limit_days: 10 }))).toEqual([{ text: "Longer than the 10-day limit", tone: "warning" }]);
     const draw = (i: JourneyItem) =>
       renderToStaticMarkup(createElement(JourneyView, { journey: { lead: null, deal: null, items: [i] }, entity: "deals" }));
     const html = draw(item({ usual, past_limit_days: 10 }));
-    expect(html).toContain("Median 9 days · 12 recorded stays");
-    expect(html).toContain("Past the 10-day limit");
+    expect(html).toMatch(/title="From 12 visits that ended">Median 9 days<span class="sr-only @lg:not-sr-only"> · (<!-- -->)?12 visits/);
+    expect(html).toContain("Longer than the 10-day limit");
     expect(draw(item())).not.toMatch(/Median|limit/);
   });
 });
 
 describe("the words of the card", () => {
   it("shows no number with too few stays", () => {
-    expect(stageTimeLine(stage())).toBe("9 days · 12 stays");
-    expect(stageTimeLine(stage({ median_days: null, samples: 4 }))).toBe("Not enough recorded stays yet");
+    expect(stageTimeLine(stage())).toBe("9 days · 12 visits");
+    expect(stageTimeLine(stage({ median_days: null, samples: 4 }))).toBe("Not enough recorded visits yet");
     const html = view([stage({ median_days: null, samples: 4 })]);
-    expect(html).toContain("No stage has 5 recorded stays yet");
+    expect(html).toContain("No stage has 5 recorded visits yet");
     expect(html).not.toContain("<li");
   });
   it("hides a closing stage with no median", () => {
@@ -68,7 +68,7 @@ describe("the words of the card", () => {
     expect(stageLimit(stage())).toBe("");
     expect(pastLimit(stage())).toBe(false);
     expect(pastLimit(stage({ max_dwell_days: 8 }))).toBe(true);
-    expect(view([stage({ max_dwell_days: 8 })])).toContain("Over: limit 8 days");
+    expect(view([stage({ max_dwell_days: 8 })])).toContain("Longer than the 8-day limit");
     expect(view([stage({ max_dwell_days: 10 })])).toContain("Limit 10 days");
   });
   it("says hours and one day", () => {
@@ -110,6 +110,11 @@ describe("the wiring", () => {
     await api.getStageTime({ entity: "leads", pipeline: "l1" });
     vi.unstubAllGlobals();
     expect(fetch.mock.calls[0]?.[0 as never]).toBe("/api/crm/aggregate/stage-dwell?entity=leads&pipeline_id=l1");
+  });
+  it("says in the wide row how many cells are out of view", () => {
+    const strip = read("./JourneyStrip.tsx");
+    expect(strip).toContain("`${out.before} earlier` : `${out.after} later`");
+    expect(strip).toMatch(/<span className="hidden @lg:inline-flex">\s*<Button/);
   });
   it("shows only with the flag of the server", () => {
     expect(read("../page.tsx")).toContain("stageTime={stageTimeFlag ?");

@@ -8,7 +8,8 @@
  *
  * Interaction: a member opens a deal and sees each stage that it went through,
  * from its first day as a lead, with the time in each one. A press on "Open the
- * lead" shows that lead.
+ * lead" shows that lead. On a wide page, "9 earlier" scrolls back to the cells that
+ * are out of view.
  *
  * A panel and a phone show the last cells, and fold the earlier ones. A wide page
  * shows each cell in one row that scrolls (container query, so no measuring).
@@ -88,15 +89,31 @@ export function JourneyView({
   // A wide page shows one row that scrolls. It opens at the end, at "Now", also
   // when the panel grows into the wide page.
   const row = useRef<HTMLOListElement>(null);
+  // The cells that are out of view in that row, so its header can say so.
+  const [out, setOut] = useState({ before: 0, after: 0 });
   useEffect(() => {
     const el = row.current;
     if (!el || typeof ResizeObserver === "undefined") return;
+    const count = () => {
+      const box = el.getBoundingClientRect();
+      const cells = [...el.children].map((c) => c.getBoundingClientRect());
+      setOut({
+        before: cells.filter((c) => c.right <= box.left + 1).length,
+        after: cells.filter((c) => c.left >= box.right - 1).length,
+      });
+    };
     const seen = new ResizeObserver(() => {
       el.scrollLeft = el.scrollWidth;
+      count();
     });
     seen.observe(el);
-    return () => seen.disconnect();
+    el.addEventListener("scroll", count, { passive: true });
+    return () => {
+      seen.disconnect();
+      el.removeEventListener("scroll", count);
+    };
   }, [items.length]);
+  const page = (by: number) => row.current?.scrollBy({ left: by * row.current.clientWidth });
   const other = journey ? otherRecord(journey, entity) : null;
   const notes = journeyNotes(items);
   const empty = notes.length === 0 ? emptyLine(items, entity) : null;
@@ -112,6 +129,18 @@ export function JourneyView({
           <Button variant="ghost" size="sm" className="@lg:hidden" aria-expanded={open} onClick={() => setOpen(!open)}>
             {open ? "Show fewer" : `Show ${folds} earlier`}
           </Button>
+        )}
+        {out.before + out.after > 0 && (
+          <span className="hidden @lg:inline-flex">
+            <Button
+              variant="ghost"
+              size="sm"
+              icon={out.before ? "ChevronLeft" : "ChevronRight"}
+              onClick={() => page(out.before ? -1 : 1)}
+            >
+              {out.before ? `${out.before} earlier` : `${out.after} later`}
+            </Button>
+          </span>
         )}
         {other && onOpen && (
           <Button variant="ghost" size="sm" onClick={() => onOpen(other.entity, other.id)}>
@@ -201,7 +230,13 @@ function Cell({ item, folded }: { item: JourneyItem; folded: boolean }) {
         </p>
       ))}
       {line && <p className="text-xs text-muted-foreground">{line}</p>}
-      {usual && <p className="text-xs text-muted-foreground">{usual}</p>}
+      {usual && (
+        // A narrow cell has no place for the count. It is on hover, and read aloud.
+        <p className="text-xs text-muted-foreground" title={`From ${usual.visits} that ended`}>
+          {usual.median}
+          <span className="sr-only @lg:not-sr-only"> · {usual.visits}</span>
+        </p>
+      )}
     </li>
   );
 }

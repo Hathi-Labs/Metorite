@@ -39,8 +39,8 @@ export default function StageTime({ pipelineId }: { pipelineId: string | null })
   return (
     <Block
       title="Time in stage"
-      blurb="The median time in each stage."
-      method="The median of the stays that ended, with both days recorded. Imported and estimated times do not count. A stage shows a median from 5 stays."
+      blurb="The median time in each stage, for the ones that moved on."
+      method="The median of the visits that ended, with both days recorded. An import day and an estimated time do not count. A stage shows a median from 5 visits."
     >
       <div className="mb-4">
         <SelectButton
@@ -82,7 +82,7 @@ export function StageTimeView({
   if (!body.stages.some((s) => s.median_days !== null)) {
     return (
       <p className="py-6 text-center text-xs text-muted-foreground">
-        No stage has 5 recorded stays yet. A stay counts when a record leaves the stage.
+        No stage has 5 recorded visits yet. A visit counts when a record leaves the stage.
       </p>
     );
   }
@@ -106,7 +106,7 @@ export function StageTimeView({
             {stageLimit(stage) && (
               <span className="block">
                 {pastLimit(stage) && <Icon name="AlertTriangle" className="mr-1 inline-block h-3 w-3 align-[-1px] text-warning" />}
-                {pastLimit(stage) ? `Over: ${stageLimit(stage).toLowerCase()}` : stageLimit(stage)}
+                {stageLimit(stage)}
               </span>
             )}
           </span>

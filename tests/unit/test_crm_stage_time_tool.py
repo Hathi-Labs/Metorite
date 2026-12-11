@@ -42,11 +42,20 @@ def _gateway(monkeypatch: pytest.MonkeyPatch, off: bool = False) -> list[dict[st
     return calls
 
 
-async def test_with_no_new_input_the_request_is_the_one_of_before(monkeypatch) -> None:
+async def test_a_plain_question_reads_the_recorded_visits(monkeypatch) -> None:
     calls = _gateway(monkeypatch)
-    said = await _T.crm_stage_dwell()
-    assert "over 12 departures" in said
+    said = await _T.crm_stage_dwell(days=7)
+    assert len(calls) == 1
+    assert calls[0]["params"]["entity"] == "deals" and str(calls[0]["params"]["days"]) == "7"
+    assert "Meet: median 9.0 · p90 14.0 over 12 visits" in said and "departures" not in said
+
+
+async def test_with_the_flag_off_a_plain_question_is_the_one_of_before(monkeypatch) -> None:
+    calls = _gateway(monkeypatch, off=True)
+    said = await _T.crm_stage_dwell(page=2)
+    assert said.startswith("Days in each deal stage:") and "over 12 departures" in said
     assert set(calls[-1]["params"]) <= {"days", "page", "page_size"}
+    assert str(calls[-1]["params"]["page"]) == "2"
 
 
 async def test_leads_and_a_pipeline_by_name(monkeypatch) -> None:
@@ -54,9 +63,9 @@ async def test_leads_and_a_pipeline_by_name(monkeypatch) -> None:
     said = await _T.crm_stage_dwell(entity="leads", pipeline="website")
     assert calls[-1]["params"]["entity"] == "leads" and calls[-1]["params"]["pipeline_id"] == "l1"
     assert "Days in each lead stage in Website" in said and "both days recorded" in said
-    assert "Meet: median 9.0 · p90 14.0 over 12 stays" in said
+    assert "Meet: median 9.0 · p90 14.0 over 12 visits" in said
     # Too few stays: no number.
-    assert "Quote: too few recorded stays" in said and "over 2" not in said
+    assert "Quote: too few recorded visits" in said and "over 2" not in said
     assert "past their limit" not in said
     said = await _T.crm_stage_dwell(pipeline="Service")
     assert calls[-1]["params"]["entity"] == "deals" and calls[-1]["params"]["pipeline_id"] == "d2"
@@ -84,7 +93,7 @@ def test_the_journey_line_says_the_median_and_the_limit() -> None:
             "basis": "recorded", "usual": {"median_days": 9.0, "samples": 14},
             "past_limit_days": 10}
     said = module._journey_text({"items": [item]})
-    assert "NOW (the median in this stage is 9.0 days, over 14 recorded stays that ended, " \
+    assert "NOW (the median in this stage is 9.0 days, over 14 recorded visits that ended, " \
            "past its limit of 10 days)" in said
     plain = {k: v for k, v in item.items() if k not in ("usual", "past_limit_days")}
     assert module._journey_text({"items": [plain]}).endswith("so far, NOW.")
