@@ -20,6 +20,7 @@ Fence: ``tests/unit/test_attachment_old_office.py``.
 """
 from __future__ import annotations
 
+import contextlib
 import datetime
 import io
 import re
@@ -196,11 +197,15 @@ _DURATION = 16
 
 
 def _mark_hours(source: Any) -> None:
-    """Make a total of hours its own kind of cell. ``xlrd`` calls it a date."""
-    for xf in source.xf_list:
-        form = source.format_map.get(xf.format_key)
-        if form is not None and _ELAPSED.search(form.format_str):
-            source._xf_index_to_xl_type_map[xf.xf_index] = _DURATION
+    """Make a total of hours its own kind of cell. ``xlrd`` calls it a date.
+
+    A built-in format of Excel in Chinese, Japanese, Korean or Thai has no text.
+    A fault here leaves the dates as ``xlrd`` gives them, and the file reads."""
+    with contextlib.suppress(Exception):
+        for xf in source.xf_list:
+            form = source.format_map.get(xf.format_key)
+            if form is not None and form.format_str and _ELAPSED.search(form.format_str):
+                source._xf_index_to_xl_type_map[xf.xf_index] = _DURATION
 
 
 def _xls_row(sheet: Any, number: int, datemode: int) -> list[str]:
@@ -263,6 +268,8 @@ _ROW_END = 0x1D
 _TTP = b"\x17\x24\x01"
 #: ``sprmCFRMarkDel``: the run is a deletion that Word still tracks.
 _MARK_DEL = 0x0800
+#: The same on a whole piece, in the short form (``Prm0``): property 0x41 with 1.
+_PIECE_DEL = 0x0100 | 0x41 << 1
 #: The size of the value of a property, by the top bits of its number. Type 6
 #: starts with its own size.
 _SPRM_SIZES = (1, 1, 2, 4, 2, 2, 0, 3)
@@ -355,7 +362,8 @@ def _doc_parts(
         else:
             raw = bytes(word[where:where + 2 * chars])
         prop = _u16(plc, 4 * (count + 1) + 8 * i + 6)
-        if prop & 1 and prop >> 1 < len(props) and _deleted(props[prop >> 1]):
+        if prop == _PIECE_DEL or (
+                prop & 1 and prop >> 1 < len(props) and _deleted(props[prop >> 1])):
             raw = _DELETED * len(raw)  # a fast save puts the mark on the piece
         units += raw
         if len(raw) < 2 * chars or stopped:

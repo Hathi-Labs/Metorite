@@ -108,6 +108,18 @@ class TestAWorkbook:
         got = _read(ob.xls([("S", [hours])]), ".xls")
         assert got.text.endswith("A1\t25:30\t30:00\t12:00\t2400:00\t-12:00\t24:00:09")
 
+    def test_a_built_in_date_of_asia_has_no_format_text(self) -> None:
+        """Excel in Japanese writes format 31 with no FORMAT record."""
+        rows: list[list[object]] = [[("date", 45000.0), ("hours", 1.25)]]
+        got = _read(ob.xls([("S", rows)], formats=(0, 31, 164)), ".xls")
+        assert got.text.endswith("A1\t2023-03-15\t30:00")
+
+    def test_a_fault_of_the_hours_keeps_the_dates(self) -> None:
+        ao._mark_hours(object())  # no book of xlrd: nothing raises
+        source = SimpleNamespace(xf_list=[SimpleNamespace(format_key=1, xf_index=1)],
+                                 format_map={1: SimpleNamespace(format_str=7)})
+        ao._mark_hours(source)
+
     def test_a_workbook_that_counts_from_1904(self) -> None:
         got = _read(ob.xls([("S", [[("date", 45000.0)]])], since_1904=True), ".xls")
         assert got.text.endswith("A1\t2027-03-16")
@@ -164,6 +176,8 @@ class TestADocument:
         """A fast save puts the mark on the piece, and not on the run."""
         struck = ob.doc("Old price", prc=b"\x00\x08\x01", prm=1 << 1 | 1)
         assert _read(struck, ".doc").text == ""
+        assert _read(ob.doc("Old price", prm=0x0182), ".doc").text == ""
+        assert _read(ob.doc("Price", prm=0x0082), ".doc").text == "Price"
         assert _read(ob.doc("Price", prc=b"\x35\x08\x01", prm=1 << 1 | 1), ".doc").text == "Price"
 
     @pytest.mark.parametrize(("where", "new"), [(0xFE, 0), (0xFA, 1 << 30), (0x7FC, 0xFF << 24)])

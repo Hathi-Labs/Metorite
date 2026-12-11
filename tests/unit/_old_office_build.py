@@ -138,7 +138,8 @@ def _biff(kind: int, data: bytes = b"") -> bytes:
 
 
 def xls_stream(sheets: list[tuple[str, list[list[object]]]], *, hidden: tuple[str, ...] = (),
-               password: bool = False, since_1904: bool = False) -> bytes:
+               password: bool = False, since_1904: bool = False,
+               formats: tuple[int, ...] = (0, 14, 164)) -> bytes:
     """The BIFF8 bytes of a workbook. A ``("date", n)`` cell is a date, and an
     ``("hours", n)`` cell has the format ``[h]:mm``."""
     def bof(kind: int) -> bytes:
@@ -146,7 +147,7 @@ def xls_stream(sheets: list[tuple[str, list[list[object]]]], *, hidden: tuple[st
 
     form = "[h]:mm"
     xf = _biff(0x41E, struct.pack("<HHB", 164, len(form), 0) + form.encode())
-    xf += b"".join(_biff(0xE0, struct.pack("<HHH", 0, fmt, 0) + bytes(14)) for fmt in (0, 14, 164))
+    xf += b"".join(_biff(0xE0, struct.pack("<HHH", 0, fmt, 0) + bytes(14)) for fmt in formats)
     xf += _biff(0x22, struct.pack("<H", since_1904))
     bodies = []
     for _name, rows in sheets:
