@@ -35,6 +35,10 @@ says whether it took the answer. When the park ended the wait first, the
 route sets no mark, and the answer takes the late path. Fence:
 `tests/unit/test_card_answer_once.py` and `src/lib/respondInput.test.ts`.**
 
+**Task 6024 (the failure of an outside system) is BUILT, 2026-12-10, with no
+flag. The chat says what happened, what was tried and the next step (§7 rule
+8). A read that timed out runs one more time by itself.**
+
 **HRD-1b (the HRD-1 answer on the batch path, task 3230) is BUILT,
 2026-11-17, with no flag. The model of a batch run, a delegated agent and a
 worker reads the HRD-1 answer, and never MAF's own text.**
@@ -276,6 +280,7 @@ the slice. "Dark" means that the code exists behind a flag that is off.
 | C5 | A write reaches more than the member thinks | PST-4 guards shared statuses (on in production). Tags, custom fields and types have a part guard today: the org-wide delete and merge refusal (`guarded.py` ~:176), the root name on a create (`writes.py` ~:4715), and the task count on a tag rename, delete and merge. The gap: no card gives a PROJECT count. The update and delete cards name the subproject, not the space. Note: `GET /tags/{id}/impact` and `GET /vocabulary/{kind}/{id}/impact` return a key `projects`. It counts distinct trees, NOT projects. Do not reuse it as N | A shared vocabulary change says how many projects it changes | HRD-9a, HRD-9b, HRD-9c |
 | C6 | A late approve opens nothing | The member approves a parked card after the chat stopped waiting. The answer starts a new run, which plans again and draws a new card. On 2026-11-14 one deal move needed three approvals | A late approve is the member's own consent. It approves the same card once, in the same thread, within 30 minutes. The fix lands in `chat_run_continuity.md` S2, item 8 | HRD-22 |
 | C7 | A chat message does not close a mailbox card, and a redraft adds a second draft | On 2026-11-18 the owner wrote "I think you can draft it better" while the card "Save this new email in Drafts?" was open. The chat said "Added to the reply", and the card did not change. The cards of the email gate `_confirm_destructive` and the plain `send_draft` card did not close on a steer. Each new draft of a redraft was a second draft | A chat message closes each card of the email agent. The tool answers with the closed text of its act. That text gives three ways to read the message: a change, an end of the act, or a new subject. A new draft of a chat updates the draft of the same email that the chat saved before | HRD-8c |
+| C8 | A save that the member asked for refuses with no word to the member | Before task 6026, an offer of `profile_remember` refused in silence after the chat read mail (production, 2026-12-09). The text told the model to say nothing | Nothing fails without a word to the member. After outside text, the member's typed words ask one card. On that path a setting changes only a typed name or new typed notes, and a fact takes no area. A refusal with no card gives one member line that names Settings. `personalization.md` §5.5 "As built (task 6026)". BUILT 2026-12-10 | Task 6026 |
 
 ### 4.4 Claims and promises (D)
 
@@ -1045,6 +1050,18 @@ fences of rules 1 to 3. Until those land, the rules are advisory (R7).
 6. **A bulk act stops at the first failure,** and says what exists and what
    does not.
 7. **A date argument reads the member's day** from `acb_common.today`.
+8. **A failure keeps the member in the loop** (task 6024, owner, 2026-12-10).
+   - A failure of an outside system takes its text from the ONE seam
+     `acb_common.outside_failures`. The text says what happened, what was
+     tried and the next step.
+   - A pack tool that only reads runs one more time after the timeout of a
+     GET (`pack_tool_guard.with_second_try`). Its risk annotation must say
+     that a second call is safe. A write never runs again, because it may
+     have changed something before the timeout.
+   - No text of a tool tells the model to hide a failure.
+   - Fences: `tests/unit/test_outside_failures.py`,
+     `tests/unit/test_every_pack_tool_answers_text.py` and
+     `tests/unit/test_no_tool_text_hides_a_failure.py`.
 
 ## 8. Decisions
 

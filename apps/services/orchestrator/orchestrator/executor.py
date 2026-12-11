@@ -7173,10 +7173,12 @@ async def _run_agent_inner(
         pass
     # WS-63 PZ-6a: the profile writes stay open only for a verified member
     # in a run with no no_egress. ``run_agent`` restores the parent's value.
+    # Task 6026: this close is no read, so it never opens the carded write
+    # that may follow a read (``assistant_profile.close_writes``).
     if _no_egress or not _verified_run_member():
         from acb_common.assistant_profile import close_writes
 
-        close_writes()
+        close_writes(by_read=False)
 
     # ── Tenant binding for this batch run's writes (WS-29 acb_graph slice 6a) ──
     # The batch path now HONOURS the ``organization_id`` its callers pass, exactly
@@ -8904,6 +8906,8 @@ async def run_agent_stream(
                 # HRD-14b: only a top-level streamed run gets the paste frame.
                 # A delegated run's input is a task that a model wrote.
                 paste_frame=not _delegated_run,
+                # FORGE-W4: only the member's own chat starts a coding agent.
+                member_chat=not _delegated_run,
             )  # inject call_agent / call_agent_background
             _laps.lap("inject")
             # CRM-Q32-5: the CRM facts block, read as the member.
