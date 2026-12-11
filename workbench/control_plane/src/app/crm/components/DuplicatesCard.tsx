@@ -24,6 +24,7 @@ import { useCachedResource } from "@/lib/useCachedResource";
 import { CrmError, TRY_AGAIN } from "../lib/api";
 import {
   DUP_CAPPED,
+  DUP_CAPPED_EMPTY,
   DUP_NOTE,
   DUP_TITLE,
   ENTITY_CHOICES,
@@ -298,7 +299,7 @@ export function DuplicatesView({
           Looking for duplicates…
         </p>
       ) : rows.length === 0 ? (
-        <p className={STATE_ROW}>{dupEmpty(entity)}</p>
+        <p className={STATE_ROW}>{data.capped ? DUP_CAPPED_EMPTY : dupEmpty(entity)}</p>
       ) : (
         <>
           <ul className="divide-y divide-border/60" aria-label="Records that look the same">

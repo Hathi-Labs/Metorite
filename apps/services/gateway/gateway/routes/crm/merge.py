@@ -44,9 +44,10 @@ Fence: ``tests/unit/test_crm_merge_r8.py``.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Container, Iterable
 from decimal import Decimal
 from typing import Any, Literal
+from uuid import UUID
 
 from acb_auth import UserContext, get_current_user, require_permission
 from acb_common import get_logger
@@ -54,7 +55,7 @@ from fastapi import Depends, HTTPException, Query
 from gateway.routes.crm import change_log, flags, imports, recycle, tags
 from gateway.routes.crm import import_plan as ip
 from gateway.routes.crm.access import ADMIN_PERMISSION
-from gateway.routes.crm.change_log import Change, Logged, log_change, quoted
+from gateway.routes.crm.change_log import Change, Logged, log_change
 from gateway.routes.crm.core import (
     ENTITIES,
     JSONB_COLUMNS,
@@ -137,7 +138,9 @@ async def _gate(db: Any) -> None:
 
 
 def _groups_sql(entity: str) -> str:
-    """The ids of the records of *entity* that share a key with another one."""
+    """The ids of the records of *entity* that share a key with another one. A key
+    that the matcher cannot use is left out, so it takes no place in the bound. The
+    records of one key are side by side, so the bound cuts no pair but the last one."""
     digits, folded = imports._digits, imports._folded
     if entity == "organizations":
         source = "crm_companies c"
@@ -145,7 +148,7 @@ def _groups_sql(entity: str) -> str:
         # The same cut as `import_plan.site`, which decides.
         domain = (r"split_part(regexp_replace(regexp_replace(lower(btrim(COALESCE(c.website, "
                   r"''))), '^(https?://)?(www\.)?', ''), '[/?#:].*$', ''), ' ', 1)")
-        keys = [("s", domain), ("n", folded("c.name"))]
+        keys = [("a", domain, "true"), ("c", folded("c.name"), "true")]
     else:
         if entity == "leads":
             source, where = "crm_leads c", ("c.converted_at IS NULL "
@@ -154,20 +157,34 @@ def _groups_sql(entity: str) -> str:
         else:
             source = "crm_contacts c LEFT JOIN crm_companies o ON o.id = c.company_id"
             where, name, company = "TRUE", imports._PERSON_NAME, "o.name"
-        keys = [("e", "lower(btrim(COALESCE(c.email, '')))"), ("p", digits("c.phone")),
-                ("p", digits("c.mobile")),
-                ("n", f"NULLIF({folded(name)}, '') || chr(10) || {folded(company)}")]
+        email = "lower(btrim(COALESCE(c.email, '')))"
+        called = folded(f"COALESCE(NULLIF({name}, ''), c.email)")
+        keys = [("a", email, "true")]
+        # One phone is one person only with one name, and one of the two with no email.
+        for phone in (digits("c.phone"), digits("c.mobile")):
+            for said in (called, folded(imports._PERSON_NAME) if entity == "leads" else None):
+                if said:
+                    keys.append(("b", f"CASE WHEN length({phone}) >= {ip.PHONE_KEY_MIN} THEN "
+                                      f"{phone} || chr(10) || NULLIF({said}, '') END",
+                                 f"{email} = ''"))
+        # One name is one person only when one of the two has no email and no phone.
+        bare = " AND ".join([f"{email} = ''", *(
+            f"length(COALESCE({digits(c)}, '')) < {ip.PHONE_KEY_MIN}"
+            for c in ("c.phone", "c.mobile"))])
+        keys.append(("c", f"NULLIF({folded(name)}, '') || chr(10) || {folded(company)}", bare))
     union = " UNION ALL ".join(
-        f"SELECT id, '{kind}' AS kind, key{n} AS key FROM base"
-        for n, (kind, _) in enumerate(keys))
-    columns = ", ".join(f"{sql} AS key{n}" for n, (_, sql) in enumerate(keys))
+        f"SELECT id, '{kind}' AS kind, key{n} AS key, can{n} AS can FROM base"
+        for n, (kind, _, _) in enumerate(keys))
+    columns = ", ".join(f"{sql} AS key{n}, ({can}) AS can{n}"
+                        for n, (_, sql, can) in enumerate(keys))
     return (
         f"WITH base AS MATERIALIZED (SELECT c.id, {columns} FROM {source} WHERE {where}), "
-        f"k AS (SELECT id, kind, key FROM ({union}) u WHERE key <> '' "
-        f"AND (kind <> 'p' OR length(key) >= {ip.PHONE_KEY_MIN})), "
+        f"k AS (SELECT id, kind, key, can FROM ({union}) u WHERE key <> ''), "
         "g AS (SELECT kind, key FROM k GROUP BY kind, key "
-        f"HAVING count(DISTINCT id) BETWEEN 2 AND {MAX_GROUP}) "
-        "SELECT DISTINCT k.id FROM k JOIN g USING (kind, key) ORDER BY k.id DESC "
+        f"HAVING count(DISTINCT id) BETWEEN 2 AND {MAX_GROUP} "
+        "AND bool_or(can)) "
+        "SELECT k.id FROM k JOIN g USING (kind, key) GROUP BY k.id "
+        "ORDER BY min(k.kind || k.key), k.id "
         f"LIMIT {MAX_RECORDS + 1}"
     )
 
@@ -308,14 +325,17 @@ class CompareOut(BaseModel):
 
 async def _two(db: Any, entity: Entity, keep: str, other: str, *, lock: bool) -> tuple[Any, Any]:
     """The two records, or 404. With *lock*, held in the order of their ids."""
-    if keep.lower() == other.lower():
+    # One spelling for each id. `{A}`, `a` and an id with no dashes are one record.
+    try:
+        ids = [str(UUID(v)) for v in (keep, other)]
+    except ValueError:
+        raise _refuse(404, "record_gone", "One of these records is not in your CRM now.") from None
+    if ids[0] == ids[1]:
         raise _refuse(422, "same_record", "Pick two records.")
-    rows = {}
-    for ident in sorted({keep.lower(), other.lower()}):
-        rows[ident] = await load_row(db, entity.table, ident, lock=lock)
+    rows = {i: await load_row(db, entity.table, i, lock=lock) for i in sorted(ids)}
     if any(r is None for r in rows.values()):
         raise _refuse(404, "record_gone", "One of these records is not in your CRM now.")
-    return rows[keep.lower()], rows[other.lower()]
+    return rows[ids[0]], rows[ids[1]]
 
 
 async def _fields(db: Any, entity: Entity) -> dict[str, str]:
@@ -595,6 +615,8 @@ async def _merge(db: Any, user: UserContext, entity: Entity, keep_id: str,
     moved = await _move(db, entity, kept_id, other_id)
     who = actor(user)
     entry = await recycle.keep(db, entity, other, who=who, merged={
+        "at": (await db.execute(text("SELECT clock_timestamp()"))).scalar().isoformat(
+            timespec="microseconds"),
         "kept": kept_id, "title": main_title, "moved": moved, "before": before, "after": after})
     if entry is None:
         raise _refuse(409, "not_mergeable", "This record is too large to merge.")
@@ -604,7 +626,7 @@ async def _merge(db: Any, user: UserContext, entity: Entity, keep_id: str,
     new = await update_row(db, entity.table, kept_id, _as_row(after))
     title, count = recycle._title(entity, new), sum(len(m["ids"]) for m in moved)
     change = await log_change(db, user, Change(
-        AREA, change_log.CHANGE, f"Merged two {_NOUNS[entity.slug]} into {quoted(title)}",
+        AREA, change_log.CHANGE, f"Merged two {_NOUNS[entity.slug]}",
         change_log.COMPANY, entry, before={"entity": entity.slug, "records": 2},
         after={"entity": entity.slug, "records": 1, "record_id": kept_id, "moved": count}))
     return MergeOut(id=kept_id, title=title, change_id=change, moved=count)
@@ -671,10 +693,10 @@ async def _move_back(db: Any, entity: Entity, kept: str, other: str,
 
 
 async def _values_back(db: Any, entity: Entity, record: Any, before: dict[str, Any],
-                       after: dict[str, Any]) -> list[str]:
+                       after: dict[str, Any], later: Container[str]) -> list[str]:
     """Give the kept record its old values. It returns the label of each one that a
-    person changed since, so it stayed."""
-    mine = [k for k in after if _value(record, k) == after[k]]
+    person changed since, or that a merge after this one set (*later*), so it stayed."""
+    mine = [k for k in after if k not in later and _value(record, k) == after[k]]
     gone = [k for k in mine if k.startswith(ip.CUSTOM) and before.get(k) is None]
     values = {k: before.get(k) for k in mine if k not in gone}
     await update_row(db, entity.table, str(record.id), _as_row(values, gone))
@@ -682,7 +704,15 @@ async def _values_back(db: Any, entity: Entity, record: Any, before: dict[str, A
     return [labels[k] for k in after if k not in mine and k in labels]
 
 
-@change_log.undoes(AREA)
+def _few(labels: list[str]) -> str:
+    """The first labels. The Change history cuts a long sentence."""
+    more = len(labels) - 5
+    return ", ".join(x[:40] for x in labels[:5]) + (f" and {more} more" if more > 0 else "")
+
+
+# The check of the mode is :func:`_gate`. The CRM that got its mode after the merge can
+# still take the merge back, and the bin gives the record back in no other way.
+@change_log.undoes(AREA, any_mode=True)
 async def _undo_merge(db: Any, user: Any, logged: Logged) -> None:
     """Take a merge back. See the module doc."""
     entry_id = str(logged.entity_id or "")
@@ -708,13 +738,15 @@ async def _undo_merge(db: Any, user: Any, logged: Logged) -> None:
             {"kept": kept_id, "ids": main})
     back = await recycle.restore_in(db, entry_id, user, merge=True)
     count, stayed = await _move_back(db, entity, kept_id, other_id, held["moved"])
-    changed = await _values_back(db, entity, kept, held["before"], held["after"])
+    later = await recycle.pass_on(db, entry_id, held)
+    changed = await _values_back(db, entity, kept, held["before"], held["after"], later)
     said = [f"{count:,} {'row' if count == 1 else 'rows'} went back"]
     if stayed:
         said.append(f"{stayed:,} stayed because they changed since")
     if changed:
-        said.append(f"these values stayed because they changed since: {', '.join(changed)}")
-    summary = (f"Undo of the merge with {quoted(held['title'])}: {', '.join(said)}. "
+        said.append(f"these values stayed because they changed since: {_few(changed)}")
+    # No name and no title: an erase of the record does not reach the Change history.
+    summary = (f"Undo of a merge of two {_NOUNS[entity.slug]}: {', '.join(said)}. "
                + " ".join(back.said))
     await log_change(db, user, Change(
         AREA, change_log.CHANGE, summary, change_log.COMPANY, entry_id,

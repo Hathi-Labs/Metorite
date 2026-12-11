@@ -265,8 +265,8 @@ its Update and its old versions (``crm_forms.pending`` and the table
 ``crm_form_versions``). An org outside ``CRM_FORM_DRAFT_ORGS`` gets 404.
 
 ``form_consent.py`` is CRM-FORMS S4 (task 1439): the one home of the consent
-wording, each version word for word. ``public_form.py`` is the one writer of
-``crm_consents``, and it only inserts.
+wording, each version word for word. ``public_form.py`` makes each row of
+``crm_consents``. A merge of two records (``merge.py``) points a row at the one that stays.
 
 ``change_log.py`` is WS-CRM CRM-M1 — ``GET /crm/change-history`` and
 ``POST /crm/change-history/{id}/undo`` (table ``crm_change_log``), and

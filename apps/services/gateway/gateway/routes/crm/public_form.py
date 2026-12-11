@@ -163,7 +163,8 @@ miss is 422 ``reload``.
 value stores no marketing consent, and it is not an error. A row holds the
 text and the version that the server rendered, never a value of the client.
 ``confirmed_at`` stays NULL: a tick is a record, not a permission to send.
-This module is the ONE writer of ``crm_consents``, and it only inserts.
+This module is the ONE writer of a new ``crm_consents`` row. A merge of two CRM
+records, and its Undo, point a row at the other record (``routes/crm/merge.py``).
 
 **The targets.** ``lead`` (``form_lead.py``, S3) and ``deal``
 (``form_deal.py``, S7, task 4940). The :class:`SubmitContext` carries the
@@ -729,7 +730,8 @@ _IDEM_SQL = (
     "SELECT 1 FROM crm_form_submissions WHERE organization_id = CAST(:org AS uuid) "
     "AND form_id = CAST(:f AS uuid) AND idem_key = :k LIMIT 1"
 )
-#: The one INSERT of ``crm_consents`` (S4). No code updates or deletes a row.
+#: The one INSERT of ``crm_consents`` (S4). No code changes what a person agreed to.
+#: A merge points ``record_id`` at the record that stays (``routes/crm/merge.py``).
 _CONSENT_SQL = (
     "INSERT INTO crm_consents (form_id, submission_id, purpose, wording_version, "
     "wording_text, email, phone_key, record_kind, record_id) VALUES (CAST(:form AS uuid), "
