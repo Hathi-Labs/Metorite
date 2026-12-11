@@ -13,7 +13,7 @@
  * count of the page (D-TCH-10). It is no kind of the feed.
  *
  * ⚠️ It reads with a plain fetch and no cache (`teamChatItems.ts`). It reads
- * again when the member comes back to the tab, so a person who is taken off a
+ * again when the member comes back to the tab (once a minute at most), so a person who is taken off a
  * group loses the words without a reload.
  *
  * Fence: `teamChatsCard.test.tsx`.
@@ -27,11 +27,11 @@ import Modal from "@/components/ui/Modal";
 import { HomeCard, moveFocusAfterLeave } from "./HomeCard";
 import {
   MAX_TASK_TITLE,
-  fetchTeamChatItems,
   itemLine,
   messageHref,
   sendNotNeeded,
   sendTask,
+  watchTeamChatItems,
   type TeamChatItem,
 } from "./teamChatItems";
 
@@ -220,24 +220,15 @@ export default function TeamChatsCard({ now, className = "" }: { now: Date | nul
   // The item stays while the dialog closes, so its words do not jump.
   const [ask, setAsk] = useState<{ item: TeamChatItem; open: boolean } | null>(null);
 
-  useEffect(() => {
-    let last: AbortController | undefined;
-    const read = async () => {
-      last?.abort();
-      const mine = (last = new AbortController());
-      const found = await fetchTeamChatItems(mine.signal);
-      if (!mine.signal.aborted) setItems(found);
-    };
-    const back = () => {
-      if (document.visibilityState === "visible") void read();
-    };
-    void read();
-    document.addEventListener("visibilitychange", back);
-    return () => {
-      last?.abort();
-      document.removeEventListener("visibilitychange", back);
-    };
-  }, []);
+  useEffect(
+    () =>
+      watchTeamChatItems(document, (found) => {
+        setItems(found);
+        // The dialog holds the words of its item, so it goes with the item.
+        setAsk((a) => a && { ...a, open: a.open && found.some((i) => i.id === a.item.id) });
+      }),
+    [],
+  );
 
   const hide = (id: string, off: boolean) => setHidden((h) => keyed(h, id, off ? "1" : null));
   const close = () => setAsk((a) => a && { ...a, open: false });

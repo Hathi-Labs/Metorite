@@ -21,6 +21,7 @@ Mutation table (R7). Each row names a mutation and the test that it breaks.
 | M9 | the description holds the label or the words | ``test_dw5_one_private_task_with_the_link_only`` |
 | M10 | the answer has no ``no-store`` | ``test_dw3_no_copy_and_no_trace`` |
 | M11 | "not needed" after "task" moves the mark | ``test_dw5_a_task_stays_the_answer`` |
+| M12 | ``_task`` announces the task | ``test_dw5_no_event_carries_the_title`` |
 """
 
 from __future__ import annotations
@@ -258,12 +259,58 @@ async def test_dw5_one_private_task_with_the_link_only(mine) -> None:
 @_DB_GATE
 async def test_dw5_two_presses_at_once_make_one_task(mine) -> None:
     _, ids = await _seed(mine, ("k0", "problem", 1))
-    # The personal project is there, so the two presses meet at the mark.
-    assert (await _press(mine, "asha", ids["k0"], "task")).status_code == 200
-    _, ids = await _seed(mine, ("k1", "problem", 1), title="Nashik")
-    got = await asyncio.gather(*(_press(mine, "asha", ids["k1"], "task") for _ in range(4)))
+    got = await asyncio.gather(*(_press(mine, "asha", ids["k0"], "task") for _ in range(4)))
     assert [r.status_code for r in got] == [200] * 4
-    assert len({r.json()["task_id"] for r in got}) == 1 and len(_tasks(mine)) == 2
+    assert len({r.json()["task_id"] for r in got}) == 1 and len(_tasks(mine)) == 1
+
+
+@_DB_GATE
+async def test_dw5_two_first_tasks_at_once_meet_at_the_personal_project(mine) -> None:
+    """Two items, and a member with no personal project: the loser tries again."""
+    _, ids = await _seed(mine, ("k0", "problem", 1), ("k1", "problem", 2))
+    got = await asyncio.gather(*(_press(mine, "asha", ids[k], "task") for k in ("k0", "k1")))
+    assert [r.status_code for r in got] == [200, 200], [r.text for r in got]
+    assert len(_tasks(mine)) == 2
+
+
+@_DB_GATE
+async def test_dw5_no_event_carries_the_title(mine, monkeypatch) -> None:
+    """Each member with Workflows reads the payload of a run
+    (``GET /workflows/runs/{id}``), and an event of a task starts one."""
+    from gateway.routes.projects import core as projects
+    from ingestion import event_hooks
+
+    seen: list[tuple[Any, ...]] = []
+    bumped: list[tuple[str, str]] = []
+
+    async def sink(*event: Any) -> None:
+        seen.append(event)
+
+    async def bump(org: Any, email: Any) -> None:
+        bumped.append((str(org), email))
+
+    monkeypatch.setattr(event_hooks, "_SINKS", [sink])
+    monkeypatch.setattr(route, "bump_member_safe", bump)
+    _, ids = await _seed(mine, ("k0", "problem", 1))
+    r = await _press(mine, "asha", ids["k0"], "task", title=SECRET_LABEL)
+    assert r.status_code == 200 and _tasks(mine)[0][1] == SECRET_LABEL
+    assert seen == [], "no event, so no payload of a run"
+    assert bumped == [(mine.a, _email("asha"))], "My Day still shows the task"
+    # The positive control: the sink hears an event of a task.
+    await projects.emit("pm.task.created", {"title": "x"})
+    assert [e[1] for e in seen] == ["pm.task.created"]
+
+
+@_DB_GATE
+async def test_dw4_a_reader_who_comes_back_keeps_the_marks(mine) -> None:
+    _, ids = await _seed(mine, ("k0", "problem", 1), ("k1", "problem", 2))
+    assert (await _press(mine, "asha", ids["k0"])).status_code == 200
+    _admin(mine.p, mine.a, "DELETE FROM team_channel_readers")
+    assert await _my_day(mine, "asha") == []
+    _admin(mine.p, mine.a, "INSERT INTO team_channel_readers (organization_id, channel_id, "
+                           "user_id, added_by) SELECT organization_id, id, CAST(:u AS uuid), "
+                           "'a@x.test' FROM team_channels", u=mine.uid["asha"])
+    assert [i["id"] for i in await _my_day(mine, "asha")] == [ids["k1"]]
 
 
 @_DB_GATE

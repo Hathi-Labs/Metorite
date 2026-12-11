@@ -15,7 +15,8 @@ row, because a row would tell an admin that the insight exists.
 
 **One task.** The mark of the member comes first, in the transaction of the
 task. So a second press waits, and it gives the id of the first one. A fault
-leaves no mark and no task. A task that the member deletes later stays the
+leaves no mark and no task. It sends no ``pm.task.created`` event: the payload
+holds the title, and each member with Workflows reads the payload of a run. A task that the member deletes later stays the
 answer, because the deletion was an act of the member too.
 """
 
@@ -31,12 +32,14 @@ from gateway.routes.projects.personal import (
     ensure_personal_project,
     load_default_status,
 )
+from gateway.routes.shell.cache import bump_member_safe
 from gateway.routes.team_chats.core import answered, refuse, router, write_session
 from gateway.routes.team_chats.upload import read_json
 from gateway.team_channels import my_day
 from gateway.team_channels.chat_read import readable_channels
 from gateway.team_channels.store import clean_text
 from pydantic import BaseModel, ConfigDict, ValidationError
+from sqlalchemy.exc import IntegrityError
 
 #: The longest title of a task.
 MAX_TITLE = 200
@@ -109,8 +112,7 @@ async def _title_of(request: Request) -> str:
     return title
 
 
-async def _task(insight_id: str, request: Request, user: UserContext) -> dict[str, Any]:
-    title = await _title_of(request)
+async def _make(insight_id: str, title: str, user: UserContext) -> dict[str, Any]:
     email = (user.email or "").strip().lower()
     async with write_session(turn=False) as db:
         marked = await _marked(db, user, insight_id, "task")
@@ -123,9 +125,22 @@ async def _task(insight_id: str, request: Request, user: UserContext) -> dict[st
         link = f"/team-chats/{marked.channel_id}?message={marked.message_id}"
         task = await create_personal_task(
             db, email, project_id, project_id, str(status.id),
-            {"title": title, "description": f"[Open the message]({link})", "source": "manual"})
+            {"title": title, "description": f"[Open the message]({link})", "source": "manual"},
+            announce=False)
         await my_day.keep_task(db, marked, str(task.id))
         return {"task_id": str(task.id)}
+
+
+async def _task(insight_id: str, request: Request, user: UserContext) -> dict[str, Any]:
+    title = await _title_of(request)
+    try:
+        made = await _make(insight_id, title, user)
+    except IntegrityError:
+        # Another request made the personal project of the member first.
+        made = await _make(insight_id, title, user)
+    # With no event, nothing else moves the version of My Day.
+    await bump_member_safe(user.organization_id, user.email)
+    return made
 
 
 @router.post("/insights/{insight_id}/not-needed", summary="Hide one item of My Day")

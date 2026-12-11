@@ -11,7 +11,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import TeamChatsCard, { TaskForm, TeamChatsView } from "./TeamChatsCard";
-import { fetchTeamChatItems, sendNotNeeded, sendTask, type TeamChatItem } from "./teamChatItems";
+import { REREAD_MS, fetchTeamChatItems, sendNotNeeded, sendTask, watchTeamChatItems, type TeamChatItem } from "./teamChatItems";
 
 const NOW = new Date("2026-12-11T10:00:00Z");
 const item = (over: Partial<TeamChatItem> = {}): TeamChatItem => ({
@@ -37,6 +37,22 @@ function answers(status: number, body: unknown) {
   const fetcher = vi.fn(async (_url: string, _init?: RequestInit) => new Response(JSON.stringify(body), { status }));
   vi.stubGlobal("fetch", fetcher);
   return fetcher;
+}
+
+/** The reads of a visit. `back` is a return to the tab at that time. */
+function watched() {
+  const doc = Object.assign(new EventTarget(), { visibilityState: "visible" as const });
+  const got: TeamChatItem[][] = [];
+  let at = 0;
+  const stop = watchTeamChatItems(doc as unknown as Document, (items) => got.push(items), () => at);
+  const settle = () => new Promise((done) => setTimeout(done, 0));
+  const back = async (ms: number) => {
+    await settle();
+    at = ms;
+    doc.dispatchEvent(new Event("visibilitychange"));
+    await settle();
+  };
+  return { got, stop, back };
 }
 
 afterEach(() => vi.unstubAllGlobals());
@@ -105,13 +121,36 @@ describe("the calls", () => {
   });
 
   it.each([
-    [404, { detail: { code: "not_found", message: "There is nothing here." } }],
     [500, {}],
     [200, { items: null }],
     [200, null],
   ])("reads a fault as no item: %s %j", async (status, body) => {
     answers(status, body);
     expect(await fetchTeamChatItems()).toEqual([]);
+  });
+
+  it("reads once when the company has no Team chats, whatever the member does", async () => {
+    const fetcher = answers(404, {});
+    expect(await fetchTeamChatItems()).toBe("off");
+    const w = watched();
+    await w.back(10 * REREAD_MS);
+    await w.back(20 * REREAD_MS);
+    expect(fetcher).toHaveBeenCalledTimes(2); // the one above, and the one of the visit
+    expect(w.got).toEqual([[]]);
+  });
+
+  it("reads again on a return to the tab, once a minute at most", async () => {
+    const fetcher = answers(200, { items: [item()] });
+    const w = watched();
+    await w.back(REREAD_MS - 1);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    await w.back(REREAD_MS);
+    await w.back(REREAD_MS + 5);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    w.stop();
+    await w.back(9 * REREAD_MS);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(w.got).toEqual([[item()], [item()]]);
   });
 
   it("reads a lost line as no item, and as an act that failed", async () => {
@@ -145,6 +184,11 @@ describe("the source", () => {
       const code = readFileSync(path.join(__dirname, file), "utf-8").replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, "");
       expect(code).not.toMatch(/useCachedResource|dataCache|localStorage|sessionStorage|indexedDB|console\.|myDayCount/);
     }
+  });
+
+  it("closes the dialog when a new answer lacks its item", () => {
+    const code = readFileSync(path.join(__dirname, "TeamChatsCard.tsx"), "utf-8");
+    expect(code).toContain("open: a.open && found.some((i) => i.id === a.item.id)");
   });
 
   it("takes an item back when Not needed fails", () => {

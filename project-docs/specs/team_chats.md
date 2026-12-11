@@ -307,7 +307,7 @@ The code is `acb_skills/team_chat_tools.py`. The owner of the pack is `org-admin
 
 The block "From your team chats" shows three items at most, from the sure and open promises, questions and problems of the last 7 days. A decision needs nobody, so it stays on the page of the group. A question shows after 24 hours. Each item shows the group, the person, the time, the words that the person wrote and a link to the message.
 
-- **Make a task** opens a small window with the title, which the member can change. It makes one private task in the member's own personal project. The task holds the link, and not the words. The member chose the title, so the title can travel with the task.
+- **Make a task** opens a small window with the title, which the member can change. It makes one private task in the member's own personal project. The task holds the link, and not the words. It sends no `pm.task.created` event. Each member with Workflows reads the payload of a run, and the payload holds the title. So no workflow starts from this task.
 - **Not needed** hides the item for that member only.
 - The block has no count, no bell and no push. The browser keeps no copy on disk.
 
@@ -315,7 +315,7 @@ The block "From your team chats" shows three items at most, from the sure and op
 
 **One task.** The mark and the task are one transaction, and the mark comes first. So a second press waits, and it gives the id of the first task. A fault leaves no mark. A deleted task stays the answer, because the delete was an act of the member. "Not needed" from an old page does not change a mark that holds a task.
 
-**Where it shows.** Above the cards or the feed, for a member with the feature `chat`. It reads again when the member comes back to the tab. An open tab that nobody leaves keeps its words until then.
+**Where it shows.** Above the cards or the feed, for a member with the feature `chat`. It reads again when the member comes back to the tab, once each minute at most. A 404 stops the reads until the next visit. An open tab that nobody leaves keeps its words until then.
 
 | Route | Request | Answer |
 |---|---|---|

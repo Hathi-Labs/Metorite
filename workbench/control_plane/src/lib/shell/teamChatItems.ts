@@ -41,16 +41,53 @@ export const MAX_TASK_TITLE = 200;
 /** What an act gave. "gone": the member does not see this item any more. */
 export type ActAnswer = "done" | "gone" | "failed";
 
-/** The items, or none. It never throws. */
-export async function fetchTeamChatItems(signal?: AbortSignal): Promise<TeamChatItem[]> {
+/** The items, or none. "off": the company has no Team chats. It never throws. */
+export async function fetchTeamChatItems(signal?: AbortSignal): Promise<TeamChatItem[] | "off"> {
   try {
     const res = await fetch("/api/team-chats/my-day", { cache: "no-store", signal });
+    if (res.status === 404) return "off";
     if (!res.ok) return [];
     const { items } = (await res.json()) as { items?: TeamChatItem[] };
     return Array.isArray(items) ? items.filter((i) => i.kind in KIND_WORDS) : [];
   } catch {
     return [];
   }
+}
+
+/** A return to the tab reads again after this long. */
+export const REREAD_MS = 60_000;
+
+/**
+ * Read the items now, and when the member comes back to the tab. After a 404
+ * it reads no more, so a company without Team chats makes one call for each
+ * visit. Returns the stop.
+ */
+export function watchTeamChatItems(
+  doc: Pick<Document, "visibilityState" | "addEventListener" | "removeEventListener">,
+  onItems: (items: TeamChatItem[]) => void,
+  clock: () => number = Date.now,
+): () => void {
+  let last: AbortController | undefined;
+  let readAt = 0;
+  const read = async () => {
+    readAt = clock();
+    last?.abort();
+    const mine = (last = new AbortController());
+    const found = await fetchTeamChatItems(mine.signal);
+    if (mine.signal.aborted) return;
+    if (found === "off") stop();
+    onItems(found === "off" ? [] : found);
+  };
+  const back = () => {
+    if (doc.visibilityState === "visible" && clock() - readAt >= REREAD_MS) void read();
+  };
+  const stop = () => {
+    last?.abort();
+    doc.removeEventListener("visibilitychange", back);
+  };
+  doc.addEventListener("visibilitychange", back);
+  void read();
+  return stop;
 }
 
 export async function sendNotNeeded(id: string): Promise<ActAnswer> {

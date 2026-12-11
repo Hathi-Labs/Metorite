@@ -71,6 +71,8 @@ def test_no_module_of_the_shell_the_reach_or_the_brief_reads_an_insight() -> Non
     for path in files:
         named = {n for n in _imports(path) if "team_channels" in n or "team_chats" in n}
         assert not {n for n in named if n.rsplit(".", 1)[-1] in _READS}, path
+        # And no SQL of their own on the two tables.
+        assert "team_channel_insight" not in path.read_text(encoding="utf-8-sig"), path
     # And of the whole platform, two routes and the job read one.
     users = {p for p, src in _sources() if p.parent != _PACKAGE and "team_channels" in src and any(
         n in ("gateway.team_channels.insights", "gateway.team_channels.my_day")
