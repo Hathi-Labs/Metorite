@@ -99,6 +99,9 @@ def test_the_pack_holds_each_form_tool_of_the_crm_assistant() -> None:
 
     module = load_agent_module("apps/agents/agent-crm")
     built = {t.__name__ for t in module._TOOLS if re.search(r"_forms?(_|$)", t.__name__)}
+    # WF-2d (task 5897): the tool that makes a MODULE from a form is in the dark pack of the
+    # modules, so a company off CRM_MODULES_ORGS gets no word of it.
+    built -= set(tp.PACKS[tp.MODULES_PACK].tools)
     assert len(built) == 13 and set(tp.PACKS[FORM].tools) == built
     assert tp.PACKS[FORM].owner == CRM
     assert sf.SKILL_FAMILIES[FORM]["scope_governed"] is True
