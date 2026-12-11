@@ -104,11 +104,11 @@ describe("the dialog", () => {
 });
 
 describe("a question that fills a module field and the person", () => {
-  const module: FormTargetDef = { target_id: "m_0123456789ab", label: "Guests", fields: [{ field_key: "module.email", label: "Email", types: ["email"], required: false }] };
+  const guests: FormTargetDef = { target_id: "m_0123456789ab", label: "Guests", fields: [{ field_key: "module.email", label: "Email", types: ["email"], required: false }] };
   const row = (also?: string) =>
     renderToStaticMarkup(createElement(FieldRow, {
-      field: { key: "a", label: "Email", type: "email", required: true, maps_to: { target_id: module.target_id, field_key: "module.email", ...(also ? { also } : {}) } },
-      index: 0, count: 1, target: module.target_id, lists: { ...lists, targets: [module] }, issues: [],
+      field: { key: "a", label: "Email", type: "email", required: true, maps_to: { target_id: guests.target_id, field_key: "module.email", ...(also ? { also } : {}) } },
+      index: 0, count: 1, target: guests.target_id, lists: { ...lists, targets: [guests] }, issues: [],
       onPatch: noop, onType: noop, onMap: noop, onMove: noop, onRemove: noop,
     }));
   it("says so under Saves to", () => {
