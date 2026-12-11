@@ -69,9 +69,11 @@ export function OnboardingFrame({
 }) {
   // A no-op in an Aroh build, so the hook order is the same for both brands.
   useForceLight();
+  // The one heading element of onboarding. Each frame gives its own class.
+  const title = (className: string) => <h1 className={className}>{heading}</h1>;
   if (arohLook()) {
     return (
-      <ArohOnboardingFrame heading={heading} lead={lead} full={full} scene={scene}>
+      <ArohOnboardingFrame title={title} lead={lead} full={full} scene={scene}>
         {children}
       </ArohOnboardingFrame>
     );
@@ -96,7 +98,7 @@ export function OnboardingFrame({
         </div>
         <div className="flex flex-1 items-center px-6 pb-12 pt-10 sm:px-10">
           <div className="mx-auto w-full max-w-[380px]">
-            <h1 className="rf-display">{heading}</h1>
+            {title("rf-display")}
             {lead && <p className="rf-lead">{lead}</p>}
             {children && <div className="mt-8">{children}</div>}
           </div>

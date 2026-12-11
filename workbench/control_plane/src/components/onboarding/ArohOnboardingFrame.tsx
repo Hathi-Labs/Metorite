@@ -41,13 +41,18 @@ export function arohOnboardingPhotos(scene: OnboardingScene): { light: string; d
 }
 
 export function ArohOnboardingFrame({
-  heading,
+  title,
   lead,
   children,
   full,
   scene,
 }: {
-  heading: ReactNode;
+  /**
+   * Draws the heading of the page with the class that this frame gives.
+   * `OnboardingFrame` owns the one heading element of onboarding, for both
+   * brands (fence: `pageHeading.test.ts`).
+   */
+  title: (className: string) => ReactNode;
   lead?: ReactNode;
   children?: ReactNode;
   /** Fill the viewport. False inside the app shell, which sizes the page. */
@@ -69,7 +74,7 @@ export function ArohOnboardingFrame({
           <span>{productName()}</span>
         </div>
         <div className="ao-copy">
-          <h1 className="ao-display">{heading}</h1>
+          {title("ao-display")}
           {lead && <p className="ao-lead">{lead}</p>}
         </div>
         {children && <div className="ao-card">{children}</div>}

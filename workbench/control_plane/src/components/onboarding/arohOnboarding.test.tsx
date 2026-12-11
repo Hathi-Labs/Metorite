@@ -35,6 +35,7 @@ import SignInForm from "../../app/signin/SignInForm";
 import CodeForm from "../../app/signin/code/CodeForm";
 import SignUpForm from "../../app/signup/SignUpForm";
 import { ArohOnboardingFrame, arohOnboardingPhotos, type OnboardingScene } from "./ArohOnboardingFrame";
+import { OnboardingFrame } from "./OnboardingFrame";
 import { OnboardingAct } from "./OnboardingAct";
 import { NoMembership } from "./NoMembership";
 import pixels from "./arohOnboardingPixels.json";
@@ -617,11 +618,14 @@ describe("5. one frame, one control, one main act", () => {
   it("draws one heading, the brand name and the photographs of the scene", () => {
     vi.stubEnv("NEXT_PUBLIC_BRAND", "aroh");
     const html = renderToStaticMarkup(
-      <ArohOnboardingFrame full scene="welcome" heading="Set up your company" lead="Signed in">
+      <OnboardingFrame full scene="welcome" heading="Set up your company" lead="Signed in">
         <p>form</p>
-      </ArohOnboardingFrame>,
+      </OnboardingFrame>,
     );
     expect(html.match(/<h1\b/g)?.length).toBe(1);
+    // The shared frame owns the heading element, and the Aroh frame gives its class.
+    expect(html).toMatch(/<h1\sclass="ao-display">Set up your company<\/h1>/);
+    expect(read("./ArohOnboardingFrame.tsx")).not.toMatch(/<h1[\s>]/);
     expect(html).toContain('data-aroh-onboarding="welcome"');
     expect(html).toContain("/onboarding/aroh/meadow.webp");
     expect(html).toContain("/onboarding/aroh/night.webp");
