@@ -1327,7 +1327,7 @@ def with_event(resp: Response, org: str, form: Any, made: form_targets.Made,
     if made.outcome in core_events.FORM_EMIT_OUTCOMES:
         resp.background = BackgroundTask(
             core_events.emit_form_submitted, str(org), str(form.id), str(form.target),
-            made.record_kind, made.record_id, made.outcome, tag)
+            made.record_kind, made.record_id, made.outcome, tag, made.new)
     return resp
 
 

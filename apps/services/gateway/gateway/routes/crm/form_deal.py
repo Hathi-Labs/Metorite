@@ -395,7 +395,7 @@ async def _full(ctx: SubmitContext) -> Made:
         outcome = "needs_fix"
     else:
         outcome = "linked" if match is not None else "created"
-    return Made(outcome, "deal", deal_id)
+    return Made(outcome, "deal", deal_id, new=True)
 
 
 async def _minimal(ctx: SubmitContext) -> Made:
@@ -420,7 +420,7 @@ async def _minimal(ctx: SubmitContext) -> Made:
     deal_id = await _new_deal(ctx, place, values, None, owner)
     await link_deal_contact(ctx.db, deal_id, contact_id, is_primary=True)
     await _task(ctx, deal_id, owner, ctx.place_note, place.fix)
-    return Made("needs_fix", "deal", deal_id)
+    return Made("needs_fix", "deal", deal_id, new=True)
 
 
 async def create_deal_from_form(ctx: SubmitContext) -> Made:

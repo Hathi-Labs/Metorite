@@ -298,7 +298,7 @@ async def _full(ctx: SubmitContext) -> Made:
     owner = await ctx.owner(True)
     lead_id = await _insert_lead(ctx, columns, custom, owner)
     await _first_task(ctx, "lead", lead_id, owner, ctx.place_note)
-    return Made("needs_fix" if ctx.broken else "created", "lead", lead_id)
+    return Made("needs_fix" if ctx.broken else "created", "lead", lead_id, new=True)
 
 
 async def minimal_twin(ctx: SubmitContext, live: dict[str, str],
@@ -339,7 +339,7 @@ async def _minimal(ctx: SubmitContext) -> Made:
     owner = await ctx.owner(True)
     lead_id = await _insert_lead(ctx, keep, None, owner)
     await _first_task(ctx, "lead", lead_id, owner, ctx.place_note)
-    return Made("needs_fix", "lead", lead_id)
+    return Made("needs_fix", "lead", lead_id, new=True)
 
 
 async def create_lead(ctx: SubmitContext) -> Made:
