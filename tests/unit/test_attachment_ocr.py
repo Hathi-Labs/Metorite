@@ -483,7 +483,7 @@ class TestCleanRefusals:
         assert got == ocr._REASONS["pixels"]
 
     async def test_a_file_that_is_not_an_image_starts_no_child(self, ocr_on, spawn_trap) -> None:
-        assert await tools.parse_bounded(b"GIF89a" + b"x" * 64, ".png") == ocr._NOT_AN_IMAGE
+        assert await tools.parse_bounded(b"%PDF-" + b"x" * 64, ".png") == ocr._NOT_AN_IMAGE
         big = b"\x89PNG\r\n\x1a\n" + b"x" * ocr.MAX_IMAGE_BYTES
         assert await tools.parse_bounded(big, ".jpg") == ocr._REASONS["size"]
         assert spawn_trap == []
@@ -895,9 +895,9 @@ class TestTheFlagOff:
     def test_the_chat_tool_names_the_image_kinds_only_with_the_flag_on(
         self, ocr_on, ws, spawn_trap,  # noqa: F811
     ) -> None:
-        _attach(ws, SID_A, "clip.gif", b"GIF89a")
-        assert _read(ws, SID_A, "clip.gif") == (
-            f"I cannot read clip.gif. {at.SUPPORTED_SENTENCE} {ocr.IMAGES_SENTENCE} "
+        _attach(ws, SID_A, "clip.ico", b"icon")
+        assert _read(ws, SID_A, "clip.ico") == (
+            f"I cannot read clip.ico. {at.SUPPORTED_SENTENCE} {ocr.IMAGES_SENTENCE} "
             "Ask the member for one of those."
         )
         assert spawn_trap == []
@@ -920,7 +920,7 @@ class TestTheFlagOff:
         assert route._cache_namespace(ocr=False) == "email-att-text"
 
     def test_another_image_kind_is_named_with_the_flag_on(self, ocr_on) -> None:
-        row = SimpleNamespace(filename="clip.gif", mime_type="image/gif", provider="microsoft")
+        row = SimpleNamespace(filename="clip.heic", mime_type="image/heic", provider="microsoft")
         assert route._no_fetch(row) == ("no_text", ocr.OTHER_IMAGE_SENTENCE)
 
     def test_the_flag_reader_fails_closed(self, monkeypatch) -> None:

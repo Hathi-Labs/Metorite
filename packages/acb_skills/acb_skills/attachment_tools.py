@@ -100,10 +100,9 @@ from acb_skills.attachment_child import (
 )
 from acb_skills.attachment_text import (
     KIND_NAMES,
-    LEGACY_OFFICE,
     MAX_FILE_BYTES,
+    READ_SUFFIXES,
     SUPPORTED_SENTENCE,
-    SUPPORTED_SUFFIXES,
     AttachmentRefused,
     Extracted,
     FontsRefused,
@@ -161,7 +160,7 @@ _WAIT_MARGIN = 2.0
 _KINDS = KIND_NAMES
 
 #: The kinds whose text is a grid, and the sentence for a grid that was cut.
-_GRID_KINDS = frozenset({"xlsx", "xlsm", "csv", "tsv", "ods"})
+_GRID_KINDS = frozenset({"xlsx", "xlsm", "xls", "csv", "tsv", "ods"})
 _GRID_CUT_NOTE = (
     "[This sheet is longer than the text above. For a count, a sum or a lookup "
     "over all its rows, use a tool that reads the whole file, such as "
@@ -521,7 +520,7 @@ def _render(name: str, got: Extracted, offset: int) -> str:
         kind = f"{kind}, read by OCR"
     lines = [f"Attachment: {name} ({kind}, {count} read)", _DATA_NOTE, "---"]
     body = got.text[start:end] if total else "(This file holds no text.)"
-    if got.kind == "eml":
+    if got.kind in ("eml", "msg"):
         # Somebody outside wrote this mail, as a mail of the mailbox (task 6040).
         frame = UntrustedFrame.new()
         body = f"{frame.note(_MAIL_NOTE)}\n{frame.wrap('ATTACHMENT TEXT', body)}"
@@ -937,10 +936,10 @@ def _where(name: object, *, readable: bool = True) -> _Where | str:
     suffix = Path(clean).suffix.lower()
     # `readable=False` is the bytes accessor: a file that a tool hands on
     # whole needs no parser, so the list of readable kinds does not bind it.
-    # An older Office name can be on a file of another kind, so the reader
-    # looks at its bytes (``attachment_text._real_kind``).
-    if (readable and suffix not in SUPPORTED_SUFFIXES and suffix not in LEGACY_OFFICE
+    if (readable and suffix not in READ_SUFFIXES
             and not attachment_ocr.image_suffix(suffix)):
+        if suffix in attachment_text._NEXT_STEPS:  # a kind with its own way out
+            return f"I cannot read {clean}. {attachment_text.unsupported_sentence(suffix)}"
         # With OCR on (WS-67 OA-3) the sentence names the image kinds too.
         images = f" {attachment_ocr.IMAGES_SENTENCE}" if attachment_ocr.ocr_enabled() else ""
         return (

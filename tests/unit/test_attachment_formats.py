@@ -54,6 +54,7 @@ import pytest
 from acb_skills import attachment_text as at
 from acb_skills import attachment_tools as tools
 
+from tests.unit import _old_office_build as ob
 from tests.unit import _xlsx_build as xb
 from tests.unit.test_read_attachment import (  # noqa: F401  (ws is a fixture)
     SID_A,
@@ -248,13 +249,14 @@ class TestTheKinds:
 
     def test_the_new_kinds_are_read(self) -> None:
         new = {".pptx", ".odt", ".ods", ".odp", ".rtf", ".tsv", ".json", ".xml", ".yaml",
-               ".yml", ".log"}
+               ".yml", ".log", ".doc", ".xls", ".ppt", ".msg", ".ics", ".vcf"}
         assert new <= at.SUPPORTED_SUFFIXES
-        assert not set(at.LEGACY_OFFICE) & at.SUPPORTED_SUFFIXES
+        assert set(at.LEGACY_OFFICE) < at.OLD_OFFICE < at.SUPPORTED_SUFFIXES
+        assert at.SUPPORTED_SUFFIXES < at.READ_SUFFIXES
 
     def test_each_kind_has_a_name_and_the_chat_tool_uses_the_same_names(self) -> None:
         kinds = {s.lstrip(".") for s in at.SUPPORTED_SUFFIXES} - {"htm"}
-        assert kinds == set(at.KIND_NAMES)
+        assert kinds | {"zip"} == set(at.KIND_NAMES)
         assert tools._KINDS is at.KIND_NAMES
 
     def test_the_email_agent_copy_of_the_names_matches(self) -> None:
@@ -266,32 +268,57 @@ class TestTheKinds:
         )
         assert ast.literal_eval(node.value) == at.KIND_NAMES
 
-    def test_the_upload_route_takes_each_kind_and_refuses_an_older_office_kind(self) -> None:
-        from fastapi import HTTPException
+    def test_the_upload_route_takes_each_kind_that_the_reader_takes(self) -> None:
         from gateway.routes import workspace
 
-        assert at.SUPPORTED_SUFFIXES <= workspace._ALLOWED_EXTENSIONS
-        for suffix in at.LEGACY_OFFICE:
-            assert suffix not in workspace._ALLOWED_EXTENSIONS
-            with pytest.raises(HTTPException) as err:
-                workspace._refuse_legacy_office(suffix)
-            assert err.value.status_code == 400
-            assert err.value.detail == at.unsupported_sentence(suffix)
-        workspace._refuse_legacy_office(".docx")  # a new kind passes
+        assert at.READ_SUFFIXES <= workspace._ALLOWED_EXTENSIONS
+
+    @pytest.mark.parametrize("suffix", [".doc", ".xls", ".ppt", ".XLS"])
+    async def test_the_upload_route_looks_into_an_older_office_file(
+        self, monkeypatch, tmp_path, suffix,
+    ) -> None:
+        """Task 6040. An old Office file uploads, and an export with such a name.
+        A file of another binary kind is refused at once, with a next step."""
+        from types import SimpleNamespace
+
+        from fastapi import HTTPException, UploadFile
+        from gateway.routes import workspace
+
+        async def _nothing(*_a, **_k):
+            return None
+
+        monkeypatch.setattr(workspace, "_refuse_unless_room", _nothing)
+        monkeypatch.setattr(workspace, "_mirror_gateway_write", _nothing)
+        monkeypatch.setattr(workspace, "_get_workspace_path", lambda *_a: tmp_path)
+        monkeypatch.setattr(workspace, "_refuse_shared_clone_write", lambda _w: None)
+        member = SimpleNamespace(email="a@b.test", organization_id=None)
+
+        async def _upload(name: str, data: bytes):
+            return await workspace.upload_files(
+                "thread-1", [UploadFile(io.BytesIO(data), filename=name)], member)
+
+        for number, data in enumerate((b"<html><table></table></html>", ob.doc("words"))):
+            [entry] = await _upload(f"export{number}{suffix}", data)
+            assert (tmp_path / entry.path).read_bytes() == data
+        with pytest.raises(HTTPException) as err:
+            await _upload(f"old{suffix}", b"MZ\x90\x00" + bytes(600))
+        assert (err.value.status_code, err.value.detail) == (
+            400, at.unsupported_sentence(suffix))
+        assert not list(tmp_path.rglob("old*"))
 
     def test_the_finance_job_reads_no_spreadsheet_kind(self) -> None:
         from gateway.routes.email.automation import insights_extract as x
 
-        assert not {".xlsx", ".csv", ".ods", ".tsv", ".eml"} & x.EXTRACT_SUFFIXES
+        assert not {".xlsx", ".xls", ".csv", ".ods", ".tsv", ".eml", ".msg", ".ics"} & x.EXTRACT_SUFFIXES
         assert {".pptx", ".odt", ".rtf"} <= x.EXTRACT_SUFFIXES
 
     @pytest.mark.parametrize(("suffix", "app", "new"), [
         (".doc", "Word", ".docx"), (".xls", "Excel", ".xlsx"), (".ppt", "PowerPoint", ".pptx"),
         (".DOC", "Word", ".docx"),
     ])
-    def test_an_older_office_file_gets_the_one_sentence(self, suffix, app, new) -> None:
-        want = (f"This is an older {app} file ({suffix.lower()}), and I cannot read it. "
-                f"Open it in {app}, save it as {new}, and attach that file.")
+    def test_a_broken_older_office_file_gets_the_one_sentence(self, suffix, app, new) -> None:
+        want = (f"I could not read this older {app} file ({suffix.lower()}). It can be damaged, "
+                f"or too old. Open it in {app}, save it as {new}, and attach that file.")
         assert at.unsupported_sentence(suffix) == want
         with pytest.raises(at.AttachmentRefused) as err:
             at.extract_text(at._OLE_MAGIC + bytes(100), suffix)
@@ -441,9 +468,14 @@ MAKERS = {
     ".pdf": _pdf_of,
     ".html": lambda t: f"<p>{t}</p>".encode(),
     ".htm": lambda t: f"<p>{t}</p>".encode(),
+    ".doc": ob.doc,
+    ".xls": lambda t: ob.xls([("S", [[t]])]),
+    ".ppt": lambda t: ob.ppt([("", t, "")]),
+    ".msg": ob.msg,
     ".eml": lambda t: f"From: a@contoso.test\r\nSubject: s\r\n\r\n{t}\r\n".encode(),
     **{s: (lambda t: t.encode()) for s in (
-        ".txt", ".md", ".csv", ".tsv", ".json", ".xml", ".yaml", ".yml", ".log")},
+        ".txt", ".md", ".csv", ".tsv", ".json", ".xml", ".yaml", ".yml", ".log",
+        ".ics", ".vcf")},
 }
 
 

@@ -64,23 +64,22 @@ describe("classifyArtifact", () => {
   });
 
   it("FV-1: a workbook, a CSV and a TSV are a sheet, never hex or code", () => {
-    for (const n of ["m.xlsx", "m.xlsm", "m.csv", "m.tsv", "M.XLSX"]) {
+    for (const n of ["m.xlsx", "m.xlsm", "m.xls", "m.csv", "m.tsv", "M.XLSX"]) {
       expect(classifyArtifact(n, `inputs/${n}`), n).toBe("sheet");
     }
-    expect(classifyArtifact("m.xls", "inputs/m.xls")).toBe("office");
   });
 
   it("FV-2: a PowerPoint deck is a deck, never hex", () => {
     expect(classifyArtifact("q.pptx", "inputs/q.pptx")).toBe("deck");
     expect(classifyArtifact("Q.PPTX", "inputs/Q.PPTX")).toBe("deck");
-    expect(classifyArtifact("q.ppt", "inputs/q.ppt")).toBe("office");
+    expect(classifyArtifact("q.ppt", "inputs/q.ppt")).toBe("deck");
   });
 
   it("FV-4: OpenDocument opens as a sheet, a deck or text, and an old Office file is never hex", () => {
     expect(classifyArtifact("b.ods", "inputs/b.ods")).toBe("sheet");
     expect(classifyArtifact("B.ODS", "inputs/B.ODS")).toBe("sheet");
     expect(classifyArtifact("d.odp", "inputs/d.odp")).toBe("deck");
-    for (const n of ["r.odt", "r.doc", "r.xls", "r.ppt", "R.DOC"]) {
+    for (const n of ["r.odt", "r.doc", "r.msg", "R.DOC"]) {
       expect(classifyArtifact(n, `inputs/${n}`), n).toBe("office");
     }
     expect(classifyArtifact("x.bin", "inputs/x.bin")).toBe("binary");

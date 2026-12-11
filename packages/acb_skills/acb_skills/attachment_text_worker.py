@@ -7,7 +7,8 @@ never with ``-m``::
 
 One process reads one file of one organization, and then it ends. So nothing of
 an earlier read can be in it. The readers are :mod:`acb_skills.attachment_text`
-and :mod:`acb_skills.attachment_mail`. They load through an empty ``acb_skills``
+and :mod:`acb_skills.attachment_mail`, and
+:mod:`acb_skills.attachment_old_office`. They load through an empty ``acb_skills``
 package, because the real ``__init__`` loads the whole tool set of the agents.
 
 **The order of the steps** is the control. The child runs as the gateway's user:
@@ -15,10 +16,10 @@ package, because the real ``__init__`` loads the whole tool set of the agents.
 1. ``close_inherited_fds``: shut each descriptor from 3 up.
 2. ``_limit_self``: the memory cap, the CPU cap, no core file, a low priority,
    and the first place in an out-of-memory kill.
-3. Load the two readers. They lie in the app dir, which Landlock closes next.
+3. Load the readers. They lie in the app dir, which Landlock closes next.
 4. ``confine``, while the child has ONE thread: Landlock and the seccomp filter
    of ``child_confine``. It fails closed on Linux.
-5. Load ``pypdf`` for a PDF, and then ``close_limits``: no fork, no thread and
+5. Load ``pypdf`` for a PDF, or the libraries of an old Office file, and then ``close_limits``: no fork, no thread and
    no file growth.
 6. Only then does the child read the file from stdin.
 
@@ -97,7 +98,8 @@ def _readers() -> Any:
     package = types.ModuleType("acb_skills")
     package.__path__ = [str(_HERE)]
     sys.modules["acb_skills"] = package
-    import acb_skills.attachment_mail  # noqa: F401
+    import acb_skills.attachment_mail
+    import acb_skills.attachment_old_office  # noqa: F401
     import acb_skills.attachment_text as readers
 
     return readers
@@ -164,6 +166,9 @@ def _main(argv: list[str]) -> int:
         confine.confine(spec["landlock_abi"])
         if spec["suffix"] == ".pdf":
             import pypdf  # noqa: F401
+        elif spec["suffix"] in readers.OLD_OFFICE:
+            import olefile  # noqa: F401
+            import xlrd  # noqa: F401
 
         confine.close_limits()
         fault = "failed"

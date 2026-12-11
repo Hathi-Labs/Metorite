@@ -7,8 +7,8 @@ image model (D116). This module is that library's one door.
 
 **One reader.** :func:`acb_skills.attachment_tools.parse_bounded` is the ONE
 bounded parse of the process. It calls this module when the flag is on, for
-a PDF whose text layer gives no words (:func:`wants_ocr`) and for a ``.png``,
-``.jpg`` or ``.jpeg`` image (:func:`image_suffix`). The chat tool
+a PDF whose text layer gives no words (:func:`wants_ocr`) and for an image of
+:data:`IMAGE_SUFFIXES` (:func:`image_suffix`). The chat tool
 ``read_attachment`` and the email text route both call ``parse_bounded``, so
 both get OCR and neither holds a second reader. :mod:`acb_skills.attachment_text`
 stays pure: it starts no process.
@@ -136,12 +136,20 @@ _log = get_logger("acb_skills.attachment_ocr")
 #: The first line of every text that OCR read.
 OCR_MARKER = "(Text read by OCR from a scanned file. It can hold misread words.)"
 
-#: The image kinds that OCR reads. Pillow in the child opens PNG and JPEG only.
-IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg"})
+#: The image kinds that OCR reads. Pillow in the child opens no other
+#: (``attachment_ocr_worker.IMAGE_FORMATS``).
+IMAGE_SUFFIXES = frozenset({
+    ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".gif", ".bmp", ".webp",
+})
 #: An image with no name suffix is read by its type.
-_IMAGE_MIMES = {"image/png": ".png", "image/jpeg": ".jpg"}
+_IMAGE_MIMES = {
+    "image/png": ".png", "image/jpeg": ".jpg", "image/jpg": ".jpg", "image/tiff": ".tif",
+    "image/gif": ".gif", "image/bmp": ".bmp", "image/x-ms-bmp": ".bmp", "image/webp": ".webp",
+}
 #: The one sentence that names the image kinds.
-IMAGES_SENTENCE = "I read the text of a .png, .jpg or .jpeg image by OCR."
+IMAGES_SENTENCE = (
+    "I read the text of a .png, .jpg, .jpeg, .tif, .tiff, .gif, .bmp or .webp image by OCR."
+)
 #: The sentence for an image of another kind, while the flag is on.
 OTHER_IMAGE_SENTENCE = (
     f"This attachment is an image of a kind that I do not read. {IMAGES_SENTENCE} "
@@ -215,8 +223,10 @@ _THREAD_VALUES = {
 }
 
 _WORKER = Path(__file__).resolve().with_name("attachment_ocr_worker.py")
-_PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
-_JPEG_MAGIC = b"\xff\xd8\xff"
+#: How a file of :data:`IMAGE_SUFFIXES` starts: PNG, JPEG, TIFF, GIF, BMP, WebP.
+_IMAGE_MAGIC = (
+    b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"II*\x00", b"MM\x00*", b"GIF8", b"BM", b"RIFF",
+)
 
 _BUSY = "Another scanned file is being read now. Try again in a moment."
 _TOO_SLOW = (
@@ -838,7 +848,11 @@ def _answer_of(
     if kind == "image":
         if stop == "time" and not stream.pages:
             return _TOO_SLOW
-        return _image_answer(stream.pages)
+        if total <= 1:
+            return _image_answer(stream.pages)
+        # A TIFF of a scanner holds its pages, so it answers as a scanned PDF.
+        got = _pdf_answer(stream.pages, total, stop, None)
+        return got if isinstance(got, str) else replace(got, kind="image")
     return _pdf_answer(stream.pages, total, stop, text_layer)
 
 
@@ -860,7 +874,7 @@ async def ocr_bounded(
     if kind == "image":
         if len(data) > MAX_IMAGE_BYTES:
             return _REASONS["size"]
-        if not data.startswith((_PNG_MAGIC, _JPEG_MAGIC)):
+        if not data.startswith(_IMAGE_MAGIC):
             return _NOT_AN_IMAGE
     max_bytes = MAX_FILE_BYTES if kind == "pdf" else MAX_IMAGE_BYTES
     loop = asyncio.get_running_loop()

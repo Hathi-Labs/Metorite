@@ -418,12 +418,11 @@ class TestTheTextRoute:
         assert (got.text, got.truncated) == ("a\nb", True)
 
     @pytest.mark.parametrize(("filename", "mime"), [
-        ("archive.zip", "application/zip"),
-        ("macros.xlsm", "application/vnd.ms-excel.sheet.macroEnabled.12"),
+        ("archive.rar", "application/vnd.rar"),
         ("binary.xlsb", "application/vnd.ms-excel.sheet.binary.macroEnabled.12"),
         ("tool.exe", "text/plain"),
         ("noname", "application/octet-stream"),
-    ], ids=["zip", "xlsm", "xlsb", "exe-claims-text", "no-type"])
+    ], ids=["rar", "xlsb", "exe-claims-text", "no-type"])
     async def test_an_unknown_type_gives_no_text_and_no_fetch(
         self, monkeypatch, filename, mime,
     ) -> None:
@@ -434,7 +433,8 @@ class TestTheTextRoute:
         assert (got.kind, got.text, got.chars) == ("unsupported", "", 0)
         suffix = filename[filename.rfind("."):] if "." in filename else ""
         assert got.reason == at.unsupported_sentence(suffix)
-        assert at.SUPPORTED_SENTENCE in got.reason or "Unpack it" in got.reason
+        assert any(step in got.reason for step in (
+            at.SUPPORTED_SENTENCE, "Unpack it", "Open it in Excel"))
         assert h.provider_calls == 0 and h.redis.calls == []
 
     @pytest.mark.parametrize(("filename", "mime", "app"), [
@@ -443,7 +443,7 @@ class TestTheTextRoute:
         ("old.ppt", "application/vnd.ms-powerpoint", "PowerPoint"),
         ("noname", "application/msword", "Word"),
     ], ids=["xls", "doc", "ppt", "doc-by-type"])
-    async def test_an_older_office_file_says_how_to_save_it(
+    async def test_a_broken_older_office_file_says_how_to_save_it(
         self, monkeypatch, filename, mime, app,
     ) -> None:
         """Attachment formats: the shared sentence of ``LEGACY_OFFICE``."""
@@ -454,12 +454,11 @@ class TestTheTextRoute:
         assert got.reason == at.unsupported_sentence(suffix)
         assert f"older {app} file" in got.reason
         assert h.provider_calls == 1
-        # The refusal is cached, and the drafter (no OCR) never fetches it.
+        # The refusal is cached. The drafter (no OCR) gets the same one.
         h.redis.store.clear()
         assert await _text() == got and h.provider_calls == 1
         h.text_redis.store.clear()
-        quick = await m.attachment_text(ATT_ID, _user(), ocr=False)
-        assert quick == got and h.provider_calls == 1
+        assert await m.attachment_text(ATT_ID, _user(), ocr=False) == got
 
     @pytest.mark.parametrize(("payload", "kind", "want"), [
         (b"<html><table><tr><td>Total</td><td>50</td></tr></table></html>", "html", "Total\t50"),
