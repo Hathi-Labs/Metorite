@@ -129,6 +129,8 @@ class FetchedBody:
     body_html: str | None
     snippet: str
     has_attachments: bool | None
+    #: Each file of a mail that holds an inline file (task 6040), else empty.
+    files: tuple[Any, ...] = ()
 
 
 async def select_missing_bodies(
@@ -189,9 +191,16 @@ async def fetch_bodies(
             # candidate query stops re-selecting this row.
             body_text = " "
         snippet = (getattr(full, "snippet", "") or body_text or "")[:200]
+        # Graph says "no files" for a mail with an inline file only, so the next
+        # list clears the flag, and no open looks for the file. Its rows keep it
+        # (``persist``). Each file or none: an open stores the files of a mail
+        # only when it holds no row. A mail with no inline file waits for that.
+        files = tuple(getattr(full, "attachments", None) or ())
+        if not any(getattr(f, "inline", False) for f in files):
+            files = ()
         fetched.append(FetchedBody(
             id=r.id, body_text=body_text, body_html=body_html, snippet=snippet,
-            has_attachments=getattr(full, "has_attachments", None)))
+            has_attachments=getattr(full, "has_attachments", None), files=files))
     return fetched
 
 
@@ -210,7 +219,11 @@ async def write_bodies(
     that held none. The row decides by its own ``received_at``, so a
     candidate needs no date."""
     # persist imports this module, so the import stays here (task 5395).
-    from email_ingestion.persist import strip_nul  # noqa: PLC0415
+    from email_ingestion.persist import (  # noqa: PLC0415
+        ATTACHMENT_UPSERT_BY_ID,
+        attachment_params,
+        strip_nul,
+    )
 
     cold_before = html_tier.cold_before()
     for b in fetched:
@@ -226,6 +239,9 @@ async def write_bodies(
              "html_cold_before": cold_before,
              "sn": strip_nul(b.snippet), "ha": b.has_attachments},
         )
+        for f in b.files:
+            await db.execute(text(ATTACHMENT_UPSERT_BY_ID),
+                             {"message_id": b.id, **attachment_params(f)})
     if fetched:
         logger.info("body_backfill.done account=%s hydrated=%d", account_id,
                     len(fetched))

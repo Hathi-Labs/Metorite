@@ -59,6 +59,7 @@ from .base import (
     canonical_folder,
     find_unsubscribe_link_in_html,
     guard_client,
+    inline_document,
     normalize_content_id,
     probe_answer,
     received_key,
@@ -186,16 +187,19 @@ def _collect_gmail_attachments(part: dict, msg_id: str) -> list[Attachment]:
 
     Recurses through nested multiparts (``multipart/mixed`` →
     ``multipart/related`` → …) so attachments below the top level are found,
-    and skips inline body images (see ``_gmail_part_is_inline``). A part counts
-    as an attachment only when it has both a filename and a provider
-    ``attachmentId`` (the handle used to download its bytes).
+    and skips inline body images (see ``_gmail_part_is_inline``). An inline
+    part that is no picture is a file (``base.inline_document``, task 6040). A
+    part counts as an attachment only when it has both a filename and a
+    provider ``attachmentId`` (the handle used to download its bytes).
     """
     out: list[Attachment] = []
     for p in _iter_gmail_parts(part):
         body = p.get("body", {}) or {}
         att_id = body.get("attachmentId")
         filename = p.get("filename")
-        if filename and att_id and not _gmail_part_is_inline(p):
+        inline = _gmail_part_is_inline(p)
+        if filename and att_id and (
+                not inline or inline_document(filename, p.get("mimeType"))):
             out.append(Attachment(
                 id=f"{msg_id}_{att_id}",
                 filename=filename,
@@ -204,6 +208,9 @@ def _collect_gmail_attachments(part: dict, msg_id: str) -> list[Attachment]:
                 provider_attachment_id=att_id,
                 # Task 5779: the partId is stable, the attachmentId is not.
                 provider_part_id=p.get("partId") or None,
+                # The one part of a mail that IS the file has no part id. With
+                # no id, only its name and size find its row again.
+                inline=inline and bool(p.get("partId")),
             ))
     return out
 

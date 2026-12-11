@@ -50,7 +50,7 @@ MAX_LONG_NAMES = 10
 MAX_HEADERS = 1_000
 #: The parts of one mail. Python cannot walk parts that are 1,000 deep.
 MAX_PARTS = 1_000
-MAX_DEPTH = 100
+MAX_DEPTH = 200
 #: The CPU seconds of one parse. A mail of 36 MB with files takes under 1 s.
 PARSE_MAX_S = 4.0
 _FEED_CHARS = 8 * 1024
