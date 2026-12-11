@@ -68,7 +68,7 @@ export function runningCount() {
   return listJobIds().filter((id) => { try { return holdsSlot(loadJob(id).status); } catch { return false; } }).length;
 }
 
-/** Spawn one supervisor for one turn. Returns at once. */
+/** Spawn one supervisor for one turn. Returns at once, with the pid of the supervisor. */
 function launchTurn(id, job, adapter, launch, vars) {
   const dir = jobDir(id);
   // A job of `foreman watch` holds an MCP file, with no token. Each turn uses it.
@@ -88,10 +88,12 @@ function launchTurn(id, job, adapter, launch, vars) {
   writeFileAtomic(path.join(dir, 'spec.json'), JSON.stringify({
     agent: adapter.id, turn: job.turn, command, args, cwd: job.folder, stdin: launch.stdin ? vars.job : '', session: vars.session || null,
     mode: (commands && adapter.commandsMode) || null,
+    politeMs: Number.isInteger(job.politeMs) && job.politeMs > 0 ? job.politeMs : null,
     limits: { maxLogBytes: cfg.maxLogBytes, maxLineBytes: cfg.maxLineBytes },
   }));
   const child = spawn(process.execPath, [SUPERVISOR, dir], { detached: true, stdio: 'ignore', windowsHide: true, shell: false, cwd: dir, env: withoutTokens(process.env) });
   child.unref();
+  return child.pid;
 }
 
 /** Refuse when the running limit is reached. Call it inside the lock. */
@@ -104,8 +106,10 @@ function checkLimit() {
 }
 
 /**
- * Start a job. Returns the job at once.
- * @param {{agent:string,folder:string,job:string,name?:string,model?:string,task?:string|number,mcp?:any}} o
+ * Start a job. Returns the job at once, with `supervisorPid`.
+ * `politeMs` (the sync loop of FORGE-7 only): a stop asks the child to end,
+ * and ends its whole tree after that many milliseconds.
+ * @param {{agent:string,folder:string,job:string,name?:string,model?:string,task?:string|number,mcp?:any,politeMs?:number}} o
  */
 export function startJob(o) {
   const adapter = getAdapter(o.agent);
@@ -123,19 +127,21 @@ export function startJob(o) {
     const job = {
       id, agent: adapter.id, name: o.name || null, model: o.model || null, task: o.task != null ? String(o.task) : null,
       folder: real, status: 'starting', turn: 1, sessionId: session || null, startedAt: new Date().toISOString(), turnStartedAt: new Date().toISOString(),
+      ...(Number.isInteger(o.politeMs) && o.politeMs > 0 ? { politeMs: o.politeMs } : {}),
     };
     if (o.mcp) writeJson(path.join(jobDir(id), 'mcp.json'), o.mcp);
     writeJson(path.join(jobDir(id), 'job.json'), job);
     return { id, job };
   });
   const dir = jobDir(id);
+  let supervisorPid;
   try {
-    launchTurn(id, job, adapter, adapter.start, { job: o.job, folder: real, model: o.model, session });
+    supervisorPid = launchTurn(id, job, adapter, adapter.start, { job: o.job, folder: real, model: o.model, session });
   } catch (e) {
     writeJson(path.join(dir, 'job.json'), { ...job, status: 'failed', endedAt: new Date().toISOString() });
     throw e;
   }
-  return job;
+  return { ...job, supervisorPid };
 }
 
 /** Send a follow-up turn into the same conversation. */
@@ -232,7 +238,7 @@ export async function stopJob(idText, opts = {}) {
   if (opts.force && (job.status === 'running' || job.status === 'starting')) {
     throw new Error(`The job ${id} still answers, so --force is refused. Run: foreman stop ${id} without --force.`);
   }
-  fs.writeFileSync(path.join(dir, `stop.${turn}.req`), String(Date.now()), { mode: 0o600 });
+  requestStop(id);
   const end = Date.now() + stopWaitMs();
   while (Date.now() < end) {
     const j = loadJob(id);
@@ -248,6 +254,18 @@ export async function stopJob(idText, opts = {}) {
     return { ...loadJob(id), note: `The job ${id} is marked gone and its slot is free. If its supervisor wakes, it ends by its stop request.` };
   }
   return { ...j, note: `The stop request for job ${id} is saved, and the job stops when it wakes. Run: foreman stop ${id} --force to free its slot now.` };
+}
+
+/**
+ * Write the stop request of the current turn of a job, and do not wait. The
+ * supervisor of that turn reads it. Returns false for a job that has ended.
+ * @param {string} id a full job id
+ */
+export function requestStop(id) {
+  const job = loadJob(id);
+  if (FINAL.has(job.status)) return false;
+  fs.writeFileSync(path.join(jobDir(id), `stop.${job.turn || 1}.req`), String(Date.now()), { mode: 0o600 });
+  return true;
 }
 
 export async function stopAll() {

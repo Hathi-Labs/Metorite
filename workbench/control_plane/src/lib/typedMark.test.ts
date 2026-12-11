@@ -124,8 +124,8 @@ describe("each send path of the chat", () => {
     expect(chat).toContain("const typed = composerTyped(boxMarkRef.current);");
     expect(chat).toContain("const askTyped = autoSend.typed === true;");
     // CO-19a: the move reads the same two sources, and never a fixed `true`.
-    expect(chat).toContain("typed: composerTyped(boxMarkRef.current) });");
-    expect(chat).toContain("typed: m.typed === true });");
+    expect(chat).toContain("typed: composerTyped(boxMarkRef.current), via });");
+    expect(chat).toContain('typed: m.typed === true, via: "menu" });');
   });
 
   it("a pill, a choice, a feed starter and a card action go through handleChoice, with no mark", () => {

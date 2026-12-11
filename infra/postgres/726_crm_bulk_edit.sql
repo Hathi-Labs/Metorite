@@ -1,5 +1,5 @@
 -- ============================================================================
--- 719_crm_bulk_edit.sql — the bulk edit of CRM records on the runs of the import
+-- 726_crm_bulk_edit.sql — the bulk edit of CRM records on the runs of the import
 -- (CRX rung 6c, task 6130, epic 2732).
 --
 -- What:

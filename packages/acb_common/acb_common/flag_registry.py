@@ -776,6 +776,20 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_late_approve_grant_r8.py.
     chat_late_approve_orgs: str = ""
 
+    # ── Offer the move of a new request (chat_organization.md §7.4, CO-19b) ──
+    #
+    # `chat_move_offer_orgs` lists the organization ids where the chat shows
+    # the line "Looks like a new request · Start it in a new chat" above the
+    # message box, or `*` for each one. Empty means off. A strict rule in the
+    # browser decides each offer, with no model call (owner, 2026-12-11). The
+    # line uses the move, so `/auth/me/shell` says `chat_move_offer` only when
+    # `chat_move_orgs` (below) holds the org too. The one reader is
+    # `acb_common.chat_continue_flag.move_offer_allowed`, and it fails closed.
+    # The name ends in `_orgs`, so a SIGHUP applies a change with no restart.
+    # A flip on a box is gate `enforcement-flip`.
+    # Fence: tests/unit/test_continue_move.py.
+    chat_move_offer_orgs: str = ""
+
     # ── Move a typed message to a new chat (chat_organization.md §7.4, CO-19a) ─
     #
     # `chat_move_orgs` lists the organization ids where
