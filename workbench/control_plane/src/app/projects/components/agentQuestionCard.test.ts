@@ -103,7 +103,9 @@ describe("an open question", () => {
   });
 
   it("offers a free-text field beside the options", () => {
-    expect(html).toContain("<textarea");
+    // ASK-2 (task 5888): "Something else…" opens the line.
+    expect(html).toContain("data-elicitation-other");
+    expect(html).toContain("Something else…");
   });
 
   it("names the agent in the line beside Submit", () => {
@@ -152,7 +154,7 @@ describe("a question that nobody can answer (SW-121e2)", () => {
       fileURLToPath(new URL("./AgentRunPanel.tsx", import.meta.url)),
       "utf8",
     );
-    expect(panel).toContain("goneAddressee(run.open_elicitation, elicitation, activities)");
+    expect(panel).toContain("goneAddressee(live.open_elicitation, elicitation, activities)");
     expect(panel).toContain("addresseeGone={");
   });
 });
@@ -263,7 +265,7 @@ describe("one component, no copy", () => {
   });
 
   it("the run panel reads can_answer off the run, and reads an absent flag as true", () => {
-    expect(panel).toContain("run.can_answer !== false");
+    expect(panel).toContain("live.can_answer !== false");
   });
 
   it("a failed send resets the exit gate and never remounts the card", () => {

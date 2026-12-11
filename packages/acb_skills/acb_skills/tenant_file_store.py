@@ -304,6 +304,13 @@ class TenantFileStore(FileSystemAgentFileStore):
             raise ValueError(f"Refused: {reason}.")
         if not create:
             return
+        # TC-3a: a chat that read a team chat writes no file that others read.
+        from acb_skills.write_artifact import team_chat_write_refusal
+
+        reason = await team_chat_write_refusal(
+            place.store_rel, {"instance": self._instance}, own_slug=self._own_slug)
+        if reason:
+            raise ValueError(f"Refused: {reason}.")
         from acb_skills.agent_paths import SkillOwnedElsewhere
 
         try:

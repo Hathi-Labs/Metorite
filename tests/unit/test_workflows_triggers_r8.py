@@ -181,6 +181,11 @@ _WORKFLOWS: dict[str, tuple[str, str, dict]] = {
     "Claim in B": ("B", "event", {"source": "studio", "event_type": "studio.record.created",
                                   "filter": {"package_id": PKG_CLAIMS, "object": "claim"}}),
 }
+# CRX 4b (task 6060): one CRM trigger in each org, on the same event.
+_WORKFLOWS.update({
+    "CRM won in A": ("A", "event", {"source": "crm", "event_type": "crm.deal.won"}),
+    "CRM won in B": ("B", "event", {"source": "crm", "event_type": "crm.deal.won"}),
+})
 # STU-E3 access fix: the same triggers, with an author who is not the owner.
 _WORKFLOWS.update({
     "Private by M2": ("A", "event", {"source": "studio", "event_type": "studio.record.created",
@@ -1284,3 +1289,65 @@ def test_the_author_check_never_nests_a_session_and_resolves_each_author_once(
     assert sorted(e for e, _ in resolved) == sorted({_OWNERS["A"].lower(), M2.lower()}), resolved
     assert all(d == 0 for _, d in resolved), ("resolve inside a session", resolved)
     assert max(opened) == 0, ("a session opened inside a session", opened)
+
+
+# ── CRX 4b (task 6060): a CRM event of one org ───────────────────────────────
+
+_DEAL = {"record_id": "9a000000-0000-4000-8000-000000000001", "pipeline_id": None,
+         "from_stage_id": None, "to_stage_id": None}
+
+
+def _crm_won(promoted, monkeypatch, bound: str | None, flag_orgs: str):
+    """Send ``crm.deal.won`` through the REAL emit site and the real dispatcher.
+    The bus sink is ``triggers.dispatch_event``, as ``main.py`` registers it."""
+    from gateway import core_events
+    from ingestion import event_hooks
+
+    monkeypatch.setattr(core_events, "get_settings",
+                        lambda: SimpleNamespace(core_events_orgs=flag_orgs))
+    event_hooks.clear_event_sinks()
+    event_hooks.register_event_sink(triggers.dispatch_event)
+    try:
+        return _on_app_role(promoted, bound, lambda: core_events.emit_deal_won(
+            _DEAL["record_id"], None, None, None, "member"))
+    finally:
+        event_hooks.clear_event_sinks()
+
+
+def test_a_crm_event_of_org_a_starts_the_crm_workflow_of_org_a_and_never_of_org_b(
+        promoted, monkeypatch):
+    _list_orgs(monkeypatch, promoted.org_a, promoted.org_b)
+    assert _crm_won(promoted, monkeypatch, promoted.org_a, "*") is True
+    (row,) = _runs_of(promoted, "CRM won in A")
+    assert (row.status, row.trigger_kind, row.org, row.started_by) == (
+        "succeeded", "event", promoted.org_a, "event:crm")
+    assert _runs_of(promoted, "CRM won in B") == []
+
+
+def test_a_crm_event_with_org_a_off_the_flag_starts_nothing(promoted, monkeypatch):
+    _list_orgs(monkeypatch, promoted.org_a, promoted.org_b)
+    assert _crm_won(promoted, monkeypatch, promoted.org_a, promoted.org_b) is False
+    assert _runs_of(promoted, "CRM won in A") == []
+    assert _runs_of(promoted, "CRM won in B") == []
+
+
+def test_a_crm_event_with_no_listed_org_starts_no_run(promoted, monkeypatch):
+    """The second switch: ``WORKFLOW_UNATTENDED_ORGS`` (empty, the default)."""
+    _list_orgs(monkeypatch)
+    assert _crm_won(promoted, monkeypatch, promoted.org_a, "*") is True
+    assert _runs_of(promoted, "CRM won in A") == []
+
+
+def test_a_crm_event_storm_is_cut_at_the_window_cap_with_one_skipped_row(promoted, monkeypatch):
+    """CRX 4b loop guard. A workflow that a CRM event starts again and again
+    (an ``http.request`` to a public form) stops at the cap. The count reads
+    ``workflow_runs`` of the bound org, so org B keeps its own window. One
+    ``cancelled`` row says why, and the skip row is not counted."""
+    _list_orgs(monkeypatch, promoted.org_a, promoted.org_b)
+    monkeypatch.setattr(triggers, "CRM_EVENT_RUNS_PER_WINDOW", 2)
+    for _ in range(5):
+        _crm_won(promoted, monkeypatch, promoted.org_a, "*")
+    rows = _runs_of(promoted, "CRM won in A")
+    assert sorted(r.status for r in rows) == ["cancelled", "succeeded", "succeeded"], rows
+    _crm_won(promoted, monkeypatch, promoted.org_b, "*")
+    assert len(_runs_of(promoted, "CRM won in B")) == 1

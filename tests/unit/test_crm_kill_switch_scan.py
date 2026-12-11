@@ -28,6 +28,10 @@ _SWITCHES = frozenset({
     "crm_cutover_orgs",
     # WS-OPS OPM-1b: the list of the catalog product.
     "crm_products_orgs",
+    # CRX-1a: the list of the modules that an org makes.
+    "crm_modules_orgs",
+    # CRX rung 4a: the list of the journey log.
+    "crm_journey_log_orgs",
 })
 
 

@@ -143,7 +143,7 @@ def test_the_four_families_equal_the_owners_tools() -> None:
     """The union is ``skill_projects.__all__`` and ``own_tool_scope``, and no
     tool is in two packs. Mutation: drop a tool from a family, add a name the
     owner lacks, or copy one tool into two families -> red."""
-    union = [name for slug in SLUGS for name in _family(slug)]
+    union = [name for slug in (*SLUGS, tp.AGENTS_PACK) for name in _family(slug)]
     # SP-12 added get_plan (127). WS-39 LP-1a added the three update tools (130),
     # WS-39 TPL-1a the three template tools (133), SP-8a set_epic_contract (134),
     # WS-39 SP-5a six cycle tools (140), SW-43c change_agent_answer (141), and EA-18d agent_questions with
@@ -151,8 +151,9 @@ def test_the_four_families_equal_the_owners_tools() -> None:
     # ask_person with withdraw_ask (146), SF-7a set_project_github_repo (147),
     # SF-5b triage_verdict with check_known_bug (149), AGA-11 agents_list with
     # agent_recent_runs (151), SW-121c the three stand-in tools (154), and
-    # SW-18c approve_agent_work (155).
-    assert len(union) == 155 == len(set(union)), "no tool is in two packs"
+    # SW-18c approve_agent_work (155). FORGE-W4 the four tools of the hidden
+    # pack of the coding agents (159).
+    assert len(union) == 159 == len(set(union)), "no tool is in two packs"
     assert set(union) == set(skill_projects.__all__) == _own_tool_scope()
     for slug in SLUGS:
         assert sf.SKILL_FAMILIES[slug]["owner"] == PA and sf.is_pack(slug)
@@ -740,13 +741,13 @@ async def test_no_projects_tool_takes_an_organization_or_a_member_argument(store
                 "member", "member_email", "user", "user_email", "acting_user", "actor",
                 "owner_email", "as_user", "impersonate", "created_by"}
     seen = 0
-    for slug in SLUGS:
+    for slug in (*SLUGS, tp.AGENTS_PACK):
         build, _key = await _build(slug)
         for tool in build.tools:
             declared = set(tool.input_model.model_fields)
             assert not declared & identity, (_name(tool), sorted(declared & identity))
             seen += 1
-    assert seen == 155  # SP-12, LP-1a, TPL-1a, SP-8a, six cycle tools (SP-5a), SW-43c, SF-2,
+    assert seen == 159  # FORGE-W4 (4), SP-12, LP-1a, TPL-1a, SP-8a, six cycle tools (SP-5a), SW-43c, SF-2,
     # AP-10a, SF-7a, SF-5b, AGA-11, SW-121c, SW-18c
 
 

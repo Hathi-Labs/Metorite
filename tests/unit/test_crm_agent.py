@@ -76,6 +76,8 @@ from tests.unit._crm_agent_fakes import (
 from tests.unit._crm_form_fakes import FORM_ID as _FORM_ID
 from tests.unit._crm_form_fakes import NOT_MINE as NOT_FORM
 from tests.unit._crm_form_fakes import form_answer
+from tests.unit._crm_module_fakes import NOT_MINE as NOT_MODULE
+from tests.unit._crm_module_fakes import module_answer
 from tests.unit._crm_record_fakes import NOT_MINE as NOT_RECORD
 from tests.unit._crm_record_fakes import record_answer
 from tests.unit._crm_rules_views_fakes import NOT_MINE, rules_views_answer, said
@@ -213,9 +215,9 @@ def test_build_agents_constructs_one_native_maf_agent() -> None:
     # the settings and the record names (P-3i, task 3959), and the five reads
     # of the web forms (CRM-M10 S10a, task 4943), and the seven writes of the
     # web forms (CRM-M10 S10b, task 5352), and the test submit of a form
-    # (CRM-M10-UX-4, task 5014).
-    # 11 + 2 + 5 + 6 + 6 + 3 + 3 + 8 + 7 + 5 + 5 + 5 + 5 + 7 + 1 = 79.
-    assert len(tools) == len(_M._TOOLS) == 79 + len(_T.CRM_TOOLS)
+    # (CRM-M10-UX-4, task 5014), and the module from a form (WF-2d, task 5897).
+    # 11 + 2 + 5 + 6 + 6 + 3 + 3 + 8 + 7 + 5 + 5 + 5 + 5 + 7 + 1 + 2 + 1 = 82.
+    assert len(tools) == len(_M._TOOLS) == 82 + len(_T.CRM_TOOLS)
 
 
 def test_the_advertised_description_does_not_still_say_read_only() -> None:
@@ -281,6 +283,10 @@ def test_register_agent_tools_maps_names() -> None:
         "crm_close_form", "crm_new_form_link", "crm_delete_form",
         # CRM-M10-UX-4 (task 5014): the test submit of a form.
         "crm_test_form",
+        # CRX-1b (task 2734): the modules that a company makes.
+        "crm_create_module", "crm_add_module_record",
+        # WF-2d (task 5897): a module from the questions of a form.
+        "crm_module_from_form",
     } | set(_T.CRM_TOOL_NAMES)
     assert all(reg[n] is getattr(_T, n) for n in _T.CRM_TOOL_NAMES)
     assert reg["search_crm"] is _M.search_crm
@@ -400,7 +406,8 @@ def _question_routes(call: dict) -> Any:
 #: and the cutover, the settings and the record names (P-3i, task 3959).
 _SHARED_FAKES = ((studio_answer, NOT_STUDIO), (rules_views_answer, NOT_MINE),
                  (record_answer, NOT_RECORD), (sync_answer, NOT_SYNC),
-                 (setup_answer, NOT_SETUP), (form_answer, NOT_FORM))
+                 (setup_answer, NOT_SETUP), (form_answer, NOT_FORM),
+                 (module_answer, NOT_MODULE))
 
 
 def _shared_answer(call: dict) -> Any:
@@ -559,6 +566,11 @@ _INVOCATIONS: dict[str, Any] = {
     "crm_delete_form": lambda: _M.crm_delete_form(_FORM_ID),
     # CRM-M10-UX-4 (task 5014): the test submit of a form.
     "crm_test_form": lambda: _M.crm_test_form(_FORM_ID, {"email": "asha@shop.test"}),
+    # CRX-1b (task 2734): the modules that a company makes.
+    "crm_create_module": lambda: _M.crm_create_module("Event sign-ups"),
+    "crm_add_module_record": lambda: _M.crm_add_module_record("Event sign-ups", "Asha"),
+    # WF-2d (task 5897): a module from the questions of a form.
+    "crm_module_from_form": lambda: _M.crm_module_from_form(_FORM_ID),
     # CRM-C7: the shared read tools, one call each.
     "crm_list_records": lambda: _T.crm_list_records("deals", q="acme"),
     "crm_get_record": lambda: _T.crm_get_record("deals", _ID),
@@ -1291,6 +1303,10 @@ def test_every_tool_declares_its_risk_and_the_write_half_declares_it_destructive
     # CRM-M10 S10b (task 5352): the seven writes of the web forms.
     writers |= {"crm_create_form", "crm_update_form", "crm_pause_form", "crm_publish_form",
                 "crm_close_form", "crm_new_form_link", "crm_delete_form"}
+    # CRX-1b (task 2734): a new module and a record of one.
+    writers |= {"crm_create_module", "crm_add_module_record"}
+    # WF-2d (task 5897): a module from the questions of a form.
+    writers |= {"crm_module_from_form"}
     seen: set[str] = set()
     for fn in _M._TOOLS:
         hints = annotations.TOOL_ANNOTATIONS.get(fn.__name__)

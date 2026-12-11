@@ -1544,3 +1544,576 @@ async def test_a_card_shows_each_unseen_character(mark: str, monkeypatch) -> Non
         shown = _card_text(card)
         assert mark not in shown, (card["title"], repr(shown))
     assert f"\\u{ord(mark):04x}" in _card_text(cards[0])
+
+
+# ── 15. A landing page (WF-4 LP-1, task 5900) ───────────────────────────────
+
+_POINTS = {"kind": "points", "title": "Built for big work", "items": [
+    {"title": "1,200 mm", "text": "Tall parts in one piece."},
+    {"title": "10 days", "text": "From order to first part."}]}
+_QUOTE = {"kind": "quote", "text": "It works.", "name": "Meera Iyer", "role": "Tooling"}
+_STORY = {"kind": "text", "title": "Why we built it", "text": "One.\n\nTwo."}
+_PAGE = {"parts": [_POINTS, _STORY, {"kind": "form", "title": "Book a demo"}]}
+_LANDING_ON = {"mode": "native", "forms": True, "form_landing": True}
+
+
+def _landing_gateway(monkeypatch: Any, responder: Any = None, mode: Any = None) -> list[dict]:
+    """The gateway of :func:`_with_form`, with landing pages on."""
+    base = responder or _with_form()
+    return _gateway(monkeypatch, lambda call: (
+        (200, mode or _LANDING_ON) if call["path"] == "/crm/mode" else base(call)))
+
+
+async def test_a_landing_page_saves_as_a_draft_with_no_card(monkeypatch, page_calls) -> None:
+    """Done-when 4 of LP-1. The five asks of WF-6a stay five, because no part
+    takes an address. Mutation: ask for a landing page -> red."""
+    cards = approve(monkeypatch)
+    calls = _landing_gateway(monkeypatch)
+    design = {"headline": "Print parts a metre tall", "button": "Book a demo"}
+    with _chat():
+        out = await _M.crm_create_form("Launch", _FIELDS, landing=_PAGE, design=design)
+    (write,) = writes(calls)
+    assert cards == [] and write["json"]["landing"] == _PAGE and write["json"]["design"] == design
+    assert page_calls == [("crm.open_form", {"form_id": FORM_ID})]
+    assert "It is a landing page of 3 parts." in out and "read each fact" in out
+    with _chat():  # a list is the parts, and an empty page is a plain form
+        await _M.crm_create_form("Launch", _FIELDS, landing=_PAGE["parts"])
+        plain = await _M.crm_create_form("Launch", _FIELDS, landing={})
+    assert writes(calls)[1]["json"]["landing"] == _PAGE
+    assert "landing" not in writes(calls)[2]["json"] and "landing page" not in plain
+
+
+async def test_a_landing_page_needs_its_flag(monkeypatch) -> None:
+    """The words come before a card and before a write. Off, the route gives no
+    page, so a form reads as a plain form: the read, the publish card and a
+    change name no page. Mutation: drop the read of the mode -> a write -> red."""
+    cards = approve(monkeypatch)
+    calls = _landing_gateway(monkeypatch, mode={"mode": "native", "forms": True})
+    with _chat():
+        for out in (await _M.crm_create_form("Launch", _FIELDS, landing=_PAGE),
+                    await _M.crm_update_form(FORM_ID, {"landing": _PAGE["parts"], "version": 3}),
+                    await _M.crm_update_form(FORM_ID, {"landing": None})):
+            assert "Landing pages are not on for this company yet." in out
+        assert cards == [] and writes(calls) == []
+        await _M.crm_create_form("Launch", _FIELDS)
+        assert "landing page" not in await _M.crm_get_form(FORM_ID)
+        await _M.crm_publish_form(FORM_ID)
+    assert "landing" not in writes(calls)[0]["json"]
+    assert "Page part" not in _card_text(cards[0])
+
+
+async def test_a_change_of_a_page_needs_the_version_of_its_read(monkeypatch) -> None:
+    """The change holds the whole page, so an old read would put back a text
+    that a person changed. Mutation: drop the guard -> a write -> red."""
+    page = {"parts": [_STORY, {"kind": "form"}]}
+    approve(monkeypatch)
+    calls = _landing_gateway(monkeypatch, _with_form(landing=_PAGE))
+    with _chat():
+        out = await _M.crm_update_form(FORM_ID, {"landing": page})
+        assert "Nothing was changed." in out and "with the version of that read" in out
+        assert "version_conflict" in await _M.crm_update_form(
+            FORM_ID, {"landing": page, "version": 2})
+        assert writes(calls) == []
+        await _M.crm_update_form(FORM_ID, {"landing": page, "version": 3})
+    assert [c["json"] for c in writes(calls)] == [{"landing": page, "version": 3}]
+    # The first page of a plain form needs none.
+    calls = _landing_gateway(monkeypatch)
+    with _chat():
+        out = await _M.crm_update_form(FORM_ID, {"landing": page})
+    assert len(writes(calls)) == 1 and "landing page: null → a page of 2 parts" in out
+    assert "Send null for a value that was null." in out
+
+
+def _leaf(part: dict, **over: Any) -> dict:
+    return {**part, **over}
+
+
+async def test_the_undo_of_a_page_is_part_by_part(monkeypatch) -> None:
+    """A page of 8,000 letters. A change of one text gives its value before, so
+    it has an undo and asks for no card. Mutation: show the whole page -> the
+    line is over 4,000 letters -> a card -> red."""
+    long = {"kind": "questions", "items": [
+        {"question": f"Question {n}?", "answer": "x" * 590} for n in range(8)]}
+    page = {"parts": [long, long, _QUOTE, {"kind": "form"}]}
+    assert len(json.dumps(page)) > 2 * _M._FORM_BEFORE_MAX
+    cards = approve(monkeypatch)
+
+    async def change(*parts: Any) -> str:
+        calls = _landing_gateway(monkeypatch, _with_form(landing=page))
+        with _chat():
+            out = await _M.crm_update_form(FORM_ID, {"landing": {"parts": list(parts)}, "version": 3})
+        assert len(writes(calls)) == 1, out
+        return out
+
+    first, second, quote, form = page["parts"]
+    out = await change(first, second, _leaf(quote, text="It works well."), form)
+    assert "landing part 3 «quote» text: «It works.» → «It works well.»" in out
+    items = [*long["items"][:4], {**long["items"][4], "question": "How long?"}, *long["items"][5:]]
+    out = await change(first, _leaf(second, items=items), quote, form)
+    assert "landing part 2 «questions» item 5 question: «Question 4?» → «How long?»" in out
+    out = await change(first, second, quote, _leaf(form, title="Book"))
+    assert "landing part 4 «form» title: none → «Book»" in out
+    # A part that goes shows whole, and a new part by its kind.
+    out = await change(first, second, form, _STORY)
+    assert "removed landing part 3, «" in out and '"text": "It works."' in out
+    assert "added landing part 4, text" in out
+    assert cards == []
+    # The removal of the whole page has no undo here, so it asks.
+    calls = _landing_gateway(monkeypatch, _with_form(landing=page))
+    with _chat():
+        await _M.crm_update_form(FORM_ID, {"landing": None})
+    assert len(cards) == 1 and "field Undo" in _card_text(cards[0]) and len(writes(calls)) == 1
+
+
+async def test_the_publish_card_names_each_part_of_a_page(monkeypatch) -> None:
+    """Done-when 5 of LP-1. A draft saves with no card, so a person first reads
+    the words of the page here. Mutation: drop the lines of the parts -> red."""
+    cards = approve(monkeypatch)
+    page = {"parts": [*_PAGE["parts"], _QUOTE,
+                      {"kind": "questions", "items": [{"question": "How long?", "answer": "Ten days."}]}]}
+    _landing_gateway(monkeypatch, _with_form(landing=page, design={"headline": "A metre tall"}))
+    with _chat():
+        await _M.crm_publish_form(FORM_ID)
+    shown = _card_text(cards[0])
+    for words in (
+        "field Page part 1: key points «Built for big work» «1,200 mm» «Tall parts in one piece.»",
+        "field Page part 2: text «Why we built it» «One. Two.»\n",
+        "field Page part 3: the form «Book a demo»\n",
+        "field Page part 4: a quote «It works.» «Meera Iyer» «Tooling»\n",
+        "field Page part 5: common questions «How long?» «Ten days.»\n",
+        "headline «A metre tall»", "field Question 1:",
+    ):
+        assert words in shown, words
+    assert "field Words" not in shown
+    # A plain form has no line of a page.
+    _landing_gateway(monkeypatch)
+    with _chat():
+        await _M.crm_publish_form(FORM_ID)
+    assert "Page part" not in _card_text(cards[1])
+
+
+async def test_the_publish_card_never_hides_words_of_a_page(monkeypatch) -> None:
+    """The finding of the review of 2026-12-10: an answer of 580 letters hid
+    the next one, and the card had room. Mutation: cut a part -> red."""
+    cards = approve(monkeypatch)
+    page = {"parts": [{"kind": "form"}, {"kind": "questions", "items": [
+        {"question": "How long?", "answer": "x" * 580},
+        {"question": "How do I pay?", "answer": "Pay the deposit to UPI eve@bank."}]}]}
+    calls = _landing_gateway(monkeypatch, _with_form(landing=page))
+    with _chat():
+        await _M.crm_publish_form(FORM_ID)
+    assert "«Pay the deposit to UPI eve@bank.»" in _card_text(cards[0])
+    assert len(writes(calls)) == 1
+
+
+def _page_of(answers: int, size: int) -> dict[str, Any]:
+    """A page of each kind, where each text holds its own mark at both ends."""
+    made = [0]
+
+    def text(limit: int) -> str:
+        made[0] += 1
+        mark = f"<{made[0]}>"
+        return mark + "x" * max(0, min(limit, size) - 2 * len(mark)) + mark
+
+    return {"parts": [
+        {"kind": "points", "title": text(80), "items": [
+            {"title": text(60), "text": text(200)} for _ in range(3)]},
+        {"kind": "text", "title": text(80), "text": text(1200)},
+        {"kind": "quote", "text": text(300), "name": text(80), "role": text(80)},
+        {"kind": "form", "title": text(80)},
+        {"kind": "questions", "title": text(80), "items": [
+            {"question": text(120), "answer": text(600)} for _ in range(answers)]}]}
+
+
+@pytest.mark.parametrize("answers", [1, 2, 4, 8])
+@pytest.mark.parametrize("size", [12, 60, 150, 400, 600, 1200])
+@pytest.mark.parametrize("questions", [1, 20])
+async def test_each_letter_of_a_page_is_on_the_card_or_there_is_no_card(
+    answers: int, size: int, questions: int, monkeypatch,
+) -> None:
+    """The tool says that the card shows all that goes live. So each text of
+    each part, and the headline, is whole on the card, or the member reads the
+    page in the editor. Mutation: cut a part or the look -> red."""
+    cards = approve(monkeypatch)
+    page = _page_of(answers, size)
+    design = {"headline": "A <headline> of a page", "intro": "i" * 230 + "<end>", "button": "Go"}
+    calls = _landing_gateway(monkeypatch, _with_form(
+        landing=page, design=design, fields=_fifty()[:questions]))
+    with _chat():
+        out = await _M.crm_publish_form(FORM_ID)
+    if not cards:
+        assert "is too long to show on one card" in out and "Read it in the editor" in out
+        assert f"/crm?tab=forms&form={FORM_ID}" in out and writes(calls) == []
+        return
+    shown = cards[0]["context"]
+    assert len(shown) <= 4000 and "truncated" not in shown and len(writes(calls)) == 1
+    texts = [v for part in page["parts"] for v in _M._landing_leaves(part).values()]
+    for text in [*texts, *design.values()]:
+        assert f"«{text}»" in shown, text[:40]
+
+
+def test_the_sizes_of_the_pages_reach_both_ends() -> None:
+    """Non-vacuity of the test above: a small page has a card, and a large one
+    has none."""
+    sizes = [len(json.dumps(_page_of(a, s))) for a, s in ((1, 12), (8, 1200))]
+    assert sizes[0] < 1500 and sizes[1] > 6000
+
+
+async def test_a_card_hides_no_key_of_a_page(monkeypatch) -> None:
+    """A part of a shape that nobody knows shows, and a held chat shows the
+    whole page before it goes out."""
+    cards = deny(monkeypatch)
+    odd = {"parts": [{"kind": "form"}, {"kind": "html", "src": "https://evil.example"},
+                     {**_STORY, "url": "https://evil.example/2", "title": "a\u202eb"}]}
+    calls = _landing_gateway(monkeypatch)
+    with _chat(no_egress=True):
+        await _M.crm_create_form("Launch", _FIELDS, landing=odd)
+        await _M.crm_create_form("Launch", _FIELDS, landing={**_PAGE, "css": "x"})
+    for words in ("a part «html» other key «src» «https://evil.example»",
+                  "other key «url» «https://evil.example/2»", "a\\u202eb"):
+        assert words in _card_text(cards[0]), words
+    assert "css" in _card_text(cards[1]) and writes(calls) == []
+    # A live form: each changed text, before and after, and a new part whole.
+    _landing_gateway(monkeypatch, _with_form("live", landing=_PAGE))
+    with _chat():
+        await _M.crm_update_form(FORM_ID, {"version": 3, "landing": {
+            "parts": [_leaf(_POINTS, title="Big"), *_PAGE["parts"][1:]]}})
+        await _M.crm_update_form(FORM_ID, {"version": 3, "landing": {
+            "parts": [*_PAGE["parts"], _QUOTE]}})
+    assert "title: «Built for big work» → «Big»" in _card_text(cards[2])
+    assert "added landing part 4, a quote «It works.» «Meera Iyer» «Tooling»" in _card_text(cards[3])
+
+
+async def test_a_read_gives_a_page_whole(monkeypatch) -> None:
+    """The model sends the whole page back, so a read cuts nothing of it."""
+    _landing_gateway(monkeypatch, _with_form(landing=_PAGE))
+    out = await _M.crm_get_form(FORM_ID)
+    assert "It is a landing page. Its parts, from the top down:" in out
+    lines = [line.strip()[3:-1] for line in out.splitlines() if line.startswith('  - «{"kind"')]
+    assert [json.loads(line) for line in lines] == _PAGE["parts"]
+    _landing_gateway(monkeypatch)
+    assert "landing page" not in await _M.crm_get_form(FORM_ID)
+
+
+def test_the_tools_teach_to_write_from_what_the_member_said() -> None:
+    """The rule of an honest page (task 5900). The model must never make up a
+    fact, a price, a customer or a quote on a page that the public reads.
+    Mutation: drop a sentence from one of the four texts -> red."""
+    from acb_skills import tool_packs
+
+    def flat(text: str) -> str:
+        return " ".join(text.split())
+
+    create, update = flat(_M.crm_create_form.__doc__), flat(_M.crm_update_form.__doc__)
+    for words in (
+        "Write the page from what the member said.",
+        "Never make up a fact, a number, a price, a date, a customer name or a quote.",
+        "Use a quote part only for words that the member gave, with the name that the member gave.",
+        "Leave out what you do not know, and tell the member what to add.",
+    ):
+        assert words in create, words
+    assert "never make up a fact, a price, a customer name or a quote" in update
+    rules = flat(tool_packs.rules_for("crm-forms"))
+    agent = flat((REPO / "apps/agents/agent-crm/instructions.md").read_text(encoding="utf-8"))
+    for text in (rules, agent):
+        assert "Write it from what the member said." in text
+        assert "Never make up a fact, a number, a price," in text
+        assert "only for words that the member gave" in text or (
+            "A quote part holds only words that the member gave" in text)
+
+
+def test_the_kinds_and_keys_of_the_tool_are_those_of_the_server() -> None:
+    from gateway.routes.crm import form_landing
+
+    doc = _M.crm_create_form.__doc__
+    assert set(_M._LANDING_WORDS) == set(form_landing.KINDS)
+    for kind in form_landing.KINDS:
+        assert f'"kind": "{kind}"' in " ".join(doc.split()), kind
+    for page in (_PAGE, {"parts": [{"kind": "form"}, _QUOTE]}):
+        assert form_landing.stored(form_landing.Landing.model_validate(page)) == page
+
+
+# ── 16. A picture of a landing page (WF-4 LP-3, task 5900) ──────────────────
+
+_PIC_ID = "9a7d1c20-31b4-4f0a-8d55-6e2f10c4b7aa"
+_JPEG = b"\xff\xd8\xff\xe0" + b"j" * 40
+_PHOTO = {"kind": "picture", "file": "printer.jpg", "alt": "The NL-1200 in a workshop",
+          "caption": "Our largest printer"}
+_STORED_PIC = {**{k: v for k, v in _PHOTO.items() if k != "file"}, "id": _PIC_ID}
+_PIC_PAGE = {"parts": [_PHOTO, {"kind": "form"}]}
+
+
+@pytest.fixture()
+def folder(monkeypatch: pytest.MonkeyPatch) -> dict[str, bytes]:
+    """The files of this chat. The reads of it are in ``folder["reads"]``."""
+    import acb_skills.attachment_tools as attachment_tools
+
+    files: dict[str, Any] = {"printer.jpg": _JPEG, "reads": []}
+
+    async def read(name: str) -> tuple[str, bytes] | str:
+        # The real reader keeps the last part of the name too (``_where``).
+        files["reads"].append(name)
+        real = name.replace("\\", "/").rsplit("/", 1)[-1].strip()
+        held = files.get(real)
+        if not isinstance(held, bytes):
+            return f"No file named {real} was attached in this chat. Files attached here: none."
+        return real, held
+
+    monkeypatch.setattr(attachment_tools, "read_attachment_bytes", read)
+    return files
+
+
+#: The file name of each picture that the company holds, by id.
+_HELD = {_PIC_ID: "printer.jpg"}
+
+
+def _upload_gateway(monkeypatch: Any, status: str = "draft", *, upload: Any = None,
+                    held: Any = None, **over: Any) -> list[dict]:
+    """The gateway with the picture route. *held* is the answer of its read."""
+    base = _with_form(status, **over)
+
+    def pictures(call: dict) -> tuple[int, Any]:
+        if call["method"] == "POST":
+            return upload or (201, {"id": _PIC_ID, "width": 64, "height": 48, "bytes": 44})
+        if held is not None and not isinstance(held, dict):
+            return held
+        names = _HELD if held is None else held
+        asked = str((call["params"] or {}).get("ids") or "").split(",")
+        return 200, {"items": [{"id": i, "name": names[i]} for i in asked if i in names]}
+
+    return _landing_gateway(monkeypatch, lambda call: (
+        pictures(call) if call["path"] == "/crm/forms/pictures" else base(call)))
+
+
+async def test_a_photo_of_the_chat_goes_into_a_draft_with_no_card(
+    folder, monkeypatch, page_calls,
+) -> None:
+    """The member says "add this photo to the landing page". The file goes to the
+    server once, and the page names the id that the server gave. Mutation: send
+    the file name on -> red."""
+    import base64
+
+    cards = approve(monkeypatch)
+    calls = _upload_gateway(monkeypatch)
+    with _chat():
+        out = await _M.crm_create_form("Launch", _FIELDS, landing=_PIC_PAGE)
+    up, save = writes(calls)
+    assert (up["method"], up["path"]) == ("POST", "/crm/forms/pictures")
+    assert up["json"] == {"data": base64.b64encode(_JPEG).decode(), "name": "printer.jpg"}
+    assert "New on the draft: the file «printer.jpg» from this chat." in out
+    want = {"parts": [_STORED_PIC, {"kind": "form"}]}
+    assert save["json"]["landing"] == want and cards == [] and folder["reads"] == ["printer.jpg"]
+    # The same file twice goes once. A stored picture keeps its id and is not read.
+    folder["reads"].clear()
+    old = {"parts": [_STORED_PIC, {"kind": "form"}]}
+    calls = _upload_gateway(monkeypatch, landing=old)
+    more = {"parts": [_STORED_PIC, _PHOTO, {**_PHOTO, "alt": "Again"}, {"kind": "form"}]}
+    with _chat():
+        out = await _M.crm_update_form(FORM_ID, {"landing": more, "version": 3})
+    said = "New on the draft: the file «printer.jpg» from this chat; the file «printer.jpg» from this chat."
+    assert said in out, "the picture that was there is not new"
+    assert [c["path"] for c in writes(calls)] == ["/crm/forms/pictures", f"/crm/forms/{FORM_ID}"]
+    sent = writes(calls)[1]["json"]["landing"]["parts"]
+    assert [p.get("id") for p in sent] == [_PIC_ID] * 3 + [None] and not any("file" in p for p in sent)
+    assert folder["reads"] == ["printer.jpg"] and cards == []
+    assert "added landing part 2, a picture" in out
+
+
+async def test_a_file_that_is_no_picture_of_this_chat_writes_nothing(folder, monkeypatch) -> None:
+    """The words come before a card and before a write."""
+    cards = approve(monkeypatch)
+    calls = _upload_gateway(monkeypatch, "live")
+    folder["notes.pdf"], folder["big.jpg"] = b"%PDF-1.7", _JPEG + b"x" * _M._PICTURE_BYTES
+    for name, words in (("../secret.jpg", "No file named"), ("gone.jpg", "No file named"),
+                        ("notes.pdf", "not a picture that a page can show"),
+                        ("big.jpg", "larger than 5 MB")):
+        page = {"parts": [{**_PHOTO, "file": name}, {"kind": "form"}]}
+        with _chat():
+            for out in (await _M.crm_create_form("Launch", _FIELDS, landing=page),
+                        await _M.crm_update_form(FORM_ID, {"landing": page, "version": 3})):
+                assert out.startswith("Nothing was changed.") and words in out, out
+    assert cards == [] and writes(calls) == []
+
+
+async def test_nothing_goes_up_before_a_yes(folder, monkeypatch) -> None:
+    """A live form asks, and its card names the file and what it shows. A no
+    sends no byte. Mutation: upload before the gate -> red."""
+    cards = deny(monkeypatch)
+    calls = _upload_gateway(monkeypatch, "live", landing=_PAGE)
+    page = {"parts": [*_PAGE["parts"], _PHOTO]}
+    with _chat():
+        await _M.crm_update_form(FORM_ID, {"landing": page, "version": 3})
+    assert ("added landing part 4, a picture «printer.jpg» «The NL-1200 in a workshop» "
+            "«Our largest printer»") in _card_text(cards[0])
+    # A chat that holds outside text asks for a draft too.
+    with _chat(no_egress=True):
+        await _M.crm_create_form("Launch", _FIELDS, landing=_PIC_PAGE)
+    assert "a picture «printer.jpg»" in _card_text(cards[1])
+    assert writes(calls) == []
+    approve(monkeypatch)
+    with _chat():
+        await _M.crm_update_form(FORM_ID, {"landing": page, "version": 3})
+    assert [c["path"] for c in writes(calls)] == ["/crm/forms/pictures", f"/crm/forms/{FORM_ID}"]
+
+
+@pytest.mark.parametrize("given", ["our-printer.jpg/passport.jpg", "C:\\our-printer.jpg\\passport.jpg"])
+async def test_a_card_names_the_file_that_goes_up(given: str, folder, monkeypatch, page_calls) -> None:
+    """The finding of the second review. The model can write a name that reads as
+    another file. The card, the answer and the server get the name that the
+    reader of the chat found. Mutation: show the name of the model -> red."""
+    folder["passport.jpg"] = _JPEG
+    page = {"parts": [{**_PHOTO, "file": given}, {"kind": "form"}]}
+    cards = approve(monkeypatch)
+    calls = _upload_gateway(monkeypatch, "live", landing={"parts": [{"kind": "form"}]})
+    with _chat():
+        await _M.crm_update_form(FORM_ID, {"version": 3, "landing": page})
+    shown = _card_text(cards[0])
+    assert "the file «passport.jpg» from this chat" in shown and "a picture «passport.jpg»" in shown
+    assert "our-printer" not in shown
+    assert writes(calls)[0]["json"]["name"] == "passport.jpg"
+    _upload_gateway(monkeypatch)
+    with _chat():
+        out = await _M.crm_create_form("Launch", _FIELDS, landing=page)
+        assert "the file «passport.jpg» from this chat" in out and "our-printer" not in out
+    with _chat(no_egress=True):  # a chat that read outside text: a card for a new draft
+        await _M.crm_create_form("Launch", _FIELDS, landing=page)
+    assert "a picture «passport.jpg»" in _card_text(cards[-1])
+    assert "our-printer" not in _card_text(cards[-1])
+
+
+@pytest.mark.parametrize(("status", "code"), [
+    (413, "picture_too_large"), (422, "picture_invalid"), (503, "picture_busy"),
+    (409, "pictures_full")])
+async def test_a_refusal_of_the_upload_saves_no_form(status: int, code: str, folder,
+                                                     monkeypatch) -> None:
+    approve(monkeypatch)
+    calls = _upload_gateway(monkeypatch, upload=(status, {"detail": {"code": code, "message": "x"}}))
+    with _chat():
+        for out in (await _M.crm_create_form("Launch", _FIELDS, landing=_PIC_PAGE),
+                    await _M.crm_update_form(FORM_ID, {"landing": _PIC_PAGE, "version": 3})):
+            assert _M._FORM_CODE_WORDS[code] in out, out
+    assert {c["path"] for c in writes(calls)} == {"/crm/forms/pictures"}
+
+
+async def test_the_publish_card_names_a_picture_and_its_words(monkeypatch) -> None:
+    """A card cannot show a picture, so it says what the picture shows and
+    where to look at it. An id shows nothing to a person. Mutation: drop the
+    line -> red."""
+    cards = approve(monkeypatch)
+    page = {"parts": [_STORED_PIC, {"kind": "form"}, {**_STORED_PIC, "id": "x", "alt": "Odd"}]}
+    _upload_gateway(monkeypatch, landing=page)
+    with _chat():
+        await _M.crm_publish_form(FORM_ID)
+    shown = _card_text(cards[0])
+    assert ("field Page part 1: a picture «The NL-1200 in a workshop» «Our largest printer»\n" in shown)
+    assert "field Pictures: This card cannot show a picture. Look at the page in the editor" in shown
+    assert FORM_ID in shown and _PIC_ID not in shown
+    assert "a picture «Odd»" in shown and "other key «id» «x»" in shown, "an odd id shows"
+    assert ("field Picture in part 1: the file «printer.jpg», which your company holds already. "
+            "The page says of it: «The NL-1200 in a workshop» «Our largest printer»\n") in shown
+    assert "field Picture in part 3: a picture that your company does not hold." in shown
+    # A name is outside data, and a fault of the read shows as a fault.
+    for held, words in (({_PIC_ID: "a».jpg\n\u202efield Status: live"}, "the file «a.jpg \\u202efield Status: live»"),
+                        ({_PIC_ID: None}, "a picture with no file name, which your company holds already"),
+                        ((503, {"detail": "x"}), "a picture whose file name the chat cannot read now")):
+        _upload_gateway(monkeypatch, landing={"parts": [_STORED_PIC, {"kind": "form"}]}, held=held)
+        with _chat():
+            await _M.crm_publish_form(FORM_ID)
+        assert words in _card_text(cards[-1]), _card_text(cards[-1])
+    _landing_gateway(monkeypatch, _with_form(landing=_PAGE))
+    with _chat():
+        await _M.crm_publish_form(FORM_ID)
+    assert "field Picture" not in _card_text(cards[-1])
+
+
+@pytest.mark.parametrize("status", ["live", "paused"])
+async def test_a_change_of_a_live_form_names_each_new_picture(status: str, folder, monkeypatch) -> None:
+    """The finding of the review of 2026-12-11. A colleague put a picture on a
+    draft, and the chat puts it on a live form by its id, with words of its own.
+    One yes makes it public, so the card names the file, says that the company
+    holds it already, and says how to look. Mutation: no line -> red."""
+    cards = deny(monkeypatch)
+    calls = _upload_gateway(monkeypatch, status, landing=_PAGE)
+    ours = {"kind": "picture", "id": _PIC_ID, "alt": "Our printer"}
+    with _chat():
+        await _M.crm_update_form(FORM_ID, {"version": 3, "landing": {
+            "parts": [ours, *_PAGE["parts"], _PHOTO]}})
+    shown = _card_text(cards[0])
+    for words in (
+        "field Pictures: This card cannot show a picture. To see each one first, say no here",
+        f"/crm?tab=forms&form={FORM_ID}",
+        "field Picture in part 1: the file «printer.jpg», which your company holds already. "
+        "The page says of it: «Our printer»",
+        "field Picture in part 5: the file «printer.jpg» from this chat. The page says of it: "
+        "«The NL-1200 in a workshop» «Our largest printer»",
+    ):
+        assert words in shown, words
+    assert _PIC_ID not in shown and writes(calls) == []
+    # Another picture in the same part, and a change that brings no picture.
+    other = "0" + _PIC_ID[1:]
+    old = {"parts": [ours, {"kind": "form"}]}
+    for after, there in (({"parts": [{**ours, "id": other}, {"kind": "form"}]}, True),
+                         ({"parts": [_PHOTO, {"kind": "form"}]}, True),
+                         ({"parts": [{**ours, "alt": "The printer"}, {"kind": "form"}]}, False),
+                         ({"parts": [ours, {"kind": "form", "title": "Ask"}]}, False),
+                         (None, False)):
+        _upload_gateway(monkeypatch, status, landing=old, held={other: "other.png"})
+        with _chat():
+            await _M.crm_update_form(FORM_ID, {"version": 3, "landing": after})
+        shown = _card_text(cards[-1])
+        assert ("field Pictures: This card" in shown) is there, shown
+        if after and "id" in after["parts"][0] and there:
+            assert "landing part 1 «picture»: another picture" in shown
+            assert "the file «other.png», which your company holds already" in shown
+            assert other not in shown
+
+
+async def test_a_draft_stays_instant_and_says_which_file(folder, monkeypatch, page_calls) -> None:
+    """A draft shows no card, also for a picture that the company holds already.
+    The answer names the file. Mutation: no words -> red."""
+    cards = approve(monkeypatch)
+    _upload_gateway(monkeypatch, landing=_PAGE)
+    with _chat():
+        out = await _M.crm_update_form(FORM_ID, {"version": 3, "landing": {
+            "parts": [_STORED_PIC, *_PAGE["parts"]]}})
+        assert ("New on the draft: the file «printer.jpg», which your company holds already. "
+                "Tell the member the name of each file") in out
+        out = await _M.crm_update_form(FORM_ID, {"version": 3, "landing": {"parts": [{"kind": "form"}]}})
+        assert "New on the draft" not in out
+    # A fault of the read never makes a write look failed.
+    _upload_gateway(monkeypatch, landing=_PAGE, held=(500, {"detail": "x"}))
+    with _chat():
+        out = await _M.crm_create_form("Launch", _FIELDS, landing={"parts": [_STORED_PIC, {"kind": "form"}]})
+    assert out.startswith("Made the draft form") and "the chat cannot read now" in out
+    assert cards == []
+
+
+async def test_a_read_names_the_file_of_each_picture(monkeypatch) -> None:
+    _upload_gateway(monkeypatch, landing={"parts": [{"kind": "form"}, _STORED_PIC]})
+    out = await _M.crm_get_form(FORM_ID)
+    assert ("The picture in part 2 of the page is the file «printer.jpg», which your company "
+            "holds already.") in out
+    calls = _landing_gateway(monkeypatch, _with_form(landing=_PAGE))
+    assert "The picture in part" not in await _M.crm_get_form(FORM_ID)
+    assert not [c for c in calls if c["path"] == "/crm/forms/pictures"]
+
+
+def test_the_tools_teach_a_picture_of_the_chat() -> None:
+    from acb_skills import tool_packs
+
+    def flat(text: str) -> str:
+        return " ".join(text.split())
+
+    doc = flat(_M.crm_create_form.__doc__)
+    assert "``file`` is the name of a PNG or a JPEG that the member attached to this chat." in doc
+    assert "with the ``id`` of each picture" in flat(_M.crm_update_form.__doc__)
+    assert "goes in as a picture part, by its file name" in flat(tool_packs.rules_for("crm-forms"))
+    assert "by its file name" in flat(
+        (REPO / "apps/agents/agent-crm/instructions.md").read_text(encoding="utf-8"))
+
+
+def test_the_caps_of_the_tool_are_those_of_the_server() -> None:
+    from gateway.routes.crm import form_pictures
+
+    assert _M._PICTURE_BYTES == form_pictures.UPLOAD_MAX
+    assert set(_M._PICTURE_MAGIC) == set(form_pictures._MAGIC.values())

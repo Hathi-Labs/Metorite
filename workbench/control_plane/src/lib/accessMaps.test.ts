@@ -16,6 +16,7 @@ const FROZEN_PAIRS: ReadonlyArray<readonly [string, string]> = [
   ["/email", "email"],
   ["/inbox", "email"],
   ["/whatsapp", "whatsapp"],
+  ["/team-chats", "chat"], // TC-4 (task 6038) added this pair
   ["/memory", "memory"],
   ["/tasks", "tasks"],
   ["/calendar", "tasks"],
@@ -49,8 +50,8 @@ const FROZEN_ALWAYS_ALLOWED = [
 ];
 
 describe("the manifest-fed access maps equal the pre-slice lists", () => {
-  it("there are 23 pairs and 8 always-allowed routes", () => {
-    expect(FROZEN_PAIRS).toHaveLength(23);
+  it("there are 24 pairs and 8 always-allowed routes", () => {
+    expect(FROZEN_PAIRS).toHaveLength(24);
     expect(FROZEN_ALWAYS_ALLOWED).toHaveLength(8);
   });
 

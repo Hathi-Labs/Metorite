@@ -19,6 +19,15 @@ _ROOT = Path(__file__).resolve().parents[2]
 _CRM = _ROOT / "apps/services/gateway/gateway/routes/crm"
 
 
+#: A route whose rows are written by helpers of OTHER modules (WF-2d, task 5897): the
+#: file of the route, and the file and the name of each helper. The route reaches EACH
+#: one, and ``test_each_helper_of_another_module_reaches_the_seam`` holds the helpers.
+SEAM_HELPERS: dict[str, frozenset[tuple[str, str]]] = {
+    "form_new_module.py": frozenset({("own_modules.py", "make_module"),
+                                     ("forms.py", "save_change")}),
+}
+
+
 def _calls(node: ast.AST) -> set[str]:
     names: set[str] = set()
     for sub in ast.walk(node):
@@ -61,10 +70,14 @@ def write_routes(root: Path = _CRM) -> dict[str, tuple[str, set[str]]]:
 def unclassified(routes: dict[str, Any]) -> list[str]:
     lists = (LOGGED, HISTORY, PENDING, OUT)
     return sorted(k for k in routes if sum(k in lst for lst in lists) != 1)
+def _logs(where: str, calls: set[str]) -> bool:
+    """The route reaches the seam, or each helper of :data:`SEAM_HELPERS` that its file names."""
+    helpers = SEAM_HELPERS.get(where.split("::")[0])
+    return SEAM in calls or (helpers is not None and {name for _, name in helpers} <= calls)
 def unlogged(routes: dict[str, tuple[str, set[str]]]) -> list[str]:
     return sorted(
         f"{k} ({routes[k][0]})" for k in LOGGED
-        if k in routes and SEAM not in routes[k][1]
+        if k in routes and not _logs(*routes[k])
     )
 def test_the_scan_finds_the_write_routes() -> None:
     assert len(write_routes()) >= 70, "the scan found too few write routes"
@@ -88,6 +101,17 @@ def test_every_logged_route_reaches_the_seam() -> None:
     assert not unlogged(write_routes()), (
         f"LOGGED routes that never call {SEAM}: {unlogged(write_routes())}"
     )
+def test_each_helper_of_another_module_reaches_the_seam() -> None:
+    """Mutation: a helper that writes no row -> red. A route that drops one helper -> red."""
+    for helpers in SEAM_HELPERS.values():
+        for file, name in helpers:
+            tree = ast.parse((_CRM / file).read_text(encoding="utf-8"))
+            funcs = {n.name: n for n in ast.walk(tree)
+                     if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef)}
+            assert SEAM in _reach(funcs[name], funcs), f"{file}::{name} never calls {SEAM}"
+    assert _logs("form_new_module.py::x", {"make_module", "save_change"})
+    assert not _logs("form_new_module.py::x", {"make_module"})
+    assert not _logs("forms.py::x", {"make_module", "save_change"}), "only the files that are named"
 def test_the_fence_fails_on_a_new_route_and_on_a_dropped_call(tmp_path: Path) -> None:
     """Mutation: a new write route in no list, and a LOGGED route that lost
     its call, each fail by name."""
