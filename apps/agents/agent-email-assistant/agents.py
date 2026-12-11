@@ -31,6 +31,7 @@ from acb_common.brand import branded, product_name
 from acb_common.paging import bounds, page_line, paged, prefix_limit, prefix_page
 from acb_common.settings import internal_auth_headers
 from acb_common.tool_refusals import (
+    PROVIDER_DID_NOT_ANSWER,
     GatewayRefusal,
     RefusalVoice,
     refusals_as_text,
@@ -635,6 +636,30 @@ async def _get(path: str, params: dict[str, Any] | None = None) -> Any:
 
 async def _post(path: str, body: dict[str, Any]) -> Any:
     return (await _request("POST", path, timeout=60.0, json=body)).json()
+
+
+#: What the model reads when a send has no clear end (task 6029).
+_SEND_UNCONFIRMED = (
+    "I could not confirm that it was sent. It can have gone out. Look in Sent "
+    "before you send it again, and do not send it again on your own.")
+
+
+async def _post_mail(path: str, body: dict[str, Any]) -> Any:
+    """A POST that sends a mail. It ends in 60 s, and the gateway can still
+    send after that. So with no answer, or with a 5xx that says nothing, the
+    words never say that nothing was sent, and they never say "try again". A
+    503 with this code is the row of ``refusal_text`` that says so (HRD-20)."""
+    try:
+        return await _post(path, body)
+    except httpx.TransportError as exc:  # a timeout is one
+        cause: Exception = exc
+    except GatewayError as exc:
+        if exc.status < 500 or exc.detail:
+            raise
+        cause = exc
+    raise GatewayError(
+        f"Email POST {path} gave no clear answer.", 503, detail=_SEND_UNCONFIRMED,
+        route=route_template(path), code=PROVIDER_DID_NOT_ANSWER) from cause
 
 
 async def _patch(path: str, body: dict[str, Any]) -> Any:
@@ -1942,7 +1967,10 @@ async def read_email(
         body = (e.get("body_text") or "").strip()
         if not body:
             html = (e.get("body_html") or "").strip()
-            body = re.sub(r"<[^>]+>", " ", html) if html else ""
+            # No `<` after the last `>` is a tag. The pattern would look for its
+            # end to the end of the mail, for each one.
+            tagged, end, rest = html.rpartition(">")
+            body = re.sub(r"<[^>]+>", " ", tagged + end) + rest
         if not body:
             return "(The provider returned an empty body for this email.)"
         return _frame_email(
@@ -5000,7 +5028,7 @@ async def compose_reply(
     # 2026-11-03: a reply that already left (sent from the Email app, or a
     # reply in the thread after the card) comes back as a fact, not a dict.
     try:
-        res = await _act_or_left(_post("/email/reply-card/act", {
+        res = await _act_or_left(_post_mail("/email/reply-card/act", {
             "message_id": email_id,
             "card_request_id": answer.request_id,
             "card_thread_id": answer.thread_id,
@@ -8770,7 +8798,7 @@ async def send_email(
             return line
         return _not_done(f"The {verb} was not sent.")
     try:
-        res = await _post("/email/send", payload)
+        res = await _post_mail("/email/send", payload)
     except _ThreadChanged as exc:
         # HRD-10d-3: this card saved no draft, so the text says so.
         return _thread_changed_text(subject, exc.newer, in_drafts=False)
@@ -9162,7 +9190,7 @@ async def _new_mail_answered(
     if refusal:
         return refusal.replace("Not sent.", "Nothing was sent or saved.", 1)
     try:
-        res = await _post("/email/new-card/act", {
+        res = await _post_mail("/email/new-card/act", {
             "card_id": answer.request_id, "card_thread_id": answer.thread_id,
             "answer": answer.answer,
         }) or {}
@@ -9701,7 +9729,7 @@ async def forward_email(
         payload["bcc"] = bcc
     if note:
         payload["note"] = note
-    res = await _post("/email/forward", payload)
+    res = await _post_mail("/email/forward", payload)
     # Task 3594: the forward went, so the chat keeps the record of the send.
     await _note_sent((res or {}).get("id"),
                      _not_refused([*to, *(cc or []), *(bcc or [])], res))
@@ -9709,7 +9737,8 @@ async def forward_email(
     files_note = f" with {len(sent)} attachment(s)" if sent else " with no attachments"
     return (
         f"Forwarded \"{_one_line(res.get('subject') or subject, 120)}\" to "
-        f"{', '.join(to)} from {sender}{files_note} (id={res.get('id', '')})."
+        f"{', '.join(_not_refused(to, res)) or 'nobody in To'} from {sender}{files_note} "
+        f"(id={res.get('id', '')}).{_refused_people_text(res)}"
     )
 
 
@@ -9937,7 +9966,7 @@ async def _held_card(
     if answer.responder and member and answer.responder.strip().lower() != member:
         return card_outcome_text(CARD_OTHER_MEMBER, act)
     try:
-        res = await _post("/email/held-card/act", {
+        res = await _post_mail("/email/held-card/act", {
             "card_id": answer.request_id,
             "card_thread_id": answer.thread_id,
             "answer": answer.answer,
@@ -9990,7 +10019,7 @@ async def _held_form_answered(answer: Any, lead: str) -> dict[str, Any] | str:
     if isinstance(answer, str):
         return answer
     try:
-        res = await _post("/email/held-card/act", {
+        res = await _post_mail("/email/held-card/act", {
             "card_id": answer.request_id,
             "card_thread_id": answer.thread_id,
             "answer": answer.answer,
@@ -10025,7 +10054,14 @@ def _held_sent_text(res: dict[str, Any], lead: str) -> str:
     left = int(res.get("left_out") or 0)
     tail = (f" The member left {left} row(s) unticked, and those did not go."
             if left else "")
-    return f"{lead}: {'; '.join(parts)}.{tail}"
+    return f"{lead}: {'; '.join(parts)}.{tail}{_refused_people_text(res)}"
+
+
+def _refused_people_text(res: dict[str, Any]) -> str:
+    """The people that the mail server refused, or "". They got nothing."""
+    gone = res.get("refused")
+    return (f" The mail server refused {_addr_text(gone)}, so they got nothing."
+            if gone else "")
 
 
 def _sent_people(res: Any) -> list[str]:
@@ -10289,7 +10325,7 @@ async def send_draft(account_id: str, draft_id: str) -> str:
     # HRD-10d-2: with the flag on, ``expect`` holds the files that the card listed.
     expect, files_version = _card_expect(lists, seal, draft)
     try:
-        await _post(
+        await _post_mail(
             "/email/drafts/send",
             {"account_id": account_id, "draft_id": draft_id, "expect": expect},
         )
