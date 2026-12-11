@@ -449,7 +449,7 @@ async def test_r8_a_batch_that_fails_leaves_nothing_behind(ns, app_engine, monke
     run = await _upload(ns, ns.org_a, CSV)
     await _ok(ns, ns.org_a, "POST", f"{PATH}/{run['id']}/start")
     monkeypatch.setattr(imports, "_SAVE_ROWS_SQL", "SELECT 1/0")
-    with pytest.raises(Exception, match="server expects|zero"):
+    with pytest.raises(Exception, match=r"server expects|zero"):
         await _write(ns, ns.org_a, run["id"])
     assert _leads(ns, ns.org_a) == []
 
