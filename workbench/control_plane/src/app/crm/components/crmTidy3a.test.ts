@@ -119,17 +119,14 @@ describe("1 · the board draws open stages in order, then Won and Lost apart", (
     expect(bar).toContain("shape.change({ closedAtEnd: !shape.shape.closedAtEnd })");
   });
 
-  it("moves a lead from the record page through the board's path, which asks for a lost reason", () => {
+  it("moves a lead from the record page with one save, after asking for a lost reason", () => {
     const page = read("../page.tsx");
     const menu = page.slice(page.indexOf("onMoveStatus={"), page.indexOf("onLog={"));
-    // A lost target asks for the reason first. Every other lead move is main's `patchRecord`.
-    expect(menu).toMatch(/entity === "leads" && target\.type === "lost"[^]*?setPendingMove\(/);
+    expect(menu).toContain("needsLostReason(");
+    expect(menu).toContain("setPendingMove(");
+    expect(menu).toContain("void store.patchRecord(entity, id, { status_id: statusId })");
     expect(menu).not.toContain("moveCard(");
     expect(menu).not.toContain("loadRecord");
-    expect(menu).toContain("store.patchRecord(view.record!.entity, view.record!.id, {");
-    const confirm = page.slice(page.indexOf("if (pendingMove.fromRecord)"), page.indexOf("if (pendingMove.entity === \"leads\")"));
-    expect(confirm).toContain('store.patchRecord("leads", move.dealId, { status_id: move.toStatusId, ...payload })');
-    expect(confirm).not.toContain("loadRecord");
   });
 });
 
@@ -306,6 +303,23 @@ describe("2 · the setup check proposes and never writes", () => {
   it("has no proposal that rewrites the saved order", () => {
     expect(read("../lib/stageCheck.ts")).not.toMatch(/"order"|Move to the end/);
     expect(read("../lib/stageCheckSaves.ts")).not.toMatch(/position/);
+  });
+
+  it("an Undo returns quietly when the stage already holds the wanted values", async () => {
+    // Mark X then Y as Lost. Undo X. Ctrl+Z twice: the second finds X open again.
+    const f = fake(LEADS);
+    const [tidy] = proposalsFor("lead", LEADS);
+    if (tidy.kind !== "lost") throw new Error("no lost proposal");
+    const spec = tidySpec({ tidy, write: now, send: f.send });
+    await spec.write();
+    await undoOf(spec).undo();
+    f.calls.length = 0;
+    await undoOf(spec).undo();
+    expect(f.calls).toEqual([]);
+    // A write over a stage that is lost already writes nothing too.
+    await spec.write();
+    await spec.write();
+    expect(f.calls).toHaveLength(1);
   });
 
   it("says done only when the stage on screen shows the write", () => {
