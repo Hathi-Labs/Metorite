@@ -103,7 +103,7 @@ def birth(entity: Entity, row: Any, now: datetime) -> tuple[datetime | None, str
     """When the record came in, and where the date comes from. Or None, and
     why there is no date. The rules are the spec's, in its order."""
     if not (row.ext_source or row.zoho_id):
-        # A member may not date it by the day of a file import either.
+        # A file import: its ``created_at`` is the import day.
         if row.source == "import":
             return None, NO_SOURCE_ID
         return row.created_at, CREATED
@@ -188,8 +188,9 @@ async def run(
     async with _batch(org, write=False) as db:
         told.organization = await _name(db, org)
         pipes = {str(r.id): str(r.name) for r in (await db.execute(text(
-            "SELECT id, name FROM crm_pipelines WHERE organization_id = CAST(:org AS uuid)"
-        ), {"org": org})).fetchall()}
+            "SELECT p.id, p.name FROM crm_pipelines p "
+            "WHERE p.organization_id = CAST(:org AS uuid) AND p.kind = ANY(:kinds)"
+        ), {"org": org, "kinds": list(pipeline.ENTITY_TYPES.values())})).fetchall()}
         for entity in (LEADS, DEALS):
             told.already += int((await db.execute(text(
                 f"SELECT count(*) FROM {entity.table} r JOIN crm_status_changes e "

@@ -318,6 +318,7 @@ async def stamp_zoho_history(
 async def delete_backfill_entries(db: Any, organization_id: str) -> int:
     """Delete each entry row that the backfill wrote for the org. A move, and
     an entry that a person or a form made, stay."""
+    await assert_writable(db, organization_id, "crm_status_changes")
     return len((await db.execute(text(
         "DELETE FROM crm_status_changes WHERE organization_id = CAST(:org AS uuid) "
         "AND event = :event AND origin = :origin AND changed_by = :actor RETURNING id"
