@@ -118,7 +118,7 @@ export function flowSpec(report: FlowReport): Record<string, unknown> {
 
 export type FlowRow = { key: string; from: string; to: string; records: number; pick: FlowPick };
 
-/** The rows of the table: one for each band, in the order of the chart. */
+/** The bands in words, in the order of the chart. */
 export function flowRows(report: FlowReport): FlowRow[] {
   const label = new Map(flowNodes(report).map((n) => [n.key, n.label]));
   return report.bands.map((b) => {
@@ -131,6 +131,29 @@ export function flowRows(report: FlowReport): FlowRow[] {
       pick: { chart: "flow", ask: { start: b.start, end: b.end }, label: `${from} → ${said}` },
     };
   });
+}
+
+export type FlowTable = {
+  /** The head of the first column, and of the other columns. */
+  from: string;
+  to: string;
+  columns: FlowNode[];
+  rows: { node: FlowNode; cells: (FlowRow | null)[] }[];
+};
+
+/** The numbers of the chart as tables: a row is where a band starts, and a column is where it ends. */
+export function flowTables(report: FlowReport): FlowTable[] {
+  const bands = new Map(flowRows(report).map((r) => [r.key, r]));
+  const table = (from: string, to: string, rows: FlowNode[], columns: FlowNode[]): FlowTable => ({
+    from, to, columns,
+    rows: rows.map((node) => ({ node, cells: columns.map((c) => bands.get(`${node.key} ${c.key}`) ?? null) })),
+  });
+  if (report.lead_outcomes.length === 0) return [table("Source", "Deal outcome", report.sources, report.deal_outcomes)];
+  const became = report.lead_outcomes.filter((n) => n.key === "lead:deal");
+  return [
+    table("Source", "Lead outcome", report.sources, report.lead_outcomes),
+    ...(became.length > 0 ? [table("Lead outcome", "Deal outcome", became, report.deal_outcomes)] : []),
+  ];
 }
 
 export function flowLines(report: FlowReport): string[] {

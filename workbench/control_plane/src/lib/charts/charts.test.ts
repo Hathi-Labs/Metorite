@@ -89,7 +89,7 @@ describe("the app kinds", () => {
     expect(s.links.map((l: { source: string; target: string; value: number }) => [l.source, l.target, l.value])).toEqual([["0", "2", 3], ["1", "2", 1]]);
     expect(s.links[0].lineStyle.color).toBe(theme("dark").series[0]);
     expect(s.label.formatter({ dataIndex: 2 })).toBe("Won  x  4");
-    expect(s.tooltip.formatter({ dataType: "edge", dataIndex: 0 })).toBe("Web \u2192 Won {x}: 3");
+    expect(s.tooltip.formatter({ dataType: "edge", dataIndex: 0 })).toBe("Web \u2192 Won  x : 3");
   });
   it("refuses a band that goes back, and one of nothing", () => {
     for (const links of [[[2, 0, 1]], [[0, 9, 1]], [[0, 1, 1]], [[0, 2, 0]]]) {

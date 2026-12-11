@@ -571,9 +571,9 @@ const BUILD = {
         textBorderColor: c.t.card, textBorderWidth: 3,
         formatter: ({ dataIndex }) => `${plain(nodes[dataIndex].label)} ${c.label(nodes[dataIndex].value)}` },
       tooltip: { formatter: (p) => {
-        if (p.dataType !== "edge") return `${nodes[p.dataIndex].label}: ${c.label(nodes[p.dataIndex].value)}`;
+        if (p.dataType !== "edge") return `${plain(nodes[p.dataIndex].label)}: ${c.label(nodes[p.dataIndex].value)}`;
         const l = links[p.dataIndex];
-        return `${nodes[l.from].label} \u2192 ${nodes[l.to].label}: ${c.label(l.value)}`;
+        return `${plain(nodes[l.from].label)} \u2192 ${plain(nodes[l.to].label)}: ${c.label(l.value)}`;
       } },
     }];
     o.graphic.push(...heads.map((h, i) => ({
@@ -724,6 +724,8 @@ export function chartOption(spec, opts = {}) {
   const built = build(spec, { ...opts, scale }, c);
   const { o, h } = built;
   if (opts.interactive) o.tooltip = tooltip(kind, c);
+  // The bands of a screen read from the top down, as the chart stacks them.
+  if (opts.interactive && kind === "area" && spec.slots) o.tooltip.order = "seriesDesc";
   const fits = !(GROWS_BY_ROWS.has(kind) || built.grows);
   const natural = Math.round(h * scale);
   const height = fits && opts.maxHeight ? Math.min(natural, opts.maxHeight) : natural;

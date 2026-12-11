@@ -32,6 +32,7 @@ import {
   flowLines,
   flowRows,
   flowSpec,
+  flowTables,
   pointLabel,
   pointWords,
   samePick,
@@ -41,6 +42,7 @@ import {
   type FlowRecord,
   type FlowRecords,
   type FlowReport,
+  type FlowTable,
 } from "../lib/flow";
 import { dateLine, noSourceNotice, recordHref, type FunnelQuery, type FunnelReportV2 } from "../lib/funnel";
 import { pushOnPlainClick } from "../lib/history";
@@ -167,7 +169,7 @@ function Lines({ lines }: { lines: readonly string[] }) {
 
 /** A count that opens its records. */
 function Count({ n, pick, picked, onPick }: { n: number; pick: FlowPick; picked: FlowPick | null; onPick: (pick: FlowPick) => void }) {
-  if (n === 0) return <span className="text-muted-foreground">0</span>;
+  if (n === 0) return <span className="px-1 tabular-nums text-muted-foreground">0</span>;
   return (
     <Button
       variant="text"
@@ -175,7 +177,7 @@ function Count({ n, pick, picked, onPick }: { n: number; pick: FlowPick; picked:
       aria-expanded={samePick(picked, pick)}
       aria-label={`${n}. Open the records: ${pick.label}`}
       onClick={() => onPick(pick)}
-      className="px-1 py-0.5 pointer-coarse:min-h-10 pointer-coarse:min-w-10"
+      className="justify-end px-1 py-0.5 pointer-coarse:min-h-10 pointer-coarse:min-w-10"
     >
       <span className="text-xs font-medium tabular-nums text-primary">{n}</span>
     </Button>
@@ -201,36 +203,65 @@ export function FlowBody({ report, query }: { report: FlowReport; query: FunnelQ
       <div aria-hidden="true" data-flow-chart="">
         <LiveChart bare spec={flowSpec(report)} scale={CHART_SCALE} onPick={(i) => rows[i] && setPicked(rows[i].pick)} />
       </div>
-      <p className="text-xs text-muted-foreground">Press a band, or a count in the table, to open its records.</p>
-      <table className="w-full text-xs" data-flow-table="">
-        <caption className="sr-only">The records of each band of the chart</caption>
-        <thead>
-          <tr className="text-muted-foreground">
-            <th scope="col" className="pb-1 text-left font-normal">From</th>
-            <th scope="col" className="pb-1 text-left font-normal">To</th>
-            <th scope="col" className="pb-1 text-right font-normal">Records</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((r) => (
-            <tr key={r.key} className="border-t border-border">
-              <th scope="row" className="break-words py-1 pr-2 text-left font-normal text-foreground">{r.from}</th>
-              <td className="break-words py-1 pr-2 text-foreground">{r.to}</td>
-              <td className="py-1 text-right">
-                <Count n={r.records} pick={r.pick} picked={picked} onPick={pick} />
-              </td>
-            </tr>
-          ))}
-          <tr className="border-t border-border">
-            <th scope="row" className="py-1 text-left font-medium text-foreground">All records</th>
-            <td />
-            <td className="px-1 py-1 text-right font-medium tabular-nums text-foreground">{report.entered}</td>
-          </tr>
-        </tbody>
-      </table>
+      <p className="text-xs text-muted-foreground">Press a band, or a count in a table, to open its records.</p>
+      {flowTables(report).map((t) => (
+        <FlowTableView key={t.to} table={t} total={t.from === "Source" ? report.entered : null} picked={picked} onPick={pick} />
+      ))}
       {picked ? <Records key={JSON.stringify([picked, query])} pick={picked} query={query} onClose={() => setPicked(null)} /> : null}
       <Lines lines={flowLines(report)} />
     </>
+  );
+}
+
+/** One table. `total` is the last row of the source table: it is the number of the funnel. */
+function FlowTableView({ table, total, picked, onPick }: { table: FlowTable; total: number | null; picked: FlowPick | null; onPick: (pick: FlowPick) => void }) {
+  return (
+    <div
+      tabIndex={0}
+      role="region"
+      aria-label={`${table.from} to ${table.to.toLowerCase()}`}
+      className="overflow-x-auto rounded-lg border border-border focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring"
+      data-flow-table=""
+    >
+      <table className="w-full text-xs">
+        <caption className="sr-only">{`The records of each band, ${table.from.toLowerCase()} to ${table.to.toLowerCase()}`}</caption>
+        <thead>
+          <tr className="text-muted-foreground">
+            <th scope="col" className="px-2 py-1.5 text-left font-normal">{table.from}</th>
+            {table.columns.map((c) => (
+              <th key={c.key} scope="col" className="px-2 py-1.5 text-right font-normal">{c.label}</th>
+            ))}
+            <th scope="col" className="px-2 py-1.5 text-right font-normal">All</th>
+          </tr>
+        </thead>
+        <tbody>
+          {table.rows.map((r) => (
+            <tr key={r.node.key} className="border-t border-border">
+              <th scope="row" className="break-words px-2 py-1 text-left font-normal text-foreground">{r.node.label}</th>
+              {r.cells.map((cell, i) => (
+                <td key={table.columns[i].key} className="px-1 py-0.5 text-right">
+                  {cell ? (
+                    <Count n={cell.records} pick={cell.pick} picked={picked} onPick={onPick} />
+                  ) : (
+                    <span className="px-1 tabular-nums text-muted-foreground">0</span>
+                  )}
+                </td>
+              ))}
+              <td className="px-2 py-1 text-right tabular-nums text-foreground">{r.node.records}</td>
+            </tr>
+          ))}
+          {total !== null ? (
+            <tr className="border-t border-border font-medium text-foreground">
+              <th scope="row" className="px-2 py-1 text-left font-medium">All records</th>
+              {table.columns.map((c) => (
+                <td key={c.key} className="px-2 py-1 text-right tabular-nums">{c.records}</td>
+              ))}
+              <td className="px-2 py-1 text-right tabular-nums">{total}</td>
+            </tr>
+          ) : null}
+        </tbody>
+      </table>
+    </div>
   );
 }
 
@@ -352,17 +383,22 @@ function Records({ pick, query, onClose }: { pick: FlowPick; query: FunnelQuery;
   const [pages, setPages] = useState<FlowRecords[]>([]);
   const [page, setPage] = useState(1);
   const [attempt, setAttempt] = useState(0);
+  // Each press that asks again says "loading" itself.
   const [state, setState] = useState<"loading" | "ready" | "error">("loading");
   const [message, setMessage] = useState("");
   const head = useRef<HTMLHeadingElement | null>(null);
   // A press of the chart opens this below it, so the list comes into view and takes the focus.
+  // Close gives the focus back to the count that opened it.
+  const opener = useRef<HTMLElement | null>(null);
   useEffect(() => {
+    if (!opener.current && document.activeElement instanceof HTMLElement && document.activeElement !== head.current) {
+      opener.current = document.activeElement;
+    }
     head.current?.focus({ preventScroll: true });
     head.current?.scrollIntoView({ block: "nearest" });
   }, []);
   useEffect(() => {
     const ctl = new AbortController();
-    setState("loading");
     getFlowRecords(query, pick, page, ctl.signal)
       .then((got) => {
         setPages((all) => [...all.filter((p) => p.page !== got.page), got]);
@@ -386,14 +422,14 @@ function Records({ pick, query, onClose }: { pick: FlowPick; query: FunnelQuery;
         <h3 ref={head} tabIndex={-1} className="min-w-0 break-words py-1 text-xs font-medium text-foreground outline-none">
           {pick.label}
         </h3>
-        <Button variant="ghost" size="sm" onClick={onClose}>
+        <Button variant="ghost" size="sm" onClick={() => { onClose(); opener.current?.focus(); }}>
           Close
         </Button>
       </div>
       {state === "error" ? (
         <div role="alert" className="flex flex-wrap items-center gap-3 p-2">
           <p className="min-w-0 flex-1 text-xs text-foreground">{message}</p>
-          <Button variant="secondary" size="sm" onClick={() => setAttempt((n) => n + 1)}>
+          <Button variant="secondary" size="sm" onClick={() => { setState("loading"); setAttempt((n) => n + 1); }}>
             Try again
           </Button>
         </div>
@@ -426,7 +462,7 @@ function Records({ pick, query, onClose }: { pick: FlowPick; query: FunnelQuery;
               {rows.length} of {total}
             </span>
             {rows.length < total && state !== "error" ? (
-              <Button variant="secondary" size="sm" loading={state === "loading"} onClick={() => setPage((n) => n + 1)}>
+              <Button variant="secondary" size="sm" loading={state === "loading"} onClick={() => { setState("loading"); setPage((n) => n + 1); }}>
                 Show more
               </Button>
             ) : null}

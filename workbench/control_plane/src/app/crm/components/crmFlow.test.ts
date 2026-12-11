@@ -15,6 +15,7 @@ import {
   flowLines,
   flowRows,
   flowSpec,
+  flowTables,
   pointLabel,
   stageLabel,
   type CumulativeReport,
@@ -88,8 +89,17 @@ describe("the flow chart", () => {
     expect(rows[5]).toMatchObject({ from: "Became a deal", to: "Deal: Lost", pick: { ask: { start: "lead:deal", end: "deal:lost" } } });
     const html = renderToStaticMarkup(createElement(FlowBody, { report: FLOW, query: { pipeline: "p" } as never }));
     expect(html.match(/Open the records/g)).toHaveLength(6);
+    expect(html.match(/<table/g)).toHaveLength(2);
     expect(html).toContain('aria-label="2. Open the records: web → Lost"');
     expect(html).toMatch(/aria-hidden="true" data-flow-chart/);
+  });
+  it("the tables hold each band once, and the totals of the route", () => {
+    const [sources, deals] = flowTables(FLOW);
+    expect(sources.rows.map((r) => [r.node.label, ...r.cells.map((c) => c?.records ?? 0)])).toEqual([["web", 1, 2], ["Expo", 2, 0], ["No source", 1, 0]]);
+    expect(deals.rows.map((r) => r.cells.map((c) => c?.records))).toEqual([[3, 1]]);
+    const none = { ...FLOW, lead_outcomes: [FLOW.lead_outcomes[1]], deal_outcomes: [], bands: [FLOW.bands[1]] };
+    expect(flowTables(none)).toHaveLength(1);
+    expect(flowTables({ ...FLOW, lead_outcomes: [] })[0].to).toBe("Deal outcome");
   });
   it("says each estimate", () => {
     expect(flowLines({ ...FLOW, estimated: 1, estimates_left_out: 2, undated: 3, date_from: "2026-10-01" })).toEqual([
