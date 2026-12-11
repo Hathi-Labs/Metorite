@@ -345,17 +345,17 @@ class TestNeverRevoked:
 
     async def test_a_revoke_during_a_call_is_plain_once(self, fw, monkeypatch) -> None:  # noqa: F811
         """The gateway gives a plain 401. The next call says ``revoked``."""
-        from agent_edge import gateway_client
+        from agent_edge import foreman_door
 
         cid, raw = fresh(fw)
-        real = gateway_client.write
+        real = foreman_door.gateway_write
 
         async def late(*args: Any, **kwargs: Any) -> Any:
             await asyncio.create_task(agent_tokens.revoke_connection_scoped(
                 fw.org_a, cid, reason=agent_tokens.REVOKE_ADMIN))
             return await real(*args, **kwargs)
 
-        monkeypatch.setattr(gateway_client, "write", late)
+        monkeypatch.setattr(foreman_door, "gateway_write", late)
         assert await door(fw, raw) == PLAIN
         assert await door(fw, raw) == REVOKED
 

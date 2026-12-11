@@ -41,7 +41,7 @@ from fastapi import Request
 from fastapi.responses import Response
 from starlette.requests import ClientDisconnect
 
-from agent_edge import bearer, gateway_client, tools
+from agent_edge import bearer, tools
 from agent_edge.connector_link import (
     _JSON,
     OUTAGE_RETRY_AFTER_S,
@@ -52,6 +52,8 @@ from agent_edge.connector_link import (
     _read_capped,
     _Refused,
 )
+from agent_edge.gateway_client import Answer, GatewayUnreachable
+from agent_edge.gateway_client import write as gateway_write
 
 _log = get_logger("agent_edge.foreman_door")
 
@@ -143,7 +145,7 @@ def _orders(body: Any) -> dict[str, Any] | None:
     return {"start": start, "stop": stop, "wait_s": wait_s}
 
 
-def _mapped(answer: gateway_client.Answer) -> Response:
+def _mapped(answer: Answer) -> Response:
     """The answer of the door for an answer of the gateway (C8). No text of
     the gateway goes out (edge rule 13)."""
     status, body = answer.status, answer.body
@@ -183,8 +185,8 @@ async def _serve(request: Request) -> Response:
         raise _Refused(503, UNAVAILABLE)
     body = await _body(request)
     try:
-        answer = await gateway_client.write(key, caller.lookup, "POST", PATH, json_body=body)
-    except gateway_client.GatewayUnreachable:
+        answer = await gateway_write(key, caller.lookup, "POST", PATH, json_body=body)
+    except GatewayUnreachable:
         raise _Refused(503, UNAVAILABLE) from None
     return _mapped(answer)
 

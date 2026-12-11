@@ -441,7 +441,7 @@ async def test_no_log_line_holds_a_secret_or_a_part_of_the_body(
         for error in (RuntimeError(leak), ConnectionRefusedError(leak)):
             monkeypatch.setattr(agent_tokens, "box_revoked_by_person", _raises(error))
             texts.append((await call(DEAD)).text)
-        monkeypatch.setattr(gateway_client, "write", _raises(RuntimeError(leak)))
+        monkeypatch.setattr(foreman_door, "gateway_write", _raises(RuntimeError(leak)))
         last = await call()
         assert last.status_code == 503
         texts.append(last.text)
