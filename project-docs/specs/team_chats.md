@@ -1,6 +1,6 @@
 # Team chats: the messages of a company's groups, kept, searched and acted on (TC)
 
-**Status: ACTIVE, 2026-12-10 (D271, task 6030). TC-1 is on `main` (PR 4306). TC-2a (task 6036) is built dark: migration 693, fences `tests/unit/test_team_chats_r8.py` and `tests/unit/test_team_chats_structure.py`. TC-2b (task 6043) is built dark: the seven routes, the sweep and the browser proxy, fence `tests/unit/test_team_chats_routes_r8.py`. TC-3a (task 6044) is built: its holds of a run follow the flag, and its share and save doors do not (§6.1). TC-4 (task 6038) is built dark: the page `/team-chats` and the dialog, as a `preview` pane. Its fences are the tests in `src/app/team-chats/lib/`. TC-3b (task 6037) is built dark: the pack `team-chats` with its three read tools (§6, §7.4). TC-5a (task 6077) is built dark: migration 709 and the job, fences `tests/unit/test_team_chats_insights_r8.py` and `tests/unit/test_team_chats_insights.py`. It ran no real model. TC-7 (task 6079) is built dark: the rows of a group in the chat tool `search_company` (§6.4), fence `tests/unit/test_team_chats_search_company_r8.py`.**
+**Status: ACTIVE, 2026-12-10 (D271, task 6030). TC-1 is on `main` (PR 4306). TC-2a (task 6036) is built dark: migration 693, fences `tests/unit/test_team_chats_r8.py` and `tests/unit/test_team_chats_structure.py`. TC-2b (task 6043) is built dark: the seven routes, the sweep and the browser proxy, fence `tests/unit/test_team_chats_routes_r8.py`. TC-3a (task 6044) is built: its holds of a run follow the flag, and its share and save doors do not (§6.1). TC-4 (task 6038) is built dark: the page `/team-chats` and the dialog, as a `preview` pane. Its fences are the tests in `src/app/team-chats/lib/`. TC-3b (task 6037) is built dark: the pack `team-chats` with its three read tools (§6, §7.4). TC-5a (task 6077) is built dark: migration 709 and the job, fences `tests/unit/test_team_chats_insights_r8.py` and `tests/unit/test_team_chats_insights.py`. It ran no real model. TC-7 (task 6079) is built dark: the rows of a group in the chat tool `search_company` (§6.4), fence `tests/unit/test_team_chats_search_company_r8.py`. TC-L3 (task 6163) is built: the remove of the messages of one person (§5.1), migration 732, fence `tests/unit/test_team_chats_forget_r8.py`. It has no page button yet.**
 
 Each slice ships dark behind `TEAM_CHATS_ORGS`, default empty. Verified against code on 2026-12-10 at `origin/main` `fc308bf703`, with an Opus audit of the same day.
 
@@ -129,6 +129,10 @@ The index is `(organization_id, channel_id, sent_at DESC, seq DESC)`.
 
 One message gives one row of each kind at most. The table holds no quote, no sender and no time of the message. Each read joins the message.
 
+**`team_channel_forgotten_senders`** (TC-L3), one row for each person whose messages an admin removed from a group: the org, the channel, `sender_hash` and `forgotten_at`. The key is `(organization_id, channel_id, sender_hash)`. `(organization_id, channel_id)` references `team_channels` `ON DELETE CASCADE`. The remove of a group archives the channel, so `store.archive_channel` deletes the rows.
+
+`sender_hash` is the hex sha256 of `l:` and the label, or of `a:` and the digits of the phone. So the table holds no name and no phone. It names no member, and the audit row says who removed the messages. `team_channels/chat_admin.py` is its one writer. §5.1 owns the rules.
+
 **`team_channel_insight_marks`** (TC-6), what one member did with one insight: the org, the insight (`ON DELETE CASCADE`), `user_id` (`ON DELETE CASCADE`), `state` (`not_needed` or `task`) and the id of the task. "Not needed" hides the item for that member only. TC-5a makes the table. `team_channels/my_day.py` (TC-6) is its one writer. The id of the task has no foreign key, so a task that the member deletes keeps its mark, and the item does not come back. A member purge takes the marks with the `app_user` row. `_PURGE_DELETES` does not list them, because the purge shows a count of each table there (§6.2).
 
 **`team_channels.insight_seq`** and **`team_channels.insight_tries`** (TC-5a): the `seq` up to which the job read the group, and the failed tries at the next batch. `store.py` writes both.
@@ -138,8 +142,8 @@ One message gives one row of each kind at most. The table holds no quote, no sen
 **The writer.** `team_channels/store.py` stays the one writer of `team_channels`. It gains `create_channel`, `rename_channel`, `set_keep_days`, `set_readers`, `add_readers`, `remove_readers` and `archive_channel`. `ingest.record_import` writes the row of an import.
 
 - **No policy row.** This spec writes no `team_channel_policies` row. A policy rebinds a group for posts, and it must never open the history.
-- **Remove a group.** One transaction deletes its messages, its imports and its readers, and archives the channel. The `provider_id` becomes `removed:<channel id>`, so an admin can add the same group again.
-- **The copy for a developer.** The nightly reduced copy of production (`infra/staging/minimise.sql`) deletes each row of the three tables, and of the two tables of TC-5a.
+- **Remove a group.** One transaction deletes its messages, its imports, its readers and its forgotten senders, and archives the channel. The `provider_id` becomes `removed:<channel id>`, so an admin can add the same group again.
+- **The copy for a developer.** The nightly reduced copy of production (`infra/staging/minimise.sql`) deletes each row of the three tables, and of the tables of TC-5a and TC-L3.
 - **A member purge** keeps the messages, because a group's history belongs to the org. An UPDATE in the purge clears `imported_by` of that member.
 
 ---
@@ -167,6 +171,7 @@ No role, no `data:org:read` and no admin right widens it. The function reads the
 `ingest_messages(db, channel_id, source, messages)` in `gateway/team_channels/ingest.py` is the ONE writer of `team_channel_messages`.
 
 - A repeat of a `source_key` changes nothing and counts as `skipped`.
+- A message of a person whom an admin removed (§5.1) goes nowhere and counts as `skipped`.
 - A message older than `keep_days` goes nowhere and counts as `too_old`. Else each import after a sweep adds it again.
 - An export message with `repeat_edge` counts as `skipped` when the group held an equal message before the call: the same minute, kind and text. It is better to miss a second "ok" than to double it.
 - It writes in batches of 1,000, in the caller's session, in one transaction.
@@ -188,6 +193,19 @@ No role, no `data:org:read` and no admin right widens it. The function reads the
 **An edited message.** It has a new key in a later export, so it adds one row.
 
 **The same message from two sources.** An export and the trial give the same message two keys. The read shows one row when the minute, the kind and the text are equal. The store keeps both.
+
+### 5.1 Remove the messages of one person (TC-L3)
+
+A person in a group can ask that their messages be deleted (right of erasure). That person is often not a member of Metorite. An admin removes the messages of that one person, and the group stays.
+
+- **Who.** A member who holds `admin:access:manage` and who reads the group (§4). An admin who is not a reader gets the bytes of an unknown id. Such an admin must not learn who writes in the group. An admin may name themselves first, and that leaves an audit row.
+- **The list.** `POST /team-chats/{id}/senders` gives each person who wrote in the group, with a count, most messages first, 500 at most. A notice of the group is not a person. It is a POST, so no name stands in a URL. It is a read.
+- **The remove.** `POST /team-chats/{id}/forget-sender` deletes each message whose label is the label, without case and outer spaces. When the request gives a phone, it also deletes each message of that phone.
+- **The insights.** An insight goes with its message (D-TCH-9). An insight of the group whose label holds the label also goes. The model can name a person in an item of another person's message. A label of fewer than 3 characters removes no insight by its words.
+- **It stays out.** The store keeps the hash of the label and of the phone (§3). `ingest_messages` skips each later message of that label or that phone, and counts it as `skipped`. So a later file and the live source of rung 3 do not bring the messages back.
+- **The order.** The remove locks the row of the group, as an import does. So an import that runs ends first, and the next one reads the new hashes.
+- **No name in a record.** The answer gives the count only. The audit row holds the id of the group and the count, and never the name or the phone. An admin who does not read the group reads the audit log. No log line and no refusal holds a name or a phone.
+- **The page.** This slice adds no button. A later slice adds it, with its row in `acb_skills/chat_parity.py`.
 
 ---
 
@@ -361,6 +379,7 @@ Each slice is AGENT-SAFE to build, dark. The flip of `TEAM_CHATS_ORGS` is an OWN
 | **TC-6** | 2 | Three items at most in My Day, with Make a task and Not needed (§6.3). **Built dark.** The owner approved the captures on 2026-12-11 | STANDARD, UI | TC-5a, TC-4 | 6078 |
 | **TC-7** | 2 | Groups in the chat tool `search_company` (§6.4). Not in the graph, and not for an outside agent. **Built dark** | HIGH | TC-3b | 6079 |
 | **Demo 2** | 2 | A promise in the real group reaches My Day, and one tap makes the task | | TC-5, TC-6 | at rung 2 |
+| **TC-L3** | 1 | An admin who reads a group removes the messages of one person, and a later import keeps them out (§5.1). **Built**, no page button | HIGH, migration 732 | TC-2b, TC-5a | 6163 |
 | FO-70a, FO-71a | 3 | The live SIM gives its messages to `ingest_messages` (`front_office_apps.md` §10) | HIGH | TC-2a | 4484, 4485 |
 | **TC-8** | 3 | Voice notes as text, and a hole that shows on the page | HIGH | FO-71a | at rung 3 |
 | **Demo 3** | 3 | A message in a real group shows in Metorite within a minute | | TC-8 | at rung 3 |
@@ -398,6 +417,8 @@ Fence: `tests/unit/test_team_chats_routes_r8.py`, R8.
 | `POST /team-chats/search` | A reader | JSON: `q`, `chat`, `sender`, `after`, `before`, `before_id` | `{"messages": [message], "read_back_to": time or null, "more": bool}` |
 | `PATCH /team-chats/{id}` | Admin | JSON: `title` and `keep_days`, or `add_readers` and `remove_readers` | `{"chat": chat}` |
 | `DELETE /team-chats/{id}` | Admin | | `{"status": "removed", "id": id}` |
+| `POST /team-chats/{id}/senders` | An admin who reads the group (TC-L3) | | `{"senders": [{"sender", "address", "count"}]}` |
+| `POST /team-chats/{id}/forget-sender` | An admin who reads the group (TC-L3) | JSON: `sender`, 1 to 200 characters, and `address`, a phone or null | `{"removed": n}` |
 
 **The shapes.**
 
@@ -425,7 +446,7 @@ Fence: `tests/unit/test_team_chats_routes_r8.py`, R8.
 - `read_back_to` is null when the search read every message that its dates let in. Else it read every message after that time.
 - 409: `busy` (try again), `title_taken`, `date_order_unknown`.
 - 403: `not_allowed`. 404: `not_found` (the flag), `no_chat`, `no_message`. 413: `too_large`, `too_many_messages`.
-- 422: `bad_title`, `bad_keep_days`, `bad_timezone`, `bad_date_order`, `no_readers`, `unknown_reader`, `inactive_reader`, `no_file`, `no_messages`, `bad_change`, `bad_page`, `bad_search`, `bad_time`, `bad_request`, `no_words`, and a `zip_` code of the parser. The two reader codes add `emails`.
+- 422: `bad_sender` (TC-L3), `bad_title`, `bad_keep_days`, `bad_timezone`, `bad_date_order`, `no_readers`, `unknown_reader`, `inactive_reader`, `no_file`, `no_messages`, `bad_change`, `bad_page`, `bad_search`, `bad_time`, `bad_request`, `no_words`, and a `zip_` code of the parser. The two reader codes add `emails`.
 - 400: `bad_form`. 500: `import_failed`. 503: `search_timeout`, `import_timeout`, `db_busy`, `store_failed`.
 
 **The browser.** The proxy is `/api/team-chats`, with the same paths. It adds 411 `bad_form`, 502 `no_answer` and 504 `timeout`. After a 504 or an `import_timeout`, look at the list before a second try.
