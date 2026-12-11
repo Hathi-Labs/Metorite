@@ -1,5 +1,5 @@
 -- ============================================================================
--- 715_agent_box_health_foreman.sql: the Foreman columns of the machine record
+-- 718_agent_box_health_foreman.sql: the Foreman columns of the machine record
 -- (FORGE-4a, Metorite task 5957, epic 5929, metorite_forge.md §4.2 and §6.2).
 --
 -- What: four nullable columns on the machine record of SW-77a (539):
