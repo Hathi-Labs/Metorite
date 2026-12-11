@@ -776,13 +776,20 @@ function hasA11yProp(props: Record<string, unknown>): boolean {
 }
 
 /**
+ * The Tailwind class for no fill, in two parts. Tailwind reads this file for
+ * class names, so the whole word would add the class to each Studio frame.
+ * Fence: `lib/studio/kitMainSheet.test.ts`.
+ */
+const NO_FILL = "fill-" + "none";
+
+/**
  * A Phosphor glyph behind the props of a Lucide icon, so no call site changes.
  *
  * - `strokeWidth` has no meaning for a filled shape, so it is dropped.
  * - The weight is Fill, and Bold for a glyph of `LINE_GLYPHS`. A caller that
  *   fills a Lucide glyph (`fill="currentColor"`, or a `fill-*` class) gets
  *   Fill for each glyph. One that asks for no fill (`fill="none"`, or
- *   `fill-none`) gets Bold, and that value must never reach the `<svg>`:
+ *   the class in `NO_FILL`) gets Bold, and that value must never reach the `<svg>`:
  *   Phosphor paints with `fill`, so the glyph would vanish.
  * - Lucide hides a glyph with no accessible name from a screen reader. This
  *   keeps that.
@@ -799,7 +806,7 @@ function phosphorAdapter(name: string, entry: PackEntry): IconGlyph {
     const painted = fill !== undefined && fill !== "none";
     const className = rest.className ?? "";
     const filled = preset || painted || /(^|\s)fill-(?!none)/.test(className);
-    const outlined = fill === "none" || /(^|\s)fill-none(\s|$)/.test(className) || line;
+    const outlined = fill === "none" || className.split(/\s+/).includes(NO_FILL) || line;
     return createElement(Glyph, {
       ref,
       size,
