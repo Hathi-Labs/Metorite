@@ -176,7 +176,7 @@ async def test_r8_the_list_is_the_matcher_of_the_import(ms, app_engine) -> None:
     lead("A. Rao", email="asha@X.test")
     # An office: one phone, two people. Then the same person by that phone.
     lead("Ravi", phone="+91 98450 12345", email="r@x.test")
-    lead("Meena", phone="9845012345", email="m@x.test")
+    lead("Meena", phone="9845012345", email="m@x.test", organization_name="Acme")
     lead("Meena", mobile="098450-12345")
     # A name alone, and the older one has an email.
     lead("Kiran Shah", organization_name="Acme", email="k@x.test")
@@ -531,6 +531,49 @@ async def test_r8_two_merges_at_once(ms, app_engine) -> None:
     assert sorted(r.status_code for r in got) in ([200, 404], [200, 409])
     assert _scalar(ms, "SELECT count(*) FROM crm_leads") == 1
     assert _scalar(ms, "SELECT count(*) FROM crm_activities") == 2
+
+
+async def test_r8_a_merge_waits_for_a_change_and_for_an_import(ms, app_engine) -> None:
+    """A change in flight is on the record before the merge reads it, so the merge is
+    refused. A batch of an import is done first. Mutations: no `FOR UPDATE`; no turn."""
+    o = ms.org_a
+    a, b = _make(ms, o, "crm_leads"), _make(ms, o, "crm_leads")
+    seen = (await _compare(ms, o, "leads", a, b))["seen"]
+    for sql, status in (
+            ("UPDATE crm_leads SET phone = '9', updated_at = now() WHERE id = "
+             "CAST(:b AS uuid) AND :k <> ''", 409),
+            ("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0)), CAST(:b AS uuid)", 200)):
+        with ms.admin_engine.connect() as c:
+            tx = c.begin()
+            c.execute(text(sql), {"b": b, "k": f"crm:import:{o}"})
+            going = asyncio.ensure_future(_call(
+                ms, _admin(o), "POST", f"/crm/leads/{a}/merge", {"other": b, "seen": seen}))
+            for _ in range(200):
+                waits = _scalar(ms, "SELECT count(*) FROM pg_locks l JOIN pg_stat_activity s "
+                                    "USING (pid) WHERE NOT l.granted AND "
+                                    "s.datname = current_database()")
+                if going.done() or waits:
+                    break
+                await asyncio.sleep(0.05)
+            assert not going.done()
+            tx.commit()
+            r = await asyncio.wait_for(going, 60)
+        assert r.status_code == status, r.text
+        if status == 409:
+            seen = (await _compare(ms, o, "leads", a, b))["seen"]
+
+
+async def test_r8_the_latest_work_of_the_two_stays(ms, app_engine) -> None:
+    """Mutation: the time of the record that goes always wins."""
+    o, old, new = ms.org_a, "2026-10-01T00:00:00+00:00", "2026-10-05T00:00:00+00:00"
+    for mine, theirs in ((old, new), (new, old), (None, new)):
+        a = _make(ms, o, "crm_leads", last_activity_at=mine)
+        b = _make(ms, o, "crm_leads", last_activity_at=theirs)
+        done = await _merge(ms, o, "leads", a, b)
+        assert _row(ms, "crm_leads", a)["last_activity_at"].startswith("2026-10-05")
+        assert (await _undo(ms, o, done["change_id"])).status_code == 200
+        now = _row(ms, "crm_leads", a)["last_activity_at"]
+        assert (now or "")[:10] == (mine or "")[:10]
 
 
 async def test_r8_a_mirror_crm_takes_no_undo(ms, app_engine) -> None:
