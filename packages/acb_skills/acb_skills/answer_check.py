@@ -1130,17 +1130,19 @@ def read_line(text: str, arguments: Any = None, tool: str = "crm_aggregate") -> 
     lines = [line.strip() for line in (text or "").splitlines() if line.strip()]
     filters = next((line for line in lines if line.startswith("Filters:")), "")
     if not filters:
-        words = _filter_words(arguments)
+        words = _filter_words(arguments, text)
         filters = f"Filters: {words}." if words else "No filter."
     return f"{head}. {filters}"
 
 
-def _filter_words(arguments: Any) -> str:
+def _filter_words(arguments: Any, text: str = "") -> str:
     data = _as_mapping(arguments)
     if not isinstance(data, Mapping):
         return ""
+    # An overlaid CRM has no pipelines: the pipeline did not narrow the answer.
+    skip = {"pipeline"} if "No pipeline applies" in (text or "") else set()
     parts = [f"{words} {data[key]}" for key, words in _FILTER_WORDS.items()
-             if data.get(key) not in (None, "")]
+             if key not in skip and data.get(key) not in (None, "")]
     if data.get("query"):
         # SEM-1b-2: a total filtered by `query` names its leaves. No tool
         # sends `query` yet (follow-up row SEM-1b-2b), so this is dead code

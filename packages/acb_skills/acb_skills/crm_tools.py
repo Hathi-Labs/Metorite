@@ -2413,8 +2413,13 @@ def _crm_report_spec(report: str, data: dict[str, Any],
             "sources": [f"CRM {report}, {day}"]}
 
 
+#: The line of an overlaid CRM that was asked for one pipeline (CRM-M3f). The
+#: receipt (``answer_check.read_line``) reads it, and then names no pipeline.
+NO_PIPELINE_APPLIES = (
+    "No pipeline applies: these deals come from a module, so the answer holds all of them.")
+
 #: What a member says for "no pipeline filter".
-_ALL_PIPELINES_WORDS = frozenset({"all", "all pipelines", "every pipeline", "any", "everything"})
+_ALL_PIPELINES_WORDS = frozenset({"", "all", "all pipelines", "every pipeline", "any", "everything"})
 
 
 async def _report_pipeline(wanted: str) -> tuple[str | None, str]:
@@ -2507,7 +2512,12 @@ async def crm_report(kind: str, page: int = 1, make_report: bool = False,
         # CRM-Q20-3a: a report with no deal may be an overlaid slot.
         mod = await _overlay_module("deals")
         if mod is not None:
-            return await _overlay_report(report, mod)
+            out = await _overlay_report(report, mod)
+            if not pipeline_line:
+                return out
+            # The module has no pipelines, so the choice cannot narrow it.
+            head, _, rest = out.partition("\n")
+            return f"{head}\n{NO_PIPELINE_APPLIES}\n{rest}" if rest else f"{out}\n{NO_PIPELINE_APPLIES}"
     if report == "pipeline":
         lines = [
             f"- {s['status']['name']}: {s['count']} deals · {_code(s)} {s['amount']:,.0f}"

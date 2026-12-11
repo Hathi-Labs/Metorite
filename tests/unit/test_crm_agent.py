@@ -3800,3 +3800,32 @@ async def test_crm_report_all_means_every_pipeline_and_a_part_needs_a_whole_word
         "pipeline_id": _WEB_ID}
     out = await _T.crm_report("pipeline", pipeline="mall")
     assert out.startswith("Refused:")
+
+
+async def test_crm_report_an_empty_pipeline_word_means_every_pipeline(monkeypatch) -> None:
+    calls = _overlaid(monkeypatch, {
+        "/crm/pipelines": _PIPELINES,
+        "/crm/reports/pipeline": {"stages": [], "count": 2, "amount": 5, "weighted": 1},
+        "/crm/reports/owners": {"owners": [], "window_days": 90},
+    })
+    for word in ("", "   ", None):
+        out = await _T.crm_report("pipeline", pipeline=word)
+        assert not out.startswith("Refused:"), word
+        out = await _T.crm_report("owners", pipeline=word)
+        assert not out.startswith("Refused:"), word
+    assert not [c for c in calls if c["path"] == "/crm/pipelines"]
+    assert all(not (c.get("params") or {}) for c in calls if c["path"].startswith("/crm/reports"))
+
+
+async def test_an_overlaid_crm_says_no_pipeline_applies_and_the_receipt_names_none(monkeypatch) -> None:
+    from acb_skills.answer_check import read_line
+
+    _overlaid(monkeypatch, {
+        "/crm/mode": _OVERLAID, "/crm/pipelines": _PIPELINES,
+        "/crm/aggregate": _LANES,
+        "/crm/reports/pipeline": {"stages": [], "count": 0, "amount": 0, "weighted": 0},
+    })
+    out = await _T.crm_report("pipeline", pipeline="Sales")
+    assert "No pipeline applies" in out and "Deals come from the module" in out
+    line = read_line(out, {"kind": "pipeline", "pipeline": "Sales"}, "crm_report")
+    assert line is not None and "pipeline is" not in line

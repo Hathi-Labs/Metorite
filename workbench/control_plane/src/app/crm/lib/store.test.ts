@@ -257,6 +257,22 @@ describe("loadReports", () => {
     expect(api.getOwnerLeaderboard).toHaveBeenCalledTimes(1);
   });
 
+  it("reads the owners again when the tab was left and a write may have changed them (CRM-M3f)", async () => {
+    await useCrmStore.getState().loadReports(REPORTS_VIEW, "p-web");
+    useCrmStore.setState({ lastView: { ...REPORTS_VIEW, tab: "deals" } });
+    vi.mocked(api.getOwnerLeaderboard).mockClear();
+    await useCrmStore.getState().loadReports(REPORTS_VIEW, null);
+    expect(api.getOwnerLeaderboard).toHaveBeenCalledTimes(1);
+  });
+
+  it("records the status and the pipeline of a failed read, and clears it after a good one (CRM-M3f)", async () => {
+    vi.mocked(api.getPipelineReport).mockRejectedValueOnce(new api.CrmError("gone", 404));
+    await useCrmStore.getState().loadReports(REPORTS_VIEW, "p-gone");
+    expect(useCrmStore.getState().reportsFailure).toEqual({ pipelineId: "p-gone", status: 404 });
+    await useCrmStore.getState().loadReports(REPORTS_VIEW, null);
+    expect(useCrmStore.getState().reportsFailure).toBeNull();
+  });
+
   it("keeps the tab when the lead pipeline list fails (CRM-M3f)", async () => {
     vi.mocked(api.getLeadPipelineReport).mockRejectedValueOnce(new Error("boom"));
     await useCrmStore.getState().loadReports(REPORTS_VIEW);
