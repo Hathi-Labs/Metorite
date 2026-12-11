@@ -36,6 +36,8 @@ _SWITCHES = frozenset({
     "crm_recycle_bin_orgs",
     # CRX rung 8a: the list of the links of a task to a record.
     "crm_task_links_orgs",
+    # CRX rung 7a: the moves of a mirror, and the read of its old history.
+    "crm_mirror_journey_orgs", "crm_mirror_history_orgs",
     # CRX-1a: the list of the modules that an org makes.
     "crm_modules_orgs",
     # CRX rung 4a: the list of the journey log.

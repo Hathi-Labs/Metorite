@@ -36,6 +36,7 @@ import { useState } from "react";
 import TodayCard, { useTodayItems } from "@/app/calendar/components/TodayCard";
 import { UndoToast } from "@/app/tasks/components/UndoToast";
 import { useAccess } from "@/components/AccessProvider";
+import { AppHeading } from "@/components/AppTopBar";
 import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
 import { Skeleton } from "@/components/ui/Skeleton";
@@ -154,7 +155,8 @@ export default function ArohHome() {
 }
 
 /**
- * The banner. The heading is the page's one `<h1>`: "Welcome back," and the
+ * The banner. Its heading is the first heading of the page, and `AppHeading`
+ * draws the element (the page has no app bar): "Welcome back," and the
  * name are two lines of one sentence. The waves are the picture of
  * `.aroh-banner` (a pseudo-element, so a screen reader never meets them), and
  * the text never sits on their strong part.
@@ -169,7 +171,7 @@ function ArohBanner({ name, pending }: { name: string | null; pending: boolean }
   return (
     <section className="ah-banner aroh-banner" data-testid="aroh-banner">
       <div className="ah-banner-text">
-        <h1 className="ah-banner-title">
+        <AppHeading className="ah-banner-title">
           <span className="ah-banner-hello">{named ? "Welcome back," : "Welcome back"}</span>
           {/* The space is for a screen reader: the two spans are two lines of one sentence. */}
           {name ? " " : null}
@@ -180,7 +182,7 @@ function ArohBanner({ name, pending }: { name: string | null; pending: boolean }
               &nbsp;
             </span>
           ) : null}
-        </h1>
+        </AppHeading>
         <p className="ah-banner-lead">Your personal apps, your team&apos;s work, and the agents doing it.</p>
         <span className="ah-banner-rule" aria-hidden="true" />
       </div>

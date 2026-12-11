@@ -125,7 +125,14 @@ ORIGIN_LIVE = "live"
 ORIGIN_BACKFILL = "backfill_current"
 #: A move that Zoho recorded before the import (task 5884).
 ORIGIN_ZOHO = "zoho_history"
-ORIGINS: frozenset[str] = frozenset({ORIGIN_LIVE, ORIGIN_BACKFILL, ORIGIN_ZOHO})
+#: A move that the sync of a Mirror org saw (CRX 7a, task 6145).
+ORIGIN_MIRROR = "mirror"
+ORIGINS: frozenset[str] = frozenset({
+    ORIGIN_LIVE, ORIGIN_BACKFILL, ORIGIN_ZOHO, ORIGIN_MIRROR})
+#: The origins whose time is near the move, and not the time of it. The sync
+#: looks from time to time, so it knows that a stage changed, and about when.
+#: The basis of such a row is ``estimated``, and of each other one ``recorded``.
+ESTIMATED_ORIGINS: frozenset[str] = frozenset({ORIGIN_BACKFILL, ORIGIN_MIRROR})
 
 #: ``changed_by`` of an entry row with no member behind it. The column is NOT
 #: NULL, and a visitor of a form is nobody's account.
@@ -359,13 +366,14 @@ ZohoMove = tuple[str, str, str, datetime, int]
 
 
 async def zoho_moves_state(
-    db: Any, organization_id: str, moves: list[ZohoMove],
+    db: Any, organization_id: str, moves: list[ZohoMove], *, mirror: bool = False,
 ) -> list[str]:
     """For each of *moves*: ``new``, ``already`` or ``late``.
 
     ``already``: the log holds it. ``late``: a move in this CRM is as old or
     older, so from there the log of this CRM is the truth. Two logs of one
-    time would count a stage twice.
+    time would count a stage twice. *mirror*: a move that the sync saw makes
+    none late, because the history takes its place (:func:`drop_mirror_moves`).
     """
     if not moves:
         return []
@@ -378,10 +386,12 @@ async def zoho_moves_state(
         ") AS already, EXISTS (SELECT 1 FROM crm_status_changes c "
         " WHERE c.organization_id = CAST(:org AS uuid) AND c.entity_type = 'deal' "
         " AND c.entity_id = m.id AND c.event = 'move' AND c.changed_at <= m.at "
-        " AND c.changed_by <> :actor) AS late "
+        " AND c.changed_by <> ALL(CAST(:source AS text[]))) AS late "
         "FROM unnest(CAST(:ids AS uuid[]), CAST(:olds AS text[]), CAST(:news AS text[]), "
         "CAST(:ats AS timestamptz[])) WITH ORDINALITY AS m(id, old, new, at, n) ORDER BY m.n"
-    ), {"org": organization_id, "actor": ZOHO_HISTORY_ACTOR, "ids": list(ids),
+    ), {"org": organization_id, "actor": ZOHO_HISTORY_ACTOR,
+        "source": [ZOHO_HISTORY_ACTOR, *([MIRROR_ACTOR] if mirror else [])],
+        "ids": list(ids),
         "olds": list(olds), "news": list(news), "ats": list(ats)})).fetchall()
     return ["already" if r.already else "late" if r.late else "new" for r in rows]
 
@@ -457,6 +467,143 @@ async def delete_zoho_history(db: Any, organization_id: str) -> int:
         "DELETE FROM crm_status_changes WHERE organization_id = CAST(:org AS uuid) "
         "AND changed_by = :actor RETURNING id"
     ), {"org": organization_id, "actor": ZOHO_HISTORY_ACTOR})).fetchall())
+
+
+# ── The moves of a Mirror org (CRX rung 7a, task 6145) ──────────────────────
+#
+# Spec: ``project-docs/specs/crm_complete.md`` §13, "7a". The sync
+# (``crm_sync/engine.py``) calls the first two, and the job of the history
+# (``zoho_history.py``) the others. Dark behind ``CRM_MIRROR_JOURNEY_ORGS``.
+
+#: ``changed_by`` of a move that the sync saw.
+MIRROR_ACTOR = "zoho-mirror"
+
+
+async def record_mirror_move(
+    db: Any, entity: Entity, organization_id: str, *, record_id: str,
+    pipeline_id: str | None, old_status_id: str, new_status_id: str, at: Any,
+    no_stage: str,
+) -> bool:
+    """Write the move that the sync saw, in the transaction of the record. True
+    when it wrote one.
+
+    *no_stage* is the name of the stage of a record with none. Into it or out
+    of it is no move. A row of the same record, time and stage is the same
+    move, so it stays alone. The dwell is the time since the row before.
+
+    ⚠️ **A log that fails never stops the sync of the record.** It runs in a
+    savepoint of its own, and it logs the kind, the id and the class of the
+    error. The history job finds the move later.
+    """
+    try:
+        async with savepoint(db):
+            row = (await db.execute(text(
+                "INSERT INTO crm_status_changes (organization_id, entity_type, entity_id, "
+                "from_status, to_status, changed_by, changed_at, dwell_seconds, event, "
+                "pipeline_id, from_status_id, to_status_id, to_kind, origin) "
+                "SELECT n.organization_id, :kind, CAST(:id AS uuid), o.name, n.name, :actor, "
+                "CAST(:at AS timestamptz), "
+                # GREATEST ignores a NULL, so a record with no row before needs the CASE.
+                "(SELECT CASE WHEN max(c.changed_at) IS NOT NULL THEN GREATEST(0, "
+                " EXTRACT(EPOCH FROM CAST(:at AS timestamptz) - max(c.changed_at))::bigint) "
+                " END FROM crm_status_changes c "
+                " WHERE c.organization_id = n.organization_id AND c.entity_type = :kind "
+                " AND c.entity_id = CAST(:id AS uuid)), "
+                "'move', CAST(:pipeline AS uuid), o.id, n.id, n.type, :origin "
+                f"FROM {entity.status_table} o JOIN {entity.status_table} n "
+                "ON n.organization_id = o.organization_id AND n.id = CAST(:new AS uuid) "
+                "WHERE o.organization_id = CAST(:org AS uuid) AND o.id = CAST(:old AS uuid) "
+                "AND o.id <> n.id AND o.name <> :none AND n.name <> :none "
+                "AND NOT EXISTS (SELECT 1 FROM crm_status_changes c "
+                " WHERE c.organization_id = n.organization_id AND c.entity_type = :kind "
+                " AND c.entity_id = CAST(:id AS uuid) AND c.event = 'move' "
+                " AND c.changed_at = CAST(:at AS timestamptz) AND c.to_status_id = n.id) "
+                "RETURNING id"
+            ), {
+                "org": organization_id, "kind": ENTITY_TYPES[entity.slug], "id": record_id,
+                "actor": MIRROR_ACTOR, "at": at, "pipeline": pipeline_id,
+                "old": old_status_id, "new": new_status_id, "origin": ORIGIN_MIRROR,
+                "none": no_stage,
+            })).fetchone()
+            return row is not None
+    except Exception as exc:  # the record matters more than its log
+        _log.warning("crm.journey.mirror_move_failed", entity_type=ENTITY_TYPES[entity.slug],
+                     record_id=record_id, error_class=type(exc).__name__)
+        return False
+
+
+async def fold_mirror_stage(
+    db: Any, entity: Entity, organization_id: str, keep_id: str, drop_id: str,
+) -> None:
+    """Take back the moves that the rename of a stage made.
+
+    A record can carry the new name of a stage before the sync reads the new
+    list. The record then goes to a stage of its own, and the sync saw a move.
+    The list later folds that stage into the old one
+    (``core.merge_status_from_source``), and this does the same to the log. A
+    move of a stage to itself goes. Only the rows of the sync change.
+    """
+    await assert_writable(db, organization_id, "crm_status_changes")
+    bound = {"org": organization_id, "kind": ENTITY_TYPES[entity.slug],
+             "origin": ORIGIN_MIRROR, "keep": keep_id, "drop": drop_id}
+    mine = ("organization_id = CAST(:org AS uuid) AND entity_type = :kind "
+            "AND origin = :origin")
+    await db.execute(text(
+        "UPDATE crm_status_changes SET from_status_id = CASE WHEN from_status_id = "
+        "CAST(:drop AS uuid) THEN CAST(:keep AS uuid) ELSE from_status_id END, "
+        "to_status_id = CASE WHEN to_status_id = CAST(:drop AS uuid) "
+        "THEN CAST(:keep AS uuid) ELSE to_status_id END "
+        f"WHERE {mine} AND CAST(:drop AS uuid) IN (from_status_id, to_status_id)"
+    ), bound)
+    await db.execute(text(
+        f"DELETE FROM crm_status_changes WHERE {mine} "
+        "AND from_status_id = CAST(:keep AS uuid) AND to_status_id = CAST(:keep AS uuid)"
+    ), bound)
+
+
+async def mirror_moves_of(db: Any, organization_id: str, deal_ids: list[str]) -> dict[str, list[str]]:
+    """The ids of the moves that the sync saw, for each deal that has one."""
+    out: dict[str, list[str]] = {}
+    for row in (await db.execute(text(
+        "SELECT id, entity_id FROM crm_status_changes "
+        "WHERE organization_id = CAST(:org AS uuid) AND entity_type = 'deal' "
+        "AND origin = :origin AND entity_id = ANY(CAST(:ids AS uuid[])) ORDER BY id"
+    ), {"org": organization_id, "origin": ORIGIN_MIRROR, "ids": deal_ids})).fetchall():
+        out.setdefault(str(row.entity_id), []).append(str(row.id))
+    return out
+
+
+async def lock_mirror_deals(
+    db: Any, organization_id: str, seen: dict[str, tuple[str, list[str]]],
+) -> set[str]:
+    """Of the deals of *seen* (id to its stage and its moves of the sync, before
+    the call to Zoho): the ones that are the same now. It locks them until the
+    commit, so the sync writes no move of them in between. It waits for no lock,
+    so a deal that the sync holds is not in the answer.
+    """
+    rows = (await db.execute(text(
+        "SELECT r.id, s.name AS stage FROM crm_deals r "
+        "JOIN crm_deal_statuses s ON s.id = r.status_id "
+        "WHERE r.organization_id = CAST(:org AS uuid) AND r.id = ANY(CAST(:ids AS uuid[])) "
+        "FOR UPDATE OF r SKIP LOCKED"
+    ), {"org": organization_id, "ids": list(seen)})).fetchall()
+    # Not in the statement above: its snapshot is older than its lock.
+    moves = await mirror_moves_of(db, organization_id, [str(r.id) for r in rows])
+    return {str(r.id) for r in rows
+            if (r.stage, moves.get(str(r.id), [])) == seen[str(r.id)]}
+
+
+async def drop_mirror_moves(db: Any, organization_id: str, deal_ids: list[str]) -> int:
+    """Delete the moves that the sync saw, of deals whose whole Zoho history
+    takes their place in this transaction. One real move is one row."""
+    if not deal_ids:
+        return 0
+    await assert_writable(db, organization_id, "crm_status_changes")
+    return len((await db.execute(text(
+        "DELETE FROM crm_status_changes WHERE organization_id = CAST(:org AS uuid) "
+        "AND entity_type = 'deal' AND origin = :origin "
+        "AND entity_id = ANY(CAST(:ids AS uuid[])) RETURNING id"
+    ), {"org": organization_id, "origin": ORIGIN_MIRROR, "ids": deal_ids})).fetchall())
 
 
 #: The most rows of the stage log that :func:`stage_log` reads for one record.

@@ -827,7 +827,7 @@ async def _artifacts(user: UserContext, q: str, k: int) -> list[Hit]:
         return []
     # ⚠️ Every parameter, by name: the route declares `Query(...)` defaults.
     answer = await list_artifacts(
-        q=q, kind=None, made_by=None, via=None, session_id=None, scope=None,
+        q=q, kind=None, made_by=None, by=None, via=None, session_id=None, scope=None,
         status="active", sort="recent", limit=k, offset=0, _user=user,
     )
     return [_artifact_hit(row) for row in (answer.get("rows") or [])[:k]]

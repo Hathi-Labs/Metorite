@@ -107,6 +107,7 @@ from gateway.studio.objects_store import BatchError, Write
 from sqlalchemy import text
 
 from tests.unit._tenant_ladder import tenant_engine_scope
+from tests.unit.test_studio_draft_live_r8 import go_live
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _DB_GATE,
     app_engine,
@@ -198,7 +199,9 @@ def _run(w: Any, fn: Callable[[], Awaitable[Any]]) -> Any:
 
 async def _package(org: str, manifest: dict[str, Any]) -> str:
     async with tenant_session(org) as db:
-        return (await packages_store.create_package(db, ANA, manifest, author=packages_store.NO_HISTORY)).id
+        pid = (await packages_store.create_package(db, ANA, manifest, author=packages_store.NO_HISTORY)).id
+        await go_live(db, ANA, pid)
+        return pid
 
 
 async def _objects(org: str, pid: str) -> tuple[store.StudioObject, store.StudioObject]:
