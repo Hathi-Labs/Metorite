@@ -15,7 +15,6 @@ import pathlib
 import re
 
 import pytest
-
 from gateway.routes.email.markdown_mail import mail_bodies
 
 _CASES = json.loads(
