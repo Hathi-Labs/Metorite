@@ -182,7 +182,7 @@ _SUMMARY_MAX = 1000
 _CARD_EXCERPT = 1200
 
 _SPACE = re.compile(r"\s+")
-_HEADING = re.compile(r"^ {0,3}(#{1,6})[ \t]+(.*?)[ \t]*#*[ \t]*$")
+_HEADING = re.compile(r"^ {0,3}(#{1,6})[ \t]+(.*)$")
 _FENCE = re.compile(r"^ {0,3}(```|~~~)")
 
 
@@ -409,7 +409,9 @@ def _headings(lines: list[str]) -> list[tuple[int, int, list[str]]]:
         if not match:
             continue
         level = len(match.group(1))
-        title = _line(match.group(2))
+        # The ``#`` at the end of a heading are no part of its text. One
+        # pattern for the whole line took cubic time (task 6069).
+        title = _line(match.group(2).rstrip(" \t").rstrip("#"))
         while stack and stack[-1][0] >= level:
             stack.pop()
         stack.append((level, title))

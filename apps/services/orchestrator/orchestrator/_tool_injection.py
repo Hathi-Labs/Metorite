@@ -8288,6 +8288,7 @@ async def _inject_mcp_servers(
     from orchestrator import _maf_mcp
 
     _note_mcp_labels([], [], frozenset())  # CSY-10: no label of an older run stays
+    _TALLY_OFFER.set("")  # LCJ-1f: no offer of an older run stays
     _note_mcp_briefs([], [], None)  # CSY-1: no brief of an older run stays
     _LINK_NOTES.set({})  # LCJ-3+4: no note of an older run stays
     _LINK_SOURCES.set({})
@@ -8384,7 +8385,10 @@ async def _inject_mcp_servers(
             reasons[str(srv.name)] = server_brief_link_no_poll()
         # LCJ-3+4: the source line of each live Tally row that attached.
         await _link_source_lines(str(org), servers, attached)
-        if maf_servers or parked or stale:
+        # LCJ-1f: the offer of Connect Tally when the org has no Tally row.
+        offer = await _tally_offer(str(org), is_authorized, agent_name)
+        _TALLY_OFFER.set(offer)
+        if maf_servers or parked or stale or offer:
             models = await _mcp_models(str(org), servers, attached)
             _note_mcp_briefs([*servers, *parked, *stale], attached, tools, reasons, models)
             await _count_left_out(str(org), reasons)
@@ -8792,6 +8796,74 @@ async def _stale_link_rows(org: str, agent_name: str, is_authorized: Any) -> lis
         return []
 
 
+#: LCJ-1f (task 5998): the offer line of Connect Tally in THIS run, or "".
+#: :func:`_tally_offer` sets it, and :func:`_note_mcp_briefs` reads it.
+_TALLY_OFFER: contextvars.ContextVar[str] = contextvars.ContextVar("acb_mcp_tally_offer", default="")
+#: LCJ-1f: the two rights of the "Connect Tally" entry of the Add menu
+#: (``integrations/page.tsx`` ``canManage``, and ``MANAGE_PERMISSION`` of the
+#: gateway routes). The run's folded check reads them.
+TALLY_OFFER_PERMISSIONS = ("feature:integrations", "integrations:manage")
+#: LCJ-1f: the guide that the line offers (``guides/integrations.json``).
+TALLY_GUIDE_ID = "integrations.connect-tally"
+
+
+async def _tally_offer(org: str, is_authorized: Any, agent_name: str | None) -> str:
+    """LCJ-1f (task 5998): the offer line of Connect Tally, or "".
+
+    The line comes only when each of these holds:
+
+    * *agent_name* is :data:`_BUILD_AGENT`, the name that
+      ``agents.build_orchestrator_agent`` gives the one agent that holds
+      ``find_guide`` and ``show_guide``. A specialist has no tool to start it;
+    * ``CONNECTED_SYSTEMS_ORGS`` holds the org, as the block shows only then;
+    * the guide can run: ``GUIDE_ORGS``, ``CONNECT_GUIDE_ORGS`` and
+      ``LINK_CONNECTOR_ORGS`` hold the org (``guide_tools.guide_enabled`` and
+      ``guide_tools.GUIDE_FLAGS``);
+    * the run's folded check (:data:`RUN_PERMISSION_ATTR`) grants each right of
+      :data:`TALLY_OFFER_PERMISSIONS`. A member without them gets no line;
+    * ``guide_tools.may_run`` passes the guide for the features and the admin
+      right of the same folded check, as ``show_guide`` does. The guide is
+      ``admin_only``, so a member with no admin right gets no line;
+    * ``mcp.tally_link_present`` reads False: the org has no Tally row.
+
+    The flags and the rights come before the read, so a dark org and a member
+    with no right cost no read. The org is the run's, never the request's (R5).
+    A fault gives no line and never blocks the run. Fences:
+    ``tests/unit/test_tally_offer.py`` and ``tests/unit/test_tally_offer_r8.py``."""
+    if agent_name != _BUILD_AGENT:
+        return ""
+    try:
+        from acb_auth import FEATURES, feature_permission
+        from acb_skills import server_brief
+
+        from orchestrator import _maf_mcp, guide_tools
+
+        if not _maf_mcp.connected_systems_org_allowed(org):
+            return ""
+        tally_guide = guide_tools.GUIDE_FLAGS.get(TALLY_GUIDE_ID)
+        if not (guide_tools.guide_enabled(org) and tally_guide is not None and tally_guide(org)):
+            return ""
+        has = getattr(is_authorized, RUN_PERMISSION_ATTR, None)
+        if not callable(has) or not all(bool(has(p)) for p in TALLY_OFFER_PERMISSIONS):
+            return ""
+        # The check of show_guide, with the folded check in place of a second
+        # access read: the features as ``allowed_features`` folds them, and the
+        # admin right of ``member_is_admin``.
+        guide = next((g for g in guide_tools.all_guides() if g.id == TALLY_GUIDE_ID), None)
+        features = frozenset(f for f in FEATURES if bool(has(feature_permission(f))))
+        admin = bool(has(guide_tools.ADMIN_PAGE_PERMISSION))
+        if guide is None or not guide_tools.may_run(guide, features, admin):
+            return ""
+        from gateway.connections import mcp as mcp_registry
+
+        if await mcp_registry.tally_link_present(org) is not False:
+            return ""
+        return server_brief.TALLY_OFFER_LINE
+    except Exception as exc:  # the class only
+        _log.warning("mcp.tally_offer_unavailable", error=type(exc).__name__)
+        return ""
+
+
 async def _link_source_lines(org: str, servers: list[Any], attached: Any) -> None:
     """LCJ-3+4 (task 5680): for each live TallyPrime row that attached, the line
     "From TallyPrime on <computer>, <time>" (:func:`server_brief.source_line`).
@@ -9035,6 +9107,10 @@ def _note_mcp_briefs(servers: list[Any], attached: Any, tools: Any, reasons: dic
                                                    link=link_notes.get(str(s.name))))
             for s in servers if s.name and reasons and str(s.name) in reasons
         ]
+        # LCJ-1f: the offer of Connect Tally stands as the last reason line.
+        offer = _TALLY_OFFER.get()
+        if offer:
+            notes.append((server_brief.TALLY_OFFER_KEY, offer))
         server_brief.set_attached(briefs, notes)
     except Exception as exc:
         _log.warning("mcp.briefs_unavailable", error=type(exc).__name__)

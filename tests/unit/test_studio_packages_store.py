@@ -322,6 +322,19 @@ def test_each_read_and_update_filters_on_org_format_and_member(name: str) -> Non
     assert ":org" not in sql
 
 
+def test_the_pin_lock_statement_binds_the_org_and_filters_no_status() -> None:
+    """SBX-12d. The statement of a pin removal binds the org (RLS is a second
+    layer), locks ``FOR KEY SHARE``, and names no status or pause column, so a
+    pin of a paused or archived package can go."""
+    sql = store._MEMBER_PIN_LOCK_SQL
+    assert f"organization_id = {store._BOUND_ORG}" in sql
+    assert "format = 'manifest'" in sql
+    assert sql.rstrip().endswith("FOR KEY SHARE")
+    assert ":org" not in sql
+    for word in ("status", "paused", "archived"):
+        assert word not in sql, word
+
+
 def test_the_update_changes_no_slug_visibility_status_or_format() -> None:
     sets = store._UPDATE_SQL.split(" SET ", 1)[1].split(" WHERE ", 1)[0]
     for column in ("slug", "visibility", "status", "format", "owner_email"):
@@ -1309,6 +1322,50 @@ def test_only_repair_persist_calls_the_member_store() -> None:
     assert not used & {"_PUBLISH_POINT_SQL", "_ROLLBACK_POINT_SQL", "publish_version",
                        "rollback", "persist_repair", "persist_tool", "_REPAIR_BASE_SQL"}, used
     assert {"_MEMBER_REPAIR_BASE_SQL", "_append_version", "install_at_scope"} <= used
+
+
+def test_only_the_pin_route_calls_remove_member_pin() -> None:
+    """SBX-12d (``agent_sandbox.md`` §12.12, task 6010). ``remove_member_pin``
+    deletes an install row of a member who is not the owner. Only the handler
+    ``remove_my_pin`` of ``routes/studio/packages.py`` calls it. No other
+    function of apps/ or packages/ names it, and the store function itself
+    never calls the publish, the repair or the persist of a version.
+
+    Mutation: call ``remove_member_pin`` from another function or module,
+    or name ``persist_member_repair`` in its body -> red."""
+    users: dict[str, set[str]] = {}
+    for top in ("apps", "packages"):
+        for path in (_ROOT / top).rglob("*.py"):
+            parts = set(path.relative_to(_ROOT).parts)
+            if {".venv", "__pycache__", "node_modules", "tests"} & parts:
+                continue
+            source = path.read_text(encoding="utf-8", errors="replace")
+            if "remove_member_pin" not in source:
+                continue
+            rel = path.relative_to(_ROOT).as_posix()
+            for fn in ast.walk(ast.parse(source)):
+                if isinstance(fn, ast.AsyncFunctionDef | ast.FunctionDef):
+                    for node in ast.walk(fn):
+                        seen = (node.id if isinstance(node, ast.Name) else
+                                node.attr if isinstance(node, ast.Attribute) else "")
+                        if seen == "remove_member_pin" and fn.name != "remove_member_pin":
+                            users.setdefault(rel, set()).add(fn.name)
+    route = "apps/services/gateway/gateway/routes/studio/packages.py"
+    assert users == {route: {"remove_my_pin"}}, users
+    store_tree = ast.parse((_ROOT / _STORE_PATH).read_text(encoding="utf-8"))
+    (fn,) = [n for n in ast.walk(store_tree)
+             if isinstance(n, ast.AsyncFunctionDef) and n.name == "remove_member_pin"]
+    used = {node.id if isinstance(node, ast.Name) else node.attr
+            for node in ast.walk(fn) if isinstance(node, ast.Name | ast.Attribute)}
+    assert not used & {"persist_member_repair", "persist_repair", "publish_version",
+                       "rollback", "_append_version", "_PUBLISH_POINT_SQL"}, used
+    assert {"_MEMBER_PIN_LOCK_SQL", "install_at_scope", "remove_install", "_audit"} <= used
+    # The lock order: the ``apps`` row first, then the org lock of the install
+    # store (a publish, a pause and a delete take the same order).
+    body = ast.get_source_segment((_ROOT / _STORE_PATH).read_text(encoding="utf-8"), fn) or ""
+    order = [body.index(n) for n in ("text(_MEMBER_PIN_LOCK_SQL)", "install_store.install_at_scope(",
+                                      "install_store.remove_install(", "await _audit(")]
+    assert order == sorted(order), order
 
 
 _STORE_PATH = "apps/services/gateway/gateway/studio/packages_store.py"
