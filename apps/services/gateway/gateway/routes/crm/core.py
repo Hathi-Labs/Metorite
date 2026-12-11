@@ -65,7 +65,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from gateway.db import get_db as _get_db  # noqa: F401
 from gateway.db import tenant_session as _tenant_session  # noqa: F401
 from gateway.routes.crm.access import require_crm_access
-from gateway.routes.crm.flags import require_crm_enabled
+from gateway.routes.crm.flags import require_crm_enabled, stage_edit_allowed
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 
@@ -4177,6 +4177,38 @@ async def load_default_status(db: Any, table: str) -> Any:
     )
 
 
+async def hold_deal_place(db: Any, pipeline_id: Any, status_id: Any) -> bool:
+    """Hold the place of one deal stage in one pipeline until the transaction
+    ends (CRM-M3c). Each write that puts a deal in a stage calls it BEFORE it
+    reads whether the pipeline lists the stage. No pipeline means the default
+    one, because its board shows the deal.
+
+    It returns False when the pipeline does not list the stage. The removal of
+    a stage reads the same membership ``FOR UPDATE``. So the removal waits and
+    then counts this deal, or this call waits and then reads no membership.
+
+    ``FOR KEY SHARE``: an edit of the order or of the win chance never waits.
+    ⚠️ One lock order: the stage, the pipeline, then the membership. The INSERT
+    of a deal takes the key locks of the first two in that order, and each
+    Undo of a pipeline takes them in that order too, so none waits in a cycle
+    (40P01). Off ``CRM_STAGE_EDIT_ORGS`` it reads nothing."""
+    if not status_id or not stage_edit_allowed(current_tenant()):
+        return True
+    pipeline = pipeline_id or await default_pipeline_id(db)
+    if not pipeline:
+        return True
+    place = {"p": str(pipeline), "s": str(status_id)}
+    row = None
+    for statement in (
+        "SELECT 1 FROM crm_deal_statuses WHERE id = CAST(:s AS uuid) FOR KEY SHARE",
+        "SELECT 1 FROM crm_pipelines WHERE id = CAST(:p AS uuid) FOR KEY SHARE",
+        "SELECT 1 FROM crm_pipeline_stages WHERE pipeline_id = CAST(:p AS uuid) "
+        "AND status_id = CAST(:s AS uuid) FOR KEY SHARE",
+    ):
+        row = (await db.execute(text(statement), place)).first()
+    return row is not None
+
+
 async def load_pipeline_start_status(db: Any, table: str, pipeline_id: Any) -> Any:
     """The stage a new deal in *pipeline_id* starts in (CRM-M3), or the status
     of a new lead in a lead pipeline (CRM-M4b).
@@ -4184,8 +4216,11 @@ async def load_pipeline_start_status(db: Any, table: str, pipeline_id: Any) -> A
     The first not-closed stage (type ``open`` or ``ongoing``) that the pipeline
     lists, else its first listed stage.
     A pipeline that lists none falls back to :func:`load_default_status`.
+
+    CRM-M3c: the place of a deal stage is held (:func:`hold_deal_place`). A
+    removal that took the stage out since the read starts the read again.
     """
-    if pipeline_id:
+    while pipeline_id:
         row = (await db.execute(
             text(
                 f"SELECT s.* FROM {table} s "
@@ -4196,7 +4231,9 @@ async def load_pipeline_start_status(db: Any, table: str, pipeline_id: Any) -> A
             ),
             {"p": str(pipeline_id)},
         )).fetchone()
-        if row is not None:
+        if row is None:
+            break
+        if table != "crm_deal_statuses" or await hold_deal_place(db, pipeline_id, row.id):
             return row
     return await load_default_status(db, table)
 

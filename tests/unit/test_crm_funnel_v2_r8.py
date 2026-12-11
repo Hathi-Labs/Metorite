@@ -499,6 +499,28 @@ async def test_the_steps_follow_the_order_of_the_board(w) -> None:
     assert reached(body)["Demo"] == 1 and reached(body)["Proposal"] == 0
 
 
+@pytest.mark.parametrize("editor", [True, False])
+async def test_a_second_pipeline_ranks_by_its_own_order_with_the_stage_editor(
+    w, monkeypatch, editor: bool,
+) -> None:
+    """CRM-M3c (task 2042). "Renewals" lists Proposal before Qualification, so a
+    deal that came in at Qualification reached Proposal too. The default pipeline
+    keeps the order of the lanes. Mutation: rank by the lanes -> red."""
+    monkeypatch.setattr(get_settings(), "crm_pipelines_orgs", "*", raising=False)
+    monkeypatch.setattr(
+        get_settings(), "crm_stage_edit_orgs", w.a if editor else "", raising=False)
+    renewals = w.pipeline("Renewals", ["Proposal", "Qualification"])
+    w.deal("D1", "Qualification 1", renewals)
+    body = await w.funnel(renewals)
+    own = ["Proposal", "Qualification"]
+    assert [s["label"] for s in body["steps"]] == [
+        "Entered", *(own if editor else reversed(own)), "Won"]
+    assert reached(body)["Proposal"] == (1 if editor else 0)
+    sales = await w.funnel(w.sales())
+    assert [s["label"] for s in sales["steps"]] == [
+        "Entered", "Qualification", "Needs Analysis", "Proposal", "Negotiation", "Won"]
+
+
 async def test_the_lead_steps_follow_the_order_of_the_leads_board(w) -> None:
     """The pipeline lists Called before Enquiry, and the board does not read that."""
     w.one("UPDATE crm_lead_pipeline_stages SET position = -1 WHERE status_id = CAST(:s AS uuid)",

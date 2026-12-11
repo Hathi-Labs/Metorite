@@ -28,12 +28,15 @@ import * as api from "../lib/api";
 import { TRY_AGAIN } from "../lib/api";
 import { orderedPipelines } from "../lib/pipelines";
 import { settingsWrite, writeBusy } from "../lib/pipelineSaves";
+import type { SettingsWrite } from "../lib/saveUndo";
 import {
+  canTryAgain,
   NEW_STAGE_OPTION,
   pipelineOrderSpec,
   pipelineRows,
   stageAddBody,
   stageChoices,
+  stageRemovalSpec,
   stageValuesError,
   stageValuesPatch,
   type StageDraft,
@@ -115,6 +118,16 @@ function StagesOf({
     setMoved(null);
   }
   const save = useAction();
+  // False after a refusal that a second try meets again, such as a held stage.
+  const [again, setAgain] = useState(true);
+  const write: SettingsWrite = async (work) => {
+    try {
+      await settingsWrite(work);
+    } catch (err) {
+      setAgain(canTryAgain(err));
+      throw err;
+    }
+  };
   const busy = writeBusy(saving, save.phase);
   const rows = pipelineRows(pipeline, statuses, moved);
   const edited = rows.find((row) => row.id === editing) ?? null;
@@ -127,7 +140,7 @@ function StagesOf({
     void save.run(
       pipelineOrderSpec({
         api,
-        write: settingsWrite,
+        write,
         pipeline,
         after: ids,
         optimistic: { apply: () => setMoved(ids), rollback: () => setMoved(null) },
@@ -184,7 +197,7 @@ function StagesOf({
           Add stage
         </Button>
       </div>
-      <MarkLine action={save} at="list" />
+      <MarkLine action={again ? save : { ...save, retry: null }} at="list" />
       <Modal
         open={adding}
         onClose={saving ? () => undefined : () => setAdding(false)}
@@ -234,7 +247,7 @@ function StagesOf({
       <ConfirmDialog
         open={doomed !== null}
         title={`Remove “${doomed?.name ?? ""}” from ${pipeline.name}?`}
-        body="The stage leaves this pipeline. It stays in the CRM and in each other pipeline. You can undo this in Change history."
+        body="The stage leaves this pipeline. It stays in the CRM and in each other pipeline. You can undo this."
         confirmLabel="Remove"
         busy={busy}
         onCancel={() => {
@@ -245,10 +258,7 @@ function StagesOf({
           const id = removing;
           setRemoving(null);
           if (!id) return;
-          void save.run({
-            write: () => settingsWrite(() => api.removePipelineStage(pipeline.id, id)),
-            failure: TRY_AGAIN,
-          });
+          void save.run(stageRemovalSpec({ api, write, pipeline, stageId: id }));
         }}
       />
     </>

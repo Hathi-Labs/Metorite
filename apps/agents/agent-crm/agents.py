@@ -3165,6 +3165,21 @@ async def _editable_pipeline(
     return row, str(refusal or "")
 
 
+async def _lanes_board() -> str | None:
+    """The one pipeline whose board the order of ALL deal stages changes, for
+    the card of that order. None when it changes each board: an org off the
+    stage editor, or a CRM with one pipeline."""
+    mode = await _get("/crm/mode")
+    if not isinstance(mode, dict) or mode.get("stage_edit") is not True:
+        return None
+    read = await _get("/crm/pipelines")
+    rows = [r for r in (read if isinstance(read, list) else []) if isinstance(r, dict)]
+    if len(rows) < 2:
+        return None
+    home = next((r for r in rows if r.get("is_default")), rows[0])
+    return str(home.get("name") or "the default pipeline")
+
+
 _STAGES_IN_ZOHO = (
     "A Mirror CRM takes the stages of each pipeline from Zoho. Change them in Zoho."
 )
@@ -3814,6 +3829,9 @@ async def crm_order_statuses(
     }
     if mirror:
         card["field Zoho"] = "Zoho keeps its own order"
+    board = await _lanes_board() if row is None and slug == "deal" else None
+    if board:
+        card["field Pipeline"] = f"{board} only. Each other pipeline keeps its own order"
     from acb_skills.ask_tools import request_confirmation
     answer = await request_confirmation(
         # Task 2494: the member's chat message closes the card.

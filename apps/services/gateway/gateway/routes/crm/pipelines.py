@@ -1162,6 +1162,7 @@ async def _new_stages_to_remove(
 
 async def _remove_new_stage(
     db: Any, user: Any, row: Any, pipeline_name: str, kind: PipelineKind = DEAL,
+    *, words: str = "the Undo of the",
 ) -> None:
     """Delete one stage that the create made, through the helper of
     ``DELETE /crm/statuses/{kind}/{id}``, and log one row. The row undoes the
@@ -1173,7 +1174,7 @@ async def _remove_new_stage(
         area=area, action=change_log.DELETE,
         summary=(
             f"Removed the {kind.status_kind} {kind.stage_noun} {quoted(row.name)} with "
-            f"the Undo of the {kind.pipeline_noun} {quoted(pipeline_name)}"
+            f"{words} {kind.pipeline_noun} {quoted(pipeline_name)}"
         ),
         ladder=change_log.TEAM, entity_id=str(row.id),
         before={k: getattr(row, k) for k in STATUS_LOG_KEYS if hasattr(row, k)},
@@ -1352,9 +1353,9 @@ async def add_to_pipeline_in(
 
     The stage is *status_id*, else the stage of the name of *payload*, else a
     NEW stage of that name. It goes into this pipeline only. With no stated
-    place, it goes before the first won or lost stage. Each step logs its own
-    row, so "Undo newest first" takes each one back: the place, the add, and
-    then the new stage."""
+    place, it goes before the first won or lost stage. The row of the add holds
+    the places too, and whether the add made the stage. So one Undo of that row
+    takes back all of it (:func:`_undo_add`)."""
     await lock_pipeline_creates(db)
     await _native_pipeline(db, pipeline_id)
     values: dict[str, Any] = {
@@ -1381,27 +1382,52 @@ async def add_to_pipeline_in(
         raise _refuse(409, "stage_in_pipeline", (
             f"The stage {quoted(getattr(stage, 'name', ''))} is in this pipeline already."
         ))
-    if not await add_stage_in(db, user, pipeline_id, status_id, payload.position, via=via):
-        return
+    restore = None
     if values and not fresh:
-        await set_stage_values_in(db, user, pipeline_id, status_id, values, via=via)
-    if payload.position is None:
-        await _before_closed(db, user, pipeline_id, status_id, via=via)
+        stage = await load_row(db, "crm_deal_statuses", status_id)
+        if stage is None:
+            raise HTTPException(status_code=404, detail="Status not found")
+        _check_stage_values(values, stage)
+        restore = {c: values.get(c, getattr(stage, c, None)) for c in MEMBERSHIP_COLUMNS}
+    await add_stage_in(
+        db, user, pipeline_id, status_id, payload.position, restore=restore, via=via,
+        placed=payload.position is None, made=fresh,
+    )
 
 
 async def _before_closed(
-    db: Any, user: Any, pipeline_id: str, status_id: str, *, via: str,
-) -> None:
+    db: Any, pipeline_id: str, status_id: str,
+) -> dict[str, Any]:
     """Move a stage that was added at the end to the place before the first won
-    or lost stage (D137 rule 4). A won or a lost stage stays at the end."""
-    rows = await _ordered_members(db, pipeline_id)
+    or lost stage (D137 rule 4). A won or a lost stage stays at the end.
+    Returns the new places for "after" of the one row of the add, with the old
+    ones in ``was``: the row of a create has no "before"."""
+    lanes = await _lanes(db) if await _is_default(db, pipeline_id) else None
+    rows = await _ordered_members(db, pipeline_id, lock=True)
     added = next(r for r in rows if str(r.status_id) == status_id)
     rest = [r for r in rows if str(r.status_id) != status_id]
     at = len(rest) if added.type in _CLOSING else next(
         (i for i, r in enumerate(rest) if r.type in _CLOSING), len(rest))
     ids = [str(r.status_id) for r in rest]
     ids.insert(at, status_id)
-    await order_stages_in(db, user, pipeline_id, ids, via=via)
+    was: dict[str, Any] = {"places": {str(r.status_id): int(r.position or 0) for r in rest}}
+    after = _new_places(ids, lanes)
+    if lanes is not None:
+        was["lanes"] = lanes
+    await _write_places(db, pipeline_id, after)
+    return {**after, "was": was}
+
+
+def _new_places(ids: list[str], lanes: dict[str, int] | None) -> dict[str, Any]:
+    """The places of *ids* in their pipeline. With *lanes*, the lane order of
+    the CRM: *ids* take the slots that they hold now, in the new order, and
+    each other stage keeps its slot."""
+    after: dict[str, Any] = {"places": {s: n for n, s in enumerate(ids)}}
+    if lanes is not None:
+        slots, inside = iter(ids), set(ids)
+        full = [next(slots) if i in inside else i for i in lanes]
+        after["lanes"] = {s: n * 10 for n, s in enumerate(full)}
+    return after
 
 
 #: Where a stage sits in a pipeline, or no row.
@@ -1414,7 +1440,7 @@ _PLACE_SQL = (
 async def add_stage_in(
     db: Any, user: Any, pipeline_id: str, status_id: str, position: int | None,
     *, undoes: str | None = None, restore: dict[str, Any] | None = None,
-    via: str = change_log.VIA_UI,
+    via: str = change_log.VIA_UI, placed: bool = False, made: bool = False,
 ) -> bool:
     """The write of ``POST /crm/pipelines/{id}/stages``, in the caller's
     transaction. The route and the Undo of a removal both call it. It logs
@@ -1433,7 +1459,10 @@ async def add_stage_in(
     stage that became ``won`` after the take-out comes back at 100, never at
     its old win chance. The stage row is read ``FOR SHARE``, so a type change
     of another request waits for this INSERT, or this INSERT reads the new
-    type. ``FOR SHARE`` lets a deal write keep its key lock on the stage."""
+    type. ``FOR SHARE`` lets a deal write keep its key lock on the stage.
+
+    CRM-M3c: *placed* puts the stage before the first won or lost stage, and
+    *made* says that this request made the stage. The one row holds both."""
     await lock_pipeline_creates(db)
     pipeline = await _native_pipeline(db, pipeline_id)
     stage = (await db.execute(
@@ -1471,6 +1500,10 @@ async def add_stage_in(
     )).first()
     if inserted is None:
         return False  # Another write put it there first. This one changed nothing.
+    places: dict[str, Any] = {}
+    if placed:
+        places = await _before_closed(db, pipeline_id, status_id)
+        position = places["places"][status_id]
     await log_change(db, user, Change(
         area="pipeline_stage", action=change_log.CREATE,
         summary=(
@@ -1479,7 +1512,8 @@ async def add_stage_in(
         ),
         ladder=change_log.TEAM, entity_id=str(pipeline_id),
         after={"status_id": status_id, "position": position, "stage": stage.name,
-               **{c: getattr(inserted, c, None) for c in MEMBERSHIP_COLUMNS}},
+               **{c: getattr(inserted, c, None) for c in MEMBERSHIP_COLUMNS},
+               **places, **({"made": True} if made else {})},
     ), undoes=undoes, via=via)
     return True
 
@@ -1524,7 +1558,7 @@ async def remove_stage_in(
     pipeline = await _native_pipeline(db, pipeline_id)
     await assert_writable(db, current_tenant(), "crm_pipeline_stages")
     if stage_edit_allowed(getattr(user, "organization_id", None)):
-        await _check_removal(db, pipeline, status_id, undo=undoes is not None)
+        await _check_removal(db, pipeline, status_id)
     in_use = int((await db.execute(
         text(
             "SELECT count(*) FROM crm_deals WHERE pipeline_id = CAST(:p AS uuid) "
@@ -1603,7 +1637,7 @@ async def _ordered_members(db: Any, pipeline_id: str, *, lock: bool = False) -> 
     return rows
 
 
-async def _check_removal(db: Any, pipeline: Any, status_id: str, *, undo: bool) -> None:
+async def _check_removal(db: Any, pipeline: Any, status_id: str) -> None:
     """The refusals of a take-out that CRM-M3c adds, each a 409 with words.
 
     - ``stage_in_use``: a deal with NO pipeline shows on the default board, so
@@ -1612,13 +1646,14 @@ async def _check_removal(db: Any, pipeline: Any, status_id: str, *, undo: bool) 
       picker offers. A pipeline always has a start and both ends.
     - ``stage_in_form``: a web form starts its deals in this stage.
 
-    The stage row is locked first, so a deal that enters the stage at the same
-    moment commits before the count, or waits. An Undo skips that lock: it
-    holds the pipeline row already, and a deal write takes the two in the
-    other order (40P01)."""
+    The stage row and then the membership are locked ``FOR UPDATE`` before the
+    count. Each write that puts a deal in a stage holds the same membership
+    (``core.hold_deal_place``), so it commits before the count, or it reads
+    that the stage is gone. An Undo holds the stage row already
+    (:func:`_undo_stage`), before the pipeline row."""
     pipeline_id = str(pipeline.id)
-    if not undo:
-        await load_row(db, "crm_deal_statuses", status_id, lock=True)
+    await load_row(db, "crm_deal_statuses", status_id, lock=True)
+    await db.execute(text(_MEMBERSHIP_SQL), {"p": pipeline_id, "s": status_id})
     members = (await db.execute(text(_MEMBERS_SQL), {"p": pipeline_id})).fetchall()
     stage = next((m for m in members if str(m.status_id) == status_id), None)
     if stage is None:
@@ -1705,27 +1740,21 @@ async def order_stages_in(
     lanes = await _lanes(db) if await _is_default(db, pipeline_id) else None
     members = await _ordered_members(db, pipeline_id, lock=True)
     current = [str(m.status_id) for m in members]
+    if ids == current:
+        return False  # The order is there already, so nothing can be lost.
     if set(ids) != set(current) or (seen is not None and seen != current):
         raise _refuse(409, "stages_changed", (
             f"The stages of the pipeline {quoted(pipeline.name)} changed, so the new "
             "order was not saved. Read the stages again, and then set the order."
         ))
-    if ids == current:
-        return False
     names = {str(m.status_id): str(m.name) for m in members}
     before: dict[str, Any] = {
         "order": [names[i] for i in current],
         "places": {str(m.status_id): int(m.position or 0) for m in members},
     }
-    after: dict[str, Any] = {
-        "order": [names[i] for i in ids], "places": {s: n for n, s in enumerate(ids)},
-    }
+    after: dict[str, Any] = {"order": [names[i] for i in ids], **_new_places(ids, lanes)}
     if lanes is not None:
         before["lanes"] = lanes
-        slots = iter(ids)
-        inside = set(ids)
-        full = [next(slots) if i in inside else i for i in lanes]
-        after["lanes"] = {s: n * 10 for n, s in enumerate(full)}
     await _write_places(db, pipeline_id, after)
     await log_change(db, user, Change(
         area="pipeline_stage", action=change_log.CHANGE,
@@ -2108,8 +2137,13 @@ _ADDED_KEYS: tuple[str, ...] = ("status_id", "position", *MEMBERSHIP_COLUMNS)
 async def _undo_stage(db: Any, user: Any, logged: Logged) -> None:
     """An added stage goes out. A removed stage goes back at its old place,
     with its win chance and its warning days. A changed value goes back
-    (CRM-M3b). The pipeline row and the place of the stage are locked first."""
+    (CRM-M3b). The stage row, the pipeline row and the place of the stage are
+    locked first, in that order: the order of a deal write
+    (``core.hold_deal_place``)."""
     pipeline_id = str(logged.entity_id or "")
+    named = str((logged.after or logged.before or {}).get("status_id") or "")
+    if named:
+        await load_row(db, "crm_deal_statuses", named, lock=True)
     pipeline = await load_row(db, "crm_pipelines", pipeline_id, lock=True)
     if pipeline is None:
         raise change_log.gone(logged.area)
@@ -2131,8 +2165,7 @@ async def _undo_stage(db: Any, user: Any, logged: Logged) -> None:
             db, status_id, {c: getattr(place, c, None) for c in logged_values}, logged_values,
         ):
             raise change_log.changed_since()
-        if not await remove_stage_in(db, user, pipeline_id, status_id, undoes=logged.id):
-            raise change_log.changed_since()
+        await _undo_add(db, user, pipeline, status_id, logged)
         return
     if logged.action == change_log.CHANGE and "places" in (logged.after or {}):
         await _undo_order(db, user, pipeline_id, logged)
@@ -2163,6 +2196,50 @@ async def _undo_stage(db: Any, user: Any, logged: Logged) -> None:
         undoes=logged.id, restore=restore,
     ):
         raise change_log.changed_since()
+
+
+async def _undo_add(
+    db: Any, user: Any, pipeline: Any, status_id: str, logged: Logged,
+) -> None:
+    """The Undo of "Add stage", in one press (CRM-M3c). The caller checked that
+    the stage sits at the place of the add, and holds the locks.
+
+    The stage goes out. The other stages go back to their old places, unless
+    one moved since. A stage that the add MADE goes too, unless a deal, a
+    pipeline or an open change needs it. No part of this refuses the Undo."""
+    pipeline_id = str(pipeline.id)
+    after = logged.after or {}
+    before = after.get("was") or {}
+    if before.get("places"):
+        # The order of the rows: the lanes, then the memberships.
+        lanes = await _lanes(db) if before.get("lanes") else {}
+        places = {
+            str(m.status_id): int(m.position or 0)
+            for m in await _ordered_members(db, pipeline_id, lock=True)
+        }
+        back: dict[str, Any] = {"places": {}}
+        if places == after.get("places"):
+            back["places"] = before["places"]
+        if lanes and lanes == after.get("lanes"):
+            back["lanes"] = before["lanes"]
+        await _write_places(db, pipeline_id, back)
+    if not await remove_stage_in(db, user, pipeline_id, status_id, undoes=logged.id):
+        raise change_log.changed_since()
+    if not after.get("made"):
+        return
+    stage = await load_row(db, "crm_deal_statuses", status_id, lock=True)
+    if stage is None or bool(getattr(stage, "is_default", False)):
+        return
+    if (
+        await status_in_use(db, "deal", status_id)
+        or await pipelines_holding(db, "crm_deal_statuses", status_id)
+        or (await db.execute(text(
+            "SELECT 1 FROM crm_pipeline_stages WHERE status_id = CAST(:s AS uuid) LIMIT 1"
+        ), {"s": status_id})).first()
+    ):
+        return
+    await _remove_new_stage(
+        db, user, stage, str(pipeline.name), words="the Undo of its add to the")
 
 
 async def _undo_stage_values(

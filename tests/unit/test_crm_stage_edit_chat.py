@@ -65,6 +65,8 @@ def _responder(call: dict) -> Any:
         return {"rows": [], "total": _STATE["total"]}
     if method in ("POST", "PATCH", "DELETE", "PUT") and path.startswith("/crm/pipelines/"):
         return {}
+    if method == "PUT" and path == "/crm/statuses/deal/order":
+        return {}
     raise AssertionError(f"a tool reached an unexpected route: {method} {path}")
 
 
@@ -101,6 +103,20 @@ async def test_each_act_shows_one_card_and_writes_one_pipeline(act: str, monkeyp
     assert len(cards) == 1 and "Renewals" in cards[0]["title"]
     assert "This changes one pipeline only" in cards[0]["context"]
     assert "with Undo" in out
+
+
+@pytest.mark.parametrize("editor", [True, False])
+async def test_the_order_of_all_stages_names_the_one_board_that_changes(
+    editor: bool, monkeypatch,
+) -> None:
+    """With the editor each other pipeline keeps its own order, so the card
+    says which board moves. Mutation: drop ``_lanes_board`` -> red."""
+    _STATE["mode"] = {"mode": "native", **({"stage_edit": True} if editor else {})}
+    cards = approve(monkeypatch)
+    calls = _gateway(monkeypatch)
+    await _M.crm_order_statuses("deal", ["Won", "Visit", "Qualify", "Proposal"])
+    assert [c["path"] for c in writes(calls)] == ["/crm/statuses/deal/order"]
+    assert ("Sales only. Each other pipeline" in cards[0]["context"]) is editor
 
 
 @pytest.mark.parametrize("act", sorted(_CALLS))

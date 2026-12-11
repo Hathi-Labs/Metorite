@@ -4,6 +4,7 @@
 // the card. The gateway holds every refusal.
 
 import type { ActionSpec } from "@/lib/useAction";
+import { CrmError, TRY_AGAIN } from "./api";
 import { orderLanes } from "./board";
 import { placesOf, stagesOf } from "./pipelines";
 import { ORDER_FAILED, putBack, type SettingsWrite } from "./saveUndo";
@@ -126,11 +127,58 @@ export function pipelineOrderSpec(opts: {
 }): ActionSpec<void> {
   const { api, write, pipeline, after, optimistic } = opts;
   const seen = stagesOf(pipeline).map((s) => s.id);
-  const put = (ids: string[]) => write(() => api.orderPipelineStages(pipeline.id, ids));
+  // The Undo sends the order that the move wrote, and the redo the order of
+  // before. So neither overwrites the later move of another admin.
+  const put = (ids: string[]) =>
+    write(() => api.orderPipelineStages(pipeline.id, ids, ids === seen ? after : seen));
   return keepInScope({
     write: () => write(() => api.orderPipelineStages(pipeline.id, after, seen)),
     optimistic,
     undo: putBack(put, seen, after, `moved a stage of ${pipeline.name}`),
     failure: ORDER_FAILED,
   });
+}
+
+export type PipelineStageApi = {
+  addPipelineStage: (pipelineId: string, body: Record<string, unknown>) => Promise<unknown>;
+  removePipelineStage: (pipelineId: string, stageId: string) => Promise<unknown>;
+};
+
+/** A removal of a stage. The Undo puts it back at its place, with its values. */
+export function stageRemovalSpec(opts: {
+  api: PipelineStageApi;
+  write: SettingsWrite;
+  pipeline: DealPipeline;
+  stageId: string;
+}): ActionSpec<void> {
+  const { api, write, pipeline, stageId } = opts;
+  const stage = pipeline.stages.find((s) => s.id === stageId);
+  const remove = () => write(() => api.removePipelineStage(pipeline.id, stageId));
+  return keepInScope({
+    write: remove,
+    undo: stage && {
+      label: `removed ${stage.name} from ${pipeline.name}`,
+      undo: () =>
+        write(() =>
+          api.addPipelineStage(pipeline.id, {
+            status_id: stageId,
+            position: stage.position,
+            ...(CLAMPED_PROBABILITY[stage.type] === undefined && stage.probability != null
+              ? { probability: stage.probability }
+              : {}),
+            ...(stage.max_dwell_days ? { max_dwell_days: stage.max_dwell_days } : {}),
+          }),
+        ),
+      redo: remove,
+    },
+    failure: TRY_AGAIN,
+  });
+}
+
+/**
+ * Whether "Try again" can help after this failure. The gateway refuses a 409
+ * the same way each time, but for a lock that another write held (`try_again`).
+ */
+export function canTryAgain(err: unknown): boolean {
+  return !(err instanceof CrmError && err.status === 409 && err.code !== "try_again");
 }

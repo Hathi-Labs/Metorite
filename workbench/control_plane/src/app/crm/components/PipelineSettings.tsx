@@ -1123,7 +1123,7 @@ export function Field({
         {label}
       </label>
       {children}
-      {help && <p className="text-[11px] text-muted-foreground">{help}</p>}
+      {help && <p className="text-xs text-muted-foreground">{help}</p>}
     </div>
   );
 }
@@ -1144,7 +1144,7 @@ function ShowOnBoardField({
         <Checkbox size="sm" checked={hidden} onChange={(e) => onChange(e.target.checked)} />
         Hide on the board
       </label>
-      <p className="pl-5 text-[11px] text-muted-foreground">
+      <p className="pl-5 text-xs text-muted-foreground">
         {kind === "deal"
           ? "A hidden stage still shows while it holds a deal."
           : "A hidden status still shows while it holds a lead."}
@@ -1180,7 +1180,7 @@ export function DwellField({
         />
         days
       </label>
-      <p className="text-[11px] text-muted-foreground">Leave it empty to never warn.</p>
+      <p className="text-xs text-muted-foreground">Leave it empty to never warn.</p>
     </div>
   );
 }

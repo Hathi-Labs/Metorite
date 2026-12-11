@@ -1,17 +1,23 @@
 // The stages of one pipeline (CRM-M3c, task 2042).
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
+import SaveMark from "@/components/ui/SaveMark";
+import { CrmError } from "../lib/api";
 import { orderLanes, orderStageList } from "../lib/board";
 import { changeLines, type ChangeRow } from "../lib/changeHistory";
 import { ownOrder, placesOf } from "../lib/pipelines";
 import {
+  canTryAgain,
   NEW_STAGE_OPTION,
   pipelineOrderSpec,
   pipelineRows,
   stageAddBody,
   stageChoices,
+  stageRemovalSpec,
   stageValuesError,
   stageValuesPatch,
   type StageDraft,
@@ -104,7 +110,32 @@ describe("the save of a move", () => {
     expect(orderPipelineStages).toHaveBeenLastCalledWith("Renewals", ["a", "c", "w"], ["c", "a", "w"]);
     const entry = typeof spec.undo === "function" ? spec.undo(undefined) : spec.undo;
     await entry?.undo();
-    expect(orderPipelineStages).toHaveBeenLastCalledWith("Renewals", ["c", "a", "w"]);
+    // Each sends the order that it replaces, so a later move of another admin wins.
+    expect(orderPipelineStages).toHaveBeenLastCalledWith("Renewals", ["c", "a", "w"], ["a", "c", "w"]);
+    await entry?.redo?.();
+    expect(orderPipelineStages).toHaveBeenLastCalledWith("Renewals", ["a", "c", "w"], ["c", "a", "w"]);
+  });
+  it("removes a stage, and Undo puts it back at its place with its values", async () => {
+    const api = { addPipelineStage: vi.fn(async () => undefined), removePipelineStage: vi.fn(async () => undefined) };
+    const spec = stageRemovalSpec({ api, write: async (work) => { await work(); }, pipeline: RENEW, stageId: "a" });
+    await spec.write();
+    expect(api.removePipelineStage).toHaveBeenLastCalledWith("Renewals", "a");
+    const entry = typeof spec.undo === "function" ? spec.undo(undefined) : spec.undo;
+    await entry?.undo();
+    expect(api.addPipelineStage).toHaveBeenLastCalledWith("Renewals", { status_id: "a", position: 1, probability: 20 });
+    const won = stageRemovalSpec({ api, write: async (work) => { await work(); }, pipeline: RENEW, stageId: "w" });
+    const back = typeof won.undo === "function" ? won.undo(undefined) : won.undo;
+    await back?.undo();
+    expect(api.addPipelineStage).toHaveBeenLastCalledWith("Renewals", { status_id: "w", position: 2 });
+  });
+  it("offers no Try again on a refusal that stays", () => {
+    const refusal = (status: number, code?: string) => Object.assign(new CrmError("No.", status), { code });
+    expect(canTryAgain(refusal(409, "stage_in_use"))).toBe(false);
+    expect(canTryAgain(refusal(409, "try_again"))).toBe(true);
+    expect(canTryAgain(refusal(500))).toBe(true);
+    const mark = { phase: "failed" as const, pending: false, error: "It holds 2 deals.", saved: false, canUndo: false };
+    expect(renderToStaticMarkup(createElement(SaveMark, { action: { ...mark, retry: null } }))).not.toContain("Try again");
+    expect(renderToStaticMarkup(createElement(SaveMark, { action: mark }))).toContain("Try again");
   });
 });
 

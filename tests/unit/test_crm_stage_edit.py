@@ -231,21 +231,70 @@ async def test_a_bad_add_writes_nothing(se) -> None:
                     "CAST(:o AS uuid) AND name IN ('Visit', 'Won two')", o=se.org_a) == 0
 
 
-async def test_the_undo_of_an_add_goes_newest_first(se) -> None:
-    """Each step logged its own row: the order, the add, the new stage."""
+@pytest.mark.parametrize("board", ["Renewals", "Sales pipeline"])
+async def test_one_undo_of_an_add_takes_back_all_of_it(se, board: str) -> None:
+    """The place, the membership and the NEW stage, in one press. The lanes of
+    the CRM go back too. Mutation: drop the places, or ``_remove_new_stage``,
+    of ``_undo_add`` -> red."""
+    await _second(se)
+    admin = _admin(se.org_a)
+    lanes = "SELECT string_agg(name || position, ',' ORDER BY position, name) FROM " \
+            "crm_deal_statuses WHERE organization_id = CAST(:o AS uuid)"
+    old, was = await _names(se, board), _one(se, lanes, o=se.org_a)
+    start = {r.id for r in _rows(se, se.org_a)}
+    pipeline = (await _list(se))[board]["id"]
+    r = await _call(se, admin, "POST", _path(pipeline), {"name": "Visit", "probability": 30})
+    assert r.status_code == 201, r.text
+    assert await _names(se, board) == [*old[:2], "Visit", *old[2:]]
+    fresh = [r for r in _rows(se, se.org_a) if r.id not in start]
+    assert sorted((r.area, r.action) for r in fresh) == [
+        ("deal_stage", "create"), ("pipeline_stage", "create")]
+    row = next(r for r in fresh if r.area == "pipeline_stage")
+    undo = await _undo_of(se, admin, row)
+    assert undo.status_code == 200, undo.text
+    assert await _names(se, board) == old
+    assert _one(se, lanes, o=se.org_a) == was
+    made = next(r for r in _rows(se, se.org_a)
+                if r.id not in start and (r.area, r.action) == ("deal_stage", "create"))
+    assert made.undone_by is not None, "the row of the new stage offers no second Undo"
+
+
+async def test_the_undo_of_an_add_keeps_a_known_stage_and_a_new_one_in_use(se) -> None:
+    """A known stage with its own win chance is one row too. A new stage that
+    a second pipeline took since stays. Mutation: remove each stage -> red."""
+    ids, second = await _second(se)
+    admin = _admin(se.org_a)
+    start = {r.id for r in _rows(se, se.org_a)}
+    sales = _path(ids["pipeline"])
+    await _call(se, admin, "POST", sales, {"name": "Visit"})
+    r = await _call(se, admin, "POST", _path(second["id"]), {"name": "Visit", "probability": 33})
+    assert r.status_code == 201, r.text
+    stage = next(s for s in r.json()["stages"] if s["name"] == "Visit")
+    assert stage["probability"] == 33
+    adds = [x for x in _rows(se, se.org_a) if x.id not in start and x.area == "pipeline_stage"]
+    assert [x.action for x in adds] == ["create", "create"]
+    for row in adds:
+        # The oldest add made the stage, and the newer one still needs it.
+        undo = await _undo_of(se, admin, row)
+        assert undo.status_code == 200, undo.text
+        assert "Visit" not in await _names(
+            se, "Renewals" if row.entity_id == second["id"] else "Sales pipeline")
+    assert _one(se, "SELECT count(*) FROM crm_deal_statuses WHERE id = CAST(:i AS uuid)",
+                i=stage["id"]) == 1
+
+
+async def test_the_undo_of_an_add_leaves_a_later_order_alone(se) -> None:
+    """Another stage joined since. The Undo takes out its own stage only."""
     _, second = await _second(se)
     admin = _admin(se.org_a)
     start = {r.id for r in _rows(se, se.org_a)}
-    await _call(se, admin, "POST", _path(second["id"]), {"name": "Visit"})
-    fresh = [r for r in _rows(se, se.org_a) if r.id not in start]
-    assert sorted((r.area, r.action) for r in fresh) == [
-        ("deal_stage", "create"), ("pipeline_stage", "change"), ("pipeline_stage", "create")]
-    for area, action in (("pipeline_stage", "change"), ("pipeline_stage", "create"),
-                         ("deal_stage", "create")):
-        row = next(r for r in fresh if (r.area, r.action) == (area, action))
-        undo = await _undo_of(se, admin, row)
-        assert undo.status_code == 200, (area, action, undo.text)
-    assert await _names(se, "Renewals") == ["Proposal", "Qualify", "Signed off", "Gone"]
+    for name in ("Visit", "Pilot"):
+        await _call(se, admin, "POST", _path(second["id"]), {"name": name})
+    row = next(r for r in _rows(se, se.org_a) if r.id not in start
+               and r.area == "pipeline_stage" and r.after["stage"] == "Visit")
+    undo = await _undo_of(se, admin, row)
+    assert undo.status_code == 200, undo.text
+    assert await _names(se, "Renewals") == ["Proposal", "Qualify", "Pilot", "Signed off", "Gone"]
 
 
 # ── Remove ──────────────────────────────────────────────────────────────────
@@ -356,6 +405,189 @@ async def test_a_removal_waits_for_a_deal_that_enters_the_stage(se) -> None:
             hold.commit()
             r = await asyncio.wait_for(task, timeout=60)
     assert r.status_code == 409 and _code(r) == "stage_in_use", r.text
+
+
+class _Gate:
+    """Stops a deal write after its check of the stage, before its write."""
+
+    def __init__(self, monkeypatch: Any, module: Any, name: str, table: str) -> None:
+        self.checked, self.go = asyncio.Event(), asyncio.Event()
+        real = getattr(module, name)
+
+        async def held(db: Any, target: str, *args: Any, **kwargs: Any) -> Any:
+            if target == table:
+                self.checked.set()
+                await self.go.wait()
+            return await real(db, target, *args, **kwargs)
+
+        monkeypatch.setattr(module, name, held)
+
+
+async def _form_post(p: Any, pipeline: str, stage: str) -> Any:
+    """The two deal steps of a web form post, in one transaction."""
+    from acb_common.db import bind_tenant, clear_tenant, release_tenant
+    from gateway.routes.crm import core, form_deal
+
+    from tests.unit._tenant_ladder import tenant_engine_scope
+
+    scope = clear_tenant()
+    bind_tenant(p.org_a)
+    try:
+        async with (
+            tenant_engine_scope(p.app_url.render_as_string(hide_password=False)),
+            core._tenant_session() as db,
+        ):
+            place = await form_deal.deal_place(db, pipeline, stage)
+            row = await form_deal.insert_row(db, "crm_deals", {
+                "name": "Form", "pipeline_id": place.pipeline_id,
+                "status_id": str(place.status.id)})
+            return str(row.status_id)
+    finally:
+        release_tenant(scope)
+
+
+def _deal_write(p: Any, how: str, pipeline: str, ids: dict[str, str], stage: str) -> Any:
+    """One way to put a deal in *stage* of *pipeline*, as a coroutine."""
+    admin = _admin(p.org_a)
+    if how == "create":
+        return _call(p, admin, "POST", "/crm/deals", {
+            "name": "Late", "status_id": stage, "pipeline_id": pipeline})
+    if how == "create with no stage":
+        return _call(p, admin, "POST", "/crm/deals", {"name": "Late", "pipeline_id": pipeline})
+    if how == "move of the stage":
+        deal = _deal(p, ids["lost"], pipeline)
+        return _call(p, admin, "PATCH", f"/crm/deals/{deal}", {"status_id": stage})
+    if how == "move of the pipeline":
+        deal = _deal(p, stage, ids["pipeline"])
+        return _call(p, admin, "PATCH", f"/crm/deals/{deal}", {"pipeline_id": pipeline})
+    if how == "convert":
+        status = _one(p, "INSERT INTO crm_lead_statuses (organization_id, name, type, position) "
+                         "VALUES (CAST(:o AS uuid), 'New', 'open', 1), "
+                         "(CAST(:o AS uuid), 'Qualified', 'won', 2) RETURNING id", o=p.org_a)
+        lead = _one(p, "INSERT INTO crm_leads (organization_id, lead_name, status_id) VALUES "
+                       "(CAST(:o AS uuid), 'Late', CAST(:s AS uuid)) RETURNING id",
+                    o=p.org_a, s=str(status))
+        return _call(p, admin, "POST", f"/crm/leads/{lead}/convert", {"pipeline_id": pipeline})
+    return _form_post(p, pipeline, stage)
+
+
+_DEAL_WRITES = ("create", "create with no stage", "move of the stage", "move of the pipeline",
+                "convert", "form post")
+
+
+@pytest.mark.parametrize("undo", [False, True])
+@pytest.mark.parametrize("how", _DEAL_WRITES)
+async def test_a_removal_waits_for_a_deal_write_that_has_checked_the_stage(
+    se, monkeypatch, how: str, undo: bool,
+) -> None:
+    """The other order: the deal write read that the pipeline lists the stage,
+    and did not write yet. The removal, or the Undo of the add, waits for it
+    and then counts the deal. Mutation: drop ``hold_deal_place`` of the reader
+    of that write -> the removal answers 200, and the deal has no column."""
+    from gateway.routes.crm import form_deal, pipeline, records
+
+    ids, second = await _second(se)
+    admin = _admin(se.org_a)
+    target = second["id"]
+    if undo:
+        r = await _call(se, admin, "POST", _path(target), {"name": "Visit", "position": -1})
+        stage = next(s["id"] for s in r.json()["stages"] if s["name"] == "Visit")
+        row = next(x for x in _rows(se, se.org_a)
+                   if (x.area, x.action) == ("pipeline_stage", "create"))
+        remove = _undo_of(se, admin, row)
+    else:
+        stage = ids["proposal"]
+        remove = _call(se, admin, "DELETE", _path(target, f"/{stage}"))
+    module, name = {
+        "convert": (pipeline, "insert_row"), "form post": (form_deal, "insert_row"),
+        "create": (records, "insert_row"), "create with no stage": (records, "insert_row"),
+    }.get(how, (records, "update_row"))
+    gate = _Gate(monkeypatch, module, name, "crm_deals")
+    write = asyncio.ensure_future(_deal_write(se, how, target, ids, stage))
+    removal: Any = None
+    try:
+        await asyncio.wait_for(gate.checked.wait(), timeout=30)
+        removal = asyncio.ensure_future(remove)
+        await _until_waiting(se, 1, "the removal")
+    finally:
+        gate.go.set()
+        done = await asyncio.wait_for(
+            asyncio.gather(write, *([removal] if removal else []), return_exceptions=True),
+            timeout=60)
+    for r in done:
+        assert not isinstance(r, BaseException), repr(r)
+    assert how == "form post" or done[0].status_code in (200, 201), done[0].text
+    assert done[1].status_code == 409 and _code(done[1]) == "stage_in_use", done[1].text
+    if how == "form post":
+        assert done[0] == stage
+
+
+@pytest.mark.parametrize("how", _DEAL_WRITES)
+async def test_a_deal_write_waits_for_a_removal_that_came_first(se, how: str) -> None:
+    """The removal holds the place and did not commit yet. The deal write waits,
+    and then no deal lands on the stage that left. Mutation: hold the place
+    after the read of the stages -> red."""
+    ids, second = await _second(se)
+    target, stage = second["id"], ids["proposal"]
+    with se.admin_engine.connect() as c:
+        hold = c.begin()
+        c.execute(text("DELETE FROM crm_pipeline_stages WHERE pipeline_id = CAST(:p AS uuid) "
+                       "AND status_id = CAST(:s AS uuid)"), {"p": target, "s": stage})
+        write = asyncio.ensure_future(_deal_write(se, how, target, ids, stage))
+        try:
+            await _until_waiting(se, 1, "the deal write")
+        finally:
+            hold.commit()
+            r = (await asyncio.wait_for(
+                asyncio.gather(write, return_exceptions=True), timeout=60))[0]
+    assert not isinstance(r, BaseException), repr(r)
+    if how in ("create", "move of the stage", "move of the pipeline"):
+        assert r.status_code == 422 and _code(r) == "stage_not_in_pipeline", r.text
+    else:
+        assert how == "form post" or r.status_code in (200, 201), r.text
+        if how == "form post":
+            assert r == ids["qualify"]
+    assert _one(se, "SELECT count(*) FROM crm_deals WHERE pipeline_id = CAST(:t AS uuid) "
+                    "AND status_id = CAST(:s AS uuid)", t=target, s=stage) == 0
+
+
+@pytest.mark.parametrize("board", ["Renewals", "Sales pipeline"])
+async def test_deal_writes_and_stage_writes_at_one_moment_never_deadlock(se, board: str) -> None:
+    """Moves, creates, removals, adds, orders and their Undos, side by side.
+    Each answers in its own words, and none is a 500 or a 409 ``try_again``."""
+    ids, _ = await _second(se)
+    admin, target = _admin(se.org_a), (await _list(se))[board]["id"]
+    stages = [ids["qualify"], ids["proposal"]]
+    lane = asyncio.Semaphore(4)  # Fewer than the connections of the pool.
+
+    async def turn(call: Any) -> Any:
+        async with lane:
+            return await call
+
+    for n in range(2):
+        stage = stages[n % 2]
+        rows = [x for x in _rows(se, se.org_a)
+                if x.area == "pipeline_stage" and x.undone_by is None and x.undoes_id is None]
+        calls = [
+            _deal_write(se, "create", target, ids, stage),
+            _call(se, admin, "DELETE", _path(target, f"/{stage}")),
+            _deal_write(se, "move of the pipeline", target, ids, stage),
+            *[_undo_of(se, admin, r) for r in rows[-2:]],
+            _deal_write(se, "create with no stage", target, ids, stage),
+            _call(se, admin, "DELETE", _path(target, f"/{stages[(n + 1) % 2]}")),
+            _call(se, admin, "POST", _path(target), {"name": f"New {n}"}),
+            _order(se, target, [*reversed(stages)]),
+            _call(se, admin, "POST", _path(target), {"status_id": stage}),
+        ]
+        done = await asyncio.wait_for(
+            asyncio.gather(*map(turn, calls), return_exceptions=True), timeout=120)
+        for r in done:
+            if isinstance(r, BaseException):
+                raise r
+            assert r.status_code < 500, r.text
+            assert r.status_code < 400 or _code(r) != "try_again", r.text
+        _one(se, "DELETE FROM crm_deals WHERE organization_id = CAST(:o AS uuid) RETURNING 1",
+             o=se.org_a)
 
 
 # ── The order ───────────────────────────────────────────────────────────────
