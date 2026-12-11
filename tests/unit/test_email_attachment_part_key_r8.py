@@ -640,3 +640,44 @@ class TestReadGuard:
             await eng.dispose()
         assert sorted(x.id for x in one) == sorted([a, b])
         assert sorted(x.id for x in many[m.id]) == sorted([a, b])
+
+    @pytest.mark.parametrize("folder", ["inbox", "drafts"])
+    @pytest.mark.parametrize("attached_first", [True, False])
+    async def test_an_inline_and_an_attached_file_both_show(
+        self, private_db, attached_first, folder,
+    ):
+        """Task 6040: one name, size and type, and one instant. The reader
+        showed one of the two at random. A copy with no part id still hides. A
+        draft keeps one row, because an edit can move its file to another part."""
+        from gateway.routes.email.core import (
+            _fetch_attachments,
+            _fetch_attachments_batch,
+        )
+        from sqlalchemy import text
+        from sqlalchemy.ext.asyncio import create_async_engine
+
+        db = private_db
+        m = _message(db, _tenant(db, "gmail"))
+        for part in ("1", "2") if attached_first else ("2", "1"):
+            _sync_store(db, m, _att(f"h{part}", part))
+        _legacy_row(db, m, "copy")
+        with db.engine.begin() as c:
+            c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": m.t.org})
+            c.execute(text("UPDATE email_messages SET folder = :f WHERE id = :m"),
+                      {"f": folder, "m": m.id})
+            c.execute(text("UPDATE email_attachments SET created_at = now() - CASE WHEN "
+                           "provider_part_id IS NULL THEN interval '0' ELSE interval '1 hour' "
+                           "END WHERE message_id = :m"), {"m": m.id})
+        parts = {r.id: r.provider_part_id for r in _rows(db, m)}
+        eng = create_async_engine(db.url.render_as_string(hide_password=False))
+        try:
+            async with eng.connect() as conn:
+                one = await _fetch_attachments(conn, m.id)
+                many = await _fetch_attachments_batch(conn, [m.id])
+        finally:
+            await eng.dispose()
+        for got in (one, many[m.id]):
+            if folder == "drafts":
+                assert len(got) == 1
+            else:
+                assert sorted(parts[a.id] for a in got) == ["1", "2"]
