@@ -387,6 +387,81 @@ async def test_a_stage_that_a_live_form_starts_in_stays(
         assert '"Quote form"' in _words(r)
 
 
+@pytest.mark.parametrize(("live", "pending", "refused"), [
+    # The draft names the place, or a part of it, or a rule of it.
+    (None, "place", True), ("pipeline", "stage", True), (None, "rule", True),
+    # The draft of a form that makes leads now makes deals.
+    ("lead", "target", True),
+    # The draft moves away: the live form needs the stage until its Update.
+    ("place", "other", True),
+    # Another stage, or a draft that says nothing of it.
+    (None, "other", False), (None, "name", False),
+])
+async def test_a_stage_that_a_draft_of_a_form_needs_stays(
+    se, live: str | None, pending: str, refused: bool,
+) -> None:
+    """The changes of a live form wait for Update (WF-3c), and the Update must
+    find its stage. Mutation: read the live columns only -> red."""
+    ids, second = await _second(se)
+    pipeline, stage = second["id"], ids["proposal"]
+    place = {"deal_pipeline_id": pipeline, "deal_stage_id": stage}
+    draft = {
+        "place": place, "stage": {"deal_stage_id": stage},
+        "rule": {"routing": {"rules": [
+            {"when": "x", "pipeline_id": pipeline, "stage_id": stage}]}},
+        "target": {"target": "deal"}, "name": {"name": "Other"},
+        "other": {"deal_pipeline_id": pipeline, "deal_stage_id": ids["qualify"]},
+    }[pending]
+    with se.admin_engine.begin() as c:
+        c.execute(text("SET LOCAL session_replication_role = replica"))
+        c.execute(text(
+            "INSERT INTO crm_forms (organization_id, name, target, owner_rule, thank_you, "
+            "created_by, status, door_id, deal_pipeline_id, deal_stage_id, pending) VALUES "
+            "(CAST(:o AS uuid), 'Quote form', :t, "
+            "'{\"kind\":\"member\",\"email\":\"a@b.test\"}', "
+            "'{\"kind\":\"message\",\"text\":\"t\"}', 'm3c@b.test', 'live', "
+            "gen_random_uuid(), CAST(:p AS uuid), CAST(:s AS uuid), CAST(:d AS jsonb))"),
+            {"o": se.org_a, "t": "lead" if live == "lead" else "deal",
+             "p": pipeline if live else None,
+             "s": stage if live in ("place", "lead") else None, "d": json.dumps(draft)})
+    r = await _call(se, _admin(se.org_a), "DELETE", _path(pipeline, f"/{stage}"))
+    if not refused:
+        assert r.status_code == 200, r.text
+        return
+    assert r.status_code == 409 and _code(r) == "stage_in_form", r.text
+    assert ("wait for Update" in _words(r)) == (live != "place"), r.text
+
+
+@pytest.mark.parametrize("editor", [True, False])
+async def test_a_deal_with_no_pipeline_takes_the_stages_of_the_default_board(
+    se, monkeypatch, editor: bool,
+) -> None:
+    """Its board is the default one, so a stage outside it has no column. Off
+    the flag the move goes as before. Mutation: no refusal -> red."""
+    from acb_common import get_settings
+
+    ids, _ = await _second(se)
+    sales = (await _list(se))["Sales pipeline"]["id"]
+    r = await _call(se, _admin(se.org_a), "DELETE", _path(sales, f"/{ids['proposal']}"))
+    assert r.status_code == 200, r.text
+    deal = _deal(se, ids["qualify"], None)
+    monkeypatch.setattr(
+        get_settings(), "crm_stage_edit_orgs", "*" if editor else "", raising=False)
+    move = await _call(se, _admin(se.org_a), "PATCH", f"/crm/deals/{deal}",
+                       {"status_id": ids["proposal"]})
+    if editor:
+        assert move.status_code == 422 and _code(move) == "stage_not_in_pipeline", move.text
+    else:
+        assert move.status_code == 200, move.text
+    # A default pipeline that lists no stage still allows each stage.
+    monkeypatch.setattr(get_settings(), "crm_stage_edit_orgs", "*", raising=False)
+    _one(se, "DELETE FROM crm_pipeline_stages WHERE pipeline_id = CAST(:x AS uuid) "
+             "RETURNING 1", x=sales)
+    free = await _call(se, _admin(se.org_a), "PATCH", f"/crm/deals/{deal}",
+                       {"status_id": ids["qualify" if not editor else "proposal"]})
+    assert free.status_code == 200, free.text
+
+
 async def test_the_undo_of_a_removal_puts_the_stage_back_with_its_values(se) -> None:
     ids, second = await _second(se)
     admin = _admin(se.org_a)

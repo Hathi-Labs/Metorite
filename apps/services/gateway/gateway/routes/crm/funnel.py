@@ -139,6 +139,7 @@ from gateway.routes.crm.core import (
     current_tenant,
     default_pipeline_id,
     now,
+    own_stage_order,
     parse_iso_date,
     refuse_in_mirror_mode,
     resolve_owner,
@@ -146,10 +147,10 @@ from gateway.routes.crm.core import (
     wire,
 )
 from gateway.routes.crm.field_sql import ZONE_PARAM, crm_zone, day_start
-from gateway.routes.crm.flags import require_crm_funnel, stage_edit_allowed
+from gateway.routes.crm.flags import require_crm_funnel
 from gateway.routes.crm.records import refuse_nul
 from gateway.routes.crm.reports import DEFAULT_LEAD_LIST, SECONDS_PER_DAY, UNATTRIBUTED_LOST
-from gateway.routes.crm.value_groups import counted_values, field_of, short_forms
+from gateway.routes.crm.value_groups import counted_values, field_of, joined, short_forms
 from pydantic import BaseModel
 from sqlalchemy import text
 
@@ -605,7 +606,7 @@ async def _deal_half(db: Any, row: Any) -> _Half:
     unset = str(row.id) == default
     return _Half(
         _DEAL, str(row.id), str(row.name), takes_unset=unset,
-        own_order=not unset and stage_edit_allowed(current_tenant()),
+        own_order=await own_stage_order(db, str(row.id)),
     )
 
 
@@ -666,7 +667,14 @@ def _bare(value: str) -> str:
     )
 
 
-async def source_values(db: Any, asked: str) -> list[str]:
+#: The stored lead sources of one table, with their counts.
+_SOURCES_SQL = (
+    "SELECT lead_source AS value, count(*) AS n FROM {table} "
+    "WHERE organization_id = CAST(:org AS uuid) AND lead_source IS NOT NULL GROUP BY 1"
+)
+
+
+async def source_values(db: Any, asked: str, *, deals: bool = False) -> list[str]:
     """The stored lead sources that ``source`` counts (``crm_platform.md``
     §18.16.6): each spelling of it, in another case, with other spaces or with
     another mark. With none of those, the one longer value that it starts.
@@ -677,20 +685,21 @@ async def source_values(db: Any, asked: str) -> list[str]:
     a total, so it reads a short form too. The list of a drop holds the records
     that its count counted, so it uses the same values.
 
+    *deals*: the values that the deals hold count too. A deal form writes one
+    (2a), and then no lead may hold it.
+
     The ONE place of this rule in the funnel."""
+    held = [(str(r.value), int(r.n)) for r in (await db.execute(
+        text(_SOURCES_SQL.format(table="crm_deals")), {"org": current_tenant()},
+    )).fetchall()] if deals else []
     field = field_of("leads", "lead_source")
     if field is not None:
         with short_forms():
-            return await counted_values(db, field, [asked])
+            return await counted_values(db, field, [asked], more=held)
     rows = (await db.execute(
-        text(
-            "SELECT lead_source AS value, count(*) AS n FROM crm_leads "
-            "WHERE organization_id = CAST(:org AS uuid) AND lead_source IS NOT NULL "
-            "GROUP BY 1"
-        ),
-        {"org": current_tenant()},
+        text(_SOURCES_SQL.format(table="crm_leads")), {"org": current_tenant()},
     )).fetchall()
-    stored = [(str(r.value), int(r.n)) for r in rows]
+    stored = joined([(str(r.value), int(r.n)) for r in rows], held)
     known = {v for v, _n in stored}
 
     # `complete=False` counts the equal values only, and no short form.
@@ -716,12 +725,17 @@ async def _filters(
         bound["owner"] = owner.strip().lower()
     if ask.source:
         term = "lead_source = ANY(CAST(:sources AS text[]))"
-        bound["sources"] = await source_values(db, ask.source)
-        # A deal has no source of its own: it has the one of the lead that it
-        # came from, so a deal with no lead matches no source.
-        clauses.append(f"r.{term}" if half.kind is _LEAD else (
+        bound["sources"] = await source_values(db, ask.source, deals=half.kind is _DEAL)
+        # A deal has the source of the lead that it came from. With no lead, or
+        # a lead with no source, it has its own: the one that a deal form wrote
+        # (2a, migration 714). Off ``CRM_TOUCH_ORGS`` no deal has one.
+        of_lead = (
             "EXISTS (SELECT 1 FROM crm_leads sl WHERE sl.id = r.lead_id "
-            f"AND sl.organization_id = r.organization_id AND sl.{term})"
+            "AND sl.organization_id = r.organization_id AND sl."
+        )
+        clauses.append(f"r.{term}" if half.kind is _LEAD else (
+            f"({of_lead}{term}) OR (r.{term} AND NOT {of_lead}"
+            "lead_source IS NOT NULL AND trim(sl.lead_source) <> '')))"
         ))
     return " AND ".join(clauses), bound
 

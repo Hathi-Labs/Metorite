@@ -165,7 +165,7 @@ for the check of the flags and of the forms host. The Caddy line for PR 3739
 - **Done when:** on a seeded org the chat answers "how many website leads" with the approved group count.
 - **As built:** `713_crm_value_groups.sql`, behind `CRM_VALUE_GROUPS_ORGS`. A model body may hold no value (D226), so the store is new. Lead source is a fixed column of a lead, and no reader read it before. `core.extra_filters` now takes it as `custom.lead_source`, and the total takes `group_field=lead_source`. So the list, the board, the export and the chat use one rule. A filter counts the same rows as the grouping shows. Case and spacing fold with no approval. A short form only picks a row for the word that a person asked, and it moves no value (`crm_platform.md` §18.16.6). It counts in a total only, so a list never widens the word. "Suggest groups" needs the decide feature `crm.value_groups` too, which starts off. It counts its requests on its own day key (15 for each company), and a dismissed suggestion does not come back.
 - **A saved view:** it holds the id of the group (`group:<id>:<name>`) or one value (`value:<value>`), never a name alone. The screen sends these tokens, and a save by the chat is turned into one. So a rename, a delete or a new group never gives a saved view other leads. A group that is gone counts no lead, and its chip says "no longer a group". The Undo of a delete keeps the id (`POST /crm/value-groups/{id}/restore`).
-- **Not built:** a suggestion for a new value when it arrives. An admin presses the button. A deal and a contact have no lead source column yet (2a).
+- **Not built:** a suggestion for a new value when it arrives. An admin presses the button. A contact has no lead source column. The funnel of deals reads `crm_deals.lead_source` (2a), and no list or total of deals reads it.
 
 ### 2c. Submissions tab and Connect a website. Tasks 5012, 5015. LOW
 `crm_conversational.md` records both as built on 2026-12-10, in review, no migration. The
@@ -469,7 +469,7 @@ compares the route with a model of the rules over random data. These are the dec
 | `pipeline` | A lead pipeline id, a deal pipeline id, or `leads` (the default lead list). Needed |
 | `chain` | `true`: go on into the deal pipeline that the lead pipeline feeds |
 | `from`, `to` | `YYYY-MM-DD`, both inclusive, on the day that the record entered |
-| `source` | A lead source, in any case and spacing. With the value groups on (2b), also the name or the token of a group: it counts what `custom.lead_source` counts in a total. A deal has the source of its lead |
+| `source` | A lead source, in any case and spacing. With the value groups on (2b), also the name or the token of a group: it counts what `custom.lead_source` counts in a total. A deal has the source of its lead. With no lead, or a lead with no source, it has its own: a deal form writes it (2a) |
 | `owner` | An email address, or `me`. In a chain, the owner of the lead |
 | `recorded_only` | `true`: leave the estimates out |
 | `step`, `page` | `/dropped` only: the `key` of a step, and the page from 1. 50 records a page |
@@ -582,7 +582,7 @@ A chat twin on the same route as 4c in `apps/agents/agent-crm/agents.py` with a 
   card on screen.
 - **4e.** `components/ConversionStrip.tsx`, with `lib/funnelStrip.ts`. The choice is in the member's
   board shape (`conversionStrip`, off by default), and Board options shows it only with the flag. The
-  Leads board reads the default list as a chain, and the Deals board reads its pipeline. The window is
+  Leads board reads the lead pipeline on show as a chain, else the default list, and the Deals board reads its pipeline. The window is
   the last 90 days. The read is cached under `crm:`. With the choice off, nothing draws.
 - **4f.** `crm_funnel` is in the dark pack `crm-funnel`, with the same rules as `crm-modules`
   (`tool_packs.packs_on`, `hidden_packs`, `FOLLOWS`, `_tool_injection.FUNNEL_READS`). The tool reads the

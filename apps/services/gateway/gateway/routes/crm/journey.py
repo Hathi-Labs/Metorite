@@ -38,7 +38,7 @@ They follow ``funnel.py``. Each one has a test in
    * ``estimated``: the start is the day that the record came in, and no move was
      recorded since. A row of the backfill (``origin = 'backfill_current'``)
      gives a date and no history, so its time is an estimate too.
-   * ``unknown``: no date gives it. An imported record with no entry row has no
+   * ``unknown``: no date gives it. An imported record (also from a file) with no entry row has no
      start, because the import day is never a date. A change of stage with no row
      in the log has none either, and no start is known for a record with more rows
      than ``pipeline.STAGE_LOG_MOST``. ``seconds`` is then null.
@@ -205,7 +205,8 @@ def _born(record: Any, entry: Any) -> datetime | None:
     """When the record came in (rule 1 of ``funnel.py``)."""
     if entry is not None:
         return entry.changed_at
-    if getattr(record, "ext_source", None) or getattr(record, "zoho_id", None):
+    if (getattr(record, "ext_source", None) or getattr(record, "zoho_id", None)
+            or getattr(record, "source", None) == "import"):
         return None
     return record.created_at
 

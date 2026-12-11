@@ -981,6 +981,52 @@ async def test_the_source_means_what_a_total_of_the_leads_means(w, monkeypatch) 
     assert (await w.funnel(w.website, source="website"))["entered"] == 2
 
 
+@pytest.mark.parametrize("groups", [False, True])
+async def test_a_deal_of_a_form_counts_by_its_own_source(w, monkeypatch, groups: bool) -> None:
+    """2a, migration 714: a deal form writes ``crm_deals.lead_source``. The lead
+    of a deal goes first, and a deal with none, or with a lead with no source,
+    has its own.
+
+    Mutations: no own source; the own source before the lead's; a blank source
+    of the lead as a source; the values of the deals for a funnel of leads."""
+    if groups:
+        monkeypatch.setattr(get_settings(), "crm_value_groups_orgs", "*", raising=False)
+
+    def deal(name: str, own: str | None, lead: str | None = None, org: str | None = None) -> None:
+        found = w.deal(name, "Meet 1", None if org else w.machines, lead=lead, org=org)
+        w.one("UPDATE crm_deals SET lead_source = :s WHERE id = CAST(:d AS uuid)", s=own, d=found)
+
+    web = w.lead("web", "Enquiry 1", w.website, source="Website")
+    blank = w.lead("blank", "Enquiry 1", w.website, source="  ")
+    none = w.lead("none", "Enquiry 1", w.website)
+    deal("form", "Brochure form")
+    deal("form 2", "brochure-form ")
+    deal("of a lead with no source", "Brochure form", none)
+    deal("of a lead with a blank source", "Brochure form", blank)
+    deal("converted", "Website", web)
+    deal("the lead goes first", "Brochure form", web)
+    deal("no source", None)
+    w.lead("other lead", "New 1", None, source="Secret", org=w.b)
+    if groups:
+        res = await _call(w.p, _admin(w.a), "POST", "/value-groups", {
+            "entity": "leads", "field": "lead_source", "label": "Online",
+            "values": ["Website", "Chat"]})
+        assert res.status_code == 201, res.text
+        deal("a form in a group", "chat")
+    for asked, count in (("Brochure form", 4), ("BROCHURE  form", 4), ("brochure", 4),
+                         ("website", 2), ("Secret", 0), ("", 8 if groups else 7),
+                         *([("Online", 3)] if groups else [])):
+        body = await w.funnel(w.machines, source=asked)
+        assert body["entered"] == count, asked
+        assert (body["source_values"] == []) == (asked == "Secret"), asked
+        await w.check_every_list(w.machines, body, source=asked)
+    # No lead holds it, so a funnel of leads says so.
+    leads = await w.funnel(w.website, source="Brochure form")
+    assert leads["entered"] == 0 and leads["source_values"] == []
+    chain = await w.funnel(w.website, source="Brochure form", chain=True)
+    assert chain["entered"] == 0 and chain["source_values"] == []
+
+
 async def test_the_owner_filter_reads_the_lead_in_a_chain(w) -> None:
     mine = w.lead("mine", "Enquiry 1 > Won 2", w.website, owner=" Asha@X.test ")
     w.deal("not mine", "Meet 2", w.machines, lead=mine, owner="ravi@x.test")
