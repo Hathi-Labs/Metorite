@@ -16,7 +16,6 @@
  * needs no DOM.
  */
 
-import Link from "next/link";
 import { useState } from "react";
 
 import Button from "@/components/ui/Button";
@@ -163,7 +162,8 @@ export function RecordTasksView({
         <ul className="space-y-1">
           {rows.map((task) => (
             <li key={task.id} className="flex min-w-0 items-center gap-1">
-              <Link
+              {/* crm-link-external: the task opens in Projects, which is another app. */}
+              <a
                 href={taskHref(task.id)}
                 className="-ml-1 min-w-0 flex-1 rounded-md px-1 py-1 tech-transition hover:bg-secondary/50"
               >
@@ -175,7 +175,7 @@ export function RecordTasksView({
                   {task.title}
                 </span>
                 <span className="block truncate text-[11px] text-muted-foreground">{taskLine(task)}</span>
-              </Link>
+              </a>
               <Button
                 variant="ghost"
                 size="icon-xs"
