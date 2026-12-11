@@ -252,12 +252,20 @@ _LEAK_MARKERS = (
     "detail:  key (",
 )
 #: A URL or a DSN (``postgresql://user:pass@host/db``), in any scheme.
-_URL = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*://\S+")
+#: Task 6069: a match starts at the start of its run (the lookbehind), and a run
+#: is read once and never given back (possessive). So a long run is removed
+#: whole, and it costs one read and not one for each of its letters. A scheme
+#: that starts with a digit is removed with its digits.
+_URL = re.compile(r"(?<![A-Za-z0-9+.\-])[A-Za-z0-9+.\-]++://\S+")
 #: A bearer value, and the key shapes the platform issues or holds. The list
 #: lives in ``secret_shapes`` (task 1272), and this tuple only names the views.
 _SECRETS = (REDACTION_BEARER, *REDACTION_SHAPES)
-#: An email address. Only the acting member's own address stays.
-_EMAIL = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
+#: An email address, and each address that is glued to its end. Only the acting
+#: member's own address stays.
+_EMAIL = re.compile(
+    r"(?<![A-Za-z0-9._%+\-])"
+    r"(?:[A-Za-z0-9._%+\-]++@(?:[A-Za-z0-9\-]*+\.)+[A-Za-z]{2,})+"
+)
 #: An absolute path on a server, or on a Windows box.
 _PATH = re.compile(r"(?:/(?:opt|home|srv|var)/|\b[A-Za-z]:\\)\S*")
 

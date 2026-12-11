@@ -25,14 +25,14 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 
 
 /**
- * The text box of the card (task 5536). The card opens on the formatted
- * mail, so the box shows after "Edit text".
+ * The text box of the card (task 5909). A text with no mark is the box
+ * itself. A text with marks opens the box on a click on its formatted view.
  */
 async function cardText(scope: Page | Locator, name: string): Promise<Locator> {
   const body = scope.locator("[data-mail-body]").first();
   await body.waitFor();
-  const edit = body.getByRole("button", { name: "Edit text" });
-  if (await edit.isVisible()) await edit.click();
+  const view = body.locator('[role="textbox"]');
+  if (await view.isVisible()) await view.click();
   return scope.getByRole("textbox", { name });
 }
 
@@ -86,6 +86,8 @@ interface StubOptions {
   answerFailsOnce?: boolean;
   /** A plain message at rest: its run replies and stays open. */
   restMessage?: string;
+  /** The formatted view that the gateway gives. Default: none. */
+  previewHtml?: string;
 }
 
 const stubCard = (id: string, title: string, reply: unknown): StubCard => ({ request_id: id, title, reply });
@@ -259,7 +261,8 @@ async function install(page: Page, firstCards: StubCard[], newCards: StubCard[],
   await page.route("**/api/memory/**", (r) => r.fulfill({ json: [] }));
   // Task 5536: the card asks the gateway for its formatted view. An empty
   // answer draws the text as written, with no work on the dev server.
-  await page.route("**/api/email/markdown/preview", (r) => r.fulfill({ json: {} }));
+  await page.route("**/api/email/markdown/preview", (r) =>
+    r.fulfill({ json: options.previewHtml ? { html: options.previewHtml } : {} }));
 }
 
 async function openCard(page: Page, firstCards: StubCard[], newCards: StubCard[], options: StubOptions = {}) {
@@ -277,6 +280,38 @@ async function openCard(page: Page, firstCards: StubCard[], newCards: StubCard[]
   await page.getByRole("button", { name: "Send", exact: true }).click();
   await expect(page.locator("[data-new-mail-card]")).toBeVisible({ timeout: 15_000 });
   return box;
+}
+
+/** Task 5909: click in the middle of the card's text and type a word. The
+ *  text box itself takes the click: no "Edit text" first, no second copy.
+ *  Returns the text that Send must carry. */
+async function typeInTheMiddle(page: Page, scope: Page | Locator, name: string, before: string, word: string): Promise<string> {
+  const body = scope.locator("[data-mail-body]").first();
+  await body.waitFor();
+  await expect(body.getByRole("button", { name: "Edit text" })).toHaveCount(0);
+  await expect(body.locator("[data-mail-preview]")).toHaveCount(0);
+  const box = scope.getByRole("textbox", { name });
+  await expect(box).toHaveCount(1);
+  await expect(box).toHaveValue(before);
+  // The app's own type, not monospace, and no resize handle.
+  expect(await box.evaluate((el) => getComputedStyle(el).resize)).toBe("none");
+  expect(await box.evaluate((el) => getComputedStyle(el).fontFamily)).not.toMatch(/mono/i);
+  const bb = (await box.boundingBox())!;
+  await box.click({ position: { x: bb.width / 2, y: bb.height / 2 } });
+  const at = await box.evaluate((el) => (el as HTMLTextAreaElement).selectionStart);
+  expect(at).toBeGreaterThan(0);
+  expect(at).toBeLessThan(before.length);
+  await page.keyboard.type(word);
+  const want = before.slice(0, at) + word + before.slice(at);
+  await expect(box).toHaveValue(want);
+  return want;
+}
+
+/** True when *answer* carries *text*, as JSON or as JSON inside a string. */
+function carries(answer: unknown, text: string): boolean {
+  const s = JSON.stringify(answer);
+  const once = JSON.stringify(text).slice(1, -1);
+  return s.includes(once) || s.includes(JSON.stringify(once).slice(1, -1));
 }
 
 test.describe("a redraft through the chat keeps the member's edits", () => {
@@ -605,6 +640,41 @@ test.describe("a redraft through the chat keeps the member's edits", () => {
     const [answer] = await answersOf(page);
     expect(JSON.stringify(answer)).not.toContain(GEO);
     expect(JSON.stringify(answer)).toContain("I will call you.");
+  });
+
+  test("task 5909: click in the middle of the email text, type a word, Send carries it there", async ({ page }) => {
+    await openCard(page, [stubCard(OLD, `Email to ${KIM}`, form(FIRST))], []);
+    const want = await typeInTheMiddle(page, page, "Email text", FIRST, " kindly ");
+    await page.waitForTimeout(600);
+    await page.locator("[data-reply-send]").click();
+    await expect.poll(() => answersOf(page).then((a) => a.length)).toBe(1);
+    const [answer] = await answersOf(page);
+    expect(carries(answer, want)).toBe(true);
+  });
+
+  test("task 5909: a click on a link of the formatted email opens the link, not the text box", async ({ page }) => {
+    const marked = "See the [plan](https://example.com/plan) for May.";
+    const html = '<p>See the <a href="https://example.com/plan">plan</a> for May.</p>';
+    await openCard(page, [stubCard(OLD, `Email to ${KIM}`, form(marked))], [], { previewHtml: html });
+    await page.evaluate(() => {
+      const w = window as unknown as { __opened: string[]; open: (u?: string) => null };
+      w.__opened = [];
+      w.open = (u?: string) => { w.__opened.push(String(u)); return null; };
+    });
+    const link = page.locator('[role="textbox"][aria-label="Email text"] a', { hasText: "plan" });
+    await expect(link).toBeVisible({ timeout: 15_000 });
+    // The chat composer holds the focus at the start. Its blur moves the
+    // layout, and that drops a click that starts on it (a composer matter,
+    // not this card). Blur it first, as a member who reads the card does.
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    await page.waitForTimeout(300);
+    await link.click();
+    await expect.poll(() => page.evaluate(() => (window as unknown as { __opened: string[] }).__opened)).toEqual(["https://example.com/plan"]);
+    // The preview stays, so the text shows once and no box opened.
+    await expect(page.locator('textarea[aria-label="Email text"]')).toHaveCount(0);
+    // A click on the words opens the box.
+    await page.locator('[role="textbox"][aria-label="Email text"]').click({ position: { x: 4, y: 4 } });
+    await expect(page.locator('textarea[aria-label="Email text"]')).toBeVisible();
   });
 
   test("a failed Send brings the card back with the edits, and the next Send does not name Geo", async ({ page }) => {

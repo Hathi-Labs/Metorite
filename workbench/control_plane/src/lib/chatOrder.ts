@@ -36,6 +36,7 @@
  */
 
 import type { ChatMessage } from "@/lib/chatStore";
+import { CHAT_SYNC_REFUSAL_ID } from "@/lib/chatTurnFailure";
 
 export interface ServerMergeOptions {
   /** One row of the same id from the chat and the server. The default takes
@@ -266,7 +267,9 @@ export function hydrateRows(
   const live = liveTurnIds(local, liveId);
   return mergeServerRows(local, remote, {
     combine: (l, s) => (l.id === liveId ? l : s),
-    keepLocal: (m) => live.has(m.id) || unsent(m),
+    // The refusal row of a blocked save line is local only. The load must
+    // not drop it, or the line stays blocked with no Retry (task 5635).
+    keepLocal: (m) => live.has(m.id) || unsent(m) || m.id === CHAT_SYNC_REFUSAL_ID,
   });
 }
 

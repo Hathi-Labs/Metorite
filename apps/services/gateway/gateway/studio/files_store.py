@@ -152,6 +152,16 @@ _HELD_SQL = (
     f"AND id = ANY(CAST(:fids AS uuid[])) AND {_PAIRS}"
 )
 
+#: STU-FILE Q3 (verifier P2-B). The names of the files that a record holds,
+#: for the card of a write that takes them out. It reads no bytes.
+_HELD_NAMES_SQL = (
+    "SELECT field_key, id::text, name FROM studio_record_files "
+    f"WHERE organization_id = {_BOUND_ORG} AND package_id = CAST(:pid AS uuid) "
+    "AND object_id = CAST(:oid AS uuid) AND record_id = CAST(:rid AS uuid) "
+    "AND released_at IS NULL "
+    f"AND id = ANY(CAST(:fids AS uuid[])) AND {_PAIRS}"
+)
+
 #: D13c. The file of a render. ``source`` is the literal ``'render'``.
 _INSERT_SQL = (
     "INSERT INTO studio_record_files "
@@ -274,6 +284,9 @@ _DROP_SQL = (
 #: ⚠️ ``'upload'`` is a SQL literal, never a bind: ``->>`` is not leakproof,
 #: so the planner can use the partial index only when it proves the predicate
 #: of the index from this text, and a generic plan has no value of a bind.
+#: A refused photo that used the encoder counts too (``encoder`` is ``'ran'``),
+#: so a loop of bad photos of one member never holds the one encoder (review of
+#: PR 4249).
 #: The R8 test reads the plan of this exact statement as the app role. The
 #: bound org filters it beside RLS, as each statement of this module does. The
 #: app role keeps the same index condition, and the org check is a filter.
@@ -289,7 +302,8 @@ UPLOAD_RATE_SQL = (
     f"WHERE organization_id = {_BOUND_ORG} AND app_id = CAST(:pid AS uuid) "
     "AND user_email = :me "
     "AND at > now() - interval '1 day' "
-    "AND detail->>'op' = 'upload' AND detail->>'outcome' = 'ok'"
+    "AND detail->>'op' = 'upload' "
+    "AND (detail->>'outcome' = 'ok' OR detail->>'encoder' = 'ran')"
 )
 
 
@@ -407,6 +421,19 @@ async def held_files(db: Any, *, package_id: str, object_id: str, record_id: str
         **_place(package_id, object_id), "rid": _id(record_id, "record_id"),
         **_pairs(wanted)})).all()
     return {(str(r[0]), str(r[1])) for r in rows}
+
+
+async def held_names(db: Any, *, package_id: str, object_id: str, record_id: str,
+                     wanted: Sequence[tuple[str, str]]) -> dict[tuple[str, str], str]:
+    """STU-FILE Q3 (verifier P2-B). The name of each file of *wanted* that the
+    record *record_id* holds in that field, in the bound org: metadata only,
+    for the card of a write that takes it out. No pair runs no statement."""
+    if not wanted:
+        return {}
+    rows = (await db.execute(text(_HELD_NAMES_SQL), {
+        **_place(package_id, object_id), "rid": _id(record_id, "record_id"),
+        **_pairs(wanted)})).all()
+    return {(str(r[0]), str(r[1])): str(r[2]) for r in rows}
 
 
 async def put_file(db: Any, member: str, *, package_id: str, object_id: str,
@@ -532,9 +559,9 @@ async def org_bytes(db: Any) -> int:
 
 
 async def upload_rate(db: Any, member: str, *, package_id: str) -> tuple[int, int]:
-    """STU-FILE Q5. The ``ok`` uploads of *member* in the package *package_id*
-    in the last minute and in the last day, from ``app_audit``
-    (:data:`UPLOAD_RATE_SQL`). The member binds lower-cased and trimmed, the
+    """STU-FILE Q5. The ``ok`` uploads of *member* in the package *package_id*,
+    and the refused photos that used the encoder, in the last minute and in
+    the last day, from ``app_audit`` (:data:`UPLOAD_RATE_SQL`). The member binds lower-cased and trimmed, the
     form in which the upload route writes ``user_email``."""
     row = (await db.execute(text(UPLOAD_RATE_SQL), {
         "pid": _id(package_id, "package_id"), "me": _member(member)})).one()

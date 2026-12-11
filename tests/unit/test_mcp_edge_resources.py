@@ -382,6 +382,7 @@ class TestThePlaybookResources:
     def pb(self, on, monkeypatch):
         monkeypatch.setattr(get_settings(), "playbook_orgs", "*")
         monkeypatch.setattr(get_settings(), "fleet_playbook_orgs", "*")
+        monkeypatch.setattr(get_settings(), "forge_playbook_orgs", "*")
         return on
 
     async def test_the_playbook_is_dark_while_playbook_orgs_is_empty(self, on):
@@ -404,6 +405,26 @@ class TestThePlaybookResources:
         if playbook:
             content = (await _read("metorite://playbook/index"))["result"]["contents"]
             assert f"{slug}`" not in content[0]["text"]
+
+    @pytest.mark.parametrize(("playbook", "forge"), [("", "*"), ("*", ""), ("", "")])
+    async def test_the_foreman_page_is_refused_unless_both_flags_open(
+            self, on, monkeypatch, playbook, forge):
+        """FORGE-2. One flag alone serves nothing: no row, no read, no index line."""
+        monkeypatch.setattr(get_settings(), "playbook_orgs", playbook)
+        monkeypatch.setattr(get_settings(), "forge_playbook_orgs", forge)
+        error = (await _read("metorite://playbook/foreman"))["error"]
+        assert error == {"code": -32002, "message": "Resource not found"}
+        rows = (await _method("resources/list"))["result"]["resources"]
+        assert "metorite://playbook/foreman" not in [r["uri"] for r in rows]
+        if playbook:
+            content = (await _read("metorite://playbook/index"))["result"]["contents"]
+            assert "- `foreman`" not in content[0]["text"]
+
+    async def test_both_flags_serve_the_foreman_page(self, pb):
+        content = (await _read("metorite://playbook/foreman"))["result"]["contents"]
+        assert "foreman start" in content[0]["text"]
+        index = (await _read("metorite://playbook/index"))["result"]["contents"]
+        assert "- `foreman`" in index[0]["text"]
 
     async def test_the_playbook_is_dark_while_agent_resources_orgs_is_empty(self, armed, monkeypatch):  # noqa: F811
         monkeypatch.setattr(get_settings(), "playbook_orgs", "*")

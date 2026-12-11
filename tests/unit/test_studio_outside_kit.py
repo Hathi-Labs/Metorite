@@ -256,6 +256,21 @@ def test_each_kit_part_that_agents_md_names_is_an_export_of_the_kit():
     assert names <= _kit_exports(), sorted(names - _kit_exports())
 
 
+def test_the_kit_parts_of_agents_md_name_each_part_of_mira():
+    """Mira's rules and the kit name the same parts, so the two never teach two kits."""
+    from acb_skills.tool_packs import _STUDIO_CODE_FIRST_RULES
+
+    rules = _STUDIO_CODE_FIRST_RULES[_STUDIO_CODE_FIRST_RULES.index("- THE KIT"):_STUDIO_CODE_FIRST_RULES.index("- HOUSE PATTERN")]
+    # The rules are the code-first rules, so the kit is the kit of a code-first org (PR 4172 review P1-2).
+    agents = build_studio_files(code_first=True)["AGENTS.md"].decode("utf-8")
+    roots = {n for n in re.findall(r"\b([A-Z][A-Za-z]+|useToast|chartTheme)\b", rules) if n in _kit_exports()}
+    # A part such as CardHeader belongs to Card, so AGENTS.md names its root.
+    missing = {n for n in roots if f"`{n}`" not in agents and not any(
+        n.startswith(r) and f"`{r}`" in agents for r in ("Card", "Table", "Dialog", "Sheet", "Select", "Tabs",
+                                                        "Alert", "Avatar", "DropdownMenu", "Tooltip"))}
+    assert not missing, sorted(missing)
+
+
 # ── (v) the libraries and the package (STU-STORE-3) ───────────────────────
 
 

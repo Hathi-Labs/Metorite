@@ -672,7 +672,8 @@ def test_the_real_store_puts_the_event_on_the_thank_you() -> None:
     import inspect
 
     src = inspect.getsource(public_form._store)
-    assert src.count("return with_event(_thanks(form), org, form, made, tag)") == 1
+    # WF-2a: the row under the lock, so the event names the target of the record.
+    assert src.count("return with_event(_thanks(form), org, locked, made, tag)") == 1
     assert src.count("return _thanks(form)") == 0
 
 
@@ -715,6 +716,9 @@ class _Result:
     def scalar_one(self) -> Any:
         return self._scalar
 
+    def one(self) -> Any:
+        return ("0",)  # the old ``lock_timeout`` of ``objects_store.bounded_wait``
+
 
 class _StoreDb:
     """A session for ``_store`` that records each statement in order."""
@@ -730,6 +734,8 @@ class _StoreDb:
 
     async def execute(self, stmt: Any, params: Any = None) -> _Result:
         sql = str(stmt)
+        if "lock_timeout" in sql:
+            return _Result()  # the bound of the form row: no step of the post
         name = {public_form._IDEM_SQL: "idem", public_form._COUNTS_SQL: "counts",
                 public_form._INSERT_SQL: "insert", public_form._TOTAL_SQL: "total"}.get(sql, sql)
         self.log.append(name)
@@ -751,7 +757,7 @@ def store(monkeypatch):
     rows and the mail queue are fakes that note each call."""
     calls: list[str] = []
 
-    async def create(db, org, form, target, fields, answers, tag):
+    async def create(db, org, form, target, fields, answers, tag, **_kw):
         calls.append("create")
         return form_targets.Made("created", "lead", LEAD_ID)
 

@@ -68,6 +68,20 @@ _REASONS = [
 ]
 
 
+#: ``GET /crm/pipelines``. A test sets the win chance of a membership.
+_PIPELINES: list[dict[str, Any]] = [
+    {"id": str(uuid4()), "name": name, "is_default": name == "Sales",
+     "stages": [dict(s) for s in _DEAL_STAGES]}
+    for name in ("Sales", "Renewals")
+]
+
+
+@pytest.fixture(autouse=True)
+def _same_values_in_each_pipeline() -> None:
+    for pipeline in _PIPELINES:
+        pipeline["stages"] = [dict(s) for s in _DEAL_STAGES]
+
+
 @pytest.fixture(autouse=True)
 def _internal_token_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("GATEWAY_INTERNAL_TOKEN", "test-internal-token")
@@ -86,6 +100,8 @@ def _responder(call: dict) -> Any:
         return _DEAL_STAGES
     if method == "GET" and path == "/crm/statuses/lead":
         return _LEAD_STATUSES
+    if method == "GET" and path == "/crm/pipelines":
+        return _PIPELINES
     if method == "GET" and path == "/crm/lost-reasons":
         return _REASONS
     if method == "POST" and path.endswith("/order/reset"):
@@ -175,6 +191,63 @@ async def test_a_change_to_the_same_values_shows_no_card(monkeypatch) -> None:
                                    probability=40, hidden=False)
     assert writes(calls) == [] and cards == []
     assert "nothing was changed" in out
+
+
+# ── crm_edit_status: the win chance of every pipeline (task 4102) ───────────
+
+
+def _renewals_shows(chance: int | None, name: str = "Proposal") -> None:
+    stage = next(s for s in _PIPELINES[1]["stages"] if s["name"] == name)
+    stage["probability"] = chance
+
+
+async def test_a_chance_the_row_holds_goes_to_the_pipeline_that_differs(monkeypatch) -> None:
+    """The row holds 40, and Renewals shows 70. The chat writes 40 again, so the
+    route sets it in every pipeline. Mutation: skip the read of the pipelines,
+    or drop the chance that the row holds -> red."""
+    _renewals_shows(70)
+    cards = approve(monkeypatch)
+    calls = _gateway(monkeypatch)
+    out = await _M.crm_edit_status("deal", "change", "Proposal", probability=40)
+    assert writes(calls)[0]["json"] == {"probability": 40}
+    assert "40% → 40% in every pipeline. Now: Renewals 70%" in cards[0]["context"]
+    assert "Sales 40%" not in cards[0]["context"]
+    assert "Change history keeps it" in out
+
+
+async def test_a_new_chance_names_each_pipeline_that_it_overwrites(monkeypatch) -> None:
+    _renewals_shows(None)
+    cards = approve(monkeypatch)
+    calls = _gateway(monkeypatch)
+    await _M.crm_edit_status("deal", "change", "Proposal", probability=55)
+    assert writes(calls)[0]["json"] == {"probability": 55}
+    assert "Now: Sales 40%, Renewals none" in cards[0]["context"]
+
+
+async def test_a_pinned_type_writes_every_pipeline_too(monkeypatch) -> None:
+    """A stage that is won already, and one pipeline that shows another chance."""
+    _renewals_shows(80, "Closed Won")
+    approve(monkeypatch)
+    calls = _gateway(monkeypatch)
+    await _M.crm_edit_status("deal", "change", "Closed Won", status_type="won", probability=100)
+    assert writes(calls)[0]["json"] == {"probability": 100}
+
+
+async def test_a_declined_overwrite_writes_nothing(monkeypatch) -> None:
+    _renewals_shows(70)
+    deny(monkeypatch)
+    calls = _gateway(monkeypatch)
+    await _M.crm_edit_status("deal", "change", "Proposal", probability=40)
+    assert writes(calls) == []
+
+
+async def test_a_change_with_no_chance_reads_no_pipelines(monkeypatch) -> None:
+    _renewals_shows(70)
+    cards = approve(monkeypatch)
+    calls = _gateway(monkeypatch)
+    await _M.crm_edit_status("deal", "change", "Proposal", new_name="Quote")
+    assert "/crm/pipelines" not in [c["path"] for c in calls]
+    assert "Win chance" not in cards[0]["context"]
 
 
 async def test_an_unknown_name_lists_the_real_ones(monkeypatch) -> None:

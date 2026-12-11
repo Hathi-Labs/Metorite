@@ -220,15 +220,22 @@ const COLOR_EXCEPTIONS: Record<string, string> = {
     "WEATHER_INK — depictions, not chrome (see the constant's own note)",
   "app/settings/appearance/page.tsx":
     "the theme picker: accent presets and swatches, i.e. colour as this page's DATA",
+  "app/crm/components/forms/LookCard.tsx":
+    "the colour picker of a customer's public form: the value that the browser's " +
+    "picker needs when the member picked none. It paints nothing of ours",
   "app/whatsapp/connect/page.tsx": "Meta brand blue on a 'Connect with Facebook' button",
   "components/MetoriteMark.tsx":
     "the Metorite comet's own fill, black or white, copied once from " +
     "brand/metorite-logo.svg and its -dark twin. A brand mark keeps its colours " +
     "under every accent, or it stops being the mark",
   "components/ArohMark.tsx":
-    "the Aroh figure's own fill, Evergreen or white, copied once from " +
-    "brand/aroh-logo.svg and its -dark twin. A brand mark keeps its colours " +
+    "the Aroh mark's own fill, the Forest to Sky gradient or white, copied once " +
+    "from brand/aroh-logo.svg and its -dark twin. A brand mark keeps its colours " +
     "under every accent, or it stops being the mark",
+  "components/ArohLockup.tsx":
+    "the Aroh lockup's own fills, white or the Forest to Sky gradient with the ink " +
+    "word, copied once from brand/aroh-lockup.svg and its -dark twin. A brand mark " +
+    "keeps its colours under every accent, or it stops being the mark",
   "app/manifest.ts":
     "the web manifest's splash and frame colours: the browser reads this JSON " +
     "outside the page, where no CSS token exists, so it can only take a literal",
@@ -742,7 +749,6 @@ describe("checkboxes go through the Checkbox primitive", () => {
     "app/agents/page.tsx": 1,
     "app/build/apps/[slug]/edit/page.tsx": 1,
     "app/build/apps/[slug]/page.tsx": 1,
-    "app/calendar/components/CalendarSettings.tsx": 2,
     "app/email/components/automation/BulkUnsubscribeView.tsx": 3,
     "app/email/components/automation/ai-settings/RulesTab.tsx": 2,
     "app/email/components/automation/ai-settings/SettingsTab.tsx": 1,
@@ -892,7 +898,6 @@ describe("selects and file pickers go through the primitives", () => {
     "app/settings/organization/OrganizationAdmin.tsx": 1,
     "app/tasks/components/EngageView.tsx": 2,
     "app/tasks/components/TaskSettingsModal.tsx": 1,
-    "app/calendar/components/CalendarSettings.tsx": 3,
     "app/calendar/components/PlanDayPanel.tsx": 1,
     "app/whatsapp/calls/page.tsx": 1,
     "app/whatsapp/settings/categories/page.tsx": 1,

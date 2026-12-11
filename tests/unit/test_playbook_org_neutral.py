@@ -48,6 +48,14 @@ def test_no_playbook_file_holds_a_hathilabs_term():
         assert hits(text) == [], f"{topic.slug} holds a HathiLabs term: {hits(text)}"
 
 
+def test_the_foreman_topic_exists_and_is_scanned():
+    """FORGE-2 (task 5953). The scan above reads the topic, so a HathiLabs rule
+    in it fails the test above. This test keeps the topic from going away."""
+    topic = next((t for t in load_all() if t.slug == "foreman"), None)
+    assert topic is not None
+    assert hits("\n".join([topic.title, topic.summary, topic.body])) == []
+
+
 @pytest.mark.parametrize("entry", _entries(), ids=lambda e: e["id"])
 def test_each_entry_still_matches_a_repository_rule_file(entry):
     pattern = _pattern(entry)

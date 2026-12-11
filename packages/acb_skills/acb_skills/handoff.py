@@ -71,11 +71,14 @@ MEMBER_TURNS = "member_turns"
 FOREIGN_TURNS = "foreign_turns"
 
 #: The most messages that a task carries, the newest kept.
-MAX_TURNS = 8
-#: The most characters of one message. A longer one keeps its start.
-TURN_CHARS = 1_500
+MAX_TURNS = 40
+#: The most characters of one message. A longer one keeps its start. NOT LIVE
+#: for a typed turn: ``typed_text`` drops any turn over ``TYPED_MAX`` (1,500)
+#: before this clip runs, so 1,500 is the real limit. TYPED_MAX is an
+#: untrusted-text rule, so it stays.
+TURN_CHARS = 8_000
 #: The most characters of all the messages together. The oldest go first.
-TOTAL_CHARS = 6_000
+TOTAL_CHARS = 48_000
 
 #: The first line of the head block. A task that starts with it has the block
 #: already, so a nested delegation does not add a second one.

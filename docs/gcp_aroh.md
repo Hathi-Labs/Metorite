@@ -582,7 +582,7 @@ Ishaan, because task 4257 names `e2-standard-4`.
 | P2 | Preferred: a separate GCP project for production, so that the dev box login cannot reach it | The Google admin. Ishaan asks |
 | P3 | The production Cloud SQL instance, private IP only, reachable from `aroh-prod`. It is never the test instance of §4b | A later slice, after H-448 |
 | P4 | A production config for `deploy/gcp/infra.sh` (`gcp.prod.conf`) | AROH-7, after the `aroh-test` change of task 4239 merges |
-| P5 | Go-live: the app answers on the box, a domain, the Dewin repo | Vijay |
+| P5 | Go-live. **Open since 2026-12-10 (D269):** Aroh may go live at once, with no slot. `deploy/gcp/README.md` §12a holds the steps | Nobody |
 
 ## 5. How to reach the box
 

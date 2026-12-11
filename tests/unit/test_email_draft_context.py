@@ -416,3 +416,16 @@ async def test_learn_from_sent_is_signature_insensitive() -> None:
             "acc", "t1", "Hi A,\n\nThanks!\n\nBest,\nVijay")
 
     assert called["extract"] is False  # signature-only diff → unchanged
+
+
+def test_a_long_thread_drops_the_oldest_messages_first() -> None:
+    """Task 5890: the thread reads oldest to newest, and the cap keeps the
+    NEWEST. Mutation: ``thread[:limit]`` (the old cut) keeps the oldest."""
+    assert _drafting._DRAFT_THREAD_MAX_CHARS == 240_000
+    sep = "\n\n---\n\n"
+    thread = sep.join(f"From: P{k:02d}\n" + "m" * 1000 for k in range(1, 21))
+    tail = _drafting._thread_tail(thread, 8_000)
+    assert len(tail) <= 8_000
+    assert "From: P20" in tail and "From: P01" not in tail
+    assert tail.startswith("From: P"), "the cut starts at a message boundary"
+    assert _drafting._thread_tail(thread, len(thread)) == thread

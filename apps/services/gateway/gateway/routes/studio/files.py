@@ -1,12 +1,18 @@
-"""The serve route of a file of a record of a Studio app (WS-STU D13b).
+"""The files of a record of a Studio app: the serve route (WS-STU D13b) and the
+upload route (STU-FILE slice 2).
 
-Spec: ``project-docs/specs/ai_studio.md`` §14 D13b. One route on the router of
-``actions.py``, so ``main.py`` mounts no second router and the gate
+Spec: ``project-docs/specs/ai_studio.md`` §14 D13b and the row
+``ai_studio_rows/STU-FILE.md``. Two routes on the router of ``actions.py``, so
+``main.py`` mounts no second router and the gate
 ``require_feature_router("studio")`` holds (J1)::
 
-    GET /studio/packages/{pid}/objects/{name}/records/{rid}/files/{fid}
+    GET  /studio/packages/{pid}/objects/{name}/records/{rid}/files/{fid}
+    POST /studio/packages/{pid}/objects/{name}/files?field=<key>&name=<file name>
 
-It runs no SQL. ``studio/files_store.read_file`` reads the bytes.
+This module runs no SQL. ``studio/files_store.py`` reads and writes the rows.
+
+**The serve route.** The text from here to "The upload route" is about the
+GET.
 
 **The order of the checks** is the door order of ``invoke._check``:
 
@@ -91,42 +97,98 @@ back when the session closes. A slow download then never takes the reads of
 the other members of the org.
 
 The org and the member come from the session, never from the path or a body.
+
+**The upload route (STU-FILE Q2, slice 2, task 5770).** The body is the bytes
+of one file. The route names no record: it writes a STAGED row, and a later
+create or update of the member claims it (Q3). Dark behind
+``STUDIO_FILE_UPLOAD_ORGS``. The order of the checks:
+
+1. The switches ``STUDIO_ORGS`` and ``STUDIO_FILE_UPLOAD_ORGS`` (404), then the
+   ids, the field key (404) and the name (422 ``file_invalid``).
+2. ``Content-Length`` (413 ``file_too_large``), the store (503 ``files_off``)
+   and the residency (409 ``residency_refused``).
+3. The upload slots of the member and the org (503 ``store_busy``). A slot goes
+   back when the request ends.
+4. Session A: the door (:func:`_may_upload`), then the limits
+   (:func:`_over_limit`). No step before this one opens a session.
+5. The body, the sniff and the encode, with NO session open. The magic bytes
+   decide the type. An image goes through ``encode_capture``, so no EXIF and no
+   GPS tag survives, and the type of the RESULT is the stored type. Then the
+   limits again with the real size (:func:`_check_room`), so a refusal leaves
+   no object. Then the put, with no session open.
+6. A writer slot, then session B: the door again, the ``apps`` row and the org
+   lock (``objects_store.lock_package``), the limits again, the staged row and
+   the audit row. All of it commits together.
+
+Each upload that reaches session A writes one ``app_audit`` row, also a refused
+one. The row holds ids, the type, the size and the digest. It never holds the
+name of the file or its bytes. After a put, it holds the random part of the
+object key (``key``), so the sweep knows which objects the database saw. A
+refusal after the put leaves the object, and the sweep (Q9) deletes it. No code
+of this module deletes one.
+Fences: ``test_studio_file_upload.py`` and ``test_studio_file_upload_r8.py``.
 """
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import re
+import threading
+import unicodedata
 import uuid
 import weakref
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable, Iterator
+from dataclasses import dataclass
 from typing import Any
 from urllib.parse import quote
 
 from acb_auth import UserContext, get_current_user
-from acb_common import object_store
+from acb_common import object_store, studio_residency
 from acb_common.studio_access import Viewer
-from acb_common.studio_fields import NAME_PATTERN
+from acb_common.studio_fields import NAME_PATTERN, storable_text
 from acb_common.studio_manifest import parse_uses
-from fastapi import Depends, HTTPException
+from acb_skills.untrusted import is_invisible
+from fastapi import Depends, HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
+from gateway import signature_image
+from gateway.app_requests import JOINERS
 from gateway.db import tenant_session as _tenant_session
 from gateway.package_host import resolve as _resolve
+from gateway.routes.apps._common import record_app_audit_bound, record_app_audit_in
 from gateway.routes.studio import flags
 from gateway.routes.studio.actions import NOT_FOUND, router
 from gateway.routes.studio.invoke import (
+    ACCESS_DENIED,
     BUSY_RETRY_AFTER,
+    CONNECTION_STATUS,
+    CONNECTION_TEXT,
+    FIELD_INVALID,
+    NEEDS_CONNECTION,
+    NOT_DECLARED,
+    OBJECT_MISSING,
     PACKAGE_PAUSED,
     PAUSED_STATUS,
     PAUSED_TEXT,
     READ_BUSY_MESSAGE,
+    READ_ONLY,
+    REFUSALS,
     STORE_BUSY,
+    _Fail,
     _needs_connection,
+    _Outcome,
     _reader_slot,
+    _refusal_detail,
+    _refused,
     _slot,
+    _writer_slot,
+)
+from gateway.routes.studio.invoke import (
+    _busy as _write_busy,
 )
 from gateway.studio import files_store, objects_store
 from gateway.studio.reach import reach_package
+from starlette.requests import ClientDisconnect
 
 __all__ = ["router"]
 
@@ -150,6 +212,87 @@ STORE_UNAVAILABLE = "store_unavailable"
 STORE_UNAVAILABLE_TEXT = "The file store did not answer, so try again in a moment."
 #: STU-FILE Q5. The headers of an upload row: the browser never runs it.
 UPLOAD_CSP = "sandbox"
+
+# ── STU-FILE Q5: the limits of an upload ─────────────────────────────────────
+
+#: The bytes of one upload, in. The encoder of D24a takes the same number.
+MAX_UPLOAD_BYTES = signature_image.MAX_CAPTURE_UPLOAD_BYTES
+#: The uploads in flight, for one member, for one org and in the process.
+UPLOADS_PER_MEMBER = 2
+UPLOADS_PER_ORG = 3
+UPLOADS_TOTAL = 6
+#: The staged files of one member at one time: as many as a ``many`` field holds.
+MAX_STAGED = 20
+#: The uploads of one member in one package, in a minute and in a day.
+UPLOADS_PER_MINUTE = 30
+UPLOADS_PER_DAY = 500
+#: The bytes of each file row of one org. D108 item 5 pools 5 GB for each seat.
+#: The gateway reads no seat count until PLN-15, so it counts one seat (owner
+#: question Q1, 2026-12-09).
+ORG_FILE_BYTES = 5 * 1024 * 1024 * 1024
+#: The codes of the refusals, and one sentence that names the next step.
+FILE_INVALID = "file_invalid"
+FILE_TOO_LARGE = "file_too_large"
+FILE_TYPE = "file_type"
+RESIDENCY_REFUSED = "residency_refused"
+ENCODER_BUSY = "busy"
+TOO_MANY_STAGED = "too_many_staged"
+UPLOAD_RATE = "upload_rate"
+STORAGE_QUOTA = "storage_quota_exhausted"
+CLIENT_GONE = "client_gone"
+NAME_TEXT = (
+    f"The name of a file holds 1 to {files_store.MAX_NAME} visible characters, so rename "
+    "the file, then try again.")
+TOO_LARGE_TEXT = (
+    f"This file is larger than {MAX_UPLOAD_BYTES // (1024 * 1024)} MB, so choose a smaller file.")
+PDF_TOO_LARGE_TEXT = (
+    f"This PDF is larger than {files_store.MAX_FILE_BYTES // 1_000_000} MB, so choose a "
+    "smaller file.")
+TYPE_TEXT = "A file is a PDF, a PNG or a JPEG."
+UPLOAD_BUSY_TEXT = "Other uploads run now, so try this upload again in a moment."
+ENCODER_BUSY_TEXT = (
+    "This photo cannot be read now, so try again in a moment, or choose a smaller photo.")
+UPLOAD_FIELD_TEXT = "Field `{key}` of this app takes no file, so open the app again."
+STAGED_TEXT = (
+    f"You have {MAX_STAGED} uploaded files that no record holds yet. Save them in a record, "
+    f"or wait {files_store.STAGED_HOURS} hours, then try again.")
+MINUTE_TEXT = (
+    f"You can upload {UPLOADS_PER_MINUTE} files in a minute in one app, so wait a minute, "
+    "then try again.")
+DAY_TEXT = (
+    f"You can upload {UPLOADS_PER_DAY} files in a day in one app, so try again tomorrow.")
+QUOTA_TEXT = "This workspace is at its storage limit. Remove old files, then try again."
+GONE_TEXT = "The upload stopped before its end, so send the file again."
+
+#: The uploads in flight, by org, and by ``<org>/<member>``.
+_UPLOADS_IN_FLIGHT: dict[str, int] = {}
+_MEMBER_UPLOADS: dict[str, int] = {}
+#: Q5, the encoder. ``signature_image`` runs 2 children, and avatars and email
+#: signatures share them. Studio takes this semaphore first, so it holds at
+#: most one of them. It is a ``threading`` one, as the slot of that module is,
+#: so a second event loop starts no extra child.
+_STUDIO_ENCODE = threading.BoundedSemaphore(1)
+_ENCODE_POLL_S = 0.1
+#: The members, as ``<org>/<member>``, that hold the encoder or wait for it.
+#: Each member has ONE place, so a member with two slow photos never fills the
+#: queue of every tenant (review of PR 4249). ``_LAST_ENCODER`` is the member
+#: that held the encoder last. That member lets each other waiting member go
+#: first, so a loop of slow photos of one member holds no other member out.
+_ENCODING: set[str] = set()
+_LAST_ENCODER = ""
+#: The mark of an audit row whose photo used the encoder and was refused, there
+#: or at a limit after it. ``files_store.UPLOAD_RATE_SQL`` counts it, so a loop of
+#: refused photos meets the rate. A fault of this server never gets it.
+ENCODER_RAN = "ran"
+
+#: The magic bytes that the sniff reads, at offset 0.
+_PDF_MAGIC = b"%PDF-"
+_IMAGE_MAGIC = (b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff")
+_PDF_MIME = "application/pdf"
+#: The extensions of each stored type. The first one goes on a stored name.
+_EXTENSIONS: dict[str, tuple[str, ...]] = {
+    _PDF_MIME: (".pdf",), "image/png": (".png",), "image/jpeg": (".jpg", ".jpeg")}
+_IMAGE_EXTENSIONS = frozenset(_EXTENSIONS["image/png"] + _EXTENSIONS["image/jpeg"])
 
 
 def _not_found() -> HTTPException:
@@ -395,3 +538,454 @@ async def _read(db: Any, user: UserContext, package: Any, is_viewer: bool,
                 return None
             return found
     return None
+
+
+# ── The upload route (STU-FILE slice 2) ──────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class _Upload:
+    """One upload: the org and the member of the session, and the place that
+    the path and the query name. *member* is lower-cased and trimmed, the form
+    that ``files_store.UPLOAD_RATE_SQL`` compares."""
+
+    org: str
+    member: str
+    package_id: str
+    object_name: str
+    field: str
+    name: str
+
+
+@dataclass(frozen=True)
+class _Stored:
+    """The bytes to store, after the sniff and the encode. *encoded* says that
+    they used the encoder."""
+
+    data: bytes
+    mime: str
+    name: str
+    encoded: bool = False
+
+
+class _Refuse(Exception):
+    """A refusal between the two sessions. It carries the :class:`_Fail`, and
+    *encoded* says that the photo used the encoder first."""
+
+    def __init__(self, fail: _Fail, *, encoded: bool = False) -> None:
+        super().__init__(fail.reason)
+        self.fail = fail
+        self.encoded = encoded
+
+
+def _answer(status: int, code: str, message: str, *, outcome: str = "refused",
+            retry_after: str | None = None) -> _Fail:
+    headers = None if retry_after is None else {"Retry-After": retry_after}
+    return _Fail(outcome, code, HTTPException(
+        status_code=status, detail={"code": code, "message": message}, headers=headers))
+
+
+def _extension(name: str) -> str:
+    """The last extension of *name* in lower case with its dot, or ``""``."""
+    stem, dot, ext = name.rpartition(".")
+    return f".{ext.lower()}" if dot and stem else ""
+
+
+#: The characters that draw nothing and that ``is_invisible`` does not hold, for
+#: they count as letters: the four Hangul fillers, and the blank of Braille.
+_BLANKS = frozenset("\u115f\u1160\u3164\uffa0\u2800")
+#: The categories that draw nothing alone: each space, control and format
+#: character, and each mark that sits on another character.
+_NO_INK = ("Z", "C", "Mn", "Me")
+
+
+def _hides(name: str) -> bool:
+    """True when *name* holds a character that a card cannot show.
+
+    The rule is ``is_invisible`` less ``app_requests.JOINERS``, as on the card. A
+    joiner (U+200C, U+200D) must follow a letter with no case, or a mark. Hindi,
+    Tamil and Urdu use it there, and no Latin name does."""
+    before = ""
+    for ch in name:
+        joins = ch in JOINERS and before and unicodedata.category(before) in ("Lo", "Mn", "Mc")
+        if ch in _BLANKS or unicodedata.category(ch) in ("Cc", "Zl", "Zp") \
+                or (is_invisible(ch) and not joins):
+            return True
+        before = ch
+    return False
+
+
+def _check_name(name: str) -> str:
+    """*name* when a card can show all of it (Q3), else 422 ``file_invalid``. A
+    name that is blank to the eye is refused too."""
+    shows = any(not unicodedata.category(ch).startswith(_NO_INK) for ch in name)
+    if not 1 <= len(name) <= files_store.MAX_NAME or not storable_text(name) \
+            or not shows or _hides(name):
+        raise _answer(422, FILE_INVALID, NAME_TEXT).error
+    return name
+
+
+def _check_length(request: Request) -> None:
+    """413 before the body read: no ``Content-Length``, or one over the cap."""
+    raw = request.headers.get("content-length") or ""
+    if not (raw.isascii() and raw.isdigit()) or len(raw) > 12 or int(raw) > MAX_UPLOAD_BYTES:
+        raise _answer(413, FILE_TOO_LARGE, TOO_LARGE_TEXT).error
+
+
+def _check_store(org: str) -> None:
+    """The store is on (503 ``files_off``), and the residency of the org allows
+    its region (409 ``residency_refused``)."""
+    if not object_store.enabled():
+        raise _store_down(FILES_OFF, FILES_OFF_TEXT)
+    try:
+        studio_residency.require_path(org, "object_store")
+    except studio_residency.ResidencyRefusal as exc:
+        raise _answer(409, RESIDENCY_REFUSED, str(exc)).error from None
+
+
+@contextlib.contextmanager
+def _upload_slots(org: str, member: str) -> Iterator[bool]:
+    """Q5. One slot of *member* and one of *org*, in the shape of
+    ``invoke._slot``. Yields True when the upload holds both. The first upload
+    of an org always gets its slot."""
+    # The total of the member counter never binds: the org counter holds it.
+    with _slot(_MEMBER_UPLOADS, f"{org}/{member}", True, UPLOADS_PER_MEMBER, 1 << 30) as mine, \
+            _slot(_UPLOADS_IN_FLIGHT, org, mine, UPLOADS_PER_ORG, UPLOADS_TOTAL) as admitted:
+        yield admitted
+
+
+def _write_action(manifest: dict[str, Any], object_name: str) -> str | None:
+    """The id of the first action with ``uses`` of ``object:<object_name>.create``
+    or ``.update``, or None. An upload needs it, as the door needs it for the
+    write that claims the file. The id feeds the I1a gate."""
+    actions = manifest.get("actions")
+    for entry in actions if isinstance(actions, list) else []:
+        ref = parse_uses(entry.get("uses")) if isinstance(entry, dict) else None
+        if ref is not None and ref.source == "object" and ref.object == object_name \
+                and ref.op in ("create", "update") and isinstance(entry.get("id"), str):
+            return str(entry["id"])
+    return None
+
+
+async def _may_upload(db: Any, user: UserContext, up: _Upload
+                      ) -> tuple[_Fail | None, objects_store.StudioObject | None]:
+    """The door of an upload (Q2 step 7), in the order of ``invoke._check``: the
+    refusal, or the object. A package that the member cannot read raises 404,
+    and the caller writes no audit row, as at the door."""
+    reached = await reach_package(db, user.email, user.organization_id, up.package_id)
+    if reached is None:
+        raise _not_found()
+    if reached.paused:
+        return _answer(PAUSED_STATUS, PACKAGE_PAUSED, PAUSED_TEXT), None
+    manifest = reached.package.manifest
+    action = _write_action(manifest, up.object_name)
+    unmet = await _needs_connection(db, user.email, manifest, action or "",
+                                    org=user.organization_id, install=reached.app)
+    if unmet is not None:
+        out = _Outcome(action=action or "", refusal=NEEDS_CONNECTION, unmet=unmet)
+        return _Fail("refused", NEEDS_CONNECTION, HTTPException(
+            status_code=CONNECTION_STATUS, detail=_refusal_detail(out, CONNECTION_TEXT))), None
+    if action is None:
+        return _answer(403, NOT_DECLARED, REFUSALS[NOT_DECLARED]), None
+    if reached.app is not None:
+        # J2a: a viewer writes nothing, so no write of a viewer claims a file.
+        return _answer(403, READ_ONLY, REFUSALS[READ_ONLY]), None
+    obj = await objects_store.get_object_by_name(db, up.object_name, package_id=up.package_id)
+    if obj is None:
+        return _Fail("not_found", OBJECT_MISSING, _not_found()), None
+    if not any(f.key == up.field and f.type == "file" for f in obj.fields):
+        return _refused(FIELD_INVALID, UPLOAD_FIELD_TEXT.format(key=up.field),
+                        field=up.field), None
+    if obj.writer is not None:
+        # Only its logic module writes the object, so no write claims a file.
+        return _refused(ACCESS_DENIED, str(objects_store.option_refusal(obj))), None
+    return None, obj
+
+
+async def _over_limit(db: Any, up: _Upload, size: int) -> _Fail | None:
+    """Q5. The limit that one more file of *size* bytes passes, or None. Session
+    A asks it before the body read. Session B asks it again under the org lock,
+    so the answer is exact for any number of processes."""
+    minute, day = await files_store.upload_rate(db, up.member, package_id=up.package_id)
+    if minute >= UPLOADS_PER_MINUTE:
+        return _answer(429, UPLOAD_RATE, MINUTE_TEXT, retry_after="60")
+    if day >= UPLOADS_PER_DAY:
+        return _answer(429, UPLOAD_RATE, DAY_TEXT)
+    if await files_store.staged_count(db, up.member) >= MAX_STAGED:
+        return _answer(429, TOO_MANY_STAGED, STAGED_TEXT)
+    if await files_store.org_bytes(db) + size > ORG_FILE_BYTES:
+        return _answer(429, STORAGE_QUOTA, QUOTA_TEXT)
+    return None
+
+
+def _upload_detail(up: _Upload, fail: _Fail | None, stored: _Stored | None = None,
+                   file_id: str | None = None, put: object_store.StoredObject | None = None, *,
+                   encoded: bool = False) -> dict[str, Any]:
+    """Q9. The audit row of one upload. It never holds the name of the file or
+    its bytes. ``op``, ``outcome`` and ``encoder`` are the values that the rate
+    reads (``files_store.UPLOAD_RATE_SQL``). *encoded* marks a photo that the
+    encoder refused, and *stored* one that a limit refused after it. ``key`` is
+    the random part of the key of *put*."""
+    detail: dict[str, Any] = {"op": "upload", "object": up.object_name, "field": up.field,
+                              "outcome": "ok" if fail is None else fail.outcome}
+    if fail is not None and fail.reason is not None:
+        detail["reason"] = fail.reason
+    if stored is not None:
+        detail["size_bytes"], detail["mime"] = len(stored.data), stored.mime
+    if put is not None:
+        detail["key"] = put.key.rsplit("/", 1)[1]
+    if file_id is not None and put is not None:
+        detail["file_id"], detail["sha256"] = file_id, put.sha256
+    if fail is not None and (encoded or (stored is not None and stored.encoded)):
+        detail["encoder"] = ENCODER_RAN
+    return detail
+
+
+async def _audit_alone(up: _Upload, fail: _Fail, stored: _Stored | None = None,
+                       put: object_store.StoredObject | None = None, *,
+                       encoded: bool = False) -> None:
+    """The audit row of a refusal while no session is open."""
+    await record_app_audit_bound(
+        app_id=up.package_id, user_email=up.member, kind="action",
+        detail=_upload_detail(up, fail, stored, put=put, encoded=encoded))
+
+
+async def _upload_body(request: Request) -> bytes:
+    """The bytes of the body. The read stops at the first chunk past
+    :data:`MAX_UPLOAD_BYTES`, so the route never holds more than one chunk over
+    the cap."""
+    data = bytearray()
+    try:
+        async for chunk in request.stream():
+            if len(data) + len(chunk) > MAX_UPLOAD_BYTES:
+                raise _Refuse(_answer(413, FILE_TOO_LARGE, TOO_LARGE_TEXT))
+            data += chunk
+    except ClientDisconnect:
+        raise _Refuse(_answer(400, CLIENT_GONE, GONE_TEXT, outcome="failed")) from None
+    return bytes(data)
+
+
+def _sniff(data: bytes, name: str) -> str:
+    """``"pdf"`` or ``"image"``, from the magic bytes, else 415 ``file_type``.
+
+    The bytes decide the type, and the name never does. One refusal reads the
+    name: a PDF name on image bytes, or an image name on PDF bytes. Such a file
+    is not what the member picked, so the route takes neither reading of it."""
+    kind = "pdf" if data.startswith(_PDF_MAGIC) else \
+        "image" if data.startswith(_IMAGE_MAGIC) else None
+    claims = _extension(name)
+    lies = (kind == "image" and claims in _EXTENSIONS[_PDF_MIME]) or (
+        kind == "pdf" and claims in _IMAGE_EXTENSIONS)
+    if kind is None or lies:
+        raise _Refuse(_answer(415, FILE_TYPE, TYPE_TEXT))
+    return kind
+
+
+def _stored_name(name: str, mime: str) -> str:
+    """*name* with an extension of the stored type *mime*. The encoder can turn
+    a PNG into a JPEG, and the name must agree with the bytes."""
+    own, claims = _EXTENSIONS[mime], _extension(name)
+    if claims in own:
+        return name
+    known = claims in _IMAGE_EXTENSIONS or claims in _EXTENSIONS[_PDF_MIME]
+    stem = name[:-len(claims)] if known else name
+    return stem[:files_store.MAX_NAME - len(own[0])] + own[0]
+
+
+async def _wait_until(taken: Callable[[], bool], end: float) -> None:
+    """Try *taken* until it answers True. Past the loop time *end*, 503 ``busy``."""
+    loop = asyncio.get_running_loop()
+    while not taken():
+        if loop.time() >= end:
+            raise _Refuse(_encoder_busy())
+        await asyncio.sleep(_ENCODE_POLL_S)
+
+
+def _encode_wait() -> float:
+    """The seconds that a photo waits for the encoder of Studio. It is longer than
+    one member can hold it: the wait for a shared child, the decode until its
+    kill, and the reap. So with the turn rule, one slow photo of another
+    member never costs this member a 503 (second review of PR 4249)."""
+    hold = signature_image.SLOT_WAIT_S + signature_image.TIMEOUT_S + signature_image._REAP_S
+    return hold + 10 * _ENCODE_POLL_S
+
+
+@contextlib.asynccontextmanager
+async def _encode_slot(up: _Upload) -> AsyncIterator[None]:
+    """Q5. The one encode of Studio, and the one place of the member of *up*
+    (:data:`_ENCODING`). A wait past :func:`_encode_wait` is 503 ``busy``."""
+    global _LAST_ENCODER
+    me = f"{up.org}/{up.member}"
+
+    def place() -> bool:
+        if me in _ENCODING:
+            return False
+        _ENCODING.add(me)
+        return True
+
+    def encoder() -> bool:
+        if me == _LAST_ENCODER and len(_ENCODING) > 1:
+            return False  # another member waits, or holds the encoder
+        return _STUDIO_ENCODE.acquire(blocking=False)
+
+    end = asyncio.get_running_loop().time() + _encode_wait()
+    await _wait_until(place, end)
+    try:
+        await _wait_until(encoder, end)
+        try:
+            yield
+        finally:
+            _LAST_ENCODER = me
+            _STUDIO_ENCODE.release()
+    finally:
+        _ENCODING.discard(me)
+
+
+def _encoder_busy() -> _Fail:
+    return _answer(503, ENCODER_BUSY, ENCODER_BUSY_TEXT, outcome="failed",
+                   retry_after=BUSY_RETRY_AFTER)
+
+
+async def _prepare(data: bytes, up: _Upload) -> _Stored:
+    """Step 5: the sniff, then the bytes to store. A PDF stays as it is. An image
+    goes through the confined encoder of D24a, which writes no metadata."""
+    name = up.name
+    if _sniff(data, name) == "pdf":
+        if len(data) > files_store.MAX_FILE_BYTES:
+            raise _Refuse(_answer(413, FILE_TOO_LARGE, PDF_TOO_LARGE_TEXT))
+        return _Stored(data, _PDF_MIME, _stored_name(name, _PDF_MIME))
+    ran = False
+    try:
+        # The type check of the encoder, before the wait for it: no child starts.
+        signature_image.check_type(data, signature_image.CAPTURE)
+        async with _encode_slot(up):
+            ran = True
+            made = await signature_image.encode_capture(data)
+    except signature_image.SignatureImageError as exc:
+        # A code names a fault of this server: busy, no_start or unavailable. It
+        # never counts against the member.
+        ran = ran and not exc.code
+        if exc.status == 503:
+            raise _Refuse(_encoder_busy(), encoded=ran) from None
+        code = FILE_TOO_LARGE if exc.status == 413 else FILE_INVALID
+        raise _Refuse(_answer(exc.status, code, str(exc)), encoded=ran) from None
+    return _Stored(made.data, made.content_type, _stored_name(name, made.content_type),
+                   encoded=True)
+
+
+async def _put(stored: _Stored, org: str) -> object_store.StoredObject:
+    """Put the bytes in the one object store, under the prefix of the session
+    org. This is the one caller that puts with ``files_store.UPLOAD_SLUG``."""
+    try:
+        return await object_store.put_bytes(
+            files_store.UPLOAD_SLUG, stored.data, content_type=stored.mime, organization_id=org)
+    except object_store.ObjectStoreDisabled:
+        raise _Refuse(_answer(503, FILES_OFF, FILES_OFF_TEXT, outcome="failed",
+                              retry_after=BUSY_RETRY_AFTER)) from None
+    except object_store.ObjectStoreError:
+        raise _Refuse(_answer(503, STORE_UNAVAILABLE, STORE_UNAVAILABLE_TEXT, outcome="failed",
+                              retry_after=BUSY_RETRY_AFTER)) from None
+
+
+async def _stage(user: UserContext, up: _Upload, stored: _Stored,
+                 put: object_store.StoredObject) -> tuple[_Fail | None, str | None]:
+    """Step 6, session B: the door again on a fresh read, the locks, the limits
+    again, the staged row and the audit row. All of it commits together."""
+    async with _tenant_session() as db:
+        fail, obj = await _may_upload(db, user, up)
+        if fail is None:
+            try:
+                if not await objects_store.lock_package(db, up.package_id):
+                    raise _not_found()
+            except objects_store.StoreBusy:
+                fail = _write_busy(UPLOAD_BUSY_TEXT)
+        if fail is None:
+            fail = await _over_limit(db, up, len(stored.data))
+        file_id: str | None = None
+        if fail is None:
+            assert obj is not None
+            file_id = await files_store.stage_file(
+                db, up.member, package_id=up.package_id, object_id=obj.id, field_key=up.field,
+                name=stored.name, mime=stored.mime, size_bytes=len(stored.data),
+                object_key=put.key, sha256=str(put.sha256))
+        await record_app_audit_in(
+            db, app_id=up.package_id, user_email=up.member, kind="action",
+            detail=_upload_detail(up, fail, stored, file_id, put))
+    return fail, file_id
+
+
+async def _check_room(up: _Upload, stored: _Stored) -> _Fail | None:
+    """Step 5, before the put: the limits with the real size of the file, in a
+    session of its own. A refusal here leaves no object in the store. Session
+    B asks again under the org lock, because another upload can come between."""
+    async with _tenant_session() as db:
+        fail = await _over_limit(db, up, len(stored.data))
+        if fail is not None:
+            await record_app_audit_in(db, app_id=up.package_id, user_email=up.member,
+                                      kind="action", detail=_upload_detail(up, fail, stored))
+    return fail
+
+
+async def _run_upload(request: Request, user: UserContext, up: _Upload) -> dict[str, Any]:
+    """Steps 4 to 6, with the upload slots held. A refusal raises only after its
+    session closed, because an ``HTTPException`` inside the block would roll its
+    audit row back."""
+    async with _tenant_session() as db:
+        fail, _ = await _may_upload(db, user, up)
+        if fail is None:
+            # The smallest file holds one byte, so an org at its limit stops here.
+            fail = await _over_limit(db, up, 1)
+        if fail is not None:
+            await record_app_audit_in(db, app_id=up.package_id, user_email=up.member,
+                                      kind="action", detail=_upload_detail(up, fail))
+    if fail is not None:
+        raise fail.error
+    # No session is open from here to session B.
+    try:
+        stored = await _prepare(await _upload_body(request), up)
+        fail = await _check_room(up, stored)
+        if fail is not None:
+            raise fail.error
+        put = await _put(stored, up.org)
+    except _Refuse as exc:
+        await _audit_alone(up, exc.fail, encoded=exc.encoded)
+        raise exc.fail.error from None
+    with _writer_slot(up.org, True) as admitted:
+        if admitted:
+            fail, file_id = await _stage(user, up, stored, put)
+        else:
+            fail, file_id = _write_busy(UPLOAD_BUSY_TEXT), None
+    if not admitted and fail is not None:
+        await _audit_alone(up, fail, stored, put)
+    if fail is not None:
+        raise fail.error
+    return {"id": file_id, "name": stored.name, "mime": stored.mime,
+            "size_bytes": len(stored.data)}
+
+
+@router.post("/packages/{package_id}/objects/{object_name}/files", status_code=201)
+async def upload_record_file(
+    package_id: str,
+    object_name: str,
+    request: Request,
+    field: str = "",
+    name: str = "",
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Stage one file for the ``file`` field *field* of the object *object_name*.
+    The answer is ``{id, name, mime, size_bytes}``. See the module docstring
+    for the order of the checks."""
+    org = str(user.organization_id or "")
+    if not flags.studio_allowed(org) or not flags.file_upload_allowed(org):
+        raise _not_found()
+    pid = _uuid(package_id)
+    if not _NAME.fullmatch(object_name or "") or not _NAME.fullmatch(field):
+        raise _not_found()
+    up = _Upload(org=org, member=str(user.email or "").strip().lower(), package_id=pid,
+                 object_name=object_name, field=field, name=_check_name(name))
+    _check_length(request)
+    _check_store(org)
+    with _upload_slots(org, up.member) as admitted:
+        if not admitted:
+            raise _write_busy(UPLOAD_BUSY_TEXT).error
+        return await _run_upload(request, user, up)

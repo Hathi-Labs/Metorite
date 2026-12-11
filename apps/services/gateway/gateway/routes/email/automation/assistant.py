@@ -190,6 +190,9 @@ EMAIL_TASK_TIERS: Mapping[str, str] = MappingProxyType({
     # The email chat when the tier policy does not cover it. A strong
     # tool-caller keeps the chat actions reliable.
     "chat": "tier-powerful",
+    # BACKGROUND Insights extraction (WS-17 EM-T14b-2, §13.5 item 4). The
+    # quote rule binds each value, so the fast tier reads it (D-EM-43).
+    "insights": "tier-fast",
 })
 
 # The request fields that once chose a tier (D-EM-61). The model declares them
@@ -278,12 +281,31 @@ class AssistantSettingsModel(BaseModel):
     # whose mail also counts as outbound/internal for direction-aware
     # classification. Read-only ``own_domain`` is returned by GET for display.
     org_domains: list[str] = Field(default_factory=list)
-    # Insights for this mailbox (WS-17 EM-T14a, D-EM-39, migration 231). OFF
-    # for a new mailbox and for a mailbox with no settings row. Only an
-    # opted-in mailbox sends its mail text to a model for Insights (D-EM-44).
-    # The feature flag EMAIL_INSIGHTS is a second switch, and its one reader is
-    # automation/insights_store.insights_enabled.
-    insights_enabled: bool = False
+    # Insights for this mailbox (WS-17 EM-T14a, migration 231). D-EM-76
+    # (owner 2026-12-08, amends D-EM-39): ON by default. A mailbox with no
+    # settings row, or with no stamp in ``insights_chosen_at``, reads ON. Only
+    # a member who chose OFF keeps it off (``insights_store.opt_in_sql``). The
+    # feature flag EMAIL_INSIGHTS is the dark switch, and its one reader is
+    # automation/insights_store.insights_enabled. The GET answers the value
+    # that the job reads. The PUT writes it only with ``insights_choice``.
+    insights_enabled: bool = True
+    # Task 5644: the write-only marker of the member's own Insights act, as
+    # ``auto_run_choice``. Every client spreads the GET body into the PUT, so
+    # a body with no marker never changes the stored choice. With the marker,
+    # the PUT writes ``insights_enabled`` and stamps ``insights_chosen_at``.
+    insights_choice: bool = False
+
+
+def insights_on(row: Any) -> bool:
+    """True when Insights is ON for the mailbox of ``row`` (D-EM-76).
+
+    The Python form of ``insights_store.opt_in_sql``, for the GET and the PUT
+    answer: no row is ON, a row with no stamp is ON, and a stamped row reads
+    its ``insights_enabled``. Fence: ``tests/unit/test_email_insights_job.py``.
+    """
+    if row is None or getattr(row, "insights_chosen_at", None) is None:
+        return True
+    return getattr(row, "insights_enabled", None) is not False
 
 
 def auto_run_chosen(row: Any) -> bool:
@@ -328,7 +350,7 @@ async def get_assistant_settings(
                       digest_time_of_day, digest_send_to_email,
                       morning_brief_enabled,
                       multi_rule_execution, sensitive_data_protection,
-                      org_domains, insights_enabled
+                      org_domains, insights_enabled, insights_chosen_at
                FROM email_assistant_settings WHERE account_id = :aid"""
         ), {"aid": account_id})).fetchone()
         # The account's own email domain is ALWAYS treated as internal; surface
@@ -446,12 +468,9 @@ async def get_assistant_settings(
             "org_domains": (
                 list(getattr(row, "org_domains", None) or []) if row else []
             ),
-            # A missing row reads as false (D-EM-39), as the model default.
-            "insights_enabled": (
-                bool(row.insights_enabled)
-                if row and getattr(row, "insights_enabled", None) is not None
-                else False
-            ),
+            # D-EM-76: a missing row, or a row with no stamp, reads ON. The
+            # rule of ``insights_store.opt_in_sql``, read in Python.
+            "insights_enabled": insights_on(row),
             # Read-only: the account's own domain, always treated as internal.
             "own_domain": own_domain,
             # Read-only (WS-17 SG-1, §23.3.9): False when this server has no
@@ -512,13 +531,16 @@ async def put_assistant_settings(
                   follow_up_auto_draft, digest_categories, digest_day_of_week,
                   digest_time_of_day, digest_send_to_email, morning_brief_enabled,
                   multi_rule_execution, sensitive_data_protection, org_domains,
-                  insights_enabled, updated_at)
+                  insights_enabled, insights_chosen_at, updated_at)
                VALUES (:aid, :about, :sig, :auto,
                        CASE WHEN CAST(:choice AS boolean) THEN now() END,
                        :cold,
                        :digest,
                        :pi, :ws, :dr, :fu, :dc, :fua, :funr, :fuad, :dcat,
-                       :ddow, :dtod, :dste, :mbe, :mre, :sdp, :orgd, :ins,
+                       :ddow, :dtod, :dste, :mbe, :mre, :sdp, :orgd,
+                       CASE WHEN CAST(:ins_choice AS boolean)
+                            THEN CAST(:ins AS boolean) ELSE false END,
+                       CASE WHEN CAST(:ins_choice AS boolean) THEN now() END,
                        now())
                ON CONFLICT (account_id) DO UPDATE SET
                  about = EXCLUDED.about,
@@ -545,9 +567,15 @@ async def put_assistant_settings(
                  multi_rule_execution = EXCLUDED.multi_rule_execution,
                  sensitive_data_protection = EXCLUDED.sensitive_data_protection,
                  org_domains = EXCLUDED.org_domains,
-                 insights_enabled = EXCLUDED.insights_enabled,
+                 insights_enabled = CASE WHEN CAST(:ins_choice AS boolean)
+                     THEN EXCLUDED.insights_enabled
+                     ELSE email_assistant_settings.insights_enabled END,
+                 insights_chosen_at = CASE WHEN CAST(:ins_choice AS boolean)
+                     THEN EXCLUDED.insights_chosen_at
+                     ELSE email_assistant_settings.insights_chosen_at END,
                  updated_at = now()
-               RETURNING learned_writing_style, auto_run, auto_run_chosen_at"""
+               RETURNING learned_writing_style, auto_run, auto_run_chosen_at,
+                         insights_enabled, insights_chosen_at"""
         ), {"aid": req.account_id, "about": req.about, "sig": signature,
             "auto": auto_run, "choice": choice,
             "cold": req.cold_email_blocker or "OFF",
@@ -565,7 +593,8 @@ async def put_assistant_settings(
             "mre": req.multi_rule_execution,
             "sdp": req.sensitive_data_protection,
             "orgd": org_domains,
-            "ins": req.insights_enabled})).fetchone()
+            "ins": bool(req.insights_enabled),
+            "ins_choice": req.insights_choice is True})).fetchone()
         # inbox-zero parity: the "Auto draft replies" toggle adds/removes the
         # DRAFT_EMAIL action on the "Reply" rule (like inbox-zero's
         # enableDraftRepliesAction), so to-reply mail is auto-drafted when on.
@@ -620,7 +649,9 @@ async def put_assistant_settings(
             "multi_rule_execution": req.multi_rule_execution,
             "sensitive_data_protection": req.sensitive_data_protection,
             "org_domains": org_domains,
-            "insights_enabled": req.insights_enabled,
+            # D-EM-76: the stored choice, which the upsert RETURNs. A body
+            # with no marker changes nothing.
+            "insights_enabled": insights_on(saved),
             "own_domain": own_domain,
             "signature_image_upload": _signature_upload_on(),
             # WS-17 SG-1 (D-EM-70): each link or image address that the clean

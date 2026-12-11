@@ -151,6 +151,10 @@ PENDING_TOOL: dict[str, str] = {
     "POST /projects/my/focus-sessions": "CC-10",
     "PATCH /projects/my/focus-sessions/{session_id}": "CC-10",
     "GET /projects/my/focus-sessions": "CC-10",
+    # FORGE-3 (task 5956) ships the start order of Metorite Forge dark, and
+    # FORGE-9 (task 5962) adds its chat twin. FORGE-9 deletes these lines.
+    "POST /projects/tasks/{task_id}/starts": "FORGE-9",
+    "GET /projects/tasks/{task_id}/starts": "FORGE-9",
     # SW-121c (task 5039) built the chat tools of the stand-in record of
     # SW-121a, so its four routes are class A and C, and their lines left here.
     # SF-5b (task 4385) built the tool of the verdict read of SF-4d, so the
@@ -161,7 +165,7 @@ PENDING_TOOL: dict[str, str] = {
 SLICES: frozenset[str] = frozenset()
 
 #: The slices that may own a route of :data:`PENDING_TOOL`.
-TOOL_SLICES: frozenset[str] = frozenset({"PKG-14b", "CC-10"})
+TOOL_SLICES: frozenset[str] = frozenset({"PKG-14b", "CC-10", "FORGE-9"})
 
 
 def _class_x() -> dict[str, str]:
@@ -226,11 +230,13 @@ def test_the_counts_the_spec_states() -> None:
     built the chat tools of the stand-in record, and its four routes left
     class X: 41 stay, and 46 in all. MCP-G28b (task 2541) then added the
     batch path of the MCP tool update_tasks, a door for an outside agent:
-    42 stay, and 47 in all."""
+    42 stay, and 47 in all. FORGE-3 (task 5956) added the two routes of the
+    start order, which wait for the chat twin of FORGE-9: 42 stay, and 49 in
+    all."""
     assert len(STAYS_X) == 42
     assert len(PENDING_OP6) == 0
-    assert len(PENDING_TOOL) == 5
-    assert len(_class_x()) == len(STAYS_X) + len(PENDING_TOOL) == 47
+    assert len(PENDING_TOOL) == 7
+    assert len(_class_x()) == len(STAYS_X) + len(PENDING_TOOL) == 49
 
 
 def test_the_area_routes_left_class_x_for_their_tools() -> None:

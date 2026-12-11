@@ -4,6 +4,9 @@ Spec ``project-docs/specs/external_agent_access.md`` §9.2, "Rules of
 ``create_task``" and "Rules of ``add_comment``". Three tools use a slot:
 ``create_task`` (the key is optional), ``add_comment`` (the key is
 required) and, since MCP-G1, ``create_project`` (the key is optional).
+FORGE-W6: ``attach_task_file`` only peeks at its slot when it gives out a
+link. The upload door claims the slot when the file comes, because a link
+lives longer than a ``pending`` slot.
 
 **What it does.** The same key from the same connection, sent to the same
 tool, gives the first result and makes one row. The edge keeps one slot for
@@ -104,6 +107,11 @@ class Record:
     result_id: str | None = None
 
 
+def digest_of(key: str) -> str:
+    """The hex SHA-256 of an ``idempotency_key``, the form that a slot keeps."""
+    return hashlib.sha256(key.encode("utf-8")).hexdigest()
+
+
 def fingerprint(arguments: Mapping[str, Any]) -> str:
     """The hex SHA-256 of the sorted, compact JSON of *arguments*."""
     text = json.dumps(dict(arguments), sort_keys=True, ensure_ascii=False,
@@ -143,7 +151,29 @@ class Slot:
         self._tenant = caller.organization_id
         self._connection = caller.connection_id
         self._tool = tool
-        self._digest = hashlib.sha256(key.encode("utf-8")).hexdigest()
+        self._digest = digest_of(key)
+
+    @classmethod
+    def of_digest(cls, caller: TokenLookup, digest: str, *, tool: str) -> Slot:
+        """The slot of a key that is known by its digest only (FORGE-W6): the
+        upload door reads it from the record of a link, never from a request."""
+        slot = cls(caller, "", tool=tool)
+        slot._digest = digest
+        return slot
+
+    async def peek(self) -> Record | None:
+        """What an earlier call left in the slot, or ``None``. It claims
+        nothing (FORGE-W6). Raises :class:`StoreUnavailable`."""
+        try:
+            async with asyncio.timeout(STORE_TIMEOUT_S):
+                client = tenant_redis.get_tenant_redis()
+                with tenant_redis.organization_scope(self._tenant):
+                    raw = await client.get(self._key())
+        except Exception as exc:
+            _log.warning("agent_edge.idempotency_unavailable", tool=self._tool,
+                         error=type(exc).__name__, connection_id=self._connection)
+            raise StoreUnavailable() from None
+        return None if raw is None else _decode(raw)
 
     def _key(self) -> tenant_redis.TenantKey:
         return tenant_redis.key(NAMESPACE, self._connection, self._tool, self._digest)
@@ -231,6 +261,7 @@ __all__ = [
     "Record",
     "Slot",
     "StoreUnavailable",
+    "digest_of",
     "fingerprint",
     "first_time",
 ]

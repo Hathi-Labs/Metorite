@@ -73,6 +73,11 @@ answers a sentence and calls nothing, and each failure is a sentence. The
 orchestrator holds it in ``core_tools`` only for an org of ``FIND_ORGS``,
 so the tool list of every other org does not change.
 
+**The team chats** (TC-7, ``team_chats.md`` §6.4). In the member's own chat,
+the tool also looks in the group chats that the member reads
+(:mod:`acb_skills.team_chat_rows`). With no message, the answer is the same,
+byte for byte. The route knows nothing of it.
+
 **The family** (WS-FIND FIND-6, ``find_engine.md`` §5.3 and §5.4).
 :func:`find_on` is the one org rule of ``FIND_ORGS`` outside the gateway.
 :func:`with_zero_pointer` ends a zero answer of ``search_crm``,
@@ -139,6 +144,14 @@ _SPACE = re.compile(r"\s+")
 
 class _Refused(Exception):
     """The gateway, or the run, said no. The text is the tool's answer."""
+
+
+def _team_chat_look(query: str, *, after: str | None = None, narrowed: bool = False) -> Any:
+    """:class:`acb_skills.team_chat_rows.TeamChatLook`. The import is
+    late, because that module reads this one."""
+    from acb_skills import team_chat_rows
+
+    return team_chat_rows.TeamChatLook(query, after=after, narrowed=narrowed)
 
 
 def company_search_enabled() -> bool:
@@ -876,10 +889,40 @@ def format_answer(body: Any, *, dated: bool = False) -> str:
         for hit in related or []:
             if isinstance(hit, dict):
                 lines += _hit_lines(hit, dated=True)
+    tail: list[str] = []
     if skipped and not dated:
         names = ", ".join(_line(s) for s in skipped)
-        lines.append(f"Not searched (the app failed, refused or ran out of time): {names}.")
-    return "\n".join(lines)
+        tail.append(f"Not searched (the app failed, refused or ran out of time): {names}.")
+    return _bounded_answer(lines, tail)
+
+
+#: The most characters of one answer (CTX-2, task 5890, owner 2026-12-10). A hit
+#: holds up to 2,000 characters, so 10 hits for each of 9 apps can pass it.
+ANSWER_MAX = 56_000
+
+
+def _bounded_answer(lines: list[str], tail: list[str] | None = None) -> str:
+    """*lines* then *tail* as one text of at most :data:`ANSWER_MAX` characters.
+
+    A longer answer drops whole hits from the end of *lines*, never half a
+    hit: a title line with no full_id line goes too. *tail* (the "Not
+    searched" line) always stays. A last line says how many lines were left
+    out, and how to read them."""
+    tail = tail or []
+    size = sum(len(line) + 1 for line in (*lines, *tail))
+    if size <= ANSWER_MAX:
+        return "\n".join([*lines, *tail])
+    kept = list(lines)
+    note = ("[cut: the answer is longer than 56,000 characters. N lines are not shown. "
+            "Search again with apps=, naming one or two apps.]")
+    room = ANSWER_MAX - len(note) - sum(len(t) + 1 for t in tail)
+    size = sum(len(line) + 1 for line in kept)
+    while len(kept) > 1 and size > room:
+        size -= len(kept.pop()) + 1
+    if kept and kept[-1].startswith("- «"):
+        kept.pop()
+    left = len(lines) - len(kept)
+    return "\n".join([*kept, note.replace("N lines", f"{left} lines"), *tail])
 
 
 # ── The explain trace (FIND-4, ``find_engine.md`` §3.7) ────────────────────
@@ -1059,6 +1102,11 @@ def _after_query(line: str) -> str:
     return rest[close + 1:] if close > 0 else ""
 
 
+def _no_record(body: Any) -> bool:
+    """True when the route's answer holds no record."""
+    return not isinstance(body, dict) or not (body.get("hits") or body.get("related"))
+
+
 @_read_tool
 async def search_company(query: str, apps: str | None = None) -> str:
     """Find the company's records that match the words, in every app the member holds.
@@ -1085,8 +1133,10 @@ async def search_company(query: str, apps: str | None = None) -> str:
     if not 2 <= len(words) <= 300:
         return "Give 2 to 300 characters to find."
     _close_profile_writes()
-    body = await _get("/search/company", _with_current_chat({"q": words, "apps": apps or None}))
-    return format_answer(body)
+    async with _team_chat_look(words, narrowed=bool(apps)) as look:
+        body = await _get("/search/company",
+                          _with_current_chat({"q": words, "apps": apps or None}))
+        return await look.add(format_answer(body), room=ANSWER_MAX, zero=_no_record(body))
 
 
 async def _search_company_dated(
@@ -1135,10 +1185,13 @@ async def _search_company_dated(
         # FIND-4: the route reads it only with FIND_ORGS on. Off, it sends
         # its plain answer, and the text below prints it.
         params["explain"] = "true"
-    body = await _get("/search/company", params)
-    if explain and isinstance(body, dict) and isinstance(body.get("trace"), dict):
-        return format_trace(body)
-    return format_answer(body, dated=True)
+    async with _team_chat_look(
+            words, after=since, narrowed=bool(apps or verified_only or explain)) as look:
+        body = await _get("/search/company", params)
+        if explain and isinstance(body, dict) and isinstance(body.get("trace"), dict):
+            return format_trace(body)
+        return await look.add(format_answer(body, dated=True), room=ANSWER_MAX,
+                              zero=_no_record(body))
 
 
 # The model reads the name of the function, so the dated tool has the name of

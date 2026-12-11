@@ -15,7 +15,7 @@
 //   sends that value. So a required boolean never blocks a save.
 
 import { checkValue, formValue, isEmptyValue, type FieldLayout } from "./fieldLayout";
-import { formatField, layoutGroups, type FieldDef, type FieldGroup, type FieldValue } from "./fields";
+import { formatField, isImportedSystemField, isTargetlessLookup, layoutGroups, type FieldDef, type FieldGroup, type FieldValue } from "./fields";
 import { money } from "./format";
 import type { CrmRefusal } from "./store";
 import type { Status } from "./types";
@@ -164,9 +164,12 @@ export function referenceValue(
 
 // ── The create form ─────────────────────────────────────────────────────────
 
-/** The custom fields of the create form, by section: no system field. */
+/**
+ * The custom fields of the create form, by section: no system field, and no
+ * field that an import brought that no person types (`isImportedSystemField`).
+ */
 export function createGroups(layout: FieldLayout): FieldGroup[] {
-  return layoutGroups(layout, (d) => !d.is_system);
+  return layoutGroups(layout, (d) => !d.is_system && !isImportedSystemField(d) && !isTargetlessLookup(d));
 }
 
 /**

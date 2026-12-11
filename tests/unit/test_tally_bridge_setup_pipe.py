@@ -1053,7 +1053,10 @@ globalThis.document = {
   getElementById: el,
   querySelector() { return null; },
   // One back button, so a test can step back from the confirm card to the code card.
-  querySelectorAll(sel) { return sel === "[data-back]" ? [el("back-button")] : []; },
+  querySelectorAll(sel) {
+    if (sel === ".view") { return ["welcome", "domain", "companies", "code", "confirm", "done"].map((v) => el("view-" + v)); }
+    return sel === "[data-back]" ? [el("back-button")] : [];
+  },
   createElement(tag) { return makeEl("new-" + tag); },
 };
 let nextId = 1;
@@ -1083,6 +1086,19 @@ function snap() {
 (async () => {
   vm.runInThisContext(fs.readFileSync(script, "utf-8"), { filename: script });
   await flush();
+  if (scenario === "welcome") {
+    const card = () => ({
+      lead: el("welcome-lead").hidden, ended: el("welcome-ended").hidden,
+      start: el("welcome-start").hidden, again: el("welcome-again").hidden,
+      welcomeShown: !el("view-welcome").hidden, domainShown: !el("view-domain").hidden,
+      domain: el("link-domain").value,
+    });
+    const first = card();
+    el(scenario === "welcome" && process.argv[5] === "again" ? "welcome-again" : "welcome-start").click();
+    await flush();
+    process.stdout.write(JSON.stringify({ first, clicked: card() }));
+    return;
+  }
   const before = snap();
   phase = "ended";
   if (scenario === "back") {
@@ -1161,6 +1177,60 @@ def test_an_ended_page_starts_no_clock_on_the_code_card(tmp_path):
     assert ["POST", "/setup/api/link/confirm", "ended"] in got["calls"]
     assert got["afterSave"]["timers"] == 0
     assert got["afterSave"]["banner"] == ENDED_SENTENCE
+
+
+def _run_welcome(tmp_path: Path, mode: str, button: str) -> dict:
+    import json
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed")
+    harness = tmp_path / "harness.js"
+    harness.write_text(_PAGE_HARNESS, encoding="utf-8")
+    script = ROOT / "tally_bridge" / "setup" / "static" / "setup.js"
+    out = subprocess.run(
+        [node, str(harness), str(script), json.dumps(_page_state(mode)), "welcome", button],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=60,
+        check=False,
+    )
+    assert out.returncode == 0, out.stderr
+    return json.loads(out.stdout)
+
+
+def test_the_html_holds_the_connect_again_button():
+    html = (ROOT / "tally_bridge" / "setup" / "static" / "setup.html").read_text(encoding="utf-8")
+    assert 'id="welcome-again" hidden>Connect again</button>' in html
+    assert "Your admin disconnected this computer." in html
+    assert "Connect again" not in (
+        ROOT / "tally_bridge" / "setup" / "static" / "setup.js"
+    ).read_text(encoding="utf-8")
+
+
+def test_a_disconnected_link_shows_connect_again_and_hides_get_started(tmp_path):
+    got = _run_welcome(tmp_path, "disconnected", "again")
+    first = got["first"]
+    assert first["again"] is False and first["start"] is True
+    assert first["ended"] is False and first["lead"] is True
+    # The click goes to the next step, as Get started does.
+    assert got["clicked"]["domainShown"] is True and got["clicked"]["welcomeShown"] is False
+
+
+@pytest.mark.parametrize("mode", ["off", "idle"])
+def test_other_modes_keep_get_started(tmp_path, mode):
+    first = _run_welcome(tmp_path, mode, "start")["first"]
+    assert first["start"] is False and first["again"] is True
+    assert first["lead"] is False and first["ended"] is True
+
+
+def test_connect_again_takes_the_same_step_as_get_started():
+    text = (ROOT / "tally_bridge" / "setup" / "static" / "setup.js").read_text(encoding="utf-8")
+    assert 'show(after("welcome"))' in text
+    assert text.count('addEventListener("click", startFromWelcome)') == 2
 
 
 def test_the_page_says_it_ended_in_one_place():

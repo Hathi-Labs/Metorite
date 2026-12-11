@@ -1,0 +1,67 @@
+// Shared test helpers: a temp home, fake CLIs on PATH, and a runner for the real CLI.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+export const WIN = process.platform === 'win32';
+const here = path.dirname(fileURLToPath(import.meta.url));
+export const FOREMAN = path.join(here, '..', 'foreman.mjs');
+export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** Make a fake program `name` in `bin` from a fixture. Windows gets a npm-style .cmd shim. */
+export function installFake(bin, name, fixture) {
+  const src = path.join(here, 'fixtures', fixture);
+  if (WIN) {
+    fs.copyFileSync(src, path.join(bin, fixture));
+    fs.writeFileSync(path.join(bin, `${name}.cmd`), `@ECHO off\r\nSETLOCAL\r\nSET dp0=%~dp0\r\n"%dp0%\\${fixture}" %*\r\n`);
+  } else {
+    fs.writeFileSync(path.join(bin, name), '#!/usr/bin/env node\n' + fs.readFileSync(src, 'utf8'));
+    fs.chmodSync(path.join(bin, name), 0o755);
+  }
+}
+
+/** A fresh sandbox: FOREMAN_HOME, a work folder (allowed) and a bin with fakes. */
+export function sandbox({ allow = true, extraEnv = {} } = {}) {
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'foreman-test-')));
+  const home = path.join(root, 'home');
+  const work = path.join(root, 'work');
+  const bin = path.join(root, 'bin');
+  for (const d of [home, work, bin]) fs.mkdirSync(d);
+  installFake(bin, 'claude', 'fake-claude.cjs');
+  installFake(bin, 'codex', 'fake-codex.cjs');
+  const env = { ...process.env, FOREMAN_HOME: home, PATH: bin + path.delimiter + process.env.PATH, FAKE_RECORD: path.join(root, 'record.jsonl'), FOREMAN_TEST: '1', FOREMAN_STALE_MS: '4000', ...extraEnv };
+  if (WIN) env.Path = env.PATH;
+  const sb = {
+    root, home, work, bin, env,
+    run(args, o = {}) {
+      const r = spawnSync(process.execPath, [FOREMAN, ...args], { env: { ...env, ...(o.env || {}) }, input: o.input, encoding: 'utf8', timeout: o.timeout || 60000, windowsHide: true });
+      let json = null;
+      try { json = JSON.parse(r.stdout); } catch { /* text */ }
+      return { code: r.status, out: r.stdout, err: r.stderr, json };
+    },
+    records() { try { return fs.readFileSync(env.FAKE_RECORD, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } },
+    cleanup() {
+      try { sb.run(['stop', '--all', '--json']); } catch { /* ignore */ }
+      try { fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch { /* ignore */ }
+    },
+  };
+  if (allow) sb.run(['allow', work, '--json']);
+  return sb;
+}
+
+/** Wait until `fn` returns truthy, or the time is out. */
+export async function until(fn, ms = 15000, step = 100) {
+  const end = Date.now() + ms;
+  for (;;) {
+    const v = fn();
+    if (v) return v;
+    if (Date.now() > end) throw new Error('until: timed out');
+    await sleep(step);
+  }
+}
+
+export function alive(pid) {
+  try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
+}

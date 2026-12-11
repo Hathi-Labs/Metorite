@@ -13,6 +13,7 @@ import { LIVE_PANES } from "@/lib/nav";
 import { PLACEMENT } from "@/lib/chatPlacement";
 import { clearAll, peek, put } from "@/lib/dataCache";
 import { sourceKey } from "@/lib/studio/dataDoor";
+import { APP_PAGE_KEY_PREFIX } from "@/lib/studio/liveKey";
 import { createRealDoor, isLiveDoorKey } from "@/lib/studio/realDoor";
 import { STUDIO_CARD_TOOLS } from "@/lib/studio/studioCardState";
 
@@ -207,6 +208,17 @@ describe("the Studio pack (D179)", () => {
       "custom_app_read"]) {
       expect(appsForWrite(rd), rd).toEqual([]);
     }
+  });
+
+  // Mutation: drop the `invalidate(APP_PAGE_KEY_PREFIX)` line -> red.
+  it("a finished studio_publish drops the package read of the app pages, and a studio_save does not", () => {
+    put(`${APP_PAGE_KEY_PREFIX}p1`, { id: "p1" });
+    noteToolStart("p0", "studio_save");
+    noteToolEnd("p0", undefined, true);
+    expect(peek(`${APP_PAGE_KEY_PREFIX}p1`)).toBeDefined();
+    noteToolStart("p1", "studio_publish");
+    noteToolEnd("p1", undefined, true);
+    expect(peek(`${APP_PAGE_KEY_PREFIX}p1`)).toBeUndefined();
   });
 
   it("a finished studio_save fires the refresh for studio, and a read does not", () => {

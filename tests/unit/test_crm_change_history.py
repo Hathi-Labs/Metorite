@@ -77,11 +77,21 @@ LOGGED: dict[str, str] = {
     "PATCH /crm/statuses/{kind}/{status_id}": "a stage or status edit (team)",
     "POST /crm/lost-reasons": "a new lost reason (team); Undo removes it",
     "PATCH /crm/lost-reasons/{reason_id}": "a lost reason edit (team)",
+    # CRX-1a (task 2734): nothing deletes a module, so no Undo reverses it.
+    "POST /crm/modules": "a new module of the company (company)",
+    "PATCH /crm/modules/{module}": "the stages of a module of the company (company)",
     "PATCH /crm/pipelines/{pipeline_id}": "a pipeline rename (company)",
     # WS-CRM CRM-M3a: a new pipeline (company). Undo deletes it, and refuses
     # while a deal names it. Each new stage logs its own deal_stage row.
     "POST /crm/pipelines": "a new pipeline (company); Undo deletes it",
+    # CRX 2b (task 6056): the value groups of a field (company). Undo reverses each.
+    "POST /crm/value-groups": "a new value group (company); Undo deletes it",
+    "POST /crm/value-groups/suggest": "the suggested value groups (company), one row for each",
+    "PATCH /crm/value-groups/{group_id}": "a value group edit (company); Undo puts it back",
+    "DELETE /crm/value-groups/{group_id}": "a value group delete (company); Undo brings it back",
     "POST /crm/pipelines/{pipeline_id}/stages": "a stage into a pipeline (team)",
+    "PUT /crm/pipelines/{pipeline_id}/stages/order":
+        "the stage order of one pipeline (team)",
     "DELETE /crm/pipelines/{pipeline_id}/stages/{status_id}":
         "a stage out of a pipeline (team); Undo puts it back",
     # WS-CRM CRM-M3b: the win chance or the warning days of a stage in one
@@ -99,12 +109,34 @@ LOGGED: dict[str, str] = {
     "POST /crm/mapping/suggestions/{slot}/undo": "a field map suggestion undone (company)",
     "POST /crm/mapping/suggestions/{slot}/dismiss": "a field map suggestion dismissed (company)",
     "POST /crm/analysis/rerun": "a started AI analysis (company); a running one logs nothing",
+    # CRM-M10-UX-7a (task 5670, FX-55): each write of a web form, area "form".
+    # No Undo reverses them. test_crm_forms_audit_r8.py proves the rows.
+    "POST /crm/forms": "a new draft form (company)",
+    "PATCH /crm/forms/{form_id}": "a form edit, the changed keys only (company)",
+    "DELETE /crm/forms/{form_id}": "a form delete (always_ask)",
+    "POST /crm/forms/{form_id}/publish": "a publish or a resume (always_ask); a live form logs nothing",
+    "POST /crm/forms/{form_id}/pause": "a pause (company); a paused form logs nothing",
+    "POST /crm/forms/{form_id}/close": "a close (always_ask)",
+    "POST /crm/forms/{form_id}/rotate-token": "a new link (always_ask); the row holds no token",
+    # WF-2d (task 5897): two rows, one of the module and one of the form (company).
+    "POST /crm/forms/{form_id}/module": "a module from a form (company)",
+    # WF-3c (task 6092): the draft of a live form, in the area "form". The Update
+    # logs its row in `forms.save_change`. test_crm_form_versions_r8.py proves them.
+    "PUT /crm/forms/{form_id}/pending": "the saved changes of a live form (company)",
+    "DELETE /crm/forms/{form_id}/pending": "the discard of those changes (company)",
+    "POST /crm/forms/{form_id}/update": "those changes made live, the changed keys only (company)",
+    "POST /crm/forms/{form_id}/versions/{number}/restore":
+        "an old version put in those changes (company)",
+    "POST /crm/forms/{form_id}/confirmation-mail/approve": "the approval of the thank-you mail (always_ask)",
 }
 
 #: The Undo route. Each Undo function logs through the helper of its area,
 #: and the R8 part below proves it: a registry hides the call from the scan.
 HISTORY: dict[str, str] = {
     "POST /crm/change-history/{change_id}/undo": "the Undo of one change",
+    # CRX 2b (task 6056): it runs that same Undo for the delete of one group.
+    # `test_crm_value_groups_r8.py` proves the history row.
+    "POST /crm/value-groups/{group_id}/restore": "the Undo of a value group delete (company)",
 }
 
 #: Config writes that CRM-M1 PR 2 logs. Each one is a defect until then.
@@ -141,14 +173,6 @@ PENDING: dict[str, str] = {
     # chances. The legacy import makes stages (import_zoho.ensure_status).
     "POST /crm/import/zoho/stages": "the Zoho stage import: apply=true writes the stages",
     "POST /crm/import/zoho": "the legacy Zoho import: it makes stages (ensure_status)",
-    "POST /crm/forms": "web forms (task 4936): CRM-M10-UX-7, task 5017, logs them (FX-55)",
-    "PATCH /crm/forms/{form_id}": "web forms (task 4936): CRM-M10-UX-7, task 5017, logs them (FX-55)",
-    "DELETE /crm/forms/{form_id}": "web forms (task 4936): CRM-M10-UX-7, task 5017, logs them (FX-55)",
-    "POST /crm/forms/{form_id}/publish": "web forms (task 4936): CRM-M10-UX-7, task 5017, logs them (FX-55)",
-    "POST /crm/forms/{form_id}/pause": "web forms (task 4936): CRM-M10-UX-7, task 5017, logs them (FX-55)",
-    "POST /crm/forms/{form_id}/close": "web forms (task 4936): CRM-M10-UX-7, task 5017, logs them (FX-55)",
-    "POST /crm/forms/{form_id}/rotate-token": "web forms (task 4936): CRM-M10-UX-7, task 5017, logs them (FX-55)",
-    "POST /crm/forms/{form_id}/confirmation-mail/approve": "web forms (task 5349): CRM-M10-UX-7, task 5017, logs them (FX-55)",
 }
 
 #: Write routes that CRM-M1 never logs, each with the reason.
@@ -160,6 +184,10 @@ OUT: dict[str, str] = {
     "POST /crm/connection/disconnect": "the connection, not a set-up value",
     "POST /crm/sync/zoho": "starts a sync run; it changes no set-up value",
     "POST /crm/mapping/preview": "a READ ONLY preview; it writes nothing",
+    "POST /crm/forms/preview": "a READ that uses POST for its size (task 5891): it draws a page and writes nothing",
+    "POST /crm/forms/pictures": "a picture that no page names yet (task 5900): the save of the page logs it",
+    "POST /crm/forms/{form_id}/submissions/{submission_id}/retry": (
+        "one failed answer of a form runs again (task 5568): it makes a record and changes no set-up"),
     "POST /crm/forms/{form_id}/test": "the test submit of a form (task 5014): it rolls its savepoint back and keeps nothing",
     "POST /crm/verified-queries/match": "a READ that uses POST so the member's words stay out of URLs; it writes nothing (SEM-8)",
     "POST /crm/rules/propose": "holds a rule in Redis; it saves nothing",
@@ -184,6 +212,9 @@ OUT: dict[str, str] = {
     "POST /crm/deals/{deal_id}/contacts": "a record write",
     "DELETE /crm/deals/{deal_id}/contacts/{contact_id}": "a record write",
     "PATCH /crm/modules/{module}/records/{record_id}": "a record write",
+    # CRX-1a: a Studio record; the object store writes its own history row.
+    "POST /crm/modules/{module}/records": "a record write (a Studio record)",
+    "DELETE /crm/modules/{module}/records/{record_id}": "a record write (a Studio record)",
     "POST /crm/leads/{lead_id}/convert": "a record write",
     # WS-OPS OPM-1b: a Studio record; the object store writes its own history row.
     "POST /crm/products": "a record write (a Studio record of the system package crm)",
@@ -202,8 +233,8 @@ def test_the_start_over_keeps_the_history() -> None:
 
 
 #: The areas that no Undo of the history reverses. Each row of them says
-#: ``reversible: false`` (task 3971 adds the last two).
-NO_UNDO_AREAS = frozenset({"setup", "mapping_suggestion", "analysis"})
+#: ``reversible: false`` (task 3971 adds two, and CRM-M10-UX-7a adds ``form``).
+NO_UNDO_AREAS = frozenset({"setup", "mapping_suggestion", "analysis", "form", "module"})
 
 
 def test_each_area_has_an_undo_except_the_setup() -> None:
@@ -212,7 +243,7 @@ def test_each_area_has_an_undo_except_the_setup() -> None:
 
     assert change_log.undo_areas() == set(change_log.AREAS) - NO_UNDO_AREAS
     assert change_log.ADMIN_AREAS.issubset(change_log.AREAS)
-    assert change_log.ADMIN_AREAS.isdisjoint({"view", "rule"})
+    assert change_log.ADMIN_AREAS.isdisjoint({"view", "rule", "form"})
 
 
 

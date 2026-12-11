@@ -1,4 +1,4 @@
-"""The switch of the team channel policy routes (FO-43b, task 5512).
+"""The switches of team channels (FO-43b, task 5512) and of team chats (TC-2a).
 
 ``TEAM_CHANNELS_ORGS`` is a comma list of organization ids. ``*`` opens every
 org. Empty opens none, and that is the default. :func:`team_channels_allowed`
@@ -9,13 +9,18 @@ The flag gates the routes of ``routes/admin/team_channel_policy.py`` only.
 The gate of a group write (``routes/admin/_common.assert_group_rule_gate``)
 reads a stored policy whatever the flag says. A flip on a box is gate
 ``enforcement-flip``, after the owner approves it (D-CHT-6).
+
+``TEAM_CHATS_ORGS`` (task 6036, ``project-docs/specs/team_chats.md`` §7) is a
+second list of the same form. :func:`team_chats_allowed` is its one reader.
+It opens the history of a group, and the flip is the owner's only
+(``work_plan.md`` §6 D4).
 """
 
 from __future__ import annotations
 
 
-def team_channels_allowed(organization_id: str | None) -> bool:
-    """True when ``TEAM_CHANNELS_ORGS`` holds the org, or holds ``*``.
+def _listed(setting: str, organization_id: str | None) -> bool:
+    """True when the comma list *setting* holds the org, or holds ``*``.
 
     The org comes from the session, never from the request (R5). A fault
     reads as off, as ``integration_access_allowed`` does.
@@ -26,8 +31,18 @@ def team_channels_allowed(organization_id: str | None) -> bool:
     try:
         from acb_common import get_settings
 
-        raw = str(getattr(get_settings(), "team_channels_orgs", "") or "")
+        raw = str(getattr(get_settings(), setting, "") or "")
     except Exception:
         return False
     listed = {p.strip().lower() for p in raw.split(",") if p.strip()}
     return "*" in listed or org in listed
+
+
+def team_channels_allowed(organization_id: str | None) -> bool:
+    """True when ``TEAM_CHANNELS_ORGS`` opens the org."""
+    return _listed("team_channels_orgs", organization_id)
+
+
+def team_chats_allowed(organization_id: str | None) -> bool:
+    """True when ``TEAM_CHATS_ORGS`` opens the org."""
+    return _listed("team_chats_orgs", organization_id)

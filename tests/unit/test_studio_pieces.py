@@ -102,8 +102,8 @@ async def test_pieces_add_only_the_custom_kinds_to_the_approval_record(catalog, 
     await st.studio_plan(m, SPARES)
     await st.studio_plan(m)
     assert seen[0][0] == seen[1][0]
-    assert seen[0][1] == {"pid": None, "files": None, "custom": ("screen",)}
-    assert seen[1][1] == {"pid": None, "files": None, "custom": ()}
+    assert seen[0][1] == {"pid": None, "files": None, "custom": ("screen",), "first": False}
+    assert seen[1][1] == {"pid": None, "files": None, "custom": (), "first": False}
 
 
 async def test_describe_pieces_finds_a_block(monkeypatch) -> None:

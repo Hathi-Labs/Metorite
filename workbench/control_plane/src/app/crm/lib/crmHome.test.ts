@@ -359,8 +359,8 @@ describe("AH-5 a list from a Home link is not a saved view", () => {
     expect(screenDirtyState(null, closedOnly(), null, null)).toBe("blank");
     expect(screenDirtyState(savedDeals, { ...won(), viewId: "v1", owner: "me" }, null, null)).toBe("blank");
     const hook = readFileSync(join(__dirname, "useViewActions.ts"), "utf-8");
-    expect(hook).toContain("if (!scope || listOnly(view)) return;");
-    expect(hook).toContain("if (!active || listOnly(view)) return;");
+    expect(hook).toContain("if (!scope || cannotSave(view)) return;");
+    expect(hook).toContain("if (!active || cannotSave(view)) return;");
   });
 
   it("shows no view counts, because no chip is the list on screen", () => {
