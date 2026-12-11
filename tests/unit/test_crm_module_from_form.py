@@ -406,8 +406,7 @@ async def test_the_real_main_chat_holds_the_tool_under_the_cap(
     orchestrator, store, monkeypatch, lit,  # noqa: F811
 ) -> None:
     """The cap in the real assembly: the orchestrator, its packs and each tool that the
-    injection adds, for an org on the flag and for one off it. The flag is the one
-    difference. Mutation: let the pack in with the flag off -> red."""
+    injection adds, for an org on the flag. Mutation: drop the words of the pack -> red."""
     from acb_common import get_settings
 
     monkeypatch.setattr(get_settings(), "crm_modules_orgs", CHAT_ORG, raising=False)
@@ -422,6 +421,8 @@ async def test_the_real_main_chat_holds_the_tool_under_the_cap(
 async def test_the_real_main_chat_of_an_org_off_the_flag_holds_none_of_it(
     orchestrator, store, monkeypatch, lit,  # noqa: F811
 ) -> None:
+    """Two gates hold it: ``packs_on``, and the drop of ``MODULE_WRITES``. Mutation: open
+    both -> red. Each gate alone has its own test in ``test_crm_modules_pack_dark.py``."""
     from acb_common import get_settings
 
     monkeypatch.setattr(get_settings(), "crm_modules_orgs", "", raising=False)
