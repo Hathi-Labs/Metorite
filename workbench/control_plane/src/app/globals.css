@@ -996,6 +996,8 @@ html[data-brand="aroh"] [data-aroh-onboarding] {
   --ao-ink-2: #a3b3aa;
   --ao-ink-3: #a3b3aa;
   --ao-line: #263b30;
+  /* The edge of a field: 3 : 1 or more on the field (WCAG 1.4.11, spec §3.1). */
+  --ao-edge: #647a6f;
   --ao-field: #1b2a22;
   --ao-pill: #35d68a;
   --ao-pill-ink: #080e0c;
@@ -1033,6 +1035,7 @@ html[data-brand="aroh"].light [data-aroh-onboarding] {
   --ao-ink-2: #263123;
   --ao-ink-3: #47683d;
   --ao-line: #ccc9c0;
+  --ao-edge: #7e8c83;
   --ao-field: #fcfaf4;
   --ao-pill: #254619;
   --ao-pill-ink: #fff;
@@ -4160,7 +4163,7 @@ html[data-look="glass"] main .h-full.bg-background:not(aside):not([class*="glass
 .ao-card input.cc-control,
 .ao-card select.cc-control {
   height: 3.125rem;
-  border-color: var(--ao-line);
+  border-color: var(--ao-edge);
   border-radius: 0.875rem;
   font-size: 1rem;
   color: var(--ao-ink);
@@ -4260,6 +4263,26 @@ html[data-look="glass"] main .h-full.bg-background:not(aside):not([class*="glass
   }
   .ao-card {
     justify-self: end;
+  }
+}
+/* Forced colours (`aroh_look.md` §6a). The system removes each box-shadow and
+   each background colour. So the card and each act get a real edge there, and
+   the focus ring is the system highlight. The photograph carries no meaning. */
+@media (forced-colors: active) {
+  .ao-card {
+    border: 1px solid CanvasText;
+  }
+  .ao-card .cc-button.ao-act {
+    border: 1px solid ButtonText;
+  }
+  .ao-card .cc-button.ao-act:disabled {
+    border-color: GrayText;
+  }
+  .ao-seed {
+    border: 1px solid ButtonText;
+  }
+  .ao-card .cc-control:focus-visible {
+    outline-color: Highlight;
   }
 }
 /* The motion of aroh.si: the pill presses in, and the arrow moves 3 px on
