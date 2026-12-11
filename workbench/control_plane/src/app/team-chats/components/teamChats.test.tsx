@@ -89,6 +89,16 @@ describe("an item of What happened (team_chats.md §7.7)", () => {
   });
 });
 
+describe("the tab What happened", () => {
+  it("gives way to a link to a message", () => {
+    expect(read("TeamChats.tsx")).toContain('const happened = messageId === null && query.get("view") === "happened";');
+  });
+
+  it("leaves the screen when the person may not read the group any more", () => {
+    expect(read("WhatHappened.tsx")).toMatch(/if \(closesGroup\(error\)\) onGone\(\);\s*else setFailure/);
+  });
+});
+
 describe("an idle page", () => {
   it("reads its list again while it is open", () => {
     expect(read("TeamChats.tsx")).toMatch(/useEffect\(\s*\(\) =>\s*startListPoll\(\{\s*doc: document,\s*read: readList,/);
