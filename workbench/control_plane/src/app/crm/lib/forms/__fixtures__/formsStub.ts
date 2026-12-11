@@ -210,6 +210,10 @@ export type StubOptions = {
   myMailboxes?: string[];
   /** The answers of each form id. Newest first. */
   submissions?: Record<string, Submission[]>;
+  /** True: the org is on `CRM_FORM_RETRY_ORGS` (UX-1b2). */
+  canRetry?: boolean;
+  /** True: an answer that runs again fails again. */
+  retryFails?: boolean;
   /** False: the org has no lead pipeline. */
   leadPipelines?: boolean;
   /** The modules that the company made. `POST /forms/{id}/module` adds one (WF-2d). */
@@ -419,6 +423,16 @@ export function createFormsStub(options: StubOptions = {}) {
       const end = start + pageSize;
       return json(200, { items: rows.slice(start, end).map(summary), next_cursor: end < rows.length ? String(end) : null });
     }
+    // UX-1b2: run a failed answer again (`routes/crm/form_again.py`).
+    const again = /^\/forms\/([^/]+)\/submissions\/([^/]+)\/retry$/.exec(p);
+    if (again && method === "POST") {
+      if (!admin) return refuse(403, "not_crm_admin");
+      const row = options.submissions?.[decodeURIComponent(again[1])]?.find((x) => x.id === decodeURIComponent(again[2]));
+      if (!row) return NOT_FOUND();
+      if (row.outcome !== "failed") return refuse(409, "not_failed");
+      if (!options.retryFails) Object.assign(row, { outcome: "created", record: { kind: "lead", id: "11111111-1111-1111-1111-111111111111" } });
+      return json(200, { id: row.id, outcome: row.outcome, record: row.record });
+    }
     const hit = /^\/forms\/([^/]+)(?:\/(publish|pause|close|rotate-token|embed|qr\.svg|submissions|test|module|confirmation-mail\/approve))?$/.exec(p);
     if (!hit) return NOT_FOUND();
     const form = forms.find((x) => x.id === decodeURIComponent(hit[1]));
@@ -442,16 +456,18 @@ export function createFormsStub(options: StubOptions = {}) {
       return answer(200, form);
     }
     if (action === "submissions" && method === "GET") {
-      const all = options.submissions?.[form.id] ?? [];
+      const every = options.submissions?.[form.id] ?? [];
+      const all = url.searchParams.get("failed") === "1" ? every.filter((x) => x.outcome === "failed") : every;
       const start = Number(url.searchParams.get("cursor") ?? 0);
       const end = start + pageSize;
       const tags = new Map<string | null, number>();
-      for (const x of all) tags.set(x.tag, (tags.get(x.tag) ?? 0) + 1);
+      for (const x of every) tags.set(x.tag, (tags.get(x.tag) ?? 0) + 1);
       const detail = url.searchParams.get("detail") === "1";
       return json(200, {
         items: all.slice(start, end).map((x) => (detail ? x : { ...x, answers: undefined, page_url: undefined })),
         next_cursor: end < all.length ? String(end) : null,
-        ...(detail ? { counts: { total: all.length, by_tag: [...tags].map(([tag, count]) => ({ tag, count })) } } : {}),
+        ...(detail ? { counts: { total: every.length, by_tag: [...tags].map(([tag, count]) => ({ tag, count })) } } : {}),
+        ...(detail && options.canRetry ? { can_retry: admin } : {}),
       });
     }
     if (action === "test" && method === "POST") return testOf(form, body as FormTestBody);

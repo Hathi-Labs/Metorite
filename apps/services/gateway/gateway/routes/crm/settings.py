@@ -134,6 +134,7 @@ from gateway.routes.crm.fill_rank import (
 from gateway.routes.crm.flags import (
     crm_mirror_allowed,
     form_landing_allowed,
+    form_retry_allowed,
     form_studio_allowed,
     forms_allowed,
     funnel_allowed,
@@ -487,6 +488,12 @@ class CrmModeModel(BaseModel):
     form_studio: bool | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
+    #: CRM-FORMS UX-1b2 (task 5568): ``true`` when ``CRM_FORM_RETRY_ORGS`` holds
+    #: the org of this Native CRM. The form editor then shows the banners of FX-7
+    #: to FX-11. Each other CRM leaves it OUT.
+    form_retry: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
 
 
 #: CRM-Z10b: a Native CRM that the switch made. Read in Native mode only.
@@ -536,6 +543,7 @@ async def get_crm_mode(
         funnel=True if mode == "native" and funnel_allowed(org) else None,
         value_groups=True if mode and value_groups_allowed(org) else None,
         form_studio=True if mode == "native" and form_studio_allowed(org) else None,
+        form_retry=True if mode == "native" and form_retry_allowed(org) else None,
     )
 
 

@@ -397,7 +397,7 @@ export function pastCloseIssue(m: Pick<FormModel, "closes_at">, baseline: Pick<F
  * Each CRM field of the target that the CRM needs: a form that publishes must have a required question that saves to it.
  * A publish without it gets 422 `required_unmapped`, so the editor says it first.
  */
-export function requiredIssues(m: FormModel, lists: Pick<FormsLists, "targets">): Issue[] {
+export function requiredIssues(m: Pick<FormModel, "target" | "fields">, lists: Pick<FormsLists, "targets">): Issue[] {
   const target = targetOf(lists, m.target);
   if (!target) return [];
   const out: Issue[] = [];

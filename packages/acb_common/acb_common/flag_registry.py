@@ -1150,6 +1150,20 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_flag_reload.py.
     crm_form_studio_orgs: str = ""
 
+    # `crm_form_retry_orgs` (CRM-FORMS UX-1b2, tasks 5568, 5567 and 6096,
+    # 2026-12-11) lists the organization ids whose CRM admin may run a failed
+    # form answer again (`crm_conversational.md` "UX-1b2"), in the grammar of
+    # `crm_orgs`, or `*`. For those orgs the bell names a failed answer and a
+    # full form, the editor shows the banners of FX-7 to FX-11, and the public
+    # page sends a post again after a 503. Default empty means NO
+    # organization: the retry route answers 404 and the page keeps its bytes.
+    # It acts only while `crm_forms_orgs` holds the org too. The one reader is
+    # `gateway.routes.crm.flags.form_retry_allowed`. A `*_ORGS` key, so a
+    # SIGHUP reload applies it (`docs/flag_reload.md`). The flip is the owner's
+    # act, after a preview. Fences: tests/unit/test_crm_form_again.py,
+    # tests/unit/test_flag_reload.py.
+    crm_form_retry_orgs: str = ""
+
     # `crm_forms_mail_orgs` (CRM-FORMS S13, tasks 5348 to 5351, 2026-12-05)
     # lists the organization ids whose web forms may queue and send the
     # thank-you mail (`crm_conversational.md` CRM-M12, "S13 build notes"),
@@ -2984,6 +2998,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     crm_decide_orgs
     crm_digest_orgs
     crm_form_landing_orgs
+    crm_form_retry_orgs
     crm_form_studio_orgs
     crm_forms_mail_orgs
     crm_forms_orgs

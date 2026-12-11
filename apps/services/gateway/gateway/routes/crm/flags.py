@@ -221,6 +221,14 @@ gateway reads them.
   only. :func:`form_studio_allowed` is the one check, and it needs
   :func:`forms_allowed` too. 🔴 The flip is the owner's act. Fence:
   ``tests/unit/test_crm_forms.py``.
+* ``CRM_FORM_RETRY_ORGS`` — the organization ids whose CRM admin may run a
+  failed form answer again (CRM-FORMS UX-1b2, tasks 5568, 5567 and 6096,
+  ``crm_conversational.md`` "UX-1b2"). The grammar is the one of ``CRM_ORGS``.
+  An empty list allows no organization: the retry route answers 404, the bell
+  and the editor draw as before, and the public page keeps its bytes.
+  :func:`form_retry_allowed` is the one check, and it needs
+  :func:`forms_allowed` too. 🔴 The flip is the owner's act. Fence:
+  ``tests/unit/test_crm_form_again.py``.
 * ``CRM_FORMS_MAIL_ORGS`` — the organization ids whose web forms may queue
   the thank-you mail (CRM-FORMS S13b, task 5349, ``crm_conversational.md``
   CRM-M12 and "S13 build notes" B9). The grammar is the one of ``CRM_ORGS``.
@@ -431,6 +439,25 @@ def form_studio_allowed(organization_id: str | None) -> bool:
         return False
     org = str(organization_id).strip().lower()
     orgs = crm_form_studio_orgs()
+    return ALL_ORGS in orgs or org in orgs
+
+
+def crm_form_retry_orgs() -> frozenset[str]:
+    """The organization ids whose CRM admin may run a failed form answer again
+    (UX-1b2). Empty means none."""
+    return _parse_orgs(str(get_settings().crm_form_retry_orgs or ""))
+
+
+def form_retry_allowed(organization_id: str | None) -> bool:
+    """True when a failed form answer of this org can run again (task 5568).
+
+    It needs :func:`forms_allowed` AND a place on ``CRM_FORM_RETRY_ORGS``, or
+    ``*`` there. It reads the settings on each call, so a reload applies a flip.
+    """
+    if not forms_allowed(organization_id):
+        return False
+    org = str(organization_id).strip().lower()
+    orgs = crm_form_retry_orgs()
     return ALL_ORGS in orgs or org in orgs
 
 
@@ -907,6 +934,15 @@ async def require_form_landing(
     (CRM-FORMS WF-4). It is a dependency of the upload of a picture, after
     :func:`require_crm_forms`, so a dark org gets the same 404."""
     if not form_landing_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail="Not Found")
+
+
+async def require_form_retry(
+    user: Annotated[UserContext, Depends(get_current_user)],
+) -> None:
+    """404 unless a failed form answer of the caller's organization can run
+    again (CRM-FORMS UX-1b2). A dark org gets the same 404 as with no forms."""
+    if not form_retry_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail="Not Found")
 
 

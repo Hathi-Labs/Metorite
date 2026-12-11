@@ -137,6 +137,12 @@ _FORM_DRAFT = (
     "The chat has no unsaved form. Its card shows each value before the write."
 )
 
+#: CRM-M10-UX-1b2 (task 5568): the try of an admin on one failed answer.
+_FORM_AGAIN = (
+    "A CRM admin runs one failed answer again, on that answer in the Results tab. "
+    "The chat reads no answer of a visitor, so it cannot show which one it would run."
+)
+
 #: The exempt kind ``download`` of the chat parity table.
 _DOWNLOAD = (
     "The ZIP file of every CRM record is a download for the browser. The chat "
@@ -520,6 +526,9 @@ CRM = App(
         # CRM-M10-UX-4 (task 5014): the test submit of a CRM admin. It writes
         # nothing: the route rolls its savepoint back, so a held chat keeps it.
         Route("POST", "/crm/forms/{form_id}/test", "crm_test_form", "A", off_door=_DOOR_READ),
+        # CRM-M10-UX-1b2 (task 5568, dark behind CRM_FORM_RETRY_ORGS).
+        Route("POST", "/crm/forms/{form_id}/submissions/{submission_id}/retry", "", "X",
+              reason=_FORM_AGAIN),
         # CRM-FORMS S13b (task 5349): the approval of the thank-you mail.
         Route("POST", "/crm/forms/{form_id}/confirmation-mail/approve", "", "X",
               reason=_MAIL_APPROVAL),

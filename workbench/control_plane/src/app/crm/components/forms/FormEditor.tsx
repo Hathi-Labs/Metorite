@@ -151,6 +151,8 @@ export default function FormEditor({
   studio = false,
   memberEmail = null,
   onAskPublish,
+  failedAnswers = false,
+  onAllAnswers,
 }: {
   /** Null makes a new form. A newer version of the open form follows `lib/forms/followServer.ts`. */
   form: Form | null;
@@ -191,6 +193,9 @@ export default function FormEditor({
   memberEmail?: string | null;
   /** A new form was saved by Publish, so this editor is gone. The section shows the question of the publish. */
   onAskPublish?: (form: Form) => void;
+  /** The Results step shows the failed answers only (task 5568). `onAllAnswers` shows each answer. */
+  failedAnswers?: boolean;
+  onAllAnswers?: () => void;
 }) {
   const uid = useId();
   const branding = useOrgBranding();
@@ -1073,7 +1078,7 @@ export default function FormEditor({
       ) : step === "results" && saved ? (
         <div className="@container min-h-0 flex-1 overflow-y-auto p-4">
           <div className="mx-auto max-w-3xl">
-            <ResultsTab form={saved} onShare={() => onTab("embed")} />
+            <ResultsTab form={saved} onShare={() => onTab("embed")} failedOnly={failedAnswers} onAll={onAllAnswers} />
           </div>
         </div>
       ) : (

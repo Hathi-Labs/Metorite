@@ -811,6 +811,18 @@ Its one reader is `gateway.routes.crm.flags.form_studio_allowed`. `GET /crm/mode
 asks it on each call. A reload applies a change. The flip is the owner's act,
 after a preview.
 
+`CRM_FORM_RETRY_ORGS` lets a CRM admin run a failed form answer again
+(`crm_conversational.md` "UX-1b2", tasks 5568, 5567 and 6096). For each listed
+org, the Results tab shows "Try again" on a failed answer. The bell names a failed
+answer and a full form, the form editor shows its banners, and the public page
+sends a post again after a 503. `*` lists every org, and the default is empty.
+Empty gives 404 on the retry route, and no screen or page changes. It acts only
+where `CRM_FORMS_ORGS` names the org too.
+
+Its one reader is `gateway.routes.crm.flags.form_retry_allowed`. Each route, the
+bell and the public page ask it on each call. A reload applies a change. The flip
+is the owner's act, after a preview.
+
 `CRM_HEALTH_ORGS` turns on the hourly health check of the CRM store
 (`email_app_master_plan.md` §24.2a, DIG-6, task 5257). For each listed org,
 the one job of `MAIL_HEALTH_ORGS` also reads the rows of the Zoho CRM sync for

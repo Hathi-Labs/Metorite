@@ -47,6 +47,7 @@ import { closeForm, NEW_FORM, openForm, selectFormTab, type CrmView } from "../.
 import { CrmError } from "../../lib/api";
 import type { CreateRefusal } from "../NewModuleDialog";
 import FormEditor, { CLOSE_WORDS, type StatusAction } from "./FormEditor";
+import FormBanners from "./FormBanners";
 import FormModuleDialog from "./FormModuleDialog";
 import FormsList from "./FormsList";
 
@@ -85,6 +86,7 @@ export default function FormsSection({
   landing = false,
   canMakeModule = false,
   studio = false,
+  banners = false,
   memberEmail = null,
   view,
   onNavigate,
@@ -97,6 +99,8 @@ export default function FormsSection({
   canMakeModule?: boolean;
   /** `form_studio` of `GET /crm/mode`: the start box and the four steps (WF-3a). */
   studio?: boolean;
+  /** `form_retry` of `GET /crm/mode`: the editor shows the banners of FX-7 to FX-11 (task 5567). */
+  banners?: boolean;
   /** The address of the member. A template and a copy use it as the privacy contact (WF-3a). */
   memberEmail?: string | null;
   view: CrmView;
@@ -468,9 +472,12 @@ export default function FormsSection({
     }
     return (
       <>
+        {banners && current ? <FormBanners form={current} lists={lists} /> : null}
         <FormEditor
           key={view.form}
           form={current}
+          failedAnswers={view.failedAnswers ?? false}
+          onAllAnswers={() => onNavigate({ ...view, failedAnswers: false }, true)}
           landingOn={landing}
           lists={lists}
           tab={view.formTab ?? "edit"}
