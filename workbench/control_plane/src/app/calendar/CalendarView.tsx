@@ -63,10 +63,10 @@ import { ScheduleSheet } from "./components/ScheduleSheet";
 import { PlanDayPanel } from "./components/PlanDayPanel";
 import { CalendarSettings } from "./components/CalendarSettings";
 import { CalendarConnectReturn } from "./components/CalendarConnections";
-import { useCalendarConnections, useOfferNudge } from "./lib/useCalendarConnect";
-import { connectNoticeWords, LATER_LABEL, showsPrompt } from "./lib/calendarConnections";
+import { useCalendarConnections, useConnect, useOfferNudge } from "./lib/useCalendarConnect";
+import { connectable, connectNoticeWords, LATER_LABEL, showsPrompt } from "./lib/calendarConnections";
 import { NoticeLine } from "./components/NoticeLine";
-import { inviteNotice, overdueWords, type Notice } from "./lib/notices";
+import { inviteNotice, overdueWords, type Notice, reconnectNotice } from "./lib/notices";
 import type { ReturnNotice } from "./lib/calendarConnections";
 import { TimeGrid } from "./components/TimeGrid";
 import { MonthGrid } from "@/components/calendar/MonthGrid";
@@ -795,9 +795,29 @@ export function CalendarView() {
   const invites = useNewInvites({ zone: remZone, served: invitesServed, onChanged: readExternals });
   const connections = useCalendarConnections().data;
   const offerNudge = useOfferNudge();
+  const signIn = useConnect();
   const notices: Notice[] = [];
   const inviteLine = inviteNotice(invites.invites.map((i) => ({ title: i.entry.title, when: whenWords(i.entry, remZone) })));
   if (inviteLine) notices.push({ id: "invite", ...inviteLine, action: { label: "Answer", onClick: invites.openSheet } });
+  const ended = reconnectNotice(connections?.connections ?? []);
+  if (ended) {
+    const provider = ended.provider;
+    // One account signs in from here. Several, or a provider with no button, open the settings.
+    const direct = provider && connectable(connections).includes(provider) ? provider : null;
+    notices.push({
+      id: "reconnect",
+      text: signIn.error ?? ended.text,
+      action: direct
+        ? { label: "Reconnect", onClick: () => void signIn.connect(direct) }
+        : {
+            label: "Open settings",
+            onClick: () => {
+              setGuideOpen(false);
+              setSettingsOpen(true);
+            },
+          },
+    });
+  }
   if (overdueCount > 0) {
     notices.push({ id: "overdue", text: overdueWords(overdueCount), action: { label: "Move to my list", onClick: rollOver } });
   }

@@ -84,7 +84,14 @@ LOGGED: dict[str, str] = {
     # WS-CRM CRM-M3a: a new pipeline (company). Undo deletes it, and refuses
     # while a deal names it. Each new stage logs its own deal_stage row.
     "POST /crm/pipelines": "a new pipeline (company); Undo deletes it",
+    # CRX 2b (task 6056): the value groups of a field (company). Undo reverses each.
+    "POST /crm/value-groups": "a new value group (company); Undo deletes it",
+    "POST /crm/value-groups/suggest": "the suggested value groups (company), one row for each",
+    "PATCH /crm/value-groups/{group_id}": "a value group edit (company); Undo puts it back",
+    "DELETE /crm/value-groups/{group_id}": "a value group delete (company); Undo brings it back",
     "POST /crm/pipelines/{pipeline_id}/stages": "a stage into a pipeline (team)",
+    "PUT /crm/pipelines/{pipeline_id}/stages/order":
+        "the stage order of one pipeline (team)",
     "DELETE /crm/pipelines/{pipeline_id}/stages/{status_id}":
         "a stage out of a pipeline (team); Undo puts it back",
     # WS-CRM CRM-M3b: the win chance or the warning days of a stage in one
@@ -113,6 +120,13 @@ LOGGED: dict[str, str] = {
     "POST /crm/forms/{form_id}/rotate-token": "a new link (always_ask); the row holds no token",
     # WF-2d (task 5897): two rows, one of the module and one of the form (company).
     "POST /crm/forms/{form_id}/module": "a module from a form (company)",
+    # WF-3c (task 6092): the draft of a live form, in the area "form". The Update
+    # logs its row in `forms.save_change`. test_crm_form_versions_r8.py proves them.
+    "PUT /crm/forms/{form_id}/pending": "the saved changes of a live form (company)",
+    "DELETE /crm/forms/{form_id}/pending": "the discard of those changes (company)",
+    "POST /crm/forms/{form_id}/update": "those changes made live, the changed keys only (company)",
+    "POST /crm/forms/{form_id}/versions/{number}/restore":
+        "an old version put in those changes (company)",
     "POST /crm/forms/{form_id}/confirmation-mail/approve": "the approval of the thank-you mail (always_ask)",
 }
 
@@ -120,6 +134,9 @@ LOGGED: dict[str, str] = {
 #: and the R8 part below proves it: a registry hides the call from the scan.
 HISTORY: dict[str, str] = {
     "POST /crm/change-history/{change_id}/undo": "the Undo of one change",
+    # CRX 2b (task 6056): it runs that same Undo for the delete of one group.
+    # `test_crm_value_groups_r8.py` proves the history row.
+    "POST /crm/value-groups/{group_id}/restore": "the Undo of a value group delete (company)",
 }
 
 #: Config writes that CRM-M1 PR 2 logs. Each one is a defect until then.
@@ -169,6 +186,8 @@ OUT: dict[str, str] = {
     "POST /crm/mapping/preview": "a READ ONLY preview; it writes nothing",
     "POST /crm/forms/preview": "a READ that uses POST for its size (task 5891): it draws a page and writes nothing",
     "POST /crm/forms/pictures": "a picture that no page names yet (task 5900): the save of the page logs it",
+    "POST /crm/forms/{form_id}/submissions/{submission_id}/retry": (
+        "one failed answer of a form runs again (task 5568): it makes a record and changes no set-up"),
     "POST /crm/forms/{form_id}/test": "the test submit of a form (task 5014): it rolls its savepoint back and keeps nothing",
     "POST /crm/verified-queries/match": "a READ that uses POST so the member's words stay out of URLs; it writes nothing (SEM-8)",
     "POST /crm/rules/propose": "holds a rule in Redis; it saves nothing",

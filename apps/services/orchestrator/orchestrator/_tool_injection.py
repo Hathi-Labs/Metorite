@@ -2205,6 +2205,41 @@ MODULE_WRITES: frozenset[str] = frozenset({
     "crm_create_module", "crm_add_module_record", "crm_module_from_form"})
 
 
+#: The CRM read that ``CRM_FUNNEL_ORGS`` keeps out of a run (CRX 4f, task 6059). An org off
+#: the list gets 404 from the route, so the tool leaves the run and the model never offers it.
+FUNNEL_READS: frozenset[str] = frozenset({"crm_funnel"})
+
+
+#: The CRM writes that ``CRM_FORM_DRAFT_ORGS`` keeps out of a run (WF-3c, task 6092). An org
+#: off the list gets 404 from the routes, so a flag-off run is the run of before.
+FORM_DRAFT_WRITES: frozenset[str] = frozenset({
+    "crm_publish_form_changes", "crm_restore_form"})
+
+
+def _crm_form_drafts_open() -> bool:
+    """True when ``CRM_FORM_DRAFT_ORGS`` holds the org of this run (WF-3c). The reader is
+    ``gateway.routes.crm.flags.form_draft_allowed``. The org is the run's own, never an
+    argument (R5). It fails closed."""
+    try:
+        from gateway.routes.crm.flags import form_draft_allowed
+        return bool(form_draft_allowed(_run_org_or_none()))
+    except Exception as exc:  # fail closed
+        _log.info("executor.crm_form_drafts_flag_unread", error=str(exc)[:200])
+        return False
+
+
+def _crm_funnel_open() -> bool:
+    """True when ``CRM_FUNNEL_ORGS`` holds the org of this run (CRX 4f). The reader is
+    ``gateway.routes.crm.flags.funnel_allowed``. The org is the run's own, never an
+    argument (R5). It fails closed."""
+    try:
+        from gateway.routes.crm.flags import funnel_allowed
+        return bool(funnel_allowed(_run_org_or_none()))
+    except Exception as exc:  # fail closed
+        _log.info("executor.crm_funnel_flag_unread", error=str(exc)[:200])
+        return False
+
+
 def _crm_modules_open() -> bool:
     """True when ``CRM_MODULES_ORGS`` holds the org of this run (CRX-1b). The reader is
     ``gateway.routes.crm.flags.modules_allowed``. The org is the run's own, never an
@@ -2268,6 +2303,14 @@ async def _drop_mirror_record_writes(agents: list[Any]) -> None:
     if held & MODULE_WRITES and not _crm_modules_open():
         _drop_own_tools(agents, MODULE_WRITES)
         _log.info("executor.crm_module_writes_dropped", tools=sorted(MODULE_WRITES))
+    # CRX 4f: an org off `CRM_FUNNEL_ORGS` keeps no `crm_funnel`.
+    if held & FUNNEL_READS and not _crm_funnel_open():
+        _drop_own_tools(agents, FUNNEL_READS)
+        _log.info("executor.crm_funnel_read_dropped", tools=sorted(FUNNEL_READS))
+    # WF-3c: an org off `CRM_FORM_DRAFT_ORGS` keeps no tool of the changes of a live form.
+    if held & FORM_DRAFT_WRITES and not _crm_form_drafts_open():
+        _drop_own_tools(agents, FORM_DRAFT_WRITES)
+        _log.info("executor.crm_form_draft_writes_dropped", tools=sorted(FORM_DRAFT_WRITES))
     if covered_chain() or (no_egress_for_this_run() and not held_card_writes_on()):
         return
     if not held & MIRROR_RECORD_WRITES:
@@ -4786,6 +4829,18 @@ async def _drop_pack_mirror_writes(
         tools = [t for t in tools if _tool_name(t) not in MODULE_WRITES]
         dropped = [*dropped, *gone]
         _log.info("executor.crm_module_writes_dropped", tools=gone, source="pack")
+    # CRX 4f: an org off `CRM_FUNNEL_ORGS` builds no `crm_funnel`.
+    if any(_tool_name(t) in FUNNEL_READS for t in tools) and not _crm_funnel_open():
+        gone = [_tool_name(t) for t in tools if _tool_name(t) in FUNNEL_READS]
+        tools = [t for t in tools if _tool_name(t) not in FUNNEL_READS]
+        dropped = [*dropped, *gone]
+        _log.info("executor.crm_funnel_read_dropped", tools=gone, source="pack")
+    # WF-3c: an org off `CRM_FORM_DRAFT_ORGS` builds no tool of the changes of a live form.
+    if any(_tool_name(t) in FORM_DRAFT_WRITES for t in tools) and not _crm_form_drafts_open():
+        gone = [_tool_name(t) for t in tools if _tool_name(t) in FORM_DRAFT_WRITES]
+        tools = [t for t in tools if _tool_name(t) not in FORM_DRAFT_WRITES]
+        dropped = [*dropped, *gone]
+        _log.info("executor.crm_form_draft_writes_dropped", tools=gone, source="pack")
     if ((held and not held_card_writes_on())
             or not any(_tool_name(t) in MIRROR_RECORD_WRITES for t in tools)):
         return tools, dropped

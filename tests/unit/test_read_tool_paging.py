@@ -100,6 +100,14 @@ TOOL_MODULES: tuple[str, ...] = (
 #: ``"<path>::<function>::<slice source>"`` → why the cut is not a lost row.
 #: This list only shrinks. Fix the tool with ``paged`` and delete the line.
 ALLOWED: dict[str, str] = {
+    "apps/agents/agent-crm/agents.py::_journey_text::items[:_JOURNEY_HEAD]":
+        "A summary line, not the rows: it counts the steps between the first 2 and the "
+        "last 10, and the pages of the timeline under it hold each move (CRX 5a, task 6105).",
+    "apps/agents/agent-crm/agents.py::_form_waiting_lines::items[:_FORM_VERSIONS_SHOWN]":
+        "The newest 5 versions of a form, then a line that counts the older ones and names "
+        "the oldest number. A restore takes each number (WF-3c, task 6092).",
+    "apps/agents/agent-crm/agents.py::crm_restore_form::items[:_FORM_VERSIONS_SHOWN]":
+        "A refusal, not the rows: it names the newest 5 versions as a hint (WF-3c, task 6092).",
     "packages/acb_skills/acb_skills/crm_tools.py::find_line::near[:10]":
         "Names, not rows: the line names at most 10 near spellings that a q counted. "
         "The list under it holds every row, with its total (CRM-Q34-7).",
@@ -389,7 +397,8 @@ ALLOWED: dict[str, str] = {
 #: closed, cut as one string. With the skipped-call line of PERM-1 (task 5527), 104.
 #: TC-3b (task 6037) added two: a name and the text of one message of a team chat,
 #: each cut as one string (106).
-ALLOWED_CEILING = 106
+#: CRX 5a (task 6105) added one: the journey line of a lead or a deal (107).
+ALLOWED_CEILING = 109
 
 
 def _stringy(node: ast.AST) -> bool:
