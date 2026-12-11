@@ -651,7 +651,7 @@ def test_the_migration_replays_with_no_change(ns) -> None:
     sql = _connections_migration().read_text(encoding="utf-8")
     with ns.admin_engine.begin() as c, c.connection.dbapi_connection.cursor() as cur:
         cur.execute(sql)
-        # 245 makes the one-row index again. 705 (CE-10i-2) dropped it, and
+        # 245 makes the one-row index again. 707 (CE-10i-2) dropped it, and
         # this database is shared, so drop it here as the ladder does.
         cur.execute("DROP INDEX integration_connections_one_live_idx")
     with ns.admin_engine.connect() as c:
