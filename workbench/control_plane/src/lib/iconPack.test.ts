@@ -227,7 +227,9 @@ describe("an Aroh build draws Phosphor", SLOW, () => {
 
   it("the toggles of a task card show on and off by shape, not by colour alone", () => {
     const { draw } = aroh;
-    expect(read("app/projects/components/TaskCardActions.tsx")).toContain('weight={item.active ? "fill" : "bold"}');
+    expect(read("app/projects/components/TaskCardActions.tsx")).toContain(
+      'weight={item.active ? "fill" : item.icon === "CheckSquare" ? "bold" : undefined}',
+    );
     for (const name of ["CheckSquare", "Check"]) {
       expect(draw({ name, weight: "fill" }), name).not.toBe(draw({ name, weight: "bold" }));
     }
