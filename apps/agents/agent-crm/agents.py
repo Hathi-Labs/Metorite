@@ -10924,6 +10924,8 @@ async def crm_module_from_form(
         return refusal
     row = got if isinstance(got, dict) else {}
     title = str(row.get("name") or form)
+    if row.get("status") == "closed":
+        return f"Nothing was changed. {_FORM_CODE_WORDS['form_closed']}"
     questions = _rows_of(row.get("fields"))
     if not questions:
         return (f"The form {data(title)} has no question yet. Add one, then make the module. "

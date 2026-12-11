@@ -283,7 +283,9 @@ async def test_a_dark_org_a_mirror_crm_and_a_bad_ask_get_words_and_no_card(monke
     assert "No form is called «Nothing»" in await _M.crm_module_from_form("Nothing")
     bad = await _M.crm_module_from_form(FORM_ID, fields=[{"question": "Colour"}])
     assert "has no question «Colour»" in bad and "«Work email» (key «f2»)" in bad
-    world.form["fields"] = []
+    world.form["status"] = "closed"
+    assert "A closed form cannot open again" in await _M.crm_module_from_form(FORM_ID)
+    world.form.update(status="draft", fields=[])
     assert "has no question yet" in await _M.crm_module_from_form(FORM_ID)
     assert cards == [] and writes(calls) == []
 
