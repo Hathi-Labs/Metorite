@@ -3385,6 +3385,7 @@ async def _extract_run_memory(
     member: str = "",
     holds_mail: bool | None = None,
     organization_id: str | None = None,
+    org_readable: bool = False,
 ) -> bool:
     """Extract one finished turn into Mem0, and record its Graphiti episode.
     Returns True when it extracted into Mem0.
@@ -3415,6 +3416,11 @@ async def _extract_run_memory(
     the read, nothing is extracted (fail closed). The Graphiti episode holds
     only the member's own *message*, so it still goes. Fence:
     ``tests/unit/test_memory_forward_guard.py``.
+
+    Task 6098: the Graphiti episode goes only when *org_readable* is True,
+    which is ``rooms.room_is_org_readable`` of the chat. Every member of the
+    organization searches the graph, so a chat that not all of them may read
+    writes no episode. Fence: ``tests/unit/test_chat_episode_audience_r8.py``.
     """
     if not (extract_user and folded):
         return False
@@ -3456,7 +3462,7 @@ async def _extract_run_memory(
     except Exception:  # extraction must never kill the relay
         _log.warning("agent.run_end_memory_extraction_failed",
                      thread_id=thread_id[:12])
-    if member and message:
+    if member and message and org_readable:
         try:
             from acb_memory import add_episode
             await add_episode(
@@ -4006,7 +4012,7 @@ async def run_agent_stream_endpoint(
     # resolves to exactly the three scopes and the write target it always had.
     # `room_is_solo` is the profile block's bit (personalization.md §5.1).
     from acb_memory import resolve_clearance
-    from gateway.rooms import room_is_solo
+    from gateway.rooms import room_is_org_readable, room_is_solo
     _clearance = resolve_clearance(
         actor=user_id if user_id != "anonymous" else "",
         agent_name=agent_name,
@@ -4212,6 +4218,7 @@ async def run_agent_stream_endpoint(
             agent_name=agent_name, thread_id=thread_id,
             member=_mem_user, holds_mail=_holds_mail,
             organization_id=_room_org,
+            org_readable=room_is_org_readable(room),
         )
 
     _actor = (getattr(user, "email", "") or "").strip()

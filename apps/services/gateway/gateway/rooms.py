@@ -189,6 +189,19 @@ def room_is_solo(room: RoomAccess | None) -> bool:
     return bool(me) and [str(m).strip().lower() for m in room.members] == [me]
 
 
+def room_is_org_readable(room: RoomAccess | None) -> bool:
+    """True when every member of the organization may read *room*: its
+    visibility is ``org``.
+
+    Task 6098. The knowledge graph of an organization is one group, and each
+    member's run searches it. So a chat feeds the graph only when the whole
+    organization may read the chat anyway. ``None`` (the member's own
+    ephemeral chat) and every other visibility read False. Fence:
+    ``tests/unit/test_chat_episode_audience_r8.py``.
+    """
+    return room is not None and (room.visibility or "private") == "org"
+
+
 #: RESUME-2d (D-RES-10): the margin of the replay rule, in ms. The join time
 #: comes from the gateway clock (``time.time()``), and the run start from the
 #: Redis clock (the stream entry id). The margin takes a small skew.
