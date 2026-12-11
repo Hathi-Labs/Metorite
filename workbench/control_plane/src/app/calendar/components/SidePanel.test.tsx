@@ -71,6 +71,9 @@ describe("the side panel", () => {
     expect(readFolded({ getItem: () => "0" }, 768)).toBe(false);
     const src = read("./SidePanel.tsx");
     expect(src).toContain("localStorage.setItem(FOLD_KEY");
+    // CAL-UX-8: a link opens the panel and keeps no choice.
+    expect(src).toMatch(/setPicked\(openTab\);\s+showPanel\(\);/);
+    expect(src).toContain("const show = () => setFolded(false);");
     expect(src).toContain('aria-label="Fold the side panel"');
     expect(src).toContain('aria-label="Open the side panel"');
   });

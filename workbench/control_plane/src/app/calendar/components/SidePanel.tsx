@@ -31,7 +31,7 @@ export function readFolded(storage: Pick<Storage, "getItem"> | null, width = FOL
   return kept === "1" || (kept !== "0" && width < FOLD_BELOW_PX);
 }
 
-function useFolded(): [boolean, (v: boolean) => void] {
+function useFolded(): [boolean, (v: boolean) => void, () => void] {
   const [folded, setFolded] = useState(false);
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- localStorage is client-only
@@ -45,7 +45,9 @@ function useFolded(): [boolean, (v: boolean) => void] {
       /* the fold lasts until the page closes */
     }
   };
-  return [folded, set];
+  // A link opens the panel for this visit. It is not a choice of the member, so nothing is kept.
+  const show = () => setFolded(false);
+  return [folded, set, show];
 }
 
 const PANEL_ID = "calendar-side-panel";
@@ -66,15 +68,15 @@ export function SidePanel({
   tabs: SideTab[];
   children: Partial<Record<SideTab, ReactNode>>;
 }) {
-  const [folded, setFolded] = useFolded();
+  const [folded, setFolded, showPanel] = useFolded();
   const [picked, setPicked] = useState<SideTab>("schedule");
   useEffect(() => {
     /* eslint-disable react-hooks/set-state-in-effect -- a link asks for a tab */
     if (!openTab) return;
     setPicked(openTab);
-    setFolded(false);
+    showPanel();
     /* eslint-enable react-hooks/set-state-in-effect */
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- `setFolded` is rebuilt each render
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `showPanel` is rebuilt each render
   }, [openTab, askKey]);
   const tab = tabs.includes(picked) ? picked : tabs[0];
   const defs: TabDef[] = tabs.map((id) => ({
