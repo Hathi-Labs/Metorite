@@ -605,8 +605,8 @@ and only while it offers (G below).
 task: "Use the strict rule, with no AI call" (2026-12-11). So the judge makes no
 model call and uses no credit.
 
-- **G. The line.** When the words in the box look like a new piece of work, one line
-  shows above the message box: "Looks like a new request · Start it in a new
+- **G. The line.** The words in the box can look like a new piece of work. Then
+  one line shows above the box: "Looks like a new request · Start it in a new
   chat". During a running reply, the act reads "Start it alongside". A tap
   moves the message through the CO-19a path, with no second route. Enter never
   moves a message. On a phone the lead words cut first, so the line stays one
@@ -621,9 +621,9 @@ model call and uses no credit.
   the title and the 12 newest messages that the browser holds. The subject
   words follow the CO-4 fingerprint: letters only, 3 or more, no stop word,
   and a plural `s` goes. When the rule cannot tell, it does not offer.
-- **I. The line hides** while a question or an approval waits, for a short
-  message, for a word that points back, in a group chat, in a Studio build
-  thread and in an app rail. It also hides when the flag is off.
+- **I. The line hides** while a question or an approval waits. It hides for a
+  short message and for a word that points back. It hides in a group chat, in
+  a Studio build thread and in an app rail. It also hides when the flag is off.
   `offerShown` holds each gate.
 - **J. The flag.** `CHAT_MOVE_OFFER_ORGS`, default empty, read by
   `move_offer_allowed`. `GET /auth/me/shell` says `chat_move_offer` only when
