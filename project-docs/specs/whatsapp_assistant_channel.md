@@ -2678,6 +2678,8 @@ The gate imports the read inside the function, as it imports `rules_name_group`.
   - The decision lives 7 days.
   - The question is "Make this task in your personal project?" (140 characters at most, with no title in it).
   - The payload keys are `act_id`, `channel_id` and `write_digest`.
+  - The private subject task shows the planned title and description, as `park_write_detail` does for the workflow park. So the asker sees the write before the YES.
+  - "The one caller" in done-when 7 means the one caller inside `gateway/team_channels/`. Other code calls `create_personal_task` too. The structural test scans only that package.
 - **The settle loop (2b).** It registers on the scheduler tick, beside `scan_decided_pauses`. It opens one tenant session for each org in `TEAM_CHANNELS_ORGS` ∩ `DECISIONS_ORGS`.
 - **The mutations.** Mutation W1 lives in `test_team_channel_write_as_asker_r8.py`. Mutation M12 lives in `test_team_channel_policy_r8.py`.
 
