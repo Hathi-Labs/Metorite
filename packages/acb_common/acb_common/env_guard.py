@@ -674,6 +674,11 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # capture run sets them. They choose the look and the size of a capture.
     "HELLO_ACCENT", "HELLO_DENSITY", "HELLO_HEIGHT", "HELLO_NAME",
     "HELLO_SHOTS", "HELLO_THEME", "HELLO_WIDTH",
+    # WF-6b (task 5906): the capture rig of e2e/crm-form-chat.spec.ts. Only a local
+    # capture run sets them. They choose the page, the look and the size of a capture.
+    "FORMCHAT_ACCENT", "FORMCHAT_DENSITY", "FORMCHAT_DOCK", "FORMCHAT_HEIGHT",
+    "FORMCHAT_NAME", "FORMCHAT_PAGE", "FORMCHAT_SHOTS", "FORMCHAT_THEME",
+    "FORMCHAT_WIDTH",
     # STU-L1a (task 4785): the capture rig of e2e/studio-custom-screen.spec.ts.
     # Only a local capture run sets it. It names the folder for the captures.
     "CUSTOM_SCREEN_SHOTS",
