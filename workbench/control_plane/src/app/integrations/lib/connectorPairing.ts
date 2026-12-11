@@ -471,10 +471,13 @@ export function freeName(name: string, rows: readonly Connection[] | null): stri
 }
 
 /** LCJ-6: the words of the "Change the companies" note on a connector row. */
-export const COMPANIES_NOTE =
-  "The program on that computer keeps the list of companies. " +
-  "Open its setup page on that computer, at http://127.0.0.1:8765/setup. " +
-  "Choose the companies there. This page needs no change.";
+export function companiesNote(): string {
+  return (
+    `The ${programName()} on that computer keeps the list of companies. ` +
+    "Open its setup page on that computer, at http://127.0.0.1:8765/setup. " +
+    "Choose the companies there. This page needs no change."
+  );
+}
 
 /** A change of the form. A new name clears the replace tick, so it never carries over. */
 export function editForm(form: ApproveForm, patch: Partial<ApproveForm>): ApproveForm {

@@ -118,12 +118,14 @@ export type QuickOutcome =
    * that run can be the one of the last press, whose answer got lost.
    */
   | { ok: false; why: "needsText"; maybeArrived: boolean; attempt: StartAttempt | null }
-  | { ok: false; why: "failed"; error: string; attempt: StartAttempt };
+  /** A refusal (409, 422) holds no attempt: nothing arrived. */
+  | { ok: false; why: "failed"; error: string; attempt: StartAttempt | null };
 
 /**
  * Start one agent on one task. It reads the runs of the task again first, and
- * sends nothing when the member may have an open one, or closed the dialog. (A run that opens between
- * that read and the request is the gateway's to refuse: §14.2.)
+ * sends nothing when the member may have an open one, or closed the dialog. A
+ * run that opens between that read and the request gets a 409 of the gateway,
+ * because the request says `new_run` (FORGE-9c).
  *
  * No text sends "Work on this task". A failure
  * gives back its attempt, so a retry of the same words on the same machine
@@ -155,6 +157,7 @@ export async function startQuick(ask: {
       connection_id: ask.placeId,
       body,
       idempotency_key: attempt.key,
+      new_run: true,
     });
     ask.remember(ask.placeId);
     return { ok: true, result, attempt: null };
@@ -164,7 +167,7 @@ export async function startQuick(ask: {
       ok: false,
       why: "failed",
       error: startFailure(status, err instanceof Error ? err.message : undefined),
-      attempt,
+      attempt: status === 409 || status === 422 ? null : attempt,
     };
   }
 }

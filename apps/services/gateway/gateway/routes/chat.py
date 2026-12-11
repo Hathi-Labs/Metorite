@@ -10,7 +10,8 @@ DELETE /chat/sessions/{session_id}             Delete session + all its messages
 GET    /chat/sessions/{session_id}/messages    Fetch messages the caller may read
 POST   /chat/sessions/{session_id}/messages    Upsert a batch of messages
 POST   /chat/sessions/{session_id}/supersede   An edit replaces the last message
-POST   /chat/sessions/{session_id}/continue    Continue a held chat in a fresh chat (WT-1)
+POST   /chat/sessions/{session_id}/continue    Continue a held chat in a fresh chat (WT-1),
+                                                or move a typed message to a new chat (CO-19a)
 PUT    /chat/sessions/{session_id}/pin         Pin a chat for the caller (CO-11)
 DELETE /chat/sessions/{session_id}/pin         Unpin a chat for the caller (CO-11)
 PUT    /chat/sessions/{session_id}/topic       Move a chat into a topic, for the caller (CO-2b)
@@ -50,7 +51,7 @@ from typing import Any, Literal, NamedTuple
 from acb_auth import UserContext, get_current_user, require_feature_router
 from acb_common import get_logger
 from acb_common.assistant_profile import PROFILE_USED_EVENT
-from acb_common.chat_continue_flag import continue_allowed
+from acb_common.chat_continue_flag import continue_allowed, move_allowed
 from acb_common.linear_text import unescape
 from acb_common.pg_text import storable
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
@@ -2738,13 +2739,59 @@ def _open_continued_chat(
     return True
 
 
+#: The one value of the body field ``mode`` that asks for the CO-19a move.
+CONTINUE_MODE_MOVE = "move"
+
+
+async def continue_mode(request: Request) -> str:
+    """The mode of a continue request: ``move`` or ``continue`` (CO-19a, §7.4).
+
+    The body is optional. Only a JSON object whose ``mode`` is ``"move"`` asks
+    for the move. Any other body, and no body, is WT-1, as before this field
+    existed, so the default mode keeps its exact behaviour. The route reads no
+    other field: the org, the member and the new id never come from the body
+    (R5).
+    """
+    try:
+        raw = await request.body()
+        body = json.loads(raw) if raw else None
+    except Exception:
+        return "continue"
+    if isinstance(body, dict) and body.get("mode") == CONTINUE_MODE_MOVE:
+        return CONTINUE_MODE_MOVE
+    return "continue"
+
+
+#: CO-19b (§7.4): the codes of how the member asked for a move. ``key`` is
+#: Ctrl+Shift+Enter, ``menu`` is the entry of the newest message, and
+#: ``offer`` is the offer line of a new request. The log takes a code only.
+MOVE_VIA: frozenset[str] = frozenset({"key", "menu", "offer"})
+
+
+async def move_via(request: Request) -> str:
+    """The ``via`` code of a move body, or ``"none"`` (CO-19b, §7.4).
+
+    Only a value in :data:`MOVE_VIA` passes. A missing field, a value off the
+    list and a body that is not a JSON object read as ``"none"``, and the move
+    goes on as before. The value never reaches the log as free text.
+    """
+    try:
+        raw = await request.body()
+        body = json.loads(raw) if raw else None
+    except Exception:
+        return "none"
+    via = body.get("via") if isinstance(body, dict) else None
+    return via if isinstance(via, str) and via in MOVE_VIA else "none"
+
+
 @router.post(
     "/sessions/{session_id}/continue",
     status_code=status.HTTP_200_OK,
-    summary="Continue a held chat in a fresh chat",
+    summary="Continue a held chat in a fresh chat, or move a message to a new chat",
 )
 async def continue_session(
     session_id: str,
+    request: Request,
     user: UserContext = Depends(get_current_user),
 ) -> dict:
     """Open a fresh chat that continues *session_id*. Answers ``{session_id, text}``.
@@ -2757,10 +2804,20 @@ async def continue_session(
     Beside it, HRD-19a copies the member's decisions and item in focus to the new
     chat, key to key. They are in no field of the answer, and the log holds their
     counts. The answer keeps the shape that ``test_continue_carry.py`` pins.
+
+    CO-19a: the body ``{"mode": "move"}`` asks for the MOVE. The gate is
+    ``CHAT_MOVE_ORGS`` (``move_allowed``), and it answers 404 while it reads
+    off. The access checks and the link are the same. The move carries
+    nothing: no typed row (so no 409), no decisions and no item in focus.
+    ``text`` is empty, and the browser sends the member's own words to the
+    new chat. The old chat stays as it was. CO-19b: an optional ``via`` code
+    (``move_via``) goes on the ``chat.moved`` log line, and nothing else.
     """
     org = user.organization_id
     me = (user.email or "").strip()
-    if not continue_allowed(org) or not me:
+    move = await continue_mode(request) == CONTINUE_MODE_MOVE
+    allowed = move_allowed(org) if move else continue_allowed(org)
+    if not allowed or not me:
         raise HTTPException(status_code=404, detail="Not Found")
     room = await asyncio.to_thread(
         resolve_room_access, session_id, me, organization_id=org,
@@ -2774,19 +2831,21 @@ async def continue_session(
     if not room.can_read or room.unknown_session:
         raise HTTPException(status_code=404, detail="Session not found")
 
-    carried = await asyncio.to_thread(
-        _carry_text, session_id, me,
-        since_ms=room.since_message_ts, organization_id=org,
-    )
-    if carried is None:
-        raise HTTPException(
-            status_code=409,
-            detail="This chat holds no message that you typed, so nothing can continue.",
+    carried = ""
+    if not move:
+        found = await asyncio.to_thread(
+            _carry_text, session_id, me,
+            since_ms=room.since_message_ts, organization_id=org,
         )
-    # WT-1b (§9.3 item 9): pasted mail crosses only inside the frame.
-    carried = await asyncio.to_thread(
-        _guard_carry, carried, me, organization_id=org,
-    )
+        if found is None:
+            raise HTTPException(
+                status_code=409,
+                detail="This chat holds no message that you typed, so nothing can continue.",
+            )
+        # WT-1b (§9.3 item 9): pasted mail crosses only inside the frame.
+        carried = await asyncio.to_thread(
+            _guard_carry, found, me, organization_id=org,
+        )
 
     # §9.3 item 7: the server mints the id, and the new chat passes the two
     # doors of every new chat.
@@ -2804,6 +2863,12 @@ async def continue_session(
     if not linked:
         # The source left between the read and the write.
         raise HTTPException(status_code=404, detail="Session not found")
+    if move:
+        # CO-19a: the move carries no record and no text. Short ids only.
+        # CO-19b: `via` is a code of MOVE_VIA, or "none" for an older body.
+        via = await move_via(request)
+        _log.info("chat.moved", source=session_id[:12], session_id=new_id[:12], via=via)
+        return {"session_id": new_id, "text": ""}
     # HRD-19a (chat_failure_modes.md E3): the member's own decisions and the item in
     # focus cross KEY TO KEY, each under the flag of its own store. Nothing is written
     # into `text` or into a `chat_message` row, so a decision never becomes a message that

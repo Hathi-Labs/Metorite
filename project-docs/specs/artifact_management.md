@@ -834,6 +834,119 @@ unchanged by this spec).
 
 ---
 
+## 11a. The library and the document editor, cut 2026-12-11
+
+**Source:** the plan page `project-docs/research/brand_and_proposals_2026-12/index.html`, steps 1 and 2. The owner said
+"go with your recommendations" on 2026-12-10. Epics: 188 (the library) and 3039 (company content).
+Steps 3, 5 and 6 of that page are CON-1 to CON-5 (`company_context.md` §16). Step 4, quotes, is rung 10 of `crm_complete.md` (§16, 10f to 10h). This section builds none of them.
+
+**Two rules change here.** The first slice to merge records them as the next decision in `work_plan.md` §3.
+1. **D162 point 2:** Artifacts stays in the sidebar, because the owner asks for the app. The chat's Files switch comes too.
+2. **D22:** quotes stay in the CRM. The brand and the documents belong to the core, for each member.
+
+**The flag.** Each slice is dark behind `ARTIFACT_REGISTRY_ENABLED`. It is one switch for the whole box, and it stays **off**.
+The flip is an owner act, after AM-2a, AM-2b and AM-2d. No slice adds `NEXT_PUBLIC_ARTIFACT_LIBRARY`: `GET /artifacts` answers 404 while the flag is off, and the page of today then shows.
+
+**Overlap.** The `aroh-brand*` branches are the name, the mark and the look of the Aroh build. They own no company brand kit and no library.
+`glass_look.md` and `aroh_look.md` own the look of the page. These slices own its data and its acts. Each migration number is taken at build time.
+
+| Slice | One line | Tier | OWNER? |
+|---|---|---|---|
+| AM-2a | The library page: find and open each file | STANDARD | No |
+| AM-2b | Bin, put back, delete for good | HIGH, R8 | No |
+| AM-2c | File it with a project or a deal | HIGH, migration, R8 | No |
+| AM-2d | The files from before, and no lost writer | HIGH, R8 | The flip after it |
+| AM-7 | Words inside a PDF, a Word file or slides. Task 206 | STANDARD, R8 | No |
+| AM-11 | A save never overwrites the change of another | HIGH, R8 | No |
+| AM-12 | The document stands at the left of the chat | STANDARD | No |
+| AM-13 | Type on the page | STANDARD | No |
+| AM-14 | Select and ask, with Undo | HIGH | No |
+| AM-15 | Download as PDF or Word | STANDARD | No |
+| AM-16 | Slides that a person can change | HIGH | No |
+| AM-9 | Older versions (§11, as it stands) | HIGH, migration | **Yes** (§13 Q6) |
+
+#### AM-2a. The library page. STANDARD
+- **Why:** A member must remember which chat made a file. No screen opens a kept file.
+- **A member can then:** open Artifacts, search a word, and open a file, also when its chat is gone.
+- **What exists:** `GET /artifacts`, `/{id}` and `/{id}/content` (`gateway/routes/artifacts.py`), with search and sort (`acb_memory/artifacts.py:522`). The page of today lists chats (`app/artifacts/page.tsx`).
+- **Change:** one list with search, kind, "Made by Mira" or "Uploaded by me", and "From chat: <title>". The address `/artifacts/<id>`. The viewer reads the content route. The BFF route `app/api/artifacts/route.ts` reads the list of one chat today, and it takes the three reads. The Files panel of a chat is the same list for that chat.
+- **Acceptance:** a kept file opens. A file of another member gives 404. With the flag off, the page is byte-equal to today. Four widths, light mode, compact density.
+- **Files:** `app/artifacts/`, `app/api/artifacts/`, `ArtifactSidebar.tsx`. **Fence:** `artifactLibrary.test.ts` (new), `seams.test.ts`. **Not here:** stars, folders, shares.
+
+#### AM-2b. Bin, put back, delete for good. HIGH, R8. After AM-2a
+- **Why:** With the flag on, a member cannot remove their own file (§11 AM-10, items 2 and 4).
+- **A member can then:** move a file to the Bin, put it back, or delete it for good. A purged member leaves no file (item 7).
+- **Change:** three acts on `/artifacts/{id}` for the owner. The Bin keeps the bytes, so `mirror_delete_from_blob_store` moves them to the kept prefix first. No sweep in this slice: a bin row stays until a person deletes it.
+- **Acceptance (R8):** a put-back file has the same SHA-256. "Delete for good" leaves no row, no bytes, no zip and no history row. Another member gets 404. The member purge takes the kept files.
+- **Files:** `routes/artifacts.py`, `acb_memory/artifacts.py`, `chat_keep.py`. **Fence:** `test_artifact_bin_r8.py` (new), `test_am10_kept_chat_files.py`. **Must not:** expire a kept file (§11 AM-10, item 3).
+
+#### AM-2c. File it with a project or a deal. HIGH, migration, R8. After AM-2a
+- **A member can then:** file a document with a deal or a project, and find it there. A document that a deal makes is filed by itself.
+- **What exists:** `artifacts.project_id` and `scope`. `can_read` gives only the owner and `org` (`artifacts.py:490`). The record kinds of `package_host/field_values.py:97`.
+- **Change:** two nullable columns, the kind and the id of the record. `can_read` gains rule 3 of §5.2 (project) and one rule for a CRM record, through the access rule of each app. Before the act, the screen says how many people will see it.
+- **Acceptance (R8):** a member who loses the project loses the file. A deleted deal moves its files to "Not filed", and deletes none. Mira only suggests a place.
+- **Files:** `acb_memory/artifacts.py`, `routes/artifacts.py`, `RecordSheet.tsx`. **Fence:** `test_artifact_access.py` (new), with two organizations. **Left for AM-3:** named people, groups and links.
+
+#### AM-2d. The files from before, and no lost writer. HIGH, R8
+- **Why:** A file of before has no row, so the library does not list it. Some writers leave no row (§11 AM-10, item 5).
+- **Change:** `scripts/backfill_artifacts.py` leaves out a name that no route serves, and it leaves out a loose file that two chats wrote. A dry run counts. Then each writer of item 5 registers, and items 9 and 10 close.
+- **Acceptance (R8):** the backfill twice adds nothing. No secret name gets a row. A file over 2 MB and a meeting document get one.
+- **OWNER:** the run on production, the flip, and the size of the database (item 6). **Fence:** `test_artifact_registry.py`.
+
+#### AM-7, narrowed. Words inside a file. STANDARD, R8. Task 206
+- **Change:** `extract_text` (`acb_memory/artifacts.py:170`) calls the one reader `acb_skills/attachment_text.py` for pdf, docx, pptx and xlsx, in its bounded child, after the write. The first 64 KB go to `search_tsv`. Embeddings wait.
+- **Acceptance:** the demo of step 1: find a file of last month by a word inside its PDF. A hostile file costs the time limit and no more. A scan with no text says so. **Fence:** `test_artifact_text_index.py` (new).
+
+#### AM-11. A save never overwrites the change of another. HIGH, R8. First slice of the editor
+- **Why:** `PUT /artifacts/file` (`routes/workspace.py:3179`) writes with no check. You and Mira then lose words. A kept file has no save at all.
+- **Change:** `PUT /artifacts/{id}/content?based_on=<sha256>`, the owner only, in the pattern of `routes/studio/packages.py:359`. A different hash gives 409 with the newer text. A live file writes the disk and the store as today, and a kept file writes the store.
+- **Acceptance (R8):** of two saves of one read, one writes. A write of an agent between them gives 409. `version` moves by one. A member who may only read gets 403.
+- **Files:** `routes/artifacts.py`, `routes/workspace.py`. **Fence:** `test_artifact_save_r8.py` (new).
+
+#### AM-12. The document stands at the left of the chat. STANDARD. After AM-2a
+- **Why:** The live dock opens a file in a window over the chat (`lib/shell/AssistantDock.tsx:1615`).
+- **A member can then:** read the document and talk about it at the same time. On a phone the document fills the screen, and the chat is one tap away.
+- **What exists:** `SidePanelEditor.tsx`, `DocumentPane.tsx` and `sidePanelStore.ts`. Only the old chat page and Projects mount them.
+- **Change:** mount that panel in the dock and in the full chat. Build no second panel. A document that Mira makes opens in it. The address holds the id, so a reload keeps it open.
+- **Acceptance:** Escape and Back close it. The composer keeps its text. The panel never covers the chat at 1280 px. A spreadsheet and a deck open as today.
+- **Files:** `AssistantDock.tsx`, `SidePanelEditor.tsx`. **Fence:** `appShellHosts.test.ts`, `sidePanelFitWiring.test.ts`, `seams.test.ts`.
+
+#### AM-13. Type on the page. STANDARD. After AM-11 and AM-12
+- **Why:** Today an edit is raw Markdown in a text box.
+- **A member can then:** write in a proposal as in a document, with headings, tables and pictures, and it saves by itself.
+- **Change:** lift the editor core out of `app/knowledge/components/editor/KnowledgeEditor.tsx` into a shared folder. Knowledge keeps its own menus. The stored body stays Markdown, so there is one source. The words stay on the computer while the network is down.
+- **Acceptance:** Knowledge tests pass with no change. A file with no edit saves byte for byte. A 409 shows both texts, and nothing is lost. A file of another kind opens read-only, with "Make a copy that I can change".
+- **Files:** the editor folder, `DocumentPane.tsx`. **Fence:** `editorMarkdown.test.ts`, `documentEditor.test.ts` (new).
+
+#### AM-14. Select and ask, with Undo. HIGH. After AM-13
+- **A member can then:** mark a sentence and press Shorter, Plainer or Ask Mira. Each change of Mira has one Undo.
+- **Change:** the chat tool sends a change of one passage (the old text, the new text, the hash), and never the whole file. It writes through AM-11. When the member typed there since, the change waits as a suggestion.
+- **Acceptance:** the typing wins each time. Undo gives the earlier text while the document is open. The text of the document never acts as an instruction to Mira. The tool list stays in its token budget.
+- **Files:** one skill in `packages/acb_skills/`, `DocumentPane.tsx`. **Fence:** an eval case and `test_document_edit_tool.py` (new).
+
+#### AM-15. Download as PDF or Word. STANDARD. After AM-13
+- **Change:** the document is the source, and a file is a copy. The PDF comes from the one seam `gateway/pdf_render.py`. Word uses `python-docx`, which the gateway and the sandbox hold already.
+- **Acceptance:** headings, tables and pictures come out. A picture is checked against the read right of the member. The copy is filed beside its source. **Fence:** a golden PDF, a Word test.
+
+#### AM-16. Slides that a person can change. HIGH. After AM-15
+- **Why:** `make_document` (`acb_skills/documents.py:489`) keeps the PDF only, so nobody can change a deck.
+- **Change:** `make_document` saves its checked spec as the source file, beside the PDF. The panel shows the slides, and a person changes text, order and pictures. A change makes the PDF again. PowerPoint out is CON-5.
+- **Acceptance:** an old PDF opens as today. A deck with one change keeps each other slide. **Fence:** `test_document_source.py` (new).
+
+**Order.** AM-2a, AM-2b, AM-7, then AM-2d and the flip: that is the demo of step 1. Then AM-11, AM-12, AM-13, AM-14, AM-15 and AM-16. AM-2c goes in when the rest of step 1 is done.
+
+**In parallel:** AM-2a (screens) with AM-11 (the save). Then AM-2b with AM-12. Do not run AM-2b and AM-2c together, because both edit `acb_memory/artifacts.py`.
+
+**The three answers that the owner has not given.** Each slice builds on the safe default.
+
+| Question | Safe default | What waits on the answer |
+|---|---|---|
+| Where are the prices, brochures and old quotations of the company? | A person uploads them, or types the prices. Metorite connects nothing, and reads no private mailbox | The first run of CON-1 and CON-3, and 10f of `crm_complete.md`. Nothing in this section waits |
+| May we keep older versions of a document? | **No**, as today. Undo works while the document is open. AM-11 stops an overwrite | AM-9 and the History button. Proposed: the last five, and each version that was sent |
+| Do we rename Artifacts to Documents? | **No.** The label stays Artifacts | One label in `lib/nav.ts` and the copy of the page. The address stays `/artifacts`. LOW |
+
+---
+
 ## 12. Verification commands
 
 ```
