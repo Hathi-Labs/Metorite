@@ -1378,7 +1378,7 @@ fails when an OCR refusal has no next step. `test_unit_hardening.py` holds the
 | The two sections of `read_attachment` in `addendum.py` | It also reads a scan and an image by OCR, which costs no credits |
 | `IMAGE_CALL_RULE`, in the docstring of `analyze_image` and in its two sections | `IMAGE_CALL_RULE_OCR`: the TEXT of a scan or an image goes to `read_attachment` first. `analyze_image` stays for what an image shows, and for a text that `read_attachment` did not find |
 
-Two texts changed in both forms. The instructions of the Projects assistant no longer list the kinds, because the list named no image. The docstring of `read_attachment` no longer says what it returns. That gives back 24 tokens, because the request of a Studio chat with four packs had about 5 tokens left of its margin of 400 on Python 3.12 (`CAP_TURN4_MARGIN`).
+Two texts changed in both forms. The instructions of the Projects assistant no longer list the kinds, because the list named no image. The docstring of `read_attachment` no longer says what it returns, and it gives no example of a file name. That gives back 30 tokens, because the request of a Studio chat with four packs had about 5 tokens left of its margin of 400 on Python 3.12 (`CAP_TURN4_MARGIN`).
 
 The flag is a setting of the process. `flag_reload` never changes it, so a flip needs a restart. So each turn of a chat gets the same tools and the same words, and the prompt cache holds. `attachment_ocr.ocr_form` gives the same function object each time, and the addendum cache has the flag in its key. Fence: `tests/unit/test_attachment_ocr_texts.py`. The eval `evals/image_need` runs with the flag off, and its labels hold only there.
 
