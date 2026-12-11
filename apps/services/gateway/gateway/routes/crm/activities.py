@@ -114,6 +114,10 @@ class TimelineResponse(BaseModel):
     #: the first page of a paged read, so ``get_timeline`` of the chat says it. An org
     #: off ``CRM_JOURNEY_STRIP_ORGS`` leaves it OUT, and it costs no SQL there.
     journey: dict | None = Field(default=None, exclude_if=lambda value: value is None)
+    #: CRX 8a (task 6141): the tasks that name the record (``task_links.RecordTasks``),
+    #: on the first page of a paged read, so ``get_timeline`` of the chat says them.
+    #: An org off ``CRM_TASK_LINKS_ORGS`` leaves it OUT, and it costs no SQL there.
+    tasks: dict | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 #: The deepest ``offset`` a timeline page may start at. Each source reads
@@ -203,6 +207,8 @@ async def _timeline(
                 entries=page, has_more=more,
                 journey=(await _journey(db, entity, record_id, user.email)
                          if offset == 0 else None),
+                tasks=(await _linked_tasks(db, entity, record_id, user)
+                       if offset == 0 else None),
             )
         # Newest first. `at` is None only for a row with no timestamp at all,
         # which sorts last rather than crashing the comparison.
@@ -240,6 +246,26 @@ async def _journey(
         _log.warning("crm.timeline.journey_failed", entity=entity.slug,
                      error_class=type(exc).__name__)
         return None
+
+
+async def _linked_tasks(
+    db: Any, entity: Entity, record_id: str, user: UserContext,
+) -> dict | None:
+    """The tasks that name this record (CRX 8a), or None for an org off the flag, for
+    a script, and for a member with no Projects. The timeline matters more, so a read
+    that fails is left out."""
+    from gateway.routes.crm import task_links
+
+    if not task_links.person_on(user):
+        return None
+    try:
+        async with db.begin_nested():  # so a failed read does not end the session
+            found = await task_links.tasks_of(db, user, entity, record_id, 20)
+    except Exception as exc:
+        _log.warning("crm.timeline.tasks_failed", entity=entity.slug,
+                     error_class=type(exc).__name__)
+        return None
+    return found.model_dump(exclude={"available"}) if found.available else None
 
 
 #: The column of ``crm_activities`` that names a generic module record

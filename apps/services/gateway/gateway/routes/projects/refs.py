@@ -33,6 +33,10 @@ Five rules, each one stated in the spec:
   no token, or on any failure, a row keeps what it has, and the route still
   answers. The token never leaves this process.
 
+A reference can also name a record of the CRM (CRX 8a, task 6141): the kind
+``crm_record``, for an org on ``CRM_TASK_LINKS_ORGS``. ``routes/crm/task_links.py``
+says which URL is one, who may add it and what each member sees of it.
+
 **Disclosure.** The read uses the organization's token, so each member who can
 see the task sees the title and the state of a private repository the token
 can reach. That is the reach the organization chose when it connected GitHub
@@ -81,6 +85,10 @@ MAX_TITLE = 300
 READABLE_KINDS: frozenset[str] = frozenset({"pull_request", "issue"})
 
 GITHUB_API = "https://api.github.com"
+
+#: The kind of a link to a CRM record (CRX 8a, migration 724). The URL decides
+#: every other kind (``refs_classify.KINDS``). ``crm/task_links.py`` owns this one.
+CRM_RECORD = "crm_record"
 
 _COLUMNS = (
     "id, task_id, kind, provider, ref, url, title, state, fetched_at, via, "
@@ -133,6 +141,10 @@ def _clean_title(value: str | None) -> str | None:
 def _label(row: Any) -> str:
     """The short name the card shows. Derived from the URL each time, so a
     change to the label rule needs no migration."""
+    if row.kind == CRM_RECORD:
+        from gateway.routes.crm.task_links import label_of
+
+        return label_of(row.ref)
     try:
         return classify(str(row.url)).label
     except RefRefused:
@@ -525,11 +537,27 @@ async def list_refs(
                 {"tid": task_id},
             )).fetchall()
         ]
+        crm: dict[str, bool] = {}
+        if _task_links_on(user):
+            from gateway.routes.crm import task_links
+
+            rows = await task_links.dress(db, user, rows)
+            # The card offers "Link a CRM record" to a member who may read one.
+            crm = {"crm": True} if await task_links.may_read(db, user) else {}
+        else:
+            rows = [r for r in rows if r["kind"] != CRM_RECORD]
     if not refresh:
-        return {"rows": rows}
+        return {"rows": rows, **crm}
     refreshed = await refresh_from_github(task_id, rows)
     await _refresh_checks(refreshed)
-    return {"rows": refreshed}
+    return {"rows": refreshed, **crm}
+
+
+def _task_links_on(user: Any) -> bool:
+    """True for a person of an org on ``CRM_TASK_LINKS_ORGS`` (CRX 8a)."""
+    from gateway.routes.crm.task_links import person_on
+
+    return person_on(user)
 
 
 #: The checks reads that a list started, held so the loop does not collect them.
@@ -714,26 +742,38 @@ async def add_ref(
     ``open_world=False`` and a no-egress run keeps it. ``fetched_at`` stays
     NULL, so the card's next GET reads the title and state."""
     task_id = _parse_uuid(task_id, "Task")
-    try:
-        found = classify(payload.url)
-    except RefRefused as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-    title = _clean_title(payload.title)
+    link = None
+    if _task_links_on(user):
+        from gateway.routes.crm import task_links
+
+        link = task_links.parse_link(payload.url)
+    if link is not None:
+        found, title = task_links.classified(link), None
+    else:
+        try:
+            found = classify(payload.url)
+        except RefRefused as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        title = _clean_title(payload.title)
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
         await load_visible_task(db, vis, task_id)
         # SW-16b: the write fence, after the visibility load.
         await check_task(db, user, task_id)
         await assert_task_id_project_open(db, task_id)
+        if link is not None:
+            await task_links.linkable(db, user, link)
         row, made = await insert_ref(
             db, task_id, found, title=title, via=_via(), by=actor(user),
-            landing=payload.landing,
+            landing=payload.landing if link is None else None,
         )
         if row is None:  # deleted between the two statements
             raise HTTPException(status_code=409, detail="Add the link again.")
+        if link is not None:
+            row = (await task_links.dress(db, user, [row]))[0]
         if not made:
             response.status_code = 200
-    if not refresh:
+    if not refresh or link is not None:
         return row
     rows = await refresh_from_github(task_id, [row])
     return rows[0]
