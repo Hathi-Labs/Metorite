@@ -16,7 +16,10 @@ live sweep, so there is no baseline yet.
 | `call` | It calls `analyze_image` exactly once. `file_name` names the attached file | "Read the invoice number" |
 | `no_call` | It calls `analyze_image` zero times. A tool moves the file by its name | "Attach this to task X" |
 
-The set holds 12 cases, 6 of each outcome. `dataset.py` lists them.
+The set holds 12 cases, 6 of each outcome. `dataset.py` lists them. The labels
+hold with `ATTACHMENT_OCR` off. With it on, a question about the text of an
+image goes to `read_attachment` first, so "Read the invoice number" is no
+`call` there.
 
 ## What it checks
 

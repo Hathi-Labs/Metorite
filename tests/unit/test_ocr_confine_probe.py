@@ -59,10 +59,20 @@ def test_a_good_box_passes_and_says_the_memory_and_the_score(probe, capsys) -> N
     assert "OOMPolicy of acb-gateway: continue" in out
 
 
-@pytest.mark.parametrize(("seconds", "code"), [(19.9, 0), (20.1, 1)])
-def test_a_read_past_the_time_of_production_fails(probe, capsys, monkeypatch, seconds, code) -> None:
+@pytest.mark.parametrize(("seconds", "verdict", "code"), [
+    (19.9, "ok  ", 0), (20.1, "SLOW", 0), (27.9, "SLOW", 0), (28.1, "BAD ", 1),
+])
+def test_a_slow_read_says_so_and_a_killed_one_fails(
+    probe, capsys, monkeypatch, seconds, verdict, code,
+) -> None:
+    """Production starts no new page after 20 s, and kills the child at 28 s."""
+    from acb_skills import attachment_ocr
+
+    assert (attachment_ocr.OCR_SOFT_SECONDS, attachment_ocr.OCR_TIMEOUT_S) == (
+        probe.SLOW_S, probe.KILL_S)
     monkeypatch.setattr(probe, "read", lambda *_a: (LINES, GOOD, 0, seconds))
-    assert _last(probe, capsys)[0] == code
+    got, _last_line, out = _last(probe, capsys)
+    assert got == code and f"{verdict} a .png: " in out
 
 
 @pytest.mark.parametrize("change", [
@@ -93,9 +103,11 @@ def test_a_late_child_is_killed_and_raises(probe) -> None:
 
 @pytest.mark.parametrize(("policy", "code"), [("stop", 1), ("", 0)])
 def test_the_oom_policy_counts_where_the_unit_is(probe, capsys, monkeypatch, policy, code) -> None:
-    """A dev box has no ``acb-gateway`` unit, and it can still pass."""
+    """A dev box has no ``acb-gateway`` unit. It can still pass, and it says
+    that nobody checked."""
     monkeypatch.setattr(probe, "oom_policy", lambda: policy)
-    assert _last(probe, capsys)[0] == code
+    got, _last_line, out = _last(probe, capsys)
+    assert got == code and ("not checked" in out) is (policy == "")
 
 
 def test_a_call_that_passes_fails(probe, capsys, monkeypatch) -> None:
