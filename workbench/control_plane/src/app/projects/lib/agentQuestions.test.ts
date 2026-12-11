@@ -45,7 +45,7 @@ import {
   asksLine,
   whyTag,
 } from "./agentQuestions";
-import { ASK_AGAIN_TEXT, agentPillText } from "./agentRuns";
+import { ASK_AGAIN_TEXT, agentPillText, runIsGone } from "./agentRuns";
 
 const NOW = Date.parse("2026-11-11T12:00:00Z");
 
@@ -326,6 +326,34 @@ describe("the gone question of the Questions list (SW-121e3)", () => {
     }
     expect(whyTag("asked_you", null, false)).toBe("The agent asked you");
     expect(whyTag(null, null, false)).toBeNull();
+  });
+
+  it("runIsGone: one run, one task, the server's key, an open run", () => {
+    const gone = {
+      task_id: "t1", status: "awaiting" as const,
+      open_elicitation: { addressee_gone: true },
+    } as Parameters<typeof runIsGone>[0];
+    expect(runIsGone(gone, "t1")).toBe(true);
+    // Another task id does not read it.
+    expect(runIsGone(gone, "t2")).toBe(false);
+    // The run ended, or was answered: no open question, no key.
+    expect(runIsGone({ ...gone!, status: "completed" } as never, "t1")).toBe(false);
+    expect(runIsGone({ ...gone!, open_elicitation: null } as never, "t1")).toBe(false);
+    // A live question after a gone one.
+    expect(runIsGone({ ...gone!, open_elicitation: { addressee_gone: false } } as never, "t1")).toBe(false);
+    // The flag off: no key. No run at all.
+    expect(runIsGone({ ...gone!, open_elicitation: {} } as never, "t1")).toBe(false);
+    expect(runIsGone(null, "t1")).toBe(false);
+    expect(runIsGone(undefined, "t1")).toBe(false);
+  });
+
+  it("a saved, keyless task row cannot clear it: the fact is not on the row", () => {
+    const row = { id: "t1", title: "T", agent_state: "awaiting" };
+    // The decision reads the run and the id. A new row changes neither.
+    const run = { task_id: "t1", status: "awaiting", open_elicitation: { addressee_gone: true } } as never;
+    expect(runIsGone(run, row.id)).toBe(true);
+    expect(runIsGone(run, { ...row, title: "Renamed" }.id)).toBe(true);
+    expect("agent_addressee_gone" in row).toBe(false);
   });
 
   it("the pill reads neither Needs you nor Waiting for", () => {

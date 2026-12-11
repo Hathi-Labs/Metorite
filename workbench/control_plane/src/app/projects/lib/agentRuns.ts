@@ -864,6 +864,22 @@ export interface AgentPillFacts {
   nowMs?: number;
 }
 
+/**
+ * SW-121e3. True when the run of the task *taskId* waits on a question that
+ * nobody can answer: the server's key `open_elicitation.addressee_gone`, on a
+ * run that is still open. The task panel holds this fact in its own state, not
+ * in the task row, so a save of the row cannot drop it. False for no run, a run
+ * of another task, an ended or answered run, and a live question.
+ */
+export function runIsGone(
+  run: Pick<AgentRun, "task_id" | "status" | "open_elicitation"> | null | undefined,
+  taskId: string,
+): boolean {
+  if (!run || run.task_id !== taskId) return false;
+  if (run.status !== "awaiting" && run.status !== "in_progress") return false;
+  return run.open_elicitation?.addressee_gone === true;
+}
+
 /** SW-121e3. The pill of a question that nobody can answer. The agent must ask again. */
 export const ASK_AGAIN_TEXT = "Ask again";
 export const ASK_AGAIN_TITLE = "Nobody can answer this question. The agent must ask again.";

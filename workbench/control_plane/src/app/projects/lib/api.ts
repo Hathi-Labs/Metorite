@@ -1996,12 +1996,6 @@ export interface TaskRow {
   paused_limit?: PausedLimit | null;
   paused_resets_at?: string | null;
   /**
-   * SW-121e3. Nobody can answer the open question of the run. The task panel
-   * merges it from the run that it polls (`open_elicitation.addressee_gone`),
-   * so the pill and the block agree. A list row has no key.
-   */
-  agent_addressee_gone?: boolean;
-  /**
    * WS-55 EA-13d (EA3-41) — the first line of the newest thing the agent said
    * on its open run, at most 140 characters. The pill shows it on hover.
    */

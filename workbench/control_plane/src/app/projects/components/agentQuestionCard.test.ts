@@ -210,12 +210,18 @@ describe("the Questions list is the second host of the gone line (SW-121e3)", ()
     expect(pill(row)).toContain("Needs you");
     expect(pill({ ...row, agent_addressee_gone: false })).toContain("Needs you");
     expect(pill({ ...row, agent_member_email: "lena@example.com" })).toContain("Waiting for");
-    // The hosts: the panel passes the task's key, and the run panel merges it.
-    expect(source("./TaskPanel.tsx")).toContain("gone={task.agent_addressee_gone === true}");
+    // The hosts: the run panel reports the fact, the task panel keeps it in
+    // its own state, and the task row (a save replaces it) never holds it.
+    const panel = source("./TaskPanel.tsx");
+    expect(panel).toContain("gone={gone.id === task.id && gone.gone}");
+    expect(panel).toContain("onRunGone={(id, g) => setGone({ id, gone: g })}");
+    expect(source("./TaskBody.tsx")).toContain("onRunGone={onRunGone}");
     const run = source("./AgentRunPanel.tsx");
-    expect(run).toContain("agent_addressee_gone: run?.open_elicitation?.addressee_gone === true");
+    expect(run).toContain("runIsGone(run, task.id)");
     expect(run).toContain("BLOCK_COPY.asksAgain(who)");
-    expect(run).not.toContain("gone={live.open_elicitation");
+    for (const text of [panel, run, source("../lib/api.ts")]) {
+      expect(text).not.toContain("agent_addressee_gone");
+    }
   });
 
   it("offers no stand-in button on a gone question", () => {

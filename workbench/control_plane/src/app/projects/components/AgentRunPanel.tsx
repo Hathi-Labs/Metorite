@@ -95,6 +95,7 @@ import {
   newestEphemeralActivity,
   panelState,
   replyPayload,
+  runIsGone,
   runToShow,
   stopPayload,
   withdrawPayload,
@@ -164,6 +165,12 @@ interface Props {
   /** A write added a comment row. The host reads its discussion again. */
   onActivity?: () => void;
   /**
+   * SW-121e3. Nobody can answer the open question of the run (`runIsGone`).
+   * It reports on a change only, and false when the panel has no run. The
+   * task panel keeps it in its own state, for its pill. Optional.
+   */
+  onRunGone?: (taskId: string, gone: boolean) => void;
+  /**
    * FORGE-W5. "Looks good, close the task": the host moves the task to its
    * done status. `null` when the project has none, or the task is done.
    */
@@ -186,7 +193,7 @@ export function SteerNotReadLine({ value }: { value: unknown }) {
   ) : null;
 }
 
-export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, onCloseTask = null, taskDone = false }: Props) {
+export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, onRunGone, onCloseTask = null, taskDone = false }: Props) {
   const { access } = useAccess();
   const me = access.email;
   /** `null` until the first read. `false` when the routes are off. */
@@ -336,12 +343,6 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
       ...((run && "paused_limit" in run) || "paused_limit" in task
         ? { paused_limit: run?.paused_limit ?? null, paused_resets_at: run?.paused_resets_at ?? null }
         : {}),
-      // SW-121e3: the pill of the task panel reads the server's key of the
-      // open question. A wire and a row with no key (the flag is off) stay
-      // with no key.
-      ...((run?.open_elicitation && "addressee_gone" in run.open_elicitation) || "agent_addressee_gone" in task
-        ? { agent_addressee_gone: run?.open_elicitation?.addressee_gone === true }
-        : {}),
     };
     if (
       (task.agent_state ?? null) === next.agent_state &&
@@ -351,8 +352,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
       // The words, not the object: each poll gives a new stamp.
       strandedLine(task.agent_stranded) === strandedLine(next.agent_stranded) &&
       (task.paused_limit ?? null) === (next.paused_limit ?? null) &&
-      (task.paused_resets_at ?? null) === (next.paused_resets_at ?? null) &&
-      (task.agent_addressee_gone ?? null) === (next.agent_addressee_gone ?? null)
+      (task.paused_resets_at ?? null) === (next.paused_resets_at ?? null)
     ) {
       return;
     }
@@ -360,7 +360,17 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
     // Only a change of the run's facts reports. The task object changes on
     // every merge, and listing it would report again for each one.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [enabled, state, run?.stranded, run?.paused_limit, run?.paused_resets_at, run?.open_elicitation?.addressee_gone, run?.client_via, run?.member_email, run?.agent_label]);
+  }, [enabled, state, run?.stranded, run?.paused_limit, run?.paused_resets_at, run?.client_via, run?.member_email, run?.agent_label]);
+
+  // SW-121e3: the pill of the task panel reads this, from its own state.
+  const goneNow = enabled === true && runIsGone(run, task.id);
+  const reportGone = useRef(onRunGone);
+  reportGone.current = onRunGone;
+  useEffect(() => {
+    if (!goneNow) return;
+    reportGone.current?.(task.id, true);
+    return () => reportGone.current?.(task.id, false);
+  }, [goneNow, task.id]);
 
   // FORGE-W5. The places of the member, and the clock of the 90 seconds. Both
   // are hooks, so they stay above each early return.
