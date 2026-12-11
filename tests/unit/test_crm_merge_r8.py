@@ -238,6 +238,8 @@ async def test_r8_no_place_for_what_cannot_match(ms, app_engine, monkeypatch) ->
             _make(ms, o, "crm_leads", lead_name=f"O{n}{k}", phone=f"98450 1000{n}",
                   email=f"o{n}{k}@x.test")
             _make(ms, o, "crm_leads", lead_name=f"Same{n}", email=f"s{n}{k}@x.test")
+        # The same phone, with no email and one more name.
+        _make(ms, o, "crm_leads", lead_name=f"O{n}c", phone=f"98450 1000{n}")
     for k in range(2):
         _make(ms, o, "crm_leads", lead_name="Zed", phone="98450 99999")
         _make(ms, o, "crm_leads", lead_name="zed", organization_name="Z")
