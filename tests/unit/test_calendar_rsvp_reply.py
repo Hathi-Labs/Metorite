@@ -13,6 +13,9 @@ M2: ``calendar_connections.py`` ``_require_rsvp``: drop the flag.
 ``test_r8_with_a_flag_off_or_for_another_member_nothing_is_sent``. M3:
 ``_ANSWERABLE_SQL``: drop ``owner_email``. The same test. M4: ``_answer``:
 store before the Graph call. ``test_r8_a_failed_or_unknown_reply_stores_no_answer``.
+M5 (CE-10i-4): ``_ANSWERABLE_SQL``: match ``e.id = s.id`` only.
+``test_r8_the_answer_goes_through_the_account_with_the_seat``. M6: drop the
+match of the organizer. ``test_r8_a_meeting_of_another_organizer_takes_no_answer``.
 """
 # ruff: noqa: F811 - pytest takes the imported fixtures by name.
 from __future__ import annotations
@@ -39,6 +42,7 @@ from tests.unit.test_calendar_sync_read import (  # noqa: F401
     _scope,
     answer,
     app_engine,
+    cred,
     promoted,
 )
 from tests.unit.test_calendar_sync_read_outlook import (  # noqa: F401
@@ -382,3 +386,78 @@ async def test_r8_the_read_names_where_i_answer_only_with_the_flag(on) -> None:
         mine = {r["id"]: r["answer"] for r in rows}
         assert mine[entry] == want
         assert [v for k, v in mine.items() if k != entry] == [None] * (len(mine) - 1)
+
+
+# ── CE-10i-4: one meeting in two accounts ──────────────────────────────────
+
+
+async def _screen_copy(w: Any, seat: str, *, host: str = "host@example.test") -> str:
+    """A second Outlook account of Ana that holds the meeting *seat* too, with
+    no seat of Ana. Returns the entry id of that copy."""
+    from acb_common.db import tenant_session
+    from gateway.calendar_sync.provider import OWNING_APP
+    from gateway.connections import store
+
+    async with _scope(w), tenant_session(w.org) as db:
+        conn = await store.save_credential(
+            db, w.org, "outlook_calendar", OWNING_APP,
+            cred(provider_meta={"account_email": "ana@other.test", "account_id": "a2"}),
+            connected_by=ANA, scope_kind=store.SCOPE_MEMBER, member_email=ANA,
+            scopes=outlook.SCOPES)
+    with w.p.admin_engine.begin() as c:
+        c.execute(text(
+            "UPDATE calendar_entries SET ical_uid = 'meet@example.test', "
+            "recurrence_id = '20261120T090000Z', organizer_email = 'host@example.test' "
+            "WHERE id = CAST(:e AS uuid)"), {"e": seat})
+        return str(c.execute(text(
+            "INSERT INTO calendar_entries (organization_id, owner_email, kind, source, title, "
+            "starts_at, ends_at, status, ical_uid, recurrence_id, connection_id, external_id, "
+            "organizer_email) SELECT organization_id, owner_email, kind, source, title, "
+            "starts_at, ends_at, status, ical_uid, recurrence_id, CAST(:c AS uuid), 'COPY2', "
+            ":host FROM calendar_entries WHERE id = CAST(:e AS uuid) RETURNING id"),
+            {"c": conn.id, "e": seat, "host": host}).scalar_one())
+
+
+@pytest.mark.asyncio
+@_DB_GATE
+async def test_r8_the_answer_goes_through_the_account_with_the_seat(on) -> None:
+    seat = await _seeded(on)
+    screen = await _screen_copy(on, seat)
+    done = await _post(on, screen)
+    assert (done.status_code, done.json()) == (200, {"status": "sent", "answer": "accepted"})
+    assert [url for url, _ in posts(on.http)] == [
+        f"https://graph.microsoft.com/v1.0{EVENT}/accept"]
+    assert (_rsvp(on, seat), _rsvp(on, screen)) == ("accepted", None)
+    # A colleague who knows the id of either copy still answers nothing.
+    for entry in (seat, screen):
+        assert (await _post(on, entry, member=BOB)).status_code == 404
+
+
+@pytest.mark.asyncio
+@_DB_GATE
+async def test_r8_a_meeting_of_another_organizer_takes_no_answer(on) -> None:
+    """A stranger who knows the UID never takes the answer of my meeting."""
+    seat = await _seeded(on)
+    screen = await _screen_copy(on, seat, host="stranger@example.test")
+    assert (await _post(on, screen)).status_code == 404
+    assert posts(on.http) == [] and _rsvp(on, seat) == "needs_action"
+
+
+@pytest.mark.asyncio
+@_DB_GATE
+async def test_r8_a_seat_in_an_account_that_cannot_answer_gives_way(on) -> None:
+    """Both copies hold my seat. The account of the copy on screen needs a
+    reconnect, so the answer goes through the other account."""
+    seat = await _seeded(on)
+    screen = await _screen_copy(on, seat)
+    with on.p.admin_engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO calendar_entry_attendees (organization_id, entry_id, member_email, "
+            "role, rsvp) VALUES (CAST(:o AS uuid), CAST(:e AS uuid), :m, 'attendee', "
+            "'needs_action')"), {"o": on.org, "e": screen, "m": ANA})
+        c.execute(text(
+            "UPDATE integration_connections SET status = 'needs_reconnect' "
+            "WHERE provider_meta->>'account_id' = 'a2' AND member_email = :m"), {"m": ANA})
+    assert (await _post(on, screen)).status_code == 200
+    assert [url for url, _ in posts(on.http)] == [
+        f"https://graph.microsoft.com/v1.0{EVENT}/accept"]

@@ -613,8 +613,8 @@ _NOT_SHADOWED_INVITE = (
 )
 
 #: Google and Outlook may both hold one meeting. One copy shows: a live copy
-#: before a cancelled one, then the copy that I answered best (CE-18), then a
-#: fixed order. Two rows of ONE calendar of one account are the
+#: before a cancelled one, then the copy that I answered best (CE-18), then an
+#: Outlook copy, because Metorite can answer it (CE-10i-4), then a fixed order. Two rows of ONE calendar of one account are the
 #: provider's own two events, so both stay. Two calendars of one account may
 #: hold the same meeting (CE-10e), so one copy shows: the copy of the
 #: member's own (primary) calendar first. A row from before CE-10e
@@ -630,19 +630,25 @@ def _answer_rank(row: str) -> str:
         "AND y.member_email = :me), 0)")
 
 
+def same_meeting(a: str, b: str) -> str:
+    """True when the synced rows *a* and *b* are copies of one meeting in two
+    accounts: one event (:func:`_same_event`) that starts together."""
+    return (f"{_same_event(a, b)} "
+            f"AND {a}.starts_at IS NOT DISTINCT FROM {b}.starts_at "
+            f"AND {a}.start_date IS NOT DISTINCT FROM {b}.start_date")
+
+
 _NOT_SECOND_COPY = (
     "NOT (e.kind = 'external' AND e.owner_email = :me AND e.ical_uid IS NOT NULL "
     "AND EXISTS (SELECT 1 FROM calendar_entries t "
     "WHERE t.organization_id = e.organization_id AND t.owner_email = :me "
-    f"AND t.kind = 'external' AND {_same_event('t', 'e')} "
+    f"AND t.kind = 'external' AND {same_meeting('t', 'e')} "
     "AND (t.connection_id <> e.connection_id "
     "OR t.external_calendar_id <> e.external_calendar_id) "
-    "AND t.starts_at IS NOT DISTINCT FROM e.starts_at "
-    "AND t.start_date IS NOT DISTINCT FROM e.start_date "
     "AND (t.status = 'cancelled', COALESCE(t.external_calendar_primary, true) = false, "
-    f"{_answer_rank('t')}, t.source, t.connection_id, COALESCE(t.external_calendar_id, '')) "
+    f"{_answer_rank('t')}, t.source <> 'outlook', t.source, t.connection_id, COALESCE(t.external_calendar_id, '')) "
     "< (e.status = 'cancelled', COALESCE(e.external_calendar_primary, true) = false, "
-    f"{_answer_rank('e')}, e.source, e.connection_id, COALESCE(e.external_calendar_id, ''))))"
+    f"{_answer_rank('e')}, e.source <> 'outlook', e.source, e.connection_id, COALESCE(e.external_calendar_id, ''))))"
 )
 
 # ── One meeting from two senders (CE-16k, §8.4 rule 3) ─────────────────────
@@ -721,10 +727,11 @@ _ON_THE_GRID = (
 
 def _read_sql(invites: bool) -> str:
     """The window read. With the invites flag off, no mailed entry shows and no
-    match runs."""
+    match with a mailed invite runs. One meeting in several accounts shows once
+    with the flag on or off (CE-10i-4, D267)."""
     sql = _select_sql(_WINDOW)
     if not invites:
-        return sql + " WHERE e.kind <> 'invite'" + _ORDER_SQL
+        return sql + f" WHERE e.kind <> 'invite' AND {_NOT_SECOND_COPY}" + _ORDER_SQL
     sql = sql.replace(
         "SELECT e.*, ", f"SELECT e.*, {_LINKED_MAIL} AS linked_mail_id, ", 1)
     where = " AND ".join((

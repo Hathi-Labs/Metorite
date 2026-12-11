@@ -60,7 +60,7 @@ from gateway.routes.email.transport.signing import (
     verify_state,
 )
 from gateway.routes.tasks.core import _tenant_session, router
-from gateway.routes.tasks.entries import events_enabled
+from gateway.routes.tasks.entries import events_enabled, same_meeting
 from gateway.routes.tasks.settings import _BOUND_ORG
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from sqlalchemy import text
@@ -589,16 +589,24 @@ class AnswerIn(BaseModel):
     answer: Literal["accepted", "tentative", "declined"]
 
 
-#: A synced Outlook meeting that is mine and that asks ME for an answer (my
-#: attendee row, CE-18). The org is bound too, beside RLS.
+#: The synced Outlook copies of the meeting *entry* that are mine and that ask
+#: ME for an answer (my attendee row, CE-18). *entry* is the copy on screen. The
+#: copy with my seat may be in another account (CE-10i-4), so *entry* itself
+#: needs no seat. It comes first when it has one. The two copies name one
+#: organizer, so a stranger who knows the UID never takes my answer. The org is bound too, beside RLS.
 _ANSWERABLE_SQL = (
-    "SELECT e.external_id, e.connection_id FROM calendar_entries e "
+    "SELECT e.id, e.external_id, e.connection_id FROM calendar_entries s "
+    "JOIN calendar_entries e ON e.organization_id = s.organization_id "
+    f"AND e.owner_email = s.owner_email AND (e.id = s.id OR ({same_meeting('e', 's')} "
+    "AND e.organizer_email IS NOT DISTINCT FROM s.organizer_email)) "
     "JOIN calendar_entry_attendees a ON a.organization_id = e.organization_id "
     "AND a.entry_id = e.id AND a.member_email = :me "
-    "WHERE e.organization_id = CAST(:org AS uuid) AND e.id = CAST(:entry AS uuid) "
-    "AND e.owner_email = :me AND e.kind = 'external' AND e.source = 'outlook' "
+    "WHERE s.organization_id = CAST(:org AS uuid) AND s.id = CAST(:entry AS uuid) "
+    "AND s.owner_email = :me AND s.kind = 'external' AND s.status <> 'cancelled' "
+    "AND e.kind = 'external' AND e.source = 'outlook' "
     "AND e.status <> 'cancelled' AND e.external_id IS NOT NULL "
-    "AND e.connection_id IS NOT NULL")
+    "AND e.connection_id IS NOT NULL "
+    "ORDER BY (e.id = s.id) DESC, e.id")
 
 _WRITE_SCOPE = "calendars.readwrite"
 
@@ -612,12 +620,22 @@ _READ_WAIT_S = 8.0
 _reads: set[asyncio.Task[Any]] = set()
 
 
-async def _answerable(db: Any, org: str, me: str, entry_id: str) -> Any:
-    row = (await db.execute(
-        text(_ANSWERABLE_SQL), {"org": org, "me": me, "entry": entry_id})).fetchone()
-    if row is None:
+async def _answerable(
+    db: Any, org: str, me: str, entry_id: str,
+) -> tuple[Any, store.Connection]:
+    """The Outlook copy that takes my answer, and its account: the first copy
+    with an account that can send it, else the first copy."""
+    rows = (await db.execute(
+        text(_ANSWERABLE_SQL), {"org": org, "me": me, "entry": entry_id})).fetchall()
+    found = [(row, await _own(db, org, me, str(row.connection_id))) for row in rows]
+    if not found:
         raise HTTPException(status_code=404, detail="Meeting not found.")
-    return row
+    return next((f for f in found if _can_answer(f[1])), found[0])
+
+
+def _can_answer(conn: store.Connection) -> bool:
+    return conn.status == store.STATUS_CONNECTED and _WRITE_SCOPE in {
+        s.rsplit("/", 1)[-1].lower() for s in conn.scopes}
 
 
 @router.post("/calendar/entries/{entry_id}/rsvp", dependencies=[Depends(_require_rsvp)])
@@ -644,13 +662,11 @@ async def answer_meeting(
 
 async def _answer(org: str, me: str, entry_id: str, answer: str) -> dict[str, str]:
     async with _tenant_session() as db:
-        row = await _answerable(db, org, me, entry_id)
-        cid = str(row.connection_id)
-        conn = await _own(db, org, me, cid)
+        row, conn = await _answerable(db, org, me, entry_id)
+        cid = conn.id
     if conn.provider != ROWS["outlook"] or conn.status == store.STATUS_DISCONNECTED:
         raise HTTPException(status_code=404, detail="Meeting not found.")
-    if conn.status != store.STATUS_CONNECTED or _WRITE_SCOPE not in {
-            s.rsplit("/", 1)[-1].lower() for s in conn.scopes}:
+    if not _can_answer(conn):
         raise HTTPException(status_code=409, detail="needs_reconnect")
     _, prov = _provider("outlook")
     try:
@@ -672,7 +688,7 @@ async def _answer(org: str, me: str, entry_id: str, answer: str) -> dict[str, st
         if str(exc.code).startswith("rate_limited"):
             raise HTTPException(status_code=429, detail="busy") from None
         raise HTTPException(status_code=502, detail="refused") from None
-    await _store_answer(org, me, entry_id, conn, answer)
+    await _store_answer(org, me, str(row.id), conn, answer)
     # The title look (tentative) and a removed meeting change only by a read.
     # The read goes on after the wait, and the answer does not depend on it.
     task = asyncio.create_task(engine.sync_connection(org, cid, prov))
@@ -693,9 +709,9 @@ async def _store_answer(
         if (locked is None or locked.status != store.STATUS_CONNECTED
                 or locked.provider_meta.get(key) != conn.provider_meta.get(key)):
             return
-        if (await db.execute(
-                text(_ANSWERABLE_SQL),
-                {"org": org, "me": me, "entry": entry_id})).fetchone() is None:
-            return
+        held = (await db.execute(
+            text(_ANSWERABLE_SQL), {"org": org, "me": me, "entry": entry_id})).fetchall()
+        if entry_id not in {str(r.id) for r in held}:
+            return  # this copy is gone, or it has no seat of mine now
         await db.execute(text(ANSWER_SQL), {
             "org": org, "entry": entry_id, "owner": me, "rsvp": answer})

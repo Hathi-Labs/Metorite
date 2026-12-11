@@ -49,6 +49,7 @@ from tests.unit.test_calendar_sync_read import (  # noqa: F401
     _connect,
     _dsn,
     _scope,
+    cred,
     world,
 )
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
@@ -375,12 +376,53 @@ async def test_r8_two_synced_copies_show_once(world) -> None:
     _copy(world, ANA, o, source="outlook", ext="o-1", title="From Outlook",
           status="cancelled")
     assert _titles(await _read(world, ANA)) == ["From Google"]
-    assert len(await _read(world, ANA, invites=False)) == 2
+    assert _titles(await _read(world, ANA, invites=False)) == ["From Google"]
     # A copy at another time hides nothing: both show.
     _copy(world, ANA, g, uid="moved", ext="g-2", title="A")
     _copy(world, ANA, o, uid="moved", source="outlook", ext="o-2", title="B",
           start=DAY + timedelta(hours=2))
     assert _titles(await _read(world, ANA)) == ["A", "B", "From Google"]
+
+
+async def _account(w: Any, provider: str, name: str) -> str:
+    """One more calendar account of Ana (CE-10i-2)."""
+    from acb_common.db import tenant_session
+    from gateway.calendar_sync.provider import OWNING_APP
+    from gateway.connections import store
+
+    async with tenant_engine_scope(_dsn(w.p)), tenant_session(w.org) as db:
+        conn = await store.save_credential(
+            db, w.org, provider, OWNING_APP,
+            cred(provider_meta={"account_email": f"{name}@acct.test", "account_id": name}),
+            connected_by=ANA, scope_kind=store.SCOPE_MEMBER, member_email=ANA,
+            scopes=())
+    return conn.id
+
+
+@pytest.mark.asyncio
+@_DB_GATE
+@pytest.mark.parametrize("invites", [False, True])
+async def test_r8_one_meeting_in_three_accounts_shows_once(world, invites) -> None:
+    """CE-10i-4. Each time the copy that shows goes, the next copy shows."""
+    for n, (provider, source) in enumerate((
+            ("outlook_calendar", "outlook"), ("outlook_calendar", "outlook"),
+            ("google_calendar", "google"))):
+        cid = await _account(world, provider, f"acct{n}")
+        _copy(world, ANA, cid, source=source, ext=f"x-{n}", title=f"Copy {n}")
+        # The same meeting of a colleague is not a copy of mine.
+        assert len(await _read(world, ANA, invites=invites)) == 1
+    _copy(world, BOB, cid, ext="bob", title="Of Bob")
+    seen = []
+    for left in (3, 2, 1):
+        [shown] = await _read(world, ANA, invites=invites)
+        seen.append(shown["source"])
+        with world.p.admin_engine.begin() as c:
+            c.execute(text("DELETE FROM calendar_entries WHERE id = CAST(:i AS uuid)"),
+                      {"i": shown["id"]})
+        assert len(await _read(world, ANA, invites=invites)) == (1 if left > 1 else 0)
+    # Metorite can answer an Outlook copy, so the Outlook copies come first.
+    assert seen == ["outlook", "outlook", "google"]
+    assert len(await _read(world, BOB, invites=invites)) == 1
 
 
 @pytest.mark.asyncio
