@@ -10532,7 +10532,7 @@ _CLAIM_INPUT: dict[str, Any] = {
             "type": "string", "pattern": _UUID_PATTERN,
             "description": (
                 "The id of the start order that started this session, when"
-                " Metorite Forge started it. The claim then takes the run of"
+                " the Forge started it. The claim then takes the run of"
                 " that order. Used only when the organization turned on Forge.")},
     },
     "required": ["task_id", "expected_version"],

@@ -86,6 +86,8 @@ MEMBER_COMPARE_ALLOWED: dict[str, str] = {
     "agent_runs.py:_STOP_CHILD_SQL": "The child runs of a member. No answer.",
     "agent_runs.py:_MOVE_JOB_SQL": "The jobs of the own run. No answer.",
     "agent_runs.py:_OPEN_RUN_SQL": "The open run of a member on a task (the start gate).",
+    "agent_runs.py:_TAKE_SEAT_RUN_SQL": (
+        "FORGE-5: the member's own run, taken by the claim of a start order. No answer."),
     "agent_runs.py:_replay_start": "The replay of the member's own start.",
     "agent_runs.py:start_agent_run": "The member's own run on a task (the start gate).",
     "agent_runs.py:list_my_agent_runs": "The runs of the caller. A list, no answer.",
