@@ -1278,11 +1278,12 @@ and not use TCP. So a mistake in the list alone opens no file of the gateway.
 - The load runs inside the deny list alone. A hostile wheel is out of scope here.
 - A Windows dev box has no filter.
 
-**What to check on the box (kernel 6.8).** The trace ran on kernel 7.0. Before
-the flip, run this as the user of the gateway. It reads three made-up pages and
-opens no customer file, no database and no network:
+**What to check on the box (kernel 6.8).** The trace ran on kernel 7.0. After
+the release and before the flip, run this as the user `acb`. It reads three
+made-up pages. It opens no customer file, no database and no network, and it
+leaves no file:
 
-`.venv/bin/python scripts/ocr_confine_probe.py`
+`cd /opt/acb/app && .venv/bin/python -B scripts/ocr_confine_probe.py`
 
 The last line must be `PASS`. It proves that the three pages read in 20 s or less,
 that the child has one thread and two filters, and that 23 dangerous calls are

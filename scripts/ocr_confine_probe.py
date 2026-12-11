@@ -4,13 +4,11 @@ Read-only. It starts the OCR worker on three made-up pages, one at a time, as
 the gateway starts it. It opens no database, no customer file and no network,
 and it leaves no file. It takes about 30 s, and up to 900 MB, at low priority::
 
-    .venv/bin/python scripts/ocr_confine_probe.py
-    .venv/bin/python scripts/ocr_confine_probe.py --worker /tmp/x/attachment_ocr_worker.py
+    cd /opt/acb/app && .venv/bin/python -B scripts/ocr_confine_probe.py
 
-Run it as the user of the gateway, with the Python of the gateway. ``--worker``
-names a copy of the worker, with ``child_confine.py`` beside it, so a box can be
-checked before a release. The last line is ``PASS`` or ``FAIL``, and the exit
-code is 0 or 1. Spec: ``project-docs/specs/one_assistant_context.md`` §4.1.2.
+Run it on the released tree, as the user of the gateway (``acb``), with the
+Python of the gateway. The last line is ``PASS`` or ``FAIL``, and the exit code
+is 0 or 1. Spec: ``project-docs/specs/one_assistant_context.md`` §4.1.2.
 
 A file is BAD when it does not read, when it takes more than 20 s (production
 stops a read there), or when the child has no lock or no first place in an
