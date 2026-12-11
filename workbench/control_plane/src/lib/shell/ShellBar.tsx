@@ -305,9 +305,9 @@ export type ShortcutDevice = { platform: string; touchPoints: number; touchOnly:
  * that has only a touch screen. An iPad says it is a Mac with touch points.
  */
 export function arohShortcut(device: ShortcutDevice): "⌘K" | "Ctrl+K" | null {
-  const apple = /mac|ipad/i.test(device.platform);
-  if (apple) return "⌘K";
+  // A phone first: the user agent of an iPhone also says "Mac OS X".
   if (/iphone|ipod/i.test(device.platform)) return null;
+  if (/mac|ipad/i.test(device.platform)) return "⌘K";
   if (device.touchOnly) return null;
   return "Ctrl+K";
 }

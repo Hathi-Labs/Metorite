@@ -29,7 +29,7 @@ import { describe, expect, it } from "vitest";
 
 import { headBox } from "@/components/AccountSwitcher";
 import { AROH_ICON_STROKE, AROH_NAV_LABEL, NavLink, NavSectionBlock, arohIconTone, arohLabelWeight, arohRowTone } from "@/components/Sidebar";
-import { MAIN_CONTENT_ID, SkipToContent } from "@/components/AppShell";
+import { MAIN_CONTENT_ID, SkipToContent } from "@/lib/shell/skipLink";
 import { arohLook, brandFor } from "@/lib/brand";
 import { PANES, visibleSections, type NavPane, type NavSection } from "@/lib/nav";
 import { settingsAreaGroups } from "@/lib/shell/settingsArea";
@@ -503,7 +503,7 @@ describe("the accessibility rules of the Aroh shell (§6a, decisions 21 to 23)",
     expect(arohLabelWeight(true)).toBe("[font-weight:var(--aroh-active-weight)]");
     expect(arohLabelWeight(false)).toBe("font-medium");
     // The sidebar rows and Settings in the foot both read the one helper.
-    expect(SIDEBAR.match(/arohLabelWeight\(/g) ?? []).toHaveLength(3);
+    expect(SIDEBAR.match(/arohLabelWeight\(/g) ?? []).toHaveLength(5);
   });
 
   it("says Online with the word, and the dot is a decoration", () => {
@@ -524,6 +524,8 @@ describe("the accessibility rules of the Aroh shell (§6a, decisions 21 to 23)",
     expect(arohShortcut({ platform: "Win32", touchPoints: 10, touchOnly: false })).toBe("Ctrl+K");
     // A phone with only a touch screen shows no badge.
     expect(arohShortcut({ platform: "iPhone", touchPoints: 5, touchOnly: true })).toBeNull();
+    // With no platform, the user agent of an iPhone also says "Mac OS X".
+    expect(arohShortcut({ platform: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)", touchPoints: 5, touchOnly: true })).toBeNull();
     expect(arohShortcut({ platform: "Android", touchPoints: 5, touchOnly: true })).toBeNull();
     expect(arohShortcut({ platform: "Linux armv81", touchPoints: 5, touchOnly: true })).toBeNull();
     expect(SHELL_BAR).toMatch(/userAgentData\?\.platform \|\| nav\.platform/);
@@ -538,7 +540,10 @@ describe("the accessibility rules of the Aroh shell (§6a, decisions 21 to 23)",
     // The link is the first child of both frames, and only in an Aroh build.
     expect(APP_SHELL.match(/<div data-app-shell=""[^>]*>\s*\{aroh \? <SkipToContent \/> : null\}/g) ?? []).toHaveLength(2);
     // Each frame that an Aroh build draws marks its page region.
-    expect(APP_SHELL).toContain("const mainMark = aroh ? { id: MAIN_CONTENT_ID, tabIndex: -1 } : undefined;");
+    // No lasting tabindex on the page region: a click on the page must leave
+    // the focus on the body. The link lends one for the jump.
+    expect(APP_SHELL).toContain("const mainMark = aroh ? { id: MAIN_CONTENT_ID } : undefined;");
+    expect(code(read("lib/shell/skipLink.tsx"))).toContain("focusLandmark(main)");
     expect(APP_SHELL.match(/<main ref=\{holdPage\} className="[^"]*" \{\.\.\.mainMark\}>/g) ?? []).toHaveLength(4);
   });
 

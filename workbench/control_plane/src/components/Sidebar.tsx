@@ -761,19 +761,19 @@ export default function Sidebar() {
 /** The one stroke of every icon in the Aroh shell (`aroh_look.md` §5). */
 export const AROH_ICON_STROKE = 1.75;
 
-/**
- * The tone of an Aroh sidebar row. The open app takes a soft fill of the
- * accent and a 3 px bar of the accent on its left. Its label keeps the text
- * colour, so it reads at AA on the fill, and its icon takes the accent
- * (`arohIconTone`). Every colour is a token, so a member's accent recolours
- * the row. No row has an outline in the accent (§6).
- */
 /** The name of the Aroh sidebar's `<nav>` landmark (§6a). The phone drawer uses it too. */
 export const AROH_NAV_LABEL = "Main";
 
 /** The rows of the Aroh nav that take the focus: each link and each button in it. */
 export const AROH_NAV_ROWS = "a[href], button:not([disabled])";
 
+/**
+ * The tone of an Aroh sidebar row. The open app takes a soft fill of the
+ * accent and a 3 px bar of the accent on its left. Its label and its icon
+ * take the active ink of the brand layer (`--aroh-active-ink`, AROH-10b),
+ * which reads at AA on the fill. Every colour is a token. No row has an
+ * outline in the accent (§6).
+ */
 export function arohRowTone(active: boolean): string {
   return active
     ? "relative bg-gradient-to-r from-primary/25 to-primary/10 text-[color:var(--aroh-active-ink)] before:absolute before:inset-y-2 before:left-0 before:w-[3px] before:rounded-full before:bg-primary before:content-['']"
@@ -839,7 +839,7 @@ export function ArohSettingsFoot({
       >
         <Icon name="Settings" size={20} strokeWidth={AROH_ICON_STROKE} weight={active ? "fill" : undefined} className={`shrink-0 ${arohIconTone(active)}`} />
         {collapsed ? (
-          <RailPeekLabel>{SETTINGS_AREA_LABEL}</RailPeekLabel>
+          <RailPeekLabel weight={arohLabelWeight(active)}>{SETTINGS_AREA_LABEL}</RailPeekLabel>
         ) : (
           <span className={`min-w-0 truncate text-[15px] ${arohLabelWeight(active)}`}>{SETTINGS_AREA_LABEL}</span>
         )}
@@ -965,9 +965,9 @@ const PEEK_SETTLE_MS = 340;
  * expand"). The link's own name says it already, so it is hidden from
  * assistive tech.
  */
-function RailPeekLabel({ children }: { children: ReactNode }) {
+function RailPeekLabel({ children, weight = "font-medium" }: { children: ReactNode; weight?: string }) {
   return (
-    <span data-rail-label="" aria-hidden className="truncate text-[13px] font-medium glass:text-subhead">
+    <span data-rail-label="" aria-hidden className={`truncate text-[13px] ${weight} glass:text-subhead`}>
       {children}
     </span>
   );
@@ -1434,7 +1434,7 @@ export function NavLink({
         ) : (
           <Icon name={pane.icon} size={18} strokeWidth={active ? 2.5 : 2} className="shrink-0" />
         )}
-        <RailPeekLabel>{pane.label}</RailPeekLabel>
+        <RailPeekLabel weight={aroh ? arohLabelWeight(!!active) : undefined}>{pane.label}</RailPeekLabel>
         {/* The icon has no text, so the link's name starts with the pane's. */}
         {badge !== undefined && badge > 0 && <span className="sr-only">{pane.label}</span>}
         <NavBadge

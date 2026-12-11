@@ -167,10 +167,13 @@ export function useRovingRows(selector: string, on: boolean): (list: HTMLElement
       const preferred = activeOf(rows);
       const last = moved ? roveMoved({ at: rows.indexOf(moved.row), preferred: moved.preferred }, preferred) : null;
       const stop = roveStop(rows.length, preferred, last);
-      rows.forEach((row, at) => {
-        const want = at === stop ? "0" : "-1";
+      const stopRow = stop < 0 ? null : rows[stop];
+      // Each match, also a row that is not on screen now: when the CSS shows
+      // it later, it must not be a second Tab stop.
+      for (const row of list.querySelectorAll<HTMLElement>(selector)) {
+        const want = row === stopRow ? "0" : "-1";
         if (row.getAttribute("tabindex") !== want) row.setAttribute("tabindex", want);
-      });
+      }
     };
 
     const onKeyDown = (event: KeyboardEvent) => {
@@ -202,5 +205,6 @@ export function useRovingRows(selector: string, on: boolean): (list: HTMLElement
     };
   }, [list, on, selector]);
 
-  return setList;
+  // With `on` false the ref keeps no element, so the caller draws once.
+  return useCallback((next: HTMLElement | null) => setList(on ? next : null), [on]);
 }

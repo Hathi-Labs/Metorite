@@ -54,6 +54,7 @@ import { DrawerAccountFoot, DrawerAccountHeader, MemberRow } from "@/components/
 import { clearSignOutNotice, useAccountTabSync } from "@/lib/accountSwitch";
 import { ShellFrame } from "@/lib/shell/ShellBar";
 import { useRovingRows } from "@/lib/shell/rovingFocus";
+import { MAIN_CONTENT_ID, SkipToContent } from "@/lib/shell/skipLink";
 import { OPEN_COMMAND_BAR, shellBarOn } from "@/lib/shell/registry";
 import { ActivityControl, ActivityHost } from "@/lib/shell/ActivityControl";
 import { shellDockOn } from "@/lib/shell/dockFlag";
@@ -176,33 +177,6 @@ function makePageHost(): HTMLDivElement | null {
 // AppShell
 // ---------------------------------------------------------------------------
 
-/** The id of the page region in an Aroh frame. The skip link points at it. */
-export const MAIN_CONTENT_ID = "main-content";
-
-/**
- * The first focus stop of an Aroh frame (`aroh_look.md` §6a, decision 23): a
- * link that jumps over the sidebar and the header. It shows only with the
- * keyboard focus on it. It moves the focus itself, so the address keeps no
- * fragment and the app router sees no navigation.
- */
-export function SkipToContent() {
-  return (
-    <a
-      href={`#${MAIN_CONTENT_ID}`}
-      data-skip-link=""
-      onClick={(e) => {
-        const main = document.getElementById(MAIN_CONTENT_ID);
-        if (!main) return;
-        e.preventDefault();
-        main.focus();
-      }}
-      className="cc-link sr-only rounded-xl border border-border bg-card px-4 py-2 text-sm font-semibold text-foreground shadow-lg focus:not-sr-only focus:absolute focus:left-3 focus:top-3 focus:z-[5]"
-    >
-      Skip to content
-    </a>
-  );
-}
-
 export default function AppShell({ children }: { children: React.ReactNode }) {
   const { isMobile, isNarrow, forceDesktop, toggleView } = useViewMode();
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -287,8 +261,10 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   );
 
   // Aroh (`aroh_look.md` §6a): the page region is the target of the skip link.
-  // `tabIndex` -1 lets the link move the focus there. A Metorite build adds nothing.
-  const mainMark = aroh ? { id: MAIN_CONTENT_ID, tabIndex: -1 } : undefined;
+  // It carries no `tabIndex`: a lasting one makes `<main>` take the focus on
+  // each click of the page, and pages expect `<body>` there. The link lends
+  // one for the jump. A Metorite build adds nothing.
+  const mainMark = aroh ? { id: MAIN_CONTENT_ID } : undefined;
 
   const openDrawer = useCallback((content: ReactNode, kind: DrawerKind = "sheet") => {
     setDrawerContent(content);
