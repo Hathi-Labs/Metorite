@@ -222,6 +222,22 @@ def _format(label: str, result: Any, saved: list[str]) -> str:
     return "\n".join(parts)
 
 
+#: Task 6028: the next step after a command that the sandbox broke off. Part of
+#: it may have run, so the model does not run it again on its own.
+_NOT_FINISHED = ("Tell the member that the command did not finish, and to ask again in a few "
+                 "minutes.")
+
+
+def _start_next(sb: Any, exc: BaseException) -> str:
+    """The next step after a sandbox that did not start (task 6028). A refusal
+    comes back each time, and any other fault can pass on a second try."""
+    if isinstance(exc, sb.SandboxRefused):
+        return ("Tell the member this in plain words, and answer the parts of the request "
+                "that you can.")
+    return ("Try it once more. If it fails again, tell the member that the sandbox could not "
+            "start, and to ask again in a few minutes.")
+
+
 async def _run_in_sandbox(command: str, timeout_s: Any, *, tool_name: str, label: str) -> str:
     """Run *command* in the bound run's container, then sweep its outputs.
 
@@ -273,7 +289,7 @@ async def _exec_and_sweep(
     try:
         handle = await broker.acquire()
     except sb.SandboxError as exc:
-        return f"{tool_name} failed: {exc} Nothing ran on the host."
+        return f"{tool_name} failed: {exc} Nothing ran on the host. {_start_next(sb, exc)}"
     saved: list[str] = []
     result: Any = None
     failure: str | None = None
@@ -281,7 +297,7 @@ async def _exec_and_sweep(
         try:
             result = await broker.exec(handle, command, timeout)
         except sb.SandboxError as exc:
-            failure = f"{tool_name} failed: {exc} Nothing ran on the host."
+            failure = f"{tool_name} failed: {exc} Nothing ran on the host. {_NOT_FINISHED}"
     finally:
         # The sweep runs also when the exec raised, or the run was stopped
         # (WS-43h review round 2): a command may have written before it ended.
@@ -645,7 +661,7 @@ async def _ask_and_grant(
     try:
         handle = await broker.acquire()
     except sb.SandboxError as exc:
-        return f"{_NETWORK_TOOL} failed: {exc} The network stays off."
+        return f"{_NETWORK_TOOL} failed: {exc} The network stays off. {_start_next(sb, exc)}"
     try:
         # `why` is one line of text, not a list of rows (test_read_tool_paging).
         grant = await broker.grant_egress(handle, str(why)[:_REASON_MAX], names)

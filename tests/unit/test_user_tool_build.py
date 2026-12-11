@@ -6702,3 +6702,26 @@ async def test_t6028_a_start_retries_only_a_busy_or_unsettled_box(
     assert ("Do not call build_tool again" in told) is not retry
     assert "did not settle" not in told
     assert w.moves == [] and w.sessions == []
+
+
+async def test_t6028_run_module_answers_a_sandbox_that_did_not_start(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """``run_module`` gives its fixed text, and no raw error goes up.
+    Mutation: drop ``SandboxUnavailable`` from its catch -> red."""
+    from acb_skills import user_tool_build as ute
+    from orchestrator import sandbox_broker as sb
+
+    async def stored(*_a: Any) -> Any:
+        return SimpleNamespace(package=SimpleNamespace(input_schema={})), 1, None
+
+    def start(**_k: Any) -> Any:
+        raise sb.SandboxUnavailable("The sandbox container did not settle after start.")
+
+    monkeypatch.setattr(ute, "_module_call", lambda *a: ("o", "m", "r", "p", "count", "{}"))
+    monkeypatch.setattr(ute, "_stored_module", stored)
+    monkeypatch.setattr(ute, "_valid", lambda *a: True)
+    monkeypatch.setattr(ute, "start_run", start)
+    told = await ute.run_module("p", "count", {})
+    assert told == ute.MODULE_NOT_STARTED.format(
+        module="count", package="p", why="SandboxUnavailable")
+    assert "did not settle" not in told and "Try again" in told

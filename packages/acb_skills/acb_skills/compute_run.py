@@ -112,6 +112,18 @@ CAP_REACHED = "compute_run: the daily limit of runs is reached. Try again tomorr
 GATE_BUSY = (
     "compute_run: other runs hold the sandbox now, so nothing ran. Try again in a minute."
 )
+#: Task 6028: the sandbox did not start. A full box or a container that did not
+#: settle can pass later, and a refusal comes back each time.
+NOT_STARTED = (
+    "compute_run: the sandbox could not start the run, so nothing ran. Try "
+    "compute_run once more. If it fails again, tell the member that the calculation "
+    "could not run, and to ask again in a few minutes."
+)
+REFUSED_START = (
+    "compute_run: the sandbox could not start the run, so nothing ran. Do not try "
+    "again, because it fails the same way. Tell the member that the calculation could "
+    "not run, and answer the parts of the request that you can."
+)
 #: Task 5399: the fixed note when the run ended with no exit code and no
 #: timeout. The kernel stops a run at the memory limit of its container.
 STOPPED = (
@@ -418,7 +430,9 @@ async def _run_or_refusal(org: str, member: str, files: dict[str, bytes],
             sandbox_broker.SandboxUnavailable) as exc:
         await _give_back(org, member)
         _log.info("compute_run.refused", reason=type(exc).__name__)
-        return "compute_run: the sandbox could not start the run. Nothing ran. Try again later."
+        if isinstance(exc, sandbox_broker.SandboxRefused):
+            return REFUSED_START  # it comes back each time
+        return NOT_STARTED
     except Exception as exc:
         _log.warning("compute_run.failed", error=type(exc).__name__)
         return "compute_run: the run failed. Try again later."

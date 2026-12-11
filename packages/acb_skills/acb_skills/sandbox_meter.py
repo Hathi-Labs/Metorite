@@ -53,6 +53,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from typing import Any, Literal, TypeVar
 
+import httpx
 from acb_common import get_logger, get_settings
 
 _log = get_logger("acb_skills.sandbox_meter")
@@ -77,6 +78,9 @@ SANDBOX_MAX_QUEUE_S = 1800
 RECORD_TRIES = 3
 #: The pause before each retry of a record, in seconds.
 RECORD_BACKOFF_S = (0.5, 2.0)
+#: The pause before the one second try of a check that a short fault broke
+#: (task 6028): the read of the slug, and an admit that never connected.
+CHECK_RETRY_S = 0.5
 
 #: The fixed chat texts (decision 7). They never come from the model.
 CAP_TEXT = (
@@ -84,7 +88,21 @@ CAP_TEXT = (
     "admin can add credits in Billing."
 )
 UNPRICED_TEXT = "The sandbox is not priced yet, so nothing ran."
-UNAVAILABLE_TEXT = "The sandbox could not check credits, so nothing ran. Try again later."
+#: A short fault: the Console or the database gave no answer (task 6028).
+UNAVAILABLE_TEXT = (
+    "The sandbox could not check credits, so nothing ran. Try once more in a "
+    "minute. If it fails again, an admin can contact support."
+)
+#: A fault that a second try cannot repair (task 6028): the meter is off or has
+#: no key, or the Console refuses this member. It is not about the credits left.
+BLOCKED_TEXT = (
+    "The sandbox could not check credits, so nothing ran. Another try gives the "
+    "same answer. An admin can contact support to repair this."
+)
+NO_MEMBER_TEXT = (
+    "The sandbox runs only for a signed-in member, so nothing ran. Sign in, and "
+    "ask again in a chat."
+)
 #: The text of a step that waited past the queue limit (SBX-7a contract).
 QUEUE_TEXT = "The sandbox did not start in time, so nothing ran. Try again later."
 
@@ -172,21 +190,50 @@ async def _bound_slug(org: str) -> str | None:
     """The slug of the bound tenant org, or ``None`` when it cannot be read.
 
     ``organization`` is the tenant registry and carries no RLS policy. The
-    read still goes through the one seam, ``tenant_session``.
+    read still goes through the one seam, ``tenant_session``. A fault gets
+    one more try (task 6028), because a lost connection ends in a moment.
     """
-    try:
-        from acb_common.db import tenant_session
-        from sqlalchemy import text
+    from acb_common.db import tenant_session
+    from sqlalchemy import text
 
-        async with tenant_session(org) as db:
-            row = (await db.execute(
-                text("SELECT slug FROM organization WHERE id = CAST(:o AS uuid)"),
-                {"o": org},
-            )).first()
-    except Exception as exc:
-        _log.warning("sandbox.meter.slug_unreadable", error=type(exc).__name__)
-        return None
-    return None if row is None or not row[0] else str(row[0])
+    for attempt in (1, 2):
+        try:
+            async with tenant_session(org) as db:
+                row = (await db.execute(
+                    text("SELECT slug FROM organization WHERE id = CAST(:o AS uuid)"),
+                    {"o": org},
+                )).first()
+        except Exception as exc:
+            _log.warning("sandbox.meter.slug_unreadable", error=type(exc).__name__,
+                         attempt=attempt)
+            if attempt == 1:
+                await asyncio.sleep(CHECK_RETRY_S)
+            continue
+        return None if row is None or not row[0] else str(row[0])
+    return None
+
+
+async def _ask_admit(step: MeteredStep) -> tuple[int, dict[str, Any]]:
+    """The admit at the Console, with one more try when no connection opened.
+
+    🔴 Only then. A request that the Console may have read can hold credits,
+    and a second admit would hold them twice (the hard cap).
+    """
+    from acb_auth import console_resolve
+
+    def ask() -> Awaitable[tuple[int, dict[str, Any]]]:
+        return console_resolve.sandbox_admit_on_console(
+            member=step.member, member_proven=True, kind=step.kind,
+            budget_s=step.budget_s, run_id=_run_id(),
+        )
+
+    try:
+        return await ask()
+    except console_resolve.ConsoleSandboxUnavailable as exc:
+        if not isinstance(exc.__cause__, httpx.ConnectError | httpx.ConnectTimeout):
+            raise
+    await asyncio.sleep(CHECK_RETRY_S)
+    return await ask()
 
 
 def _credits(raw: Any) -> Decimal | None:
@@ -206,7 +253,7 @@ def _refusal_reason(status: int, body: dict[str, Any]) -> tuple[str, str]:
         return REASON_UNPRICED, UNPRICED_TEXT
     if status == 402:
         return REASON_CAP, CAP_TEXT
-    return REASON_REFUSED, UNAVAILABLE_TEXT
+    return REASON_REFUSED, BLOCKED_TEXT
 
 
 def _log_refused(org: str, kind: str, reason: str, **fields: Any) -> None:
@@ -303,19 +350,16 @@ async def _admit(step: MeteredStep) -> None:
 
     if console_resolve.sandbox_meter_credential() is None:
         _log_refused(step.org, step.kind, REASON_UNWIRED)
-        raise MeterRefused(REASON_UNWIRED, UNAVAILABLE_TEXT)
+        raise MeterRefused(REASON_UNWIRED, BLOCKED_TEXT)
     if not step.member:
         _log_refused(step.org, step.kind, REASON_NO_MEMBER)
-        raise MeterRefused(REASON_NO_MEMBER, UNAVAILABLE_TEXT)
+        raise MeterRefused(REASON_NO_MEMBER, NO_MEMBER_TEXT)
     slug = await _bound_slug(step.org)
     if not slug:
         _log_refused(step.org, step.kind, REASON_UNAVAILABLE, why="slug")
         raise MeterRefused(REASON_UNAVAILABLE, UNAVAILABLE_TEXT)
     try:
-        status, body = await console_resolve.sandbox_admit_on_console(
-            member=step.member, member_proven=True, kind=step.kind,
-            budget_s=step.budget_s, run_id=_run_id(),
-        )
+        status, body = await _ask_admit(step)
     except console_resolve.ConsoleSandboxUnavailable as exc:
         _log_refused(step.org, step.kind, REASON_UNAVAILABLE, why=str(exc)[:80])
         raise MeterRefused(REASON_UNAVAILABLE, UNAVAILABLE_TEXT) from None
@@ -336,7 +380,7 @@ async def _admit(step: MeteredStep) -> None:
         step.void()
         _log_refused(step.org, step.kind, REASON_MISMATCH)
         await _record(step)
-        raise MeterRefused(REASON_MISMATCH, UNAVAILABLE_TEXT)
+        raise MeterRefused(REASON_MISMATCH, BLOCKED_TEXT)
     _log.info("sandbox.meter.admit", org=step.org, kind=step.kind,
               budget_s=step.budget_s, hold=str(body.get("hold_credits") or ""))
 
@@ -431,7 +475,7 @@ async def metered_step(kind: SandboxKind, budget_s: int, *, org: str) -> AsyncIt
     if mode != MODE_ON:
         if _production():
             _log_refused(bound, kind, REASON_OFF)
-            raise MeterRefused(REASON_OFF, UNAVAILABLE_TEXT)
+            raise MeterRefused(REASON_OFF, BLOCKED_TEXT)
         yield MeteredStep(kind=kind, budget_s=budget, org=bound, metered=False)
         return
     step = MeteredStep(kind=kind, budget_s=budget, org=bound, metered=True, member=_member())
@@ -458,12 +502,14 @@ async def metered_step(kind: SandboxKind, budget_s: int, *, org: str) -> AsyncIt
 
 
 __all__ = [
+    "BLOCKED_TEXT",
     "CAP_TEXT",
     "KINDS",
     "MODES",
     "MODE_INCLUDED",
     "MODE_OFF",
     "MODE_ON",
+    "NO_MEMBER_TEXT",
     "QUEUE_TEXT",
     "SANDBOX_MAX_BUDGET_S",
     "SANDBOX_MAX_QUEUE_S",
