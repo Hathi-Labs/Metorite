@@ -179,6 +179,8 @@ EXPECTED_OPEN_WORLD = frozenset({
     # crm-assistant, CRX-1b (task 2734): a new module and a record of one say
     # open_world as each CRM write does.
     "crm_create_module", "crm_add_module_record",
+    # crm-assistant, WF-2d (task 5897): a module from a form does too.
+    "crm_module_from_form",
     # task-manager (skill_my_tasks)
     "my_tasks_delegate",
     # projects-assistant, FORGE-W4 (metorite_forge.md §11.5): the instruction of

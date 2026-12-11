@@ -2010,6 +2010,13 @@ CREATE POLICY pm_agent_run_notices_tenant_isolation ON pm_agent_run_notices
     USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
     WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
 
+ALTER TABLE pm_agent_run_starts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE pm_agent_run_starts FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS pm_agent_run_starts_tenant_isolation ON pm_agent_run_starts;
+CREATE POLICY pm_agent_run_starts_tenant_isolation ON pm_agent_run_starts
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
 ALTER TABLE studio_draft_revisions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE studio_draft_revisions FORCE  ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS studio_draft_revisions_tenant_isolation ON studio_draft_revisions;
