@@ -146,6 +146,7 @@ WHEN = {
     # CRX-1b (task 2734): the dark pack of the modules that a company makes. The catalog
     # names it only to an org on CRM_MODULES_ORGS (``hidden_packs``, ``packs_on``).
     "crm-modules": "Load to make a module of the company's own in the CRM, or to add a record to one.",
+    "crm-funnel": "Load to read where leads or deals drop off in the CRM, step by step.",
 }
 
 

@@ -296,7 +296,7 @@ def _allowed(workflows: bool) -> frozenset[str]:
                                           "notes", "chat-threads", "chat-files",
                                           "studio-approvals", "studio-views", "studio-code",
                                           "studio-look", "studio-logo", "agent-registry",
-                                          "settings", "crm-modules"}
+                                          "settings", "crm-modules", "crm-funnel"}
     if workflows:
         return every
     named = every - frozenset(tp.FOLLOWS) - {"studio-workflows"}

@@ -515,7 +515,7 @@ counted, for example `["WEBSITE", "Website"]`. It is null with no `source`. It i
 lead of the CRM has that source, and the answer is 200 with zeros. Then the screen (4d) and the
 chat (4f) must say "No lead has this source", and never "Nothing dropped".
 
-### 4d. H4, the Funnel screen. Task 6059. STANDARD
+### 4d. H4, the Funnel screen. Task 6059. STANDARD. BUILT 2026-12-11 (branch `crm-funnel-screen`, awaiting merge)
 `Reports.tsx:241` draws the old funnel. Behind `CRM_FUNNEL_ORGS`, a new screen replaces it.
 It uses `ReportView` and the `funnel` chart kind (`src/lib/charts/kinds.mjs`).
 The screen has a pipeline picker, a date range, a source picker and a drop-off list.
@@ -525,15 +525,33 @@ A footnote states the estimate and the undated count.
 - **Fence:** `crmFunnel.test.ts` (new).
 - **Done when:** the plan's mockup (`funnel-drop-off.png`) matches the live screen in structure, not in numbers.
 
-### 4e. H5, the conversion strip on the board. Task 6059. STANDARD
+### 4e. H5, the conversion strip on the board. Task 6059. STANDARD. BUILT 2026-12-11 (branch `crm-funnel-screen`, awaiting merge)
 A strip of conversion above the board, turned on in Board options. Same route as 4c.
 `KanbanBoard.tsx` and `CrmViewBar.tsx`. **Fence:** `crmLeadBoard.test.ts` (extend).
 
-### 4f. H6, chat tool `crm_funnel`. Task 6059. STANDARD
+### 4f. H6, chat tool `crm_funnel`. Task 6059. STANDARD. BUILT 2026-12-11 (branch `crm-funnel-screen`, awaiting merge)
 A chat twin on the same route as 4c in `apps/agents/agent-crm/agents.py` with a row in
 `app_manifests/crm.py`. The parity ceiling stays 0 (`chat_parity.py:1823`). It answers
 "where do website leads drop off?" with the numbers of 4c. **Fence:**
 `tests/unit/test_crm_chat_parity.py` and a new `test_crm_funnel_tool.py`.
+
+**As built (4d, 4e, 4f).**
+- **4d.** The screen is `components/FunnelScreen.tsx`, with its words in `lib/funnel.ts`. It draws in
+  the Reports tab, in place of the old funnel, only when `GET /crm/mode` says `funnel: true`. It does
+  not use `ReportView`. That component draws a made report document with a PDF, and the screen is a
+  live read. The bars are the `bg-primary` token. The `funnel` chart kind is an ECharts funnel with no
+  room for a drop line under each bar. "Entered" and the first stage fold into one row when their
+  counts match and no record stopped at "Entered". The source is a text box, because a lead source is
+  free text and no route lists the values. 2b (value groups) can turn it into a picker.
+- **4e.** `components/ConversionStrip.tsx`, with `lib/funnelStrip.ts`. The choice is in the member's
+  board shape (`conversionStrip`, off by default), and Board options shows it only with the flag. The
+  Leads board reads the default list as a chain, and the Deals board reads its pipeline. The window is
+  the last 90 days. The read is cached under `crm:`. With the choice off, nothing draws.
+- **4f.** `crm_funnel` is in the dark pack `crm-funnel`, with the same rules as `crm-modules`
+  (`tool_packs.packs_on`, `hidden_packs`, `FOLLOWS`, `_tool_injection.FUNNEL_READS`). The tool reads the
+  route and nothing else. A stage name and a source name are fenced. The manifest row of
+  `/crm/reports/funnel/v2` is the tool. The row of `/dropped` stays exempt, because the chat says the
+  numbers and the screen opens the records. The parity ceiling stays 0.
 
 **Close of rung 4.** The owner's walk from §3 in the main org. The chat gives the same
 numbers as the screen.

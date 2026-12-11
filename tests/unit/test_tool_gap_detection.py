@@ -387,7 +387,7 @@ def test_the_categories_are_the_pack_families_and_other() -> None:
     """Decision 4: a Python test pins the set, and the CHECK holds the shape."""
     # FORGE-W4: less the pack that AGENT_CHAT_START_ORGS hides.
     assert tgp.categories() == (
-        *(s for s in SKILL_FAMILIES if s not in ("projects-agents", "crm-modules")), "other")  # CRX-1b: hidden off its flag
+        *(s for s in SKILL_FAMILIES if s not in ("projects-agents", "crm-modules", "crm-funnel")), "other")  # CRX-1b, CRX 4f: hidden off their flags
     shape = re.compile(r"[a-z0-9-]{1,40}")
     assert all(shape.fullmatch(c) for c in tgp.categories())
     assert "CHECK (category ~ '^[a-z0-9-]{1,40}$')" in _migration()

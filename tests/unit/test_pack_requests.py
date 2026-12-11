@@ -119,6 +119,7 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "crm_form_embed": ("embed a form on our pricing page", "how do I embed the form"),
     "crm_form_submissions": ("show today's form submissions",),
     "crm_form_targets": ("which crm fields can a web form fill",),
+    "crm_funnel": ("where do website leads drop off?",),
     "crm_get_form": ("show me the contact form",),
     "crm_list_forms": ("list my web forms",),
     "crm_new_form_link": ("give the lead form a new link",),

@@ -129,6 +129,7 @@
     "crm_new_form_link",
     "crm_delete_form",
     "crm_create_module",
-    "crm_add_module_record"
+    "crm_add_module_record",
+    "crm_funnel"
   ]
 }

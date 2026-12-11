@@ -172,10 +172,12 @@ _OWN_MODULES = (
 )
 
 #: CRX 4c (task 6059): the dark funnel of drop-offs, behind CRM_FUNNEL_ORGS.
+#: CRX 4f: the answer has the chat tool ``crm_funnel``. The list of the records of a drop is
+#: for the screen, and the chat says the numbers only.
 _FUNNEL = (
-    "CRX 4c: the dark funnel of drop-offs (crm_complete.md §7, 4c), with no UI. "
-    "No chat tool reaches it yet, because a turn has room for 110 tools. CRX 4f "
-    "adds crm_funnel, and moves both rows."
+    "CRX 4c: the dark list of the records that stopped at one step (crm_complete.md §7). "
+    "The screen opens it. The chat tool crm_funnel says the numbers of the funnel and "
+    "reads no record of a drop."
 )
 CRM = App(
     id="crm",
@@ -354,7 +356,7 @@ CRM = App(
         # The chat reads it through the `lead-pipelines` kind of crm_report.
         Route("GET", "/crm/reports/lead-pipelines", "crm_report", "A", off_door=_DOOR_READ),
         # CRX 4c (task 6059), dark behind CRM_FUNNEL_ORGS. 4f gives both a tool.
-        Route("GET", "/crm/reports/funnel/v2", "", "X", reason=_FUNNEL),
+        Route("GET", "/crm/reports/funnel/v2", "crm_funnel", "A", off_door=_DOOR_READ, sandbox=True),
         Route("GET", "/crm/reports/funnel/v2/dropped", "", "X", reason=_FUNNEL),
         # AH-4 (task 5135, navigation_shell.md §4.6.9a rule 10): the CRM Home
         # read. The chat reads it through the `home` kind of crm_report.

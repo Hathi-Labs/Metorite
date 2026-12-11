@@ -867,7 +867,7 @@ def test_the_pack_holds_the_two_writes_of_the_studio_owner() -> None:
     # WS-STU LOOK-4c-1 (task 5074): the look pack comes after the code pack.
     # STU-LOGO (task 5588): the logo pack comes after the look pack.
     # CRX-1b (task 2734): the dark crm-modules pack of the CRM owner comes after all of these.
-    assert sf.pack_slugs()[-19:-8] == ("studio", "studio-more", "studio-approvals", PACK,
+    assert sf.pack_slugs()[-20:-9] == ("studio", "studio-more", "studio-approvals", PACK,
                                       "studio-repair", "studio-apps", "studio-views",
                                       "studio-code", "studio-look", "studio-logo", "studio-share"), (
         "after studio, so the cap drops it first")

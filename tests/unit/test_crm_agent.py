@@ -217,7 +217,7 @@ def test_build_agents_constructs_one_native_maf_agent() -> None:
     # web forms (CRM-M10 S10b, task 5352), and the test submit of a form
     # (CRM-M10-UX-4, task 5014).
     # 11 + 2 + 5 + 6 + 6 + 3 + 3 + 8 + 7 + 5 + 5 + 5 + 5 + 7 + 1 + 2 = 81.
-    assert len(tools) == len(_M._TOOLS) == 81 + len(_T.CRM_TOOLS)
+    assert len(tools) == len(_M._TOOLS) == 82 + len(_T.CRM_TOOLS)
 
 
 def test_the_advertised_description_does_not_still_say_read_only() -> None:
@@ -285,6 +285,8 @@ def test_register_agent_tools_maps_names() -> None:
         "crm_test_form",
         # CRX-1b (task 2734): the modules that a company makes.
         "crm_create_module", "crm_add_module_record",
+        # CRX 4f (task 6059): the funnel of drop-offs, one read.
+        "crm_funnel",
     } | set(_T.CRM_TOOL_NAMES)
     assert all(reg[n] is getattr(_T, n) for n in _T.CRM_TOOL_NAMES)
     assert reg["search_crm"] is _M.search_crm
@@ -567,6 +569,8 @@ _INVOCATIONS: dict[str, Any] = {
     # CRX-1b (task 2734): the modules that a company makes.
     "crm_create_module": lambda: _M.crm_create_module("Event sign-ups"),
     "crm_add_module_record": lambda: _M.crm_add_module_record("Event sign-ups", "Asha"),
+    # CRX 4f (task 6059): the funnel of drop-offs, one read.
+    "crm_funnel": lambda: _M.crm_funnel("leads"),
     # CRM-C7: the shared read tools, one call each.
     "crm_list_records": lambda: _T.crm_list_records("deals", q="acme"),
     "crm_get_record": lambda: _T.crm_get_record("deals", _ID),
