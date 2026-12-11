@@ -99,7 +99,7 @@ describe("with the registry off, the page is the page it was", () => {
 
   it("adds the Library tab only while the registry is on", () => {
     expect(page).toContain('...(libraryOn ? ([["library", "Library", "FolderOpen"]] as const) : [])');
-    expect(page).toContain("actions={isMobile && !libraryOn ? undefined : tabs}");
+    expect(page).toContain("isMobile ? (libraryOn ? phoneLibrary : undefined) : tabs");
   });
 
   it("opens on the chats, as before, when the link asks for them", () => {

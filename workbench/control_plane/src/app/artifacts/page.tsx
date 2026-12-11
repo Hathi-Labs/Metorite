@@ -115,9 +115,25 @@ function ArtifactsInner() {
     </div>
   );
 
+  // On a phone the bottom bar holds Chats and Workspaces, so the top bar draws
+  // the Library tab alone, and only while the registry is on.
+  const phoneLibrary = (
+    <Button
+      variant={tab === "library" ? "secondary" : "ghost"}
+      size="sm"
+      icon="FolderOpen"
+      aria-pressed={tab === "library"}
+      onClick={() => pick("library")}
+    >
+      Library
+    </Button>
+  );
+
+  const barActions = isMobile ? (libraryOn ? phoneLibrary : undefined) : tabs;
+
   return (
     <div className="flex h-full flex-col" {...(DESIGN_REFRESH ? { "data-design-refresh": "artifacts" } : {})}>
-      <AppTopBar title="Artifacts" subtitle="The files your chats made" actions={isMobile && !libraryOn ? undefined : tabs} />
+      <AppTopBar title="Artifacts" subtitle="The files your chats made" actions={barActions} />
       <div className="min-h-0 flex-1">
         {tab === "library" ? (
           <Library initial={filtersFromParams((n) => params.get(n))} />

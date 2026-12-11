@@ -49,7 +49,7 @@ export const KIND_CHOICES: ReadonlyArray<readonly [string, string]> = [
   ["data", "Data"],
   ["html", "Web pages"],
   ["react", "Apps"],
-  ["image", "Images"],
+  ["image", "Pictures"],
   ["pdf", "PDF files"],
   ["code", "Code"],
   ["archive", "Archives"],

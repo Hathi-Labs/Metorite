@@ -6,17 +6,20 @@
  */
 import { NextRequest, NextResponse } from "next/server";
 import { GATEWAY_URL, gatewayHeaders, requireIdentity, gatewayFetch } from "@/lib/gateway";
+import { refuseUnsafePath } from "@/lib/gatewayPath";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(
   _req: NextRequest,
-  ctx: { params: Promise<{ id: string }> },
+  { params }: { params: Promise<{ id: string }> },
 ): Promise<NextResponse> {
   const me = await requireIdentity();
   if (me instanceof NextResponse) return me;
-  const { id } = await ctx.params;
   try {
+    const { id } = await params;
+    const refused = refuseUnsafePath([id]);
+    if (refused) return refused;
     const res = await gatewayFetch(`${GATEWAY_URL}/artifacts/${encodeURIComponent(id)}/content`, {
       headers: await gatewayHeaders(),
       signal: AbortSignal.timeout(30_000),
