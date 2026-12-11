@@ -4,7 +4,7 @@ Spec: ``project-docs/specs/calendar_events_reminders.md`` §8.1a point 5 and the
 §10 row CE-10i-1. Decision: D267. Migration 681 adds the generated column
 ``integration_connections.account_key`` and the unique index
 ``integration_connections_account_live_idx`` on the old five parts plus the key.
-Migration 707 (CE-10i-2, task 5924) dropped the old 5-part index.
+Migration 712 (CE-10i-2, task 5924) dropped the old 5-part index.
 ``test_calendar_multi_account_r8.py`` holds the tests of that contract.
 
 What this proves on a REAL Postgres, as the non-privileged app role (no
