@@ -243,6 +243,28 @@ def datasets_allowed(organization_id: Any) -> bool:
     return "*" in listed or org in listed
 
 
+def subagent_data_tools_allowed(organization_id: Any) -> bool:
+    """True when ``SUBAGENT_DATA_TOOLS_ORGS`` holds the org, or holds ``*``.
+    Default OFF. DATA-3b-1 (task 5416, ``datasets.md`` §9).
+
+    THE reader of the flag. On, a spawn job may name ``data_query``, and the
+    worker attaches it with the parent's org, member and folded check
+    (``orchestrator._tool_injection``). It never opens ``data_fetch``. It reads
+    ``get_settings()`` on each call, so a flag reload applies a change with no
+    restart. No org is False, and a fault reads as off. Any value other than
+    empty is OWNER-ONLY (``work_plan.md`` §6 D4).
+    """
+    org = str(organization_id or "").strip().lower()
+    if not org:
+        return False
+    try:
+        raw = str(getattr(get_settings(), "subagent_data_tools_orgs", "") or "")
+    except Exception:
+        return False
+    listed = {p.strip().lower() for p in raw.split(",") if p.strip()}
+    return "*" in listed or org in listed
+
+
 def is_handle(value: Any) -> bool:
     """True for a string of the shape ``dset_<32 hex>``."""
     return isinstance(value, str) and bool(_HANDLE_RE.fullmatch(value))
@@ -918,5 +940,6 @@ __all__ = [
     "quota_text",
     "read_rows",
     "read_set",
+    "subagent_data_tools_allowed",
     "sweep_org",
 ]

@@ -157,6 +157,8 @@ EXPECTED_ROUTES: tuple[tuple[str, str], ...] = (
     ("POST", "/studio/packages/{package_id}/objects/{object_name}/import/preview"),
     # WS-STU D13b, the file of one record.
     ("GET", "/studio/packages/{package_id}/objects/{object_name}/records/{record_id}/files/{file_id}"),
+    # STU-FILE slice 2, the upload of a file to a file field.
+    ("POST", "/studio/packages/{package_id}/objects/{object_name}/files"),
     ("POST", "/studio/packages/{package_id}/versions"),
     ("GET", "/studio/packages/{package_id}/versions"),
     ("GET", "/studio/packages/{package_id}/versions/{version}"),

@@ -21,6 +21,7 @@ What it fences:
    WhatsApp link or reply code, and it closes each open WhatsApp act
    (LD-8c). Step 6 also matches ``p256dh``, ``auth`` (the whole name only),
    ``code_hash``, ``encryption_key`` and ``token`` (a part of a name).
+8. It leaves no message, no import and no reader of a team chat (TC-2a).
 """
 
 from __future__ import annotations
@@ -296,6 +297,39 @@ def test_the_push_subscriptions_are_emptied(clone) -> None:
     assert res.returncode == 0, res.stdout + res.stderr
     with clone.connect() as c:
         assert c.execute(text("SELECT count(*) FROM push_subscriptions")).scalar_one() == 0
+
+
+def test_the_team_chats_are_emptied(clone) -> None:
+    """TC-2a (task 6036). The copy goes to a developer's PC, and only the
+    people whom an admin named may read a group. So no message leaves, in a
+    kept organization too. The channel row stays. Mutation: drop one DELETE
+    in ``minimise.sql``, and its count reads 1."""
+    tables = ("team_channel_messages", "team_channel_imports", "team_channel_readers")
+    with clone.begin() as c:
+        cid = c.execute(text(
+            "INSERT INTO team_channels (organization_id, kind, provider_id, title, created_by) "
+            "VALUES (:o, 'whatsapp_group', 'import:tc2a', 'Sales', 'a@h3rls.test') RETURNING id"),
+            {"o": clone.org_a}).scalar_one()
+        seed = {"o": clone.org_a, "c": cid}
+        c.execute(text(
+            "INSERT INTO team_channel_messages (organization_id, channel_id, source, "
+            "source_key, sent_at, kind, body) VALUES (:o, :c, 'export', 'k1', now(), 'text', "
+            "'a private word')"), seed)
+        c.execute(text(
+            "INSERT INTO team_channel_imports (organization_id, channel_id, imported_by, tz) "
+            "VALUES (:o, :c, 'a@h3rls.test', 'UTC')"), seed)
+        c.execute(text(
+            "INSERT INTO team_channel_readers (organization_id, channel_id, user_id, added_by) "
+            "SELECT :o, :c, id, 'a@h3rls.test' FROM app_user WHERE organization_id = :o LIMIT 1"),
+            seed)
+        for table in tables:
+            assert c.execute(text(f"SELECT count(*) FROM {table}")).scalar_one() == 1, table
+    res = _run(clone, "h3rls-a")
+    assert res.returncode == 0, res.stdout + res.stderr
+    with clone.connect() as c:
+        left = {t: c.execute(text(f"SELECT count(*) FROM {t}")).scalar_one() for t in tables}
+        assert left == dict.fromkeys(tables, 0), left
+        assert c.execute(text("SELECT count(*) FROM team_channels")).scalar_one() == 1
 
 
 def test_the_plugin_auth_and_the_code_hashes_are_blanked(clone) -> None:

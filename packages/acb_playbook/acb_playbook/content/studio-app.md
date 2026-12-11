@@ -94,6 +94,7 @@ Import each part from `@cc/ui/blocks`. Never write your own button, input, table
 4. A write waits for the viewer to approve it. Send the record in `data`: `door.run("object:visit.create", {data: {...}})`, `door.run("object:visit.update", {id, data: {...}})` and `door.run("object:visit.delete", {id})`. Read the rows again after a write.
 5. Put no token, key, password or database address in any file.
 6. For a local preview and for unit tests, use `mock/door.ts` with the rows in `samples/`. Pass it `kit.json`: `installMockDoor({visit: rows}, globalThis, kit)`. Then it takes the writes that the real door of your organization takes. The mock door answers in memory only.
+7. A `file` field holds `{id}`, the id of a stored file. Never put a `File` in the args of `door.run`.
 
 ## The guardrails
 

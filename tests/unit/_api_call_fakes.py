@@ -350,7 +350,24 @@ def hermetic(monkeypatch: Any, *, wire: Wire | None = None) -> tuple[Rows, Wire,
     rows.put(ORG_A, credential())
     raw = FakeRedis()
     use_redis(monkeypatch, raw)
+    no_waits(monkeypatch)
     return rows, use_wire(monkeypatch, wire or Wire()), raw
+
+
+def no_waits(monkeypatch: Any) -> list[float]:
+    """The wait before the second try of a read (task 6024) takes no time, and
+    the clock of the seam still moves by it. Returns each wait."""
+    from gateway.connections import api_egress
+
+    waits: list[float] = []
+
+    async def _sleep(seconds: float) -> None:
+        waits.append(seconds)
+
+    monkeypatch.setattr(api_egress, "_sleep", _sleep, raising=False)
+    monkeypatch.setattr(api_egress, "_stagger", lambda: 0.0, raising=False)
+    monkeypatch.setattr(api_egress, "_monotonic", lambda: 1000.0 + sum(waits), raising=False)
+    return waits
 
 
 async def call(who: Any, method: str, path: str, *, body: Any = None,

@@ -411,7 +411,9 @@ class TestTheMembersList:
             "requested_scopes", "ceiling_scopes",
             # EA-19c (spec §10.9): the kind of the credential, and the
             # address and the mark of a box.
-            "credential", "last_seen_addr", "addr_changed_at"}
+            "credential", "last_seen_addr", "addr_changed_at",
+            # FORGE-W3: the name of the place, and when an agent starts there.
+            "place"}
         assert row["credential"] == "oauth"
         assert row["last_seen_addr"] is None and row["addr_changed_at"] is None
         assert row["left_out_projects"] == []
@@ -420,6 +422,9 @@ class TestTheMembersList:
         assert row["include_personal"] is False
         assert row["requested_scopes"] is None, "a seeded row from before EA-17a"
         assert row["ceiling_scopes"] == ["projects:read"]
+        assert set(row["place"]) == {
+            "name", "detail", "starts", "starts_text", "offer", "order"}
+        assert row["place"]["offer"] is False, "a read-only sign-in starts nothing"
 
     async def test_a_row_carries_its_left_out_list(self, live):
         # EA-17b: a screen must not claim more reach than the agent has.

@@ -8,6 +8,8 @@
  *   - match the entry with its case -> "the name of the view finds screens/<Name>.tsx in any case".
  *   - drop the old shape -> "the old shape screens/<name>/index.tsx still draws".
  *   - answer ok with no entry -> "a version with no file of the screen is missing".
+ *   - drop the screen that shows while a new read runs (`nextScreen` gives null) -> "keeps the screen that shows".
+ *   - make a new object for equal files (`nextScreen`) -> "files that did not change keep the same object".
  *   - break the fixture that `test_studio_self_install_r8.py` publishes -> "the Mira fixture ... compiles".
  */
 import { readFileSync } from "node:fs";
@@ -19,7 +21,9 @@ import { describe, expect, it } from "vitest";
 
 import { STUDIO_CODE_ERRORS } from "./codeErrors";
 import { compileWithEsbuild } from "./screenCompile";
-import { SCREEN_READ_FAILED, loadScreen, screenCacheKey, screenSource, screenUrl } from "./screenFiles";
+import {
+  SCREEN_READ_FAILED, type HeldScreen, type ScreenLoad, liveScreenVersion, loadScreen, nextScreen, screenCacheKey, screenSource, screenText, screenUrl,
+} from "./screenFiles";
 
 const FILES = {
   "screens/kiosk/index.tsx": "export default () => null",
@@ -62,6 +66,38 @@ describe("screenCacheKey", () => {
   it("changes with the draft files sha, so a screen written after the mount reads again", () => {
     expect(screenCacheKey("p1", "owner", "main", "aa")).not.toBe(screenCacheKey("p1", "owner", "main", "bb"));
     expect(screenCacheKey("p1", "owner", "main", null)).toBe(screenCacheKey("p1", "owner", "main"));
+  });
+});
+
+describe("the screen of a live app after a publish", () => {
+  const ok = (code: string): ScreenLoad => ({ kind: "ok", entry: "screens/App.tsx", files: { "screens/App.tsx": code } });
+  const step = (prev: HeldScreen | null, load: ScreenLoad | undefined, of = "owner:p1:app") => nextScreen(prev, of, load, screenText(load));
+
+  it("has one cache key for each published version, and none of them is the key of a draft", () => {
+    const key = (v: number | undefined) => screenCacheKey("p1", "owner", "app", liveScreenVersion(v));
+    expect(key(2)).not.toBe(key(3));
+    expect(key(2)).toBe(key(2));
+    expect(key(undefined)).toBe(screenCacheKey("p1", "owner", "app", null));
+  });
+
+  it("keeps the screen that shows while the files of the new version load, and when they fail", () => {
+    const old = step(null, ok("one"));
+    expect(step(old, undefined)).toBe(old);
+    expect(step(old, { kind: "failed", message: "no" })).toBe(old);
+  });
+
+  it("files that did not change keep the same object, so the frame does not mount again", () => {
+    const old = step(null, ok("one"));
+    expect(step(old, ok("one"))).toBe(old);
+  });
+
+  it("new files replace the screen, and a screen that went away leaves", () => {
+    const old = step(null, ok("one"));
+    expect(step(old, ok("two"))?.source.files["screens/App.tsx"]).toBe("two");
+    expect(step(old, { kind: "missing" })).toBeNull();
+    expect(step(old, { kind: "off" })).toBeNull();
+    // The screen of another app never shows while this one loads.
+    expect(step(old, undefined, "owner:p2:app")).toBeNull();
   });
 });
 

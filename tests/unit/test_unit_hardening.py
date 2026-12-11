@@ -974,3 +974,49 @@ def test_the_operator_console_unit_is_a_repo_file() -> None:
     assert "ExecStart=/usr/bin/npm start" in keys
     assert "EnvironmentFile=/opt/acb/app/workbench/operator_console/.env.local" in keys
     assert _last_value(unit, "NoNewPrivileges") == "yes"
+
+
+# ── Task 5675: the memory cap of acb-customer-console ─────────────────────
+#
+# The Console grew to 5.8 GB on a 7.9 GB box with MemoryMax=infinity. Its
+# drop-in 60-memory.conf caps it. `_last_value` reads the value that systemd
+# uses, across the unit and its drop-ins in name order, so a later drop-in
+# that lifts the cap fails here too.
+
+CONSOLE_UNIT = UNITS / "acb-customer-console.service"
+CONSOLE_MEMORY_CONF = UNITS / "acb-customer-console.service.d" / "60-memory.conf"
+
+
+def _bytes(value: str | None) -> int | None:
+    units = {"K": 1024, "M": 1024 ** 2, "G": 1024 ** 3, "T": 1024 ** 4}
+    if value is None or value in ("infinity", ""):
+        return None
+    if value[-1].upper() in units:
+        return int(value[:-1]) * units[value[-1].upper()]
+    return int(value)
+
+
+def test_the_console_has_a_memory_cap() -> None:
+    """Mutation: drop MemoryMax from 60-memory.conf, or set it to infinity,
+    and this goes red."""
+    high = _bytes(_last_value(CONSOLE_UNIT, "MemoryHigh"))
+    cap = _bytes(_last_value(CONSOLE_UNIT, "MemoryMax"))
+    assert cap == 2 * 1024 ** 3, _last_value(CONSOLE_UNIT, "MemoryMax")
+    # Review P2 (task 5675): no swap, so MemoryHigh sits close under the wall.
+    # A low MemoryHigh throttles a leak for hours before the clean restart.
+    assert high == 1900 * 1024 ** 2, _last_value(CONSOLE_UNIT, "MemoryHigh")
+    assert cap * 9 // 10 <= high < cap
+    assert _last_value(CONSOLE_UNIT, "MemoryAccounting") == "yes"
+    # The wall stops the unit, and systemd starts it again.
+    assert _last_value(CONSOLE_UNIT, "Restart") == "always"
+
+
+def test_the_console_memory_cap_is_on_the_install_path() -> None:
+    """install_dropins installs every *.service.d/*.conf but a 90-* name,
+    then runs daemon-reload. So the cap must be such a file."""
+    assert CONSOLE_MEMORY_CONF.is_file()
+    assert not CONSOLE_MEMORY_CONF.name.startswith("90-")
+    assert _conf_lines(CONSOLE_MEMORY_CONF)[0] == "[Service]"
+    fn = _function("install_dropins")
+    assert '"$src"/*.service.d' in fn and '"$d"/*.conf' in fn
+    assert "sudo systemctl daemon-reload" in fn
