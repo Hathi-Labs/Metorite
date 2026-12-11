@@ -393,7 +393,9 @@ async def _no_mirror(db: Any) -> None:
 
 
 @router.get("/bulk/fields/{entity}", response_model=BulkFields, dependencies=_ADMIN)
-async def bulk_fields(entity: str) -> BulkFields:
+async def bulk_fields(
+    entity: str, _user: UserContext = Depends(get_current_user),
+) -> BulkFields:
     slug = _entity(entity).slug
     async with _tenant_session() as db:
         await _no_mirror(db)
@@ -430,13 +432,17 @@ async def make_bulk(
 
 
 @router.get("/bulk/{run_id}", response_model=BulkOut, dependencies=_ADMIN)
-async def get_bulk(run_id: str) -> BulkOut:
+async def get_bulk(
+    run_id: str, _user: UserContext = Depends(get_current_user),
+) -> BulkOut:
     async with _tenant_session() as db:
         return await _out(db, await _run(db, run_id))
 
 
 @router.delete("/bulk/{run_id}", status_code=204, dependencies=_ADMIN)
-async def remove_bulk(run_id: str) -> Response:
+async def remove_bulk(
+    run_id: str, _user: UserContext = Depends(get_current_user),
+) -> Response:
     """Remove a draft. One that started stays, for its Undo."""
     async with _tenant_session() as db:
         if (await _run(db, run_id, lock=True)).state != "draft":
@@ -448,7 +454,9 @@ async def remove_bulk(run_id: str) -> Response:
 
 
 @router.post("/bulk/{run_id}/start", response_model=BulkOut, dependencies=_ADMIN)
-async def start_bulk(run_id: str) -> BulkOut:
+async def start_bulk(
+    run_id: str, _user: UserContext = Depends(get_current_user),
+) -> BulkOut:
     """Start a draft, or go on with one that paused. A second call changes nothing."""
     async with _tenant_session() as db:
         await _no_mirror(db)
@@ -468,7 +476,9 @@ async def start_bulk(run_id: str) -> BulkOut:
 
 
 @router.post("/bulk/{run_id}/stop", response_model=BulkOut, dependencies=_ADMIN)
-async def stop_bulk(run_id: str) -> BulkOut:
+async def stop_bulk(
+    run_id: str, _user: UserContext = Depends(get_current_user),
+) -> BulkOut:
     """End a running one. The records that it changed stay, and Undo is offered."""
     async with _tenant_session() as db:
         run = await _run(db, run_id, lock=True)
