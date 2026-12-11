@@ -85,6 +85,16 @@ _PAIR = re.compile(
     r"(?i)([\w.-]{0,40}(?:" + _SECRET_WORDS + r")[\w.-]{0,40}[\"']?)(\s{0,5}[=:]\s{0,5})"
     r"(\"[^\"]*\"|'[^']*'|[^\s,;&}]+)"
 )
+#: An Authorization header keeps no part of its value, scheme word included.
+_AUTH_HEADER = re.compile(r"(?i)\bauthorization\s*[=:]\s*[^\n,;]+")
+#: A password may hold spaces, so it takes the rest of the line.
+_PASSWORD = re.compile(r"(?i)\b(pass(?:word|wd)?|pwd)\b(\s*[=:]\s*)[^\n]*")
+#: A secret word and its value with no ``=`` or ``:``, for example "setup key abc123".
+_WORD_VALUE = re.compile(
+    r"(?i)\b(setup[\s_-]?key|api[\s_-]?key|token|secret)\b(\s+(?:is\s+)?)(?!\[redacted\])\S*\d\S*"
+)
+#: A JWT of any length: its header always starts with ``eyJ``.
+_JWT = re.compile(r"\beyJ[\w-]*\.[\w-]*\.[\w-]*")
 _SHORT_K = re.compile(r"(?i)\bk\s*=\s*[^\s,;&}]+")
 _ENCODED_K = re.compile(r"(?i)(?:\?|%3F|&|%26)k(?:=|%3D)\S*")
 #: A user code after one of its words, in any letter case, with or without the dash.
@@ -132,6 +142,10 @@ def redact_line(line: str, company_names: Iterable[str] = ()) -> str:
     text = _BEARER.sub(lambda m: f"{m.group(1)} {HIDDEN}", text)
     text = _ENCODED_K.sub("?k=" + HIDDEN, text)
     text = _QUERY.sub("?" + HIDDEN, text)
+    text = _AUTH_HEADER.sub("Authorization: " + HIDDEN, text)
+    text = _PASSWORD.sub(_hide_pair, text)
+    text = _JWT.sub(HIDDEN, text)
+    text = _WORD_VALUE.sub(_hide_pair, text)
     text = _PAIR.sub(_hide_pair, text)
     text = _SHORT_K.sub("k=" + HIDDEN, text)
     text = _USER_CODE.sub(HIDDEN, text)

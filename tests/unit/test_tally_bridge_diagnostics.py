@@ -10,6 +10,7 @@ from __future__ import annotations
 import inspect
 import json
 import logging
+import re
 import shutil
 import subprocess
 import sys
@@ -633,3 +634,32 @@ def test_the_tail_keeps_no_traceback_line_of_an_allowed_logger(tmp_path):
     )
     got = diagnostics.tail_lines(log, 20)
     assert len(got) == 2 and all("Sharma" not in x and "Traceback" not in x for x in got)
+
+
+# ── The verifier's leaks (task 5878): each scrub step stands alone ──────────
+LEAK_CASES = [
+    ("Authorization: Token abcdef123", "abcdef123"),
+    ("Authorization: Basic dXNlcjpwYXNz", "dXNlcjpwYXNz"),
+    ("password=my secret pass", "secret pass"),
+    ("password: hunter two", "hunter two"),
+    ("the setup key is abc123xyz", "abc123xyz"),
+    ("SetupKey abc123xyz", "abc123xyz"),
+    ("token is abc123xyz", "abc123xyz"),
+    ("sent Bearer abc123def", "abc123def"),
+    ("jwt eyJhbGci.eyJzdWIi.abcdefgh", "eyJzdWIi"),
+]
+
+
+@pytest.mark.parametrize(("line", "secret"), LEAK_CASES)
+def test_each_leak_case_is_scrubbed(line: str, secret: str) -> None:
+    assert secret not in diagnostics.redact_line(line)
+
+
+@pytest.mark.parametrize(("line", "secret"), LEAK_CASES)
+def test_each_leak_case_is_scrubbed_without_the_second_guard(
+    line: str, secret: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The scrub steps alone must remove the secret: the drop-the-line guard
+    may not carry them (a mutation of one step used to pass every test)."""
+    monkeypatch.setattr(diagnostics, "_SUSPICIOUS", re.compile(r"(?!x)x"))
+    assert secret not in diagnostics.redact_line(line)
