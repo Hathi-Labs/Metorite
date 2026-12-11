@@ -978,7 +978,13 @@ The instructions for an agent say: attach each file that you made for a person, 
 - **Done when.** R8: an agent that calls the start of a fix gets 403. An item with an unknown source counts as outside. A claim of a fix from a connection with a mail scope, with two projects or with personal tasks gets 403. After two failed fixes, a start without a comment gets 409.
 - **Verify.** `uv run pytest tests/unit/test_forge_fix_r8.py tests/unit/test_projects_intake_attach_r8.py -q`
 - **Fence.** `test_forge_fix_r8.py` (new), with one case for each rule, red first.
-- **Status (2026-12-11).** B4 and B8 are built, dark behind `FORGE_FIX_ORGS` (empty by default), with no migration. The owner answer 1f941df0 on task 5965 narrowed the first slice to these two rules. B1, B2 and B9 are still open. `agent_run_starts.check_fix_claim` refuses an agent claim of a task with an open fix order with 403 `fix_needs_pinned_connection`. The connection must be a box connection with `projects:read` and `projects:write` only. Its one pin must be the project of the task, and it must have no personal tasks. A claim with no `start_order` gets the same check. A pin of the parent project is outside the pin. A claim by a person is as before. The edge has no fixed text for the new code yet. Fence: `test_forge_fix_r8.py`.
+- **Status (2026-12-11).** B4 and B8 are built, dark behind `FORGE_FIX_ORGS` (empty by default), with no migration. The owner answer 1f941df0 on task 5965 narrowed the first slice to these two rules. B1, B2 and B9 are still open.
+
+  `agent_run_starts.check_fix_claim` refuses an agent call on a task with an open fix order with 403 `fix_needs_pinned_connection`. Each door that gives an agent a run calls it. The doors are the claim, the gate `agent_runs._gate_task` and an activity of an agent. The gate holds a start, an adoption and a takeover after the lease. A claim with no `start_order` gets the same check. A person's call is as before, and the edge has a fixed text for the code.
+
+  The connection must be a box connection with `projects:read` and `projects:write` only. Its one pin must be the project of the task, and it must have no personal tasks. A pin of the parent project is outside the pin.
+
+  A pin also reaches each child project (`core._AGENT_REACH_SQL`). So each child project of the task's project must be in `left_out_projects` of the connection, else the call gets the 403. This choice fails closed, and the owner may relax it. Fence: `test_forge_fix_r8.py`.
 
 **FORGE-13 · The clean room.**
 - **Scope.** B5 and B6. First read the official page of each CLI for one hour. Find its sandbox, and its setting for one MCP connection. Then build the clean-room part of the adapter.

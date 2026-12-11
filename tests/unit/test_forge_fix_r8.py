@@ -151,6 +151,21 @@ class TestTheShape:
     def test_the_rule_of_the_connection(self, over, ok) -> None:
         assert forge_checks.fix_connection_ok(_row(**over), "p1") is ok
 
+    @pytest.mark.parametrize(
+        ("left_out", "children", "ok"),
+        [
+            ([], [], True),
+            ([], ["c1"], False),
+            (["c1"], ["c1"], True),
+            (["c1"], ["c1", "c2"], False),
+            (["c1", "c2"], ["c1", "c2"], True),
+        ],
+    )
+    def test_a_child_project_must_be_left_out(self, left_out, children, ok) -> None:
+        """A pin reaches each child project (``core._AGENT_REACH_SQL``)."""
+        row = _row(left_out_projects=left_out)
+        assert forge_checks.fix_connection_ok(row, "p1", children) is ok
+
     def test_no_connection_row_refuses(self) -> None:
         assert forge_checks.fix_connection_ok(None, "p1") is False
 
@@ -165,23 +180,52 @@ class TestTheShape:
 # B8: a structural fence
 # ═══════════════════════════════════════════════════════════════════════════
 
-#: The Forge modules. A new Forge module joins this list.
+#: The Forge modules by name. The globs below add each ``forge*.py`` and
+#: ``foreman*.py`` file of the gateway and the Foreman.
 FORGE_FILES: tuple[str, ...] = (
     "apps/services/gateway/gateway/routes/projects/agent_run_starts.py",
     "apps/services/gateway/gateway/routes/projects/forge_checks.py",
     "apps/services/gateway/gateway/routes/foreman_sync.py",
 )
+#: The files that import a Forge module. Each one is scanned too. A new
+#: importer must join this list, else
+#: ``test_each_importer_of_a_forge_module_is_scanned`` fails.
+FORGE_IMPORTERS: tuple[str, ...] = (
+    "apps/services/gateway/gateway/routes/agent_access.py",
+    "apps/services/gateway/gateway/routes/projects/__init__.py",
+    "apps/services/gateway/gateway/routes/projects/agent_runs.py",
+    "apps/services/gateway/gateway/routes/projects/tasks.py",
+)
+FORGE_GLOBS: tuple[tuple[str, str], ...] = (
+    ("apps/services/gateway", "forge*.py"),
+    ("apps/services/gateway", "foreman*.py"),
+    ("apps/connectors/foreman", "forge*.py"),
+    ("apps/connectors/foreman", "foreman*.py"),
+)
 FORGE_TREES: tuple[str, ...] = ("apps/connectors/foreman",)
 _SOURCE_SUFFIXES = (".py", ".mjs", ".js", ".cjs", ".ts", ".sh", ".json")
+#: The trees where an import of a Forge module may sit.
+_IMPORT_TREES: tuple[str, ...] = ("apps", "packages")
+#: An import of ``agent_run_starts`` or ``forge_checks``, in each Python form.
+_FORGE_IMPORT = re.compile(
+    r"^\s*(?:from\s+\S*\b(?:agent_run_starts|forge_checks)\b\S*\s+import\b"
+    r"|from\s+\S+\s+import\s+(?:\(\s*)?(?:[\w\s,]*\b)?(?:agent_run_starts|forge_checks)\b"
+    r"|import\s+\S*\b(?:agent_run_starts|forge_checks)\b)",
+    re.MULTILINE,
+)
 
-#: The calls of the merge of GitHub: the CLI, the REST path, the GraphQL
-#: mutations and the Octokit call.
+#: The calls of the merge of GitHub: the CLI (one string or split argv), the
+#: REST path (also built from a pulls URL), the GraphQL mutations and the
+#: Octokit call.
 MERGE_CALLS: tuple[re.Pattern[str], ...] = tuple(
     re.compile(p, re.IGNORECASE)
     for p in (
         r"\bgh\s+pr\s+merge\b",
         r"['\"`]pr['\"`]\s*,\s*['\"`]merge['\"`]",
+        r"['\"`]gh['\"`]\s*,\s*\[?\s*['\"`]pr['\"`]\s*,[^\]\n]*['\"`]merge['\"`]",
         r"pulls/[^\s'\"`]*/merge\b",
+        r"pulls[^\n]{0,80}['\"`]/merge['\"`]",
+        r"['\"`]/merge['\"`][^\n]{0,80}pulls",
         r"\bmergePullRequest\b",
         r"\benablePullRequestAutoMerge\b",
         r"\bmerge_pull_request\b",
@@ -192,25 +236,57 @@ MERGE_CALLS: tuple[re.Pattern[str], ...] = tuple(
 
 
 def _forge_sources() -> list[Path]:
-    found = [ROOT / f for f in FORGE_FILES]
+    found = {ROOT / f for f in (*FORGE_FILES, *FORGE_IMPORTERS)}
+    for base, pattern in FORGE_GLOBS:
+        found.update(p for p in (ROOT / base).rglob(pattern) if "node_modules" not in p.parts)
     for tree in FORGE_TREES:
-        found.extend(
-            sorted(
-                p
-                for p in (ROOT / tree).rglob("*")
-                if p.is_file() and p.suffix in _SOURCE_SUFFIXES and "node_modules" not in p.parts
-            )
+        found.update(
+            p
+            for p in (ROOT / tree).rglob("*")
+            if p.is_file() and p.suffix in _SOURCE_SUFFIXES and "node_modules" not in p.parts
         )
-    return found
+    return sorted(found)
+
+
+def _importers() -> list[Path]:
+    """Each Python file outside the tests that imports a Forge module."""
+    hits = []
+    for tree in _IMPORT_TREES:
+        for path in (ROOT / tree).rglob("*.py"):
+            if "node_modules" in path.parts or ".venv" in path.parts:
+                continue
+            if _FORGE_IMPORT.search(path.read_text(encoding="utf-8", errors="replace")):
+                hits.append(path)
+    return sorted(hits)
 
 
 class TestNothingMerges:
     """§9 rule B8. No module of the Forge calls the merge of GitHub."""
 
     def test_the_forge_modules_exist(self) -> None:
-        for name in FORGE_FILES:
+        for name in (*FORGE_FILES, *FORGE_IMPORTERS):
             assert (ROOT / name).is_file(), name
         assert any(p.suffix == ".mjs" for p in _forge_sources()), "the Foreman moved"
+
+    def test_each_importer_of_a_forge_module_is_scanned(self) -> None:
+        importers = _importers()
+        assert len(importers) >= 5, importers
+        scanned = set(_forge_sources())
+        missing = [str(p.relative_to(ROOT)) for p in importers if p not in scanned]
+        assert missing == [], "Add each importer to FORGE_IMPORTERS (B8):\n" + "\n".join(missing)
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            "from gateway.routes.projects import agent_run_starts as forge",
+            "from gateway.routes.projects.forge_checks import CLI_KEY_PATTERN",
+            "    from gateway.routes.projects import forge_checks",
+            "import gateway.routes.projects.agent_run_starts",
+            "from gateway.routes.projects import (\n    agent_runs, forge_checks)",
+        ],
+    )
+    def test_the_import_pattern_sees_each_form(self, line) -> None:
+        assert _FORGE_IMPORT.search(line), line
 
     def test_no_forge_module_calls_the_merge_of_github(self) -> None:
         hits = []
@@ -231,6 +307,10 @@ class TestNothingMerges:
             "`/repos/${o}/pulls/${n}/merge`",
             "mutation { mergePullRequest(input: $i) { x } }",
             "octokit.pulls.merge({ owner })",
+            "execFile('gh', ['pr', '--repo', r, 'merge', n])",
+            'subprocess.run(["gh", "pr", "merge", str(n)])',
+            "fetch(`${pullsUrl}` + '/merge', { method: 'PUT' })",
+            "url = '/merge'; put(pulls_url + url)",
         ],
     )
     def test_the_patterns_see_each_call(self, call) -> None:
@@ -250,6 +330,7 @@ def _box(
     pins: list[str],
     personal: bool = False,
     credential: str = "box",
+    left_out: list[str] | None = None,
 ) -> str:
     """One connection of Alice, with the fields of ``create_box_connection``."""
     with p.admin_engine.begin() as c:
@@ -258,9 +339,10 @@ def _box(
                 text(
                     "INSERT INTO agent_connection (organization_id, member_email, client_id,"
                     " client_name, client_origin, scopes, pinned_projects, include_personal,"
-                    " credential, expires_at) VALUES (CAST(:o AS uuid), :m, :client, 'Fix box',"
-                    " :origin, CAST(:s AS text[]), CAST(:pins AS uuid[]), :personal, :cred,"
-                    " now() + interval '1 day') RETURNING id"
+                    " left_out_projects, credential, expires_at) VALUES (CAST(:o AS uuid), :m,"
+                    " :client, 'Fix box', :origin, CAST(:s AS text[]), CAST(:pins AS uuid[]),"
+                    " :personal, CAST(:left AS uuid[]), :cred, now() + interval '1 day')"
+                    " RETURNING id"
                 ),
                 {
                     "o": org,
@@ -271,6 +353,7 @@ def _box(
                     "pins": pins,
                     "personal": personal,
                     "cred": credential,
+                    "left": left_out or [],
                 },
             ).scalar()
         )
@@ -552,3 +635,179 @@ class TestTheClaimOfAFix:
             got = await _claim(call, f.alice, task)
         assert got.status_code == 200, got.text
         assert got.json()["agent_run_id"] is None
+
+
+def _both() -> list[str]:
+    return [agent_oauth.PROJECTS_READ, agent_oauth.PROJECTS_WRITE]
+
+
+def _child_of(f: Any, project: str) -> str:
+    child = _new_project(f.p, f.org)
+    with f.p.admin_engine.begin() as c:
+        c.execute(
+            text(
+                "UPDATE pm_projects SET parent_project_id = CAST(:p AS uuid)"
+                " WHERE id = CAST(:c AS uuid)"
+            ),
+            {"p": project, "c": child},
+        )
+    return child
+
+
+def _run_row(f: Any, run: str) -> Any:
+    return _rows(
+        f.p,
+        "SELECT status, connection_id, session_key FROM pm_agent_runs WHERE id = CAST(:r AS uuid)",
+        r=run,
+    )[0]
+
+
+def _age(f: Any, run: str) -> None:
+    """The lease of *run* ended a day ago: its life clock is old."""
+    with f.p.admin_engine.begin() as c:
+        c.execute(
+            text(
+                "UPDATE pm_agent_runs SET last_activity_at = now() - interval '1 day',"
+                " last_signal_at = NULL, last_agent_activity_at = now() - interval '1 day'"
+                " WHERE id = CAST(:r AS uuid)"
+            ),
+            {"r": run},
+        )
+
+
+@_DB_GATE
+class TestTheReachOfAPin:
+    """Fix round, finding 2. A pin reaches each child project
+    (``core._AGENT_REACH_SQL``). So a child must be in ``left_out_projects``.
+    The rule fails closed, and the owner may relax it."""
+
+    @pytest.mark.parametrize("left_out", [False, True])
+    async def test_a_child_project_must_be_left_out(self, f, left_out) -> None:
+        task = _task(f)
+        project = _project_of(f.p, task)
+        child = _child_of(f, project)
+        conn = _box(
+            f.p, f.org, scopes=_both(), pins=[project], left_out=[child] if left_out else []
+        )
+        async with _session(f.p) as call:
+            run, order = await _fix(f, call, task)
+            got = await _claim(call, _caller(f, conn, [project]), task, order)
+        if left_out:
+            assert got.status_code == 200, got.text
+            assert got.json()["agent_run_id"] == run
+        else:
+            _refused(got)
+            _held_by_seat(f, run)
+
+
+@_DB_GATE
+class TestTheOtherDoors:
+    """Fix round, finding 1. Each door that gives an agent a run checks B4."""
+
+    @pytest.mark.parametrize("who", ["seat", "work"])
+    async def test_an_agent_start_on_a_fix_task_gets_403(self, f, who) -> None:
+        task = _task(f)
+        conn = f.seat if who == "seat" else f.work
+        async with _session(f.p) as call:
+            run, _order = await _fix(f, call, task)
+            got = await call(_caller(f, conn), "POST", f"/projects/tasks/{task}/agent-runs", {})
+        _refused(got)
+        _held_by_seat(f, run)
+        assert (
+            len(_rows(f.p, "SELECT 1 FROM pm_agent_runs WHERE task_id = CAST(:t AS uuid)", t=task))
+            == 1
+        )
+
+    async def test_an_agent_start_with_the_flag_off_is_as_before(self, f, monkeypatch) -> None:
+        """The seat adopts its own run with no session, as before."""
+        monkeypatch.setattr(get_settings(), "forge_fix_orgs", "")
+        task = _task(f)
+        async with _session(f.p) as call:
+            run, _order = await _fix(f, call, task)
+            got = await call(_caller(f, f.seat), "POST", f"/projects/tasks/{task}/agent-runs", {})
+        assert got.status_code in (200, 201), got.text
+        assert got.json()["run"]["id"] == run
+
+    async def test_an_activity_on_an_unadopted_fix_run_gets_403(self, f) -> None:
+        task = _task(f)
+        async with _session(f.p) as call:
+            run, _order = await _fix(f, call, task)
+            got = await call(
+                _caller(f, f.seat),
+                "POST",
+                f"/projects/agent-runs/{run}/activities",
+                {"type": "thought", "body": "Looking.", "idempotency_key": "f12-act-1"},
+            )
+        _refused(got)
+        _held_by_seat(f, run)
+        assert (
+            _rows(
+                f.p,
+                "SELECT count(*) AS n FROM pm_agent_run_activities WHERE run_id = CAST(:r AS uuid)"
+                " AND type = 'thought'",
+                r=run,
+            )[0].n
+            == 0
+        )
+
+    async def test_the_pinned_connection_writes_an_activity(self, f) -> None:
+        task = _task(f)
+        project = _project_of(f.p, task)
+        conn = _box(f.p, f.org, scopes=_both(), pins=[project])
+        caller = _caller(f, conn, [project])
+        async with _session(f.p) as call:
+            run, order = await _fix(f, call, task)
+            claimed = await _claim(call, caller, task, order)
+            assert claimed.status_code == 200, claimed.text
+            got = await call(
+                caller,
+                "POST",
+                f"/projects/agent-runs/{run}/activities",
+                {"type": "thought", "body": "Looking.", "idempotency_key": "f12-act-2"},
+            )
+        assert got.status_code == 201, got.text
+
+    async def test_an_activity_on_a_run_with_no_fix_order_is_as_before(self, f) -> None:
+        task = _task(f)
+        async with _session(f.p) as call:
+            run, _order = await _fix(f, call, task, kind="work", state="waiting")
+            got = await call(
+                _caller(f, f.seat),
+                "POST",
+                f"/projects/agent-runs/{run}/activities",
+                {"type": "thought", "body": "Looking.", "idempotency_key": "f12-act-3"},
+            )
+        assert got.status_code == 201, got.text
+
+    @pytest.mark.parametrize("door", ["claim", "start"])
+    @pytest.mark.parametrize("flag", [True, False])
+    async def test_a_takeover_after_the_lease_ends(self, f, monkeypatch, flag, door) -> None:
+        """The pinned connection holds the fix run, and its lease ends. With
+        the flag on, another connection cannot take the run over, through the
+        claim or through an agent start (``_gate_task``). With the flag off,
+        the takeover of before runs."""
+        task = _task(f)
+        project = _project_of(f.p, task)
+        conn = _box(f.p, f.org, scopes=_both(), pins=[project])
+        async with _session(f.p) as call:
+            run, order = await _fix(f, call, task)
+            claimed = await _claim(call, _caller(f, conn, [project]), task, order)
+            assert claimed.status_code == 200, claimed.text
+            _age(f, run)
+            if not flag:
+                monkeypatch.setattr(get_settings(), "forge_fix_orgs", "")
+            if door == "claim":
+                got = await _claim(call, _caller(f, f.work), task)
+            else:
+                got = await call(
+                    _caller(f, f.work), "POST", f"/projects/tasks/{task}/agent-runs", {}
+                )
+        if flag:
+            _refused(got)
+            row = _run_row(f, run)
+            assert row.status == "in_progress" and str(row.connection_id) == conn, row
+        else:
+            assert got.status_code in (200, 201), got.text
+            body = got.json()
+            assert (body["agent_run_id"] if door == "claim" else body["run"]["id"]) != run
+            assert _run_row(f, run).status == "abandoned"

@@ -3717,7 +3717,18 @@ async def _gate_task(db: Any, task_id: str, me: str, *, via: str,
     A takeover locks only the old run, with the guard on ``last_activity_at``.
     So the gate never takes the task row before a run, which keeps the lock
     order of ``open_run_for_claim`` (run, then task row).
+
+    FORGE-12 (``metorite_forge.md`` §9 rule B4). For an AGENT caller, the
+    gate first runs ``agent_run_starts.check_fix_claim``. So a start, an
+    adoption and a takeover of a task with an open fix order need the pinned
+    box connection too, as the claim does. A person passes ``None``, and
+    with ``FORGE_FIX_ORGS`` off the check does nothing.
     """
+    if connection is not None:
+        from gateway.routes.projects import agent_run_starts as forge
+
+        await forge.check_fix_claim(db, task_id, connection=connection,
+                                    organization_id=current_tenant())
     args = _open_run_args(task_id, me, via, connection, session)
     own = await _own_run(db, args, session)
     if own is not None:
@@ -6235,6 +6246,16 @@ async def post_agent_activity(
         run = await _lock_run(db, run_id)
         if not agent:
             await _refuse_an_outside_answer(db, run, user, payload)
+        elif run.task_id is not None:
+            # FORGE-12 (§9 rule B4): an agent writes on the run of a task with
+            # an open fix order only from the pinned box connection. A run
+            # that the seat holds with no session reaches this route without
+            # the gate, so the route checks it too.
+            from gateway.routes.projects import agent_run_starts as forge
+
+            await forge.check_fix_claim(db, str(run.task_id),
+                                        connection=_agent_connection(user),
+                                        organization_id=getattr(user, "organization_id", None))
         written = await _write_activity(
             db, run, user, kind=payload.type, key=payload.idempotency_key,
             body=_clean_body(payload.body), options=payload.options,

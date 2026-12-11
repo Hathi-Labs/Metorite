@@ -7682,14 +7682,25 @@ and one thing that cannot be written until a second person exists.
 > the authority. No plan-guard rule names this flag, so this text is the only
 > fence.
 >
+> **Forge — `FORGE_ORGS`, a member starts a coding agent at a seat (rung 2).**
+> *(Registered 2026-12-11 with FORGE-12, task 5965, for FORGE-3, task 5956. Gate id `enforcement-flip`.)*
+> With the flag on, a member orders a start of a coding agent at one of their
+> own seats through `POST /projects/tasks/{task_id}/starts`. Off, the default,
+> both routes of that path answer 404. The one reader is
+> `forge_checks.forge_allowed`.
+>
+> A machine of a member then starts a process, so the flip is an owner act.
+> FORGE-11 (task 5964) is the flip task. `specs/metorite_forge.md` §4 and §14.2
+> are the authority. The R8 fence is `tests/unit/test_forge_starts_r8.py`.
+>
 > **Forge — `FORGE_FIX_ORGS`, the fix of a bug (rung 3).**
 > *(Registered 2026-12-11 with FORGE-12, task 5965. Gate id `enforcement-flip`.)*
-> With the flag on, an agent claim of a task with an open fix order needs a box
-> connection. It holds `projects:read` and `projects:write` only, one pin on the
-> project of the task, and no personal tasks. Else the claim gets 403
-> `fix_needs_pinned_connection`.
+> With the flag on, an agent claim or start of a task with an open fix order
+> needs a box connection. It holds `projects:read` and `projects:write` only,
+> one pin on the project of the task, and no personal tasks. Each child project
+> of the task's project must be in its `left_out_projects`.
 >
-> The flip is an owner act. `specs/metorite_forge.md` §9 rule B4 and §14.3 are
+> Else the call gets 403 `fix_needs_pinned_connection`. The flip is an owner act. `specs/metorite_forge.md` §9 rule B4 and §14.3 are
 > the authority. The R8 fence is `tests/unit/test_forge_fix_r8.py`.
 >
 > **WS-MCP — `MCP_FILE_UPLOAD_ORGS`, an agent attaches a file to a task.**

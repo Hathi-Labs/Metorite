@@ -1183,8 +1183,9 @@ reload applies it. The flip stays OWNER-GATE (`enforcement-flip`).
 §9 rule B4 and §14.3, FORGE-12). For a listed org, an agent claim of a task
 with an open start order of the kind `fix` must come from a box connection.
 That connection holds `projects:read` and `projects:write` only. Its one pin
-is the project of the task, and it has no personal tasks. Any other claim
-gets 403 `fix_needs_pinned_connection`.
+is the project of the task, and it has no personal tasks. Each child project
+of that project is in its `left_out_projects`. Any other agent gets 403
+`fix_needs_pinned_connection` on a claim, a start, a takeover or an activity.
 
 The default of `FORGE_FIX_ORGS` is empty, and `*` lists every org. Empty
 keeps the claim as before. Its one reader is

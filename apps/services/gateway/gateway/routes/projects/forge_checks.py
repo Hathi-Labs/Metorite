@@ -30,6 +30,7 @@ box connection that reaches the one project of the task only.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 from acb_auth import agent_oauth
@@ -89,15 +90,19 @@ FIX_NEEDS_PINNED_CONNECTION_TEXT = (
 FIX_SCOPES: frozenset[str] = frozenset({agent_oauth.PROJECTS_READ, agent_oauth.PROJECTS_WRITE})
 
 
-def fix_connection_ok(connection: Any, project_id: str) -> bool:
+def fix_connection_ok(connection: Any, project_id: str, children: Sequence[str] = ()) -> bool:
     """FORGE-12 (§9 rule B4). True when *connection*, a row of
     ``agent_connection``, may claim a fix in the project *project_id*.
+    *children* are the ids of the child projects of *project_id*.
 
     * Its credential is ``box`` (``agent_oauth.BOX_CREDENTIAL``).
     * Its scopes are :data:`FIX_SCOPES` exactly. A mail, a CRM or a box
       scope beside them refuses, and so does one scope alone.
     * Its pins are the one project *project_id*. A pin of a parent project
       refuses, because the pin must equal the project of the task.
+    * A pin reaches each child project too (``core._AGENT_REACH_SQL``). So
+      each child must be in ``left_out_projects``, else the rule refuses.
+      This fails closed. The owner may relax it later.
     * ``include_personal`` is false.
 
     The values come from the connection row, never from the request (R5).
@@ -109,7 +114,10 @@ def fix_connection_ok(connection: Any, project_id: str) -> bool:
     if frozenset(connection.scopes or ()) != FIX_SCOPES:
         return False
     pins = [str(p) for p in (connection.pinned_projects or ())]
-    return pins == [str(project_id)] and connection.include_personal is False
+    if pins != [str(project_id)] or connection.include_personal is not False:
+        return False
+    left_out = {str(p) for p in (getattr(connection, "left_out_projects", None) or ())}
+    return {str(c) for c in children} <= left_out
 
 
 async def check_project(db: Any, vis: Any, task_id: str) -> Any:

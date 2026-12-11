@@ -175,6 +175,7 @@ from gateway.routes.projects.filters import (
     task_closed_sql,
     unheld_clause,
 )
+from gateway.routes.projects.forge_checks import FIX_NEEDS_PINNED_CONNECTION
 from gateway.routes.projects.landing import (
     completion_correction,
     land_custom_fields,
@@ -3174,14 +3175,17 @@ async def set_assignees(
 #: own (``agent_edge.tools.CLAIM_TEXTS``) and never shows the message. A test
 #: pins the two sets equal. FORGE-5: :data:`CLAIM_START_ORDER_REFUSED` is the
 #: one code of a 409, not a 422 (``agent_run_starts.claim_with_order``).
+#: FORGE-12: :data:`CLAIM_FIX_NEEDS_PINNED` is the code of a 403
+#: (``agent_run_starts.check_fix_claim``, rule B4 of ``metorite_forge.md`` §9).
 CLAIM_CLOSED = "claim_closed"
 CLAIM_TRIAGE = "claim_triage"
 CLAIM_ARCHIVED = "claim_archived"
 CLAIM_NO_STARTED_STATUS = "claim_no_started_status"
 CLAIM_START_ORDER_REFUSED = "start_order_refused"
+CLAIM_FIX_NEEDS_PINNED = FIX_NEEDS_PINNED_CONNECTION
 CLAIM_REFUSALS: frozenset[str] = frozenset({
     CLAIM_CLOSED, CLAIM_TRIAGE, CLAIM_ARCHIVED, CLAIM_NO_STARTED_STATUS,
-    CLAIM_START_ORDER_REFUSED,
+    CLAIM_START_ORDER_REFUSED, CLAIM_FIX_NEEDS_PINNED,
 })
 
 

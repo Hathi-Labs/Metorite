@@ -422,8 +422,15 @@ _OPEN_FIX_SQL = (
 
 #: FORGE-12. The fields of the caller's connection row that rule B4 reads.
 _FIX_CONNECTION_SQL = (
-    "SELECT credential, scopes, pinned_projects, include_personal"
+    "SELECT credential, scopes, pinned_projects, include_personal, left_out_projects"
     " FROM agent_connection WHERE id = CAST(:cid AS uuid)"
+)
+
+#: FORGE-12. The child projects of one project. A pin reaches each child
+#: (``core._AGENT_REACH_SQL``), so rule B4 reads them. A child that the
+#: connection leaves out takes its whole subtree out of the reach.
+_CHILD_PROJECTS_SQL = (
+    "SELECT c.id FROM pm_projects c WHERE c.parent_project_id = CAST(:pid AS uuid)"
 )
 
 
@@ -462,10 +469,9 @@ async def claim_with_order(db: Any, user: UserContext, task_id: str,
     It never writes the order. ``write_order`` writes it, and the Foreman
     writes ``running`` (§4.3).
 
-    5. FORGE-12 (§9 rule B4). While ``FORGE_FIX_ORGS`` holds the org, an
-       agent claim of a task with an open fix order runs
-       :func:`check_fix_claim` last, with or without *order_id*. So a claim
-       with no order cannot skip it. With the flag off, nothing changes."""
+    5. FORGE-12 (§9 rule B4). :func:`check_fix_claim` runs last, with or
+       without *order_id*. So a claim with no order cannot skip it. With
+       ``FORGE_FIX_ORGS`` off, nothing changes."""
     if getattr(user, "agent", None) is None:
         return
     org = getattr(user, "organization_id", None)
@@ -483,27 +489,41 @@ async def claim_with_order(db: Any, user: UserContext, task_id: str,
         if order.seat_connection_id is not None:
             await agent_runs.take_seat_run(db, user, run,
                                            seat=str(order.seat_connection_id))
-    if forge_fix_allowed(org):
-        await check_fix_claim(db, user, task_id)
+    await check_fix_claim(db, task_id, connection=agent_runs._agent_connection(user),
+                          organization_id=org)
 
 
-async def check_fix_claim(db: Any, user: UserContext, task_id: str) -> None:
+async def check_fix_claim(db: Any, task_id: str, *, connection: str | None,
+                          organization_id: str | None) -> None:
     """FORGE-12 (§9 rule B4). 403 ``fix_needs_pinned_connection`` when *task_id*
-    has an open fix order and the connection of the AGENT caller is not
+    has an open fix order and the AGENT *connection* is not
     :func:`forge_checks.fix_connection_ok` for the project of the task.
 
+    It does nothing for a person (*connection* is ``None``), and while
+    ``FORGE_FIX_ORGS`` does not hold *organization_id*. Each door that gives
+    an agent a run calls it, so no door skips rule B4:
+
+    * ``claim_with_order``, with or without a start order;
+    * ``agent_runs._gate_task``, the one gate of each agent start, each
+      adoption of an own run and each takeover after the lease ended;
+    * ``agent_runs.post_agent_activity``, for an activity of an agent on a
+      run that it did not adopt through the gate.
+
     An open order is one whose derived state (:data:`_STATE_SQL`) is in
-    :data:`FIX_OPEN_STATES`. The connection is the row of
+    :data:`FIX_OPEN_STATES`. *connection* comes from
     ``UserContext.agent.connection_id``, which branch 0 read from the signed
-    request, never from a body (R5). Both reads run in the tenant session of
-    the claim (FORCE RLS). It raises before the claim locks the task row, so
-    the keys of the claim roll back and a refusal writes nothing."""
+    request, never from a body (R5). The reads run in the tenant session of
+    the caller (FORCE RLS), before any write of the door, so a refusal rolls
+    back and writes nothing."""
+    if connection is None or not forge_fix_allowed(organization_id):
+        return
     fix = (await db.execute(text(_OPEN_FIX_SQL), {"tid": task_id})).fetchone()
     if fix is None:
         return
-    connection = (await db.execute(text(_FIX_CONNECTION_SQL), {
-        "cid": agent_runs._agent_connection(user)})).fetchone()
-    if not fix_connection_ok(connection, str(fix.project_id)):
+    row = (await db.execute(text(_FIX_CONNECTION_SQL), {"cid": connection})).fetchone()
+    children = [str(r.id) for r in (await db.execute(
+        text(_CHILD_PROJECTS_SQL), {"pid": str(fix.project_id)})).fetchall()]
+    if not fix_connection_ok(row, str(fix.project_id), children):
         _log.info("agent_run_starts.fix_claim_refused", task_id=task_id)
         raise HTTPException(status_code=403, detail={
             "error": FIX_NEEDS_PINNED_CONNECTION,
