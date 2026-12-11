@@ -11,7 +11,7 @@ What this proves against a REAL Postgres, as the role with no BYPASSRLS, with
 two orgs:
 
 1. A dry run writes nothing, and its counts are the counts of the apply.
-2. The apply writes the exact moves and links, and no other row of any table.
+2. The apply writes the exact entries, moves and links, and no other row of any table.
 3. A re-run adds zero rows. Two runs at one time write each move once.
 4. An unknown stage id lands in the report and not in a guess.
 5. A Mirror org is refused. No lead and no deal is made or removed.
@@ -43,8 +43,9 @@ pytest.importorskip("sqlalchemy")
 from acb_common import get_settings
 from gateway.crm_sources.base import OAuthClientConfig, SourceCredential
 from gateway.crm_sources.zoho import ZohoSource
-from gateway.routes.crm import journey_backfill
+from gateway.routes.crm import journey_backfill, pipeline
 from gateway.routes.crm import zoho_history as job
+from sqlalchemy import text
 
 from tests.unit._crm_fakes import crm_switch_on
 from tests.unit._tenant_ladder import tenant_engine_scope
@@ -53,6 +54,7 @@ from tests.unit.test_crm_journey_backfill_r8 import _everything, _make, _move_ro
 from tests.unit.test_crm_journey_log_r8 import (  # noqa: F401 — fixtures
     _DB_GATE,
     _entries,
+    _flag,
     _lead_stage,
     _moves,
     _record,
@@ -238,12 +240,12 @@ class TestTheRead:
         wet = await _run(zo, apply=True)
         assert dry.counts == wet.counts and dry.deals == wet.deals == 4
         assert +dry.counts == {
-            job.FOUND: 3, job.GONE: 1, job.STILL: 1, job.MOVES: 3,
-            job.CONVERTED: 4, job.NO_LEAD: 1, job.NO_DEAL: 1,
+            job.FOUND: 3, job.GONE: 1, job.STILL: 1, job.ENTRIES: 3, job.MOVES: 3,
+            job.CONVERTED: 4, job.NO_LEAD: 1, job.NO_DEAL: 1, job.OTHER: 1,
             job.LINK_LEAD: 2, job.LINK_DEAL: 1}
         # Four deals, one batch, and one page of leads. The read of three
-        # histories, the batch and the leads is five: one deal is gone.
-        assert (dry.need, dry.calls) == (6, 5)
+        # histories, the probe, the batch and the leads is six: one deal is gone.
+        assert (dry.need, dry.calls) == (7, 6)
 
     async def test_the_apply_writes_the_exact_moves(self, zo) -> None:
         p, d, n = zo, zo.deal[zo.org_a], zo.n
@@ -263,7 +265,7 @@ class TestTheRead:
             (d["qual"], d["won"], "zoho-history", "zoho_history", d["sales"]),
             (None, d["new"], "zoho-history", "zoho_history", d["sales"])]
         after = _everything(p)
-        assert after.pop("crm_status_changes") == before.pop("crm_status_changes") + 3
+        assert after.pop("crm_status_changes") == before.pop("crm_status_changes") + 6
         after.pop("crm_status_changes rows"), before.pop("crm_status_changes rows")
         # No deal and no lead is made, removed or changed.
         assert after == before
@@ -294,16 +296,49 @@ class TestTheRead:
         assert str(_record(p, "crm_leads", ids["converted"]).converted_deal_id) == ids["own"]
         assert str(_record(p, "crm_deals", ids["moved"]).lead_id) == ids["second"]
 
+    async def test_a_deal_that_names_another_lead_keeps_it(self, zo) -> None:
+        p, ids = zo, zo.ids
+        _exec(p, "UPDATE crm_deals SET lead_id = CAST(:l AS uuid) WHERE id = CAST(:d AS uuid)",
+              l=ids["open"], d=ids["moved"])
+        told = await _run(p, apply=True, history=False)
+        assert told.counts[job.OTHER] == 2 and told.counts[job.LINK_DEAL] == 0
+        assert str(_record(p, "crm_deals", ids["moved"]).lead_id) == ids["open"]
+
+    async def test_a_linked_lead_is_no_match_for_a_form(self, zo) -> None:
+        """A post of the same person makes a new lead or finds the contact. It
+        does not go to a lead that left the list."""
+        from gateway.routes.crm import form_deal, form_lead
+
+        p, ids = zo, zo.ids
+        _exec(p, "UPDATE crm_leads SET email = 'a@x.test', phone = '9876543210' "
+                 "WHERE id = CAST(:l AS uuid)", l=ids["converted"])
+
+        async def found() -> list[bool]:
+            async with tenant_engine_scope(_app_dsn(p)), job._tenant_session(p.org_a) as db:
+                return [
+                    await form_lead.find_match(db, "a@x.test", None) is not None,
+                    await form_lead.find_match(db, None, "9876543210") is not None,
+                    *[(await db.execute(text(sql), bound)).first() is not None
+                      for sql, bound in ((form_deal._LEAD_BY_EMAIL_SQL, {"e": "a@x.test"}),
+                                         (form_deal._LEAD_BY_PHONE_SQL, {"k": "9876543210"}),
+                                         (form_lead._TWIN_SQL["lead"], {"r": ids["converted"]}))]]
+
+        assert await found() == [True] * 5
+        await _run(p, apply=True, history=False)
+        assert await found() == [False] * 5
+
     async def test_a_re_run_adds_zero_rows(self, zo) -> None:
         p = zo
         await _run(p, apply=True)
         before = _everything(p)
         told = await _run(p, apply=True)
         assert _everything(p) == before
-        assert told.counts[job.ALREADY] == 3 and told.counts[job.LINKED] == 2
-        assert told.counts[job.MOVES] == told.counts[job.LINK_LEAD] == 0
+        # The deal of the second lead names the first one, so its link is another.
+        assert told.counts[job.ALREADY] == 3
+        assert (told.counts[job.LINKED], told.counts[job.OTHER]) == (1, 1)
+        assert told.counts[job.ENTRIES] == told.counts[job.MOVES] == told.counts[job.LINK_LEAD] == 0
 
-    async def test_a_later_run_adds_the_new_move_of_zoho(self, zo) -> None:
+    async def test_a_later_run_adds_a_move_that_zoho_did_not_give_before(self, zo) -> None:
         p, n = zo, zo.n
         await _run(p, apply=True, links=False)
         p.z.deal("102", _row(n["new"], D1), _row(n["qual"], D2))
@@ -348,17 +383,89 @@ class TestTheRead:
         told = await _run(p, apply=True, links=False)
         assert told.counts[job.ALREADY] == 1 and told.counts[job.LATE] == 1
 
-    async def test_the_backfill_then_dates_the_deal(self, zo) -> None:
+    async def test_each_deal_gets_its_entry_in_its_first_stage(self, zo) -> None:
+        """A deal in one stage, and a deal that moved, both came in on day 1.
+        Mutation: take the first move -> red."""
+        p, d, n = zo, zo.deal[zo.org_a], zo.n
+        told = await _run(p, apply=True, links=False)
+        assert told.counts[job.ENTRIES] == 3
+        for name, stage, key, kind in (
+            ("moved", n["new"], "new", "open"), ("still", n["new"], "new", "open"),
+            ("old stage", "A stage that went", None, None),
+        ):
+            (r,) = _entries(p, p.ids[name])
+            assert (r.to_status, r.changed_at, r.from_status, r.dwell_seconds) == (
+                stage, U1, None, None), name
+            assert (str(r.to_status_id) if r.to_status_id else None, r.to_kind) == (
+                d[key] if key else None, kind), name
+            assert (r.changed_by, r.origin, str(r.pipeline_id), str(r.organization_id)) == (
+                "zoho-history", "zoho_history", d["sales"], p.org_a), name
+        for name in ("gone", "own", "b deal"):
+            assert _entries(p, p.ids[name]) == []
+
+    async def test_an_entry_that_is_there_stays(self, zo) -> None:
+        p = zo
+        _exec(p, "INSERT INTO crm_status_changes (organization_id, entity_type, entity_id, "
+                 "to_status, changed_by, event, origin) VALUES (CAST(:o AS uuid), 'deal', "
+                 "CAST(:d AS uuid), 'x', 'live', 'entered', 'live')", o=p.org_a, d=p.ids["still"])
+        dry = await _run(p, links=False)
+        wet = await _run(p, apply=True, links=False)
+        assert dry.counts[job.ENTRIES] == wet.counts[job.ENTRIES] == 2
+        (r,) = _entries(p, p.ids["still"])
+        assert r.origin == "live"
+
+    async def test_the_backfill_then_leaves_the_deal(self, zo) -> None:
         """The order of the runbook: this read, then the command of 4a-b."""
         p = zo
-        async with tenant_engine_scope(_app_dsn(p)):
-            await journey_backfill.run(p.org_a, apply=True, pause_s=0)
-        assert not _entries(p, p.ids["moved"])
         await _run(p, apply=True)
         async with tenant_engine_scope(_app_dsn(p)):
             told = await journey_backfill.run(p.org_a, apply=True, pause_s=0)
-        (entry,) = _entries(p, p.ids["moved"])
-        assert entry.changed_at == U2 and told.history == 0
+        for name in ("moved", "still"):
+            (entry,) = _entries(p, p.ids[name])
+            assert entry.changed_at == U1
+        assert told.history == 0
+
+    @pytest.mark.parametrize("cutover", [None, "2026-11-01T00:00:00Z"])
+    async def test_a_move_of_zoho_after_the_crm_took_over_is_left_out(self, zo, cutover) -> None:
+        """The import day, or the day of the switch. Mutation: drop the cut,
+        or read one of the two days only -> red."""
+        p, n = zo, zo.n
+        end = cutover or IMPORT_DAY.isoformat()
+        late = "2026-11-02T00:00:00Z" if cutover else "2026-10-12T00:00:00Z"
+        _exec(p, "UPDATE crm_settings SET cutover_at = CAST(CAST(:c AS text) AS timestamptz) "
+                 "WHERE organization_id = CAST(:o AS uuid)", c=cutover, o=p.org_a)
+        p.z.deal("100", _row(n["new"], D1), _row(n["qual"], end), _row(n["won"], late))
+        p.z.deal("101", _row(n["new"], late), _row(n["won"], late))
+        dry = await _run(p, links=False)
+        told = await _run(p, apply=True, links=False)
+        _exec(p, "UPDATE crm_settings SET cutover_at = NULL "
+                 "WHERE organization_id = CAST(:o AS uuid)", o=p.org_a)
+        assert dry.counts == told.counts
+        assert [m[:2] for m in _log(p, "moved")] == [(n["new"], n["qual"])]
+        # A deal of which Zoho knows nothing from before has no entry at all.
+        assert not _log(p, "old stage") and not _entries(p, p.ids["old stage"])
+        assert told.counts[job.LATE] == 2
+        # The history of "moved" stops at Qualified, and this CRM shows Won.
+        assert told.counts[job.BEHIND] == 1
+
+    async def test_a_deal_that_a_person_moved_is_not_behind(self, zo) -> None:
+        p, n = zo, zo.n
+        _move_row(p, p.org_a, p.ids["moved"], n["qual"], n["won"], IMPORT_DAY, "rep@x.test")
+        p.z.deal("100", _row(n["new"], D1), _row(n["qual"], D2))
+        told = await _run(p, apply=True, links=False)
+        assert told.counts[job.BEHIND] == 0
+
+    async def test_a_write_names_the_organization(self, zo) -> None:
+        """The DSN of an operator can bypass RLS. Mutation: drop the org of
+        the JOIN of a write -> red."""
+        p, n, b = zo, zo.n, zo.ids["b deal"]
+        url = p.admin_engine.url.render_as_string(hide_password=False)
+        async with tenant_engine_scope(url), job._tenant_session(p.org_a) as db:
+            assert await pipeline.write_zoho_moves(
+                db, p.org_a, [(b, n["new"], n["qual"], U1, 1)]) == 0
+            for apply in (False, True):
+                assert await pipeline.write_zoho_entries(
+                    db, p.org_a, [(b, n["new"], U1)], apply=apply) == 0
 
 
 @_DB_GATE
@@ -423,15 +530,23 @@ class TestTheGates:
             await _run(zo)
         assert zo.z.calls == []
 
-    async def test_an_unknown_organization_is_refused(self, zo) -> None:
+    async def test_an_org_off_the_journey_log_is_refused(self, zo, monkeypatch) -> None:
+        _flag(monkeypatch, str(zo.org_b))
+        with pytest.raises(job.Refused, match="CRM_JOURNEY_LOG_ORGS"):
+            await _run(zo, apply=True)
+        assert zo.z.calls == []
+
+    async def test_an_unknown_organization_is_refused(self, zo, monkeypatch) -> None:
+        _flag(monkeypatch, "*")
         with pytest.raises(job.Refused, match="No organization"):
             await _run(zo, str(uuid.uuid4()))
 
     async def test_another_zoho_account_is_refused(self, zo) -> None:
         before = _everything(zo)
         zo.z.deals = {}
-        with pytest.raises(job.Refused, match="wrong account"):
-            await _run(zo, apply=True)
+        for part in ({}, {"history": False}, {"after": zo.ids[_order(zo, "moved", "gone")[-1]]}):
+            with pytest.raises(job.Refused, match="wrong account"):
+                await _run(zo, apply=True, **part)
         assert _everything(zo) == before and zo.z.read == []
 
     async def test_an_org_that_goes_to_a_mirror_in_the_run_gets_no_row(self, zo) -> None:
@@ -481,7 +596,7 @@ class TestAStop:
         told = job.Report()
         with pytest.raises(job.Stopped, match="limit of calls"):
             await _run(zo, max_calls=2, report=told)
-        assert told.calls == 2 and len(zo.z.read) == 1
+        assert told.calls == 2 and len(zo.z.read) == 0
 
     async def test_the_reserve_of_the_account_stops_the_run(self, zo) -> None:
         zo.z.headers = {"X-API-CREDITS-REMAINING": "1000"}
@@ -533,7 +648,7 @@ class TestTheUndo:
         dry = await _undo(p, record=record)
         assert _everything(p) == mid
         wet = await _undo(p, apply=True, record=record)
-        assert dry.counts == wet.counts == {job.MOVES: 3, job.LINK_LEAD: 2, job.LINK_DEAL: 1}
+        assert dry.counts == wet.counts == {job.ROWS: 6, job.LINK_LEAD: 2, job.LINK_DEAL: 1}
         assert _everything(p) == before
         assert set((await _undo(p, apply=True, record=record)).counts.values()) == {0}
 
@@ -561,7 +676,7 @@ class TestTheUndo:
     async def test_without_a_record_the_links_stay(self, zo) -> None:
         await _run(zo, apply=True)
         told = await _undo(zo, apply=True)
-        assert told.counts[job.MOVES] == 3 and told.counts[job.LINK_LEAD] == 0
+        assert told.counts[job.ROWS] == 6 and told.counts[job.LINK_LEAD] == 0
 
 
 def _script() -> Any:
@@ -616,7 +731,7 @@ class TestTheCommand:
 
     async def test_the_plan_calls_nobody(self, zo, cli, capsys) -> None:
         assert await cli("--plan") == 0
-        assert "about 6" in capsys.readouterr().out and zo.z.calls == []
+        assert "about 7" in capsys.readouterr().out and zo.z.calls == []
 
     async def test_a_native_org_with_no_connection_must_name_the_account(
         self, zo, cli, capsys,
@@ -633,15 +748,16 @@ class TestTheCommand:
         assert _everything(zo) == before
         assert await cli("--server-account", "--apply", "--record", file) == 0
         assert len(_log(zo, "moved")) == 2
+        assert Path(file).stat().st_mode & 0o777 == 0o600
         assert await cli("--undo", "--record", file, "--apply") == 0
         assert _everything(zo) == before
         said = "".join(capsys.readouterr())
-        assert "Moves written: 3" in said and "Moves to write: 3" in said
+        assert "Entry rows written: 3" in said and "Moves written: 3" in said and "Moves to write: 3" in said
         assert not [s for s in SECRETS if s in said]
         assert {m for m, path in zo.z.calls if path != "/oauth/v2/token"} == {"GET"}
 
     async def test_a_stop_says_how_to_go_on(self, zo, cli, capsys) -> None:
-        assert await cli("--server-account", "--only", "history", "--max-calls", "2") == 3
+        assert await cli("--server-account", "--only", "history", "--max-calls", "3") == 3
         err = capsys.readouterr().err
         assert "--after " in err and "limit of calls" in err
         assert await cli("--server-account", "--only", "history", "--after",
@@ -649,6 +765,13 @@ class TestTheCommand:
         zo.z.fail = {"/Leads": httpx.Response(429)}
         assert await cli("--server-account") == 3
         assert "--only links" in capsys.readouterr().err
+
+    async def test_a_deal_that_failed_says_run_again(self, zo, cli, capsys) -> None:
+        zo.z.fail = {"/101/Stage_History": httpx.Response(400, json={"code": "INVALID_DATA"})}
+        assert await cli("--server-account") == 3
+        said = capsys.readouterr()
+        assert "did not answer for 1 deals" in said.err and "without --after" in said.err
+        assert "Moves to write: 2" in said.out
 
     async def test_a_dead_sign_in_stops_and_prints_no_secret(
         self, zo, cli, capsys, monkeypatch,

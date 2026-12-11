@@ -23,6 +23,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
+import os
 import sys
 import uuid
 from typing import Any
@@ -50,7 +51,10 @@ async def run(args: argparse.Namespace, org: str) -> int:
         if args.plan:
             return 0
         if args.apply and part["links"]:
-            record = open(args.record, "a", encoding="utf-8")  # noqa: SIM115
+            # The ids of records, so only the operator reads the file.
+            record = os.fdopen(os.open(
+                args.record, os.O_APPEND | os.O_CREAT | os.O_WRONLY, 0o600), "a",
+                encoding="utf-8")
         source = await job.open_source(
             org, server_account=args.server_account, max_calls=args.max_calls)
         await job.run(org, source, apply=args.apply, after=args.after, batch=args.batch,
@@ -74,6 +78,10 @@ async def run(args: argparse.Namespace, org: str) -> int:
     print("\n".join(job.lines(report, apply=args.apply, **part)))
     if not args.apply:
         print("Nothing changed. Add --apply and --record to make the change.")
+    if report.counts[job.FAILED]:
+        print(f"{NAME}: Zoho did not answer for {report.counts[job.FAILED]} deals. "
+              "Run the same command again, without --after.", file=sys.stderr)
+        return 3
     return 0
 
 
@@ -86,7 +94,7 @@ async def _undo(job: Any, args: argparse.Namespace, org: str) -> int:
     done = "removed" if args.apply else "to remove"
     print(f"{NAME}: undo, {'apply' if args.apply else 'dry run'}\n"
           f"Organization: {report.organization}")
-    for key in (job.MOVES, job.LINK_LEAD, job.LINK_DEAL):
+    for key in (job.ROWS, job.LINK_LEAD, job.LINK_DEAL):
         print(f"{key} {done}: {report.counts[key]}")
     if record is None:
         print("The links stay. Add --record to take them back too.")

@@ -393,12 +393,51 @@ async def write_zoho_moves(db: Any, organization_id: str, moves: list[ZohoMove])
     return len(rows)
 
 
-async def delete_zoho_moves(db: Any, organization_id: str) -> int:
-    """Delete each move of the org that came from the Zoho history."""
+#: The entry of one deal: its id here, its first stage in Zoho, and when.
+ZohoEntry = tuple[str, str, datetime]
+
+
+async def write_zoho_entries(
+    db: Any, organization_id: str, entries: list[ZohoEntry], *, apply: bool,
+) -> int:
+    """Write the ``entered`` row of each deal, in its FIRST stage. Or without
+    *apply* count the rows that it writes. A deal that has an entry keeps it.
+
+    Not :func:`record_entry`: that one writes the stage of now.
+    """
+    if not entries:
+        return 0
+    ids, stages, ats = zip(*entries, strict=True)
+    source = (
+        "FROM unnest(CAST(:ids AS uuid[]), CAST(:stages AS text[]), "
+        "CAST(:ats AS timestamptz[])) AS e(id, stage, at) "
+        "JOIN crm_deals r ON r.id = e.id AND r.organization_id = CAST(:org AS uuid) "
+        "LEFT JOIN crm_deal_statuses s ON s.organization_id = r.organization_id "
+        "AND s.name = e.stage "
+        "WHERE NOT EXISTS (SELECT 1 FROM crm_status_changes c WHERE c.entity_type = 'deal' "
+        "AND c.entity_id = r.id AND c.event = :event)"
+    )
+    bound = {"org": organization_id, "event": EVENT_ENTERED, "ids": list(ids),
+             "stages": list(stages), "ats": list(ats)}
+    if not apply:
+        return int((await db.execute(text(f"SELECT count(*) {source}"), bound)).scalar() or 0)
+    await assert_writable(db, organization_id, "crm_status_changes")
+    return len((await db.execute(text(
+        "INSERT INTO crm_status_changes (organization_id, entity_type, entity_id, "
+        "from_status, to_status, changed_by, changed_at, dwell_seconds, event, "
+        "pipeline_id, from_status_id, to_status_id, to_kind, origin) "
+        "SELECT r.organization_id, 'deal', r.id, NULL, e.stage, :actor, e.at, NULL, :event, "
+        f"r.pipeline_id, NULL, s.id, s.type, :origin {source} "
+        "ON CONFLICT DO NOTHING RETURNING id"
+    ), {**bound, "actor": ZOHO_HISTORY_ACTOR, "origin": ORIGIN_ZOHO})).fetchall())
+
+
+async def delete_zoho_history(db: Any, organization_id: str) -> int:
+    """Delete each move and each entry of the org from the Zoho history."""
     await assert_writable(db, organization_id, "crm_status_changes")
     return len((await db.execute(text(
         "DELETE FROM crm_status_changes WHERE organization_id = CAST(:org AS uuid) "
-        "AND event = 'move' AND changed_by = :actor RETURNING id"
+        "AND changed_by = :actor RETURNING id"
     ), {"org": organization_id, "actor": ZOHO_HISTORY_ACTOR})).fetchall())
 
 

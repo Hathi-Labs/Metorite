@@ -80,7 +80,7 @@ ZOHO_DAY = "2025-06-01T10:00:00+05:30"
 ZOHO_AT = datetime(2025, 6, 1, 4, 30, tzinfo=UTC)
 H1, H2 = datetime(2024, 1, 5, tzinfo=UTC), datetime(2024, 2, 5, tzinfo=UTC)
 
-#: The hand count: 9 rows. ``name`` to (kind, pipeline, stage, date).
+#: The hand count: 8 rows. ``name`` to (kind, pipeline, stage, date).
 PLAN: dict[str, tuple[str, str | None, str, datetime]] = {
     "native lead 1": ("lead", None, "New", T1),
     "native lead 2": ("lead", None, "New", T2),
@@ -90,12 +90,11 @@ PLAN: dict[str, tuple[str, str | None, str, datetime]] = {
     "native deal": ("deal", "sales", "new", T1),
     "events deal": ("deal", "events", "intro", T2),
     "moved deal": ("deal", "sales", "won", T1),
-    "zoho deal": ("deal", "sales", "won", H1),
 }
-#: The records with no date: 6 leads and 2 deals.
+#: The records with no date: 6 leads and 3 deals.
 UNDATED = {
     ("lead", job.NO_LEAD_DATE): 5, ("lead", job.NO_SOURCE_ID): 1,
-    ("deal", job.NO_DEAL_DATE): 2,
+    ("deal", job.NO_DEAL_DATE): 3,
 }
 
 
@@ -122,7 +121,7 @@ def _stage_name(p: Any, org: str, key: str) -> str:
 
 @pytest.fixture
 def old(jl):  # noqa: F811 — a fixture
-    """The records of org A from before the journey log: 9 with a date, 8
+    """The records of org A from before the journey log: 8 with a date, 9
     with none. Org B holds one lead and one deal."""
     p, a, b = jl, jl.org_a, jl.org_b
     pipe = _lead_pipe(p, a)
@@ -231,8 +230,7 @@ def test_the_date_rules() -> None:
 
     def row(**over: Any) -> Any:
         return SimpleNamespace(**{"created_at": IMPORT_DAY, "source": "manual", "ext_source": None,
-                                  "zoho_id": None, "created_time": None, "first_history": None,
-                                  **over})
+                                  "zoho_id": None, "created_time": None, **over})
 
     for entity in (LEADS, DEALS):
         assert job.birth(entity, row(), now) == (IMPORT_DAY, "created_at")
@@ -241,9 +239,8 @@ def test_the_date_rules() -> None:
             assert job.birth(entity, row(**{key: "z"}), now)[0] is None
     assert job.birth(LEADS, row(zoho_id="z", created_time=ZOHO_DAY), now) == (
         ZOHO_AT, "zoho_created_time")
-    assert job.birth(LEADS, row(zoho_id="z", first_history=H1), now)[0] is None
     assert job.birth(DEALS, row(zoho_id="z", created_time=ZOHO_DAY), now)[0] is None
-    assert job.birth(DEALS, row(zoho_id="z", first_history=H1), now) == (H1, "zoho_history")
+    assert job.birth(DEALS, row(source="import", zoho_id="z"), now) == (None, job.NO_DEAL_DATE)
 
 
 # ── 1 to 4. The run ─────────────────────────────────────────────────────────
@@ -256,9 +253,9 @@ class TestTheRun:
         before = _everything(old)
         told = await _backfill(old)
         assert _everything(old) == before
-        assert told.rows == _hand_rows(old) and told.total == len(PLAN) == 9
+        assert told.rows == _hand_rows(old) and told.total == len(PLAN) == 8
         assert dict(told.undated) == UNDATED
-        assert dict(told.dates) == {"created_at": 6, "zoho_created_time": 2, "zoho_history": 1}
+        assert dict(told.dates) == {"created_at": 6, "zoho_created_time": 2}
         assert (told.already, told.estimated, told.history) == (0, 7, 2)
         assert IMPORT_DAY.date().isoformat() not in told.days
 
@@ -299,7 +296,7 @@ class TestTheRun:
         after = _everything(p)
         changed = {k for k in after if after[k] != before[k]}
         assert changed == {"crm_status_changes", "crm_status_changes rows"}
-        assert after["crm_status_changes"] == before["crm_status_changes"] + 9
+        assert after["crm_status_changes"] == before["crm_status_changes"] + 8
 
     async def test_it_sends_no_event_and_wakes_no_trigger(self, old, monkeypatch) -> None:
         from ingestion import event_hooks
@@ -313,7 +310,7 @@ class TestTheRun:
         monkeypatch.setattr(get_settings(), "core_events_orgs", "*", raising=False)
         monkeypatch.setattr(get_settings(), "workflow_unattended_orgs", "*", raising=False)
         await _backfill(old, apply=True)
-        assert len(_mine(old)) == 9 and sent == []
+        assert len(_mine(old)) == 8 and sent == []
         assert _q(old, "SELECT tgname FROM pg_trigger WHERE NOT tgisinternal "
                        "AND tgrelid = 'crm_status_changes'::regclass") == []
 
@@ -322,7 +319,7 @@ class TestTheRun:
         before = _everything(old)
         told = await _backfill(old, apply=True)
         assert _everything(old) == before
-        assert (told.total, told.already, told.history) == (0, 9, 0)
+        assert (told.total, told.already, told.history) == (0, 8, 0)
         assert dict(told.undated) == UNDATED
 
     async def test_two_runs_at_one_time_write_each_row_once(self, old, monkeypatch) -> None:
@@ -338,7 +335,7 @@ class TestTheRun:
         async with tenant_engine_scope(_app_dsn(old)):
             first, second = await asyncio.gather(*(
                 job.run(old.org_a, apply=True, pause_s=0) for _ in range(2)))
-        assert first.total + second.total == 9
+        assert first.total + second.total == 8
         assert Counter(str(r.entity_id) for r in _mine(old)) == Counter(
             old.ids[name] for name in PLAN)
 
@@ -350,7 +347,7 @@ class TestTheRun:
         moves = _log(p, a, "move")
         other = _log(p, b)
         told = await _backfill(p, apply=True)
-        assert (told.total, told.already) == (9, 1)
+        assert (told.total, told.already) == (8, 1)
         assert _entries(p, live["id"]) == [mine]
         assert _log(p, b) == other == _entries(p, theirs["id"])
         assert [r.id for r in _log(p, a, "move")] == [r.id for r in moves]
@@ -362,13 +359,13 @@ class TestTheRun:
         async with tenant_engine_scope(url):
             assert (await job.run(old.org_a)).rows == _hand_rows(old)
             told = await job.run(old.org_a, apply=True, pause_s=0)
-            assert told.total == 9 and _log(old, old.org_b) == []
+            assert told.total == 8 and _log(old, old.org_b) == []
             assert {str(r.organization_id) for r in _mine(old)} == {old.org_a}
             _exec(old, "UPDATE crm_status_changes SET organization_id = CAST(:b AS uuid) "
                        "WHERE entity_id = CAST(:d AS uuid) AND event = 'entered'",
                   b=old.org_b, d=old.ids["native deal"])
             gone = await job.undo(old.org_a, apply=True)
-        assert gone.removed == 8 and len(_log(old, old.org_b)) == 1
+        assert gone.removed == 7 and len(_log(old, old.org_b)) == 1
 
 
 # ── 5. Beside live use ──────────────────────────────────────────────────────
@@ -407,7 +404,7 @@ class TestBesideLiveUse:
 
         monkeypatch.setattr(pipeline, "write_backfill_entries", slow)
         told = await _backfill(p, apply=True)
-        assert done == ["leads", "deals"] and told.total == 7
+        assert done == ["leads", "deals"] and told.total == 6
         (row,) = _entries(p, p.ids["native deal"])
         assert (str(row.to_status_id), row.to_status, row.changed_at) == (
             d["qual"], _stage_name(p, a, "qual"), T1)
@@ -435,7 +432,7 @@ class TestBesideLiveUse:
         assert code == 1 and len(_mine(old)) == 2
         assert "wrote 2 entry rows" in err and "secret" not in err
         monkeypatch.setattr(pipeline, "write_backfill_entries", real)
-        assert (await _backfill(old, apply=True)).total == 7
+        assert (await _backfill(old, apply=True)).total == 6
 
     async def test_a_change_to_the_mirror_stops_the_run(self, old, monkeypatch, capsys) -> None:
         real = pipeline.write_backfill_entries
@@ -525,10 +522,10 @@ class TestTheGates:
             assert _mine(p) == []
             assert await script.run(p.org_a, apply=True, batch=200, pause_s=0) == 0
         out = capsys.readouterr().out
-        assert "dry run" in dry and "Nothing changed" in dry and "Entry rows to write: 9" in dry
-        assert "Entry rows written: 9" in out and "Nothing changed" not in out
+        assert "dry run" in dry and "Nothing changed" in dry and "Entry rows to write: 8" in dry
+        assert "Entry rows written: 8" in out and "Nothing changed" not in out
         assert "  lead | no pipeline | New: 4" in out
-        assert "undated" not in out and "Records with no date, and so with no row: 8" in out
+        assert "undated" not in out and "Records with no date, and so with no row: 9" in out
         for told in (dry, out):
             assert not any(name in told or p.ids[name] in told for name in PLAN)
 
@@ -618,7 +615,6 @@ class TestTheFunnel:
             ("lead", "Web", "Working", "2026-03"): 1,
             ("deal", "Sales", names["new"], "2026-03"): 1,
             ("deal", "Sales", names["won"], "2026-03"): 1,
-            ("deal", "Sales", names["won"], "2024-01"): 1,
             ("deal", "Events", names["intro"], "2026-03"): 1,
         }
 
@@ -642,18 +638,23 @@ class TestTheHistoryAndTheUndo:
         assert {(r.origin, str(r.pipeline_id)) for r in rows} == {("zoho_history", d["sales"])}
         assert all(r.origin is None and r.to_status_id is None
                    for r in _log(p, a, "move") if r.changed_by == "rep@x.test")
-        (entry,) = _entries(p, p.ids["zoho deal"])
-        assert entry.changed_at == H1 - timedelta(days=9)
+        # The day of its first move is no day of birth, so it has no entry.
+        assert _entries(p, p.ids["zoho deal"]) == []
 
-    async def test_history_after_the_first_run_gives_the_deal_its_row(self, old) -> None:
-        p, a = old, old.org_a
-        await _backfill(p, apply=True)
-        _move_row(p, a, p.ids["undated deal"], _stage_name(p, a, "qual"), _stage_name(p, a, "new"),
-                  H2, "zoho-history")
+    async def test_the_entry_of_the_zoho_history_stays(self, old) -> None:
+        """The read of the Zoho history writes the entry of a deal, with the
+        day of its first stage. This job and its undo leave it."""
+        p, a, deal = old, old.org_a, old.ids["zoho deal"]
+        _exec(p, "INSERT INTO crm_status_changes (organization_id, entity_type, entity_id, "
+                 "to_status, changed_by, changed_at, event, origin) VALUES (CAST(:o AS uuid), "
+                 "'deal', CAST(:d AS uuid), :s, 'zoho-history', :at, 'entered', 'zoho_history')",
+              o=a, d=deal, s=_stage_name(p, a, "new"), at=H1 - timedelta(days=9))
+        (entry,) = _entries(p, deal)
         told = await _backfill(p, apply=True)
-        assert (told.total, told.already, told.history) == (1, 9, 1)
-        (row,) = _entries(p, p.ids["undated deal"])
-        assert row.changed_at == H2
+        assert (told.total, told.already) == (8, 1)
+        assert told.undated["deal", job.NO_DEAL_DATE] == 2
+        await _undo(p, apply=True)
+        assert _entries(p, deal) == [entry]
 
     async def test_the_undo_takes_back_its_own_rows_only(self, old, monkeypatch) -> None:
         """Mutation: drop the origin of the DELETE -> red."""
@@ -662,12 +663,12 @@ class TestTheHistoryAndTheUndo:
         await _backfill(p, apply=True)
         kept = [r for r in _log(p, a) if r.origin != "backfill_current"]
         before = _everything(p)
-        assert (await _undo(p)).removed == 9
+        assert (await _undo(p)).removed == 8
         assert _everything(p) == before, "the undo is dry by default"
         # It goes back with the flag off too.
         _flag(monkeypatch, "")
-        assert (await _undo(p, apply=True)).removed == 9
+        assert (await _undo(p, apply=True)).removed == 8
         assert _log(p, a) == kept and _entries(p, live["id"])
         assert (await _undo(p, apply=True)).removed == 0
         _flag(monkeypatch, a)
-        assert (await _backfill(p, apply=True)).total == 9
+        assert (await _backfill(p, apply=True)).total == 8

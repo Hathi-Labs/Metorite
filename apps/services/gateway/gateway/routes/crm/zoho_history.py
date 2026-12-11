@@ -8,12 +8,18 @@ an owner act.
 An organization that moved from Zoho to Native has its deals and not the stages
 that each one passed. Zoho still holds them. This job reads them, and writes:
 
-* the moves of each deal to ``crm_status_changes``, with the Zoho time;
+* the entry of each deal to ``crm_status_changes``, in its first stage and with
+  the time of it, and then its moves with their Zoho times;
 * ``crm_leads.converted_deal_id`` and ``crm_deals.lead_id`` of each lead that
   Zoho converted, only where the column is empty.
 
 It calls Zoho with GET only. It makes no record and removes none, it sends no
 CRM event, so no workflow and no mail starts. It does not touch ``zoho_dirty``.
+
+**Where the history ends.** The history of a deal stops at the switch to
+Native (``crm_settings.cutover_at``), or with no switch at the day that the deal
+came into this CRM. After that, this CRM is the truth, and a move of Zoho is
+left out and counted.
 
 **It never guesses.** The deal is skipped, and the report counts it, when a row
 of its history has no stage or no zoned time, or when its history ends on
@@ -24,7 +30,8 @@ past, so the move keeps the name and has no stage id.
 **Where the sign-in comes from** (:func:`open_source`). A Native organization
 usually has no Zoho connection, because the switch revokes it. Then the
 operator names the Zoho account of the server, the one that the import used.
-The job stops when that account holds none of the deals.
+Each run asks for a batch of the deals first, and stops when that account holds
+none of them.
 
 **Safe beside live use.** No transaction is open during a call to Zoho. Each
 batch is one short write that holds the settings row of the CRM ``FOR SHARE``
@@ -65,7 +72,7 @@ from gateway.crm_sync.engine import CREDITS_FLOOR
 from gateway.routes.crm import pipeline
 from gateway.routes.crm.connection import OWNING_APP, PROVIDER, zoho_oauth_config
 from gateway.routes.crm.core import _tenant_session, assert_writable, is_mirror_mode
-from gateway.routes.crm.flags import crm_org_allowed
+from gateway.routes.crm.flags import journey_log_allowed
 from gateway.routes.crm.journey_backfill import EARLIEST, LOCK_TIMEOUT, Refused, _name
 from sqlalchemy import text
 
@@ -90,8 +97,11 @@ DISAGREES = "Deals whose history ends on another stage than Zoho shows now, skip
 EMPTY = "Deals with no history"
 STILL = "Deals that stayed in one stage"
 MOVES = "Moves"
+ROWS = "Entry rows and moves"
 ALREADY = "Moves that the CRM has already"
-LATE = "Moves after the first move in this CRM, left out"
+LATE = "Moves in Zoho after the CRM took over, left out"
+ENTRIES = "Entry rows"
+BEHIND = "Deals whose history ends on another stage than this CRM shows"
 UNKNOWN = "Moves beside a stage id that has no name, left out"
 CONVERTED = "Converted leads in Zoho"
 NO_LEAD = "Converted leads that this CRM does not hold"
@@ -100,7 +110,8 @@ OTHER = "Converted leads with another link here, kept"
 LINKED = "Converted leads with their link already"
 LINK_LEAD = "Links from a lead to its deal"
 LINK_DEAL = "Links from a deal to its lead"
-_HISTORY = (FOUND, GONE, FAILED, UNREADABLE, DISAGREES, EMPTY, STILL, MOVES, ALREADY, LATE, UNKNOWN)
+_HISTORY = (FOUND, GONE, FAILED, UNREADABLE, DISAGREES, EMPTY, STILL, ENTRIES, MOVES,
+            ALREADY, LATE, UNKNOWN, BEHIND)
 _LINKS = (CONVERTED, NO_LEAD, NO_DEAL, OTHER, LINKED, LINK_LEAD, LINK_DEAL)
 
 _ZID = "COALESCE(CASE WHEN r.ext_source = 'zoho' THEN r.ext_id END, r.zoho_id)"
@@ -147,8 +158,9 @@ def reason(exc: SourceError) -> str:
 async def _batch(org: str, *, write: bool) -> AsyncIterator[Any]:
     """One short transaction in the tenant of *org*, after the checks. A run
     that does not write is READ ONLY in Postgres."""
-    if not crm_org_allowed(org):
-        raise Refused("The CRM of this organization is off.")
+    if not journey_log_allowed(org):
+        raise Refused("CRM_JOURNEY_LOG_ORGS does not list this organization, or its CRM "
+                      "is off. Turn the flag on first (docs/flag_reload.md).")
     async with _tenant_session(org) as db:
         if not write:
             await db.execute(text("SET TRANSACTION READ ONLY"))
@@ -203,13 +215,42 @@ async def open_source(
 # ── What this CRM holds ─────────────────────────────────────────────────────
 
 
-async def _deals(db: Any, org: str, after: str) -> list[tuple[str, str]]:
-    """The deals from Zoho after *after*, by id: the id here and the Zoho id."""
-    return [(str(r.id), r.zid) for r in (await db.execute(text(
-        f"SELECT r.id, {_ZID} AS zid FROM crm_deals r "
+@dataclass(frozen=True)
+class Deal:
+    """A deal from Zoho: its id here, its Zoho id, the last day of its Zoho
+    history, and its stage here. ``moved``: a person moved it here."""
+
+    id: str
+    zid: str
+    until: datetime
+    stage: str
+    moved: bool
+
+
+async def _deals(db: Any, org: str, after: str) -> list[Deal]:
+    """The deals from Zoho after *after*, by id."""
+    return [Deal(str(r.id), r.zid, r.until, r.stage, r.moved) for r in (await db.execute(text(
+        f"SELECT r.id, {_ZID} AS zid, s.name AS stage, "
+        "COALESCE((SELECT t.cutover_at FROM crm_settings t "
+        " WHERE t.organization_id = CAST(:org AS uuid)), r.created_at) AS until, "
+        "EXISTS (SELECT 1 FROM crm_status_changes c WHERE c.entity_type = 'deal' "
+        " AND c.entity_id = r.id AND c.event = 'move' AND c.changed_by <> :actor) AS moved "
+        "FROM crm_deals r JOIN crm_deal_statuses s ON s.id = r.status_id "
         f"WHERE r.organization_id = CAST(:org AS uuid) AND {_ZID} IS NOT NULL "
         "AND r.id > CAST(:after AS uuid) ORDER BY r.id"
-    ), {"org": org, "after": after})).fetchall()]
+    ), {"org": org, "after": after, "actor": pipeline.ZOHO_HISTORY_ACTOR})).fetchall()]
+
+
+async def _probe(org: str, source: ZohoSource) -> None:
+    """Refuse a Zoho account that holds none of the first deals."""
+    async with _batch(org, write=False) as db:
+        first = (await _deals(db, org, START))[:BATCH_MAX]
+    try:
+        if first and not await source.list_by_ids("deal", [d.zid for d in first]):
+            raise Refused("This Zoho account holds none of the first deals of the "
+                          "organization. It is the wrong account, or it is empty.")
+    except SourceError as exc:
+        raise Stopped(reason(exc)) from exc
 
 
 async def plan(org: str, *, after: str = START, batch: int = BATCH) -> Report:
@@ -221,9 +262,9 @@ async def plan(org: str, *, after: str = START, batch: int = BATCH) -> Report:
         leads = int((await db.execute(text(
             "SELECT count(*) FROM crm_leads r WHERE r.organization_id = CAST(:org AS uuid) "
             f"AND {_ZID} IS NOT NULL"), {"org": org})).scalar() or 0)
-    # A call for each deal, one for each batch of deals, and the pages of the
-    # leads. Zoho holds at least the leads that came here.
-    told.need = told.deals + -(-told.deals // batch) + leads // 200 + 1
+    # The probe, a call for each deal, one for each batch of deals, and the
+    # pages of the leads. Zoho holds at least the leads that came here.
+    told.need = 1 + told.deals + -(-told.deals // batch) + leads // 200 + 1
     return told
 
 
@@ -284,17 +325,18 @@ def _stays(rows: list[dict[str, Any]], now: datetime) -> list[tuple[datetime, An
 
 
 async def _read_deal(
-    source: ZohoSource, stages: _Stages, deal: str, ext_id: str, now_in: Any, done: Report,
-) -> list[pipeline.ZohoMove]:
-    """The moves of one deal. *now_in* is the stage that Zoho shows today."""
-    rows = await source.list_stage_history(ext_id)
+    source: ZohoSource, stages: _Stages, deal: Deal, now_in: Any, done: Report,
+) -> tuple[list[pipeline.ZohoEntry], list[pipeline.ZohoMove]]:
+    """The entry and the moves of one deal. *now_in* is the stage that Zoho
+    shows today."""
+    rows = await source.list_stage_history(deal.zid)
     if not rows:
         done.counts[EMPTY] += 1
-        return []
+        return [], []
     stays = _stays(rows, datetime.now(UTC))
     if stays is None:
         done.counts[UNREADABLE] += 1
-        return []
+        return [], []
     # Zoho adds a row for a new amount too, so one stage can come twice.
     path: list[tuple[datetime, str | None, Any]] = []
     for at, value in stays:
@@ -306,7 +348,14 @@ async def _read_deal(
     today = await stages.name(now_in) if now_in else None
     if last is not None and today is not None and last != today:
         done.counts[DISAGREES] += 1
-        return []
+        return [], []
+    kept = [step for step in path if step[0] <= deal.until]
+    done.counts[LATE] += len(path) - max(len(kept), 1)
+    if not kept:
+        return [], []
+    path, ends = kept, kept[-1][1]
+    if not deal.moved and ends is not None and ends != deal.stage:
+        done.counts[BEHIND] += 1
     if len(path) == 1:
         done.counts[STILL] += 1
     moves: list[pipeline.ZohoMove] = []
@@ -317,8 +366,9 @@ async def _read_deal(
                 if name is None:
                     done.unknown_ids.add(str(raw.get("id") if isinstance(raw, dict) else raw))
             continue
-        moves.append((deal, old, new, at, int((at - since).total_seconds())))
-    return moves
+        moves.append((deal.id, old, new, at, int((at - since).total_seconds())))
+    at, first, _raw = path[0]
+    return ([(deal.id, first, at)] if first is not None else []), moves
 
 
 async def _history(
@@ -332,22 +382,21 @@ async def _history(
             "WHERE organization_id = CAST(:org AS uuid)"), {"org": org})).fetchall()), source)
     failures = 0
     for start in range(0, len(deals), batch):
-        done, moves, last = Report(), [], ""
+        done, entries, moves, last = Report(), [], [], ""
         stop: SourceError | None = None
         try:
             page = deals[start:start + batch]
             live = {r.ext_id: r.fields.get("Stage")
-                    for r in await source.list_by_ids("deal", [zid for _, zid in page])}
-            if not live and not told.counts[FOUND]:
-                raise Refused("This Zoho account holds none of the first deals of the "
-                              "organization. It is the wrong account, or it is empty.")
-            for deal, zid in page:
-                if zid not in live:
+                    for r in await source.list_by_ids("deal", [d.zid for d in page])}
+            for deal in page:
+                if deal.zid not in live:
                     done.counts[GONE] += 1
-                    last = deal
+                    last = deal.id
                     continue
                 try:
-                    moves += await _read_deal(source, stages, deal, zid, live[zid], done)
+                    entry, steps = await _read_deal(source, stages, deal, live[deal.zid], done)
+                    entries += entry
+                    moves += steps
                 except SourceError as exc:
                     failures += 1
                     # A named error is about the account, so the next deal has it too.
@@ -355,7 +404,7 @@ async def _history(
                         raise
                     done.counts[FAILED] += 1
                     continue
-                failures, last = 0, deal
+                failures, last = 0, deal.id
                 done.counts[FOUND] += 1
                 await _floor(source)
         except SourceError as exc:
@@ -365,6 +414,8 @@ async def _history(
             new = [m for m, s in zip(moves, state, strict=True) if s == "new"]
             done.counts[ALREADY] += state.count("already")
             done.counts[LATE] += state.count("late")
+            done.counts[ENTRIES] += await pipeline.write_zoho_entries(
+                db, org, entries, apply=apply)
             done.counts[MOVES] += (
                 await pipeline.write_zoho_moves(db, org, new) if apply else len(new))
         # Here, the batch is committed.
@@ -415,10 +466,12 @@ def _pair(
         elif lead[1] not in (None, deal[0]):
             done[OTHER] += 1
         elif lead[1] and deal[1]:
-            done[LINKED] += 1
+            done[LINKED if deal[1] == lead[0] else OTHER] += 1
         else:
             if lead[1] is None:
                 lead[1] = lead_side[str(lead[0])] = str(deal[0])
+                # The deal keeps the other lead that it names.
+                done[OTHER] += deal[1] not in (None, lead[0])
             if deal[1] is None:
                 deal[1] = deal_side[str(deal[0])] = str(lead[0])
     return done, lead_side, deal_side
@@ -509,6 +562,7 @@ async def run(
     counted = await plan(org, after=after, batch=batch)
     told.organization, told.deals, told.need = counted.organization, counted.deals, counted.need
     try:
+        await _probe(org, source)
         if history:
             await _history(org, source, told, apply=apply, after=after, batch=batch,
                            pause_s=pause_s, progress=progress or (lambda _line: None))
@@ -520,8 +574,8 @@ async def run(
 
 
 async def undo(org: str, *, apply: bool = False, record: list[str] | None = None) -> Report:
-    """Count what a run wrote, or with *apply* take it back: each move from
-    Zoho, and each link of *record* that still holds what the run wrote."""
+    """Count what a run wrote, or with *apply* take it back: each entry and
+    each move from Zoho, and each link of *record* that still holds what the run wrote."""
     told = Report()
     pairs: dict[str, dict[str, str]] = {"crm_leads": {}, "crm_deals": {}}
     for line in record or []:
@@ -539,12 +593,11 @@ async def undo(org: str, *, apply: bool = False, record: list[str] | None = None
         if await is_mirror_mode(db, org, lock=apply):
             raise Refused("The CRM of this organization is a Zoho mirror.")
         if apply:
-            told.counts[MOVES] = await pipeline.delete_zoho_moves(db, org)
+            told.counts[ROWS] = await pipeline.delete_zoho_history(db, org)
         else:
-            told.counts[MOVES] = int((await db.execute(text(
+            told.counts[ROWS] = int((await db.execute(text(
                 "SELECT count(*) FROM crm_status_changes "
-                "WHERE organization_id = CAST(:org AS uuid) AND event = 'move' "
-                "AND changed_by = :actor"
+                "WHERE organization_id = CAST(:org AS uuid) AND changed_by = :actor"
             ), {"org": org, "actor": pipeline.ZOHO_HISTORY_ACTOR})).scalar() or 0)
         for table, column, key in (("crm_leads", "converted_deal_id", LINK_LEAD),
                                    ("crm_deals", "lead_id", LINK_DEAL)):
@@ -577,7 +630,7 @@ def lines(report: Report, *, apply: bool, history: bool = True, links: bool = Tr
     keys = (_HISTORY if history else ()) + (_LINKS if links else ())
     out = [f"Organization: {report.organization}",
            f"Deals from Zoho in this CRM: {report.deals}. Calls to Zoho: {report.calls}"]
-    out += [f"{key}{verb if key in (MOVES, LINK_LEAD, LINK_DEAL) else ''}: {report.counts[key]}"
+    out += [f"{key}{verb if key in (ENTRIES, MOVES, LINK_LEAD, LINK_DEAL) else ''}: {report.counts[key]}"
             for key in keys]
     out += [f"  Stage that this CRM does not have: {name} ({n} moves)"
             for name, n in sorted(report.old_stages.items())]

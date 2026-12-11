@@ -4,7 +4,8 @@
 
 **What it does.** An organization that moved from Zoho has its deals, and not
 the stages that each deal passed. Zoho still holds them. This command reads
-them, for one organization. It also links each converted lead to its deal.
+them, for one organization. It also gives each deal the day that it came in, and
+it links each converted lead to its deal.
 
 **Who runs it:** the owner, or an agent after the owner says "Run the Zoho
 history read for the organization, after the dry run". It calls the live Zoho
@@ -21,17 +22,19 @@ CRM.
 ## 1. Before you start
 
 1. Make sure that the Zoho account is open. It must stay open until the end.
-2. Make sure that the organization is not a Zoho mirror. The command stops when
+2. Make sure that `CRM_JOURNEY_LOG_ORGS` lists the organization
+   (`docs/flag_reload.md`). The command stops when it does not.
+3. Make sure that the organization is not a Zoho mirror. The command stops when
    it is one.
-3. Sign in to the box as `acb`. Go to `/opt/acb/app`.
+4. Sign in to the box as `acb`. Go to `/opt/acb/app`.
 
 The order of the work is:
 
 1. The plan and the dry run (section 2).
 2. The backup (section 3).
 3. This command with `--apply` (section 4).
-4. The journey backfill again (`docs/crm_journey_backfill.md`). It gives each
-   deal its date from the history.
+4. The journey backfill (`docs/crm_journey_backfill.md`). It gives each lead,
+   and each deal that this CRM made, its date. It does not date a Zoho deal.
 
 To find the id of the organization:
 
@@ -62,11 +65,15 @@ Zoho, and it changes nothing. It prints these counts:
 | `Deals read from Zoho` | The deals whose history the command read. |
 | `Deals with a history that the command cannot read` | A stage or a time is missing. The command skips the deal. |
 | `Deals whose history ends on another stage` | The history and the deal do not agree in Zoho. The command skips the deal. |
-| `Deals that stayed in one stage` | They have no move, so they get no row. |
+| `Deals that Zoho did not answer for` | Run the same command again, without `--after`. |
+| `Deals that stayed in one stage` | They have no move. They get their entry row. |
+| `Entry rows to write` | One for each deal: its first stage, and the day of it. |
 | `Moves to write` | The moves that the apply writes. |
-| `Moves after the first move in this CRM` | The log of this CRM is the truth from there. |
+| `Moves in Zoho after the CRM took over` | A move after the switch, or after the import. The log of this CRM is the truth from there. |
+| `Deals whose history ends on another stage than this CRM shows` | Nobody moved the deal here, and the last stage is not the same. |
 | `Moves beside a stage id that has no name` | The command does not guess, so it leaves them out. |
 | `Converted leads that this CRM does not hold` | The import did not bring them. Their deal gets no link. |
+| `Converted leads with another link here` | The lead or the deal names another record. The command keeps that link. |
 | `Links` | The links that the apply writes. |
 | `Stage that this CRM does not have` | An old name. The move keeps it. |
 
@@ -76,6 +83,11 @@ developer:
 - Most deals have a history that the command cannot read.
 - Most deals have a history that ends on another stage.
 - `Moves to write` is 0.
+- Most deals end on another stage than this CRM shows.
+
+⚠️ **A linked lead leaves the list of open leads.** Its page shows its deal. A
+form that the same person sends no longer goes to that lead. Tell the sales team
+before the apply.
 
 No one tested the command on a live Zoho account before its first dry run. So
 these lines are the check of the format.
@@ -92,14 +104,15 @@ Go on only when the second one shows `Result=success` and `ExecMainStatus=0`.
 ## 4. Apply
 
 Use the same command, with a record file. The undo of the links needs that file,
-so keep it. It holds ids only.
+so keep it. It holds ids only, and only the user who runs the command can read it.
 
     .venv/bin/python scripts/crm_zoho_history.py --org <organization id> \
         --server-account --apply --record /home/acb/crm_zoho_links.jsonl
 
 People can work in the CRM during the run. Write the counts on the task.
 
-Then run the journey backfill (`docs/crm_journey_backfill.md` sections 2 and 3).
+When the command asks you to run it again, do that first. Then run the journey
+backfill (`docs/crm_journey_backfill.md` sections 2 and 3).
 
 ### 4.1 When it stops
 
@@ -114,21 +127,17 @@ writes no row twice. To see the exit code, run `echo $?` at once.
 | 3 | `Zoho is at its rate limit` | Wait until the next day. Run the command that the line shows. |
 | 3 | `the run is at its limit of calls` | The limit is 1,000. Run the command that the line shows, or add `--max-calls 2000`. |
 | 3 | `Zoho refused the sign-in`, or `may not read this data` | The account is closed, or its rights are too small. Stop. |
-| 3 | `Zoho did not answer` | Wait one minute. Run the command that the line shows. |
+| 3 | `Zoho did not answer for 3 deals` | The run ended, and these deals are missing. Run the same command again, without `--after`. |
+| 3 | `stopped, because Zoho did not answer` | Zoho failed or refused three deals in a row. A sign-in that ends in the middle of a run (an HTTP 401) shows this line too. Wait one minute. Run the command that the line shows. After three stops, give the line to a developer. |
 
 Each line that names `--after` shows where to go on. Add that option to the same
 command. `--only links` does only the leads. `--only history` does only the deals.
 
 ## 5. Undo
 
-If the journey backfill ran after this command, undo it first
-(`docs/crm_journey_backfill.md` section 4). Its dates come from these moves.
-
     .venv/bin/python scripts/crm_zoho_history.py --org <organization id> \
         --undo --record /home/acb/crm_zoho_links.jsonl
 
-This counts. Add `--apply` to make the change. It removes each move that came
-from Zoho. It empties each link of the record file that still has the same
+This counts. Add `--apply` to make the change. It removes each entry row and each
+move that came from Zoho. It empties each link of the record file that still has the same
 value. It calls nobody. Without `--record`, the links stay.
-
-Then run the journey backfill again, so each other record has its row.

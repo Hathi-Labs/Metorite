@@ -94,7 +94,8 @@ _DIGITS = re.compile(r"\D")
 #: The record of a twin that still counts, by kind: the records that
 #: :func:`find_match` reads.
 _TWIN_SQL: dict[str, str] = {
-    "lead": "SELECT 1 FROM crm_leads WHERE id = CAST(:r AS uuid) AND converted_at IS NULL",
+    "lead": "SELECT 1 FROM crm_leads WHERE id = CAST(:r AS uuid) AND converted_at IS NULL "
+            "AND converted_deal_id IS NULL",
     "contact": "SELECT 1 FROM crm_contacts WHERE id = CAST(:r AS uuid)",
 }
 
@@ -102,14 +103,16 @@ _LOCK_SQL = "SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"
 
 _LEAD_BY_EMAIL_SQL = (
     "SELECT id, owner_email FROM crm_leads WHERE lower(email) = :e "
-    "AND converted_at IS NULL ORDER BY created_at DESC, id DESC LIMIT 1"
+    "AND converted_at IS NULL AND converted_deal_id IS NULL "
+    "ORDER BY created_at DESC, id DESC LIMIT 1"
 )
 _CONTACT_BY_EMAIL_SQL = (
     "SELECT id, owner_email FROM crm_contacts WHERE lower(email) = :e "
     "ORDER BY created_at DESC, id DESC LIMIT 1"
 )
 _LEAD_BY_PHONE_SQL = (
-    "SELECT id, owner_email FROM crm_leads WHERE converted_at IS NULL AND ("
+    "SELECT id, owner_email FROM crm_leads WHERE converted_at IS NULL "
+    "AND converted_deal_id IS NULL AND ("
     "right(regexp_replace(COALESCE(phone, ''), '[^0-9]', '', 'g'), 10) = :k "
     "OR right(regexp_replace(COALESCE(mobile, ''), '[^0-9]', '', 'g'), 10) = :k) "
     "ORDER BY created_at DESC, id DESC LIMIT 1"
