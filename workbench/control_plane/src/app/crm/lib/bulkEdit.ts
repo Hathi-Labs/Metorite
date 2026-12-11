@@ -6,7 +6,10 @@
 
 import { call } from "./api";
 import type { FieldDef } from "./fields";
+import { ME, type CrmOwner } from "./filterBar";
+import { activeFilterChips, type FilterField } from "./filterFields";
 import type { EntitySlug } from "./types";
+import type { CrmView } from "./urlState";
 
 // ── The ticks ──────────────────────────────────────────────────────────────
 
@@ -27,9 +30,17 @@ export function pickedCount(picked: Picked, total: number): number {
   return picked.all ? total : picked.ids.length;
 }
 
+/** No more ticks fit. The bar then says "Use Select all". */
+export function atCap(picked: Picked): boolean {
+  return !picked.all && picked.ids.length >= MAX_TICKED;
+}
+
+export const CAP_TEXT = `You can tick ${MAX_TICKED.toLocaleString("en-US")} at most. Use Select all.`;
+
 /** One tick. To untick a row of "all" keeps the rows on screen, without that one. */
 export function togglePick(picked: Picked, id: string, onScreen: readonly string[]): Picked {
-  if (picked.all) return { all: false, ids: onScreen.filter((x) => x !== id) };
+  if (picked.all) return { all: false, ids: onScreen.filter((x) => x !== id).slice(0, MAX_TICKED) };
+  if (atCap(picked) && !picked.ids.includes(id)) return picked;
   return {
     all: false,
     ids: picked.ids.includes(id) ? picked.ids.filter((x) => x !== id) : [...picked.ids, id],
@@ -119,14 +130,34 @@ const NOUNS: Record<EntitySlug, [string, string]> = {
   organizations: ["company", "companies"],
 };
 
-export const QUIET = "Nobody gets a message. A new owner sees the records in the list.";
+/** What the check says before a start. Only a new owner is told of the records. */
+export function quietText(owner: boolean): string {
+  return `Nobody gets a message.${owner ? " A new owner sees the records in the list." : ""}`;
+}
+
+/** The filters in force, in words, so "All 30 leads" says which 30. */
+export function filterWords(
+  view: CrmView,
+  fields: readonly FilterField[],
+  names: { statuses: readonly { id: string; name: string }[]; owners: readonly CrmOwner[] | null },
+): string[] {
+  const out: string[] = [];
+  if (view.q.trim()) out.push(`Search: ${view.q.trim()}`);
+  const stage = names.statuses.find((s) => s.id === view.statusId);
+  if (stage) out.push(stage.name);
+  if (view.owner) {
+    const who = view.owner.toLowerCase();
+    out.push(`Owner: ${who === ME ? "me" : (names.owners?.find((o) => o.email.toLowerCase() === who)?.name ?? view.owner)}`);
+  }
+  return [...out, ...activeFilterChips(view, fields).map((chip) => chip.label)];
+}
 
 export function countText(n: number, entity: EntitySlug): string {
   return `${n.toLocaleString("en-US")} ${NOUNS[entity][n === 1 ? 0 : 1]}`;
 }
 
-export function selectedText(picked: Picked, total: number, entity: EntitySlug): string {
-  if (picked.all) return `All ${countText(total, entity)} selected`;
+export function selectedText(picked: Picked, total: number, entity: EntitySlug, filters: readonly string[] = []): string {
+  if (picked.all) return `All ${countText(total, entity)} selected${filters.length > 0 ? `. Filter: ${filters.join(", ")}` : ""}`;
   return `${countText(picked.ids.length, entity)} selected`;
 }
 
@@ -160,6 +191,9 @@ export function resultText(run: BulkRun): string {
   const parts = [`${countText(c.changed ?? 0, run.entity)} changed`];
   if (c.skipped) parts.push(`${c.skipped.toLocaleString("en-US")} had the value already`);
   if (c.bad) parts.push(`${c.bad.toLocaleString("en-US")} did not change`);
+  // A run that somebody stopped, or that stood still for a day.
+  const left = run.total - (c.changed ?? 0) - (c.skipped ?? 0) - (c.bad ?? 0);
+  if (left > 0) parts.push(`${left.toLocaleString("en-US")} not reached`);
   return `${parts.join(", ")}.`;
 }
 

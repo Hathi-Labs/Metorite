@@ -95,7 +95,7 @@ import type { FieldDef } from "./lib/fields";
 import { isOwn, makeModuleOffered } from "./lib/ownModules";
 import { moduleLabel, type ModuleLink } from "./lib/modules";
 import { openModuleRecord, selectModule } from "./lib/urlState";
-import { NO_PICK, isPicked, pickScreen, togglePick, type Picked } from "./lib/bulkEdit";
+import { NO_PICK, filterWords, isPicked, pickScreen, togglePick, type Picked } from "./lib/bulkEdit";
 import { useCoreStates, useModules, useOverlays, useSourceLabels } from "./lib/useCrmMode";
 import { SlotSuggestionArea, useSuggestions } from "./components/Suggestions";
 import OpenQuestionsCard, { useQuestions } from "./components/OpenQuestions";
@@ -138,7 +138,8 @@ import { readCardSort, writeCardSort, type CardSort } from "./lib/nextActivity";
 import { chatScope } from "@/lib/sessions";
 import { chipsFor, exportQuery, queryString } from "./lib/filters";
 import { pickable, readColumns } from "./lib/fields";
-import { pruneFilters } from "./lib/filterBar";
+import { customFilters, pruneFilters } from "./lib/filterBar";
+import { filterFields } from "./lib/filterFields";
 import {
   clearFilters,
   isFiltered,
@@ -296,7 +297,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   // CRX 6c (task 6130): the ticks of a list, for an admin of a Native CRM.
   const bulkFlag = useBulkFlag(ctx.mode === "native") && ctx.isAdmin;
   const [bulkPick, setBulkPick] = useState<{ on: string; picked: Picked }>({ on: "", picked: NO_PICK });
-  const [bulkEdit, setBulkEdit] = useState<"owner" | "field" | null>(null);
+  const [bulkEditing, setBulkEdit] = useState<{ on: string; what: "owner" | "field" } | null>(null);
   // The list that the Import button was pressed on says what the file holds.
   const [importEntity, setImportEntity] = useState<ImportEntity>("leads");
   // CRX 5c (task 6113): the flow charts under the funnel. Native and `CRM_FLOW_ORGS` on.
@@ -612,6 +613,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   const picked = bulkFlag && bulkPick.on === bulkOn ? bulkPick.picked : NO_PICK;
   const setPicked = (next: Picked) => setBulkPick({ on: bulkOn, picked: next });
   const anyPicked = picked.all || picked.ids.length > 0;
+  // The dialog belongs to that list too, so another list never opens it again.
+  const bulkEdit = bulkEditing?.on === bulkOn ? bulkEditing.what : null;
   // How many fields the Columns dialog would offer. The button hides at 0.
   const { layout: columnLayout } = useFieldLayout(filterEntity);
   const columnChoices = pickable(
@@ -1640,7 +1643,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                   filtered={isFiltered(view)}
                   onAll={() => setPicked({ all: true, ids: [] })}
                   onClear={() => setPicked(NO_PICK)}
-                  onEdit={setBulkEdit}
+                  onEdit={(what) => setBulkEdit({ on: bulkOn, what })}
                 />
               )}
               {anyPicked && bulkEdit && (
@@ -1650,6 +1653,14 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                   picked={picked}
                   total={store.total}
                   query={bulkQuery}
+                  filters={filterWords(
+                    view,
+                    filterFields(listEntity, [
+                      ...leadSourceFilters(listEntity, valueGroups, view, filterDefs),
+                      ...customFilters(columnLayout?.studio === true ? columnLayout.fields : barDefs, true),
+                    ]),
+                    { statuses: statusesFor(listEntity), owners },
+                  )}
                   owners={owners}
                   onClose={(changed) => {
                     setBulkEdit(null);

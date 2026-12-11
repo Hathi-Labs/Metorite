@@ -14,6 +14,8 @@ import { describe, expect, it, vi } from "vitest";
 import * as be from "../lib/bulkEdit";
 import type { BulkRun } from "../lib/bulkEdit";
 import { BulkBar, BulkSteps } from "./BulkEdit";
+import { LEAD_SOURCE } from "../lib/valueGroups";
+import { DEFAULT_VIEW } from "../lib/urlState";
 import { RecordCards, type RowPick } from "./RecordList";
 
 const read = (path: string) => readFileSync(join(__dirname, path), "utf-8");
@@ -23,8 +25,8 @@ const run = (more: Partial<BulkRun> = {}): BulkRun => ({
   id: "1", entity: "leads", title: "Owner set to Asha Rao", state: "draft", paused: false,
   total: 6, done: 0, counts: { change: 3, same: 2, gone: 1 }, can_undo: false, left_out: [], ...more,
 });
-const steps = (more: Partial<BulkRun> = {}) =>
-  renderToStaticMarkup(createElement(BulkSteps, { run: run(more), busy: false, onAct: none, onBack: none, onClose: none }));
+const steps = (more: Partial<BulkRun> = {}, owner = true) =>
+  renderToStaticMarkup(createElement(BulkSteps, { run: run(more), owner, busy: false, onAct: none, onBack: none, onClose: none }));
 
 describe("the ticks", () => {
   it("ticks one row, and the same one again", () => {
@@ -40,6 +42,13 @@ describe("the ticks", () => {
     expect(be.pickScreen(true, many).ids).toHaveLength(be.MAX_TICKED);
     expect(be.pickScreen(false, many)).toEqual(be.NO_PICK);
   });
+  it("ticks no more than the cap, and unticks at the cap", () => {
+    const full = { all: false, ids: Array.from({ length: be.MAX_TICKED }, (_, i) => String(i)) };
+    expect(be.togglePick(full, "x", []).ids).toHaveLength(be.MAX_TICKED);
+    expect(be.togglePick(full, "0", []).ids).toHaveLength(be.MAX_TICKED - 1);
+    expect([be.atCap(full), be.atCap(be.NO_PICK)]).toEqual([true, false]);
+    expect(be.CAP_TEXT).toContain("Use Select all");
+  });
   it("sends the filter for 'all', and no filter for ticked rows", () => {
     expect(be.bulkQuery("leads", { all: true, ids: [] }, "?q=steel&custom.x.in=a%2Cb")).toBe(
       "q=steel&custom.x.in=a%2Cb&entity=leads",
@@ -53,6 +62,24 @@ describe("the words", () => {
     expect(be.selectAllText(1214, "leads", true)).toBe("Select all 1,214 leads of this filter");
     expect(be.selectAllText(1, "contacts", false)).toBe("Select all 1 person");
     expect(be.selectedText({ all: true, ids: [] }, 214, "deals")).toBe("All 214 deals selected");
+  });
+  it("names the filter that 'all' means", () => {
+    const view = { ...DEFAULT_VIEW, q: "steel", statusId: "s1", owner: "asha@x.test", custom: { [LEAD_SOURCE]: ["Web"] } };
+    const words = be.filterWords(view, [], {
+      statuses: [{ id: "s1", name: "New" }], owners: [{ email: "asha@x.test", name: "Asha Rao", member: true }],
+    });
+    expect(words).toEqual(["Search: steel", "New", "Owner: Asha Rao", "lead_source: Web"]);
+    expect(be.selectedText({ all: true, ids: [] }, 30, "leads", words)).toContain("All 30 leads selected. Filter: Search: steel, New");
+    expect(be.selectedText({ all: false, ids: ["a"] }, 30, "leads", words)).toBe("1 lead selected");
+  });
+  it("speaks of a new owner on an owner edit only", () => {
+    expect(steps()).toContain("A new owner sees");
+    expect(steps({}, false)).not.toContain("A new owner sees");
+  });
+  it("says what a stopped run did not reach", () => {
+    expect(be.resultText(run({ state: "done", total: 10000, counts: { changed: 400, skipped: 0, bad: 0 } }))).toBe(
+      "400 leads changed, 9,600 not reached.",
+    );
   });
   it("says each record that does not change", () => {
     const html = steps();
@@ -112,5 +139,7 @@ describe("the list", () => {
     expect(page).toMatch(/pick=\{\s*bulkFlag\s*\?/);
     expect(page).toContain("const picked = bulkFlag && bulkPick.on === bulkOn ? bulkPick.picked : NO_PICK;");
     expect(page).toContain("exportQuery(listEntity, loadView)");
+    expect(page).toContain("const bulkEdit = bulkEditing?.on === bulkOn ? bulkEditing.what : null;");
+    expect(read("./BulkEdit.tsx")).toMatch(/const close = \(\) => \{\s*if \(busy\) return;/);
   });
 });

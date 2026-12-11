@@ -109,7 +109,11 @@ _INSERT_RUN_SQL = (
 )
 _START_SQL = (
     "UPDATE crm_import_runs SET state = 'running', started_at = now(), beat_at = now(), "
-    "counts = NULL WHERE organization_id = CAST(:org AS uuid) AND id = CAST(:id AS uuid)"
+    "counts = NULL, created_by = :who WHERE organization_id = CAST(:org AS uuid) AND id = CAST(:id AS uuid)"
+)
+_GO_ON_SQL = (
+    "UPDATE crm_import_runs SET beat_at = now(), created_by = :who "
+    "WHERE organization_id = CAST(:org AS uuid) AND id = CAST(:id AS uuid)"
 )
 _LEFT_SQL = (
     "SELECT cells->>'name' AS name, note, count(*) OVER () AS total FROM crm_import_rows "
@@ -212,6 +216,26 @@ async def _member(db: Any, email: Any) -> tuple[str, str]:
     if row is None:
         raise imports._refuse(422, "owner", "Pick an owner who is a member of your company.")
     return row.email, (row.name or "").strip() or row.email
+
+
+async def held_back(db: Any, run: Any) -> str | None:
+    """``owner`` when the run gives records to a person who is no member now."""
+    change = from_jsonb(run.mapping)
+    if change["field"] == "owner_email":
+        try:
+            await _member(db, change["value"])
+        except HTTPException:
+            return "owner"
+    return None
+
+
+async def is_admin(org: str, email: str) -> bool:
+    """True while the admin of a run still is one. A batch runs with no request,
+    so nothing else asks. A read fault raises, and the run pauses."""
+    from acb_auth.access import resolve_access_in_org
+
+    access = await resolve_access_in_org(email, org, strict=True)
+    return bool(access.is_active and access.has(ADMIN_PERMISSION))
 
 
 def _words(field: FieldDef, value: Any) -> str:
@@ -448,18 +472,22 @@ async def remove_bulk(run_id: str) -> Response:
 
 
 @router.post("/bulk/{run_id}/start", response_model=BulkOut, dependencies=_ADMIN)
-async def start_bulk(run_id: str) -> BulkOut:
-    """Start a draft, or go on with one that paused. A second call changes nothing."""
+async def start_bulk(run_id: str, user: UserContext = Depends(get_current_user)) -> BulkOut:
+    """Start a draft, or go on with one that paused. The run then answers to the
+    admin who started it, and each batch checks that right again (:func:`is_admin`)."""
     async with _tenant_session() as db:
         await _no_mirror(db)
         run = await _run(db, run_id, lock=True)
-        args = {"org": imports._org(), "id": run_id}
+        args = {"org": imports._org(), "id": run_id, "who": actor(user).lower()}
+        if run.state in ("draft", "running") and await held_back(db, run):
+            raise imports._refuse(422, "owner", "The new owner is not a member of your "
+                                                "company now. Pick another one.")
         if run.state == "draft":
             if not (from_jsonb(run.counts) or {}).get("change"):
                 raise imports._refuse(409, "nothing", "No record would change.")
             await db.execute(text(_START_SQL), args)
         elif run.state == "running":
-            await db.execute(text(imports._BEAT_SQL), {**args, "n": 0})
+            await db.execute(text(_GO_ON_SQL), args)
         else:
             raise imports._refuse(409, "ended", "This bulk edit ended already.")
         out = await _out(db, await _run(db, run_id))

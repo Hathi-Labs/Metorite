@@ -60,6 +60,7 @@ export function BulkBar({
       <p className="text-xs font-medium text-foreground" role="status">
         {be.selectedText(picked, total, entity)}
       </p>
+      {be.atCap(picked) && <p className="text-xs text-muted-foreground">{be.CAP_TEXT}</p>}
       {!picked.all && total > picked.ids.length && (
         <Button variant="ghost" size="sm" onClick={onAll}>
           {be.selectAllText(total, entity, filtered)}
@@ -83,12 +84,15 @@ export function BulkBar({
 /** One change, from the check to the Undo. Props only, so a test reads it. */
 export function BulkSteps({
   run,
+  owner,
   busy,
   onAct,
   onBack,
   onClose,
 }: {
   run: BulkRun;
+  /** It changes the owner. */
+  owner: boolean;
   busy: boolean;
   onAct: (act: "start" | "stop" | "undo") => void;
   onBack: () => void;
@@ -105,7 +109,7 @@ export function BulkSteps({
               <li key={line}>{line}</li>
             ))}
           </ul>
-          <p className="text-xs text-muted-foreground">{be.QUIET} You can undo it for 30 days.</p>
+          <p className="text-xs text-muted-foreground">{be.quietText(owner)} You can undo it for 30 days.</p>
           <div className="flex flex-wrap items-center gap-2">
             <Button size="sm" disabled={change === 0} loading={busy} onClick={() => onAct("start")}>
               {be.startText(run)}
@@ -182,6 +186,7 @@ export default function BulkDialog({
   picked,
   total,
   query,
+  filters = [],
   owners,
   onClose,
   onChanged,
@@ -193,6 +198,8 @@ export default function BulkDialog({
   total: number;
   /** The query string of the list on screen. */
   query: string;
+  /** The filters in force, in words (`filterWords`). */
+  filters?: readonly string[];
   owners: ReadonlyArray<CrmOwner> | null;
   /** `changed`: the records changed, so the ticks go. */
   onClose: (changed: boolean) => void;
@@ -204,7 +211,7 @@ export default function BulkDialog({
   const [value, setValue] = useState<unknown>(null);
   const [run, setRun] = useState<BulkRun | null>(null);
   // The list reads again after the change, so its total can move. This one stays.
-  const [chosen] = useState(() => be.selectedText(picked, total, entity));
+  const [chosen] = useState(() => be.selectedText(picked, total, entity, filters));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [wrong, setWrong] = useState<string | null>(null);
@@ -275,7 +282,10 @@ export default function BulkDialog({
     if (run?.state === "draft") await be.removeBulk(run.id).catch(() => undefined);
     return null;
   };
+  // A call is on its way. The dialog stays until it knows what came of it, so a
+  // run that started is never taken for a draft.
   const close = () => {
+    if (busy) return;
     if (run?.state === "draft") void drop();
     onClose(run !== null && run.state !== "draft");
   };
@@ -291,7 +301,7 @@ export default function BulkDialog({
     <Modal
       open
       onClose={close}
-      title={what === "owner" ? "Assign owner" : "Edit a field"}
+      title={run?.state === "undone" ? "Undone" : what === "owner" ? "Assign owner" : "Edit a field"}
       description={chosen}
       size="sm"
       closeLabel="Close"
@@ -306,6 +316,7 @@ export default function BulkDialog({
         {run ? (
           <BulkSteps
             run={run}
+            owner={key === OWNER}
             busy={busy}
             onAct={(act) => void work(() => be.bulkAct[act](run.id))}
             onBack={() => void work(drop)}

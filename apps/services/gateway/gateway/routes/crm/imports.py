@@ -304,10 +304,13 @@ _SWEEP_SQL = (
     "WHERE t.organization_id = CAST(:org AS uuid) AND r.organization_id = t.organization_id "
     f"AND r.id = t.run_id AND r.finished_at < now() - interval '{ROW_DAYS} days'",
 )
+#: A file waits for a week, because its card shows "Continue". No screen shows a
+#: bulk edit that paused, so it ends after a day, and then it has its Undo.
 _STUCK_SQL = (
     "SELECT id FROM crm_import_runs WHERE organization_id = CAST(:org AS uuid) "
     "AND state = 'running' AND COALESCE(beat_at, started_at, created_at) < now() - "
-    f"interval '{DRAFT_DAYS} days'"
+    f"CASE WHEN kind = 'bulk' THEN interval '{RESUME_HOURS} hours' "
+    f"ELSE interval '{DRAFT_DAYS} days' END"
 )
 _LOST_SQL = (
     "SELECT id FROM crm_import_runs WHERE organization_id = CAST(:org AS uuid) "
@@ -690,13 +693,36 @@ async def _write_row(db: Any, b: _Batch, row: ip.Row) -> tuple[str, str | None]:
     return "skipped", f"{ip.match_words(*hit)}."
 
 
-#: The runs that this process said it holds back in Mirror mode.
+#: The runs that this process said it holds back, such as in Mirror mode.
 _HELD: set[str] = set()
+
+
+async def _may_go_on(org: str, run_id: str) -> bool:
+    """False while a bulk edit waits: its admin or its new owner lost the right
+    (``bulk_edit.held_back``). It reads before the batch opens its transaction."""
+    from gateway.routes.crm import bulk_edit
+
+    async with _tenant_session(org) as db:
+        run = await _run(db, run_id, kind=None)
+        if run.state != "running" or run.kind != BULK:
+            return True
+        why = await bulk_edit.held_back(db, run)
+    # It opens its own session, so the one above is closed first.
+    if why is None and not await bulk_edit.is_admin(org, run.created_by):
+        why = "admin"
+    if why is None:
+        return True
+    if run_id not in _HELD:
+        _HELD.add(run_id)
+        _log.info("crm.bulk_edit.held", run_id=run_id, why=why)
+    return False
 
 
 async def write_batch(org: str, run_id: str) -> bool:
     """Write the next :data:`BATCH` rows of an import, in one transaction. True
     while rows are left. False when the import ended, or stopped."""
+    if not await _may_go_on(org, run_id):
+        return False
     async with _tenant_session(org) as db:
         run = await _run(db, run_id, lock=True, kind=None)
         if run.state != "running" or run.kind not in _kinds(org):
@@ -799,16 +825,20 @@ async def _drive(org: str, run_id: str) -> None:
         release_tenant(token)
 
 
+async def _end_stuck(db: Any, org: str) -> None:
+    """End each run that stands still for too long, with what it made."""
+    for r in (await db.execute(text(_STUCK_SQL), {"org": org})).fetchall():
+        run = await _run(db, str(r.id), lock=True, kind=None)
+        if run.state == "running":
+            await _finish(db, run)
+
+
 async def clean_up(org: str) -> None:
     """End each run that stands still for a week, and delete the rows that are
     too old. ``import_job.py`` calls it each day for each company, dark ones too,
     because the rows are personal data."""
     async with _tenant_session(org) as db:
-        stuck = (await db.execute(text(_STUCK_SQL), {"org": org})).fetchall()
-        for r in stuck:
-            run = await _run(db, str(r.id), lock=True, kind=None)
-            if run.state == "running":
-                await _finish(db, run)
+        await _end_stuck(db, org)
         for sql in _SWEEP_SQL:
             await db.execute(text(sql), {"org": org})
 
@@ -816,6 +846,7 @@ async def clean_up(org: str) -> None:
 async def resume_lost(org: str) -> int:
     """Go on with each run of *org* whose writer is gone, as after a restart."""
     async with _tenant_session(org) as db:
+        await _end_stuck(db, org)
         lost = [str(r.id) for r in (await db.execute(text(_LOST_SQL), {"org": org, "kinds": _kinds(org)}))]
     for run_id in lost:
         _spawn(org, run_id)

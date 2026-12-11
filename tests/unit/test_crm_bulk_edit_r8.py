@@ -34,8 +34,10 @@ from acb_common import get_settings
 from gateway.routes.crm import bulk_edit, imports, records
 from sqlalchemy import text
 
+from tests.unit._tenant_ladder import tenant_engine_scope
 from tests.unit.test_crm_imports_r8 import (  # noqa: F401
     CSV,
+    _app_dsn,
     _count,
     _import,
     _ok,
@@ -61,10 +63,19 @@ BEN = "ben@bulk.test"
 _MIGRATIONS = Path(__file__).resolve().parents[2] / "infra" / "postgres"
 
 
+REAL_IS_ADMIN = bulk_edit.is_admin
+
+
+async def _yes(_org: str, _email: str) -> bool:
+    return True
+
+
 @pytest.fixture
 def bk(ns, monkeypatch):
     """Two Native orgs with the bulk edit on, and two members of org A."""
     monkeypatch.setattr(get_settings(), "crm_bulk_edit_orgs", "*", raising=False)
+    # The made-up admins hold no row of ``app_user``. One test asks the real check.
+    monkeypatch.setattr(bulk_edit, "is_admin", _yes)
 
     def wipe(c: Any) -> None:
         c.execute(text("DELETE FROM app_user WHERE email LIKE '%@bulk.test'"))
@@ -588,3 +599,74 @@ async def test_r8_a_thousand_records_change_and_go_back(bk, app_engine) -> None:
     undone = await _ok(bk, bk.org_a, "POST", f"{PATH}/{done['id']}/undo")
     assert undone["counts"]["back"] == 1_000
     assert _scalar(bk, "SELECT count(*) FROM crm_leads WHERE owner_email = :e", e=BEN) == 1_000
+
+
+# ── 9. The right to go on ───────────────────────────────────────────────────
+
+
+async def test_r8_a_batch_waits_while_the_admin_or_the_owner_has_no_right(
+    bk, app_engine,
+) -> None:
+    _seed(bk, bk.org_a, 250)
+    run = await _draft(bk, bk.org_a, "leads", OWNER, query="&sort=lead_name")
+    path = f"{PATH}/{run['id']}"
+    await _ok(bk, bk.org_a, "POST", f"{path}/start")
+    await _write(bk, bk.org_a, run["id"], 1)
+    assert (await _ok(bk, bk.org_a, "GET", path))["done"] == 200
+    with bk.admin_engine.begin() as c:
+        c.execute(text("UPDATE app_user SET status = 'suspended' WHERE email = :e"), {"e": ASHA})
+    await _write(bk, bk.org_a, run["id"])
+    held = await _ok(bk, bk.org_a, "GET", path)
+    assert (held["state"], held["done"]) == ("running", 200)
+    assert (await _ok(bk, bk.org_a, "POST", f"{path}/start", status=422))["detail"]["code"] == "owner"
+    with bk.admin_engine.begin() as c:
+        c.execute(text("UPDATE app_user SET status = 'active' WHERE email = :e"), {"e": ASHA})
+
+    await _ok(bk, bk.org_a, "POST", f"{path}/start")
+    await _write(bk, bk.org_a, run["id"])
+    assert (await _ok(bk, bk.org_a, "GET", path))["counts"]["changed"] == 250
+
+
+async def test_r8_the_real_check_reads_the_roles_of_the_company(bk, app_engine) -> None:
+    """A member with no role is no admin, and an unknown person is not one either."""
+    async with tenant_engine_scope(_app_dsn(bk)):
+        assert await REAL_IS_ADMIN(bk.org_a, ASHA) is False
+        assert await REAL_IS_ADMIN(bk.org_a, "nobody@bulk.test") is False
+
+
+async def test_r8_a_batch_waits_for_an_admin_who_lost_the_right(bk, app_engine, monkeypatch) -> None:
+    _seed(bk, bk.org_a, 3)
+    run = await _draft(bk, bk.org_a, "leads", OWNER)
+    path = f"{PATH}/{run['id']}"
+    await _ok(bk, bk.org_a, "POST", f"{path}/start")
+    asked: list[tuple[str, str]] = []
+
+    async def no(org: str, email: str) -> bool:
+        asked.append((org, email))
+        return False
+
+    monkeypatch.setattr(bulk_edit, "is_admin", no)
+    await _write(bk, bk.org_a, run["id"])
+    assert (await _ok(bk, bk.org_a, "GET", path))["done"] == 0
+    assert asked == [(bk.org_a, _admin(bk.org_a).email)]
+    monkeypatch.setattr(bulk_edit, "is_admin", _yes)
+    await _write(bk, bk.org_a, run["id"])
+    assert (await _ok(bk, bk.org_a, "GET", path))["counts"]["changed"] == 3
+
+
+async def test_r8_a_paused_run_ends_after_a_day_and_can_be_undone(bk, app_engine, monkeypatch) -> None:
+    _seed(bk, bk.org_a, 250)
+    run = await _draft(bk, bk.org_a, "leads", OWNER)
+    path = f"{PATH}/{run['id']}"
+    await _ok(bk, bk.org_a, "POST", f"{path}/start")
+    await _write(bk, bk.org_a, run["id"], 1)
+    for hours, state in ((23, "running"), (25, "done")):
+        with bk.admin_engine.begin() as c:
+            c.execute(text("UPDATE crm_import_runs SET beat_at = now() - make_interval(hours => "
+                           ":h) WHERE id = CAST(:i AS uuid)"), {"h": hours, "i": run["id"]})
+        await _tick(bk, monkeypatch, clean=False)
+        assert (await _ok(bk, bk.org_a, "GET", path))["state"] == state
+    ended = await _ok(bk, bk.org_a, "GET", path)
+    assert ended["counts"]["changed"] == 200 and ended["can_undo"] is True
+    back = await _ok(bk, bk.org_a, "POST", f"{path}/undo")
+    assert back["counts"]["back"] == 200

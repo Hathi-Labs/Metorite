@@ -759,7 +759,9 @@ then pauses, and the records that it changed stay.
 
 Its one reader is `gateway.routes.crm.flags.bulk_edit_allowed`. Each route and
 each batch asks it. A reload applies a change. A name in the list spends
-nothing, so the flip is `enforcement-flip`.
+nothing, so the flip is `enforcement-flip`. Flip it only after the release of
+the bulk edit is final. An older gateway knows no bulk run, so after a roll back
+it goes on with one as if it were the import of a file.
 
 `CRM_CORE_FILTER_WORDS_ORGS` turns on the filter words of the core CRM lists
 (`crm_platform.md` §21, CRM-UI-1g, task 4622). For each listed org, the lists
