@@ -98,6 +98,7 @@ async def check_sources(c: Any, body: dict[str, Any], **ask: Any) -> None:
                 page = await read(c, f"{_SOURCES}/records", source=row["key"], what=what,
                                   page=len(seen) // 50 + 1, **ask)
                 assert page["total"] == row[what], (row["name"], what)
+                assert len(page["rows"]) <= 50
                 seen += page["rows"]
                 if not page["rows"] or len(seen) >= page["total"]:
                     break
@@ -150,17 +151,20 @@ async def test_a_month_counts_the_leads_that_came_in_during_it(c) -> None:
     await check_months(c, dated, from_="2026-10-01", to="2026-10-03")
 
 
-async def test_a_month_is_a_month_of_the_crm_zone(c) -> None:
-    c.one("UPDATE organization SET timezone = 'Pacific/Kiritimati' WHERE id = CAST(:o AS uuid)",
-          o=c.a) if c.one("SELECT 1 FROM information_schema.columns WHERE table_name = "
-                          "'organization' AND column_name = 'timezone'") else None
-    zone = (await read(c, _MONTHS))["zone"]
-    # 31 October, 20:00 UTC. It is November in each zone from UTC+4.
-    c.lead("late", "New 31.34", None)
-    from zoneinfo import ZoneInfo
+async def test_a_month_is_a_month_of_the_crm_zone(c, monkeypatch) -> None:
+    """Mutation: the month of UTC."""
+    from gateway.routes.crm import cohorts
 
-    want = day(31.34).astimezone(ZoneInfo(zone)).strftime("%Y-%m")
-    assert [m["month"] for m in (await read(c, _MONTHS))["months"]] == [want]
+    async def zone(_db: Any, _org: Any) -> str:
+        return "Asia/Kolkata"
+
+    monkeypatch.setattr(cohorts, "crm_zone", zone)
+    # 31 October, 20:00 UTC. It is November in India.
+    c.lead("late", "New 31.34", None)
+    body = await read(c, _MONTHS)
+    assert [m["month"] for m in body["months"]] == ["2026-11"] and body["zone"] == "Asia/Kolkata"
+    await check_months(c, body)
+    assert (await read(c, _MONTHS, to="2026-10-31"))["months"] == []
 
 
 async def test_the_days_are_a_median_of_5_recorded_leads(c) -> None:
@@ -313,7 +317,7 @@ async def test_on_a_random_crm_the_money_is_the_one_of_win_loss(c, monkeypatch, 
     worth(c, c.deal("theirs", "Qualification 1 > Won 2", None, org=c.b,
                     lead=c.lead("theirs", "New 1", None, source="Website", org=c.b)), 1e6)
     for n in range(20):
-        lead = pick([*leads, None])
+        lead = pick(leads) if rng.random() < 0.7 else None
         end = pick(["Won", "Won", "Lost", "Meet"])
         path = f"Meet {10 + n % 5}" + ("" if end == "Meet" else f" > {end} {16 + n % 5}")
         worth(c, c.deal(f"D{n}", path, pick([c.machines, c.sales(), None]), lead=lead),
