@@ -10,7 +10,10 @@ Run: ``uv run pytest tests/unit/test_email_imap_inline_backfill.py -q -rs``
 """
 from __future__ import annotations
 
+import asyncio
+import imaplib
 import json
+import threading
 import uuid
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
@@ -212,6 +215,82 @@ class TestTheShare:
         assert box.state() == {"done": True}
         assert box.lines[-1]["given_up"] == 1
 
+    @pytest.mark.parametrize(("refuse", "command"), [
+        ("select", b"[UNAVAILABLE] try later"), ("RFC822.SIZE", b"[INUSE] try later")])
+    async def test_a_temporary_refusal_is_no_mail_that_moved(
+        self, make, refuse, command,
+    ) -> None:
+        box = make(_with_pdf("A"))
+        server = box.mailbox.server
+        select, uid = server.select, server.uid
+        server.select = lambda *a, **k: (
+            ("NO", [command]) if refuse == "select" else select(*a, **k))
+        server.uid = lambda *a: ("NO", [command]) if refuse in str(a) else uid(*a)
+        await box.cycle()
+        assert box.files() == [] and box.state()["tries"] == 1
+        server.select, server.uid = select, uid
+        await box.cycle()
+        assert box.files() == [(1, "A.pdf")]
+
+    async def test_a_folder_that_is_gone_is_passed(self, make) -> None:
+        box = make(_with_pdf("A"), _with_pdf("B"))
+        server = box.mailbox.server
+        server.select = lambda *_a, **_k: ("NO", [b"[NONEXISTENT] Unknown Mailbox"])
+        await box.cycle()
+        assert box.state() == {"done": True} and box.lines[0]["moved"] == 2
+
+    async def test_a_server_with_no_bodystructure_gives_the_whole_mail(self, make) -> None:
+        box = make(_with_pdf("A"))
+        uid = box.mailbox.server.uid
+
+        def _uid(*a: Any) -> Any:
+            if "BODYSTRUCTURE" in str(a):
+                raise imaplib.IMAP4.error("BAD unknown item")
+            return uid(*a)
+
+        box.mailbox.server.uid = _uid
+        await box.cycle()
+        assert box.files() == [(1, "A.pdf")]
+
+    @pytest.mark.parametrize("where", ["sign-in", "read"])
+    async def test_a_share_that_hangs_ends_and_writes_nothing(
+        self, make, monkeypatch, where,
+    ) -> None:
+        """The slot is free again. The thread that is left reads its mail to the
+        end, and nothing of it is written."""
+        box = make(_with_pdf("A"))
+        go, left, shut = threading.Event(), threading.Event(), []
+        real = fill._read_mail
+
+        def _slow(*a: Any) -> Any:
+            go.wait(60)
+            try:
+                return real(*a)
+            finally:
+                left.set()
+
+        async def _never(*_a: Any) -> None:
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(fill, "SHARE_MAX_S", 6.0)
+        with monkeypatch.context() as patch:
+            patch.setattr(fill, "_shut", shut.append)
+            if where == "read":
+                patch.setattr(fill, "_read_mail", _slow)
+            else:
+                patch.setattr(fill, "_sign_in", _never)
+            with pytest.raises(TimeoutError):
+                await box.cycle()
+            assert fill._busy is False
+            go.set()
+            if where == "read":
+                assert await asyncio.to_thread(left.wait, 60)
+                assert shut == [box.mailbox.server], "the socket stays open"
+        assert box.files() == []
+        monkeypatch.setattr(fill, "SHARE_MAX_S", 120.0)
+        await box.cycle()
+        assert box.files() == [(1, "A.pdf")]
+
     async def test_a_redis_that_is_down_changes_nothing(self, make, monkeypatch) -> None:
         box = make(_with_pdf("A"))
 
@@ -298,3 +377,18 @@ def test_the_gateway_registers_it() -> None:
 
     assert "fill_old_mail=fill_old_mail," in inspect.getsource(
         scheduler_hooks.register_email_post_sync_hooks)
+
+
+@pytest.mark.parametrize(("fault", "raised"), [
+    (imaplib.IMAP4.error("no"), fill.SignInFailed),
+    (imaplib.IMAP4.abort("dropped"), imaplib.IMAP4.abort), (OSError("slow"), OSError)])
+async def test_the_sign_in_has_a_limit(fault, raised) -> None:
+    asked: dict[str, Any] = {}
+
+    async def _connect(**kw: Any) -> None:
+        asked.update(kw)
+        raise fault
+
+    with pytest.raises(raised):
+        await fill._sign_in(SimpleNamespace(_connect_imap=_connect))
+    assert asked["total_s"] == fill.SIGN_IN_S and asked["executor"] is not None

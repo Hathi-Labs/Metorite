@@ -18,6 +18,11 @@ share, after the new mail. The share ends after :data:`MAILS` mails,
    nothing. A lost place repeats work and doubles no row.
 5. **One bad mail never repeats for ever.** The place counts a try before each
    read, so a crash counts too. After :data:`TRIES` the share goes past the mail.
+   A temporary NO of the server is a fault, and never "the mail moved".
+6. **A share ends after** :data:`SHARE_MAX_S`, so it never holds the one slot.
+   Its worker thread can live on, for :data:`READ_S` and the parse of one mail.
+   It writes nothing, because only the event loop writes. Its socket is shut, so
+   it keeps no connection.
 
 The log line ``email.inline_files_filled`` holds counts only.
 
@@ -27,6 +32,7 @@ Spec: ``email_app_master_plan.md`` §10.4.12. Fence:
 from __future__ import annotations
 
 import asyncio
+import imaplib
 import json
 import re
 import time
@@ -54,6 +60,9 @@ from sqlalchemy import text
 MAILS = 60
 SHARE_S = 10.0
 SHARE_BYTES = 40 * 1024 * 1024
+#: The longest sign-in, and the longest share with all its waits.
+SIGN_IN_S = 30.0
+SHARE_MAX_S = 120.0
 #: The longest read of one mail. The socket then closes, and it is a fault.
 READ_S = 30.0
 #: The tries of one mail. After them the share goes past it.
@@ -70,6 +79,10 @@ _REDIS_S = 2.0
 #: A part with a name, in a BODYSTRUCTURE. A file has one, so a mail with no
 #: match holds no inline file.
 _NAMED_PART = re.compile(rb'"(?:file)?name[*"]', re.IGNORECASE)
+
+#: The answers that say "there is no such folder" (RFC 5530 and RFC 3501).
+_NO_FOLDER = re.compile(rb"\[(?:NONEXISTENT|TRYCREATE)\]", re.IGNORECASE)
+_SIZE = re.compile(rb"\bRFC822\.SIZE\s+(\d+)", re.IGNORECASE)
 
 #: The mailboxes that are done, in this process. They cost nothing more.
 _DONE: set[str] = set()
@@ -128,6 +141,38 @@ class _Read(NamedTuple):
         return [a for a in self.attachments or () if a.inline]
 
 
+async def _sign_in(provider: Any) -> Any:
+    """One connection, in :data:`SIGN_IN_S` and on the small login pool, so a
+    server that never answers holds no worker of the process."""
+    try:
+        return await provider._connect_imap(
+            executor=imap_mod.LOGIN_POOL, total_s=SIGN_IN_S)
+    except imaplib.IMAP4.abort:  # a dropped connection, and no refusal
+        raise
+    except (imaplib.IMAP4.error, ValueError):
+        raise SignInFailed from None
+
+
+def _shut(imap: Any) -> None:
+    """Shut the socket. A thread that still reads from it ends at once."""
+    if getattr(imap, "sock", None) is not None:
+        imap_mod._Deadline(None)._kill(imap.sock)
+
+
+def _has_named_part(imap: Any, uid: str) -> bool:
+    """False only when the structure of the mail names no file. A server that
+    does not know BODYSTRUCTURE answers BAD, and the mail is then read whole."""
+    try:
+        status, data = imap.uid("FETCH", uid, "(UID BODYSTRUCTURE)")
+    except imaplib.IMAP4.abort:
+        raise
+    except imaplib.IMAP4.error:
+        return True
+    if status != "OK":
+        raise RuntimeError(f"IMAP UID FETCH answered {status}")
+    return _NAMED_PART.search(imap_mod._answer_bytes(data)) is not None
+
+
 def _read_mail(imap: Any, pid: str, message_id: str | None, room: int | None) -> _Read:
     mailbox, uid = imap_mod.split_imap_message_id(pid)
     wanted = imap_mod._message_id_key(message_id)
@@ -139,15 +184,19 @@ def _read_mail(imap: Any, pid: str, message_id: str | None, room: int | None) ->
     if getattr(imap, "sock", None) is not None:
         deadline.arm(imap.sock)
     try:
-        if imap.select(imap_mod._imap_quote(mailbox), readonly=True)[0] != "OK":
-            return _Read("moved")
-        size = imap_mod._mail_size(imap, uid)
-        if size is None:
-            return _Read("moved")
-        status, data = imap.uid("FETCH", uid, "(UID BODYSTRUCTURE)")
+        status, data = imap.select(imap_mod._imap_quote(mailbox), readonly=True)
+        if status != "OK":
+            if _NO_FOLDER.search(imap_mod._answer_bytes(data)):
+                return _Read("moved")
+            raise RuntimeError(f"IMAP SELECT answered {status}")
+        status, data = imap.uid("FETCH", uid, "(UID RFC822.SIZE)")
         if status != "OK":
             raise RuntimeError(f"IMAP UID FETCH answered {status}")
-        if not _NAMED_PART.search(imap_mod._answer_bytes(data)):
+        found = _SIZE.search(imap_mod._answer_bytes(data))
+        if found is None:
+            return _Read("moved")
+        size = int(found.group(1))
+        if not _has_named_part(imap, uid):
             return _Read("no_file")
         if size > imap_mod.FILE_MAIL_MAX_BYTES:
             return _Read("too_large")
@@ -156,8 +205,8 @@ def _read_mail(imap: Any, pid: str, message_id: str | None, room: int | None) ->
         raw = imap_mod._mail_at(imap, mailbox, uid)
     finally:
         deadline.cancel()
-    if raw is None:
-        return _Read("moved")
+    if raw is None:  # gone, or a refusal, since the size. The next try tells.
+        raise RuntimeError("IMAP gave no mail")
     mail = imap_mod._parse_imap_raw_message(
         raw.decode("utf-8", errors="replace"), uid, [], "")
     if mail is None or imap_mod._message_id_key(mail.internet_message_id) != wanted:
@@ -223,8 +272,7 @@ async def scan(
         provider, _store, _owner = await _provider_for_account_any(db, account)
     faults, imap = 0, None
     try:
-        if not await provider.authenticate():
-            raise SignInFailed
+        imap = await _sign_in(provider)
         for i, row in enumerate(rows):
             if i == 0 and skip_first:
                 got.counts["given_up"] += 1
@@ -236,9 +284,7 @@ async def scan(
                 await note(got.place)
             used = got.counts["bytes"]
             try:
-                # ``_get_imap`` asks the server on the event loop, so it runs
-                # once, and again after a fault.
-                imap = imap or await provider._get_imap()
+                imap = imap or await _sign_in(provider)
                 read = await asyncio.to_thread(
                     _read_mail, imap, row.provider_message_id, row.message_id,
                     max_bytes - used if max_bytes is not None and used else None)
@@ -248,6 +294,7 @@ async def scan(
                 if inline and apply and not await _write(org, row, read.attachments or []):
                     read, inline = _Read("other_mail", read.bytes), []
             except Exception as exc:
+                _shut(imap)
                 faults, imap = faults + 1, None
                 got.counts["faults"] += 1
                 got.first_fault = got.first_fault or row.received_at
@@ -270,8 +317,14 @@ async def scan(
             await asyncio.sleep(pause_s)
         got.done = not faults and len(rows) < mails
         return got
+    except asyncio.CancelledError:  # a worker thread can still read
+        _shut(imap)
+        imap = None
+        raise
     finally:
-        await provider.close_open_connection()
+        if imap is not None:
+            provider._imap = imap
+            await provider.close_open_connection()
 
 
 # ── The share of one sync cycle ─────────────────────────────────────────────
@@ -304,7 +357,8 @@ async def fill_old_mail(account_id: str) -> None:
     _busy = True
     bg = mark_background()
     try:
-        await _share(str(org), mailbox)
+        async with asyncio.timeout(SHARE_MAX_S):
+            await _share(str(org), mailbox)
     finally:
         release_background(bg)
         _busy = False

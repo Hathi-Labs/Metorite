@@ -329,6 +329,7 @@ class _Mailbox:
     def provider(self) -> IMAPProvider:
         p = IMAPProvider({})
         p._get_imap = AsyncMock(return_value=self.server)  # type: ignore[method-assign]
+        p._connect_imap = AsyncMock(return_value=self.server)  # type: ignore[method-assign]
         p.authenticate = AsyncMock(return_value=True)  # type: ignore[method-assign]
         return p
 

@@ -273,8 +273,9 @@ class TestTheKinds:
         assert at.SUPPORTED_SUFFIXES | set(at.LEGACY_OFFICE) <= workspace._ALLOWED_EXTENSIONS
 
     @pytest.mark.parametrize("suffix", [".doc", ".xls", ".ppt", ".XLS"])
+    @pytest.mark.parametrize("route", ["chat", "agent"])
     async def test_the_upload_route_looks_into_an_older_office_file(
-        self, monkeypatch, tmp_path, suffix,
+        self, monkeypatch, tmp_path, suffix, route,
     ) -> None:
         """Task 6040. An export with such a name uploads. A real binary file is
         refused at once, with the sentence of the reader."""
@@ -292,7 +293,13 @@ class TestTheKinds:
         monkeypatch.setattr(workspace, "_refuse_shared_clone_write", lambda _w: None)
         member = types.SimpleNamespace(email="a@b.test", organization_id=None)
 
+        monkeypatch.setattr(workspace, "_member_agent_workspace", lambda *_a: tmp_path)
+
         async def _upload(name: str, data: bytes):
+            if route == "agent":
+                return await workspace.upload_artifact(
+                    [UploadFile(io.BytesIO(data), filename=name)], "email-assistant",
+                    "agent-data", member)
             return await workspace.upload_files(
                 "thread-1", [UploadFile(io.BytesIO(data), filename=name)], member)
 
