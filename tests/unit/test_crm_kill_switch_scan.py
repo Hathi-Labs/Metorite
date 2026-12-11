@@ -38,6 +38,8 @@ _SWITCHES = frozenset({
     "crm_stage_edit_orgs",
     # CRX rung 4c: the list of the funnel of drop-offs.
     "crm_funnel_orgs",
+    # CRX rung 5c: the list of the flow charts.
+    "crm_flow_orgs",
     # CRX rung 5a: the list of the journey strip.
     "crm_journey_strip_orgs",
     # CRX rung 5b: the list of the time in a stage.

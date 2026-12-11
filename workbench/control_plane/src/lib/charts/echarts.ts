@@ -10,7 +10,7 @@
 import * as echarts from "echarts/core";
 import {
   BarChart, BoxplotChart, CustomChart, FunnelChart, HeatmapChart, LineChart, PieChart,
-  RadarChart, ScatterChart,
+  RadarChart, SankeyChart, ScatterChart,
 } from "echarts/charts";
 import {
   CalendarComponent, GraphicComponent, GridComponent, LegendComponent, MarkLineComponent,
@@ -20,7 +20,7 @@ import { SVGRenderer } from "echarts/renderers";
 
 echarts.use([
   BarChart, BoxplotChart, CustomChart, FunnelChart, HeatmapChart, LineChart, PieChart,
-  RadarChart, ScatterChart,
+  RadarChart, SankeyChart, ScatterChart,
   CalendarComponent, GraphicComponent, GridComponent, LegendComponent, MarkLineComponent,
   PolarComponent, RadarComponent, TitleComponent, TooltipComponent, VisualMapComponent,
   SVGRenderer,

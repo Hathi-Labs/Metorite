@@ -69,6 +69,15 @@ gateway reads them.
   ``GET /crm/mode`` leaves out ``funnel``. :func:`funnel_allowed` is the one
   check. A name in the list spends nothing, so its flip is gate
   ``enforcement-flip``. Fence: ``tests/unit/test_crm_funnel_v2_r8.py``.
+* ``CRM_FLOW_ORGS`` — the organization ids that get the flow chart and the
+  cumulative flow (CRX rung 5c, task 6113, ``crm_complete.md`` §7a). The grammar
+  is the one of ``CRM_ORGS``. It acts only where ``CRM_FUNNEL_ORGS`` names the
+  org too, because the charts stand under the funnel. An empty list allows no
+  organization: ``GET /crm/reports/flow``, ``/crm/reports/cumulative`` and their
+  ``/records`` answer 404, and ``GET /crm/mode`` leaves out ``flow``.
+  :func:`flow_allowed` is the one check. A name in the list spends nothing, so
+  its flip is gate ``enforcement-flip``. Fence:
+  ``tests/unit/test_crm_flow_r8.py``.
 * ``CRM_JOURNEY_STRIP_ORGS`` — the organization ids that get the journey strip
   of a lead and of a deal (CRX rung 5a, task 6105, ``crm_complete.md`` §7a). The
   grammar is the one of ``CRM_ORGS``. An empty list allows no organization:
@@ -665,6 +674,26 @@ def touch_allowed(organization_id: str | None) -> bool:
     return ALL_ORGS in orgs or org in orgs
 
 
+def crm_flow_orgs() -> frozenset[str]:
+    """The organization ids that get the flow charts (CRX 5c). Empty means none."""
+    return _parse_orgs(str(get_settings().crm_flow_orgs or ""))
+
+
+def flow_allowed(organization_id: str | None) -> bool:
+    """True when this org gets the flow chart and the cumulative flow (CRX 5c,
+    task 6113).
+
+    It needs the funnel of drop-offs (:func:`funnel_allowed`) AND a place on
+    ``CRM_FLOW_ORGS``, or ``*`` there. It reads the settings on each call, so a
+    SIGHUP reload applies a flip (``docs/flag_reload.md``).
+    """
+    if not funnel_allowed(organization_id):
+        return False
+    org = str(organization_id).strip().lower()
+    orgs = crm_flow_orgs()
+    return ALL_ORGS in orgs or org in orgs
+
+
 def crm_journey_strip_orgs() -> frozenset[str]:
     """The organization ids that get the journey strip (CRX 5a). Empty means none."""
     return _parse_orgs(str(get_settings().crm_journey_strip_orgs or ""))
@@ -1131,6 +1160,18 @@ async def require_crm_funnel(
     reads ``user.organization_id`` and nothing else from the request.
     """
     if not funnel_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail="Not Found")
+
+
+async def require_crm_flow(
+    user: Annotated[UserContext, Depends(get_current_user)],
+) -> None:
+    """404 unless the caller's organization gets the flow charts (CRX 5c).
+
+    It is a dependency of each route, so it runs before FastAPI checks a query
+    value. It reads ``user.organization_id`` and nothing else from the request.
+    """
+    if not flow_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail="Not Found")
 
 

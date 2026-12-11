@@ -47,6 +47,7 @@ import type { BusinessRule, MyChoice, RuleScope, RulesBody } from "./rules";
 import { CHANGE_PAGE_SIZE, type ChangeList } from "./changeHistory";
 import type { PipelinePlan } from "./newPipeline";
 import { funnelParams, type FunnelDropped, type FunnelQuery, type FunnelReportV2 } from "./funnel";
+import type { CumulativeReport, FlowPick, FlowRecords, FlowReport } from "./flow";
 import type { Journey, JourneyEntity } from "./journey";
 import type { StageTimeBody, StageTimeQuery } from "./stageTime";
 import type { RecordCounts, ResetThen } from "./setup";
@@ -614,6 +615,23 @@ export function getFunnelDropped(
   );
 }
 
+// ── The flow chart and the cumulative flow (CRX 5c, task 6113) ────────────
+// `GET /crm/reports/flow`, `/crm/reports/cumulative` and their `/records`. Behind `CRM_FLOW_ORGS`.
+
+export function getFlow(query: FunnelQuery, signal?: AbortSignal): Promise<FlowReport> {
+  return call<FlowReport>(`/reports/flow?${funnelParams(query)}`, { signal });
+}
+
+export function getCumulative(query: FunnelQuery, signal?: AbortSignal): Promise<CumulativeReport> {
+  return call<CumulativeReport>(`/reports/cumulative?${funnelParams(query)}`, { signal });
+}
+
+/** The records of one band (`start`, `end`), or of one cell (`stage`, and `on` with no "on" for "no date"). */
+export function getFlowRecords(query: FunnelQuery, pick: FlowPick, page = 1, signal?: AbortSignal): Promise<FlowRecords> {
+  const path = pick.chart === "flow" ? "flow" : "cumulative";
+  return call<FlowRecords>(`/reports/${path}/records?${funnelParams(query, { ...pick.ask, page })}`, { signal });
+}
+
 /** The journey of one lead or deal (CRX 5a, task 6105). Behind `CRM_JOURNEY_STRIP_ORGS`. */
 export function getJourney(entity: JourneyEntity, id: string): Promise<Journey> {
   return call<Journey>(`/${entity}/${encodeURIComponent(id)}/journey`);
@@ -842,6 +860,11 @@ export type CrmModeBody = {
    * CRM import a file. Each other CRM leaves it out.
    */
   imports?: boolean;
+  /**
+   * CRX 5c (task 6113): true when `CRM_FLOW_ORGS` gives this Native org the flow
+   * charts under the funnel. Each other CRM leaves it out.
+   */
+  flow?: boolean;
   /**
    * CRX 5a (task 6105): true when `CRM_JOURNEY_STRIP_ORGS` gives this Native org the
    * journey strip of a record. Each other CRM leaves it out.

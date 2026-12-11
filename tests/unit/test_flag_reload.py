@@ -259,6 +259,26 @@ def test_github_app_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> Non
     assert not github_app_org_allowed("acme"), "the master off is off for all"
 
 
+def test_crm_flow_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
+    """CRX 5c, crm_complete.md §7a. The reload list holds the key, and the one
+    reader sees a change with no restart. The flow charts need the funnel too,
+    so a place on one list of the two is not enough."""
+    from gateway.routes.crm.flags import flow_allowed
+
+    assert fr.reloadable("CRM_FLOW_ORGS")
+    # `setenv` records each key, so the teardown takes out what the reload writes.
+    monkeypatch.setenv("CRM_FLOW_ORGS", "")
+    monkeypatch.setenv("CRM_FUNNEL_ORGS", "")
+    get_settings.cache_clear()
+    env(**{**_START, "CRM_FLOW_ORGS": "acme"})
+    assert fr.reload_flags().applied == ("CRM_FLOW_ORGS",)
+    assert not flow_allowed("acme"), "the funnel is off"
+    env(**{**_START, "CRM_FLOW_ORGS": "acme", "CRM_FUNNEL_ORGS": "*"})
+    assert fr.reload_flags().applied == ("CRM_FUNNEL_ORGS",)
+    assert flow_allowed("acme")
+    assert not flow_allowed("globex")
+
+
 # CIV-HS slice 3 (task 3284): one line for each flag whose reader is `reader(org) -> bool`.
 # Keep the lines SORTED by flag name. A new flag adds one line here, at its sorted place.
 _READERS = {
