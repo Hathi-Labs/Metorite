@@ -10,19 +10,24 @@
  * opens to show each answer with its question. An answer whose question left the
  * form shows "Removed".
  *
+ * A CRM admin can run a failed answer again (UX-1b2, task 5568). The route says who may (`can_retry`). The bell
+ * opens the tab with the failed answers only (`failedOnly`), and the newest one is open.
+ *
  * Everything a visitor typed (answers, page address) is outside data. It is drawn
  * as plain text. No HTML is made from it, and no address becomes a link.
  */
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { EmptyState } from "@/components/EmptyState";
 import { StatusChip } from "@/components/StatusChip";
 import Button from "@/components/ui/Button";
 import SelectButton from "@/components/ui/SelectButton";
 import { Skeleton } from "@/components/ui/Skeleton";
+import ConfirmDialog from "@/components/ui/ConfirmDialog";
+import { useToast } from "@/components/ui/Toast";
 import { getFormsApi } from "../../lib/forms/formsApi";
-import { formsErrorMessage } from "../../lib/forms/formsErrors";
+import { codeOfError, formsErrorMessage } from "../../lib/forms/formsErrors";
 import {
   answerRows,
   outcomeAccent,
@@ -31,16 +36,23 @@ import {
   rangeEmpty,
   rangeNote,
   recordLink,
+  isDayOld,
   RESULT_RANGES,
+  retryWords,
   sinceOf,
   whenText,
   whoOf,
 } from "../../lib/forms/resultsModel";
 import type { FormRange } from "../../lib/urlState";
-import type { Form, FormField, Submission, SubmissionCounts } from "../../lib/forms/types";
+import type { Form, FormField, Retried, Submission, SubmissionCounts } from "../../lib/forms/types";
 
 export const RESULTS_EMPTY = "No answers yet.";
 export const RESULTS_EMPTY_HINT = "Answers show here when a visitor sends the form. Share the form to start.";
+export const FAILED_LINE = "This answer did not reach your CRM. Nothing is lost.";
+export const OLD_DEAL_WORDS = "This makes a new deal. Check that nobody made one by hand.";
+export const FAILED_ONLY = "Showing the failed answers only.";
+export const NO_FAILED = "No failed answers.";
+export const NO_FAILED_HINT = "Each answer of this form reached your CRM, or is being tried now.";
 export const NO_ANSWERS_LINE = "This answer has no stored text.";
 
 /** "3 deals, 1 won" when the route sent the deal counts (WF-5a), else "". */
@@ -81,7 +93,35 @@ function Counts({ counts }: { counts: SubmissionCounts }) {
 }
 
 /** One row. `defaultOpen` lets a test draw it open, since the server render has no click. */
-export function ResultRow({ item, fields, defaultOpen = false }: { item: Submission; fields: readonly FormField[]; defaultOpen?: boolean }) {
+export function ResultRow({
+  item,
+  fields,
+  defaultOpen = false,
+  onTryAgain,
+  makesDeal = false,
+}: {
+  item: Submission;
+  fields: readonly FormField[];
+  defaultOpen?: boolean;
+  /** Run the failed answer again. Absent: the member may not. It answers the words of a refusal, or null. */
+  onTryAgain?: (id: string) => Promise<string | null>;
+  /** The form makes a deal, so an old answer asks first: somebody may have made the deal by hand. */
+  makesDeal?: boolean;
+}) {
+  const [trying, setTrying] = useState(false);
+  const [said, setSaid] = useState<string | null>(null);
+  const [asking, setAsking] = useState(false);
+  const retry = item.outcome === "failed" ? onTryAgain : undefined;
+  function run() {
+    setAsking(false);
+    if (!retry) return;
+    setTrying(true);
+    setSaid(null);
+    void retry(item.id).then((words) => {
+      setSaid(words);
+      setTrying(false);
+    });
+  }
   const [open, setOpen] = useState(defaultOpen);
   const link = recordLink(item.record);
   const rows = answerRows(fields, item.answers);
@@ -111,6 +151,33 @@ export function ResultRow({ item, fields, defaultOpen = false }: { item: Submiss
           </a>
         ) : null}
       </div>
+      {retry ? (
+        <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1.5" data-forms-failed="">
+          <Button
+            variant="secondary"
+            size="sm"
+            icon="RotateCw"
+            loading={trying}
+            aria-label={`Try again: ${whoOf(fields, item.answers)}`}
+            onClick={() => (makesDeal && isDayOld(item.created_at) ? setAsking(true) : run())}
+          >
+            Try again
+          </Button>
+          <p className={`min-w-0 text-xs ${said ? "text-destructive" : "text-muted-foreground"}`} role={said ? "alert" : undefined}>
+            {said ?? FAILED_LINE}
+          </p>
+          <ConfirmDialog
+            open={asking}
+            title="Try this old answer again?"
+            body={OLD_DEAL_WORDS}
+            confirmLabel="Try again"
+            confirmVariant="primary"
+            icon="RotateCw"
+            onConfirm={run}
+            onCancel={() => setAsking(false)}
+          />
+        </div>
+      ) : null}
       {open ? (
         <dl id={panel} className="mt-2 space-y-2 border-t border-border pt-2" data-forms-answers="">
           {rows.length === 0 ? <p className="text-xs text-muted-foreground">{NO_ANSWERS_LINE}</p> : null}
@@ -140,36 +207,59 @@ export type ResultsViewProps = {
   range?: FormRange;
   /** Absent: the results of deals are off for the org, so there is no range to pick (`CRM_FORM_RESULTS_ORGS`). */
   onRange?: (range: FormRange) => void;
+  /** The first answers load, so nobody knows yet whether there is a range. */
+  rangePending?: boolean;
+  /** The failed answers only. `onAll` shows each answer. */
+  failedOnly?: boolean;
+  onAll?: () => void;
+  onTryAgain?: (id: string) => Promise<string | null>;
+  makesDeal?: boolean;
 };
 
 /** The dates of the results: the choice, and what it counts. */
 function Range({ range, onRange }: { range: FormRange; onRange: (range: FormRange) => void }) {
+  const note = rangeNote(range);
   return (
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5" data-forms-range="">
-      <label className="flex items-center gap-2 text-xs text-muted-foreground">
+    <div className="flex flex-col gap-x-3 gap-y-1.5 @md:flex-row @md:items-center" data-forms-range="">
+      <label className="flex shrink-0 items-center gap-2 text-xs text-muted-foreground">
         Dates
         <SelectButton label="Dates" value={range} options={RESULT_RANGES} defaultValue="all" onChange={(v) => onRange(v as FormRange)} widthClass="w-40" />
       </label>
-      <p className="min-w-0 text-xs text-muted-foreground">{rangeNote(range)}</p>
+      {note ? <p className="min-w-0 text-xs text-muted-foreground">{note}</p> : null}
     </div>
   );
 }
 
-/** The tab with its range. The range stays on screen while the answers load, and when there are none. */
+/**
+ * The tab with its range. The range stays on screen while the answers load, and
+ * when there are none. The first load holds its space, so nothing moves down.
+ */
 export function ResultsView(props: ResultsViewProps) {
-  const { range = "all", onRange } = props;
-  return onRange ? (
-    <div className="space-y-3">
-      <Range range={range} onRange={onRange} />
-      <Answers {...props} />
+  const { range = "all", onRange, rangePending = false } = props;
+  const root = useRef<HTMLDivElement | null>(null);
+  // "Show all time" goes when the member presses it. The focus then goes to the Dates control.
+  const pick = onRange
+    ? (next: FormRange) => {
+        onRange(next);
+        root.current?.querySelector<HTMLElement>("[data-forms-range] button")?.focus();
+      }
+    : undefined;
+  return (
+    <div ref={root} className="space-y-3">
+      {pick ? (
+        <Range range={range} onRange={pick} />
+      ) : rangePending ? (
+        <div data-forms-range-pending="" aria-hidden="true">
+          <Skeleton className="h-7 w-52 rounded-full pointer-coarse:h-11" />
+        </div>
+      ) : null}
+      <Answers {...props} onRange={pick} />
     </div>
-  ) : (
-    <Answers {...props} />
   );
 }
 
 /** The tab with no state of its own, so a test can draw each state. */
-function Answers({ fields, items, counts, error, hasMore, loadingMore, onMore, onRetry, onShare, range = "all", onRange }: ResultsViewProps) {
+function Answers({ fields, items, counts, error, hasMore, loadingMore, onMore, onRetry, onShare, range = "all", onRange, failedOnly = false, onAll, onTryAgain, makesDeal }: ResultsViewProps) {
   if (error && !items) {
     return (
       <div className="space-y-2" role="alert">
@@ -190,7 +280,10 @@ function Answers({ fields, items, counts, error, hasMore, loadingMore, onMore, o
     );
   }
   if (items.length === 0 && onRange && range !== "all") {
-    return <EmptyState icon="Inbox" message={rangeEmpty(range)} action={{ label: "Show all time", icon: "CalendarDays", onClick: () => onRange("all") }} />;
+    return <EmptyState icon="Inbox" message={rangeEmpty(range, failedOnly)} action={{ label: "Show all time", icon: "CalendarDays", onClick: () => onRange("all") }} />;
+  }
+  if (items.length === 0 && failedOnly) {
+    return <EmptyState icon="CircleCheck" message={NO_FAILED} hint={NO_FAILED_HINT} action={onAll ? { label: "Show all answers", onClick: onAll } : undefined} />;
   }
   if (items.length === 0) {
     return (
@@ -199,10 +292,25 @@ function Answers({ fields, items, counts, error, hasMore, loadingMore, onMore, o
   }
   return (
     <div className="space-y-3" data-forms-results="">
-      {counts ? <Counts counts={counts} /> : null}
-      <ul className="divide-y divide-border rounded-xl border border-border bg-card" aria-label="Answers, newest first">
-        {items.map((item) => (
-          <ResultRow key={item.id} item={item} fields={fields} />
+      {counts && !failedOnly ? <Counts counts={counts} /> : null}
+      {counts && failedOnly && !hasMore ? (
+        <p className="text-sm font-medium text-foreground">
+          {items.length} of {new Intl.NumberFormat("en-US").format(counts.total)} {counts.total === 1 ? "answer" : "answers"}
+        </p>
+      ) : null}
+      {failedOnly ? (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-sm text-muted-foreground" data-forms-failed-only="">
+          <p>{FAILED_ONLY}</p>
+          {onAll ? (
+            <Button variant="secondary" size="sm" onClick={onAll}>
+              Show all answers
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+      <ul className="divide-y divide-border rounded-xl border border-border bg-card" aria-label={failedOnly ? "Failed answers, newest first" : "Answers, newest first"}>
+        {items.map((item, n) => (
+          <ResultRow key={item.id} item={item} fields={fields} defaultOpen={failedOnly && n === 0} onTryAgain={onTryAgain} makesDeal={makesDeal} />
         ))}
       </ul>
       {error ? <p className="text-xs text-destructive" role="alert">{error}</p> : null}
@@ -220,14 +328,19 @@ export default function ResultsTab({
   onShare,
   range = "all",
   onRange,
+  failedOnly = false,
+  onAll,
 }: {
   form: Form;
   onShare: () => void;
   range?: FormRange;
   onRange?: (range: FormRange) => void;
+  failedOnly?: boolean;
+  onAll?: () => void;
 }) {
+  const toast = useToast();
   const [attempt, setAttempt] = useState(0);
-  const [state, setState] = useState<{ key: string; items: Submission[] | null; counts: SubmissionCounts | null; next: string | null; error: string | null }>({
+  const [state, setState] = useState<{ key: string; items: Submission[] | null; counts: SubmissionCounts | null; next: string | null; error: string | null; canRetry?: boolean }>({
     key: "",
     items: null,
     counts: null,
@@ -235,32 +348,32 @@ export default function ResultsTab({
     error: null,
   });
   const [loadingMore, setLoadingMore] = useState(false);
-  // The route sends deal counts only while the results are on. Then it also takes a range.
-  const [on, setOn] = useState(false);
+  // The route sends deal counts only while the results are on. Then it also takes a range. Null: not known yet.
+  const [on, setOn] = useState<boolean | null>(null);
   const since = sinceOf(range);
-  const key = `${form.id}:${since}:${attempt}`;
+  const key = `${form.id}:${since}:${attempt}:${failedOnly ? "failed" : "all"}`;
   useEffect(() => {
     let live = true;
     getFormsApi()
-      .submissions(form.id, null, since)
+      .submissions(form.id, null, failedOnly, since)
       .then((page) => {
         if (!live) return;
         // A gateway that took no range gives no `since`. Then the counts are of all time, so no range shows.
         setOn(page.counts?.deals !== undefined && (!since || !!page.counts.since));
-        setState({ key, items: page.items, counts: page.counts ?? null, next: page.next_cursor, error: null });
+        setState({ key, items: page.items, counts: page.counts ?? null, next: page.next_cursor, error: null, canRetry: page.can_retry === true });
       })
       .catch((e: unknown) => live && setState({ key, items: null, counts: null, next: null, error: formsErrorMessage(e, "The answers did not load.") }));
     return () => {
       live = false;
     };
-  }, [form.id, since, key]);
+  }, [form.id, failedOnly, since, key]);
   const current = state.key === key ? state : null;
 
   async function more() {
     if (!current?.next) return;
     setLoadingMore(true);
     try {
-      const page = await getFormsApi().submissions(form.id, current.next, since);
+      const page = await getFormsApi().submissions(form.id, current.next, failedOnly, since);
       setState((s) => (s.key === key ? { ...s, items: [...(s.items ?? []), ...page.items], next: page.next_cursor, error: null } : s));
     } catch (e) {
       setState((s) => (s.key === key ? { ...s, error: formsErrorMessage(e, "The next answers did not load.") } : s));
@@ -269,8 +382,32 @@ export default function ResultsTab({
     }
   }
 
+  /** Run one failed answer again. The row takes the new status in its place. It answers the words of a refusal, or null. */
+  async function tryAgain(id: string): Promise<string | null> {
+    try {
+      const out: Retried = await getFormsApi().retrySubmission(form.id, id);
+      setState((s) => (s.key === key ? { ...s, items: s.items?.map((i) => (i.id === id ? { ...i, outcome: out.outcome, record: out.record } : i)) ?? null } : s));
+      const words = retryWords(out);
+      if (!words.worked) return words.text;
+      toast.show({ key: "crm:forms", variant: "success", title: words.text });
+      return null;
+    } catch (e) {
+      // Another try got there first. Read the answers again, so the row says what it did.
+      if (codeOfError(e) === "not_failed") {
+        toast.show({ key: "crm:forms", variant: "error", title: formsErrorMessage(e) });
+        setAttempt((n) => n + 1);
+        return null;
+      }
+      return formsErrorMessage(e, "The answer did not run again. Try again.");
+    }
+  }
+
   return (
     <ResultsView
+      failedOnly={failedOnly}
+      onAll={onAll}
+      onTryAgain={current?.canRetry ? tryAgain : undefined}
+      makesDeal={form.target === "deal"}
       fields={form.fields}
       items={current?.items ?? null}
       counts={current?.counts ?? null}
@@ -282,6 +419,7 @@ export default function ResultsTab({
       onShare={onShare}
       range={range}
       onRange={on ? onRange : undefined}
+      rangePending={on === null && !!onRange && !current}
     />
   );
 }

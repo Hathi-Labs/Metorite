@@ -475,6 +475,8 @@ A fence name with no folder is a file in `tests/unit/`. A name that ends in
      - The answer names no id, no owner and no value of a match. A `linked` deal post shows its NEW deal and the deal owner. `task_to` is `match_owner` only when the task really goes to the owner of the match.
      - A form past `closes_at` is 409 `form_closed`, as at the door. Only a draft gets the checks of a publish. The `door` key says when a real post now gets no record.
      - Fences: `test_crm_form_test.py`, `test_crm_form_test_r8.py` (R8, every table and every sequence).
+   - **CRM-M10-UX-1b2, a failed answer runs again** (`form_again.py`, task 5568, no migration). `POST /crm/forms/{id}/submissions/{id}/retry` is for a CRM admin only, dark behind `CRM_FORM_RETRY_ORGS`.
+     - 🔴 The route and the job `crm.form_retry` share ONE try, `public_form.retry_one`, with the same locks in the same order. It queues no job, so it works with `JOB_QUEUE` off. Fences: `test_crm_form_again.py`, `test_crm_form_again_r8.py` (R8).
    - **CRM-FORMS S3b, the "form submitted" event** (task 5009, no migration). `public_form.with_event` puts `core_events.emit_form_submitted` on the thank-you as a `BackgroundTask`. `public_door.finish` keeps it, so it runs after the door commits.
      - 🔴 The task binds `req.door.organization_id`, emits and releases it. Never take the org from the body. A failed commit sends the flat 404 with no task.
      - Only `created`, `linked` and `needs_fix` emit, behind `CORE_EVENTS_ORGS`. The payload has exactly seven keys and no visitor text. `tag` comes only from `_tag()`. The emit never raises and never tries again.

@@ -799,6 +799,18 @@ Empty runs no new query and keeps the body as before. It acts only where `CRM_FO
 Its one reader is `gateway.routes.crm.flags.form_results_allowed`. The route
 asks it on each call. A reload applies a change.
 
+`CRM_FORM_RETRY_ORGS` lets a CRM admin run a failed form answer again
+(`crm_conversational.md` "UX-1b2", tasks 5568, 5567 and 6096). For each listed
+org, the Results tab shows "Try again" on a failed answer. The bell names a failed
+answer and a full form, the form editor shows its banners, and the public page
+sends a post again after a 503. `*` lists every org, and the default is empty.
+Empty gives 404 on the retry route, and no screen or page changes. It acts only
+where `CRM_FORMS_ORGS` names the org too.
+
+Its one reader is `gateway.routes.crm.flags.form_retry_allowed`. Each route, the
+bell and the public page ask it on each call. A reload applies a change. The flip
+is the owner's act, after a preview.
+
 `CRM_FORM_STUDIO_ORGS` shows the start box and the four steps on the Forms tab
 (`crm_conversational.md` CRM-M10, WF-3a, task 6089). For each listed org, the tab
 offers a sentence box, six templates and a copy of a form. `*` lists every org,

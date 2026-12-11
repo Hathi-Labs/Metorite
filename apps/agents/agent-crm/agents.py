@@ -8167,8 +8167,9 @@ def _funnel_text(got: dict[str, Any], source: str) -> str:
     name = data((got.get("pipeline") or {}).get("name"))
     feeds = got.get("feeds") or {}
     head = f"Funnel of {name}" + (f" into {data(feeds.get('name'))}" if feeds else "")
-    window = (f" from {got['date_from']} to {got['date_to']}"
-              if got.get("date_from") and got.get("date_to") else " for all dates")
+    window = "".join(f" {word} {got[key]}" for word, key in
+                     (("from", "date_from"), ("to", "date_to")) if got.get(key))
+    window = window or " for all dates"  # one date alone is an open end (task 6059)
     lines = [f"{head}{window}. A day is a day in {got.get('zone')}. {_FUNNEL_NOTE}"]
     if got.get("source_values") is not None and not got["source_values"]:
         lines.append(f"No lead has the source {data(source)}, so every count is 0. "

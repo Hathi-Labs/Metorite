@@ -41,7 +41,7 @@ afterEach(() => vi.unstubAllGlobals());
 describe("the Results model", () => {
   it("says each real outcome in plain words", () => {
     expect(["created", "linked", "duplicate", "retrying", "failed", "needs_fix", "spam", "new_thing"].map(outcomeLabel)).toEqual([
-      "Created", "Linked to existing", "Duplicate", "Failed, retrying", "Failed", "Needs a fix", "Blocked as spam", "Other",
+      "Created", "Linked to existing", "Duplicate", "Retrying", "Failed", "Needs a fix", "Blocked as spam", "Other",
     ]);
   });
   it("names the sender from the mapped name, then the email, then a plain line", () => {
@@ -158,16 +158,16 @@ describe("the range of dates (task 6103)", () => {
     const at = new Date("2026-12-10T20:00:00Z"); // 11 December in India
     expect(["all", "7", "30", "90"].map((r) => sinceOf(r as FormRange, at))).toEqual(["", "2026-12-04", "2026-11-11", "2026-09-12"]);
     expect(rangeNote("7", at)).toBe("Since 4 Dec 2026, with days in UTC. A deal counts by the day of its answer, also when it was won later.");
-    expect(rangeNote("all", at)).toBe("A deal counts by the day of its answer, also when it was won later.");
+    expect(rangeNote("all", at)).toBe("");
   });
   it("sends the range with each page, and nothing for all time", async () => {
     const stub = createFormsStub({ submissions: { "form-live": [item()] } });
     vi.stubGlobal("fetch", stub.fetch);
-    await getFormsApi().submissions("form-live", null, "2026-12-04");
+    await getFormsApi().submissions("form-live", null, false, "2026-12-04");
     expect(stub.calls.at(-1)?.path).toContain("detail=1&since=2026-12-04");
-    await getFormsApi().submissions("form-live", "2", "2026-12-04");
-    expect(stub.calls.at(-1)?.path).toContain("detail=1&since=2026-12-04&cursor=2");
-    await getFormsApi().submissions("form-live", null, "");
+    await getFormsApi().submissions("form-live", "2", true, "2026-12-04");
+    expect(stub.calls.at(-1)?.path).toContain("detail=1&failed=1&since=2026-12-04&cursor=2");
+    await getFormsApi().submissions("form-live", null, false, "");
     expect(stub.calls.at(-1)?.path).not.toContain("since");
   });
   it("shows the choice and what it counts, only when the results are on", () => {
@@ -186,6 +186,28 @@ describe("the range of dates (task 6103)", () => {
     expect(none).toContain("Show all time");
     expect(none).not.toContain(RESULTS_EMPTY);
     expect(view([], { range: "all", onRange: noop })).toContain(RESULTS_EMPTY);
+  });
+  it("says the rule of a deal with a range only", () => {
+    const rule = "A deal counts by the day of its answer";
+    expect(view([item()], { counts, range: "7", onRange: noop })).toContain(rule);
+    expect(view([item()], { counts, range: "all", onRange: noop })).not.toContain(rule);
+  });
+  it("holds its space until the first answers say whether there is a range", () => {
+    const wait = view(null, { range: "all", rangePending: true });
+    expect(wait).toContain("data-forms-range-pending");
+    expect(view(null, { range: "all", onRange: noop, rangePending: true })).not.toContain("data-forms-range-pending");
+    expect(view([item()], { range: "all" })).not.toContain("data-forms-range-pending");
+  });
+  it("holds together with the failed answers only", () => {
+    const some = view([item({ outcome: "failed" })], { counts, range: "7", onRange: noop, failedOnly: true, onAll: noop });
+    for (const words of ["Last 7 days", "1 of 3 answers", "Showing the failed answers only."]) expect(some).toContain(words);
+    const none = view([], { range: "7", onRange: noop, failedOnly: true, onAll: noop });
+    expect(none).toContain("No failed answers in the last 7 days.");
+    expect(none).toContain("Show all time");
+    const v = parseView("tab=forms&form=form-live&ftab=results&answers=failed&fdays=7");
+    expect([v.failedAnswers, v.formRange]).toEqual([true, "7"]);
+    expect(selectFormRange(v, "30").failedAnswers).toBe(true);
+    expect(parseView(serializeView(v))).toMatchObject({ failedAnswers: true, formRange: "7" });
   });
   it("is in the link of the form, and goes when another form opens", () => {
     const v = parseView("tab=forms&form=form-live&ftab=results&fdays=30");

@@ -1088,6 +1088,7 @@ _SUBMISSIONS_SQL = (
     f"FROM crm_form_submissions s WHERE s.form_id = CAST(:id AS uuid) {_SINCE_SQL} "
     "AND (CAST(:after_at AS timestamptz) IS NULL "
     "     OR (s.created_at, s.id) < (CAST(:after_at AS timestamptz), CAST(:after_id AS uuid))) "
+    f"AND (NOT CAST(:failed AS boolean) OR {STUCK_FAILED_SQL} = 'failed') "
     "ORDER BY s.created_at DESC, s.id DESC LIMIT :limit"
 )
 
@@ -1719,6 +1720,7 @@ async def list_submissions(
     detail: bool = Query(default=False),
     counts_only: bool = Query(default=False, alias="counts"),
     since: str | None = Query(default=None, max_length=40),
+    failed: bool = Query(default=False),
     user: UserContext = Depends(get_current_user),
 ) -> dict[str, Any]:
     """One page of the submissions of one form, newest first. The answers are
@@ -1735,7 +1737,11 @@ async def list_submissions(
     counts and the deals are then of the answers from that instant on, and
     ``counts.since`` names it. A date starts at 00:00 UTC, as each day of a form
     does (the daily cap, the bell). It needs the same flag: off it, ``since``
-    changes nothing."""
+    changes nothing.
+
+    While the org is on ``CRM_FORM_RETRY_ORGS``, ``failed=1`` gives the failed
+    answers only, as the bell counts them, and ``detail=1`` adds ``can_retry``:
+    True for a CRM admin (UX-1b2, ``form_again.py``)."""
     fid = _form_id(form_id)
     after_at, after_id = decode_cursor(cursor)
     counts: list[Any] = []
@@ -1749,6 +1755,7 @@ async def list_submissions(
         rows = (await db.execute(text(_SUBMISSIONS_SQL), {
             "id": fid, "after_at": after_at, "after_id": after_id, "limit": PAGE_SIZE + 1,
             "since": floor,
+            "failed": failed and flags.form_retry_allowed(current_tenant()),
         })).fetchall()
         if want:
             binds = {"id": fid, "since": floor}
@@ -1777,6 +1784,8 @@ async def list_submissions(
             _put_deals(out["counts"], deals)
         if floor is not None:
             out["counts"]["since"] = floor.isoformat()
+    if detail and flags.form_retry_allowed(current_tenant()):
+        out["can_retry"] = user.has_permission(ADMIN_PERMISSION)
     return out
 
 

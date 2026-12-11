@@ -18,7 +18,7 @@ const OUTCOMES: Record<string, OutcomeLook> = {
   linked: { label: "Linked to existing", hue: "blue" },
   duplicate: { label: "Duplicate", hue: "gray" },
   spam: { label: "Blocked as spam", hue: "gray" },
-  retrying: { label: "Failed, retrying", hue: "amber" },
+  retrying: { label: "Retrying", hue: "amber" },
   failed: { label: "Failed", hue: "red" },
   needs_fix: { label: "Needs a fix", hue: "amber" },
 };
@@ -114,6 +114,29 @@ export function whenText(iso: string): string {
   return d.toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 }
 
+/** True for an answer from more than a day ago. */
+export const isDayOld = (at: string, now = Date.now()): boolean => now - Date.parse(at) > 24 * 60 * 60 * 1000;
+
+/** What "Try again" did with a failed answer (UX-1b2). A failed one says that it failed again. */
+export function retryWords(out: Pick<Submission, "outcome" | "record">): { worked: boolean; text: string } {
+  const link = recordLink(out.record);
+  const made = link ? link.label.replace(/^Open /, "") : "record";
+  switch (out.outcome) {
+    case "failed":
+      return { worked: false, text: "It failed again. Check where this form sends its answers, then try again, or tell support." };
+    case "created":
+      return { worked: true, text: `It worked. Your CRM has a new ${made}.` };
+    case "linked":
+      return { worked: true, text: `It worked. The answer is on a ${made} that you already have.` };
+    case "duplicate":
+      return { worked: true, text: "It worked. The same answer was there already, so it made no new record." };
+    case "needs_fix":
+      return { worked: true, text: out.record ? `Your CRM has a new ${made}, with only part of the answer. It needs a fix.` : "It made no record. It needs a fix." };
+    default:
+      return { worked: true, text: `It ended as "${outcomeLabel(out.outcome)}".` };
+  }
+}
+
 // ── The range of dates (task 6103) ──────────────────────────────────────────
 //
 // A day is a day in UTC, as each day of a form is on the server (the daily cap
@@ -131,15 +154,15 @@ export function sinceOf(range: FormRange, now: Date = new Date()): string {
   return rangeDays(range, now, "UTC").from;
 }
 
-/** What the range counts, in plain words. */
+/** What the range counts, in plain words. All time needs none. */
 export function rangeNote(range: FormRange, now: Date = new Date()): string {
-  const deals = "A deal counts by the day of its answer, also when it was won later.";
-  return range === "all" ? deals : `Since ${dayText(sinceOf(range, now))}, with days in UTC. ${deals}`;
+  if (range === "all") return "";
+  return `Since ${dayText(sinceOf(range, now))}, with days in UTC. A deal counts by the day of its answer, also when it was won later.`;
 }
 
 /** The line of a range with no answer. */
-export function rangeEmpty(range: FormRange): string {
-  return `No answers in the last ${range} days.`;
+export function rangeEmpty(range: FormRange, failed = false): string {
+  return `No ${failed ? "failed " : ""}answers in the last ${range} days.`;
 }
 
 // ── The test ────────────────────────────────────────────────────────────────

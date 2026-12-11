@@ -762,6 +762,8 @@ export type CrmModeBody = {
   value_groups?: boolean;
   /** WF-3a (task 6089): true when `CRM_FORM_STUDIO_ORGS` lets this org use the start box and the four steps. */
   form_studio?: boolean;
+  /** UX-1b2 (task 5568): true when `CRM_FORM_RETRY_ORGS` holds this org. The form editor shows its banners. */
+  form_retry?: boolean;
   /**
    * CRX-1b (task 2734): true when `CRM_MODULES_ORGS` lets this Native org make
    * modules of its own. Each other CRM leaves it out.

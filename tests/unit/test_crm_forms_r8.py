@@ -1003,6 +1003,15 @@ async def test_a_range_counts_the_answers_from_its_first_utc_day_on(ns, monkeypa
         for bad in ("today", "2026-13-01", "0001-01-01T00:00%2B14:00", "a%00b"):
             res = await _call(ns, _rep(a), "GET", f"{path}?detail=1&since={bad}")
             assert res.status_code == 422, bad
+        # The failed answers only (task 5568) and the range hold together, and the
+        # counts stay of the whole range. Each needs its own flag.
+        monkeypatch.setattr(get_settings(), "crm_form_retry_orgs", "*", raising=False)
+        _exec(ns, "UPDATE crm_form_submissions SET outcome = 'failed' WHERE form_id = "
+                  "CAST(:f AS uuid) AND (tag = 'old' OR tag IS NULL)", f=form["id"])
+        assert len((await ask("detail=1&failed=1"))["items"]) == 2
+        got = await ask("detail=1&failed=1&since=2026-12-05")
+        assert [i["outcome"] for i in got["items"]] == ["failed"] and got["items"][0]["tag"] is None
+        assert got["counts"] == wanted and got["can_retry"] is False
         # A page after the first keeps the range.
         from gateway.routes.crm import forms
 
