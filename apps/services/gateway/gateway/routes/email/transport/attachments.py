@@ -500,7 +500,8 @@ _ATTACHED_MAIL_REASON = (
 )
 _IMAGE_REASON = (
     "This attachment is an image. I cannot read the text of an image, "
-    "because I have no OCR."
+    "because I have no OCR. Ask the member to type the words that matter, or "
+    "for a PDF with text."
 )
 _EMPTY_REASON = (
     "The mail provider gave no bytes for this attachment. It can be an "
@@ -508,7 +509,8 @@ _EMPTY_REASON = (
 )
 _NO_TEXT_REASON = (
     "This file holds no text that I can read. A scanned page is an image, "
-    "and I cannot read the text of an image."
+    "and I cannot read the text of an image. Ask the member for a copy with "
+    "text, or to type the words that matter."
 )
 _NO_PAGE_REASON = (
     "I could not read the text of any page of this PDF. The file can be "
@@ -549,7 +551,10 @@ class AttachmentTextModel(BaseModel):
 
 
 def _too_large(limit: int) -> str:
-    return f"This file is larger than {limit // (1024 * 1024)} MB, so I did not read it."
+    return (
+        f"This file is larger than {limit // (1024 * 1024)} MB, so I did not read it. "
+        "Attach a smaller file, or a part of it."
+    )
 
 
 def _mime_base(mime: str | None) -> str:

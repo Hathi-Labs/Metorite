@@ -2331,10 +2331,8 @@ def _frame_attachment_text(data: dict[str, Any], frame: UntrustedFrame) -> str:
 
 @_annotate_risk(open_world=False)
 async def read_email_attachment(email_id: str, attachment: str, offset: int = 0) -> str:
-    """Read the TEXT of a file attached to one email: a Word, Excel or
-    PowerPoint file (.docx, .xlsx, .pptx), a PDF, an OpenDocument file (.odt,
-    .ods, .odp), an .rtf file, an HTML file (.html or .htm), or a text file
-    (.txt, .md, .csv, .tsv, .json, .xml, .yaml, .yml, .log).
+    """Read the TEXT of a file attached to one email: a Word, Excel,
+    PowerPoint, PDF, OpenDocument, .rtf, HTML or text file.
 
     Pass the email's id and the attachment's id (read_email lists it as
     ``attachment_id``) or its file name. It returns at most 48,000

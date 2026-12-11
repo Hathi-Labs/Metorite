@@ -148,7 +148,12 @@ OTHER_IMAGE_SENTENCE = (
     "Save it as one of those kinds, and attach that file."
 )
 #: The sentence for a scan in which OCR found no words.
-NO_WORDS_SENTENCE = "I read this file by OCR, and OCR found no words in it."
+#: "No words" can be a faint scan, so the sentence says what to do next.
+_IF_WORDS = (
+    "Open the file. If it holds words, type the part that matters, or attach a "
+    "sharper copy."
+)
+NO_WORDS_SENTENCE = f"I read this file by OCR, and OCR found no words in it. {_IF_WORDS}"
 
 #: The pages of one file that OCR reads.
 MAX_OCR_PAGES = 15
@@ -752,7 +757,7 @@ def no_words_sentence(got: Extracted) -> str:
     if got.total and got.read < got.total:
         return (
             f"I read the first {got.read} of {got.total} pages of this file by OCR, "
-            "and OCR found no words in them."
+            f"and OCR found no words in them. {_IF_WORDS}"
         )
     return NO_WORDS_SENTENCE
 
