@@ -476,10 +476,14 @@ then call it". The chat needs that recipe.
   the key and the password in the server URL. A bare `Zoho-oauthtoken` scheme
   loses its token, and the one list of `secret_shapes` holds the Zoho token
   shape. The error marks no session, as an answer marks none.
-- **What the log holds** (fix round 1). The `mcp.call_error` line holds the
-  server, the tool, the class, the kind, the JSON-RPC code and the length of
-  the server's words. It holds no word of the server, because those can hold
-  member data and a changed form of a secret.
+- **What the log holds** (fix round 1, changed by task 6157). The
+  `mcp.call_error` line holds the server, the tool, the class, the kind, the
+  JSON-RPC code and the length of the server's words. Since task 6157 (owner,
+  2026-12-11), it also holds `reason`: the first 200 characters of the words.
+  The redaction above scrubs them first, with the values that the run holds.
+  So no link, key, token, email address or path reaches the log. A name or a
+  phone number in the words can reach it. Before, nobody could read why a
+  call failed.
 - **The cap** (fix round 1). MAF stops after 3 errors in a row only when a
   tool raises. The gate counts the errors of each tool in the run. The third
   error gives a short stop text, and a later call of that tool in the same

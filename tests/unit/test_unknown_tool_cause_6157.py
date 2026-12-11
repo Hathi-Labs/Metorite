@@ -11,9 +11,10 @@ five of the six steps. The journal does not reach 2026-12-03, so the sixth
    servers (``mcp.untrusted_pack_skipped``, then ``unknown_tool.answered
    withheld=untrusted_mail``). The model still called a tool of the server,
    because the name was in the chat history. PERM-1 (task 5527,
-   ``PERM_READ_GRANT_ORGS``) keeps the servers of a watched member's run. From
-   2026-12-08 the journal shows ``mcp.untrusted_pack_reads_only`` and no
-   skip. Fences: ``tests/unit/test_perm_read_grant.py`` and
+   ``PERM_READ_GRANT_ORGS``) kept the read tools of a watched member's run. The
+   journal shows ``mcp.untrusted_pack_reads_only`` from 2026-12-08 and no
+   skip. Task 6023 keeps the whole server (``mcp.untrusted_pack_attached``
+   from 2026-12-11). Fences: ``tests/unit/test_perm_read_grant.py`` and
    ``tests/unit/test_read_join_connected.py``.
 2. **The mail pack could not load beside a connected system** (1 step,
    2026-12-09). The turn started with the Projects pack, so the email pack
@@ -21,8 +22,14 @@ five of the six steps. The journal does not reach 2026-12-03, so the sixth
    (STL-6) asked the loader for the email pack, and the loader refused it,
    because the run held a tool of a connected system
    (``tool_packs.load_refused reason=beside_mcp``). Task 6023 lets the mail
-   pack join with ``PERM_READ_GRANT_ORGS``. From 2026-12-11 the journal shows
-   ``mcp.untrusted_pack_attached``.
+   pack join with ``PERM_READ_GRANT_ORGS``.
+3. **The residual: the tool cap.** That run held 87 tools under the cap of
+   110 (``executor.pack_request_tools cap=110``): seamless tools were off for
+   its organization. At that size, the email pack (31 tools) does not fit, so
+   the same load now refuses with ``cap_tools`` in place of ``beside_mcp``.
+   With ``SEAMLESS_TOOLS_ORGS`` on for the organization, the load fits and the
+   second call runs. :func:`test_at_the_size_of_production_only_seamless_tools_fit`
+   shows both. A fix of the residual changes its ``cap_tools`` half.
 
 This file is the fence of cause 2 at the seam where it fired: the unknown-name
 load of ``UnknownToolAnswer``, in a real MAF run, beside a tool of a connected
@@ -36,6 +43,8 @@ Mutations, each red:
   -> test_the_unknown_name_load_brings_the_mail_pack_beside_a_system
 * read the grant for any run, or for an unverified member
   -> test_without_the_grant_the_load_refuses_as_in_production
+* drop mail_joins_connected, or refuse a seamless load at this size
+  -> test_at_the_size_of_production_only_seamless_tools_fit
 
 Run: ``uv run pytest tests/unit/test_unknown_tool_cause_6157.py -q``.
 """
@@ -53,6 +62,7 @@ from acb_skills import tool_packs as tp
 from acb_skills import unknown_tool as ut
 from agent_framework import Agent, FunctionTool, Message
 
+from tests.unit.test_load_skill_tools import _dummies
 from tests.unit.test_unknown_tool_answer import (
     MEMBER,
     ORG,
@@ -95,26 +105,44 @@ def _system_tool() -> Any:
     )
 
 
-def _settings(monkeypatch: pytest.MonkeyPatch, grant: str) -> None:
+def _settings(monkeypatch: pytest.MonkeyPatch, grant: str, seamless: str = "") -> None:
     settings = get_settings()
     monkeypatch.setattr(settings, "perm_read_grant_orgs", grant, raising=False)
-    monkeypatch.setattr(settings, "seamless_tools_orgs", "", raising=False)
+    monkeypatch.setattr(settings, "seamless_tools_orgs", seamless, raising=False)
     monkeypatch.setattr(settings, "held_card_writes_orgs", "", raising=False)
     # STL-6 asks the loader when CHAT_TOOL_AUTOLOAD or seamless tools are on.
     monkeypatch.setattr(ut, "autoload_enabled", lambda: True)
 
 
-async def _run_beside_system(ran: list[str], *, verified: bool = True) -> tuple[Any, Any]:
+def _of_pack(items: list[Any], slug: str) -> list[Any]:
+    """*items*, marked as tools that the pack *slug* built."""
+    for item in items:
+        setattr(getattr(item, "func", item), tp.PACK_SLUG_ATTR, slug)
+    return items
+
+
+async def _run_beside_system(ran: list[str], *, verified: bool = True,
+                             full_size: bool = False) -> tuple[Any, Any]:
     """The production shape of 2026-12-09: the email pack is offered and not
     held, the run holds a tool of a connected system, and the model calls
-    ``query_inbox`` twice."""
+    ``query_inbox`` twice.
+
+    *full_size* gives the run its size of production: the Projects pack (23
+    tools) is held, the request holds 92 tools, and the email pack builds 31."""
     from orchestrator._native_run_context import agent_with_providers
 
-    loader = tp.LoadSkillTools(offered=("email",), run_key=RUN_KEY, record=_record(),
-                               build=_builder({"email": [_pack_tool("query_inbox", ran)]}))
+    email = [_pack_tool("query_inbox", ran)]
+    live: list[Any] = [_own, _system_tool()]
+    record = _record()
+    if full_size:
+        email += _of_pack(_dummies(30, "mail"), "email")
+        live += [*_dummies(67, "core"), *_of_pack(_dummies(23, "proj"), "projects")]
+        record = _record(held=("projects",))
+    loader = tp.LoadSkillTools(offered=("email",), run_key=RUN_KEY, record=record,
+                               build=_builder({"email": email}))
     client = _Scripted([("call", "query_inbox", {"title": "t"}),
                         ("call", "query_inbox", {"title": "t"}), ("text", "done")])
-    agent = Agent(client=client, name="orchestrator", tools=[_own, _system_tool()])
+    agent = Agent(client=client, name="orchestrator", tools=live)
     view = agent_with_providers(
         agent, [tp.LoadSkillToolsProvider(loader), ut.UnknownToolProvider()])
     clear_run_context()
@@ -158,3 +186,28 @@ async def test_without_the_grant_the_load_refuses_as_in_production(why, monkeypa
     assert [(e["pack"], e["reason"]) for e in refused] == [("email", "beside_mcp")], refused
     answered = [e for e in logs if e["event"] == "unknown_tool.answered"]
     assert answered and answered[0]["refused"] == "email"
+
+
+@pytest.mark.parametrize("seamless", [False, True], ids=["cap-110", "seamless"])
+async def test_at_the_size_of_production_only_seamless_tools_fit(seamless, monkeypatch) -> None:
+    """The residual cause. With the grant on and the size of the 12-09 run, the
+    load fits only with seamless tools on. With them off (the cap of 110, as
+    the run logged), the load refuses with ``cap_tools`` and the member still
+    reads ``MEMBER_LINE``."""
+    _settings(monkeypatch, ORG, seamless=ORG if seamless else "")
+    ran: list[str] = []
+    with structlog.testing.capture_logs() as logs:
+        client, loader = await _run_beside_system(ran, full_size=True)
+    assert len(client.tools[0]) == 93, "non-vacuity: the size of the 12-09 request"
+    refused = [(e["pack"], e["reason"]) for e in logs if e["event"] == "tool_packs.load_refused"]
+    assert ("email", "beside_mcp") not in refused, "6023: no refusal beside a system"
+    if seamless:
+        assert loader.record.holds() == ("projects", "email")
+        assert ran == ["query_inbox:t"]
+        assert refused == []
+    else:
+        assert loader.record.holds() == ("projects",)
+        assert ran == []
+        assert refused and {r for _p, r in refused} == {"cap_tools"}, refused
+        assert _tool_texts(client.wire[1])[0].startswith(
+            ut.LOAD_FAILED.format(name="query_inbox", slug="email"))
