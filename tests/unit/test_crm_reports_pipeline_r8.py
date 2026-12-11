@@ -449,6 +449,20 @@ async def test_a_stage_added_and_dragged_before_proposal_ranks_by_the_board_orde
     assert fnames.index("Demo") < fnames.index("Proposal")
 
 
+async def test_a_stage_that_was_not_dragged_still_ranks_before_won_and_lost(ns, app_engine) -> None:  # noqa: F811
+    with ns.admin_engine.begin() as c:
+        # An admin adds Demo and does not drag it: its org position (70) is
+        # after Closed Lost (60), but a closing stage follows every open one.
+        _new_stage(c, ns.org_a, "Demo", 70, member_of=ns.ids["web"], member_position=5)
+        d = _deal(c, ns.org_a, "W-demo", "Closed Won", 500, ns.ids["web"], closed_days=2)
+        _move(c, ns.org_a, d, "Demo", "Closed Won")
+    body = await _get(ns, ns.org_a, f"/crm/reports/funnel?pipeline_id={ns.ids['web']}")
+    got = {s["status"]["name"]: (s["entered"], s["advanced"], s["conversion_forward"])
+           for s in body["stages"]}
+    assert got["Demo"] == (1, 1, 100.0)
+    assert got["Closed Won"] == (2, 0, 0.0)
+
+
 async def test_two_held_stages_keep_their_own_places(ns, app_engine) -> None:  # noqa: F811
     with ns.admin_engine.begin() as c:
         _new_stage(c, ns.org_a, "Held A", 22)
