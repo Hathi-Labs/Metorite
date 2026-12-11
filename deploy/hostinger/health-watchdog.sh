@@ -100,7 +100,8 @@ starting_up() {
 #    b. holds MEM_LIMIT_ALERT_PCT % or more of its own finite MemoryMax. The
 #       capped Console (2G, about 25 % of RAM) can never reach (a);
 #    c. lost a process to an OOM kill: Result=oom-kill, or the line
-#       "Failed with result 'oom-kill'" or "killed by the OOM killer" in its
+#       "Failed with result 'oom-kill'", or "A process of this unit has been
+#       killed by the OOM killer", in its
 #       journal since the last tick (MEM_OOM_WINDOW). Restart=always resets
 #       Result at the next start, so the journal line is what sees a kill that
 #       systemd already repaired. The gateway has OOMPolicy=continue (task
@@ -177,7 +178,7 @@ unit_was_oom_killed() {
   local out
   out="$(journalctl -u "$1" --since "-$MEM_OOM_WINDOW" --no-pager -o cat 2>/dev/null || true)"
   case "$out" in
-    *"Failed with result 'oom-kill'"*|*"killed by the OOM killer"*) return 0 ;;
+    *"Failed with result 'oom-kill'"*|*"A process of this unit has been killed by the OOM killer"*) return 0 ;;
   esac
   return 1
 }
