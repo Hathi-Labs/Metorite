@@ -15,7 +15,7 @@
  */
 
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import AppTopBar from "@/components/AppTopBar";
 import { EmptyState } from "@/components/EmptyState";
@@ -75,7 +75,7 @@ export default function CompanyMap() {
   const pick = readPick(new URLSearchParams(params.toString()));
 
   // The URL follows what is open (M13): the split, the scope and the pick.
-  const go = useCallback((change: Record<string, string | null>) => {
+  const go = (change: Record<string, string | null>) => {
     const next = new URLSearchParams(params.toString());
     for (const [k, v] of Object.entries(change)) {
       if (v === null) next.delete(k);
@@ -83,7 +83,7 @@ export default function CompanyMap() {
     }
     const q = next.toString();
     router.replace(q ? `${path}?${q}` : path, { scroll: false });
-  }, [params, path, router]);
+  };
 
   const key = mapKey(split, mine);
   const read = useCachedResource<MapRead>(key, () => getCompanyMap(split, mine));
