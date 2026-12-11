@@ -954,9 +954,8 @@ class Settings(FlagRegistry):
     # ON gives a pack tool the argument shape that its schema declares: a JSON
     # string becomes the object or list of an object or list parameter, and a
     # native list becomes the JSON string of a `str` parameter that the tool
-    # parses (`acb_skills.pack_tool_guard`). Task 6156: the same applies to
-    # each floor tool and each MCP tool of a chat. OFF changes nothing. The
-    # failure text of a pack tool is not behind this flag. The one reader is
+    # parses (`acb_skills.pack_tool_guard`). OFF changes nothing. The failure
+    # text of a pack tool is not behind this flag. The one reader is
     # `pack_tool_guard.arg_shapes_enabled`. It sends nothing out and spends
     # nothing, so it is AGENT-SAFE. Fences:
     # tests/unit/test_tool_argument_shapes.py.
