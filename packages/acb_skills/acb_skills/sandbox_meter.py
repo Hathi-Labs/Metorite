@@ -87,6 +87,12 @@ CAP_TEXT = (
     "The sandbox did not start. Your organization has no AI credits left. An "
     "admin can add credits in Billing."
 )
+#: The credit limit of one run (``run_ceiling_exceeded``, task 6028). The next
+#: message is a new run, so it passes.
+RUN_LIMIT_TEXT = (
+    "This run reached its AI credit limit, so the sandbox did not start. Another try "
+    "in this run gives the same answer. Send a new message to go on."
+)
 UNPRICED_TEXT = "The sandbox is not priced yet, so nothing ran."
 #: A short fault: the Console or the database gave no answer (task 6028).
 UNAVAILABLE_TEXT = (
@@ -111,6 +117,7 @@ REASON_OFF = "meter_off"
 REASON_UNWIRED = "unwired"
 REASON_NO_MEMBER = "no_member"
 REASON_CAP = "insufficient_credits"
+REASON_RUN_LIMIT = "run_ceiling_exceeded"
 REASON_UNPRICED = "sandbox_unpriced"
 REASON_UNAVAILABLE = "console_unavailable"
 REASON_REFUSED = "console_refused"
@@ -195,7 +202,7 @@ async def _bound_slug(org: str) -> str | None:
     """
     from acb_common.db import tenant_session
     from sqlalchemy import text
-    from sqlalchemy.exc import InterfaceError, OperationalError
+    from sqlalchemy.exc import DBAPIError, InterfaceError, OperationalError
 
     for attempt in (1, 2):
         try:
@@ -207,7 +214,9 @@ async def _bound_slug(org: str) -> str | None:
         except Exception as exc:
             _log.warning("sandbox.meter.slug_unreadable", error=type(exc).__name__,
                          attempt=attempt)
-            if not isinstance(exc, OperationalError | InterfaceError | ConnectionError):
+            lost = isinstance(exc, OperationalError | InterfaceError | ConnectionError) or (
+                isinstance(exc, DBAPIError) and exc.connection_invalidated)
+            if not lost:
                 return None
             if attempt == 1:
                 await asyncio.sleep(CHECK_RETRY_S)
@@ -256,6 +265,8 @@ def _refusal_reason(status: int, body: dict[str, Any]) -> tuple[str, str]:
         return REASON_UNPRICED, UNPRICED_TEXT
     if status == 402:
         return REASON_CAP, CAP_TEXT
+    if status == 403 and reason == REASON_RUN_LIMIT:
+        return REASON_RUN_LIMIT, RUN_LIMIT_TEXT
     return REASON_REFUSED, BLOCKED_TEXT
 
 
@@ -514,6 +525,7 @@ __all__ = [
     "MODE_ON",
     "NO_MEMBER_TEXT",
     "QUEUE_TEXT",
+    "RUN_LIMIT_TEXT",
     "SANDBOX_MAX_BUDGET_S",
     "SANDBOX_MAX_QUEUE_S",
     "SANDBOX_RECORD_SLACK_S",

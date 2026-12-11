@@ -1020,6 +1020,21 @@ async def test_a_tools_error_that_is_not_a_sandbox_error_is_failed(
         await gateway.release_tool(handle)
 
 
+async def test_t6028_a_lease_that_faults_is_a_sandbox_that_did_not_start(
+    gateway: sb.SandboxBroker, tools_served: BrokerServer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Task 6028: a lease runs no user code, so a fault of the broker unit in
+    it is ``SandboxUnavailable``, which run_tool and run_module answer.
+    Mutation: drop the catch of ``lease_tool`` -> red."""
+    async def fail(*_a: Any, **_k: Any) -> Any:
+        raise KeyError("boom")
+
+    monkeypatch.setattr(tools_served.broker, "acquire_tool_bound", fail)
+    with bound_run(ORG), pytest.raises(sb.SandboxUnavailable) as caught:
+        await gateway.acquire_tool()
+    assert not isinstance(caught.value, sb.SandboxLost) and "boom" not in str(caught.value)
+
+
 async def test_a_full_server_answers_busy_at_once(
     served: BrokerServer, docker: ComputeDocker,
 ) -> None:

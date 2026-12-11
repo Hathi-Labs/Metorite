@@ -607,7 +607,12 @@ async def lease_tool(broker: SandboxBroker) -> SandboxHandle:
     broker._note_run_data(binding)
     broker._proxy_runs.add((binding.workspace, binding.thread))
     request = {"verb": VERB_TOOL_ACQUIRE, "boot": BOOT_ID, **keys}
-    result = await call(path, request, wait_s=_START_WAIT_S)
+    try:
+        result = await call(path, request, wait_s=_START_WAIT_S)
+    except BrokerRunFailed as exc:
+        # Task 6028: a lease runs no user code, so a fault of the broker here
+        # is a sandbox that did not start, and run_tool and run_module say so.
+        raise SandboxUnavailable("The sandbox broker could not start the sandbox.") from exc
     try:
         if not isinstance(result, dict):
             raise FrameError("The result is not an object.")

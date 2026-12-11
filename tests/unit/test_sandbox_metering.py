@@ -385,6 +385,15 @@ class TestTheRefusals:
         out = await cr.compute_run("print(1)", [box["keep"](ROWS)])
         assert out == sm.CAP_TEXT and box["calls"] == []
 
+    async def test_the_run_limit_has_its_own_text(self, box: Any, console: FakeConsole) -> None:  # noqa: F811
+        """Task 6028: the limit stops this run only, so no admin is named.
+
+        Mutation: answer the text of any other refusal -> red."""
+        console.admit_status, console.admit_detail = 403, {"reason": "run_ceiling_exceeded"}
+        out = await cr.compute_run("print(1)", [box["keep"](ROWS)])
+        assert out == sm.RUN_LIMIT_TEXT and box["calls"] == []
+        assert "new message" in out and "admin" not in out
+
     async def test_an_org_at_its_cap_gets_no_tool_container(
             self, proven: Any, console: FakeConsole) -> None:
         console.admit_status = 402
@@ -467,6 +476,13 @@ class TestTheRefusals:
         opened.clear()
         fails = 9
         assert await sm._bound_slug(ORG) is None and opened == [ORG, ORG]
+        # Postgres closed the connection in the middle of the read.
+        from sqlalchemy.exc import DBAPIError
+
+        for invalidated, tries in ((True, 2), (False, 1)):
+            fault = DBAPIError("SELECT", {}, Exception("x"), connection_invalidated=invalidated)
+            opened.clear()
+            assert await sm._bound_slug(ORG) is None and len(opened) == tries
         # A fault that is no lost connection gets no second try.
         fault = RuntimeError("no tenant")
         opened.clear()
