@@ -84,8 +84,32 @@ NODE_TYPES = frozenset(
         # named person, and a pause until that task is done. Its config is
         # literal (`HUMAN_STEP_KEYS`), and `human_step.py` owns the rest.
         "human_step",
+        # CH-TEAM-2b (`whatsapp_assistant_channel.md` §19.3 CH-TEAM-2) — one
+        # post to a team channel. Like `studio_write`, it must follow an
+        # `approval` node directly, one approval clears one such step, and its
+        # config is literal (`CHANNEL_POST_KEYS`).
+        "channel_post",
     }
 )
+
+#: The node types that ONE approval directly above clears (STU-B2c-2d,
+#: CH-TEAM-2b). The parked decision of that approval is the approval of the
+#: step, so ``_validate_studio_writes`` and ``runtime_gate_of`` hold the
+#: shape for each type of this set.
+APPROVED_STEP_TYPES = frozenset({"studio_write", "channel_post"})
+
+#: The config keys of a ``channel_post`` node, and no other (CH-TEAM-2b).
+CHANNEL_POST_KEYS = frozenset({"channel_id", "text", "refs"})
+#: The keys of one ref of a ``channel_post`` node.
+CHANNEL_POST_REF_KEYS = frozenset({"kind", "id"})
+#: The kinds of a ref. **Deliberately a copy** of
+#: ``team_channels.policy.CRM_KINDS`` plus ``read_scope.TASK_KIND``: this
+#: engine imports no app package. ``test_workflow_channel_post.py`` holds the
+#: two lists equal, both ways.
+CHANNEL_POST_REF_KINDS = frozenset({"leads", "deals", "contacts", "organizations", "task"})
+#: The longest text, and the most refs, of one post.
+CHANNEL_POST_TEXT_MAX = 2000
+CHANNEL_POST_REFS_MAX = 20
 
 #: The config keys of a ``human_step`` node, and no other (STU-E4). The
 #: assignee is a member email in the graph, never a ``{{ref}}``, so a trigger
@@ -454,65 +478,81 @@ def _validate_studio_writes(
     edge_keys: set[tuple[str, str, str]],
     issues: list[GraphIssue],
 ) -> None:
-    """Each ``studio_write`` node follows an ``approval`` node DIRECTLY, and
-    one approval clears at most one ``studio_write`` (STU-B2c-2d).
+    """Each step of :data:`APPROVED_STEP_TYPES` follows an ``approval`` node
+    DIRECTLY, and one approval clears at most one such step (STU-B2c-2d, and
+    CH-TEAM-2b for ``channel_post``).
 
-    The parked decision of the approval is the ONE approval of the write, so a
-    write two steps down, or a second write under the same approval, would run
+    The parked decision of the approval is the ONE approval of the step, so a
+    step two nodes down, or a second step under the same approval, would run
     on an answer that did not name it. ``runtime_gate_of`` checks the same
     shape again at run time, because a draft run never passes this check.
     """
     parents: dict[str, list[str]] = {}
-    writes_of: dict[str, list[str]] = {}
+    steps_of: dict[str, list[str]] = {}
     for src, tgt, _handle in sorted(edge_keys):
         parents.setdefault(tgt, []).append(src)
-        if _node_type(parsed.nodes[tgt]) == "studio_write":
-            writes_of.setdefault(src, []).append(tgt)
+        if _node_type(parsed.nodes[tgt]) in APPROVED_STEP_TYPES:
+            steps_of.setdefault(src, []).append(tgt)
     for nid, node in parsed.nodes.items():
-        if _node_type(node) != "studio_write":
+        ntype = _node_type(node)
+        if ntype not in APPROVED_STEP_TYPES:
             continue
         above = parents.get(nid, [])
         if len(above) != 1 or _node_type(parsed.nodes[above[0]]) != "approval":
-            issues.append(
-                GraphIssue(
-                    "studio_write_without_approval",
-                    "a Studio write node must follow a Human approval node directly",
-                    nid,
-                )
-            )
-    for gate, writes in writes_of.items():
-        if _node_type(parsed.nodes[gate]) == "approval" and len(writes) > 1:
-            for nid in writes[1:]:
+            issues.append(_no_gate_issue(ntype, nid))
+    for gate, steps in steps_of.items():
+        if _node_type(parsed.nodes[gate]) == "approval" and len(steps) > 1:
+            for nid in steps[1:]:
                 issues.append(
                     GraphIssue(
                         "approval_clears_one_write",
                         "one Human approval clears one Studio write only — add a "
+                        "second approval node"
+                        if _node_type(parsed.nodes[nid]) == "studio_write"
+                        else "one Human approval clears one channel post only — add a "
                         "second approval node",
                         nid,
                     )
                 )
 
 
+def _no_gate_issue(ntype: str, nid: str) -> GraphIssue:
+    """The issue of an approved step with no approval directly above it."""
+    if ntype == "studio_write":
+        return GraphIssue(
+            "studio_write_without_approval",
+            "a Studio write node must follow a Human approval node directly",
+            nid,
+        )
+    return GraphIssue(
+        "channel_post_without_approval",
+        "a channel post must follow a Human approval node directly",
+        nid,
+    )
+
+
 def runtime_gate_of(serialized: dict[str, Any], node_id: str) -> str | None:
-    """The approval node that clears the ``studio_write`` *node_id* of a
-    compiled run-model, or None when the shape is wrong (STU-B2c-2d).
+    """The approval node that clears the approved step *node_id* (a type of
+    :data:`APPROVED_STEP_TYPES`) of a compiled run-model, or None when the
+    shape is wrong (STU-B2c-2d, CH-TEAM-2b).
 
     The run-time twin of :func:`_validate_studio_writes`. It reads the
     connections of the run's own snapshot, never node input.
     """
     types = {str(b.get("id")): str(b.get("type") or "") for b in serialized.get("blocks") or []}
-    if types.get(node_id) != "studio_write":
+    if types.get(node_id) not in APPROVED_STEP_TYPES:
         return None
     conns = serialized.get("connections") or []
     above = [str(c.get("source")) for c in conns if str(c.get("target")) == node_id]
     if len(above) != 1 or types.get(above[0]) != "approval":
         return None
     gate = above[0]
-    writes = [
+    steps = [
         c for c in conns
-        if str(c.get("source")) == gate and types.get(str(c.get("target"))) == "studio_write"
+        if str(c.get("source")) == gate
+        and types.get(str(c.get("target"))) in APPROVED_STEP_TYPES
     ]
-    return gate if len(writes) == 1 else None
+    return gate if len(steps) == 1 else None
 
 
 def studio_write_prints(graph: Any) -> set[tuple[str, str, str]]:
@@ -583,6 +623,68 @@ def _validate_studio_write_config(
         issues.append(GraphIssue(
             "missing_config", "Studio write node record id must be a UUID", nid,
         ))
+
+
+def _validate_channel_post_config(
+    nid: str, config: dict[str, Any], issues: list[GraphIssue]
+) -> None:
+    """A channel post names a channel, a literal text and typed refs only
+    (CH-TEAM-2b, decision 5).
+
+    Only :data:`CHANNEL_POST_KEYS`. ``channel_id`` is a UUID. ``text`` is 1
+    to :data:`CHANNEL_POST_TEXT_MAX` characters. ``refs`` is a list of at
+    most :data:`CHANNEL_POST_REFS_MAX` objects ``{"kind", "id"}``, each kind
+    of :data:`CHANNEL_POST_REF_KINDS` and each id a UUID. No value holds a
+    ``{{ref}}``, so no output of an agent node reaches the post, and the
+    approved post is the post that goes.
+    """
+    unknown = sorted(k for k in config if k not in CHANNEL_POST_KEYS)
+    if unknown:
+        issues.append(GraphIssue(
+            "unknown_field",
+            f"channel post node cannot set {unknown} — one of {sorted(CHANNEL_POST_KEYS)}",
+            nid,
+        ))
+    if any("{{" in s for s in _flatten_strings(config)):
+        issues.append(GraphIssue(
+            "templated_config", "a channel post node takes literal values only", nid,
+        ))
+    if not _is_uuid(config.get("channel_id")):
+        issues.append(GraphIssue("missing_config", "channel post node needs a channel id", nid))
+    body = config.get("text")
+    if not isinstance(body, str) or not body.strip() or len(body) > CHANNEL_POST_TEXT_MAX:
+        issues.append(GraphIssue(
+            "missing_config",
+            f"channel post node needs a text of 1 to {CHANNEL_POST_TEXT_MAX} characters",
+            nid,
+        ))
+    if channel_post_refs(config.get("refs", [])) is None:
+        issues.append(GraphIssue(
+            "missing_config",
+            f"channel post refs are at most {CHANNEL_POST_REFS_MAX} objects of a kind "
+            f"of {sorted(CHANNEL_POST_REF_KINDS)} and a record id",
+            nid,
+        ))
+
+
+def channel_post_refs(raw: Any) -> list[tuple[str, str]] | None:
+    """The refs of a ``channel_post`` config as ``(kind, id)`` pairs in their
+    order, with each id in lower case. None when the value breaks the rule
+    of :func:`_validate_channel_post_config`. The run reads the refs through
+    this function too, so the run and publish read one rule."""
+    if raw is None:
+        return []
+    if not isinstance(raw, list) or len(raw) > CHANNEL_POST_REFS_MAX:
+        return None
+    out: list[tuple[str, str]] = []
+    for item in raw:
+        if not isinstance(item, dict) or set(item) != CHANNEL_POST_REF_KEYS:
+            return None
+        kind, rid = item.get("kind"), item.get("id")
+        if not isinstance(kind, str) or kind not in CHANNEL_POST_REF_KINDS or not _is_uuid(rid):
+            return None
+        out.append((kind, str(uuid.UUID(rid))))
+    return out
 
 
 def _is_uuid(value: Any) -> bool:
@@ -893,6 +995,7 @@ def _validate_trigger_config(nid: str, config: dict[str, Any], issues: list[Grap
 _INTERNAL_VALIDATORS = {
     "pm_task": _validate_pm_task_config,
     "studio_write": _validate_studio_write_config,
+    "channel_post": _validate_channel_post_config,
     "human_step": _validate_human_step_config,
     "trigger": _validate_trigger_config,
 }

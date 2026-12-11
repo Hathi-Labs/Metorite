@@ -8666,7 +8666,7 @@ WORKFLOW_ROUTE_VERSIONS = 20
 #: two equal.
 WORKFLOW_NODE_TYPES: frozenset[str] = frozenset({
     "trigger", "agent", "tool", "module", "condition", "set", "approval", "wait", "output",
-    "pm_task", "pm_lifecycle", "studio_write", "human_step",
+    "pm_task", "pm_lifecycle", "studio_write", "human_step", "channel_post",
 })
 #: The trigger kinds (a copy of ``crud.TRIGGER_KINDS``, held equal by the fence).
 WORKFLOW_TRIGGER_KINDS = ("manual", "api", "schedule", "webhook", "event")

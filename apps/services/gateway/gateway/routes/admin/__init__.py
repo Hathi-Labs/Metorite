@@ -44,6 +44,10 @@ from gateway.routes.admin import roles as _roles  # noqa: F401
 # (FO-43b, whatsapp_assistant_channel.md §19.3). Dark behind
 # `TEAM_CHANNELS_ORGS`.
 from gateway.routes.admin import team_channel_policy as _team_channel_policy  # noqa: F401
+
+# `team_channel_posts` attaches `/admin/team-channel-posts/pause` (CH-TEAM-2b,
+# whatsapp_assistant_channel.md §19.3). Dark behind `TEAM_CHANNELS_ORGS`.
+from gateway.routes.admin import team_channel_posts as _team_channel_posts  # noqa: F401
 from gateway.routes.admin._common import router
 from gateway.routes.admin.me import me_router
 
