@@ -679,36 +679,104 @@ def test_the_classifier_reads_the_map_of_the_failure_log() -> None:
 # ── The log line ─────────────────────────────────────────────────────────────
 
 
-#: Server words that a log must never hold (fix round 1, item 1): member data,
-#: a phone number, and changed forms of a secret.
+#: Server words with changed forms of a secret, all inside the first 200
+#: characters, so the cut of the excerpt cannot hide a leak (task 6157). The
+#: reason comes last, so a test can see that the words reach the line.
 _LOG_HOSTILE = (
-    "Invoice INV-7 of Ravi Kumar, phone +91 98450 12345, was not found. "
     f"Token {ZOHO_TOKEN.upper()} and %2Fmcp%2F{URL_KEY} and "
-    f"https:\\/\\/x.example\\/{URL_KEY} and Basic user zbooks-svc:Tr0ub4dor&3xyz."
+    f"https:\\/\\/x.example\\/{URL_KEY} and {LEAKY_URL} and Bearer {BEARER}. "
+    "Field date_range is required."
 )
+#: Each form of a secret that the line must never hold.
+_LOG_SECRETS = (URL_KEY, URL_KEY.upper(), ZOHO_TOKEN, ZOHO_TOKEN.upper(), BEARER,
+                "AUTHKEY99887766", "zohoapis.example", "x.example", ARG_VALUE)
+
+
+def _call_error_lines(logs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [e for e in logs if e["event"] == "mcp.call_error"]
 
 
 @pytest.mark.parametrize("make", [_is_error_answer, _json_rpc_error], ids=["is-error", "json-rpc"])
-async def test_the_call_error_line_holds_no_server_words_at_all(make: Any) -> None:
+async def test_the_call_error_line_holds_a_scrubbed_excerpt_and_no_secret(make: Any) -> None:
+    """Task 6157 (owner, 2026-12-11): the line holds the first
+    ``ERROR_LOG_MAX`` characters of the server's words, after the redaction of
+    the model's text, with the values that the run holds. It never holds a
+    key, a token, a link or an argument.
+
+    Mutation: log ``error.message[:200]``, or drop ``held`` → a secret is in
+    the line → red. Drop ``reason`` → the key set and the words → red."""
+    # The raw words are longer than the cap: a cut BEFORE the redaction keeps
+    # the secrets and loses the reason.
+    assert _LOG_HOSTILE.index("Field") > _maf_mcp.ERROR_LOG_MAX
     fn = _function()
     ctx = _ctx(fn)
     with structlog.testing.capture_logs() as logs:
         await _bounded(_gate(fn).process(ctx, _Fails(make(message=_LOG_HOSTILE))))
-    lines = [e for e in logs if e["event"] == "mcp.call_error"]
+    lines = _call_error_lines(logs)
     assert len(lines) == 1, lines
     line = lines[0]
     assert set(line) == {"event", "log_level", "server", "tool", "error", "kind", "code",
-                         "reason_chars"}, line
+                         "reason_chars", "reason"}, line
     assert line["server"] == "zoho-books"
     assert line["tool"] == "ZohoMCP_executeTool"
     assert line["error"] in ("ToolExecutionException", "McpError")
     assert line["code"] == (None if make is _is_error_answer else -32602)
     assert line["reason_chars"] == len(_LOG_HOSTILE)
+    reason = line["reason"]
+    assert 0 < len(reason) <= _maf_mcp.ERROR_LOG_MAX, reason
+    assert "Field date_range is required" in reason, reason
+    assert "\n" not in reason
     flat = json.dumps(logs, default=str)
-    for word in ("Invoice", "INV-7", "Ravi", "98450", "zbooks-svc", "Tr0ub4dor", URL_KEY,
-                 URL_KEY.upper(), ZOHO_TOKEN.upper(), ARG_VALUE, "not found"):
+    for word in _LOG_SECRETS:
         assert word not in flat, word
     assert [e["outcome"] for e in logs if e["event"] == "mcp.call"] == ["error"]
+
+
+async def test_the_excerpt_is_cut_after_the_redaction() -> None:
+    """A long text gives at most ``ERROR_LOG_MAX`` characters, and a secret
+    at the cut is masked whole (the cut comes last)."""
+    words = "abc " * 45 + f"{ZOHO_TOKEN} " + "def " * 100
+    fn = _function()
+    with structlog.testing.capture_logs() as logs:
+        await _bounded(_gate(fn).process(_ctx(fn), _Fails(_is_error_answer(message=words))))
+    (line,) = _call_error_lines(logs)
+    assert len(line["reason"]) <= _maf_mcp.ERROR_LOG_MAX
+    assert line["reason"].startswith("abc " * 25)
+    for part in (ZOHO_TOKEN, ZOHO_TOKEN[:20], ZOHO_TOKEN.split(".")[1]):
+        assert part not in line["reason"], part
+
+
+async def test_the_stop_text_line_holds_the_excerpt_too() -> None:
+    """The text of the last error holds no word of the server, so its line
+    holds the excerpt. Mutation: log ``reason`` only on the first errors → red."""
+    fn = _function()
+    gate = _gate(fn)
+    with structlog.testing.capture_logs() as logs:
+        for _ in range(_maf_mcp.ERROR_RETRY_MAX):
+            ctx = _ctx(fn)
+            await _bounded(gate.process(ctx, _Fails(_json_rpc_error(message=_LOG_HOSTILE))))
+    assert "failed 3 times" in ctx.result and "date_range" not in ctx.result
+    lines = _call_error_lines(logs)
+    assert len(lines) == _maf_mcp.ERROR_RETRY_MAX
+    assert all("Field date_range is required" in e["reason"] for e in lines), lines
+
+
+async def test_a_fault_of_the_redaction_logs_no_words(monkeypatch) -> None:
+    """A fault of the scrub never puts the raw words in the line. The answer
+    still reaches the model."""
+    def _boom(*_a: Any, **_k: Any) -> str:
+        raise RuntimeError("scrub failed")
+
+    monkeypatch.setattr(_maf_mcp, "redact_server_text", _boom)
+    fn = _function()
+    ctx = _ctx(fn)
+    with structlog.testing.capture_logs() as logs:
+        await _bounded(_gate(fn).process(ctx, _Fails(_is_error_answer(message=_LOG_HOSTILE))))
+    (line,) = _call_error_lines(logs)
+    assert line["reason"] == ""
+    assert is_refusal(ctx.result)
+    for word in (*_LOG_SECRETS, "date_range"):
+        assert word not in json.dumps(logs, default=str), word
 
 
 # ── The session mark and the card ───────────────────────────────────────────

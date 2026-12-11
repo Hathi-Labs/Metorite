@@ -159,7 +159,9 @@ The rules:
     value, and each value that the run holds for the server, in any case and
     decoded, before the cut to :data:`ERROR_TEXT_MAX` characters. A ``Next:``
     line follows the END line. The gate logs ONE ``mcp.call_error`` line with
-    no word of the server (its length only), and the ``mcp.call`` line keeps
+    the length of the server's words and, since task 6157, the first
+    :data:`ERROR_LOG_MAX` characters of them after the same redaction
+    (``reason``). The ``mcp.call`` line keeps
     ``outcome=error``. The gate counts the errors of each tool in the run.
     The error that reaches :data:`ERROR_RETRY_MAX` gives a short stop text,
     and a later call of that tool never reaches the server, because MAF's own
@@ -2669,6 +2671,10 @@ async def _call_and_frame(context: Any, call_next: Callable[[], Any], *,
 ERROR_LABEL = "MCP ERROR"
 #: The most characters of the server's words that the model reads.
 ERROR_TEXT_MAX = 600
+#: Task 6157: the most characters of the server's words that the
+#: ``mcp.call_error`` line holds, after :func:`redact_server_text`. Before,
+#: the line held the length only, so nobody could read why a call failed.
+ERROR_LOG_MAX = 200
 #: The most server-side errors of one tool in one run (fix round 1). MAF stops
 #: a run after 3 errors in a row only when a tool raises. The gate answers an
 #: error with text, so it keeps its own count for each server and tool.
@@ -2715,7 +2721,8 @@ class ServerToolError:
 
     ``message`` holds the server's own words, raw, so it stays out of
     ``repr``. Never log it, and never show it before
-    :func:`redact_server_text`. ``code`` is the JSON-RPC code, or None for an
+    :func:`redact_server_text`. Only its redacted form goes to the model or to
+    a log line (task 6157). ``code`` is the JSON-RPC code, or None for an
     ``isError`` answer. ``error`` is the class that carried the words."""
 
     message: str = field(repr=False)
@@ -2873,8 +2880,10 @@ def _mask_held(text: str, held: Any) -> str:
 def redact_server_text(text: Any, *, held: Any = (), limit: int = ERROR_TEXT_MAX) -> str:
     """*text*, the words of an outside server, safe for the model.
 
-    No log line holds the result: the ``mcp.call_error`` line holds the
-    length of the words only. The steps, in order:
+    Task 6157: the ``mcp.call_error`` line holds the result too, cut to
+    :data:`ERROR_LOG_MAX` (:func:`_log_excerpt`). The steps mask links, keys,
+    tokens, held values, email addresses and paths. They do NOT mask a name or
+    a phone number in the server's words. The steps, in order:
 
     1. The cut to :data:`_ERROR_SCAN_MAX` (:func:`_scan_window`), so each
        step below reads a bounded text.
@@ -2963,22 +2972,42 @@ def _answer_server_error(context: Any, exc: BaseException, *, server: str, remot
     :data:`ERROR_RETRY_MAX` answers with :func:`error_stop_text`.
 
     The log line holds the server, the tool, the class, the kind, the
-    JSON-RPC code and the length of the server's words. It holds no word of
-    the server, because those can hold member data and a changed form of a
-    secret (fix round 1, as ``_reason`` and the CSY-6 rule)."""
+    JSON-RPC code and the length of the server's words. Task 6157 (owner,
+    2026-12-11): it also holds ``reason``, the first :data:`ERROR_LOG_MAX`
+    characters of the words after :func:`redact_server_text` with the values
+    that the run holds for the server (:func:`_log_excerpt`). Before, nobody
+    could read why a call failed. The redaction removes each link, key, token,
+    email address and path, and each changed form of a held secret. A name or
+    a phone number in the words stays. The stop text of the last error holds
+    no word of the server, so the line is the one place for them."""
     error = server_tool_error(exc)
     if error is None:
         return False
     key = (server, remote)
     count = errors.get(key, 0) + 1
     errors[key] = count
+    held = _held_values(owner)
     if count >= ERROR_RETRY_MAX:
         context.result = error_stop_text(shown, count)
     else:
-        context.result = server_error_text(server, shown, error, held=_held_values(owner))
+        context.result = server_error_text(server, shown, error, held=held)
     _log.warning("mcp.call_error", server=server, tool=remote, error=error.error,
-                 kind=error.kind, code=error.code, reason_chars=len(error.message))
+                 kind=error.kind, code=error.code, reason_chars=len(error.message),
+                 reason=_log_excerpt(error.message, held))
     return True
+
+
+def _log_excerpt(message: str, held: Any) -> str:
+    """The first :data:`ERROR_LOG_MAX` characters of the server's words
+    *message* for the ``mcp.call_error`` line (task 6157). The redaction is
+    :func:`redact_server_text`, the one scrub of the error text, with the held
+    values of the run. The cut comes last, so it never leaves half of a key.
+    A fault of the redaction gives "", so the line never holds raw words."""
+    try:
+        return redact_server_text(message, held=held, limit=ERROR_LOG_MAX)
+    except Exception as exc:  # the class only: never the raw words
+        _log.debug("mcp.error_excerpt_failed", error=type(exc).__name__)
+        return ""
 
 
 def _status_codes(owner: Any) -> list[int]:

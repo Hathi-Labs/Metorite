@@ -4199,11 +4199,12 @@ def _sub_call_events(
 ) -> list[dict[str, Any]]:
     """The ``SUB_AGENT_TOOL_CALL_START`` and ``_RESULT`` events of a batch
     sub-run's calls, in the shape ``wrap_sub_agent_events`` gives a streamed
-    sub-run: the arguments as JSON text, the result capped at ``RESULT_CAP``.
+    sub-run: the arguments as JSON text, the result capped at ``RESULT_CAP``
+    (``capped_result``: a failed result keeps its head and its tail, task 6157).
     """
     import json as _json
 
-    from orchestrator.event_translator import RESULT_CAP
+    from orchestrator.event_translator import capped_result
 
     events: list[dict[str, Any]] = []
     for c in calls:
@@ -4218,7 +4219,7 @@ def _sub_call_events(
         events.append({
             "type": "SUB_AGENT_TOOL_CALL_RESULT", "agentName": agent_name,
             "runId": run_id, "toolCallId": cid,
-            "content": str(c.get("result") or "")[:RESULT_CAP],
+            "content": capped_result(str(c.get("result") or ""), c.get("success") is not False),
             "success": c.get("success") is not False,
         })
     return events
