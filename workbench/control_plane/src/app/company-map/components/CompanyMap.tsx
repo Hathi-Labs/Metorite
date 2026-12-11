@@ -96,6 +96,7 @@ export default function CompanyMap() {
         subtitle={report ? `Sales · last 12 months · ${report.scope === "owner" ? "your enquiries" : "all deals"}` : "Sales · last 12 months"}
         compact={isMobile}
       />
+      {read.data && !read.data.on ? null : (
       <div className="flex flex-wrap items-center gap-2 border-b border-border px-4 py-2">
         <SelectButton
           label="Split by"
@@ -117,6 +118,7 @@ export default function CompanyMap() {
         </Button>
         {report ? <Legend report={report} /> : null}
       </div>
+      )}
       <Body
         read={read}
         report={report}
@@ -405,15 +407,17 @@ function LeakRecords({ report, row, mine, system, onClose }: {
   );
 }
 
-function StagePanel({ report, stage, system, onClose }: {
+function StagePanel({ report, stage, system, onClose, closeLabel = "Where to look first" }: {
   report: CompanyMapReport; stage: CompanyMapReport["stages"][number]["key"]; system?: "indian" | "international";
   mine: boolean; onClose: () => void;
+  /** The words of the way back: the panel on a desktop, "Close" on a phone. */
+  closeLabel?: string;
 }) {
   const p = stagePanel(report, stage, system);
   const first = allLeaks(report).find((l) => l.at === stage && l.records > 0);
   return (
     <div className="space-y-4">
-      <Button variant="ghost" size="sm" icon="ArrowLeft" onClick={onClose}>Where to look first</Button>
+      <Button variant="ghost" size="sm" icon={closeLabel === "Close" ? "X" : "ArrowLeft"} onClick={onClose}>{closeLabel}</Button>
       <div>
         <h2 className="text-sm font-semibold text-foreground">{p.title}</h2>
         <p className="text-xs text-muted-foreground">{p.sub}</p>
@@ -475,15 +479,15 @@ function PhoneList({ report, system, pick, onPick, mine }: {
                   </span>
                   {s.lines.map((l) => <span key={l} className="mt-1 block text-xs text-muted-foreground">{l}</span>)}
                   {s.leaks.map((l) => (
-                    <span key={l} className="mt-0.5 flex items-center gap-1 text-xs text-destructive">
-                      <Icon name="TriangleAlert" className="h-3 w-3" />{l}
+                    <span key={l.text} className={`mt-0.5 flex items-center gap-1 text-xs ${l.count ? "text-warning" : "text-destructive"}`}>
+                      <Icon name="TriangleAlert" className="h-3 w-3" />{l.text}
                     </span>
                   ))}
                 </button>
               )}
               {open ? (
                 <div className="mt-3 border-t border-border pt-3">
-                  <StagePanel report={report} stage={s.key as "enquiries" | "quotes" | "won"} system={system} mine={mine} onClose={() => onPick(null)} />
+                  <StagePanel report={report} stage={s.key as "enquiries" | "quotes" | "won"} system={system} mine={mine} onClose={() => onPick(null)} closeLabel="Close" />
                 </div>
               ) : null}
             </li>

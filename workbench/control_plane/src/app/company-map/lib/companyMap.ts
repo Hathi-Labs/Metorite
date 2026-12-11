@@ -288,7 +288,8 @@ export type PhoneStage = {
   /** The width of the bar, a share of the largest stage. */
   share: number;
   lines: string[];
-  leaks: string[];
+  /** Each leak of the stage in words. A leak of a count has no value. */
+  leaks: { text: string; count: boolean }[];
   grey: boolean;
 };
 
@@ -303,7 +304,7 @@ export function phoneStages(report: CompanyMapReport, system?: NumberSystem): Ph
       share: most > 0 ? s.value / most : 0,
       lines: stageLines(s, report, system).slice(1),
       leaks: allLeaks(report).filter((l) => l.at === s.key && l.records > 0)
-        .map((l) => `${l.label} ${leakLines(l, report, system)[0]}`),
+        .map((l) => ({ text: `${l.label} ${leakLines(l, report, system)[0]}`, count: !isMoney(l) })),
       grey: false,
     })),
     ...report.later.map((l, i) => ({

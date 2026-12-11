@@ -160,7 +160,11 @@ describe("the phone", () => {
     ]);
     expect(rows[1].figure).toBe(nb("₹18.4 Cr"));
     expect(rows[2].share).toBeCloseTo(79 / 184);
-    expect(rows[0].leaks).toEqual(["Enquiries not answered 61 enquiries", "Lost before a quote 77 enquiries"]);
+    expect(rows[0].leaks).toEqual([
+      { text: "Enquiries not answered 61 enquiries", count: true },
+      { text: "Lost before a quote 77 enquiries", count: true },
+    ]);
+    expect(rows[1].leaks).toEqual([{ text: nb("Quotes lost ₹7.4 Cr a year"), count: false }]);
     expect(rows[3]).toMatchObject({ figure: "", lines: [LATER_LINE], leaks: [] });
   });
 });
