@@ -123,6 +123,13 @@ gateway reads them.
   The daily clean-up still runs. :func:`recycle_bin_allowed` is the one check. A
   name in the list spends nothing, so its flip is gate ``enforcement-flip``.
   Fence: ``tests/unit/test_crm_recycle_r8.py``.
+* ``CRM_MERGE_ORGS`` — the organization ids whose admins find and merge duplicate
+  records (CRX rung 6b, task 6131, ``crm_complete.md`` §12). The grammar is the one of
+  ``CRM_ORGS``. An org needs a place on ``CRM_RECYCLE_BIN_ORGS`` too, because the
+  record that goes is in the bin. An empty list allows no organization: the duplicates
+  and the merge answer 404, and ``GET /crm/mode`` leaves out ``merge``. An Undo of an
+  earlier merge still works. :func:`merge_allowed` is the one check. Its flip is gate
+  ``enforcement-flip``. Fence: ``tests/unit/test_crm_merge_r8.py``.
 * ``CRM_TOUCH_ORGS`` — the organization ids that keep where a lead came from
   (CRX rung 2a, task 6055, ``crm_complete.md`` §5). The grammar is the one of
   ``CRM_ORGS``. An empty list allows no organization: no write names a touch
@@ -852,6 +859,24 @@ def recycle_bin_allowed(organization_id: str | None) -> bool:
     return ALL_ORGS in orgs or org in orgs
 
 
+def crm_merge_orgs() -> frozenset[str]:
+    """The organization ids that merge duplicates (CRX 6b). Empty means none."""
+    return _parse_orgs(str(get_settings().crm_merge_orgs or ""))
+
+
+def merge_allowed(organization_id: str | None) -> bool:
+    """True when the admins of this org may merge two records (CRX 6b, task 6131).
+
+    It needs the Recycle bin (:func:`recycle_bin_allowed`), where the record that goes
+    waits for the Undo, AND a place on ``CRM_MERGE_ORGS``, or ``*`` there. It reads the
+    settings and nothing else, so a SIGHUP reload applies a flip."""
+    if not recycle_bin_allowed(organization_id):
+        return False
+    org = str(organization_id).strip().lower()
+    orgs = crm_merge_orgs()
+    return ALL_ORGS in orgs or org in orgs
+
+
 def import_listed() -> bool:
     """True when the list of the import names an org, so the job has work."""
     return bool(crm_import_orgs())
@@ -1372,6 +1397,15 @@ async def require_crm_recycle_bin(
     """404 unless the caller's organization has a Recycle bin (CRX 6d). It runs
     before the admin check. It reads ``user.organization_id`` and nothing else."""
     if not recycle_bin_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail="Not Found")
+
+
+async def require_crm_merge(
+    user: Annotated[UserContext, Depends(get_current_user)],
+) -> None:
+    """404 unless the caller's organization merges records (CRX 6b). It runs before
+    the admin check. It reads ``user.organization_id`` and nothing else."""
+    if not merge_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail="Not Found")
 
 

@@ -226,6 +226,13 @@ _RECYCLE = (
     "CRM settings. Each act is of one person on the screen, so the chat has no tool for it, "
     "and no door reaches this route."
 )
+#: CRX 6b (task 6131): duplicates and merge, behind CRM_MERGE_ORGS. An admin reads the
+#: two records side by side first, so it is an act on the screen.
+_MERGE = (
+    "CRX 6b: a CRM admin compares two records in CRM settings and merges them. A merge moves "
+    "each row of one record to the other, so the chat has no tool for it in this slice, and "
+    "no door reaches this route."
+)
 CRM = App(
     id="crm",
     name="CRM",
@@ -467,6 +474,10 @@ CRM = App(
         Route("GET", "/crm/recycle", "", "X", reason=_RECYCLE),
         Route("POST", "/crm/recycle/{entry_id}/restore", "", "X", reason=_RECYCLE),
         Route("DELETE", "/crm/recycle/{entry_id}", "", "X", reason=_RECYCLE),
+        # ── merge.py (CRX 6b, dark behind CRM_MERGE_ORGS) ──
+        Route("GET", "/crm/duplicates/{entity}", "", "X", reason=_MERGE),
+        Route("GET", "/crm/duplicates/{entity}/compare", "", "X", reason=_MERGE),
+        Route("POST", "/crm/{entity}/{record_id}/merge", "", "X", reason=_MERGE),
         # ── own_modules.py (CRX-1a, dark behind CRM_MODULES_ORGS) ──
         # CRX-1b (task 2734): the create and the add have a chat tool, on one card.
         Route("POST", "/crm/modules", "crm_create_module", "B", off_door=_DOOR_WRITE),

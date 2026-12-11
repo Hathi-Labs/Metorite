@@ -199,6 +199,10 @@ or an Excel file, with Undo (migration 716, ``crm_import_runs`` and
 deleted record for 30 days (migration 718, ``crm_deleted_records``). An org outside
 ``CRM_RECYCLE_BIN_ORGS`` gets 404, and its deletes keep nothing.
 
+``merge.py`` is CRX rung 6b (task 6131) — ``/crm/duplicates/{entity}`` and
+``/crm/{entity}/{id}/merge``: the likely duplicates, and the merge of two, with Undo.
+The record that goes is in the Recycle bin. An org outside ``CRM_MERGE_ORGS`` gets 404.
+
 ``form_module.py`` is WF-2c (task 5896): a module of the company as the place
 of a form's answers. It adds no route. It is one ``TargetSource`` of
 ``gateway/form_targets.py``.
@@ -304,6 +308,7 @@ from gateway.routes.crm import products as _products  # noqa: F401
 from gateway.routes.crm import public_form as _public_form  # noqa: F401
 from gateway.routes.crm import questions as _questions  # noqa: F401
 from gateway.routes.crm import records as _records  # noqa: F401
+from gateway.routes.crm import merge as _merge  # noqa: F401
 from gateway.routes.crm import recycle as _recycle  # noqa: F401
 from gateway.routes.crm import reports as _reports  # noqa: F401
 from gateway.routes.crm import rules as _rules  # noqa: F401

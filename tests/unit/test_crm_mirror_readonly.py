@@ -548,6 +548,9 @@ _RAW_ALLOW = {
     # CRX 6d: the writes of a restore. Only `recycle.restore_in` calls them, and it
     # runs `refuse_in_mirror_mode` and `assert_writable` before any of them.
     "recycle.py::_put_record", "recycle.py::_put_timeline", "recycle.py::_put_links",
+    # CRX 6b: the rows that a merge and its Undo move. Only `merge._merge` and
+    # `merge._undo_merge` call them, after `refuse_in_mirror_mode`.
+    "merge.py::_move", "merge.py::_move_back",
     # Bump `last_activity_at` after a guarded activity write.
     "core.py::bump_last_activity",
     # The mirror's own bypass and the legacy upsert helpers (not routes).

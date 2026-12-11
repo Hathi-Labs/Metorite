@@ -91,6 +91,7 @@ LOGGED: dict[str, str] = {
     "DELETE /crm/value-groups/{group_id}": "a value group delete (company); Undo brings it back",
     # CRX 6a (task 2735): one row at the end of an import (company). Undo takes it back.
     "POST /crm/imports/{import_id}/start": "an import of a file (company); Undo takes it back",
+    "POST /crm/{entity}/{record_id}/merge": "a merge of two records (company); Undo",
     "POST /crm/imports/{import_id}/stop": "an import that an admin ended (company)",
     "POST /crm/pipelines/{pipeline_id}/stages": "a stage into a pipeline (team)",
     "PUT /crm/pipelines/{pipeline_id}/stages/order":
