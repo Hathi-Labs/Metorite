@@ -8054,6 +8054,12 @@ _RECORD_DELETE_NOTE = (
     "delete, so it has no Undo."
 )
 
+#: The same line while the Recycle bin is on (CRX 6d, task 6114).
+_RECORD_BIN_NOTE = (
+    "This deletes a CRM record. It stays in the Recycle bin for 30 days, and a "
+    "CRM admin can put it back."
+)
+
 #: The first line of the card of a module record edit.
 _MODULE_EDIT_NOTE = (
     branded("This changes a record of a CRM module in Metorite. Nothing goes to Zoho. "
@@ -8117,6 +8123,12 @@ async def _logged_on(slug: str, record: str) -> str:
     return words
 
 
+async def _has_bin() -> bool:
+    """True when a deleted record goes to the Recycle bin (``GET /crm/mode``)."""
+    mode = await _get("/crm/mode")
+    return isinstance(mode, dict) and mode.get("recycle") is True
+
+
 async def _delete_card(slug: str, record: str) -> tuple[dict[str, Any], dict[str, str]]:
     """The record as the server reads it, and the card of its delete. Each
     value of the card comes from a server read."""
@@ -8152,15 +8164,18 @@ async def _delete_card(slug: str, record: str) -> tuple[dict[str, Any], dict[str
         card["field Zoho"] = _ZOHO_TWIN
     else:
         card["field Zoho"] = "This record has no twin in Zoho. Nothing goes to Zoho."
-    card["what changes"] = f"The {label} goes for good. There is no Undo."
+    card["what changes"] = (
+        f"The {label} goes to the Recycle bin for 30 days. A CRM admin can put it "
+        "back in CRM settings." if await _has_bin()
+        else f"The {label} goes for good. There is no Undo.")
     return row, card
 
 
 @_annotate_risk(destructive=True, idempotent=False, open_world=True)
 async def crm_delete_record(entity: str, record_id: str) -> str:
-    """Delete one CRM lead, deal, contact or organization for good, with its
-    notes, calls, meetings and tasks. There is no Undo. The person you act
-    for approves it on a card first. A held chat does not offer this tool.
+    """Delete one CRM lead, deal, contact or organization, with its notes,
+    calls, meetings and tasks. The person you act for approves it on a card
+    first. The card says if the record can come back. A held chat does not offer this tool.
 
     ``entity`` is 'leads', 'deals', 'contacts' or 'organizations', and
     ``record_id`` is its id from search_crm."""
@@ -8178,12 +8193,14 @@ async def crm_delete_record(entity: str, record_id: str) -> str:
         return (f"This {label} comes from {home}, so the CRM refuses to delete it "
                 f"here. Nothing was deleted. Delete it in {home}, and the next sync "
                 "takes it away here.")
+    binned = "Recycle bin" in card["what changes"]
     from acb_skills.ask_tools import request_confirmation
     answer = await request_confirmation(
         close_on_steer=True,
-        title=f"Delete the {label} {data(title)} for good?",
+        title=f"Delete the {label} {data(title)}{'' if binned else ' for good'}?",
         detail=f"{data(title)} · delete",
-        context=await _held_fields_block(card, note=_RECORD_DELETE_NOTE),
+        context=await _held_fields_block(
+            card, note=_RECORD_BIN_NOTE if binned else _RECORD_DELETE_NOTE),
     )
     if not answer:
         return _not_written(answer, unchanged=f"The {label} {data(title)} stays.")
@@ -8207,6 +8224,9 @@ async def crm_delete_record(entity: str, record_id: str) -> str:
     out = f"Deleted the {label} {data(title)}, and with it {' and '.join(parts)}."
     if done.get("zoho_delete_queued"):
         out += " The record stays in Zoho: no sync sends a delete to Zoho now."
+    if done.get("recycle_id"):
+        return out + (" It is in the Recycle bin for 30 days. A CRM admin can put it "
+                      "back in CRM settings.")
     return out + " There is no Undo."
 
 

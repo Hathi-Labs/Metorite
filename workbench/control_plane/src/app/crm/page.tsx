@@ -82,7 +82,9 @@ import Reports from "./components/Reports";
 import RecordSheet from "./components/RecordSheet";
 import ModuleList from "./components/ModuleList";
 import ModuleRecordSheet from "./components/ModuleRecordSheet";
+import DeleteRecord, { type DeleteAsk } from "./components/DeleteRecord";
 import ImportCard from "./components/ImportCard";
+import RecycleBinCard from "./components/RecycleBinCard";
 import ValueGroupsCard from "./components/ValueGroupsCard";
 import { LEAD_SOURCE, leadSourceFilters, withLeadSource } from "./lib/valueGroups";
 import { isImportEntity, type ImportEntity } from "./lib/importData";
@@ -196,6 +198,7 @@ import {
   useFunnelFlag,
   useImportFlag,
   useJourneyFlag,
+  useRecycleFlag,
   useStageTimeFlag,
   useOwners,
   useLeadPipelines,
@@ -290,6 +293,9 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   const funnelFlag = useFunnelFlag(ctx.mode === "native");
   // CRX 6a (task 2735): the import of a file, for an admin of a Native CRM.
   const importFlag = useImportFlag(ctx.mode === "native") && ctx.isAdmin;
+  // CRX 6d (task 6114): a delete with an Undo, and the Recycle bin of an admin.
+  const recycleFlag = useRecycleFlag();
+  const [deleting, setDeleting] = useState<DeleteAsk | null>(null);
   // The list that the Import button was pressed on says what the file holds.
   const [importEntity, setImportEntity] = useState<ImportEntity>("leads");
   // CRX 5c (task 6113): the flow charts under the funnel. Native and `CRM_FLOW_ORGS` on.
@@ -965,8 +971,9 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
       rules: rules.gate,
       valueGroups: valueGroups.on,
       imports: importFlag,
+      recycle: recycleFlag,
     }),
-    [ctx.isAdmin, ctx.mode, studioAdmin, questions.gate, questionsOpen, rules.gate, valueGroups.on, importFlag],
+    [ctx.isAdmin, ctx.mode, studioAdmin, questions.gate, questionsOpen, rules.gate, valueGroups.on, importFlag, recycleFlag],
   );
   const settingsSection = shownSection(view.section, sectionCtx);
   // CRM-U17b-2a and U17b-3: the ONE undo scope of the CRM. It follows the tab
@@ -1555,6 +1562,9 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
           ) : view.tab === "settings" && settingsSection === "import" ? (
             // CRX 6a: an admin section of its own, as the value groups are.
             <ImportCard startWith={importEntity} />
+          ) : view.tab === "settings" && settingsSection === "recycle-bin" ? (
+            // CRX 6d: an admin section of its own, as the import is.
+            <RecycleBinCard />
           ) : view.tab === "settings" ? (
             <PipelineSettings
               section={settingsSection}
@@ -1675,7 +1685,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
               // is its own `Modal`. Both hear one Escape, so the sheet keeps
               // still while a dialog above it is up: that key, or a click on
               // that dialog, closes the dialog and not the record.
-              if (converting || pendingMove) return;
+              if (converting || pendingMove || deleting) return;
               setCameFrom(null);
               setCallAsk(null);
               go(closeRecord(view));
@@ -1686,11 +1696,16 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
               replaceView(viewHref(selectRecordTab(view, tab)))
             }
             // No step while a dialog is open over the sheet.
-            order={converting || pendingMove ? null : recordOrder()}
+            order={converting || pendingMove || deleting ? null : recordOrder()}
             // The step replaces the URL too: Back closes the sheet, and does not
             // walk back through every record the keys passed.
             onStep={(id) =>
               replaceView(viewHref(openRecord(view, view.record!.param, id)))
+            }
+            onDelete={
+              recycleFlag
+                ? (title) => setDeleting({ entity: view.record!.entity, id: view.record!.id, title })
+                : undefined
             }
             onPatch={(body) =>
               store.patchRecord(view.record!.entity, view.record!.id, body)
@@ -1893,6 +1908,19 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
           onConvert={convert}
         />
       )}
+
+      {/* CRX 6d: the delete of the open record, with its Undo. */}
+      <DeleteRecord
+        ask={deleting}
+        onCancel={() => setDeleting(null)}
+        onDeleted={() => {
+          setDeleting(null);
+          setCameFrom(null);
+          setCallAsk(null);
+          go(closeRecord(view));
+        }}
+        onChanged={reload}
+      />
 
       {pendingMove && (
         <MoveModal

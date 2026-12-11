@@ -281,6 +281,14 @@ export function useImportFlag(enabled: boolean): boolean {
 }
 
 /**
+ * CRX 6d (task 6114): true when a delete of this Native CRM goes to the Recycle bin
+ * (`recycle` of `GET /crm/mode`, behind `CRM_RECYCLE_BIN_ORGS`). Each route checks it.
+ */
+export function useRecycleFlag(): boolean {
+  return useModeBody(true)?.recycle === true;
+}
+
+/**
  * CRX 5c (task 6113): true when this Native CRM gets the flow charts (`flow` of
  * `GET /crm/mode`, behind `CRM_FLOW_ORGS`). Each route checks the flag again.
  */
