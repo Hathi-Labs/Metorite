@@ -1236,6 +1236,16 @@ async def require_form_landing(
         raise HTTPException(status_code=404, detail="Not Found")
 
 
+async def require_form_pictures(
+    user: Annotated[UserContext, Depends(get_current_user)],
+) -> None:
+    """404 unless a form of the caller's organization may show a picture: on a
+    landing page (WF-4), or in the look ``picture`` (WF-3e). A dark org gets the
+    same 404 as with no forms."""
+    if not (form_landing_allowed(user.organization_id) or form_kit_allowed(user.organization_id)):
+        raise HTTPException(status_code=404, detail="Not Found")
+
+
 async def require_form_retry(
     user: Annotated[UserContext, Depends(get_current_user)],
 ) -> None:

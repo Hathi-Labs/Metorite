@@ -12,8 +12,8 @@ import EmbedTab, { copyText, EmbedCodes, STATUS_LINES } from "./EmbedTab";
 import FormEditor, { CLOSED_NOTE, NAME_HIDDEN, NAME_SHOWS, PRIVACY_HINT } from "./FormEditor";
 import FormPreview, { LOCAL_PREVIEW_NOTE, LocalFormPreview, PageFrame, PREVIEW_LOADING } from "./FormPreview";
 import FormsList, { FORMS_EMPTY } from "./FormsList";
-import LookCard, { NO_HEADLINE, NO_LOGO } from "./LookCard";
-import { LOOKS } from "../../lib/forms/design";
+import LookCard, { ALT_LABEL, NO_HEADLINE, NO_LOGO, PICK_PICTURE, PICTURE_OF_LANDING, PICTURE_ON_PAGE } from "./LookCard";
+import { LAYOUTS, LOOKS, looksFor } from "../../lib/forms/design";
 import FormsSection, { GATE_LINES } from "./FormsSection";
 import NewerVersionNotice, { NEWER_WORDS } from "./NewerVersionNotice";
 import { DEFAULT_VIEW } from "../../lib/urlState";
@@ -238,13 +238,32 @@ describe("FormPreview", () => {
 describe("LookCard (WF-1a)", () => {
   const card = (design: FormDesign, onChange: (p: Partial<FormDesign>) => void = noop) =>
     html(createElement(LookCard, { design, formName: "Q4 internal test", onChange }));
+  it("has the picture look and the layouts with the kit on, or on a form that has them (WF-3e)", () => {
+    const at = (design: FormDesign, over: object = {}) =>
+      html(createElement(LookCard, { design, formName: "Form", onChange: noop, ...over }));
+    expect(at({})).not.toContain("<span>Picture</span>");
+    expect(at({})).not.toContain("One question at a time");
+    const on = at({}, { kit: true });
+    for (const w of ["<span>Picture</span>", "One column", "Two columns", "One question at a time", "One line"]) expect(on).toContain(w);
+    expect(on).not.toContain("Choose a picture");
+    expect(on.match(/role="radio"/g)).toHaveLength(LOOKS.length + LAYOUTS.length);
+    // A form that has them keeps them after a flip back, so a member can take them off.
+    expect(at({ layout: "steps" })).toContain("With Next and Back.");
+    const photo = at({ look: "picture" });
+    expect(photo).toContain("<span>Picture</span>");
+    expect(photo).toContain(PICK_PICTURE);
+    const held = at({ look: "picture", picture: "x" }, { landing: true });
+    for (const w of [PICTURE_ON_PAGE, "Remove the picture", ALT_LABEL, PICTURE_OF_LANDING]) expect(held).toContain(w);
+    expect(held).not.toContain(PICK_PICTURE);
+    expect(held).not.toContain("<img");
+  });
   it("has the words, five looks and one that is picked", () => {
     const out = card({ look: "bold", headline: "Get a quote" });
     for (const w of ["Headline", "Line under it", "Button words", "Pick a look", "Main colour", "Corners", "Columns", "Show your logo", "See-through background"]) {
       expect(out).toContain(w);
     }
-    for (const l of LOOKS) expect(out).toContain(`<span>${l.label}</span>`);
-    expect(out.match(/role="radio"/g)).toHaveLength(LOOKS.length);
+    for (const l of looksFor({}, false)) expect(out).toContain(`<span>${l.label}</span>`);
+    expect(out.match(/role="radio"/g)).toHaveLength(5);
     expect(out.match(/aria-checked="true" /g)).toHaveLength(1);
     expect(out).toContain('value="Get a quote"');
   });

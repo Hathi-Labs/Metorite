@@ -75,6 +75,10 @@ tick boxes and a rating a ``fieldset`` of five radio buttons, so each one works
 with a keyboard and with no script. The HTML hides no question: the script hides
 by ``C.rules``, and the server decides (``form_kit``).
 
+**The layouts** (WF-3e, task 6094). ``form_layout.py`` holds one line, one
+question at a time and the look ``picture``: their CSS and their script. A form
+with none of them gets the bytes of before.
+
 This module holds no SQL. Fences: ``tests/unit/test_crm_public_form.py`` and
 ``tests/unit/test_crm_form_design.py``.
 """
@@ -88,8 +92,9 @@ from collections.abc import Mapping, Sequence
 from typing import Any, Protocol
 
 from gateway import form_targets
-from gateway.routes.crm import form_design, form_kit
+from gateway.routes.crm import form_design, form_kit, form_layout
 from gateway.routes.crm.form_consent import BOX_NAME
+from gateway.routes.crm.form_layout import swap as _swap
 
 #: The text of a closed form (Forms UX, Decision 1).
 CLOSED_TEXT = "This form is closed."
@@ -279,14 +284,6 @@ done(r.status,j);});},function(){fail(C.t.network);});})(2);});
 })();""")
 
 
-def _swap(script: str, old: str, new: str) -> str:
-    """*script* with *old* once as *new*. A change of the script that this
-    module does not know stops the import, and not a visitor."""
-    if script.count(old) != 1:
-        raise RuntimeError("the kit script does not fit the script of the page")
-    return script.replace(old, new)
-
-
 def kit_script(script: str) -> str:
     """*script*, the one of a plain page, for a form of the kit (WF-3d).
 
@@ -319,6 +316,10 @@ W.addEventListener('pageshow',look);look();""")
 
 
 _KIT_SCRIPT, _KIT_SCRIPT_AGAIN = kit_script(_SCRIPT), kit_script(_SCRIPT_AGAIN)
+#: Each script once more, for one question at a time (WF-3e).
+_STEPS_OF: dict[str, str] = {
+    s: form_layout.steps_script(s)
+    for s in (_SCRIPT, _SCRIPT_AGAIN, _KIT_SCRIPT, _KIT_SCRIPT_AGAIN)}
 
 
 def kit_css(fields: Sequence[Mapping[str, Any]]) -> str:
@@ -326,6 +327,12 @@ def kit_css(fields: Sequence[Mapping[str, Any]]) -> str:
     if not form_kit.uses_kit(fields):
         return ""
     return _KIT_STYLE
+
+
+def page_css(fields: Sequence[Mapping[str, Any]], look: Mapping[str, Any], *,
+             picture: bool = False) -> str:
+    """The rules that only this form needs: the kit, the layout and the picture."""
+    return kit_css(fields) + form_layout.css(look, fields, picture=picture)
 
 
 def esc(value: Any) -> str:
@@ -405,10 +412,12 @@ def _title(title: str, design: Mapping[str, Any], logo: form_design.Logo | None 
     return out
 
 
-def _ground(embedded: bool) -> str:
+def _ground(embedded: bool, *, picture: bool = False) -> str:
     """The class of the hosted page. An embed has none, so it shows no card
-    and no ground in the page of somebody else."""
-    return "" if embedded else ' class="h"'
+    and no ground in the page of somebody else. ``pic`` is the look of a
+    *picture* (WF-3e)."""
+    names = " ".join(n for n in ("" if embedded else "h", "pic" if picture else "") if n)
+    return f' class="{names}"' if names else ""
 
 
 def send_word(design: Mapping[str, Any]) -> str:
@@ -502,23 +511,25 @@ def _group(field: Mapping[str, Any], cls: str, label: str, error: str, only: str
             f"</fieldset>{error}</div>")
 
 
-def _only(field: Mapping[str, Any], rule: str | None) -> str:
-    """The line of a preview that says when the question shows. A visitor never
-    sees it."""
-    return f'<p class="only" dir="auto">{esc(rule)}</p>' if rule else ""
+def _only(rule: str | None, nth: str | None = None) -> str:
+    """The lines of a preview that say when the question shows, and its place in
+    a form of steps. A visitor never sees them."""
+    return ((f'<p class="nth">{esc(nth)}</p>' if nth else "")
+            + (f'<p class="only" dir="auto">{esc(rule)}</p>' if rule else ""))
 
 
-def _field(field: Mapping[str, Any], *, wide: bool = False, rule: str | None = None) -> str:
+def _field(field: Mapping[str, Any], *, wide: bool = False, rule: str | None = None,
+           nth: str | None = None) -> str:
     """One field with its label and its error line. A *wide* field takes the
-    whole row of two columns (the class ``w``). *rule* is the line of
-    :func:`_only`, for a preview."""
+    whole row of two columns (the class ``w``). *rule* and *nth* are the lines
+    of :func:`_only`, for a preview."""
     key = str(field.get("key") or "")
     kind = form_targets.form_type(str(field.get("type") or "text"))
     cls = "f w" if wide else "f"
     label = esc(field.get("label") or key)
     mark = f' <span class="req">({esc(TEXTS["required"])})</span>' if field.get("required") else ""
     error = f'<span class="err" id="e_{esc(key)}" role="alert"></span>'
-    only = _only(field, rule)
+    only = _only(rule, nth)
     if kind in form_kit.TYPES:
         return _group(field, cls, f"{label}{mark}", error, only)
     if kind == "checkbox":
@@ -540,6 +551,12 @@ def consent_html(notice: str | None, box: str | None, *, two: bool = False) -> s
     return out
 
 
+class Picture(Protocol):
+    """A ``form_pictures.Picture``. *src* is its ``data:`` value."""
+
+    src: str
+
+
 class LandingPage(Protocol):
     """A ``form_landing.Page``. That module imports this one, so this one
     names its shape only."""
@@ -553,7 +570,7 @@ def render_form(name: str, fields: Sequence[Mapping[str, Any]], nonce: str,
                 config: Mapping[str, Any] | None, *, notice: str | None = None,
                 box: str | None = None, design: Mapping[str, Any] | None = None,
                 logo: form_design.Logo | None = None, embedded: bool = False,
-                landing: LandingPage | None = None) -> bytes:
+                landing: LandingPage | None = None, picture: Picture | None = None) -> bytes:
     """The page of a live form. *config* is the value of the script: the
     fields, ``ft``, the submit path, the tag, the context, the texts and
     ``nv``, the version of the consent texts. With no *config*, the page is
@@ -561,7 +578,8 @@ def render_form(name: str, fields: Sequence[Mapping[str, Any]], nonce: str,
     the rendered consent texts (S4). A *box* of None shows no box. *design*
     is a value of ``form_design.design_of``, and *logo* of
     ``form_design.read_logo``. *embedded* is True in a frame of a website.
-    *landing* draws the form as a landing page. The
+    *landing* draws the form as a landing page. *picture* is the one of the look
+    ``picture``, and a landing page has none of it. The
     page of a draft can hold any text, so a letter that UTF-8 has not becomes
     ``?``."""
     if landing is not None:
@@ -569,11 +587,16 @@ def render_form(name: str, fields: Sequence[Mapping[str, Any]], nonce: str,
                             logo=logo)
     look = design or {}
     title = form_design.headline(look, name)
+    inner = (_title(title, look, logo)
+             + form_block(fields, look, live=config is not None, notice=notice, box=box))
+    if picture is not None:
+        inner = (f'<div class="shot"><img src="{esc(picture.src)}" '
+                 f'alt="{esc(look.get("picture_alt"))}"></div><div class="side">{inner}</div>')
     return (
-        _head(title, nonce, look, preview=config is None, image=logo is not None,
-              css=kit_css(fields))
-        + f"<body{_ground(embedded)}><main>{_title(title, look, logo)}"
-        + form_block(fields, look, live=config is not None, notice=notice, box=box)
+        _head(title, nonce, look, preview=config is None,
+              image=logo is not None or picture is not None,
+              css=page_css(fields, look, picture=picture is not None))
+        + f"<body{_ground(embedded, picture=picture is not None)}><main>{inner}"
         + f"</main>{script_tag(nonce, config)}</body></html>"
     ).encode("utf-8", "replace")
 
@@ -582,23 +605,31 @@ def form_block(fields: Sequence[Mapping[str, Any]], look: Mapping[str, Any], *, 
                notice: str | None = None, box: str | None = None) -> str:
     """The form of a page, with the line of its state and the link after a
     post. With *live* False the button is off."""
-    two = look.get("columns") == 2
-    wide = _wide(fields) if two else [False] * len(fields)
+    two, line = form_layout.two_columns(look), form_layout.line(look)
+    wide = (_wide(fields) if two else [form_layout.whole_row(f) for f in fields] if line
+            else [False] * len(fields))
     names = {str(f.get("key")): str(f.get("label") or f.get("key")) for f in fields}
     said = {} if live else {key: f'Shows only if "{names[source]}" is "{choice}".'
                             for key, source, choice in form_kit.rules(fields)}
-    body = ("".join(_field(f, wide=w, rule=said.get(str(f.get("key"))))
-                    for f, w in zip(fields, wide, strict=True))
-            + consent_html(notice, box, two=two))
+    nth: list[str | None] = [None] * len(fields)
+    if not live and form_layout.steps(look, fields):
+        nth = [form_layout.AT.format(n=n, all=len(fields)) for n in range(1, len(fields) + 1)]
+        nth[0] = f"{nth[0]}. {form_layout.PREVIEW_STEPS}"
+    body = "".join(_field(f, wide=w, rule=said.get(str(f.get("key"))), nth=n)
+                   for f, w, n in zip(fields, wide, nth, strict=True))
+    consent = consent_html(notice, box, two=two or line)
     honeypot = (
         f'<div class="hp" aria-hidden="true"><label for="hp">Leave this empty</label>'
         f'<input type="text" id="hp" name="{HONEYPOT_NAME}" tabindex="-1" autocomplete="off">'
         "</div>"
     )
     disabled = "" if live else " disabled"
+    send = f'<button type="submit" id="send"{disabled}>{esc(send_word(look))}</button>'
+    # In one line, the button stands beside the questions. The eye, the Tab key
+    # and a screen reader then meet the consent texts after it, in one order.
+    tail = f"{honeypot}{send}{consent}" if line else f"{consent}{honeypot}{send}"
     return (
-        f'<form id="form" method="post" novalidate>{body}{honeypot}'
-        f'<button type="submit" id="send"{disabled}>{esc(send_word(look))}</button></form>'
+        f'<form id="form" method="post" novalidate>{body}{tail}</form>'
         '<p id="status" role="status" aria-live="polite"></p>'
         f'<p><a id="go" href="#" target="_top" rel="noopener" hidden>{esc(TEXTS["go"])}</a></p>'
     )
@@ -612,6 +643,8 @@ def script_tag(nonce: str, config: Mapping[str, Any] | None) -> str:
         script = _KIT_SCRIPT_AGAIN if config.get("again") else _KIT_SCRIPT
     else:
         script = _SCRIPT_AGAIN if config.get("again") else _SCRIPT
+    if config.get("s"):
+        script = _STEPS_OF[script]
     return f'<script nonce="{esc(nonce)}">var C={script_json(config)};{script}</script>'
 
 

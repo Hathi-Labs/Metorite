@@ -65,6 +65,7 @@
       "tests/unit/test_crm_form_embed.py",
       "tests/unit/test_crm_form_kit.py",
       "tests/unit/test_crm_form_landing.py",
+      "tests/unit/test_crm_form_layout.py",
       "tests/unit/test_crm_form_pictures.py",
       "tests/unit/test_crm_form_routing.py",
       "tests/unit/test_crm_form_seen.py",

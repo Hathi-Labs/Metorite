@@ -230,6 +230,7 @@ from gateway.routes.crm import (
     form_design,
     form_kit,
     form_landing,
+    form_layout,
     form_mail,
     form_module,
     form_page,
@@ -992,6 +993,8 @@ class FormSurface:
         }
         if form_kit.uses_kit(fields):
             config.update(kit=True, rules=form_kit.rules(fields))  # WF-3d
+        if form_layout.steps(design, fields):  # WF-3e: one question at a time
+            config["s"] = form_layout.steps_config(fields, FIELD_TEXT["required"])
         if flags.form_retry_allowed(org):
             config["again"] = True  # task 6096: the page sends a post again after a 503
         box = wording.box if form_consent.box_shows(fields, form.show_marketing_box) else None
@@ -1000,13 +1003,17 @@ class FormSurface:
             logo = await form_design.read_logo(db, org, await form_consent.org_name(db, org),
                                                design)
         landing = await _landing(db, org, form, embedded)
+        # A landing page has pictures of its own, so the one of the look is for
+        # the plain form (WF-3e).
+        picture = await form_pictures.of_look(db, org, design) if landing is None else None
         page = _page(form_page.render_form(form.name, fields, nonce, config,
                                            notice=wording.notice, box=box, design=design,
                                            embedded=embedded,
-                                           landing=landing,
+                                           landing=landing, picture=picture,
                                            logo=logo),
                      form_page.page_csp(nonce, origins, script=True,
-                                        image=logo is not None or _has_pictures(landing)))
+                                        image=logo is not None or picture is not None
+                                        or _has_pictures(landing)))
         # UX-5: last, so a sighting holds the form row for the commit only.
         await form_seen.record(req, form)
         return page

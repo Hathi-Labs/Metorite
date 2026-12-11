@@ -67,7 +67,7 @@ from acb_auth import UserContext, get_current_user
 from acb_common import get_logger
 from fastapi import Depends, Path, Query, Request
 from fastapi.exceptions import RequestValidationError
-from gateway.routes.crm import change_log, flags, form_landing, form_pictures
+from gateway.routes.crm import change_log, flags, form_design, form_landing, form_pictures
 from gateway.routes.crm.core import _tenant_session, current_tenant, router
 from gateway.routes.crm.form_mail import stored_block
 from gateway.routes.crm.forms import (
@@ -91,6 +91,7 @@ from gateway.routes.crm.forms import (
     _require_admin,
     check_form,
     check_kit,
+    check_picture,
     check_mail,
     draft_of,
     landing_value,
@@ -165,6 +166,12 @@ def content_of(row: Any) -> dict[str, Any]:
     return json.loads(json.dumps({key: values[key] for key in FORM_KEYS}))
 
 
+def pictures_of(content: dict[str, Any]) -> list[str]:
+    """The id of each picture of a version: of its page, and of its look (WF-3e)."""
+    look = form_design.picture_id(form_design.design_of(content.get("design")))
+    return form_landing.ids_of([*form_landing.picture_ids(content.get("landing")), look])
+
+
 async def pending_values(db: Any, user: UserContext, row: Any, sent: dict[str, Any],
                          old: dict[str, Any] | None) -> dict[str, Any]:
     """The keys of *sent* that differ from the live form *row*, after each check
@@ -178,6 +185,7 @@ async def pending_values(db: Any, user: UserContext, row: Any, sent: dict[str, A
     except ValidationError as exc:
         raise _bad_body(exc) from None
     check_kit(body, row)
+    await check_picture(db, body, row)
     values = await check_form(db, body, _member(user))
     values["landing"] = await landing_value(db, body, row, sent="landing" in given, later=later)
     mail = body.confirmation_mail.model_dump() if body.confirmation_mail else None
@@ -419,7 +427,7 @@ async def get_version(form_id: str, number: Number,
         content = _json(found.content)
         if not flags.form_landing_allowed(current_tenant()):
             content.pop("landing", None)
-        gone = await form_pictures.missing(db, form_landing.picture_ids(content.get("landing")))
+        gone = await form_pictures.missing(db, pictures_of(content))
     return {**_version_out(found), "content": content, "missing_pictures": gone}
 
 
@@ -444,7 +452,7 @@ async def restore_version(form_id: str, number: Number, request: Request,
         live = content_of(row)
         found = await _version(db, fid, number, live)
         new, left = restored(_json(found.content), live)
-        gone = await form_pictures.missing(db, form_landing.picture_ids(new.get("landing")))
+        gone = await form_pictures.missing(db, pictures_of(new))
         saved = await _put(db, user, via, row, await draft_of(db, fid), new,
                            f"Put version {number} of the form {change_log.quoted(row.name)} "
                            "in its changes that are not published", fresh=True)

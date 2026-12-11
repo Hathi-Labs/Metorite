@@ -37,6 +37,96 @@ function base64Of(file: File): Promise<string> {
   });
 }
 
+/** The box that takes a picture file, by its button or by a drop. */
+export function PictureDrop({
+  id,
+  file,
+  on = pictureOn,
+  onMade,
+  onSay,
+}: {
+  /** The picture that it holds, "" for none. */
+  id: string;
+  /** The name of the file, when it is known. */
+  file?: string | null;
+  /** The words for a picture that it holds. */
+  on?: (file: string | null | undefined) => string;
+  /** A picture arrived. `was` is the picture when its upload began. */
+  onMade: (made: { id: string; name: string | null }, was: string) => void;
+  /** Words for the member when this box is gone before the answer came. */
+  onSay: (words: string) => void;
+}) {
+  const input = useRef<HTMLInputElement>(null);
+  const [busy, setBusy] = useState(false);
+  const [over, setOver] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const has = id !== "";
+  const here = useRef(true);
+  useEffect(() => {
+    here.current = true;
+    return () => {
+      here.current = false;
+    };
+  }, []);
+
+  const take = async (chosen: File | undefined) => {
+    if (!chosen || busy) return;
+    const issue = pictureIssue(chosen);
+    setError(issue);
+    if (issue) return;
+    setBusy(true);
+    const was = id;
+    try {
+      onMade(await getFormsApi().picture(await base64Of(chosen), chosen.name), was);
+    } catch (e) {
+      const words = formsErrorMessage(e, "The picture was not added. Check your connection, then try again.");
+      // A save, another tab or the chat can close these boxes while the file goes up.
+      if (here.current) setError(words);
+      else onSay(words);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div
+      className={`flex min-h-20 flex-col items-start justify-center gap-2 rounded-lg border border-dashed p-3 ${over ? "border-primary bg-primary/5" : "border-border"}`}
+      data-picture-drop=""
+      onDragOver={(e) => {
+        e.preventDefault();
+        setOver(true);
+      }}
+      onDragLeave={() => setOver(false)}
+      onDrop={(e) => {
+        e.preventDefault();
+        setOver(false);
+        void take(e.dataTransfer.files[0]);
+      }}
+    >
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <Button variant="secondary" size="sm" icon="Image" disabled={busy} onClick={() => input.current?.click()}>
+          {has ? "Choose another picture" : "Choose a picture"}
+        </Button>
+        <span className="min-w-0 text-xs text-muted-foreground [overflow-wrap:anywhere]" role="status">{busy ? PICTURE_BUSY : has ? on(file) : PICTURE_HINT}</span>
+      </div>
+      <Input
+        ref={input}
+        type="file"
+        accept="image/png,image/jpeg"
+        className="hidden"
+        aria-label="Choose a picture"
+        onChange={(e) => {
+          const chosen = e.target.files?.[0];
+          // The same file twice in a row is a change too.
+          e.target.value = "";
+          void take(chosen);
+        }}
+      />
+      {error ? <p className="text-xs text-destructive" role="alert">{error}</p> : null}
+    </div>
+  );
+}
+
 export default function PictureFields({
   part,
   uid,
@@ -60,75 +150,11 @@ export default function PictureFields({
   onSay: (words: string) => void;
   onFirst: () => void;
 }) {
-  const input = useRef<HTMLInputElement>(null);
-  const [busy, setBusy] = useState(false);
-  const [over, setOver] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const has = str(part.id) !== "";
-  const here = useRef(true);
-  useEffect(() => {
-    here.current = true;
-    return () => {
-      here.current = false;
-    };
-  }, []);
-
-  const take = async (chosen: File | undefined) => {
-    if (!chosen || busy) return;
-    const issue = pictureIssue(chosen);
-    setError(issue);
-    if (issue) return;
-    setBusy(true);
-    const was = str(part.id);
-    try {
-      onMade(await getFormsApi().picture(await base64Of(chosen), chosen.name), was);
-    } catch (e) {
-      const words = formsErrorMessage(e, "The picture was not added. Check your connection, then try again.");
-      // A save, another tab or the chat can close these boxes while the file goes up.
-      if (here.current) setError(words);
-      else onSay(words);
-    } finally {
-      setBusy(false);
-    }
-  };
 
   return (
     <div className="space-y-3">
-      <div
-        className={`flex min-h-20 flex-col items-start justify-center gap-2 rounded-lg border border-dashed p-3 ${over ? "border-primary bg-primary/5" : "border-border"}`}
-        data-picture-drop=""
-        onDragOver={(e) => {
-          e.preventDefault();
-          setOver(true);
-        }}
-        onDragLeave={() => setOver(false)}
-        onDrop={(e) => {
-          e.preventDefault();
-          setOver(false);
-          void take(e.dataTransfer.files[0]);
-        }}
-      >
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-          <Button variant="secondary" size="sm" icon="Image" disabled={busy} onClick={() => input.current?.click()}>
-            {has ? "Choose another picture" : "Choose a picture"}
-          </Button>
-          <span className="min-w-0 text-xs text-muted-foreground [overflow-wrap:anywhere]" role="status">{busy ? PICTURE_BUSY : has ? pictureOn(file) : PICTURE_HINT}</span>
-        </div>
-        <Input
-          ref={input}
-          type="file"
-          accept="image/png,image/jpeg"
-          className="hidden"
-          aria-label="Choose a picture"
-          onChange={(e) => {
-            const chosen = e.target.files?.[0];
-            // The same file twice in a row is a change too.
-            e.target.value = "";
-            void take(chosen);
-          }}
-        />
-        {error ? <p className="text-xs text-destructive" role="alert">{error}</p> : null}
-      </div>
+      <PictureDrop id={str(part.id)} file={file} onMade={onMade} onSay={onSay} />
       <div className="space-y-1">
         <label htmlFor={`${uid}-alt`} className={label}>{ALT_NAME}</label>
         <Input id={`${uid}-alt`} value={str(part.alt)} maxLength={ALT_MAX} placeholder="The new printer in a workshop" onChange={(e) => onPatch({ alt: e.target.value })} />
