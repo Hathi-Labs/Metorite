@@ -1063,7 +1063,7 @@ PR 2 holds it.
 - **M18. Tab reaches each control of a popover.** An `AnchoredPanel` that does
   no focus work of its own may set `containFocus`. Then focus moves in on open,
   Tab wraps inside the panel, and focus goes back to the trigger on close. Only
-  the CRM Board options sets it today. Fence of the rules:
+  the CRM Board options and the place list of a form set it today. Fence of the rules:
   `src/lib/panelFocus.test.ts`. Fence of the list of callers:
   `src/components/ui/AnchoredPanel.test.ts`. ADVISORY for the other callers: the
   Projects Filters and View panels still skip their content (task 4909).

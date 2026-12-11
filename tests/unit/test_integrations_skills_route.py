@@ -82,9 +82,10 @@ async def test_catalog_shape_and_costs(monkeypatch):
     _agents(monkeypatch, [], {})
     out = await sk.skills_catalog(user=USER)
     slugs = [f["slug"] for f in out["families"]]
-    # FORGE-W4: a pack that the org must not see yet has no row.
+    # FORGE-W4 and TC-3b: a pack that the org must not see yet has no row.
     hidden = tp.hidden_packs(USER.organization_id)
-    assert hidden == {tp.AGENTS_PACK, tp.MODULES_PACK, tp.FUNNEL_PACK}  # CRX-1b, CRX 4f: hidden off their flags
+    # CRX-1b, TC-3b and CRX 4f: hidden off their flags.
+    assert hidden == {tp.AGENTS_PACK, tp.MODULES_PACK, tp.TEAM_CHATS_PACK, tp.FUNNEL_PACK}
     assert slugs == [s for s in sf.SKILL_FAMILIES if s not in hidden]
     assert out["registry_hash"] == sf.registry_content_hash()
     assert out["total_injected_tokens"] > 0

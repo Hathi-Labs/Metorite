@@ -1361,17 +1361,20 @@ async def _create(db: Any, org: str, form: Any, target: form_targets.FormTarget 
             key = str(field.get("key") or "")
             if not maps or key not in answers:
                 continue
-            if maps.get("target_id") != target.target_id or maps.get("field_key") not in by_key:
-                broken = True
-                continue
-            # FX-6: a choice may name a picklist option by its label. A choice
-            # that now names two options stays on the submission only.
-            target_field = by_key[maps["field_key"]]
-            if (target_field.ambiguous(answers[key])
-                    or form_routing.unknown_choice(switch, field, answers[key])):
-                broken = True
-                continue
-            values[str(maps["field_key"])] = target_field.stored(answers[key])
+            # WF-2d: an answer may fill a field of the person too (``also``). Each
+            # place stands alone, so a field that is gone never takes the other.
+            for place_key in [maps.get("field_key"), *([maps["also"]] if maps.get("also") else [])]:
+                if maps.get("target_id") != target.target_id or place_key not in by_key:
+                    broken = True
+                    continue
+                # FX-6: a choice may name a picklist option by its label. A choice
+                # that now names two options stays on the submission only.
+                target_field = by_key[place_key]
+                if (target_field.ambiguous(answers[key])
+                        or form_routing.unknown_choice(switch, field, answers[key])):
+                    broken = True
+                    continue
+                values[str(place_key)] = target_field.stored(answers[key])
 
         async def recent(kind: str, record_id: str) -> bool:
             params = {"f": str(form.id), "k": kind, "r": record_id, "a": _answers_json(answers)}

@@ -130,6 +130,10 @@ WHEN = {
     "notes": (
         "Load for your meetings, transcripts, notes, actions, agenda or notetaker, "
         "or Note Taker settings, copilot instructions, glossary."),
+    # TC-3b (task 6037): the team-chats pack of the same owner.
+    "team-chats": (
+        "Load for what people said, promised, asked or decided in a WhatsApp group or "
+        "team chat of the company, or for a message of one."),
     # PAR-11 part a (task 4012): the dark chat-threads pack of the same owner.
     # PAR-11 part b (task 4013): and who is in a chat.
     "chat-threads": (

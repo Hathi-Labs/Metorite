@@ -65,7 +65,8 @@ BOX = "acc-oa7c-1"
 ALL = frozenset({"email", "email-setup"})
 #: What ``packs_on`` gives with the flag at ``*`` (OA-8a added ``crm-records``).
 #: FORGE-W4: less the hidden pack, for ``AGENT_CHAT_START_ORGS`` is empty here.
-EVERY = frozenset(sf.pack_slugs()) - {tp.AGENTS_PACK}
+#: TC-3b: less the pack of the team chats, for ``TEAM_CHATS_ORGS`` is empty here.
+EVERY = frozenset(sf.pack_slugs()) - {tp.AGENTS_PACK, tp.TEAM_CHATS_PACK}
 EMAIL_TOOLS = frozenset(sf.SKILL_FAMILIES["email"]["tools"]) - {"narrow_and_read"}
 SETUP_TOOLS = frozenset(sf.SKILL_FAMILIES["email-setup"]["tools"])
 CONFIG = json.loads((REPO / "apps/agents/agent-orchestrator/config.json")
@@ -1573,6 +1574,7 @@ def test_the_crm_pack_is_last_in_the_order_so_the_cap_drops_it_first() -> None:
     # WF-6a (task 5905): crm-forms, the other pack of the CRM assistant, sits after crm-records.
     # STU-LOGO (task 5588): studio-logo, the app logo, sits after studio-look.
     # FORGE-W4: projects-agents, the coding agents, follows projects-waiting.
+    # TC-3b (task 6037): team-chats, the group chats of the company, sits after notes.
     assert list(tp.PACKS)[-36:] == [
         "crm-records", "crm-forms", "projects", "projects-plan", "projects-structure", "projects-bulk",
         "projects-reminders", "projects-reports", "projects-authority", "projects-cycles",
@@ -1580,7 +1582,7 @@ def test_the_crm_pack_is_last_in_the_order_so_the_cap_drops_it_first() -> None:
         "settings", "studio",
         "studio-more", "studio-approvals", "studio-workflows", "studio-repair", "studio-apps",
         "studio-views", "studio-code", "studio-look", "studio-logo", "studio-share",
-        "org-admin", "people", "calendar-connections", "notes", "chat-threads",
+        "org-admin", "people", "calendar-connections", "notes", "team-chats", "chat-threads",
         "chat-files", "agent-registry", "crm-modules", "crm-funnel"]  # CRX-1b, CRX 4f: the dark packs are last
     assert list(tp.PACKS).index("crm-records") > list(tp.PACKS).index("email-setup")
     # Email 31 and CRM 9 beside a base of 75 is over 110: the CRM pack leaves,
