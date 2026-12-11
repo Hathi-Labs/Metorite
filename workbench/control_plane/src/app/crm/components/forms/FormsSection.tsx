@@ -110,6 +110,14 @@ export default function FormsSection({
   const [making, setMaking] = useState<NewModuleAsk | null>(null);
   const [makingNow, setMakingNow] = useState(false);
   const [madeForm, setMadeForm] = useState<Pick<Form, "id" | "version"> | null>(null);
+  // The dialog is for one form. Another form in the URL closes it. The draft that this flow
+  // makes is the same form, so it stays.
+  useEffect(() => {
+    setMaking((was) => {
+      if (!was) return was;
+      return view.form === (was.form ? was.form.id : NEW_FORM) ? was : null;
+    });
+  }, [view.form]);
 
   const [attempt, setAttempt] = useState(0);
   const retry = () => {

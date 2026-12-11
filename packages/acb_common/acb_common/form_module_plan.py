@@ -89,16 +89,31 @@ def name_question(questions: Sequence[Mapping[str, Any]]) -> str | None:
                  if q.get("type") == "text" and _fold(q.get("label")) in NAME_LABELS), None)
 
 
+def _contact_questions(questions: Sequence[Mapping[str, Any]]) -> dict[str, str]:
+    """The email question and the phone question that give the contact. A
+    question that fills that column of a lead or a contact now wins. With none,
+    the first of the type by order wins."""
+    out: dict[str, str] = {}
+    for column in ("email", "phone"):
+        of_type = [q for q in questions if q.get("type") == column]
+        mapped = [q for q in of_type if _column_now(q) == column]
+        for q in (mapped or of_type)[:1]:
+            out[_key(q)] = column
+    return out
+
+
 def person_columns(questions: Sequence[Mapping[str, Any]]) -> dict[str, str]:
     """The column of the contact that a question fills, by the key of the question.
 
-    The first email question, the first phone question, and the name questions.
-    A text question is one of the name by its label, or because it fills a name
-    of a lead or a contact now. Each column takes one question."""
+    The email question and the phone question (:func:`_contact_questions`), and
+    the name questions. A text question is one of the name by its label, or
+    because it fills a name of a lead or a contact now. Each column takes one
+    question."""
+    contact = _contact_questions(questions)
     out: dict[str, str] = {}
     for q in questions:
         kind, label = q.get("type"), _fold(q.get("label"))
-        column = str(kind) if kind in ("email", "phone") else ""
+        column = contact.get(_key(q), "")
         if kind == "text":
             now = _column_now(q)
             if label in _FIRST_LABELS or (now == "first_name" and label not in _LAST_LABELS):

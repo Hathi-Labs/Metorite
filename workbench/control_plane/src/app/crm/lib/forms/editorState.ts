@@ -69,6 +69,11 @@ export function findMappable(lists: Pick<FormsLists, "targets">, mapping: FieldM
   return mapping ? targetOf(lists, mapping.target_id)?.fields.find((f) => f.field_key === mapping.field_key) : undefined;
 }
 
+/** True when the pick of a CRM field is the one that the field has now. Then nothing changes, and the second place (`also`) stays. */
+export function isSamePick(current: FieldMapping | null, picked: string): boolean {
+  return picked === (current?.field_key ?? "");
+}
+
 /** The CRM fields a form field of this type may map to, for this target. */
 export function mappableFor(lists: Pick<FormsLists, "targets">, type: FormFieldType, target: string): TargetField[] {
   return targetOf(lists, target)?.fields.filter((f) => f.types.includes(type)) ?? [];
@@ -402,6 +407,13 @@ export function validate(m: FormModel, lists: FormsLists): Issue[] {
     const crm = `${groupOf(m.target, hit.field_key, targetOf(lists, m.target)?.label)} ${hit.label.toLowerCase()}`;
     if (!hit.types.includes(f.type)) {
       bad(`"${label || "A field"}" is a ${TYPE_LABELS[f.type].toLowerCase()} field. It cannot fill ${crm}.`);
+    }
+    if (f.maps_to.also) {
+      // The second place, a column of the person: it takes the type of the field too.
+      const person = findMappable(lists, { ...f.maps_to, field_key: f.maps_to.also });
+      if (!person || !person.types.includes(f.type)) {
+        bad(`"${label || "A field"}" is a ${TYPE_LABELS[f.type].toLowerCase()} field. It cannot also fill ${person ? `the person's ${person.label.toLowerCase()}` : "a field of the person"}.`);
+      }
     }
     const places = placesOf(f.maps_to);
     const first = seen.find((o) => placesOf(o.maps_to).some((p) => places.includes(p)));

@@ -8,6 +8,7 @@ import {
   openStages,
   isDirty,
   isHttpsUrl,
+  isSamePick,
   mappableFor,
   modelOf,
   moveField,
@@ -251,5 +252,43 @@ describe("saving", () => {
     expect(Object.keys(model).sort()).toEqual(Object.keys(valid()).sort());
     expect(Object.keys(modelOf(seedForms()[0]))).not.toContain("landing");
     expect(validate(model, lists)).toEqual([]);
+  });
+});
+
+describe("the second place of an answer (also)", () => {
+  const MODULE = "m_0000000000aa";
+  const place: FormsLists = {
+    ...lists,
+    targets: [...TARGETS, {
+      target_id: MODULE,
+      label: "Guests",
+      fields: [
+        { field_key: "module.email", label: "Email", types: ["email", "text"], required: false },
+        { field_key: "contact.email", label: "Email", types: ["email"], required: false },
+      ],
+    }],
+  };
+  const mapped = (type: "email" | "text"): FormModel => ({
+    ...valid(),
+    target: MODULE,
+    fields: [{
+      key: "f1", label: "Email", type, required: false,
+      maps_to: { target_id: MODULE, field_key: "module.email", also: "contact.email" },
+    }],
+  });
+
+  it("shows an issue when the type of the field does not fit the person", () => {
+    expect(validate(mapped("email"), place).map((i) => i.message)).toEqual([]);
+    expect(validate(mapped("text"), place).map((i) => i.message)).toContain(
+      '"Email" is a short text field. It cannot also fill the person\'s email.',
+    );
+  });
+
+  it("a repeat pick of the same CRM field changes nothing, so also stays", () => {
+    const current = { target_id: MODULE, field_key: "module.email", also: "contact.email" };
+    expect(isSamePick(current, "module.email")).toBe(true);
+    expect(isSamePick(current, "")).toBe(false);
+    expect(isSamePick(null, "")).toBe(true);
+    expect(isSamePick(current, "module.other")).toBe(false);
   });
 });

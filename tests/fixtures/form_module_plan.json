@@ -89,6 +89,23 @@
         {"question": "c", "label": "Mobile", "type": "phone"}
       ]
     },
+    {
+      "case": "the email that fills the email of a lead wins over an earlier one",
+      "questions": [
+        {"key": "a", "label": "Email of your manager", "type": "email", "maps_to": null},
+        {"key": "b", "label": "Your email", "type": "email", "maps_to": {"target_id": "lead", "field_key": "email"}},
+        {"key": "c", "label": "Office phone", "type": "phone", "maps_to": null},
+        {"key": "d", "label": "Your phone", "type": "phone", "maps_to": {"target_id": "deal", "field_key": "contact.phone"}}
+      ],
+      "name": null,
+      "person": {"b": "email", "d": "phone"},
+      "fields": [
+        {"question": "a", "label": "Email of your manager", "type": "email"},
+        {"question": "b", "label": "Your email", "type": "email"},
+        {"question": "c", "label": "Office phone", "type": "phone"},
+        {"question": "d", "label": "Your phone", "type": "phone"}
+      ]
+    },
     {"case": "no question", "questions": [], "name": null, "person": {}, "fields": []}
   ],
   "names": [

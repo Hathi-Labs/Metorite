@@ -132,4 +132,9 @@ describe("the wiring", () => {
     expect(section.indexOf("<FormModuleDialog")).toBeGreaterThan(section.indexOf("<FormEditor"));
     expect(src("./FormEditor.tsx")).not.toContain("<FormModuleDialog");
   });
+  it("closes when another form opens, and keeps the draft that its own flow makes", () => {
+    const section = src("./FormsSection.tsx");
+    expect(section).toMatch(/setMaking\(\(was\) => \{[^}]*view\.form === \(was\.form \? was\.form\.id : NEW_FORM\) \? was : null/s);
+    expect(section).toContain("}, [view.form]);");
+  });
 });

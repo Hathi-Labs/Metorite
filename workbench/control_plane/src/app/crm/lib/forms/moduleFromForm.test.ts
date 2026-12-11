@@ -25,7 +25,7 @@ import {
   type Question,
 } from "./moduleFromForm";
 import { whoOf } from "./resultsModel";
-import type { Form, FormField, FormFieldType, FormsLists } from "./types";
+import type { Form, FormField, FormFieldType, FormIn, FormsLists } from "./types";
 
 const root = "../../../../../../../";
 const read = (path: string) => readFileSync(new URL(`${root}${path}`, import.meta.url), "utf-8");
@@ -135,6 +135,22 @@ describe("Make module", () => {
     const sent = stub.calls.at(-1)!.body as Record<string, unknown>;
     expect(sent).toMatchObject({ version: 1, fields: [{ question: "f2", label: "Email" }, { question: "f3", label: "Session" }] });
     expect(sent).not.toHaveProperty("changes");
+  });
+  it("makes the first draft with no mapping and no routing, so a mapping that is left cannot fail it", async () => {
+    const { stub, api } = setup();
+    const two = model({
+      fields: [
+        { ...q("f1", "Name", "text"), maps_to: { target_id: "lead", field_key: "last_name" } },
+        { ...q("f2", "Surname", "text"), maps_to: { target_id: "lead", field_key: "last_name" } },
+        { ...q("f3", "Email", "email"), maps_to: { target_id: "lead", field_key: "email" } },
+      ],
+      routing: { field_key: "f1", rules: [{ choice: "Nothing", pipeline_id: "gone", stage_id: null, owner_rule: null }] },
+    });
+    const ask = { form: null, model: two, dirty: true };
+    await makeModuleOf(api, ask, moduleBody(moduleDraftOf(two)), () => undefined);
+    const sent = stub.calls.find((c) => c.method === "POST" && c.path.endsWith("/forms"))!.body as FormIn;
+    expect(sent.fields.map((f) => f.maps_to)).toEqual([null, null, null]);
+    expect(sent.routing).toBeNull();
   });
   it("sends the edits of a saved form in the one call, and nothing for a form with none", async () => {
     const { stub, api } = setup();
