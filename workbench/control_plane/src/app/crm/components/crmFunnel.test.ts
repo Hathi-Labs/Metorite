@@ -279,6 +279,11 @@ describe("the wiring", () => {
     }
     expect(read("../lib/useCrmMode.ts")).toContain("useModeBody(enabled)?.funnel === true");
   });
+  it("keeps the numbers when a Refresh of the same question fails, and says so", () => {
+    const src = read("./FunnelScreen.tsx");
+    expect(src).toContain("{ ...r, key: queryKey, failed: message }");
+    expect(src).toContain("These are the numbers from before.");
+  });
   it("computes no figure of its own", () => {
     expect(read("./FunnelScreen.tsx")).not.toMatch(/reached\s*[/*+-]|\.reduce\(/);
   });

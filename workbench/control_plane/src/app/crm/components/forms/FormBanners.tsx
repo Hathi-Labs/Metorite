@@ -28,13 +28,13 @@ export default function FormBanners({
   const banners = formBanners(form, lists);
   if (banners.length === 0) return null;
   return (
-    <ul className="shrink-0 space-y-1 border-b border-border px-4 py-2" aria-label="What needs a fix in this form" data-forms-banners="">
+    <ul className="shrink-0 space-y-2 border-b border-border px-4 py-2" aria-label="What needs a fix in this form" data-forms-banners="">
       {banners.map((b) => (
         <li key={b.id} className="flex flex-wrap items-start gap-x-2 gap-y-2 text-sm text-foreground">
           <Icon name="TriangleAlert" size={16} className={`mt-0.5 shrink-0 ${AMBER.text}`} aria-hidden />
           <span className="min-w-0 max-w-[calc(100%-1.5rem)] break-words">{bannerText(b, canFix)}</span>
           {canFix ? (
-            <Button variant="ghost" size="sm" className="-my-1.5 shrink-0" onClick={() => onFix(b.part)}>
+            <Button variant="ghost" size="sm" className="-my-1.5 shrink-0 max-sm:ml-3" onClick={() => onFix(b.part)}>
               {PART_WORDS[b.part]}
             </Button>
           ) : null}

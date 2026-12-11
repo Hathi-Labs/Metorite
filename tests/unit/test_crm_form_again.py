@@ -39,7 +39,7 @@ def test_the_route_carries_both_flags_and_checks_the_admin_before_a_session() ->
     at = [src.index(part) for part in order]
     assert at == sorted(at)
     # The event goes out after the commit: out of the session block.
-    assert "\n    await core_events.emit_form_submitted(" in src
+    assert "\n    if not tried.day_old:" in src and "\n        await core_events.emit_form_submitted(" in src
 
 
 def test_the_flag_needs_the_forms_flag_and_the_mode_names_it(monkeypatch) -> None:
