@@ -3451,6 +3451,20 @@ def _modules_on(settings: object, org_id: str) -> bool:
     return (ALL in crm or org_id in crm) and (ALL in mods or org_id in mods)
 
 
+def modules_flag_on(org: object) -> bool:
+    """True when *org* is on CRM_MODULES_ORGS (and on the CRM switch and list). Fails
+    closed: no org, or a fault in the settings read, gives False (CRX-1b)."""
+    org_id = str(org or "").strip().lower()
+    if not org_id:
+        return False
+    try:
+        from acb_common import get_settings
+
+        return _modules_on(get_settings(), org_id)
+    except Exception:
+        return False
+
+
 def packs_on(org: object) -> frozenset[str]:
     """The pack slugs that are on for organization *org*. THE one reader.
 

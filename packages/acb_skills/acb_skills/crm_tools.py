@@ -5325,7 +5325,14 @@ OWN_MODULES_HINT = (
 
 
 async def _own_module_rows() -> list[dict[str, Any]]:
-    """The modules that the company made, from ``GET /crm/modules``."""
+    """The modules that the company made, from ``GET /crm/modules``. An org off
+    CRM_MODULES_ORGS has none, and the read does not happen (CRX-1b)."""
+    from acb_common.db import current_tenant
+
+    from acb_skills.tool_packs import modules_flag_on
+
+    if not modules_flag_on(current_tenant()):
+        return []
     try:
         rows = await _get("/crm/modules")
     except Exception:  # advice only: the answer of the catalogue stands without it

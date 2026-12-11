@@ -168,3 +168,24 @@ def test_the_skills_page_filters_with_hidden_packs() -> None:
 def test_an_admin_who_turns_crm_records_off_turns_this_pack_off() -> None:
     assert tp.FOLLOWS[tp.MODULES_PACK] == "crm-records"
     assert tp.MODULES_PACK in tp.with_followers({"crm-records"})
+
+
+def test_the_cue_list_of_an_org_off_the_flag_has_no_line_of_the_pack(box, monkeypatch) -> None:
+    """The prompt reads the catalog of ``packs_on``. Off the flag the line is not there, so the
+    prompt is main's (the goldens hold the bytes). On the flag the line shows."""
+    off = tp.catalog(sorted(tp.packs_on(ORG)))
+    assert "crm-modules" not in off and "module" not in off.lower().replace("modules switch", "")
+    monkeypatch.setattr(box, "crm_modules_orgs", ORG)
+    assert "- crm-modules: Load to make a module" in tp.catalog(sorted(tp.packs_on(ORG)))
+
+
+def test_a_read_of_the_modules_does_not_happen_off_the_flag(box, monkeypatch) -> None:
+    import asyncio
+
+    import acb_skills.crm_tools as ct
+
+    async def boom(*_a, **_k):
+        raise AssertionError("an org off the flag must not read /crm/modules here")
+
+    monkeypatch.setattr(ct, "_get", boom)
+    assert asyncio.run(ct._own_module_rows()) == []
