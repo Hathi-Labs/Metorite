@@ -733,6 +733,9 @@ UPLOAD_ROWS = {
     "POST /api/studio/packages/tree": "studio",
     # STU-FILE Q6 (task 5774): the file of a record that the member picks on the device.
     "POST /api/studio/packages/{}/objects/{}/files": "studio",
+    # TC-4 (task 6038): the file of a group that the phone of the admin exported.
+    "POST /api/team-chats": "team_chats",
+    "POST /api/team-chats/{}/import": "team_chats",
 }
 
 
@@ -857,9 +860,10 @@ def test_an_app_with_no_page_has_no_live_pane() -> None:
 
     live = {p.href for p in iap.PANES}
     none = {app for app, page in APP_PAGE.items() if page is None}
-    assert none == {"notes", "whatsapp", "memory", "agents"}
+    assert none == {"notes", "whatsapp", "memory", "agents", "team_chats"}
     for app in none:
-        assert f"/{app}" not in live, app
+        # `team_chats` is the app of the page `/team-chats`.
+        assert f"/{app.replace('_', '-')}" not in live, app
     for app in set(APP_PAGE) - none:
         assert APP_PAGE[app] in live, app
 
@@ -870,7 +874,7 @@ def test_each_app_with_debt_has_a_page_or_a_reason() -> None:
     for app, count in DEBT_CEILING.items():
         assert app in APP_PAGE, app
         if count and APP_PAGE[app] is None:
-            assert app in {"notes", "whatsapp", "memory", "agents"}, app
+            assert app in {"notes", "whatsapp", "memory", "agents", "team_chats"}, app
 
 
 # ── PAR-1b: the ratchet names its tasks (task 3100) ─────────────────────────
@@ -1002,7 +1006,9 @@ def test_four_ceilings_are_above_p0() -> None:
     # save of the Files branch. G16a (task 4787, the wave P-9) pays both rows.
     # CE-19 (task 3774) put the calendar one above its baseline, with the meeting answer.
     # Task 5000 (the wave P-1) pays it.
-    assert up == ["calendar", "studio"]
+    # TC-4 (task 6038) added Team chats, an app that P-0 did not hold. TC-3b (task 6037)
+    # pays its three reads.
+    assert up == ["calendar", "studio", "team_chats"]
 
 
 def test_a_raise_with_no_task_in_its_comment_is_found() -> None:

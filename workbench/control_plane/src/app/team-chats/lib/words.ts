@@ -1,0 +1,258 @@
+/**
+ * The words of Team chats (TC-4, `team_chats.md` §7.2 and §7.5).
+ *
+ * Every sentence that a person reads about an error, a date, a count or the
+ * people of a group comes from here, so one test can read them all. The
+ * server also sends a sentence with each refusal. The page never shows it. It
+ * shows the sentence of this file for the CODE, so a server word such as
+ * "import" never reaches a person.
+ *
+ * Plain words only. Not "channel", "import", "parser", "reader", "org" or
+ * "retention". `words.test.ts` refuses them.
+ */
+
+import { personDisplayName } from "@/lib/personName";
+
+// ── Errors ──────────────────────────────────────────────────────────────────
+
+/** The sentence when no other one fits. */
+export const SOMETHING_WRONG = "That did not work. Try again in a minute.";
+
+const ERRORS: Readonly<Record<string, string>> = {
+  // The page itself.
+  off: "Team chats is not on for your company yet.",
+  signed_out: "You are signed out. Sign in again.",
+  not_allowed: "Only an admin can do this. Ask an admin in your company.",
+  offline: "The connection dropped. Check your internet, and try again.",
+  not_a_chat_file: "Choose the .txt or .zip file that WhatsApp made.",
+  // 409
+  busy: "Someone in your company is changing Team chats right now. Try again in a minute.",
+  title_taken: "You already have a group with this name. Give this one another name.",
+  date_order_unknown: "We need to know how this phone writes a date.",
+  // 404
+  no_chat: "You cannot read this group. Ask an admin to add you to it.",
+  no_message: "This message is not here any more.",
+  // 413
+  too_large: "This file is too big. Export the chat again, and choose Without media.",
+  too_many_messages: "This group has too many messages. We can take 100,000 at most.",
+  // 422
+  bad_title: "Give the group a name of 1 to 120 letters.",
+  bad_keep_days: "Choose how long to keep the messages.",
+  bad_timezone:
+    "We could not read the time zone of this computer. Check its clock settings, and try again.",
+  bad_date_order: "Choose one of the two dates.",
+  no_readers: "Choose one person or more who can read it.",
+  unknown_reader: "Someone on the list is not in your company. Take them off, and try again.",
+  inactive_reader: "Someone on the list has no active account. Take them off, and try again.",
+  no_file: "Choose the file from your phone first.",
+  no_messages:
+    "There are no WhatsApp messages in this file. Export the chat again, and choose the new file.",
+  bad_change: "That did not save. Try again.",
+  bad_page: "We could not open that place in the group. Try again.",
+  no_words: "Type a word to search for.",
+  zip_bad: "This file is damaged. Export the chat again, and choose the new file.",
+  zip_encrypted: "This file has a password, so we cannot open it. Export the chat again.",
+  zip_no_chat: "There is no chat in this file. Export the group from WhatsApp again.",
+  zip_many_chats: "This file holds more than one chat. Add one group at a time.",
+  // 400, 411
+  bad_form: "The file did not arrive. Try again.",
+  // 500, 502, 503, 504
+  import_failed: "We could not bring in the messages, and nothing was saved. Try again.",
+  search_timeout: "The search took too long. Try one more word, or another word.",
+  db_busy: "Metorite is busy right now. Try again in a minute.",
+  /** `db_busy` of an upload: two files run on the server already. */
+  file_busy: "Metorite is busy with another file. Try again in a minute.",
+  store_failed: "That did not save. Try again in a minute.",
+  no_answer: "We got no answer. Try again in a minute.",
+  timeout:
+    "This takes longer than usual, and it can still finish. Look at the list again in a minute.",
+};
+
+/** Every code that has a sentence. The test compares it with the contract. */
+export const ERROR_CODES: readonly string[] = Object.keys(ERRORS);
+
+/** The codes whose sentence can name the person that the server named. */
+const ABOUT_PEOPLE: Readonly<Record<string, (name: string) => string>> = {
+  unknown_reader: (name) => `${name} is not in your company. Take them off the list, and try again.`,
+  inactive_reader: (name) => `${name} has no active account. Take them off the list, and try again.`,
+};
+
+/** The sentence for a code. `names` are the people that the refusal is about. */
+export function errorWords(code: string, names: readonly string[] = []): string {
+  const about = ABOUT_PEOPLE[code];
+  if (about && names.length === 1) return about(names[0]);
+  return ERRORS[code] ?? SOMETHING_WRONG;
+}
+
+// ── Counts and dates ────────────────────────────────────────────────────────
+
+/** "4,213 messages", "1 message". */
+export function messageCount(n: number): string {
+  return `${n.toLocaleString()} ${n === 1 ? "message" : "messages"}`;
+}
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+/**
+ * A day with its month as a word, so a person in India and a person in the US
+ * read the same day (`DESIGN_SYSTEM.md` §10). The year shows when it is not
+ * this year, or when the caller asks for it.
+ */
+export function shortDate(iso: string, now: Date = new Date(), withYear = false): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const day = `${d.getDate()} ${MONTHS[d.getMonth()]}`;
+  return withYear || d.getFullYear() !== now.getFullYear() ? `${day} ${d.getFullYear()}` : day;
+}
+
+/** "3 Mar to 9 Dec", or one day. Both years show when they differ. */
+export function dateRange(first: string, last: string, now: Date = new Date()): string {
+  const years = new Date(first).getFullYear() !== new Date(last).getFullYear();
+  const from = shortDate(first, now, years);
+  const to = shortDate(last, now, years);
+  return from === to ? from : `${from} to ${to}`;
+}
+
+/** The local day of a time, as a key: "2026-12-09". */
+export function dayKey(at: string | Date): string {
+  const d = new Date(at);
+  const two = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
+}
+
+/** The line between two days: "Today", "Yesterday", "Tue 9 Dec". */
+export function dayLine(iso: string, now: Date = new Date()): string {
+  const key = dayKey(iso);
+  if (key === dayKey(now)) return "Today";
+  const before = new Date(now);
+  before.setDate(before.getDate() - 1);
+  if (key === dayKey(before)) return "Yesterday";
+  return `${DAYS[new Date(iso).getDay()]} ${shortDate(iso, now)}`;
+}
+
+/** The time of a message, the way the browser of the person writes it. */
+export function timeOf(iso: string): string {
+  return new Date(iso).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+}
+
+// ── People ──────────────────────────────────────────────────────────────────
+
+export interface Person {
+  email: string;
+  name: string;
+}
+
+/** The label of a person, never an email address. */
+export function nameOf(person: Person): string {
+  return personDisplayName(person.name, person.email);
+}
+
+/** "Arun", "Arun and Meena", "Arun, Meena and Priya". */
+export function joinNames(names: readonly string[]): string {
+  if (names.length <= 1) return names[0] ?? "";
+  return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+}
+
+/** How many names the header shows before it says "and 17 others". */
+const SHOWN = 3;
+
+/** Who reads a group, with "You" first: "You, Arun and Meena can read this." */
+export function whoReads(people: readonly Person[], me: string): string {
+  const mine = people.some((p) => p.email === me);
+  const others = people.filter((p) => p.email !== me).map(nameOf);
+  if (!mine && others.length === 0) return "Nobody can read this yet.";
+  if (mine && others.length === 0) return "Only you can read this.";
+  if (!mine && others.length === 1) return `Only ${others[0]} can read this.`;
+  const all = [...(mine ? ["You"] : []), ...others];
+  if (all.length <= SHOWN + 1) return `${joinNames(all)} can read this.`;
+  return `${all.slice(0, SHOWN).join(", ")} and ${all.length - SHOWN} others can read this.`;
+}
+
+/** What is kept: "4,213 messages, 3 Mar to 9 Dec." */
+export function whatIsKept(
+  chat: { message_count: number; first_at: string | null; last_at: string | null },
+  now: Date = new Date(),
+): string {
+  if (chat.message_count === 0 || !chat.first_at || !chat.last_at) return "No messages yet.";
+  return `${messageCount(chat.message_count)}, ${dateRange(chat.first_at, chat.last_at, now)}.`;
+}
+
+/** The notice for the group (`team_chats.md` §8). */
+export function groupNotice(people: readonly Person[], admin: Person): string {
+  return (
+    "Our AI, Mira, reads this group for the company. " +
+    `These people can look it up: ${joinNames(people.map(nameOf))}. ` +
+    `Ask ${nameOf(admin)} if you have a question.`
+  );
+}
+
+// ── How long to keep ────────────────────────────────────────────────────────
+
+/** A period, as the form of the server writes it. `none` has no end. */
+export type Keep = "30" | "90" | "365" | "none";
+
+export const KEEP_CHOICES: ReadonlyArray<{ value: Keep; label: string }> = [
+  { value: "30", label: "30 days" },
+  { value: "90", label: "90 days" },
+  { value: "365", label: "1 year" },
+  { value: "none", label: "Until I remove it" },
+];
+
+export function keepOf(days: number | null | undefined): Keep {
+  return KEEP_CHOICES.find((c) => c.value === String(days))?.value ?? "none";
+}
+
+export function keepDays(keep: Keep): number | null {
+  return keep === "none" ? null : Number(keep);
+}
+
+/** The result of a new period: "Messages are kept for 90 days." */
+export function keepLine(keep: Keep): string {
+  if (keep === "none") return "Messages are kept until you remove the group.";
+  return `Messages are kept for ${KEEP_CHOICES.find((c) => c.value === keep)?.label ?? ""}.`;
+}
+
+// ── What came in ────────────────────────────────────────────────────────────
+
+export interface CameIn {
+  added: number;
+  too_old: number;
+  first_at: string | null;
+  last_at: string | null;
+}
+
+/**
+ * The result of a file. A new group: "4,213 messages brought in, from 3 Mar
+ * to 9 Dec." A newer file: "312 new messages brought in."
+ */
+export function cameInLine(counts: CameIn, isNew: boolean, now: Date = new Date()): string {
+  if (counts.added > 0) {
+    if (!isNew) {
+      const n = counts.added.toLocaleString();
+      return `${n} new ${counts.added === 1 ? "message" : "messages"} brought in.`;
+    }
+    const what = `${messageCount(counts.added)} brought in`;
+    if (!counts.first_at || !counts.last_at) return `${what}.`;
+    return `${what}, from ${dateRange(counts.first_at, counts.last_at, now)}.`;
+  }
+  if (!isNew) return "Nothing new in this file.";
+  return counts.too_old > 0
+    ? "The group is here, but each message in the file is older than the time that you keep."
+    : "The group is here, but the file added no messages.";
+}
+
+/** The messages that were too old to keep, or null. */
+export function leftOutLine(counts: CameIn): string | null {
+  if (counts.too_old <= 0 || counts.added === 0) return null;
+  const one = counts.too_old === 1;
+  return `${messageCount(counts.too_old)} ${one ? "was" : "were"} too old to keep, so we left ${one ? "it" : "them"} out.`;
+}
+
+// ── Remove ──────────────────────────────────────────────────────────────────
+
+/** What a remove does: "This erases 4,213 messages. It cannot be undone." */
+export function removeWords(count: number): string {
+  if (count === 0) return "This removes the group. It cannot be undone.";
+  return `This erases ${messageCount(count)}. It cannot be undone.`;
+}
