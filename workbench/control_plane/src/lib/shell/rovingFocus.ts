@@ -6,7 +6,8 @@
  * A list of rows is ONE Tab stop. The arrow keys move the focus between the
  * rows, Home and End go to the ends, and Tab leaves the list. The Tab stop
  * is the active row until the member moves. After that it is the row that
- * had the focus last, so Shift+Tab comes back to the same row.
+ * had the focus last, so Shift+Tab comes back to the same row. When the
+ * active row changes, the Tab stop is the new active row again.
  *
  * It is one helper for each such list: the Aroh sidebar (10d) and the list
  * of the Settings area (10g). It reads no brand. The caller decides where the
@@ -51,6 +52,40 @@ export function roveStop(count: number, preferred: number | null, moved: number 
   return 0;
 }
 
+/** The parts of a key press that the list reads. */
+export interface RoveKey {
+  key: string;
+  altKey?: boolean;
+  ctrlKey?: boolean;
+  metaKey?: boolean;
+  shiftKey?: boolean;
+}
+
+/**
+ * The whole key rule of a list. `at` is the place of the element that sent
+ * the key among the rows, and -1 when it is not a row. A key with a modifier
+ * belongs to the browser or to the shell, so it gives `null`. A key from a
+ * field or a menu inside the list gives `null` too, and keeps its own effect.
+ */
+export function roveKey(event: RoveKey, at: number, count: number): number | null {
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return null;
+  return roveStep(event.key, at, count);
+}
+
+/**
+ * The row that had the focus last, with the active row of that moment. It
+ * counts only while the active row is the same. So after the member opens
+ * another page, the Tab stop is the open row again.
+ */
+export interface RoveMoved {
+  at: number;
+  preferred: number | null;
+}
+
+export function roveMoved(moved: RoveMoved | null, preferred: number | null): number | null {
+  return moved !== null && moved.preferred === preferred ? moved.at : null;
+}
+
 export interface RovingFocus {
   /** 0 for the one Tab stop, and -1 for each other row. */
   tabIndexOf: (index: number) => 0 | -1;
@@ -76,18 +111,15 @@ export function useRovingFocus(opts: {
   selector: string;
 }): RovingFocus {
   const { count, preferred, selector } = opts;
-  const [moved, setMoved] = useState<number | null>(null);
-  const stop = roveStop(count, preferred, moved);
+  const [moved, setMoved] = useState<RoveMoved | null>(null);
+  const stop = roveStop(count, preferred, roveMoved(moved, preferred));
 
   const onKeyDown = useCallback(
     (event: React.KeyboardEvent<HTMLElement>) => {
-      // A key with a modifier belongs to the browser or to the shell.
-      if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
       const from = event.target as HTMLElement;
-      // Only a key from a row counts, so a field or a menu keeps its keys.
-      if (!from.matches?.(selector)) return;
       const rows = rowsOf(event.currentTarget, selector);
-      const next = roveStep(event.key, rows.indexOf(from), rows.length);
+      // `indexOf` gives -1 for an element that is not a row.
+      const next = roveKey(event, rows.indexOf(from), rows.length);
       if (next === null) return;
       event.preventDefault();
       rows[next].focus();
@@ -97,12 +129,10 @@ export function useRovingFocus(opts: {
 
   const onFocus = useCallback(
     (event: React.FocusEvent<HTMLElement>) => {
-      const from = event.target as HTMLElement;
-      if (!from.matches?.(selector)) return;
-      const at = rowsOf(event.currentTarget, selector).indexOf(from);
-      if (at >= 0) setMoved(at);
+      const at = rowsOf(event.currentTarget, selector).indexOf(event.target as HTMLElement);
+      if (at >= 0) setMoved((was) => (was?.at === at && was.preferred === preferred ? was : { at, preferred }));
     },
-    [selector],
+    [selector, preferred],
   );
 
   return { tabIndexOf: (index) => (index === stop ? 0 : -1), onKeyDown, onFocus };
