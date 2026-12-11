@@ -377,6 +377,16 @@ async def test_r8_two_synced_copies_show_once(world) -> None:
           status="cancelled")
     assert _titles(await _read(world, ANA)) == ["From Google"]
     assert _titles(await _read(world, ANA, invites=False)) == ["From Google"]
+    # A planted copy of another organizer hides nothing: both show.
+    _copy(world, ANA, g, uid="planted", ext="g-p", title="Real")
+    planted = _copy(world, ANA, o, uid="planted", source="outlook", ext="o-p",
+                    title="Planted", host="stranger@example.test")
+    for flag in (False, True):
+        assert _titles(await _read(world, ANA, invites=flag)) == [
+            "From Google", "Planted", "Real"]
+    with world.p.admin_engine.begin() as c:
+        c.execute(text("DELETE FROM calendar_entries WHERE id = CAST(:i AS uuid) "
+                       "OR external_id = 'g-p'"), {"i": planted})
     # A copy at another time hides nothing: both show.
     _copy(world, ANA, g, uid="moved", ext="g-2", title="A")
     _copy(world, ANA, o, uid="moved", source="outlook", ext="o-2", title="B",

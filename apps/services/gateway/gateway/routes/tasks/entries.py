@@ -622,18 +622,22 @@ _NOT_SHADOWED_INVITE = (
 #: must also start together. A stranger who knows a UID can put an event with it in one
 #: account, and one account may not hold a move yet. In each case both show.
 def _answer_rank(row: str) -> str:
-    """0 for an accept or no question, up to 3 for a decline."""
+    """0 for an accept, up to 4 for a decline. A copy that asks me (2) comes
+    before a copy with no seat of mine (3), so the buttons show (CE-10i-4)."""
     return (
         "COALESCE((SELECT CASE y.rsvp WHEN 'accepted' THEN 0 WHEN 'tentative' THEN 1 "
-        "WHEN 'needs_action' THEN 2 ELSE 3 END FROM calendar_entry_attendees y "
+        "WHEN 'needs_action' THEN 2 ELSE 4 END FROM calendar_entry_attendees y "
         f"WHERE y.organization_id = {row}.organization_id AND y.entry_id = {row}.id "
-        "AND y.member_email = :me), 0)")
+        "AND y.member_email = :me), 3)")
 
 
 def same_meeting(a: str, b: str) -> str:
     """True when the synced rows *a* and *b* are copies of one meeting in two
-    accounts: one event (:func:`_same_event`) that starts together."""
+    accounts: one event (:func:`_same_event`) of one organizer that starts
+    together. So a stranger who knows the UID hides nothing, and takes no
+    answer."""
     return (f"{_same_event(a, b)} "
+            f"AND {a}.organizer_email IS NOT DISTINCT FROM {b}.organizer_email "
             f"AND {a}.starts_at IS NOT DISTINCT FROM {b}.starts_at "
             f"AND {a}.start_date IS NOT DISTINCT FROM {b}.start_date")
 

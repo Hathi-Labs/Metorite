@@ -15,7 +15,7 @@ M2: ``calendar_connections.py`` ``_require_rsvp``: drop the flag.
 store before the Graph call. ``test_r8_a_failed_or_unknown_reply_stores_no_answer``.
 M5 (CE-10i-4): ``_ANSWERABLE_SQL``: match ``e.id = s.id`` only.
 ``test_r8_the_answer_goes_through_the_account_with_the_seat``. M6: drop the
-match of the organizer. ``test_r8_a_meeting_of_another_organizer_takes_no_answer``.
+match of the organizer (``entries.same_meeting``). ``test_r8_a_meeting_of_another_organizer_takes_no_answer``.
 """
 # ruff: noqa: F811 - pytest takes the imported fixtures by name.
 from __future__ import annotations
@@ -424,6 +424,20 @@ async def _screen_copy(w: Any, seat: str, *, host: str = "host@example.test") ->
 async def test_r8_the_answer_goes_through_the_account_with_the_seat(on) -> None:
     seat = await _seeded(on)
     screen = await _screen_copy(on, seat)
+    # On screen, the copy with my seat shows, and it has the buttons.
+    from datetime import UTC, datetime
+
+    from acb_common.db import tenant_session
+    from gateway.routes.tasks.entries import read_my_entries
+
+    window = (datetime(2026, 11, 1, tzinfo=UTC), datetime(2026, 12, 1, tzinfo=UTC))
+    for rsvp in ("accepted", "needs_action"):
+        with on.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE calendar_entry_attendees SET rsvp = :r "
+                           "WHERE entry_id = CAST(:e AS uuid)"), {"r": rsvp, "e": seat})
+        async with _scope(on), tenant_session(on.org) as db:
+            rows = await read_my_entries(db, ANA, *window, rsvp=True)
+        assert [r["answer"] for r in rows if r["id"] in (seat, screen)] == ["here"]
     done = await _post(on, screen)
     assert (done.status_code, done.json()) == (200, {"status": "sent", "answer": "accepted"})
     assert [url for url, _ in posts(on.http)] == [
@@ -446,9 +460,9 @@ async def test_r8_a_meeting_of_another_organizer_takes_no_answer(on) -> None:
 
 @pytest.mark.asyncio
 @_DB_GATE
-async def test_r8_a_seat_in_an_account_that_cannot_answer_gives_way(on) -> None:
+async def test_r8_an_answer_never_goes_from_an_account_that_i_did_not_see(on) -> None:
     """Both copies hold my seat. The account of the copy on screen needs a
-    reconnect, so the answer goes through the other account."""
+    reconnect, so the member hears that, and the other account sends nothing."""
     seat = await _seeded(on)
     screen = await _screen_copy(on, seat)
     with on.p.admin_engine.begin() as c:
@@ -459,6 +473,6 @@ async def test_r8_a_seat_in_an_account_that_cannot_answer_gives_way(on) -> None:
         c.execute(text(
             "UPDATE integration_connections SET status = 'needs_reconnect' "
             "WHERE provider_meta->>'account_id' = 'a2' AND member_email = :m"), {"m": ANA})
-    assert (await _post(on, screen)).status_code == 200
-    assert [url for url, _ in posts(on.http)] == [
-        f"https://graph.microsoft.com/v1.0{EVENT}/accept"]
+    got = await _post(on, screen)
+    assert (got.status_code, got.json()["detail"]) == (409, "needs_reconnect")
+    assert posts(on.http) == [] and _rsvp(on, seat) == "needs_action"

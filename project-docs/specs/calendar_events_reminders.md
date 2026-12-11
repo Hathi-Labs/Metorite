@@ -1821,7 +1821,9 @@ CE-11 and CE-13.
    **As built (CE-10i-4).** Of two equal copies, an Outlook copy shows before
    a Google copy, because Metorite can answer it. An answer looks for my seat
    in each Outlook copy of one UID, one instance, one start and one
-   organizer. An account that can send the answer goes first.
+   organizer. A copy on screen that holds my seat always takes the answer.
+   Two invitations to two of my addresses stay two questions: a decline of
+   one shows the other.
    `GET /tasks/calendar/connections` answers `multi_account` and
    `account_limit`, so the settings read the cap from the server.
 6. **Which calendars.** After consent, Metorite reads every calendar that

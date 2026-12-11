@@ -592,13 +592,11 @@ class AnswerIn(BaseModel):
 #: The synced Outlook copies of the meeting *entry* that are mine and that ask
 #: ME for an answer (my attendee row, CE-18). *entry* is the copy on screen. The
 #: copy with my seat may be in another account (CE-10i-4), so *entry* itself
-#: needs no seat. It comes first when it has one. The two copies name one
-#: organizer, so a stranger who knows the UID never takes my answer. The org is bound too, beside RLS.
+#: needs no seat. It comes first when it has one. The org is bound too, beside RLS.
 _ANSWERABLE_SQL = (
     "SELECT e.id, e.external_id, e.connection_id FROM calendar_entries s "
     "JOIN calendar_entries e ON e.organization_id = s.organization_id "
-    f"AND e.owner_email = s.owner_email AND (e.id = s.id OR ({same_meeting('e', 's')} "
-    "AND e.organizer_email IS NOT DISTINCT FROM s.organizer_email)) "
+    f"AND e.owner_email = s.owner_email AND (e.id = s.id OR ({same_meeting('e', 's')})) "
     "JOIN calendar_entry_attendees a ON a.organization_id = e.organization_id "
     "AND a.entry_id = e.id AND a.member_email = :me "
     "WHERE s.organization_id = CAST(:org AS uuid) AND s.id = CAST(:entry AS uuid) "
@@ -623,13 +621,16 @@ _reads: set[asyncio.Task[Any]] = set()
 async def _answerable(
     db: Any, org: str, me: str, entry_id: str,
 ) -> tuple[Any, store.Connection]:
-    """The Outlook copy that takes my answer, and its account: the first copy
-    with an account that can send it, else the first copy."""
+    """The Outlook copy that takes my answer, and its account. A copy on screen
+    with my seat always takes it, so no answer goes out from an account that I
+    did not see. Else the first copy with an account that can send it."""
     rows = (await db.execute(
         text(_ANSWERABLE_SQL), {"org": org, "me": me, "entry": entry_id})).fetchall()
     found = [(row, await _own(db, org, me, str(row.connection_id))) for row in rows]
     if not found:
         raise HTTPException(status_code=404, detail="Meeting not found.")
+    if str(found[0][0].id) == entry_id:
+        return found[0]
     return next((f for f in found if _can_answer(f[1])), found[0])
 
 
@@ -650,20 +651,23 @@ async def answer_meeting(
     """
     org, me = _scope(user)
     eid = _connection_id(entry_id)  # a bad id is the same 404
-    key = (org, me, eid)
+    async with _tenant_session() as db:
+        row, conn = await _answerable(db, org, me, eid)
+    # The seat and not the copy on screen, so two copies send one answer.
+    key = (org, me, str(row.id))
     if key in _answering:
         raise HTTPException(status_code=409, detail="in_progress")
     _answering.add(key)
     try:
-        return await _answer(org, me, eid, body.answer)
+        return await _answer(org, me, row, conn, body.answer)
     finally:
         _answering.discard(key)
 
 
-async def _answer(org: str, me: str, entry_id: str, answer: str) -> dict[str, str]:
-    async with _tenant_session() as db:
-        row, conn = await _answerable(db, org, me, entry_id)
-        cid = conn.id
+async def _answer(
+    org: str, me: str, row: Any, conn: store.Connection, answer: str,
+) -> dict[str, str]:
+    cid = conn.id
     if conn.provider != ROWS["outlook"] or conn.status == store.STATUS_DISCONNECTED:
         raise HTTPException(status_code=404, detail="Meeting not found.")
     if not _can_answer(conn):
