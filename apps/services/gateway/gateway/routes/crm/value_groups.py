@@ -767,10 +767,22 @@ def short_forms() -> Iterator[None]:
         _SHORT_FORMS.reset(token)
 
 
-async def _rows(db: Any, field: GroupField) -> list[Row]:
+def joined(
+    stored: Iterable[tuple[str, int]], more: Iterable[tuple[str, int]],
+) -> list[tuple[str, int]]:
+    """Two lists of values with their counts as one, with each value once."""
+    out: dict[str, int] = {}
+    for value, count in (*stored, *more):
+        out[value] = out.get(value, 0) + count
+    return list(out.items())
+
+
+async def _rows(
+    db: Any, field: GroupField, more: Iterable[tuple[str, int]] = (),
+) -> list[Row]:
     """The rows of *field* that each reader sees: the approved groups, and each
-    value outside them."""
-    return vg.rows_of(await read_values(db, field), vg.approved(await read_groups(db, field)))
+    value outside them. *more*: values that another table holds."""
+    return vg.rows_of(joined(await read_values(db, field), more), vg.approved(await read_groups(db, field)))
 
 
 async def pin_filters(db: Any, slug: str, filters: dict[str, Any]) -> dict[str, Any]:
@@ -796,11 +808,15 @@ async def pin_filters(db: Any, slug: str, filters: dict[str, Any]) -> dict[str, 
     return {**filters, "custom": out}
 
 
-async def counted_values(db: Any, field: GroupField, asked: Iterable[str]) -> list[str]:
+async def counted_values(
+    db: Any, field: GroupField, asked: Iterable[str],
+    more: Iterable[tuple[str, int]] = (),
+) -> list[str]:
     """The stored values of *field* that the words of *asked* count
     (``vg.counted``). The filter of a list, a total and the funnel
-    (``funnel.source_values``) all read this, so one question has one count."""
-    rows = await _rows(db, field)
+    (``funnel.source_values``) all read this, so one question has one count.
+    *more*: values of the deals, for a funnel of deals."""
+    rows = await _rows(db, field, more)
     return list(dict.fromkeys(
         v for value in asked for v in vg.counted(value, rows, loose=_SHORT_FORMS.get())))
 

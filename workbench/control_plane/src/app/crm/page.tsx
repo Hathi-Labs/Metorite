@@ -1425,10 +1425,11 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
             />
           ) : boardOn ? (
             <>
-            {funnelFlag && boardShape.shape.conversionStrip && (
+            {funnelFlag && boardShape.shape.conversionStrip && !leadsWait && (
               <ConversionStrip
                 entity={view.tab === "leads" ? "leads" : "deals"}
                 dealPipelineId={stripDealPipeline(pipelineId, pipelines)}
+                leadPipelineId={leadPipelineId}
                 owner={view.owner ?? ""}
               />
             )}
