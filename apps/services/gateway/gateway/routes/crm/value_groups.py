@@ -784,7 +784,8 @@ async def pin_filters(db: Any, slug: str, filters: dict[str, Any]) -> dict[str, 
     if not keys:
         return filters
     own = {r.key for r in (await db.execute(
-        text("SELECT key FROM crm_field_defs WHERE entity = :entity AND NOT is_system"),
+        text("SELECT key FROM crm_field_defs WHERE entity = :entity "
+             "AND NOT is_system AND source IS DISTINCT FROM 'salesforce'"),
         {"entity": FIELD_ENTITY_BY_SLUG[slug]},
     )).fetchall()}
     out = dict(custom)
