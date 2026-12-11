@@ -107,12 +107,12 @@ export function resolveLeadPipeline(
   return leadPipelines.some((p) => p.id === urlId) ? urlId : null;
 }
 
-/** The choices of the Leads picker: all leads, the default list, each lead pipeline. */
+/** The choices of the Leads picker: all pipelines, the default list, each lead pipeline. */
 export function leadPipelineOptions(
   leadPipelines: readonly DealPipeline[],
 ): { value: string; label: string }[] {
   return [
-    { value: "", label: "All leads" },
+    { value: "", label: "All pipelines" },
     { value: DEFAULT_LEAD_LIST, label: DEFAULT_LEAD_LIST_LABEL },
     ...orderedPipelines(leadPipelines).map((p) => ({ value: p.id, label: p.name })),
   ];

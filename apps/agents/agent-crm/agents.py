@@ -1613,8 +1613,8 @@ async def _change_feed(wanted: str, fed: str) -> str:
     if not answer:
         return _not_written(answer, unchanged=f"{title} still feeds {before}.")
     try:
-        await _patch(f"/crm/pipelines/{_record_uuid(str(row.get('id')))}",
-                     {"feeds_pipeline_id": target})
+        record = _record_uuid(str(row.get("id")))
+        await _patch(f"/crm/pipelines/{record}", {"feeds_pipeline_id": target})
     except _MirrorBlocked as blocked:
         return f"Nothing was changed. {blocked} {_PIPELINE_MIRROR}"
     except GatewayRefusal as refused:

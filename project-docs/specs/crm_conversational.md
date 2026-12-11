@@ -513,7 +513,7 @@ Task 2045, 2026-12-11, in review, no migration. It closes done-when 2, 3 and 6.
 - **Convert.** A convert that names no pipeline opens the deal in the fed pipeline, in its first open stage. With no feed, or a feed that is gone, it takes the default. The app names no pipeline for a lead in a lead pipeline. For each other lead it names the pipeline on screen, as before.
 - **One won rule.** `core.lead_closing_status` serves the convert and the create. It takes a visible status before a hidden one, then one of the lead's own pipeline, then the lane order. A convert takes a hidden status only when the org has no visible one.
 - **A new lead.** The body takes `pipeline_id`, and the lead starts in the first open status of that pipeline. A PATCH that changes it gives 422 `lead_pipeline_fixed`, because no rule says which status the lead takes there.
-- **The Leads tab.** With a lead pipeline, a picker shows all leads, the default list or one pipeline. The board, the list and the export follow it. `GET /crm/leads?pipeline_id=` takes the id, or `none` for the default list.
+- **The Leads tab.** With a lead pipeline, a picker shows all pipelines, the default list or one pipeline. The board, the list and the export follow it. `GET /crm/leads?pipeline_id=` takes the id, or `none` for the default list.
 - **Chat.** `crm_create_pipeline` takes `change_feed`. The convert card names where the deal opens, and `crm_list_pipelines` says what each lead pipeline feeds.
 
 #### Built as (CRM-M4a)

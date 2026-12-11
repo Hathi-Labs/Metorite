@@ -295,7 +295,7 @@ describe("where the deal of a converted lead opens (CRM-M4b)", () => {
 describe("the Leads board of one lead pipeline (CRM-M4b)", () => {
   const view = { ...DEFAULT_VIEW, tab: "leads" as const };
   it("picks all leads, the default list or one pipeline, and drops a stale id", () => {
-    expect(leadPipelineOptions([WEB]).map((o) => o.label)).toEqual(["All leads", "Default list", "Web"]);
+    expect(leadPipelineOptions([WEB]).map((o) => o.label)).toEqual(["All pipelines", "Default list", "Web"]);
     expect(resolveLeadPipeline([WEB], null)).toBeNull();
     expect(resolveLeadPipeline([WEB], WEB.id)).toBe(WEB.id);
     expect(resolveLeadPipeline([WEB], "none")).toBe("none");
