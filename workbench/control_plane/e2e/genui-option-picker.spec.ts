@@ -330,9 +330,8 @@ test.describe("The ask_questions card answers the click", () => {
 
     const option = page.getByRole("button", { name: /Forward with the PDF/ });
     await expect(option.getByText("Recommended", { exact: true })).toBeVisible();
+    // ASK-2 (task 5888): one question with one choice sends on the tap.
     await option.click();
-    await expect(option).toHaveAttribute("aria-pressed", "true");
-    await page.getByRole("button", { name: "Submit", exact: true }).click();
 
     await expect.poll(async () => (await respondBodies(page)).at(-1)?.answer)
       .toBe("Forward with the PDF");
@@ -342,7 +341,7 @@ test.describe("The ask_questions card answers the click", () => {
   // Owner report, 2026-10-13: the card looked "out of place" beside the
   // other chat cards. It draws the shared title row while it waits, with no
   // toggle, and its answered state once the run takes the answer.
-  test("draws the shared header while it waits, and its answered state after Submit", async ({ page }) => {
+  test("draws the shared header while it waits, and its answered state after the tap", async ({ page }) => {
     await installScenario(page, { ask: "question", respondStatus: 200 });
     await startTurn(page);
 
@@ -353,11 +352,9 @@ test.describe("The ask_questions card answers the click", () => {
     await expect(card.locator("[data-rollup-toggle]")).toHaveCount(0);
     expect(await card.innerText()).not.toMatch(/\p{Extended_Pictographic}/u);
 
-    const submit = card.getByRole("button", { name: "Submit", exact: true });
-    await expect(submit).toBeDisabled();
+    // ASK-2 (task 5888): no Submit on a one-choice card. The tap sends.
+    await expect(card.getByRole("button", { name: "Submit", exact: true })).toHaveCount(0);
     await card.getByRole("button", { name: /Forward with the PDF/ }).click();
-    await expect(submit).toBeEnabled();
-    await submit.click();
 
     const done = page.locator('[data-elicitation-card="answered"]');
     await expect(done).toBeVisible();
@@ -374,7 +371,6 @@ test.describe("The ask_questions card answers the click", () => {
     await startTurn(page);
 
     await page.getByRole("button", { name: /Send a link/ }).click();
-    await page.getByRole("button", { name: "Submit", exact: true }).click();
     await expect.poll(async () => (await chatBodies(page)).length).toBe(2);
     expect((await chatBodies(page)).at(-1)?.message).toBe("Send a link");
     await expect(page.getByText("Got it: Send a link").first()).toBeVisible({ timeout: 10_000 });
@@ -462,12 +458,11 @@ test.describe("Not now declines a card, and the run goes on", () => {
     await expect.poll(async () => (await respondBodies(page)).at(-1)?.declined).toBe(true);
   });
 
-  test("Submit and Not now cannot both fire", async ({ page }) => {
+  test("the tap and Not now cannot both fire", async ({ page }) => {
     await installScenario(page, { ask: "question", respondStatus: 200 });
     await startTurn(page);
     const card = page.locator('[data-elicitation-card="open"]');
     await card.getByRole("button", { name: /Forward with the PDF/ }).click();
-    await card.getByRole("button", { name: "Submit", exact: true }).click();
     // The answered card draws no Not now, so the second exit is gone.
     await expect(page.locator('[data-elicitation-card="answered"]')).toBeVisible();
     await expect(page.locator("[data-not-now], [data-not-now-close]")).toHaveCount(0);

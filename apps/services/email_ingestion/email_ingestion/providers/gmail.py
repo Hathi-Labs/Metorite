@@ -57,6 +57,7 @@ from .base import (
     canonical_folder,
     find_unsubscribe_link_in_html,
     guard_client,
+    inline_document,
     normalize_content_id,
     probe_answer,
     received_key,
@@ -184,16 +185,19 @@ def _collect_gmail_attachments(part: dict, msg_id: str) -> list[Attachment]:
 
     Recurses through nested multiparts (``multipart/mixed`` →
     ``multipart/related`` → …) so attachments below the top level are found,
-    and skips inline body images (see ``_gmail_part_is_inline``). A part counts
-    as an attachment only when it has both a filename and a provider
-    ``attachmentId`` (the handle used to download its bytes).
+    and skips inline body images (see ``_gmail_part_is_inline``). An inline
+    part that is no picture is a file (``base.inline_document``, task 6040). A
+    part counts as an attachment only when it has both a filename and a
+    provider ``attachmentId`` (the handle used to download its bytes).
     """
     out: list[Attachment] = []
     for p in _iter_gmail_parts(part):
         body = p.get("body", {}) or {}
         att_id = body.get("attachmentId")
         filename = p.get("filename")
-        if filename and att_id and not _gmail_part_is_inline(p):
+        inline = _gmail_part_is_inline(p)
+        if filename and att_id and (
+                not inline or inline_document(filename, p.get("mimeType"))):
             out.append(Attachment(
                 id=f"{msg_id}_{att_id}",
                 filename=filename,
@@ -202,6 +206,9 @@ def _collect_gmail_attachments(part: dict, msg_id: str) -> list[Attachment]:
                 provider_attachment_id=att_id,
                 # Task 5779: the partId is stable, the attachmentId is not.
                 provider_part_id=p.get("partId") or None,
+                # The one part of a mail that IS the file has no part id. With
+                # no id, only its name and size find its row again.
+                inline=inline and bool(p.get("partId")),
             ))
     return out
 
@@ -1046,15 +1053,18 @@ def _attachment_type(att: dict[str, Any]) -> tuple[str, str]:
     name (``mimetypes.guess_type``), else it is ``application/octet-stream``.
     """
     given = str(att.get("mime_type") or "").split(";", 1)[0].strip().lower()
-    if given and given != _OCTET_STREAM:
+    # A sender chose the type of a forwarded file, so it must be a type.
+    if given != _OCTET_STREAM and re.fullmatch(r"[\w.+-]+/[\w.+-]+", given, re.ASCII):
         main, _, sub = given.partition("/")
-        if main and sub:
-            return main, sub
+        return main, sub
     guessed, _ = mimetypes.guess_type(str(att.get("filename") or ""))
     if guessed:
         main, _, sub = guessed.partition("/")
         return main, sub
     return "application", "octet-stream"
+
+
+_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]+")
 
 
 def _attachment_part(att: dict[str, Any]) -> Message:
@@ -1078,9 +1088,10 @@ def _attachment_part(att: dict[str, Any]) -> Message:
             part.set_param("method", str(att["calendar_method"]))
             part.set_param("charset", "utf-8")
     # ``add_header`` writes the name with RFC 2231 when it needs it, so a
-    # quote or a letter outside ASCII survives (item 3).
-    part.add_header("Content-Disposition", "attachment",
-                    filename=str(att.get("filename") or "attachment"))
+    # quote or a letter outside ASCII survives (item 3). A line break in a name
+    # that a sender chose failed the whole send (task 6029).
+    name = _CONTROL_CHARS.sub(" ", str(att.get("filename") or "")).strip()
+    part.add_header("Content-Disposition", "attachment", filename=name or "attachment")
     return part
 
 

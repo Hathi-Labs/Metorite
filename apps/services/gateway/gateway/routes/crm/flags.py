@@ -37,6 +37,22 @@ gateway reads them.
   is the one check. A name in the list spends nothing, so its flip is gate
   ``enforcement-flip``. Fences: ``tests/unit/test_crm_product_owner.py``,
   ``tests/unit/test_crm_product_r8.py``.
+* ``CRM_MODULES_ORGS`` — the organization ids that may make CRM modules of
+  their own (CRX-1a, task 2734, ``crm_conversational.md`` CRM-M10). The
+  grammar is the one of ``CRM_ORGS``. An empty list allows no organization:
+  ``POST /crm/modules`` and each path of a module of the org answer 404, and
+  ``GET /crm/modules`` lists the mirrored modules only. The stored modules
+  stay. :func:`modules_allowed` is the one check. A name in the list spends
+  nothing, so its flip is gate ``enforcement-flip``. Fence:
+  ``tests/unit/test_crm_own_modules_r8.py``.
+* ``CRM_JOURNEY_LOG_ORGS`` — the organization ids that write the journey log
+  (CRX rung 4a, task 6058, ``crm_complete.md`` §7). The grammar is the one of
+  ``CRM_ORGS``. An empty list allows no organization: a new lead or deal
+  writes no ``entered`` row, and a move writes the columns of before. The
+  readers need no flag. :func:`journey_log_allowed` is the one check. ⚠️ Flip
+  it only after the release serves on every box (R6). A name in the list
+  spends nothing, so its flip is gate ``enforcement-flip``. Fence:
+  ``tests/unit/test_crm_journey_log_r8.py``.
 * ``CRM_FILL_RANK_ORGS`` — the organization ids that get the fill rank and
   the source labels of the mirror (WS-53 CRM-Q17a-1, ``crm_platform.md``
   §18.9.3). The grammar is the one of ``CRM_ORGS``. An empty list allows no
@@ -168,6 +184,14 @@ gateway reads them.
   ``GET /crm/mode`` leaves out ``forms``. :func:`forms_allowed` is the one
   check, and :func:`require_crm_forms` is the dependency. The flip is the
   owner's act (CRM-M10 "Gate"). Fence: ``tests/unit/test_crm_forms.py``.
+* ``CRM_FORM_LANDING_ORGS`` — the organization ids whose web forms may be a
+  landing page (CRM-FORMS WF-4 LP-1, task 5900, ``crm_conversational.md``
+  "WF-4 build notes"). The grammar is the one of ``CRM_ORGS``. An empty list
+  allows no organization: each public page is the plain form, a new landing
+  page is 409 ``landing_off``, and ``GET /crm/mode`` leaves out
+  ``form_landing``. :func:`form_landing_allowed` is the one check, and it
+  needs :func:`forms_allowed` too. 🔴 The flip is the owner's act. Fence:
+  ``tests/unit/test_crm_form_landing.py``.
 * ``CRM_FORMS_MAIL_ORGS`` — the organization ids whose web forms may queue
   the thank-you mail (CRM-FORMS S13b, task 5349, ``crm_conversational.md``
   CRM-M12 and "S13 build notes" B9). The grammar is the one of ``CRM_ORGS``.
@@ -324,6 +348,25 @@ def forms_allowed(organization_id: str | None) -> bool:
     return ALL_ORGS in orgs or org in orgs
 
 
+def crm_form_landing_orgs() -> frozenset[str]:
+    """The organization ids whose forms may be a landing page (LP-1). Empty
+    means none."""
+    return _parse_orgs(str(get_settings().crm_form_landing_orgs or ""))
+
+
+def form_landing_allowed(organization_id: str | None) -> bool:
+    """True when the forms of this org may be a landing page (task 5900).
+
+    It needs :func:`forms_allowed` AND a place on ``CRM_FORM_LANDING_ORGS``, or
+    ``*`` there. It reads the settings on each call, so a reload applies a flip.
+    """
+    if not forms_allowed(organization_id):
+        return False
+    org = str(organization_id).strip().lower()
+    orgs = crm_form_landing_orgs()
+    return ALL_ORGS in orgs or org in orgs
+
+
 def crm_forms_mail_orgs() -> frozenset[str]:
     """The organization ids whose forms may queue the thank-you mail (S13b).
     Empty means none."""
@@ -354,6 +397,26 @@ def forms_mail_allowed(organization_id: str | None) -> bool:
     return ALL_ORGS in orgs or org in orgs
 
 
+def crm_journey_log_orgs() -> frozenset[str]:
+    """The organization ids that write the journey log (CRX 4a). Empty means none."""
+    return _parse_orgs(str(get_settings().crm_journey_log_orgs or ""))
+
+
+def journey_log_allowed(organization_id: str | None) -> bool:
+    """True when the CRM of this org writes the journey log (CRX 4a, task 6058).
+
+    It needs the CRM switch with the CRM list (:func:`crm_org_allowed`) AND a
+    place on ``CRM_JOURNEY_LOG_ORGS``, or ``*`` there. It reads the settings
+    and nothing else, and no module reads it at import, so a SIGHUP reload
+    applies a flip (``docs/flag_reload.md``).
+    """
+    if not crm_org_allowed(organization_id):
+        return False
+    org = str(organization_id).strip().lower()
+    orgs = crm_journey_log_orgs()
+    return ALL_ORGS in orgs or org in orgs
+
+
 def crm_products_orgs() -> frozenset[str]:
     """The organization ids that get the catalog product (OPM-1b). Empty means none."""
     return _parse_orgs(str(get_settings().crm_products_orgs or ""))
@@ -370,6 +433,25 @@ def products_allowed(organization_id: str | None) -> bool:
         return False
     org = str(organization_id).strip().lower()
     orgs = crm_products_orgs()
+    return ALL_ORGS in orgs or org in orgs
+
+
+def crm_modules_orgs() -> frozenset[str]:
+    """The organization ids that may make CRM modules (CRX-1a). Empty means none."""
+    return _parse_orgs(str(get_settings().crm_modules_orgs or ""))
+
+
+def modules_allowed(organization_id: str | None) -> bool:
+    """True when this org may make CRM modules of its own (CRX-1a, task 2734).
+
+    It needs the CRM switch with the CRM list (:func:`crm_org_allowed`) AND a
+    place on ``CRM_MODULES_ORGS``, or ``*`` there. It reads the settings and
+    nothing else, and no module reads it at import, so a SIGHUP reload
+    applies a flip (``docs/flag_reload.md``)."""
+    if not crm_org_allowed(organization_id):
+        return False
+    org = str(organization_id).strip().lower()
+    orgs = crm_modules_orgs()
     return ALL_ORGS in orgs or org in orgs
 
 
@@ -700,6 +782,16 @@ async def require_crm_forms(
         raise HTTPException(status_code=404, detail="Not Found")
 
 
+async def require_form_landing(
+    user: Annotated[UserContext, Depends(get_current_user)],
+) -> None:
+    """404 unless the forms of the caller's organization may be a landing page
+    (CRM-FORMS WF-4). It is a dependency of the upload of a picture, after
+    :func:`require_crm_forms`, so a dark org gets the same 404."""
+    if not form_landing_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail="Not Found")
+
+
 async def require_crm_products(
     user: Annotated[UserContext, Depends(get_current_user)],
 ) -> None:
@@ -710,6 +802,20 @@ async def require_crm_products(
     reads ``user.organization_id`` and nothing else from the request.
     """
     if not products_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail="Not Found")
+
+
+async def require_crm_modules(
+    user: Annotated[UserContext, Depends(get_current_user)],
+) -> None:
+    """404 unless the caller's organization may make CRM modules (CRX-1a).
+
+    It is a dependency of each POST, so it runs before the admin check (403)
+    and before the handler reads the body. A dark org gets 404 for any
+    request. It reads ``user.organization_id`` and nothing else from the
+    request.
+    """
+    if not modules_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail="Not Found")
 
 

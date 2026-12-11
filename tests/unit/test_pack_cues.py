@@ -39,8 +39,11 @@ WHEN = {
     "crm-records": (
         "Load to change deals, leads and contacts, or to read a timeline or CRM change history. "
         "Plain reads of the pipeline need no load."),
-    # CRM-FORMS WF-6a (task 5905): the web forms, of the same owner.
-    "crm-forms": "Load to make, change, publish, embed or read a web form that captures leads, or its submissions.",
+    # CRM-FORMS WF-6a (task 5905): the web forms, of the same owner. WF-4 (task
+    # 5900): a landing page is a form with parts around it.
+    "crm-forms": (
+        "Load to make, change, publish, embed or read a web form or a landing page that "
+        "captures leads, or its submissions."),
     "projects": (
         "Load for tasks, projects and my work: find, create, update, assign and complete. "
         "Also for a question on a named project or task."),
@@ -59,6 +62,8 @@ WHEN = {
     "projects-cycles": "Load for cycles (sprints): to list them, plan one, add or remove tasks, start one or close one.",
     # SW-18d: the waiting pack holds approve_agent_work, so its line names it.
     "projects-waiting": "Load to ask a member about a task, wait on someone, withdraw an ask, or approve or send back agent work that waits for review.",
+    # FORGE-W4: the coding agents of the member. Hidden off AGENT_CHAT_START_ORGS.
+    "projects-agents": "Load to start a coding agent on a machine of the member, to see the agents that work, or to stop one.",
     # CAL-1a: the day planner pack.
     "calendar-day": (
         "Load to rebuild the day, start or close it, block time, set the One Thing, roll over, or change calendar settings and day rules."),
@@ -138,6 +143,9 @@ WHEN = {
     "agent-registry": (
         "Load for the Agent Registry, the mutation queue, the office roster, the AI cost, "
         "the run history, the machines or an agent avatar."),
+    # CRX-1b (task 2734): the dark pack of the modules that a company makes. The catalog
+    # names it only to an org on CRM_MODULES_ORGS (``hidden_packs``, ``packs_on``).
+    "crm-modules": "Load to make a module of the company's own in the CRM, or to add a record to one.",
 }
 
 

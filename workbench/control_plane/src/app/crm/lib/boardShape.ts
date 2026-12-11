@@ -4,7 +4,9 @@
 //
 // - the fields of a card,
 // - the lanes that are folded to a narrow strip,
-// - one lane for the won and the lost deals (the Deals board only).
+// - the won and the lost stages at the end (CRM tidy 3a). Off by default,
+//   because D137 holds: the board shows the columns in the order of the
+//   settings list. A member can turn it on.
 //
 // This browser keeps the choices for each member and organization, with the
 // key shape of `emptyStages.ts`, `nextActivity.ts` and `boardRail.ts`. No
@@ -32,8 +34,12 @@ export type BoardShape = {
   cardFields: string[] | null;
   /** The ids of the folded lanes. */
   folded: string[];
-  /** One lane for the won and the lost deals. */
-  mergeClosed: boolean;
+  /**
+   * Draw the won and the lost stages apart, at the end, in one narrow lane
+   * (CRM tidy 3a). Off by default (D137). Only the board reads it: the lists,
+   * the reports and the settings keep the saved order.
+   */
+  closedAtEnd: boolean;
   /** The stages of that lane that show their deals. */
   openClosed: string[];
 };
@@ -41,7 +47,7 @@ export type BoardShape = {
 export const DEFAULT_SHAPE: BoardShape = {
   cardFields: null,
   folded: [],
-  mergeClosed: false,
+  closedAtEnd: false,
   openClosed: [],
 };
 
@@ -74,12 +80,13 @@ export function readBoardShape(
   try {
     const raw = store.getItem(key);
     if (!raw) return DEFAULT_SHAPE;
-    const saved = JSON.parse(raw) as Partial<Record<keyof BoardShape, unknown>> | null;
+    const saved = JSON.parse(raw) as (Partial<Record<keyof BoardShape, unknown>> & { mergeClosed?: unknown }) | null;
     if (!saved || typeof saved !== "object") return DEFAULT_SHAPE;
     return {
       cardFields: Array.isArray(saved.cardFields) ? ids(saved.cardFields) : null,
       folded: ids(saved.folded),
-      mergeClosed: saved.mergeClosed === true,
+      // `mergeClosed` of CRM-X8b is the same choice, so it still counts.
+      closedAtEnd: saved.closedAtEnd === true || saved.mergeClosed === true,
       openClosed: ids(saved.openClosed),
     };
   } catch {
@@ -270,7 +277,7 @@ type ShapeLane = {
 /**
  * The lanes that the board gets. This is `visibleLanes`, with one more rule.
  * With `keepClosed`, each won and lost stage stays, with or without a deal.
- * Its row in the closed lane is then still a place to drop a deal. A retired
+ * Its row in the closed lane is then still a place to drop a card. A retired
  * stage keeps the CRM-C3 rule: it shows only with deals in it.
  */
 export function shownLanes<T extends ShapeLane>(
@@ -288,6 +295,14 @@ export function shownLanes<T extends ShapeLane>(
       visible.has(lane) ||
       (keepClosed && isClosedStage(lane.status.type) && !isRetired(lane.status))
   );
+}
+
+/**
+ * Does the board draw the closed stages apart? Only when the member asked
+ * (D137: the saved order is the default).
+ */
+export function groupsClosed(shape: Pick<BoardShape, "closedAtEnd"> | null | undefined): boolean {
+  return shape?.closedAtEnd === true;
 }
 
 /**

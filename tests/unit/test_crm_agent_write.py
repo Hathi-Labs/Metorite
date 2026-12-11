@@ -65,6 +65,8 @@ from tests.unit._crm_agent_fakes import (
 from tests.unit._crm_form_fakes import FORM_ID as _FORM_ID
 from tests.unit._crm_form_fakes import NOT_MINE as NOT_FORM
 from tests.unit._crm_form_fakes import form_answer
+from tests.unit._crm_module_fakes import NOT_MINE as NOT_MODULE
+from tests.unit._crm_module_fakes import module_answer
 from tests.unit._crm_record_fakes import NOT_MINE as NOT_RECORD
 from tests.unit._crm_record_fakes import record_answer
 from tests.unit._crm_rules_views_fakes import NOT_MINE, rules_views_answer, said
@@ -213,6 +215,10 @@ def _setup(call: dict) -> Any:
     form = form_answer(call)
     if form is not NOT_FORM:
         return form
+    # CRX-1b (task 2734): the routes of the modules that a company makes.
+    module = module_answer(call)
+    if module is not NOT_MODULE:
+        return module
     if path.startswith(("/crm/statuses/", "/crm/lost-reasons")) and method in ("POST", "PATCH"):
         # CRM-M2e (task 3951): the set-up writes answer the row they wrote.
         made = path.rsplit("/", 1)[-1] if method == "PATCH" else str(uuid4())
@@ -1817,3 +1823,12 @@ async def test_a_card_that_times_out_sends_nothing(tool: str, monkeypatch) -> No
     finally:
         executor._active_run_queue.reset(token)
     assert out.startswith("Timed out:") and writes(calls) == []
+
+
+# CRX-1b (task 2734): a new module and a record of one. Each reads the mode first.
+_WRITE_TOOLS += ["crm_create_module", "crm_add_module_record"]
+_CALLS["crm_create_module"] = lambda: _M.crm_create_module(
+    "Event sign-ups", fields=[{"label": "Company size", "type": "number"}])
+_CALLS["crm_add_module_record"] = lambda: _M.crm_add_module_record("Event sign-ups", "Asha")
+_CARD_MUST_NAME["crm_create_module"] = "Stages and fields cannot be taken away later."
+_CARD_MUST_NAME["crm_add_module_record"] = "«Asha»"

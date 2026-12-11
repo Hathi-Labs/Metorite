@@ -35,6 +35,7 @@ import os
 import re
 import time
 import uuid
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Iterator
 
@@ -61,6 +62,11 @@ from acb_skills.loader import (
     refuse_copilot_specialist,
 )
 from acb_common.brand import branded, product_name
+
+from orchestrator.answer_cap import CODE as _ANSWER_CAP
+from orchestrator.answer_cap import RunSteps as _RunSteps
+from orchestrator.answer_cap import stop_line as _stop_line
+
 
 def _is_internal_agent(agent_name: object) -> bool:
     """True for an internal agent (the spawn worker), by name."""
@@ -3889,6 +3895,15 @@ def _request_id_of(fut: Any) -> str | None:
     return None
 
 
+def _ask_tools_or_none() -> Any:
+    """``acb_skills.ask_tools``, or None when the platform package is absent."""
+    try:
+        from acb_skills import ask_tools  # noqa: PLC0415
+    except Exception:  # noqa: BLE001
+        return None
+    return ask_tools
+
+
 def _make_user_input_handler(thread_id: str) -> Any:
     """Build an ``on_user_input_request`` handler bound to *thread_id*.
 
@@ -3933,11 +3948,12 @@ def _make_user_input_handler(thread_id: str) -> Any:
         if isinstance(request, dict):
             question = request.get("question", "") or ""
             choices = request.get("choices") or []
-            allow_freeform = request.get("allowFreeform", True)
         else:
             question = getattr(request, "question", "") or ""
             choices = getattr(request, "choices", None) or []
-            allow_freeform = getattr(request, "allowFreeform", True)
+        # ASK-1: every question card takes typed text. The model cannot turn
+        # the text box off (an ask_user card is never a CRM card).
+        allow_freeform = True
 
         request_id = _uuid.uuid4().hex
         payload: dict[str, Any] = {
@@ -3958,18 +3974,45 @@ def _make_user_input_handler(thread_id: str) -> Any:
         fut: asyncio.Future[dict[str, Any]] = loop.create_future()
         _pending_user_input.park(request_id, fut, thread_id)
 
+        # ASK-1 (task 5887): read the steers BEFORE the card reaches the
+        # member. A new steer then closes the card (``ask_tools.watch_question``).
+        _ask = _ask_tools_or_none()
+        _baseline = _ask.question_baseline(thread_id) if _ask is not None else None
         # Push to the relay so the live HTTP subscriber receives the prompt.
         await _push_sse_to_stream(thread_id, line, organization_id=_org_at_build)
 
+        _watch = _ask.watch_question(fut, _baseline, request_id) if _ask is not None else None
+        _outcome = "CANCELLED"
         try:
             result = await wait_user_future(
                 fut, _USER_INPUT_TIMEOUT, thread_id=thread_id,
                 organization_id=_org_at_build,
             )
-        except (asyncio.TimeoutError, asyncio.CancelledError):
+            _outcome = _ask.question_outcome(result) if _ask is not None else "ANSWERED"
+        except asyncio.TimeoutError:
+            _outcome = "TIMEOUT"
+            result = {"answer": "", "wasFreeform": True}
+        except asyncio.CancelledError:
             result = {"answer": "", "wasFreeform": True}
         finally:
             _pending_user_input.pop(request_id, None)
+            if _ask is not None:
+                _ask.stop_question_watch(_watch)
+                # The card closes in each tab. A parked card stays open.
+                with contextlib.suppress(Exception):
+                    if not _ask.question_was_parked(request_id):
+                        await _push_sse_to_stream(
+                            thread_id,
+                            f"data: {json.dumps(_ask.question_resolved_event(request_id, _outcome))}\n\n",
+                            organization_id=_org_at_build,
+                        )
+
+        # ASK-1: the member wrote in the chat. The Copilot SDK run reads no
+        # steer inside the run (no SteerTurns), so the model ends its turn,
+        # and the steer follow-up brings the words as the next turn.
+        if _ask is not None and _ask.question_closed_by_message(result):
+            return {"answer": _ask.closed_question_text(result) + " " + _ask.END_TURN_TEXT,
+                    "wasFreeform": True}
 
         # The member's "Not now" (owner request, 2026-10-18): the SDK hands
         # the answer to the model as the member's words, so the answer IS
@@ -7130,10 +7173,12 @@ async def _run_agent_inner(
         pass
     # WS-63 PZ-6a: the profile writes stay open only for a verified member
     # in a run with no no_egress. ``run_agent`` restores the parent's value.
+    # Task 6026: this close is no read, so it never opens the carded write
+    # that may follow a read (``assistant_profile.close_writes``).
     if _no_egress or not _verified_run_member():
         from acb_common.assistant_profile import close_writes
 
-        close_writes()
+        close_writes(by_read=False)
 
     # ── Tenant binding for this batch run's writes (WS-29 acb_graph slice 6a) ──
     # The batch path now HONOURS the ``organization_id`` its callers pass, exactly
@@ -8861,6 +8906,8 @@ async def run_agent_stream(
                 # HRD-14b: only a top-level streamed run gets the paste frame.
                 # A delegated run's input is a task that a model wrote.
                 paste_frame=not _delegated_run,
+                # FORGE-W4: only the member's own chat starts a coding agent.
+                member_chat=not _delegated_run,
             )  # inject call_agent / call_agent_background
             _laps.lap("inject")
             # CRM-Q32-5: the CRM facts block, read as the member.
@@ -9561,6 +9608,10 @@ async def run_agent_stream(
                 # streamed any text, for a run that ends with no closing text.
                 _n_shapes: list[list[Any]] = []
                 _n_any_text = False
+                # RUN-CEIL-1 (task 4718): what a run that its credits stop
+                # did, for its last line and for the session.
+                _n_steps = _RunSteps()
+                _n_updates: list[Any] = []
                 # Idle watchdog: if the native stream yields no update for this
                 # many seconds, treat the agent as stalled and error out rather
                 # than hold the SSE open until the HTTP-level abort (~5 min).
@@ -9780,6 +9831,7 @@ async def run_agent_stream(
                                         )
                                     _next_task = None
                                     _held_routes.clear()
+                                    _n_updates.clear()
                                     _t_state = _TranslationState(run_id)
                                     think_mode, _final_model_early = _apply_parallel_tier(
                                         agents, _tier_run, think_mode, settings,
@@ -9815,6 +9867,7 @@ async def run_agent_stream(
                                 raise
                             _next_task = None
                             _keep_shape(_n_shapes, _update_shape(_u))
+                            _n_updates.append(_u)
                             # Agent advanced (e.g. the HITL answer arrived) — no
                             # longer parked on a question.
                             _hitl_pending = False
@@ -9863,6 +9916,10 @@ async def run_agent_stream(
                                 if _hidden:
                                     # STL-7: counted above, never sent.
                                     continue
+                                if _et == "TOOL_CALL_START":
+                                    _n_steps.started(_ev)
+                                elif _et == "TOOL_CALL_RESULT":
+                                    _n_steps.ended(_ev)
                                 # WS-45 S2: the step gave output, so the held
                                 # ai.route events describe a real step. They
                                 # go out first.
@@ -10021,6 +10078,12 @@ async def run_agent_stream(
                         # Close any open text message first so the UI bubble
                         # doesn't hang in "streaming" before the error lands.
                         for _ev in _close_text_message(_t_state):
+                            yield _sse(_ev)
+                        # RUN-CEIL-1 (task 4718): a run that its credits stop
+                        # keeps its work, and never ends on an empty reply.
+                        for _ev in await _answer_cap_end(
+                            _nexc, _n_steps, _session_turn, _n_updates,
+                        ):
                             yield _sse(_ev)
                         yield _sse(run_error_event(
                             _nexc, run_id=run_id, where="native_maf_stream",
@@ -10399,6 +10462,11 @@ async def run_agent_stream(
                                         _entry["default"] = _card_default(_q)
                                     if _crm_tag(_q):
                                         _entry["crm_question"] = _crm_tag(_q)
+                                    else:
+                                        # ASK-1: every question card takes
+                                        # typed text. Only a CRM card keeps
+                                        # the model's choice.
+                                        _entry["allowFreeformInput"] = True
                                     _valid.append(_entry)
                             if _valid:
                                 _req_id = uuid.uuid4().hex
@@ -10625,6 +10693,8 @@ async def run_agent_stream(
                                 "executor.copilot_maf_stream_error",
                                 agent=agent_name,
                             )
+                            for _ev in await _answer_cap_end(_exc, _RunSteps()):
+                                yield _sse(_ev)
                             yield _sse(run_error_event(
                                 _exc, run_id=run_id, where="copilot_maf_stream",
                             ))
@@ -11247,6 +11317,8 @@ async def run_agent_stream(
         # the class name and the member read the raw repr.
         for _push_ev in _push_note_events(_drop_agent_push(run_id, "the turn failed")):
             yield _sse(_push_ev)
+        for _ev in await _answer_cap_end(exc, _RunSteps()):
+            yield _sse(_ev)
         yield _sse(run_error_event(exc, run_id=run_id, where="run_agent_stream"))
         return
     except asyncio.CancelledError as exc:
@@ -12509,18 +12581,52 @@ def _close_native_session(turn: Any, line: str) -> None:
         _log.warning("native_session.closing_line_failed", error=str(exc)[:200])
 
 
-async def _finish_native_session(turn: Any) -> None:
-    """Save the session of a native run that finished. Never raises."""
+async def _finish_native_session(turn: Any) -> str:
+    """Save the session of a native run that finished. Never raises.
+
+    Returns the outcome of ``native_session_store.finish_turn``, ``saved`` for
+    a session that the next turn can load."""
     if turn is None or not getattr(turn, "usable", False):
-        return
+        return "skipped"
     try:
         from orchestrator import native_session_store
 
-        await native_session_store.finish_turn(
+        return await native_session_store.finish_turn(
             turn, token_budget=_native_history_cap(_active_run_model.get() or ""),
         )
     except Exception as exc:
         _log.warning("native_session.finish_failed", error=str(exc)[:200])
+        return "failed"
+
+
+async def _answer_cap_end(
+    exc: BaseException, steps: _RunSteps, turn: Any = None, updates: Sequence[Any] = (),
+) -> list[dict[str, Any]]:
+    """The last text of a run that used the credits of one answer, as events
+    (RUN-CEIL-1, task 4718). Empty for every other fault.
+
+    The caller sends them just before the ``RUN_ERROR``. So the saved reply
+    is never empty, and it says what the run did (``answer_cap.stop_line``).
+    First the session of *turn* keeps the tool results in *updates*, so the
+    next turn reads them as it does after a finished run. With no session
+    saved, the line says so, because a new try starts again. Never raises.
+    """
+    if classify_run_error(exc) != _ANSWER_CAP:
+        return []
+    line = _stop_line(steps, kept=True)
+    kept = False
+    if turn is not None and getattr(turn, "usable", False):
+        try:
+            from orchestrator import native_session_store
+
+            kept = (native_session_store.keep_stopped_run(turn, updates, line)
+                    and await _finish_native_session(turn) == "saved")
+        except Exception as keep_exc:
+            _log.warning("native_session.keep_stopped_failed",
+                         error=type(keep_exc).__name__)
+    from acb_skills.ask_tools import closed_card_text_events
+
+    return closed_card_text_events(line if kept else _stop_line(steps, kept=False))
 
 
 def _native_session_history(turn: Any) -> Any:

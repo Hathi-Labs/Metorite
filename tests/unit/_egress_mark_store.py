@@ -85,6 +85,18 @@ class MemoryMarkClient:
         return sum(1 for k in keys if row.pop(k, None) is not None)
 
 
+try:
+    from acb_skills.egress import team_chat_state as REAL_TEAM_CHAT_STATE
+except ImportError:  # acb_skills unavailable, so there is no mark
+    REAL_TEAM_CHAT_STATE = None
+
+
+async def _no_team_chat(_ctx: Any = None) -> Any:
+    from acb_skills.egress import TeamChatState
+
+    return TeamChatState.CLEAR
+
+
 def install_memory_mark_store(patcher: Any) -> MemoryMarkClient | None:
     """Point ``acb_skills.egress`` at a new in-memory store, and empty the
     process cache of marks. *patcher* is a ``pytest.MonkeyPatch``, so its
@@ -98,6 +110,11 @@ def install_memory_mark_store(patcher: Any) -> MemoryMarkClient | None:
     client = MemoryMarkClient()
     store = TenantRedis(client)
     patcher.setattr(egress, "get_tenant_redis", lambda: store)
+    # TC-3a: whether the chat read a team chat is a column of Postgres, and a
+    # read of it FAILS CLOSED too. A run with no database reads "no". The two
+    # suites that test that read put the real one back
+    # (``REAL_TEAM_CHAT_STATE``).
+    patcher.setattr(egress, "team_chat_state", _no_team_chat)
     # The email working set of the one assistant (navigation_shell.md
     # §7.1.1) lives in the same tenant Redis, and a run reads it on each
     # email hand-off. The same store, so no run waits on a Redis it lacks.

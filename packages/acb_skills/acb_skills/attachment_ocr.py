@@ -28,9 +28,12 @@ while it has one thread. Landlock lets it read only the Python and library
 dirs, write nowhere, and not bind or connect a TCP socket (Landlock ABI
 :data:`MIN_LANDLOCK_ABI`). A seccomp DENY list refuses the calls that reach
 another process or open a socket, as spec §4.1 lists them. It may not fork
-or grow a file. A Linux kernel below that ABI, a second thread, another
-machine than x86-64, or a filter that does not install makes the child answer
-``unavailable``, so it fails closed. The worker's docstring gives the steps.
+or grow a file. When it has loaded everything, and before the first untrusted
+byte, a second filter lets it make the twelve calls of an ALLOW list only
+(task 6040 C3, spec §4.1.2). A Linux kernel below that ABI, a second thread,
+another machine than x86-64, or a filter that does not install makes the child
+answer ``unavailable``, so it fails closed, and the parent logs
+``attachment_ocr.unavailable``. The worker's docstring gives the steps.
 
 **The child dies with its read.** It starts in a new session. The parent
 kills its process group at the timeout, on a cancel, and when its answer
@@ -42,8 +45,12 @@ never holds more than that cap. The child writes each page when it ends it
 The wait for that slot is an ``await`` that holds no thread, and it gives up
 after :data:`OCR_SLOT_WAIT_S`. The child is an ``asyncio`` subprocess, so a
 read holds no pool thread and the event loop keeps serving every other run.
-The slot has no share for each organization (spec §4.1, a condition before
-the flag turns on).
+There are two slots for the process, and one organization holds at most one
+of them (spec §4.1.1, condition C1). The organization is the bound tenant,
+read inside :func:`ocr_bounded` and never passed in. A read with no bound
+tenant answers busy and starts no child. A second read of an organization
+that already scans answers busy at once, so a second organization can still
+get the free slot.
 
 **The wait budget** (fix rounds 1 and 2). With no deadline, the worst case is
 the text parse, then the slot wait, then the OCR kill and the reap:
@@ -91,6 +98,8 @@ from typing import Any
 
 from acb_common import get_logger
 from acb_common.child_env import child_env
+from acb_common.db import current_tenant
+from acb_common.pg_text import storable
 
 from acb_skills.attachment_text import (
     _CONTROLS,
@@ -129,7 +138,10 @@ _IMAGE_MIMES = {"image/png": ".png", "image/jpeg": ".jpg"}
 #: The one sentence that names the image kinds.
 IMAGES_SENTENCE = "I read the text of a .png, .jpg or .jpeg image by OCR."
 #: The sentence for an image of another kind, while the flag is on.
-OTHER_IMAGE_SENTENCE = f"This attachment is an image of a kind that I do not read. {IMAGES_SENTENCE}"
+OTHER_IMAGE_SENTENCE = (
+    f"This attachment is an image of a kind that I do not read. {IMAGES_SENTENCE} "
+    "Save it as one of those kinds, and attach that file."
+)
 #: The sentence for a scan in which OCR found no words.
 NO_WORDS_SENTENCE = "I read this file by OCR, and OCR found no words in it."
 
@@ -164,7 +176,9 @@ OCR_CPU_SECONDS = 40
 #: connect to the file system rules. A kernel below it fails closed.
 MIN_LANDLOCK_ABI = 4
 #: The OCR children that live at one time in the process.
-MAX_OCR_CHILDREN = 1
+MAX_OCR_CHILDREN = 2
+#: The OCR children that one organization has at one time.
+MAX_OCR_PER_ORG = 1
 #: How long a read waits for a free child slot, then answers busy.
 OCR_SLOT_WAIT_S = 3.0
 _SLOT_POLL_S = 0.1
@@ -200,23 +214,42 @@ _TOO_SLOW = (
     "for a shorter file or a text copy."
 )
 _NO_START = "The OCR reader could not start. Try again in a moment."
-_FAILED = "I could not read the scanned pages of this file."
+#: What works when no scan reads here. A scan has no text to copy, so the
+#: member types it.
+_TYPE_IT = (
+    "Open the file and type the part that matters, or attach a copy with text, "
+    "such as a Word file."
+)
+#: What works for a picture that is too large.
+_SMALLER = "Save it at a smaller size, or attach a picture of the part that matters."
+# Each refusal says what happened and what to do next (task 6040).
+_FAILED = f"I could not read the scanned pages of this file. {_TYPE_IT}"
 _REASONS = {
-    "password": "This PDF has a password, so I cannot read its scanned pages.",
-    "broken": "I could not read this file. It can be damaged.",
+    "password": (
+        "This PDF has a password, so I cannot read its scanned pages. Open it with "
+        "the password, print it to a new PDF, and attach that file."
+    ),
+    "broken": (
+        "I could not read this file. It can be damaged. Open it in the app that made "
+        "it, save it again, and attach that file."
+    ),
     "pixels": (
         f"This image has more than {MAX_IMAGE_PIXELS // 1_000_000} million "
-        "pixels, so I did not read it."
+        f"pixels, so I did not read it. {_SMALLER}"
     ),
-    "size": f"This image is larger than {MAX_IMAGE_BYTES // (1024 * 1024)} MB, so I did not read it.",
+    "size": (
+        f"This image is larger than {MAX_IMAGE_BYTES // (1024 * 1024)} MB, so I did "
+        f"not read it. {_SMALLER}"
+    ),
     "unavailable": (
-        "I cannot read scanned files on this server, because it cannot isolate "
-        "the OCR reader."
+        "I cannot read scanned files on this server now, because the scan reader "
+        f"could not start safely. {_TYPE_IT}"
     ),
 }
 _NOT_AN_IMAGE = (
     "I could not read this file as an image. Its name says image, but its "
-    "content is a different kind of file."
+    "content is a different kind of file. Open it in the app that made it, save "
+    "it again, and attach that file."
 )
 
 
@@ -253,22 +286,45 @@ def wants_ocr(got: Extracted) -> bool:
 # ── The child slot ───────────────────────────────────────────────────────────
 
 _SLOT = threading.BoundedSemaphore(MAX_OCR_CHILDREN)
+#: The children of each organization, by the bound tenant. An organization
+#: with no child has no key. ``_ORG_LOCK`` guards it.
+_ORG_COUNTS: dict[str, int] = {}
+_ORG_LOCK = threading.Lock()
 #: The child of a loop that cannot spawn one (the Windows selector loop of a
 #: dev server) runs here, never on the default executor.
 _POOL = ThreadPoolExecutor(max_workers=MAX_OCR_CHILDREN, thread_name_prefix="attachment-ocr")
 
 
+def _org_take(org: str) -> bool:
+    """Count one child for *org*. ``False`` when *org* is at its share."""
+    with _ORG_LOCK:
+        if _ORG_COUNTS.get(org, 0) >= MAX_OCR_PER_ORG:
+            return False
+        _ORG_COUNTS[org] = _ORG_COUNTS.get(org, 0) + 1
+        return True
+
+
+def _org_release(org: str) -> None:
+    with _ORG_LOCK:
+        left = _ORG_COUNTS.get(org, 0) - 1
+        if left > 0:
+            _ORG_COUNTS[org] = left
+        else:
+            _ORG_COUNTS.pop(org, None)
+
+
 class _Held:
-    """One held child slot, released once.
+    """One held child slot and one organization count, released once.
 
     The slot is process-wide, never per event loop, so a second loop in the
     process cannot start a second child. A child that a thread waits on keeps
     the slot until that thread ends, also when the caller was cancelled.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, org: str) -> None:
         self._lock = threading.Lock()
         self._held = True
+        self._org = org
         self.thread_owns = False
 
     def release(self) -> None:
@@ -276,17 +332,39 @@ class _Held:
             if not self._held:
                 return
             self._held = False
-        _SLOT.release()
+        try:
+            _SLOT.release()
+        finally:
+            _org_release(self._org)
 
 
-async def _take_slot(wait: float) -> _Held | None:
-    loop = asyncio.get_running_loop()
-    end = loop.time() + wait
-    while not _SLOT.acquire(blocking=False):
-        if loop.time() >= end:
-            return None
-        await asyncio.sleep(_SLOT_POLL_S)
-    return _Held()
+async def _take_slot(wait: float, org: str | None) -> _Held | None:
+    """A process slot and the share of *org*, or ``None`` for busy.
+
+    No organization is busy at once (fail closed). An organization at its
+    share is busy at once, with no wait. The count of *org* is given back on
+    every way out, a cancel of the wait too.
+    """
+    if org is None:
+        # No bound tenant: a plumbing gap, not a busy slot. The caller still
+        # answers busy (fail closed), so this line tells an operator the cause.
+        _log.warning("attachment_ocr.no_tenant")
+        return None
+    if not _org_take(org):
+        return None
+    taken = False
+    try:
+        loop = asyncio.get_running_loop()
+        end = loop.time() + wait
+        while not _SLOT.acquire(blocking=False):
+            if loop.time() >= end:
+                return None
+            await asyncio.sleep(_SLOT_POLL_S)
+        taken = True
+        return _Held(org)
+    finally:
+        if not taken:
+            _org_release(org)
 
 
 # ── The child ────────────────────────────────────────────────────────────────
@@ -610,8 +688,10 @@ async def _run_child(
 
 
 def _clean(text: object) -> str:
-    """One page's text with no control character, within the page cap."""
-    return str(text).translate(_CONTROLS)[:MAX_PAGE_CHARS].strip()
+    """One page's text with no control character and no lone surrogate, within
+    the page cap. The child's JSON can spell a surrogate, and no later step can
+    encode one as UTF-8 (the answer of the route, the database)."""
+    return storable(str(text).translate(_CONTROLS), replacement="")[:MAX_PAGE_CHARS].strip()
 
 
 def no_words_sentence(got: Extracted) -> str:
@@ -687,6 +767,9 @@ def _answer_of(
         _log.warning("attachment_ocr.bad_answer", kind=kind)
         return _FAILED
     if stream.refused is not None:
+        if stream.refused == "unavailable":
+            # The confinement did not apply, so no file reads on this box.
+            _log.error("attachment_ocr.unavailable", kind=kind)
         return _REASONS.get(stream.refused, _FAILED)
     if stream.ended:
         stop = stream.end
@@ -736,7 +819,10 @@ async def ocr_bounded(
     least = min(_MIN_OCR_S, OCR_TIMEOUT_S)
     if _left() - _REAP_S < least:
         return _TOO_SLOW
-    held = await _take_slot(min(OCR_SLOT_WAIT_S, max(0.0, _left() - _REAP_S - least)))
+    # R5: the organization is the bound tenant, read here in the caller before
+    # any hop to a pool thread. It is never a parameter.
+    wait = min(OCR_SLOT_WAIT_S, max(0.0, _left() - _REAP_S - least))
+    held = await _take_slot(wait, current_tenant())
     if held is None:
         return ReaderBusy(_BUSY)
     timeout = min(OCR_TIMEOUT_S, _left() - _REAP_S)

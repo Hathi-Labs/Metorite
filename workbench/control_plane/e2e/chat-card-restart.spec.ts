@@ -263,8 +263,8 @@ test.describe("A card answered after the assistant restarted", () => {
     await installScenario(page, ASK);
     await startTurn(page, "Which project should I use?");
 
+    // ASK-2: one tap answers a card of one question with one choice.
     await page.getByRole("button", { name: "Apollo" }).click();
-    await page.getByRole("button", { name: "Submit", exact: true }).click();
 
     await expect.poll(async () => (await chatBodies(page)).length).toBe(2);
     expect((await chatBodies(page)).at(-1)?.message).toBe(ASK.resumeMessage);

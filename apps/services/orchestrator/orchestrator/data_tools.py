@@ -309,10 +309,11 @@ def fetch_answer_text(body: Mapping[str, Any]) -> str:
     return f"{_framed(_clean(dict(body)))}\n{note}"
 
 
-def fetch_refusal_text(outcome: Any) -> str:
+def fetch_refusal_text(outcome: Any, *, connection: object = "") -> str:
     """The fixed text of a fetch that gave no answer. A refusal of the route
-    gives the text of its code, through ``api_tools.refusal_text``. It never
-    passes on the text of an error, a host or an argument value."""
+    gives the text of its code, through ``api_tools.refusal_text``, with the
+    name of *connection*. It never passes on the text of an error, a host or
+    an argument value."""
     from gateway.datasets import fetch as df
 
     from orchestrator import api_tools
@@ -325,7 +326,7 @@ def fetch_refusal_text(outcome: Any) -> str:
         return MAIL_SOURCE_TEXT
     if code == "no_fetch":
         return NO_FETCH_TEXT
-    return api_tools.refusal_text(outcome.http)
+    return api_tools.refusal_text(outcome.http, connection=connection)
 
 
 # ── The tools ───────────────────────────────────────────────────────────────
@@ -418,25 +419,33 @@ def build_fetch_tool(binding: Binding) -> Any:
             # Fail closed: only a call that the gate allowed may reach out.
             _log.warning("data.fetch_not_gated")
             return FETCH_NOT_GATED_TEXT
+        from orchestrator import api_tools
+
         caller, refused = _caller(binding)
         if caller is None:
             _log.info("data.fetch", handle=None, rows=None, code="refused")
+            api_tools.note_refusal()
             return str(refused)
         from gateway.datasets import fetch as df
         from gateway.datasets import store
 
-        from orchestrator import api_tools
-
         if not api_tools.flags_on(binding.org):
             _log.info("data.fetch", handle=None, rows=None, code="api_off")
+            api_tools.note_refusal()
             return api_tools.NOT_FOUND_TEXT
         # R5 and the DATA-2a review (P2-2): the run comes from the bound
         # artifact context of the executor, never from an argument.
         outcome = await df.run_fetch(caller, store.bound_run(), connection, op, args,
-                                     walk_seconds=api_tools.walk_seconds())
+                                     walk_seconds=api_tools.walk_seconds(),
+                                     on_wait=api_tools.busy_notice(connection))
         if outcome.body is None:
             _log.info("data.fetch", handle=None, rows=None, code=outcome.code)
-            return fetch_refusal_text(outcome)
+            # Task 6024: the ``mcp.call`` line says that the call gave no data.
+            if outcome.code == "failed":
+                _maf_mcp.note_call("error", failure="our_fault")
+            else:
+                api_tools.note_refusal(outcome.http)
+            return fetch_refusal_text(outcome, connection=connection)
         _log.info("data.fetch", handle=outcome.body.get("dataset"),
                   rows=outcome.body.get("rows"), code=outcome.code)
         return fetch_answer_text(outcome.body)
