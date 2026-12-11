@@ -63,10 +63,10 @@ import { ScheduleSheet } from "./components/ScheduleSheet";
 import { PlanDayPanel } from "./components/PlanDayPanel";
 import { CalendarSettings } from "./components/CalendarSettings";
 import { CalendarConnectReturn } from "./components/CalendarConnections";
-import { useCalendarConnections } from "./lib/useCalendarConnect";
-import { showsPrompt } from "./lib/calendarConnections";
+import { useCalendarConnections, useConnect, useOfferNudge } from "./lib/useCalendarConnect";
+import { connectable, connectNoticeWords, LATER_LABEL, showsPrompt } from "./lib/calendarConnections";
 import { NoticeLine } from "./components/NoticeLine";
-import { inviteNotice, overdueWords, type Notice } from "./lib/notices";
+import { inviteNotice, overdueWords, type Notice, reconnectNotice } from "./lib/notices";
 import type { ReturnNotice } from "./lib/calendarConnections";
 import { TimeGrid } from "./components/TimeGrid";
 import { MonthGrid } from "@/components/calendar/MonthGrid";
@@ -794,9 +794,30 @@ export function CalendarView() {
   // The notices above the grid (CAL-UX-3). The order is in `lib/notices.ts`.
   const invites = useNewInvites({ zone: remZone, served: invitesServed, onChanged: readExternals });
   const connections = useCalendarConnections().data;
+  const offerNudge = useOfferNudge();
+  const signIn = useConnect();
   const notices: Notice[] = [];
   const inviteLine = inviteNotice(invites.invites.map((i) => ({ title: i.entry.title, when: whenWords(i.entry, remZone) })));
   if (inviteLine) notices.push({ id: "invite", ...inviteLine, action: { label: "Answer", onClick: invites.openSheet } });
+  const ended = reconnectNotice(connections?.connections ?? []);
+  if (ended) {
+    const provider = ended.provider;
+    // One account signs in from here. Several, or a provider with no button, open the settings.
+    const direct = provider && connectable(connections).includes(provider) ? provider : null;
+    notices.push({
+      id: "reconnect",
+      text: signIn.error ?? ended.text,
+      action: direct
+        ? { label: "Reconnect", onClick: () => void signIn.connect(direct) }
+        : {
+            label: "Open settings",
+            onClick: () => {
+              setGuideOpen(false);
+              setSettingsOpen(true);
+            },
+          },
+    });
+  }
   if (overdueCount > 0) {
     notices.push({ id: "overdue", text: overdueWords(overdueCount), action: { label: "Move to my list", onClick: rollOver } });
   }
@@ -815,17 +836,22 @@ export function CalendarView() {
     });
   }
   if (showsPrompt(connections)) {
-    notices.push({
-      id: "connect",
-      text: "Bring your Google or Outlook events into Calendar.",
-      action: {
-        label: "Connect a calendar",
-        onClick: () => {
-          setGuideOpen(false);
-          setSettingsOpen(true);
+    // CE-10h: a mailbox that can sync its calendar names itself, and Later puts it off.
+    const words = connectNoticeWords(connections, offerNudge.offers);
+    if (words) {
+      notices.push({
+        id: "connect",
+        text: words,
+        action: {
+          label: "Connect a calendar",
+          onClick: () => {
+            setGuideOpen(false);
+            setSettingsOpen(true);
+          },
         },
-      },
-    });
+        ...(offerNudge.offers.length > 0 ? { secondary: { label: LATER_LABEL, onClick: offerNudge.onLater } } : {}),
+      });
+    }
   }
   if (externalNote) notices.push({ id: "note", text: externalNote, action: { label: "Try again", onClick: readExternals } });
   if (invites.readFailed) {

@@ -2,8 +2,9 @@
 
 Spec: ``project-docs/specs/whatsapp_assistant_channel.md`` §19.3 CH-TEAM-1,
 "The adapters". CH-TEAM-1b builds the registry with NO real adapter.
-CH-TEAM-2 adds the email adapter, CH-TEAM-4 the WhatsApp adapter and
-CH-TEAM-6 the Slack adapter.
+CH-TEAM-2a adds the email adapter in ``email_adapter.py``, and nothing
+registers it at startup yet (CH-TEAM-2b does). CH-TEAM-4 adds the WhatsApp
+adapter and CH-TEAM-6 the Slack adapter.
 
 Rules that must stay true:
 
@@ -13,12 +14,18 @@ Rules that must stay true:
   No other code of the gateway calls ``deliver_checked``.
 * An adapter takes a checked message only. :func:`send_to_channel` checks
   the seal again before it calls the adapter.
+* The adapter gets the sender as its third argument: ``run.reader``, the
+  bound reader of the run (D-CHT-2). It gets the caller's tenant session as
+  the keyword ``db``. An adapter that refuses before its send
+  starts raises :class:`ChannelSendRefused`, and :func:`send_to_channel`
+  gives ``SendResult(False, code)``. Any other raise goes up as it is.
 * A paused channel, a channel of another org and a text that is empty after
   the check send nothing.
 * The path is dark: while ``TEAM_CHANNELS_ORGS`` does not hold the org,
   nothing goes out. No slice of §19 sends a live message (D-CHT-6).
 
-Fence: ``tests/unit/test_team_channel_read_scope_r8.py`` (done-when 6).
+Fences: ``tests/unit/test_team_channel_read_scope_r8.py`` (done-when 6) and
+``tests/unit/test_team_channel_email_adapter_r8.py`` (CH-TEAM-2a).
 """
 
 from __future__ import annotations
@@ -37,14 +44,33 @@ from gateway.team_channels.send_check import (
 from gateway.team_channels.store import CHANNEL_KINDS, TeamChannel, resolve_channel
 
 
+class ChannelSendRefused(Exception):
+    """An adapter did not send the message as a whole.
+
+    Most codes mean a refusal before the send started, and no message went.
+    A code that starts ``partial_refused:`` means that the mail server
+    refused some addresses after the send, and the message went to the
+    others. No code tries the send again (B8). ``code`` is a short code, and
+    :func:`send_to_channel` gives it as the reason of its :class:`SendResult`."""
+
+    def __init__(self, code: str) -> None:
+        self.code = code
+        super().__init__(code)
+
+
 class ChannelAdapter(Protocol):
     """One way out to one kind of channel."""
 
     #: A kind of ``store.CHANNEL_KINDS``.
     kind: str
 
-    async def deliver_checked(self, channel: TeamChannel, message: CheckedMessage) -> None:
-        """Send *message* to *channel*. It gets only a checked message."""
+    async def deliver_checked(
+        self, channel: TeamChannel, message: CheckedMessage, sender: str, *, db: Any,
+    ) -> None:
+        """Send *message* to *channel* as *sender*. It gets only a checked
+        message. *sender* is the bound reader of the run, never a value of a
+        model or a request (R5). *db* is the tenant session of the caller, so
+        the adapter opens no session of its own."""
 
 
 _ADAPTERS: dict[str, ChannelAdapter] = {}
@@ -99,5 +125,8 @@ async def send_to_channel(db: Any, run: Any, text: str) -> SendResult:
         return SendResult(False, verdict.reason, verdict)
     if not is_checked(verdict.message):
         raise SendRefused("A send needs the message of the send check.")
-    await adapter.deliver_checked(channel, verdict.message)
+    try:
+        await adapter.deliver_checked(channel, verdict.message, run.reader, db=db)
+    except ChannelSendRefused as refused:
+        return SendResult(False, refused.code, verdict)
     return SendResult(True, None, verdict)

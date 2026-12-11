@@ -28,6 +28,14 @@ export const dynamic = "force-dynamic";
  */
 const STREAMED_PATHS = new Set(["export/all.zip"]);
 
+/**
+ * CRX 6a (task 2735): the one route whose POST body is a FILE. `req.json()` would
+ * lose it, so its bytes go on as they are. The gateway reads up to 10,000 rows
+ * before it answers, so it gets more time. The gateway caps the size (20 MB).
+ */
+const FILE_PATHS = new Set(["imports"]);
+const FILE_TIMEOUT_MS = 2 * 60_000;
+
 /** How long a streamed download may run. */
 const STREAM_TIMEOUT_MS = 10 * 60_000;
 
@@ -46,6 +54,7 @@ async function forward(
   const refused = refuseUnsafePath(path);
   if (refused) return refused;
   const upstream = buildUpstreamUrl(path, req);
+  const file = method === "POST" && FILE_PATHS.has(path.join("/"));
   const streamed = method === "GET" && STREAMED_PATHS.has(path.join("/"));
   try {
     const init: RequestInit = {
@@ -54,11 +63,13 @@ async function forward(
         ...(await gatewayHeaders()),
         ...(method === "GET" || method === "DELETE"
           ? {}
-          : { "Content-Type": "application/json" }),
+          : { "Content-Type": file ? "application/octet-stream" : "application/json" }),
       },
-      signal: AbortSignal.timeout(streamed ? STREAM_TIMEOUT_MS : 30_000),
+      signal: AbortSignal.timeout(streamed ? STREAM_TIMEOUT_MS : file ? FILE_TIMEOUT_MS : 30_000),
     };
-    if (method !== "GET" && method !== "DELETE") {
+    if (file) {
+      init.body = await req.arrayBuffer();
+    } else if (method !== "GET" && method !== "DELETE") {
       const body = await req.json().catch(() => ({}));
       init.body = JSON.stringify(body);
     }

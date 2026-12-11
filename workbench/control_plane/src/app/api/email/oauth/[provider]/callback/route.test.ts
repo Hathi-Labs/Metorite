@@ -127,7 +127,7 @@ describe("the BFF email OAuth callback", () => {
   });
 
   it("passes on the two calendar Locations of the shared redirect URI (WS-CAL CE-10a)", async () => {
-    for (const q of ["calendar_connected=google", "calendar_connected=outlook", "calendar_error=scope_missing"]) {
+    for (const q of ["calendar_connected=google", "calendar_connected=google&calendar_reconnect=ada%40work.example", "calendar_connected=outlook", "calendar_error=scope_missing"]) {
       stubGateway(redirectTo(`${PUBLIC}/calendar?${q}`));
       const res = await callback("code=c&state=s");
       expect(res.status).toBe(302);
@@ -135,11 +135,19 @@ describe("the BFF email OAuth callback", () => {
     }
   });
 
+  it("keeps a connect that worked when the account to reconnect is no address (CE-10i)", async () => {
+    stubGateway(redirectTo(`${PUBLIC}/calendar?calendar_connected=google&calendar_reconnect=%3Cb%3E`));
+    const res = await callback("code=c&state=s");
+    expect(res.headers.get("location")).toBe("/calendar?calendar_connected=google");
+  });
+
   it("refuses a calendar Location with a foreign origin, an extra name or a bad value", async () => {
     for (const loc of [
       "https://evil.test/calendar?calendar_connected=google",
       `${PUBLIC}/calendar?calendar_connected=google&x=1`,
       `${PUBLIC}/calendar?calendar_connected=dropbox`,
+      `${PUBLIC}/calendar?calendar_connected=google&calendar_reconnect=a%40b.test&calendar_reconnect=c%40d.test`,
+      `${PUBLIC}/calendar?calendar_reconnect=a%40b.test`,
       `${PUBLIC}/calendar?calendar_error=%3Cscript%3E`,
       `${PUBLIC}/calendar`,
     ]) {

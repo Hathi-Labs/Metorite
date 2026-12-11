@@ -157,7 +157,7 @@ from dataclasses import dataclass
 from dataclasses import field as dc_field
 from datetime import date, datetime
 from decimal import ROUND_HALF_UP, Context, Decimal, InvalidOperation
-from typing import Any
+from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
 from acb_auth import UserContext, get_current_user
@@ -172,10 +172,14 @@ from acb_common.number_sense import (
 from acb_common.number_sense import findings as number_findings
 from acb_common.tool_refusals import record_semantic_refusal
 from fastapi import Depends, HTTPException, Query, Request
+from gateway.crm_sync.value_groups import GroupField
+from gateway.crm_sync.value_groups import shown as one_line
 from gateway.routes.crm.core import (
     CLOSING_TYPES,
     DEAL_PIPELINE_SQL,
+    DEALS,
     ENTITIES,
+    LEADS,
     MAX_PAGE_SIZE,
     WEIGHTED_SQL,
     WEIGHTED_TYPES,
@@ -281,6 +285,7 @@ from gateway.routes.crm.overlay import (
     overlay_of,
 )
 from gateway.routes.crm.records import ListParams, list_query
+from gateway.routes.crm.value_groups import counted_of, field_of, fold, short_forms
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
@@ -670,6 +675,13 @@ class AggregateResponse(BaseModel):
     #: (``statuses``). Absent with no measure field and no status field.
     coverage: dict[str, Any] | None = Field(
         default=None, exclude_if=lambda value: value is None)
+    #: CRX 2b (task 6056): each approved group of a grouped answer → the stored
+    #: values that its row counted. Absent with no group.
+    value_groups: dict[str, list[str]] | None = Field(
+        default=None, exclude_if=lambda value: not value)
+    #: CRX 2b: a group by ``source`` (how a record was made) names the field of
+    #: where the lead came from, on ``CRM_VALUE_GROUPS_ORGS``. Absent otherwise.
+    source_field: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class StageDwell(BaseModel):
@@ -1030,6 +1042,8 @@ class _Read:
     #: SEM-2b: the words that the read linked, and the group field it read.
     linked: tuple[LinkedWord, ...] = ()
     group_field: str | None = None
+    #: CRX 2b: each approved value group → the values that its row counted.
+    value_groups: dict[str, list[str]] = dc_field(default_factory=dict)
 
 
 def _is_timeout(exc: DBAPIError) -> bool:
@@ -1238,9 +1252,12 @@ async def _read(
                 "message": "The created date of a synced record is not kept. "
                            "Group by the updated month instead.",
             })
-        query = await list_query(db, found, params, user)
+        with short_forms():  # CRX 2b: a total only. A list never widens a word.
+            query = await list_query(db, found, params, user)
         table, where_sql, bound = found.table, query.where, dict(query.params)
         source = ""
+        # CRX 2b: the stored values that a filter on a value group counted.
+        matched = counted_of(bound)
         if field or group_field or fields:
             scope = await core_scope(db, found.slug)
         zone = await crm_zone(db, current_tenant())
@@ -1250,11 +1267,13 @@ async def _read(
     if split:
         field = split[0].key
     measured = (split[0] if split else check_measure(scope, field)) if field and scope else None
-    grouped = check_group(scope, group_field, bucket) if group_field and scope else None
+    grouped, valued = _group_of(found, scope, group_field, bucket)
     # No group: one row over every filtered record. The statement then has
     # no GROUP BY, so an empty set still gives its one row (a count of 0).
     group_clause = " GROUP BY 1"
-    if grouped is not None and scope is not None:
+    if valued is not None:
+        key_sql, label_sql = valued.column, "NULL"
+    elif grouped is not None and scope is not None:
         group = group_sql(scope, grouped, bucket, zone=zone)
         key_sql, label_sql = group.key, group.label
         bound.update(group.params)
@@ -1337,7 +1356,12 @@ async def _read(
         probe = [*filter_probe(scope, pairs, finding)[0], *query_probe(scope, nodes)]
         close_names = await near_values(db, str(current_tenant()), scope, module, probe,
                                         matched)
-    labels = await _labels(db, found, group_by) if found and group_by else {}
+    values, value_groups = await _by_value_group(db, valued, field_measure, values)
+    labels = (
+        # CRX 2b: a value is text that a stranger can type, so one short line.
+        {name: one_line(name, 80) for name in values if name} if valued
+        else await _labels(db, found, group_by) if found and group_by else {}
+    )
     order = (
         await _status_order(db, found) if found and group_by == "status" else {}
     )
@@ -1352,7 +1376,43 @@ async def _read(
                  near=near, nearest=nearest, near_values=close_names,
                  text_numbers=text_numbers,
                  filter_words=filter_words, base=base, periods=periods,
-                 statuses=statuses, linked=linked, group_field=group_field)
+                 statuses=statuses, linked=linked, group_field=group_field,
+                 value_groups=value_groups)
+
+
+def _group_of(
+    found: Entity | None, scope: FieldScope | None, group_field: str | None,
+    bucket: str | None,
+) -> tuple[FieldRef | None, GroupField | None]:
+    """The field of ``group_field``, and its :class:`GroupField` when it is a
+    fixed column with value groups, such as the lead source (CRX 2b). A custom
+    field with the same key wins. Off ``CRM_VALUE_GROUPS_ORGS`` a fixed column
+    is the 422 of before."""
+    if not group_field or scope is None:
+        return None, None
+    valued = field_of(found.slug, group_field) if found is not None else None
+    if valued is None or group_field in scope.fields:
+        return check_group(scope, group_field, bucket), None
+    if bucket is not None:
+        raise _refuse(f"A bucket goes with a date field, not with '{group_field}'.")
+    return FieldRef(valued.key, "text", valued.label), valued
+
+
+async def _by_value_group(
+    db: Any, field: GroupField | None, measure: str, values: dict[str | None, _Acc],
+) -> tuple[dict[str | None, _Acc], dict[str, list[str]]]:
+    """CRX 2b: the raw values of a fixed column as one row for each approved
+    value group and one for each other value (``value_groups.fold``). With no
+    such column, *values* as they are."""
+    if field is None:
+        return values, {}
+
+    def join(accs: list[_Acc]) -> _Acc:
+        row = _fold(measure, accs)
+        row.parts = [_fold(measure, list(p)) for p in zip(*(a.parts for a in accs), strict=True)]
+        return row
+
+    return await fold(db, field, values, lambda acc: acc.rows, join)
 
 
 async def _with_query(
@@ -1827,7 +1887,8 @@ async def _seed_aliases(db: Any, module: str, pairs: list[tuple[str, str]],
                         matches: dict[int, list[str]]) -> None:
     """Keep each alias set of two or more values as the org's value-alias
     fact (WS-53 §18.16 part 6), in ``zoho:questions`` under ``aliases``, so
-    ``org_facts`` names it. Only for an org on ``CRM_QUESTIONS_ORGS``. A
+    ``org_facts`` names it. Only for an org on ``CRM_QUESTIONS_ORGS``, and
+    never for a call of the sandbox door, which writes nothing (CRX 5f). A
     savepoint holds the write, so a fault never fails the total."""
     from gateway.crm_sync import runs
     from gateway.crm_sync.questions import QUESTIONS_ROW
@@ -1836,7 +1897,7 @@ async def _seed_aliases(db: Any, module: str, pairs: list[tuple[str, str]],
 
     org = str(current_tenant() or "")
     found = {i: v for i, v in matches.items() if len(v) > 1}
-    if not org or not found or not questions_allowed(org):
+    if not org or not found or _AT_THE_DOOR.get() or not questions_allowed(org):
         return
     try:
         async with db.begin_nested():
@@ -2005,6 +2066,10 @@ async def aggregate(
     # SEM-4: the entity key that a refusal line may hold. A core slug once it
     # is checked, and a module once the read resolved its name.
     seen = _SEEN_ENTITY.set("")
+    # CRX 5f: a script reads through the sandbox door. It writes no fact of the
+    # org, and it takes no long read: that slot is for a person who waits.
+    script = getattr(user, "sandbox", None) is not None
+    door = _AT_THE_DOOR.set(script)
     try:
         found, module = _check(entity, measure, group_by, group_field, field, bucket,
                                fields)
@@ -2017,15 +2082,16 @@ async def aggregate(
         return await compute(
             entity, measure=measure, group_by=group_by, field=field,
             group_field=group_field, bucket=bucket, pairs=pairs, params=params, user=user,
-            fields=fields, long_read=long_read, group_field2=group_field2,
-            group_page=group_page, group_page_size=group_page_size, query=query,
-            link=True,
+            fields=fields, long_read=long_read and not script,
+            group_field2=group_field2, group_page=group_page,
+            group_page_size=group_page_size, query=query, link=True,
         )
     except HTTPException as exc:
         await _count_refusal(_SEEN_ENTITY.get(), exc)
         raise
     finally:
         _SEEN_ENTITY.reset(seen)
+        _AT_THE_DOOR.reset(door)
 
 
 async def _count_refusal(entity: str, exc: HTTPException) -> None:
@@ -2105,6 +2171,11 @@ async def compute(
 #: line: empty until it names a real entity.
 _SEEN_ENTITY: contextvars.ContextVar[str] = contextvars.ContextVar(
     "crm_aggregate_entity", default="")
+
+#: CRX 5f: True in a call of the sandbox door, where :func:`_seed_aliases`
+#: writes nothing. Fence: ``tests/unit/test_crm_door_reads_r8.py``.
+_AT_THE_DOOR: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "crm_aggregate_at_the_door", default=False)
 
 
 def _query_nodes(query: str | None, module: str | None) -> tuple[QueryNode, ...] | None:
@@ -2292,6 +2363,8 @@ async def _compute(
         records=records,
         overlay=read.overlay,
         matched=read.matched or None,
+        value_groups=read.value_groups or None,
+        source_field=_source_field(None if read.overlay else found, group_by),
         near=read.near,
         nearest=read.nearest,
         near_values=read.near_values,
@@ -2312,6 +2385,15 @@ async def _compute(
         ] if sense else [],
         coverage=covered,
     )
+
+
+def _source_field(found: Entity | None, group_by: str | None) -> str | None:
+    """CRX 2b: the field of where a lead came from, for a group by ``source``,
+    which is how the record was made. None off ``CRM_VALUE_GROUPS_ORGS``."""
+    if found is None or group_by != "source":
+        return None
+    field = field_of(found.slug, "lead_source")
+    return field.key if field is not None else None
 
 
 #: The cents of :func:`cents`. The context grows with the value
@@ -2609,14 +2691,15 @@ _OVERDUE_FROM = (
     f"COALESCE(CAST(:days AS int), CAST({_STAGE_LIMIT} AS int)))"
 )
 
-_OVERDUE_SQL = (
+_OVERDUE_SELECT = (
     "SELECT d.id, d.name, d.owner_email, d.amount, d.currency, "
     "s.name AS stage, "
     "EXTRACT(EPOCH FROM (now() - d.status_changed_at)) / 86400.0 AS days_in, "
     f"COALESCE(CAST(:days AS int), CAST({_STAGE_LIMIT} AS int)) AS limit_days "
-    f"{_OVERDUE_FROM} "
-    "ORDER BY d.status_changed_at ASC, d.id LIMIT :limit OFFSET :offset"
+    f"{_OVERDUE_FROM}"
 )
+_OVERDUE_PAGE = "ORDER BY d.status_changed_at ASC, d.id LIMIT :limit OFFSET :offset"
+_OVERDUE_SQL = f"{_OVERDUE_SELECT} {_OVERDUE_PAGE}"
 
 _SECONDS_PER_DAY = 86_400.0
 
@@ -2753,18 +2836,95 @@ def _days(seconds: Any) -> float | None:
     return None if seconds is None else round(float(seconds) / _SECONDS_PER_DAY, 1)
 
 
+def _overdue(rows: Any) -> list[OverdueDeal]:
+    return [
+        OverdueDeal(
+            id=str(r.id), name=str(r.name), stage=str(r.stage),
+            owner_email=r.owner_email,
+            amount=None if r.amount is None else float(r.amount),
+            currency=r.currency,
+            days_in_stage=round(float(r.days_in or 0), 1),
+            limit_days=int(r.limit_days),
+        )
+        for r in rows
+    ]
+
+
+async def _stage_time(
+    slug: str, pipeline: str | None, days: int | None, page: int, page_size: int,
+    user: UserContext,
+) -> StageDwellResponse:
+    """The stage dwell of CRX 5b: recorded stays only, for leads or deals, and
+    for one pipeline when the caller names it."""
+    from gateway.routes.crm import stage_time
+    from gateway.routes.crm.flags import stage_time_allowed
+
+    if not stage_time_allowed(user.organization_id):
+        # A code, because the chat reads a bare 404 as "the CRM is off".
+        raise HTTPException(status_code=404, detail={
+            "code": stage_time.OFF, "message": "The time in stage is not on here."})
+    entity = DEALS if slug == DEALS.slug else LEADS
+    overdue_rows: list[Any] = []
+    total = 0
+    async with _tenant_session() as db:
+        if await is_mirror_mode(db, current_tenant()):
+            return StageDwellResponse(
+                stages=[], overdue=[], overdue_total=0, reason=MIRROR_DWELL_REASON)
+        if pipeline is not None and not await stage_time.known_pipeline(db, entity, pipeline):
+            raise HTTPException(status_code=404, detail="Pipeline not found")
+        stages = await stage_time.lanes(db, entity, pipeline)
+        times = await stage_time.stage_times(db, entity, pipeline)
+        if entity is DEALS:
+            bound: dict[str, Any] = {"days": days, "closing": list(CLOSING_TYPES)}
+            in_it = ""
+            if pipeline is not None:
+                in_it = (" AND COALESCE(d.pipeline_id, "
+                         f"{default_deal_pipeline_sql('d.organization_id')}) "
+                         "= CAST(:pipeline AS uuid)")
+                bound["pipeline"] = pipeline
+            total = (await db.execute(
+                text(f"SELECT count(*) {_OVERDUE_FROM}{in_it}"), bound)).scalar() or 0
+            overdue_rows = (await db.execute(
+                text(f"{_OVERDUE_SELECT}{in_it} {_OVERDUE_PAGE}"),
+                {**bound, "limit": page_size, "offset": (page - 1) * page_size},
+            )).fetchall()
+    out = []
+    for lane in stages:
+        seen = times.get(str(lane.id))
+        if lane.hidden and seen is None:
+            continue
+        out.append(StageDwell(
+            status_id=str(lane.id), name=str(lane.name), type=str(lane.type),
+            max_dwell_days=lane.max_dwell_days,
+            samples=seen.samples if seen else 0,
+            median_days=_days(seen.p50) if seen else None,
+            p90_days=_days(seen.p90) if seen else None,
+        ))
+    return StageDwellResponse(
+        stages=out, overdue=_overdue(overdue_rows), overdue_total=int(total))
+
+
 @router.get("/aggregate/stage-dwell", response_model=StageDwellResponse)
 async def stage_dwell(
     days: int | None = Query(None, ge=1, le=32767),
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=MAX_PAGE_SIZE),
+    entity: Literal["deals", "leads"] | None = Query(None),
+    pipeline_id: str | None = Query(None),
     user: UserContext = Depends(get_current_user),
 ) -> StageDwellResponse:
     """Days in each deal stage, and the open deals past their limit.
 
     ``days`` replaces the limit of each stage (``max_dwell_days``). With no
     ``days``, a stage with no limit lists no deal.
+
+    ``entity`` or ``pipeline_id`` (a pipeline id, or ``none`` for the leads in
+    no pipeline) gives the time from recorded stays only (CRX 5b, task 6112,
+    ``stage_time.py``). An org off ``CRM_STAGE_TIME_ORGS`` gets 404 for them.
     """
+    if entity is not None or pipeline_id is not None:
+        return await _stage_time(
+            entity or "deals", pipeline_id, days, page, page_size, user)
     async with _tenant_session() as db:
         if await is_mirror_mode(db, current_tenant()):
             return StageDwellResponse(
@@ -2808,16 +2968,6 @@ async def stage_dwell(
         ))
     return StageDwellResponse(
         stages=stages,
-        overdue=[
-            OverdueDeal(
-                id=str(r.id), name=str(r.name), stage=str(r.stage),
-                owner_email=r.owner_email,
-                amount=None if r.amount is None else float(r.amount),
-                currency=r.currency,
-                days_in_stage=round(float(r.days_in or 0), 1),
-                limit_days=int(r.limit_days),
-            )
-            for r in rows
-        ],
+        overdue=_overdue(rows),
         overdue_total=int(total),
     )

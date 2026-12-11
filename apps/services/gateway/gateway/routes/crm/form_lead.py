@@ -18,7 +18,9 @@ builds ``LEAD`` with :func:`create_lead`.
 3. A match whose same answers came from the same form within 10 minutes:
    ``duplicate``, and nothing is written here. Another match: ``linked``. A
    note and a task go on the match, and no field of the match changes
-   (FX-67). The task goes to the active owner of the match first.
+   (FX-67). In an org on ``CRM_TOUCH_ORGS``, ``latest_touch`` of a matched
+   lead moves (CRX 2a, ``touch.py``). The task goes to the active owner of
+   the match first.
 4. No match: ``created``. One new lead (``source='form'``) and its first
    task. A mapping that the target no longer has gives ``needs_fix``, and
    its answer stays on the submission only (FX-7).
@@ -61,6 +63,7 @@ from typing import Any
 
 from acb_common import get_logger
 from gateway.form_targets import Made, SubmitContext
+from gateway.routes.crm import touch
 from gateway.routes.crm.core import (
     LEADS,
     assert_writable,
@@ -94,7 +97,8 @@ _DIGITS = re.compile(r"\D")
 #: The record of a twin that still counts, by kind: the records that
 #: :func:`find_match` reads.
 _TWIN_SQL: dict[str, str] = {
-    "lead": "SELECT 1 FROM crm_leads WHERE id = CAST(:r AS uuid) AND converted_at IS NULL",
+    "lead": "SELECT 1 FROM crm_leads WHERE id = CAST(:r AS uuid) AND converted_at IS NULL "
+            "AND converted_deal_id IS NULL",
     "contact": "SELECT 1 FROM crm_contacts WHERE id = CAST(:r AS uuid)",
 }
 
@@ -102,14 +106,16 @@ _LOCK_SQL = "SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"
 
 _LEAD_BY_EMAIL_SQL = (
     "SELECT id, owner_email FROM crm_leads WHERE lower(email) = :e "
-    "AND converted_at IS NULL ORDER BY created_at DESC, id DESC LIMIT 1"
+    "AND converted_at IS NULL AND converted_deal_id IS NULL "
+    "ORDER BY created_at DESC, id DESC LIMIT 1"
 )
 _CONTACT_BY_EMAIL_SQL = (
     "SELECT id, owner_email FROM crm_contacts WHERE lower(email) = :e "
     "ORDER BY created_at DESC, id DESC LIMIT 1"
 )
 _LEAD_BY_PHONE_SQL = (
-    "SELECT id, owner_email FROM crm_leads WHERE converted_at IS NULL AND ("
+    "SELECT id, owner_email FROM crm_leads WHERE converted_at IS NULL "
+    "AND converted_deal_id IS NULL AND ("
     "right(regexp_replace(COALESCE(phone, ''), '[^0-9]', '', 'g'), 10) = :k "
     "OR right(regexp_replace(COALESCE(mobile, ''), '[^0-9]', '', 'g'), 10) = :k) "
     "ORDER BY created_at DESC, id DESC LIMIT 1"
@@ -248,6 +254,8 @@ async def _insert_lead(ctx: SubmitContext, values: dict[str, Any], custom: dict[
     row_values["owner_email"] = owner
     if pipeline_id:
         row_values["pipeline_id"] = pipeline_id
+    if ctx.touch is not None:
+        row_values.update(touch.of_new_lead(ctx.touch, row_values.get("lead_source")))
     checked = await custom_for_create(ctx.db, "leads", custom or {}, system=True)
     if checked:
         row_values["custom"] = checked
@@ -298,6 +306,8 @@ async def _full(ctx: SubmitContext) -> Made:
         if await ctx.recent(kind, record_id):
             return Made("duplicate", kind, record_id)
         owner = match_owner if await ctx.active(match_owner) else await ctx.owner(False)
+        if kind == "lead" and ctx.touch is not None:
+            await touch.move_latest(ctx.db, record_id, ctx.touch)
         note_by = owner or FORM_ACTOR
         await add_activity(ctx.db, ctx.org, kind="note", record_kind=kind, record_id=record_id,
                            subject=note_subject(ctx.form_name), body=ctx.summary,

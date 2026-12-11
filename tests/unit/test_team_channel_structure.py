@@ -50,7 +50,7 @@ def test_dw13_the_package_never_names_resolve_session_access() -> None:
     names ``resolve_session_access`` in code."""
     files = sorted(_PACKAGE.glob("*.py"))
     assert {p.name for p in files} >= {"read_scope.py", "run_tools.py", "send_check.py",
-                                       "adapters.py", "group_read.py"}
+                                       "adapters.py", "group_read.py", "email_adapter.py"}
     for path in files:
         assert "resolve_session_access" not in _names(path), path.name
 
@@ -198,3 +198,28 @@ def test_fo43c2_the_answer_of_a_decision_gains_no_channel_import() -> None:
     assert not any(n.startswith("gateway.team_channels") for n in used)
     body = _node_names(_function(path, "answer_decision"))
     assert not [n for n in body if "channel" in n.lower()]
+
+
+def test_ch_team_2a_nothing_registers_the_email_adapter_yet() -> None:
+    """CH-TEAM-2a: no code of the gateway calls ``register_email_adapter``,
+    and the module runs no call at import. The R8 fixture of
+    ``test_team_channel_read_scope_r8.py`` registers a fake for ``email``,
+    and a second adapter for one kind raises. CH-TEAM-2b wires the startup."""
+    adapter = _PACKAGE / "email_adapter.py"
+    tree = ast.parse(adapter.read_text(encoding="utf-8"))
+    assert not [n for n in tree.body if isinstance(n, ast.Expr) and isinstance(n.value, ast.Call)]
+    for path in sorted(_GATEWAY.rglob("*.py")):
+        if path == adapter:
+            continue
+        assert "register_email_adapter" not in _names(path), path
+
+
+def test_ch_team_2a_only_the_email_adapter_names_the_plain_sibling_send() -> None:
+    """CH-TEAM-2a: ``email_adapter.py`` is the one caller of
+    ``send_plain_to_many_as_owner`` outside ``transport/send.py``, and
+    ``adapters.py`` imports no email module (done-when 10)."""
+    send = _GATEWAY / "routes" / "email" / "transport" / "send.py"
+    callers = {path.relative_to(_GATEWAY).as_posix() for path in sorted(_GATEWAY.rglob("*.py"))
+               if path != send and "send_plain_to_many_as_owner" in _names(path)}
+    assert callers == {"team_channels/email_adapter.py"}
+    assert not any(n.startswith("gateway.routes.email") for n in _names(_PACKAGE / "adapters.py"))
