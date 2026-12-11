@@ -77,6 +77,7 @@ from gateway.routes.crm.core import (
     Entity,
     _tenant_session,
     actor,
+    assert_writable,
     current_tenant,
     from_jsonb,
     insert_row,
@@ -95,7 +96,7 @@ from gateway.routes.crm.fields import read_layout
 from gateway.routes.crm.form_lead import lead_name
 from gateway.routes.crm.form_pictures import clean_name
 from gateway.routes.crm.own_modules import _read_body
-from gateway.routes.crm.pipeline import ENTITY_TYPES, ORIGIN_LIVE, record_entry
+from gateway.routes.crm.pipeline import ENTITY_TYPES, ORIGIN_LIVE, record_entry, remove_moves
 from gateway.routes.crm.records import ACTIVE_MEMBER_RULE, _recompute_lead_name
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
@@ -909,11 +910,9 @@ async def _take_out(db: Any, made: Mapping[tuple[str, str], str]) -> tuple[int, 
         kept += len(now) - len(going)
         if not going:
             continue
-        if slug in ENTITY_TYPES:
-            await db.execute(text(
-                "DELETE FROM crm_status_changes WHERE organization_id = CAST(:org AS uuid) "
-                "AND entity_type = :kind AND entity_id = ANY(CAST(:ids AS uuid[]))"),
-                {"org": _org(), "kind": ENTITY_TYPES[slug], "ids": going})
+        # In Mirror mode Zoho owns the records. This holds the mode to the commit.
+        await assert_writable(db, _org(), ENTITIES[slug], creating=True)
+        await remove_moves(db, ENTITIES[slug], going)
         await db.execute(text(f"DELETE FROM {table} WHERE id = ANY(CAST(:ids AS uuid[]))"),
                          {"ids": going})
         out += len(going)

@@ -668,6 +668,33 @@ def test_the_gateway_starts_and_stops_the_job() -> None:
     assert 0 < source.index("await start_import_loop()") < source.index("await stop_import_loop()")
 
 
+async def test_r8_two_writers_of_one_import_end_it_once(ns, app_engine) -> None:
+    """The second writer waits for the row of the run, and reads it as ended."""
+    import asyncio
+
+    from acb_common.db import bind_tenant, release_tenant
+
+    run = await _upload(ns, ns.org_a, CSV)
+    await _ok(ns, ns.org_a, "POST", f"{PATH}/{run['id']}/start")
+    async with tenant_engine_scope(_app_dsn(ns)):
+        token = bind_tenant(ns.org_a)
+        try:
+            assert await imports.write_batch(ns.org_a, run["id"]) is True
+            # The turn is taken, so both writers come to a stop in front of it.
+            with ns.admin_engine.connect() as c:
+                c.execute(text(imports._TURN_SQL), {"key": f"crm:import:{ns.org_a}"})
+                both = [asyncio.create_task(imports.write_batch(ns.org_a, run["id"]))
+                        for _ in range(2)]
+                await asyncio.sleep(1.5)
+                assert not any(t.done() for t in both)
+                c.rollback()
+            assert await asyncio.wait_for(asyncio.gather(*both), 20) == [False, False]
+        finally:
+            release_tenant(token)
+    assert _scalar(ns, "SELECT count(*) FROM crm_change_log WHERE entity_id = :i "
+                       "AND area = 'import'", i=run["id"]) == 1
+
+
 async def test_r8_two_imports_at_once_make_no_duplicate(ns, app_engine) -> None:
     import asyncio
 

@@ -238,7 +238,7 @@ export function fileText(run: ImportRun): string {
 }
 
 export function currencyText(marks: readonly string[]): string {
-  return `The numbers of this file name ${marks.join(" and ")}. The CRM keeps the number only.`;
+  return `This file has amounts in ${marks.join(" and ")}. The CRM keeps the number only.`;
 }
 
 /** Which rows the download holds. */

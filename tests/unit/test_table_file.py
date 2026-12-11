@@ -105,14 +105,17 @@ def _zip(name: str, body: bytes) -> bytes:
 
 
 def test_a_zip_bomb_is_refused_before_it_opens(monkeypatch) -> None:
-    raw = _zip("xl/worksheets/sheet1.xml", b"\0" * (tf.MAX_UNPACKED + 1))
-    assert len(raw) < 1024 * 1024
+    # A small limit, so a reader with no limit fails here and does not hang.
+    assert tf.MAX_UNPACKED <= 64 * 1024 * 1024
+    monkeypatch.setattr(tf, "MAX_UNPACKED", 100_000)
+    raw = _zip("xl/worksheets/sheet1.xml", b" " * 100_001)
+    assert len(raw) < 1000
 
     def never(*_a, **_k):
         raise AssertionError("the bomb was opened")
 
     monkeypatch.setattr("openpyxl.load_workbook", never)
-    with pytest.raises(tf.TableFileError):
+    with pytest.raises(tf.TableFileError, match="too large when it is opened"):
         tf.read_table(raw)
 
 
@@ -121,7 +124,7 @@ def test_a_zip_bomb_is_refused_before_it_opens(monkeypatch) -> None:
     _zip("word/document.xml", b"<x/>"),
     b"PK\x03\x04 not a zip",
     b"%PDF-1.7 \x00\x01\x02",
-])
+], ids=["xls", "docx", "no-zip", "pdf"])
 def test_a_file_that_is_no_table_is_refused_in_plain_words(raw: bytes) -> None:
     with pytest.raises(tf.TableFileError) as caught:
         tf.read_table(raw)
@@ -134,7 +137,7 @@ def test_a_file_that_is_no_table_is_refused_in_plain_words(raw: bytes) -> None:
     b"<!--" + b"x" * 5000 + b"-->" + b'<!DOCTYPE x [<!ENTITY a "aaaa">]>',
     b"<!--" + b"x" * (64 * 1024 - 11) + b"-->" + b'<!DOCTYPE x [<!ENTITY a "aaaa">]>',
     "<!DOCTYPE x>".encode("utf-16"),
-])
+], ids=["first", "far", "edge", "utf-16"])
 def test_a_doctype_is_refused(bad: bytes) -> None:
     good = _xlsx(["Name"], ["Asha"])
     out = io.BytesIO()

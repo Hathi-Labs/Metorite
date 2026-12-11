@@ -126,6 +126,18 @@ describe("the card", () => {
     expect(html(null, { runs: [done] })).toContain("Earlier imports");
   });
 
+  it("shows the newest earlier imports, and the other ones on a click", () => {
+    const runs = Array.from({ length: 8 }, (_, i): ImportRun => ({
+      ...draft, id: `r${i}`, file_name: `f${i}.csv`, state: "undone", plan: null }));
+    expect(html(null, { runs })).toContain("f4.csv");
+    expect(html(null, { runs })).not.toContain("f5.csv");
+    expect(html(null, { runs })).toContain("Show all 8");
+  });
+
+  it("goes to the top when the step changes", () => {
+    expect(read("./ImportCard.tsx")).toMatch(/scrollTo\?\.\(\{ top: 0 \}\);\s*\}, \[run\?\.id, run\?\.state\]\)/);
+  });
+
   it("keeps the 12 px floor and the shared kit", () => {
     const source = read("./ImportCard.tsx");
     expect(source).not.toMatch(/text-\[(9|10|11)px\]/);
@@ -151,7 +163,7 @@ describe("the words", () => {
     expect(im.fileText({ ...draft, encoding: "utf-8" })).toBe("16 rows · Leads");
     expect(im.fileText({ ...draft, encoding: "cp1252" })).toContain("Windows text");
     expect(im.currencyText(["$", "₹"])).toContain("$ and ₹");
-    expect(html({ ...draft, plan: { ...plan, currencies: ["$"] } })).toContain("name $.");
+    expect(html({ ...draft, plan: { ...plan, currencies: ["$"] } })).toContain("amounts in $.");
     expect(html(null)).toContain("The file holds:");
     expect(im.IMPORT_NOTE).not.toMatch(/every change/);
     expect(im.whenText(draft)).toContain("2026");
