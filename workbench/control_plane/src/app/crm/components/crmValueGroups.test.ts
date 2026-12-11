@@ -251,10 +251,11 @@ describe("a write and its Undo", () => {
 // ── The filter of the leads ────────────────────────────────────────────────
 
 describe("the filter of the leads", () => {
+  const ON = { on: true, body: BODY };
   const leads = (over: Partial<CrmView> = {}): CrmView => ({ ...DEFAULT_VIEW, tab: "leads", ...over });
 
   it("offers each group, then each source outside the groups in use", () => {
-    const def = vg.leadSourceDef(BODY)!;
+    const def = vg.leadSourceDef(BODY);
     expect(def.options).toEqual([
       { value: "Online", label: "Online" },
       // A suggestion is no group yet, so its sources stay on their own. A
@@ -263,7 +264,7 @@ describe("the filter of the leads", () => {
       { value: "Referral", label: "Referral" },
       { value: "Expo", label: "Expo" },
     ]);
-    const fields = filterFields("leads", vg.leadSourceFilters("leads", def));
+    const fields = filterFields("leads", vg.leadSourceFilters("leads", ON, leads()));
     expect(fields.find((f) => f.id === "custom:lead_source")).toMatchObject({
       label: "Lead source", group: "Choices", kind: "options",
     });
@@ -272,20 +273,23 @@ describe("the filter of the leads", () => {
   });
 
   it("shows on the leads only, and only while the groups are on", () => {
-    const def = vg.leadSourceDef(BODY);
     for (const entity of ["deals", "contacts", "organizations", null] as const) {
-      expect(vg.leadSourceFilters(entity, def)).toEqual([]);
+      expect(vg.leadSourceFilters(entity, ON, leads())).toEqual([]);
     }
-    expect(vg.leadSourceDef(null)).toBeNull();
-    expect(vg.leadSourceFilters("leads", null)).toEqual([]);
-    expect(vg.leadSourceFilters("leads", vg.leadSourceDef({ ...BODY, groups: [], values: [] }))).toEqual([]);
+    expect(vg.leadSourceFilters("leads", { on: false, body: BODY }, leads())).toEqual([]);
+    // With no choice it hides. A view that filters by it keeps the name of the chip.
+    const unread = { on: true, body: null };
+    expect(vg.leadSourceFilters("leads", unread, leads())).toEqual([]);
+    const asked = leads({ custom: { lead_source: ["Online"] } });
+    const fields = filterFields("leads", vg.leadSourceFilters("leads", unread, asked));
+    expect(activeFilterChips(asked, fields).map((c) => c.label)).toEqual(["Lead source: Online"]);
   });
 
   it("goes to the list, the board and the URL as one value, and names itself", () => {
     const view = leads({ custom: { lead_source: ["Online", "Expo hall 2"] } });
     expect(extraQuery("leads", view)).toEqual({ "custom.lead_source.in": "Online,Expo hall 2" });
     expect(parseView(serializeView(view)).custom).toEqual(view.custom);
-    const fields = filterFields("leads", vg.leadSourceFilters("leads", vg.leadSourceDef(BODY)));
+    const fields = filterFields("leads", vg.leadSourceFilters("leads", ON, view));
     expect(activeFilterChips(view, fields).map((c) => c.label)).toEqual([
       "Lead source: Online, Expo, hall 2",
     ]);

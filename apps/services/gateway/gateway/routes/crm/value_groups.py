@@ -758,8 +758,7 @@ async def fold[Acc](
 
 async def group_labels(db: Any, slug: str) -> list[GroupFieldOut]:
     """Each group field of *slug* with the names of its approved groups, for
-    the field list of the chat. A name is the choice of an admin, so no text of
-    a stranger is here. Empty with the flag off."""
+    the field list of the chat. Empty with the flag off."""
     out = []
     for (entity, key), field in vg.FIELDS.items():
         if entity == slug and field_of(slug, key) is not None:

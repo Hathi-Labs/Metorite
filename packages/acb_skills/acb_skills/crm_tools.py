@@ -1784,6 +1784,9 @@ async def crm_list_fields(entity: str = "", page: int = 1, query: str | None = N
             str(o.get("label")) for o in d.get("options") or []
             if isinstance(o, dict) and o.get("label") and not o.get("retired")
         ]
+        if asked and d.get("key") == LEAD_SOURCE_KEY:
+            # A suggestion takes the name of a group from a stranger's words.
+            options = [_fenced(o) for o in options]
         use = _field_use(str(d.get("type")), slug.startswith(MODULE_PREFIX))
         lines.append(
             f"- {d.get('label')} (key {d.get('key')}, {d.get('type')})"
@@ -1797,6 +1800,9 @@ async def crm_list_fields(entity: str = "", page: int = 1, query: str | None = N
         lines.append(shown.line)
     return "\n".join(lines)
 
+
+#: CRX 2b: the field of a lead that takes value groups.
+LEAD_SOURCE_KEY = "lead_source"
 
 #: Task 3864: the hit lines of one page of a field scan.
 SCAN_LINES = 40
@@ -4392,7 +4398,8 @@ def value_groups_line(data: dict[str, Any] | None) -> str:
     found = data.get("value_groups") if isinstance(data, dict) else None
     if not isinstance(found, dict) or not found:
         return ""
-    parts = [f"{name} counts {_counted_names(values)}" for name, values in found.items()]
+    parts = [f"{_fenced(name)} counts {_counted_names(values)}"
+             for name, values in found.items()]
     return f"Groups that a CRM admin approved: {'; '.join(parts)}."
 
 
@@ -4406,14 +4413,13 @@ def _source_line(data: dict[str, Any]) -> str:
 
 def _fenced_groups(data: dict[str, Any]) -> list[Any]:
     """The groups of a total. A group of a free-text field is text that a
-    stranger can type, so its label sits in the fence. The name of an approved
-    value group is the choice of an admin, so it stays as it is."""
+    stranger can type, so its label sits in the fence. The name of a value
+    group sits there too, because a suggestion takes it from a value."""
     groups = data.get("groups") or []
     if data.get("group_field_type") != "text":
         return groups
-    named = data.get("value_groups") or {}
-    return [g if g.get("key") is None or g.get("key") in named
-            else {**g, "label": _fenced(g.get("label"))} for g in groups]
+    return [g if g.get("key") is None else {**g, "label": _fenced(g.get("label"))}
+            for g in groups]
 
 
 #: CRM-Q34-5: each filter word of a module filter (``field_sql.FILTER_WORDS``)
@@ -5613,11 +5619,19 @@ def _change_lines(row: dict[str, Any]) -> list[str]:
     for key in keys:
         if key not in seen:
             seen.append(key)
-    return [
-        f"    {_humanize(key)}: {_change_value(before.get(key))} → "
-        f"{_change_value(after.get(key))}"
-        for key in seen
-    ]
+    # CRX 2b: a value group holds words that a stranger can type on a web form.
+    show = _fenced_value if row.get("area") == VALUE_GROUP_AREA else _change_value
+    return [f"    {_humanize(key)}: {show(before.get(key))} → {show(after.get(key))}"
+            for key in seen]
+
+
+#: The area of the value groups in the Change history (``change_log.AREAS``).
+VALUE_GROUP_AREA = "value_group"
+
+
+def _fenced_value(value: Any) -> str:
+    """:func:`_change_value` inside the fence, so the words are data."""
+    return _fenced(_change_value(", ".join(value) if isinstance(value, list) else value))
 
 
 @_read_tool
@@ -5654,7 +5668,7 @@ async def crm_change_history(
     for r in rows:
         when = str(r.get("at") or "")[:16].replace("T", " ")
         who = r.get("actor_name") or r.get("actor_email") or "a member"
-        marks = []
+        marks, summary = [], r.get("summary")
         if r.get("undone_by"):
             marks.append("undone later")
         if r.get("undoes_id"):
@@ -5663,7 +5677,8 @@ async def crm_change_history(
             marks.append("cannot be undone")
         lines.append(
             f"- {when} UTC · {who} · via {r.get('via')} · {r.get('area_label') or r.get('area')}: "
-            f"{r.get('summary')}" + (f" ({'; '.join(marks)})" if marks else "")
+            f"{_fenced(summary) if r.get('area') == VALUE_GROUP_AREA else summary}"
+            + (f" ({'; '.join(marks)})" if marks else "")
         )
         lines.extend(_change_lines(r))
     lines.append(_more(total, number, LIST_PAGE).strip())

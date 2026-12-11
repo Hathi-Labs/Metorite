@@ -78,7 +78,7 @@ import RecordSheet from "./components/RecordSheet";
 import ModuleList from "./components/ModuleList";
 import ModuleRecordSheet from "./components/ModuleRecordSheet";
 import ValueGroupsCard from "./components/ValueGroupsCard";
-import { LEAD_SOURCE, leadSourceDef, leadSourceFilters, withLeadSource } from "./lib/valueGroups";
+import { LEAD_SOURCE, leadSourceFilters, withLeadSource } from "./lib/valueGroups";
 import { useValueGroups } from "./lib/useValueGroups";
 import { moduleLabel, type ModuleLink } from "./lib/modules";
 import { openModuleRecord, selectModule } from "./lib/urlState";
@@ -1215,7 +1215,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                 search={!boardOn || view.tab === "deals" || view.tab === "leads"}
                 stages={boardOn ? [] : chips}
                 fieldDefs={barDefs}
-                extra={leadSourceFilters(filterEntity, leadSourceDef(valueGroups.body))}
+                extra={leadSourceFilters(filterEntity, valueGroups, view)}
                 mirror={ctx.mode === "mirror"}
                 removed={waitingForDefs ? [] : pruned.removed}
                 unchecked={unchecked}

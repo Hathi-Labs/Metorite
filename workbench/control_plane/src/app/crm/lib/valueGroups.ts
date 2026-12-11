@@ -21,6 +21,7 @@ import type { FieldDef } from "./fields";
 import type { CustomFilter } from "./filterBar";
 import type { EntitySlug } from "./types";
 import { keepInScope } from "./undoScope";
+import type { CrmView } from "./urlState";
 
 export type ValueCount = { value: string; records: number };
 
@@ -277,11 +278,10 @@ export function filterValue(name: string): string {
 
 /**
  * The lead source as a field of the filter bar: each approved group, then each
- * value outside the approved groups. `null` while the groups are off, or not
- * read yet.
+ * value outside the approved groups. With no answer yet, it has no choice.
  */
-export function leadSourceDef(body: ValueGroupsBody | null | undefined): FieldDef | null {
-  if (!body) return null;
+export function leadSourceDef(answer: ValueGroupsBody | null | undefined): FieldDef {
+  const body = answer ?? EMPTY_BODY;
   const names = [
     ...approved(body).map((g) => g.label),
     ...[...body.values, ...proposed(body).flatMap((g) => g.values)]
@@ -303,13 +303,20 @@ export function leadSourceDef(body: ValueGroupsBody | null | undefined): FieldDe
   };
 }
 
-/** The lead source as a filter, for the leads only. It is empty with no choice. */
+/**
+ * The lead source as a filter, for the leads only, while the groups are on.
+ * With no choice it hides, unless the view filters by it already: then the
+ * chip needs its name.
+ */
 export function leadSourceFilters(
   entity: EntitySlug | null,
-  def: FieldDef | null,
+  groups: { on: boolean; body: ValueGroupsBody | null },
+  view: Pick<CrmView, "custom">,
 ): CustomFilter[] {
-  if (entity !== "leads" || !def || (def.options ?? []).length === 0) return [];
-  return [{ def, kind: "options" }];
+  if (!groups.on || entity !== "leads") return [];
+  const def = leadSourceDef(groups.body);
+  const asked = (view.custom[LEAD_SOURCE] ?? []).length > 0;
+  return (def.options ?? []).length > 0 || asked ? [{ def, kind: "options" }] : [];
 }
 
 /**
@@ -325,7 +332,7 @@ export function withLeadSource(
   if (!on || entity !== "leads" || defs === null || defs.some((d) => d.key === LEAD_SOURCE)) {
     return defs;
   }
-  return [...defs, leadSourceDef(EMPTY_BODY)!];
+  return [...defs, leadSourceDef(null)];
 }
 
 const EMPTY_BODY: ValueGroupsBody = {
