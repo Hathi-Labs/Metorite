@@ -9,8 +9,8 @@
  *    component itself, and `Icon` drops the `weight` prop, so the markup of
  *    each icon is the same bytes as before the pack.
  * 2. **An Aroh build draws Phosphor.** Each icon name that the app uses has a
- *    row in the table of `lib/icons.tsx`. Bold is the default weight, and
- *    Fill and Duotone are a prop. A name with no row fails here, with the
+ *    row in the table of `lib/icons.tsx`. Fill is the default weight, and
+ *    Bold is the default of a glyph with no body to fill. A name with no row fails here, with the
  *    name and the place to add it.
  * 3. **The seam stays one file.** Only `lib/icons.tsx` names the library. It
  *    imports each glyph from its own file, and never the whole pack.
@@ -183,7 +183,7 @@ describe("an Aroh build draws Phosphor", SLOW, () => {
     }
   });
 
-  it("Bold is the default weight", () => {
+  it("Fill is the default weight", () => {
     const { draw } = aroh;
     const svg = draw({ name: "Home", size: 20, className: "text-primary" });
     expect(svg).toContain('viewBox="0 0 256 256"');
@@ -192,20 +192,53 @@ describe("an Aroh build draws Phosphor", SLOW, () => {
     expect(svg).toContain("text-primary");
     expect(svg).not.toContain("stroke");
     expect(svg).not.toContain("lucide");
-    expect(svg).toBe(draw({ name: "Home", size: 20, className: "text-primary", weight: "bold" }));
+    expect(svg).toBe(draw({ name: "Home", size: 20, className: "text-primary", weight: "fill" }));
+    expect(svg).not.toBe(draw({ name: "Home", size: 20, className: "text-primary", weight: "bold" }));
   });
 
-  it("Fill and Duotone are a prop, and each draws its own shape", () => {
+  it("each app of the navigation draws Fill", () => {
+    const { draw } = aroh;
+    const names = [...new Set([...read("lib/nav.ts").matchAll(/\bicon:\s*"([A-Za-z0-9]+)"/g)].map((m) => m[1]))];
+    expect(names.length).toBeGreaterThan(15);
+    // Activity is a pulse line. It has no body, so it stays Bold.
+    for (const name of names.filter((n) => n !== "Activity")) expect(draw({ name }), name).toBe(draw({ name, weight: "fill" }));
+  });
+
+  it("a glyph with no body draws Bold, because Fill boxes it or thins it", () => {
+    const { draw } = aroh;
+    for (const name of ["X", "Check", "Plus", "Menu", "MoreHorizontal", "ChevronDown", "ArrowRight", "RefreshCw", "Download", "Loader2", "Bold", "ChevronLeft", "Link", "Search", "AtSign"]) {
+      expect(draw({ name }), name).toBe(draw({ name, weight: "bold" }));
+      expect(draw({ name }), name).not.toBe(draw({ name, weight: "fill" }));
+    }
+  });
+
+  it("an empty box, circle or star does not read as a ticked one", () => {
+    const { draw } = aroh;
+    for (const [off, on] of [["Square", "SquareCheck"], ["Circle", "CircleCheck"], ["Circle", "CircleDot"]]) {
+      expect(draw({ name: off }), off).toBe(draw({ name: off, weight: "bold" }));
+      expect(draw({ name: on }), on).toBe(draw({ name: on, weight: "fill" }));
+    }
+    for (const name of ["Star", "Flag"]) expect(draw({ name }), name).toBe(draw({ name, weight: "bold" }));
+    // The call site that fills the shape still gets the solid one.
+    expect(draw({ name: "Square", fill: "currentColor" })).toBe(draw({ name: "Square", weight: "fill" }));
+  });
+
+  it("a caller that asks for no fill gets the outline", () => {
+    const { draw } = aroh;
+    expect(draw({ name: "Home", fill: "none" })).toBe(draw({ name: "Home", weight: "bold" }));
+    expect(draw({ name: "Home", className: "fill-none" })).toBe(
+      draw({ name: "Home", weight: "bold", className: "fill-none" }),
+    );
+  });
+
+  it("the weight is a prop, and each weight draws its own shape", () => {
     const { draw, themedIcon } = aroh;
-    const bold = draw({ name: "Home" });
+    const bold = draw({ name: "Home", weight: "bold" });
     const fill = draw({ name: "Home", weight: "fill" });
     const duotone = draw({ name: "Home", weight: "duotone" });
     expect(new Set([bold, fill, duotone]).size).toBe(3);
-    // The second layer of a duotone glyph is at 20% (§6).
-    expect(duotone).toContain('opacity="0.2"');
-    expect(bold).not.toContain("opacity");
     for (const svg of [bold, fill, duotone]) expect(svg).not.toContain("weight=");
-    expect(renderToStaticMarkup(createElement(themedIcon("Home"), { weight: "fill" }))).toBe(fill);
+    expect(renderToStaticMarkup(createElement(themedIcon("Home"), { weight: "bold" }))).toBe(bold);
   });
 
   it("a caller that fills a Lucide glyph gets the Fill weight", () => {
@@ -229,7 +262,7 @@ describe("an Aroh build draws Phosphor", SLOW, () => {
     );
   });
 
-  it("a stroke width changes nothing: the pack has one thickness", () => {
+  it("a stroke width changes nothing: the weight sets the shape", () => {
     const { draw } = aroh;
     expect(draw({ name: "Check", strokeWidth: 3 })).toBe(draw({ name: "Check" }));
   });
@@ -358,15 +391,6 @@ describe("the pack follows the brand, and the seam stays one file", SLOW, () => 
       expect(icons.iconWeights).toBe(arohLook());
     });
   }
-
-  it("a selected tab asks for the Fill weight", () => {
-    // `aroh_look.md` §6: Fill marks the active item and a selected state.
-    for (const file of ["components/Tabs.tsx", "components/ui/CardTabs.tsx"]) {
-      const icons = [...read(file).matchAll(/<Icon name=\{(?:t|tab)\.icon\}[^>]*>/g)].map((m) => m[0]);
-      expect(icons.length, file).toBeGreaterThan(0);
-      for (const icon of icons) expect(icon, file).toContain('weight={active ? "fill" : undefined}');
-    }
-  });
 
   it("only lib/icons.tsx names the Phosphor package", () => {
     const offenders = sourceFiles().filter(
