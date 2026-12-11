@@ -2072,14 +2072,16 @@ class TestTheFormBell:
 
     # ── A form that our own staff closed (task 5900) ────────────────────────
 
-    TAKEN = {"form_id": "f-9", "name": "Launch", "reason": "It copies a bank", "at": NOW}
+    @staticmethod
+    def _taken() -> list[dict]:
+        return [{"form_id": "f-9", "name": "Launch", "reason": "It copies a bank", "at": NOW}]
 
     @pytest.mark.parametrize("state", [
         {}, {"forms": ""}, {"crm": ""}, {"refuse": 403}])
     def test_a_form_that_we_closed_shows_in_each_state(self, monkeypatch, state: dict):
         """The company must read it, also when it is off the forms flag. Mutation:
         read it after the flag -> red."""
-        self._on(monkeypatch, [], taken=[self.TAKEN], **state)
+        self._on(monkeypatch, [], taken=self._taken(), **state)
         answer = run(self._crm_admin())
         [row] = self._mine(answer)
         assert (row["id"], row["title"], row["detail"], row["href"]) == (
@@ -2088,11 +2090,11 @@ class TestTheFormBell:
         assert answer["sources"]["crm_forms"] == "ok"
 
     def test_only_a_crm_admin_reads_it(self, monkeypatch):
-        calls = self._on(monkeypatch, [], taken=[self.TAKEN])
+        calls = self._on(monkeypatch, [], taken=self._taken())
         assert self._mine(run(self._member())) == [] and "taken" not in calls
 
     def test_it_never_hides_behind_the_other_notices(self, monkeypatch):
-        self._on(monkeypatch, [], taken=[self.TAKEN], notices=[
+        self._on(monkeypatch, [], taken=self._taken(), notices=[
             self._notice(form_id=f"f-{n}", failed=1, failed_at=NOW) for n in range(shell.PER_APP)])
         assert "crm_forms:taken:f-9" in [r["id"] for r in self._mine(run(self._crm_admin()))]
 
