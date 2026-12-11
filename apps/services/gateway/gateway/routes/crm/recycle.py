@@ -593,7 +593,19 @@ async def _entry(db: Any, entry_id: str) -> Any:
 
 
 async def restore_in(db: Any, entry_id: str, user: UserContext) -> RestoreOut:
-    """Put one record back, in the open session *db*. 6b calls it for its Undo."""
+    """Put one record back, in the open session *db*. A row of the bin that does not
+    hold a record gives 409, and the caller's transaction rolls back."""
+    try:
+        return await _restore(db, entry_id, user)
+    except (DBAPIError, AttributeError, KeyError, TypeError, ValueError) as exc:
+        # The class only. The text of a database error can hold a value.
+        _log.warning("crm.recycle.restore_failed",
+                     error_class=type(getattr(exc, "orig", exc)).__name__)
+        raise _refuse(409, "not_restored", "This record could not be put back. Nothing "
+                      "changed.") from None
+
+
+async def _restore(db: Any, entry_id: str, user: UserContext) -> RestoreOut:
     await refuse_in_mirror_mode(db, "mirror_mode_recycle", _MIRROR)
     entry = await _entry(db, entry_id)
     who = actor(user).lower()
@@ -682,14 +694,8 @@ async def restore_record(
     entry_id: str, user: UserContext = Depends(get_current_user),
 ) -> RestoreOut:
     """Put one record back. An admin, or the member who deleted it."""
-    try:
-        async with _tenant_session() as db:
-            out = await restore_in(db, entry_id, user)
-    except DBAPIError as exc:
-        # The class only. The text of a database error can hold a value.
-        _log.warning("crm.recycle.restore_failed", error_class=type(exc.orig).__name__)
-        raise _refuse(409, "not_restored", "This record could not be put back. Nothing "
-                      "changed.") from None
+    async with _tenant_session() as db:
+        out = await restore_in(db, entry_id, user)
     _log.info("crm.recycle.restored", entity=out.entity, record_id=out.record_id)
     return out
 

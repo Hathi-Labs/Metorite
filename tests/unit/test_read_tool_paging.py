@@ -103,6 +103,9 @@ ALLOWED: dict[str, str] = {
     "apps/agents/agent-crm/agents.py::_journey_text::items[:_JOURNEY_HEAD]":
         "A summary line, not the rows: it counts the steps between the first 2 and the "
         "last 10, and the pages of the timeline under it hold each move (CRX 5a, task 6105).",
+    "apps/agents/agent-crm/agents.py::_cohort_text::rows[:_COHORT_ROWS]":
+        "the rows of one report of a chat answer. The next line says how many more there are, and "
+        "the total counts them all.",
     "apps/agents/agent-crm/agents.py::_form_waiting_lines::items[:_FORM_VERSIONS_SHOWN]":
         "The newest 5 versions of a form, then a line that counts the older ones and names "
         "the oldest number. A restore takes each number (WF-3c, task 6092).",
@@ -398,7 +401,7 @@ ALLOWED: dict[str, str] = {
 #: TC-3b (task 6037) added two: a name and the text of one message of a team chat,
 #: each cut as one string (106).
 #: CRX 5a (task 6105) added one: the journey line of a lead or a deal (107).
-ALLOWED_CEILING = 109
+ALLOWED_CEILING = 110
 
 
 def _stringy(node: ast.AST) -> bool:

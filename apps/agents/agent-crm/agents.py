@@ -8640,6 +8640,114 @@ def _funnel_text(got: dict[str, Any], source: str) -> str:
     return "\n".join(lines)
 
 
+#: The refusal of a company that is off ``CRM_COHORTS_ORGS`` (CRX 5d).
+_COHORTS_OFF = "This report is not on for this organization. Nothing was read."
+
+#: The rows that one answer lists. The total counts the others too.
+_COHORT_ROWS = 20
+
+#: The words of ``by`` → the report and the inputs that it adds.
+_COHORT_READS: dict[str, tuple[str, dict[str, str]]] = {
+    "source": ("sources", {}), "latest source": ("sources", {"touch": "latest"}),
+    "month": ("cohorts", {}),
+}
+
+
+def _cohort_money(amounts: Any) -> str:
+    """The won amount of each currency. They are never one sum."""
+    said = [f"{m.get('currency')} {float(m.get('amount') or 0):,.2f}".removesuffix(".00")
+            for m in amounts or [] if isinstance(m, dict)]
+    return ", won amount " + " and ".join(said) if said else ""
+
+
+def _cohort_source_line(row: dict[str, Any], name: str) -> str:
+    return (f"- {name}: {row.get('leads')} leads, {row.get('deals')} deals, "
+            f"{row.get('won')} won{_cohort_money(row.get('won_amounts'))}.")
+
+
+def _cohort_month_line(row: dict[str, Any]) -> str:
+    said = (f"- {row.get('month')}: {row.get('entered')} leads came in, {row.get('deals')} "
+            f"became deals, {row.get('won')} won")
+    for key, words in (("days_to_deal", "to the deal"), ("days_to_won", "to won")):
+        if row.get(key) is not None:
+            said += f", median {row[key]:g} days {words}"
+    return said + "."
+
+
+def _cohort_text(got: dict[str, Any], report: str) -> str:
+    """The words of one answer of ``GET /crm/reports/sources`` or ``/cohorts`` (CRX 5d).
+    Each number is the route's."""
+    window = "".join(f" {word} {got[key]}" for word, key in
+                     (("from", "date_from"), ("to", "date_to")) if got.get(key))
+    only = (got.get("pipeline") or {}).get("name")
+    head = "Leads by source" if report == "sources" else "Leads by month"
+    lines = [f"{head}{f' of {data(only)}' if only else ''}{window or ' for all dates'}. "
+             f"A day is a day in {got.get('zone')}. {_FUNNEL_NOTE}"]
+    if report == "sources":
+        if got.get("touch"):
+            lines.append("The source of a lead is the one of its last web form, when that form has one."
+                         if got["touch"] == "latest" else "The source of a lead is its source field.")
+        rows = [r for r in got.get("rows") or [] if isinstance(r, dict)]
+        lines.extend(_cohort_source_line(
+            r, "No source" if r.get("key") == "none" else data(r.get("name")))
+            for r in rows[:_COHORT_ROWS])
+        if len(rows) > _COHORT_ROWS:
+            lines.append(f"- And {len(rows) - _COHORT_ROWS} more sources.")
+        if rows:
+            lines.append(_cohort_source_line(got.get("total") or {}, "All sources"))
+            lines.append("Won is the deals in a Won stage now. Never add two currencies.")
+    else:
+        rows = [r for r in got.get("months") or [] if isinstance(r, dict)]
+        lines.extend(_cohort_month_line(r) for r in rows[:_COHORT_ROWS])
+        if len(rows) > _COHORT_ROWS:
+            lines.append(f"- And {len(rows) - _COHORT_ROWS} earlier months.")
+    if not rows:
+        lines.append("No lead came in during these dates.")
+    if int(got.get("undated") or 0):
+        lines.append(f"{got['undated']} with no entry date.")
+    return "\n".join(lines)
+
+
+async def _cohort_answer(by: str, pipeline: str, asked: dict[str, str], chain: bool,
+                         recorded_only: bool) -> str:
+    """The answer of ``crm_funnel`` with ``by`` (CRX 5d). Each input that did not count
+    has a line."""
+    found = _COHORT_READS.get(" ".join(str(by).split()).casefold())
+    if found is None:
+        return ("crm_funnel takes by='source', by='latest source' or by='month'. "
+                "Nothing was read.")
+    report, params = found[0], dict(found[1])
+    key = " ".join(str(pipeline or "").split()).casefold()
+    if key not in _FUNNEL_LEADS_WORDS or key.startswith("default"):
+        params["pipeline"], _chain, refusal = await _funnel_pipeline(pipeline, True)
+        if refusal:
+            return refusal
+    params.update({k: v for k, v in asked.items() if k != "source" or report == "cohorts"})
+    try:
+        got = await _get("/crm/reports/sources" if report == "sources"
+                         else "/crm/reports/cohorts", params)
+    except GatewayRefusal as refused:
+        if refused.status == 404:
+            return _COHORTS_OFF
+        if refused.status == 409:
+            return _FUNNEL_MIRROR
+        if refused.status == 422:
+            return f"The read refused the question: {data(refused.detail)}. Nothing was read."
+        raise
+    got = got if isinstance(got, dict) else {}
+    lines = [_cohort_text(got, report)]
+    if report == "sources" and "source" in asked:
+        lines.append("source did not count: this report shows each source.")
+    if params.get("touch") and not got.get("touch"):
+        lines.append("'latest source' did not count: this organization keeps no source of a form, "
+                     "so this is the source field of each lead.")
+    if not chain:
+        lines.append("chain=false did not count: this report always goes on to the deals.")
+    if recorded_only:
+        lines.append("recorded_only did not count: the estimates are in these numbers.")
+    return "\n".join(lines)
+
+
 @_annotate_risk(read_only=True, idempotent=True, open_world=False)
 async def crm_funnel(
     pipeline: str = "leads",
@@ -8649,6 +8757,7 @@ async def crm_funnel(
     source: str = "",
     owner: str = "",
     recorded_only: bool = False,
+    by: str = "",
 ) -> str:
     """Where records drop off, step by step: the leads, or the deals of one pipeline, or
     the leads chained into the deals that they became. Use it for "where do website leads
@@ -8658,14 +8767,23 @@ async def crm_funnel(
     default lead list. ``chain`` (default true) goes on from a lead pipeline into its deal
     pipeline. ``date_from`` and ``date_to`` are YYYY-MM-DD, both inclusive, on the day that
     a record entered. ``source`` is a lead source such as "Website". ``owner`` is an email
-    address, or "me". ``recorded_only`` leaves out the estimates. Say each number as the
-    answer gives it."""
+    address, or "me". ``recorded_only`` leaves out the estimates. ``by`` gives another
+    report: "source" for "which source pays?" with the won amounts, "latest source" for
+    the last form of each lead, or "month" for the leads of each month. Say each number
+    as the answer gives it."""
     mode = await _get("/crm/mode")
     mode = mode if isinstance(mode, dict) else {}
     if mode.get("mode") == "mirror":
         return _FUNNEL_MIRROR
     if mode.get("funnel") is not True:
         return _FUNNEL_OFF
+    if str(by or "").strip():
+        if mode.get("cohorts") is not True:
+            return _COHORTS_OFF
+        return await _cohort_answer(by, pipeline, {
+            key: str(value).strip() for key, value in (
+                ("from", date_from), ("to", date_to), ("source", source), ("owner", owner))
+            if str(value or "").strip()}, bool(chain), bool(recorded_only))
     picked, chained, refusal = await _funnel_pipeline(pipeline, bool(chain))
     if refusal:
         return refusal

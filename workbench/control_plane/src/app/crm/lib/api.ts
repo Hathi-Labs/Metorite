@@ -26,6 +26,7 @@ import type {
   PlanList,
 } from "./fieldMap";
 import type { CrmOwner } from "./filterBar";
+import type { FunnelChoices, SavedFunnel } from "./savedFunnels";
 import type { SavedView, SavedViewBody, ViewEntity } from "./savedViews";
 import type { SyncHealth, SyncHold } from "./syncHealth";
 import type { SourceLabels } from "./views";
@@ -50,6 +51,14 @@ import { funnelParams, type FunnelDropped, type FunnelQuery, type FunnelReportV2
 import type { CumulativeReport, FlowPick, FlowRecords, FlowReport } from "./flow";
 import type { Journey, JourneyEntity } from "./journey";
 import type { StageTimeBody, StageTimeQuery } from "./stageTime";
+import {
+  reportParams,
+  type MonthsReport,
+  type ReportDates,
+  type ReportRecords,
+  type SourcesReport,
+  type Touch,
+} from "./leadReports";
 import type { RecordCounts, ResetThen } from "./setup";
 import type { ResetResult } from "./startOver";
 import type {
@@ -638,6 +647,30 @@ export function getFlowRecords(query: FunnelQuery, pick: FlowPick, page = 1, sig
   return call<FlowRecords>(`/reports/${path}/records?${funnelParams(query, { ...pick.ask, page })}`, { signal });
 }
 
+// ── "Leads by month" and "Which source pays" (CRX 5d, task 6126) ──────────
+// `GET /crm/reports/cohorts` and `/sources`, each with its `/records`. Behind
+// `CRM_COHORTS_ORGS`.
+
+export function getLeadsByMonth(dates: ReportDates): Promise<MonthsReport> {
+  return call<MonthsReport>(`/reports/cohorts${reportParams(dates)}`);
+}
+
+export function getLeadsByMonthRecords(
+  asked: ReportDates & { month: string; what: string; page: number },
+): Promise<ReportRecords> {
+  return call<ReportRecords>(`/reports/cohorts/records${reportParams(asked)}`);
+}
+
+export function getSources(asked: ReportDates & { touch: Touch }): Promise<SourcesReport> {
+  return call<SourcesReport>(`/reports/sources${reportParams(asked)}`);
+}
+
+export function getSourceRecords(
+  asked: ReportDates & { touch: Touch; source: string; what: string; page: number },
+): Promise<ReportRecords> {
+  return call<ReportRecords>(`/reports/sources/records${reportParams(asked)}`);
+}
+
 /** The journey of one lead or deal (CRX 5a, task 6105). Behind `CRM_JOURNEY_STRIP_ORGS`. */
 export function getJourney(entity: JourneyEntity, id: string): Promise<Journey> {
   return call<Journey>(`/${entity}/${encodeURIComponent(id)}/journey`);
@@ -861,6 +894,8 @@ export type CrmModeBody = {
    * funnel of drop-offs. Each other CRM leaves it out.
    */
   funnel?: boolean;
+  /** CRX 5e: true when `CRM_SAVED_FUNNELS_ORGS` lets this Native org save a funnel and pin it. */
+  saved_funnels?: boolean;
   /**
    * CRX 6a (task 2735): true when `CRM_IMPORT_ORGS` lets an admin of this Native
    * CRM import a file. Each other CRM leaves it out.
@@ -876,6 +911,11 @@ export type CrmModeBody = {
    * charts under the funnel. Each other CRM leaves it out.
    */
   flow?: boolean;
+  /**
+   * CRX 5d (task 6126): true when `CRM_COHORTS_ORGS` gives this Native org "Leads by
+   * month" and "Which source pays". Each other CRM leaves it out.
+   */
+  cohorts?: boolean;
   /**
    * CRX 5a (task 6105): true when `CRM_JOURNEY_STRIP_ORGS` gives this Native org the
    * journey strip of a record. Each other CRM leaves it out.
@@ -1370,6 +1410,36 @@ export function createView(body: SavedViewBody): Promise<SavedView> {
 
 export function patchView(id: string, body: Partial<SavedViewBody>): Promise<SavedView> {
   return call<SavedView>(`/views/${id}`, { method: "PATCH", body: JSON.stringify(body) });
+}
+
+// The saved funnels (CRX 5e): a view of the entity `funnel`. Behind `CRM_SAVED_FUNNELS_ORGS`.
+
+/** With `pinned`, the ones on this member's CRM Home only. */
+export function listFunnels(pinned = false): Promise<SavedFunnel[]> {
+  return call<SavedFunnel[]>(`/views?entity=funnel${pinned ? "&pinned=true" : ""}`);
+}
+
+export function createFunnel(name: string, shared: boolean, filters: FunnelChoices): Promise<SavedFunnel> {
+  return call<SavedFunnel>("/views", {
+    method: "POST",
+    body: JSON.stringify({ entity: "funnel", name, shared, filters }),
+  });
+}
+
+export function patchFunnel(
+  id: string,
+  body: { name?: string; shared?: boolean; filters?: FunnelChoices },
+): Promise<SavedFunnel> {
+  return call<SavedFunnel>(`/views/${id}`, { method: "PATCH", body: JSON.stringify(body) });
+}
+
+/** Put a saved funnel on this member's CRM Home. */
+export function pinFunnel(id: string): Promise<SavedFunnel> {
+  return call<SavedFunnel>(`/views/${id}/pin`, { method: "PUT" });
+}
+
+export function unpinFunnel(id: string): Promise<SavedFunnel> {
+  return call<SavedFunnel>(`/views/${id}/pin`, { method: "DELETE" });
 }
 
 export function deleteView(id: string): Promise<{ deleted: string }> {

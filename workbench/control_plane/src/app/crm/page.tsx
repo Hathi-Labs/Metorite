@@ -78,6 +78,7 @@ import ConversionStrip from "./components/ConversionStrip";
 import { stripDealPipeline } from "./lib/funnelStrip";
 import StageTime from "./components/StageTime";
 import FunnelScreen from "./components/FunnelScreen";
+import LeadReports from "./components/LeadReports";
 import Reports from "./components/Reports";
 import RecordSheet from "./components/RecordSheet";
 import ModuleList from "./components/ModuleList";
@@ -199,6 +200,8 @@ import {
   useFlowFlag,
   useFunnelFlag,
   useImportFlag,
+  useLeadReportsFlag,
+  useSavedFunnelsFlag,
   useJourneyFlag,
   useBinLeft,
   useRecycleFlag,
@@ -305,11 +308,15 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   const [importEntity, setImportEntity] = useState<ImportEntity>("leads");
   // CRX 5c (task 6113): the flow charts under the funnel. Native and `CRM_FLOW_ORGS` on.
   const flowFlag = useFlowFlag(ctx.mode === "native");
+  // CRX 5e: a funnel with a name, and its pin on the CRM Home.
+  const savedFunnelsFlag = useSavedFunnelsFlag(ctx.mode === "native");
   // CRX 5a (task 6105): the journey strip on a lead and a deal. The server says it for a
   // Native CRM on `CRM_JOURNEY_STRIP_ORGS` only, so `ctx.mode` adds nothing (see `labels`).
   const journeyFlag = useJourneyFlag(true);
   // CRX 5b (task 6112): the time-in-stage card of the Reports tab.
   const stageTimeFlag = useStageTimeFlag(true);
+  // CRX 5d (task 6126): "Leads by month" and "Which source pays", under the Funnel.
+  const leadReportsFlag = useLeadReportsFlag(ctx.mode === "native");
   const canMakeModule = makeModuleOffered({ mode: ctx.mode, flag: modulesFlag, isAdmin: ctx.isAdmin });
   const [makingModule, setMakingModule] = useState(false);
   const [makingRecord, setMakingRecord] = useState(false);
@@ -1539,7 +1546,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
               }}
               notice={reportNotice}
               stageTime={stageTimeFlag ? <StageTime pipelineId={reportPipeline} /> : null}
-              funnelScreen={funnelFlag ? <FunnelScreen pipelines={pipelines} pipelineId={reportPipeline} reloadToken={funnelReload} flow={flowFlag} /> : null}
+              funnelScreen={funnelFlag ? <FunnelScreen pipelines={pipelines} pipelineId={reportPipeline} reloadToken={funnelReload} flow={flowFlag} saved={savedFunnelsFlag ? { id: view.funnelId ?? null, isAdmin: ctx.isAdmin, me: access.email || null, onOpen: (id) => go({ ...view, funnelId: id }) } : null} /> : null}
+              leadReports={leadReportsFlag ? <LeadReports reloadToken={funnelReload} /> : null}
             />
           ) : view.tab === "forms" ? (
             // CRM-FORMS-UI (task 4934): its own loads and writes, through `FormsApi`.

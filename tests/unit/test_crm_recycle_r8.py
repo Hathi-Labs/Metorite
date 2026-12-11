@@ -26,6 +26,7 @@ pass. The mutations that turn this file red are in the pull request.
 # ruff: noqa: F811 - the fixtures come in by import and are used as arguments
 from __future__ import annotations
 
+import asyncio
 import json
 import random
 import subprocess
@@ -451,6 +452,55 @@ async def test_r8_a_touch_in_an_old_bin_row_does_not_come_back(ns, app_engine) -
             await _back(ns, o, gone)
             assert _row(ns, "crm_deals", deal)["first_touch"] == touch
             assert _row(ns, "crm_deals", deal)["lead_id"] == lead
+
+
+async def test_r8_a_note_in_flight_waits_and_is_kept(ns, app_engine) -> None:
+    """A note that another session writes just before the delete is in the bin.
+    Mutation: `lock=binned` out of `records.delete_record`."""
+    o = ns.org_a
+    lead = _make(ns, o, "crm_leads")
+    with ns.admin_engine.connect() as c:
+        tx = c.begin()
+        c.execute(text("INSERT INTO crm_activities (organization_id, lead_id, type, created_by) "
+                       "VALUES (CAST(:o AS uuid), CAST(:l AS uuid), 'note', 'x')"),
+                  {"o": o, "l": lead})
+        going = asyncio.ensure_future(_call(ns, _admin(o), "DELETE", f"/crm/leads/{lead}"))
+        # Until the delete waits for a lock, or it is done.
+        for _ in range(200):
+            if going.done() or _scalar(ns, "SELECT count(*) FROM pg_locks l JOIN "
+                                           "pg_stat_activity a USING (pid) WHERE NOT l.granted "
+                                           "AND a.datname = current_database()"):
+                break
+            await asyncio.sleep(0.05)
+        tx.commit()
+        r = await asyncio.wait_for(going, 60)
+    assert r.status_code == 200, r.text
+    assert _scalar(ns, "SELECT timeline_count FROM crm_deleted_records") == 1
+
+
+@pytest.mark.parametrize("broken", [
+    "record = '[1]'", "record = '\"x\"'", "pairs = '[{\"deal_id\": \"x\"}]'", "pairs = '[1]'",
+    "links = '[1]'", "timeline = '{}'"])
+async def test_r8_a_broken_row_gives_409(ns, app_engine, broken) -> None:
+    """Mutations: a narrower `except` in `restore_in`."""
+    o = ns.org_a
+    lead = _make(ns, o, "crm_leads")
+    entry = await _delete(ns, o, "leads", lead)
+    _run(ns, f"UPDATE crm_deleted_records SET {broken}")
+    r = await _call(ns, _admin(o), "POST", f"{BIN}/{entry}/restore")
+    assert r.status_code == 409, r.text
+    assert _row(ns, "crm_leads", lead) is None and _bin(ns, o) == 1
+
+
+async def test_r8_a_record_comes_back_to_the_org_of_the_caller(ns, app_engine) -> None:
+    """Mutation: no `organization_id` in `_plan`."""
+    o = ns.org_a
+    lead = _make(ns, o, "crm_leads")
+    entry = await _delete(ns, o, "leads", lead)
+    _run(ns, "UPDATE crm_deleted_records SET record = record || "
+             "jsonb_build_object('organization_id', CAST(:b AS text))", b=ns.org_b)
+    await _back(ns, o, entry)
+    assert _row(ns, "crm_leads", lead)["organization_id"] == o
 
 
 # ── 5. Nothing sees it ──────────────────────────────────────────────────────

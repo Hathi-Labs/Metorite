@@ -614,7 +614,7 @@ recorded says so in words. No slice needs a migration. A slice that finds that i
 | 5a. The journey strip. Task 6105 | HIGH | `CRM_JOURNEY_STRIP_ORGS` | 4c |
 | 5b. Time in stage. Task 6112 | STANDARD | `CRM_STAGE_TIME_ORGS` | 5a |
 | 5c. The flow chart and the cumulative flow. Task 6113 | HIGH | `CRM_FLOW_ORGS` | 4d |
-| 5d. Cohorts and source to revenue | HIGH | `CRM_FLOW_ORGS` | 5c, 2a, 2b |
+| 5d. Cohorts and source to revenue. Task 6126 | HIGH | `CRM_COHORTS_ORGS` | 4d, 2a, 2b |
 | 5e. Saved funnels on the CRM Home | STANDARD | `CRM_SAVED_FUNNELS_ORGS` | 4d |
 | 5f. The CRM reads for the chat's scripts | HIGH | `SANDBOX_DOOR_ORGS` (exists) | 4c, 5a |
 
@@ -628,7 +628,7 @@ recorded says so in words. No slice needs a migration. A slice that finds that i
 - **Must not:** write to the log, compute a time in the browser, or show a record that the access rule hides.
 - **Fences:** `test_crm_journey_strip_r8.py` (R8), `test_crm_journey_tool.py`, `crmJourney.test.ts`.
 - **Done when:** a made-up deal that came from a lead shows one line of stages. The lead shows the same line.
-- **Not built:** the first touch and the mail counts of the picture (5d reads the touch), and the median (5b).
+- **Not built:** the mail counts of the picture, and the median (5b). 5d adds the first touch.
 - **Owner question, with the default:** show one visit for each time that a deal goes back to a stage? Default: yes.
 
 ### 5b. Time in stage. Task 6112. STANDARD. BUILT 2026-12-11 (branch `crm-stage-time`, awaiting merge)
@@ -656,7 +656,7 @@ recorded says so in words. No slice needs a migration. A slice that finds that i
 - **Done when:** the two charts match a hand count on a seeded org, at 1280 and at 390 px.
 - **Owner question, with the default:** weeks or months? Default: weeks up to 26, then months.
 
-### 5d. Cohorts and source to revenue. HIGH, R8 (money)
+### 5d. Cohorts and source to revenue. Task 6126. HIGH, R8 (money). BUILT 2026-12-11 (branch `crm-cohorts`, awaiting merge)
 - **Why:** "Which source pays?" has no answer.
 - **A member can then:** read, for each month of entry, how many became a deal and were won, and after how long. And for each source: leads, deals, won and the won amount.
 - **Today:** 2a stores the first and the latest touch. 2b groups the sources. `reports.MoneyTotals` never adds two currencies.
@@ -664,9 +664,15 @@ recorded says so in words. No slice needs a migration. A slice that finds that i
 - **Fence:** `test_crm_cohorts_r8.py` (new): the won amount equals the Win/loss report for the same deals.
 - **Must not:** split the money of one deal over two touches, or add two currencies.
 - **Done when:** the totals of the sources equal the totals of all leads, with "No source" as one row.
+- **Built:** `routes/crm/cohorts.py`, and its module docstring owns the rules. `LeadReports.tsx` draws two cards under the Funnel: "Leads by month" and "Which source pays". Each card reads when it comes into view. A press on a number opens its records, 50 a page. The flag is `CRM_COHORTS_ORGS`, and an org needs `CRM_FUNNEL_ORGS` too. It did not wait for 5c, because it shares no code with the chart.
+- **All the leads.** With no `pipeline`, the two reads count each lead of the CRM, and a deal in any pipeline counts. A deal with no lead has its own source, and it adds no lead.
+- **Won has two meanings.** A month follows 4c: the lead once reached Won. A source follows Win/loss: the deal is in a Won stage now, because only that deal has won money.
+- **The touch.** The first touch is `lead_source`. The latest touch is the tag of the last web form, when a later form has one. A form with no tag changes nothing. The switch says "Source" and "Last form", and it hides off `CRM_TOUCH_ORGS`.
+- **Chat:** `crm_funnel` takes `by`: "source", "latest source" or "month". It refuses when `GET /crm/mode` has no `cohorts`.
+- **Not built:** a source from a `utm_source` with no tag, and a picker of the pipeline on the cards.
 - **Owner question, with the default:** which touch opens first? Default: the first touch.
 
-### 5e. Saved funnels on the CRM Home. STANDARD
+### 5e. Saved funnels on the CRM Home. STANDARD. BUILT 2026-12-11 (branch `crm-saved-funnels`, awaiting merge)
 - **Why:** The owner picks the same pipeline, dates and source each Monday.
 - **A member can then:** save a funnel with a name, share it, and pin it to the CRM Home as a tile with its numbers.
 - **Today:** `crm_views` saves a list for a core entity or a module. Its `filters` is JSON. A tile of the Home has its own read (`home.py`).
@@ -674,15 +680,23 @@ recorded says so in words. No slice needs a migration. A slice that finds that i
 - **Files:** `views.py`, `home.py`, `FunnelScreen.tsx`, `lib/crmHome.ts`.
 - **Must not:** store a number, or show a shared funnel to a member with no CRM access.
 - **Done when:** a saved funnel opens with each choice back, and its tile shows the numbers of the screen.
+- **Built as:** the rules are in `routes/crm/saved_funnels.py`, and `views.py` keeps the routes. A migration was needed: the CHECK of `crm_views.entity` refused the word, and a pin needs a place (`crm_views.pinned_by`). Two routes are new: `PUT` and `DELETE /crm/views/{id}/pin`. A dark org gets the 422 of an unknown entity.
+- **The range is a word,** such as "Last 90 days", so a saved funnel moves with the day. `GET /crm/home` does not change: the Home reads `/crm/views?entity=funnel&pinned=true`. Each tile reads 4c when it comes into view, one tile after the other.
+- **A replay of the ladder is safe.** 287 keeps a CHECK that takes a module already, so it never removes `funnel`. The ledger applies the edited 287 one more time, and it changes nothing.
+- **A part that is gone** is said in words (`problems` of the list): the pipeline, the owner or the source group. With no pipeline, the screen shows no funnel.
+- **Fences:** `test_crm_saved_funnels_r8.py` (R8), `crmSavedFunnels.test.ts`.
+- **Not built:** a chat tool. The chat lists no saved funnel.
 - **Owner question, with the default:** how many pins? Default: 4 for each member.
 
-### 5f. The CRM reads for the chat's scripts. HIGH (the door)
+### 5f. The CRM reads for the chat's scripts. HIGH (the door), R8. BUILT 2026-12-11 (branch `crm-door-reads`, awaiting merge)
 - **Why:** A question that no report answers needs a script. The script can read records now, and not these reports.
 - **A member can then:** ask "which of our lost deals stayed over 30 days in Proposal?", and the chat writes a script that answers it.
-- **Today:** 30 CRM reads are on the sandbox door (`sandbox=True` in `app_manifests/crm.py`, SBX-2). The funnel of 4c, the lead pipelines, the journey routes of 5a and the aggregate route are not. The two timelines are on it (SBX-2b-1), and their first page holds the journey of 5a. So a script reads that journey now, and the numbers of 5b in it. The list is pinned by hand (`agent_sandbox.md` §12.2).
-- **Change:** add those four reads to the list. The journey row of 5a is class X now, and it becomes A. The `off_door` reasons of the MCP door stay: MCP-P2a owns them.
+- **Before:** 34 CRM reads were on the sandbox door (`sandbox=True` in `app_manifests/crm.py`, SBX-2 and SBX-2b-1). The funnel of 4c, the lead pipelines, the journey routes of 5a and the aggregate route were not. The list is pinned by hand (`agent_sandbox.md` §12.2).
+- **Change:** six rows join the list: the funnel, the list of one drop, the lead pipelines, the two journeys and the aggregate. So 40 CRM reads are on it. The journey rows and the list of a drop go from class X to A. The `off_door` reasons of the MCP door stay: MCP-P2a owns them.
+- **The aggregate writes nothing for a script:** for a person, a text filter keeps its spellings as a fact of the org. A door call skips that, and it takes no long read.
+- **Dark:** each read keeps its own flag. An org off `CRM_FUNNEL_ORGS` or `CRM_JOURNEY_STRIP_ORGS` gets 404 at the door too.
 - **Must not:** open a write, a setup read or a mail body. Each read keeps the access rule of the member who asks.
-- **Fence:** the pinned list of SBX-2, and `test_crm_ui_actions.py`.
+- **Fences:** `test_crm_door_reads_r8.py` (R8), the pinned list of SBX-2 (`test_sandbox_routes_coverage.py`), and `test_crm_ui_actions.py`.
 - **Done when:** a script on the dev stack reads a journey as the member, and gets 403 as a member with no CRM access.
 - **Owner question, with the default:** open it for which organizations? Default: none until the owner flips `SANDBOX_DOOR_ORGS`.
 

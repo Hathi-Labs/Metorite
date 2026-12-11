@@ -55,6 +55,10 @@ They follow ``funnel.py``. Each one has a test in
    and pipeline (``stage_time.py``), and the warning days that it passed. Only
    a ``recorded`` time passes a limit: an estimate cannot say it. Fence: ``test_crm_stage_time_r8.py``.
 
+7. **The first touch** (rung 5d). ``first_touch`` says where the lead came from,
+   or the deal that a form made, in the words of ``touch.py``. It shows for an
+   org on ``CRM_TOUCH_ORGS`` only. It is no stage, so it has no time.
+
 Fences: ``tests/unit/test_crm_journey_strip_r8.py`` (R8).
 """
 
@@ -89,6 +93,7 @@ from gateway.routes.crm.pipeline import (
     STAGE_LOG_MOST,
     stage_log,
 )
+from gateway.routes.crm.touch import first_of
 from pydantic import BaseModel, Field
 
 RECORDED, ESTIMATED, UNKNOWN = "recorded", "estimated", "unknown"
@@ -164,6 +169,15 @@ class JourneyItem(BaseModel):
     past_limit_days: int | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
+class JourneyTouch(BaseModel):
+    """The first touch of the journey (``touch.py``). It is outside text."""
+
+    #: The touch in plain words, such as "Contact us form, google-ads".
+    words: str
+    #: When it was, or null.
+    at: str | None
+
+
 class Journey(BaseModel):
     """``GET /crm/leads/{id}/journey`` and ``GET /crm/deals/{id}/journey``."""
 
@@ -173,6 +187,11 @@ class Journey(BaseModel):
     deal: JourneyRecord | None
     #: In order, the oldest first.
     items: list[JourneyItem]
+    #: Where the lead, or the deal of a form, came from (rung 5d). An org off
+    #: ``CRM_TOUCH_ORGS`` and a record with no touch leave it OUT.
+    first_touch: JourneyTouch | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
 
 
 # ── The stages that one record visited ──────────────────────────────────────
@@ -424,10 +443,12 @@ async def journey_of(db: Any, entity: Entity, record_id: str) -> Journey:
     if items and items[-1].now and stage_time_allowed(current_tenant()):
         # Only the record of the last half can be in a stage now.
         await _usual(db, items[-1], *((DEALS, deal) if deal is not None else (LEADS, lead)))
+    touched = await first_of(db, current_tenant(), lead if lead is not None else deal)
     return Journey(
         lead=JourneyRecord(id=str(lead.id), name=lead.lead_name or "") if lead else None,
         deal=JourneyRecord(id=str(deal.id), name=deal.name or "") if deal else None,
         items=items,
+        first_touch=JourneyTouch(words=touched[0], at=touched[1]) if touched else None,
     )
 
 

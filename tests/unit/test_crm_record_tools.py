@@ -185,11 +185,11 @@ def test_the_csv_export_is_class_x() -> None:
     passes through the model. Mutation: a chat tool on a CSV row -> red."""
     from acb_common.app_manifests.crm import CRM
 
-    rows = [r for r in CRM.routes if r.path.endswith(".csv")
-            and r.path.startswith("/crm/export/")]
-    assert len(rows) == 4
-    for row in rows:
-        assert row.cls == "X" and not row.tool and "make_document" in row.reason, row
+    rows = [r for r in CRM.routes if r.path.endswith(".csv")]
+    exports = [r for r in rows if r.path.startswith("/crm/export/")]
+    assert len(exports) == 4 and len(rows) > 4
+    assert all(r.cls == "X" and not r.tool for r in rows), rows
+    assert all("make_document" in r.reason for r in exports), exports
 
 
 # ── The record delete ───────────────────────────────────────────────────────

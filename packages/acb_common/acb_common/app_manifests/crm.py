@@ -62,6 +62,11 @@ _VIEW = (
     "MCP-P2a decides this row."
 )
 
+_FUNNEL_PIN = (
+    "CRX 5e: a pin puts a saved funnel on the CRM Home of the member who looks at "
+    "it. It is a choice of the screen, and it changes no CRM data."
+)
+
 #: §19.11: the connection to Zoho, the sync, the import, the cutover and the reset.
 _CONNECTION = (
     "§19.11: connect, sync, import, cut over and reset are not for an outside "
@@ -188,23 +193,16 @@ _OWN_MODULES = (
     "the delete of a record have none yet, and the slice that adds one moves the row."
 )
 
-#: CRX 4c (task 6059): the dark funnel of drop-offs, behind CRM_FUNNEL_ORGS.
-#: CRX 4f: the answer has the chat tool ``crm_funnel``. The list of the records of a drop is
-#: for the screen, and the chat says the numbers only.
-_FUNNEL = (
-    "CRX 4c: the dark list of the records that stopped at one step (crm_complete.md §7). "
-    "The screen opens it. The chat tool crm_funnel says the numbers of the funnel and "
-    "reads no record of a drop."
-)
 #: CRX 5c (task 6113): the dark flow charts, behind CRM_FLOW_ORGS.
 _FLOW = (
     "CRX 5c: the dark flow chart and the cumulative flow, for the Reports tab (crm_complete.md "
     "§7a). The chat says the numbers of the same cohort through crm_funnel."
 )
-#: CRX 5a (task 6105): the dark journey strip, behind CRM_JOURNEY_STRIP_ORGS.
-_JOURNEY = (
-    "CRX 5a: the dark journey of one record, for the strip on its page (crm_complete.md "
-    "§7a). The chat says it through get_timeline, whose first page holds the same journey."
+#: CRX 5d (task 6126): the records behind one number, behind CRM_COHORTS_ORGS.
+_COHORTS = (
+    "CRX 5d: the dark list of the records behind one number of Leads by month or of Which "
+    "source pays (crm_complete.md §7a). The screen opens it. The chat tool crm_funnel says "
+    "the numbers of the two reports and reads no record of them."
 )
 #: CRX 2b (task 6056): the value groups of a field, behind CRM_VALUE_GROUPS_ORGS.
 #: An approved group changes each count of the company, so an admin sets it up
@@ -244,7 +242,10 @@ CRM = App(
         # SBX-2b-1 (task 6104): the member's own mail, counted at the door.
         Route("GET", "/crm/leads/{record_id}/timeline", "get_timeline", "A",
               off_door=_DOOR_READ, sandbox=True),
-        Route("GET", "/crm/leads/{record_id}/journey", "", "X", reason=_JOURNEY),
+        # CRX 5f (task 6105 built the route): the chat reads the same journey
+        # through get_timeline, whose handler runs the one function ``journey_of``.
+        Route("GET", "/crm/leads/{record_id}/journey", "get_timeline", "A",
+              off_door=_DOOR_READ, sandbox=True),
         Route("POST", "/crm/leads/{record_id}/activities", "log_activity", "B",
               off_door=_DOOR_WRITE, sandbox_write=True),
         Route("PATCH", "/crm/leads/{record_id}", "crm_update_record", "B", off_door=_DOOR_WRITE,
@@ -262,7 +263,8 @@ CRM = App(
         # SBX-2b-1 (task 6104): the member's own mail, counted at the door.
         Route("GET", "/crm/deals/{record_id}/timeline", "get_timeline", "A",
               off_door=_DOOR_READ, sandbox=True),
-        Route("GET", "/crm/deals/{record_id}/journey", "", "X", reason=_JOURNEY),
+        Route("GET", "/crm/deals/{record_id}/journey", "get_timeline", "A",
+              off_door=_DOOR_READ, sandbox=True),
         Route("POST", "/crm/deals/{record_id}/activities", "log_activity", "B",
               off_door=_DOOR_WRITE, sandbox_write=True),
         Route("PATCH", "/crm/deals/{record_id}", "crm_update_record", "B", off_door=_DOOR_WRITE,
@@ -411,16 +413,25 @@ CRM = App(
         Route("GET", "/crm/reports/owners", "crm_report", "A", off_door=_DOOR_READ, sandbox=True),
         # CRM-M3f (task 2046): the leads and conversions of each lead pipeline.
         # The chat reads it through the `lead-pipelines` kind of crm_report.
-        Route("GET", "/crm/reports/lead-pipelines", "crm_report", "A", off_door=_DOOR_READ),
+        Route("GET", "/crm/reports/lead-pipelines", "crm_report", "A",
+              off_door=_DOOR_READ, sandbox=True),
         # CRX 4c (task 6059), dark behind CRM_FUNNEL_ORGS. 4f gives the first row a tool.
-        # It is not on the sandbox door: that list is pinned by hand (agent_sandbox.md §12.2).
-        Route("GET", "/crm/reports/funnel/v2", "crm_funnel", "A", off_door=_DOOR_READ),
-        Route("GET", "/crm/reports/funnel/v2/dropped", "", "X", reason=_FUNNEL),
+        # The list of the records of a drop reads the cohort of the first row, so the
+        # chat says its numbers through crm_funnel. A script of 5f reads its names.
+        Route("GET", "/crm/reports/funnel/v2", "crm_funnel", "A", off_door=_DOOR_READ,
+              sandbox=True),
+        Route("GET", "/crm/reports/funnel/v2/dropped", "crm_funnel", "A",
+              off_door=_DOOR_READ, sandbox=True),
         # CRX 5c (task 6113), dark behind CRM_FLOW_ORGS.
         Route("GET", "/crm/reports/flow", "", "X", reason=_FLOW),
         Route("GET", "/crm/reports/flow/records", "", "X", reason=_FLOW),
         Route("GET", "/crm/reports/cumulative", "", "X", reason=_FLOW),
         Route("GET", "/crm/reports/cumulative/records", "", "X", reason=_FLOW),
+        # CRX 5d (task 6126), dark behind CRM_COHORTS_ORGS too. The same chat tool.
+        Route("GET", "/crm/reports/cohorts", "crm_funnel", "A", off_door=_DOOR_READ),
+        Route("GET", "/crm/reports/cohorts/records", "", "X", reason=_COHORTS),
+        Route("GET", "/crm/reports/sources", "crm_funnel", "A", off_door=_DOOR_READ),
+        Route("GET", "/crm/reports/sources/records", "", "X", reason=_COHORTS),
         # AH-4 (task 5135, navigation_shell.md §4.6.9a rule 10): the CRM Home
         # read. The chat reads it through the `home` kind of crm_report.
         Route("GET", "/crm/home", "crm_report", "A", off_door=_DOOR_READ),
@@ -470,7 +481,9 @@ CRM = App(
         Route("PATCH", "/crm/modules/{module}/records/{record_id}",
               "crm_update_module_record", "B", off_door=_DOOR_WRITE, sandbox_write=True),
         # ── aggregate ──
-        Route("GET", "/crm/aggregate", "crm_aggregate", "A", off_door=_DOOR_READ),
+        # CRX 5f: a door call writes nothing (``aggregate.py``, ``_AT_THE_DOOR``).
+        Route("GET", "/crm/aggregate", "crm_aggregate", "A", off_door=_DOOR_READ,
+              sandbox=True),
         Route("GET", "/crm/aggregate/stage-dwell", "crm_stage_dwell", "A", off_door=_DOOR_READ,
               sandbox=True),
         # ── analysis ──
@@ -694,6 +707,8 @@ CRM = App(
         Route("POST", "/crm/views", "crm_edit_view", "B", off_door=_VIEW),
         Route("PATCH", "/crm/views/{view_id}", "crm_edit_view", "B", off_door=_VIEW),
         Route("DELETE", "/crm/views/{view_id}", "crm_delete_view", "C", off_door=_VIEW),
+        Route("PUT", "/crm/views/{view_id}/pin", "", "X", reason=_FUNNEL_PIN),
+        Route("DELETE", "/crm/views/{view_id}/pin", "", "X", reason=_FUNNEL_PIN),
     ),
 )
 

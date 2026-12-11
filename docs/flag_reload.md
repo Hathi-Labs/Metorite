@@ -751,6 +751,16 @@ They are `crm.lead.created`, `crm.deal.created`, `crm.deal.stage_changed`,
 `crm.deal.won` and `crm.deal.lost` (`crm_complete.md` §7 4b). The journey-log
 flag does not matter for them.
 
+`CRM_COHORTS_ORGS` turns on "Leads by month" and "Which source pays" in the CRM
+(`crm_complete.md` §7a, slice 5d). For each listed org, `GET /crm/reports/cohorts`
+and `/sources` answer, and `GET /crm/mode` says `cohorts`. An org needs
+`CRM_FUNNEL_ORGS` too. `*` lists every org, and the default is empty. Empty
+gives 404 on each of the four routes.
+
+Its one reader is `gateway.routes.crm.flags.cohorts_allowed`. Each request asks
+it, so a reload applies a change. The routes only read, so the flip is
+`enforcement-flip`.
+
 `CRM_CORE_FILTER_WORDS_ORGS` turns on the filter words of the core CRM lists
 (`crm_platform.md` §21, CRM-UI-1g, task 4622). For each listed org, the lists
 of leads, deals, contacts and organizations take `custom.<key>.has`,
@@ -980,6 +990,15 @@ records that the bin holds then still go after 30 days.
 Its one reader is `gateway.routes.crm.flags.recycle_bin_allowed`. Each delete and
 each route asks it. A reload applies a change. A name in the list spends nothing,
 so the flip is `enforcement-flip`.
+
+`CRM_SAVED_FUNNELS_ORGS` lets a member save a funnel of the CRM and pin it to the
+CRM Home (`crm_complete.md` §7a, slice 5e). For each listed org, `/crm/views` takes
+the entity `funnel`, and `GET /crm/mode` says `saved_funnels`. `*` lists every org,
+and the default is empty. Empty answers as before the slice. It acts only where
+`CRM_FUNNEL_ORGS` names the org too. A flip back deletes nothing.
+
+Its one reader is `gateway.routes.crm.flags.saved_funnels_allowed`. Each request
+asks it, so a reload applies a change. The flip is `enforcement-flip`.
 
 `CRM_STAGE_EDIT_ORGS` lets a CRM admin edit the stages of each deal pipeline
 (`crm_conversational.md` §8, CRM-M3c, task 2042). For each listed org, the board
