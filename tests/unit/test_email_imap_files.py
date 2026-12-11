@@ -424,8 +424,13 @@ def test_an_inline_file_moves_no_stored_ordinal(name) -> None:
     """The stored id is the dedupe key of migration 660. Mutation caught: an
     inline file that counts as an attachment gives a stored id to another
     file, and each synced mail gets a second row."""
+    def _parts(msg: Any) -> Any:
+        yield msg
+        for sub in msg.get_payload() if msg.is_multipart() else []:
+            yield from _parts(sub)
+
     parsed = imap_mod._parse_as_import(MAILS[name][0]().as_bytes())
-    parts = list(parsed.walk())
+    parts = list(_parts(parsed))
     before = [i for i, p in enumerate(parts)
               if "attachment" in str(p.get("Content-Disposition", ""))]
     assert [(f.place, f.index) for f in imap_mod._file_parts(parsed)] == [
