@@ -449,7 +449,15 @@ CODE = "quote-builder"
 
 
 def _code_first(world: Any, monkeypatch: Any, *, code_right: bool) -> None:
-    """Org A on code first. With *code_right*, each Studio member of org A writes code (D258)."""
+    """Org A on code first. With *code_right*, each Studio member of org A writes code (D258).
+
+    This world seeds no org role, so the resolver of ``feature:studio`` (``members_holding_studio``)
+    would answer no for each member. ``test_studio_code_right_r8.py`` holds that resolver. Here the
+    member holds Studio, and the code-right gate decides on the code setting alone."""
+    async def held(_user: Any) -> bool:
+        return True
+
+    monkeypatch.setattr(packages, "_studio_held", held)
     monkeypatch.setattr(get_settings(), "studio_code_first_orgs", world.a)
     monkeypatch.setattr(get_settings(), "studio_code_open_orgs", world.a if code_right else "")
 
