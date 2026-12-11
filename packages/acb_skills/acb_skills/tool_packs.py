@@ -459,6 +459,29 @@ No CRM agent exists to hand a task to.
   Say what it does in product words.
 """
 
+#: The rules of the ``crm-modules`` pack (CRX-1b, task 2734). Each tool that it names
+#: is a tool of this pack. Fence: ``test_crm_own_module_tools.py``.
+_CRM_MODULES_RULES = """MODULE TOOLS. You hold the tools of the modules that a company makes in the CRM.
+No CRM agent exists to hand a task to.
+- A module is a list of the company's own, with stages and fields, such as
+  "Event sign-ups". When the member asks for one, call crm_create_module now.
+  Choose its name, its stages and its fields yourself. The card is the question.
+  Say that stages and fields cannot be taken away later.
+- To put a person or a thing in a module, call crm_add_module_record with the
+  name of the module. crm_list_modules names the company's own modules as its own.
+- On a refusal, tell the member its words. Never name a tool to the member.
+"""
+
+#: "make a module for event sign-ups" and "add Asha to the Event sign-ups module".
+_MODULE_ACT = re.compile(
+    r"(?i)\b(?:make|build|create|set\s+up|add|need|want)\s+(?:me\s+|us\s+)?"
+    r"(?:a|an|another|one|new|my|our)(?:\s+[\w'\u2019-]+){0,3}?\s+(?:crm\s+)?modules?\b"
+)
+_MODULE_RECORD = re.compile(
+    r"(?i)\b(?:add|put|log|save|enter)\b[^.?!\n]{0,60}?\b(?:to|in|into)\s+(?:the\s+|my\s+|our\s+)?"
+    r"[\w'\u2019 -]{1,40}?\bmodule\b"
+)
+
 #: The member's words that load ``crm-forms`` by the act. ``_FORM_ACT`` is "make
 #: a", and, at most three words later, "form". ``_FORM_EDIT`` is a change of a
 #: question of a form ("add a question to the form"). ``_FORM_LIVE`` is an act on
@@ -2995,6 +3018,20 @@ PACKS: dict[str, Pack] = {
         words=_AGENT_REGISTRY_WORDS,
         delegation_refusal=_AGENT_REGISTRY_DELEGATION_REFUSED,
     ),
+    # CRX-1b (task 2734): the two module tools. DARK: no surface, not in FOLLOWS, and
+    # ``packs_on`` adds it only for an org on CRM_MODULES_ORGS. Off the flag, no tool, no
+    # pack and no word of it reaches a turn.
+    "crm-modules": Pack(
+        slug="crm-modules",
+        when="Load to make a module of the company's own in the CRM, or to add a record to one.",
+        rules=_CRM_MODULES_RULES,
+        references=(_MODULE_ACT, _MODULE_RECORD),
+        words=("crm module", "crm modules", "my own module", "our own module", "custom crm module"),
+        delegation_refusal=_CRM_DELEGATION_REFUSED,
+        quiet_on=("studio",),
+        handoff_swap=(_CRM_NO_AGENT_LINE, _CRM_NO_AGENT_LINE),
+        loader_route=_CRM_RECORDS_LOAD_LINE,
+    ),
 }
 
 # ── The pack tools that read outside text (task 2492) ───────────────────────
@@ -3246,8 +3283,10 @@ def owner_packs(owner: str) -> tuple[str, ...]:
 
     :data:`AGENTS_PACK` is not in it (FORGE-W4). A hand-off to its owner never
     holds its tools, so the pack changes no hand-off and no reach."""
+    # CRX-1b: the dark ``crm-modules`` pack is no part of the owner's set either. An org off the
+    # flag never holds it, so counting it would keep the CRM owner from being reached.
     return tuple(slug for slug in PACKS
-                 if is_pack(slug) and slug != AGENTS_PACK
+                 if is_pack(slug) and slug not in (AGENTS_PACK, MODULES_PACK)
                  and str(SKILL_FAMILIES[slug].get("owner")) == str(owner))
 
 
@@ -3385,6 +3424,20 @@ def _entries(raw: object) -> frozenset[str]:
     )
 
 
+#: The dark pack of the modules that a company makes (CRX-1b, task 2734).
+MODULES_PACK = "crm-modules"
+
+
+def _modules_on(settings: object, org_id: str) -> bool:
+    """True when the org is on CRM_MODULES_ORGS and on the CRM switch and list
+    (the gateway's ``flags.modules_allowed``). Reads the settings only."""
+    if getattr(settings, "crm_enabled", False) is not True:
+        return False
+    crm = _entries(getattr(settings, "crm_orgs", ""))
+    mods = _entries(getattr(settings, "crm_modules_orgs", ""))
+    return (ALL in crm or org_id in crm) and (ALL in mods or org_id in mods)
+
+
 def packs_on(org: object) -> frozenset[str]:
     """The pack slugs that are on for organization *org*. THE one reader.
 
@@ -3425,9 +3478,14 @@ def packs_on(org: object) -> frozenset[str]:
     if ALL not in orgs and org_id not in orgs:
         return frozenset()
     known = frozenset(slug for slug in PACKS if is_pack(slug)) - hidden_packs(org_id)
-    if ALL in slugs:
-        return known
-    return with_followers(known & slugs, org_id) & known
+    on = known if ALL in slugs else with_followers(known & slugs, org_id) & known
+    # CRX-1b: the dark ``crm-modules`` pack is on only where the org is on CRM_MODULES_ORGS
+    # and holds ``crm-records``. For any other org it is off, also under ``*``, so the
+    # set of such an org is the set of before.
+    on = on - {MODULES_PACK}
+    if "crm-records" in on and _modules_on(settings, org_id):
+        on = on | {MODULES_PACK}
+    return on
 
 
 def tool_search_on(org: object) -> bool:
@@ -4675,7 +4733,10 @@ CLOSES_WITH_ONE_PACK: frozenset[str] = frozenset({"crm-assistant"})
 def _handoff_closed(owner: str, held: Iterable[str]) -> bool:
     """True when a run that holds the packs *held* refuses a hand-off to *owner*."""
     packs, have = set(owner_packs(owner)), set(held)
-    return packs <= have or (owner in CLOSES_WITH_ONE_PACK and bool(packs & have))
+    # CRX-1b: the dark ``crm-modules`` pack is no part of ``owner_packs``, but a run that
+    # holds it holds the CRM tools of a write, so it closes the hand-off too.
+    own = packs | ({MODULES_PACK} if SKILL_FAMILIES[MODULES_PACK].get("owner") == owner else set())
+    return packs <= have or (owner in CLOSES_WITH_ONE_PACK and bool(own & have))
 
 
 def _loader_handoff_refusal(owner: str, held: Iterable[str]) -> str | None:

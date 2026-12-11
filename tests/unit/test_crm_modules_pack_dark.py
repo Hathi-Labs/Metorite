@@ -1,0 +1,117 @@
+"""The pack ``crm-modules`` is dark (CRX-1b, task 2734).
+
+With ``CRM_MODULES_ORGS`` off for the org, no tool, no pack and no word of the
+module tools reaches a turn. So the tool lists of every turn of the split
+matrix and of the specialists golden are the lists of main. The goldens
+``studio_split_matrix.json`` and ``specialists_retired_off.json`` stay as main
+wrote them, and their own tests (``test_studio_split_matrix.py``,
+``test_specialists_retired.py``) hold the code to them.
+
+Mutations this file catches (R7):
+
+* ``packs_on`` that returns the pack for an org off the flag, also under
+  ``TOOL_PACKS=*`` -> ``test_an_org_off_the_flag_never_gets_the_pack``;
+* a golden row that names the pack or one of its tools ->
+  ``test_no_golden_row_names_the_pack_or_its_tools``;
+* the member's words that load it with the flag off ->
+  ``test_the_words_load_nothing_with_the_flag_off``.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+from acb_common import get_settings
+from acb_skills import tool_packs as tp
+
+ORG = "0f0f0f0f-0000-4000-8000-0000000000a1"
+GOLDEN = Path(__file__).parent / "golden"
+TOOLS = ("crm_create_module", "crm_add_module_record")
+
+
+@pytest.fixture
+def box(monkeypatch: pytest.MonkeyPatch):
+    s = get_settings()
+    for name, value in (("tool_packs", "*"), ("tool_packs_orgs", "*"), ("crm_enabled", True),
+                        ("crm_orgs", "*"), ("crm_modules_orgs", "")):
+        monkeypatch.setattr(s, name, value, raising=False)
+    return s
+
+
+def test_an_org_off_the_flag_never_gets_the_pack(box, monkeypatch) -> None:
+    assert tp.MODULES_PACK not in tp.packs_on(ORG)
+    monkeypatch.setattr(box, "tool_packs", "crm-records,crm-forms,crm-modules")
+    assert tp.MODULES_PACK not in tp.packs_on(ORG)
+    monkeypatch.setattr(box, "crm_modules_orgs", "someone-else")
+    assert tp.MODULES_PACK not in tp.packs_on(ORG)
+    monkeypatch.setattr(box, "crm_enabled", False)
+    monkeypatch.setattr(box, "crm_modules_orgs", "*")
+    assert tp.MODULES_PACK not in tp.packs_on(ORG)
+
+
+def test_the_flag_turns_it_on_beside_the_crm_records_pack(box, monkeypatch) -> None:
+    monkeypatch.setattr(box, "crm_modules_orgs", ORG)
+    assert tp.MODULES_PACK in tp.packs_on(ORG)
+    assert tp.MODULES_PACK not in tp.packs_on("another-org")
+    monkeypatch.setattr(box, "tool_packs", "projects")  # no CRM pack: no module pack
+    assert tp.MODULES_PACK not in tp.packs_on(ORG)
+
+
+def test_the_set_of_an_org_off_the_flag_is_the_set_of_before(box) -> None:
+    assert tp.packs_on(ORG) == frozenset(p for p in tp.PACKS if tp.is_pack(p)) - {tp.MODULES_PACK}
+
+
+def test_no_golden_row_names_the_pack_or_its_tools() -> None:
+    for name in ("studio_split_matrix.json", "specialists_retired_off.json", "tool_search_off.json"):
+        text = (GOLDEN / name).read_text(encoding="utf-8")
+        assert "crm-modules" not in text and not any(t in text for t in TOOLS), name
+    matrix = json.loads((GOLDEN / "studio_split_matrix.json").read_text(encoding="utf-8"))
+    for column in ("main", "split"):
+        for key, row in matrix[column].items():
+            assert "crm-modules" not in row["offered"] + row["via_loader"], (column, key)
+
+
+def test_the_words_load_nothing_with_the_flag_off(box, monkeypatch) -> None:
+    member = tp._member_part("sales@fracktal.in")
+    for words in ("make a module for event sign-ups", "add Asha to the Event sign-ups module"):
+        turn = tp.PackTurn(ORG, "chat-1", member, 1, (), words, True)
+        off = tp.choose(turn, allowed=tp.packs_on(ORG), base_tools=56)
+        assert tp.MODULES_PACK not in off.slugs, words
+    monkeypatch.setattr(box, "crm_modules_orgs", ORG)
+    turn = tp.PackTurn(ORG, "chat-1", member, 1, (), "make a module for event sign-ups", True)
+    on = tp.choose(turn, allowed=tp.packs_on(ORG), base_tools=56)
+    assert tp.MODULES_PACK in on.slugs
+
+
+async def test_a_run_of_an_org_off_the_flag_loses_both_tools(monkeypatch) -> None:
+    from orchestrator import _tool_injection as ti
+
+    assert ti.MODULE_WRITES == frozenset(TOOLS)
+
+    def tool(name: str):
+        def fn() -> None: ...
+        fn.__name__ = name
+        return fn
+
+    pool = [tool("crm_list_records"), *(tool(n) for n in TOOLS)]
+    monkeypatch.setattr(ti, "_crm_modules_open", lambda: False)
+    kept, dropped = await ti._drop_pack_mirror_writes(list(pool), [], held=False)
+    assert [t.__name__ for t in kept] == ["crm_list_records"]
+    assert set(TOOLS) <= set(dropped)
+    monkeypatch.setattr(ti, "_crm_modules_open", lambda: True)
+    kept, dropped = await ti._drop_pack_mirror_writes(list(pool), [], held=False)
+    assert {t.__name__ for t in kept} >= set(TOOLS) and not set(TOOLS) & set(dropped)
+
+
+def test_a_run_that_holds_only_the_module_pack_closes_the_hand_off() -> None:
+    assert tp._handoff_closed("crm-assistant", {tp.MODULES_PACK})
+    assert not tp._handoff_closed("crm-assistant", set())
+
+
+def test_the_dark_pack_stays_out_of_studio_and_of_the_studio_catalog() -> None:
+    from acb_skills import skill_packs as skp
+
+    assert tp.PACKS[tp.MODULES_PACK].quiet_on == ("studio",)
+    assert tp.MODULES_PACK in skp.CHAT_TOOL_LEFT_OUT

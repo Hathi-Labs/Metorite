@@ -858,7 +858,7 @@ async def test_only_the_members_own_web_chat_of_the_orchestrator_reads_packs(
     if why == "eligible":
         assert task is not None
         turn, allowed = await task
-        assert turn.stored and turn.turn == 1 and allowed == EVERY
+        assert turn.stored and turn.turn == 1 and allowed == EVERY - {"crm-modules"}
         assert _pack_calls(store), "the eligible run read the state"
     else:
         assert task is None
@@ -1355,7 +1355,7 @@ async def test_the_surface_changes_no_guard_of_the_pack_read(
         if why == "eligible":
             assert task is not None
             turn, allowed = await task
-            assert turn.surface == "email" and allowed == EVERY
+            assert turn.surface == "email" and allowed == EVERY - {"crm-modules"}
         else:
             assert task is None
             assert _pack_calls(store) == []
@@ -1581,7 +1581,7 @@ def test_the_crm_pack_is_last_in_the_order_so_the_cap_drops_it_first() -> None:
         "studio-more", "studio-approvals", "studio-workflows", "studio-repair", "studio-apps",
         "studio-views", "studio-code", "studio-look", "studio-logo", "studio-share",
         "org-admin", "people", "calendar-connections", "notes", "chat-threads",
-        "chat-files", "agent-registry"]
+        "chat-files", "agent-registry", "crm-modules"]  # CRX-1b: the dark module pack is last
     assert list(tp.PACKS).index("crm-records") > list(tp.PACKS).index("email-setup")
     # Email 31 and CRM 9 beside a base of 75 is over 110: the CRM pack leaves,
     # and the email pack stays.

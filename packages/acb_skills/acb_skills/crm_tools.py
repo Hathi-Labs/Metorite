@@ -5309,30 +5309,74 @@ async def crm_list_modules(page: int = 1) -> str:
     if body is None:
         return await _modules_answer(page)
     # CRM-Q30b: the short-read lines of the modules, as the old answer has.
-    return _catalogue_answer(body, page) + await _short_note(None)
+    # CRX-1b: the catalogue holds the Zoho modules only, so the company's own follow it.
+    return (_catalogue_answer(body, page) + _own_modules_block(await _own_module_rows())
+            + await _short_note(None))
+
+
+#: The line of the modules that the company made (CRX-1b). The CRM never
+#: calls them Zoho modules. A write tool of the pack ``crm-modules`` adds a record.
+OWN_MODULES_HEAD = "Your own modules (made in this CRM, not imported from Zoho):"
+OWN_MODULES_HINT = (
+    "To read the records of one, call crm_list_module_records. To add a record "
+    "or to make a module, load the tool pack crm-modules with load_skill_tools, "
+    "then call crm_add_module_record or crm_create_module."
+)
+
+
+async def _own_module_rows() -> list[dict[str, Any]]:
+    """The modules that the company made, from ``GET /crm/modules``."""
+    try:
+        rows = await _get("/crm/modules")
+    except Exception:  # advice only: the answer of the catalogue stands without it
+        return []
+    return [m for m in rows or [] if isinstance(m, dict) and m.get("own") is True]
+
+
+def _own_module_lines(rows: list[dict[str, Any]]) -> str:
+    return "\n".join(
+        f"- {m.get('label')} (api_name {m.get('api_name')}): {m.get('count', 0)} records"
+        for m in rows
+    )
+
+
+def _own_modules_block(rows: list[dict[str, Any]]) -> str:
+    """The block of the company's own modules, or "" for a company with none."""
+    if not rows:
+        return ""
+    return f"\n{OWN_MODULES_HEAD}\n{_own_module_lines(rows)}\n{OWN_MODULES_HINT}"
 
 
 async def _modules_answer(page: int | None) -> str:
     """The answer of ``crm_list_modules`` with the catalogue off: the
-    answer of each org before CRM-Q31-1, byte for byte."""
+    answer of each org before CRM-Q31-1, byte for byte. A company with a
+    module of its own adds the block of those modules (CRX-1b)."""
     modules = await _get("/crm/modules")
     if not modules:
         return "This CRM mirrors no other module."
-    shown = _page_of(list(modules), page, "modules")
-    if not shown.items:
-        return shown.line
-    # CRX-1a: the totals read no module that the company made, so the hint of
-    # crm_aggregate names the Zoho modules only, when the list has both.
-    made = any(m.get("own") for m in shown.items)
-    hint = "" if all(m.get("own") for m in shown.items) else (
-        f"\nTo total a {'Zoho ' if made else ''}module, call crm_aggregate with entity "
-        "'module:<api_name>'.")
-    return "Modules:\n" + "\n".join(
-        f"- {_fenced(m.get('label')) if m.get('own') else m.get('label')} "
-        f"(api_name {m.get('api_name')}"
-        f"{', made by the company' if m.get('own') else ''}): {m.get('count', 0)} records"
-        for m in shown.items
-    ) + (f"\n{shown.line}" if shown.line else "") + hint + await _short_note(None)
+    own = [m for m in modules if isinstance(m, dict) and m.get("own") is True]
+    imported = [m for m in modules if not (isinstance(m, dict) and m.get("own") is True)]
+    shown = _page_of(list(imported), page, "modules")
+    if not own:
+        if not shown.items:
+            return shown.line
+        return "Modules:\n" + "\n".join(
+            f"- {m.get('label')} (api_name {m.get('api_name')}): {m.get('count', 0)} records"
+            for m in shown.items
+        ) + (f"\n{shown.line}" if shown.line else "") + (
+            "\nTo total a module, call crm_aggregate with entity 'module:<api_name>'."
+        ) + await _short_note(None)
+    out = ""
+    if shown.items:
+        out = "Modules from Zoho:\n" + "\n".join(
+            f"- {m.get('label')} (api_name {m.get('api_name')}): {m.get('count', 0)} records"
+            for m in shown.items
+        ) + (f"\n{shown.line}" if shown.line else "") + (
+            "\nTo total a Zoho module, call crm_aggregate with entity 'module:<api_name>'."
+        )
+    else:
+        out = "This CRM mirrors no other module."
+    return out + _own_modules_block(own) + await _short_note(None)
 
 
 @_read_tool

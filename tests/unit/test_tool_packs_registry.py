@@ -111,7 +111,7 @@ def test_both_email_families_name_the_email_assistant_as_owner() -> None:
         "studio-more", "studio-approvals", "studio-workflows", "studio-repair", "studio-apps",
         "studio-views", "studio-code", "studio-look", "studio-logo", "studio-share", "org-admin", "people",
         "calendar-connections", "notes",
-        "chat-threads", "chat-files", "agent-registry",
+        "chat-threads", "chat-files", "agent-registry", "crm-modules",
     )
     for slug in ("email", "email-setup"):
         assert sf.SKILL_FAMILIES[slug]["owner"] == EA
@@ -261,7 +261,8 @@ def test_packs_on_needs_the_org_on_the_list(_flag) -> None:
     matches ``*``."""
     _flag("*", ORG_A)
     # FORGE-W4: the pack of the coding agents is hidden, for AGENT_CHAT_START_ORGS is empty.
-    every = frozenset(sf.pack_slugs()) - {tp.AGENTS_PACK}
+    # CRX-1b: the dark ``crm-modules`` is on only for an org on CRM_MODULES_ORGS.
+    every = frozenset(sf.pack_slugs()) - {tp.AGENTS_PACK, "crm-modules"}
     assert tp.packs_on(ORG_A) == every
     assert tp.packs_on(ORG_A.upper()) == every
     assert tp.packs_on(ORG_B) == frozenset()
@@ -320,7 +321,7 @@ def test_a_following_pack_is_off_without_its_parent(_flag) -> None:
         assert tp.packs_on(ORG_A) == frozenset({alone})
     _flag("*", ORG_A)
     # FORGE-W4: AGENT_CHAT_START_ORGS is empty, so its pack stays hidden.
-    assert tp.packs_on(ORG_A) == frozenset(sf.pack_slugs()) - {tp.AGENTS_PACK}
+    assert tp.packs_on(ORG_A) == frozenset(sf.pack_slugs()) - {tp.AGENTS_PACK, "crm-modules"}
 
 
 def test_each_following_pack_has_a_parent_of_its_own_owner() -> None:
@@ -635,12 +636,13 @@ def test_the_crm_pack_holds_ten_tools_of_the_crm_assistant() -> None:
     # record names (P-3i, task 3959), the five reads of the web forms
     # (CRM-M10 S10a, task 4943), and the seven writes of the web forms
     # (CRM-M10 S10b, task 5352), and the test submit of a form (CRM-M10-UX-4,
-    # task 5014).
-    # 22 + 2 + 1 + 2 + 5 + 6 + 6 + 3 + 3 + 8 + 7 + 5 + 5 + 5 + 5 + 7 + 1 = 93.
+    # task 5014), and the two tools of the modules that a company makes
+    # (CRX-1b, task 2734).
+    # 22 + 2 + 1 + 2 + 5 + 6 + 6 + 3 + 3 + 8 + 7 + 5 + 5 + 5 + 5 + 7 + 1 + 2 = 95.
     # The owner chooses the pack of a tool, so those are not in crm-records: with
     # the 12 shared reads, 80 tools are not in it (12 + 2 + 5 + 6 + 6 + 3 + 3
-    # + 8 + 7 + 5 + 5 + 5 + 5 + 7 + 1 = 80).
-    assert len(scope) == 93, "non-vacuity: the owner declares 93 tools"
+    # + 8 + 7 + 5 + 5 + 5 + 5 + 7 + 1 + 2 = 82).
+    assert len(scope) == 95, "non-vacuity: the owner declares 95 tools"
     family = sf.SKILL_FAMILIES["crm-records"]
     assert tuple(family["tools"]) == CRM_TOOLS and family["owner"] == CRM
     assert set(family["tools"]) <= scope
@@ -679,7 +681,10 @@ def test_the_crm_pack_holds_ten_tools_of_the_crm_assistant() -> None:
         "crm_form_embed", "crm_create_form", "crm_update_form", "crm_pause_form",
         "crm_publish_form", "crm_close_form", "crm_new_form_link", "crm_delete_form",
         "crm_test_form"}
-    assert len(scope - set(family["tools"])) == 80
+    # CRX-1b (task 2734): the two module tools are in their own dark pack.
+    assert set(sf.SKILL_FAMILIES["crm-modules"]["tools"]) == {
+        "crm_create_module", "crm_add_module_record"}
+    assert len(scope - set(family["tools"])) == 82
     assert "crm_change_history" in family["tools"]
     assert "crm_change_history" not in _orchestrator_scope()
 
@@ -1074,9 +1079,10 @@ def test_studio_more_follows_the_core_and_studio_workflows_stays_dark() -> None:
     # STU-AF10b-3: the dark studio-views sits before the share pack.
     # WS-STU G16a: the dark studio-code sits after it, before the share pack.
     # WS-STU LOOK-4c-1: the dark studio-look sits after studio-code, before the share pack.
-    assert list(tp.PACKS)[-18:-7] == list(STUDIO_PACKS)
-    assert list(tp.PACKS)[-7:] == ["org-admin", "people", "calendar-connections", "notes",
-                                   "chat-threads", "chat-files", "agent-registry"]
+    # CRX-1b: the dark crm-modules is last of all.
+    assert list(tp.PACKS)[-19:-8] == list(STUDIO_PACKS)
+    assert list(tp.PACKS)[-8:] == ["org-admin", "people", "calendar-connections", "notes",
+                                   "chat-threads", "chat-files", "agent-registry", "crm-modules"]
     assert "studio-share" not in tp.FOLLOWS
     assert "studio-repair" not in tp.FOLLOWS
     assert "studio-apps" not in tp.FOLLOWS
