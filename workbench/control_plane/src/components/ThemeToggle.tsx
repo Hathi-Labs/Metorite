@@ -20,16 +20,35 @@ import { useEffect, useState } from "react";
  * server copy of the appearance follows it (PKG-20).
  */
 
-export default function ThemeToggle() {
+/** The centred layout of a shaped control: the default layout of `Button`. */
+const CENTRE = "inline-flex items-center justify-center";
+
+export default function ThemeToggle({
+  iconSize = 15,
+  strokeWidth,
+  className,
+}: {
+  /** The glyph's edge in px. The Aroh header draws it at 20 (`aroh_look.md` §5). */
+  iconSize?: number;
+  /** The glyph's stroke. Absent: the icon seam's own. */
+  strokeWidth?: number;
+  /** Layout and shape only. */
+  className?: string;
+} = {}) {
   const { mode: theme, setMode: setTheme } = useMemberMode();
   const [mounted, setMounted] = useState(false);
 
   useEffect(() => setMounted(true), []);
 
+  // A caller that shapes the control (the Aroh header's 40 px circle) gets a
+  // centred glyph. With no `className` the control keeps its own layout, so a
+  // Metorite build draws the same classes as before.
+  const centre = className ? CENTRE : "";
+
   if (!mounted) {
     return (
-      <button className="rounded-lg p-1.5 text-muted-foreground" aria-label="Toggle colour mode">
-        <div className="w-4 h-4" />
+      <button className={className ? `rounded-lg p-1.5 text-muted-foreground ${centre} ${className}` : "rounded-lg p-1.5 text-muted-foreground"} aria-label="Toggle colour mode">
+        {className ? <div style={{ width: iconSize, height: iconSize }} /> : <div className="w-4 h-4" />}
       </button>
     );
   }
@@ -37,8 +56,8 @@ export default function ThemeToggle() {
   const isDark = theme === "dark";
 
   return (
-    <Button variant="ghost" size="icon-sm" layout="" onClick={() => setTheme(isDark ? "light" : "dark")} aria-label={isDark ? "Switch to light mode" : "Switch to dark mode"} title={isDark ? "Light mode" : "Dark mode"}>
-      {isDark ? <Icon name="Sun" size={15} /> : <Icon name="Moon" size={15} />}
+    <Button variant="ghost" size="icon-sm" layout={centre} onClick={() => setTheme(isDark ? "light" : "dark")} aria-label={isDark ? "Switch to light mode" : "Switch to dark mode"} title={isDark ? "Light mode" : "Dark mode"} className={className}>
+      {isDark ? <Icon name="Sun" size={iconSize} strokeWidth={strokeWidth} /> : <Icon name="Moon" size={iconSize} strokeWidth={strokeWidth} />}
     </Button>
   );
 }

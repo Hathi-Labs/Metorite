@@ -2762,6 +2762,28 @@ async def continue_mode(request: Request) -> str:
     return "continue"
 
 
+#: CO-19b (§7.4): the codes of how the member asked for a move. ``key`` is
+#: Ctrl+Shift+Enter, ``menu`` is the entry of the newest message, and
+#: ``offer`` is the offer line of a new request. The log takes a code only.
+MOVE_VIA: frozenset[str] = frozenset({"key", "menu", "offer"})
+
+
+async def move_via(request: Request) -> str:
+    """The ``via`` code of a move body, or ``"none"`` (CO-19b, §7.4).
+
+    Only a value in :data:`MOVE_VIA` passes. A missing field, a value off the
+    list and a body that is not a JSON object read as ``"none"``, and the move
+    goes on as before. The value never reaches the log as free text.
+    """
+    try:
+        raw = await request.body()
+        body = json.loads(raw) if raw else None
+    except Exception:
+        return "none"
+    via = body.get("via") if isinstance(body, dict) else None
+    return via if isinstance(via, str) and via in MOVE_VIA else "none"
+
+
 @router.post(
     "/sessions/{session_id}/continue",
     status_code=status.HTTP_200_OK,
@@ -2788,7 +2810,8 @@ async def continue_session(
     off. The access checks and the link are the same. The move carries
     nothing: no typed row (so no 409), no decisions and no item in focus.
     ``text`` is empty, and the browser sends the member's own words to the
-    new chat. The old chat stays as it was.
+    new chat. The old chat stays as it was. CO-19b: an optional ``via`` code
+    (``move_via``) goes on the ``chat.moved`` log line, and nothing else.
     """
     org = user.organization_id
     me = (user.email or "").strip()
@@ -2842,7 +2865,9 @@ async def continue_session(
         raise HTTPException(status_code=404, detail="Session not found")
     if move:
         # CO-19a: the move carries no record and no text. Short ids only.
-        _log.info("chat.moved", source=session_id[:12], session_id=new_id[:12])
+        # CO-19b: `via` is a code of MOVE_VIA, or "none" for an older body.
+        via = await move_via(request)
+        _log.info("chat.moved", source=session_id[:12], session_id=new_id[:12], via=via)
         return {"session_id": new_id, "text": ""}
     # HRD-19a (chat_failure_modes.md E3): the member's own decisions and the item in
     # focus cross KEY TO KEY, each under the flag of its own store. Nothing is written

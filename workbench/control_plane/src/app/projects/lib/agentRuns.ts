@@ -602,6 +602,8 @@ export interface AgentStartBody {
   connection_id: string;
   body: string;
   idempotency_key: string;
+  /** FORGE-9c: start a NEW run, and answer 409 when the member has an open one. */
+  new_run?: true;
 }
 
 /** The answer of a start. `created` is false when an open run answered. */

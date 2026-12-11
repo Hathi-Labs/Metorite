@@ -22,7 +22,7 @@
  *
  * Fence: `settingsArea.test.ts` ("one roving-tabindex list").
  */
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 /**
  * Where a key moves the focus. `at` is the place of the focused row. It
@@ -136,4 +136,75 @@ export function useRovingFocus(opts: {
   );
 
   return { tabIndexOf: (index) => (index === stop ? 0 : -1), onKeyDown, onFocus };
+}
+
+/**
+ * The same list for rows that no one component draws (AROH-10d): the Aroh
+ * sidebar, whose rows come from several parts, so no row knows its place.
+ * It gives back a ref for the element that holds the rows. It then keeps
+ * `tabindex` on each row itself: 0 on the one Tab stop of `roveStop`, and -1
+ * on each other row. The keys are those of `roveKey`. The active row is the
+ * row with `aria-current="page"`.
+ *
+ * With `on` false it does nothing, and the rows keep the tab order of the
+ * document. Fence: `arohShell.test.ts` ("one roving-tabindex list").
+ */
+export function useRovingRows(selector: string, on: boolean): (list: HTMLElement | null) => void {
+  const [list, setList] = useState<HTMLElement | null>(null);
+
+  useEffect(() => {
+    if (!on || !list) return;
+    // The row that had the focus last, with the active row of that moment.
+    let moved: { row: HTMLElement; preferred: number | null } | null = null;
+
+    const activeOf = (rows: HTMLElement[]): number | null => {
+      const at = rows.findIndex((row) => row.getAttribute("aria-current") === "page");
+      return at < 0 ? null : at;
+    };
+
+    const sync = () => {
+      const rows = rowsOf(list, selector);
+      const preferred = activeOf(rows);
+      const last = moved ? roveMoved({ at: rows.indexOf(moved.row), preferred: moved.preferred }, preferred) : null;
+      const stop = roveStop(rows.length, preferred, last);
+      const stopRow = stop < 0 ? null : rows[stop];
+      // Each match, also a row that is not on screen now: when the CSS shows
+      // it later, it must not be a second Tab stop.
+      for (const row of list.querySelectorAll<HTMLElement>(selector)) {
+        const want = row === stopRow ? "0" : "-1";
+        if (row.getAttribute("tabindex") !== want) row.setAttribute("tabindex", want);
+      }
+    };
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      const from = event.target as HTMLElement;
+      const rows = rowsOf(list, selector);
+      const next = roveKey(event, from.matches?.(selector) ? rows.indexOf(from) : -1, rows.length);
+      if (next === null) return;
+      event.preventDefault();
+      rows[next].focus();
+    };
+
+    const onFocusIn = (event: FocusEvent) => {
+      const from = event.target as HTMLElement;
+      if (!from.matches?.(selector)) return;
+      moved = { row: from, preferred: activeOf(rowsOf(list, selector)) };
+      sync();
+    };
+
+    sync();
+    // A row can arrive, leave or become the active row after the first paint.
+    const watch = new MutationObserver(sync);
+    watch.observe(list, { childList: true, subtree: true, attributes: true, attributeFilter: ["aria-current"] });
+    list.addEventListener("keydown", onKeyDown);
+    list.addEventListener("focusin", onFocusIn);
+    return () => {
+      watch.disconnect();
+      list.removeEventListener("keydown", onKeyDown);
+      list.removeEventListener("focusin", onFocusIn);
+    };
+  }, [list, on, selector]);
+
+  // With `on` false the ref keeps no element, so the caller draws once.
+  return useCallback((next: HTMLElement | null) => setList(on ? next : null), [on]);
 }
