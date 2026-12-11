@@ -73,7 +73,7 @@ _LABELLED_PHONE = re.compile(
     rf"(?:^|[\s|{_BULLETS}(\[])"
     r"(?:tel|telephone|phone|ph|mobile|mob|cell|direct|office|work|fax|whatsapp|"
     r"m|t|p|o|d|f)"
-    rf"\s*(?:\.|:|\)|[{_DASHES}])?\s*"
+    rf"\s*+(?:\.|:|\)|[{_DASHES}])?\s*+"
     # The number itself may open with a country code, an area code in
     # parentheses ("(415) 555-0132"), or a bare digit.
     r"(\+?\(?\d[\d\s().\-]{6,20}\d)",
@@ -96,14 +96,17 @@ _LINK_NOISE = re.compile(
     re.IGNORECASE,
 )
 
-# Where a signature starts, when the sender marks it.
-_SIG_SEPARATOR = re.compile(r"^\s*(--\s*|__+|—+|-{2,})\s*$", re.MULTILINE)
+# Where a signature starts, when the sender marks it: a line of dashes or
+# underscores. ``[^\S\n]`` is white space that stays on the line. With ``\s``,
+# each blank line looked through all the blank lines under it, and 20 KB of them
+# held the server 5 s (task 6069).
+_SIG_SEPARATOR = re.compile(r"^[^\S\n]*(?:-{2,}|__+|—+)[^\S\n]*$", re.MULTILINE)
 
 # Quoted-reply banners — everything from here down belongs to someone else, so
 # a signature hunt must stop before it (otherwise the "signature" found is the
 # person being replied TO).
 _QUOTE_BANNER = re.compile(
-    r"^\s*(?:>|On .{0,80}wrote:|-{2,}\s*Original Message|From:\s|Sent from my)",
+    r"^[^\S\n]*(?:>|On .{0,80}wrote:|-{2,}\s*Original Message|From:\s|Sent from my)",
     re.IGNORECASE | re.MULTILINE,
 )
 
@@ -200,11 +203,15 @@ def _signature_block(body: str) -> str:
     own = own.rstrip()
     if not own:
         return ""
-    seps = list(_SIG_SEPARATOR.finditer(own))
-    if seps:
-        block = own[seps[-1].end():]
+    sep = None
+    for sep in _SIG_SEPARATOR.finditer(own):  # noqa: B007 - the last one
+        pass
+    if sep:
+        block = own[sep.end():]
         if block.strip():
-            return block[:_SIGNATURE_TAIL_CHARS]
+            # Less the blank lines under the separator.
+            blank = len(block) - len(block.lstrip())
+            return block[block.rfind("\n", 0, blank):][:_SIGNATURE_TAIL_CHARS]
     return own[-_SIGNATURE_TAIL_CHARS:]
 
 
