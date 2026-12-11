@@ -41,6 +41,8 @@ export const KINDS = {
  */
 export const APP_KINDS = {
   sankey: 'nodes: [{label, value, column, slot?}], links: [[from, to, n]], columns: [head]',
+  valueflow: 'stages: [{label, lines, value, grey?, fade?}], bands: [{from, parts: [{value, slot?}]}], '
+    + 'leaks: [{at, label, lines, parts, count?, estimate?, tone?}], labels: [text]',
 };
 
 const LIMITS = { labels: 31, series: 6, points: 400, rows: 15, cells: 400, days: 400, text: 60, title: 90 };
@@ -605,6 +607,153 @@ const BUILD = {
     })));
     const most = Math.max(...heads.map((_h, i) => nodes.filter((n) => n.column === i).length), 3);
     return { o, h: c.top + head + 48 + Math.max(440, most * (52 + gap)) };
+  },
+
+  /**
+   * The value that moves through the stages of a stretch, and what leaks out
+   * below each one (an app kind: the Company map, `proactive_agent.md` §13.10).
+   * The width of a band is its value, on one scale from end to end. A part
+   * keeps its colour (`slot`) on each band and leak. A leak has a hatch, and an
+   * estimate has a dashed edge. A leak of a count (`count`) has no width: it
+   * draws a dashed tick and its words. A grey stage has no figure and no band.
+   * Each stage and each leak is one mark: a click picks its index in the list
+   * `[...stages, ...leaks]`, and the screen has a button for each one.
+   */
+  valueflow(spec, opts, c) {
+    const part = (p, what) => ({
+      value: Math.max(0, num(p?.value, `${what}.value`)),
+      color: p?.slot === undefined || p?.slot === null ? c.t.faint : slotColour(c, p.slot, `${what}.slot`),
+    });
+    const lines = (v, what) => list(v ?? [], what, { min: 0, max: 3 }).map((l, i) => text(l, `${what}[${i}]`, 48));
+    const stages = list(spec.stages, "stages", { min: 2, max: 8 }).map((s, i) => ({
+      label: text(s?.label, `stages[${i}].label`, 24), lines: lines(s?.lines, `stages[${i}].lines`),
+      value: Math.max(0, num(s?.value ?? 0, `stages[${i}].value`)), grey: Boolean(s?.grey), fade: Boolean(s?.fade),
+    }));
+    const at = (v, what) => {
+      const i = num(v, what);
+      if (!Number.isInteger(i) || !stages[i] || stages[i].grey) fail(`"${what}" must be the place of a stage that is not grey`);
+      return i;
+    };
+    const bands = list(spec.bands ?? [], "bands", { min: 0, max: 8 }).map((b, i) => {
+      const from = at(b?.from, `bands[${i}].from`);
+      if (!stages[from + 1] || stages[from + 1].grey) fail(`"bands[${i}].from" must have a stage after it that is not grey`);
+      return { from, parts: list(b?.parts, `bands[${i}].parts`, { max: 9 }).map((p, j) => part(p, `bands[${i}].parts[${j}]`)) };
+    });
+    const leaks = list(spec.leaks ?? [], "leaks", { min: 0, max: 8 }).map((l, i) => ({
+      at: at(l?.at, `leaks[${i}].at`), label: text(l?.label, `leaks[${i}].label`, 32), lines: lines(l?.lines, `leaks[${i}].lines`),
+      parts: l?.count ? [] : list(l?.parts, `leaks[${i}].parts`, { max: 9 }).map((p, j) => part(p, `leaks[${i}].parts[${j}]`)),
+      count: Boolean(l?.count), estimate: Boolean(l?.estimate),
+      tone: tone(c.t, l?.tone) ?? (l?.count ? c.t.status.amber : c.t.status.red),
+    }));
+    const labels = list(spec.labels ?? [], "labels", { min: 0, max: 9 }).map((l, i) => text(l, `labels[${i}]`, 32));
+    if (labels.length && labels.length !== (bands[0]?.parts.length ?? 0)) fail('"labels" must have one label per part of the first band');
+
+    // The frame, in units of the drawing. The heads of a stage stand above it.
+    const W = c.wu, NODE = 16, HEAD = 112, FLOW = 340, GAP = 26;
+    const left = labels.length ? 210 : 40, right = 190;
+    const dx = (W - left - right) / (stages.length - 1);
+    const x = stages.map((_s, i) => left + i * dx);
+    const y0 = c.top + HEAD;
+    const most = Math.max(0, ...stages.filter((s) => !s.grey).map((s) => s.value));
+    const k = most > 0 ? FLOW / most : 0;
+    const sum = (ps) => ps.reduce((a, p) => a + p.value, 0);
+    const out = stages.map((_s, i) => sum(bands.find((b) => b.from === i)?.parts ?? []));
+    const tall = stages.map((s, i) => (s.grey ? 70 : Math.max(s.value * k, (out[i] + sum(leaks.filter((l) => l.at === i).flatMap((l) => l.parts))) * k, 4)));
+    const ink = alpha(c.t.fg, 0.78), faint = alpha(c.t.muted, 0.5);
+    const hatch = { symbol: "rect", symbolSize: 1, dashArrayX: [1, 0], dashArrayY: [c.u(3), c.u(5)], rotation: -Math.PI / 4, color: alpha(c.t.card, 0.6) };
+    const sx = (v) => c.u(v);
+    // A band from one place to another: two curves and two straight ends.
+    const ribbon = (x1, a1, b1, x2, a2, b2) => {
+      const m = (x1 + x2) / 2;
+      return `M${sx(x1)} ${sx(a1)} C${sx(m)} ${sx(a1)} ${sx(m)} ${sx(a2)} ${sx(x2)} ${sx(a2)} `
+        + `L${sx(x2)} ${sx(b2)} C${sx(m)} ${sx(b2)} ${sx(m)} ${sx(b1)} ${sx(x1)} ${sx(b1)} Z`;
+    };
+    const words = (xx, yy, rows, colour, align = "left") => rows.map(([t, size, weight, col], j) => ({
+      type: "text", x: sx(xx), y: sx(yy + j * 26), silent: true,
+      style: { text: plain(t), fill: col ?? colour, fontSize: c.u(size), fontWeight: weight, fontFamily: c.t.font, align, verticalAlign: "top" },
+    }));
+
+    /** @type {any[][]} */
+    const marks = stages.map(() => []);
+    const tips = stages.map((s) => [s.label, ...s.lines].join(" · "));
+    let bottom = y0 + FLOW;
+    stages.forEach((s, i) => {
+      const g = marks[i];
+      const dim = s.fade ? 0.35 : 1;
+      if (s.grey) {
+        g.push({ type: "rect", shape: { x: sx(x[i]), y: sx(y0), width: sx(NODE), height: sx(tall[i]), r: sx(3) },
+          style: { fill: "none", stroke: faint, lineWidth: c.u(2), lineDash: [c.u(5), c.u(4)] } });
+        g.push(...words(x[i], y0 - HEAD + 10, [[s.label, 25, 600, c.t.muted], ...s.lines.map((l) => [l, 21, 400, c.t.muted])], c.t.muted));
+        return;
+      }
+      const band = bands.find((b) => b.from === i);
+      let off = 0;
+      for (const p of band?.parts ?? []) {
+        const h = p.value * k;
+        if (h <= 0) continue;
+        g.push({ type: "path", shape: { pathData: ribbon(x[i] + NODE, y0 + off, y0 + off + h, x[i + 1], y0 + off, y0 + off + h) },
+          style: { fill: alpha(p.color, 0.55 * dim), stroke: c.t.card, lineWidth: c.u(1) } });
+        off += h;
+      }
+      g.push({ type: "rect", shape: { x: sx(x[i]), y: sx(y0), width: sx(NODE), height: sx(tall[i]), r: sx(3) },
+        style: { fill: s.fade ? faint : ink } });
+      g.push(...words(x[i], y0 - HEAD + 10, [[s.label, 25, 650], ...s.lines.map((l, j) => [l, 21, 400, j ? c.t.muted : c.t.fg])], s.fade ? c.t.muted : c.t.fg));
+    });
+    // The leaks of each stage drop below the band that goes on, one under the other.
+    const drop = stages.map((_s, i) => y0 + out[i] * k);
+    const pool = stages.map((_s, i) => y0 + tall[i] + 30);
+    leaks.forEach((l, n) => {
+      const g = [];
+      const i = l.at, lx = x[i] + NODE + 46;
+      const dim = stages[i].fade ? 0.35 : 1;
+      const h = sum(l.parts) * k;
+      const ty = pool[i];
+      if (l.count || h <= 0) {
+        // A count: a dashed tick from the bar, and no band (MAP-Q3).
+        g.push({ type: "path", shape: { pathData: `M${sx(x[i] + NODE / 2)} ${sx(y0 + tall[i])} L${sx(x[i] + NODE / 2)} ${sx(ty + 14)} L${sx(lx)} ${sx(ty + 14)}` },
+          style: { fill: "none", stroke: alpha(l.tone, 0.8 * dim), lineWidth: c.u(2), lineDash: [c.u(4), c.u(4)] } });
+        g.push({ type: "circle", shape: { cx: sx(lx), cy: sx(ty + 14), r: sx(5) }, style: { fill: l.tone, opacity: dim } });
+      } else {
+        let a = drop[i], b = ty;
+        for (const p of l.parts) {
+          const hh = p.value * k;
+          if (hh <= 0) continue;
+          g.push({ type: "path", shape: { pathData: ribbon(x[i] + NODE, a, a + hh, lx, b, b + hh) },
+            style: { fill: alpha(p.color, 0.5 * dim), decal: hatch } });
+          a += hh; b += hh;
+        }
+        g.push({ type: "path", shape: { pathData: ribbon(x[i] + NODE, drop[i], drop[i] + h, lx, ty, ty + h) },
+          style: { fill: "none", stroke: alpha(l.tone, 0.7 * dim), lineWidth: c.u(1.5), ...(l.estimate ? { lineDash: [c.u(5), c.u(3)] } : {}) } });
+        g.push({ type: "rect", shape: { x: sx(lx), y: sx(ty), width: sx(6), height: sx(Math.max(h, 3)) }, style: { fill: l.tone, opacity: dim } });
+        drop[i] += h;
+      }
+      const ly = ty + Math.max(h / 2, 14) - 14;
+      g.push(...words(lx + 18, ly, [[`▲ ${l.label}`, 22, 650], ...l.lines.map((t) => [t, 20, 400])], l.tone));
+      pool[i] = ty + Math.max(h, 0) + 34 + l.lines.length * 26;
+      bottom = Math.max(bottom, pool[i]);
+      marks.push(g);
+      tips.push([l.label, ...l.lines].join(" · "));
+    });
+    // The names of the parts, beside the first band.
+    if (labels.length) {
+      let off = 0;
+      bands[0].parts.forEach((p, j) => {
+        const h = p.value * k;
+        const mid = y0 + off + h / 2;
+        marks[0].push({ type: "rect", shape: { x: sx(x[0] - 26), y: sx(mid - 7), width: sx(14), height: sx(14), r: sx(3) }, style: { fill: p.color } });
+        marks[0].push(...words(x[0] - 36, mid - 12, [[labels[j], 21, 400, c.t.fg]], c.t.fg, "right"));
+        off += h;
+      });
+    }
+    const o = base({ ...spec, title: undefined }, opts, c);
+    o.graphic = [];
+    o.series = [{
+      type: "custom", coordinateSystem: "none", clip: false, animation: false,
+      data: marks.map((_m, i) => [i]),
+      renderItem: (params) => ({ type: "group", children: marks[params.dataIndex] }),
+      tooltip: { formatter: (p) => plain(tips[p.dataIndex] ?? "") },
+    }];
+    return { o, h: Math.max(c.top + HEAD + FLOW + 60, bottom + 40), grows: true };
   },
 
   calendar(spec, opts, c) {

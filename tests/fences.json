@@ -428,6 +428,7 @@
       "tests/unit/test_crm_card_precondition.py",
       "tests/unit/test_crm_change_history.py",
       "tests/unit/test_crm_cohorts_r8.py",
+      "tests/unit/test_crm_company_map_r8.py",
       "tests/unit/test_crm_consent_r8.py",
       "tests/unit/test_crm_door_reads_r8.py",
       "tests/unit/test_crm_events_r8.py",

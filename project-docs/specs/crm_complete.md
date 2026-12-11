@@ -1035,6 +1035,10 @@ Saved views with a pin (`crm_views`, 5e). The weekly digest (`crm_sync/digest.py
 - **OWNER:** a mail to a person. **The part without it:** the My Day card, for the member who asked.
 - **Files:** `digest.py`, `routes/shell/feed.py`. **Fence:** `test_crm_digest_r8.py`.
 
+### 9f. The Company map, sales stretch. Tasks 5811 and 5812 (MAP-2, MAP-3). HIGH. BUILT 2026-12-12 (branch `company-map`, awaiting the preview)
+- **Owner of the slice:** `proactive_agent.md` §13.10. It holds the rules, the definition of "not answered" and the deviations.
+- **Built:** `GET /crm/reports/company-map` and its `/records` (`routes/crm/company_map.py`), over the records of 5d. The page `/company-map` is a `preview` pane. Both are dark behind `COMPANY_MAP_ORGS`. Fence: `test_crm_company_map_r8.py` (R8).
+
 **Left out, with the reason.** Forecast categories (commit, best case): D-CRM-10 allows no second forecast word beside the stage. CRM-M5 (phases) owns the next step.
 
 **Order.** 9a, then 9b, then 9e. **In parallel:** 9a with 9c, or 9a with 9d.

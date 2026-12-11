@@ -17,6 +17,7 @@ const FROZEN_PAIRS: ReadonlyArray<readonly [string, string]> = [
   ["/inbox", "email"],
   ["/whatsapp", "whatsapp"],
   ["/team-chats", "chat"], // TC-4 (task 6038) added this pair
+  ["/company-map", "crm"], // MAP-2 (task 5811) added this pair
   ["/memory", "memory"],
   ["/tasks", "tasks"],
   ["/calendar", "tasks"],

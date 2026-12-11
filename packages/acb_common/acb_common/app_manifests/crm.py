@@ -204,6 +204,13 @@ _COHORTS = (
     "source pays (crm_complete.md §7a). The screen opens it. The chat tool crm_funnel says "
     "the numbers of the two reports and reads no record of them."
 )
+#: MAP-3 (task 5812): the sales stretch of the Company map, behind COMPANY_MAP_ORGS.
+_COMPANY_MAP = (
+    "MAP-3: the dark sales stretch of the Company map and the records behind one leak "
+    "(proactive_agent.md §13.10). The Company map page reads it. It adds no chat tool: "
+    "'Ask Mira about this' opens the chat with the leak named, and the chat reads the same "
+    "deals and leads through crm_funnel and crm_aggregate."
+)
 #: CRX 2b (task 6056): the value groups of a field, behind CRM_VALUE_GROUPS_ORGS.
 #: An approved group changes each count of the company, so an admin sets it up
 #: on the screen. The chat reads the approved groups in ``crm_aggregate``,
@@ -438,6 +445,9 @@ CRM = App(
         Route("GET", "/crm/reports/cohorts/records", "", "X", reason=_COHORTS),
         Route("GET", "/crm/reports/sources", "crm_funnel", "A", off_door=_DOOR_READ),
         Route("GET", "/crm/reports/sources/records", "", "X", reason=_COHORTS),
+        # MAP-3 (task 5812), dark behind COMPANY_MAP_ORGS. No chat tool.
+        Route("GET", "/crm/reports/company-map", "", "X", reason=_COMPANY_MAP),
+        Route("GET", "/crm/reports/company-map/records", "", "X", reason=_COMPANY_MAP),
         # AH-4 (task 5135, navigation_shell.md §4.6.9a rule 10): the CRM Home
         # read. The chat reads it through the `home` kind of crm_report.
         Route("GET", "/crm/home", "crm_report", "A", off_door=_DOOR_READ),

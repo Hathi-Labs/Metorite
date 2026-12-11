@@ -1,0 +1,187 @@
+/**
+ * The Company map screen (MAP-2, task 5811, `proactive_agent.md` §13.10).
+ *
+ * R7 fences named here:
+ *   • the panel ranks the leaks with money by rupees, and a leak of a count last;
+ *   • a part keeps its colour by its key, never by its rank;
+ *   • a leak of a count draws no band (MAP-Q3);
+ *   • the stages of the books stand grey, with no figure and no band;
+ *   • on a phone the stages are a list;
+ *   • the canvas spec draws through the one chart renderer.
+ */
+import { describe, expect, it } from "vitest";
+
+import { hashSlot } from "@/lib/categorical";
+import { chartOption } from "@/lib/charts/kinds.mjs";
+import {
+  askText,
+  LATER_LINE,
+  mapError,
+  mapNotes,
+  mapSpec,
+  panelRows,
+  phoneStages,
+  pickOf,
+  slotOf,
+  stageLines,
+  stagePanel,
+  stripLine,
+  whyLine,
+  type CompanyMapReport,
+} from "./companyMap";
+import { FIXTURE } from "./fixture";
+
+const copy = (): CompanyMapReport => structuredClone(FIXTURE);
+/** The formatter puts a no-break space before "Cr" and "L". */
+const nb = (s: string) => s.replace(/ (Cr|L)\b/g, "\u00a0$1");
+
+describe("the panel: where to look first", () => {
+  it("ranks the leaks with money by rupees, then each leak of a count by its records", () => {
+    const report = copy();
+    report.money_leaks.push({ ...report.money_leaks[0], key: "small", label: "Small", value: 1_000, records: 3 });
+    const rows = panelRows(report);
+    expect(rows.map((r) => [r.rank, r.key, r.count])).toEqual([
+      [1, "lost", false], [2, "small", false],
+      [3, "lost_before_quote", true], [4, "not_answered", true],
+    ]);
+  });
+  it("a leak of a count comes last even when it holds the most records", () => {
+    const report = copy();
+    report.count_leaks[0].records = 10_000;
+    expect(panelRows(report).at(-1)?.count).toBe(true);
+    expect(panelRows(report)[0].key).toBe("lost");
+  });
+  it("a leak with no record has no row", () => {
+    const report = copy();
+    report.money_leaks[0].records = 0;
+    expect(panelRows(report).map((r) => r.key)).not.toContain("lost");
+  });
+  it("splits the bar of each row by its parts, as shares of the row", () => {
+    const [lost, , na] = panelRows(copy());
+    expect(lost.bar.map((b) => [b.label, Math.round(b.share * 1000) / 10])).toEqual([
+      ["Auto parts", 40.5], ["Colleges", 16.2], ["Medical", 28.4], ["No segment", 14.9],
+    ]);
+    // A count: its bar splits by records, and its words have no rupee.
+    expect(na.bar.reduce((n, b) => n + b.share, 0)).toBeCloseTo(1);
+    expect(na.figure).toBe("61 enquiries");
+    expect(lost.figure).toBe(nb("₹7.4 Cr a year"));
+  });
+  it("says why in one line, from the figures of the route", () => {
+    const report = copy();
+    expect(whyLine(report.money_leaks[0])).toBe("Medical loses 57% of its quotes by value.");
+    expect(whyLine(report.count_leaks[0])).toBe("13% of the enquiries of Auto parts wait with no answer.");
+    expect(whyLine({ ...report.count_leaks[0], why: null })).toBeNull();
+  });
+});
+
+describe("the colours", () => {
+  it("a part takes its slot from its key, so a rank changes no colour", () => {
+    expect(slotOf("segment:medical")).toBe(hashSlot("segment:medical"));
+    expect(slotOf("none")).toBeUndefined();
+    expect(slotOf("other")).toBeUndefined();
+    const report = copy();
+    const before = (mapSpec(report, null).bands as { parts: { slot?: number }[] }[])[0].parts.map((p) => p.slot);
+    report.stages[0].parts.reverse();
+    const after = (mapSpec(report, null).bands as { parts: { slot?: number }[] }[])[0].parts.map((p) => p.slot);
+    expect(after).toEqual([...before].reverse());
+  });
+});
+
+describe("the canvas", () => {
+  it("draws through the one chart renderer, as the kind valueflow", () => {
+    const spec = mapSpec(copy(), null);
+    expect(spec.type).toBe("valueflow");
+    const { option, height } = chartOption(spec, { width: 1080 });
+    expect(option.series[0].type).toBe("custom");
+    expect(height).toBeGreaterThan(400);
+  });
+  it("a leak of a count draws no band, and a leak with money draws its parts", () => {
+    const leaks = mapSpec(copy(), null).leaks as { label: string; count?: boolean; parts?: unknown[] }[];
+    expect(leaks.find((l) => l.label === "Enquiries not answered")).toMatchObject({ count: true });
+    expect(leaks.find((l) => l.label === "Enquiries not answered")?.parts).toBeUndefined();
+    expect(leaks.find((l) => l.label === "Quotes lost")?.parts).toHaveLength(4);
+  });
+  it("the stages of the books stand grey, with one line and no figure", () => {
+    const stages = mapSpec(copy(), null).stages as { label: string; grey?: boolean; value: number; lines: string[] }[];
+    expect(stages.slice(3).map((s) => [s.label, s.grey, s.value])).toEqual([
+      ["Invoiced", true, 0], ["Cash in", true, 0], ["Kept", true, 0]]);
+    expect(stages[3].lines).toEqual([LATER_LINE]);
+    expect(stages.slice(0, 3).every((s) => !s.grey)).toBe(true);
+  });
+  it("a picked stage stays, and the others fade", () => {
+    const stages = mapSpec(copy(), { kind: "stage", key: "quotes" }).stages as { fade?: boolean }[];
+    expect(stages.slice(0, 3).map((s) => s.fade)).toEqual([true, false, true]);
+  });
+  it("a click picks a stage or a leak, and a grey stage picks nothing", () => {
+    const report = copy();
+    expect(pickOf(report, 1)).toEqual({ kind: "stage", key: "quotes" });
+    expect(pickOf(report, 3)).toBeNull();
+    expect(pickOf(report, 6)).toEqual({ kind: "leak", key: "lost" });
+    expect(pickOf(report, 7)).toEqual({ kind: "leak", key: "not_answered" });
+  });
+  it("each stage says its money a year, what waits now and its days", () => {
+    const report = copy();
+    expect(stageLines(report.stages[0], report)).toEqual([nb("412 enquiries · ₹18.4 Cr a year"), "now 38 waiting · 3 days"]);
+    expect(stageLines(report.stages[1], report)).toEqual([nb("236 quotes · ₹18.4 Cr a year"), nb("now ₹3.1 Cr open · 40 days")]);
+    expect(stageLines(report.stages[2], report)).toEqual([nb("88 orders · ₹7.9 Cr a year")]);
+    expect(stageLines(report.stages[1], report, "international")[0]).toBe("236 quotes · ₹184M a year");
+  });
+});
+
+describe("the stage panel", () => {
+  it("says where the stage leaks and what moves it", () => {
+    const p = stagePanel(copy(), "quotes");
+    expect(p.title).toBe("Quotes");
+    expect(p.leaks.map((l) => l.label)).toEqual([
+      "Quotes lost: Price", "Quotes lost: No decision", "Quotes lost: Not recorded"]);
+    expect(p.moves[0]).toBe("37% of quotes reach orders won.");
+    expect(p.moves[1]).toBe("The median time to orders won is 40 days, over 61 records.");
+  });
+  it("says so when too few dates give a median", () => {
+    const report = copy();
+    report.stages[1].median_days = null;
+    expect(stagePanel(report, "quotes").moves[1]).toMatch(/^Too few records/);
+  });
+});
+
+describe("the phone", () => {
+  it("draws the stages as a list, the books grey", () => {
+    const rows = phoneStages(copy());
+    expect(rows.map((r) => [r.label, r.grey])).toEqual([
+      ["Enquiries", false], ["Quotes", false], ["Orders won", false],
+      ["Invoiced", true], ["Cash in", true], ["Kept", true],
+    ]);
+    expect(rows[1].figure).toBe(nb("₹18.4 Cr"));
+    expect(rows[2].share).toBeCloseTo(79 / 184);
+    expect(rows[0].leaks).toEqual(["Enquiries not answered 61 enquiries", "Lost before a quote 77 enquiries"]);
+    expect(rows[3]).toMatchObject({ figure: "", lines: [LATER_LINE], leaks: [] });
+  });
+});
+
+describe("the words", () => {
+  it("the strip names the stretch and its biggest leak", () => {
+    expect(stripLine(copy())).toBe(nb(
+      "412 enquiries became ₹7.9 Cr of orders won. The biggest leak is quotes lost: ₹7.4 Cr a year."));
+  });
+  it("the notes name each rule that shapes a figure", () => {
+    const notes = mapNotes(copy());
+    expect(notes[0]).toMatch(/^Every enquiry and deal/);
+    expect(notes.some((n) => n.startsWith("Discounts do not show"))).toBe(true);
+    expect(notes.some((n) => n.startsWith("12 records have no entry date"))).toBe(true);
+    const mine = { ...copy(), scope: "owner" as const, discounts_known: true, undated: 0 };
+    expect(mapNotes(mine)[0]).toBe("Only your enquiries and deals.");
+    expect(mapNotes(mine).some((n) => n.startsWith("Discounts"))).toBe(false);
+  });
+  it("Ask Mira names the leak, its figure and its period", () => {
+    expect(askText(copy(), "lost")).toBe(nb(
+      'On the Company map, "Quotes lost" is ₹7.4 Cr a year over the last 12 months (2025-12-13 to 2026-12-12). '
+      + "Medical loses 57% of its quotes by value. Look at these records in the CRM and tell me why they leak, and what to do first."));
+    expect(askText(copy(), "nothing")).toBe("");
+  });
+  it("each refusal says what it means", () => {
+    expect(mapError(404)).toMatch(/not on/);
+    expect(mapError(403)).toMatch(/cannot open the CRM/);
+    expect(mapError(409)).toMatch(/Mirror CRM/);
+    expect(mapError(500)).toBe("The map did not load. Try again.");
+  });
+});
