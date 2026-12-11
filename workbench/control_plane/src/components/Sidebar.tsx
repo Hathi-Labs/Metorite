@@ -837,7 +837,7 @@ export function ArohSettingsFoot({
           collapsed ? "justify-center p-2.5" : "gap-3 px-3 py-2.5"
         }`}
       >
-        <Icon name="Settings" size={20} strokeWidth={AROH_ICON_STROKE} className={`shrink-0 ${arohIconTone(active)}`} />
+        <Icon name="Settings" size={20} strokeWidth={AROH_ICON_STROKE} weight={active ? "fill" : undefined} className={`shrink-0 ${arohIconTone(active)}`} />
         {collapsed ? (
           <RailPeekLabel>{SETTINGS_AREA_LABEL}</RailPeekLabel>
         ) : (
@@ -1430,7 +1430,7 @@ export function NavLink({
       >
         {/* `shrink-0`: a squeezed rail must not shrink the icon (task 998). */}
         {aroh ? (
-          <Icon name={pane.icon} size={20} strokeWidth={AROH_ICON_STROKE} className={`shrink-0 ${arohIconTone(!!active)}`} />
+          <Icon name={pane.icon} size={20} strokeWidth={AROH_ICON_STROKE} weight={active ? "fill" : undefined} className={`shrink-0 ${arohIconTone(!!active)}`} />
         ) : (
           <Icon name={pane.icon} size={18} strokeWidth={active ? 2.5 : 2} className="shrink-0" />
         )}
@@ -1480,7 +1480,7 @@ export function NavLink({
       >
         <div className={`flex items-center ${aroh ? "gap-3" : "gap-2.5"}`}>
           {aroh ? (
-            <Icon name={pane.icon} size={20} strokeWidth={AROH_ICON_STROKE} className={`shrink-0 ${arohIconTone(!!active)}`} />
+            <Icon name={pane.icon} size={20} strokeWidth={AROH_ICON_STROKE} weight={active ? "fill" : undefined} className={`shrink-0 ${arohIconTone(!!active)}`} />
           ) : (
             <Icon name={pane.icon} size={16} strokeWidth={active ? 2.5 : 2} className={`shrink-0 ${active ? "glass:text-sidebar-foreground" : "glass:text-muted-foreground"}`} />
           )}

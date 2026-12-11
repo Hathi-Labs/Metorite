@@ -542,6 +542,13 @@ describe("the accessibility rules of the Aroh shell (§6a, decisions 21 to 23)",
     expect(APP_SHELL.match(/<main ref=\{holdPage\} className="[^"]*" \{\.\.\.mainMark\}>/g) ?? []).toHaveLength(4);
   });
 
+  it("draws the icon of the open row in the Fill weight of the icon pack (decision 17)", () => {
+    // Three Aroh rows: the pane row, the rail row and Settings in the foot.
+    expect(SIDEBAR.match(/strokeWidth=\{AROH_ICON_STROKE\} weight=\{active \? "fill" : undefined\}/g) ?? []).toHaveLength(3);
+    // The seam picks the glyph. This file names no icon pack.
+    expect(SIDEBAR).not.toMatch(/phosphor/i);
+  });
+
   it("names the sidebar and the phone drawer as one nav landmark", () => {
     expect(AROH_NAV_LABEL).toBe("Main");
     expect(SIDEBAR).toContain("aria-label={aroh ? AROH_NAV_LABEL : undefined}");
