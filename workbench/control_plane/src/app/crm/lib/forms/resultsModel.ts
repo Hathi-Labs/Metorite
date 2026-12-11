@@ -5,7 +5,7 @@
 // only turns it into text. No function here makes HTML.
 
 import { accentForHue, type StatusAccent } from "@/lib/statusAccent";
-import { isModuleTarget } from "./editorState";
+import { isModuleTarget, placesOf } from "./editorState";
 import type { Form, FormField, FormTestResult, FormsLists, Submission } from "./types";
 
 type OutcomeLook = { label: string; hue: "gray" | "green" | "blue" | "amber" | "red" };
@@ -66,7 +66,7 @@ export function whoOf(fields: readonly FormField[], answers: Record<string, unkn
   const given = answers ?? {};
   const by = (keys: string[]) =>
     keys
-      .map((k) => fields.find((f) => f.maps_to?.field_key === k))
+      .map((k) => fields.find((f) => placesOf(f.maps_to).includes(k)))
       .filter((f): f is FormField => !!f)
       .map((f) => valueText(given[f.key]).trim())
       .filter(Boolean)

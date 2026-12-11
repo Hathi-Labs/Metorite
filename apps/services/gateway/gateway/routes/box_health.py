@@ -901,6 +901,24 @@ _SWITCH_STATE: dict[str, str] = {"completed": "passed", "failed": "failed"}
 _fixed_now: datetime | None = None
 
 
+#: FORGE-3 (task 5956, ``metorite_forge.md`` §5). The seat read of the person
+#: check: the machine record of one connection of one member. The tenant arm
+#: is FORCE RLS. It reads, and it writes nothing. The one channel stays here.
+_MEMBER_SEAT_SQL = (
+    "SELECT h.connection_id FROM agent_box_health h"
+    " WHERE h.connection_id = CAST(:seat AS uuid)"
+    "   AND lower(h.member_email) = :me"
+)
+
+
+async def member_has_seat(db: Any, me: str, seat: str) -> bool:
+    """True when *seat* is a connection with a machine record of the member
+    *me* (lower case, from the session). ``forge_checks.check_person`` asks it,
+    so no other module names the table (SW-77a "One channel")."""
+    row = (await db.execute(text(_MEMBER_SEAT_SQL), {"seat": seat, "me": me})).fetchone()
+    return row is not None
+
+
 def _iso_or_none(value: Any) -> str | None:
     """A TIMESTAMPTZ column as an ISO time, or ``None``."""
     return value.isoformat() if isinstance(value, datetime) else None

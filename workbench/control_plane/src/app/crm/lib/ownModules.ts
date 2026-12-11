@@ -42,6 +42,13 @@ export const DEFAULT_STAGES = ["New", "In progress", "Done"] as const;
 export const NO_TAKING_AWAY =
   "Stages and fields cannot be taken away later.";
 
+/**
+ * The same for a module that a form makes (WF-2d, task 5897). No route removes
+ * a module. The dialog and the card of `crm_module_from_form` say it.
+ */
+export const MODULE_STAYS =
+  "The module, its stages and its fields cannot be taken away later.";
+
 /** The types that a person may pick, in plain words. Each one round-trips through the editor. */
 export const FIELD_TYPE_CHOICES: ReadonlyArray<{ type: string; label: string }> = [
   { type: "text", label: "Text" },
@@ -60,7 +67,15 @@ export const FIELD_TYPE_WORDS: Record<string, string> = Object.fromEntries(
 
 // ── The dialog ──────────────────────────────────────────────────────────────
 
-export type DraftField = { key: string; label: string; type: string };
+export type DraftField = {
+  key: string;
+  label: string;
+  type: string;
+  /** WF-2d: the question of a form that fills this field. Its type then follows the question. */
+  question?: string;
+  /** A line under the row. */
+  note?: string;
+};
 export type ModuleDraft = {
   name: string;
   stages: string[];
@@ -154,12 +169,14 @@ export function stagesOf(draft: ModuleDraft): string[] {
 export function moduleBody(draft: ModuleDraft): {
   name: string;
   stages: string[];
-  fields: { label: string; type: string }[];
+  fields: { label: string; type: string; question?: string }[];
 } {
   return {
     name: clean(draft.name),
     stages: stagesOf(draft),
-    fields: draft.fields.map((f) => ({ label: clean(f.label), type: f.type })),
+    fields: draft.fields.map((f) => ({
+      label: clean(f.label), type: f.type, ...(f.question ? { question: f.question } : {}),
+    })),
   };
 }
 
