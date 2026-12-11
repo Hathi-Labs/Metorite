@@ -243,6 +243,8 @@ def world(promoted):  # noqa: F811 - a fixture
     w.p_asha = _project(p, a, _email("asha"))
     w.t1 = _task(p, a, w.p1, "Ship the brochure")
     w.t_asha = _task(p, a, w.p_asha, "Asha alone")
+    w.p_b = _project(p, b, "org")
+    w.t_b = _task(p, b, w.p_b, "Org B work")
     w.atlas = _deal(p, a, "Atlas")
     w.deal_b = _deal(p, b, "Borealis of B")
     _admin_sql(p, a,
@@ -406,3 +408,37 @@ async def test_a_reference_of_no_known_kind_gets_no_line(ns) -> None:
     verdict, out = await _handoff(ns, run, f"Mail /email?email={mail}\nHello")
     assert verdict.removed == (TypedRef(UNKNOWN_KIND, mail),)
     assert out.empty
+
+
+class _SyncDb:
+    """An awaitable ``execute`` over one sync connection, for the call of
+    an async read on the admin engine."""
+
+    def __init__(self, conn: Any) -> None:
+        self.conn = conn
+
+    async def execute(self, statement: Any, params: Any = None) -> Any:
+        return self.conn.execute(statement, params or {})
+
+
+@_DB_GATE
+async def test_fix_f1_the_asker_check_names_the_bound_org_without_rls(ns) -> None:
+    """F1 (the optional gap): on a migrated ladder ``pm_tasks`` and
+    ``app_user`` have no RLS. The check runs on the admin engine, which RLS
+    does not filter, bound to org A. A deal and a task of org B fail. The
+    records of org A pass, as the control."""
+    with ns.p.admin_engine.begin() as c:
+        bypass = c.execute(text(
+            "SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = current_user"
+        )).scalar()
+        assert bypass, "this test needs a connection that RLS does not filter"
+        c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": ns.a})
+        db = _SyncDb(c)
+        got = [
+            await asker_opens_record(db, _email("asha"), "deals", ns.atlas),
+            await asker_opens_record(db, _email("asha"), TASK_KIND, ns.t_asha),
+            await asker_opens_record(db, _email("asha"), "deals", ns.deal_b),
+            await asker_opens_record(db, _email("asha"), TASK_KIND, ns.t_b),
+            await asker_opens_record(db, _email("bob"), TASK_KIND, ns.t_b),
+        ]
+    assert got == [True, True, False, False, False]

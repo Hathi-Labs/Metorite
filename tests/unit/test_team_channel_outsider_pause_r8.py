@@ -22,13 +22,23 @@ It runs against a database, so it takes the ``_r8`` name.
 
 The notice to the admin in the app is FO-77. It is not in this slice.
 
+The fix round (2026-12-11, F1). ``app_user`` has no RLS on a migrated
+ladder. Only the phase-4 catalog of these suites forces it. So the org
+clause on ``app_user`` in ``_AUDIENCE_SQL`` is the only tenant guard of that
+row on a migrated database. ``test_fix_f1_each_org_clause_of_the_map_holds_without_rls``
+reads the map on the admin engine, which RLS does not filter. Each org
+clause then has its own red mutant. That test passes on a34a5ee8bd, and the
+mutants T3a to T3c fail it.
+
 Mutation table (R7). Each row names a mutation and a test that it breaks.
 
 | # | Mutation | Test that fails | Run |
 |---|---|---|---|
 | T1 | ``open_tag_run`` takes an email address as the member when no participant maps | ``test_dw5_a_tag_gets_no_run[not_a_participant_by_email]`` | yes, 2026-12-10 |
 | T2 | ``open_tag_run`` skips the pause | ``test_dw5_a_tag_gets_no_run[paused_by_an_outsider]``, ``[archived]``, ``test_dw6_a_paused_channel_sends_nothing_to_the_adapter`` | yes, 2026-12-10 |
-| T3 | ``_AUDIENCE_SQL`` drops the two org clauses | none: FORCE RLS still hides the rows of org B | yes, 2026-12-10 |
+| T3a | ``_AUDIENCE_SQL`` drops the org clause on ``app_user`` | ``test_fix_f1_each_org_clause_of_the_map_holds_without_rls`` | yes, 2026-12-11 |
+| T3b | ``_AUDIENCE_SQL`` drops the org clause on ``whatsapp_member_links`` | ``test_fix_f1_each_org_clause_of_the_map_holds_without_rls`` | yes, 2026-12-11 |
+| T3c | ``_AUDIENCE_SQL`` drops both org clauses | ``test_fix_f1_each_org_clause_of_the_map_holds_without_rls`` | yes, 2026-12-11 |
 | T4 | ``open_tag_run`` drops its org check of the member (``resolve_organization_id``) | ``test_dw5_the_org_check_holds_when_the_map_names_another_org`` | yes, 2026-12-10 |
 | T5 | ``handoff`` skips the pause | ``test_dw6_a_paused_run_gets_an_empty_handoff`` | yes, 2026-12-10 |
 
@@ -360,3 +370,54 @@ async def test_dw6_a_paused_run_gets_an_empty_handoff(ns) -> None:
     ref = TypedRef("task", str(uuid.uuid4()))
     out = await _in(ns, ns.a, lambda db: asker_handoff(db, paused, (ref,)))
     assert out.empty
+
+
+class _SyncDb:
+    """An awaitable ``execute`` over one sync connection, for the call of
+    an async read on the admin engine."""
+
+    def __init__(self, conn: Any) -> None:
+        self.conn = conn
+
+    async def execute(self, statement: Any, params: Any = None) -> Any:
+        return self.conn.execute(statement, params or {})
+
+
+@_DB_GATE
+async def test_fix_f1_each_org_clause_of_the_map_holds_without_rls(ns) -> None:
+    """F1: the map reads with no RLS, bound to org A. Two participants of
+    org A channels may each map only through an org clause:
+
+    * the email of Bob, an active member of org B (the ``app_user`` clause);
+    * a ``wa_id`` whose only active link is in org B, and names Asha, an
+      active member of org A (the ``whatsapp_member_links`` clause).
+
+    Each is an outsider, so each channel pauses, and neither maps."""
+    phone = _phone()
+    _admin_sql(ns.p, ns.b,
+               "INSERT INTO whatsapp_member_links (organization_id, member_email, wa_id, status, "
+               "linked_at) VALUES (CAST(:o AS uuid), :e, :w, 'active', now())",
+               e=_email("asha"), w=phone)
+    by_email = _channel(ns.p, ns.a, [("email", _email("asha")), ("email", _email("bob"))],
+                        kind="email")
+    by_link = _channel(ns.p, ns.a, [_wa(ns, "asha"), ("wa_id", phone)])
+    control = _channel(ns.p, ns.a, [("email", _email("asha")), ("email", _email("ben"))],
+                       kind="email")
+    with ns.p.admin_engine.begin() as c:
+        bypass = c.execute(text(
+            "SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = current_user"
+        )).scalar()
+        assert bypass, "this test needs a connection that RLS does not filter"
+        c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": ns.a})
+        db = _SyncDb(c)
+        email_map = await channel_audience(db, by_email)
+        link_map = await channel_audience(db, by_link)
+        ok = await channel_audience(db, control)
+    assert not ok.paused and ok.members == tuple(sorted([_email("asha"), _email("ben")]))
+    assert email_map.paused and email_map.reason == "outsider"
+    assert email_map.members == (_email("asha"),) and email_map.allowed == ()
+    assert email_map.member_of("email", _email("bob")) is None
+    assert [o.address for o in email_map.outsiders] == [_email("bob")]
+    assert link_map.paused and link_map.reason == "outsider"
+    assert link_map.member_of("wa_id", phone) is None
+    assert [o.address for o in link_map.outsiders] == [phone]
