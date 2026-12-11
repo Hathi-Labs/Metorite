@@ -146,6 +146,7 @@ from gateway.routes.crm.flags import (
     journey_strip_allowed,
     modules_allowed,
     pipelines_allowed,
+    saved_funnels_allowed,
     stage_edit_allowed,
     stage_time_allowed,
     value_groups_allowed,
@@ -503,6 +504,12 @@ class CrmModeModel(BaseModel):
     cohorts: bool | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
+    #: CRX 5e: ``true`` when ``CRM_SAVED_FUNNELS_ORGS`` lets this Native CRM save
+    #: a funnel and pin it to the CRM Home. It needs the funnel too. Each other
+    #: CRM leaves it OUT. Each route checks the flag again.
+    saved_funnels: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
     #: CRX 5a (task 6105): ``true`` when ``CRM_JOURNEY_STRIP_ORGS`` gives this
     #: Native CRM the journey strip of a record. Each other CRM leaves it OUT. Each
     #: journey route checks the flag again (404).
@@ -601,6 +608,7 @@ async def get_crm_mode(
         funnel=True if mode == "native" and funnel_allowed(org) else None,
         flow=True if mode == "native" and flow_allowed(org) else None,
         cohorts=True if mode == "native" and cohorts_allowed(org) else None,
+        saved_funnels=True if mode == "native" and saved_funnels_allowed(org) else None,
         journey=True if mode == "native" and journey_strip_allowed(org) else None,
         stage_time=True if mode == "native" and stage_time_allowed(org) else None,
         value_groups=True if mode and value_groups_allowed(org) else None,

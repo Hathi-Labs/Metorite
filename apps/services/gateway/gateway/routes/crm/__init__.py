@@ -98,6 +98,10 @@ rules of the numbers. An org outside ``CRM_FLOW_ORGS`` gets 404.
 the leads of each month, and the won money of each source. Read only. It counts
 the records of ``funnel.py``. An org outside ``CRM_COHORTS_ORGS`` gets 404.
 
+``saved_funnels.py`` is CRX rung 5e (``crm_complete.md`` §7a) — the rules of a
+saved view of ``funnel``, for ``views.py``. It has no route. An org outside
+``CRM_SAVED_FUNNELS_ORGS`` has no saved funnel.
+
 ``journey.py`` is CRX rung 5a (task 6105, ``crm_complete.md`` §7a) — ``GET
 /crm/leads/{id}/journey`` and the one of a deal: the stages that one record went
 through, with the time in each. Read only. Its module docstring holds the rules.

@@ -26,6 +26,7 @@ import type {
   PlanList,
 } from "./fieldMap";
 import type { CrmOwner } from "./filterBar";
+import type { FunnelChoices, SavedFunnel } from "./savedFunnels";
 import type { SavedView, SavedViewBody, ViewEntity } from "./savedViews";
 import type { SyncHealth, SyncHold } from "./syncHealth";
 import type { SourceLabels } from "./views";
@@ -887,6 +888,8 @@ export type CrmModeBody = {
    * funnel of drop-offs. Each other CRM leaves it out.
    */
   funnel?: boolean;
+  /** CRX 5e: true when `CRM_SAVED_FUNNELS_ORGS` lets this Native org save a funnel and pin it. */
+  saved_funnels?: boolean;
   /**
    * CRX 6a (task 2735): true when `CRM_IMPORT_ORGS` lets an admin of this Native
    * CRM import a file. Each other CRM leaves it out.
@@ -1396,6 +1399,36 @@ export function createView(body: SavedViewBody): Promise<SavedView> {
 
 export function patchView(id: string, body: Partial<SavedViewBody>): Promise<SavedView> {
   return call<SavedView>(`/views/${id}`, { method: "PATCH", body: JSON.stringify(body) });
+}
+
+// The saved funnels (CRX 5e): a view of the entity `funnel`. Behind `CRM_SAVED_FUNNELS_ORGS`.
+
+/** With `pinned`, the ones on this member's CRM Home only. */
+export function listFunnels(pinned = false): Promise<SavedFunnel[]> {
+  return call<SavedFunnel[]>(`/views?entity=funnel${pinned ? "&pinned=true" : ""}`);
+}
+
+export function createFunnel(name: string, shared: boolean, filters: FunnelChoices): Promise<SavedFunnel> {
+  return call<SavedFunnel>("/views", {
+    method: "POST",
+    body: JSON.stringify({ entity: "funnel", name, shared, filters }),
+  });
+}
+
+export function patchFunnel(
+  id: string,
+  body: { name?: string; shared?: boolean; filters?: FunnelChoices },
+): Promise<SavedFunnel> {
+  return call<SavedFunnel>(`/views/${id}`, { method: "PATCH", body: JSON.stringify(body) });
+}
+
+/** Put a saved funnel on this member's CRM Home. */
+export function pinFunnel(id: string): Promise<SavedFunnel> {
+  return call<SavedFunnel>(`/views/${id}/pin`, { method: "PUT" });
+}
+
+export function unpinFunnel(id: string): Promise<SavedFunnel> {
+  return call<SavedFunnel>(`/views/${id}/pin`, { method: "DELETE" });
 }
 
 export function deleteView(id: string): Promise<{ deleted: string }> {

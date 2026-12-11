@@ -1422,6 +1422,17 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_crm_questions.py.
     crm_questions_orgs: str = ""
 
+    # `crm_saved_funnels_orgs` (CRX rung 5e, 2026-12-11) lists the organization
+    # ids whose members save a funnel and pin it to the CRM Home
+    # (`crm_complete.md` §7a, 5e), in the grammar of `crm_orgs`. Default empty
+    # means NO organization: `/crm/views` refuses the entity `funnel`, the pin
+    # routes answer 404, and `GET /crm/mode` leaves out `saved_funnels`. It
+    # needs `crm_funnel_orgs` too. The one reader is
+    # `gateway.routes.crm.flags.saved_funnels_allowed`. A `*_ORGS` key, so a
+    # SIGHUP reload applies it (`docs/flag_reload.md`). A flip on a box is gate
+    # `enforcement-flip`. Fence: tests/unit/test_crm_saved_funnels_r8.py.
+    crm_saved_funnels_orgs: str = ""
+
     # `crm_stage_edit_orgs` (CRM-M3c, task 2042, 2026-12-11) lists the
     # organization ids whose admins edit the stages of each deal pipeline
     # (`crm_conversational.md` §8 "Built as (CRM-M3c)"), in the grammar of

@@ -419,6 +419,24 @@ def test_sandbox_door_api_orgs_second_reader_follows_a_reload(env, monkeypatch) 
     assert sandbox_door_api_on()
 
 
+def test_crm_saved_funnels_orgs_reload_and_the_reader_follows(env, monkeypatch) -> None:
+    """CRX 5e. The flag needs CRM_FUNNEL_ORGS too, so it is not in the table above."""
+    from gateway.routes.crm.flags import saved_funnels_allowed
+
+    monkeypatch.setenv("CRM_FUNNEL_ORGS", "acme,initech")
+    monkeypatch.setenv("CRM_SAVED_FUNNELS_ORGS", "")
+    get_settings.cache_clear()
+    assert fr.reloadable("CRM_SAVED_FUNNELS_ORGS")
+    assert not saved_funnels_allowed("acme")
+    env(**{**_START, "CRM_FUNNEL_ORGS": "acme,initech",
+           "CRM_SAVED_FUNNELS_ORGS": "acme,globex"})
+    assert "CRM_SAVED_FUNNELS_ORGS" in fr.reload_flags().applied
+    assert saved_funnels_allowed("acme")
+    # No place on the first list, and no place on the second one.
+    assert not saved_funnels_allowed("globex")
+    assert not saved_funnels_allowed("initech")
+
+
 def test_the_reader_table_is_sorted_by_flag_name() -> None:
     assert list(_READERS) == sorted(_READERS), "put a new line at its sorted place"
 

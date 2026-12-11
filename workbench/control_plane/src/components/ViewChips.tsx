@@ -80,6 +80,10 @@ export type ViewChipsProps<V extends SavedView> = {
   stripLabel?: string;
   /** A warning that a share shows first. Absent: a share acts at once. */
   shareNote?: string;
+  /** What one view is called in the controls: "Save view". The CRM Funnel saves a "funnel". */
+  noun?: string;
+  /** Put the save controls after the strip, so a long row of chips never hides them. Absent: in the strip. */
+  controlsOutside?: boolean;
   /**
    * The chips that can have a count, by view id (null: the default view).
    * `value` is the count, or null while there is none to show.
@@ -108,6 +112,9 @@ export function shareAction(
  * of its number, so the pill keeps the gap of the button and no hole.
  */
 export const COUNT_SLOT = "text-[11px] tabular-nums text-muted-foreground";
+
+/** "funnel" as "Funnel". */
+const capital = (word: string) => word.charAt(0).toUpperCase() + word.slice(1);
 
 /** A count with a comma for each thousand. */
 const grouped = (n: number) => n.toLocaleString("en-US");
@@ -147,6 +154,8 @@ export default function ViewChips<V extends SavedView>({
   trailing,
   stripLabel = "Views",
   shareNote,
+  noun = "view",
+  controlsOutside = false,
   counts,
 }: ViewChipsProps<V>) {
   const chips = chipList(allLabel, views, activeId, me, allActive);
@@ -189,6 +198,39 @@ export default function ViewChips<V extends SavedView>({
   }
 
   const menuView = menu ? byId(menu.id) : null;
+
+  const saveControls = (
+    <>
+      {dirty === "unsaved" ? (
+        <SaveButton isAdmin={isAdmin} busy={busy} onSave={onSave} shareNote={shareNote} noun={noun} />
+      ) : null}
+      {dirty === "changed" && active ? (
+        <>
+          {canEditView(active, isAdmin) ? (
+            <Button
+              size="sm"
+              icon="Save"
+              className="shrink-0 whitespace-nowrap"
+              loading={busy}
+              title={`${active.name} has unsaved changes`}
+              onClick={() => void onUpdate()}
+            >
+              Update {noun}
+            </Button>
+          ) : null}
+          <Button
+            variant="ghost"
+            size="sm"
+            icon="RotateCcw"
+            className="shrink-0 whitespace-nowrap"
+            onClick={onReset}
+          >
+            Reset
+          </Button>
+        </>
+      ) : null}
+    </>
+  );
 
   return (
     <div
@@ -237,7 +279,7 @@ export default function ViewChips<V extends SavedView>({
                 variant="ghost"
                 size="icon-xs"
                 icon="MoreHorizontal"
-                aria-label={`View options for ${active.name}`}
+                aria-label={`${capital(noun)} options for ${active.name}`}
                 aria-haspopup="menu"
                 onClick={(e) => {
                   const r = e.currentTarget.getBoundingClientRect();
@@ -251,36 +293,10 @@ export default function ViewChips<V extends SavedView>({
               />
             </span>
           ) : null}
-          {dirty === "unsaved" ? (
-            <SaveButton isAdmin={isAdmin} busy={busy} onSave={onSave} shareNote={shareNote} />
-          ) : null}
-          {dirty === "changed" && active ? (
-            <>
-              {canEditView(active, isAdmin) ? (
-                <Button
-                  size="sm"
-                  icon="Save"
-                  className="shrink-0 whitespace-nowrap"
-                  loading={busy}
-                  title={`${active.name} has unsaved changes`}
-                  onClick={() => void onUpdate()}
-                >
-                  Update view
-                </Button>
-              ) : null}
-              <Button
-                variant="ghost"
-                size="sm"
-                icon="RotateCcw"
-                className="shrink-0 whitespace-nowrap"
-                onClick={onReset}
-              >
-                Reset
-              </Button>
-            </>
-          ) : null}
+          {controlsOutside ? null : saveControls}
         </ScrollStrip>
       </div>
+      {controlsOutside ? <div className="flex shrink-0 items-center gap-1">{saveControls}</div> : null}
       {trailing ? (
         <div className="flex shrink-0 items-center gap-1">{trailing}</div>
       ) : null}
@@ -301,6 +317,7 @@ export default function ViewChips<V extends SavedView>({
 
       <RenameDialog
         view={renaming}
+        noun={noun}
         onClose={() => setRenaming(null)}
         onRename={async (name) => {
           if (renaming) await onRename(renaming, name);
@@ -313,7 +330,7 @@ export default function ViewChips<V extends SavedView>({
           open
           title={`Share “${sharing.name}”?`}
           body={shareNote}
-          confirmLabel="Share view"
+          confirmLabel={`Share ${noun}`}
           confirmVariant="primary"
           icon="Users"
           busy={busy}
@@ -331,7 +348,7 @@ export default function ViewChips<V extends SavedView>({
           open
           title={deleteCopy(deleting).title}
           body={deleteCopy(deleting).body}
-          confirmLabel="Delete view"
+          confirmLabel={`Delete ${noun}`}
           busy={busy}
           onCancel={() => setDeleting(null)}
           onConfirm={async () => {
@@ -351,11 +368,13 @@ function SaveButton({
   busy,
   onSave,
   shareNote,
+  noun,
 }: {
   isAdmin: boolean;
   busy: boolean;
   onSave: (name: string, shared: boolean) => Promise<void>;
   shareNote?: string;
+  noun: string;
 }) {
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
@@ -386,12 +405,12 @@ function SaveButton({
         className="shrink-0 whitespace-nowrap"
         onClick={() => setOpen(true)}
       >
-        Save view
+        Save {noun}
       </Button>
       <Modal
         open={open}
         onClose={() => setOpen(false)}
-        title="Save view"
+        title={`Save ${noun}`}
         icon="Bookmark"
         size="sm"
       >
@@ -401,8 +420,8 @@ function SaveButton({
             inputSize="sm"
             value={name}
             onChange={(e) => setName(e.target.value)}
-            placeholder="View name"
-            aria-label="View name"
+            placeholder={`${capital(noun)} name`}
+            aria-label={`${capital(noun)} name`}
             maxLength={120}
           />
           {isAdmin ? (
@@ -447,10 +466,12 @@ function SaveButton({
 /** The rename dialog. A dialog, not an inline box, so a click away does not lose the name. */
 function RenameDialog({
   view,
+  noun,
   onClose,
   onRename,
 }: {
   view: SavedView | null;
+  noun: string;
   onClose: () => void;
   onRename: (name: string) => Promise<void>;
 }) {
@@ -464,7 +485,7 @@ function RenameDialog({
     <Modal
       open={view !== null}
       onClose={onClose}
-      title="Rename view"
+      title={`Rename ${noun}`}
       icon="Pencil"
       size="sm"
     >
@@ -482,7 +503,7 @@ function RenameDialog({
           onChange={(e) =>
             setDraft((d) => (d ? { ...d, name: e.target.value } : d))
           }
-          aria-label="View name"
+          aria-label={`${capital(noun)} name`}
           maxLength={120}
         />
         <div className="flex justify-end gap-2">

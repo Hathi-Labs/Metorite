@@ -197,6 +197,7 @@ import {
   useFunnelFlag,
   useImportFlag,
   useLeadReportsFlag,
+  useSavedFunnelsFlag,
   useJourneyFlag,
   useStageTimeFlag,
   useOwners,
@@ -296,6 +297,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   const [importEntity, setImportEntity] = useState<ImportEntity>("leads");
   // CRX 5c (task 6113): the flow charts under the funnel. Native and `CRM_FLOW_ORGS` on.
   const flowFlag = useFlowFlag(ctx.mode === "native");
+  // CRX 5e: a funnel with a name, and its pin on the CRM Home.
+  const savedFunnelsFlag = useSavedFunnelsFlag(ctx.mode === "native");
   // CRX 5a (task 6105): the journey strip on a lead and a deal. The server says it for a
   // Native CRM on `CRM_JOURNEY_STRIP_ORGS` only, so `ctx.mode` adds nothing (see `labels`).
   const journeyFlag = useJourneyFlag(true);
@@ -1531,7 +1534,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
               }}
               notice={reportNotice}
               stageTime={stageTimeFlag ? <StageTime pipelineId={reportPipeline} /> : null}
-              funnelScreen={funnelFlag ? <FunnelScreen pipelines={pipelines} pipelineId={reportPipeline} reloadToken={funnelReload} flow={flowFlag} /> : null}
+              funnelScreen={funnelFlag ? <FunnelScreen pipelines={pipelines} pipelineId={reportPipeline} reloadToken={funnelReload} flow={flowFlag} saved={savedFunnelsFlag ? { id: view.funnelId ?? null, isAdmin: ctx.isAdmin, me: access.email || null, onOpen: (id) => go({ ...view, funnelId: id }) } : null} /> : null}
               leadReports={leadReportsFlag ? <LeadReports reloadToken={funnelReload} /> : null}
             />
           ) : view.tab === "forms" ? (
