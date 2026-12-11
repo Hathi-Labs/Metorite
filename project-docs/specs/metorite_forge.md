@@ -2,7 +2,7 @@
 
 **Status: ACTIVE (D268, 2026-12-10). Verified against the code on 2026-12-11 (`origin/main` at `30ae00faf3`).** This is the spec of epic 5929. FORGE-0 is task 5931. Metorite holds the state of each slice (D118).
 
-**Pull request 4287 merged FORGE-W3 (task 5992).** It holds `agent_places.py`, `place` on the connections list, the dialog, the session name on the read and the two watcher prompts.
+**Pull request 4287 merged FORGE-W3 (task 5992), and its draft pull request 4278 closed.** It holds `agent_places.py`, `place` on the connections list, the dialog, the session name on the read and the two watcher prompts.
 
 **The owner approved the shape on 2026-12-10.** The source is the product page `docs/forge/index.html` in claude-hub pull request 14. The words are the owner's, so they sit in a block that the linter does not read.
 
@@ -79,7 +79,7 @@ one), not only Claude Code.
 
 ## 3. What exists today
 
-Each line was read at `3ebf0e8883`. Re-verify each anchor at dispatch.
+Each line was read at `3ebf0e8883`, an older commit than the header. Re-verify each anchor at dispatch.
 
 **Built, and on `main`.**
 
@@ -994,10 +994,21 @@ The instructions for an agent say: attach each file that you made for a person, 
 - **Status (2026-12-11).** FORGE-6a is built on branch `forge-6a-5959`, dark behind `FORGE_ORGS`, with no migration. It is not merged. FORGE-6b is not started.
 
 **FORGE-7 · The Foreman talks to Metorite.**
-- **Scope.** It works in the folder of FORGE-1. It adds the loop, the journal, the lock file, the stop and the results on disk. It adds the random wait, and its own half of the four checks. FORGE-1 refuses each network import. FORGE-7 lets one module hold the network and keeps the rest closed.
+- **Scope.** It works in the folder of FORGE-1. It adds the loop, the journal, the lock file, the stop and the results on disk. It adds the random wait, and its own half of the four checks. FORGE-W2 made `src/metorite.mjs` the one file with the network. FORGE-7 adds the sync to that file, and keeps one network call.
 - **Done when.** With a fake Metorite and a fake CLI: one order gives one process, and the same order again gives none. An order with an unknown key, an unknown folder or an unknown CLI starts nothing. A stop ends the process tree in 30 seconds. A restart of the Foreman adopts a live process and reports a dead one as `lost`. A 500, a 403 and a plain 401 stop no process. Two `revoked` answers stop each one. Each test passes on Windows and on Linux.
 - **Verify.** The test command of FORGE-1, which pr-check runs.
 - **Fence.** The tests of the Foreman. One of them fails on a second network module, on a shell call and on the read of a login file.
+- **Status (2026-12-11).** The loop is built and tested against a fake Metorite, at `3474c87402`. It is not wired into a command, and it is dark. `src/forge.mjs` holds the loop, the journal, adoption, the stop, the own checks and the lock file. `src/tree.mjs` holds the process facts of each system. `sync` is in `src/metorite.mjs`. Fences: `test/forge.test.mjs` and `test/forge-wire.test.mjs`.
+- **Not wired, and why.** Questions Q1 to Q3 wait for the owner on task 5960. Q1: a second runner token. Q2: `foreman watch` or a new `foreman sync`. Q3: where the folder label, its project and the machine number come from. So no command starts the loop.
+- **What waits.** FORGE-4b has no row yet. It is the edge door in `agent_edge` and the 401 code `revoked`, and it is not built. The Foreman reads `revoked` in the body of `connector_link.py:85`. `FORGE_ORGS` is not in `work_plan.md` §6 yet. The test of the wire skips until FORGE-4a (pull request 4436) merges.
+- **The rules of the review (2026-12-11).** A start time that cannot be read is not known, and the heartbeat of the job then decides. Only a known start time that differs makes a job `lost`. A wait and the polite stop use a monotonic clock. A result goes after 7 days only when Metorite had it. The journal holds at most 2000 files (`JOURNAL_MAX`). The check for an administrator fails closed.
+- **The lock file.** `forge/loop.lock` holds the pid and the start time of the loop. A hard link puts the whole text in place, so no reader sees an empty lock. A second loop ends at once. The loop touches the lock at each step of its wait.
+- **A takeover of the lock.** A new loop takes the lock only when its process is gone or its known start time differs. A lock with no start time, or one that does not read, goes only after 15 minutes with no touch. The taker first makes `loop.lock.take` with `wx`, so one taker goes on at a time. It removes the lock only when the text is still the text that it judged. So one loop holds the lock at a time.
+- **The one exception.** A holder with no start time can hang for more than 15 minutes, and another loop then takes the lock. When the first holder wakes, its next touch reads another text, and it stops. Each touch reads the lock first.
+- **A folder with no hard link.** FAT and some network shares (SMB) cannot hold a hard link. Then the loop writes one sentence in `forge.log` and takes no lock. The person must set `FOREMAN_HOME` to a folder on a local disk.
+- **The stub of an unknown stop.** A stop for an unknown start id makes a journal file, and that file blocks a start with the same id. The loop deletes the stub 1 hour after Metorite had it (`STUB_KEEP_MS`). So stop orders cannot fill the journal. The cost: a start order with that id after 1 hour would start. That is a fault of the server, because Metorite never sends a start for a stopped order.
+- **The check for an administrator** runs once in a sync. When it refuses, the log names the cause once. The stop of the supervisor is in `makeStopper` of `tree.mjs`, and tests reach it by injection. No test runs the supervisor of a real Windows job.
+- **The Windows and macOS branches never ran on a real Windows or macOS.** They run under a fake runner only. On Windows, `taskkill /T` cannot reach a child whose parent ended.
 
 **FORGE-8 · Connect a machine.**
 - **Scope.** The dialog of `BoxConnect.tsx` gets "Run agents on this machine". It makes the two tokens of §4.2, with a project pin on the second one if the person picks a project. It shows one command for each system. The command installs the Foreman and starts it when the person signs in: a systemd user unit, a Windows scheduled task or a launchd agent. A second command removes all of it.
@@ -1141,4 +1152,5 @@ Run these for each slice, with the files that §14 names.
 - 2026-12-11. FORGE-4a (task 5957): the gateway half of the call of the Foreman (§14.2 FORGE-4).
 - 2026-12-11. FORGE-4b (task 5957): the edge door of the Foreman and the code `revoked` (§14.2 FORGE-4).
 - 2026-12-11. FORGE-3b (task 6022): one start door, `/agent-runs`. The order commits with the run. A double click joins, and a stale own run does not block (§4.5, §11.3, §14.2 FORGE-3).
+- 2026-12-11. FORGE-7 (task 5960): the sync loop of the Foreman is built against a fake Metorite, and it is not wired (§14.2 FORGE-7).
 - 2026-12-11. FORGE-17 (task 5971), the docs half: §5.2 holds the answer of Q2 and the allowlist of an admin's read. §6.2 defines `copied_at`, the pause of a copied seat and the place of the switch. §6.3 defines the jobs of a seat, the page and the anchor `agent_oauth.py:1204`. Q-A, Q-B and Q-C wait for the owner.

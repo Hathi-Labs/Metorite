@@ -245,6 +245,8 @@ export const staleMs = () => tunable('FOREMAN_STALE_MS', 10000, 1000, 600000);
 export const lostMs = () => tunable('FOREMAN_LOST_MS', 600000, 2000, 86400000);
 /** How long `stop` waits for the supervisor to confirm. */
 export const stopWaitMs = () => tunable('FOREMAN_STOP_WAIT_MS', 15000, 100, 120000);
+/** How long a job of the sync loop has after a polite stop, before its whole tree ends (metorite_forge.md §4.7). */
+export const politeStopMs = () => tunable('FOREMAN_POLITE_MS', 20000, 100, 120000);
 const lockStaleMs = () => tunable('FOREMAN_LOCK_STALE_MS', 20000, 100, 120000);
 
 const wait = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
