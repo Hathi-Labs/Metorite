@@ -2768,7 +2768,11 @@ async def require_row(
 
 #: Columns declared ``JSONB`` in migration 144. asyncpg has no codec for a bare
 #: Python dict, so these are serialized here and cast in the statement.
-JSONB_COLUMNS: frozenset[str] = frozenset({"address", "meta", "custom"})
+JSONB_COLUMNS: frozenset[str] = frozenset({
+    "address", "meta", "custom",
+    # CRX 2a: the touches of a lead and of a deal (``touch.py``).
+    "first_touch", "latest_touch",
+})
 
 #: ``TIMESTAMPTZ`` / ``DATE`` columns a request body may set as an ISO string.
 #: asyncpg binds real ``datetime``/``date`` objects, so the string is parsed

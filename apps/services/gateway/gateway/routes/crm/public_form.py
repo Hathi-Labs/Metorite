@@ -233,6 +233,7 @@ from gateway.routes.crm import (
     form_pictures,
     form_routing,
     form_seen,
+    touch,
 )
 from gateway.routes.crm.access import ADMIN_PERMISSION
 from gateway.routes.crm.core import is_mirror_mode
@@ -770,7 +771,7 @@ _RETRY_FORM_SQL = (
     "AND organization_id = CAST(:org AS uuid) FOR UPDATE"
 )
 _RETRY_ROW_SQL = (
-    "SELECT id, outcome, answers, tag, created_at, "
+    "SELECT id, outcome, answers, tag, created_at, utm, page_url, referrer, "
     f"(created_at < now() - interval '{RETRY_STUCK_SECONDS} seconds') AS stale "
     "FROM crm_form_submissions WHERE id = CAST(:id AS uuid) "
     "AND organization_id = CAST(:org AS uuid) FOR UPDATE"
@@ -1105,6 +1106,15 @@ def _page(content: bytes, csp: str) -> Response:
 
 
 @dataclass(frozen=True, slots=True)
+class Seen:
+    """The checked context of one post (:func:`_context`), for its touch."""
+
+    utm: Any = None
+    page_url: str | None = None
+    referrer: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class Wrote:
     """What :func:`write_post` wrote, in the savepoint of its caller.
 
@@ -1129,7 +1139,8 @@ async def write_post(db: Any, org: str, form: Any, locked: Any,
     (``routes/crm/form_test.py``) call it, each inside its own savepoint and
     under the form lock. It never commits. *form* is the row that the post
     checked, and *locked* is the same row read ``FOR UPDATE``."""
-    made = await _create(db, org, locked, target, fields, answers, tag)
+    made = await _create(db, org, locked, target, fields, answers, tag,
+                         seen=Seen(utm, page_url, referrer))
     submission_id = str((await db.execute(text(_INSERT_SQL), {
         "form": str(form.id), "outcome": made.outcome, "tag": tag,
         "utm": json.dumps(utm) if utm else None, "page_url": page_url, "referrer": referrer,
@@ -1293,7 +1304,8 @@ async def retry_one(db: Any, org: str, submission_id: str, *, last: bool) -> Ret
     try:
         inner = await db.begin_nested()
         made = await _create(db, org, form, target, fields, answers, row.tag,
-                             twin_of=(submission_id, row.created_at))
+                             twin_of=(submission_id, row.created_at),
+                             seen=Seen(_json(row.utm), row.page_url, row.referrer))
         if made.outcome == "failed":
             await inner.rollback()
         else:
@@ -1334,13 +1346,15 @@ def with_event(resp: Response, org: str, form: Any, made: form_targets.Made,
 async def _create(db: Any, org: str, form: Any, target: form_targets.FormTarget | None,
                   fields: list[dict[str, Any]], answers: dict[str, Any],
                   tag: str | None, *,
-                  twin_of: tuple[str, datetime] | None = None) -> form_targets.Made:
+                  twin_of: tuple[str, datetime] | None = None,
+                  seen: Seen | None = None) -> form_targets.Made:
     """The ``create`` of the target, in its own savepoint. Any error is the
     outcome ``failed``, and the submission row still goes in.
 
     *twin_of* is ``(id, created_at)`` of the row that a retry writes. With it,
     the twin window counts from that ``created_at`` (:data:`_RECENT_SINCE_SQL`).
-    The door passes none, so its window counts from now."""
+    The door passes none, so its window counts from now. *seen* is the context
+    of the post, for the touch of the record (CRX 2a)."""
     if target is None or target.create is None:
         _log.warning("crm.public_form.no_create", form_id=str(form.id), target=str(form.target))
         return form_targets.Made("failed")
@@ -1396,6 +1410,8 @@ async def _create(db: Any, org: str, form: Any, target: form_targets.FormTarget 
             deal_stage_id=place.stage_id, place_note=place.note,
             window_since=twin_of[1] if twin_of is not None else None,
             twins=twins,
+            touch=touch.of_post(org, str(form.id), tag, seen,
+                                at=twin_of[1] if twin_of is not None else None),
         )
         async with db.begin_nested():
             made = await target.create(ctx)

@@ -70,6 +70,7 @@ from typing import Any
 
 from acb_common import get_logger
 from gateway.form_targets import Made, SubmitContext
+from gateway.routes.crm import touch
 from gateway.routes.crm.core import (
     CLOSING_TYPES,
     DEALS,
@@ -325,6 +326,8 @@ async def _new_deal(ctx: SubmitContext, place: Place, values: dict[str, Any],
     row["probability"] = await entry_probability(ctx.db, place.status, place.pipeline_id)
     if place.status.type in CLOSING_TYPES:
         row["closed_at"] = now()
+    if ctx.touch is not None:  # CRX 2a: where the deal came from
+        row.update(touch.of_new_deal(ctx.touch))
     if custom is not None:
         checked = await custom_for_create(ctx.db, "deals", custom, system=True)
         if checked:

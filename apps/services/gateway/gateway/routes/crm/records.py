@@ -35,6 +35,7 @@ from typing import Any
 from acb_auth import UserContext, get_current_user
 from acb_common import name_match
 from fastapi import Depends, Header, HTTPException, Query, Request
+from gateway.routes.crm import touch
 from gateway.routes.crm.core import (
     CLOSING_TYPES,
     CONTACTS,
@@ -331,6 +332,8 @@ async def _get(entity: Entity, record_id: str) -> dict:
         wired = row_to_dict(row, entity.model)
         await attach_ext_urls(db, entity.table, [wired])
         await attach_lookup_names(db, entity.slug, [wired])
+        # CRX 2a: where a lead or a deal came from. No key for an org off the flag.
+        await touch.attach(db, current_tenant(), entity, row, wired)
         return wired
 
 
@@ -654,6 +657,9 @@ async def delete_record(
         queued = await record_zoho_tombstone(
             db, entity, record, deleted_by=actor(user),
         )
+        if entity is LEADS:
+            # CRX 2a (DPDP): the touch that the deals of this lead copied.
+            await touch.clear_copies(db, record)
         await db.execute(
             text(f"DELETE FROM {entity.table} WHERE id = CAST(:id AS uuid)"),
             {"id": record_id},

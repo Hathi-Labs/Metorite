@@ -53,6 +53,12 @@ gateway reads them.
   it only after the release serves on every box (R6). A name in the list
   spends nothing, so its flip is gate ``enforcement-flip``. Fence:
   ``tests/unit/test_crm_journey_log_r8.py``.
+* ``CRM_TOUCH_ORGS`` — the organization ids that keep where a lead came from
+  (CRX rung 2a, task 6055, ``crm_complete.md`` §5). The grammar is the one of
+  ``CRM_ORGS``. An empty list allows no organization: no write names a touch
+  column, and no record read holds ``touch``. :func:`touch_allowed` is the one
+  check. Its flip is gate ``enforcement-flip``. Fence:
+  ``tests/unit/test_crm_touch_r8.py``.
 * ``CRM_FILL_RANK_ORGS`` — the organization ids that get the fill rank and
   the source labels of the mirror (WS-53 CRM-Q17a-1, ``crm_platform.md``
   §18.9.3). The grammar is the one of ``CRM_ORGS``. An empty list allows no
@@ -414,6 +420,26 @@ def journey_log_allowed(organization_id: str | None) -> bool:
         return False
     org = str(organization_id).strip().lower()
     orgs = crm_journey_log_orgs()
+    return ALL_ORGS in orgs or org in orgs
+
+
+def crm_touch_orgs() -> frozenset[str]:
+    """The organization ids that keep a touch (CRX 2a). Empty means none."""
+    return _parse_orgs(str(get_settings().crm_touch_orgs or ""))
+
+
+def touch_allowed(organization_id: str | None) -> bool:
+    """True when the CRM of this org keeps and shows a touch (CRX 2a, task 6055).
+
+    It needs the CRM switch with the CRM list (:func:`crm_org_allowed`) AND a
+    place on ``CRM_TOUCH_ORGS``, or ``*`` there. It reads the settings and
+    nothing else, and no module reads it at import, so a SIGHUP reload applies
+    a flip (``docs/flag_reload.md``).
+    """
+    if not crm_org_allowed(organization_id):
+        return False
+    org = str(organization_id).strip().lower()
+    orgs = crm_touch_orgs()
     return ALL_ORGS in orgs or org in orgs
 
 

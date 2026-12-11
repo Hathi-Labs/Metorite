@@ -73,6 +73,7 @@ import type {
   StatusKind,
   TimelineEntry,
 } from "./types";
+import { keepTouch } from "./touch";
 import type { ConvertResult } from "./types";
 
 type Rows = Record<string, unknown>[];
@@ -858,7 +859,8 @@ export const useCrmStore = create<CrmState>((set, get) => ({
         body
       );
       // A late answer for another record never replaces the one on screen.
-      if (isCurrentRecord(entity, id)) set({ record });
+      // CRX 2a: a PATCH answer holds no touch, so the touch of the read stays.
+      if (isCurrentRecord(entity, id)) set({ record: keepTouch(get().record, record) });
       // A good save clears the words of an earlier refusal of this record.
       if (get().recordRefusal?.key === key) set({ recordRefusal: null });
       // The sheet is open OVER a list, and the list is showing the row that

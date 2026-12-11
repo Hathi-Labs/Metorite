@@ -1344,6 +1344,19 @@ def _humanize(key: str) -> str:
     return key.replace("_", " ").strip().capitalize()
 
 
+def touch_lines(touch: Any, mark: str = "-") -> list[str]:
+    """Where a lead or a deal came from (CRX 2a, ``routes/crm/touch.py``), for
+    a record read. A visitor of a web form picks parts of each text, so each
+    one shows inside a « » fence. ``crm-agent`` reads this too."""
+    if not isinstance(touch, dict):
+        return []
+    return [f"{mark} {label}: {_fenced(touch[key])}"
+            + (f" on {str(touch[at]).split('T')[0]}" if touch.get(at) else "")
+            for key, at, label in (("came_from", "came_at", "Came from"),
+                                   ("latest", "latest_at", "Latest web form"))
+            if touch.get(key)]
+
+
 def _title(slug: str, row: dict[str, Any]) -> str:
     if slug == "leads":
         return str(row.get("lead_name") or row.get("email") or "(unnamed lead)")
@@ -1700,9 +1713,10 @@ async def crm_get_record(entity: str, record_id: str) -> str:
         return f"{ENTITY_LABELS[slug]} {record} returned no fields."
     lines = [f"{ENTITY_LABELS[slug]}: {_title(slug, row)} (id={row.get('id')})"]
     for key, value in row.items():
-        if key in ("id", "custom") or value in (None, "", [], {}):
+        if key in ("id", "custom", "touch") or value in (None, "", [], {}):
             continue
         lines.append(f"- {_humanize(key)}: {value}")
+    lines.extend(touch_lines(row.get("touch")))
     extra = _custom_lines(row.get("custom"), defs if isinstance(defs, list) else [])
     if extra:
         lines.append("Custom fields:")
