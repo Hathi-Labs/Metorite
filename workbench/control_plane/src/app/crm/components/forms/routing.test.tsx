@@ -116,3 +116,13 @@ describe("where a form sends its answers, in the editor (WF-2a)", () => {
     expect(out.slice(at, at + 4000)).toContain(">Pipeline<");
   });
 });
+
+describe("the rules of the answers on the four steps (WF-3a, task 6089)", () => {
+  it("show on Answers with the flag on, beside the place, and not on Design", () => {
+    const draft = of("draft");
+    const on = (tab: "edit" | "answers") => html(createElement(FormEditor, { ...editor, form: draft, studio: true, tab }));
+    expect(on("answers")).toContain("Depends on an answer");
+    expect(on("edit")).not.toContain("Depends on an answer");
+    expect(edit(draft)).toContain("Depends on an answer");
+  });
+});

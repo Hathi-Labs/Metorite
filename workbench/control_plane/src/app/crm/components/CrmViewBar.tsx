@@ -57,6 +57,8 @@ export type CrmViewBarProps = {
   board?: BoardOptions | null;
   /** The member's choices for the board on screen (CRM-X8b). A board only. */
   shape?: BoardShapeControl | null;
+  /** CRX 4e: offer the conversion strip. Only an org with the funnel gets the choice. */
+  strip?: boolean;
   /** The custom fields that a card can show. */
   cardDefs?: FieldDef[] | null;
   /** Open the columns dialog. A list only. */
@@ -76,6 +78,7 @@ export default function CrmViewBar({
   layout = null,
   board = null,
   shape = null,
+  strip = false,
   cardDefs = null,
   onColumns = null,
   onExport = null,
@@ -154,6 +157,20 @@ export default function CrmViewBar({
                   onClick={board.onToggleEmpty}
                 >
                   Empty stages
+                </Button>
+              ) : null}
+              {shape && strip ? (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="w-full justify-start"
+                  icon="Filter"
+                  selected={shape.shape.conversionStrip}
+                  aria-pressed={shape.shape.conversionStrip}
+                  title="Draw the conversion between the stages above the board"
+                  onClick={() => shape.change({ conversionStrip: !shape.shape.conversionStrip })}
+                >
+                  Conversion strip
                 </Button>
               ) : null}
               {shape ? (

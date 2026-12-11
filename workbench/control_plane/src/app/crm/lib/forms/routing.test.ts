@@ -214,7 +214,7 @@ describe("the test dialog says where the answer lands", () => {
   it("says Anything else, and a place that is gone", () => {
     expect(testWords({ ...base, place: { ...place, choice: null, other: true } }, form, lists)).toContain('No rule fits this answer, so it goes to "Anything else".');
     const gone = testWords({ ...base, outcome: "needs_fix", place: { ...place, choice: null, other: true, gone: true } }, form, lists).join(" ");
-    expect(gone).toContain("is gone. Pick another one in the Edit tab.");
+    expect(gone).toContain("is gone. Pick another one in the form editor.");
     expect(gone).not.toContain("only part of the answers");
   });
   it("leaves out a lead with no pipeline, and works with an older server", () => {

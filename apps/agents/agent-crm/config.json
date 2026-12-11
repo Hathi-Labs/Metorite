@@ -130,6 +130,9 @@
     "crm_delete_form",
     "crm_create_module",
     "crm_add_module_record",
-    "crm_module_from_form"
+    "crm_module_from_form",
+    "crm_publish_form_changes",
+    "crm_restore_form",
+    "crm_funnel"
   ]
 }

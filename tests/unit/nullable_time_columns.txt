@@ -134,6 +134,7 @@ overridden_at
 parked_at
 parsed_at
 paused_at
+pending_at
 pinned_at
 planned_end
 pr_updated_at

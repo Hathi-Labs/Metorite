@@ -157,3 +157,13 @@ describe("Send a test", () => {
     expect(words(lost)).not.toContain("gone");
   });
 });
+
+describe("the place of the answers on the four steps (WF-3a, task 6089)", () => {
+  it("is on Answers with the flag on, and on Edit with the flag off", () => {
+    const draft = of("draft");
+    const on = (tab: "edit" | "answers") => renderToStaticMarkup(createElement(FormEditor, { ...editor, form: draft, lists, studio: true, tab }));
+    expect(on("answers")).toContain("Where do submissions go?");
+    expect(on("edit")).not.toContain("Where do submissions go?");
+    expect(edit(draft, lists)).toContain("Where do submissions go?");
+  });
+});

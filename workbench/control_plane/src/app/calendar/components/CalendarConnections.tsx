@@ -55,10 +55,12 @@ import {
   calendarOffNote,
   CONNECTED_LINE,
   accountStatusLine,
+  addable,
   chooseCalendarsLabel,
   PUSH_OFF_NOTE,
   isEnabled,
-  reconnectLine,
+  reconnectHint,
+  stillReconnectLine,
   recallStarted,
   refreshConnections,
   calendarResultCard,
@@ -205,7 +207,8 @@ export interface SectionViewProps {
   tickingId?: string | null;
   tickLines?: Record<string, string>;
   now: number;
-  onConnect: (p: Provider) => void;
+  /** `loginHint` is the address of the account of a Reconnect press (CE-10i-3). */
+  onConnect: (p: Provider, loginHint?: string) => void;
   onSync: (row: CalendarConnection) => void;
   onAskDisconnect: (row: CalendarConnection) => void;
   onDismissNotice: () => void;
@@ -213,11 +216,13 @@ export interface SectionViewProps {
   guideOpen?: boolean;
 }
 
-function Banner({ tone, children, onDismiss }: { tone: "success" | "error"; children: React.ReactNode; onDismiss: () => void }) {
+function Banner({ tone, children, onDismiss }: { tone: "success" | "error" | "warning"; children: React.ReactNode; onDismiss: () => void }) {
   const cls =
     tone === "success"
       ? "border-success/30 bg-success/10 text-success"
-      : "border-destructive/30 bg-destructive/10 text-destructive";
+      : tone === "warning"
+        ? "border-warning/30 bg-warning/10 text-warning"
+        : "border-destructive/30 bg-destructive/10 text-destructive";
   return (
     <div role={tone === "error" ? "alert" : "status"} className={`mb-2 flex items-start gap-2 rounded-md border px-2 py-1.5 text-xs ${cls}`}>
       <span className="min-w-0 flex-1">{children}</span>
@@ -308,7 +313,9 @@ export interface AccountCardProps {
   tickLine: string | undefined;
   /** The one success line, drawn when this account was just connected. */
   justConnected: boolean;
-  onConnect: (p: Provider) => void;
+  /** This row is the one that connects now. Two rows may share a provider. */
+  reconnecting: boolean;
+  onReconnect: () => void;
   onSync: (row: CalendarConnection) => void;
   onAskDisconnect: (row: CalendarConnection) => void;
 }
@@ -327,7 +334,8 @@ export function AccountCard({
   ticking,
   tickLine,
   justConnected,
-  onConnect,
+  reconnecting,
+  onReconnect,
   onSync,
   onAskDisconnect,
 }: AccountCardProps) {
@@ -337,7 +345,7 @@ export function AccountCard({
   const menu =
     state === "needs_reconnect"
       ? [
-          { label: "Reconnect", icon: "RefreshCw", onSelect: () => onConnect(row.provider) },
+          { label: "Reconnect", icon: "RefreshCw", onSelect: onReconnect },
           { label: "Disconnect", icon: "Unplug", danger: true, onSelect: () => onAskDisconnect(row) },
         ]
       : [
@@ -366,9 +374,9 @@ export function AccountCard({
             type="button"
             variant="primary"
             size="sm"
-            loading={connecting === row.provider}
+            loading={reconnecting}
             disabled={connecting !== null}
-            onClick={() => onConnect(row.provider)}
+            onClick={onReconnect}
           >
             Reconnect
           </Button>
@@ -430,28 +438,30 @@ export function AccountCard({
   );
 }
 
-/** "Add a calendar": one button, with a menu of the providers that have no account yet. */
+/** "Add a calendar": one button, with a menu of the providers that take one more account. The menu cuts a long label. */
 export function AddCalendarMenu({
-  providers,
+  choices,
   connecting,
   onConnect,
 }: {
-  providers: Provider[];
+  choices: { provider: Provider; label: string }[];
   connecting: Provider | null;
   onConnect: (p: Provider) => void;
 }) {
-  if (providers.length === 0) return null;
+  if (choices.length === 0) return null;
   return (
     <CardMenu
       name="Add a calendar"
       label="Add a calendar"
       busy={connecting !== null}
-      items={providers.map((p) => ({ label: PROVIDER_NAME[p], icon: "Calendar", onSelect: () => onConnect(p) }))}
+      items={choices.map((c) => ({ label: c.label, icon: "Calendar", onSelect: () => onConnect(c.provider) }))}
     />
   );
 }
 
 export function ConnectedCalendarsView(p: SectionViewProps) {
+  // The id of the last row that the member pressed Reconnect on.
+  const [pressedId, setPressedId] = useState<string | null>(null);
   if (!isEnabled(p.list)) return null;
   const list = p.list;
   const offer = connectable(list);
@@ -459,7 +469,10 @@ export function ConnectedCalendarsView(p: SectionViewProps) {
   // One success line, in the card of the account. The result card (IN-9d) and a banner would say it again.
   const connectedProvider = p.notice?.kind === "connected" ? p.notice.provider : null;
   const card = calendarResultCard(p.notice);
-  const cardRow = connectedProvider && !card ? list.connections.find((r) => r.provider === connectedProvider) : undefined;
+  // The return names a provider and no account. With two rows the line goes above the list.
+  const ofProvider = list.connections.filter((r) => r.provider === connectedProvider);
+  const cardRow = !card && ofProvider.length === 1 && rowState(ofProvider[0]) === "connected" ? ofProvider[0] : undefined;
+  const still = stillReconnectLine(list, p.notice);
   return (
     <section aria-label="Connected calendars">
       {card ? (
@@ -471,6 +484,11 @@ export function ConnectedCalendarsView(p: SectionViewProps) {
           {CONNECTED_LINE}
         </p>
       ) : null}
+      {still && (
+        <Banner tone="warning" onDismiss={p.onDismissNotice}>
+          {still}
+        </Banner>
+      )}
       {err && (
         <Banner tone="error" onDismiss={p.onDismissNotice}>
           {err.text}
@@ -499,7 +517,11 @@ export function ConnectedCalendarsView(p: SectionViewProps) {
               ticking={p.tickingId === row.id}
               tickLine={p.tickLines?.[row.id]}
               justConnected={cardRow?.id === row.id}
-              onConnect={p.onConnect}
+              reconnecting={pressedId === row.id && p.connecting === row.provider}
+              onReconnect={() => {
+                setPressedId(row.id);
+                p.onConnect(row.provider, reconnectHint(list, row));
+              }}
               onSync={p.onSync}
               onAskDisconnect={p.onAskDisconnect}
             />
@@ -514,9 +536,9 @@ export function ConnectedCalendarsView(p: SectionViewProps) {
       <AlsoSyncCalendar quiet className="mb-3" />
       <div className="mb-3">
         <AddCalendarMenu
-          providers={offer.filter((pr) => !list.connections.some((r) => r.provider === pr))}
+          choices={addable(list)}
           connecting={p.connecting}
-          onConnect={p.onConnect}
+          onConnect={(pr) => p.onConnect(pr)}
         />
       </div>
       <HowToConnectPanel defaultOpen={p.guideOpen} />
@@ -640,14 +662,14 @@ export function ConnectedCalendarsSection({
     if (r.kind === "ok") {
       // The "is connected" banner would contradict the toast.
       onDismissNotice();
-      toast.show({ key: "calendar-disconnect", variant: "success", title: `${PROVIDER_NAME[row.provider]} is disconnected.` });
+      toast.show({ key: "calendar-disconnect", variant: "success", title: `${row.account_email || PROVIDER_NAME[row.provider]} is disconnected.` });
     } else {
       toast.show({ key: "calendar-disconnect", variant: "error", title: r.message });
     }
     refreshConnections();
   }
 
-  const copy = asking ? disconnectCopy(asking.provider) : null;
+  const copy = asking ? disconnectCopy(asking.provider, asking.account_email) : null;
   return (
     <>
       <ConnectedCalendarsView
@@ -664,7 +686,7 @@ export function ConnectedCalendarsSection({
         tickingId={tickingId}
         tickLines={tickLines}
         now={now}
-        onConnect={(p) => void connect(p)}
+        onConnect={(p, hint) => void connect(p, hint)}
         onSync={(row) => void sync(row)}
         onAskDisconnect={setAsking}
         onDismissNotice={onDismissNotice}

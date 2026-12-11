@@ -39,8 +39,8 @@ stays, and the visitor still gets the thank-you.
 
 **The field types.** A form field has one of :data:`FORM_TYPES`. Each type
 is a ``studio_fields`` type (``acb_common.studio_fields.FIELD_TYPES``), and
-:data:`STUDIO_TYPE` names the one that differs: ``textarea`` is
-``longText``. A :class:`TargetField` lists the form types that may save into
+:data:`STUDIO_TYPE` names the two that differ: ``textarea`` is
+``longText`` and ``multiselect`` is ``multiSelect`` (WF-3d). A :class:`TargetField` lists the form types that may save into
 it.
 
 This module holds no SQL and no flag. A target's ``fields`` reads in the
@@ -63,10 +63,11 @@ _log = get_logger("gateway.form_targets")
 #: The types of a form field (CRM-M10 ``FormIn.fields``).
 FORM_TYPES: tuple[str, ...] = (
     "text", "email", "phone", "textarea", "select", "checkbox", "number", "date",
+    "multiselect", "rating",
 )
 
 #: The ``studio_fields`` type of a form type, where the two names differ.
-STUDIO_TYPE: dict[str, str] = {"textarea": "longText"}
+STUDIO_TYPE: dict[str, str] = {"textarea": "longText", "multiselect": "multiSelect"}
 
 #: The form type of a stored ``studio_fields`` type, where the two differ.
 FORM_TYPE: dict[str, str] = {studio: form for form, studio in STUDIO_TYPE.items()}
@@ -205,6 +206,9 @@ class SubmitContext:
     #: The line for the first task when the place that the form names for this
     #: answer is gone (WF-2b). ``broken`` is True then too.
     place_note: str | None = None
+    #: What the post says of where the person came from (CRX 2a,
+    #: ``routes/crm/touch.py``), or None for an org off ``CRM_TOUCH_ORGS``.
+    touch: Mapping[str, Any] | None = None
 
 
 _TARGETS: dict[str, FormTarget] = {}

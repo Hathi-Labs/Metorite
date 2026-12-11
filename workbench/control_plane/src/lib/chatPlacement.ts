@@ -228,6 +228,8 @@ const EVIDENCE: readonly string[] = [
   "crm_form_embed",
   // CRM-M10-UX-4 (task 5014): the test submit of a form. The CRM keeps nothing.
   "crm_test_form",
+  // CRX-4f (task 6059): the read of the funnel.
+  "crm_funnel",
   // ── Every data agent (WS-48, `acb_skills/narrowing.py`) ────────────────
   // `narrow_and_read` searches, picks and reads, and changes nothing. One
   // name serves the email and the WhatsApp agents.
@@ -505,6 +507,9 @@ const WRITE: readonly string[] = [
   "crm_add_module_record",
   // WF-2d (task 5897): a module from the questions of a form.
   "crm_module_from_form",
+  // WF-3c (task 6092): the changes of a live form.
+  "crm_publish_form_changes",
+  "crm_restore_form",
   // ── The assistant profile (WS-63 PZ-6a): each acts at once, with Undo ──
   "profile_remember",
   "profile_forget",
