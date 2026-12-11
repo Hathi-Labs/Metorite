@@ -14084,9 +14084,9 @@ def _get_stored_session_id(thread_id: str) -> str | None:
 def _store_session_id(thread_id: str, service_session_id: str) -> None:
     """Persist the Copilot service_session_id for future requests."""
     _copilot_session_store[thread_id] = service_session_id
-    # Also persist to Postgres — use UPSERT so the row is created if it
-    # doesn't exist yet (the chat_session may be created by the frontend
-    # AFTER the agent finishes, or never at all for named-agent chats).
+    # Also persist to Postgres. It UPDATES only (task 6075): the gateway makes
+    # the chat row at the run start, so a row that is gone was deleted, and
+    # this must not bring it back.
     try:
         from sqlalchemy import text
 
@@ -14122,21 +14122,17 @@ def _store_session_id(thread_id: str, service_session_id: str) -> None:
             with _open() as s:
                 s.execute(
                     text(
-                        "INSERT INTO chat_session "
-                        "(id, user_id, agent_name, service_session_id) "
-                        "VALUES (:id, :uid, :agent, :sid) "
-                        "ON CONFLICT (id) DO UPDATE SET "
-                        "service_session_id = EXCLUDED.service_session_id, "
+                        "UPDATE chat_session SET "
+                        "service_session_id = :sid, "
                         # Claim system-owned rows for the real user, but never
                         # downgrade a real owner back to 'system'.
-                        "user_id = CASE WHEN chat_session.user_id = 'system' "
-                        "THEN EXCLUDED.user_id ELSE chat_session.user_id END, "
-                        "updated_at = now()"
+                        "user_id = CASE WHEN user_id = 'system' "
+                        "THEN :uid ELSE user_id END, "
+                        "updated_at = now() WHERE id = :id"
                     ),
                     {
                         "id": thread_id,
                         "uid": _uid,
-                        "agent": "unknown",
                         "sid": service_session_id,
                     },
                 )

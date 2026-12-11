@@ -71,13 +71,13 @@ def test_reconnect_endpoint_enforces_thread_ownership():
 
 
 def test_session_upsert_attributes_real_user_and_never_downgrades():
-    """P1-8: the Copilot session-store upsert uses the acting user (not a
+    """P1-8: the Copilot session-store write uses the acting user (not a
     hardcoded 'system') and only claims system-owned rows."""
     from orchestrator import executor
 
     src = inspect.getsource(executor._store_session_id)
     assert "_get_memory_user_id" in src
-    assert "chat_session.user_id = 'system'" in src
+    assert "CASE WHEN user_id = 'system'" in src
     assert '"uid": "system",' not in src
 
 
