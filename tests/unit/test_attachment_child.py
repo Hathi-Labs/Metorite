@@ -28,10 +28,9 @@ import pytest
 from acb_common import get_settings
 from acb_common.db import bind_tenant, release_tenant
 from acb_skills import attachment_child as ac
-from acb_skills import attachment_mail, attachment_ocr
+from acb_skills import attachment_mail, attachment_ocr, child_confine
 from acb_skills import attachment_text as at
 from acb_skills import attachment_tools as tools
-from acb_skills import child_confine
 from gateway import table_preview
 from gateway.kb_sync import index as kb_index
 from structlog.testing import capture_logs
