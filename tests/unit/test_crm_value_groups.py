@@ -370,10 +370,11 @@ async def test_a_word_is_a_short_form_in_a_total_only(monkeypatch) -> None:
     with pytest.raises(RuntimeError), routes.short_forms():
         raise RuntimeError
     assert await counted() == []
-    # The one caller is the total.
+    # The two callers are totals: the total, and the funnel (task 6059). The
+    # list of a drop in the funnel holds the records that its count counted.
     callers = {p.name for p in (ROOT / "apps/services/gateway/gateway").rglob("*.py")
                if "with short_forms()" in p.read_text(encoding="utf-8")}
-    assert callers == {"aggregate.py"}
+    assert callers == {"aggregate.py", "funnel.py"}
 
 
 async def test_an_overlaid_leads_module_offers_no_lead_source(monkeypatch) -> None:

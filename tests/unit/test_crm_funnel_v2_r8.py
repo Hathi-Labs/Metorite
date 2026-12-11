@@ -54,6 +54,7 @@ pytestmark = _DB_GATE
 
 #: What a test writes, in the order of the delete.
 _TABLES = (
+    "crm_value_group_members", "crm_value_groups",
     "crm_status_changes", "crm_activities", "crm_deals", "crm_leads",
     "crm_lead_pipeline_stages", "crm_pipeline_stages", "crm_pipelines",
     "crm_change_log", "crm_settings", "crm_deal_statuses", "crm_lead_statuses",
@@ -874,6 +875,57 @@ async def test_the_source_filter_ignores_case_and_spacing(w) -> None:
         # A deal has the source of the lead that it came from.
         deals = (await w.funnel(w.machines, source=asked))["entered"]
         assert deals == (count if asked else 9), asked
+
+
+async def test_the_source_means_what_a_total_of_the_leads_means(w, monkeypatch) -> None:
+    """2b with 4c: the group "Online" counts each value in it. Each question has
+    the count of ``/crm/aggregate?custom.lead_source=``, and each list of a drop
+    holds that count.
+
+    Mutations: no call of the groups; no short form; the groups with the flag
+    off; a suggestion that counts."""
+    monkeypatch.setattr(get_settings(), "crm_value_groups_orgs", "*", raising=False)
+    for n, source in enumerate((
+        "Website", "web site", "Chat", "Google Ads", "Trade show", "Referral", "Ref", None,
+    )):
+        lead = w.lead(f"L{n}", "Enquiry 1", w.website, source=source)
+        w.deal(f"D{n}", "Meet 1", w.machines, lead=lead)
+    # The other company groups other values under the same name.
+    w.lead("other company", "New 1", None, source="Chat", org=w.b)
+
+    async def group(label: str, values: list[str], org: str) -> dict[str, Any]:
+        res = await _call(w.p, _admin(org), "POST", "/value-groups", {
+            "entity": "leads", "field": "lead_source", "label": label, "values": values})
+        assert res.status_code == 201, res.text
+        return next(g for g in res.json()["groups"] if g["label"] == label)
+
+    online = await group("Online", ["Website", "Chat"], w.a)
+    await group("Online", ["Referral"], w.b)
+    waits = await group("Waits", ["Google Ads", "Trade show"], w.a)
+    res = await _call(w.p, _admin(w.a), "PATCH", f"/value-groups/{waits['id']}",
+                      {"state": "proposed"})
+    assert res.status_code == 200, res.text
+    token = f"group:{online['id']}:Online"
+    for asked, count in (("Online", 3), ("ONLINE ", 3), (token, 3), ("Chat", 1),
+                         ("value:Website", 2), ("web-site", 2), ("Ref", 1),
+                         ("trade", 1), ("Waits", 0), ("nothing like it", 0)):
+        total = await w.get("/aggregate", entity="leads", **{"custom.lead_source": asked})
+        assert total.status_code == 200, total.text
+        assert int(total.json()["total"]) == count, asked
+        body = await w.funnel(w.website, source=asked)
+        assert body["entered"] == count, asked
+        assert (body["source_values"] == []) == (count == 0), asked
+        await w.check_every_list(w.website, body, source=asked)
+        chained = await w.funnel(w.website, source=asked, chain=True)
+        assert chained["entered"] == count and reached(chained)["Meet"] == count, asked
+        # A deal has the source of the lead that it came from.
+        assert (await w.funnel(w.machines, source=asked))["entered"] == count, asked
+
+    # With the flag off, the name of a group is a source that no lead has.
+    monkeypatch.setattr(get_settings(), "crm_value_groups_orgs", w.b, raising=False)
+    off = await w.funnel(w.website, source="Online")
+    assert off["entered"] == 0 and off["source_values"] == []
+    assert (await w.funnel(w.website, source="website"))["entered"] == 2
 
 
 async def test_the_owner_filter_reads_the_lead_in_a_chain(w) -> None:

@@ -361,6 +361,32 @@ export function leadSourceDef(
 }
 
 /**
+ * The choices of the source picker of the Funnel (CRX 4d, task 6059): "All
+ * sources", the approved groups, then each lead source outside them. Null with
+ * no list, so the screen keeps its text box. A picked choice that is gone stays
+ * in the list and says why.
+ */
+export function sourceChoices(
+  body: ValueGroupsBody | null,
+  picked: string,
+): Array<{ value: string; label: string; group?: string }> | null {
+  const isToken = GROUP_TOKEN.test(picked) || picked.startsWith(VALUE_TOKEN);
+  const found =
+    (leadSourceDef(body, isToken ? [picked] : []).options ?? []) as Array<{ value: string; label: string }>;
+  if (found.length === 0) return null;
+  const rows = found.map(({ value, label }) => ({
+    value, label, group: readToken(value).id === null ? "Lead sources" : "Groups",
+  }));
+  // A heading says something only when there are two kinds.
+  const both = rows.some((r) => r.group === "Groups");
+  return [
+    { value: "", label: "All sources" },
+    ...rows.filter((r) => r.group === "Groups"),
+    ...rows.filter((r) => r.group !== "Groups").map((r) => (both ? r : { value: r.value, label: r.label })),
+  ];
+}
+
+/**
  * The lead source as a filter, for the leads only, while the groups are on.
  * With no choice it hides, unless the view filters by it already: then the
  * chip needs its name. It hides too when a custom field has the key

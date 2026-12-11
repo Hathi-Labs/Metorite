@@ -273,7 +273,8 @@ QUESTION_OPEN = ("Some of these figures depend on a question that is still open.
 #: note asks about it.
 EMPTY_SHARE = 0.10
 #: The CRM reads that "How I got these numbers" names, and how many.
-HOW_TOOLS: frozenset[str] = FALLBACK_TOOLS
+#: `crm_funnel` is no fallback: its answer holds names that a stranger can write.
+HOW_TOOLS: frozenset[str] = FALLBACK_TOOLS | {"crm_funnel"}
 MAX_READS = 6
 #: The kinds of a note, for the log. The log never holds the note itself.
 NOTE_NONE = "none"
@@ -295,7 +296,13 @@ _FILTER_WORDS: dict[str, str] = {
     "created_from": "created from", "created_to": "created to",
     "updated_from": "updated from", "updated_to": "updated to",
     "close_from": "closing from", "close_to": "closing to",
+    # CRX 4f (task 6059): the filters of `crm_funnel`.
+    "source": "source is", "date_from": "entered from", "date_to": "entered to",
+    "recorded_only": "recorded moves only",
 }
+#: The head line of `crm_funnel`, before its dates: "Funnel of «Leads» into «Machines»".
+_FUNNEL_HEAD = re.compile(
+    r"^(?P<what>Funnel of .+?) (?:for all dates|from \d{4}-\d{2}-\d{2} to )")
 _TAG = re.compile(r"<[^>]*>")
 _SCRIPT = re.compile(r"<(script|style)\b.*?</\1\s*>", re.I | re.S)
 #: The shape of code, not a word of prose. "An expected return of ₹5 lakh"
@@ -1114,6 +1121,10 @@ def _head(tool: str, text: str, arguments: Any) -> str | None:
     lines = [line.strip() for line in (text or "").splitlines() if line.strip()]
     if not lines or lines[0][:1] in "-*":
         return None
+    if tool == "crm_funnel":
+        # CRX 4f: a refusal is no read. The dates go with the filters.
+        funnel = _FUNNEL_HEAD.match(lines[0])
+        return funnel["what"] if funnel else None
     head = lines[0].split(": ", 1)[0].rstrip(":").strip()
     for pattern, words in _MEASURE_WORDS:
         head = pattern.sub(words, head)
@@ -1146,8 +1157,9 @@ def _filter_words(arguments: Any, text: str = "") -> str:
 
     if str(data.get("pipeline") or "").strip().lower() in _ALL_PIPELINES_WORDS:
         skip.add("pipeline")  # "all" is no filter
-    parts = [f"{words} {data[key]}" for key, words in _FILTER_WORDS.items()
-             if key not in skip and data.get(key) not in (None, "")]
+    parts = [words if data[key] is True else f"{words} {data[key]}"
+             for key, words in _FILTER_WORDS.items()
+             if key not in skip and data.get(key) not in (None, "", False)]
     if data.get("query"):
         # SEM-1b-2: a total filtered by `query` names its leaves. No tool
         # sends `query` yet (follow-up row SEM-1b-2b), so this is dead code

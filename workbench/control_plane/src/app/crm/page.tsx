@@ -1456,7 +1456,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                 go(selectPipeline(view, id));
               }}
               notice={reportNotice}
-              funnelScreen={funnelFlag ? <FunnelScreen pipelines={pipelines} /> : null}
+              funnelScreen={funnelFlag ? <FunnelScreen pipelines={pipelines} pipelineId={reportPipeline} /> : null}
             />
           ) : view.tab === "forms" ? (
             // CRM-FORMS-UI (task 4934): its own loads and writes, through `FormsApi`.

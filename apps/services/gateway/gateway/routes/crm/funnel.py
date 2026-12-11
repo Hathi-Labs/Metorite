@@ -146,6 +146,7 @@ from gateway.routes.crm.field_sql import ZONE_PARAM, crm_zone, day_start
 from gateway.routes.crm.flags import require_crm_funnel
 from gateway.routes.crm.records import refuse_nul
 from gateway.routes.crm.reports import DEFAULT_LEAD_LIST, SECONDS_PER_DAY, UNATTRIBUTED_LOST
+from gateway.routes.crm.value_groups import counted_values, field_of, short_forms
 from pydantic import BaseModel
 from sqlalchemy import text
 
@@ -651,8 +652,17 @@ async def source_values(db: Any, asked: str) -> list[str]:
     §18.16.6): each spelling of it, in another case, with other spaces or with
     another mark. With none of those, the one longer value that it starts.
 
-    The ONE place of this rule in the funnel. The value groups (2b,
-    ``crm-value-groups``) change this function and nothing else."""
+    For an org on ``CRM_VALUE_GROUPS_ORGS`` the value groups decide (2b, task
+    6056): a group counts each value in it, and the answer is the one of a total
+    with ``custom.lead_source`` (``value_groups.counted_values``). The funnel is
+    a total, so it reads a short form too. The list of a drop holds the records
+    that its count counted, so it uses the same values.
+
+    The ONE place of this rule in the funnel."""
+    field = field_of("leads", "lead_source")
+    if field is not None:
+        with short_forms():
+            return await counted_values(db, field, [asked])
     rows = (await db.execute(
         text(
             "SELECT lead_source AS value, count(*) AS n FROM crm_leads "
