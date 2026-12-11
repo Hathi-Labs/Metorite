@@ -2413,21 +2413,32 @@ def _crm_report_spec(report: str, data: dict[str, Any],
             "sources": [f"CRM {report}, {day}"]}
 
 
-async def _report_pipeline(wanted: str) -> tuple[str, str]:
+#: What a member says for "no pipeline filter".
+_ALL_PIPELINES_WORDS = frozenset({"all", "all pipelines", "every pipeline", "any", "everything"})
+
+
+async def _report_pipeline(wanted: str) -> tuple[str | None, str]:
     """The id and the name of the deal pipeline that the member named.
 
     The model gives a NAME (CRM-M3f). Code resolves it from ``GET /crm/pipelines``,
-    so no id passes through the model. A name matches whole and without regard
-    to case, else as the one pipeline whose name holds it. No match, or two,
-    refuses with the names, so the model can ask the member.
+    so no id passes through the model. A whole name matches first, without
+    regard to case. Else a part of a name matches, as whole words, only when
+    exactly one pipeline holds it. No match, or two, refuses with the names.
+
+    The id is ``None`` when the org has one deal pipeline: a deal with no
+    pipeline belongs to it, and the route would drop those deals.
     """
     key = wanted.strip().lower()
     pipelines = [p for p in await _get("/crm/pipelines") or [] if isinstance(p, dict)]
     exact = [p for p in pipelines
-             if str(p.get("name") or "").strip().lower() == key or str(p.get("id")) == wanted.strip()]
-    found = exact or [p for p in pipelines if key and key in str(p.get("name") or "").lower()]
+             if str(p.get("name") or "").strip().lower() == key
+             or str(p.get("id")) == wanted.strip()]
+    word = re.compile(rf"\b{re.escape(key)}\b") if key else None
+    found = exact or [p for p in pipelines
+                      if word and word.search(str(p.get("name") or "").lower())]
     if len(found) == 1:
-        return str(found[0]["id"]), str(found[0].get("name") or wanted)
+        name = str(found[0].get("name") or wanted)
+        return (str(found[0]["id"]) if len(pipelines) >= 2 else None), name
     names = ", ".join(str(p.get("name")) for p in pipelines) or "none"
     raise GatewayRefusal(
         (f"More than one pipeline matches {wanted!r}." if found
@@ -2455,20 +2466,26 @@ async def crm_report(kind: str, page: int = 1, make_report: bool = False,
     report = _report_kind(kind)
     scope: dict[str, Any] | None = None
     pipeline_line: list[str] = []
-    if pipeline is not None and str(pipeline).strip():
+    if pipeline is not None and str(pipeline).strip().lower() not in _ALL_PIPELINES_WORDS:
         if report not in PIPELINE_REPORT_KINDS:
             raise GatewayRefusal(
                 "The pipeline choice works for the pipeline, funnel and win-loss "
                 f"reports only. The {report} report reads every pipeline.")
-        if make_report:
-            # A kept report carries no pipeline name, so it would show one
-            # pipeline's numbers under a title for all of them.
-            raise GatewayRefusal(
-                "A kept report reads every pipeline. Ask again with no pipeline, "
-                "or read the pipeline here and keep no report.")
         wanted_id, wanted_name = await _report_pipeline(str(pipeline))
-        scope = {"pipeline_id": wanted_id}
-        pipeline_line = [f"Pipeline: {wanted_name}."]
+        if wanted_id is None:
+            # One deal pipeline only: a deal with no pipeline belongs to it, and
+            # a filter by its id would drop those deals. Send no id.
+            pipeline_line = [f"Pipeline: {wanted_name} (the only pipeline, so the "
+                             "report reads every deal)."]
+        else:
+            if make_report:
+                # A kept report carries no pipeline name, so it would show one
+                # pipeline's numbers under a title for all of them.
+                raise GatewayRefusal(
+                    "A kept report reads every pipeline. Ask again with no pipeline, "
+                    "or read the pipeline here and keep no report.")
+            scope = {"pipeline_id": wanted_id}
+            pipeline_line = [f"Pipeline: {wanted_name}."]
     if report == "lead-pipelines":
         rows = (await _get("/crm/reports/lead-pipelines") or {}).get("pipelines") or []
         lines = [
@@ -2486,8 +2503,7 @@ async def crm_report(kind: str, page: int = 1, make_report: bool = False,
             [*home.items, *([home.line] if home.line else [])])
     data = await (_get(f"/crm/reports/{report}", scope) if scope
                   else _get(f"/crm/reports/{report}")) or {}
-    # A pipeline with no deal is an empty answer, not a Mirror overlay slot.
-    if not scope and _no_deals(report, data):
+    if _no_deals(report, data):
         # CRM-Q20-3a: a report with no deal may be an overlaid slot.
         mod = await _overlay_module("deals")
         if mod is not None:
@@ -2547,11 +2563,15 @@ async def crm_report(kind: str, page: int = 1, make_report: bool = False,
         tail.append(f"{int(data['omitted'])} more owners are not in the report.")
     from acb_skills.reports import by_code
 
-    outcome = await by_code(lambda: _crm_report_spec(report, data), make_report,
-                            tool="crm_report",
-                            say="Say in one or two lines what the report shows.")
+    # A report of one pipeline offers no kept report: it would carry no pipeline name.
+    outcome_lines: tuple[str, ...] = ()
+    if not scope:
+        outcome = await by_code(lambda: _crm_report_spec(report, data), make_report,
+                                tool="crm_report",
+                                say="Say in one or two lines what the report shows.")
+        outcome_lines = tuple(outcome.lines)
     return f"CRM report {report}:\n" + "\n".join(
-        [*head, *shown.items, *tail, *outcome.lines])
+        [*head, *shown.items, *tail, *outcome_lines])
 
 
 def _amount_line(row: dict[str, Any]) -> str:

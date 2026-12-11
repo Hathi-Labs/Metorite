@@ -172,13 +172,13 @@ async def ns(promoted, monkeypatch):  # noqa: F811 - a fixture
             c, "SELECT id FROM crm_lost_reasons WHERE organization_id = CAST(:o AS uuid) "
                "AND label = 'Price'", o=a))
         # Sales: one deal has no pipeline, and so belongs to the default.
-        _deal(c, a, "S1", "Proposal", 1000, sales)
+        s1 = _deal(c, a, "S1", "Proposal", 1000, sales)
         _deal(c, a, "S2", "Qualification", 500, sales)
         _deal(c, a, "S3", "Needs Analysis", 200, None)
         _deal(c, a, "S-won", "Closed Won", 9000, sales, closed_days=5)
         _deal(c, a, "S-lost", "Closed Lost", 70, sales, closed_days=6)
         # Website enquiries.
-        _deal(c, a, "W1", "Proposal", 3000, web)
+        w1 = _deal(c, a, "W1", "Proposal", 3000, web)
         _deal(c, a, "W2", "Qualification", 400, web)
         held = _deal(c, a, "W3", "Negotiation", 800, web)
         won = _deal(c, a, "W-won", "Closed Won", 1000, web, closed_days=3)
@@ -195,6 +195,7 @@ async def ns(promoted, monkeypatch):  # noqa: F811 - a fixture
         b_deal = _pipeline(c, b, "B sales")
         b_lead = _pipeline(c, b, "B web", "lead", 1)
         _lead(c, b, "BL1", "New", b_lead)
+    promoted.deals = {"s1": s1, "w1": w1, "w3": held, "won": won}
     promoted.ids = {"sales": sales, "web": web, "lead_web": lead_web,
                     "lead_show": lead_show, "b_deal": b_deal, "b_lead": b_lead}
     yield promoted
@@ -362,15 +363,57 @@ async def test_win_loss_of_one_pipeline(ns, app_engine) -> None:  # noqa: F811
     assert [r["label"] for r in body["lost_reasons"]] == ["Price"]
 
 
+def _move(c: Any, org: str, deal: str, before: str | None, after: str) -> None:
+    c.execute(text(
+        "INSERT INTO crm_status_changes (organization_id, entity_type, entity_id, "
+        "from_status, to_status, changed_by) VALUES (CAST(:o AS uuid), 'deal', "
+        "CAST(:d AS uuid), :f, :t, 'r8@test')"),
+        {"o": org, "d": deal, "f": before, "t": after})
+
+
 async def test_the_funnel_of_one_pipeline_reads_its_lanes_in_its_order(ns, app_engine) -> None:  # noqa: F811
+    with ns.admin_engine.begin() as c:
+        # W3: Proposal to Negotiation (a HELD stage of this pipeline).
+        _move(c, ns.org_a, ns.deals["w3"], "Proposal", "Negotiation")
+        # W-won: Proposal, then the held Negotiation, then Closed Won.
+        _move(c, ns.org_a, ns.deals["won"], "Proposal", "Negotiation")
+        _move(c, ns.org_a, ns.deals["won"], "Negotiation", "Closed Won")
+        # W1: came from a stage that was renamed, so its name matches no stage.
+        _move(c, ns.org_a, ns.deals["w1"], "Old Qualify", "Proposal")
     body = await _get(ns, ns.org_a, f"/crm/reports/funnel?pipeline_id={ns.ids['web']}")
     names = [s["status"]["name"] for s in body["stages"]]
-    assert names[:2] == ["Proposal", "Qualification"]
-    assert body["deals"] == 6
-    entered = {s["status"]["name"]: s["entered"] for s in body["stages"]}
-    assert entered["Proposal"] == 1 and entered["Qualification"] == 1
-    # A name of another pipeline is no orphan.
-    assert body["unmatched"] == []
+    assert names == ["Proposal", "Qualification", "Closed Won", "Closed Lost", "Negotiation"]
+    got = {s["status"]["name"]: (s["entered"], s["advanced"], s["conversion_forward"])
+           for s in body["stages"]}
+    # By hand. Visited: W1 {Proposal, Old Qualify}, W2 {Qualification},
+    # W3 {Negotiation, Proposal}, W-won {Closed Won, Proposal, Negotiation},
+    # W-lost and W-undated {Closed Lost}. The held Negotiation sits between
+    # Qualification and Closed Won, by the order of the organization.
+    assert got == {
+        "Proposal": (3, 2, 66.7),       # W3 and W-won went on, W1 did not
+        "Qualification": (1, 0, 0.0),
+        "Closed Won": (1, 0, 0.0),      # nothing is later than Closed Won
+        "Closed Lost": (2, 0, 0.0),
+        "Negotiation": (2, 1, 50.0),    # W-won went on to Closed Won, W3 stayed
+    }
+    assert body["deals"] == 6 and body["transitions"] == 4
+    # The renamed stage is an orphan. A stage of another pipeline is not.
+    assert body["unmatched"] == [{"name": "Old Qualify", "deals": 1, "mentions": 1}]
+
+
+async def test_a_stage_taken_out_of_the_pipeline_still_sits_where_it_was(ns, app_engine) -> None:  # noqa: F811
+    with ns.admin_engine.begin() as c:
+        c.execute(text(
+            "DELETE FROM crm_pipeline_stages WHERE pipeline_id = CAST(:p AS uuid) AND "
+            "status_id = CAST(:s AS uuid)"),
+            {"p": ns.ids["sales"], "s": _stage(c, ns.org_a, "Qualification")})
+        _move(c, ns.org_a, ns.deals["s1"], "Qualification", "Proposal")
+    body = await _get(ns, ns.org_a, f"/crm/reports/funnel?pipeline_id={ns.ids['sales']}")
+    got = {s["status"]["name"]: (s["entered"], s["advanced"]) for s in body["stages"]}
+    # Qualification is held (S2 sits in it) and comes first by the order of the
+    # organization. S1 left it for Proposal, so one of its two deals went on.
+    assert body["stages"][-1]["status"]["name"] == "Qualification"
+    assert got["Qualification"] == (2, 1)
 
 
 async def test_a_pipeline_of_another_organization_or_none_is_404(ns, app_engine) -> None:  # noqa: F811

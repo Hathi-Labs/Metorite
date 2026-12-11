@@ -68,6 +68,7 @@ import {
   leadPipelineRows,
   OWNERS_NOTE,
   reportPipelineOptions,
+  WEIGHTED_NOTE,
 } from "../lib/reportPipeline";
 import { showPicker } from "../lib/pipelines";
 import type { CrmDigest, CrmReports, DealPipeline } from "../lib/types";
@@ -78,6 +79,7 @@ export default function Reports({
   pipelines = null,
   pipelineId = null,
   onPipeline,
+  notice = null,
 }: {
   reports: CrmReports | null;
   loading: boolean;
@@ -86,11 +88,29 @@ export default function Reports({
   /** The pipeline that the three reports read, or null for all of them. */
   pipelineId?: string | null;
   onPipeline?: (id: string | null) => void;
+  /** A plain line above the blocks, for a fall back to all pipelines. */
+  notice?: string | null;
 }) {
+  // The picker stays while a read fails or loads, so the member can go back.
+  const picker =
+    onPipeline && pipelines && showPicker(pipelines) ? (
+      <div className="flex flex-wrap items-center gap-3">
+        <SelectButton
+          label="Pipeline"
+          value={pipelineId ?? ""}
+          options={reportPipelineOptions(pipelines)}
+          defaultValue=""
+          onChange={(id) => onPipeline(id || null)}
+          widthClass="w-48"
+        />
+        {notice && <p className="text-xs text-muted-foreground">{notice}</p>}
+      </div>
+    ) : null;
   if (!reports) {
     return (
-      <div className="flex flex-1 items-center justify-center p-8">
-        <p className="text-sm text-muted-foreground">
+      <div className="flex flex-1 flex-col gap-6 p-4 sm:p-6">
+        {picker}
+        <p className="py-8 text-center text-sm text-muted-foreground">
           {loading ? "Reading the pipeline…" : "No report yet — hit Refresh."}
         </p>
       </div>
@@ -98,27 +118,22 @@ export default function Reports({
   }
   return (
     <div className="pb-askbar flex-1 space-y-6 overflow-y-auto p-4 sm:p-6">
-      {onPipeline && pipelines && showPicker(pipelines) && (
-        <div className="flex flex-wrap items-center gap-3">
-          <SelectButton
-            label="Pipeline"
-            value={pipelineId ?? ""}
-            options={reportPipelineOptions(pipelines)}
-            defaultValue=""
-            onChange={(id) => onPipeline(id || null)}
-            widthClass="w-48"
-          />
-          {pipelineId && <p className="text-xs text-muted-foreground">{OWNERS_NOTE}</p>}
+      {picker}
+      {/* While a new choice loads, the old numbers stay but fade, so a
+          pipeline's figures are never read under another pipeline's name. */}
+      <div
+        className={`space-y-6 ${loading ? "opacity-60" : ""}`}
+        aria-busy={loading || undefined}
+      >
+        <DigestCard />
+        <Forecast reports={reports} />
+        <Funnel reports={reports} />
+        <div className="grid gap-6 lg:grid-cols-2">
+          <WinLoss reports={reports} />
+          <Leaderboard reports={reports} pipelineChosen={Boolean(pipelineId)} />
         </div>
-      )}
-      <DigestCard />
-      <Forecast reports={reports} />
-      <Funnel reports={reports} />
-      <div className="grid gap-6 lg:grid-cols-2">
-        <WinLoss reports={reports} />
-        <Leaderboard reports={reports} />
+        <LeadPipelines reports={reports} />
       </div>
-      <LeadPipelines reports={reports} />
     </div>
   );
 }
@@ -128,9 +143,12 @@ function Block({
   title,
   blurb,
   method,
+  note,
   children,
 }: {
   title: string;
+  /** A short line under the title (CRM-M3f). */
+  note?: string;
   /** One short line (CRM-U15). */
   blurb: string;
   /** How the figures are worked out. It sits behind an info icon. */
@@ -140,6 +158,7 @@ function Block({
   return (
     <section className="rounded-xl border border-border bg-card p-4 sm:p-5">
       <h2 className="text-sm font-semibold text-foreground">{title}</h2>
+      {note && <p className="text-[11px] text-muted-foreground">{note}</p>}
       <p className="mt-0.5 flex items-center gap-1 text-xs text-muted-foreground">
         {blurb}
         {method && <InfoTip label={`How ${title.toLowerCase()} is worked out`}>{method}</InfoTip>}
@@ -214,7 +233,7 @@ function Forecast({ reports }: { reports: CrmReports }) {
     <Block
       title="Forecast by stage"
       blurb="Open deals in each stage, with the weighted amount."
-      method="Open and ongoing lanes only. Weighted amount is each deal's amount at its own probability, falling back to its stage's default. Won is booked revenue, lost is nothing, and a parked deal is nobody's forecast."
+      method={`Open and ongoing lanes only. Weighted amount is each deal's amount at its own probability, falling back to its stage's default. Won is booked revenue, lost is nothing, and a parked deal is nobody's forecast. ${WEIGHTED_NOTE}`}
     >
       <div className="mb-4 grid grid-cols-2 gap-4 sm:grid-cols-3">
         <Figure label="Open deals" value={String(pipeline.count)} />
@@ -447,12 +466,19 @@ function WinLoss({ reports }: { reports: CrmReports }) {
 
 // ── 4 · owner leaderboard ─────────────────────────────────────────────────
 
-function Leaderboard({ reports }: { reports: CrmReports }) {
+function Leaderboard({
+  reports,
+  pipelineChosen = false,
+}: {
+  reports: CrmReports;
+  pipelineChosen?: boolean;
+}) {
   const { owners } = reports;
   const compact = useCompactMoney();
   return (
     <Block
       title="By owner"
+      note={pipelineChosen ? OWNERS_NOTE : undefined}
       blurb={`Open and won deals for each owner. Won is ${windowLabel(owners.window_days)}.`}
     >
       {!hasOwners(owners) ? (

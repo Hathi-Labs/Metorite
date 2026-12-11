@@ -359,6 +359,11 @@ entry-row path. H1b covers the imported records.
 - **Fence:** `tests/unit/test_crm_funnel_v2_r8.py` (new, real Postgres): the funnel narrows by design. Lost never appears among the steps. A renamed stage keeps its count. A deal with no history is `estimated`. A Mirror org returns 409. The same inputs give the same counts. The old `/reports/funnel` answer does not change. The seeded fixture holds a rename and an orphan name.
 - **Done when:** on a seeded org the route matches a hand count for a 3-stage pipeline. It also matches for a lead-to-deal chain. The `unmatched` tally is 0.
 
+**Case for 4c: a deal that moved between pipelines.** The log reads stage NAMES. A deal that
+moved from one pipeline to another carries its old moves for each stage name that both
+pipelines share. The new funnel must read those moves by stage id, so a move is never counted
+in the pipeline that the deal left. Task 2046 (3g) does not fix this for the old funnel.
+
 ### 4d. H4, the Funnel screen. STANDARD
 `Reports.tsx:241` draws the old funnel. Behind `CRM_FUNNEL_ORGS`, a new screen replaces it.
 It uses `ReportView` and the `funnel` chart kind (`src/lib/charts/kinds.mjs`).

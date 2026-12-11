@@ -248,6 +248,15 @@ describe("loadReports", () => {
     expect(useCrmStore.getState().reportsPipeline).toBe("p-new");
   });
 
+  it("does not read the owners again for a new choice, and does for a refresh (CRM-M3f)", async () => {
+    await useCrmStore.getState().loadReports(REPORTS_VIEW);
+    vi.mocked(api.getOwnerLeaderboard).mockClear();
+    await useCrmStore.getState().loadReports(REPORTS_VIEW, "p-web");
+    expect(api.getOwnerLeaderboard).not.toHaveBeenCalled();
+    await useCrmStore.getState().loadReports(REPORTS_VIEW, "p-web");
+    expect(api.getOwnerLeaderboard).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps the tab when the lead pipeline list fails (CRM-M3f)", async () => {
     vi.mocked(api.getLeadPipelineReport).mockRejectedValueOnce(new Error("boom"));
     await useCrmStore.getState().loadReports(REPORTS_VIEW);

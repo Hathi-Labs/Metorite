@@ -41,8 +41,16 @@ export function reportPipelineOptions(
   ];
 }
 
-/** What the owner leaderboard and the digest read, said once a pipeline is chosen. */
-export const OWNERS_NOTE = "The weekly digest and the owner list read every pipeline.";
+/** Under the title of the owner card, only while one pipeline is chosen. */
+export const OWNERS_NOTE = "Every pipeline.";
+
+/** Said when the chosen pipeline could not be read and the tab fell back to all of them. */
+export const PIPELINE_GONE_NOTE =
+  "That pipeline could not be read, so the tab shows all pipelines.";
+
+/** The sentence of the Forecast info tip about the weighted figure. */
+export const WEIGHTED_NOTE =
+  "Each pipeline has its own win chance for a stage, so the weighted figures of the pipelines do not add up to the weighted figure of all pipelines.";
 
 /**
  * The lead pipelines to list: only when the org has at least one real lead

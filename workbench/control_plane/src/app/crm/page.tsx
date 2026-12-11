@@ -140,7 +140,7 @@ import {
   showPicker,
 } from "./lib/pipelines";
 import { plusLabel } from "./lib/reports";
-import { reportPipelineId } from "./lib/reportPipeline";
+import { PIPELINE_GONE_NOTE, reportPipelineId } from "./lib/reportPipeline";
 import { useCompactMoney } from "./lib/useCompactMoney";
 import { setRefusalSink, useCrmStore } from "./lib/store";
 import { invalidate } from "@/lib/dataCache";
@@ -371,6 +371,18 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
    *  request before the view changes, and a held request left the rail dead
    *  (`lib/history.ts`). */
   const go = useCallback((next: CrmView) => pushView(viewHref(next)), []);
+  // CRM-M3f: a chosen pipeline that the server cannot read (it was deleted, say)
+  // falls back to all pipelines, with one plain line, so the picker stays and
+  // Retry does not send the same id again.
+  const [reportNotice, setReportNotice] = useState<string | null>(null);
+  useEffect(() => {
+    if (view.tab !== "reports" || !reportPipeline) return;
+    if (store.error && !store.reports && !store.loading) {
+      setReportNotice(PIPELINE_GONE_NOTE);
+      go(selectPipeline(view, null));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view.tab, reportPipeline, store.error, store.reports, store.loading]);
   // A click on the board or the list while a card is open shows that record in
   // the same card. It replaces the URL, so Back closes the card, as a step of
   // `j` or `k` does (ORC-1, D181).
@@ -1331,7 +1343,11 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
               loading={store.loading}
               pipelines={pipelines}
               pipelineId={reportPipeline}
-              onPipeline={(id) => go(selectPipeline(view, id))}
+              onPipeline={(id) => {
+                setReportNotice(null);
+                go(selectPipeline(view, id));
+              }}
+              notice={reportNotice}
             />
           ) : view.tab === "forms" ? (
             // CRM-FORMS-UI (task 4934): its own loads and writes, through `FormsApi`.

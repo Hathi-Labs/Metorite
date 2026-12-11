@@ -587,9 +587,7 @@ async def funnel_report(
                 text("SELECT id, status_id FROM crm_deals"), {},
             )).fetchall()
         else:
-            # The place in the pipeline's own order: the stage row's
-            # `position` is the order of the org, not of this pipeline.
-            positions = {lane.name: index for index, lane in enumerate(lanes)}
+            positions = _pipeline_ranks(lanes)
             known = {lane.name for lane in await read_deal_stages(db)}
             deals = (await db.execute(
                 text(f"SELECT id, status_id FROM crm_deals WHERE {scope.where}"),
@@ -624,6 +622,32 @@ async def funnel_report(
             transitions=len(owned),
             unmatched=_unmatched(owned, known),
         )
+
+
+def _pipeline_ranks(lanes: list[Any]) -> dict[str, float]:
+    """The place of each lane of one pipeline, for "got past this stage".
+
+    A listed stage takes its index in the pipeline's own order. A HELD stage
+    (a stage that the pipeline does not list and that still holds a deal) has
+    no place in that order, so it sits just after the last listed stage that
+    comes before it in the order of the organization. A held stage placed
+    last would read as later than Closed Won.
+    """
+    listed = [
+        (index, lane) for index, lane in enumerate(lanes)
+        if getattr(lane, "pipeline_position", None) is not None
+    ]
+    ranks: dict[str, float] = {}
+    for index, lane in enumerate(lanes):
+        if getattr(lane, "pipeline_position", None) is not None:
+            ranks[lane.name] = float(index)
+            continue
+        mine = int(getattr(lane, "position", 0) or 0)
+        before = [
+            i for i, other in listed if int(getattr(other, "position", 0) or 0) < mine
+        ]
+        ranks[lane.name] = (max(before) if before else -1) + 0.5
+    return ranks
 
 
 def _visited_sets(deals: list[Any], names: dict[str, str]) -> dict[str, set[str]]:
@@ -690,7 +714,7 @@ def _funnel_stage(
     visited: dict[str, set[str]],
     positions: dict[str, int],
     dwell: dict[str, list[float]],
-    position: int | None = None,
+    position: float | None = None,
 ) -> FunnelStage:
     name = lane.name
     if position is None:

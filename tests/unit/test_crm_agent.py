@@ -3715,8 +3715,9 @@ async def test_crm_report_resolves_a_pipeline_name_on_the_server(monkeypatch) ->
     sent = [c for c in calls if c["path"] == "/crm/reports/pipeline"]
     assert [c["params"] for c in sent] == [{"pipeline_id": _WEB_ID}]
     assert "Pipeline: Website enquiries." in out and "Total: 0 deals" in out
-    # No overlay read for a pipeline with no deal: an empty answer is an answer.
-    assert not [c for c in calls if c["path"] == "/crm/mode"]
+    # The same overlay check as the plain read: an overlaid CRM has no pipeline.
+    assert [c for c in calls if c["path"] == "/crm/mode"]
+    assert "make_report" not in out
 
 
 async def test_crm_report_with_no_pipeline_sends_none(monkeypatch) -> None:
@@ -3770,3 +3771,32 @@ def test_the_receipt_of_a_pipeline_report_names_the_pipeline() -> None:
     line = read_line("CRM report pipeline:\nTotal: 0 deals",
                      {"kind": "pipeline", "pipeline": "Website enquiries"}, "crm_report")
     assert line is not None and "pipeline is Website enquiries" in line
+
+
+async def test_crm_report_sends_no_id_with_one_deal_pipeline(monkeypatch) -> None:
+    calls = _overlaid(monkeypatch, {
+        "/crm/pipelines": _PIPELINES[:1],
+        "/crm/reports/pipeline": {"stages": [], "count": 2, "amount": 5, "weighted": 1},
+    })
+    out = await _T.crm_report("pipeline", pipeline="Sales")
+    sent = [c for c in calls if c["path"] == "/crm/reports/pipeline"]
+    assert [c.get("params") or {} for c in sent] == [{}]
+    assert "the only pipeline" in out
+
+
+async def test_crm_report_all_means_every_pipeline_and_a_part_needs_a_whole_word(monkeypatch) -> None:
+    pipes = [*_PIPELINES, {"id": "33333333-3333-4333-8333-333333333333", "name": "Small business"}]
+    calls = _overlaid(monkeypatch, {
+        "/crm/pipelines": pipes,
+        "/crm/reports/pipeline": {"stages": [], "count": 2, "amount": 5, "weighted": 1},
+    })
+    await _T.crm_report("pipeline", pipeline="all")
+    sent = [c for c in calls if c["path"] == "/crm/reports/pipeline"]
+    assert [c.get("params") or {} for c in sent] == [{}]
+    assert not [c for c in calls if c["path"] == "/crm/pipelines"]
+    # "enquiries" is a whole word of one name. "mall" is part of a word.
+    await _T.crm_report("pipeline", pipeline="enquiries")
+    assert [c["params"] for c in calls if c["path"] == "/crm/reports/pipeline"][-1] == {
+        "pipeline_id": _WEB_ID}
+    out = await _T.crm_report("pipeline", pipeline="mall")
+    assert out.startswith("Refused:")

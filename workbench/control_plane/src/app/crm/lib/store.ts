@@ -559,6 +559,9 @@ export const useCrmStore = create<CrmState>((set, get) => ({
     // decide what is on screen, and a tab that does not record itself there
     // is one a write silently fails to refresh.
     const asked = ++latestReports;
+    // A new pipeline choice re-reads the three deal reports only. The owners
+    // and the lead list read every pipeline, so the answer on screen stands.
+    const kept = get().reports && get().reportsPipeline !== pipelineId ? get().reports : null;
     set({ loading: true, lastView: view, reportsPipeline: pipelineId });
     try {
       // All four together: they are four independent GETs and the tab shows
@@ -569,10 +572,10 @@ export const useCrmStore = create<CrmState>((set, get) => ({
         api.getPipelineReport(pipelineId),
         api.getFunnelReport(pipelineId),
         api.getWinLossReport(pipelineId),
-        api.getOwnerLeaderboard(),
+        kept ? Promise.resolve(kept.owners) : api.getOwnerLeaderboard(),
         // The small lead list is a bonus read: a failure leaves it out and
         // blanks nothing else (CRM-M3f).
-        api.getLeadPipelineReport().catch(() => null),
+        kept ? Promise.resolve(kept.leadPipelines ?? null) : api.getLeadPipelineReport().catch(() => null),
       ]);
       // A quick second choice in the picker wins: the older answer is dropped.
       if (asked !== latestReports) return;

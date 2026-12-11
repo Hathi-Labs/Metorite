@@ -4,6 +4,7 @@ import {
   ALL_PIPELINES,
   ALL_PIPELINES_LABEL,
   OWNERS_NOTE,
+  WEIGHTED_NOTE,
   leadPipelineLine,
   leadPipelineRows,
   reportPipelineId,
@@ -43,8 +44,9 @@ describe("the pipeline choice of the Reports tab", () => {
     expect(options.slice(1).map((o) => o.label)).toEqual(["Sales", "Website enquiries"]);
   });
 
-  it("says in plain words what a chosen pipeline does not narrow", () => {
-    expect(OWNERS_NOTE).toMatch(/every pipeline/);
+  it("says in plain words what a chosen pipeline does not narrow and why weighted differs", () => {
+    expect(OWNERS_NOTE).toBe("Every pipeline.");
+    expect(WEIGHTED_NOTE).toMatch(/win chance/);
   });
 });
 
