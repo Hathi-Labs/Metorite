@@ -235,13 +235,13 @@ The code is `acb_skills/team_chat_tools.py`. The owner of the pack is `org-admin
 
 **The flag.** A run of an org that `TEAM_CHATS_ORGS` does not hold reads no column, so a slow database never holds it. In an org on the flag, the read waits 2 seconds at most, and a fault holds the run.
 
-**An org that leaves the flag.** A chat that was marked before stays closed for a share, for the save on close, for the search and for `query_history`. Each of them reads the column in its own SQL. Its run-end memory, its store writes and its run trace go by the Redis mark, as for mail. Its Knowledge writes show their card again. The rules for a shared file and for the memory of a reply stop.
+**An org that leaves the flag.** A chat that was marked before stays closed for a share, for the save on close, for the search and for `query_history`. Each of them reads the column in its own SQL. Its run-end memory, its store writes and its run trace go by the Redis mark, as for mail. A shared file, the memory of a reply and a Knowledge write ask that mark for a team chat. They wait half a second at most, and a fault holds nobody. A fault of the flag read counts as off.
 
 **What stays open, by name.**
 
 - A deleted chat can come back, and then the column is empty. The member deletes it during its own run, or while another tab shows it, and the run or the tab saves into it. The member can then share it, and the save on close takes it. Task 6075 owns the cause.
 - A `code_task` container mounts `agent-data/` read-write, and `run_script` runs in the working dir. In a chat that read a team chat, each one asks the member's card first.
-- When Redis loses the mark, the cards of a held chat are off until the next hold reads the column. The end of each run is such a hold.
+- When Redis loses the mark, the cards of a held chat are off until the next hold reads the column. The end of each run is such a hold. In an org that left the flag, no hold reads the column, so the chat is then open for a shared file, a reply and Knowledge.
 - A reply that the member SENDS teaches the mailbox, as each sent reply does (`_learn_from_sent`).
 - A draft goes to Drafts with no card, so in a shared mailbox a colleague can read it.
 - A code save of a Studio app that is not live shows no card for an org on `STUDIO_CODE_FIRST_ORGS`. The people of that app read its code.
