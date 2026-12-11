@@ -260,6 +260,7 @@ from gateway.routes.crm import export as _export  # noqa: F401
 from gateway.routes.crm import field_rules as _field_rules  # noqa: F401
 from gateway.routes.crm import field_studio as _field_studio  # noqa: F401
 from gateway.routes.crm import fields as _fields  # noqa: F401
+from gateway.routes.crm import flow as _flow  # noqa: F401
 from gateway.routes.crm import form_again as _form_again  # noqa: F401
 from gateway.routes.crm import form_embed as _form_embed  # noqa: F401
 from gateway.routes.crm import form_new_module as _form_new_module  # noqa: F401
@@ -268,7 +269,6 @@ from gateway.routes.crm import form_preview as _form_preview  # noqa: F401
 from gateway.routes.crm import form_test as _form_test  # noqa: F401
 from gateway.routes.crm import form_versions as _form_versions  # noqa: F401
 from gateway.routes.crm import forms as _forms  # noqa: F401
-from gateway.routes.crm import flow as _flow  # noqa: F401
 from gateway.routes.crm import funnel as _funnel  # noqa: F401
 from gateway.routes.crm import home as _home  # noqa: F401
 from gateway.routes.crm import import_zoho as _import_zoho  # noqa: F401

@@ -613,7 +613,7 @@ recorded says so in words. No slice needs a migration. A slice that finds that i
 |---|---|---|---|
 | 5a. The journey strip. Task 6105 | HIGH | `CRM_JOURNEY_STRIP_ORGS` | 4c |
 | 5b. Time in stage | STANDARD | `CRM_STAGE_TIME_ORGS` | 5a |
-| 5c. The flow chart and the cumulative flow | HIGH | `CRM_FLOW_ORGS` | 4d |
+| 5c. The flow chart and the cumulative flow. Task 6113 | HIGH | `CRM_FLOW_ORGS` | 4d |
 | 5d. Cohorts and source to revenue | HIGH | `CRM_FLOW_ORGS` | 5c, 2a, 2b |
 | 5e. Saved funnels on the CRM Home | STANDARD | `CRM_SAVED_FUNNELS_ORGS` | 4d |
 | 5f. The CRM reads for the chat's scripts | HIGH | `SANDBOX_DOOR_ORGS` (exists) | 4c, 5a |
@@ -641,13 +641,15 @@ recorded says so in words. No slice needs a migration. A slice that finds that i
 - **Done when:** the median on the strip equals the one of `stage-dwell` for the same stage and pipeline. The median of 4c is another number: the days from the step before.
 - **Owner question, with the default:** the mark when there are no warning days? Default: no mark.
 
-### 5c. The flow chart and the cumulative flow. HIGH, R8
+### 5c. The flow chart and the cumulative flow. Task 6113. HIGH, R8. BUILT 2026-12-11 (branch `crm-flow`, awaiting merge)
 - **Why:** The funnel shows one way. Leads end in three ways, and a queue grows with no one seeing it.
 - **A member can then:** see source to lead outcome to deal outcome, with a count for each band. And see the records in each stage, week by week. A press on a band opens those records.
 - **Today:** `lib/charts/kinds.mjs` has no `sankey` kind and `funnel.py` `_cohort` holds the cohort, the dates, the source and the owner.
-- **Change:** `GET /crm/reports/flow` reuses the cohort of 4c, with three columns: source, lead outcome (a deal, lost, still open) and deal outcome. `GET /crm/reports/cumulative` counts the records in each stage at each week end, in the zone of the CRM. The chart gets the kind `sankey`. More than 6 sources fold into "Other".
-- **Files:** `funnel.py` (share `_cohort`), a new `flow.py`, `kinds.mjs`, a new `FlowScreen.tsx`.
-- **Fence:** `test_crm_flow_r8.py` (new): each column adds up to `entered` of 4c. The last week plus the "no date" line equals the board.
+- **Change:** `routes/crm/flow.py` gives `GET /crm/reports/flow` and `GET /crm/reports/cumulative`, and a `/records` route for each. Its module docstring owns the rules. The flow reads the cohort of 4c. The cumulative flow reads each board: its point of now counts by the stage of now, and a past point reads the log. The two cards stand under the funnel and use its choices (`FlowScreen.tsx`, `lib/flow.ts`). The chart has the kind `sankey`, which is an app kind (`APP_KINDS` in `lib/charts/kinds.mjs`), so the AI is not told about it. More than 6 sources fold into "Other sources".
+- **The table:** it shows at all times, below each chart. Each count in it opens its records, so a keyboard needs no chart.
+- **The lanes:** a Lost stage is in the table, and not in the chart. A chart of more than 8 stages folds the smallest into "Other stages".
+- **Both flags:** an organization needs `CRM_FLOW_ORGS` and `CRM_FUNNEL_ORGS`.
+- **Fences:** `test_crm_flow_r8.py` (R8): each column adds up to `entered` of 4c. The last week plus the "no date" line equals the board. `crmFlow.test.ts` and `charts.test.ts` hold the screen and the chart.
 - **Must not:** draw a record with no date in a week. A line under the chart counts them. A backfill row is a start, and never a move.
 - **Accessibility:** a table of the same numbers is one press away.
 - **Done when:** the two charts match a hand count on a seeded org, at 1280 and at 390 px.
