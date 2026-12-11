@@ -38,6 +38,7 @@ from typing import Any
 # ⚠️ Never take the org from the payload: it is request input (R5, R11). Never
 # loop over each org: an event of org A would then start B's workflow.
 from acb_common.db import current_tenant
+from gateway.core_events import CRM_SOURCE
 from gateway.routes.workflows import unattended
 from gateway.routes.workflows.catalog import CHANNEL_SOURCE
 from gateway.routes.workflows.core import _log, _tenant_session, parse_jsonb
@@ -230,6 +231,41 @@ async def _event_paused(org: str, workflow_id: str, facts: Any) -> bool:
     return True
 
 
+#: CRX 4b loop guard (task 6060). The engine had no guard for a run that makes
+#: the event that starts it again. An ``http.request`` step may post to a
+#: public form of the same org, and that makes a lead. So one workflow starts
+#: at most this many runs from CRM events in one window. The next event is
+#: skipped and logged. The count is a read of ``workflow_runs``, so it holds
+#: across workers.
+CRM_EVENT_RUNS_PER_WINDOW = 20
+CRM_EVENT_WINDOW_SECONDS = 60
+
+_EVENT_STORM_SQL = """SELECT count(*) FROM workflow_runs
+                       WHERE workflow_id = CAST(:wid AS uuid)
+                         AND trigger_kind = 'event' AND started_by = 'event:crm'
+                         AND started_at > now() - make_interval(secs => :secs)"""
+
+
+async def _crm_event_storm(org: str, workflow_id: str, source: str) -> bool:
+    """True when this workflow has used its CRM event window. Other sources
+    answer False. A fault in the count answers True (fail closed). Never raises."""
+    if source != CRM_SOURCE:
+        return False
+    try:
+        async with _tenant_session(org) as db:
+            count = (await db.execute(text(_EVENT_STORM_SQL), {
+                "wid": workflow_id, "secs": CRM_EVENT_WINDOW_SECONDS})).scalar() or 0
+    except Exception as exc:
+        _log.warning("workflows.crm_event_storm_check_failed", workflow_id=workflow_id,
+                     error=type(exc).__name__)
+        return True
+    if int(count) >= CRM_EVENT_RUNS_PER_WINDOW:
+        _log.warning("workflows.crm_event_storm_skipped", workflow_id=workflow_id,
+                     runs=int(count), window_seconds=CRM_EVENT_WINDOW_SECONDS)
+        return True
+    return False
+
+
 _EVENT_WORKFLOWS_SQL = """SELECT t.config, w.id AS workflow_id, w.name,
                                   w.owner_email, w.latest_version, w.variables
                              FROM workflow_triggers t
@@ -342,6 +378,8 @@ async def dispatch_event(
         # The session is closed before `start_run`: the run opens its own.
         for row, serialized, facts in matches:
             if await _event_paused(org, str(row.workflow_id), facts):
+                continue
+            if await _crm_event_storm(org, str(row.workflow_id), source):
                 continue
             try:
                 run_id = await start_run(

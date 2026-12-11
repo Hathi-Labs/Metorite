@@ -336,16 +336,55 @@ def test_the_import_the_sync_and_the_own_modules_never_name_the_events():
 # ── 6. The loop guard ───────────────────────────────────────────────────────
 
 def test_no_tool_of_a_workflow_writes_a_crm_record():
-    """CRX 4b criterion 5. The workflow engine has NO loop guard for events.
-    ``announce=False`` of ``create_personal_task`` keeps the tasks of a park
-    and of a human step out of the ``pm.*`` bus. The only other bound is
-    ``MAX_CONCURRENT_RUNS_PER_WORKFLOW``, a concurrency cap and not a loop
-    guard. A loop on ``crm.deal.stage_changed`` needs a step that moves a
-    stage. Today no step does: the registered tools are the ones below. A
-    CRM write node (CRM-M14) must add its own guard FIRST. This test then goes
-    red, and the author decides."""
+    """CRX 4b criterion 5. No registered tool writes a CRM record by name, and
+    an agent node writes one only after a person approves a card (no channel
+    means deny). But ``http.request`` takes any PUBLIC host, so it can post to
+    a public form of the same org and make a lead. That loop IS reachable, and
+    ``triggers._crm_event_storm`` caps it (see the test below). A CRM write
+    node (CRM-M14) must add its own guard FIRST. This test then goes red, and
+    the author decides."""
     import gateway.routes.workflows.tools as tools
 
     names = set(tools._TOOL_REGISTRY)
     assert names == {"notify.activity", "notify.whatsapp", "http.request"}, names
     assert not [n for n in names if "crm" in n or "deal" in n or "lead" in n]
+
+
+def test_a_workflow_with_a_used_crm_window_starts_no_run_and_a_fault_fails_closed(monkeypatch):
+    """The loop guard (CRX 4b). ``http.request`` may post to a public form of
+    the same org, and that makes a lead. So ``dispatch_event`` caps the CRM
+    event runs of one workflow in one window (unit, a fake count)."""
+    import asyncio
+    from contextlib import asynccontextmanager
+
+    from gateway.routes.workflows import triggers
+
+    state = {"count": 0, "boom": False}
+
+    class _Result:
+        def scalar(self):
+            return state["count"]
+
+    class _Db:
+        async def execute(self, *_a, **_k):
+            if state["boom"]:
+                raise RuntimeError("down")
+            return _Result()
+
+    @asynccontextmanager
+    async def _session(_org):
+        yield _Db()
+
+    monkeypatch.setattr(triggers, "_tenant_session", _session)
+
+    def storm(source="crm"):
+        return asyncio.run(triggers._crm_event_storm("org", "wf", source))
+
+    cap = triggers.CRM_EVENT_RUNS_PER_WINDOW
+    state["count"] = cap - 1
+    assert storm() is False
+    state["count"] = cap
+    assert storm() is True
+    assert storm("studio") is False  # other sources are not capped
+    state["boom"] = True
+    assert storm() is True  # fail closed
