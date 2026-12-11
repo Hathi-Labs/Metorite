@@ -754,6 +754,11 @@ describe("6b. the contrast of aroh_look.md §3.2", () => {
       expect(t["--aroh-tile"]).not.toMatch(/--primary|color-mix/);
     }
     expect(block(CP.layer, LOOK.dark)["--aroh-active-weight"]).toBe("600");
+    // The class reads the tile tokens, so the glyph cannot take another colour.
+    const tileRule = CP.layer.match(/html\[data-brand="aroh"\] \.aroh-icon-tile \{([^}]*)\}/)?.[1] ?? "";
+    expect(tileRule).toMatch(/background-color:\s*var\(--aroh-tile\);/);
+    expect(tileRule).toMatch(/(^|[;\s])color:\s*var\(--aroh-tile-ink\);/);
+    expect(tileRule).toMatch(/box-shadow:\s*inset 0 0 0 1px var\(--border\);/);
   });
 
   it("keeps the accent as text, and the second text, at AA on a tint of the accent and on each neutral fill", () => {
@@ -917,7 +922,9 @@ describe("8. the gradients and the motion (aroh_look.md §7)", () => {
     const forced = top.filter((r) => r.head === FORCED);
     expect(forced).toHaveLength(1);
     const rules = topRules(forced[0].body);
-    const all = rules.map((r) => `${r.head}{${r.body}}`).join("\n");
+    // Each body ends with a semicolon here, so the last declaration of a
+    // rule is read too, with or without its own.
+    const all = rules.map((r) => `${r.head}{${r.body.trim().replace(/;?$/, ";")}}`).join("\n");
     // The browser keeps its own text and ground, so no text can become
     // unreadable in a contrast theme. A fill on a container did that.
     expect(all).not.toContain("forced-color-adjust");
@@ -939,8 +946,14 @@ describe("8. the gradients and the motion (aroh_look.md §7)", () => {
       expect(r.head, r.head).toMatch(/^html\[data-brand="aroh"\] (input:is\(:checked, :indeterminate\)(::after)?|\[aria-current="page"\]::before)$/);
     }
     const heads = rules.map((r) => r.head);
-    expect(heads.join("\n")).toContain('[aria-selected="true"]');
-    expect(heads.join("\n")).toContain('[aria-checked="true"]');
+    // Each state of §6a keeps its rule: a state that loses it shows nothing.
+    const ring = rules.find((r) => /outline-offset:\s*-2px/.test(r.body));
+    for (const state of ['[aria-current="page"]', '[aria-current="true"]', '[aria-selected="true"]', '[aria-pressed="true"]', '[aria-checked="true"]']) {
+      expect(ring?.head, state).toContain(state);
+    }
+    for (const head of ['[aria-current="page"]::before', "input:is(:checked, :indeterminate)", "input:is(:checked, :indeterminate)::after"]) {
+      expect(heads, head).toContain(`html[data-brand="aroh"] ${head}`);
+    }
     // The focus ring comes last and sits outside, so it shows on a selected element.
     expect(heads[heads.length - 1]).toBe('html[data-brand="aroh"] :focus-visible');
     expect(rules[rules.length - 1].body).toMatch(/outline-offset:\s*2px/);
