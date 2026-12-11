@@ -259,12 +259,16 @@ Metorite build keeps Lucide. `lib/icons.tsx` holds the table `PHOSPHOR`, and it
 is still the only file that names an icon library.
 
 ```tsx
-<Icon name="Home" weight="fill" />     // the active item, a selected state
-<Icon name="Mail" weight="duotone" />  // a glyph on a tile
+<Icon name="Home" />                        // filled in an Aroh build
+<Icon name="Star" fill={on ? "currentColor" : "none"} />  // a shape that shows on and off
 ```
 
-- `weight` is `bold` (the default), `fill` or `duotone`. A Metorite build
-  ignores it, so set it where the Aroh look needs it.
+- An Aroh build draws the **Fill** weight, on a tile and on the active row
+  too. Pass no `weight`. An icon does not show the active state, so use a bar,
+  a tint or the text weight.
+- A glyph with no body (an arrow, `X`, `Check`, a list) draws **Bold**, and so
+  does an empty `Circle`, `Square` or `Star`. The set is `LINE_GLYPHS` in
+  `lib/icons.tsx`. Fence: `lib/iconPack.test.ts`.
 - When you use a new icon name, add its row to `PHOSPHOR`. Without the row,
   `lib/iconPack.test.ts` fails and gives the name.
 - A sandboxed frame draws Lucide in each brand (`lib/iconSvg.ts`). It also
