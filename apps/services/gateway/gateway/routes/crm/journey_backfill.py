@@ -29,11 +29,12 @@ from __future__ import annotations
 
 import asyncio
 from collections import Counter
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from gateway.crm_sources.zoho.mapping import instant
 from gateway.routes.crm import pipeline
@@ -45,12 +46,15 @@ from gateway.routes.crm.core import (
     _tenant_session,
     is_mirror_mode,
 )
+from gateway.routes.crm.field_sql import crm_zone
 from gateway.routes.crm.flags import journey_log_allowed
 from sqlalchemy import text
 
 #: The default of one transaction, and of the pause after it.
 BATCH = 200
 PAUSE_S = 0.2
+#: The batches between two lines of progress.
+PROGRESS_EVERY = 10
 #: How long a batch waits for a lock before it stops the run.
 LOCK_TIMEOUT = "5s"
 #: A source date before this is a bad value, and no record is that old.
@@ -84,10 +88,12 @@ class Report:
     undated: Counter[tuple[str, str]] = field(default_factory=Counter)
     #: Records that had their entry row before this run.
     already: int = 0
-    #: Deals that get a row and have no recorded move. The funnel estimates
+    #: Records that get a row and have no recorded move. The funnel estimates
     #: the stages that they passed (Q8 A), and it labels them.
     estimated: int = 0
-    #: The entry rows of each UTC day.
+    #: The zone of a day, which is the zone of the funnel.
+    zone: str = "UTC"
+    #: The entry rows of each day.
     days: Counter[str] = field(default_factory=Counter)
     #: Zoho history moves that get their origin and their ids.
     history: int = 0
@@ -177,16 +183,17 @@ async def _history_page(db: Any, entity: Entity, org: str, after: str, size: int
 
 async def run(
     org: str, *, apply: bool = False, batch: int = BATCH, pause_s: float = PAUSE_S,
-    report: Report | None = None,
+    report: Report | None = None, progress: Callable[[str], None] | None = None,
 ) -> Report:
     """Count the entry rows that *org* needs, or with *apply* write them.
 
     Give it a *report* to keep the counts of the committed batches when a
-    later batch fails. A run that stops is safe to start again.
+    later batch fails. A run that stops is safe to start again. *progress*
+    gets one line for each :data:`PROGRESS_EVERY` batches.
     """
     told = report if report is not None else Report()
     async with _batch(org, write=False) as db:
-        told.organization = await _name(db, org)
+        told.organization, told.zone = await _name(db, org), await crm_zone(db, org)
         pipes = {str(r.id): str(r.name) for r in (await db.execute(text(
             "SELECT p.id, p.name FROM crm_pipelines p "
             "WHERE p.organization_id = CAST(:org AS uuid) AND p.kind = ANY(:kinds)"
@@ -200,11 +207,11 @@ async def run(
                 "org": org})).scalar() or 0)
     for entity in (LEADS, DEALS):
         await _stamp_history(org, entity, told, apply=apply, size=batch, pause_s=pause_s)
-        after = _START
+        after, batches = _START, 0
         while True:
             async with _batch(org, write=apply) as db:
                 page = await _page(db, entity, org, after, batch)
-                done = Report()
+                done = Report(zone=told.zone)
                 births = _births(entity, page, done)
                 if apply and births:
                     written = await pipeline.write_backfill_entries(db, entity, org, births)
@@ -213,6 +220,9 @@ async def run(
                 _count(entity, page, written, births, pipes, done, wrote=apply)
             # Here, the batch is committed.
             _add(told, done)
+            batches += 1
+            if progress is not None and batches % PROGRESS_EVERY == 0:
+                progress(f"{entity.slug}: {batches} batches done, {told.total} entry rows so far")
             if len(page) < batch:
                 break
             after = str(page[-1].id)
@@ -245,8 +255,9 @@ def _count(
         stage = row.to_status if wrote else row.stage
         done.rows[kind, pipe or "no pipeline", str(stage)] += 1
         done.dates[birth(entity, record, now)[1]] += 1
-        done.days[births[str(record.id)].astimezone(UTC).date().isoformat()] += 1
-        if entity is DEALS and not record.moved:
+        at = births[str(record.id)].astimezone(ZoneInfo(done.zone))
+        done.days[at.date().isoformat()] += 1
+        if not record.moved:
             done.estimated += 1
 
 
@@ -273,6 +284,16 @@ async def _stamp_history(
             return
         after = ids[-1]
         await asyncio.sleep(pause_s if apply else 0)
+
+
+async def organizations() -> list[Any]:
+    """The id, the name and the slug of each organization, for the operator
+    who must pick one. The list is no tenant's table, so no tenant is bound."""
+    async with _tenant_session(_START) as db:
+        await db.execute(text("SET TRANSACTION READ ONLY"))
+        return list((await db.execute(text(
+            "SELECT id, display_name, slug FROM organization ORDER BY lower(display_name), id"
+        ))).fetchall())
 
 
 async def undo(org: str, *, apply: bool = False) -> Report:
@@ -309,7 +330,7 @@ def lines(report: Report, *, apply: bool) -> list[str]:
     if report.days:
         day, n = max(report.days.items(), key=lambda item: (item[1], item[0]))
         out.append(f"Dates from {min(report.days)} to {max(report.days)}. "
-                   f"The busiest day is {day}, with {n} rows.")
-    out += [f"Deals with no recorded move, which the funnel estimates: {report.estimated}",
+                   f"The busiest day is {day}, with {n} rows. Days are in {report.zone}.")
+    out += [f"Records with no recorded move, which the funnel estimates: {report.estimated}",
             f"Zoho history moves {'marked' if apply else 'to mark'}: {report.history}"]
     return out

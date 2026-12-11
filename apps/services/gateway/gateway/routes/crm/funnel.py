@@ -21,8 +21,8 @@ The owner decides from these numbers. Each rule has a test in
 1. **The cohort.** A record counts when it ENTERED the funnel in the window.
    Its entry time is the ``changed_at`` of its ``entered`` row. With no such
    row, a record made in Metorite takes ``created_at``. An imported record
-   (``ext_source`` or ``zoho_id``) has no date, because the import day is never
-   a date. It is UNDATED: out of every window, and in when no window is given.
+   (``ext_source``, ``zoho_id``, or the source ``import`` of a file) has no
+   date, because the import day is never a date. It is UNDATED: out of every window, and in when no window is given.
    ``undated`` counts these records. Both dates of a window are inclusive, and
    a day is a day in the CRM zone (``field_sql.crm_zone``), as on each list.
 2. **The steps.** First the entry. Then each open stage, type ``open`` or
@@ -40,7 +40,7 @@ The owner decides from these numbers. Each rule has a test in
    now. ``open``: it is in any other stage now, which holds the records that
    still move. ``idle`` is the part of ``open`` with no life for more than
    14 days. The last sign of life is the newest of: the last row of the stage
-   log, ``last_activity_at`` (each note, call, meeting, mail and stage change
+   log (never the row of a backfill, which holds the date of the creation), ``last_activity_at`` (each note, call, meeting, mail and stage change
    writes it), and ``created_at`` of a record made in Metorite. An imported
    record with none of these is idle when its import is older than 14 days, and
    its ``idle_days`` is null: the import day bounds it, and no date gives it.
@@ -724,7 +724,8 @@ def _half_ctes(half: _Half, records: str, *, base: int, mine: str, extra: str = 
 
         f"{k}_rec AS (SELECT r.id, r.status_id, r.{kind.name} AS name, r.owner_email, "
         f"r.lost_reason_id, r.created_at, r.last_activity_at, {mine} AS mine{extra}, "
-        "(COALESCE(r.ext_source, '') <> '' OR COALESCE(r.zoho_id, '') <> '') AS imported "
+        "(COALESCE(r.ext_source, '') <> '' OR COALESCE(r.zoho_id, '') <> '' "
+        "OR r.source = 'import') AS imported "
         f"FROM {records})",
 
         # One row for each log row of these records. An id decides its stage,
@@ -756,7 +757,8 @@ def _half_ctes(half: _Half, records: str, *, base: int, mine: str, extra: str = 
         "WHERE c.organization_id = CAST(:org AS uuid) "
         f"AND c.entity_type = '{k}') h) g)",
 
-        f"{k}_sum AS (SELECT g.entity_id, max(g.changed_at) AS last_row, "
+        f"{k}_sum AS (SELECT g.entity_id, "
+        "max(g.changed_at) FILTER (WHERE NOT g.filled) AS last_row, "
         "min(g.changed_at) FILTER (WHERE g.event = 'entered') AS entered_row, "
         "COALESCE(bool_or(g.here AND NOT g.filled) AND NOT bool_or(g.broken), false) "
         "AS known, max(GREATEST(g.to_step, CASE WHEN g.starts THEN g.from_step END)) "

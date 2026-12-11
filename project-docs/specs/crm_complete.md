@@ -295,6 +295,7 @@ entry-row path. H1b covers the imported records.
   `reports.py` and `aggregate.py` read `event = 'move'` only too, so the flag changes no
   number of the old reports.
   `_dwell_since` keeps the newest row, so a lead's first dwell counts from its entry date.
+  It skips the entry row of H1b, so the backfill changes no dwell.
   The flag flips only after the release serves on every box. So no old reader sees an
   `entered` row. This is the R6 two-step.
 - **Change.** One helper `pipeline.record_entry(db, entity, row, *, actor, at=None, origin)`
@@ -374,6 +375,7 @@ in `routes/crm/pipeline.py`. The migration is the one `*_crm_journey_log.sql` fi
   - A record with `source = 'import'` and no id of its source gets no row. Rule 1 would give it the day of the import.
   - A `Created_Time` with no time zone, before 1990 or after today counts as undated.
   - The date of a deal is the first `zoho-history` move. 1b is not built yet, so an imported deal is undated until it runs. Then this job runs again.
+  - The row of the backfill is no sign of life and no start of a dwell. A record with `source = 'import'` counts as imported in the funnel, and its live entry row (B9) still dates it.
   - The undo is `--undo`. It removes the rows of `system:backfill` only.
 
 ### 4b. H2, CRM events. Task 6060. STANDARD. BUILT 2026-12-11 (branch `crm-events`, awaiting merge)

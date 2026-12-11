@@ -57,8 +57,11 @@ from tests.unit.test_crm_journey_log_r8 import (  # noqa: F401 — fixtures
     _lead_pipe,
     _lead_stage,
     _log,
+    _moves,
     _numbers,
+    _ok,
     _record,
+    _rep,
     app_engine,
     deal_ns,
     jl,
@@ -256,7 +259,7 @@ class TestTheRun:
         assert told.rows == _hand_rows(old) and told.total == len(PLAN) == 9
         assert dict(told.undated) == UNDATED
         assert dict(told.dates) == {"created_at": 6, "zoho_created_time": 2, "zoho_history": 1}
-        assert (told.already, told.estimated, told.history) == (0, 2, 2)
+        assert (told.already, told.estimated, told.history) == (0, 7, 2)
         assert IMPORT_DAY.date().isoformat() not in told.days
 
     async def test_a_dry_run_cannot_write(self, old, monkeypatch) -> None:
@@ -434,7 +437,7 @@ class TestBesideLiveUse:
         monkeypatch.setattr(pipeline, "write_backfill_entries", real)
         assert (await _backfill(old, apply=True)).total == 7
 
-    async def test_a_change_to_the_mirror_stops_the_run(self, old, monkeypatch) -> None:
+    async def test_a_change_to_the_mirror_stops_the_run(self, old, monkeypatch, capsys) -> None:
         real = pipeline.write_backfill_entries
 
         async def after_one(db: Any, *args: Any) -> list[Any]:
@@ -444,9 +447,38 @@ class TestBesideLiveUse:
             return rows
 
         monkeypatch.setattr(pipeline, "write_backfill_entries", after_one)
-        with pytest.raises(job.Refused, match="mirror"):
-            await _backfill(old, apply=True, batch=1)
+        async with tenant_engine_scope(_app_dsn(old)):
+            assert await _script().run(old.org_a, apply=True, batch=1, pause_s=0) == 2
+        err = capsys.readouterr().err
+        assert "mirror" in err and "wrote 1 entry rows, and it keeps them" in err
         assert len(_mine(old)) == 1
+
+    async def test_a_lost_connection_stops_the_run_with_a_message(
+        self, old, monkeypatch, capsys,
+    ) -> None:
+        """Mutation: drop the OSError -> red."""
+        async def gone(*_a: Any) -> list[Any]:
+            raise ConnectionRefusedError("db.internal:5432")
+
+        monkeypatch.setattr(job, "_page", gone)
+        async with tenant_engine_scope(_app_dsn(old)):
+            assert await _script().run(old.org_a, apply=False, batch=9, pause_s=0) == 1
+        err = capsys.readouterr().err
+        assert "ConnectionRefusedError" in err and "db.internal" not in err and "wrote" not in err
+
+    async def test_the_backfill_changes_no_dwell(self, old) -> None:
+        """The first move after it counts as it did before. Mutation: let the
+        backfill row start a dwell -> the first lead says 500 days."""
+        p, a = old, old.org_a
+        await _backfill(p, apply=True)
+        took = []
+        for name in ("zoho lead", "undated lead 0"):  # imported on one day, one has a row
+            await _ok(p, _rep(a), "PATCH", f"/leads/{p.ids[name]}",
+                      {"status_id": _lead_stage(p, a, "Working")})
+            (move,) = _moves(p, p.ids[name])
+            took.append(move.dwell_seconds)
+        wanted = (datetime.now(UTC) - IMPORT_DAY).total_seconds()
+        assert all(abs(seconds - wanted) < 60 for seconds in took)
 
 
 # ── 6. The gates ────────────────────────────────────────────────────────────
@@ -501,6 +533,38 @@ class TestTheGates:
             assert not any(name in told or p.ids[name] in told for name in PLAN)
 
 
+@_DB_GATE
+class TestTheReport:
+
+    async def test_a_long_run_tells_its_progress(self, old, capsys) -> None:
+        async with tenant_engine_scope(_app_dsn(old)):
+            assert await _script().run(old.org_a, apply=True, batch=1, pause_s=0) == 0
+        out = capsys.readouterr().out
+        # Five leads of the plan and six with no date, in the order of their ids.
+        assert out.count("leads: 10 batches done") == 1 and "deals: 10" not in out
+
+    async def test_a_day_is_a_day_of_the_funnel(self, old, monkeypatch) -> None:
+        async def zone(*_a: Any) -> str:
+            return "Asia/Kolkata"
+
+        _exec(old, "UPDATE crm_leads SET created_at = '2026-03-01T20:00:00Z' "
+                   "WHERE id = CAST(:l AS uuid)", l=old.ids["native lead 1"])
+        assert (await _backfill(old)).days["2026-03-01"] == 4
+        monkeypatch.setattr(job, "crm_zone", zone)
+        told = await _backfill(old)
+        assert (told.days["2026-03-01"], told.days["2026-03-02"]) == (3, 3)
+        assert "Days are in Asia/Kolkata." in " ".join(job.lines(told, apply=False))
+
+    async def test_the_list_names_each_organization(self, old, capsys) -> None:
+        async with tenant_engine_scope(_app_dsn(old)):
+            assert await _script().list_organizations() == 0
+        rows = capsys.readouterr().out.splitlines()
+        for org in (old.org_a, old.org_b):
+            (name,) = [r.display_name for r in _q(
+                old, "SELECT display_name FROM organization WHERE id = CAST(:o AS uuid)", o=org)]
+            assert len([r for r in rows if r.startswith(f"{org}  {name} (")]) == 1
+
+
 def test_the_command_takes_one_org(monkeypatch, capsys) -> None:
     script, seen = _script(), []
 
@@ -509,8 +573,9 @@ def test_the_command_takes_one_org(monkeypatch, capsys) -> None:
         return 0
 
     monkeypatch.setattr(script, "run", run)
-    with pytest.raises(SystemExit):
-        script.main([])
+    for bad in ([], ["--org", str(uuid.uuid4()), "--list"]):
+        with pytest.raises(SystemExit):
+            script.main(bad)
     org = str(uuid.uuid4())
     assert script.main(["--org", "not-a-uuid"]) == script.main(["--org", org, "--batch", "0"]) == 2
     assert script.main(["--org", org]) == script.main(["--org", org, "--apply"]) == 0

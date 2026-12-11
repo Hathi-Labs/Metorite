@@ -342,7 +342,9 @@ async def _dwell_since(db: Any, entity: Entity, record: Any) -> Any:
     not time-since-creation.
 
     The entry row of a lead counts here, on purpose (CRX 4a): it is the newest
-    row until the first move, and it holds the time the lead came in.
+    row until the first move, and it holds the time the lead came in. The entry
+    row of the backfill does not (CRX 4a-b): it holds a date of another system,
+    so the backfill changes no dwell.
     """
     stamped = getattr(record, "status_changed_at", None)
     if stamped is not None:
@@ -351,9 +353,11 @@ async def _dwell_since(db: Any, entity: Entity, record: Any) -> Any:
         text(
             "SELECT max(changed_at) FROM crm_status_changes "
             "WHERE entity_type = :entity_type "
-            "AND entity_id = CAST(:entity_id AS uuid)"
+            "AND entity_id = CAST(:entity_id AS uuid) "
+            "AND origin IS DISTINCT FROM :backfill"
         ),
-        {"entity_type": ENTITY_TYPES[entity.slug], "entity_id": str(record.id)},
+        {"entity_type": ENTITY_TYPES[entity.slug], "entity_id": str(record.id),
+         "backfill": ORIGIN_BACKFILL},
     )).scalar()
     return last or getattr(record, "created_at", None)
 
