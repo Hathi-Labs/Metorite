@@ -241,6 +241,9 @@ class MapsTo(BaseModel):
 
     target_id: str = Field(max_length=40)
     field_key: str = Field(max_length=120)
+    #: WF-2d: the column of the contact that the same answer fills too, such as
+    #: ``contact.email``. Only beside a field of a module (:func:`check_mappings`).
+    also: str | None = Field(default=None, max_length=120)
 
 
 class FormFieldIn(BaseModel):
@@ -628,7 +631,8 @@ def stored_field(field: FormFieldIn) -> dict[str, Any]:
         **field_spec(field),
         "placeholder": field.placeholder,
         "options": field.options,
-        "maps_to": field.maps_to.model_dump() if field.maps_to else None,
+        # With no ``also``, the two keys of before.
+        "maps_to": field.maps_to.model_dump(exclude_none=True) if field.maps_to else None,
     }
 
 
@@ -689,7 +693,32 @@ async def check_mappings(db: Any, target: form_targets.FormTarget,
                                f"Choice '{twice[0]}' matches two options in the CRM list. "
                                "Rename an option in the CRM, or change the form choice.",
                                field=index, field_key=key, choices=twice)
+    _check_also(target, fields, by_key, taken)
     return by_key
+
+
+def _check_also(target: form_targets.FormTarget, fields: list[FormFieldIn],
+                by_key: dict[str, form_targets.TargetField], taken: dict[str, int]) -> None:
+    """The second place of an answer (``MapsTo.also``, WF-2d): a column of the
+    contact, beside a field of a module. It takes the form type, and no other
+    field fills it (FX-2). *taken* holds the first place of each field."""
+    for index, field in enumerate(fields):
+        also = field.maps_to.also if field.maps_to else None
+        if also is None:
+            continue
+        tf = by_key.get(also)
+        if tf is None or not form_module.feeds_contact(target.target_id, field.maps_to.field_key, also):
+            raise _refused("unknown_field_key",
+                           f"'{field.label}' saves to a field of the person that this form cannot fill.",
+                           field=index, field_key=also)
+        if field.type not in tf.types:
+            raise _refused("invalid_field_spec", "A field cannot save to its CRM field.",
+                           problems=[{"field": index, "path": "maps_to",
+                                      "message": f"A {field.type} field cannot save to {tf.label}."}])
+        if also in taken:
+            raise _refused("duplicate_mapping", f"Two fields save to {tf.label}. Pick one.",
+                           field=index, field_key=also)
+        taken[also] = index
 
 
 _LEAD_PIPELINE_SQL = "SELECT 1 FROM crm_pipelines WHERE id = CAST(:p AS uuid) AND kind = 'lead'"
@@ -1234,6 +1263,75 @@ async def _check_move(db: Any, row: Any, user: UserContext) -> None:
                        status=409)
 
 
+def version_of(raw: dict[str, Any]) -> int:
+    """The ``version`` that a change names, or 422."""
+    version = raw.get("version")
+    if not isinstance(version, int) or isinstance(version, bool) or version < 1:
+        raise RequestValidationError([{"type": "missing", "loc": ("body", "version"),
+                                       "msg": "A change needs the version of the form."}])
+    return version
+
+
+def refuse_unknown_keys(sent: dict[str, Any], *loc: str) -> None:
+    """422 for a key that is no key of a form."""
+    unknown = sorted(set(sent) - set(FORM_KEYS))
+    if unknown:
+        raise RequestValidationError([{"type": "extra_forbidden", "loc": (*loc, k),
+                                       "msg": "This key is not a key of a form."} for k in unknown])
+
+
+def refuse_stale(row: Any, version: int) -> None:
+    """409 ``version_conflict`` when the stored form is not *version* (FX-13)."""
+    if int(row.version) != version:
+        raise _refused("version_conflict",
+                       "Someone changed this form. Load it again, then save.",
+                       status=409, version=int(row.version))
+
+
+async def save_change(db: Any, user: UserContext, via: str, row: Any,
+                      sent: dict[str, Any]) -> Any:
+    """The ONE write of a change of a form: the PATCH, and the module that a
+    form makes (``form_new_module.py``, WF-2d). *row* is the form ``FOR UPDATE``,
+    and the caller checked the admin rule and the version. *sent* holds the
+    keys that change. Returns the new row.
+
+    It runs the rule of a move (WF-2a), the checks of a save, and the checks of
+    a publish for a live or paused form. Then it writes the form, the sites of
+    its door, and one Change history row."""
+    fid, member = str(row.id), _member(user)
+    try:
+        body = FormIn.model_validate({**_form_in_of(row), **sent})
+    except ValidationError as exc:
+        raise _bad_body(exc) from None
+    moved = moved_keys(body, _form_in_of(row))
+    if moved:
+        await _check_move(db, row, user)
+    if row.status in ("live", "paused"):
+        values = await check_publish(db, body, member)
+    else:
+        values = await check_form(db, body, member)
+    values["landing"] = landing_value(body, row, sent="landing" in sent)
+    values["confirmation_mail"] = await check_mail(
+        db, user, body.confirmation_mail, form_mail.stored_block(row.confirmation_mail))
+    updated = (await db.execute(text(_UPDATE_SQL), {**values, "id": fid})).first()
+    if row.door_id is not None and list(values["allowed_origins"]) != list(row.allowed_origins or []):
+        try:
+            await public_door.set_door_origins(db, str(row.door_id), values["allowed_origins"])
+        except public_door.DoorMissing:
+            raise _door_missing() from None
+    before, after = change_log.diff(history_values(row), history_values(updated))
+    # A save that changes no value writes no row: a row of the history can
+    # never be removed, so it must name what changed.
+    if after:
+        await _log_form(db, user, via, fid, action=change_log.CHANGE, ladder=change_log.COMPANY,
+                        summary=(f"Changed the form {change_log.quoted(updated.name)}: "
+                                 f"{', '.join(after)}"),
+                        before=before, after=after)
+    if moved:
+        _log.info("crm.forms.moved", form_id=fid, keys=moved, status=str(row.status))
+    return updated
+
+
 @router.patch("/forms/{form_id}", dependencies=_GATE)
 async def patch_form(form_id: str, request: Request,
                      user: UserContext = Depends(get_current_user)) -> dict[str, Any]:
@@ -1241,63 +1339,24 @@ async def patch_form(form_id: str, request: Request,
     that is not a draft needs a CRM admin. A live or paused form takes the
     checks of a publish. A change of where the answers go is a move
     (:func:`_check_move`)."""
-    member = _member(user)
+    _member(user)
     fid = _form_id(form_id)
     via = await change_log.via_of(request)
     raw = await _read_json(request)
     if not isinstance(raw, dict):
         raise RequestValidationError([{"type": "dict_type", "loc": ("body",),
                                        "msg": "The body is an object."}])
-    version = raw.get("version")
-    if not isinstance(version, int) or isinstance(version, bool) or version < 1:
-        raise RequestValidationError([{"type": "missing", "loc": ("body", "version"),
-                                       "msg": "A change needs the version of the form."}])
+    version = version_of(raw)
     sent = {k: v for k, v in raw.items() if k != "version"}
-    unknown = sorted(set(sent) - set(FORM_KEYS))
-    if unknown:
-        raise RequestValidationError([{"type": "extra_forbidden", "loc": ("body", k),
-                                       "msg": "This key is not a key of a form."} for k in unknown])
+    refuse_unknown_keys(sent, "body")
     async with _tenant_session() as db:
         await _refuse_mirror(db)
         row = await _load(db, fid, lock=True)
         if row.status != "draft":
             _require_admin(user)
-        if int(row.version) != version:
-            raise _refused("version_conflict",
-                           "Someone changed this form. Load it again, then save.",
-                           status=409, version=int(row.version))
-        try:
-            body = FormIn.model_validate({**_form_in_of(row), **sent})
-        except ValidationError as exc:
-            raise _bad_body(exc) from None
-        moved = moved_keys(body, _form_in_of(row))
-        if moved:
-            await _check_move(db, row, user)
-        if row.status in ("live", "paused"):
-            values = await check_publish(db, body, member)
-        else:
-            values = await check_form(db, body, member)
-        values["landing"] = landing_value(body, row, sent="landing" in sent)
-        values["confirmation_mail"] = await check_mail(
-            db, user, body.confirmation_mail, form_mail.stored_block(row.confirmation_mail))
-        updated = (await db.execute(text(_UPDATE_SQL), {**values, "id": fid})).first()
-        if row.door_id is not None and list(values["allowed_origins"]) != list(row.allowed_origins or []):
-            try:
-                await public_door.set_door_origins(db, str(row.door_id), values["allowed_origins"])
-            except public_door.DoorMissing:
-                raise _door_missing() from None
-        before, after = change_log.diff(history_values(row), history_values(updated))
-        # A save that changes no value writes no row: a row of the history can
-        # never be removed, so it must name what changed.
-        if after:
-            await _log_form(db, user, via, fid, action=change_log.CHANGE, ladder=change_log.COMPANY,
-                            summary=(f"Changed the form {change_log.quoted(updated.name)}: "
-                                     f"{', '.join(after)}"),
-                            before=before, after=after)
-        out = await _out(db, updated)
-    if moved:
-        _log.info("crm.forms.moved", form_id=fid, keys=moved, status=str(row.status))
-    return out
+        refuse_stale(row, version)
+        updated = await save_change(db, user, via, row, sent)
+        return await _out(db, updated)
 
 
 async def _publish_version(request: Request) -> int | None:
