@@ -3016,6 +3016,13 @@ app.include_router(_box_health_router)
 # the same module, behind the same flag.
 app.include_router(_box_machines_router)
 
+# FORGE-4a (metorite_forge.md §4.2): the call of the Foreman, for a box token
+# with `box:runner` only. Dark: 404 while `AGENT_BOX_HEALTH_ORGS` does not hold
+# the caller's org, and no start order while `FORGE_ORGS` does not.
+from gateway.routes.foreman_sync import router as _foreman_sync_router  # noqa: E402
+
+app.include_router(_foreman_sync_router)
+
 try:
     # WS-MCP SW-94 — one policy store for agent work (agent_coordination.md
     # §3.11.5 and SW-94): the save of a policy row. Ships dark: 404 while

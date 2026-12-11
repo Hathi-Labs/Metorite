@@ -1,0 +1,234 @@
+"""FORGE-4a (task 5957): the wire of the Foreman (hermetic).
+
+Spec: ``project-docs/specs/metorite_forge.md`` §4.2 and §15: "An order holds
+ids, numbers and closed words only". The R8 half is
+``tests/unit/test_foreman_sync_r8.py``.
+
+**The mutations (R7).** ``S`` is ``routes/projects/agent_run_starts.py`` and
+``F`` is ``routes/foreman_sync.py``.
+
+* W1. ``S`` :func:`_take_orders` adds a key to an order, such as ``prompt``.
+  ``test_the_two_orders_hold_their_keys_and_no_other``.
+* W2. ``F`` drops ``extra="forbid"``. ``test_an_unknown_key_is_refused``.
+* W3. ``F`` :func:`_label` drops the backslash. ``test_each_cap_is_held``.
+"""
+
+from __future__ import annotations
+
+import re
+import uuid
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+pytest.importorskip("sqlalchemy")
+pytest.importorskip("gateway.routes.projects", reason="gateway not installed")
+
+from acb_auth import agent_oauth
+from acb_common import get_settings
+from gateway.routes import box_health, foreman_sync
+from gateway.routes.projects import agent_run_starts as starts
+from pydantic import ValidationError
+
+_REPO = Path(__file__).resolve().parents[2]
+_GATEWAY = _REPO / "apps" / "services" / "gateway" / "gateway"
+
+GOOD: dict[str, Any] = {
+    "instance": "0123456789abcdef", "machine": "0123456789abcdef" * 2,
+    "foreman_version": "0.4.0",
+    "agents": [{"agent": "claude", "version": "2.1.333", "signed_in": "yes", "proof": "live"}],
+    "folders": [{"label": "Metorite", "project_id": str(uuid.uuid4())}],
+    "jobs": [{"start_id": str(uuid.uuid4()), "state": "running",
+              "subagents": {"running": 2}, "commit_sha": "abcdef1"}],
+    "mem_free_mb": 2048, "os": "linux", "host_label": "vj-pc",
+}
+
+
+def _job(**over: Any) -> dict[str, Any]:
+    return {"start_id": str(uuid.uuid4()), "state": "running", **over}
+
+
+def _with(**over: Any) -> dict[str, Any]:
+    return {**GOOD, **over}
+
+
+def test_the_good_report_passes_and_holds_the_health_fields() -> None:
+    got = foreman_sync.ForemanSyncIn.model_validate(GOOD)
+    assert got.mem_free_mb == 2048 and got.jobs[0].subagents.running == 2
+    assert set(box_health.BoxHealthIn.model_fields) < set(foreman_sync.ForemanSyncIn.model_fields)
+    assert set(foreman_sync.ForemanSyncIn.model_fields) - set(
+        box_health.BoxHealthIn.model_fields) == {
+            "instance", "machine", "foreman_version", "agents", "folders", "jobs"}
+
+
+@pytest.mark.parametrize("key", [
+    "organization_id", "connection_id", "seat_connection_id", "member_email", "prompt"])
+def test_an_unknown_key_is_refused(key: str) -> None:
+    """R5: the body names no seat, no member and no organization."""
+    for bad in (
+        _with(**{key: "x"}),
+        _with(agents=[{"agent": "claude", key: "x"}]),
+        _with(folders=[{"label": "a", "project_id": str(uuid.uuid4()), key: "x"}]),
+        _with(jobs=[_job(**{key: "x"})]),
+        _with(jobs=[_job(subagents={key: 1})]),
+    ):
+        with pytest.raises(ValidationError):
+            foreman_sync.ForemanSyncIn.model_validate(bad)
+
+
+@pytest.mark.parametrize("over", [
+    {"instance": "0123456789ABCDEF"}, {"instance": "0" * 15}, {"instance": "0" * 16 + "\n"},
+    {"machine": "0" * 31}, {"machine": "g" * 32},
+    {"foreman_version": ""}, {"foreman_version": "1" * 21}, {"foreman_version": "1\u202e"},
+    {"agents": [{"agent": f"a{n}"} for n in range(9)]},
+    {"agents": [{"agent": "Claude Code"}]}, {"agents": [{"agent": "a", "signed_in": True}]},
+    {"agents": [{"agent": "a", "proof": "sure"}]},
+    {"folders": [{"label": "a", "project_id": str(uuid.uuid4())}] * 33},
+    {"folders": [{"label": "/home/vj", "project_id": str(uuid.uuid4())}]},
+    {"folders": [{"label": "C:\\work", "project_id": str(uuid.uuid4())}]},
+    {"folders": [{"label": "a" * 81, "project_id": str(uuid.uuid4())}]},
+    {"folders": [{"label": "", "project_id": str(uuid.uuid4())}]},
+    {"folders": [{"label": "a\x07", "project_id": str(uuid.uuid4())}]},
+    {"folders": [{"label": "a", "project_id": "not-a-uuid"}]},
+    {"jobs": [_job() for _ in range(65)]},
+    {"jobs": [_job(start_id="x")]}, {"jobs": [_job(state="waiting")]},
+    {"jobs": [_job(state="ended", result="fine")]},
+    {"jobs": [_job(state="refused", result="done")]},
+    {"jobs": [_job(result="done")]},
+    {"jobs": [_job(commit_sha="HEAD")]}, {"jobs": [_job(subagents={"running": -1})]},
+    {"jobs": [_job(subagents={"running": True})]},
+    {"mem_free_mb": -1},
+])
+def test_each_cap_is_held(over: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError):
+        foreman_sync.ForemanSyncIn.model_validate(_with(**over))
+
+
+def test_the_closed_words_are_those_of_the_migration() -> None:
+    assert starts.JOB_STATES == ("running", "stopping", "ended", "refused")
+    sql = next(p for p in (_REPO / "infra" / "postgres").glob("[0-9]*.sql")
+               if "CREATE TABLE IF NOT EXISTS pm_agent_run_starts" in p.read_text(
+                   encoding="utf-8")).read_text(encoding="utf-8")
+    for word in starts.JOB_RESULTS:
+        assert f"'{word}'" in sql, word
+    assert all(re.fullmatch(r"[a-z][a-z_]{0,39}", w) for w in starts.JOB_REFUSALS)
+    for word in (*starts.JOB_RESULTS, None):
+        foreman_sync.ForemanJobIn.model_validate(_job(state="ended", result=word))
+    for word in (*starts.JOB_REFUSALS, None):
+        foreman_sync.ForemanJobIn.model_validate(_job(state="refused", result=word))
+
+
+def test_an_unknown_count_stays_out_and_is_never_zero() -> None:
+    job = foreman_sync.ForemanJobIn.model_validate(_job(subagents={"done": 1, "failed": None}))
+    out = foreman_sync._job(job)
+    assert out["subagents"] == '{"done": 1}' and out["commit_sha"] is None
+
+
+class _Db:
+    """A fake session. Each statement gives the rows that the test names."""
+
+    def __init__(self, rows: dict[str, list[Any]]) -> None:
+        self.rows = rows
+        self.seen: list[str] = []
+
+    async def execute(self, statement: Any, _params: Any = None) -> Any:
+        sql = str(statement)
+        self.seen.append(sql)
+        rows = self.rows.get(sql, [])
+        return SimpleNamespace(fetchall=lambda: rows, fetchone=lambda: rows[0] if rows else None,
+                               scalar=lambda: rows[0] if rows else None)
+
+
+async def test_the_two_orders_hold_their_keys_and_no_other(monkeypatch) -> None:
+    """§4.2. The fence of §15: no free text, path, command or prompt."""
+    assert starts.START_KEYS == (
+        "start_id", "run_id", "task_id", "project_id", "agent", "folder", "kind")
+    assert starts.STOP_KEYS == ("start_id",)
+    project = str(uuid.uuid4())
+
+    async def nothing(*_: Any) -> None:
+        return None
+
+    async def sees(*_: Any) -> str:
+        return project
+
+    monkeypatch.setattr(starts, "check_person", nothing)
+    monkeypatch.setattr(starts, "resolve_visibility_for", nothing)
+    monkeypatch.setattr(starts, "member_sees_project", sees)
+    monkeypatch.setattr(get_settings(), "forge_orgs", "acme")
+    row = SimpleNamespace(id=uuid.uuid4(), run_id=uuid.uuid4(), task_id=uuid.uuid4(),
+                          agent=None, kind="work")
+    db = _Db({starts._CANDIDATES_SQL: [row], starts._TAKE_SQL: [row],
+              starts._STOPS_SQL: [SimpleNamespace(id=uuid.uuid4())]})
+    args = {"seat": str(uuid.uuid4()), "me": "a@x.test", "instance": "0" * 16,
+            "agents": [{"agent": "codex", "signed_in": "no"},
+                       {"agent": "claude", "signed_in": "yes"}],
+            "folders": [{"label": "L", "project_id": project}], "jobs": []}
+    out = await starts.sync_orders(db, organization_id="acme", **args)
+    assert set(out) == {"start", "stop"}
+    assert [set(o) for o in out["start"]] == [set(starts.START_KEYS)]
+    assert [set(o) for o in out["stop"]] == [set(starts.STOP_KEYS)]
+    assert out["start"][0]["agent"] == "claude" and out["start"][0]["folder"] == "L"
+    # Off for the org: stops and nothing else, and no take statement runs.
+    db.seen.clear()
+    off = await starts.sync_orders(db, organization_id="other", **args)
+    assert off["start"] == [] and len(off["stop"]) == 1
+    assert starts._CANDIDATES_SQL not in db.seen and starts._LEASE_END_SQL not in db.seen
+
+
+def test_the_default_cli_is_the_first_that_is_signed_in() -> None:
+    rows = [{"agent": "codex", "signed_in": "no"}, {"agent": "gemini", "signed_in": "unknown"},
+            {"agent": "claude", "signed_in": "yes"}]
+    assert starts.pick_agent(None, rows) == ("claude", "")
+    assert starts.pick_agent("gemini", rows) == ("gemini", "")
+    assert starts.pick_agent("codex", rows) == (None, "signed_out")
+    assert starts.pick_agent("pi", rows) == (None, "agent_missing")
+    assert starts.pick_agent(None, rows[:2]) == (None, "signed_out")
+    assert starts.pick_agent(None, []) == (None, "agent_missing")
+
+
+def test_the_pair_needs_the_runner_scope_at_branch_0() -> None:
+    pair = ("POST", "/foreman/sync")
+    assert pair[1] == agent_oauth.FOREMAN_SYNC_ROUTE
+    assert agent_oauth.BOX_WRITE_ROUTES[pair] == agent_oauth.BOX_RUNNER
+    assert pair in agent_oauth.MCP_WRITE_ROUTES
+
+
+def test_one_module_writes_the_start_orders() -> None:
+    """The one writer of ``pm_agent_run_starts``, and it writes no run."""
+    writes = re.compile(r"(?:INSERT INTO|UPDATE|DELETE FROM)\s+pm_agent_run_starts\b")
+    hits = {p.relative_to(_REPO).as_posix() for p in (_REPO / "apps").rglob("*.py")
+            if writes.search(p.read_text(encoding="utf-8"))}
+    assert hits == {"apps/services/gateway/gateway/routes/projects/agent_run_starts.py"}
+    source = Path(starts.__file__).read_text(encoding="utf-8")
+    assert not re.search(r"(?:INSERT INTO|UPDATE|DELETE FROM)\s+pm_agent_runs\b", source)
+    thin = Path(foreman_sync.__file__).read_text(encoding="utf-8")
+    assert "text(" not in thin and ".execute(" not in thin
+
+
+def test_only_the_call_of_the_foreman_writes_foreman_seen_at() -> None:
+    hits = {p.relative_to(_GATEWAY).as_posix() for p in _GATEWAY.rglob("*.py")
+            if re.search(r"foreman_seen_at\s*=", p.read_text(encoding="utf-8"))}
+    assert hits == {"routes/box_health.py"}
+    callers = {p.relative_to(_GATEWAY).as_posix() for p in _GATEWAY.rglob("*.py")
+               if "ForemanSeen(" in p.read_text(encoding="utf-8")}
+    assert callers == {"routes/foreman_sync.py"}
+    assert "foreman" not in box_health._UPSERT_SQL
+
+
+def test_the_migration_is_expand_only() -> None:
+    found = [p for p in (_REPO / "infra" / "postgres").glob("[0-9]*.sql")
+             if "ADD COLUMN IF NOT EXISTS foreman_seen_at" in p.read_text(encoding="utf-8")]
+    assert len(found) == 1, found
+    sql = "\n".join(ln for ln in found[0].read_text(encoding="utf-8").splitlines()
+                    if not ln.lstrip().startswith("--"))
+    assert re.findall(r"ADD COLUMN IF NOT EXISTS (\w+)\s+(\w+)", sql) == [
+        ("foreman_version", "TEXT"), ("agents", "JSONB"), ("folders", "JSONB"),
+        ("foreman_seen_at", "TIMESTAMPTZ")]
+    for word in ("DROP ", "RENAME", "DELETE FROM", "UPDATE ", "ALTER COLUMN", "CREATE TABLE",
+                 "NOT NULL", "DEFAULT", "INSERT ", "POLICY"):
+        assert word not in sql.upper(), word
+    assert set(re.findall(r"ALTER TABLE\s+(\w+)", sql)) == {"agent_box_health"}
+    assert sql.count("NOT VALID") == sql.count("VALIDATE CONSTRAINT") == 2

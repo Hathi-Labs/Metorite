@@ -111,6 +111,14 @@ go stale as the limits do, and a box that stops to send the list must not
 show an old use as the use of now. The flag of the route gates it, with no
 flag of its own. A refused body is a 422 that never echoes its input.
 
+**The Foreman (FORGE-4a, ``metorite_forge.md`` §4.2).** :func:`store_report`
+is the one write of the record. ``report_box_health`` and the call of the
+Foreman (``routes/foreman_sync.py``) both use it. Only the second passes a
+:class:`ForemanSeen`, so only it writes ``foreman_version``, ``agents``,
+``folders`` and ``foreman_seen_at``. A seat of the Forge (:func:`is_seat`) is
+a record with a ``foreman_seen_at``. ``reported_at`` does not prove a Foreman,
+because the health runner writes it too.
+
 Fence: ``tests/unit/test_agent_box_health_r8.py`` (R8, two orgs), and
 ``tests/unit/test_agent_limit_alerts_r8.py`` (R8) for the limits.
 ``tests/unit/test_agent_box_health_no_secret.py`` holds F2 to F4.
@@ -120,6 +128,7 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Annotated, Any
 
@@ -780,13 +789,37 @@ async def _store_limits(
         **keys, "limits": json.dumps(stored), "notified": json.dumps(out)})
 
 
-@router.post("", status_code=200)
-async def report_box_health(
-    payload: BoxHealthIn, user: UserContext = Depends(get_current_user),
-) -> dict[str, Any]:
-    """Store the report of the calling box. 403 for any other caller. A 422
-    echoes no input (:class:`_NoEchoRoute`)."""
-    connection_id, member = _box_caller(user)
+@dataclass(frozen=True)
+class ForemanSeen:
+    """FORGE-4a. The part of a Foreman's report that the record keeps. Each
+    value is untrusted display data. ``agents`` and ``folders`` are lists of
+    plain objects that the body model of ``foreman_sync.py`` checked."""
+
+    version: str
+    agents: list[dict[str, Any]]
+    folders: list[dict[str, Any]]
+
+
+#: FORGE-4a. The Foreman columns, in the transaction of the upsert. The
+#: database clock stamps ``foreman_seen_at``, never a time of the machine.
+_SET_FOREMAN_SQL = """
+UPDATE agent_box_health
+   SET foreman_version = :version, agents = CAST(:agents AS jsonb),
+       folders = CAST(:folders AS jsonb), foreman_seen_at = now()
+ WHERE organization_id = CAST(:org AS uuid) AND connection_id = CAST(:connection_id AS uuid)
+"""
+
+
+async def store_report(
+    payload: BoxHealthIn, *, connection_id: str, member: str,
+    foreman: ForemanSeen | None = None,
+) -> datetime:
+    """The ONE write of the machine record, in one transaction of its own.
+    It returns ``reported_at``. *connection_id* and *member* come from
+    :func:`_box_caller`, and the organization is the bound tenant (R5).
+
+    FORGE-4a: only the call of the Foreman passes *foreman*. A health report
+    leaves the four Foreman columns as they are."""
     accounts = _accounts_of(payload)
     idle = {key: payload.idle_counts[key].model_dump()
             for key in agent_oauth.BOX_IDLE_KEYS if key in payload.idle_counts}
@@ -838,8 +871,24 @@ async def report_box_health(
             await db.execute(text(_SET_ACCOUNTS_SQL), {
                 "org": org, "connection_id": connection_id,
                 "accounts": json.dumps(accounts)})
+        if foreman is not None:
+            await db.execute(text(_SET_FOREMAN_SQL), {
+                "org": org, "connection_id": connection_id,
+                "version": foreman.version, "agents": json.dumps(foreman.agents),
+                "folders": json.dumps(foreman.folders)})
     _log.info("box_health.reported", connection_id=connection_id)
-    return {"reported_at": row.reported_at.isoformat()}
+    return row.reported_at
+
+
+@router.post("", status_code=200)
+async def report_box_health(
+    payload: BoxHealthIn, user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Store the report of the calling box. 403 for any other caller. A 422
+    echoes no input (:class:`_NoEchoRoute`)."""
+    connection_id, member = _box_caller(user)
+    reported_at = await store_report(payload, connection_id=connection_id, member=member)
+    return {"reported_at": reported_at.isoformat()}
 
 
 #: SW-77b. The read. The org is the bound tenant, and the policy of the table
@@ -921,15 +970,19 @@ async def member_has_seat(db: Any, me: str, seat: str) -> bool:
 
 #: FORGE-3b (task 6022). The seat read of the one start door: a machine
 #: record of one connection, of any member of the bound org (FORCE RLS).
+#: FORGE-4a: a machine that only reports its health is not a seat, because
+#: nothing there takes an order. An old ``foreman_seen_at`` still counts: the
+#: order then waits for its machine (§4.3 ``offline``).
 _SEAT_SQL = (
     "SELECT h.connection_id FROM agent_box_health h"
-    " WHERE h.connection_id = CAST(:seat AS uuid) LIMIT 1"
+    " WHERE h.connection_id = CAST(:seat AS uuid)"
+    "   AND h.foreman_seen_at IS NOT NULL LIMIT 1"
 )
 
 
 async def is_seat(db: Any, seat: str) -> bool:
-    """True when *seat* is a connection with a machine record in the bound
-    org. ``forge_checks.is_seat`` asks it (SW-77a "One channel")."""
+    """True when *seat* is a connection whose machine reported a Foreman, in
+    the bound org. ``forge_checks.is_seat`` asks it (SW-77a "One channel")."""
     return (await db.execute(text(_SEAT_SQL), {"seat": seat})).fetchone() is not None
 
 
@@ -1093,6 +1146,7 @@ __all__ = [
     "BoxAccountIn",
     "BoxHealthIn",
     "BoxLimitIn",
+    "ForemanSeen",
     "IdleCount",
     "idle_would",
     "list_agent_machines",
@@ -1100,4 +1154,5 @@ __all__ = [
     "report_box_health",
     "require_box_health",
     "router",
+    "store_report",
 ]
