@@ -404,8 +404,9 @@ compares the route with a model of the rules over random data. These are the dec
 - **C1. The order is the order of the board.** Both halves rank by the position of the
   organization (`crm_deal_statuses` and `crm_lead_statuses`), and never by the membership row.
   A stage that the pipeline does not list is a step while it holds a record.
-- **C2. A step is a stage of type `open` or `ongoing`.** Lost and on hold are no step. The first
-  step is the entry, so the first stage often shows the same count.
+- **C2. A step is a stage of type `open` or `ongoing`.** Lost and on hold are no step. A move
+  into a stage on hold changes no count. The first step is the entry, so the first stage often
+  shows the same count.
 - **C3. A log row counts for the pipeline that it names.** Two pipelines can share one stage, so
   the stage id alone is not enough. That closes the case above.
 - **C4. An id wins over a name.** The name decides for a row with no id, and for an id that names

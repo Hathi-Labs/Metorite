@@ -28,8 +28,8 @@ The owner decides from these numbers. Each rule has a test in
 2. **The steps.** First the entry. Then each open stage, type ``open`` or
    ``ongoing``, in the order of the board. Then Won. In a chain: the entry, the
    open lead stages, "Deal created", the open deal stages, then Won. **Lost is
-   never a step.** A stage on hold is no step either: it says nothing about how
-   far a record came.
+   never a step.** A stage on hold is no step either: a move into it says nothing
+   about how far a record came.
 3. **Reached step k** means that the furthest step that the record EVER reached
    is k or later. So the funnel narrows by design. A skipped stage counts as
    passed, and a move back takes no step away. A record that was won and then
@@ -46,7 +46,8 @@ The owner decides from these numbers. Each rule has a test in
    its ``idle_days`` is null: the import day bounds it, and no date gives it.
 5. **An estimate** (decision Q8 A). A record with no stage history counts
    through each earlier open stage up to the stage it is in. A won one counts
-   through all. A lost one, and one on hold, counts in the entry only. The only
+   through all. A lost one counts in the entry only. One on hold counts through
+   the open stages before its stage on the board. The only
    row of a record that the backfill dated (``origin = 'backfill_current'``) is
    no history: it holds the stage of the day of the backfill. A chain record is
    an estimate when its lead, or the deal that counts for it, has no history.
@@ -159,6 +160,7 @@ class FunnelPipeline(BaseModel):
 
     #: The pipeline id, or null for the default lead list.
     id: str | None
+    #: Its name. "Default list" for the default lead list.
     name: str
     #: ``lead`` or ``deal``.
     kind: str
@@ -167,7 +169,9 @@ class FunnelPipeline(BaseModel):
 class FunnelReason(BaseModel):
     """One lost reason of a drop."""
 
+    #: The words of the reason.
     label: str
+    #: The lost records of the drop with this reason.
     records: int
     #: False for "Not recorded": the lost records with no reason.
     attributed: bool
@@ -225,13 +229,18 @@ class FunnelStepOut(BaseModel):
 class FunnelStray(BaseModel):
     """A stage name of the log that is no stage of this funnel."""
 
+    #: The name, as the log holds it.
     name: str
+    #: The records whose log holds it.
     records: int
 
 
 class FunnelUnmatched(BaseModel):
+    """The stage names of the log that are no stage of this funnel."""
+
     #: The records with one such name or more. Each still counts in the steps.
     records: int
+    #: Each such name, the most records first.
     stages: list[FunnelStray]
 
 
@@ -239,11 +248,13 @@ class FunnelReportV2(BaseModel):
     """``GET /crm/reports/funnel/v2``. ``entered`` is ``won`` plus the
     ``drop.records`` of each step."""
 
+    #: The pipeline of the question.
     pipeline: FunnelPipeline
     #: The deal pipeline of a chain, else null.
     feeds: FunnelPipeline | None
-    #: The window as it was read, ``YYYY-MM-DD``, inclusive. Null is open.
+    #: The first day of the window, ``YYYY-MM-DD``, inclusive. Null is open.
     date_from: str | None
+    #: The last day of the window, ``YYYY-MM-DD``, inclusive. Null is open.
     date_to: str | None
     #: The zone of a day of the window.
     zone: str
@@ -263,6 +274,7 @@ class FunnelReportV2(BaseModel):
     #: A chain: the leads whose deal is in another deal pipeline. They count in
     #: "Deal created" and in no deal stage.
     deals_elsewhere: int
+    #: The stage names of the log that this funnel does not have.
     unmatched: FunnelUnmatched
     #: The days behind ``idle``.
     idle_after_days: int = IDLE_DAYS
@@ -277,7 +289,9 @@ class FunnelRecord(BaseModel):
     id: str
     #: ``lead`` or ``deal``.
     kind: str
+    #: The name of the record.
     name: str
+    #: The owner of the record, or null.
     owner_email: str | None
     #: The name of its stage now. In a chain, the stage of its deal.
     stage: str
@@ -289,11 +303,13 @@ class FunnelRecord(BaseModel):
     idle_days: int | None
     #: True for an open record with no life for more than 14 days.
     idle: bool
+    #: True for an estimate (rule 5).
     estimated: bool
     #: When it entered the funnel, or null for an undated record.
     entered_at: str | None
     #: A chain: the deal that counts for the lead, else null.
     deal_id: str | None
+    #: A chain: the name of that deal, else null.
     deal_name: str | None
 
 
@@ -301,10 +317,15 @@ class FunnelDropped(BaseModel):
     """``GET /crm/reports/funnel/v2/dropped``. ``total`` is the
     ``drop.records`` of the step."""
 
+    #: The key of the step.
     step: str
+    #: The words of the step.
     label: str
+    #: The records of the drop, on every page.
     total: int
+    #: The page of this answer, from 1.
     page: int
+    #: The records on a full page.
     page_size: int = PAGE_SIZE
     #: The open records first, the longest idle first. Then the lost ones.
     rows: list[FunnelRecord]
@@ -433,6 +454,9 @@ class _Place:
     step: int
     #: True when the stage IS the step, so its time is the time of the step.
     exact: bool
+    #: The step of an estimate in this stage (rule 5). It differs from ``step``
+    #: for a stage on hold only.
+    guess: int
 
 
 @dataclass(frozen=True)
@@ -492,28 +516,29 @@ def _climb(
     organization, then the name. *ends* is True for the half that Won closes.
     """
     order = sorted(rows, key=lambda r: (int(r.position or 0), str(r.name).lower(), str(r.id)))
-    found: list[tuple[Any, int | None, bool]] = []
+    found: list[tuple[Any, int | None, bool, int | None]] = []
     steps: list[_Step] = []
     for row in order:
         at = base + len(steps)
         if not (row.listed or row.held):
-            found.append((row, _STRAY, False))
+            found.append((row, _STRAY, False, _STRAY))
         elif row.type == "won":
-            found.append((row, None, ends))
+            found.append((row, None, ends, None))
         elif row.type not in WEIGHTED_TYPES:
-            found.append((row, 0, False))
+            found.append((row, 0, False, at if row.type == "on_hold" else 0))
         elif (row.hidden or row.source_gone_at is not None) and not row.held:
-            found.append((row, at, False))
+            found.append((row, at, False, at))
         else:
             steps.append(_Step(str(row.id), "stage", str(row.name), half, str(row.id)))
-            found.append((row, at + 1, True))
+            found.append((row, at + 1, True, at + 1))
     top = base + len(steps)
     if ends:
         steps.append(_Step(WON, WON, "Won", half))
         top += 1
     return [
-        _Place(str(row.id), str(row.name), str(row.type), top if step is None else step, exact)
-        for row, step, exact in found
+        _Place(str(row.id), str(row.name), str(row.type), top if step is None else step,
+               exact, top if guess is None else guess)
+        for row, step, exact, guess in found
     ], steps
 
 
@@ -668,8 +693,8 @@ def _half_ctes(half: _Half, records: str, *, base: int, mine: str, extra: str = 
         # What each stage of the organization means here.
         f"{k}_map AS (SELECT * FROM unnest(CAST(:{k}_ids AS uuid[]), "
         f"CAST(:{k}_names AS text[]), CAST(:{k}_types AS text[]), "
-        f"CAST(:{k}_steps AS int[]), CAST(:{k}_exact AS boolean[])) "
-        "AS m(id, name, type, step, exact))",
+        f"CAST(:{k}_steps AS int[]), CAST(:{k}_exact AS boolean[]), "
+        f"CAST(:{k}_guess AS int[])) AS m(id, name, type, step, exact, guess))",
 
         f"{k}_rec AS (SELECT r.id, r.status_id, r.{kind.name} AS name, r.owner_email, "
         f"r.lost_reason_id, r.created_at, r.last_activity_at, {mine} AS mine{extra}, "
@@ -706,7 +731,8 @@ def _half_ctes(half: _Half, records: str, *, base: int, mine: str, extra: str = 
         f"{k}_now AS (SELECT r.*, m.name AS stage, m.type = 'lost' AS lost, "
         "COALESCE(s.entered_row, CASE WHEN NOT r.imported THEN r.created_at END) "
         "AS entered_at, "
-        f"GREATEST({base}, CASE WHEN r.mine THEN GREATEST(m.step, s.top) END) AS furthest, "
+        f"GREATEST({base}, CASE WHEN r.mine THEN GREATEST(m.step, s.top, "
+        "CASE WHEN NOT COALESCE(s.known, false) THEN m.guess END) END) AS furthest, "
         "(r.mine AND NOT COALESCE(s.known, false)) AS estimated, "
         "GREATEST(s.last_row, r.last_activity_at, "
         "CASE WHEN NOT r.imported THEN r.created_at END) AS life_at "
@@ -796,7 +822,7 @@ async def _cohort(
         bound |= {
             f"{k}_ids": [p.id for p in places], f"{k}_names": [p.name for p in places],
             f"{k}_types": [p.type for p in places], f"{k}_steps": [p.step for p in places],
-            f"{k}_exact": [p.exact for p in places],
+            f"{k}_exact": [p.exact for p in places], f"{k}_guess": [p.guess for p in places],
         }
     return _Cohort("WITH " + ", ".join(ctes), bound, window, recorded)
 

@@ -527,16 +527,25 @@ async def test_a_stage_that_is_not_listed_is_a_step_while_it_holds_a_deal(w) -> 
 
 
 async def test_lost_and_on_hold_are_never_a_step(w) -> None:
-    w.stage("Parked", 102, "on_hold")
+    """The board shows Parked after Quote. A move into it is no progress, so the
+    log says Meet. With no log, the open stages before it are the estimate."""
+    w.stage("Parked", 102, "on_hold", kind="lead")
+    w.lists(w.website, "Parked", 9, "lead")
+    w.one("UPDATE crm_deal_statuses SET position = 104 WHERE id = CAST(:s AS uuid)",
+          s=w.stage_id("Trial"))
+    w.stage("Parked", 103, "on_hold")
     w.lists(w.machines, "Parked", 9)
     w.deal("parked after Meet", "Meet 1 > Parked 2", w.machines)
     w.deal("parked, no history", "Parked 2", w.machines, log="none")
     w.deal("lost", "Meet 1 > Lost 3", w.machines)
     body = await w.funnel(w.machines)
     assert [s["label"] for s in body["steps"]] == ["Entered", "Meet", "Quote", "Trial", "Won"]
-    assert reached(body) == {"Entered": 3, "Meet": 2, "Quote": 0, "Trial": 0, "Won": 0}
-    assert dropped(body) == {"Entered": (0, 1, 1), "Meet": (1, 1, 1)}
-    assert body["unmatched"]["records"] == 0
+    assert reached(body) == {"Entered": 3, "Meet": 3, "Quote": 1, "Trial": 0, "Won": 0}
+    assert dropped(body) == {"Meet": (1, 1, 1), "Quote": (0, 1, 1)}
+    assert (body["estimated"], body["unmatched"]["records"]) == (1, 0)
+    # The same in the lead half, where a won lead passed every lead step.
+    w.lead("parked lead", "Parked 2", w.website, log="none")
+    assert reached(await w.funnel(w.website, chain=True))["Called"] == 1
 
 
 async def test_a_hidden_stage_is_a_step_only_while_it_holds_a_deal(w) -> None:
