@@ -19,17 +19,72 @@ export const EVENT_SOURCES: { value: string; label: string }[] = [
 ];
 
 /**
- * CRM-FORMS S3b (task 5009): the event `crm.form.submitted` of a CRM web form.
- * The picker offers it only while `GET /crm/mode` answers `forms: true`, so it
- * is not in `EVENT_SOURCES`. A stored `crm` row always shows, and never as
- * retired (`eventSourceOptions`).
+ * The `crm` source. The picker offers it while `GET /crm/mode` answers for the
+ * org (an org with a CRM), so it is not in `EVENT_SOURCES`. A stored `crm` row
+ * always shows, and never as retired (`eventSourceOptions`).
+ *
+ * CRM-FORMS S3b (task 5009): `crm.form.submitted`, the event of a CRM web
+ * form. The type picker offers it only while `GET /crm/mode` answers
+ * `forms: true`.
+ *
+ * CRX 4b (task 6060): five events of a lead or a deal. The gateway lists the
+ * same five in `EVENT_TOPICS` (`routes/workflows/catalog.py`).
  */
 export const CRM_SOURCE = "crm";
 export const CRM_FORM_SUBMITTED = "crm.form.submitted";
-export const CRM_EVENT_SOURCE = { value: CRM_SOURCE, label: "CRM forms" };
+export const CRM_LEAD_CREATED = "crm.lead.created";
+export const CRM_DEAL_CREATED = "crm.deal.created";
+export const CRM_DEAL_STAGE_CHANGED = "crm.deal.stage_changed";
+export const CRM_DEAL_WON = "crm.deal.won";
+export const CRM_DEAL_LOST = "crm.deal.lost";
+export const CRM_EVENT_SOURCE = { value: CRM_SOURCE, label: "CRM" };
 export const CRM_EVENT_TYPES: { value: string; label: string }[] = [
+  { value: CRM_LEAD_CREATED, label: "Lead made" },
+  { value: CRM_DEAL_CREATED, label: "Deal made" },
+  { value: CRM_DEAL_STAGE_CHANGED, label: "Deal changed stage" },
+  { value: CRM_DEAL_WON, label: "Deal won" },
+  { value: CRM_DEAL_LOST, label: "Deal lost" },
   { value: CRM_FORM_SUBMITTED, label: "Form submitted" },
 ];
+
+/**
+ * The CRM types that one row offers. "Form submitted" shows when the org takes
+ * forms, or when the row already holds it, so a stored row never draws blank.
+ */
+export function crmEventOptions(
+  formsOn: boolean,
+  current: string,
+): { value: string; label: string }[] {
+  return CRM_EVENT_TYPES.filter(
+    (t) => t.value !== CRM_FORM_SUBMITTED || formsOn || current === CRM_FORM_SUBMITTED,
+  );
+}
+
+/** The plain help line of one CRM type, with the names that the run reads. */
+export function crmEventHelp(type: string): { text: string; vars: string[] } {
+  if (type === CRM_FORM_SUBMITTED) {
+    return {
+      text: "Starts the workflow when a visitor sends a CRM web form that makes or links a record.",
+      vars: ["form_id", "record_id", "tag"],
+    };
+  }
+  if (type === CRM_LEAD_CREATED || type === CRM_DEAL_CREATED) {
+    const what = type === CRM_LEAD_CREATED ? "lead" : "deal";
+    return {
+      text: `Starts the workflow when a new ${what} is saved. A bulk import does not start it.`,
+      vars: ["record_id", "pipeline_id", "stage_id"],
+    };
+  }
+  const when: Record<string, string> = {
+    [CRM_DEAL_STAGE_CHANGED]: "moves to a new stage",
+    [CRM_DEAL_WON]: "moves into a Won stage",
+    [CRM_DEAL_LOST]: "moves into a Lost stage",
+  };
+  return {
+    text: `Starts the workflow when a deal ${when[type] ?? "moves to a new stage"}.`,
+    vars: ["record_id", "pipeline_id", "from_stage_id", "to_stage_id"],
+  };
+}
 
 /**
  * WB-46a follow-up (task 5515): the event `channel.message` of a WhatsApp
@@ -62,17 +117,17 @@ export function catalogOffersWhatsapp(
 export const STUDIO_SOURCE = "studio";
 
 /**
- * The options of the source picker of one row. "CRM forms" shows when the org
- * takes forms, or when the row already holds it. A stored source that no list
+ * The options of the source picker of one row. "CRM" shows when the org has a
+ * CRM (`crmOffered`), or when the row already holds it. A stored source that no list
  * knows shows as retired, so the control never draws blank.
  */
 export function eventSourceOptions(
   source: string,
-  crmForms: boolean,
+  crmOffered: boolean,
   whatsapp = false,
 ): { value: string; label: string }[] {
   const out = [...EVENT_SOURCES];
-  if (crmForms || source === CRM_SOURCE) out.push(CRM_EVENT_SOURCE);
+  if (crmOffered || source === CRM_SOURCE) out.push(CRM_EVENT_SOURCE);
   if (whatsapp || source === WHATSAPP_SOURCE) out.push(WHATSAPP_EVENT_SOURCE);
   if (!KNOWN_EVENT_SOURCES.includes(source)) {
     out.push({ value: source, label: `(retired) ${source}` });
@@ -161,12 +216,14 @@ export function removeAt(triggers: TriggerSpec[], index: number): TriggerSpec[] 
  * Change the source of one event trigger. A change away from Studio drops the
  * filter, because only Studio reads it. An event type that another source
  * owns leaves, so a Studio type never stays on a CRM row, and the reverse.
- * The CRM source takes its one type, `crm.form.submitted`.
+ * The CRM source takes a CRM type: `crmType`, which is `crm.form.submitted`
+ * unless the caller says that the org takes no forms.
  */
 export function setSource(
   triggers: TriggerSpec[],
   index: number,
   source: string,
+  crmType: string = CRM_FORM_SUBMITTED,
 ): TriggerSpec[] {
   const t = triggers[index];
   if (!t) return triggers;
@@ -174,7 +231,7 @@ export function setSource(
   const type = String(config.event_type ?? "");
   if (source !== STUDIO_SOURCE) delete config.filter;
   if (typeOwner(type) !== sourceOwner(source)) delete config.event_type;
-  if (source === CRM_SOURCE) config.event_type = CRM_FORM_SUBMITTED;
+  if (source === CRM_SOURCE) config.event_type = crmType;
   if (source === WHATSAPP_SOURCE) config.event_type = WHATSAPP_CHANNEL_MESSAGE;
   return patchAt(triggers, index, { config });
 }

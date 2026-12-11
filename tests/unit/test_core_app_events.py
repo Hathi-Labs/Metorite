@@ -101,7 +101,11 @@ def test_each_catalog_event_has_an_emit_site_and_each_site_a_catalog_entry():
     non_pm = {t["event_type"]: t["source"] for t in catalog.EVENT_TOPICS
               if t["source"] != "projects"}
     assert set(non_pm) == set(core_events.EMIT_SITES)
-    assert non_pm == {"people.person.updated": "people", "crm.form.submitted": "crm"}
+    assert non_pm == {
+        "people.person.updated": "people", "crm.form.submitted": "crm",
+        "crm.lead.created": "crm", "crm.deal.created": "crm",
+        "crm.deal.stage_changed": "crm", "crm.deal.won": "crm", "crm.deal.lost": "crm",
+    }
     for event_type, site in core_events.EMIT_SITES.items():
         assert callable(site), event_type
     for topic in catalog.EVENT_TOPICS:

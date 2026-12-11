@@ -176,6 +176,11 @@ EVENT_TOPICS = [
     {"source": "projects", "event_type": "pm.project.deleted", "label": "Project deleted"},
     {"source": "people", "event_type": "people.person.updated", "label": "Person updated"},
     {"source": "crm", "event_type": "crm.form.submitted", "label": "Form submitted"},
+    {"source": "crm", "event_type": "crm.lead.created", "label": "Lead made"},
+    {"source": "crm", "event_type": "crm.deal.created", "label": "Deal made"},
+    {"source": "crm", "event_type": "crm.deal.stage_changed", "label": "Deal changed stage"},
+    {"source": "crm", "event_type": "crm.deal.won", "label": "Deal won"},
+    {"source": "crm", "event_type": "crm.deal.lost", "label": "Deal lost"},
 ]
 
 #: The old name of the one list, kept for a reader that still imports it.

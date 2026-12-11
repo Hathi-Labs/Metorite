@@ -15,8 +15,10 @@ import { useMemo, useState } from "react";
 import { useModeRead } from "@/app/crm/lib/useCrmMode";
 import { formsOn } from "@/app/crm/lib/forms/formsFlag";
 import {
-  CRM_EVENT_TYPES,
   CRM_FORM_SUBMITTED,
+  CRM_LEAD_CREATED,
+  crmEventHelp,
+  crmEventOptions,
   STUDIO_EVENT_TYPES,
   STUDIO_OPS,
   addEvent,
@@ -102,6 +104,10 @@ export default function TriggerPanel({
   const eventRows = useMemo(() => eventIndexes(triggers), [triggers]);
   const modeRead = useModeRead(crmForms === undefined);
   const formsOnNow = crmForms ?? formsOn(modeRead.body);
+  // CRX 4b: an org with a CRM (the mode read answers) gets the CRM events,
+  // with the forms flag on or off. A failed read, as the 404 of an org with no
+  // CRM, hides the source. A test that states `crmForms` states the answer.
+  const crmOffered = crmForms ?? modeRead.body != null;
   const [copied, setCopied] = useState(false);
 
   // The gateway names its own public URL (PUBLIC_API_BASE_URL). We do NOT
@@ -343,8 +349,12 @@ export default function TriggerPanel({
                   label="Event source"
                   value={source}
                   defaultValue="zoho"
-                  options={eventSourceOptions(source, formsOnNow, whatsappEvents)}
-                  onChange={(v) => onChange(setSource(triggers, index, v))}
+                  options={eventSourceOptions(source, crmOffered, whatsappEvents)}
+                  onChange={(v) =>
+                    onChange(
+                      setSource(triggers, index, v, formsOnNow ? CRM_FORM_SUBMITTED : CRM_LEAD_CREATED),
+                    )
+                  }
                 />
                 {whatsapp ? (
                   <p className="text-[10px] text-muted-foreground">
@@ -353,23 +363,32 @@ export default function TriggerPanel({
                     The message arrives as <code>{"{{trigger.*}}"}</code>.
                   </p>
                 ) : crm ? (
-                  <>
-                    <SelectButton
-                      label="CRM event"
-                      widthClass="w-[11rem]"
-                      value={String(row.config.event_type || CRM_FORM_SUBMITTED)}
-                      defaultValue={CRM_FORM_SUBMITTED}
-                      options={CRM_EVENT_TYPES}
-                      onChange={(v) => onChange(setEventType(triggers, index, v))}
-                    />
-                    <p className="text-[10px] text-muted-foreground">
-                      Starts the workflow when a visitor sends a CRM web form
-                      that makes or links a record. The form, the record and
-                      the tag arrive as <code>{"{{trigger.form_id}}"}</code>,{" "}
-                      <code>{"{{trigger.record_id}}"}</code> and{" "}
-                      <code>{"{{trigger.tag}}"}</code>.
-                    </p>
-                  </>
+                  (() => {
+                    const type = String(row.config.event_type || CRM_FORM_SUBMITTED);
+                    const help = crmEventHelp(type);
+                    return (
+                      <>
+                        <SelectButton
+                          label="CRM event"
+                          widthClass="w-[11rem]"
+                          value={type}
+                          defaultValue={CRM_FORM_SUBMITTED}
+                          options={crmEventOptions(formsOnNow, type)}
+                          onChange={(v) => onChange(setEventType(triggers, index, v))}
+                        />
+                        <p className="text-[10px] text-muted-foreground">
+                          {help.text} It passes{" "}
+                          {help.vars.map((v, i) => (
+                            <span key={v}>
+                              {i > 0 ? (i === help.vars.length - 1 ? " and " : ", ") : ""}
+                              <code>{`{{trigger.${v}}}`}</code>
+                            </span>
+                          ))}
+                          .
+                        </p>
+                      </>
+                    );
+                  })()
                 ) : studio ? (
                   <>
                     <SelectButton
