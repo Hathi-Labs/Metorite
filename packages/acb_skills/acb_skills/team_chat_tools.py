@@ -21,11 +21,12 @@ Rules that must stay true:
 * **The member's own chat only.** :func:`_own_chat` runs first, before any
   request. A room, a workflow, a headless run, a delegated run, a team channel
   run and a WhatsApp run get the refusal ``own_chat_only``.
-* **Mark first.** Each answer that names a group or a message calls
-  ``egress.mark_team_chat_read()`` first, and only ``ok`` gives a row. That
-  includes the list. A list of groups tells another person in the chat which
-  groups the member reads, and D-TCH-3 says that a company must not know it. An
-  answer with no row marks nothing.
+* **Mark first.** Each answer that depends on a group of the member calls
+  ``egress.mark_team_chat_read()`` first, and only ``ok`` gives it. That
+  includes the list, and an answer with no message: it says that the member
+  reads the group, and which days the history covers. Nobody else in the chat
+  may know that (D271, D-TCH-3). So :func:`_begin` marks. Only ``no_group``
+  and the refusals before the list of the groups mark nothing.
 * **The text of other people is data.** Each row sits in ONE
   ``UntrustedFrame``. A line of a message starts with ``|``, so the text of a
   message cannot look like the row of another person. (A ``>`` would not do:
@@ -227,7 +228,8 @@ def _own_chat() -> str:
 
 
 async def _marked() -> None:
-    """Mark the chat before the first row (§6.1), or raise the refusal."""
+    """Mark the chat before an answer that depends on a group of the member
+    (§6.1), or raise the refusal."""
     from acb_skills.egress import TeamChatMark, mark_team_chat_read
 
     try:
@@ -299,11 +301,15 @@ def _groups(body: dict[str, Any]) -> tuple[_Group, ...]:
 
 
 async def _begin(member: str) -> _Ask:
-    """The zone and the groups of *member*, the answer of :func:`_own_chat`."""
+    """The zone and the groups of *member*, the answer of :func:`_own_chat`.
+
+    It marks the chat (§6.1): each answer after this one, a refusal too, says
+    something of the groups that the member reads."""
     (status, body), zone = await asyncio.gather(_pin._send("GET", LIST_PATH, member), _zone())
     groups = _groups(_checked(status, body))
     if not groups:
         raise _Stop("no_group")
+    await _marked()
     return _Ask(member, zone, groups)
 
 
@@ -461,8 +467,7 @@ def _times(zone: ZoneInfo) -> str:
 
 
 def _covers(groups: Sequence[_Group], zone: ZoneInfo) -> str:
-    """What the history of *groups* covers. It names no group, so an answer
-    with no message can hold it."""
+    """What the history of *groups* covers. The chat is marked by now."""
     held = [g for g in groups if g.first and g.last]
     if not held:
         return "The history holds no message yet. An admin adds it from a file."
@@ -482,7 +487,6 @@ def _covers(groups: Sequence[_Group], zone: ZoneInfo) -> str:
 
 async def _list() -> str:
     ask = await _begin(_own_chat())
-    await _marked()
     blocks = []
     for g in ask.groups:
         about = (f"{g.count:,} messages, from {_day_of(g.first, ask.zone)} to "
@@ -541,7 +545,6 @@ async def _search(words: str, sender: str, chat: str, since: str, until: str,
         return "\n".join([
             "No message was found." if not place else "No more message was found.",
             reach, covers, _OTHER_WORDS if back is None else "", _times(ask.zone)])
-    await _marked()
     blocks = [_block(r, str(r.get("chat_id") or "").lower(),
                      _whole_name(r.get("chat_title")) or "a group", ask.zone, SEARCH_BODY)
               for r in rows]
@@ -665,7 +668,6 @@ async def _read(chat: str, since: str, until: str, around: str, before: str, aft
     covers = _covers((group,), ask.zone)
     if not kept:
         return "\n".join(["There is no message of this group there.", covers, _times(ask.zone)])
-    await _marked()
     return _page_answer(page, rows, kept, group, how, ask.zone, covers,
                         anchor=places.get("around", ""))
 

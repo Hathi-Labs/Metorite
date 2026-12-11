@@ -30,7 +30,7 @@ names a mutation and a test that it breaks. The build ran each one on
 | M7 | ``_own_chat`` asks no WhatsApp run | ``test_a_run_that_is_not_the_members_own_chat_reads_nothing`` |
 | M8 | a tool marks nothing | ``test_dw2_the_chat_is_marked_before_the_first_row`` |
 | M9 | a tool takes each mark as good | ``test_dw2_a_chat_that_takes_no_mark_gets_no_row`` |
-| M10 | a tool marks an empty answer | ``test_dw2_an_answer_with_no_row_leaves_the_chat_free`` |
+| M10 | an empty answer takes no mark | ``test_dw2_an_answer_with_no_message_closes_the_chat`` |
 | M11 | the search says nothing of an early stop | ``test_a_search_that_stopped_early_leads_to_the_message`` |
 | M12 | ``since`` keeps the older half of its page | ``test_since_gives_each_message_of_the_days_once`` |
 | M13 | a day is a day in UTC | ``test_a_day_is_a_day_of_the_member`` |
@@ -373,16 +373,18 @@ async def test_dw2_the_chat_is_marked_before_the_first_row(ns, gateway, name, ar
         assert "secret box" in await tc.read_team_chat(chat="Dispatch")
 
 
-async def test_dw2_an_answer_with_no_row_leaves_the_chat_free(ns, gateway) -> None:  # noqa: F811
+async def test_dw2_an_answer_with_no_message_closes_the_chat(ns, gateway) -> None:  # noqa: F811
+    """It tells that the member reads the group, and the days of its history."""
     await _dispatch(ns, "asha")
-    sid = _chat(ns, "asha")
     for name, args in (("search_team_chats", {"words": "quokka"}),
                        ("read_team_chat", {"chat": "Dispatch", "since": "2999-01-01"}),
                        ("read_team_chat", {"chat": "No such group"}),
                        ("search_team_chats", {"words": "x", "since": "soon"})):
+        sid = _chat(ns, "asha")
         text = await _ask(ns, "asha", name, sid, **args)
         assert "Dispatch" not in text and "«" not in text
-    assert not _used(ns, sid)
+        assert _used(ns, sid), name
+    # A member who reads no group learns nothing, so that chat stays free.
     nobody = _chat(ns, "nobody")
     await _ask(ns, "nobody", "list_team_chats", nobody)
     assert not _used(ns, nobody)
@@ -539,7 +541,7 @@ async def test_a_search_of_many_one_letter_words_says_what_to_do(ns, gateway, mo
     sid = _chat(ns, "asha")
     assert await _ask(ns, "asha", "search_team_chats", sid, words=letters) == (
         tc.refusal("search_timeout"))
-    assert not _used(ns, sid)
+    assert _used(ns, sid)
 
 
 async def test_each_kind_of_message_comes_from_the_store_as_it_should(ns, gateway) -> None:  # noqa: F811

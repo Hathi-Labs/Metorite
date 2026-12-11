@@ -15,6 +15,7 @@ import json
 import re
 import uuid
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -288,23 +289,41 @@ def test_each_answer_of_the_mark_has_its_words() -> None:
     assert "again" in tc.REFUSALS["unavailable"]
 
 
-async def test_an_answer_with_no_row_marks_nothing(door, mark) -> None:
-    """A chat that read nothing can still be shared."""
+#: A call that depends on a group of the member, and that finds no message.
+_EMPTY = [
+    ("search_team_chats", {"words": "box"}),
+    ("search_team_chats", {"words": "box", "chat": "Dispatch"}),
+    ("read_team_chat", {"chat": "Dispatch", "since": "2026-12-10"}),
+    ("read_team_chat", {"chat": "Dispatch", "since": "soon"}),
+    ("read_team_chat", {"chat": "Dispatch", "around": "no id"}), ("read_team_chat", {}),
+    ("read_team_chat", {"chat": "No such group"}),
+]
+
+
+@pytest.mark.parametrize(("name", "args"), _EMPTY)
+async def test_an_answer_with_no_message_marks_too(door, mark, name: str, args) -> None:
+    """It says that the member reads a group, or which days the history
+    covers. So does a refusal. Another person in the chat must not learn it (D271)."""
     with _run():
-        found = await tc.search_team_chats(words="box")
-        page = await tc.read_team_chat(chat="Dispatch", since="2026-12-10")
+        assert await getattr(tc, name)(**args) != tc.refusal("shared")
+        assert mark.asked == 1
+        mark.answer = TeamChatMark.SHARED
+        assert await getattr(tc, name)(**args) == tc.refusal("shared")
+
+
+async def test_an_answer_that_depends_on_no_group_marks_nothing(door, mark) -> None:
+    """A chat that learned nothing can still be shared."""
+    with _run():
+        assert await tc.search_team_chats() == tc.refusal("no_words")
         door.chats = []
-        listed = await tc.list_team_chats()
+        for name in NAMES:
+            args = {"words": "box"} if name == "search_team_chats" else {}
+            assert await getattr(tc, name)(**args) == tc.refusal("no_group")
     assert mark.asked == 0
-    assert found.startswith("No message was found.")
-    assert page.startswith("There is no message of this group there.")
-    assert listed == tc.refusal("no_group")
-    # An answer with no mark holds no name of a group.
-    assert "Dispatch" not in found + page and "Site visits" not in found + page
 
 
-async def test_the_mark_comes_after_the_read(door, monkeypatch) -> None:
-    """A read that finds nothing marks nothing, so the read comes first."""
+async def test_the_mark_comes_before_the_read(door, monkeypatch) -> None:
+    """The route of the messages never answers a chat that takes no mark."""
     seen: list[list[str]] = []
 
     async def asked(_ctx: Any = None) -> TeamChatMark:
@@ -315,7 +334,7 @@ async def test_the_mark_comes_after_the_read(door, monkeypatch) -> None:
     _say(door, _row(1))
     with _run():
         await tc.search_team_chats(words="box")
-    assert seen == [["GET /team-chats", "POST /team-chats/search"]]
+    assert seen == [["GET /team-chats"]]
 
 
 # ── Who may read (D271) ─────────────────────────────────────────────────────
@@ -373,7 +392,7 @@ async def test_a_name_that_fits_two_groups_asks_which_one(door, mark) -> None:
     with _run():
         assert await tc.read_team_chat(chat="dispatch") == tc.refusal("many_groups")
         assert await tc.read_team_chat() == tc.refusal("which_group")
-    assert mark.asked == 0
+    assert mark.asked == 2
 
 
 # ── The rows ────────────────────────────────────────────────────────────────
@@ -532,7 +551,9 @@ async def test_more_matches_give_the_next_page(door, mark) -> None:
 async def test_a_bad_search_reads_no_message(door, mark, args, code) -> None:
     with _run():
         assert await tc.search_team_chats(**args) == tc.refusal(code)
-    assert "POST /team-chats/search" not in door.paths() and mark.asked == 0
+    assert "POST /team-chats/search" not in door.paths()
+    # A refusal after the list of the groups says something of them (§6.1).
+    assert mark.asked == len(door.paths())
 
 
 @pytest.mark.parametrize(("status", "body", "code"), [
@@ -548,7 +569,7 @@ async def test_each_refusal_of_a_route_has_its_words(door, mark, status, body, c
     door.force["POST /team-chats/search"] = (status, body)
     with _run():
         assert await tc.search_team_chats(words="a b c") == tc.refusal(code)
-    assert mark.asked == 0
+    assert mark.asked == 1
 
 
 def test_a_search_that_takes_too_long_says_what_to_do() -> None:
@@ -758,11 +779,34 @@ def test_a_name_that_the_run_read_loads_the_pack_as_a_word(packs) -> None:
     turn = _turn(words, named=frozenset({PACK}))
     choice = tp.choose(turn, allowed=tp.packs_on(ORG), base_tools=40)
     assert choice.slugs == (PACK,) and choice.layers == {PACK: "words"}
-    assert PACK in tp.PackRun.of(turn, choice, [(PACK, False)]).named
+    # A load by the model may move it out, so it is no named pack of the run.
+    assert PACK not in tp.PackRun.of(turn, choice, [(PACK, False)]).named
     assert tp.with_resume_pack(turn, "notes").named == turn.named
     # It only adds a pack that the flag allows.
     packs.setattr(get_settings(), "team_chats_orgs", "")
     assert PACK not in _chosen(words, named=frozenset({PACK}))
+
+
+@pytest.mark.parametrize("seamless", [False, True])
+def test_a_title_never_moves_another_pack_out(packs, seamless: bool) -> None:
+    """A group with the title "Sales" must not cost the member a pack."""
+    packs.setattr(tp, "seamless_on", lambda _org: seamless)
+    sticky = tuple(tp.Sticky(slug, first=(1, n), used=3)
+                   for n, slug in enumerate(("projects", "email", "crm-records")))
+    moved = kept = 0
+    for words in ("update the sales numbers", "show my crm leads and my tasks for sales"):
+        for base in (20, 40, 60, 80, 100):
+            turn = tp.PackTurn(ORG, "s", "m", 4, sticky, words)
+            ask = {"allowed": tp.packs_on(ORG), "base_tools": base}
+            plain = tp.choose(turn, **ask)
+            named = replace(turn, named=frozenset({PACK}))
+            titled = tp.choose(named, **ask)
+            assert set(plain.slugs) <= set(titled.slugs), (words, base)
+            assert set(titled.evicted) <= set(plain.evicted), (words, base)
+            moved += not set(plain.slugs) <= set(tp._choose(named, **ask).slugs)
+            kept += PACK in titled.slugs
+    assert moved, "non-vacuity: with no guard a title moves a pack out"
+    assert kept or not seamless, "with room the title still loads the pack"
 
 
 def test_a_sub_agent_holds_no_team_chat() -> None:

@@ -185,14 +185,14 @@ The code is `acb_skills/team_chat_tools.py`. The owner of the pack is `org-admin
 - **All text is untrusted.** Each answer sits in an `UntrustedFrame`. A line of a message starts with `|`, so it cannot look like the row of another person.
 - **An answer holds 56,000 characters at most.** It says how many messages it left out, and how to read them. One message shows 4,000 characters at most in a page, and 1,500 in a search.
 - **Mark first.** The tool calls `egress.mark_team_chat_read()` before it returns a row (§6.1). Each answer but `ok` gives no row. The refusals name a team chat, and not an email.
-- **The list marks too.** The titles say which groups the member reads, and a shared chat would tell that to another person (D-TCH-3). An answer with no row marks nothing, and it names no group.
+- **The list marks too.** The titles say which groups the member reads, and a shared chat would tell that to another person (D-TCH-3). An answer with no message marks too, because it says which days the history covers. So does a refusal about a group. Only "no group" marks nothing.
 - **Only the groups that the member reads.** `GET /team-chats` gives an admin each group. The tools drop a group with `can_read` false, and they say nothing of it. An unread group and an unknown one get the same words.
 - **The history.** Each answer says what the history covers. It comes from a file, so a question about a later day has no answer in it.
 - **A day is a day of the member,** in the zone of the "Now" line of the chat (`executor.member_zone`).
 - **A refusal has a code.** Its text starts with `Not read (<code>).` The codes are `team_chat_tools.REFUSALS`.
 - **The member's own run only.** The tool needs `executor.run_is_solo()`. A room, a workflow, a headless run, a WhatsApp run and a run of a team channel get `own_chat_only`, with no request.
 - **Not in a delegated run.** The pack stays out of each run that another run starts. Such a batch run binds a session of its own, so nothing would hold the chat that asked. The seam answers `not_a_chat` there. A sub-agent holds no tool of the pack (`subagent_contract.TEAM_CHAT_READS`).
-- **The words.** "WhatsApp group", "team chat", "group chat" and a link of the page load the pack. So does the title of a group that the member reads (`gateway/team_chat_words.py`). The title of any other group is a word with no meaning.
+- **The words.** "WhatsApp group", "team chat", "group chat" and a link of the page load the pack. So does the title of a group that the member reads (`gateway/team_chat_words.py`). The title of any other group is a word with no meaning. A title can be a common word, such as "Sales", so it loads the pack only when no other pack leaves for it.
 - **The flag.** `tool_packs.hidden_packs` hides the pack from an org that `TEAM_CHATS_ORGS` does not hold, also with `TOOL_PACKS=*`.
 - **No memory.** The column of §6.1 holds the run-end extraction, the five `STORE_WRITES` tools, the run trace, the save on close, `query_history`, the Knowledge writes and each shared file.
 - **Not in a channel run.** The three tools never join `CHANNEL_RUN_TOOLS`.
@@ -211,7 +211,7 @@ The code is `acb_skills/team_chat_tools.py`. The owner of the pack is `org-admin
 | `unavailable` | The database or Redis did not answer, and nothing changed | Try again |
 | `not_a_chat` | No member, no chat row, another member's chat, a batch run, a run that another run started, or an org out of the flag | It cannot read a team chat here |
 
-- Call it before the first row, and give no row unless it answers `ok`. Only `ok` is true in an `if`. An empty result needs no call.
+- Call it before the first row, and give no row unless it answers `ok`. Only `ok` is true in an `if`. An answer with no message needs the call too.
 - The Redis mark is set before the commit of the column. A Redis fault rolls the column back, so a chat that read nothing can still be shared.
 - The column takes the mark only for the solo chat of the member of the run. A tool still asks `executor.run_is_solo()` first, for a room, a workflow and a headless run.
 
@@ -241,6 +241,7 @@ The code is `acb_skills/team_chat_tools.py`. The owner of the pack is `org-admin
 
 - A deleted chat can come back, and then the column is empty. The member deletes it during its own run, or while another tab shows it, and the run or the tab saves into it. The member can then share it, and the save on close takes it. Task 6075 owns the cause.
 - A `code_task` container mounts `agent-data/` read-write, and `run_script` runs in the working dir. In a chat that read a team chat, each one asks the member's card first.
+- A person who leaves the list loses each new read at once. The answers that Mira gave before stay in that person's own chats, as a message that the person copied does. The same holds for a group that an admin removes, and for a message past its period.
 - When Redis loses the mark, the cards of a held chat are off until the next hold reads the column. The end of each run is such a hold. In an org that left the flag, no hold reads the column, so the chat is then open for a shared file, a reply and Knowledge.
 - A reply that the member SENDS teaches the mailbox, as each sent reply does (`_learn_from_sent`).
 - A draft goes to Drafts with no card, so in a shared mailbox a colleague can read it.

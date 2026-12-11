@@ -58,7 +58,7 @@ import json
 import re
 import sys
 from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from acb_common import get_logger
@@ -4280,7 +4280,8 @@ class PackTurn:
     #: that only THIS member knows: :data:`TEAM_CHATS_PACK`, when the words hold
     #: the title of a group that the member reads. The executor reads it beside
     #: the load (``executor._named_packs``). A title of any other group is not
-    #: here, so the turn is the turn of a word with no meaning.
+    #: here, so the turn is the turn of a word with no meaning. A title is a
+    #: weak sign ("Sales"), so it never moves another pack out (:func:`choose`).
     named: frozenset[str] = frozenset()
 
 
@@ -4518,8 +4519,7 @@ class PackRun:
             skills=tuple(str(slug) for slug in skills),
             needs=frozenset(str(slug) for slug in needs),
             namespace=turn.namespace, read_only=bool(read_only),
-            named=frozenset(slug for slug in PACKS
-                            if slug in turn.named or matched_layer(slug, turn.words) is not None),
+            named=frozenset(slug for slug in PACKS if matched_layer(slug, turn.words) is not None),
             surface=frozenset(slug for slug in slugs if choice.layers.get(slug) == "surface"),
             retired=gone_owners,
             retired_off=tuple(str(slug) for slug in retired_off) if gone_owners else (),
@@ -4995,7 +4995,7 @@ def _asked_now(turn: PackTurn, slug: str) -> str | None:
         return "surface"
     hit = matched_layer(slug, turn.words)
     if hit is None and found is not None and slug in turn.named:
-        return "words"  # TC-3b: the title of a group of this member
+        return "words"  # TC-3b: a title. :func:`choose` takes it only when no pack leaves
     return hit
 
 
@@ -5289,6 +5289,32 @@ def _past_room(
 
 
 def choose(
+    turn: PackTurn, *, allowed: Iterable[str], base_tools: int,
+    specialists: Mapping[str, int] | None = None,
+    skill_packs: Mapping[str, Sequence[str]] | None = None,
+    retired: Iterable[str] = (),
+) -> Choice:
+    """The packs of this turn (:func:`_choose`), where a title never costs a pack.
+
+    TC-3b: the title of a group can be a common word, such as "Sales". So a
+    pack that only :attr:`PackTurn.named` names loads when each pack and each
+    skill of the turn stays. Else the turn is the turn with no title."""
+    allow, gone = tuple(allowed), tuple(retired)
+
+    def _of(one: PackTurn) -> Choice:
+        return _choose(one, allowed=allow, base_tools=base_tools, specialists=specialists,
+                       skill_packs=skill_packs, retired=gone)
+
+    full = _of(turn)
+    if not turn.named:
+        return full
+    plain = _of(replace(turn, named=frozenset()))
+    kept = (set(plain.slugs) <= set(full.slugs) and set(full.evicted) <= set(plain.evicted)
+            and full.skills == plain.skills)
+    return full if kept else plain
+
+
+def _choose(
     turn: PackTurn, *, allowed: Iterable[str], base_tools: int,
     specialists: Mapping[str, int] | None = None,
     skill_packs: Mapping[str, Sequence[str]] | None = None,
