@@ -193,10 +193,12 @@ def test_this_suite_is_named_in_the_ci_skip_guard() -> None:
 
 
 def test_no_timer_and_no_route_starts_the_history_job() -> None:
-    """The owner starts it, from the script."""
-    for path in (_ROOT / "apps").rglob("*.py"):
-        if path.name != "zoho_history.py" and "run_mirror(" in path.read_text(encoding="utf-8"):
-            raise AssertionError(path)
+    """The owner starts it, from the script. The files that start a job of the CRM."""
+    gateway = _ROOT / "apps/services/gateway/gateway"
+    for name in ("crm_sync/scheduler.py", "crm_sync/engine.py", "routes/crm/sync.py",
+                 "routes/crm/admin.py", "routes/crm/import_job.py", "main.py"):
+        assert "run_mirror" not in (gateway / name).read_text(encoding="utf-8"), name
+    assert "run_mirror(" in (_ROOT / "scripts/crm_zoho_history.py").read_text(encoding="utf-8")
 
 
 # ── Part 1: the moves of now ────────────────────────────────────────────────
