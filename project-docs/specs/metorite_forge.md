@@ -193,7 +193,7 @@ Two indexes decide a race. One allows one open order for each run. One serves th
 
 Four locks stand behind each other.
 
-1. **The task.** The index of migration 289 allows one open run for each task. A second order for the task gets 409.
+1. **The task.** The index of migration 289 allows one open run for each task. A start by another member gets 409 `task_held`. A second start by the same member joins the open run with 200 (FORGE-3b). It writes no second order and no prompt.
 2. **The run.** An index allows one open order for each run.
 3. **The take.** One conditional update moves the order from `waiting` to `taken`. It names the seat of the caller, so no other Foreman can take it.
 4. **The journal.** Before the Foreman starts a process, it makes a file with the start id in its name. It makes the file only if it does not exist. If the file exists, the Foreman starts nothing and reports the state.
@@ -580,6 +580,8 @@ The name of the machine shows in the line only when the person has two or more.
 
 **The chat twin.** Each act gets a chat twin or a named row in the parity list (`test_chat_parity.py`). The MCP gets `start_job`, `stop_job` and `move_job`.
 
+**One door (FORGE-3b).** The dialog and the chat both start through `POST /projects/tasks/{id}/agent-runs`, as the member. That route writes the start order when the flag holds the org and the member names a seat. FORGE-9 wires the dialog and the chat to it, and neither posts to `/starts`.
+
 **The one look.** No new colour and no new control. `statusAccent.ts` gives each tone.
 
 ### 11.4 Names (FORGE-W3)
@@ -883,15 +885,16 @@ The instructions for an agent say: attach each file that you made for a person, 
 
 **FORGE-3 · The start order.**
 - **Scope.** The migration of `pm_agent_run_starts` (§4.4), and one module, `routes/projects/agent_run_starts.py`. The routes are `POST` and `GET /projects/tasks/{id}/starts`, and `POST /projects/agent-run-starts/{id}/cancel`. A start opens the run in `created`, by the existing path of a member start. One function, `forge_checks`, holds the check of the person and the check of the project.
-- **Done when.** R8: one order for one task, and a second one gets 409. A task that the member cannot open gets 404. A seat of another member gets 403 `not_your_machine`. An order of organization B never shows to A. With the flag off, each route answers 404. An order 24 hours old reads `cancelled`: a read derives it from the time, and no sweeper writes it. A start with no text gets the standard wish "Work on this task", because the start path refuses an empty one today (`agent_runs.py`). The check of the project is the visibility of the task only, and FORGE-24 adds the machine mode. A start by a session sends no `connection_id`, so it takes the seat by the rules of §4.4.
+- **One door (FORGE-3b, task 6022).** `POST /projects/tasks/{id}/agent-runs` is the one start path. When `FORGE_ORGS` holds the org and a person names a seat, it writes the order in the same transaction as the run. A seat is a connection with a machine record. A connection with none is an editor sign-in (§11.4 `when_open`), and its start writes no order, as before. `POST /starts` calls the same path and writes nothing of its own. Its body must name a seat, so it never makes a run with no order. The hooks are `forge_start`, `check_start`, `write_order` and `order_of_run` in `agent_run_starts.py`.
+- **Done when.** R8: one order for one task. A second start of the same member joins the run with 200 and writes no second order. Another member gets 409. A task that the member cannot open gets 404. A seat of another member gets 403 `not_your_machine`. An order of organization B never shows to A. With the flag off, each route answers 404. An order 24 hours old reads `cancelled`: a read derives it from the time, and no sweeper writes it. A start with no text gets the standard wish "Work on this task", because the start path refuses an empty one today (`agent_runs.py`). The check of the project is the visibility of the task only, and FORGE-24 adds the machine mode. A start by a session sends no `connection_id`, so it takes the seat by the rules of §4.4.
 - **Verify.** `uv run pytest tests/unit/test_forge_starts_r8.py tests/unit/test_forge_checks_r8.py tests/unit/test_tenant_coverage.py tests/unit/test_tenancy_boundary.py tests/unit/test_projects_chat_coverage.py tests/unit/test_chat_parity.py -q`
 - **Fence.** `test_forge_starts_r8.py` and `test_forge_checks_r8.py` (new). Red first: drop the seat check, and drop FORCE RLS.
-- **Status (2026-12-10).** Built, dark behind `FORGE_ORGS` (empty by default). Migration 705 makes the table. The `POST` and the `GET` are built, and the cancel route is not.
+- **Status (2026-12-11).** Built, dark behind `FORGE_ORGS` (empty by default). Migration 705 makes the table. The `POST` and the `GET` are built, and the cancel route is not. **FORGE-3b (task 6022) is built on branch `forge3b`, not merged.** It closes open items 3, 4 and 5 below. Fences: `test_forge_starts_r8.py` and `test_forge_checks_r8.py`.
 - **Open item 1: the seat of a session start.** A start by a session sends no `connection_id`, and §4.4 holds no rule that picks a seat. So FORGE-3 refuses a signed agent with 403 `member_only`.
 - **Open item 2: the cancel route.** No "Done when" line covers `POST /projects/agent-run-starts/{id}/cancel`. So FORGE-3 leaves the route out until the spec gives one.
-- **Open item 3: an order 24 hours old.** A read shows `cancelled`, but its run stays `created` and keeps the task. A new start of the task gets 409 until a person stops that run.
-- **Open item 4: two start doors.** The chat start of FORGE-W4 posts to `POST /tasks/{id}/agent-runs` and writes no order. So no Foreman starts a process for a run that began there. FORGE-4 or FORGE-9 must choose one door for the chat, before the UI uses `/starts`.
-- **Open item 5: a double click.** Two starts of one member at once can leave a second prompt on the run of the first, and then answer 409. This is a defect of `start_agent_run`, which FORGE-3 does not refactor. A later slice adds a flag that stops the prompt.
+- **Closed item 3 (FORGE-3b): an order 24 hours old.** A read shows `cancelled` for an order that has not run when it is 24 hours old, or when its run is no longer open. Its run keeps the task only for one lease (two hours, three while it waits on a question). After the lease, another member's start takes the run over. The member's own start at a seat takes it over too, because the open-run rule of a person reads no lease. A lease set above 24 hours in `AGENT_RUN_LEASE_S` would leave a gap.
+- **Closed item 4 (FORGE-3b): two start doors.** `/agent-runs` is the one door, and it writes the order. The chat of FORGE-W4 needs no change.
+- **Closed item 5 (FORGE-3b): a double click.** A second start of the same member joins the open run with 200. It writes no second order and no prompt. With the flag off, the member start is as before.
 
 **FORGE-4 · The call of the Foreman.**
 - **Scope.** The route `POST /foreman/sync` on the edge, beside `connector_link.py`, and its signed call to the gateway. The pair joins `BOX_WRITE_ROUTES`, with a named exception in `test_mcp_edge_coverage.py`, because it has no tool. The report goes to the one writer in `box_health.py`. The columns are `foreman_version`, `agents` and `folders`. The account check and the room check join `forge_checks`. The 401 of a token that a person revoked gets the code `revoked`.
@@ -925,7 +928,7 @@ The instructions for an agent say: attach each file that you made for a person, 
 - **Fence.** `BoxConnect.test.tsx`, `test_box_token_secret_rules.py`.
 
 **FORGE-9 · "Ask an agent" starts the agent.**
-- **Scope.** §11, the task panel. The MCP tools `start_job` and `stop_job`, and the chat twin.
+- **Scope.** §11, the task panel. The MCP tools `start_job` and `stop_job`, and the chat twin. The panel and the chat start through the one door, `POST /projects/tasks/{id}/agent-runs` (FORGE-3b).
 - **Done when.** Each sentence of §11.3 shows on the task, at 390, 1024 and 1440 pixels, in light and in dark. A start takes two presses, with no text typed (UX-2). One agent and one machine show no choice (UX-3). A member with no Foreman keeps the queue of today, with the same button. No second start button exists (UX-1).
 - **Verify.** `cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/app/projects`, then the visual review.
 - **Fence.** A vitest of each state (new), `test_chat_parity.py`, `test_mcp_edge_coverage.py`.
@@ -1050,3 +1053,4 @@ Run these for each slice, with the files that §14 names.
 
 - 2026-12-10. FORGE-0 (task 5931): the first text.
 - 2026-12-10. FORGE-W4 (task 5993) is built and dark: §11.5 holds what was built.
+- 2026-12-11. FORGE-3b (task 6022): one start door, `/agent-runs`. The order commits with the run. A double click joins, and a stale own run does not block (§4.5, §11.3, §14.2 FORGE-3).

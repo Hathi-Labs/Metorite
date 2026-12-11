@@ -20,7 +20,8 @@ The Forge adds no grant, no subject kind and no visibility rule (§5.1, D12).
 The caller and the tenant come from the session, never from the request (R5).
 
 :func:`forge_allowed` is the one reader of ``FORGE_ORGS``. Off, each route of
-``agent_run_starts.py`` answers 404 before any read.
+``agent_run_starts.py`` answers 404 before any read, and the member start of
+``agent_runs.py`` writes no order (FORGE-3b).
 """
 
 from __future__ import annotations
@@ -30,6 +31,11 @@ from typing import Any
 from acb_common import get_settings
 from fastapi import HTTPException
 from gateway.routes.projects.core import load_visible_task
+
+#: The key of a CLI: ``claude``, ``codex``, ``custom:<name>``. The same shape
+#: as the CHECK of migration 705. ``agent_runs.StartIn.agent`` reads it here,
+#: because ``agent_run_starts`` imports ``agent_runs`` (FORGE-3b).
+CLI_KEY_PATTERN = r"^[a-z0-9][a-z0-9:_.-]{0,63}$"
 
 #: The code of the 403 of the person check (§5, the table of codes).
 NOT_YOUR_MACHINE = "not_your_machine"
@@ -68,3 +74,12 @@ async def check_person(db: Any, me: str, seat: str) -> None:
             status_code=403,
             detail={"error": NOT_YOUR_MACHINE, "message": NOT_YOUR_MACHINE_TEXT},
         )
+
+
+async def is_seat(db: Any, seat: str) -> bool:
+    """True when *seat* has a machine record in the org of the session, of
+    any member (FORGE-3b). A connection with none is an editor sign-in, so
+    the member start keeps the path of before for it (§11.4 ``when_open``)."""
+    from gateway.routes.box_health import is_seat as has_record
+
+    return await has_record(db, seat)
