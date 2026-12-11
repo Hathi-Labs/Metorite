@@ -142,11 +142,11 @@ import {
 import { plusLabel } from "./lib/reports";
 import { PIPELINE_GONE_NOTE, reportPipelineId } from "./lib/reportPipeline";
 import { useCompactMoney } from "./lib/useCompactMoney";
-import { setRefusalSink, useCrmStore } from "./lib/store";
+import { sameId, setRefusalSink, useCrmStore } from "./lib/store";
 import { invalidate } from "@/lib/dataCache";
 import { dropCounts } from "@/lib/savedViews/counts";
 import { useLiveRefresh } from "@/lib/liveRefresh";
-import type { EntitySlug, Lead, Status } from "./lib/types";
+import type { Deal, EntitySlug, Lead, Status } from "./lib/types";
 import {
   applySort,
   closeRecord,
@@ -742,10 +742,24 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     document.querySelector<HTMLElement>(`[aria-label="${label}"]`)?.focus();
   }, [railOpen]);
   const mayCreate = canCreate(ctx.mode);
+  // The second lock (task 6070): the record page never draws a record whose id is
+  // not the id in the address. It shows its loading state until the right one lands.
+  const shownRecord =
+    view.record && store.record && sameId(store.record.id, view.record.id) ? store.record : null;
 
   /** A board drop, or the status pill in the sheet. Same request either way. */
   async function moveDeal(move: DealMove, target: Status) {
     await moveCard("deals", move, target);
+  }
+
+  /**
+   * A stage change from the record page: ONE save with no blank record. After a
+   * good save the record is read again, so the Timeline has its stage line and
+   * the link to Zoho (`ext_url`, which only the GET adds) stays. The re-read
+   * runs only while the sheet still names this record.
+   */
+  async function saveStage(entity: "deals" | "leads", id: string, body: Record<string, unknown>) {
+    if (await store.patchRecord(entity, id, body)) await store.refreshRecord(entity, id);
   }
 
   /** The same move for a lead on the Leads board. `move.dealId` holds the lead id. */
@@ -756,7 +770,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
         : store.leadLanes.flatMap((l) => l.rows);
     const deal =
       onBoard.find((d) => d.id === move.dealId) ??
-      (store.record as Record<string, unknown> | null);
+      (shownRecord && shownRecord.id === move.dealId ? (shownRecord as Record<string, unknown>) : null);
     // Both gates read forward, in the gateway's own order. It refuses either
     // one BEFORE writing any of the transition's three effects, so a board
     // that discovered them from an error toast would have already animated the
@@ -776,7 +790,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     }
     if (entity === "leads") await store.moveLead(move);
     else await store.moveDeal(move);
-    if (view.record) store.loadRecord(view.record.entity, view.record.id);
+    // Guarded in the store: it reads only while the sheet still names this record.
+    if (view.record) void store.refreshRecord(view.record.entity, view.record.id);
   }
 
   /**
@@ -1475,7 +1490,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
             entity={view.record.entity}
             id={view.record.id}
             labels={labels}
-            record={store.record}
+            record={shownRecord}
             statuses={statusesFor(view.record.entity)}
             places={recordPlaces}
             timeline={store.timeline}
@@ -1507,40 +1522,38 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
               store.patchRecord(view.record!.entity, view.record!.id, body)
             }
             onMoveStatus={(statusId) => {
-              const target = statusesFor(view.record!.entity).find(
-                (s) => s.id === statusId
-              );
+              const entity = view.record!.entity;
+              const id = view.record!.id;
+              const target = statusesFor(entity).find((s) => s.id === statusId);
               if (!target) return;
-              if (view.record!.entity === "deals") {
-                moveDeal(
-                  {
-                    dealId: view.record!.id,
-                    fromStatusId: (store.record?.status_id as string) ?? null,
-                    toStatusId: statusId,
-                  },
-                  target
-                );
-              } else if (view.record!.entity === "leads" && target.type === "lost" && !store.record?.lost_reason_id) {
-                // A lost status needs a reason. Ask first, then save the status and
-                // the reason in one `patchRecord` (CRM tidy 3a). `moveCard` reloads
-                // the record, which unmounts the sheet and loses a half-typed note.
+              if (entity !== "deals" && entity !== "leads") {
+                store.patchRecord(entity, id, { status_id: statusId });
+                return;
+              }
+              // One save with no blank between (CRM record race, task 6070).
+              // `moveCard` reloads the record, which unmounts the sheet and
+              // loses a half-typed note, so the record page asks first for a
+              // lost reason or a required field, and then sends ONE `patchRecord`.
+              const now = (shownRecord ?? {}) as Record<string, unknown>;
+              const needsReason = needsLostReason(now as { lost_reason_id?: string | null }, target);
+              const missing = entity === "deals" ? missingRequiredFields(now as unknown as Deal, target) : [];
+              if (needsReason || missing.length > 0) {
+                store.loadDirectories();
                 setPendingMove({
-                  entity: "leads",
+                  entity,
                   move: {
-                    dealId: view.record!.id,
-                    fromStatusId: (store.record?.status_id as string) ?? null,
+                    dealId: id,
+                    fromStatusId: (shownRecord?.status_id as string) ?? null,
                     toStatusId: statusId,
                   },
                   status: target,
-                  needsReason: true,
-                  missing: [],
+                  needsReason,
+                  missing,
                   fromRecord: true,
                 });
-              } else {
-                store.patchRecord(view.record!.entity, view.record!.id, {
-                  status_id: statusId,
-                });
+                return;
               }
+              void saveStage(entity, id, { status_id: statusId });
             }}
             onLog={(body) =>
               store.logActivity(view.record!.entity, view.record!.id, body)
@@ -1555,7 +1568,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
             }
             onConvert={() => {
               store.loadDirectories();
-              setConverting(store.record as unknown as Lead);
+              setConverting(shownRecord as unknown as Lead);
             }}
             onSetPrimary={(contactId) =>
               store.setPrimaryContact(view.record!.id, contactId)
@@ -1664,12 +1677,12 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
             // half-apply, where the half that lands is the one that moved the
             // deal.
             if (pendingMove.fromRecord) {
-              await store.patchRecord("leads", move.dealId, { status_id: move.toStatusId, ...payload });
+              await saveStage(pendingMove.entity, move.dealId, { status_id: move.toStatusId, ...payload });
               return;
             }
             if (pendingMove.entity === "leads") await store.moveLead(move, payload);
             else await store.moveDeal(move, payload);
-            if (view.record) store.loadRecord(view.record.entity, view.record.id);
+            if (view.record) void store.refreshRecord(view.record.entity, view.record.id);
           }}
         />
       )}
