@@ -70,7 +70,7 @@
   if (pop) {
     const side = show === "tab", page = d.documentElement.style;
     box = make("form-" + show, "all:initial!important");
-    const b = make("button", "border:0;border-radius:8px;padding:14px 20px;cursor:pointer;font:16px sans-serif;background:" + (get(s, "data-color") || "#222") + ";color:" + (get(s, "data-ink") || "#fff") + (side ? ";position:fixed;right:0;top:" + 25 * (others.length + 1) + "vh;max-height:24vh;writing-mode:vertical-rl;z-index:2147483647" : ""));
+    const b = make("button", "border:0;border-radius:8px;padding:14px;cursor:pointer;font:16px sans-serif;background:" + (get(s, "data-color") || "#222") + ";color:" + (get(s, "data-ink") || "#fff") + (side ? ";position:fixed;right:0;top:" + 25 * (others.length + 1) + "vh;max-height:24vh;writing-mode:vertical-rl;z-index:2147483647" : ""));
     b.textContent = title;
     set(b, "aria-haspopup", "dialog");
     g = make("dialog", "min-width:100%;min-height:100%;box-sizing:border-box;border:0;padding:8px max(8px,50% - 360px);background:#000a;overscroll-behavior:contain", title);
