@@ -4308,6 +4308,9 @@ html[data-look="glass"] main .h-full.bg-background:not(aside):not([class*="glass
      tile keeps the system fill and text, so its words stay readable. */
   .ao-card .cc-button[role="radio"][aria-checked="true"] {
     border: 3px solid Highlight;
+    /* The edge is 2 px wider than the 1 px of the other tile. The padding
+       gives the 2 px back, so the two tiles keep one baseline. */
+    padding: calc(0.75rem - 2px);
   }
   .ao-seed {
     border: 1px solid ButtonText;

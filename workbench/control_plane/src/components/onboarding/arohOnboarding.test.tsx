@@ -429,6 +429,27 @@ describe("3. text passes 4.5 : 1 on the photographs and on the glass over them",
     expect(block).toMatch(/:focus-visible \{\s+outline-color: Highlight;/);
     expect(block).toMatch(/\.ao-act:disabled,\s+\.ao-card \.cc-button\.ao-act:disabled \.ao-seed \{\s+border-color: GrayText;/);
     expect(block).toMatch(/\[role="radio"\]\[aria-checked="true"\] \{\s+border: 3px solid Highlight;/);
+    expect(block).toContain("padding: calc(0.75rem - 2px);");
+    // One rule for each of these, at the top level or in the forced block, and one
+    // declaration of the property in it. A later rule cannot undo the edge or the ring.
+    const all = rules(LAYOUT);
+    const count = (sel: string) => all.filter((r) => r.selectors.includes(sel)).length;
+    expect(count(".ao-card input.cc-control")).toBe(1);
+    expect(count('.ao-card .cc-button[role="radio"]')).toBe(1);
+    expect(count('.ao-card .cc-button[role="radio"][aria-checked="true"]')).toBe(2);
+    // The seed of a disabled act: its look outside forced colours, and GrayText inside.
+    expect(count(".ao-card .cc-button.ao-act:disabled .ao-seed")).toBe(2);
+    const once = (body: string, prop: string) => (body.match(new RegExp(`(^|[;\\s])${prop}:`, "g")) ?? []).length;
+    for (const r of all.filter((x) => x.selectors.some((s) => s.includes('[role="radio"]') || s.includes("input.cc-control")))) {
+      expect(once(r.body, "border-color"), r.selectors.join()).toBeLessThanOrEqual(1);
+      expect(once(r.body, "box-shadow"), r.selectors.join()).toBeLessThanOrEqual(1);
+      expect(once(r.body, "border-width"), r.selectors.join()).toBe(0);
+    }
+    // The only at-rules of the layout block: the forced block, the motion block and the widths.
+    expect([...LAYOUT.matchAll(/@media ([^{]+)\{/g)].map((m) => m[1].trim()).filter((q) => !/width/.test(q)).sort()).toEqual([
+      "(forced-colors: active)",
+      "(prefers-reduced-motion: no-preference)",
+    ]);
     // Outside that block, no rule names a system colour.
     expect(LAYOUT.slice(0, start) + MOVING).not.toMatch(/\b(CanvasText|ButtonText|Highlight|GrayText)\b/);
   });
