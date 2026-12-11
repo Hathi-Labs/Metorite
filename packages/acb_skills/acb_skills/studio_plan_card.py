@@ -268,8 +268,11 @@ def approve_line(held: bool, first: bool = False) -> str:
     if first:
         return "Approve starts the build. Nothing goes live: you approve the publish later, on its own card."
     if held:
-        return ("Approve starts the build. This chat read outside mail, so a save and a publish each show one more "
-                "card. When the app is published, its tables are made in your organization.")
+        from acb_skills.egress import in_words_of_mark
+
+        return in_words_of_mark(
+            "Approve starts the build. This chat read outside mail, so a save and a publish each show one more "
+            "card. When the app is published, its tables are made in your organization.")
     return ("Approve saves and publishes this app now, with no other card. Its tables are made in your "
             "organization, and a publish cannot be undone yet.")
 

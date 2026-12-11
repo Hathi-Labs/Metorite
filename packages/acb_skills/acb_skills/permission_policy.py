@@ -1076,14 +1076,14 @@ def _egress_withheld_result() -> Any:
     """The SDK refusal for an H-236 request. No person can approve it."""
     from copilot.generated.rpc import PermissionDecisionReject
 
-    from acb_skills.egress import hold_is_for_mail, mark_is_program
+    from acb_skills.egress import hold_is_for_mail, in_words_of_mark, mark_is_program
 
     if not hold_is_for_mail():
         reason = EGRESS_WITHHELD_REASON
     else:
-        # LNK-OPEN-m2: the source of the mark picks the words only.
+        # LNK-OPEN-m2 and TC-3a: the source of the mark picks the words only.
         reason = (EGRESS_WITHHELD_PROGRAM_REASON if mark_is_program()
-                  else EGRESS_WITHHELD_MAIL_REASON)
+                  else in_words_of_mark(EGRESS_WITHHELD_MAIL_REASON))
     return PermissionDecisionReject(
         feedback=(
             branded("Blocked by Metorite: ") + reason + ". Read and "

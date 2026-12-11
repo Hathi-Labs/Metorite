@@ -170,6 +170,7 @@ from typing import Any
 from urllib.parse import quote, urlencode
 
 from acb_auth import UserContext, agent_oauth, get_current_user
+from acb_common.brand import branded
 from acb_common.priority import task_cell
 from fastapi import Depends, HTTPException
 from gateway.routes.projects.personal import NOT_NOW_DISPOSITIONS
@@ -1772,18 +1773,48 @@ def _form_notice_items(notices: list[dict[str, Any]]) -> list[Item]:
     return out
 
 
+async def _taken_down(user: UserContext) -> list[Item]:
+    """The web forms that our own staff closed (task 5900), for a CRM admin. A
+    fault costs only these rows, and the log holds the error type only."""
+    from gateway.retrieval.sources import crm_form_href
+    from gateway.routes.crm import access, forms
+
+    if not user.has_permission(access.ADMIN_PERMISSION):
+        return []
+    try:
+        rows = await asyncio.wait_for(
+            forms.my_taken_down(user, limit=PER_APP), FORM_NOTICE_TIMEOUT_S)
+    except Exception as exc:
+        logger.warning("shell.needs form takedowns failed",
+                       extra={"provider": "crm_forms", "error": type(exc).__name__})
+        return []
+    return [_item(
+        id=f"crm_forms:taken:{row['form_id']}", app="crm", kind="form_record",
+        title=branded("Metorite closed a web form"),
+        detail=f"{row.get('name') or 'A form that is gone'}: {row['reason']}",
+        href=crm_form_href(row["form_id"]), at=row.get("at")) for row in rows]
+
+
 async def _crm_forms(user: UserContext) -> Found:
     from gateway.retrieval.sources import crm_href
     from gateway.routes.crm import access, activities, flags, form_mail, forms
 
     org = getattr(user, "organization_id", None)
+    # A form that our staff closed shows in each state of the company.
+    taken = await _taken_down(user)
+
+    def only_taken(why: str) -> Found:
+        if not taken:
+            raise SourceAbsent(why)
+        return Found(_sort(taken), len(taken), capped=False)
+
     if not flags.forms_allowed(org):
-        raise SourceAbsent("CRM_FORMS_ORGS or the CRM switch does not hold the org")
+        return only_taken("CRM_FORMS_ORGS or the CRM switch does not hold the org")
     try:
         await access.require_crm_access(user)
     except HTTPException as exc:
         if exc.status_code == 403:
-            raise SourceAbsent("the CRM access rule refuses the member") from None
+            return only_taken("the CRM access rule refuses the member")
         raise
     found = await activities.my_form_records(user, limit=PER_APP + 1)
     records = [
@@ -1820,9 +1851,10 @@ async def _crm_forms(user: UserContext) -> Found:
             return []
 
     waits, admin = await asyncio.gather(mail_waits(), admin_notices())
-    # The waiting mails come first, then the admin notices. The notices come
-    # before the records, so new records never push them out.
-    notices = waits + admin
+    # A form that our staff closed comes first, then the waiting mails, then the
+    # admin notices. They come before the records, so new records never push
+    # them out.
+    notices = taken + waits + admin
     items = notices[:FORM_NOTICE_MAX] + _sort(records)
     shown = _sort(items[:PER_APP])
     # Each read asks for one row more than the cap, so more rows than the cap
