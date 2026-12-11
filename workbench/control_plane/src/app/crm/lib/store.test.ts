@@ -224,6 +224,17 @@ describe("loadReports", () => {
     expect(api.getPipelineReport).toHaveBeenLastCalledWith(null);
   });
 
+  it("re-reads the same pipeline after a write, so the picker and the numbers agree (CRM-M3f)", async () => {
+    await useCrmStore.getState().loadReports(REPORTS_VIEW, "p-web");
+    vi.mocked(api.getPipelineReport).mockClear();
+    vi.mocked(api.getFunnelReport).mockClear();
+    vi.mocked(api.getWinLossReport).mockClear();
+    await useCrmStore.getState().refreshCollection();
+    expect(api.getPipelineReport).toHaveBeenLastCalledWith("p-web");
+    expect(api.getFunnelReport).toHaveBeenLastCalledWith("p-web");
+    expect(api.getWinLossReport).toHaveBeenLastCalledWith("p-web");
+  });
+
   it("keeps the tab when the lead pipeline list fails (CRM-M3f)", async () => {
     vi.mocked(api.getLeadPipelineReport).mockRejectedValueOnce(new Error("boom"));
     await useCrmStore.getState().loadReports(REPORTS_VIEW);

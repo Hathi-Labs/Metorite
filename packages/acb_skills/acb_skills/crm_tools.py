@@ -2460,6 +2460,12 @@ async def crm_report(kind: str, page: int = 1, make_report: bool = False,
             raise GatewayRefusal(
                 "The pipeline choice works for the pipeline, funnel and win-loss "
                 f"reports only. The {report} report reads every pipeline.")
+        if make_report:
+            # A kept report carries no pipeline name, so it would show one
+            # pipeline's numbers under a title for all of them.
+            raise GatewayRefusal(
+                "A kept report reads every pipeline. Ask again with no pipeline, "
+                "or read the pipeline here and keep no report.")
         wanted_id, wanted_name = await _report_pipeline(str(pipeline))
         scope = {"pipeline_id": wanted_id}
         pipeline_line = [f"Pipeline: {wanted_name}."]

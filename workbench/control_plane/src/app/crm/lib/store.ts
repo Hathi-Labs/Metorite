@@ -164,6 +164,8 @@ type CrmState = {
   dealContacts: DealContact[];
   /** The four WS-26g report blocks, or null before the tab has been opened. */
   reports: CrmReports | null;
+  /** The deal pipeline that `reports` reads, or null for every pipeline (CRM-M3f). A re-read after a write keeps it. */
+  reportsPipeline: string | null;
   loading: boolean;
   saving: boolean;
   error: string | null;
@@ -378,6 +380,7 @@ export const useCrmStore = create<CrmState>((set, get) => ({
   timeline: [],
   dealContacts: [],
   reports: null,
+  reportsPipeline: null,
   loading: false,
   saving: false,
   error: null,
@@ -408,7 +411,7 @@ export const useCrmStore = create<CrmState>((set, get) => ({
     // every number behind the sheet. The store's one rule — a write re-reads
     // what is on screen — does not stop applying because the surface is a
     // chart.
-    else if (view.tab === "reports") await get().loadReports(view);
+    else if (view.tab === "reports") await get().loadReports(view, get().reportsPipeline);
     // `settings` is a tab with no collection behind it — its own writes
     // re-read the vocabulary directly. Falling through to `loadList` would
     // request `/crm/settings`.
@@ -553,7 +556,7 @@ export const useCrmStore = create<CrmState>((set, get) => ({
     // `lastView` like every other loader: `refreshCollection()` reads it to
     // decide what is on screen, and a tab that does not record itself there
     // is one a write silently fails to refresh.
-    set({ loading: true, lastView: view });
+    set({ loading: true, lastView: view, reportsPipeline: pipelineId });
     try {
       // All four together: they are four independent GETs and the tab shows
       // them on one screen, so serialising them would make the page assemble

@@ -3755,3 +3755,18 @@ async def test_crm_report_lead_pipelines_lists_each_row(monkeypatch) -> None:
         "- Web: 3 leads · 1 converted (33.3%)",
         "- Default list: 2 leads · 0 converted (0.0%)",
     ]
+
+
+async def test_crm_report_refuses_a_kept_report_of_one_pipeline(monkeypatch) -> None:
+    calls = _overlaid(monkeypatch, {"/crm/pipelines": _PIPELINES})
+    out = await _T.crm_report("pipeline", pipeline="Sales", make_report=True)
+    assert out.startswith("Refused:") and "every pipeline" in out
+    assert not [c for c in calls if c["path"].startswith("/crm/reports")]
+
+
+def test_the_receipt_of_a_pipeline_report_names_the_pipeline() -> None:
+    from acb_skills.answer_check import read_line
+
+    line = read_line("CRM report pipeline:\nTotal: 0 deals",
+                     {"kind": "pipeline", "pipeline": "Website enquiries"}, "crm_report")
+    assert line is not None and "pipeline is Website enquiries" in line

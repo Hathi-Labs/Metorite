@@ -290,6 +290,7 @@ _OPEN_MARK = re.compile(r"\bCLARIFY\b|\bASK FIRST\b|^Not clear:", re.M)
 #: The filters of a core CRM read, in plain words.
 _FILTER_WORDS: dict[str, str] = {
     "status": "status is", "owner": "owner is", "q": "text matches",
+    "pipeline": "pipeline is",
     "created_from": "created from", "created_to": "created to",
     "updated_from": "updated from", "updated_to": "updated to",
     "close_from": "closing from", "close_to": "closing to",
