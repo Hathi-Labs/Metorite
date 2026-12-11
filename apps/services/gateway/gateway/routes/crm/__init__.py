@@ -298,6 +298,7 @@ from gateway.routes.crm import import_zoho as _import_zoho  # noqa: F401
 from gateway.routes.crm import imports as _imports  # noqa: F401
 from gateway.routes.crm import journey as _journey  # noqa: F401
 from gateway.routes.crm import mapping_plans as _mapping_plans  # noqa: F401
+from gateway.routes.crm import merge as _merge  # noqa: F401
 from gateway.routes.crm import modules as _modules  # noqa: F401
 from gateway.routes.crm import note_search as _note_search  # noqa: F401
 from gateway.routes.crm import own_modules as _own_modules  # noqa: F401
@@ -308,7 +309,6 @@ from gateway.routes.crm import products as _products  # noqa: F401
 from gateway.routes.crm import public_form as _public_form  # noqa: F401
 from gateway.routes.crm import questions as _questions  # noqa: F401
 from gateway.routes.crm import records as _records  # noqa: F401
-from gateway.routes.crm import merge as _merge  # noqa: F401
 from gateway.routes.crm import recycle as _recycle  # noqa: F401
 from gateway.routes.crm import reports as _reports  # noqa: F401
 from gateway.routes.crm import rules as _rules  # noqa: F401
