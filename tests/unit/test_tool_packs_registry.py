@@ -341,7 +341,8 @@ def test_each_following_pack_has_a_parent_of_its_own_owner() -> None:
     # STU-J2b-3a: studio-approvals is NOT here. It ships dark (tool_packs.FOLLOWS).
     # STU-LAND (task 5554): studio-code follows studio only for an org on STUDIO_CODE_FIRST_ORGS
     # (tool_packs.CODE_FIRST_FOLLOWS), never for every org.
-    assert set(tp.FOLLOWS) == FOLLOWERS | {"studio-more"}
+    # CRX-1b: crm-modules follows crm-records but is on only for an org on CRM_MODULES_ORGS.
+    assert set(tp.FOLLOWS) == FOLLOWERS | {"studio-more", "crm-modules"}
     assert tp.CODE_FIRST_FOLLOWS == {"studio-code": "studio"}
     for follower, parent in tp.FOLLOWS.items():
         assert tp.pack(follower) is not None and tp.pack(parent) is not None
@@ -578,7 +579,8 @@ async def test_the_catalog_route_prices_a_pack_from_its_owner(monkeypatch) -> No
         user=UserContext(email="admin@acme.test", role=UserRole.EXECUTIVE))
     by_slug = {f["slug"]: f for f in out["families"]}
     assert tp.AGENTS_PACK not in by_slug, "FORGE-W4: hidden while the flag is off"
-    for slug in (s for s in sf.pack_slugs() if s != tp.AGENTS_PACK):
+    assert tp.MODULES_PACK not in by_slug, "CRX-1b: hidden while the flag is off"
+    for slug in (s for s in sf.pack_slugs() if s not in (tp.AGENTS_PACK, tp.MODULES_PACK)):
         # WS-STU J2d: studio-share holds one tool of about 360 characters, so it
         # has its own floor. The mutation (the rules block alone) prices 0 more.
         # TOF-3a F12c: studio-repair holds two short tools, so it has that floor too.
