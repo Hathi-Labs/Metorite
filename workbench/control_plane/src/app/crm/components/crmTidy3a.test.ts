@@ -124,7 +124,7 @@ describe("1 · the board draws open stages in order, then Won and Lost apart", (
     const menu = page.slice(page.indexOf("onMoveStatus={"), page.indexOf("onLog={"));
     expect(menu).toContain("needsLostReason(");
     expect(menu).toContain("setPendingMove(");
-    expect(menu).toContain("void store.patchRecord(entity, id, { status_id: statusId })");
+    expect(menu).toContain("void saveStage(entity, id, { status_id: statusId })");
     expect(menu).not.toContain("moveCard(");
     expect(menu).not.toContain("loadRecord");
   });
