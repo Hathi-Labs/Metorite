@@ -422,6 +422,43 @@ def test_no_reader_calls_a_model() -> None:
     assert "acb_llm" not in pure and "execute(" not in pure
 
 
+async def test_a_press_counts_on_its_own_key_of_the_day(monkeypatch) -> None:
+    """The real ``reserve_requests``, over a fake Redis. The key names the org
+    and this feature, and the key of the mapping pipeline does not move."""
+    from acb_common import tenant_redis
+    from gateway import decide_features as df
+    from gateway.crm_sync import map_pipeline as mp
+    from gateway.crm_sync import note_labels
+
+    from tests.unit.test_feed_decide import FakeRedis
+
+    raw = FakeRedis()
+    monkeypatch.setattr(tenant_redis, "get_tenant_redis",
+                        lambda **_: tenant_redis.TenantRedis(raw))
+
+    async def stays(*_a: Any) -> None:
+        return None
+
+    async def ask(*_a: Any, **_k: Any) -> Any:
+        return SimpleNamespace(answers={})
+
+    monkeypatch.setattr(note_labels, "_member_left", stays)
+    monkeypatch.setattr(df, "ask", ask)
+    monkeypatch.setattr(df, "cooling", lambda _feature=None: False)
+    monkeypatch.setattr(mp, "_utc_date", lambda: "2026-12-11")
+    values = [(f"Source {i}", 1) for i in range(vg.SUGGEST_VALUES)]
+    key = f"cc:{ORG}:crm_value_groups:requests:2026-12-11"
+    # One press with 40 short values is 3 requests, so a day holds 5 presses.
+    for press in range(1, 6):
+        assert await routes._ask(ORG, "a@x.test", FIELD, values) == []
+        assert raw.store == {key: str(3 * press)}
+    with pytest.raises(routes.HTTPException) as refused:
+        await routes._ask(ORG, "a@x.test", FIELD, values)
+    assert refused.value.status_code == 429
+    # The refused press gives its count back.
+    assert raw.store == {key: "15"}
+
+
 async def test_the_payer_of_the_mapping_pipeline_keeps_its_count(monkeypatch) -> None:
     """The two new words of ``_Payer`` change no caller of before."""
     from gateway.crm_sync import map_pipeline as mp
