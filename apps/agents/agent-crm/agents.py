@@ -10344,6 +10344,9 @@ async def _form_waiting_lines(form: dict[str, Any], record: str) -> list[str]:
     if items:
         out.append("Its versions, the newest first:")
         out += [f"  - {_form_version_words(i)}" for i in items[:_FORM_VERSIONS_SHOWN]]
+        more = len(items) - _FORM_VERSIONS_SHOWN
+        if more > 0:
+            out += [f"  - and {more} older, down to version {items[-1].get('number')}"]
     return out
 
 
