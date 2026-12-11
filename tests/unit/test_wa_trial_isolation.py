@@ -163,6 +163,13 @@ def test_the_key_of_the_store_is_a_credential_of_its_own() -> None:
     assert 'RawQuery: "vfs=xts"' in RUNS["store.go"]
 
 
+def test_the_keys_never_reach_swap_or_a_core_file() -> None:
+    """Fix 8 of the review. The keys sit in the memory of the process, and no
+    key protects swap or a core file (TR6)."""
+    assert _unit("MemorySwapMax") == ["0"]
+    assert _unit("LimitCORE") == ["0"]
+
+
 def test_systemd_never_restarts_after_a_ban() -> None:
     codes = dict(re.findall(r"^\s*(exit\w+)\s*=\s*(\d+)", RUNS["main.go"], re.MULTILINE))
     assert _unit("RestartPreventExitStatus") == [f"{codes['exitEnded']} {codes['exitRefused']}"]
@@ -183,6 +190,26 @@ def test_no_script_starts_the_trial() -> None:
     ):
         text = _read(ROOT / script)
         assert "wa-group-trial" not in text and "wa_group_trial" not in text, script
+
+
+OWNER_SCRIPT = ROOT / "deploy/hostinger/wa_group_trial.sh"
+
+
+def test_the_owner_script_starts_only_on_purpose() -> None:
+    """Step 4 of the slice: one command starts the service once the SIM is
+    paired. It refuses with no pairing or with the door closed, it never
+    enables the unit, and it prints no secret."""
+    text = _code(_read(OWNER_SCRIPT), "#")
+    start = text[text.index("  start)"):text.index("  stop)")]
+    assert start.index('session.db" ] || die') < start.index("systemctl start")
+    assert start.index("door_open || die") < start.index("systemctl start")
+    # The owner may enable it by hand. The script never does.
+    assert not re.search(r"^\s*systemctl (?:enable|--now)|enable --now", text, re.MULTILINE)
+    # A key or a secret is never written to the screen.
+    assert not re.search(r"cat [^\n]*\$ETC|echo [^\n]*\$secret|printf [^\n]*store\.key", text)
+    assert "MemorySwapMax=0" in text and "LimitCORE=0" in text
+    # The install puts the org line in the app env EMPTY: the door stays closed.
+    assert "\\nWA_GROUP_TRIAL_ORG=\\nWA_GROUP_TRIAL_SECRET=%s\\n" in _read(OWNER_SCRIPT)
 
 
 # ── The wire contract with FO-71a ────────────────────────────────────────
@@ -234,7 +261,83 @@ def test_the_schema_refuses_a_wrong_batch(change: dict) -> None:
     assert not _valid({**EXAMPLE, **change})
 
 
+GAPS = json.loads(_read(SERVICE / "contract/gap.example.json"))
+
+
+def test_the_gap_examples_match_the_schema() -> None:
+    """Fix 3 of the review: the contract reports a hole."""
+    assert [g["gap"]["reason"] for g in GAPS] == ["offline", "undecryptable"]
+    for body in GAPS:
+        jsonschema.Draft202012Validator(SCHEMA).validate(body)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"gap": {"reason": "offline", "from": "2026-12-10T13:00:00Z", "to": "2026-12-10T13:00:00Z", "message_id": "X"}},
+        {"group_id": "1@g.us", "gap": {"reason": "offline", "from": "2026-12-10T13:00:00Z",
+                                       "to": "2026-12-10T13:00:00Z", "message_id": ""}},
+        {"gap": {"reason": "undecryptable", "from": "2026-12-10T13:00:00Z", "to": "2026-12-10T13:00:00Z",
+                 "message_id": "X"}},
+        {"gap": {"reason": "lost", "from": "2026-12-10T13:00:00Z", "to": "2026-12-10T13:00:00Z", "message_id": ""}},
+        {**EXAMPLE, "gap": GAPS[0]["gap"]},
+    ],
+)
+def test_the_schema_refuses_a_wrong_gap(body: dict) -> None:
+    assert not _valid(body)
+
+
+def test_each_message_of_the_contract_fits_the_one_writer() -> None:
+    """The service feeds ``ingest_messages`` on main (team_chats.md §5), and no
+    second store. FO-71a maps each field of the wire to one field of
+    ``SourceMessage``. This proves that the map exists and that the writer
+    takes each value of the contract."""
+    from datetime import datetime
+
+    from gateway.team_channels import ingest
+
+    assert "trial" in ingest.SOURCES
+    props = SCHEMA["$defs"]["message"]["properties"]
+    assert set(props["kind"]["enum"]) - {"system"} <= set(ingest.KINDS)
+    assert props["body"]["maxLength"] == ingest.MAX_BODY
+    assert props["sender_name"]["maxLength"] == ingest.MAX_LABEL
+    assert props["media_name"]["maxLength"] <= ingest.MAX_MEDIA_NAME
+    assert props["id"]["maxLength"] <= 255
+    for m in EXAMPLE["messages"]:
+        if m["op"] == "delete":
+            continue
+        row = ingest._row(ingest.SourceMessage(
+            source_key=m["id"],
+            sent_at=datetime.fromisoformat(m["sent_at"].replace("Z", "+00:00")),
+            kind=m["kind"], sender_label=m["sender_name"] or None,
+            sender_address=m["sender_phone"] or None, sender_id=m["sender_id"],
+            body=m["body"], media_name=m["media_name"] or None,
+            edited=m["op"] == "edit", reply_to_key=m["reply_to_id"] or None,
+        ))
+        assert row["source_key"] == m["id"]
+        # A LID is never stored as a phone.
+        assert ingest._digits(m["sender_id"]) is None or m["sender_id"].endswith("@s.whatsapp.net")
+        assert row["sender_address"] == (m["sender_phone"] or None)
+
+
 # ── CI ───────────────────────────────────────────────────────────────────
+
+
+def test_the_go_job_is_not_a_required_check() -> None:
+    """Fix 9 of the review. An outage of the Go image must not stop a merge of
+    the rest of the repo. The merge bot and branch protection name the same
+    seven checks."""
+    text = _read(ROOT / ".github/workflows/pr-check.yml")
+    jobs = yaml.safe_load(text)["jobs"]
+    name = jobs["wa-group-trial"]["name"]
+    for job_id, job in jobs.items():
+        needs = job.get("needs", [])
+        assert "wa-group-trial" not in ([needs] if isinstance(needs, str) else needs), job_id
+    stated = re.search(r"Required checks: ([^\"]+)\.", text)
+    assert stated and "Secret scan" in stated.group(1)
+    assert "WhatsApp" not in stated.group(1)
+    bot = _read(ROOT / "tests/unit/test_merge_bot.py")
+    assert '"Secret scan"' in bot and name not in bot
 
 
 def test_pr_check_runs_the_go_tests() -> None:

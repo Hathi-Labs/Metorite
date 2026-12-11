@@ -101,7 +101,9 @@ func newDoor(t *testing.T, answer int) *door {
 		d.mu.Lock()
 		d.taken = append(d.taken, b)
 		d.mu.Unlock()
-		w.WriteHeader(int(d.answer.Load()))
+		status := int(d.answer.Load())
+		w.Header().Set("X-Metorite-Answer", signAnswer(testSecret, status, req.Header.Get("X-Metorite-Signature")))
+		w.WriteHeader(status)
 		_, _ = w.Write(raw) // the answer shows the message again
 	}))
 	t.Cleanup(d.Close)
@@ -555,5 +557,214 @@ func TestTheListOfGroups(t *testing.T) {
 		"3@g.us  Quiet  (not read: Advanced Chat Privacy)\n"
 	if screen.String() != want || device.did() != "connect disconnect" {
 		t.Errorf("%s\n%s", device.did(), screen.String())
+	}
+}
+
+// ── The fixes of the review of 3dca831bd1 ────────────────────────────────
+
+func adminList(admin types.JID) []*types.GroupInfo {
+	return []*types.GroupInfo{{JID: testGroup, Participants: []types.GroupParticipant{
+		{JID: admin, IsAdmin: true},
+		{JID: types.NewJID("919800000009", types.DefaultUserServer)},
+	}}}
+}
+
+// Fix 1: a delete only takes text away, so nothing may stop it.
+func TestADeleteAlwaysPasses(t *testing.T) {
+	cases := map[string]func(b *bench) *events.Message{
+		"in a stopped group": func(b *bench) *events.Message {
+			if !b.onEvent(privacyOn()) {
+				t.Fatal("the stop failed")
+			}
+			return groupEvent(revoked())
+		},
+		"in a group with a timer": func(b *bench) *events.Message {
+			b.device.groups = []*types.GroupInfo{{JID: testGroup, GroupEphemeral: types.GroupEphemeral{IsEphemeral: true}}}
+			return groupEvent(revoked())
+		},
+		"from the phone of the SIM": func(b *bench) *events.Message {
+			e := groupEvent(revoked())
+			e.Info.IsFromMe = true
+			return e
+		},
+		"with the privacy mark on it": func(b *bench) *events.Message {
+			m := revoked()
+			m.MessageContextInfo = &waE2E.MessageContextInfo{LimitSharing: &waCommon.LimitSharing{SharingLimited: proto.Bool(true)}}
+			return groupEvent(m)
+		},
+	}
+	for name, make := range cases {
+		t.Run(name, func(t *testing.T) {
+			d := newDoor(t, 200)
+			b := newBench(t, d.URL)
+			if !b.onEvent(make(b)) {
+				t.Fatal("the delete was not acknowledged")
+			}
+			got := d.got()
+			if len(got) != 1 || got[0].Messages[0].Op != "delete" || got[0].Messages[0].TargetID != "3EB0TARGET" {
+				t.Fatalf("the gateway got %+v", got)
+			}
+		})
+	}
+	// Only a delete: our own edit and a new message in a stopped group stay here.
+	d := newDoor(t, 200)
+	b := newBench(t, d.URL)
+	own := groupEvent(edited(textOf("hello")))
+	own.Info.IsFromMe = true
+	b.onEvent(own)
+	b.onEvent(privacyOn())
+	b.onEvent(groupEvent(textOf("hello")))
+	if len(d.got()) != 0 {
+		t.Errorf("the gateway got %+v", d.got())
+	}
+}
+
+// Fix 2: an id that clean() empties would be refused, and hold the line.
+func TestAnIDThatCleanEmptiesIsDropped(t *testing.T) {
+	empty := func(m *waE2E.Message) *waE2E.Message {
+		switch change := m.GetProtocolMessage(); {
+		case change != nil:
+			change.Key.ID = proto.String("\x00")
+		default:
+			m.EditedMessage.Message.ProtocolMessage.Key.ID = proto.String("\x00\x00")
+		}
+		return m
+	}
+	nul := groupEvent(textOf("hello"))
+	nul.Info.ID = "\x00"
+	for name, e := range map[string]*events.Message{
+		"a delete": groupEvent(empty(revoked())),
+		"an edit":  groupEvent(empty(edited(textOf("hello")))),
+		"a new id": nul,
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := newDoor(t, 422)
+			b := newBench(t, d.URL)
+			b.stay()
+			if !b.onEvent(e) || len(d.got()) != 0 || b.counts().Dropped[dropBadID] != 1 {
+				t.Errorf("the gateway got %+v, counts %+v", d.got(), b.counts().Dropped)
+			}
+		})
+	}
+}
+
+// Fix 3: a hole reaches the gateway.
+func TestAHoleReachesTheGateway(t *testing.T) {
+	t.Run("a message that did not decrypt", func(t *testing.T) {
+		d := newDoor(t, 200)
+		b := newBench(t, d.URL)
+		e := groupEvent(textOf("x"))
+		if !b.onEvent(&events.UndecryptableMessage{Info: e.Info}) {
+			t.Fatal("held back")
+		}
+		got := d.got()
+		if len(got) != 1 || got[0].Gap == nil || got[0].GroupID != testGroup.String() || len(got[0].Messages) != 0 {
+			t.Fatalf("the gateway got %+v", got)
+		}
+		if g := *got[0].Gap; g.Reason != "undecryptable" || g.MessageID != "3EB0000001" || g.From != "2026-12-10T13:00:00Z" || g.To != g.From {
+			t.Errorf("gap %+v", g)
+		}
+	})
+	t.Run("a long time away", func(t *testing.T) {
+		d := newDoor(t, 200)
+		b := newBench(t, d.URL)
+		b.onEvent(&events.Disconnected{})
+		b.onEvent(&events.Connected{})
+		if len(d.got()) != 0 {
+			t.Fatalf("a short break is a hole: %+v", d.got())
+		}
+		b.onEvent(&events.Disconnected{})
+		b.mu.Lock()
+		b.awayFrom = time.Now().Add(-time.Hour)
+		b.mu.Unlock()
+		b.onEvent(&events.Connected{})
+		got := d.got()
+		if len(got) != 1 || got[0].Gap == nil || got[0].Gap.Reason != "offline" || got[0].GroupID != "" {
+			t.Fatalf("the gateway got %+v", got)
+		}
+		b.onEvent(&events.Connected{})
+		if len(d.got()) != 1 {
+			t.Error("one time away gave two holes")
+		}
+	})
+	t.Run("a stop of the service", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), stateFile)
+		if err := os.WriteFile(path, []byte(`{"updated_at": "2026-12-01T00:00:00Z", "connected": true}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if at := lastSaved(path); !at.Equal(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)) {
+			t.Errorf("last saved %s", at)
+		}
+		if !lastSaved(filepath.Join(t.TempDir(), "none")).IsZero() {
+			t.Error("a first start has a hole")
+		}
+	})
+	t.Run("a hole that the gateway does not take waits in the line", func(t *testing.T) {
+		d := newDoor(t, 503)
+		b := newBench(t, d.URL)
+		b.stay()
+		b.onEvent(&events.UndecryptableMessage{Info: groupEvent(textOf("x")).Info})
+		b.mu.Lock()
+		held := len(b.held)
+		b.mu.Unlock()
+		if held != 1 {
+			t.Errorf("%d held", held)
+		}
+	})
+}
+
+// Fix 4: by_admin is true only for an admin on the list of the group.
+func TestByAdminComesFromTheListOfTheGroup(t *testing.T) {
+	for name, c := range map[string]struct {
+		list []*types.GroupInfo
+		want bool
+	}{
+		"an admin by LID":   {adminList(testLID), true},
+		"an admin by phone": {adminList(testPhone), true},
+		"no admin":          {adminList(types.NewJID("919800000007", types.DefaultUserServer)), false},
+		"no list entry":     {nil, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := newDoor(t, 200)
+			b := newBench(t, d.URL)
+			b.device.groups = c.list
+			e := groupEvent(revoked())
+			e.Info.Edit = types.EditAttributeAdminRevoke // a claim, and no proof
+			b.onEvent(e)
+			if got := d.got(); len(got) != 1 || got[0].Messages[0].ByAdmin != c.want {
+				t.Errorf("the gateway got %+v", got)
+			}
+		})
+	}
+	// A demotion makes the service ask again.
+	d := newDoor(t, 200)
+	b := newBench(t, d.URL)
+	b.device.groups = adminList(testLID)
+	b.onEvent(groupEvent(revoked()))
+	b.device.groups = adminList(types.NewJID("919800000007", types.DefaultUserServer))
+	b.onEvent(&events.GroupInfo{JID: testGroup, Demote: []types.JID{testLID}})
+	b.onEvent(groupEvent(revoked()))
+	if got := d.got(); len(got) != 2 || !got[0].Messages[0].ByAdmin || got[1].Messages[0].ByAdmin {
+		t.Errorf("the gateway got %+v", got)
+	}
+}
+
+// Fix 6: a list of the groups that never comes ends the process.
+func TestAListThatNeverComesEndsTheProcess(t *testing.T) {
+	b := newBench(t, newDoor(t, 200).URL)
+	b.stay()
+	b.device.groupsErr = errors.New("no answer")
+	for range maxBreaks + 1 {
+		if b.onEvent(groupEvent(textOf("hello"))) {
+			t.Fatal("acknowledged a message of an unknown group")
+		}
+	}
+	select {
+	case exit := <-b.ended:
+		if exit != exitFailed {
+			t.Errorf("exit %d", exit)
+		}
+	default:
+		t.Error("the process goes on")
 	}
 }

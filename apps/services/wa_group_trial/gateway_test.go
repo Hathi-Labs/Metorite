@@ -91,6 +91,7 @@ func TestEachAnswerOfTheGateway(t *testing.T) {
 					t.Error("the body names an organization")
 				}
 				w.Header().Set("Location", elsewhere.URL)
+				w.Header().Set("X-Metorite-Answer", signAnswer(testSecret, status, req.Header.Get("X-Metorite-Signature")))
 				w.WriteHeader(status)
 				_, _ = io.WriteString(w, "CANARY-from-the-gateway")
 			}))
@@ -121,5 +122,52 @@ func TestTheServiceDialsLoopbackOnly(t *testing.T) {
 	}
 	if g.http.Transport.(*http.Transport).Proxy != nil {
 		t.Error("the service may use a proxy")
+	}
+}
+
+// Fix 5: only the gateway can let WhatsApp forget a message.
+func TestAnUnsignedAnswerIsNotTaken(t *testing.T) {
+	for name, answer := range map[string]func(status int, request string) string{
+		"no signature":        func(int, string) string { return "" },
+		"another key":         func(s int, r string) string { return signAnswer("another-key-another-key-another-k", s, r) },
+		"another status":      func(_ int, r string) string { return signAnswer(testSecret, 500, r) },
+		"an old answer":       func(s int, _ string) string { return signAnswer(testSecret, s, "sha256=00") },
+		"a request signature": func(_ int, r string) string { return r },
+	} {
+		for _, status := range []int{200, 404} {
+			t.Run(name+" "+strconv.Itoa(status), func(t *testing.T) {
+				door := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+					w.Header().Set("X-Metorite-Answer", answer(status, req.Header.Get("X-Metorite-Signature")))
+					w.WriteHeader(status)
+				}))
+				defer door.Close()
+				got, code := testGateway(door.URL).post(context.Background(), batch{GroupID: "1@g.us", Messages: []message{{ID: "A"}}})
+				if got != notTaken || code != "gateway_unsigned" {
+					t.Errorf("verdict %d, code %q", got, code)
+				}
+			})
+		}
+	}
+}
+
+// contract/gap.example.json is the other body that FO-71a reads.
+func TestTheGapMatchesTheContract(t *testing.T) {
+	ours := []batch{
+		{Gap: &gap{Reason: "offline", From: "2026-12-10T13:00:00Z", To: "2026-12-10T14:30:00Z"}},
+		{GroupID: "120363000000000001@g.us", Gap: &gap{
+			Reason: "undecryptable", From: "2026-12-10T13:10:00Z", To: "2026-12-10T13:10:00Z", MessageID: "3EB0A1B2C3D4E5F60009",
+		}},
+	}
+	raw, err := json.Marshal(ours)
+	if err != nil {
+		t.Fatal(err)
+	}
+	example, err := os.ReadFile("contract/gap.example.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got, want any
+	if json.Unmarshal(raw, &got) != nil || json.Unmarshal(example, &want) != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("the wire and contract/gap.example.json differ:\n%s", raw)
 	}
 }

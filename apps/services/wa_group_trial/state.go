@@ -36,6 +36,24 @@ func newState(path string) *state {
 
 func stamp() string { return time.Now().UTC().Format(time.RFC3339) }
 
+// lastSaved is the last time that a run saved the state file, or zero. The
+// next run reports the time between as a hole.
+func lastSaved(path string) time.Time {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return time.Time{}
+	}
+	var before stateFields
+	if json.Unmarshal(raw, &before) != nil {
+		return time.Time{}
+	}
+	at, err := time.Parse(time.RFC3339, before.UpdatedAt)
+	if err != nil || at.After(time.Now()) {
+		return time.Time{}
+	}
+	return at
+}
+
 func (s *state) connected(yes bool) {
 	s.mu.Lock()
 	s.now.Connected = yes

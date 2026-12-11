@@ -159,3 +159,43 @@ func TestOneCopyRunsAtATime(t *testing.T) {
 	}
 	_ = again.Close()
 }
+
+// Fix 7: one member can stop a group, so the owner can read it again.
+func TestResumeReadsAStoppedGroupAgain(t *testing.T) {
+	env := goodEnv(t)
+	getenv := func(n string) string { return env[n] }
+	dir := env["WA_GROUP_TRIAL_STATE_DIR"]
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	s := testStore(t, filepath.Join(dir, storeFile), testKey)
+	for _, g := range []string{"120363000000000001@g.us", "120363000000000002@g.us"} {
+		if err := s.stopGroup(context.Background(), g); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = s.Close()
+	pipe, err := os.CreateTemp(t.TempDir(), "screen")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(args ...string) (int, string) {
+		var out bytes.Buffer
+		return start(context.Background(), args, getenv, pipe, log.New(&out, "", 0)), out.String()
+	}
+	if code, out := run("resume", "120363000000000001@g.us"); code != exitDone || !strings.Contains(out, "read again") {
+		t.Errorf("exit %d, log %q", code, out)
+	}
+	if code, out := run("resume", "120363000000000001@g.us"); code != exitDone || !strings.Contains(out, "not stopped") {
+		t.Errorf("exit %d, log %q", code, out)
+	}
+	for _, bad := range [][]string{{"resume"}, {"resume", "'; DROP TABLE x"}, {"resume", "919800000002@s.whatsapp.net"}, {"resume", "1@g.us", "2@g.us"}} {
+		if code, _ := run(bad...); code != exitRefused {
+			t.Errorf("%v: exit %d", bad, code)
+		}
+	}
+	got, err := testStore(t, filepath.Join(dir, storeFile), testKey).stoppedGroups(context.Background())
+	if err != nil || len(got) != 1 || !got["120363000000000002@g.us"] {
+		t.Errorf("stopped %v, %v", got, err)
+	}
+}

@@ -1389,6 +1389,8 @@ jobs:
 
   # FO-70a: the listen-only WhatsApp group service is Go, so no other job reads
   # it. Go comes from its image, as Caddy does, so the local CI runs this too.
+  # It is NOT a required check, and no job needs it: an outage of the Go image
+  # must not stop a merge of the rest of the repo.
   # Fence: tests/unit/test_wa_trial_isolation.py.
   wa-group-trial:
     name: "WhatsApp group trial (Go vet + tests)"

@@ -123,10 +123,12 @@ func TestWhatTheTrialKeeps(t *testing.T) {
 		})
 	}
 
-	t.Run("a delete by an admin", func(t *testing.T) {
+	// The attribute of the stanza is no proof of an admin. relay.go asks the
+	// list of the group (TestByAdminComesFromTheListOfTheGroup).
+	t.Run("a delete that claims an admin", func(t *testing.T) {
 		e := groupEvent(revoked())
 		e.Info.Edit = types.EditAttributeAdminRevoke
-		if got, reason := readMessage(e); reason != keep || got.Op != "delete" || !got.ByAdmin {
+		if got, reason := readMessage(e); reason != keep || got.Op != "delete" || got.ByAdmin {
 			t.Errorf("reason %q, got %+v", reason, got)
 		}
 	})

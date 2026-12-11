@@ -82,6 +82,18 @@ func (s *sessionStore) stopGroup(ctx context.Context, group string) error {
 	return err
 }
 
+// resumeGroup reads a stopped group again. One member can stop a group, so
+// the owner needs a way back that keeps the pairing. It answers false when
+// the group was not stopped.
+func (s *sessionStore) resumeGroup(ctx context.Context, group string) (bool, error) {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM stopped_groups WHERE group_id = ?`, group)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
 func (s *sessionStore) stoppedGroups(ctx context.Context) (map[string]bool, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT group_id FROM stopped_groups`)
 	if err != nil {

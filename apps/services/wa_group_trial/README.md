@@ -8,10 +8,22 @@ Nothing here is a copy of `apps/services/whatsapp_bridge`. FO-70d deletes that b
 
 ## The wire contract
 
-FO-71a (task 4485) builds the other side from this section. Two files hold the body:
+FO-71a (task 4485) builds the other side from this section. It gives each message to `ingest_messages` (`gateway/team_channels/ingest.py`), the one writer of `team_channel_messages`, with the source `trial`. The service keeps no second store of messages, and it has no read rule of its own: the readers of a group are on its record in the gateway (D271).
 
-- `contract/ingest.schema.json` is the schema.
-- `contract/example.json` is one example with a new message, an edit and a delete.
+The body is one of two kinds. Three files hold them:
+
+- `contract/ingest.schema.json` is the schema of both.
+- `contract/example.json` is one batch with a new message, an edit and a delete.
+- `contract/gap.example.json` holds two gaps: a time away, and a message that did not decrypt.
+
+A **gap** says that the record may miss messages there (a hole). It is a claim of the service, so show it as "may be missing":
+
+| `reason` | When | `group_id` | `message_id` |
+|---|---|---|---|
+| `offline` | The service was away from WhatsApp for 5 minutes or more, or it was stopped. A shorter time is no hole, because WhatsApp keeps the messages | absent: every group | empty |
+| `undecryptable` | One message of the group did not decrypt | the group | the id of that message |
+
+A message with the same id may come later, when the sender sends it again. Then the hole of that message is closed.
 
 The request is `POST {WA_GROUP_TRIAL_GATEWAY}/internal/team-chats/ingest`.
 
@@ -32,18 +44,26 @@ signature  sha256=866290b8ac49a9acf97bba5b2e58fc7dfc2180d0536146bcc1982b6e5e30b7
 
 The example shows the signature only. A real batch holds one message or more. The body names no organization, because the gateway knows which one (TR1).
 
+**The gateway signs its answer too.** A 2xx and a 404 let WhatsApp forget the message, so the service takes them only with the header `X-Metorite-Answer`. Its value is `sha256=` and the hex of an HMAC-SHA256, with the same key, over this text:
+
+```text
+answer.<the status, such as 200>.<the X-Metorite-Signature of the request>
+```
+
+The signature of the request names its time and its body, so an old answer does not fit a new request. Another process on the port cannot make the service drop a message.
+
 | Answer | What the service does |
 |---|---|
-| 2xx | The gateway has the message. The service acknowledges it to WhatsApp |
-| 404 | The door is off, or no admin linked the group. The service drops the message and acknowledges it |
-| Each other answer, or no answer | The service keeps the message and acknowledges nothing. It leaves WhatsApp and tries again |
+| 2xx, signed | The gateway has the message. The service acknowledges it to WhatsApp |
+| 404, signed | The door is off, or no admin linked the group. The service drops the message and acknowledges it |
+| Each other answer, an answer with no good signature, or no answer | The service keeps the message and acknowledges nothing. It leaves WhatsApp and tries again |
 
 The other side must know six things:
 
 1. **A message may come twice.** The same `id` adds nothing the second time.
 2. **One refusal stops the line.** A 400 or a 422 holds each message behind it. So answer 2xx for a message that you do not want, and count it.
 3. **Check who edits.** Apply an edit only when its sender is the sender of the target. Anybody in the group can name any target.
-4. **Check who deletes.** Apply a delete from the sender of the target, or one with `by_admin` true.
+4. **Check who deletes.** Apply a delete from the sender of the target, or one with `by_admin` true. The service sets `by_admin` only when the sender is on the list of the group admins that WhatsApp gives. It never trusts the mark in the message.
 5. **One person has two ids.** A sender shows as a LID in one message and as a phone in the next.
 6. **Trust no field.** Other people wrote each text. Never log a body, a name, a phone or a group id.
 
@@ -60,7 +80,9 @@ It drops the rest, and keeps a count of each:
 - Its own messages, and a message that did not decrypt.
 - A sticker, a place, a contact and each other kind.
 
-It stops a group that has Advanced Chat Privacy on. To read such a group again, delete the state folder and pair again.
+It stops a group that has Advanced Chat Privacy on. One member can turn that on, so the owner can read the group again with `resume`. A delete always passes, also in a stopped group, in a group with a timer, and from the phone of the SIM: it only takes text away.
+
+It drops a message whose id is empty after the clean of the text, and counts it as `bad_id`. The gateway refuses such a message, and one refusal holds each message behind it.
 
 ## The settings
 
@@ -80,6 +102,7 @@ The service reads four settings. A missing or unsafe value stops the start.
 | `wa_group_trial pair` | Shows a QR code on the screen |
 | `wa_group_trial groups` | Lists the groups on the screen, and stores nothing |
 | `wa_group_trial run` | Listens |
+| `wa_group_trial resume <group id>` | Reads a stopped group again, after the next start. It keeps the pairing |
 
 | Exit code | Meaning |
 |---|---|
@@ -93,31 +116,32 @@ Stop the unit before you use `pair` or `groups`. Only one copy runs at a time.
 The state folder holds two files:
 
 - `session.db` is the encrypted session store. whatsmeow also keeps the names and the phones of the people in the groups there.
-- `state.json` holds the connection, its last time, the counts and the last error code. It holds no text, no name, no phone and no group id.
+- `state.json` holds the connection, its last time, the counts and the last error code. It holds no text, no name, no phone and no group id. The next start reads its last time, and reports the time between as a gap.
+
+The unit sets `MemorySwapMax=0` and `LimitCORE=0`. The keys sit in the memory of the process, and no key protects swap or a core file.
 
 ## The first start
 
-Each step here is an owner act (TR10). The unit is `deploy/hostinger/acb-wa-group-trial.service`. A deploy copies the unit file to the box, and nothing starts it.
+Each step here is an owner act (TR10). The unit is `deploy/hostinger/acb-wa-group-trial.service`. A deploy copies the unit file to the box, and nothing starts it. `deploy/hostinger/wa_group_trial.sh` holds the commands. Run each one on the production box, in the checkout, with sudo.
 
-1. Build the binary with `CGO_ENABLED=0 go build -trimpath -o wa_group_trial .`
-2. Put it at `/usr/local/lib/acb-wa-group-trial/wa_group_trial`, owned by root.
-3. Make the user with `useradd --system --shell /usr/sbin/nologin acb-wa-trial`.
-4. Make `/etc/acb-wa-group-trial`, owned by root with the mode 0700.
-5. Put `store.key` and `env` in it, each with the mode 0600.
-6. Pair the phone with the command below.
-7. Run the same command with `groups` in place of `pair`, to see the group ids.
-8. Start the unit.
+Before you start, these must be true:
 
-```bash
-sudo systemd-run --pty --collect --unit=acb-wa-pair \
-  -p User=acb-wa-trial -p StateDirectory=acb-wa-group-trial -p StateDirectoryMode=0700 \
-  -p EnvironmentFile=/etc/acb-wa-group-trial/env \
-  -p LoadCredential=store-key:/etc/acb-wa-group-trial/store.key \
-  -E WA_GROUP_TRIAL_KEY_FILE=/run/credentials/acb-wa-pair.service/store-key \
-  /usr/local/lib/acb-wa-group-trial/wa_group_trial pair
-```
+- The company SIM was in normal use for one to two weeks (TR8).
+- FO-71a is live, so the gateway has the door.
+- You have a computer with a screen. The phone of the SIM scans a code on that screen.
 
-To end the trial, unlink the device on the phone and delete the state folder.
+| Step | Command | What it does |
+|---|---|---|
+| 1 | `sudo bash deploy/hostinger/wa_group_trial.sh pair` | Builds the binary, makes the user, the key and the env file, and shows a QR code. On the phone: Linked devices, Link a device |
+| 2 | `sudo bash deploy/hostinger/wa_group_trial.sh groups` | Lists the groups on the screen |
+| 3 | Set `WA_GROUP_TRIAL_ORG` in the app env, and add the org to `TEAM_CHATS_ORGS` | Opens the door (TR1). The install puts the line there, empty |
+| 4 | `sudo bash deploy/hostinger/wa_group_trial.sh start` | Starts the service. It refuses with no pairing, or with the door closed |
+
+`stop` stops it, and `status` shows its counts. After a new release, run `install`, then `stop` and `start`.
+
+The install writes the secret in two places: `/etc/acb-wa-group-trial/env` and the app env. The app env gets `WA_GROUP_TRIAL_ORG` empty, so the door stays closed. The service never reads the app env (TR9).
+
+To end the trial, unlink the device on the phone, stop the service, and delete the state folder.
 
 ## What only a real SIM can prove
 
@@ -128,6 +152,8 @@ The code marks these points LIVE. No test can prove them without a SIM.
 - What a secret edit of a newer client holds inside.
 - If the pairing asks for a passkey. The command then ends with an error.
 - How often a group message carries the phone of a sender who shows as a LID.
+- If the list of the groups gives the LID of each admin, so that `by_admin` finds an admin who shows as a LID.
+- If a delete that an admin makes on the phone of the SIM comes to the service as our own message.
 
 ## The tests
 
@@ -153,7 +179,7 @@ pr-check runs them when a file of this folder changes. `tests/unit/test_wa_trial
 
 whatsmeow brings the rest, and `go.mod` pins each version. MIT: `argo-go`, `orderedmap`, `go-colorable`, `go-isatty`, `zerolog`, `gqlparser` and `julianday`. BSD-3-Clause: `edwards25519`, `uuid` and `golang.org/x`. ISC: `coder/websocket`. Apache-2.0: `goid`.
 
-⚠️ **The GPL.** whatsmeow needs `libsignal`, and `log.go` names it too. So the binary holds GPL-3.0 code. Nothing here gives the binary to another company. The owner decides what the GPL means for us.
+⚠️ **The GPL.** whatsmeow needs `libsignal`, and `log.go` names it too. So the binary holds GPL-3.0 code. We build it on our own box and run it there, and we give the binary to nobody. Keep it so. Never ship the binary to a customer, and never put it in an image that leaves our boxes.
 
 The two `ncruces` modules must match. With a wrong pair, the first query panics and each test of the store fails. Change both together.
 

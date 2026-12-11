@@ -17,6 +17,9 @@ const (
 	longPause  = 5 * time.Minute
 	calmAfter  = 10 * time.Minute // a hold after this much calm starts at firstPause again
 	maxBreaks  = 20               // lost connections in one hour
+	// WhatsApp keeps a message for a linked device that is away for a short
+	// time, so a shorter time away is no hole.
+	minGap = 5 * time.Minute
 )
 
 // relay takes the events of the linked device. It gives each group message to
@@ -38,10 +41,46 @@ type relay struct {
 	tries    int
 	calmFrom time.Time
 	breaks   []time.Time
+	// awayFrom is the start of the time away from WhatsApp, or zero. At the
+	// start it is the last time that the state file was saved.
+	awayFrom time.Time
 
 	groups  sync.Mutex
-	timers  map[string]bool // nil means "ask WhatsApp"
+	known   map[string]*groupFacts // nil means "ask WhatsApp"
 	stopped map[string]bool
+}
+
+// groupFacts is what the service must know of a group before a message of it
+// passes. WhatsApp gives both with the list of the groups.
+type groupFacts struct {
+	timer  bool
+	admins map[string]bool // each id of each admin, with no device
+}
+
+func factsOf(g *types.GroupInfo) *groupFacts {
+	f := &groupFacts{timer: g.IsEphemeral, admins: map[string]bool{}}
+	for _, p := range g.Participants {
+		if !p.IsAdmin && !p.IsSuperAdmin {
+			continue
+		}
+		for _, id := range []types.JID{p.JID, p.LID, p.PhoneNumber} {
+			if !id.IsEmpty() {
+				f.admins[id.ToNonAD().String()] = true
+			}
+		}
+	}
+	return f
+}
+
+// isAdmin says whether a sender is an admin of the group. One person shows as
+// a LID in one message and as a phone in the next, so each id counts.
+func (f *groupFacts) isAdmin(ids ...types.JID) bool {
+	for _, id := range ids {
+		if !id.IsEmpty() && f.admins[id.ToNonAD().String()] {
+			return true
+		}
+	}
+	return false
 }
 
 func pauseFor(try int) time.Duration {
@@ -61,18 +100,19 @@ func (r *relay) onEvent(evt any) (ok bool) {
 		return r.onMessage(e)
 	case *events.UndecryptableMessage:
 		r.state.dropped(dropUnreadable)
+		r.onUnreadable(e)
 	case *events.GroupInfo:
-		if e.Ephemeral != nil {
-			r.setTimer(e.JID.String(), e.Ephemeral.IsEphemeral)
-		}
+		r.onGroupChange(e)
 	case *events.JoinedGroup:
-		r.setTimer(e.JID.String(), e.IsEphemeral)
+		r.setFacts(e.JID.String(), factsOf(&e.GroupInfo))
 	case *events.Connected:
-		r.forgetTimers()
+		r.forgetGroups()
 		r.state.connected(true)
 		r.log.Print("connected")
+		r.onBack()
 	case *events.Disconnected:
 		r.state.connected(false)
+		r.markAway()
 		r.onBreak()
 	case events.PermanentDisconnect:
 		r.state.connected(false)
@@ -105,25 +145,85 @@ func (r *relay) onMessage(e *events.Message) bool {
 	if reason == dropPrivacy && !r.stop(group) {
 		return false
 	}
-	if reason == keep && r.isStopped(group) {
-		reason = dropPrivacy
-	}
-	if reason == keep {
-		timer, err := r.hasTimer(group)
-		if err != nil {
-			r.state.notTaken("groups_unknown")
-			r.hold(nil)
-			return false
-		}
-		if timer {
-			reason = dropDisappearing
-		}
-	}
 	if reason != keep {
 		r.state.dropped(reason)
 		return true
 	}
+	// A delete passes in a stopped group and in a group with a timer too: it
+	// takes away a text that the gateway may hold from before.
+	if msg.Op != "delete" && r.isStopped(group) {
+		r.state.dropped(dropPrivacy)
+		return true
+	}
+	facts, err := r.factsFor(group)
+	if err != nil {
+		return r.groupsUnknown()
+	}
+	if msg.Op == "delete" {
+		msg.ByAdmin = facts.isAdmin(e.Info.Sender, e.Info.SenderAlt)
+	} else if facts.timer {
+		r.state.dropped(dropDisappearing)
+		return true
+	}
 	return r.deliver(batch{GroupID: group, Messages: []message{msg}})
+}
+
+// groupsUnknown keeps the message for WhatsApp to send again. It counts as a
+// break, so a list that never comes ends the process (TR8).
+func (r *relay) groupsUnknown() bool {
+	r.state.notTaken("groups_unknown")
+	r.onBreak()
+	r.hold(nil)
+	return false
+}
+
+// onUnreadable reports a group message that did not decrypt as a hole. The
+// gateway may see the message later, when the sender sends it again.
+func (r *relay) onUnreadable(e *events.UndecryptableMessage) {
+	id := clean(e.Info.ID, maxLabel)
+	if e.Info.Chat.Server != types.GroupServer || e.Info.IsFromMe || id == "" || r.isStopped(e.Info.Chat.String()) {
+		return
+	}
+	at := e.Info.Timestamp.UTC().Format(time.RFC3339)
+	r.report(batch{GroupID: e.Info.Chat.String(), Gap: &gap{Reason: "undecryptable", From: at, To: at, MessageID: id}})
+}
+
+// markAway notes the start of a time away from WhatsApp.
+func (r *relay) markAway() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.awayFrom.IsZero() {
+		r.awayFrom = time.Now()
+	}
+}
+
+// onBack reports a long time away as a hole of every group.
+func (r *relay) onBack() {
+	r.mu.Lock()
+	from := r.awayFrom
+	r.awayFrom = time.Time{}
+	r.mu.Unlock()
+	if now := time.Now(); !from.IsZero() && now.Sub(from) >= minGap {
+		r.report(batch{Gap: &gap{
+			Reason: "offline", From: from.UTC().Format(time.RFC3339), To: now.UTC().Format(time.RFC3339),
+		}})
+	}
+}
+
+// report gives a gap to the gateway in the same line as the messages. No
+// acknowledgement waits for it. A gap that the gateway does not take stays in
+// the line until it does, and only a stop of the process loses it.
+func (r *relay) report(b batch) {
+	if r.keptForLater(b) {
+		return
+	}
+	answer, code := r.gateway.post(r.ctx, b)
+	if answer == notTaken {
+		r.state.notTaken(code)
+		r.hold(&b)
+		return
+	}
+	r.count(answer)
 }
 
 // openSecretEdit turns a secret edit into an ordinary one. Newer clients may
@@ -206,6 +306,7 @@ func (r *relay) keptForLater(b batch) bool {
 
 func (r *relay) waitForGateway() {
 	r.device.Disconnect()
+	r.markAway()
 	r.state.connected(false)
 	r.log.Print("the gateway did not take a message, so the service left WhatsApp and waits")
 	for {
@@ -268,41 +369,58 @@ func (r *relay) onBreak() {
 	}
 }
 
-// hasTimer says whether a group has disappearing messages. It asks WhatsApp
-// once for each connection, because a timer may change while we are away.
-func (r *relay) hasTimer(group string) (bool, error) {
+// factsFor gives the timer and the admins of a group. It asks WhatsApp once
+// for each connection, because both may change while we are away, and again
+// for a group that it does not know.
+func (r *relay) factsFor(group string) (*groupFacts, error) {
 	r.groups.Lock()
 	defer r.groups.Unlock()
-	if r.timers == nil {
-		all, err := r.device.GetJoinedGroups(r.ctx)
-		if err != nil {
-			return false, err
-		}
-		r.timers = timersOf(all)
+	if f, ok := r.known[group]; ok {
+		return f, nil
 	}
-	return r.timers[group], nil
-}
-
-func timersOf(all []*types.GroupInfo) map[string]bool {
-	out := map[string]bool{}
+	all, err := r.device.GetJoinedGroups(r.ctx)
+	if err != nil {
+		return nil, err
+	}
+	r.known = map[string]*groupFacts{}
 	for _, g := range all {
-		out[g.JID.String()] = g.IsEphemeral
+		r.known[g.JID.String()] = factsOf(g)
 	}
-	return out
+	if _, ok := r.known[group]; !ok {
+		// Not on the list: no timer and no admin, until a new connection.
+		r.known[group] = &groupFacts{admins: map[string]bool{}}
+	}
+	return r.known[group], nil
 }
 
-func (r *relay) setTimer(group string, on bool) {
+func (r *relay) setFacts(group string, f *groupFacts) {
 	r.groups.Lock()
 	defer r.groups.Unlock()
-	if r.timers != nil {
-		r.timers[group] = on
+	if r.known != nil {
+		r.known[group] = f
 	}
 }
 
-func (r *relay) forgetTimers() {
+// onGroupChange keeps the facts of a group true. A change of the admins makes
+// the service ask WhatsApp again before the next message of the group.
+func (r *relay) onGroupChange(e *events.GroupInfo) {
 	r.groups.Lock()
 	defer r.groups.Unlock()
-	r.timers = nil
+	group := e.JID.String()
+	f, ok := r.known[group]
+	switch {
+	case !ok:
+	case len(e.Promote) > 0 || len(e.Demote) > 0 || len(e.Leave) > 0:
+		delete(r.known, group)
+	case e.Ephemeral != nil:
+		f.timer = e.Ephemeral.IsEphemeral
+	}
+}
+
+func (r *relay) forgetGroups() {
+	r.groups.Lock()
+	defer r.groups.Unlock()
+	r.known = nil
 }
 
 func (r *relay) isStopped(group string) bool {

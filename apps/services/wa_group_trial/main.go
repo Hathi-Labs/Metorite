@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"syscall"
 	"time"
 )
@@ -25,7 +26,10 @@ const (
 	exitRefused = 78 // a missing or unsafe setting. The unit never restarts on it
 )
 
-const usage = "use: wa_group_trial pair | groups | run"
+const usage = "use: wa_group_trial pair | groups | run | resume <group id>"
+
+// groupID is the shape of a group id that `resume` takes.
+var groupID = regexp.MustCompile(`^[0-9]{1,40}(-[0-9]{1,20})?@g\.us$`)
 
 func main() {
 	syscall.Umask(0o077)
@@ -40,11 +44,15 @@ func start(ctx context.Context, args []string, getenv func(string) string, scree
 		out.Print("refused to start: ", why)
 		return exitRefused
 	}
-	if len(args) != 1 || (args[0] != "pair" && args[0] != "groups" && args[0] != "run") {
+	resume := len(args) == 2 && args[0] == "resume"
+	if !resume && (len(args) != 1 || (args[0] != "pair" && args[0] != "groups" && args[0] != "run")) {
 		return refuse(usage)
 	}
+	if resume && !groupID.MatchString(args[1]) {
+		return refuse("`resume` takes a group id, as `groups` shows it")
+	}
 	// A QR code and a group name go on a screen, and never into a log.
-	if args[0] != "run" && !isTerminal(screen) {
+	if args[0] != "run" && !resume && !isTerminal(screen) {
 		return refuse("`" + args[0] + "` needs a terminal")
 	}
 	c, err := loadConfig(getenv)
@@ -65,6 +73,20 @@ func start(ctx context.Context, args []string, getenv func(string) string, scree
 		return refuse(err.Error())
 	}
 	defer sessions.Close()
+	if resume {
+		// It needs no WhatsApp and no paired device. The unit must be stopped,
+		// and the lock above proves that it is.
+		was, err := sessions.resumeGroup(ctx, args[1])
+		if err != nil {
+			return refuse(errStoreOpen.Error())
+		}
+		if !was {
+			out.Print("that group was not stopped")
+		} else {
+			out.Print("the group is read again after the next start")
+		}
+		return exitDone
+	}
 	device, err := sessions.GetFirstDevice(ctx)
 	if err != nil {
 		return refuse(errStoreOpen.Error())
@@ -81,11 +103,13 @@ func start(ctx context.Context, args []string, getenv func(string) string, scree
 	}
 
 	if args[0] == "run" {
-		st := newState(filepath.Join(c.stateDir, stateFile))
+		path := filepath.Join(c.stateDir, stateFile)
+		away := lastSaved(path)
+		st := newState(path)
 		st.stoppedGroups(len(stopped))
 		r := &relay{
 			ctx: ctx, gateway: newGateway(c), store: sessions, state: st, log: out,
-			stopped: stopped, pause: pauseFor,
+			stopped: stopped, pause: pauseFor, awayFrom: away,
 		}
 		r.device = newLinkedDevice(device, quiet, r.onEvent)
 		return listen(ctx, r)

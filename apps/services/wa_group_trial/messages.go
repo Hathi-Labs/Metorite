@@ -29,6 +29,7 @@ const (
 	dropUnreadable   drop = "undecryptable" //
 	dropUnsupported  drop = "unsupported"   // a kind that the trial does not keep
 	dropNotLinked    drop = "not_linked"    // the gateway answered 404
+	dropBadID        drop = "bad_id"        // an id that is empty after clean()
 )
 
 // The store of the gateway takes at most this many characters
@@ -42,30 +43,46 @@ const (
 // readMessage maps one WhatsApp message to the wire, or says why not.
 func readMessage(e *events.Message) (message, drop) {
 	m := e.Message
-	if e.Info.Chat.Server == types.GroupServer && (sharingLimited(e.RawMessage) || sharingLimited(m)) {
+	// A delete always passes: it only takes text away. So the privacy of a
+	// group and our own number do not stop it. An admin may delete from the
+	// phone of the company SIM.
+	// REVOKE is the zero value, so the key must be there too.
+	change := m.GetProtocolMessage()
+	deletes := change != nil && change.GetType() == waE2E.ProtocolMessage_REVOKE && change.GetKey() != nil
+	if !deletes && e.Info.Chat.Server == types.GroupServer && (sharingLimited(e.RawMessage) || sharingLimited(m)) {
 		return message{}, dropPrivacy
 	}
-	if reason := whereFrom(e); reason != keep {
+	if reason := whereFrom(e); reason != keep && !(deletes && reason == dropOwn) {
 		return message{}, reason
 	}
 	out := message{
 		ID:          clean(e.Info.ID, maxLabel),
 		Op:          "new",
 		SentAt:      e.Info.Timestamp.UTC().Format(time.RFC3339),
-		SenderID:    e.Info.Sender.ToNonAD().String(),
+		SenderID:    clean(e.Info.Sender.ToNonAD().String(), maxLabel),
 		SenderPhone: phoneOf(e.Info.Sender, e.Info.SenderAlt),
 		SenderName:  clean(e.Info.PushName, maxLabel),
 	}
-	switch change := m.GetProtocolMessage(); {
+	// The gateway refuses an empty id, and one refusal holds each message
+	// behind it. So the test runs on the text after clean(), never before.
+	if out.ID == "" || out.SenderID == "" {
+		return message{}, dropBadID
+	}
+	switch {
 	case change == nil:
-	case change.GetType() == waE2E.ProtocolMessage_REVOKE && change.GetKey().GetID() != "":
+	case deletes:
 		out.Op, out.Kind = "delete", "system"
-		out.TargetID = clean(change.GetKey().GetID(), maxLabel)
-		out.ByAdmin = e.Info.Edit == types.EditAttributeAdminRevoke
+		// by_admin comes from the list of the group admins (relay.go). The
+		// attribute of the stanza is not proof.
+		if out.TargetID = clean(change.GetKey().GetID(), maxLabel); out.TargetID == "" {
+			return message{}, dropBadID
+		}
 		return out, keep
-	case change.GetType() == waE2E.ProtocolMessage_MESSAGE_EDIT && change.GetKey().GetID() != "":
+	case change.GetType() == waE2E.ProtocolMessage_MESSAGE_EDIT:
 		out.Op = "edit"
-		out.TargetID = clean(change.GetKey().GetID(), maxLabel)
+		if out.TargetID = clean(change.GetKey().GetID(), maxLabel); out.TargetID == "" {
+			return message{}, dropBadID
+		}
 		m = change.GetEditedMessage()
 	default:
 		return message{}, dropProtocol
@@ -115,7 +132,7 @@ func whereFrom(e *events.Message) drop {
 // phone, so only an address of the phone server counts.
 func phoneOf(addresses ...types.JID) string {
 	for _, a := range addresses {
-		if a.Server == types.DefaultUserServer {
+		if a.Server == types.DefaultUserServer && a.User != "" && strings.Trim(a.User, "0123456789") == "" {
 			return a.User
 		}
 	}
