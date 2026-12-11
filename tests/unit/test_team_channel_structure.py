@@ -121,6 +121,85 @@ def test_fo43c_a_policy_names_only_projects_and_crm() -> None:
     assert set(policy.APPS) == {"projects", "crm"}
 
 
+# ── FO-43c-2a: the park of a write (task 6099, done-when 7) ─────────────────
+
+def _function(path: Path, name: str) -> ast.AST:
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    return next(n for n in ast.walk(tree)
+                if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == name)
+
+
+def _call_name(node: ast.Call) -> str:
+    return getattr(node.func, "id", None) or getattr(node.func, "attr", None) or ""
+
+
+def _node_names(root: ast.AST) -> set[str]:
+    out: set[str] = set()
+    for node in ast.walk(root):
+        if isinstance(node, ast.Name):
+            out.add(node.id)
+        elif isinstance(node, ast.Attribute):
+            out.add(node.attr)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            out.update(a.name.rsplit(".", 1)[-1] for a in node.names)
+            if isinstance(node, ast.ImportFrom) and node.module:
+                out.add(node.module)
+    return out
+
+
+def test_fo43c2_the_park_is_the_one_quiet_capture_of_the_package() -> None:
+    """Done-when 7: inside ``gateway/team_channels/``, ``acts.park_act`` is
+    the one caller of ``create_personal_task(announce=False)``. A call with
+    ``announce=True`` may live only in ``settle.py`` (FO-43c-2b). A ``**``
+    expansion counts as a quiet call. Other code outside the package calls
+    the helper too, and this test does not scan it."""
+    quiet: list[tuple[str, str]] = []
+    loud: list[str] = []
+    for path in sorted(_PACKAGE.glob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for fn in ast.walk(tree):
+            if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            for node in ast.walk(fn):
+                if not (isinstance(node, ast.Call)
+                        and _call_name(node) == "create_personal_task"):
+                    continue
+                is_quiet = any(
+                    kw.arg is None or (kw.arg == "announce" and not (
+                        isinstance(kw.value, ast.Constant) and kw.value.value is True))
+                    for kw in node.keywords)
+                if is_quiet:
+                    quiet.append((path.name, fn.name))
+                else:
+                    loud.append(path.name)
+    assert quiet == [("acts.py", "park_act")]
+    assert set(loud) <= {"settle.py"}
+
+
+def test_fo43c2_the_tool_entry_makes_no_direct_write() -> None:
+    """Done-when 7: the tool entry and the park it calls never name
+    ``create_task_in``, ``_broker_write``, ``routes/actions`` or
+    ``resolve_session_access``. The write parks for the asker, and only."""
+    entry = _node_names(_function(_PACKAGE / "run_tools.py", "create_task_for_asker"))
+    park = _names(_PACKAGE / "acts.py")
+    for used in (entry, park):
+        for word in ("create_task_in", "_broker_write", "resolve_session_access",
+                     "gateway.routes.actions", "broker_write"):
+            assert word not in used, word
+        assert not any(n.startswith("gateway.routes.actions") for n in used)
+
+
+def test_fo43c2_the_answer_of_a_decision_gains_no_channel_import() -> None:
+    """Done-when 7: ``decisions.py`` imports nothing of the team channels,
+    and ``answer_decision`` names no channel. The settle runs outside the
+    answer (Q-B)."""
+    path = _GATEWAY / "routes" / "projects" / "decisions.py"
+    used = _names(path)
+    assert not any(n.startswith("gateway.team_channels") for n in used)
+    body = _node_names(_function(path, "answer_decision"))
+    assert not [n for n in body if "channel" in n.lower()]
+
+
 def test_ch_team_2a_nothing_registers_the_email_adapter_yet() -> None:
     """CH-TEAM-2a: no code of the gateway calls ``register_email_adapter``,
     and the module runs no call at import. The R8 fixture of
