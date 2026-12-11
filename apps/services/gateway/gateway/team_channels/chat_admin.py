@@ -29,7 +29,7 @@ from typing import Any
 from sqlalchemy import text
 
 from gateway.team_channels.chat_read import ReadableChannel
-from gateway.team_channels.ingest import _digits, sender_hashes
+from gateway.team_channels.ingest import _digits, label_key, sender_hashes
 from gateway.team_channels.store import _BOUND_ORG, TeamChannelError, _channel_uuid, _title
 
 
@@ -242,6 +242,23 @@ SELECT 1
    FOR NO KEY UPDATE
 """
 
+#: The labels and the insights of the group. Python picks the ones that name
+#: the person with ``ingest.label_key``, so SQL applies no second rule.
+_LABELS_SQL = f"""
+SELECT DISTINCT sender_label
+  FROM team_channel_messages
+ WHERE organization_id = {_BOUND_ORG}
+   AND channel_id = CAST(:cid AS uuid)
+   AND sender_label IS NOT NULL
+"""
+
+_INSIGHT_LABELS_SQL = f"""
+SELECT id::text AS id, label
+  FROM team_channel_insights
+ WHERE organization_id = {_BOUND_ORG}
+   AND channel_id = CAST(:cid AS uuid)
+"""
+
 #: The insights whose words name the person. The model can name a person in
 #: an item of another person's message. The insights of the messages that go
 #: go with them, by their key.
@@ -249,26 +266,46 @@ _FORGET_INSIGHTS_SQL = f"""
 DELETE FROM team_channel_insights
  WHERE organization_id = {_BOUND_ORG}
    AND channel_id = CAST(:cid AS uuid)
-   AND strpos(lower(label), lower(CAST(:named AS text))) > 0
+   AND id = ANY (CAST(:ids AS uuid[]))
 """
 
 _FORGET_MESSAGES_SQL = f"""
 DELETE FROM team_channel_messages
  WHERE organization_id = {_BOUND_ORG}
    AND channel_id = CAST(:cid AS uuid)
-   AND (lower(btrim(sender_label)) = lower(CAST(:label AS text))
+   AND (sender_label = ANY (CAST(:labels AS text[]))
         OR (CAST(:address AS text) IS NOT NULL
             AND sender_address = CAST(:address AS text)))
 """
 
+#: ``clock_timestamp()`` and not ``now()``: the time is read after the row
+#: lock, so it is later than each batch that the job read before the lock. A
+#: second remove of one person moves the time, so it stops a batch too.
 _FORGOTTEN_SQL = f"""
-INSERT INTO team_channel_forgotten_senders (organization_id, channel_id, sender_hash)
-SELECT c.organization_id, c.id, h.hash
+INSERT INTO team_channel_forgotten_senders
+       (organization_id, channel_id, sender_hash, forgotten_at)
+SELECT c.organization_id, c.id, h.hash, clock_timestamp()
   FROM team_channels c
  CROSS JOIN unnest(CAST(:hashes AS text[])) AS h (hash)
  WHERE c.organization_id = {_BOUND_ORG}
    AND c.id = CAST(:cid AS uuid)
-ON CONFLICT (organization_id, channel_id, sender_hash) DO NOTHING
+ON CONFLICT (organization_id, channel_id, sender_hash)
+DO UPDATE SET forgotten_at = EXCLUDED.forgotten_at
+"""
+
+#: The check of a batch of the insight job (§6.2). The row lock waits for a
+#: remove that runs. A remove after the read of the batch makes it stale.
+_BATCH_GOOD_SQL = f"""
+SELECT NOT EXISTS (
+       SELECT 1 FROM team_channel_forgotten_senders f
+        WHERE f.organization_id = c.organization_id
+          AND f.channel_id = c.id
+          AND f.forgotten_at >= CAST(:read_at AS timestamptz)) AS good
+  FROM team_channels c
+ WHERE c.organization_id = {_BOUND_ORG}
+   AND c.id = CAST(:cid AS uuid)
+   AND c.state = 'active'
+   FOR NO KEY UPDATE OF c
 """
 
 
@@ -278,21 +315,37 @@ async def forget_sender(
     """Remove each message of one person from *channel*, and keep the person
     out of each later import. Gives the count of the messages that went.
 
-    A message goes when its label is *label* (no case, no outer space), or
-    when *address* is given and the phone is its phone. An insight goes with
-    its message, and so does an insight whose label holds *label*. The caller
+    A message goes when its label has the ``label_key`` of *label*, or when
+    *address* is given and the phone is its phone. An insight goes with its
+    message, and so does an insight whose label holds that key. The caller
     checks the label and the address first. It runs in the caller's
     transaction. Raises ``no_channel`` for a group that went away.
     """
-    named = label.strip()
+    key = label_key(label)
     digits = _digits(address) if address else None
-    hashes = list(sender_hashes(named, digits))
+    hashes = list(sender_hashes(label, digits))
     if (await db.execute(text(_LOCK_SQL), {"cid": channel.id})).first() is None:
         raise TeamChannelError("no_channel", "the org holds no such active channel")
-    if len(named) >= MIN_NAMED:
-        await db.execute(text(_FORGET_INSIGHTS_SQL), {"cid": channel.id, "named": named})
+    cid = {"cid": channel.id}
+    if len(key) >= MIN_NAMED:
+        rows = (await db.execute(text(_INSIGHT_LABELS_SQL), cid)).all()
+        ids = [r.id for r in rows if key in label_key(r.label)]
+        if ids:
+            await db.execute(text(_FORGET_INSIGHTS_SQL), {**cid, "ids": ids})
+    labels = [r[0] for r in (await db.execute(text(_LABELS_SQL), cid)).all()
+              if key and label_key(r[0]) == key]
     gone = await db.execute(text(_FORGET_MESSAGES_SQL),
-                            {"cid": channel.id, "label": named, "address": digits})
+                            {**cid, "labels": labels, "address": digits})
     if hashes:
         await db.execute(text(_FORGOTTEN_SQL), {"cid": channel.id, "hashes": hashes})
     return int(gone.rowcount or 0)
+
+
+async def batch_still_good(db: Any, channel_id: str, read_at: Any) -> bool:
+    """Lock the row of the group for the write of one batch of the insight
+    job. False when the group is gone, or when an admin removed a person
+    after *read_at*, the database time of the read of the batch. The job then
+    writes nothing, and a later run reads the group again (§5.1)."""
+    row = (await db.execute(text(_BATCH_GOOD_SQL),
+                            {"cid": channel_id, "read_at": read_at})).first()
+    return bool(row is not None and row._mapping["good"])

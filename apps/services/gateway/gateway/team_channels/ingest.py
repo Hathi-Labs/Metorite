@@ -79,18 +79,26 @@ _MAX_TZ = 64
 _MAX_DIGITS = 20
 
 
+def label_key(label: str | None) -> str:
+    """The ONE rule that says two labels name one person (§5.1): the label as
+    the store cuts it, with no outer space of any kind, casefolded. "Strauß"
+    and "STRAUSS" are one key. Only Python computes it, so the delete, the
+    insight sweep and the hash cannot differ. An empty key names nobody."""
+    return (_opt(label, MAX_LABEL) or "").strip().casefold()
+
+
 def sender_hashes(label: str | None, address: str | None) -> tuple[str, ...]:
     """The hashes that name a sender in ``team_channel_forgotten_senders``.
 
-    The label is cut as the store cuts it, then stripped and casefolded. The
+    The label part is :func:`label_key`. The
     address is the digits of a phone, as :func:`_digits` gives them. Each part
     has its own prefix, so a label that is all digits never names a phone. The
     table holds a hash, so it holds no name and no phone that a person reads.
     """
     out: list[str] = []
-    name = _opt(label, MAX_LABEL)
-    if name and name.strip():
-        out.append(f"l:{name.strip().casefold()}")
+    name = label_key(label)
+    if name:
+        out.append(f"l:{name}")
     digits = _digits(address)
     if digits:
         out.append(f"a:{digits}")

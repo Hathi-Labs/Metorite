@@ -26,6 +26,7 @@ Fence: ``tests/unit/test_team_chats_insights_r8.py``.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy import text
@@ -67,6 +68,9 @@ class Batch:
     messages: tuple[ChatMessage, ...]
     context: tuple[ChatMessage, ...]
     open: tuple[OpenInsight, ...]
+    #: The database time of the read, under the row lock of the group. A
+    #: remove of a person after it makes the batch stale (§5.1).
+    read_at: datetime
 
 
 #: The kinds that the model sees. The cursor passes the others too.
@@ -183,6 +187,7 @@ async def read_batch(db: Any, channel_id: str) -> Batch | None:
     if group is None:
         return None
     member, tz, was = group
+    read_at = (await db.execute(text("SELECT clock_timestamp()"))).scalar_one()
     # The top is safe as a cursor. Every insert of a message holds the row lock
     # of its group (``ingest._OPEN_SQL``), and _GROUP_SQL holds it here. So no
     # import is open that could commit a lower ``seq`` after this read.
@@ -206,4 +211,5 @@ async def read_batch(db: Any, channel_id: str) -> Batch | None:
         messages=tuple(chat_messages._message(r) for r in rows),
         context=tuple(chat_messages._message(r) for r in reversed(context)),
         open=tuple(OpenInsight(str(r._mapping["insight_id"]), r._mapping["insight_kind"],
-                               r._mapping["label"], chat_messages._message(r)) for r in held))
+                               r._mapping["label"], chat_messages._message(r)) for r in held),
+        read_at=read_at)

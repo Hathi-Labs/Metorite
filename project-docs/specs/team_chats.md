@@ -200,10 +200,10 @@ A person in a group can ask that their messages be deleted (right of erasure). T
 
 - **Who.** A member who holds `admin:access:manage` and who reads the group (§4). An admin who is not a reader gets the bytes of an unknown id. Such an admin must not learn who writes in the group. An admin may name themselves first, and that leaves an audit row.
 - **The list.** `POST /team-chats/{id}/senders` gives each person who wrote in the group, with a count, most messages first, 500 at most. A notice of the group is not a person. It is a POST, so no name stands in a URL. It is a read.
-- **The remove.** `POST /team-chats/{id}/forget-sender` deletes each message whose label is the label, without case and outer spaces. When the request gives a phone, it also deletes each message of that phone.
+- **The remove.** `POST /team-chats/{id}/forget-sender` deletes each message whose label is the label, without case and outer spaces. One rule in Python (`ingest.label_key`) decides this for the delete, the insights and the hash. When the request gives a phone, it also deletes each message of that phone.
 - **The insights.** An insight goes with its message (D-TCH-9). An insight of the group whose label holds the label also goes. The model can name a person in an item of another person's message. A label of fewer than 3 characters removes no insight by its words.
 - **It stays out.** The store keeps the hash of the label and of the phone (§3). `ingest_messages` skips each later message of that label or that phone, and counts it as `skipped`. So a later file and the live source of rung 3 do not bring the messages back.
-- **The order.** The remove locks the row of the group, as an import does. So an import that runs ends first, and the next one reads the new hashes.
+- **The order.** The remove locks the row of the group, as an import does. So an import that runs ends first, and the next one reads the new hashes. The insight job writes a batch under the same lock. A batch that it read before a remove writes nothing, and a later run reads the group again.
 - **No name in a record.** The answer gives the count only. The audit row holds the id of the group and the count, and never the name or the phone. An admin who does not read the group reads the audit log. No log line and no refusal holds a name or a phone.
 - **The page.** This slice adds no button. A later slice adds it, with its row in `acb_skills/chat_parity.py`.
 

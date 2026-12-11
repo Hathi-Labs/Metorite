@@ -34,17 +34,20 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
+from acb_auth import console_resolve
+from acb_common.db import tenant_session
 
 pytest.importorskip("sqlalchemy")
 pytest.importorskip("gateway.routes.team_chats", reason="gateway not installed")
 
 from gateway.team_channels import chat_admin, ingest
+from gateway.team_channels.chat_read import readable_channels
 from gateway.team_channels.ingest import sender_hashes
 from sqlalchemy import text
 
@@ -53,6 +56,13 @@ from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _DB_GATE,
     app_engine,
     promoted,
+)
+from tests.unit.test_team_chats_insights_r8 import (  # noqa: F401 - the fixture too
+    _imported,
+    _item,
+    _items,
+    _tick,
+    console,
 )
 from tests.unit.test_team_chats_routes_r8 import (  # noqa: F401 - the fixtures too
     MISSING,
@@ -67,9 +77,12 @@ from tests.unit.test_team_chats_routes_r8 import (  # noqa: F401 - the fixtures 
     _count,
     _email,
     _export,
+    _fill,
+    _group,
     _http,
     _later,
     _leaks,
+    _msg,
     _noon,
     _rows,
     logs,
@@ -352,3 +365,91 @@ async def test_the_audit_row_and_the_logs_hold_no_name(ns, logs) -> None:  # noq
     assert "team_chats.ingested" in shown and '"forgotten": 4' in shown
     assert not _leaks(shown), shown
     assert not _leaks(json.dumps([repr(e) for e in ns.audit]))
+
+
+# ── R8: one label rule on each side ─────────────────────────────────────────
+
+@_DB_GATE
+async def test_one_label_rule_for_the_delete_and_the_hash(ns) -> None:  # noqa: F811
+    """``ß`` casefolds to ``ss``, and a no-break space or a tab is outer space.
+    Postgres ``lower`` and ``btrim`` agree with neither, so only Python decides."""
+    chat = await _group(ns, "admin")
+    t = _noon(2)
+    await _fill(ns, chat, [_msg("s1", t, sender_label="Strauß"),
+                           _msg("d1", t, sender_label="Dana\u00a0"),
+                           _msg("e1", t, sender_label="Eve\t"),
+                           _msg("o1", t, sender_label=OTHER)])
+    for asked, gone in (("STRAUSS", 1), (" dana ", 1), ("eve", 1)):
+        r = await _forget(ns, "admin", chat, {"sender": asked})
+        assert (r.status_code, r.json()) == (200, {"removed": gone}), asked
+    assert [lab for (lab,) in _rows(ns.p, ns.a, f"SELECT sender_label FROM {_MESSAGES}")] == [
+        OTHER]
+    # The same people under another form stay out of a later import.
+    t2 = _noon(1)
+    await _fill(ns, chat, [_msg("s2", t2, sender_label="strauss"),
+                           _msg("d2", t2, sender_label="DANA"),
+                           _msg("e2", t2, sender_label="Eve"),
+                           _msg("o2", t2, sender_label=OTHER)])
+    assert _count(ns, _MESSAGES) == 2 and _of(ns, OTHER) == 2
+
+
+# ── R8: a remove during a call of the insight job ───────────────────────────
+
+
+@_DB_GATE
+async def test_a_remove_during_the_model_call_makes_the_batch_stale(
+        ns, console, monkeypatch) -> None:  # noqa: F811
+    """The job reads a batch, and calls the model with no session open. An
+    admin removes Arun in that time. The answer names Arun on Ben's message.
+    The batch writes nothing, the cursor stays, and the next run reads the
+    group again with no message of Arun."""
+    chat = await _group(ns, "asha", "admin")
+    at = datetime.now(UTC).replace(microsecond=0) - timedelta(hours=5)
+    await _fill(ns, chat, [_msg("a0", at, "I will call the buyer", sender_label=SECRET_NAME),
+                           _msg("b0", at + timedelta(seconds=1), "I will send the bill",
+                                sender_label=OTHER)])
+    _imported(ns, chat, "admin")
+    removed: list[int] = []
+
+    async def forget_first(payload: dict[str, Any], **attribution: Any) -> Any:
+        if not removed:
+            async with tenant_session(ns.a) as db:
+                (channel,) = await readable_channels(db, _email("admin"))
+                removed.append(await chat_admin.forget_sender(db, channel, SECRET_NAME, None))
+        return await console(payload, **attribution)
+
+    monkeypatch.setattr(console_resolve, "chat_completion_on_console", forget_first)
+    console.reply = lambda: _items(_item(2, label=f"Ben will call {SECRET_NAME}"),
+                                   _item(1, label="Will call the buyer"))
+    assert await _tick(ns) == {"done": 1}
+    assert removed == [1] and len(console.calls) == 1
+    assert _count(ns, _INSIGHTS) == 0
+    assert _rows(ns.p, ns.a, "SELECT insight_seq FROM team_channels "
+                             "WHERE id = CAST(:c AS uuid)", c=chat) == [(None,)]
+    # The next run reads the group again. Arun's message is gone from it.
+    console.reply = lambda: _items(_item(1, label="Ben will send the bill"))
+    assert await _tick(ns) == {"done": 1}
+    assert len(console.calls) == 2
+    second = console.prompts()[1]
+    assert "I will call the buyer" not in second and SECRET_NAME not in second
+    assert [lab for (lab,) in _rows(ns.p, ns.a, f"SELECT label FROM {_INSIGHTS}")] == [
+        "Ben will send the bill"]
+
+
+@_DB_GATE
+async def test_a_second_remove_of_one_person_makes_a_batch_stale_too(ns) -> None:  # noqa: F811
+    """The second remove moves ``forgotten_at``, so a batch read between the
+    two removes is stale. A batch read after the last remove is good."""
+    chat = await _chat(ns)
+    assert (await _forget(ns, "admin", chat, {"sender": SECRET_NAME})).status_code == 200
+    async with _as(ns) as db:
+        between = (await db.execute(text("SELECT clock_timestamp()"))).scalar_one()
+    async with _as(ns) as db:
+        assert await chat_admin.batch_still_good(db, chat, between) is True
+    assert (await _forget(ns, "admin", chat, {"sender": SECRET_NAME})).json() == {"removed": 0}
+    async with _as(ns) as db:
+        assert await chat_admin.batch_still_good(db, chat, between) is False
+        after = (await db.execute(text("SELECT clock_timestamp()"))).scalar_one()
+    async with _as(ns) as db:
+        assert await chat_admin.batch_still_good(db, chat, after) is True
+    assert _count(ns, _FORGOTTEN) == 1
