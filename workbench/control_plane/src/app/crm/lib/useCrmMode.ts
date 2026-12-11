@@ -272,6 +272,14 @@ export function useFunnelFlag(enabled: boolean): boolean {
 }
 
 /**
+ * CRX 5c (task 6113): true when this Native CRM gets the flow charts (`flow` of
+ * `GET /crm/mode`, behind `CRM_FLOW_ORGS`). Each route checks the flag again.
+ */
+export function useFlowFlag(enabled: boolean): boolean {
+  return useModeBody(enabled)?.flow === true;
+}
+
+/**
  * CRX 5a (task 6105): true when this Native CRM shows the journey strip of a
  * record (`journey` of `GET /crm/mode`, behind `CRM_JOURNEY_STRIP_ORGS`). The same
  * one read as the labels. The route checks the flag again.

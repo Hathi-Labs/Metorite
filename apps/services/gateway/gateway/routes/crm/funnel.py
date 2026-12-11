@@ -762,6 +762,7 @@ def _half_ctes(half: _Half, records: str, *, base: int, mine: str, extra: str = 
         f"COALESCE(ti.step, tn.step, {_STRAY}) AS to_step, "
         "COALESCE(ti.exact, tn.exact, false) AS to_exact, "
         "COALESCE(ti.name, tn.name, c.to_status) AS to_name, "
+        "COALESCE(ti.id, tn.id) AS to_id, COALESCE(fi.id, fn.id) AS from_id, "
         "CASE WHEN c.from_status IS NOT NULL OR c.from_status_id IS NOT NULL "
         f"THEN COALESCE(fi.step, fn.step, {_STRAY}) END AS from_step, "
         "COALESCE(fi.name, fn.name, c.from_status) AS from_name, "

@@ -765,6 +765,16 @@ list filters and the read of the saved views ask it on each call. A reload
 applies a change. A name in the list spends nothing, so the flip is
 `enforcement-flip`.
 
+`CRM_FLOW_ORGS` turns on the flow chart and the cumulative flow of the CRM
+(`crm_complete.md` §7a, slice 5c). For each listed org, the two charts show under
+the funnel of the Reports tab. `*` lists every org, and the default is empty.
+Empty gives 404 on the routes, and `GET /crm/mode` leaves out `flow`. The flag acts
+only where `CRM_FUNNEL_ORGS` names the org too.
+
+Its one reader is `gateway.routes.crm.flags.flow_allowed`. Each request asks it,
+so a reload applies a change. The routes only read, so the flip is
+`enforcement-flip`.
+
 `CRM_FORMS_ORGS` turns on the web forms of a Native CRM (`crm_conversational.md`
 CRM-M10, CRM-FORMS S2). For each listed org, the `/crm/forms` routes list, save,
 publish, pause, close and delete forms. `*` lists every org, and the default is

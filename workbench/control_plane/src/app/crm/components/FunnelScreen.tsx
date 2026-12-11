@@ -24,6 +24,7 @@ import SelectButton from "@/components/ui/SelectButton";
 import { SkeletonRows } from "@/components/ui/Skeleton";
 import { Switch } from "@/components/ui/Switch";
 import { CrmError, getFunnelDropped, getFunnelV2 } from "../lib/api";
+import FlowScreen from "./FlowScreen";
 import { pushOnPlainClick } from "../lib/history";
 import {
   ANYONE,
@@ -66,12 +67,15 @@ export default function FunnelScreen({
   pipelines,
   pipelineId,
   reloadToken = 0,
+  flow = false,
 }: {
   pipelines: DealPipeline[] | null;
   /** The pipeline at the top of the Reports tab, or null for all of them. */
   pipelineId: string | null;
   /** One more for each press of Refresh. It reads the funnel again. */
   reloadToken?: number;
+  /** CRX 5c: the flow charts under the funnel, with its choices. For an org on `CRM_FLOW_ORGS`. */
+  flow?: boolean;
 }) {
   const { pipelines: leadPipelines, loading: leadsLoading } = useLeadPipelines(true);
   const owners = useOwners(true);
@@ -224,6 +228,7 @@ export default function FunnelScreen({
   );
 
   return (
+    <>
     <section
       className="rounded-xl border border-border bg-card p-4 sm:p-5"
       data-crm-funnel=""
@@ -277,6 +282,11 @@ export default function FunnelScreen({
         )}
       </div>
     </section>
+    {/* The first answer of the funnel gives the zone of a day, so the charts wait for it. */}
+    {flow && choice && query && !leadsLoading && (read.state === "ready" || (read.state === "error" && !read.mirror)) ? (
+      <FlowScreen query={query} queryKey={queryKey} />
+    ) : null}
+    </>
   );
 }
 

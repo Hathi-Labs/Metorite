@@ -189,7 +189,7 @@ import {
   useFieldDefs,
   useFieldLayout,
   useModulesFlag,
-  useFunnelFlag,
+  useFlowFlag, useFunnelFlag,
   useJourneyFlag,
   useOwners,
   useLeadPipelines,
@@ -282,6 +282,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   const modulesFlag = useModulesFlag(ctx.mode === "native");
   // CRX 4d (task 6059): the Funnel screen of the Reports tab. Native and `CRM_FUNNEL_ORGS` on.
   const funnelFlag = useFunnelFlag(ctx.mode === "native");
+  // CRX 5c (task 6113): the flow charts under the funnel. Native and `CRM_FLOW_ORGS` on.
+  const flowFlag = useFlowFlag(ctx.mode === "native");
   // CRX 5a (task 6105): the journey strip on a lead and a deal. The server says it for a
   // Native CRM on `CRM_JOURNEY_STRIP_ORGS` only, so `ctx.mode` adds nothing (see `labels`).
   const journeyFlag = useJourneyFlag(true);
@@ -1502,7 +1504,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                 go(selectPipeline(view, id));
               }}
               notice={reportNotice}
-              funnelScreen={funnelFlag ? <FunnelScreen pipelines={pipelines} pipelineId={reportPipeline} reloadToken={funnelReload} /> : null}
+              funnelScreen={funnelFlag ? <FunnelScreen pipelines={pipelines} pipelineId={reportPipeline} reloadToken={funnelReload} flow={flowFlag} /> : null}
             />
           ) : view.tab === "forms" ? (
             // CRM-FORMS-UI (task 4934): its own loads and writes, through `FormsApi`.

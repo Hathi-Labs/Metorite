@@ -426,6 +426,7 @@
       "tests/unit/test_crm_change_history.py",
       "tests/unit/test_crm_consent_r8.py",
       "tests/unit/test_crm_events_r8.py",
+      "tests/unit/test_crm_flow_r8.py",
       "tests/unit/test_crm_form_again_r8.py",
       "tests/unit/test_crm_form_bell_r8.py",
       "tests/unit/test_crm_form_landing_r8.py",

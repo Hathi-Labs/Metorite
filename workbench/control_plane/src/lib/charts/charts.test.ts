@@ -77,6 +77,34 @@ const SPECS: Record<string, Record<string, unknown>> = {
   gantt: { title: "Plan", today: "2026-10-11", rows: [{ label: "Design", start: "2026-09-01", end: "2026-09-20", progress: 100, status: "green" }] },
 };
 
+describe("the app kinds", () => {
+  const flow = { type: "sankey", columns: ["Source", "Outcome"],
+    nodes: [{ label: "Web", value: 3, column: 0, slot: 0 }, { label: "None", value: 1, column: 0 }, { label: "Won {x}", value: 4, column: 1 }],
+    links: [[0, 2, 3], [1, 2, 1]] };
+  it("draws a sankey, and the AI is not told about it", async () => {
+    expect(Object.keys(KINDS)).not.toContain("sankey");
+    const png = renderPng(flow) as Uint8Array;
+    expect(png.length).toBeGreaterThan(1000);
+    const s = chartOption(flow).option.series[0];
+    expect(s.links.map((l: { source: string; target: string; value: number }) => [l.source, l.target, l.value])).toEqual([["0", "2", 3], ["1", "2", 1]]);
+    expect(s.links[0].lineStyle.color).toBe(theme("dark").series[0]);
+    expect(s.label.formatter({ dataIndex: 2 })).toBe("Won  x  4");
+    expect(s.tooltip.formatter({ dataType: "edge", dataIndex: 0 })).toBe("Web \u2192 Won {x}: 3");
+  });
+  it("refuses a band that goes back, and one of nothing", () => {
+    for (const links of [[[2, 0, 1]], [[0, 9, 1]], [[0, 1, 1]], [[0, 2, 0]]]) {
+      expect(() => chartOption({ ...flow, links })).toThrow(ChartSpecError);
+    }
+    expect(() => chartOption({ ...flow, nodes: [{ ...flow.nodes[0], slot: 99 }, flow.nodes[2]] })).toThrow(/palette/);
+  });
+  it("draws an area with the colours of its screen, straight, with no legend of its own", () => {
+    const { option } = chartOption({ type: "area", labels: ["a", "b"], slots: [2, 0], series: [{ name: "x", values: [1, 2] }, { name: "y", values: [0, 1] }] });
+    expect(option.series.map((s: { itemStyle: { color: string } }) => s.itemStyle.color)).toEqual([theme("dark").series[2], theme("dark").series[0]]);
+    expect([option.series[0].smooth, option.legend]).toEqual([false, undefined]);
+    expect(() => chartOption({ type: "area", labels: ["a"], slots: [1], series: [{ name: "x", values: [1] }, { name: "y", values: [1] }] })).toThrow(/one value per series/);
+  });
+});
+
 describe("wac10f-every-kind-draws", () => {
   it("covers every kind the AI is told about", () => {
     expect(Object.keys(SPECS).sort()).toEqual(Object.keys(KINDS).sort());

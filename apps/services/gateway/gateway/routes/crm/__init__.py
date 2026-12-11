@@ -88,6 +88,11 @@ migration; the weighted-₹ expression it shares with ``pipeline`` lives in
 pipeline came, and where they dropped off. Read only. Its module docstring
 holds the rules of the numbers. An org outside ``CRM_FUNNEL_ORGS`` gets 404.
 
+``flow.py`` is CRX rung 5c (task 6113, ``crm_complete.md`` §7a) — ``GET
+/crm/reports/flow`` and ``/crm/reports/cumulative``, with their ``/records``: the
+flow chart and the cumulative flow. Read only. Its module docstring holds the
+rules of the numbers. An org outside ``CRM_FLOW_ORGS`` gets 404.
+
 ``journey.py`` is CRX rung 5a (task 6105, ``crm_complete.md`` §7a) — ``GET
 /crm/leads/{id}/journey`` and the one of a deal: the stages that one record went
 through, with the time in each. Read only. Its module docstring holds the rules.
@@ -258,6 +263,7 @@ from gateway.routes.crm import form_pictures as _form_pictures  # noqa: F401
 from gateway.routes.crm import form_preview as _form_preview  # noqa: F401
 from gateway.routes.crm import form_test as _form_test  # noqa: F401
 from gateway.routes.crm import forms as _forms  # noqa: F401
+from gateway.routes.crm import flow as _flow  # noqa: F401
 from gateway.routes.crm import funnel as _funnel  # noqa: F401
 from gateway.routes.crm import home as _home  # noqa: F401
 from gateway.routes.crm import import_zoho as _import_zoho  # noqa: F401

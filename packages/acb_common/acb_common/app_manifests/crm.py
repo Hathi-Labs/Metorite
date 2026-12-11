@@ -185,6 +185,11 @@ _FUNNEL = (
     "The screen opens it. The chat tool crm_funnel says the numbers of the funnel and "
     "reads no record of a drop."
 )
+#: CRX 5c (task 6113): the dark flow charts, behind CRM_FLOW_ORGS.
+_FLOW = (
+    "CRX 5c: the dark flow chart and the cumulative flow, for the Reports tab (crm_complete.md "
+    "§7a). The chat says the numbers of the same cohort through crm_funnel."
+)
 #: CRX 5a (task 6105): the dark journey strip, behind CRM_JOURNEY_STRIP_ORGS.
 _JOURNEY = (
     "CRX 5a: the dark journey of one record, for the strip on its page (crm_complete.md "
@@ -387,6 +392,11 @@ CRM = App(
         # It is not on the sandbox door: that list is pinned by hand (agent_sandbox.md §12.2).
         Route("GET", "/crm/reports/funnel/v2", "crm_funnel", "A", off_door=_DOOR_READ),
         Route("GET", "/crm/reports/funnel/v2/dropped", "", "X", reason=_FUNNEL),
+        # CRX 5c (task 6113), dark behind CRM_FLOW_ORGS.
+        Route("GET", "/crm/reports/flow", "", "X", reason=_FLOW),
+        Route("GET", "/crm/reports/flow/records", "", "X", reason=_FLOW),
+        Route("GET", "/crm/reports/cumulative", "", "X", reason=_FLOW),
+        Route("GET", "/crm/reports/cumulative/records", "", "X", reason=_FLOW),
         # AH-4 (task 5135, navigation_shell.md §4.6.9a rule 10): the CRM Home
         # read. The chat reads it through the `home` kind of crm_report.
         Route("GET", "/crm/home", "crm_report", "A", off_door=_DOOR_READ),

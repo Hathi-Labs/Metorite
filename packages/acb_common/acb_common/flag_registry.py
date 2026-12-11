@@ -1237,6 +1237,17 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_crm_journey_log_r8.py.
     crm_journey_log_orgs: str = ""
 
+    # `crm_flow_orgs` (CRX rung 5c, task 6113, 2026-12-11) lists the organization
+    # ids whose CRM shows the flow chart and the cumulative flow under the funnel
+    # (`crm_complete.md` §7a, 5c), in the grammar of `crm_orgs`. Default empty
+    # means NO organization: `GET /crm/reports/flow`, `/crm/reports/cumulative`
+    # and their `/records` answer 404, and `GET /crm/mode` leaves out `flow`. It
+    # acts only where `crm_funnel_orgs` names the org too. The one reader is
+    # `gateway.routes.crm.flags.flow_allowed`. A `*_ORGS` key, so a SIGHUP reload
+    # applies it (`docs/flag_reload.md`). The routes read only, so a flip on a box
+    # is gate `enforcement-flip`. Fence: tests/unit/test_crm_flow_r8.py.
+    crm_flow_orgs: str = ""
+
     # `crm_journey_strip_orgs` (CRX rung 5a, task 6105, 2026-12-11) lists the
     # organization ids whose CRM shows the journey strip of a lead and of a deal
     # (`crm_complete.md` §7a, 5a), in the grammar of `crm_orgs`. Default empty

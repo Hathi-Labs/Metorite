@@ -35,6 +35,14 @@ export const KINDS = {
   gantt: 'rows: [{label, start, end, progress, status}], today',
 };
 
+/**
+ * The kinds that a SCREEN of the app draws, and that the AI is not told about:
+ * their data is the answer of a route, and no model writes it.
+ */
+export const APP_KINDS = {
+  sankey: 'nodes: [{label, value, column, slot?}], links: [[from, to, n]], columns: [head]',
+};
+
 const LIMITS = { labels: 31, series: 6, points: 400, rows: 15, cells: 400, days: 400, text: 60, title: 90 };
 
 // ── The checks ──────────────────────────────────────────────────────────────
@@ -75,9 +83,9 @@ function labels(spec, key = "labels") {
 }
 
 /** `values` or `series`, as a list of named series of the labels' length. */
-function series(spec, n, { min = 1 } = {}) {
+function series(spec, n, { min = 1, max = LIMITS.series } = {}) {
   if (spec.series !== undefined) {
-    const ss = list(spec.series, "series", { min, max: LIMITS.series });
+    const ss = list(spec.series, "series", { min, max });
     return ss.map((s, i) => {
       if (!s || typeof s !== "object") fail(`"series[${i}]" must be {name, values}`);
       return { name: text(s.name ?? `Series ${i + 1}`, `series[${i}].name`, 24), values: nums(s.values, `series[${i}].values`, n) };
@@ -208,6 +216,13 @@ const valueLabel = (c, formatter, extra = {}) => ({
   show: true, color: c.t.fg, fontSize: c.u(26), fontWeight: 600, fontFamily: c.t.font, formatter, ...extra,
 });
 
+/** The colour of one place in the palette of a chart. */
+function slotColour(c, v, what) {
+  const i = num(v, what);
+  if (!Number.isInteger(i) || !c.t.series[i]) fail(`"${what}" must be a place in the palette, 0 to ${c.t.series.length - 1}`);
+  return c.t.series[i];
+}
+
 function tones(c, spec, n) {
   if (spec.tones === undefined) return null;
   return list(spec.tones, "tones", { max: n }).map((w) => tone(c.t, w));
@@ -265,18 +280,26 @@ const BUILD = {
 
   area(spec, opts, c) {
     const ls = labels(spec);
-    const ss = series(spec, ls.length, { min: 2 });
+    // `slots` (a screen of the app): the colour of each series, by its place in
+    // the palette, so the legend of the screen and the chart agree. Then the
+    // bands are straight, with a line between two, as each point is a count.
+    const slots = spec.slots === undefined ? null
+      : list(spec.slots, "slots", { max: c.t.series.length }).map((x, i) => slotColour(c, x, `slots[${i}]`));
+    const ss = series(spec, ls.length, { min: slots ? 1 : 2, max: slots ? c.t.series.length : LIMITS.series });
+    if (slots && slots.length !== ss.length) fail('"slots" must have one value per series');
     if (ss.some((s) => s.values.some((v) => v < 0))) fail("a stacked area takes no negative value. Use a line");
     const tn = spec.tones !== undefined ? list(spec.tones, "tones", { max: ss.length }).map((w) => tone(c.t, w)) : [];
     const o = base(spec, opts, c);
     o.xAxis = categoryAxis(c, ls, { boundaryGap: false });
     o.yAxis = valueAxis(c);
     o.series = ss.map((s, i) => ({
-      type: "line", name: s.name, data: s.values, smooth: 0.4, symbol: "none", stack: "all",
-      lineStyle: { width: 0 }, areaStyle: { color: alpha(tn[i] ?? c.t.series[i], 0.85) },
-      itemStyle: { color: tn[i] ?? c.t.series[i] },
+      type: "line", name: s.name, data: s.values, smooth: slots ? false : 0.4, symbol: "none", stack: "all",
+      lineStyle: slots ? { width: c.u(4), color: c.t.card } : { width: 0 },
+      areaStyle: { color: alpha(slots?.[i] ?? tn[i] ?? c.t.series[i], 0.85) },
+      itemStyle: { color: slots?.[i] ?? tn[i] ?? c.t.series[i] },
     }));
-    o.legend = legend(c); o.grid.bottom = c.u(110);
+    if (slots) o.grid.right = c.u(40);
+    else { o.legend = legend(c); o.grid.bottom = c.u(110); }
     return { o, h: c.top + BODY };
   },
 
@@ -511,6 +534,55 @@ const BUILD = {
       data: ls.map((name, i) => ({ name, value: vs[i], itemStyle: { color: c.t.series[i % c.t.series.length] } })),
     }];
     return { o, h: Math.max(620, c.top + 110 + ls.length * 90) };
+  },
+
+  /** Where a set of records went, column by column (an app kind). */
+  sankey(spec, opts, c) {
+    const heads = list(spec.columns ?? [], "columns", { min: 0, max: 4 }).map((h, i) => text(h, `columns[${i}]`, 24));
+    const nodes = list(spec.nodes, "nodes", { min: 2, max: 24 }).map((n, i) => ({
+      label: text(n?.label, `nodes[${i}].label`, 40), value: num(n?.value, `nodes[${i}].value`),
+      column: num(n?.column, `nodes[${i}].column`),
+      color: n?.slot === undefined ? c.t.faint : slotColour(c, n.slot, `nodes[${i}].slot`) }));
+    const links = list(spec.links, "links", { max: 60 }).map((l, i) => {
+      const [from, to, value] = list(l, `links[${i}]`, { min: 3, max: 3 }).map((v, j) => num(v, `links[${i}][${j}]`));
+      if (!nodes[from] || !nodes[to] || nodes[from].column >= nodes[to].column) fail(`"links[${i}]" must go from a node to one of a later column`);
+      if (value <= 0) fail(`"links[${i}][2]" must be above zero`);
+      return { from, to, value };
+    });
+    const last = Math.max(...nodes.map((n) => n.column));
+    const o = base(spec, opts, c);
+    const head = heads.length ? 44 : 0;
+    const wide = (c.wu - 112) / Math.max(1, last);
+    o.series = [{
+      type: "sankey", left: c.u(56), right: c.u(56), top: c.u(c.top + head), bottom: c.u(48),
+      nodeWidth: c.u(28), nodeGap: c.u(36), nodeAlign: "left", draggable: false,
+      // The order of the spec is the order on screen: the screen says it in its table too.
+      layoutIterations: 0,
+      emphasis: { focus: "adjacency" },
+      data: nodes.map((n, i) => ({
+        name: String(i), depth: n.column, itemStyle: { color: n.color, borderWidth: 0 },
+        label: { position: n.column === last ? "left" : "right" },
+      })),
+      links: links.map((l) => ({ source: String(l.from), target: String(l.to), value: l.value,
+        lineStyle: { color: nodes[l.from].color } })),
+      lineStyle: { opacity: 0.32, curveness: 0.5 },
+      label: { show: true, color: c.t.fg, fontFamily: c.t.font, fontSize: c.u(25), width: c.u(wide * 0.86), overflow: "truncate",
+        // A label stands on the bands, so it has an edge of the card's colour.
+        textBorderColor: c.t.card, textBorderWidth: 3,
+        formatter: ({ dataIndex }) => `${plain(nodes[dataIndex].label)} ${c.label(nodes[dataIndex].value)}` },
+      tooltip: { formatter: (p) => {
+        if (p.dataType !== "edge") return `${nodes[p.dataIndex].label}: ${c.label(nodes[p.dataIndex].value)}`;
+        const l = links[p.dataIndex];
+        return `${nodes[l.from].label} \u2192 ${nodes[l.to].label}: ${c.label(l.value)}`;
+      } },
+    }];
+    o.graphic.push(...heads.map((h, i) => ({
+      type: "text", top: c.u(c.top - 12),
+      ...(i === 0 ? { left: c.u(56) } : i === last ? { right: c.u(56) } : { left: "center" }),
+      style: { text: h, fill: c.t.muted, fontSize: c.u(24), fontFamily: c.t.font },
+    })));
+    const most = Math.max(...heads.map((_h, i) => nodes.filter((n) => n.column === i).length), 3);
+    return { o, h: c.top + head + 48 + Math.max(440, most * 88) };
   },
 
   calendar(spec, opts, c) {
