@@ -719,7 +719,7 @@ after two spec audits. The one bell is the shell bell: `ShellBell.tsx` reads
    `REMINDER_KINDS` move from `feed.py` into `needs.py`, because `feed.py`
    imports `needs.py`. `feed.py` does not re-export them. The PR updates the
    importers: `test_reminder_loop.py` (`:236-240`, and the calls to
-   `feed._reminders` at `:527, :712, :749`), `test_feed_fold_fingerprint.py`
+   `feed._reminders` at `:527, :707, :749`), `test_feed_fold_fingerprint.py`
    (`:144, :150`) and `test_reach_loop.py` (`:1162, :1263`). The check at
    `test_reminder_loop.py:236-240` now asserts `needs` True and `gated` False.
 7. **Member-visible changes (intended).**
