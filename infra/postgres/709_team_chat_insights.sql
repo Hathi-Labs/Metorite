@@ -1,5 +1,5 @@
 -- ============================================================================
--- 705_team_chat_insights.sql: what happened in a team chat (TC-5a, task 6077).
+-- 709_team_chat_insights.sql: what happened in a team chat (TC-5a, task 6077).
 --
 -- What:
 --   1. `team_channels.insight_seq` and `.insight_tries`: how far the job read
