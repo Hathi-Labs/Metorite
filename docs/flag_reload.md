@@ -473,6 +473,10 @@ Approve of a parked plain card approves the same card once in the next run.
 the card gate each ask it. So a reload applies at once, and an org that leaves
 the list uses no grant. A flip stays OWNER-GATE (`enforcement-flip`).
 
+It is also the kill switch of a late "Build it" in AI Studio (task 6012,
+`ai_studio_rows/G16.md`). That has no flag of its own. An org that leaves the
+list sees the plan card again after each late answer, as before.
+
 `CHAT_MOVE_OFFER_ORGS` turns on the offer line of a new request
 (`chat_organization.md` §7.4, CO-19b). For each listed org, the chat shows
 "Looks like a new request · Start it in a new chat" above the message box. A
@@ -966,6 +970,24 @@ Its one reader is `gateway.routes.crm.flags.mirror_age_allowed`.
 `GET /crm/sync/mirror-age` asks it, and the tools ask it through
 `crm_tools.mirror_age_on`. A reload applies a change. A name in the list
 spends nothing, so the flip is `enforcement-flip`.
+
+`CRM_MIRROR_HISTORY_ORGS` opens the read of the old Zoho history of one Mirror
+CRM (`docs/crm_zoho_history.md` §6). It holds organization ids, and `*` counts for
+nothing. The default is empty, and then the command refuses. It needs
+`CRM_MIRROR_JOURNEY_ORGS` too. Its one reader is
+`gateway.routes.crm.flags.mirror_history_allowed`.
+
+⚠️ A run spends the Zoho API credits of the customer. So the flip is the owner's,
+for one customer at a time. `enforcement-flip` does not cover it.
+
+`CRM_MIRROR_JOURNEY_ORGS` makes the Zoho sync keep the stage moves of the leads and
+deals of a Mirror CRM (`crm_complete.md` §13, slice 7a). `*` lists every org, and
+the default is empty. Empty writes no move. No screen shows the moves yet. A flip
+back deletes nothing, and the sync writes no more moves.
+
+Its one reader is `gateway.routes.crm.flags.mirror_journey_allowed`. The sync asks
+it for each lead and deal, so a reload applies a change. A name in the list spends
+nothing, so the flip is `enforcement-flip`.
 
 `CRM_MODULES_ORGS` lets a CRM admin make a module of the company
 (`crm_conversational.md` CRM-M10, CRX-1a). For each listed org,

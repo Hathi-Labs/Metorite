@@ -320,3 +320,7 @@ export function removeWords(count: number): string {
   if (count === 0) return "This removes the group. It cannot be undone.";
   return `This erases ${messageCount(count)}. It cannot be undone.`;
 }
+
+/** The cost of What happened. The dialog says it before a person adds a group (TC-L5, task 6165). */
+export const CREDITS_LINE =
+  "Mira reads new messages to find what happened in the group. This uses your company's AI credits.";

@@ -70,6 +70,9 @@ describe("navStep", () => {
     };
     const matches = (node: Fake, selector: string) =>
       selector.split(",").some((part) => {
+        // A class selector (`.monaco-editor`, read by isTypingTarget, task 5564).
+        const cls = part.trim().match(/^\.([\w-]+)$/);
+        if (cls) return (node.attrs.class ?? "").split(/\s+/).includes(cls[1]);
         const m = part.trim().match(/^\[([\w-]+)(?:="([^"]*)")?\]$/);
         if (!m) throw new Error(`the fake cannot read ${part}`);
         const value = node.attrs[m[1]];
