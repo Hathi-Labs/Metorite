@@ -52,6 +52,7 @@ from __future__ import annotations
 
 import json
 from collections import defaultdict
+from collections.abc import Iterable
 from typing import Annotated, Any
 
 from acb_auth import UserContext, get_current_user, require_permission
@@ -416,6 +417,78 @@ async def pass_on(db: Any, entry_id: str, merged: dict[str, Any]) -> set[str]:
             f"UPDATE crm_deleted_records SET merged = CAST(:merged AS jsonb) WHERE {_MINE}"),
             {"org": _org(), "id": ident, "merged": json.dumps(one)})
     return held
+
+
+_TAG = "crm_record_tags"
+
+
+def _copied(merged: dict[str, Any]) -> list[str]:
+    """The tags that a merge copied to the record that stayed."""
+    return [i for m in merged.get("moved") or [] if m["t"] == _TAG for i in m["ids"]]
+
+
+async def _merges_into(db: Any, slug: str, entry_id: str, merged: dict[str, Any],
+                       later: bool) -> list[tuple[str, str, dict[str, Any]]]:
+    """The other merges into the same record, held, in the order that they were made:
+    ``(entry, record that went, merged)``. *later*: the ones after *merged*, else before."""
+    rows = [(str(r.id), str(r.record_id), from_jsonb(r.merged)) for r in (await db.execute(text(
+        "SELECT id, record_id, merged FROM crm_deleted_records WHERE organization_id = "
+        "CAST(:org AS uuid) AND entity = :entity AND merged ->> 'kept' = :kept "
+        "AND id <> CAST(:id AS uuid) ORDER BY id FOR UPDATE"),
+        {"org": _org(), "entity": slug, "kept": merged["kept"], "id": entry_id}))]
+    at = merged.get("at") or ""
+    return sorted((r for r in rows if ((r[2].get("at") or "") > at) == later),
+                  key=lambda r: r[2].get("at") or "")
+
+
+async def _held_tags(db: Any, slug: str, record_id: str, ids: Iterable[str]) -> set[str]:
+    return {str(i) for i, in await db.execute(text(
+        "SELECT tag_id FROM crm_record_tags WHERE organization_id = CAST(:org AS uuid) "
+        "AND entity = :entity AND record_id = CAST(:record AS uuid) "
+        "AND tag_id = ANY(CAST(:ids AS uuid[]))"),
+        {"org": _org(), "entity": slug, "record": record_id, "ids": sorted(ids)})}
+
+
+async def _save_merged(db: Any, entry_id: str, merged: dict[str, Any]) -> None:
+    await db.execute(text(
+        f"UPDATE crm_deleted_records SET merged = CAST(:merged AS jsonb) WHERE {_MINE}"),
+        {"org": _org(), "id": entry_id, "merged": json.dumps(merged)})
+
+
+async def pass_tags_on(db: Any, slug: str, entry_id: str, merged: dict[str, Any]) -> set[str]:
+    """The Undo of a merge: the tags that it copied, and that stay on the kept record.
+
+    A later merge into the same record copied no tag that the record had already. So
+    when the record that went in that later merge holds a tag of this merge, the tag
+    stays, and the later merge takes it off at its own Undo. The caller holds the turn
+    lock, as for :func:`pass_on`."""
+    left = set(_copied(merged))
+    stay: set[str] = set()
+    for ident, record, one in (await _merges_into(db, slug, entry_id, merged, True)
+                               if left else []):
+        give = await _held_tags(db, slug, record, left)
+        if not give:
+            continue
+        mine = next((m for m in one["moved"] if m["t"] == _TAG), None)
+        if mine is None:
+            one["moved"].append(mine := {"t": _TAG, "c": "tag_id", "ids": []})
+        mine["ids"] = sorted(set(mine["ids"]) | give)
+        await _save_merged(db, ident, one)
+        stay |= give
+        left -= give
+    return stay
+
+
+async def _keep_tags(db: Any, slug: str, entry_id: str, merged: dict[str, Any],
+                     record_id: str) -> None:
+    """The erase of a record that a merge took away. A tag that it held stays on the kept
+    record for good, so the Undo of an earlier merge does not take it off."""
+    for ident, _record, one in await _merges_into(db, slug, entry_id, merged, False):
+        mine = next((m for m in one["moved"] if m["t"] == _TAG), None)
+        held = await _held_tags(db, slug, record_id, mine["ids"]) if mine else set()
+        if held:
+            mine["ids"] = [i for i in mine["ids"] if i not in held]
+            await _save_merged(db, ident, one)
 
 
 def _gone(noun: str, title: str | None) -> str:
@@ -872,6 +945,8 @@ async def erase_record(
         if entry.merged is not None:
             # No later merge brings a value of this record back.
             await pass_on(db, entry_id, from_jsonb(entry.merged))
+            await _keep_tags(db, entry.entity, entry_id, from_jsonb(entry.merged),
+                             str(entry.record_id))
         # A merge into this record kept its old values for an Undo. They go too.
         await _forget_merges(db, str(entry.record_id))
         await db.execute(text(f"DELETE FROM crm_deleted_records WHERE {_MINE}"),

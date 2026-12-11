@@ -736,8 +736,12 @@ async def _undo_merge(db: Any, user: Any, logged: Logged) -> None:
             "UPDATE crm_deal_contacts SET is_primary = false WHERE contact_id = "
             "CAST(:kept AS uuid) AND deal_id = ANY(CAST(:ids AS uuid[]))"),
             {"kept": kept_id, "ids": main})
+    # A tag that a later merge brought too stays on the kept record.
+    tags_stay = await recycle.pass_tags_on(db, entity.slug, entry_id, held)
+    moved = [m if m["t"] != "crm_record_tags" else
+             {**m, "ids": [i for i in m["ids"] if i not in tags_stay]} for m in held["moved"]]
     back = await recycle.restore_in(db, entry_id, user, merge=True)
-    count, stayed = await _move_back(db, entity, kept_id, other_id, held["moved"])
+    count, stayed = await _move_back(db, entity, kept_id, other_id, moved)
     later = await recycle.pass_on(db, entry_id, held)
     changed = await _values_back(db, entity, kept, held["before"], held["after"], later)
     said = [f"{count:,} {'row' if count == 1 else 'rows'} went back"]

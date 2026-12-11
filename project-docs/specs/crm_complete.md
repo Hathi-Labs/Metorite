@@ -861,7 +861,7 @@ import (`studio/csv_import.py`) and the CRM import both use them. MIR-3 extends 
   - **G3. Who.** Each member makes a tag and tags a record. A CRM admin renames, colours and deletes one. A delete asks first, with the count of the records.
   - **G4. Quiet.** A tag changes no column of a record. It starts no automation and sends nothing.
   - **G5. Import and bulk edit.** An import tags the records that it adds, and the ones that it updates. A bulk edit adds or removes one tag. Both use the one Undo.
-  - **G6. The life of a record.** A link holds the id of its record with no foreign key. So a restore of 6d gets its tags back. A final delete calls `tags.forget`, and a merge of 6b calls `tags.copy`. The Undo of the merge takes off what it copied.
+  - **G6. The life of a record.** A link holds the id of its record with no foreign key. So a restore of 6d gets its tags back. A final delete calls `tags.forget`, and a merge of 6b calls `tags.copy`. The Undo of the merge takes off what it copied, but a tag that a later merge into the same record brought too stays.
 - **Migration:** `728_crm_tags.sql`, expand only. **Flag:** `CRM_TAGS_ORGS` (default OFF, 404). A Mirror org reads its tags, each write is 409, and its screen shows none.
 - **Fence:** `tests/unit/test_crm_tags_r8.py`, `crmTags.test.ts`.
 - **Not built:** tags on a row of a list, and tags that move from a lead to its deal.

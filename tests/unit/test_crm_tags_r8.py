@@ -662,6 +662,72 @@ async def test_r8_a_merge_copies_the_tags_and_undo_takes_them_off(
     assert await _on(mg, mg.org_a, gone, entity) == ["Both", "Copied", "Off"]
 
 
+async def _undo_merge(p: Any, change: str) -> None:
+    await _ok(p, p.org_a, "POST", f"/crm/merges/{change}/undo")
+
+
+@pytest.mark.parametrize("order", ["first_one_first", "last_one_first"])
+async def test_r8_a_tag_that_a_later_merge_brought_too_stays(mg, app_engine, order) -> None:
+    """Mutation: the Undo takes off each tag that it copied, and no merge after it."""
+    o = mg.org_a
+    kept, a, b = _records(mg, o, "contacts", 3)
+    await _tag(mg, o, "contacts", a, "T")
+    await _tag(mg, o, "contacts", a, "OnlyA")
+    await _tag(mg, o, "contacts", b, "T")
+    first = await _merged(mg, o, kept, a)
+    second = await _merged(mg, o, kept, b)
+    assert await _on(mg, o, kept) == ["OnlyA", "T"]
+    if order == "first_one_first":
+        await _undo_merge(mg, first)
+        assert await _on(mg, o, kept) == ["T"], "B still is in the kept one, with its T"
+        await _undo_merge(mg, second)
+    else:
+        await _undo_merge(mg, second)
+        assert await _on(mg, o, kept) == ["OnlyA", "T"]
+        await _undo_merge(mg, first)
+    assert await _on(mg, o, kept) == []
+    assert await _on(mg, o, a) == ["OnlyA", "T"] and await _on(mg, o, b) == ["T"]
+
+
+async def test_r8_three_merges_hand_the_tag_on(mg, app_engine) -> None:
+    o = mg.org_a
+    kept, a, b, c = _records(mg, o, "contacts", 4)
+    for record in (a, b, c):
+        await _tag(mg, o, "contacts", record, "T")
+    changes = [await _merged(mg, o, kept, r) for r in (a, b, c)]
+    for n, change in enumerate(changes):
+        await _undo_merge(mg, change)
+        assert await _on(mg, o, kept) == ([] if n == 2 else ["T"]), n
+    assert all([await _on(mg, o, r) == ["T"] for r in (a, b, c)])
+    # The middle one first, then the first one: the last one still holds T.
+    changes = [await _merged(mg, o, kept, r) for r in (a, b, c)]
+    for change, left in ((changes[1], ["T"]), (changes[0], ["T"]), (changes[2], [])):
+        await _undo_merge(mg, change)
+        assert await _on(mg, o, kept) == left
+    # The first one, then the last one: the middle one still holds T.
+    changes = [await _merged(mg, o, kept, r) for r in (a, b, c)]
+    for change, left in ((changes[0], ["T"]), (changes[2], ["T"]), (changes[1], [])):
+        await _undo_merge(mg, change)
+        assert await _on(mg, o, kept) == left
+
+
+async def test_r8_an_erase_of_a_later_one_keeps_the_tag(mg, app_engine) -> None:
+    """Mutation: no `_keep_tags` at the erase."""
+    o = mg.org_a
+    kept, a, b = _records(mg, o, "contacts", 3)
+    await _tag(mg, o, "contacts", a, "T")
+    await _tag(mg, o, "contacts", a, "OnlyA")
+    await _tag(mg, o, "contacts", b, "T")
+    first = await _merged(mg, o, kept, a)
+    await _merged(mg, o, kept, b)
+    rows = (await _ok(mg, o, "GET", "/crm/recycle"))["rows"]
+    gone_b = next(r["id"] for r in rows if r["record_id"] == b)
+    await _ok(mg, o, "DELETE", f"/crm/recycle/{gone_b}", status=204)
+    await _undo_merge(mg, first)
+    assert await _on(mg, o, kept) == ["T"]
+    assert await _on(mg, o, a) == ["OnlyA", "T"]
+
+
 async def test_r8_a_merge_holds_the_bound_of_a_record(mg, app_engine, monkeypatch) -> None:
     kept, gone = _records(mg, mg.org_a, "contacts", 2)
     monkeypatch.setattr(tags, "MAX_ON_RECORD", 3)
