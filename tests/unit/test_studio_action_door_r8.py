@@ -1707,10 +1707,10 @@ def test_r8_a_refused_write_rolls_the_spend_back_and_closes_the_request(rworld) 
     status, (detail, _) = refused
     assert (status, detail["code"]) == (422, "field_invalid")
     assert detail["fieldErrors"][0]["field"] == "status"
-    assert state == "done", "a refused write left the request open"
+    assert state == "refused", "a refused write must read as not saved, never as done"
     assert again[0] == 202 and again[1]["state"] == "awaiting"
     assert again[1]["request_id"] != rid, "the next try drew the dead request"
-    assert spent_again[0] == 409 and spent_again[1][0]["code"] == "request_spent"
+    assert spent_again[0] == 409 and spent_again[1][0]["code"] == "request_closed"
     assert _record_count(w, w.obj) == count
     rows = _ran(w, w.pkg, "add")
     assert [(r["outcome"], r.get("reason")) for r in rows][:2] == [

@@ -22,7 +22,7 @@ import { APPROVAL_SENTENCE } from "@/lib/studio/realDoor";
 import { ACTION_FAILED } from "@/lib/studio/TypedActionButton";
 
 import {
-  DECLINED_SENTENCE, NO_CARD_SENTENCE, type OpenAskCard, STALE_SENTENCE, askRefusalSentence, nextCard, runScreenAsk,
+  DECLINED_SENTENCE, NO_CARD_SENTENCE, type OpenAskCard, RETRY_SENTENCE, STALE_SENTENCE, askRefusalSentence, nextCard, runScreenAsk,
 } from "./screenAskModel";
 
 const RID = "0b9f1c2e-6a4d-4e8f-9b1a-2c3d4e5f6a7b";
@@ -382,7 +382,7 @@ describe("an approved request that did not run (task 5937)", () => {
     expect(w.card()?.retry).toBeTypeOf("function");
     w.card()!.retry!();
     await tick();
-    expect(w.card()?.error).toBe("busy");
+    expect(w.card()?.error).toBe(RETRY_SENTENCE);
     expect(w.card()?.retrying).toBe(false);
     w.card()!.retry!();
     await expect(p).resolves.toEqual({ ok: true, data: { record: { id: "r1" } } });
@@ -419,6 +419,35 @@ describe("an approved request that did not run (task 5937)", () => {
     await p;
     retry();
     expect(w.log.filter((l) => l.startsWith("spend")).length).toBe(1);
+  });
+
+  it("a lost answer is read back, and a request that ran is a success", async () => {
+    let n = 0;
+    const reads: AppRequest[] = [approved(), approved(), { ...approved(), state: "done" }];
+    const w = world({
+      spend: async () => (++n === 1 ? { ok: false, message: ACTION_FAILED, status: 0 } : { ok: false, message: "x", status: 409, code: "request_spent" }),
+      read: () => Promise.resolve(reads.shift() ?? null),
+    });
+    const p = runScreenAsk(w.deps, "object:visit.create", {}, new AbortController().signal);
+    await tick();
+    w.card()!.retry!();
+    await tick();
+    // The first read-back still says approved, so the card stays for another press.
+    expect(w.card()?.error).toBe(RETRY_SENTENCE);
+    w.card()!.retry!();
+    await expect(p).resolves.toEqual({ ok: true });
+    expect(w.card()).toBeNull();
+  });
+
+  it("a request_spent after a press whose request is refused is not success", async () => {
+    const w = world({
+      spend: { ok: false, message: "The app refused this change when it ran.", status: 409, code: "request_closed" },
+      read: approved(),
+    });
+    const p = runScreenAsk(w.deps, "object:visit.create", {}, new AbortController().signal);
+    await tick();
+    w.card()!.retry!();
+    expect((await refusal(p)).code).toBe("door_refused");
   });
 
   it("the 300 s end removes the card and declines nothing", async () => {

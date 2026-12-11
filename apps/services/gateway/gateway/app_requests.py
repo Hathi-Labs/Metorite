@@ -342,7 +342,10 @@ _REQUEST_SELECT = (
     "       r.app, r.status, r.client_via, r.connection_id, r.member_email,"
     "       (CAST(e.content_metadata->'request'->>'expires_at' AS timestamptz)"
     "          > clock_timestamp()) AS live,"
-    "       d.decision, d.created_at AS decided_at"
+    "       d.decision, d.created_at AS decided_at,"
+    "       EXISTS (SELECT 1 FROM pm_agent_run_activities u"
+    "                WHERE u.run_id = e.run_id AND u.type = 'action'"
+    "                  AND u.content->>'action' = 'app_request_refused') AS unrun"
     "  FROM pm_agent_run_activities e"
     "  JOIN pm_agent_runs r ON r.id = e.run_id"
     "  LEFT JOIN LATERAL ("
@@ -359,11 +362,13 @@ _REQUEST_SELECT = (
 
 
 def _state(row: Any) -> str:
-    """``awaiting``, ``approved``, ``declined``, ``done`` or ``expired``."""
+    """``awaiting``, ``approved``, ``declined``, ``done``, ``refused`` or
+    ``expired``. ``refused`` (task 5937) is an approved request that closed
+    because its write was refused: nothing was saved, so it is never ``done``."""
     if row.decision == store.DECLINE:
         return "declined"
     if row.decision == store.APPROVE and row.status == "completed":
-        return "done"
+        return "refused" if getattr(row, "unrun", False) else "done"
     if not row.live:
         return "expired"
     return "approved" if row.decision == store.APPROVE else "awaiting"

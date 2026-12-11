@@ -3043,3 +3043,19 @@ def test_a_spend_that_failed_closes_the_request_only_for_a_refusal_that_stays(st
 def test_a_missing_record_closes_the_request_and_no_failure_does_not() -> None:
     assert invoke._closes_request(invoke._Outcome(action="add", missing=True)) is True
     assert invoke._closes_request(invoke._Outcome(action="add")) is False
+
+
+def test_a_closed_unrun_request_reads_refused_and_never_done() -> None:
+    """Task 5937. Approved and completed is ``done`` only when the write ran.
+    A request that closed on a refused write is ``refused``, so no card shows
+    a green Done and no resend answers that the change was saved."""
+    row = SimpleNamespace(decision="approve", status="completed", live=True, unrun=True)
+    assert app_requests._state(row) == "refused"
+    assert app_requests._state(SimpleNamespace(decision="approve", status="completed",
+                                               live=True, unrun=False)) == "done"
+    assert "refused" in request_store.REFUSALS
+    code = invoke.SPEND_REFUSALS["refused"][1]
+    assert code != "request_spent"
+    from acb_skills import studio_tools
+    assert code in studio_tools.WRITE_REFUSALS
+    assert "saved the change" not in studio_tools.WRITE_REFUSALS[code]

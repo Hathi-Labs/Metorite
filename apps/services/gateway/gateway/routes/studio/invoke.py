@@ -811,6 +811,9 @@ SPEND_REFUSALS: dict[str, tuple[int, str, str]] = {
     "spent": (409, "request_spent",
               "This approval ran once already, so send the action again with ask=1 for a "
               "new approval."),
+    "refused": (409, "request_closed",
+                "The app refused this change when it ran, so nothing was saved, and a "
+                "new ask=1 opens a new approval."),
     "expired": (409, "request_expired",
                 "This approval expired, so send the action again with ask=1 for a new "
                 "approval."),

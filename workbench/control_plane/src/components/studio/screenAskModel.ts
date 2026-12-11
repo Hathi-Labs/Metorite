@@ -41,6 +41,9 @@ export const STALE_SENTENCE = "This approval is no longer valid, so make the cha
 /** D4 (H5). A 403 `approval_required`: no card can open for this app here. */
 export const NO_CARD_SENTENCE = "This app cannot ask for an approval here.";
 
+/** Task 5937. The words on the card after a spend that did not run and can run again. */
+export const RETRY_SENTENCE = "The change did not run. Try again.";
+
 /** The codes of a 409 that mean the request can no longer run. */
 const STALE_CODES: ReadonlySet<string> = new Set(["request_expired", "request_spent", "request_mismatch"]);
 
@@ -212,17 +215,35 @@ export async function runScreenAsk(
             let spent: DoorAnswer;
             try {
               spent = await limited(door.spend!(action, requestId), callMs);
-            } catch (err) {
-              finish(() => reject(err instanceof BridgeCallError ? err : new BridgeCallError("door_refused", ACTION_FAILED)));
-              return;
+            } catch {
+              // The answer was lost. The spend may have run.
+              spent = { ok: false, message: ACTION_FAILED, status: 0 };
             }
-            if (!spent.ok && retryable(spent)) {
+            if (spent.ok) return finish(() => resolve(ran(spent)));
+            // P2 of the review: a lost answer, or a 409 `request_spent` after one, is read back from the
+            // request. A request that ran is a success, never a stale approval.
+            if (spent.status === 0 || spent.code === "request_spent") {
+              let now: AppRequest | null = null;
+              try {
+                now = await limited(deps.readRequest(requestId), callMs);
+              } catch {
+                now = null;
+              }
+              if (now?.state === "done") return finish(() => resolve({ ok: true }));
+              if (now?.state === "approved" || (now === null && spent.status === 0)) {
+                retrying = false;
+                error = RETRY_SENTENCE;
+                draw();
+                return;
+              }
+            }
+            if (retryable(spent)) {
               retrying = false;
-              error = askRefusalSentence(spent);
+              error = RETRY_SENTENCE;
               draw();
               return;
             }
-            finish(() => (spent.ok ? resolve(ran(spent)) : reject(new BridgeCallError("door_refused", askRefusalSentence(spent)))));
+            finish(() => reject(new BridgeCallError("door_refused", askRefusalSentence(spent))));
           })();
         };
         gone.addEventListener("abort", onGone, { once: true });
