@@ -13,7 +13,6 @@
  * opens the records that stopped there, with their lost reasons.
  */
 
-import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import Icon from "@/components/Icon";
@@ -25,6 +24,7 @@ import SelectButton from "@/components/ui/SelectButton";
 import { SkeletonRows } from "@/components/ui/Skeleton";
 import { Switch } from "@/components/ui/Switch";
 import { CrmError, getFunnelDropped, getFunnelV2 } from "../lib/api";
+import { pushOnPlainClick } from "../lib/history";
 import { barClass } from "../lib/reports";
 import {
   ANYONE,
@@ -394,9 +394,13 @@ function Dropped({ step, query }: { step: FunnelStep; query: FunnelQuery }) {
           <ul className="divide-y divide-border">
             {rows.map((r) => (
               <li key={r.id} className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 px-2 py-1.5 text-xs">
-                <Link href={recordHref(r)} className="min-w-0 break-words font-medium text-primary hover:underline">
+                <a
+                  href={recordHref(r)}
+                  onClick={(e) => pushOnPlainClick(e, recordHref(r))}
+                  className="min-w-0 break-words font-medium text-primary hover:underline"
+                >
                   {r.name}
-                </Link>
+                </a>
                 <span className="text-muted-foreground">
                   {r.state === "lost" ? `Lost: ${r.lost_reason ?? "Not recorded"}` : "Still open"}
                   {" · "}
