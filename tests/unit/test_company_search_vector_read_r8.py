@@ -275,7 +275,7 @@ async def test_a_read_past_its_limit_ends_at_the_limit(world, monkeypatch) -> No
 
     def slow(where_sql: str, owned_sql: str, *, indexed: bool) -> str:
         return (f"SELECT * FROM ({real(where_sql, owned_sql, indexed=indexed)}) AS slow"
-                " WHERE EXISTS (SELECT pg_sleep(5))")
+                " WHERE (SELECT count(*) FROM pg_sleep(5)) = 1")
 
     monkeypatch.setattr(email_search, "vector_read_sql", slow)
     began = time.monotonic()
