@@ -1045,6 +1045,11 @@ async def test_a_deal_of_a_form_counts_by_its_own_source(w, monkeypatch, groups:
         assert body["entered"] == count, asked
         assert (body["source_values"] == []) == (asked == "Secret"), asked
         await w.check_every_list(w.machines, body, source=asked)
+    if groups:
+        # The source picker of a funnel of deals offers the source that only deals hold.
+        listed = (await _call(w.p, _admin(w.a), "GET", "/value-groups")).json()
+        assert listed["deal_values"] == [{"value": "Brochure form", "records": 5}]
+        assert "Brochure form" not in [v["value"] for v in listed["values"]]
     # No lead holds it, so a funnel of leads says so.
     leads = await w.funnel(w.website, source="Brochure form")
     assert leads["entered"] == 0 and leads["source_values"] == []

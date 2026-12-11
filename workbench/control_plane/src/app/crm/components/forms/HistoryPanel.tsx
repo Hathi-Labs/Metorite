@@ -6,7 +6,7 @@
  * published, and the live page moves only at Update.
  *
  * With `changes` (task 5671), an admin also sees who made, published, paused or changed the form. It is the
- * list of the Change history. An Update is a version, so it is in the versions only.
+ * one Change history list. An Update is a version, so it is in the versions only.
  */
 
 import { useEffect, useState } from "react";

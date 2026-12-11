@@ -430,6 +430,22 @@ async def test_a_stage_that_a_draft_of_a_form_needs_stays(
     assert ("wait for Update" in _words(r)) == (live != "place"), r.text
 
 
+async def test_a_save_that_moves_neither_the_stage_nor_the_pipeline_is_not_refused(se) -> None:
+    """A deal can sit in a stage that its pipeline lost. A save that names its
+    own pipeline again moves nothing. Mutation: check each save that names a
+    pipeline -> red."""
+    ids, second = await _second(se)
+    sales = (await _list(se))["Sales pipeline"]["id"]
+    r = await _call(se, _admin(se.org_a), "DELETE", _path(sales, f"/{ids['proposal']}"))
+    assert r.status_code == 200, r.text
+    deal = _deal(se, ids["proposal"], sales)
+    for body, code in (({"pipeline_id": sales, "name": "Same place"}, 200),
+                       ({"pipeline_id": sales, "status_id": ids["proposal"]}, 200),
+                       ({"pipeline_id": None}, 422), ({"pipeline_id": second["id"]}, 200)):
+        got = await _call(se, _admin(se.org_a), "PATCH", f"/crm/deals/{deal}", body)
+        assert got.status_code == code, (body, got.text)
+
+
 @pytest.mark.parametrize("editor", [True, False])
 async def test_a_deal_with_no_pipeline_takes_the_stages_of_the_default_board(
     se, monkeypatch, editor: bool,
@@ -449,6 +465,7 @@ async def test_a_deal_with_no_pipeline_takes_the_stages_of_the_default_board(
                        {"status_id": ids["proposal"]})
     if editor:
         assert move.status_code == 422 and _code(move) == "stage_not_in_pipeline", move.text
+        assert "board of the default pipeline" in _words(move)
     else:
         assert move.status_code == 200, move.text
     # A default pipeline that lists no stage still allows each stage.

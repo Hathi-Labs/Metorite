@@ -87,7 +87,7 @@ export default function FunnelScreen({
   const [source, setSource] = useState("");
   // CRX 2b: the known sources, the groups first. With no list, the source is free text.
   const groups = useValueGroups(true);
-  const sources = sourceChoices(groups.body, sourceText);
+  const sources = sourceChoices(groups.body, sourceText, choice !== null && choice.deal === choice.pipeline);
   const { refresh: refreshSources } = groups;
   useEffect(() => {
     if (reloadToken > 0) refreshSources();
