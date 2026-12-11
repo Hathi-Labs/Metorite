@@ -298,7 +298,7 @@ def test_401_needs_reconnect_and_403_is_a_code_not_a_token():
     h = FakeHttp([("GET", "/me/calendars", 403, b'{"error":{"code":"ErrorAccessDenied"}}')])
     with pytest.raises(ProviderError) as e:
         run(prov(h).list_calendars(cred()))
-    assert e.value.code == "ErrorAccessDenied" and "at" != str(e.value)
+    assert e.value.code == "forbidden"  # task 5844: one word for both providers
 
 
 def test_create_upsert_delete_and_delete_missing_is_success():

@@ -668,6 +668,13 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:
         _log.warning("gateway.chat_summary_jobs_skipped", error=str(exc))
     try:
+        # What happened in a team chat (TC-5a, gateway/team_chat_insights_job.py):
+        # the kind and its seed hook register at import. Dark: the seed needs
+        # TEAM_CHATS_ORGS and the Router on. Its own try, as above.
+        from gateway import team_chat_insights_job as _team_chat_insights  # noqa: F401
+    except Exception as exc:
+        _log.warning("gateway.team_chat_insights_jobs_skipped", error=type(exc).__name__)
+    try:
         # The retention of the waiting chat cards registers its prune hook at
         # import (task 3435, orchestrator/pending_ask.py). A route imports the
         # module late, so the import here puts the hook in place before the
@@ -1930,8 +1937,13 @@ if _HAS_MAF:
             # forwarded WhatsApp turn gets 409 ``forwarded_thread``. The org is
             # the session's (R5). With the flag off, it reads no row. Fence:
             # tests/unit/test_wa_forward_path.py.
+            from gateway import chat_deleted
             from gateway.routes.agent import _refuse_forward_thread
 
+            # Task 6075: no run on a chat that the member deleted.
+            await chat_deleted.refuse_if_deleted(
+                None, input_data.get("thread_id") or input_data.get("threadId"),
+                _organization_id)
             await _refuse_forward_thread(
                 input_data.get("thread_id") or input_data.get("threadId"),
                 _organization_id)
