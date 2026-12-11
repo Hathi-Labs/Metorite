@@ -824,7 +824,7 @@ import (`studio/csv_import.py`) and the CRM import both use them. MIR-3 extends 
 - **Why:** A delete was final. Its activities and links went with it (`records.delete_record`).
 - **A member can then:** delete a record on its page, and press Undo. **A CRM admin can then:** open Recycle bin in CRM settings, and put a record back within 30 days.
 - **What existed:** a hard delete that counts what it took. The Undo of the Change history covers settings, and no record. `crm_zoho_tombstones` is for the sync, and it holds no values.
-- **Change:** `crm_deleted_records` (migration 718) holds the record, its timeline and its links as JSON, with who and when. `delete_record` writes it in the same transaction. A restore inserts the rows again with their ids. The code is `routes/crm/recycle.py`.
+- **Change:** `crm_deleted_records` (migration 722) holds the record, its timeline and its links as JSON, with who and when. `delete_record` writes it in the same transaction. A restore inserts the rows again with their ids. The code is `routes/crm/recycle.py`.
 - **Rules.**
   - **R1. One transaction.** The copy is in the transaction of the delete. With the flag off, a delete runs no new SQL.
   - **R2. The same again.** The database copies each value (`to_jsonb`) and puts it back (`jsonb_populate_record`). So an amount or a time is exact. A column that came later takes its default, and one that went is ignored.
