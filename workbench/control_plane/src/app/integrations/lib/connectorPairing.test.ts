@@ -23,7 +23,7 @@ import {
   nameClash,
   replaceWarning,
   freeName,
-  COMPANIES_NOTE,
+  companiesNote,
   approveBody,
   approveFailure,
   defaultForm,
@@ -40,6 +40,7 @@ import {
   kindLabel,
   namePlaceholders,
   type Lookup,
+  programName,
 } from "./connectorPairing";
 
 const LOOKUP: Lookup = {
@@ -275,7 +276,7 @@ describe("the answers of the approve", () => {
     expect(approveBody("ABCD2345", form).notice_version).toBe(CONNECTOR_NOTICE_VERSION);
   });
   it("names the machine on success", () => {
-    expect(successLine("OFFICE-PC")).toBe("Waiting for OFFICE-PC. The customer confirms there.");
+    expect(successLine("OFFICE-PC")).toBe("Waiting for OFFICE-PC. Confirm the connection on that computer.");
   });
 });
 
@@ -308,7 +309,7 @@ describe("a name that exists already", () => {
   });
   it("asks to replace the old computer with the new one", () => {
     expect(replaceWarning({ kind: "link", machine: "OFFICE-PC" }, "tally-office", "NEW-PC")).toBe(
-      "Replace OFFICE-PC with NEW-PC? The program on OFFICE-PC stops until you connect it again. " +
+      `Replace OFFICE-PC with NEW-PC? The ${programName()} on OFFICE-PC stops until you connect it again. ` +
         "This form sets who may use it again.",
     );
     expect(replaceWarning({ kind: "link", machine: "" }, "tally-office", "NEW-PC")).toContain(
@@ -323,8 +324,12 @@ describe("a name that exists already", () => {
     expect(freeName("tally-office", null)).toBe("tally-office");
   });
   it("says where the companies change", () => {
-    expect(COMPANIES_NOTE).toContain("http://127.0.0.1:8765/setup");
-    expect(COMPANIES_NOTE).toContain("Choose the companies there.");
+    expect(companiesNote()).toContain("http://127.0.0.1:8765/setup");
+    expect(companiesNote()).toContain("Choose the companies there.");
+  });
+  it("names the program with programName() (LCJ-2c)", () => {
+    expect(companiesNote()).toContain(`The ${programName()} on that computer`);
+    expect(companiesNote()).not.toMatch(/\b[Pp]rogram\b|\bconnector\b|\b[Mm]achine\b/);
   });
   const ready = () => ({ ...defaultForm("d@a.in", "PC", "on"), name: "tally-office", accepted: true });
   it("needs a confirm tick to replace a link row", () => {

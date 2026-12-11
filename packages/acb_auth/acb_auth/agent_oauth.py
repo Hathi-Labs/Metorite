@@ -28,7 +28,8 @@ issue, the edge bearer check and the connection read of branch 0.
 ``agent_change_access_orgs``, the dark switch of Change access (EA-17c-1,
 spec §10.8). :func:`image_upload_allowed` is the one reader of
 ``mcp_image_upload_orgs``, the dark switch of the images of an agent
-(CIV-14b, spec §12.9).
+(CIV-14b, spec §12.9). :func:`file_upload_allowed` is the one reader of
+``mcp_file_upload_orgs``, the dark switch of the files of an agent (FORGE-W6).
 
 **First-party clients (D-EA-11, spec §10.7).** :func:`is_first_party` is
 the one reader of ``agent_first_party_client_ids``, and
@@ -621,6 +622,17 @@ def mcp_2026_enabled() -> bool:
     return bool(get_settings().agent_mcp_2026_enabled)
 
 
+def mcp_tools_hint_enabled() -> bool:
+    """True when ``agent_mcp_tools_hint_enabled`` is on (task 2474, spec
+    §12.5b).
+
+    The ONE reader of the flag of the tool-list hint. Only the edge reads
+    it. While it is false, ``initialize`` mints the ``Mcp-Session-Id`` of
+    before, with no fingerprint, and no tool result gets the hint.
+    """
+    return bool(get_settings().agent_mcp_tools_hint_enabled)
+
+
 def box_tokens_enabled() -> bool:
     """True when ``agent_box_tokens_enabled`` is on (EA-19b, spec §10.9).
 
@@ -823,6 +835,38 @@ def image_upload_allowed(organization_id: object) -> bool:
     return ALL_ORGS in orgs or org in orgs
 
 
+def file_upload_allowed(organization_id: object) -> bool:
+    """True when ``mcp_file_upload_orgs`` allows *organization_id*.
+
+    FORGE-W6 (``metorite_forge.md`` §11.7). The ONE reader of the flag. It
+    keeps ``attach_task_file`` dark: the edge hides the tool for an
+    organization that it refuses, the upload door refuses its links, and the
+    upload route takes no file of a signed agent but the images of
+    :func:`image_upload_allowed`. A person in the app is never refused by it.
+    The shape and the parser are those of ``mcp_image_upload_orgs``, and the
+    default is empty.
+
+    The gateway and the agent edge both read it. The edge reads its settings
+    at start, so a flip sets the same value in the env file of both units and
+    restarts the agent edge (``docs/flag_reload.md``). The caller passes the
+    organization of the session or of the token row, never request input.
+    """
+    org = _canonical_org(organization_id)
+    if org is None:
+        return False
+    orgs = _parse_orgs(str(get_settings().mcp_file_upload_orgs or ""))
+    return ALL_ORGS in orgs or org in orgs
+
+
+def file_upload_any() -> bool:
+    """True when ``mcp_file_upload_orgs`` names any organization (FORGE-W6).
+
+    For the two places that act before an organization is known: the route of
+    the upload door, and the body cap of the gateway wrapper
+    ``AgentUploadBody``. :func:`file_upload_allowed` still decides."""
+    return bool(_parse_orgs(str(get_settings().mcp_file_upload_orgs or "")))
+
+
 def sequence_marks_allowed(organization_id: object) -> bool:
     """True when ``sequence_marks_orgs`` allows *organization_id* (SW-27c1).
 
@@ -938,6 +982,21 @@ def studio_folder_allowed(organization_id: object) -> bool:
 #: The route of ``report_box_health``. A pair of :data:`MCP_WRITE_ROUTES` and
 #: of :data:`BOX_WRITE_ROUTES`.
 BOX_HEALTH_ROUTE = "/agent-box-health"
+#: FORGE-4a (``metorite_forge.md`` §4.2). The route of the call of the
+#: Foreman. A pair of :data:`MCP_WRITE_ROUTES` and of :data:`BOX_WRITE_ROUTES`,
+#: with no MCP tool. The edge door of FORGE-4b sends it.
+FOREMAN_SYNC_ROUTE = "/foreman/sync"
+#: The bounds of the report of a Foreman, one copy for the gateway and the edge.
+FOREMAN_INSTANCE_PATTERN = r"[0-9a-f]{16}"
+FOREMAN_MACHINE_PATTERN = r"[0-9a-f]{32}"
+FOREMAN_VERSION_MAX = 20
+FOREMAN_AGENTS_MAX = 8
+FOREMAN_FOLDERS_MAX = 32
+FOREMAN_FOLDER_LABEL_MAX = 80
+FOREMAN_JOBS_MAX = 64
+#: The most orders of one answer, and the seconds until the next call.
+FOREMAN_ORDERS_MAX = 16
+FOREMAN_WAIT_S = 60
 #: The ``detail`` of the 403 of a box pair from a caller that is not a box
 #: with :data:`BOX_RUNNER`. Never a 401, so a client keeps its token.
 BOX_ONLY_CODE = "box_only"
@@ -1354,6 +1413,21 @@ AGENT_IMAGE_MAX_BYTES = 3_932_160
 #: text of the budget of 10 MB for each task.
 AGENT_IMAGE_TOO_LARGE = "agent_image_too_large"
 
+#: FORGE-W6. The largest file that a signed agent attaches: 10 MiB, what a
+#: member may put on one task. A copy of the gateway caps, pinned equal by
+#: ``test_mcp_edge_file_upload.py``, because the edge may not import the
+#: gateway.
+AGENT_FILE_MAX_BYTES = 10 * 1024 * 1024
+
+#: FORGE-W6. The ``detail`` of the 413 of a signed agent upload over
+#: :data:`AGENT_FILE_MAX_BYTES`. Any other 413 of the route is the budget of
+#: each task.
+AGENT_FILE_TOO_LARGE = "agent_file_too_large"
+
+#: FORGE-W6. The ``detail`` of the 429 of a signed agent upload past the bytes
+#: of a day of its organization (``agent_upload_link.AGENT_BYTES_PER_DAY``).
+AGENT_UPLOAD_DAY_FULL = "agent_upload_day_full"
+
 
 def playbook_allowed(organization_id: object) -> bool:
     """True when ``playbook_orgs`` allows *organization_id*.
@@ -1386,6 +1460,23 @@ def fleet_playbook_allowed(organization_id: object) -> bool:
     if org is None or not playbook_allowed(org):
         return False
     orgs = _parse_orgs(str(get_settings().fleet_playbook_orgs or ""))
+    return ALL_ORGS in orgs or org in orgs
+
+
+def forge_playbook_allowed(organization_id: object) -> bool:
+    """True when BOTH ``playbook_orgs`` and ``forge_playbook_orgs`` allow
+    *organization_id*.
+
+    FORGE-2 (``metorite_forge.md`` section 14.1). The ONE reader of
+    ``forge_playbook_orgs``. It keeps the topic ``foreman`` and its text in the
+    prompt ``set_up_agent_team`` dark, also for an organization that has the
+    playbook. The default is empty. It reads the settings at each call. The
+    caller passes the organization of the token row, never request input.
+    """
+    org = _canonical_org(organization_id)
+    if org is None or not playbook_allowed(org):
+        return False
+    orgs = _parse_orgs(str(get_settings().forge_playbook_orgs or ""))
     return ALL_ORGS in orgs or org in orgs
 
 
@@ -1911,7 +2002,10 @@ STUDIO_ROUTES: frozenset[tuple[str, str]] = STUDIO_READ_PAIRS | STUDIO_WRITE_PAI
 #: CIV-14b (spec §12.9) adds the upload of a file to a task, the route of
 #: ``upload_task_image``. For a signed agent the route takes only a png,
 #: jpeg, gif or webp image of at most :data:`AGENT_IMAGE_MAX_BYTES`, and only
-#: for an organization of :func:`image_upload_allowed`. The route keeps its
+#: for an organization of :func:`image_upload_allowed`. FORGE-W6: for an
+#: organization of :func:`file_upload_allowed` it also takes a file of the
+#: closed list ``acb_common.file_probe``, of at most
+#: :data:`AGENT_FILE_MAX_BYTES` (``attach_task_file``). The route keeps its
 #: own visibility check, advisory lock and budget of 10 MB for each task. The
 #: author takes the image off again in the Files tab of the task, through
 #: ``DELETE /projects/tasks/{task_id}/attachments/{attachment_id}``. That
@@ -1995,6 +2089,9 @@ MCP_WRITE_ROUTES: frozenset[tuple[str, str]] = frozenset({
     # `box:runner` on a box connection, in place of `projects:write`
     # (`BOX_WRITE_ROUTES`).
     ("POST", BOX_HEALTH_ROUTE),
+    # FORGE-4a: the call of the Foreman. It needs `box:runner` on a box
+    # connection too. No MCP tool sends it (`metorite_forge.md` §4.2).
+    ("POST", FOREMAN_SYNC_ROUTE),
     # STU-ONE-5 (ai_studio.md §6.5): `studio_push` and `studio_check`. They
     # need `studio:write` in place of `projects:write` (`STUDIO_ROUTES`). The
     # two check routes write nothing. No route publishes, installs or shares.
@@ -2010,6 +2107,7 @@ MCP_WRITE_ROUTES: frozenset[tuple[str, str]] = frozenset({
 #: scope again. Fence: ``tests/unit/test_agent_box_health_r8.py``.
 BOX_WRITE_ROUTES: Mapping[tuple[str, str], str] = MappingProxyType({
     ("POST", BOX_HEALTH_ROUTE): BOX_RUNNER,
+    ("POST", FOREMAN_SYNC_ROUTE): BOX_RUNNER,
 })
 
 #: The ONE allowlist of the MCP edge (EA3-6). Each pair is a method and the
@@ -2653,8 +2751,11 @@ def authorization_redirect(redirect_uri: str, params: Mapping[str, str | None]) 
 __all__ = [
     "ACTIVITY_IMAGES_MAX",
     "ACTOR_VIA_PATTERN",
+    "AGENT_FILE_MAX_BYTES",
+    "AGENT_FILE_TOO_LARGE",
     "AGENT_IMAGE_MAX_BYTES",
     "AGENT_IMAGE_TOO_LARGE",
+    "AGENT_UPLOAD_DAY_FULL",
     "ALL_ORGS",
     "APPROVAL_MISMATCH_CODE",
     "APPROVAL_REQUIRED_CODE",
@@ -2696,6 +2797,16 @@ __all__ = [
     "DOOR_READ_WINDOW_S",
     "DOOR_WRITES_OFF_CODE",
     "FIXED_RESOURCE_SCOPES",
+    "FOREMAN_AGENTS_MAX",
+    "FOREMAN_FOLDERS_MAX",
+    "FOREMAN_FOLDER_LABEL_MAX",
+    "FOREMAN_INSTANCE_PATTERN",
+    "FOREMAN_JOBS_MAX",
+    "FOREMAN_MACHINE_PATTERN",
+    "FOREMAN_ORDERS_MAX",
+    "FOREMAN_SYNC_ROUTE",
+    "FOREMAN_VERSION_MAX",
+    "FOREMAN_WAIT_S",
     "IMAGE_ACTIVITY_TYPES",
     "IMAGE_UPLOAD_OFF",
     "MAX_SCOPE_CHARS",
@@ -2765,7 +2876,10 @@ __all__ = [
     "door_serves",
     "effective_scopes",
     "enabled",
+    "file_upload_allowed",
+    "file_upload_any",
     "fleet_playbook_allowed",
+    "forge_playbook_allowed",
     "granted_scope",
     "image_upload_allowed",
     "is_allowed_redirect_uri",
@@ -2775,6 +2889,7 @@ __all__ = [
     "issuer",
     "mcp_2026_enabled",
     "mcp_sessions_enabled",
+    "mcp_tools_hint_enabled",
     "mint_scope",
     "name_kinds_open",
     "org_allowed",

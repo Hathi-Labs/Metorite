@@ -16,6 +16,7 @@
  */
 import {
   ARCHIVE_REQUEST_KIND,
+  ASK_AGAIN_TEXT,
   type AgentActivity,
   type AgentImage,
   type AgentOption,
@@ -96,6 +97,12 @@ export interface QuestionRow {
   question: QuestionBody;
   can_answer: boolean;
   why: QuestionWhy | null;
+  /**
+   * SW-121e3. The server says nobody can answer this question. Present only
+   * with `AGENT_ANSWER_ADDRESSEE_ORGS` on for the org, so an older gateway
+   * and a flag-off org send no key. The card reads the key and decides no rule.
+   */
+  addressee_gone?: boolean;
 }
 
 export interface QuestionsPage {
@@ -238,11 +245,16 @@ export const WHY_TAG: Readonly<Record<QuestionWhy, string>> = {
 /**
  * The tag of a row. SW-121e: a stand-in reads "You answer for <name>", with
  * the name of the addressee. With no name, the tag says "a member".
+ * SW-121e3: a gone row reads "Ask again". The badge is new on that row: a gone
+ * row has `why` null, so it shows on the Everyone tab.
  */
 export function whyTag(
   why: QuestionWhy | null | undefined,
   addressee?: RowPerson | null,
+  gone = false,
 ): string | null {
+  // SW-121e3: a gone question asks nobody for an answer, so the tag does not.
+  if (gone) return ASK_AGAIN_TEXT;
   if (!why) return null;
   if (why === "stand_in") return `${WHY_TAG.stand_in} ${addressee?.name || NO_NAME}`;
   return WHY_TAG[why];
@@ -333,6 +345,53 @@ export function emptyCopy(scope: QuestionScope): { message: string; hint?: strin
 /** The sentence of a row the reader may not answer. */
 export function readOnlyLine(who: string): string {
   return `Only ${who}, the creator of the task, its assignees, or an owner, admin or manager can answer this`;
+}
+
+/**
+ * SW-121e2 (`agent_coordination.md` §5.13.8, "The gone addressee"). The
+ * sentence of a question that nobody can answer. The card draws it in place
+ * of `readOnlyLine`. `{name}` is the person that the question is for.
+ */
+export const ADDRESSEE_GONE_TEXT = "{name} can no longer open this task. The agent must ask again.";
+/** The name of the sentence when the card knows no person. */
+export const ADDRESSEE_GONE_NO_NAME = "The person that the agent asked";
+
+/**
+ * SW-121e3. The name that the gone line of a Questions row uses: the first
+ * word of the addressee's name, or "" when the row names none (the line then
+ * says "The person that the agent asked"). Null when the server did not say
+ * the question is gone. The row decides no rule: it reads `addressee_gone` only.
+ */
+export function goneOfRow(row: Pick<QuestionRow, "addressee_gone" | "addressee">): string | null {
+  if (row.addressee_gone !== true) return null;
+  return row.addressee?.name?.trim().split(/\s+/)[0] ?? "";
+}
+
+/** SW-121e2. The sentence of a question that nobody can answer. */
+export function addresseeGoneLine(name?: string | null): string {
+  return ADDRESSEE_GONE_TEXT.replace("{name}", name?.trim() || ADDRESSEE_GONE_NO_NAME);
+}
+
+/**
+ * SW-121e2. The address of the person that the open question of *run* is
+ * for, when the server says nobody can answer it (`addressee_gone` on
+ * `open_elicitation`), else null. The `addressed` row of the question with
+ * the highest `seq` wins over its `for`, as `filters.addressee_sql` reads it
+ * (`ORDER BY seq DESC`). The order of the array does not matter. The card
+ * decides no rule: it reads the server's key only.
+ */
+export function goneAddressee(
+  open: Pick<AgentActivity, "id" | "addressee_gone"> | null | undefined,
+  question: Pick<AgentActivity, "id" | "content">,
+  activities: readonly Pick<AgentActivity, "type" | "content" | "seq">[] = [],
+): string | null {
+  if (!open || open.id !== question.id || open.addressee_gone !== true) return null;
+  let newest: Pick<AgentActivity, "content" | "seq"> | null = null;
+  for (const row of activities) {
+    if (row.type !== "addressed" || row.content.question !== question.id) continue;
+    if (newest === null || row.seq > newest.seq) newest = row;
+  }
+  return (newest ? newest.content.for : question.content.for) || "";
 }
 
 /* ── Rows of an old query ────────────────────────────────────────────────── */

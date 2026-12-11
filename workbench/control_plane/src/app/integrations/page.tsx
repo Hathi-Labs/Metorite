@@ -64,12 +64,15 @@ import PluginsView from "./components/PluginsView";
 import SkillsView from "./components/SkillsView";
 import {
   RECONNECT_PARAM,
+  TALLY_JOB,
   guideEntries,
   guideKindOf,
   reconnectTarget,
+  tallyJobOn,
   withoutReconnect,
   type GuideKind,
 } from "./lib/connectGuide";
+import { programName } from "./lib/connectorPairing";
 import { READ_DENIED, addMcpAsk, consoleAccess, mcpName, withoutAddMcp, type AddMcpAsk } from "./lib/connections";
 import { isReturnAddress, parseView, viewHref, viewLine, visibleViews, type ViewId } from "./lib/views";
 
@@ -320,12 +323,20 @@ function IntegrationsPageInner() {
         />
       )}
 
+      {/* LCJ-1e: the guide `integrations.connect-tally` opens the dialog with
+          `?do=connect-tally`. The job mounts only when the Add menu holds
+          Connect Tally, so the same gate applies. The command bar has no row
+          for it, so it does not wait for the shell bar flag (`ungated`). */}
+      {tallyJobOn(guides) && (
+        <ShellJob id={TALLY_JOB} ungated onOpen={() => setGuide("tally")} />
+      )}
+
       {(pairing || anotherOf !== null) && (
         <ConnectorPairModal
           rows={list.data ?? null}
           anotherOf={anotherOf}
           {...(anotherOf !== null
-            ? { title: "Add another office", description: "Approve the program on the other computer. It gets a new name." }
+            ? { title: "Add another office", description: `Approve the ${programName()} on the other computer. It gets a new name.` }
             : {})}
           download={linkOn && downloadFlag.data === true}
           onClose={() => {

@@ -708,7 +708,9 @@ while IFS='|' read -r ext nsp; do
   nsp="${nsp%$'\r'}"
   # A name may hold a hyphen: uuid-ossp. The SQL below quotes the name.
   [[ "$ext" =~ ^[a-z0-9_-]+$ && "$nsp" =~ ^[a-z0-9_]+$ ]] || continue
-  if printf '%s\n' "$available" | grep -qxF "$ext"; then
+  # No pipe here (task 6088). grep -q stops at the first match, printf can then
+  # die of SIGPIPE, and pipefail reads that as "not in the image".
+  if grep -qxF "$ext" <<<"$available"; then
     q -c "CREATE SCHEMA IF NOT EXISTS \"$nsp\"; CREATE EXTENSION IF NOT EXISTS \"$ext\" WITH SCHEMA \"$nsp\" CASCADE" < /dev/null
   else
     echo "extension $ext is not in the image, so it is skipped"

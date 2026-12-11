@@ -10,8 +10,8 @@ The claims, each written so a wrong build fails it:
   score of CX-1 (``1 / (60 + rank)`` times the decay). A tie goes to the app
   named first. ``rrf_scores`` is the one rank sum, and Knowledge's ``fuse``
   still uses it.
-* **Flag off, byte for byte.** The answer is the ``_interleave`` one, the apps
-  get no ``vectors`` option, and no turn store opens.
+* **Flag off, byte for byte.** The answer is the ``_interleave`` one, no app
+  is asked for a meaning half, and no turn store opens.
 * **A paraphrase finds the mail** through the vector half, when the lexical
   half finds nothing.
 * **No vectors, the lexical answer.** No error and no embed call.
@@ -20,8 +20,10 @@ The claims, each written so a wrong build fails it:
   its reads go through the account scope of Email (checked on SQL here, on a
   database in the R8 file).
 
+The time of the meaning half is in ``test_company_search_meaning.py``.
+
 Mutations this file catches (R7): the sort reverts to ``_interleave`` ->
-``TestTheFusedOrder``; the route passes ``vectors`` with the flag off ->
+``TestTheFusedOrder``; the route asks a meaning half with the flag off ->
 ``TestFlagOffIsByteIdentical``; the cache is dropped -> ``TestOneEmbedPerTurn``.
 """
 
@@ -138,11 +140,22 @@ class TestFlagOffIsByteIdentical:
         assert all(set(h) == {"app", "kind", "id", "title", "hint", "href", "snippet", "when"}
                    for h in answer["hits"])
 
-    def test_the_apps_get_no_vectors_option(self, world, recency):  # noqa: F811
+    def test_no_app_is_asked_for_a_meaning_half(self, world, recency, monkeypatch):  # noqa: F811
+        from acb_common import get_settings
+
         recency(False)
+        monkeypatch.setattr(get_settings(), "email_semantic_search_enabled", True, raising=False)
+        asked: list[str] = []
+
+        async def ask(_user, key, *_a, **_kw):
+            asked.append(key)
+
+        monkeypatch.setattr(company, "_ask_meaning_of", ask)
         run(member(*ALL))
-        email_call = next(kw for name, _u, kw in world.calls if name == "email")
-        assert "vectors" not in email_call
+        assert asked == []
+        recency(True)
+        run(member(*ALL))
+        assert asked == ["email"], "non-vacuity: the flag on asks it"
 
     def test_on_it_changes_only_the_order_and_adds_the_stamp(self, world, recency):  # noqa: F811
         recency(True)
@@ -160,8 +173,8 @@ class _Mail:
     """A fake Email search: lexical finds ``words`` only, vectors find by meaning."""
 
     def __init__(self, monkeypatch, *, has_vectors: bool = True, lexical=(), lex_delay: float = 0.0):
-        import email_ingestion.email_embeddings as ee
         import gateway.routes.email.transport.search as email_search
+        from acb_common import get_settings
 
         self.embeds: list[str] = []
         self.semantic_calls: list[dict] = []
@@ -172,9 +185,8 @@ class _Mail:
             await asyncio.sleep(lex_delay)
             return {"emails": list(self.lexical), "total": None}
 
-        async def embed_query(words: str, org=None):
-            self.embeds.append(words)
-            return [1.0, 0.0]
+        async def door(texts, **_kw):
+            return [await self.vector(texts[0])]
 
         async def semantic(*, user, words, k, received_after, embed):
             self.semantic_calls.append({"user": user, "k": k, "after": received_after})
@@ -188,64 +200,85 @@ class _Mail:
 
         monkeypatch.setattr(email_search, "search_messages", lexical_search)
         monkeypatch.setattr(email_search, "semantic_messages", semantic)
-        monkeypatch.setattr(ee, "embed_query", embed_query)
+        monkeypatch.setattr(kb_query.embed_door, "embed", door)
+        monkeypatch.setattr(get_settings(), "email_semantic_search_enabled", True, raising=False)
+
+    async def vector(self, words: str) -> list[float]:
+        self.embeds.append(words)
+        return [1.0, 0.0]
 
 
-def _email(user, vectors: bool, q: str = "bill for the third month") -> list[Hit]:
-    return asyncio.run(sources.REGISTRY["email"].find(user, q, 5, vectors=vectors))
+BILL = "bill for the third month"
+
+
+def _email(mail: _Mail, user, vectors: bool, q: str = BILL) -> list[Hit]:
+    """Email's word hits and, with *vectors*, its hits by meaning fused in, as
+    the route fuses them."""
+    async def go() -> list[Hit]:
+        source = sources.REGISTRY["email"]
+        found = {"email": await source.find(user, q, 5)}
+        meant = {"email": await source.find(user, q, 5, vector=mail.vector)} if vectors else {}
+        return company._with_meaning(found, meant, 5, None)["email"]
+
+    return asyncio.run(go())
 
 
 class TestTheVectorHalf:
     def test_a_paraphrase_finds_the_mail(self, monkeypatch):
         mail = _Mail(monkeypatch)
-        turn_vector.begin_turn()
-        got = _email(member("email"), True)
+        got = _email(mail, member("email"), True)
         assert [h.id for h in got] == ["m-paraphrase"]
         assert got[0].title == "Invoice March"
         assert mail.embeds == ["bill for the third month"]
 
-    def test_without_the_flag_the_paraphrase_finds_nothing(self, monkeypatch):
+    def test_without_the_meaning_ask_the_paraphrase_finds_nothing(self, monkeypatch):
         mail = _Mail(monkeypatch)
-        assert _email(member("email"), False) == []
+        assert _email(mail, member("email"), False) == []
         assert mail.semantic_calls == [] and mail.embeds == []
 
     def test_no_vectors_means_the_lexical_answer_and_no_embed(self, monkeypatch):
         lexical = [{"id": "m-lex", "subject": "Bill", "from_address": {}, "snippet": "x",
                     "received_at": None, "highlight": ""}]
         mail = _Mail(monkeypatch, has_vectors=False, lexical=lexical)
-        turn_vector.begin_turn()
-        got = _email(member("email"), True)
+        got = _email(mail, member("email"), True)
         assert [h.id for h in got] == ["m-lex"]
         assert mail.embeds == []
 
-    def test_a_failed_vector_half_leaves_the_lexical_answer(self, monkeypatch):
-        import gateway.routes.email.transport.search as email_search
+    def test_email_switched_off_reads_no_vector(self, monkeypatch):
+        from acb_common import get_settings
 
-        lexical = [{"id": "m-lex", "subject": "Bill", "from_address": {}, "snippet": "x",
-                    "received_at": None, "highlight": ""}]
-        _Mail(monkeypatch, lexical=lexical)
+        mail = _Mail(monkeypatch)
+        monkeypatch.setattr(get_settings(), "email_semantic_search_enabled", False, raising=False)
+        assert _email(mail, member("email"), True) == []
+        assert mail.semantic_calls == [] and mail.embeds == []
 
-        async def boom(**_kw):
-            raise RuntimeError("database says no")
-
-        monkeypatch.setattr(email_search, "semantic_messages", boom)
-        assert [h.id for h in _email(member("email"), True)] == ["m-lex"]
+    def test_a_member_without_the_app_reads_no_vector(self, monkeypatch):
+        mail = _Mail(monkeypatch)
+        assert _email(mail, member("projects"), True) == []
+        assert mail.semantic_calls == [] and mail.embeds == []
 
     def test_both_halves_fuse_by_rank_and_a_mail_in_both_wins(self, monkeypatch):
         both = {"id": "m-paraphrase", "subject": "Invoice March", "from_address": {},
                 "snippet": "", "received_at": None, "highlight": ""}
         only = {"id": "m-only", "subject": "Other", "from_address": {}, "snippet": "",
                 "received_at": None, "highlight": ""}
-        _Mail(monkeypatch, lexical=[only, both])
-        turn_vector.begin_turn()
-        got = _email(member("email"), True)
+        mail = _Mail(monkeypatch, lexical=[only, both])
+        got = _email(mail, member("email"), True)
         assert [h.id for h in got] == ["m-paraphrase", "m-only"]
+
+    def test_a_source_that_did_not_answer_the_words_stays_out(self):
+        got = company._with_meaning({"tasks": []}, {"email": [_hit("email", "e1")]}, 5, None)
+        assert got == {"tasks": []}
+
+    def test_after_drops_an_older_hit_by_meaning(self):
+        old = _hit("email", "old", "2025-01-01T00:00:00+00:00")
+        got = company._with_meaning({"email": []}, {"email": [old]}, 5, NOW)
+        assert got == {"email": []}
 
     def test_the_member_is_the_session_member(self, monkeypatch):
         mail = _Mail(monkeypatch)
         user = member("email")
-        turn_vector.begin_turn()
-        _email(user, True)
+        _email(mail, user, True)
         assert mail.semantic_calls[0]["user"] is user
         params = inspect.signature(
             __import__("gateway.routes.email.transport.search",
@@ -253,130 +286,59 @@ class TestTheVectorHalf:
         assert not {"org", "organization_id", "tenant", "email"} & set(params)
 
 
-# ── The deadline of the vector half ─────────────────────────────────────────
+# ── The vector half never drops the lexical hits ────────────────────────────
 
 class TestTheVectorDeadline:
     LEX: ClassVar[list] = [{"id": "m-lex", "subject": "Bill", "from_address": {}, "snippet": "x",
             "received_at": None, "highlight": ""}]
 
-    def test_a_slow_vector_half_leaves_the_lexical_hits(self, monkeypatch):
+    def _broken(self, monkeypatch, read) -> dict:
         import gateway.routes.email.transport.search as email_search
 
         _Mail(monkeypatch, lexical=self.LEX)
 
-        async def slow(**_kw):
-            await asyncio.sleep(5)
-            return []
-
-        monkeypatch.setattr(email_search, "semantic_messages", slow)
-        monkeypatch.setattr(kb_query, "QUERY_EMBED_TIMEOUT_S", 0.05)
-        assert [h.id for h in _email(member("email"), True)] == ["m-lex"]
-
-    def test_the_source_is_not_skipped_when_the_vector_half_is_slow(self, world, recency, monkeypatch):  # noqa: F811
-        import gateway.routes.email.transport.search as email_search
-
-        recency(True)
-
-        async def slow(**_kw):
-            await asyncio.sleep(5)
-            return []
-
-        monkeypatch.setattr(email_search, "semantic_messages", slow)
-        monkeypatch.setattr(kb_query, "QUERY_EMBED_TIMEOUT_S", 0.05)
-        answer = run(member(*ALL))
-        assert "email" not in answer["skipped"]
-        assert {"m-1", "m-2"} <= {h["id"] for h in answer["hits"]}
-
-    def test_a_raising_vector_half_leaves_the_lexical_hits(self, monkeypatch):
-        import gateway.routes.email.transport.search as email_search
-
-        _Mail(monkeypatch, lexical=self.LEX)
-
-        async def boom(**_kw):
-            raise RuntimeError("no")
-
-        monkeypatch.setattr(email_search, "semantic_messages", boom)
-        assert [h.id for h in _email(member("email"), True)] == ["m-lex"]
-
-    def test_the_budget_is_below_the_source_timeout_and_the_call_is_under_wait_for(self):
-        assert kb_query.QUERY_EMBED_TIMEOUT_S < company.SOURCE_TIMEOUT_S
-        src = inspect.getsource(sources._email)
-        import re
-
-        assert re.search(r"asyncio\.wait_for\(\s*semantic_messages\(", src)
-        assert src.count("semantic_messages(") == 1
-
-
-class TestTheBudgetRunsFromTheStart:
-    LEX = TestTheVectorDeadline.LEX
-
-    def _slow_vectors(self, monkeypatch, mail, seconds=5.0):
-        import gateway.routes.email.transport.search as email_search
-
-        async def slow(*, user, words, k, received_after, embed):
+        async def semantic(*, embed, words, **_kw):
             await embed(words)
-            await asyncio.sleep(seconds)
+            return await read()
+
+        monkeypatch.setattr(email_search, "semantic_messages", semantic)
+        monkeypatch.setattr(company, "TOTAL_BUDGET_S", 1.0)
+        return run(member("email"))
+
+    def test_a_slow_vector_half_leaves_the_lexical_hits(self, apps, recency, monkeypatch):  # noqa: F811
+        recency(True)
+
+        async def slow():
+            await asyncio.sleep(5)
             return []
 
-        monkeypatch.setattr(email_search, "semantic_messages", slow)
-
-    def test_a_one_second_lexical_half_still_answers(self, apps, recency, monkeypatch):  # noqa: F811
-        recency(True)
-        mail = _Mail(monkeypatch, lexical=self.LEX, lex_delay=1.0)
-        self._slow_vectors(monkeypatch, mail)
-        answer = run(member("email"))
-        assert "email" not in answer["skipped"]
+        answer = self._broken(monkeypatch, slow)
         assert [h["id"] for h in answer["hits"]] == ["m-lex"]
+        assert answer["skipped"] == [] and answer["meaning"] == "timed_out"
 
-    def test_a_1_4_second_lexical_half_skips_the_vector_half(self, apps, recency, monkeypatch):  # noqa: F811
+    def test_a_raising_vector_half_leaves_the_lexical_hits(self, apps, recency, monkeypatch):  # noqa: F811
         recency(True)
-        mail = _Mail(monkeypatch, lexical=self.LEX, lex_delay=1.4)
-        self._slow_vectors(monkeypatch, mail)
-        answer = run(member("email"))
-        assert "email" not in answer["skipped"]
+
+        async def boom():
+            raise RuntimeError("database says no")
+
+        answer = self._broken(monkeypatch, boom)
         assert [h["id"] for h in answer["hits"]] == ["m-lex"]
-        assert mail.embeds == []
+        assert answer["skipped"] == [] and answer["meaning"] == "failed"
 
-    def test_a_fast_lexical_half_gets_the_full_budget(self, apps, recency, monkeypatch):  # noqa: F811
+    @pytest.mark.parametrize("delay", [0.0, 1.0, 1.4])
+    def test_a_slow_lexical_half_keeps_the_hits_by_meaning(self, apps, recency, monkeypatch, delay):  # noqa: F811
+        """Before task 6027, a lexical half of 1.4 s left no time for them."""
         recency(True)
-        seen: list[float] = []
-        orig = asyncio.wait_for
-
-        async def spy(aw, timeout):
-            if timeout is not None and timeout < 1.0 and "semantic" in repr(aw):
-                seen.append(timeout)
-            return await orig(aw, timeout)
-
-        _Mail(monkeypatch, lexical=self.LEX)
-        monkeypatch.setattr(sources.asyncio, "wait_for", spy)
-        run(member("email"))
-        assert seen and seen[0] == pytest.approx(kb_query.QUERY_EMBED_TIMEOUT_S)
-
-    def test_the_budget_is_the_route_time_left_when_it_is_lower(self, monkeypatch):
-        mail = _Mail(monkeypatch, lexical=self.LEX)
-        self._slow_vectors(monkeypatch, mail)
-        got = asyncio.run(sources.REGISTRY["email"].find(
-            member("email"), "q", 5, vectors=True, budget_s=0.3))
-        assert [h.id for h in got] == ["m-lex"]      # 0.3 - 0.2 < the floor: skipped
-        assert mail.embeds == []
-
-    def test_flag_off_passes_no_budget(self, world, recency):  # noqa: F811
-        recency(False)
-        run(member(*ALL))
-        email_call = next(kw for name, _u, kw in world.calls if name == "email")
-        assert "budget_s" not in email_call and "vectors" not in email_call
+        mail = _Mail(monkeypatch, lexical=self.LEX, lex_delay=delay)
+        answer = run(member("email"))
+        assert {h["id"] for h in answer["hits"]} == {"m-lex", "m-paraphrase"}
+        assert answer["skipped"] == [] and mail.embeds == ["acme"]
 
 
 # ── One embed call per turn ─────────────────────────────────────────────────
 
 class TestOneEmbedPerTurn:
-    def test_two_asks_in_one_turn_embed_once(self, monkeypatch):
-        mail = _Mail(monkeypatch)
-        turn_vector.begin_turn()
-        _email(member("email"), True)
-        _email(member("email"), True)
-        assert mail.embeds == ["bill for the third month"]
-
     def test_knowledge_reuses_the_vector_of_email(self, monkeypatch):
         calls: list[str] = []
 

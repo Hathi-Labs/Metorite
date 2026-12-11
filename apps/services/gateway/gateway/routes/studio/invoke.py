@@ -2747,18 +2747,101 @@ async def _run_preview_write(db: Any, member: str, package: packages_store.Packa
 # ── The delegated writes (B2c-2a) ─────────────────────────────────────────
 
 
-def _door_call(pid: str, action: str, uses: str | None, body: Any) -> dict[str, Any]:
+def _door_call(pid: str, action: str, uses: str | None, body: Any,
+               if_match: str | None = None) -> dict[str, Any]:
     """The call of a delegated write, as the request stores it and as the
     digest reads it. The query holds the ``uses`` of the action, so a request
-    spends only while the action names the same object and verb."""
+    spends only while the action names the same object and verb.
+
+    STU-FILE (verifier P2-A): *if_match* is the ``updated_at`` of the record
+    that the ask read, for an update that names a file field. The spend
+    refuses the write when the record moved (:func:`_record_unmoved`)."""
     return {
         "method": "POST",
         "template": DOOR_TEMPLATE,
         "path": DOOR_TEMPLATE.format(app_id=pid, action=action),
         "query": [["uses", str(uses or "")]],
         "body": body,
-        "if_match": None,
+        "if_match": if_match,
     }
+
+
+async def _record_unmoved(db: Any, member: str, package: packages_store.Package,
+                          ref: UsesRef, call: Mapping[str, Any], out: _Outcome) -> bool:
+    """STU-FILE (verifier P2-A). The card of a write that names a file field
+    showed which files stay and which go, as the record was at the ask. A
+    write between the ask and Approve can add a file. The stored body would
+    then take that file out, and the sweep would delete its bytes. So the spend
+    locks the record and compares its ``updated_at`` with the stamp of the
+    ask, in the SAVEPOINT of the spend. A moved record gives 409
+    ``record_changed``, and nothing is written. A call with no stamp passes.
+
+    Review P2-2: a changed line that names a file field has a stamp of its own
+    (:func:`_stamp_text`), and its record is locked and compared too.
+
+    ⚠️ Review P2-1. ``StoreBusy`` is a subclass of ``ObjectStoreError``, so it
+    comes first. A busy store did not compare the stamp, so the spend refuses
+    with 503 and writes nothing. The request stays approved."""
+    stamps = _stamps(call.get("if_match"))
+    body = call.get("body")
+    if not stamps or not isinstance(body, dict) or not isinstance(body.get("id"), str):
+        return True
+    try:
+        obj = await objects_store.get_object_by_name(db, str(ref.object), package_id=package.id)
+        if obj is None:
+            return True
+        split = _split_lines(str(ref.op), obj, body)
+        lines = [] if isinstance(split, _Fail) else split[1]
+        if RECORD_STAMP in stamps:
+            await objects_store.lock_record(db, obj.id, body["id"], package_id=package.id,
+                                            viewer=_row_viewer(member),
+                                            updated_at=datetime.fromisoformat(stamps[RECORD_STAMP]))
+        for line in lines:
+            lid = _uuid_or_none(str(line.id))
+            if lid is None or lid not in stamps:
+                continue
+            child = await objects_store.get_object_by_name(db, line.to, package_id=package.id)
+            if child is not None:
+                await objects_store.lock_record(db, child.id, lid, package_id=package.id,
+                                                viewer=_row_viewer(member),
+                                                updated_at=datetime.fromisoformat(stamps[lid]))
+    except objects_store.StoreBusy:
+        out.fail = _busy()
+        return False
+    except objects_store.RecordChanged:
+        out.fail = _Fail("refused", RECORD_CHANGED, HTTPException(status_code=409, detail={
+            "code": RECORD_CHANGED, "message": RECORD_MOVED_TEXT}))
+        return False
+    except (ValueError, objects_store.ObjectStoreError):
+        return True
+    return True
+
+
+#: The key of the stamp of the record itself in :func:`_stamps`.
+RECORD_STAMP = ""
+
+
+def _stamp_text(record: str | None, lines: Mapping[str, str]) -> str | None:
+    """Review P2-2. The stamps of one asked write, as the stored call holds them
+    in ``if_match``: the ``updated_at`` of the record, then ``<line id>=<its
+    updated_at>`` for each changed line that names a file field, with one space
+    between. A write with no such line keeps the plain stamp."""
+    parts = [record] if record else []
+    parts += [f"{lid}={at}" for lid, at in lines.items()]
+    return " ".join(parts) or None
+
+
+def _stamps(text: Any) -> dict[str, str]:
+    """The stamps of :func:`_stamp_text`, by the id of the line. The stamp of
+    the record has the key :data:`RECORD_STAMP`."""
+    out: dict[str, str] = {}
+    for part in str(text or "").split():
+        lid, eq, at = part.partition("=")
+        if eq:
+            out[lid] = at
+        else:
+            out[RECORD_STAMP] = part
+    return out
 
 
 def _ask_key(digest: str) -> str:
@@ -2771,10 +2854,16 @@ def _ask_key(digest: str) -> str:
 
 async def _open_or_find(db: Any, *, org: str, member: str, package: packages_store.Package,
                         ref: UsesRef, call: dict[str, Any], binding: str,
-                        out: _Outcome) -> app_requests.Opened:
+                        out: _Outcome,
+                        files: _AskFiles | None = None) -> app_requests.Opened:
     """The open request of this exact change, or a new one. ONE lock and ONE
     read, then at most one ``open_request``, so the cost does not grow with
-    the closed requests of the change."""
+    the closed requests of the change.
+
+    STU-FILE Q3 (slice 9, task 5777): *files* are the files of the write
+    (:func:`_ask_files`). The title gets the server words of
+    :func:`_files_line`, and ``card.files`` gets one entry for each file, with
+    no id. Neither part is in the digest."""
     digest = store.call_digest(call, binding)
     found = await app_requests.open_studio_request(
         db, org=org, member=member, app=REQUEST_APP, binding=binding, digest=digest)
@@ -2784,12 +2873,248 @@ async def _open_or_find(db: Any, *, org: str, member: str, package: packages_sto
         db, org=org, member=member, source="studio", app=REQUEST_APP,
         subject=package.id, op=out.action, cls=str(out.cls), call=call,
         idempotency_key=_ask_key(digest), connection_id=None,
-        via=REQUEST_VIA, title=_card_title(ref), app_name=package.name)
+        via=REQUEST_VIA, title=" ".join(filter(None, (_card_title(ref), _files_line(
+            files.staged if files else [],
+            sum(1 for e in (files.entries if files else []) if e["change"] == FILE_REMOVE))))),
+        app_name=package.name,
+        files=files.entries if files else None)
 
 
 def _card_title(ref: UsesRef) -> str:
     """The title of the card, from the verb and the object name."""
     return CARD_TITLES[str(ref.op)].format(object=ref.object)
+
+
+#: STU-FILE Q3. The short name of each type that an upload stores.
+FILE_TYPE_WORDS: dict[str, str] = {"application/pdf": "PDF", "image/png": "PNG", "image/jpeg": "JPEG"}
+#: A file id of a value of a ``file`` field, as the store keeps it.
+_FILE_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.ASCII)
+
+
+def size_words(size: int) -> str:
+    """The size as a member reads it: ``512 B``, ``48 KB``, ``2.1 MB``. A KB is
+    1,000 bytes, as the kit ``sizeText`` counts it."""
+    if size < 1000:
+        return f"{size} B"
+    if size < 1_000_000:
+        return f"{max(1, int(size / 1000 + 0.5))} KB"
+    return f"{size / 1_000_000:.1f} MB"
+
+
+def _files_line(files: list[files_store.FileInfo], removed: int = 0) -> str:
+    """STU-FILE Q3, the card. The server words of the files that a write
+    attaches and takes out: ``Attach 1 file (PNG, 2.1 MB). Remove 1 file.``
+    The type and the size come from the staged rows, never from the screen.
+    The line holds no name: a name is a value, and the card shows it under the
+    mark of the agent."""
+    parts: list[str] = []
+    if files:
+        kinds = ", ".join(dict.fromkeys(FILE_TYPE_WORDS.get(f.mime, "file") for f in files))
+        noun = "file" if len(files) == 1 else "files"
+        parts.append(f"Attach {len(files)} {noun} ({kinds}, {size_words(sum(f.size_bytes for f in files))}).")
+    if removed:
+        parts.append(f"Remove {removed} file{'' if removed == 1 else 's'}.")
+    return " ".join(parts)
+
+
+def _canon_file_ids(value: Any) -> list[str]:
+    """The file ids of one value of a ``file`` field, in the canonical form that
+    ``studio_fields._file`` stores and that the claim binds: ``str(UUID(...))``.
+    So an upper-case id, braces, ``urn:uuid:`` and bare hex each name the same
+    row as the lower-case id. A value that ``_file`` refuses adds nothing."""
+    items = value if isinstance(value, list) else [value]
+    out: list[str] = []
+    for item in items:
+        if not (isinstance(item, Mapping) and set(item) == {"id"} and isinstance(item["id"], str)):
+            continue
+        try:
+            fid = str(uuid.UUID(item["id"]))
+        except ValueError:
+            continue
+        if fid not in out:
+            out.append(fid)
+    return out
+
+
+#: STU-FILE Q3 (D8 rule 1). The change of one file in a write, as the card shows it.
+FILE_ADD, FILE_KEEP, FILE_REMOVE, FILE_UNKNOWN = "add", "keep", "remove", "unknown"
+
+
+@dataclasses.dataclass
+class _AskFiles:
+    """The files of one asked write: the staged uploads that it claims, and one
+    entry of the card for each file that the write names or takes out.
+
+    ``stamp`` is the ``updated_at`` of the record that the ask read, for an
+    update that names a file field (verifier P2-A), with the stamp of each
+    changed line that names one (review P2-2, :func:`_stamp_text`). The stored
+    call holds it as ``if_match``, and the spend refuses the write when the
+    record or a line moved.
+    ``refusal`` is a 422 of a write that names too many files (verifier P3-1)."""
+
+    staged: list[files_store.FileInfo]
+    entries: list[dict[str, Any]]
+    stamp: str | None = None
+    refusal: _Fail | None = None
+
+
+#: STU-FILE (verifier P2-A). The sentence of a spend whose record moved after the ask.
+RECORD_MOVED_TEXT = "This record changed after the card was made, so ask for the change again."
+#: STU-FILE (verifier P3-1). The sentence of a write that names more files than one card shows.
+TOO_MANY_CARD_FILES = "This change names too many files for one card. Change fewer files at a time."
+
+
+async def _record_before(db: Any, member: str, package: packages_store.Package, obj: Any,
+                         rid: Any) -> tuple[Mapping[str, Any], str | None] | _Fail:
+    """STU-FILE Q3. The value of the record that an update names, and the stamp
+    of that read (verifier P2-A), or ``({}, None)`` for a create or a record
+    that is not there. A busy store is a refusal (verifier P3-2): with no read,
+    a held file would read as ``unknown``, and the words "will be refused"
+    would be false."""
+    if not isinstance(rid, str) or _uuid_or_none(rid) is None:
+        return {}, None
+    try:
+        rec = await objects_store.get_record(db, obj.id, rid, package_id=package.id,
+                                             viewer=_row_viewer(member))
+    except objects_store.StoreBusy:
+        return _busy()
+    except objects_store.ObjectStoreError:
+        return {}, None
+    if rec is None:
+        return {}, None
+    return rec.data, rec.updated_at.isoformat()
+
+
+def _field_entries(key: str, new: list[str], old: list[str], names: Mapping[tuple[str, str], str],
+                   gone_names: Mapping[tuple[str, str], str]) -> list[dict[str, Any]]:
+    """The card entries of one file field: one for each file that the write
+    names, then one for each file that it takes out. No entry holds an id."""
+    out: list[dict[str, Any]] = []
+    for fid in new:
+        if fid in old:
+            out.append({"field": key, "change": FILE_KEEP})
+        elif (key, fid) in names:
+            out.append({"field": key, "change": FILE_ADD, "name": names[(key, fid)]})
+        else:
+            out.append({"field": key, "change": FILE_UNKNOWN})
+    for fid in old:
+        if fid not in new:
+            name = gone_names.get((key, fid))
+            out.append({"field": key, "change": FILE_REMOVE, **({"name": name} if name else {})})
+    return out
+
+
+@dataclasses.dataclass(frozen=True)
+class _FilePlace:
+    """One record of an asked write: the record itself, or one of its lines
+    (C13), with the data that the write gives it."""
+
+    obj: Any
+    data: Mapping[str, Any]
+    rid: str | None
+    line: _Line | None = None
+
+    @property
+    def fields(self) -> list[FieldSpec]:
+        """The ``file`` fields that the data names."""
+        return [f for f in self.obj.fields if f.type == "file" and f.key in self.data]
+
+
+async def _file_places(db: Any, package: packages_store.Package, obj: Any,
+                       body: Mapping[str, Any], lines: list[_Line]) -> list[_FilePlace]:
+    """Review P2-2. Each record of the write that names a ``file`` field: the
+    record of *body*, then each of its *lines*, in the order of the save. One
+    read for each line object. A line of an object that the package does not
+    hold adds nothing, because the write is then refused."""
+    data = body.get("data")
+    found: list[_FilePlace] = []
+    if isinstance(data, Mapping):
+        rid = body.get("id")
+        found.append(_FilePlace(obj, data, rid if isinstance(rid, str) else None))
+    children: dict[str, Any] = {}
+    for line in lines:
+        if line.to not in children:
+            try:
+                children[line.to] = await objects_store.get_object_by_name(
+                    db, line.to, package_id=package.id)
+            except objects_store.ObjectStoreError:
+                children[line.to] = None
+        if children[line.to] is not None:
+            found.append(_FilePlace(children[line.to], line.data, line.id, line))
+    return [place for place in found if place.fields]
+
+
+async def _place_files(db: Any, member: str, package: packages_store.Package,
+                       place: _FilePlace) -> _AskFiles:
+    """The files of one record of an asked write (:func:`_ask_files`)."""
+    new = {f.key: _canon_file_ids(place.data[f.key]) for f in place.fields}
+    # Verifier P3-1: the store refuses a field past its cap, so the card refuses it first, with the same words.
+    for key, ids in new.items():
+        if len(ids) > objects_store.MAX_FILES_PER_FIELD:
+            return _AskFiles([], [], refusal=_refused(FIELD_INVALID, _at(
+                place.line, objects_store.TOO_MANY_FILES_TEXT.format(
+                    key=key, n=objects_store.MAX_FILES_PER_FIELD)),
+                field=key if place.line is None else place.line.key))
+    read = await _record_before(db, member, package, place.obj, place.rid)
+    if isinstance(read, _Fail):
+        return _AskFiles([], [], refusal=read)
+    before, stamp = read
+    old = {key: _canon_file_ids(before.get(key)) for key in new}
+    wanted = [(k, fid) for k, ids in new.items() for fid in ids if fid not in old[k]]
+    staged = (await files_store.describe(db, member, package_id=package.id, object_id=place.obj.id,
+                                         wanted=wanted)) if wanted else []
+    names = {(f.field_key, f.id): f.name for f in staged}
+    gone = [(k, fid) for k, ids in old.items() for fid in ids if fid not in new[k]]
+    gone_names = (await files_store.held_names(db, package_id=package.id, object_id=place.obj.id,
+                                               record_id=str(place.rid), wanted=gone)) if gone else {}
+    where = {} if place.line is None else {"list": place.line.key, "line": place.line.place}
+    entries = [{**entry, **where} for key in new
+               for entry in _field_entries(key, new[key], old[key], names, gone_names)]
+    return _AskFiles(staged, entries, stamp)
+
+
+async def _ask_files(db: Any, member: str, package: packages_store.Package, obj: Any,
+                     body: Mapping[str, Any], lines: list[_Line]) -> _AskFiles:
+    """STU-FILE Q3, the card. For each ``file`` field that the write of *body*
+    names, one entry for each file: ``add`` with the name of a staged upload of
+    *member* that the write claims, ``keep`` for a file that the record already
+    holds, ``remove`` for a file that the write takes out, and ``unknown`` for an
+    id that names neither, which the claim refuses. Each id is canonical first,
+    as the claim reads it (verifier P1), so the card names each file that Approve
+    takes. It reads metadata only (:func:`files_store.describe`) and the value of
+    the record, and no byte. A file of another member, field, object or package
+    is ``unknown``. No entry holds an id.
+
+    Review P2-2: the claim also takes the files of the *lines* of the save
+    (C13). So each line that names a ``file`` field adds its entries, with the
+    key of its lines field (``list``) and its place (``line``). The stamp then
+    covers the record and each changed line that names a file."""
+    places = await _file_places(db, package, obj, body, lines)
+    if not places:
+        return _AskFiles([], [])
+    staged: list[files_store.FileInfo] = []
+    entries: list[dict[str, Any]] = []
+    stamp: str | None = None
+    line_stamps: dict[str, str] = {}
+    for place in places:
+        got = await _place_files(db, member, package, place)
+        if got.refusal is not None:
+            return got
+        staged += got.staged
+        entries += got.entries
+        if place.line is None:
+            stamp = got.stamp
+        elif got.stamp and (lid := _uuid_or_none(str(place.rid))):
+            line_stamps[lid] = got.stamp
+    if len(entries) > app_requests.MAX_CARD_FILES:
+        return _AskFiles([], [], refusal=_refused(FIELD_INVALID, TOO_MANY_CARD_FILES))
+    if places[0].line is not None:
+        # Only the lines name a file. The record of the save still gets its stamp.
+        read = await _record_before(db, member, package, obj, body.get("id"))
+        if isinstance(read, _Fail):
+            return _AskFiles([], [], refusal=read)
+        stamp = read[1]
+    return _AskFiles(staged, entries, _stamp_text(stamp, line_stamps))
 
 
 def _ask_refused(exc: HTTPException) -> _Fail:
@@ -2844,16 +3169,24 @@ async def _run_ask(db: Any, org: str, member: str, package: packages_store.Packa
         # C13: a list of lines that the resend would refuse opens no card.
         out.fail = split
     else:
-        call = _door_call(package.id, out.action, out.uses, body)
         binding = store.studio_binding(member, REQUEST_APP, package.id)
         try:
-            out.asked = await _open_or_find(db, org=org, member=member, package=package,
-                                            ref=ref, call=call, binding=binding, out=out)
+            # STU-FILE Q3: the card names the staged files that the write claims.
+            files = await _ask_files(db, member, package, obj, body, split[1])
+            if files.refusal is not None:
+                out.fail = files.refusal
+            else:
+                # Verifier P2-A: the stored call holds the stamp of the record that the card read.
+                call = _door_call(package.id, out.action, out.uses, body, if_match=files.stamp)
+                out.asked = await _open_or_find(db, org=org, member=member, package=package,
+                                                ref=ref, call=call, binding=binding, out=out,
+                                                files=files)
         except HTTPException as exc:
             # Each refusal of the store comes before its first write.
             out.fail = _ask_refused(exc)
         else:
-            out.request_id = out.asked.request_id
+            if out.asked is not None and out.fail is None:
+                out.request_id = out.asked.request_id
     await record_app_audit_in(db, app_id=package.id, user_email=member, kind="action",
                               detail=_audit_detail(out))
     out.audited = True
@@ -2875,14 +3208,19 @@ async def _run_spend(db: Any, org: str, member: str, package: packages_store.Pac
     out.request_id = _uuid_or_none(request_id)
     binding = store.studio_binding(member, REQUEST_APP, package.id)
     stored = await app_requests.read_request(db, org=org, member=member, request_id=request_id)
-    body = ((stored or {}).get("call") or {}).get("body")
-    digest = store.call_digest(_door_call(package.id, out.action, out.uses, body), binding)
+    stored_call = (stored or {}).get("call") or {}
+    body = stored_call.get("body")
+    digest = store.call_digest(_door_call(package.id, out.action, out.uses, body,
+                                          if_match=stored_call.get("if_match")), binding)
     spent: store.Spent | None = None
     try:
         async with db.begin_nested():
             spent = await store.spend(db, org=org, request_id=request_id, app=REQUEST_APP,
                                       member=member, binding=binding, digest=digest)
             if spent is None:
+                raise _Undo
+            # Verifier P2-A: a record that moved after the ask writes nothing.
+            if not await _record_unmoved(db, member, package, ref, spent.call, out):
                 raise _Undo
             # C4a-1: the history names an agent. A delegated call is the contract
             # of an agent: the chat tools are the senders of ``ask=1``, and a Save

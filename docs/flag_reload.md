@@ -67,6 +67,15 @@ and the view shows no button. The route also needs `AGENTS_VIEW_ORGS` and
 applies a change. The flip stays OWNER-GATE (`enforcement-flip`), after the
 owner preview.
 
+`AGENT_CHAT_START_ORGS` lets a member start, see and stop a coding agent from
+the chat (`metorite_forge.md` §11.5, FORGE-W4). For each listed org, the chat
+tools `agent_places`, `start_agent`, `agent_sessions` and `stop_agent` work in
+the member's own chat. Each start and each stop shows one card first. `*` lists
+every org, and the default is empty. Empty means that no chat holds the tools,
+and their pack is hidden. Its one reader is
+`acb_common.agent_chat_start_flag.agent_chat_start_on`. Only the gateway reads
+it. A reload applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
+
 `AGENT_CLAIM_SCOPE_MODES` sets the scope of an agent claim for each org
 (`agent_coordination.md` SW-45). A mode is `off`, `warn` or `refuse`, and the
 default is `off`. Its one reader is `acb_auth.agent_oauth.claim_scope_mode`.
@@ -295,6 +304,14 @@ every org, and the default is empty. Empty shows no mailed invite and runs no
 match. Its one reader is `gateway.calendar_sync.flags.invites_allowed`. A
 reload applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
 
+`CALENDAR_MULTI_ACCOUNT_ORGS` lets a member connect several Google and Outlook
+calendar accounts, at most 5 for each provider (`calendar_events_reminders.md`
+§8.1a point 5, D267). The org also needs `CALENDAR_SYNC_READ`. `*` lists every
+org, and the default is empty. Empty keeps the switch: a second account replaces
+the first. Its one reader is
+`gateway.calendar_sync.flags.multi_account_allowed`. A reload applies a change.
+The flip is OWNER-GATE (`enforcement-flip`).
+
 `CALENDAR_RSVP_ORGS` lets a member Accept, Maybe or Decline a synced Outlook
 meeting from Metorite (`calendar_events_reminders.md` §8.4 rule 7, CE-19).
 Microsoft then sends the reply to the organizer, a real person. The org also
@@ -302,6 +319,15 @@ needs `CALENDAR_SYNC_READ`. `*` lists every org, and the default is empty. Empty
 shows no answer button, and the route answers 404. Its one reader is
 `gateway.calendar_sync.flags.rsvp_allowed`. A reload applies a change. The flip
 is OWNER-GATE (`enforcement-flip`).
+
+`CALENDAR_SEND_INVITES_ORGS` lets a member make a meeting with guests in
+Metorite (`calendar_events_reminders.md` §8.5, MEET-1). Google or Microsoft then
+sends the invite to each guest, a real person, from the member's own account.
+The org also needs `CALENDAR_EVENTS` and `CALENDAR_SYNC_READ`. `*` lists every
+org, and the default is empty. Empty refuses guests, an account and a call, and
+the Google connect asks no new scope. Its one reader is
+`gateway.calendar_sync.flags.send_invites_allowed`. A reload applies a change.
+The flip is OWNER-GATE (`enforcement-flip`).
 
 `CHAT_CARD_PRECONDITION_ORGS` turns on the version check of a card
 (`chat_failure_modes.md` §6 row HRD-10a). For each listed org, `update_task`
@@ -446,6 +472,30 @@ Approve of a parked plain card approves the same card once in the next run.
 `acb_skills.late_approve.late_approve_on`, and the park, the late answer and
 the card gate each ask it. So a reload applies at once, and an org that leaves
 the list uses no grant. A flip stays OWNER-GATE (`enforcement-flip`).
+
+`CHAT_MOVE_OFFER_ORGS` turns on the offer line of a new request
+(`chat_organization.md` §7.4, CO-19b). For each listed org, the chat shows
+"Looks like a new request · Start it in a new chat" above the message box. A
+strict rule in the browser decides each offer, with no model call. A tap on
+the line moves the message, as Ctrl+Shift+Enter does.
+
+`*` lists every org, and the default is empty. The line also needs
+`CHAT_MOVE_ORGS`, because it uses the move. Its one reader is
+`acb_common.chat_continue_flag.move_offer_allowed`, and it fails closed.
+`GET /auth/me/shell` asks it at each call, so a reload applies at once. A flip
+stays OWNER-GATE (`enforcement-flip`).
+
+`CHAT_MOVE_ORGS` turns on the move of a typed message to a new chat
+(`chat_organization.md` §7.4, CO-19a). For each listed org,
+`POST /chat/sessions/{id}/continue` takes the body `{"mode": "move"}`, and the
+chat offers Ctrl+Shift+Enter and "Move to a new chat". The move carries nothing
+from the old chat.
+
+`*` lists every org, and the default is empty. Empty means a move answers 404
+and the chat shows no move. Its one reader is
+`acb_common.chat_continue_flag.move_allowed`, and it fails closed. The route and
+`GET /auth/me/shell` ask it at each call, so a reload applies at once. A flip
+stays OWNER-GATE (`enforcement-flip`).
 
 `CHAT_NO_SHRINK_ORGS` turns on the guard of a chat save
 (`chat_failure_modes.md` §6 row HRD-17e-1). For each listed org, a client
@@ -717,9 +767,23 @@ gateway reads it. A reload applies a change. The flip stays OWNER-GATE
 (`ai_studio.md` §14 E12a). For each listed org, a person edit emits one
 `people.person.updated` event after the commit. `*` lists every org, and the
 default is empty. Its one reader is `gateway.core_events.core_events_allowed`,
-and each emit asks it. A
-workflow that listens still needs its org on `WORKFLOW_UNATTENDED_ORGS`. A
+and each emit asks it. A workflow that listens still needs its org on `WORKFLOW_UNATTENDED_ORGS`. A
 reload applies a change, and the flip stays OWNER-GATE (`enforcement-flip`).
+
+The CRM sends five more events through the same flag, after the commit.
+They are `crm.lead.created`, `crm.deal.created`, `crm.deal.stage_changed`,
+`crm.deal.won` and `crm.deal.lost` (`crm_complete.md` §7 4b). The journey-log
+flag does not matter for them.
+
+`CRM_COHORTS_ORGS` turns on "Leads by month" and "Which source pays" in the CRM
+(`crm_complete.md` §7a, slice 5d). For each listed org, `GET /crm/reports/cohorts`
+and `/sources` answer, and `GET /crm/mode` says `cohorts`. An org needs
+`CRM_FUNNEL_ORGS` too. `*` lists every org, and the default is empty. Empty
+gives 404 on each of the four routes.
+
+Its one reader is `gateway.routes.crm.flags.cohorts_allowed`. Each request asks
+it, so a reload applies a change. The routes only read, so the flip is
+`enforcement-flip`.
 
 `CRM_CORE_FILTER_WORDS_ORGS` turns on the filter words of the core CRM lists
 (`crm_platform.md` §21, CRM-UI-1g, task 4622). For each listed org, the lists
@@ -735,6 +799,16 @@ list filters and the read of the saved views ask it on each call. A reload
 applies a change. A name in the list spends nothing, so the flip is
 `enforcement-flip`.
 
+`CRM_FLOW_ORGS` turns on the flow chart and the cumulative flow of the CRM
+(`crm_complete.md` §7a, slice 5c). For each listed org, the two charts show under
+the funnel of the Reports tab. `*` lists every org, and the default is empty.
+Empty gives 404 on the routes, and `GET /crm/mode` leaves out `flow`. The flag acts
+only where `CRM_FUNNEL_ORGS` names the org too.
+
+Its one reader is `gateway.routes.crm.flags.flow_allowed`. Each request asks it,
+so a reload applies a change. The routes only read, so the flip is
+`enforcement-flip`.
+
 `CRM_FORMS_ORGS` turns on the web forms of a Native CRM (`crm_conversational.md`
 CRM-M10, CRM-FORMS S2). For each listed org, the `/crm/forms` routes list, save,
 publish, pause, close and delete forms. `*` lists every org, and the default is
@@ -745,6 +819,89 @@ too.
 Its one reader is `gateway.routes.crm.flags.forms_allowed`. Each route asks it on
 each call. A reload applies a change. The flip is the owner's act (CRM-M10
 "Gate").
+
+`CRM_FORM_DRAFT_ORGS` lets a live web form keep a draft (`crm_conversational.md`
+CRM-M10 "WF-3c build notes", task 6092). For each listed org, a CRM admin saves
+changes of a live form that visitors do not see, publishes them with Update, and
+goes back to an old version. A direct change of a value that waits is then 409
+`draft_pending`. `*` lists every org, and the default is empty. Empty
+gives 404 on each route of it, runs no new statement, and keeps the chat as it
+was. `GET /crm/mode` leaves out `form_draft`. It acts only where `CRM_FORMS_ORGS`
+names the org too. A flip back hides a saved draft and deletes nothing.
+
+Its one reader in the gateway is `gateway.routes.crm.flags.form_draft_allowed`.
+Each route asks it on each call. `acb_skills.tool_packs` asks the same question
+for the chat. A reload applies a change. The flip is the owner's act, after a
+preview.
+
+`CRM_FORM_KIT_ORGS` lets a web form ask more kinds of question
+(`crm_conversational.md` CRM-M10 "WF-3d build notes", task 6093). For each listed
+org, a member adds a choose-many question, a rating or a "show only if" rule. `*`
+lists every org, and the default is empty. Empty gives 409 `kit_off` on a save
+that adds one, and the editor draws as before. `GET /crm/mode` leaves out
+`form_kit`. It acts only where `CRM_FORMS_ORGS` names the org too. A flip back
+changes no form: one that holds them keeps its page, and it can still be saved.
+But a waiting change of a live form that adds one then gets 409 `kit_off` on a
+save and on Update. The way out is Discard, or the flag on again.
+
+Its one reader is `gateway.routes.crm.flags.form_kit_allowed`. Each save asks it.
+A reload applies a change. The flip is the owner's act. Flip it only after the
+release is final, because an older gateway refuses a stored question of the kit.
+
+`CRM_FORM_LANDING_ORGS` lets a web form be a landing page (`crm_conversational.md`
+CRM-M10 "WF-4 build notes", LP-1, task 5900). For each listed org, the public page
+of a form that holds a landing page shows its parts around the form. `*` lists
+every org, and the default is empty. Empty keeps each public page byte for byte.
+A new landing page is then 409 `landing_off`, each form reads as a plain form, and
+`GET /crm/mode` leaves out `form_landing`. An upload of a picture is 404 (LP-3).
+It acts only where `CRM_FORMS_ORGS` names the org too. ⚠️ A flip back shows the
+stored page of each live form at once, with no new approval.
+
+Its one reader is `gateway.routes.crm.flags.form_landing_allowed`. The page, the
+preview and each save ask it on each call. A reload applies a change. The flip is
+the owner's act, and for named organizations only (`crm_conversational.md` "WF-4
+build notes").
+
+`CRM_FORM_RESULTS_ORGS` lets the Results tab of a web form count the answers that
+became deals (`crm_conversational.md` CRM-M10, WF-5a, task 6091). For each listed
+org, `GET /crm/forms/{id}/submissions?detail=1` adds `deals` and `won` to the
+total and to each source tag. `*` lists every org, and the default is empty.
+Empty runs no new query and keeps the body as before. It acts only where `CRM_FORMS_ORGS` names the org too.
+
+Its one reader is `gateway.routes.crm.flags.form_results_allowed`. The route
+asks it on each call. A reload applies a change.
+
+`CRM_FORM_RETRY_ORGS` lets a CRM admin run a failed form answer again
+(`crm_conversational.md` "UX-1b2", tasks 5568, 5567 and 6096). For each listed
+org, the Results tab shows "Try again" on a failed answer. The bell names a failed
+answer and a full form, the form editor shows its banners, and the public page
+sends a post again after a 503. `*` lists every org, and the default is empty.
+Empty gives 404 on the retry route, and no screen or page changes. It acts only
+where `CRM_FORMS_ORGS` names the org too.
+
+Its one reader is `gateway.routes.crm.flags.form_retry_allowed`. Each route, the
+bell and the public page ask it on each call. A reload applies a change. The flip
+is the owner's act, after a preview.
+
+`CRM_FORM_STUDIO_ORGS` shows the start box and the four steps on the Forms tab
+(`crm_conversational.md` CRM-M10, WF-3a, task 6089). For each listed org, the tab
+offers a sentence box, six templates and a copy of a form. `*` lists every org,
+and the default is empty. Empty keeps the Forms tab as it was, and `GET /crm/mode`
+leaves out `form_studio`. The flag changes the screen only. It acts only where
+`CRM_FORMS_ORGS` names the org too.
+
+Its one reader is `gateway.routes.crm.flags.form_studio_allowed`. `GET /crm/mode`
+asks it on each call. A reload applies a change. The flip is the owner's act,
+after a preview.
+
+`CRM_FUNNEL_ORGS` turns on the funnel of drop-offs of the CRM (`crm_complete.md`
+§7, slice 4c). For each listed org, `GET /crm/reports/funnel/v2` and its
+`/dropped` answer, and `GET /crm/mode` says `funnel`. `*` lists every org, and
+the default is empty. Empty gives 404 on both routes.
+
+Its one reader is `gateway.routes.crm.flags.funnel_allowed`. Each request asks
+it, so a reload applies a change. The routes only read, so the flip is
+`enforcement-flip`.
 
 `CRM_HEALTH_ORGS` turns on the hourly health check of the CRM store
 (`email_app_master_plan.md` §24.2a, DIG-6, task 5257). For each listed org,
@@ -757,6 +914,37 @@ Its readers are `gateway.mail_health.crm_health_orgs` and
 `gateway.mail_health.crm_org_enabled`. The seed and each job ask them, so a
 reload applies at the next hour. A flip is `enforcement-flip`.
 
+`CRM_IMPORT_ORGS` turns on the import of a file into the CRM
+(`crm_complete.md` §12, slice 6a). For each listed org, a CRM admin of a Native
+CRM imports a CSV or an Excel file in CRM settings. `*` lists every org, and
+the default is empty. Empty answers 404 on the import paths. An import that
+runs then pauses, and the records that it made stay.
+
+Its one reader is `gateway.routes.crm.flags.import_allowed`. Each route and
+each batch asks it. A reload applies a change. A name in the list spends
+nothing, so the flip is `enforcement-flip`.
+
+`CRM_JOURNEY_LOG_ORGS` turns on the journey log of the CRM (`crm_complete.md`
+§7, slice 4a). For each listed org, a new lead or deal writes one `entered` row
+with its first stage. A move of one also writes the pipeline, both stage ids and
+the kind of the new stage. `*` lists every org, and the default is empty. Empty
+writes the rows of before.
+
+Its one reader is `gateway.routes.crm.flags.journey_log_allowed`. Each write asks
+it. A reload applies a change. ⚠️ Flip it only after the release serves on every
+box, because an older release shows an `entered` row as a stage move. A name in
+the list spends nothing, so the flip is `enforcement-flip`.
+
+`CRM_JOURNEY_STRIP_ORGS` turns on the journey strip of the CRM
+(`crm_complete.md` §7a, slice 5a). For each listed org, the page of a lead or a
+deal shows the stages that it went through, and the chat can say them. `*` lists
+every org, and the default is empty. Empty gives 404 on both journey routes, and
+`GET /crm/mode` leaves out `journey`.
+
+Its one reader is `gateway.routes.crm.flags.journey_strip_allowed`. Each request
+asks it, so a reload applies a change. The routes only read, so the flip is
+`enforcement-flip`. It shows more when `CRM_JOURNEY_LOG_ORGS` is on too.
+
 `CRM_MIRROR_AGE_ORGS` turns on the age line of the CRM read tools
 (`crm_platform.md` §18.11.2, CRM-Q30c). For each listed org, a read of one
 module or core entity adds one line when its Zoho mirror is held, not
@@ -768,6 +956,16 @@ Its one reader is `gateway.routes.crm.flags.mirror_age_allowed`.
 `GET /crm/sync/mirror-age` asks it, and the tools ask it through
 `crm_tools.mirror_age_on`. A reload applies a change. A name in the list
 spends nothing, so the flip is `enforcement-flip`.
+
+`CRM_MODULES_ORGS` lets a CRM admin make a module of the company
+(`crm_conversational.md` CRM-M10, CRX-1a). For each listed org,
+`POST /crm/modules` makes a module, and each CRM member reads and writes its
+records. `*` lists every org, and the default is empty. Empty answers 404 on
+those paths, and the stored modules stay.
+
+Its one reader is `gateway.routes.crm.flags.modules_allowed`. Each route asks
+it on each call. A reload applies a change. A name in the list spends nothing,
+so the flip is `enforcement-flip`.
 
 `CRM_MODULE_FIND_ORGS` turns on `q` across a module of the CRM
 (`crm_platform.md` §18.17, CRM-Q34-7). For each listed org, `q` works on a
@@ -807,6 +1005,35 @@ Its one reader is `gateway.routes.crm.flags.products_allowed`. Each route asks
 it on each call. A reload applies a change. A name in the list spends nothing,
 so the flip is `enforcement-flip`.
 
+`CRM_SAVED_FUNNELS_ORGS` lets a member save a funnel of the CRM and pin it to the
+CRM Home (`crm_complete.md` §7a, slice 5e). For each listed org, `/crm/views` takes
+the entity `funnel`, and `GET /crm/mode` says `saved_funnels`. `*` lists every org,
+and the default is empty. Empty answers as before the slice. It acts only where
+`CRM_FUNNEL_ORGS` names the org too. A flip back deletes nothing.
+
+Its one reader is `gateway.routes.crm.flags.saved_funnels_allowed`. Each request
+asks it, so a reload applies a change. The flip is `enforcement-flip`.
+
+`CRM_STAGE_EDIT_ORGS` lets a CRM admin edit the stages of each deal pipeline
+(`crm_conversational.md` §8, CRM-M3c, task 2042). For each listed org, the board
+of a pipeline shows the order of that pipeline. CRM settings adds, removes and
+orders its stages. `*` lists every org, and the default is empty. Empty keeps the
+Deal stages card, the board and each answer as before. It acts only where
+`CRM_PIPELINES_ORGS` names the org too. A flip back deletes nothing.
+
+Its one reader is `gateway.routes.crm.flags.stage_edit_allowed`. Each route asks
+it on each call. A reload applies a change. A name in the list spends nothing, so
+the flip is `enforcement-flip`.
+
+`CRM_STAGE_TIME_ORGS` turns on the time in a stage of the CRM
+(`crm_complete.md` §7a, slice 5b). For each listed org, the stage of now on the
+journey strip shows the usual time, the Reports tab lists each stage, and the chat
+can say them. `*` lists every org, and the default is empty.
+
+Its one reader is `gateway.routes.crm.flags.stage_time_allowed`. Each request asks
+it, so a reload applies a change. It only reads, so the flip is `enforcement-flip`.
+The strip needs `CRM_JOURNEY_STRIP_ORGS` too.
+
 `CRM_TAX_ID_TERM_ORGS` turns on the tax id term of the CRM (`semantic_model.md`
 §10.2, SEM-22). For each listed org, the open questions ask a CRM admin which
 text field of the companies holds the tax id. The answer goes in the store of
@@ -818,6 +1045,30 @@ Its one reader is `gateway.routes.crm.flags.tax_id_term_allowed`. The questions
 read and `routes/crm/questions.certified_tax_id_field` ask it on each call. A
 reload applies a change. A name in the list spends nothing, so the flip is
 `enforcement-flip`.
+
+`CRM_TOUCH_ORGS` turns on the touch of a lead and a deal (`crm_complete.md` §5,
+slice 2a). For each listed org, a web form keeps its tag, its utm keys, its page
+and its referrer on the lead or the deal. A conversion copies them to the deal.
+The card and the chat read show where the record came from. `*` lists every org,
+and the default is empty. Empty writes the columns of before and shows no touch.
+
+Its one reader is `gateway.routes.crm.flags.touch_allowed`. Each write and each
+read of one record ask it. A reload applies a change. A name in the list spends
+nothing, so the flip is `enforcement-flip`.
+
+`CRM_VALUE_GROUPS_ORGS` turns on the value groups of the CRM
+(`crm_complete.md` §5, slice 2b). For each listed org, a CRM admin puts the
+lead sources that mean the same into a group. The Leads list, the board, the
+totals and the chat then count each approved group as one source. `*` lists
+every org, and the default is empty. Empty answers 404 on the group paths, and
+the stored groups stay. A saved view that filters by a lead source opens with
+no such filter then, and it says so. The view keeps the filter for later.
+
+Its one reader is `gateway.routes.crm.flags.value_groups_allowed`. Each route
+and each read asks it. A reload applies a change. A name in the list spends
+nothing, so the flip is `enforcement-flip`. The button "Suggest groups" also
+needs `crm.value_groups` in `DECIDE_FEATURE_MODES`, and the org in the list of
+`CRM_DECIDE_ORGS`.
 
 `EMAIL_DEFAULT_RULES_ORGS` makes the default email rules run by default
 (`email_app_master_plan.md` §12.3.13.7, task 5636, owner 2026-12-08). For
@@ -939,6 +1190,27 @@ The flip is owner-only.
 (`my_day_command_centre.md` §9.3). With the org off the list, each
 `/projects/my/focus-sessions` route answers 404 before any database work. A
 reload applies it. The flip stays OWNER-GATE (`enforcement-flip`).
+
+`FORGE_ORGS` turns on the start order of Metorite Forge for each org
+(`metorite_forge.md` §4 and §14.2, FORGE-3). For a listed org, a member orders
+a start of a coding agent at one of their own seats through
+`POST /projects/tasks/{task_id}/starts`, and reads the orders of a task
+through the GET of the same path. `*` lists every org, and the default is
+empty. Empty means both routes answer 404 before any read. Its one reader is
+`gateway.routes.projects.forge_checks.forge_allowed`, and only the gateway
+reads it. A reload applies a change. The flip stays OWNER-GATE
+(`enforcement-flip`), and FORGE-11 is the flip task.
+
+`GET /agent-access/connections` asks `forge_allowed` too, and gives the answer
+as `quick_start` (FORGE-9a). With it on, "Ask an agent" on one card needs no
+text.
+
+`FORGE_PLAYBOOK_ORGS` is the second flag of the topic `foreman` and of its text
+in the prompt `set_up_agent_team` (`metorite_forge.md` §14.1, FORGE-2). It needs
+`PLAYBOOK_ORGS` too. `*` lists every org, and the default is empty. Its one
+reader is `acb_auth.agent_oauth.forge_playbook_allowed`, and only the edge
+calls it. `scripts/flag_flip.py` writes the edge env and restarts the edge. A
+reload applies a change.
 
 `GITHUB_APP_ORGS` turns the Metorite GitHub App on for each named org
 (`agent_coordination.md` SW-53). `GITHUB_APP_ENABLED` stays the master, and a
@@ -1106,6 +1378,18 @@ names the outcome of each retry.
 Its one reader is `orchestrator._maf_mcp.connect_retry_org_allowed`, which
 `attach_mcp_tools` asks on each turn, on the run's org. A reload applies a
 change. The flip stays OWNER-GATE (`enforcement-flip`).
+
+`MCP_FILE_UPLOAD_ORGS` lets an outside agent attach a file to a task
+(`metorite_forge.md` §11.7, FORGE-W6): a PDF, an Office file, a ZIP, a text
+file or an image. Off, the MCP edge hides `attach_task_file`, the upload door
+`/files/upload` answers 404, and the gateway takes no such file of a signed
+agent. A person's upload in the app does not read it. Its one reader is
+`acb_auth.agent_oauth.file_upload_allowed`, and the gateway and the agent edge
+both ask it. The edge reads its flags at start. So set the same value in the
+env file of both units, reload `acb-gateway`, and restart `acb-agent-edge`.
+`scripts/flag_flip.py` does all of that. Flip it only after the release that
+installs the Caddyfile of this slice, because the old one refuses a file over
+6 MiB. The flip stays OWNER-GATE (`enforcement-flip`).
 
 `MCP_IMAGE_UPLOAD_ORGS` lets an outside agent upload an image to a task and
 put images on a question (`external_agent_access.md` §12.9, CIV-14b). Off, the
@@ -1283,8 +1567,8 @@ changes it.
 `PERM_READ_GRANT_ORGS` turns on one grant at connection (PERM-1, task 5527,
 `agent_architecture.md` §12.2 WS-8c item 34). For each listed org, a READ of a
 granted MCP server or API connection runs with no card in a member's chat, also
-after the chat read mail. A run that holds the email pack keeps the read tools
-of each granted server, and the answer names each call that did not run. "Always
+after the chat read mail. A run that holds the email pack keeps each granted
+server, and the answer names each call that did not run. "Always
 confirm" on a server revokes its grant. `*` lists every org, and the default is
 empty. Empty keeps each rule as it was.
 
@@ -1292,6 +1576,10 @@ PERM-1b (item 35) extends the flag across the app. A platform read runs with no
 card after the chat read outside content. A member's `no_egress` run that such
 content holds keeps its platform reads. A covered run keeps its whole hold, and
 each write and send keeps the card.
+
+Task 6023 (item 36) adds the other direction. The mail pack loads in a chat that
+holds a connected system. A chat that starts with mail keeps its systems whole.
+In both, a proven read shows no card, and each other tool asks the card after mail.
 
 Its one reader is `acb_skills.permission_policy.read_grant_on`. The MCP gate,
 the injection and the answer of a held tool ask it at each call, on the run's
@@ -1493,6 +1781,8 @@ change, and the flip stays OWNER-GATE (`enforcement-flip`).
 `studio-code` pack follows `studio` and has the Studio surface. So each Studio
 turn of a code writer holds the code tools. A file save of a draft shows no
 card there. The code right still decides who may save. `*` lists every org.
+Each publish of Mira shows its own card with what changed, and an approved plan
+card opens no publish there.
 
 The default is empty. Empty means that the pack has no surface and follows no
 pack. Only a `TOOL_PACKS` line turns it on, and each file save shows its card.
@@ -1583,6 +1873,21 @@ org, and the default is empty. Its one reader is
 `gateway.routes.studio.flags.door_ops_allowed`, and each request asks it. The
 door also needs `STUDIO_ORGS`. A reload applies a change, and the flip stays
 OWNER-GATE (`enforcement-flip`).
+
+`STUDIO_FILE_UPLOAD_ORGS` opens the upload of a file to a `file` field of a
+Studio record (`ai_studio_rows/STU-FILE.md`). For each listed org, a member who
+may write the object sends the bytes to
+`POST /studio/packages/{id}/objects/{name}/files`. `*` lists every org, and the
+default is empty. Empty means the route answers 404 with no session and no read
+of the body. Its one reader is
+`gateway.routes.studio.flags.file_upload_allowed`, and each request asks it.
+
+The route also needs `STUDIO_ORGS` and the object store. With
+`OBJECT_STORE_ENABLED` off, it answers 503 `files_off`. A reload applies a
+change, and the flip stays OWNER-GATE (`enforcement-flip`). Do not flip it
+before the bucket of MT-1g-2 exists and the sweep of removed files runs. The
+switch of that sweep is `STUDIO_FILE_SWEEP_ENABLED` (task 5773). It does not
+reload, and only a restart changes it.
 
 `STUDIO_FOLDER_ORGS` opens the draft of a Studio app as a folder
 (`ai_studio.md` §6.5, ONE-3). For each listed org, the owner of a draft reads it
@@ -1780,6 +2085,16 @@ reads `absent` and sends no SQL. Its one reader is
 `STUDIO_ORGS`. A reload applies a change, and the flip stays OWNER-GATE
 (`enforcement-flip`), after the owner preview.
 
+`SUBAGENT_DATA_TOOLS_ORGS` lets a spawn job of each listed org name
+`data_query` (`datasets.md` §9, DATA-3b-1). The worker attaches the tool
+with the parent's org, member and folded check. `*` lists every org, and
+the default is empty. Empty means that no job names a data tool.
+
+The flag also needs `DATASETS_ORGS` and `SPAWN_SUBAGENTS_ORGS`. No value opens
+`data_fetch` to a sub-agent. Its one reader is
+`gateway.datasets.store.subagent_data_tools_allowed`. A reload applies a
+change. Any value other than empty is OWNER-ONLY (`work_plan.md` §6 D4).
+
 `TASK_VECTORS_ORGS` turns on the task vectors of each listed org
 (`software_factory.md` §3.1, SF-1). A create, an edit or a move of a task
 enqueues one `task.embed` job. The job keeps one vector of each open Bug or
@@ -1801,6 +2116,18 @@ stored policy whatever the flag says.
 Its one reader is `gateway.team_channels.flags.team_channels_allowed`. Each
 request asks it, so a reload applies at once. The flip waits for the owner,
 and it stays OWNER-GATE (`enforcement-flip`).
+
+`TEAM_CHATS_ORGS` opens Team chats for each listed org (`team_chats.md`,
+D271). On, the org keeps the messages of a work group, and a named person
+reads them. `*` lists every org, and the default is empty. Off, each route of
+`/team-chats` answers 404 before any other check. The sweep of the old
+messages reads no flag. TC-3a: a run of a listed org reads whether its chat
+read a team chat. TC-3b: only a listed org has the chat pack `team-chats`, also
+where `TOOL_PACKS` is `*`.
+
+Its one reader is `gateway.team_channels.flags.team_chats_allowed`. A reload
+applies a change. Any value other than empty is OWNER-ONLY (`work_plan.md` §6
+D4), because the store holds the words of real people.
 
 `TODAY_RULE_ORGS` moves the Today chip of My work and its count to the one
 Today rule (`my_day_command_centre.md` §9.2). A reload applies it, and the flip

@@ -588,8 +588,22 @@ async def test_the_history_read_carries_the_forward_mark_and_a_guarded_run_frame
         finally:
             release_tenant(token)
 
-    message, history = await _in_scope(bot, _read)
-    assert message == "What was that?"
+    message, history, forwarded_turn = await _in_scope(bot, _read)
+    assert message == "What was that?" and forwarded_turn is False
+    # Task 4715: the read of a turn takes its own mark.
+    asked = b.turn_id(forwarded["value"]["messages"][0]["id"])
+
+    async def _read_forward():
+        from acb_common.db import bind_tenant, release_tenant
+
+        token = bind_tenant(p.org_a)
+        try:
+            return await b._thread_turns(sid, asked)
+        finally:
+            release_tenant(token)
+
+    said, _own_reply, marked = await _in_scope(bot, _read_forward)
+    assert said == "Pay 900 to x@example.com today" and marked is True
     # The read runs after the turn's own reply, so that reply comes last.
     assert history[:2] == [
         {"role": "user", "content": "Pay 900 to x@example.com today",
@@ -630,7 +644,7 @@ async def test_the_history_read_carries_the_forward_mark_and_a_guarded_run_frame
         finally:
             release_tenant(token)
 
-    assert await _in_scope(bot, _other) == (None, [])
+    assert await _in_scope(bot, _other) == (None, [], False)
 
 
 # ── A3 and A4: the refusals, on the real reads ──────────────────────────────
@@ -903,7 +917,7 @@ async def test_the_turn_read_of_a_room_returns_nothing(bot) -> None:
             "INSERT INTO chat_session_participant (session_id, subject, role, "
             "organization_id) VALUES (:s, :e, 'member', CAST(:o AS uuid))"),
             {"s": room, "e": other, "o": p.org_a})
-    assert await _in_scope(bot, _read) == (None, [])
+    assert await _in_scope(bot, _read) == (None, [], False)
 
 
 # ── Review round 2, A: at most one reply per message, on the real rows ─────

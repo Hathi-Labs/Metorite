@@ -57,6 +57,7 @@ vi.mock("./api", () => ({
     closed_without_date: 0,
     lost_reasons: [],
   })),
+  getLeadPipelineReport: vi.fn(async () => ({ pipelines: [] })),
   getOwnerLeaderboard: vi.fn(async () => ({
     owners: [],
     window_days: 90,
@@ -212,6 +213,67 @@ describe("loadReports", () => {
   it("records lastView, so a later write knows the reports are on screen", async () => {
     await useCrmStore.getState().loadReports(REPORTS_VIEW);
     expect(useCrmStore.getState().lastView).toBe(REPORTS_VIEW);
+  });
+
+  it("reads the three deal reports for the pipeline that was chosen (CRM-M3f)", async () => {
+    await useCrmStore.getState().loadReports(REPORTS_VIEW, "p-web");
+    expect(api.getPipelineReport).toHaveBeenLastCalledWith("p-web");
+    expect(api.getFunnelReport).toHaveBeenLastCalledWith("p-web");
+    expect(api.getWinLossReport).toHaveBeenLastCalledWith("p-web");
+    await useCrmStore.getState().loadReports(REPORTS_VIEW);
+    expect(api.getPipelineReport).toHaveBeenLastCalledWith(null);
+  });
+
+  it("re-reads the same pipeline after a write, so the picker and the numbers agree (CRM-M3f)", async () => {
+    await useCrmStore.getState().loadReports(REPORTS_VIEW, "p-web");
+    vi.mocked(api.getPipelineReport).mockClear();
+    vi.mocked(api.getFunnelReport).mockClear();
+    vi.mocked(api.getWinLossReport).mockClear();
+    await useCrmStore.getState().refreshCollection();
+    expect(api.getPipelineReport).toHaveBeenLastCalledWith("p-web");
+    expect(api.getFunnelReport).toHaveBeenLastCalledWith("p-web");
+    expect(api.getWinLossReport).toHaveBeenLastCalledWith("p-web");
+  });
+
+  it("drops the answer of an older choice when a newer one is made (CRM-M3f)", async () => {
+    let release: (value: unknown) => void = () => {};
+    vi.mocked(api.getPipelineReport).mockImplementationOnce(
+      () => new Promise((resolve) => { release = resolve; }) as never,
+    );
+    const older = useCrmStore.getState().loadReports(REPORTS_VIEW, "p-old");
+    await useCrmStore.getState().loadReports(REPORTS_VIEW, "p-new");
+    release({ stages: [], count: 99, currency: "INR", amount: 0, weighted: 0, others: [] });
+    await older;
+    expect(useCrmStore.getState().reports?.pipeline.count).toBe(0);
+    expect(useCrmStore.getState().reportsPipeline).toBe("p-new");
+  });
+
+  it("does not read the owners again for a pick, and does for every other read (CRM-M3f)", async () => {
+    await useCrmStore.getState().loadReports(REPORTS_VIEW);
+    vi.mocked(api.getOwnerLeaderboard).mockClear();
+    await useCrmStore.getState().loadReports(REPORTS_VIEW, "p-web", true);
+    expect(api.getOwnerLeaderboard).not.toHaveBeenCalled();
+    // The same read with no pick mark (a return to the tab, a Refresh).
+    await useCrmStore.getState().loadReports(REPORTS_VIEW, null);
+    expect(api.getOwnerLeaderboard).toHaveBeenCalledTimes(1);
+    await useCrmStore.getState().loadReports(REPORTS_VIEW, "p-web");
+    expect(api.getOwnerLeaderboard).toHaveBeenCalledTimes(2);
+  });
+
+  it("records the status and the pipeline of a failed read, and clears it after a good one (CRM-M3f)", async () => {
+    vi.mocked(api.getPipelineReport).mockRejectedValueOnce(new api.CrmError("gone", 404));
+    await useCrmStore.getState().loadReports(REPORTS_VIEW, "p-gone");
+    expect(useCrmStore.getState().reportsFailure).toEqual({ pipelineId: "p-gone", status: 404 });
+    await useCrmStore.getState().loadReports(REPORTS_VIEW, null);
+    expect(useCrmStore.getState().reportsFailure).toBeNull();
+  });
+
+  it("keeps the tab when the lead pipeline list fails (CRM-M3f)", async () => {
+    vi.mocked(api.getLeadPipelineReport).mockRejectedValueOnce(new Error("boom"));
+    await useCrmStore.getState().loadReports(REPORTS_VIEW);
+    expect(useCrmStore.getState().reports).not.toBeNull();
+    expect(useCrmStore.getState().reports?.leadPipelines).toBeNull();
+    expect(useCrmStore.getState().error).toBeNull();
   });
 
   it("drops the stale payload when a refresh fails", async () => {

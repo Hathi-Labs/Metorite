@@ -31,10 +31,14 @@ import {
   __newShellPageForTests,
   asLayout,
   bodyFor,
+  chatFilesStay,
+  chatFilesStayOn,
   chatPinAllowed,
   agentLensesAllowed,
   agentLensesOn,
   chatPinOn,
+  chatMoveOn,
+  chatMoveOfferOn,
   chatTopicsAllowed,
   chatTopicsOn,
   guideOn,
@@ -56,6 +60,8 @@ import {
   studioCodeFirstOn,
   studioLogoAllowed,
   studioLogoOn,
+  studioFileUploadAllowed,
+  studioFileUploadOn,
   openOnOf,
   saveOpenOn,
 } from "./shellPrefs";
@@ -244,6 +250,36 @@ describe("the nudge (WS-62 CF-2)", () => {
     expect(readNudgeRetired(SCOPE)).toBe(true);
   });
 
+  // Task 6025: each message of the member wrote the mark again while the
+  // server refused it, 276 times in 15 minutes. Mutation: drop the
+  // `markTries` line of `markChatFirstMessage`, and each of these two fails.
+  it("a write that the server keeps refusing goes out three times at the most, each after a longer wait", async () => {
+    vi.useFakeTimers();
+    try {
+      const put503 = vi.fn(async () => new Response("{}", { status: 503 }));
+      vi.stubGlobal("fetch", put503);
+      const at: number[] = [];
+      const from = Date.now();
+      // The member writes once each second for ten minutes.
+      for (let s = 0; s < 600; s++) {
+        const before = put503.mock.calls.length;
+        await markChatFirstMessage(SCOPE);
+        if (put503.mock.calls.length > before) at.push((Date.now() - from) / 1000);
+        vi.advanceTimersByTime(1_000);
+      }
+      expect(at).toEqual([0, 30, 150]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([401, 403])("a %i on that write is final", async (status) => {
+    const refused = vi.fn(async () => new Response("{}", { status }));
+    vi.stubGlobal("fetch", refused);
+    for (let i = 0; i < 5; i++) await markChatFirstMessage(SCOPE);
+    expect(refused).toHaveBeenCalledTimes(1);
+  });
+
   it("a layout save never names the mark as null, so the server keeps the stored one", async () => {
     vi.stubGlobal("fetch", gateway(NEVER));
     await saveShellPrefs({ ...NEVER, pins: ["/chat"] });
@@ -277,11 +313,13 @@ describe("GD-5a: the tour mark and the guide's switch", () => {
       skill_offer?: boolean;
       chat_pin?: boolean;
       chat_topics?: boolean;
+      chat_files_stay?: boolean;
       agent_lenses?: boolean;
       integrations_catalog?: boolean;
       app_home?: boolean;
       studio_code_first?: boolean;
       studio_logo?: boolean;
+      studio_file_upload?: boolean;
     },
   ) =>
     vi.fn(async (_url: string, init?: RequestInit) => {
@@ -391,6 +429,28 @@ describe("GD-5a: the tour mark and the guide's switch", () => {
     expect(asLayout({ ...NEVER, module_runs: true })).not.toHaveProperty("module_runs");
   });
 
+  it("chatMoveOn: only `chat_move: true` is on, and a missing field is off (CO-19a)", () => {
+    expect(chatMoveOn({ ...NEVER, chat_move: true })).toBe(true);
+    expect(chatMoveOn({ ...NEVER, chat_move: false })).toBe(false);
+    expect(chatMoveOn({ ...NEVER })).toBe(false);
+    expect(chatMoveOn({ ...NEVER, chat_move: "true" })).toBe(false);
+    expect(chatMoveOn({ ...NEVER, chat_pin: true })).toBe(false);
+    expect(chatMoveOn(null)).toBe(false);
+  });
+
+  it("chatMoveOfferOn: only `chat_move_offer: true` is on, and a missing field is off (CO-19b)", () => {
+    expect(chatMoveOfferOn({ ...NEVER, chat_move_offer: true })).toBe(true);
+    expect(chatMoveOfferOn({ ...NEVER, chat_move_offer: false })).toBe(false);
+    expect(chatMoveOfferOn({ ...NEVER })).toBe(false);
+    expect(chatMoveOfferOn({ ...NEVER, chat_move_offer: "true" })).toBe(false);
+    expect(chatMoveOfferOn({ ...NEVER, chat_move: true })).toBe(false);
+    expect(chatMoveOfferOn(null)).toBe(false);
+  });
+
+  it("the offer switch is never part of the stored layout (CO-19b)", () => {
+    expect(asLayout({ ...NEVER, chat_move_offer: true })).not.toHaveProperty("chat_move_offer");
+  });
+
   it("chatPinOn: only `chat_pin: true` is on, and a missing field is off (CO-11)", () => {
     expect(chatPinOn({ ...NEVER, chat_pin: true })).toBe(true);
     expect(chatPinOn({ ...NEVER, chat_pin: false })).toBe(false);
@@ -438,6 +498,20 @@ describe("GD-5a: the tour mark and the guide's switch", () => {
     expect(asLayout({ ...NEVER, chat_topics: true })).not.toHaveProperty("chat_topics");
   });
 
+  // Mutation: take a missing field as on, and the question promises a loss away.
+  it("the read says whether a chat's files stay, and a new member resets it (AM-10)", async () => {
+    expect(chatFilesStayOn({ ...NEVER, chat_files_stay: true })).toBe(true);
+    for (const body of [{ ...NEVER }, { ...NEVER, chat_files_stay: "true" }, null]) {
+      expect(chatFilesStayOn(body)).toBe(false);
+    }
+    vi.stubGlobal("fetch", server({ ...NEVER, chat_files_stay: true }));
+    await readShellPrefs();
+    expect(chatFilesStay()).toBe(true);
+    clearAll();
+    expect(chatFilesStay()).toBe(false);
+    expect(asLayout({ ...NEVER, chat_files_stay: true })).not.toHaveProperty("chat_files_stay");
+  });
+
   it("the read sets the Agents lenses switch, and a new member resets it (AMR-1)", async () => {
     expect(agentLensesOn({ ...NEVER, agent_lenses: true })).toBe(true);
     expect(agentLensesOn({ ...NEVER, agent_lenses: "true" })).toBe(false);
@@ -481,6 +555,24 @@ describe("GD-5a: the tour mark and the guide's switch", () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response("unavailable", { status: 503 })));
     await expect(readShellPrefs()).rejects.toThrow();
     expect(appHomeAllowed()).toBe(false);
+  });
+
+  it("the read sets the Studio file upload, a new member resets it, and a failed read is off (STU-FILE)", async () => {
+    expect(studioFileUploadOn({ ...NEVER, studio_file_upload: true })).toBe(true);
+    expect(studioFileUploadOn({ ...NEVER, studio_file_upload: "true" })).toBe(false);
+    expect(studioFileUploadOn({ ...NEVER, studio_code_first: true })).toBe(false);
+    expect(studioFileUploadOn(null)).toBe(false);
+    vi.stubGlobal("fetch", server({ ...NEVER, studio_file_upload: true }));
+    await readShellPrefs();
+    expect(studioFileUploadAllowed()).toBe(true);
+    clearAll();
+    expect(studioFileUploadAllowed()).toBe(false);
+    expect(asLayout({ ...NEVER, studio_file_upload: true })).not.toHaveProperty("studio_file_upload");
+    await readShellPrefs();
+    expect(studioFileUploadAllowed()).toBe(true);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("unavailable", { status: 503 })));
+    await expect(readShellPrefs()).rejects.toThrow();
+    expect(studioFileUploadAllowed()).toBe(false);
   });
 
   it("the read sets Studio code first, a new member resets it, and a failed read is off (STU-LAND)", async () => {

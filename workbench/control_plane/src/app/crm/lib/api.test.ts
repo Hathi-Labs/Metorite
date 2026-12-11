@@ -190,3 +190,25 @@ describe("refusals keep their status", () => {
     }
   });
 });
+
+describe("the deal reports take one pipeline (CRM-M3f)", () => {
+  it("sends no query with no pipeline, and pipeline_id with one", async () => {
+    const { calls, restore } = stub(200, {});
+    try {
+      await api.getPipelineReport();
+      await api.getFunnelReport(null);
+      await api.getWinLossReport("p-web");
+      await api.getPipelineReport("p-web");
+      await api.getLeadPipelineReport();
+    } finally {
+      restore();
+    }
+    expect(calls.map(([url]) => url)).toEqual([
+      "/api/crm/reports/pipeline",
+      "/api/crm/reports/funnel",
+      "/api/crm/reports/win-loss?pipeline_id=p-web",
+      "/api/crm/reports/pipeline?pipeline_id=p-web",
+      "/api/crm/reports/lead-pipelines",
+    ]);
+  });
+});

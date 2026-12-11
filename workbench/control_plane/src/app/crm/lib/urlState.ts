@@ -88,13 +88,27 @@ export function shownRecordTab(entity: EntitySlug, tab: RecordTab): RecordTab {
 export const NON_ENTITY_TABS = ["settings", "reports", "module", "forms"] as const;
 export type NonEntityTab = (typeof NON_ENTITY_TABS)[number];
 
-/** The tabs inside the editor of one form (`?ftab=`). `embed` is the Share tab: the key stays, so old links work. */
-export const FORM_TABS = ["edit", "embed", "results"] as const;
+/**
+ * The tabs inside the editor of one form (`?ftab=`). `embed` is the Share tab: the key stays, so old links work.
+ * `answers` is the Answers step of WF-3a. With `CRM_FORM_STUDIO_ORGS` off, the editor draws it as Edit. With it on,
+ * Edit is Design and `embed` is Publish.
+ */
+export const FORM_TABS = ["edit", "answers", "embed", "results"] as const;
 export type FormTab = (typeof FORM_TABS)[number];
 
 /** `?ftab=`. An unknown value opens Edit. */
 export function parseFormTab(value: string | null): FormTab {
   return (FORM_TABS as readonly string[]).includes(value ?? "") ? (value as FormTab) : "edit";
+}
+
+/** The range of dates of the Results tab (`?fdays=`, task 6103). Only a range that is not "all" is in the link. */
+export const FORM_RANGES = ["all", "7", "30", "90"] as const;
+export type FormRange = (typeof FORM_RANGES)[number];
+
+/** A form that is not saved has no Share and no Results, so `?ftab=embed` and `?ftab=results` open Edit on it. */
+function parseNewTab(form: string | null, value: string | null): FormTab {
+  const tab = parseFormTab(value);
+  return form === "new" && (tab === "results" || tab === "embed") ? "edit" : tab;
 }
 
 /** The id that `?form=` uses for a form that is not saved yet. */
@@ -169,7 +183,10 @@ export type CrmView = {
   tab: NonEntityTab | EntitySlug;
   /** List or board. Only Deals and Leads have a board; the rest are lists. */
   layout: CrmLayout;
-  /** The deal pipeline in view, or null for the remembered or default one. */
+  /**
+   * On Deals, the deal pipeline in view, or null for the remembered or default
+   * one. On Leads, a lead pipeline or `none` (CRM-M4b), or null for all leads.
+   */
   pipelineId: string | null;
   /** The record the sheet is showing, or null when it is closed. */
   record: OpenRecord | null;
@@ -243,6 +260,12 @@ export type CrmView = {
   form?: string | null;
   /** The tab inside the editor (`?ftab=`). Edit unless the URL says embed. */
   formTab?: FormTab;
+  /** The range of the Results tab (`?fdays=`). All time unless the URL names one. */
+  formRange?: FormRange;
+  /** The saved funnel open on the Reports tab (`?funnel=<id>`, CRX 5e). Absent reads as none. */
+  funnelId?: string | null;
+  /** `?answers=failed` of the Results tab: the failed answers only (task 5568). The bell opens it. */
+  failedAnswers?: boolean;
 };
 
 export type OpenModuleRecord = { module: string; id: string };
@@ -271,6 +294,9 @@ export const DEFAULT_VIEW: CrmView = {
   section: null,
   form: null,
   formTab: "edit",
+  formRange: "all",
+  failedAnswers: false,
+  funnelId: null,
 };
 
 export function isEntity(value: string | null): value is EntitySlug {
@@ -346,7 +372,11 @@ export function parseView(search: string | URLSearchParams): CrmView {
     // Only the forms tab has a form, and only an open form has a tab.
     form: tab === "forms" ? params.get("form") || null : null,
     // A new form has no Embed tab, so it always opens on Edit.
-    formTab: tab === "forms" && params.get("form") && params.get("form") !== NEW_FORM ? parseFormTab(params.get("ftab")) : "edit",
+    formTab: tab === "forms" && params.get("form") ? parseNewTab(params.get("form"), params.get("ftab")) : "edit",
+    formRange: tab === "forms" && params.get("form") ? (FORM_RANGES.find((r) => r === params.get("fdays")) ?? "all") : "all",
+    funnelId: tab === "reports" ? params.get("funnel") || null : null,
+    // Only the Results tab of an open form has answers.
+    failedAnswers: tab === "forms" && !!params.get("form") && params.get("ftab") === "results" && params.get("answers") === "failed",
   };
 }
 
@@ -488,9 +518,12 @@ export function serializeView(view: CrmView): string {
   if (view.tab !== "deals") params.set("tab", view.tab);
   if (view.tab === "module" && view.module) params.set("module", view.module);
   if (view.tab === "settings" && view.section) params.set("section", view.section);
+  if (view.tab === "reports" && view.funnelId) params.set("funnel", view.funnelId);
   if (view.tab === "forms" && view.form) {
     params.set("form", view.form);
-    if ((view.formTab === "embed" || view.formTab === "results") && view.form !== NEW_FORM) params.set("ftab", view.formTab);
+    if (view.formTab && view.formTab !== "edit" && (view.form !== NEW_FORM || view.formTab === "answers")) params.set("ftab", view.formTab);
+    if (view.formRange && view.formRange !== "all" && view.form !== NEW_FORM) params.set("fdays", view.formRange);
+    if (view.formTab === "results" && view.failedAnswers) params.set("answers", "failed");
   }
   // A board that carries a filter says so, or the link would reopen as a list
   // (parseLayout): the filter is what the reader sent.
@@ -501,7 +534,11 @@ export function serializeView(view: CrmView): string {
   ) {
     params.set("layout", view.layout);
   }
-  if (view.pipelineId && view.tab === "deals") params.set("pipeline", view.pipelineId);
+  // A deal pipeline on Deals, a lead pipeline on Leads (CRM-M4b), and the
+  // pipeline of the Reports tab (CRM-M3f).
+  if (view.pipelineId && (view.tab === "deals" || view.tab === "leads" || view.tab === "reports")) {
+    params.set("pipeline", view.pipelineId);
+  }
   if (view.q.trim()) params.set("q", view.q.trim());
   if (view.statusId) params.set("status", view.statusId);
   if (view.includeConverted) params.set("converted", "1");
@@ -608,6 +645,10 @@ export function selectTab(view: CrmView, tab: CrmView["tab"]): CrmView {
     includeConverted: false,
     sort: null,
     dir: "desc",
+    // CRM-M4b: a deal pipeline names no lead pipeline, and the other way round.
+    // The Reports tab starts on "All pipelines" and leaves no choice behind
+    // (CRM-M3f). The Deals board keeps its own remembered pipeline.
+    pipelineId: [tab, view.tab].some((t) => t === "leads" || t === "reports") ? null : view.pipelineId,
     // The new filters name fields of one entity, so none travels. `owner` does.
     source: null,
     ranges: {},
@@ -621,22 +662,30 @@ export function selectTab(view: CrmView, tab: CrmView["tab"]): CrmView {
     section: null,
     form: null,
     formTab: "edit",
+    formRange: "all",
+    failedAnswers: false,
+    funnelId: null,
   };
 }
 
 /** Open one form on the forms tab (`new` for a form that is not saved). It starts on Edit. */
 export function openForm(view: CrmView, id: string, formTab: FormTab = "edit"): CrmView {
-  return { ...selectTab(view, "forms"), form: id, formTab };
+  return { ...selectTab(view, "forms"), form: id, formTab, formRange: "all", failedAnswers: false };
 }
 
 /** Back to the list of forms. */
 export function closeForm(view: CrmView): CrmView {
-  return { ...view, form: null, formTab: "edit" };
+  return { ...view, form: null, formTab: "edit", formRange: "all", failedAnswers: false };
 }
 
 /** A tab inside the editor of one form. */
 export function selectFormTab(view: CrmView, formTab: FormTab): CrmView {
-  return { ...view, formTab };
+  return { ...view, formTab, failedAnswers: false };
+}
+
+/** The range of dates of the Results tab. The link keeps it. */
+export function selectFormRange(view: CrmView, formRange: FormRange): CrmView {
+  return { ...view, formRange };
 }
 
 /**
