@@ -130,6 +130,16 @@ gateway reads them.
   The daily clean-up still runs. :func:`recycle_bin_allowed` is the one check. A
   name in the list spends nothing, so its flip is gate ``enforcement-flip``.
   Fence: ``tests/unit/test_crm_recycle_r8.py``.
+* ``CRM_MIRROR_JOURNEY_ORGS`` — the organization ids whose Zoho mirror keeps the
+  moves of its leads and deals (CRX rung 7a, task 6145, ``crm_complete.md``
+  §13). The grammar is the one of ``CRM_ORGS``. An empty list allows no
+  organization: the sync writes no move. :func:`mirror_journey_allowed` is the
+  one check. A name in the list spends nothing, so its flip is gate
+  ``enforcement-flip``. Fence: ``tests/unit/test_crm_mirror_journey_r8.py``.
+* ``CRM_MIRROR_HISTORY_ORGS`` — the Mirror organizations whose old Zoho history
+  the owner lets us read (CRX 7a). ``*`` counts for nothing.
+  :func:`mirror_history_allowed` is the one check. 🔴 A name in the list is
+  OWNER-GATE, because the job spends the API credits of the customer.
 * ``CRM_TOUCH_ORGS`` — the organization ids that keep where a lead came from
   (CRX rung 2a, task 6055, ``crm_complete.md`` §5). The grammar is the one of
   ``CRM_ORGS``. An empty list allows no organization: no write names a touch
@@ -877,6 +887,42 @@ def recycle_bin_allowed(organization_id: str | None) -> bool:
     org = str(organization_id).strip().lower()
     orgs = crm_recycle_bin_orgs()
     return ALL_ORGS in orgs or org in orgs
+
+
+def crm_mirror_journey_orgs() -> frozenset[str]:
+    """The organization ids whose mirror keeps its moves (CRX 7a). Empty means none."""
+    return _parse_orgs(str(get_settings().crm_mirror_journey_orgs or ""))
+
+
+def mirror_journey_allowed(organization_id: str | None) -> bool:
+    """True when the Zoho sync of this org writes the moves that it sees (CRX
+    7a, task 6145).
+
+    It needs the CRM switch with the CRM list (:func:`crm_org_allowed`) AND a
+    place on ``CRM_MIRROR_JOURNEY_ORGS``, or ``*`` there. It reads the settings
+    and nothing else, so a SIGHUP reload applies a flip (``docs/flag_reload.md``)."""
+    if not crm_org_allowed(organization_id):
+        return False
+    org = str(organization_id).strip().lower()
+    orgs = crm_mirror_journey_orgs()
+    return ALL_ORGS in orgs or org in orgs
+
+
+def crm_mirror_history_orgs() -> frozenset[str]:
+    """The organization ids whose old Zoho history we may read (CRX 7a)."""
+    return _parse_orgs(str(get_settings().crm_mirror_history_orgs or ""))
+
+
+def mirror_history_allowed(organization_id: str | None) -> bool:
+    """True when the owner lets the history job read the Zoho account of this
+    Mirror org (CRX 7a, task 6145). It spends the API credits of the customer.
+
+    It needs :func:`mirror_journey_allowed`, :func:`crm_mirror_allowed` and the
+    id of the org on ``CRM_MIRROR_HISTORY_ORGS``. ``*`` does not count there, so
+    a yes is for one customer. It reads the settings and nothing else."""
+    if not (mirror_journey_allowed(organization_id) and crm_mirror_allowed(organization_id)):
+        return False
+    return str(organization_id).strip().lower() in crm_mirror_history_orgs()
 
 
 def import_listed() -> bool:

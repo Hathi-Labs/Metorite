@@ -41,6 +41,7 @@ from gateway.routes.crm.core import (
     DEALS,
     LEADS,
     ORGANIZATIONS,
+    SHOWN_MOVES_SQL,
     TABLE_BY_ACTIVITY_TARGET,
     ActivityModel,
     Entity,
@@ -315,6 +316,7 @@ async def _status_entries(
             "SELECT * FROM crm_status_changes "
             "WHERE entity_type = :entity_type "
             "AND entity_id = CAST(:record_id AS uuid) AND event = 'move' "
+            f"AND {SHOWN_MOVES_SQL} "
             + ("ORDER BY changed_at DESC NULLS LAST, id DESC LIMIT :limit" if strict
                else "ORDER BY changed_at DESC LIMIT :limit")
         ),

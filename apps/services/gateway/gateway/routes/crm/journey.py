@@ -88,6 +88,7 @@ from gateway.routes.crm.core import (
 from gateway.routes.crm.flags import require_journey_strip, stage_time_allowed
 from gateway.routes.crm.pipeline import (
     ENTITY_TYPES,
+    ESTIMATED_ORIGINS,
     ORIGIN_BACKFILL,
     ORIGIN_LIVE,
     STAGE_LOG_MOST,
@@ -106,6 +107,7 @@ NOTE_IMPORT = (
     "it came to this stage."
 )
 NOTE_GAP = "Time not known. A change of stage was not recorded."
+NOTE_SYNC = "An estimate. The sync with Zoho saw the change at about this time."
 NOTE_CUT = f"Only the last {STAGE_LOG_MOST} changes of stage show."
 NOTE_DEAL_GONE = "The deal was deleted, so this lead is open again."
 NOTE_DEAL_ELSEWHERE = "The deal is not in this CRM."
@@ -279,10 +281,11 @@ def _visits(record: Any, rows: list[Any], stages: _Stages,
                    if born is not None
                    else _Visit(first, None, UNKNOWN, NOTE_CUT if cut else NOTE_IMPORT))
 
-    def come(stage: _Stage, at: datetime | None) -> None:
+    def come(stage: _Stage, at: datetime | None, basis: str = RECORDED) -> None:
         back = bool(out) and stages.outcome(out[-1].stage.kind) is not None
         out.append(_Visit(
-            stage, at, RECORDED if at else UNKNOWN, None if at else NOTE_GAP,
+            stage, at, basis if at else UNKNOWN,
+            NOTE_GAP if not at else NOTE_SYNC if basis == ESTIMATED else None,
             reopened=back and stages.outcome(stage.kind) is None,
         ))
 
@@ -292,7 +295,8 @@ def _visits(record: Any, rows: list[Any], stages: _Stages,
             come(left, None)
         to = stages.find(move.to_status_id, move.to_status, move.to_kind)
         if to is not None:
-            come(to, move.changed_at)
+            come(to, move.changed_at,
+                 ESTIMATED if getattr(move, "origin", None) in ESTIMATED_ORIGINS else RECORDED)
     if here is not None:
         if not out or not _same(out[-1].stage, here):
             come(here, None)

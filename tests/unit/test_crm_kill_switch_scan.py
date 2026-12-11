@@ -34,6 +34,8 @@ _SWITCHES = frozenset({
     "crm_import_orgs",
     # CRX rung 6d: the list of the Recycle bin.
     "crm_recycle_bin_orgs",
+    # CRX rung 7a: the moves of a mirror, and the read of its old history.
+    "crm_mirror_journey_orgs", "crm_mirror_history_orgs",
     # CRX-1a: the list of the modules that an org makes.
     "crm_modules_orgs",
     # CRX rung 4a: the list of the journey log.
