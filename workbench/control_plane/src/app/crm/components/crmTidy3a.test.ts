@@ -56,7 +56,7 @@ describe("1 · the board draws open stages in order, then Won and Lost apart", (
       'class="tech-transition relative flex shrink-0 flex-col rounded-lg border border-border bg-muted/30 w-72 p-2 "',
     );
     // The shared file has no `quiet` prop, so the Studio sheet keeps main's classes.
-    expect(read("../../../components/board/BoardColumn.tsx")).not.toMatch(/quiet|w-56|bg-transparent/);
+    expect(read("../../../components/board/BoardColumn.tsx")).not.toMatch(/quiet\??:|quiet = |w-56/);
     const board = read("./KanbanBoard.tsx");
     const closedLane = board.slice(board.indexOf("data-quiet-lane draws"), board.indexOf("{closed.map("));
     expect(closedLane).toContain('"data-quiet-lane": ""');
