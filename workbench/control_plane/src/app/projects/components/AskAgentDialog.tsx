@@ -31,6 +31,7 @@ import SelectButton from "@/components/ui/SelectButton";
 
 import { ProjectsApiError, agentRunsApi } from "../lib/api";
 import type { AgentStartResult } from "../lib/agentRuns";
+import { placeLine, placeOf } from "../lib/agentPlaces";
 import {
   ASK_COPY,
   type AskOutcome,
@@ -41,7 +42,6 @@ import {
   askableConnections,
   bulkDescription,
   bulkLimitText,
-  connectionLabel,
   outcomeLine,
   startFailure,
   startMany,
@@ -172,7 +172,7 @@ export function AskAgentDialog({ open, taskId, tasks, onClose, onStarted, onFini
                 onChange={setConnectionId}
                 options={rows.map((row) => ({
                   value: row.id,
-                  label: connectionLabel(row, rows),
+                  label: placeLine(placeOf(row)),
                 }))}
                 widthClass="max-w-full"
                 disabled={busy}

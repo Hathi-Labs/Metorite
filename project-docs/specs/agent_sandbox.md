@@ -2,22 +2,30 @@
 
 <!-- ste-tier: strict -->
 
-- **Status:** ACTIVE, 2026-10-27. SBX-12a is merged dark (task 3427, PR
+- **Status:** ACTIVE, 2026-10-27. Task 6028 (2026-12-10) changed
+  `build_tool`: §12.4 decision 17. SBX-12a is merged dark (task 3427, PR
   4158, `3115e58c83`, 2026-12-09, §12.12). SBX-12b1 is merged dark (task
   4888, docs PR 4209 and code PR 4251, `668e5bc84a`, 2026-12-10). The
   setting `user_tool_repair_writes` keeps it off. SBX-12c (task 4889) is
   merged dark (PR 4280, `de5c88c9b1`). The owner answered q1a, q2a, q3a, q4a
   and q5a (2026-12-10, answer `f65387c5`, §12.12). The setting
-  `user_tool_repair_others` keeps it off.
+  `user_tool_repair_others` keeps it off. SBX-12d (task 6010) is built dark
+  in its pull request, with no migration. The route
+  `DELETE /studio/packages/{id}/pin` lets a member remove their own pin.
   SBX-5c2b is merged dark (task 4567, PR 4175, `851161116d`, 2026-12-10,
   §12.6 decision 9). The owner decided B3 part (b)
   as option b1 (answer 67ded74d, 2026-12-09). The first run of a new write
   tool is dry, and each write asks on a card in `run_tool`. SBX-5c2b has no
   flag of its own. The build of a write tool opens wherever the `build_tool`
   switches are on. So §12.11 decision 7 needs the new card words (O5) first.
-  SBX-2d (task 3993, 2026-12-09) is built dark on branch
-  `sbx2d-spec-mt-623f1a35`, and it is not merged. The owner approved its
-  seven decisions (answer `4fc938df`).
+  SBX-2d (task 3993) is merged dark (PR 4145, `d53b5a4937`). The owner
+  approved its seven decisions (answer `4fc938df`). SBX-2b is split
+  (2026-12-11, task 3991, §12.2). SBX-2b-1 reads the member's own mail
+  through the four CRM timelines. It is built dark (task 6104, 2026-12-11),
+  with no migration and no flag flip. SBX-2b-2
+  (the Email rows) is deferred and needs a new owner decision. SBX-2c
+  (Calendar) waits for CE-10i-1 to CE-10i-4. The owner answered on 2026-12-11 (answer
+  `7fce21c2`).
   Task 5546 (2026-12-08) adds seven packages
   to the image (§6.9) and the route for a missing package (§12.4 decision 12).
   It is built and not merged, and no box holds the new image yet.
@@ -571,7 +579,7 @@ only. So 6a′ can reach production before 6b and 6e.
 |---|---|---|---|
 | **6a. The gap log on production** | The owner opens the gap view on production and sees real counts. No code runs | SBX-1a, SBX-1b | `enforcement-flip` of `user_tool_find_enabled`, under a dated grant |
 | **6a′. The compute run** | In the chat, a member asks for a calculation on rows that a tool returned. The chat runs pandas code in a sealed container and shows a CSV or PNG card. This is the first rung that runs code in production | SBX-8, SBX-15a, SBX-18, SBX-19 | SBX-G9 to SBX-G11, SBX-G13, WS43-G1 (BH-3, or the waiver), WS43-G2, WS43-G5, SBX-G6 |
-| **6b. The door and a tool (dev-stack preview)** | The chat builds a read-only tool. It reads two pages through the door, and passes its smoke test | SBX-2, SBX-13, SBX-4, WS-43g (WS-43g1 merged dark, WS-43g2a merged dark a95d58d09, PR 2924) | None |
+| **6b. The door and a tool (dev-stack preview)** | The chat builds a read-only tool. It reads two pages through the door, and passes its smoke test | SBX-2, SBX-2b-1 (a later door row, dark, §12.2), SBX-13, SBX-4, WS-43g (WS-43g1 merged dark, WS-43g2a merged dark a95d58d09, PR 2924) | None |
 | **6c. Keep and reuse, and a write behind a card (dev-stack preview)** | The chat saves the tool, and a new thread reuses it. A tool that writes shows a card first. (D233) On no match, the chat builds and answers in the same turn, with one progress line | SBX-3, SBX-5, SBX-20, SBX-21 (D233) | None |
 | **6d. Repair, review and metering (dev-stack preview)** | A failed tool gets one repair. A holder of `studio:publish` approves a version. The owner sees credits fall. A step with no `sandbox` price row is refused | SBX-12, SBX-6, SBX-7 | None |
 | **6e. The tools half of the remote backend (dev-stack preview)** | A build, a smoke test and a run of a tool go to a second local daemon under `runsc`. A second org waits while the first holds the box | SBX-15b, BH-3 (unconditional) | The install of BH-3 on the box is WS43-G1 |
@@ -767,8 +775,8 @@ the member sees when the box is busy.
 minutes (SBX-F8), and the sub-run keeps that rule.
 
 **For the SBX-2 audit.** Decision 3 names Zoho, Outlook and other connectors.
-`SANDBOX_ROUTES` starts from `MCP_ROUTES` and adds the CRM and email read
-routes (§5.2). The audit lists each other connector route that the door needs. A connector with no
+`SANDBOX_ROUTES` comes from the manifest rows with `sandbox=True`, and it
+does not start from `MCP_ROUTES` (§12.2 decision 2). The audit lists each other connector route that the door needs. A connector with no
 route stays out of reach.
 
 ---
@@ -1214,8 +1222,9 @@ wait for that call.
 - **Its review rule is branch 0's.** Each change needs an adversarial review
   and an independent verification before it merges.
 - **The allowlist** is `SANDBOX_ROUTES`, a set of (method, route template)
-  pairs. It starts from `MCP_ROUTES` and adds the CRM and email read routes.
-  A route that is not on the list answers 404. So "all endpoints" means every
+  pairs. It holds each manifest row with `sandbox=True`, and it does not
+  start from `MCP_ROUTES` (§12.2 decision 2). The four CRM timelines that
+  hold mail are open since SBX-2b-1 (§12.2). A route that is not on the list answers 404. So "all endpoints" means every
   route that the list names, and a fence makes each new route a choice
   (SBX-F2).
 - **The checks** are the route's own. The door calls the same handlers as
@@ -2391,8 +2400,10 @@ Only tests mint a capability. No container starts, and no tool code runs.
 - No write. Each method other than GET gets 403. SBX-3 holds a write for a
   card, and builds `POST /sandbox/v1/batch`.
 - No mint by the broker. SBX-4 mints a capability for each step.
-- No Email, Calendar or API connection read. SBX-2b, SBX-2c and SBX-2d
-  below take them.
+- No Email, Calendar or API connection read, and no mail in a CRM timeline.
+  SBX-2b-1 takes the mail of the four CRM timelines. SBX-2b-2 (the Email
+  rows) and SBX-2c (Calendar) are deferred. SBX-2d took the API connection.
+  All of them are below.
 - No `user_tool_runs` row. The counts go in the door log line, and SBX-4
   copies them into the row.
 - No `meta.via` stamp. SBX-3 owns it (decision 12).
@@ -2425,8 +2436,9 @@ an allowlist comes from the manifests, never from a hand list.
   and the write pairs live beside them in `MCP_WRITE_ROUTES`. A pair joins
   `SANDBOX_ROUTES` only through its manifest row.
 
-**The CRM rows that SBX-2 opens (30).** Each reads the local tables. It
-writes nothing, calls no model and returns JSON.
+**The CRM rows that SBX-2 and SBX-2b-1 open (34).** Each reads the local
+tables. It writes nothing, calls no model and returns JSON. The count was
+30 (68 in all) until SBX-2b-1 added the four timelines.
 
 | Family | Rows |
 |---|---|
@@ -2436,6 +2448,7 @@ writes nothing, calls no model and returns JSON.
 | Pipeline | `GET /crm/pipeline`, `GET /crm/pipelines` and `GET /crm/aggregate/stage-dwell` |
 | Shape | `GET /crm/fields/{entity}`, `GET /crm/fields-search`, `GET /crm/catalogue`, `GET /crm/statuses/{kind}`, `GET /crm/lost-reasons` and `GET /crm/mode` |
 | Other | `GET /crm/owners`, `GET /crm/activities/{activity_id}`, `GET /crm/change-history`, `GET /crm/deals/{deal_id}/contacts` and `GET /crm/views` |
+| Timelines with mail (SBX-2b-1) | `GET /crm/<kind>/{record_id}/timeline` for `leads`, `deals`, `contacts` and `organizations` (4 rows). Each also returns the subject and the snippet of the member's own mail. The door counts each 200 of these rows, and a run that read one shows the build card (§12.2, SBX-2b-1) |
 
 **The CRM class A GET rows that stay off, and why.**
 
@@ -2445,7 +2458,6 @@ writes nothing, calls no model and returns JSON.
 | `GET /crm/notes/search` (`note_search.py:163`) | It embeds the query through the Router (`note_search.py:182`). That is a model call, and it costs money |
 | `GET /crm/questions` and `GET /crm/questions/ask` | Each writes the evidence cache (`questions.py:1586`) |
 | `GET /crm/export/<kind>.csv` (4 rows) | A file download. The record rows give the same data |
-| `GET /crm/<kind>/{record_id}/timeline` (4 rows) | Each also returns the subject and the snippet of the member's own mail (`activities.py:397`). Mail waits for SBX-2b |
 | `GET /crm/connection`, `GET /crm/sync/status`, `GET /crm/sync/health`, `GET /crm/cutover/status` | Connection and sync state. A tool needs none of it |
 | The 15 admin rows: `field-rules`, `conversion-mapping`, `analysis/status`, `cutover/preview`, `mapping/plans/{version}`, `pipelines/preview`, `source-profile`, `questions/{question_id}/sum-check`, `settings`, `settings/counts`, `mapping/suggestions`, and the four above that are admin too | The setup of the CRM, for an admin in CRM settings (§19.9) |
 | `GET /crm/questions/mine`, `GET /crm/rules`, `GET /crm/digests`, `GET /crm/verified-queries/{key}`, `GET /crm/sync/short-reads`, `GET /crm/sync/mirror-age` | The questions, the rules and the digests of the CRM assistant, and sync counts. They are not record data. A later slice may open one with a reason |
@@ -2821,9 +2833,256 @@ wait would not help.
 
 | Slice | Scope | It needs |
 |---|---|---|
-| **SBX-2b** (task 3991) | Email reads through the door, and the CRM timelines that hold mail | `email.py` of MCP-P2a (`external_agent_access.md` §19.10). It is not built. Then `sandbox=True` on the Email rows of class A |
-| **SBX-2c** (task 3992) | Calendar reads through the door | A Calendar manifest. §19.1 of `external_agent_access.md` says that Calendar joins only with its own manifest (MCP-P4, MCP-P5). A decision on its classes comes first |
-| **SBX-2d** (task 3993) | `POST /connections/api/{name}/read` (`read_operation` in `routes/api_connections.py`). **The slice below holds the spec.** It stays dark behind the new flag `SANDBOX_DOOR_API_ORGS`, because production holds `API_CONNECTIONS_ORGS=*`. 🔨 **BUILT dark** (2026-12-09, branch `sbx2d-spec-mt-623f1a35`), not merged. The door side only. The door client is a later slice (decision 6) | A rule for a class A POST on the door, a body cap, and no write of member data. The owner approved the decisions (answer `4fc938df`) |
+| **SBX-2b-1** (task 3991, build task 6104) | The four CRM timelines that hold the member's own mail. **The slice below holds the spec.** 🔨 **BUILT dark** (2026-12-11, task 6104). No flag flip, no migration | The owner answer of 2026-12-11 (answer `7fce21c2`, Q1 and Q3). No new route, no migration and no `email.py` |
+| **SBX-2b-2** (task 3991) | The Email rows `GET /email/messages` and `GET /email/search`. **DEFERRED.** The owner answer (Q2) keeps them off, and the door gets no query-pin seam | A new owner decision, then `email.py` of MCP-P2a (`external_agent_access.md` §19.10, task 866, WS-MCP) with the pins P-1 and P-2 of §19.10a.2 |
+| **SBX-2c** (task 3992) | Calendar reads through the door. **A decision record, NO-GO today** (below) | CE-10i-1 to CE-10i-4 (`calendar_events_reminders.md` §10), and a Calendar manifest that no slice owns yet |
+| **SBX-2d** (task 3993) | `POST /connections/api/{name}/read` (`read_operation` in `routes/api_connections.py`). **The slice below holds the spec.** It stays dark behind the new flag `SANDBOX_DOOR_API_ORGS`, because production holds `API_CONNECTIONS_ORGS=*`. 🔨 **BUILT dark** (2026-12-09), and **merged** (PR 4145, `d53b5a4937`). The door side only. The door client is a later slice (decision 6) | A rule for a class A POST on the door, a body cap, and no write of member data. The owner approved the decisions (answer `4fc938df`) |
+
+**SBX-2b-1 — the member's own mail in the four CRM timelines (task 3991).**
+Audit of 2026-12-11 (Opus, task 3991). Risk tier HIGH, because mail text
+reaches member code. It is AGENT-SAFE to build dark.
+
+The flag flip of `SANDBOX_DOOR_ORGS` is an OWNER-GATE act
+(`enforcement-flip`). SBX-9 is an owner gate too. The dispatcher writes the
+build task and puts its number in the SBX-2b-1 row above. The anchors below
+were read on `a7d4345dd6`. Read them again at dispatch.
+
+**The owner answer.** Answer `7fce21c2-6821-4bfd-9d35-eaf7725b921d`, Vijay
+(`vjvarada@hathilabs.com`), 2026-12-11, on task 3991 (question seq 33011). He
+took the recommended set.
+
+| Q | Answer | What it fixes |
+|---|---|---|
+| Q1 | YES | Sandbox code reads the subject and the snippet of the member's own mail. It reads them only in the four CRM record timelines. Each entry also carries the thread id, the account id, the message id, the folder, the sender name, the sender email, the time received and the thread status (`activities.py:469` to `:478` on `b89066a361`) |
+| Q2 | The Email rows stay off | `GET /email/messages` and `GET /email/search` get no `sandbox=True`. The door gets no new seam that pins a query. This defers SBX-2b-2 |
+| Q3 | YES | A tool that read mail counts as outside content for the build card of D233.6 |
+| Q4 | Calendar waits for CE-10i-1 to CE-10i-4 | Decision record SBX-2c below |
+| Q5 | No shared mailbox | The scope is the own mailbox (`user_id`) only, as the timeline has it today |
+
+**The anchors.** The audit read them on `a7d4345dd6`. The build read them
+again on `b89066a361` (task 6104), and each line number below is of that
+commit.
+
+- The four routes are `lead_timeline`, `deal_timeline`, `contact_timeline` and
+  `organization_timeline`, at `routes/crm/activities.py:518`, `:528`, `:539`
+  and `:549`. Each calls `_timeline` (`:152`) with the caller.
+- The mail join is `_record_addresses` (`:350`) and `_email_entries` (`:399`).
+  Spec text before 2026-12-11 cited `:397`.
+- The mail scope is `_email_account_scope` at `:324` (the text at `:342`). Its text is
+  `em.account_id IN (SELECT id FROM email_accounts WHERE user_id = :uid)`.
+  `_email_entries` binds `:uid` to the email of the caller, never to a
+  request value.
+- The read is a plain `SELECT`. It reads `email_messages` and left-joins
+  `email_thread_status`. It writes nothing, and it calls no model. It returns
+  the subject, the snippet, the folder and the sender of the newest message
+  in each thread.
+- The manifest rows are in `app_manifests/crm.py` at `:187` (leads), `:204`
+  (deals), `:222` (contacts) and `:240` (organizations). Each has class A and
+  `off_door=_DOOR_READ`. Before the build, none had `sandbox=True`.
+- Before the build, the fence `tests/unit/test_sandbox_routes_coverage.py`
+  listed the four paths in `KEPT_OFF`, under the comment "CRM: the
+  timelines that hold mail (SBX-2b)". The build moved them to `CRM_OPEN`,
+  under "Timelines with mail (4, SBX-2b-1)" (`:56`).
+- The module timeline `GET /crm/modules/{module}/records/{record_id}/timeline`
+  (`crm.py:375`, `modules.py:958`) already has `sandbox=True`. It holds no mail.
+- `SANDBOX_DOOR_ORGS` exists and is empty on main.
+- `run_tool` (`acb_skills/user_tool_build.py:3618`) is on `RUN_CLEAR_TOOLS`
+  (`acb_skills/egress.py:972`), so a call of it does not mark the run.
+  `mark_run_outside_text` is at `egress.py:1031`. The run mark is a map of the
+  orchestrator process (`egress.py:958`, "No Redis holds it"). `build_tool`
+  reads it at `user_tool_build.py:2874`, and the repair gate reads it at
+  `:4135`. The door runs in the gateway process, so a call of
+  `mark_run_outside_text()` in the process of the door marks nothing.
+- The door already counts per capability token. `gateway/sandbox_door.py`
+  (`_count_fault`, `_count_answer`) calls `sandbox_door_faults.count_fault`
+  and `count_answer`. The orchestrator reads them with `_read_faults`
+  (`user_tool_build.py:807`).
+
+**Scope.**
+
+- `sandbox=True` on the four timeline rows of `crm.py`. The four paths leave
+  `KEPT_OFF` in the fence test.
+- **The mail record (Q3).** The door counts a mail read for each token, as it
+  counts a 5xx. `sandbox_door_faults.py` gets a new namespace, `count_mail_read`
+  and `door_mail_reads`. The middleware calls `count_mail_read` once for each
+  request. It counts only a 200 answer of the four timeline templates. The key
+  has the life of the 5xx count. A lost count sets the mark
+  `refusal_count_lost`, as `_mark_lost` does today.
+- **The mark in the orchestrator: the readers.** Two steps of `ToolBuild`
+  read the record after each command: the smoke round (`_smoke`) and the run
+  step (`_run_step`). The helper is `_mark_mail_read`
+  (`user_tool_build.py:831`). The run step covers the first run of
+  `build_tool`, each `run_tool` (through `stored_run` and `_stored_steps`)
+  and the first run of the SBX-12a repair. The persist gate
+  (`_persist_refusal`, `:2605`, with its mark read at `:2619`) reads the
+  token only after a pass, so it cannot be the only reader.
+
+  **The fault path.** A timeout or a sandbox fault after the mint skips the
+  read in the `try`. Then the `finally` of each step reads the record after
+  the revoke, under `asyncio.shield`. The fences are
+  `test_a_smoke_fault_after_a_mail_read_marks_the_run` and
+  `test_a_run_fault_after_a_mail_read_marks_the_run`.
+
+  **The correction.** The text of 2026-12-11 named three readers: the smoke
+  round, the persist and the repair. It missed the first run of
+  `build_tool` and of the repair, and the build corrects it.
+
+  **The rule of the mark.** Each read calls `egress.mark_run_outside_text()`
+  in its own process when one of two things holds. The first is a mail
+  count above 0 from `door_mail_reads`. The second is
+  `sandbox_capabilities.refusal_marked(org, run_id)` returning True, or a
+  failed read of either one. The second case closes the lost count. After a
+  failed INCR, `_mark_lost` (`sandbox_door_faults.py:179`) sets
+  `refusal_count_lost` on the row. Then `door_mail_reads` returns 0 and
+  raises nothing.
+- **The order in `run_tool`.** The run step marks the run before it
+  returns. This comes before `_failed_answer` and the repair call (`:3733`),
+  because the repair gate reads `run_read_outside_text` (`:4135`).
+  `_failed_answer` always calls `_repair`. The refusal happens inside
+  `_repair`: `_repair_gates` gives `marked`, and the log line of the repair
+  has the outcome `refused_marked`. So a failed run that read mail gets no
+  repair card and no repair build. The next `build_tool` of the same run
+  shows the build card (D233.6, §12.12).
+- **The residual that stays.** `_mark_lost` catches every error and only logs.
+  So a failed mark leaves the run clear. SBX-2b-1 accepts this residual. It is
+  the same gap as a lost 5xx count whose mark fails today, and the code gives
+  no way to close it. An over-mark is safe, because `refusal_marked` is also True for a
+  lost refusal count.
+- The session mark and any `web:` profile refusal belong to the slice that
+  adds web profiles. No slice owns it yet. SBX-2b-1 claims no more than the
+  run mark.
+- No migration, no new route, no `email.py`, no new flag.
+
+**Not in SBX-2b-1.**
+
+- No Email row, and no query-pin seam (Q2).
+- No Calendar read (Q4) and no shared mailbox (Q5).
+- No attachment, no HTML body, no send and no draft.
+- No `tool_failure` report text. SBX-14 and the consent rule of
+  `tool_failure_log.md` keep error text away before the member consents, so
+  mail text in an error never reaches the log.
+- No change to the module timeline, to branch 0 or to `MCP_ROUTES`.
+
+**The rules that bind mail text in the sandbox.** Each one still holds.
+SBX-2b-1 changes none of them. It narrows the one case that §12.2 kept off.
+
+The mail text does reach three model paths. The line numbers are of
+`user_tool_build.py` on `b89066a361`.
+
+1. `run_tool` returns the result to the chat model (`:3707` and `:3709`).
+   The Q3 run mark covers this path.
+2. The repair of SBX-12a sends up to 4 KiB of failed output to a model
+   (`REPAIR_OUTPUT_MAX`, `:3817`). The Q3 run mark covers this path too,
+   because the repair gate reads it first.
+3. In a build session, a smoke round can fail after `main.py` prints a
+   timeline subject. Then `_session_smoke` (`:4903`) sends `result.output`
+   to the model of the build session. It sends it through `_session_reply`
+   (`:4918`, defined at `:4980`). The smoke round sets the run mark before
+   that reply. But no reader of the mark gates the build model inside that
+   build. So the run mark does not protect this path. The frame protects
+   it. `_session_reply` scrubs the output (`scrub_for_model`), keeps the
+   tail, and frames it as untrusted text (`untrusted.frame_untrusted`,
+   `:4995`). The owner answer `7fce21c2` covers this path as it stands. The
+   build adds no new reach.
+
+| Rule | Date | What it says | How SBX-2b-1 keeps it |
+|---|---|---|---|
+| §12.2 decision 2 | 2026-11-26 | The timelines that hold mail stay off the door until a slice opens them | The owner answer opens the four rows, and no other row |
+| AD-11 and D-EA-7 (`external_agent_access.md`) | 2026-10-30 | No model call through a door, and no AI credits. The pins P-1 (`mark_read=false`) and P-2 (`hybrid=false`) of §19.10a.2 keep the Email reads clear | The timeline read marks nothing read and embeds nothing. The Email rows, which need P-1 and P-2, stay off (Q2) |
+| §19.10 (`external_agent_access.md`) | 2026-10-29 | Mail is text only | The rows return the fields of the Q1 row. They return no attachment, no body and no HTML |
+| D130.7 | 2026-10-27 | No tenant data on `e2b` before a data processing agreement | The `e2b` backend stays off. The mail text reaches the sandbox box under D231.2, as the next row says |
+| D231.2 (`work_plan.md` §3) | 2026-11-23 | "This amends D187 decision 5 and D130.7 for the sandbox box only. Production stays on Hostinger, so member data that a sandbox run reads also goes to Google." | Mail text that a run reads goes to Google (`aroh-sandbox-1`). The owner answer 7fce21c2 and D231.2 together cover it. No new owner question |
+| D233.3 | 2026-11-26 | No provider token enters the sandbox. The gateway acts with the stored credential | The code gets no mail credential. The gateway runs the timeline handler as the member |
+| D233.6 | 2026-11-26 | No build card, except after outside content | Q3 makes a tool that read mail outside content, so the card shows |
+
+**Done when.** The owner flip of `SANDBOX_DOOR_ORGS` is not part of it.
+Two files hold the fence. The new file
+`tests/unit/test_sandbox_door_timeline_mail_r8.py` runs on a real database
+with a `NOBYPASSRLS` role (R8). The file
+`tests/unit/test_sandbox_routes_coverage.py` holds the route fence.
+
+1. Member A calls each timeline through the door. The answer holds threads of the mailboxes of A
+   only. It holds no thread of member B in the same org. It holds
+   no row of org B.
+2. After each call, `email_messages.is_read` has no change. The table
+   `email_thread_status` has no change either.
+3. A tripwire sits on the model client and on the embed call. It shows that
+   no call reaches either one during a call of the four rows.
+4. With `SANDBOX_DOOR_ORGS` empty, the door answers 401 for each of the four
+   rows, as it does today. An org outside the flag gets the same answer.
+5. `test_sandbox_routes_coverage.py` stays red on a wrong set. No other
+   class A GET row of CRM or Projects reads mail, so the fence is the exact
+   hand lists. No Email manifest and no `/email` Route row exists, and
+   `SANDBOX_APPS` is `crm`, `projects` and `connections`. So the Q2 guard is
+   `test_every_sandbox_app_is_crm_projects_or_connections_and_none_is_on_the_mcp_door`
+   and the new `test_no_email_pair_and_no_email_app_on_the_door`. An `/email`
+   row with `sandbox=True` added to a sandbox app turns the new test and the
+   exact-set test red. A drop of `sandbox=True` from one timeline row turns
+   the exact-set test red.
+   `test_each_pair_is_a_get_row_of_class_a_of_crm_or_projects` walks only
+   `SANDBOX_ROUTES`, so it does not go red on a dropped row. The text of
+   2026-12-11 named that test for both mutations. The build corrects it.
+6. The counts move from 68 to 72 rows, and CRM moves from 30 to 34. The
+   build edits `test_sandbox_routes_coverage.py` at `:6`, `:146`,
+   `:151` to `:155` and `:470` (line numbers of `b89066a361`). The test at
+   `:151` is `test_sandbox_routes_is_exactly_the_72_rows_of_decision_2`. It
+   was `..._68_rows_...` before the build. The build adds
+   the note "68 until SBX-2b-1" to decision 2. The done-when 11 of §12.2
+   already has it.
+7. A run whose code read one of the four rows leaves a door count above 0.
+   Then `egress.run_read_outside_text()` reads True in the orchestrator.
+   It reads True after `run_tool`, after the smoke step of `build_tool` and
+   after the repair of SBX-12a. So `build_tool` shows the card (Q3, D233.6).
+   A run that read only a CRM record row stays clear. The fence is
+   `tests/unit/test_user_tool_inline_build.py`, which holds the run-mark
+   fence.
+8. A lost mail count leaves the run marked. The test makes the INCR fail,
+   and the mark of the row is set. Then `refusal_marked` is True, and the run
+   reads True. A failed read of the count or of the mark marks the run too.
+   The same file holds this test.
+9. A failed run that read mail gets no repair, and it shows the card. The test
+   runs `run_tool` on a tool that exits 1 after a mail read. It shows that
+   the mark is set before `_failed_answer`, and that no repair card and no
+   `_repair_build` follow. The repair logs `refused_marked`. The next
+   `build_tool` of the run shows the build card. `_failed_answer` always
+   calls `_repair`, and the refusal is inside it (`_repair_gates`). The
+   same file holds this test.
+10. The door side counts only the right calls. A 200 on each of the four
+   templates adds 1 to the count of the token. A 200 on a record row adds
+   nothing. A 4xx or a 5xx on a timeline adds nothing. The model is
+   `test_user_tool_repair.py::test_the_door_counts_its_answers`. The new test
+   goes in `tests/unit/test_user_tool_repair.py`, beside it.
+11. The module timeline of `crm.py:375` and `modules.py:958` keeps its row and
+   its tests, with no change.
+
+**Verify.** Run the commands in this order. Each named file exists on this
+checkout. The new file is the only addition.
+
+```
+bash scripts/dev_db.sh
+eval "$(bash scripts/dev_db.sh --export)"
+uv run pytest -q -rs tests/unit/test_sandbox_routes_coverage.py tests/unit/test_sandbox_capability.py tests/unit/test_sandbox_door_api_r8.py tests/unit/test_sandbox_door_identity.py tests/unit/test_user_tool_inline_build.py tests/unit/test_user_tool_repair.py tests/unit/test_sandbox_door_timeline_mail_r8.py
+```
+
+**SBX-2b-2 — the Email rows (DEFERRED).** The owner answer (Q2) keeps
+`GET /email/messages` and `GET /email/search` off. The dispatcher builds
+nothing for it. A new owner decision comes first. Then the slice needs
+`email.py` of MCP-P2a (task 866, WS-MCP), and it needs both pins of §19.10a.2:
+P-1 (`mark_read=false`) and P-2 (`hybrid=false`). The door has no seam that
+pins a query value, and Q2 says that none is added.
+
+**SBX-2c — Calendar (a decision record, NO-GO).** The owner answered Q4 on
+2026-12-11. Calendar waits for the four slices CE-10i-1 to CE-10i-4
+(`calendar_events_reminders.md` §10). PR 4374 holds CE-10i-2 only. After
+CE-10i, class A holds only the member's own event reads. RSVP, sync and
+connect stay off.
+
+No build starts until a Calendar manifest exists. `external_agent_access.md`
+§19.1 (near `:4082`) says that Calendar joins only with its own manifest.
+No slice owns that manifest yet. MCP-P4 (near `:4624`) is the coverage fence
+and builds no manifest. ONE-5 supersedes MCP-P5 (near `:4625`). The
+dispatcher makes a build task only after the four CE-10i slices have merged
+and a slice owns the manifest.
 
 **SBX-2d — API-connection reads through the door (task 3993).** Audit of
 2026-12-09 (Opus, task 3993). Risk tier HIGH. It edits the Route type, the
@@ -3051,8 +3310,9 @@ holds `@`. `ACTOR_VIA_PATTERN` (`agent_oauth.py:983`,
 11. SBX-F2 passes: each pair of `SANDBOX_ROUTES` is a GET row of class A of
     CRM or Projects that the live router serves. No pair is class B, C or
     X, under `/agent-access` or a download, or one of the rows that decision
-    2 keeps off. `SANDBOX_ROUTES` holds exactly the 68 rows of decision 2:
-    30 of CRM and 38 of Projects.
+    2 keeps off. `SANDBOX_ROUTES` holds exactly the 72 rows of decision 2:
+    34 of CRM and 38 of Projects. (68 until SBX-2b-1, task 6104, which made
+    it 72.)
 12. The digest pin of `test_tenant_request_binding.py` changed in a commit
     that names the diff-reviewer review and the independent verification.
 13. The lines `sandbox.capability` and `sandbox.door.call` hold no token,
@@ -3905,6 +4165,62 @@ these on the dev stack. None of them is set on a production box.
   The owner clicks Approve, and the chat shows the smoke pass, which reads
   two pages through the door.
 
+**17. The fixes of task 6028 (Rung 0, 2026-12-10).** On production,
+`build_tool` made 0 tools in 9 tries. Task 6028 changes the five rules
+below, and the last bullet states the limit of the fence of rule 5.
+
+- **A tool that reads no data sends no read scope.** The code refused an
+  empty `read_scopes`. A QR code maker has no scope to name, so six calls
+  refused. Now `read_scopes` holds 0 to 8 scopes. The model must send it, and
+  `[]` means no read. No value still refuses, and the refusal names `[]`. The
+  description of the tool says so. An empty set is no read. No default scope,
+  no wildcard and no fall back to the grants of the member apply. The package
+  check then refuses each read scope in `tool.json`. Each capability of the
+  build holds `read_scopes = '{}'`, so the door answers 403 `sandbox_scope`
+  to each read. The tenant of the capability is the org of the run binding,
+  as before (R5). The card shows the line "none, the tool reads no data of
+  your organization". Fences: `test_user_tool_build.py::test_t6028_an_empty_read_scopes_mints_no_read`
+  and `test_sandbox_capability.py::TestTask6028NoReadScope` (R8).
+- **A model that ends its turn after a failed round gets another turn.**
+  The session ended when the model answered in text, so two builds ended
+  after round 1. The model already read the tail of the output, scrubbed and
+  cut to 8,000 characters. Now `_build_session` sends a fixed text in the same
+  session and asks for a repair. At most `SESSION_TURNS_MAX` (3) turns run.
+  The cap of decision 8 and the budget of 600 s still bind. A pass, the round
+  cap, a closed build or a fault of the model ends the session. The chat model
+  still gets the plain reason of task 5539, and never the sandbox output.
+  A repair session (`_repair`, which calls `_build_session` with `task=`)
+  also gets up to 3 turns.
+  Fence: `test_user_tool_build.py::test_t6028_the_turns_stop_at_the_round_cap`.
+- **A container that does not settle gets one more probe.** The broker
+  probes the same container again after `SETTLE_RETRY_S` (1 s). After a
+  second failure, it refuses as before and removes the container. A probe
+  that timed out gets no second probe, because it held the start gate of a
+  remote box for its whole timeout. Fence: `test_sandbox_broker_tools.py`,
+  the tests named `t6028`.
+- **A start that fails gives one fixed answer.** A busy box and a container
+  that did not settle answer `NOT_STARTED`, with one more try. A refusal of
+  the broker, a bad value and a refusal before the card (`member_mismatch`,
+  `no_run_bound`) come back each time. They answer `NOT_STARTED_FINAL`: tell
+  the member, and do not call `build_tool` again. The Studio form has the
+  same two answers. An inline build uses the same rule. A busy box and a
+  container that did not settle answer `NOT_STARTED_INLINE`, and each other
+  class answers `REFUSED_INLINE`. No raw error of the broker reaches the model.
+- **Each refusal names the next step.** Each refusal text of `build_tool`
+  tells the model what to send or do next. Fence:
+  `test_user_tool_build.py::test_t6028_each_refusal_of_build_tool_names_a_next_step`.
+  It reads the source of `user_tool_build.py`, and it checks three forms.
+  - It checks each `return` of a literal, an f-string or a text constant.
+    It also reads a `+` join and a `.format` on a literal or a constant.
+    It reads each function that `build_tool` reaches by name.
+  - It checks each text constant that the answer functions of `build_tool` name.
+  - It checks each literal `why` of the three templates that carry one.
+- **The limit of the fence.** It does not read a text that a function puts
+  in a local name and then returns. It also does not read a `%` format, a
+  `.join`, a `str(...)` call or a subscript. No refusal uses these forms
+  today. Some functions on the path return no answer to the model, such as a
+  card. The test lists each of them with its reason.
+
 #### Files (re-verify at dispatch)
 
 SBX-4b1, the step engine:
@@ -4251,8 +4567,8 @@ tests mint a capability.
 - No DELETE through the door, no grant, no setting of an app and no send to
   a person (decision 3).
 - No `run_tool`. SBX-5 runs the watcher of SBX-3b beside the run command.
-- No email, calendar or connector write. SBX-2b, SBX-2c and SBX-2d own the
-  reads first.
+- No email, calendar or connector write. SBX-2b-1, SBX-2b-2, SBX-2c and
+  SBX-2d own the reads first.
 
 #### The decisions
 
@@ -6455,6 +6771,13 @@ and the owner inserts it. O-b: mint the production key with the capability
    credits in Billing." No price: "The sandbox is not priced yet, so nothing
    ran." Console down or no key: "The sandbox could not check credits, so
    nothing ran. Try again later."
+   **Amended by task 6028 (2026-12-11):** each text says what happened and
+   what to do next. A short fault says "Try once more in a minute. If it fails
+   again, an admin can contact support." An unset key, the mode `off` and a
+   refusal of the Console say that another try gives the same answer. A run
+   with no signed-in member says so. The gateway reads the slug once more
+   after a database fault. It asks the admit once more only when no connection
+   opened, so one step never holds credits twice.
 8. **The hard cap** (owner confirmation due). The recommendation: the admit
    checks the balance and the run ceiling always, with `decide_spend` and
    `decide_run_ceiling`, also while `CUSTOMER_CONSOLE_SPEND_GATE` is off. The
@@ -8300,6 +8623,8 @@ The audit read the anchors at `main` `de5c88c9b1`. SBX-12c merged dark in PR 428
 
 Each refusal raises `ToolPersistRefused` and writes nothing.
 
+The call to `remove_install` also deletes each grant whose `granted_by` is the pin member. No product path writes such a grant today. A later member reshare must change this step.
+
 **The route.** `DELETE /studio/packages/{id}/pin` takes these steps in this order:
 
 1. It reads `STUDIO_ORGS` (404).
@@ -8320,7 +8645,7 @@ D2 (R8). The author removes only their own pin. The pin of the third member stay
 
 D3 (R8). A session of org B gets `not_found` for a package of org A, and writes nothing. A member with no pin gets `not_found`, and the store writes no audit row. Test: `test_user_tool_repair_r8.py::test_the_pin_removal_refusals` (new).
 
-D4 (R8). The author removes a pin that a newer approved install retired. The author also removes a pin that a superuser statement set to paused. After that removal, `persist_member_repair` makes a new pin at N+2. Test: `test_user_tool_repair_r8.py::test_a_member_repairs_again_after_the_pin_is_removed` (new).
+D4 (R8). The author removes a pin that a newer approved install retired. The author also removes a pin that a superuser statement set to paused. After that removal, `persist_member_repair` makes a new pin at N+2. Test: `test_user_tool_repair_r8.py::test_a_member_repairs_again_after_the_pin_is_removed` (new). A second new test, `test_a_member_removes_a_pin_of_a_paused_or_archived_package`, removes the pin of a paused package and of an archived package.
 
 D5 (R8). Case A: the run used the active pin at N+1, and the removal commits first. The persist gives `version_moved` and writes nothing. A persist that commits first moves the pin to N+2, and the removal then removes the pin at N+2.
 
@@ -8422,6 +8747,30 @@ here, and each needs its own check before anyone acts on it.
 ---
 
 ## 16. Changelog
+
+- 2026-12-11: SBX-2b-1 built dark (task 6104), with no migration, no new
+  route and no flag flip. The four CRM record timelines have
+  `sandbox=True`, so `SANDBOX_ROUTES` holds 72 rows (34 of CRM). The door
+  counts each 200 of a timeline under `sandbox_door_mail_reads`
+  (`sandbox_door_faults.count_mail_read`). The smoke round and the run step
+  read that count and the lost-count mark, and mark the run. The build
+  corrects three claims of the slice text. They are the `/email` mutation
+  of done-when 5, the `_repair` call of done-when 9, and the readers. New R8 file: `test_sandbox_door_timeline_mail_r8.py`.
+
+- 2026-12-11: SBX-2b is split, with no code (task 3991). The owner answered
+  Q1 to Q5 (answer `7fce21c2`, the recommended set). SBX-2b-1 reads the own
+  mail of the member in the four CRM timelines, and §12.2 holds its spec.
+  SBX-2b-2 (the Email rows) is deferred. SBX-2c (Calendar) is a decision
+  record and waits for CE-10i-1 to CE-10i-4. The same change repairs three drifts. PR 4145
+  merged SBX-2d (`d53b5a4937`). §0d and §5.2 now say that `SANDBOX_ROUTES`
+  comes from the rows with `sandbox=True`. The anchor of `_email_entries` is
+  `activities.py:399`. Docs only.
+
+- 2026-12-10: SBX-12d (task 6010) built dark, with no migration. The store
+  function `packages_store.remove_member_pin` and the route
+  `DELETE /studio/packages/{id}/pin` let a member remove their own repair
+  pin. The route does not read `user_tool_repair_others` (answer q2b).
+  §12.12 SBX-12d holds the rows D1 to D10.
 
 - 2026-12-10: SBX-12d (task 6010) specified, with no code. The Opus audit gave
   NO-GO until the owner answered Q1 and Q2 (answer `58b1795d`: q1a and q2b). A member

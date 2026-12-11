@@ -201,11 +201,13 @@ async def _record(org: str, member: str, wa_id: str, out_id: str | None, body: s
     token = bind_tenant(org)
     try:
         async with bot_run._thread_lock(org, email):
-            sid = await bot_run._find_thread(email) or bot_run.new_thread_id(org, email, mid)
+            found = await bot_run._find_thread(email)
+            sid = found or bot_run.new_thread_id(org, email, mid)
             agent, others, has_turn = await bot_run._session_state(sid, mid)
             if not has_turn:
                 await bot_run._write_session(org, email, sid, agent=agent or bot_run.AGENT,
-                                             preview=bot_run._preview(body), count=others + 1)
+                                             preview=bot_run._preview(body), count=others + 1,
+                                             make=found is None)
                 await persist_channel_reply(sid, mid, body, user_id=email,
                                             agent_name=bot_run.AGENT,
                                             timestamp_ms=bot_run._now_ms(),

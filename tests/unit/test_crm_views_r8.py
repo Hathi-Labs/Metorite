@@ -358,7 +358,7 @@ async def test_the_owner_renames_and_deletes(ns) -> None:
     {**_VIEW, "name": "  "},
     {**_VIEW, "filters": {"nope": 1}},
     {**_VIEW, "entity": "contacts", "layout": "board", "filters": {}},
-    {**_VIEW, "entity": "leads", "pipeline_id": "00000000-0000-0000-0000-000000000000"},
+    {**_VIEW, "entity": "contacts", "pipeline_id": "00000000-0000-0000-0000-000000000000"},
     {**_VIEW, "pipeline_id": "not-a-uuid"},
     {**_VIEW, "entity": "widgets"},
 ])

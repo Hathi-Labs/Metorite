@@ -135,7 +135,8 @@ from acb_common.db import current_tenant
 from acb_common.image_probe import RASTER_MIMES
 from acb_common.no_person import NO_PERSON_PRESENT, NO_PERSON_TEXT, no_person_present
 from fastapi import Depends, HTTPException, Query, Response
-from gateway.routes.projects import limit_pause
+from gateway import agent_places
+from gateway.routes.projects import agent_results, limit_pause
 from gateway.routes.projects.attachments import served_url
 from gateway.routes.projects.authority import LED_SUBTREE_SQL
 from gateway.routes.projects.claim_gate import check_claim_gate
@@ -1125,6 +1126,32 @@ async def _box_place(db: Any, user: UserContext, place: AgentPlace) -> AgentPlac
                       model=place.model, host_kind=BOX_HOST_KIND, role=place.role)
 
 
+#: FORGE-W3. The runs of one member's connections in a window, one row for
+#: each connection and machine, for the names of ``GET /agent-access/connections``.
+#: ``pm_agent_runs_member`` (organization, member, created_at) serves it, and
+#: RLS keeps it in the bound tenant. A press that no agent wrote on is no use.
+_PLACE_USES_SQL = (
+    "SELECT r.connection_id, r.agent_host, r.agent_host_kind,"
+    "       max(r.last_agent_activity_at) AS newest"
+    "  FROM pm_agent_runs r"
+    f" WHERE r.organization_id = {BOUND_ORG_SQL}"
+    "   AND r.member_email = :me AND r.created_at >= :since"
+    "   AND r.task_id IS NOT NULL"
+    "   AND r.connection_id = ANY(CAST(:ids AS uuid[]))"
+    "   AND r.last_agent_activity_at IS NOT NULL"
+    " GROUP BY r.connection_id, r.agent_host, r.agent_host_kind"
+)
+
+
+async def place_uses(email: str, connection_ids: list[str], since: Any) -> list[Any]:
+    """FORGE-W3. The runs of *email* on *connection_ids* since *since*, in ONE
+    query in the tenant session. The member comes from the session of the
+    caller, never from input. Display data only."""
+    async with _tenant_session() as db:
+        return list((await db.execute(text(_PLACE_USES_SQL), {
+            "me": email.lower(), "ids": connection_ids, "since": since})).fetchall())
+
+
 #: Task 4594 (MCP-HOST). The place of the newest OTHER run of the same member,
 #: client stamp and connection, in any status and with any session key, that
 #: has a host. A connection is usually one machine. The stamp cannot tell two
@@ -1671,6 +1698,25 @@ def _gone_runs_sql() -> str:
     return (f"SELECT r.id FROM pm_agent_runs r"
             f" WHERE r.id = ANY(CAST(:ids AS uuid[])) AND r.task_id IS NOT NULL"
             f" AND r.status IN ({_GONE_STATUSES}) AND {addressee_gone_sql('r')}")
+
+
+async def gone_run_ids(db: Any, run_ids: list[str]) -> set[str] | None:
+    """SW-121e3 (task 6002). The runs of *run_ids* whose open question nobody
+    can answer, by :func:`_gone_runs_sql`, the one text. The list of
+    ``agent_questions.py`` reads it. The org is the bound tenant of the
+    session (:func:`_bound_needs_agent_binds`), never request input (R5).
+    ``None`` when ``AGENT_ANSWER_ADDRESSEE_ORGS`` does not hold the org, so
+    the caller sends no key and a flag-off wire is the wire of ``main``."""
+    binds = _bound_needs_agent_binds()
+    if not binds[ADDR_GONE_BIND]:
+        return None
+    if not run_ids:
+        return set()
+    found = await db.execute(
+        text(_gone_runs_sql()),
+        {"ids": list(run_ids), STAND_INS_BIND: binds[STAND_INS_BIND]},
+    )
+    return {str(row.id) for row in found.fetchall()}
 
 
 async def _runs_out(db: Any, rows: list[Any]) -> list[dict[str, Any]]:
@@ -5736,6 +5782,45 @@ def _waiting_on_clause(user: UserContext, won: str) -> tuple[str, dict[str, Any]
     return waits_on_sql("r", me="won", rule=rule), binds
 
 
+#: FORGE-W4. How long an ended run stays on the list of sessions, in hours.
+SESSIONS_ENDED_H = 24
+#: FORGE-W4 (``metorite_forge.md`` §11.5). The sessions of the chat: the open
+#: runs, and the runs that ended in the last :data:`SESSIONS_ENDED_H` hours.
+_SESSIONS_SQL = (
+    "(r.status = ANY(:open_runs)"
+    f" OR r.ended_at > now() - interval '{SESSIONS_ENDED_H} hours')"
+)
+
+
+def _state_clauses(clauses: list[str], params: dict[str, Any], status: str | None,
+                   needs_agent: bool, sessions: bool) -> None:
+    """Add the clauses of :func:`list_my_agent_runs` that read the state of a
+    run, and their binds."""
+    if status == "stale":
+        # `stale` is never stored (§12.1). It is the derived state.
+        clauses.append(f"({AGENT_RUN_STATE_SQL}) = 'stale'")
+    elif status is not None:
+        clauses.append("r.status = :status")
+        params["status"] = status
+    if needs_agent:
+        clauses.append(_NEEDS_AGENT_SQL)
+    if sessions:
+        clauses.append(_SESSIONS_SQL)
+        params["open_runs"] = list(AGENT_RUN_OPEN_STATUSES)
+
+
+def _name_sessions(rows: list[dict[str, Any]], sessions: bool) -> None:
+    """FORGE-W4. Give each row of a ``sessions=true`` read its ``name``
+    (:func:`agent_places.session_name`, spec §11.4): its label, else the number
+    and the title of its task. Both are in the row already, so the name shows
+    nothing new. The read of the edge never sends ``sessions``, so this text
+    never reaches an outside agent with no frame."""
+    for row in rows if sessions else ():
+        task = row.get("task") or {}
+        row["name"] = agent_places.session_name(
+            row.get("agent_label"), task.get("number"), task.get("title"))
+
+
 @router.get("/agent-runs", dependencies=_ENABLED)
 async def list_my_agent_runs(
     status: str | None = None,
@@ -5746,6 +5831,7 @@ async def list_my_agent_runs(
     cursor: str | None = None,
     order: str = Query("newest", pattern="^(newest|oldest)$"),
     with_task: bool = False,
+    sessions: bool = False,
     waiting_on: str | None = Query(None, max_length=320),
     user: UserContext = Depends(get_current_user),
 ) -> dict[str, Any]:
@@ -5755,6 +5841,9 @@ async def list_my_agent_runs(
     session calls this with ``needs_agent=true`` first. ``order=oldest`` lists
     the oldest run first (the "Waiting for you" list). ``with_task=true`` adds
     ``task: {number, title, project_name}`` to each row, from one more query.
+    ``sessions=true`` (FORGE-W4) keeps the open runs, and the runs that ended
+    in the last :data:`SESSIONS_ENDED_H` hours, and it gives each row its
+    ``name`` (:func:`_name_sessions`). The chat tool ``agent_sessions`` sends it.
 
     SW-122. ``waiting_on`` names a person. Then the rows are the runs that For
     me of that person lists (:func:`waits_on_sql`), from each member, and not
@@ -5795,14 +5884,7 @@ async def list_my_agent_runs(
             # runs". The visibility clause above stays.
             clauses[0], binds = _waiting_on_clause(user, won)
             params.update(binds)
-        if status == "stale":
-            # `stale` is never stored (§12.1). It is the derived state.
-            clauses.append(f"({AGENT_RUN_STATE_SQL}) = 'stale'")
-        elif status is not None:
-            clauses.append("r.status = :status")
-            params["status"] = status
-        if needs_agent:
-            clauses.append(_NEEDS_AGENT_SQL)
+        _state_clauses(clauses, params, status, needs_agent, sessions)
         if task_id:
             clauses.append("r.task_id = CAST(:tid AS uuid)")
             params["tid"] = _parse_uuid(task_id, "Task")
@@ -5849,6 +5931,7 @@ async def list_my_agent_runs(
             }
             for item in out:
                 item["task"] = facts.get(item["task_id"])
+        _name_sessions(out, sessions)
     return {"rows": out, "next_cursor": str(offset + limit) if more else None}
 
 
@@ -6035,6 +6118,12 @@ async def _read_run(
             getattr(user, "organization_id", None),
         ):
             out_run["can_answer"] = await may_answer_run(db, run, user)
+        # FORGE-W5: the files and links added to the task while the run lived.
+        # The run is visible, so the task is. Two bounded queries.
+        # A person's read only: the agent has no use for it, and its long poll
+        # reads again every 2 seconds.
+        if _agent_via(user) is None:
+            out_run["results"] = await agent_results.results_of(db, run)
         return out_run, [_activity_out(r) for r in rows], final
 
 

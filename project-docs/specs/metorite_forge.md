@@ -1,6 +1,6 @@
 # Metorite Forge: one session runs many coding agents, on one PC or on every machine of a company
 
-**Status: ACTIVE (D268, 2026-12-10). Verified against the code on 2026-12-10 (`origin/main` at `3ebf0e8883`).** This is the spec of epic 5929. FORGE-0 is task 5931. Metorite holds the state of each slice (D118).
+**Status: ACTIVE (D268, 2026-12-10). Verified against the code on 2026-12-10 (`origin/main` at `3ebf0e8883`).** This is the spec of epic 5929. **FORGE-W3 (task 5992) is built on branch `forgew3-mt-590c596c` (draft pull request, 2026-12-10): `agent_places.py`, `place` on the connections list, the dialog, the session name on the read and the two watcher prompts. Not merged.** FORGE-0 is task 5931. Metorite holds the state of each slice (D118).
 
 **The owner approved the shape on 2026-12-10.** The source is the product page `docs/forge/index.html` in claude-hub pull request 14. The words are the owner's, so they sit in a block that the linter does not read.
 
@@ -123,7 +123,7 @@ Each line was read at `3ebf0e8883`. Re-verify each anchor at dispatch.
 | **Start order** | "Start agent X in folder Y on task Z, at this seat." One run can have more than one: the first start, and one after each answer | A new tenant table, `pm_agent_run_starts`. It hangs from the run, as the notices (655) and the strands (305) do |
 | **Machine** | One computer | The machine record. No second machine table (`building_blocks.md` §2) |
 | **Seat** | One login of one person on one machine | One row of `agent_box_health`, which is one box connection |
-| **Foreman** | The program at a seat | `apps/connectors/foreman/` (FORGE-1 builds it, not on `main` at this commit) |
+| **Foreman** | The program at a seat | `apps/connectors/foreman/` (FORGE-1 built it. It is on `main` from `929f14bed1`) |
 
 **Why not the dispatch record.** Its rule is that it grants nothing (SW-108b-1, P7). A start order makes a machine start a process, so it must not share that row. A start also writes a dispatch record, so the map draws its line.
 
@@ -376,7 +376,7 @@ aroh-dev-1        20 of 67 GB free, shared by 2 people
 
 ## 7. Many CLIs: one adapter contract
 
-**FORGE-1 (task 5930) builds the contract now, in one table of the Foreman.** It is not on `main` at this commit. This spec owns the rules that the table must keep.
+**FORGE-1 (task 5930) built the contract, in one table of the Foreman.** It is on `main` from `929f14bed1`. This spec owns the rules that the table must keep.
 
 | Part of an adapter | Rule |
 |---|---|
@@ -595,7 +595,7 @@ The name of the machine shows in the line only when the person has two or more.
 | `name` | At most 60 characters. A box token: the name that the member gave it. An editor sign-in: "Claude Code on Ingenuity", when its runs of the last 30 days name one machine. Else "Claude Code, signed in 21 Nov 2026" |
 | `detail` | "Server", "Computer" or "Cloud", then the agent: "Server, Claude Code". Null when nothing is known |
 | `starts` | `now`, `when_open` or `offline` |
-| `starts_text` | "Starts right away", "Starts when you open it", or "Not connected since 8 Dec" |
+| `starts_text` | "Starts right away", "Waits until you open it", or "Not connected since 8 Dec" |
 | `offer` | False hides the row from a start. The row stays in Integrations |
 | `order` | The place in the list: `now` first, then `when_open`, then `offline`. Inside each, the newest use first |
 
@@ -603,7 +603,8 @@ The name of the machine shows in the line only when the person has two or more.
 - `offer` is false for a sign-in that may not write to Projects, for a box that never called, for an editor sign-in with no use for 14 days, and for the older one of two rows with the same name.
 - **A name opens nothing.** The route picks by `connection_id` only, because a machine name is the claim of an agent.
 - **A press starts only where its row says.** A press on an editor sign-in waits for that editor. The watcher of metorite-home leaves it alone, and it keeps its rule for an answered run.
-- **A session has the name of its task.** A start by a member stores `#5990 Fix the invoice total` as the label of the run, cut to 40 characters. A claim with no label keeps it. A label that the agent sends replaces it. The prompts of the two watchers say to send none.
+- **A session has the name of its task, worked out on the read.** The Agents map shows the label that the agent gave, else `#5990 Fix the invoice total` of the task of its newest run, cut to 40 characters at a word. The name is never stored, because the claim gate reads the label as a key. A start by a member stores no label. The one function is `agent_places.session_name`. No SQL key, gate, route or lane reads it. On the card of the task, the panel shows the client and the machine, because the title is already there. Fence: `test_claim_gate_r8.py` (a session that a member started).
+- **An editor sign-in that names no machine is not offered** when at least one other row is offered. Else the member would see rows that differ only by a date. When it is the only kind of row, they all stay.
 
 ### 11.5 The chat (FORGE-W4)
 
@@ -627,7 +628,26 @@ The name of the machine shows in the line only when the person has two or more.
 
 The flag is `AGENT_CHAT_START_ORGS`. It closes the start, the read and the stop of EA-12e.
 
+**FORGE-W4 is BUILT 2026-12-10 and not merged (branch `forgew4-mt-670e1016`, task 5993). It ships dark.** The tools are in `skill_projects/agent_starts.py`, in a pack of their own, `projects-agents`. The reader of the flag is `acb_common.agent_chat_start_flag.agent_chat_start_on`. **Off is off:** the pack is hidden (`tool_packs.hidden_packs`), so the tools, the rules, the cue words and the pack lines are those of before. A call that comes in spite of this answers one sentence and reads nothing.
+
+As built:
+
+- **C1 has two walls.** `_tool_injection` takes the four tools out of each run but the top chat run. The tools also refuse a batch run, a delegated run, an assigned agent, a WhatsApp turn and a run with no card. A covered run (H-236) holds none of the four, the two reads too, because a machine is a way out of the sandbox.
+- **C2 counts one person.** Only the press of the member who asked counts. Both tools stay out of the late approve and the stored call (`egress.PRESS_ONLY_TOOLS`), so a late press starts nothing.
+- **The card says who wrote the text.** Each start card has the line "The assistant wrote this. The agent runs it on metorite-home with your sign-ins."
+- **The agent gets only what the card showed, line by line.** The first line is fixed: "Started from the Metorite chat. The assistant wrote this text, and the member approved it." The tool drops each character that the member cannot see. Text that does not fit on the card is refused.
+- **A chat that read a mail** starts nothing on a task whose project the member cannot open, because the card cannot say who will read the text.
+- **The press is for what the card showed.** After the press, the tool reads the flag, the task or the project, and the machine again. A change gives no start.
+- **Open tasks only.** An archived or a closed task is refused. A hit that is only in a description gives a question.
+- **One agent for each task.** A task with an open session is refused before the card. Else the route puts the text on that session, which can be on another machine.
+- **The machine comes from `place` (§11.4).** The tool shows the rows that the server offers, in its order. A machine that is off is never started, also when the member names it. The tool says so and asks.
+- **The sessions** come from `GET /projects/agent-runs?sessions=true`: the open runs, and those of the last 24 hours. This read alone gives each row its `name` (`agent_places.session_name`, §11.4).
+
+Fences: `tests/unit/test_start_agent_tool.py`, `tests/unit/test_agents_pack_off.py` (the flag off), `tests/unit/test_start_agent_tool_r8.py` (R8) and `startAgentCard.test.ts` (the card).
+
 ### 11.6 The agent block of the task card (FORGE-W5)
+
+**Status: BUILT (PR 4287, tasks 5994 and 5992).** The block, its results read and the app viewer for task files are in. The word "Ready" on a board card waits for a seen mark, because the list row carries none yet.
 
 **Owner, 2026-12-10, in chat:** "I think the UI/UX for the asking an agent can also be better", and "ensure that the feedback from those agentic sessions are coming back to metorite appropriately, and artifacts attached to the task cards (like a PDF, PPT generation, PR link etc) and shows up properly on the tsk card with proper UI/UX".
 
@@ -866,6 +886,12 @@ The instructions for an agent say: attach each file that you made for a person, 
 - **Done when.** R8: one order for one task, and a second one gets 409. A task that the member cannot open gets 404. A seat of another member gets 403 `not_your_machine`. An order of organization B never shows to A. With the flag off, each route answers 404. An order 24 hours old reads `cancelled`: a read derives it from the time, and no sweeper writes it. A start with no text gets the standard wish "Work on this task", because the start path refuses an empty one today (`agent_runs.py`). The check of the project is the visibility of the task only, and FORGE-24 adds the machine mode. A start by a session sends no `connection_id`, so it takes the seat by the rules of §4.4.
 - **Verify.** `uv run pytest tests/unit/test_forge_starts_r8.py tests/unit/test_forge_checks_r8.py tests/unit/test_tenant_coverage.py tests/unit/test_tenancy_boundary.py tests/unit/test_projects_chat_coverage.py tests/unit/test_chat_parity.py -q`
 - **Fence.** `test_forge_starts_r8.py` and `test_forge_checks_r8.py` (new). Red first: drop the seat check, and drop FORCE RLS.
+- **Status (2026-12-10).** Built, dark behind `FORGE_ORGS` (empty by default). Migration 705 makes the table. The `POST` and the `GET` are built, and the cancel route is not.
+- **Open item 1: the seat of a session start.** A start by a session sends no `connection_id`, and §4.4 holds no rule that picks a seat. So FORGE-3 refuses a signed agent with 403 `member_only`.
+- **Open item 2: the cancel route.** No "Done when" line covers `POST /projects/agent-run-starts/{id}/cancel`. So FORGE-3 leaves the route out until the spec gives one.
+- **Open item 3: an order 24 hours old.** A read shows `cancelled`, but its run stays `created` and keeps the task. A new start of the task gets 409 until a person stops that run.
+- **Open item 4: two start doors.** The chat start of FORGE-W4 posts to `POST /tasks/{id}/agent-runs` and writes no order. So no Foreman starts a process for a run that began there. FORGE-4 or FORGE-9 must choose one door for the chat, before the UI uses `/starts`.
+- **Open item 5: a double click.** Two starts of one member at once can leave a second prompt on the run of the first, and then answer 409. This is a defect of `start_agent_run`, which FORGE-3 does not refactor. A later slice adds a flag that stops the prompt.
 
 **FORGE-4 · The call of the Foreman.**
 - **Scope.** The route `POST /foreman/sync` on the edge, beside `connector_link.py`, and its signed call to the gateway. The pair joins `BOX_WRITE_ROUTES`, with a named exception in `test_mcp_edge_coverage.py`, because it has no tool. The report goes to the one writer in `box_health.py`. The columns are `foreman_version`, `agents` and `folders`. The account check and the room check join `forge_checks`. The 401 of a token that a person revoked gets the code `revoked`.
@@ -982,6 +1008,7 @@ The instructions for an agent say: attach each file that you made for a person, 
 | One writer of the machine record | `test_one_channel_writes_the_machine_record` in `test_agent_box_health_r8.py` | Binds now |
 | A person starts a fix, and its agent reaches one project | `tests/unit/test_forge_fix_r8.py` | New, FORGE-12 |
 | No part of the Forge merges | `tests/unit/test_forge_fix_r8.py`, a structural case | New, FORGE-12 |
+| No start from the chat without the press of the member | `tests/unit/test_start_agent_tool.py` | Binds now (FORGE-W4) |
 | No new nav entry | `nav.test.ts` | Binds now |
 | The processes fit the database limit | `TestThePoolCeilingFitsThePoolerInFront` | Binds now |
 | The account check, the memory check and the checks on the machine | None | Advisory (R7, §5) |
@@ -1015,10 +1042,11 @@ Run these for each slice, with the files that §14 names.
 - **The CLIs.** This spec read no vendor page. FORGE-1 names a page and a date for each flag, and FORGE-13 does it for the sandbox.
 - **The numbers of §8.** They are a calculation. FORGE-29 measures them.
 - **The machine number inside a container, and in a Linux that runs inside Windows.**
-- **The code of FORGE-1.** It was in build on the day of this spec.
+- **The code of FORGE-1.** It was in build on the day of this spec. It merged later as `929f14bed1`.
 
 ---
 
 ## Changelog
 
 - 2026-12-10. FORGE-0 (task 5931): the first text.
+- 2026-12-10. FORGE-W4 (task 5993) is built and dark: §11.5 holds what was built.

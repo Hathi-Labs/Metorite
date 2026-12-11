@@ -14,7 +14,7 @@ import * as api from "./api";
 import { denialOf, isNotFound, type Denial } from "./access";
 import { startPoller } from "./poller";
 import { isRunning, type SyncHealth } from "./syncHealth";
-import type { FieldDef } from "./fields";
+import { OWNERS_KEY, type FieldDef } from "./fields";
 import type { FieldLayout } from "./fieldLayout";
 import type { CrmOwner } from "./filterBar";
 import type { RecordCounts } from "./setup";
@@ -243,6 +243,16 @@ export function usePipelineCreate(enabled: boolean): boolean {
   return useModeBody(enabled)?.pipeline_create === true;
 }
 
+/**
+ * CRX-1b (task 2734): true when this Native CRM may make modules of its own
+ * (`modules` of `GET /crm/mode`, behind `CRM_MODULES_ORGS`). It is the same one
+ * read as the labels. The route checks the flag again, so a stale true gets a
+ * 404 and never a module.
+ */
+export function useModulesFlag(enabled: boolean): boolean {
+  return useModeBody(enabled)?.modules === true;
+}
+
 export type CoreStatesState = {
   /** `null` with no `entities` block: the rail and `/crm` draw as before. */
   states: CoreStates | null;
@@ -380,7 +390,7 @@ export function useLeadPipelines(enabled: boolean): PipelinesState {
  */
 export function useOwners(enabled: boolean): CrmOwner[] | null {
   const res = useCachedResource<CrmOwner[] | null>(
-    enabled ? "crm:owners" : null,
+    enabled ? OWNERS_KEY : null,
     () => api.listOwners().catch(() => null),
   );
   return res.data ?? null;

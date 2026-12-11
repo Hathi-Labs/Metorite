@@ -117,6 +117,8 @@ const PURGE_LABELS: Record<string, string> = {
   role_grants: "role grant",
   permission_overrides: "permission override",
   group_memberships: "team membership",
+  // TC-2a: a team chat that an admin named the member for. The chat stays.
+  team_chat_readers: "team chat read right",
   room_participations: "room membership",
   app_grants: "app grant",
   app_tool_grants: "remembered tool approval",
@@ -174,6 +176,8 @@ const PURGE_LABELS: Record<string, string> = {
   knowledge_proposals: "proposed Knowledge edit",
   // WS-55 SW-10a: a nudge or a recovery record of the member's agent run, kept.
   agent_run_strands: "stranded agent run record",
+  // FORGE-3: a start order of an agent that the member gave, kept.
+  agent_run_starts: "agent start order",
   // WS-39 SP-1: the member's review minutes in a started cycle's capacity snapshot, kept.
   cycle_capacity: "cycle capacity record",
   // The keys that came to the purge before its fence held them to this map.

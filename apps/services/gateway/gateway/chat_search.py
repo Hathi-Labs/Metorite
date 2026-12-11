@@ -19,7 +19,9 @@ rule in its WHERE:
   another agent can be covered (H-236), so its chat can be a ``no_egress``
   chat. The orchestrator is never covered (``sandbox_broker.covers``);
 * not the current chat: ``s.id <> :current``. With no current chat the search
-  reads nothing, so it fails closed.
+  reads nothing, so it fails closed;
+* no chat that read a team chat (TC-3a): ``team_chat_read_at IS NULL``. Redis
+  can lose the mark below, and that column stays.
 
 After the read, :func:`acb_skills.egress.marked_sessions` drops each chat that
 holds the egress mark: the mark of an email-assistant run or another untrusted
@@ -171,6 +173,7 @@ WITH mine AS (
        AND s.agent_name = :agent
        AND s.channel IS NULL
        AND s.id <> :current
+       AND s.team_chat_read_at IS NULL
        AND {ONLY_AGENT_SQL}
        AND {SOLO_ROOM_SQL}
      ORDER BY s.updated_at DESC, s.id DESC

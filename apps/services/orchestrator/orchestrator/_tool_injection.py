@@ -1461,7 +1461,7 @@ async def _untrusted_answer_hold(tool_name: str, call_kwargs: dict[str, Any],
             if isinstance(reach, str) and reach else _untrusted_answer_card)
     if await card(tool_name, call_kwargs):
         return None
-    return UNTRUSTED_ANSWER_REFUSED.format(tool=tool_name)
+    return _untrusted_answer_refused_text(tool_name)
 
 
 def _untrusted_answer_hold_sync(tool_name: str, call_kwargs: dict[str, Any],
@@ -1475,7 +1475,7 @@ def _untrusted_answer_hold_sync(tool_name: str, call_kwargs: dict[str, Any],
     if verdict == _WA_APPROVED:
         return None
     return (_whatsapp_hold_text(verdict, tool_name)
-            or UNTRUSTED_ANSWER_REFUSED.format(tool=tool_name))
+            or _untrusted_answer_refused_text(tool_name))
 
 
 def _whatsapp_untrusted_answer(tool_name: str, call_kwargs: dict[str, Any]) -> str | None:
@@ -1695,6 +1695,14 @@ UNTRUSTED_ANSWER_REFUSED = (
 )
 
 
+def _untrusted_answer_refused_text(tool_name: str) -> str:
+    """:data:`UNTRUSTED_ANSWER_REFUSED`, in the words of the chat's mark
+    (TC-3a, ``egress.in_words_of_mark``, which never raises)."""
+    from acb_skills.egress import in_words_of_mark
+
+    return in_words_of_mark(UNTRUSTED_ANSWER_REFUSED).format(tool=tool_name)
+
+
 def _handoff_child_held(fn: Any) -> bool:
     """True when *fn* hands work to a specialist whose run will be held (EM-CR).
 
@@ -1874,8 +1882,18 @@ def _build_injected_tools_addendum(
         own_risk=own_risk,
         agent_name=agent_name,
         image_org_on=image_org_on,
+        ocr_on=_ocr_on(),
         registry_key=_registry_cache_key(),
     )
+
+
+def _ocr_on() -> bool:
+    """``ATTACHMENT_OCR``, a setting of the process (task 6040)."""
+    try:
+        from acb_skills.attachment_ocr import ocr_enabled
+    except ImportError:
+        return False
+    return ocr_enabled()
 
 
 @functools.lru_cache(maxsize=64)
@@ -1886,6 +1904,7 @@ def _injected_tools_addendum_of(
     own_risk: frozenset[tuple[str, bool, bool, bool]] = frozenset(),
     agent_name: str | None = None,
     image_org_on: bool = False,
+    ocr_on: bool = False,
     registry_key: tuple[str, int, int] = ("", 0, 0),
 ) -> str:
     """Return a system-prompt addendum describing the Metorite-injected tools.
@@ -1896,6 +1915,10 @@ def _injected_tools_addendum_of(
     ``image_org_on`` is a CACHE KEY only (WS-VOX VOX-3 fix round). The renderer
     reads the run's org itself (``addendum._dark_tools``), so an unscoped
     agent of a dark org and one of a lit org need two cache entries.
+
+    ``ocr_on`` is a CACHE KEY only (task 6040). The renderer reads the flag
+    (``addendum._ocr_said``). It is a setting of the process, so a live process
+    holds one value.
 
     Appended to every GitHub Copilot agent's system message at run time so the
     LLM knows the injected tools exist, when to use them, and what valid agent
@@ -2175,6 +2198,24 @@ MIRROR_RECORD_WRITES: frozenset[str] = frozenset({
 #: the run, and the model never offers it.
 PIPELINE_WRITES: frozenset[str] = frozenset({"crm_create_pipeline"})
 
+#: The CRM writes that ``CRM_MODULES_ORGS`` keeps out of a run (CRX-1b, task 2734, and WF-2d).
+#: An org off the list gets 404 from the routes, so the tools leave the run, and the
+#: model never offers them. A flag-off run is the run of before.
+MODULE_WRITES: frozenset[str] = frozenset({
+    "crm_create_module", "crm_add_module_record", "crm_module_from_form"})
+
+
+def _crm_modules_open() -> bool:
+    """True when ``CRM_MODULES_ORGS`` holds the org of this run (CRX-1b). The reader is
+    ``gateway.routes.crm.flags.modules_allowed``. The org is the run's own, never an
+    argument (R5). It fails closed."""
+    try:
+        from gateway.routes.crm.flags import modules_allowed
+        return bool(modules_allowed(_run_org_or_none()))
+    except Exception as exc:  # fail closed
+        _log.info("executor.crm_modules_flag_unread", error=str(exc)[:200])
+        return False
+
 
 def _crm_pipelines_open() -> bool:
     """True when ``CRM_PIPELINES_ORGS`` holds the org of this run (CRM-M3a).
@@ -2224,6 +2265,9 @@ async def _drop_mirror_record_writes(agents: list[Any]) -> None:
     if held & PIPELINE_WRITES and not _crm_pipelines_open():
         _drop_own_tools(agents, PIPELINE_WRITES)
         _log.info("executor.crm_pipeline_writes_dropped", tools=sorted(PIPELINE_WRITES))
+    if held & MODULE_WRITES and not _crm_modules_open():
+        _drop_own_tools(agents, MODULE_WRITES)
+        _log.info("executor.crm_module_writes_dropped", tools=sorted(MODULE_WRITES))
     if covered_chain() or (no_egress_for_this_run() and not held_card_writes_on()):
         return
     if not held & MIRROR_RECORD_WRITES:
@@ -2899,6 +2943,39 @@ def _drop_spawn_tool(agents: list[Any]) -> None:
     _drop_own_tools(agents, names)
 
 
+def _member_chat_tools_open() -> bool:
+    """True when the org of this run is on ``AGENT_CHAT_START_ORGS`` and the run
+    is not covered (H-236, ``egress.covered_chain``). A covered run reads member
+    data in a sandbox, and an agent on a machine of the member is a way out of
+    it. The org is the run's own, never an argument (R5). It fails closed."""
+    try:
+        from acb_common.agent_chat_start_flag import agent_chat_start_on
+        from acb_skills.egress import covered_chain
+
+        return agent_chat_start_on(_run_org()) and not covered_chain()
+    except Exception:  # fail closed
+        return False
+
+
+def _drop_member_chat_tools(agents: list[Any]) -> None:
+    """Take the tools of the member's own chat out of every agent of a run that
+    is not one (FORGE-W4, ``metorite_forge.md`` §11.5).
+
+    ``subagent_contract.MEMBER_CHAT_TOOLS`` names them: they start, show and stop
+    a coding agent on a machine of the member. A delegated run, a workflow
+    step, an assigned agent and a webhook run hold none. Neither does a covered
+    run, nor a run of an organization off ``AGENT_CHAT_START_ORGS``
+    (:func:`_member_chat_tools_open`).
+    The tools refuse such a call too, so this is the second wall. It fails
+    closed on a fault.
+    """
+    try:
+        from acb_skills.subagent_contract import MEMBER_CHAT_TOOLS as names
+    except Exception:
+        names = frozenset({"agent_places", "agent_sessions", "start_agent", "stop_agent"})
+    _drop_own_tools(agents, names)
+
+
 def _own_tool_pools(agent: Any) -> list[tuple[str, list[Any]]]:
     """The tool lists of ONE agent, each list once, with a label for the log.
 
@@ -3087,8 +3164,8 @@ def _collect_injectable_platform_tools(agent_name: str | None = None) -> list[An
     # `analyze_image` (WS-VOX VOX-3) sends an attached image to `tier-vision`
     # through the Console, and decodes no pixel here.
     try:
-        from acb_skills.attachment_tools import analyze_image, read_attachment
-        _all_tools = [*_all_tools, read_attachment, analyze_image]
+        from acb_skills.attachment_tools import chat_file_tools
+        _all_tools = [*_all_tools, *chat_file_tools()]
     except ImportError:
         pass
 
@@ -3256,8 +3333,13 @@ def _inject_agent_tools(
     agent_config: dict[str, Any] | None = None,
     no_egress: bool = False,
     paste_frame: bool = False,
+    member_chat: bool = False,
 ) -> frozenset[str]:
     """Inject cross-agent delegation tools into every loaded agent.
+
+    ``member_chat`` (FORGE-W4) is True only for a top-level streamed run, the
+    member's own chat. Each other run loses the tools of
+    :func:`_drop_member_chat_tools`.
 
     ``paste_frame`` (HRD-14b) is True only for a top-level streamed run, which
     the chat route can bind. A delegated run, a sub-agent and a batch run
@@ -3322,6 +3404,8 @@ def _inject_agent_tools(
     """
     _apply_voice(agents, is_sub_agent=is_sub_agent, agent_name=agent_name)
     _drop_spawn_tool(agents)
+    if not (member_chat and _member_chat_tools_open()):
+        _drop_member_chat_tools(agents)
     # D85 (the interim block) and D129: an agent gets no shell tool until the
     # sandbox broker covers it, a personal agent too. The withheld names leave
     # the SCOPE, so the addendum below never describes a tool this agent does
@@ -4696,6 +4780,12 @@ async def _drop_pack_mirror_writes(
         tools = [t for t in tools if _tool_name(t) not in PIPELINE_WRITES]
         dropped = [*dropped, *gone]
         _log.info("executor.crm_pipeline_writes_dropped", tools=gone, source="pack")
+    # CRX-1b: an org off `CRM_MODULES_ORGS` builds no module tool.
+    if any(_tool_name(t) in MODULE_WRITES for t in tools) and not _crm_modules_open():
+        gone = [_tool_name(t) for t in tools if _tool_name(t) in MODULE_WRITES]
+        tools = [t for t in tools if _tool_name(t) not in MODULE_WRITES]
+        dropped = [*dropped, *gone]
+        _log.info("executor.crm_module_writes_dropped", tools=gone, source="pack")
     if ((held and not held_card_writes_on())
             or not any(_tool_name(t) in MIRROR_RECORD_WRITES for t in tools)):
         return tools, dropped
@@ -5443,6 +5533,11 @@ def _pack_call(fn: Any, owner: str, held: bool, run_key: str, slug: str = "") ->
     )
     gated = _gate_injected_tool(fn) if gate_on else fn
     name = _tool_name(fn)
+    from acb_skills import pack_tool_guard
+
+    # Task 6024: a read that timed out runs one more time, INSIDE this wrapper,
+    # so the steps below run once for one call of the model.
+    tried = pack_tool_guard.with_second_try(gated, name=name)
 
     @functools.wraps(gated)
     async def _pack_tool(*args: Any, **kwargs: Any) -> Any:
@@ -5476,7 +5571,7 @@ def _pack_call(fn: Any, owner: str, held: bool, run_key: str, slug: str = "") ->
             _clear_card_outcome(notes)
             try:
                 with owner_scope(owner, held_now):
-                    result = await gated(*args, **kwargs)
+                    result = await tried(*args, **kwargs)
             except Exception as exc:
                 _note_skill_call(notes, name, fn, args, kwargs, raised=exc)
                 raise
@@ -5495,12 +5590,11 @@ def _pack_call(fn: Any, owner: str, held: bool, run_key: str, slug: str = "") ->
     _pack_tool.__cc_gated__ = True  # type: ignore[attr-defined]
     setattr(_pack_tool, PACK_OWNER_ATTR, owner)
     setattr(_pack_tool, PACK_SLUG_ATTR, slug)
+    setattr(_pack_tool, pack_tool_guard.SECOND_TRY_ATTR, True)  # task 6024
     # HRD-3 (chat_failure_modes.md B3, B4): the ONE guard of a pack tool, on the
     # outside. An exception becomes text with a next step, and a JSON string
     # becomes the shape of its parameter (behind TOOL_ARG_SHAPES). The inner
     # wrapper stays at ``__wrapped__``, and so does the owner's function.
-    from acb_skills import pack_tool_guard
-
     trusted = _register_platform_wrapper(gated, _pack_tool)
     guarded = pack_tool_guard.guard(
         trusted, name=name, shapes=pack_tool_guard.arg_shapes_enabled())
@@ -6034,6 +6128,11 @@ async def _apply_tool_packs(
     allow = _without_closed_repair(allow)
     # STU-LAND: the logo pack is off for an org off STUDIO_LOGO_ORGS, as the repair pack is.
     allow = _without_closed_logo(allow)
+    # FORGE-W4 and TC-3b: a read-only turn (WhatsApp, a batch run) is not the
+    # member's own chat in the web app, so it holds no pack of the member's
+    # coding agents and no team chat.
+    if read_only:
+        allow -= tool_packs.WEB_CHAT_PACKS
     # WS-STU F3: the published skills that the words of this turn name. G2: a
     # WhatsApp turn loads none.
     # TOF-3a F12b: the facts of each skill that the turn reads, for the record
@@ -8162,6 +8261,7 @@ async def _inject_mcp_servers(
     from orchestrator import _maf_mcp
 
     _note_mcp_labels([], [], frozenset())  # CSY-10: no label of an older run stays
+    _TALLY_OFFER.set("")  # LCJ-1f: no offer of an older run stays
     _note_mcp_briefs([], [], None)  # CSY-1: no brief of an older run stays
     _LINK_NOTES.set({})  # LCJ-3+4: no note of an older run stays
     _LINK_SOURCES.set({})
@@ -8258,7 +8358,10 @@ async def _inject_mcp_servers(
             reasons[str(srv.name)] = server_brief_link_no_poll()
         # LCJ-3+4: the source line of each live Tally row that attached.
         await _link_source_lines(str(org), servers, attached)
-        if maf_servers or parked or stale:
+        # LCJ-1f: the offer of Connect Tally when the org has no Tally row.
+        offer = await _tally_offer(str(org), is_authorized, agent_name)
+        _TALLY_OFFER.set(offer)
+        if maf_servers or parked or stale or offer:
             models = await _mcp_models(str(org), servers, attached)
             _note_mcp_briefs([*servers, *parked, *stale], attached, tools, reasons, models)
             await _count_left_out(str(org), reasons)
@@ -8666,6 +8769,74 @@ async def _stale_link_rows(org: str, agent_name: str, is_authorized: Any) -> lis
         return []
 
 
+#: LCJ-1f (task 5998): the offer line of Connect Tally in THIS run, or "".
+#: :func:`_tally_offer` sets it, and :func:`_note_mcp_briefs` reads it.
+_TALLY_OFFER: contextvars.ContextVar[str] = contextvars.ContextVar("acb_mcp_tally_offer", default="")
+#: LCJ-1f: the two rights of the "Connect Tally" entry of the Add menu
+#: (``integrations/page.tsx`` ``canManage``, and ``MANAGE_PERMISSION`` of the
+#: gateway routes). The run's folded check reads them.
+TALLY_OFFER_PERMISSIONS = ("feature:integrations", "integrations:manage")
+#: LCJ-1f: the guide that the line offers (``guides/integrations.json``).
+TALLY_GUIDE_ID = "integrations.connect-tally"
+
+
+async def _tally_offer(org: str, is_authorized: Any, agent_name: str | None) -> str:
+    """LCJ-1f (task 5998): the offer line of Connect Tally, or "".
+
+    The line comes only when each of these holds:
+
+    * *agent_name* is :data:`_BUILD_AGENT`, the name that
+      ``agents.build_orchestrator_agent`` gives the one agent that holds
+      ``find_guide`` and ``show_guide``. A specialist has no tool to start it;
+    * ``CONNECTED_SYSTEMS_ORGS`` holds the org, as the block shows only then;
+    * the guide can run: ``GUIDE_ORGS``, ``CONNECT_GUIDE_ORGS`` and
+      ``LINK_CONNECTOR_ORGS`` hold the org (``guide_tools.guide_enabled`` and
+      ``guide_tools.GUIDE_FLAGS``);
+    * the run's folded check (:data:`RUN_PERMISSION_ATTR`) grants each right of
+      :data:`TALLY_OFFER_PERMISSIONS`. A member without them gets no line;
+    * ``guide_tools.may_run`` passes the guide for the features and the admin
+      right of the same folded check, as ``show_guide`` does. The guide is
+      ``admin_only``, so a member with no admin right gets no line;
+    * ``mcp.tally_link_present`` reads False: the org has no Tally row.
+
+    The flags and the rights come before the read, so a dark org and a member
+    with no right cost no read. The org is the run's, never the request's (R5).
+    A fault gives no line and never blocks the run. Fences:
+    ``tests/unit/test_tally_offer.py`` and ``tests/unit/test_tally_offer_r8.py``."""
+    if agent_name != _BUILD_AGENT:
+        return ""
+    try:
+        from acb_auth import FEATURES, feature_permission
+        from acb_skills import server_brief
+
+        from orchestrator import _maf_mcp, guide_tools
+
+        if not _maf_mcp.connected_systems_org_allowed(org):
+            return ""
+        tally_guide = guide_tools.GUIDE_FLAGS.get(TALLY_GUIDE_ID)
+        if not (guide_tools.guide_enabled(org) and tally_guide is not None and tally_guide(org)):
+            return ""
+        has = getattr(is_authorized, RUN_PERMISSION_ATTR, None)
+        if not callable(has) or not all(bool(has(p)) for p in TALLY_OFFER_PERMISSIONS):
+            return ""
+        # The check of show_guide, with the folded check in place of a second
+        # access read: the features as ``allowed_features`` folds them, and the
+        # admin right of ``member_is_admin``.
+        guide = next((g for g in guide_tools.all_guides() if g.id == TALLY_GUIDE_ID), None)
+        features = frozenset(f for f in FEATURES if bool(has(feature_permission(f))))
+        admin = bool(has(guide_tools.ADMIN_PAGE_PERMISSION))
+        if guide is None or not guide_tools.may_run(guide, features, admin):
+            return ""
+        from gateway.connections import mcp as mcp_registry
+
+        if await mcp_registry.tally_link_present(org) is not False:
+            return ""
+        return server_brief.TALLY_OFFER_LINE
+    except Exception as exc:  # the class only
+        _log.warning("mcp.tally_offer_unavailable", error=type(exc).__name__)
+        return ""
+
+
 async def _link_source_lines(org: str, servers: list[Any], attached: Any) -> None:
     """LCJ-3+4 (task 5680): for each live TallyPrime row that attached, the line
     "From TallyPrime on <computer>, <time>" (:func:`server_brief.source_line`).
@@ -8909,6 +9080,10 @@ def _note_mcp_briefs(servers: list[Any], attached: Any, tools: Any, reasons: dic
                                                    link=link_notes.get(str(s.name))))
             for s in servers if s.name and reasons and str(s.name) in reasons
         ]
+        # LCJ-1f: the offer of Connect Tally stands as the last reason line.
+        offer = _TALLY_OFFER.get()
+        if offer:
+            notes.append((server_brief.TALLY_OFFER_KEY, offer))
         server_brief.set_attached(briefs, notes)
     except Exception as exc:
         _log.warning("mcp.briefs_unavailable", error=type(exc).__name__)

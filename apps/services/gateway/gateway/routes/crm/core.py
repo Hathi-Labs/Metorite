@@ -66,7 +66,7 @@ from gateway.db import get_db as _get_db  # noqa: F401
 from gateway.db import tenant_session as _tenant_session  # noqa: F401
 from gateway.routes.crm.access import require_crm_access
 from gateway.routes.crm.flags import require_crm_enabled
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import text
 
 _log = get_logger("gateway.crm")
@@ -285,6 +285,9 @@ class LeadModel(MirrorFields):
     converted_contact_id: str | None = None
     converted_organization_id: str | None = None
     converted_deal_id: str | None = None
+    #: CRM-M4b: the lead pipeline. Left out for a lead on the default lead
+    #: list, so the body of such a lead is as before.
+    pipeline_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
     source: str = "manual"
     zoho_id: str | None = None
     last_activity_at: str | None = None
@@ -310,6 +313,8 @@ class LeadIn(BaseModel):
     description: str | None = None
     lost_reason_id: str | None = None
     lost_note: str | None = None
+    #: CRM-M4b: the lead pipeline of a NEW lead. A PATCH that changes it is a 422.
+    pipeline_id: str | None = None
     source: str | None = None
     #: CRM-C4a: a partial map of custom key to value. See :class:`CustomMerge`.
     custom: dict[str, Any] | None = None
@@ -689,6 +694,12 @@ DEALS = Entity(
 ENTITIES: dict[str, Entity] = {
     e.slug: e for e in (LEADS, DEALS, CONTACTS, ORGANIZATIONS)
 }
+
+#: ``crm_status_changes.event`` of the birth of a record in its first stage
+#: (CRX 4a). It is no stage change, so each reader of moves
+#: leaves it out. The other event is ``move``, the column default, so a writer
+#: that names no event writes a move.
+EVENT_ENTERED = "entered"
 
 #: Activity target column → the table whose recency that target drives.
 #: :func:`record_activity` bumps through this, so no caller can forget to.
@@ -1366,7 +1377,15 @@ def list_contract(
             )
         clauses.append("status_id = CAST(:status_id AS uuid)")
         params["status_id"] = status_id
-    if pipeline_id:
+    if pipeline_id and entity.table == "crm_leads":
+        # CRM-M4b: one lead pipeline, or the default lead list, which holds
+        # each lead with no pipeline.
+        if pipeline_id.strip().lower() == DEFAULT_LEAD_LIST:
+            clauses.append("pipeline_id IS NULL")
+        else:
+            clauses.append("pipeline_id = CAST(:pipeline_id AS uuid)")
+            params["pipeline_id"] = checked_uuid(pipeline_id, "pipeline_id")
+    elif pipeline_id:
         if entity.table != "crm_deals":
             raise HTTPException(
                 status_code=422,
@@ -2539,6 +2558,75 @@ async def require_deal_pipeline(db: Any, pipeline_id: str) -> Any:
     return row
 
 
+async def require_lead_pipeline(db: Any, pipeline_id: str) -> Any:
+    """The row of one lead pipeline, else 404 (CRM-M4b). The mirror of
+    :func:`require_deal_pipeline`: a lead never names a deal pipeline."""
+    row = await require_row(db, "crm_pipelines", pipeline_id, "Pipeline")
+    if str(getattr(row, "kind", "deal") or "deal") != "lead":
+        raise HTTPException(status_code=404, detail="Pipeline not found")
+    return row
+
+
+#: ``?pipeline_id=none`` on ``GET /crm/leads``: the leads with no pipeline.
+DEFAULT_LEAD_LIST = "none"
+
+
+async def fed_pipeline_id(db: Any, lead_pipeline_id: Any) -> str | None:
+    """The deal pipeline that a lead pipeline feeds, or ``None`` (CRM-M4b).
+
+    ``None`` for a lead with no pipeline, a lead pipeline with no feed, and a
+    feed that is gone or is no deal pipeline. The caller then takes the
+    default, so a convert never fails on its feed."""
+    if not lead_pipeline_id:
+        return None
+    row = (await db.execute(
+        text(
+            "SELECT fed.id FROM crm_pipelines p "
+            "JOIN crm_pipelines fed ON fed.id = p.feeds_pipeline_id AND fed.kind = 'deal' "
+            "WHERE p.id = CAST(:p AS uuid) AND p.kind = 'lead'"
+        ),
+        {"p": str(lead_pipeline_id)},
+    )).first()
+    return str(row.id) if row is not None else None
+
+
+async def lead_closing_status(
+    db: Any, closing: str, *, pipeline_id: Any = None, visible_only: bool = False,
+) -> Any | None:
+    """The lead status that closes a lead: the ONE rule of a convert and of a
+    lead pipeline create (CRM-M4b). *closing* is ``won`` or ``lost``.
+
+    The first status of the type, in this order: a visible one before a hidden
+    one (hidden, or gone from the source), one of the lead's own *pipeline_id*
+    in that pipeline's order, then the lane order. With *visible_only* a
+    hidden status never counts: a create puts no hidden status in a pipeline.
+    A convert takes a hidden one when the org has no other, as before."""
+    rows = list((await db.execute(
+        text("SELECT * FROM crm_lead_statuses WHERE type = :t ORDER BY position, name"),
+        {"t": closing},
+    )).fetchall())
+    place: dict[str, int] = {}
+    if pipeline_id and rows:
+        listed = (await db.execute(
+            text(
+                "SELECT status_id FROM crm_lead_pipeline_stages "
+                "WHERE pipeline_id = CAST(:p AS uuid) ORDER BY position, status_id"
+            ),
+            {"p": str(pipeline_id)},
+        )).fetchall()
+        place = {str(r.status_id): i for i, r in enumerate(listed)}
+
+    def hidden(row: Any) -> bool:
+        return bool(getattr(row, "hidden", False)) or (
+            getattr(row, "source_gone_at", None) is not None)
+
+    if visible_only:
+        rows = [r for r in rows if not hidden(r)]
+    # A stable sort, so the lane order breaks each tie.
+    rows.sort(key=lambda r: (hidden(r), place.get(str(r.id), len(place))))
+    return rows[0] if rows else None
+
+
 #: One pipeline create at a time in an org (CRM-M3a). ``crm_pipelines`` has no
 #: unique index on the name (migration 247), so the create holds this lock
 #: from the check of the name to the INSERT.
@@ -2746,7 +2834,8 @@ NOT_NULL_DEFAULTED: dict[str, frozenset[str]] = {
     # Platform-written only (pipeline.apply_status_transition), and named here
     # anyway: the map is keyed by table, so a table left out is silently
     # unguarded rather than loudly wrong.
-    "crm_status_changes": frozenset({"changed_at"}),
+    # `event` came with the journey log (CRX 4a). No request body names it.
+    "crm_status_changes": frozenset({"changed_at", "event"}),
 }
 
 
@@ -2857,6 +2946,13 @@ MIRROR_RECORD_TABLES: frozenset[str] = frozenset({
 CATALOG_PRODUCT = "studio:crm.product"
 MIRROR_CREATE_ONLY: frozenset[str] = frozenset({CATALOG_PRODUCT})
 
+#: Targets that the guard refuses on each write (CRX-1a). They are no table. A
+#: module that the org makes is a Studio object of the system package ``crm``,
+#: and it belongs to the Native CRM. So a Mirror org makes none, and it
+#: changes no record of one: 409 ``mirror_mode_module``.
+OWN_MODULE = "studio:crm.module"
+MIRROR_NATIVE_ONLY: frozenset[str] = frozenset({OWN_MODULE})
+
 #: Pipeline settings. In Mirror mode the provider owns the stage picklist and
 #: the deal pipelines (WS-53 CRM-Q2).
 MIRROR_SETTINGS_TABLES: frozenset[str] = frozenset({
@@ -2963,6 +3059,8 @@ async def assert_writable(
     * a new lead, deal, contact or company: 409 ``mirror_mode_create``;
     * a new catalog product (:data:`MIRROR_CREATE_ONLY`, OPM-1b): 409
       ``mirror_mode_create``. Only a create of it is guarded;
+    * a write to a module that the org made (:data:`MIRROR_NATIVE_ONLY`,
+      CRX-1a): 409 ``mirror_mode_module``;
     * a write to pipeline settings: 409 ``mirror_mode_settings``, except an
       edit whose every column is in :data:`MIRROR_OVERLAY_COLUMNS` (CRM-C3);
     * an activity with ``ext_source`` NULL passes (§3.3).
@@ -2977,9 +3075,16 @@ async def assert_writable(
         table in MIRROR_RECORD_TABLES or table in MIRROR_SETTINGS_TABLES
         or table == "crm_activities"
         or (table in MIRROR_CREATE_ONLY and creating)
+        or table in MIRROR_NATIVE_ONLY
     )
     if not guarded or not await is_mirror_mode(db, organization_id, lock=True):
         return
+    if table in MIRROR_NATIVE_ONLY:
+        raise _conflict(
+            "mirror_mode_module",
+            "Your CRM shows a copy of Zoho, so it takes no module of your own. "
+            "Move the CRM here first.",
+        )
     if table in MIRROR_SETTINGS_TABLES:
         # The overlay is Metorite-only, so a Mirror admin may edit it. A create
         # or a delete is never an overlay edit, and neither is an empty edit.
@@ -3373,7 +3478,8 @@ async def merge_status_from_source(
       references to a status id: the foreign keys of ``crm_deals``,
       ``crm_leads``, ``crm_pipeline_stages`` and ``crm_lead_pipeline_stages``
       (CRM-M4a), and the ``status`` filter of a view.
-    * ``crm_status_changes`` stores names, not ids, so it needs no change.
+    * ``crm_status_changes`` keeps the names and, since CRX 4a, the stage ids
+      of the time of the move. A row that names the merged stage keeps its id.
     * **The overlay rule** (task #1096). The kept row's overlay wins. A NULL
       overlay column of the kept row takes the value of the folded row, so a
       value that only the folded row holds does not go. The columns are
@@ -3914,6 +4020,8 @@ RESET_KEEPS: tuple[str, ...] = (
     # CRM-FORMS S13b (task 5349): the thank-you mail queue names the forms and
     # the submissions above, so it stays with them.
     "crm_form_mails",
+    # CRM-FORMS WF-4 LP-3 (task 5900): the pictures of the pages of those forms.
+    "crm_form_pictures",
 )
 
 
@@ -4056,7 +4164,8 @@ async def load_default_status(db: Any, table: str) -> Any:
 
 
 async def load_pipeline_start_status(db: Any, table: str, pipeline_id: Any) -> Any:
-    """The stage a new deal in *pipeline_id* starts in (CRM-M3).
+    """The stage a new deal in *pipeline_id* starts in (CRM-M3), or the status
+    of a new lead in a lead pipeline (CRM-M4b).
 
     The first not-closed stage (type ``open`` or ``ongoing``) that the pipeline
     lists, else its first listed stage.
@@ -4066,7 +4175,8 @@ async def load_pipeline_start_status(db: Any, table: str, pipeline_id: Any) -> A
         row = (await db.execute(
             text(
                 f"SELECT s.* FROM {table} s "
-                "JOIN crm_pipeline_stages ps ON ps.status_id = s.id "
+                f"JOIN {_STAGE_TABLES.get(table, 'crm_pipeline_stages')} ps "
+                "ON ps.status_id = s.id "
                 "WHERE ps.pipeline_id = CAST(:p AS uuid) "
                 "ORDER BY (s.type IN ('open', 'ongoing')) DESC, ps.position, s.name LIMIT 1"
             ),

@@ -78,6 +78,7 @@ MEMBER_COMPARE_ALLOWED: dict[str, str] = {
         "Waiting on me with AGENT_QUESTIONS_ORGS off: the run's own member or an assignee."),
     "agent_runs.py:_RUN_SELECT": "The display name of the member (a directory lookup).",
     "agent_runs.py:_HOLDER_SQL": "The display name of the holder (a directory lookup).",
+    "agent_runs.py:_PLACE_USES_SQL": "The own runs of a member, for the name of a place. No answer.",
     "agent_runs.py:_SESSION_PLACE_SQL": "The own runs of a session. No answer.",
     "agent_runs.py:_SESSION_MODEL_SQL": "The own runs of a session. No answer.",
     "agent_runs.py:_SESSION_RUN_SQL": "The own runs of a session. No answer.",

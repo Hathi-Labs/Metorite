@@ -357,7 +357,8 @@ _RECENT_LEADS_SQL = (
 
 #: The stage moves of deals in the window, from ``crm_status_changes`` (rule
 #: 5). The log stores stage NAMES, so the type of the new stage is the type
-#: of the stage of that name in the org.
+#: of the stage of that name in the org. An ``entered`` row (CRX 4a) is the
+#: birth of a deal and no move, so it is never here.
 _RECENT_MOVES_SQL = (
     "SELECT sc.id, sc.entity_id, d.name, sc.from_status, sc.to_status, sc.changed_at, "
     "(SELECT s.type FROM crm_deal_statuses s "
@@ -366,6 +367,7 @@ _RECENT_MOVES_SQL = (
     "FROM crm_status_changes sc "
     "JOIN crm_deals d ON d.id = sc.entity_id AND d.organization_id = sc.organization_id "
     "WHERE sc.organization_id = CAST(:org AS uuid) AND sc.entity_type = 'deal' "
+    "AND sc.event = 'move' "
     "AND sc.changed_at >= :since "
     "ORDER BY sc.changed_at DESC, sc.id LIMIT :limit"
 )

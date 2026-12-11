@@ -98,6 +98,12 @@ export interface AgentQuestionCardProps {
   retryToken?: number;
   busy?: boolean;
   personLabels?: ReadonlyMap<string, string>;
+  /**
+   * FORGE-W5. The agent block already has a head, so a plain question draws
+   * with no frame and no "Question" title, and a tap on a single-choice option
+   * sends it. Only an open question of the non-archive kind reads it.
+   */
+  plain?: boolean;
   /** An option or free-text answer to a question. */
   onAnswer: (answers: ElicitationAnswers) => void;
   /** Approve or Decline of a typed archive request. */
@@ -118,7 +124,8 @@ export interface AgentQuestionCardProps {
 }
 
 export function AgentQuestionCard({ onStandIn, ...props }: AgentQuestionCardProps) {
-  const shown = Boolean(onStandIn) && !props.answer && props.open;
+  // SW-121e3: nobody can answer a gone question, so no one answers for it.
+  const shown = Boolean(onStandIn) && !props.answer && props.open && props.addresseeGone == null;
   // ⚠️ The same tree with and without the button. `onStandIn` arrives after the
   // stand-in read, and a new element type above the card would mount it again
   // and erase an answer that the member types.
@@ -149,6 +156,7 @@ function AgentQuestionCardBody({
   personLabels,
   onAnswer,
   onDecision,
+  plain = false,
   addresseeGone = null,
 }: AgentQuestionCardProps) {
   const request = archiveRequestOf(elicitation);
@@ -202,6 +210,7 @@ function AgentQuestionCardBody({
         disabled={busy}
         hint={AGENT_SUBMIT_HINT}
         retryToken={retryToken}
+        plain={plain}
       />
     );
     if (images.length === 0) return card;

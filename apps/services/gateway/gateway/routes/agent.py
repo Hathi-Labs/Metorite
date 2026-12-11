@@ -48,6 +48,7 @@ from fastapi import (APIRouter, BackgroundTasks, Depends, Header,
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from gateway.connections import github as github_connection
 from gateway.db import TenantUnbound, current_tenant
+from gateway.membership import refuse_no_membership
 from gateway.room_stream import publish_room_event
 from pydantic import BaseModel, StrictBool, model_validator
 
@@ -1673,7 +1674,7 @@ def _resolve_room(thread_id: str, email: str, organization_id: str | None):
 async def _prepare_if_new_thread(
     room: Any, thread_id: str | None, organization_id: str | None,
     user: Any, agent_name: str,
-) -> None:
+) -> bool:
     """A run on a thread with no row makes a NEW chat, so open it first.
 
     H-227, fix round 3 of PR #616: the run doors do what ``POST
@@ -1693,17 +1694,20 @@ async def _prepare_if_new_thread(
       late ``POST /chat/sessions`` finds the row and purges nothing. A failed
       insert answers 503, and the run does not start. The mint then finds the
       row, and changes nothing of it.
+
+    True when the chat has a row now. From then on nothing of the run may make
+    one, because a row that goes away was deleted (task 6075).
     """
     from gateway.routes import chat as chat_routes
     from gateway.routes.workspace import _is_service_caller
 
     if not thread_id:
-        return
+        return False
     if room is None:
         if _is_service_caller(user):
-            return
+            return False
     elif not getattr(room, "unknown_session", False) or getattr(room, "resolve_failed", False):
-        return
+        return not getattr(room, "resolve_failed", False)
     # The row as the mint makes it: the member as the session names it.
     member = (getattr(user, "email", "") or "").strip()
 
@@ -1715,6 +1719,7 @@ async def _prepare_if_new_thread(
     except chat_routes.SessionOfAnotherTenant:
         # The same answer as a session that does not exist for this caller.
         raise HTTPException(status_code=404, detail="Session not found") from None
+    return bool(organization_id)
 
 
 def _shadow_join_first_message(
@@ -1783,6 +1788,7 @@ async def _guard_run_thread(
         _resolve_room, thread_id, getattr(user, "email", "") or "", org,
     )
     if room is not None and not room.can_send:
+        refuse_no_membership(user)  # final (task 6025)
         raise HTTPException(
             status_code=room.refusal_status, detail=room.denied("send messages"),
             headers=room.refusal_headers,
@@ -1791,6 +1797,9 @@ async def _guard_run_thread(
     from gateway.rooms import refuse_run_of_another_org  # noqa: PLC0415
 
     await refuse_run_of_another_org(room, thread_id, org)
+    from gateway import chat_deleted
+
+    await chat_deleted.refuse_if_deleted(room, thread_id, org)  # task 6075
     await _refuse_forward_thread(thread_id, org)
     await _prepare_if_new_thread(room, thread_id, org, user, agent_name)
 
@@ -3041,6 +3050,7 @@ def fold_message_id(assistant_message_id: str | None, thread_id: str) -> str:
 def _mint_run_row(
     thread_id: str, message_id: str, *, member: str, agent_name: str,
     organization_id: str | None, prompt: PromptToSave | None = None,
+    make_chat: bool = True,
 ) -> None:
     """Create the agent row of a run before its stream opens (WS-27bm S14, §20).
 
@@ -3059,6 +3069,9 @@ def _mint_run_row(
     one time budget on the path to the first byte. A failed prompt write
     logs ``agent.prompt_save_failed`` and the mint still runs. The browser
     save still writes the turn.
+
+    Task 6075: *make_chat* False says that the chat has a row. When a delete
+    took it, the mint makes no row again and writes nothing.
     """
     import time
 
@@ -3077,7 +3090,7 @@ def _mint_run_row(
         # resolved from the server-side identity. No tenant fails closed.
         _ensure_session(
             thread_id, (member or "").strip(), agent_name,
-            organization_id=organization_id,
+            organization_id=organization_id, make=make_chat,
         )
     except Exception as exc:  # The mint must never stop a run.
         _log.warning(
@@ -3124,6 +3137,7 @@ _MINT_TIMEOUT_S = 2.0
 async def _mint_run_row_bounded(
     thread_id: str, message_id: str, *, member: str, agent_name: str,
     organization_id: str | None, prompt: PromptToSave | None = None,
+    make_chat: bool = True,
 ) -> None:
     """``_mint_run_row`` in ONE worker thread, bounded by ``_MINT_TIMEOUT_S``.
 
@@ -3143,7 +3157,7 @@ async def _mint_run_row_bounded(
             asyncio.to_thread(
                 _mint_run_row, thread_id, message_id,
                 member=member, agent_name=agent_name,
-                organization_id=organization_id, prompt=prompt,
+                organization_id=organization_id, prompt=prompt, make_chat=make_chat,
             ),
             _MINT_TIMEOUT_S,
         )
@@ -3328,20 +3342,21 @@ def _write_prompt_row(
 
 def _save_steered_prompt(
     thread_id: str, prompt: PromptToSave, *, member: str, agent_name: str,
-    organization_id: str | None,
+    organization_id: str | None, make_chat: bool = True,
 ) -> bool:
     """Save a steered turn (WS-51 S4). It runs AFTER the 202 is sent.
 
     The route adds it as a background task, so a slow database never holds
     the answer to a steer. A steer starts no run, so no mint shares this
-    call. The chat row is made first when it is missing.
+    call. The chat row is made first when it is missing, but never when
+    *make_chat* is False: a delete took that row (task 6075).
     """
     from gateway.routes.chat import _ensure_session, _newest_stamp
 
     try:
         _ensure_session(
             thread_id, (member or "").strip(), agent_name,
-            organization_id=organization_id,
+            organization_id=organization_id, make=make_chat,
         )
     except Exception as exc:  # A background save must never raise.
         _log.warning(
@@ -3620,6 +3635,9 @@ async def run_agent_stream_endpoint(
         _resolve_room, req.thread_id or "", actor_email, _room_org,
     )
     if room is not None and not room.can_send:
+        # Task 6025: a person in no organization gets the final 403
+        # `no_membership`. The room check cannot tell that from an outage.
+        refuse_no_membership(user)
         raise HTTPException(
             status_code=room.refusal_status, detail=room.denied("send messages"),
             headers=room.refusal_headers,
@@ -3629,6 +3647,10 @@ async def run_agent_stream_endpoint(
     from gateway.rooms import refuse_run_of_another_org  # noqa: PLC0415
 
     await refuse_run_of_another_org(room, req.thread_id, _room_org)
+    # Task 6075: a chat that the member deleted starts no run, also a retry.
+    from gateway import chat_deleted
+
+    await chat_deleted.refuse_if_deleted(room, req.thread_id, _room_org)
     # WS-WB WB-45: no web run in a thread that holds a forwarded WhatsApp turn.
     await _refuse_forward_thread(req.thread_id, _room_org)
 
@@ -3637,7 +3659,10 @@ async def run_agent_stream_endpoint(
     # endpoint is the boundary of record — a hand-crafted request naming an
     # agent the member cannot run is refused here, not in the UI.
     await assert_can_run_agent_in_session(user, agent_name, req.thread_id)
-    await _prepare_if_new_thread(room, req.thread_id, _room_org, user, agent_name)
+    # Task 6075: True says that the chat has a row, so a row that goes away was
+    # deleted, and nothing of this run may make it again.
+    _chat_had_row = bool(await _prepare_if_new_thread(
+        room, req.thread_id, _room_org, user, agent_name))
 
     # ── An edited message SUPERSEDES the last one (owner, 2026-10-09) ────────
     # Step 1 of 3, and it changes no row. Refuse an edit the rules forbid,
@@ -3946,7 +3971,7 @@ async def run_agent_stream_endpoint(
             background_tasks.add_task(
                 _save_steered_prompt, req.thread_id or "", _prompt,
                 member=actor_email, agent_name=agent_name,
-                organization_id=_room_org,
+                organization_id=_room_org, make_chat=not _chat_had_row,
             )
         # An ENGAGE that the decision still turned into an answer (a
         # recovery that steered) starts no run, so its reservation goes.
@@ -4122,6 +4147,8 @@ async def run_agent_stream_endpoint(
         "agent": agent_name,
         "runId": run_id,
         "model": req.model,
+        # Task 6075: the sweep never makes a deleted chat again.
+        "chatHadRow": _chat_had_row,
         # RESUME-2b, P2-1: the sweep of a same-reply run that died never
         # writes part one over either (chat_recovery).
         **({"sameReplyFallbackId": _same_reply_fallback}
@@ -4135,7 +4162,8 @@ async def run_agent_stream_endpoint(
         try:
             from acb_skills.egress import run_holds_mail  # noqa: PLC0415
             _holds_mail = await run_holds_mail(
-                agent_name, {"session_id": thread_id, "member": _mem_user})
+                agent_name, {"session_id": thread_id, "member": _mem_user,
+                             "run_id": run_id})
         except Exception:  # noqa: BLE001 — fail closed: the run holds mail
             _holds_mail = True
         folded = await persist_final_assistant_message(
@@ -4154,7 +4182,13 @@ async def run_agent_stream_endpoint(
             same_reply_fallback_id=_same_reply_fallback,
             same_reply_parked_end=(str(_run_record.get("parkedEndId") or "") or None
                                    if _same_reply_fallback else None),
+            chat_had_row=_chat_had_row,
         )
+        if folded is None and await chat_deleted.run_chat_is_gone(
+                thread_id, _room_org, had_row=_chat_had_row):
+            # Task 6075: the member deleted the chat during the run, so
+            # nothing of it goes into memory either.
+            return
         if _superseded_ids:
             # A cancelled run on another worker can fold its row after the
             # edit deleted it. Delete the superseded rows again, by id.
@@ -4236,7 +4270,7 @@ async def run_agent_stream_endpoint(
     await _mint_run_row_bounded(
         thread_id, _persist_message_id,
         member=_mem_user, agent_name=agent_name,
-        organization_id=_room_org, prompt=_prompt,
+        organization_id=_room_org, prompt=_prompt, make_chat=not _chat_had_row,
     )
     _shadow_join_first_message(
         room, req.thread_id, agent_name, user, _room_org, _new_user_id,

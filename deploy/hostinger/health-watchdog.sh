@@ -99,10 +99,14 @@ starting_up() {
 #    a. holds MEM_ALERT_PCT % of RAM or more;
 #    b. holds MEM_LIMIT_ALERT_PCT % or more of its own finite MemoryMax. The
 #       capped Console (2G, about 25 % of RAM) can never reach (a);
-#    c. was last stopped by an OOM kill: Result=oom-kill, or the line
-#       "Failed with result 'oom-kill'" in its journal since the last tick
-#       (MEM_OOM_WINDOW). Restart=always resets Result at the next start, so
-#       the journal line is what sees a kill that systemd already repaired.
+#    c. lost a process to an OOM kill: Result=oom-kill, or the line
+#       "Failed with result 'oom-kill'", or "A process of this unit has been
+#       killed by the OOM killer", in its
+#       journal since the last tick (MEM_OOM_WINDOW). Restart=always resets
+#       Result at the next start, so the journal line is what sees a kill that
+#       systemd already repaired. The gateway has OOMPolicy=continue (task
+#       6040), so a kill there never gives Result=oom-kill: only the second
+#       line tells it.
 #    The alert never restarts anything.
 # 2. RESTART. Only under pressure: MemAvailable is under MEM_PRESSURE_PCT % of
 #    MemTotal. Then the acb-* unit with the largest MemoryCurrent restarts, and
@@ -110,6 +114,13 @@ starting_up() {
 #    no restart. A largest unit under MEM_RESTART_MIN_PCT % of RAM gets no
 #    restart either: the memory is elsewhere (Docker, an agent session), and a
 #    restart would only cut its users. A unit inside its startup grace waits.
+#    Task 6076: one low reading is not enough. The children of a scan read
+#    (OCR, 28 s at most) count in the cgroup of acb-gateway, and they make
+#    a short dip. The alert goes out at the first reading. Then the watchdog
+#    waits MEM_RECHECK_SECONDS (35, past the 28 s) and reads MemAvailable
+#    again. It restarts only when both readings are under the floor. The
+#    service has TimeoutStartSec=600 and the timer runs every 10 min, so the
+#    35 s fits in both.
 #
 # The probes below keep their gateway behaviour. A unit that this block
 # restarted is inside its grace for them.
@@ -125,6 +136,9 @@ MEM_LIMIT_ALERT_PCT="${WATCHDOG_MEM_LIMIT_ALERT_PCT:-80}"
 # still shows as Result=oom-kill until the unit starts again.
 MEM_OOM_WINDOW="${WATCHDOG_MEM_OOM_WINDOW:-10min}"
 MEM_ALERT_TAG="acb-mem-alert"
+# Task 6076: the wait between the two readings. It must stay above the 28 s
+# that a scan read (OCR) can run.
+MEM_RECHECK_SECONDS="${WATCHDOG_MEM_RECHECK_SECONDS:-35}"
 
 # One field of /proc/meminfo, in kB. Empty when the file or the field is not
 # there.
@@ -163,7 +177,7 @@ unit_memory_max_bytes() {
   esac
 }
 
-# True when the last stop of the unit was an OOM kill.
+# True when the unit lost a process to an OOM kill.
 unit_was_oom_killed() {
   local result
   result="$(systemctl show "$1" -p Result --value 2>/dev/null || true)"
@@ -174,7 +188,7 @@ unit_was_oom_killed() {
   local out
   out="$(journalctl -u "$1" --since "-$MEM_OOM_WINDOW" --no-pager -o cat 2>/dev/null || true)"
   case "$out" in
-    *"Failed with result 'oom-kill'"*) return 0 ;;
+    *"Failed with result 'oom-kill'"*|*"A process of this unit has been killed by the OOM killer"*) return 0 ;;
   esac
   return 1
 }
@@ -194,7 +208,7 @@ memory_watch() {
   esac
   for unit in $(acb_units); do
     if unit_was_oom_killed "$unit"; then
-      mem_log "MEMALERT unit=$unit was stopped by an OOM kill (in the last $MEM_OOM_WINDOW, or Result=oom-kill)"
+      mem_log "MEMALERT unit=$unit lost a process to an OOM kill (in the last $MEM_OOM_WINDOW, or Result=oom-kill)"
     fi
     bytes="$(unit_memory_bytes "$unit")"
     [ "$bytes" -gt 0 ] || continue
@@ -220,6 +234,21 @@ memory_watch() {
     return 0
   fi
   mem_log "PRESSURE memory available ${avail_pct}% ($(( avail / 1024 )) MiB of $(( total / 1024 )) MiB), floor ${MEM_PRESSURE_PCT}%"
+  # Task 6076: read again after the wait. A dry run restarts nothing, so it
+  # skips the wait and shows what the first reading says.
+  if [ "$DRY_RUN" != "1" ]; then
+    sleep "$MEM_RECHECK_SECONDS"
+    avail="$(meminfo_kb MemAvailable)"
+    case "$avail" in
+      ''|*[!0-9]*) log "WARN    memory: no MemAvailable at the second reading. No restart"; return 0 ;;
+    esac
+    avail_pct=$(( avail * 100 / total ))
+    if [ "$avail_pct" -ge "$MEM_PRESSURE_PCT" ]; then
+      log "OK      memory pressure was short: available ${avail_pct}% after ${MEM_RECHECK_SECONDS}s. No restart"
+      return 0
+    fi
+    log "PRESSURE memory still available ${avail_pct}% after ${MEM_RECHECK_SECONDS}s, so the pressure stays"
+  fi
   if [ -z "$top" ]; then
     mem_log "WARN    memory pressure, and no acb-* unit reports a MemoryCurrent. No restart"
     return 0

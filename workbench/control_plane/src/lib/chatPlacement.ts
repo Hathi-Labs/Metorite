@@ -139,6 +139,9 @@ const EVIDENCE: readonly string[] = [
   "agent_questions",
   // SW-121c (task 5039): who answers for the member, a read.
   "answer_stand_ins",
+  // FORGE-W4: the machines and the sessions of the member's own agents.
+  "agent_places",
+  "agent_sessions",
   "report_render",
   "open_in_app",
   "show_view",
@@ -275,6 +278,9 @@ const WRITE: readonly string[] = [
   "watch",
   // WS-55 EA-18d: the member answers one agent question, one card.
   "answer_agent_question",
+  // FORGE-W4: the member starts or stops a coding agent, one card each.
+  "start_agent",
+  "stop_agent",
   // SW-121c (task 5039): the member names or ends a stand-in, one card each.
   "add_answer_stand_in",
   "remove_answer_stand_in",
@@ -494,6 +500,11 @@ const WRITE: readonly string[] = [
   "crm_close_form",
   "crm_new_form_link",
   "crm_delete_form",
+  // CRX-1b (task 2734): a module that a company makes, and a record of one.
+  "crm_create_module",
+  "crm_add_module_record",
+  // WF-2d (task 5897): a module from the questions of a form.
+  "crm_module_from_form",
   // ── The assistant profile (WS-63 PZ-6a): each acts at once, with Undo ──
   "profile_remember",
   "profile_forget",
