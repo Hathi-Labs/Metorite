@@ -11,7 +11,9 @@ CO-13, the continue mark, is BUILT too (task 3512, 2026-11-16).
 
 CO-19a, the move of a typed message to a new chat, is BUILT and dark behind
 `CHAT_MOVE_ORGS` (task 5889, 2026-12-10, §7.4). CO-19b, the judge and the offer
-line, is not built.
+line, is BUILT and dark behind `CHAT_MOVE_OFFER_ORGS` (task 5889, 2026-12-11,
+§7.4). The owner chose the strict rule: "Use the strict rule, with no AI call"
+(2026-12-11).
 
 CO-2b is BUILT and dark behind the same flag (task 3588, 2026-11-17). It adds
 the topic of a chat for each member, the move, and the rule that the pass
@@ -537,8 +539,9 @@ The server writes the join notice (D-PM-39).
 ### 7.4 Move a message to a new chat (CO-19, task 5889)
 
 **The owner's approval:** "yes, build the new-chat offer as described" (2026-12-10
-07:17 UTC). CO-19a builds items 2, 3, 5 and 6 of that design. CO-19b builds the
-judge and the offer line. It is not built.
+07:17 UTC). CO-19a builds items 2, 3, 5 and 6 of that design. CO-19b builds items
+1 and 4: the judge and the offer line. CO-19b is BUILT and dark behind
+`CHAT_MOVE_OFFER_ORGS` (2026-12-11).
 
 **What the member does.** The member types a message and presses Ctrl+Shift+Enter
 (Cmd+Shift+Enter on a Mac). A new chat opens at once, with the message and its
@@ -555,7 +558,8 @@ files sent there. The old chat stays as it was. Enter never moves a message.
    new chat starts clean.
 
 The composer stays one line on a phone (`projects_ai_chat.md` §24.10). CO-19a adds
-no control to the composer, only the key.
+no control to the composer, only the key. CO-19b adds one line above the box,
+and only while it offers (G below).
 
 **Decisions of the build (orchestrator, task 5889).**
 
@@ -597,9 +601,46 @@ no control to the composer, only the key.
   "Continued from", because the mark serves WT-2 too. §19 question 10 holds the
   choice of words.
 
+**CO-19b, the offer line (BUILT, dark, 2026-12-11).** The owner decided on the
+task: "Use the strict rule, with no AI call" (2026-12-11). So the judge makes no
+model call and uses no credit.
+
+- **G. The line.** The words in the box can look like a new piece of work. Then
+  one line shows above the box: "Looks like a new request · Start it in a new
+  chat". During a running reply, the act reads "Start it alongside". A tap
+  moves the message through the CO-19a path, with no second route. Enter never
+  moves a message. On a phone the lead words cut first, so the line stays one
+  line at 390 px. The line sits below the ASK-2 caption row, and it hides while
+  a question waits, so the two never meet.
+- **H. The strict judge.** `looksLikeNewRequest` in `lib/chatMoveOffer.ts` is
+  pure and runs in the browser. It offers only when all of these hold. The
+  message has 8 words or more. Its first word is on `ACTION_VERBS`, the one
+  list. No word of `POINT_BACK_WORDS` ("it", "that", "this", "also", "those",
+  "same", "again" and three more) is among the first 8 words. The message has
+  a subject word, and it shares none with the chat. The chat words come from
+  the title and the 12 newest messages that the browser holds. The subject
+  words follow the CO-4 fingerprint: letters only, 3 or more, no stop word,
+  and a plural `s` goes. When the rule cannot tell, it does not offer.
+- **I. The line hides** while a question or an approval waits. It hides for a
+  short message and for a word that points back. It hides in a group chat, in
+  a Studio build thread and in an app rail. It also hides when the flag is off.
+  `offerShown` holds each gate.
+- **J. The flag.** `CHAT_MOVE_OFFER_ORGS`, default empty, read by
+  `move_offer_allowed`. `GET /auth/me/shell` says `chat_move_offer` only when
+  `CHAT_MOVE_ORGS` holds the org too, because the line uses the move.
+- **K. The log.** The move body takes an optional `via` code: `key`, `menu` or
+  `offer`. `move_via` passes only a code of `MOVE_VIA`. Any other value, and
+  no value, reads as `none`. The `chat.moved` line holds that code, and no
+  text. CO-19b adds no table and no migration.
+
+**Known limit (CO-19b).** No one logs an offer that the member saw and passed
+over with Enter. No client telemetry seam exists for it, so the count of
+dismissed offers is not known.
+
 **Fences.** `tests/unit/test_continue_move.py` (unit and R8),
-`tests/unit/test_auth_me_shell.py` (`chat_move`), `tests/unit/test_flag_reload.py`,
-`src/lib/chatMove.test.ts`, `src/lib/chatContinue.test.ts` and
+`tests/unit/test_auth_me_shell.py` (`chat_move`, `chat_move_offer`),
+`tests/unit/test_flag_reload.py`, `src/lib/chatMove.test.ts`,
+`src/lib/chatMoveOffer.test.ts`, `src/lib/chatContinue.test.ts` and
 `e2e/chat-move.spec.ts`.
 
 ## 8. For the whole company
@@ -759,7 +800,7 @@ transaction of its seam:
 | CO-16 | 3515 | 4 | The condense note: pick, build, preview, edit, versions, Delete (§16.1, §16.2, §16.5) | HIGH: a new table, chat words to a model. AGENT-SAFE, dark | A pasted mail and an assistant reply never reach a note. A room and an `off` chat are never a source. A deleted source leaves no text in any version |
 | CO-17 | 3516 | 4 | The card record (§16.3) | HIGH: a migration. AGENT-SAFE, dark | An approved card writes one row with no model text, a declined card writes none, and a colleague reads none (R8) |
 | CO-18 | 3517 | 4 | The note in a new chat of its topic (§16.4) | AGENT-SAFE, dark | A new chat in the topic answers from the note and cites a source by its link only. A chat in another topic does not load it. No session store holds the note |
-| CO-19 | 5889 | 3 | Move a typed message to a new chat (§7.4). **CO-19a BUILT, dark** (2026-12-10), flag `CHAT_MOVE_ORGS`: Ctrl+Shift+Enter, the move during a running reply, the menu entry and what does not travel. **CO-19b not built**: the judge and the offer line | AGENT-SAFE, dark. STANDARD tier. **OWNER-GATE** for the flip of `CHAT_MOVE_ORGS` | A message with a file moves in one press, and the old chat does not hold it. A move during a running reply leaves that reply running. Enter never moves a message |
+| CO-19 | 5889 | 3 | Move a typed message to a new chat (§7.4). **CO-19a BUILT, dark** (2026-12-10), flag `CHAT_MOVE_ORGS`: Ctrl+Shift+Enter, the move during a running reply, the menu entry and what does not travel. **CO-19b BUILT, dark** (2026-12-11), flag `CHAT_MOVE_OFFER_ORGS`: the strict judge and the offer line. The owner decided "Use the strict rule, with no AI call" (2026-12-11) | AGENT-SAFE, dark. STANDARD tier. **OWNER-GATE** for the flip of `CHAT_MOVE_ORGS` and of `CHAT_MOVE_OFFER_ORGS` | A message with a file moves in one press, and the old chat does not hold it. A move during a running reply leaves that reply running. Enter never moves a message. The line offers for a new request and stays hidden for a follow-up |
 
 **The order of the pass:** CO-10 (an owner flip), then CO-2, then CO-1 (§5.6).
 

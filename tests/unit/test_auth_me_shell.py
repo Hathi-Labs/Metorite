@@ -841,6 +841,50 @@ class TestTheChatMoveFlag:
         assert "chat_move" not in json.loads(params["shell_prefs"])
 
 
+# ── The offer line of a new request (WS-CO CO-19b, `chat_organization.md` §7.4) ─
+
+
+class TestTheChatMoveOfferFlag:
+    """The chat shows the offer line only when the read says
+    `chat_move_offer: true`. The line uses the move, so the read needs
+    `CHAT_MOVE_OFFER_ORGS` AND `CHAT_MOVE_ORGS`. Mutation: send
+    `move_offer_allowed(bound)` alone -> red. Send `move_allowed(bound)` alone
+    -> red."""
+
+    @pytest.mark.parametrize(("offer", "move", "org", "on"), [
+        ("*", "*", "org-a", True),
+        ("org-a", "org-a", "org-a", True),
+        ("*", "", "org-a", False),
+        ("", "*", "org-a", False),
+        ("org-b", "*", "org-a", False),
+        ("*", "*", None, False),
+    ])
+    def test_the_read_needs_both_lists(
+        self, fake: _FakeDB, monkeypatch: pytest.MonkeyPatch,
+        offer: str, move: str, org: str | None, on: bool,
+    ) -> None:
+        from acb_common import get_settings
+
+        _chat_move_orgs(monkeypatch, move)
+        monkeypatch.setattr(get_settings(), "chat_move_offer_orgs", offer, raising=False)
+        body = _client(_in_org(org)).get("/auth/me/shell").json()
+        assert body["chat_move_offer"] is on
+
+    def test_a_save_answers_with_the_flag_and_never_stores_it(
+        self, fake: _FakeDB, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from acb_common import get_settings
+
+        _chat_move_orgs(monkeypatch, "*")
+        monkeypatch.setattr(get_settings(), "chat_move_offer_orgs", "*", raising=False)
+        body = {"pins": ["/tasks"], "chat_move_offer": False}
+        res = _client(_in_org("org-a")).put("/auth/me/shell", json=body)
+        assert res.status_code == 200, res.text
+        assert res.json()["chat_move_offer"] is True
+        [(_, params)] = _writes(fake)
+        assert "chat_move_offer" not in json.loads(params["shell_prefs"])
+
+
 # ── The chat topics flag (WS-CO CO-2b, `chat_organization.md` §6) ───────────
 
 
@@ -1215,6 +1259,7 @@ class TestTheWrite:
         assert res.json() == {**me.EMPTY_SHELL, "guide": False, "module_runs": False,
                               "skill_offer": False, "chat_pin": False,
                               "chat_topics": False, "chat_move": False,
+                              "chat_move_offer": False,
                               "agent_lenses": False,
                               "integrations_catalog": False,
                               "app_home": False, "studio_code_first": False,
@@ -1283,6 +1328,7 @@ class TestTheRead:
         assert res.json() == {**me.EMPTY_SHELL, "guide": False, "module_runs": False,
                               "skill_offer": False, "chat_pin": False,
                               "chat_topics": False, "chat_move": False,
+                              "chat_move_offer": False,
                               "agent_lenses": False,
                               "integrations_catalog": False,
                               "app_home": False, "studio_code_first": False,
@@ -1305,6 +1351,7 @@ class TestTheRead:
                         "module_runs": False,
                         "skill_offer": False, "chat_pin": False,
                         "chat_topics": False, "chat_move": False,
+                        "chat_move_offer": False,
                               "agent_lenses": False,
                               "integrations_catalog": False,
                               "app_home": False, "studio_code_first": False,

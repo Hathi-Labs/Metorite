@@ -10,20 +10,28 @@
  * CO-19a (`chat_organization.md` §7.4): a body `{"mode": "move"}` asks for the
  * move. This route passes on that one field and nothing else. Any other body
  * goes on as no body, so WT-2 is unchanged.
+ *
+ * CO-19b: a move may add `via`, a code of `MOVE_VIA` (`lib/chatMove.ts`). This
+ * route passes it on only when it is a code of the list.
  */
 import { NextRequest, NextResponse } from "next/server";
 import { GATEWAY_URL, gatewayHeaders, requireIdentity, gatewayFetch } from "@/lib/gateway";
 import { refuseUnsafePath } from "@/lib/gatewayPath";
+import { isMoveVia, type MoveVia } from "@/lib/chatMove";
 
 export const dynamic = "force-dynamic";
 
-/** True when the browser asked for the move. Any other body is WT-2. */
-async function asksMove(req: NextRequest): Promise<boolean> {
+/**
+ * The move that the browser asked for, with its `via` code, or null. Any
+ * other body is WT-2.
+ */
+async function asksMove(req: NextRequest): Promise<{ via?: MoveVia } | null> {
   try {
-    const body = (await req.json()) as { mode?: unknown } | null;
-    return !!body && typeof body === "object" && body.mode === "move";
+    const body = (await req.json()) as { mode?: unknown; via?: unknown } | null;
+    if (!body || typeof body !== "object" || body.mode !== "move") return null;
+    return isMoveVia(body.via) ? { via: body.via } : {};
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -45,7 +53,7 @@ export async function POST(
         ? {
           method: "POST",
           headers: { ...headers, "Content-Type": "application/json" },
-          body: JSON.stringify({ mode: "move" }),
+          body: JSON.stringify(move.via ? { mode: "move", via: move.via } : { mode: "move" }),
           signal: AbortSignal.timeout(15_000),
         }
         : {

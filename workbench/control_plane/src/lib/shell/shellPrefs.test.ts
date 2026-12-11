@@ -38,6 +38,7 @@ import {
   agentLensesOn,
   chatPinOn,
   chatMoveOn,
+  chatMoveOfferOn,
   chatTopicsAllowed,
   chatTopicsOn,
   guideOn,
@@ -435,6 +436,19 @@ describe("GD-5a: the tour mark and the guide's switch", () => {
     expect(chatMoveOn({ ...NEVER, chat_move: "true" })).toBe(false);
     expect(chatMoveOn({ ...NEVER, chat_pin: true })).toBe(false);
     expect(chatMoveOn(null)).toBe(false);
+  });
+
+  it("chatMoveOfferOn: only `chat_move_offer: true` is on, and a missing field is off (CO-19b)", () => {
+    expect(chatMoveOfferOn({ ...NEVER, chat_move_offer: true })).toBe(true);
+    expect(chatMoveOfferOn({ ...NEVER, chat_move_offer: false })).toBe(false);
+    expect(chatMoveOfferOn({ ...NEVER })).toBe(false);
+    expect(chatMoveOfferOn({ ...NEVER, chat_move_offer: "true" })).toBe(false);
+    expect(chatMoveOfferOn({ ...NEVER, chat_move: true })).toBe(false);
+    expect(chatMoveOfferOn(null)).toBe(false);
+  });
+
+  it("the offer switch is never part of the stored layout (CO-19b)", () => {
+    expect(asLayout({ ...NEVER, chat_move_offer: true })).not.toHaveProperty("chat_move_offer");
   });
 
   it("chatPinOn: only `chat_pin: true` is on, and a missing field is off (CO-11)", () => {
