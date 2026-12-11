@@ -958,7 +958,11 @@ ORDER BY s.nth
 #: CTE. Soon after an import it has none for the tables too. Then it takes each
 #: CTE for one row and it joins two of them row by row. A call over 100,000 rows
 #: of the log then took 49 s, and not 0.4 s. A hash join has no such case.
-_NO_ROW_BY_ROW = "SELECT set_config('enable_nestloop', 'off', true)"
+#: And no JIT: where only such a join can do, its price is now a fine of 1e10,
+#: and Postgres then compiles the whole statement for a few rows.
+_NO_ROW_BY_ROW = (
+    "SELECT set_config('enable_nestloop', 'off', true), set_config('jit', 'off', true)"
+)
 
 
 def _share(part: int, whole: int) -> float | None:
