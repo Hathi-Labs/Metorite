@@ -6,7 +6,7 @@
 
 **Task 5906 (CRM-M10 WF-6b, built 2026-12-11, in review, no migration, dark behind `CRM_FORM_STUDIO_ORGS`).** A form that Mira makes shows in the chat as a picture of its page, with Open. The card `formPreview` holds the form id only. It draws the preview page in the `PageFrame` of the editor, with `sandbox=""`. With the flag off, the tool draws no card and answers the same bytes. See "WF-6b build notes" under CRM-M10.
 
-**Task 6092 (CRM-M10 WF-3c, the server and the chat built 2026-12-11, in review, migration 712, dark behind `CRM_FORM_DRAFT_ORGS`).** A live form keeps a draft that no visitor sees. Update makes it live, and "Go back" brings an old version back as a draft. The screen is not built. **OWNER-GATE:** the merge adds the eighteenth listed write of the CRM agent, and the owner flips the flag. See "WF-3c build notes" under CRM-M10.
+**Task 6092 (CRM-M10 WF-3c, the server and the chat built 2026-12-11, in review, migration 713, dark behind `CRM_FORM_DRAFT_ORGS`).** A live form keeps a draft that no visitor sees. Update makes it live, and "Go back" brings an old version back as a draft. The screen is not built. **OWNER-GATE:** the merge adds the eighteenth listed write of the CRM agent, and the owner flips the flag. See "WF-3c build notes" under CRM-M10.
 
 **Task 6089 (CRM-M10 WF-3a, built 2026-12-11, in review, no migration, dark behind `CRM_FORM_STUDIO_ORGS`).** The Forms tab has a start box: one sentence for Mira, six templates and a copy of a form. The editor has four steps, Design, Answers, Publish and Results, and one Publish button. With the flag off, the tab draws as before. **OWNER-GATE:** the owner flips the flag after a preview. See "WF-3, WF-5 and WF-6b: the slices" and "WF-3a build notes" under CRM-M10.
 
@@ -2746,7 +2746,7 @@ The slices below finish the screens of the intent page `project-docs/research/we
 | 1 | WF-3a Start box and four steps | 6089 | STANDARD | No | New `CRM_FORM_STUDIO_ORGS` | PR 4365 merged |
 | 2 | WF-3b Click the page | 6090 | HIGH (frame rights) | No | The same | 3a |
 | 3 | WF-5a Answers to deals | 6091 | STANDARD, R8 | No | New `CRM_FORM_RESULTS_ORGS` | None |
-| 4 | WF-3c A live form keeps a draft. SERVER AND CHAT BUILT 2026-12-11, in review, migration 712. The screen is open | 6092 | HIGH | Yes | New `CRM_FORM_DRAFT_ORGS` | 3a |
+| 4 | WF-3c A live form keeps a draft. SERVER AND CHAT BUILT 2026-12-11, in review, migration 713. The screen is open | 6092 | HIGH | Yes | New `CRM_FORM_DRAFT_ORGS` | 3a |
 | 5 | WF-6b The form in the chat (built, in review) | 5906 | STANDARD | No | `CRM_FORM_STUDIO_ORGS` | None |
 | 6 | WF-3d Choose many, rating, "show only if" | 6093 | HIGH (public page) | No | New `CRM_FORM_KIT_ORGS` | 3b |
 | 7 | WF-3e The sixth look and the layouts | 6094 | HIGH (public page) | No | `CRM_FORM_KIT_ORGS` | 3d |
@@ -2878,10 +2878,10 @@ Each new flag needs these places: `flag_registry.py`, `flags.py`, `docs/flag_rel
 
 #### WF-3c build notes (task 6092, 2026-12-11)
 
-**Status: the server and the chat are BUILT 2026-12-11, in review, migration 712, dark behind `CRM_FORM_DRAFT_ORGS`. The screen is not built.** WF-3b rewrites `FormEditor.tsx`, so the screen waits for it.
+**Status: the server and the chat are BUILT 2026-12-11, in review, migration 713, dark behind `CRM_FORM_DRAFT_ORGS`. The screen is not built.** WF-3b rewrites `FormEditor.tsx`, so the screen waits for it.
 
 - **The flag.** `CRM_FORM_DRAFT_ORGS`, empty, in `OWNER_ONLY_FLAGS`. It acts only where `CRM_FORMS_ORGS` names the org too. `GET /crm/mode` gives `form_draft`. With the flag off, each new route is 404, no new SQL runs, and the answers are the answers of before.
-- **The data.** Migration 712 adds `crm_forms.pending` and the table `crm_form_versions`. `pending` holds only the keys that differ from the live form.
+- **The data.** Migration 713 adds `crm_forms.pending` and the table `crm_form_versions`. `pending` holds only the keys that differ from the live form.
 - **The routes** are in `form_versions.py`. Each write needs a CRM admin, names the `version` of the form and bumps it. A stale version is 409 `version_conflict`.
 
 | Route | Body | Answer |

@@ -142,7 +142,7 @@ and not in the history. A new link clears it. A list row carries
 ``seen_host``, the newest website. Both leave out a website that is not on the
 list of allowed sites now.
 
-**The draft of a live form** (WF-3c, task 6092, migration 712). While the org is
+**The draft of a live form** (WF-3c, task 6092, migration 713). While the org is
 on ``CRM_FORM_DRAFT_ORGS``, each ``Form`` answer carries ``pending``, the changes
 that wait for Update. ``form_versions.py`` holds the routes. A PATCH stays as it
 is: it changes the live form at once, and it leaves ``pending`` alone.
@@ -526,7 +526,7 @@ async def _out(db: Any, row: Any) -> dict[str, Any]:
     return out
 
 
-#: The changes of a live form that wait for Update (WF-3c, migration 712). A read of
+#: The changes of a live form that wait for Update (WF-3c, migration 713). A read of
 #: its own, so an org off ``CRM_FORM_DRAFT_ORGS`` gets the statements of before.
 _PENDING_SQL = "SELECT pending FROM crm_forms WHERE id = CAST(:id AS uuid)"
 
