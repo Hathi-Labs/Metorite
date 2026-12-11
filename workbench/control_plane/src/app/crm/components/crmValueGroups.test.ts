@@ -22,8 +22,10 @@ const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), "utf8"
 const noop = () => undefined;
 const textOf = (html: string) => html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
 
+const G1 = "0f5b6b52-8a35-4b0b-9a3a-5d2f7a3f9c01";
+const G3 = "0f5b6b52-8a35-4b0b-9a3a-5d2f7a3f9c03";
 const ONLINE: ValueGroup = {
-  id: "g1", label: "Online", state: "approved", records: 11,
+  id: G1, label: "Online", state: "approved", records: 11,
   values: [{ value: "Web form", records: 8 }, { value: "Landing page", records: 3 }],
 };
 const SUGGESTED: ValueGroup = {
@@ -149,9 +151,11 @@ describe("what Suggest groups found", () => {
 
 // ── Each write and its Undo ────────────────────────────────────────────────
 
-/** A server that keeps groups, with the routes of the card. */
+/** A server that keeps groups, with the routes of the card. A group that was
+ *  deleted comes back with its id. */
 function server(start: ValueGroup[]) {
   let groups = [...start];
+  const all = new Map(start.map((g) => [g.id, g]));
   let next = 10;
   const log: string[] = [];
   const answer = () => ({ ...BODY, groups });
@@ -161,11 +165,19 @@ function server(start: ValueGroup[]) {
       return groups;
     },
     api: {
-      createGroup: vi.fn(async (label: string, values: string[], state: ValueGroup["state"] = "approved") => {
-        log.push(`create ${label} [${values.join("|")}] ${state}`);
-        groups = [...groups, {
-          id: `g${next++}`, label, state, records: 0, values: values.map((value) => ({ value, records: 0 })),
-        }];
+      createGroup: vi.fn(async (label: string, values: string[]) => {
+        log.push(`create ${label} [${values.join("|")}]`);
+        const made: ValueGroup = {
+          id: `g${next++}`, label, state: "approved", records: 0,
+          values: values.map((value) => ({ value, records: 0 })),
+        };
+        all.set(made.id, made);
+        groups = [...groups, made];
+        return answer();
+      }),
+      restoreGroup: vi.fn(async (id: string) => {
+        log.push(`restore ${id}`);
+        groups = [...groups, all.get(id) as ValueGroup];
         return answer();
       }),
       patchGroup: vi.fn(async (id: string, body: GroupPatch) => {
@@ -202,9 +214,9 @@ describe("a write and its Undo", () => {
   it("a new group goes, comes back and goes", async () => {
     const s = server([]);
     await walk(vg.makeSpec(s.api, "Referral", ["Referral"]));
+    // One group with one id for life, so a saved view that names it finds it.
     expect(s.log).toEqual([
-      "create Referral [Referral] approved", "delete g10",
-      "create Referral [Referral] approved", "delete g11",
+      "create Referral [Referral]", "delete g10", "restore g10", "delete g10",
     ]);
     expect(s.groups).toEqual([]);
   });
@@ -212,15 +224,14 @@ describe("a write and its Undo", () => {
   it("a deleted group comes back with its values, and a suggestion as a suggestion", async () => {
     const s = server([ONLINE]);
     await walk(vg.removeSpec(s.api, ONLINE));
-    expect(s.log).toEqual([
-      "delete g1", "create Online [Web form|Landing page] approved",
-      "delete g10", "create Online [Web form|Landing page] approved",
-    ]);
+    expect(s.log).toEqual([`delete ${G1}`, `restore ${G1}`, `delete ${G1}`, `restore ${G1}`]);
+    expect(s.groups).toEqual([ONLINE]);
     const d = server([SUGGESTED]);
     const spec = vg.removeSpec(d.api, SUGGESTED);
     await spec.write();
     await entryOf(spec).undo();
-    expect(d.log.at(-1)).toBe("create Shows [Expo, hall 2|Expo] proposed");
+    expect(d.log).toEqual(["delete g2", "restore g2"]);
+    expect(d.groups).toEqual([SUGGESTED]);
   });
 
   it("a change puts the old value back", async () => {
@@ -242,7 +253,7 @@ describe("a write and its Undo", () => {
 
   it("offers each group, then a new one with the name of the source", () => {
     expect(vg.groupChoices([ONLINE], "Referral")).toEqual([
-      { value: "g1", label: "Online", hint: "11 leads" },
+      { value: G1, label: "Online", hint: "11 leads" },
       { value: vg.NEW_GROUP, label: "New group", hint: "Referral" },
     ]);
   });
@@ -257,12 +268,13 @@ describe("the filter of the leads", () => {
   it("offers each group, then each source outside the groups in use", () => {
     const def = vg.leadSourceDef(BODY);
     expect(def.options).toEqual([
-      { value: "Online", label: "Online" },
+      // A group goes by its id, so a rename changes no saved view.
+      { value: `group:${G1}:Online`, label: "Online" },
       // A suggestion is no group yet, so its sources stay on their own. A
       // comma in the URL means "or", so it goes as a space.
-      { value: "Expo hall 2", label: "Expo, hall 2" },
-      { value: "Referral", label: "Referral" },
-      { value: "Expo", label: "Expo" },
+      { value: "value:Expo hall 2", label: "Expo, hall 2" },
+      { value: "value:Referral", label: "Referral" },
+      { value: "value:Expo", label: "Expo" },
     ]);
     const fields = filterFields("leads", vg.leadSourceFilters("leads", ON, leads()));
     expect(fields.find((f) => f.id === "custom:lead_source")).toMatchObject({
@@ -280,19 +292,94 @@ describe("the filter of the leads", () => {
     // With no choice it hides. A view that filters by it keeps the name of the chip.
     const unread = { on: true, body: null };
     expect(vg.leadSourceFilters("leads", unread, leads())).toEqual([]);
-    const asked = leads({ custom: { lead_source: ["Online"] } });
+    const asked = leads({ custom: { lead_source: [`group:${G1}:Online`] } });
     const fields = filterFields("leads", vg.leadSourceFilters("leads", unread, asked));
     expect(activeFilterChips(asked, fields).map((c) => c.label)).toEqual(["Lead source: Online"]);
   });
 
   it("goes to the list, the board and the URL as one value, and names itself", () => {
-    const view = leads({ custom: { lead_source: ["Online", "Expo hall 2"] } });
-    expect(extraQuery("leads", view)).toEqual({ "custom.lead_source.in": "Online,Expo hall 2" });
+    const asked = [`group:${G1}:Online`, "value:Expo hall 2"];
+    const view = leads({ custom: { lead_source: asked } });
+    expect(extraQuery("leads", view)).toEqual({ "custom.lead_source.in": asked.join(",") });
     expect(parseView(serializeView(view)).custom).toEqual(view.custom);
     const fields = filterFields("leads", vg.leadSourceFilters("leads", ON, view));
     expect(activeFilterChips(view, fields).map((c) => c.label)).toEqual([
       "Lead source: Online, Expo, hall 2",
     ]);
+  });
+
+  // A saved view holds the filter as it was saved. Each answer below is the
+  // one that the server gives later.
+  const chipOf = (item: string, body: ValueGroupsBody | null) => {
+    const view = leads({ custom: { lead_source: [item] } });
+    const filters = vg.leadSourceFilters("leads", { on: true, body }, view);
+    const option = filters[0].def.options?.find((o) => (o as { value: string }).value === item);
+    expect(option, "the choice of the view is ticked").toBeDefined();
+    const [chip, ...rest] = activeFilterChips(view, filterFields("leads", filters));
+    expect(rest).toEqual([]);
+    return chip.label;
+  };
+  const withGroups = (...groups: ValueGroup[]): ValueGroupsBody => ({ ...BODY, groups });
+
+  it("keeps a saved view on its group through a rename, and back", () => {
+    const item = vg.groupToken(ONLINE);
+    expect(chipOf(item, BODY)).toBe("Lead source: Online");
+    const renamed = withGroups({ ...ONLINE, label: "Digital" });
+    expect(chipOf(item, renamed)).toBe("Lead source: Digital");
+    expect(chipOf(item, BODY)).toBe("Lead source: Online");
+    // One choice for the group, with the spelling of the view: a tick takes it out.
+    const def = vg.leadSourceDef(renamed, [item]);
+    expect(def.options?.filter((o) => (o as { label: string }).label === "Digital")).toEqual([
+      { value: item, label: "Digital" },
+    ]);
+    // Two spellings of one group are no group that is gone.
+    const labels = vg.leadSourceDef(renamed, [item, vg.groupToken(renamed.groups[0])]).options;
+    expect(labels?.map((o) => (o as { label: string }).label)).not.toContain(
+      "Digital (no longer a group)",
+    );
+  });
+
+  it("says in the chip when the group of a saved view is gone, and waits for the first answer", () => {
+    const item = vg.groupToken(ONLINE);
+    for (const body of [withGroups(), withGroups({ ...ONLINE, state: "proposed" })]) {
+      expect(chipOf(item, body)).toBe("Lead source: Online (no longer a group)");
+    }
+    // A new group with the old name is another group.
+    expect(chipOf(item, withGroups({ ...ONLINE, id: G3 }))).toBe(
+      "Lead source: Online (no longer a group)",
+    );
+    expect(chipOf(item, null)).toBe("Lead source: Online");
+  });
+
+  it("keeps a saved view on its source when a group of that name comes later", () => {
+    const item = vg.valueToken("Referral");
+    const later = {
+      ...withGroups({ ...ONLINE, label: "Referral", values: [{ value: "Referral", records: 2 }] }),
+      values: [],
+    };
+    const options = vg.leadSourceDef(later, [item]).options;
+    expect(options?.map((o) => (o as { value: string }).value)).toEqual([
+      `group:${G1}:Referral`, item,
+    ]);
+    expect(chipOf(item, later)).toBe("Lead source: Referral");
+    // A plain word of an old link is the group of that name, then the source.
+    expect(chipOf("referral", later)).toBe("Lead source: Referral");
+    expect(chipOf("referral", BODY)).toBe("Lead source: Referral");
+    expect(chipOf("Billboard", BODY)).toBe("Lead source: Billboard");
+  });
+
+  it("is dropped from a link while the groups are off", () => {
+    // The link of a colleague, or a saved view from before the flag went off.
+    for (const item of [vg.groupToken(ONLINE), vg.valueToken("Referral"), "Online"]) {
+      const view = parseView(new URLSearchParams({ tab: "leads", "cf.lead_source": item }));
+      expect(view.custom).toEqual({ lead_source: [item] });
+      const off = pruneFilters(view, vg.withLeadSource("leads", [], false), false);
+      expect(extraQuery("leads", off.view)).toEqual({});
+      expect(off.removed).toEqual(["lead_source"]);
+      expect(vg.leadSourceFilters("leads", { on: false, body: null }, view)).toEqual([]);
+      const fields = filterFields("leads", []);
+      expect(activeFilterChips(off.view, fields)).toEqual([]);
+    }
   });
 
   it("is dropped before the request while the groups are off", () => {

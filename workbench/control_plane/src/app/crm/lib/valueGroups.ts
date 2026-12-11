@@ -77,15 +77,11 @@ async function wake<T>(run: () => Promise<T>): Promise<T> {
   }
 }
 
-export function createGroup(
-  label: string,
-  values: string[],
-  state: GroupState = "approved",
-): Promise<ValueGroupsBody> {
+export function createGroup(label: string, values: string[]): Promise<ValueGroupsBody> {
   return wake(() =>
     call<ValueGroupsBody>("/value-groups", {
       method: "POST",
-      body: JSON.stringify({ ...FIELD, label, values, state }),
+      body: JSON.stringify({ ...FIELD, label, values }),
     }),
   );
 }
@@ -102,6 +98,14 @@ export function patchGroup(id: string, body: GroupPatch): Promise<ValueGroupsBod
 export function deleteGroup(id: string): Promise<ValueGroupsBody> {
   return wake(() =>
     call<ValueGroupsBody>(`/value-groups/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  );
+}
+
+/** Bring back a group that was deleted, or a suggestion that was dismissed. It
+ *  keeps its id, so a saved view that names it counts it again. */
+export function restoreGroup(id: string): Promise<ValueGroupsBody> {
+  return wake(() =>
+    call<ValueGroupsBody>(`/value-groups/${encodeURIComponent(id)}/restore`, { method: "POST" }),
   );
 }
 
@@ -177,36 +181,42 @@ export function groupChoices(
 //
 // An Undo runs the opposite write through the same routes, as each other CRM
 // settings card does. Each write is one row of the Change history.
+//
+// A group keeps its id for life: a delete and its Undo move one group. A saved
+// view holds that id, so it finds the group again.
 
 export type GroupWrites = {
   createGroup: typeof createGroup;
   patchGroup: typeof patchGroup;
   deleteGroup: typeof deleteGroup;
+  restoreGroup: typeof restoreGroup;
 };
 
-/** One group that a write makes and an Undo removes, or the other way round. */
-function onOff(
-  api: GroupWrites,
-  group: { label: string; values: string[]; state: GroupState },
-  id: string | null,
-) {
-  let live = id;
+/** One group that a write makes and an Undo removes, or the other way round.
+ *  With no id yet, `make` gives it. */
+function onOff(api: GroupWrites, id: string | null, make: () => Promise<string | null>) {
+  let known = id;
+  let live = id !== null;
   return {
     on: async () => {
-      if (live !== null) return;
-      const body = await api.createGroup(group.label, group.values, group.state);
-      live = body.groups.find((g) => g.label === group.label)?.id ?? null;
+      if (live) return;
+      if (known === null) known = await make();
+      else await api.restoreGroup(known);
+      live = known !== null;
     },
     off: async () => {
-      if (live === null) return;
-      await api.deleteGroup(live);
-      live = null;
+      if (!live || known === null) return;
+      await api.deleteGroup(known);
+      live = false;
     },
   };
 }
 
 export function makeSpec(api: GroupWrites, label: string, values: string[]): ActionSpec<void> {
-  const { on, off } = onOff(api, { label, values, state: "approved" }, null);
+  const { on, off } = onOff(api, null, async () => {
+    const body = await api.createGroup(label, values);
+    return body.groups.find((g) => g.label === label)?.id ?? null;
+  });
   return keepInScope({
     write: on,
     undo: { label: `made the group "${label}"`, undo: off, redo: on },
@@ -216,11 +226,7 @@ export function makeSpec(api: GroupWrites, label: string, values: string[]): Act
 
 /** Delete a group, or dismiss a suggestion. */
 export function removeSpec(api: GroupWrites, group: ValueGroup): ActionSpec<void> {
-  const { on, off } = onOff(
-    api,
-    { label: group.label, values: group.values.map((v) => v.value), state: group.state },
-    group.id,
-  );
+  const { on, off } = onOff(api, group.id, async () => null);
   const word = group.state === "proposed" ? "dismissed" : "deleted";
   return keepInScope({
     write: off,
@@ -267,35 +273,86 @@ export function approveSpec(api: GroupWrites, group: ValueGroup): ActionSpec<voi
 /** The key of the filter: `custom.lead_source` on the wire, `cf.lead_source` in the URL. */
 export const LEAD_SOURCE = "lead_source";
 
-/**
- * The value that the filter sends for a name. The URL and the list read a
- * comma as "or", and the server reads each mark of a name as a space. So a
- * name with a comma goes with a space in its place.
- */
-export function filterValue(name: string): string {
+// The URL, the list and a saved view hold a token and never a name alone. A
+// name can change, and then a saved view would count other leads with no word
+// about it. The server reads the same two tokens (`crm_sync/value_groups.py`).
+//
+//   group:<id>:<name>   the group with that id, under each name
+//   value:<value>       one source, in each spelling, and never a group
+
+const GROUP_TOKEN = /^group:([0-9a-f-]+):(.*)$/;
+const VALUE_TOKEN = "value:";
+/** A group of a saved view that is gone, or that waits for an admin again. */
+const GONE = " (no longer a group)";
+
+/** A name as a token holds it: the URL and the list read a comma as "or". */
+function wordOf(name: string): string {
   return name.replace(/,/g, " ").replace(/\s+/g, " ").trim();
+}
+
+export function groupToken(group: Pick<ValueGroup, "id" | "label">): string {
+  return `group:${group.id}:${wordOf(group.label)}`;
+}
+
+export function valueToken(value: string): string {
+  return `${VALUE_TOKEN}${wordOf(value)}`;
+}
+
+/** The id of the group that a filter value names, and the word that it shows. */
+export function readToken(item: string): { id: string | null; word: string } {
+  const group = GROUP_TOKEN.exec(item);
+  if (group) return { id: group[1], word: group[2] };
+  return { id: null, word: item.startsWith(VALUE_TOKEN) ? item.slice(VALUE_TOKEN.length) : item };
 }
 
 /**
  * The lead source as a field of the filter bar: each approved group, then each
  * value outside the approved groups. With no answer yet, it has no choice.
+ *
+ * `asked` is the filter of the view. A choice that it holds keeps the spelling
+ * of the view, so the tick and "Update view" hold after a rename. A value that
+ * is no choice now stays in the list and says why, so no filter goes silent.
  */
-export function leadSourceDef(answer: ValueGroupsBody | null | undefined): FieldDef {
+export function leadSourceDef(
+  answer: ValueGroupsBody | null | undefined,
+  asked: readonly string[] = [],
+): FieldDef {
   const body = answer ?? EMPTY_BODY;
-  const names = [
-    ...approved(body).map((g) => g.label),
-    ...[...body.values, ...proposed(body).flatMap((g) => g.values)]
-      .filter((v) => v.records > 0)
-      .sort((a, b) => b.records - a.records || a.value.localeCompare(b.value))
-      .map((v) => v.value),
-  ];
-  const options = new Map(names.map((name) => [filterValue(name), name]));
-  options.delete("");
+  const groups = approved(body);
+  const same = (a: string, b: string) => wordOf(a).toLowerCase() === wordOf(b).toLowerCase();
+  const left = new Set(asked);
+  /** The spelling of the view for a choice, or the token of the choice. */
+  const spelled = (token: string, match: (item: string) => boolean) => {
+    const held = [...left].find(match);
+    if (held !== undefined) left.delete(held);
+    return held ?? token;
+  };
+  const isGroup = (g: ValueGroup) => (item: string) => {
+    const { id, word } = readToken(item);
+    return id === null ? !item.startsWith(VALUE_TOKEN) && same(word, g.label) : id === g.id;
+  };
+  const options = groups.map((g) => ({ value: spelled(groupToken(g), isGroup(g)), label: g.label }));
+  const values = [...body.values, ...proposed(body).flatMap((g) => g.values)]
+    .filter((v) => v.records > 0 && wordOf(v.value) !== "")
+    .sort((a, b) => b.records - a.records || a.value.localeCompare(b.value));
+  for (const { value } of values) {
+    const isValue = (item: string) => {
+      const { id, word } = readToken(item);
+      return id === null && same(word, value);
+    };
+    options.push({ value: spelled(valueToken(value), isValue), label: value });
+  }
+  for (const item of left) {
+    const { id, word } = readToken(item);
+    const now = groups.find((g) => g.id === id)?.label;
+    const gone = id !== null && now === undefined && answer ? GONE : "";
+    options.push({ value: item, label: now ?? `${word}${gone}` });
+  }
   return {
     key: LEAD_SOURCE,
     label: body.label,
     type: "select",
-    options: [...options].map(([value, label]) => ({ value, label })),
+    options,
     position: 0,
     visible: true,
     source: "native",
@@ -314,9 +371,8 @@ export function leadSourceFilters(
   view: Pick<CrmView, "custom">,
 ): CustomFilter[] {
   if (!groups.on || entity !== "leads") return [];
-  const def = leadSourceDef(groups.body);
-  const asked = (view.custom[LEAD_SOURCE] ?? []).length > 0;
-  return (def.options ?? []).length > 0 || asked ? [{ def, kind: "options" }] : [];
+  const def = leadSourceDef(groups.body, view.custom[LEAD_SOURCE]);
+  return (def.options ?? []).length > 0 ? [{ def, kind: "options" }] : [];
 }
 
 /**

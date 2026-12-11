@@ -8,6 +8,7 @@ functions of ``crm_sync/value_groups.py``.
     POST   /crm/value-groups/suggest    ask for suggestions (a CRM admin)
     PATCH  /crm/value-groups/{id}       rename, add or remove values, approve
     DELETE /crm/value-groups/{id}       delete a group, or dismiss a suggestion
+    POST   /crm/value-groups/{id}/restore  bring a deleted group back, with its id
 
 **The gates.** The CRM router runs the kill switch (404), ``feature:crm`` (403)
 and the access rule (403). Then ``flags.require_crm_value_groups`` gives 404 to
@@ -25,7 +26,8 @@ The primary key of the members is the second fence.
 **The history.** Each write of one group is one Change history row (area
 ``value_group``), with Undo. A row holds the name, the state and the values
 that changed. The values of a delete are in its row, so an Undo brings the
-group back.
+group back, with the same id. So a saved view that names the group counts it
+again. The Undo of the screen is the restore route, which runs that same Undo.
 
 **The readers.** :func:`list_filters` is the filter of the list, the board, the
 export and the total: ``core.extra_filters`` calls it for ``custom.<key>``.
@@ -33,12 +35,20 @@ export and the total: ``core.extra_filters`` calls it for ``custom.<key>``.
 groups only, in the session of the read, and neither calls a model. With the
 flag off, each one runs no statement and changes nothing.
 
+**A saved filter.** A name can change, so a saved view holds a token with the
+id of the group, or with one value (``crm_sync/value_groups.py``). The screen
+sends tokens, and :func:`pin_filters` turns the plain words of any other save
+into tokens. A list, a board and an export count exactly what was asked. Only
+a total also reads a short form (:func:`short_forms`).
+
 **Suggest groups.** One typed question for each value, on the decide tier
 (D93): which more common value means the same? The request holds the values and
 their counts, and no record. A value is in the state of the request, never in
 an instruction. The payer, the day cap and the cool-down are the ones of the
 mapping pipeline (``map_pipeline._Payer``). The answer saves suggestions only.
-No session is open during the call.
+No session is open during the call. It has its own small count of the day
+(:data:`DAILY_REQUESTS`), so it takes nothing from the mapping pipeline. A
+suggestion that an admin dismissed is not made again (:func:`read_dismissed`).
 
 Fences: ``tests/unit/test_crm_value_groups.py`` and
 ``tests/unit/test_crm_value_groups_r8.py`` (R8).
@@ -47,7 +57,9 @@ Fences: ``tests/unit/test_crm_value_groups.py`` and
 from __future__ import annotations
 
 import uuid
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any, Literal
 
 from acb_auth import UserContext, get_current_user, require_permission
@@ -61,12 +73,14 @@ from gateway.routes.crm import change_log, flags
 from gateway.routes.crm.access import ADMIN_PERMISSION
 from gateway.routes.crm.change_log import Change, Logged, log_change, quoted
 from gateway.routes.crm.core import (
+    FIELD_ENTITY_BY_SLUG,
     OPEN_LEAD_SQL,
     Entity,
     _tenant_session,
     actor,
     checked_uuid,
     current_tenant,
+    from_jsonb,
     in_parts,
     router,
 )
@@ -80,6 +94,10 @@ _log = get_logger("crm.value_groups")
 AREA = "value_group"
 #: The feature of "Suggest groups" in ``decide_features.FEATURE_TABLE``.
 FEATURE = "crm.value_groups"
+#: The day counter of "Suggest groups", and the most requests of one company in
+#: one UTC day. One press sends 3 requests at most for 40 short values.
+NAMESPACE = "crm_value_groups"
+DAILY_REQUESTS = 15
 #: The most values outside each group that one answer lists.
 VALUES_MAX = 500
 #: The prefix of the bound values of :func:`list_filters`: ``vg_<field key>``.
@@ -141,8 +159,6 @@ class GroupIn(BaseModel):
     field: str
     label: str
     values: list[str] = Field(default_factory=list)
-    #: ``proposed`` brings back a suggestion that an admin dismissed.
-    state: Literal["proposed", "approved"] = "approved"
 
 
 class SuggestIn(BaseModel):
@@ -204,6 +220,12 @@ _ADD_SQL = (
 _REMOVE_SQL = (
     "DELETE FROM crm_value_group_members WHERE organization_id = CAST(:org AS uuid) "
     "AND group_id = CAST(:id AS uuid) AND value_norm = :norm"
+)
+#: The suggestions that an admin dismissed, and no Undo brought back.
+_DISMISSED_SQL = (
+    "SELECT before FROM crm_change_log WHERE organization_id = CAST(:org AS uuid) "
+    "AND area = :area AND action = 'delete' AND undone_by IS NULL "
+    "AND before ->> 'state' = 'proposed' AND before ->> 'field' = :field"
 )
 #: One write of the value groups of an org at a time.
 _LOCK_SQL = "SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"
@@ -267,6 +289,15 @@ async def read_values(db: Any, field: GroupField) -> list[tuple[str, int]]:
         {"org": _org()},
     )).fetchall()
     return [(str(r.value), int(r.n or 0)) for r in rows]
+
+
+async def read_dismissed(db: Any, field: GroupField) -> list[list[str]]:
+    """The values of each suggestion of *field* that an admin dismissed. The
+    Change history holds them, and the Undo of the dismissal takes one out."""
+    rows = (await db.execute(text(_DISMISSED_SQL), {
+        "org": _org(), "area": AREA, "field": f"{field.entity}.{field.key}"})).fetchall()
+    found = [(from_jsonb(r.before) or {}).get("values") for r in rows]
+    return [[str(v) for v in values] for values in found if isinstance(values, list)]
 
 
 # ── The checks ──────────────────────────────────────────────────────────────
@@ -509,7 +540,7 @@ async def create_value_group(
     """Make a group. A CRM admin only."""
     body = await _read_body(request, GroupIn)
     field = _field(body.entity, body.field)
-    group = _made(_checked_label(body.label), _checked_values(body.values), body.state)
+    group = _made(_checked_label(body.label), _checked_values(body.values), APPROVED)
     via = await change_log.via_of(request)
     async with _tenant_session() as db:
         await _lock(db)
@@ -567,6 +598,24 @@ async def delete_value_group(
         await _lock(db)
         field, group = await _wanted(db, group_id)
         await _remove(db, user, field, group, via=via)
+        return await _answer(db, field, user)
+
+
+@router.post("/value-groups/{group_id}/restore", response_model=ValueGroupsOut,
+             dependencies=_ADMIN)
+async def restore_value_group(
+    group_id: str, user: UserContext = Depends(get_current_user),
+) -> ValueGroupsOut:
+    """Bring back a group or a suggestion that was deleted, with its id and its
+    values. It is the Undo of the delete in the Change history. A CRM admin
+    only."""
+    wanted = checked_uuid(group_id, "id")
+    async with _tenant_session() as db:
+        change = await change_log.open_change(db, AREA, change_log.DELETE, wanted)
+    if change is not None:
+        await change_log.undo_change(change, user)
+    async with _tenant_session() as db:
+        field, _back = await _wanted(db, wanted)
         return await _answer(db, field, user)
 
 
@@ -633,8 +682,12 @@ async def _ask(org: str, member: str, field: GroupField, values: Sequence[tuple[
     from gateway import decide_features as df
     from gateway.crm_sync import map_pipeline as mp
 
+    # A cool-down sends no request, so it must not spend the count of the day.
+    if df.cooling(FEATURE):
+        raise _refused(402, "suggest_no_credits", _NO_CREDITS)
     state, questions = questions_for(field, values)
-    payer = mp._Payer(org, member, mp._utc_date(), lambda: False)
+    payer = mp._Payer(org, member, mp._utc_date(), lambda: False,
+                      namespace=NAMESPACE, cap=DAILY_REQUESTS)
     try:
         decision = await payer(FEATURE, df.chunk_requests(state, questions))
     except mp.Stop as exc:
@@ -671,7 +724,8 @@ async def suggest_value_groups(
         await _lock(db)
         # The values and the groups again, because the answer took some seconds.
         stored = [value for value, _count in await read_values(db, field)]
-        clean = vg.suggestions(found, values=stored, groups=await read_groups(db, field))
+        clean = vg.suggestions(found, values=stored, groups=await read_groups(db, field),
+                               dismissed=await read_dismissed(db, field))
         for label, names in clean:
             await _create(db, user, field, _made(label, _keys(names), PROPOSED),
                           via="ai_proposal")
@@ -689,6 +743,50 @@ def field_of(slug: str, key: str | None) -> GroupField | None:
     return field if field is not None and flags.value_groups_allowed(current_tenant()) else None
 
 
+#: True while a total reads its filters (:func:`short_forms`).
+_SHORT_FORMS: ContextVar[bool] = ContextVar("crm_value_group_short_forms", default=False)
+
+
+@contextmanager
+def short_forms() -> Iterator[None]:
+    """Let :func:`list_filters` read a short form, such as "TS" for "Trade
+    show". Only a total does. A list, a board and an export never widen the
+    word that they were asked."""
+    token = _SHORT_FORMS.set(True)
+    try:
+        yield
+    finally:
+        _SHORT_FORMS.reset(token)
+
+
+async def _rows(db: Any, field: GroupField) -> list[Row]:
+    """The rows of *field* that each reader sees: the approved groups, and each
+    value outside them."""
+    return vg.rows_of(await read_values(db, field), vg.approved(await read_groups(db, field)))
+
+
+async def pin_filters(db: Any, slug: str, filters: dict[str, Any]) -> dict[str, Any]:
+    """The filters of a view, with each plain word of a group field as a token
+    (``vg.pinned``). So a rename or a new group never changes what the saved
+    view counts. With the flag off, it runs no statement and changes nothing.
+    A custom field with the same key wins, as in :func:`list_filters`."""
+    custom = filters.get("custom")
+    keys = ([k for k in custom if field_of(slug, k) is not None]
+            if isinstance(custom, dict) else [])
+    if not keys:
+        return filters
+    own = {r.key for r in (await db.execute(
+        text("SELECT key FROM crm_field_defs WHERE entity = :entity AND NOT is_system"),
+        {"entity": FIELD_ENTITY_BY_SLUG[slug]},
+    )).fetchall()}
+    out = dict(custom)
+    for key in keys:
+        if key not in own:
+            rows = await _rows(db, vg.FIELDS[(slug, key)])
+            out[key] = list(dict.fromkeys(vg.pinned(item, rows) for item in custom[key]))
+    return {**filters, "custom": out}
+
+
 async def list_filters(
     db: Any, entity: Entity, custom: Iterable[tuple[str, str]], known: Iterable[str],
 ) -> tuple[list[tuple[str, str]], list[str], dict[str, Any]]:
@@ -697,7 +795,8 @@ async def list_filters(
 
     ``custom.<key>=<value>`` and ``custom.<key>.in=a,b`` count each value of
     the group of that name, or each spelling of that value
-    (``vg.counted``). Two or more values of one key match any of them. A
+    (``vg.counted``). A token of a saved view names its group by the id, so
+    it counts the group under each name. Two or more values of one key match any of them. A
     custom field with the same key wins (*known*). The bound values are the
     stored ones, so the answer can name what it counted (:func:`counted_of`)."""
     taken = set(known)
@@ -714,9 +813,9 @@ async def list_filters(
     bound: dict[str, Any] = {}
     for key, asked in wanted.items():
         field = vg.FIELDS[(entity.slug, key)]
-        rows = vg.rows_of(await read_values(db, field),
-                          vg.approved(await read_groups(db, field)))
-        found = [v for value in asked for v in vg.counted(value, rows)]
+        rows = await _rows(db, field)
+        found = [v for value in asked
+                 for v in vg.counted(value, rows, loose=_SHORT_FORMS.get())]
         clauses.append(f"{field.column} = ANY(CAST(:{BOUND_PREFIX}{key} AS text[]))")
         bound[f"{BOUND_PREFIX}{key}"] = list(dict.fromkeys(found))
     return left, clauses, bound
@@ -758,13 +857,19 @@ async def fold[Acc](
 
 async def group_labels(db: Any, slug: str) -> list[GroupFieldOut]:
     """Each group field of *slug* with the names of its approved groups, for
-    the field list of the chat. Empty with the flag off."""
+    the field list of the chat. Empty with the flag off. Empty too when a
+    Zoho module stands in for *slug*: a total of it reads the module, so the
+    field would be refused there."""
+    from gateway.routes.crm.overlay import SLOT_OF, overlay_of
+
+    fields = [(key, field) for (entity, key), field in vg.FIELDS.items()
+              if entity == slug and field_of(slug, key) is not None]
+    if fields and await overlay_of(db, _org(), SLOT_OF.get(slug)) is not None:
+        return []
     out = []
-    for (entity, key), field in vg.FIELDS.items():
-        if entity == slug and field_of(slug, key) is not None:
-            groups = vg.approved(await read_groups(db, field))
-            out.append(GroupFieldOut(key=key, label=field.label,
-                                     names=[g.label for g in groups]))
+    for key, field in fields:
+        groups = vg.approved(await read_groups(db, field))
+        out.append(GroupFieldOut(key=key, label=field.label, names=[g.label for g in groups]))
     return out
 
 
@@ -778,7 +883,10 @@ __all__ = [
     "found_groups",
     "group_labels",
     "list_filters",
+    "pin_filters",
     "questions_for",
+    "read_dismissed",
     "read_groups",
     "read_values",
+    "short_forms",
 ]

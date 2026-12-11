@@ -60,6 +60,7 @@ import {
   leadsText,
   makeSpec,
   patchGroup,
+  restoreGroup,
   proposed,
   removeSpec,
   renameSpec,
@@ -393,7 +394,7 @@ export function ValueGroupsView({
   );
 }
 
-const API = { createGroup, patchGroup, deleteGroup };
+const API = { createGroup, patchGroup, deleteGroup, restoreGroup };
 
 /** Settings → Group values. Admin only: the page draws it for an admin. */
 export default function ValueGroupsCard() {

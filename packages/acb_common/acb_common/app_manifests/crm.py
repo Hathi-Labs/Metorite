@@ -373,6 +373,7 @@ CRM = App(
         Route("POST", "/crm/value-groups/suggest", "", "X", reason=_VALUE_GROUPS),
         Route("PATCH", "/crm/value-groups/{group_id}", "", "X", reason=_VALUE_GROUPS),
         Route("DELETE", "/crm/value-groups/{group_id}", "", "X", reason=_VALUE_GROUPS),
+        Route("POST", "/crm/value-groups/{group_id}/restore", "", "X", reason=_VALUE_GROUPS),
         # ── own_modules.py (CRX-1a, dark behind CRM_MODULES_ORGS) ──
         # CRX-1b (task 2734): the create and the add have a chat tool, on one card.
         Route("POST", "/crm/modules", "crm_create_module", "B", off_door=_DOOR_WRITE),

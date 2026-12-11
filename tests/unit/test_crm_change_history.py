@@ -89,6 +89,7 @@ LOGGED: dict[str, str] = {
     "POST /crm/value-groups/suggest": "the suggested value groups (company), one row for each",
     "PATCH /crm/value-groups/{group_id}": "a value group edit (company); Undo puts it back",
     "DELETE /crm/value-groups/{group_id}": "a value group delete (company); Undo brings it back",
+    "POST /crm/value-groups/{group_id}/restore": "the Undo of a value group delete (company)",
     "POST /crm/pipelines/{pipeline_id}/stages": "a stage into a pipeline (team)",
     "DELETE /crm/pipelines/{pipeline_id}/stages/{status_id}":
         "a stage out of a pipeline (team); Undo puts it back",

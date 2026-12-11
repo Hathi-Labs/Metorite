@@ -283,7 +283,7 @@ from gateway.routes.crm.overlay import (
     overlay_of,
 )
 from gateway.routes.crm.records import ListParams, list_query
-from gateway.routes.crm.value_groups import counted_of, field_of, fold
+from gateway.routes.crm.value_groups import counted_of, field_of, fold, short_forms
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
@@ -1250,7 +1250,8 @@ async def _read(
                 "message": "The created date of a synced record is not kept. "
                            "Group by the updated month instead.",
             })
-        query = await list_query(db, found, params, user)
+        with short_forms():  # CRX 2b: a total only. A list never widens a word.
+            query = await list_query(db, found, params, user)
         table, where_sql, bound = found.table, query.where, dict(query.params)
         source = ""
         # CRX 2b: the stored values that a filter on a value group counted.
@@ -2350,7 +2351,7 @@ async def _compute(
         overlay=read.overlay,
         matched=read.matched or None,
         value_groups=read.value_groups or None,
-        source_field=_source_field(found, group_by),
+        source_field=_source_field(None if read.overlay else found, group_by),
         near=read.near,
         nearest=read.nearest,
         near_values=read.near_values,

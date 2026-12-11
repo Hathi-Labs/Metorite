@@ -114,7 +114,7 @@ from uuid import UUID
 
 import httpx
 from acb_common.brand import product_name
-from acb_common.paging import Page, page_line, paged, prefix_page
+from acb_common.paging import Page, first_names, page_line, paged, prefix_page
 from acb_common.settings import internal_auth_headers
 from acb_common.tool_refusals import (
     REFUSED,
@@ -1525,10 +1525,14 @@ async def crm_list_records(
                 return _no_filter(slug, mod)
             return await _overlay_list(slug, mod, q, number, size)
     note = await _short_note(frozenset({slug}))
+    # CRX 2b: the stored values that a filter on a value group counted.
+    counted = filters_line(params, data)
     if not rows:
-        return f"No {slug} match these filters.{note}"
-    head = f"{ENTITY_LABELS[slug]}s: {total} match, page {number}."
-    return "\n".join([head, *(_line(slug, r) for r in rows)]) + _more(
+        said = f"\n{counted}" if counted else ""
+        return f"No {slug} match these filters.{said}{note}"
+    head = [f"{ENTITY_LABELS[slug]}s: {total} match, page {number}."]
+    head.extend([counted] if counted else [])
+    return "\n".join([*head, *(_line(slug, r) for r in rows)]) + _more(
         total, number, size,
     ) + note
 
@@ -4364,10 +4368,26 @@ def filters_line(params: dict[str, Any], data: dict[str, Any] | None) -> str:
 # ── The value groups of a core field (CRX 2b, task 6056) ────────────────────
 
 
+#: The most stored values, and the most groups, that one line names.
+COUNTED_SHOWN = 12
+GROUPS_SHOWN = 10
+#: The start of a token of a saved filter (``crm_sync/value_groups.py``): the
+#: id of a group, or the mark of one value. The name follows it.
+_SOURCE_TOKEN = re.compile(r"(^|,)\s*(?:group:[0-9a-f-]{36}:|value:)")
+
+
+def source_words(value: Any) -> str:
+    """The value of a lead source filter as a person reads it: no id."""
+    return _SOURCE_TOKEN.sub(r"\1", _query_text_value(value))
+
+
 def _counted_names(values: Any) -> str:
-    """Stored values for an answer. A stranger can type one on a web form, so
-    each sits in the one fence of ``tool_refusals.data``: it is data."""
-    return _names([_fenced(v) for v in values] if isinstance(values, list) else [])
+    """Stored values for an answer, :data:`COUNTED_SHOWN` at most. A stranger
+    can type one on a web form, so each sits in the one fence of
+    ``tool_refusals.data``: it is data."""
+    fenced = [_fenced(v) for v in values] if isinstance(values, list) else []
+    names, more = first_names(fenced, COUNTED_SHOWN)
+    return f"{', '.join(names)} and {more} more" if more else _names(names)
 
 
 def _value_filter_words(params: dict[str, Any], matched: dict[str, Any]) -> list[str]:
@@ -4382,19 +4402,20 @@ def _value_filter_words(params: dict[str, Any], matched: dict[str, Any]) -> list
         if value is None or key not in matched:
             continue
         counted = _counted_names(matched[key])
-        out.append(f"{key} {word} {_query_text_value(value)} "
+        out.append(f"{key} {word} {source_words(value)} "
                    f"({f'counted {counted}' if counted else 'no stored value matches'})")
     return out
 
 
 def value_groups_line(data: dict[str, Any] | None) -> str:
-    """The line that names each value of each approved group of a grouped
-    total, or empty."""
+    """The line that names the values of each approved group of a grouped
+    total, :data:`GROUPS_SHOWN` groups at most, or empty."""
     found = data.get("value_groups") if isinstance(data, dict) else None
     if not isinstance(found, dict) or not found:
         return ""
-    parts = [f"{_fenced(name)} counts {_counted_names(values)}"
-             for name, values in found.items()]
+    groups, more = first_names(list(found.items()), GROUPS_SHOWN)
+    parts = [f"{_fenced(name)} counts {_counted_names(values)}" for name, values in groups]
+    parts.extend([f"and {more} more"] if more else [])
     return f"Groups that a CRM admin approved: {'; '.join(parts)}."
 
 

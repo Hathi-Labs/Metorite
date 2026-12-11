@@ -22,6 +22,10 @@ router:
 8. "Suggest groups" sends values and counts only, and saves suggestions only.
    No model is called here: ``decide_features.ask`` is a fake.
 9. The words of a stranger stay data.
+10. A saved view keeps the group or the value that it was saved with: after a
+    rename, a delete, an Undo, and a new group with that name.
+11. Two writes of one value at the same time: one wins, and the other one gets
+    the plain refusal.
 
 Without the database every test here SKIPS, and the run reads green. A skip
 is not a pass.
@@ -33,10 +37,12 @@ is in the pull request.
 # ruff: noqa: F811 - the fixtures come in by import and are used as arguments
 from __future__ import annotations
 
+import asyncio
 import json
 import uuid
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import pytest
 
@@ -86,7 +92,7 @@ def ns(promoted, monkeypatch):
     def wipe(c: Any) -> None:
         for org in orgs:
             for table in ("crm_value_groups", "crm_leads", "crm_lead_statuses",
-                          "crm_change_log", "crm_field_defs", "crm_settings"):
+                          "crm_change_log", "crm_field_defs", "crm_settings", "crm_views"):
                 c.execute(text(f"DELETE FROM {table} WHERE organization_id = "
                                "CAST(:o AS uuid)"), {"o": org})
 
@@ -178,6 +184,53 @@ async def _state(ns: Any, user: Any | None = None) -> dict[str, dict[str, int]]:
             for g in body["groups"]}
 
 
+async def _patch(ns: Any, group: str, body: Any, status: int = 200) -> Any:
+    return await _ok(ns, _admin(ns.org_a), "PATCH", f"{PATH}/{group}", body, status)
+
+
+async def _delete(ns: Any, group: str) -> Any:
+    return await _ok(ns, _admin(ns.org_a), "DELETE", f"{PATH}/{group}")
+
+
+async def _restore(ns: Any, group: str, status: int = 200) -> Any:
+    return await _ok(ns, _admin(ns.org_a), "POST", f"{PATH}/{group}/restore", status=status)
+
+
+async def _exported(ns: Any, query: str) -> int:
+    got = await _call(ns, _admin(ns.org_a), "GET", f"/crm/export/leads.csv?{query}")
+    assert got.status_code == 200, got.text
+    return len(got.text.strip().splitlines()) - 1
+
+
+async def _save_view(ns: Any, *asked: str, view: str | None = None) -> str:
+    """Save a view of the leads with that lead source. Its id."""
+    filters = {"custom": {"lead_source": list(asked)}}
+    member = _member(ns.org_a)
+    if view is not None:
+        return (await _ok(ns, member, "PATCH", f"/crm/views/{view}", {"filters": filters}))["id"]
+    return (await _ok(ns, member, "POST", "/crm/views", {
+        "entity": "leads", "name": f"View {uuid.uuid4().hex[:6]}", "filters": filters,
+    }, 201))["id"]
+
+
+async def _kept(ns: Any, view: str) -> list[str]:
+    """The lead source that a saved view holds."""
+    views = await _ok(ns, _member(ns.org_a), "GET", "/crm/views?entity=leads")
+    return next(v for v in views if v["id"] == view)["filters"]["custom"]["lead_source"]
+
+
+async def _opened(ns: Any, view: str) -> int:
+    """The leads of a saved view. The list, one lane of the board, the export
+    and the total count the same ones, as the screen asks for them."""
+    query = "custom.lead_source.in=" + quote(",".join(await _kept(ns, view)))
+    lane = _scalar(ns, "SELECT id::text FROM crm_lead_statuses WHERE organization_id = "
+                       "CAST(:o AS uuid)", o=ns.org_a)
+    counts = [await _listed(ns, query), await _listed(ns, f"status_id={lane}&{query}"),
+              await _exported(ns, query), int((await _total(ns, query))["total"])]
+    assert len(set(counts)) == 1, counts
+    return counts[0]
+
+
 BASE = {"Web form": 8, "Landing page": 3, "Expo, hall 2": 2, "(none)": 3}
 
 
@@ -257,8 +310,12 @@ async def test_a_filter_takes_a_value_a_short_form_and_a_list_of_values(ns) -> N
     # A value outside each group, with a comma in it.
     assert await _listed(ns, "custom.lead_source=expo%20hall%202") == 2
     assert await _listed(ns, "custom.lead_source=Expo,%20hall%202") == 2
-    # A short form of the one row that it stands for.
-    assert await _listed(ns, "custom.lead_source=onl") == 11
+    # A short form of one row counts in a total only. A list holds records, so
+    # it never widens the word that it was asked.
+    assert (await _total(ns, "custom.lead_source=onl"))["total"] == 11
+    for word in ("onl", "land"):
+        assert await _listed(ns, f"custom.lead_source={word}") == 0
+        assert await _exported(ns, f"custom.lead_source.in={word}") == 0
     # Two values match any of them, and a lead counts once.
     assert await _listed(
         ns, "custom.lead_source=Online&custom.lead_source=Expo,%20hall%202") == 13
@@ -276,10 +333,110 @@ async def test_the_list_the_board_and_the_export_count_the_same_leads(ns) -> Non
     lane = _scalar(ns, "SELECT id::text FROM crm_lead_statuses WHERE organization_id = "
                        "CAST(:o AS uuid)", o=ns.org_a)
     assert await _listed(ns, f"status_id={lane}&custom.lead_source.in=Online") == 11
-    got = await _call(ns, _admin(ns.org_a), "GET",
-                      "/crm/export/leads.csv?custom.lead_source.in=Online")
-    assert got.status_code == 200, got.text
-    assert len(got.text.strip().splitlines()) == 1 + 11
+    assert await _exported(ns, "custom.lead_source.in=Online") == 11
+
+
+# ── 2b. A saved view ────────────────────────────────────────────────────────
+
+
+async def test_a_rename_changes_no_saved_view(ns) -> None:
+    """The case of the review: the group "Web" is renamed, and "Webinar" is the
+    one source that the old name is a short form of."""
+    with ns.admin_engine.begin() as c:
+        for _ in range(2):
+            _lead(c, ns.org_a, "Webinar")
+    group = await _make(ns, "Web", ["Web form", "Landing page"])
+    # The screen sends the id of the group. The chat and a script send the word.
+    screen = await _save_view(ns, f"group:{group}:Web")
+    chat = await _save_view(ns, "web")
+    assert await _kept(ns, chat) == await _kept(ns, screen) == [f"group:{group}:Web"]
+    views = (screen, chat, await _save_view(ns, "WEB", view=await _save_view(ns, "Expo")))
+    for label in ("Web", "Online", "Digital", "Web"):
+        await _patch(ns, group, {"label": label})
+        assert [await _opened(ns, v) for v in views] == [11, 11, 11], label
+    await _patch(ns, group, {"label": "Online"})
+    # The old word alone is no group now, and it is no short form in a list.
+    for query in ("custom.lead_source=Web", "custom.lead_source.in=Web"):
+        assert await _listed(ns, query) == await _exported(ns, query) == 0
+    # A value that joins or leaves the group is in the view, as on the screen.
+    await _patch(ns, group, {"add": ["Webinar"]})
+    assert await _opened(ns, screen) == 13
+    await _undo(ns)
+    assert await _opened(ns, screen) == 11
+
+
+async def test_a_saved_view_of_a_group_that_is_gone_counts_nothing(ns) -> None:
+    """Never another set of leads. The word stays in the view, for the screen."""
+    with ns.admin_engine.begin() as c:
+        _lead(c, ns.org_a, "Webinar")
+    group = await _make(ns, "Web", ["Web form", "Landing page"])
+    view = await _save_view(ns, "Web")
+    await _delete(ns, group)
+    assert await _opened(ns, view) == 0
+    assert await _kept(ns, view) == [f"group:{group}:Web"]
+    # A new group with the old name is another group.
+    await _make(ns, "Web", ["Webinar"])
+    assert await _opened(ns, view) == 0
+    newer = next(g["id"] for g in (await _ok(ns, _admin(ns.org_a), "GET", PATH))["groups"])
+    await _delete(ns, newer)
+    # The Undo brings the group back with its id, so the view counts it again.
+    back = await _restore(ns, group)
+    assert [(g["id"], g["label"], g["state"]) for g in back["groups"]] == [
+        (group, "Web", "approved")]
+    assert await _opened(ns, view) == 11
+    assert (await _logged(ns))[0] == 'Brought back the group "Web" of Lead source'
+    # A group that waits for an admin again counts nothing.
+    await _patch(ns, group, {"state": "proposed"})
+    assert await _opened(ns, view) == 0
+    # The id of a group of another company, or of nothing, counts nothing.
+    theirs = await _make(ns, "Web", ["Web form"], ns.org_b)
+    for wrong in (theirs, str(uuid.uuid4())):
+        assert await _listed(ns, f"custom.lead_source=group:{wrong}:Web") == 0
+
+
+async def test_a_view_saved_before_the_group_keeps_its_value(ns) -> None:
+    with ns.admin_engine.begin() as c:
+        _lead(c, ns.org_a, "Webinar")
+    view = await _save_view(ns, "webinar")
+    assert await _kept(ns, view) == ["value:webinar"]
+    assert await _opened(ns, view) == 1
+    # A group takes the same name, and it holds one more source.
+    group = await _make(ns, "Webinar", ["Landing page"])
+    assert await _listed(ns, "custom.lead_source=Webinar") == 4
+    assert await _opened(ns, view) == 1
+    # A group takes the value in, under another name.
+    await _patch(ns, group, {"label": "Online"})
+    assert await _opened(ns, view) == 1
+    await _delete(ns, group)
+    assert await _opened(ns, view) == 1
+    # A value with a comma, and one that no lead holds.
+    assert await _opened(ns, await _save_view(ns, "Expo, hall 2")) == 2
+    assert await _opened(ns, await _save_view(ns, "Billboard")) == 0
+
+
+async def test_a_deleted_group_comes_back_once_and_only_for_an_admin(ns) -> None:
+    group = await _make(ns, "Online", ["Web form"])
+    await _delete(ns, group)
+    path = f"{PATH}/{group}/restore"
+    assert (await _call(ns, _member(ns.org_a), "POST", path)).status_code == 403
+    # The other company has no such group, and it brings none back.
+    assert (await _call(ns, _admin(ns.org_b), "POST", path)).status_code == 404
+    assert await _state(ns) == {}
+    await _restore(ns, group)
+    logged = await _logged(ns)
+    # A second press finds the group there, and it writes nothing.
+    await _restore(ns, group)
+    assert await _logged(ns) == logged and set(await _state(ns)) == {"Online"}
+    await _restore(ns, str(uuid.uuid4()), 404)
+    await _ok(ns, _admin(ns.org_a), "POST", f"{PATH}/not-an-id/restore", status=422)
+    # A value that another group took since is refused, and nothing comes back.
+    await _delete(ns, group)
+    await _make(ns, "Forms", ["Web form"])
+    assert (await _restore(ns, group, 409))["detail"]["code"] == "value_in_group"
+    assert set(await _state(ns)) == {"Forms"}
+
+
+# ── 2c. The answer of the chat ──────────────────────────────────────────────
 
 
 async def test_the_chat_answers_with_the_count_of_the_group(ns, monkeypatch) -> None:
@@ -304,6 +461,17 @@ async def test_the_chat_answers_with_the_count_of_the_group(ns, monkeypatch) -> 
         one = await crm_tools.crm_aggregate("leads", custom={"lead_source": "online"})
         assert one.splitlines()[0] == "Leads, count: 11."
         assert "Filters: lead_source is online (counted «Web form», «Landing page», " in one
+    # A list of the leads names the counted values too, also when it is empty.
+    found = await crm_tools.crm_list_records("leads", custom={"lead_source": "online"})
+    assert found.splitlines()[0] == "Leads: 11 match, page 1."
+    assert found.splitlines()[1].startswith(
+        "Filters: lead_source is online (counted «Web form», «Landing page», ")
+    none = await crm_tools.crm_list_records("leads", custom={"lead_source": "onl"})
+    assert none.splitlines()[:2] == [
+        "No leads match these filters.",
+        "Filters: lead_source is onl (no stored value matches)."]
+    plain = await crm_tools.crm_list_records("leads", q="zzzz")
+    assert plain == "No leads match these filters."
     rows = await crm_tools.crm_aggregate("leads", group_field="lead_source")
     assert {"- «Online»: 11", "- «Expo, hall 2»: 2", "- (none): 3"} <= set(rows.splitlines())
     assert "Groups that a CRM admin approved: «Online» counts «Web form», «Landing page»" in rows
@@ -442,6 +610,66 @@ async def test_a_company_never_reads_or_changes_a_group_of_another(ns, app_engin
 # ── 5. One value, one group ─────────────────────────────────────────────────
 
 
+@pytest.mark.parametrize("second", ["create", "change", "undo"])
+async def test_two_writes_of_one_value_at_the_same_time(ns, second) -> None:
+    """The first write holds the lock and is not saved yet. The second one
+    waits, then reads the new group and gets the plain refusal. Without the
+    lock it reads no group, and the primary key answers with a 500."""
+    from gateway.crm_sync import value_groups as vg
+    from gateway.routes.crm import value_groups as routes
+
+    admin = _admin(ns.org_a)
+    field = vg.FIELDS[("leads", "lead_source")]
+    if second != "create":
+        other = await _make(ns, "Forms", [] if second == "change" else ["Web form"])
+    if second == "undo":
+        await _delete(ns, other)
+    held, go = asyncio.Event(), asyncio.Event()
+
+    async def first(db: Any) -> None:
+        await routes._lock(db)
+        await routes._create(
+            db, admin, field, routes._made("Online", {"webform": "Web form"}, vg.APPROVED),
+            via="ui")
+        held.set()
+        await go.wait()
+
+    async def press() -> Any:
+        if second == "create":
+            return await _call(ns, admin, "POST", PATH,
+                               {**FIELD, "label": "Forms", "values": ["web FORM"]})
+        if second == "change":
+            return await _call(ns, admin, "PATCH", f"{PATH}/{other}", {"add": ["web FORM"]})
+        return await _call(ns, admin, "POST", f"{PATH}/{other}/restore")
+
+    one = asyncio.create_task(_in_org(ns, ns.org_a, first))
+    await asyncio.wait_for(held.wait(), 30)
+    two = asyncio.create_task(press())
+    try:
+        await asyncio.sleep(1)
+        assert not two.done(), "the second write did not wait"
+    finally:
+        go.set()
+        await asyncio.wait_for(one, 30)
+        got = await asyncio.wait_for(two, 30)
+    assert got.status_code == 409, got.text
+    assert got.json()["detail"]["code"] == "value_in_group"
+    state = await _state(ns)
+    assert state.pop("Online") == {"Web form": 8}
+    assert state == ({"Forms": {}} if second == "change" else {})
+
+
+async def test_two_presses_at_the_same_time_make_one_group(ns) -> None:
+    async def press(label: str) -> Any:
+        return await _call(ns, _admin(ns.org_a), "POST", PATH,
+                           {**FIELD, "label": label, "values": ["Web form"]})
+
+    got = await asyncio.gather(*(press(f"Online {i}") for i in range(4)))
+    assert sorted(r.status_code for r in got) == [201, 409, 409, 409]
+    assert {r.json()["detail"]["code"] for r in got if r.status_code == 409} == {"value_in_group"}
+    assert list((await _state(ns)).values()) == [{"Web form": 8}]
+
+
 async def test_a_value_in_two_groups_is_refused(ns) -> None:
     await _make(ns, "Online", ["Web form"])
     admin = _admin(ns.org_a)
@@ -567,6 +795,7 @@ async def test_with_the_flag_off_each_answer_is_the_one_of_main(ns, monkeypatch)
     for method, path, body in (
         ("GET", PATH, None), ("POST", PATH, {"bad": 1}), ("POST", f"{PATH}/suggest", {}),
         ("PATCH", f"{PATH}/{group}", {}), ("DELETE", f"{PATH}/{group}", None),
+        ("POST", f"{PATH}/{group}/restore", None),
     ):
         for user in (member, admin):
             got = await _call(ns, user, method, path, body)
@@ -583,6 +812,40 @@ async def test_with_the_flag_off_each_answer_is_the_one_of_main(ns, monkeypatch)
     assert await _ok(ns, member, "GET", "/crm/fields/leads?groups=1") == plain
     by_source = await _total(ns, "group_by=source")
     assert not {"source_field", "value_groups", "matched"} & set(by_source)
+
+
+@pytest.mark.parametrize("word", ["Online", "Web form", "group"])
+async def test_with_the_flag_off_a_lead_source_filter_is_the_one_of_main(
+        ns, monkeypatch, word) -> None:
+    """Each way that the filter can come in: the key of a link
+    (``cf.lead_source``), the key of the wire, and a saved view."""
+    group = await _make(ns, "Online", ["Web form"])
+    if word == "group":
+        word = f"group:{group}:Online"
+    view = await _save_view(ns, word)
+    kept = await _kept(ns, view)
+    monkeypatch.setattr(get_settings(), "crm_value_groups_orgs", "", raising=False)
+    member = _member(ns.org_a)
+    asked = quote(word)
+    whole = sum(SEEDS.values())
+    # `cf.` is a key of the page. The server of main does not know it, so the
+    # answer is the one with no such key, and it counts every lead.
+    for query in (f"cf.lead_source={asked}", f"cf.lead_source.in={asked}"):
+        for path in ("/crm/leads?page_size=100&", "/crm/aggregate?entity=leads&"):
+            same = await _ok(ns, member, "GET", path.rstrip("&"))
+            assert same["total"] == whole
+            assert await _ok(ns, member, "GET", f"{path}{query}") == same
+        assert await _exported(ns, query) == whole
+    # The key of the wire is no field of a lead, whatever the word is.
+    for key in ("custom.lead_source", "custom.lead_source.in"):
+        for path in ("/crm/leads?", "/crm/aggregate?entity=leads&", "/crm/export/leads.csv?"):
+            got = await _ok(ns, member, "GET", f"{path}{key}={asked}", status=422)
+            assert got["detail"] == f"'{key[len('custom.'):]}' is not a custom field of leads."
+    # A saved view stays as it is, and a save keeps the word that it was sent.
+    assert await _kept(ns, view) == kept
+    assert await _kept(ns, await _save_view(ns, word)) == [word]
+    # With no filter, no answer names a counted value.
+    assert set(await _ok(ns, member, "GET", "/crm/leads")) == {"rows", "total"}
 
 
 async def test_the_old_code_works_on_the_new_schema(ns) -> None:
@@ -606,6 +869,7 @@ async def test_a_member_reads_the_approved_groups_and_changes_none(ns) -> None:
     for method, path, body in (
         ("POST", PATH, {**FIELD, "label": "X"}), ("POST", f"{PATH}/suggest", FIELD),
         ("PATCH", f"{PATH}/{group}", {"label": "X"}), ("DELETE", f"{PATH}/{group}", None),
+        ("POST", f"{PATH}/{group}/restore", None),
     ):
         got = await _call(ns, member, method, path, body)
         assert got.status_code == 403, (method, path, got.text)
@@ -683,6 +947,7 @@ def router_fake(ns, monkeypatch):
 
     monkeypatch.setattr(note_labels, "_member_left", stays)
     monkeypatch.setattr(map_pipeline, "reserve_requests", room)
+    monkeypatch.setattr(df, "cooling", lambda _feature=None: False)
 
     def use(fake: FakeRouter) -> FakeRouter:
         monkeypatch.setattr(df, "ask", fake)
@@ -732,6 +997,78 @@ async def test_a_suggestion_that_does_not_come_saves_nothing(
     assert await _state(ns) == {} and await _logged(ns) == []
 
 
+async def test_a_cool_down_spends_no_count_of_the_day(ns, router_fake, monkeypatch) -> None:
+    """A press that sends no request costs nothing. A press that sends one
+    counts on the key of this feature, and never on the key of the mapping
+    pipeline."""
+    from gateway import decide_features as df
+    from gateway.crm_sync import map_pipeline
+    from gateway.routes.crm import value_groups as routes
+
+    fake = router_fake(FakeRouter())
+    spent: list[tuple[str, int, int]] = []
+    room = True
+
+    async def reserve(org: str, _day: str, count: int, cap: int = 40, *,
+                      namespace: str = map_pipeline.NAMESPACE) -> bool:
+        assert org == ns.org_a
+        spent.append((namespace, count, cap))
+        return room
+
+    monkeypatch.setattr(map_pipeline, "reserve_requests", reserve)
+    cold: list[str] = []
+    monkeypatch.setattr(df, "cooling", lambda feature=None: not cold.append(feature))
+    admin = _admin(ns.org_a)
+    for _ in range(3):
+        got = await _ok(ns, admin, "POST", f"{PATH}/suggest", FIELD, 402)
+        assert got["detail"]["code"] == "suggest_no_credits"
+    assert (spent, fake.requests, cold) == ([], [], [routes.FEATURE] * 3)
+    monkeypatch.setattr(df, "cooling", lambda _feature=None: False)
+    await _ok(ns, admin, "POST", f"{PATH}/suggest", FIELD)
+    assert spent == [("crm_value_groups", 1, routes.DAILY_REQUESTS)]
+    assert routes.DAILY_REQUESTS < map_pipeline.DAILY_REQUESTS
+    # At the cap nothing goes out, and the admin reads why.
+    room = False
+    got = await _ok(ns, admin, "POST", f"{PATH}/suggest", FIELD, 429)
+    assert got["detail"]["code"] == "suggest_day_cap" and len(fake.requests) == 1
+
+
+async def test_a_dismissed_suggestion_is_not_made_again(ns, router_fake) -> None:
+    fake = router_fake(FakeRouter(_same("Web form", "Landing page")))
+    admin = _admin(ns.org_a)
+
+    async def suggest() -> list[str]:
+        body = await _ok(ns, admin, "POST", f"{PATH}/suggest", FIELD)
+        return [g["id"] for g in body["groups"]]
+
+    (group,) = await suggest()
+    await _delete(ns, group)
+    for _ in range(2):
+        assert await suggest() == []
+    # The other company dismissed nothing, so it still gets its suggestion.
+    with ns.admin_engine.begin() as c:
+        _lead(c, ns.org_b, "Landing page")
+    theirs = await _ok(ns, _admin(ns.org_b), "POST", f"{PATH}/suggest", FIELD)
+    assert len(theirs["groups"]) == 1
+    # One more value makes it another suggestion.
+    fake.choose = _same("Web form", "Landing page", "Expo, hall 2")
+    (wider,) = await suggest()
+    assert wider != group
+    await _delete(ns, wider)
+    # The Undo of a dismissal takes it out of the memory.
+    await _restore(ns, group)
+    await _patch(ns, group, {"state": "approved"})
+    fake.choose = _same("Web form", "Landing page")
+    # A group that an admin used and then deleted was not dismissed. Its
+    # values are in the wider one, so only that memory has to go too.
+    await _delete(ns, group)
+    assert await suggest() == []
+    await _restore(ns, wider)
+    await _patch(ns, wider, {"state": "approved"})
+    await _delete(ns, wider)
+    assert len(await suggest()) == 1
+
+
 async def test_suggest_is_off_until_the_owner_turns_the_feature_on(ns, router_fake,
                                                                    monkeypatch) -> None:
     fake = router_fake(FakeRouter())
@@ -770,7 +1107,6 @@ async def test_the_words_of_a_stranger_stay_data(ns, router_fake) -> None:
     assert "\n" not in label and len(label) <= 80
     # The raw value still works as a filter, so the screen can link to it.
     raw = next(g["key"] for g in grouped["groups"] if "Ignore" in g["label"])
-    from urllib.parse import quote
     assert await _listed(ns, f"custom.lead_source={quote(raw)}") == 1
 
 

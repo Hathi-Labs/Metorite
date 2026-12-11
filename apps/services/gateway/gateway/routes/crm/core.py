@@ -66,7 +66,7 @@ from gateway.db import get_db as _get_db  # noqa: F401
 from gateway.db import tenant_session as _tenant_session  # noqa: F401
 from gateway.routes.crm.access import require_crm_access
 from gateway.routes.crm.flags import require_crm_enabled
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import text
 
 _log = get_logger("gateway.crm")
@@ -455,6 +455,10 @@ class ListResponse(BaseModel):
 
     rows: list[dict]
     total: int
+    #: CRX 2b (task 6056): the key of a filter on a value group or on one value
+    #: of it → the stored values that it counted. Absent without such a filter.
+    matched: dict[str, list[str]] | None = Field(
+        default=None, exclude_if=lambda value: value is None)
 
 
 # ── Entity registry ─────────────────────────────────────────────────────────

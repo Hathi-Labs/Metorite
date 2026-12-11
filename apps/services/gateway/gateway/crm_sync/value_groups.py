@@ -18,9 +18,15 @@ different words are never one value before an admin says so.
 one row: the row of its approved group, or a row of its own. The grouping shows
 these rows, and :func:`counted` gives a filter the values of these same rows.
 So the same question gives the same count, as a filter and as a group, and no
-value is counted twice. The rule of a short form (§18.16.6) only reads the
-word that a person asked: it picks one row, and it never moves a value into
-another one. A person who asks for one value of a group gets that value.
+value is counted twice. A person who asks for one value of a group gets that
+value. The rule of a short form (§18.16.6) reads the word of a total only, and
+it picks one row. A list never uses it, because a list is a set of records.
+
+**A saved filter keeps its meaning.** A screen and a saved view hold a token,
+never a name alone: :func:`group_token` names a group by its id, and
+:func:`value_token` names one value. So a rename changes no saved filter. A
+group that is gone counts nothing, and its token still holds its last name. A
+plain word is what a person types: it reads as a name, then as a value.
 
 **The name of a group.** A value that equals the name of an approved group is
 in that group, unless another group holds it. So a row never has the name of
@@ -33,6 +39,7 @@ it is bound in SQL, it is never part of an instruction to a model, and
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -51,6 +58,13 @@ SUGGEST_VALUES = 40
 
 PROPOSED = "proposed"
 APPROVED = "approved"
+
+#: The token of a group: ``group:<id>:<name>``. The name is for a person.
+GROUP_TOKEN = re.compile(r"group:([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}):(.*)", re.S)
+#: The start of the token of one value: ``value:<value>``.
+VALUE_TOKEN = "value:"
+#: The longest token. A saved view takes no longer filter value.
+TOKEN_MAX = 200
 
 
 @dataclass(frozen=True)
@@ -134,19 +148,53 @@ def rows_of(distinct: Iterable[tuple[str, int]], groups: Iterable[Group]) -> lis
     return list(rows.values())
 
 
-def counted(asked: str, rows: Sequence[Row]) -> list[str]:
-    """The stored values that a filter on *asked* counts, the most records
-    first: each value of the group of that name, else each spelling of that
-    value, else the one row that *asked* is a short form of. With none, the
-    list is empty."""
+def _word(name: str) -> str:
+    """A name as a token holds it. A list of values splits at a comma, and the
+    key of a value reads each mark as a space, so a comma goes as a space."""
+    return " ".join(shown(name, 10_000).replace(",", " ").split())
+
+
+def group_token(group: Group) -> str:
+    return f"group:{group.id}:{_word(group.label)}"
+
+
+def value_token(value: str) -> str:
+    return f"{VALUE_TOKEN}{_word(value)}"
+
+
+def pinned(asked: str, rows: Sequence[Row]) -> str:
+    """A word of a filter as the token of what it means today, for a saved
+    view. A token stays as it is, and so does a word that names nothing."""
+    if GROUP_TOKEN.fullmatch(asked) or asked.startswith(VALUE_TOKEN):
+        return asked
     key = value_key(asked)
+    group = next((row.group for row in rows
+                  if row.group is not None and row.group.label_norm == key), None)
+    token = group_token(group) if group is not None else value_token(asked)
+    return token if key and len(token) <= TOKEN_MAX else asked
+
+
+def counted(asked: str, rows: Sequence[Row], *, loose: bool = False) -> list[str]:
+    """The stored values that a filter on *asked* counts, the most records
+    first. A token counts its group or its value, and nothing else. A plain
+    word counts each value of the group of that name, else each spelling of
+    that value. With none, the list is empty.
+
+    *loose* is for a total: there a word may be a short form of one row."""
+    token = GROUP_TOKEN.fullmatch(asked)
+    if token is not None:
+        return [v for row in rows if row.group is not None and row.group.id == token[1]
+                for v, _n in row.values]
+    one_value = asked.startswith(VALUE_TOKEN)
+    key = value_key(asked.removeprefix(VALUE_TOKEN))
     if not key:
         return []
-    for row in rows:
-        if row.group is not None and row.group.label_norm == key:
-            return [v for v, _n in row.values]
+    if not one_value:
+        for row in rows:
+            if row.group is not None and row.group.label_norm == key:
+                return [v for v, _n in row.values]
     same = [v for row in rows for v, _n in row.values if value_key(v) == key]
-    if same:
+    if same or one_value or not loose:
         return same
     name = stands_for(asked, [row.name for row in rows if row.values])
     return [v for row in rows if row.name == name for v, _n in row.values]
@@ -154,17 +202,22 @@ def counted(asked: str, rows: Sequence[Row]) -> list[str]:
 
 def suggestions(
     found: Iterable[tuple[str, Sequence[str]]], *, values: Iterable[str],
-    groups: Iterable[Group],
+    groups: Iterable[Group], dismissed: Iterable[Iterable[str]] = (),
 ) -> list[tuple[str, list[str]]]:
     """The groups of an answer that may be saved as suggestions.
 
     The answer is data, never an instruction. This drops a name that is empty,
     too long or taken, a value that the field does not hold, a value that a
     group holds already, and a value that two groups of the answer name. A
-    group with fewer than two values left says nothing, so it drops too."""
+    group with fewer than two values left says nothing, so it drops too.
+
+    *dismissed* holds the values of each suggestion that an admin dismissed. A
+    group of the same values, or of some of them, is not suggested again. A
+    group with one more value is a new suggestion."""
     groups = list(groups)
     taken = set(owners(groups))
     real = {value_key(v): v for v in values}
+    refused = [frozenset(value_key(v) for v in names) for names in dismissed]
     found = [(shown(label, 10_000), list(dict.fromkeys(value_key(v) for v in names)))
              for label, names in found]
     named: dict[str, int] = {}
@@ -179,6 +232,8 @@ def suggestions(
         name = value_key(label)
         if len(kept) < 2 or not name or len(label) > LABEL_MAX or name in labels:
             continue
+        if any(refusal.issuperset(kept) for refusal in refused):
+            continue
         if name in real and name not in kept:
             continue  # the name is a value that the answer left out of the group
         if len(groups) + len(out) >= GROUPS_MAX:
@@ -192,18 +247,24 @@ __all__ = [
     "APPROVED",
     "FIELDS",
     "GROUPS_MAX",
+    "GROUP_TOKEN",
     "LABEL_MAX",
     "MEMBERS_MAX",
     "PROPOSED",
     "SUGGEST_VALUES",
+    "TOKEN_MAX",
     "VALUE_MAX",
+    "VALUE_TOKEN",
     "Group",
     "GroupField",
     "Row",
     "approved",
     "counted",
+    "group_token",
     "owners",
+    "pinned",
     "rows_of",
     "shown",
     "suggestions",
+    "value_token",
 ]

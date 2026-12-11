@@ -103,8 +103,10 @@ def test_a_filter_counts_the_rows_that_the_grouping_shows() -> None:
         assert sorted(vg.counted(row.name, rows)) == sorted(v for v, _n in row.values)
     assert vg.counted("ONLINE", rows) == ["Web form", "Landing page", "web FORM"]
     assert vg.counted("web-form", rows) == ["Web form", "web FORM"]
-    assert vg.counted("onl", rows) == vg.counted("Online", rows)
     assert vg.counted("Billboard", rows) == []
+    # A short form counts in a total only (`loose`). A list never widens a word.
+    assert vg.counted("onl", rows, loose=True) == vg.counted("Online", rows)
+    assert vg.counted("onl", rows) == []
     # A short form never moves a stored value: "Expo" is no "Expo hall".
     both = vg.rows_of([("Expo", 2), ("Expo hall", 1)], [])
     assert vg.counted("Expo hall", both) == ["Expo hall"]
@@ -118,6 +120,59 @@ def test_the_name_of_a_group_is_a_value_of_it() -> None:
     two = vg.rows_of([("Online", 4), ("Landing page", 3)],
                      [group("Online", "Landing page"), group("Digital", "Online")])
     assert _named(two) == {"Online": 3, "Digital": 4}
+
+
+G1 = "0f5b6b52-8a35-4b0b-9a3a-5d2f7a3f9c01"
+G2 = "0f5b6b52-8a35-4b0b-9a3a-5d2f7a3f9c02"
+
+
+def test_a_token_counts_its_group_or_its_value_and_nothing_else() -> None:
+    web = group("Web", "Web form", "Landing page", gid=G1)
+    distinct = [("Web form", 4), ("web FORM", 1), ("Landing page", 3), ("Webinar", 2)]
+    token, value = vg.group_token(web), vg.value_token("Web form")
+    assert (token, value) == (f"group:{G1}:Web", "value:Web form")
+    three = ["Web form", "Landing page", "web FORM"]
+    # The name of the group changes, and the token still counts the group.
+    for label in ("Web", "Online", "Webinars"):
+        rows = vg.rows_of(distinct, [group(label, "Web form", "Landing page", gid=G1)])
+        for loose in (False, True):
+            assert vg.counted(token, rows, loose=loose) == three, label
+            assert vg.counted(value, rows, loose=loose) == ["Web form", "web FORM"]
+    # The group is gone, or another group has its name: the token counts nothing.
+    for groups in ([], [group("Web", "Webinar", gid=G2)]):
+        rows = vg.rows_of(distinct, groups)
+        assert vg.counted(token, rows, loose=True) == []
+    # The token of a value is never a group of that name, and no short form.
+    rows = vg.rows_of(distinct, [group("Webinar", "Landing page", gid=G2)])
+    assert vg.counted("Webinar", rows) == ["Landing page", "Webinar"]
+    assert vg.counted("value:WEBINAR", rows, loose=True) == ["Webinar"]
+    assert vg.counted("value:Landing", rows, loose=True) == []
+    for empty in ("value:", "value: ", "group:", f"group:{G2}", "group:x:Web"):
+        assert vg.counted(empty, rows) == []
+
+
+@pytest.mark.parametrize("name", ["Expo, hall 2", "a,,b", " Web\nform ", "सेल्स, फॉर्म"])
+def test_a_token_holds_no_comma_and_still_names_its_value(name: str) -> None:
+    """A list of filter values splits at a comma."""
+    token = vg.value_token(name)
+    assert "," not in token and "\n" not in token
+    assert vg.counted(token, vg.rows_of([(name, 1), ("Other", 1)], [])) == [name]
+
+
+def test_a_saved_word_becomes_the_token_of_what_it_means() -> None:
+    web = group("Web, online", "Web form", gid=G1)
+    rows = vg.rows_of([("Web form", 4), ("Referral", 1)], [web])
+    assert vg.pinned("web online", rows) == f"group:{G1}:Web online"
+    assert vg.pinned("REFERRAL", rows) == "value:REFERRAL"
+    assert vg.pinned("Web form", rows) == "value:Web form"
+    assert vg.pinned("Billboard", rows) == "value:Billboard"
+    # A short form is a word of a total, so a save does not read it as a group.
+    assert vg.pinned("Ref", rows) == "value:Ref"
+    # A token stays, a blank stays, and a word that is too long for a view stays.
+    long = "x" * 200
+    for same in (f"group:{G2}:Gone", "value:Referral", "  ", long):
+        assert vg.pinned(same, rows) == same
+    assert len(vg.pinned("x" * 194, rows)) == vg.TOKEN_MAX
 
 
 def test_a_proposed_group_is_no_approved_one() -> None:
@@ -184,6 +239,22 @@ def test_an_answer_never_touches_a_group_that_stands() -> None:
     assert _clean([("online", ["Landing page", "Trade show"])], stands) == []
     full = [group(f"g{i}") for i in range(vg.GROUPS_MAX)]
     assert _clean([("New", ["Web form", "Landing page"])], full) == []
+
+
+def test_a_dismissed_suggestion_does_not_come_back() -> None:
+    def left(*names: str, dismissed: list[list[str]]) -> int:
+        return len(vg.suggestions(
+            [("New", list(names))], groups=[], dismissed=dismissed,
+            values=("Web form", "Landing page", "Expo", "Trade show")))
+
+    pair = ("Web form", "Landing page")
+    assert left(*pair, dismissed=[]) == left(*pair, dismissed=[[]]) == 1
+    # The same values, in another spelling or with one less.
+    assert left(*pair, dismissed=[["web FORM", "LandingPage"]]) == 0
+    assert left(*pair, dismissed=[["Expo"], ["Web form", "Landing page", "Expo"]]) == 0
+    # Another value makes another suggestion.
+    assert left(*pair, "Expo", dismissed=[list(pair)]) == 1
+    assert left(*pair, dismissed=[["Web form", "Expo"], ["Landing page", "Expo"]]) == 1
 
 
 def test_a_question_holds_no_word_of_a_value() -> None:
@@ -265,12 +336,75 @@ async def test_off_the_flag_no_reader_runs_a_statement(monkeypatch) -> None:
     assert await routes.list_filters(Db(), LEADS, pairs, set()) == (list(pairs), [], {})
     assert await routes.group_labels(Db(), "leads") == []
     assert routes.field_of("leads", "lead_source") is None
+    view = {"q": "x", "custom": {"lead_source": ["Online"], "region": ["South"]}}
+    assert await routes.pin_filters(Db(), "leads", view) is view
     # On, only the lead source of a lead is a group field.
     monkeypatch.setattr(routes.flags, "value_groups_allowed", lambda _org: True)
     assert await routes.list_filters(Db(), DEALS, pairs, set()) == (list(pairs), [], {})
     assert await routes.list_filters(Db(), LEADS, pairs[1:2], set()) == ([pairs[1]], [], {})
     # A custom field with that key is the field of before.
     assert await routes.list_filters(Db(), LEADS, pairs, {"lead_source"}) == (list(pairs), [], {})
+    for slug, filters in (("deals", view), ("module:Expenses", view), ("leads", {}),
+                          ("leads", {"custom": None}), ("leads", {"custom": {"region": ["S"]}})):
+        assert await routes.pin_filters(Db(), slug, filters) is filters
+
+
+async def test_a_word_is_a_short_form_in_a_total_only(monkeypatch) -> None:
+    from gateway.routes.crm.core import LEADS
+
+    async def rows(*_a: Any, **_k: Any) -> list[vg.Row]:
+        return vg.rows_of([("Web form", 4)], [group("Online", "Web form")])
+
+    monkeypatch.setattr(routes.flags, "value_groups_allowed", lambda _org: True)
+    monkeypatch.setattr(routes, "_rows", rows)
+
+    async def counted() -> list[str]:
+        _left, _clauses, bound = await routes.list_filters(
+            None, LEADS, (("lead_source", "onl"),), set())
+        return bound["vg_lead_source"]
+
+    assert await counted() == []
+    with routes.short_forms():
+        assert await counted() == ["Web form"]
+    assert await counted() == []
+    with pytest.raises(RuntimeError), routes.short_forms():
+        raise RuntimeError
+    assert await counted() == []
+    # The one caller is the total.
+    callers = {p.name for p in (ROOT / "apps/services/gateway/gateway").rglob("*.py")
+               if "with short_forms()" in p.read_text(encoding="utf-8")}
+    assert callers == {"aggregate.py"}
+
+
+async def test_an_overlaid_leads_module_offers_no_lead_source(monkeypatch) -> None:
+    """A Zoho module stands in for the leads. A total reads the module, and
+    its answer to the field is a 422, so the field list does not offer it."""
+    from gateway.routes.crm import aggregate, overlay
+    from gateway.routes.crm.core import LEADS
+
+    asked: list[Any] = []
+    stands: Any = None
+
+    async def overlay_of(_db: Any, _org: Any, slot: Any) -> Any:
+        asked.append(slot)
+        return stands
+
+    async def groups(*_a: Any, **_k: Any) -> list[vg.Group]:
+        return [group("Online", "Web form"), group("Shows", "Expo", state=vg.PROPOSED)]
+
+    monkeypatch.setattr(overlay, "overlay_of", overlay_of)
+    monkeypatch.setattr(routes, "read_groups", groups)
+    monkeypatch.setattr(routes.flags, "value_groups_allowed", lambda _org: True)
+    assert [(f.key, f.names) for f in await routes.group_labels(None, "leads")] == [
+        ("lead_source", ["Online"])]
+    assert asked == ["lead"]
+    stands = SimpleNamespace(module="Leads_2")
+    assert await routes.group_labels(None, "leads") == []
+    # The line of a group by how a lead was made points at the field, so it goes too.
+    assert aggregate._source_field(LEADS, "source") == "lead_source"
+    source = (ROOT / "apps/services/gateway/gateway/routes/crm/aggregate.py").read_text(
+        encoding="utf-8")
+    assert "_source_field(None if read.overlay else found, group_by)" in source
 
 
 def test_no_reader_calls_a_model() -> None:
@@ -286,6 +420,29 @@ def test_no_reader_calls_a_model() -> None:
     pure = (ROOT / "apps/services/gateway/gateway/crm_sync/value_groups.py").read_text(
         encoding="utf-8")
     assert "acb_llm" not in pure and "execute(" not in pure
+
+
+async def test_the_payer_of_the_mapping_pipeline_keeps_its_count(monkeypatch) -> None:
+    """The two new words of ``_Payer`` change no caller of before."""
+    from gateway.crm_sync import map_pipeline as mp
+    from gateway.crm_sync import note_labels
+
+    spent: list[Any] = []
+
+    async def reserve(_org: str, _day: str, count: int, cap: int, *, namespace: str) -> bool:
+        spent.append((namespace, count, cap))
+        return False
+
+    async def stays(*_a: Any) -> None:
+        return None
+
+    monkeypatch.setattr(mp, "reserve_requests", reserve)
+    monkeypatch.setattr(note_labels, "_member_left", stays)
+    for more in ({}, {"namespace": routes.NAMESPACE, "cap": routes.DAILY_REQUESTS}):
+        with pytest.raises(mp.Stop) as stop:
+            await mp._Payer(ORG, "a@x.test", "2026-12-11", lambda: False, **more)("f", [({}, {})])
+        assert stop.value.reason == "daily_cap"
+    assert spent == [(mp.NAMESPACE, 1, mp.DAILY_REQUESTS), ("crm_value_groups", 1, 15)]
 
 
 def test_the_suggestions_start_off() -> None:
@@ -331,6 +488,52 @@ async def test_the_chat_names_each_value_that_it_counted(monkeypatch) -> None:
     some = crm_tools.filters_line({"custom.lead_source.in": "A,B"},
                                   {"matched": {"lead_source": ["a", "b"]}})
     assert some == "Filters: lead_source is one of A,B (counted «a» and «b»)."
+    # A filter of a saved view holds an id. The line holds the name only.
+    token = crm_tools.filters_line(
+        {"custom.lead_source.in": f"group:{G1}:Online,value:Expo hall 2"},
+        {"matched": {"lead_source": ["a"]}})
+    assert token == "Filters: lead_source is one of Online,Expo hall 2 (counted «a»)."
+
+
+async def test_the_chat_names_the_counted_values_of_a_list(monkeypatch) -> None:
+    """"Leads: 12 match" alone does not say what was counted."""
+    async def get(path: str, _params: Any = None, **_k: Any) -> Any:
+        return answer if path == "/crm/leads" else None
+
+    monkeypatch.setattr(crm_tools, "_get", get)
+    answer = {"rows": [{"id": "1", "lead_name": "Asha"}], "total": 12,
+              "matched": {"lead_source": ["Web form", "Landing page"]}}
+    out = (await crm_tools.crm_list_records("leads", custom={"lead_source": "Online"})).splitlines()
+    assert out[:2] == ["Leads: 12 match, page 1.",
+                       "Filters: lead_source is Online (counted «Web form» and «Landing page»)."]
+    assert "Asha" in out[2]
+    answer = {"rows": [], "total": 0, "matched": {"lead_source": []}}
+    assert await crm_tools.crm_list_records("leads", custom={"lead_source": "Online"}) == (
+        "No leads match these filters.\n"
+        "Filters: lead_source is Online (no stored value matches).")
+    # With no such filter, each line is the one of main.
+    answer = {"rows": [{"id": "1", "lead_name": "Asha"}], "total": 1}
+    out = (await crm_tools.crm_list_records("leads", custom={"region": "South"})).splitlines()
+    assert out[0] == "Leads: 1 match, page 1." and "Asha" in out[1]
+    answer = {"rows": [], "total": 0}
+    assert await crm_tools.crm_list_records("leads", custom={"region": "S"}) == (
+        "No leads match these filters.")
+
+
+def test_the_lines_of_the_counted_values_are_short() -> None:
+    values = [f"v{i}" for i in range(100)]
+    line = crm_tools.filters_line({"custom.lead_source": "Online"},
+                                  {"matched": {"lead_source": values}})
+    assert "(counted «v0», «v1», " in line and line.endswith("«v11» and 88 more).")
+    assert "«v12»" not in line
+    many = crm_tools.value_groups_line({"value_groups": {f"g{i}": values for i in range(50)}})
+    assert many.count(" counts ") == 10 and many.count(" and 88 more") == 10
+    assert "«g9» counts" in many and "«g10»" not in many
+    assert many.endswith("; and 40 more.") and len(many) < 2_000
+    # At the limit, no "and 0 more".
+    edge = crm_tools.value_groups_line({"value_groups": {
+        f"g{i}": values[:12] for i in range(10)}})
+    assert "more" not in edge and "«v10» and «v11»" in edge
 
 
 async def test_the_chat_names_the_values_of_each_group(monkeypatch) -> None:
@@ -425,6 +628,7 @@ def test_the_chat_gets_no_new_tool() -> None:
     for method, path in (("GET", "/crm/value-groups"), ("POST", "/crm/value-groups"),
                          ("POST", "/crm/value-groups/suggest"),
                          ("PATCH", "/crm/value-groups/{group_id}"),
-                         ("DELETE", "/crm/value-groups/{group_id}")):
+                         ("DELETE", "/crm/value-groups/{group_id}"),
+                         ("POST", "/crm/value-groups/{group_id}/restore")):
         row = base.route_for(CRM, method, path)
         assert row is not None and row.tool == "" and row.reason, (method, path)
