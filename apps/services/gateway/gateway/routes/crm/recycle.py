@@ -375,9 +375,10 @@ async def _twin(db: Any, entity: Entity, old: dict[str, Any], over: dict[str, An
         over["ext_source"] = over["ext_id"] = None
 
 
-async def _put_record(db: Any, entity: Entity, entry: Any, old: dict[str, Any],
-                      over: dict[str, Any]) -> None:
-    columns, values = await _columns(db, entity.table, set(old) | set(over), {})
+async def _put_record(db: Any, entity: Entity, entry: Any, over: dict[str, Any]) -> None:
+    # Each key, an empty one too: an empty value is not the default of the column.
+    kept = set(from_jsonb(entry.record) or {}) | set(over)
+    columns, values = await _columns(db, entity.table, kept, {})
     await db.execute(text(
         f"INSERT INTO {entity.table} ({columns}) SELECT {values} FROM crm_deleted_records d, "
         f"jsonb_populate_record(NULL::{entity.table}, d.record || CAST(:over AS jsonb)) r "
@@ -539,7 +540,7 @@ async def restore_in(db: Any, entry_id: str, user: UserContext) -> RestoreOut:
     old = {k: v for k, v in (from_jsonb(entry.record) or {}).items() if v is not None}
     said: list[str] = []
     over = await _plan(db, entity, entry, old, who, said)
-    await _put_record(db, entity, entry, old, over)
+    await _put_record(db, entity, entry, over)
     await _put_timeline(db, entity, entry, said)
     await _put_pairs(db, entity, entry, said)
     await _put_links(db, entity, entry, said)

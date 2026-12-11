@@ -298,6 +298,9 @@ def _crm(p: Any, org: str, rng: random.Random) -> dict[str, list[str]]:
         for n, contact in enumerate(rng.sample(ids["contacts"], rng.randint(0, 3))):
             _make(p, org, "crm_deal_contacts", deal_id=deal, contact_id=contact,
                   is_primary=n == 0, role="Buyer")
+    # The touch that a convert copies from the lead to its deal (CRX 2a).
+    _run(p, "UPDATE crm_deals d SET first_touch = l.first_touch FROM crm_leads l "
+            "WHERE l.id = d.lead_id AND d.organization_id = CAST(:o AS uuid)", o=org)
     for lead in ids["leads"]:
         _run(p, "UPDATE crm_leads SET converted_deal_id = CAST(:d AS uuid) WHERE id = "
                 "CAST(:i AS uuid)", d=pick("deals"), i=lead)
@@ -571,12 +574,17 @@ async def test_r8_a_column_that_came_or_went_breaks_no_restore(ns, app_engine) -
     lead = _make(ns, o, "crm_leads")
     _make(ns, o, "crm_activities", lead_id=lead)
     entry = await _delete(ns, o, "leads", lead)
-    _run(ns, "UPDATE crm_deleted_records SET record = (record - 'source' - 'custom' "
-             "- 'latest_touch') || '{\"old_column\": 5}'::jsonb, timeline = jsonb_build_array("
+    # `source` was empty then, and it may not be empty now.
+    _run(ns, "UPDATE crm_deleted_records SET record = (record - 'custom' - 'latest_touch') "
+             "|| '{\"old_column\": 5, \"source\": null}'::jsonb, timeline = jsonb_build_array("
              "(timeline->0) - 'custom' || '{\"old_column\": 5}'::jsonb)")
-    got = await _back(ns, o, entry)
-    row = _row(ns, "crm_leads", lead)
-    assert got["said"] == [] and "old_column" not in row
+    _run(ns, "ALTER TABLE crm_leads ADD COLUMN zz_later TEXT DEFAULT 'x'")
+    try:
+        got = await _back(ns, o, entry)
+        row = _row(ns, "crm_leads", lead)
+    finally:
+        _run(ns, "ALTER TABLE crm_leads DROP COLUMN zz_later")
+    assert got["said"] == [] and "old_column" not in row and row["zz_later"] == "x"
     assert (row["source"], row["custom"], row["latest_touch"]) == ("manual", {}, None)
     assert _run(ns, "SELECT custom FROM crm_activities WHERE lead_id = CAST(:i AS uuid)",
                 i=lead)[0][0] == {}
