@@ -65,6 +65,10 @@ describe("the side panel", () => {
   it("can fold, and keeps the fold in this browser", () => {
     expect(readFolded({ getItem: (k) => (k === FOLD_KEY ? "1" : null) })).toBe(true);
     expect(readFolded({ getItem: () => null })).toBe(false);
+    // CAL-UX-8: with nothing remembered, a narrow window starts folded.
+    expect(readFolded({ getItem: () => null }, 768)).toBe(true);
+    expect(readFolded({ getItem: () => null }, 1024)).toBe(false);
+    expect(readFolded({ getItem: () => "0" }, 768)).toBe(false);
     const src = read("./SidePanel.tsx");
     expect(src).toContain("localStorage.setItem(FOLD_KEY");
     expect(src).toContain('aria-label="Fold the side panel"');

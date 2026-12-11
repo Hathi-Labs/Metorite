@@ -3,7 +3,8 @@
 /**
  * The one side panel of the Calendar (CAL-UX-4): three tabs, To schedule,
  * Reminders and Calendars. It folds to a thin edge, and this browser remembers
- * the fold. Month has no time to place a task in, so it has no To schedule tab.
+ * the fold. With nothing remembered, a window under 1024 px starts folded, so
+ * the grid keeps its width on a tablet (CAL-UX-8). Month has no time to place a task in, so it has no To schedule tab.
  * The panel holds no data. The page hands it the three bodies.
  *
  * Fence: `SidePanel.test.tsx`.
@@ -16,19 +17,25 @@ import Tabs, { type TabDef } from "@/components/Tabs";
 export type SideTab = "schedule" | "reminders" | "calendars";
 export const FOLD_KEY = "calendar:side-folded";
 
-export function readFolded(storage: Pick<Storage, "getItem"> | null): boolean {
+/** Under this width the panel leaves too little room for the grid. */
+export const FOLD_BELOW_PX = 1024;
+
+export function readFolded(storage: Pick<Storage, "getItem"> | null, width = FOLD_BELOW_PX): boolean {
+  let kept: string | null | undefined;
   try {
-    return storage?.getItem(FOLD_KEY) === "1";
+    kept = storage?.getItem(FOLD_KEY);
   } catch {
-    return false;
+    /* a blocked storage remembers nothing */
   }
+  // A choice of the member wins over the width.
+  return kept === "1" || (kept !== "0" && width < FOLD_BELOW_PX);
 }
 
 function useFolded(): [boolean, (v: boolean) => void] {
   const [folded, setFolded] = useState(false);
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- localStorage is client-only
-    setFolded(readFolded(window.localStorage));
+    setFolded(readFolded(window.localStorage, window.innerWidth));
   }, []);
   const set = (v: boolean) => {
     setFolded(v);

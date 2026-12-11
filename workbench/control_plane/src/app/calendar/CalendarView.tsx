@@ -890,7 +890,7 @@ export function CalendarView() {
               </span>
             </>
           }
-          tools={<div className="relative flex flex-wrap items-center justify-end gap-2">{dayTools}</div>}
+          tools={<div className="relative flex flex-wrap items-center justify-end gap-1 lg:gap-2">{dayTools}</div>}
         />
       )}
 
