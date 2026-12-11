@@ -2190,6 +2190,23 @@ MIRROR_RECORD_WRITES: frozenset[str] = frozenset({
 #: the run, and the model never offers it.
 PIPELINE_WRITES: frozenset[str] = frozenset({"crm_create_pipeline"})
 
+#: The two CRM writes that ``CRM_MODULES_ORGS`` keeps out of a run (CRX-1b, task 2734).
+#: An org off the list gets 404 from the routes, so the tools leave the run, and the
+#: model never offers them. A flag-off run is the run of before.
+MODULE_WRITES: frozenset[str] = frozenset({"crm_create_module", "crm_add_module_record"})
+
+
+def _crm_modules_open() -> bool:
+    """True when ``CRM_MODULES_ORGS`` holds the org of this run (CRX-1b). The reader is
+    ``gateway.routes.crm.flags.modules_allowed``. The org is the run's own, never an
+    argument (R5). It fails closed."""
+    try:
+        from gateway.routes.crm.flags import modules_allowed
+        return bool(modules_allowed(_run_org_or_none()))
+    except Exception as exc:  # fail closed
+        _log.info("executor.crm_modules_flag_unread", error=str(exc)[:200])
+        return False
+
 
 def _crm_pipelines_open() -> bool:
     """True when ``CRM_PIPELINES_ORGS`` holds the org of this run (CRM-M3a).
@@ -2239,6 +2256,9 @@ async def _drop_mirror_record_writes(agents: list[Any]) -> None:
     if held & PIPELINE_WRITES and not _crm_pipelines_open():
         _drop_own_tools(agents, PIPELINE_WRITES)
         _log.info("executor.crm_pipeline_writes_dropped", tools=sorted(PIPELINE_WRITES))
+    if held & MODULE_WRITES and not _crm_modules_open():
+        _drop_own_tools(agents, MODULE_WRITES)
+        _log.info("executor.crm_module_writes_dropped", tools=sorted(MODULE_WRITES))
     if covered_chain() or (no_egress_for_this_run() and not held_card_writes_on()):
         return
     if not held & MIRROR_RECORD_WRITES:
@@ -4751,6 +4771,12 @@ async def _drop_pack_mirror_writes(
         tools = [t for t in tools if _tool_name(t) not in PIPELINE_WRITES]
         dropped = [*dropped, *gone]
         _log.info("executor.crm_pipeline_writes_dropped", tools=gone, source="pack")
+    # CRX-1b: an org off `CRM_MODULES_ORGS` builds no module tool.
+    if any(_tool_name(t) in MODULE_WRITES for t in tools) and not _crm_modules_open():
+        gone = [_tool_name(t) for t in tools if _tool_name(t) in MODULE_WRITES]
+        tools = [t for t in tools if _tool_name(t) not in MODULE_WRITES]
+        dropped = [*dropped, *gone]
+        _log.info("executor.crm_module_writes_dropped", tools=gone, source="pack")
     if ((held and not held_card_writes_on())
             or not any(_tool_name(t) in MIRROR_RECORD_WRITES for t in tools)):
         return tools, dropped
