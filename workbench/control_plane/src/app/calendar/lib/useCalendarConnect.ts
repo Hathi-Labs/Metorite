@@ -8,16 +8,19 @@
 
 import { useRef, useState } from "react";
 
+import { useToast } from "@/components/ui/Toast";
 import { put } from "@/lib/dataCache";
 import { loadFeedPrefs, saveFeedPref } from "@/lib/shell/feed";
 import { useCachedResource } from "@/lib/useCachedResource";
 
 import {
   CONNECTIONS_KEY,
+  LATER_FAILED,
   OFFER_LATER_KEY,
   getConnections,
   laterValue,
   liveLater,
+  nudgeOffers,
   readLater,
   type MailboxOffer,
   rememberStarted,
@@ -89,4 +92,18 @@ export function useOfferLater() {
     return Boolean(saved);
   }
   return { later, putOff };
+}
+
+/** The offers that the one line stands for now, and the press on Later. */
+export function useOfferNudge() {
+  const res = useCalendarConnections();
+  const { later, putOff } = useOfferLater();
+  const toast = useToast();
+  const offers = nudgeOffers(res.data, later);
+  const onLater = () => {
+    void putOff(offers, res.data).then((saved) => {
+      if (!saved) toast.show({ key: "calendar-later", variant: "error", title: LATER_FAILED });
+    });
+  };
+  return { offers, onLater };
 }

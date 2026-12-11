@@ -478,6 +478,19 @@ export function showsPrompt(list: ConnectionsList | null | undefined): boolean {
   return connectable(list).length > 0 && (list?.connections.length ?? 0) === 0;
 }
 
+/**
+ * The words of the connect notice on the Calendar page (CE-10h), or null for no notice.
+ * `offers` are the mailboxes that the line stands for now. When the member put each one off, only
+ * a provider with no mailbox offer still shows.
+ */
+export function connectNoticeWords(list: ConnectionsList | null | undefined, offers: readonly MailboxOffer[]): string | null {
+  if (offers.length > 0) return `${nudgeLine(offers.length)} with Calendar.`;
+  const offered = new Set(visibleOffers(list).map((o) => o.provider));
+  const rest = connectable(list).filter((p) => !offered.has(p));
+  if (rest.length === 0) return null;
+  return `Bring your ${rest.map((p) => PROVIDER_NAME[p]).join(" or ")} events into Calendar.`;
+}
+
 // ── The wire ────────────────────────────────────────────────────────────────
 
 const isObject = (v: unknown): v is Record<string, unknown> =>

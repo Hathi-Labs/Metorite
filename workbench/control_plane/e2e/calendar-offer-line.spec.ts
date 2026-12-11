@@ -164,6 +164,20 @@ test.describe("the calendar offer line in the mail sidebar (CE-10h)", () => {
     await expect(page.locator("[data-toast], [role=alert], [role=status], [role=dialog], [role=alertdialog]").filter({ hasText: /did not work|try again/i }).first()).toBeVisible();
   });
 
+  test("the Calendar page says it in its line of notices, and Later puts it off", async ({ page }) => {
+    const server: Server = { offers: THREE, prefs: {}, puts: [] };
+    await install(page, server);
+    await page.goto("/calendar");
+    const notice = page.getByText("Sync your calendars with Calendar.");
+    const more = page.getByRole("button", { name: /^[0-9] more$/ });
+    await expect(notice.or(more).first()).toBeVisible({ timeout: 90_000 });
+    if (await more.isVisible()) await more.click();
+    await expect(notice).toBeVisible();
+    await page.getByRole("button", { name: "Later", exact: true }).click();
+    await expect.poll(() => server.puts.length).toBe(1);
+    await expect(notice).toHaveCount(0);
+  });
+
   test("a member with no offer sees nothing", async ({ page }) => {
     await install(page, { offers: [], prefs: {}, puts: [] });
     await page.goto("/email");

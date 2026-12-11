@@ -500,8 +500,8 @@ async def _read_file(account_id: str, att: Any) -> tuple[str, str, str, bool] | 
 
     The fetch runs in its own session. The parse runs with no session.
     Raises :class:`_Busy` when the reader is busy."""
-    from acb_skills.attachment_text import ReaderBusy, text_state
-    from acb_skills.attachment_tools import parse_bounded
+    from acb_skills.attachment_text import ReaderBusy, ReaderStopped, text_state
+    from acb_skills.attachment_tools import _BUSY, parse_bounded
     from gateway.routes.email.transport.attachments import (
         MAX_TEXT_INPUT_BYTES,
         fetch_attachment_for_account,
@@ -528,9 +528,10 @@ async def _read_file(account_id: str, att: Any) -> tuple[str, str, str, bool] | 
     if got is None or not got.content:
         return None
     parsed = await parse_bounded(got.content, _suffix(att.filename), ocr=False)
-    if isinstance(parsed, ReaderBusy):
-        # The shared reader of the process is busy: no fault of the mail.
-        raise _Busy(counted=False)
+    if isinstance(parsed, ReaderBusy) or parsed == _BUSY:
+        # The shared reader of the process is busy: no fault of the mail. A
+        # reader that ended on this file can be one, so that wait is counted.
+        raise _Busy(counted=isinstance(parsed, ReaderStopped))
     if isinstance(parsed, str) or text_state(parsed) != "words":
         return None
     return str(att.id), str(att.filename or ""), parsed.text, bool(parsed.stopped)

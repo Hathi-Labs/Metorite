@@ -9,8 +9,6 @@
  * - `ConnectedCalendarsView` is the pure face. It takes the list and the handlers as props, so a
  *   render test can drive each state.
  * - `ConnectedCalendarsSection` is the "Connected calendars" section of the settings sheet.
- * - `CalendarConnectPrompt` is the one-line offer on the Calendar page when no calendar is
- *   connected.
  * - `CalendarConnectReturn` reads `calendar_connected`, `calendar_error` and `settings` from the
  *   URL once, then cleans the address.
  *
@@ -32,7 +30,7 @@ import ConfirmDialog from "@/components/ui/ConfirmDialog";
 import { useToast } from "@/components/ui/Toast";
 import { peek, put } from "@/lib/dataCache";
 
-import AlsoSyncCalendar, { CalendarOfferLine } from "./AlsoSyncCalendar";
+import AlsoSyncCalendar from "./AlsoSyncCalendar";
 import { ProviderMark } from "./ProviderMark";
 import CardMenu from "@/components/studio/CardMenu";
 import { useCalendarConnections, useConnect } from "../lib/useCalendarConnect";
@@ -41,7 +39,6 @@ export { useCalendarConnections, useConnect };
 
 import {
   CONNECTIONS_KEY,
-  CONNECT_LABEL,
   PROVIDER_NAME,
   cleanedHref,
   connectable,
@@ -66,8 +63,6 @@ import {
   rowState,
   adminConsentNote,
   showsAdminConsent,
-  showsPrompt,
-  visibleOffers,
   syncNow,
   syncResultLine,
   wantsSettings,
@@ -146,38 +141,6 @@ export function HowToConnectPanel({ defaultOpen = false }: { defaultOpen?: boole
         <p className="text-xs">{FULL_GUIDE_LINE}</p>
       </div>
     </CollapsibleSection>
-  );
-}
-
-// ── The buttons ─────────────────────────────────────────────────────────────
-
-export function ConnectButtons({
-  providers,
-  connecting,
-  onConnect,
-}: {
-  providers: Provider[];
-  connecting: Provider | null;
-  onConnect: (p: Provider) => void;
-}) {
-  if (providers.length === 0) return null;
-  return (
-    <div className="flex flex-wrap gap-2">
-      {providers.map((p) => (
-        <Button
-          key={p}
-          type="button"
-          variant="secondary"
-          size="sm"
-          icon="Calendar"
-          loading={connecting === p}
-          disabled={connecting !== null}
-          onClick={() => onConnect(p)}
-        >
-          {CONNECT_LABEL[p]}
-        </Button>
-      ))}
-    </div>
   );
 }
 
@@ -681,44 +644,6 @@ export function ConnectedCalendarsSection({
         onCancel={() => setAsking(null)}
       />
     </>
-  );
-}
-
-/**
- * The offer on the Calendar page: the same buttons, only when enabled and nothing is connected.
- * A provider with a mailbox offer shows the offer (CE-10d) and not the generic prompt.
- */
-export function CalendarConnectPrompt({ onOpenGuide, onOpenSettings }: { onOpenGuide?: () => void; onOpenSettings?: () => void }) {
-  const res = useCalendarConnections();
-  const { connecting, error, connect } = useConnect();
-  if (!showsPrompt(res.data)) return null;
-  const offered = new Set(visibleOffers(res.data).map((o) => o.provider));
-  const generic = connectable(res.data).filter((p) => !offered.has(p));
-  return (
-    <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border px-3 py-2 text-xs text-muted-foreground">
-      {/* CE-10h: one line with Later, in place of a card for each mailbox. */}
-      <CalendarOfferLine className="basis-full" onOpen={onOpenSettings} />
-      {generic.length > 0 && (
-        <>
-          <span className="min-w-0 flex-1 basis-48">
-            {offered.size > 0
-              ? `Bring your ${generic.map((p) => PROVIDER_NAME[p]).join(" or ")} events into Calendar.`
-              : "Bring your Google or Outlook events into Calendar."}
-          </span>
-          <ConnectButtons providers={generic} connecting={connecting} onConnect={(p) => void connect(p)} />
-        </>
-      )}
-      {onOpenGuide && (
-        <Button type="button" variant="text" size="sm" onClick={onOpenGuide}>
-          How to connect
-        </Button>
-      )}
-      {error && (
-        <p role="alert" className="basis-full text-destructive">
-          {error}
-        </p>
-      )}
-    </div>
   );
 }
 

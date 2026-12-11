@@ -7,6 +7,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   OFFER_LATER_MAX,
+  connectNoticeWords,
   laterValue,
   liveLater,
   nudgeLine,
@@ -115,10 +116,8 @@ describe("the one line (CE-10h)", () => {
     expect(html).not.toContain("ada@example.com");
   });
 
-  it("links to Calendar settings, or opens the sheet on the Calendar page", () => {
+  it("links to Calendar settings", () => {
     expect(line([G])).toContain('href="/calendar?settings=1"');
-    const onPage = renderToStaticMarkup(createElement(OfferLineView, { offers: [G], onOpen: noop, onLater: noop }));
-    expect(onPage).not.toContain("href=");
   });
 
   it("says calendar for one offer, and draws nothing for none", () => {
@@ -165,6 +164,20 @@ describe("the one line (CE-10h)", () => {
   });
 });
 
+describe("the connect notice of the Calendar page (CE-10h)", () => {
+  it("names the mailboxes that can sync", () => {
+    expect(connectNoticeWords(list([G, O]), [G, O])).toBe("Sync your calendars with Calendar.");
+    expect(connectNoticeWords(list([G, O]), [O])).toBe("Sync your calendar with Calendar.");
+  });
+  it("goes after a Later on each offer, and keeps a provider with no mailbox", () => {
+    expect(connectNoticeWords(list([G, O]), [])).toBeNull();
+    expect(connectNoticeWords(list([G]), [])).toBe("Bring your Outlook events into Calendar.");
+  });
+  it("keeps the general words when no mailbox can sync", () => {
+    expect(connectNoticeWords(list([]), [])).toBe("Bring your Google or Outlook events into Calendar.");
+  });
+});
+
 describe("a Later of a mailbox that left", () => {
   it("drops the key, so the line shows when the mailbox comes back", () => {
     expect(liveLater([offerKey(G), offerKey(O)], list([O]))).toEqual([offerKey(O)]);
@@ -199,11 +212,11 @@ describe("the three places", () => {
   it("Calendar settings keeps the full list, with the Outlook line, above the plain buttons", () => {
     expect(read("./CalendarConnections.tsx")).toMatch(/<AlsoSyncCalendar quiet outlookNote className="mb-3" \/>[\s\S]*<AddCalendarMenu/);
   });
-  it("the Calendar page prompt draws the one line, not the cards", () => {
-    const src = read("./CalendarConnections.tsx");
-    const prompt = src.slice(src.indexOf("export function CalendarConnectPrompt"));
-    expect(prompt).toContain("<CalendarOfferLine");
-    expect(prompt.slice(0, prompt.indexOf("export function", 10))).not.toContain("<AlsoSyncCalendar");
+  it("the Calendar page says it in its one line of notices, with Later", () => {
+    const src = read("../CalendarView.tsx");
+    expect(src).toContain("connectNoticeWords(connections, offerNudge.offers)");
+    expect(src).toContain("label: LATER_LABEL, onClick: offerNudge.onLater");
+    expect(src).not.toContain("<AlsoSyncCalendar");
   });
   it("the mail sidebar draws the one line, not the cards", () => {
     const src = read("../../email/components/AccountSidebar.tsx");

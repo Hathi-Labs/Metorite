@@ -39,6 +39,7 @@ import {
   threadOf,
   type Thread,
 } from "../lib/thread";
+import { splitLinks } from "../lib/links";
 import { errorWords, timeOf } from "../lib/words";
 import { useLate } from "../lib/useLate";
 
@@ -351,7 +352,23 @@ const LONG_TEXT = 1_200;
 function Bubble({ message }: { message: ChatMessage }) {
   const view = messageView(message);
   const text = view.text ? (
-    <span className="whitespace-pre-wrap text-sm text-foreground [overflow-wrap:anywhere]">{view.text}</span>
+    <span className="whitespace-pre-wrap text-sm text-foreground [overflow-wrap:anywhere]">
+      {splitLinks(view.text).map((part, i) =>
+        part.kind === "link" ? (
+          <a
+            key={i}
+            href={part.href}
+            target="_blank"
+            rel="noopener noreferrer nofollow"
+            className="cc-link break-all text-primary underline underline-offset-2"
+          >
+            {part.text}
+          </a>
+        ) : (
+          part.text
+        ),
+      )}
+    </span>
   ) : null;
   return (
     <div className="flow-root w-fit max-w-[88%] rounded-lg bg-muted px-3 py-1.5 sm:max-w-[75%]">

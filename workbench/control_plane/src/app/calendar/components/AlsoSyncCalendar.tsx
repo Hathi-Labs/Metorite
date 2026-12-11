@@ -15,8 +15,8 @@
  * list. The offer then leaves, because the gateway no longer lists it.
  *
  * CE-10h (task 5908, owner 2026-12-10): one card for each mailbox crowded the mail sidebar. The
- * sidebar and the Calendar page now draw ONE line, `CalendarOfferLine`: "Sync your calendars ·
- * Later". A press on the line opens Calendar settings. Later puts the offers off on the server
+ * sidebar now draws ONE line, `CalendarOfferLine`: "Sync your calendars ·
+ * Later". The Calendar page says it in its line of notices. A press on the line opens Calendar settings. Later puts the offers off on the server
  * (`useOfferLater`), so it holds on each device. A mailbox connected after a Later shows the line
  * again, for that mailbox alone. Calendar settings keeps the full list, and the mailbox menu
  * keeps "Sync its calendar…". Both ignore Later.
@@ -27,19 +27,16 @@
 import { useState } from "react";
 
 import Button from "@/components/ui/Button";
-import { useToast } from "@/components/ui/Toast";
 
 import {
   FULL_GUIDE_LINE,
 } from "../lib/connectGuide";
 import {
-  LATER_FAILED,
   LATER_LABEL,
   OFFER_BUTTON,
   OFFER_SETTINGS_HREF,
   ONE_OUTLOOK_LINE,
   nudgeLine,
-  nudgeOffers,
   PROVIDER_NAME,
   offerButtonLabel,
   offerLine,
@@ -47,7 +44,7 @@ import {
   type ConnectionsList,
   type MailboxOffer,
 } from "../lib/calendarConnections";
-import { useCalendarConnections, useConnect, useOfferLater } from "../lib/useCalendarConnect";
+import { useCalendarConnections, useConnect, useOfferNudge } from "../lib/useCalendarConnect";
 import { ProviderMark } from "./ProviderMark";
 
 export interface AlsoSyncViewProps {
@@ -175,14 +172,12 @@ export default function AlsoSyncCalendar({ className = "", quiet = false, outloo
 export interface OfferLineViewProps {
   /** The offers that the line stands for. None draws nothing. */
   offers: readonly MailboxOffer[];
-  /** A page that is Calendar already opens its settings sheet. Without it the line links to Calendar settings. */
-  onOpen?: () => void;
   onLater: () => void;
   className?: string;
 }
 
 /** The pure face of the one line (CE-10h): "Sync your calendars · Later". */
-export function OfferLineView({ offers, onOpen, onLater, className = "" }: OfferLineViewProps) {
+export function OfferLineView({ offers, onLater, className = "" }: OfferLineViewProps) {
   if (offers.length === 0) return null;
   return (
     <div
@@ -191,15 +186,9 @@ export function OfferLineView({ offers, onOpen, onLater, className = "" }: Offer
       className={`flex min-w-0 items-center gap-1 text-xs ${className}`}
       data-calendar-offer-line={offers.length}
     >
-      {onOpen ? (
-        <Button type="button" variant="text" size="sm" onClick={onOpen} className="min-w-0 justify-start px-1! text-xs!">
-          <span className="truncate" title={nudgeLine(offers.length)}>{nudgeLine(offers.length)}</span>
-        </Button>
-      ) : (
-        <Button variant="text" size="sm" href={OFFER_SETTINGS_HREF} className="min-w-0 justify-start px-1! text-xs!">
-          <span className="truncate" title={nudgeLine(offers.length)}>{nudgeLine(offers.length)}</span>
-        </Button>
-      )}
+      <Button variant="text" size="sm" href={OFFER_SETTINGS_HREF} className="min-w-0 justify-start px-1! text-xs!">
+        <span className="truncate" title={nudgeLine(offers.length)}>{nudgeLine(offers.length)}</span>
+      </Button>
       <span aria-hidden="true" className="text-muted-foreground">·</span>
       <Button type="button" variant="text" size="sm" onClick={onLater} aria-label={`${LATER_LABEL}: hide the calendar sync line`}
         className="shrink-0 px-1! text-xs! text-muted-foreground">
@@ -209,25 +198,8 @@ export function OfferLineView({ offers, onOpen, onLater, className = "" }: Offer
   );
 }
 
-/**
- * The wired line, for the mail sidebar and the Calendar page. It reads the list and the member's
- * Later, opens Calendar settings, and saves a Later. `onOpen` replaces the move to Calendar
- * settings, for a page that is Calendar already.
- */
-export function CalendarOfferLine({ className = "", onOpen }: { className?: string; onOpen?: () => void }) {
-  const res = useCalendarConnections();
-  const { later, putOff } = useOfferLater();
-  const toast = useToast();
-  const offers = nudgeOffers(res.data, later);
-  async function onLater() {
-    if (!(await putOff(offers, res.data))) toast.show({ key: "calendar-later", variant: "error", title: LATER_FAILED });
-  }
-  return (
-    <OfferLineView
-      offers={offers}
-      className={className}
-      onOpen={onOpen}
-      onLater={() => void onLater()}
-    />
-  );
+/** The wired line, for the mail sidebar. The Calendar page draws the same offers in its line of notices. */
+export function CalendarOfferLine({ className = "" }: { className?: string }) {
+  const { offers, onLater } = useOfferNudge();
+  return <OfferLineView offers={offers} className={className} onLater={onLater} />;
 }
