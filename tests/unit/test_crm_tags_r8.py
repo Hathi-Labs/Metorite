@@ -158,7 +158,10 @@ async def test_r8_a_dark_org_gets_404_and_a_list_refuses_the_filter(
         query = f"?{KEY}.in={tag}&entity=leads&measure=count&group_by=owner"
         r = await _call(tg, _admin(tg.org_a), "GET", path + query)
         assert r.status_code == 422, (path, r.status_code, r.text)
-    assert (await _upload(tg, tg.org_a, CSV))["tag_id"] is None
+    run = await _upload(tg, tg.org_a, CSV)
+    assert run["tag_id"] is None
+    r = await _call(tg, _admin(tg.org_a), "PATCH", f"/crm/imports/{run['id']}", {"tag_id": tag})
+    assert r.status_code == 422
     fields = await _ok(tg, tg.org_a, "GET", "/crm/bulk/fields/leads")
     assert not [f for f in fields["fields"] if f["key"].startswith("~tag")]
     # The saved view still opens, without its tag, and says so.
@@ -495,6 +498,18 @@ async def test_r8_a_bulk_edit_takes_a_tag_off_and_undo_puts_it_on(tg, app_engine
     await _ok(tg, tg.org_a, "DELETE", f"{PATH}/{tag}", status=204)
     back = await _ok(tg, tg.org_a, "POST", f"/crm/bulk/{again['id']}/undo")
     assert (back["counts"]["back"], back["counts"]["kept"]) == (0, 2)
+
+
+async def test_r8_a_tag_deleted_after_the_check_goes_on_no_record(tg, app_engine) -> None:
+    _records(tg, tg.org_a, "leads", 3)
+    tag = await _made(tg, tg.org_a, "Expo")
+    run = await _draft(tg, tg.org_a, "leads", {"field": "~tag.add", "value": tag})
+    await _ok(tg, tg.org_a, "DELETE", f"{PATH}/{tag}", status=204)
+    await _ok(tg, tg.org_a, "POST", f"/crm/bulk/{run['id']}/start")
+    await _write(tg, tg.org_a, run["id"])
+    done = await _ok(tg, tg.org_a, "GET", f"/crm/bulk/{run['id']}")
+    assert (done["state"], done["counts"].get("changed", 0), done["counts"]["bad"]) == ("done", 0, 3)
+    assert done["left_out"][0]["why"] == "The tag was deleted."
 
 
 async def test_r8_a_full_record_is_named_and_the_rest_go_on(tg, app_engine, monkeypatch) -> None:
