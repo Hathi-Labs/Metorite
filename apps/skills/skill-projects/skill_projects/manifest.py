@@ -365,6 +365,8 @@ SENDS: dict[tuple[str, str], dict[str, str | tuple[str, ...]]] = {
         "connection_id": "start_agent",
         "body": "start_agent.instruction",
         "idempotency_key": "start_agent",
+        # FORGE-9c: the chat states a new run (§11.5 C7).
+        "new_run": "start_agent",
     },
     # ── Questions for me (WS-55 EA-18d, spec §12.8) ──────────────────────
     ("GET", "/projects/agent-questions"): {

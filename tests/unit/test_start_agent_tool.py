@@ -506,7 +506,9 @@ def test_a_start_posts_one_run_after_one_card(monkeypatch) -> None:
     assert len(asked) == 1
     ((path, body),) = _posts(gw)
     assert path == f"/projects/tasks/{TASK}/agent-runs"
-    assert set(body) == {"connection_id", "body", "idempotency_key"}
+    assert set(body) == {"connection_id", "body", "new_run", "idempotency_key"}
+    # FORGE-9c (§11.5 C7): the chat states a new run, so it never answers a question.
+    assert body["new_run"] is True
     assert body["connection_id"] == HOME
     assert body["body"] == f"{st.SENT_FIRST}\nFind the cause and fix it"
     assert "«metorite-home»" in said and "#41" in said and f"/projects?task={TASK}" in said
