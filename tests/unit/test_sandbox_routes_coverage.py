@@ -3,9 +3,10 @@
 Spec: ``project-docs/specs/agent_sandbox.md`` §12.2 decisions 2 and 11, and
 done-when 11.
 
-* ``SANDBOX_ROUTES`` is exactly the 72 pairs that decision 2 names: 34 of
+* ``SANDBOX_ROUTES`` is exactly the 78 pairs that decision 2 names: 40 of
   CRM and 38 of Projects. SBX-2b-1 (task 6104) added the four CRM record
-  timelines, which hold the member's own mail (68 until SBX-2b-1). The
+  timelines, which hold the member's own mail (68 until SBX-2b-1). CRX 5f
+  added six CRM reads for the scripts of the chat (72 until CRX 5f). The
   lists below are written by hand, so a row that sets ``sandbox=True`` with
   no edit here fails, and so does a row that drops it.
 * Each pair is a GET row of class A of CRM or Projects, that the live
@@ -31,7 +32,7 @@ from acb_common.app_manifests.connections import CONNECTIONS_DOOR
 from acb_common.app_manifests.crm import CRM
 from acb_common.app_manifests.projects import PROJECTS_DOOR
 
-#: Decision 2, the CRM rows that SBX-2 and SBX-2b-1 open (34).
+#: Decision 2, the CRM rows that SBX-2, SBX-2b-1 and CRX 5f open (40).
 CRM_OPEN: frozenset[str] = frozenset({
     # Records (8)
     "/crm/leads", "/crm/leads/{record_id}",
@@ -56,6 +57,10 @@ CRM_OPEN: frozenset[str] = frozenset({
     # Timelines with mail (4, SBX-2b-1)
     "/crm/leads/{record_id}/timeline", "/crm/deals/{record_id}/timeline",
     "/crm/contacts/{record_id}/timeline", "/crm/organizations/{record_id}/timeline",
+    # For the scripts of the chat (6, CRX 5f)
+    "/crm/reports/funnel/v2", "/crm/reports/funnel/v2/dropped",
+    "/crm/reports/lead-pipelines", "/crm/aggregate",
+    "/crm/leads/{record_id}/journey", "/crm/deals/{record_id}/journey",
 })
 
 #: Decision 2, the Projects rows that SBX-2 opens (38).
@@ -88,7 +93,7 @@ PROJECTS_OPEN: frozenset[str] = frozenset({
 #: group. Each must be a real class A GET row, and none may be on the list.
 KEPT_OFF: frozenset[str] = frozenset({
     # CRM: a write, a model call or the evidence cache
-    "/crm/aggregate", "/crm/terms/resolve", "/crm/mapping/plans", "/crm/notes/search",
+    "/crm/terms/resolve", "/crm/mapping/plans", "/crm/notes/search",
     "/crm/questions", "/crm/questions/ask",
     # CRM: a file download. P-3g (task 3957) made the four CSV rows class X,
     # and a class X row is never a sandbox row (``Route``).
@@ -139,20 +144,20 @@ def _rows() -> dict[tuple[str, str], tuple[str, base.Route]]:
     return {(r.method, r.path): (one.id, r) for one in (CRM, PROJECTS_DOOR) for r in one.routes}
 
 
-# ── done-when 11: the 72 rows, and only them ────────────────────────────────
+# ── done-when 11: the 78 rows, and only them ────────────────────────────────
 
 
 def test_the_hand_lists_have_the_counts_of_the_spec():
-    assert len(CRM_OPEN) == 34
+    assert len(CRM_OPEN) == 40
     assert len(PROJECTS_OPEN) == 38
     assert not (CRM_OPEN | PROJECTS_OPEN) & KEPT_OFF
 
 
-def test_sandbox_routes_is_exactly_the_72_rows_of_decision_2():
+def test_sandbox_routes_is_exactly_the_78_rows_of_decision_2():
     """Mutation: drop ``sandbox=True`` from one CRM timeline row, or set it
     on another class A GET row -> red."""
     assert _expected() == app_manifests.SANDBOX_ROUTES
-    assert len(app_manifests.SANDBOX_ROUTES) == 72
+    assert len(app_manifests.SANDBOX_ROUTES) == 78
 
 
 def test_each_pair_is_a_get_row_of_class_a_of_crm_or_projects():
@@ -266,7 +271,7 @@ def test_each_pair_needs_the_read_scope_of_its_own_app():
         assert app_manifests.sandbox_scope(("GET", path)) == "crm:read", path
     for path in PROJECTS_OPEN:
         assert app_manifests.sandbox_scope(("GET", path)) == "projects:read", path
-    assert app_manifests.sandbox_scope(("GET", "/crm/aggregate")) is None
+    assert app_manifests.sandbox_scope(("GET", "/crm/terms/resolve")) is None
     assert app_manifests.sandbox_scope(("POST", "/crm/leads")) is None
     assert app_manifests.sandbox_scope(("GET", None)) is None
 
@@ -275,7 +280,7 @@ def test_a_class_x_row_of_a_sandbox_app_is_excluded():
     assert app_manifests.sandbox_excluded(("GET", "/crm/export/all.zip"))
     assert app_manifests.sandbox_excluded(
         ("GET", "/projects/attachments/{attachment_id}/{filename}"))
-    assert not app_manifests.sandbox_excluded(("GET", "/crm/aggregate"))
+    assert not app_manifests.sandbox_excluded(("GET", "/crm/terms/resolve"))
     assert not app_manifests.sandbox_excluded(("GET", "/crm/leads"))
     assert not app_manifests.sandbox_excluded(("GET", None))
 
@@ -465,9 +470,9 @@ def test_t1_the_post_read_pair_set_is_exactly_the_one_pair_of_the_slice():
 
 
 def test_t1_sandbox_routes_keeps_only_get_rows():
-    """The 72 GET rows stay exact. No POST joins ``SANDBOX_ROUTES``."""
+    """The 78 GET rows stay exact. No POST joins ``SANDBOX_ROUTES``."""
     assert all(method == "GET" for method, _ in app_manifests.SANDBOX_ROUTES)
-    assert len(app_manifests.SANDBOX_ROUTES) == 72
+    assert len(app_manifests.SANDBOX_ROUTES) == 78
 
 
 def test_t1_the_one_row_of_connections_door():

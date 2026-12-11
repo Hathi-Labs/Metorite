@@ -76,6 +76,9 @@ export const SETTINGS_SECTIONS = [
   // that they are on (`SectionContext.valueGroups`). The page draws its card
   // (`ValueGroupsCard.tsx`), not `PipelineSettings`.
   { id: "value-groups", label: "Group values", icon: "Group", audience: "admin", modes: ["native", "mirror"] },
+  // CRX 6a (task 2735): the import of a file, while the server says that it is on
+  // (`SectionContext.imports`). The page draws its card (`ImportCard.tsx`).
+  { id: "import", label: "Import data", icon: "Upload", audience: "admin", modes: ["native"] },
   // WS-CRM CRM-M1: each change of the CRM set-up, with before and after. The
   // page draws its card (`ChangeHistory.tsx`), not `PipelineSettings`.
   { id: "change-history", label: "Change history", icon: "History", audience: "admin", modes: ["native", "mirror"] },
@@ -104,6 +107,8 @@ export type SectionContext = {
   rules?: RulesGate;
   /** CRX 2b: `value_groups` of `GET /crm/mode`. Absent, the section hides. */
   valueGroups?: boolean;
+  /** CRX 6a: `imports` of `GET /crm/mode`. Absent, the section hides. */
+  imports?: boolean;
 };
 
 /** Is this a section id at all? An unknown `?section=` parses as `null`. */
@@ -131,7 +136,8 @@ export function visibleSections(ctx: SectionContext): SettingsSection[] {
       (!(section.studioIn ?? []).includes(mode) || ctx.studioAdmin === true) &&
       (section.id !== "questions" || ctx.questions === "on") &&
       (section.id !== "rules" || ctx.rules === "on") &&
-      (section.id !== "value-groups" || ctx.valueGroups === true),
+      (section.id !== "value-groups" || ctx.valueGroups === true) &&
+      (section.id !== "import" || ctx.imports === true),
   );
 }
 

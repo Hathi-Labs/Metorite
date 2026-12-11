@@ -29,14 +29,18 @@ import {
 export default function ConversionStrip({
   entity,
   dealPipelineId,
+  leadPipelineId = null,
   owner = "",
 }: {
   entity: StripEntity;
   dealPipelineId: string | null;
+  /** The choice of the Leads picker: a lead pipeline, the default list, or null for all. */
+  leadPipelineId?: string | null;
   /** The owner filter of the board: an email address or `me`. */
   owner?: string;
 }) {
-  const query = stripQuery(entity, dealPipelineId, rangeDays(String(STRIP_DAYS) as "90"), owner);
+  const days = rangeDays(String(STRIP_DAYS) as "90");
+  const query = stripQuery(entity, dealPipelineId, days, owner, leadPipelineId);
   const res = useCachedResource(query ? stripCacheKey(query) : null, () => getFunnelV2(query!));
   if (!query) return null;
   const report = res.data;
@@ -61,7 +65,7 @@ export default function ConversionStrip({
         )
       ) : stripEmpty(report) ? (
         <p className="text-xs text-muted-foreground">
-          Nothing entered, so there is no conversion to show. {stripScope(entity, owner, report.zone)}
+          Nothing entered, so there is no conversion to show. {stripScope(entity, owner, report.zone, leadPipelineId)}
         </p>
       ) : (
         <>
@@ -86,7 +90,7 @@ export default function ConversionStrip({
             ))}
           </ol>
           <p className="mt-2 text-xs text-muted-foreground">
-            {stripScope(entity, owner, report.zone)}
+            {stripScope(entity, owner, report.zone, leadPipelineId)}
           </p>
         </>
       )}
