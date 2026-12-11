@@ -69,7 +69,7 @@ async def m(w, monkeypatch):
     yield w
     with w.p.admin_engine.begin() as c:
         for table in ("calendar_entry_attendees", "crm_deal_contacts", "crm_contacts",
-                      "calendar_entries"):
+                      "calendar_entries", "email_messages", "email_accounts"):
             for org in (w.a, w.b):
                 c.execute(text(f"DELETE FROM {table} WHERE organization_id = CAST(:o AS uuid)"),
                           {"o": org})
@@ -223,10 +223,50 @@ async def test_with_the_flag_off_the_answer_is_the_one_of_before(m, monkeypatch)
                 with_entries = await read(m, kind, record, ANA, **ask)
             assert not any("calendar_entries" in s for s in seen)
             with m.p.admin_engine.begin() as c:
-                c.execute(text("DELETE FROM calendar_entry_attendees"))
-                c.execute(text("DELETE FROM calendar_entries"))
+                c.execute(text(
+                    "DELETE FROM calendar_entries WHERE organization_id = CAST(:o AS uuid) "
+                    "AND owner_email = :me"), {"o": m.a, "me": ANA})
             without = await read(m, kind, record, ANA, **ask)
             assert with_entries.status_code == 200, with_entries.text
             assert with_entries.content == without.content
             assert b"meeting" not in with_entries.content
             entry(m, ANA, "On the deal", NOW, deal=m.deal_id, guests=(GUEST,))
+
+
+# ── One budget for mail and meetings ────────────────────────────────────────
+
+
+async def test_meetings_and_mail_share_one_half_so_the_own_history_stays(m) -> None:
+    """60 meetings and 60 threads cannot fill a read of 100 rows and push out the
+    notes and the open task of the record."""
+    with m.p.admin_engine.begin() as c:
+        box = str(c.execute(text(
+            "INSERT INTO email_accounts (user_id, provider, email_address, "
+            "credentials_encrypted, organization_id) VALUES (:u, 'gmail', :u, 'x', "
+            "CAST(:o AS uuid)) RETURNING id"), {"u": ANA, "o": m.a}).scalar_one())
+        c.execute(text(
+            "INSERT INTO email_messages (account_id, provider_message_id, folder, "
+            "from_address, to_addresses, organization_id, received_at, thread_id, subject) "
+            "SELECT CAST(:b AS uuid), 'p' || g, 'INBOX', "
+            "jsonb_build_object('email', CAST(:g AS text)), '[]', CAST(:o AS uuid), "
+            "CAST(:t AS timestamptz) - g * INTERVAL '1 hour', 't' || g, 'Mail ' || g "
+            "FROM generate_series(1, 60) g"),
+            {"b": box, "g": GUEST, "o": m.a, "t": NOW})
+        for what, due in (("note", None), ("note", None), ("note", None), ("task", NOW)):
+            c.execute(text(
+                "INSERT INTO crm_activities (organization_id, deal_id, type, subject, due_at, created_by, "
+                "created_at) VALUES (CAST(:o AS uuid), CAST(:d AS uuid), :t, :s, :due, 'seed', :at)"),
+                {"o": m.a, "d": m.deal_id, "t": what, "s": f"Own {what}", "due": due,
+                 "at": NOW - timedelta(days=400)})
+        c.execute(text(
+            "INSERT INTO calendar_entries (organization_id, owner_email, kind, source, title, "
+            "starts_at, ends_at, crm_deal_id) SELECT CAST(:o AS uuid), :me, 'event', "
+            "'metorite', 'Meeting ' || g, CAST(:t AS timestamptz) - g * INTERVAL '1 hour', "
+            "CAST(:t AS timestamptz) - g * INTERVAL '1 hour' + INTERVAL '30 minutes', "
+            "CAST(:d AS uuid) FROM generate_series(1, 60) g"),
+            {"o": m.a, "me": ANA, "t": NOW, "d": m.deal_id})
+    body = (await read(m, "deals", m.deal_id, ANA, limit=100)).json()
+    kinds = [e["kind"] for e in body["entries"]]
+    assert kinds.count("activity") == 4, "the notes and the open task stay"
+    assert kinds.count("meeting") <= 25 and kinds.count("email_thread") <= 25
+    assert kinds.count("meeting") > 0 and kinds.count("email_thread") > 0

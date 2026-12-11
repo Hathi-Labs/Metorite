@@ -196,19 +196,25 @@ async def _timeline(
         # a deal's addresses already include its originating lead's, so running
         # it per source would return every inherited thread twice.
         origins = await _record_addresses(db, entity, record_id, record)
+        # CRX 8c: mail and meetings SHARE the one budget that mail had (half of an
+        # unpaged read), so the record's own notes and tasks keep their half.
+        meetings_on = await _meetings_on(db, entity)
+        shared = _email_budget(limit)
+        meeting_budget = (shared + 1) // 2 if meetings_on else 0
         entries.extend(await _email_entries(
             db,
             origins,
             user,
-            want if strict else _email_budget(limit),
+            want if strict else shared - meeting_budget,
             strict=strict,
         ))
         # CRX 8c: the meetings of the Calendar, for an org on the flag. One more
         # query for the page, and none for an org off it.
-        entries.extend(await _meeting_entries(
-            db, entity, record_id, origins, user,
-            want if strict else _email_budget(limit),
-        ))
+        if meetings_on:
+            entries.extend(await _meeting_entries(
+                db, entity, record_id, origins, user,
+                want if strict else meeting_budget,
+            ))
         if strict:
             page, more = merge_page(entries, offset or 0, limit)
             return TimelineResponse(
@@ -538,6 +544,16 @@ async def _email_entries(
     ]
 
 
+async def _meetings_on(db: Any, entity: Entity) -> bool:
+    """True when this timeline reads meetings: a deal or a contact, an org on
+    ``CRM_MEETINGS_ORGS``, and not Mirror mode. An org off the flag runs no SQL."""
+    from gateway.routes.crm.flags import meetings_allowed
+
+    if entity not in (DEALS, CONTACTS) or not meetings_allowed(current_tenant()):
+        return False
+    return not await is_mirror_mode(db, current_tenant())
+
+
 async def _meeting_entries(
     db: Any, entity: Entity, record_id: str, origins: dict[str, str],
     user: UserContext, limit: int,
@@ -556,13 +572,8 @@ async def _meeting_entries(
     The deal's own addresses are those of its linked contacts. The ones of its
     lead are not: the lead is no contact.
     """
-    from gateway.routes.crm.flags import meetings_allowed
     from gateway.routes.tasks.entries import read_record_entries
 
-    if entity not in (DEALS, CONTACTS) or not meetings_allowed(current_tenant()):
-        return []
-    if await is_mirror_mode(db, current_tenant()):
-        return []
     found = await read_record_entries(
         db, str(user.email or "").strip().lower(),
         column="crm_deal_id" if entity is DEALS else "crm_contact_id",

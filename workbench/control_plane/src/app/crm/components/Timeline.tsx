@@ -56,6 +56,7 @@ import {
   threadStatusLabel,
   meetingHref,
   meetingWhen,
+  nextMeetingId,
   timelineBranch,
   timelineKey,
   type TaskState,
@@ -280,6 +281,7 @@ export default function Timeline({
                 onToggleTask={readOnly ? undefined : onToggleTask}
                 parentMirrored={parentMirrored}
                 now={now}
+                nextMeeting={nextMeetingId(entries, now)}
               />
             </li>
           ))}
@@ -303,12 +305,15 @@ export function TimelineItem({
   onToggleTask,
   parentMirrored,
   now,
+  nextMeeting,
 }: {
   parentMirrored: boolean;
   entry: TimelineEntry;
   /** Without it, a task shows its state with no control (CRM-Q23c). */
   onToggleTask?: (activityId: string, completed: boolean) => void;
   now?: Date;
+  /** The id of the nearest meeting ahead (`nextMeetingId`). Other future ones read "Later". */
+  nextMeeting?: string | null;
 }) {
   switch (timelineBranch(entry)) {
     case "status_change":
@@ -316,7 +321,7 @@ export function TimelineItem({
     case "email_thread":
       return <EmailEntry entry={entry} />;
     case "meeting":
-      return <MeetingEntry entry={entry} now={now} />;
+      return <MeetingEntry entry={entry} now={now} nextId={nextMeeting ?? null} />;
     case "activity":
       return (
         <ActivityEntry
@@ -347,16 +352,24 @@ function Origin({ origin }: { origin: TimelineEntry["origin"] }) {
  * its day and its hour. The gateway sent it through the Calendar read rule of
  * THIS member, so a line here is a meeting that the member may already open.
  */
-function MeetingEntry({ entry, now }: { entry: TimelineEntry; now?: Date }) {
+function MeetingEntry({
+  entry,
+  now,
+  nextId,
+}: {
+  entry: TimelineEntry;
+  now?: Date;
+  nextId: string | null;
+}) {
   const meeting = entry.meeting;
   if (!meeting) return null;
-  const when = meetingWhen(meeting, now);
+  const when = meetingWhen(meeting, nextId, now);
   return (
     // crm-link-external: the Calendar is another app, so a press leaves the CRM and skips pushView.
     <a
       href={meetingHref(meeting)}
       className="flex min-h-9 items-start gap-2 rounded-md hover:bg-secondary/60 tech-transition"
-      aria-label={`${meeting.title}, ${when === "Next" ? "next meeting" : "past meeting"}. Open in Calendar`}
+      aria-label={`${meeting.title}, ${when === "Past" ? "past meeting" : when === "Next" ? "next meeting" : "later meeting"}. Open in Calendar`}
     >
       <Icon name="Users" className="mt-0.5 w-3.5 h-3.5 shrink-0 text-muted-foreground" />
       <div className="min-w-0 flex-1">

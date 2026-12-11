@@ -3,6 +3,7 @@ import {
   filterTimeline,
   meetingHref,
   meetingWhen,
+  nextMeetingId,
   nextOpenActivities,
   TIMELINE_FILTERS,
   taskDueChips,
@@ -317,9 +318,16 @@ describe("the meeting of the Calendar (CRX 8c)", () => {
     expect(href).toBe("/calendar?date=2026-11-18&at=09:05");
   });
 
-  it("calls a meeting Next before it starts and Past after", () => {
+  it("calls only the nearest meeting ahead Next, the others Later, and a started one Past", () => {
     const now = new Date("2026-11-18T10:00:00Z");
-    expect(meetingWhen(meeting, now)).toBe("Next");
-    expect(meetingWhen(meeting, new Date("2026-11-18T11:00:00Z"))).toBe("Past");
+    const soon = { ...meeting, id: "a", starts_at: "2026-11-18T12:00:00+00:00", at: "2026-11-18T12:00:00+00:00" };
+    const far = { ...meeting, id: "b", starts_at: "2026-11-25T12:00:00+00:00", at: "2026-11-25T12:00:00+00:00" };
+    const past = { ...meeting, id: "c", starts_at: "2026-11-01T12:00:00+00:00", at: "2026-11-01T12:00:00+00:00" };
+    const id = nextMeetingId([asEntry(far), asEntry(soon), asEntry(past)], now);
+    expect(id).toBe("a");
+    expect(meetingWhen(soon, id, now)).toBe("Next");
+    expect(meetingWhen(far, id, now)).toBe("Later");
+    expect(meetingWhen(past, id, now)).toBe("Past");
+    expect(nextMeetingId([asEntry(past)], now)).toBeNull();
   });
 });

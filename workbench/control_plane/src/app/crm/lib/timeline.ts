@@ -303,8 +303,32 @@ export function meetingHref(meeting: Meeting): string {
   return `/calendar?date=${day}&at=${two(start.getHours())}:${two(start.getMinutes())}`;
 }
 
-/** "Next" for a meeting that has not started, "Past" for one that has. */
-export function meetingWhen(meeting: Meeting, now: Date = new Date()): "Next" | "Past" {
-  const start = new Date(meeting.starts_at ?? meeting.start_date ?? meeting.at);
-  return start.getTime() > now.getTime() ? "Next" : "Past";
+/** The instant a meeting starts. */
+function meetingStart(meeting: Meeting): number {
+  return new Date(meeting.starts_at ?? meeting.start_date ?? meeting.at).getTime();
+}
+
+/** The id of the NEAREST meeting that has not started, or null when none is ahead. */
+export function nextMeetingId(entries: TimelineEntry[], now: Date = new Date()): string | null {
+  let best: Meeting | null = null;
+  for (const entry of entries) {
+    const meeting = entry.kind === "meeting" ? entry.meeting : null;
+    if (!meeting || !(meetingStart(meeting) > now.getTime())) continue;
+    if (!best || meetingStart(meeting) < meetingStart(best)) best = meeting;
+  }
+  return best?.id ?? null;
+}
+
+/**
+ * "Next" for the nearest meeting that has not started, "Later" for the other
+ * ones ahead of it, and "Past" for one that has started. `nextId` comes from
+ * `nextMeetingId`.
+ */
+export function meetingWhen(
+  meeting: Meeting,
+  nextId: string | null,
+  now: Date = new Date(),
+): "Next" | "Later" | "Past" {
+  if (!(meetingStart(meeting) > now.getTime())) return "Past";
+  return meeting.id === nextId ? "Next" : "Later";
 }
