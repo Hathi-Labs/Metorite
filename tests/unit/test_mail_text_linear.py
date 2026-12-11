@@ -38,12 +38,12 @@ from acb_skills import knowledge_tools, untrusted
 from email_ingestion import addresses, body_backfill, sender_auth
 from email_ingestion.mail_policy import HEADER_MAX_CHARS
 from email_ingestion.persist import TRUNCATION_MARKER
-from email_ingestion.providers import gmail, imap, outlook
+from email_ingestion.providers import base, gmail, imap, outlook
 from gateway.kb_index import chunk
 from gateway.routes import chat
 from gateway.routes.email import quoting, signature
 from gateway.routes.email.automation import drafting, engine
-from gateway.routes.email.transport import contacts
+from gateway.routes.email.transport import contacts, forward
 from ingestion.sources.gmail import normaliser
 
 from tests.unit._linear_time import assert_linear
@@ -127,7 +127,12 @@ READERS: dict[str, Callable[[str], object]] = {
     "narrow_body": lambda s: narrow_source._body({"body_html": s}),
     "strip_tags": linear_text.strip_tags,
     "unescape": linear_text.unescape,
+    "forward_bodies": lambda s: forward.forward_bodies("", None, [], "", s),
+    "unsubscribe_link": base.find_unsubscribe_link_in_html,
+    "imap_html_body": lambda s: imap._parse_one_imap_message(
+        f"Content-Type: text/html\r\n\r\n{s}", "1", [], ""),
     # The headers of a mail.
+    "forward_subject": forward.forward_subject,
     "generalize_subject": engine._generalize_subject,
     "parse_address_list": addresses.parse_address_list,
     "quoted_name": lambda s: addresses.parse_address_list(
