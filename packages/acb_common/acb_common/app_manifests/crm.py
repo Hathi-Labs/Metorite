@@ -470,6 +470,10 @@ CRM = App(
         # CRM-FORMS WF-1a (task 5891): the same page for the edits that the
         # member did not save yet. It reads only, so it is class X too.
         Route("POST", "/crm/forms/preview", "", "X", reason=_FORM_DRAFT),
+        # CRM-FORMS WF-4 LP-3 (task 5900): the picture of a landing page. The
+        # chat sends a file that the member attached, in the write of the form.
+        Route("POST", "/crm/forms/pictures", "crm_update_form", "B", off_door=_DOOR_WRITE),
+        Route("GET", "/crm/forms/pictures", "crm_get_form", "A", off_door=_DOOR_READ),
         # CRM-FORMS S6 (task 4939): the codes, the links and the QR image of a
         # form. S10b (task 5352) makes the QR image class X: crm_form_embed
         # gives its address.

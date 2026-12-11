@@ -294,6 +294,10 @@ class _Tally:
 
 _Edge = tuple[datetime, str, str]
 
+#: The most edges that one call asks about. Each one reads the rows of its
+#: minute, so a file with a whole history in one minute must not ask for all.
+MAX_EDGES = 100
+
 
 def _edge(row: dict[str, Any]) -> _Edge:
     """The minute, the kind and the text of one message."""
@@ -307,10 +311,12 @@ async def _without_held_edges(
     """*chunk* with no ``repeat_edge`` message that the channel holds already.
 
     *held* keeps each answer for the whole call. So the rows of an earlier
-    batch of this call never count as held.
+    batch of this call never count as held. After :data:`MAX_EDGES` edges, a
+    message counts by its key only.
     """
     rows = list(chunk)
-    new = list({_edge(r) for r in rows if r["repeat_edge"]} - held.keys())
+    asked = dict.fromkeys(_edge(r) for r in rows if r["repeat_edge"])
+    new = [e for e in asked if e not in held][:max(MAX_EDGES - len(held), 0)]
     if new:
         found = (await db.execute(text(_HELD_SQL), {
             "cid": cid, "n": list(range(len(new))), "at": [e[0] for e in new],
@@ -318,7 +324,7 @@ async def _without_held_edges(
         })).scalars().all()
         hits = set(found)
         held.update({edge: n in hits for n, edge in enumerate(new)})
-    return [r for r in rows if not (r["repeat_edge"] and held[_edge(r)])]
+    return [r for r in rows if not (r["repeat_edge"] and held.get(_edge(r), False))]
 
 
 async def ingest_messages(
