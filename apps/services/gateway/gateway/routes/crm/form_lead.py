@@ -18,7 +18,9 @@ builds ``LEAD`` with :func:`create_lead`.
 3. A match whose same answers came from the same form within 10 minutes:
    ``duplicate``, and nothing is written here. Another match: ``linked``. A
    note and a task go on the match, and no field of the match changes
-   (FX-67). The task goes to the active owner of the match first.
+   (FX-67). In an org on ``CRM_TOUCH_ORGS``, ``latest_touch`` of a matched
+   lead moves (CRX 2a, ``touch.py``). The task goes to the active owner of
+   the match first.
 4. No match: ``created``. One new lead (``source='form'``) and its first
    task. A mapping that the target no longer has gives ``needs_fix``, and
    its answer stays on the submission only (FX-7).
@@ -61,7 +63,9 @@ from typing import Any
 
 from acb_common import get_logger
 from gateway.form_targets import Made, SubmitContext
+from gateway.routes.crm import touch
 from gateway.routes.crm.core import (
+    LEADS,
     assert_writable,
     bump_last_activity,
     compute_lead_name,
@@ -69,6 +73,8 @@ from gateway.routes.crm.core import (
     load_default_status,
 )
 from gateway.routes.crm.field_studio import custom_for_create
+from gateway.routes.crm.pipeline import ORIGIN_LIVE, record_entry
+from gateway.studio import objects_store
 from sqlalchemy import text
 
 _log = get_logger("gateway.crm.form_lead")
@@ -80,6 +86,9 @@ LEAD_COLUMN_KEYS: frozenset[str] = frozenset({
     "description",
 })
 
+#: The writer of what a form made with no member behind it.
+FORM_ACTOR = "system:form"
+
 #: The longest ``description`` of a minimal lead.
 DESCRIPTION_MAX = 8000
 
@@ -88,7 +97,8 @@ _DIGITS = re.compile(r"\D")
 #: The record of a twin that still counts, by kind: the records that
 #: :func:`find_match` reads.
 _TWIN_SQL: dict[str, str] = {
-    "lead": "SELECT 1 FROM crm_leads WHERE id = CAST(:r AS uuid) AND converted_at IS NULL",
+    "lead": "SELECT 1 FROM crm_leads WHERE id = CAST(:r AS uuid) AND converted_at IS NULL "
+            "AND converted_deal_id IS NULL",
     "contact": "SELECT 1 FROM crm_contacts WHERE id = CAST(:r AS uuid)",
 }
 
@@ -96,14 +106,16 @@ _LOCK_SQL = "SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"
 
 _LEAD_BY_EMAIL_SQL = (
     "SELECT id, owner_email FROM crm_leads WHERE lower(email) = :e "
-    "AND converted_at IS NULL ORDER BY created_at DESC, id DESC LIMIT 1"
+    "AND converted_at IS NULL AND converted_deal_id IS NULL "
+    "ORDER BY created_at DESC, id DESC LIMIT 1"
 )
 _CONTACT_BY_EMAIL_SQL = (
     "SELECT id, owner_email FROM crm_contacts WHERE lower(email) = :e "
     "ORDER BY created_at DESC, id DESC LIMIT 1"
 )
 _LEAD_BY_PHONE_SQL = (
-    "SELECT id, owner_email FROM crm_leads WHERE converted_at IS NULL AND ("
+    "SELECT id, owner_email FROM crm_leads WHERE converted_at IS NULL "
+    "AND converted_deal_id IS NULL AND ("
     "right(regexp_replace(COALESCE(phone, ''), '[^0-9]', '', 'g'), 10) = :k "
     "OR right(regexp_replace(COALESCE(mobile, ''), '[^0-9]', '', 'g'), 10) = :k) "
     "ORDER BY created_at DESC, id DESC LIMIT 1"
@@ -147,11 +159,19 @@ def today_utc() -> datetime:
     return now.replace(hour=0, minute=0, second=0, microsecond=0)
 
 
+#: The longest wait of a post for a lock, in milliseconds (the form row and a
+#: person). A visitor holds a connection of the gateway for the whole wait.
+ROW_WAIT_MS = 1_000
+
+
 async def lock_key(db: Any, org: str, kind: str, key: str) -> None:
     """``pg_advisory_xact_lock`` on the org, a kind and a key. The lead target
     and the deal target take the same ``email`` and ``phone`` keys, so a lead
-    post and a deal post of one person run one after the other (S7, B6)."""
-    await db.execute(text(_LOCK_SQL), {"k": f"crm-form:{org}:{kind}:{key}"})
+    post and a deal post of one person run one after the other (S7, B6).
+    The wait has a bound (:data:`ROW_WAIT_MS`). Past it, ``StoreBusy``, and the
+    ``create`` of the post fails, so the retry job runs it again."""
+    async with objects_store.bounded_wait(db, ROW_WAIT_MS):
+        await db.execute(text(_LOCK_SQL), {"k": f"crm-form:{org}:{kind}:{key}"})
 
 
 async def find_match(db: Any, email: str | None, phone: str | None) -> tuple[str, str, str | None] | None:
@@ -220,7 +240,7 @@ def task_subject(form_name: str) -> str:
     return f"Follow up a form submission: {form_name}"[:200]
 
 
-def _note_subject(form_name: str) -> str:
+def note_subject(form_name: str) -> str:
     return f"Form submission: {form_name}"[:200]
 
 
@@ -234,10 +254,14 @@ async def _insert_lead(ctx: SubmitContext, values: dict[str, Any], custom: dict[
     row_values["owner_email"] = owner
     if pipeline_id:
         row_values["pipeline_id"] = pipeline_id
+    if ctx.touch is not None:
+        row_values.update(touch.of_new_lead(ctx.touch, row_values.get("lead_source")))
     checked = await custom_for_create(ctx.db, "leads", custom or {}, system=True)
     if checked:
         row_values["custom"] = checked
     row = await insert_row(ctx.db, "crm_leads", row_values)
+    # CRX 4a: the entry row. A failed one keeps the lead, and a twin makes none.
+    await record_entry(ctx.db, LEADS, row, actor=FORM_ACTOR, origin=ORIGIN_LIVE)
     return str(row.id)
 
 
@@ -282,16 +306,18 @@ async def _full(ctx: SubmitContext) -> Made:
         if await ctx.recent(kind, record_id):
             return Made("duplicate", kind, record_id)
         owner = match_owner if await ctx.active(match_owner) else await ctx.owner(False)
-        note_by = owner or "system:form"
+        if kind == "lead" and ctx.touch is not None:
+            await touch.move_latest(ctx.db, record_id, ctx.touch)
+        note_by = owner or FORM_ACTOR
         await add_activity(ctx.db, ctx.org, kind="note", record_kind=kind, record_id=record_id,
-                           subject=_note_subject(ctx.form_name), body=ctx.summary,
+                           subject=note_subject(ctx.form_name), body=ctx.summary,
                            created_by=note_by, due_at=None, form_id=ctx.form_id)
         await _first_task(ctx, kind, record_id, owner)
         return Made("linked", kind, record_id)
     owner = await ctx.owner(True)
     lead_id = await _insert_lead(ctx, columns, custom, owner)
     await _first_task(ctx, "lead", lead_id, owner, ctx.place_note)
-    return Made("needs_fix" if ctx.broken else "created", "lead", lead_id)
+    return Made("needs_fix" if ctx.broken else "created", "lead", lead_id, new=True)
 
 
 async def minimal_twin(ctx: SubmitContext, live: dict[str, str],
@@ -332,7 +358,7 @@ async def _minimal(ctx: SubmitContext) -> Made:
     owner = await ctx.owner(True)
     lead_id = await _insert_lead(ctx, keep, None, owner)
     await _first_task(ctx, "lead", lead_id, owner, ctx.place_note)
-    return Made("needs_fix", "lead", lead_id)
+    return Made("needs_fix", "lead", lead_id, new=True)
 
 
 async def create_lead(ctx: SubmitContext) -> Made:
@@ -340,6 +366,8 @@ async def create_lead(ctx: SubmitContext) -> Made:
     try:
         async with ctx.db.begin_nested():
             return await _full(ctx)
+    except objects_store.StoreBusy:
+        raise  # a lock that stays busy: a minimal lead would skip the lock and race
     except Exception as exc:  # the minimal lead keeps the answers
         _log.warning("crm.form_lead.full_write_failed", form_id=ctx.form_id,
                      error_class=type(exc).__name__)
@@ -348,6 +376,7 @@ async def create_lead(ctx: SubmitContext) -> Made:
 
 
 __all__ = [
+    "FORM_ACTOR",
     "LEAD_COLUMN_KEYS",
     "add_activity",
     "create_lead",
@@ -356,6 +385,7 @@ __all__ = [
     "lead_status",
     "lock_key",
     "minimal_twin",
+    "note_subject",
     "phone_key",
     "task_subject",
     "today_utc",

@@ -15,6 +15,7 @@ from acb_common import member_actions
 from fastapi import BackgroundTasks, Depends, HTTPException
 from gateway.routes.email import act_features
 from gateway.routes.email.core import (
+    _log,
     _tenant_session,
     provider_session,
     router,
@@ -28,6 +29,13 @@ from sqlalchemy import text
 #: password, so it shows as it is (review of the IMAP connect branch, P3).
 MAIL_SERVER_REFUSED_PREFIX = "The mail server did not send this mail. "
 
+#: The words of a send whose end is not known (task 6029). The mail server can
+#: take a mail and then answer late or drop the connection, so these words
+#: never say that nothing was sent. `lib/forward.ts` reads them.
+SEND_UNCONFIRMED = (
+    "We could not confirm that it was sent. Look in Sent before you send it again."
+)
+
 
 @contextmanager
 def _mail_server_refused(provider: object) -> Iterator[None]:
@@ -35,12 +43,26 @@ def _mail_server_refused(provider: object) -> Iterator[None]:
 
     Before this, a refused address, a bad certificate or the 60 s deadline
     reached the member as a bare 500. Only the IMAP provider is mapped: the
-    Gmail and Microsoft errors keep their own paths."""
+    Gmail and Microsoft errors keep their own paths.
+
+    Task 6029: "did not send" only when the server said no, or when the send
+    never started. After any other fault the mail may have gone, and a member
+    who reads "did not send" sends it twice."""
     try:
         yield
     except (OSError, ssl.SSLError, smtplib.SMTPException) as exc:
         if type(provider).__name__ != "IMAPProvider":
             raise
+        # `SMTPNotSupportedError` comes before the mail leaves this machine. A
+        # code that is no refusal, or text of smtplib itself (a line too long),
+        # can come after the server took the mail.
+        said_no = isinstance(
+            exc, (smtplib.SMTPRecipientsRefused, smtplib.SMTPNotSupportedError),
+        ) or (isinstance(exc, smtplib.SMTPResponseException)
+              and 400 <= exc.smtp_code < 600 and not isinstance(exc.smtp_error, str))
+        if not said_no and getattr(provider, "mail_started", True) is not False:
+            _log.warning("email.send_unconfirmed", error=type(exc).__name__)
+            raise HTTPException(status_code=502, detail=SEND_UNCONFIRMED) from None
         reason = str(exc).strip() or type(exc).__name__
         raise HTTPException(
             status_code=502, detail=MAIL_SERVER_REFUSED_PREFIX + reason[:300]) from None
@@ -258,7 +280,7 @@ def refused_artifacts(
 
 
 def load_artifact_attachments(
-    refs: "list[ArtifactAttachment] | None",
+    refs: list[ArtifactAttachment] | None,
     user_email: str | None = None, *,
     organization_id: str | None = None, chat_files: bool = False,
 ) -> list[dict]:
@@ -464,7 +486,8 @@ async def send_email(
 
 
 class PlainSendNotStarted(Exception):
-    """The send call of :func:`send_plain_as_owner` never started.
+    """The send call of :func:`send_plain_as_owner` (or of
+    :func:`send_plain_to_many_as_owner`) never started.
 
     The mailbox did not load, or it did not sign in. No mail went, so the
     caller may try again later. ``code`` is a short code for the row."""
@@ -472,6 +495,20 @@ class PlainSendNotStarted(Exception):
     def __init__(self, code: str) -> None:
         self.code = code
         super().__init__(code)
+
+
+class PlainSendPartlyRefused(Exception):
+    """The mail server took the send of :func:`send_plain_to_many_as_owner`,
+    but it refused some addresses.
+
+    The mail went to each other address, so the caller never tries the send
+    again (B8). ``refused`` holds the refused addresses, sorted, and
+    ``provider_id`` holds the provider id of the sent mail."""
+
+    def __init__(self, refused: list[str], provider_id: str) -> None:
+        self.refused = refused
+        self.provider_id = provider_id
+        super().__init__(f"{len(refused)} refused")
 
 
 def _not_started_code(exc: BaseException) -> str:
@@ -511,6 +548,50 @@ async def send_plain_as_owner(
         if started:
             raise
         raise PlainSendNotStarted(_not_started_code(exc)) from exc
+
+
+async def send_plain_to_many_as_owner(
+    db: object, owner: str, account_id: str, to: list[str], subject: str, body_text: str,
+) -> str:
+    """Send one plain-text mail to each address of *to*, from the private
+    mailbox of *owner*.
+
+    CH-TEAM-2a (task 6007, ``whatsapp_assistant_channel.md`` §19.3). The email
+    adapter of a team channel (``team_channels/email_adapter.py``) is the one
+    caller. It keeps each rule of :func:`send_plain_as_owner`: all addresses
+    go in ``to``, with no Cc, no Bcc, no attachment, no signature and no HTML.
+
+    It opens :func:`provider_session` with *owner*, never with no user (B1).
+    A failure before the send call raises :class:`PlainSendNotStarted`. A
+    raise after the send call starts goes up as it is, and no code tries the
+    send again (B8).
+
+    When the mail server refuses some addresses (``provider.last_refused``,
+    as :func:`send_email` reads it), it raises :class:`PlainSendPartlyRefused`
+    after the session closes. Else it returns the provider id of the sent
+    mail."""
+    if not str(owner or "").strip():
+        raise ValueError("a plain send needs the mailbox owner")
+    addresses = [str(a).strip() for a in to if str(a or "").strip()]
+    if not addresses:
+        raise ValueError("a plain send needs one address or more")
+    from gateway.routes.email.automation.drafting import _mail_too_large
+
+    started = False
+    try:
+        async with provider_session(db, owner, account_id=account_id) as sess:
+            started = True
+            with _mail_too_large(), _mail_server_refused(sess.provider):
+                msg_id = await sess.provider.send_message(
+                    to=addresses, subject=subject, body_text=body_text, body_html=None)
+            refused = sorted(getattr(sess.provider, "last_refused", None) or ())
+    except Exception as exc:
+        if started:
+            raise
+        raise PlainSendNotStarted(_not_started_code(exc)) from exc
+    if refused:
+        raise PlainSendPartlyRefused(refused, str(msg_id or ""))
+    return msg_id
 
 
 #: The 404 of a reply whose mail is not in the sending mailbox (EM-T8a).

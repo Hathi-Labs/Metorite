@@ -314,14 +314,6 @@ async def remember(query: str) -> str:
     Args:
         query: What to search for in natural language.
                E.g. "reporting preferences", "pricing discussions", "contact history"
-
-    Returns:
-        Formatted facts like "- Vijay prefers weekly Monday reports", or
-        "(no relevant memories found)" if nothing matches or Mem0 is disabled.
-
-    Examples:
-        facts = await remember("Vijay's preferred communication channel")
-        facts = await remember("ABC Corp deal status and contacts")
     """
     _close_profile_writes()
     try:
@@ -352,12 +344,6 @@ async def recall_timeline(entity_name: str, query: str) -> str:
         entity_name: Name of the entity (person, company, deal, project).
         query:       What aspect of the timeline to focus on.
                      E.g. "deal stage changes", "meeting history", "follow-ups"
-
-    Returns:
-        Timestamped facts like:
-        "2026-05-12: Deal Acme-ABC moved to Awaiting PO [source: agent-sales]"
-        "2026-05-28: Follow-up sent by Vijay after 16 days stale"
-        Returns "(no timeline facts found)" if Graphiti is disabled or nothing matches.
     """
     _close_profile_writes()
     try:
@@ -457,9 +443,6 @@ async def save_episode(
         content: Full description. Graphiti extracts entities + relationships.
         source:  Origin label, e.g. "agent-sales", "agent-delivery".
                  Defaults to "agent".
-
-    Returns:
-        "Episode recorded." on success, or an error description on failure.
     """
     try:
         from acb_memory import add_episode  # noqa: PLC0415

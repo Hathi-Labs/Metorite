@@ -58,6 +58,16 @@ This unit serves outside agents on `https://mcp.metorite.com` (WS-55). The spec 
 - The Caddyfile caps the body of the host at 10 MiB. The edge caps each path itself. Do not add a path matcher to that site, because it changes the sign-in hash (gate (a)).
 - Fences: `tests/unit/test_mcp_edge_file_upload.py`, `tests/unit/test_mcp_edge_file_upload_r8.py` and `tests/unit/test_agent_edge_deploy.py`.
 
+## The door of the Foreman (FORGE-4b)
+
+- `foreman_door.py` holds `POST /foreman/sync` (`metorite_forge.md` §14.2, C1 to C11). A `box:runner` token is the bearer. It answers 404 for an organization off `AGENT_BOX_HEALTH_ORGS`.
+- ⚠️ **401 `revoked` stops every job of a machine.** Only `_person_revoked` gives it. Each doubt gives 401 `invalid_token`, and an outage gives 503. A 401 of the gateway is never `revoked`.
+- `agent_tokens.box_revoked_by_person` reads the CONNECTION, never the token. "Rotate now" revokes a token while its connection lives. The reasons are `agent_tokens.PERSON_REVOKE_REASONS`.
+- The door takes its frame helpers from `connector_link.py`. Never use the `_credential` of that module: it says `revoked` for each refused credential.
+- The edge does not read `FORGE_ORGS`. A 404 here would also drop the stop orders.
+- The door tries the gateway once, and it adds no limiter (rule 8). A log line holds no value and no key of the body.
+- Fences: `tests/unit/test_foreman_door.py` and `tests/unit/test_foreman_door_r8.py`.
+
 ## The MCP endpoint (EA-3b-1 and EA-3b-2)
 
 - `POST /mcp` is the stateless MCP endpoint. `mcp.py` holds the transport and the order of the checks of spec §9.6.

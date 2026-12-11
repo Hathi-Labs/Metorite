@@ -135,6 +135,7 @@ from acb_common.db import current_tenant
 from acb_common.image_probe import RASTER_MIMES
 from acb_common.no_person import NO_PERSON_PRESENT, NO_PERSON_TEXT, no_person_present
 from fastapi import Depends, HTTPException, Query, Response
+from gateway import agent_places
 from gateway.routes.projects import agent_results, limit_pause
 from gateway.routes.projects.attachments import served_url
 from gateway.routes.projects.authority import LED_SUBTREE_SQL
@@ -210,6 +211,7 @@ from gateway.routes.projects.filters import (
     task_closed_sql,
     waiting_of,
 )
+from gateway.routes.projects.forge_checks import CLI_KEY_PATTERN
 from gateway.routes.projects.notifications import (
     deliverable,
     excerpt_of,
@@ -424,6 +426,13 @@ class StartIn(BaseModel):
     host_kind: HostKind | None = None
     dispatched_by: str | None = Field(default=None, pattern=DISPATCHED_BY_PATTERN)
     role: RunRole | None = None
+    #: FORGE-3b. The key of a CLI on a start at a seat of Metorite Forge.
+    #: Any other start that sends it is 422 (``agent_run_starts.check_start``).
+    agent: str | None = Field(default=None, pattern=CLI_KEY_PATTERN)
+    #: FORGE-9c. A person states that the start must open a NEW run. Then a
+    #: start that finds the caller's own open run is 409, and it writes no
+    #: prompt (:func:`_refuse_stated_join`). An agent that sends it is 422.
+    new_run: bool | None = None
 
 
 #: Task 1045a. The longest ``note`` of a wait, in characters.
@@ -1699,6 +1708,25 @@ def _gone_runs_sql() -> str:
             f" AND r.status IN ({_GONE_STATUSES}) AND {addressee_gone_sql('r')}")
 
 
+async def gone_run_ids(db: Any, run_ids: list[str]) -> set[str] | None:
+    """SW-121e3 (task 6002). The runs of *run_ids* whose open question nobody
+    can answer, by :func:`_gone_runs_sql`, the one text. The list of
+    ``agent_questions.py`` reads it. The org is the bound tenant of the
+    session (:func:`_bound_needs_agent_binds`), never request input (R5).
+    ``None`` when ``AGENT_ANSWER_ADDRESSEE_ORGS`` does not hold the org, so
+    the caller sends no key and a flag-off wire is the wire of ``main``."""
+    binds = _bound_needs_agent_binds()
+    if not binds[ADDR_GONE_BIND]:
+        return None
+    if not run_ids:
+        return set()
+    found = await db.execute(
+        text(_gone_runs_sql()),
+        {"ids": list(run_ids), STAND_INS_BIND: binds[STAND_INS_BIND]},
+    )
+    return {str(row.id) for row in found.fetchall()}
+
+
 async def _runs_out(db: Any, rows: list[Any]) -> list[dict[str, Any]]:
     """The wire shape of each run, with its derived ``state``, its open
     elicitation, its newest ephemeral line and its open strand (SW-10a).
@@ -2943,7 +2971,23 @@ async def _write_activity(
               if waiting is not None and new_status == "in_progress" else None),
         wait_ref=wait_ref,
     )
+    # FORGE-6a: after the write, never on a replay (returned above).
+    await _after_person_prompt(db, run, user, kind=kind, answered=in_reply_to is not None,
+                               withdraws=withdraws)
     return _Written(made, True, commented, cleared)
+
+
+async def _after_person_prompt(db: Any, run: Any, user: UserContext, *, kind: str,
+                               answered: bool, withdraws: str | None) -> None:
+    """FORGE-6a (``metorite_forge.md`` §4.9). A NEW prompt of a person on the
+    locked run, in the transaction of :func:`_write_activity`. An answer of
+    the run's member makes one start order, and a withdraw cancels one that
+    did not start (``agent_run_starts.after_member_prompt``)."""
+    if kind != "prompt" or _agent_via(user) is not None:
+        return
+    from gateway.routes.projects import agent_run_starts as forge
+
+    await forge.after_member_prompt(db, run, user, answered=answered, withdraws=withdraws)
 
 
 async def _giver_name(db: Any, content: dict[str, Any]) -> str | None:
@@ -4210,6 +4254,25 @@ async def _replay_start(db: Any, me: str, key: str | None, task_id: str) -> dict
     return {"run": (await _runs_out(db, [by_key]))[0], "created": False}
 
 
+#: FORGE-9c. The 409 of a stated start that finds the caller's own open run.
+STATED_START_JOINS = (
+    "You already have an agent session on this task. Nothing was sent. "
+    "Answer it or stop it on the task."
+)
+
+
+def _refuse_stated_join(via: str | None, payload: StartIn) -> None:
+    """FORGE-9c (``metorite_forge.md`` §4.5). A person's start that states
+    ``new_run`` and finds the caller's own open run is 409. So the body never
+    becomes a prompt that answers the run's open question.
+
+    The caller calls it at the head of the join, after the replay read of
+    ``idempotency_key``. A retry after a lost 201 replays its first answer
+    and is never refused. A start that does not state it joins as before."""
+    if via is None and payload.new_run:
+        raise HTTPException(status_code=409, detail=STATED_START_JOINS)
+
+
 @router.post("/tasks/{task_id}/agent-runs", status_code=201, dependencies=_ENABLED)
 async def start_agent_run(
     task_id: str, payload: StartIn, response: Response,
@@ -4247,19 +4310,26 @@ async def start_agent_run(
     # SW-107: the run that dispatched it. A person's is 422.
     dispatched_by = dispatched_by_of(user, payload.dispatched_by)
     dropped: str | None = None
-    if via is not None and (payload.connection_id is not None or payload.body is not None):
+    if via is not None and (payload.connection_id is not None or payload.body is not None
+                            or payload.new_run is not None):
         raise HTTPException(
-            status_code=422, detail="An agent sends no connection_id and no body to start a run.",
+            status_code=422,
+            detail="An agent sends no connection_id, no body and no new_run to start a run.",
         )
     if via is None and (not payload.connection_id or not body):
         raise HTTPException(
             status_code=422, detail="A member names one of their connections and an instruction.",
         )
+    # FORGE-3b: a member start at a seat writes its start order (one door).
+    from gateway.routes.projects import agent_run_starts as forge
+
+    forge_on, order = forge.forge_start(user, payload), None
 
     written: _Written | None = None
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
         task = await load_visible_task(db, vis, task_id)
+        forge_on = await forge.check_start(db, user, task, payload, on=forge_on)
         if via is not None:
             client_via, connection_id = via, str(user.agent.connection_id)  # type: ignore[union-attr]
             # SW-104 (SW-50): a box token's connection name wins over `host`.
@@ -4298,6 +4368,8 @@ async def start_agent_run(
         if replay is not None:
             response.status_code = 200
             return replay
+        # FORGE-3b: after the replay read, so a replay commits no takeover.
+        await forge.free_stale_own_run(db, user, task, on=forge_on)
 
         # SW-45 (review P1): an agent's start on a task that does not hold
         # the member holds it as a claim does. So the claim's ONE check runs here, before
@@ -4356,10 +4428,16 @@ async def start_agent_run(
                                                    dispatched_by)
             existing = await _load_run(db, str(existing.id))
         if existing is not None:
+            # FORGE-9c: a person who states a new run never joins one. First,
+            # so it writes no prompt and no order read.
+            _refuse_stated_join(via, payload)
             # The open run is the answer (EA12-6). A member's instruction is
             # not dropped: it is a prompt on that run, and the status machine
             # decides. A refusal is a 409 that names the run's status.
-            if via is None:
+            # FORGE-3b: a double click joins with no second order. Only a run
+            # still `created`, or a start of `/starts`, takes no prompt.
+            order = await forge.order_of_run(db, str(existing.id), on=forge_on)
+            if via is None and not await forge.skips_prompt(db, existing, payload, on=forge_on):
                 locked = await _lock_run(db, str(existing.id))
                 written = await _write_activity(
                     db, locked, user, kind="prompt", key=payload.idempotency_key, body=body,
@@ -4380,6 +4458,10 @@ async def start_agent_run(
                 written = await _write_activity(
                     db, run, user, kind="prompt", key=None, body=body, event="member_start",
                 )
+            # FORGE-3b: the order commits with the run, or neither does.
+            order = await forge.write_order(db, on=forge_on, run_id=str(made.id),
+                                            task_id=task_id, me=me, seat=connection_id,
+                                            agent=payload.agent)
             run = await _load_run(db, str(made.id))
             out = (await _runs_out(db, [run]))[0]
             created = True
@@ -4391,7 +4473,7 @@ async def start_agent_run(
     # the fixed text of a dropped dispatcher.
     result = _with_scope_warning({"run": out, "created": created}, scope_note)
     warn_dispatch(result, dropped)
-    return result
+    return forge.with_start(result, order, on=forge_on)
 
 
 async def _start_scope(db: Any, user: UserContext, via: str | None, task: Any,
@@ -5762,6 +5844,45 @@ def _waiting_on_clause(user: UserContext, won: str) -> tuple[str, dict[str, Any]
     return waits_on_sql("r", me="won", rule=rule), binds
 
 
+#: FORGE-W4. How long an ended run stays on the list of sessions, in hours.
+SESSIONS_ENDED_H = 24
+#: FORGE-W4 (``metorite_forge.md`` §11.5). The sessions of the chat: the open
+#: runs, and the runs that ended in the last :data:`SESSIONS_ENDED_H` hours.
+_SESSIONS_SQL = (
+    "(r.status = ANY(:open_runs)"
+    f" OR r.ended_at > now() - interval '{SESSIONS_ENDED_H} hours')"
+)
+
+
+def _state_clauses(clauses: list[str], params: dict[str, Any], status: str | None,
+                   needs_agent: bool, sessions: bool) -> None:
+    """Add the clauses of :func:`list_my_agent_runs` that read the state of a
+    run, and their binds."""
+    if status == "stale":
+        # `stale` is never stored (§12.1). It is the derived state.
+        clauses.append(f"({AGENT_RUN_STATE_SQL}) = 'stale'")
+    elif status is not None:
+        clauses.append("r.status = :status")
+        params["status"] = status
+    if needs_agent:
+        clauses.append(_NEEDS_AGENT_SQL)
+    if sessions:
+        clauses.append(_SESSIONS_SQL)
+        params["open_runs"] = list(AGENT_RUN_OPEN_STATUSES)
+
+
+def _name_sessions(rows: list[dict[str, Any]], sessions: bool) -> None:
+    """FORGE-W4. Give each row of a ``sessions=true`` read its ``name``
+    (:func:`agent_places.session_name`, spec §11.4): its label, else the number
+    and the title of its task. Both are in the row already, so the name shows
+    nothing new. The read of the edge never sends ``sessions``, so this text
+    never reaches an outside agent with no frame."""
+    for row in rows if sessions else ():
+        task = row.get("task") or {}
+        row["name"] = agent_places.session_name(
+            row.get("agent_label"), task.get("number"), task.get("title"))
+
+
 @router.get("/agent-runs", dependencies=_ENABLED)
 async def list_my_agent_runs(
     status: str | None = None,
@@ -5772,6 +5893,7 @@ async def list_my_agent_runs(
     cursor: str | None = None,
     order: str = Query("newest", pattern="^(newest|oldest)$"),
     with_task: bool = False,
+    sessions: bool = False,
     waiting_on: str | None = Query(None, max_length=320),
     user: UserContext = Depends(get_current_user),
 ) -> dict[str, Any]:
@@ -5781,6 +5903,9 @@ async def list_my_agent_runs(
     session calls this with ``needs_agent=true`` first. ``order=oldest`` lists
     the oldest run first (the "Waiting for you" list). ``with_task=true`` adds
     ``task: {number, title, project_name}`` to each row, from one more query.
+    ``sessions=true`` (FORGE-W4) keeps the open runs, and the runs that ended
+    in the last :data:`SESSIONS_ENDED_H` hours, and it gives each row its
+    ``name`` (:func:`_name_sessions`). The chat tool ``agent_sessions`` sends it.
 
     SW-122. ``waiting_on`` names a person. Then the rows are the runs that For
     me of that person lists (:func:`waits_on_sql`), from each member, and not
@@ -5821,14 +5946,15 @@ async def list_my_agent_runs(
             # runs". The visibility clause above stays.
             clauses[0], binds = _waiting_on_clause(user, won)
             params.update(binds)
-        if status == "stale":
-            # `stale` is never stored (§12.1). It is the derived state.
-            clauses.append(f"({AGENT_RUN_STATE_SQL}) = 'stale'")
-        elif status is not None:
-            clauses.append("r.status = :status")
-            params["status"] = status
-        if needs_agent:
-            clauses.append(_NEEDS_AGENT_SQL)
+        _state_clauses(clauses, params, status, needs_agent, sessions)
+        # FORGE-5 (§4.9): one starter for each run. With FORGE_ORGS on, the
+        # needs_agent list leaves out a run whose order a Foreman holds. A
+        # `waiting` order keeps the run on the list. Off, no clause is added.
+        from gateway.routes.projects import agent_run_starts as forge
+
+        hide = forge.one_starter_clause(user) if needs_agent else None
+        if hide is not None:
+            clauses.append(hide)
         if task_id:
             clauses.append("r.task_id = CAST(:tid AS uuid)")
             params["tid"] = _parse_uuid(task_id, "Task")
@@ -5875,6 +6001,7 @@ async def list_my_agent_runs(
             }
             for item in out:
                 item["task"] = facts.get(item["task_id"])
+        _name_sessions(out, sessions)
     return {"rows": out, "next_cursor": str(offset + limit) if more else None}
 
 
@@ -8770,6 +8897,63 @@ async def open_run_for_claim(db: Any, task_id: str, user: UserContext,
         # SW-43. The claim finds the run of the agent: that is a read.
         await _stamp_answer_read(db, await _load_run(db, run_id), user)
     return run_id
+
+
+#: FORGE-5 (``metorite_forge.md`` §4.6). The statuses of a run that a claim
+#: with a start order takes from the stamp of its seat. A ``stopping`` run
+#: stays with its seat: the agent must stop, not take it.
+SEAT_TAKE_STATUSES: tuple[str, ...] = ("created", "in_progress", "awaiting")
+
+#: FORGE-5. The run moves from the stamp of its seat to the caller's own
+#: connection, stamp and MCP session, in one guarded UPDATE. The guard is the
+#: seat stamp: the seat connection and no session key. So two sessions that
+#: race give the run to ONE of them, and the other then gets ``task_held``
+#: from the gate. The live arm of :data:`OWN_CONNECTION_LIVE_SQL` writes no
+#: row for a connection that a revoke ended (task 4996).
+_TAKE_SEAT_RUN_SQL = (
+    "UPDATE pm_agent_runs SET connection_id = CAST(:cid AS uuid),"
+    " client_via = CAST(:via AS text), session_key = CAST(:sk AS text),"
+    " status = CAST(:to AS text),"
+    " started_at = COALESCE(pm_agent_runs.started_at, CAST(:ts AS timestamptz)),"
+    " last_activity_at = CAST(:ts AS timestamptz),"
+    " last_agent_activity_at = CAST(:ts AS timestamptz)"
+    f"{OWN_CONNECTION_LIVE_SQL}"
+    "  AND pm_agent_runs.id = CAST(:rid AS uuid) AND pm_agent_runs.task_id IS NOT NULL"
+    "  AND pm_agent_runs.member_email = :me AND pm_agent_runs.status = :was"
+    "  AND pm_agent_runs.connection_id = CAST(:seat AS uuid)"
+    "  AND pm_agent_runs.session_key IS NULL"
+    " RETURNING pm_agent_runs.id"
+)
+
+
+async def take_seat_run(db: Any, user: UserContext, run: Any, *, seat: str) -> bool:
+    """FORGE-5 (§4.6). The AGENT caller takes *run* from the stamp of its
+    *seat*, and True when it did. ``agent_run_starts.claim_with_order`` calls
+    it after it checked the order. *run* is the row of :func:`_lock_run`, so
+    it was read under the lock, and this function reads it no second time.
+
+    The run must still hold the seat stamp: the connection *seat*, no session
+    key, and a status of :data:`SEAT_TAKE_STATUSES`. Then the run takes the
+    caller's connection, stamp and session, all from ``UserContext.agent``,
+    never from a body. ``created`` moves to ``in_progress`` by the status
+    machine (``agent_activity``). Any other run is left as it is, and the
+    gate of the claim decides: the caller's own run, or ``task_held``. A dead
+    own connection is the 401 of branch 0 (task 4996)."""
+    connection = _agent_connection(user)
+    await _refuse_dead_connection(db, connection)
+    if (run.status not in SEAT_TAKE_STATUSES or run.session_key is not None
+            or str(run.connection_id or "") != seat):
+        return False
+    ts = await _clock(db)
+    moved = (await db.execute(text(_TAKE_SEAT_RUN_SQL), {
+        "cid": connection, "via": _agent_via(user), "sk": _agent_session(user),
+        "to": transition(run.status, "agent_activity"), "was": run.status, "ts": ts,
+        "own": connection, "rid": str(run.id), "me": _member(user), "seat": seat,
+    })).fetchone()
+    if moved is None:
+        await _refuse_dead_connection(db, connection)
+        return False
+    return True
 
 
 def check_run_link(value: str | None) -> str | None:

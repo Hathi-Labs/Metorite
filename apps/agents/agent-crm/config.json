@@ -127,6 +127,12 @@
     "crm_publish_form",
     "crm_close_form",
     "crm_new_form_link",
-    "crm_delete_form"
+    "crm_delete_form",
+    "crm_create_module",
+    "crm_add_module_record",
+    "crm_module_from_form",
+    "crm_publish_form_changes",
+    "crm_restore_form",
+    "crm_funnel"
   ]
 }

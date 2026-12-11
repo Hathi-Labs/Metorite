@@ -22,6 +22,7 @@ import { AgentResultTiles } from "../components/AgentResultTiles";
 import { AgentStarting } from "../components/AgentStarting";
 import {
   STARTING_LIMIT_MS,
+  askLineBody,
   type BlockPlace,
   blockRunOf,
   blockState,
@@ -41,6 +42,7 @@ import {
   writeLastPlace,
 } from "./agentBlock";
 import { BLOCK_COPY, STARTERS } from "./agentBlockCopy";
+import { ASK_COPY, type AskOutcome, bulkDescription, bulkLimitText, outcomeLine, startFailure } from "./askAgent";
 import type { AgentResultFile, AgentResultLink, AgentRun } from "./agentRuns";
 import { appViewerKind } from "./preview";
 
@@ -110,10 +112,35 @@ const link = (over: Partial<AgentResultLink> = {}): AgentResultLink => ({
 
 describe("the words (one file, and the old words are out)", () => {
   // Mutation caught: a word of the old model in the copy file.
-  it("never says Forge, Foreman, lane, seat, run, job or runner", () => {
-    const text = source("lib", "agentBlockCopy.ts");
-    for (const word of ["Forge", "Foreman", "lane", "seat", "run", "job", "runner"]) {
-      expect(text, word).not.toMatch(new RegExp(`\\b${word}s?\\b`, "i"));
+  const OLD_WORDS = ["Forge", "Foreman", "lane", "seat", "run", "job", "runner", "order"];
+  const clean = (text: string) => {
+    for (const word of OLD_WORDS) expect(text, word).not.toMatch(new RegExp(`\\b${word}s?\\b`, "i"));
+  };
+
+  it("never says Forge, Foreman, lane, seat, run, job, runner or order", () => {
+    clean(source("lib", "agentBlockCopy.ts"));
+  });
+
+  // FORGE-9a, UX-5: what a member reads in the "Ask an agent" dialog.
+  it("holds for each word of the Ask dialog", () => {
+    const sent = { taskId: "t", ok: true, result: {} } as AskOutcome;
+    const refused = { taskId: "t", ok: false, error: "" } as AskOutcome;
+    const said = [
+      ...Object.values(ASK_COPY),
+      bulkLimitText(21),
+      bulkDescription(1),
+      bulkDescription(2),
+      outcomeLine([sent, refused, refused]),
+      outcomeLine([sent]),
+      startFailure(409, ""),
+      startFailure(422, ""),
+      startFailure(500, ""),
+    ];
+    for (const text of said) clean(text);
+    // The text inside the tags of the two files that draw it.
+    for (const file of ["AskAgentDialog.tsx", "QuickAskFields.tsx", "AgentPlacePick.tsx"]) {
+      for (const [, text] of source("components", file).matchAll(/>\s*([A-Z][^<>{}=;]*)</g)) clean(text);
+      for (const [, text] of source("components", file).matchAll(/["'`]([A-Z][a-z]+(?: [^"'`\n]*)?)["'`]/g)) clean(text);
     }
   });
 
@@ -522,7 +549,7 @@ describe("the key of a start (D4)", () => {
   it("the ask line drops its key after a success and keeps it after a failure", () => {
     const src = source("components", "AgentAskLine.tsx");
     expect(src).toMatch(/attempt\.current = startKey\(attempt\.current, place\.id, body, newIdempotencyKey\)/);
-    expect(src).toMatch(/idempotency_key: attempt\.current\.key[\s\S]{0,80}attempt\.current = null;/);
+    expect(src).toMatch(/askLineBody\(place\.id, body, attempt\.current\.key\)[\s\S]{0,80}attempt\.current = null;/);
   });
 });
 
@@ -538,5 +565,42 @@ describe("the open states keep the rare parts", () => {
   // D6: at 390 px only the icon shows, so the label must be on the control.
   it("labels the icon-only Stop for a screen reader", () => {
     expect(source("components", "AgentRunPanel.tsx")).toMatch(/aria-label="Stop agent"\s+title="Stop agent"\s+data-agent-stop/);
+  });
+});
+
+describe("the Ask line starts a NEW run (FORGE-9d, task 6133)", () => {
+  it("sends new_run: true with the connection, the words and the key", () => {
+    expect(askLineBody("conn-1", "Fix the date", "key-1")).toEqual({
+      connection_id: "conn-1",
+      body: "Fix the date",
+      idempotency_key: "key-1",
+      new_run: true,
+    });
+  });
+
+  it("also asks for a new run when no words are written", () => {
+    expect(askLineBody("conn-1", instructionOf(""), "key-2").new_run).toBe(true);
+  });
+
+  it("is the only body the line sends to the start route", () => {
+    const line = source("components/AgentAskLine.tsx");
+    expect(line).toContain("agentRunsApi.start(taskId, askLineBody(place.id, body, attempt.current.key))");
+    expect(line).not.toMatch(/agentRunsApi\.start\(taskId,\s*\{/);
+  });
+
+  it("shows the sentence of the 409 and keeps the question open", () => {
+    const sentence = "You have an open run on this task. Answer its question there.";
+    expect(startFailure(409, sentence)).toBe(sentence);
+    // The failure path sets an error and calls no `onStarted`.
+    const line = source("components/AgentAskLine.tsx");
+    const catchBlock = line.slice(line.indexOf("} catch (err)"), line.indexOf("} finally"));
+    expect(catchBlock).toContain("setError(startFailure(");
+    expect(catchBlock).not.toContain("onStarted");
+  });
+
+  it("is the same line after a run ended, so Ask for a change still starts", () => {
+    const panel = source("components/AgentRunPanel.tsx");
+    expect(panel).toContain("<AgentAskLine");
+    expect(panel).toContain("startOpen");
   });
 });

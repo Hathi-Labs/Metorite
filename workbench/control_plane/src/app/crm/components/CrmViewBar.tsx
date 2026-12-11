@@ -57,6 +57,8 @@ export type CrmViewBarProps = {
   board?: BoardOptions | null;
   /** The member's choices for the board on screen (CRM-X8b). A board only. */
   shape?: BoardShapeControl | null;
+  /** CRX 4e: offer the conversion strip. Only an org with the funnel gets the choice. */
+  strip?: boolean;
   /** The custom fields that a card can show. */
   cardDefs?: FieldDef[] | null;
   /** Open the columns dialog. A list only. */
@@ -64,6 +66,8 @@ export type CrmViewBarProps = {
   /** Export what is on screen. A list only. */
   onExport?: ((format: ExportFormat) => Promise<void> | void) | null;
   exporting?: boolean;
+  /** CRX 6a: open Settings → Import data. Only an admin of an org with the import gets it. */
+  onImport?: (() => void) | null;
 };
 
 export default function CrmViewBar({
@@ -76,10 +80,12 @@ export default function CrmViewBar({
   layout = null,
   board = null,
   shape = null,
+  strip = false,
   cardDefs = null,
   onColumns = null,
   onExport = null,
   exporting = false,
+  onImport = null,
 }: CrmViewBarProps) {
   const { isMobile } = useViewMode();
   const size = isMobile ? "icon-sm" : "sm";
@@ -129,7 +135,7 @@ export default function CrmViewBar({
             anchor={anchor}
             open={optionsOpen}
             align="end"
-            className="w-56"
+            className="w-72"
             // Eight rows and a heading. The default of 256 px cut the sort
             // choices off (CRM-X8b). The panel still stops at the window edge.
             maxHeight={360}
@@ -156,18 +162,32 @@ export default function CrmViewBar({
                   Empty stages
                 </Button>
               ) : null}
-              {shape?.entity === "deals" ? (
+              {shape && strip ? (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="w-full justify-start"
+                  icon="Filter"
+                  selected={shape.shape.conversionStrip}
+                  aria-pressed={shape.shape.conversionStrip}
+                  title="Draw the conversion between the stages above the board"
+                  onClick={() => shape.change({ conversionStrip: !shape.shape.conversionStrip })}
+                >
+                  Conversion strip
+                </Button>
+              ) : null}
+              {shape ? (
                 <Button
                   variant="ghost"
                   size="sm"
                   className="w-full justify-start"
                   icon="Archive"
-                  selected={shape.shape.mergeClosed}
-                  aria-pressed={shape.shape.mergeClosed}
-                  title="Show the won and the lost stages in one lane at the end"
-                  onClick={() => shape.change({ mergeClosed: !shape.shape.mergeClosed })}
+                  selected={shape.shape.closedAtEnd}
+                  aria-pressed={shape.shape.closedAtEnd}
+                  title="Draw the Won and Lost stages apart, at the end of the board"
+                  onClick={() => shape.change({ closedAtEnd: !shape.shape.closedAtEnd })}
                 >
-                  Won and lost in one lane
+                  Won and Lost at the end
                 </Button>
               ) : null}
               {shape ? (
@@ -222,6 +242,18 @@ export default function CrmViewBar({
           onClick={onColumns}
         >
           {isMobile ? null : "Columns"}
+        </Button>
+      ) : null}
+      {onImport ? (
+        <Button
+          variant="ghost"
+          size={size}
+          icon="Upload"
+          aria-label="Import"
+          title="Import a CSV or an Excel file"
+          onClick={onImport}
+        >
+          {isMobile ? null : "Import"}
         </Button>
       ) : null}
       {onExport ? (

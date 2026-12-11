@@ -27,7 +27,9 @@ import Link from "next/link";
 import { useAccess } from "@/components/AccessProvider";
 import { useEffect, useState } from "react";
 
+import { ArohLockup } from "@/components/ArohLockup";
 import { ProductMark } from "@/components/ProductMark";
+import { brand } from "@/lib/brand";
 import {
   type OrgBranding,
   lockup,
@@ -300,6 +302,36 @@ export function BrandMark({
   // and which an accent recoloured. It is the comet now, the same mark as the
   // bar's right end signs with (`MetoriteMark`). It keeps the tile's square box, so the
   // bar does not shift, and it has no fill: the comet carries its own colours.
+  // AROH-10c (task 6047): the Aroh build draws its lockup, the mark with the
+  // word, where the product's own mark and name were. The folded rail keeps
+  // the mark alone through the same `data-brand-mark` / `data-brand-wide`
+  // pair that a customer's logo uses (globals.css, the sidebar head). A logo
+  // the organization has uploaded never reaches this code.
+  if (brand().key === "aroh") {
+    // D51.2: a logo-less organization's own name still shows. It sits beside
+    // the lockup in the wide form, and the folded rail hides both.
+    const orgLabel = orgName.trim();
+    return (
+      <span className="flex min-w-0 items-center">
+        <span data-brand-mark="" className="hidden shrink-0 items-center" style={{ width: height, height }}>
+          {/* The fold hides the wide form with `display: none`, so this mark is
+              then the only name of the home link. It says what that form says. */}
+          <ProductMark
+            size={Math.round(height * 0.86)}
+            mode={mode}
+            label={orgLabel ? `${mark.title}, ${orgLabel}` : mark.title}
+          />
+        </span>
+        <span data-brand-wide="" className="flex min-w-0 items-center gap-2.5">
+          <ArohLockup height={Math.round(height * 0.86)} mode={mode} label={mark.title} />
+          {orgLabel ? (
+            <span className="min-w-0 truncate text-sm font-semibold tracking-tight text-foreground">{orgLabel}</span>
+          ) : null}
+        </span>
+      </span>
+    );
+  }
+
   if (compact) {
     // D51: a logo-less organization still shows its OWN name, here on the
     // same line as our mark. With no organization yet, the product's name.

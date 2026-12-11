@@ -19,6 +19,7 @@ import {
   type ReplaceBody,
   type WithdrawBody,
   agentRunRows,
+  agentRunRowsOrNull,
   normalizeRunDetail,
   stampStrands,
 } from "./agentRuns";
@@ -3555,12 +3556,13 @@ export const agentRunsApi = {
   /**
    * The runs of a task, newest first. `null` means the routes are OFF: the
    * flag `agent_runs_enabled` makes every route answer 404, and then the
-   * task detail draws nothing at all.
+   * task detail draws nothing at all. With `proof` (FORGE-9a), an answer that
+   * holds no list is `null` too. Without it, that answer reads as no runs.
    */
-  list: async (taskId: string): Promise<AgentRun[] | null> => {
+  list: async (taskId: string, proof = false): Promise<AgentRun[] | null> => {
     try {
       const raw = await call<unknown>(`tasks/${encodeURIComponent(taskId)}/agent-runs`);
-      return agentRunRows<AgentRun>(raw);
+      return proof ? agentRunRowsOrNull<AgentRun>(raw) : agentRunRows<AgentRun>(raw);
     } catch (err) {
       if (err instanceof ProjectsApiError && err.status === 404) return null;
       throw err;

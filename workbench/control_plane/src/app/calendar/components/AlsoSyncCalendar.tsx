@@ -14,6 +14,13 @@
  * provider lands on Calendar, where `CalendarConnectReturn` shows the result and refreshes the
  * list. The offer then leaves, because the gateway no longer lists it.
  *
+ * CE-10h (task 5908, owner 2026-12-10): one card for each mailbox crowded the mail sidebar. The
+ * sidebar now draws ONE line, `CalendarOfferLine`: "Sync your calendars ·
+ * Later". The Calendar page says it in its line of notices. A press on the line opens Calendar settings. Later puts the offers off on the server
+ * (`useOfferLater`), so it holds on each device. A mailbox connected after a Later shows the line
+ * again, for that mailbox alone. Calendar settings keeps the full list, and the mailbox menu
+ * keeps "Sync its calendar…". Both ignore Later.
+ *
  * Fence: `AlsoSyncCalendar.test.tsx`.
  */
 
@@ -25,7 +32,11 @@ import {
   FULL_GUIDE_LINE,
 } from "../lib/connectGuide";
 import {
+  LATER_LABEL,
   OFFER_BUTTON,
+  OFFER_SETTINGS_HREF,
+  ONE_OUTLOOK_LINE,
+  nudgeLine,
   PROVIDER_NAME,
   offerButtonLabel,
   offerLine,
@@ -33,7 +44,8 @@ import {
   type ConnectionsList,
   type MailboxOffer,
 } from "../lib/calendarConnections";
-import { useCalendarConnections, useConnect } from "../lib/useCalendarConnect";
+import { useCalendarConnections, useConnect, useOfferNudge } from "../lib/useCalendarConnect";
+import { ProviderMark } from "./ProviderMark";
 
 export interface AlsoSyncViewProps {
   list: ConnectionsList | null | undefined;
@@ -44,19 +56,68 @@ export interface AlsoSyncViewProps {
   error: string | null;
   onSync: (offer: MailboxOffer) => void;
   className?: string;
+  /** CAL-UX-1: one quiet row for each mailbox, its address and "Add". The settings window uses it. */
+  quiet?: boolean;
+  /** Calendar settings says first that one Outlook calendar syncs at a time (CE-10h item 6). */
+  outlookNote?: boolean;
+}
+
+/**
+ * Say "One Outlook calendar can sync at a time" when a press on one Outlook offer would remove
+ * another: two Outlook offers, and no several accounts of one provider (CE-10i).
+ */
+export function needsOutlookNote(list: ConnectionsList | null | undefined): boolean {
+  if (list?.multi_account) return false;
+  return visibleOffers(list).filter((o) => o.provider === "outlook").length >= 2;
 }
 
 /** The pure face. Null when there is nothing to offer. */
-export function AlsoSyncView({ list, activeAddress, busy, error, onSync, className = "" }: AlsoSyncViewProps) {
+export function AlsoSyncView({ list, activeAddress, busy, error, onSync, className = "", quiet = false, outlookNote = false }: AlsoSyncViewProps) {
   const offers = visibleOffers(list);
   if (offers.length === 0) return null;
+  const note = outlookNote && needsOutlookNote(list) && (
+    <p className="mb-1.5 text-xs text-muted-foreground" data-one-outlook="">{ONE_OUTLOOK_LINE}</p>
+  );
+  if (quiet) {
+    return (
+      <section aria-label="Add the calendars of your mailboxes" className={className}>
+        <p className="mb-1 text-sm font-medium text-foreground">Add the calendars of your mailboxes</p>
+        {note}
+        <ul>
+          {offers.map((o) => (
+            <li key={`${o.provider}:${o.address}`} className="flex items-center gap-2 border-t border-border py-2 text-sm">
+              <ProviderMark provider={o.provider} small />
+              <span className="min-w-0 flex-1 break-words text-foreground">{o.address}</span>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                aria-label={offerButtonLabel(o)}
+                loading={busy && activeAddress === o.address}
+                disabled={busy}
+                onClick={() => onSync(o)}
+              >
+                Add
+              </Button>
+            </li>
+          ))}
+        </ul>
+        {error && (
+          <p role="alert" className="mt-1.5 text-xs text-destructive">
+            {error}
+          </p>
+        )}
+      </section>
+    );
+  }
   return (
     <section aria-label="Also sync its calendar" className={className}>
+      {note}
       <ul className="space-y-1.5">
         {offers.map((o) => (
           <li
             key={`${o.provider}:${o.address}`}
-            className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-background/60 p-2 text-[11px]"
+            className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-background/60 p-2 text-xs"
           >
             <span className="min-w-0 flex-1 basis-40 break-words text-muted-foreground">
               <span className="font-medium text-foreground">{PROVIDER_NAME[o.provider]}.</span> {offerLine(o)}
@@ -77,7 +138,7 @@ export function AlsoSyncView({ list, activeAddress, busy, error, onSync, classNa
         ))}
       </ul>
       {error && (
-        <p role="alert" className="mt-1.5 text-[11px] text-destructive">
+        <p role="alert" className="mt-1.5 text-xs text-destructive">
           {error} <span className="text-muted-foreground">{FULL_GUIDE_LINE}</span>
         </p>
       )}
@@ -85,8 +146,8 @@ export function AlsoSyncView({ list, activeAddress, busy, error, onSync, classNa
   );
 }
 
-/** The wired component. It reads the cached list and runs the connect call. */
-export default function AlsoSyncCalendar({ className = "" }: { className?: string }) {
+/** The wired component: the full list, for Calendar settings. It ignores Later. */
+export default function AlsoSyncCalendar({ className = "", quiet = false, outlookNote = false }: { className?: string; quiet?: boolean; outlookNote?: boolean }) {
   const res = useCalendarConnections();
   const { connecting, error, connect } = useConnect();
   const [active, setActive] = useState<string | null>(null);
@@ -97,10 +158,47 @@ export default function AlsoSyncCalendar({ className = "" }: { className?: strin
       busy={connecting !== null}
       error={error}
       className={className}
+      quiet={quiet}
+      outlookNote={outlookNote}
       onSync={(o) => {
         setActive(o.address);
         void connect(o.provider, o.address);
       }}
     />
   );
+}
+
+export interface OfferLineViewProps {
+  /** The offers that the line stands for. None draws nothing. */
+  offers: readonly MailboxOffer[];
+  onLater: () => void;
+  className?: string;
+}
+
+/** The pure face of the one line (CE-10h): "Sync your calendars · Later". */
+export function OfferLineView({ offers, onLater, className = "" }: OfferLineViewProps) {
+  if (offers.length === 0) return null;
+  return (
+    <div
+      role="group"
+      aria-label="Calendar sync"
+      className={`flex min-w-0 items-center gap-1 text-xs ${className}`}
+      data-calendar-offer-line={offers.length}
+    >
+      <Button variant="text" size="sm" href={OFFER_SETTINGS_HREF} className="min-w-0 justify-start px-1! text-xs!">
+        <span className="truncate" title={nudgeLine(offers.length)}>{nudgeLine(offers.length)}</span>
+      </Button>
+      <span aria-hidden="true" className="text-muted-foreground">·</span>
+      <Button type="button" variant="text" size="sm" onClick={onLater} aria-label={`${LATER_LABEL}: hide the calendar sync line`}
+        className="shrink-0 px-1! text-xs! text-muted-foreground">
+        {LATER_LABEL}
+      </Button>
+    </div>
+  );
+}
+
+/** The wired line, for the mail sidebar. The Calendar page draws the same offers in its line of notices. */
+export function CalendarOfferLine({ className = "" }: { className?: string }) {
+  const { offers, onLater } = useOfferNudge();
+  return <OfferLineView offers={offers} className={className} onLater={onLater} />;
 }

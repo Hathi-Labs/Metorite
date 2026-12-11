@@ -14,7 +14,7 @@ import * as api from "./api";
 import { denialOf, isNotFound, type Denial } from "./access";
 import { startPoller } from "./poller";
 import { isRunning, type SyncHealth } from "./syncHealth";
-import type { FieldDef } from "./fields";
+import { OWNERS_KEY, type FieldDef } from "./fields";
 import type { FieldLayout } from "./fieldLayout";
 import type { CrmOwner } from "./filterBar";
 import type { RecordCounts } from "./setup";
@@ -243,6 +243,83 @@ export function usePipelineCreate(enabled: boolean): boolean {
   return useModeBody(enabled)?.pipeline_create === true;
 }
 
+/**
+ * CRM-M3c (task 2042): true when this Native org may edit the stages of each
+ * pipeline (`stage_edit` of `GET /crm/mode`, behind `CRM_STAGE_EDIT_ORGS`).
+ * Each member reads it, because each pipeline then has its own column order.
+ */
+export function useStageEdit(enabled: boolean): boolean {
+  return useModeBody(enabled)?.stage_edit === true;
+}
+
+/**
+ * CRX-1b (task 2734): true when this Native CRM may make modules of its own
+ * (`modules` of `GET /crm/mode`, behind `CRM_MODULES_ORGS`). It is the same one
+ * read as the labels. The route checks the flag again, so a stale true gets a
+ * 404 and never a module.
+ */
+export function useModulesFlag(enabled: boolean): boolean {
+  return useModeBody(enabled)?.modules === true;
+}
+
+/**
+ * CRX 4c (task 6059): true when this Native CRM gets the funnel of drop-offs
+ * (`funnel` of `GET /crm/mode`, behind `CRM_FUNNEL_ORGS`). The same one read as
+ * the labels. The route checks the flag again, so a stale true gets a 404.
+ */
+export function useFunnelFlag(enabled: boolean): boolean {
+  return useModeBody(enabled)?.funnel === true;
+}
+
+/**
+ * CRX 6a (task 2735): true when an admin of this Native CRM may import a file
+ * (`imports` of `GET /crm/mode`, behind `CRM_IMPORT_ORGS`). The same one read as
+ * the labels. Each route checks the flag and the admin again.
+ */
+export function useImportFlag(enabled: boolean): boolean {
+  return useModeBody(enabled)?.imports === true;
+}
+
+/**
+ * CRX 5c (task 6113): true when this Native CRM gets the flow charts (`flow` of
+ * `GET /crm/mode`, behind `CRM_FLOW_ORGS`). Each route checks the flag again.
+ */
+export function useFlowFlag(enabled: boolean): boolean {
+  return useModeBody(enabled)?.flow === true;
+}
+
+/**
+ * CRX 5d (task 6126): true when this Native CRM shows "Leads by month" and "Which
+ * source pays" (`cohorts` of `GET /crm/mode`, behind `CRM_COHORTS_ORGS`). The same
+ * one read as the labels. The routes check the flag again.
+ */
+export function useLeadReportsFlag(enabled: boolean): boolean {
+  return useModeBody(enabled)?.cohorts === true;
+}
+
+/**
+ * CRX 5e: true when this Native CRM saves a funnel and pins it to the CRM Home
+ * (`saved_funnels` of `GET /crm/mode`, behind `CRM_SAVED_FUNNELS_ORGS`). The same
+ * one read as the labels. Each route checks the flag again.
+ */
+export function useSavedFunnelsFlag(enabled: boolean): boolean {
+  return useModeBody(enabled)?.saved_funnels === true;
+}
+
+/**
+ * CRX 5a (task 6105): true when this Native CRM shows the journey strip of a
+ * record (`journey` of `GET /crm/mode`, behind `CRM_JOURNEY_STRIP_ORGS`). The same
+ * one read as the labels. The route checks the flag again.
+ */
+export function useJourneyFlag(enabled: boolean): boolean {
+  return useModeBody(enabled)?.journey === true;
+}
+
+/** CRX 5b (task 6112): true when this Native CRM shows the time-in-stage card. */
+export function useStageTimeFlag(enabled: boolean): boolean {
+  return useModeBody(enabled)?.stage_time === true;
+}
+
 export type CoreStatesState = {
   /** `null` with no `entities` block: the rail and `/crm` draw as before. */
   states: CoreStates | null;
@@ -380,7 +457,7 @@ export function useLeadPipelines(enabled: boolean): PipelinesState {
  */
 export function useOwners(enabled: boolean): CrmOwner[] | null {
   const res = useCachedResource<CrmOwner[] | null>(
-    enabled ? "crm:owners" : null,
+    enabled ? OWNERS_KEY : null,
     () => api.listOwners().catch(() => null),
   );
   return res.data ?? null;

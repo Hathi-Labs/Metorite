@@ -100,6 +100,17 @@ TOOL_MODULES: tuple[str, ...] = (
 #: ``"<path>::<function>::<slice source>"`` → why the cut is not a lost row.
 #: This list only shrinks. Fix the tool with ``paged`` and delete the line.
 ALLOWED: dict[str, str] = {
+    "apps/agents/agent-crm/agents.py::_journey_text::items[:_JOURNEY_HEAD]":
+        "A summary line, not the rows: it counts the steps between the first 2 and the "
+        "last 10, and the pages of the timeline under it hold each move (CRX 5a, task 6105).",
+    "apps/agents/agent-crm/agents.py::_cohort_text::rows[:_COHORT_ROWS]":
+        "the rows of one report of a chat answer. The next line says how many more there are, and "
+        "the total counts them all.",
+    "apps/agents/agent-crm/agents.py::_form_waiting_lines::items[:_FORM_VERSIONS_SHOWN]":
+        "The newest 5 versions of a form, then a line that counts the older ones and names "
+        "the oldest number. A restore takes each number (WF-3c, task 6092).",
+    "apps/agents/agent-crm/agents.py::crm_restore_form::items[:_FORM_VERSIONS_SHOWN]":
+        "A refusal, not the rows: it names the newest 5 versions as a hint (WF-3c, task 6092).",
     "packages/acb_skills/acb_skills/crm_tools.py::find_line::near[:10]":
         "Names, not rows: the line names at most 10 near spellings that a q counted. "
         "The list under it holds every row, with its total (CRM-Q34-7).",
@@ -336,6 +347,12 @@ ALLOWED: dict[str, str] = {
     "packages/acb_skills/acb_skills/ask_tools.py::closed_question_text::' '.join(str(result.get('picks') or '').split())[:QUESTION_TEXT_MAX * 4]":
         "One string, not rows: the picks that a member made on a question card before writing, "
         "cut as one line of the tool result. The member's message itself reaches the model whole (ASK-1).",
+    "packages/acb_skills/acb_skills/team_chat_tools.py::_name::line[:NAME_CHARS]":
+        "One string, not rows: the name of a person or a group in a row, cut to 80 characters "
+        "with an ellipsis. No row is behind the cut (TC-3b).",
+    "packages/acb_skills/acb_skills/team_chat_tools.py::_text_lines::body[:most]":
+        "One string, not rows: the text of one message. The next line says how many characters "
+        "are left, and the link of the row shows all of it (TC-3b).",
 }
 
 #: The size of :data:`ALLOWED`. Raising it is a deliberate edit of this file.
@@ -380,8 +397,11 @@ ALLOWED: dict[str, str] = {
 #: with a last line that counts the rest (101).
 #: IN-10b added one: the names on the disconnect card, with 'and K more.' (102).
 #: ASK-1 (task 5887) added one: the picks of a question card that a message
-#: closed, cut as one string (104).
-ALLOWED_CEILING = 104  # PERM-1 (task 5527): the skipped-call line
+#: closed, cut as one string. With the skipped-call line of PERM-1 (task 5527), 104.
+#: TC-3b (task 6037) added two: a name and the text of one message of a team chat,
+#: each cut as one string (106).
+#: CRX 5a (task 6105) added one: the journey line of a lead or a deal (107).
+ALLOWED_CEILING = 110
 
 
 def _stringy(node: ast.AST) -> bool:
@@ -1507,6 +1527,7 @@ def history(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
             return _HistoryResult(sink["rows"][start:start + limit])
 
     monkeypatch.setattr(ht, "_acting_user", lambda: "alice@example.test")
+    monkeypatch.setattr(ht, "_own_chat", lambda: True)
     monkeypatch.setattr(executor, "_graph_session_opener_current", lambda: _Session)
     return sink
 
