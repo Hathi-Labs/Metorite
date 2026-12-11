@@ -39,7 +39,7 @@ export type ListQuery = {
   owner?: string;
   source?: string;
   include_converted?: boolean;
-  /** Deals only (CRM-Q2). Sent only when the org has two pipelines or more. */
+  /** Deals (CRM-Q2), sent only with two pipelines or more. Leads (CRM-M4b). */
   pipeline_id?: string;
   /** Related lists (CRM-Q3): the contacts and deals of one company. */
   company_id?: string;
@@ -147,6 +147,10 @@ export function listQuery(
     }
   }
   if (entity === "deals" && view.pipelineId && !listOnly(view)) {
+    query.pipeline_id = view.pipelineId;
+  }
+  // CRM-M4b: the page gives a lead pipeline, or `none` for the default list.
+  if (entity === "leads" && view.pipelineId && !listOnly(view)) {
     query.pipeline_id = view.pipelineId;
   }
   if (entity === "leads" && view.includeConverted) {
