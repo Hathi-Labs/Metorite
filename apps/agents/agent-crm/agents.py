@@ -336,6 +336,15 @@ _LISTED_WRITES: tuple[tuple[str, re.Pattern[str], frozenset[str]], ...] = (
     # of this entry (apps/AGENTS.md, the listed writes).
     ("DELETE", re.compile(r"/crm/forms/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"),
      frozenset()),
+    # Task 6092 (CRM-FORMS WF-3c): crm_update_form, the draft of a live form by its id.
+    # No visitor sees it. The body holds the version and the keys of a form only.
+    # OWNER-GATE: the owner approves the merge of this entry (apps/AGENTS.md).
+    ("PUT", re.compile(r"/crm/forms/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/pending"),
+     frozenset({
+         "version", "name", "target", "lead_pipeline_id", "deal_pipeline_id", "deal_stage_id",
+         "fields", "owner_rule", "allowed_origins", "thank_you", "show_marketing_box",
+         "source_tags", "daily_cap", "privacy_contact", "campaign_id", "closes_at",
+         "confirmation_mail", "design", "landing", "routing"})),
 )
 
 #: The count keys of a hold that :data:`_LISTED_WRITES` takes (task 3958).
@@ -9740,7 +9749,73 @@ async def crm_get_form(form: str) -> str:
     lines = _form_lines(got, await _form_modules(got.get("target")))
     files = await _picture_lines(None, got.get("landing"), words=False)
     lines += [f"The picture in part {n} of the page is {file}." for n, file in files.items()]
+    if _form_keeps_a_draft(got):
+        lines += await _form_waiting_lines(got, record)
     return "\n".join(lines)
+
+
+# ── The draft of a live form (CRM-FORMS WF-3c, task 6092) ────────────────────
+#
+# Dark behind ``CRM_FORM_DRAFT_ORGS``. While the org is on it, each form answer
+# of the route holds ``pending``: the changes of a live form that no visitor
+# sees yet, or null. With the flag off the key is absent, and nothing here runs.
+
+#: The versions that crm_get_form names, the newest first.
+_FORM_VERSIONS_SHOWN = 5
+
+#: What the answer of a change of a live form says of it.
+_FORM_WAITS_NOTE = ("It is not published. Visitors see no change until a CRM admin publishes "
+                    "the changes.")
+
+_FORM_DRAFTS_OFF = (
+    "A live form does not keep unpublished changes in this organization, and it has no old "
+    "versions. Nothing was changed."
+)
+
+
+def _form_keeps_a_draft(form: dict[str, Any]) -> bool:
+    """True when a change of *form* waits for Update: the route says so, and the
+    form is in use. A draft form saves as before."""
+    return "pending" in form and form.get("status") in ("live", "paused")
+
+
+def _form_waiting(form: dict[str, Any]) -> dict[str, Any]:
+    """The changes of *form* that nobody published yet."""
+    found = form.get("pending")
+    return dict(found) if isinstance(found, dict) else {}
+
+
+def _form_key_names(keys: Any) -> str:
+    """The keys of a form in the words of a member."""
+    return ", ".join(
+        (_FORM_KEY_WORDS.get(k) or _FORM_KEYS_OUTSIDE_CHAT.get(k) or data(k)).lower()
+        for k in keys) or "nothing"
+
+
+def _form_version_words(item: dict[str, Any]) -> str:
+    """One old version in one line. The address is fenced."""
+    said = f"version {int(item.get('number') or 0)}, from {item.get('at')}"
+    said += f", by {data(item.get('by'))}" if item.get("by") else ""
+    changed = item.get("changed")
+    said += f", changed {_form_key_names(changed)}" if isinstance(changed, list) else ""
+    return said + (", live now" if item.get("live") is True else "")
+
+
+async def _form_waiting_lines(form: dict[str, Any], record: str) -> list[str]:
+    """What crm_get_form says of the draft and the old versions of a live form."""
+    waiting, out = _form_waiting(form), []
+    if waiting:
+        out.append("Changes that are not published. Visitors do not see them yet:")
+        out += [f"  - {(_FORM_KEY_WORDS.get(k) or _FORM_KEYS_OUTSIDE_CHAT.get(k) or data(k))}: "
+                f"{_form_key_card(k, v)}" for k, v in waiting.items()]
+    else:
+        out.append("It has no change that waits to be published.")
+    got, refusal = await _forms_get(f"/crm/forms/{record}/versions")
+    items = [] if refusal else _rows_of(got.get("items") if isinstance(got, dict) else None)
+    if items:
+        out.append("Its versions, the newest first:")
+        out += [f"  - {_form_version_words(i)}" for i in items[:_FORM_VERSIONS_SHOWN]]
+    return out
 
 
 def _since_instant(since: str) -> tuple[datetime | None, str]:
@@ -9965,6 +10040,10 @@ _FORM_CODE_WORDS: dict[str, str] = {
     "not_crm_admin": (
         "Only a CRM admin can publish, pause or close a form, give it a new "
         "link, or change or delete a form that is not a draft. Ask a CRM admin."),
+    "draft_pending": (
+        "This form has changes that are not published. Publish them or discard them first."),
+    "nothing_pending": "This form has no changes to publish.",
+    "version_gone": "That version of the form is gone. Pick another one.",
     "version_conflict": (
         "Someone else saved this form after the chat read it. Read the form "
         "again, and ask once more."),
@@ -11162,6 +11241,11 @@ async def crm_update_form(form: str, changes: dict[str, Any]) -> str:
         form, isinstance(changes, dict) and "landing" in changes)
     if row is None:
         return refusal
+    # WF-3c: a change of a live form goes on top of the changes that wait already.
+    waits = _form_keeps_a_draft(row)
+    waiting = _form_waiting(row)
+    if waits:
+        row = {**row, **waiting}
     title = str(row.get("name") or form)
     # Only a key of a form goes on. The version is the one of this read, and
     # a key such as the token is never read back onto a card. Any other key
@@ -11202,30 +11286,157 @@ async def crm_update_form(form: str, changes: dict[str, Any]) -> str:
     # *asks*. Then the card shows those lines only, and it names each key that
     # saves. The PATCH sends the version of this read. So the route refuses a
     # form that went live since (409).
-    clear = row.get("status") == "draft" and await _draft_form_acts_at_once()
+    # WF-3c: so does a change of a live form that waits for Update, because no
+    # visitor sees it, and the Update shows its own card.
+    clear = (waits or row.get("status") == "draft") and await _draft_form_acts_at_once()
     asks = _form_draft_asks(row, sent, before)
     from acb_skills.ask_tools import request_confirmation
 
+    shown = {}
+    if not clear or asks:
+        shown = await _form_change_card(row, sent, title, asks if clear else None)
+        if waits:
+            shown["field Visitors"] = "see no change until a CRM admin publishes the changes"
     answer = (clear and not asks) or await request_confirmation(
         close_on_steer=True,
         **await _form_card(f"Change the form {data(title)}?", f"{data(title)} · {changed}",
-                           await _form_change_card(row, sent, title, asks if clear else None)))
+                           shown))
     if not answer:
         return _not_written(answer, unchanged=f"The form {data(title)} did not change.")
     try:
         if files:
             sent["landing"] = await _landing_upload(sent["landing"], files)
-        done = await _patch(f"/crm/forms/{record}", {**sent, "version": row.get("version")})
+        if waits:
+            # The route keeps the whole draft, so the changes that wait go back with it.
+            done = await _put(f"/crm/forms/{record}/pending",
+                              {**waiting, **sent, "version": row.get("version")})
+        else:
+            done = await _patch(f"/crm/forms/{record}", {**sent, "version": row.get("version")})
     except GatewayRefusal as refused:
         return _form_write_refusal(refused)
-    if clear:
+    if clear or waits:
         said = before or f"{changed}. The values before are too long to show, so it has no undo."
         page = (" " + _LANDING_NOTE.format(count=len(_landing_parts(sent["landing"])))
                 if sent.get("landing") else "")
         page += await _picture_said(row.get("landing"), page_given)
-        return _form_done(done, record, f"Changed the draft form {data(title)}: {said} "
-                                        f"{_FORM_DRAFT_NOTE}{page}")
+        kind, note = (("live", _FORM_WAITS_NOTE) if waits and row.get("status") == "live" else
+                      ("paused", _FORM_WAITS_NOTE) if waits else ("draft", _FORM_DRAFT_NOTE))
+        return _form_done(done, record, f"Changed the {kind} form {data(title)}: {said} "
+                                        f"{note}{page}")
     return _form_done(done, record, f"Changed the form {data(title)}: {changed}.")
+
+
+@_annotate_risk(destructive=True, idempotent=False, open_world=True)
+async def crm_publish_form_changes(form: str) -> str:
+    """Publish the changes of a live web form that wait, so each visitor sees them.
+    Only a CRM admin can. The person you act for approves it first, each time, on
+    a card with each value before and after. A held chat does not offer this tool.
+
+    ``form`` is the id from crm_list_forms, or the exact name of the form."""
+    row, record, refusal = await _form_for_write(form)
+    if row is None:
+        return refusal
+    title = str(row.get("name") or form)
+    if "pending" not in row:
+        return _FORM_DRAFTS_OFF
+    if not _form_keeps_a_draft(row):
+        code = "form_closed" if row.get("status") == "closed" else "form_not_live"
+        return f"Nothing was changed. {_FORM_CODE_WORDS[code]}"
+    waiting = _form_waiting(row)
+    if not waiting:
+        return f"Nothing was changed. The form {data(title)} has no changes to publish."
+    if set(waiting) - set(_FORM_KEY_WORDS):
+        # The card has no words for such a key, so it would hide what goes live.
+        return ("Nothing was changed. The changes of this form hold "
+                f"{_form_key_names(sorted(set(waiting) - set(_FORM_KEY_WORDS)))}, which the chat "
+                f"does not publish. Publish them in the form editor: {_form_link(record)}.")
+    from acb_skills.ask_tools import request_confirmation
+
+    card = await _form_change_card(row, waiting, title, None)
+    card["field Visitors"] = ("see the new page on the next load" if row.get("status") == "live"
+                              else "see the new page when the form is live again")
+    try:
+        shown = await _form_card(f"Publish the changes of the form {data(title)}?",
+                                 f"{data(title)} · {_form_key_names(waiting)}", card)
+    except CardWontFit:
+        return (f"Nothing was changed. The changes of the form {data(title)} are too long to show "
+                "on one card, so the chat cannot publish them. Publish them in the editor: "
+                f"{_form_link(record)}.")
+    answer = await request_confirmation(close_on_steer=True, **shown)
+    if not answer:
+        return _not_written(answer, unchanged=f"The form {data(title)} did not change.")
+    try:
+        # The version of the card. Changes that another person saved after it are
+        # not published (409).
+        done = await _post(f"/crm/forms/{record}/update", {"version": row.get("version")})
+    except GatewayRefusal as refused:
+        return _form_write_refusal(refused)
+    return _form_done(done, record, f"Published the changes of the form {data(title)}: "
+                                    f"{_form_key_names(waiting)}.")
+
+
+@_annotate_risk(destructive=True, idempotent=False, open_world=True)
+async def crm_restore_form(form: str, version: int = 0) -> str:
+    """Bring an old version of a live web form back. Use it for "go back to the old
+    form". The old version waits as changes that nobody published, so visitors see
+    nothing new yet. Only a CRM admin can, and the person you act for approves it on
+    a card first. A held chat does not offer this tool.
+
+    ``form`` is the id from crm_list_forms, or the exact name of the form.
+    ``version`` is the number of a version that crm_get_form gives. With none, it is
+    the newest one that is not live now."""
+    row, record, refusal = await _form_for_write(form)
+    if row is None:
+        return refusal
+    title = str(row.get("name") or form)
+    if "pending" not in row:
+        return _FORM_DRAFTS_OFF
+    if not _form_keeps_a_draft(row):
+        code = "form_closed" if row.get("status") == "closed" else "form_not_live"
+        return f"Nothing was changed. {_FORM_CODE_WORDS[code]}"
+    got, refusal = await _forms_get(f"/crm/forms/{record}/versions")
+    if refusal:
+        return refusal
+    items = _rows_of(got.get("items") if isinstance(got, dict) else None)
+    pick = next((i for i in items if (i.get("number") == version if version
+                                      else i.get("live") is not True)), None)
+    if pick is None:
+        have = "; ".join(_form_version_words(i) for i in items[:_FORM_VERSIONS_SHOWN])
+        return (f"Nothing was changed. The form {data(title)} has no "
+                + (f"version {version!s}. " if version else "old version to go back to. ")
+                + (f"Its versions: {have}." if have else "It keeps one at each publish of changes."))
+    number = int(pick.get("number") or 0)
+    waiting = _form_waiting(row)
+    card: dict[str, Any] = {
+        "name": data(title), "field Goes back to": _form_version_words(pick),
+        "what changes": ("The form editor holds that version as changes that are not published. "
+                         "Visitors see nothing new until a CRM admin publishes them.")}
+    if waiting:
+        card["field Goes away"] = ("the changes that are not published now: "
+                                   f"{_form_key_names(waiting)}")
+    from acb_skills.ask_tools import request_confirmation
+
+    answer = await request_confirmation(close_on_steer=True, **await _form_card(
+        f"Go back to version {number} of the form {data(title)}?",
+        f"{data(title)} · version {number}", card))
+    if not answer:
+        return _not_written(answer, unchanged=f"The form {data(title)} did not change.")
+    try:
+        done = await _post(f"/crm/forms/{record}/versions/{number}/restore",
+                           {"version": row.get("version")})
+    except GatewayRefusal as refused:
+        return _form_write_refusal(refused)
+    done = done if isinstance(done, dict) else {}
+    back = _form_waiting(done)
+    gone = len(done.get("missing_pictures") or [])
+    said = (f"Version {number} of the form {data(title)} is back: {_form_key_names(back)}. "
+            f"{_FORM_WAITS_NOTE}" if back else
+            f"The form {data(title)} has the values of version {number} now, so nothing waits.")
+    if gone:
+        said += (f" {gone} {'picture' if gone == 1 else 'pictures'} of that version "
+                 f"{'is' if gone == 1 else 'are'} gone. Add a new one or take the part out, "
+                 "before the changes can be published.")
+    return _form_done(done, record, said)
 
 
 # ── A module from a form (WF-2d, task 5897) ──────────────────────────────────
@@ -11868,6 +12079,10 @@ _TOOLS = [
     crm_add_module_record,
     # WF-2d (task 5897): a module from the questions of a form, on one card.
     crm_module_from_form,
+    # WF-3c (task 6092): the changes of a live form, in the dark pack
+    # `crm-form-drafts`. Two writes on one card each. A held chat drops both.
+    crm_publish_form_changes,
+    crm_restore_form,
     # CRX 4f (task 6059): the funnel of drop-offs, one read, in the dark pack `crm-funnel`.
     crm_funnel,
     # CRM-C7: the shared read tools (records, fields, pipelines, contacts,

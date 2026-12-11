@@ -133,6 +133,7 @@ from gateway.routes.crm.fill_rank import (
 )
 from gateway.routes.crm.flags import (
     crm_mirror_allowed,
+    form_draft_allowed,
     form_landing_allowed,
     form_studio_allowed,
     forms_allowed,
@@ -487,6 +488,12 @@ class CrmModeModel(BaseModel):
     form_studio: bool | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
+    #: CRM-FORMS WF-3c (task 6092): ``true`` when ``CRM_FORM_DRAFT_ORGS`` lets a
+    #: live form of this Native CRM keep a draft. Each other CRM leaves it OUT.
+    #: Each route checks the flag again (404).
+    form_draft: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
 
 
 #: CRM-Z10b: a Native CRM that the switch made. Read in Native mode only.
@@ -536,6 +543,7 @@ async def get_crm_mode(
         funnel=True if mode == "native" and funnel_allowed(org) else None,
         value_groups=True if mode and value_groups_allowed(org) else None,
         form_studio=True if mode == "native" and form_studio_allowed(org) else None,
+        form_draft=True if mode == "native" and form_draft_allowed(org) else None,
     )
 
 

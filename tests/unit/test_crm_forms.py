@@ -237,6 +237,26 @@ def test_the_studio_flag_needs_the_forms_flag_and_the_mode_names_it(monkeypatch)
     assert 'form_studio=True if mode == "native" and form_studio_allowed(org) else None' in src
 
 
+def test_the_draft_flag_needs_the_forms_flag_and_the_mode_names_it(monkeypatch) -> None:
+    """WF-3c (task 6092): `form_draft` is dark, owner only, and it needs the forms flag."""
+    from acb_common import flag_registry, get_settings
+    from gateway.routes.crm import settings as crm_settings
+
+    settings = get_settings()
+    for name, value in (("crm_enabled", True), ("crm_orgs", "acme,globex"),
+                        ("crm_forms_orgs", "acme"), ("crm_form_draft_orgs", "")):
+        monkeypatch.setattr(settings, name, value, raising=False)
+    assert not flags.form_draft_allowed("acme"), "empty lets no org in"
+    monkeypatch.setattr(settings, "crm_form_draft_orgs", "acme,globex", raising=False)
+    assert flags.form_draft_allowed("acme")
+    assert not flags.form_draft_allowed("globex"), "globex has no forms"
+    assert not flags.form_draft_allowed(None)
+    monkeypatch.setattr(settings, "crm_enabled", False, raising=False)
+    assert not flags.form_draft_allowed("acme")
+    assert "crm_form_draft_orgs" in flag_registry.OWNER_ONLY_FLAGS
+    assert "form_draft" in crm_settings.CrmModeModel.model_fields
+
+
 # ── The checks of a save ────────────────────────────────────────────────────
 
 

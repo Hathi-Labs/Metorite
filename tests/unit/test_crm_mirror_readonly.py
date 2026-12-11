@@ -78,7 +78,9 @@ _GUARD_NAMES = {"assert_writable", "insert_row", "update_row"}
 #: WF-2d (task 5897): so does the module from a form, before it reads the form.
 #: ``test_crm_module_from_form_r8.py`` proves the 409.
 _MODULE_GUARDS = {"forms.py": {"_refuse_mirror"}, "form_test.py": {"_refuse_mirror"},
-                  "form_pictures.py": {"_refuse_mirror"}, "form_new_module.py": {"_refuse_mirror"}}
+                  "form_pictures.py": {"_refuse_mirror"}, "form_new_module.py": {"_refuse_mirror"},
+                  # WF-3c (task 6092): the draft of a live form, the same way.
+                  "form_versions.py": {"_refuse_mirror"}}
 
 #: Write routes that may skip the guard, each with the reason.
 #: ⚠️ The legacy Zoho sync must be OFF in Mirror mode, and CRM-Z5 replaces it.

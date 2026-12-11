@@ -296,6 +296,13 @@ _SWEEP_SQL = (
     "  AND f.deleted_at IS NULL AND f.landing IS NOT NULL "
     "  AND strpos(f.landing::text, p.id::text) > 0)"
 )
+#: The same, for an org on ``CRM_FORM_DRAFT_ORGS`` (WF-3c): a picture that the draft
+#: of a live form names stays. A kept version keeps no picture.
+_SWEEP_DRAFTS_SQL = _SWEEP_SQL + (
+    " AND NOT EXISTS (SELECT 1 FROM crm_forms f WHERE f.organization_id = p.organization_id "
+    "  AND f.deleted_at IS NULL AND f.pending IS NOT NULL "
+    "  AND strpos(f.pending::text, p.id::text) > 0)"
+)
 _KEEP_SQL = (
     "INSERT INTO crm_form_pictures (sha256, data, width, height, name) "
     "VALUES (:sha, :data, :width, :height, :name) RETURNING id, width, height, name"
@@ -311,7 +318,8 @@ async def keep(db: Any, org: str, made: Made, name: str | None = None) -> Any:
     if row is not None:
         return row
     if await _count(db, org) >= SHELF_MAX:
-        await db.execute(text(_SWEEP_SQL), {"org": org, "hours": SPARE_HOURS})
+        sweep = _SWEEP_DRAFTS_SQL if flags.form_draft_allowed(org) else _SWEEP_SQL
+        await db.execute(text(sweep), {"org": org, "hours": SPARE_HOURS})
         if await _count(db, org) >= SHELF_MAX:
             raise _refuse("pictures_full", _FULL)
     return (await db.execute(text(_KEEP_SQL), {
@@ -373,6 +381,15 @@ _HELD_SQL = (
 )
 
 
+async def missing(db: Any, ids: list[str]) -> list[str]:
+    """Each id of *ids* that no picture of the org has, in order."""
+    if not ids:
+        return []
+    rows = (await db.execute(text(_HELD_SQL), {"org": str(current_tenant()), "ids": ids})).fetchall()
+    held = {str(r.id) for r in rows}
+    return [i for i in ids if i not in held]
+
+
 async def check(db: Any, landing: Any, stored: Any) -> None:
     """422 ``unknown_picture`` when a save names a picture that the org does not
     hold. A picture that the stored page names already passes, so a row that is
@@ -380,8 +397,7 @@ async def check(db: Any, landing: Any, stored: Any) -> None:
     new = sorted(set(form_landing.picture_ids(landing)) - set(form_landing.picture_ids(stored)))
     if not new:
         return
-    rows = (await db.execute(text(_HELD_SQL), {"org": str(current_tenant()), "ids": new})).fetchall()
-    if {str(r.id) for r in rows} != set(new):
+    if await missing(db, new):
         raise _refuse("unknown_picture", ("A picture of this page is gone. Add it again.", 422))
 
 

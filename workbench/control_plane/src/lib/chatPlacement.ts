@@ -507,6 +507,9 @@ const WRITE: readonly string[] = [
   "crm_add_module_record",
   // WF-2d (task 5897): a module from the questions of a form.
   "crm_module_from_form",
+  // WF-3c (task 6092): the changes of a live form.
+  "crm_publish_form_changes",
+  "crm_restore_form",
   // ── The assistant profile (WS-63 PZ-6a): each acts at once, with Undo ──
   "profile_remember",
   "profile_forget",

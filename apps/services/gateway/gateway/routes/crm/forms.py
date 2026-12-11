@@ -142,6 +142,11 @@ and not in the history. A new link clears it. A list row carries
 ``seen_host``, the newest website. Both leave out a website that is not on the
 list of allowed sites now.
 
+**The draft of a live form** (WF-3c, task 6092, migration 712). While the org is
+on ``CRM_FORM_DRAFT_ORGS``, each ``Form`` answer carries ``pending``, the changes
+that wait for Update. ``form_versions.py`` holds the routes. A PATCH stays as it
+is: it changes the live form at once, and it leaves ``pending`` alone.
+
 **Tenancy (R5).** The org is the bound session of the request, and the
 member is ``user.email``. No body key and no query names either. Each
 statement runs in the one ``tenant_session``, so RLS binds it.
@@ -511,8 +516,34 @@ def form_out(row: Any, org_name: str | None = None) -> dict[str, Any]:
 
 async def _out(db: Any, row: Any) -> dict[str, Any]:
     """:func:`form_out` with ``consent_wording``, read in the session of the
-    request. The org is the bound tenant, never a value of the request."""
-    return form_out(row, await form_consent.org_name(db, current_tenant()))
+    request. The org is the bound tenant, never a value of the request. While
+    the org is on ``CRM_FORM_DRAFT_ORGS`` (WF-3c), the answer also carries
+    ``pending``, the changes of a live form that wait for Update, or null."""
+    org = current_tenant()
+    out = form_out(row, await form_consent.org_name(db, org))
+    if flags.form_draft_allowed(org):
+        out["pending"] = await pending_of(db, str(row.id))
+    return out
+
+
+#: The changes of a live form that wait for Update (WF-3c, migration 712). A read of
+#: its own, so an org off ``CRM_FORM_DRAFT_ORGS`` gets the statements of before.
+_PENDING_SQL = "SELECT pending FROM crm_forms WHERE id = CAST(:id AS uuid)"
+
+
+async def pending_of(db: Any, form_id: str) -> dict[str, Any] | None:
+    """The changes that wait for Update, by key of a form, or None. The public
+    door never reads them. ``form_versions`` is the one writer."""
+    value = _json((await db.execute(text(_PENDING_SQL), {"id": form_id})).scalar())
+    return value if isinstance(value, dict) and value else None
+
+
+async def refuse_pending(db: Any, form_id: str) -> None:
+    """409 ``draft_pending`` while a live form keeps changes that nobody published
+    (WF-3c). An org off the flag reads nothing."""
+    if flags.form_draft_allowed(current_tenant()) and await pending_of(db, form_id):
+        raise _refused("draft_pending", "This form has changes that are not published. "
+                       "Publish or discard them first.", status=409)
 
 
 #: The keys of a form that a Change history row holds (CRM-M10-UX-7a). Never
@@ -1364,8 +1395,9 @@ def refuse_stale(row: Any, version: int) -> None:
 
 async def save_change(db: Any, user: UserContext, via: str, row: Any,
                       sent: dict[str, Any]) -> Any:
-    """The ONE write of a change of a form: the PATCH, and the module that a
-    form makes (``form_new_module.py``, WF-2d). *row* is the form ``FOR UPDATE``,
+    """The ONE write of a change of a form: the PATCH, the module that a
+    form makes (``form_new_module.py``, WF-2d) and the Update of a live form
+    (``form_versions.py``, WF-3c). *row* is the form ``FOR UPDATE``,
     and the caller checked the admin rule and the version. *sent* holds the
     keys that change. Returns the new row.
 

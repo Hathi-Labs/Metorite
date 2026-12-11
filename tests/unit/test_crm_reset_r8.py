@@ -108,6 +108,8 @@ KEPT = ("crm_settings", "crm_views", "crm_sync_runs", "crm_auto_lead_cursors",
         # form too, so it goes first as well.
         "crm_form_mails",
         "crm_consents",
+        # CRM-FORMS WF-3c: a version names its form, so it goes first too.
+        "crm_form_versions",
         # The submissions go first in the clean-up, because each names its form.
         "crm_form_submissions", "crm_forms",
         # CRM-FORMS WF-4 LP-3: the pictures of the pages of those forms.
@@ -410,6 +412,10 @@ def _seed(p: Any, org: str, *, tag: str, deals: int, status: str = "disconnected
             "INSERT INTO crm_form_mails (organization_id, form_id, submission_id, status, "
             "skip_reason) VALUES (CAST(:o AS uuid), :f, :s, 'skipped', 'no_email')"),
             {**o, "f": form, "s": sub})
+        # CRM-FORMS WF-3c: an old version of the form. The start over keeps it.
+        c.execute(text(
+            "INSERT INTO crm_form_versions (organization_id, form_id, number, content) "
+            "VALUES (CAST(:o AS uuid), :f, 1, '{}'::jsonb)"), {**o, "f": form})
         # CRM-FORMS WF-4 LP-3: a picture of a landing page. The start over keeps it.
         c.execute(text(
             "INSERT INTO crm_form_pictures (organization_id, sha256, data, width, height) "

@@ -854,3 +854,6 @@ UPDATE studio_package_logos SET organization_id = (SELECT id FROM organization W
 
 UPDATE crm_form_pictures SET organization_id = (SELECT id FROM organization WHERE slug = 'default')
  WHERE organization_id IS NULL;
+
+UPDATE crm_form_versions SET organization_id = (SELECT id FROM organization WHERE slug = 'default')
+ WHERE organization_id IS NULL;
