@@ -328,7 +328,9 @@ async def test_r8_the_plan_says_what_the_write_does(ns, app_engine) -> None:
 
 
 async def test_r8_a_date_with_two_readings_stops_the_start(ns, app_engine) -> None:
-    run = await _upload(ns, ns.org_a, "Email,Visit\na@x.test,03/04/2026\n")
+    run = await _upload(ns, ns.org_a, "Email,Visit\na@x.test,03/04/2026\nb@x.test,\n")
+    # One row could come in. The question alone stops the start.
+    assert run["plan"]["counts"]["new"] == 1
     assert run["plan"]["questions"][0]["answer"] is None and run["plan"]["blocked"]
     path = f"{PATH}/{run['id']}"
     r = await _call(ns, _admin(ns.org_a), "POST", path + "/start")
