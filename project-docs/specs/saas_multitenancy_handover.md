@@ -1514,9 +1514,9 @@ consumer / service-identity path that carries no request and so binds no tenant.
 Under phase-4 RLS every one reads 0 rows / refuses writes — the feature goes DARK
 at the flip, silently. The two background callers of `resolve_session_access`
 (`executor._integration_authorizer`, `chat_fold._run_authority`) are in this set:
-their fold correctly fails closed to actor-only today, but the shared-run
-authority only comes back once they thread an explicit tenant. (Update 2026-12-11,
-task 6061a: both bind the run's org now, when the run has one. Fence: `test_run_authority_tenant_r8.py`.) **H4 (explicit-
+unbound, their fold drops to the actor alone, which opens the room and does not
+close it. (Update 2026-12-11, task 6061a: both bind the run's org now, when the run
+has one. Fence for `_run_authority`: `test_run_authority_tenant_r8.py`.) **H4 (explicit-
 tenant threading for these jobs/consumers) MUST land before `IDENTITY_CUTOVER` is
 flipped alongside phase-4**, or those features are the ones that go dark. H4 owns
 retiring the whole set; this checklist is the flip's precondition list, not H4's
