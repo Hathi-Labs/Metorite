@@ -209,6 +209,8 @@ class TestTheLimits:
             "me@c." + "t" * 70,                       # a TLD over 63
             "k" * 60 + "://h/p",                      # a key glued to a scheme
             "1" + "s" * 40 + "://h/p",                # a scheme that starts with a digit
+            "a@b.com-c@d.org",                        # addresses that are glued
+            "a@b.com%bob@corp.com+z@w.org",
         ):
             out = tool_refusals.scrub_text(f"see {text} end", "")
             assert out in ("see <address removed> end", "see <link removed> end"), out
