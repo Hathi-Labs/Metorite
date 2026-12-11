@@ -486,7 +486,7 @@ Fences: `tests/unit/test_team_chats_pack_r8.py` (R8) and `tests/unit/test_team_c
 2. The last step shows the notice for the group, with a Copy button.
 3. The page lists the groups and shows the messages of one. A link to a message opens at that message.
 4. A member with no group sees one sentence that says what Team chats is, and who to ask.
-5. The pane is `preview`, with the feature `chat`.
+5. The pane is `live` since 2026-12-11 (owner decision, task 6039, TC-L1), with the feature `chat`.
 6. Captures in dark and light, at a phone width, stand beside the Email app. `npx tsc --noEmit` and `npx vitest run` pass.
 7. Each call of the page has its row in `acb_skills/chat_parity.py`. The two uploads are EXEMPT. The GETs and the search are DEBT until TC-3b. The PATCH and the DELETE have a reason. The fence refuses a row that no page sends, so TC-2b adds none.
 
@@ -595,7 +595,7 @@ Rung 1 holds the list, the messages and the dialog. Rung 2 adds "What happened" 
 |---|---|
 | Team | `across` |
 | Purpose | Read and ask about the company's group chats |
-| Pane | `/team-chats`, `preview`, feature `chat` |
+| Pane | `/team-chats`, `live`, feature `chat` |
 | Jobs | "Add a group" (an admin). "Ask about a group". Both are built dark. They show only where the pane shows. The first opens the add form for an admin only, and the page decides that. The job is not an admin job of the coordinator. The second puts a start text in the composer and sends nothing. |
 | Search | None. TC-7 is a chat tool, and the Shell search never names a group (D-TCH-12) |
 | Needs you | None. My Day holds a block of its own (D-TCH-10, §6.3) |
