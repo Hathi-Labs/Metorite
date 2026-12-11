@@ -738,7 +738,10 @@ export function CalendarView() {
       {settingsOpen && (
         <CalendarSettings
           settings={settings}
-          onChange={(patch) => updateSettings(patch)}
+          onChange={async (patch) => {
+            // The "Saved" mark of the window shows a failure only when this rejects.
+            if (!(await updateSettings(patch))) throw new Error("That did not save. Try again.");
+          }}
           onClose={() => {
             setSettingsOpen(false);
             setGuideOpen(false);

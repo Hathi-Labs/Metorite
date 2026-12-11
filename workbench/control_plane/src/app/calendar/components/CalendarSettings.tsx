@@ -65,10 +65,17 @@ export function CalendarSettings({
   const save = useAction();
   // The write goes out at once, as before. The mark only reports it. A busy mark skips itself, never the write.
   const change = (patch: Partial<TaskSettings>) => {
-    const sent = Promise.resolve(onChange(patch));
+    let sent: Promise<unknown> | null = Promise.resolve(onChange(patch));
     // A write that fails shows on the mark. A skipped run must not leave an unhandled rejection.
     sent.catch(() => undefined);
-    void save.run({ write: () => sent });
+    // "Try again" on the mark sends the change again, not the first answer.
+    void save.run({
+      write: () => {
+        const p = sent ?? Promise.resolve(onChange(patch));
+        sent = null;
+        return p;
+      },
+    });
   };
 
   return (
