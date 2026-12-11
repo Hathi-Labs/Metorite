@@ -828,6 +828,7 @@ async def show_in_app(path: str, why: str) -> dict:
             /crm: Deals, contacts and accounts.
             /people: The company directory. /people/me: your own profile.
             /knowledge: The company wiki and its search.
+            /team-chats: Group chats of your team, and what they say.
             /artifacts: Files and documents the assistant made.
             /chat: Ask the assistant, or have it do the work.
             /studio: Build apps, workflows and skills for your company.

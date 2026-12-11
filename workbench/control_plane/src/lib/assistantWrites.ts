@@ -51,6 +51,7 @@ export type LiveApp =
  * reads this so a new write tool for one of them has to leave the list.
  */
 export const APPS_WITHOUT_WRITE_TOOLS: Readonly<Record<string, string>> = {
+  "team-chats": "the three tools of the pack `team-chats` only read. The add-group job opens the form and saves nothing.",
   people: "no assistant tool writes a person. `people_for` is a read, and the profile tools write the settings page.",
 };
 
