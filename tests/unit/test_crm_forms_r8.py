@@ -877,6 +877,105 @@ async def test_the_detail_read_adds_answers_and_whole_form_counts_for_this_org_o
                                                       {"tag": None, "count": 1}]}
 
 
+# ── WF-5a. The answers that became deals (task 6091, CRM_FORM_RESULTS_ORGS) ──
+
+
+def _status(p: Any, table: str, org: str, kind: str) -> str:
+    sid = str(uuid.uuid4())
+    _exec(p, f"INSERT INTO {table} (id, organization_id, name, position, type) VALUES "
+             "(CAST(:i AS uuid), CAST(:o AS uuid), :n, 1, :t)",
+          i=sid, o=org, n=f"wf5a {kind} {sid[:8]}", t=kind)
+    return sid
+
+
+def _deal(p: Any, org: str, status: str) -> str:
+    did = str(uuid.uuid4())
+    _exec(p, "INSERT INTO crm_deals (id, organization_id, name, status_id) VALUES "
+             "(CAST(:i AS uuid), CAST(:o AS uuid), :n, CAST(:s AS uuid))",
+          i=did, o=org, n=f"wf5a deal {did[:8]}", s=status)
+    return did
+
+
+def _lead_to(p: Any, org: str, status: str, deal: str | None) -> str:
+    lid = str(uuid.uuid4())
+    _exec(p, "INSERT INTO crm_leads (id, organization_id, lead_name, status_id, "
+             "converted_deal_id) VALUES (CAST(:i AS uuid), CAST(:o AS uuid), :n, "
+             "CAST(:s AS uuid), CAST(:d AS uuid))",
+          i=lid, o=org, n=f"wf5a lead {lid[:8]}", s=status, d=deal)
+    return lid
+
+
+def _answer(p: Any, org: str, form: str, tag: str | None, kind: str | None, rid: str | None) -> None:
+    _exec(p, "INSERT INTO crm_form_submissions (organization_id, form_id, outcome, tag, "
+             "record_kind, record_id, answers) VALUES (CAST(:o AS uuid), CAST(:f AS uuid), "
+             "'created', :t, :k, CAST(:r AS uuid), CAST(:a AS jsonb))",
+          o=org, f=form, t=tag, k=kind, r=rid, a=json.dumps({"f1": "SECRET-ANSWER"}))
+
+
+@_DB_GATE
+async def test_the_results_count_distinct_live_deals_for_each_tag_in_this_org_only(ns, monkeypatch) -> None:
+    """A deal counts once, however many answers made it. A deleted deal, a
+    module record, a contact and a lead with no deal count for nothing. The
+    total is the distinct count, so it is less than the sum of the tags when
+    one deal has two tags. Org B reads none of org A, even with a record id of
+    org A in its own answer."""
+    monkeypatch.setattr(get_settings(), "crm_form_results_orgs", "*", raising=False)
+    a, b = ns.org_a, ns.org_b
+    form, other = await _live(ns, a), await _live(ns, b)
+    open_a, won_a = _status(ns, "crm_deal_statuses", a, "open"), _status(ns, "crm_deal_statuses", a, "won")
+    lead_status = _status(ns, "crm_lead_statuses", a, "open")
+    x, w, gone = _deal(ns, a, open_a), _deal(ns, a, won_a), _deal(ns, a, open_a)
+    try:
+        _answer(ns, a, form["id"], "fair", "deal", x)
+        _answer(ns, a, form["id"], "fair", "lead", _lead_to(ns, a, lead_status, x))
+        _answer(ns, a, form["id"], "stall", "lead", _lead_to(ns, a, lead_status, w))
+        _answer(ns, a, form["id"], "stall", "deal", gone)
+        _answer(ns, a, form["id"], "stall", "contact", str(uuid.uuid4()))
+        _answer(ns, a, form["id"], None, "lead", _lead_to(ns, a, lead_status, None))
+        _answer(ns, a, form["id"], "fair", "quote", str(uuid.uuid4()))
+        _answer(ns, a, form["id"], "stall", "deal", x)
+        _answer(ns, b, other["id"], "fair", "deal", x)
+        _exec(ns, "DELETE FROM crm_deals WHERE id = CAST(:i AS uuid)", i=gone)
+        res = await _call(ns, _rep(a), "GET", f"/forms/{form['id']}/submissions?detail=1")
+        assert res.status_code == 200, res.text
+        assert res.json()["counts"] == {
+            "total": 8, "deals": 2, "won": 1,
+            "by_tag": [{"tag": "stall", "count": 4, "deals": 2, "won": 1},
+                       {"tag": "fair", "count": 3, "deals": 1, "won": 0},
+                       {"tag": None, "count": 1, "deals": 0, "won": 0}]}
+        short = (await _call(ns, _rep(a), "GET", f"/forms/{form['id']}/submissions?counts=1")).json()
+        assert short["counts"]["deals"] == 2 and "answers" not in short["items"][0]
+        assert "SECRET-ANSWER" not in json.dumps(short)
+        mine = (await _call(ns, _rep(b), "GET", f"/forms/{other['id']}/submissions?detail=1")).json()
+        assert mine["counts"] == {"total": 1, "deals": 0, "won": 0,
+                                  "by_tag": [{"tag": "fair", "count": 1, "deals": 0, "won": 0}]}
+    finally:
+        _exec(ns, "DELETE FROM crm_form_submissions WHERE form_id IN "
+                  "(CAST(:f AS uuid), CAST(:g AS uuid))", f=form["id"], g=other["id"])
+        for sql in ("DELETE FROM crm_leads WHERE lead_name LIKE 'wf5a %'",
+                    "DELETE FROM crm_deals WHERE name LIKE 'wf5a %'",
+                    "DELETE FROM crm_deal_statuses WHERE name LIKE 'wf5a %'",
+                    "DELETE FROM crm_lead_statuses WHERE name LIKE 'wf5a %'"):
+            _exec(ns, sql)
+
+
+@_DB_GATE
+async def test_with_the_flag_off_the_body_is_as_before_and_no_deal_query_runs(ns, monkeypatch) -> None:
+    """Mutation: drop the flag test in ``list_submissions`` -> the sentinel SQL
+    runs -> 500, and ``deals`` shows in the body."""
+    from gateway.routes.crm import forms
+
+    monkeypatch.setattr(get_settings(), "crm_form_results_orgs", "", raising=False)
+    monkeypatch.setattr(forms, "_SUBMISSION_DEALS_SQL", "SELECT no_such_column FROM crm_deals")
+    form = await _live(ns, ns.org_a)
+    _answer(ns, ns.org_a, form["id"], "fair", None, None)
+    res = await _call(ns, _rep(ns.org_a), "GET", f"/forms/{form['id']}/submissions?detail=1")
+    assert res.status_code == 200, res.text
+    assert res.json()["counts"] == {"total": 1, "by_tag": [{"tag": "fair", "count": 1}]}
+    short = await _call(ns, _rep(ns.org_a), "GET", f"/forms/{form['id']}/submissions?counts=1")
+    assert "counts" not in short.json()
+
+
 # ── 11. The source CHECK ────────────────────────────────────────────────────
 
 

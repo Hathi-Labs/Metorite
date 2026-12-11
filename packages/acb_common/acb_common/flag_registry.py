@@ -1126,6 +1126,18 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_crm_form_landing.py, tests/unit/test_flag_reload.py.
     crm_form_landing_orgs: str = ""
 
+    # `crm_form_results_orgs` (CRM-FORMS WF-5a, task 6091, 2026-12-11) lists
+    # the organization ids whose Results tab of a web form counts the answers
+    # that became deals and won deals (`crm_conversational.md` CRM-M10), in the
+    # grammar of `crm_orgs`, or `*`. Default empty means NO organization: the
+    # submissions route runs no new query, and its body is as before. It acts only while
+    # `crm_forms_orgs` holds the org too. The one reader is
+    # `gateway.routes.crm.flags.form_results_allowed`. A `*_ORGS` key, so a
+    # SIGHUP reload applies it (`docs/flag_reload.md`). Fences:
+    # tests/unit/test_crm_forms.py, tests/unit/test_crm_forms_r8.py,
+    # tests/unit/test_flag_reload.py.
+    crm_form_results_orgs: str = ""
+
     # `crm_forms_mail_orgs` (CRM-FORMS S13, tasks 5348 to 5351, 2026-12-05)
     # lists the organization ids whose web forms may queue and send the
     # thank-you mail (`crm_conversational.md` CRM-M12, "S13 build notes"),

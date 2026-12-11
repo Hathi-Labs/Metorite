@@ -633,6 +633,24 @@ def test_crm_module_find_orgs_reloads_and_its_reader_follows(env, monkeypatch) -
     assert not crm_flags.module_find_allowed("globex")
 
 
+def test_crm_form_results_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
+    """CRM-FORMS WF-5a, task 6091. The reload list holds the key, and the one
+    reader of the deal counts sees a change with no restart. The reader needs
+    the forms flag too, so a list of one flag alone opens nothing."""
+    assert fr.reloadable("CRM_FORM_RESULTS_ORGS")
+    monkeypatch.setenv("CRM_FORM_RESULTS_ORGS", "")
+    monkeypatch.setenv("CRM_FORMS_ORGS", "*")
+    get_settings.cache_clear()
+    assert not crm_flags.form_results_allowed("acme")
+    env(**{**_START, "CRM_FORMS_ORGS": "*", "CRM_FORM_RESULTS_ORGS": "acme"})
+    assert "CRM_FORM_RESULTS_ORGS" in fr.reload_flags().applied
+    assert crm_flags.form_results_allowed("acme")
+    assert not crm_flags.form_results_allowed("globex")
+    env(**{**_START, "CRM_FORMS_ORGS": "", "CRM_FORM_RESULTS_ORGS": "acme"})
+    fr.reload_flags()
+    assert not crm_flags.form_results_allowed("acme")
+
+
 def test_crm_module_reread_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
     """WS-53 task 3869, crm_platform.md §18.7. The reload list holds the key,
     and the one reader of the weekly module read sees a change with no

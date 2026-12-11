@@ -791,6 +791,15 @@ Its one reader is `gateway.routes.crm.flags.funnel_allowed`. Each request asks
 it, so a reload applies a change. The routes only read, so the flip is
 `enforcement-flip`.
 
+`CRM_FORM_RESULTS_ORGS` lets the Results tab of a web form count the answers that
+became deals (`crm_conversational.md` CRM-M10, WF-5a, task 6091). For each listed
+org, `GET /crm/forms/{id}/submissions?detail=1` adds `deals` and `won` to the
+total and to each source tag. `*` lists every org, and the default is empty.
+Empty runs no new query and keeps the body as before. It acts only where `CRM_FORMS_ORGS` names the org too.
+
+Its one reader is `gateway.routes.crm.flags.form_results_allowed`. The route
+asks it on each call. A reload applies a change.
+
 `CRM_HEALTH_ORGS` turns on the hourly health check of the CRM store
 (`email_app_master_plan.md` §24.2a, DIG-6, task 5257). For each listed org,
 the one job of `MAIL_HEALTH_ORGS` also reads the rows of the Zoho CRM sync for

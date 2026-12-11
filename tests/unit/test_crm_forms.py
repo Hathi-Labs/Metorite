@@ -187,6 +187,35 @@ def test_the_flag_is_owner_only_and_the_mode_names_forms() -> None:
     assert 'forms=True if mode == "native" and forms_allowed(org) else None' in src
 
 
+def test_the_results_flag_has_one_reader() -> None:
+    """WF-5a (task 6091). The reader needs the forms flag too. The route runs the
+    deal query only behind that reader."""
+    from gateway.routes.crm import flags
+
+    assert "forms_allowed(organization_id)" in inspect.getsource(flags.form_results_allowed)
+    route = inspect.getsource(forms.list_submissions)
+    assert "flags.form_results_allowed(current_tenant())" in route
+    assert "not (cursor and not counts_only)" in route
+    assert route.index("if results:") > route.index("_SUBMISSION_COUNTS_SQL")
+
+
+def test_the_deal_query_is_distinct_org_bound_and_drops_a_deleted_deal() -> None:
+    sql = forms._SUBMISSION_DEALS_SQL
+    assert "count(DISTINCT d.id)" in sql
+    assert "JOIN crm_deals d ON d.id = k.deal_id AND d.organization_id = k.organization_id" in sql
+    assert "converted_deal_id" in sql and "s.record_kind WHEN 'deal'" in sql
+    assert "GROUPING SETS ((k.tag), ())" in sql
+
+
+def test_put_deals_reads_a_missing_tag_as_zero() -> None:
+    from types import SimpleNamespace as R
+
+    counts = {"total": 3, "by_tag": [{"tag": "a", "count": 2}, {"tag": None, "count": 1}]}
+    forms._put_deals(counts, [R(tag="a", whole=0, deals=1, won=1), R(tag=None, whole=1, deals=1, won=1)])
+    assert counts == {"total": 3, "deals": 1, "won": 1, "by_tag": [
+        {"tag": "a", "count": 2, "deals": 1, "won": 1}, {"tag": None, "count": 1, "deals": 0, "won": 0}]}
+
+
 # ── The checks of a save ────────────────────────────────────────────────────
 
 
