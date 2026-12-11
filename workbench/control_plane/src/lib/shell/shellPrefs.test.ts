@@ -31,6 +31,8 @@ import {
   __newShellPageForTests,
   asLayout,
   bodyFor,
+  chatFilesStay,
+  chatFilesStayOn,
   chatPinAllowed,
   agentLensesAllowed,
   agentLensesOn,
@@ -309,6 +311,7 @@ describe("GD-5a: the tour mark and the guide's switch", () => {
       skill_offer?: boolean;
       chat_pin?: boolean;
       chat_topics?: boolean;
+      chat_files_stay?: boolean;
       agent_lenses?: boolean;
       integrations_catalog?: boolean;
       app_home?: boolean;
@@ -469,6 +472,20 @@ describe("GD-5a: the tour mark and the guide's switch", () => {
     await readShellPrefs();
     expect(chatTopicsAllowed()).toBe(false);
     expect(asLayout({ ...NEVER, chat_topics: true })).not.toHaveProperty("chat_topics");
+  });
+
+  // Mutation: take a missing field as on, and the question promises a loss away.
+  it("the read says whether a chat's files stay, and a new member resets it (AM-10)", async () => {
+    expect(chatFilesStayOn({ ...NEVER, chat_files_stay: true })).toBe(true);
+    for (const body of [{ ...NEVER }, { ...NEVER, chat_files_stay: "true" }, null]) {
+      expect(chatFilesStayOn(body)).toBe(false);
+    }
+    vi.stubGlobal("fetch", server({ ...NEVER, chat_files_stay: true }));
+    await readShellPrefs();
+    expect(chatFilesStay()).toBe(true);
+    clearAll();
+    expect(chatFilesStay()).toBe(false);
+    expect(asLayout({ ...NEVER, chat_files_stay: true })).not.toHaveProperty("chat_files_stay");
   });
 
   it("the read sets the Agents lenses switch, and a new member resets it (AMR-1)", async () => {

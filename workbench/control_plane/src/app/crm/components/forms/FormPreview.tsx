@@ -20,7 +20,7 @@ import { Input, Textarea } from "@/components/ui/Input";
 import { SelectButton } from "@/components/ui/SelectButton";
 import type { FormModel } from "../../lib/forms/editorState";
 import { getFormsApi } from "../../lib/forms/formsApi";
-import { defaultKind, FRAME_WIDTHS, frameScale, NARROW_PANE, PREVIEW_DELAY_MS, previewInput, startPreview, type FrameKind } from "../../lib/forms/livePreview";
+import { defaultKind, frameScale, frameWidth, NARROW_PANE, PREVIEW_DELAY_MS, previewInput, startPreview, type FrameKind } from "../../lib/forms/livePreview";
 import { previewModel, type PreviewField } from "../../lib/forms/previewModel";
 import type { ConsentWording, FormIn, FormPreviewIn } from "../../lib/forms/types";
 
@@ -112,7 +112,7 @@ export function LocalFormPreview({ form, wording }: { form: PreviewSource; wordi
  * no form post, no link and an origin of its own. The page also says its own
  * CSP in a tag, because a `srcDoc` frame has no response header.
  */
-export function PageFrame({ html, kind, narrow = false }: { html: string; kind: FrameKind; narrow?: boolean }) {
+export function PageFrame({ html, kind, narrow = false, wide = false }: { html: string; kind: FrameKind; narrow?: boolean; wide?: boolean }) {
   const box = useRef<HTMLDivElement>(null);
   const [room, setRoom] = useState(0);
   useEffect(() => {
@@ -122,8 +122,8 @@ export function PageFrame({ html, kind, narrow = false }: { html: string; kind: 
     watch.observe(el);
     return () => watch.disconnect();
   }, []);
-  const width = FRAME_WIDTHS[kind];
-  const scale = frameScale(room, kind, narrow);
+  const width = frameWidth(kind, wide);
+  const scale = frameScale(room, kind, narrow, wide);
   return (
     <div ref={box} className="w-full min-w-0 overflow-hidden rounded-b-xl bg-secondary/40" style={{ height: FRAME_HEIGHT }} data-forms-page={kind}>
       <iframe
@@ -157,7 +157,7 @@ function usePreviewPage(input: FormPreviewIn): Page {
   return page;
 }
 
-export default function FormPreview({ form, wording }: { form: FormModel; wording?: ConsentWording | null }) {
+export default function FormPreview({ form, wording, landing = false }: { form: FormModel; wording?: ConsentWording | null; landing?: boolean }) {
   const [thanks, setThanks] = useState(false);
   const [picked, setPicked] = useState<FrameKind | null>(null);
   // The pane decides the first page: a narrow pane shows the Phone page, at true size (no window breakpoint).
@@ -215,7 +215,7 @@ export default function FormPreview({ form, wording }: { form: FormModel; wordin
       ) : page.html === null ? (
         <p className="px-4 py-6 text-sm text-muted-foreground" role="status" style={{ height: FRAME_HEIGHT }}>{PREVIEW_LOADING}</p>
       ) : (
-        <PageFrame html={page.html} kind={kind} narrow={narrow} />
+        <PageFrame html={page.html} kind={kind} narrow={narrow} wide={landing && !!form.landing} />
       )}
     </section>
   );

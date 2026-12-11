@@ -13,7 +13,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 EMAIL_DIR = ROOT / "apps" / "agents" / "agent-email-assistant"
-OCR_SENTENCE = "only when this server has OCR"
+OCR_SENTENCE = "A scan or image needs OCR."
 
 
 def _flat(text: str) -> str:
@@ -75,8 +75,8 @@ def test_the_two_email_docs_hold_the_same_sentence() -> None:
     sentence = "It reads no older .doc, .xls or .ppt file and no attached mail."
     assert sentence in texts["read_email_attachment"]
     assert sentence in texts["save_file_form"]
-    ocr = re.search(r"It reads a scanned PDF or an image only when this server has OCR\.", texts["save_file_form"])
-    assert ocr and ocr.group(0) in texts["read_email_attachment"]
+    assert OCR_SENTENCE in texts["read_email_attachment"]
+    assert OCR_SENTENCE in texts["save_file_form"]
 
 
 def test_instructions_tell_the_member_in_chat_for_any_unread_file() -> None:

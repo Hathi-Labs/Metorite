@@ -183,14 +183,25 @@ export function HomeHeader({ app, sentence, loading = false, error = null, job, 
 
 // ── Numbers ─────────────────────────────────────────────────────────────────
 
-export function HomeNumbers({ read, empty }: { read: RegionRead<HomeNumber>; empty: HomeEmpty }) {
+export function HomeNumbers({
+  read,
+  empty,
+  wrap = false,
+}: {
+  read: RegionRead<HomeNumber>;
+  empty: HomeEmpty;
+  /** Two tiles to a row that wraps on a phone, in place of one row that scrolls (CRM 1c). */
+  wrap?: boolean;
+}) {
+  const row = wrap ? NUMBERS_WRAP : NUMBERS_ROW;
+  const cell = wrap ? NUMBER_CELL_WRAP : NUMBER_CELL;
   const view = regionView(read, HOME_LIMITS.numbers);
   let body: ReactNode;
   if (view.kind === "loading") {
     body = (
-      <div role="status" aria-busy="true" aria-label="Loading numbers" className={NUMBERS_ROW}>
+      <div role="status" aria-busy="true" aria-label="Loading numbers" className={row}>
         {Array.from({ length: HOME_LIMITS.numbers }, (_, i) => (
-          <Skeleton key={i} className={`h-20 ${NUMBER_CELL}`} />
+          <Skeleton key={i} className={`h-20 ${cell}`} />
         ))}
       </div>
     );
@@ -200,9 +211,9 @@ export function HomeNumbers({ read, empty }: { read: RegionRead<HomeNumber>; emp
     body = <RegionEmpty empty={empty} />;
   } else {
     body = (
-      <div data-home-numbers="" className={NUMBERS_ROW}>
+      <div data-home-numbers="" className={row}>
         {view.shown.map((n) => (
-          <div key={n.key} className={NUMBER_CELL}>
+          <div key={n.key} className={cell}>
             <StatTile
               href={n.href}
               countUp={false}
@@ -239,6 +250,10 @@ const NUMBERS_ROW = "flex min-w-0 snap-x gap-3 overflow-x-auto pb-1 @2xl:grid @2
 // so the member sees that the row scrolls (§4.6.3 rule 9). A wide row is a
 // grid of four, and the basis then has no effect.
 const NUMBER_CELL = "min-w-0 shrink-0 basis-[40%] snap-start @2xl:basis-auto";
+// The wrapping form (CRM 1c): two columns on a phone, four on a wide page. No
+// tile is cut by the edge, and none hides behind a scroll.
+const NUMBERS_WRAP = "grid min-w-0 grid-cols-2 gap-3 @2xl:grid-cols-4";
+const NUMBER_CELL_WRAP = "min-w-0";
 
 // ── Places ──────────────────────────────────────────────────────────────────
 
@@ -408,7 +423,7 @@ export function HomeList({ title, read, limit, all, empty, tone }: HomeListProps
 
 export interface AppHomeFrameProps {
   header: HomeHeaderProps;
-  numbers: { read: RegionRead<HomeNumber>; empty: HomeEmpty };
+  numbers: { read: RegionRead<HomeNumber>; empty: HomeEmpty; wrap?: boolean };
   places: { read: RegionRead<HomePlace>; title: string; all: { label: string; href: string }; empty: HomeEmpty };
   /** An optional short list under the places (AH-3), such as "Need attention". */
   list?: HomeListProps;

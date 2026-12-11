@@ -667,6 +667,23 @@ async def test_the_delete_card_says_only_what_is_true_about_others(
         assert detail.endswith(line), detail
 
 
+@pytest.mark.parametrize("stay", [False, True])
+async def test_the_delete_card_says_what_happens_to_the_files(
+    gw: Gateway, card: Card, monkeypatch: pytest.MonkeyPatch, stay: bool,
+) -> None:
+    """WS-60 AM-10. With the artifact registry on, the delete keeps the files.
+    Mutation: one set of words for both -> red."""
+    from acb_memory import artifacts
+
+    monkeypatch.setattr(artifacts, "enabled", lambda: stay)
+    card.answer = False
+    with _run():
+        await ct.delete_chat(OLD)
+    detail = card.cards[0]["detail"]
+    assert ("Its files stay in Files." in detail) is stay, detail
+    assert ("messages and files go for good" in detail) is not stay, detail
+
+
 async def test_a_kept_chat_gives_the_words_of_the_route(gw: Gateway, card: Card) -> None:
     words = "The files of this chat could not be removed, so the chat is kept. Try again."
     gw.force["delete_session"] = (503, {"detail": words})

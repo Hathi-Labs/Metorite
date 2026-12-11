@@ -5,6 +5,7 @@
 // only turns it into text. No function here makes HTML.
 
 import { accentForHue, type StatusAccent } from "@/lib/statusAccent";
+import { isModuleTarget } from "./editorState";
 import type { Form, FormField, FormTestResult, FormsLists, Submission } from "./types";
 
 type OutcomeLook = { label: string; hue: "gray" | "green" | "blue" | "amber" | "red" };
@@ -38,6 +39,11 @@ const RECORD_WORDS: Record<string, { word: string; tab: string; param: string }>
 /** The link to the record that an answer made, or null for a kind that has no page. */
 export function recordLink(record: Submission["record"]): { href: string; label: string } | null {
   if (!record) return null;
+  if (isModuleTarget(record.kind)) {
+    // A record of a module that the company made opens over the list of the module (WF-2c).
+    const module = encodeURIComponent(record.kind);
+    return { href: `/crm?tab=module&module=${module}&mrec=${module}:${encodeURIComponent(record.id)}`, label: "Open record" };
+  }
   const known = RECORD_WORDS[record.kind];
   if (!known) return null;
   return { href: `/crm?tab=${known.tab}&${known.param}=${encodeURIComponent(record.id)}`, label: `Open ${known.word}` };
@@ -65,7 +71,7 @@ export function whoOf(fields: readonly FormField[], answers: Record<string, unkn
       .map((f) => valueText(given[f.key]).trim())
       .filter(Boolean)
       .join(" ");
-  const name = by(NAME_KEYS.slice(0, 4));
+  const name = by(NAME_KEYS.slice(0, 4)) || by(["module.name"]);
   if (name) return name;
   const email = fields.find((f) => f.type === "email" && valueText(given[f.key]).trim());
   if (email) return valueText(given[email.key]).trim();
@@ -123,7 +129,8 @@ const MATCH_OWNER = "match_owner";
  * "Nothing was saved."
  */
 export function testWords(result: FormTestResult, form: Pick<Form, "target" | "deal_pipeline_id" | "deal_stage_id" | "lead_pipeline_id">, lists: Partial<FormsLists> = {}): string[] {
-  const kind = result.record_kind === "deal" ? "deal" : "lead";
+  const module = isModuleTarget(form.target);
+  const kind = module ? "record" : result.record_kind === "deal" ? "deal" : "lead";
   const values = result.record?.values ?? {};
   const person = valueText(values.lead_name ?? values.name).trim() || [values.first_name, values.last_name].map(valueText).filter(Boolean).join(" ");
   const forWho = person ? `, for ${person}` : "";
@@ -131,7 +138,9 @@ export function testWords(result: FormTestResult, form: Pick<Form, "target" | "d
   const place = result.place;
   let where = "";
   if (place) {
-    if (place.pipeline) where = ` in ${place.pipeline}${kind === "deal" && place.stage ? `, at ${place.stage}` : ""}`;
+    if (place.pipeline) where = ` in ${place.pipeline}${kind !== "lead" && place.stage ? `, at ${place.stage}` : ""}`;
+  } else if (module) {
+    where = "";
   } else if (kind === "deal") {
     const pipeline = lists.pipelines?.find((p) => p.id === form.deal_pipeline_id);
     const stage = pipeline?.stages.find((s) => s.id === form.deal_stage_id);
@@ -146,6 +155,14 @@ export function testWords(result: FormTestResult, form: Pick<Form, "target" | "d
       lines.push(`It would make a ${kind}${where}${forWho}.`);
       break;
     case "needs_fix":
+      if (module && result.record_kind !== form.target) {
+        // The module is gone, or it is there and the CRM has no room for one more record.
+        const there = lists.targets?.some((t) => t.target_id === form.target) ?? false;
+        lines.push(
+          `${there ? "The CRM has no room for one more record" : "The module that this form sends answers to is gone"}, so it would make no record. The answer would wait in Results, marked "Needs a fix".${result.record_kind === "contact" ? " The person would be a contact." : ""} ${there ? "Delete records that you do not use." : "Pick another place in the Edit tab."}`,
+        );
+        break;
+      }
       if (place?.gone) {
         lines.push(`It would make a ${kind}${where}${forWho}, marked "Needs a fix". The place that the form names for this answer is gone. Pick another one in the Edit tab.`);
         break;
