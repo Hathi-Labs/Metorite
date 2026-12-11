@@ -2456,14 +2456,12 @@ async def _report_pipeline(wanted: str) -> tuple[str | None, str]:
 # must not run it again unseen. It still sends only GET.
 @_read_tool
 async def crm_report(kind: str, page: int = 1, make_report: bool = False,
-                     pipeline: str | None = None) -> str:
-    """A CRM report: kind 'pipeline' (forecast by open stage), 'funnel' (entered,
-    conversion, median dwell by stage), 'win-loss' (last 90 days), 'owners'
-    (each owner's open deals, weighted and won), 'home' (the CRM Home) or
-    'lead-pipelines' (leads and conversions of each lead pipeline). `pipeline`
-    is a deal pipeline name for kinds pipeline, funnel, win-loss. For a kept
-    report pass make_report=true, only when you hold make_report: code makes
-    the card and PDF from the same numbers."""
+                     pipeline: str = "") -> str:
+    """A CRM report. kind: 'pipeline' (forecast by open stage), 'funnel',
+    'win-loss' (last 90 days), 'owners', 'home' (the CRM Home) or
+    'lead-pipelines'. pipeline: a deal pipeline's name, for the first three.
+    make_report=true, only when you hold make_report, makes a kept card and
+    PDF from the same numbers."""
     report = _report_kind(kind)
     scope: dict[str, Any] | None = None
     pipeline_line: list[str] = []
