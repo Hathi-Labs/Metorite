@@ -29,7 +29,8 @@ line, and exits 0 (fix round 2):
 as the gateway's user, with the gateway's file system and network. So a bug
 in a native parser must find nothing to read and nowhere to send it:
 
-1. ``_limit_self``: the memory cap, the CPU cap and a low priority.
+1. ``_limit_self``: the memory cap, the CPU cap, a low priority, and the first
+   place in an out-of-memory kill (``oom_first``).
 2. ``_check_landlock``: on Linux, a kernel with Landlock below the ABI that
    the spec asks for (4: the file system, and TCP bind and connect) refuses
    with ``unavailable``. It fails closed.
@@ -207,6 +208,7 @@ def _limit_self(spec: dict[str, Any]) -> None:
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     with contextlib.suppress(OSError):
         os.nice(10)
+    _cc.oom_first()
 
 
 def _check_landlock(spec: dict[str, Any]) -> None:

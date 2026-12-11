@@ -19,6 +19,7 @@ import {
   addable,
   addPart,
   ANSWER_MAX,
+  firstPart,
   KIND_NAMES,
   KIND_NOTES,
   movePart,
@@ -45,8 +46,10 @@ import {
   undoShown,
   type PartKind,
 } from "../../lib/forms/landing";
+import { getFormsApi } from "../../lib/forms/formsApi";
 import type { Landing } from "../../lib/forms/types";
 import { Card } from "../SettingsCards";
+import PictureFields from "./PictureFields";
 
 export const LANDING_OFF_LINE = "Make this a landing page";
 export const LANDING_NOTE = "Put your words around the form. The preview shows each change.";
@@ -91,7 +94,21 @@ function Text({
 }
 
 /** The boxes of one part. */
-function PartFields({ part, uid, onPatch }: { part: Part; uid: string; onPatch: (patch: Record<string, unknown>) => void }) {
+function PartFields({
+  part,
+  uid,
+  first,
+  onPatch,
+  picture,
+}: {
+  part: Part;
+  uid: string;
+  /** The part is the first one of the page. */
+  first: boolean;
+  onPatch: (patch: Record<string, unknown>) => void;
+  /** The rest of a picture part. */
+  picture: Pick<React.ComponentProps<typeof PictureFields>, "file" | "onMade" | "onSay" | "onFirst">;
+}) {
   const items = rowsOf(part.items);
   const setItem = (i: number, patch: Record<string, unknown>) => onPatch({ items: items.map((it, n) => (n === i ? { ...it, ...patch } : it)) });
   const dropItem = (i: number) => onPatch({ items: items.filter((_, n) => n !== i) });
@@ -157,14 +174,37 @@ function PartFields({ part, uid, onPatch }: { part: Part; uid: string; onPatch: 
           ) : null}
         </div>
       );
+    case "picture":
+      return <PictureFields part={part} uid={uid} first={first} onPatch={onPatch} {...picture} />;
     default:
       return null;
   }
 }
 
-/** The first words of a part, so a row says more than its name. */
-function glance(p: Part): string {
-  const first = str(p.title) || str(p.text) || str(p.name) || str(rowsOf(p.items)[0]?.title) || str(rowsOf(p.items)[0]?.question);
+/** The file name of each picture of the page, by its id. A read that fails leaves the names out. */
+function usePictureNames(ids: string[]) {
+  const [names, setNames] = useState<Record<string, string | null>>({});
+  const unknown = ids.filter((id) => !(id in names)).join(",");
+  useEffect(() => {
+    if (!unknown) return;
+    let live = true;
+    const asked = unknown.split(",");
+    getFormsApi()
+      .pictureNames(asked)
+      // A picture that is gone has no name, so it is not asked again.
+      .then(({ items }) => live && setNames((now) => ({ ...now, ...Object.fromEntries([...asked.map((id) => [id, null]), ...items.map((i) => [i.id, i.name])]) })))
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [unknown]);
+  return { names, learn: (id: string, name: string | null) => setNames((now) => ({ ...now, [id]: name })) };
+}
+
+/** The first words of a part, so a row says more than its name. A picture says its file too. */
+export function glance(p: Part, file?: string | null): string {
+  if (p.kind === "picture" && file) return [file, str(p.alt)].filter(Boolean).join(" \u00b7 ");
+  const first = str(p.title) || str(p.text) || str(p.name) || str(p.alt) || str(rowsOf(p.items)[0]?.title) || str(rowsOf(p.items)[0]?.question);
   return first.length > 60 ? `${first.slice(0, 57)}...` : first;
 }
 
@@ -174,10 +214,19 @@ const freshId = () => `p${(counter += 1)}`;
 export default function LandingCard({
   landing,
   onChange,
+  onLate,
+  onSay,
   children,
 }: {
   landing: Landing | null;
   onChange: (next: Landing | null) => void;
+  /**
+   * A picture arrived after this card changed or closed, so the editor places it in the page that it holds now.
+   * `was` is the picture that the part had when the upload began.
+   */
+  onLate: (was: string, id: string) => void;
+  /** Words for the member, beside the Save button. */
+  onSay: (words: string) => void;
   /** The issues of this card. */
   children?: React.ReactNode;
 }) {
@@ -195,6 +244,14 @@ export default function LandingCard({
     known.current = { landing: next, ids: nextIds };
     onChange(next);
   };
+  const { names, learn } = usePictureNames(parts.filter((p) => p.kind === "picture").map((p) => str(p.id)).filter(Boolean));
+  const here = useRef(true);
+  useEffect(() => {
+    here.current = true;
+    return () => {
+      here.current = false;
+    };
+  }, []);
   const [editing, setEditing] = useState<string | null>(null);
   const [undo, setUndo] = useState<Undo | null>(null);
   // Focus follows the part after a move, and goes to Undo after a remove.
@@ -266,6 +323,23 @@ export default function LandingCard({
     emit(null, []);
     setFocus("undo");
   };
+  // By the id and not by the place: a picture can land after the part moved or the words changed.
+  const patchById = (id: string, patch: Record<string, unknown>): boolean => {
+    const { landing: now, ids: nowIds } = known.current;
+    const at = nowIds.indexOf(id);
+    if (!here.current || !now || at < 0) return false;
+    change(patchPart(now, at, patch), nowIds);
+    return true;
+  };
+  // A save gives each row a new id, and another tab closes this card. The picture still lands.
+  const land = (id: string, made: { id: string; name: string | null }, was: string) => {
+    if (here.current) learn(made.id, made.name);
+    if (!patchById(id, { id: made.id })) onLate(was, made.id);
+  };
+  const toFirst = (i: number) => {
+    change(firstPart(landing, i), [ids[i], ...ids.filter((_, n) => n !== i)]);
+    setFocus({ id: ids[i], dir: "down" });
+  };
   const add = (kind: PartKind) => {
     const next = addPart(landing, kind);
     const id = freshId();
@@ -294,7 +368,7 @@ export default function LandingCard({
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2">
                   <div className="min-w-0 flex-1 basis-40">
                     <p className="text-sm font-medium text-foreground">{name}</p>
-                    <p className="truncate text-xs text-muted-foreground">{glance(p) || KIND_NOTES[p.kind]}</p>
+                    <p className="truncate text-xs text-muted-foreground">{glance(p, names[str(p.id)]) || KIND_NOTES[p.kind]}</p>
                   </div>
                   <div className="flex items-center gap-0.5">
                     <Button variant="ghost" size="icon-sm" icon="ArrowUp" data-move="up" aria-label={`Move ${name} up`} disabled={i === 0} onClick={() => move(i, -1)} />
@@ -307,7 +381,13 @@ export default function LandingCard({
                 </div>
                 {open ? (
                   <div className="border-t border-border p-3">
-                    <PartFields part={p} uid={`${uid}-${id}`} onPatch={(patch) => change(patchPart(landing, i, patch))} />
+                    <PartFields
+                      part={p}
+                      uid={`${uid}-${id}`}
+                      first={i === 0}
+                      onPatch={(patch) => patchById(id, patch)}
+                      picture={{ file: names[str(p.id)], onMade: (made, was) => land(id, made, was), onSay, onFirst: () => toFirst(i) }}
+                    />
                   </div>
                 ) : null}
               </li>

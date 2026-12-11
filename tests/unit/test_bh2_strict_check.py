@@ -840,12 +840,34 @@ def test_an_oom_kill_raises_the_alert_and_never_a_restart(box: Box, how: str) ->
     r, lines = _watchdog(box, **env)
     assert r.returncode == 0, r.stdout + r.stderr
     got = _alerts(lines)
-    assert len(got) == 1 and f"unit={unit} was stopped by an OOM kill" in got[0], lines
+    assert len(got) == 1 and f"unit={unit} lost a process to an OOM kill" in got[0], lines
     assert any(t.startswith("-t acb-mem-alert") and "OOM kill" in t
                for t in box.calls("logger")), box.calls("logger")
     assert _restarts(box) == []
     if how == "journal":
         assert any(c.startswith(f"-u {unit} --since -10min") for c in box.calls("journalctl"))
+
+
+@needs_bash
+@pytest.mark.parametrize("after", [
+    [],  # a child died, and the gateway serves on
+    ["acb-gateway.service: Main process exited, code=killed, status=9/KILL",
+     "acb-gateway.service: Failed with result 'signal'."],  # the gateway died
+])
+def test_an_oom_kill_under_oompolicy_continue_still_raises_the_alert(
+    box: Box, after: list[str],
+) -> None:
+    """Task 6040. The gateway has OOMPolicy=continue, so systemd never gives it
+    Result=oom-kill. These are the lines of systemd 255, as measured."""
+    unit = "acb-gateway.service"
+    env = _mem_box(
+        box, avail_pct=40, mem={unit: 900 * MIB}, results={unit: "success"},
+        journal=[f"{unit}: A process of this unit has been killed by the OOM killer.", *after])
+    r, lines = _watchdog(box, **env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    got = _alerts(lines)
+    assert len(got) == 1 and f"unit={unit} lost a process to an OOM kill" in got[0], lines
+    assert _restarts(box) == []
 
 
 @needs_bash
@@ -873,5 +895,5 @@ def test_an_oom_kill_in_a_long_journal_is_still_seen(box: Box) -> None:
     for _ in range(3):
         r, lines = _watchdog(box, **env)
         assert r.returncode == 0, r.stdout + r.stderr
-        assert any(f"unit={unit} was stopped by an OOM kill" in ln for ln in lines), lines[-5:]
+        assert any(f"unit={unit} lost a process to an OOM kill" in ln for ln in lines), lines[-5:]
         (box.tmp / "wdlog" / "health-watchdog.log").unlink()
