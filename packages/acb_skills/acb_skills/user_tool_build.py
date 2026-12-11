@@ -3448,7 +3448,15 @@ RUN_REFUSED_SCHEMA = ("run_tool refused: inputs do not match the input_schema of
                       "inputs that match it. Nothing ran.")
 #: The most characters of the ``input_schema`` in :data:`RUN_REFUSED_SCHEMA`.
 SCHEMA_TEXT_MAX = 2000
-RUN_NOT_STARTED = "run_tool could not start the run of the package {package} ({why})."
+RUN_NOT_STARTED = ("run_tool could not start the run of the package {package} ({why}). Nothing "
+                   "ran. Try run_tool once more with the same inputs. If it fails again, tell "
+                   "the member that the tool could not start, and to ask again in a few "
+                   "minutes.")
+#: Task 6028: a refusal comes back each time (:func:`_retry_helps`).
+RUN_NOT_STARTED_FINAL = ("run_tool could not start the run of the package {package} ({why}). "
+                         "Nothing ran. Do not call run_tool again for this request, because it "
+                         "fails the same way. Tell the member that the tool could not start, "
+                         "and answer the parts of the request that you can.")
 #: Task 5563: *reason* is :func:`plain_reason` of the code, as in :data:`FAILED`.
 RUN_FAILED = ("The run of version {version} of the package {package} failed ({why}). The "
               "reason: {reason} Tell the member that the tool gave no result, and give this "
@@ -3598,7 +3606,7 @@ async def run_tool(package_id: str, inputs: dict[str, Any]) -> str:
     why = _member_refusal(member)
     if why is not None:
         _log_run(org, run, pid, None, None, f"refused_{why}", 0)
-        return REFUSED_INLINE if inline else RUN_NOT_STARTED.format(package=pid, why=why)
+        return REFUSED_INLINE if inline else RUN_NOT_STARTED_FINAL.format(package=pid, why=why)
     copy, version, why = await _stored_tool(org, member, pid)
     if why == PKG_NO_FILES:
         _log_run(org, run, pid, version, None, f"refused_{why}", 0)
@@ -3627,15 +3635,16 @@ async def run_tool(package_id: str, inputs: dict[str, Any]) -> str:
     except sandbox_meter.MeterRefused as exc:
         _log_run(org, run, pid, version, backend, "not_started",
                  int((time.monotonic() - started) * 1000))
-        return exc.text
-    except (sb.SandboxBusy, sb.SandboxRefused, ValueError) as exc:
+        return _meter_text(exc)
+    except (sb.SandboxBusy, sb.SandboxRefused, sb.SandboxUnavailable, ValueError) as exc:
         _log_run(org, run, pid, version, backend, "not_started",
                  int((time.monotonic() - started) * 1000))
         if inline:
-            # Only a busy box is "full" (as build_tool). A refusal comes back
-            # each time, so the model must not say "ask again later".
-            return NOT_STARTED_INLINE if isinstance(exc, sb.SandboxBusy) else REFUSED_INLINE
-        return RUN_NOT_STARTED.format(package=pid, why=type(exc).__name__)
+            # Only a start that can pass later gets "ask again later" (as
+            # build_tool). A refusal comes back each time.
+            return NOT_STARTED_INLINE if _retry_helps(exc) else REFUSED_INLINE
+        told = RUN_NOT_STARTED if _retry_helps(exc) else RUN_NOT_STARTED_FINAL
+        return told.format(package=pid, why=type(exc).__name__)
     except BuildStartFault:
         _log_run(org, run, pid, version, backend, "failed",
                  int((time.monotonic() - started) * 1000))
@@ -4422,7 +4431,12 @@ MODULE_REFUSED_INPUT = "run_module refused: {why}. Nothing ran."
 MODULE_REFUSED = ("run_module refused: the module {module} of the package {package} cannot "
                   "run ({why}). Nothing ran.")
 MODULE_NOT_STARTED = ("run_module could not start the module {module} of the package "
-                      "{package} ({why}).")
+                      "{package} ({why}). Nothing ran. Try again in a few minutes. If it "
+                      "fails again, ask the maker of the app to check it.")
+#: Task 6028: a refusal comes back each time (:func:`_retry_helps`).
+MODULE_NOT_STARTED_FINAL = ("run_module could not start the module {module} of the package "
+                            "{package} ({why}). Nothing ran. Another try gives the same "
+                            "answer. Ask the maker of the app to check it.")
 MODULE_FAILED = ("The run of the module {module} of version {version} of the package "
                  "{package} failed ({why}).")
 MODULE_RAN = ("The module {module} of version {version} of the package {package} ran. Its "
@@ -4535,7 +4549,7 @@ def _module_call(package_id: Any, name: Any,
             why=f"inputs must be a JSON object of at most {INPUTS_MAX_BYTES} bytes")
     member = str(binding.member or "").strip().lower()
     if not member:
-        return MODULE_NOT_STARTED.format(module=name, package=pid, why=NO_RUN_BOUND)
+        return MODULE_NOT_STARTED_FINAL.format(module=name, package=pid, why=NO_RUN_BOUND)
     return org, member, _run_id(binding.thread), pid, name, text
 
 
@@ -4573,10 +4587,11 @@ async def run_module(package_id: str, name: str, inputs: dict[str, Any]) -> str:
         _log_module(org, run, pid, module, version, backend, "not_started",
                     int((time.monotonic() - started) * 1000))
         return exc.text
-    except (sb.SandboxBusy, sb.SandboxRefused, ValueError) as exc:
+    except (sb.SandboxBusy, sb.SandboxRefused, sb.SandboxUnavailable, ValueError) as exc:
         _log_module(org, run, pid, module, version, backend, "not_started",
                     int((time.monotonic() - started) * 1000))
-        return MODULE_NOT_STARTED.format(module=module, package=pid, why=type(exc).__name__)
+        told = MODULE_NOT_STARTED if _retry_helps(exc) else MODULE_NOT_STARTED_FINAL
+        return told.format(module=module, package=pid, why=type(exc).__name__)
     except BuildStartFault:
         _log_module(org, run, pid, module, version, backend, "failed",
                     int((time.monotonic() - started) * 1000))
