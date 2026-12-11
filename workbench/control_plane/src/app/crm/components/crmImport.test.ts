@@ -113,7 +113,7 @@ describe("the card", () => {
   });
 
   it("offers Undo for an import that made something", () => {
-    const done: ImportRun = { ...draft, state: "done", plan: null, change_id: "c", can_undo: true,
+    const done: ImportRun = { ...draft, state: "done", plan: null, change_id: "c", can_undo: true, has_rows: true,
       counts: { made: 12, changed: 0, skipped: 3, bad: 1, noted: 0 } };
     expect(html(done)).toMatch(/>Undo</);
     expect(html(done)).toContain("12 leads added, 3 duplicates skipped, 1 row with a problem.");
@@ -122,6 +122,8 @@ describe("the card", () => {
     expect(html({ ...done, can_undo: false })).not.toMatch(/>Undo</);
     expect(html(done)).toContain('href="/crm?tab=leads"');
     expect(html(done)).toContain("Download the rows left out");
+    // The rows went, so the report would be empty.
+    expect(html({ ...done, has_rows: false })).not.toContain("Download the rows");
     expect(html({ ...done, state: "undone" })).not.toMatch(/>Undo</);
     expect(html(null, { runs: [done] })).toContain("Earlier imports");
   });
@@ -136,6 +138,11 @@ describe("the card", () => {
 
   it("goes to the top when the step changes", () => {
     expect(read("./ImportCard.tsx")).toMatch(/scrollTo\?\.\(\{ top: 0 \}\);\s*\}, \[run\?\.id, run\?\.state\]\)/);
+  });
+
+  it("leaves room for the Ask bar, and puts the header button under a phone's note", () => {
+    expect(read("./ImportCard.tsx")).toContain('className="pb-askbar flex-1');
+    expect(html({ ...draft, state: "done", plan: null })).toContain("flex-col items-start sm:flex-row");
   });
 
   it("keeps the 12 px floor and the shared kit", () => {

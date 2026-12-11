@@ -555,6 +555,42 @@ async def test_r8_the_undo_of_the_later_import_leaves_the_earlier_one_its_undo(
     assert _leads(ns, ns.org_a) == []
 
 
+async def test_r8_undo_of_an_update_after_an_import_that_left_out_rows(ns, app_engine) -> None:
+    """A row that was left out wrote nothing, and the Undo of a later import walks it."""
+    first = await _import(ns, ns.org_a, CSV + "Bad,not-an-email,,\nAsha Rao,asha@x.test,,\n")
+    assert (first["counts"]["bad"], first["counts"]["skipped"]) == (1, 1)
+    assert _scalar(ns, "SELECT count(*) FROM crm_import_rows WHERE jsonb_typeof(writes) = "
+                       "'null'") == 0
+    # And a stored null of JSON breaks no Undo.
+    with ns.admin_engine.begin() as c:
+        c.execute(text("UPDATE crm_import_rows SET writes = 'null'::jsonb WHERE writes IS NULL"))
+    second = await _import(ns, ns.org_a, "Email,Industry\nasha@x.test,Steel\n",
+                           patch={"on_match": "update"})
+    assert second["counts"]["changed"] == 1
+    await _undo(ns, ns.org_a, second["change_id"])
+    assert _leads(ns, ns.org_a)[0].industry is None
+    await _undo(ns, ns.org_a, first["change_id"])
+    assert _leads(ns, ns.org_a) == []
+
+
+async def test_r8_the_undo_takes_its_turn_before_it_locks_a_record(ns, app_engine) -> None:
+    import asyncio
+
+    done = await _import(ns, ns.org_a, CSV)
+    with ns.admin_engine.connect() as c, ns.admin_engine.connect() as other:
+        c.execute(text(imports._TURN_SQL), {"key": f"crm:import:{ns.org_a}"})
+        undo = asyncio.create_task(_undo(ns, ns.org_a, done["change_id"]))
+        await asyncio.sleep(1.5)
+        assert not undo.done()
+        assert len(other.execute(text(
+            "SELECT id FROM crm_leads WHERE organization_id = CAST(:o AS uuid) "
+            "FOR UPDATE NOWAIT"), {"o": ns.org_a}).fetchall()) == 3
+        other.rollback()
+        c.rollback()
+        await asyncio.wait_for(undo, 20)
+    assert _leads(ns, ns.org_a) == []
+
+
 async def test_r8_the_undo_of_the_later_import_hides_no_work_of_a_person(ns, app_engine) -> None:
     first = await _import(ns, ns.org_a, CSV)
     second = await _import(ns, ns.org_a, "Email,Industry\nasha@x.test,Steel\n",
@@ -566,19 +602,22 @@ async def test_r8_the_undo_of_the_later_import_hides_no_work_of_a_person(ns, app
     assert [x.email for x in _leads(ns, ns.org_a)] == ["asha@x.test"]
 
 
-async def test_r8_a_lead_that_a_form_points_to_stays(ns, app_engine) -> None:
-    done = await _import(ns, ns.org_a, CSV)
-    lead = _leads(ns, ns.org_a)[0]
+@pytest.mark.parametrize(("entity", "kind"), [("leads", "lead"), ("contacts", "contact")])
+async def test_r8_a_record_that_a_form_points_to_stays(ns, app_engine, entity, kind) -> None:
+    done = await _import(ns, ns.org_a, CSV, entity=entity)
+    sql = (f"SELECT id FROM crm_{entity} WHERE organization_id = CAST(:o AS uuid) "
+           "ORDER BY email NULLS LAST")
+    lead = _rows(ns, ns.org_a, sql)[0]
     with ns.admin_engine.begin() as c:
         # No foreign key check: the form itself is no part of this test.
         c.execute(text("SET LOCAL session_replication_role = replica"))
         c.execute(text("INSERT INTO crm_form_submissions (organization_id, form_id, outcome, "
                        "record_kind, record_id) VALUES (CAST(:o AS uuid), gen_random_uuid(), "
-                       "'linked', 'lead', CAST(:l AS uuid))"),
-                  {"o": ns.org_a, "l": str(lead.id)})
+                       "'linked', :k, CAST(:l AS uuid))"),
+                  {"o": ns.org_a, "l": str(lead.id), "k": kind})
     try:
         await _undo(ns, ns.org_a, done["change_id"])
-        assert [x.id for x in _leads(ns, ns.org_a)] == [lead.id]
+        assert [x.id for x in _rows(ns, ns.org_a, sql)] == [lead.id]
     finally:
         with ns.admin_engine.begin() as c:
             c.execute(text("DELETE FROM crm_form_submissions WHERE record_id = "
@@ -587,14 +626,15 @@ async def test_r8_a_lead_that_a_form_points_to_stays(ns, app_engine) -> None:
 
 async def test_r8_the_undo_ends_after_thirty_days(ns, app_engine) -> None:
     done = await _import(ns, ns.org_a, CSV)
-    assert done["can_undo"] is True
+    assert done["can_undo"] is True and done["has_rows"] is True
     with ns.admin_engine.begin() as c:
         c.execute(text("UPDATE crm_import_runs SET finished_at = now() - interval '31 days'"))
     r = await _call(ns, _admin(ns.org_a), "POST",
                     f"/crm/change-history/{done['change_id']}/undo", {})
     assert r.status_code == 409 and "30 days" in r.text
     assert len(_leads(ns, ns.org_a)) == 3
-    assert (await _ok(ns, ns.org_a, "GET", f"{PATH}/{done['id']}"))["can_undo"] is False
+    old = await _ok(ns, ns.org_a, "GET", f"{PATH}/{done['id']}")
+    assert old["can_undo"] is False and old["has_rows"] is False
 
 
 # ── 7b. The job ─────────────────────────────────────────────────────────────
@@ -744,7 +784,7 @@ async def test_r8_an_import_sends_no_event_and_no_notice(ns, app_engine, monkeyp
 # ── 9. Mirror, and a flag that goes off ─────────────────────────────────────
 
 
-async def test_r8_a_mirror_crm_is_refused(ns, app_engine) -> None:
+async def test_r8_a_mirror_crm_is_refused(ns, app_engine, monkeypatch) -> None:
     run = await _upload(ns, ns.org_a, CSV)
     await _ok(ns, ns.org_a, "POST", f"{PATH}/{run['id']}/start")
     with ns.admin_engine.begin() as c:
@@ -753,7 +793,13 @@ async def test_r8_a_mirror_crm_is_refused(ns, app_engine) -> None:
     assert (await _send(ns, _admin(ns.org_a), CSV.encode())).status_code == 409
     assert (await _call(ns, _admin(ns.org_a), "POST",
                         f"{PATH}/{run['id']}/start")).status_code == 409
-    await _write(ns, ns.org_a, run["id"])
+    import structlog
+
+    with structlog.testing.capture_logs() as logs:
+        monkeypatch.setattr(imports, "_log", structlog.get_logger("t"))
+        for _ in range(3):
+            await _write(ns, ns.org_a, run["id"])
+    assert [x["event"] for x in logs].count("crm.import.held_by_mirror") == 1
     assert _leads(ns, ns.org_a) == []
 
 

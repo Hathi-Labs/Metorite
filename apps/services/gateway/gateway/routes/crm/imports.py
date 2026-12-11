@@ -210,6 +210,8 @@ class ImportOut(BaseModel):
     change_id: str | None = None
     #: The Undo works now: the import ended, and its rows are still here.
     can_undo: bool = False
+    #: The rows of the file are still here, so the report can say something.
+    has_rows: bool = False
     plan: PlanOut | None = None
 
 
@@ -266,7 +268,9 @@ _NEXT_SQL = (
     "AND run_id = CAST(:id AS uuid) AND outcome IS NULL ORDER BY n LIMIT :limit"
 )
 _SAVE_ROWS_SQL = (
-    "UPDATE crm_import_rows AS t SET outcome = r->>'o', note = r->>'t', writes = r->'w' "
+    "UPDATE crm_import_rows AS t SET outcome = r->>'o', note = r->>'t', "
+    # A row that wrote nothing holds NULL, and not the null of JSON.
+    "writes = NULLIF(r->'w', 'null'::jsonb) "
     "FROM jsonb_array_elements(CAST(:rows AS jsonb)) AS r WHERE t.organization_id = "
     "CAST(:org AS uuid) AND t.run_id = CAST(:id AS uuid) AND t.n = (r->>'n')::int"
 )
@@ -339,7 +343,7 @@ def _out(run: Any, plan: PlanOut | None = None) -> ImportOut:
         created_at=wire(run.created_at),
         finished_at=wire(run.finished_at) if run.finished_at else None,
         change_id=str(run.change_id) if run.change_id else None,
-        can_undo=bool(run.fresh and run.change_id), plan=plan,
+        can_undo=bool(run.fresh and run.change_id), has_rows=bool(run.fresh), plan=plan,
     )
 
 
@@ -670,14 +674,24 @@ async def _write_row(db: Any, b: _Batch, row: ip.Row) -> tuple[str, str | None]:
     return "skipped", f"{ip.match_words(*hit)}."
 
 
+#: The runs that this process said it holds back in Mirror mode.
+_HELD: set[str] = set()
+
+
 async def write_batch(org: str, run_id: str) -> bool:
     """Write the next :data:`BATCH` rows of an import, in one transaction. True
     while rows are left. False when the import ended, or stopped."""
     async with _tenant_session(org) as db:
         run = await _run(db, run_id, lock=True)
-        if run.state != "running" or not flags.import_allowed(org) or (
-                await is_mirror_mode(db, org, lock=True)):
+        if run.state != "running" or not flags.import_allowed(org):
             return False
+        if await is_mirror_mode(db, org, lock=True):
+            # The job asks each minute. One line says it, and not one a minute.
+            if run_id not in _HELD:
+                _HELD.add(run_id)
+                _log.info("crm.import.held_by_mirror", run_id=run_id)
+            return False
+        _HELD.discard(run_id)
         await db.execute(text(_TURN_SQL), {"key": f"crm:import:{org}"})
         args = {"org": org, "id": run_id}
         found = (await db.execute(text(_NEXT_SQL), {**args, "limit": BATCH})).fetchall()
@@ -810,7 +824,9 @@ _HELD_SQL: dict[str, str] = {
         "ANY(CAST(:ids AS uuid[])) "
         "UNION SELECT converted_contact_id FROM crm_leads WHERE converted_contact_id = "
         "ANY(CAST(:ids AS uuid[])) "
-        "UNION SELECT contact_id FROM crm_activities WHERE contact_id = ANY(CAST(:ids AS uuid[]))"
+        "UNION SELECT contact_id FROM crm_activities WHERE contact_id = ANY(CAST(:ids AS uuid[])) "
+        "UNION SELECT record_id FROM crm_form_submissions WHERE record_kind = 'contact' "
+        "AND record_id = ANY(CAST(:ids AS uuid[]))"
     ),
     "organizations": (
         "SELECT company_id AS id FROM crm_contacts WHERE company_id = ANY(CAST(:ids AS uuid[])) "
@@ -824,8 +840,10 @@ _HELD_SQL: dict[str, str] = {
 
 _POINTING_SQL = (
     "SELECT run_id, n, writes FROM crm_import_rows WHERE organization_id = CAST(:org AS uuid) "
-    "AND run_id <> CAST(:id AS uuid) AND writes IS NOT NULL AND EXISTS (SELECT 1 FROM "
-    "jsonb_array_elements(writes) AS w WHERE w->>'id' = ANY(CAST(:ids AS text[])))"
+    "AND run_id <> CAST(:id AS uuid) AND EXISTS (SELECT 1 FROM jsonb_array_elements("
+    # An error here is an Undo that fails, so a value that is no list reads as none.
+    "CASE WHEN jsonb_typeof(writes) = 'array' THEN writes ELSE '[]'::jsonb END) AS w "
+    "WHERE w->>'id' = ANY(CAST(:ids AS text[])))"
 )
 _RESTAMP_SQL = (
     "UPDATE crm_import_rows AS t SET writes = r->'w' FROM jsonb_array_elements("
@@ -928,6 +946,9 @@ async def _undo_import(db: Any, user: Any, logged: Logged) -> None:
     if not run.fresh:
         raise _refuse(409, "too_old", f"An import can be taken back for {ROW_DAYS} days.")
     await refuse_in_mirror_mode(db, "mirror_mode_import", _MIRROR)
+    # In turn with the imports, before any record lock. The two would else wait
+    # for each other, and a batch would name a good row as bad.
+    await db.execute(text(_TURN_SQL), {"key": f"crm:import:{_org()}"})
     args = {"org": _org(), "id": str(run.id)}
     writes = [w for r in (await db.execute(text(_WRITES_SQL), args))
               for w in from_jsonb(r.writes) or []]

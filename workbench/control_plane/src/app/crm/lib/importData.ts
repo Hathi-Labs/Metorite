@@ -66,6 +66,8 @@ export type ImportRun = {
   change_id?: string | null;
   /** The Undo works now. It ends 30 days after the import. */
   can_undo?: boolean;
+  /** The rows of a file stay for 30 days. Without them a report is empty. */
+  has_rows?: boolean;
   /** How the text was read. Excel: none. */
   encoding?: string | null;
   plan?: ImportPlan | null;
@@ -263,6 +265,7 @@ export function whenText(run: ImportRun): string {
 
 /** Has an import rows to look at? Then the download helps. */
 export function hasReport(run: ImportRun): boolean {
+  if (run.state !== "draft" && !run.has_rows) return false;
   const c = run.state === "draft" ? (run.plan?.counts ?? {}) : run.counts;
   return ["match", "skipped", "bad", "noted"].some((key) => (c[key] ?? 0) > 0);
 }

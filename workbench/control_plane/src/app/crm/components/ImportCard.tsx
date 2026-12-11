@@ -305,7 +305,7 @@ function Draft({
             {im.reportLabel(run)}
           </Button>
         )}
-        <p className="basis-full text-xs text-muted-foreground" role="status">
+        <p className="basis-full text-xs text-muted-foreground lg:ml-auto lg:basis-auto" role="status">
           {plan.blocked || im.QUIET_NOTE}
         </p>
       </footer>
@@ -397,6 +397,7 @@ export function ImportView({
       <Card
         title={im.IMPORT_TITLE}
         note={im.IMPORT_NOTE}
+        stack
         action={
           run && (run.state === "done" || run.state === "undone") ? (
             <Button variant="secondary" size="sm" onClick={() => handlers.onOpen(null)}>
@@ -452,12 +453,12 @@ export function ImportView({
                 <div className="min-w-0 flex-1 basis-48">
                   <p className="break-words text-sm text-foreground">
                     {r.file_name}
-                    <span className="ml-2 whitespace-nowrap text-xs text-muted-foreground">
-                      {im.entityName(r.entity)} · {im.stateText(r)}
-                    </span>
+                    <Badge tone={r.state === "done" ? "success" : "neutral"} className="ml-2 text-xs">
+                      {im.stateText(r)}
+                    </Badge>
                   </p>
                   <p className="text-xs text-muted-foreground">
-                    {im.whenText(r)}
+                    {im.fileText(r)} · {im.whenText(r)}
                   </p>
                   {(r.state === "done" || r.state === "undone") && (
                     <p className="text-xs text-foreground">{im.resultText(r)}</p>
@@ -615,7 +616,7 @@ export default function ImportCard({ startWith = "leads" }: { startWith?: Import
   };
 
   return (
-    <div ref={top} className="flex-1 space-y-6 overflow-y-auto p-4 sm:p-6">
+    <div ref={top} className="pb-askbar flex-1 space-y-6 overflow-y-auto p-4 sm:p-6">
       <ImportView
         runs={runs}
         run={run}
