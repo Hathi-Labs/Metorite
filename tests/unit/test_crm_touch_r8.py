@@ -388,7 +388,7 @@ class TestTheRead:
         p, a = tn, tn.org_a
         await _post(p, await _form(p, a), ADA)
         await _post(p, await _deal_form(p, a), DEAL_ASHA)
-        for path in ("/leads", "/deals", "/pipeline", "/leads/export.csv"):
+        for path in ("/leads", "/deals", "/pipeline", "/export/leads.csv", "/export/deals.csv"):
             res = await _call(p, _rep(a), "GET", path)
             assert res.status_code == 200, (path, res.text)
             for word in ('"touch"', "first_touch", "latest_touch", "google-ads"):

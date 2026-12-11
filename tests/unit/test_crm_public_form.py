@@ -752,7 +752,7 @@ def store(monkeypatch):
     rows and the mail queue are fakes that note each call."""
     calls: list[str] = []
 
-    async def create(db, org, form, target, fields, answers, tag):
+    async def create(db, org, form, target, fields, answers, tag, **_kw):
         calls.append("create")
         return form_targets.Made("created", "lead", LEAD_ID)
 

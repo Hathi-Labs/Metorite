@@ -129,7 +129,7 @@ on `*`. The plan page still says "two flips for your main org". That is stale. ย
 for the check of the flags and of the forms host. The Caddy line for PR 3739
 (task 4938) and the real `GATEWAY_SESSION_SECRET` stay owner acts (ยง8).
 
-### 2a. First and latest touch on the lead. Task 6055. HIGH (migration)
+### 2a. First and latest touch on the lead. Task 6055. HIGH (migration). BUILT 2026-12-11 (branch `crm-touch`, awaiting merge)
 - **Why:** A form lead keeps its UTM and page only on a back-office row. A deal has no lead source.
 - **A member can then:** see where a lead came from at the top of its card, and group by it.
 - **Today:** the submission holds `utm`, `page_url`, `referrer`, `tag` (`infra/postgres/612_crm_forms.sql:176-193`). `form_lead.py:233` `_insert_lead` copies none of it. `crm_leads.lead_source` is free text (`144_crm.sql:242`, `core.py:741`). `crm_deals` has no source column (`144_crm.sql:~311-331`), only `lead_id`. Convert (`pipeline.py:932` `_create_deal`) copies `source`, not `lead_source`.
@@ -138,6 +138,12 @@ for the check of the flags and of the forms host. The Caddy line for PR 3739
 - **Fence:** `tests/unit/test_crm_touch_r8.py` (new): first touch is write-once. Latest touch moves. Convert copies both. Old code that names none of the columns still inserts. The `utm` value is length-bound and stays outside data.
 - **Done when:** a test form post makes a lead with its touch. The dedupe post moves only `latest_touch`. A convert gives the deal the source.
 - **Not parallel with:** 3e and 4a-H1. All three edit `pipeline.py` `_create_deal`.
+- **Built:** `routes/crm/touch.py` is the one builder and the one reader. `CRM_TOUCH_ORGS` gates the writes and the line on the card. The read of one lead or one deal answers `touch`, in plain words. No list, no board and no PATCH does. The full ZIP export leaves the columns out for an org off the flag.
+- **Form to lead:** both touches and `lead_source` from the tag, when it is empty. A minimal lead and a retry keep them too. **Form to a known lead:** `latest_touch` only, and an older touch never replaces a newer one. The same answers again within 10 minutes write nothing, as before.
+- **Form to a known contact:** no touch, because a contact has no column. **Form to deal:** `first_touch` and `lead_source` of the deal. A lead of the same person does not change (S7, B6). **Form to module:** no touch.
+- **Convert:** the deal takes `lead_source` and `first_touch` of the lead.
+- **Erase (DPDP):** a touch can hold personal data. The delete of a lead takes its touches, and it clears the copy on each of its deals. `lead_source` stays, because it is a plain field. UX-7c, the erase of one person, must also clear `crm_deals.first_touch` of a deal that a form made.
+- **Not built:** a report that groups deals by `crm_deals.lead_source`. It goes with 2b.
 
 ### 2b. Value groups. Task 6056. STANDARD
 - **Why:** "Website", "WebSite Visit" and "Chat" are three values, so the chat cannot count website leads (Q9 A).

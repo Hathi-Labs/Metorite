@@ -800,16 +800,6 @@ it. A reload applies a change. ⚠️ Flip it only after the release serves on e
 box, because an older release shows an `entered` row as a stage move. A name in
 the list spends nothing, so the flip is `enforcement-flip`.
 
-`CRM_TOUCH_ORGS` turns on the touch of a lead and a deal (`crm_complete.md` §5,
-slice 2a). For each listed org, a web form keeps its tag, its utm keys, its page
-and its referrer on the lead or the deal. A conversion copies them to the deal.
-The card and the chat read show where the record came from. `*` lists every org,
-and the default is empty. Empty writes the columns of before and shows no touch.
-
-Its one reader is `gateway.routes.crm.flags.touch_allowed`. Each write and each
-read of one record ask it. A reload applies a change. A name in the list spends
-nothing, so the flip is `enforcement-flip`.
-
 `CRM_MIRROR_AGE_ORGS` turns on the age line of the CRM read tools
 (`crm_platform.md` §18.11.2, CRM-Q30c). For each listed org, a read of one
 module or core entity adds one line when its Zoho mirror is held, not
@@ -881,6 +871,16 @@ Its one reader is `gateway.routes.crm.flags.tax_id_term_allowed`. The questions
 read and `routes/crm/questions.certified_tax_id_field` ask it on each call. A
 reload applies a change. A name in the list spends nothing, so the flip is
 `enforcement-flip`.
+
+`CRM_TOUCH_ORGS` turns on the touch of a lead and a deal (`crm_complete.md` §5,
+slice 2a). For each listed org, a web form keeps its tag, its utm keys, its page
+and its referrer on the lead or the deal. A conversion copies them to the deal.
+The card and the chat read show where the record came from. `*` lists every org,
+and the default is empty. Empty writes the columns of before and shows no touch.
+
+Its one reader is `gateway.routes.crm.flags.touch_allowed`. Each write and each
+read of one record ask it. A reload applies a change. A name in the list spends
+nothing, so the flip is `enforcement-flip`.
 
 `EMAIL_DEFAULT_RULES_ORGS` makes the default email rules run by default
 (`email_app_master_plan.md` §12.3.13.7, task 5636, owner 2026-12-08). For
