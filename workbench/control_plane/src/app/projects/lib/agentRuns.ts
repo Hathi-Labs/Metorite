@@ -629,9 +629,14 @@ export function normalizeRunDetail(raw: unknown): AgentRunDetail {
 
 /** The runs list, in either `{rows}` or bare-array form. */
 export function agentRunRows<T>(raw: unknown): T[] {
+  return agentRunRowsOrNull<T>(raw) ?? [];
+}
+
+/** The same, and `null` for an answer that holds no list at all. */
+export function agentRunRowsOrNull<T>(raw: unknown): T[] | null {
   if (Array.isArray(raw)) return raw as T[];
   const rows = (raw as { rows?: unknown } | null)?.rows;
-  return Array.isArray(rows) ? (rows as T[]) : [];
+  return Array.isArray(rows) ? (rows as T[]) : null;
 }
 
 /** A fresh idempotency key for one write. */

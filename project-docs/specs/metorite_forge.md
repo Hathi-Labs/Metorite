@@ -937,6 +937,9 @@ The instructions for an agent say: attach each file that you made for a person, 
 - **Done when.** Each sentence of §11.3 shows on the task, at 390, 1024 and 1440 pixels, in light and in dark. A start takes two presses, with no text typed (UX-2). One agent and one machine show no choice (UX-3). A member with no Foreman keeps the queue of today, with the same button. No second start button exists (UX-1).
 - **Verify.** `cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/app/projects`, then the visual review.
 - **Fence.** A vitest of each state (new), `test_chat_parity.py`, `test_mcp_edge_coverage.py`.
+- **Status (2026-12-11).** FORGE-9a is built, dark behind `FORGE_ORGS`: the short dialog of one task (UX-1, UX-2, UX-3 and UX-5). The gateway says `quick_start` on `GET /agent-access/connections`. Fences: `quickAsk.test.ts`, `oneStart.test.ts`, `agentBlock.test.ts` and `test_agent_connections_r8.py`.
+- **What waits.** The state lines wait for FORGE-4. The move to another machine waits for FORGE-20, and the line number for FORGE-26. The tools `start_job` and `stop_job` get their own task.
+- **Open item: the open run.** A text on an open run answers its question. So the short dialog shows only when a read finds no open run of the member, and it reads again at the press. A small race stays between that read and the `POST`. The gateway must close it: a start that asks for a new run answers 409 when the member has an open one.
 
 **FORGE-10 · Recover.**
 - **Scope.** SW-79, with the Foreman as its hand. After a restart, the job card and the Machines panel show "3 jobs stopped when aroh-dev-1 restarted. Start them again?" One press writes one order for each, with the reason `restarted`.

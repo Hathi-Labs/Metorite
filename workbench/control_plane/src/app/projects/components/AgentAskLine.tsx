@@ -26,7 +26,7 @@ import { type AgentStartResult, newIdempotencyKey } from "../lib/agentRuns";
 import { CONNECT_AGENT_HREF, MAX_INSTRUCTION, startFailure } from "../lib/askAgent";
 import { ProjectsApiError, agentRunsApi } from "../lib/api";
 import { AgentBlockFrame } from "./AgentBlockFrame";
-import { PlaceMark } from "./AgentPlaceMark";
+import { PlaceLine, PlaceList } from "./AgentPlacePick";
 
 interface Props {
   taskId: string;
@@ -104,24 +104,7 @@ export function AgentAskLine({ taskId, projectId, email, places, onStarted, init
     <AgentBlockFrame
       state="ask"
       label={BLOCK_COPY.askLabel}
-      foot={
-        <>
-          <PlaceMark place={place} />
-          {place.startsText ? <span className="min-w-0">{place.startsText}</span> : null}
-          {places.length > 1 ? (
-            <Button
-              className="ml-auto"
-              variant="ghost"
-              size="sm"
-              data-agent-change-place=""
-              aria-expanded={picking}
-              onClick={() => setPicking((v) => !v)}
-            >
-              {BLOCK_COPY.change}
-            </Button>
-          ) : null}
-        </>
-      }
+      foot={<PlaceLine place={place} places={places} picking={picking} onToggle={() => setPicking((v) => !v)} />}
     >
       {open ? (
         <div className="space-y-2" data-agent-ask-box="">
@@ -200,30 +183,14 @@ export function AgentAskLine({ taskId, projectId, email, places, onStarted, init
       )}
 
       {picking ? (
-        <div role="group" aria-label={BLOCK_COPY.pickLabel} className="space-y-0.5 border-t border-border pt-2" data-agent-places="">
-          {places.map((p) => (
-            <Button
-              key={p.id}
-              variant="ghost"
-              size="none"
-              layout="flex items-center"
-              selected={p.id === place.id}
-              className="w-full gap-2 px-2 py-2 text-left"
-              onClick={() => {
-                setChosen(p.id);
-                setPicking(false);
-              }}
-            >
-              <span className="min-w-0 flex-1">
-                <span className="block truncate text-sm text-foreground">{p.name}</span>
-                {p.detail ? <span className="block truncate text-xs text-muted-foreground">{p.detail}</span> : null}
-              </span>
-              <span className={`shrink-0 text-xs ${p.starts === "now" ? "text-success" : "text-muted-foreground"}`}>
-                {p.startsText}
-              </span>
-            </Button>
-          ))}
-        </div>
+        <PlaceList
+          places={places}
+          placeId={place.id}
+          onPick={(id) => {
+            setChosen(id);
+            setPicking(false);
+          }}
+        />
       ) : null}
 
       {error ? (
