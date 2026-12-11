@@ -797,7 +797,8 @@ uv run pytest tests/unit/test_team_channel_read_scope_r8.py tests/unit/test_crm_
 uv run ruff check packages/acb_skills/acb_skills/team_channel.py packages/acb_skills/acb_skills/crm_tools.py apps/skills/skill-projects/skill_projects/reads.py apps/services/gateway/gateway/routes/crm/access.py
 uv run pytest tests/unit/test_team_channel_email_adapter_r8.py tests/unit/test_workflow_channel_post.py tests/unit/test_team_channel_*.py tests/unit/test_workflows_tool_contract.py -q   # CH-TEAM-2, after dev_db.sh
 uv run ruff check apps/services/gateway/gateway/team_channels apps/services/gateway/gateway/routes/workflows
-uv run pytest tests/unit/test_team_channel_write_as_asker_r8.py tests/unit/test_team_channel_policy_r8.py tests/unit/test_team_channel_structure.py tests/unit/test_decisions.py tests/unit/test_tenant_coverage.py tests/unit/test_flag_registry.py -q -rs   # FO-43c-2, after dev_db.sh
+uv run pytest tests/unit/test_team_channel_write_as_asker_r8.py tests/unit/test_team_channel_policy_r8.py tests/unit/test_team_channel_structure.py tests/unit/test_decisions.py tests/unit/test_auto_park.py tests/unit/test_person_asks_r8.py tests/unit/test_tenant_coverage.py tests/unit/test_flag_registry.py -q -rs   # FO-43c-2, after dev_db.sh
+# FO-43c-2 migration note: it must not quote the text `('align', 'auto', 'person')`, because `test_person_asks_r8._migration()` finds migration 359 by that text.
 uv run ruff check apps/services/gateway/gateway/team_channels apps/services/gateway/gateway/routes/projects/decisions.py
 node .claude/hooks/ste-lint.mjs project-docs/specs/whatsapp_assistant_channel.md
 cd workbench/control_plane && npx tsc --noEmit && npx vitest run   # the My Profile section
@@ -2661,21 +2662,34 @@ The gate imports the read inside the function, as it imports `rules_name_group`.
 - **Q-A.** The task goes only into the personal project of the asker, through `create_personal_task`. A project named in the message or in the policy scope comes in a later slice.
 - **Q-B.** The settle runs outside `answer_decision`, on the pattern of `scheduler.scan_decided_pauses`. It has its own loop, gated by `TEAM_CHANNELS_ORGS` AND `DECISIONS_ORGS`, never by `WORKFLOW_UNATTENDED_ORGS`. It reads the decision row only. It writes only on `yes` from the decider, who must be the asker.
 - **Q-C.** A new decision source `channel`. An expand migration widens the CHECK of migration 359 and adds `channel` to `decisions.SOURCES`. Do not reuse `auto`. `asked_by` is a system actor `system:team-channel:<channel_id>`, because `ask_decision` refuses a self decision.
-- **Q-D.** A new tenant table with FORCE RLS, `team_channel_acts`. It holds the org, the channel, the asker, the decision id and the digest. It also holds the state (`parked`, `running`, `done`, `refused`, `expired`), the task made and the times. A compare-and-set `parked` to `running` makes one task for each decision. It is also the audit row of rule 9.
-- **Q-E.** The digest binds the channel, the asker, the project id, the title and the description only. A changed digest voids the act.
+- **Q-D.** A new tenant table with FORCE RLS, `team_channel_acts`. It holds the org, the channel, the asker, the decision id and the digest. It also holds the planned values `project_id`, `title` and `description`, and `task_id` (null until the settle). It holds the state (`parked`, `running`, `done`, `refused`, `expired`) and the times. All columns are in the 2a migration, so 2b needs no second migration. A compare-and-set `parked` to `running` makes one task for each decision. It is also the audit row of rule 9.
+- **Q-E.** The digest is recomputed from the columns of Q-D. It binds the channel, the asker, the project id, the title and the description only. A changed digest voids the act.
 - **Q-F.** `check_actions` accepts `create_task` only. A save refuses it when `scope.apps` does not name `projects`.
 - **Q-G.** The subject task of the card is private, with `announce=False`, in the personal project of the asker. It is the card vehicle, not the act. So it does not count as a write before the confirm.
-- **Q-H.** The tool lives in the gateway package (`team_channels/acts.py`), reached through the pin. `ChannelReadScope` gains `actions`. The guard admits the tool only when `run.asker` is set AND the policy names `create_task`.
+- **Q-H.** The `ChannelRunPin` contract (`packages/acb_skills/acb_skills/team_channel.py:61-66`) says each method is pure and makes no read. So the write does NOT go through the pin.
+  - The tool is a gateway-side tool, bound at `open_tag_run`, on the pattern of `read_earlier_group_messages` in `routes/whatsapp_channel/readback.py`.
+  - It gets the tenant session of the caller, the org and the asker from the run.
+  - It commits the subject task, the decision and the act in one transaction.
+  - The tool name joins a separate gated list, `CHANNEL_WRITE_TOOLS`, and not `CHANNEL_RUN_TOOLS`. So the fence "No tool of CHANNEL_RUN_TOOLS is a write" stays true.
+  - The guard admits a name from `CHANNEL_WRITE_TOOLS` only when `run.asker` is set AND the policy names the action.
+  - `ChannelReadScope` gains `actions`.
+- **The decision shape.**
+  - The options are YES and NO, the same keys as `park.OPTIONS`.
+  - The decision lives 7 days.
+  - The question is "Make this task in your personal project?" (140 characters at most, with no title in it).
+  - The payload keys are `act_id`, `channel_id` and `write_digest`.
+- **The settle loop (2b).** It registers on the scheduler tick, beside `scan_decided_pauses`. It opens one tenant session for each org in `TEAM_CHANNELS_ORGS` ∩ `DECISIONS_ORGS`.
+- **The mutations.** Mutation W1 lives in `test_team_channel_write_as_asker_r8.py`. Mutation M12 lives in `test_team_channel_policy_r8.py`.
 
 **Done when.** All tests live in `tests/unit/test_team_channel_write_as_asker_r8.py`, unless the item names another file.
 
-1. A save with `create_task` and `projects` in `apps` passes. Any other name is a 422. `create_task` without `projects` is a 422. The dw5 tests in `test_team_channel_policy_r8.py` change to match, and so does mutation W1.
+1. A save with `create_task` and `projects` in `apps` passes. Any other name is a 422. `create_task` without `projects` is a 422. The dw5 tests in `test_team_channel_policy_r8.py` change to match, and so does mutation M12.
 2. A tag run whose policy names `create_task` gets the tool. Without the name, the run withholds the tool and refuses it. A workflow post (no asker) never gets it. An admin reader gets nothing more.
-3. A tool call writes no `pm_tasks` row in the target. It makes one decision (decider is the asker, source `channel`, digest in the payload) and one act in `parked`. With either flag off, it makes nothing.
+3. A tool call writes exactly one `pm_tasks` row, the private subject task of the card. Its `source` is automation, with no `pm.task.created` event. It makes one decision (decider is the asker, source `channel`, digest in the payload). It also makes one act in `parked` with no task id. With either flag off, it makes nothing.
 4. (2b) A `yes` from the asker makes exactly one task, with `created_by` as the asker, in the personal project. A second settle and a redelivery make none.
 5. (2b) These cases make no task: `no`, expiry, a changed digest and a suspended asker. A lost `feature:projects` (`read_scope._has_permission`) and a moved org make none. The settle must pass with `resolve_session_access` patched to raise.
-6. Another member, an admin with `data:org:read` and a member of org B cannot answer the card (404). An act of org A never settles in org B. `test_decisions.py` stays green.
-7. Structural, in `test_team_channel_structure.py`: the tool module never calls `create_task_in`, `create_personal_task`, `_broker_write`, `routes/actions` or `resolve_session_access`. Only the settle calls the creator. `answer_decision` gains no channel import.
+6. Another member, an admin with `data:org:read` and a member of org B cannot answer the card (404). In 2a, "an act of org A never settles in org B" is an RLS read test of `team_channel_acts`. The settle half belongs to 2b. `test_decisions.py` stays green.
+7. Structural, in `test_team_channel_structure.py`: the park module `team_channels/acts.py` (`park_act`) is the one caller of `create_personal_task(announce=False)`. The settle module `team_channels/settle.py` is the one caller with `announce=True`. The tool entry never calls `create_task_in`, `_broker_write`, `routes/actions` or `resolve_session_access`. `answer_decision` gains no channel import. The allowlist in `tests/unit/test_auto_park.py::test_only_the_parked_gate_sends_no_created_event` gains `team_channels/acts.py`.
 
 **Anchors** (checked against `fo-43c` on 2026-12-11).
 
@@ -3025,7 +3039,7 @@ Fences: the FO-74 to FO-77 rows of `front_office_apps.md` §2.7 name each test f
 
 ### 19.4 Order
 
-CH-TEAM-1 comes first, in three steps (D-CHT-1): CH-TEAM-1a (task 2442, merged as 23e9c5e518), then FO-43b, then CH-TEAM-1b. FO-43c follows CH-TEAM-1b. FO-43c-2 (rule 3a) waits on the owner. FO-43c-3 (rule 4) waits on C9 (FO-8, task 1417).
+CH-TEAM-1 comes first, in three steps (D-CHT-1): CH-TEAM-1a (task 2442, merged as 23e9c5e518), then FO-43b, then CH-TEAM-1b. FO-43c follows CH-TEAM-1b. FO-43c-2 is specified, 2a then 2b. FO-43c-3 (rule 4) waits on C9 (FO-8, task 1417).
 
 Then CH-TEAM-2 with the email adapter, in the order 2a, 2b, 2c. CH-TEAM-3 follows 2b. Half A of CH-TEAM-4 follows the answer to Q-CHT-2. CH-TEAM-5 follows task 733 and O17. Half B of CH-TEAM-4 follows Q-CHT-1 and the OBA. CH-TEAM-6 comes last.
 
