@@ -122,9 +122,12 @@ from __future__ import annotations
 
 import hashlib
 import io
+import lzma
 import re
+import struct
 import unicodedata
 import zipfile
+import zlib
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta, tzinfo
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -700,13 +703,30 @@ def _read_capped(fp: io.BufferedIOBase | zipfile.ZipExtFile) -> bytes:
     return b"".join(chunks)
 
 
+#: What ``zipfile`` and its decoders raise for a damaged file. The decoders
+#: raise their own errors, and a file can ask for any of them.
+_ZIP_FAULTS = (
+    zipfile.BadZipFile,
+    zlib.error,
+    lzma.LZMAError,
+    struct.error,
+    RuntimeError,
+    OSError,
+    ValueError,
+    EOFError,
+    LookupError,
+    OverflowError,
+    MemoryError,
+)
+
+
 def _chat_bytes_from_zip(data: bytes) -> bytes:
     # `ZipFile` reads the whole list of the entries before anybody can count it.
     if data.count(b"PK\x01\x02") > MAX_ZIP_ENTRIES:
         raise ExportError(ExportError.E_TOO_LARGE)
     try:
         zf = zipfile.ZipFile(io.BytesIO(data))
-    except (zipfile.BadZipFile, OSError, ValueError, NotImplementedError):
+    except _ZIP_FAULTS:
         raise ExportError(ExportError.E_ZIP_BAD) from None
     with zf:
         infos = zf.infolist()
@@ -734,14 +754,7 @@ def _chat_bytes_from_zip(data: bytes) -> bytes:
                 return _read_capped(fp)
         except ExportError:
             raise
-        except (
-            zipfile.BadZipFile,
-            RuntimeError,
-            OSError,
-            ValueError,
-            NotImplementedError,
-            EOFError,
-        ):
+        except _ZIP_FAULTS:
             raise ExportError(ExportError.E_ZIP_BAD) from None
 
 

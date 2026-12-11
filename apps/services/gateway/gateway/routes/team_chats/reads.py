@@ -34,6 +34,7 @@ from gateway.routes.team_chats.upload import read_json
 from gateway.team_channels import chat_messages
 from gateway.team_channels.chat_messages import ChatMessage
 from gateway.team_channels.chat_read import readable_channels
+from gateway.team_channels.store import clean_text
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 #: The longest id, and the longest time, of a query.
@@ -83,7 +84,10 @@ async def _search(request: Request, user: UserContext) -> dict[str, Any]:
         # Outside the `except`: the text of that error holds the words.
         raise refuse(422, "bad_search", "A search holds q, sender, chat, after, before "
                                         "and before_id, with 200 characters at most.")
-    q, sender, chat = ((v or "").strip() for v in (asked.q, asked.sender, asked.chat))
+    # `clean_text` takes a NUL out. Else a search for one NUL has no word left
+    # in the statement, and it gives every message.
+    q, sender, chat = (clean_text(v or "", chat_messages.MAX_QUERY).strip()
+                       for v in (asked.q, asked.sender, asked.chat))
     if not q and not sender:
         raise refuse(422, "no_words", "Type a word or the name of a person.")
     after, before = moment(asked.after), moment(asked.before)

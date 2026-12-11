@@ -26,7 +26,7 @@ import { refuseUnsafePath } from "@/lib/gatewayPath";
 
 export const dynamic = "force-dynamic";
 
-/** The gateway reads a whole file in the request (team_chats.md §5). */
+/** Longer than `IMPORT_S` (170 s) of the gateway's `routes/team_chats/imports.py`. */
 const UPLOAD_MS = 180_000;
 const CALL_MS = 30_000;
 
@@ -119,8 +119,12 @@ async function forward(method: Method, req: NextRequest, ctx: Ctx): Promise<Next
     return NextResponse.json(answer, { status: res.status });
   } catch (err) {
     if (isUpload && err instanceof Error && err.name === "TimeoutError") {
-      // The import can still finish, so a retry gets the gateway's 409.
-      return refusal(504, "timeout", "The import takes a long time. Look at the list in a minute.");
+      // The gateway stops an import before this wait ends, so nothing runs on.
+      return refusal(
+        504,
+        "timeout",
+        "The import did not finish in time. Look at the list before you try again.",
+      );
     }
     return refusal(502, "no_answer", "The server did not answer. Try again.");
   }

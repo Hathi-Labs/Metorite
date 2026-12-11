@@ -156,7 +156,7 @@ No role, no `data:org:read` and no admin right widens it. The function reads the
 - Two imports run at once over all the orgs, because one takes about 380 MB. The next one gets a 503 with `db_busy` before its body is read.
 - The title and the readers of a new group are checked before the parse, with no lock. The readers are named after its messages, in the same transaction. A naming locks the row of each member, and a suspension must not wait for an import.
 - A message is cut at 131,072 characters before any work on it. One C call on a long text stops the event loop, and any person of the group can write that text.
-- The browser route waits 180 seconds.
+- The gateway stops an import after 170 seconds, with a 503 and `import_timeout`. The browser route waits 180 seconds, so nothing runs on after it gave up.
 - A second active group with the same title gets a 409. Else a retry after a timeout makes two groups.
 - `tz` is a field of each import. With no field, the zone of the group's last import counts. The phone of a second person may be in another zone. A wrong zone changes each key and doubles the history, so the page asks.
 - A file with no WhatsApp message gets a 422 with `no_messages`.
@@ -270,9 +270,9 @@ Fence: `tests/unit/test_team_chats_routes_r8.py`, R8.
 - 409: `busy` (try again), `title_taken`, `date_order_unknown`.
 - 403: `not_allowed`. 404: `not_found` (the flag), `no_chat`, `no_message`. 413: `too_large`, `too_many_messages`.
 - 422: `bad_title`, `bad_keep_days`, `bad_timezone`, `bad_date_order`, `no_readers`, `unknown_reader`, `inactive_reader`, `no_file`, `no_messages`, `bad_change`, `bad_page`, `bad_search`, `bad_time`, `bad_request`, `no_words`, and a `zip_` code of the parser. The two reader codes add `emails`.
-- 400: `bad_form`. 500: `import_failed`. 503: `search_timeout`, `db_busy`, `store_failed`.
+- 400: `bad_form`. 500: `import_failed`. 503: `search_timeout`, `import_timeout`, `db_busy`, `store_failed`.
 
-**The browser.** The proxy is `/api/team-chats`, with the same paths. It adds 411 `bad_form`, 502 `no_answer` and 504 `timeout`. After a 504 the import can still finish.
+**The browser.** The proxy is `/api/team-chats`, with the same paths. It adds 411 `bad_form`, 502 `no_answer` and 504 `timeout`. After a 504 or an `import_timeout`, look at the list before a second try.
 
 1. Each route answers 404 first while `TEAM_CHATS_ORGS` does not hold the org. A write then answers 403 without `admin:access:manage`.
 2. A group that the caller does not read gives the same answer, byte for byte, as an id that does not exist.

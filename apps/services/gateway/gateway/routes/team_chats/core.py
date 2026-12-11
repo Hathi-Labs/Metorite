@@ -124,8 +124,10 @@ def _refusal(exc: TeamChannelError | ExportError) -> HTTPException:
                       "The import did not finish, and nothing was saved. Try again.")
     status, message = _WORDS[code]
     if isinstance(exc, ReaderError) and exc.emails:
-        # Only a person with the right of a write gets here.
-        return refuse(status, code, message, emails=list(exc.emails))
+        # Only a person with the right of a write gets here. A lone surrogate
+        # has no UTF-8, so the answer shows a question mark for it.
+        shown = [e.encode("utf-8", "replace").decode("utf-8") for e in exc.emails]
+        return refuse(status, code, message, emails=shown)
     return refuse(status, code, message)
 
 
