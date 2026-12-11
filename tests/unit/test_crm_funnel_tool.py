@@ -16,6 +16,8 @@ Mutations this file catches (R7):
   ``test_an_org_off_the_flag_never_gets_the_pack``;
 * a manifest row that is not the tool, or a parity ceiling above 0 ->
   ``test_the_manifest_row_is_the_tool``;
+* a receipt that says "No filter." of a filtered funnel, or leaves one filter out ->
+  ``test_the_receipt_names_each_filter``;
 * a golden row that names the pack or its tool -> ``test_no_golden_row_names_the_pack_or_its_tool``.
 
 Hermetic: no gateway, no database, no network.
@@ -188,6 +190,42 @@ async def test_a_mirror_crm_and_a_dark_org_get_words(monkeypatch) -> None:
     world.mode = {"mode": "native"}
     assert "not on for this organization" in await _M.crm_funnel("leads")
     assert _funnel_calls(calls) == []
+
+
+async def test_the_receipt_names_each_filter(monkeypatch) -> None:
+    from acb_skills.answer_check import HOW_TOOLS, read_line
+
+    _gateway(monkeypatch)
+
+    async def receipt(**asked) -> str | None:
+        return read_line(await _M.crm_funnel(**asked), asked, "crm_funnel")
+
+    assert "crm_funnel" in HOW_TOOLS
+    head = "Funnel of «Default list» into «Machines»."
+    assert await receipt() == f"{head} No filter."
+    # The default pipeline is not in the call, and the source still is a filter.
+    assert await receipt(source="Website") == f"{head} Filters: source is Website."
+    assert await receipt(
+        pipeline="leads", source="Website", date_from="2026-10-01", date_to="2026-12-10",
+        owner="me", recorded_only=True, chain=True,
+    ) == (f"{head} Filters: owner is me; pipeline is leads; source is Website; "
+          "entered from 2026-10-01; entered to 2026-12-10; recorded moves only.")
+    assert await receipt(source="Website", recorded_only=False) == (
+        f"{head} Filters: source is Website.")
+    # A refusal read no funnel, so it has no receipt.
+    assert await receipt(pipeline="Nothing like it") is None
+
+
+async def test_the_receipt_of_a_dated_funnel_keeps_the_dates_once(monkeypatch) -> None:
+    from acb_skills.answer_check import read_line
+
+    world = _World()
+    world.report = {**REPORT, "date_from": "2026-10-01", "date_to": "2026-12-10"}
+    _gateway(monkeypatch, world)
+    asked = {"date_from": "2026-10-01", "date_to": "2026-12-10"}
+    line = read_line(await _M.crm_funnel(**asked), asked, "crm_funnel")
+    assert line == ("Funnel of «Default list» into «Machines». Filters: entered from "
+                    "2026-10-01; entered to 2026-12-10.")
 
 
 # ── The pack is dark ────────────────────────────────────────────────────────
