@@ -233,7 +233,7 @@ MERGE_CALLS: tuple[re.Pattern[str], ...] = tuple(
         # Only a call shape of auto-merge, never the bare word: a hub module
         # may name auto-merge in a comment or a fixed text (LBB-2).
         r"\benable_?auto_?merge\s*\(",
-        r"['\"`]?auto_merge['\"`]?\s*[:=]\s*(?:true|1)\b",
+        r"['\"`]?auto[_-]?merge['\"`]?\s*[:=]\s*(?:true|1)\b",
     )
 )
 
@@ -317,6 +317,10 @@ class TestNothingMerges:
             "gh.enable_auto_merge(pr)",
             "client.enableAutoMerge({ pr })",
             '{"auto_merge": true}',
+            '{"automerge": true}',
+            '"auto-merge": true',
+            "{ autoMerge: true }",
+            "auto_merge=1",
         ],
     )
     def test_the_patterns_see_each_call(self, call) -> None:
@@ -904,3 +908,48 @@ class TestEachRunRoute:
             want = passed[mode] if isinstance(passed, dict) else passed
             assert got.status_code == want, got.text
             assert "fix_needs_pinned_connection" not in got.text
+
+
+async def _put_self(call: Any, who: Any, task: str) -> Any:
+    """``PUT /projects/tasks/{task}/assignees`` that adds Alice, with the
+    version of the task in ``If-Match``."""
+    seen = await call(who, "GET", f"/projects/tasks/{task}")
+    assert seen.status_code == 200, seen.text
+    key = str(id(who))
+    call.users[key] = who
+    headers = {"x-test-as": key, "If-Match": seen.json()["updated_at"]}
+    if getattr(who, "agent", None) is not None:
+        headers["X-Actor-Via"] = VIA
+    return await call.client.request(
+        "PUT", f"/projects/tasks/{task}/assignees", json={"assignees": [ALICE]}, headers=headers
+    )
+
+
+@_DB_GATE
+class TestTheSelfAdd:
+    """Fix round 4. An agent self-add holds the task as a claim does
+    (SW-45), so ``set_assignees`` calls ``check_fix_claim`` too."""
+
+    @pytest.mark.parametrize("mode", ["seat", "pinned", "person", "flag_off"])
+    async def test_a_self_add_checks_rule_b4(self, f, monkeypatch, mode) -> None:
+        task = _task(f)
+        project = _project_of(f.p, task)
+        if mode == "pinned":
+            conn = _box(f.p, f.org, scopes=_both(), pins=[project])
+            who = _caller(f, conn, [project])
+        elif mode == "person":
+            who = f.alice
+        else:
+            who = _caller(f, f.seat)
+        async with _session(f.p) as call:
+            run, _order = await _fix(f, call, task)
+            if mode == "flag_off":
+                monkeypatch.setattr(get_settings(), "forge_fix_orgs", "")
+            got = await _put_self(call, who, task)
+        if mode == "seat":
+            _refused(got)
+            assert _assigned(f, task) == 0
+        else:
+            assert got.status_code == 200, got.text
+            assert _assigned(f, task) == 1
+        _held_by_seat(f, run)

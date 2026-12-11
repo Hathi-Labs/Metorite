@@ -3124,6 +3124,14 @@ async def set_assignees(
         # the PUT picks the bucket. With none, the PRs bound to no label.
         if self_add:
             await check_claim_gate(db, user, task_id, vis, label)
+            # FORGE-12 (metorite_forge.md §9 rule B4): a self-add holds the
+            # task as a claim does, so a task with an open fix order takes it
+            # only from the pinned box connection. Before any write.
+            from gateway.routes.projects import agent_run_starts as forge_starts
+
+            await forge_starts.check_fix_claim(
+                db, task_id, connection=agent_runs._agent_connection(user),
+                organization_id=getattr(user, "organization_id", None))
         assigned = await _write_assignees(
             db, user, task_id=task_id, project_id=str(task.project_id),
             wanted=wanted, current=current,
