@@ -432,8 +432,9 @@ CRM = App(
               sandbox=True),
         Route("GET", "/crm/pipelines/preview", "crm_create_pipeline", "A", off_door=_DOOR_READ),
         Route("POST", "/crm/pipelines", "crm_create_pipeline", "B", off_door=_SETUP),
-        # CRM-M4b: the same tool sets what a lead pipeline feeds. The rename of a
-        # deal pipeline has no chat yet (CRM-M2j).
+        # ⚠️ HALF PAID: crm_create_pipeline sets what a lead pipeline feeds
+        # (CRM-M4b). The RENAME has no chat tool yet. A row holds a tool or a
+        # planned slice, never both, so the CRM-M2j row of the spec tracks it.
         Route("PATCH", "/crm/pipelines/{pipeline_id}", "crm_create_pipeline", "B", off_door=_SETUP),
         Route("POST", "/crm/pipelines/{pipeline_id}/stages", "", "B",
               planned="CRM-M2j", off_door=_SETUP),

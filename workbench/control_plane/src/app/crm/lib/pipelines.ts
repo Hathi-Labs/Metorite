@@ -144,6 +144,8 @@ export function convertTarget(
   if (lead.pipeline_id && !from) return { send, name: null };
   const wanted = from ? from.feeds_pipeline_id : onScreen;
   const target = deals.find((p) => p.id === wanted) ?? defaultDeal(deals);
+  // One deal pipeline, and a lead with none: the name is no news to the member.
+  if (!from && deals.length < 2) return { send, name: null };
   return { send, name: target?.name ?? null };
 }
 

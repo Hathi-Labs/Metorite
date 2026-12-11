@@ -192,7 +192,7 @@ export default function ConvertModal({
             aria-label="Deal name"
             className="w-full"
           />
-          <div className="flex gap-2">
+          <div className="grid grid-cols-2 gap-2">
             <Input
               inputSize="sm"
               value={choice.deal.amount}
@@ -205,7 +205,7 @@ export default function ConvertModal({
               inputMode="decimal"
               placeholder="Amount (₹)"
               aria-label="Amount"
-              className="min-w-0 flex-1"
+              className="w-full min-w-0"
             />
             <Input
               inputSize="sm"
@@ -218,6 +218,7 @@ export default function ConvertModal({
                 }))
               }
               aria-label="Expected close"
+              className="w-full min-w-0"
             />
           </div>
           <p className="text-[10px] text-muted-foreground">
