@@ -2836,7 +2836,12 @@ An Opus audit gave the first draft NO-GO on 2026-12-10. This block answers its f
 - **The ledger has no foreign key to `team_channels`.** A post row is an audit row, so it stays when the channel goes.
 - **The ledger row comes after the decision read.** A refusal before the decision read writes no row. Those codes are `no_org`, `test_run`, `no_decision`, `flag_off`, `bad_gate` and `bad_config`. Each later refusal writes a `refused` row. The codes are `reader_not_in_org`, `not_approved`, `digest_changed`, `no_channel`, `paused` and `daily_cap`.
 - **The refusal fails the node.** The run ends `failed`, and its error names the code in plain words. So a later step never acts as if the post went.
-- **A raise during the send.** The row moves to `failed` with `send_error:<class>`. Nothing tries the send again (B8).
+- **The end of a send counts when mail may have left (B8).** `posts.settle_state` names the end state, and nothing tries a send again.
+  - A partial send is `sent`, with the reason `partial_refused:<n>`, because the mail went to the others. The run fails, and its words say that the post went.
+  - A raise after the claim is `unsure`, with `send_error:<class>`. A cancel at the node timeout is `unsure`, with `cancelled`.
+  - Only a refusal before the send started is `failed`. A `failed` row does not count.
+  - When the last write fails, the row stays `sending`. It counts, and the unique key stops a second send.
+- **The cap is exact.** `claim_post` locks the channel row, so two claims at once take turns.
 - **The adapter registers on first use.** The step calls `email_adapter.ensure_email_adapter` before the send. It registers the email adapter only when no adapter holds `email`, so a test fake stays.
 - **The reader.** No column links a workflow to a `package_install` row, so the reader is `workflows.owner_email` in each case.
 - **The ref line.** Each ref adds one line, `- <app_public_url><record link>`, below the text.

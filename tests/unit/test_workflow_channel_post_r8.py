@@ -600,3 +600,145 @@ async def test_a_no_answer_sends_nothing(w) -> None:
     await _scan(w)
     assert _run(w, run_id).status == "cancelled"
     assert w.state["sends"] == [] and _posts(w) == []
+
+
+# ── Fix round 1: the lock, the end states and the cancel ───────────────────
+
+def _facts(w: Any, run_id: str) -> Any:
+    return posts.PostFacts(
+        organization_id=w.a, channel_id=w.ch, workflow_id=w.wf, run_id=run_id,
+        node_id="post", reader=OWNER, decision_id=str(uuid.uuid4()), digest="0" * 64)
+
+
+async def _count_today(w: Any) -> int:
+    from gateway.db import tenant_session
+
+    async def body() -> int:
+        async with tenant_session(w.a) as db:
+            return await posts.posts_today(db, w.ch)
+
+    return await _on_app(w, body)
+
+
+async def test_two_claims_at_once_make_one_post_past_nine(w) -> None:
+    """Verify round 1 (R7). Nine counted posts, then two claims of the same
+    channel at once. The channel row lock makes them take turns: the first
+    commits its ``sending`` row after a short sleep, and the second then
+    counts ten. So exactly one may send. Without the lock, both count nine
+    and the day gets an eleventh post (mutant M12)."""
+    from gateway.db import tenant_session
+
+    _seed_posts(w, 9, posts.SENT)
+
+    async def one() -> Any:
+        async with tenant_session(w.a) as db:
+            claim = await posts.claim_post(db, _facts(w, str(uuid.uuid4())))
+            await asyncio.sleep(0.5)
+            return claim
+
+    async def both() -> list[Any]:
+        return list(await asyncio.gather(one(), one()))
+
+    claims = await _on_app(w, both)
+    assert sorted((c.state, c.reason) for c in claims) == [
+        ("refused", posts.CAP_REACHED), ("sending", "")]
+    assert sorted(r.state for r in _posts(w)) == ["refused", "sending"] + ["sent"] * 9
+    assert await _count_today(w) == 10
+
+
+class _FakeAdapter:
+    """An email adapter that sends nothing. *act* says how it ends."""
+
+    kind = "email"
+
+    def __init__(self, act: Any) -> None:
+        self.act = act
+        self.calls = 0
+
+    async def deliver_checked(self, channel: Any, message: Any, sender: str, *, db: Any) -> None:
+        self.calls += 1
+        await self.act()
+
+
+def _use_adapter(act: Any) -> _FakeAdapter:
+    from gateway.team_channels.adapters import register_adapter
+    from gateway.team_channels.email_adapter import unregister_email_adapter
+
+    unregister_email_adapter()
+    fake = _FakeAdapter(act)
+    register_adapter(fake)
+    return fake
+
+
+async def test_a_partial_send_counts_and_says_it_went(w) -> None:
+    """Review P2 of round 1. The mail server refused one address, and the
+    mail went to the others. The row is ``sent`` with the reason, it counts,
+    and the run console does not say that nothing went (mutant M13)."""
+    from gateway.team_channels.adapters import ChannelSendRefused
+
+    async def partly() -> None:
+        raise ChannelSendRefused("partial_refused:1")
+
+    fake = _use_adapter(partly)
+    run_id = await _park_yes_scan(w)
+    assert fake.calls == 1
+    run = _run(w, run_id)
+    assert run.status == "failed" and "(partial_refused:1)" in run.error, run
+    assert "went to the channel" in run.error and "Nothing was sent" not in run.error
+    [row] = _posts(w)
+    assert (row.state, row.reason) == ("sent", "partial_refused:1")
+    assert await _count_today(w) == 1
+
+
+async def test_a_send_error_after_the_claim_counts(w) -> None:
+    """Review P2 of round 1. A raise inside the adapter may come after the
+    mail left. The row is ``unsure``, and it counts (mutants M13 and M14)."""
+
+    async def boom() -> None:
+        raise RuntimeError("the line dropped after the send")
+
+    _use_adapter(boom)
+    run_id = await _park_yes_scan(w)
+    run = _run(w, run_id)
+    assert run.status == "failed" and "(send_error:RuntimeError)" in run.error, run
+    assert "may have gone" in run.error
+    [row] = _posts(w)
+    assert (row.state, row.reason) == ("unsure", "send_error:RuntimeError")
+    assert await _count_today(w) == 1
+
+
+async def test_a_refusal_before_the_send_does_not_count(w) -> None:
+    """The other side of M13: a refusal before the send started is
+    ``failed``, and it does not count."""
+    from gateway.team_channels.adapters import ChannelSendRefused
+
+    async def not_started() -> None:
+        raise ChannelSendRefused("no_mailbox")
+
+    _use_adapter(not_started)
+    run_id = await _park_yes_scan(w)
+    assert _run(w, run_id).status == "failed"
+    [row] = _posts(w)
+    assert (row.state, row.reason) == ("failed", "no_mailbox")
+    assert await _count_today(w) == 0
+
+
+async def test_a_send_that_the_engine_cancels_ends_unsure_and_counts(w, monkeypatch) -> None:
+    """Review P2 of round 1. The engine cancels the node at its timeout.
+    ``CancelledError`` is no ``Exception``, so the cancel branch of
+    ``_send`` closes the row as ``unsure`` (``cancelled``). It counts, and
+    the unique key stops a second send (mutant M15)."""
+    from gateway.routes.workflows.engine import handlers
+
+    async def hang() -> None:
+        await asyncio.sleep(30)
+
+    fake = _use_adapter(hang)
+    monkeypatch.setitem(handlers.NODE_TIMEOUTS, "channel_post", 1.0)
+    run_id = await _park_yes_scan(w)
+    assert fake.calls == 1
+    run = _run(w, run_id)
+    assert run.status == "failed" and "timed out" in run.error, run
+    [row] = _posts(w)
+    assert (row.state, row.reason) == ("unsure", posts.CANCELLED)
+    assert await _count_today(w) == 1

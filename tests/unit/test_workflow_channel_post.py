@@ -45,6 +45,10 @@ reverted.
 | M9 | ``publish.refuse_channel_post`` returns at once | ``test_dw7_publish_refuses_a_post_in_an_org_off_the_flag`` |
 | M10 | ``channel_post._claim`` drops the reader check | R8 ``test_a_reader_who_left_the_org_sends_nothing`` |
 | M11 | ``posts.claim_post`` drops the check of the existing row and ``ON CONFLICT`` | R8 ``test_dw6_each_post_leaves_one_row_and_a_resume_sends_no_second_mail`` |
+| M12 | ``posts.claim_post`` reads the channel with ``store.resolve_channel`` and takes no row lock | R8 ``test_two_claims_at_once_make_one_post_past_nine`` |
+| M13 | ``posts.settle_state`` gives ``failed`` for each send that is not a whole success | ``test_a_send_where_mail_may_have_left_ends_in_a_counted_state``, R8 ``test_a_partial_send_counts_and_says_it_went`` |
+| M14 | ``posts.COUNTED`` and the count SQL drop ``unsure`` | ``test_the_cap_counts_each_state_where_mail_may_have_gone``, R8 ``test_a_send_error_after_the_claim_counts`` |
+| M15 | ``channel_post._send`` drops its cancel branch | R8 ``test_a_send_that_the_engine_cancels_ends_unsure_and_counts`` |
 """
 
 from __future__ import annotations
@@ -595,11 +599,38 @@ def test_only_the_step_registers_the_email_adapter() -> None:
     assert body.index("ensure_email_adapter()") < body.index("send_to_channel(db")
 
 
-def test_the_cap_counts_sending_and_sent_only() -> None:
-    assert posts.COUNTED == (posts.SENDING, posts.SENT)
+def test_the_cap_counts_each_state_where_mail_may_have_gone() -> None:
+    assert posts.COUNTED == (posts.SENDING, posts.SENT, posts.UNSURE)
     flat = " ".join(posts._COUNT_SQL.split())
-    assert "state IN ('sending', 'sent')" in flat
+    assert "state IN ('sending', 'sent', 'unsure')" in flat
     assert "AT TIME ZONE 'UTC'" in flat
+
+
+@pytest.mark.parametrize(("sent", "reason", "state"), [
+    (True, "", "sent"),
+    (False, "partial_refused:1", "sent"),
+    (False, "send_error:RuntimeError", "unsure"),
+    (False, "cancelled", "unsure"),
+    (False, "send_not_started:no_token", "failed"),
+    (False, "no_mailbox", "failed"),
+    (False, "no_channel", "failed"),
+    (False, "no_allowed_recipient", "failed"),
+])
+def test_a_send_where_mail_may_have_left_ends_in_a_counted_state(sent, reason, state) -> None:
+    """Review P2 of round 1. ``failed`` is only a refusal before the send
+    started. Each other end counts toward the cap (B8)."""
+    got = posts.settle_state(sent, reason)
+    assert got == state
+    assert (got in posts.COUNTED) is (state != "failed")
+
+
+def test_the_words_of_a_partial_send_do_not_say_that_nothing_went() -> None:
+    for code in ("partial_refused:2", "send_error:OSError"):
+        words = channel_post.refusal_words(code)
+        assert f"({code})" in words
+        assert "Nothing was sent" not in words and "did not go" not in words
+    assert "went to the channel" in channel_post.refusal_words("partial_refused:2")
+    assert "may have gone" in channel_post.refusal_words("send_error:OSError")
 
 
 @pytest.mark.parametrize(("value", "paused"), [
@@ -638,6 +669,6 @@ def test_the_migration_holds_the_ledger_shape() -> None:
     sql = " ".join(found[0].read_text(encoding="utf-8").split())
     assert "ALTER TABLE team_channel_posts FORCE ROW LEVEL SECURITY" in sql
     assert "ON team_channel_posts (organization_id, run_id, node_id)" in sql
-    assert "CHECK (state IN ('sending', 'sent', 'refused', 'failed'))" in sql
+    assert "CHECK (state IN ('sending', 'sent', 'unsure', 'refused', 'failed'))" in sql
     assert "REFERENCES team_channels" not in sql, "the audit row outlives its channel"
     assert "TIMESTAMPTZ NULL" not in sql

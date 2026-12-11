@@ -20,8 +20,10 @@
 --     when the channel goes. RLS and the org key keep it in its own org.
 --   * One row for each `(organization_id, run_id, node_id)`: the unique index.
 --     A second resume of the same run finds the row, and nothing goes again.
---   * The state is `sending`, `sent`, `refused` or `failed`. A parked post has
---     no row until it resumes.
+--   * The state is `sending`, `sent`, `unsure`, `refused` or `failed`. A
+--     parked post has no row until it resumes. `unsure` means that the mail
+--     may have gone: a raise or a cancel after the send started. `sending`,
+--     `sent` and `unsure` count toward the daily cap.
 --   * `gateway/team_channels/posts.py` is the one writer.
 --
 -- ── Expand only (R6) ───────────────────────────────────────────────────────
@@ -69,7 +71,7 @@ CREATE TABLE IF NOT EXISTS team_channel_posts (
     updated_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
     CONSTRAINT team_channel_posts_pkey PRIMARY KEY (organization_id, id),
     CONSTRAINT team_channel_posts_state
-        CHECK (state IN ('sending', 'sent', 'refused', 'failed')),
+        CHECK (state IN ('sending', 'sent', 'unsure', 'refused', 'failed')),
     CONSTRAINT team_channel_posts_reader
         CHECK (reader = lower(reader) AND reader LIKE '%_@_%'),
     CONSTRAINT team_channel_posts_digest

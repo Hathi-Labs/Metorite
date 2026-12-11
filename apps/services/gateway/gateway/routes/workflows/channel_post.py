@@ -58,6 +58,7 @@ Fences: ``tests/unit/test_workflow_channel_post.py`` and
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import uuid
@@ -119,6 +120,13 @@ _WORDS: dict[str, str] = {
                   "organization. Nothing was sent (no_channel).",
 }
 
+#: The words of an end where the mail went, or may have gone. The code
+#: follows each, so a log search finds it.
+_PARTLY_WORDS = ("The post went to the channel, but the mail server refused some "
+                 "addresses. Nothing tries it again")
+_UNSURE_WORDS = ("The send stopped with an error, and the post may have gone. It "
+                 "counts toward the daily cap, and nothing tries it again")
+
 #: The longest channel title and text in the question of the card.
 _TITLE_IN_QUESTION = 40
 _TEXT_IN_QUESTION = 60
@@ -132,6 +140,12 @@ SUBJECT_TEXT = (
 
 def refusal_words(code: str) -> str:
     """The run-console words of the refusal *code*."""
+    from gateway.team_channels.posts import PARTLY_SENT, SEND_ERROR
+
+    if code.startswith(PARTLY_SENT):
+        return f"{_PARTLY_WORDS} ({code})."
+    if code.startswith(SEND_ERROR):
+        return f"{_UNSURE_WORDS} ({code})."
     return _WORDS.get(code, f"The channel post did not go ({code}).")
 
 
@@ -429,31 +443,65 @@ async def _claim(facts: Any, parked: Any, posts: Any) -> Any:
 
 
 async def _send(facts: Any, post: PinnedPost, claim: Any, posts: Any) -> Any:
-    """Step 5: the send as the reader, then the row to ``sent`` or ``failed``.
+    """Step 5: the send as the reader, then the row to its end state.
 
     The send runs in its own session. The ``sending`` row committed before
     it, so a crash during the send leaves a row that counts and that a
-    resume never sends again (B8)."""
-    from gateway.team_channels.adapters import SendResult, send_to_channel
+    resume never sends again (B8). ``posts.settle_state`` names the end
+    state, so each outcome where the mail may have gone still counts.
+
+    The engine cancels the node at its timeout. ``CancelledError`` is no
+    ``Exception``, so a separate branch moves the row to ``unsure``
+    (``cancelled``) and raises the cancel again. When the last write fails,
+    the row stays ``sending``. It still counts, and the unique key stops a
+    second send.
+    """
     from gateway.team_channels.email_adapter import ensure_email_adapter
-    from gateway.team_channels.run_tools import open_channel_run
 
     ensure_email_adapter()
-    result: Any = SendResult(False, "send_error")
+    try:
+        result = await _deliver(facts, post)
+        async with _tenant_session(facts.organization_id) as db:
+            await posts.finish_post(db, claim.post_id, sent=bool(result.sent),
+                                    reason=str(result.reason or ""))
+    except asyncio.CancelledError:
+        await _settle_cancelled(facts, claim, posts)
+        raise
+    return result
+
+
+async def _deliver(facts: Any, post: PinnedPost) -> Any:
+    """Open the channel run of the reader and send through the seam. A raise
+    after the claim gives ``send_error:<class>``, because the mail may have
+    gone (B8)."""
+    from gateway.team_channels.adapters import SendResult, send_to_channel
+    from gateway.team_channels.posts import SEND_ERROR
+    from gateway.team_channels.run_tools import open_channel_run
+
     try:
         async with _tenant_session(facts.organization_id) as db:
             run = await open_channel_run(db, post.channel_id, facts.reader)
             if run is None:
-                result = SendResult(False, "no_channel")
-            else:
-                for kind, rid in post.refs:
-                    run.pin.returned[rid] = kind
-                result = await send_to_channel(db, run, post_text(post))
+                return SendResult(False, "no_channel")
+            for kind, rid in post.refs:
+                run.pin.returned[rid] = kind
+            return await send_to_channel(db, run, post_text(post))
     except Exception as exc:
-        # The mail may have gone (B8). The row says failed, and nothing
-        # tries the send again.
-        result = SendResult(False, f"send_error:{type(exc).__name__}")
-    async with _tenant_session(facts.organization_id) as db:
-        await posts.finish_post(db, claim.post_id, sent=bool(result.sent),
-                                reason=str(result.reason or ""))
-    return result
+        # The mail may have gone (B8). The row says unsure and counts, and
+        # nothing tries the send again.
+        return SendResult(False, f"{SEND_ERROR}{type(exc).__name__}")
+
+
+async def _settle_cancelled(facts: Any, claim: Any, posts: Any) -> None:
+    """Move the ``sending`` row of a cancelled send to ``unsure``. The write
+    runs shielded, so a second cancel does not stop it. A fault leaves the
+    row ``sending``, and that row counts too."""
+
+    async def _write() -> None:
+        async with _tenant_session(facts.organization_id) as db:
+            await posts.finish_post(db, claim.post_id, sent=False, reason=posts.CANCELLED)
+
+    try:
+        await asyncio.shield(_write())
+    except Exception:
+        _log.warning("workflows.channel_post_cancel_unsettled", post_id=claim.post_id)

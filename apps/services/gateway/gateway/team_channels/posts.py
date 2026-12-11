@@ -15,7 +15,8 @@ module holds the store of that step:
   never sends twice.
 * :func:`record_refused` writes the ``refused`` row of a refusal before the
   claim, such as a changed digest or a reader who left the org.
-* :func:`finish_post` moves a ``sending`` row to ``sent`` or ``failed``.
+* :func:`settle_state` names the end state of a send, and
+  :func:`finish_post` moves a ``sending`` row to that state.
 * :func:`read_pause` and :func:`set_pause` read and write the pause key
   :data:`PAUSE_KEY` of ``org_settings``. Only
   ``routes/admin/team_channel_posts.py`` calls :func:`set_pause`.
@@ -27,8 +28,16 @@ Rules that must stay true:
 * It runs in the caller's tenant session, and it opens no connection. Each
   statement names the bound org beside RLS (R5). It takes no org from an
   argument for a write: the row takes the bound org.
-* The cap counts ``sending`` and ``sent`` rows. A ``sending`` row counts,
-  because the mail may have gone (B8). A refused or failed row does not.
+* The cap counts each row where the mail may have gone (B8): ``sending``,
+  ``sent`` and ``unsure``. A ``refused`` or ``failed`` row does not count,
+  because no mail left. A send that the mail server refused in part is
+  ``sent``, with the reason ``partial_refused:<n>``, because the mail went
+  to the others. A raise or a cancel after the claim is ``unsure``.
+* A row that stays ``sending`` counts too. That is the row of a send whose
+  last write failed. The unique key stops a second send.
+* The channel row lock of :func:`claim_post` makes two claims of one
+  channel take turns, so the count is exact. The R8 file proves it with two
+  claims at once.
 * A fault of the pause read raises. It never reads as "not paused". A
   stored value of another shape reads as paused.
 * It never calls ``resolve_session_access`` (D-CHT-2).
@@ -48,10 +57,18 @@ from sqlalchemy import text
 from gateway.team_channels.store import _BOUND_ORG, _channel_uuid, _lock_channel
 
 #: The states of a post (the CHECK of migration 731).
-SENDING, SENT, REFUSED, FAILED = "sending", "sent", "refused", "failed"
-STATES: tuple[str, ...] = (SENDING, SENT, REFUSED, FAILED)
-#: The states that count toward the daily cap.
-COUNTED: tuple[str, ...] = (SENDING, SENT)
+SENDING, SENT, UNSURE = "sending", "sent", "unsure"
+REFUSED, FAILED = "refused", "failed"
+STATES: tuple[str, ...] = (SENDING, SENT, UNSURE, REFUSED, FAILED)
+#: The states that count toward the daily cap: the mail may have gone (B8).
+COUNTED: tuple[str, ...] = (SENDING, SENT, UNSURE)
+
+#: The start of a reason where the mail went to some of the members.
+PARTLY_SENT = "partial_refused:"
+#: The start of a reason where a raise came after the claim.
+SEND_ERROR = "send_error:"
+#: The reason of a send that the engine cancelled.
+CANCELLED = "cancelled"
 
 #: The most posts of one channel in one UTC day (W-CHT-3, a working default).
 DAILY_CAP = 10
@@ -84,7 +101,7 @@ SELECT count(*) AS n
   FROM team_channel_posts
  WHERE organization_id = {_BOUND_ORG}
    AND channel_id = CAST(:cid AS uuid)
-   AND state IN ('{SENDING}', '{SENT}')
+   AND state IN ('{SENDING}', '{SENT}', '{UNSURE}')
    AND created_at >= (date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')
 """
 
@@ -252,7 +269,7 @@ async def existing_post(db: Any, run_id: str, node_id: str) -> Claim | None:
 
 
 async def posts_today(db: Any, channel_id: str) -> int:
-    """The ``sending`` and ``sent`` posts of *channel_id* in the UTC day."""
+    """The posts of *channel_id* in the UTC day that count (:data:`COUNTED`)."""
     return int((await db.execute(text(_COUNT_SQL), {"cid": channel_id})).scalar() or 0)
 
 
@@ -300,11 +317,28 @@ async def claim_post(db: Any, facts: PostFacts, *, cap: int = DAILY_CAP) -> Clai
     return Claim(post_id, REFUSED, reason)
 
 
+def settle_state(sent: bool, reason: str) -> str:
+    """The end state of a send of the adapter seam.
+
+    ``sent`` when the adapter took the message, or when the mail server
+    refused only some addresses (:data:`PARTLY_SENT`). ``unsure`` when a
+    raise or a cancel came after the claim (:data:`SEND_ERROR`,
+    :data:`CANCELLED`), because the mail may have gone. ``failed`` only for
+    a refusal before the send started.
+    """
+    code = str(reason or "")
+    if sent or code.startswith(PARTLY_SENT):
+        return SENT
+    if code.startswith(SEND_ERROR) or code == CANCELLED:
+        return UNSURE
+    return FAILED
+
+
 async def finish_post(db: Any, post_id: str, *, sent: bool, reason: str = "") -> bool:
-    """Move the ``sending`` row *post_id* to ``sent`` or ``failed``. False
-    when the row was not ``sending``."""
+    """Move the ``sending`` row *post_id* to the state of
+    :func:`settle_state`. False when the row was not ``sending``."""
     row = (await db.execute(text(_FINISH_SQL), {
-        "id": post_id, "state": SENT if sent else FAILED,
+        "id": post_id, "state": settle_state(sent, reason),
         "reason": "" if sent else _clip_reason(reason),
     })).first()
     return row is not None
