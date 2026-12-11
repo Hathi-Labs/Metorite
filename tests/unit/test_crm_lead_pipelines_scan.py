@@ -31,6 +31,6 @@ def test_each_read_of_crm_pipelines_names_the_kind_or_an_id() -> None:
         by_id += [where] * len(re.findall(
             r"(?:require|load)_row\(\s*db,\s*\"crm_pipelines\"", source))
     assert misses == [], misses
-    # The id reads: the one deal check of core, and the two Undos of this seam.
-    assert sorted(by_id) == ["routes/crm/core.py", "routes/crm/pipelines.py",
-                             "routes/crm/pipelines.py"], by_id
+    # The id reads: the deal check and the lead check of core (CRM-M4b). In this
+    # seam, the two Undos, the set of a feed and the name of a fed pipeline.
+    assert sorted(by_id) == ["routes/crm/core.py"] * 2 + ["routes/crm/pipelines.py"] * 4, by_id

@@ -73,7 +73,7 @@ import {
 import * as api from "../lib/api";
 import { TRY_AGAIN } from "../lib/api";
 import { colorOptions } from "../lib/colorOptions";
-import { defaultDealName, defaultFeedWords, type PipelineKind } from "../lib/newPipeline";
+import { defaultDealName, defaultFeedOption, defaultFeedWords, type PipelineKind } from "../lib/newPipeline";
 import { orderedPipelines, placesOf, showPicker } from "../lib/pipelines";
 import {
   hideSave,
@@ -306,6 +306,7 @@ export default function PipelineSettings({
   const newPipelineKind: PipelineKind = useCrmStore((state) => state.newPipeline.kind) ?? "deal";
   const setNewPipeline = useCrmStore((state) => state.setNewPipeline);
   const createPipeline = useCrmStore((state) => state.createPipeline);
+  const setFeed = useCrmStore((state) => state.setPipelineFeed);
   // One dialog makes both kinds (CRM-M4a). A button of the other kind starts
   // a fresh draft, so a deal draft never becomes a lead pipeline.
   const openNew = (kind: PipelineKind) =>
@@ -476,6 +477,11 @@ export default function PipelineSettings({
                   note={LEAD_PIPELINES_NOTE}
                   action={newLeadPipeline}
                   lineOf={(p) => feedsLine(p, pipelines)}
+                  controlOf={(p) =>
+                    newPipeline && pipelines && p.id !== DEFAULT_LEAD_LIST_ID ? (
+                      <FeedPicker pipeline={p} dealPipelines={pipelines} saving={saving} onPick={setFeed} />
+                    ) : null
+                  }
                   emptyLine={vocabularyState === "loading" ? "Loading statuses…" : "No statuses yet."}
                 />
               ) : (
@@ -602,6 +608,45 @@ export function feedsLine(
     ? dealPipelines?.find((p) => p.id === pipeline.feeds_pipeline_id)?.name
     : null;
   return `Feeds deals into ${fed ?? defaultFeedWords(defaultDealName(dealPipelines))}.`;
+}
+
+/**
+ * CRM-M4b: what one lead pipeline feeds, for an admin of a Native CRM on the
+ * flag. A pick saves at once. A refusal shows in the banner of the page, and
+ * the picker keeps the stored feed.
+ */
+export function FeedPicker({
+  pipeline,
+  dealPipelines,
+  saving,
+  onPick,
+}: {
+  pipeline: DealPipeline;
+  dealPipelines: readonly DealPipeline[];
+  saving: boolean;
+  onPick: (id: string, feeds: string | null) => void;
+}) {
+  const known = dealPipelines.some((p) => p.id === pipeline.feeds_pipeline_id);
+  const value = known ? (pipeline.feeds_pipeline_id ?? "") : "";
+  return (
+    <div className="px-4 pt-1.5">
+      <SelectButton
+        label={`${pipeline.name}: feeds deals into`}
+        prefix="Feeds deals into:"
+        value={value}
+        options={[
+          defaultFeedOption(defaultDealName(dealPipelines)),
+          ...orderedPipelines(dealPipelines).map((p) => ({ value: p.id, label: p.name })),
+        ]}
+        defaultValue=""
+        disabled={saving}
+        onChange={(next) => {
+          if (next !== value) onPick(pipeline.id, next || null);
+        }}
+        widthClass="w-full sm:w-96"
+      />
+    </div>
+  );
 }
 
 /** The two choices of "Column order" (Mirror mode). */

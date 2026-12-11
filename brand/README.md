@@ -109,26 +109,29 @@ Rules for the slots:
   place.
 - A change to the icon files or to `BRAND` needs a new `next build`.
 
-## The Aroh files (AROH-3e, task 4689)
+## The Aroh files (AROH-3e, task 4689; rebuilt by AROH-9, task 5940)
 
-The source is the repo `Dewin-Solutions/aroh-web` at `cbb796d`. Its
-`brand/figure/aroh-figure-solid.svg` is the mark, and its
-`brand/palette/tokens.json` holds the colours.
+The source is the 2026-12 brand guide (Dewin, Figma 2026-12-09). The repo
+`Dewin-Solutions/aroh-web` cuts the mark from it with `tools/mark/extract_mark.py`
+(`brand/figure/aroh-mark*.svg`), and its `brand/palette/tokens.json` holds the
+colours.
 
 | File | Use |
 |---|---|
-| `aroh-logo.svg` | The figure, in Evergreen (`#1f6e4b`), for **light** surfaces. The mark is never black or near-black (Ishaan, 2026-12-02). |
+| `aroh-logo.svg` | The mark (rising bars in a circle) in the Forest, Growth and Sky gradient, for **light** surfaces. The mark is never black or near-black (Ishaan, 2026-12-02). |
 | `aroh-logo-dark.svg` | The same path in white, for **dark** surfaces. |
-| `aroh-logo.png` | The raster master (830×1200), rendered from `aroh-logo.svg`. `make_icons.py aroh` reads its alpha. |
+| `aroh-lockup.svg` | The mark with the word "aroh" (gradient), for **light** surfaces. The open sidebar shows it. |
+| `aroh-lockup-dark.svg` | The same lockup in solid white, for **dark** surfaces. |
+| `aroh-logo.png` | The raster master (1056×1040), rendered from `aroh-logo.svg`. `make_icons.py aroh` reads its alpha. |
 
-- In the app, `components/ArohMark.tsx` draws the figure. `ProductMark`
-  picks it under `BRAND=aroh`. The figure is portrait, so its viewBox pads it
+- In the app, `components/ArohMark.tsx` draws the mark. `ProductMark`
+  picks it under `BRAND=aroh`. The mark is nearly square, so its viewBox pads it
   to a square.
 - `uv run --with pillow python brand/make_icons.py aroh` writes the ten icon
   files into `workbench/control_plane/public/brand/aroh/`. Each raster icon is
-  a white figure on an Evergreen (`#1f6e4b`) tile, so it reads on a light and
+  a white mark on a Deep Forest (`#087A50`) tile, so it reads on a light and
   a dark tab strip. The three SVG icons follow the colour mode.
-- The accent in the brand blocks is Living Leaf `#19b036` in dark mode and
-  Evergreen `#1f6e4b` in light mode.
-- The operator console draws the figure in its text colour in place of the
+- The colours of the brand blocks belong to AROH-10b (task 6046). The logo
+  slice (AROH-10c, task 6047) changes no colour token.
+- The operator console draws the mark in its text colour in place of the
   letter tile (`operator_console/src/app/ProductMark.tsx`).

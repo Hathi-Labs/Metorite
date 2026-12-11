@@ -2265,24 +2265,29 @@ _MAX_UPLOAD_BYTES = 25 * 1024 * 1024  # 25 MB per file
 #: ``tests/unit/test_attachment_formats.py``.
 _ALLOWED_EXTENSIONS = {
     ".md", ".txt", ".pdf", ".docx", ".pptx", ".xlsx", ".csv", ".tsv",
-    ".odt", ".ods", ".odp", ".rtf", ".eml",
+    ".odt", ".ods", ".odp", ".rtf", ".eml", ".doc", ".xls", ".ppt",
     ".json", ".yaml", ".yml", ".xml", ".html", ".htm", ".css", ".js", ".ts",
     ".py", ".sh", ".ps1", ".toml", ".ini", ".cfg",
     ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".ico",
+    ".tif", ".tiff", ".bmp", ".msg", ".ics", ".vcf", ".docm", ".xlsm", ".pptm",
     ".mp3", ".wav", ".mp4", ".webm",
     ".zip", ".tar", ".gz", ".bz2", ".7z",
     ".log", ".sql", ".db", ".sqlite",
 }
 
 
-def _refuse_legacy_office(ext: str) -> None:
+def _refuse_legacy_office(ext: str, data: bytes) -> None:
     """Refuse an older binary Office file at upload, with the sentence that
     says how to fix it. No reader takes it, so the member hears it at once,
-    and not after a chat turn (``attachment_text.LEGACY_OFFICE``)."""
-    from acb_skills.attachment_text import LEGACY_OFFICE, unsupported_sentence
+    and not after a chat turn. Many an export only has the name, and it is a
+    web page or rows of text, so the bytes decide (task 6040). Since the reader
+    takes a true old Office file, only a file of another binary kind is refused."""
+    from acb_skills.attachment_text import AttachmentRefused, check_legacy_office
 
-    if ext in LEGACY_OFFICE:
-        raise HTTPException(status_code=400, detail=unsupported_sentence(ext))
+    try:
+        check_legacy_office(data, ext)
+    except AttachmentRefused as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
 
 
 @router.post("/workspace/{session_id}/upload")
@@ -2342,7 +2347,6 @@ async def upload_files(
         # Validate filename
         safe_name = Path(f.filename or "untitled").name
         ext = Path(safe_name).suffix.lower()
-        _refuse_legacy_office(ext)
         if ext not in _ALLOWED_EXTENSIONS:
             raise HTTPException(
                 status_code=400,
@@ -2358,6 +2362,7 @@ async def upload_files(
                 detail=f"File '{safe_name}' too large "
                        f"({len(content)} bytes). Max is {_MAX_UPLOAD_BYTES}.",
             )
+        _refuse_legacy_office(ext, content)
 
         # Avoid overwrites: append (1), (2), etc. WS-43d (§7.5 rule B): the
         # name is taken and written in one exclusive create, with no link.
@@ -2456,6 +2461,7 @@ async def upload_artifact(
                 detail=f"File '{safe_name}' too large "
                        f"({len(content)} bytes). Max is {_MAX_UPLOAD_BYTES}.",
             )
+        _refuse_legacy_office(ext, content)
         # WS-43d (§7.5 rule B): one exclusive create, with no link followed.
         rel_path = await asyncio.to_thread(_safe_upload, workspace, cat, safe_name, content)
         stat = await asyncio.to_thread(_safe_stat, workspace, rel_path)

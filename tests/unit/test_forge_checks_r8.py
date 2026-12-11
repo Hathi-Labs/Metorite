@@ -25,8 +25,9 @@ not a pass.
 
 * M1. ``C`` :func:`check_person` drops the member arm (any seat of the org
   passes). ``test_a_seat_of_another_member_gets_403``.
-* M2. The route drops :func:`check_person`. Each 403 case goes red.
-* M3. The route runs :func:`check_person` before :func:`check_project`.
+* M2. ``agent_run_starts.check_start`` drops :func:`check_person`. Each 403
+  case goes red.
+* M3. The start runs :func:`check_person` before :func:`check_project`.
   ``test_a_hidden_task_is_404_before_the_seat_is_read`` and the hermetic
   order case.
 """
@@ -69,11 +70,20 @@ def _refused(got) -> None:
 class TestTheOrder:
 
     def test_flag_then_project_then_person_then_the_write(self) -> None:
+        """FORGE-3b: the route checks the flag and the caller, then calls the
+        one start path. That path holds the project check, and then
+        :func:`check_start` holds the archived guard and the person check."""
+        from gateway.routes.projects import agent_runs
+
         source = inspect.getsource(starts.post_start_order)
-        marks = ("_require_forge(", "check_project(", "assert_task_project_open(",
-                 "check_person(", "_OWN_OPEN_RUN_SQL",
-                 "start_agent_run(", "_INSERT_SQL")
+        marks = ("_require_forge(", "MEMBER_ONLY", "start_agent_run(")
         at = [source.index(m) for m in marks]
+        assert at == sorted(at), dict(zip(marks, at, strict=True))
+        run = inspect.getsource(agent_runs.start_agent_run)
+        assert run.index("load_visible_task(") < run.index("forge.check_start(")
+        check = inspect.getsource(starts.check_start)
+        marks = ("assert_task_project_open(", "check_person(")
+        at = [check.index(m) for m in marks]
         assert at == sorted(at), dict(zip(marks, at, strict=True))
 
     def test_the_read_checks_the_flag_then_the_project(self) -> None:

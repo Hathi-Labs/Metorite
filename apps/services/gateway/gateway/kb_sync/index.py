@@ -36,7 +36,7 @@ is missing (D8).
       code ``fetch_unavailable`` and writes no row;
     * ``extract_text`` and the chunker run in ONE worker thread under a
       process-wide semaphore of 1 (:func:`_gate`), with the 20 s deadline of
-      ``extract_text``;
+      ``extract_text``, which reads in a confined child (task 6072);
     * ONE short transaction: the guard, a re-read of the node (a moved stamp
       skips the file), the upsert of the document and the replace of its
       chunks by sha, so an unchanged chunk keeps its row and its id.
@@ -101,7 +101,7 @@ from datetime import date, datetime
 from typing import Any
 
 from acb_common import get_logger
-from acb_skills import attachment_text
+from acb_skills import attachment_child, attachment_text
 from sqlalchemy import text
 
 from gateway.db import tenant_session
@@ -138,6 +138,18 @@ PARSER_NONE = "none"
 
 #: The code of a run that the adapter could not serve (KC-5b builds the fetch).
 CODE_FETCH_UNAVAILABLE = "fetch_unavailable"
+
+#: The code of a run that skipped a file, because its reader ended (task 6072).
+#: The run closes ``stopped``, so the loop waits INDEX_RETRY_SECONDS.
+CODE_FILES_SKIPPED = "files_skipped"
+
+#: A file whose reader ends this many times is refused. Two counts are this far
+#: apart, so one release or one memory shortage counts once.
+READ_TRIES = 3
+READ_TRY_GAP_SECONDS = 10 * 60
+#: ``(node id, stamp)`` to ``(count, time of the last one)``. A restart clears it.
+_read_tries: dict[tuple[str, str], tuple[int, float]] = {}
+_MAX_READ_TRIES = 1_000
 
 #: The provider answers that mean "this file, for ever": no access, or gone.
 PERMANENT_CODES = frozenset({"http_403", "http_404"})
@@ -293,8 +305,11 @@ def _gate() -> asyncio.Semaphore:
 
 
 def _read_file(data: bytes, suffix: str, name: str) -> tuple[attachment_text.Extracted, DocChunks]:
-    """The text and the chunks of one file. Pure, so it runs in a worker thread."""
-    got = attachment_text.extract_text(data, suffix)
+    """The text and the chunks of one file. A worker thread runs it, because it
+    waits for the child that reads the file (task 6072)."""
+    if suffix.lower() == ".zip":  # its file names are no document to search
+        raise attachment_text.AttachmentRefused(attachment_text.unsupported_sentence(".zip"))
+    got = attachment_child.extract_text(data, suffix)
     return got, chunk_document(name, got.text, got.kind)
 
 
@@ -302,8 +317,23 @@ async def _extract(data: bytes, suffix: str,
                    name: str) -> tuple[attachment_text.Extracted, DocChunks]:
     """:func:`_read_file` in a worker thread, ONE at a time in the process."""
     async with _gate():
-        return await asyncio.wait_for(
-            asyncio.to_thread(_read_file, data, suffix, name), timeout=EXTRACT_WAIT_SECONDS)
+        with attachment_child.killed_with_caller():
+            return await asyncio.wait_for(
+                asyncio.to_thread(_read_file, data, suffix, name), timeout=EXTRACT_WAIT_SECONDS)
+
+
+def _last_try(row: _Pending) -> bool:
+    """Count one read of *row* that ended with no answer. True on the last try."""
+    key, now = (row.id, row.stamp), time.monotonic()
+    count, last = _read_tries.pop(key, (0, float("-inf")))
+    if now - last >= READ_TRY_GAP_SECONDS:
+        count, last = count + 1, now
+    if count >= READ_TRIES:
+        return True
+    if len(_read_tries) >= _MAX_READ_TRIES:
+        del _read_tries[next(iter(_read_tries))]
+    _read_tries[key] = count, last
+    return False
 
 
 class _IndexRun(engine._SourceRun):
@@ -432,6 +462,19 @@ class _IndexRun(engine._SourceRun):
         self.counts["bytes"] = self.bytes
         try:
             got, doc = await _extract(fetched.data, fetched.suffix, row.name)
+        except attachment_child.ReaderEnded:
+            # The child ended on this file. The file or the server is the cause,
+            # so nothing is stored, and this run goes on with the next file.
+            if self.should_stop():
+                raise engine._Shutdown() from None
+            if _last_try(row):
+                await self._refuse(row, "reader_ended")
+                return
+            self.counts["skipped"] = int(self.counts.get("skipped", 0)) + 1
+            return
+        except attachment_child.ReaderUnavailable:
+            # A fault of the server: the file keeps its turn, and the run ends.
+            raise
         except attachment_text.AttachmentRefused:
             await self._refuse(row, "refused")
             return
@@ -546,6 +589,11 @@ async def run_index(
         _log.warning("knowledge.index_failed", organization_id=org, source_id=source_id,
                      code=out.error)
         return out
+    if run.counts.get("skipped"):
+        out = await run.close(runs.STATUS_STOPPED, CODE_FILES_SKIPPED, source_error=False)
+        _log.warning("knowledge.index_files_skipped", organization_id=org,
+                     source_id=source_id, skipped=run.counts["skipped"])
+        return out
     out = await run.close_pass()
     _log.info("knowledge.index_ok", organization_id=org, source_id=source_id,
               **{k: v for k, v in run.counts.items() if isinstance(v, int | bool)})
@@ -554,6 +602,7 @@ async def run_index(
 
 __all__ = [
     "CODE_FETCH_UNAVAILABLE",
+    "CODE_FILES_SKIPPED",
     "DEPTH",
     "MAX_BYTES",
     "MAX_FETCH_BYTES",

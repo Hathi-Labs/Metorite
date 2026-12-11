@@ -211,6 +211,7 @@ from gateway.routes.projects.filters import (
     task_closed_sql,
     waiting_of,
 )
+from gateway.routes.projects.forge_checks import CLI_KEY_PATTERN
 from gateway.routes.projects.notifications import (
     deliverable,
     excerpt_of,
@@ -425,6 +426,9 @@ class StartIn(BaseModel):
     host_kind: HostKind | None = None
     dispatched_by: str | None = Field(default=None, pattern=DISPATCHED_BY_PATTERN)
     role: RunRole | None = None
+    #: FORGE-3b. The key of a CLI on a start at a seat of Metorite Forge.
+    #: Any other start that sends it is 422 (``agent_run_starts.check_start``).
+    agent: str | None = Field(default=None, pattern=CLI_KEY_PATTERN)
 
 
 #: Task 1045a. The longest ``note`` of a wait, in characters.
@@ -1698,6 +1702,25 @@ def _gone_runs_sql() -> str:
     return (f"SELECT r.id FROM pm_agent_runs r"
             f" WHERE r.id = ANY(CAST(:ids AS uuid[])) AND r.task_id IS NOT NULL"
             f" AND r.status IN ({_GONE_STATUSES}) AND {addressee_gone_sql('r')}")
+
+
+async def gone_run_ids(db: Any, run_ids: list[str]) -> set[str] | None:
+    """SW-121e3 (task 6002). The runs of *run_ids* whose open question nobody
+    can answer, by :func:`_gone_runs_sql`, the one text. The list of
+    ``agent_questions.py`` reads it. The org is the bound tenant of the
+    session (:func:`_bound_needs_agent_binds`), never request input (R5).
+    ``None`` when ``AGENT_ANSWER_ADDRESSEE_ORGS`` does not hold the org, so
+    the caller sends no key and a flag-off wire is the wire of ``main``."""
+    binds = _bound_needs_agent_binds()
+    if not binds[ADDR_GONE_BIND]:
+        return None
+    if not run_ids:
+        return set()
+    found = await db.execute(
+        text(_gone_runs_sql()),
+        {"ids": list(run_ids), STAND_INS_BIND: binds[STAND_INS_BIND]},
+    )
+    return {str(row.id) for row in found.fetchall()}
 
 
 async def _runs_out(db: Any, rows: list[Any]) -> list[dict[str, Any]]:
@@ -4256,11 +4279,16 @@ async def start_agent_run(
         raise HTTPException(
             status_code=422, detail="A member names one of their connections and an instruction.",
         )
+    # FORGE-3b: a member start at a seat writes its start order (one door).
+    from gateway.routes.projects import agent_run_starts as forge
+
+    forge_on, order = forge.forge_start(user, payload), None
 
     written: _Written | None = None
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
         task = await load_visible_task(db, vis, task_id)
+        forge_on = await forge.check_start(db, user, task, payload, on=forge_on)
         if via is not None:
             client_via, connection_id = via, str(user.agent.connection_id)  # type: ignore[union-attr]
             # SW-104 (SW-50): a box token's connection name wins over `host`.
@@ -4299,6 +4327,8 @@ async def start_agent_run(
         if replay is not None:
             response.status_code = 200
             return replay
+        # FORGE-3b: after the replay read, so a replay commits no takeover.
+        await forge.free_stale_own_run(db, user, task, on=forge_on)
 
         # SW-45 (review P1): an agent's start on a task that does not hold
         # the member holds it as a claim does. So the claim's ONE check runs here, before
@@ -4360,7 +4390,10 @@ async def start_agent_run(
             # The open run is the answer (EA12-6). A member's instruction is
             # not dropped: it is a prompt on that run, and the status machine
             # decides. A refusal is a 409 that names the run's status.
-            if via is None:
+            # FORGE-3b: a double click joins with no second order. Only a run
+            # still `created`, or a start of `/starts`, takes no prompt.
+            order = await forge.order_of_run(db, str(existing.id), on=forge_on)
+            if via is None and not await forge.skips_prompt(db, existing, payload, on=forge_on):
                 locked = await _lock_run(db, str(existing.id))
                 written = await _write_activity(
                     db, locked, user, kind="prompt", key=payload.idempotency_key, body=body,
@@ -4381,6 +4414,10 @@ async def start_agent_run(
                 written = await _write_activity(
                     db, run, user, kind="prompt", key=None, body=body, event="member_start",
                 )
+            # FORGE-3b: the order commits with the run, or neither does.
+            order = await forge.write_order(db, on=forge_on, run_id=str(made.id),
+                                            task_id=task_id, me=me, seat=connection_id,
+                                            agent=payload.agent)
             run = await _load_run(db, str(made.id))
             out = (await _runs_out(db, [run]))[0]
             created = True
@@ -4392,7 +4429,7 @@ async def start_agent_run(
     # the fixed text of a dropped dispatcher.
     result = _with_scope_warning({"run": out, "created": created}, scope_note)
     warn_dispatch(result, dropped)
-    return result
+    return forge.with_start(result, order, on=forge_on)
 
 
 async def _start_scope(db: Any, user: UserContext, via: str | None, task: Any,

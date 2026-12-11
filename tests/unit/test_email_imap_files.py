@@ -32,6 +32,7 @@ import uuid
 import zlib
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
+from email import message_from_bytes
 from email.message import EmailMessage
 from pathlib import Path
 from types import SimpleNamespace
@@ -48,6 +49,7 @@ from gateway.routes.email import core
 from gateway.routes.email.automation import insights_job
 from gateway.routes.email.transport import attachments as m
 from gateway.routes.email.transport import imap_files as f
+from gateway.routes.email.transport import imap_inline_files as inline_files
 from sqlalchemy import text
 
 from tests.unit._tenant_ladder import tenant_engine_scope
@@ -208,6 +210,30 @@ def _arrival(mail: bytes) -> str:
     return at.strftime("%d-%b-%Y %H:%M:%S +0000")
 
 
+def _structure(mail: bytes) -> str:
+    """The BODYSTRUCTURE of a mail (RFC 3501), as Dovecot writes it."""
+    def _params(part: Any, header: str) -> str:
+        pairs = [f'"{k}" "x"' for k, _v in (part.get_params(header=header) or [])[1:]]
+        return f"({' '.join(pairs)})" if pairs else "NIL"
+
+    def _part(part: Any) -> str:
+        main, sub = part.get_content_maintype(), part.get_content_subtype()
+        how = part.get_content_disposition()
+        dsp = f'("{how}" {_params(part, "Content-Disposition")})' if how else "NIL"
+        if main == "multipart":
+            inner = "".join(_part(p) for p in part.get_payload())
+            return f'({inner} "{sub}" ("boundary" "b") NIL NIL NIL)'
+        head = f'("{main}" "{sub}" {_params(part, "Content-Type")} NIL NIL "7bit" 10'
+        if (main, sub) == ("message", "rfc822"):
+            envelope = '("a date" "say \\"inline\\" (" NIL NIL NIL NIL NIL NIL NIL "<i@t>")'
+            head += f" {envelope} {_part(part.get_payload(0))} 9"
+        elif main == "text":
+            head += " 9"
+        return f"{head} NIL {dsp} NIL NIL)"
+
+    return _part(message_from_bytes(mail))
+
+
 class _Server(FakeImap):
     """``FakeImap`` with ``RFC822.SIZE``, ``INTERNALDATE`` and ``SEARCH HEADER``."""
 
@@ -236,6 +262,9 @@ class _Server(FakeImap):
 
     def _fetch(self, box: dict, cmd: str, uid_set: Any, items: str):
         hits = [u for u in self._uids(uid_set) if u in box]
+        if "BODYSTRUCTURE" in items:
+            return "OK", [f"1 (UID {u} BODYSTRUCTURE {_structure(box[u][0])})".encode()
+                          for u in hits] or [None]
         if "BODY.PEEK[]" in items:
             self.on_fetch()
         if "RFC822.SIZE" in items:
@@ -313,6 +342,7 @@ class _Mailbox:
     def provider(self) -> IMAPProvider:
         p = IMAPProvider({})
         p._get_imap = AsyncMock(return_value=self.server)  # type: ignore[method-assign]
+        p._connect_imap = AsyncMock(return_value=self.server)  # type: ignore[method-assign]
         p.authenticate = AsyncMock(return_value=True)  # type: ignore[method-assign]
         return p
 
@@ -1022,8 +1052,12 @@ class TestTheBackfill:
         must find it first."""
         script = _backfill()
         _assert_non_priv(app_engine)
-        box = _Mailbox(monkeypatch, _inline_files(twin=True), _mail("B"))
+        other = _add(_mail("B"), "b.pdf", PDF)
+        other.get_payload()[-1].replace_header(
+            "Content-Disposition", 'inline; filename="b.pdf"')
+        box = _Mailbox(monkeypatch, _inline_files(twin=True), other)
         monkeypatch.undo()  # the real session, SQL and seam
+        monkeypatch.setattr(inline_files, "STORED_BEFORE", datetime(2100, 1, 1, tzinfo=UTC))
         rows = await box.rows()
         received = rows[0].received_at
         monkeypatch.setattr(core, "_decrypt_credentials", lambda _blob: ({}, None))
@@ -1094,13 +1128,13 @@ class TestTheBackfill:
             async with tenant_engine_scope(dsn):
                 moved = await _run(False)
             assert (moved["moved"], moved["faults"], moved["read"]) == (
-                script.MAX_FAULTS + 2, 0, 1)
+                script.MAX_FAULTS + 2, 0, script.MAX_FAULTS + 3)
             # A server that goes down stops the run, and the next run takes
             # the first mail that had a fault again.
-            async def _down(_self: Any, _id: str) -> Any:
+            def _down(*_a: Any) -> Any:
                 raise OSError("the server is down")
 
-            monkeypatch.setattr(IMAPProvider, "get_message", _down)
+            monkeypatch.setattr(inline_files, "_read_mail", _down)
             async with tenant_engine_scope(dsn):
                 down = await _run(False)
             assert down["stopped"] is True and down["faults"] == script.MAX_FAULTS
