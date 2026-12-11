@@ -2668,10 +2668,10 @@ SELECT o.display_name, f.name, f.status, f.landing FROM crm_forms f
 - **In the chat.** "Add this photo to the landing page", with a file attached to the chat. The model names the file, and `attachment_tools.read_attachment_bytes` reads it with the rights of the member. The file goes to the server only after the gate of the write. So a no on the card of a live form sends nothing. A draft shows no card.
 - **The card of a public picture.** A publish, and a change of a form that is not a draft, name each new picture. The card says the file name, what the page says of it, and whether the company holds it already. A card cannot show a picture, so it also says how to look first. A draft stays instant. Its answer names each file that went on the draft.
 - **The file name.** The picture keeps the name of the file that the member uploaded, in a nullable column. It is outside data: one line, 120 characters at most, with no path and no unseen character. Members read it in the cards, the chat and the Page card. The public page never holds it. `GET /crm/forms/pictures?ids=` reads it.
-- **The upload.** `POST /crm/forms/pictures` takes `{"data": base64, "name": file name}`. Only a PNG or a JPEG passes, and the bytes decide that. The confined child reads the size from the header first, and refuses more than 40 million pixels. It writes a new picture of at most 1,280 pixels and 180 KB, with no EXIF and no GPS. No database session is open while it runs. Each organization has one picture at a time, and the process has two. So the uploads of one company never stop another company.
+- **The upload.** `POST /crm/forms/pictures` takes `{"data": base64, "name": file name}`. Only a PNG or a JPEG passes, and the bytes decide that. The confined child reads the size from the header first, and refuses more than 40 million pixels. It writes a new picture of at most 1,280 pixels and 180 KB, with no EXIF and no GPS. No database session is open while it runs. Pictures take all child processes but one, so a signature or a profile photo always finds one. The companies take turns, so the uploads of one never stop another.
 - **The refusals.** `picture_too_large` (413), `picture_invalid` (422), `picture_busy` (503), `pictures_full` (409) and `unknown_picture` (422). Each one has words in the chat and in the editor.
-- **What cleans up a picture that no form uses.** A remove of a part never deletes the row, because Undo brings the part back. An upload into a full shelf of 100 deletes each picture that no form names and that nobody uploaded for an hour. A purge of the organization deletes the rest. The CRM start over keeps the table, as it keeps the forms. There is no timer.
-- **A full shelf** says so: each of the 100 pictures is on a form, or is younger than an hour. Nothing is deleted.
+- **What cleans up a picture that no form uses.** A remove of a part never deletes the row, because Undo brings the part back. An upload into a full shelf of 100 deletes each picture that no form names and that nobody uploaded for 12 hours. A purge of the organization deletes the rest. The CRM start over keeps the table, as it keeps the forms. There is no timer.
+- **A full shelf** says so: each of the 100 pictures is on a form, or is younger than 12 hours. Nothing is deleted.
 - **A late picture.** A member can save, or open another tab, while a picture goes up. The picture then lands in the part where it belongs. With no such part any more, the editor says that the picture was not added.
 - **A view** reads the hash of each picture under RLS, in a savepoint. The bytes of a hash come from a cache of the process, of at most 24 MiB. The key holds the organization. So a deleted row draws nothing at the next view, and no organization reads the bytes of another.
 - **The size of a page.** It stays under 750 KB. The logo leaves first, and the name of the organization stands for it. Then the last picture leaves.
@@ -2693,7 +2693,23 @@ uv run pytest tests/unit/test_crm_form_landing.py tests/unit/test_crm_form_landi
 cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/app/crm
 ```
 
-**For the owner, before the flip.** A CRM admin publishes, each text is escaped, and no password input exists. Nothing stops a label that says "Password" on a plain form, or a copied logo. A picture can show any words, and no check reads them. All organizations share one public host, so one bad page can block each QR code. `PUBLIC_DOOR_ORGS` is `*`, so staff cannot stop one organization alone. So flip the flag for named organizations only, until a takedown exists.
+**For the owner, before the flip.** A CRM admin publishes, each text is escaped, and no password input exists. Nothing stops a label that says "Password" on a plain form, or a copied logo. A picture can show any words, and no check reads them. All organizations share one public host, so one bad page can block each QR code. Staff can now take one form down (see "The takedown"). Nothing finds a bad page by itself, and no visitor can report one yet. So flip the flag for named organizations first.
+
+**The takedown (built 2026-12-11, in review).** Our staff take ONE public form off the host, and the other forms stay up.
+
+1. An operator opens the page "Public forms" of the operator console. They paste the public link, and they see the company and the form.
+2. They write why, and they close the form. It needs an admin, as the suspend of a company does, because nothing opens the form again.
+3. The link, the frame and a post answer the flat "This page is not available" of the host at once. The page "This form is closed" is not enough, because it shows the headline that the company wrote.
+4. Nothing opens the form again. The company can make a new form.
+5. The CRM admins of the company read "Metorite closed a web form", with the reason, in their bell for 30 days. They read it also when the company is off `CRM_FORMS_ORGS`. The Change history of the form keeps it.
+6. The Activity page of the operator console holds who, when and why. The console writes who asks for it BEFORE the act, and then what came of it. A repeat that changes nothing writes no row.
+7. The company reads the name of the product, and never the name of the person. Our own records hold the person.
+8. A thank-you mail of the form that waits in the queue does not go.
+9. When the answer of the gateway is lost, the page reads the form again. It says "We could not confirm it" when nobody can read it, and never "not done".
+
+The gateway half is in `routes/operator.py`: `POST /internal/operator/forms/find`, and the read and the `close` of `/internal/operator/organizations/{slug}/forms/{form_id}`. The one writer of `crm_forms` closes the form and the door (`forms.take_down`). The Console half is `POST /orgs/forms/takedown`. A repeat changes nothing, so a retry is safe. It reads no flag, so it also works on a company that is off `CRM_FORMS_ORGS`. Fences: `test_operator_form_takedown_r8.py` (R8), `test_crm_thank_you_send_r8.py` (R8), `test_operator_door.py`, `test_operator_roles.py`, `test_shell_needs.py`, `forms/close/route.test.ts` and `formClose.test.ts`.
+
+**Not built.** A link "Report this page" for a visitor, and a scan that finds a bad page. A company that does it again needs a suspension, or its name off `CRM_FORMS_ORGS`.
 
 ### CRM-M11. Consent and suppression (#1439) — Wave 5
 
