@@ -3,9 +3,11 @@
 // One pure function from a form to the things a visitor sees. The editor draws
 // it only when the page of the server does not load (`FormPreview.tsx`).
 
+import { takesExample } from "./editorState";
+import { choicesOf, hasChoices, RATING_HINT, SCALE } from "./kit";
 import type { ConsentWording, FormField, FormFieldType, FormIn, ThankYou } from "./types";
 
-export type PreviewInputType = "text" | "email" | "tel" | "number" | "date" | "textarea" | "select" | "checkbox";
+export type PreviewInputType = "text" | "email" | "tel" | "number" | "date" | "textarea" | "select" | "checkbox" | "many";
 
 export type PreviewField = {
   key: string;
@@ -38,6 +40,8 @@ export const INPUT_OF_TYPE: Record<FormFieldType, PreviewInputType> = {
   checkbox: "checkbox",
   number: "number",
   date: "date",
+  multiselect: "many",
+  rating: "select",
 };
 
 export const PREVIEW_NOTICE = "Your privacy notice shows here. It names your company and your privacy contact.";
@@ -51,8 +55,8 @@ export function previewField(f: FormField): PreviewField {
     required: f.required,
     type: f.type,
     input: INPUT_OF_TYPE[f.type],
-    placeholder: f.type === "checkbox" ? "" : (f.placeholder ?? ""),
-    options: f.type === "select" ? (f.options ?? []).map((o) => o.trim()).filter(Boolean) : [],
+    placeholder: takesExample(f.type) ? (f.placeholder ?? "") : f.type === "rating" ? RATING_HINT : "",
+    options: hasChoices(f.type) ? choicesOf(f) : f.type === "rating" ? [...SCALE] : [],
   };
 }
 

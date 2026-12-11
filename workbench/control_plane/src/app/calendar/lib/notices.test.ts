@@ -1,15 +1,17 @@
 // CAL-UX-3 (task 6016): one line of notices above the grid.
 import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
 import { describe, expect, it } from "vitest";
 
-import { NOTICE_ORDER, inviteNotice, moreWords, overdueWords, splitNotices, type Notice } from "./notices";
+import { NOTICE_ORDER, inviteNotice, moreWords, overdueWords, reconnectNotice, splitNotices, type Notice } from "./notices";
 
 const read = (f: string) => readFileSync(new URL(f, import.meta.url), "utf8");
 const n = (id: Notice["id"]): Notice => ({ id, text: id });
 
 describe("the order of the notices", () => {
   it("puts a waiting invite first, then unfinished tasks, start your day and connect a calendar", () => {
-    expect([...NOTICE_ORDER]).toEqual(["invite", "overdue", "start", "connect", "note"]);
+    expect([...NOTICE_ORDER]).toEqual(["invite", "reconnect", "overdue", "start", "connect", "note"]);
     const { first, more } = splitNotices([n("connect"), n("start"), n("note"), n("invite"), n("overdue")]);
     expect(first?.id).toBe("invite");
     expect(more.map((m) => m.id)).toEqual(["overdue", "start", "connect", "note"]);
@@ -59,5 +61,37 @@ describe("the page", () => {
   it("moves Show declined meetings to the Calendars tab", () => {
     expect(page).not.toContain("declined.toggle");
     expect(read("../components/CalendarsTab.tsx")).toContain("Show declined meetings");
+  });
+});
+
+describe("the line of an ended sign-in (CAL-UX-9)", () => {
+  const row = (status: string, account_email: string) => ({ status, account_email, provider: "google" as const });
+
+  it("says nothing while each calendar is signed in", () => {
+    expect(reconnectNotice([])).toBeNull();
+    expect(reconnectNotice([row("connected", "a@acme.test"), row("disconnected", "b@acme.test")])).toBeNull();
+  });
+
+  it("names the one account and its provider", () => {
+    expect(reconnectNotice([row("connected", "a@acme.test"), row("needs_reconnect", "b@acme.test")])).toEqual({
+      text: "b@acme.test needs you to sign in again.",
+      provider: "google",
+    });
+  });
+
+  it("counts several, and gives no one provider", () => {
+    expect(reconnectNotice([row("needs_reconnect", "a@acme.test"), row("needs_reconnect", "b@acme.test")])).toEqual({
+      text: "2 calendars need you to sign in again.",
+      provider: null,
+    });
+  });
+});
+
+describe("the page wires the ended sign-in (CAL-UX-9)", () => {
+  const view = readFileSync(join(__dirname, "..", "CalendarView.tsx"), "utf-8");
+
+  it("reads the connections and offers Reconnect", () => {
+    expect(view).toContain("reconnectNotice(connections?.connections ?? [])");
+    expect(view).toContain('{ label: "Reconnect", onClick: () => void signIn.connect(direct) }');
   });
 });

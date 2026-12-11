@@ -8,7 +8,7 @@
  */
 
 /** From the most important to the least. */
-export const NOTICE_ORDER = ["invite", "overdue", "start", "connect", "note"] as const;
+export const NOTICE_ORDER = ["invite", "reconnect", "overdue", "start", "connect", "note"] as const;
 export type NoticeId = (typeof NOTICE_ORDER)[number];
 
 export interface NoticeAction {
@@ -49,6 +49,21 @@ export function inviteNotice(
   if (invites.length > 1) return { text: `${invites.length} new invites wait for your answer` };
   const one = invites[0];
   return { text: "New invite: ", strong: one.title, rest: `, ${one.when}` };
+}
+
+/**
+ * CAL-UX-9: the line of a calendar whose sign-in ended, or null. Without it the
+ * page shows an old grid and gives no reason. One account gets its own name and
+ * its provider. Several give a count, and the button opens the settings.
+ */
+export function reconnectNotice<P extends string>(
+  rows: ReadonlyArray<{ status: string; account_email?: string | null; provider: P }>,
+): { text: string; provider: P | null } | null {
+  const ended = rows.filter((r) => r.status === "needs_reconnect");
+  if (ended.length === 0) return null;
+  if (ended.length > 1) return { text: `${ended.length} calendars need you to sign in again.`, provider: null };
+  const one = ended[0];
+  return { text: `${one.account_email || "Your calendar"} needs you to sign in again.`, provider: one.provider };
 }
 
 export function overdueWords(n: number): string {

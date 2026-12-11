@@ -41,6 +41,7 @@ import {
   writeLastPlace,
 } from "./agentBlock";
 import { BLOCK_COPY, STARTERS } from "./agentBlockCopy";
+import { ASK_COPY, type AskOutcome, bulkDescription, bulkLimitText, outcomeLine, startFailure } from "./askAgent";
 import type { AgentResultFile, AgentResultLink, AgentRun } from "./agentRuns";
 import { appViewerKind } from "./preview";
 
@@ -110,10 +111,35 @@ const link = (over: Partial<AgentResultLink> = {}): AgentResultLink => ({
 
 describe("the words (one file, and the old words are out)", () => {
   // Mutation caught: a word of the old model in the copy file.
-  it("never says Forge, Foreman, lane, seat, run, job or runner", () => {
-    const text = source("lib", "agentBlockCopy.ts");
-    for (const word of ["Forge", "Foreman", "lane", "seat", "run", "job", "runner"]) {
-      expect(text, word).not.toMatch(new RegExp(`\\b${word}s?\\b`, "i"));
+  const OLD_WORDS = ["Forge", "Foreman", "lane", "seat", "run", "job", "runner", "order"];
+  const clean = (text: string) => {
+    for (const word of OLD_WORDS) expect(text, word).not.toMatch(new RegExp(`\\b${word}s?\\b`, "i"));
+  };
+
+  it("never says Forge, Foreman, lane, seat, run, job, runner or order", () => {
+    clean(source("lib", "agentBlockCopy.ts"));
+  });
+
+  // FORGE-9a, UX-5: what a member reads in the "Ask an agent" dialog.
+  it("holds for each word of the Ask dialog", () => {
+    const sent = { taskId: "t", ok: true, result: {} } as AskOutcome;
+    const refused = { taskId: "t", ok: false, error: "" } as AskOutcome;
+    const said = [
+      ...Object.values(ASK_COPY),
+      bulkLimitText(21),
+      bulkDescription(1),
+      bulkDescription(2),
+      outcomeLine([sent, refused, refused]),
+      outcomeLine([sent]),
+      startFailure(409, ""),
+      startFailure(422, ""),
+      startFailure(500, ""),
+    ];
+    for (const text of said) clean(text);
+    // The text inside the tags of the two files that draw it.
+    for (const file of ["AskAgentDialog.tsx", "QuickAskFields.tsx", "AgentPlacePick.tsx"]) {
+      for (const [, text] of source("components", file).matchAll(/>\s*([A-Z][^<>{}=;]*)</g)) clean(text);
+      for (const [, text] of source("components", file).matchAll(/["'`]([A-Z][a-z]+(?: [^"'`\n]*)?)["'`]/g)) clean(text);
     }
   });
 

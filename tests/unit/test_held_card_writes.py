@@ -144,6 +144,8 @@ OFF_CRM = frozenset({
     "crm_create_module", "crm_add_module_record",
     # WF-2d (task 5897): no owner decision keeps a module from a form.
     "crm_module_from_form",
+    # WF-3c (task 6092): no owner decision keeps the changes of a live form.
+    "crm_publish_form_changes", "crm_restore_form",
 })
 
 #: The Projects writes that a held chat does not hold: every class C tool but

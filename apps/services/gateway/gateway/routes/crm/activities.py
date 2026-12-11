@@ -33,6 +33,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from acb_auth import UserContext, get_current_user
+from acb_common import get_logger
 from fastapi import Depends, HTTPException, Query
 from gateway.routes.crm.core import (
     ACTIVITY_TYPES,
@@ -49,14 +50,17 @@ from gateway.routes.crm.core import (
     bump_last_activity,
     current_tenant,
     insert_row,
+    is_mirror_mode,
     require_row,
     router,
     row_to_dict,
     update_row,
     wire,
 )
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import text
+
+_log = get_logger("crm.activities")
 
 #: Types a human may log through this API. ``status_change`` is deliberately
 #: NOT here: the pipeline writes those and a hand-written one would be a
@@ -106,6 +110,10 @@ class TimelineResponse(BaseModel):
     #: Set only when the caller pages (``offset``): whether an older entry
     #: exists past this page. The unpaged read leaves it out.
     has_more: bool | None = None
+    #: CRX 5a (task 6105): the journey of a lead or a deal (``journey.Journey``), on
+    #: the first page of a paged read, so ``get_timeline`` of the chat says it. An org
+    #: off ``CRM_JOURNEY_STRIP_ORGS`` leaves it OUT, and it costs no SQL there.
+    journey: dict | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 #: The deepest ``offset`` a timeline page may start at. Each source reads
@@ -191,11 +199,47 @@ async def _timeline(
         ))
         if strict:
             page, more = merge_page(entries, offset or 0, limit)
-            return TimelineResponse(entries=page, has_more=more)
+            return TimelineResponse(
+                entries=page, has_more=more,
+                journey=(await _journey(db, entity, record_id, user.email)
+                         if offset == 0 else None),
+            )
         # Newest first. `at` is None only for a row with no timestamp at all,
         # which sorts last rather than crashing the comparison.
         entries.sort(key=lambda e: (e.at or ""), reverse=True)
         return TimelineResponse(entries=entries[:limit])
+
+
+async def _journey(
+    db: Any, entity: Entity, record_id: str, email: str,
+) -> dict | None:
+    """The journey of a lead or a deal (CRX 5a), or None for each other record,
+    for an org off the flag and for a Mirror CRM. Each ``at`` is in the zone of
+    the member, so the chat says the day that the member's screen says. The
+    timeline matters more, so a journey that fails is left out."""
+    from gateway.routes.crm.flags import journey_strip_allowed
+    from gateway.routes.crm.journey import journey_of
+    from gateway.routes.projects.personal import stored_zone, zone_name
+
+    if entity not in (LEADS, DEALS) or not journey_strip_allowed(current_tenant()):
+        return None
+    if await is_mirror_mode(db, current_tenant()):
+        return None
+    try:
+        async with db.begin_nested():  # so a failed read does not end the session
+            found = (await journey_of(db, entity, record_id)).model_dump()
+            zone = ZoneInfo(zone_name(await stored_zone(db, email)))
+        for item in found["items"]:
+            if item["at"]:
+                item["at"] = datetime.fromisoformat(item["at"]).astimezone(zone).isoformat()
+        # The touch of a web form (CRX 5d) is for the strip. The card of the record
+        # says it to the chat, in a fence.
+        found.pop("first_touch", None)
+        return found
+    except Exception as exc:
+        _log.warning("crm.timeline.journey_failed", entity=entity.slug,
+                     error_class=type(exc).__name__)
+        return None
 
 
 #: The column of ``crm_activities`` that names a generic module record

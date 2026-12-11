@@ -46,6 +46,18 @@ not a pass.
   ``test_a_join_skips_the_prompt_only_on_a_created_run_or_a_starts_call``.
 * M11 (FORGE-3b fix). ``R`` calls the takeover before the replay read.
   ``test_a_replay_with_the_key_of_a_stale_run_takes_nothing_over``.
+
+FORGE-9c (task 6109), the class ``TestAStatedStart``. ``G`` is the call of
+``_refuse_stated_join`` at the head of the join in ``R``.
+
+* M13. Delete ``G``. Each ``..._gets_409`` case goes red.
+* M14. Move ``G`` after ``_write_activity``. The 409 rolls the prompt back, so only the 409 text of a created run goes red.
+* M15. Move ``G`` before ``_replay_start``.
+  ``test_a_stated_replay_returns_the_first_answer`` goes red.
+* M16. ``G`` fires for ``new_run`` None or false.
+  ``test_a_start_that_does_not_state_it_is_unchanged`` goes red.
+* M17. ``G`` drops ``via is None``. No R8 case sees it, because the 422 of
+  an agent comes first. ``test_stated_join_refuses_only_a_person`` pins it.
 """
 
 from __future__ import annotations
@@ -68,6 +80,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
 from tests.unit.test_agent_runs_r8 import (  # noqa: F401 — fixtures
+    _act,
     _count,
     _principal,
     _seed_connection,
@@ -738,3 +751,260 @@ class TestTheStartOrder:
             got = await order(call, f.a, f.task_a, f.seat_a,
                               organization_id=str(uuid.uuid4()))
         assert got.status_code == 422, got.text
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# FORGE-9c: a stated start never answers a question (task 6109)
+# ═══════════════════════════════════════════════════════════════════════════
+
+_PROMPTS = "SELECT count(*) FROM pm_agent_run_activities WHERE type = 'prompt'"
+_OTHER_ORIGIN = "https://chatgpt.com"
+_OTHER_CLIENT = "https://chatgpt.com/codex-client-metadata"
+
+
+def test_stated_join_refuses_only_a_person() -> None:
+    """Hermetic (M17). The guard refuses a person who states a new run, and
+    nothing else. An agent never reaches it with ``new_run`` (422 first)."""
+    from fastapi import HTTPException
+    from gateway.routes.projects.agent_runs import StartIn, _refuse_stated_join
+
+    with pytest.raises(HTTPException) as refused:
+        _refuse_stated_join(None, StartIn(new_run=True))
+    assert refused.value.status_code == 409
+    for via, value in (("mcp:claude.ai:claude-code", True), (None, False), (None, None)):
+        _refuse_stated_join(via, StartIn(new_run=value))
+
+
+def _other_client(p: Any, org: str, email: str) -> str:
+    """A live connection of *email* with ANOTHER client, so another stamp."""
+    with p.admin_engine.begin() as c:
+        return str(c.execute(text(
+            "INSERT INTO agent_connection (organization_id, member_email, client_id,"
+            " client_name, client_origin, scopes, pinned_projects, include_personal,"
+            " expires_at) VALUES (CAST(:o AS uuid), :m, :client, 'Codex', :origin,"
+            " ARRAY['projects:read', 'projects:write'], CAST('{}' AS uuid[]), false,"
+            " now() + interval '1 day') RETURNING id"),
+            {"o": org, "m": email, "origin": _OTHER_ORIGIN, "client": _OTHER_CLIENT}).scalar())
+
+
+async def stated(call: Any, who: Any, task: str, connection: str,
+                 body: str = "Work on this task", **more: Any) -> Any:
+    """A start that states a new run (FORGE-9c), as the chat and the dialog send it."""
+    return await call(who, "POST", _run_route(task),
+                      {"connection_id": connection, "body": body, "new_run": True, **more})
+
+
+async def _awaiting(f: Any, call: Any) -> str:
+    """A run of A on ``task_a`` that waits on the question "Delete the old table?"."""
+    first = await call(f.a, "POST", _run_route(f.task_a),
+                       {"connection_id": f.seat_a, "body": "Clean the schema."})
+    assert first.status_code == 201, first.text
+    run = first.json()["run"]["id"]
+    asked = await _act(call, f.agent_a, run, type="elicitation", body="Delete the old table?")
+    assert asked.status_code == 201, asked.text
+    assert asked.json()["run"]["status"] == "awaiting"
+    return run
+
+
+def _stale(f: Any, run: str) -> None:
+    """Past the lease of a run that waits on a question (three leases)."""
+    with f.p.admin_engine.begin() as c:
+        c.execute(text(
+            "UPDATE pm_agent_runs SET last_activity_at = now() - interval '3 days',"
+            " last_signal_at = NULL WHERE id = CAST(:r AS uuid)"), {"r": run})
+
+
+def _run_status(f: Any, run: str) -> str:
+    with f.p.admin_engine.connect() as c:
+        return str(c.execute(text(
+            "SELECT status FROM pm_agent_runs WHERE id = CAST(:r AS uuid)"),
+            {"r": run}).scalar_one())
+
+
+@_DB_GATE
+class TestAStatedStart:
+    """FORGE-9c. ``new_run: true`` on ``/agent-runs``: the caller wants a NEW
+    run. A start that finds the caller's own open run is 409, and it writes no
+    prompt, no order and no activity. Mutations: the head of this file."""
+
+    @pytest.mark.parametrize("flag", ["*", ""])
+    async def test_a_stated_start_on_an_awaiting_run_gets_409_and_the_question_stays_open(
+            self, f, monkeypatch, flag) -> None:
+        monkeypatch.setattr(get_settings(), "forge_orgs", flag)
+        async with _session(f.p) as call:
+            run = await _awaiting(f, call)
+            before = _count(f.p, "SELECT count(*) FROM pm_agent_run_activities")
+            got = await stated(call, f.a, f.task_a, f.seat_a,
+                               idempotency_key=uuid.uuid4().hex)
+        assert got.status_code == 409, got.text
+        assert got.json()["detail"] == (
+            "You already have an agent session on this task. Nothing was sent."
+            " Answer it or stop it on the task.")
+        assert _run_status(f, run) == "awaiting"
+        assert _count(f.p, "SELECT count(*) FROM pm_agent_run_activities") == before
+        assert _count(f.p, _PROMPTS) == 1
+        assert _count(f.p, "SELECT count(*) FROM pm_agent_runs") == 1
+
+    @pytest.mark.parametrize(("flag", "text_again"),
+                             [("*", "Work on this task"), ("", "Another text.")])
+    async def test_a_stated_start_on_a_created_run_gets_409(
+            self, f, monkeypatch, flag, text_again) -> None:
+        """The same text as the first prompt too: the double click of FORGE-3b
+        does not apply to a stated start. The answer is the 409 of the guard,
+        never the 409 of the status machine (M14: the guard after the write)."""
+        monkeypatch.setattr(get_settings(), "forge_orgs", flag)
+        async with _session(f.p) as call:
+            first = await stated(call, f.a, f.task_a, f.seat_a)
+            again = await stated(call, f.a, f.task_a, f.seat_a, body=text_again,
+                                 idempotency_key=uuid.uuid4().hex)
+        assert first.status_code == 201, first.text
+        assert first.json()["created"] is True
+        assert again.status_code == 409, again.text
+        assert "Nothing was sent" in again.text
+        assert _run_status(f, first.json()["run"]["id"]) == "created"
+        assert _count(f.p, _PROMPTS) == 1
+        assert _count(f.p, "SELECT count(*) FROM pm_agent_run_starts") == (1 if flag else 0)
+
+    async def test_a_stated_start_on_an_in_progress_run_gets_409(self, f) -> None:
+        async with _session(f.p) as call:
+            first = await stated(call, f.a, f.task_a, f.seat_a, body="Fix it.")
+            assert first.status_code == 201, first.text
+            run = first.json()["run"]["id"]
+            moved = await _act(call, f.agent_a, run, type="thought", body="On it")
+            assert moved.json()["run"]["status"] == "in_progress"
+            got = await stated(call, f.a, f.task_a, f.seat_a, body="Also the tests.")
+        assert got.status_code == 409, got.text
+        assert _run_status(f, run) == "in_progress"
+        assert _count(f.p, _PROMPTS) == 1
+
+    async def test_two_stated_starts_at_once_give_one_run_and_no_prompt(self, f) -> None:
+        """Two keys: the open-run index decides. One run (201), one 409, and
+        ONE prompt, the ``member_start`` of the winner."""
+        async with _session(f.p) as call:
+            got = await asyncio.gather(
+                stated(call, f.a, f.task_a, f.seat_a, idempotency_key=uuid.uuid4().hex),
+                stated(call, f.a, f.task_a, f.seat_a, idempotency_key=uuid.uuid4().hex))
+        assert sorted(g.status_code for g in got) == [201, 409], [g.text for g in got]
+        assert _count(f.p, "SELECT count(*) FROM pm_agent_runs") == 1
+        assert _count(f.p, "SELECT count(*) FROM pm_agent_run_starts") == 1
+        won = next(g for g in got if g.status_code == 201).json()["run"]["id"]
+        assert _count(f.p, _PROMPTS + " AND run_id = CAST(:r AS uuid)", r=won) == 1
+        assert _count(f.p, _PROMPTS) == 1
+
+    async def test_two_stated_starts_with_one_key_at_once_replay(self, f) -> None:
+        """One key: the loser replays the winner, 200 with ``created: false``."""
+        key = uuid.uuid4().hex
+        async with _session(f.p) as call:
+            got = await asyncio.gather(
+                stated(call, f.a, f.task_a, f.seat_a, idempotency_key=key),
+                stated(call, f.a, f.task_a, f.seat_a, idempotency_key=key))
+        assert sorted(g.status_code for g in got) == [200, 201], [g.text for g in got]
+        assert got[0].json()["run"]["id"] == got[1].json()["run"]["id"]
+        assert _count(f.p, "SELECT count(*) FROM pm_agent_runs") == 1
+        assert _count(f.p, _PROMPTS) == 1
+
+    async def test_a_stated_replay_returns_the_first_answer(self, f) -> None:
+        """A retry with the same key after a lost 201 is never refused. It
+        replays when the run is still ``created`` and when it waits on a
+        question."""
+        key = uuid.uuid4().hex
+        async with _session(f.p) as call:
+            first = await stated(call, f.a, f.task_a, f.seat_a, idempotency_key=key)
+            assert first.status_code == 201, first.text
+            run = first.json()["run"]["id"]
+            again = await stated(call, f.a, f.task_a, f.seat_a, idempotency_key=key)
+            asked = await _act(call, f.agent_a, run, type="elicitation", body="Delete it?")
+            assert asked.json()["run"]["status"] == "awaiting"
+            later = await stated(call, f.a, f.task_a, f.seat_a, idempotency_key=key)
+        for replay in (again, later):
+            assert replay.status_code == 200, replay.text
+            assert replay.json()["created"] is False
+            assert replay.json()["run"]["id"] == run
+        assert _run_status(f, run) == "awaiting"
+        assert _count(f.p, _PROMPTS) == 1
+
+    async def test_a_stated_start_takes_a_stale_own_run_over_with_the_flag_on(
+            self, f) -> None:
+        """Flag on: ``free_stale_own_run`` moves the stale own run to
+        ``abandoned`` first, so the stated start opens a NEW run. It writes
+        only the ``member_start`` of the new run, never a prompt on the old."""
+        async with _session(f.p) as call:
+            old = await _awaiting(f, call)
+            _stale(f, old)
+            got = await stated(call, f.a, f.task_a, f.seat_a)
+        assert got.status_code == 201, got.text
+        assert got.json()["created"] is True
+        assert got.json()["run"]["id"] != old
+        assert _run_status(f, old) == "abandoned"
+        assert _count(f.p, _PROMPTS + " AND run_id = CAST(:r AS uuid)", r=old) == 1
+        assert _count(f.p, _PROMPTS) == 2
+
+    async def test_with_the_flag_off_a_stated_start_gets_409_on_an_open_run(
+            self, f, monkeypatch) -> None:
+        """Flag off: no takeover of the own run, so the stale own run is
+        joined, and the stated start gets the 409. The question stays open."""
+        monkeypatch.setattr(get_settings(), "forge_orgs", "")
+        async with _session(f.p) as call:
+            old = await _awaiting(f, call)
+            _stale(f, old)
+            got = await stated(call, f.a, f.task_a, f.seat_a)
+        assert got.status_code == 409, got.text
+        assert _run_status(f, old) == "awaiting"
+        assert _count(f.p, "SELECT count(*) FROM pm_agent_runs") == 1
+        assert _count(f.p, _PROMPTS) == 1
+
+    @pytest.mark.parametrize("value", [True, False])
+    async def test_an_agent_that_sends_new_run_gets_422(self, f, value) -> None:
+        async with _session(f.p) as call:
+            got = await call(f.agent_a, "POST", _run_route(f.task_a), {"new_run": value})
+        assert got.status_code == 422, got.text
+        assert _count(f.p, "SELECT count(*) FROM pm_agent_runs") == 0
+
+    @pytest.mark.parametrize("flag", ["*", ""])
+    @pytest.mark.parametrize("sent", [{}, {"new_run": False}, {"new_run": None}])
+    async def test_a_start_that_does_not_state_it_is_unchanged(
+            self, f, monkeypatch, flag, sent) -> None:
+        """No ``new_run``, or false: the join of before. The text is a prompt
+        on the awaiting run, and it answers the question (in_progress)."""
+        monkeypatch.setattr(get_settings(), "forge_orgs", flag)
+        async with _session(f.p) as call:
+            run = await _awaiting(f, call)
+            got = await call(f.a, "POST", _run_route(f.task_a),
+                             {"connection_id": f.seat_a, "body": "Yes, delete it.", **sent})
+        assert got.status_code == 200, got.text
+        assert set(got.json()) == ({"run", "created", "start"} if flag else {"run", "created"})
+        assert got.json()["created"] is False
+        assert got.json()["run"]["id"] == run
+        assert _run_status(f, run) == "in_progress"
+        assert _count(f.p, _PROMPTS) == 2
+
+    async def test_a_stated_start_from_the_same_client_on_another_machine_gets_409(
+            self, f) -> None:
+        """A person's own run is of the member and the stamp, on any
+        connection. So another machine of the same client joins, and the
+        stated start gets the 409 with no prompt."""
+        async with _session(f.p) as call:
+            run = await _awaiting(f, call)
+            got = await stated(call, f.a, f.task_a, f.bare_a)
+        assert got.status_code == 409, got.text
+        assert "Nothing was sent" in got.text
+        assert _run_status(f, run) == "awaiting"
+        assert _count(f.p, _PROMPTS) == 1
+
+    @pytest.mark.parametrize("flag", ["*", ""])
+    async def test_a_stated_start_from_another_client_is_task_held(
+            self, f, monkeypatch, flag) -> None:
+        """Another stamp of the same member is not the own run. A live run is
+        a holder, so the answer is 409 ``task_held``, with no prompt."""
+        monkeypatch.setattr(get_settings(), "forge_orgs", flag)
+        if getattr(f, "other_client_a", None) is None:
+            f.other_client_a = seat(f.p, f.p.org_a, f.a_email,
+                                    _other_client(f.p, f.p.org_a, f.a_email))
+        async with _session(f.p) as call:
+            run = await _awaiting(f, call)
+            got = await stated(call, f.a, f.task_a, f.other_client_a)
+        assert got.status_code == 409, got.text
+        assert got.json()["detail"]["error"] == "task_held"
+        assert _run_status(f, run) == "awaiting"
+        assert _count(f.p, "SELECT count(*) FROM pm_agent_runs") == 1
+        assert _count(f.p, _PROMPTS) == 1

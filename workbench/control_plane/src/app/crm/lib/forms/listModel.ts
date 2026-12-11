@@ -21,14 +21,21 @@ export function targetText(form: Pick<FormSummary, "target">, targets: readonly 
   return label ?? (isModuleTarget(form.target) ? GONE_PLACE : form.target);
 }
 
-export type RowAction = "edit" | "embed" | "publish" | "pause" | "close" | "delete";
+export type RowAction = "edit" | "embed" | "duplicate" | "publish" | "pause" | "close" | "delete";
 
 /**
  * The menu of one row: what a form in this state can do. A form never goes back
  * to draft, a closed form cannot open again, and only a draft or a closed form
- * can be deleted.
+ * can be deleted. With the start box on (`studio`, WF-3a), each form can also be copied.
  */
-export function rowActions(status: FormStatus): { id: RowAction; label: string }[] {
+export function rowActions(status: FormStatus, studio = false): { id: RowAction; label: string }[] {
+  const out = rowsOf(status);
+  if (!studio) return out;
+  const copy = { id: "duplicate", label: "Duplicate" } as const;
+  return [out[0], copy, ...out.slice(1)];
+}
+
+function rowsOf(status: FormStatus): { id: RowAction; label: string }[] {
   const edit = { id: "edit", label: "Edit" } as const;
   const embed = { id: "embed", label: "Share" } as const;
   const close = { id: "close", label: "Close" } as const;

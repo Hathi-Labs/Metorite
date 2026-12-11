@@ -52,6 +52,9 @@ export const ASK_COPY = {
   connect: "Connect an agent",
   listFailed: "Could not load your agents. Close this and try again.",
   sentOne: "Request sent.",
+  /** FORGE-9a: the short dialog turned into this one at the press of Start. */
+  maybeArrived: "Your last request may have arrived. Close this and look at the task.",
+  maybeWorking: "Nothing is sent yet. An agent may already work on this task. Write what to tell it.",
   done: "Done",
 } as const;
 
@@ -71,6 +74,8 @@ export function bulkDescription(count: number): string {
 export interface AskTarget {
   id: string;
   title?: string | null;
+  /** Its project, for the last machine of the member there (FORGE-9a). */
+  projectId?: string | null;
 }
 
 /** The result of one task of a bulk ask, for its own row. */
