@@ -776,7 +776,7 @@ export const AROH_NAV_ROWS = "a[href], button:not([disabled])";
 
 export function arohRowTone(active: boolean): string {
   return active
-    ? "relative bg-gradient-to-r from-primary/25 to-primary/10 text-sidebar-foreground before:absolute before:inset-y-2 before:left-0 before:w-[3px] before:rounded-full before:bg-primary before:content-['']"
+    ? "relative bg-gradient-to-r from-primary/25 to-primary/10 text-[color:var(--aroh-active-ink)] before:absolute before:inset-y-2 before:left-0 before:w-[3px] before:rounded-full before:bg-primary before:content-['']"
     : "text-sidebar-foreground hover:bg-sidebar-accent";
 }
 
@@ -785,16 +785,17 @@ export function arohRowTone(active: boolean): string {
  * elsewhere, as the mockups draw it. §3.3 keeps the accent for the open row.
  */
 export function arohIconTone(active: boolean): string {
-  return active ? "text-primary" : "text-sidebar-foreground/80";
+  return active ? "text-[color:var(--aroh-active-ink)]" : "text-sidebar-foreground/80";
 }
 
 /**
  * The weight of an Aroh row label: 600 on the open row and 500 elsewhere
  * (`aroh_look.md` §6a, decision 21). The open row then differs by more than
- * colour.
+ * colour. The weight and the ink of the open row are tokens of the brand
+ * layer (AROH-10b): `--aroh-active-weight` and `--aroh-active-ink`.
  */
 export function arohLabelWeight(active: boolean): string {
-  return active ? "font-semibold" : "font-medium";
+  return active ? "[font-weight:var(--aroh-active-weight)]" : "font-medium";
 }
 
 /**

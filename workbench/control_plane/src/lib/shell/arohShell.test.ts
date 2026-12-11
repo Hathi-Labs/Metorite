@@ -112,9 +112,13 @@ describe("the Aroh row (§8.1)", () => {
     expect(html).toContain("bg-gradient-to-r from-primary/25 to-primary/10");
     expect(html).toContain("before:w-[3px]");
     expect(html).toContain("before:bg-primary");
-    expect(html).toMatch(/<svg[^>]*class="[^"]*\btext-primary\b/);
-    // The label keeps the text colour, so it reads at AA on the fill.
-    expect(html).toContain("text-sidebar-foreground");
+    // The icon and the label take the active ink of the brand layer
+    // (AROH-10b, decision 18), and the label its active weight (decision 21).
+    expect(html).toMatch(/<svg[^>]*class="[^"]*text-\[color:var\(--aroh-active-ink\)\]/);
+    expect(html).toMatch(/<a[^>]*class="[^"]*text-\[color:var\(--aroh-active-ink\)\]/);
+    expect(html).toContain("[font-weight:var(--aroh-active-weight)]");
+    // This slice writes no colour value of its own.
+    expect(SIDEBAR).not.toMatch(/#[0-9a-f]{6}\b/i);
   });
 
   it("every other app: no fill, no bar, and an icon in the row's own ink", () => {
@@ -496,7 +500,7 @@ describe("Settings in the foot (§8.1, §8.4)", () => {
 
 describe("the accessibility rules of the Aroh shell (§6a, decisions 21 to 23)", () => {
   it("shows the open row by weight too, not by colour alone", () => {
-    expect(arohLabelWeight(true)).toBe("font-semibold");
+    expect(arohLabelWeight(true)).toBe("[font-weight:var(--aroh-active-weight)]");
     expect(arohLabelWeight(false)).toBe("font-medium");
     // The sidebar rows and Settings in the foot both read the one helper.
     expect(SIDEBAR.match(/arohLabelWeight\(/g) ?? []).toHaveLength(3);
