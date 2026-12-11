@@ -1168,8 +1168,8 @@ async def _store(req: public_door.DoorRequest, form: Any, fields: list[dict[str,
     idem = idem_key(body.get("idem"))
     outer = await db.begin_nested()
     try:
-        # WF-2c: a form that feeds a module waits for its row with a bound.
-        async with form_module.form_wait(db, str(form.target)):
+        # WF-2c: a post waits for the form row with a bound, whatever the target.
+        async with form_module.form_wait(db):
             locked = await load_form(db, req.door, lock=True)
         if locked is None or locked.status != "live" or _past(locked):
             await outer.rollback()
