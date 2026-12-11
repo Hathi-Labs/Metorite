@@ -681,3 +681,72 @@ describe("THEME-1b: a new member who has not answered paints light on the first 
     expect(saved()).toBe("dark");
   });
 });
+
+/**
+ * AROH-10b (task 6046, aroh_look.md §2, decision 7): an Aroh build starts in
+ * light mode. Metorite stays dark. A saved mode always wins. This is the
+ * fence that `defaultModeOf` in `storage.ts` names.
+ */
+describe("AROH-10b: the default mode of the brand", () => {
+  /** The theme modules of a build with `BRAND=<raw>`. */
+  async function build(raw: string) {
+    vi.resetModules();
+    vi.stubEnv("NEXT_PUBLIC_BRAND", raw);
+    const storage = await import("./storage");
+    const mode = await import("./defaultMode");
+    const scope = await import("./scope");
+    return { storage, mode, scope };
+  }
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.resetModules();
+  });
+
+  it("Metorite, an empty value and an unknown value stay dark", async () => {
+    const { brandFor } = await import("../brand");
+    const { defaultModeOf } = await import("./storage");
+    for (const raw of [undefined, "", "metorite", "Metorite", "dewin"]) expect(defaultModeOf(brandFor(raw))).toBe("dark");
+    expect(defaultModeOf(brandFor("aroh"))).toBe("light");
+  });
+
+  it("a Metorite build keeps the dark default at every seam", async () => {
+    const { storage, mode } = await build("");
+    expect(storage.DEFAULT_MODE).toBe("dark");
+    expect(mode.defaultModeFor(null, false)).toBe("dark");
+    expect(mode.defaultModeFor(BEFORE, true)).toBe("dark");
+    expect(mode.defaultModeFor(AFTER, true)).toBe("light");
+  });
+
+  it("an Aroh build starts in light mode, with the refresh flag off or on, for a new and an old member", async () => {
+    const { storage, mode } = await build("aroh");
+    expect(storage.DEFAULT_MODE).toBe("light");
+    for (const refresh of [false, true]) {
+      for (const joined of [null, BEFORE, AFTER]) expect(mode.defaultModeFor(joined, refresh)).toBe("light");
+    }
+  });
+
+  it("an Aroh build shows light to an account with no saved mode, and saves nothing", async () => {
+    const { scope } = await build("aroh");
+    let shown: ThemeMode | null = null;
+    scope.reconcileAppearanceScope(EMAIL, ORG, { rehydrate: () => {}, setMode: (m) => (shown = m) });
+    expect(shown).toBe("light");
+    expect(saved()).toBeNull();
+  });
+
+  it("a member's saved mode still wins in an Aroh build", async () => {
+    ls.setItem(`${MODE_STORAGE_KEY}:${SCOPE}`, "dark");
+    const { scope } = await build("aroh");
+    let shown: ThemeMode | null = null;
+    scope.reconcileAppearanceScope(EMAIL, ORG, { rehydrate: () => {}, setMode: (m) => (shown = m) });
+    expect(shown).toBe("dark");
+    expect(saved()).toBe("dark");
+  });
+
+  it("next-themes reads the same default: Providers passes DEFAULT_MODE and names no mode itself", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { fileURLToPath } = await import("node:url");
+    const text = readFileSync(fileURLToPath(new URL("../../components/Providers.tsx", import.meta.url)), "utf8");
+    expect(text).toContain("defaultTheme={DEFAULT_MODE}");
+    expect(text).not.toMatch(/defaultTheme="(dark|light)"/);
+  });
+});
