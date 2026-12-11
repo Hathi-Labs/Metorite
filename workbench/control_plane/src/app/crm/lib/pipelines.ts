@@ -49,6 +49,23 @@ export function resolvePipeline(
 }
 
 /**
+ * The places of a pipeline. `own` (CRM-M3c): a Native board shows the stages
+ * in this order. Without it a Native board keeps the one order of the CRM.
+ */
+export type Places = Map<string, number> & { own?: boolean };
+
+/**
+ * CRM-M3c: does each Native pipeline have its own column order? Only with the
+ * stage editor on (`stage_edit` of `GET /crm/mode`) and two or more pipelines.
+ */
+export function ownOrder(
+  stageEdit: boolean,
+  pipelines: readonly DealPipeline[] | null | undefined,
+): boolean {
+  return stageEdit && showPicker(pipelines);
+}
+
+/**
  * The place of each stage in the pipeline on screen (D137): status id to its
  * `position` in that pipeline. `orderLanes` reads it.
  *
@@ -56,12 +73,15 @@ export function resolvePipeline(
  * first in order. With one pipeline the board sends no `pipeline_id`, so the
  * default pipeline gives the places. No pipeline list (null, or a 404 from an
  * older gateway) gives an empty map, and the board keeps its other keys.
+ * `own` is `ownOrder`.
  */
 export function placesOf(
   pipelines: readonly DealPipeline[] | null | undefined,
   pipelineId: string | null | undefined,
-): Map<string, number> {
-  const places = new Map<string, number>();
+  own = false,
+): Places {
+  const places: Places = new Map<string, number>();
+  if (own) places.own = true;
   if (!pipelines || pipelines.length === 0) return places;
   const chosen = pipelineId ? pipelines.find((p) => p.id === pipelineId) : undefined;
   const pipeline =

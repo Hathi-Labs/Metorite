@@ -100,6 +100,8 @@ const FIELD_WORDS: Record<string, string> = {
   stage: "Stage",
   // CRM-M4b: the deal pipeline that a lead pipeline feeds.
   feeds: "Feeds deals into",
+  // CRM-M3c: the stages of one pipeline, in order.
+  order: "Order",
 };
 
 /** The fields that a create or a delete shows: the name of the thing. */

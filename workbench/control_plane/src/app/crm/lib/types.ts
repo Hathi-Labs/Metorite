@@ -455,6 +455,8 @@ export type PipelineStage = {
   type: StatusType;
   probability?: number | null;
   forecast_category?: string | null;
+  /** CRM-M3b: the warning days of the stage in this pipeline. */
+  max_dwell_days?: number | null;
 };
 
 /**

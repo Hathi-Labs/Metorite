@@ -37,8 +37,7 @@
  * courtesy half.
  *
  * Native mode with several pipelines (CRM-Q2) shows one read-only section for
- * each. A second pipeline has its own stage routes (`/crm/pipelines/{id}/stages`),
- * which the sections do not use yet. Mirror mode takes any count of pipelines,
+ * each, or `PipelineStages` (CRM-M3c) behind `CRM_STAGE_EDIT_ORGS`. Mirror mode takes any count of pipelines,
  * with a picker over the list.
  *
  * **Mirror mode** (WS-53 CRM-C3, crm_platform.md §20.6 item 14). Zoho owns the
@@ -190,7 +189,7 @@ function MoveButtons({
 }
 
 /** Why a won or a lost stage has a fixed win chance (D-CRM-10). */
-function pinnedReason(type: StatusType): string | undefined {
+export function pinnedReason(type: StatusType): string | undefined {
   const pinned = CLAMPED_PROBABILITY[type];
   if (pinned === undefined) return undefined;
   return `A ${STATUS_TYPE_LABELS[type].toLowerCase()} stage always forecasts ${pinned}%. The type decides this.`;
@@ -226,6 +225,7 @@ export default function PipelineSettings({
   readOnly = false,
   studioAdmin = false,
   pipelineCreate = false,
+  stageEditor,
   section,
   questions,
   rules,
@@ -263,6 +263,12 @@ export default function PipelineSettings({
    * Then the Deal stages card shows "New pipeline". The route checks again.
    */
   pipelineCreate?: boolean;
+  /**
+   * CRM-M3c: the stage editor of each pipeline, for a Native CRM with two or
+   * more. The page passes it only on `CRM_STAGE_EDIT_ORGS` and for an admin.
+   * It takes the "New pipeline" button for its header.
+   */
+  stageEditor?: (action: React.ReactNode) => React.ReactNode;
   /** The Setup hub (it holds the connection, CRM-X0) and the Access card of an admin, in this order. */
   setup?: React.ReactNode;
   access?: React.ReactNode;
@@ -425,7 +431,9 @@ export default function PipelineSettings({
             held(
               "Deal stages",
               dealStatuses.length,
-              several ? (
+              several && stageEditor && showAdminCards ? (
+                stageEditor(newPipeline)
+              ) : several ? (
                 <PipelineSections
                   pipelines={pipelines}
                   fallback={dealStatuses}
@@ -564,7 +572,7 @@ const LIST_WORDS: Record<
 
 /**
  * The Native Deal stages card with two or more pipelines (CRM-M3a). It reads
- * only until the stage editor of each pipeline (CRM-M3c), so it says what is
+ * only while `CRM_STAGE_EDIT_ORGS` is off (CRM-M3c), so it says what is
  * coming. The words hold for any count of pipelines.
  */
 export const SEVERAL_PIPELINES_NOTE =
@@ -948,7 +956,7 @@ export function StageList({
 }
 
 /** One row: one line. No input, Save, Cancel or Reset sits on a row. */
-function StageRow({
+export function StageRow({
   mode,
   status,
   index,
@@ -1098,7 +1106,7 @@ export const DELETE_STAGE_BODY =
   "The stage leaves the settings and the board. You cannot delete it while a record is still in it.";
 
 /** One field of the Edit dialog: a label, the control, and a help line. */
-function Field({
+export function Field({
   label,
   htmlFor,
   help,
@@ -1146,7 +1154,7 @@ function ShowOnBoardField({
 }
 
 /** "Warn when a deal stays more than N days" (WS-26h). Empty: never warn. */
-function DwellField({
+export function DwellField({
   id,
   days,
   onChange,
@@ -1216,7 +1224,7 @@ function RequiredFieldsField({
 }
 
 /** The error of the dialog: the client rule, or the refusal of the server. */
-function FormError({ text }: { text: string | null }) {
+export function FormError({ text }: { text: string | null }) {
   if (!text) return null;
   return (
     <p role="alert" className="px-4 pb-2 text-xs text-destructive">
@@ -1226,7 +1234,7 @@ function FormError({ text }: { text: string | null }) {
 }
 
 /** One line of help for each stage type (CRM-U11 item 6). */
-const TYPE_HELP: Record<StatusKind, Record<StatusType, string>> = {
+export const TYPE_HELP: Record<StatusKind, Record<StatusType, string>> = {
   deal: {
     open: "Work in progress. Its deals count in the forecast.",
     ongoing: "Work in progress, as Open.",
@@ -1247,7 +1255,7 @@ const TYPE_HELP: Record<StatusKind, Record<StatusType, string>> = {
  * The type choices: Open, On hold, Won and Lost. "In progress" shows only for
  * a stage that has it already, so an old stage keeps its type.
  */
-function typeOptions(kind: StatusKind, current: StatusType): SelectOption[] {
+export function typeOptions(kind: StatusKind, current: StatusType): SelectOption[] {
   const types: StatusType[] = ["open", "on_hold", "won", "lost"];
   if (current === "ongoing") types.splice(1, 0, "ongoing");
   return types.map((type) => ({
