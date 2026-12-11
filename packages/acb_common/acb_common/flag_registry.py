@@ -602,6 +602,17 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_calendar_sync_write.py.
     calendar_send_invites_orgs: str = ""
 
+    # CALENDAR_MULTI_ACCOUNT_ORGS: a comma list of organization ids, or `*`.
+    # Empty: off, the default. On, a member can connect up to 5 Google and 5
+    # Outlook calendar accounts (D267, CE-10i, calendar_events_reminders.md
+    # §8.1a point 5). Off, a second account replaces the first. It also needs
+    # CALENDAR_SYNC_READ. The one reader is
+    # `gateway.calendar_sync.flags.multi_account_allowed`. A SIGHUP reload
+    # applies a change (`gateway/flag_reload.py`). The flip is OWNER-GATE
+    # (`enforcement-flip`). Fence:
+    # tests/unit/test_calendar_multi_account_r8.py.
+    calendar_multi_account_orgs: str = ""
+
     # ── Celebrations (WS-63 PZ-43, personalization.md §16.6) ────────────────
     #
     # CELEBRATIONS_ORGS: a comma list of organization ids, or `*`. Empty: off,
@@ -2911,6 +2922,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     app_requests_orgs
     assistant_chat_summary_orgs
     bc_connector_orgs
+    calendar_multi_account_orgs
     calendar_rsvp_orgs
     calendar_send_invites_orgs
     chat_continue_orgs
