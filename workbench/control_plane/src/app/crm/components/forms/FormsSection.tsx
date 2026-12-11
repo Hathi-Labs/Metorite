@@ -35,7 +35,7 @@ import { newerDetail, OPEN_FORM_TOOL, openFormPlan, startSide } from "../../lib/
 import type { FormsGate } from "../../lib/forms/formsFlag";
 import { getFormsApi } from "../../lib/forms/formsApi";
 import { codeOfError, FORM_GONE, formsErrorMessage, PRIVACY_CODE } from "../../lib/forms/formsErrors";
-import { formsDirty } from "../../lib/forms/leaveGuard";
+import { formsDirty, mayOpenLate } from "../../lib/forms/leaveGuard";
 import type { RowAction } from "../../lib/forms/listModel";
 import { makeModuleOf, withTarget, type NewModuleAsk } from "../../lib/forms/moduleFromForm";
 import { copyInput, sendSentence, templateModel, type TemplateId } from "../../lib/forms/templates";
@@ -114,6 +114,8 @@ export default function FormsSection({
 }) {
   const toast = useToast();
   const [fixPart, setFixPart] = useState<{ id: string; part: "target" | "fields" | "owner"; n: number } | null>(null);
+  // A press on a banner belongs to the form on screen.
+  useEffect(() => setFixPart(null), [view.form]);
   const [rows, setRows] = useState<FormSummary[] | null>(null);
   const [cursor, setCursor] = useState<string | null>(null);
   const [lists, setLists] = useState<FormsLists | null>(null);
@@ -383,7 +385,7 @@ export default function FormsSection({
       } else {
         await status(ask.row.id, ask.kind, ask.kind === "publish" ? ask.form.version : 0);
         // With the steps on, a form that went live opens on Share, where the link and the code are (WF-3a).
-        if (ask.kind === "publish" && studio && viewNow.current.tab === "forms") onNavigate(openForm(viewNow.current, ask.row.id, "embed"));
+        if (ask.kind === "publish" && studio && mayOpenLate(viewNow.current, ask.row.id)) onNavigate(openForm(viewNow.current, ask.row.id, "embed"));
       }
     } catch (e) {
       say(formsErrorMessage(e), "error");
@@ -391,6 +393,8 @@ export default function FormsSection({
       if (codeOfError(e) === "version_conflict") return void askPublish(ask.row);
       // Take the member to the field. A fresh read gives the editor the newest version.
       if (codeOfError(e) === PRIVACY_CODE) {
+        // Edits that began while the publish ran stay on screen. The toast says what is missing.
+        if (studio && (formsDirty() || !mayOpenLate(viewNow.current, ask.row.id))) return;
         setContactFor(ask.row.id);
         setDetail(null);
         onNavigate(openForm(view, ask.row.id));
@@ -484,6 +488,7 @@ export default function FormsSection({
           form={current}
           failedAnswers={view.failedAnswers ?? false}
           fixPart={fixPart?.id === view.form ? fixPart : null}
+          onFixed={() => setFixPart(null)}
           onAllAnswers={() => onNavigate({ ...view, failedAnswers: false }, true)}
           landingOn={landing}
           lists={lists}

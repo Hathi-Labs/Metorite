@@ -123,10 +123,22 @@ describe("the banners of a form in use", () => {
   it("links an admin to the part, and sends each other member to an admin", () => {
     const form = { ...live, lead_pipeline_id: "old" };
     const draw = (canFix: boolean) => html(createElement(FormBanners, { form, lists, canFix, onFix: noop }));
-    expect(draw(true)).toContain("Go to where answers go");
+    expect(draw(true)).toMatch(/The pipeline for new leads is gone\. <button[^>]*underline[^>]*title="Go to where answers go"[^>]*>Pick one\.<\/button>/);
+    const two = html(createElement(FormBanners, { form: { ...form, owner_rule: { kind: "member", email: "x@example.com" } }, lists, canFix: true, onFix: noop }));
+    expect(two).toContain("1 more");
+    expect(two).toContain("hidden @lg:flex");
+    expect(draw(true)).not.toContain("hidden @lg:flex");
     expect(draw(false)).toContain("The pipeline for new leads is gone. Ask a CRM admin.");
     expect(draw(false)).not.toContain("<button");
     expect(draw(true) + draw(false)).not.toMatch(/mapping/i);
+  });
+  it("acts once for each press (the wires, read in the source)", () => {
+    const editor = readFileSync(join(__dirname, "FormEditor.tsx"), "utf8");
+    expect(editor).toMatch(/setMobilePreview\(false\);\s+setPick\(null\);\s+const home/);
+    expect(editor).toMatch(/part\.scrollIntoView\(\{ block: "start" \}\);\s+onFixed\?\.\(\);/);
+    const section = readFileSync(join(__dirname, "FormsSection.tsx"), "utf8");
+    expect(section).toContain("onFixed={() => setFixPart(null)}");
+    expect(section).toContain("useEffect(() => setFixPart(null), [view.form]);");
   });
   it("a rule whose pipeline is gone (WF-2b)", () => {
     const pick = { ...live.fields[0], key: "pick", label: "Product", type: "select" as const, options: ["Chairs", "Tables"], maps_to: null };

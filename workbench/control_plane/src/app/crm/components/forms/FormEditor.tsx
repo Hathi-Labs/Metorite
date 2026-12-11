@@ -7,7 +7,8 @@
  * they are four steps: Design (`edit`), Answers, Publish (`embed`) and Results, and one Publish button saves
  * and then asks. Edit has the settings on the left and the preview
  * on the right (a Settings and Preview switch on a phone). A Save bar pins to
- * the bottom with Save and Discard and a mark for edits not saved.
+ * the bottom with Save and Discard and a mark for edits not saved. A click on the page shows the settings of one
+ * part only (WF-3b, `lib/forms/pagePick.ts`), and Escape shows the list of the questions again.
  *
  * The status changes only through Publish, Pause and Close. They are off while
  * there are unsaved edits, so a status change never hides the work of another
@@ -15,7 +16,7 @@
  * The rules are in `lib/forms/editorState.ts`. This file only draws them.
  */
 
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 
 import UnsavedMark from "@/components/UnsavedMark";
 import { StatusChip } from "@/components/StatusChip";
@@ -75,6 +76,7 @@ import { followRead, keepEdits, landAnswer, takeRead, type Held } from "../../li
 import { LATE_PICTURE, placePicture } from "../../lib/forms/landing";
 import { setFormsDirty } from "../../lib/forms/leaveGuard";
 import { STATUS_WORDS, statusAccentOf } from "../../lib/forms/listModel";
+import { livePick, type PagePick } from "../../lib/forms/pagePick";
 import { FIX_FIRST, moduleIssues, type NewModuleAsk } from "../../lib/forms/moduleFromForm";
 import { publishAsks, publishWords } from "../../lib/forms/publishWords";
 import type { Form, FormIn, FormsLists } from "../../lib/forms/types";
@@ -92,6 +94,7 @@ import { MOVE_NOTE } from "./FormModuleDialog";
 import FormPreview from "./FormPreview";
 import LandingCard from "./LandingCard";
 import LookCard from "./LookCard";
+import PartSettings, { pickTitle, QuestionList, QUESTIONS_NOTE } from "./PartSettings";
 import { ThankYouMailSection } from "./ThankYouMailCard";
 import NewerVersionNotice from "./NewerVersionNotice";
 
@@ -155,6 +158,7 @@ export default function FormEditor({
   failedAnswers = false,
   onAllAnswers,
   fixPart = null,
+  onFixed,
 }: {
   /** Null makes a new form. A newer version of the open form follows `lib/forms/followServer.ts`. */
   form: Form | null;
@@ -200,6 +204,8 @@ export default function FormEditor({
   onAllAnswers?: () => void;
   /** A banner was pressed: show that part. `n` counts the presses (task 5567). */
   fixPart?: { part: "target" | "fields" | "owner"; n: number } | null;
+  /** The part is on screen, so the press is done. */
+  onFixed?: () => void;
 }) {
   const uid = useId();
   const branding = useOrgBranding();
@@ -240,22 +246,31 @@ export default function FormEditor({
   const issues = useMemo(() => [...validate(model, lists), ...ruleIssues, ...(past ? [past] : [])], [model, lists, ruleIssues, past]);
   // WF-3a: what a publish needs and a save does not. A publish without it gets 422 `required_unmapped`.
   const [gate, setGate] = useState<Issue[]>([]);
-  useEffect(() => setGate([]), [model]);
+  useEffect(() => setGate((g) => (g.length > 0 ? [] : g)), [model]);
+  // WF-3b: the part that the member picked on the page or in the list of the questions. Null shows the list.
+  const [pick, setPick] = useState<PagePick | null>(null);
   // The scroll box of Design and Answers. A new step starts at the top.
   const scroller = useRef<HTMLDivElement>(null);
   useEffect(() => scroller.current?.scrollTo?.({ top: 0 }), [tab]);
-  // A banner of the form points at one part. Go to its step, then bring it into view.
+  // Another step ends the pick, so a return to Design shows the list and takes no focus (WF-3b).
+  useEffect(() => setPick(null), [step]);
+  // A banner of the form points at one part. Go to its step and end the pick, then bring the part into view ONCE.
   useEffect(() => {
     if (!fixPart) return;
     setMobilePreview(false);
-    const at = studio ? STEP_OF[fixPart.part] : "edit";
-    if (step !== at) onTab(at);
+    setPick(null);
+    const home = studio ? STEP_OF[fixPart.part] : "edit";
+    if (step !== home) onTab(home);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fixPart]);
   useEffect(() => {
-    if (fixPart && !mobilePreview) scroller.current?.querySelector(`[data-forms-part="${fixPart.part}"]`)?.scrollIntoView({ block: "start" });
+    if (!fixPart || mobilePreview || pick || step !== (studio ? STEP_OF[fixPart.part] : "edit")) return;
+    const part = scroller.current?.querySelector(`[data-forms-part="${fixPart.part}"]`);
+    if (!part) return;
+    part.scrollIntoView({ block: "start" });
+    onFixed?.();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [fixPart, step, mobilePreview]);
+  }, [fixPart, step, mobilePreview, pick]);
   // A publish that the CRM would refuse shows its words. Bring them into view.
   useEffect(() => {
     if (gate.length > 0) scroller.current?.querySelector("[data-forms-gate]")?.scrollIntoView({ block: "center" });
@@ -264,9 +279,55 @@ export default function FormEditor({
   const fieldIssues = (key: string) => (tried ? issues.filter((i) => i.fieldKey === key).map((i) => i.message) : []);
   const looseFieldIssues = bySection("fields").filter((i) => !i.fieldKey);
 
+  const at = studio && step === "edit" ? livePick(landingOn || pick?.kind !== "page" ? pick : null, model) : null;
+  const root = useRef<HTMLDivElement>(null);
+  function pickPart(next: PagePick) {
+    setPick(next);
+    setMobilePreview(false);
+    scroller.current?.scrollTo?.({ top: 0 });
+  }
+  // The question that was open, for the focus after Escape. Empty: the first one.
+  const backTo = useRef<string | null>(null);
+  /** Show the list again, with the focus on the question that was open. */
+  const unpick = useCallback(() => {
+    if (pick) backTo.current = pick.kind === "question" ? pick.key : "";
+    setPick(null);
+  }, [pick]);
+  useEffect(() => {
+    if (pick || backTo.current === null) return;
+    const rows = [...(root.current?.querySelectorAll<HTMLElement>("[data-forms-question]") ?? [])];
+    const row = rows.find((r) => r.dataset.formsQuestion === backTo.current) ?? rows[0];
+    backTo.current = null;
+    row?.querySelector("button")?.focus();
+  }, [pick]);
+  // A picked question that is gone ends the pick, so a new question with its key does not open by itself.
+  const dead = pick !== null && step === "edit" && at === null;
+  useEffect(() => {
+    if (!dead) return;
+    // The chat can take a question away while the member types there. Then the focus stays where it is.
+    const el = document.activeElement;
+    if (!el || el === document.body || root.current?.contains(el)) unpick();
+    else setPick(null);
+  }, [dead, unpick]);
+  const picked = at !== null;
+  useEffect(() => {
+    if (!picked) return;
+    const onKey = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement | null;
+      // Not for a dialog, an open list or the chat: they take Escape for themselves.
+      const mine = el === document.body ? !document.querySelector('[aria-modal="true"]') : !!el && !!root.current?.contains(el);
+      if (e.key !== "Escape" || e.isComposing || !mine || el?.closest('[aria-expanded="true"]')) return;
+      unpick();
+    };
+    // In the capture phase, so a list that closes on this key still reads as open.
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [picked, unpick]);
+
   /** Show the Edit settings, then the effect below moves to the field. */
   function pointToContact(e: unknown) {
-    if (codeOfError(e) !== PRIVACY_CODE) return;
+    // The member may have pressed Back while the call ran. Then nothing pulls the member back.
+    if (codeOfError(e) !== PRIVACY_CODE || !here.current) return;
     setContactAsk((n) => n + 1);
     setMobilePreview(false);
     const at = studio ? PRIVACY_STEP : "edit";
@@ -276,9 +337,17 @@ export default function FormEditor({
   const privacyStep = studio ? PRIVACY_STEP : "edit";
   useEffect(() => {
     if (!contactAsk || step !== privacyStep) return;
-    const input = document.getElementById(`${uid}-privacy`);
-    input?.scrollIntoView({ block: "center" });
-    input?.focus({ preventScroll: true });
+    // The question of the publish may still be closing. WebKit gives its focus back late, so wait until it is gone.
+    let frame = requestAnimationFrame(function point() {
+      if (document.querySelector('[aria-modal="true"]')) {
+        frame = requestAnimationFrame(point);
+        return;
+      }
+      const input = document.getElementById(`${uid}-privacy`);
+      input?.scrollIntoView({ block: "center" });
+      input?.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(frame);
   }, [contactAsk, step, privacyStep, uid]);
   // A publish from the list opens the editor on Design. The field is on another step, so go there once.
   useEffect(() => {
@@ -360,6 +429,7 @@ export default function FormEditor({
       if (studio) {
         // The preview may cover the settings in a narrow pane. Show the step that holds the problem.
         setMobilePreview(false);
+        setPick(null);
         onTab(stepToShow(found, step));
       }
       return null;
@@ -396,6 +466,7 @@ export default function FormEditor({
       // The marked question may be on another step (WF-3a).
       if (studio) {
         setMobilePreview(false);
+        setPick(null);
         onTab(stepToShow(stop, step));
       }
       return;
@@ -430,8 +501,9 @@ export default function FormEditor({
       const started = model;
       land(started, await run());
       // A form that went live opens on Share, where its link and its code are (WF-3a).
-      if (live && studio) {
+      if (live && studio && here.current) {
         setMobilePreview(false);
+        scroller.current?.scrollTo?.({ top: 0 });
         onTab("embed");
       }
       if (ask === "publish") {
@@ -468,6 +540,7 @@ export default function FormEditor({
       setTried(true);
       setGate(need);
       setMobilePreview(false);
+      setPick(null);
       return onTab(stepToShow(need, step));
     }
     let ready = saved;
@@ -505,6 +578,7 @@ export default function FormEditor({
 
   const lookCard = (
     <LookCard noLogo={branding !== null && !branding.logo}
+      only={at?.kind === "words" ? "words" : at?.kind === "look" ? "look" : undefined}
       design={model.design ?? {}}
       formName={model.name}
       onChange={(patch) => setModel((m) => patchModel(m, { design: { ...m.design, ...patch } }))}
@@ -617,30 +691,62 @@ export default function FormEditor({
     </Card>
   );
 
+  const fieldRow = (key: string, as?: "div") => {
+    const i = model.fields.findIndex((x) => x.key === key);
+    const f = model.fields[i];
+    if (!f) return null;
+    return (
+      <FieldRow
+        key={`${generation}:${f.key}`}
+        as={as}
+        field={f}
+        index={i}
+        count={model.fields.length}
+        target={model.target}
+        lists={lists}
+        issues={fieldIssues(f.key)}
+        onPatch={(patch) => setModel((m) => followChoices(m, patchField(m, f.key, patch)))}
+        onType={(type) => setModel((m) => setType(m, f.key, type, lists))}
+        onMap={(mapping) => setModel((m) => setMapping(m, f.key, mapping))}
+        onMove={(dir) => setModel((m) => moveField(m, f.key, dir))}
+        onRemove={() => setModel((m) => removeField(m, f.key))}
+      />
+    );
+  };
+
   const fieldsCard = (
-    <Card title="Fields" note="What the visitor fills in. Saves to says where each answer goes in your CRM.">
+    <Card
+      title={studio ? "Questions" : "Fields"}
+      note={studio ? QUESTIONS_NOTE : "What the visitor fills in. Saves to says where each answer goes in your CRM."}
+    >
       <div className="space-y-3 p-4">
-        <ul className="space-y-3">
-          {model.fields.map((f, i) => (
-            <FieldRow
-              key={`${generation}:${f.key}`}
-              field={f}
-              index={i}
-              count={model.fields.length}
-              target={model.target}
-              lists={lists}
-              issues={fieldIssues(f.key)}
-              onPatch={(patch) => setModel((m) => followChoices(m, patchField(m, f.key, patch)))}
-              onType={(type) => setModel((m) => setType(m, f.key, type, lists))}
-              onMap={(mapping) => setModel((m) => setMapping(m, f.key, mapping))}
-              onMove={(dir) => setModel((m) => moveField(m, f.key, dir))}
-              onRemove={() => setModel((m) => removeField(m, f.key))}
+        {studio ? (
+          model.fields.length > 0 ? (
+            <QuestionList
+              fields={model.fields}
+              issuesOf={fieldIssues}
+              onPick={(key) => pickPart({ kind: "question", key })}
+              onMove={(key, dir) => setModel((m) => moveField(m, key, dir))}
+              onRemove={(key) => setModel((m) => removeField(m, key))}
             />
-          ))}
-        </ul>
+          ) : null
+        ) : (
+          <ul className="space-y-3">{model.fields.map((f) => fieldRow(f.key))}</ul>
+        )}
         <div className="flex flex-wrap items-center gap-2">
-          <Button variant="secondary" size="sm" icon="Plus" onClick={() => setModel((m) => addField(m, newField(m.fields)))}>
-            Add field
+          <Button
+            variant="secondary"
+            size="sm"
+            icon="Plus"
+            onClick={() => {
+              if (!studio) return setModel((m) => addField(m, newField(m.fields)));
+              // The new question has no words yet, so its settings open at once.
+              const made = newField(latest.current.fields);
+              setModel((m) => addField(m, made));
+              pickPart({ kind: "question", key: made.key });
+            }}
+          >
+            {studio ? "Add question" : "Add field"}
           </Button>
           <span className="text-xs text-muted-foreground">Or add:</span>
           {COMMON_FIELDS.map((c) => (
@@ -934,6 +1040,9 @@ export default function FormEditor({
     </Card>
   );
 
+  // Design with the steps on: a click on the page picks a part (WF-3b).
+  const design = studio && step === "edit";
+
   // With the flag off: one long column, as before. With it on: the steps of WF-3a.
   const settings = (
     <div className="space-y-4">
@@ -959,6 +1068,14 @@ export default function FormEditor({
           {mailCard}
           {consentCard}
         </>
+      ) : at ? (
+        <PartSettings pick={at} title={pickTitle(at, model.fields)} onBack={unpick}>
+          {at.kind === "question" ? fieldRow(at.key, "div") : null}
+          {at.kind === "words" || at.kind === "look" ? lookCard : null}
+          {at.kind === "words" ? nameCard : null}
+          {at.kind === "page" ? landingCard : null}
+          {at.kind === "consent" ? consentCard : null}
+        </PartSettings>
       ) : (
         <>
           {nameCard}
@@ -971,7 +1088,7 @@ export default function FormEditor({
   );
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col" data-forms-editor="">
+    <div ref={root} className="flex min-h-0 flex-1 flex-col" data-forms-editor="">
       <header className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-border px-4 py-2.5">
         <Button
           variant="ghost"
@@ -1021,7 +1138,7 @@ export default function FormEditor({
       ) : null}
       {statusError ? <p className="border-b border-border px-4 py-1.5 text-xs text-destructive" role="alert">{statusError}</p> : null}
       {/* Results has no save bar, so a Publish that fails there says why here. */}
-      {step === "results" && error ? <p className="border-b border-border px-4 py-1.5 text-xs text-destructive" role="alert">{error} Your edits are kept.</p> : null}
+      {studio && step === "results" && error ? <p className="border-b border-border px-4 py-1.5 text-xs text-destructive" role="alert">{error} Your edits are kept.</p> : null}
       <div className="border-b border-border px-4">
         <Tabs
           tabs={
@@ -1055,11 +1172,12 @@ export default function FormEditor({
 
       {studio && step === "embed" && saved ? (
         <>
-          <div className="@container min-h-0 flex-1 overflow-y-auto p-4">
+          <div ref={scroller} className="@container min-h-0 flex-1 overflow-y-auto p-4">
             <div className="mx-auto max-w-3xl space-y-4">
               {/* The link and the code come first: after "Go live" they are what the member came for. */}
               <EmbedTab
                 form={saved}
+                linkFirst
                 dirty={dirty}
                 onRotate={() => act(onRotate)}
                 lists={lists}
@@ -1101,7 +1219,7 @@ export default function FormEditor({
         <>
           {/* The pane decides, not the window: the docked chat can leave the editor 500 px wide on a 1440 px screen. */}
           <div data-forms-pane="" className="@container flex min-h-0 flex-1 flex-col">
-            <div className="flex items-center gap-2 border-b border-border px-4 py-2 @4xl:hidden">
+            <div className={`flex items-center gap-2 border-b border-border px-4 py-2 ${design ? "@3xl:hidden" : "@4xl:hidden"}`}>
               <Tabs
                 tabs={[
                   { id: "settings", label: "Settings" },
@@ -1114,10 +1232,10 @@ export default function FormEditor({
               />
             </div>
             <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto p-4">
-              <div className="mx-auto grid max-w-6xl grid-cols-[minmax(0,1fr)] items-start gap-6 @4xl:grid-cols-[minmax(22rem,1fr)_minmax(0,28rem)]">
-                <div className={`@container ${mobilePreview ? "hidden @4xl:block" : ""}`}>{settings}</div>
-                <div className={`min-w-0 ${mobilePreview ? "" : "hidden @4xl:block"} @4xl:sticky @4xl:top-0`}>
-                  <FormPreview form={model} wording={previewWording} landing={landingOn} />
+              <div className={`mx-auto grid max-w-6xl grid-cols-[minmax(0,1fr)] items-start gap-6 ${design ? "@3xl:grid-cols-[minmax(18rem,1fr)_minmax(0,24rem)] " : ""}@4xl:grid-cols-[minmax(22rem,1fr)_minmax(0,28rem)]`}>
+                <div className={`@container ${mobilePreview ? (design ? "hidden @3xl:block" : "hidden @4xl:block") : ""}`}>{settings}</div>
+                <div className={`min-w-0 ${mobilePreview ? "" : design ? "hidden @3xl:block" : "hidden @4xl:block"} ${design ? "@3xl:sticky @3xl:top-0" : "@4xl:sticky @4xl:top-0"}`}>
+                  <FormPreview form={model} wording={previewWording} landing={landingOn} pick={design ? { picked: at, onPick: pickPart } : undefined} />
                 </div>
               </div>
             </div>
