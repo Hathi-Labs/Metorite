@@ -1,0 +1,180 @@
+// @ts-check
+/**
+ * The desktop part of the screen: one command sets up a Start menu or desktop entry and the start at sign-in,
+ * and one command removes it. No console window shows on any system, and no native module or tray library is used.
+ *
+ *   Windows  a hidden launcher (wscript) + shortcuts in the Start menu, on the desktop and in Startup
+ *   macOS    ~/Applications/Metorite Foreman.app + a LaunchAgent
+ *   Linux    a .desktop entry in the applications folder, on the desktop and in autostart
+ *
+ * `open` shows the page. `screen` is the server that stays. A sign-in starts `screen` and opens no window.
+ */
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn, spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { PORT, url } from './guard.mjs';
+import { screenAnswers, startScreen } from './server.mjs';
+
+export const NAME = 'Metorite Foreman';
+
+/** A person at a screen. A server, an SSH session or a CI box stays headless. */
+export function hasScreen(env = process.env, platform = process.platform) {
+  if (env.FOREMAN_SCREEN === '1') return true;
+  if (env.FOREMAN_SCREEN === '0') return false;
+  if (env.SSH_CONNECTION || env.SSH_TTY || env.CI) return false;
+  if (platform === 'win32' || platform === 'darwin') return true;
+  return Boolean(env.DISPLAY || env.WAYLAND_DISPLAY);
+}
+
+/** @param {{platform?:string,home?:string,env?:Record<string,string|undefined>,node?:string,foreman?:string,run?:(cmd:string,args:string[],env:any)=>{status:number|null}}} [o] */
+function context(o = {}) {
+  const env = o.env || process.env;
+  const home = o.home || os.homedir();
+  const foreman = o.foreman || fs.realpathSync(fileURLToPath(new URL('../../foreman.mjs', import.meta.url)));
+  return {
+    platform: o.platform || process.platform, home, env, node: o.node || process.execPath, foreman,
+    run: o.run || ((cmd, args, e) => spawnSync(cmd, args, { env: e, windowsHide: true, stdio: 'ignore', timeout: 30000 })),
+  };
+}
+
+const xml = (s) => s.replace(/[<>&"']/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' }[c]));
+const sh = (s) => `'${s.replace(/'/g, `'\\''`)}'`;
+const deskQuote = (s) => `"${s.replace(/[\\"$`]/g, (c) => '\\' + c)}"`;
+const put = (file, text, mode = 0o644) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text, { mode }); };
+const rm = (file) => { try { fs.rmSync(file, { recursive: true, force: true }); return true; } catch { return false; } };
+
+/** The files that each system gets. @returns {{files:{file:string,text:string,mode?:number}[],remove:string[],after?:()=>void}} */
+export function plan(c) {
+  const { platform: p, home, env, node, foreman } = c;
+  if (p === 'win32') {
+    const app = env.APPDATA || path.join(home, 'AppData', 'Roaming');
+    const vbs = path.join(app, 'MetoriteForeman', 'launch.vbs');
+    const q = (s) => s.replace(/"/g, '""');
+    const text = `' Starts the Metorite Foreman with no console window. The one argument is "open" or "screen".\r\nSet sh = CreateObject("WScript.Shell")\r\nsh.Run """${q(node)}"" ""${q(foreman)}"" " & WScript.Arguments(0), 0, False\r\n`;
+    const menu = path.join(app, 'Microsoft', 'Windows', 'Start Menu', 'Programs', `${NAME}.lnk`);
+    const startup = path.join(app, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup', `${NAME}.lnk`);
+    const desk = path.join(env.USERPROFILE || home, 'Desktop', `${NAME}.lnk`);
+    const lnk = (file, arg) => c.run('powershell.exe', ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command',
+      '$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:FM_LNK);$s.TargetPath="$env:SystemRoot\\System32\\wscript.exe";$s.Arguments=\'"\'+$env:FM_VBS+\'" \'+$env:FM_ARG;$s.WindowStyle=7;$s.Description=$env:FM_NAME;$s.Save()'],
+    { ...env, FM_LNK: file, FM_VBS: vbs, FM_ARG: arg, FM_NAME: NAME });
+    return { files: [{ file: vbs, text }], remove: [menu, startup, desk, vbs], after: () => { for (const [f, a] of [[menu, 'open'], [desk, 'open'], [startup, 'screen']]) { fs.mkdirSync(path.dirname(f), { recursive: true }); lnk(f, a); } } };
+  }
+  if (p === 'darwin') {
+    const dir = path.join(home, 'Applications', `${NAME}.app`);
+    const plist = (id, extra) => `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict>\n${extra}</dict></plist>\n`;
+    const agent = path.join(home, 'Library', 'LaunchAgents', 'com.metorite.foreman.plist');
+    return {
+      files: [
+        { file: path.join(dir, 'Contents', 'Info.plist'), text: plist('app', `<key>CFBundleName</key><string>${xml(NAME)}</string><key>CFBundleIdentifier</key><string>com.metorite.foreman</string><key>CFBundleExecutable</key><string>foreman-open</string><key>CFBundlePackageType</key><string>APPL</string>\n`) },
+        { file: path.join(dir, 'Contents', 'MacOS', 'foreman-open'), text: `#!/bin/sh\nexec ${sh(node)} ${sh(foreman)} open\n`, mode: 0o755 },
+        { file: agent, text: plist('agent', `<key>Label</key><string>com.metorite.foreman</string><key>ProgramArguments</key><array><string>${xml(node)}</string><string>${xml(foreman)}</string><string>screen</string></array><key>RunAtLoad</key><true/>\n`) },
+      ],
+      remove: [dir, agent],
+    };
+  }
+  const entry = (arg, extra = '') => `[Desktop Entry]\nType=Application\nName=${NAME}\nComment=Agents on this machine\nExec=${deskQuote(node)} ${deskQuote(foreman)} ${arg}\nTerminal=false\nCategories=Development;\n${extra}`;
+  const data = env.XDG_DATA_HOME || path.join(home, '.local', 'share');
+  const conf = env.XDG_CONFIG_HOME || path.join(home, '.config');
+  const apps = path.join(data, 'applications', 'metorite-foreman.desktop');
+  const auto = path.join(conf, 'autostart', 'metorite-foreman.desktop');
+  const desk = path.join(home, 'Desktop', 'metorite-foreman.desktop');
+  const files = [{ file: apps, text: entry('open'), mode: 0o755 }, { file: auto, text: entry('screen', 'X-GNOME-Autostart-enabled=true\n'), mode: 0o755 }];
+  if (fs.existsSync(path.join(home, 'Desktop'))) files.push({ file: desk, text: entry('open'), mode: 0o755 });
+  return { files, remove: [apps, auto, desk] };
+}
+
+/** @param {Parameters<typeof context>[0]} [o] */
+export function installApp(o) {
+  const c = context(o);
+  const p = plan(c);
+  for (const f of p.files) put(f.file, f.text, f.mode);
+  if (p.after) p.after();
+  return { platform: c.platform, files: p.files.map((f) => f.file) };
+}
+
+/** @param {Parameters<typeof context>[0]} [o] */
+export function uninstallApp(o) {
+  const c = context(o);
+  const p = plan(c);
+  const gone = p.remove.filter((f) => fs.existsSync(f) && rm(f));
+  return { platform: c.platform, removed: gone };
+}
+
+/** @param {Parameters<typeof context>[0]} [o] */
+export function appStatus(o) {
+  const c = context(o);
+  const p = plan(c);
+  return { platform: c.platform, installed: p.remove.some((f) => fs.existsSync(f)), files: p.remove.filter((f) => fs.existsSync(f)) };
+}
+
+/** The first window program that is on this machine. A page in an app window looks like a program. */
+function browser(c = context()) {
+  const { platform: p, env } = c;
+  /** @type {{cmd:string,args:string[]}|null} */
+  let b = null;
+  if (p === 'win32') {
+    const pf = [env['ProgramFiles(x86)'], env.ProgramFiles, env.LOCALAPPDATA].filter(Boolean);
+    const rel = ['Microsoft\\Edge\\Application\\msedge.exe', 'Google\\Chrome\\Application\\chrome.exe', 'Programs\\Microsoft\\Edge\\Application\\msedge.exe'];
+    for (const d of pf) for (const r of rel) { const f = path.join(/** @type {string} */ (d), r); if (fs.existsSync(f)) { b = { cmd: f, args: ['--app=' + url()] }; break; } }
+    if (!b) b = { cmd: 'cmd.exe', args: ['/c', 'start', '', url()] };
+  } else if (p === 'darwin') {
+    const chrome = '/Applications/Google Chrome.app';
+    b = fs.existsSync(chrome) ? { cmd: 'open', args: ['-na', 'Google Chrome', '--args', '--app=' + url()] } : { cmd: 'open', args: [url()] };
+  } else {
+    for (const n of ['google-chrome', 'chromium', 'chromium-browser', 'microsoft-edge']) {
+      const hit = (env.PATH || '').split(path.delimiter).map((d) => path.join(d, n)).find((f) => fs.existsSync(f));
+      if (hit) { b = { cmd: hit, args: ['--app=' + url()] }; break; }
+    }
+    if (!b) b = { cmd: 'xdg-open', args: [url()] };
+  }
+  return b;
+}
+
+/** Start the server that stays, with no window. Returns at once. */
+export function spawnScreen() {
+  const foreman = fs.realpathSync(fileURLToPath(new URL('../../foreman.mjs', import.meta.url)));
+  const child = spawn(process.execPath, [foreman, 'screen'], { detached: true, stdio: 'ignore', windowsHide: true, env: process.env });
+  child.unref();
+}
+
+/** `foreman open`: make sure that the server runs, then show the page. */
+export async function openScreen({ show = true } = {}) {
+  let up = await screenAnswers();
+  if (!up) {
+    spawnScreen();
+    for (let i = 0; i < 30 && !up; i++) { await new Promise((r) => setTimeout(r, 200)); up = await screenAnswers(); }
+  }
+  if (!up) throw new Error(`The screen did not start. Run: foreman screen`);
+  if (show && process.env.FOREMAN_NO_BROWSER !== '1') {
+    const b = browser();
+    if (b) { const ch = spawn(b.cmd, b.args, { detached: true, stdio: 'ignore', windowsHide: true }); ch.on('error', () => {}); ch.unref(); }
+  }
+  return { url: url(), pid: up.pid };
+}
+
+/** `foreman screen`: the server. It stays until it is stopped. Exits 0 when a Foreman screen already runs. */
+export async function runScreen({ log = () => {} } = {}) {
+  try {
+    const s = await startScreen();
+    log(`The Foreman screen is at ${url(s.port)}`);
+    await new Promise((resolve) => { process.once('SIGINT', resolve); process.once('SIGTERM', resolve); });
+    await s.close();
+  } catch (e) {
+    if (e && /** @type {any} */ (e).code === 'EADDRINUSE') {
+      if (await screenAnswers()) { log('The Foreman screen already runs.'); return 0; }
+      throw new Error(`Port ${PORT} is in use by another program. Set FOREMAN_SCREEN_PORT to another port.`);
+    }
+    throw e;
+  }
+  return 0;
+}
+
+/** `foreman screen --stop`. Stops only a process that answered as a Foreman screen. */
+export async function stopScreen() {
+  const up = await screenAnswers();
+  if (!up || !up.pid) return false;
+  try { process.kill(up.pid, 'SIGTERM'); } catch { return false; }
+  return true;
+}
