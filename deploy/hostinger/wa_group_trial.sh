@@ -20,15 +20,15 @@
 set -euo pipefail
 
 APP_DIR="${APP_DIR:-/opt/acb/app}"
-GO_IMAGE="golang:1.26.12"
-UNIT="acb-wa-group-trial"
-USER_NAME="acb-wa-trial"
-BIN_DIR="/usr/local/lib/acb-wa-group-trial"
-BIN="$BIN_DIR/wa_group_trial"
-ETC="/etc/acb-wa-group-trial"
-STATE="/var/lib/acb-wa-group-trial"
+go_image="golang:1.26.12"
+unit="acb-wa-group-trial"
+user_name="acb-wa-trial"
+bin_dir="/usr/local/lib/acb-wa-group-trial"
+bin="$bin_dir/wa_group_trial"
+etc="/etc/acb-wa-group-trial"
+state="/var/lib/acb-wa-group-trial"
 # The gateway holds the same secret, and WA_GROUP_TRIAL_ORG. Empty is off (TR5).
-APP_ENV="$APP_DIR/.env"
+app_env="$APP_DIR/.env"
 
 die() { echo "wa_group_trial: $*" >&2; exit 1; }
 
@@ -43,32 +43,32 @@ install_trial() {
   local build
   build="$(mktemp -d)"
   docker run --rm -v "$APP_DIR/apps/services/wa_group_trial:/src:ro" -v "$build:/out" -w /src \
-    -e CGO_ENABLED=0 "$GO_IMAGE" go build -trimpath -o /out/wa_group_trial . \
+    -e CGO_ENABLED=0 "$go_image" go build -trimpath -o /out/wa_group_trial . \
     || { rm -rf "$build"; die "the build failed"; }
-  install -d -o root -g root -m 0755 "$BIN_DIR"
-  install -o root -g root -m 0755 "$build/wa_group_trial" "$BIN"
+  install -d -o root -g root -m 0755 "$bin_dir"
+  install -o root -g root -m 0755 "$build/wa_group_trial" "$bin"
   rm -rf "$build"
 
-  id "$USER_NAME" >/dev/null 2>&1 || useradd --system --shell /usr/sbin/nologin --no-create-home "$USER_NAME"
-  install -d -o root -g root -m 0700 "$ETC"
-  if [ ! -s "$ETC/store.key" ]; then
-    (umask 077 && openssl rand -hex 64 > "$ETC/store.key")
+  id "$user_name" >/dev/null 2>&1 || useradd --system --shell /usr/sbin/nologin --no-create-home "$user_name"
+  install -d -o root -g root -m 0700 "$etc"
+  if [ ! -s "$etc/store.key" ]; then
+    (umask 077 && openssl rand -hex 64 > "$etc/store.key")
   fi
-  chmod 0600 "$ETC/store.key"
-  if [ ! -s "$ETC/env" ]; then
+  chmod 0600 "$etc/store.key"
+  if [ ! -s "$etc/env" ]; then
     (umask 077 && printf 'WA_GROUP_TRIAL_GATEWAY=http://127.0.0.1:8080\nWA_GROUP_TRIAL_SECRET=%s\n' \
-      "$(openssl rand -hex 32)" > "$ETC/env")
+      "$(openssl rand -hex 32)" > "$etc/env")
   fi
-  chmod 0600 "$ETC/env"
+  chmod 0600 "$etc/env"
   # The gateway gets the same secret, and the org setting EMPTY: the door stays
   # closed until the owner sets the org (TR1, TR5).
-  if [ -f "$APP_ENV" ] && ! grep -q '^WA_GROUP_TRIAL_SECRET=' "$APP_ENV"; then
+  if [ -f "$app_env" ] && ! grep -q '^WA_GROUP_TRIAL_SECRET=' "$app_env"; then
     local secret
-    secret="$(sed -n 's/^WA_GROUP_TRIAL_SECRET=//p' "$ETC/env")"
+    secret="$(sed -n 's/^WA_GROUP_TRIAL_SECRET=//p' "$etc/env")"
     printf '\n# FO-70a: the WhatsApp group trial. Empty org = the door is closed.\nWA_GROUP_TRIAL_ORG=\nWA_GROUP_TRIAL_SECRET=%s\n' \
-      "$secret" >> "$APP_ENV"
+      "$secret" >> "$app_env"
   fi
-  [ -f "/etc/systemd/system/$UNIT.service" ] || install -m 0644 "$APP_DIR/deploy/hostinger/$UNIT.service" "/etc/systemd/system/$UNIT.service"
+  [ -f "/etc/systemd/system/$unit.service" ] || install -m 0644 "$APP_DIR/deploy/hostinger/$unit.service" "/etc/systemd/system/$unit.service"
   systemctl daemon-reload
   echo "installed. Nothing runs yet."
 }
@@ -76,19 +76,19 @@ install_trial() {
 # on_screen runs one command of the service in this terminal, as its own user,
 # with the same files as the unit.
 on_screen() {
-  systemctl is-active --quiet "$UNIT" && die "stop the service first: sudo bash $0 stop"
+  systemctl is-active --quiet "$unit" && die "stop the service first: sudo bash $0 stop"
   systemd-run --pty --collect --wait --quiet --unit="acb-wa-$1" \
-    -p User="$USER_NAME" -p StateDirectory=acb-wa-group-trial -p StateDirectoryMode=0700 \
-    -p EnvironmentFile="$ETC/env" -p LoadCredential=store-key:"$ETC/store.key" \
+    -p User="$user_name" -p StateDirectory=acb-wa-group-trial -p StateDirectoryMode=0700 \
+    -p EnvironmentFile="$etc/env" -p LoadCredential=store-key:"$etc/store.key" \
     -p MemorySwapMax=0 -p LimitCORE=0 \
     -E WA_GROUP_TRIAL_KEY_FILE="/run/credentials/acb-wa-$1.service/store-key" \
-    "$BIN" "$@"
+    "$bin" "$@"
 }
 
 # The door must be open first. With it closed the gateway answers 404, and the
 # service then drops each message for good.
 door_open() {
-  [ -f "$APP_ENV" ] && grep -q '^WA_GROUP_TRIAL_ORG=..*' "$APP_ENV"
+  [ -f "$app_env" ] && grep -q '^WA_GROUP_TRIAL_ORG=..*' "$app_env"
 }
 
 case "${1:-}" in
@@ -101,19 +101,19 @@ case "${1:-}" in
     [ -n "${2:-}" ] || die "name the group: sudo bash $0 resume <group id>"
     on_screen resume "$2" ;;
   start)
-    [ -x "$BIN" ] || die "not installed: sudo bash $0 pair"
-    [ -s "$STATE/session.db" ] || die "no phone is paired: sudo bash $0 pair"
-    door_open || die "the gateway door is closed: WA_GROUP_TRIAL_ORG is empty in $APP_ENV"
-    systemctl start "$UNIT"
+    [ -x "$bin" ] || die "not installed: sudo bash $0 pair"
+    [ -s "$state/session.db" ] || die "no phone is paired: sudo bash $0 pair"
+    door_open || die "the gateway door is closed: WA_GROUP_TRIAL_ORG is empty in $app_env"
+    systemctl start "$unit"
     sleep 5
-    systemctl is-active --quiet "$UNIT" || die "it did not start: journalctl -u $UNIT -n 20"
-    echo "started. It starts again after a reboot only if you run: sudo systemctl enable $UNIT" ;;
+    systemctl is-active --quiet "$unit" || die "it did not start: journalctl -u $unit -n 20"
+    echo "started. It starts again after a reboot only if you run: sudo systemctl enable $unit" ;;
   stop)
-    systemctl stop "$UNIT"
+    systemctl stop "$unit"
     echo "stopped." ;;
   status)
-    systemctl is-active "$UNIT" || true
+    systemctl is-active "$unit" || true
     # The state file holds counts and short codes only (state.go).
-    [ -f "$STATE/state.json" ] && cat "$STATE/state.json" ;;
+    [ -f "$state/state.json" ] && cat "$state/state.json" ;;
   *) sed -n '2,19p' "$0"; exit 2 ;;
 esac

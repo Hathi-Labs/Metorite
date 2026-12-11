@@ -206,7 +206,7 @@ def test_the_owner_script_starts_only_on_purpose() -> None:
     # The owner may enable it by hand. The script never does.
     assert not re.search(r"^\s*systemctl (?:enable|--now)|enable --now", text, re.MULTILINE)
     # A key or a secret is never written to the screen.
-    assert not re.search(r"cat [^\n]*\$ETC|echo [^\n]*\$secret|printf [^\n]*store\.key", text)
+    assert not re.search(r"cat [^\n]*\$etc|echo [^\n]*\$secret|printf [^\n]*store\.key", text)
     assert "MemorySwapMax=0" in text and "LimitCORE=0" in text
     # The install puts the org line in the app env EMPTY: the door stays closed.
     assert "\\nWA_GROUP_TRIAL_ORG=\\nWA_GROUP_TRIAL_SECRET=%s\\n" in _read(OWNER_SCRIPT)
