@@ -529,6 +529,17 @@ async def test_r8_undo_takes_back_exactly_what_it_made(ns, app_engine) -> None:
     assert r.status_code == 409
 
 
+async def test_r8_the_undo_of_the_screen_is_the_one_of_the_history(ns, app_engine) -> None:
+    """Mutation: no check of the organization in the read -> the 404 is red."""
+    done = await _import(ns, ns.org_a, CSV)
+    r = await _call(ns, _admin(ns.org_b), "POST", f"{PATH}/{done['id']}/undo", {})
+    assert r.status_code == 404
+    back = await _ok(ns, ns.org_a, "POST", f"{PATH}/{done['id']}/undo", {})
+    assert (back["state"], _count(ns, ns.org_a, "crm_leads")) == ("undone", 0)
+    r = await _call(ns, _admin(ns.org_a), "POST", f"{PATH}/{done['id']}/undo", {})
+    assert r.status_code == 409
+
+
 async def test_r8_undo_keeps_what_a_person_worked_on(ns, app_engine) -> None:
     done = await _import(ns, ns.org_a, CSV)
     by = {x.lead_name: str(x.id) for x in _leads(ns, ns.org_a)}

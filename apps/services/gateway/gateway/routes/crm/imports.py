@@ -10,6 +10,7 @@ pure ``import_plan.py``. The reader of a file is ``gateway.table_file``.
     DELETE /crm/imports/{id}                   remove a draft
     POST   /crm/imports/{id}/start             start it, or go on after a stop
     POST   /crm/imports/{id}/stop              end it, and keep what it made
+    POST   /crm/imports/{id}/undo              take back what it made
     GET    /crm/imports/{id}/report.csv        the rows that were left out, with the reason
 
 **The gates.** The CRM router runs the kill switch (404), ``feature:crm`` (403)
@@ -1131,6 +1132,20 @@ async def stop_import(import_id: str) -> ImportOut:
         if run.state != "running":
             raise _refuse(409, "ended", "This import does not run now.")
         await _finish(db, run)
+        return _out(await _run(db, import_id))
+
+
+@router.post("/imports/{import_id}/undo", response_model=ImportOut, dependencies=_ADMIN)
+async def undo_import(
+    import_id: str, user: UserContext = Depends(get_current_user),
+) -> ImportOut:
+    """Take back one import: the one Undo of its row of the Change history (R5)."""
+    async with _tenant_session() as db:
+        run = await _run(db, import_id)
+    if not run.change_id:
+        raise _refuse(409, "not_ended", "This import has nothing to take back yet.")
+    await change_log.undo_change(str(run.change_id), user)
+    async with _tenant_session() as db:
         return _out(await _run(db, import_id))
 
 

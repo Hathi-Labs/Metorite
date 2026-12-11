@@ -54,10 +54,7 @@ async function forward(
   const refused = refuseUnsafePath(path);
   if (refused) return refused;
   const upstream = buildUpstreamUrl(path, req);
-  const file =
-    method === "POST" &&
-    FILE_PATHS.has(path.join("/")) &&
-    (req.headers.get("content-type") ?? "").startsWith("application/octet-stream");
+  const file = method === "POST" && FILE_PATHS.has(path.join("/"));
   const streamed = method === "GET" && STREAMED_PATHS.has(path.join("/"));
   try {
     const init: RequestInit = {

@@ -443,6 +443,7 @@ CRM = App(
         Route("DELETE", "/crm/imports/{import_id}", "", "X", reason=_IMPORTS),
         Route("POST", "/crm/imports/{import_id}/start", "", "X", reason=_IMPORTS),
         Route("POST", "/crm/imports/{import_id}/stop", "", "X", reason=_IMPORTS),
+        Route("POST", "/crm/imports/{import_id}/undo", "", "X", reason=_IMPORTS),
         Route("GET", "/crm/imports/{import_id}/report.csv", "", "X", reason=_IMPORTS),
         # ── own_modules.py (CRX-1a, dark behind CRM_MODULES_ORGS) ──
         # CRX-1b (task 2734): the create and the add have a chat tool, on one card.
