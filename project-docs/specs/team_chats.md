@@ -1,6 +1,6 @@
 # Team chats: the messages of a company's groups, kept, searched and acted on (TC)
 
-**Status: ACTIVE, 2026-12-10 (D271, task 6030). TC-1 is on `main` (PR 4306). TC-2a (task 6036) is built dark: migration 693, fences `tests/unit/test_team_chats_r8.py` and `tests/unit/test_team_chats_structure.py`. TC-2b (task 6043) is built dark: the seven routes, the sweep and the browser proxy, fence `tests/unit/test_team_chats_routes_r8.py`. TC-3a (task 6044) is built: its holds of a run follow the flag, and its share and save doors do not (§6.1). TC-4 (task 6038) is built dark: the page `/team-chats` and the dialog, as a `preview` pane. Its fences are the tests in `src/app/team-chats/lib/`. TC-3b (task 6037) is built dark: the pack `team-chats` with its three read tools (§6, §7.4). TC-5a (task 6077) is built dark: migration 709 and the job, fences `tests/unit/test_team_chats_insights_r8.py` and `tests/unit/test_team_chats_insights.py`. It ran no real model.**
+**Status: ACTIVE, 2026-12-10 (D271, task 6030). TC-1 is on `main` (PR 4306). TC-2a (task 6036) is built dark: migration 693, fences `tests/unit/test_team_chats_r8.py` and `tests/unit/test_team_chats_structure.py`. TC-2b (task 6043) is built dark: the seven routes, the sweep and the browser proxy, fence `tests/unit/test_team_chats_routes_r8.py`. TC-3a (task 6044) is built: its holds of a run follow the flag, and its share and save doors do not (§6.1). TC-4 (task 6038) is built dark: the page `/team-chats` and the dialog, as a `preview` pane. Its fences are the tests in `src/app/team-chats/lib/`. TC-3b (task 6037) is built dark: the pack `team-chats` with its three read tools (§6, §7.4). TC-5a (task 6077) is built dark: migration 709 and the job, fences `tests/unit/test_team_chats_insights_r8.py` and `tests/unit/test_team_chats_insights.py`. It ran no real model. TC-7 (task 6079) is built dark: the rows of a group in the chat tool `search_company` (§6.4), fence `tests/unit/test_team_chats_search_company_r8.py`.**
 
 Each slice ships dark behind `TEAM_CHATS_ORGS`, default empty. Verified against code on 2026-12-10 at `origin/main` `fc308bf703`, with an Opus audit of the same day.
 
@@ -313,11 +313,19 @@ The block "From your team chats" shows three items at most, from the sure and op
 
 ### 6.4 `search_company` (TC-7)
 
-The chat tool `search_company` asks its route as today. In the member's own chat of an org on the flag it also asks `POST /team-chats/search` as the member, with the same words. When that gives a row, the tool calls `egress.mark_team_chat_read()` and adds at most 5 rows, each with its link, inside an `UntrustedFrame`.
+The chat tool `search_company` asks its route as today. In the member's own chat of an org on the flag it also asks `POST /team-chats/search` as the member, with the words of the question. When that gives a row, the tool calls `egress.mark_team_chat_read()` and adds at most 5 rows, each with its link, inside an `UntrustedFrame`.
 
 - **No row, no word.** A member who reads no group, a member with no match, a fault and a chat that cannot hold the mark all get the answer of today, byte for byte.
 - **The route is unchanged.** So the outside agents, the command palette, a Studio app and a run of another kind never meet a group.
-- **Fewer marks.** A mark stops the chat from being shared, so a weak match must not set it. The tool asks only for words of 3 letters or more, and it reads 90 days back unless the search gives its own dates.
+- **Fewer marks.** A mark closes a chat for good, so a weak match must not set it. The search asks for each word of the question, less the words that only ask. It reads 90 days back, or from the `after` of the search.
+- **A special word.** One word at least must hold 4 letters or more, and must not be a common word of business or of a chat, in any form ("deliveries", "approved"). So "delivery status" alone looks in no group. A shorter or common word stays as a condition, because one more condition gives fewer wrong rows.
+- **Each word, from the start of a word.** "Arun" does not find "Varun". The test runs on the newest 50 hits, and on the 600 characters that a row shows. So it can miss a rare older message, or a word late in a long one. There is no second try with fewer words: "Kaveri Foods" finds no "Kaveri". The pack answers the deeper question.
+- **No notice.** A notice of the group, such as a person who joined, is no match.
+- **A narrowed search looks in no group.** That is a search with `apps`, `verified_only` or `explain`.
+- **The time.** The look starts with the search of the company, and it ends 2.5 seconds later at most. The mark takes 5 seconds at most. A search that fails cancels the look.
+- **The place.** The rows come after the records. They come first when no record matches, because that answer says that nothing was found. The sum holds 56,000 characters at most, and a row that does not fit stays out. With no row, there is no mark.
+
+The code is `acb_skills/team_chat_rows.py`.
 
 ---
 
@@ -337,7 +345,7 @@ Each slice is AGENT-SAFE to build, dark. The flip of `TEAM_CHATS_ORGS` is an OWN
 | **TC-5a** | 2 | What happened: the two tables of an insight, the job and the read (§6.2). **Built dark** | HIGH, migration | TC-2b | 6077 |
 | **TC-5b** | 2 | The tab "What happened" on the page of a group. **Built dark** | STANDARD, UI | TC-4, TC-5a | 6077 |
 | **TC-6** | 2 | Three items at most in My Day, with Make a task and Not needed (§6.3). The owner approves the captures before the merge | STANDARD, UI | TC-5a, TC-4 | 6078 |
-| **TC-7** | 2 | Groups in the chat tool `search_company` (§6.4). Not in the graph, and not for an outside agent | HIGH | TC-3b | 6079 |
+| **TC-7** | 2 | Groups in the chat tool `search_company` (§6.4). Not in the graph, and not for an outside agent. **Built dark** | HIGH | TC-3b | 6079 |
 | **Demo 2** | 2 | A promise in the real group reaches My Day, and one tap makes the task | | TC-5, TC-6 | at rung 2 |
 | FO-70a, FO-71a | 3 | The live SIM gives its messages to `ingest_messages` (`front_office_apps.md` §10) | HIGH | TC-2a | 4484, 4485 |
 | **TC-8** | 3 | Voice notes as text, and a hole that shows on the page | HIGH | FO-71a | at rung 3 |

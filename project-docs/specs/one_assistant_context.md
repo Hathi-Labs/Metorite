@@ -65,6 +65,9 @@ OA-9f is BUILT, dark behind `SPAWN_SUBAGENTS_ORGS` (2026-10-30, "As built, OA-9f
 Task 6072 is BUILT (2026-12-11, §4.1.3). Each text reader of an attachment runs in
 a confined child process, and no reader runs in the gateway. It has no flag.
 
+Old Office files, Outlook mails and more kinds of image are BUILT (2026-12-11,
+task 6040, §4.1.4). They have no flag.
+
 OA-3 is built and ON by default (`ATTACHMENT_OCR`, task 6040, 2026-12-11). The
 three conditions of §4.1 are built too (C1, C2 and C3). The probe of §4.1.2
 ended in PASS on the production box. OA-6 is DECIDED (D117,
@@ -1392,6 +1395,31 @@ Fence (R7): `tests/unit/test_attachment_child.py`. It fails when a module of
 or imports `pypdf`. It also breaks the readers of the test process and reads a
 file through each door.
 
+#### 4.1.4 · Old Office files and more kinds, as built (2026-12-11, task 6040)
+
+**What it does.** No flag and no migration. `attachment_old_office.py` reads in
+the child of §4.1.3. `attachment_text.READ_SUFFIXES` is the one list, and the
+chat, the mail route, the viewer and the Knowledge index all ask it.
+
+| Kind | What the member gets |
+|---|---|
+| `.xls` | The rows of each sheet, through `xlrd` (BSD). A date shows as a date. The viewer shows the grid. |
+| `.doc` | The text, the tables, the notes and the text boxes of Word 97 to 2003. Word 6 and 95 give plain text. |
+| `.ppt` | The text of each slide and its notes, from the newest save. |
+| `.msg` | The headers, the file names and the body, in the frame of a mail. |
+| `.docm`, `.xlsm`, `.pptm` | The same as the kind with no macro. Nothing runs a macro. |
+| `.ics`, `.vcf` | The lines of the file. |
+| `.zip` | The names of its files. Nothing is unpacked. |
+| `.tif`, `.tiff`, `.gif`, `.bmp`, `.webp` | OCR, in the child of §4.1.2 with the same allow list. A `.tif` gives each page. A `.gif` gives its first frame. |
+
+A file with a password, a damaged file and each kind with no reader (`.xlsb`,
+`.rar`, `.p7m`, `winmail.dat` and more) get a sentence with a next step.
+
+**Not read.** A macro, a picture inside a file, a header of a page, a chart, a
+mail of Outlook with RTF only, and `.heic`.
+
+Fence (R7): `tests/unit/test_attachment_old_office.py`.
+
 #### 4.1a · The three conditions: slices, done-whens and the trace (2026-12-11, task 6040)
 
 **Status, 2026-12-11.** C1 (the share, §4.1.1), C2 (the texts) and C3 (the allow list, §4.1.2) are built. The probe on kernel 6.8 (§4.1.2) ended in PASS. Vijay ordered the flip, and `ATTACHMENT_OCR` is ON by default.
@@ -1406,7 +1434,7 @@ file through each door.
 | 3b | C3: an allow list in `child_confine.py` (HIGH, dark). **Built: §4.1.2, PR 4350.** | OCR reads a PDF, a .png and a .jpg inside the allow list. A locked child gets EPERM for `keyctl`, `bpf`, `userfaultfd`, `perf_event_open` and `unshare`. `seccomp_program()` is byte-identical to before. | `tests/unit/test_attachment_ocr_allow_list.py`, `test_attachment_ocr.py`, `test_web_reader_confine.py` | AGENT-SAFE, dark |
 | 4 | A PDF with too many fonts reads through OCR (HIGH, dark, after C1 to C3) | The PDF that `attachment_text.py` refuses for fonts returns text through OCR. | A new test, named in its own audit | AGENT-SAFE, dark |
 | 5 | An attached .eml and the inline files of IMAP mail | Each reads as text. Build it after PR 4303 (task 6029) merges. | Named in its own audit | AGENT-SAFE |
-| 6 | Old Office files (.doc, .xls, .ppt) | A true binary file needs a design decision first. `attachment_text.py` refuses it today, and it reads an export that only has the name (task 6040). | None yet | Decision, then AGENT-SAFE |
+| 6 | Old Office files (.doc, .xls, .ppt). **Built: §4.1.4.** | Each reads as text in the confined child. | `tests/unit/test_attachment_old_office.py` | AGENT-SAFE |
 | Flip | `ATTACHMENT_OCR` on by default. **Built on 2026-12-11, by order of Vijay.** | Every customer gets it. `ATTACHMENT_OCR=false` in the `.env` and a restart turn it off. | A real scan read on production | **OWNER-GATE**, opened by Vijay. It is one global flag, and it reaches every customer. |
 
 **Capacity note for the flip.** The box has 2 cores and no swap. After slice 1, two children may run at once. Each can take a core for up to 28 seconds. Each peaks near 874 MB, and a cap holds each at 1.5 GB.

@@ -197,13 +197,14 @@ a stage work (`pipelines.py:1096,1133,1232`). Create is behind `CRM_PIPELINES_OR
 Spec: `crm_conversational.md` CRM-M3 and CRM-M2. 4102 comes first, because M3c waits on it
 (`PipelineSettings.tsx:546-552`). Both edit `pipelines.py` and `PipelineSettings.tsx`. Run them in series.
 
-### 3e. This lead pipeline feeds that deal pipeline, with the board picker. Tasks 2045 (CRM-M4b) and new. STANDARD
+### 3e. This lead pipeline feeds that deal pipeline, with the board picker. Tasks 2045 (CRM-M4b) and new. STANDARD. BUILT 2026-12-11 (branch `crm-feeds`, awaiting merge)
 - **Why:** The `feeds` link exists only at create time. Convert ignores it.
 - **A member can then:** change which deal pipeline a lead pipeline feeds, and see a converted lead land there.
 - **Today:** `crm_pipelines.feeds_pipeline_id` exists (migration 386). `pipelines.py:883` sets it at create. No PATCH sets it. `pipeline.py:932` `_create_deal` takes `body.pipeline_id` or the default and never reads `feeds`.
 - **Change:** a PATCH on the lead pipeline sets or clears `feeds` (a deal pipeline of the org, the existing trigger guards it). Convert uses the feed when the caller names no pipeline. One rule for the `won` status in convert and in create (`crm_conversational.md` M4b note). The Leads board picks a pipeline. Chat twin: `crm_update_pipeline` (parity ceiling stays 0).
 - **Migration:** no. **Flag:** `CRM_PIPELINES_ORGS`. **Tier:** STANDARD.
-- **Fence:** `tests/unit/test_crm_lead_pipelines.py` and `test_crm_pipelines_r8.py` (extend): convert lands in the fed pipeline, an unfed lead still lands in the default.
+- **Fence:** `tests/unit/test_crm_lead_pipelines.py` and `crmM4.test.ts`: convert lands in the fed pipeline, an unfed lead still lands in the default.
+- **Built:** `crm_conversational.md`, "Built as (CRM-M4b)". The chat twin is `crm_create_pipeline` with `change_feed`, because a chat turn holds at most 110 tools.
 
 ### 3f. Move a deal between pipelines. Task 2043 (CRM-M3d). STANDARD. OWNER-GATE (a rule)
 It waits for the owner's change-history rule (§8). Spec: `crm_conversational.md` CRM-M3.
