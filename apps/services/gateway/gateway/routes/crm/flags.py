@@ -307,10 +307,10 @@ gateway reads them.
   :func:`forms_allowed` too. 🔴 The flip is the owner's act. Fences:
   ``tests/unit/test_crm_forms.py``, ``tests/unit/test_crm_form_versions_r8.py``.
 * ``CRM_FORM_KIT_ORGS`` — the organization ids whose members may put a
-  choose-many question, a rating or a "show only if" rule in a web form
-  (CRM-FORMS WF-3d, task 6093, ``crm_conversational.md`` CRM-M10). The grammar
-  is the one of ``CRM_ORGS``. An empty list allows no organization: a save that
-  adds one is 409 ``kit_off``, and ``GET /crm/mode`` leaves out ``form_kit``. A
+  choose-many question, a rating, a "show only if" rule, the look ``picture``
+  or a layout in a web form (CRM-FORMS WF-3d and WF-3e, tasks 6093 and 6094,
+  ``crm_conversational.md`` CRM-M10). The grammar is the one of ``CRM_ORGS``.
+  An empty list allows no organization: a save that adds one is 409 ``kit_off``, and ``GET /crm/mode`` leaves out ``form_kit``. A
   form that holds one already keeps its page. :func:`form_kit_allowed` is the
   one check, and it needs :func:`forms_allowed` too. 🔴 The flip is the owner's
   act, after the release is final, because an older gateway refuses a stored
@@ -595,7 +595,7 @@ def crm_form_kit_orgs() -> frozenset[str]:
 
 def form_kit_allowed(organization_id: str | None) -> bool:
     """True when a member of this org may save a choose-many question, a rating
-    or a "show only if" rule (task 6093).
+    or a "show only if" rule (task 6093), or a layout (task 6094).
 
     It needs :func:`forms_allowed` AND a place on ``CRM_FORM_KIT_ORGS``, or ``*``
     there. It reads the settings on each call, so a reload applies a flip.
@@ -1319,6 +1319,16 @@ async def require_form_landing(
     (CRM-FORMS WF-4). It is a dependency of the upload of a picture, after
     :func:`require_crm_forms`, so a dark org gets the same 404."""
     if not form_landing_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail="Not Found")
+
+
+async def require_form_pictures(
+    user: Annotated[UserContext, Depends(get_current_user)],
+) -> None:
+    """404 unless a form of the caller's organization may show a picture: on a
+    landing page (WF-4), or in the look ``picture`` (WF-3e). A dark org gets the
+    same 404 as with no forms."""
+    if not (form_landing_allowed(user.organization_id) or form_kit_allowed(user.organization_id)):
         raise HTTPException(status_code=404, detail="Not Found")
 
 
