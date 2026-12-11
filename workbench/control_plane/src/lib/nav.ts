@@ -542,7 +542,7 @@ export const NAV_SECTIONS: NavSection[] = [
         team: "across",
         blurb: "See where the money of sales comes in and leaks",
         label: "Company map",
-        icon: "Workflow",
+        icon: "Network",
         note: "From an enquiry to an order won, with the leaks of each stage",
         feature: "crm",
         launch: "preview",

@@ -149,7 +149,7 @@ function Body({ read, report, pick, phone, system, mine, onPick }: {
   if (read.data && !read.data.on) {
     return (
       <div className="p-6">
-        <EmptyState icon="Workflow" message={mapError(read.data.status)} />
+        <EmptyState icon="Network" message={mapError(read.data.status)} />
       </div>
     );
   }
@@ -157,7 +157,7 @@ function Body({ read, report, pick, phone, system, mine, onPick }: {
     return (
       <div className="p-6" role="alert">
         <EmptyState
-          icon="Workflow"
+          icon="Network"
           message={mapError(undefined)}
           action={{ label: "Try again", onClick: read.refresh }}
         />
@@ -168,7 +168,7 @@ function Body({ read, report, pick, phone, system, mine, onPick }: {
     return (
       <div className="p-6">
         <EmptyState
-          icon="Workflow"
+          icon="Network"
           message="No enquiries came in during the last 12 months."
           hint={mine ? "Your own enquiries show here. Turn off Only mine to see every deal." : "A lead or a deal that comes in shows here as an enquiry."}
         />
