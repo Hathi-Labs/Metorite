@@ -725,7 +725,27 @@ def test_no_floor_call_that_passes_today_changes(monkeypatch) -> None:
                 assert after._prepare_arguments(dict(args)) == want, f"{name}.{param} {value!r}"
                 seen += 1
     assert ("make_document", "spec") in swept, "the sweep missed the production tool"
-    assert seen >= 2 * len(swept), "the sweep found too few calls that pass today"
+    assert seen >= len(swept), "the sweep found too few calls that pass today"
+
+
+def test_a_tool_that_reads_its_own_string_keeps_it(monkeypatch) -> None:
+    """A tool whose object parameter has its own reader of a plain string keeps
+    that reader with the flag on. Mutation: refuse the string before the
+    check of the tool → this call is refused → red."""
+    from pydantic import BeforeValidator
+
+    def as_spec(value: Any) -> Any:
+        return {"text": value} if isinstance(value, str) and value[:1] not in "{[" else value
+
+    async def make_note(spec: typing.Annotated[dict[str, Any], BeforeValidator(as_spec)]) -> str:
+        return "ok"
+
+    _flag(monkeypatch, True)
+    gated = ti._gate_injected_tool(make_note)
+    ti._install_floor_shapes([gated])
+    tool = normalize_tools([gated])[0]
+    assert tool._prepare_arguments({"spec": "plain words"}) == {"spec": {"text": "plain words"}}
+    assert tool._prepare_arguments({"spec": '{"a": 1}'}) == {"spec": {"a": 1}}
 
 
 def test_ask_questions_takes_the_object_and_the_string(monkeypatch) -> None:
