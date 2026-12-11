@@ -210,6 +210,23 @@ It must write a journey row (4a) when it ships. It does not start before 4a-H1.
 Spec: `crm_conversational.md` CRM-M3. It adds `pipeline_id` to the forecast and the
 Win/loss reads (`reports.py:424,617`). H3 (§7) reuses its pipeline filter. Build 3g first.
 
+**Built (2026-12-11, task 2046, no migration, no flag).** The forecast, the Win/loss
+report and the old funnel take an optional `pipeline_id` (`reports.py`). No value gives
+the old answer. An id that the organization does not hold gives 404. A lead pipeline id
+gives 422. A pipeline reads its own stages in its own order, with the win chance of its
+membership row.
+
+A pipeline also reads each stage that it does not list but that holds its deals.
+A new read, `GET /crm/reports/lead-pipelines`, gives the leads and the conversions of
+each lead pipeline in one query. The leads with no pipeline are one row, "Default list".
+The Reports tab has one picker, with "All pipelines" first. The picker keeps its choice in
+the link (`?pipeline=`).
+
+The chat tool `crm_report` takes a `pipeline` name, and a new kind `lead-pipelines`.
+The owner list and the weekly digest stay on all pipelines. H3 (§7) can reuse
+`_deal_scope` and `_deal_stages`. Fence: `test_crm_reports_pipeline_r8.py` and
+`reportPipeline.test.ts`.
+
 **Close of rung 3.** The owner makes "Website enquiries" and points the form at it. The
 owner feeds "Machines", edits stages and converts a lead. Then the owner reads the
 forecast on the CRM Home.
@@ -374,6 +391,11 @@ in `routes/crm/pipeline.py`. The migration is the one `*_crm_journey_log.sql` fi
 - **Migration:** no. **Flag:** `CRM_FUNNEL_ORGS` (new, default OFF, on the route and the screen). **Tier:** HIGH (a number the owner decides on).
 - **Fence:** `tests/unit/test_crm_funnel_v2_r8.py` (new, real Postgres): the funnel narrows by design. Lost never appears among the steps. A renamed stage keeps its count. A deal with no history is `estimated`. A Mirror org returns 409. The same inputs give the same counts. The old `/reports/funnel` answer does not change. The seeded fixture holds a rename and an orphan name.
 - **Done when:** on a seeded org the route matches a hand count for a 3-stage pipeline. It also matches for a lead-to-deal chain. The `unmatched` tally is 0.
+
+**Case for 4c: a deal that moved between pipelines.** The log reads stage NAMES. A deal that
+moved from one pipeline to another carries its old moves for each stage name that both
+pipelines share. The new funnel must read those moves by stage id, so a move is never counted
+in the pipeline that the deal left. Task 2046 (3g) does not fix this for the old funnel.
 
 ### 4d. H4, the Funnel screen. Task 6059. STANDARD
 `Reports.tsx:241` draws the old funnel. Behind `CRM_FUNNEL_ORGS`, a new screen replaces it.

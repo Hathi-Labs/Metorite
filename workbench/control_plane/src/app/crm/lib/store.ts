@@ -90,6 +90,8 @@ let latestRecord = "";
  * on the new one. The same latest-wins rule as `latestRelated`.
  */
 let latestList = 0;
+/** The newest read of the Reports tab. An older answer is dropped (CRM-M3f, M17). */
+let latestReports = 0;
 
 /** One list view as a key: the entity and its request, page included. */
 function listKey(entity: EntitySlug, view: CrmView): string {
@@ -164,6 +166,8 @@ type CrmState = {
   dealContacts: DealContact[];
   /** The four WS-26g report blocks, or null before the tab has been opened. */
   reports: CrmReports | null;
+  /** The deal pipeline that `reports` reads, or null for every pipeline (CRM-M3f). A re-read after a write keeps it. */
+  reportsPipeline: string | null;
   loading: boolean;
   saving: boolean;
   error: string | null;
@@ -211,7 +215,8 @@ type CrmState = {
   /** A lead dropped on a Lead Status lane. `move.dealId` holds the lead id. */
   moveLead: (move: DealMove, extra?: Record<string, unknown>) => Promise<void>;
   /** WS-26g — the reports tab's read. All four blocks, in one pass. */
-  loadReports: (view: CrmView) => Promise<void>;
+  /** `pipelineId` narrows the forecast, funnel and win/loss to one deal pipeline (CRM-M3f). */
+  loadReports: (view: CrmView, pipelineId?: string | null) => Promise<void>;
   /**
    * Page 1 of a view. With `keepDepth`, and the same view as on screen, it
    * re-reads as many rows as the member loaded, up to `MAX_PAGE_SIZE`, so a
@@ -377,6 +382,7 @@ export const useCrmStore = create<CrmState>((set, get) => ({
   timeline: [],
   dealContacts: [],
   reports: null,
+  reportsPipeline: null,
   loading: false,
   saving: false,
   error: null,
@@ -407,7 +413,7 @@ export const useCrmStore = create<CrmState>((set, get) => ({
     // every number behind the sheet. The store's one rule — a write re-reads
     // what is on screen — does not stop applying because the surface is a
     // chart.
-    else if (view.tab === "reports") await get().loadReports(view);
+    else if (view.tab === "reports") await get().loadReports(view, get().reportsPipeline);
     // `settings` is a tab with no collection behind it — its own writes
     // re-read the vocabulary directly. Falling through to `loadList` would
     // request `/crm/settings`.
@@ -548,31 +554,41 @@ export const useCrmStore = create<CrmState>((set, get) => ({
     }
   },
 
-  async loadReports(view) {
+  async loadReports(view, pipelineId = null) {
     // `lastView` like every other loader: `refreshCollection()` reads it to
     // decide what is on screen, and a tab that does not record itself there
     // is one a write silently fails to refresh.
-    set({ loading: true, lastView: view });
+    const asked = ++latestReports;
+    // A new pipeline choice re-reads the three deal reports only. The owners
+    // and the lead list read every pipeline, so the answer on screen stands.
+    const kept = get().reports && get().reportsPipeline !== pipelineId ? get().reports : null;
+    set({ loading: true, lastView: view, reportsPipeline: pipelineId });
     try {
       // All four together: they are four independent GETs and the tab shows
       // them on one screen, so serialising them would make the page assemble
       // itself in front of the reader. `Promise.all` also means a single
       // refusal surfaces once, with its own status, rather than four times.
-      const [pipeline, funnel, winLoss, owners] = await Promise.all([
-        api.getPipelineReport(),
-        api.getFunnelReport(),
-        api.getWinLossReport(),
-        api.getOwnerLeaderboard(),
+      const [pipeline, funnel, winLoss, owners, leadPipelines] = await Promise.all([
+        api.getPipelineReport(pipelineId),
+        api.getFunnelReport(pipelineId),
+        api.getWinLossReport(pipelineId),
+        kept ? Promise.resolve(kept.owners) : api.getOwnerLeaderboard(),
+        // The small lead list is a bonus read: a failure leaves it out and
+        // blanks nothing else (CRM-M3f).
+        kept ? Promise.resolve(kept.leadPipelines ?? null) : api.getLeadPipelineReport().catch(() => null),
       ]);
-      set({ reports: { pipeline, funnel, winLoss, owners }, error: null });
+      // A quick second choice in the picker wins: the older answer is dropped.
+      if (asked !== latestReports) return;
+      set({ reports: { pipeline, funnel, winLoss, owners, leadPipelines }, error: null });
     } catch (err) {
+      if (asked !== latestReports) return;
       // The stale payload is dropped rather than left on screen: a report that
       // keeps rendering last week's numbers under a failed refresh is the same
       // lie as a stale row after a 409, and it is worse here because nothing
       // about a chart says how old it is.
       set({ error: message(err), reports: null });
     } finally {
-      set({ loading: false });
+      if (asked === latestReports) set({ loading: false });
     }
   },
 

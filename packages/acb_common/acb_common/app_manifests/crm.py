@@ -343,6 +343,9 @@ CRM = App(
         Route("GET", "/crm/reports/funnel", "crm_report", "A", off_door=_DOOR_READ, sandbox=True),
         Route("GET", "/crm/reports/win-loss", "crm_report", "A", off_door=_DOOR_READ, sandbox=True),
         Route("GET", "/crm/reports/owners", "crm_report", "A", off_door=_DOOR_READ, sandbox=True),
+        # CRM-M3f (task 2046): the leads and conversions of each lead pipeline.
+        # The chat reads it through the `lead-pipelines` kind of crm_report.
+        Route("GET", "/crm/reports/lead-pipelines", "crm_report", "A", off_door=_DOOR_READ),
         # AH-4 (task 5135, navigation_shell.md §4.6.9a rule 10): the CRM Home
         # read. The chat reads it through the `home` kind of crm_report.
         Route("GET", "/crm/home", "crm_report", "A", off_door=_DOOR_READ),

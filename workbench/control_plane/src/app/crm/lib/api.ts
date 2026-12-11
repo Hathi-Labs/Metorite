@@ -64,6 +64,7 @@ import type {
   Organization,
   OwnerLeaderboard,
   Pipeline,
+  LeadPipelineReport,
   PipelineReport,
   StageMetadataReport,
   Status,
@@ -517,16 +518,34 @@ export function importZohoStages(
 // payload so the surface can label the number it is showing rather than
 // assuming one.
 
-export function getPipelineReport(): Promise<PipelineReport> {
-  return call<PipelineReport>("/reports/pipeline");
+// The three deal reports take an optional deal pipeline (CRM-M3f). No id reads
+// every pipeline, as before. Each one builds its query string as `getPipeline`
+// does, so the chat-parity reader can follow the path.
+
+export function getPipelineReport(pipelineId?: string | null): Promise<PipelineReport> {
+  const params = new URLSearchParams();
+  if (pipelineId) params.set("pipeline_id", pipelineId);
+  const qs = params.toString();
+  return call<PipelineReport>(`/reports/pipeline${qs ? `?${qs}` : ""}`);
 }
 
-export function getFunnelReport(): Promise<FunnelReport> {
-  return call<FunnelReport>("/reports/funnel");
+export function getFunnelReport(pipelineId?: string | null): Promise<FunnelReport> {
+  const params = new URLSearchParams();
+  if (pipelineId) params.set("pipeline_id", pipelineId);
+  const qs = params.toString();
+  return call<FunnelReport>(`/reports/funnel${qs ? `?${qs}` : ""}`);
 }
 
-export function getWinLossReport(): Promise<WinLossReport> {
-  return call<WinLossReport>("/reports/win-loss");
+export function getWinLossReport(pipelineId?: string | null): Promise<WinLossReport> {
+  const params = new URLSearchParams();
+  if (pipelineId) params.set("pipeline_id", pipelineId);
+  const qs = params.toString();
+  return call<WinLossReport>(`/reports/win-loss${qs ? `?${qs}` : ""}`);
+}
+
+/** The leads and conversions of each lead pipeline (CRM-M3f). */
+export function getLeadPipelineReport(): Promise<LeadPipelineReport> {
+  return call<LeadPipelineReport>("/reports/lead-pipelines");
 }
 
 export function getOwnerLeaderboard(): Promise<OwnerLeaderboard> {
