@@ -10,6 +10,10 @@
 
 **Task 5906 (CRM-M10 WF-6b, built 2026-12-11, in review, no migration, dark behind `CRM_FORM_STUDIO_ORGS`).** A form that Mira makes shows in the chat as a picture of its page, with Open. The card `formPreview` holds the form id only. It draws the preview page in the `PageFrame` of the editor, with `sandbox=""`. With the flag off, the tool draws no card and answers the same bytes. See "WF-6b build notes" under CRM-M10.
 
+**Task 6092 (CRM-M10 WF-3c, the server, the chat and the screen built 2026-12-11, in review, migration 713, dark behind `CRM_FORM_DRAFT_ORGS`).** A live form keeps a draft that no visitor sees. Update makes it live, and "Go back" brings an old version back as a draft. **OWNER-GATE:** the merge adds the eighteenth listed write of the CRM agent, and the owner flips the flag. See "WF-3c build notes" under CRM-M10.
+
+**Task 6093 (CRM-M10 WF-3d, built 2026-12-11, in review, HIGH, no migration, dark behind `CRM_FORM_KIT_ORGS`).** A form can ask a choose-many question and a rating, and it can show a question only for one earlier answer. The server decides which question shows. **OWNER-GATE:** the owner flips the flag, after the release is final. See "WF-3d build notes" under CRM-M10.
+
 **Task 6089 (CRM-M10 WF-3a, built 2026-12-11, in review, no migration, dark behind `CRM_FORM_STUDIO_ORGS`).** The Forms tab has a start box: one sentence for Mira, six templates and a copy of a form. The editor has four steps, Design, Answers, Publish and Results, and one Publish button. With the flag off, the tab draws as before. **OWNER-GATE:** the owner flips the flag after a preview. See "WF-3, WF-5 and WF-6b: the slices" and "WF-3a build notes" under CRM-M10.
 
 **Task 5905 (CRM-M10 WF-6a, built 2026-12-10, in review, no migration, dark behind `CRM_FORMS_ORGS`).** A person builds a web form by talking to Mira. The `crm-forms` tool pack gives the normal chat the 13 form tools. The chat makes and changes a DRAFT form with no card, except for five things that can steer the public. The publish card shows all that goes live. The open editor follows the chat, and the chat knows which form is open. **OWNER-GATE:** the merge turns the pack on in production. See "WF-6a build notes" under CRM-M10.
@@ -1593,7 +1597,7 @@ Copy is the exact short text. "Fence" names a plausible test. Where a test file 
 
 | ID | Trigger | The person sees | The system does | Fence | Status |
 |---|---|---|---|---|---|
-| FX-13 | An admin saves a live form | "Changes go live at once. Visitors see them on the next load." | Saves with `version`. The live embed keeps working. A second editor gets 409 `version_conflict`. A member who is not a CRM admin gets 403 `not_crm_admin`. A change that publish refuses gets the publish code | `test_crm_forms.py`, `test_crm_forms_r8.py` | BUILT (S2). The warning is a GAP (CRM-M10-UX-3) |
+| FX-13 | An admin saves a live form | "Changes go live at once. Visitors see them on the next load." With `CRM_FORM_DRAFT_ORGS` (WF-3c), the screen saves to the draft, and "Update" makes it live | Saves with `version`. An Update uses `version` too, and it runs the same checks. The live embed keeps working. A second editor gets 409 `version_conflict`. A member who is not a CRM admin gets 403 `not_crm_admin`. A change that publish refuses gets the publish code | `test_crm_forms.py`, `test_crm_forms_r8.py`, `test_crm_form_versions_r8.py` | BUILT (S2). The warning is a GAP (CRM-M10-UX-3). The draft is built on the server (WF-3c) |
 | FX-14 | An admin removes a field from a live form | "Old submissions keep this answer." | Keeps the stored answers on old submissions. Shows the field as "Removed" in the Submissions tab | `test_crm_forms_r8.py` | BUILT 2026-12-10 (CRM-M10-UX-2): the Results tab shows the answer as "Removed" |
 | FX-15 | An admin changes the target, the pipeline, the stage or the rules of a form that is in use | "New answers go to {place}. The {n} answers you have stay where they are." The editor asks once before the save | A CRM admin saves it, in each state but closed. The token and each record stay. A closed form gives 409 `form_closed` | `test_crm_form_routing_r8.py` | BUILT (WF-2a). It replaces the rule of S2 |
 | FX-16 | A page still serves an older version of the form from a cache | Nothing | The hosted page is `no-store`. A post for a removed field is kept on the submission only | `test_crm_public_form.py` | BUILT (S3) |
@@ -2813,9 +2817,9 @@ The slices below finish the screens of the intent page `project-docs/research/we
 | 1 | WF-3a Start box and four steps | 6089 | STANDARD | No | New `CRM_FORM_STUDIO_ORGS` | PR 4365 merged |
 | 2 | WF-3b Click the page | 6090 | HIGH (frame rights) | No | The same | 3a |
 | 3 | WF-5a Answers to deals | 6091 | STANDARD, R8 | No | New `CRM_FORM_RESULTS_ORGS` | None |
-| 4 | WF-3c A live form keeps a draft | 6092 | HIGH | Yes | New `CRM_FORM_DRAFT_ORGS` | 3a |
+| 4 | WF-3c A live form keeps a draft. SERVER, CHAT AND SCREEN BUILT 2026-12-11, in review, migration 713 | 6092 | HIGH | Yes | New `CRM_FORM_DRAFT_ORGS` | 3a |
 | 5 | WF-6b The form in the chat (built, in review) | 5906 | STANDARD | No | `CRM_FORM_STUDIO_ORGS` | None |
-| 6 | WF-3d Choose many, rating, "show only if" | 6093 | HIGH (public page) | No | New `CRM_FORM_KIT_ORGS` | 3b |
+| 6 | WF-3d Choose many, rating, "show only if". BUILT 2026-12-11, in review | 6093 | HIGH (public page) | No | New `CRM_FORM_KIT_ORGS` | 3b |
 | 7 | WF-3e The sixth look and the layouts | 6094 | HIGH (public page) | No | `CRM_FORM_KIT_ORGS` | 3d |
 | 8 | WF-5b Saw and started | 6095 | HIGH (public door) | Yes | New `CRM_FORM_STATS_ORGS` | 5a. OWNER |
 | 9 | WF-3f The file question | 6095 | HIGH (public upload) | Yes | New `CRM_FORM_FILES_ORGS` | 3d. OWNER |
@@ -2881,6 +2885,7 @@ Each new flag needs these places: `flag_registry.py`, `flags.py`, `docs/flag_rel
 - **Rules.** `show_if` is `{key, is}` on one earlier dropdown or choose-many question. The server decides. The server drops a hidden answer. It is never required and never stored. The switch question of `routing` may not be hidden. Choose many saves as the text of its choices. A rating saves as a number from 1 to 5.
 - **Watch.** An old gateway refuses a stored new type. So the flag flips only after the release is final, as in WF-2d point 10.
 - **Fences.** `test_crm_public_form.py`, `test_crm_public_form_r8.py`, `test_crm_form_test.py`, `test_crm_form_routing.py`, `test_form_module_plan.py` and `editorState.test.ts`. The golden plain pages stay equal for a form with no new key.
+- **Built 2026-12-11.** See "WF-3d build notes".
 - **Done when.** A hidden required question does not block a post. A post that forces a hidden key stores nothing for it. Keyboard and 320 px pass. With no script, each question shows.
 - **Not in parallel with** 3e, 5b, or `crm-events`, which edits `public_form.py`.
 
@@ -2955,6 +2960,43 @@ Each new flag needs these places: `flag_registry.py`, `flags.py`, `docs/flag_rel
 - **Share** shows the link and Copy first, above "Send a test".
 - **The fences.** `pagePick.test.ts`, `forms.test.tsx`, and in a real browser `e2e/crm-form-pick.spec.ts`. That spec draws a page of hostile markup with no CSP tag, and it proves that nothing runs.
 
+#### WF-3c build notes (task 6092, 2026-12-11)
+
+**Status: the server, the chat and the screen are BUILT 2026-12-11, in review, migration 713, dark behind `CRM_FORM_DRAFT_ORGS`.** Do not flip the flag before the screen is on production. The chat would keep drafts that the editor does not show.
+
+- **The flag.** `CRM_FORM_DRAFT_ORGS`, empty, in `OWNER_ONLY_FLAGS`. It acts only where `CRM_FORMS_ORGS` names the org too. `GET /crm/mode` gives `form_draft`. With the flag off, each new route is 404, no new SQL runs, and the answers are the answers of before.
+- **The data.** Migration 713 adds `crm_forms.pending` and the table `crm_form_versions`. `pending` holds only the keys that differ from the live form. `pending_base` holds the live value of each of those keys, from when it went in. `pending_by` and `pending_at` name the last save of the draft.
+- **The routes** are in `form_versions.py`. Each write needs a CRM admin, names the `version` of the form and bumps it. A stale version is 409 `version_conflict`.
+
+| Route | Body | Answer |
+|---|---|---|
+| `PUT /crm/forms/{id}/pending` | `version` and each key that changes. It replaces the whole draft. `rebase` names the keys that stay after `live_changed` | The form, with `pending` |
+| `DELETE /crm/forms/{id}/pending?version=` | None | The form, with `pending` null |
+| `POST /crm/forms/{id}/update` | `version` | The form. 409 `nothing_pending` |
+| `GET /crm/forms/{id}/versions` | None | `items`, each with `number`, `by`, `at`, `live` and `changed` |
+| `GET /crm/forms/{id}/versions/{number}` | None | One of those rows, with `content` and `missing_pictures` |
+| `POST /crm/forms/{id}/versions/{number}/restore` | `version` | The form, `missing_pictures` and `left_out`. 409 `version_gone` |
+| `POST /crm/forms/{id}/test` | `draft: true` beside the keys of today | The test of the draft. It keeps nothing. 409 `nothing_pending` |
+| `GET /crm/forms` | None | Each row gains `has_pending` |
+
+- **The states.** Only a live or a paused form keeps a draft. Else the answer is 409 `form_not_live` or `form_closed`. A discard works in each state.
+- **The checks.** A PUT runs the checks of a save. Update calls `forms.save_change`. So it runs the checks of a publish, of a move and of a mailbox.
+- **The versions.** An Update keeps the version that it made. It also keeps the one that was live before it, when no version holds it. The newest 50 stay. A version holds no token, no approval and no answer of a visitor.
+- **Go back** fills `pending` only, and it replaces the draft of before. A picture that is gone comes back in `missing_pictures`, and the Update is then 422 `unknown_picture`. The sweep of the shelf keeps a picture that a draft names. It does not keep a picture that only an old version names. A closing time that is past does not come back, and `left_out` names it.
+- **A draft never takes a newer live change back.** While the flag is on, a PATCH of a key that waits is 409 `draft_pending`. A PATCH of another key changes the live form at once. When a live value changed with the flag off, and the draft holds another value, Update is 409 `live_changed` and names the keys. The person discards the draft or takes the key out of it.
+- **The module.** The module of WF-2d is 409 `draft_pending` while a draft waits.
+- **The privacy notice.** A draft moves no notice. After an Update, a post that holds the old notice gets 422 `reload`, as after a PATCH.
+- **The chat.** `crm_update_form` saves a change of a live form to the draft. A free key needs no card, and the five asks of WF-6a stay. The owner has not answered this point, so the default of the slice stands. `crm_publish_form_changes` always shows its card. `crm_restore_form` shows one too. Both are in the dark pack `crm-form-drafts`, and the Forms tab loads it. The owner's "no" is one constant, `_FORM_WAITS_ACTS_AT_ONCE`. `crm_get_form` shows the form with its draft on top. `crm_publish_form` refuses a live form with a draft and names the other tool.
+- **The thank-you mail.** The chat does not publish a draft that holds it, because the card has no words for it. The editor does.
+- **The screen.** `form_draft` of the mode turns it on. With the flag off, the editor and the list draw what they drew before. The editor of a live or a paused form shows the draft over the live values, and each save is a PUT.
+  - `DraftBar.tsx` says "Live, with changes not published", who saved and when, what changes, and Discard. The list says "With changes not published".
+  - Update saves the edits first. Then its question lists each change in plain words. It says that a new mail text needs a new approval.
+  - `HistoryPanel.tsx` shows the versions. A member sees the page of one before "Go back to this".
+  - After `live_changed`, each part offers "Keep the live value" and "Use my change". Each choice is one PUT.
+  - A member who is not a CRM admin sees the state, and no Update, Discard or "Go back".
+  - The card of WF-6b reads `GET /crm/forms/{id}/preview`, which shows the draft.
+- **The fences.** `test_crm_form_versions_r8.py` (R8) and `test_crm_form_draft_tools.py`. For the screen, `drafts.test.ts`, `draft.test.tsx` and `e2e/crm-form-draft.spec.ts`.
+
 ### CRM-M11. Consent and suppression (#1439) — Wave 5
 
 **Gate.** **HIGH tier.** Wording v1 is below (D175.4). A lawyer reads it before the first real event. **Build this with CRM-M10, never after it.**
@@ -3018,6 +3060,21 @@ Before each send, the queue checks the org switch, the suppression list and a na
 4. No mail goes out while the org's switch is off.
 
 **Fence.** `tests/unit/test_crm_thank_you_queue.py` (S13b, R8). `tests/unit/test_crm_thank_you_send.py` and `tests/unit/test_crm_thank_you_send_r8.py` (S13c, R8).
+
+#### WF-3d build notes (task 6093, 2026-12-11)
+
+1. **The types.** `multiselect` is stored as the Studio type `multiSelect`, and `rating` as `rating`. `G/form_kit.py` holds each rule, with no SQL and no flag.
+2. **The rule.** `show_if` is `{key, is}` on the stored question, and only when there is one. So a form with no rule keeps its stored bytes. A save refuses a rule that cannot work with 422 `show_if_invalid`. A stored rule that cannot work hides nothing.
+3. **The server decides.** `public_form.check_values` drops the answer of a hidden question, and never asks for it. A question whose source is hidden is hidden too. The page reads the same list as `C.rules`. A retry of a failed answer follows the rules too.
+4. **What a publish counts.** A question with a rule can hide. So it fills no required CRM field and it names no person.
+5. **Where an answer goes.** Choose many fits long text only: a description, a custom `textarea` and a module `longText`. A custom `text` holds 255 letters, so it does not fit. A rating fits a custom `number` or `decimal`, and a module `number` or `rating`. The submission keeps the choices as a list, because a choice may hold a comma.
+6. **The flag.** `CRM_FORM_KIT_ORGS` gates a save (409 `kit_off`), the types of `GET /crm/forms/targets` and the editor. A form that holds the kit keeps its page and its saves after a flip back. ⚠️ A waiting change of a live form is different: the check reads the live form. So a change that adds a kit question gets 409 `kit_off` on a save and on Update. The way out is Discard, or the flag on again.
+7. **The page.** Only a form of the kit gets the CSS and the script of the kit. `form_page.kit_script` makes that script from the plain one, and an import fails when the plain one moves. Each choice is a native tick box or radio button in a `fieldset`. A rating draws as five numbered boxes, with the radio button over each box. When a page is older than its form, the server can mark a question that the page hides. The page then shows it and drops its rule, so the visitor can answer.
+8. **⚠️ No script.** Each question shows with no script. But no visitor can SEND a form with no script, and that was so before this slice. The CSP has `form-action 'none'`, and the door takes JSON only. The script also adds the fill-time token and the consent version. To change that is a change of the public door, so it needs a decision of the owner.
+9. **The chat.** `crm_create_form` and `crm_update_form` take the new keys. Each card and `crm_get_form` say the rule in words, with the words of the question and not its key.
+10. **Not built.** A CRM field of the type `multiselect` is not a place for an answer yet. An optional rating cannot be cleared after a pick.
+
+Fences: `test_crm_form_kit.py`, `test_crm_form_kit_r8.py` (R8), `kit.test.ts`, `kit.test.tsx` and `e2e/crm-form-kit.spec.ts`. The browser test draws `tests/fixtures/crm_form_kit_page.html`, and `test_crm_form_kit.py` fails when the page differs.
 
 #### S13 build notes (tasks 5348 to 5351, 2026-12-05, after the Opus audit)
 

@@ -2135,3 +2135,10 @@ DROP POLICY IF EXISTS crm_form_pictures_tenant_isolation ON crm_form_pictures;
 CREATE POLICY crm_form_pictures_tenant_isolation ON crm_form_pictures
     USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
     WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
+ALTER TABLE crm_form_versions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE crm_form_versions FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS crm_form_versions_tenant_isolation ON crm_form_versions;
+CREATE POLICY crm_form_versions_tenant_isolation ON crm_form_versions
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);

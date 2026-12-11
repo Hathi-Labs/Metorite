@@ -769,6 +769,8 @@ class TestTheExclusionCannotGoStale:
             "crm_form_submissions", "crm_forms",
             # CRM-FORMS WF-4 LP-3 (task 5900, migration 702): the pictures.
             "crm_form_pictures",
+            # CRM-FORMS WF-3c (task 6092, migration 713): the old versions of a form.
+            "crm_form_versions",
             # CRM-FORMS S4 (task 1439, migration 622): the consent records.
             "crm_consents",
             # CRM-FORMS S13b (task 5349, migration 644): the thank-you mail queue.

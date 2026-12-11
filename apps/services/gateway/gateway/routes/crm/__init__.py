@@ -226,6 +226,10 @@ sends the answers of the form to it, in one transaction.
 ``form_pictures.py`` is CRM-FORMS WF-4 LP-3 (task 5900): ``POST
 /crm/forms/pictures``, and the one reader and writer of ``crm_form_pictures``.
 
+``form_versions.py`` is CRM-FORMS WF-3c (task 6092): the draft of a live form,
+its Update and its old versions (``crm_forms.pending`` and the table
+``crm_form_versions``). An org outside ``CRM_FORM_DRAFT_ORGS`` gets 404.
+
 ``form_consent.py`` is CRM-FORMS S4 (task 1439): the one home of the consent
 wording, each version word for word. ``public_form.py`` is the one writer of
 ``crm_consents``, and it only inserts.
@@ -257,6 +261,7 @@ from gateway.routes.crm import form_new_module as _form_new_module  # noqa: F401
 from gateway.routes.crm import form_pictures as _form_pictures  # noqa: F401
 from gateway.routes.crm import form_preview as _form_preview  # noqa: F401
 from gateway.routes.crm import form_test as _form_test  # noqa: F401
+from gateway.routes.crm import form_versions as _form_versions  # noqa: F401
 from gateway.routes.crm import forms as _forms  # noqa: F401
 from gateway.routes.crm import funnel as _funnel  # noqa: F401
 from gateway.routes.crm import home as _home  # noqa: F401

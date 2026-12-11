@@ -670,6 +670,42 @@ def test_crm_form_retry_orgs_reloads_and_its_reader_follows(env, monkeypatch) ->
     assert not crm_flags.form_retry_allowed("acme")
 
 
+def test_crm_form_draft_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
+    """CRM-FORMS WF-3c, task 6092. The reload list holds the key, and the one
+    reader of the draft of a live form sees a change with no restart. The reader
+    needs the forms flag too, so a list of one flag alone opens nothing."""
+    assert fr.reloadable("CRM_FORM_DRAFT_ORGS")
+    monkeypatch.setenv("CRM_FORM_DRAFT_ORGS", "")
+    monkeypatch.setenv("CRM_FORMS_ORGS", "*")
+    get_settings.cache_clear()
+    assert not crm_flags.form_draft_allowed("acme")
+    env(**{**_START, "CRM_FORMS_ORGS": "*", "CRM_FORM_DRAFT_ORGS": "acme"})
+    assert "CRM_FORM_DRAFT_ORGS" in fr.reload_flags().applied
+    assert crm_flags.form_draft_allowed("acme")
+    assert not crm_flags.form_draft_allowed("globex")
+    env(**{**_START, "CRM_FORMS_ORGS": "", "CRM_FORM_DRAFT_ORGS": "acme"})
+    fr.reload_flags()
+    assert not crm_flags.form_draft_allowed("acme")
+
+
+def test_crm_form_kit_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
+    """CRM-FORMS WF-3d, task 6093. The reload list holds the key, and the one
+    reader of the question kit of a form sees a change with no restart. The reader
+    needs the forms flag too, so a list of one flag alone opens nothing."""
+    assert fr.reloadable("CRM_FORM_KIT_ORGS")
+    monkeypatch.setenv("CRM_FORM_KIT_ORGS", "")
+    monkeypatch.setenv("CRM_FORMS_ORGS", "*")
+    get_settings.cache_clear()
+    assert not crm_flags.form_kit_allowed("acme")
+    env(**{**_START, "CRM_FORMS_ORGS": "*", "CRM_FORM_KIT_ORGS": "acme"})
+    assert "CRM_FORM_KIT_ORGS" in fr.reload_flags().applied
+    assert crm_flags.form_kit_allowed("acme")
+    assert not crm_flags.form_kit_allowed("globex")
+    env(**{**_START, "CRM_FORMS_ORGS": "", "CRM_FORM_KIT_ORGS": "acme"})
+    fr.reload_flags()
+    assert not crm_flags.form_kit_allowed("acme")
+
+
 def test_crm_module_reread_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
     """WS-53 task 3869, crm_platform.md §18.7. The reload list holds the key,
     and the one reader of the weekly module read sees a change with no

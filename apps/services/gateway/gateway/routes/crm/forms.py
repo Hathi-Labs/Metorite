@@ -135,12 +135,24 @@ A save that names a picture that the org does not hold is 422
 a key of ``FormIn`` (``form_design.FormDesign``). ``form_design`` is its one
 reader and writer, and ``form_page`` draws with it.
 
+**The kit** (WF-3d, task 6093). Two more question types, and ``show_if`` of a
+question (``form_kit``). :func:`check_show_if` refuses a rule that cannot work,
+with 422 ``show_if_invalid``. :func:`check_kit` refuses a new one with 409
+``kit_off`` while the org is off ``CRM_FORM_KIT_ORGS``. A question with a rule
+fills no required CRM field and names no person, because it can be hidden.
+
 **The install check** (CRM-M10-UX-5, task 5015, migration 686). Each ``Form``
 answer carries ``seen_on``, the websites that loaded the form
 (``form_seen.shown``): the host, and never a page. It is no key of ``FormIn``
 and not in the history. A new link clears it. A list row carries
 ``seen_host``, the newest website. Both leave out a website that is not on the
 list of allowed sites now.
+
+**The draft of a live form** (WF-3c, task 6092, migration 713). While the org is
+on ``CRM_FORM_DRAFT_ORGS``, each ``Form`` answer carries ``pending``, the changes
+that wait for Update. ``form_versions.py`` holds the routes. A PATCH stays as it
+is: it changes the live form at once. A PATCH of a key that waits in ``pending``
+is 409 ``draft_pending``. A list row carries ``has_pending``.
 
 **Tenancy (R5).** The org is the bound session of the request, and the
 member is ``user.email``. No body key and no query names either. Each
@@ -170,15 +182,15 @@ import binascii
 import json
 import re
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, NamedTuple
 from urllib.parse import urlsplit
 
 from acb_auth import UserContext, get_current_user
 from acb_common import get_logger
 from acb_common.brand import branded
-from acb_common.studio_fields import validate_field_spec
+from acb_common.studio_fields import MAX_OPTION_CHARS, validate_field_spec
 from fastapi import Depends, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from gateway import form_targets, public_door
@@ -187,6 +199,7 @@ from gateway.routes.crm import (
     flags,
     form_consent,
     form_design,
+    form_kit,
     form_landing,
     form_mail,
     form_module,
@@ -251,6 +264,15 @@ class MapsTo(BaseModel):
     also: str | None = Field(default=None, max_length=120)
 
 
+class ShowIf(BaseModel):
+    """Show a question only when an earlier one holds one choice (WF-3d)."""
+
+    model_config = ConfigDict(extra="forbid", serialize_by_alias=True)
+
+    key: str = Field(min_length=1, max_length=64)
+    is_: str = Field(alias="is", min_length=1, max_length=MAX_OPTION_CHARS)
+
+
 class FormFieldIn(BaseModel):
     """One field of a form. ``placeholder`` and ``maps_to`` are form keys:
     they leave the spec before ``validate_field_spec`` reads it."""
@@ -259,11 +281,14 @@ class FormFieldIn(BaseModel):
 
     key: str = Field(max_length=64)
     label: str = Field(max_length=120)
-    type: Literal["text", "email", "phone", "textarea", "select", "checkbox", "number", "date"]
+    type: Literal["text", "email", "phone", "textarea", "select", "checkbox", "number", "date",
+                  "multiselect", "rating"]
     required: bool = False
     placeholder: str | None = Field(default=None, max_length=120)
     options: list[str] | None = None
     maps_to: MapsTo | None = None
+    #: WF-3d: the question shows only for this answer (``form_kit``).
+    show_if: ShowIf | None = None
 
 
 class OwnerMember(BaseModel):
@@ -462,6 +487,8 @@ def _field_out(stored: dict[str, Any]) -> dict[str, Any]:
         "options": stored.get("options"),
         "maps_to": stored.get("maps_to"),
     }
+    if stored.get("show_if"):  # WF-3d. A question with no rule keeps the keys of before.
+        out["show_if"] = stored["show_if"]
     return out
 
 
@@ -511,8 +538,64 @@ def form_out(row: Any, org_name: str | None = None) -> dict[str, Any]:
 
 async def _out(db: Any, row: Any) -> dict[str, Any]:
     """:func:`form_out` with ``consent_wording``, read in the session of the
-    request. The org is the bound tenant, never a value of the request."""
-    return form_out(row, await form_consent.org_name(db, current_tenant()))
+    request. The org is the bound tenant, never a value of the request. While
+    the org is on ``CRM_FORM_DRAFT_ORGS`` (WF-3c), the answer also carries
+    ``pending``, the changes of a live form that wait for Update, or null, with
+    ``pending_by`` and ``pending_at``, the last save of them."""
+    org = current_tenant()
+    out = form_out(row, await form_consent.org_name(db, org))
+    if flags.form_draft_allowed(org):
+        held = await draft_of(db, str(row.id))
+        out["pending"] = held.values or None
+        out["pending_by"] = held.by if held.values else None
+        out["pending_at"] = held.at if held.values else None
+    return out
+
+
+#: The changes of a live form that wait for Update (WF-3c, migration 713). A read of
+#: its own, so an org off ``CRM_FORM_DRAFT_ORGS`` gets the statements of before.
+_PENDING_SQL = ("SELECT pending, pending_base, pending_by, pending_at FROM crm_forms "
+                "WHERE id = CAST(:id AS uuid)")
+#: The forms of one page of the list that hold such changes.
+_HAS_PENDING_SQL = ("SELECT id FROM crm_forms WHERE id = ANY(CAST(:ids AS uuid[])) "
+                    "AND pending IS NOT NULL")
+
+DRAFT_PENDING_TEXT = ("This form has changes that are not published. "
+                      "Publish or discard them first.")
+
+
+class Draft(NamedTuple):
+    """The changes of a live form that wait for Update. *values* is empty with no
+    change. *base* holds the live value of each key when it went into the draft."""
+
+    values: dict[str, Any]
+    base: dict[str, Any]
+    by: str | None
+    at: str | None
+
+
+async def draft_of(db: Any, form_id: str) -> Draft:
+    """The changes that wait for Update. The public door never reads them, and
+    ``form_versions`` is the one writer."""
+    row = (await db.execute(text(_PENDING_SQL), {"id": form_id})).first()
+    values, base = (_json(row.pending), _json(row.pending_base)) if row is not None else (None, None)
+    return Draft(values if isinstance(values, dict) else {}, base if isinstance(base, dict) else {},
+                 getattr(row, "pending_by", None), _iso(getattr(row, "pending_at", None)))
+
+
+async def refuse_pending(db: Any, form_id: str, sent: Mapping[str, Any] | None = None,
+                         live: Mapping[str, Any] | None = None) -> None:
+    """409 ``draft_pending`` while a live form keeps changes that nobody published
+    (WF-3c). With *sent*, the keys of a PATCH, only for a key that waits and that
+    the PATCH changes: *live* holds the values of now. Else the later Update would
+    take the change of the PATCH back. An org off the flag reads nothing."""
+    if not flags.form_draft_allowed(current_tenant()):
+        return
+    held = (await draft_of(db, form_id)).values
+    if sent is not None:
+        held = {k: v for k, v in held.items() if k in sent and sent[k] != (live or {}).get(k)}
+    if held:
+        raise _refused("draft_pending", DRAFT_PENDING_TEXT, status=409, keys=list(held))
 
 
 #: The keys of a form that a Change history row holds (CRM-M10-UX-7a). Never
@@ -540,7 +623,9 @@ def history_values(row: Any) -> dict[str, Any]:
               if key not in ("fields", "confirmation_mail", "landing")}
     # A record of what the row holds, so it names a page with the flag off too.
     values["landing"] = form_landing.landing_out(getattr(row, "landing", None))
-    values["fields"] = [{key: f.get(key) for key in HISTORY_FIELD_KEYS} for f in out["fields"]]
+    values["fields"] = [{**{key: f.get(key) for key in HISTORY_FIELD_KEYS},
+                         **({"show_if": f["show_if"]} if f.get("show_if") else {})}
+                        for f in out["fields"]]
     mail = form_mail.stored_block(getattr(row, "confirmation_mail", None))
     values["confirmation_mail"] = None if mail is None else {
         **(form_mail.input_of(mail) or {}),
@@ -636,6 +721,8 @@ def stored_field(field: FormFieldIn) -> dict[str, Any]:
     """One field as ``crm_forms.fields`` stores it."""
     return {
         **field_spec(field),
+        # With no rule, the keys of before.
+        **({"show_if": field.show_if.model_dump()} if field.show_if else {}),
         "placeholder": field.placeholder,
         "options": field.options,
         # With no ``also``, the two keys of before.
@@ -835,6 +922,7 @@ async def check_form(db: Any, body: FormIn, member: str) -> dict[str, Any]:
     if problems:
         raise _refused("invalid_field_spec", "A field of this form is not valid.", problems=problems)
     await check_mappings(db, target, body.fields)
+    check_show_if(body)
     await check_pipelines(db, body)
     routing = await check_routing(db, body)
     rule = body.owner_rule.model_dump() if body.owner_rule else {"kind": "member", "email": member}
@@ -861,6 +949,36 @@ async def check_form(db: Any, body: FormIn, member: str) -> dict[str, Any]:
         "design": json.dumps(form_design.stored_design(body.design)),
         "routing": json.dumps(routing) if routing is not None else None,
     }
+
+
+def check_show_if(body: FormIn) -> None:
+    """Each rule of "show only if" works (``form_kit.problem``). The question
+    that picks the pipeline always shows (WF-2b), so it takes no rule."""
+    fields = [stored_field(f) for f in body.fields]
+    for index, field in enumerate(body.fields):
+        if field.show_if is None:
+            continue
+        why = form_kit.problem(fields, index)
+        if why is None and body.routing is not None and body.routing.field_key == field.key:
+            why = "it picks the pipeline, so it must always show."
+        if why is not None:
+            raise _refused("show_if_invalid", f"'{field.label}' cannot wait for an answer: {why}",
+                           field=index)
+
+
+def check_kit(body: FormIn, row: Any = None) -> None:
+    """While the org is off ``CRM_FORM_KIT_ORGS``, a save adds no question of
+    the kit and no rule: 409 ``kit_off`` (WF-3d). One that the stored form *row*
+    holds already may stay, so a flip back never blocks a save."""
+    if flags.form_kit_allowed(current_tenant()):
+        return
+    held = {str(f.get("key")): f for f in _json(getattr(row, "fields", None)) or []}
+    for field in (stored_field(f) for f in body.fields):
+        old = held.get(field["key"], {})
+        if ((form_kit.kind_of(field) in form_kit.TYPES and old.get("type") != field["type"])
+                or (field.get("show_if") and field["show_if"] != old.get("show_if"))):
+            raise _refused("kit_off", "Choose many, ratings and \"show only if\" are off for your "
+                           "company.", status=409)
 
 
 async def landing_value(db: Any, body: FormIn, row: Any = None, *, sent: bool = True,
@@ -898,7 +1016,9 @@ def _privacy_contact_required() -> HTTPException:
 def required_unmapped(target_fields: dict[str, form_targets.TargetField],
                       fields: list[FormFieldIn]) -> list[form_targets.TargetField]:
     """Each required field of the target that no required form field fills (FX-1)."""
-    filled = {f.maps_to.field_key for f in fields if f.required and f.maps_to is not None}
+    # WF-3d: a question with a rule can be hidden, so it fills nothing for sure.
+    filled = {f.maps_to.field_key for f in fields
+              if f.required and f.maps_to is not None and f.show_if is None}
     return [tf for key, tf in target_fields.items() if tf.required and key not in filled]
 
 
@@ -974,7 +1094,8 @@ def _not_mailbox_owner() -> HTTPException:
 def names_the_person(target: form_targets.FormTarget, fields: list[FormFieldIn]) -> bool:
     """A required form field maps to a ``name_keys`` field of the target, so
     each post names the person (S3 publish rule)."""
-    return any(f.required and f.maps_to is not None and f.maps_to.field_key in target.name_keys
+    return any(f.required and f.show_if is None and f.maps_to is not None
+               and f.maps_to.field_key in target.name_keys
                for f in fields)
 
 
@@ -1259,16 +1380,25 @@ async def list_forms(
             "status": status, "after_at": after_at, "after_id": after_id,
             "limit": PAGE_SIZE + 1,
         })).fetchall()
-    page = rows[:PAGE_SIZE]
+        page = rows[:PAGE_SIZE]
+        drafts = flags.form_draft_allowed(current_tenant())
+        waits = {str(r.id) for r in (await db.execute(text(_HAS_PENDING_SQL), {
+            "ids": [str(r.id) for r in page]})).fetchall()} if drafts and page else set()
     items = [{
         "id": str(r.id), "name": r.name, "target": r.target, "status": r.status,
         "submissions_7d": int(r.submissions_7d), "submissions_total": int(r.submissions_total),
         "updated_at": _iso(r.updated_at),
         "seen_host": next((s["host"] for s in form_seen.shown(r.seen_on, r.allowed_origins)), None),
+        **({"has_pending": str(r.id) in waits} if drafts else {}),
     } for r in page]
     more = len(rows) > PAGE_SIZE
     return {"items": items,
             "next_cursor": encode_cursor(page[-1].updated_at, page[-1].id) if more else None}
+
+
+def _no_kit(out: dict[str, Any]) -> dict[str, Any]:
+    """A target field with no type of the kit, for an org off its flag (WF-3d)."""
+    return {**out, "types": [t for t in out["types"] if t not in form_kit.TYPES]}
 
 
 @router.get("/forms/targets", dependencies=_GATE)
@@ -1276,10 +1406,11 @@ async def list_targets(user: UserContext = Depends(get_current_user)) -> dict[st
     """Each form target, with the fields that a form field may map to."""
     items: list[dict[str, Any]] = []
     async with _tenant_session() as db:
+        kit = flags.form_kit_allowed(current_tenant())
         for target in await form_targets.org_targets(db):
             fields = await target.fields(db)
             items.append({"target_id": target.target_id, "label": target.label,
-                          "fields": [f.out() for f in fields]})
+                          "fields": [f.out() if kit else _no_kit(f.out()) for f in fields]})
     return {"items": items}
 
 
@@ -1294,6 +1425,7 @@ async def create_form(request: Request, user: UserContext = Depends(get_current_
         raise _bad_body(exc) from None
     async with _tenant_session() as db:
         await _refuse_mirror(db)
+        check_kit(body)
         values = await check_form(db, body, member)
         values["landing"] = await landing_value(db, body)
         values["confirmation_mail"] = await check_mail(db, user, body.confirmation_mail, None)
@@ -1365,8 +1497,9 @@ def refuse_stale(row: Any, version: int) -> None:
 
 async def save_change(db: Any, user: UserContext, via: str, row: Any,
                       sent: dict[str, Any]) -> Any:
-    """The ONE write of a change of a form: the PATCH, and the module that a
-    form makes (``form_new_module.py``, WF-2d). *row* is the form ``FOR UPDATE``,
+    """The ONE write of a change of a form: the PATCH, the module that a
+    form makes (``form_new_module.py``, WF-2d) and the Update of a live form
+    (``form_versions.py``, WF-3c). *row* is the form ``FOR UPDATE``,
     and the caller checked the admin rule and the version. *sent* holds the
     keys that change. Returns the new row.
 
@@ -1382,6 +1515,7 @@ async def save_change(db: Any, user: UserContext, via: str, row: Any,
         body = FormIn.model_validate({**_form_in_of(row), **sent})
     except ValidationError as exc:
         raise _bad_body(exc) from None
+    check_kit(body, row)
     moved = moved_keys(body, _form_in_of(row))
     if moved:
         await _check_move(db, row, user)
@@ -1434,6 +1568,7 @@ async def patch_form(form_id: str, request: Request,
         if row.status != "draft":
             _require_admin(user)
         refuse_stale(row, version)
+        await refuse_pending(db, fid, sent, _form_in_of(row))
         updated = await save_change(db, user, via, row, sent)
         return await _out(db, updated)
 

@@ -10,10 +10,14 @@
 
 import type { CrmOwner } from "../filterBar";
 import type { DealPipeline } from "../types";
+import type { FormVersion, FormVersionFull } from "./drafts";
 import type { FormModuleIn } from "./moduleFromForm";
 
 /** What a visitor types into one input. */
-export type FormFieldType = "text" | "email" | "phone" | "textarea" | "select" | "checkbox" | "number" | "date";
+export type FormFieldType = "text" | "email" | "phone" | "textarea" | "select" | "checkbox" | "number" | "date" | "multiselect" | "rating";
+
+/** WF-3d: a question shows only when the earlier question `key` holds the choice `is`. */
+export type ShowIf = { key: string; is: string };
 
 /** Where the answer of a field goes: a field of a registered target. */
 export type FieldMapping = {
@@ -31,10 +35,12 @@ export type FormField = {
   type: FormFieldType;
   required: boolean;
   placeholder?: string | null;
-  /** For `select`: the choices, in order. */
+  /** For `select` and `multiselect`: the choices, in order. */
   options?: string[] | null;
   /** Null: the answer stays on the submission and goes to no CRM field. */
   maps_to: FieldMapping | null;
+  /** WF-3d (`kit.ts`). Absent: it always shows. */
+  show_if?: ShowIf | null;
 };
 
 export type OwnerRule =
@@ -152,6 +158,13 @@ export type Form = FormIn & {
   consent_wording?: ConsentWording | null;
   /** Null while the form has no mail block. */
   confirmation_mail_approval?: MailApproval | null;
+  /**
+   * WF-3c: the changes of a live form that no visitor sees yet, by key. Absent while the org is off
+   * `CRM_FORM_DRAFT_ORGS`. Null: none. `pending_by` and `pending_at` are the last save of them.
+   */
+  pending?: Partial<FormIn> | null;
+  pending_by?: string | null;
+  pending_at?: string | null;
   id: string;
   status: FormStatus;
   version: number;
@@ -173,6 +186,8 @@ export type FormSummary = {
   submissions_total?: number;
   /** The website that loaded the form last. Outside data. */
   seen_host?: string | null;
+  /** WF-3c: changes wait for Update. Absent while the org is off `CRM_FORM_DRAFT_ORGS`. */
+  has_pending?: boolean;
   updated_at: string;
 };
 
@@ -230,7 +245,7 @@ export type SubmissionPage = { items: Submission[]; next_cursor: string | null; 
 export type Retried = Pick<Submission, "id" | "outcome" | "record">;
 
 /** The body of `POST /crm/forms/{id}/test`. */
-export type FormTestBody = { fields: Record<string, unknown>; marketing?: true };
+export type FormTestBody = { fields: Record<string, unknown>; marketing?: true; draft?: true };
 
 /** The answer of `POST /crm/forms/{id}/test` (`routes/crm/form_test.py`). Nothing was saved. */
 export type FormTestResult = {
@@ -274,6 +289,17 @@ export interface FormsApi {
   update(id: string, input: FormIn, version: number): Promise<Form>;
   /** Publish or resume the version that the member saw. A newer one answers 409 `version_conflict`. */
   publish(id: string, version: number): Promise<Form>;
+  /** Keep changes of a live form that no visitor sees (WF-3c). `keys` is the whole draft. */
+  /** `rebase` names the keys whose live change the member saw, and whose own value they keep. */
+  savePending(id: string, keys: Partial<FormIn>, version: number, rebase?: string[]): Promise<Form>;
+  /** Drop them. The live page does not change. */
+  dropPending(id: string, version: number): Promise<Form>;
+  /** Make them live. */
+  updateLive(id: string, version: number): Promise<Form>;
+  versions(id: string): Promise<{ items: FormVersion[] }>;
+  version(id: string, number: number): Promise<FormVersionFull>;
+  /** Put an old version in the draft. The live page does not change. */
+  restore(id: string, number: number, version: number): Promise<Form & { missing_pictures: string[]; left_out: string[] }>;
   pause(id: string): Promise<Form>;
   close(id: string): Promise<Form>;
   rotateToken(id: string): Promise<{ token: string }>;

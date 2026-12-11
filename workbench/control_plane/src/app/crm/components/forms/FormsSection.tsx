@@ -78,6 +78,7 @@ function rowOf(form: Form, old?: FormSummary): FormSummary {
     submissions_7d: old?.submissions_7d ?? 0,
     submissions_total: form.submissions_total,
     seen_host: form.seen_on?.[0]?.host ?? null,
+    ...("pending" in form ? { has_pending: !!form.pending } : {}),
   };
 }
 
@@ -87,6 +88,8 @@ export default function FormsSection({
   canMakeModule = false,
   studio = false,
   banners = false,
+  drafts = false,
+  kit = false,
   admin = false,
   memberEmail = null,
   view,
@@ -102,6 +105,10 @@ export default function FormsSection({
   studio?: boolean;
   /** `form_retry` of `GET /crm/mode`: the editor shows the banners of FX-7 to FX-11 (task 5567). */
   banners?: boolean;
+  /** `form_draft` of `GET /crm/mode`: a live form keeps its changes until Update (WF-3c). */
+  drafts?: boolean;
+  /** `form_kit` of `GET /crm/mode`: choose many, a rating and "show only if" (WF-3d). */
+  kit?: boolean;
   /** A CRM admin. Only an admin changes a form in use, so each other member reads "Ask a CRM admin". */
   admin?: boolean;
   /** The address of the member. A template and a copy use it as the privacy contact (WF-3a). */
@@ -517,6 +524,33 @@ export default function FormsSection({
             const out = adopt(await api.update(current.id, input, version));
             setContactFor(null);
             say("Form saved");
+            return out;
+          }}
+          drafts={drafts}
+          kit={kit}
+          canUpdate={admin}
+          onHistory={() => toast.dismiss("crm:forms")}
+          onSaveDraft={async (keys, version, rebase) => {
+            const out = adopt(await getFormsApi().savePending(view.form as string, keys, version, rebase));
+            setContactFor(null);
+            say(out.pending ? "Saved. Visitors do not see it yet." : "Saved. The form is the same as the live one.");
+            return out;
+          }}
+          onUpdate={async (version) => {
+            const out = adopt(await getFormsApi().updateLive(view.form as string, version));
+            say(out.status === "paused" ? "Form updated" : "Your changes are live");
+            return out;
+          }}
+          onDiscardDraft={async (version) => {
+            const out = adopt(await getFormsApi().dropPending(view.form as string, version));
+            say("Changes discarded");
+            return out;
+          }}
+          onRestore={async (number, version) => {
+            const out = await getFormsApi().restore(view.form as string, number, version);
+            const { missing_pictures: _m, left_out: _l, ...form } = out;
+            adopt(form as Form);
+            say("You went back. Visitors do not see it yet.");
             return out;
           }}
           onStatus={(action, version) =>

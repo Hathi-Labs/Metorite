@@ -9,7 +9,7 @@
 // its status and its code. `formsErrors.ts` turns them into words.
 
 import { invalidate } from "@/lib/dataCache";
-import { call, listLeadPipelines, listOwners, listPipelines } from "../api";
+import { call, CrmError, listLeadPipelines, listOwners, listPipelines } from "../api";
 import type {
   Form,
   FormEmbed,
@@ -27,6 +27,11 @@ import type {
 } from "./types";
 
 const at = (id: string) => `/forms/${encodeURIComponent(id)}`;
+/** A call of WF-3c. Its 404 is a form that is gone, or a company whose forms keep no draft now. */
+const draftCall = <T,>(path: string, init?: RequestInit) =>
+  call<T>(path, init).catch((e: unknown) => {
+    throw e instanceof CrmError && e.status === 404 ? new CrmError(e.message, 404, "drafts_off") : e;
+  });
 const post = <T,>(path: string) => call<T>(path, { method: "POST" });
 
 /** The server stores `textarea` as the `studio_fields` type `longText`. The UI says `textarea`. */
@@ -47,6 +52,14 @@ export function createFormsApi(): FormsApi {
     update: (id, input, version) =>
       call<Form>(at(id), { method: "PATCH", body: JSON.stringify({ ...input, version }) }),
     publish: (id, version) => call<Form>(`${at(id)}/publish`, { method: "POST", body: JSON.stringify({ version }) }),
+    // WF-3c: the draft and the old versions of a live form (`routes/crm/form_versions.py`).
+    savePending: (id, keys, version, rebase) =>
+      draftCall<Form>(`${at(id)}/pending`, { method: "PUT", body: JSON.stringify({ ...keys, version, ...(rebase ? { rebase } : {}) }) }),
+    dropPending: (id, version) => draftCall<Form>(`${at(id)}/pending?version=${version}`, { method: "DELETE" }),
+    updateLive: (id, version) => draftCall<Form>(`${at(id)}/update`, { method: "POST", body: JSON.stringify({ version }) }),
+    versions: (id) => draftCall(`${at(id)}/versions`),
+    version: (id, number) => draftCall(`${at(id)}/versions/${number}`),
+    restore: (id, number, version) => draftCall(`${at(id)}/versions/${number}/restore`, { method: "POST", body: JSON.stringify({ version }) }),
     pause: (id) => post<Form>(`${at(id)}/pause`),
     close: (id) => post<Form>(`${at(id)}/close`),
     rotateToken: (id) => post<{ token: string }>(`${at(id)}/rotate-token`),
