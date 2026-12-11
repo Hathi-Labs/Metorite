@@ -32,7 +32,6 @@ import type { ReactNode } from "react";
 
 import Icon from "@/components/Icon";
 import RailRow from "@/components/ui/RailRow";
-import { moveRailFocus } from "@/components/ui/RailRow";
 import { useViewMode } from "@/components/ViewModeProvider";
 import { arohLook } from "@/lib/brand";
 import {
@@ -41,6 +40,7 @@ import {
   settingsAreaBackRow,
   settingsAreaRowFor,
 } from "@/lib/shell/settingsArea";
+import { useRovingFocus } from "@/lib/shell/rovingFocus";
 import { useSettingsAreaGroups } from "@/lib/shell/useSettingsArea";
 
 export default function SettingsAreaFrame({ children }: { children: ReactNode }) {
@@ -53,10 +53,14 @@ function SettingsArea({ children }: { children: ReactNode }) {
   const router = useRouter();
   const { isMobile } = useViewMode();
   const groups = useSettingsAreaGroups();
-  const here = settingsAreaRowFor(
-    pathname,
-    groups.flatMap((g) => g.rows),
-  );
+  const rows = groups.flatMap((g) => g.rows);
+  const here = settingsAreaRowFor(pathname, rows);
+  // One Tab stop for the list (aroh_look.md §6a): the open row, or the first.
+  const rove = useRovingFocus({
+    count: rows.length,
+    preferred: here ? rows.findIndex((r) => r.href === here.href) : null,
+    selector: "[data-rail-row] > [data-rail-label]",
+  });
 
   if (isMobile) {
     return (
@@ -81,7 +85,8 @@ function SettingsArea({ children }: { children: ReactNode }) {
       <nav
         aria-label={SETTINGS_AREA_LABEL}
         className="flex w-56 shrink-0 flex-col overflow-y-auto border-r border-border bg-card p-2"
-        onKeyDown={moveRailFocus}
+        onKeyDown={rove.onKeyDown}
+        onFocus={rove.onFocus}
       >
         {groups.map((group) => (
           <div key={group.id} role="group" aria-label={group.label} className="flex flex-col gap-0.5 pb-2">
@@ -94,7 +99,10 @@ function SettingsArea({ children }: { children: ReactNode }) {
                 label={row.label}
                 selected={here?.href === row.href}
                 icon={<Icon name={row.icon} className="h-4 w-4 shrink-0" />}
-                buttonProps={{ "aria-current": here?.href === row.href ? "page" : undefined }}
+                buttonProps={{
+                  "aria-current": here?.href === row.href ? "page" : undefined,
+                  tabIndex: rove.tabIndexOf(rows.indexOf(row)),
+                }}
                 onSelect={() => router.push(row.href)}
               />
             ))}
