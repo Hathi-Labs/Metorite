@@ -163,6 +163,13 @@ _PRODUCTS = (
     "tool, and moves this row."
 )
 
+#: CRX-1a (task 2734): the dark modules that a company makes, behind
+#: CRM_MODULES_ORGS. A row with this reason has no chat tool yet.
+_OWN_MODULES = (
+    "CRX-1a: the dark modules that a company makes (crm_conversational.md "
+    "CRM-M10). The create and the add have chat tools (CRX-1b). The rename and "
+    "the delete of a record have none yet, and the slice that adds one moves the row."
+)
 CRM = App(
     id="crm",
     name="CRM",
