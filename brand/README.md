@@ -98,8 +98,9 @@ Rules for the slots:
 - Write the setting as `BRAND=aroh`, in lower case with no space. `brandKey`
   also reads `Aroh`, and the icon pack does not. With `BRAND=Aroh` the look
   is Aroh and the icons stay Lucide. Advisory: no test holds this line.
-- Only `lib/icons.tsx` names an icon library. A sandboxed frame draws Lucide
-  in each brand.
+- Only `lib/icons.tsx` names an icon library (rule 2 of
+  `lib/theme/conformance.test.ts`). A sandboxed frame draws Lucide in each
+  brand (`lib/iconPackFrames.test.ts`).
 - Only `lib/brand.ts` names the `data-brand` attribute in code. No component
   reads the `AROH_LOOK` mirror. The same test fails on both.
 - The classes of the look (`aroh-banner`, `aroh-card` and the others) sit in

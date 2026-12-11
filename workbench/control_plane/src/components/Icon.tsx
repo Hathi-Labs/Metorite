@@ -37,7 +37,8 @@ export type IconProps = {
   /**
    * The weight of the glyph in a pack that has weights (`aroh_look.md` §6):
    * `bold` is the default, `fill` marks the active item and a selected state,
-   * and `duotone` is for a glyph on a tile. A Metorite build ignores it.
+   * and `duotone` is for a glyph on a tile. A Metorite build ignores it, and
+   * so does a sandboxed frame (a Studio custom screen) in each brand.
    */
   weight?: IconWeight;
   /** SVG paint attributes some call sites set (e.g. a filled star). */
