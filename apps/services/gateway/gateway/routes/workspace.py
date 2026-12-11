@@ -2461,6 +2461,7 @@ async def upload_artifact(
                 detail=f"File '{safe_name}' too large "
                        f"({len(content)} bytes). Max is {_MAX_UPLOAD_BYTES}.",
             )
+        _refuse_legacy_office(ext, content)
         # WS-43d (§7.5 rule B): one exclusive create, with no link followed.
         rel_path = await asyncio.to_thread(_safe_upload, workspace, cat, safe_name, content)
         stat = await asyncio.to_thread(_safe_stat, workspace, rel_path)

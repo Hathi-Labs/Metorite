@@ -261,7 +261,6 @@ _DOC_PARTS = ("", "Footnotes", None, None, "Comments", "Endnotes", "Text boxes",
 _ROW_END = 0x1D
 #: ``sprmPFTtp`` with 1: the paragraph is the end of a table row.
 _TTP = b"\x17\x24\x01"
-#: A field: the code goes, the result stays. A pass takes the innermost ones.
 #: ``sprmCFRMarkDel``: the run is a deletion that Word still tracks.
 _MARK_DEL = 0x0800
 #: The size of the value of a property, by the top bits of its number. Type 6
@@ -274,6 +273,7 @@ _MAYBE_DELETED = (
     "(This document can hold words that were deleted with Track Changes. I cannot "
     "tell which ones, so check each important word in Word.)"
 )
+#: A field: the code goes, the result stays. A pass takes the innermost ones.
 _FIELD = re.compile("\x13[^\x13\x14\x15]*(?:\x14([^\x13\x14\x15]*))?\x15")
 _DOC_CHARS = {0x07: "\t", _ROW_END: "\n", 0x0B: "\n", 0x0C: "\n", 0x0D: "\n",
               0x1E: "-", 0x1F: None, 0xFFFC: None}

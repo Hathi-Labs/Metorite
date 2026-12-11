@@ -1469,23 +1469,36 @@ async def _upsert_message(
     await upsert_message(db, account_id, msg, reclaim=reclaim, **marked)
 
 
+#: Task 5779, the read guard: two rows of a mail with one name, size, type and
+#: this key are copies, and the oldest shows. IMAP and Outlook keep each row:
+#: their key holds. In a Gmail mailbox a sync once left copies, and at most one
+#: of them has a part id. Two part ids are two files, an inline one and an
+#: attached one, so both show (task 6040). A draft can move a file to another
+#: part, so its rows stay copies.
+_ATTACHMENT_COPY = (
+    "CASE WHEN ac.provider <> 'gmail' THEN ea.id::text"
+    " WHEN LOWER(COALESCE(em.folder, '')) IN ('drafts', 'draft') THEN NULL"
+    " ELSE COALESCE(ea.provider_part_id, (SELECT MIN(c.provider_part_id)"
+    "  FROM email_attachments c WHERE c.message_id = ea.message_id"
+    "  AND c.filename = ea.filename AND c.size_bytes IS NOT DISTINCT FROM ea.size_bytes"
+    "  AND c.mime_type IS NOT DISTINCT FROM ea.mime_type)) END")
+
+
 async def _fetch_attachments(db: Any, message_id: str) -> list[AttachmentModel]:
     """Fetch attachment metadata for a message."""
     result = await db.execute(
         text(
-            # Task 5779, the read guard: in a Gmail mailbox, one row for each
-            # (filename, size, type), the oldest, so a copy that a sync left
-            # shows once. IMAP and Outlook keep each row: their key holds.
+            # Task 5779, the read guard (``_ATTACHMENT_COPY``).
             "SELECT * FROM ("
             " SELECT DISTINCT ON (ea.filename, ea.size_bytes, ea.mime_type,"
-            "  CASE WHEN ac.provider = 'gmail' THEN NULL ELSE ea.id END)"
+            f"  {_ATTACHMENT_COPY})"
             "  ea.id, ea.filename, ea.mime_type, ea.size_bytes, ea.download_url"
             " FROM email_attachments ea"
             " JOIN email_messages em ON em.id = ea.message_id"
             " JOIN email_accounts ac ON ac.id = em.account_id"
             " WHERE ea.message_id = :mid"
             " ORDER BY ea.filename, ea.size_bytes, ea.mime_type,"
-            "  CASE WHEN ac.provider = 'gmail' THEN NULL ELSE ea.id END,"
+            f"  {_ATTACHMENT_COPY},"
             "  ea.created_at ASC NULLS LAST, ea.id"
             ") a ORDER BY filename"
         ),
@@ -1521,14 +1534,14 @@ async def _fetch_attachments_batch(
             # Task 5779, the read guard, as in _fetch_attachments.
             "SELECT * FROM ("
             " SELECT DISTINCT ON (ea.message_id, ea.filename, ea.size_bytes,"
-            "  ea.mime_type, CASE WHEN ac.provider = 'gmail' THEN NULL ELSE ea.id END)"
+            f"  ea.mime_type, {_ATTACHMENT_COPY})"
             "  ea.message_id, ea.id, ea.filename, ea.mime_type, ea.size_bytes"
             " FROM email_attachments ea"
             " JOIN email_messages em ON em.id = ea.message_id"
             " JOIN email_accounts ac ON ac.id = em.account_id"
             " WHERE ea.message_id::text = ANY(:mids)"
             " ORDER BY ea.message_id, ea.filename, ea.size_bytes, ea.mime_type,"
-            "  CASE WHEN ac.provider = 'gmail' THEN NULL ELSE ea.id END,"
+            f"  {_ATTACHMENT_COPY},"
             "  ea.created_at ASC NULLS LAST, ea.id"
             ") a ORDER BY message_id, filename"
         ),

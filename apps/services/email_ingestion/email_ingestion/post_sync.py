@@ -54,6 +54,9 @@ class PostSyncHooks:
     # a quiet mailbox drains its backlog. The hook reads its flag before it
     # opens a session, so with EMAIL_INSIGHTS off it costs nothing.
     extract_insights: PostSyncHook | None = None
+    # Task 6040: one share of the inline files of old IMAP mail. Last in a
+    # cycle, and its time comes off the wait, so no sync starts later for it.
+    fill_old_mail: PostSyncHook | None = None
     send_digest: PostSyncHook | None = None
     send_follow_up_reminders: PostSyncHook | None = None
     # Subscription/watch upkeep:

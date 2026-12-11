@@ -44,6 +44,7 @@ from __future__ import annotations
 import ast
 import io
 import re
+import types
 import time
 import tracemalloc
 import zipfile
@@ -274,8 +275,9 @@ class TestTheKinds:
         assert at.READ_SUFFIXES <= workspace._ALLOWED_EXTENSIONS
 
     @pytest.mark.parametrize("suffix", [".doc", ".xls", ".ppt", ".XLS"])
+    @pytest.mark.parametrize("route", ["chat", "agent"])
     async def test_the_upload_route_looks_into_an_older_office_file(
-        self, monkeypatch, tmp_path, suffix,
+        self, monkeypatch, tmp_path, suffix, route,
     ) -> None:
         """Task 6040. An old Office file uploads, and an export with such a name.
         A file of another binary kind is refused at once, with a next step."""
@@ -291,9 +293,14 @@ class TestTheKinds:
         monkeypatch.setattr(workspace, "_mirror_gateway_write", _nothing)
         monkeypatch.setattr(workspace, "_get_workspace_path", lambda *_a: tmp_path)
         monkeypatch.setattr(workspace, "_refuse_shared_clone_write", lambda _w: None)
+        monkeypatch.setattr(workspace, "_member_agent_workspace", lambda *_a: tmp_path)
         member = SimpleNamespace(email="a@b.test", organization_id=None)
 
         async def _upload(name: str, data: bytes):
+            if route == "agent":
+                return await workspace.upload_artifact(
+                    [UploadFile(io.BytesIO(data), filename=name)], "email-assistant",
+                    "agent-data", member)
             return await workspace.upload_files(
                 "thread-1", [UploadFile(io.BytesIO(data), filename=name)], member)
 
@@ -305,6 +312,8 @@ class TestTheKinds:
         assert (err.value.status_code, err.value.detail) == (
             400, at.unsupported_sentence(suffix))
         assert not list(tmp_path.rglob("old*"))
+        # A new kind passes, and a file of it with a wrong start is for the reader.
+        assert await _upload("new.docx", at._OLE_MAGIC)
 
     def test_the_finance_job_reads_no_spreadsheet_kind(self) -> None:
         from gateway.routes.email.automation import insights_extract as x
