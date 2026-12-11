@@ -27,6 +27,7 @@ import ast
 import asyncio
 import json
 import os
+import re
 import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -231,7 +232,7 @@ async def test_the_edge_names_the_refusal_of_a_dead_token_not_live(door) -> None
 
 
 @pytest.mark.parametrize(("name", "value"), [
-    ("agent_access_orgs", OTHER_ORG), ("agent_box_tokens_enabled", False),
+    ("agent_access_orgs", OTHER_ORG),
     ("agent_box_health_orgs", OTHER_ORG), ("agent_box_health_orgs", ""),
     ("agent_resource", "https://other.example/mcp")])
 async def test_an_organization_that_the_edge_does_not_serve_gets_no_revoked(
@@ -239,6 +240,16 @@ async def test_an_organization_that_the_edge_does_not_serve_gets_no_revoked(
     monkeypatch.setattr(get_settings(), name, value)
     r = await call(DEAD)
     assert r.status_code == 401 and r.json() == PLAIN
+
+
+async def test_the_box_flag_off_hides_no_revoke(door, monkeypatch) -> None:
+    """A leak: the admin turns the flag off, then revokes all box tokens."""
+    monkeypatch.setattr(get_settings(), "agent_box_tokens_enabled", False)
+    r = await call(DEAD)
+    assert r.status_code == 401 and r.json() == REVOKED
+    r = await call()
+    assert r.status_code == 401 and r.json() == PLAIN
+    assert door.read_again == [DEAD] and door.sent == []
 
 
 @pytest.mark.parametrize(("error", "status", "body"), [
@@ -266,6 +277,7 @@ _PERSON_WRITERS = {
     ("routes/agent_access.py", "revoke_all_box_tokens", "REVOKE_FLAG_OFF"),
     ("routes/integrations_agents.py", "revoke_org_agent_connection", "REVOKE_ADMIN"),
 }
+_STORE = REPO / "packages/acb_auth/acb_auth/agent_tokens.py"
 _PERSON_ROUTES = {function for _, function, _ in _PERSON_WRITERS}
 _STORE_WRITERS = {"_revoke_in", "revoke_connection", "revoke_connection_scoped",
                   "revoke_box_connections"}
@@ -286,7 +298,18 @@ def _called(node: ast.Call) -> str:
 
 def test_only_a_person_writes_a_reason_that_stops_jobs() -> None:
     """Each reason of C3 has one writer: the route of a person. A job, a
-    release or a script that writes one would stop the work of a machine."""
+    release or a script that writes one would stop the work of a machine.
+
+    It sees Python of ``apps``, ``packages`` and ``scripts``, and the SQL of
+    ``infra/postgres``. It does NOT see an HTTP call to one of the routes, a
+    reason that arrives in a variable, SQL that two files build, a module
+    name that is copied to another name, a ``getattr``, or a hand edit of
+    the database.
+    """
+    for path in [*_sources(), *(REPO / "infra" / "postgres").rglob("*.sql")]:
+        source = path.read_text(encoding="utf-8-sig")
+        assert path == _STORE or "revoked_reason" not in source or not re.search(
+            r"UPDATE\s+(ONLY\s+)?(public\.)?agent_connection\b", source, re.IGNORECASE), path
     writers: set[tuple[str, str, str]] = set()
     for path in _sources():
         source = path.read_text(encoding="utf-8-sig")
@@ -296,19 +319,23 @@ def test_only_a_person_writes_a_reason_that_stops_jobs() -> None:
             continue
         tree = ast.parse(source)
         rel = path.relative_to(REPO).as_posix()
-        store = path.name == "agent_tokens.py"
+        store = path == _STORE
         for function in ast.walk(tree):
             if not isinstance(function, ast.FunctionDef | ast.AsyncFunctionDef):
                 continue
             for node in ast.walk(function):
                 if (isinstance(node, ast.Attribute) and node.attr in _STOP_NAMES
-                        and getattr(node.value, "id", "") == "agent_tokens"):
+                        and "agent_tokens" in (getattr(node.value, "id", ""),
+                                               getattr(node.value, "attr", ""))):
                     writers.add((rel.split("gateway/gateway/")[-1], function.name, node.attr))
                 assert not (store and isinstance(node, ast.Name)
                             and node.id in _STOP_NAMES), f"{rel}:{node.lineno}"
         for node in ast.walk(tree):
             if isinstance(node, ast.ImportFrom) and (node.module or "").endswith("agent_tokens"):
-                assert not {a.name for a in node.names} & _STOP_NAMES, rel
+                assert not {a.name for a in node.names} & {*_STOP_NAMES, "*"}, rel
+            if isinstance(node, ast.Import | ast.ImportFrom):
+                assert not [a for a in node.names if a.name.endswith("agent_tokens")
+                            and a.asname not in (None, "agent_tokens")], f"{rel} alias"
             if not isinstance(node, ast.Call):
                 continue
             assert _called(node) not in _PERSON_ROUTES, f"{rel}:{node.lineno} calls the route"
@@ -389,7 +416,8 @@ async def test_a_slow_body_is_408(door, monkeypatch) -> None:
     ((429, {"detail": "secret text"}, {}), 429, {"error": "rate_limited"}, None),
     ((500, {"detail": "secret text"}, {}), 503, BUSY, "2"),
     ((503, {"detail": "secret text"}, {"Retry-After": "9"}), 503, BUSY, "9"),
-    ((400, {"detail": "secret text"}, {}), 503, BUSY, "2"),
+    ((400, {"detail": "secret text"}, {}), 400, {"error": "invalid_request"}, None),
+    ((418, {"detail": "secret text"}, {}), 503, BUSY, "2"),
     ((302, {}, {"Location": "http://x.test"}), 503, BUSY, "2"),
     ((201, GOOD, {}), 503, BUSY, "2"),
     ((200, {"start": [], "stop": []}, {}), 503, BUSY, "2"),

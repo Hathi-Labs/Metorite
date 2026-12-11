@@ -22,6 +22,10 @@ a pass.
   ``test_a_dead_token_of_a_live_connection_is_plain``.
 * M3. ``T`` ``_BOX_REVOKED_BY_PERSON_SQL`` drops the scope.
   ``test_a_box_that_is_no_runner_is_plain``.
+* M4. ``T`` ``_ANY_ACCESS_TOKEN_SQL`` drops the kind.
+  ``test_a_token_of_another_kind_is_plain``.
+* M5. ``T`` ``_BOX_REVOKED_BY_PERSON_SQL`` drops the credential.
+  ``test_a_connection_that_is_no_box_is_plain``.
 """
 
 from __future__ import annotations
@@ -235,6 +239,16 @@ class TestRevoked:
         assert await door(fw, raw) == REVOKED
         assert (await door(fw, fw.tok["seat_a"]))[0] == 200
 
+    async def test_the_box_flag_off_hides_no_revoke(self, fw, monkeypatch) -> None:  # noqa: F811
+        """A leak: the admin turns the flag off, then revokes all."""
+        cid, raw = fresh(fw, seeder=fw.o, member=OWNER_C)
+        monkeypatch.setattr(get_settings(), "agent_box_tokens_enabled", False)
+        assert await door(fw, raw) == PLAIN
+        assert cid in await _in_scope(fw, lambda: agent_tokens.revoke_box_connections(
+            fw.org_c, reason=agent_tokens.REVOKE_FLAG_OFF))
+        assert await door(fw, raw) == REVOKED
+        assert await door(fw, fw.tok["seat_a"]) == PLAIN
+
     async def test_each_token_of_a_revoked_connection_says_revoked(self, fw) -> None:  # noqa: F811
         cid, old = fresh(fw)
         new = await _rotate(fw, cid, now=False)
@@ -333,13 +347,27 @@ class TestNeverRevoked:
                  " WHERE connection_id = CAST(:c AS uuid)", c=cid)
         assert await door(fw, raw) == PLAIN
 
-    @pytest.mark.parametrize(("name", "value"), [
-        ("agent_access_orgs", "00000000-0000-0000-0000-000000000001"),
-        ("agent_box_tokens_enabled", False)])
-    async def test_a_flag_off_is_plain(self, fw, monkeypatch, name, value) -> None:  # noqa: F811
+    async def test_a_token_of_another_kind_is_plain(self, fw) -> None:  # noqa: F811
+        """Only an access token speaks for a machine (C3)."""
         cid, raw = fresh(fw)
         await by_member(fw, cid)
-        monkeypatch.setattr(get_settings(), name, value)
+        _sql(fw, "UPDATE agent_token SET kind = 'refresh'"
+                 " WHERE connection_id = CAST(:c AS uuid)", c=cid)
+        assert await door(fw, raw) == PLAIN
+
+    async def test_a_connection_that_is_no_box_is_plain(self, fw) -> None:  # noqa: F811
+        """The row names ``box:runner``, and it is not a box (C3)."""
+        cid, raw = fresh(fw)
+        await by_member(fw, cid)
+        _sql(fw, "UPDATE agent_connection SET credential = 'oauth'"
+                 " WHERE id = CAST(:c AS uuid)", c=cid)
+        assert await door(fw, raw) == PLAIN
+
+    async def test_the_access_list_off_is_plain(self, fw, monkeypatch) -> None:  # noqa: F811
+        cid, raw = fresh(fw)
+        await by_member(fw, cid)
+        monkeypatch.setattr(get_settings(), "agent_access_orgs",
+                            "00000000-0000-0000-0000-000000000001")
         assert await door(fw, raw) == PLAIN
         assert await door(fw, fw.tok["seat_a"]) == PLAIN
 

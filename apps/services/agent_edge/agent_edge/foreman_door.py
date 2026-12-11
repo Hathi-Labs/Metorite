@@ -74,9 +74,10 @@ async def _person_revoked(raw: str | None) -> bool:
     """True only when a person revoked the box connection of *raw* (C3).
 
     An outage of the database raises 503. Any other error is False, so an
-    error never stops a job. The flags and the audience count as they do for
-    a live token: an organization that the edge does not serve gets no
-    ``revoked``.
+    error never stops a job. An organization that the edge does not serve, or
+    a token of another audience, gets no ``revoked``. ⚠️ The box-token flag
+    does not count: after a leak an admin turns it off and then revokes all
+    box tokens, and that press must stop the machines.
     """
     if raw is None or not raw.startswith(agent_tokens.BOX_TOKEN_PREFIX):
         return False
@@ -92,7 +93,6 @@ async def _person_revoked(raw: str | None) -> bool:
     if (found is None
             or found.resource != agent_oauth.resource()
             or not agent_oauth.org_allowed(found.organization_id)
-            or not agent_oauth.box_tokens_enabled()
             or not agent_oauth.box_health_allowed(found.organization_id)):
         return False
     _log.info("agent_edge.foreman_revoked", connection_id=found.connection_id)
@@ -163,8 +163,9 @@ def _mapped(answer: Answer) -> Response:
         return _answer({"error": only if code == only else "not_allowed"}, 403)
     elif status == 404:
         return _not_found()
-    elif status == 422:
-        return _answer({"error": "invalid_request"}, 422)
+    elif status in (400, 422):
+        # Never a 503: a Foreman would send the same bad body for ever.
+        return _answer({"error": "invalid_request"}, status)
     elif status == 429:
         return _answer({"error": "rate_limited"}, 429, answer.retry_after)
     return _answer({"error": UNAVAILABLE}, 503,
