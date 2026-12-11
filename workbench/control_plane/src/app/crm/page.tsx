@@ -82,6 +82,7 @@ import Reports from "./components/Reports";
 import RecordSheet from "./components/RecordSheet";
 import ModuleList from "./components/ModuleList";
 import ModuleRecordSheet from "./components/ModuleRecordSheet";
+import BulkDialog, { BulkBar } from "./components/BulkEdit";
 import ImportCard from "./components/ImportCard";
 import ValueGroupsCard from "./components/ValueGroupsCard";
 import { LEAD_SOURCE, leadSourceFilters, withLeadSource } from "./lib/valueGroups";
@@ -94,6 +95,7 @@ import type { FieldDef } from "./lib/fields";
 import { isOwn, makeModuleOffered } from "./lib/ownModules";
 import { moduleLabel, type ModuleLink } from "./lib/modules";
 import { openModuleRecord, selectModule } from "./lib/urlState";
+import { NO_PICK, isPicked, pickScreen, togglePick, type Picked } from "./lib/bulkEdit";
 import { useCoreStates, useModules, useOverlays, useSourceLabels } from "./lib/useCrmMode";
 import { SlotSuggestionArea, useSuggestions } from "./components/Suggestions";
 import OpenQuestionsCard, { useQuestions } from "./components/OpenQuestions";
@@ -134,7 +136,7 @@ import { groupsClosed, shownLanes } from "./lib/boardShape";
 import { useBoardShape } from "./lib/useBoardShape";
 import { readCardSort, writeCardSort, type CardSort } from "./lib/nextActivity";
 import { chatScope } from "@/lib/sessions";
-import { chipsFor } from "./lib/filters";
+import { chipsFor, exportQuery, queryString } from "./lib/filters";
 import { pickable, readColumns } from "./lib/fields";
 import { pruneFilters } from "./lib/filterBar";
 import {
@@ -188,6 +190,7 @@ import {
 } from "./lib/urlState";
 import {
   invalidateCrmMode,
+  useBulkFlag,
   useCrmMode,
   useFieldDefs,
   useFieldLayout,
@@ -290,6 +293,10 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   const funnelFlag = useFunnelFlag(ctx.mode === "native");
   // CRX 6a (task 2735): the import of a file, for an admin of a Native CRM.
   const importFlag = useImportFlag(ctx.mode === "native") && ctx.isAdmin;
+  // CRX 6c (task 6130): the ticks of a list, for an admin of a Native CRM.
+  const bulkFlag = useBulkFlag(ctx.mode === "native") && ctx.isAdmin;
+  const [bulkPick, setBulkPick] = useState<{ on: string; picked: Picked }>({ on: "", picked: NO_PICK });
+  const [bulkEdit, setBulkEdit] = useState<"owner" | "field" | null>(null);
   // The list that the Import button was pressed on says what the file holds.
   const [importEntity, setImportEntity] = useState<ImportEntity>("leads");
   // CRX 5c (task 6113): the flow charts under the funnel. Native and `CRM_FLOW_ORGS` on.
@@ -597,6 +604,14 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   /** The collection a LIST is showing. A board is not a list, so it is null there. */
   const listEntity: EntitySlug | null = isEntity(view.tab) && !boardOn ? view.tab : null;
   const listFieldDefs = filterDefs;
+  // CRX 6c: the ticks belong to one list with one filter. Another one starts with none.
+  const bulkQuery = listEntity
+    ? queryString({ ...exportQuery(listEntity, loadView), sort: undefined, dir: undefined })
+    : "";
+  const bulkOn = `${listEntity}${bulkQuery}`;
+  const picked = bulkFlag && bulkPick.on === bulkOn ? bulkPick.picked : NO_PICK;
+  const setPicked = (next: Picked) => setBulkPick({ on: bulkOn, picked: next });
+  const anyPicked = picked.all || picked.ids.length > 0;
   // How many fields the Columns dialog would offer. The button hides at 0.
   const { layout: columnLayout } = useFieldLayout(filterEntity);
   const columnChoices = pickable(
@@ -1616,7 +1631,43 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
             // through the guard rather than cast, because the cast is what made
             // `?tab=settings` render a list of nothing on the way in.
             listEntity && (
+              <>
+              {anyPicked && (
+                <BulkBar
+                  entity={listEntity}
+                  picked={picked}
+                  total={store.total}
+                  filtered={isFiltered(view)}
+                  onAll={() => setPicked({ all: true, ids: [] })}
+                  onClear={() => setPicked(NO_PICK)}
+                  onEdit={setBulkEdit}
+                />
+              )}
+              {anyPicked && bulkEdit && (
+                <BulkDialog
+                  entity={listEntity}
+                  what={bulkEdit}
+                  picked={picked}
+                  total={store.total}
+                  query={bulkQuery}
+                  owners={owners}
+                  onClose={(changed) => {
+                    setBulkEdit(null);
+                    if (changed) setPicked(NO_PICK);
+                  }}
+                  onChanged={reload}
+                />
+              )}
               <RecordList
+                pick={
+                  bulkFlag
+                    ? {
+                        has: (id) => isPicked(picked, id),
+                        onToggle: (id) => setPicked(togglePick(picked, id, store.rows.map((r) => String(r.id)))),
+                        onAll: (on) => setPicked(pickScreen(on, store.rows.map((r) => String(r.id)))),
+                      }
+                    : undefined
+                }
                 entity={listEntity}
                 fieldDefs={listFieldDefs}
                 columnKeys={activeSaved ? viewActions.columns : undefined}
@@ -1647,6 +1698,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                   openInCard(openRecord(view, PARAM_FOR[listEntity], id));
                 }}
               />
+              </>
             )
           )}
           </CrmBoundary>

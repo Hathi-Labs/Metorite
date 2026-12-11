@@ -861,6 +861,11 @@ export type CrmModeBody = {
    */
   imports?: boolean;
   /**
+   * CRX 6c (task 6130): true when `CRM_BULK_EDIT_ORGS` lets an admin of this
+   * Native CRM change many records at once. Each other CRM leaves it out.
+   */
+  bulk?: boolean;
+  /**
    * CRX 5c (task 6113): true when `CRM_FLOW_ORGS` gives this Native org the flow
    * charts under the funnel. Each other CRM leaves it out.
    */

@@ -1261,6 +1261,17 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_crm_health_r8.py, tests/unit/test_data_health_coverage.py.
     crm_health_orgs: str = ""
 
+    # `crm_bulk_edit_orgs` (CRX rung 6c, task 6130, 2026-12-11) lists the
+    # organization ids whose CRM admins may change the owner or one field of
+    # many records at once (`crm_complete.md` §12 6c), in the grammar of
+    # `crm_orgs`. Default empty means NO organization (fail closed): each
+    # `/crm/bulk` path answers 404, and no list shows a checkbox. The one reader
+    # is `gateway.routes.crm.flags.bulk_edit_allowed`. A `*_ORGS` key, so a
+    # SIGHUP reload applies it (`docs/flag_reload.md`). A name in the list spends
+    # nothing, so a flip on a box is gate `enforcement-flip`. Fence:
+    # tests/unit/test_crm_bulk_edit_r8.py.
+    crm_bulk_edit_orgs: str = ""
+
     # `crm_import_orgs` (CRX rung 6a, task 2735, 2026-12-11) lists the
     # organization ids whose CRM admins may import a CSV or an Excel file
     # (`crm_complete.md` §12 6a), in the grammar of `crm_orgs`. Default empty

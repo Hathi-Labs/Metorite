@@ -281,6 +281,15 @@ export function useImportFlag(enabled: boolean): boolean {
 }
 
 /**
+ * CRX 6c (task 6130): true when an admin of this Native CRM may change many
+ * records at once (`bulk` of `GET /crm/mode`, behind `CRM_BULK_EDIT_ORGS`). Each
+ * route checks the flag and the admin again.
+ */
+export function useBulkFlag(enabled: boolean): boolean {
+  return useModeBody(enabled)?.bulk === true;
+}
+
+/**
  * CRX 5c (task 6113): true when this Native CRM gets the flow charts (`flow` of
  * `GET /crm/mode`, behind `CRM_FLOW_ORGS`). Each route checks the flag again.
  */

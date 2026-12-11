@@ -221,6 +221,11 @@ _IMPORTS = (
     "CRX 6a: a CRM admin imports a CSV or an Excel file in CRM settings. One import makes "
     "up to 10,000 records, so the chat has no tool for it, and no door reaches this route."
 )
+#: CRX 6c (task 6130): one change of many records, behind CRM_BULK_EDIT_ORGS.
+_BULK = (
+    "CRX 6c: a CRM admin ticks the rows of a list and changes one field of all of them. One "
+    "run changes up to 10,000 records, so the chat has no tool for it, and no door reaches it."
+)
 CRM = App(
     id="crm",
     name="CRM",
@@ -435,6 +440,14 @@ CRM = App(
         Route("PATCH", "/crm/value-groups/{group_id}", "", "X", reason=_VALUE_GROUPS),
         Route("DELETE", "/crm/value-groups/{group_id}", "", "X", reason=_VALUE_GROUPS),
         Route("POST", "/crm/value-groups/{group_id}/restore", "", "X", reason=_VALUE_GROUPS),
+        # ── bulk_edit.py (CRX 6c, dark behind CRM_BULK_EDIT_ORGS) ──
+        Route("GET", "/crm/bulk/fields/{entity}", "", "X", reason=_BULK),
+        Route("POST", "/crm/bulk", "", "X", reason=_BULK),
+        Route("GET", "/crm/bulk/{run_id}", "", "X", reason=_BULK),
+        Route("DELETE", "/crm/bulk/{run_id}", "", "X", reason=_BULK),
+        Route("POST", "/crm/bulk/{run_id}/start", "", "X", reason=_BULK),
+        Route("POST", "/crm/bulk/{run_id}/stop", "", "X", reason=_BULK),
+        Route("POST", "/crm/bulk/{run_id}/undo", "", "X", reason=_BULK),
         # ── imports.py (CRX 6a, dark behind CRM_IMPORT_ORGS) ──
         Route("POST", "/crm/imports", "", "X", reason=_IMPORTS),
         Route("GET", "/crm/imports", "", "X", reason=_IMPORTS),

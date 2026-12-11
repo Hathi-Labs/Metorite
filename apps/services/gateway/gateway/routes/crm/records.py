@@ -28,6 +28,7 @@ functions below, so there is exactly one implementation of each rule.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from collections.abc import Iterable
 from datetime import UTC, datetime
 from typing import Any
@@ -535,7 +536,7 @@ async def create_record(
 
 async def patch_record(
     entity: Entity, record_id: str, payload: BaseModel, user: UserContext,
-    *, if_match: str | None = None,
+    *, if_match: str | None = None, within: Any = None,
 ) -> dict:
     """Update a record. A body that moves ``status_id`` is a status TRANSITION.
 
@@ -551,8 +552,14 @@ async def patch_record(
     ``detail.current``, before any write. With a header, the row is read
     ``FOR UPDATE``, so no other write lands between the check and this write.
     With no header, the statements are the statements of before.
+
+    CRX 6c: *within* is the session of a caller that changes many records in one
+    transaction (``bulk_edit.py``). Such a caller moves no stage, because the
+    events of a move leave after the commit, and this function does not see it.
     """
     values = clean_payload(payload)
+    if within is not None and "status_id" in values:
+        raise ValueError("a write in the caller's session moves no stage")
     given_custom = values.pop("custom", None)
     validate_source(values)
     # An endpoint called DIRECTLY gets FastAPI's sentinel, not a string. Only a
@@ -560,7 +567,8 @@ async def patch_record(
     guarded = isinstance(if_match, str)
     staged = Staged()
     moved: list[dict[str, Any]] = []
-    async with _tenant_session() as db:
+    own = contextlib.nullcontext(within) if within is not None else _tenant_session()
+    async with own as db:
         record = await require_row(db, entity.table, record_id, entity.label, lock=guarded)
         if guarded:
             require_precondition(record, if_match, row_to_dict(record, entity.model))

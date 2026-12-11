@@ -132,6 +132,7 @@ from gateway.routes.crm.fill_rank import (
     source_labels,
 )
 from gateway.routes.crm.flags import (
+    bulk_edit_allowed,
     crm_mirror_allowed,
     flow_allowed,
     form_draft_allowed,
@@ -520,6 +521,12 @@ class CrmModeModel(BaseModel):
     imports: bool | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
+    #: CRX 6c (task 6130): ``true`` when ``CRM_BULK_EDIT_ORGS`` lets the admins of
+    #: this Native CRM change many records at once. Each other CRM leaves it OUT.
+    #: Each bulk route checks the flag and the admin again.
+    bulk: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
     #: CRM-FORMS WF-3a (task 6089): ``true`` when ``CRM_FORM_STUDIO_ORGS`` lets
     #: the Forms tab of this Native CRM show the start box and the four steps.
     #: Each other CRM leaves it OUT. It changes the screen only.
@@ -597,6 +604,7 @@ async def get_crm_mode(
         stage_time=True if mode == "native" and stage_time_allowed(org) else None,
         value_groups=True if mode and value_groups_allowed(org) else None,
         imports=True if mode == "native" and import_allowed(org) else None,
+        bulk=True if mode == "native" and bulk_edit_allowed(org) else None,
         form_studio=True if mode == "native" and form_studio_allowed(org) else None,
         form_retry=True if mode == "native" and form_retry_allowed(org) else None,
         form_draft=True if mode == "native" and form_draft_allowed(org) else None,
