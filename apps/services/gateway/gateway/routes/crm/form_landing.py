@@ -806,7 +806,7 @@ class Page:
         page = (
             form_page._head(title, nonce, look, preview=not live,
                             image=logo is not None or bool(pictures),
-                            css=form_page.kit_css(fields, look) + page_css(look),
+                            css=form_page.kit_css(fields) + page_css(look),
                             tags=_meta(look))
             + f'<body class="l"><header class="l-top"><div class="l-in">{brand}{top}</div></header>'
             + f'<main><section class="{hero}"><div class="l-in">{first}</div></section>{body}</main>'

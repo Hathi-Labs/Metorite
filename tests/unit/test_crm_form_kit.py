@@ -159,6 +159,16 @@ def test_a_rating_refuses_any_other_answer(raw) -> None:
     assert public_form.check_value(FIELDS[4], raw) == (None, public_form.FIELD_TEXT["rating"])
 
 
+def test_the_answer_of_a_choose_many_that_is_gone_stays_on_the_submission() -> None:
+    """The page of the visitor is older than the form. A hidden question of the form stays out."""
+    given = {"need": "Help", "gone": ["A, b", "C"], "long": ["x" * 3000], "bad": [1], "none": [],
+             "blank": [" "], "which": ["Tasks"]}
+    answers, errors = _check(given)
+    assert errors == {}
+    assert answers["gone"] == "A, b, C" and len(answers["long"]) == public_form.VALUE_MAX
+    assert not {"bad", "none", "blank", "which"} & set(answers)
+
+
 def test_the_summary_shows_the_choices_as_text() -> None:
     said = public_form.summary(FIELDS, {"which": ["Sales, CRM", "Mail"], "stars": 4})
     assert said == "Which parts?: Sales, CRM, Mail\nHow do you like us?: 4"
@@ -195,6 +205,14 @@ def test_the_page_gets_the_rules_and_the_script_of_the_kit() -> None:
     assert '"rules":[["which","need","A demo"],["size","which","Tasks"]]' in page
     assert form_page._KIT_SCRIPT in page
     assert form_page._KIT_SCRIPT_AGAIN in _page(again=True)
+
+
+def test_a_hidden_question_that_the_server_marks_loses_its_rule_on_the_page() -> None:
+    """Mutation: keep the rule -> the next key press hides the question, and the visitor is stuck.
+    The browser test answers it and sends."""
+    for script in (form_page._KIT_SCRIPT, form_page._KIT_SCRIPT_AGAIN):
+        assert "if(OFF[k])C.rules=C.rules.filter(function(r){return r[0]!==k;});" in script
+        assert "OFF={}" not in script
 
 
 def test_a_form_with_no_kit_question_gets_no_byte_of_it() -> None:

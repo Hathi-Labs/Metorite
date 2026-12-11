@@ -88,7 +88,10 @@ test("the keyboard alone answers each question", async ({ page }) => {
 
 test("a question that the server marks shows, and takes the focus", async ({ page }) => {
   // The form is newer than the page: the server asks for a question that the page hides.
-  await visit(page, [{ status: 400, body: { error: "invalid", fields: { which: "Fill in this field." } } }]);
+  const { sent } = await visit(page, [
+    { status: 400, body: { error: "invalid", fields: { which: "Fill in this field." } } },
+    { status: 200, body: { ok: true, message: "Thanks" } },
+  ]);
   await page.getByLabel(/^Email/).fill("ana@shop.test");
   await page.getByLabel(/What do you need/).selectOption("Help");
   await send(page).click();
@@ -96,6 +99,14 @@ test("a question that the server marks shows, and takes the focus", async ({ pag
   await expect(page.locator("#e_which")).toHaveText("Fill in this field.");
   await expect(page.getByLabel("Sales, CRM")).toBeFocused();
   await expect(which(page)).toHaveAttribute("aria-invalid", "true");
+
+  // It stays while the visitor types, and its answer goes. The rule of this page is too old.
+  await page.getByLabel("Sales, CRM").check();
+  await page.getByLabel(/^Email/).fill("ana.rao@shop.test");
+  await expect(which(page)).toBeVisible();
+  await send(page).click();
+  await expect(page.getByText("Thanks")).toBeVisible();
+  expect(sent[1]).toEqual({ email: "ana.rao@shop.test", need: "Help", which: ["Sales, CRM"], stars: "" });
 });
 
 test("the words of a hidden question stay for when it shows again", async ({ page }) => {
@@ -174,7 +185,7 @@ test("a member makes a question of the kit and a rule, and saves both", async ({
   await row(page, many).getByLabel(/^Options/).fill("Tasks\nMail");
   await row(page, stars).getByLabel("Label").fill("How do you like it?");
   await pick(page, stars, "Type", "Rating (1 to 5)");
-  await pick(page, stars, "Show this question", 'Only for an answer to "Which parts?"');
+  await pick(page, stars, "Show this question", 'Only if "Which parts?" is…');
   await pick(page, stars, "When the answer is", "Mail");
   // A word of the choice changes, and the rule goes with it.
   await row(page, many).getByLabel(/^Options/).fill("Tasks\nMails");

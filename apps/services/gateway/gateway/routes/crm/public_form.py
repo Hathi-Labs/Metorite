@@ -558,6 +558,9 @@ def check_values(fields: list[dict[str, Any]], given: Any,
             answers[key] = raw
         elif isinstance(raw, str) and raw.strip():
             answers[key] = raw.strip()[:VALUE_MAX]
+        elif isinstance(raw, list) and raw and all(isinstance(o, str) and o.strip() for o in raw):
+            # A choose-many question that a member removed after the page loaded.
+            answers[key] = form_kit.text_of(raw)[:VALUE_MAX]
         else:
             continue
         extra += 1

@@ -9696,17 +9696,27 @@ async def crm_form_targets() -> str:
     return "\n".join(out)
 
 
-def _form_rule_words(field: dict[str, Any]) -> list[str]:
-    """The "show only if" rule of one field in words (WF-3d), or an empty list."""
+def _form_rule_source(rule: dict[str, Any], fields: Any) -> Any:
+    """The words of the question that a "show only if" rule reads, else its key."""
+    key = str(rule.get("key"))
+    return next((f.get("label") for f in _rows_of(fields)
+                 if str(f.get("key")) == key and f.get("label")), None) or rule.get("key")
+
+
+def _form_rule_words(field: dict[str, Any], fields: Any = None, *, key: bool = False) -> list[str]:
+    """The "show only if" rule of one field in words (WF-3d), or an empty list.
+    *fields* is the whole form, so the rule names a question by its words. *key*
+    adds the key of that question, for the model."""
     rule = field.get("show_if")
     if not rule:
         return []
     if not isinstance(rule, dict):
         return [f"shows only if {data(rule)}"]
-    return [f"shows only if the field {data(rule.get('key'))} is {data(rule.get('is'))}"]
+    shown = data(_form_rule_source(rule, fields)) + (f" (key {data(rule.get('key'))})" if key else "")
+    return [f"shows only if the field {shown} is {data(rule.get('is'))}"]
 
 
-def _form_field_line(field: dict[str, Any]) -> str:
+def _form_field_line(field: dict[str, Any], fields: Any = None) -> str:
     """One field of a form. Each value that a member typed is fenced."""
     bits = [str(field.get("type") or "")]
     if field.get("required"):
@@ -9716,7 +9726,7 @@ def _form_field_line(field: dict[str, Any]) -> str:
     options = [o for o in field.get("options") or [] if o is not None]
     if options:
         bits.append("options " + ", ".join(data(o) for o in options))
-    bits += _form_rule_words(field)
+    bits += _form_rule_words(field, fields, key=True)
     maps = field.get("maps_to") if isinstance(field.get("maps_to"), dict) else None
     if maps:
         bits.append(f"fills {data(maps.get('target_id'))} field {data(maps.get('field_key'))}")
@@ -9823,7 +9833,7 @@ def _form_lines(form: dict[str, Any], names: dict[str, str] | None = None) -> li
     out.append(f"Made by {data(form.get('created_by'))} at {form.get('created_at')}. "
                f"Last change: {form.get('updated_at')}.")
     out.append(f"Fields ({len(fields)}):")
-    out += [_form_field_line(f) for f in fields] or ["  (no field)"]
+    out += [_form_field_line(f, fields) for f in fields] or ["  (no field)"]
     if record:
         out.append(f"Open it in the CRM: {_form_link(record)}. "
                    f"Its preview page: /api/crm/forms/{record}/preview.")
@@ -10320,7 +10330,7 @@ def _form_value(value: Any) -> str:
     return data(json.dumps(value, ensure_ascii=False, sort_keys=True))
 
 
-def _form_field_card(field: Any) -> str:
+def _form_field_card(field: Any, fields: Any = None) -> str:
     """One field of a form on a card, whole. Each value is fenced, because the
     model wrote it."""
     if not isinstance(field, dict):
@@ -10332,7 +10342,7 @@ def _form_field_card(field: Any) -> str:
     options = field.get("options")
     if isinstance(options, list) and options:
         bits.append("options " + ", ".join(data(o) for o in options))
-    bits += _form_rule_words(field)
+    bits += _form_rule_words(field, fields)
     maps = field.get("maps_to")
     if isinstance(maps, dict):
         bits.append(f"saves to {data(maps.get('target_id'))} field {data(maps.get('field_key'))}")
@@ -10604,7 +10614,7 @@ def _landing_changes(before: Any, after: Any, *, whole: bool) -> list[str]:
 def _form_key_card(key: str, value: Any) -> str:
     """The value of one key of a form on a card, whole."""
     if key == "fields" and isinstance(value, list):
-        return "; ".join(_form_field_card(f) for f in value) or "none"
+        return "; ".join(_form_field_card(f, value) for f in value) or "none"
     if key == "owner_rule" and (value is None or isinstance(value, dict)):
         return _owner_words(value) if value else "you"
     if key == "thank_you" and isinstance(value, dict):
@@ -10875,7 +10885,7 @@ def _form_draft_asks(row: dict[str, Any], sent: dict[str, Any], before: str) -> 
         card[_form_card_key("routing")] = _form_key_card("routing", sent["routing"])
     if "fields" in sent:
         for n, field in _form_removed(row.get("fields"), sent["fields"]):
-            card[f"field Removes question {n}"] = _form_question(field, 60, 20)
+            card[f"field Removes question {n}"] = _form_question(field, 60, 20, fields=row.get("fields"))
     if not before:
         card["field Undo"] = "The values before are too long to show, so the chat cannot undo this."
     return card
@@ -10921,10 +10931,11 @@ def _form_field_changes(before: Any, after: list[Any]) -> list[str]:
     whole with its place, so the chat can put it back."""
     old = {str(f.get("key")): (n, f) for n, f in enumerate(_rows_of(before), start=1)}
     new = {str(f.get("key")): f for f in _rows_of(after)}
-    out = [f"removed field {n}, {_form_field_card(f)}"
+    out = [f"removed field {n}, {_form_field_card(f, before)}"
            for key, (n, f) in old.items() if key not in new]
     out += [f"added {data(f.get('label'))}" for key, f in new.items() if key not in old]
-    out += [f"{_form_field_card(old[key][1])} → {_form_field_card(f)}" for key, f in new.items()
+    out += [f"{_form_field_card(old[key][1], before)} → {_form_field_card(f, after)}"
+            for key, f in new.items()
             if key in old and _form_field_card(old[key][1]) != _form_field_card(f)]
     kept = [k for k in old if k in new]
     if kept != [k for k in new if k in old]:
@@ -11068,11 +11079,11 @@ def _form_saves_plainly(field: dict[str, Any]) -> bool:
 
 
 def _form_question(field: dict[str, Any], label: int, choice: int, hint: int = 0,
-                   saves: int = 48) -> str:
+                   saves: int = 48, fields: Any = None) -> str:
     """One question on a card, in one short line: the words that a visitor
     reads, its type, whether it is required, its first choices, and the CRM
     field that its words do not say. Each value is fenced. *label*, *choice*,
-    *hint* and *saves* are the most characters of each."""
+    *hint* and *saves* are the most characters of each. *fields* is the whole form."""
     kind = str(field.get("type") or "")
     bits = [kind if kind.isalpha() else f"type {_form_cut(data(kind), 24)}",
             "required" if field.get("required") is True else "optional"]
@@ -11086,7 +11097,7 @@ def _form_question(field: dict[str, Any], label: int, choice: int, hint: int = 0
         more = (f" and {rest} more" if first else f"{rest}") if rest else ""
         bits.append(f"choices {shown}{more}" if first else f"{more} choices")
     if isinstance(field.get("show_if"), dict):  # WF-3d: a visitor does not always see it
-        bits.append(f"only if {_form_cut(data(field['show_if'].get('key')), 24)} is "
+        bits.append(f"only if {_form_cut(data(_form_rule_source(field['show_if'], fields)), 24)} is "
                     f"{_form_cut(data(field['show_if'].get('is')), choice or 12)}")
     if saves and not _form_saves_plainly(field):
         bits.append(f"saves to {_form_cut(data(field['maps_to'].get('field_key')), saves)}")
@@ -11185,7 +11196,7 @@ async def _form_live_card(row: dict[str, Any], form: str, waits: str = "") -> di
 
     def lines(label: int, choice: int, value: int, hint: int, saves: int) -> dict[str, Any]:
         return {**first, **{k: _form_cut(v, value) for k, v in rest.items()}, **page,
-                **{f"field Question {n}": _form_question(f, label, choice, hint, saves)
+                **{f"field Question {n}": _form_question(f, label, choice, hint, saves, fields)
                    for n, f in enumerate(fields, start=1)}}
 
     def sized(size: tuple[int, int, int, int, int]) -> dict[str, Any]:

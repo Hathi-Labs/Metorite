@@ -147,7 +147,7 @@ export default function FieldRow({
                 value={rule?.key ?? ""}
                 options={[
                   { value: "", label: ALWAYS },
-                  ...sources.map((s) => ({ value: s.key, label: `Only for an answer to "${s.label.trim() || "a question with no words"}"` })),
+                  ...sources.map((s) => ({ value: s.key, label: `Only if "${s.label.trim() || "a question with no words"}" is…` })),
                 ]}
                 prompt={GONE_RULE}
                 onChange={(v) => onPatch({ show_if: ruleOn(sources.find((s) => s.key === v)) })}

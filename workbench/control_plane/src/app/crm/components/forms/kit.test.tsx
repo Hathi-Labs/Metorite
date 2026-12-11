@@ -31,7 +31,7 @@ describe("a question of the kit", () => {
     expect(always).toContain(">Always<");
     expect(always).not.toContain("When the answer is");
     const rule = draw({ show_if: { key: "f1", is: "Help" } }, on);
-    expect(rule).toContain("Only for an answer to &quot;What do you need?&quot;");
+    expect(rule).toContain("Only if &quot;What do you need?&quot; is…");
     expect(rule).toContain("When the answer is");
     expect(rule).toContain(">Help<");
   });

@@ -797,6 +797,8 @@ lists every org, and the default is empty. Empty gives 409 `kit_off` on a save
 that adds one, and the editor draws as before. `GET /crm/mode` leaves out
 `form_kit`. It acts only where `CRM_FORMS_ORGS` names the org too. A flip back
 changes no form: one that holds them keeps its page, and it can still be saved.
+But a waiting change of a live form that adds one then gets 409 `kit_off` on a
+save and on Update. The way out is Discard, or the flag on again.
 
 Its one reader is `gateway.routes.crm.flags.form_kit_allowed`. Each save asks it.
 A reload applies a change. The flip is the owner's act. Flip it only after the

@@ -189,14 +189,26 @@ _KIT_STYLE = (
     ".f fieldset:focus{outline:0}"
     "legend{padding:0;font-weight:var(--lw);margin:0 0 6px}"
     ".hint{margin:0 0 4px;font-size:14px;color:var(--mut)}"
-    ".only{margin:0 0 6px;font-size:14px;color:var(--mut)}"
-    "input[type=radio]{flex:none;width:20px;height:20px;margin:0}"
-    ".rate{display:flex;gap:4px}"
-    ".rate label{display:flex;flex:1;max-width:64px;min-height:56px;margin:0;flex-direction:column;"
-    "align-items:center;justify-content:center;gap:4px;font-weight:400;cursor:pointer}"
+    ".only{margin:0 0 8px;padding:6px 10px;font-size:14px;border-inline-start:3px solid var(--acc);"
+    "background:color-mix(in srgb,var(--acc) 10%,transparent)}"
+    # A rating is five boxes. The radio button lies over its box and cannot be
+    # seen, so a click, a key and a screen reader all meet the real control.
+    ".rate{display:flex;gap:8px;margin:8px 0 0}"
+    ".rate label{position:relative;flex:1;max-width:64px;margin:0}"
+    ".rate input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:pointer}"
+    ".rate span{display:flex;align-items:center;justify-content:center;min-height:48px;"
+    "border:solid var(--fbd);border-width:var(--fbw);border-radius:min(var(--fr),12px);"
+    "background:var(--fbg);font-weight:600}"
+    ".rate input:hover+span{border-color:var(--acc)}"
+    ".rate input:checked+span{border:3px solid var(--acc);font-weight:800;"
+    "background:color-mix(in srgb,var(--acc) 16%,var(--fbg))}"
+    ".rate input:focus-visible+span{outline:3px solid var(--ring);outline-offset:2px}"
+    "@media (forced-colors:active){.rate input:checked+span{forced-color-adjust:none;"
+    "background:Highlight;color:HighlightText}}"
     ".many label{display:flex;gap:8px;align-items:center;margin:0;padding:10px 0;font-weight:400;"
     "cursor:pointer}"
-    "fieldset[aria-invalid=true] input{outline:2px solid var(--err);outline-offset:1px}"
+    "fieldset[aria-invalid=true] .many input{outline:2px solid var(--err);outline-offset:1px}"
+    "fieldset[aria-invalid=true] .rate span{border-color:var(--err)}"
 )
 
 _SCRIPT = r"""(function(){
@@ -280,21 +292,23 @@ def kit_script(script: str) -> str:
 
     It reads the answer of a choose-many question and of a rating. It hides each
     question that ``C.rules`` hides, on each change and when the browser brings
-    back an old page, and it sends no answer of a hidden one. A question that the
-    server marks shows again, because the form can be newer than the page."""
+    back an old page, and it sends no answer of a hidden one. The form can be newer
+    than the page. So a hidden question that the server marks shows again and
+    loses its rule on this page, or the visitor could never answer it."""
     script = _swap(script, "return x.type==='checkbox'?i.checked:i.value;}",
                    """if(x.type==='multiselect')return Array.prototype.map.call(
 i.querySelectorAll('input:checked'),function(b){return b.value;});
 if(x.type==='rating'){var c=i.querySelector('input:checked');return c?c.value:'';}
 return x.type==='checkbox'?i.checked:i.value;}
-var OFF={};
-function look(){OFF={};C.rules.forEach(function(r){
+var OFF=Object.create(null);
+function look(){OFF=Object.create(null);C.rules.forEach(function(r){
 var s=C.fields.filter(function(x){return x.key===r[1];})[0],v=s?value(s):null;
 if(OFF[r[1]]||!(v&&typeof v==='object'?v.indexOf(r[2])>=0:v===r[2]))OFF[r[0]]=true;});
 C.rules.forEach(function(r){var e=el('e_',r[0]);
 if(e)e.parentNode.hidden=OFF[r[0]]===true;});}""")
     script = _swap(script, "if(e)e.textContent=String(j.fields[k]);",
-                   "if(e){e.textContent=String(j.fields[k]);e.parentNode.hidden=false;}")
+                   "if(e){e.textContent=String(j.fields[k]);e.parentNode.hidden=false;"
+                   "if(OFF[k])C.rules=C.rules.filter(function(r){return r[0]!==k;});}")
     script = _swap(script, "if(first)first.focus();",
                    "if(first)(first.querySelector('input')||first).focus();")
     script = _swap(script, "C.fields.forEach(function(x){fields[x.key]=value(x);});",
@@ -307,12 +321,11 @@ W.addEventListener('pageshow',look);look();""")
 _KIT_SCRIPT, _KIT_SCRIPT_AGAIN = kit_script(_SCRIPT), kit_script(_SCRIPT_AGAIN)
 
 
-def kit_css(fields: Sequence[Mapping[str, Any]], look: Mapping[str, Any]) -> str:
+def kit_css(fields: Sequence[Mapping[str, Any]]) -> str:
     """The rules of the kit for a form that uses it, else nothing."""
     if not form_kit.uses_kit(fields):
         return ""
-    plain = look.get("look") in (None, "clean") and not look.get("color")
-    return _KIT_STYLE + ("" if plain else "input[type=radio]{accent-color:var(--acc)}")
+    return _KIT_STYLE
 
 
 def esc(value: Any) -> str:
@@ -558,7 +571,7 @@ def render_form(name: str, fields: Sequence[Mapping[str, Any]], nonce: str,
     title = form_design.headline(look, name)
     return (
         _head(title, nonce, look, preview=config is None, image=logo is not None,
-              css=kit_css(fields, look))
+              css=kit_css(fields))
         + f"<body{_ground(embedded)}><main>{_title(title, look, logo)}"
         + form_block(fields, look, live=config is not None, notice=notice, box=box)
         + f"</main>{script_tag(nonce, config)}</body></html>"
