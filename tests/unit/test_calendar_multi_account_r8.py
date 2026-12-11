@@ -1,7 +1,7 @@
 """CE-10i-2 (task 5924): several calendar accounts for one member, the CONTRACT half (R8).
 
 Spec: ``project-docs/specs/calendar_events_reminders.md`` §8.1a point 5 and the
-§10 row CE-10i-2. Decision: D267. Migration 707 drops
+§10 row CE-10i-2. Decision: D267. Migration 712 drops
 ``integration_connections_one_live_idx``. The backend is dark behind
 ``CALENDAR_MULTI_ACCOUNT_ORGS``.
 
@@ -26,7 +26,7 @@ A skip is not a pass.
 
 **Mutations (R7).** Each turns the named test red.
 
-* M1. 707 keeps the old index ->
+* M1. 712 keeps the old index ->
   ``test_r8_no_one_live_index_after_the_ladder``.
 * M2. ``connections.fresh_credential`` drops ``connection_id`` ->
   ``test_r8_each_account_reads_its_own_token``.
