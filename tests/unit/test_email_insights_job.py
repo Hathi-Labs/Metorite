@@ -456,6 +456,46 @@ class TestTheFreeFilters:
         finally:
             _purge(a, tag)
 
+    async def test_a_picture_or_an_attached_mail_keeps_the_free_skip(
+        self, promoted, app_engine, ready, monkeypatch,  # noqa: F811
+    ):
+        """Task 6040: an IMAP mail with an inline picture has a file now. A
+        newsletter with one must still cost no model call. A document keeps
+        the read."""
+        p, tag = promoted, uuid.uuid4().hex[:8]
+        box = _box(p, p.org_a, tag)
+        model = Model(monkeypatch)
+        a = p.admin_engine
+        files = {
+            "banner.png": "image/png", "photo": "image/jpeg",
+            "Order.pdf": "message/rfc822", "fwd.eml": "message/rfc822",
+            "quote.pdf": "application/pdf",
+        }
+        mids = {name: _message(a, org=p.org_a, aid=box.aid, unsubscribe="https://u")
+                for name in files}
+        with a.begin() as c:
+            for name, mime in files.items():
+                c.execute(text(
+                    "INSERT INTO email_attachments (message_id, filename, mime_type, "
+                    "size_bytes, organization_id) VALUES (CAST(:m AS uuid), :n, :t, 100, "
+                    "CAST(:o AS uuid))"),
+                    {"m": mids[name], "n": name, "t": mime, "o": p.org_a})
+
+        async def _no_text(*_a):
+            return None
+
+        monkeypatch.setattr(job, "_read_file", _no_text)
+        try:
+            async with _as_app(p, p.org_a):
+                async with job._tenant_session() as db:
+                    pending = await job.count_pending(db, box.aid)
+                stats = await job.extract_insights(box.aid)
+            assert (pending.skipped, pending.candidates, pending.files) == (4, 1, 1)
+            assert stats.skipped["unsubscribe"] == 4
+            assert [s["message_id"] for s in model.screens] == [mids["quote.pdf"]]
+        finally:
+            _purge(a, tag)
+
     async def test_a_new_mail_waits_for_the_rules(
         self, promoted, app_engine, ready, monkeypatch,  # noqa: F811
     ):

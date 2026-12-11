@@ -86,6 +86,7 @@ import pytest
 
 PIL = pytest.importorskip("PIL", reason="Pillow builds the scanned files")
 from acb_common import get_settings  # noqa: E402
+from acb_common.db import bind_tenant, release_tenant  # noqa: E402
 from acb_skills import attachment_ocr as ocr  # noqa: E402
 from acb_skills import attachment_text as at  # noqa: E402
 from acb_skills import attachment_tools as tools  # noqa: E402
@@ -201,6 +202,22 @@ def ocr_off(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(get_settings(), "attachment_ocr", False, raising=False)
 
 
+#: The organization that every test reads for, unless it binds another.
+_ORG = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+_ORG_2 = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+
+
+@pytest.fixture(autouse=True)
+def _bound_tenant():
+    """A read needs a bound tenant (C1). Each test starts with one bound and
+    with no organization count left over."""
+    token = bind_tenant(_ORG)
+    ocr._ORG_COUNTS.clear()
+    yield
+    release_tenant(token)
+    ocr._ORG_COUNTS.clear()
+
+
 @pytest.fixture(autouse=True)
 def _no_reader_held():
     """The email route's set of members with a read in flight starts empty,
@@ -284,10 +301,21 @@ async def _wait_until(test: Any, seconds: float = 15.0) -> bool:
 
 
 def _slot_is_free() -> bool:
-    if ocr._SLOT.acquire(blocking=False):
+    """True when every process slot is free."""
+    got = 0
+    while got < ocr.MAX_OCR_CHILDREN and ocr._SLOT.acquire(blocking=False):
+        got += 1
+    for _ in range(got):
         ocr._SLOT.release()
-        return True
-    return False
+    return got == ocr.MAX_OCR_CHILDREN
+
+
+def _take_all_slots() -> int:
+    """Hold every process slot. Returns the count, to give back."""
+    got = 0
+    while ocr._SLOT.acquire(blocking=False):
+        got += 1
+    return got
 
 
 # ── 1. It reads ─────────────────────────────────────────────────────────────
@@ -592,25 +620,196 @@ class TestOneChildAtATime:
 
         monkeypatch.setattr(asyncio, "create_subprocess_exec", _count)
         png = _image(["x"], "PNG")
+        # One tenant is bound (the autouse fixture), so one organization has
+        # one child at a time: the second read is busy at once.
         both = await asyncio.gather(ocr.ocr_bounded(png, ".png"), ocr.ocr_bounded(png, ".png"))
-        assert all(isinstance(g, at.Extracted) and "fake words" in g.text for g in both)
+        good = [g for g in both if isinstance(g, at.Extracted)]
+        assert len(good) == 1 and "fake words" in good[0].text
+        assert [g for g in both if isinstance(g, at.ReaderBusy)] == [ocr._BUSY]
         assert peak == 1
 
     async def test_a_read_that_cannot_get_the_slot_answers_busy(
         self, ocr_on, monkeypatch, spawn_trap,
     ) -> None:
         monkeypatch.setattr(ocr, "OCR_SLOT_WAIT_S", 0.3)
-        assert ocr._SLOT.acquire(blocking=False)
+        held = _take_all_slots()
+        assert held == ocr.MAX_OCR_CHILDREN
         try:
             got = await ocr.ocr_bounded(_image(["x"], "PNG"), ".png")
         finally:
-            ocr._SLOT.release()
+            for _ in range(held):
+                ocr._SLOT.release()
         assert got == ocr._BUSY and isinstance(got, at.ReaderBusy)
         assert spawn_trap == []
 
-    def test_the_slot_is_one_for_the_process(self) -> None:
-        assert ocr.MAX_OCR_CHILDREN == 1
-        assert ocr._POOL._max_workers == 1
+    # The pin on the slot count moved to TestTheShare.
+
+
+class TestTheShare:
+    """C1 (task 6040): two process slots, and one child for each organization.
+
+    The organization is the bound tenant, read inside ``ocr_bounded``. R7
+    mutations that make this class fail (each was run and each fails):
+    (a) drop the per-organization cap, (b) read the organization from a
+    parameter, or skip the check for no bound tenant, (c) skip the release
+    of the organization count on an exception, (d) MAX_OCR_CHILDREN back to 1.
+    """
+
+    @staticmethod
+    async def _as(org: str | None, png: bytes) -> Any:
+        """One read in its own task, with *org* bound there."""
+        async def _run() -> Any:
+            if org is not None:
+                bind_tenant(org)
+            else:
+                from acb_common.db import clear_tenant
+                clear_tenant()
+            return await ocr.ocr_bounded(png, ".png")
+        return await asyncio.create_task(_run())
+
+    def test_the_numbers_are_pinned(self) -> None:
+        assert ocr.MAX_OCR_CHILDREN == 2
+        assert ocr.MAX_OCR_PER_ORG == 1
+        assert ocr._POOL._max_workers == 2
+
+    def test_no_org_parameter_exists(self) -> None:
+        import inspect
+
+        for fn in (ocr.ocr_bounded, tools.parse_bounded):
+            names = set(inspect.signature(fn).parameters)
+            assert not {n for n in names if "org" in n or "tenant" in n}, (fn, names)
+
+    async def test_two_orgs_run_two_children_at_once(self, ocr_on, monkeypatch) -> None:
+        _fake_child(monkeypatch, _ok_child(seconds=0.8))
+        live = peak = 0
+        real = asyncio.create_subprocess_exec
+
+        async def _count(*args: Any, **kwargs: Any) -> Any:
+            nonlocal live, peak
+            proc = await real(*args, **kwargs)
+            live += 1
+            peak = max(peak, live)
+            real_wait = proc.wait
+            ended: list[bool] = []
+
+            async def _wait() -> Any:
+                nonlocal live
+                code = await real_wait()
+                if not ended:
+                    ended.append(True)
+                    live -= 1
+                return code
+
+            proc.wait = _wait
+            return proc
+
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", _count)
+        png = _image(["x"], "PNG")
+        both = await asyncio.gather(self._as(_ORG, png), self._as(_ORG_2, png))
+        assert all(isinstance(g, at.Extracted) and "fake words" in g.text for g in both), both
+        assert peak == 2
+        assert _slot_is_free() and ocr._ORG_COUNTS == {}
+
+    async def test_a_second_read_of_one_org_is_busy_at_once(
+        self, ocr_on, monkeypatch, spawn_trap,
+    ) -> None:
+        monkeypatch.setattr(ocr, "OCR_SLOT_WAIT_S", 3.0)
+        ocr._ORG_COUNTS[_ORG] = 1  # this organization already scans
+        start = time.monotonic()
+        got = await ocr.ocr_bounded(_image(["x"], "PNG"), ".png")
+        assert got == ocr._BUSY and isinstance(got, at.ReaderBusy)
+        assert time.monotonic() - start < 1.0, "the share check must not wait"
+        assert spawn_trap == []
+        assert _slot_is_free() and ocr._ORG_COUNTS == {_ORG: 1}
+
+    async def test_a_second_org_is_not_blocked_by_the_first(
+        self, ocr_on, monkeypatch,
+    ) -> None:
+        _fake_child(monkeypatch, _ok_child())
+        ocr._ORG_COUNTS[_ORG] = 1
+        got = await self._as(_ORG_2, _image(["x"], "PNG"))
+        assert isinstance(got, at.Extracted) and "fake words" in got.text
+
+    async def test_no_bound_tenant_is_busy_and_starts_no_child(
+        self, ocr_on, spawn_trap,
+    ) -> None:
+        got = await self._as(None, _image(["x"], "PNG"))
+        assert got == ocr._BUSY and isinstance(got, at.ReaderBusy)
+        assert spawn_trap == []
+        assert _slot_is_free() and ocr._ORG_COUNTS == {}
+
+    async def test_both_slots_busy_blocks_a_second_org_and_releases_its_count(
+        self, ocr_on, monkeypatch, spawn_trap,
+    ) -> None:
+        monkeypatch.setattr(ocr, "OCR_SLOT_WAIT_S", 0.3)
+        held = _take_all_slots()
+        try:
+            got = await self._as(_ORG_2, _image(["x"], "PNG"))
+        finally:
+            for _ in range(held):
+                ocr._SLOT.release()
+        assert got == ocr._BUSY and spawn_trap == []
+        assert ocr._ORG_COUNTS == {}
+
+    async def test_the_count_is_released_after_success(self, ocr_on, monkeypatch) -> None:
+        _fake_child(monkeypatch, _ok_child())
+        assert isinstance(await ocr.ocr_bounded(_image(["x"], "PNG"), ".png"), at.Extracted)
+        assert ocr._ORG_COUNTS == {} and _slot_is_free()
+
+    async def test_the_count_is_released_after_a_time_kill(self, ocr_on, monkeypatch) -> None:
+        monkeypatch.setattr(ocr, "OCR_TIMEOUT_S", 1.5)
+        _fake_child(monkeypatch, "import time; time.sleep(120)")
+        assert await ocr.ocr_bounded(_image(["x"], "PNG"), ".png") == ocr._TOO_SLOW
+        assert ocr._ORG_COUNTS == {} and _slot_is_free()
+
+    async def test_the_count_is_released_after_a_cancel(self, ocr_on, monkeypatch) -> None:
+        monkeypatch.setattr(ocr, "OCR_TIMEOUT_S", 120.0)
+        _fake_child(monkeypatch, "import time; time.sleep(120)")
+        task = asyncio.create_task(ocr.ocr_bounded(_image(["x"], "PNG"), ".png"))
+        assert await _wait_until(lambda: ocr._ORG_COUNTS == {_ORG: 1})
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert await _wait_until(lambda: ocr._ORG_COUNTS == {} and _slot_is_free())
+
+    async def test_the_count_is_released_after_a_cancel_in_the_slot_wait(
+        self, ocr_on, monkeypatch,
+    ) -> None:
+        monkeypatch.setattr(ocr, "OCR_SLOT_WAIT_S", 30.0)
+        held = _take_all_slots()
+        try:
+            task = asyncio.create_task(ocr.ocr_bounded(_image(["x"], "PNG"), ".png"))
+            assert await _wait_until(lambda: ocr._ORG_COUNTS == {_ORG: 1})
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        finally:
+            for _ in range(held):
+                ocr._SLOT.release()
+        assert ocr._ORG_COUNTS == {}
+
+    async def test_the_count_is_released_after_an_exception(
+        self, ocr_on, monkeypatch,
+    ) -> None:
+        async def _boom(*_a: Any, **_k: Any) -> Any:
+            raise RuntimeError("bug in the child run")
+
+        monkeypatch.setattr(ocr, "_run_child", _boom)
+        assert await ocr.ocr_bounded(_image(["x"], "PNG"), ".png") == ocr._FAILED
+        assert ocr._ORG_COUNTS == {} and _slot_is_free()
+
+    async def test_the_blocking_path_takes_the_org_before_the_hop(
+        self, ocr_on, monkeypatch, blocking_path,
+    ) -> None:
+        """The pool thread has no tenant, so the org is read in the caller.
+        With the count held, the blocking path answers busy and starts no child."""
+        _fake_child(monkeypatch, _ok_child())
+        got = await ocr.ocr_bounded(_image(["x"], "PNG"), ".png")
+        assert isinstance(got, at.Extracted)
+        assert ocr._ORG_COUNTS == {} and _slot_is_free()
+        ocr._ORG_COUNTS[_ORG] = 1
+        assert await ocr.ocr_bounded(_image(["x"], "PNG"), ".png") == ocr._BUSY
+        assert len(blocking_path) == 1
 
 
 # ── 6. The scrubbed env ─────────────────────────────────────────────────────
@@ -639,7 +838,7 @@ class TestTheScrubbedEnv:
         )
         _fake_child(monkeypatch, dump)
         monkeypatch.setattr(ocr, "MAX_PAGE_CHARS", 1_000_000)
-        held = await ocr._take_slot(1.0)
+        held = await ocr._take_slot(1.0, _ORG)
         assert held is not None
         try:
             stream = await ocr._run_child(b"x", ocr._spec("image", 10), held, 20.0)
@@ -1454,11 +1653,12 @@ class TestTheCallers:
         monkeypatch.setattr(ocr, "OCR_SLOT_WAIT_S", 0.2)
         h = _Harness(monkeypatch, filename="photo.png", mime="image/png",
                      payload=_image(["x"], "PNG"))
-        assert ocr._SLOT.acquire(blocking=False)
+        held = _take_all_slots()
         try:
             got = await _text()
         finally:
-            ocr._SLOT.release()
+            for _ in range(held):
+                ocr._SLOT.release()
         assert (got.kind, got.reason) == ("busy", ocr._BUSY)
         assert h.text_redis.store == {}
 

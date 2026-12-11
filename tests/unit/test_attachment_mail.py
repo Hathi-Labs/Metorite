@@ -216,6 +216,38 @@ class TestTheCaps:
         assert out.text.endswith("-b9")
         assert took < SLOW_S, took
 
+    @pytest.mark.parametrize(("charset", "codec"), [
+        ("utf-8", "utf-8"), ("US-ASCII", "ascii"), ("iso-8859-1", "iso8859-1"),
+        ("windows-1252", "cp1252"), ("gb2312", "gb2312"), ("GB18030", "gb18030"),
+        ("shift_jis", "shift_jis"), ("iso-2022-jp", "iso2022_jp"), ("euc-kr", "euc_kr"),
+        ("big5", "big5"), ("koi8-r", "koi8-r"), ("utf-16", "utf-16"), ("macintosh", "mac-roman"),
+        (None, "utf-8"), ("", "utf-8"), ("unicode_escape", "utf-8"), ("rot13", "utf-8"),
+        ("undefined", "utf-8"), ("palmos", "utf-8"), ("x" * 5_000, "utf-8"), ("a\x00b", "utf-8"),
+    ])
+    def test_the_charsets_that_a_mail_may_name(self, charset, codec) -> None:
+        assert am._codec(charset) == codec
+
+    def test_a_base64_mail_never_runs_the_charset_of_the_sender(self) -> None:
+        """The reviewer's file: an inner mail whose only header names punycode.
+        Python decodes its body in that charset, which took 152 s at 512 KB."""
+        inner = (b"Content-Type: text/plain; charset=punycode\r\n\r\n\xe9 x-" + b"a" * 524_288)
+        for head in (b"", b"\xe9"):
+            raw = (b"From: a@contoso.test\r\nSubject: s\r\nMIME-Version: 1.0\r\n"
+                   b'Content-Type: multipart/mixed; boundary="B"\r\n\r\n--B\r\n'
+                   b"Content-Type: message/rfc822\r\nContent-Transfer-Encoding: base64\r\n"
+                   b"\r\n" + head + inner + b"\r\n--B--\r\n")
+            _out, took, _peak = _timed(raw)
+            assert took < SLOW_S, took
+
+    def test_a_long_body_of_short_lines_costs_little(self) -> None:
+        """15 MB of line ends in base64 has few lines, so the cap on the lines
+        of the mail does not see them. Their list once cost 460 MB."""
+        body = base64.encodebytes(b"ab\n" * 5_000_000)
+        out, took, peak = _timed(b"Subject: s\r\nContent-Transfer-Encoding: base64\r\n\r\n" + body)
+        assert out.stopped is True and out.text.startswith("Subject: s\n\nab\nab")
+        assert peak < 220 * 1024 * 1024, peak
+        assert took < SLOW_S, took
+
     def test_the_lines_of_a_mail_have_a_cap(self) -> None:
         """Each line costs about 60 bytes, so 12 MB of short lines would cost
         about 400 MB."""

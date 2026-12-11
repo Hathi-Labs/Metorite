@@ -342,6 +342,13 @@ _OPT_IN_SQL = text(
 
 _RECENT = f"COALESCE(em.received_at >= now() - interval '{RECENT_HOURS} hours', false)"
 
+#: A file that the job reads: its name has a suffix of :data:`FILE_SUFFIXES`,
+#: and it is no attached mail. A picture is no such file, so a newsletter with
+#: an inline picture still skips the model (task 6040).
+_READ_FILE = (
+    "lower(substring(ea.filename from '\\.[^.]+$')) = ANY(CAST(:suffixes AS text[])) "
+    "AND ea.mime_type <> 'message/rfc822'")
+
 # The free filters run in SQL, so a skip costs no model call (§13.5 item 3).
 # The order of the CASE gives one reason for each skip. The batch read and the
 # estimate of the backfill script use this ONE text.
@@ -357,7 +364,7 @@ _SKIP_CASE = (
     "   WHERE n.account_id = em.account_id "
     "   AND LOWER(n.email) = LOWER(em.from_address->>'email')) THEN 'newsletter' "
     " WHEN em.unsubscribe_link IS NOT NULL AND NOT EXISTS ("
-    "   SELECT 1 FROM email_attachments ea WHERE ea.message_id = em.id) "
+    f"   SELECT 1 FROM email_attachments ea WHERE ea.message_id = em.id AND {_READ_FILE}) "
     "   THEN 'unsubscribe' "
     "END")
 
@@ -385,19 +392,17 @@ _BATCH_SQL = text(
     "LIMIT :limit")
 
 # The estimate of the backfill script: counts only, never a value of a row.
-# A file counts when its name has a suffix that the job reads.
 _COUNT_SQL = text(
     f"SELECT {_SKIP_CASE} AS skip, "
     "COALESCE(NULLIF(btrim(em.body_text), ''), NULL) IS NOT NULL AS has_body, "
-    "(SELECT count(*) FROM email_attachments ea WHERE ea.message_id = em.id "
-    " AND lower(substring(ea.filename from '\\.[^.]+$')) = ANY(CAST(:suffixes AS text[]))"
+    f"(SELECT count(*) FROM email_attachments ea WHERE ea.message_id = em.id AND {_READ_FILE}"
     ") AS files "
     f"FROM email_messages em WHERE {_PENDING}")
 
 _FILES_SQL = text(
     "SELECT ea.id, ea.message_id, ea.filename, ea.size_bytes "
     "FROM email_attachments ea "
-    "WHERE ea.message_id = ANY(CAST(:ids AS uuid[])) "
+    f"WHERE ea.message_id = ANY(CAST(:ids AS uuid[])) AND {_READ_FILE} "
     "ORDER BY ea.message_id, ea.created_at, ea.id")
 
 # A mark with no facts: a free filter, a screen with no domain, or the last
@@ -687,10 +692,11 @@ async def _plan(
             "aid": account_id, "max_tries": MAX_TRIES,
             "grace": RULES_GRACE_MINUTES, "backlog": backlog,
             "skip_labels": list(SKIP_LABELS), "limit": limit,
-            "skip_ids": sorted(skip_ids),
+            "skip_ids": sorted(skip_ids), "suffixes": sorted(FILE_SUFFIXES),
         })).fetchall()
         ids = [str(r.id) for r in rows if r.skip is None]
-        file_rows = (await db.execute(_FILES_SQL, {"ids": ids})).fetchall() if ids else []
+        file_rows = (await db.execute(_FILES_SQL, {
+            "ids": ids, "suffixes": sorted(FILE_SUFFIXES)})).fetchall() if ids else []
 
     files: dict[str, list[Any]] = {}
     for f in file_rows:
