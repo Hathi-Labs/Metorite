@@ -548,3 +548,53 @@ test('the stub of a stop for an unknown id goes 1 hour after Metorite had it, an
   w.m.handleStop(w.make(), { start_id: o.start_id });
   assert.equal(w.entry(o.start_id).stub, true);
 }));
+
+// ---- Round 3 of the review: the lock ----
+
+test('an old take file of a crashed taker goes, that start refuses, and the next start takes the lock; a fresh take file stays', T, () => world(async (w) => {
+  const lock = path.join(w.f.home, 'forge', 'loop.lock');
+  const take = `${lock}.take`;
+  fs.mkdirSync(path.dirname(lock), { recursive: true });
+  const gone = Number((await import('node:child_process')).spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { encoding: 'utf8' }).stdout);
+  const stale = JSON.stringify({ pid: gone, start: 'linux:1', instance: '0'.repeat(16) });
+  const age = (file, ms) => { const t = new Date(Date.now() - ms); fs.utimesSync(file, t, t); };
+  fs.writeFileSync(lock, stale);
+  fs.writeFileSync(take, 'a taker that crashed');
+  assert.throws(() => w.m.takeLoopLock(w.make()), /Another Foreman/, 'a fresh take file: refuse');
+  assert.ok(fs.existsSync(take), 'a fresh take file stays');
+  age(take, 61000);
+  assert.throws(() => w.m.takeLoopLock(w.make()), /Another Foreman/, 'the start that removes it refuses');
+  assert.ok(!fs.existsSync(take), 'an old take file goes');
+  w.m.takeLoopLock(w.make()).release();
+}));
+
+test('a loop whose lock another Foreman took stops at its next touch, and says so once', T, () => world(async (w) => {
+  const lock = path.join(w.f.home, 'forge', 'loop.lock');
+  const said = [];
+  let calls = 0;
+  const ctl = new AbortController();
+  const f = w.make({
+    say: (t) => said.push(t),
+    syncer: () => ({ sync: async () => ({ start: [], stop: [], wait_s: 60 }) }),
+    sleep: async (ms, signal, changed) => {
+      calls += 1;
+      if (calls === 1) fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, start: null, instance: 'f'.repeat(16) }));
+      if (calls >= 3) ctl.abort();
+      const woke = changed();
+      if (calls === 1) assert.equal(woke, true, 'the wait wakes when the lock is not ours');
+    },
+  });
+  assert.equal(await w.m.runForeman(f, { signal: ctl.signal }), 'lock_lost');
+  assert.equal(calls, 1);
+  assert.deepEqual(said.filter((t) => t === w.m.LOCK_LOST), [w.m.LOCK_LOST]);
+  assert.ok(fs.existsSync(lock), 'the lock of the other Foreman stays');
+}));
+
+test('a home folder that cannot hold a hard link refuses the lock with one plain sentence, and leaves no temp file', T, () => world(async (w) => {
+  const link = () => { throw Object.assign(new Error('raw text of the system'), { code: 'ENOTSUP' }); };
+  assert.throws(() => w.m.takeLoopLock(w.make({ sys: { link } })), /^Error: The home folder of Foreman cannot hold its lock file, for example on FAT or a network share\./);
+  const forgeDir = path.join(w.f.home, 'forge');
+  assert.deepEqual(fs.readdirSync(forgeDir).filter((n) => /\.tmp$|loop\.lock/.test(n)), []);
+  assert.match(fs.readFileSync(path.join(forgeDir, 'forge.log'), 'utf8'), /cannot hold its lock file/);
+  assert.ok(!/raw text of the system/.test(fs.readFileSync(path.join(forgeDir, 'forge.log'), 'utf8')));
+}));

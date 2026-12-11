@@ -456,11 +456,22 @@ const lockFile = () => path.join(forgeDir(), 'loop.lock');
  * ever sees an empty lock. Returns false when the file exists.
  * @param {string} file @param {string} text
  */
-function makeWhole(file, text) {
+function makeWhole(file, text, link = fs.linkSync) {
   const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
-  fs.writeFileSync(tmp, text, { flag: 'wx', mode: 0o600 });
-  try { fs.linkSync(tmp, file); return true; } catch (e) { if (/** @type {any} */ (e).code === 'EEXIST') return false; throw e; } finally { try { fs.unlinkSync(tmp); } catch { /* gone */ } }
+  try {
+    fs.writeFileSync(tmp, text, { flag: 'wx', mode: 0o600 });
+    link(tmp, file);
+    return true;
+  } catch (e) {
+    if (/** @type {any} */ (e).code === 'EEXIST') return false;
+    throw new Error(NO_LINK);
+  } finally { try { fs.unlinkSync(tmp); } catch { /* gone */ } }
 }
+
+/** The sentence of a home folder that cannot hold a hard link, such as FAT or a network share (EPERM, ENOTSUP, EXDEV). */
+const NO_LINK = 'The home folder of Foreman cannot hold its lock file, for example on FAT or a network share. Set FOREMAN_HOME to a folder on a local disk.';
+/** The sentence of a loop whose lock another Foreman took. */
+export const LOCK_LOST = 'Another Foreman took the lock of this loop. This loop stops.';
 
 /**
  * Take the lock of the loop, or throw one sentence when another Foreman holds
@@ -474,16 +485,38 @@ function makeWhole(file, text) {
  * goes on. That taker reads the lock again. It removes the lock only when the
  * text is still the text that it judged stale, and then it makes its own.
  * Any other taker refuses. So one Foreman holds the lock at most.
- * @param {Foreman} f @returns {{touch:()=>void,release:()=>void}}
+ * A holder with no start time that hangs over LOCK_STALE_MS can wake after
+ * a takeover. Its next touch reads another text, and its loop stops.
+ * @param {Foreman} f @returns {{touch:()=>boolean,release:()=>void}}
  */
 export function takeLoopLock(f) {
+  try {
+    return takeLock(f);
+  } catch (e) {
+    const text = String(/** @type {any} */ (e).message);
+    if (text === NO_LINK) f.say(NO_LINK);
+    throw e;
+  }
+}
+
+/** @param {Foreman} f @returns {{touch:()=>boolean,release:()=>void}} */
+function takeLock(f) {
+  const link = f.sys && f.sys.link ? f.sys.link : fs.linkSync;
   const mine = JSON.stringify({ pid: process.pid, start: procStart(process.pid, f.sys), instance: f.instance });
   const take = `${lockFile()}.take`;
   const held = () => ({
-    touch: () => { try { const t = new Date(); fs.utimesSync(lockFile(), t, t); } catch { /* gone */ } },
+    // True while the lock is still this loop's lock. The text is read first.
+    touch: () => {
+      try {
+        if (fs.readFileSync(lockFile(), 'utf8') !== mine) return false;
+        const t = new Date();
+        fs.utimesSync(lockFile(), t, t);
+        return true;
+      } catch { return false; }
+    },
     release: () => { try { if (fs.readFileSync(lockFile(), 'utf8') === mine) fs.unlinkSync(lockFile()); } catch { /* gone */ } },
   });
-  if (makeWhole(lockFile(), mine)) return held();
+  if (makeWhole(lockFile(), mine, link)) return held();
   let text;
   let age;
   try { text = fs.readFileSync(lockFile(), 'utf8'); age = Date.now() - fs.statSync(lockFile()).mtimeMs; } catch { text = null; }
@@ -492,13 +525,13 @@ export function takeLoopLock(f) {
     try { holder = JSON.parse(text); } catch { /* not known */ }
     const match = holder && Number.isInteger(holder.pid) ? matchProcess(holder.pid, holder.start, f.sys) : 'unknown';
     const stale = match === 'different' || (match === 'unknown' && Math.abs(/** @type {number} */ (age)) >= LOCK_STALE_MS);
-    if (stale && makeWhole(take, mine)) {
+    if (stale && makeWhole(take, mine, link)) {
       try {
         let now = null;
         try { now = fs.readFileSync(lockFile(), 'utf8'); } catch { /* gone */ }
         if (now === text) {
           fs.unlinkSync(lockFile());
-          if (makeWhole(lockFile(), mine)) return held();
+          if (makeWhole(lockFile(), mine, link)) return held();
         }
       } finally { try { fs.unlinkSync(take); } catch { /* gone */ } }
     } else if (stale) {
@@ -517,14 +550,19 @@ export function takeLoopLock(f) {
 export async function runForeman(f, o = {}) {
   const lock = takeLoopLock(f);
   try {
-    await loop(f, o, lock);
+    return await loop(f, o, lock);
   } finally { lock.release(); }
 }
 
-/** @param {Foreman} f @param {{signal?:AbortSignal}} o @param {{touch:()=>void}} lock */
+/**
+ * Returns `aborted`, or `lock_lost` when another Foreman took the lock.
+ * @param {Foreman} f @param {{signal?:AbortSignal}} o @param {{touch:()=>boolean}} lock
+ * @returns {Promise<'aborted'|'lock_lost'>}
+ */
 async function loop(f, o, lock) {
+  let ours = true;
   while (!o.signal?.aborted) {
-    lock.touch();
+    if (!ours || !lock.touch()) { f.say(LOCK_LOST); return 'lock_lost'; }
     let waitMs;
     try {
       waitMs = (await cycle(f)).waitMs;
@@ -534,6 +572,7 @@ async function loop(f, o, lock) {
       waitMs = backoffMs(f, e);
     }
     // The wait touches the lock at each step, so a long wait never makes it stale.
-    await f.sleep(Math.max(MIN_GAP_MS, waitMs), o.signal, () => { lock.touch(); return jobsChanged(); });
+    await f.sleep(Math.max(MIN_GAP_MS, waitMs), o.signal, () => { ours = lock.touch(); return !ours || jobsChanged(); });
   }
+  return 'aborted';
 }
