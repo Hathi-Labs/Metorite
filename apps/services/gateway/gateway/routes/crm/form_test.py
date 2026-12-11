@@ -46,7 +46,9 @@ lock of the org stay, to the end of the request.
 **The answer.** ``record`` is set for a NEW lead or deal: ``created``,
 ``needs_fix``, and a ``linked`` deal post, which makes a new deal for a known
 contact. It holds the values that the post wrote on that record, and its
-owner. For a ``linked`` lead post and ``duplicate`` it is None, and the answer
+owner. A record of a module of the company (WF-2c) shows the same way, and its
+``place`` names the module and the stage.
+For a ``linked`` lead post and ``duplicate`` it is None, and the answer
 names no id, no owner and no value of the match. ``place`` says where the new
 record lands (WF-2a and WF-2b): ``pipeline`` and ``stage`` are the names on the
 record, ``choice`` is the answer whose rule picked the place, ``other`` is True
@@ -81,7 +83,7 @@ from acb_common import get_logger
 from fastapi import Depends, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from gateway import form_targets, public_door
-from gateway.routes.crm import flags, form_mail, form_routing, public_form
+from gateway.routes.crm import flags, form_mail, form_module, form_routing, public_form
 from gateway.routes.crm.core import _tenant_session, current_tenant, router
 from gateway.routes.crm.form_deal import DEAL_KEYS
 from gateway.routes.crm.form_lead import LEAD_COLUMN_KEYS
@@ -97,6 +99,7 @@ from gateway.routes.crm.forms import (
     _require_admin,
     check_publish,
 )
+from gateway.studio.packages_store import is_org_object
 from sqlalchemy import text
 
 _log = get_logger("gateway.crm.form_test")
@@ -237,10 +240,20 @@ def _made_new(made: form_targets.Made) -> bool:
     return bool(new and made.record_kind in _TABLES and made.record_id)
 
 
+def _made_module(made: form_targets.Made) -> bool:
+    """True for a post that made a record of a module of the company (WF-2c)."""
+    return made.outcome in ("created", "linked", "needs_fix") and is_org_object(made.record_kind)
+
+
 async def _place(db: Any, made: form_targets.Made, form: Any, fields: list[dict[str, Any]],
                  answers: dict[str, Any]) -> dict[str, Any] | None:
     """Where the new record of the post landed, by name (WF-2a and WF-2b), or
     None for no new record. It names no id."""
+    if _made_module(made):
+        rec = await form_module.made_record(db, made)
+        return None if rec is None else {
+            "pipeline": rec["module"], "stage": rec["stage"], "choice": None, "other": False,
+            "gone": False}
     if not _made_new(made):
         return None
     row = (await db.execute(text(_PLACE_SQL[str(made.record_kind)]),
@@ -256,6 +269,10 @@ async def _place(db: Any, made: form_targets.Made, form: Any, fields: list[dict[
 async def _record(db: Any, made: form_targets.Made) -> dict[str, Any] | None:
     """The values that the post wrote on its NEW lead or deal, and its owner,
     or None for no new record (:func:`_made_new`)."""
+    if _made_module(made):
+        rec = await form_module.made_record(db, made)
+        return None if rec is None else {
+            "values": rec["values"], "owner_email": rec["owner"]}
     if not _made_new(made):
         return None
     table = _TABLES[str(made.record_kind)]
@@ -278,7 +295,12 @@ async def _task_to(db: Any, fid: str, made: form_targets.Made) -> str | None:
     owner is not active, and then the answer names the owner of the form."""
     if made.outcome not in ("created", "needs_fix", "linked") or not made.record_id:
         return None
-    row = (await db.execute(text(_TASK_SQL), {"f": fid, "r": made.record_id})).first()
+    on = made.record_id
+    if _made_module(made):  # WF-2c: the task is on the contact of the record
+        on = ((await form_module.made_record(db, made)) or {}).get("contact_id")
+        if on is None:
+            return None
+    row = (await db.execute(text(_TASK_SQL), {"f": fid, "r": on})).first()
     if row is None:
         return None
     to = str(row.created_by)
@@ -349,8 +371,8 @@ async def run_form_test(db: Any, org: str, fid: str, fields: list[dict[str, Any]
         door = await door_state(db, org, locked)
         wording = await public_form._wording(db, org, contact)
         wrote = await public_form.write_post(
-            db, org, locked, locked, form_targets.target_for(str(locked.target)), fields,
-            answers, public_form._tag(tag_raw, locked),
+            db, org, locked, locked, await form_targets.post_target(db, str(locked.target)),
+            fields, answers, public_form._tag(tag_raw, locked),
             consent={"marketing": True} if marketing else None, wording=wording,
             idem=None, utm=None, page_url=None, referrer=None, address_hash=None)
         return await answer_of(db, fid, wrote, door=door, mail_is_on=mail_on(org, locked),

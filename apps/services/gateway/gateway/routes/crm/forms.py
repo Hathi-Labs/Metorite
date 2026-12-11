@@ -185,6 +185,7 @@ from gateway.routes.crm import (
     form_design,
     form_landing,
     form_mail,
+    form_module,
     form_routing,
     form_seen,
 )
@@ -205,8 +206,10 @@ from starlette.responses import Response
 
 _log = get_logger("gateway.crm.forms")
 
-# The import registers ``lead`` and ``deal``. Name it so the import stays.
+# The imports register ``lead`` and ``deal``, and the modules that a company
+# makes (WF-2c). Name them so the imports stay.
 _TARGETS_MODULE = crm_form_targets
+_MODULE_TARGETS = form_module
 
 #: The kind of a form's row of ``public_doors``. S3 registers its handler.
 DOOR_KIND = "crm_form"
@@ -776,7 +779,7 @@ async def check_owner(db: Any, rule: dict[str, Any]) -> dict[str, Any]:
 
 async def check_form(db: Any, body: FormIn, member: str) -> dict[str, Any]:
     """Each check of a save, in one order. Returns the column values."""
-    target = form_targets.target_for(body.target)
+    target = await form_targets.resolve_target(db, body.target)
     if target is None:
         raise _refused("unknown_target", "This form target is not known.", target=body.target)
     origins: list[str] = []
@@ -857,7 +860,7 @@ async def check_publish(db: Any, body: FormIn, member: str) -> dict[str, Any]:
     each check of a save, and each required CRM field has a required form
     field (FX-1). A publish, a resume and a PATCH of a live or paused form
     run it. Returns the column values."""
-    target = form_targets.target_for(body.target)
+    target = await form_targets.resolve_target(db, body.target)
     if target is None:
         raise _refused("unknown_target", "This form target is not known.", target=body.target)
     if not target.publish_ready:
@@ -1169,7 +1172,7 @@ async def list_targets(user: UserContext = Depends(get_current_user)) -> dict[st
     """Each form target, with the fields that a form field may map to."""
     items: list[dict[str, Any]] = []
     async with _tenant_session() as db:
-        for target in form_targets.targets():
+        for target in await form_targets.org_targets(db):
             fields = await target.fields(db)
             items.append({"target_id": target.target_id, "label": target.label,
                           "fields": [f.out() for f in fields]})
