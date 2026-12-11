@@ -868,18 +868,18 @@ class Settings(FlagRegistry):
 
     # ── OCR of a scanned file (WS-67 OA-3, D116) ────────────────────────────
     #
-    # ON lets the one attachment reader read a PDF with no text layer, and a
-    # .png, .jpg or .jpeg image, by OCR in a child process. The chat tool
+    # ON by default since 2026-12-11, by order of the owner (task 6040). The one
+    # attachment reader reads a PDF with no text layer, and a .png, .jpg or
+    # .jpeg image, by OCR in a confined child process. The chat tool
     # `read_attachment` and the email text route both get it, because both
-    # call `acb_skills.attachment_tools.parse_bounded`. OFF leaves both paths
-    # byte-identical: a scan answers "no text" and an image is refused. The
-    # one reader is `acb_skills.attachment_ocr.ocr_enabled`.
-    # The flip reaches every customer, so it is the OWNER's gate (Vijay). The
-    # three conditions of `one_assistant_context.md` §4.1 are built (task 6040).
-    # Before the flip, `scripts/ocr_confine_probe.py` must end in PASS on the
-    # box (§4.1.2). Fence:
-    # tests/unit/test_attachment_ocr.py.
-    attachment_ocr: bool = False
+    # call `acb_skills.attachment_tools.parse_bounded`.
+    # To turn it off, write ATTACHMENT_OCR=false in the .env and restart the
+    # gateway. A scan then answers "no text", and an image is refused. A box
+    # that cannot confine the child reads no scan, and the member gets a plain
+    # sentence (`one_assistant_context.md` §4.1.2). The one reader is
+    # `acb_skills.attachment_ocr.ocr_enabled`. Fences:
+    # tests/unit/test_attachment_ocr.py, test_attachment_ocr_texts.py.
+    attachment_ocr: bool = True
 
     # ── The member's corrections and limits in a chat (WS-67 OA-4) ──────────
     #
