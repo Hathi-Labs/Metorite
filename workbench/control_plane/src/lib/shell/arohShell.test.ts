@@ -86,8 +86,12 @@ describe("one switch: the look", () => {
       expect(src).toContain('import { arohLook } from "@/lib/brand";');
       expect(src).not.toMatch(/\bbrand\(\)|key === "aroh"|NEXT_PUBLIC_BRAND|BRAND_ATTRIBUTE/);
     }
-    // The account file takes the placement from its caller, and reads no brand.
-    expect(SWITCHER).not.toMatch(/arohLook|\bbrand\(\)|key === "aroh"|NEXT_PUBLIC_BRAND/);
+    // The account file takes the placement from its caller. Its one read of
+    // the brand is the indent under the lockup of the phone drawer (AROH-10c),
+    // and that read goes through the same helper.
+    expect(SWITCHER).not.toMatch(/\bbrand\(\)|key === "aroh"|NEXT_PUBLIC_BRAND/);
+    expect(SWITCHER.match(/arohLook\(\)/g) ?? []).toHaveLength(1);
+    expect(SWITCHER).toMatch(/branding\?\.logo \|\| arohLook\(\) \? "" : "pl-\[38px\]"/);
   });
 
   it("turns on no flag: the shell flags read no brand", () => {

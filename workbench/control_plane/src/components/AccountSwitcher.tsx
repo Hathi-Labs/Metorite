@@ -42,7 +42,7 @@ import Modal from "@/components/ui/Modal";
 import ThemeToggle, { ThemeToggleMenuItem } from "@/components/ThemeToggle";
 import { useAccess } from "@/components/AccessProvider";
 import { ProductMark } from "@/components/ProductMark";
-import { brand, productName } from "@/lib/brand";
+import { arohLook, productName } from "@/lib/brand";
 import { DESIGN_REFRESH } from "@/lib/designRefresh";
 import { BrandMark, useOrgBranding } from "@/components/OrgBrandLockup";
 import { categoricalAccent } from "@/lib/categorical";
@@ -1321,7 +1321,7 @@ export function DrawerAccountHeader({ onClose }: { onClose: () => void }) {
                 stays at its left edge. The Aroh lockup does the same: its
                 word fills the space where the indent would start. */}
             {email && (
-              <span className={`mt-1 block truncate text-xs text-muted-foreground ${branding?.logo || brand().key === "aroh" ? "" : "pl-[38px]"}`}>
+              <span className={`mt-1 block truncate text-xs text-muted-foreground ${branding?.logo || arohLook() ? "" : "pl-[38px]"}`}>
                 {email}
               </span>
             )}
