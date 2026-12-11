@@ -924,6 +924,9 @@ PLATFORM_ENV_PREFIXES: tuple[str, ...] = (
     # MEET-1: a send makes Google or Microsoft mail each guest, a real
     # person. A tenant that set it could send invites for every org.
     "CALENDAR_SEND_INVITES_ORGS",
+    # CE-10i-2 (D267): several calendar accounts for one member. A tenant that
+    # set it could turn it on for every org.
+    "CALENDAR_MULTI_ACCOUNT_ORGS",
     # WS-BRIEF BR-1a: the shared job queue. JOB_QUEUE is the switch of the job
     # worker, so a tenant that set it could start the worker for every org.
     "JOB_QUEUE",

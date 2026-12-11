@@ -176,20 +176,18 @@ def _default_provider(provider_row: str) -> Any:
 
 
 async def _credential_of(org: str, conn: Any, provider: Any) -> Any:
-    """The token of THIS account, by its row id (audit P1-1). The shared
-    helper finds a row by provider and member. When a member holds two
-    accounts of one provider (task 5910), ``accept`` refuses every row but
-    this one, and the send then fails with ``not_connected``."""
+    """The token of THIS account, by its row id (audit P1-1, CE-10i-2). A
+    member may hold several accounts of one provider, so a read by provider
+    and member could send from another account."""
     from datetime import UTC, datetime
 
     from gateway.calendar_sync.provider import OWNING_APP
     from gateway.connections import shared_token, store
 
-    want = str(conn.id)
     return await shared_token.fresh_credential(
         org, provider=conn.provider, owning_app=OWNING_APP,
         refresh=provider.refresh, needs_refresh=provider.needs_refresh,
-        now=lambda: datetime.now(UTC), accept=lambda row: str(row.id) == want,
+        now=lambda: datetime.now(UTC), connection_id=str(conn.id),
         scope_kind=store.SCOPE_MEMBER, member_email=conn.member_email)
 
 

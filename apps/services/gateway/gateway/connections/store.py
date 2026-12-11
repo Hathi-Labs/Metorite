@@ -141,11 +141,14 @@ _PUBLIC_COLUMNS = (
     "created_at, updated_at, consent_id"
 )
 
-#: The where clause of one connection. ``COALESCE`` matches the unique index.
+#: The where clause of one connection: the 6 parts of the unique index (681).
+#: ``account_key`` is '' for every app except ``calendar``. A calendar row has
+#: its account there, so a read by this key without the account finds none. The
+#: calendar reads by id (CE-10i-2).
 _KEY_WHERE = (
     "organization_id = CAST(:org AS uuid) AND provider = :provider "
     "AND owning_app = :owning_app AND scope_kind = :scope_kind "
-    "AND COALESCE(member_email, '') = :member"
+    "AND COALESCE(member_email, '') = :member AND account_key = :account_key"
 )
 
 _GET_SQL = f"SELECT {_PUBLIC_COLUMNS} FROM integration_connections WHERE {_KEY_WHERE}"
@@ -202,8 +205,8 @@ _BLOB_BY_ID_SQL = (
 #: The arbiter of each upsert is the 6-part key of migration 681
 #: (``integration_connections_account_live_idx``). ``account_key`` is a
 #: generated column: '' for every app except ``calendar``, so every other app
-#: keeps one row. The old 5-part index stays until CE-10i-2 (task 5924), so
-#: the code before 681 still finds its arbiter. Fence:
+#: keeps one row. Migration 707 (CE-10i-2) dropped the old 5-part index, so
+#: a 5-part target finds no arbiter. Fence:
 #: ``tests/unit/test_calendar_account_key_r8.py``.
 _UPSERT_SQL = (
     "INSERT INTO integration_connections (organization_id, provider, "
@@ -722,6 +725,7 @@ async def _drop_data_sets(db: Any, conn: Connection | None, *, removed: bool = F
 
 def _key(
     org: str, provider: str, owning_app: str, scope_kind: str, member_email: str | None,
+    account_key: str = "",
 ) -> dict[str, Any]:
     if scope_kind not in (SCOPE_ORG, SCOPE_MEMBER):
         raise ValueError("scope_kind is 'org' or 'member'")
@@ -734,6 +738,7 @@ def _key(
         "owning_app": owning_app,
         "scope_kind": scope_kind,
         "member": member,
+        "account_key": account_key,
     }
 
 
@@ -903,9 +908,10 @@ async def get(
     *,
     scope_kind: str = SCOPE_ORG,
     member_email: str | None = None,
+    account_key: str = "",
 ) -> Connection | None:
     """The connection row, or ``None``. It carries no blob."""
-    params = _key(org, provider, owning_app, scope_kind, member_email)
+    params = _key(org, provider, owning_app, scope_kind, member_email, account_key)
     row = (await db.execute(text(_GET_SQL), params)).first()
     return _connection(row) if row is not None else None
 
@@ -1109,6 +1115,7 @@ async def load_credential(
     *,
     scope_kind: str = SCOPE_ORG,
     member_email: str | None = None,
+    account_key: str = "",
 ) -> SourceCredential | None:
     """The decrypted credential, or ``None`` with no blob or after a disconnect.
 
@@ -1119,7 +1126,7 @@ async def load_credential(
     clear the row, so nothing on that path may fail on the old blob
     (CRM-Z2 review P1).
     """
-    params = _key(org, provider, owning_app, scope_kind, member_email)
+    params = _key(org, provider, owning_app, scope_kind, member_email, account_key)
     row = (await db.execute(text(_BLOB_SQL), params)).first()
     if row is None or not row.credentials_encrypted:
         return None
@@ -1195,11 +1202,11 @@ async def save_credential(
     return conn
 
 
-#: CE-10i-1 (task 5910): the SET of :data:`_UPSERT_SQL`, by id. A calendar
-#: consent for ANOTHER account writes into the row that exists. The upsert
-#: cannot do it: its arbiter is the 6-part key, and the new account has
-#: another ``account_key``, so it would INSERT and hit the old 5-part index
-#: (23505). That index stays until CE-10i-2 (task 5924) drops it.
+#: CE-10i-1 (task 5910): the SET of :data:`_UPSERT_SQL`, by id. With
+#: ``CALENDAR_MULTI_ACCOUNT_ORGS`` off, a calendar consent for ANOTHER account
+#: writes into the row that exists. The upsert cannot do it: its arbiter is
+#: the 6-part key, and the new account has another ``account_key``, so it
+#: would INSERT a second row.
 _SAVE_BY_ID_SQL = (
     "UPDATE integration_connections SET status = 'connected', "
     "provider_meta = CAST(:provider_meta AS jsonb), "
@@ -1223,8 +1230,8 @@ async def save_credential_by_id(
     """Write a new consent into the row *connection_id*, as :func:`save_credential`
     does on a conflict. ``None`` when *org* has no such row.
 
-    The calendar callback uses it when the member already has a row for the
-    provider (CE-10i-1). It touches no ``crm_source_profiles`` row, because
+    The calendar callback uses it when the consent goes into a row that
+    exists (CE-10i-1, CE-10i-2). It touches no ``crm_source_profiles`` row, because
     only the CRM has one.
     """
     params = {
@@ -2004,6 +2011,24 @@ async def delete(
     """
     params = _key(org, provider, owning_app, scope_kind, member_email)
     row = (await db.execute(text(_DELETE_SQL), params)).first()
+    if row is None:
+        return False
+    if connection_gate_on(params["org"]):
+        await _on_break(db, _connection(row), removed=True)
+    return True
+
+
+_DELETE_BY_ID_SQL = (
+    "DELETE FROM integration_connections WHERE id = CAST(:id AS uuid) "
+    f"AND organization_id = CAST(:org AS uuid) RETURNING {_PUBLIC_COLUMNS}"
+)
+
+
+async def delete_by_id(db: Any, org: str, connection_id: str) -> bool:
+    """Like :func:`delete`, for ONE row by id (CE-10i-2). A member with several
+    calendar accounts of one provider has several rows with the same key."""
+    params = {"id": str(uuid.UUID(str(connection_id))), "org": str(uuid.UUID(str(org)))}
+    row = (await db.execute(text(_DELETE_BY_ID_SQL), params)).first()
     if row is None:
         return False
     if connection_gate_on(params["org"]):
