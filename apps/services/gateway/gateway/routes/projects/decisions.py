@@ -92,7 +92,7 @@ LABEL_MAX = 80
 #: The optional reason of an answer. The CHECK holds it too.
 REASON_MAX = 500
 #: ``pm_decisions.source``. ``channel`` is the My Day card of a write that a
-#: tag in a team channel asked for (FO-43c-2a, migration 707).
+#: tag in a team channel asked for (FO-43c-2a, migration 725).
 SOURCES: tuple[str, ...] = ("align", "auto", "person", "channel")
 #: ``pm_decisions.subject_kind``. Only a task is open in ALN-2a.
 SUBJECT_KINDS: tuple[str, ...] = ("task", "page")

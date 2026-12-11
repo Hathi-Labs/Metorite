@@ -30,7 +30,7 @@ FO-43c (task 5513) adds ``handoff``, the hand-off of rule 3b, and
 ``run_tools.open_tag_run``, the tag rule of rule 7. This file imports
 neither.
 
-FO-43c-2a (task 6099, migration 707) adds ``acts``, the ONE writer of
+FO-43c-2a (task 6099, migration 725) adds ``acts``, the ONE writer of
 ``team_channel_acts``. ``acts.park_act`` parks a write that a tag asks for
 as a My Day decision of the asker. ``run_tools.CHANNEL_WRITE_TOOLS`` is the
 gated list of the write tools. This file imports neither.

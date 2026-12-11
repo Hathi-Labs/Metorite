@@ -2328,7 +2328,7 @@ Each slice ships dark behind `TEAM_CHANNELS_ORGS`, off by default. The name of t
 | **CH-TEAM-2c** | 6009 | The climb to Act and report: the stored level and a route to move it (D131.3, D131.6, D131.8). | HIGH. | AGENT-SAFE. A migration. Waits on owner question Q2 of task 2443. | CH-TEAM-2b, Q2. | `tests/unit/test_workflow_channel_post_ladder.py` (planned). |
 | **FO-43c** | 5513 | The run-time guards at the seam: rules 3b and 7 of `front_office_apps.md` §2.7, and the fence of the defaults. | HIGH. | AGENT-SAFE. No live send. | CH-TEAM-1b, FO-43b. | `tests/unit/test_team_channel_private_part_r8.py`, `tests/unit/test_team_channel_outsider_pause_r8.py` and `tests/unit/test_team_channel_write_as_asker_r8.py` (built 2026-12-10, dark). |
 | **FO-43c-2** | 6067 | Rule 3a: a write that a tag asks for runs with the asker's own rights. The owner chose the park (answer 364a50ac, 2026-12-11). The slice splits into FO-43c-2a and FO-43c-2b. | HIGH. | AGENT-SAFE build, dark. HIGH. | FO-43c. | `tests/unit/test_team_channel_write_as_asker_r8.py` (the write half, planned). |
-| **FO-43c-2a** | 6099 | BUILT (2026-12-11), dark, migration 707. The policy action `create_task`, the gated tool, the park as a My Day decision of the asker, and the act ledger. Done-whens 1, 2, 3, 6 and 7. | HIGH. A migration. | AGENT-SAFE build, dark. HIGH. The flip of `TEAM_CHANNELS_ORGS` and `DECISIONS_ORGS` stays owner-gated. | FO-43c. | `tests/unit/test_team_channel_write_as_asker_r8.py`, `tests/unit/test_team_channel_policy_r8.py`, `tests/unit/test_team_channel_structure.py`, `tests/unit/test_tenant_coverage.py` and `tests/unit/test_auto_park.py`. |
+| **FO-43c-2a** | 6099 | BUILT (2026-12-11), dark, migration 725. The policy action `create_task`, the gated tool, the park as a My Day decision of the asker, and the act ledger. Done-whens 1, 2, 3, 6 and 7. | HIGH. A migration. | AGENT-SAFE build, dark. HIGH. The flip of `TEAM_CHANNELS_ORGS` and `DECISIONS_ORGS` stays owner-gated. | FO-43c. | `tests/unit/test_team_channel_write_as_asker_r8.py`, `tests/unit/test_team_channel_policy_r8.py`, `tests/unit/test_team_channel_structure.py`, `tests/unit/test_tenant_coverage.py` and `tests/unit/test_auto_park.py`. |
 | **FO-43c-2b** | 6100 | The settle as the asker: the one task, and the refusals. Done-whens 4 and 5. | HIGH. | AGENT-SAFE build, dark. HIGH. The flip stays owner-gated. | FO-43c-2a. | `tests/unit/test_team_channel_write_as_asker_r8.py` (planned). |
 | **FO-43c-3** | 6068 | Rule 4: a restricted field never posts. | HIGH. | AGENT-SAFE. | FO-43c, C9 (FO-8, task 1417). | `tests/unit/test_team_channel_restricted_field.py` (planned). |
 
@@ -2593,7 +2593,7 @@ The gate imports the read inside the function, as it imports `rules_name_group`.
 
 #### FO-43c. The run-time guards (task 5513)
 
-**Status: FO-43c BUILT (2026-12-10), dark, at the seam: rules 3b and 7.** FO-43c-2 (task 6067, rule 3a) splits into FO-43c-2a (task 6099) and FO-43c-2b (task 6100). FO-43c-2a is BUILT (2026-12-11), dark, with migration 707. FO-43c-2b is SPECIFIED. FO-43c-3 (task 6068, rule 4) waits on C9.
+**Status: FO-43c BUILT (2026-12-10), dark, at the seam: rules 3b and 7.** FO-43c-2 (task 6067, rule 3a) splits into FO-43c-2a (task 6099) and FO-43c-2b (task 6100). FO-43c-2a is BUILT (2026-12-11), dark, with migration 725. FO-43c-2b is SPECIFIED. FO-43c-3 (task 6068, rule 4) waits on C9.
 
 **Gate.** AGENT-SAFE. **HIGH tier**: identity and the write path. No live send.
 
@@ -2634,7 +2634,7 @@ The gate imports the read inside the function, as it imports `rules_name_group`.
 
 #### FO-43c-2. A write from a tag runs as the asker (task 6067)
 
-**Status: FO-43c-2a BUILT (2026-12-11), dark, migration 707. FO-43c-2b SPECIFIED, not built.** FO-43c-2a builds done-whens 1, 2, 3, 6 (the RLS read half) and 7. The write tool is `create_task_for_asker`. No runtime caller binds it to a model yet.
+**Status: FO-43c-2a BUILT (2026-12-11), dark, migration 725. FO-43c-2b SPECIFIED, not built.** FO-43c-2a builds done-whens 1, 2, 3, 6 (the RLS read half) and 7. The write tool is `create_task_for_asker`. No runtime caller binds it to a model yet.
 
 The owner answered on 2026-12-11 (answer 364a50ac, task 5513). The write parks for the asker in My Day, and "make a task" is the only action at first. An Opus audit gave NO-GO because this block was missing. Verified against code at branch `fo-43c`, `45e7f9e4fa`.
 

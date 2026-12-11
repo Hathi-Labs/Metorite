@@ -1,5 +1,5 @@
 -- ============================================================================
--- 707_team_channel_acts.sql — a write that a tag asks for parks for the
+-- 725_team_channel_acts.sql — a write that a tag asks for parks for the
 -- asker (FO-43c-2a, task 6099).
 --
 -- What:

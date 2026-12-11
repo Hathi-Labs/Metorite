@@ -2,7 +2,7 @@
 
 Spec: ``project-docs/specs/whatsapp_assistant_channel.md`` §19.3 FO-43c-2
 (Q-A to Q-H, the decision shape), and ``front_office_apps.md`` §2.7 rule 3a.
-Migration 707 (``team_channel_acts`` and the decision source ``channel``).
+Migration 725 (``team_channel_acts`` and the decision source ``channel``).
 
 A member tags the bot in a team channel and asks for a task. Nothing is
 written before the member confirms. :func:`park_act` parks the write as a
@@ -74,14 +74,14 @@ OPTIONS: tuple[dict[str, str], ...] = (
 #: How long the card waits for the asker.
 ACT_LIFE = timedelta(days=7)
 
-#: The states of an act (the CHECK of migration 707).
+#: The states of an act (the CHECK of migration 725).
 PARKED, RUNNING, DONE, REFUSED, EXPIRED = "parked", "running", "done", "refused", "expired"
 STATES: tuple[str, ...] = (PARKED, RUNNING, DONE, REFUSED, EXPIRED)
 
 #: The payload keys of the decision.
 ACT_ID, CHANNEL_ID, WRITE_DIGEST = "act_id", "channel_id", "write_digest"
 
-#: The bounds of the planned task (the CHECKs of migration 707).
+#: The bounds of the planned task (the CHECKs of migration 725).
 TITLE_MAX = 300
 DESCRIPTION_MAX = 4000
 
