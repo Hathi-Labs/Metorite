@@ -829,16 +829,17 @@ func TestNoHoleForAMessageThatNeverComes(t *testing.T) {
 			t.Errorf("the gateway got %+v, WhatsApp was asked %d times", d.got(), b.device.groupsAsked)
 		}
 	})
-	t.Run("one gap a minute from one sender", func(t *testing.T) {
+	// A lost sender key fails each message of one person for a while. Each
+	// one is a real hole, so none may be dropped.
+	t.Run("each message of one sender", func(t *testing.T) {
 		d := newDoor(t, 200)
 		b := newBench(t, d.URL)
-		for range 5 {
-			b.onEvent(&events.UndecryptableMessage{Info: info})
+		for i := range 3 {
+			one := info
+			one.ID = types.MessageID("3EB000000" + strconv.Itoa(i))
+			b.onEvent(&events.UndecryptableMessage{Info: one})
 		}
-		other := info
-		other.Sender = types.NewJID("888000111222333", types.HiddenUserServer)
-		b.onEvent(&events.UndecryptableMessage{Info: other})
-		if len(d.got()) != 2 {
+		if len(d.got()) != 3 {
 			t.Errorf("%d gaps", len(d.got()))
 		}
 	})

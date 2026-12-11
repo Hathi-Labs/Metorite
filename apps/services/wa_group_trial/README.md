@@ -25,7 +25,7 @@ A **gap** says that the record may miss messages there (a hole). It is a claim o
 
 A message with the same id may come later, when the sender sends it again. Then the hole of that message is closed.
 
-No gap goes for a message that WhatsApp never sends to a linked device: a view-once message and a message that the sender dropped. A reaction and a vote give none either. One sender gives one `undecryptable` gap in a minute at most. A group that the service does not read gives none.
+No gap goes for a message that WhatsApp never sends to a linked device: a view-once message and a message that the sender dropped. A reaction and a vote give none either. A group that the service does not read gives none.
 
 The state file keeps the start of a time away until the gateway takes its gap. So a restart does not lose the hole.
 

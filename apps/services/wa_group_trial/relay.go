@@ -48,12 +48,7 @@ type relay struct {
 	groups  sync.Mutex
 	known   map[string]*groupFacts // nil means "ask WhatsApp"
 	stopped map[string]bool
-	gapFrom map[string]time.Time // the last gap of each sender, for the limit
 }
-
-// gapEvery is the limit of undecryptable gaps from one sender. One member can
-// send many messages that do not decrypt.
-const gapEvery = time.Minute
 
 // groupFacts is what the service must know of a group before a message of it
 // passes. WhatsApp gives both with the list of the groups.
@@ -196,31 +191,23 @@ func (r *relay) onUnreadable(e *events.UndecryptableMessage) {
 		(e.UnavailableType == events.UnavailableTypeViewOnce || e.UnavailableType == events.UnavailableTypeSenderDrop)) {
 		return
 	}
-	if !r.mayReportGap(e.Info.Chat.String(), e.Info.Sender.ToNonAD().String()) {
+	// No limit for each sender: a lost sender key fails each message of that
+	// person for a while, and each one is a real hole. A flood of gaps costs
+	// what a flood of text costs.
+	if !r.mayReportGap(e.Info.Chat.String()) {
 		return
 	}
 	at := e.Info.Timestamp.UTC().Format(time.RFC3339)
 	r.report(batch{GroupID: e.Info.Chat.String(), Gap: &gap{Reason: "undecryptable", From: at, To: at, MessageID: id}})
 }
 
-// mayReportGap says whether an undecryptable gap of this sender may go now.
-// A group that the service does not read gives none: a stopped group, and a
+// mayReportGap says whether an undecryptable gap of this group may go. A
+// group that the service does not read gives none: a stopped group, and a
 // group with a timer that the service knows of. It never asks WhatsApp here.
-func (r *relay) mayReportGap(group, sender string) bool {
+func (r *relay) mayReportGap(group string) bool {
 	r.groups.Lock()
 	defer r.groups.Unlock()
-	if r.stopped[group] || (r.known[group] != nil && r.known[group].timer) {
-		return false
-	}
-	now := time.Now()
-	if last, ok := r.gapFrom[sender]; ok && now.Sub(last) < gapEvery {
-		return false
-	}
-	if r.gapFrom == nil || len(r.gapFrom) > 1000 {
-		r.gapFrom = map[string]time.Time{}
-	}
-	r.gapFrom[sender] = now
-	return true
+	return !r.stopped[group] && (r.known[group] == nil || !r.known[group].timer)
 }
 
 // markAway notes the start of a time away from WhatsApp, in memory and in the
@@ -250,7 +237,12 @@ func (r *relay) onBack() {
 		r.report(batch{Gap: &gap{Reason: "offline", From: stamp, To: now.UTC().Format(time.RFC3339)}})
 		return
 	}
-	r.state.back(stamp, time.Time{})
+	// A Disconnected event may run beside this one (whatsmeow dispatches each
+	// event in its own goroutine), so a newer time away may stand already.
+	r.mu.Lock()
+	next := r.awayFrom
+	r.mu.Unlock()
+	r.state.back(stamp, next)
 }
 
 // took counts an answer of the gateway. A taken gap of a time away ends that
