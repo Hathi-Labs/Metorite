@@ -780,8 +780,11 @@ describe("the source keeps the flag's two sides apart", () => {
     expect(chat).toContain('const onKept = () => onAutoSendConsumed?.(seq, "kept");');
     expect(chat).toContain('onAutoSendConsumed?.(seq, sent ? "sent" : "kept");');
     expect(chat).toContain('if (out.kind === "refused") opts?.onKept?.();');
-    // The dock hands the store's own function to the chat.
-    expect(read("lib/shell/AssistantDock.tsx")).toContain("onAutoSendConsumed={consumeAsk}");
+    // The dock hands each ask to the store's own function. CO-19a: a moved
+    // message has its own seq, and only the dock's moved slot takes it.
+    const dock = read("lib/shell/AssistantDock.tsx");
+    expect(dock).toContain("if (chat.moved?.seq === seq) chat.consumeMoved(seq);");
+    expect(dock).toContain("else consumeAsk(seq, outcome);");
   });
 
   it("a finished-run toast opens its chat in place, as the side panel", () => {
