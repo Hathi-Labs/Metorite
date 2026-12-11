@@ -25,6 +25,8 @@ import { SkeletonRows } from "@/components/ui/Skeleton";
 import { useToast } from "@/components/ui/Toast";
 import { useViewMode } from "@/components/ViewModeProvider";
 import { invalidate, peek, put } from "@/lib/dataCache";
+import { openAssistant } from "@/lib/shell/assistant";
+import { ShellJob } from "@/lib/shell/doJob";
 import { fetchDirectory } from "@/lib/rooms";
 import { useCachedResource } from "@/lib/useCachedResource";
 
@@ -37,6 +39,12 @@ import { KeepDialog, PeopleDialog, RemoveDialog, RenameDialog } from "./GroupDia
 import GroupList from "./GroupList";
 import type { GroupAct } from "./GroupMenu";
 import GroupPane, { NoGroup, groupHref } from "./GroupPane";
+
+/**
+ * The start text of the job "Ask about a group". It waits in the composer as a
+ * draft, so the member reads it and sends it. It names no group of the member.
+ */
+export const ASK_ABOUT_GROUP = "What happened in my team chats this week?";
 
 /** One sentence that says what Team chats is. */
 const WHAT_IT_IS =
@@ -232,6 +240,9 @@ export default function TeamChats() {
     <div className="flex h-full min-h-0 flex-col">
       {ownBar ? null : <AppTopBar title="Team chats" actions={addButton} />}
       {body}
+      {/* The shell jobs (`team_chats.md` §8). "Add a group" opens no form for a member who cannot manage. */}
+      <ShellJob id="add-group" ready={!list.loading} onOpen={() => canManage && setDialog({ act: "add" })} />
+      <ShellJob id="ask-group" onOpen={() => openAssistant({ draft: ASK_ABOUT_GROUP })} />
 
       {dialog?.act === "add" || dialog?.act === "file" ? (
         <FileDialog

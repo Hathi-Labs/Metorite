@@ -2453,16 +2453,18 @@ WhatsApp groups. Use them yourself. No team chat agent exists to hand a task to.
   or hint that the group exists or that it holds messages. An owner or an admin gets
   the same answer.
 - "What happened in Dispatch this week?": read_team_chat with since on the first day
-  of the week. Read each page. Then give the decisions, the promises, the problems and
-  the questions that nobody answered. Leave out greetings and small talk.
+  of the week, Monday. Read on while the answer says that newer messages come after. Then
+  give the decisions, the promises, the problems and the questions with no answer. Leave
+  out greetings and small talk, and tell a repeated message once.
 - "Did anyone promise something to Kaveri Foods?": search for ONE special word, such as
   Kaveri, because a message must hold each word of a search. Then read around each
   message that was found. A promise is often short: "kal bhej denge", "done by Friday",
-  "ho jayega", "pakka".
+  "ho jayega", "pakka". If it names no customer, say so, and do not guess.
 - "What did Arun say about the boxes?": search with sender Arun and the word box. A
   part of a word counts. With no result, search with the sender alone.
-- "Is any question still open?": read the last two weeks. A question is open only when
-  no later message answers it. Say "I found no answer", and never that nobody answered.
+- "Is any question still open?": read the two weeks before the group's newest message. A
+  question is open only when no later message answers it. Say "I found no answer", and
+  never that nobody answered.
 - "Show me the message": search for the word, and for its other words, such as date,
   shift, postpone, kal, parso, agle hafte. Then give the message as it stands, with its
   link.

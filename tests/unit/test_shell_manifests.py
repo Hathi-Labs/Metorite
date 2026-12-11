@@ -40,7 +40,7 @@ ORDER = [
     "new-deal", "log-call", "find-record", "add-mcp", "review-integrations",
     "connect-agent", "find-person", "find-knowledge", "write-page", "add-product",
     "add-topic", "new-space", "edit-profile", "appearance", "whatsapp-reply", "find-chat-file",
-    "review-approvals",
+    "review-approvals", "add-group", "ask-group",
 ]
 
 #: (id, label, meaning, feature, href, fields, admin, (fallback_feature, fallback_href))
@@ -72,6 +72,9 @@ PRE_SLICE_PY = [
     ('whatsapp-reply', 'Reply on WhatsApp', 'answer the customers who wrote to the business on WhatsApp', 'whatsapp', '/whatsapp', {}, False, (None, None)),
     ('find-chat-file', 'Find a file from a chat', 'find a file, report or document the assistant made in a chat', 'artifacts', '/artifacts', {}, False, (None, None)),
     ('review-approvals', 'Review pending approvals', 'check and approve what the AI wants to send before it goes out', 'approvals', '/approvals', {}, False, (None, None)),
+    # TC-4 (task 6038): the two jobs of the preview page Team chats.
+    ('add-group', 'Add a group', 'add a group chat of the company to Team chats, so that the company can read it', 'chat', '/team-chats?do=add-group', {}, False, (None, None)),
+    ('ask-group', 'Ask about a group', "ask the assistant what happened in one of the company's group chats", 'chat', '/team-chats?do=ask-group', {}, False, (None, None)),
 ]
 
 #: (id, label, words, app, href, icon, own feature, fallback)
@@ -101,6 +104,8 @@ PRE_SLICE_TS = [
     ('whatsapp-reply', 'Reply on WhatsApp', ['whatsapp', 'wa', 'reply', 'customer', 'customers'], '/whatsapp', '/whatsapp', 'MessageCircle', None, None),
     ('find-chat-file', 'Find a file from a chat', ['file', 'files', 'artifact', 'artifacts', 'download', 'report', 'document', 'documents'], '/artifacts', '/artifacts', 'FolderOpen', None, None),
     ('review-approvals', 'Review pending approvals', ['approve', 'approval', 'approvals', 'pending', 'review', 'outgoing'], '/approvals', '/approvals', 'ShieldCheck', None, None),
+    ('add-group', 'Add a group', ['group', 'groups', 'chats', 'team-chats', 'add', 'new'], '/team-chats', '/team-chats?do=add-group', 'Plus', None, None),
+    ('ask-group', 'Ask about a group', ['group', 'groups', 'chats', 'team-chats', 'happened', 'summary', 'ask'], '/team-chats', '/team-chats?do=ask-group', 'MessagesSquare', None, None),
 ]
 
 
@@ -198,7 +203,7 @@ def test_manifest_files_ship():
     count = sum(
         len(json.loads(f.read_text(encoding="utf-8"))["contributes"].get("jobs", [])) for f in files
     )
-    assert count == len(ORDER) == 25
+    assert count == len(ORDER) == 27
     assert not (shell_manifest.SHELL_DIR / "__init__.py").exists()
 
 
