@@ -662,9 +662,13 @@ async def list_recycle_bin(
     user: UserContext = Depends(get_current_user),
 ) -> RecycleOut:
     """What was deleted in the last 30 days, the newest first."""
+    # ``records`` imports this module, so the import is here.
+    from gateway.routes.crm.records import refuse_nul
+
+    refuse_nul([("q", q)])
     where = f"organization_id = CAST(:org AS uuid) AND {_FRESH}"
     args: dict[str, Any] = {"org": _org()}
-    words = " ".join(q.replace("\x00", " ").split())
+    words = " ".join(q.split())
     if words:
         where += " AND strpos(lower(title), lower(:q)) > 0"
         args["q"] = words
