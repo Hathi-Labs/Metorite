@@ -108,7 +108,7 @@ describe("a refused save on the record on screen", () => {
     expect(await useCrmStore.getState().patchRecord("deals", "b", { name: "x" })).toBe(false);
     stop();
     const state = useCrmStore.getState();
-    expect(state.error).toContain("Name is taken");
+    expect(state.recordRefusal?.text).toContain("Name is taken");
     expect(state.record).toEqual({ id: "b", name: "B, as stored" });
     expect(seen).not.toContain(null);
   });
