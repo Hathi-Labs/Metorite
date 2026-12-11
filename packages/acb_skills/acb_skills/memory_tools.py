@@ -319,7 +319,7 @@ def _own_chat() -> bool:
         from acb_skills.home_tools import _solo_run
 
         return _solo_run()
-    except Exception:  # noqa: BLE001
+    except Exception:
         return False
 
 
