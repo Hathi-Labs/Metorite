@@ -634,6 +634,20 @@ def test_each_code_of_a_picture_has_words_everywhere() -> None:
         assert re.search(rf"^  {code}: ", editor, re.M), code
 
 
+def test_each_statement_names_the_org() -> None:
+    """RLS holds the org, and each statement names it too. A new row takes it
+    from the DEFAULT of the table, the bound tenant. Mutation: drop the org of
+    one statement -> red, which the R8 tests cannot see behind RLS."""
+    statements = {name: sql for name, sql in vars(form_pictures).items()
+                  if isinstance(sql, str) and "crm_form_pictures " in sql and name.endswith("_SQL")}
+    assert set(statements) == {"_AGAIN_SQL", "_COUNT_SQL", "_SWEEP_SQL", "_KEEP_SQL", "_HELD_SQL",
+                               "_HASH_SQL", "_DATA_SQL"}
+    for name, sql in statements.items():
+        named = "organization_id = CAST(:org AS uuid)" in sql
+        assert named is (name != "_KEEP_SQL"), name
+    assert "organization_id" not in statements["_KEEP_SQL"]
+
+
 def test_the_module_of_the_table_is_the_one_that_names_it() -> None:
     """One reader and one writer of ``crm_form_pictures``."""
     gateway = _ROOT / "apps/services/gateway/gateway"

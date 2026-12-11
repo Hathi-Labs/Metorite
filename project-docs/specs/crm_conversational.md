@@ -2608,7 +2608,7 @@ SELECT o.display_name, f.name, f.status, f.landing FROM crm_forms f
 - **A part of a later release.** A read now gives a member each stored part, also one of a kind that the release does not know. A save keeps that part when the client sends it back unchanged. So an old browser never deletes a part that it cannot show. LP-1 dropped such a part.
 - **The fences.** `test_crm_form_pictures.py` (safety), `test_crm_form_pictures_r8.py` (R8), section 16 of `test_crm_form_write_tools.py`, `landing.test.ts`, `landingCard.test.tsx` and `serverParity.test.ts`.
 
-**The cost of a view (measured 2026-12-11, three pictures of 180 KB, a local Postgres).** The read takes 1.0 ms with the cache and 5.6 ms without it. The draw takes 1.4 ms. The page is 753,352 bytes, and 15,600 bytes with no picture. The edge compresses it. The door lets one address see one form 60 times in a minute.
+**The cost of a view (measured 2026-12-11, three pictures of 180 KB, a local Postgres).** The read takes 1.0 ms with the cache and 5.6 ms without it. The draw takes 1.4 ms. A whole view on a new connection takes 48 ms with the cache, 51 ms without it, and 37 ms with no picture. The page is 753,352 bytes, and 15,600 bytes with no picture. The edge compresses it. The door lets one address see one form 60 times in a minute.
 
 **Not in version one.** No `og:image`, no search index, and no dark mode of the visitor. The look `night` is the dark look.
 
