@@ -51,7 +51,7 @@ FORGE-9c (task 6109), the class ``TestAStatedStart``. ``G`` is the call of
 ``_refuse_stated_join`` at the head of the join in ``R``.
 
 * M13. Delete ``G``. Each ``..._gets_409`` case goes red.
-* M14. Move ``G`` after ``_write_activity``. The prompt counts go red.
+* M14. Move ``G`` after ``_write_activity``. The 409 rolls the prompt back, so only the 409 text of a created run goes red.
 * M15. Move ``G`` before ``_replay_start``.
   ``test_a_stated_replay_returns_the_first_answer`` goes red.
 * M16. ``G`` fires for ``new_run`` None or false.
