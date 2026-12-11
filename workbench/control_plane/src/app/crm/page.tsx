@@ -693,9 +693,10 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     // from, so its re-read is the same call the page makes on mount.
     else if (view.tab === "settings") void store.loadVocabulary();
     else if (view.tab === "reports") {
+      // The funnel, and Explore when it is open, read again by this token.
+      setFunnelReload((n) => n + 1);
       reloadReportsTab(view, exploreFlag, {
         clearNotice: () => setReportNotice(null),
-        bump: () => setFunnelReload((n) => n + 1),
         loadReports: () => void store.loadReports(loadView, reportPipeline),
       });
     }

@@ -261,20 +261,17 @@ export function exploreHoldsReports(view: Pick<CrmView, "tab" | "explore">, flag
 }
 
 /**
- * What Refresh and the live refresh do on the Reports tab. While Explore is open they bump the token that
- * Explore reads again by, and they load no hidden Reports (a failed hidden read would put a banner over Explore).
+ * What Refresh and the live refresh load on the Reports tab, besides the token that the funnel and Explore read
+ * again by (the caller bumps it). While Explore is open they load no hidden Reports: a failed hidden read would
+ * put a banner over Explore.
  */
 export function reloadReportsTab(
   view: Pick<CrmView, "tab" | "explore">,
   flag: boolean,
-  act: { bump: () => void; clearNotice: () => void; loadReports: () => void },
+  act: { clearNotice: () => void; loadReports: () => void },
 ): void {
-  if (exploreHoldsReports(view, flag)) {
-    act.bump();
-    return;
-  }
+  if (exploreHoldsReports(view, flag)) return;
   act.clearNotice();
-  act.bump();
   act.loadReports();
 }
 

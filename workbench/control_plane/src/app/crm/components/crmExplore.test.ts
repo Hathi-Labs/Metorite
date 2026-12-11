@@ -666,20 +666,20 @@ describe("a pipeline bar and its list hold the same deals", () => {
 describe("Refresh and the live refresh", () => {
   const spy = () => {
     const calls: string[] = [];
-    return { calls, act: { bump: () => calls.push("bump"), clearNotice: () => calls.push("notice"), loadReports: () => calls.push("reports") } };
+    return { calls, act: { clearNotice: () => calls.push("notice"), loadReports: () => calls.push("reports") } };
   };
-  it("reads Explore again and loads no hidden Reports while Explore is open", () => {
+  it("loads no hidden Reports while Explore is open (the token still reads Explore again)", () => {
     const { calls, act } = spy();
     reloadReportsTab(viewOf({ explore: EXPLORE_START }), true, act);
-    expect(calls).toEqual(["bump"]);
+    expect(calls).toEqual([]);
   });
   it("loads the Reports as before when Explore is closed or off", () => {
     const a = spy();
     reloadReportsTab(viewOf(), true, a.act);
-    expect(a.calls).toEqual(["notice", "bump", "reports"]);
+    expect(a.calls).toEqual(["notice", "reports"]);
     const b = spy();
     reloadReportsTab(viewOf({ explore: EXPLORE_START }), false, b.act);
-    expect(b.calls).toEqual(["notice", "bump", "reports"]);
+    expect(b.calls).toEqual(["notice", "reports"]);
   });
 });
 
