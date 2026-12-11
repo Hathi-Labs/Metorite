@@ -223,7 +223,11 @@ export type SubmissionCounts = {
   by_tag: { tag: string | null; count: number; deals?: number; won?: number }[];
 };
 
-export type SubmissionPage = { items: Submission[]; next_cursor: string | null; counts?: SubmissionCounts };
+/** `can_retry`: the member may run a failed answer again (UX-1b2). Absent while the org is off `CRM_FORM_RETRY_ORGS`. */
+export type SubmissionPage = { items: Submission[]; next_cursor: string | null; counts?: SubmissionCounts; can_retry?: boolean };
+
+/** The answer of `POST /crm/forms/{id}/submissions/{id}/retry` (`routes/crm/form_again.py`). `failed`: it failed again. */
+export type Retried = Pick<Submission, "id" | "outcome" | "record">;
 
 /** The body of `POST /crm/forms/{id}/test`. */
 export type FormTestBody = { fields: Record<string, unknown>; marketing?: true };
@@ -286,7 +290,9 @@ export interface FormsApi {
   /** The file name of each picture that the company holds. One that is gone is absent. */
   pictureNames(ids: string[]): Promise<{ items: { id: string; name: string | null }[] }>;
   /** One page of the answers, newest first, with the counts of the whole form. */
-  submissions(id: string, cursor?: string | null): Promise<SubmissionPage>;
+  submissions(id: string, cursor?: string | null, failed?: boolean): Promise<SubmissionPage>;
+  /** Run one failed answer again. A CRM admin only. */
+  retrySubmission(id: string, submissionId: string): Promise<Retried>;
   /** Run the write of a real answer and keep nothing. A CRM admin only. */
   test(id: string, body: FormTestBody): Promise<FormTestResult>;
   /** The BFF address of the QR image of one source tag. */

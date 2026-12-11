@@ -213,6 +213,21 @@ describe("FormPreview", () => {
     expect(frame).toContain('srcDoc="&lt;script&gt;');
     expect(out).toContain("width:360px");
   });
+  it("gives the frame of the editor one right, to be read, and never a script (WF-3b)", () => {
+    const pick = { picked: null, onPick: noop };
+    const out = html(createElement(PageFrame, { html: "<p>x</p>", kind: "phone", pick }));
+    expect(/sandbox="([^"]*)"/.exec(out)?.[1]).toBe("allow-same-origin");
+    // It takes no pointer, no focus and no key, so no link of the page can be followed.
+    expect(/<iframe[^>]*>/.exec(out)?.[0]).toMatch(/ inert=""/);
+    expect(html(createElement(PageFrame, { html: "<p>x</p>", kind: "phone" }))).not.toContain("inert");
+    // Each frame in the source takes its rights from one name, and no line of the source adds a right.
+    const src = readFileSync(new URL("./FormPreview.tsx", import.meta.url), "utf8");
+    expect([...src.matchAll(/^\s+sandbox=.*$/gm)].map((m) => m[0].trim())).toEqual(['sandbox={pick ? PICK_SANDBOX : ""}']);
+    expect(src).not.toContain("dangerouslySetInnerHTML");
+    // WebKit runs no listener on a page with no script, so the app puts none there.
+    expect(src).not.toMatch(/(doc|contentDocument!?|contentWindow!?|win)\??\.addEventListener/);
+    expect(src).not.toMatch(/allow-(scripts|forms|popups|top|modals|downloads)/);
+  });
   it("loads first, with the two widths and the thank-you switch", () => {
     const out = html(createElement(FormPreview, { form: of("live") }));
     for (const w of [PREVIEW_LOADING, "Desktop", "Phone", "Preview the thank-you"]) expect(out).toContain(w);
@@ -402,9 +417,27 @@ describe("FormEditor steps (WF-3a, task 6089)", () => {
     expect(out).toContain("Publish saves the form. Then Share and Results open.");
     expect(out).not.toContain("Save the form first. Then the Publish");
   });
+  it("shows one short row for each question on Design, and no settings of a question (WF-3b)", () => {
+    const out = draw({ studio: true, tab: "edit" });
+    for (const f of of("draft").fields) expect(out).toContain(`data-forms-question="${f.key}"`);
+    expect(out).toContain('aria-label="The questions, in order"');
+    expect(out).not.toContain("Saves to (CRM field)");
+    // With the flag off, each question shows all of its settings, as before.
+    const before = draw({ tab: "edit" });
+    expect(before).toContain("Saves to (CRM field)");
+    expect(before).toContain("Add field");
+    expect(before).not.toContain("data-forms-question");
+  });
+  it("puts the link before Send a test on Share, and only with the flag on", () => {
+    const out = draw({ studio: true, tab: "embed", form: of("live") });
+    expect(out).toContain("Your link");
+    expect(out.indexOf("Your link")).toBeLessThan(out.indexOf("Send a test"));
+    expect(draw({ tab: "embed", form: of("live") })).not.toContain("Your link");
+    expect(draw({ studio: true, tab: "embed", form: of("draft") })).not.toContain("Your link");
+  });
   it("puts the look, the name and the fields on Design, and only them", () => {
     const out = draw({ studio: true, tab: "edit" });
-    for (const w of ["Form name", "Fields"]) expect(out).toContain(w);
+    for (const w of ["Form name", "Questions", "Add question"]) expect(out).toContain(w);
     for (const w of ["Where do submissions go?", "Owner of new submissions", "After the visitor sends it", "Consent and limits", "Source tags"]) expect(out).not.toContain(w);
   });
   it("puts where the answers go, the owner, the end, the mail and the limits on Answers", () => {
@@ -442,6 +475,13 @@ describe("FormEditor steps (WF-3a, task 6089)", () => {
 
 describe("FormEditor steps: the source holds the one save, then ask (WF-3a)", () => {
   const src = readFileSync(new URL("./FormEditor.tsx", import.meta.url), "utf8").replace(/\s+/g, " ");
+  it("never pulls a member back who pressed Back while a publish ran (review of PR 4393)", () => {
+    expect(src).toContain("if (live && studio && here.current) {");
+    expect(src).toContain("if (codeOfError(e) !== PRIVACY_CODE || !here.current) return;");
+  });
+  it("draws as before on Results with the flag off", () => {
+    expect(src).toContain('{studio && step === "results" && error ?');
+  });
   it("saves first and then shows the question of the publish, with the version that it saved", () => {
     expect(src).toContain("const out = await save(false, base);");
     expect(src).toContain("if (publishAsks(ready, liveAcked())) setAsking({ publish: ready });");

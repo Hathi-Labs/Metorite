@@ -652,6 +652,23 @@ def test_crm_form_results_orgs_reloads_and_its_reader_follows(env, monkeypatch) 
     assert not crm_flags.form_results_allowed("acme")
 
 
+def test_crm_form_retry_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
+    """CRM-FORMS UX-1b2, task 5568. The reload list holds the key, and the one
+    reader sees a change with no restart. It needs the forms flag too."""
+    assert fr.reloadable("CRM_FORM_RETRY_ORGS")
+    monkeypatch.setenv("CRM_FORM_RETRY_ORGS", "")
+    monkeypatch.setenv("CRM_FORMS_ORGS", "*")
+    get_settings.cache_clear()
+    assert not crm_flags.form_retry_allowed("acme")
+    env(**{**_START, "CRM_FORMS_ORGS": "*", "CRM_FORM_RETRY_ORGS": "acme"})
+    assert "CRM_FORM_RETRY_ORGS" in fr.reload_flags().applied
+    assert crm_flags.form_retry_allowed("acme")
+    assert not crm_flags.form_retry_allowed("globex")
+    env(**{**_START, "CRM_FORMS_ORGS": "", "CRM_FORM_RETRY_ORGS": "acme"})
+    fr.reload_flags()
+    assert not crm_flags.form_retry_allowed("acme")
+
+
 def test_crm_module_reread_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
     """WS-53 task 3869, crm_platform.md §18.7. The reload list holds the key,
     and the one reader of the weekly module read sees a change with no

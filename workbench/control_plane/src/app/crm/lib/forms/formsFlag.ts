@@ -35,6 +35,11 @@ export function studioOn(body: CrmModeBody | null | undefined): boolean {
   return !!body && (body as { form_studio?: unknown }).form_studio === true;
 }
 
+/** True only for an explicit `form_retry: true`: the editor shows the banners of FX-7 to FX-11 (tasks 5567 and 5568). */
+export function retryOn(body: CrmModeBody | null | undefined): boolean {
+  return !!body && (body as { form_retry?: unknown }).form_retry === true;
+}
+
 /** The pure rule: mode and flag to the state of the section. */
 export function formsGate(mode: CrmMode, flagOn: boolean, loading = false): FormsGate {
   if (mode === "mirror") return "mirror";
@@ -48,8 +53,8 @@ export function showFormsRow(mode: CrmMode, flagOn: boolean): boolean {
   return mode === "native" && flagOn;
 }
 
-export function useFormsGate(mode: CrmMode): { gate: FormsGate; flagOn: boolean; landing: boolean; studio: boolean } {
+export function useFormsGate(mode: CrmMode): { gate: FormsGate; flagOn: boolean; landing: boolean; studio: boolean; retry: boolean } {
   const { body, loading } = useModeRead(mode === "native");
   const flagOn = formsOn(body);
-  return { gate: formsGate(mode, flagOn, loading), flagOn, landing: flagOn && landingOn(body), studio: flagOn && studioOn(body) };
+  return { gate: formsGate(mode, flagOn, loading), flagOn, landing: flagOn && landingOn(body), studio: flagOn && studioOn(body), retry: flagOn && retryOn(body) };
 }

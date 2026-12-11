@@ -274,6 +274,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   const { list: suggestionList } = useSuggestions(ctx.isAdmin && ctx.mode === "mirror");
   /** The Refresh button of a module list reads page 1 again. */
   const [moduleReload, setModuleReload] = useState(0);
+  /** The Refresh button of the Reports tab reads the Funnel card again too (task 6059). */
+  const [funnelReload, setFunnelReload] = useState(0);
   // CRX-1b (task 2734): the modules that the company makes. "New module" is for
   // an admin of a Native CRM on `CRM_MODULES_ORGS`.
   const modulesFlag = useModulesFlag(ctx.mode === "native");
@@ -303,7 +305,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   const stageEdit = useStageEdit(ctx.mode === "native");
   const ownPlaces = ownOrder(stageEdit, pipelines);
   // CRM-FORMS-UI (task 4934): the Forms tab. Native and `CRM_FORMS_ORGS` on.
-  const { gate: formsGate, flagOn: formsFlag, landing: formsLanding, studio: formsStudio } = useFormsGate(ctx.mode);
+  const { gate: formsGate, flagOn: formsFlag, landing: formsLanding, studio: formsStudio, retry: formsRetry } = useFormsGate(ctx.mode);
   const formsRow = showFormsRow(ctx.mode, formsFlag);
   const [formsReload, setFormsReload] = useState(0);
   // The rail row that a member clicked while the editor held edits (asks through ConfirmDialog).
@@ -628,6 +630,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     else if (view.tab === "settings") void store.loadVocabulary();
     else if (view.tab === "reports") {
       setReportNotice(null);
+      setFunnelReload((n) => n + 1);
       void store.loadReports(loadView, reportPipeline);
     }
     else if (view.tab === "module") setModuleReload((n) => n + 1);
@@ -1495,7 +1498,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                 go(selectPipeline(view, id));
               }}
               notice={reportNotice}
-              funnelScreen={funnelFlag ? <FunnelScreen pipelines={pipelines} pipelineId={reportPipeline} /> : null}
+              funnelScreen={funnelFlag ? <FunnelScreen pipelines={pipelines} pipelineId={reportPipeline} reloadToken={funnelReload} /> : null}
             />
           ) : view.tab === "forms" ? (
             // CRM-FORMS-UI (task 4934): its own loads and writes, through `FormsApi`.
@@ -1503,6 +1506,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
               gate={formsGate}
               landing={formsLanding}
               studio={formsStudio}
+              banners={formsRetry}
+              admin={ctx.isAdmin}
               memberEmail={access.email || null}
               canMakeModule={canMakeModule}
               view={view}

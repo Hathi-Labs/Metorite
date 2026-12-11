@@ -32,6 +32,7 @@ export default function FieldRow({
   onMap,
   onMove,
   onRemove,
+  as: Tag = "li",
 }: {
   field: FormField;
   index: number;
@@ -44,6 +45,8 @@ export default function FieldRow({
   onMap: (mapping: FieldMapping | null) => void;
   onMove: (dir: -1 | 1) => void;
   onRemove: () => void;
+  /** The settings of one picked question stand alone, so they are no row of a list (WF-3b). */
+  as?: "li" | "div";
 }) {
   const uid = useId();
   const [optionsText, setOptionsText] = useState((field.options ?? []).join("\n"));
@@ -56,12 +59,13 @@ export default function FieldRow({
     ),
   ];
   return (
-    <li className="rounded-lg border border-border bg-background p-3" data-forms-field={field.key}>
+    <Tag className="rounded-lg border border-border bg-background p-3" data-forms-field={field.key}>
       <div className="grid gap-3 @md:grid-cols-2">
         <div className="space-y-1">
           <label htmlFor={`${uid}-label`} className="block text-xs font-medium text-foreground">Label</label>
           <Input
             id={`${uid}-label`}
+            data-pick-focus={Tag === "div" ? "label" : undefined}
             value={field.label}
             maxLength={LABEL_MAX}
             placeholder="What the visitor reads"
@@ -138,6 +142,6 @@ export default function FieldRow({
           {m}
         </p>
       ))}
-    </li>
+    </Tag>
   );
 }
