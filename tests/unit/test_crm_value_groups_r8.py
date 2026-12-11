@@ -436,6 +436,48 @@ async def test_a_deleted_group_comes_back_once_and_only_for_an_admin(ns) -> None
     assert set(await _state(ns)) == {"Forms"}
 
 
+async def test_a_rename_to_a_lead_source_outside_the_group_is_refused(ns) -> None:
+    """The name of a group is a value of it. A rename to an ungrouped lead
+    source would add its leads with no word, so it is a 409 and nothing moves.
+    A name that is already a value of the group, or a change of case, is
+    fine, and so is the Undo of a rename."""
+    with ns.admin_engine.begin() as c:
+        for _ in range(5):
+            _lead(c, ns.org_a, "Website")
+    group = await _make(ns, "Online", ["Web form"])
+    before = await _state(ns)
+    assert sum(before["Online"].values()) == WEB_FORMS
+    for label in ("Website", " web-SITE "):
+        got = await _patch(ns, group, {"label": label}, 409)
+        assert got["detail"]["code"] == "name_is_a_value"
+        assert "lead source of its own" in got["detail"]["message"]
+        assert await _state(ns) == before
+    assert len(await _logged(ns)) == 1
+    # A value that is in the group already, a change of case, a plain name.
+    await _patch(ns, group, {"label": "web FORM"})
+    await _patch(ns, group, {"label": "ONLINE"})
+    await _patch(ns, group, {"label": "Digital"})
+    # With "Website" in the group first, the rename is plain.
+    await _patch(ns, group, {"add": ["Website"], "label": "Website"})
+    assert sum((await _state(ns))["Website"].values()) == WEB_FORMS + 5
+    # The Undo of a rename gives back the exact group.
+    await _patch(ns, group, {"label": "Online"})
+    state = await _state(ns)
+    await _patch(ns, group, {"label": "Digital"})
+    await _undo(ns)
+    assert await _state(ns) == state
+
+
+async def test_a_new_group_named_as_a_lead_source_holds_it_in_the_answer(ns) -> None:
+    """A create is an explicit act. The name is a value of the group, and the
+    answer lists it, so the screen shows what the group holds."""
+    with ns.admin_engine.begin() as c:
+        for _ in range(5):
+            _lead(c, ns.org_a, "Website")
+    await _make(ns, "Web site", ["Expo, hall 2"])
+    assert (await _state(ns))["Web site"] == {"Website": 5, "Expo, hall 2": 2}
+
+
 # ── 2c. The answer of the chat ──────────────────────────────────────────────
 
 

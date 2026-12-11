@@ -3034,7 +3034,7 @@ async def _aggregate_text(slug: str, params: dict[str, Any], page: int | None,
                                      handled | {question}, box)
             return f"{chosen}\n{asked}" if chosen else asked
         return f"{refusal}\n{chosen}" if chosen else refusal
-    groups = _fenced_groups(data)
+    groups = _fenced_groups(data, slug, group_field)
     module = slug.startswith(MODULE_PREFIX)
     # On a module the amount is a field, so only a currency field is rupees.
     money = (measure in _MONEY_MEASURES and not module) or data.get("field_type") == "currency"
@@ -4427,12 +4427,15 @@ def _source_line(data: dict[str, Any]) -> str:
             f"group_field '{key}', or custom {{'{key}': value}} for one." if key else "")
 
 
-def _fenced_groups(data: dict[str, Any]) -> list[Any]:
-    """The groups of a total. A group of a free-text field is text that a
-    stranger can type, so its label sits in the fence. The name of a value
-    group sits there too, because a suggestion takes it from a value."""
+def _fenced_groups(data: dict[str, Any], slug: str = "", group_field: Any = None) -> list[Any]:
+    """The groups of a total. A group of the lead source is text that a
+    stranger can type, so its label sits in the fence. So does the name of a
+    value group, because a suggestion takes it from a value. A total by any
+    other text field keeps its text as before."""
     groups = data.get("groups") or []
     if data.get("group_field_type") != "text":
+        return groups
+    if not (data.get("value_groups") or (slug == "leads" and group_field == "lead_source")):
         return groups
     return [g if g.get("key") is None else {**g, "label": _fenced(g.get("label"))}
             for g in groups]

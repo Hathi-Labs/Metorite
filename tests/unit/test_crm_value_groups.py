@@ -656,6 +656,18 @@ def test_an_answer_with_no_group_reads_as_before() -> None:
         "Filters: Region is South.")
 
 
+def test_a_total_by_another_text_field_reads_as_on_main() -> None:
+    """The fence is for the lead source and for a value group. A module total
+    by a text field, or a lead total by another text field, keeps its text."""
+    data = _aggregate(groups=[{"key": "a", "label": "A «b»", "value": 1}],
+                      group_field_type="text")
+    assert crm_tools._fenced_groups(data, "module:clients", "city") == data["groups"]
+    assert crm_tools._fenced_groups(data, "leads", "city") == data["groups"]
+    assert crm_tools._fenced_groups(data, "leads", "lead_source")[0]["label"].startswith("«")
+    grouped = {**data, "value_groups": {"A": ["a"]}}
+    assert crm_tools._fenced_groups(grouped, "module:clients", "city")[0]["label"].startswith("«")
+
+
 def test_the_chat_gets_no_new_tool() -> None:
     """A turn holds 110 tools at most, so the slice adds none."""
     from acb_common.app_manifests import base

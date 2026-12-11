@@ -1274,7 +1274,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                 search={!boardOn || view.tab === "deals" || view.tab === "leads"}
                 stages={boardOn ? [] : chips}
                 fieldDefs={barDefs}
-                extra={leadSourceFilters(filterEntity, valueGroups, view)}
+                extra={leadSourceFilters(filterEntity, valueGroups, view, filterDefs)}
                 mirror={ctx.mode === "mirror"}
                 removed={waitingForDefs ? [] : pruned.removed}
                 unchecked={unchecked}

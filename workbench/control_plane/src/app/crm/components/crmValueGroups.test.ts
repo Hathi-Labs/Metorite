@@ -251,6 +251,23 @@ describe("a write and its Undo", () => {
     }
   });
 
+  it("a rename that the server refuses fails with its words, and the group stays", async () => {
+    const s = server([ONLINE]);
+    const words = "\"Referral\" is a lead source of its own. Add it to the group first.";
+    s.api.patchGroup.mockRejectedValueOnce(new Error(words));
+    const spec = vg.renameSpec(s.api, ONLINE, "Referral");
+    await expect(spec.write()).rejects.toThrow(words);
+    expect(s.groups).toEqual([ONLINE]);
+    // The Undo of a rename that went through sends the old name, and no more.
+    const ok = server([ONLINE]);
+    const done = vg.renameSpec(ok.api, ONLINE, "Digital");
+    await done.write();
+    await entryOf(done).undo();
+    expect(ok.api.patchGroup.mock.calls.map((c) => c[1])).toEqual([
+      { label: "Digital" }, { label: "Online" },
+    ]);
+  });
+
   it("offers each group, then a new one with the name of the source", () => {
     expect(vg.groupChoices([ONLINE], "Referral")).toEqual([
       { value: G1, label: "Online", hint: "11 leads" },
@@ -295,6 +312,12 @@ describe("the filter of the leads", () => {
     const asked = leads({ custom: { lead_source: [`group:${G1}:Online`] } });
     const fields = filterFields("leads", vg.leadSourceFilters("leads", unread, asked));
     expect(activeFilterChips(asked, fields).map((c) => c.label)).toEqual(["Lead source: Online"]);
+  });
+
+  it("hides when a custom field has the key lead_source", () => {
+    expect(vg.leadSourceFilters("leads", ON, leads(), [{ key: "lead_source" }])).toEqual([]);
+    expect(vg.leadSourceFilters("leads", ON, leads(), [{ key: "region" }])).toHaveLength(1);
+    expect(vg.leadSourceFilters("leads", ON, leads(), null)).toHaveLength(1);
   });
 
   it("goes to the list, the board and the URL as one value, and names itself", () => {

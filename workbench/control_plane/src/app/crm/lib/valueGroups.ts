@@ -363,14 +363,19 @@ export function leadSourceDef(
 /**
  * The lead source as a filter, for the leads only, while the groups are on.
  * With no choice it hides, unless the view filters by it already: then the
- * chip needs its name.
+ * chip needs its name. It hides too when a custom field has the key
+ * `lead_source`, as `withLeadSource` does.
  */
 export function leadSourceFilters(
   entity: EntitySlug | null,
   groups: { on: boolean; body: ValueGroupsBody | null },
   view: Pick<CrmView, "custom">,
+  defs?: readonly Pick<FieldDef, "key">[] | null,
 ): CustomFilter[] {
   if (!groups.on || entity !== "leads") return [];
+  // A custom field with this key has a filter of its own. Two chips would
+  // read one key twice, so the bar keeps that one.
+  if (defs?.some((d) => d.key === LEAD_SOURCE)) return [];
   const def = leadSourceDef(groups.body, view.custom[LEAD_SOURCE]);
   return (def.options ?? []).length > 0 ? [{ def, kind: "options" }] : [];
 }
