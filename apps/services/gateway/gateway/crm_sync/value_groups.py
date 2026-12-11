@@ -40,7 +40,7 @@ from typing import Any
 from gateway.crm_sync.terms import stands_for, value_key
 
 #: The longest value that a group holds, and the longest name of a group. The
-#: CHECKs of ``698_crm_value_groups.sql`` hold the same numbers.
+#: CHECKs of ``703_crm_value_groups.sql`` hold the same numbers.
 VALUE_MAX = 120
 LABEL_MAX = 60
 #: The most values of one group, and the most groups of one field.
