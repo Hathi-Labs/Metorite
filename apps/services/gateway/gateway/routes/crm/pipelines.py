@@ -1611,13 +1611,22 @@ _MEMBERS_SQL = (
     "WHERE ps.pipeline_id = CAST(:p AS uuid) ORDER BY ps.position, s.name"
 )
 
-#: The live web forms that start a deal in one stage of one pipeline: the
-#: form's own place, or a rule of it ("Depends on an answer").
+#: The web forms that start a deal in one stage of one pipeline: the form's own
+#: place, or a rule of it ("Depends on an answer"). Each form is read as it is
+#: live, and as its Update makes it (``pending`` over the live keys, WF-3c).
+#: ``waits`` is true when only the changes that wait for Update need the stage.
 _FORMS_OF_STAGE_SQL = (
-    "SELECT name FROM crm_forms WHERE target = 'deal' AND status IN ('live', 'paused') "
-    "AND deleted_at IS NULL "
-    "AND ((deal_pipeline_id = CAST(:p AS uuid) AND deal_stage_id = CAST(:s AS uuid)) "
-    "OR routing -> 'rules' @> CAST(:rule AS jsonb)) ORDER BY name"
+    "SELECT f.name, NOT bool_or(v.live) AS waits FROM crm_forms f "
+    "CROSS JOIN LATERAL (SELECT jsonb_build_object('target', f.target, "
+    "'deal_pipeline_id', f.deal_pipeline_id, 'deal_stage_id', f.deal_stage_id, "
+    "'routing', f.routing) AS form) l "
+    "CROSS JOIN LATERAL (VALUES (true, l.form), (false, l.form || f.pending)) "
+    "AS v(live, form) "
+    "WHERE f.status IN ('live', 'paused') AND f.deleted_at IS NULL "
+    "AND v.form ->> 'target' = 'deal' "
+    "AND (v.form @> CAST(:place AS jsonb) "
+    "OR v.form -> 'routing' -> 'rules' @> CAST(:rule AS jsonb)) "
+    "GROUP BY f.id, f.name ORDER BY f.name"
 )
 
 
@@ -1644,16 +1653,16 @@ async def _check_removal(db: Any, pipeline: Any, status_id: str) -> None:
       it counts there too. The refusal names the count. No deal ever moves.
     - ``last_stage``: the last open, won or lost stage of the pipeline that a
       picker offers. A pipeline always has a start and both ends.
-    - ``stage_in_form``: a web form starts its deals in this stage.
+    - ``stage_in_form``: a web form starts its deals in this stage, or does so
+      after its next Update (the draft of a live form).
 
-    The stage row and then the membership are locked ``FOR UPDATE`` before the
-    count. Each write that puts a deal in a stage holds the same membership
-    (``core.hold_deal_place``), so it commits before the count, or it reads
-    that the stage is gone. An Undo holds the stage row already
+    The stage row is locked ``FOR UPDATE`` before the count. Each write that puts
+    a deal in a stage holds that row first (``core.hold_deal_place``), so it
+    commits before the count, or it waits and reads that the stage left the
+    pipeline. An Undo holds the stage row already
     (:func:`_undo_stage`), before the pipeline row."""
     pipeline_id = str(pipeline.id)
     await load_row(db, "crm_deal_statuses", status_id, lock=True)
-    await db.execute(text(_MEMBERSHIP_SQL), {"p": pipeline_id, "s": status_id})
     members = (await db.execute(text(_MEMBERS_SQL), {"p": pipeline_id})).fetchall()
     stage = next((m for m in members if str(m.status_id) == status_id), None)
     if stage is None:
@@ -1682,17 +1691,21 @@ async def _check_removal(db: Any, pipeline: Any, status_id: str) -> None:
             f"{quoted(stage.name)} is the last {word} stage of the pipeline "
             f"{quoted(pipeline.name)}, so it stays. Add another {word} stage first."
         ))
-    forms = [str(r.name) for r in (await db.execute(text(_FORMS_OF_STAGE_SQL), {
-        "p": pipeline_id, "s": status_id,
+    found = (await db.execute(text(_FORMS_OF_STAGE_SQL), {
+        "place": json.dumps({"deal_pipeline_id": pipeline_id, "deal_stage_id": status_id}),
         "rule": json.dumps([{"pipeline_id": pipeline_id, "stage_id": status_id}]),
-    })).fetchall()]
+    })).fetchall()
+    forms = [str(r.name) for r in found]
     if forms:
         names = ", ".join(quoted(n) for n in forms)
+        drafts = [quoted(str(r.name)) for r in found if r.waits]
+        wait = (f" For {', '.join(drafts)}, only the changes that wait for "
+                "Update need it.") if drafts else ""
         raise _refuse(409, "stage_in_form", (
             f"The web form{'' if len(forms) == 1 else 's'} {names} "
             f"start{'s' if len(forms) == 1 else ''} deals in the stage "
             f"{quoted(stage.name)}, so it stays. Pick another stage in the "
-            f"form{'' if len(forms) == 1 else 's'} first."
+            f"form{'' if len(forms) == 1 else 's'} first.{wait}"
         ))
 
 

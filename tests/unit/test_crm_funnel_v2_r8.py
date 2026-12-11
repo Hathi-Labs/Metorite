@@ -471,6 +471,31 @@ async def test_an_imported_record_with_no_date_is_out_of_every_window(w) -> None
         ("imported", None), ("imported, then moved", None)]
 
 
+async def test_the_entry_row_of_a_file_import_is_no_date(w) -> None:
+    """A record of a spreadsheet gets a live entry row on the import day. The
+    strip says "unknown" for it, so the funnel leaves it undated. A row of the
+    Zoho history is a true day. Mutation: read ``entered_row`` for each -> red."""
+    for name, origin in (("of a file", "live"), ("of Zoho", "zoho_history")):
+        deal = w.deal(name, "Meet 5", w.machines)
+        w.one("UPDATE crm_deals SET source = 'import' WHERE id = CAST(:d AS uuid)", d=deal)
+        w.one("UPDATE crm_status_changes SET origin = :o WHERE entity_id = CAST(:d AS uuid)",
+              o=origin, d=deal)
+    body = await w.funnel(w.machines, **{"from": "2026-10-01", "to": "2026-10-30"})
+    assert (body["entered"], body["undated"]) == (1, 1)
+    body = await w.funnel(w.machines)
+    assert (body["entered"], body["undated"]) == (2, 1)
+
+
+async def test_the_day_of_a_file_import_gives_no_median(w) -> None:
+    """Five deals of a spreadsheet, each moved 3 days later. No step says
+    "3 days". Mutation: drop ``file_day`` from ``seen`` -> red."""
+    for n in range(5):
+        deal = w.deal(f"D{n}", "Meet 5 > Quote 8", w.machines)
+        w.one("UPDATE crm_deals SET source = 'import' WHERE id = CAST(:d AS uuid)", d=deal)
+    quote = step(await w.funnel(w.machines), "Quote")
+    assert (quote["reached"], quote["median_days"], quote["median_samples"]) == (5, None, 0)
+
+
 # ── Rule 2: the steps, and the order of the board ───────────────────────────
 
 
@@ -780,18 +805,18 @@ async def test_the_row_of_a_backfill_is_no_sign_of_life(w) -> None:
 
 async def test_a_record_of_a_file_import_is_an_import(w) -> None:
     """It has no id of a source, and its ``created_at`` is the import day. Its
-    live entry row (4a, note B9) wins. Mutation: drop the source from
+    live entry row holds that day too, so it has no date. Mutation: drop the source from
     ``imported`` -> red."""
     bare = w.deal("file", "Quote 5", w.machines, log="none", made=2)
     live = w.deal("file, with the log on", "Quote 5", w.machines, made=2)
     for deal in (bare, live):
         w.one("UPDATE crm_deals SET source = 'import' WHERE id = CAST(:d AS uuid)", d=deal)
     inside = await w.funnel(w.machines, **{"from": "2020-01-01", "to": "2030-01-01"})
-    assert (inside["entered"], inside["undated"]) == (1, 1)
+    assert (inside["entered"], inside["undated"]) == (0, 2)
     page = await w.dropped(w.machines, w.stage_id("Quote"))
     assert {r["name"]: (r["entered_at"] is None, r["idle"], r["idle_days"])
             for r in page["rows"]} == {
-        "file": (True, True, None), "file, with the log on": (False, True, 25)}
+        "file": (True, True, None), "file, with the log on": (True, True, 25)}
 
 
 async def test_a_drop_of_more_than_50_records_has_pages(w) -> None:
@@ -979,6 +1004,52 @@ async def test_the_source_means_what_a_total_of_the_leads_means(w, monkeypatch) 
     off = await w.funnel(w.website, source="Online")
     assert off["entered"] == 0 and off["source_values"] == []
     assert (await w.funnel(w.website, source="website"))["entered"] == 2
+
+
+@pytest.mark.parametrize("groups", [False, True])
+async def test_a_deal_of_a_form_counts_by_its_own_source(w, monkeypatch, groups: bool) -> None:
+    """2a, migration 714: a deal form writes ``crm_deals.lead_source``. The lead
+    of a deal goes first, and a deal with none, or with a lead with no source,
+    has its own.
+
+    Mutations: no own source; the own source before the lead's; a blank source
+    of the lead as a source; the values of the deals for a funnel of leads."""
+    if groups:
+        monkeypatch.setattr(get_settings(), "crm_value_groups_orgs", "*", raising=False)
+
+    def deal(name: str, own: str | None, lead: str | None = None, org: str | None = None) -> None:
+        found = w.deal(name, "Meet 1", None if org else w.machines, lead=lead, org=org)
+        w.one("UPDATE crm_deals SET lead_source = :s WHERE id = CAST(:d AS uuid)", s=own, d=found)
+
+    web = w.lead("web", "Enquiry 1", w.website, source="Website")
+    blank = w.lead("blank", "Enquiry 1", w.website, source="  ")
+    none = w.lead("none", "Enquiry 1", w.website)
+    deal("form", "Brochure form")
+    deal("form 2", "brochure-form ")
+    deal("of a lead with no source", "Brochure form", none)
+    deal("of a lead with a blank source", "Brochure form", blank)
+    deal("converted", "Website", web)
+    deal("the lead goes first", "Brochure form", web)
+    deal("no source", None)
+    w.lead("other lead", "New 1", None, source="Secret", org=w.b)
+    if groups:
+        res = await _call(w.p, _admin(w.a), "POST", "/value-groups", {
+            "entity": "leads", "field": "lead_source", "label": "Online",
+            "values": ["Website", "Chat"]})
+        assert res.status_code == 201, res.text
+        deal("a form in a group", "chat")
+    for asked, count in (("Brochure form", 4), ("BROCHURE  form", 4), ("brochure", 4),
+                         ("website", 2), ("Secret", 0), ("", 8 if groups else 7),
+                         *([("Online", 3)] if groups else [])):
+        body = await w.funnel(w.machines, source=asked)
+        assert body["entered"] == count, asked
+        assert (body["source_values"] == []) == (asked == "Secret"), asked
+        await w.check_every_list(w.machines, body, source=asked)
+    # No lead holds it, so a funnel of leads says so.
+    leads = await w.funnel(w.website, source="Brochure form")
+    assert leads["entered"] == 0 and leads["source_values"] == []
+    chain = await w.funnel(w.website, source="Brochure form", chain=True)
+    assert chain["entered"] == 0 and chain["source_values"] == []
 
 
 async def test_the_owner_filter_reads_the_lead_in_a_chain(w) -> None:
@@ -1263,13 +1334,17 @@ class Model:
                         furthest = max(furthest, to)
                 to = self.step_of(half, row.to)
                 won = self.names.get(row.to[0] or "", row.to[1]) == "Won"
-                if to and row.origin != "backfill_current" and (half.won or not won):
+                by_file = rec.imported and (row.event, row.origin) == ("entered", "live")
+                if to and not by_file and row.origin != "backfill_current" and (
+                        half.won or not won):
                     times.setdefault(to, row.at)
             # It came to a step of this half, and no row says when.
             first = next((r for r in moves if self.counts(half, r)), None)
             if first and first is not began and self.step_of(half, first.from_):
                 known = False
-        entries = [r.at for r in rec.rows if r.event == "entered"]
+        # The live entry row of a file import holds the import day.
+        entries = [r.at for r in rec.rows if r.event == "entered"
+                   and not (rec.imported and r.origin == "live")]
         entered = min(entries) if entries else (None if rec.imported else rec.made)
         life = [r.at for r in rec.rows if r.origin != "backfill_current"]
         life += [rec.alive] if rec.alive is not None else []

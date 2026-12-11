@@ -2436,9 +2436,10 @@ an allowlist comes from the manifests, never from a hand list.
   and the write pairs live beside them in `MCP_WRITE_ROUTES`. A pair joins
   `SANDBOX_ROUTES` only through its manifest row.
 
-**The CRM rows that SBX-2 and SBX-2b-1 open (34).** Each reads the local
+**The CRM rows that SBX-2, SBX-2b-1 and CRX 5f open (40).** Each reads the local
 tables. It writes nothing, calls no model and returns JSON. The count was
-30 (68 in all) until SBX-2b-1 added the four timelines.
+30 (68 in all) until SBX-2b-1 added the four timelines. It was 34 (72 in
+all) until CRX 5f added six reads (`crm_complete.md` §7a).
 
 | Family | Rows |
 |---|---|
@@ -2449,12 +2450,13 @@ tables. It writes nothing, calls no model and returns JSON. The count was
 | Shape | `GET /crm/fields/{entity}`, `GET /crm/fields-search`, `GET /crm/catalogue`, `GET /crm/statuses/{kind}`, `GET /crm/lost-reasons` and `GET /crm/mode` |
 | Other | `GET /crm/owners`, `GET /crm/activities/{activity_id}`, `GET /crm/change-history`, `GET /crm/deals/{deal_id}/contacts` and `GET /crm/views` |
 | Timelines with mail (SBX-2b-1) | `GET /crm/<kind>/{record_id}/timeline` for `leads`, `deals`, `contacts` and `organizations` (4 rows). Each also returns the subject and the snippet of the member's own mail. The door counts each 200 of these rows, and a run that read one shows the build card (§12.2, SBX-2b-1) |
+| For the scripts of the chat (CRX 5f) | `GET /crm/reports/funnel/v2` and its `/dropped`, `GET /crm/reports/lead-pipelines`, `GET /crm/<kind>/{record_id}/journey` for `leads` and `deals`, and `GET /crm/aggregate`. Each keeps its own flag. A door call of the aggregate writes no alias fact and takes no long read (`aggregate.py`, `_AT_THE_DOOR`) |
 
 **The CRM class A GET rows that stay off, and why.**
 
 | Rows | Why |
 |---|---|
-| `GET /crm/aggregate` (`aggregate.py:1884`), `GET /crm/terms/resolve` (`terms.py:122`), `GET /crm/mapping/plans` (`mapping_plans.py:1240`) | Each one can write a row (`aggregate.py:1742`, `terms.py:165`, `mapping_plans.py:1245`) |
+| `GET /crm/terms/resolve` (`terms.py:122`), `GET /crm/mapping/plans` (`mapping_plans.py:1240`) | Each one can write a row (`terms.py:165`, `mapping_plans.py:1245`) |
 | `GET /crm/notes/search` (`note_search.py:163`) | It embeds the query through the Router (`note_search.py:182`). That is a model call, and it costs money |
 | `GET /crm/questions` and `GET /crm/questions/ask` | Each writes the evidence cache (`questions.py:1586`) |
 | `GET /crm/export/<kind>.csv` (4 rows) | A file download. The record rows give the same data |
@@ -3293,7 +3295,7 @@ holds `@`. `ACTOR_VIA_PATTERN` (`agent_oauth.py:983`,
    `ttl_s=901` raises `ValueError`.
 4. A POST with a live capability gets 403 `sandbox_read_only`. A class X
    pair (`GET /crm/export/all.zip`) gets 403 `sandbox_route_excluded`. A
-   class A row off the list (`GET /crm/aggregate`) gets 404
+   class A row off the list (`GET /crm/terms/resolve`) gets 404
    `sandbox_route_unknown`. A capability that the flag refuses gets 401 on a
    template of the `public` list of `require_authenticated` too, and that
    route does not run. Each answer leaves no tenant bound.
@@ -3317,9 +3319,9 @@ holds `@`. `ACTOR_VIA_PATTERN` (`agent_oauth.py:983`,
 11. SBX-F2 passes: each pair of `SANDBOX_ROUTES` is a GET row of class A of
     CRM or Projects that the live router serves. No pair is class B, C or
     X, under `/agent-access` or a download, or one of the rows that decision
-    2 keeps off. `SANDBOX_ROUTES` holds exactly the 72 rows of decision 2:
-    34 of CRM and 38 of Projects. (68 until SBX-2b-1, task 6104, which made
-    it 72.)
+    2 keeps off. `SANDBOX_ROUTES` holds exactly the 78 rows of decision 2:
+    40 of CRM and 38 of Projects. (68 until SBX-2b-1, task 6104, which made
+    it 72. CRX 5f made it 78.)
 12. The digest pin of `test_tenant_request_binding.py` changed in a commit
     that names the diff-reviewer review and the independent verification.
 13. The lines `sandbox.capability` and `sandbox.door.call` hold no token,
@@ -8754,6 +8756,11 @@ here, and each needs its own check before anyone acts on it.
 ---
 
 ## 16. Changelog
+
+- 2026-12-11: CRX 5f built (`crm_complete.md` §7a), with no migration, no new
+  route and no flag flip. Six CRM reads join the door, so `SANDBOX_ROUTES`
+  holds 78 rows (40 of CRM). A door call of the aggregate writes nothing.
+  New R8 file: `test_crm_door_reads_r8.py`.
 
 - 2026-12-11: SBX-2b-1 built dark (task 6104), with no migration, no new
   route and no flag flip. The four CRM record timelines have

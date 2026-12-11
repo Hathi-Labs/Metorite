@@ -20,7 +20,8 @@ empties the funnel report the whole model exists to make free.
 
 :func:`record_entry` writes the birth of a lead or a deal in the same log (CRX
 4a). The backfill statements below it write the births that the log did not see
-(CRX 4a-b). This module is the only writer of ``crm_status_changes``.
+(CRX 4a-b). :func:`remove_moves` deletes the rows of
+a record that an Undo takes out. This module is the only writer of ``crm_status_changes``.
 """
 
 from __future__ import annotations
@@ -144,6 +145,20 @@ _ENTRY_SQL = (
 
 def _id_or_none(value: Any) -> str | None:
     return str(value) if value else None
+
+
+async def remove_moves(db: Any, entity: Entity, ids: list[str]) -> None:
+    """Delete the log rows of leads or deals that go away with them. The Undo of
+    an import calls it, so a report never counts a record that came in by
+    mistake. An entity with no log does nothing."""
+    if entity.slug not in ENTITY_TYPES or not ids:
+        return
+    # An import is for a Native CRM. In Mirror mode this answers 409.
+    await assert_writable(db, current_tenant(), entity, creating=True)
+    await db.execute(text(
+        "DELETE FROM crm_status_changes WHERE organization_id = CAST(:org AS uuid) "
+        "AND entity_type = :kind AND entity_id = ANY(CAST(:ids AS uuid[]))"),
+        {"org": current_tenant(), "kind": ENTITY_TYPES[entity.slug], "ids": ids})
 
 
 async def record_entry(

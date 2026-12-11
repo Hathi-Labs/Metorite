@@ -66,6 +66,8 @@ export type CrmViewBarProps = {
   /** Export what is on screen. A list only. */
   onExport?: ((format: ExportFormat) => Promise<void> | void) | null;
   exporting?: boolean;
+  /** CRX 6a: open Settings → Import data. Only an admin of an org with the import gets it. */
+  onImport?: (() => void) | null;
 };
 
 export default function CrmViewBar({
@@ -83,6 +85,7 @@ export default function CrmViewBar({
   onColumns = null,
   onExport = null,
   exporting = false,
+  onImport = null,
 }: CrmViewBarProps) {
   const { isMobile } = useViewMode();
   const size = isMobile ? "icon-sm" : "sm";
@@ -239,6 +242,18 @@ export default function CrmViewBar({
           onClick={onColumns}
         >
           {isMobile ? null : "Columns"}
+        </Button>
+      ) : null}
+      {onImport ? (
+        <Button
+          variant="ghost"
+          size={size}
+          icon="Upload"
+          aria-label="Import"
+          title="Import a CSV or an Excel file"
+          onClick={onImport}
+        >
+          {isMobile ? null : "Import"}
         </Button>
       ) : null}
       {onExport ? (

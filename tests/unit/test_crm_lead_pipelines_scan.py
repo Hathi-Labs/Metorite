@@ -32,5 +32,8 @@ def test_each_read_of_crm_pipelines_names_the_kind_or_an_id() -> None:
             r"(?:require|load)_row\(\s*db,\s*\"crm_pipelines\"", source))
     assert misses == [], misses
     # The id reads: the deal check and the lead check of core (CRM-M4b). In this
-    # seam, the two Undos, the set of a feed and the name of a fed pipeline.
-    assert sorted(by_id) == ["routes/crm/core.py"] * 2 + ["routes/crm/pipelines.py"] * 4, by_id
+    # seam, the two Undos, the set of a feed and the name of a fed pipeline. The
+    # time in stage checks the kind of the row that it reads (CRX 5b).
+    assert sorted(by_id) == [
+        *["routes/crm/core.py"] * 2, *["routes/crm/pipelines.py"] * 4,
+        "routes/crm/stage_time.py"], by_id

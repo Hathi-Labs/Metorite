@@ -152,6 +152,11 @@ _EXEMPT = {
     # `crm_value_group_members` and no record table, so they work in Mirror
     # mode too: a group changes no value of Zoho.
     "value_groups.py",
+    # CRX 6a (task 2735): the import. It writes its own two tables, and records
+    # through `insert_row` and `update_row`, which hold the guard. The upload,
+    # the start, each batch and the Undo refuse a Mirror CRM too, and
+    # `test_crm_imports_r8.py` proves it.
+    "imports.py",
 }
 
 
