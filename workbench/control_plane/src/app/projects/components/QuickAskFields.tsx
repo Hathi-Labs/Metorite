@@ -1,0 +1,67 @@
+"use client";
+
+/**
+ * The short "Ask an agent" of one task (FORGE-9a, `metorite_forge.md` §11.1):
+ * a text box that may stay empty, and the machine under it. The rules are in
+ * `lib/quickAsk.ts`, and the dialog holds the state.
+ *
+ * Who does what, and what they see next: a member picks "Ask an agent" in the
+ * menu of a card and presses Start. The dialog then says "Request sent".
+ */
+
+import { Textarea } from "@/components/ui/Input";
+
+import type { BlockPlace } from "../lib/agentBlock";
+import { BLOCK_COPY } from "../lib/agentBlockCopy";
+import { MAX_INSTRUCTION } from "../lib/askAgent";
+import { PlaceLine, PlaceList } from "./AgentPlacePick";
+
+interface Props {
+  places: readonly BlockPlace[];
+  place: BlockPlace;
+  text: string;
+  onText: (text: string) => void;
+  picking: boolean;
+  onPicking: (on: boolean) => void;
+  onPick: (id: string) => void;
+  busy: boolean;
+}
+
+export function QuickAskFields({ places, place, text, onText, picking, onPicking, onPick, busy }: Props) {
+  return (
+    <div className="space-y-3" data-quick-ask="">
+      <label className="block space-y-1">
+        <span className="text-muted-foreground">{BLOCK_COPY.boxLabel}</span>
+        {/* The placeholder is the text that an empty box sends. */}
+        <Textarea
+          value={text}
+          onChange={(e) => onText(e.target.value)}
+          placeholder={BLOCK_COPY.defaultBody}
+          rows={3}
+          inputSize="sm"
+          maxLength={MAX_INSTRUCTION}
+          disabled={busy}
+        />
+      </label>
+      <div className="flex min-h-8 flex-wrap items-center gap-2 text-muted-foreground">
+        <PlaceLine
+          place={place}
+          places={places}
+          picking={picking}
+          disabled={busy}
+          onToggle={() => onPicking(!picking)}
+        />
+      </div>
+      {picking && !busy ? (
+        <PlaceList
+          places={places}
+          placeId={place.id}
+          onPick={(id) => {
+            onPick(id);
+            onPicking(false);
+          }}
+        />
+      ) : null}
+    </div>
+  );
+}
