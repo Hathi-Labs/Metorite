@@ -151,8 +151,9 @@ def _seat(p: Any, org: str, member: str, connection: str) -> str:
     """One machine record (a seat) of *member* on *connection*."""
     with p.admin_engine.begin() as c:
         c.execute(text(
-            "INSERT INTO agent_box_health (organization_id, connection_id, member_email)"
-            " VALUES (CAST(:o AS uuid), CAST(:c AS uuid), :m) ON CONFLICT DO NOTHING"),
+            "INSERT INTO agent_box_health (organization_id, connection_id, member_email,"
+            " foreman_seen_at)"
+            " VALUES (CAST(:o AS uuid), CAST(:c AS uuid), :m, now()) ON CONFLICT DO NOTHING"),
             {"o": org, "c": connection, "m": member})
     return connection
 

@@ -9,6 +9,11 @@ It lives in ``acb_common`` so one rule serves two services. The gateway route
 layer (``acb_skills.egress``) sends the offer event of the pill only while it
 reads on, so a chat of an org that is off draws no new element.
 
+``CHAT_MOVE_ORGS`` (``chat_organization.md`` §7.4, CO-19a) has the same
+grammar. It opens the move mode of the same route: the member moves a typed
+message to a new chat, and the route carries nothing. ``move_allowed`` is its
+one reader.
+
 The org comes from the session or the run, never from request input (R5).
 A fault reads as off.
 """
@@ -24,16 +29,26 @@ def _parse_orgs(raw: str) -> frozenset[str]:
     return frozenset(p.strip().lower() for p in raw.split(",") if p.strip())
 
 
-def continue_allowed(organization_id: str | None) -> bool:
-    """True when ``CHAT_CONTINUE_ORGS`` holds the org, or holds ``*``. Default OFF."""
+def _listed(organization_id: str | None, field: str) -> bool:
+    """True when the comma list in the setting *field* holds the org, or ``*``."""
     org = str(organization_id or "").strip().lower()
     if not org:
         return False
     try:
         from acb_common import get_settings
 
-        raw = str(getattr(get_settings(), "chat_continue_orgs", "") or "")
+        raw = str(getattr(get_settings(), field, "") or "")
     except Exception:
         return False
     listed = _parse_orgs(raw)
     return "*" in listed or org in listed
+
+
+def continue_allowed(organization_id: str | None) -> bool:
+    """True when ``CHAT_CONTINUE_ORGS`` holds the org, or holds ``*``. Default OFF."""
+    return _listed(organization_id, "chat_continue_orgs")
+
+
+def move_allowed(organization_id: str | None) -> bool:
+    """True when ``CHAT_MOVE_ORGS`` holds the org, or holds ``*``. Default OFF."""
+    return _listed(organization_id, "chat_move_orgs")
