@@ -62,12 +62,12 @@ _VIEW = (
     "MCP-P2a decides this row."
 )
 
-#: §19.11: the connection to Zoho, the sync, the import, the cutover and the reset.
 _FUNNEL_PIN = (
     "CRX 5e: a pin puts a saved funnel on the CRM Home of the member who looks at "
     "it. It is a choice of the screen, and it changes no CRM data."
 )
 
+#: §19.11: the connection to Zoho, the sync, the import, the cutover and the reset.
 _CONNECTION = (
     "§19.11: connect, sync, import, cut over and reset are not for an outside "
     "agent. The door stays off."
