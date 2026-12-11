@@ -1963,8 +1963,13 @@ def rw(dw, monkeypatch):
 
     monkeypatch.setattr(app_requests, "open_request", _open)
     monkeypatch.setattr(app_requests, "read_request", _read)
+    async def _close(db: Any, **kw: Any) -> bool:
+        dw.log.append("close_unrun")
+        return True
+
     monkeypatch.setattr(request_store, "spend", _spend)
     monkeypatch.setattr(request_store, "classify_refusal", _classify)
+    monkeypatch.setattr(app_requests, "close_unrun", _close)
     return dw
 
 
@@ -2079,7 +2084,17 @@ class TestTheDelegatedWrites:
         rw.write_raises = _batch(FieldError("site", "Field `site` is too long."))
         status, detail = _delegated(rw, pid, "add", _request(rw, request_id=RID, fails=True))
         assert (status, detail["code"]) == (422, "field_invalid")
-        assert rw.log[-4:] == ["write", "rollback_savepoint", "audit_in", "close"]
+        # Task 5937. A 422 closes the request after the rollback, before the audit row.
+        assert rw.log[-5:] == ["write", "rollback_savepoint", "close_unrun", "audit_in", "close"]
+
+    def test_a_busy_store_leaves_the_request_approved(self, rw):
+        """Task 5937. A 503 is a fault that a second try can mend, so the request stays open."""
+        pid, _, _ = _setup(rw)
+        rw.stored_body = BODIES["add"]
+        rw.write_raises = _batch(objects_store.StoreBusy("busy"))
+        status, detail = _delegated(rw, pid, "add", _request(rw, request_id=RID, fails=True))
+        assert (status, detail["code"]) == (503, "store_busy")
+        assert "close_unrun" not in rw.log
 
     @pytest.mark.parametrize("request_id", [None, RID], ids=["no-request", "a-request"])
     def test_a_run_with_no_person_present_reads_no_byte_and_asks_nothing(self, rw, request_id):
