@@ -3954,6 +3954,8 @@ RESET_KEEPS: tuple[str, ...] = (
     "crm_form_mails",
     # CRM-FORMS WF-4 LP-3 (task 5900): the pictures of the pages of those forms.
     "crm_form_pictures",
+    # CRM-FORMS WF-3c (task 6092): the old versions of those forms.
+    "crm_form_versions",
 )
 
 

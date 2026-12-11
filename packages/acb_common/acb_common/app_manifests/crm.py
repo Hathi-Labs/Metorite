@@ -143,6 +143,17 @@ _FORM_AGAIN = (
     "The chat reads no answer of a visitor, so it cannot show which one it would run."
 )
 
+#: The discard of the draft of a live form (WF-3c, task 6092).
+_FORM_VERSION = (
+    "The History panel of the editor draws one old version of a form. The chat names "
+    "the versions with crm_get_form, and crm_restore_form puts one in the draft."
+)
+_FORM_DISCARD = (
+    "The editor button that drops the changes of a live form that nobody published. "
+    "It loses work, so the person presses it. The chat changes a value back with "
+    "crm_update_form."
+)
+
 #: The exempt kind ``download`` of the chat parity table.
 _DOWNLOAD = (
     "The ZIP file of every CRM record is a download for the browser. The chat "
@@ -522,6 +533,19 @@ CRM = App(
         # CRM-FORMS WF-2d (task 5897, dark behind CRM_MODULES_ORGS): a module from
         # the questions of a form, on one card.
         Route("POST", "/crm/forms/{form_id}/module", "crm_module_from_form", "B",
+              off_door=_DOOR_WRITE),
+        # CRM-FORMS WF-3c (task 6092, dark behind CRM_FORM_DRAFT_ORGS): the draft of a
+        # live form, its Update and its old versions. The PUT is the write of
+        # crm_update_form on a live form, and crm_get_form names the versions.
+        Route("PUT", "/crm/forms/{form_id}/pending", "crm_update_form", "B",
+              off_door=_DOOR_WRITE),
+        Route("DELETE", "/crm/forms/{form_id}/pending", "", "X", reason=_FORM_DISCARD),
+        Route("POST", "/crm/forms/{form_id}/update", "crm_publish_form_changes", "C",
+              off_door=_DOOR_WRITE),
+        Route("GET", "/crm/forms/{form_id}/versions", "crm_get_form", "A",
+              off_door=_DOOR_READ),
+        Route("GET", "/crm/forms/{form_id}/versions/{number}", "", "X", reason=_FORM_VERSION),
+        Route("POST", "/crm/forms/{form_id}/versions/{number}/restore", "crm_restore_form", "B",
               off_door=_DOOR_WRITE),
         # CRM-M10-UX-4 (task 5014): the test submit of a CRM admin. It writes
         # nothing: the route rolls its savepoint back, so a held chat keeps it.

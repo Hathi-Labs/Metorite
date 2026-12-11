@@ -196,7 +196,7 @@ def test_a_fault_in_the_flag_hides_the_pack(monkeypatch, org) -> None:
     _on(monkeypatch, "*")
     monkeypatch.setattr(flag, "agent_chat_start_on", broken)
     # CRX-1b, TC-3b and CRX 4f: other packs hide here too.
-    assert tp.hidden_packs(org) - {tp.MODULES_PACK, tp.TEAM_CHATS_PACK, tp.FUNNEL_PACK} == {tp.AGENTS_PACK}
+    assert tp.hidden_packs(org) - {tp.MODULES_PACK, tp.TEAM_CHATS_PACK, tp.FUNNEL_PACK, tp.FORM_DRAFTS_PACK} == {tp.AGENTS_PACK}
 
 
 # ── The request of a real apply ─────────────────────────────────────────────

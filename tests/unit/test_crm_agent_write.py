@@ -62,6 +62,7 @@ from tests.unit._crm_agent_fakes import (
     load_agent_module,
     writes,
 )
+from tests.unit._crm_form_fakes import DRAFT_FORM_ID as _DRAFT_FORM_ID
 from tests.unit._crm_form_fakes import FORM_ID as _FORM_ID
 from tests.unit._crm_form_fakes import NOT_MINE as NOT_FORM
 from tests.unit._crm_form_fakes import form_answer
@@ -1837,3 +1838,10 @@ _CARD_MUST_NAME["crm_add_module_record"] = "«Asha»"
 _WRITE_TOOLS += ["crm_module_from_form"]
 _CALLS["crm_module_from_form"] = lambda: _M.crm_module_from_form(_FORM_ID)
 _CARD_MUST_NAME["crm_module_from_form"] = "cannot be taken away later."
+
+# WF-3c (task 6092): the changes of a live form.
+_WRITE_TOOLS += ["crm_publish_form_changes", "crm_restore_form"]
+_CALLS["crm_publish_form_changes"] = lambda: _M.crm_publish_form_changes(_DRAFT_FORM_ID)
+_CALLS["crm_restore_form"] = lambda: _M.crm_restore_form(_DRAFT_FORM_ID)
+_CARD_MUST_NAME["crm_publish_form_changes"] = "«Demo request» → «Demo today»"
+_CARD_MUST_NAME["crm_restore_form"] = "Visitors see nothing new until a CRM admin publishes them."

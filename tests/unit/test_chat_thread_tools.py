@@ -763,7 +763,7 @@ def test_the_pack_is_dark_and_names_only_its_tools() -> None:
     # PAR-11c (task 4014): the chat-files pack of the same owner comes after it.
     # Task 3970 (PAR-10 part a): the agent-registry pack of the same owner comes last.
     # CRX-1b (task 2734): the dark crm-modules pack of the CRM owner comes after all, and CRX 4f: crm-funnel last.
-    assert list(tp.PACKS)[-5:-2] == [PACK, "chat-files", "agent-registry"], (
+    assert list(tp.PACKS)[-6:-3] == [PACK, "chat-files", "agent-registry"], (
         "near the end, so the cap drops it early")
     for slug, fam in sf.SKILL_FAMILIES.items():
         if slug != PACK:

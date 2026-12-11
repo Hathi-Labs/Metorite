@@ -27,7 +27,8 @@ post: the mode, the form row ``FOR UPDATE``, then the ``apps`` row and the org
 lock of the Studio store. Each wait for a Studio lock stops at 1 second, so the
 form row is never held for long, and a visitor who sends the form waits.
 
-1. The version: a stale one is 409, and nothing was made yet.
+1. The version: a stale one is 409, and nothing was made yet. So is a live form
+   with changes that wait for Update (``draft_pending``, WF-3c).
 2. The rule of a move (``forms._check_move``): a closed form is 409.
 3. The module, through ``own_modules.make_module``, the one path.
 4. The form, through ``forms.save_change``, the one write of a change. So a
@@ -77,6 +78,7 @@ from gateway.routes.crm.forms import (
     _read_json,
     _refuse_mirror,
     _refused,
+    refuse_pending,
     refuse_stale,
     refuse_unknown_keys,
     save_change,
@@ -183,6 +185,8 @@ async def make_form_module(form_id: str, request: Request,
             await _refuse_mirror(db)
             row = await _load(db, fid, lock=True)
             refuse_stale(row, body.version)
+            # WF-3c: an Update later would put the old place back.
+            await refuse_pending(db, fid)
             await _check_move(db, row, user)
             # The questions alone, so a page that the edits hold is not read here.
             # ``save_change`` checks each edit, and it knows the parts of a page.
