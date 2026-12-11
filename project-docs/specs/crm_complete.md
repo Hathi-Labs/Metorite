@@ -16,7 +16,7 @@ is the **intent page** (D265 A). The evidence is in `evidence.md` beside it.
 | It owns | It points to, and never copies |
 |---|---|
 | The ladder of rungs 1 to 10 (§3) | Web forms, hosted page, consent, thank-you mail: `crm_conversational.md` CRM-M10 |
-| The slices of rungs 1 to 5 (§4 to §7a) | Many deal pipelines (CRM-M3) and lead pipelines (CRM-M4): `crm_conversational.md` |
+| The slices of rungs 1 to 10 (§4 to §7a, §12 to §16) | Many deal pipelines (CRM-M3) and lead pipelines (CRM-M4): `crm_conversational.md` |
 | The journey log and the funnel (§7) | CRM events and automations: `crm_conversational.md` CRM-M14 |
 | Value groups (§5) | The Native and Mirror modes, the tenant port: `crm_platform.md` |
 | The gate and flip rules (§2, §8) | Salesforce and the other mirrors: `crm_connectors.md` |
@@ -74,8 +74,8 @@ is the **intent page** (D265 A). The evidence is in `evidence.md` beside it.
 | 9 | Numbers you shape | An Explore builder over the aggregate route, tiles on the CRM Home, targets (task 2593), forecast categories, stage-exit rules, scheduled reports. |
 | 10 | Sell more | Campaigns (M8), lead score, assignment rules, stuck deals (M7), WS-CH nudges, products and quotes with an accept link, the customer card (CRM-SIG), WhatsApp on the record, scopes (M6). |
 
-Rung 5 has its slices in §7a (2026-12-11). Rungs 6 to 10 get theirs when the rung below them closes. Each re-plan follows
-the demo before it. Rungs 2 and 3 also run in parallel with rung 1, because they do not
+Rung 5 has its slices in §7a (2026-12-11). Rung 6 has its slices in §12, and rungs 7 to 10 have theirs in §13 to §16
+(cut 2026-12-11). The build order stays the ladder. Each slice checks its anchors again at dispatch, after the demo before it. Rungs 2 and 3 also run in parallel with rung 1, because they do not
 read rung 1 data (§9).
 
 ## 4. Rung 1: Fracktal's CRM tells the truth
@@ -96,7 +96,7 @@ names its deal. The history still sits in Zoho while the Zoho account lives.
 - **Owner says (on the task):** "Apply the close-date fix for the Fracktal org." The
   builder posts the dry-run counts first. The apply writes a live organization.
 
-### 1b. Read Zoho history without replacing records. Task 5884. HIGH, OWNER-GATE. BUILT 2026-12-11 (branch `crm-zoho-history`, awaiting merge)
+### 1b. Read Zoho history without replacing records. Task 5884. HIGH, OWNER-GATE. MERGED 2026-12-11 (#4386), dark
 - **Why:** The Funnel has 18 moves for 575 deals. Zoho holds each deal's stage history.
 - **A member can then:** see a funnel that narrows, and open a converted lead's deal.
 - **Today:** the only Zoho button, "Connect Zoho", empties the CRM first (`StartOverDialog.tsx`, `cutover.py`). `crm_sources/base.py:216-300` has no history read. `routes/crm/import_zoho.py:188` reads times only. `ZOHO_READ_SCOPES` holds the deals read scope (`connection.py:146`).
@@ -115,7 +115,7 @@ names its deal. The history still sits in Zoho while the Zoho account lives.
   - A linked lead leaves the open list. So the form match leaves out a lead with `converted_deal_id` too.
   - The links have no mark in the database. The apply writes them to a record file, and the undo reads it.
 
-### 1c. The imported CRM reads clean. LOW, AGENT-SAFE. BUILT 2026-12-11 (task 6054, branch `crm-clean`, awaiting merge)
+### 1c. The imported CRM reads clean. LOW, AGENT-SAFE. Task 6054. MERGED 2026-12-11 (#4340), live
 - **Why:** The New lead form shows Zoho system fields as inputs. "No next step" is red on nearly every card.
 - **A member can then:** add a lead with only the fields a person types, and see red only for what is late.
 - **Today:** `workbench/control_plane/src/app/crm/components/` `QuickCreateModal.tsx`, `FieldsPanel.tsx`, `FieldsCard.tsx`, `RecordSheet.tsx`, `StartOverDialog.tsx`, `CrmHome.tsx`, `Reports.tsx`, `lib/board.ts` and `lib/boardShape.ts`.
@@ -139,7 +139,7 @@ on `*`. The plan page still says "two flips for your main org". That is stale. �
 for the check of the flags and of the forms host. The Caddy line for PR 3739
 (task 4938) and the real `GATEWAY_SESSION_SECRET` stay owner acts (§8).
 
-### 2a. First and latest touch on the lead. Task 6055. HIGH (migration). BUILT 2026-12-11 (branch `crm-touch`, awaiting merge)
+### 2a. First and latest touch on the lead. Task 6055. HIGH (migration). MERGED 2026-12-11 (#4386), dark
 - **Why:** A form lead keeps its UTM and page only on a back-office row. A deal has no lead source.
 - **A member can then:** see where a lead came from at the top of its card, and group by it.
 - **Today:** the submission holds `utm`, `page_url`, `referrer`, `tag` (`infra/postgres/612_crm_forms.sql:176-193`). `form_lead.py:233` `_insert_lead` copies none of it. `crm_leads.lead_source` is free text (`144_crm.sql:242`, `core.py:741`). `crm_deals` has no source column (`144_crm.sql:~311-331`), only `lead_id`. Convert (`pipeline.py:932` `_create_deal`) copies `source`, not `lead_source`.
@@ -155,7 +155,7 @@ for the check of the flags and of the forms host. The Caddy line for PR 3739
 - **Erase (DPDP):** a touch can hold personal data. The delete of a lead takes its touches, and it clears the copy on each of its deals. A delete that the Zoho sync brings does the same. The page and the referrer keep no query, and "…" replaces a path segment that holds an email, a phone number or a long random string. `lead_source` stays, because it is a plain field. UX-7c, the erase of one person, must also clear `crm_deals.first_touch` of a deal that a form made.
 - **Not built:** a report that groups deals by `crm_deals.lead_source`. It goes with 2b.
 
-### 2b. Value groups. HIGH (two tables). BUILT 2026-12-11 (task 6056, branch `crm-value-groups`, awaiting merge)
+### 2b. Value groups. HIGH (two tables). Task 6056. MERGED 2026-12-11 (#4386), dark
 - **Why:** "Website", "WebSite Visit" and "Chat" are three values, so the chat cannot count website leads (Q9 A).
 - **A member can then:** filter and group a report by source meaning, and the chat gives the same count each time.
 - **Today:** no grouping. `routes/crm/aggregate.py` groups by raw value (`aggregate.py:293-355`). The semantic model holds the words of the org (`semantic_model.md`, D226). The builder reads it first and reuses its store if it holds value synonyms.
@@ -202,7 +202,7 @@ a stage work (`pipelines.py:1096,1133,1232`). Create is behind `CRM_PIPELINES_OR
 - **Fences:** `crmTidy3a.test.ts` and `crmX8b.test.ts`.
 - **Owner says:** each applied fix on the Fracktal org writes a live org. The admin member of that org clicks it. A session does not click it.
 
-### 3b. Colour by stage kind. STANDARD, no migration. BUILT 2026-12-11 (task 6054, branch `crm-clean`, awaiting merge)
+### 3b. Colour by stage kind. STANDARD, no migration. Task 6054. MERGED 2026-12-11 (#4340), live
 - **Why:** "Discovery Meeting Done" draws green as if won. Every report bar is the red accent.
 - **A member can then:** read colour as open, won or lost.
 - **Today:** `workbench/control_plane/src/app/crm/lib/board.ts` `stageAccent` passes the stage name to `statusAccent`, and `lib/statusAccent.ts:357` `resolveHue` reads words. `Reports.tsx` bars use the main accent.
@@ -213,7 +213,7 @@ a stage work (`pipelines.py:1096,1133,1232`). Create is behind `CRM_PIPELINES_OR
 Spec: `crm_conversational.md` CRM-M3 and CRM-M2. 4102 comes first, because M3c waits on it
 (`PipelineSettings.tsx:546-552`). Both edit `pipelines.py` and `PipelineSettings.tsx`. Run them in series.
 
-### 3e. This lead pipeline feeds that deal pipeline, with the board picker. Tasks 2045 (CRM-M4b) and new. STANDARD. BUILT 2026-12-11 (branch `crm-feeds`, awaiting merge)
+### 3e. This lead pipeline feeds that deal pipeline, with the board picker. Tasks 2045 (CRM-M4b) and new. STANDARD. MERGED 2026-12-11 (#4382), live
 - **Why:** The `feeds` link exists only at create time. Convert ignores it.
 - **A member can then:** change which deal pipeline a lead pipeline feeds, and see a converted lead land there.
 - **Today:** `crm_pipelines.feeds_pipeline_id` exists (migration 386). `pipelines.py:883` sets it at create. No PATCH sets it. `pipeline.py:932` `_create_deal` takes `body.pipeline_id` or the default and never reads `feeds`.
@@ -372,7 +372,7 @@ in `routes/crm/pipeline.py`. The migration is the one `*_crm_journey_log.sql` fi
   So 1b and 4a-b write through that module. `record_entry` writes nothing while the flag is
   off for the org.
 
-### 4a-b. H1b, entry rows for the records that exist. HIGH, OWNER-GATE for a live org. BUILT 2026-12-11 (task 6058, branch `crm-journey-backfill`, awaiting merge)
+### 4a-b. H1b, entry rows for the records that exist. HIGH, OWNER-GATE for a live org. Task 6058. MERGED 2026-12-11 (#4386), dark
 - **Why:** Without an entry row, a record that never moved is invisible to a cohort.
 - **Rule (exact).** For each lead or deal with no `entered` row, insert one row.
   `from_status` is NULL. `to_status` is the current stage name. The ids and the kind come
@@ -396,7 +396,7 @@ in `routes/crm/pipeline.py`. The migration is the one `*_crm_journey_log.sql` fi
   - The row of the backfill is no sign of life and no start of a dwell. A record with `source = 'import'` counts as imported in the funnel, and its live entry row (B9) still dates it.
   - The undo is `--undo`. It removes the rows of `system:backfill` only.
 
-### 4b. H2, CRM events. Task 6060. STANDARD. BUILT 2026-12-11 (branch `crm-events`, awaiting merge)
+### 4b. H2, CRM events. Task 6060. STANDARD. MERGED 2026-12-11 (#4376), dark
 - **Why:** Workflows hear one CRM event today, `crm.form.submitted`.
 - **Today:** `core_events.py:47` holds it. `core_events.EMIT_SITES` and `catalog.EVENT_TOPICS` (workflows) list the topics. The bus is one in-process list (`ingestion/event_hooks.py:29-81`).
 - **Change:** emit `crm.lead.created`, `crm.deal.created`, `crm.deal.stage_changed`, `crm.deal.won` and `crm.deal.lost` on the one bus, from the same helper that writes the log (4a). Ids only in the payload. Add each as a workflow trigger (CRM-M14 part 1). No second bus.
@@ -407,7 +407,7 @@ in `routes/crm/pipeline.py`. The migration is the one `*_crm_journey_log.sql` fi
 - **Not built:** a filter on pipeline or stage (`RECORD_FILTER_KEYS` refuses other keys). Fences: `test_crm_events.py`, `test_crm_events_r8.py`, `test_workflows_triggers_r8.py`.
 - **Parallel:** yes, it edits `core_events.py` and the workflow catalog, not the CRM routes. It reads the 4a helper, so it starts after 4a merges.
 
-### 4c. H3, funnel route v2. Task 6059. HIGH, R8. BUILT 2026-12-11 (branch `crm-funnel`, awaiting merge)
+### 4c. H3, funnel route v2. Task 6059. HIGH, R8. MERGED 2026-12-11 (#4386), dark
 - **Why:** The Funnel counts "reached any later stage", has no pipeline or date filter, and mixes Lost into the order.
 - **A member can then:** read each step of one pipeline, or of a lead pipeline chained into a deal pipeline. The read takes a date range, a source group and an owner.
 - **Today:** `reports.py:443` `GET /crm/reports/funnel` returns entered, advanced, percent forward and a median dwell for each stage. It reads names (`reports.py:469`). It has no filter.
@@ -548,7 +548,7 @@ counted, for example `["WEBSITE", "Website"]`. It is null with no `source`. It i
 lead of the CRM has that source, and the answer is 200 with zeros. Then the screen (4d) and the
 chat (4f) must say "No lead has this source", and never "Nothing dropped".
 
-### 4d. H4, the Funnel screen. Task 6059. STANDARD. BUILT 2026-12-11 (branch `crm-funnel-screen`, awaiting merge)
+### 4d. H4, the Funnel screen. Task 6059. STANDARD. MERGED 2026-12-11 (#4386), dark
 `Reports.tsx:241` draws the old funnel. Behind `CRM_FUNNEL_ORGS`, a new screen replaces it.
 It uses `ReportView` and the `funnel` chart kind (`src/lib/charts/kinds.mjs`).
 The screen has a pipeline picker, a date range, a source picker and a drop-off list.
@@ -558,11 +558,11 @@ A footnote states the estimate and the undated count.
 - **Fence:** `crmFunnel.test.ts` (new).
 - **Done when:** the plan's mockup (`funnel-drop-off.png`) matches the live screen in structure, not in numbers.
 
-### 4e. H5, the conversion strip on the board. Task 6059. STANDARD. BUILT 2026-12-11 (branch `crm-funnel-screen`, awaiting merge)
+### 4e. H5, the conversion strip on the board. Task 6059. STANDARD. MERGED 2026-12-11 (#4386), dark
 A strip of conversion above the board, turned on in Board options. Same route as 4c.
 `KanbanBoard.tsx` and `CrmViewBar.tsx`. **Fence:** `crmLeadBoard.test.ts` (extend).
 
-### 4f. H6, chat tool `crm_funnel`. Task 6059. STANDARD. BUILT 2026-12-11 (branch `crm-funnel-screen`, awaiting merge)
+### 4f. H6, chat tool `crm_funnel`. Task 6059. STANDARD. MERGED 2026-12-11 (#4386), dark
 A chat twin on the same route as 4c in `apps/agents/agent-crm/agents.py` with a row in
 `app_manifests/crm.py`. The parity ceiling stays 0 (`chat_parity.py:1823`). It answers
 "where do website leads drop off?" with the numbers of 4c. **Fence:**
@@ -618,7 +618,7 @@ recorded says so in words. No slice needs a migration. A slice that finds that i
 | 5e. Saved funnels on the CRM Home | STANDARD | `CRM_SAVED_FUNNELS_ORGS` | 4d |
 | 5f. The CRM reads for the chat's scripts | HIGH | `SANDBOX_DOOR_ORGS` (exists) | 4c, 5a |
 
-### 5a. The journey strip. Task 6105. HIGH, R8. BUILT 2026-12-11 (branch `crm-journey-strip`, awaiting merge)
+### 5a. The journey strip. Task 6105. HIGH, R8. MERGED 2026-12-11 (#4386), dark
 - **Why:** The timeline lists moves one by one. No one sees the way of a deal from its first day as a lead.
 - **A member can then:** open a lead or a deal, and read each stage, the time in it, the conversion and the end.
 - **Today:** `activities._status_entries` lists moves. A deal inherits them from its lead, newest first.
@@ -851,3 +851,287 @@ import (`studio/csv_import.py`) and the CRM import both use them. MIR-3 extends 
 
 **Order.** 6a, then 6d, then 6b and 6c, then 6e. 6b needs the bin of 6d for its Undo. **Dated flip tasks:**
 one for each flag above, as §8 says. The first-run path for a new org is the empty state of the Leads list, which offers 6a.
+
+## 13. Rung 7: keep your CRM
+
+**Cut on 2026-12-11** from the code at `0720942bbc`, as §14 to §16. A member of a Zoho or Salesforce customer
+uses our forms and funnels over the CRM that they keep. Each path below starts in
+`apps/services/gateway/gateway/`. Each slice of §13 to §16 is one PR. Each migration number is taken at build time (R1).
+Each slice needs its task before the build.
+
+**What exists.** The Zoho mirror (`crm_sync/engine.py`) and its `list_stage_history` (`crm_sources/zoho/client.py:1001`).
+One job for the history of a Native org (`routes/crm/zoho_history.py`). The Salesforce copy, for admins only, with no board.
+**What does not.** Moves in a Mirror org, its funnel (409, `funnel.py:1089`), its forms (409, `forms.py:451`), and any write to an outside CRM.
+
+| Slice | Tier | Flag (new ones default OFF) | OWNER? |
+|---|---|---|---|
+| 7a. The mirror keeps the moves | HIGH, migration, R8 | `CRM_MIRROR_JOURNEY_ORGS` | The flip and the first real run |
+| 7b. Funnel and journey for a Mirror org | HIGH, R8 | `CRM_MIRROR_JOURNEY_ORGS` | No |
+| 7c. Form leads go to their CRM | HIGH, migration, R8 | `CRM_MIRROR_LEADS_ORGS` | The consent and the first real write |
+| 7d. Salesforce on the CRM boards (MIR-3) | HIGH | owned by `crm_connectors.md` | The flip |
+| 7e. The sales team sees the Salesforce copy | HIGH | `SALESFORCE_MIRROR_ORGS` (exists) | **Yes.** The rule |
+
+### 7a. The mirror keeps the moves. HIGH, migration, R8
+- **Why:** A Zoho customer has stage history, and our funnel cannot read it.
+- **A member can then:** nothing new yet. 7b shows it. The done-when is a count.
+- **What exists:** `crm_status_changes` with `origin` (migration 701). `pipeline.py:212` writes no entry row in Mirror mode, and the sync writes no move.
+- **Change:** the sync writes one move row when the stage of a mirrored record changes, in the same transaction, with `origin = 'mirror'`. A second job reads the old history through `list_stage_history`. It re-uses the rules of `zoho_history.py`, with 200 deals for each run and the read budget of the source.
+- **Acceptance (R8):** a sync twice adds one row for one move. A move of now has the basis `estimated`, because the poll saw it. A history row has `recorded`. A rate limit stops the job, and the next run goes on.
+- **Files:** `crm_sync/engine.py`, `zoho_history.py`, `pipeline.py` (`stage_log`). **Fence:** `test_crm_mirror_journey_r8.py` (new).
+- **Must not:** write to Zoho, or change a row of a Native org.
+- **Owner question:** may the history job use the Zoho credits of the customer? Safe default: no. The moves of now need no extra call.
+
+### 7b. Funnel and journey for a Mirror org. HIGH, R8
+- **Why:** The funnel, the journey strip, the flow and the cohorts refuse a Mirror org.
+- **A member can then:** see where their Zoho deals drop off, with a line that says from which day the moves count.
+- **What exists:** one call of `refuse_in_mirror_mode` in each read (`funnel.py:1089`, `journey.py:457`). The rules of 4c.
+- **Change:** one helper in `core.py` decides: Native reads, a Mirror org with the flag and 10 moves reads, and each other org gets the 409 of today. A Mirror org has no lead pipeline, so the chain starts at the Zoho lead statuses.
+- **Acceptance (R8):** a Native org gets byte-equal answers. The sum of the steps equals the records of the board. The chat tool `crm_funnel` gives the same numbers.
+- **Files:** `funnel.py`, `flow.py`, `cohorts.py`, `journey.py`, `FunnelScreen.tsx`. **Fence:** the R8 files of 4c to 5d, with a Mirror org. **After:** 7a.
+- **Owner question:** none.
+
+### 7c. Form leads go to their CRM. HIGH, migration, R8 (Q5 A)
+- **Why:** A company that keeps Zoho cannot use our web forms.
+- **A member can then:** publish a form in a Mirror org. Each answer shows "Sent to Zoho", "Waiting" or "Could not send, because ...".
+- **What exists:** the form refusal (`forms.py:451`, `public_form.py:832` and `:1341`). The retry on the job queue (`form_retry.py`). `ZOHO_READ_SCOPES` holds read scopes only (`connection.py:147`).
+- **Change:** one write operation on `CrmSource`, `upsert_lead(values, dedupe)`, and one outbox column on the submission. Metorite keeps the answer first. The job sends it, at most once for each submission id. It re-uses the retry policy of `form_retry.py`. The old writer of `sync_zoho.py` is not used (CRM-Z11 deletes it).
+- **Acceptance (R8):** a double of Zoho gets one lead for one post, also after a lost answer. No permission gives "Ask an admin to connect again", and no retry. A test post sends nothing.
+- **OWNER:** a customer admin must accept a new Zoho scope (create leads), and the first real write reaches a third party. **The part without it:** the outbox, the status on the Submissions tab and the adapter, against the double. No live scope changes.
+- **Files:** `crm_sources/base.py`, `crm_sources/zoho/`, `public_form.py`, `forms.py`, the Submissions tab. **Fence:** `test_crm_mirror_leads_r8.py` (new).
+- **Owner question:** when the person is a Zoho lead already, do we change that lead? Safe default: no. We add a note to the submission, and a person decides.
+
+### 7d. Salesforce on the CRM boards. HIGH. Task 4711 (MIR-3)
+- **Owner of the slice:** `crm_connectors.md` §5 and §7. This row adds two facts and no second plan.
+- **The mapping** joins the one import engine of §12 (shape, plan, dry run, approve, Undo).
+- **The history:** `crm_sources/salesforce/objects.py:36` skips each object that ends in "History". MIR-3 opens two by name: `OpportunityHistory` and `LeadHistory`. Their rows feed 7a with `origin = 'mirror'`.
+- **After:** 6a, 7a. **Later, one line:** HubSpot and Pipedrive, one adapter each (D206.5).
+
+### 7e. The sales team sees the Salesforce copy. HIGH. **OWNER (a rule)**
+- **Why:** Only an admin reads the copy (`crm_connectors.md` §4.7, MIR-Q6). A rep sees nothing.
+- **Owner question:** may each member with CRM access read all the copied Salesforce records? Salesforce may hide some of them from that person. Safe default: no. Admins only, as today.
+- **Without the answer:** nothing to build. 7d shows its boards to admins.
+
+**Order.** 7a, then 7b. 7c is alone and can run in parallel with 7a: they share no file. 7d waits for rung 6.
+
+**Close of rung 7:** a Mirror org opens its funnel, and a form answer shows "Sent to Zoho".
+
+## 14. Rung 8: the CRM inside Metorite
+
+**What exists already, so no slice.** Five `crm.*` events start a workflow (4b). A company makes its own modules (CRX-1a and CRX-1b, task 2734).
+The chat's scripts read 40 CRM routes (5f), and some writes are on the same door (`sandbox_write` in `app_manifests/crm.py`).
+A workflow can call a web address (`http.request`, `routes/workflows/tools.py:254`), with no stored key.
+
+| Slice | Tier | Flag (new ones default OFF) | OWNER? |
+|---|---|---|---|
+| 8a. A task names its customer | HIGH, migration, R8 | `CRM_TASK_LINKS_ORGS` | No |
+| 8b. A follow-up is a task. Task 663 | HIGH, R8 | `CRM_FOLLOWUP_TASKS_ORGS` | The place, with a safe default |
+| 8c. Meetings on the record | STANDARD, R8 | `CRM_MEETINGS_ORGS` | No |
+| 8d. Workflow steps that write the CRM (CRM-M14) | HIGH, R8 | `CRM_WORKFLOW_STEPS_ORGS` | No. The first rule asks each run |
+| 8e. CRM reads for Studio apps and charts | HIGH | `STUDIO_DOOR_OPS_ORGS` (exists) | The flip |
+| 8f. Tabs of a Studio app on a deal | HIGH | owned by `package_host.md` | No |
+| 8g. "Send it to a web address", a ready workflow | LOW | `CORE_EVENTS_ORGS` (exists) | A stored key waits on task 4403 |
+
+### 8a. A task names its customer. HIGH, migration, R8
+- **Why:** A task about a deal does not know the deal. CRM-SIG-1 and the customer card wait on this link (`crm_conversational.md` §14.3).
+- **A member can then:** link a task to a deal, and see it on the deal as "Tasks".
+- **What exists:** `pm_task_refs`, whose CHECK allows seven kinds (`infra/postgres/255_pm_task_refs.sql:47`). `task_references.md` owns it. No kind names a CRM record.
+- **Change:** one kind, `crm_record`, with the record kinds of `HOST_RECORD_KINDS` (`package_host/field_values.py:97`). The record reads its tasks through the read rule of Projects.
+- **Acceptance (R8):** a member who cannot see the task sees no row and no count of hidden tasks. A record of another org gives 404. A deleted record leaves the task whole. The chat does both acts.
+- **Files:** `routes/projects/` (the reference route), `routes/crm/activities.py`, `RecordSheet.tsx`. **Fence:** `test_crm_task_links_r8.py` (new).
+
+### 8b. A follow-up is a task. Task 663. HIGH, R8. After 8a
+- **Why:** A member has two to-do lists. A CRM follow-up is not in Tasks.
+- **A member can then:** add a follow-up on a deal, and find it in Tasks, My Day and the deal.
+- **What exists:** a follow-up is a `crm_activities` row of type `task` with `due_at` (`activities.py:744`). My Day reads it (`crm_followup_due`).
+- **Change:** a NEW follow-up makes one row in `pm_tasks` with the link of 8a, and no activity row. So there is no sync. The old rows stay, and both reads join in `my_due_activities`.
+- **Acceptance (R8):** one follow-up shows once in My Day. Done in Tasks is done on the deal. The web form, the chat and the workflow use the one writer.
+- **Files:** `activities.py`, `form_lead.py`, `routes/shell/feed.py`. **Fence:** `test_crm_followup_tasks_r8.py` (new), `test_feed_crm_kinds_r8.py`.
+- **Owner question:** where do the follow-ups live? Safe default: one team project that a CRM admin picks in CRM settings. With no pick, follow-ups stay as today. A private project would hide them from the team.
+
+### 8c. Meetings on the record. STANDARD, R8
+- **Why:** A meeting with a customer does not show on the deal.
+- **A member can then:** see the past and the next meetings of a deal, and open one.
+- **What exists:** `calendar_entries.crm_deal_id` and `crm_contact_id` (migration 331), which `routes/tasks/entries.py:607` writes. No CRM code reads them.
+- **Change:** one timeline source in `activities.py`, through the Calendar read rule of the viewer. A guest whose address is a contact of the record counts too.
+- **Acceptance (R8):** a private entry of another member never shows, and no line counts it. The timeline stays one read for each page.
+- **Files:** `activities.py`, `Timeline.tsx`. **Fence:** `test_crm_meetings_r8.py` (new).
+
+### 8d. Workflow steps that write the CRM. HIGH, R8 (CRM-M14)
+- **Why:** A rule can hear a won deal, and it can change nothing in the CRM.
+- **A member can then:** make "when a form answer comes, set the owner and add a follow-up".
+- **What exists:** the registry `register_tool` with three actions (`routes/workflows/tools.py:51`). The Action Broker and D131. The loop guard of 4b.
+- **Change:** three actions: make a lead, move a stage, set a field. Each one calls `records.patch_record` or the create route as the owner of the workflow, with `actor_kind = 'workflow'`.
+- **Acceptance (R8):** a publish with no approval step is refused. A step in a Mirror org fails with a sentence. A rule that its own event starts stops after one turn. Change history names the rule.
+- **Files:** `routes/workflows/tools.py`, a new `routes/crm/workflow_steps.py`. **Fence:** `test_crm_workflow_steps_r8.py` (new).
+- **Owner question:** may a trusted rule stop asking? Safe default: no. Each run asks (D131.4).
+
+### 8e. CRM reads for Studio apps and charts. HIGH
+- **Why:** A Studio chart cannot show CRM numbers. The CRM has no door op, and `APPS` holds Knowledge only (`app_manifests/__init__.py:65`).
+- **A member can then:** put "deals won this month" on a Studio page, as the member who looks.
+- **Change:** MCP-P2a (task 866, `external_agent_access.md` §19) adds `CRM` to `APPS` with read ops only: list, get, search, aggregate and the funnel. The `chart` and `stat` views of Studio then take such an op as their data.
+- **Acceptance:** a member with no CRM access sees "You need CRM access". No write op opens. The token budget of the door tools stays under its test.
+- **Files:** `app_manifests/crm.py`, `routes/studio/invoke.py`, the Studio chart view. **Fence:** `test_crm_ui_actions.py` and `test_sandbox_routes_coverage.py`.
+- **Owner question:** which organizations? Safe default: none, until the owner flips `STUDIO_DOOR_OPS_ORGS`.
+
+### 8f and 8g
+- **8f, tabs of a Studio app on a deal.** PKG-14b (task 2321) and PKG-14d (task 4361) own it. It waits on the blockers B1 to B6 of task 2321. The CRM half is the tab bar of `RecordSheet.tsx`. Cut no second slot.
+- **8g, "send it to a web address". LOW.** One workflow template: a `crm.*` event, then `http.request` with ids only. **Fence:** a template test. A key for the address waits on FO-62 (task 4403), so the first version reaches open addresses only.
+
+**Order.** 8a, then 8b. 8c and 8d are free. **In parallel:** 8a with 8d. Do not run 8b and 8c together, because both edit `activities.py`. 8e after the owner of MCP-P2a agrees.
+
+**Close of rung 8:** one follow-up and one meeting show in the deal and in My Day.
+
+## 15. Rung 9: numbers you shape
+
+**What exists.** One aggregate read with measures, group-by and filters (`aggregate.py:2030`).
+
+The report view and its chart kinds (`lib/charts/kinds.mjs`).
+Saved views with a pin (`crm_views`, 5e). The weekly digest (`crm_sync/digest.py`). **What does not.** A screen over the aggregate, a target, a scheduled report.
+
+| Slice | Tier | Flag (new, default OFF) | OWNER? |
+|---|---|---|---|
+| 9a. Explore: build your own number | STANDARD | `CRM_EXPLORE_ORGS` | No |
+| 9b. Your number on the CRM Home | STANDARD, migration | `CRM_EXPLORE_ORGS` | No |
+| 9c. Targets. Task 2593 | HIGH, migration, R8 (money) | `CRM_TARGETS_ORGS` | Who sees them, with a safe default |
+| 9d. Rules of a stage, on the screen | STANDARD, migration | `CRM_STAGE_RULES_ORGS` | No |
+| 9e. A report each Monday | STANDARD, migration | `CRM_REPORT_SCHEDULE_ORGS` | Mail to people |
+
+### 9a. Explore: build your own number. STANDARD
+- **Why:** A question that no report answers needs a person who can write a script.
+- **A member can then:** pick a record kind, a measure, a group and filters, and see a chart with its table.
+- **What exists:** `GET /crm/aggregate`, the chat tool over it, the filter bar (`FilterBar.tsx`) and `ReportView`.
+- **Change:** one screen under Reports. Each choice is a parameter of the route of today, so the link holds the report. A press on a bar opens the records (`GET /crm/<entity>` with the same filters).
+- **Acceptance:** the screen and the chat give one number for one question. Two currencies never add up. A field that cannot group says why.
+- **Files:** a new `ExploreScreen.tsx`, `lib/explore.ts`. No new route. **Fence:** `crmExplore.test.ts` (new): each choice maps to a parameter that `aggregate.py` takes.
+- **Must not:** add a second query grammar or a second chart renderer.
+
+### 9b. Your number on the CRM Home. STANDARD, migration. After 9a and 5e
+- **A member can then:** save an Explore report with a name, share it, and pin it as a tile.
+- **What exists:** 5e does this for a funnel: `saved_funnels.py`, `crm_views.pinned_by`, the CHECK of migration 717.
+- **Change:** a second word in that CHECK, `report`. The tile code of 5e draws it, and the pin limit of 5e counts both kinds.
+- **Acceptance (R8):** a tile equals its screen. A shared report of a member who left still opens. A field that is gone is said in words.
+- **Files:** `saved_funnels.py`, `views.py`, `HomeFunnels.tsx`. **Fence:** `test_crm_saved_funnels_r8.py`.
+
+### 9c. Targets. Task 2593. HIGH, migration, R8
+- **Why:** "Are we on plan?" has no answer.
+- **A CRM admin can then:** set a won amount for a month or a quarter, for the company or one owner. A member sees "62% of target".
+- **What exists:** won amounts in `reports.MoneyTotals`. No target anywhere in `routes/crm`.
+- **Change:** `crm_targets` (period, owner or NULL, pipeline or NULL, amount, currency), one read and one admin write. The line shows on the CRM Home and in the Owners report.
+- **Acceptance (R8):** the won side equals Win/loss for the same dates. A deal in another currency shows apart and adds nothing. Change history holds each edit, with Undo.
+- **Files:** a new `routes/crm/targets.py`, `home.py`, `Reports.tsx`. **Fence:** `test_crm_targets_r8.py` (new).
+- **Owner question:** may each member see the target of another person? Safe default: no. A member sees the company and their own line, and an admin sees all.
+
+### 9d. Rules of a stage, on the screen. STANDARD, migration
+- **Why:** The rule "no Proposal without an amount" exists, and no screen sets it.
+- **What exists:** `required_fields` of a deal stage, refused with 422 on entry (`pipeline.py:647`, `admin.py:190`). It takes a fixed list of deal columns. No `.tsx` file names it.
+- **Change:** a "Needs" picker in the stage editor. Then the same rule for a lead stage and for the fields that a company made. The move dialog asks for the missing value.
+- **Acceptance:** a drag with a missing value opens the dialog, and one save moves the deal. A bulk edit (6c) and an import (6a) never move a stage, so the rule does not stop them.
+- **Files:** `PipelineStages.tsx`, `MoveModal.tsx`, `admin.py`, `pipeline.py`. **Fence:** a new case in the tests of `required_fields`.
+
+### 9e. A report each Monday. STANDARD, migration. After 9b
+- **A member can then:** say "show me this report each Monday", and get it as a card in My Day.
+- **What exists:** the job and the number check of the weekly digest (`crm_sync/digest.py`), and its My Day card. No second scheduler (`building_blocks.md`).
+- **Change:** a saved report gets a day and the members who asked for it. The digest job reads it as that member and makes one card.
+- **OWNER:** a mail to a person. **The part without it:** the My Day card, for the member who asked.
+- **Files:** `digest.py`, `routes/shell/feed.py`. **Fence:** `test_crm_digest_r8.py`.
+
+**Left out, with the reason.** Forecast categories (commit, best case): D-CRM-10 allows no second forecast word beside the stage. CRM-M5 (phases) owns the next step.
+
+**Order.** 9a, then 9b, then 9e. **In parallel:** 9a with 9c, or 9a with 9d.
+
+**Close of rung 9:** the owner builds one number, pins it and sees the target.
+
+## 16. Rung 10: sell more
+
+**What exists.** A stuck deal in My Day, built and dark (`aggregate.py:2755`, `MY_DAY_PROVIDERS`). A turn-by-turn owner for a web form only (`rr_cursor`).
+
+A product list with no price (`app_manifests/crm_objects.py:66`). `wa_contacts.crm_contact_id` (migration 566). **What does not.** A score, an assignment rule, a price, a quote.
+
+| Slice | Tier | Flag (new ones default OFF) | OWNER? |
+|---|---|---|---|
+| 10a. Stuck deals ask for action (CRM-M7) | STANDARD | `MY_DAY_PROVIDERS` (exists) | The flip |
+| 10b. Who gets the new lead | HIGH, migration, R8 | `CRM_ASSIGN_ORGS` | No |
+| 10c. Which lead first | STANDARD | `CRM_LEAD_SCORE_ORGS` | No |
+| 10d. The customer card (CRM-SIG-1, task 2435) | HIGH | owned by `crm_conversational.md` §14 | No |
+| 10e. WhatsApp on the record | HIGH, R8 | `CRM_RECORD_WHATSAPP_ORGS` | Whose chats, with a safe default |
+| 10f. Prices on products (CRX-3a) | HIGH, migration, R8 (money) | `CRM_PRICES_ORGS` | Where the prices are, with a safe default |
+| 10g. A quote, as a draft (CRX-3b) | HIGH, migration, R8 (money) | `CRM_QUOTES_ORGS` | The tax rules |
+| 10h. Send a quote, and "I accept" | HIGH | not named yet | **Yes.** Mail to a customer, a public page |
+| 10i. Campaigns (CRM-M8) and scopes (CRM-M6) | HIGH | owned by `crm_conversational.md` | Scopes: the word of each org |
+
+### 10a. Stuck deals ask for action. STANDARD (CRM-M7, first part)
+- **Owner of the slice:** `crm_conversational.md` CRM-M7. It builds items 2 and 3 only: the p95 check of the provider, and the bell row.
+- **A member can then:** open My Day and see "2 deals wait too long", with the next step.
+- **Change:** items 5 to 8 of CRM-M7 wait. Item 1 (the Mirror guard) waits for 7a. **Fence:** `test_feed_crm_kinds_r8.py`.
+- **Owner question:** none. The flip of `MY_DAY_PROVIDERS` is an owner act.
+
+### 10b. Who gets the new lead. HIGH, migration, R8
+- **Why:** Only a web form shares leads in turn. An imported, typed or mail lead has no owner rule.
+- **A CRM admin can then:** set rules in order, such as "source Expo goes to Priya" and "the rest in turn".
+- **What exists:** the owner rule and the cursor of a form (`form_routing.py`, `public_form.py:177`).
+- **Change:** one rule list for each lead pipeline, and one `pick_owner` that the form uses too. It moves the cursor under one lock. An owner that the maker set always wins.
+- **Acceptance (R8):** 9 leads at the same moment go 3, 3 and 3. A member who left gets none. With no rule, the owner is as today. The card and the chat say why.
+- **Files:** a new `routes/crm/assign.py`, `pipeline.py`, `form_routing.py`. **Fence:** `test_crm_assign_r8.py` (new). **Must not:** change the owner of a record that exists.
+
+### 10c. Which lead first. STANDARD
+- **Why:** 500 open leads are in the order of their date.
+- **A member can then:** sort the Leads list by "Best first", and read the reason on each lead: "Asked for a quote, 2 days ago".
+- **Change:** points by code, from five facts that exist: the source, a form answer, an open mail thread, the age and the next step. The admin changes the points. No model gives a number, and no person gets a score (`crm_conversational.md` §14.2).
+- **Acceptance:** one lead gives one score each time, and the parts add up to it. A lead with no fact has no score, and not zero.
+- **Files:** a new `routes/crm/lead_points.py`, `core.py` (the sort), `RecordList.tsx`. **Fence:** `test_crm_lead_points.py` (new).
+
+### 10d. The customer card. HIGH. Task 2435 (CRM-SIG-1)
+- `crm_conversational.md` §14.4 owns it, with its acceptance. It starts after 8a and 8c, which give it the tasks and the meetings. Its pre-call brief (CRM-SIG-2) follows.
+
+### 10e. WhatsApp on the record. HIGH, R8
+- **Why:** Much of a sale is on WhatsApp, and the deal shows none of it.
+- **A member can then:** see the WhatsApp messages with a contact on the timeline, when they may read them.
+- **What exists:** `wa_contacts.crm_contact_id`. The four CRM timelines read mail as the viewer (`activities.py:443`). Copy that shape.
+- **Change:** one timeline source for the messages of the company number and of the member's own number. It matches by the link, then by the phone.
+- **Acceptance (R8):** a member never sees a private chat of another member, and no line counts it. A group of D271 shows only to its named readers. The chat and its scripts follow the same rule.
+- **Files:** `activities.py`, `routes/whatsapp/`, `Timeline.tsx`. **Fence:** `test_crm_whatsapp_timeline_r8.py` (new).
+- **Owner question:** may the sales team see the chats of the company number on a deal? Safe default: no. A member sees their own chats only.
+
+### 10f. Prices on products (CRX-3a). HIGH, migration, R8
+- **Why:** A quote needs a price that a person set, and not one that the AI wrote.
+- **A member can then:** open Products, and read and change the price, the currency and the day it starts.
+- **What exists:** the Studio object `product` with SKU, name, HSN code, GST rate and unit (`crm_objects.py:66`). D205.7: one source of price. FO-30 asks for a price for each currency and region.
+- **Change:** one object `price` of the system package `crm`: product, amount, currency, from, to. The cost is a field that only named people read (D263). An Excel list comes in through `gateway/table_file.py` and the import of 6a.
+- **Acceptance (R8):** a price of the past never changes. A member with no right to the cost gets no cost from the screen, the export, the chat or a script.
+- **Files:** `crm_objects.py`, `products.py`, a Products screen. **Fence:** `test_crm_product_owner.py`, `test_crm_prices_r8.py` (new).
+- **Owner question:** where is the price list today: Zoho Books, a spreadsheet, Drive or sent mail? Safe default: a person types the prices or uploads one Excel file. We connect nothing.
+
+### 10g. A quote, as a draft (CRX-3b). HIGH, migration, R8. After 10f
+- **Why:** This is step 4 of the plan page `project-docs/research/brand_and_proposals_2026-12/index.html`.
+- **A member can then:** press Make a quote on a deal, change the lines, and download a PDF marked DRAFT.
+- **Change:** `crm_quotes` and `crm_quote_lines`. Code takes each price from 10f and works out the tax and the total. The AI writes no number. A line with no price says "Needs a price", and the total waits. The page opens in the document editor (`artifact_management.md` AM-12), and the PDF comes from the one seam `gateway/pdf_render.py`.
+- **Acceptance (R8):** a hand count of 20 quotes equals the code, to the paisa. A quote of one customer never reads a file of another. A changed price asks before the next version.
+- **Files:** a new `routes/crm/quotes.py`, `RecordSheet.tsx`. **Fence:** `test_crm_quotes_r8.py` (new).
+- **OWNER:** the accountant reads the GST rules once. **The part without it:** a quote with the tax line "Tax as applicable", and no tax sum.
+- **Owner question:** is a discount above 10% still the line that asks you? Safe default: yes (your answer of 2026-12-10).
+
+### 10h. Send a quote, and "I accept". HIGH. **OWNER**
+- It sends mail to a customer and opens a public page. Both stay with the owner (CLAUDE.md §3a rule 3).
+- **What exists for it:** the member's own mail draft, the public door (`gateway/public_door.py`) and the confirm card. **The part without the owner:** "Download" in 10g. The member sends the file from their own mail.
+- The slices get cut after the owner sees 10g.
+
+### 10i. Campaigns and scopes
+- **CRM-M8** (task 1436) and **CRM-M6** (task 1434) keep their slices in `crm_conversational.md`. CRM-M6 goes before a company with more than one sales team. The nudges of WS-CH get their own cut in SLH-0 (task 2770).
+
+**Order.** 10a, 10b and 10c first, then 8a feeds 10d. 10f, then 10g. **In parallel:** 10b with 10f, because they share no file.
+
+**Close of rung 10:** a new lead gets an owner. The member opens the best lead and makes a draft quote.
+
+## 17. What to build next, over rungs 7 to 10
+
+1. **7a** (after rung 6). It is the lowest open rung, and 7b, 10a and 7d wait for it.
+2. **8a.** 8b, 10d and the customer card wait for it. It can run beside 7a.
+3. **7b.** It is the demo of rung 7.
+
+The library slice AM-2a (`artifact_management.md` §11a) runs beside 7a, in its own lane. The owner put it in front of quotes.
+
+**Where the code differs from the plan page.**
+- "Stage-exit rules" are built as entry rules of a deal stage. Only the screen is missing (9d).
+- "Custom objects as Studio objects" are built (CRX-1a and CRX-1b).
+- "Send to a web address" exists as a workflow action. Only the stored key is missing (8g).
+- "Forecast categories" meet D-CRM-10, so §15 leaves them out.
