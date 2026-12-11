@@ -89,9 +89,30 @@ def _refusal(**body: Any) -> dict[str, Any]:
     return exc.value.detail
 
 
-@pytest.mark.parametrize("name", ["", "   ", "x" * 41, "---", "a\x00b", "😀"])
+@pytest.mark.parametrize("name", ["", "   ", "x" * 41, "---", "a\x00b", "😀",
+                                  "a\u200bb", "a\u202eb", "a\u00adb", "a\ufeffb", "a\u2060b",
+                                  "a\U000e0069\U000e0067b"])
 def test_a_bad_module_name_is_refused(name: str) -> None:
     assert _refusal(name=name)["code"] == "name_invalid"
+    assert _refusal(name="Ok", stages=[name])["code"] == "stage_invalid"
+    assert _refusal(name="Ok", fields=[{"label": name + "!" * 90, "type": "text"}])[
+        "code"] == "field_invalid"
+
+
+@pytest.mark.parametrize("name", [
+    "Family \U0001f468\u200d\U0001f469\u200d\U0001f467", "क्\u200dष forms", "न\u200cहीं", "Love \u2764\ufe0f"])
+def test_a_name_with_an_emoji_or_a_joiner_is_one(name: str) -> None:
+    assert own_modules.module_entry(own_modules.ModuleIn(name=name))["label"] == name
+
+
+@pytest.mark.parametrize("other", [
+    "event sign-up", "Event  sign-up", "Event\u200d sign-up", "Event \u200c sign-up",
+    "Event sign-up\ufe0f", "\uff25vent sign-up"])
+def test_a_name_that_reads_the_same_is_the_same_name(other: str) -> None:
+    assert store.org_label_key(other) == store.org_label_key("Event sign-up")
+    with pytest.raises(store.OrgObjectTaken):
+        store._check_org_room([{"label": "Event sign-up"}], {"label": other})
+    assert store.org_label_key("Event sign-ups") != store.org_label_key("Event sign-up")
 
 
 @pytest.mark.parametrize("stages", [[], ["x" * 41], ["  "], ["New", " new "],
