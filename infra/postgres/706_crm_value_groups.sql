@@ -1,5 +1,5 @@
 -- ============================================================================
--- 703_crm_value_groups.sql — the value groups of a CRM field (CRX rung 2b,
+-- 706_crm_value_groups.sql — the value groups of a CRM field (CRX rung 2b,
 -- task 6056, epic 2732).
 --
 -- What:
