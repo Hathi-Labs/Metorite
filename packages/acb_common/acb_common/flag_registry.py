@@ -578,6 +578,17 @@ class FlagRegistry(BaseSettings):
     # `enforcement-flip`. Fence: tests/unit/test_calendar_uid_match_r8.py.
     calendar_invites_orgs: str = ""
 
+    # CALENDAR_MULTI_ACCOUNT_ORGS: a comma list of organization ids, or `*`.
+    # Empty: off, the default. On, a member can connect up to 5 Google and 5
+    # Outlook calendar accounts (D267, CE-10i, calendar_events_reminders.md
+    # §8.1a point 5). Off, a second account replaces the first. It also needs
+    # CALENDAR_SYNC_READ. The one reader is
+    # `gateway.calendar_sync.flags.multi_account_allowed`. A SIGHUP reload
+    # applies a change (`gateway/flag_reload.py`). The flip is OWNER-GATE
+    # (`enforcement-flip`). Fence:
+    # tests/unit/test_calendar_multi_account_r8.py.
+    calendar_multi_account_orgs: str = ""
+
     # CALENDAR_RSVP_ORGS: a comma list of organization ids, or `*`. Empty: off,
     # the default. On, the member can Accept, Maybe or Decline a synced Outlook
     # meeting from Metorite, and Microsoft sends the reply to the organizer, a
@@ -2984,6 +2995,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     app_requests_orgs
     assistant_chat_summary_orgs
     bc_connector_orgs
+    calendar_multi_account_orgs
     calendar_rsvp_orgs
     calendar_send_invites_orgs
     chat_continue_orgs

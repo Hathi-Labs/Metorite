@@ -1513,6 +1513,7 @@ async def crm_create_pipeline(
     copy_from: str | None = None,
     kind: str = "deal",
     feeds: str | None = None,
+    change_feed: bool = False,
 ) -> str:
     """Create a new deal pipeline or lead pipeline: a name, and its stages in
     order. Only a CRM admin can, and the person you act for approves it on a
@@ -1537,6 +1538,10 @@ async def crm_create_pipeline(
     the deal of a converted lead goes. Leave it out for the default deal
     pipeline, and never send it for a deal pipeline.
 
+    ``change_feed=True`` creates nothing. It changes which deal pipeline an
+    EXISTING lead pipeline feeds: ``name`` is that lead pipeline, and
+    ``feeds`` the deal pipeline, or "default".
+
     When the list has no won stage or no lost stage, the CRM adds its own, so
     that a deal or a lead in the new pipeline can close. The card shows each
     stage before anything is made. Use crm_list_pipelines to read the
@@ -1544,6 +1549,8 @@ async def crm_create_pipeline(
     wanted = str(name or "").strip()
     if not wanted:
         return "A pipeline needs a name. Ask what to call it. Nothing was changed."
+    if change_feed:
+        return await _change_feed(wanted, str(feeds or "").strip())
     which = str(kind or "deal").strip().lower()
     if which not in _PIPELINE_WORDS:
         return (
@@ -1606,6 +1613,71 @@ async def crm_create_pipeline(
     except GatewayRefusal as refused:
         return _off_or_raise(refused)
     return _pipeline_made(made if isinstance(made, dict) else {}, which, title, planned)
+
+
+#: The first line of the card of a feed change (CRM-M4b).
+_FEED_NOTE = (
+    "This changes where the deals of later converted leads start. The deals that "
+    "exist stay. Change history keeps it, with Undo."
+)
+
+
+def _default_name(pipelines: Any) -> str | None:
+    """The name of the default deal pipeline of a ``GET /crm/pipelines`` answer,
+    which lists it first."""
+    rows = [p for p in pipelines or [] if isinstance(p, dict)]
+    return str(rows[0].get("name")) if rows else None
+
+
+async def _change_feed(wanted: str, fed: str) -> str:
+    """``crm_create_pipeline`` with ``change_feed``: one PATCH of a lead
+    pipeline, on one card (CRM-M4b)."""
+    row, refusal = await _one_pipeline(wanted, "lead", "lead pipeline")
+    if row is None:
+        return str(refusal)
+    title = str(row.get("name") or wanted)
+    if not fed:
+        return (
+            f"Which deal pipeline should {title} feed? Name it in feeds, or say "
+            "'default'. Nothing was changed."
+        )
+    deals = await _get("/crm/pipelines")
+    default = _default_feed_words({"default_deal_pipeline": _default_name(deals)})
+    names = {str(p.get("id")): str(p.get("name")) for p in deals or [] if isinstance(p, dict)}
+    target: str | None = None
+    into = default
+    if fed.lower() != "default" or _matches_by_name(deals, "name", fed):
+        found, refusal = await _one_pipeline(fed, "deal", "deal pipeline")
+        if found is None:
+            return str(refusal)
+        target, into = str(found.get("id")), str(found.get("name") or fed)
+    held = row.get("feeds_pipeline_id")
+    before = names.get(str(held), default) if held else default
+    if str(held or "") == (target or ""):
+        return f"{title} feeds {into} already. Nothing was changed."
+
+    from acb_skills.ask_tools import request_confirmation
+    answer = await request_confirmation(
+        close_on_steer=True,
+        title=f"Change the deal pipeline that {title} feeds?",
+        detail=f"{title} · lead pipeline · {before} → {into}",
+        context=await _held_fields_block(
+            {"pipeline": title, "kind": "lead pipeline",
+             "feeds deals into": f"{into} (before: {before})"}, note=_FEED_NOTE),
+    )
+    if not answer:
+        return _not_written(answer, unchanged=f"{title} still feeds {before}.")
+    try:
+        record = _record_uuid(str(row.get("id")))
+        await _patch(f"/crm/pipelines/{record}", {"feeds_pipeline_id": target})
+    except _MirrorBlocked as blocked:
+        return f"Nothing was changed. {blocked} {_PIPELINE_MIRROR}"
+    except GatewayRefusal as refused:
+        return _off_or_raise(refused)
+    return (
+        f"{title} feeds {into} now. A lead of it that converts opens its deal there. "
+        "Change history keeps the change, with Undo."
+    )
 
 
 def _default_feed_words(planned: dict[str, Any]) -> str:
@@ -1857,6 +1929,18 @@ async def log_activity(
     )
 
 
+async def _lead_feed_words(lead_pipeline: str) -> str:
+    """The deal pipeline where the deal of a lead in *lead_pipeline* opens, in
+    the words of the convert card (CRM-M4b)."""
+    deals = await _get("/crm/pipelines")
+    lead = next((p for p in await _get("/crm/pipelines", {"kind": "lead"}) or []
+                 if isinstance(p, dict) and str(p.get("id")) == lead_pipeline), {})
+    for deal in deals or []:
+        if isinstance(deal, dict) and str(deal.get("id")) == str(lead.get("feeds_pipeline_id")):
+            return str(deal.get("name"))
+    return _default_feed_words({"default_deal_pipeline": _default_name(deals)})
+
+
 @_annotate_risk(destructive=True, idempotent=False, open_world=True, card_write=True)
 async def convert_lead(
     lead_id: str,
@@ -1899,6 +1983,9 @@ async def convert_lead(
     if str(expected_close_date or "").strip():
         deal["expected_close_date"] = str(expected_close_date).strip()
     payload: dict[str, Any] = {"deal": deal} if deal else {}
+    shown: dict[str, Any] = {"lead": title, **deal}
+    if row.get("pipeline_id"):
+        shown["pipeline"] = await _lead_feed_words(str(row["pipeline_id"]))
 
     from acb_skills.ask_tools import request_confirmation
     answer = await request_confirmation(
@@ -1907,7 +1994,7 @@ async def convert_lead(
         close_on_steer=True,
         title="Convert this lead into a deal?",
         detail=f"{title} → {deal.get('name') or title}",
-        context=await _held_fields_block({"lead": title, **deal}),
+        context=await _held_fields_block(shown),
     )
     if not answer:
         return _not_written(

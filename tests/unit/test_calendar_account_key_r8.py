@@ -4,22 +4,18 @@ Spec: ``project-docs/specs/calendar_events_reminders.md`` §8.1a point 5 and the
 §10 row CE-10i-1. Decision: D267. Migration 681 adds the generated column
 ``integration_connections.account_key`` and the unique index
 ``integration_connections_account_live_idx`` on the old five parts plus the key.
-The old index ``integration_connections_one_live_idx`` stays until CE-10i-2
-(task 5924) drops it in a later release.
+Migration 712 (CE-10i-2, task 5924) dropped the old 5-part index.
+``test_calendar_multi_account_r8.py`` holds the tests of that contract.
 
 What this proves on a REAL Postgres, as the non-privileged app role (no
 superuser, no BYPASSRLS), with two organizations:
 
 * The column is ``provider_meta.account_id`` for a calendar row and '' for
   every other app, and it follows a change of ``provider_meta``.
-* R6: the upsert of the code BEFORE 681 (the 5-part ON CONFLICT) still runs on
-  the new schema, for a calendar row and for another app.
 * The upserts of this release (the 6-part ON CONFLICT) refresh the one row of
   another app, and a second row of another app is still refused.
-* While the old index exists, a second calendar row of one member and provider
-  is still refused. The feature waits for CE-10i-2.
-* The REAL callback writes a consent for ANOTHER account into the row that
-  exists, by id. Without that, the 6-part upsert inserts and hits the old index.
+* With ``CALENDAR_MULTI_ACCOUNT_ORGS`` off, the REAL callback writes a consent
+  for ANOTHER account into the row that exists, by id.
 * Org A never reads the key of an org B row (RLS).
 
 Run (a private ladder database)::
@@ -33,11 +29,10 @@ A skip is not a pass.
 
 * M1. ``calendar_connections.finish_consent`` calls ``save_credential`` and not
   ``save_credential_by_id`` for a row that exists ->
-  ``test_r8_the_callback_writes_another_account_into_the_row_by_id`` (23505).
+  ``test_r8_the_callback_writes_another_account_into_the_row_by_id``.
 * M2. One ON CONFLICT of ``store.py`` names the 5 parts again ->
   ``test_the_store_upserts_name_the_six_part_key``.
-* M3. 681 drops the old index ->
-  ``test_r8_the_upsert_of_the_old_code_still_runs_on_the_new_schema``.
+* M3. 681 drops the old index -> ``test_the_migration_keeps_the_old_index``.
 * M4. The CASE of 681 gives the key to every app ->
   ``test_r8_the_key_is_the_account_for_calendar_and_empty_for_other_apps``.
 """
@@ -74,19 +69,6 @@ from tests.unit.test_calendar_sync_read import (  # noqa: F401
 
 _STORE = (Path(__file__).resolve().parents[2] / "apps" / "services" / "gateway"
           / "gateway" / "connections" / "store.py")
-_OLD_TARGET = ("ON CONFLICT (organization_id, provider, owning_app, scope_kind, "
-               "(COALESCE(member_email, '')))")
-
-
-def _old_upsert() -> str:
-    """The upsert of the code before 681: today's statement with the 5-part target."""
-    from gateway.connections import store
-
-    new = store._UPSERT_SQL
-    old = new.replace("(COALESCE(member_email, '')), account_key)",
-                      "(COALESCE(member_email, '')))")
-    assert old != new and _OLD_TARGET in old
-    return old
 
 
 def _app(w: Any, org: str, sql: str, params: dict[str, Any]) -> Any:
@@ -147,8 +129,7 @@ def test_the_store_upserts_name_the_six_part_key() -> None:
 def test_the_migration_keeps_the_old_index() -> None:
     """M3. 681 adds the new index and never drops the old one (R6)."""
     mig = Path(__file__).resolve().parents[2] / "infra" / "postgres"
-    found = [p for p in mig.glob("*.sql") if "integration_connections_account_live_idx"
-             in p.read_text(encoding="utf-8")]
+    found = list(mig.glob("*_calendar_account_key.sql"))
     assert len(found) == 1, found
     body = found[0].read_text(encoding="utf-8")
     sql = "\n".join(line for line in body.splitlines() if not line.lstrip().startswith("--"))
@@ -166,7 +147,9 @@ async def test_r8_the_key_is_the_account_for_calendar_and_empty_for_other_apps(c
     cid = await _connect(w, ANA)
     assert _keys(w, w.org, "google_calendar", "calendar") == [(cid, ANA)]
     # Another app with an account_id in its meta still gets ''.
-    _app(w, w.org, _old_upsert(), _params(w.org, provider="r8-ce10i-crm", app="crm",
+    from gateway.connections import store
+
+    _app(w, w.org, store._UPSERT_SQL, _params(w.org, provider="r8-ce10i-crm", app="crm",
                                            member=None, meta={"account_id": "x-1"}))
     assert [k for _, k in _keys(w, w.org, "r8-ce10i-crm", "crm")] == [""]
     # The key follows provider_meta: it is generated, so it cannot drift.
@@ -176,24 +159,6 @@ async def test_r8_the_key_is_the_account_for_calendar_and_empty_for_other_apps(c
                        "|| '{\"account_id\": \"other-id\"}'::jsonb WHERE id = CAST(:i AS uuid)"),
                   {"i": cid})
     assert _keys(w, w.org, "google_calendar", "calendar") == [(cid, "other-id")]
-
-
-@pytest.mark.asyncio
-@_DB_GATE
-async def test_r8_the_upsert_of_the_old_code_still_runs_on_the_new_schema(clean) -> None:
-    """R6, M3. The statement of the code before 681 finds its arbiter, for a
-    calendar row (a reconnect) and for another app (insert, then update)."""
-    w = clean
-    cid = await _connect(w, ANA)
-    old = _old_upsert()
-    rows = _app(w, w.org, old, _params(w.org, provider="google_calendar", app="calendar",
-                                       member=ANA, meta={"account_id": "switched"}))
-    assert [r.id for r in rows] == [cid] or [str(r.id) for r in rows] == [cid]
-    assert _keys(w, w.org, "google_calendar", "calendar") == [(cid, "switched")]
-    for n in (1, 2):
-        _app(w, w.org, old, _params(w.org, provider="r8-ce10i-mcp", app="console",
-                                    member=None, meta={"n": n}))
-    assert len(_keys(w, w.org, "r8-ce10i-mcp", "console")) == 1
 
 
 @pytest.mark.asyncio
@@ -210,23 +175,6 @@ async def test_r8_the_new_upsert_keeps_one_row_for_another_app(clean) -> None:
     with pytest.raises(IntegrityError):
         _app(w, w.org, store._UPSERT_SQL.split(" ON CONFLICT")[0],
              _params(w.org, provider="r8-ce10i-crm", app="crm", member=None, meta={}))
-
-
-@pytest.mark.asyncio
-@_DB_GATE
-async def test_r8_a_second_calendar_row_waits_for_the_contract(clean) -> None:
-    """While the old index exists, one member has one row for each provider.
-    CE-10i-2 drops that index, and this test then changes."""
-    from gateway.connections import store
-
-    w = clean
-    await _connect(w, ANA)
-    with pytest.raises(IntegrityError) as err:
-        _app(w, w.org, store._UPSERT_SQL, _params(
-            w.org, provider="google_calendar", app="calendar", member=ANA,
-            meta={"account_id": "second@example.test"}))
-    assert "integration_connections_one_live_idx" in str(err.value)
-    assert len(_keys(w, w.org, "google_calendar", "calendar")) == 1
 
 
 @pytest.mark.asyncio

@@ -126,6 +126,7 @@ import { AgentFinished } from "./AgentFinished";
 import { AgentReplyBox } from "./AgentReplyBox";
 import { AgentStarting, useStartingClock } from "./AgentStarting";
 import { useAgentPlaces } from "./useAgentPlaces";
+import { useRunGone } from "./useRunGone";
 import { AgentImageStrip } from "./AgentImageStrip";
 import { AgentPill } from "./AgentPill";
 import { PausedLimitChip } from "./AgentSessionCard";
@@ -164,6 +165,12 @@ interface Props {
   /** A write added a comment row. The host reads its discussion again. */
   onActivity?: () => void;
   /**
+   * SW-121e3. Nobody can answer the open question of the run (`runIsGone`).
+   * It reports on a change only, and false when the panel has no run. The
+   * task panel keeps it in its own state, for its pill. Optional.
+   */
+  onRunGone?: (taskId: string, gone: boolean) => void;
+  /**
    * FORGE-W5. "Looks good, close the task": the host moves the task to its
    * done status. `null` when the project has none, or the task is done.
    */
@@ -186,7 +193,7 @@ export function SteerNotReadLine({ value }: { value: unknown }) {
   ) : null;
 }
 
-export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, onCloseTask = null, taskDone = false }: Props) {
+export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, onRunGone, onCloseTask = null, taskDone = false }: Props) {
   const { access } = useAccess();
   const me = access.email;
   /** `null` until the first read. `false` when the routes are off. */
@@ -354,6 +361,9 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
     // every merge, and listing it would report again for each one.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [enabled, state, run?.stranded, run?.paused_limit, run?.paused_resets_at, run?.client_via, run?.member_email, run?.agent_label]);
+
+  // SW-121e3: the pill of the task panel reads this, from its own state.
+  useRunGone(run, task.id, enabled === true, onRunGone);
 
   // FORGE-W5. The places of the member, and the clock of the 90 seconds. Both
   // are hooks, so they stay above each early return.
@@ -920,8 +930,11 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
           icon={asking ? "CircleHelp" : state === "stopping" ? "CircleStop" : "Bot"}
           iconClass={asking ? "text-warning" : "text-primary"}
           title={
-            asking ? BLOCK_COPY.asks(who) : state === "stopping" ? BLOCK_COPY.stopping : BLOCK_COPY.works(who)
+            asking
+              ? gone === null ? BLOCK_COPY.asks(who) : BLOCK_COPY.asksAgain(who)
+              : state === "stopping" ? BLOCK_COPY.stopping : BLOCK_COPY.works(who)
           }
+          wrap={asking && gone !== null}
           time={elapsed}
           end={stopControl}
           sub={

@@ -366,6 +366,8 @@ type CrmState = {
    * `usePipelines` wakes through the api call.
    */
   createPipeline: (body: Record<string, unknown>) => Promise<string | null>;
+  /** CRM-M4b: the deal pipeline that a lead pipeline feeds. Null: the default one. */
+  setPipelineFeed: (id: string, feeds: string | null) => Promise<void>;
   saveLostReason: (
     reasonId: string | null,
     body: Record<string, unknown>
@@ -571,6 +573,8 @@ export const useCrmStore = create<CrmState>((set, get) => ({
   },
 
   async loadLeadBoard(view) {
+    // As `loadBoard`: an old answer never replaces a newer pick (CRM-M4b).
+    const mine = ++latestBoard;
     set({ loading: true, lastView: view });
     try {
       // The statuses come from the vocabulary when it is loaded, and from the
@@ -587,13 +591,17 @@ export const useCrmStore = create<CrmState>((set, get) => ({
       statuses.forEach((status, i) => {
         byStatus[status.id] = pages[i];
       });
+      if (mine !== latestBoard) return;
       set({ leadLanes: toLeadLanes(statuses, byStatus), error: null });
     } catch (err) {
+      if (mine !== latestBoard) return;
       set({ error: message(err), leadLanes: [] });
     } finally {
-      set({ loading: false });
-      // CRM-UI-3: one round for the board, after the read of each lane.
-      recountAfterListRead(VIEW_COUNT_PREFIX);
+      if (mine === latestBoard) {
+        set({ loading: false });
+        // CRM-UI-3: one round for the board, after the read of each lane.
+        recountAfterListRead(VIEW_COUNT_PREFIX);
+      }
     }
   },
 
@@ -1134,6 +1142,17 @@ export const useCrmStore = create<CrmState>((set, get) => ({
     } finally {
       set({ saving: false });
       await get().loadVocabulary();
+    }
+  },
+
+  async setPipelineFeed(id, feeds) {
+    set({ saving: true, error: null });
+    try {
+      await api.setPipelineFeed(id, feeds);
+    } catch (err) {
+      set({ error: message(err) });
+    } finally {
+      set({ saving: false });
     }
   },
 

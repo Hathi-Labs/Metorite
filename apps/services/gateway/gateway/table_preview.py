@@ -10,7 +10,12 @@ reader, slot pool and deadline as the chat text.
 """
 from __future__ import annotations
 
-from acb_skills.attachment_text import LEGACY_OFFICE, TEXT_PREVIEW_SUFFIXES, unsupported_sentence
+from acb_skills.attachment_text import (
+    LEGACY_OFFICE,
+    TEXT_PREVIEW_SUFFIXES,
+    ReaderBusy,
+    unsupported_sentence,
+)
 from acb_skills.attachment_tools import parse_bounded, slides_bounded, table_bounded
 from fastapi.responses import JSONResponse
 
@@ -21,7 +26,7 @@ _RETRY = ("Another file is being read now", "Reading this file took too long")
 def _refusal(got: str) -> JSONResponse:
     # A busy reader or a slow parse is not a refusal of the file: the
     # member can try again, so it is a 503 and not a 422 (review round 1).
-    retry = got.startswith(_RETRY)
+    retry = isinstance(got, ReaderBusy) or got.startswith(_RETRY)
     return JSONResponse(status_code=503 if retry else 422, content={"detail": got})
 
 

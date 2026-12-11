@@ -17,6 +17,7 @@ import {
   erasesWords,
   errorWords,
   groupNotice,
+  insightHeading,
   isShorter,
   joinNames,
   keepDays,
@@ -175,6 +176,14 @@ describe("what a file brought in", () => {
     expect(leftOutLine({ ...counts, too_old: 87 })).toBe("87 messages were too old to keep, so we left them out.");
     expect(leftOutLine({ ...counts, too_old: 1 })).toBe("1 message was too old to keep, so we left it out.");
     expect(leftOutLine(counts)).toBeNull();
+  });
+});
+
+describe("what happened (team_chats.md §6.2)", () => {
+  it("gives each kind its heading, and no open heading to an answered question", () => {
+    const kinds = ["decision", "promise", "question", "problem"] as const;
+    expect(kinds.map((k) => insightHeading(k, "open"))).toEqual(["Decided", "Promised", "No answer yet", "Problem"]);
+    expect(kinds.map((k) => insightHeading(k, "closed"))).toEqual(["Decided", "Promised", "Asked", "Problem"]);
   });
 });
 
