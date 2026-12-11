@@ -1,6 +1,5 @@
 // CAL-UX-3 (task 6016): one line of notices above the grid.
 import { readFileSync } from "node:fs";
-import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
