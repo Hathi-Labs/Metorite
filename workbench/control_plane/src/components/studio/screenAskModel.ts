@@ -59,6 +59,19 @@ export interface OpenAskCard {
   /** Why the last approve did not land. Approve and Decline try again. */
   error: string | null;
   decide: (decision: AppRequestDecision) => void;
+  /**
+   * Task 5937. Set only on an APPROVED request that did not run (the spend failed with a busy store or
+   * a lost call). "Try again" spends it once, and it never asks the member to approve again.
+   */
+  retry?: () => void;
+  /** The retry on its way. */
+  retrying?: boolean;
+}
+
+/** Task 5937. A spend that can work on a second try: a busy store (5xx), a limit (429) or a lost call. */
+export function retryable(answer: Pick<DoorAnswer, "status">): boolean {
+  const s = answer.status ?? 0;
+  return s === 0 || s === 429 || s >= 500;
 }
 
 /**
@@ -168,6 +181,54 @@ export async function runScreenAsk(
       throw stop();
     }
     const shown: AppRequest = request;
+    // Task 5937. The member approved this request before, and the spend did not run. The card has no
+    // Approve. "Try again" spends the request once. A refusal of a rule closes it on the server.
+    if (shown.state === "approved") {
+      return await new Promise<unknown>((resolve, reject) => {
+        let settled = false;
+        let retrying = false;
+        let error: string | null = null;
+        const finish = (end: () => void) => {
+          if (settled) return;
+          settled = true;
+          gone.removeEventListener("abort", onGone);
+          onExpire = null;
+          deps.show(null, requestId);
+          end();
+        };
+        const draw = () => {
+          if (!settled && !gone.aborted) deps.show({ request: shown, busy: null, error, decide: () => undefined, retry, retrying });
+        };
+        const onGone = () => finish(() => reject(gone.reason));
+        onExpire = () => {
+          if (!retrying) finish(() => reject(new BridgeCallError("timeout")));
+        };
+        const retry = () => {
+          if (settled || retrying) return;
+          retrying = true;
+          error = null;
+          draw();
+          void (async () => {
+            let spent: DoorAnswer;
+            try {
+              spent = await limited(door.spend!(action, requestId), callMs);
+            } catch (err) {
+              finish(() => reject(err instanceof BridgeCallError ? err : new BridgeCallError("door_refused", ACTION_FAILED)));
+              return;
+            }
+            if (!spent.ok && retryable(spent)) {
+              retrying = false;
+              error = askRefusalSentence(spent);
+              draw();
+              return;
+            }
+            finish(() => (spent.ok ? resolve(ran(spent)) : reject(new BridgeCallError("door_refused", askRefusalSentence(spent)))));
+          })();
+        };
+        gone.addEventListener("abort", onGone, { once: true });
+        draw();
+      });
+    }
     const approveKey = deps.newKey();
     const declineKey = deps.newKey();
 

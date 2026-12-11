@@ -1684,26 +1684,59 @@ def test_r8_a_failed_audit_rolls_the_spend_and_the_write_back(
     assert [r["outcome"] for r in _ran(w, w.pkg, action)] == ["asked", "ran"]
 
 
-def test_r8_a_refused_write_rolls_the_spend_back(rworld) -> None:
-    """The store checks a field at the write, not at the ask. The refused write
-    keeps its audit row, and the request stays approved."""
+def test_r8_a_refused_write_rolls_the_spend_back_and_closes_the_request(rworld) -> None:
+    """Task 5937. The store checks a field at the write, not at the ask. The
+    refused write keeps its audit row and writes nothing. A second try gives
+    the same 422, so the request closes. The next ask of the same change opens
+    a NEW request, never the approved one that has no Approve."""
+    w = rworld
+    count = _record_count(w, w.obj)
+    bad = {"data": {"status": "no such option"}}
+
+    async def go() -> tuple[Any, Any, Any, Any]:
+        asked = await _delegated(w.a, ANA, w.pkg, "add", bad)
+        rid = asked[1]["request_id"]
+        await _decide(w, rid, "approve")
+        refused = await _delegated(w.a, ANA, w.pkg, "add", None, rid)
+        state = await _state(w, rid)
+        again = await _delegated(w.a, ANA, w.pkg, "add", bad)
+        spent_again = await _delegated(w.a, ANA, w.pkg, "add", None, rid)
+        return rid, (refused, state), again, spent_again
+
+    rid, (refused, state), again, spent_again = _run(w, go)
+    status, (detail, _) = refused
+    assert (status, detail["code"]) == (422, "field_invalid")
+    assert detail["fieldErrors"][0]["field"] == "status"
+    assert state == "done", "a refused write left the request open"
+    assert again[0] == 202 and again[1]["state"] == "awaiting"
+    assert again[1]["request_id"] != rid, "the next try drew the dead request"
+    assert spent_again[0] == 409 and spent_again[1][0]["code"] == "request_spent"
+    assert _record_count(w, w.obj) == count
+    rows = _ran(w, w.pkg, "add")
+    assert [(r["outcome"], r.get("reason")) for r in rows][:2] == [
+        ("asked", None), ("refused", "field_invalid")]
+
+
+def test_r8_a_request_runs_once_when_two_try_agains_race(rworld) -> None:
+    """Task 5937. Two presses of "Try again" spend ONE request. One wins and
+    writes one record. The other gets 409 ``request_spent``, and a press after
+    the success gets it too."""
     w = rworld
     count = _record_count(w, w.obj)
 
-    async def go() -> tuple[Any, Any]:
-        asked = await _delegated(w.a, ANA, w.pkg, "add", {"data": {"status": "no such option"}})
-        rid = asked[1]["request_id"]
+    async def go() -> tuple[Any, Any, Any]:
+        rid = (await _delegated(w.a, ANA, w.pkg, "add", {"data": _DATA}))[1]["request_id"]
         await _decide(w, rid, "approve")
-        return await _delegated(w.a, ANA, w.pkg, "add", None, rid), await _state(w, rid)
+        pair = await asyncio.gather(
+            _delegated(w.a, ANA, w.pkg, "add", None, rid),
+            _delegated(w.a, ANA, w.pkg, "add", None, rid))
+        return pair, await _delegated(w.a, ANA, w.pkg, "add", None, rid), await _state(w, rid)
 
-    (status, (detail, _)), state = _run(w, go)
-    assert (status, detail["code"]) == (422, "field_invalid")
-    assert detail["fieldErrors"][0]["field"] == "status"
-    assert state == "approved", "a write that did not run spent the request"
-    assert _record_count(w, w.obj) == count
-    rows = _ran(w, w.pkg, "add")
-    assert [(r["outcome"], r.get("reason")) for r in rows] == [
-        ("asked", None), ("refused", "field_invalid")]
+    pair, late, state = _run(w, go)
+    assert sorted(p[0] for p in pair) == [200, 409], pair
+    assert late[0] == 409 and late[1][0]["code"] == "request_spent"
+    assert state == "done"
+    assert _record_count(w, w.obj) == count + 1
 
 
 def test_r8_a_busy_store_rolls_the_spend_back_and_a_retry_runs(rworld) -> None:
@@ -1725,6 +1758,10 @@ def test_r8_a_busy_store_rolls_the_spend_back_and_a_retry_runs(rworld) -> None:
     assert (status, detail["code"], headers) == (503, "store_busy", {"Retry-After": "1"})
     assert _run(w, lambda: _state(w, rid)) == "approved"
     assert _record_row(w, w.rec) is not None
+    # Task 5937. The same change asked again gives the same request, in the state
+    # "approved". The card draws "Try again" for it, and a 503 never closes it.
+    again = _run(w, lambda: _delegated(w.a, ANA, w.pkg, "remove", {"id": w.rec}))
+    assert again[0] == 202 and again[1]["request_id"] == rid and again[1]["state"] == "approved"
     status, ran = _run(w, lambda: _delegated(w.a, ANA, w.pkg, "remove", None, rid))
     assert (status, ran) == (200, {"deleted": True, "id": w.rec})
     assert _run(w, lambda: _state(w, rid)) == "done" and invoke._IN_FLIGHT == {}

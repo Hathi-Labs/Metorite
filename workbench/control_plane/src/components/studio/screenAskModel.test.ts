@@ -368,3 +368,63 @@ describe("one cell, two frames (STU-L1c fix round 2)", () => {
     expect(nextCard(a, null)).toBeNull();
   });
 });
+
+describe("an approved request that did not run (task 5937)", () => {
+  const approved = (): AppRequest => ({ ...request(), state: "approved", decision: "approve" });
+  const busy: DoorAnswer = { ok: false, message: "busy", status: 503, code: "store_busy" };
+
+  it("draws Try again with no Approve, and a 503 keeps the card for the next press", async () => {
+    let n = 0;
+    const w = world({ read: approved(), spend: async () => (++n === 1 ? busy : { ok: true, data: { record: { id: "r1" } }, status: 200 }) });
+    const p = runScreenAsk(w.deps, "object:visit.create", {}, new AbortController().signal);
+    await tick();
+    expect(w.card()?.request.state).toBe("approved");
+    expect(w.card()?.retry).toBeTypeOf("function");
+    w.card()!.retry!();
+    await tick();
+    expect(w.card()?.error).toBe("busy");
+    expect(w.card()?.retrying).toBe(false);
+    w.card()!.retry!();
+    await expect(p).resolves.toEqual({ ok: true, data: { record: { id: "r1" } } });
+    expect(w.log.filter((l) => l.startsWith("spend")).length).toBe(2);
+    expect(w.log.some((l) => l.startsWith("decide"))).toBe(false);
+    expect(w.card()).toBeNull();
+  });
+
+  it("a 422 refusal ends the call with its reason, and the next ask is a new card", async () => {
+    const w = world({ read: approved(), spend: { ok: false, message: "Status is not an option.", status: 422, code: "field_invalid" } });
+    const p = runScreenAsk(w.deps, "object:visit.create", {}, new AbortController().signal);
+    await tick();
+    w.card()!.retry!();
+    expect((await refusal(p)).reason).toBe("Status is not an option.");
+    expect(w.card()).toBeNull();
+    const fresh = world({ ask: { state: "awaiting", requestId: "11111111-2222-4333-8444-555555555555", expiresAt: null } });
+    const next = runScreenAsk(fresh.deps, "object:visit.create", {}, new AbortController().signal);
+    await tick();
+    expect(fresh.card()?.request.state).toBe("awaiting");
+    fresh.card()!.decide("decline");
+    await refusal(next);
+  });
+
+  it("two presses of Try again spend once", async () => {
+    let land: () => void = () => undefined;
+    const w = world({ read: approved(), spend: () => new Promise<DoorAnswer>((r) => { land = () => r({ ok: true, status: 200 }); }) });
+    const p = runScreenAsk(w.deps, "object:visit.create", {}, new AbortController().signal);
+    await tick();
+    const retry = w.card()!.retry!;
+    retry();
+    retry();
+    await tick();
+    land();
+    await p;
+    retry();
+    expect(w.log.filter((l) => l.startsWith("spend")).length).toBe(1);
+  });
+
+  it("the 300 s end removes the card and declines nothing", async () => {
+    const w = world({ read: approved(), approvalMs: 20 });
+    await refusal(runScreenAsk(w.deps, "object:visit.create", {}, new AbortController().signal));
+    expect(w.card()).toBeNull();
+    expect(w.log.some((l) => l.startsWith("decide"))).toBe(false);
+  });
+});

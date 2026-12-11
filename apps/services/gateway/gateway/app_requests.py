@@ -1007,6 +1007,49 @@ async def decide(
                    state=_state(now), created=True)
 
 
+# ── Close an approved request that cannot run (task 5937) ───────────────────
+
+#: The ``action`` of the activity that records why an approved request closed.
+UNRUN_ACTION = "app_request_refused"
+
+
+async def close_unrun(db: Any, *, org: str, member: str, request_id: str, code: str) -> bool:
+    """Close an approved request whose write a rule refused, in the caller's
+    transaction (task 5937).
+
+    A refusal that a second try cannot change (422, 404, 409) must not leave
+    the request approved. An approved request is the open request of its
+    change, so each ask of the same change would draw it again with no
+    Approve. The close moves the run ``in_progress`` to ``completed`` with the
+    event of a decline, and records *code*. The next ask of the change finds
+    no open request and opens a new card. Only the request of *member* in
+    *org* closes, and only while it is approved and not spent. It returns
+    True when this call closed it.
+    """
+    me = _member(member)
+    rid = _uuid_or_none(request_id)
+    if rid is None or not me:
+        return False
+    found = (await db.execute(
+        text(f"{_REQUEST_SELECT} AND e.id = CAST(:rid AS uuid)"),
+        {"org": org, "me": me, "rid": rid})).fetchone()
+    if found is None:
+        return False
+    run = await agent_runs._lock_run(db, str(found.run_id), app=True)
+    if run.status != "in_progress":
+        return False
+    ts = await agent_runs._clock(db)
+    await agent_runs._move_run(db, run, agent_runs.transition(run.status, "app_close"),
+                               ts=ts, user=None, via=None)
+    await db.execute(text(store._SPEND_ACTIVITY_SQL), {
+        "run": str(found.run_id), "app": str(run.app),
+        "content": json.dumps({"body": None, "action": UNRUN_ACTION,
+                               "parameters": {"request_id": rid, "code": str(code)[:64]}},
+                              ensure_ascii=False),
+        "member": me, "via": str(run.client_via or "studio")})
+    return True
+
+
 __all__ = [
     "ASKING_CLASSES",
     "CLASS_LINES",
@@ -1028,6 +1071,7 @@ __all__ = [
     "Decided",
     "OpenList",
     "Opened",
+    "close_unrun",
     "decide",
     "list_open",
     "list_waiting",

@@ -3009,3 +3009,22 @@ class TestTheConnections:
         named = {n.attr for n in ast.walk(ast.parse(src)) if isinstance(n, ast.Attribute)}
         assert {"connection_names", "first_unmet_need", "met_connections"} <= named
         assert "integration_connections" not in inspect.getsource(invoke)
+
+
+def _fail_of(status: int) -> invoke._Fail:
+    from fastapi import HTTPException
+    return invoke._Fail("refused", "x", HTTPException(status_code=status, detail={"code": "x"}))
+
+
+@pytest.mark.parametrize(("status", "closes"), [
+    (503, False), (500, False), (429, False), (422, True), (409, True), (404, True)])
+def test_a_spend_that_failed_closes_the_request_only_for_a_refusal_that_stays(status, closes) -> None:
+    """Task 5937. A busy store (503) leaves the request approved for "Try
+    again". A rule refusal (422) closes it, so the next try opens a new card."""
+    out = invoke._Outcome(action="add", fail=_fail_of(status))
+    assert invoke._closes_request(out) is closes
+
+
+def test_a_missing_record_closes_the_request_and_no_failure_does_not() -> None:
+    assert invoke._closes_request(invoke._Outcome(action="add", missing=True)) is True
+    assert invoke._closes_request(invoke._Outcome(action="add")) is False
