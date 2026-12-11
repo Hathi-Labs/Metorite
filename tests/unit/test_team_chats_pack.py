@@ -357,9 +357,11 @@ async def test_an_unknown_group_and_one_that_is_lost_say_the_same(door, mark) ->
 @pytest.mark.parametrize(("asked", "gid"), [
     ("Dispatch", DISPATCH), ("dispatch", DISPATCH), ("the DISPATCH group", DISPATCH),
     (DISPATCH.upper(), DISPATCH), (f"/team-chats/{VISITS}", VISITS), ("visits", VISITS),
+    ("Long " + "name " * 22 + "end", SECRET),
 ])
 async def test_a_group_is_found_by_its_name_its_id_or_its_link(door, mark, asked, gid) -> None:
-    door.rows[DISPATCH] = door.rows[VISITS] = [_row(1)]
+    door.chats.append(_chat(SECRET, "Long " + "name " * 22 + "end"))
+    door.rows[DISPATCH] = door.rows[VISITS] = door.rows[SECRET] = [_row(1)]
     with _run():
         await tc.read_team_chat(chat=asked)
     assert door.paths()[1] == f"GET /team-chats/{gid}/messages"

@@ -292,7 +292,7 @@ def _groups(body: dict[str, Any]) -> tuple[_Group, ...]:
             continue
         count = row.get("message_count")
         out.append(_Group(
-            id=gid.lower(), title=_name(row.get("title")) or "Group with no name",
+            id=gid.lower(), title=_whole_name(row.get("title")) or "Group with no name",
             count=count if isinstance(count, int) else 0,
             first=_moment(row.get("first_at")), last=_moment(row.get("last_at"))))
     return tuple(out)
@@ -369,10 +369,15 @@ def _day_of(at: datetime | None, zone: ZoneInfo) -> str:
 # ── The rows ────────────────────────────────────────────────────────────────
 
 
-def _name(value: Any) -> str:
+def _whole_name(value: Any) -> str:
     """The name of a person or a group as one line, with no guillemet, so it
     cannot end the title of a row."""
-    line = one_line(strip_hidden(str(value or ""))).replace("«", "").replace("»", "")
+    return one_line(strip_hidden(str(value or ""))).replace("«", "").replace("»", "")
+
+
+def _name(value: Any) -> str:
+    """:func:`_whole_name`, cut at :data:`NAME_CHARS`."""
+    line = _whole_name(value)
     return line if len(line) <= NAME_CHARS else f"{line[:NAME_CHARS].rstrip()}..."
 
 
@@ -409,7 +414,7 @@ def _block(row: dict[str, Any], group_id: str, title: str, zone: ZoneInfo, most:
     sender = _name(row.get("sender"))
     if not sender:
         sender = "The group" if row.get("kind") == "system" else "A person with no name"
-    head = f"- «{sender} in {title}, {_when(_moment(row.get('sent_at')), zone)}»"
+    head = f"- «{sender} in {_name(title)}, {_when(_moment(row.get('sent_at')), zone)}»"
     if re.fullmatch(_ID, mid) and re.fullmatch(_ID, group_id):
         head += f" /team-chats/{group_id}?message={mid}"
     if row.get("edited") is True:
@@ -482,7 +487,7 @@ async def _list() -> str:
     for g in ask.groups:
         about = (f"{g.count:,} messages, from {_day_of(g.first, ask.zone)} to "
                  f"{_when(g.last, ask.zone)}" if g.count else "no message yet")
-        blocks.append(f"- «{g.title}» /team-chats/{g.id}\n  {about}\n  id: {g.id}")
+        blocks.append(f"- «{_name(g.title)}» /team-chats/{g.id}\n  {about}\n  id: {g.id}")
     low, high = _fit(blocks, 0)
     count = len(blocks)
     return _answer(
@@ -538,7 +543,7 @@ async def _search(words: str, sender: str, chat: str, since: str, until: str,
             reach, covers, _OTHER_WORDS if back is None else "", _times(ask.zone)])
     await _marked()
     blocks = [_block(r, str(r.get("chat_id") or "").lower(),
-                     _name(r.get("chat_title")) or "a group", ask.zone, SEARCH_BODY)
+                     _whole_name(r.get("chat_title")) or "a group", ask.zone, SEARCH_BODY)
               for r in rows]
     low, high = _fit(blocks, 0)
     last = str(rows[high - 1].get("id") or "")

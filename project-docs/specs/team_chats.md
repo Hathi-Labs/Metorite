@@ -1,6 +1,6 @@
 # Team chats: the messages of a company's groups, kept, searched and acted on (TC)
 
-**Status: ACTIVE, 2026-12-10 (D271, task 6030). TC-1 is on `main` (PR 4306). TC-2a (task 6036) is built dark: migration 693, fences `tests/unit/test_team_chats_r8.py` and `tests/unit/test_team_chats_structure.py`. TC-2b (task 6043) is built dark: the seven routes, the sweep and the browser proxy, fence `tests/unit/test_team_chats_routes_r8.py`. TC-3a (task 6044) is built: its holds of a run follow the flag, and its share and save doors do not (§6.1). No chat tool and no page exist yet.**
+**Status: ACTIVE, 2026-12-10 (D271, task 6030). TC-1 is on `main` (PR 4306). TC-2a (task 6036) is built dark: migration 693, fences `tests/unit/test_team_chats_r8.py` and `tests/unit/test_team_chats_structure.py`. TC-2b (task 6043) is built dark: the seven routes, the sweep and the browser proxy, fence `tests/unit/test_team_chats_routes_r8.py`. TC-3a (task 6044) is built: its holds of a run follow the flag, and its share and save doors do not (§6.1). TC-3b (task 6037) is built dark: the pack `team-chats` with its three read tools (§6, §7.4). No page exists yet.**
 
 Each slice ships dark behind `TEAM_CHATS_ORGS`, default empty. Verified against code on 2026-12-10 at `origin/main` `fc308bf703`, with an Opus audit of the same day.
 
@@ -178,11 +178,21 @@ A pack, `team-chats`, gives three tools in the member's own run. Each tool calls
 | `search_team_chats` | The messages that hold the words, newest first, 50 at most, with a person, a group and a date filter. It says the date that it read back to |
 | `read_team_chat` | The messages of one group around a date or a message, 100 for each page |
 
-- **The link.** Each row carries `/team-chats/<channel>?message=<id>`, so the answer shows a source pill.
-- **All text is untrusted.** Each answer sits in an `UntrustedFrame`. An answer holds 56,000 characters at most.
+The code is `acb_skills/team_chat_tools.py`. The owner of the pack is `org-admin`, which never runs as an agent.
+
+- **The link.** Each message carries `/team-chats/<channel>?message=<id>` as a token of its own, on a line with a title in guillemets. The chat draws a source pill from that shape (`linkChips.ts`). A pill also needs the pane of TC-4.
+- **All text is untrusted.** Each answer sits in an `UntrustedFrame`. A line of a message starts with `|`, so it cannot look like the row of another person.
+- **An answer holds 56,000 characters at most.** It says how many messages it left out, and how to read them. One message shows 4,000 characters at most in a page, and 1,500 in a search.
 - **Mark first.** The tool calls `egress.mark_team_chat_read()` before it returns a row (§6.1). Each answer but `ok` gives no row. The refusals name a team chat, and not an email.
-- **The member's own run only.** The tool needs `executor.run_is_solo()`. A room, a workflow and a headless run get a refusal.
-- **Not in a delegated run.** The pack stays out of each run that another run starts. Such a batch run binds a session of its own, so nothing would hold the chat that asked. The seam answers `not_a_chat` there.
+- **The list marks too.** The titles say which groups the member reads, and a shared chat would tell that to another person (D-TCH-3). An answer with no row marks nothing, and it names no group.
+- **Only the groups that the member reads.** `GET /team-chats` gives an admin each group. The tools drop a group with `can_read` false, and they say nothing of it. An unread group and an unknown one get the same words.
+- **The history.** Each answer says what the history covers. It comes from a file, so a question about a later day has no answer in it.
+- **A day is a day of the member,** in the zone of the "Now" line of the chat (`executor.member_zone`).
+- **A refusal has a code.** Its text starts with `Not read (<code>).` The codes are `team_chat_tools.REFUSALS`.
+- **The member's own run only.** The tool needs `executor.run_is_solo()`. A room, a workflow, a headless run, a WhatsApp run and a run of a team channel get `own_chat_only`, with no request.
+- **Not in a delegated run.** The pack stays out of each run that another run starts. Such a batch run binds a session of its own, so nothing would hold the chat that asked. The seam answers `not_a_chat` there. A sub-agent holds no tool of the pack (`subagent_contract.TEAM_CHAT_READS`).
+- **The words.** "WhatsApp group", "team chat", "group chat" and a link of the page load the pack. So does the title of a group that the member reads (`gateway/team_chat_words.py`). The title of any other group is a word with no meaning.
+- **The flag.** `tool_packs.hidden_packs` hides the pack from an org that `TEAM_CHATS_ORGS` does not hold, also with `TOOL_PACKS=*`.
 - **No memory.** The column of §6.1 holds the run-end extraction, the five `STORE_WRITES` tools, the run trace, the save on close, `query_history`, the Knowledge writes and each shared file.
 - **Not in a channel run.** The three tools never join `CHANNEL_RUN_TOOLS`.
 - **Not for an outside agent.** The MCP door does not give them, and no pair of `MCP_ROUTES` holds `/team-chats`.
@@ -247,7 +257,7 @@ Each slice is AGENT-SAFE to build, dark. The flip of `TEAM_CHATS_ORGS` is an OWN
 | **TC-2a** | 1 | The three tables, the writers, the readers, `ingest_messages`, `readable_channels`, the flag and the purge | HIGH, migration | TC-1 | 6036 |
 | **TC-2b** | 1 | The routes with the import, the search, the change and the remove, and the sweep | HIGH | TC-2a | 6043 |
 | **TC-3a** | 1 | The guards: the save on close, the share refusal (D-TCH-8) and the word of the mark. **Built, no flag** | HIGH, migration | none | 6044 |
-| **TC-3b** | 1 | The chat pack (§6) | HIGH | TC-2b, TC-3a, PR 4288 | 6037 |
+| **TC-3b** | 1 | The chat pack (§6). **Built dark** | HIGH | TC-2b, TC-3a, PR 4288 | 6037 |
 | **TC-4** | 1 | The page Team chats, and the Add a group dialog | STANDARD, UI | TC-2b | 6038 |
 | **Demo 1** | 1 | Add one real Hathi Labs group. Ask about it, and open the message behind the answer | | TC-1 to TC-4 | 6039 |
 | **TC-5** | 2 | What happened: decisions, promises, unanswered questions and problems, each with its message | HIGH | Demo 1 | at rung 2 |
@@ -344,7 +354,7 @@ Fences: `tests/unit/test_team_chats_guards_r8.py` (R8), `tests/unit/test_team_ch
 
 ### 7.4 TC-3b, done when
 
-Fence: `tests/unit/test_team_chats_pack_r8.py` (planned).
+Fences: `tests/unit/test_team_chats_pack_r8.py` (R8) and `tests/unit/test_team_chats_pack.py`.
 
 1. The words "WhatsApp group", "team chat" and the title of a group load the pack. With `TOOL_PACKS=*`, an org that `TEAM_CHATS_ORGS` does not hold sees no pack.
 2. Each row holds its link. The text sits in a frame, and the chat is marked before the first row.

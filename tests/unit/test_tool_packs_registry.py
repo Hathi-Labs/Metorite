@@ -111,6 +111,7 @@ def test_both_email_families_name_the_email_assistant_as_owner() -> None:
         "studio-more", "studio-approvals", "studio-workflows", "studio-repair", "studio-apps",
         "studio-views", "studio-code", "studio-look", "studio-logo", "studio-share", "org-admin", "people",
         "calendar-connections", "notes",
+        "team-chats",  # TC-3b
         "chat-threads", "chat-files", "agent-registry",
     )
     for slug in ("email", "email-setup"):
@@ -261,7 +262,8 @@ def test_packs_on_needs_the_org_on_the_list(_flag) -> None:
     matches ``*``."""
     _flag("*", ORG_A)
     # FORGE-W4: the pack of the coding agents is hidden, for AGENT_CHAT_START_ORGS is empty.
-    every = frozenset(sf.pack_slugs()) - {tp.AGENTS_PACK}
+    # TC-3b: so is the pack of the team chats, for TEAM_CHATS_ORGS is empty.
+    every = frozenset(sf.pack_slugs()) - {tp.AGENTS_PACK, tp.TEAM_CHATS_PACK}
     assert tp.packs_on(ORG_A) == every
     assert tp.packs_on(ORG_A.upper()) == every
     assert tp.packs_on(ORG_B) == frozenset()
@@ -319,8 +321,10 @@ def test_a_following_pack_is_off_without_its_parent(_flag) -> None:
         _flag(alone, ORG_A)
         assert tp.packs_on(ORG_A) == frozenset({alone})
     _flag("*", ORG_A)
-    # FORGE-W4: AGENT_CHAT_START_ORGS is empty, so its pack stays hidden.
-    assert tp.packs_on(ORG_A) == frozenset(sf.pack_slugs()) - {tp.AGENTS_PACK}
+    # FORGE-W4 and TC-3b: AGENT_CHAT_START_ORGS and TEAM_CHATS_ORGS are empty, so the
+    # two packs stay hidden.
+    assert tp.packs_on(ORG_A) == (
+        frozenset(sf.pack_slugs()) - {tp.AGENTS_PACK, tp.TEAM_CHATS_PACK})
 
 
 def test_each_following_pack_has_a_parent_of_its_own_owner() -> None:
@@ -576,7 +580,8 @@ async def test_the_catalog_route_prices_a_pack_from_its_owner(monkeypatch) -> No
         user=UserContext(email="admin@acme.test", role=UserRole.EXECUTIVE))
     by_slug = {f["slug"]: f for f in out["families"]}
     assert tp.AGENTS_PACK not in by_slug, "FORGE-W4: hidden while the flag is off"
-    for slug in (s for s in sf.pack_slugs() if s != tp.AGENTS_PACK):
+    assert tp.TEAM_CHATS_PACK not in by_slug, "TC-3b: hidden while the flag is off"
+    for slug in (s for s in sf.pack_slugs() if s in by_slug):
         # WS-STU J2d: studio-share holds one tool of about 360 characters, so it
         # has its own floor. The mutation (the rules block alone) prices 0 more.
         # TOF-3a F12c: studio-repair holds two short tools, so it has that floor too.
@@ -1074,9 +1079,10 @@ def test_studio_more_follows_the_core_and_studio_workflows_stays_dark() -> None:
     # STU-AF10b-3: the dark studio-views sits before the share pack.
     # WS-STU G16a: the dark studio-code sits after it, before the share pack.
     # WS-STU LOOK-4c-1: the dark studio-look sits after studio-code, before the share pack.
-    assert list(tp.PACKS)[-18:-7] == list(STUDIO_PACKS)
-    assert list(tp.PACKS)[-7:] == ["org-admin", "people", "calendar-connections", "notes",
-                                   "chat-threads", "chat-files", "agent-registry"]
+    # TC-3b (task 6037): the hidden team-chats pack of org-admin sits after notes.
+    assert list(tp.PACKS)[-19:-8] == list(STUDIO_PACKS)
+    assert list(tp.PACKS)[-8:] == ["org-admin", "people", "calendar-connections", "notes",
+                                   "team-chats", "chat-threads", "chat-files", "agent-registry"]
     assert "studio-share" not in tp.FOLLOWS
     assert "studio-repair" not in tp.FOLLOWS
     assert "studio-apps" not in tp.FOLLOWS
@@ -1656,7 +1662,11 @@ def test_the_org_admin_family_equals_the_owners_own_tool_scope() -> None:
                                              "set_chat_history", "add_chat_agent",
                                              "remove_chat_agent"}
                                           | set(CHAT_FILES_TOOLS)
+                                          # TC-3b: the three reads of the team-chats pack.
+                                          | {"list_team_chats", "search_team_chats",
+                                             "read_team_chat"}
                                           | set(sf.SKILL_FAMILIES["agent-registry"]["tools"]))
+    # TC-3b: a pack that an org can have hidden (team-chats) moves no hand-off.
     assert tp.owner_packs(ORG_ADMIN) == ("org-admin", "people", "calendar-connections",
                                          "notes", "chat-threads", "chat-files", "agent-registry")
     for slug, fam in sf.SKILL_FAMILIES.items():

@@ -195,7 +195,8 @@ def test_a_fault_in_the_flag_hides_the_pack(monkeypatch, org) -> None:
 
     _on(monkeypatch, "*")
     monkeypatch.setattr(flag, "agent_chat_start_on", broken)
-    assert tp.hidden_packs(org) == {tp.AGENTS_PACK}
+    # TC-3b: TEAM_CHATS_ORGS is empty here, so the pack of the team chats hides too.
+    assert tp.hidden_packs(org) == {tp.AGENTS_PACK, tp.TEAM_CHATS_PACK}
 
 
 # ── The request of a real apply ─────────────────────────────────────────────

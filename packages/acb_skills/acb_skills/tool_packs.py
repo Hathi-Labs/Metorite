@@ -3332,7 +3332,7 @@ def with_followers(slugs: Iterable[str], org: object = None) -> frozenset[str]:
     out = base | {pack for pack, parent in FOLLOWS.items() if parent in base}
     if org is not None and code_first_on(org):
         out |= {pack for pack, parent in CODE_FIRST_FOLLOWS.items() if parent in base}
-    if org is not None and AGENTS_PACK_PARENT in base and not hidden_packs(org):
+    if org is not None and AGENTS_PACK_PARENT in base and AGENTS_PACK not in hidden_packs(org):
         out |= {AGENTS_PACK}
     return out
 
