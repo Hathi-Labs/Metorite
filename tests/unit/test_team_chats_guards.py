@@ -49,13 +49,15 @@ KEY = f"cc:{ORG}:egress-mark:{CHAT}"
 
 
 @pytest.fixture(autouse=True)
-def flag(monkeypatch) -> list[str]:
-    """``TEAM_CHATS_ORGS`` of the test. It holds the org, until a test empties it."""
-    from gateway.team_channels import flags
+def flag(monkeypatch) -> Any:
+    """Set ``TEAM_CHATS_ORGS``. It holds the org, until a test empties it."""
+    from acb_common import get_settings
 
-    orgs = [ORG]
-    monkeypatch.setattr(flags, "team_chats_allowed", lambda org: org in orgs)
-    return orgs
+    def _set(value: str) -> None:
+        monkeypatch.setattr(get_settings(), "team_chats_orgs", value, raising=False)
+
+    _set(ORG)
+    return _set
 
 
 @contextlib.contextmanager
@@ -292,9 +294,8 @@ async def test_a_team_chat_in_the_middle_of_a_run_holds_it(column, marks) -> Non
 
 
 async def test_an_org_with_no_team_chats_reads_no_column(store, column, flag, marks) -> None:
-    """A slow or broken database must not hold a run of a customer that has no
-    team chats. So the hold reads nothing, also in a chat that was marked."""
-    flag.clear()
+    """The hold reads nothing, also in a chat that was marked."""
+    flag("")
     column[CHAT] = team_chat_mark.USED
     with _frame(run_id="run-4"):
         assert await egress.team_chat_state() == "clear"
@@ -309,17 +310,59 @@ async def test_an_org_with_no_team_chats_reads_no_column(store, column, flag, ma
 async def test_a_chat_of_an_org_that_left_keeps_the_mark_of_redis(store, column, flag) -> None:
     """A hold then goes by the mark in Redis, as for a chat that read mail."""
     assert await egress.mark_untrusted_answer(source=egress.MARK_SOURCE_TEAM_CHAT)
-    flag.clear()
+    flag("")
     assert await egress.run_holds_mail("orchestrator") is True
 
 
-def test_the_flag_is_the_one_of_team_chats(monkeypatch) -> None:
-    """The seam asks ``TEAM_CHATS_ORGS``, with the org of the run."""
-    from gateway.team_channels import flags
+@pytest.mark.parametrize("down", ["refuses", "hangs"])
+async def test_a_dead_database_holds_no_run_of_an_org_with_no_team_chats(
+    store, flag, cards, monkeypatch, down,
+) -> None:
+    """The REAL read, with no database. An ordinary run of a customer that has
+    no team chats goes on as it did before TC-3a, and at once."""
+    import asyncio
+    from importlib import import_module
 
-    asked: list[str] = []
-    monkeypatch.setattr(flags, "team_chats_allowed", lambda org: not asked.append(org))
-    assert egress._team_chats_on(ORG) is True and asked == [ORG]
+    from acb_skills import knowledge_tools as kt
+
+    from tests.unit._egress_mark_store import REAL_TEAM_CHAT_STATE
+
+    @contextlib.asynccontextmanager
+    async def _down(_org: str | None = None):
+        if down == "hangs":  # a full pool
+            await asyncio.sleep(60)
+        raise RuntimeError("no database")
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(egress, "team_chat_state", REAL_TEAM_CHAT_STATE)
+    monkeypatch.setattr(team_chat_mark, "tenant_session", _down)
+    wa = import_module("acb_skills.write_artifact")
+
+    async def _no_card() -> bool:
+        try:
+            await kt._card("Save a page", "", "")
+        except kt._Refused:
+            return True
+        return False
+
+    async def _holds() -> dict[str, Any]:
+        return {
+            "a run": await egress.run_holds_mail("orchestrator"),
+            "a file": await wa.team_chat_write_refusal(
+                "agent-data/x.md", {"instance": f"o:{ORG}", "session_id": CHAT}),
+            "a reply": await egress.chat_read_team_chat(),
+            "a page": await _no_card(),
+        }
+
+    flag("")
+    async with asyncio.timeout(1.5):  # less than the limit of the read
+        assert not any((await _holds()).values())
+    assert cards == ["Save a page"]
+    # Non-vacuity: for an org on the flag, the same database holds each of them.
+    flag(ORG)
+    monkeypatch.setattr(egress, "TEAM_CHAT_READ_S", 0.1)
+    egress._TEAM_CHAT_CLEAR.clear()
+    assert all((await _holds()).values())
 
 
 async def test_a_run_waits_two_seconds_at_most(column, monkeypatch) -> None:

@@ -186,6 +186,18 @@ async def test_a_flat_folder_is_free_only_in_a_personal_dir(chat, instance, refu
     assert ("error" in out) is refused, out
 
 
+@pytest.mark.parametrize("instance", [SHARED, "u:alice@tc3a.test", "t:sales", ""])
+async def test_the_folder_that_the_text_names_is_free(chat, instance: str) -> None:
+    """The flat ``outputs/`` of a team dir is refused too, so the text names
+    the folder of the chat there."""
+    chat.bind(instance=instance)
+    said = (await wa.write_artifact("agent-data/group.md", "x"))["error"]
+    folder = said.partition("Save it in ")[2].partition(" instead")[0]
+    assert folder == ("outputs/" if instance[:2] in ("o:", "u:") else f"outputs/{OWN}/")
+    out = await wa.write_artifact(f"{folder}group.md", "x")
+    assert "error" not in out, out
+
+
 # ── A delegated run ─────────────────────────────────────────────────────────
 
 

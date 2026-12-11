@@ -759,7 +759,7 @@ def _thread_scoped(rel: str, ctx: Mapping[str, Any]) -> str | None:
 #: Why a chat that read a team chat may not write a file there (TC-3a).
 TEAM_CHAT_FILE_REFUSED = (
     "this chat used a team chat, and other people or a later chat can read that "
-    "folder. Save it in outputs/ instead"
+    "folder"
 )
 #: The same, when nobody could say whether the chat read one.
 CHAT_NOT_CHECKED = "this chat could not be checked. Try again"
@@ -795,16 +795,23 @@ async def team_chat_write_refusal(
     ``save_note`` needs no call, because ``egress.STORE_WRITES`` holds it.
     Fence: ``tests/unit/test_team_chats_files.py``.
     """
-    from acb_skills.agent_paths import THREAD_HEADS, is_shared_instance, thread_slug
+    from acb_skills.agent_paths import (
+        THREAD_HEADS,
+        is_personal_instance,
+        is_shared_instance,
+        is_tenant_instance,
+        thread_slug,
+    )
 
+    instance = ctx.get("instance") or ""
+    try:
+        own = own_slug or thread_slug(ctx.get("session_id"))
+    except ValueError:
+        own = ""
     parts = [p for p in str(rel or "").replace("\\", "/").split("/") if p not in ("", ".")]
     if not parts or parts[0] != "agent-data":
-        if not is_shared_instance(ctx.get("instance") or ""):
+        if not is_shared_instance(instance):
             return None
-        try:
-            own = own_slug or thread_slug(ctx.get("session_id"))
-        except ValueError:
-            own = ""
         if len(parts) >= 3 and parts[0] in THREAD_HEADS and own and parts[1] == own:
             return None
     from acb_skills import egress
@@ -812,8 +819,14 @@ async def team_chat_write_refusal(
     state = await egress.team_chat_state()
     if state is egress.TeamChatState.CLEAR:
         return None
-    return (TEAM_CHAT_FILE_REFUSED if state is egress.TeamChatState.READ
-            else CHAT_NOT_CHECKED)
+    if state is not egress.TeamChatState.READ:
+        return CHAT_NOT_CHECKED
+    # A tenant dir sends `outputs/` to this chat's own folder, and a personal dir
+    # has one reader. In each other dir only the chat's own folder is free.
+    free = "" if is_tenant_instance(instance) or is_personal_instance(instance) else own
+    if not (free or own):
+        return TEAM_CHAT_FILE_REFUSED
+    return f"{TEAM_CHAT_FILE_REFUSED}. Save it in outputs/{free + '/' if free else ''} instead"
 
 
 def resolve_in_workspace(root: str | Path, rel: str) -> Path | None:
