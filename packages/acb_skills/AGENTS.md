@@ -59,6 +59,7 @@ not write a second copy of that seam. A bare test file name is under
    - `confine(min_abi)` fails closed on Linux with `Refused("unavailable")`. The OCR child asks ABI 4, and the web child asks ABI 1 (the file system), because seccomp already refuses `socket`.
    - `SECCOMP_DENIED` holds `truncate` and the `chmod`, `chown`, `utime` and `xattr` calls, so a file of the gateway user is safe at every ABI. Both workers call `close_inherited_fds()` first.
    - `allow_only()` is the opt-in ALLOW list (task 6040, `one_assistant_context.md` §4.1.2). The OCR child calls it last, before its first hostile byte. After it, the child makes the twelve calls of `SECCOMP_ALLOWED` only. ⚠️ A new call there needs a reason in the table of the spec. The other children keep the deny list, and a fence pins that list byte for byte.
+   - `oom_first()` makes the kernel pick the child, and not the gateway, at an out-of-memory kill. It must run before `confine`. The OCR child calls it in `_limit_self`. The gateway unit has `OOMPolicy=continue` for the same reason.
    - Fences: `test_attachment_ocr.py` (`TestTheConfinement`), `test_attachment_ocr_allow_list.py` and `test_web_reader_confine.py`.
 5. write_artifact.py -- the `write_artifact` tool, which surfaces created files in the UI.
    - The chat shows a card for each file, so the tool texts tell the model to paste no link. Fence: `test_artifact_link_prompts.py`.
