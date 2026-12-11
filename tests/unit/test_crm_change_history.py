@@ -92,6 +92,9 @@ LOGGED: dict[str, str] = {
     # CRX 6a (task 2735): one row at the end of an import (company). Undo takes it back.
     "POST /crm/imports/{import_id}/start": "an import of a file (company); Undo takes it back",
     "POST /crm/imports/{import_id}/stop": "an import that an admin ended (company)",
+    # CRX 9c (task 6151): one target (company). Undo reverses each write, and
+    # `test_crm_targets_r8.py` proves the rows.
+    "PUT /crm/targets": "a target set, changed or cleared (company); Undo reverses it",
     "POST /crm/pipelines/{pipeline_id}/stages": "a stage into a pipeline (team)",
     "PUT /crm/pipelines/{pipeline_id}/stages/order":
         "the stage order of one pipeline (team)",

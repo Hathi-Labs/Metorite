@@ -36,6 +36,7 @@ import { coreStatesOf, type CoreStates, type SourceLabels } from "./views";
 import { overlaysBySlug } from "./suggestions";
 import type { CrmModeBody } from "./api";
 import { listBin, type BinPage } from "./recycle";
+import { readTargets, targetsKey, type TargetsBody } from "./targets";
 
 const KEY_CONNECTION = "crm:connection";
 const KEY_SETTINGS = "crm:settings";
@@ -296,6 +297,28 @@ export function useBulkFlag(enabled: boolean): boolean {
  */
 export function useRecycleFlag(): boolean {
   return useModeBody(true)?.recycle === true;
+}
+
+/**
+ * CRX 9c (task 6151): true when this Native CRM has the targets (`targets` of
+ * `GET /crm/mode`, behind `CRM_TARGETS_ORGS`). The same one read as the labels.
+ * Each route checks the flag again, so a stale true gets a 404.
+ */
+export function useTargetsFlag(enabled: boolean): boolean {
+  return useModeBody(enabled)?.targets === true;
+}
+
+/**
+ * CRX 9c: the target lines of this month that the caller reads, for the column
+ * of "By owner". `null` while it loads, when it fails, or when `enabled` is
+ * false. Then the column says nothing, and the four columns of before stay.
+ */
+export function useMonthTargets(enabled: boolean): TargetsBody | null {
+  const res = useCachedResource<TargetsBody | null>(
+    enabled ? targetsKey("month", null) : null,
+    () => readTargets("month", null).catch(() => null),
+  );
+  return res.data ?? null;
 }
 
 /**

@@ -71,6 +71,7 @@ import {
   WEIGHTED_NOTE,
 } from "../lib/reportPipeline";
 import { showPicker } from "../lib/pipelines";
+import { ownerTargetCell, type TargetsBody } from "../lib/targets";
 import type { CrmDigest, CrmReports, DealPipeline } from "../lib/types";
 
 export default function Reports({
@@ -83,6 +84,8 @@ export default function Reports({
   funnelScreen = null,
   stageTime = null,
   leadReports = null,
+  targets = null,
+  me = null,
 }: {
   reports: CrmReports | null;
   loading: boolean;
@@ -99,6 +102,10 @@ export default function Reports({
   stageTime?: React.ReactNode;
   /** CRX 5d: "Leads by month" and "Which source pays", under the new Funnel. */
   leadReports?: React.ReactNode;
+  /** CRX 9c: the target lines of this month, for a column of "By owner". Null: no column. */
+  targets?: TargetsBody | null;
+  /** The address of the caller, for the target of their own row. */
+  me?: string | null;
 }) {
   // The picker stays while a read fails or loads, so the member can go back.
   const picker =
@@ -137,7 +144,7 @@ export default function Reports({
         {leadReports}
         {reports && (
           <div {...fade}>
-            <ReportsTail reports={reports} pipelineChosen={Boolean(pipelineId)} />
+            <ReportsTail reports={reports} pipelineChosen={Boolean(pipelineId)} targets={targets} me={me} />
           </div>
         )}
       </div>
@@ -166,19 +173,29 @@ export default function Reports({
         <Forecast reports={reports} />
         <Funnel reports={reports} />
         {stageTime}
-        <ReportsTail reports={reports} pipelineChosen={Boolean(pipelineId)} />
+        <ReportsTail reports={reports} pipelineChosen={Boolean(pipelineId)} targets={targets} me={me} />
       </div>
     </div>
   );
 }
 
 /** The blocks under the funnel, for both funnels. */
-function ReportsTail({ reports, pipelineChosen }: { reports: CrmReports; pipelineChosen: boolean }) {
+function ReportsTail({
+  reports,
+  pipelineChosen,
+  targets,
+  me,
+}: {
+  reports: CrmReports;
+  pipelineChosen: boolean;
+  targets: TargetsBody | null;
+  me: string | null;
+}) {
   return (
     <>
       <div className="grid gap-6 lg:grid-cols-2">
         <WinLoss reports={reports} />
-        <Leaderboard reports={reports} pipelineChosen={pipelineChosen} />
+        <Leaderboard reports={reports} pipelineChosen={pipelineChosen} targets={targets} me={me} />
       </div>
       <LeadPipelines reports={reports} />
     </>
@@ -516,9 +533,14 @@ function WinLoss({ reports }: { reports: CrmReports }) {
 function Leaderboard({
   reports,
   pipelineChosen = false,
+  targets = null,
+  me = null,
 }: {
   reports: CrmReports;
   pipelineChosen?: boolean;
+  /** CRX 9c: the lines of this month. Null: no Target column, as before. */
+  targets?: TargetsBody | null;
+  me?: string | null;
 }) {
   const { owners } = reports;
   const compact = useCompactMoney();
@@ -526,7 +548,9 @@ function Leaderboard({
     <Block
       title="By owner"
       note={pipelineChosen ? OWNERS_NOTE : undefined}
-      blurb={`Open and won deals for each owner. Won is ${windowLabel(owners.window_days)}.`}
+      blurb={`Open and won deals for each owner. Won is ${windowLabel(owners.window_days)}.${
+        targets ? " Target is this month: the share of it won this month, for all pipelines." : ""
+      }`}
     >
       {!hasOwners(owners) ? (
         <Empty>No deals are assigned yet.</Empty>
@@ -538,6 +562,7 @@ function Leaderboard({
               <th className="pb-2 text-right font-normal">Open</th>
               <th className="pb-2 text-right font-normal">Weighted</th>
               <th className="pb-2 text-right font-normal">Won</th>
+              {targets && <th className="pb-2 text-right font-normal">Target</th>}
             </tr>
           </thead>
           <tbody>
@@ -565,6 +590,7 @@ function Leaderboard({
                     </span>
                   )}
                 </td>
+                {targets && <TargetCell targets={targets} row={row} me={me} money={compact} />}
               </tr>
             ))}
           </tbody>
@@ -577,6 +603,26 @@ function Leaderboard({
         </p>
       )}
     </Block>
+  );
+}
+
+/** One cell of the Target column (CRX 9c). The words come from `lib/targets.ts`. */
+function TargetCell({
+  targets,
+  row,
+  me,
+  money,
+}: {
+  targets: TargetsBody;
+  row: CrmReports["owners"]["owners"][number];
+  me: string | null;
+  money: ReturnType<typeof useCompactMoney>;
+}) {
+  const cell = ownerTargetCell(targets, row.owner_email, row.currency, me, money);
+  return (
+    <td className="py-1.5 text-right tabular-nums text-muted-foreground" title={cell?.title}>
+      {cell?.text ?? ""}
+    </td>
   );
 }
 

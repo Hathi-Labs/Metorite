@@ -914,6 +914,11 @@ export type CrmModeBody = {
    */
   recycle?: boolean;
   /**
+   * CRX 9c (task 6151): true when `CRM_TARGETS_ORGS` gives this Native CRM the
+   * targets. Each other CRM leaves it out.
+   */
+  targets?: boolean;
+  /**
    * CRX 5c (task 6113): true when `CRM_FLOW_ORGS` gives this Native org the flow
    * charts under the funnel. Each other CRM leaves it out.
    */

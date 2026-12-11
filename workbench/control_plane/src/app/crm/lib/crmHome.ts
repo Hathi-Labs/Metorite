@@ -25,6 +25,8 @@
  *   every pipeline (`listOnly`), as the tile does.
  * - **The names are the CRM's names** (`crm_settings.labels`, D238.6). A CRM
  *   that calls its contacts "Patients" reads "Patients" here too.
+ * - **A target is the server's line** (CRX 9c, `lib/targets.ts`). "Company
+ *   target" reads "No target" when no line is set, never 0%.
  *
  * Fence: `crmHome.test.ts`.
  */
@@ -32,6 +34,7 @@ import { HOME_LIMITS, type HomeNumber, type HomeRow } from "@/components/appHome
 import { relativeTime } from "@/lib/taskCard";
 
 import { CrmError, call } from "./api";
+import { homeTargetTiles, type HomeTargets } from "./targets";
 import type { EntitySlug } from "./types";
 import {
   DEFAULT_VIEW,
@@ -138,6 +141,12 @@ export interface CrmHomeBody {
     more: Record<string, boolean>;
   };
   recent: { items: HomeRecentItem[]; more: boolean };
+  /**
+   * CRX 9c (task 6151): the company line and the member's own line of this
+   * month and this quarter. Absent while `CRM_TARGETS_ORGS` leaves the org out,
+   * and in Mirror mode. Then the Home draws no target tile.
+   */
+  targets?: HomeTargets;
 }
 
 /** The answer of a read when `APP_HOME_ORGS` leaves the org out (404 `app_home_off`). */
@@ -414,6 +423,8 @@ export function homeNumbers(body: CrmHomeBody, words: HomeWords): HomeNumber[] {
       href: wonHref(body) ?? undefined,
     });
   }
+  // CRX 9c: the target tiles, after "Won this month". None without the key.
+  out.push(...homeTargetTiles(body.targets, words.money));
   out.push({
     key: "followups",
     label: NUMBER_LABELS.followups,

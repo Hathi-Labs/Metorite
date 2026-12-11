@@ -1506,6 +1506,18 @@ class FlagRegistry(BaseSettings):
     # box is gate `enforcement-flip`. Fence: tests/unit/test_crm_stage_time_r8.py.
     crm_stage_time_orgs: str = ""
 
+    # `crm_targets_orgs` (CRX rung 9c, task 6151, 2026-12-12) lists the
+    # organization ids whose CRM admins set a won amount for a month or a
+    # quarter, and whose members see "62% of target" (`crm_complete.md` §15
+    # 9c), in the grammar of `crm_orgs`. Default empty means NO organization:
+    # each `/crm/targets` path answers 404, `GET /crm/mode` leaves out
+    # `targets`, and `GET /crm/home` leaves out `targets` and reads no target.
+    # The one reader is `gateway.routes.crm.flags.targets_allowed`. A `*_ORGS`
+    # key, so a SIGHUP reload applies it (`docs/flag_reload.md`). A name in the
+    # list spends nothing, so a flip on a box is gate `enforcement-flip`.
+    # Fence: tests/unit/test_crm_targets_r8.py.
+    crm_targets_orgs: str = ""
+
     # `crm_tax_id_term_orgs` (WS-SEM SEM-22, task 4247, 2026-11-29) lists the
     # organization ids whose CRM admin may certify one text field of the
     # companies as the identifier term `tax_id` (`semantic_model.md` §10.2).

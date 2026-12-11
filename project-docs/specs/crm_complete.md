@@ -1012,7 +1012,7 @@ Saved views with a pin (`crm_views`, 5e). The weekly digest (`crm_sync/digest.py
 - **Acceptance (R8):** a tile equals its screen. A shared report of a member who left still opens. A field that is gone is said in words.
 - **Files:** `saved_funnels.py`, `views.py`, `HomeFunnels.tsx`. **Fence:** `test_crm_saved_funnels_r8.py`.
 
-### 9c. Targets. Task 2593. HIGH, migration, R8
+### 9c. Targets. Task 2593. HIGH, migration, R8. Task 6151. BUILT 2026-12-12 (branch `crm-targets`, awaiting merge), dark
 - **Why:** "Are we on plan?" has no answer.
 - **A CRM admin can then:** set a won amount for a month or a quarter, for the company or one owner. A member sees "62% of target".
 - **What exists:** won amounts in `reports.MoneyTotals`. No target anywhere in `routes/crm`.
@@ -1020,6 +1020,7 @@ Saved views with a pin (`crm_views`, 5e). The weekly digest (`crm_sync/digest.py
 - **Acceptance (R8):** the won side equals Win/loss for the same dates. A deal in another currency shows apart and adds nothing. Change history holds each edit, with Undo.
 - **Files:** a new `routes/crm/targets.py`, `home.py`, `Reports.tsx`. **Fence:** `test_crm_targets_r8.py` (new).
 - **Owner question:** may each member see the target of another person? Safe default: no. A member sees the company and their own line, and an admin sees all.
+- **Built (2026-12-12).** Migration 732 adds `crm_targets`. `routes/crm/targets.py` holds `GET` and `PUT /crm/targets`, behind `CRM_TARGETS_ORGS`, Native only. `targets.VISIBLE_SQL` holds the safe default above. The won side is `reports.closed_in`, the read of Win/loss. A quarter is a calendar quarter, because the code holds no fiscal year. The days are days in the CRM zone. The CRM Home shows "Company target" and "My target", "By owner" shows a Target column, and CRM settings has "Targets". Each write is a Change history row with Undo. No chat tool. Flip: a dated task, owner gate `enforcement-flip`.
 
 ### 9d. Rules of a stage, on the screen. STANDARD, migration
 - **Why:** The rule "no Proposal without an amount" exists, and no screen sets it.

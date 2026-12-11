@@ -130,6 +130,14 @@ gateway reads them.
   The daily clean-up still runs. :func:`recycle_bin_allowed` is the one check. A
   name in the list spends nothing, so its flip is gate ``enforcement-flip``.
   Fence: ``tests/unit/test_crm_recycle_r8.py``.
+* ``CRM_TARGETS_ORGS`` — the organization ids whose CRM admins set a won amount
+  for a month or a quarter (CRX rung 9c, task 6151, ``crm_complete.md`` §15). The
+  grammar is the one of ``CRM_ORGS``. An empty list allows no organization: each
+  ``/crm/targets`` path answers 404, ``GET /crm/mode`` leaves out ``targets``, and
+  ``GET /crm/home`` leaves out ``targets`` and reads no target. The stored rows
+  stay. :func:`targets_allowed` is the one check. A name in the list spends
+  nothing, so its flip is gate ``enforcement-flip``. Fence:
+  ``tests/unit/test_crm_targets_r8.py``.
 * ``CRM_TOUCH_ORGS`` — the organization ids that keep where a lead came from
   (CRX rung 2a, task 6055, ``crm_complete.md`` §5). The grammar is the one of
   ``CRM_ORGS``. An empty list allows no organization: no write names a touch
@@ -859,6 +867,24 @@ def recycle_bin_allowed(organization_id: str | None) -> bool:
     return ALL_ORGS in orgs or org in orgs
 
 
+def crm_targets_orgs() -> frozenset[str]:
+    """The organization ids with the targets (CRX 9c). Empty means none."""
+    return _parse_orgs(str(get_settings().crm_targets_orgs or ""))
+
+
+def targets_allowed(organization_id: str | None) -> bool:
+    """True when this org has the targets of the CRM (CRX 9c, task 6151).
+
+    It needs the CRM switch with the CRM list (:func:`crm_org_allowed`) AND a
+    place on ``CRM_TARGETS_ORGS``, or ``*`` there. It reads the settings and
+    nothing else, so a SIGHUP reload applies a flip (``docs/flag_reload.md``)."""
+    if not crm_org_allowed(organization_id):
+        return False
+    org = str(organization_id).strip().lower()
+    orgs = crm_targets_orgs()
+    return ALL_ORGS in orgs or org in orgs
+
+
 def import_listed() -> bool:
     """True when the list of the import names an org, so the job has work."""
     return bool(crm_import_orgs())
@@ -1413,6 +1439,16 @@ async def require_crm_recycle_bin(
     """404 unless the caller's organization has a Recycle bin (CRX 6d). It runs
     before the admin check. It reads ``user.organization_id`` and nothing else."""
     if not recycle_bin_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail="Not Found")
+
+
+async def require_crm_targets(
+    user: Annotated[UserContext, Depends(get_current_user)],
+) -> None:
+    """404 unless the caller's organization has the targets (CRX 9c). It runs
+    before the admin check and before the handler reads the body. It reads
+    ``user.organization_id`` and nothing else from the request."""
+    if not targets_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail="Not Found")
 
 

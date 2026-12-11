@@ -246,6 +246,23 @@ describe("the figures (§4.6.3 rule 1)", () => {
     expect(sales.line).not.toContain("ongoing");
   });
 
+  it("CRX 9c: the target tiles come after Won this month, and only with the key", () => {
+    const line = {
+      id: "t1", owner_email: null, pipeline_id: null, currency: "INR", amount: 500,
+      won_amount: 310, won_deals: 2, percent: 62, apart: [],
+    };
+    const targets = { month_start: "2026-12-01", quarter_start: "2026-10-01", month: [line], quarter: [] };
+    expect(homeNumbers(body({ targets }), words).map((t) => t.key)).toEqual(
+      ["open", "closing", "won", "target", "followups"],
+    );
+    expect(homeNumbers(body({ targets }), words)[3]).toMatchObject({
+      label: "Company target", value: "62%", unit: "₹310 of ₹500, this month",
+    });
+    const none = homeNumbers(body({ targets: { ...targets, month: [] } }), words)[3];
+    expect(none).toMatchObject({ value: "No target" });
+    expect(String(none.value)).not.toContain("%");
+  });
+
   it("the four tiles, each with the list of its set", () => {
     const tiles = homeNumbers(body(), words);
     expect(tiles.map((t) => t.key)).toEqual(["open", "closing", "won", "followups"]);

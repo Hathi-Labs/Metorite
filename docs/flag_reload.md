@@ -1054,6 +1054,16 @@ Its one reader is `gateway.routes.crm.flags.stage_time_allowed`. Each request as
 it, so a reload applies a change. It only reads, so the flip is `enforcement-flip`.
 The strip needs `CRM_JOURNEY_STRIP_ORGS` too.
 
+`CRM_TARGETS_ORGS` turns on the targets of the CRM (`crm_complete.md` §15,
+slice 9c). For each listed org with a Native CRM, a CRM admin sets a won amount
+for a month or a quarter in CRM settings. The CRM Home and the Owners report show
+"62% of target". `*` lists every org, and the default is empty. Empty answers 404
+on each `/crm/targets` path, and the Home reads no target.
+
+Its one reader is `gateway.routes.crm.flags.targets_allowed`. Each request asks
+it, so a reload applies a change. A name in the list spends nothing, so the flip
+is `enforcement-flip`.
+
 `CRM_TAX_ID_TERM_ORGS` turns on the tax id term of the CRM (`semantic_model.md`
 §10.2, SEM-22). For each listed org, the open questions ask a CRM admin which
 text field of the companies holds the tax id. The answer goes in the store of

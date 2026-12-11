@@ -167,6 +167,10 @@ _EXEMPT = {
     # data. The restore calls `refuse_in_mirror_mode` and `assert_writable` first,
     # and `test_crm_recycle_r8.py` proves it.
     "recycle.py",
+    # CRX 9c (task 6151): the targets. They write `crm_targets` and no record
+    # table. The read and the write refuse a Mirror CRM with 409
+    # `mirror_mode_targets`, and `test_crm_targets_r8.py` proves it.
+    "targets.py",
 }
 
 
