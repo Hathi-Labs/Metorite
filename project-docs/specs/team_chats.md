@@ -600,6 +600,8 @@ cd workbench/control_plane && npx tsc --noEmit && npx vitest run
 
 A SKIP is not a pass.
 
+The runbook for support is `docs/team_chats_runbook.md`: remove a group, turn the flag off, the log lines and Mira's demo check (TC-L4, task 6164).
+
 ## 10. Owner acts
 
 - The flip of `TEAM_CHATS_ORGS` on production, with the box named.
