@@ -90,6 +90,9 @@ LOGGED: dict[str, str] = {
     "PATCH /crm/value-groups/{group_id}": "a value group edit (company); Undo puts it back",
     "DELETE /crm/value-groups/{group_id}": "a value group delete (company); Undo brings it back",
     # CRX 6a (task 2735): one row at the end of an import (company). Undo takes it back.
+    # CRX 6c (task 6130): one row at the end of a bulk edit (company). Undo puts it back.
+    "POST /crm/bulk/{run_id}/start": "a change of many records (company); Undo puts it back",
+    "POST /crm/bulk/{run_id}/stop": "a bulk edit that an admin ended (company)",
     "POST /crm/imports/{import_id}/start": "an import of a file (company); Undo takes it back",
     "POST /crm/imports/{import_id}/stop": "an import that an admin ended (company)",
     "POST /crm/pipelines/{pipeline_id}/stages": "a stage into a pipeline (team)",
@@ -181,6 +184,8 @@ PENDING: dict[str, str] = {
 
 #: Write routes that CRM-M1 never logs, each with the reason.
 OUT: dict[str, str] = {
+    "POST /crm/bulk": "counts what a bulk edit would do; it changes no record",
+    "DELETE /crm/bulk/{run_id}": "the delete of that draft",
     "POST /crm/imports": "reads a file into a draft; it makes no record and changes no set-up value",
     "PATCH /crm/imports/{import_id}": "an edit of that draft",
     "DELETE /crm/imports/{import_id}": "the delete of that draft",

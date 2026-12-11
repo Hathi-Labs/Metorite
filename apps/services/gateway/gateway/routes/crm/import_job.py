@@ -1,8 +1,8 @@
 """CRM · the job of the imports (CRX-2, slice 6a). Spec ``crm_complete.md`` §12 6a.
 
-One loop, two works:
+One loop, two works, for the imports and the bulk edits (CRX 6c):
 
-* **Each minute**, for each org on ``CRM_IMPORT_ORGS``: go on with a run that has
+* **Each minute**, for each org on ``CRM_IMPORT_ORGS`` or ``CRM_BULK_EDIT_ORGS``: go on with a run that has
   no writer. A restart of the gateway ends each writer, and a release restarts it.
 * **Once a day**, for EACH org, also one off the list: ``imports.clean_up``. The
   rows of a file are personal data, so a flag that goes off does not keep them.
@@ -37,14 +37,14 @@ async def _orgs() -> list[str]:
 
 async def run_tick(*, clean: bool) -> None:
     """One pass. A tick that does not clean reads nothing while the list is empty."""
-    if not clean and not flags.import_listed():
+    if not clean and not (flags.import_listed() or flags.bulk_edit_listed()):
         return
     for org in await _orgs():
         token = bind_tenant(org)
         try:
             if clean:
                 await imports.clean_up(org)
-            if flags.import_allowed(org):
+            if flags.import_allowed(org) or flags.bulk_edit_allowed(org):
                 await imports.resume_lost(org)
         except Exception as exc:
             _log.warning("crm.import_job.org_failed", error_class=type(exc).__name__)

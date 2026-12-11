@@ -195,6 +195,10 @@ or an Excel file, with Undo (migration 716, ``crm_import_runs`` and
 ``crm_import_rows``). ``import_plan.py`` is its pure half. An org outside
 ``CRM_IMPORT_ORGS`` gets 404.
 
+``bulk_edit.py`` is CRX rung 6c (task 6130) — ``/crm/bulk``, one change of many
+records, with Undo. It uses the runs, the job and the Undo of ``imports.py``. An
+org outside ``CRM_BULK_EDIT_ORGS`` gets 404.
+
 ``form_module.py`` is WF-2c (task 5896): a module of the company as the place
 of a form's answers. It adds no route. It is one ``TargetSource`` of
 ``gateway/form_targets.py``.
@@ -263,6 +267,7 @@ from gateway.routes.crm import activities as _activities  # noqa: F401
 from gateway.routes.crm import admin as _admin  # noqa: F401
 from gateway.routes.crm import aggregate as _aggregate  # noqa: F401
 from gateway.routes.crm import analysis as _analysis  # noqa: F401
+from gateway.routes.crm import bulk_edit as _bulk_edit  # noqa: F401
 from gateway.routes.crm import catalogue as _catalogue  # noqa: F401
 from gateway.routes.crm import change_log as _change_log  # noqa: F401
 from gateway.routes.crm import cohorts as _cohorts  # noqa: F401

@@ -309,6 +309,7 @@ _READERS = {
         "gateway.routes.integrations_connections", "connect_guide_allowed",
     ),
     "CORE_EVENTS_ORGS": ("gateway.core_events", "core_events_allowed"),
+    "CRM_BULK_EDIT_ORGS": ("gateway.routes.crm.flags", "bulk_edit_allowed"),
     "CRM_COHORTS_ORGS": ("gateway.routes.crm.flags", "cohorts_allowed"),
     "CRM_CORE_FILTER_WORDS_ORGS": ("gateway.routes.crm.flags", "core_filter_words_allowed"),
     "CRM_FORMS_ORGS": ("gateway.routes.crm.flags", "forms_allowed"),

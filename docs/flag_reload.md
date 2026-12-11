@@ -761,6 +761,16 @@ Its one reader is `gateway.routes.crm.flags.cohorts_allowed`. Each request asks
 it, so a reload applies a change. The routes only read, so the flip is
 `enforcement-flip`.
 
+`CRM_BULK_EDIT_ORGS` turns on the bulk edit of the CRM (`crm_complete.md` §12,
+slice 6c). For each listed org, a CRM admin of a Native CRM ticks rows of a list
+and changes the owner or one field. `*` lists every org, and the default is
+empty. Empty answers 404 on the bulk paths, and no list shows a checkbox. A run
+then pauses, and the records that it changed stay.
+
+Its one reader is `gateway.routes.crm.flags.bulk_edit_allowed`. Each route and
+each batch asks it. A reload applies a change. A name in the list spends
+nothing, so the flip is `enforcement-flip`.
+
 `CRM_CORE_FILTER_WORDS_ORGS` turns on the filter words of the core CRM lists
 (`crm_platform.md` §21, CRM-UI-1g, task 4622). For each listed org, the lists
 of leads, deals, contacts and organizations take `custom.<key>.has`,
