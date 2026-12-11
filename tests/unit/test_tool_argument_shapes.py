@@ -737,8 +737,12 @@ def test_a_tool_that_reads_its_own_string_keeps_it(monkeypatch) -> None:
     def as_spec(value: Any) -> Any:
         return {"text": value} if isinstance(value, str) and value[:1] not in "{[" else value
 
-    async def make_note(spec: typing.Annotated[dict[str, Any], BeforeValidator(as_spec)]) -> str:
+    async def make_note(spec: dict[str, Any]) -> str:
         return "ok"
+
+    # Real objects, not the strings of ``from __future__ import annotations``.
+    make_note.__annotations__ = {
+        "spec": typing.Annotated[dict[str, Any], BeforeValidator(as_spec)], "return": str}
 
     _flag(monkeypatch, True)
     gated = ti._gate_injected_tool(make_note)
