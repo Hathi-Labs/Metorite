@@ -276,7 +276,14 @@ def check_args(function: Any, args: Mapping[str, Any]) -> tuple[bool, tuple[str,
     First the input model of the tool (pydantic), then the top-level checks
     of its JSON schema. A tool with no schema to read fails closed, and the
     answer is ``(False, ())``. The names come from the error locations only,
-    so no value reaches them."""
+    so no value reaches them.
+
+    Task 6156: with ``TOOL_ARG_SHAPES`` on, the check of a floor tool puts an
+    empty value in place of an object or list string that does not read, and
+    passes. The real tool then refuses the call. So a parameter that the
+    check notes (``pack_tool_guard.unread_params``) fails here too."""
+    from acb_skills.pack_tool_guard import unread_params
+
     model = getattr(function, "input_model", None)
     params = getattr(function, "parameters", None)
     if model is None and not callable(params):
@@ -284,7 +291,10 @@ def check_args(function: Any, args: Mapping[str, Any]) -> tuple[bool, tuple[str,
     parsed: Mapping[str, Any] = dict(args)
     if isinstance(model, type) and issubclass(model, BaseModel):
         try:
-            parsed = model.model_validate(dict(args)).model_dump(exclude_unset=True)
+            parsed, unread = unread_params(
+                lambda: model.model_validate(dict(args)).model_dump(exclude_unset=True))
+            if unread:
+                return False, _key_names(set(unread))
         except ValidationError as exc:
             names = {str(e["loc"][0]) if e.get("loc") else "(arguments)"
                      for e in exc.errors(include_url=False, include_context=False,
@@ -345,25 +355,36 @@ class HoldAndRecord(FunctionMiddleware):
         self._record = record
 
     async def process(self, context: Any, call_next: Callable[[], Any]) -> None:
+        from acb_skills.pack_tool_guard import bad_shape_text, shape_problem
+
         record = self._record or current_dry_run()
         function = getattr(context, "function", None)
         name = tool_name(function)
+        args = _args(getattr(context, "arguments", None))
+        # Task 6156: MAF's check put an empty value in place of an object or
+        # list string that does not read, and the real tool refuses the call.
+        # So the call never runs, its record is not valid, and the record
+        # never holds the empty value.
+        unread = shape_problem(name, args)
         over = (record is not None and record.call_cap is not None
                 and len(record.calls) >= record.call_cap)
-        run = (record is not None and record.armed and not over
+        run = (record is not None and record.armed and not over and unread is None
                and record.stopped is None and _may_run(record, function, name))
         if record is not None:
             if over and record.stopped is None:
                 record.stopped = "call_cap"
-            args = _args(getattr(context, "arguments", None))
-            valid, bad = (True, ()) if run else check_args(function, args)
+            if unread is not None:
+                args.pop(unread[0], None)
+                valid, bad = False, _key_names({unread[0]})
+            else:
+                valid, bad = (True, ()) if run else check_args(function, args)
             record.calls.append(RecordedCall(
                 tool=name, action=f"tool:{name}", args=args, held=not run,
                 write=_writes(function, name), valid=valid, invalid_keys=bad))
         if run:
             await call_next()
             return
-        context.result = HELD_TEXT
+        context.result = HELD_TEXT if unread is None else bad_shape_text(*unread)
 
 
 def _finite_positive(value: Any) -> bool:

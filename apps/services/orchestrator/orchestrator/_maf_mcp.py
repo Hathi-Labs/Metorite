@@ -3891,13 +3891,15 @@ def _make_gate_class() -> type:
             # call gets the text of the shape here, BEFORE the card, so the
             # member never approves a call that cannot run. MAF itself would
             # show the model no detail. A refusal of the model's argument is
-            # no failure of a server, so it writes no failure row.
+            # no failure of a server, so it writes no failure row, and the
+            # ``mcp.call`` line has no ``failure`` (that field holds a kind of
+            # ``outside_failures.KINDS``). The ``mcp.confirm`` line names it.
             from acb_skills.pack_tool_guard import bad_shape_text, take_bad
 
             unread = take_bad(name)
             if unread:
                 _log.info("mcp.confirm", server=server, tool=name, outcome="bad_arguments")
-                rec.update(outcome="refused", failure="bad_arguments")
+                rec["outcome"] = "refused"
                 context.result = bad_shape_text(*unread[0])
                 return
             # Task 1444: each path that runs the remote tool frames its answer.

@@ -120,7 +120,7 @@ import time
 import types
 import typing
 from collections import deque
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Annotated, Any
 from urllib.parse import urlsplit
 
@@ -150,8 +150,10 @@ __all__ = [
     "install_tool_shapes",
     "schema_shapes",
     "shape_of",
+    "shape_problem",
     "shape_refusal",
     "take_bad",
+    "unread_params",
     "with_second_try",
 ]
 
@@ -345,20 +347,51 @@ def bad_shape_text(param: str, shape: str) -> str:
     )
 
 
+def shape_problem(tool: str, arguments: Mapping[str, Any]) -> tuple[str, str] | None:
+    """The ``(param, shape)`` that the check of this call of a floor tool did
+    not read, or None (task 6156).
+
+    It reads the notes of the check (:func:`take_bad`). A note counts only
+    when *arguments* holds the empty value that the check put in place of the
+    string, so a note of another call can never refuse this one. MAF runs each
+    tool call in a task of its own, so that is a second lock, not the first.
+    With a match, the notes of *tool* are cleared. With none, they stay: the
+    check of an MCP tool keeps the string, and ``McpPermissionGate`` reads its
+    note later."""
+    notes = take_bad(tool)
+    for param, shape in notes:
+        value = arguments.get(param)
+        if isinstance(value, (dict, list)) and not value and value == _empty(shape):
+            return param, shape
+    for param, shape in notes:
+        _note_bad(tool, param, shape)
+    return None
+
+
 def shape_refusal(tool: str, arguments: Mapping[str, Any]) -> str | None:
     """The refusal of this call of a floor tool, or None (task 6156).
 
-    The gate wrapper of a floor tool calls it first, before any card or body.
-    It reads the notes of the check (:func:`take_bad`) and clears them. A
-    note counts only when *arguments* holds the empty value that the check put
-    in place of the string, so a note of another call can never refuse this
-    one. MAF runs each tool call in a task of its own, so that is a second
-    lock, not the first."""
-    for param, shape in take_bad(tool):
-        value = arguments.get(param)
-        if isinstance(value, (dict, list)) and not value and value == _empty(shape):
-            return bad_shape_text(param, shape)
-    return None
+    The gate wrapper of a floor tool calls it first, before any card or body
+    (:func:`shape_problem`)."""
+    problem = shape_problem(tool, arguments)
+    return None if problem is None else bad_shape_text(*problem)
+
+
+def unread_params(check: Callable[[], Any]) -> tuple[Any, tuple[str, ...]]:
+    """Run *check*, a pydantic check of one call, and give its result and the
+    parameters that it did not read (task 6156).
+
+    A floor check puts an empty value in place of a string that does not
+    read, so the check passes, and only its note says so. A reader of the
+    check alone (the dry-run door) asks here. It runs in a context of its own,
+    so a note of the caller's call is never touched. An error of *check*
+    rises as it is."""
+    def run() -> tuple[Any, tuple[str, ...]]:
+        _BAD.set(())
+        out = check()
+        return out, tuple(param for _tool, param, _shape in _BAD.get())
+
+    return contextvars.copy_context().run(run)
 
 
 def _note_coerced(tool: str, param: str) -> None:

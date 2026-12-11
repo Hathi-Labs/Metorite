@@ -821,6 +821,30 @@ def test_a_note_of_another_call_never_refuses_this_one() -> None:
     assert ptg.take_bad("make_document") == ()
 
 
+def test_a_note_of_an_mcp_check_stays_for_its_gate() -> None:
+    """The check of an MCP tool keeps the string, so its note does not match
+    an empty value. A reader before the gate (the dry-run door) leaves it for
+    ``McpPermissionGate``. Mutation: clear the notes with no match → the gate
+    finds none → red."""
+    ptg._note_bad("books-mcp_executeTool", "body", "object")
+    assert ptg.shape_problem("books-mcp_executeTool", {"body": _SHORT}) is None
+    assert ptg.take_bad("books-mcp_executeTool") == (("body", "object"),)
+
+
+def test_unread_params_reads_a_check_and_leaves_the_call_alone() -> None:
+    """Mutation: read the notes in the caller's context → the caller's note
+    is lost, or the check's note leaks to the caller → red."""
+    ptg._note_bad("caller", "x", "object")
+
+    def check() -> str:
+        ptg._note_bad("make_document", "spec", "object")
+        return "done"
+
+    assert ptg.unread_params(check) == ("done", ("spec",))
+    assert ptg.take_bad("caller") == (("x", "object"),)
+    assert ptg.take_bad("make_document") == ()
+
+
 def test_only_a_wrapper_that_checks_gets_the_floor_shapes(monkeypatch) -> None:
     """An empty value never reaches a body that no gate wrapper guards.
     Mutation: drop the ``__checks_arg_shapes__`` test → the plain function
