@@ -95,6 +95,8 @@ function Form({ providers }: { providers: ConfiguredProvider[] }) {
                   required
                   autoComplete="email"
                   inputSize="lg"
+                  // A placeholder is not a name: a screen reader needs the label.
+                  aria-label="Work email"
                   placeholder="you@company.com"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}

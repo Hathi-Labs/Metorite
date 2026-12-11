@@ -404,9 +404,20 @@ describe("3. text passes 4.5 : 1 on the photographs and on the glass over them",
       expect(pair("--ao-seed-ink", "--ao-seed")).toBeGreaterThanOrEqual(AA_NORMAL_TEXT);
       expect(pair("--ao-off-ink", "--ao-off")).toBeGreaterThanOrEqual(AA_NORMAL_TEXT);
       // The edge of a field is 3 : 1 or more on the field (WCAG 1.4.11, spec §3.1).
-      expect(pair("--ao-edge", "--ao-field"), "the field edge").toBeGreaterThanOrEqual(3);
+      // The edge is the control edge token of the look (AROH-10b), read from the layer.
+      expect(t["--ao-edge"]).toBe("var(--aroh-control-edge)");
+      const edges = [...LAYER.matchAll(/--aroh-control-edge:\s*(#[0-9a-f]{6});/g)].map((m) => m[1]);
+      expect(edges).toHaveLength(2);
+      const edge = mode === "dark" ? edges[0] : edges[1];
+      expect(ratio(hexRgb(edge), hexRgb(t["--ao-field"])), "the field edge").toBeGreaterThanOrEqual(3);
     }
-    expect(layoutRule(".ao-card input.cc-control,\n.ao-card select.cc-control") || LAYOUT).toContain("border-color: var(--ao-edge);");
+    const field = rules(LAYOUT).find((r) => r.selectors.includes(".ao-card input.cc-control"));
+    expect(field?.selectors).toEqual([".ao-card input.cc-control", ".ao-card select.cc-control"]);
+    expect(field?.body).toContain("border-color: var(--ao-edge);");
+    expect(field?.body).not.toContain("--ao-line");
+    // A choice tile is a control too, and the chosen one has a ring: a shape, not only a colour.
+    expect(layoutRule('.ao-card .cc-button[role="radio"]')).toContain("border-color: var(--ao-edge);");
+    expect(layoutRule('.ao-card .cc-button[role="radio"][aria-checked="true"]')).toContain("box-shadow: inset 0 0 0 2px var(--ao-ink);");
   });
 
   it("forced colours: the card and each act get a real edge, and the ring is the system highlight", () => {
@@ -416,6 +427,8 @@ describe("3. text passes 4.5 : 1 on the photographs and on the glass over them",
     expect(block).toMatch(/\.ao-card \{\s+border: 1px solid CanvasText;/);
     expect(block).toMatch(/\.ao-card \.cc-button\.ao-act \{\s+border: 1px solid ButtonText;/);
     expect(block).toMatch(/:focus-visible \{\s+outline-color: Highlight;/);
+    expect(block).toMatch(/\.ao-act:disabled,\s+\.ao-card \.cc-button\.ao-act:disabled \.ao-seed \{\s+border-color: GrayText;/);
+    expect(block).toMatch(/\[role="radio"\]\[aria-checked="true"\] \{\s+border: 3px solid Highlight;/);
     // Outside that block, no rule names a system colour.
     expect(LAYOUT.slice(0, start) + MOVING).not.toMatch(/\b(CanvasText|ButtonText|Highlight|GrayText)\b/);
   });
@@ -532,6 +545,9 @@ describe("5. one frame, one control, one main act", () => {
       expect(mains(html), providers.map((p) => p.id).join()).toBe(1);
     }
     expect(mains(renderToStaticMarkup(<CodeForm />))).toBe(1);
+    // Each field that shows no label has a name for a screen reader, in both brands.
+    expect(renderToStaticMarkup(<SignInForm providers={[email]} />)).toContain('aria-label="Work email"');
+    expect(renderToStaticMarkup(<CodeForm />)).toContain('aria-label="Sign-in code"');
     expect(mains(renderToStaticMarkup(<OrglessWelcome email="dana@example.com" onCheckAgain={() => undefined} />))).toBe(1);
     const setup = renderToStaticMarkup(<SignUpForm providers={[google, microsoft]} />);
     expect(setup).toContain('data-aroh-onboarding="setup"');
