@@ -304,6 +304,14 @@ every org, and the default is empty. Empty shows no mailed invite and runs no
 match. Its one reader is `gateway.calendar_sync.flags.invites_allowed`. A
 reload applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
 
+`CALENDAR_MULTI_ACCOUNT_ORGS` lets a member connect several Google and Outlook
+calendar accounts, at most 5 for each provider (`calendar_events_reminders.md`
+§8.1a point 5, D267). The org also needs `CALENDAR_SYNC_READ`. `*` lists every
+org, and the default is empty. Empty keeps the switch: a second account replaces
+the first. Its one reader is
+`gateway.calendar_sync.flags.multi_account_allowed`. A reload applies a change.
+The flip is OWNER-GATE (`enforcement-flip`).
+
 `CALENDAR_RSVP_ORGS` lets a member Accept, Maybe or Decline a synced Outlook
 meeting from Metorite (`calendar_events_reminders.md` §8.4 rule 7, CE-19).
 Microsoft then sends the reply to the organizer, a real person. The org also
@@ -319,14 +327,6 @@ The org also needs `CALENDAR_EVENTS` and `CALENDAR_SYNC_READ`. `*` lists every
 org, and the default is empty. Empty refuses guests, an account and a call, and
 the Google connect asks no new scope. Its one reader is
 `gateway.calendar_sync.flags.send_invites_allowed`. A reload applies a change.
-The flip is OWNER-GATE (`enforcement-flip`).
-
-`CALENDAR_MULTI_ACCOUNT_ORGS` lets a member connect several Google and Outlook
-calendar accounts, at most 5 for each provider (`calendar_events_reminders.md`
-§8.1a point 5, D267). The org also needs `CALENDAR_SYNC_READ`. `*` lists every
-org, and the default is empty. Empty keeps the switch: a second account replaces
-the first. Its one reader is
-`gateway.calendar_sync.flags.multi_account_allowed`. A reload applies a change.
 The flip is OWNER-GATE (`enforcement-flip`).
 
 `CHAT_CARD_PRECONDITION_ORGS` turns on the version check of a card
