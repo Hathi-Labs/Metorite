@@ -29,14 +29,14 @@
   if (!token || !/^[A-Za-z0-9_-]{8,64}$/.test(token)) return;
   set(s, MARK, "1");
   const show = get(s, "data-show");
-  const pop = /^(popup|tab)$/.test(show) && w.HTMLDialogElement;
+  const side = show === "tab", pop = /^(popup|tab)$/.test(show) && w.HTMLDialogElement;
   const others = d.getElementsByTagName(pop ? "form-" + show : "iframe");
   for (const e of others) if (get(e, MARK) === token) return;
   if (!/^https?:\/\/[^\/?#]/i.test(src)) return;
   const origin = new URL(src).origin, q = [], utm = [];
   const add = (k, v, also) => {
     if (v) try {
-      v = String(v).slice(0, 500);
+      v = v.slice(0, 500);
       if (/[\uD800-\uDBFF]$/.test(v)) v = v.slice(0, -1);
       q.push(v = k + "=" + encodeURIComponent(v));
       if (also) also.push(v);
@@ -50,7 +50,7 @@
   };
   let path = get(s, "data-page-path"), ref;
   if (!/^\/[A-Za-z0-9_\/-]{0,40}$/.test(path)) path = "/f";
-  for (let k of ["source", "medium", "campaign", "term", "content"]) add(k = "utm_" + k, new URLSearchParams(l.search || "").get(k), utm);
+  for (let k of ["source", "medium", "campaign", "term", "content"]) add(k = "utm_" + k, new URLSearchParams(l.search).get(k), utm);
   try {
     ref = new URL(d.referrer);
     ref = /^https?:/.test(ref.protocol) && ref.origin + ref.pathname;
@@ -59,47 +59,55 @@
   add("referrer", ref);
   add("origin", l.origin);
   const tag = get(s, "data-tag");
-  if (/^[a-z0-9][a-z0-9_-]{0,39}$/.test(tag || "")) add("tag", tag);
-  q.push("embed=1");
-  if (pop) q.push("popup=1");
+  if (/^[a-z0-9][a-z0-9_-]{0,39}$/.test(tag)) add("tag", tag);
+  q.push(pop ? "embed=1&popup=1" : "embed=1");
   const title = get(s, "data-title") || "Form", url = origin + path + "/" + token + "?" + q.join("&");
   const f = make("iframe", "width:100%;border:0;display:block;height:420px" + (pop ? ";background:#fff" : ""));
   set(f, "loading", "lazy");
   set(f, "title", title);
-  let box = f, g;
+  let box = f, shut;
   if (pop) {
-    const side = show === "tab", page = d.documentElement.style;
+    const page = d.documentElement.style;
     box = make("form-" + show, "all:initial!important");
     const b = make("button", "border:0;border-radius:8px;padding:14px;cursor:pointer;font:16px sans-serif;background:" + (get(s, "data-color") || "#222") + ";color:" + (get(s, "data-ink") || "#fff") + (side ? ";position:fixed;right:0;top:" + 25 * (others.length + 1) + "vh;max-height:24vh;writing-mode:vertical-rl;z-index:2147483647" : ""));
     b.textContent = title;
     set(b, "aria-haspopup", "dialog");
-    g = make("dialog", "min-width:100%;min-height:100%;box-sizing:border-box;border:0;padding:8px max(8px,50% - 360px);background:#000a;overscroll-behavior:contain", title);
-    const x = make("button", "position:sticky;top:0;display:block;margin:0 0 8px auto;width:44px;height:44px;border:0;border-radius:50%;background:#fff;color:#000;font-size:24px", "Close");
+    const g = make("dialog", "min-width:100%;min-height:100%;box-sizing:border-box;border:0;padding:8px max(8px,50% - 360px);background:#000a;overscroll-behavior:contain", title);
+    const x = make("button", "position:sticky;top:0;display:block;margin:0 0 8px auto;width:3pc;height:3pc;border:0;border-radius:50%;background:#fff;color:#000;font-size:24px", "Close");
     x.textContent = "\u00d7";
-    let was;
+    let was, on;
     b.onclick = () => {
       if (!f.src) f.src = url;
-      was = page.overflow;
-      page.setProperty("overflow", "hidden", "important");
       b.focus(); // Safari gives a clicked button no focus, so Close would lose the place.
       g.showModal();
     };
-    x.onclick = () => g.close();
-    g.onclose = () => { page.overflow = was; };
+    shut = () => g.close();
+    x.onclick = shut;
+    // Back leaves the page that the dialog is of.
+    w.addEventListener("popstate", shut);
+    // The page scrolls only while the dialog has no size. A router can take an open
+    // dialog out of the page, and then no `close` comes. But its size goes to 0.
+    new ResizeObserver(() => {
+      if (g.offsetWidth) {
+        if (!on) was = page.overflow;
+        page.setProperty("overflow", "hidden", "important");
+      } else page.overflow = was;
+      on = g.offsetWidth;
+    }).observe(g);
     g.append(x, f);
     box.attachShadow({ mode: "open" }).append(b, g);
   } else f.src = url;
   set(box, MARK, token);
   // A button in the <head> would never show.
-  if (pop && (show === "tab" || s.parentNode === d.head)) (d.body || d.documentElement).append(box);
+  if (pop && (side || s.parentNode === d.head)) (d.body || d.documentElement).append(box);
   else s.parentNode.insertBefore(box, s.nextSibling);
   w.addEventListener("message", (e) => {
-    const m = e.data, h = m && m.height;
-    if (e.origin !== origin || e.source !== f.contentWindow || !m || m.token !== token) return;
+    const m = e.data || {}, h = m.height;
+    if (e.origin !== origin || e.source !== f.contentWindow || m.token !== token) return;
     if (m.type === "form:resize") {
       if (Number.isFinite(h)) f.style.height = Math.min(6000, Math.max(120, h)) + "px";
     } else if (m.type === "form:done") {
       w.dispatchEvent(new CustomEvent(m.type, { detail: { token } }));
-    } else if (g && m.type === "form:close") g.close();
+    } else if (shut && m.type === "form:close") shut();
   });
 })();

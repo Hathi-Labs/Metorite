@@ -3,7 +3,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { transformSync } from "esbuild";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 const PATH = resolve(__dirname, "../../../../../public/embed/form.js");
 const SRC = readFileSync(PATH, "utf-8");
@@ -447,7 +447,7 @@ describe("form.js against the first one", () => {
 //
 // `e2e/crm-form-popup.spec.ts` proves them in a real browser, with a strict CSP.
 
-type Pop = FakeEl & { kids: Pop[]; textContent?: string; onclick?: () => void; onclose?: () => void; open?: number; focused?: boolean; shadowRoot?: Pop };
+type Pop = FakeEl & { kids: Pop[]; textContent?: string; onclick?: () => void; offsetWidth?: number; open?: number; focused?: boolean; shadowRoot?: Pop };
 
 function makePopPage(dialog = true) {
   const p = makePage();
@@ -459,8 +459,8 @@ function makePopPage(dialog = true) {
       append: (...all: Pop[]) => all.forEach((k) => { k.parentNode = el; el.kids.push(k); }),
       attachShadow: () => (el.shadowRoot = full("shadow")),
       focus: () => { el.focused = true; },
-      showModal: () => { el.open = (el.open ?? 0) + 1; },
-      close: () => { el.open = 0; el.onclose?.(); },
+      showModal: () => { el.open = (el.open ?? 0) + 1; size(el, 900); },
+      close: () => { if (el.open) { el.open = 0; size(el, 0); } },
     });
     if (tag === "iframe") el.src = "";
     return el;
@@ -471,15 +471,20 @@ function makePopPage(dialog = true) {
   body.append = (n) => p.body.insertBefore(n, null);
   Object.assign(p.doc, { documentElement: { style }, body: p.body, head: makeEl("head") });
   if (dialog) Object.assign(p.win, { HTMLDialogElement: class {} });
+  // A browser tells the size of the dialog: 0 when it is shut, or out of the page.
+  const sized: [Pop, () => void][] = [];
+  vi.stubGlobal("ResizeObserver", class { constructor(private tell: () => void) {} observe(el: Pop) { sized.push([el, this.tell]); } });
+  const size = (el: Pop, width: number) => { el.offsetWidth = width; sized.forEach(([of, tell]) => of === el && tell()); };
   const boxes = () => p.body.children.filter((c) => c.tag.startsWith("form-")) as Pop[];
   const parts = (n = 0) => {
     const [button, dialogEl] = boxes()[n].shadowRoot!.kids;
     return { button, dialog: dialogEl, close: dialogEl.kids[0], frame: dialogEl.kids[1] };
   };
-  return { ...p, style, boxes, parts };
+  return { ...p, style, boxes, parts, size };
 }
 
 describe("form.js popup and side tab", () => {
+  afterEach(() => vi.unstubAllGlobals());
   it("loads nothing and opens nothing before a click, and locks the page while it is open", () => {
     const p = makePopPage();
     p.run(p.addScript(TOKEN, { "data-show": "popup", "data-title": "<b>Ask us</b>" }));
@@ -513,6 +518,22 @@ describe("form.js popup and side tab", () => {
     expect(frame.style.height).toBe("700px");
     p.post({ type: "form:close", token: TOKEN }, ORIGIN, frame.contentWindow);
     expect(dialog.open).toBe(0);
+  });
+  it("frees the scroll when a router takes the dialog away, and closes on Back", () => {
+    const p = makePopPage();
+    p.run(p.addScript(TOKEN, { "data-show": "popup" }));
+    const { button, dialog } = p.parts();
+    button.onclick!();
+    expect(p.style.overflow).toBe("hidden");
+    p.size(dialog, 500); // A phone turns.
+    p.size(dialog, 0);
+    expect(p.style.overflow).toBe("scroll");
+    button.onclick!();
+    p.listeners.popstate.forEach((l) => l({}));
+    expect([dialog.open, p.style.overflow]).toEqual([0, "scroll"]);
+    const inline = makePage();
+    inline.run(inline.addScript(TOKEN));
+    expect(inline.listeners.popstate).toBeUndefined();
   });
   it("puts the popup where the line stands, and each tab at the side under the one before", () => {
     const p = makePopPage();

@@ -66,14 +66,14 @@ for (const show of ["popup", "tab"]) {
     await expect(form.getByLabel(/^Email/)).toBeVisible();
     expect(asked()).toHaveLength(1);
     expect(asked()[0]).toContain("embed=1&popup=1");
-    expect(await scrolls(page)).toBe(false);
+    await expect.poll(() => scrolls(page)).toBe(false);
     // The page behind is out of reach.
     await page.keyboard.press("Tab");
     await expect(form.getByLabel(/^Name/)).toBeFocused();
     await page.getByRole("button", { name: "Close" }).click();
     await expect(dialog(page)).toBeHidden();
     await expect(opener(page)).toBeFocused();
-    expect(await scrolls(page)).toBe(true);
+    await expect.poll(() => scrolls(page)).toBe(true);
     expect(errors).toEqual([]);
   });
 }
@@ -108,6 +108,42 @@ test("an answer goes through, and only the person closes the thank-you", async (
   await page.keyboard.press("Escape");
   await expect(dialog(page)).toBeHidden();
 });
+
+// A single-page website: `#app` holds the line, and a router puts another page there.
+for (const show of ["popup", "tab"]) {
+  for (const way of ["Back", "a move with no popstate"]) {
+    test(`${show} on a single-page website: ${way} while it is open leaves no locked page`, async ({ page }) => {
+      await website(page, `<div id="app">${line("TOKEN_AAAA", show, 'data-title="Ask us"')}</div>`);
+      await expect(opener(page)).toBeVisible();
+      await page.evaluate(() => {
+        const go = () => document.getElementById("app")!.replaceChildren("Another page");
+        addEventListener("popstate", go);
+        history.pushState({}, "", "/two");
+        Object.assign(window, { go: () => { history.pushState({}, "", "/three"); go(); } });
+      });
+      await opener(page).click();
+      await expect(dialog(page)).toBeVisible();
+      await expect.poll(() => page.evaluate(() => document.documentElement.style.cssText)).toContain("hidden");
+      if (way === "Back") await page.goBack();
+      else await page.evaluate(() => (window as unknown as { go: () => void }).go());
+      await expect(page.getByText("Another page")).toBeAttached();
+      // The tab is no part of the block, so a move of the website alone leaves its form open.
+      if (show === "tab" && way !== "Back") {
+        await expect(dialog(page)).toBeVisible();
+        await page.keyboard.press("Escape");
+      }
+      await expect(dialog(page)).toBeHidden();
+      await expect.poll(() => page.evaluate(() => document.documentElement.style.cssText)).toBe("");
+      await expect.poll(() => scrolls(page)).toBe(true);
+      // The visitor opens a form again, on the same page that the router kept.
+      if (show === "tab") {
+        await opener(page).click();
+        await page.keyboard.press("Escape");
+        await expect.poll(() => page.evaluate(() => document.documentElement.style.cssText)).toBe("");
+      }
+    });
+  }
+}
 
 test("two forms on one page, each in its own dialog", async ({ page }) => {
   await website(page, line("TOKEN_AAAA", "tab", 'data-title="Ask us"') + line("TOKEN_BBBB", "tab", 'data-title="Book a visit"') + line("TOKEN_CCCC", "popup", 'data-title="Prices"'));
@@ -164,7 +200,7 @@ for (const width of [320, 390, 1280]) {
     expect(f.x + f.width).toBeLessThanOrEqual(width);
     expect(f.width).toBeLessThanOrEqual(720);
     const x = (await page.getByRole("button", { name: "Close" }).boundingBox())!;
-    expect([x.width, x.height]).toEqual([44, 44]);
+    expect([x.width, x.height]).toEqual([48, 48]);
     // A form that is higher than the screen scrolls, and Close stays.
     await page.setViewportSize({ width, height: 220 });
     expect(await dialog(page).evaluate((e) => { e.scrollTop = 999; return e.scrollTop; })).toBeGreaterThan(20);
