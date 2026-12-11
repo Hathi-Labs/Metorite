@@ -2978,6 +2978,17 @@ async def _pipeline_chances(status_id: str) -> list[tuple[str, Any]]:
     ]
 
 
+async def _other_chances(
+    rows: Any, wanted: str, typed: str | None, chance: int | None,
+) -> list[tuple[str, Any]]:
+    """:func:`_pipeline_chances` of the stage called *wanted*, when the change
+    sets a win chance. A won or a lost type pins the chance, so it counts too."""
+    found = _matches_by_name(rows, "name", wanted)
+    if len(found) != 1 or (chance is None and typed not in _PINNED_CHANCE):
+        return []
+    return await _pipeline_chances(str(found[0].get("id")))
+
+
 def _chance(probability: Any) -> int | None:
     """The win chance as a whole number from 0 to 100, or None when the
     value is no such number. "40", 40, 40.0 and "40%" are 40."""
@@ -3163,6 +3174,12 @@ def _days(value: Any) -> int | None:
     return int(text) if text.isdecimal() and 1 <= int(text) <= 32767 else None
 
 
+def _stage_values(chance: int | None, days: int | None) -> dict[str, Any]:
+    """The stated values of a stage of one pipeline, as its routes take them."""
+    return {k: v for k, v in (("probability", chance), ("max_dwell_days", days))
+            if v is not None}
+
+
 async def _pipeline_stage_plan(
     act: str, slug: str, name: str, wanted: str, typed: str | None,
     chance: int | None, warn_days: Any, shared: bool,
@@ -3188,42 +3205,57 @@ async def _pipeline_stage_plan(
         return None, refusal
     title = str(row.get("name") or name)
     stages = _stage_rows(row)
-    values = {k: v for k, v in (("probability", chance), ("max_dwell_days", days))
-              if v is not None}
     plan: dict[str, Any] = {
         "note": _PIPELINE_STAGE_NOTE, "pipeline": str(row.get("id") or ""), "in": title,
     }
     if act == "add":
-        if _matches_by_name(stages, "name", wanted):
-            return None, f"{title} has a stage called '{wanted}' already. Nothing was changed."
-        known = _matches_by_name(await _get("/crm/statuses/deal"), "name", wanted)
-        kind = str(known[0].get("type") or "open") if known else (typed or "open")
-        pinned = _pin_refusal("deal stage", kind, chance)
-        if pinned:
-            return None, pinned
-        stage = str(known[0].get("name")) if len(known) == 1 else wanted
-        body: dict[str, Any] = {"name": stage, **values}
-        if typed:
-            body["type"] = typed
-        card: dict[str, Any] = {
-            "pipeline": title, "stage": stage,
-            "type": _STAGE_TYPE_WORDS.get(kind, kind),
-            "field Stage": "a stage the CRM has" if known else "a new stage",
-        }
-        if chance is not None:
-            card["field Win chance"] = f"{chance}%"
-        if days is not None:
-            card["field Warning"] = f"after {days} days"
-        return {
-            **plan, "title": f"Add the stage {stage} to {title}?",
-            "detail": f"{title} · {stage}", "card": card, "body": body, "id": "",
-            "unchanged": f"{title} did not change.",
-            "done": f"Added the stage {stage} to the pipeline {title}.",
-        }, ""
+        return await _pipeline_add_plan(plan, stages, wanted, typed, chance, days)
     target, refusal = _one_name(stages, "name", wanted, "deal stage")
     if target is None:
         return None, refusal
-    stage = str(target.get("name") or wanted)
+    return _pipeline_values_plan(plan, target, chance, days)
+
+
+async def _pipeline_add_plan(
+    plan: dict[str, Any], stages: list[dict[str, Any]], wanted: str,
+    typed: str | None, chance: int | None, days: int | None,
+) -> tuple[dict[str, Any] | None, str]:
+    """The "add" of :func:`_pipeline_stage_plan`: a known stage, or a new one."""
+    title = plan["in"]
+    if _matches_by_name(stages, "name", wanted):
+        return None, f"{title} has a stage called '{wanted}' already. Nothing was changed."
+    known = _matches_by_name(await _get("/crm/statuses/deal"), "name", wanted)
+    kind = str(known[0].get("type") or "open") if known else (typed or "open")
+    pinned = _pin_refusal("deal stage", kind, chance)
+    if pinned:
+        return None, pinned
+    stage = str(known[0].get("name")) if len(known) == 1 else wanted
+    body: dict[str, Any] = {"name": stage, **_stage_values(chance, days)}
+    if typed:
+        body["type"] = typed
+    card: dict[str, Any] = {
+        "pipeline": title, "stage": stage,
+        "type": _STAGE_TYPE_WORDS.get(kind, kind),
+        "field Stage": "a stage the CRM has" if known else "a new stage",
+    }
+    if chance is not None:
+        card["field Win chance"] = f"{chance}%"
+    if days is not None:
+        card["field Warning"] = f"after {days} days"
+    return {
+        **plan, "title": f"Add the stage {stage} to {title}?",
+        "detail": f"{title} · {stage}", "card": card, "body": body, "id": "",
+        "unchanged": f"{title} did not change.",
+        "done": f"Added the stage {stage} to the pipeline {title}.",
+    }, ""
+
+
+def _pipeline_values_plan(
+    plan: dict[str, Any], target: dict[str, Any], chance: int | None, days: int | None,
+) -> tuple[dict[str, Any] | None, str]:
+    """The "change" of :func:`_pipeline_stage_plan`: the values of one stage."""
+    values = _stage_values(chance, days)
+    title, stage = plan["in"], str(target.get("name") or "")
     pinned = _pin_refusal("deal stage", str(target.get("type") or "open"), chance)
     if pinned:
         return None, pinned
@@ -3326,13 +3358,8 @@ async def crm_edit_status(
         # Read first: the card names a real row, and an add never makes a
         # second row that differs only in case.
         rows = await _get(f"/crm/statuses/{slug}")
-        # Task 4102: a won or a lost type pins the chance, so it counts too.
-        if slug == "deal" and act == "change" and (
-            chance is not None or typed in _PINNED_CHANCE
-        ):
-            found = _matches_by_name(rows, "name", wanted)
-            if len(found) == 1:
-                chances = await _pipeline_chances(str(found[0].get("id")))
+        if slug == "deal" and act == "change":
+            chances = await _other_chances(rows, wanted, typed, chance)
     if within:
         plan, refusal = await _pipeline_stage_plan(
             act, slug, within, wanted, typed, chance, warn_days,

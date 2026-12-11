@@ -387,7 +387,7 @@ async def test_the_default_pipeline_shows_and_writes_the_lanes(se) -> None:
     """The flip of the flag changes no default board: its order IS the lanes.
     Mutation: drop the lanes of ``order_stages_in`` -> the answer keeps the
     old order -> red."""
-    ids, second = await _second(se)
+    ids, _ = await _second(se)
     admin = _admin(se.org_a)
     everyone = [str(x["id"]) for x in (await _call(se, admin, "GET", "/crm/statuses/deal")).json()]
     moved = [ids["proposal"], *[i for i in everyone if i != ids["proposal"]]]
@@ -438,7 +438,7 @@ async def test_two_orders_at_one_moment_take_turns(se) -> None:
 
 
 async def test_an_order_undo_refuses_after_a_later_change(se) -> None:
-    ids, second = await _second(se)
+    _, second = await _second(se)
     admin = _admin(se.org_a)
     old = [s["id"] for s in second["stages"]]
     await _order(se, second["id"], [old[1], old[0], *old[2:]])
