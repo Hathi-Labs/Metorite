@@ -10,7 +10,7 @@ the access rule (403). Then ``flags.require_crm_recycle_bin`` gives 404 to an or
 An admin can list and erase while rows are there, also off the flag or in Mirror mode.
 
 **The write.** :func:`keep` copies a record, its timeline rows and its links into
-``crm_deleted_records`` (migration 718), in the transaction of its delete. So a delete
+``crm_deleted_records`` (migration 722), in the transaction of its delete. So a delete
 that rolls back leaves no row here. Off the flag it sends no SQL.
 
 Two paths of a delete call it: ``records.delete_record`` (the route, and the chat's
