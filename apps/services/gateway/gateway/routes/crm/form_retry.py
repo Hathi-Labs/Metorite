@@ -114,7 +114,7 @@ async def retry(org: str, payload: dict[str, Any], claim: queue.Claim) -> None:
     if result.state == "done" and made is not None and form is not None:
         await core_events.emit_form_submitted(
             str(org), str(form.id), str(form.target), made.record_kind, made.record_id,
-            made.outcome, result.tag)
+            made.outcome, result.tag, made.new)
 
 
 def register_jobs(*, replace: bool = False) -> None:

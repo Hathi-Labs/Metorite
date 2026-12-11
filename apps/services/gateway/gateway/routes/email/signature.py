@@ -31,6 +31,7 @@ from html.parser import HTMLParser
 from typing import Any
 
 from acb_common import get_logger
+from email_ingestion.body_backfill import html_text
 from gateway.routes.email.quoting import (
     split_quoted_html,
     split_quoted_text,
@@ -43,11 +44,13 @@ _log = get_logger("gateway.email.signature")
 # A value that contains an HTML tag is treated as HTML; otherwise it's plain
 # text the user typed and we escape + linebreak it.
 _LOOKS_HTML_RE = re.compile(r"<[a-zA-Z!/][^>]*>")
-_TAG_RE = re.compile(r"<[^>]+>")
 
 
 def _looks_html(s: str) -> bool:
-    return bool(_LOOKS_HTML_RE.search(s or ""))
+    # No ``<`` after the last ``>`` opens a tag, and the pattern would look for
+    # the end of each one (task 6069).
+    s = s or ""
+    return bool(_LOOKS_HTML_RE.search(s, 0, s.rfind(">") + 1))
 
 
 def _text_to_html(s: str) -> str:
@@ -58,14 +61,7 @@ def _text_to_html(s: str) -> str:
 def html_to_text(s: str) -> str:
     """A crude but serviceable plain-text rendering of HTML: block/break tags
     become newlines, remaining tags are stripped, entities are unescaped."""
-    s = re.sub(r"(?i)<\s*br\s*/?>", "\n", s or "")
-    s = re.sub(r"(?i)</\s*(p|div|tr|li|h[1-6]|table)\s*>", "\n", s)
-    s = _TAG_RE.sub("", s)
-    s = _html.unescape(s)
-    # Collapse the runs of blank lines a table/markup strip can leave behind.
-    s = re.sub(r"[ \t]+\n", "\n", s)
-    s = re.sub(r"\n{3,}", "\n\n", s)
-    return s.strip()
+    return html_text(s)
 
 
 def signature_html(signature: str) -> str:
