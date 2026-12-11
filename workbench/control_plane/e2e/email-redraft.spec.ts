@@ -830,6 +830,26 @@ test.describe("a redraft through the chat keeps the member's edits", () => {
     for (const w of ["alpha", "beta", "gamma", "delta"]) expect(JSON.stringify(answer)).toContain(w);
   });
 
+  test("task 5909 PR 2: at the length limit a key does not count, and the cursor stays", async ({ page }) => {
+    // Mutation: `lastSel` is read after `setContent` in MailRichEditor -> the cursor drifts -> red.
+    const full = `${RICH} ${"word ".repeat(4000)}`.slice(0, 19_999).trimEnd();
+    const body = full.padEnd(20_000, "x");
+    await openCard(page, [stubCard(OLD, `Email to ${KIM}`, form(body))], []);
+    const editor = await richEditor(page, "Email text");
+    await editor.getByText(RICH_LINE).scrollIntoViewIfNeeded();
+    const at = await wordCentre(editor, "plan");
+    await page.mouse.click(at.x, at.y);
+    const caret = () => editor.evaluate(() => getSelection()?.anchorOffset ?? -1);
+    const before = await caret();
+    expect(before).toBeGreaterThan(0);
+    await page.keyboard.type("XQ");
+    await expect(page.locator("[data-mail-too-long]")).toBeVisible();
+    expect(await caret()).toBe(before);
+    await page.locator("[data-reply-send]").click();
+    await expect.poll(() => answersOf(page).then((x) => x.length)).toBe(1);
+    expect(carries((await answersOf(page))[0], body)).toBe(true);
+  });
+
   test("task 5909 PR 2: a change of tab keeps the edit of a formatted draft", async ({ page }) => {
     await openCard(page, [stubCard(OLD, `Email to ${KIM}`, form(RICH)), bobCard()], []);
     await page.getByRole("tab", { name: /Kim/ }).click();

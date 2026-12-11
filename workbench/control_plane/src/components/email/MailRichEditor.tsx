@@ -179,8 +179,10 @@ export default function MailRichEditor({
       }
       if (w.text.length > limit.current && w.text.length > textOf(b).length) {
         // The text limit holds: the key that would pass it does not count.
-        e.commands.setContent(mailMarkdown().parse(textOf(b)), { emitUpdate: false });
+        // Read the place first: `setContent` is a transaction too, and it
+        // writes the place after the key over it.
         const was = lastSel.current;
+        e.commands.setContent(mailMarkdown().parse(textOf(b)), { emitUpdate: false });
         if (was) {
           const max = e.state.doc.content.size;
           e.commands.setTextSelection({ from: Math.min(was.from, max), to: Math.min(was.to, max) });
@@ -270,10 +272,10 @@ export default function MailRichEditor({
 
   const off = disabled || link !== null;
   return (
-    <div ref={wrap} className="space-y-1.5">
-      <div style={{ minHeight: editor ? undefined : holdHeight }}>
-        <EditorContent editor={editor} />
-      </div>
+    // The held height covers the place of the toolbar too, so the card does not
+    // grow for a moment while the editor loads.
+    <div ref={wrap} className="space-y-1.5" style={{ minHeight: editor ? undefined : holdHeight }}>
+      <EditorContent editor={editor} />
       {tooLong && (
         <p className="text-[11px] text-muted-foreground" role="status" data-mail-too-long="">
           This email can hold {maxLength.toLocaleString("en-US")} characters of text. The last key or paste did not fit.
