@@ -559,10 +559,11 @@ const solid = (glyph: PhosphorGlyph): PackEntry => ({ solid: glyph });
  *   breaks. `lib/iconPack.test.ts` fails on a name in use with no row.
  * - Two Lucide names may share a glyph, where Phosphor has one drawing for
  *   both (`Trash` and `Trash2`), or has no closer one (`SearchX`).
- * - Two names that sit side by side must NOT share a glyph. The apps of the
- *   navigation are the case: `FolderKanban` (Projects) and `KanbanSquare`
- *   (CRM). `lib/iconPack.test.ts` holds it for `nav.ts` and for the snooze
- *   choices (`Sunset` and `Sunrise`).
+ * - The apps of the navigation never share a glyph (`FolderKanban` is
+ *   Projects, `KanbanSquare` is CRM), and the snooze choices do not (`Sunset`
+ *   and `Sunrise`). `lib/iconPack.test.ts` holds these two lists, and no
+ *   other. Known pairs that still share one: `Columns2` to `Columns4`, the
+ *   three pull request states, `ClipboardList` and `ClipboardCheck`.
  * - Phosphor has no star with a stroke through it. `StarOff` is the solid
  *   star: the action that removes a star shows the star that is set.
  * - The right-hand panel names take the mirror image of the left-hand glyph.
@@ -780,16 +781,18 @@ const packGlyphs = new Map<string, IconGlyph>();
 
 function packIcon(table: Record<string, PackEntry>, name: string): IconGlyph {
   const key = name && typeof name === "string" ? name : "Zap";
-  const known = packGlyphs.get(key);
-  if (known) return known;
   // `Object.hasOwn`: an agent can name anything, and "constructor" is not a row.
+  // The map key is the row name, so "home" and "Home" give one component and
+  // a spelling that an agent invents takes no new place.
   const row = Object.hasOwn(table, key) ? key : toPascal(key);
+  const known = packGlyphs.get(row);
+  if (known) return known;
   const entry = Object.hasOwn(table, row) ? table[row] : undefined;
   // A name that no pack knows draws the fallback of the pack, and takes no
   // place in the map.
   if (!entry && (key in Object.prototype || !isKnownIcon(key))) return packIcon(table, "Zap");
-  const glyph = entry ? phosphorAdapter(key, entry) : lucideInPack(key, resolveLucideIcon(key));
-  packGlyphs.set(key, glyph);
+  const glyph = entry ? phosphorAdapter(row, entry) : lucideInPack(row, resolveLucideIcon(key));
+  packGlyphs.set(row, glyph);
   return glyph;
 }
 

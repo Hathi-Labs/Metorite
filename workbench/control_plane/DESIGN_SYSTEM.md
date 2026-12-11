@@ -267,7 +267,8 @@ is still the only file that names an icon library.
   ignores it, so set it where the Aroh look needs it.
 - When you use a new icon name, add its row to `PHOSPHOR`. Without the row,
   `lib/iconPack.test.ts` fails and gives the name.
-- A sandboxed frame draws Lucide in each brand (`lib/iconSvg.ts`).
+- A sandboxed frame draws Lucide in each brand (`lib/iconSvg.ts`). It also
+  ignores `weight`. Fence: `lib/iconPackFrames.test.ts`.
 
 Need a component reference instead of an element (a `tabs={[{icon}]}` prop)?
 Use `themedIcon("Plus")` from `@/components/Icon` — memoised, so it is stable
