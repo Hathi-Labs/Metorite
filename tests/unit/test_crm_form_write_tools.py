@@ -47,6 +47,7 @@ from __future__ import annotations
 
 import ast
 import contextlib
+import importlib
 import json
 import re
 from collections.abc import Iterator
@@ -2117,3 +2118,82 @@ def test_the_caps_of_the_tool_are_those_of_the_server() -> None:
 
     assert _M._PICTURE_BYTES == form_pictures.UPLOAD_MAX
     assert set(_M._PICTURE_MAGIC) == set(form_pictures._MAGIC.values())
+
+
+# ── WF-6b (task 5906): the form in the chat ──────────────────────────────────
+
+_STUDIO_ON = {"mode": "native", "forms": True, "form_studio": True}
+
+
+@pytest.fixture()
+def drawn(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
+    """Each card that the tool draws, as the JSON that it sent."""
+    write_artifact = importlib.import_module("acb_skills.write_artifact")
+
+    seen: list[dict] = []
+
+    async def emit(ui: str) -> dict:
+        seen.append(json.loads(ui))
+        return {"ok": True}
+
+    monkeypatch.setattr(write_artifact, "emit_generative_ui", emit)
+    return seen
+
+
+def _mode_gateway(monkeypatch: Any, mode: Any) -> list[dict]:
+    base = _with_form()
+    return _gateway(monkeypatch, lambda call: mode if call["path"] == "/crm/mode" else base(call))
+
+
+async def test_a_new_form_draws_one_card_with_the_id_only(monkeypatch, page_calls, drawn) -> None:
+    """Done-when of WF-6b. The data of the card is the form id and nothing else, so no token
+    and no answer of a visitor. Mutation: put the whole form into the data -> red."""
+    approve(monkeypatch)
+    _mode_gateway(monkeypatch, (200, _STUDIO_ON))
+    with _chat():
+        await _DRAFT_WRITES["crm_update_form"]()
+        assert drawn == [], "a change draws no card"
+        await _DRAFT_WRITES["crm_create_form"]()
+    assert drawn == [{"type": "template",
+                      "props": {"name": "formPreview", "data": {"form_id": FORM_ID}}}]
+    assert page_calls == [("crm.open_form", {"form_id": FORM_ID})], "the tab still follows"
+
+
+@pytest.mark.parametrize("mode", [
+    (200, {"mode": "native", "forms": True}),
+    (200, {"mode": "native", "forms": True, "form_studio": False}),
+    (200, {"mode": "native", "forms": True, "form_studio": "true"}),
+])
+async def test_with_the_flag_off_no_card_and_the_same_answer(monkeypatch, page_calls, drawn, mode) -> None:
+    """Mutation: draw the card when `form_studio` is missing, -> red."""
+    approve(monkeypatch)
+    _mode_gateway(monkeypatch, (200, _STUDIO_ON))
+    with _chat():
+        on = await _DRAFT_WRITES["crm_create_form"]()
+    drawn.clear()
+    _mode_gateway(monkeypatch, mode)
+    with _chat():
+        off = await _DRAFT_WRITES["crm_create_form"]()
+    assert drawn == [] and off == on, "the answer is the same bytes"
+
+
+async def test_a_card_that_fails_never_fails_the_write(monkeypatch, page_calls) -> None:
+    write_artifact = importlib.import_module("acb_skills.write_artifact")
+
+    async def boom(ui: str) -> dict:
+        raise RuntimeError("no stream")
+
+    monkeypatch.setattr(write_artifact, "emit_generative_ui", boom)
+    approve(monkeypatch)
+    calls = _mode_gateway(monkeypatch, (200, _STUDIO_ON))
+    with _chat():
+        out = await _DRAFT_WRITES["crm_create_form"]()
+    assert FORM_ID in out and len(writes(calls)) == 1
+
+
+def test_the_card_has_a_template_and_a_shape() -> None:
+    write_artifact = importlib.import_module("acb_skills.write_artifact")
+
+    assert write_artifact.GENUI_TEMPLATE_SHAPES["formPreview"] == "{ form_id }"
+    ts = (REPO / "workbench/control_plane/src/components/genUITemplates.tsx").read_text(encoding="utf-8")
+    assert 'name: "formPreview"' in ts and 'data: "{ form_id }"' in ts

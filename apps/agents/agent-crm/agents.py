@@ -10607,6 +10607,22 @@ async def _show_form_in_page(record: str) -> None:
         return
 
 
+async def _show_form_card(record: str) -> None:
+    """Draw the card ``formPreview`` of a new form in the chat (WF-6b, task
+    5906). It holds the form id and nothing else. It needs
+    ``CRM_FORM_STUDIO_ORGS``, which ``GET /crm/mode`` says as ``form_studio``,
+    so with the flag off nothing is drawn. It never fails the write."""
+    try:
+        if (await _get("/crm/mode")).get("form_studio") is not True:
+            return
+        from acb_skills.write_artifact import emit_generative_ui
+
+        await emit_generative_ui(json.dumps(
+            {"type": "template", "props": {"name": "formPreview", "data": {"form_id": record}}}))
+    except Exception:  # the form is made, so a card that did not draw is no error
+        return
+
+
 async def _form_status_card(row: dict[str, Any], form: str, act: str,
                             effect: str) -> dict[str, Any]:
     """The card of a status move, a new link or a delete: the name, the
@@ -10910,6 +10926,7 @@ async def crm_create_form(
     made = made if isinstance(made, dict) else {}
     record = _record_uuid(str(made.get("id") or ""))
     await _show_form_in_page(record)
+    await _show_form_card(record)
     page = " " + _LANDING_NOTE.format(count=len(_landing_parts(landing))) if landing else ""
     page += await _picture_said(None, landing)
     return _form_done(made, record, f"Made the draft form {data(made.get('name') or name)} "

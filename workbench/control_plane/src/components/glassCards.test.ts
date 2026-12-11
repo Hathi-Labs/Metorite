@@ -66,6 +66,7 @@ const SAMPLES: Record<string, Record<string, unknown>> = {
     sections: [{ heading: "H", text: "t", bullets: ["x"] }, { heading: "V", visual: { kind: "table", columns: gridCols, rows: gridRows.map((r) => r.cells) } }] },
   reminderCard: { reminderId: "r1", title: "Call", when: "2026-11-01T09:00:00Z", zone: "Asia/Kolkata", state: "scheduled", kind: "action" },
   buddyHello: { chips: [{ id: "tour", label: "Show me around" }] },
+  formPreview: { form_id: "3f2b8c1e-5d4a-4b7e-9c11-0a1b2c3d4e5f" },
 };
 
 const hash = (s: string) => createHash("sha256").update(s).digest("hex").slice(0, 16);
@@ -92,6 +93,7 @@ const GOLD: Record<string, string> = {
   chartDonut: "f07ad3d4e73aa2ce",
   report: "1a6177e2d25b720c",
   reminderCard: "a825a475c17d90e4",
+  formPreview: "2b8030cdd44f612b",
 };
 
 describe("GL-10a: classic markup of the AG-UI cards did not change", () => {
