@@ -272,9 +272,10 @@ async def _emit_form_record(kind: str, record_id: str) -> bool:
     gives the pipeline and the stage. A Mirror org emits nothing. It never
     raises."""
     try:
+        from sqlalchemy import text
+
         from gateway.db import tenant_session
         from gateway.routes.crm.core import is_mirror_mode
-        from sqlalchemy import text
 
         async with tenant_session() as db:
             if await is_mirror_mode(db, current_tenant()):

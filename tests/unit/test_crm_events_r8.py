@@ -26,21 +26,20 @@ SKIPS, and the run reads green. A skip is not a pass.
 
 from __future__ import annotations
 
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 pytest.importorskip("sqlalchemy")
 
-from acb_common import get_settings  # noqa: E402
-from acb_common.db import current_tenant  # noqa: E402
-from gateway import core_events  # noqa: E402
-from ingestion import event_hooks  # noqa: E402
+from acb_common import get_settings
+from acb_common.db import current_tenant
+from gateway import core_events
+from ingestion import event_hooks
 
-from tests.unit import _r8_lists as r8_lists  # noqa: E402
-from tests.unit.test_crm_forms_r8 import _call, _exec, _q, _rep, _set_mode  # noqa: E402
-from tests.unit.test_crm_journey_log_r8 import (  # noqa: E402,F401 — fixtures and helpers
+from tests.unit import _r8_lists as r8_lists
+from tests.unit.test_crm_forms_r8 import _call, _exec, _q, _rep, _set_mode
+from tests.unit.test_crm_journey_log_r8 import (
     ADA,
     _deal,
     _lead,
@@ -48,11 +47,11 @@ from tests.unit.test_crm_journey_log_r8 import (  # noqa: E402,F401 — fixtures
     _move,
     _ok,
 )
-from tests.unit.test_crm_public_form_deal import ASHA as DEAL_ASHA  # noqa: E402
-from tests.unit.test_crm_public_form_deal import _form as _deal_form  # noqa: E402
-from tests.unit.test_crm_public_form_deal import deal_ns  # noqa: E402,F401 — a fixture
-from tests.unit.test_crm_public_form_r8 import _form, _submit, ns  # noqa: E402,F401 — fixtures
-from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: E402,F401 — fixtures
+from tests.unit.test_crm_public_form_deal import ASHA as DEAL_ASHA
+from tests.unit.test_crm_public_form_deal import _form as _deal_form
+from tests.unit.test_crm_public_form_deal import deal_ns  # noqa: F401 — a fixture
+from tests.unit.test_crm_public_form_r8 import _form, _submit, ns  # noqa: F401 — fixtures
+from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401 — fixtures
     _DB_GATE,
     app_engine,
     promoted,
