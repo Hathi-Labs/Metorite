@@ -453,7 +453,8 @@ async def _put_timeline(db: Any, entity: Entity, entry: Any, said: list[str]) ->
     special = {"organization_id": "d.organization_id",
                entity.activity_column: "d.record_id",
                "module_record_id": "(SELECT x.id FROM crm_module_records x "
-                                   "WHERE x.id = r.module_record_id)",
+                                   "WHERE x.id = r.module_record_id "
+                                   "AND x.ext_source IS DISTINCT FROM 'salesforce')",
                "zoho_id": "CASE WHEN NOT EXISTS (SELECT 1 FROM crm_activities x "
                           "WHERE x.zoho_id = r.zoho_id) THEN r.zoho_id END",
                "ext_id": "CASE WHEN NOT EXISTS (SELECT 1 FROM crm_activities x WHERE "

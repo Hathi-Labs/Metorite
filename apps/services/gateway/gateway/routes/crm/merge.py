@@ -485,8 +485,10 @@ async def _move(db: Any, entity: Entity, kept: str, other: str) -> list[dict[str
         if ids:
             out.append({"t": table, "c": column, "ids": ids})
 
-    # CRX 6e (tags, `crm-tags`): its `tags.move(db, entity.slug, [other], kept)` goes
-    # here, and its ids go into `out`, so the Undo of a merge gives the tags back.
+    # CRX 6e (tags): COPY the tags here, and never call `tags.move` or `tags.forget`.
+    # The links of *other* stay while it is in the bin. The entry is
+    # {"t": "crm_record_tags", "c": "tag_id", "ids": [each tag that this merge added]},
+    # and `_move_back` takes those tags off *kept*. `merged` holds it with no change.
     for table, column in MOVES[entity.slug]:
         await run(table, column,
                   f"UPDATE {table} SET {column} = CAST(:kept AS uuid){_dirty(table)} "
