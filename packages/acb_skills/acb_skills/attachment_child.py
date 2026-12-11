@@ -44,10 +44,10 @@ from acb_skills import attachment_mail, attachment_ocr, attachment_text
 from acb_skills.attachment_text import (
     _CONTROLS,
     KIND_NAMES,
-    LEGACY_OFFICE,
     MAX_EXTRACT_CHARS,
     MAX_FILE_BYTES,
-    SUPPORTED_SUFFIXES,
+    READ_SUFFIXES,
+    SLIDE_SUFFIXES,
     AttachmentRefused,
     Extracted,
     FontsRefused,
@@ -88,7 +88,7 @@ MAX_ANSWER_ITEMS = attachment_text.TABLE_MAX_TOTAL_CELLS
 EXIT_MEMORY = 71
 #: Landlock for the file system. Seccomp closes the network with no Landlock rule.
 LANDLOCK_ABI = 1
-_UNITS = frozenset({"line", "paragraph", "cell", "slide", "page", "mail"})
+_UNITS = frozenset({"line", "paragraph", "cell", "slide", "page", "mail", "file name"})
 
 _WORKER = Path(__file__).resolve().with_name("attachment_text_worker.py")
 
@@ -258,7 +258,8 @@ def _text_of(lines: list[tuple[str, Any]], suffix: str) -> Extracted:
     text = "".join(_texts([v for _, v in parts]))
     kind = head["kind"]
     # A mail is always framed as a stranger's text, so its kind follows the name.
-    _need(kind in KIND_NAMES and (kind == "eml") == (suffix == ".eml"))
+    _need(kind in KIND_NAMES)
+    _need(all((kind == mail) == (suffix == f".{mail}") for mail in ("eml", "msg")))
     _need(len(text) <= MAX_EXTRACT_CHARS and head["unit"] in _UNITS)
     _need(_is_count(head["read"]) and (head["total"] is None or _is_count(head["total"])))
     _need(isinstance(head["stopped"], bool) and head["limit"] in ("", "text"))
@@ -365,7 +366,7 @@ def _checked(data: bytes, suffix: str, kinds: frozenset[str]) -> str:
 
 def extract_text(data: bytes, suffix: str) -> Extracted:
     """:func:`acb_skills.attachment_text.extract_text`, in a child."""
-    kind = _checked(data, suffix, SUPPORTED_SUFFIXES | frozenset(LEGACY_OFFICE))
+    kind = _checked(data, suffix, READ_SUFFIXES)
     return _read("text", data, kind)
 
 
@@ -377,7 +378,7 @@ def extract_table(data: bytes, suffix: str) -> Table:
 
 def extract_slides(data: bytes, suffix: str = ".pptx") -> Slides:
     """:func:`acb_skills.attachment_text.extract_slides`, in a child."""
-    return _read("slides", data, _checked(data, suffix, frozenset({".pptx", ".odp"})))
+    return _read("slides", data, _checked(data, suffix, SLIDE_SUFFIXES))
 
 
 #: A PDF of one page with no words. Its read loads each library of the child.
@@ -395,7 +396,7 @@ CHECK_PAUSE_S = 2.0
 
 
 def check() -> bool:
-    """True when a child reads a tiny text file and a tiny PDF on this system.
+    """True when a child reads a tiny text file, with two names, and a tiny PDF on this system.
 
     The deploy calls it before it restarts the gateway
     (``scripts/attachment_reader_check.py``), and the gateway calls it once at
@@ -406,7 +407,9 @@ def check() -> bool:
         if attempt:
             time.sleep(CHECK_PAUSE_S)
         try:
+            # The name .xls loads the libraries of an old Office file.
             if (extract_text(b"ok", ".txt").text == "ok"
+                    and extract_text(b"ok", ".xls").text == "ok"
                     and extract_text(_CHECK_PDF, ".pdf").read == 1):
                 return True
             why = "wrong_answer"
