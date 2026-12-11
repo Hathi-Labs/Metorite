@@ -369,8 +369,9 @@ export default function KanbanBoard({
       }}
       fullWidth={phone}
       quiet={!phone}
-      // No `data-rf-crm-lane`: the refresh look paints a lane with a fill and no
-      // edge, and this lane keeps its dashed edge (a place to drop).
+      // `data-quiet-lane` keeps the dashed edge under the refresh look (globals.css).
+      data-quiet-lane=""
+      {...(DESIGN_REFRESH ? { "data-rf-crm-lane": "" } : {})}
     >
       {closed.map((lane) => {
         const { status } = lane;

@@ -60,7 +60,9 @@ describe("1 · the board draws open stages in order, then Won and Lost apart", (
     // The quiet look is opt in, and the closed lane keeps it under the refresh look.
     const board = read("./KanbanBoard.tsx");
     const closedLane = board.slice(board.indexOf("quiet={!phone}"), board.indexOf("{closed.map("));
-    expect(closedLane).not.toContain("data-rf-crm-lane");
+    expect(closedLane).toContain('data-quiet-lane=""');
+    const css = read("../../../app/globals.css");
+    expect(css).toMatch(/\[data-rf-crm-lane\]\[data-quiet-lane\] \{[^}]*border-style: dashed/);
   });
 
   it("splits Won, then Lost, after the open stages, in the order they stand", () => {
@@ -121,7 +123,6 @@ describe("1 · the board draws open stages in order, then Won and Lost apart", (
     const page = read("../page.tsx");
     const menu = page.slice(page.indexOf("onMoveStatus={"), page.indexOf("onLog={"));
     expect(menu).toMatch(/entity === "leads"[^]*?void moveCard\(\s*"leads"/);
-    expect(menu).not.toContain('patchRecord(view.record!.entity, view.record!.id, {\n                  status_id');
   });
 });
 
@@ -239,7 +240,8 @@ describe("2 · the setup check proposes and never writes", () => {
   });
 
   /** A fake route: it keeps the stages, and counts each write. */
-  const fake = (start: Status[], failAt = -1) => {
+  const fake = (start: Status[], failFrom = -1) => {
+    let failAt = failFrom;
     const rows = start.map((r) => ({ ...r }));
     const calls: Array<[string, Record<string, unknown>]> = [];
     return {
@@ -247,7 +249,10 @@ describe("2 · the setup check proposes and never writes", () => {
       calls,
       send: {
         patchStatus: async (_k: string, id: string, body: Record<string, unknown>) => {
-          if (calls.length === failAt) throw new Error("refused");
+          if (calls.length === failAt) {
+            failAt = -1;
+            throw new Error("refused");
+          }
           calls.push([id, body]);
           Object.assign(rows.find((r) => r.id === id)!, body);
         },

@@ -3505,6 +3505,12 @@ html[data-refresh] [data-design-refresh="crm"] [data-rf-crm-lane] {
   border-color: transparent;
   background: color-mix(in srgb, var(--rf-card-line) 30%, transparent);
 }
+/* The won and lost lane keeps its dashed edge and no fill: it is a place to drop. */
+html[data-refresh] [data-design-refresh="crm"] [data-rf-crm-lane][data-quiet-lane] {
+  border-color: var(--border);
+  border-style: dashed;
+  background: transparent;
+}
 html[data-refresh] [data-design-refresh="crm"] [data-rf-crm-lane] > header > span[title] {
   font-size: 0.875rem;
   font-weight: 600;
