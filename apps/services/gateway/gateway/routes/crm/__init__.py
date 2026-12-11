@@ -161,6 +161,10 @@ catalog product. The product is a Studio object of the system package
 a Studio object of the system package ``crm``. ``modules.py`` asks it first for
 a name that starts with ``m_``. An org outside ``CRM_MODULES_ORGS`` gets 404.
 
+``form_module.py`` is WF-2c (task 5896): a module of the company as the place
+of a form's answers. It adds no route. It is one ``TargetSource`` of
+``gateway/form_targets.py``.
+
 ``forms.py`` is CRM-FORMS S2 (task 4936, ``crm_conversational.md`` CRM-M10)
 — the web forms of a Native CRM: the list, the targets, the draft and its
 PATCH, publish, pause, close, the token rotate, the soft delete and the

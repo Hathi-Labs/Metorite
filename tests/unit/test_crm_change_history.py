@@ -79,6 +79,7 @@ LOGGED: dict[str, str] = {
     "PATCH /crm/lost-reasons/{reason_id}": "a lost reason edit (team)",
     # CRX-1a (task 2734): nothing deletes a module, so no Undo reverses it.
     "POST /crm/modules": "a new module of the company (company)",
+    "PATCH /crm/modules/{module}": "the stages of a module of the company (company)",
     "PATCH /crm/pipelines/{pipeline_id}": "a pipeline rename (company)",
     # WS-CRM CRM-M3a: a new pipeline (company). Undo deletes it, and refuses
     # while a deal names it. Each new stage logs its own deal_stage row.
@@ -192,6 +193,7 @@ OUT: dict[str, str] = {
     "PATCH /crm/modules/{module}/records/{record_id}": "a record write",
     # CRX-1a: a Studio record; the object store writes its own history row.
     "POST /crm/modules/{module}/records": "a record write (a Studio record)",
+    "DELETE /crm/modules/{module}/records/{record_id}": "a record write (a Studio record)",
     "POST /crm/leads/{lead_id}/convert": "a record write",
     # WS-OPS OPM-1b: a Studio record; the object store writes its own history row.
     "POST /crm/products": "a record write (a Studio record of the system package crm)",
