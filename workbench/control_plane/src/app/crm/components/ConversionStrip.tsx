@@ -44,7 +44,7 @@ export default function ConversionStrip({
     <section
       aria-label="Conversion"
       data-conversion-strip=""
-      className="mx-4 mb-3 mt-1 rounded-xl border border-border bg-card p-3 sm:mx-6"
+      className="mx-3 mb-2 mt-2 rounded-xl border border-border bg-card p-3"
     >
       {!report ? (
         res.error ? (
