@@ -81,9 +81,9 @@ The rules:
    not destructive) runs with no card: ``decide()`` answers
    ``mcp_read_granted``. The gate passes the fact ``mcp_granted``, and
    ``_tool_injection._permission_gate`` sets the flag fact last. A write, a
-   send and a tool with no hints still ask the card. A run that holds the
-   email pack attaches the read tools of each granted server only
-   (:func:`_hold_reads_only`), and the gate refuses each other tool of it.
+   send and a tool with no hints still ask the card. Task 6023: a run that
+   holds the email pack attaches each server whole, and the gate counts each
+   call of it as a call after an untrusted answer (:func:`server_after_mail`).
    With the flag on, each call that does not run in a member's run goes into
    the run's record (``ask_tools.note_skipped_call``), and the end of the
    answer names it. Off, nothing changes.
@@ -166,7 +166,11 @@ The rules:
     stop after errors in a row sees no raise. :func:`server_tool_error`
     asks the map of ``failure_log.mcp_error_code`` first. So a timeout, a
     closed or lost session, an HTTP status and a connect fault still raise,
-    and the attach path (rule 9) does not change. The text marks no session,
+    and the attach path (rule 9) does not change. Task 6024 makes two
+    exceptions (:func:`_answer_no_answer`): a read that met a 429 is busy, and
+    a write with no answer may have been done. Both texts come from
+    ``acb_common.outside_failures``. The words of a server only CHOOSE one of
+    them. The text marks no session,
     as an answer marks none, except for a ``link`` row (rule 15). Fence:
     ``tests/unit/test_mcp_tool_error_text.py``.
 14. **A listed tool loads when the model calls it** (task 3924,
@@ -336,10 +340,10 @@ class McpServer:
     #: ``business-central`` for an org off ``BC_CONNECTOR_ORGS``. Empty for
     #: a URL row.
     connector_kind: str = ""
-    #: PERM-1 (task 5527): the run holds the email pack, and
-    #: ``PERM_READ_GRANT_ORGS`` names the org. The server attaches with its
-    #: read tools only (:func:`_hold_reads_only`). False keeps every tool.
-    reads_only: bool = False
+    #: PERM-1 (task 5527) and task 6023: the run holds the email pack, and
+    #: ``PERM_READ_GRANT_ORGS`` names the org. The gate then counts each call
+    #: as a call after an untrusted answer (:func:`server_after_mail`).
+    after_mail: bool = False
 
 
 #: An open server: the tool and the client that the run must close.
@@ -901,12 +905,12 @@ _INSTRUCTIONS_KEY = "_csy6_instructions"
 #: LNK-3c: the key that holds True for the tool of a ``link`` row (rule d of
 #: ``integrations_console.md`` §3.8.7). Only the attach writes it.
 _LINK_KEY = "_lnk3c_link"
-#: PERM-1 (task 5527): the key that holds True for the tool of a server that
-#: attached with its read tools only (``McpServer.reads_only``). Only the
+#: Task 6024: the key of the status codes of the server (:func:`_watch_status`).
+_CODES_KEY = "_t6024_codes"
+#: Task 6023: the key that holds True for the tool of a server that attached
+#: to a run that holds the email pack (``McpServer.after_mail``). Only the
 #: attach writes it.
-_READS_ONLY_KEY = "_perm1_reads_only"
-#: PERM-1: the local names that :func:`_hold_reads_only` held back.
-_READS_WITHHELD_ATTR = "_perm1_withheld"
+_AFTER_MAIL_KEY = "_perm1_after_mail"
 
 
 def server_acts_as(tool: Any) -> tuple[str, str] | None:
@@ -1017,69 +1021,28 @@ def tool_meta(tool: Any, remote_name: str) -> ToolMeta | None:
     return meta.get(remote_name) if isinstance(meta, dict) else None
 
 
-# ── PERM-1: the read tools of a server, after the chat read mail ────────────
+# ── PERM-1: a server in a run that holds the email pack ─────────────────────
 
 
-def server_reads_only(tool: Any) -> bool:
-    """True when the server of *tool* attached with its read tools only
-    (PERM-1, task 5527). A tool with no flag, or a value that is not a real
-    ``True``, keeps every tool, as before."""
-    return getattr(tool, "__dict__", {}).get(_READS_ONLY_KEY) is True
+def server_after_mail(tool: Any) -> bool:
+    """True when the server of *tool* attached to a run that holds the email
+    pack (PERM-1, task 5527, and task 6023).
 
-
-def remote_is_read(tool: Any, remote_name: str) -> bool:
-    """True when the tool *remote_name* of the server of *tool* is a READ.
-
-    A READ is a tool of a server whose key an admin says can only read
-    (:func:`server_read_only_key`), or a tool whose hints say read-only and
-    not destructive (``permission_policy.mcp_needs_confirmation`` is False).
-    A tool with no hints is not a read. The hints are the server's claim, and
-    the record keeps a later list from relaxing them (:func:`_record_tool_list`)."""
-    from acb_skills.permission_policy import mcp_needs_confirmation
-
-    if server_read_only_key(tool):
-        return True
-    meta = tool_meta(tool, remote_name)
-    return not mcp_needs_confirmation(meta.hints if meta is not None else None)
-
-
-def _hold_reads_only(tool: Any) -> None:
-    """PERM-1 (task 5527). Keep only the read tools of a server that attached
-    with its read tools only (:func:`server_reads_only`). Each other function
-    leaves ``_functions``, so the model, the index of the loader, the load
-    loader and :class:`McpAutoload` never see it. Its local name goes into
-    :data:`_READS_WITHHELD_ATTR`. A server with no flag does not change.
-
-    The attach calls it after the connect, and ``RunScopedMCPTool`` calls it
-    after each load of the list, also after a load that failed. The gate
-    refuses a call of a write of such a server too, so a tool that this hold
-    missed never runs."""
-    if not server_reads_only(tool):
-        return
-    functions = getattr(tool, "_functions", None)
-    if not isinstance(functions, list):
-        return
-    withheld: set[str] = tool.__dict__.setdefault(_READS_WITHHELD_ATTR, set())
-    kept: list[Any] = []
-    for fn in functions:
-        remote = (getattr(fn, "additional_properties", None) or {}).get(_REMOTE_NAME_KEY)
-        # Fail closed: a function with no remote name is not a known read.
-        if isinstance(remote, str) and remote_is_read(tool, remote):
-            kept.append(fn)
-            continue
-        withheld.add(str(getattr(fn, "name", "") or ""))
-    functions[:] = kept
+    The gate then counts each call of the server as a call after an untrusted
+    answer, also before a mail tool ran. Outside text can be in such a run
+    with no mark on the chat: the page facts of the mail app name the subject
+    of the open mail. So the run is never more open than a chat that read
+    mail: a read that the hints or the read-only key prove runs with no card,
+    each other tool asks the card, and an "always confirm" server asks for
+    each call. A tool with no flag, or a value that is not a real ``True``,
+    leaves the mark of the chat to decide, as before."""
+    return getattr(tool, "__dict__", {}).get(_AFTER_MAIL_KEY) is True
 
 
 def shown_remote_names(tool: Any) -> list[str]:
     """The remote tool names of *tool* that the brief of the server names
-    (CSY-1). A server that attached with its read tools only names its read
-    tools only (PERM-1). Each other server names each listed tool, as before."""
-    meta = getattr(tool, "__dict__", {}).get("_ws8c_tool_meta") or {}
-    names = [str(k) for k in meta]
-    if not server_reads_only(tool):
-        return names
-    return [n for n in names if remote_is_read(tool, n)]
+    (CSY-1): each listed tool."""
+    return [str(k) for k in getattr(tool, "__dict__", {}).get("_ws8c_tool_meta") or {}]
 
 
 #: CAPS-2: the most tools whose hints the one attach line names. The counts
@@ -1247,12 +1210,8 @@ def _holding_pins(load: Callable[..., Awaitable[None]]) -> Callable[..., Awaitab
             # Review P1: a failed or cancelled load leaves the live list
             # unknown, so each pinned tool leaves. MAF sees the same error.
             _drop_skill_pins(self, "reload_failed")
-            # PERM-1: a server with reads only keeps its read tools only.
-            with contextlib.suppress(Exception):
-                _hold_reads_only(self)
             raise
         _hold_skill_pins(self)
-        _hold_reads_only(self)  # PERM-1 (task 5527)
 
     return _load_tools_locked
 
@@ -1782,10 +1741,12 @@ async def _connect_server(
         tool.__dict__[_READ_ONLY_KEY_KEY] = server.read_only_key is True
         # LNK-3c, rule d: each answer of a ``link`` row marks the session.
         tool.__dict__[_LINK_KEY] = guard.is_link_server(server)
-        # PERM-1 (task 5527): a run that holds the email pack keeps the read
-        # tools of the server only. Set before the first load.
-        if server.reads_only is True:
-            tool.__dict__[_READS_ONLY_KEY] = True
+        # Task 6024: a 429 in the middle of a call. The SDK drops its status.
+        tool.__dict__[_CODES_KEY] = out.codes
+        # Task 6023: the run holds the email pack, so the gate asks the card as
+        # in a chat that read mail. Set before the first load.
+        if server.after_mail is True:
+            tool.__dict__[_AFTER_MAIL_KEY] = True
         # IN-8c (D98): the card names the admin that an OAuth row acts as.
         if server.oauth and server.acts_as and out.host:
             tool.__dict__[_ACTS_AS_KEY] = (str(server.acts_as), out.host)
@@ -1795,7 +1756,6 @@ async def _connect_server(
             await tool.connect()
         # B1b-6 S4: again after the connect, also when no load ran.
         _hold_skill_pins(tool)
-        _hold_reads_only(tool)  # PERM-1: the same, for a server with reads only
     except (Exception, asyncio.CancelledError) as exc:
         if _is_stop(exc, before):
             # A Stop. Close what this server opened, then let the run see it.
@@ -2479,6 +2439,28 @@ def gate_allowed_this_call() -> bool:
     return _SERVER_ANSWERED.get() is not None
 
 
+#: The true outcome of one gated call, when the tool answered with text and
+#: the call gave no data (task 6024). A dict, so a copy of the context still
+#: writes the same one. Keys of :func:`note_call` only.
+_CALL_NOTE: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar(
+    "_mcp_call_note", default=None)
+
+
+def note_call(outcome: str, *, failure: str = "", status: int | None = None) -> None:
+    """Give the ``mcp.call`` line of the call that the gate wraps now its true
+    *outcome* (task 6024).
+
+    ``api_read`` and ``data_fetch`` answer a failure with text, so the gate
+    sees no exception, and the line said ``ok`` for an API that refused
+    (production, 2026-12-09). *failure* is a kind of ``outside_failures.KINDS``
+    or empty. *status* is a number. Any other outcome, and a call outside the
+    gate, do nothing."""
+    note = _CALL_NOTE.get()
+    if note is not None and outcome in MCP_CALL_OUTCOMES:
+        note.clear()
+        note.update(outcome=outcome, failure=failure, status=status)
+
+
 def _noting_answer(call: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
     """MAF's ``call_tool``, which then says that the server answered.
 
@@ -2723,6 +2705,8 @@ _ERROR_NEXT = (
 #: The kinds of a server-side error, for the log line.
 _KIND_TOOL_ERROR = "tool_error"
 _KIND_JSON_RPC = "json_rpc_error"
+_KIND_BUSY = "http_429"
+_KIND_LOST_WRITE = "lost_write"
 
 
 @dataclass(frozen=True)
@@ -2927,23 +2911,32 @@ def server_error_text(server: str, tool: str, error: ServerToolError, *,
     words in ONE block of ``acb_skills.untrusted``, then the ``Next:`` line
     after the END line. Only the block holds the server's words. With no
     words, or on a fault of the frame, the text has no block."""
+    from acb_common.outside_failures import OutsideFailure, kind_of_words, next_step, what_happened
     from acb_common.tool_refusals import REFUSED
 
     shown_server, shown_tool = _local_name(server), _local_name(tool)
     code = f" (JSON-RPC code {error.code})" if error.code is not None else ""
     head = f"{REFUSED} The MCP tool {shown_tool} returned an error{code}."
+    after = _ERROR_NEXT
+    # Task 6024: "too many requests" asks for a wait, and not for a new
+    # argument. The words of the server only choose one of our own texts.
+    limit = kind_of_words(error.message, error.code)
+    if limit is not None:
+        failure = OutsideFailure(limit)
+        head = f"{head} {what_happened(shown_server, failure)}"
+        after = next_step(shown_server, failure)
     try:
         from acb_skills.untrusted import UntrustedFrame
 
         words = redact_server_text(error.message, held=held)
         if not words:
-            return f"{head} The server sent no text.\n{_ERROR_NEXT}"
+            return f"{head} The server sent no text.\n{after}"
         frame = UntrustedFrame.new()
         note = frame.note(_ERROR_WHAT.format(server=shown_server, tool=shown_tool))
-        return f"{head}\n{note}\n{frame.wrap(ERROR_LABEL, words)}\n{_ERROR_NEXT}"
+        return f"{head}\n{note}\n{frame.wrap(ERROR_LABEL, words)}\n{after}"
     except Exception as exc:  # the class only: no text of the server
         _log.warning("mcp.error_frame_failed", tool=shown_tool, error=type(exc).__name__)
-        return f"{head} {product_name()} could not show the words of the server.\n{_ERROR_NEXT}"
+        return f"{head} {product_name()} could not show the words of the server.\n{after}"
 
 
 def error_stop_text(tool: str, count: int) -> str:
@@ -2988,6 +2981,69 @@ def _answer_server_error(context: Any, exc: BaseException, *, server: str, remot
     return True
 
 
+def _status_codes(owner: Any) -> list[int]:
+    """The status codes that the server *owner* gave in this run, or nothing."""
+    codes = getattr(owner, "__dict__", {}).get(_CODES_KEY)
+    return codes if isinstance(codes, list) else []
+
+
+def _call_only_reads(owner: Any, remote: str) -> bool:
+    """True when the tool *remote* of the server *owner* only reads: an admin
+    says so for the key of the server (:func:`server_read_only_key`), or the
+    hints of the tool say it. A tool with no hints can write.
+
+    Task 6024: it picks the TEXT of a call that got no answer. It holds no
+    tool and shows no card. The gate decided both before the call."""
+    from acb_skills.permission_policy import mcp_needs_confirmation
+
+    meta = tool_meta(owner, remote)
+    return server_read_only_key(owner) or not mcp_needs_confirmation(
+        meta.hints if meta is not None else None)
+
+
+def _answer_no_answer(context: Any, exc: BaseException, *, server: str, remote: str,
+                      shown: str, owner: Any, codes: list[int],
+                      errors: dict[tuple[str, str], int]) -> bool:
+    """Answer *exc* with text when the call got no answer of the server (task
+    6024). False when the fault raises as before.
+
+    **A read** (:func:`_call_only_reads`) that met a 429 is ``busy``. The MCP SDK
+    drops the status of an answer in the middle of a call, and MAF then raises
+    a timeout. So *codes* holds the statuses that the server gave since this
+    call started (:func:`_watch_status`). Each other fault of a read raises.
+
+    **A write** may have been done, so its text says so and never offers it
+    again. ⚠️ *codes* says nothing about a write: calls of one step share the
+    client, so the 429 can belong to another call. The status in the chain
+    says nothing either, because MAF sends a lost call one more time after a
+    reconnect, and the reconnect can meet the 429. A fault of our own, and a
+    refusal of the guard, raise as before: no request went out.
+
+    The error counts as each other error of the tool
+    (:data:`ERROR_RETRY_MAX`)."""
+    if owner is None or _maf_signal(exc):
+        return False
+    from acb_common import failure_log
+    from acb_common.outside_failures import OutsideFailure, failure_text
+
+    if _call_only_reads(owner, remote):
+        if 429 not in codes and _http_status(exc) != 429:
+            return False
+        failure, kind = OutsideFailure("busy", status=429), _KIND_BUSY
+    elif failure_log.mcp_error_code(exc) in ("mcp_refused", "mcp_exception"):
+        return False
+    else:
+        failure, kind = OutsideFailure("timed_out", may_have_run=True), _KIND_LOST_WRITE
+    key = (server, remote)
+    errors[key] = errors.get(key, 0) + 1
+    stop = errors[key] >= ERROR_RETRY_MAX and not failure.may_have_run
+    context.result = (error_stop_text(shown, errors[key]) if stop
+                      else failure_text(_local_name(server), failure))
+    _log.warning("mcp.call_error", server=server, tool=remote, error=type(exc).__name__,
+                 kind=kind, code=failure.status, reason_chars=0)
+    return True
+
+
 async def _call_or_answer_error(context: Any, call_next: Callable[[], Any],
                                 rec: dict[str, Any], *, what: str, shown: str, server: str,
                                 remote: str, owner: Any,
@@ -2996,24 +3052,38 @@ async def _call_or_answer_error(context: Any, call_next: Callable[[], Any],
 
     A server-side error answers as text (task 3896,
     :func:`_answer_server_error`), and the ``mcp.call`` line of the gate
-    keeps ``outcome=error``. Any other fault raises as before, and MAF then
-    shows the model only "Error: Function failed.". The capture site C5
+    keeps ``outcome=error``. A write with no answer, and a read that met a 429,
+    answer with text too (:func:`_answer_no_answer`). Any other fault raises
+    as before, and MAF then shows the model only "Error: Function failed.". The capture site C5
     wraps *call_next*, so it records the failure first.
 
     LNK-3c, rule d: for a tool of a ``link`` row (:func:`server_is_link`),
     an answer and a server-side error each mark the session
-    (:func:`_mark_link_answer`). A URL row marks none, as before."""
+    (:func:`_mark_link_answer`). A URL row marks none, as before.
+
+    Task 6024: a tool that answered a failure with text gives the line its
+    true outcome (:func:`note_call`)."""
     link = server_is_link(owner)
+    note: dict[str, Any] = {}
+    token = _CALL_NOTE.set(note)
+    codes = _status_codes(owner)
+    seen = len(codes)
     try:
         await _call_and_frame(context, call_next, what=what, label=RESULT_LABEL,
                               tool=shown, link=link)
     except Exception as exc:
         if not _answer_server_error(context, exc, server=server, remote=remote,
-                                    shown=shown, owner=owner, errors=errors):
+                                    shown=shown, owner=owner, errors=errors) and (
+                not _answer_no_answer(context, exc, server=server, remote=remote, shown=shown,
+                                      owner=owner, codes=codes[seen:], errors=errors)):
             raise
-        rec["outcome"] = "error"
+        rec["outcome"] = "timeout" if isinstance(exc, TimeoutError) else "error"
         if link:
             await _mark_link_answer(context, shown)
+    finally:
+        _CALL_NOTE.reset(token)
+        rec.update(note)
+
 
 #: The value that takes the place of a sensitive argument on the card.
 REDACTED = "[redacted]"
@@ -3591,8 +3661,11 @@ MCP_CALL_KINDS = ("mcp", "api")
 
 
 def log_mcp_call(*, server: str, tool: str, outcome: str, read_only: bool, ms: int,
-                 kind: str = "mcp") -> None:
-    """Log the ``mcp.call`` line. An outcome outside the closed list is a bug."""
+                 kind: str = "mcp", failure: str = "", status: int | None = None) -> None:
+    """Log the ``mcp.call`` line. An outcome outside the closed list is a bug.
+
+    Task 6024: a call that gave no data also has its *failure* (a kind of
+    ``outside_failures.KINDS``) and its *status*, when it has them."""
     if outcome not in MCP_CALL_OUTCOMES:
         outcome = "error"
     if kind not in MCP_CALL_KINDS:
@@ -3603,8 +3676,11 @@ def log_mcp_call(*, server: str, tool: str, outcome: str, read_only: bool, ms: i
         org = current_organization() if organization_bound() else ""
     except Exception:
         org = ""
+    more: dict[str, Any] = {"failure": failure} if failure else {}
+    if status is not None:
+        more["status"] = status
     _log.info("mcp.call", server=server, tool=tool, outcome=outcome, ms=ms,
-              read_only=read_only, org=org, source=source, kind=kind)
+              read_only=read_only, org=org, source=source, kind=kind, **more)
 
 
 def _make_gate_class() -> type:
@@ -3672,7 +3748,9 @@ def _make_gate_class() -> type:
                     kind = str(rec.get("kind") or "mcp")
                     log_mcp_call(server=rec.get("server", ""), tool=rec.get("tool", ""),
                                  outcome=rec["outcome"], read_only=bool(rec.get("read_only")),
-                                 ms=int((time.monotonic() - started) * 1000), kind=kind)
+                                 ms=int((time.monotonic() - started) * 1000), kind=kind,
+                                 failure=str(rec.get("failure") or ""),
+                                 status=rec.get("status"))
                     # CSY-8: the count follows the line, after the call ran.
                     await count_mcp_call(rec.get("server", ""), kind)
 
@@ -3739,22 +3817,10 @@ def _make_gate_class() -> type:
                 # revoke, and ``decide()`` reads it on its own.
                 granted = owner is not None
             rec.update(server=server, tool=remote or name)
-            if owner is not None and server_reads_only(owner) and not remote_is_read(owner, remote):
-                # PERM-1 (task 5527): the run holds the email pack, so this
-                # server attached with its read tools only. A write that the
-                # hold missed never runs (:func:`_hold_reads_only`).
-                from acb_skills.ask_tools import SKIP_HELD_AFTER_MAIL
-                from acb_skills.unknown_tool import WITHHELD_MAIL_READS
-
-                _log.info("mcp.confirm", server=server, tool=name, outcome="reads_only")
-                rec["outcome"] = "refused"
-                context.result = skips.answer(
-                    WITHHELD_MAIL_READS.format(name=_shown_name(name)), SKIP_HELD_AFTER_MAIL,
-                    tell=False)
-                return
             # WS-17 EM-G11d round 3: a chat session that read an untrusted
             # agent's answer asks a card for each MCP call. The read of the
-            # mark fails closed.
+            # mark fails closed. Task 6023: a run that holds the email pack
+            # counts as marked from its start (:func:`server_after_mail`).
             from acb_skills.egress import session_is_marked
 
             allowed, reason = _permission_gate(
@@ -3766,7 +3832,7 @@ def _make_gate_class() -> type:
                        "mcp_member_present": member_fact,
                        # PERM-1: only a real True counts (``_granted_read``).
                        "mcp_granted": granted is True},
-                after_untrusted_answer=await session_is_marked(),
+                after_untrusted_answer=await session_is_marked() or server_after_mail(owner),
             )
             if not allowed:
                 rec["outcome"] = "refused"

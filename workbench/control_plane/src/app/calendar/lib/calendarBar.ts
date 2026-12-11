@@ -29,14 +29,17 @@ export function planRows(s: PlanState): MenuRow[] {
 export interface NewState {
   /** Month has no time to place a task in. */
   canPlaceTask: boolean;
+  /** The New event window of MEET-2: the flag is on and the server sends events. */
+  eventsOn: boolean;
   remindersOn: boolean;
 }
 
-/** "Event or meeting" joins when the event window (task 5916) is on main. */
+/** "Event or meeting" opens the window of MEET-2 (task 5916). With its flag off, the row is absent. */
 export function newRows(s: NewState): MenuRow[] {
   const rows: MenuRow[] = [
     { id: "task", label: "Task", hint: "Put one of your tasks in the day", icon: "CalendarPlus", offReason: s.canPlaceTask ? undefined : "Switch to Day or Week to place a task" },
   ];
+  if (s.eventsOn) rows.push({ id: "event", label: "Event or meeting", hint: "A time and the people to invite", icon: "Users" });
   if (s.remindersOn) rows.push({ id: "reminder", label: "Reminder", hint: "A time and a title", icon: "BellPlus" });
   return rows;
 }

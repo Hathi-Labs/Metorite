@@ -134,6 +134,8 @@ RUN_DROPPED: dict[str, str] = {
     "error_metadata": "Server diagnostics of a failed run.",
     "can_answer": "Only on a person's read (EA-18b). _agent_via refuses a call with no"
                   " agent stamp, so an MCP read never gets it.",
+    "results": "Only on a person's read (FORGE-W5), behind the same _agent_via test. An"
+               " agent reads the files and the links of the task with get_task.",
 }
 
 #: A gateway activity key -> the edge key that carries it.
@@ -418,6 +420,12 @@ class TestTheValues:
         assert "can_answer" not in tools._RUN_SCHEMA["properties"]
         assert 'out_run["can_answer"]' in _source()
         assert "_agent_via(user) is None" in _source()
+
+    def test_the_results_never_reach_an_agent(self):
+        # FORGE-W5: the results of a run are for the task card of a person.
+        assert "results" not in tools.agent_run(_gateway_run(results={"files": [], "links": []}))
+        assert "results" not in tools._RUN_SCHEMA["properties"]
+        assert 'out_run["results"]' in _source()
 
     def test_the_open_question_carries_for(self):
         question = _gateway_activity(type="elicitation", content={

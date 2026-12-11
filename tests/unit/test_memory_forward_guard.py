@@ -54,6 +54,14 @@ def wired(monkeypatch):
     monkeypatch.setattr(memory, "_get_mem0", lambda: mem0)
     monkeypatch.setattr(memory, "_authorize_scope", lambda *a, **k: None)
     monkeypatch.setattr(bot_run, "thread_holds_forward", thread_holds_forward)
+    # TC-3a: the route asks the mark of a team chat next. That read is R8-tested
+    # in ``test_team_chats_guards_r8.py``, and here no chat read one.
+    from gateway import team_chat_mark
+
+    async def no_team_chat(_org: str | None, _sid: str | None) -> str:
+        return team_chat_mark.CLEAR
+
+    monkeypatch.setattr(team_chat_mark, "chat_state", no_team_chat)
     return SimpleNamespace(memory=memory, mem0=mem0, asked=asked, forwards=forwards)
 
 

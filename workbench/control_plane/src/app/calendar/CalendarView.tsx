@@ -101,6 +101,9 @@ import { ExternalSheet } from "./components/ExternalSheet";
 import { useNewInvites } from "./components/NewInvites";
 import { whenWords } from "./lib/externalEntries";
 import { useExternalEntries, visibleWindow } from "./lib/useExternalEntries";
+import { NewEventModal } from "./components/NewEventModal";
+import { useCreatedEvents } from "./lib/useCreatedEvents";
+import { defaultWhen } from "@/lib/reminderClock";
 import { runReminderAct } from "@/lib/shell/reminderOpen";
 import { ShellJob } from "@/lib/shell/doJob";
 import { browserTimeZone } from "@/app/tasks/lib/utils";
@@ -164,7 +167,7 @@ export function CalendarView() {
   const [externalId, setExternalId] = useState<string | null>(null);
   // The calendars that this device hides (CAL-UX-4). No API: the sync goes on.
   const { hidden: hiddenCalendars, toggle: toggleCalendar } = useHiddenCalendars();
-  const { views: externals, note: externalNote, showDeclined, setShowDeclined, refresh: readExternals, served: invitesServed } = useExternalEntries(
+  const { views: read, note: externalNote, showDeclined, setShowDeclined, refresh: readExternals, served: invitesServed } = useExternalEntries(
     mode === "month"
       ? visibleWindow(startOfMonthGrid(anchor), addDays(startOfMonthGrid(anchor), 42))
       : mode === "week"
@@ -176,6 +179,27 @@ export function CalendarView() {
   const gridItems = useMemo(
     () => (hiddenCalendars.has(TASKS_KEY) ? items.filter((i) => !i.scheduledStart) : items),
     [items, hiddenCalendars],
+  );
+  // My own events (MEET-2): drawn at once, with the state of their send. The window of New event.
+  const sayEvent = useCallback(
+    (variant: "success" | "error", title: string) => toast.show({ key: "calendar-event", variant, title }),
+    [toast],
+  );
+  const { views: externals, create: createEvent, retry: retryEvent } = useCreatedEvents(read, readExternals, sayEvent);
+  const [newEvent, setNewEvent] = useState<{ date: string; time: string } | null>(null);
+  const eventsOffered = calendarEventsOn() && invitesServed;
+  const openNewEvent = (at?: Date) =>
+    setNewEvent(at ? wallInputs(at.getTime(), remZone) : defaultWhen(Date.now(), remZone));
+  const copyCallLink = useCallback(
+    async (url: string) => {
+      try {
+        await navigator.clipboard.writeText(url);
+        sayEvent("success", "Link copied");
+      } catch {
+        sayEvent("error", "Could not copy the link. Open the event and copy it by hand.");
+      }
+    },
+    [sayEvent],
   );
   const externalOpen = externalId ? externals.find((x) => x.id === externalId) : undefined;
   const [remForm, setRemForm] = useState<{ mode: "new"; title?: string } | { mode: "move"; id: string } | null>(null);
@@ -666,7 +690,8 @@ export function CalendarView() {
     else if (id === "review") setReviewOpen(true);
   };
   const pickNew = (id: string) => {
-    if (id === "reminder") setRemForm({ mode: "new" });
+    if (id === "event") openNewEvent();
+    else if (id === "reminder") setRemForm({ mode: "new" });
     else if (id === "task") {
       if (isMobile) setSheet({ day: mode === "week" ? startOfWeek(anchor) : anchor });
       else {
@@ -687,7 +712,7 @@ export function CalendarView() {
         label="New"
         icon="Plus"
         primary
-        rows={newRows({ canPlaceTask: mode !== "month", remindersOn: remShown })}
+        rows={newRows({ canPlaceTask: mode !== "month", eventsOn: eventsOffered, remindersOn: remShown })}
         onPick={pickNew}
       />
       <div className="flex rounded-lg bg-secondary p-0.5 text-xs" {...(DESIGN_REFRESH ? { "data-rf-cal-modes": "" } : {})}>
@@ -906,6 +931,11 @@ export function CalendarView() {
               externals={externals}
               reserveAllDay={calendarEventsOn()}
               onOpenExternal={setExternalId}
+              onMeetingCopy={(url) => void copyCallLink(url)}
+              onMeetingRetry={(id) => {
+                const v = externals.find((x) => x.id === id);
+                if (v) void retryEvent(id, v);
+              }}
             />
           )}
         </div>
@@ -1012,7 +1042,27 @@ export function CalendarView() {
       )}
 
       {externalOpen && (
-        <ExternalSheet entry={externalOpen} zone={remZone} onClose={() => setExternalId(null)} onAnswered={readExternals} />
+        <ExternalSheet
+          entry={externalOpen}
+          zone={remZone}
+          onClose={() => setExternalId(null)}
+          onAnswered={readExternals}
+          onCopy={(url) => void copyCallLink(url)}
+          onRetry={(id) => void retryEvent(id, externalOpen)}
+        />
+      )}
+
+      {eventsOffered && newEvent && (
+        <NewEventModal
+          zone={remZone}
+          at={newEvent}
+          busy={externals}
+          onClose={() => setNewEvent(null)}
+          onSave={(body) => {
+            setNewEvent(null);
+            void createEvent(body);
+          }}
+        />
       )}
 
       {sheet && (
@@ -1039,6 +1089,14 @@ export function CalendarView() {
             setSheet(null);
             setPlanMode("plan");
           }}
+          onNewEvent={
+            eventsOffered
+              ? (at) => {
+                  setSheet(null);
+                  openNewEvent(at);
+                }
+              : undefined
+          }
           onClose={() => setSheet(null)}
         />
       )}

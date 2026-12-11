@@ -20,7 +20,14 @@ Each of the three fails closed on Linux and does nothing on another system.
 ``confine`` raises :class:`Refused` ``("unavailable")`` when a step fails, so
 a child never parses unconfined on Linux.
 
-Fence: ``tests/unit/test_attachment_ocr.py`` (``TestTheConfinement``) and
+**The allow list, opt-in** (task 6040, C3). :func:`allow_only` puts a second
+filter on top: :func:`allow_program` passes the calls of
+:data:`SECCOMP_ALLOWED` and refuses each other one. A child calls it last,
+when it has loaded everything and before it reads the first hostile byte. The
+OCR child is the only one that does. The other children keep the deny list.
+
+Fence: ``tests/unit/test_attachment_ocr.py`` (``TestTheConfinement``),
+``tests/unit/test_attachment_ocr_allow_list.py`` and
 ``tests/unit/test_web_reader_confine.py``.
 """
 from __future__ import annotations
@@ -149,6 +156,52 @@ FCNTL_DENIED: tuple[int, ...] = (8, 10, 15)
 #: The ``ioctl`` requests that do the same: FIOSETOWN, SIOCSPGRP.
 IOCTL_DENIED: tuple[int, ...] = (0x8901, 0x8902)
 
+# ── The allow list (task 6040, C3) ───────────────────────────────────────────
+_SYS_SECCOMP = 317
+_SECCOMP_SET_MODE_FILTER = 1
+#: Bind every thread of the process, and not only the caller.
+_SECCOMP_FILTER_FLAG_TSYNC = 1
+_BPF_JSET_K = 0x45
+_BPF_AND_K = 0x54
+_DATA_ARG2_LOW = 32
+_DATA_ARG3_LOW = 40
+_PROT_EXEC = 0x4
+_MAP_ANONYMOUS = 0x20
+#: The x86-64 calls that the parse of one file makes, each with its number. A
+#: trace of 69 made-up files saw each one but ``clock_gettime``, ``mprotect``
+#: and ``exit`` (spec ``one_assistant_context.md`` §4.1.2 has the reasons).
+#: A call that is not here answers EPERM. Seven of them pass with one argument
+#: only: see :func:`allow_program`.
+SECCOMP_ALLOWED: dict[str, int] = {
+    "read": 0,
+    "write": 1,
+    "mmap": 9,
+    "mprotect": 10,
+    "munmap": 11,
+    "brk": 12,
+    "mremap": 25,
+    "madvise": 28,
+    "exit": 60,
+    "futex": 202,
+    "clock_gettime": 228,
+    "exit_group": 231,
+}
+#: The one descriptor that the child reads, and the two that it writes.
+READ_FDS: tuple[int, ...] = (0,)
+WRITE_FDS: tuple[int, ...] = (1, 2)
+#: MADV_DONTNEED, MADV_FREE and MADV_HUGEPAGE: what malloc and numpy ask for.
+MADVISE_ALLOWED: tuple[int, ...] = (4, 8, 14)
+#: FUTEX_WAIT, FUTEX_WAKE, FUTEX_WAIT_BITSET and FUTEX_WAKE_BITSET. The
+#: requeue and the priority-inheritance operations stay refused.
+FUTEX_ALLOWED: tuple[int, ...] = (0, 1, 9, 10)
+#: CLOCK_REALTIME and CLOCK_MONOTONIC: the two that the parse asked for in a
+#: count of every call to the C library. A negative id names the CPU clock of
+#: another process, and it stays refused.
+CLOCKS_ALLOWED: tuple[int, ...] = (0, 1)
+#: FUTEX_PRIVATE_FLAG (128) and FUTEX_CLOCK_REALTIME (256) are flags of any
+#: operation. The filter takes them off before it compares.
+_FUTEX_CMD_MASK = 0xFFFFFFFF & ~(128 | 256)
+
 
 class _SockFilter(ctypes.Structure):
     _fields_ = [
@@ -210,6 +263,75 @@ def seccomp_program() -> list[tuple[int, int, int, int]]:
     emit(_BPF_RET_K, _SECCOMP_RET_ALLOW)
     labels["refuse"] = len(program)
     emit(_BPF_RET_K, _SECCOMP_RET_ERRNO | _EPERM)
+    return _linked(program, labels)
+
+
+def allow_program() -> list[tuple[int, int, int, int]]:
+    """The allow list, as ``(code, jt, jf, k)`` instructions (task 6040, C3).
+
+    A call of another architecture kills the child. A call of
+    :data:`SECCOMP_ALLOWED` passes, and each other call answers EPERM. So a
+    call with the x32 bit answers EPERM too, because no number on the list has
+    that bit. Seven calls pass with these arguments only:
+
+    * ``read`` from :data:`READ_FDS`, and ``write`` to :data:`WRITE_FDS`.
+    * ``mmap`` of anonymous memory that nothing can execute.
+    * ``mprotect`` with no ``PROT_EXEC``.
+    * ``madvise`` with :data:`MADVISE_ALLOWED`, ``futex`` with
+      :data:`FUTEX_ALLOWED`, ``clock_gettime`` with :data:`CLOCKS_ALLOWED`.
+
+    The kernel reads each of these arguments as a 32-bit value, or reads its
+    flag from the low word. So the low word decides.
+
+    EPERM and not a kill: a refused call does nothing in either case, and a
+    library that asks for something that it can do without then reads on.
+    """
+    program: list[list[Any]] = []
+    labels: dict[str, int] = {}
+
+    def emit(code: int, k: int, jt: int | str = 0, jf: int | str = 0) -> None:
+        program.append([code, jt, jf, k])
+
+    checked = ("read", "write", "mmap", "mprotect", "madvise", "futex", "clock_gettime")
+    emit(_BPF_LD_W_ABS, _DATA_ARCH)
+    emit(_BPF_JEQ_K, _AUDIT_ARCH_X86_64, jt=1)
+    emit(_BPF_RET_K, _SECCOMP_RET_KILL_PROCESS)
+    emit(_BPF_LD_W_ABS, _DATA_NR)
+    for name, number in SECCOMP_ALLOWED.items():
+        emit(_BPF_JEQ_K, number, jt=name if name in checked else "allow")
+    emit(_BPF_RET_K, _SECCOMP_RET_ERRNO | _EPERM)
+    for name, offset, mask, values in (
+        ("read", _DATA_ARG0_LOW, None, READ_FDS),
+        ("write", _DATA_ARG0_LOW, None, WRITE_FDS),
+        ("clock_gettime", _DATA_ARG0_LOW, None, CLOCKS_ALLOWED),
+        ("madvise", _DATA_ARG2_LOW, None, MADVISE_ALLOWED),
+        ("futex", _DATA_ARG1_LOW, _FUTEX_CMD_MASK, FUTEX_ALLOWED),
+    ):
+        labels[name] = len(program)
+        emit(_BPF_LD_W_ABS, offset)
+        if mask is not None:
+            emit(_BPF_AND_K, mask)
+        for value in values:
+            emit(_BPF_JEQ_K, value, jt="allow")
+        emit(_BPF_RET_K, _SECCOMP_RET_ERRNO | _EPERM)
+    # mmap: anonymous memory only, then the same check as mprotect.
+    labels["mmap"] = len(program)
+    emit(_BPF_LD_W_ABS, _DATA_ARG3_LOW)
+    emit(_BPF_JSET_K, _MAP_ANONYMOUS, jf="refuse")
+    labels["mprotect"] = len(program)
+    emit(_BPF_LD_W_ABS, _DATA_ARG2_LOW)
+    emit(_BPF_JSET_K, _PROT_EXEC, jt="refuse")
+    labels["allow"] = len(program)
+    emit(_BPF_RET_K, _SECCOMP_RET_ALLOW)
+    labels["refuse"] = len(program)
+    emit(_BPF_RET_K, _SECCOMP_RET_ERRNO | _EPERM)
+    return _linked(program, labels)
+
+
+def _linked(
+    program: list[list[Any]], labels: dict[str, int],
+) -> list[tuple[int, int, int, int]]:
+    """*program* with each label turned into a jump from the next instruction."""
     out: list[tuple[int, int, int, int]] = []
     for index, (code, jt, jf, k) in enumerate(program):
         jt = labels[jt] - (index + 1) if isinstance(jt, str) else jt
@@ -218,6 +340,14 @@ def seccomp_program() -> list[tuple[int, int, int, int]]:
             raise ValueError("a seccomp jump is out of range")
         out.append((code, jt, jf, k))
     return out
+
+
+def _fprog(program: list[tuple[int, int, int, int]]) -> _SockFprog:
+    """*program* as the ``struct sock_fprog`` that the kernel reads."""
+    filters = (_SockFilter * len(program))(*(_SockFilter(*ins) for ins in program))
+    prog = _SockFprog(len(program), ctypes.cast(filters, ctypes.POINTER(_SockFilter)))
+    prog.keep = filters  # the struct holds a bare pointer, so keep the array
+    return prog
 
 
 def _install_seccomp(libc: Any) -> None:
@@ -229,9 +359,7 @@ def _install_seccomp(libc: Any) -> None:
     """
     if os.uname().machine != "x86_64":
         raise Refused("unavailable")
-    program = seccomp_program()
-    filters = (_SockFilter * len(program))(*(_SockFilter(*ins) for ins in program))
-    prog = _SockFprog(len(program), ctypes.cast(filters, ctypes.POINTER(_SockFilter)))
+    prog = _fprog(seccomp_program())
     if libc.prctl(
         ctypes.c_int(_PR_SET_SECCOMP), ctypes.c_ulong(_SECCOMP_MODE_FILTER),
         ctypes.byref(prog), ctypes.c_ulong(0), ctypes.c_ulong(0),
@@ -334,8 +462,8 @@ def confine(min_abi: int) -> None:
     starts later. A thread that runs already stays free, and a parser bug
     shares its memory (fix round 3, LOW-1). So the child must have exactly
     one thread here, and it confines itself before any native library can
-    start one. The onnxruntime helper thread of ``_preload`` then starts
-    confined. It raises ``Refused("unavailable")`` when a step fails, so
+    start one. A thread that a library starts later, such as the one of
+    onnxruntime in the web reader, then starts confined. It raises ``Refused("unavailable")`` when a step fails, so
     the child never parses unconfined on Linux. It does nothing on other
     systems.
     """
@@ -385,8 +513,8 @@ def confine(min_abi: int) -> None:
 def close_limits() -> None:
     """No fork, no new thread and no file growth, after the preload.
 
-    ``RLIMIT_NPROC`` 0 must come after ``_preload``, because onnxruntime
-    starts a thread there. ``setrlimit`` is ``prlimit64`` on the child
+    ``RLIMIT_NPROC`` 0 must come after the preload, because a library can start
+    a thread there (onnxruntime in the web reader). ``setrlimit`` is ``prlimit64`` on the child
     itself, which the filter lets pass (pid 0). It does nothing off Linux.
     """
     if sys.platform != "linux":
@@ -398,6 +526,52 @@ def close_limits() -> None:
     signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
     resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))
     resource.setrlimit(resource.RLIMIT_NPROC, (0, 0))
+
+
+def allow_only() -> None:
+    """The allow list of :func:`allow_program`, as the LAST step of a child.
+
+    After it the process cannot open a file, start a thread or a process, make
+    a socket, or map code. So the child must have loaded every library, model
+    and module first. The filter of :func:`confine` stays in force below it,
+    and the kernel takes the stricter answer of the two.
+
+    The install is the ``seccomp`` call with ``TSYNC`` and not ``prctl``. It
+    binds every thread that runs already, for a library that started one. It
+    needs the ``NO_NEW_PRIVS`` of ``confine``. Another machine than x86-64, or
+    any answer but 0, raises ``Refused("unavailable")``, so the child never
+    parses with the deny list alone. It does nothing on other systems.
+    """
+    if sys.platform != "linux":
+        return
+    if os.uname().machine != "x86_64":
+        raise Refused("unavailable")
+    libc = _libc()
+    prog = _fprog(allow_program())
+    if libc.syscall(
+        ctypes.c_long(_SYS_SECCOMP), ctypes.c_ulong(_SECCOMP_SET_MODE_FILTER),
+        ctypes.c_ulong(_SECCOMP_FILTER_FLAG_TSYNC), ctypes.byref(prog),
+    ) != 0:
+        raise Refused("unavailable")
+
+
+def oom_first() -> None:
+    """The kernel picks this process at an out-of-memory kill (task 6040).
+
+    The child runs in the cgroup of the gateway. With no score, the kernel can
+    pick the gateway, which serves every organization. A process may raise its
+    own score with no privilege. It must run before Landlock, which refuses the
+    write. A write that fails changes nothing, and the child goes on. Only the
+    OCR child calls it. The unit needs ``OOMPolicy=continue`` too, because the
+    default of systemd stops a unit when the kernel kills any process of it
+    (``deploy/hostinger/acb-gateway.service.d/60-memory.conf``).
+    """
+    if sys.platform != "linux":
+        return
+    with contextlib.suppress(OSError), open(
+        "/proc/self/oom_score_adj", "w", encoding="ascii",
+    ) as score:
+        score.write("1000")
 
 
 def close_inherited_fds() -> None:

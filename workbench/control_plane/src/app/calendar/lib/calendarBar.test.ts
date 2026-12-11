@@ -16,13 +16,16 @@ describe("Plan my day", () => {
 });
 
 describe("New", () => {
-  it("holds Task and Reminder until the event window is on main", () => {
-    const labels = newRows({ canPlaceTask: true, remindersOn: true }).map((r) => r.label);
+  it("holds Task, Event or meeting, and Reminder", () => {
+    const labels = newRows({ canPlaceTask: true, eventsOn: true, remindersOn: true }).map((r) => r.label);
+    expect(labels).toEqual(["Task", "Event or meeting", "Reminder"]);
+  });
+  it("has no event row when the event window is off", () => {
+    const labels = newRows({ canPlaceTask: true, eventsOn: false, remindersOn: true }).map((r) => r.label);
     expect(labels).toEqual(["Task", "Reminder"]);
-    expect(labels).not.toContain("Event or meeting");
   });
   it("turns Task off in Month, and drops Reminder when reminders are off", () => {
-    const rows = newRows({ canPlaceTask: false, remindersOn: false });
+    const rows = newRows({ canPlaceTask: false, eventsOn: false, remindersOn: false });
     expect(rows).toHaveLength(1);
     expect(rows[0].offReason).toMatch(/Day or Week/);
   });

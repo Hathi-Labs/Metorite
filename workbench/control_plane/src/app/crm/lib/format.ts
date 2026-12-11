@@ -125,6 +125,19 @@ export function shortEmail(email: string | null | undefined): string {
   return email.split("@")[0] || email;
 }
 
+/**
+ * A person's name from an address (CRM clean-up 1c): "asha.rao@x.in" reads
+ * "Asha Rao". One person has one name on the list, the board, the record and
+ * the report. A name part that already holds a capital stays as it is. The
+ * full address belongs in a tooltip, never in the cell.
+ */
+export function nameFromEmail(email: string | null | undefined): string {
+  const local = (email ?? "").trim().split("@")[0] ?? "";
+  const words = local.split(/[._\-+]+/).filter(Boolean);
+  if (words.length === 0) return "—";
+  return words.map((w) => (/[A-Z]/.test(w) ? w : w[0]!.toUpperCase() + w.slice(1))).join(" ");
+}
+
 /** Two letters for an avatar chip; never blank, never longer. */
 export function initials(...parts: (string | null | undefined)[]): string {
   const letters = parts

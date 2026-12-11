@@ -12,7 +12,8 @@
 
 import { customValue, humanizeKey } from "./connect";
 import type { FieldLayout, FieldSection } from "./fieldLayout";
-import { dateTime, money, shortDate } from "./format";
+import { peek } from "@/lib/dataCache";
+import { dateTime, money, nameFromEmail, shortDate } from "./format";
 import type { EntitySlug } from "./types";
 
 type Row = Record<string, unknown>;
@@ -77,6 +78,56 @@ export function hiddenOnRecordPage(key: string): boolean {
 }
 
 /**
+ * The names that Zoho keeps for its own stamps (CRM clean-up 1c), compared
+ * with case and separators removed. The sync brings each one as a custom field.
+ */
+const ZOHO_STAMP_NAMES: ReadonlySet<string> = new Set([
+  "createdby",
+  "createdtime",
+  "modifiedby",
+  "modifiedtime",
+  "lastactivitytime",
+  "fullname",
+]);
+
+function stampKey(name: string): string {
+  return name.toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
+/**
+ * True for a field that an import brought in and that no person types
+ * (CRM clean-up 1c). It reads the Zoho api name only, never our own key and
+ * never a label, so a field that an admin adds with the same words stays
+ * typeable:
+ *
+ * 1. the Zoho name ends in `__s`, which Zoho reserves for system fields
+ *    (Locked, Converted, Record Status);
+ * 2. the Zoho name is a stamp that Zoho writes itself: Created By, Created
+ *    Time, Modified By, Modified Time, Last Activity Time, Full Name.
+ *
+ * A system column, a field of the studio (no api name) and a required field
+ * are never one. `source` is not read: the switch to Native turns it to
+ * `metorite`. Overview and the default columns leave such a field out, and
+ * the Fields tab keeps it, read only. Nothing is deleted.
+ */
+export function isImportedSystemField(def: FieldDef | null | undefined): boolean {
+  if (!def || def.is_system || def.required) return false;
+  const name = def.api_name;
+  if (typeof name !== "string" || !name) return false;
+  return /__s$/i.test(name) || ZOHO_STAMP_NAMES.has(stampKey(name));
+}
+
+/**
+ * A lookup with no target has no list to pick from, so the New form leaves
+ * it out. The sync never writes `lookup_target`, so every imported lookup is
+ * one. Only the New form applies this: Overview and the columns still show
+ * the value of such a lookup.
+ */
+export function isTargetlessLookup(def: FieldDef | null | undefined): boolean {
+  return !!def && !def.is_system && def.type === "lookup" && !def.lookup_target;
+}
+
+/**
  * The Zoho name of the owner of a record whose owner is not a member, or
  * null. A record with an `owner_email` names a member, and it wins.
  */
@@ -94,6 +145,37 @@ export function zohoOwnerName(record: Row | null | undefined): string | null {
 export function zohoOwnerText(name: string): string {
   return `${name} (${ZOHO_ONLY})`;
 }
+
+/**
+ * The one name of the owner of a record (CRM clean-up 1c). A member reads as
+ * a name made from the address, and an owner who is not a member reads as the
+ * Zoho name with the note. Every surface calls this: the list, the board, the
+ * record and the report. `"—"` is no owner.
+ */
+export function ownerName(record: Row | null | undefined): string {
+  const zoho = zohoOwnerName(record);
+  if (zoho) return zohoOwnerText(zoho);
+  const email = record?.owner_email;
+  return typeof email === "string" && email.trim() ? ownerNameOf(email) : "—";
+}
+
+/**
+ * The name of a member by address: the name that `GET /crm/owners` gives
+ * (the same one the owner filter shows), read from the cache of that read.
+ * Before the read lands, or for an address it does not know, the name is made
+ * from the address. Put the address in a tooltip where two people could be
+ * confused.
+ */
+export function ownerNameOf(email: string | null | undefined): string {
+  const key = (email ?? "").trim().toLowerCase();
+  if (!key) return "—";
+  const owners = peek<Array<{ email: string; name: string | null }> | null>(OWNERS_KEY)?.data;
+  const hit = owners?.find((o) => o.email.trim().toLowerCase() === key);
+  return hit?.name?.trim() || nameFromEmail(email);
+}
+
+/** The cache key of `GET /crm/owners` (`useOwners`). */
+export const OWNERS_KEY = "crm:owners";
 
 /** One option of a picklist, with its retired flag (CRM-C4p). */
 export type FieldOption = { value: string; label: string; retired: boolean };
@@ -351,10 +433,10 @@ export function summaryFacts(
   const text = (value: unknown): FieldValue =>
     isBlank(value) ? EMPTY : { kind: "text", text: customValue(value) };
   // CRM-Q17a-2 item 4: an owner who is not a member shows by the Zoho name.
-  const zohoOwner = zohoOwnerName(record);
-  const owner: FieldValue = zohoOwner
-    ? { kind: "text", text: zohoOwnerText(zohoOwner) }
-    : text(record.owner_email);
+  const owner: FieldValue =
+    isBlank(record.owner_email) && !zohoOwnerName(record)
+      ? EMPTY
+      : { kind: "text", text: ownerName(record) };
   const facts: Record<EntitySlug, FieldRow[]> = {
     deals: [
       {
@@ -624,7 +706,7 @@ export function fillLabel(def: FieldDef): string | null {
  */
 export function defaultColumns(defs: FieldDef[] | null | undefined): string[] {
   return pickable(defs)
-    .filter((d) => fillOf(d) > 0 && !hiddenOnRecordPage(d.key))
+    .filter((d) => fillOf(d) > 0 && !hiddenOnRecordPage(d.key) && !isImportedSystemField(d))
     .map((d, index) => ({ d, index }))
     .sort(
       (a, b) =>

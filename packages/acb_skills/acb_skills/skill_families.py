@@ -886,6 +886,35 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "scope_governed": True,
         "dynamic": False,
     },
+    # FORGE-W4 (metorite_forge.md §11.5): the coding agents of the member. A pack
+    # of its own, so no line of `projects-waiting` changes for an organization
+    # with the flag off. `tool_packs.AGENTS_PACK` hides it there.
+    "projects-agents": {
+        "label": "Coding agents",
+        "summary": (
+            "Start a coding agent on a machine of the member, see the agents "
+            "that work, and stop one."
+        ),
+        "description": (
+            "A tool pack: the Projects Assistant's own tools to start a coding "
+            "agent on a machine of the member, to list the machines and the "
+            "agent sessions, and to stop a session. Each start and each stop "
+            "asks the member first. The pack is hidden until the organization "
+            "is on AGENT_CHAT_START_ORGS. "
+            "A run loads a pack only where tool packs are on, so until then "
+            "this switch has no effect."
+        ),
+        "tools": (
+            "agent_places",
+            "agent_sessions",
+            "start_agent",
+            "stop_agent",
+        ),
+        "owner": "projects-assistant",
+        "core": False,
+        "scope_governed": True,
+        "dynamic": False,
+    },
     # CAL-1a (task 1675): the day planner, for the main chat. The tools are
     # the My Tasks planner and calendar settings tools (skill_my_tasks.core). The Projects assistant
     # builds them in `_agent_tools()` only, so the specialist's own tool list and
@@ -1765,6 +1794,32 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "agent_registry_dismiss_mutation",
         ),
         "owner": "org-admin",
+        "core": False,
+        "scope_governed": True,
+        "dynamic": False,
+    },
+    # CRX-1b (task 2734): the two tools of the modules that a company makes. A dark pack:
+    # no surface, not in FOLLOWS. ``tool_packs.packs_on`` adds it only for an org on
+    # CRM_MODULES_ORGS that already has ``crm-records``, so a company off the flag gets
+    # no tool, no pack and no words.
+    "crm-modules": {
+        "label": "CRM modules",
+        "summary": (
+            "The modules that a company makes in the CRM: make a module, and add "
+            "a record to one."
+        ),
+        "description": (
+            "A tool pack: the CRM Assistant's two tools for the modules of the "
+            "company. One makes a module, with its stages and fields, and asks "
+            "the member first. The other adds a record to a module of the company, "
+            "and asks first too. A run loads a pack only where tool packs are on, and "
+            "this one only for a company on the modules switch."
+        ),
+        "tools": (
+            "crm_add_module_record",
+            "crm_create_module",
+        ),
+        "owner": "crm-assistant",
         "core": False,
         "scope_governed": True,
         "dynamic": False,
