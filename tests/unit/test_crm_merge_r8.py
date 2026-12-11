@@ -61,7 +61,7 @@ pytestmark = _DB_GATE
 
 _ROOT = Path(__file__).resolve().parents[2]
 DUP = "/crm/duplicates"
-UNDO = "/crm/change-history/{}/undo"
+UNDO = "/crm/merges/{}/undo"
 TABLE = {"leads": "crm_leads", "contacts": "crm_contacts", "organizations": "crm_companies"}
 _EXTRA = ("crm_consents", "crm_form_submissions", "crm_change_log")
 
@@ -561,6 +561,27 @@ async def test_r8_a_merge_waits_for_a_change_and_for_an_import(ms, app_engine) -
         assert r.status_code == status, r.text
         if status == 409:
             seen = (await _compare(ms, o, "leads", a, b))["seen"]
+
+
+async def test_r8_the_undo_route_takes_a_merge_only(ms, app_engine, monkeypatch) -> None:
+    """A change of another area is a 404, and a member gets a 403. The Change history
+    takes a merge back too, and both work with the merge flag off."""
+    o = ms.org_a
+    other = _scalar(ms, "INSERT INTO crm_change_log (organization_id, actor_email, via, "
+                        "ladder_level, area, action, summary, before, after, reversible) VALUES (CAST(:o AS uuid), 'a@x.test',"
+                        " 'ui', 'company', 'field', 'change', 's', '{}', '{}', true) RETURNING id", o=o)
+    r = await _call(ms, _member(o), "POST", UNDO.format(other))
+    assert r.status_code == 403
+    assert (await _undo(ms, o, str(other))).status_code == 404
+    assert (await _undo(ms, o, "x")).status_code in (404, 422)
+    for path in (UNDO, "/crm/change-history/{}/undo"):
+        a, b = _make(ms, o, "crm_leads"), _make(ms, o, "crm_leads")
+        done = await _merge(ms, o, "leads", a, b)
+        monkeypatch.setattr(get_settings(), "crm_merge_orgs", "", raising=False)
+        r = await _call(ms, _admin(o), "POST", path.format(done["change_id"]))
+        monkeypatch.setattr(get_settings(), "crm_merge_orgs", "*", raising=False)
+        assert r.status_code == 200, r.text
+        assert _row(ms, "crm_leads", b)
 
 
 async def test_r8_the_latest_work_of_the_two_stays(ms, app_engine) -> None:

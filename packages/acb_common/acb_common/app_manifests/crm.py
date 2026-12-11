@@ -492,6 +492,7 @@ CRM = App(
         Route("GET", "/crm/duplicates/{entity}", "", "X", reason=_MERGE),
         Route("GET", "/crm/duplicates/{entity}/compare", "", "X", reason=_MERGE),
         Route("POST", "/crm/{entity}/{record_id}/merge", "", "X", reason=_MERGE),
+        Route("POST", "/crm/merges/{change_id}/undo", "", "X", reason=_MERGE),
         # ── own_modules.py (CRX-1a, dark behind CRM_MODULES_ORGS) ──
         # CRX-1b (task 2734): the create and the add have a chat tool, on one card.
         Route("POST", "/crm/modules", "crm_create_module", "B", off_door=_DOOR_WRITE),

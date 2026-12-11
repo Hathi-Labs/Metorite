@@ -3,7 +3,7 @@
     GET   /crm/duplicates/{entity}?page=             the pairs that look the same
     GET   /crm/duplicates/{entity}/compare?keep=&other=   the two, side by side
     POST  /crm/{entity}/{id}/merge                   merge ``other`` into ``id``
-    POST  /crm/change-history/{id}/undo              take a merge back
+    POST  /crm/merges/{change_id}/undo               take a merge back
 
 **The gates.** The CRM router runs the kill switch (404), ``feature:crm`` (403) and
 the access rule (403). Then ``flags.require_crm_merge`` gives 404 to an org off
@@ -66,6 +66,7 @@ from gateway.routes.crm.core import (
     _tenant_session,
     actor,
     assert_writable,
+    checked_uuid,
     current_tenant,
     from_jsonb,
     load_row,
@@ -704,13 +705,30 @@ async def _undo_merge(db: Any, user: Any, logged: Logged) -> None:
         said.append(f"{stayed:,} stayed because they changed since")
     if changed:
         said.append(f"these values stayed because they changed since: {', '.join(changed)}")
-    summary = (f"Undo of the merge into {quoted(held['title'])}: {', '.join(said)}. "
+    summary = (f"Undo of the merge with {quoted(held['title'])}: {', '.join(said)}. "
                + " ".join(back.said))
     await log_change(db, user, Change(
         AREA, change_log.CHANGE, summary, change_log.COMPANY, entry_id,
         before={"entity": entity.slug, "records": 1},
         after={"entity": entity.slug, "records": 2, "back": count, "stayed": stayed}),
         undoes=logged.id)
+
+
+@router.post("/merges/{change_id}/undo", response_model=change_log.UndoOut,
+             dependencies=recycle._ADMIN)
+async def undo_merge(
+    change_id: str, user: UserContext = Depends(get_current_user),
+) -> change_log.UndoOut:
+    """The Undo of the screen: the Undo of the Change history, for a merge only. Its
+    gate is the one of the Recycle bin, so a merge can go back after the flag is off."""
+    async with _tenant_session() as db:
+        area = (await db.execute(text(
+            "SELECT area FROM crm_change_log WHERE id = CAST(:id AS uuid) "
+            "AND organization_id = CAST(:o AS uuid)"),
+            {"id": checked_uuid(change_id, "change_id"), "o": _org()})).scalar()
+    if area != AREA:
+        raise _refuse(404, "no_change", "There is no such merge.")
+    return await change_log.undo_change(change_id, user)
 
 
 __all__ = ["AREA", "MOVES", "pairs"]

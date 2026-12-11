@@ -74,7 +74,7 @@ export function mergeTwo(
 /** Take a merge back. It gives the sentence that says what came back and what stayed. */
 export async function undoMerge(changeId: string): Promise<string> {
   const done = await call<{ change: { summary: string } }>(
-    `/change-history/${encodeURIComponent(changeId)}/undo`,
+    `/merges/${encodeURIComponent(changeId)}/undo`,
     { method: "POST" },
   );
   return done.change.summary;
