@@ -1911,8 +1911,10 @@ and it stays OWNER-GATE (`enforcement-flip`).
 
 `TEAM_CHATS_ORGS` opens Team chats for each listed org (`team_chats.md`,
 D271). On, the org keeps the messages of a work group, and a named person
-reads them. `*` lists every org, and the default is empty. TC-2a builds the
-store only, so the flag opens nothing yet.
+reads them. `*` lists every org, and the default is empty. Off, each route of
+`/team-chats` answers 404 before any other check. The sweep of the old
+messages reads no flag. TC-3a: a run of a listed org reads whether its chat
+read a team chat.
 
 Its one reader is `gateway.team_channels.flags.team_chats_allowed`. A reload
 applies a change. Any value other than empty is OWNER-ONLY (`work_plan.md` §6

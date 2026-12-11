@@ -140,8 +140,9 @@ def test_a_crm_read_is_evidence_and_a_crm_write_is_a_write() -> None:
     # CRM-M10 S10a (task 4943) added the five reads of the web forms, and
     # S10b (task 5352) the seven writes. CRM-M10-UX-4 (task 5014) added the
     # test submit of a form, a read.
-    # 8 + 1 + 2 + 2 + 5 + 6 + 6 + 3 + 3 + 8 + 7 + 5 + 5 + 5 + 5 + 7 + 1 = 79.
-    assert len(hints) == 79
+    # CRX-1b (task 2734) added the two writes of own modules.
+    # 8 + 1 + 2 + 2 + 5 + 6 + 6 + 3 + 3 + 8 + 7 + 5 + 5 + 5 + 5 + 7 + 1 + 2 = 81.
+    assert len(hints) == 81
     wrong = []
     for name, hint in sorted(hints.items()):
         want = "evidence" if "read_only=True" in hint else "write"

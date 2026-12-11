@@ -456,6 +456,48 @@ class TestTheFreeFilters:
         finally:
             _purge(a, tag)
 
+    async def test_an_inline_picture_keeps_the_free_skip(
+        self, promoted, app_engine, ready, monkeypatch,  # noqa: F811
+    ):
+        """Task 6040: an IMAP mail with an inline picture has a file now (the
+        part id ``i<n>``). A newsletter with one must still cost no model call.
+        An inline document keeps the read, and so does each attachment, as
+        before."""
+        p, tag = promoted, uuid.uuid4().hex[:8]
+        box = _box(p, p.org_a, tag)
+        model = Model(monkeypatch)
+        a = p.admin_engine
+        skip = {("banner.png", "image/png", "i3"), ("photo", "image/jpeg", "i12"),
+                ("fwd.eml", "message/rfc822", "i2"), ("pack.zip", "application/zip", "i4")}
+        read = {("quote.pdf", "application/pdf", "i5"), ("a.png", "image/png", "2"),
+                ("list.xlsx", "application/vnd.ms-excel", "1"),
+                ("pack.zip", "application/zip", None), ("fwd.eml", "message/rfc822", "0.1"),
+                ("b.zip", "application/zip", "invoice")}
+        mids = {f: _message(a, org=p.org_a, aid=box.aid, unsubscribe="https://u")
+                for f in skip | read}
+        with a.begin() as c:
+            for (name, mime, part), mid in mids.items():
+                c.execute(text(
+                    "INSERT INTO email_attachments (message_id, filename, mime_type, "
+                    "size_bytes, provider_part_id, organization_id) VALUES "
+                    "(CAST(:m AS uuid), :n, :t, 100, :p, CAST(:o AS uuid))"),
+                    {"m": mid, "n": name, "t": mime, "p": part, "o": p.org_a})
+
+        async def _no_text(*_a):
+            return None
+
+        monkeypatch.setattr(job, "_read_file", _no_text)
+        try:
+            async with _as_app(p, p.org_a):
+                async with job._tenant_session() as db:
+                    pending = await job.count_pending(db, box.aid)
+                stats = await job.extract_insights(box.aid)
+            assert (pending.skipped, pending.candidates, pending.files) == (4, 6, 1)
+            assert stats.skipped["unsubscribe"] == 4
+            assert {s["message_id"] for s in model.screens} == {mids[f] for f in read}
+        finally:
+            _purge(a, tag)
+
     async def test_a_new_mail_waits_for_the_rules(
         self, promoted, app_engine, ready, monkeypatch,  # noqa: F811
     ):

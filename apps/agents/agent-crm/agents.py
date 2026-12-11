@@ -7846,6 +7846,278 @@ async def crm_update_module_record(module: str, record_id: str, name: str | None
             + ". Nothing went to Zoho.")
 
 
+# ── The modules that a company makes (CRX-1b, task 2734) ─────────────────────
+
+#: The one sentence that says what a new module cannot undo. The card of
+#: ``crm_create_module`` says it. The dialog of the screen has the same
+#: sentence in ``lib/ownModules.ts`` (``NO_TAKING_AWAY``).
+MODULE_NO_TAKING_AWAY = "Stages and fields cannot be taken away later."
+
+#: The refusal of a company that is off ``CRM_MODULES_ORGS``. The route answers
+#: 404 and leaves ``modules`` out of ``GET /crm/mode``.
+_MODULES_OFF = (
+    "Modules of your own are not on for this organization, so the chat cannot "
+    "make one or add a record to one. Nothing was changed."
+)
+
+#: The refusal of a Mirror CRM (``mirror_mode_module``).
+_MODULES_MIRROR = (
+    "Your CRM shows a copy of Zoho, so it takes no module of your own. Move the "
+    "CRM here first. Nothing was changed."
+)
+
+_MODULE_WRITE_NOTE = branded(
+    "This writes to your CRM in Metorite. Change history keeps no Undo for it."
+)
+
+#: The words of a field type, as the screen says them.
+_MODULE_TYPE_WORDS: dict[str, str] = {
+    "text": "Text", "longText": "Long text", "number": "Number", "date": "Date",
+    "checkbox": "Yes or no", "email": "Email", "phone": "Phone", "url": "Web link",
+}
+
+#: The stages of a module that the chat gave none for (``own_modules.DEFAULT_STAGES``).
+_MODULE_DEFAULT_STAGES = ("New", "In progress", "Done")
+
+
+async def _modules_write_gate() -> str:
+    """The words that refuse a module write before its card, or "". One read
+    of ``GET /crm/mode``: Mirror mode, and the flag, which the route leaves
+    out of the answer when it is off."""
+    mode = await _get("/crm/mode")
+    mode = mode if isinstance(mode, dict) else {}
+    if mode.get("mode") == "mirror":
+        return _MODULES_MIRROR
+    if mode.get("modules") is not True:
+        return _MODULES_OFF
+    return ""
+
+
+def _module_write_refusal(refused: GatewayRefusal) -> str:
+    """The words of a refused module write. Nothing was changed in each case.
+    A refusal that the module routes do not make raises."""
+    said = f" The CRM said: {data(refused.detail)}." if refused.detail else ""
+    if refused.status == 404:
+        return _MODULES_OFF
+    if refused.status == 403:
+        return "Only a CRM admin can make a module. Nothing was changed."
+    if refused.status in (409, 422):
+        return f"Nothing was changed. The CRM refused it ({refused.status}).{said}"
+    raise refused
+
+
+def _module_field_asks(fields: Any) -> tuple[list[dict[str, str]], str]:
+    """The fields that the member asked for, as ``{label, type}``, or the words
+    of a refusal. A type that the screen does not offer goes to the route, which
+    names the types that it takes."""
+    if fields is None:
+        return [], ""
+    if not isinstance(fields, list):
+        return [], "fields is a list of {label, type}. Nothing was changed."
+    out: list[dict[str, str]] = []
+    for item in fields:
+        if isinstance(item, str):
+            item = {"label": item, "type": "text"}
+        if not isinstance(item, dict):
+            return [], "Each field is {label, type}. Nothing was changed."
+        label = " ".join(str(item.get("label") or "").split())
+        if not label:
+            return [], "Each field needs a label. Nothing was changed."
+        kind = str(item.get("type") or "text").strip() or "text"
+        if kind not in _MODULE_TYPE_WORDS:
+            return [], (f"{data(label)} has the type {data(kind)}, and a module takes none of "
+                        "that kind. Use one of: " + ", ".join(_MODULE_TYPE_WORDS)
+                        + ". Use text for a dropdown. Nothing was changed.")
+        out.append({"label": label, "type": kind})
+    return out, ""
+
+
+@_annotate_risk(destructive=True, idempotent=False, open_world=True)
+async def crm_create_module(
+    name: str,
+    fields: list[dict[str, Any]] | None = None,
+    stages: list[str] | None = None,
+) -> str:
+    """Make a list of the company's own in the CRM, with stages and fields, such
+    as "Event sign-ups" with "Company size" and "City". Only a CRM admin can,
+    and the person you act for approves it on a card first. A held chat does not
+    offer this tool.
+
+    ``name`` is the name of the module, at most 40 characters. ``stages`` is the
+    stage names in order. With none, the module has New, In progress and Done.
+    ``fields`` is a list of ``{"label", "type"}``. A type is text, longText,
+    number, date, checkbox, email, phone or url. Use text when a member asks for
+    a dropdown, because the choices of a dropdown cannot change later. Every
+    module has a name, a stage, an owner and a contact already, so do not list
+    those. Stages and fields cannot be taken away later: say so in your answer.
+    Then add records with crm_add_module_record."""
+    refusal = await _modules_write_gate()
+    if refusal:
+        return refusal
+    wanted = " ".join(str(name or "").split())
+    if not wanted:
+        return "A module needs a name. Ask what to call it. Nothing was changed."
+    asked, bad = _module_field_asks(fields)
+    if bad:
+        return bad
+    body: dict[str, Any] = {"name": wanted, "fields": asked}
+    if stages is not None:
+        body["stages"] = [" ".join(str(s).split()) for s in stages]
+    shown = body.get("stages") or list(_MODULE_DEFAULT_STAGES)
+    card: dict[str, Any] = {"field Module": data(wanted)}
+    for n, stage in enumerate(shown, start=1):
+        card[f"stage {n}"] = data(stage)
+    for item in asked:
+        card[f"field {item['label']}"] = _MODULE_TYPE_WORDS.get(item["type"], data(item["type"]))
+    card["what changes"] = (
+        f"The CRM keeps a new list called {data(wanted)}. {MODULE_NO_TAKING_AWAY}")
+    from acb_skills.ask_tools import request_confirmation
+
+    answer = await request_confirmation(
+        close_on_steer=True,
+        title=f"Make the module {data(wanted)}?",
+        detail=f"{data(wanted)} · {len(shown)} stages · {len(asked)} fields",
+        context=await _held_fields_block(card, note=_MODULE_WRITE_NOTE),
+    )
+    if not answer:
+        return _not_written(answer, unchanged=f"The module {data(wanted)} was not made.")
+    try:
+        made = await _post("/crm/modules", body)
+    except GatewayRefusal as refused:
+        return _module_write_refusal(refused)
+    made = made if isinstance(made, dict) else {}
+    return (f"Made the module {data(made.get('label') or wanted)} (id={made.get('api_name')}) "
+            f"with the stages {', '.join(data(s) for s in made.get('stages') or shown)}. "
+            f"{MODULE_NO_TAKING_AWAY} It shows in the CRM rail under More modules.")
+
+
+async def _module_contact_name(contact_id: str) -> tuple[str, str]:
+    """The name of the contact for a card, or the words that refuse a contact that is
+    not in the CRM. A card that shows an id tells a person nothing."""
+    record = _record_uuid(contact_id)
+    try:
+        row = await _get(f"/crm/contacts/{record}")
+    except GatewayRefusal as refused:
+        if refused.status == 404:
+            return "", "This contact is not in your CRM. Nothing was changed."
+        raise
+    return _row_title("contacts", row if isinstance(row, dict) else {}), ""
+
+
+async def _own_module(wanted: str) -> tuple[dict[str, Any] | None, str]:
+    """The one module of the company called *wanted* (its label or its id), or
+    the words of a refusal. An imported module is not one."""
+    rows = [m for m in (await _get("/crm/modules") or []) if isinstance(m, dict)]
+    mine = [m for m in rows if m.get("own") is True]
+    key = " ".join(str(wanted or "").split()).casefold()
+    found = [m for m in mine if key in (str(m.get("api_name") or "").casefold(),
+                                        " ".join(str(m.get("label") or "").split()).casefold())]
+    if len(found) == 1:
+        return found[0], ""
+    if found:
+        return None, f"{data(wanted)} names more than one module. Nothing was changed."
+    if any(" ".join(str(m.get("label") or "").split()).casefold() == key for m in rows):
+        return None, (f"{data(wanted)} is a module that comes from Zoho. It takes no new record "
+                      "here. Nothing was changed.")
+    names = ", ".join(data(m.get("label")) for m in mine) or "none yet"
+    return None, (f"Your CRM has no module of its own called {data(wanted)}. "
+                  f"Its own modules: {names}. Nothing was changed.")
+
+
+@_annotate_risk(destructive=True, idempotent=False, open_world=True)
+async def crm_add_module_record(
+    module: str,
+    name: str,
+    stage: str = "",
+    fields: dict[str, Any] | None = None,
+    owner_email: str = "",
+    contact_id: str = "",
+) -> str:
+    """Add one record to a module that the company made, such as "Asha" to
+    "Event sign-ups". The person you act for approves it on a card first. A
+    held chat does not offer this tool.
+
+    ``module`` is the name of the module, or its id, from crm_list_modules.
+    ``name`` is the name of the record. ``stage`` is one of the stages of the
+    module. With none, the record starts at the first stage. ``fields`` maps a
+    field of the module (its label) to its value. ``owner_email`` is a member,
+    and with none the record has no owner. ``contact_id`` links a contact from
+    crm_list_records. An imported Zoho module takes no record here."""
+    refusal = await _modules_write_gate()
+    if refusal:
+        return refusal
+    found, why = await _own_module(module)
+    if found is None:
+        return why
+    slug = _module_name(str(found.get("api_name")))
+    title = " ".join(str(name or "").split())
+    if not title:
+        return "A record needs a name. Nothing was changed."
+    page = await _get(f"/crm/modules/{slug}/records", {"page_size": 1})
+    defs = [d for d in (page.get("field_defs") if isinstance(page, dict) else None) or []
+            if isinstance(d, dict)]
+    body_fields: dict[str, Any] = {}
+    lines: dict[str, Any] = {}
+    if fields is not None and not isinstance(fields, dict):
+        return "fields maps a field to its value. Nothing was changed."
+    given = dict(fields or {})
+    if stage:
+        given["Stage"] = stage
+    for wanted, value in given.items():
+        field, bad = _module_field(defs, str(wanted))
+        if field is None:
+            return bad
+        key = str(field.get("key"))
+        if key == "stage":
+            options = [str(o) for o in field.get("options") or []]
+            match = [o for o in options if o.casefold() == str(value).strip().casefold()]
+            if not match:
+                return (f"The module has no stage {data(value)}. Its stages: "
+                        f"{', '.join(data(o) for o in options)}. Nothing was changed.")
+            value = match[0]
+        shown = _shown(value)
+        if key == "contact":
+            value = {"id": _record_uuid(str(value))}
+            shown, bad = await _module_contact_name(value["id"])
+            if bad:
+                return bad
+        body_fields[key] = value
+        label = " ".join(str(field.get("label") or key).split())
+        lines[f"field {label}"] = data(shown)
+    body: dict[str, Any] = {"name": title, "fields": body_fields}
+    if owner_email.strip():
+        body["owner_email"] = owner_email.strip()
+        lines["owner_email"] = data(owner_email.strip())
+    if contact_id.strip() and "contact" not in body_fields:
+        body_fields["contact"] = {"id": _record_uuid(contact_id)}
+        name_of, bad = await _module_contact_name(body_fields["contact"]["id"])
+        if bad:
+            return bad
+        lines["contact"] = data(name_of)
+    noun = str(found.get("label") or slug)
+    card: dict[str, Any] = {"field Module": data(noun), "name": data(title), **lines,
+                            "what changes": f"The CRM keeps a new record in {data(noun)}."}
+    from acb_skills.ask_tools import request_confirmation
+
+    answer = await request_confirmation(
+        close_on_steer=True,
+        title=f"Add {data(title)} to {data(noun)}?",
+        detail=f"{data(title)} · {data(noun)}",
+        context=await _held_fields_block(card, note=_MODULE_WRITE_NOTE),
+    )
+    if not answer:
+        return _not_written(answer, unchanged=f"{data(title)} was not added to {data(noun)}.")
+    try:
+        made = await _post(f"/crm/modules/{slug}/records", body)
+    except GatewayRefusal as refused:
+        return _module_write_refusal(refused)
+    row = (made.get("record") if isinstance(made, dict) else None) or {}
+    stage_now = (row.get("fields") or {}).get("stage") if isinstance(row, dict) else None
+    return (f"Added {data(title)} to {data(noun)}"
+            + (f", at the stage {data(stage_now)}" if stage_now else "")
+            + f" (record id={row.get('id')}).")
+
+
 async def _deal_people(deal_id: str) -> tuple[str, list[dict[str, Any]]]:
     """The name of the deal, and its contact links as the server reads them."""
     record = _record_uuid(deal_id)
@@ -9547,7 +9819,7 @@ _FORM_CODE_WORDS: dict[str, str] = {
     "picture_busy": "Other pictures are being read now. Try again in a moment.",
     "pictures_full": (
         "The company holds 100 pictures, the most that it can. Take a picture out of a form "
-        "that nobody uses, and save that form. A picture that no form uses makes room one hour "
+        "that nobody uses, and save that form. A picture that no form uses makes room 12 hours "
         "after it was added."),
     "unknown_picture": "A picture of this page is gone. Ask the member to attach it again.",
     "mail_off": "The thank-you mail is off for this company. Ask the owner of the company.",
@@ -9765,30 +10037,37 @@ def _is_uuid(value: Any) -> bool:
         return False
 
 
-async def _landing_files(landing: Any) -> tuple[dict[str, bytes], str]:
-    """The bytes of each file that a picture of *landing* names, or the words
-    that refuse it (WF-4 LP-3). The files are the ones that the member attached
-    to this chat, read with the member's own rights
-    (``attachment_tools.read_attachment_bytes``). It reads before the card, so
-    no card shows for a file that is not there. Nothing is sent yet."""
+async def _landing_files(landing: Any) -> tuple[Any, dict[str, bytes], str]:
+    """``(the page, the bytes of each file, "")``, or the words that refuse it
+    (WF-4 LP-3). The files are the ones that the member attached to this chat,
+    read with the member's own rights (``attachment_tools.read_attachment_bytes``).
+    The page that comes back names each file as the reader found it, and not as
+    the model wrote it: "our-printer.jpg/passport.jpg" reads ``passport.jpg``, so
+    a card must say ``passport.jpg``. It reads before the card, so no card shows
+    for a file that is not there. Nothing is sent yet."""
     names = [str(p["file"]) for p in _landing_parts(landing)
              if p.get("kind") == "picture" and p.get("file")]
     if not names:
-        return {}, ""
+        return landing, {}, ""
     from acb_skills.attachment_tools import read_attachment_bytes
 
+    found: dict[str, str] = {}
     out: dict[str, bytes] = {}
     for name in dict.fromkeys(names):
         got = await read_attachment_bytes(name)
         if isinstance(got, str):
-            return {}, f"Nothing was changed. {got}"
-        content = got[1]
+            return landing, {}, f"Nothing was changed. {got}"
+        real, content = got
         if len(content) > _PICTURE_BYTES:
-            return {}, f"Nothing was changed. {_FORM_CODE_WORDS['picture_too_large']}"
+            return landing, {}, f"Nothing was changed. {_FORM_CODE_WORDS['picture_too_large']}"
         if not content.startswith(_PICTURE_MAGIC):
-            return {}, f"Nothing was changed. {_FORM_CODE_WORDS['picture_invalid']}"
-        out[name] = content
-    return out, ""
+            return landing, {}, f"Nothing was changed. {_FORM_CODE_WORDS['picture_invalid']}"
+        found[name] = real
+        out[real] = content
+    parts = [{**p, "file": found[str(p["file"])]}
+             if isinstance(p, dict) and p.get("kind") == "picture" and p.get("file") else p
+             for p in landing["parts"]]
+    return {**landing, "parts": parts}, out, ""
 
 
 async def _landing_upload(landing: Any, files: dict[str, bytes]) -> Any:
@@ -10573,7 +10852,7 @@ async def crm_create_form(
     refusal = await _forms_write_gate(landing) or _form_required_refusal(fields)
     if refusal:
         return refusal
-    files, refusal = await _landing_files(landing)
+    landing, files, refusal = await _landing_files(landing)
     if refusal:
         return refusal
     body: dict[str, Any] = {"name": name, "target": target, "fields": fields,
@@ -10689,11 +10968,12 @@ async def crm_update_form(form: str, changes: dict[str, Any]) -> str:
     refusal = _form_required_refusal(sent.get("fields"))
     if refusal:
         return refusal
-    files, refusal = await _landing_files(sent.get("landing"))
+    page_given, files, refusal = await _landing_files(sent.get("landing"))
     if refusal:
         return refusal
+    if files:
+        sent["landing"] = page_given
     changed = ", ".join(_FORM_KEY_WORDS[k].lower() for k in sent)
-    page_given = sent.get("landing")
     before = _form_draft_change(row, sent)
     # WF-6a: a draft in a clear chat needs no card, except for the lines of
     # *asks*. Then the card shows those lines only, and it names each key that
@@ -11211,6 +11491,10 @@ _TOOLS = [
     # CRM-M10-UX-4 (task 5014): the test submit of a form. It writes nothing,
     # so it is a read, and a held chat keeps it.
     crm_test_form,
+    # CRX-1b (task 2734): the modules that a company makes. Two writes on one
+    # card each. A held chat drops both (no owner decision keeps them).
+    crm_create_module,
+    crm_add_module_record,
     # CRM-C7: the shared read tools (records, fields, pipelines, contacts,
     # owners, reports, totals, stage dwell and the mirrored modules).
     *CRM_TOOLS,
