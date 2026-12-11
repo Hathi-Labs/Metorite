@@ -227,4 +227,22 @@ export const GENERATED_JOBS: readonly ShellJob[] = [
     href: "/approvals",
     icon: "ShieldCheck",
   },
+  {
+    // TC-4 (team_chats.md section 8). Opens the Add a group form of Team chats, and it saves nothing. The page opens no form for a member who cannot manage, so the job is no admin job: the pane is not adminOnly, and test_shell_intent holds the two equal. The pane is preview, so the bar offers the job only where the pane shows.
+    id: "add-group",
+    label: "Add a group",
+    words: ["group", "groups", "chats", "team-chats", "add", "new"],
+    app: "/team-chats",
+    href: "/team-chats?do=add-group",
+    icon: "Plus",
+  },
+  {
+    // TC-4 (team_chats.md section 8). Opens the assistant composer with a start text, and it sends nothing. The text names no real group. The pane is preview, so the bar offers the job only where the pane shows.
+    id: "ask-group",
+    label: "Ask about a group",
+    words: ["group", "groups", "chats", "team-chats", "happened", "summary", "ask"],
+    app: "/team-chats",
+    href: "/team-chats?do=ask-group",
+    icon: "MessagesSquare",
+  },
 ];
