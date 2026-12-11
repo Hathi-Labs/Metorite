@@ -248,7 +248,12 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
     async def _audit_bound(**kw: Any) -> None:
         w.audits.append({**kw, "open": w.open})
 
+    async def _runs(db: Any, owned: Any) -> Any:
+        # STU-RUN-2: the published version of this package equals its draft.
+        return owned
+
     monkeypatch.setattr(files, "_tenant_session", _session)
+    monkeypatch.setattr(files, "live_package", _runs)
     monkeypatch.setattr(files, "reach_package", _reach)
     monkeypatch.setattr(files.objects_store, "get_object_by_name", _get_object)
     monkeypatch.setattr(files.objects_store, "lock_package", _lock)

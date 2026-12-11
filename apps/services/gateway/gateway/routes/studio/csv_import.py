@@ -81,6 +81,7 @@ from gateway.routes.studio.actions import NOT_FOUND, router
 from gateway.routes.studio.invoke import _is_direct
 from gateway.studio import batch_store, objects_store, packages_store
 from gateway.studio import csv_import as planner
+from gateway.studio.reach import live_package
 
 __all__ = ["MAX_BODY_BYTES", "router"]
 
@@ -190,15 +191,18 @@ async def _owned_object(
     db: Any, user: UserContext, pid: str, name: str, *, write: bool = False
 ) -> objects_store.StudioObject:
     """The object, for the owner of the package. Anyone else, and an object
-    that the package does not hold, is 404. For a *write*, the manifest must
-    declare the create of the object, as the door requires (403)."""
+    that the package does not hold, is 404. For a *write*, the PUBLISHED
+    manifest must declare the create of the object, as the door requires
+    (403, STU-RUN-2, ``reach.live_package``). A create of the draft only, and
+    an app with no published version, import nothing."""
     package = await packages_store.get_package(db, user.email, pid)
     if package is None:
         raise _not_found()
     obj = await objects_store.get_object_by_name(db, name, package_id=pid)
     if obj is None:
         raise _not_found()
-    if write and not _declares_create(package.manifest, name):
+    live = await live_package(db, package) if write else None
+    if write and (live is None or not _declares_create(live.manifest, name)):
         raise HTTPException(
             status_code=403,
             detail={
