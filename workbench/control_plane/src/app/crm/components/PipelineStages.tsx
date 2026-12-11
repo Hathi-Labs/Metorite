@@ -148,6 +148,15 @@ function StagesOf({
               setDragging(null);
               if (from !== null) move(from, index);
             }}
+            // The move with the keyboard (M6): Alt and an arrow, from a button
+            // of the row. The arrow buttons of the row do the same.
+            aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
+            onKeyDown={(e) => {
+              if (!e.altKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
+              e.preventDefault();
+              const to = index + (e.key === "ArrowUp" ? -1 : 1);
+              if (to >= 0 && to < rows.length) move(index, to);
+            }}
             className="border-b border-border/60 last:border-b-0"
           >
             <StageRow
