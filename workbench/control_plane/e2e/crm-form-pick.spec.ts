@@ -29,7 +29,7 @@ const WORST = `<!doctype html><html><head><meta http-equiv="refresh" content="1;
 
 type Win = { __ran?: number };
 
-async function open(page: Page, html: string | null, search = "", over: { status?: number; id?: string } = {}) {
+async function open(page: Page, html: string | null, search = "", over: { status?: number; id?: string; studio?: boolean } = {}) {
   const stub = createFormsStub();
   const asked: string[] = [];
   let n = 0;
@@ -42,7 +42,7 @@ async function open(page: Page, html: string | null, search = "", over: { status
     const p = url.pathname.replace(/^\/api\//, "");
     const json = (body: unknown) => route.fulfill({ json: body as object });
     if (p === "auth/me") return json({ authenticated: true, email: "you@example.com", name: "Asha Rao", is_admin: true, features: ["crm", "chat"], permissions: [], capabilities: ["admin:access:manage"], roles: ["owner"], organization: { id: "org1", slug: "acme", display_name: "Acme Works" } });
-    if (p === "crm/mode") return json({ mode: "native", forms: true, form_studio: true, form_landing: true, labels: {}, entities: {} });
+    if (p === "crm/mode") return json({ mode: "native", forms: true, form_studio: over.studio ?? true, form_landing: true, labels: {}, entities: {} });
     if (p === "crm/settings") return json({ mode: "native", access: "everyone" });
     if (p === "crm/connection") return json({ connected: false, mode: "native", scopes: [] });
     // Each answer is a new page, as the one of the server is after an edit.
@@ -260,6 +260,109 @@ test("a question that is gone, and another step, end the pick", async ({ page })
   await page.getByRole("tab", { name: "Answers" }).click();
   await page.getByRole("tab", { name: "Design" }).click();
   await expect(open_).toHaveCount(0);
+});
+
+test("the layer comes with a page that never ends its load, with no other event", async ({ page }) => {
+  test.setTimeout(120_000);
+  await wide(page);
+  await page.route("**/x", () => {});
+  // The width of the box comes once, and before the page is in the frame. So only the page itself can bring the layer.
+  await page.addInitScript(() => {
+    window.ResizeObserver = class {
+      constructor(private cb: ResizeObserverCallback) {}
+      observe(el: Element) {
+        queueMicrotask(() => this.cb([{ target: el, contentRect: el.getBoundingClientRect() } as ResizeObserverEntry], this));
+      }
+      unobserve() {}
+      disconnect() {}
+    };
+  });
+  await open(page, worst().replace(/<meta[^>]*refresh[^>]*>/, ""));
+  await expect(page.locator("[data-forms-layer]")).toBeVisible({ timeout: 10_000 });
+  const label = (await frame(page).locator(`label[for="f_${key}"]`).boundingBox())!;
+  await page.mouse.click(label.x + 5, label.y + 5);
+  await expect(page.locator("[data-forms-pick]")).toHaveAttribute("data-forms-pick", "question");
+});
+
+test("a new right of the frame makes a new frame, and Design picks again after Answers", async ({ page }) => {
+  test.setTimeout(120_000);
+  await wide(page);
+  await open(page, worst().replace(/<meta[^>]*refresh[^>]*>/, ""));
+  const el = page.locator('iframe[title="Form preview"]');
+  const layer = page.locator("[data-forms-layer]");
+  await expect(layer).toBeVisible();
+  await el.evaluate((f) => f.setAttribute("data-old", ""));
+  await page.getByRole("tab", { name: "Answers" }).click();
+  await expect(el).toHaveAttribute("sandbox", "");
+  await expect(el).not.toHaveAttribute("data-old");
+  await expect(layer).toHaveCount(0);
+  // With no right, the app cannot read the page.
+  expect(await el.evaluate((f) => (f as HTMLIFrameElement).contentDocument)).toBeNull();
+  await page.getByRole("tab", { name: "Design" }).click();
+  await expect(el).toHaveAttribute("sandbox", "allow-same-origin");
+  await expect(layer).toBeVisible();
+  const label = (await frame(page).locator(`label[for="f_${key}"]`).boundingBox())!;
+  await page.mouse.click(label.x + 5, label.y + 5);
+  await expect(page.locator("[data-forms-pick]")).toHaveAttribute("data-forms-pick", "question");
+});
+
+test("the mouse shows a dashed outline on the part under it, and takes it along", async ({ page }) => {
+  test.setTimeout(120_000);
+  await wide(page);
+  await open(page, worst().replace(/<meta[^>]*refresh[^>]*>/, ""));
+  await expect(page.locator("[data-forms-layer]")).toBeVisible();
+  await page.waitForTimeout(1500);
+  const over = page.locator("[data-forms-over]");
+  for (const at of ["h1", ".notice"]) {
+    const part = (await frame(page).locator(at).boundingBox())!;
+    await page.mouse.move(part.x + 5, part.y + part.height / 2);
+    await expect(over).toHaveCSS("border-top-style", "dashed");
+    const mark = (await over.boundingBox())!;
+    expect(Math.abs(mark.x + 5 - part.x)).toBeLessThan(1.5);
+    expect(Math.abs(mark.y + 5 - part.y)).toBeLessThan(1.5);
+    expect(Math.abs(mark.width - 10 - part.width)).toBeLessThan(1.5);
+  }
+  await page.mouse.move(5, 5);
+  await expect(over).toHaveCount(0);
+});
+
+for (const [width, studio] of [[1600, false], [390, false], [320, false], [1600, true], [390, true], [320, true]] as const) {
+  test(`the Phone page stands in the middle at ${width} px, with the steps ${studio ? "on" : "off"}`, async ({ page }) => {
+    test.setTimeout(120_000);
+    await page.setViewportSize({ width, height: 844 });
+    await open(page, worst(), "", { studio });
+    if (width < 768) await page.getByRole("tab", { name: "Preview", exact: true }).click();
+    await page.getByRole("tab", { name: "Phone", exact: true }).click();
+    const el = page.locator('iframe[title="Form preview"]');
+    if (!studio) await expect(el).toHaveAttribute("sandbox", "");
+    await expect
+      .poll(() =>
+        el.evaluate((f) => {
+          const a = f.getBoundingClientRect();
+          const b = f.parentElement!.getBoundingClientRect();
+          return a.width > 0 && a.left >= b.left - 1 && a.right <= b.right + 1 ? Math.abs(a.left + a.right - b.left - b.right) / 2 : 999;
+        }),
+      )
+      .toBeLessThan(1);
+  });
+}
+
+test("a question that the chat removes takes no focus from the chat", async ({ page }) => {
+  test.setTimeout(120_000);
+  await wide(page);
+  await open(page, worst());
+  await page.getByRole("button", { name: "Add question" }).click();
+  await expect(page.locator("[data-forms-pick]")).toHaveCount(1);
+  // A box outside the editor, as the one of the chat, has the focus while the question goes.
+  await page.evaluate(() => {
+    const chat = document.body.appendChild(document.createElement("input"));
+    chat.id = "chat-box";
+    chat.focus();
+    [...document.querySelectorAll("button")].find((b) => b.textContent === "Discard")!.click();
+  });
+  await expect(page.locator("[data-forms-pick]")).toHaveCount(0);
+  await page.waitForTimeout(300);
+  await expect(page.locator("#chat-box")).toBeFocused();
 });
 
 for (const width of [1600, 390]) {

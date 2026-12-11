@@ -274,7 +274,11 @@ export default function FormEditor({
   // A picked question that is gone ends the pick, so a new question with its key does not open by itself.
   const dead = pick !== null && step === "edit" && at === null;
   useEffect(() => {
-    if (dead) unpick();
+    if (!dead) return;
+    // The chat can take a question away while the member types there. Then the focus stays where it is.
+    const el = document.activeElement;
+    if (!el || el === document.body || root.current?.contains(el)) unpick();
+    else setPick(null);
   }, [dead, unpick]);
   const picked = at !== null;
   useEffect(() => {
@@ -304,9 +308,17 @@ export default function FormEditor({
   const privacyStep = studio ? PRIVACY_STEP : "edit";
   useEffect(() => {
     if (!contactAsk || step !== privacyStep) return;
-    const input = document.getElementById(`${uid}-privacy`);
-    input?.scrollIntoView({ block: "center" });
-    input?.focus({ preventScroll: true });
+    // The question of the publish may still be closing. WebKit gives its focus back late, so wait until it is gone.
+    let frame = requestAnimationFrame(function point() {
+      if (document.querySelector('[aria-modal="true"]')) {
+        frame = requestAnimationFrame(point);
+        return;
+      }
+      const input = document.getElementById(`${uid}-privacy`);
+      input?.scrollIntoView({ block: "center" });
+      input?.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(frame);
   }, [contactAsk, step, privacyStep, uid]);
   // A publish from the list opens the editor on Design. The field is on another step, so go there once.
   useEffect(() => {

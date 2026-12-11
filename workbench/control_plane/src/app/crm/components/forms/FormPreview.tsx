@@ -31,6 +31,10 @@ export const LOCAL_PREVIEW_NOTE =
   "The page did not load, so this is a simple drawing of it. It may look different. Your next change tries again.";
 export const PREVIEW_LOADING = "Loading the preview";
 export const PICK_HINT = "Click a part of the page to change it.";
+/** The layer is for a pointer. The list of the questions is the way of the keyboard. */
+export const PICK_LABEL = "Picture of the page. Use the list of questions to change it.";
+/** How often the app looks for a new document in the frame, in ms. The app may not listen in it. */
+const LOOK_MS = 200;
 /** The height of the frame, in CSS pixels of the app. */
 const FRAME_HEIGHT = 560;
 
@@ -184,7 +188,8 @@ function PickMarks({ frame, box, room, scale, pick }: { frame: React.RefObject<H
     const doc = f?.contentDocument;
     const win = f?.contentWindow;
     const b = box.current;
-    if (!f || !doc?.documentElement || !win || !b || !f.offsetWidth) return null;
+    // The empty document that a new frame starts with has no children in its body.
+    if (!f || !doc || doc.readyState === "loading" || !doc.body?.childElementCount || !win || !b || !f.offsetWidth) return null;
     const outer = f.getBoundingClientRect();
     const base = b.getBoundingClientRect();
     return { doc, win, outer, by: outer.width / f.offsetWidth, left: outer.left - base.left + b.scrollLeft, top: outer.top - base.top + b.scrollTop };
@@ -210,8 +215,9 @@ function PickMarks({ frame, box, room, scale, pick }: { frame: React.RefObject<H
   /** Put the page at the place of the layer. */
   const followNow = () => {
     const at = look();
-    if (!at || !layer.current) return;
-    at.win.scrollTo({ top: layer.current.scrollTop / at.by, behavior: "instant" });
+    if (!at) return;
+    // The first time there is no layer yet. `drawNow` makes it.
+    if (layer.current) at.win.scrollTo({ top: layer.current.scrollTop / at.by, behavior: "instant" });
     drawNow();
   };
   const draw = useEffectEvent(drawNow);
@@ -235,14 +241,22 @@ function PickMarks({ frame, box, room, scale, pick }: { frame: React.RefObject<H
   useEffect(() => {
     const f = frame.current;
     if (!f) return;
+    let seen: Document | null = null;
     const start = () => {
+      seen = f.contentDocument;
       hovered.current = null;
       follow();
     };
     f.addEventListener("load", start);
-    // The load may be over before this effect runs.
-    if (f.contentDocument?.readyState === "complete" && f.contentDocument.body?.childElementCount) start();
-    return () => f.removeEventListener("load", start);
+    // A page with a slow picture shows long before its load, or its load may be over already. So look for it too.
+    const watch = setInterval(() => {
+      const doc = f.contentDocument;
+      if (doc && doc !== seen && doc.readyState !== "loading" && doc.body?.childElementCount) start();
+    }, LOOK_MS);
+    return () => {
+      f.removeEventListener("load", start);
+      clearInterval(watch);
+    };
   }, [frame]);
 
   useEffect(() => {
@@ -269,7 +283,7 @@ function PickMarks({ frame, box, room, scale, pick }: { frame: React.RefObject<H
         <div
           ref={layer}
           role="group"
-          aria-label={PICK_HINT}
+          aria-label={PICK_LABEL}
           tabIndex={0}
           data-forms-layer=""
           className="absolute top-0 cursor-pointer overflow-x-hidden overflow-y-auto"
