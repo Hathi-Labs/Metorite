@@ -1217,7 +1217,7 @@ answer for 68 files. The worker of `main` crashed on the other one.
 | `munmap`, `brk`, `mremap` | any argument | memory | They act on the child alone, under `RLIMIT_AS`. |
 | `madvise` | `DONTNEED`, `FREE`, `HUGEPAGE` | `malloc` and numpy | Each is a hint. The others are refused. |
 | `futex` | the wait and wake forms | the lock of a C++ static | The requeue and priority forms had privilege bugs, and they are refused. |
-| `clock_gettime` | any argument | the soft deadline, on a box whose clock asks the kernel (reasoned) | It reads a clock. |
+| `clock_gettime` | clocks 0 and 1 | the soft deadline, on a box whose clock asks the kernel (reasoned). A count of the calls to the C library saw these two only. | It reads the time. A negative clock, which names another process, is refused. |
 | `exit`, `exit_group` | any argument | the end | They end the child. |
 
 **The dangerous calls, and why each one is out.**
@@ -1276,12 +1276,41 @@ opens no customer file, no database and no network:
 
 `.venv/bin/python scripts/ocr_confine_probe.py`
 
-The last line must be `PASS`. It proves that the three pages read, that the child
-has one thread and two filters, and that 23 dangerous calls are refused.
+The last line must be `PASS`. It proves that the three pages read in 20 s or less,
+that the child has one thread and two filters, and that 23 dangerous calls are
+refused. It also proves the OOM score of the child and the `OOMPolicy` of the
+gateway. It prints the memory peak.
+
+**An out-of-memory kill (2026-12-11, stacked on C3).** The unit `acb-gateway`
+owns each confined child: the OCR reader, the web reader, the image reader and
+the API document reader. The orchestrator runs in the gateway process, so its
+tools start their children there too. No other unit starts one.
+
+1. **The kill of a child stopped the gateway.** The default of systemd is
+   `OOMPolicy=stop`. It ends the unit when the kernel kills any process of it.
+   So one large scan could stop every organization. The drop-in
+   `acb-gateway.service.d/60-memory.conf` sets `OOMPolicy=continue`. On systemd
+   255, the version of the box, a test unit failed with `stop` and stayed active
+   with `continue`.
+2. **The kernel could pick the gateway.** The OCR child now writes 1000 to its
+   own `oom_score_adj` before Landlock (`child_confine.oom_first`). With no
+   score, the test killed the parent in one run. The other children do not call
+   it yet.
+3. **The alert of the watchdog.** With `continue`, systemd never gives
+   `Result=oom-kill`. So the watchdog also reads the line "killed by the OOM
+   killer". It only alerts.
+
+**Open: the restart of the watchdog.** The OOM score does not change it. Under
+10 % of free memory, `health-watchdog.sh` restarts the largest unit over 20 % of
+RAM. Two OCR children can put the gateway there for up to 30 s. The gateway held
+986 MB in December, and a child peaks at 300 to 500 MB. A read of the memory
+again after 35 s, before the restart, removes that case. It is a task of its own.
 
 **Fence.** `tests/unit/test_attachment_ocr_allow_list.py` (R7). It fails when a
 call joins the list, when `main` reads the file before the list, when a parse
-opens a file, and when the deny list of the other children changes.
+opens a file, and when the deny list of the other children changes. It also
+fails when an OCR refusal has no next step. `test_unit_hardening.py` holds the
+`OOMPolicy`, and `test_bh2_strict_check.py` holds the alert.
 
 **Verify.** `timeout 900 uv run pytest tests/unit/test_attachment_ocr_allow_list.py tests/unit/test_attachment_ocr.py tests/unit/test_web_reader_confine.py -n 2 -q`
 
