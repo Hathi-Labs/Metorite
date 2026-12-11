@@ -184,7 +184,8 @@ def _mail_invite(raw: bytes) -> MailInvite | None:
     if data is None:
         return None
     try:
-        found = message_from_bytes(raw).get_all("Authentication-Results") or []
+        mail = message_from_bytes(raw, policy=MAIL_COMPAT32)
+        found = mail.get_all("Authentication-Results") or []
     except (RecursionError, ValueError, TypeError, LookupError):
         found = []
     return MailInvite(data, first_header([str(v) for v in found]))

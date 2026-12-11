@@ -69,7 +69,7 @@ from ..addresses import (
     raw_header_values,
     reply_addresses,
 )
-from ..mail_policy import MAIL_POLICY
+from ..mail_policy import parse_mail
 from .base import (
     Attachment,
     BaseEmailProvider,
@@ -1686,8 +1686,7 @@ def _file_parts(parsed: Any) -> list[_FilePart]:
 def _parse_as_import(raw: bytes) -> Any:
     """The mail as the import parses it, from text with each bad byte
     replaced. So a name and a size compare equal with the stored ones."""
-    return email_lib.message_from_string(
-        raw.decode("utf-8", errors="replace"), policy=MAIL_POLICY)
+    return parse_mail(raw.decode("utf-8", errors="replace"))
 
 
 def _one_file(
@@ -1723,8 +1722,7 @@ def _files_of_mail(
     size. So the bytes then come from a second parse, of the bytes."""
     exact: list[Any] | None = None
     if not raw.isascii():
-        exact = list(email_lib.message_from_bytes(
-            raw, policy=MAIL_POLICY).walk())
+        exact = list(parse_mail(raw).walk())
         # The two parses split the mail on the same lines. If not, refuse.
         if len(exact) != sum(1 for _ in parsed.walk()):
             return [ProviderFileRefused("mismatch", _FILE_NOT_FOUND) for _ in wanted]
@@ -2034,10 +2032,7 @@ def _parse_imap_raw_message(
     raw: str, uid: str, flags: list[str], internaldate: str
 ) -> EmailMessage | None:
     """Parse raw RFC 2822 message text into our normalized EmailMessage."""
-    try:
-        parsed = email_lib.message_from_string(raw, policy=MAIL_POLICY)
-    except Exception:
-        return None
+    parsed = parse_mail(raw)
 
     # Headers
     subject = _decode_imap_header(str(parsed.get("Subject", "(no subject)")))

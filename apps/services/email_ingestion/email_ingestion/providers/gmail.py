@@ -36,7 +36,7 @@ from acb_common.invite import SIZE_MAX as INVITE_SIZE_MAX
 from acb_common.linear_text import decode
 
 from ..addresses import NO_SENDER, parse_address_list, parse_sender, reply_addresses
-from ..mail_policy import HEADER_MAX_CHARS
+from ..mail_policy import MAIL_COMPAT32
 from ..persist import MAX_BODY_HTML_BYTES, MAX_BODY_TEXT_BYTES
 from ..sender_auth import first_header
 from .app_credentials import OAuthApp, token_fields
@@ -227,9 +227,12 @@ def _gmail_part_charset(part: dict) -> str:
     """The ``charset`` of the ``Content-Type`` of a part, else UTF-8."""
     content_type = _gmail_part_header(part, "Content-Type")
     if content_type:
-        holder = Message()
-        holder["Content-Type"] = content_type[:HEADER_MAX_CHARS]
-        charset = holder.get_content_charset()
+        holder = Message(policy=MAIL_COMPAT32)
+        holder["Content-Type"] = content_type
+        try:
+            charset = holder.get_content_charset()
+        except Exception:  # a parameter of RFC 2231 that does not parse
+            charset = None
         if charset:
             return charset
     return "utf-8"

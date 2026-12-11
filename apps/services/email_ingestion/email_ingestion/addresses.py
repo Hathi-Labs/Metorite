@@ -190,7 +190,7 @@ def parse_address_list(raw: Any) -> list[EmailAddress]:
         text = header_text(raw)
         if not text.strip() or len(text) > LIST_MAX_CHARS:
             return []
-        if len(text) > GROUP_MAX_CHARS and ":" in (_outside_quotes(text) or ":"):
+        if len(text) > GROUP_MAX_CHARS and ":" in (_outside_quotes(text) or text):
             return []
         out: list[EmailAddress] = []
         for name, addr in _pairs(text) or []:

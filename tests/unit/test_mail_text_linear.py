@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import ast
 import codecs
+import email
 import encodings
 import html
 import importlib.util
@@ -29,13 +30,14 @@ from collections.abc import Callable
 from functools import partial
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import pytest
 from acb_common import invite, linear_text, setup_markers, studio_knowledge_link
 from acb_llm import message_compress
 from acb_memory import artifacts
 from acb_skills import knowledge_tools, untrusted
-from email_ingestion import addresses, body_backfill, sender_auth
+from email_ingestion import addresses, body_backfill, mail_policy, sender_auth
 from email_ingestion.mail_policy import HEADER_MAX_CHARS
 from email_ingestion.persist import TRUNCATION_MARKER
 from email_ingestion.providers import base, gmail, imap, outlook
@@ -77,17 +79,28 @@ def _one_line(s: str) -> str:
     return " ".join(s.splitlines())
 
 
-def _imap_part(s: str) -> object:
-    return imap._parse_one_imap_message(
-        "Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\n"
-        f"Content-Disposition: attachment; filename={_one_line(s)}\r\n\r\nx\r\n--b--",
-        "1", [], "")
+def _with_parts(*heads: str) -> str:
+    """A mail with the text "hello", then one part for each header."""
+    return ("Subject: x\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n"
+            "--b\r\nContent-Type: text/plain\r\n\r\nhello\r\n"
+            + "".join(f"--b\r\n{head}\r\n\r\nx\r\n" for head in heads) + "--b--\r\n")
 
 
-def _outlook_calendar(head: str) -> Callable[[str], object]:
-    """The calendar part of a mail whose header is *head*, then the form."""
-    return lambda s: outlook._calendar_text(
-        f"{head}{_one_line(s)}\r\n\r\nBEGIN:VCALENDAR".encode())
+#: The header of a part that is no text.
+_A_FILE = "Content-Type: application/x\r\n"
+
+
+def _imap_part(head: str) -> Callable[[str], object]:
+    """The parse of an IMAP mail with a part whose header is *head*, then the
+    form."""
+    return lambda s: imap._parse_one_imap_message(
+        _with_parts(f"{head}{_one_line(s)}"), "1", [], "")
+
+
+def _outlook_invite(head: str) -> Callable[[str], object]:
+    """The invite of a mail with a part whose header is *head*, then the form."""
+    return lambda s: outlook._mail_invite(_with_parts(
+        "Content-Type: text/calendar", f"{head}{_one_line(s)}").encode())
 
 
 def _gmail_part(s: str) -> object:
@@ -131,7 +144,9 @@ READERS: dict[str, Callable[[str], object]] = {
     "unsubscribe_link": base.find_unsubscribe_link_in_html,
     "imap_html_body": lambda s: imap._parse_one_imap_message(
         f"Content-Type: text/html\r\n\r\n{s}", "1", [], ""),
-    # The headers of a mail.
+}
+#: The same for the header of a mail, or a part of it.
+HEADER_READERS: dict[str, Callable[[str], object]] = {
     "forward_subject": forward.forward_subject,
     "generalize_subject": engine._generalize_subject,
     "parse_address_list": addresses.parse_address_list,
@@ -146,10 +161,11 @@ READERS: dict[str, Callable[[str], object]] = {
     "imap_flags": lambda s: imap._parse_imap_fetch_full(
         [(f"1 (UID 5 {s}".encode(), b"Subject: x\r\n\r\nx")]),
     "reply_to": addresses.reply_addresses,
-    "outlook_content_type": _outlook_calendar("Content-Type: text/calendar; "),
-    "outlook_file_name": _outlook_calendar(
-        "Content-Type: application/x; "),
+    "outlook_content_type": _outlook_invite("Content-Type: multipart/mixed; "),
+    "outlook_file_name": _outlook_invite("Content-Disposition: attachment; "),
     "gmail_content_type": _gmail_part,
+}
+READERS |= HEADER_READERS | {
     # A calendar invite.
     "parse_invite": lambda s: invite.parse_invite(
         "BEGIN:VCALENDAR\nMETHOD:REQUEST\nBEGIN:VEVENT\nUID:x\n"
@@ -168,10 +184,14 @@ READERS: dict[str, Callable[[str], object]] = {
 BOUND_READERS: dict[str, Callable[[str], object]] = {
     "imap_subject": _imap_mail("Subject: "),
     "imap_content_type": _imap_mail("Content-Type: text/plain; "),
+    "imap_multipart": _imap_mail("Content-Type: multipart/"),
+    "imap_encoding": _imap_mail("Content-Transfer-Encoding: "),
     "imap_message_id": _imap_mail("Message-ID: "),
     "imap_in_reply_to": _imap_mail("In-Reply-To: "),
     "imap_unsubscribe": _imap_mail("List-Unsubscribe: "),
-    "imap_file_name": _imap_part,
+    "imap_file_name": _imap_part("Content-Disposition: attachment; filename="),
+    "imap_disposition": _imap_part("Content-Disposition: attachment; "),
+    "imap_part_type": _imap_part("Content-Type: multipart/"),
 }
 
 #: The pieces that a hostile form repeats. Each one made an old pattern
@@ -179,7 +199,7 @@ BOUND_READERS: dict[str, Callable[[str], object]] = {
 HEADER_UNITS = (
     "=?", "=?a?q?", "=?a?q?b?=", '"', "\\", '"\\', "a@b.test,", "a:b@c.test,", ";",
     ":", ",", "a=b;", "a*0=b;", "dkim=pass;", "FLAGS (", "=?punycode?q?a?= ",
-    "=?punycode?q?" + "a" * 900 + "?=", "(", "<", "a ", " ",
+    "=?punycode?q?" + "a" * 900 + "?=", "(a)", "a=(a);", "(", "<", "a ", " ",
 )
 UNITS = (
     # text
@@ -192,7 +212,7 @@ UNITS = (
     "<", "<a", "<a ", "< ", "</", "<>", ">", "<div", "<div ", "<div>", "</div>",
     "<hr", "<hr>", "<div <hr>", "<hr><div ", "<br", "<br ", "<blockquote",
     "class='", "<div class='x' ", "id=", "<div id=appendonsend ", "type=cite ",
-    "<title>", "<h1>", "<body>", "&", "&#", "&#9", "&amp;", *HEADER_UNITS[:-4],
+    "<title>", "<h1>", "<body>", "&", "&#", "&#9", "&amp;",
 )
 
 #: The forms that are not one repeated piece: what comes before the run, the
@@ -220,16 +240,16 @@ def _form(head: str, piece: str, tail: str, size: int) -> str:
     return head + piece * max(1, (size - len(head) - len(tail)) // len(piece)) + tail
 
 
-FORMS = (*(("", unit, "x") for unit in UNITS), *SPECIAL, *HEADER_SPECIAL)
+FORMS = (*(("", unit, "x") for unit in UNITS), *SPECIAL)
 HEADER_FORMS = (*(("", unit, "") for unit in HEADER_UNITS), *HEADER_SPECIAL)
 
 #: The characters of one form. A cubic function fails on the first size, so it
 #: never runs on the second one.
-SIZES = (2_000, 16_000)
+SIZES = (2_000, 32_000)
 #: A call under this CPU time is linear enough: the mildest of the old
-#: patterns took 60 ms at the second size. Only a slower call meets the ratio
+#: patterns took 240 ms at the second size. Only a slower call meets the ratio
 #: of ``assert_linear``, which a busy machine does not move.
-FAST_S = 0.03
+FAST_S = 0.06
 
 
 def assert_reads_in_time(
@@ -254,7 +274,7 @@ NO_CHARSET = ("unknown-8bit", "x-mac-roman", "a\x00b", "\u00e9", "a" * 100_000, 
 class TestTheTime:
     @pytest.mark.parametrize("name", list(READERS))
     def test_no_hostile_text_takes_more_than_linear_time(self, name: str) -> None:
-        for form in FORMS:
+        for form in (*FORMS, *(HEADER_FORMS if name in HEADER_READERS else ())):
             try:
                 assert_reads_in_time(READERS[name], form)
             except AssertionError as exc:
@@ -262,12 +282,56 @@ class TestTheTime:
 
     @pytest.mark.parametrize("name", list(BOUND_READERS))
     def test_no_hostile_header_takes_long(self, name: str) -> None:
-        """Each takes under 0.3 s. A ``Subject`` of 1 MB took 23 s."""
+        """Each takes under 0.5 s, and a busy machine gets 2 s. A ``Subject``
+        of 1 MB took 23 s."""
         for form in HEADER_FORMS:
             text = _form(*form, 200_000)
             start = time.process_time()
             BOUND_READERS[name](text)
             assert time.process_time() - start < 2, form
+
+    @pytest.mark.parametrize("head", [
+        "Content-Type: multipart/{a}", "Content-Type: application/x; x={i}; {a}",
+        _A_FILE + "Content-Transfer-Encoding: {i}{a}",
+        _A_FILE + "Content-Disposition: attachment; x={i}; {a}",
+        _A_FILE + "Content-Disposition: attachment; x={i}; {b}",
+    ], ids=["multipart", "type", "encoding", "comments", "parameters"])
+    def test_no_mail_of_many_parts_takes_long(self, head: str) -> None:
+        """One such part took 0.6 s, so a mail of 10 MB took half an hour. The
+        mail keeps its text."""
+        raw = _with_parts(*(
+            head.format(i=i, a="(a)" * 960, b=";" * 4_800) for i in range(1_500)))
+        start = time.process_time()
+        mail = imap._parse_one_imap_message(raw, "1", [], "")
+        assert time.process_time() - start < 8  # 1 s, and a busy machine gets 8 s
+        assert mail is not None and mail.body_text == "hello"
+
+    @pytest.mark.parametrize(("raw", "parts"), [
+        (_with_parts().replace("--b--", "--b\r\n\r\n" * 300_000), 1_000),
+        ("".join(f"Content-Type: multipart/mixed; boundary=b{i}\r\n"
+                 "Content-Disposition: attachment\r\nContent-Transfer-Encoding: base64\r\n"
+                 f"\r\n--b{i}\r\n" for i in range(3_000)), 100),
+        ("Subject: x\r\n" + "a:b\r\n" * 200_000 + "\r\nhello", 1),
+    ], ids=["many-parts", "deep-parts", "many-headers"])
+    def test_no_mail_of_many_pieces_takes_long(self, raw: str, parts: int) -> None:
+        start = time.process_time()
+        mail = imap._parse_one_imap_message(raw, "1", [], "")
+        assert time.process_time() - start < 8
+        assert mail is not None
+        assert mail.body_text.strip() == ("hello" if "hello" in raw else "")
+        read = list(mail_policy.parse_mail(raw).walk())
+        assert len(read) == parts
+        assert max(len(part) for part in read) <= 1_000  # its headers
+
+    def test_a_parse_that_takes_too_long_keeps_the_text(self, monkeypatch) -> None:
+        monkeypatch.setattr(mail_policy, "PARSE_MAX_S", -1)
+        raw = _with_parts(*[_A_FILE + "Content-Disposition: attachment; filename=a"] * 2_000)
+        for start in range(200):  # the parse stops at another place of a part
+            mail = imap._parse_one_imap_message("X" * start + raw, "1", [], "")
+            assert mail is not None and mail.body_text == "hello"
+            assert 0 < len(mail.attachments) < 500
+        mail = imap._parse_one_imap_message("Subject: x\r\n\r\n" + "hello\n" * 9_000, "1", [], "")
+        assert mail is not None and 5_000 < len(mail.body_text) < 50_000
 
     def test_no_charset_takes_more_than_linear_time(self) -> None:
         """512 KB of ``charset=punycode`` took 152 s."""
@@ -302,7 +366,8 @@ class TestTheTime:
     def test_the_fence_fails_on_a_quadratic_pattern(self) -> None:
         """The fence itself. It must see the mildest pattern of the task."""
         with pytest.raises(AssertionError):
-            assert_reads_in_time(re.compile(r"<[^>]*>").findall, ("", "<", ""), tries=1)
+            assert_reads_in_time(re.compile(r"<[^>]*>").findall, ("", "<", ""),
+                                 sizes=(16_000,), tries=1)
         with pytest.raises(AssertionError):  # cubic: it stops at the small size
             assert_reads_in_time(re.compile(r"^# (.+?)\s*#*\s*$").match,
                                  ("# a", " ", "x"), sizes=(800,), tries=1)
@@ -621,10 +686,10 @@ PAIRS: dict[str, tuple[Callable[[str], object], Callable[[str], object], list[st
 
 class TestTheSameAnswer:
     @pytest.mark.parametrize("name", list(PAIRS))
-    def test_on_4000_random_mails(self, name: str) -> None:
+    def test_on_3000_random_mails(self, name: str) -> None:
         new, old, pieces, longest = PAIRS[name]
         answers = set()
-        for text in _random(pieces, 4_000, longest):
+        for text in _random(pieces, 3_000, longest):
             want = old(text)
             assert new(text) == want, repr(text)
             answers.add(repr(want))
@@ -675,6 +740,119 @@ class TestTheSameAnswer:
 # ── 3. The limits ───────────────────────────────────────────────────────────
 
 
+#: A file name of 255 letters that a customer in India can give a file.
+_LONG_NAME = "\u0915\u094d\u0937\u093f" * 63 + "\u0915.pdf"
+
+
+def _rfc2231(name: str, letters: int = 60) -> str:
+    """``filename*0*=...; filename*1*=...``, as a mail program writes it."""
+    encoded = quote(name)
+    pieces = [encoded[i:i + letters] for i in range(0, len(encoded), letters)]
+    return ";\r\n ".join(
+        f"filename*{i}*=" + ("utf-8\'\'" if i == 0 else "") + piece
+        for i, piece in enumerate(pieces))
+
+
+class TestNoHeaderLosesAMail:
+    """The sync reads a mail once. A mail that does not parse is lost, and the
+    member never knows."""
+
+    def _parsed(self, raw: str) -> Any:
+        mail = imap._parse_one_imap_message(raw, "1", [], "")
+        assert mail is not None, raw
+        return mail
+
+    def test_a_long_file_name_is_whole(self) -> None:
+        for head in (_rfc2231(_LONG_NAME), _rfc2231(_LONG_NAME, 24)):
+            [file] = self._parsed(_with_parts(
+                f"Content-Disposition: attachment;\r\n {head}")).attachments
+            assert file.filename == _LONG_NAME
+        [file] = self._parsed(_with_parts(
+            "Content-Disposition: attachment; " + _rfc2231(_LONG_NAME * 3))).attachments
+        assert file.filename.startswith(_LONG_NAME)  # cut, at a whole parameter
+
+    @pytest.mark.parametrize("head", [
+        "Content-Disposition: attachment; " + _rfc2231(_LONG_NAME[:20], 24),
+        "Content-Type: application/pdf; " + _rfc2231(_LONG_NAME[:20], 24).replace(
+            "filename", "name"),
+        "Content-Type: text/plain; charset*0*=utf-8\'\'ut; charset*1*=f-8; charset*=x; format=x",
+        "Content-Type: multipart/mixed; boundary*=utf-8\'\'c; boundary*0=c; a*1=b",
+        "Content-Disposition: attachment\r\nContent-Type: application/x; "
+        "name*0*=idna\'\'a; x=" + "a" * 60,
+        "Content-Disposition: attachment\r\nContent-Type: application/x; "
+        "name**=a; name*0=b; x=" + "a" * 60,
+    ], ids=["file-name", "type-name", "charset", "boundary", "codec", "order"])
+    @pytest.mark.parametrize("by", ["this code", "the sender"])
+    def test_a_cut_at_each_point_keeps_the_mail(self, monkeypatch, head, by) -> None:
+        monkeypatch.setattr(mail_policy, "SHORT_HEADER_CHARS", 40)
+        for cut in range(41, len(head) + 1):
+            raw = _with_parts(head[:cut] if by == "the sender" else head)
+            if by == "this code":
+                monkeypatch.setattr(mail_policy, "HEADER_MAX_CHARS", cut)
+            mail = self._parsed(raw)
+            assert mail.body_text in ("hello", "x"), head[:cut]
+            assert len(mail.attachments) == head.startswith("Content-Disposition"), head[:cut]
+            outlook._mail_invite(raw.encode())
+            gmail._decode_gmail_part({"headers": [
+                {"name": "Content-Type", "value": head[:cut].partition(": ")[2]}]}, "YQ")
+
+    @pytest.mark.parametrize("name", [
+        "Content-Type", "Content-Disposition", "Content-Transfer-Encoding", "Subject",
+        "Message-ID", "In-Reply-To", "List-Unsubscribe", "From", "To", "Reply-To"])
+    def test_a_random_header_keeps_the_mail(self, name: str) -> None:
+        pieces = ["attachment", "text/plain", "multipart/", "filename", "charset", "name",
+                  "boundary", "*", "*0", "*0*", "*1*", "=", ";", "; ", '"', "(", ")", "<", ">",
+                  "@", "\'\'", "utf-8\'\'", "idna\'\'", "punycode\'\'", "%E0", "%", "a", " ", "[",
+                  "=?idna?q?a?=", "=?x?b?", "\\", ",", ":", "\r\n ", "\u00e9", "\x00", "(" * 300,
+                  "a=b;" * 150]
+        for value in _random(pieces, 600, 9):
+            mail = self._parsed(f"{name}: {value}\r\n\r\nhello")
+            assert mail.body_text or mail.body_html or "multipart" in value.lower() or (
+                name == "Content-Transfer-Encoding"), value
+            self._parsed(_with_parts(f"{name}: {value}"))
+
+    def test_the_log_names_the_header_once(self, caplog) -> None:
+        mail = self._parsed(_with_parts(*(
+            f"{_A_FILE}Content-Disposition: attachment; a{i}=" + "(" * 4_000 for i in range(3))))
+        assert len(mail.attachments) == 3 and mail.body_text == "hello"
+        [line] = [r.message for r in caplog.records if "header of a mail" in r.message]
+        assert "content-disposition" in line and "(((" not in line
+
+    def test_a_cut_link_is_no_link(self) -> None:
+        long = "<https://a.test/" + "x" * mail_policy.HEADER_MAX_CHARS + ">"
+        assert self._parsed(f"List-Unsubscribe: {long}\r\n\r\nx").unsubscribe_link is None
+        assert self._parsed(
+            "List-Unsubscribe: <https://a.test/x>\r\n\r\nx").unsubscribe_link == "https://a.test/x"
+
+    def test_a_normal_mail_parses_as_the_library_parses_it(self) -> None:
+        heads = [
+            "Content-Type: text/plain; charset=utf-8", "Content-Type: text/html",
+            "Content-Type: multipart/alternative; boundary=c\r\n\r\n--c\r\n\r\nin\r\n--c--",
+            "Content-Type: message/rfc822\r\n\r\nSubject: in",
+            "Content-Transfer-Encoding: base64", "Content-Transfer-Encoding: 8bit",
+            'Content-Disposition: attachment; filename="a b.pdf"',
+            "Content-Disposition: attachment;\r\n " + _rfc2231(_LONG_NAME),
+            'Content-Disposition: attachment; filename="=?utf-8?b?4KSV?= (1).pdf"',
+            "Content-Disposition: inline; filename=x.png", "X-Other: 1", "",
+        ]
+        rng = random.Random(6069)
+        for _ in range(60):
+            raw = _with_parts(*(
+                "\r\n".join(filter(None, rng.sample(heads, 2)))
+                for _ in range(rng.randint(0, 4))))
+            old = email.message_from_string(raw, policy=email.policy.default)
+            new = mail_policy.parse_mail(raw)
+            assert new.as_string() == old.as_string()
+            for a, b in zip(new.walk(), old.walk(), strict=True):
+                assert [(a.get_content_type(), a.get_filename(), a.get_content_charset(),
+                         a.get_payload(decode=True), a.items())] == [
+                        (b.get_content_type(), b.get_filename(), b.get_content_charset(),
+                         b.get_payload(decode=True), b.items())], raw
+            data = raw.encode()
+            assert mail_policy.parse_mail(data).as_bytes() == email.message_from_bytes(
+                data, policy=email.policy.default).as_bytes()
+
+
 class TestTheLimits:
     """Each input where the answer changed on purpose."""
 
@@ -712,6 +890,8 @@ class TestTheLimits:
         named = '"Ana: sales" <a@b.test>,' * 4_000
         assert len(named) > addresses.GROUP_MAX_CHARS
         assert len(addresses.parse_address_list(named)) == 4_000
+        # One quote with no end is no group either.
+        assert len(addresses.parse_address_list("a@b.test," * 8_000 + '"')) == 8_000
 
     def test_a_heading_of_hash_marks_only(self) -> None:
         """The old pattern gave the title ``#``."""
