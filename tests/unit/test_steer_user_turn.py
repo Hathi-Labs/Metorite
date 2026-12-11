@@ -459,9 +459,10 @@ def test_every_crm_card_answers_a_steer_apart_from_its_decline():
     # task 3958), and the rename of a record type (P-3i, task 3959), and the
     # seven form write tools of CRM-FORMS S10b (task 5352), and the two writes of own modules
     # (CRX-1b, task 2734), which close on a steer and answer it apart from a decline,
-    # and the module from a form (WF-2d, task 5897), which does the same.
-    # 7 + 2 + 2 + 4 + 3 + 3 + 3 + 6 + 4 + 4 + 2 + 1 + 7 + 2 + 1 = 51.
-    assert len(cards) == 51, [fn.name for fn in cards]
+    # and the module from a form (WF-2d, task 5897), which does the same,
+    # and the feed of a lead pipeline (CRM-M4b, task 2045), which does the same.
+    # 7 + 2 + 2 + 4 + 3 + 3 + 3 + 6 + 4 + 4 + 2 + 1 + 7 + 2 + 1 + 1 = 52.
+    assert len(cards) == 52, [fn.name for fn in cards]
     for fn in cards:
         declines = [n for n in ast.walk(fn) if isinstance(n, ast.If)
                     and isinstance(n.test, ast.UnaryOp) and isinstance(n.test.op, ast.Not)

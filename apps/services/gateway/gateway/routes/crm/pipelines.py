@@ -6,7 +6,8 @@ Spec: ``project-docs/specs/crm_platform.md`` §18.3 and §18.5.
     GET    /crm/pipelines?kind=lead                    the lead pipelines (CRM-M4a)
     POST   /crm/pipelines                              create (Native mode, admin, CRM-M3a)
     GET    /crm/pipelines/preview                      what a create would make; it reads only
-    PATCH  /crm/pipelines/{id}                         rename (Native mode, admin)
+    PATCH  /crm/pipelines/{id}                         rename, or set what a lead pipeline
+                                                       feeds (Native mode, admin)
     POST   /crm/pipelines/{id}/stages                  add a stage (Native mode, admin)
     PATCH  /crm/pipelines/{id}/stages/{status_id}      the win chance and the warning
                                                        days in one pipeline (CRM-M3b)
@@ -97,6 +98,11 @@ Every deal surface reads ``core.DEAL_PIPELINE_SQL``, so a lead pipeline never
 shows on the Deals board, in a deal's stage menu, the reports, the export,
 the switch or the default. ``GET /crm/pipelines?kind=lead`` lists the lead
 pipelines. A lead with no pipeline stays on the default lead list.
+
+**The feed** (CRM-M4b). ``PATCH /crm/pipelines/{id}`` takes
+``feeds_pipeline_id`` for a lead pipeline: the id of a deal pipeline, or NULL
+for the org's default. It needs ``CRM_PIPELINES_ORGS`` too. It logs one
+``pipeline`` row, and the Undo puts the old feed back (:func:`set_feed_in`).
 """
 
 from __future__ import annotations
@@ -134,6 +140,7 @@ from gateway.routes.crm.core import (
     default_pipeline_id,
     fit_member_values,
     insert_row,
+    lead_closing_status,
     load_row,
     lock_pipeline_creates,
     pipelines_holding,
@@ -143,7 +150,7 @@ from gateway.routes.crm.core import (
     router,
     update_row,
 )
-from gateway.routes.crm.flags import require_crm_mirror, require_crm_pipelines
+from gateway.routes.crm.flags import pipelines_allowed, require_crm_mirror, require_crm_pipelines
 from gateway.routes.projects.core import is_transient
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, TypeAdapter, ValidationError
 from sqlalchemy import text
@@ -190,6 +197,9 @@ class PipelineModel(BaseModel):
 
 class PipelineIn(BaseModel):
     name: str | None = None
+    #: CRM-M4b, a lead pipeline only: the id of the deal pipeline that it
+    #: feeds. A stated NULL clears it. The route reads ``model_fields_set``.
+    feeds_pipeline_id: str | None = None
 
 
 class StageIn(BaseModel):
@@ -579,16 +589,10 @@ async def _default_closing(db: Any, kind: PipelineKind, closing: str) -> _Planne
 
     A deal stage: the one that the default pipeline lists first
     (``core.default_pipeline_id``, the one seam), else the first one in lane
-    order. A lead status (CRM-M4a): the first visible one in lane order,
-    because a lead has no default pipeline. ``pipeline.convert_lead`` moves a
-    converted lead to the first ``won`` status with no visibility filter, so
-    the two can differ while the first ``won`` status is hidden. CRM-M4b puts
-    one rule in both places."""
+    order. A lead status: ``core.lead_closing_status``, the one rule that
+    ``pipeline.convert_lead`` reads too (CRM-M4b)."""
     if kind.status_kind != "deal":
-        row = (await db.execute(text(
-            f"SELECT s.id, s.name, s.type FROM {kind.status_table} s "
-            f"WHERE s.type = :t AND NOT {_UNUSABLE} ORDER BY s.position, s.name LIMIT 1"
-        ), {"t": closing})).first()
+        row = await lead_closing_status(db, closing, visible_only=True)
     else:
         row = (await db.execute(text(
             f"SELECT s.id, s.name, s.type FROM {kind.status_table} s "
@@ -999,8 +1003,8 @@ async def delete_pipeline_in(
             which = (f"The lead pipeline {names} feeds" if len(feeders) == 1
                      else f"The lead pipelines {names} feed")
             raise change_log.in_use(
-                f"{which} deals into the pipeline {quoted(row.name)}. Undo the "
-                "lead pipeline first, and then undo this change."
+                f"{which} deals into the pipeline {quoted(row.name)}. Pick another "
+                "deal pipeline for its deals first, and then undo this change."
             )
     stages = (await db.execute(text(_pipeline_stages_sql(kind)), {"p": str(row.id)})).fetchall()
     await db.execute(text(
@@ -1099,9 +1103,27 @@ async def _remove_new_stage(
 async def rename_pipeline(
     pipeline_id: str, payload: PipelineIn,
     user: UserContext = Depends(get_current_user),
+    request: Request = None,  # type: ignore[assignment]
 ) -> PipelineModel:
-    """Rename a pipeline. Native mode only: Mirror mode answers 409."""
+    """Rename a deal pipeline, or set what a lead pipeline feeds (CRM-M4b).
+    Native mode only: Mirror mode answers 409."""
     wanted = checked_uuid(pipeline_id, "pipeline_id")
+    given = payload.model_fields_set
+    if "feeds_pipeline_id" in given:
+        if not pipelines_allowed(user.organization_id):
+            raise HTTPException(status_code=404, detail="Not Found")
+        if "name" in given:
+            raise HTTPException(status_code=422, detail=(
+                "Send a new name or a new feed, and not both."
+            ))
+        feeds = (
+            checked_uuid(payload.feeds_pipeline_id, "feeds_pipeline_id")
+            if payload.feeds_pipeline_id else None
+        )
+        via = await change_log.via_of(request)
+        async with _tenant_session() as db:
+            await set_feed_in(db, user, wanted, feeds, via=via)
+            return await _one(db, wanted, PIPELINE_KINDS["lead"])
     name = (payload.name or "").strip()
     if not name or len(name) > MAX_NAME:
         raise HTTPException(
@@ -1111,6 +1133,62 @@ async def rename_pipeline(
     async with _tenant_session() as db:
         await rename_pipeline_in(db, user, wanted, name)
         return await _one(db, wanted)
+
+
+async def set_feed_in(
+    db: Any, user: Any, pipeline_id: str, feeds_id: str | None, *,
+    undoes: str | None = None, via: str = change_log.VIA_UI,
+) -> None:
+    """Set or clear the deal pipeline that one lead pipeline feeds, in the
+    caller's transaction (CRM-M4b). The route and the Undo both call it.
+
+    The locks: the create lock, the lead pipeline, then the fed pipeline
+    ``FOR SHARE``, so the fed one cannot go before the write. It logs one row
+    when the feed changes."""
+    await lock_pipeline_creates(db)
+    row = await load_row(db, "crm_pipelines", pipeline_id, lock=True)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Pipeline not found")
+    await assert_writable(db, current_tenant(), "crm_pipelines")
+    if str(getattr(row, "kind", "deal") or "deal") != "lead":
+        raise HTTPException(status_code=422, detail=(
+            "Only a lead pipeline feeds a deal pipeline."
+        ))
+    target: Any = None
+    if feeds_id is not None:
+        target = (await db.execute(text(
+            "SELECT id, name FROM crm_pipelines WHERE id = CAST(:p AS uuid) "
+            "AND kind = 'deal' FOR SHARE"
+        ), {"p": feeds_id})).first()
+        if target is None:
+            raise _refuse(404, "no_pipeline", (
+                "There is no deal pipeline with that id. Pick one of the deal "
+                "pipelines in CRM settings."
+            ))
+    held = await _feed_of(db, row)
+    feed = {"id": str(target.id), "name": str(target.name)} if target is not None else None
+    if (held or {}).get("id") == (feed or {}).get("id"):
+        return
+    await update_row(
+        db, "crm_pipelines", str(row.id),
+        {"feeds_pipeline_id": feed["id"] if feed else None}, touch=False,
+    )
+    into = f"the deal pipeline {quoted(feed['name'])}" if feed else "the default deal pipeline"
+    await log_change(db, user, Change(
+        area="pipeline", action=change_log.CHANGE,
+        summary=f"The lead pipeline {quoted(row.name)} feeds deals into {into} now",
+        ladder=change_log.COMPANY, entity_id=str(row.id),
+        before={"feeds": held}, after={"feeds": feed},
+    ), undoes=undoes, via=via)
+
+
+async def _feed_of(db: Any, row: Any) -> dict[str, str] | None:
+    """The feed of one lead pipeline row, as its change row holds it."""
+    feeds = getattr(row, "feeds_pipeline_id", None)
+    if not feeds:
+        return None
+    fed = await load_row(db, "crm_pipelines", str(feeds))
+    return {"id": str(feeds), "name": str(fed.name) if fed is not None else ""}
 
 
 async def rename_pipeline_in(
@@ -1569,10 +1647,17 @@ async def _undo_pipeline(db: Any, user: Any, logged: Logged) -> None:
         if (row.name != after.get("name") or bool(row.is_default) or current != made
                 or str(getattr(row, "kind", "deal") or "deal") != kind.status_kind):
             raise change_log.changed_since()
+        held = await _feed_of(db, row)
+        if (held or {}).get("id") != (after.get("feeds") or {}).get("id"):
+            # CRM-M4b: a newer change of the feed goes back first.
+            raise change_log.changed_since()
         doomed = await _new_stages_to_remove(db, str(row.id), new_rows, kind)
         await delete_pipeline_in(db, user, row, undoes=logged.id, kind=kind)
         for stage in doomed:
             await _remove_new_stage(db, user, stage, str(row.name), kind)
+        return
+    if "feeds" in after:
+        await _undo_feed(db, user, row, logged)
         return
     if not change_log.same_values({"name": row.name}, logged.after):
         raise change_log.changed_since()
@@ -1580,6 +1665,23 @@ async def _undo_pipeline(db: Any, user: Any, logged: Logged) -> None:
         db, user, str(row.id), str((logged.before or {}).get("name") or ""),
         undoes=logged.id,
     )
+
+
+async def _undo_feed(db: Any, user: Any, row: Any, logged: Logged) -> None:
+    """The Undo of a change of the feed (CRM-M4b): the old one goes back."""
+    held = await _feed_of(db, row)
+    if (held or {}).get("id") != ((logged.after or {}).get("feeds") or {}).get("id"):
+        raise change_log.changed_since()
+    old = ((logged.before or {}).get("feeds") or {}).get("id")
+    try:
+        await set_feed_in(db, user, str(row.id), old, undoes=logged.id)
+    except HTTPException as exc:
+        if exc.status_code != 404:
+            raise
+        raise _refuse(409, "gone", (
+            "The deal pipeline that it fed before is gone, so this change cannot "
+            "be undone. Pick a deal pipeline in CRM settings."
+        )) from None
 
 
 #: The keys of an added stage that its Undo checks. The win chance and the
