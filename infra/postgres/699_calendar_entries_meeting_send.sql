@@ -1,5 +1,5 @@
 -- ============================================================================
--- 679_calendar_entries_meeting_send.sql — the account and the call of a
+-- 699_calendar_entries_meeting_send.sql — the account and the call of a
 -- meeting that Metorite sends (MEET-1, task 5915).
 --
 -- What: two nullable columns on `calendar_entries`:
