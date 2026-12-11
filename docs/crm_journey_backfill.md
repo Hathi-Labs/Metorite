@@ -20,9 +20,9 @@ backfill for the organization". A run with `--apply` writes a live organization.
    it is one.
 3. Sign in to the box as `acb`. Go to `/opt/acb/app`.
 
-**Today, each deal from Zoho gets no row.** This is normal. The date of such a
-deal comes from its Zoho history, and the read of that history (task 5884) is
-not built. Run this command again after that read exists and ran.
+**A deal from Zoho gets no row before its Zoho history is here.** The read of
+that history is a command of its own (`docs/crm_zoho_history.md`). Run it first.
+If you ran this command before it, run this one again after it.
 
 ### 1.1 Make a backup
 
