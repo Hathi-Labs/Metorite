@@ -67,6 +67,10 @@ describe("the list", () => {
   it("says when there is none, when it loads, when it fails, and when there are more", () => {
     const empty = { total: 0, page: 1, page_size: 25, capped: false, rows: [] };
     expect(html({ data: empty })).toContain("No two leads look the same.");
+    // The read has a bound, so an empty part is not an empty CRM.
+    const part = html({ data: { ...empty, capped: true } });
+    expect(part).toContain("There can be more.");
+    expect(part).not.toContain("No two leads");
     expect(html({ data: empty, entity: "contacts" })).toContain("No two people look the same.");
     expect(html({ data: undefined })).toContain("Looking for duplicates");
     expect(html({ data: undefined, error: "No connection" })).toContain("Retry");

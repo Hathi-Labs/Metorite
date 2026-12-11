@@ -23,6 +23,7 @@ pass. The mutations that turn this file red are in the pull request.
 from __future__ import annotations
 
 import asyncio
+import itertools
 import random
 import uuid
 from pathlib import Path
@@ -63,7 +64,8 @@ _ROOT = Path(__file__).resolve().parents[2]
 DUP = "/crm/duplicates"
 UNDO = "/crm/merges/{}/undo"
 TABLE = {"leads": "crm_leads", "contacts": "crm_contacts", "organizations": "crm_companies"}
-_EXTRA = ("crm_consents", "crm_form_submissions", "crm_forms", "crm_change_log")
+_EXTRA = ("crm_consents", "crm_form_submissions", "crm_forms", "crm_change_log",
+          "crm_field_defs")
 
 
 @pytest.fixture
@@ -222,7 +224,30 @@ async def test_r8_the_list_has_pages_and_bounds(ms, app_engine, monkeypatch) -> 
     assert len(set(seen)) == 30
     monkeypatch.setattr(merge, "MAX_RECORDS", 10)
     capped = await _pairs(ms, o, "leads")
-    assert capped["capped"] is True and capped["total"] <= 10
+    # Whole groups: the bound cuts no pair in two.
+    assert capped["capped"] is True and capped["total"] == 5
+
+
+async def test_r8_no_place_for_what_cannot_match(ms, app_engine, monkeypatch) -> None:
+    """P2. Mutations: a phone or a name that the matcher refuses takes a place of the
+    bound, and the pairs are not in the list."""
+    o = ms.org_a
+    for n in range(8):
+        # One phone of an office with two emails, and one name with two emails.
+        for k in "ab":
+            _make(ms, o, "crm_leads", lead_name=f"O{n}{k}", phone=f"98450 1000{n}",
+                  email=f"o{n}{k}@x.test")
+            _make(ms, o, "crm_leads", lead_name=f"Same{n}", email=f"s{n}{k}@x.test")
+    for k in range(2):
+        _make(ms, o, "crm_leads", lead_name="Zed", phone="98450 99999")
+        _make(ms, o, "crm_leads", lead_name="zed", organization_name="Z")
+        _make(ms, o, "crm_leads", lead_name=f"P{k}", first_name="Pia", last_name="Q",
+              mobile="98450 77777")
+    ids = _run(ms, merge._groups_sql("leads"))
+    assert len(ids) == 6
+    monkeypatch.setattr(merge, "MAX_RECORDS", 6)
+    got = await _pairs(ms, o, "leads")
+    assert got["total"] == 3 and got["capped"] is False
 
 
 def test_the_matcher_is_the_one_of_the_import() -> None:
@@ -407,6 +432,201 @@ async def test_r8_an_erase_of_the_kept_record_takes_its_old_values(ms, app_engin
     assert _scalar(ms, held) == 0 and _bin(ms, o) == 1
 
 
+def _tier(p: Any, org: str) -> None:
+    _run(p, "INSERT INTO crm_field_defs (organization_id, entity, key, label, type, source) "
+            "VALUES (CAST(:o AS uuid), 'lead', 'tier', 'Tier', 'text', 'manual')", o=org)
+
+
+def _chain(p: Any, org: str, count: int) -> tuple[str, list[str]]:
+    """The record that stays, and *count* to merge into it. Each has an older first
+    visit, a later visit and later work than the one before it."""
+    def lead(name: str, day: int) -> str:
+        touch = {"tag": f"{name}-{{}}", "at": "2026-10-{:02d}T00:00:00+00:00"}
+        return _make(
+            p, org, "crm_leads", lead_name=name, phone=f"{name}-phone",
+            custom={"tier": f"{name}-tier"},
+            first_touch={"tag": f"{name}-first", "at": touch["at"].format(10 - day)},
+            latest_touch={"tag": f"{name}-last", "at": touch["at"].format(10 + day)},
+            last_activity_at=touch["at"].format(10 + day))
+
+    return lead("kept", 0), [lead(f"gone{n}", n + 1) for n in range(count)]
+
+
+def _mine(p: Any, record: str) -> dict[str, Any]:
+    row = _row(p, "crm_leads", record)
+    return {k: row[k] for k in ("phone", "custom", "first_touch", "latest_touch",
+                                "last_activity_at")}
+
+
+_ORDERS = [list(p) for n in (2, 3) for p in itertools.permutations(range(n))]
+
+
+@pytest.mark.parametrize("order", _ORDERS)
+async def test_r8_each_undo_order_of_merges_into_one_record(ms, app_engine, order) -> None:
+    """P1-2. Mutation: an Undo that tells the later merges nothing."""
+    o = ms.org_a
+    _tier(ms, o)
+    kept, gone = _chain(ms, o, len(order))
+    before = _whole(ms, o)
+    changes = [(await _merge(ms, o, "leads", kept, g, "phone", "custom.tier"))["change_id"]
+               for g in gone]
+    top = _mine(ms, kept)
+    assert top["phone"] == f"gone{len(gone) - 1}-phone"
+    assert top["custom"] == {"tier": f"gone{len(gone) - 1}-tier"}
+    left = list(range(len(order)))
+    for n in order:
+        assert (await _undo(ms, o, changes[n])).status_code == 200
+        left.remove(n)
+        # The last merge that still holds decides, and no record that is out again.
+        name = f"gone{left[-1]}" if left else "kept"
+        now = _mine(ms, kept)
+        assert (now["phone"], now["custom"]["tier"]) == (f"{name}-phone", f"{name}-tier")
+        assert (now["first_touch"]["tag"], now["latest_touch"]["tag"]) == (
+            f"{name}-first", f"{name}-last")
+    assert _whole(ms, o) == before
+
+
+@pytest.mark.parametrize("count,erased,order", [
+    (n, e, list(p)) for n in (2, 3) for e in range(n)
+    for p in itertools.permutations([x for x in range(n) if x != e])])
+async def test_r8_an_erase_between_the_merges(ms, app_engine, count, erased, order) -> None:
+    """P1-2. No value of the erased record comes back, and no merge row keeps one.
+    The last merge stays as it is: its values are the ones of the kept record now."""
+    o = ms.org_a
+    _tier(ms, o)
+    kept, gone = _chain(ms, o, count)
+    start = _mine(ms, kept)
+    changes = [(await _merge(ms, o, "leads", kept, g, "phone", "custom.tier"))["change_id"]
+               for g in gone]
+    entry = _scalar(ms, "SELECT id FROM crm_deleted_records WHERE record_id = "
+                        "CAST(:r AS uuid)", r=gone[erased])
+    await _ok(ms, _admin(o), "DELETE", f"/crm/recycle/{entry}", 204)
+    held = ("SELECT count(*) FROM crm_deleted_records t "
+            "WHERE strpos(to_jsonb(t)::text, :name) > 0")
+    assert _scalar(ms, held, name=f"gone{erased}-") == 0
+    for n in order:
+        r = await _undo(ms, o, changes[n])
+        assert r.status_code == 200, r.text
+        if erased < count - 1:
+            assert f"gone{erased}-" not in str(_mine(ms, kept))
+    if erased < count - 1:
+        assert _mine(ms, kept) == start
+    else:
+        assert _mine(ms, kept)["phone"] == f"gone{erased}-phone"
+
+
+async def test_r8_a_value_that_comes_round_again(ms, app_engine) -> None:
+    """The third merge writes the value of the first. Mutation: the Undo looks at the
+    value only, and not at the later merges."""
+    o = ms.org_a
+    kept = _make(ms, o, "crm_leads", phone="0")
+    changes = []
+    for phone in ("1", "2", "1"):
+        other = _make(ms, o, "crm_leads", phone=phone)
+        changes.append((await _merge(ms, o, "leads", kept, other, "phone"))["change_id"])
+    for n, want in ((0, "1"), (2, "2"), (1, "0")):
+        assert (await _undo(ms, o, changes[n])).status_code == 200
+        assert _row(ms, "crm_leads", kept)["phone"] == want
+
+
+async def test_r8_only_the_next_merge_hears_of_an_undo(ms, app_engine) -> None:
+    """A person puts the value of the first merge back after the second. The third one
+    found the value of that person. Mutation: no `break` in `pass_on`."""
+    o = ms.org_a
+    kept = _make(ms, o, "crm_leads", phone="0")
+    changes = []
+    for phone in ("1", "2", "3"):
+        if phone == "3":
+            _run(ms, "UPDATE crm_leads SET phone = '1' WHERE id = CAST(:k AS uuid)", k=kept)
+        other = _make(ms, o, "crm_leads", phone=phone)
+        changes.append((await _merge(ms, o, "leads", kept, other, "phone"))["change_id"])
+    for n in (0, 1, 2):
+        assert (await _undo(ms, o, changes[n])).status_code == 200
+    assert _row(ms, "crm_leads", kept)["phone"] == "1"
+
+
+async def test_r8_a_person_between_two_merges_wins(ms, app_engine) -> None:
+    """Mutation: `pass_on` with no look at the value that the later merge found."""
+    o = ms.org_a
+    kept = _make(ms, o, "crm_leads", phone="0")
+    one = await _merge(ms, o, "leads", kept, _make(ms, o, "crm_leads", phone="1"), "phone")
+    _run(ms, "UPDATE crm_leads SET phone = 'mine' WHERE id = CAST(:k AS uuid)", k=kept)
+    two = await _merge(ms, o, "leads", kept, _make(ms, o, "crm_leads", phone="2"), "phone")
+    for done in (one, two):
+        assert (await _undo(ms, o, done["change_id"])).status_code == 200
+    assert _row(ms, "crm_leads", kept)["phone"] == "mine"
+
+
+async def test_r8_a_kept_record_too_large_for_the_bin_leaves_no_value(
+        ms, app_engine, monkeypatch) -> None:
+    """P3. Its delete is for good. Mutation: `recycle.keep` clears no merge."""
+    o = ms.org_a
+    a, b = (_make(ms, o, "crm_leads", email=f"{n}@x.test") for n in ("secret", "b"))
+    await _merge(ms, o, "leads", a, b, "email")
+    monkeypatch.setattr(recycle, "MAX_RECORD", 10)
+    await _ok(ms, _admin(o), "DELETE", f"/crm/leads/{a}")
+    assert _scalar(ms, "SELECT count(*) FROM crm_deleted_records t "
+                       "WHERE strpos(to_jsonb(t)::text, 'secret@') > 0") == 0
+
+
+# ── 4b. A record in the bin that names a merged one ─────────────────────────
+
+
+@pytest.mark.parametrize("hops", [1, 2])
+async def test_r8_a_restore_names_the_record_that_stayed(ms, app_engine, hops) -> None:
+    """P2. The company, the lead, the contact and the timeline of a deal in the bin.
+    Mutations: a restore that does not ask for the merge; an Undo that leaves it."""
+    o = ms.org_a
+    cos = [_make(ms, o, "crm_companies", name=f"Co{n}") for n in range(hops + 1)]
+    people = [_make(ms, o, "crm_contacts", first_name=f"P{n}") for n in range(hops + 1)]
+    leads = [_make(ms, o, "crm_leads", lead_name=f"L{n}") for n in range(hops + 1)]
+    deal = _make(ms, o, "crm_deals", company_id=cos[0], lead_id=leads[0])
+    _run(ms, "INSERT INTO crm_deal_contacts (organization_id, deal_id, contact_id, is_primary) "
+             "VALUES (CAST(:o AS uuid), CAST(:d AS uuid), CAST(:c AS uuid), true)",
+         o=o, d=deal, c=people[0])
+    note = _make(ms, o, "crm_activities", deal_id=deal, contact_id=people[0], company_id=cos[0])
+    entry = await _delete(ms, o, "deals", deal)
+    changes = []
+    for slug, ids in (("organizations", cos), ("contacts", people), ("leads", leads)):
+        for a, b in zip(ids[1:], ids, strict=False):
+            changes.append((await _merge(ms, o, slug, a, b))["change_id"])
+
+    def named() -> tuple[Any, ...]:
+        d, a = _row(ms, "crm_deals", deal), _row(ms, "crm_activities", note)
+        pairs = _run(ms, "SELECT contact_id, is_primary FROM crm_deal_contacts "
+                         "WHERE deal_id = CAST(:d AS uuid)", d=deal)
+        return (d["company_id"], d["lead_id"], a["contact_id"], a["company_id"],
+                [(str(c), p) for c, p in pairs])
+
+    await _ok(ms, _admin(o), "POST", f"/crm/recycle/{entry}/restore")
+    assert named() == (cos[-1], leads[-1], people[-1], cos[-1], [(people[-1], True)])
+    for change in reversed(changes):
+        r = await _undo(ms, o, change)
+        assert r.status_code == 200, r.text
+    assert named() == (cos[0], leads[0], people[0], cos[0], [(people[0], True)])
+
+
+async def test_r8_a_restore_of_a_deal_with_both_people(ms, app_engine) -> None:
+    """The deal had the two. Mutation: the Undo takes the row of the kept person."""
+    o = ms.org_a
+    kept, gone = (_make(ms, o, "crm_contacts", first_name=n) for n in ("K", "G"))
+    deal = _make(ms, o, "crm_deals")
+    for c in (kept, gone):
+        _run(ms, "INSERT INTO crm_deal_contacts (organization_id, deal_id, contact_id) VALUES "
+                 "(CAST(:o AS uuid), CAST(:d AS uuid), CAST(:c AS uuid))", o=o, d=deal, c=c)
+    entry = await _delete(ms, o, "deals", deal)
+    done = await _merge(ms, o, "contacts", kept, gone)
+    await _ok(ms, _admin(o), "POST", f"/crm/recycle/{entry}/restore")
+
+    def there() -> set[str]:
+        return {str(c) for c, in _run(ms, "SELECT contact_id FROM crm_deal_contacts "
+                                          "WHERE deal_id = CAST(:d AS uuid)", d=deal)}
+
+    assert there() == {kept}
+    assert (await _undo(ms, o, done["change_id"])).status_code == 200
+    assert there() == {kept, gone}
+
+
 # ── 5. Once in each count ───────────────────────────────────────────────────
 
 
@@ -497,7 +717,10 @@ async def test_r8_a_merge_is_refused(ms, app_engine, monkeypatch) -> None:
         assert r.status_code == status, r.text
         assert _row(ms, "crm_leads", a) and _row(ms, "crm_leads", b) and _bin(ms, o) == 0
 
-    await refused(422, a, a.upper())
+    # Each spelling of one id. Mutation: a compare of the text that came in.
+    for same in (a.upper(), a.replace("-", ""), f"{{{a}}}", f"urn:uuid:{a}"):
+        await refused(422, a, same)
+        await refused(422, same, a)
     await refused(404, a, str(uuid.uuid4()))
     await refused(404, a, "x")
     await refused(409, seen=["2020-01-01T00:00:00+00:00", seen[1]])
@@ -598,6 +821,43 @@ async def test_r8_the_latest_work_of_the_two_stays(ms, app_engine) -> None:
         assert (await _undo(ms, o, done["change_id"])).status_code == 200
         now = _row(ms, "crm_leads", a)["last_activity_at"]
         assert (now or "")[:10] == (mine or "")[:10]
+
+
+async def test_r8_a_change_of_the_mode_does_not_lose_the_undo(ms, app_engine) -> None:
+    """A merge before the CRM has a mode, then Native; and Native, Mirror, Native.
+    Mutation: no `any_mode` at the Undo of a merge."""
+    o = ms.org_a
+    _run(ms, "DELETE FROM crm_settings WHERE organization_id = CAST(:o AS uuid)", o=o)
+    b = _make(ms, o, "crm_leads")
+    done = await _merge(ms, o, "leads", _make(ms, o, "crm_leads"), b)
+    _run(ms, "INSERT INTO crm_settings (organization_id, mode, access) VALUES "
+             "(CAST(:o AS uuid), 'mirror', 'everyone')", o=o)
+    assert (await _undo(ms, o, done["change_id"])).status_code == 409
+    _run(ms, "UPDATE crm_settings SET mode = 'native' WHERE organization_id = "
+             "CAST(:o AS uuid)", o=o)
+    rows = (await _ok(ms, _admin(o), "GET", "/crm/change-history"))["rows"]
+    assert [r["can_undo"] for r in rows if r["id"] == done["change_id"]] == [True]
+    r = await _undo(ms, o, done["change_id"])
+    assert r.status_code == 200, r.text
+    assert _row(ms, "crm_leads", b)
+
+
+async def test_r8_the_change_history_holds_no_name(ms, app_engine) -> None:
+    """An erase does not reach that log. Mutations: the title in a summary; the title
+    of a record of the bin in the sentence of an Undo; a long list of labels."""
+    o = ms.org_a
+    co = _make(ms, o, "crm_companies", name="Secret Works")
+    kept = _make(ms, o, "crm_contacts", first_name="Secret", last_name="Person")
+    gone = _make(ms, o, "crm_contacts", first_name="Secret", last_name="Other", company_id=co)
+    done = await _merge(ms, o, "contacts", kept, gone)
+    assert done["title"] == "Secret Person"
+    await _delete(ms, o, "organizations", co)
+    assert (await _undo(ms, o, done["change_id"])).status_code == 200
+    log = str([r[0] for r in _run(
+        ms, "SELECT to_jsonb(t)::text FROM crm_change_log t WHERE area = 'merge'")])
+    assert "Secret" not in log and "company is in the Recycle bin too" in log, log
+    said = merge._few([f"{'x' * 60}{n}" for n in range(40)])
+    assert len(said) < 260 and said.endswith("and 35 more")
 
 
 async def test_r8_a_mirror_crm_takes_no_undo(ms, app_engine) -> None:

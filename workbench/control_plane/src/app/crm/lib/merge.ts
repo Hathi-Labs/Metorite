@@ -87,6 +87,8 @@ export const DUP_NOTE =
   "Two records that look like the same one. Compare them, pick the values to keep, and merge. You can undo a merge for 30 days.";
 export const DUP_CAPPED =
   "Your CRM has more duplicates than one list shows. Merge some, and the next ones come up.";
+export const DUP_CAPPED_EMPTY =
+  "The list read a part of your CRM and found no duplicates there. There can be more.";
 
 export const ENTITY_CHOICES = [
   { value: "leads", label: "Leads" },

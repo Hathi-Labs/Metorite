@@ -800,11 +800,14 @@ import (`studio/csv_import.py`) and the CRM import both use them. MIR-3 extends 
 - **The rules, as built:**
   - **R1. The stage log does not move.** The rows of `crm_status_changes` stay under the id of the record that goes. Each report joins that log to a live record, so the pair counts once. Two logs under one id make a stay in a stage that nobody made. This differs from the first text of this slice, which named the journey rows.
   - **R2. The kept record keeps its stage and its date.** Of two first visits, the older one stays. Of two latest visits, the newer one stays.
-  - **R3. The Undo overwrites nothing.** A row that names another record now stays, and so does a value that changed since. The sentence of the Undo counts the rows and names the values. The Undo works while the bin holds the record, 30 days. It is one row of the Change history, and the result line and the Recycle bin offer it.
-  - **R4. One matcher.** The list asks `import_plan.Index`, so it agrees with the import. It leaves out a converted lead, and a key that more than 50 records share. One read compares at most 4,000 records. On 50,000 made-up records the read takes 0.6 to 0.9 seconds.
+  - **R3. The Undo overwrites nothing.** A row that names another record now stays, and so does a value that changed since. The sentence of the Undo counts the rows and names the values. The Undo works while the bin holds the record, 30 days. It is one row of the Change history, and the result line and the Recycle bin offer it. The Undo of one of two merges into one record changes no value that the later merge set. The later merge then remembers the value from before both, so each order of the Undos ends at the first state. Between the two, the kept record holds its own old value where only the undone merge set it.
+  - **R4. One matcher.** The list asks `import_plan.Index`, so it agrees with the import. It leaves out a converted lead, and a key that more than 50 records share. It leaves out a key that the matcher cannot use. One read compares at most 4,000 records, and it cuts no pair in two. The screen says when there are more, in an empty list too. On 50,000 made-up records the read takes 0.6 to 0.9 seconds.
   - **R5. One lock order:** the turn lock of the imports, then the two records in the order of their ids. A merge of a record that changed on the way gets 409.
   - **R6. A copy in Zoho** follows the rule of the delete, and the screen says so. A value of an added app does not move, and the screen says that too.
-  - **R7. An erase of the kept record** takes its old values out of the bin row of the merge.
+  - **R7. An erase of the kept record** takes its old values out of the bin row of the merge. An erase of the record that went takes its values out of the later merges too.
+  - **R8. The bin follows a merge.** A deal in the bin that names a merged company, lead or person comes back with the one that stayed. The Undo of the merge gives it back.
+  - **R9. The Change history holds no name** and no title of a record, because an erase does not reach it.
+  - **R10. The mode of the CRM** does not end the Undo. A Mirror CRM refuses it, and a Native CRM takes it again.
 - **Migration:** `723_crm_merges.sql`, one nullable column on `crm_deleted_records`.
 - **Fences:** `tests/unit/test_crm_merge_r8.py`, `crmMerge.test.ts`.
 - **Not built:** a merge of deals. "These are not the same", which hides a pair for good. The chat has no tool (class X).
