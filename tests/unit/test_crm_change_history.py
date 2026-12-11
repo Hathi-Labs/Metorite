@@ -139,6 +139,7 @@ HISTORY: dict[str, str] = {
     "POST /crm/change-history/{change_id}/undo": "the Undo of one change",
     # CRX 2b (task 6056): it runs that same Undo for the delete of one group.
     # `test_crm_value_groups_r8.py` proves the history row.
+    "POST /crm/imports/{import_id}/undo": "the Undo of one import, through the one above",
     "POST /crm/value-groups/{group_id}/restore": "the Undo of a value group delete (company)",
 }
 

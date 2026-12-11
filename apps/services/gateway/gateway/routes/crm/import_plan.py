@@ -312,13 +312,13 @@ def parse_date(text: str, order: str | None) -> datetime:
     return found
 
 
-_MONEY = re.compile(r"(?:^|(?<=-))(?:₹|\$|€|£|rs\.?|inr|usd|eur|gbp|aed)\s*|\s*(?:₹|€|inr|usd|eur"
+_CURRENCY = re.compile(r"(?:^|(?<=-))(?:₹|\$|€|£|rs\.?|inr|usd|eur|gbp|aed)\s*|\s*(?:₹|€|inr|usd|eur"
                     r"|gbp|aed|%)$", re.I)
 
 
 def _bare(text: str) -> str:
     text = re.sub(r"[\s']", "", text)
-    return _MONEY.sub("", _MONEY.sub("", text))
+    return _CURRENCY.sub("", _CURRENCY.sub("", text))
 
 
 _MARK = re.compile(r"₹|\$|€|£|\b(?:rs|inr|usd|eur|gbp|aed)\b", re.I)

@@ -486,6 +486,16 @@ async def test_the_entry_row_of_a_file_import_is_no_date(w) -> None:
     assert (body["entered"], body["undated"]) == (2, 1)
 
 
+async def test_the_day_of_a_file_import_gives_no_median(w) -> None:
+    """Five deals of a spreadsheet, each moved 3 days later. No step says
+    "3 days". Mutation: drop ``file_day`` from ``seen`` -> red."""
+    for n in range(5):
+        deal = w.deal(f"D{n}", "Meet 5 > Quote 8", w.machines)
+        w.one("UPDATE crm_deals SET source = 'import' WHERE id = CAST(:d AS uuid)", d=deal)
+    quote = step(await w.funnel(w.machines), "Quote")
+    assert (quote["reached"], quote["median_days"], quote["median_samples"]) == (5, None, 0)
+
+
 # ── Rule 2: the steps, and the order of the board ───────────────────────────
 
 
@@ -1324,7 +1334,9 @@ class Model:
                         furthest = max(furthest, to)
                 to = self.step_of(half, row.to)
                 won = self.names.get(row.to[0] or "", row.to[1]) == "Won"
-                if to and row.origin != "backfill_current" and (half.won or not won):
+                by_file = rec.imported and (row.event, row.origin) == ("entered", "live")
+                if to and not by_file and row.origin != "backfill_current" and (
+                        half.won or not won):
                     times.setdefault(to, row.at)
             # It came to a step of this half, and no row says when.
             first = next((r for r in moves if self.counts(half, r)), None)

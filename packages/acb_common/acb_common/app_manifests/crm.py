@@ -450,6 +450,7 @@ CRM = App(
         Route("DELETE", "/crm/imports/{import_id}", "", "X", reason=_IMPORTS),
         Route("POST", "/crm/imports/{import_id}/start", "", "X", reason=_IMPORTS),
         Route("POST", "/crm/imports/{import_id}/stop", "", "X", reason=_IMPORTS),
+        Route("POST", "/crm/imports/{import_id}/undo", "", "X", reason=_IMPORTS),
         Route("GET", "/crm/imports/{import_id}/report.csv", "", "X", reason=_IMPORTS),
         # ── recycle.py (CRX 6d, dark behind CRM_RECYCLE_BIN_ORGS) ──
         Route("GET", "/crm/recycle", "", "X", reason=_RECYCLE),

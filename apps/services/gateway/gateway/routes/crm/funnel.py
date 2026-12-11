@@ -774,6 +774,9 @@ def _half_ctes(half: _Half, records: str, *, base: int, mine: str, extra: str = 
         "h.filled AND NOT h.here) OVER (PARTITION BY h.entity_id) AS starts FROM ("
         "SELECT c.entity_id, c.event, c.origin, c.changed_at, "
         "c.origin IS NOT DISTINCT FROM 'backfill_current' AS filled, "
+        # The entry row that a file import writes here: it holds the import day.
+        "r.of_a_file AND c.event = 'entered' AND c.origin IS NOT DISTINCT FROM 'live' "
+        "AS file_day, "
         f"COALESCE(r.mine AND {half.counts()}, false) AS here, "
         f"COALESCE(ti.step, tn.step, {_STRAY}) AS to_step, "
         "COALESCE(ti.exact, tn.exact, false) AS to_exact, "
@@ -795,17 +798,14 @@ def _half_ctes(half: _Half, records: str, *, base: int, mine: str, extra: str = 
 
         f"{k}_sum AS (SELECT g.entity_id, "
         "max(g.changed_at) FILTER (WHERE NOT g.filled) AS last_row, "
-        "min(g.changed_at) FILTER (WHERE g.event = 'entered') AS entered_row, "
-        # The entry row that a file import writes here holds the import day.
-        "min(g.changed_at) FILTER (WHERE g.event = 'entered' "
-        "AND g.origin IS DISTINCT FROM 'live') AS entered_before, "
+        "min(g.changed_at) FILTER (WHERE g.event = 'entered' AND NOT g.file_day) "
+        "AS entered_row, "
         "COALESCE(bool_or(g.here AND NOT g.filled) AND NOT bool_or(g.broken), false) "
         "AS known, max(GREATEST(g.to_step, CASE WHEN g.starts THEN g.from_step END)) "
         f"FILTER (WHERE g.here) AS top FROM {k}_log g GROUP BY g.entity_id)",
 
         f"{k}_now AS (SELECT r.*, m.name AS stage, m.type = 'lost' AS lost, "
-        "COALESCE(CASE WHEN r.of_a_file THEN s.entered_before ELSE s.entered_row END, "
-        "CASE WHEN NOT r.imported THEN r.created_at END) "
+        "COALESCE(s.entered_row, CASE WHEN NOT r.imported THEN r.created_at END) "
         "AS entered_at, "
         f"GREATEST({base}, CASE WHEN r.mine THEN GREATEST(m.step, s.top, "
         "CASE WHEN NOT COALESCE(s.known, false) THEN m.guess END) END) AS furthest, "
@@ -911,11 +911,12 @@ async def _cohort(
 
 def _times_sql(funnel: _Funnel) -> str:
     """When a record came to a step, for each step that its log dates (rule 6).
-    A row of the backfill dates the entry, and never a stage."""
+    A row of the backfill dates the entry, and never a stage. The day of a file
+    import dates neither."""
     seen = (
         "SELECT {who} AS record, g.to_step AS step, min(g.changed_at) AS at "
         "FROM {log} g{join} WHERE g.here AND g.to_exact "
-        "AND NOT g.filled GROUP BY 1, 2"
+        "AND NOT g.filled AND NOT g.file_day GROUP BY 1, 2"
     )
     first = funnel.halves[0].kind.word
     parts = [

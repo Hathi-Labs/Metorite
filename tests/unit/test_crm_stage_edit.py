@@ -368,19 +368,18 @@ async def test_a_stage_that_a_live_form_starts_in_stays(
     """Mutation: drop the ``routing`` half of the read -> the rule case is red."""
     ids, second = await _second(se)
     place = {"pipeline_id": second["id"], "stage_id": ids["proposal"]}
-    with se.admin_engine.begin() as c:
-        with triggers_off(c, "crm_forms"):
-            c.execute(text(
-                "INSERT INTO crm_forms (organization_id, name, target, owner_rule, thank_you, "
-                "created_by, status, door_id, deal_pipeline_id, deal_stage_id, routing) VALUES "
-                "(CAST(:o AS uuid), 'Quote form', 'deal', "
-                "'{\"kind\":\"member\",\"email\":\"a@b.test\"}', "
-                "'{\"kind\":\"message\",\"text\":\"t\"}', 'm3c@b.test', CAST(:st AS text), "
-                "CASE WHEN CAST(:st AS text) = 'draft' THEN NULL ELSE gen_random_uuid() END, "
-                "CAST(:p AS uuid), CAST(:s AS uuid), CAST(:r AS jsonb))"),
-                {"o": se.org_a, "st": status, "p": None if rule else second["id"],
-                 "s": None if rule else ids["proposal"],
-                 "r": json.dumps({"rules": [{"when": "x", **place}]}) if rule else None})
+    with se.admin_engine.begin() as c, triggers_off(c, "crm_forms"):
+        c.execute(text(
+            "INSERT INTO crm_forms (organization_id, name, target, owner_rule, thank_you, "
+            "created_by, status, door_id, deal_pipeline_id, deal_stage_id, routing) VALUES "
+            "(CAST(:o AS uuid), 'Quote form', 'deal', "
+            "'{\"kind\":\"member\",\"email\":\"a@b.test\"}', "
+            "'{\"kind\":\"message\",\"text\":\"t\"}', 'm3c@b.test', CAST(:st AS text), "
+            "CASE WHEN CAST(:st AS text) = 'draft' THEN NULL ELSE gen_random_uuid() END, "
+            "CAST(:p AS uuid), CAST(:s AS uuid), CAST(:r AS jsonb))"),
+            {"o": se.org_a, "st": status, "p": None if rule else second["id"],
+             "s": None if rule else ids["proposal"],
+             "r": json.dumps({"rules": [{"when": "x", **place}]}) if rule else None})
     r = await _call(se, _admin(se.org_a), "DELETE", _path(second["id"], f"/{ids['proposal']}"))
     assert (r.status_code, _code(r) if code else None) == ((409, code) if code else (200, None))
     if code:
@@ -412,8 +411,7 @@ async def test_a_stage_that_a_draft_of_a_form_needs_stays(
         "target": {"target": "deal"}, "name": {"name": "Other"},
         "other": {"deal_pipeline_id": pipeline, "deal_stage_id": ids["qualify"]},
     }[pending]
-    with se.admin_engine.begin() as c:
-        c.execute(text("SET LOCAL session_replication_role = replica"))
+    with se.admin_engine.begin() as c, triggers_off(c, "crm_forms"):
         c.execute(text(
             "INSERT INTO crm_forms (organization_id, name, target, owner_rule, thank_you, "
             "created_by, status, door_id, deal_pipeline_id, deal_stage_id, pending) VALUES "

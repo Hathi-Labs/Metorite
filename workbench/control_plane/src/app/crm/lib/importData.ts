@@ -9,7 +9,7 @@
 import { invalidate } from "@/lib/dataCache";
 import { filenameFromDisposition, saveCsv } from "@/lib/export";
 
-import { CrmError, TRY_AGAIN, call } from "./api";
+import { CrmError, call } from "./api";
 
 export const IMPORT_ENTITIES = ["leads", "contacts", "organizations"] as const;
 export type ImportEntity = (typeof IMPORT_ENTITIES)[number];
@@ -119,11 +119,9 @@ export function stopImport(id: string): Promise<ImportRun> {
   return call<ImportRun>(`${one(id)}/stop`, { method: "POST" });
 }
 
-/** The one Undo of the Change history. It takes back what the import made. */
-export async function undoImport(run: ImportRun): Promise<ImportRun> {
-  if (!run.change_id) throw new CrmError(TRY_AGAIN, 409);
-  await call(`/change-history/${encodeURIComponent(run.change_id)}/undo`, { method: "POST" });
-  return getImport(run.id);
+/** Take back what the import made, with the one Undo of the Change history. */
+export function undoImport(run: ImportRun): Promise<ImportRun> {
+  return call<ImportRun>(`${one(run.id)}/undo`, { method: "POST" });
 }
 
 /** An import that ended changed the lists, the board and the counts. */

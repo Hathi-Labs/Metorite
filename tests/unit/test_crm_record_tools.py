@@ -185,8 +185,8 @@ def test_the_csv_export_is_class_x() -> None:
     passes through the model. Mutation: a chat tool on a CSV row -> red."""
     from acb_common.app_manifests.crm import CRM
 
-    # The report of an import (CRX 6a) is the file of the rows that it left out.
-    rows = [r for r in CRM.routes if r.path.endswith(".csv") and "/imports/" not in r.path]
+    rows = [r for r in CRM.routes if r.path.endswith(".csv")
+            and r.path.startswith("/crm/export/")]
     assert len(rows) == 4
     for row in rows:
         assert row.cls == "X" and not row.tool and "make_document" in row.reason, row
