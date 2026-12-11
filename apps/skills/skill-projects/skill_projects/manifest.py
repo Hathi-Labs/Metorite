@@ -1231,6 +1231,10 @@ FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
             "Why an agent session skips a higher ready slice of the plan. The "
             "chat has no claim tool, and no screen sends it."
         ),
+        "start_order": (  # FORGE-5
+            "The id of the start order that a Foreman worker sends when it takes "
+            "a run. The chat has no claim tool, and no screen sends it."
+        ),
     },
     # SW-7b. `start_agent` sends the other fields, but `external_link` (G23).
     ("POST", "/projects/tasks/{task_id}/agent-runs"): {
