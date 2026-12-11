@@ -1,6 +1,6 @@
 """What happened in a team chat: the insights (TC-5a, task 6077).
 
-Spec: ``project-docs/specs/team_chats.md`` §6.2 and D-TCH-9. Migration 705
+Spec: ``project-docs/specs/team_chats.md`` §6.2 and D-TCH-9. Migration 709
 (``team_channel_insights``).
 
 This module is the ONE writer of ``team_channel_insights``, and
@@ -38,9 +38,9 @@ from gateway.team_channels.chat_messages import ChatMessage
 from gateway.team_channels.chat_read import NEWEST_FIRST, ReadableChannel
 from gateway.team_channels.store import _BOUND_ORG, _execute
 
-#: The four kinds (§6.2). The CHECK of migration 705 holds the same ones.
+#: The four kinds (§6.2). The CHECK of migration 709 holds the same ones.
 KINDS: tuple[str, ...] = ("promise", "question", "problem", "decision")
-#: The longest label. The CHECK of migration 705 holds the same number.
+#: The longest label. The CHECK of migration 709 holds the same number.
 MAX_LABEL = 120
 #: The messages ``m`` that the job and a read look at. A message of a wrong
 #: clock lies in the future, and it would stay at the top for ever.
