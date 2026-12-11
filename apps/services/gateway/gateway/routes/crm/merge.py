@@ -165,7 +165,7 @@ def _groups_sql(entity: str) -> str:
             for said in (called, folded(imports._PERSON_NAME) if entity == "leads" else None):
                 if said:
                     keys.append(("b", f"CASE WHEN length({phone}) >= {ip.PHONE_KEY_MIN} THEN "
-                                      f"{phone} END",
+                                      f"{phone} || chr(10) || NULLIF({said}, '') END",
                                  f"{email} = ''"))
         # One name is one person only when one of the two has no email and no phone.
         bare = " AND ".join([f"{email} = ''", *(
