@@ -172,12 +172,15 @@ function NewTarget({
   pipelines,
   disabled,
   onSet,
+  result,
 }: {
   body: TargetsBody;
   whos: Array<{ value: string; label: string }>;
   pipelines: Array<{ value: string; label: string }>;
   disabled: boolean;
   onSet: TargetHandlers["onSet"];
+  /** The mark of the last write, with its Undo. */
+  result: React.ReactNode;
 }) {
   const [who, setWho] = useState("");
   const [pipeline, setPipeline] = useState("");
@@ -213,6 +216,9 @@ function NewTarget({
         submit();
       }}
     >
+      <p className="w-full text-xs text-muted-foreground">
+        Set a target for {periodLabel(body.period, body.start)}. A target for the same person, pipeline and currency changes its amount.
+      </p>
       <SelectButton label="For" value={who} options={whos} defaultValue="" widthClass="w-44" disabled={disabled} onChange={setWho} />
       <SelectButton
         label="Pipeline"
@@ -245,6 +251,7 @@ function NewTarget({
       <Button size="md" type="submit" icon="Target" disabled={disabled}>
         {SET_LABEL}
       </Button>
+      {result}
       {bad && (
         <p id="target-new-bad" className="w-full text-xs text-destructive">
           {AMOUNT_HINT}
@@ -312,9 +319,6 @@ export function TargetsView({
         </p>
       ) : (
         <div className="divide-y divide-border/60">
-          <div className="flex min-h-9 items-center justify-end px-4 py-1">
-            <SaveMark action={mark} />
-          </div>
           {body.lines.length === 0 ? (
             <p className={STATE_ROW}>{NO_TARGETS}</p>
           ) : (
@@ -324,7 +328,8 @@ export function TargetsView({
               ))}
             </ul>
           )}
-          <NewTarget body={body} whos={whos} pipelines={pipelines} disabled={busy} onSet={handlers.onSet} />
+          <NewTarget body={body} whos={whos} pipelines={pipelines} disabled={busy} onSet={handlers.onSet}
+            result={<SaveMark action={mark} />} />
         </div>
       )}
     </Card>
