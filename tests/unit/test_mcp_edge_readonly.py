@@ -179,7 +179,7 @@ class TestTheWalk:
         walked = set().union(*(_writes_of(tools.TOOLS[n]) for n in WRITE_TOOLS))
         boxed = set().union(*(_writes_of(tools.TOOLS[n]) for n in BOX_TOOLS))
         # FORGE-4a: the call of the Foreman has no MCP tool, so no walk sends it.
-        assert TOOLLESS <= set(agent_oauth.BOX_WRITE_ROUTES)
+        assert set(agent_oauth.BOX_WRITE_ROUTES) >= TOOLLESS
         assert boxed == set(agent_oauth.BOX_WRITE_ROUTES) - TOOLLESS
         assert walked | boxed | TOOLLESS == set(MCP_WRITE_ROUTES), (
             "a pair of MCP_WRITE_ROUTES has no write tool in the walk")
