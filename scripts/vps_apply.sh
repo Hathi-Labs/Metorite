@@ -1526,6 +1526,24 @@ compile_bytecode() {  # <app dir>
   return 0
 }
 
+# Task 6072: the gateway process reads no attachment itself. Each read starts a
+# confined child. When that child cannot confine itself on this box, EVERY read
+# of an attachment stops. So the deploy reads two tiny files with the new code,
+# as the owner of the checkout, before the restart. It tries three times, so
+# that a busy box does not stop a release. It takes about 2 s.
+attachment_reader_check() {  # <app dir>
+  local app="$1" owner py
+  owner="$(stat -c '%U' "$app")"
+  py="${BH2_PYTHON:-$app/.venv/bin/python}"
+  # In the app dir, so that the settings read its .env as the gateway does.
+  local -a cmd=(timeout 180 "$py" "$app/scripts/attachment_reader_check.py")
+  if [ "$(id -un)" != "$owner" ]; then cmd=(sudo -u "$owner" -H "${cmd[@]}"); fi
+  if (cd "$app" && "${cmd[@]}"); then return 0; fi
+  echo "    !! no attachment reads in the confined child (task 6072)."
+  echo "       Look for attachment.reader_unavailable above. The cause is Landlock, seccomp or a package."
+  return 1
+}
+
 # On a failure it sets BH2_FAIL_WHY to the reason, for the deploy's last line.
 bh2_strict_check() {
   local active nnp psys rb_out rb_rc=0
@@ -1829,6 +1847,12 @@ echo "==> WS-49 BH-2: compile the Python bytecode (best-effort)"
 compile_bytecode "$APP_DIR"
 ensure_gateway_rw_paths "$APP_DIR" || {
   echo "GATEWAY NOT RESTARTED: .env is missing or holds no DATABASE_URL, or a write-list path could not be made."
+  echo "    The gateway that runs now keeps serving. Fix the cause above, then deploy again."
+  exit 1
+}
+echo "==> Task 6072: one read through the confined attachment reader"
+attachment_reader_check "$APP_DIR" || {
+  echo "GATEWAY NOT RESTARTED: no attachment can be read with the new code."
   echo "    The gateway that runs now keeps serving. Fix the cause above, then deploy again."
   exit 1
 }

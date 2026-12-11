@@ -303,8 +303,9 @@ async def _extract(data: bytes, suffix: str,
                    name: str) -> tuple[attachment_text.Extracted, DocChunks]:
     """:func:`_read_file` in a worker thread, ONE at a time in the process."""
     async with _gate():
-        return await asyncio.wait_for(
-            asyncio.to_thread(_read_file, data, suffix, name), timeout=EXTRACT_WAIT_SECONDS)
+        with attachment_child.killed_with_caller():
+            return await asyncio.wait_for(
+                asyncio.to_thread(_read_file, data, suffix, name), timeout=EXTRACT_WAIT_SECONDS)
 
 
 class _IndexRun(engine._SourceRun):
@@ -433,6 +434,11 @@ class _IndexRun(engine._SourceRun):
         self.counts["bytes"] = self.bytes
         try:
             got, doc = await _extract(fetched.data, fetched.suffix, row.name)
+        except attachment_child.ReaderEnded:
+            # The child ended on this file. The file or the server is the cause,
+            # so nothing is stored, and this run goes on with the next file.
+            self.counts["skipped"] = int(self.counts.get("skipped", 0)) + 1
+            return
         except attachment_child.ReaderUnavailable:
             # A fault of the server: the file keeps its turn, and the run ends.
             raise

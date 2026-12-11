@@ -27,14 +27,19 @@ Fence: ``tests/unit/test_attachment_child.py``.
 """
 from __future__ import annotations
 
+import contextlib
+import contextvars
+import functools
 import json
+import signal
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 from acb_common import get_logger
 
-from acb_skills import attachment_ocr, attachment_text
+from acb_skills import attachment_mail, attachment_ocr, attachment_text
 from acb_skills.attachment_text import (
     _CONTROLS,
     KIND_NAMES,
@@ -51,7 +56,15 @@ from acb_skills.attachment_text import (
     unsupported_sentence,
 )
 
-__all__ = ["ReaderUnavailable", "extract_slides", "extract_table", "extract_text"]
+__all__ = [
+    "ReaderEnded",
+    "ReaderUnavailable",
+    "check",
+    "extract_slides",
+    "extract_table",
+    "extract_text",
+    "killed_with_caller",
+]
 
 _log = get_logger("acb_skills.attachment_child")
 
@@ -65,9 +78,16 @@ KILL_MARGIN_S = 1.5
 MAX_ANSWER_BYTES = 16 * 1024 * 1024
 #: The lines of one answer: 50 sheets of 1,000 rows, or the pieces of a text.
 MAX_ANSWER_LINES = 60_000
+#: The bytes of one line. JSON of 1 MB can take 25 MB of objects, and a piece of a
+#: text has at most 0.4 MB. The worker cuts a long row.
+MAX_LINE_BYTES = 1024 * 1024
+#: The cells of a table, and the paragraphs and notes of a deck, in one answer.
+MAX_ANSWER_ITEMS = attachment_text.TABLE_MAX_TOTAL_CELLS
+#: The exit code of a child that ran out of memory.
+EXIT_MEMORY = 71
 #: Landlock for the file system. Seccomp closes the network with no Landlock rule.
 LANDLOCK_ABI = 1
-_MAX_SENTENCE = 600
+_UNITS = frozenset({"line", "paragraph", "cell", "slide", "page", "mail"})
 
 _WORKER = Path(__file__).resolve().with_name("attachment_text_worker.py")
 
@@ -82,13 +102,44 @@ _TOO_BIG = (
 )
 _UNAVAILABLE = (
     "I cannot read files just now, because the file reader did not start. Try again "
-    "in a few minutes. If it still does not start, tell the support team of Metorite."
+    "in a few minutes. If it still does not start, tell the support team."
 )
 
 
 class ReaderUnavailable(RuntimeError):
     """No child started, or it could not confine itself. This says nothing about
     the file, so no caller may keep it as an answer about the file."""
+
+
+class ReaderEnded(ReaderUnavailable):
+    """The child ended with no answer: a signal that we did not send, such as an
+    out-of-memory kill of the kernel or a release, or a worker that is gone. The
+    file can be the cause too, so a caller bounds its tries."""
+
+
+#: The child of this call, so that the caller can kill it.
+_CHILD: contextvars.ContextVar[Any] = contextvars.ContextVar("attachment_child", default=None)
+
+
+@contextlib.contextmanager
+def killed_with_caller() -> Iterator[None]:
+    """The child that the block starts dies when the block ends by an exception,
+    such as the cancel of its request. A worker thread gets it with the context."""
+    running = attachment_ocr._Running()
+    token = _CHILD.set(running)
+    try:
+        yield
+    except BaseException:
+        running.cancel()
+        raise
+    finally:
+        _CHILD.reset(token)
+
+
+@functools.cache
+def _sentences() -> frozenset[str]:
+    return attachment_text.refusal_sentences() | {
+        attachment_mail._NOT_MAIL, attachment_mail._TOO_COMPLEX}
 
 
 class _NoSlot:
@@ -104,6 +155,7 @@ class _Answer:
     def __init__(self) -> None:
         self._buffer = bytearray()
         self._size = 0
+        self._items = 0
         self.lines: list[tuple[str, Any]] = []
         self.refused: AttachmentRefused | None = None
         self.fault: str | None = None
@@ -120,6 +172,9 @@ class _Answer:
             return False
         start = len(self._buffer)
         self._buffer += chunk
+        if start + len(chunk) > MAX_LINE_BYTES and b"\n" not in chunk:
+            self.flooded = True
+            return False
         while not self.bad and (cut := self._buffer.find(b"\n", start)) >= 0:
             line = bytes(self._buffer[:cut])
             del self._buffer[: cut + 1]
@@ -136,8 +191,8 @@ class _Answer:
             self.bad = True
         elif "refused" in item:
             said = item["refused"]
-            if not isinstance(said, str) or len(said) > _MAX_SENTENCE or not said.isprintable():
-                self.bad = True
+            if not isinstance(said, str) or said not in _sentences():
+                self.bad = True  # it reaches the model, so it is one of ours
             else:
                 kind = FontsRefused if item.get("fonts") is True else AttachmentRefused
                 self.refused, self.ended = kind(said), True
@@ -147,7 +202,14 @@ class _Answer:
             self.ended = True
         else:
             (name, value), *more = item.items()
-            self.bad = bool(more)
+            try:
+                _need(not more)
+                # At once, so that a hostile line is not kept until the end.
+                self._items += _checked_line(name, value)
+                _need(self._items <= MAX_ANSWER_ITEMS)
+            except (ValueError, KeyError, TypeError, AttributeError):
+                self.bad = True
+                return
             self.lines.append((name, value))
 
 
@@ -165,6 +227,30 @@ def _texts(values: Any) -> list[str]:
     return list(values)
 
 
+_SHEET = {"name": str, "hidden": bool, "total_rows": int, "total_cols": int, "cut": bool}
+_HEADS = {"text", "table", "slides", "sheet"}
+
+
+def _checked_line(name: str, value: Any) -> int:
+    """The items in one line of the answer. ``ValueError`` when it breaks the shape."""
+    if name == "part":
+        _need(isinstance(value, str))
+        return 0
+    if name in ("row", "cells"):
+        return len(_texts(value))
+    if name == "slide":
+        _need(set(value) == {"number", "title", "paragraphs", "notes"})
+        _need(_is_count(value["number"]) and isinstance(value["title"], str))
+        _need(isinstance(value["paragraphs"], list))
+        for para in value["paragraphs"]:
+            _need(set(para) == {"text", "level"} and isinstance(para["text"], str))
+            _need(_is_count(para["level"]))
+        return len(value["paragraphs"]) + len(_texts(value["notes"]))
+    _need(name in _HEADS and isinstance(value, dict) and len(value) <= 6)
+    _need(all(v is None or isinstance(v, str | int) for v in value.values()))
+    return 0
+
+
 def _text_of(lines: list[tuple[str, Any]], suffix: str) -> Extracted:
     (name, head), *parts = lines
     _need(name == "text" and all(n == "part" for n, _ in parts))
@@ -172,10 +258,10 @@ def _text_of(lines: list[tuple[str, Any]], suffix: str) -> Extracted:
     kind = head["kind"]
     # A mail is always framed as a stranger's text, so its kind follows the name.
     _need(kind in KIND_NAMES and (kind == "eml") == (suffix == ".eml"))
-    _need(len(text) <= MAX_EXTRACT_CHARS and isinstance(head["unit"], str))
+    _need(len(text) <= MAX_EXTRACT_CHARS and head["unit"] in _UNITS)
     _need(_is_count(head["read"]) and (head["total"] is None or _is_count(head["total"])))
     _need(isinstance(head["stopped"], bool) and head["limit"] in ("", "text"))
-    return Extracted(text=text.translate(_CONTROLS), kind=kind, unit=head["unit"][:20],
+    return Extracted(text=text.translate(_CONTROLS), kind=kind, unit=head["unit"],
                      read=head["read"], total=head["total"], stopped=head["stopped"],
                      limit=head["limit"])
 
@@ -186,17 +272,17 @@ def _table_of(lines: list[tuple[str, Any]], _suffix: str) -> Table:
     sheets: list[dict[str, Any]] = []
     for name, value in rest:
         if name == "sheet":
-            _need(set(value) == {"name", "hidden", "total_rows", "total_cols", "cut"})
-            _need(isinstance(value["name"], str) and isinstance(value["hidden"], bool))
-            _need(_is_count(value["total_rows"]) and _is_count(value["total_cols"]))
-            _need(isinstance(value["cut"], bool))
+            _need({k: type(v) for k, v in value.items()} == _SHEET)
+            _need(value["total_rows"] >= 0 and value["total_cols"] >= 0)
             # The key order of ``attachment_text._Grid.table``.
             sheets.append({"name": value["name"], "hidden": value["hidden"], "rows": [],
                            "total_rows": value["total_rows"],
                            "total_cols": value["total_cols"], "cut": value["cut"]})
+        elif name == "cells":
+            sheets[-1]["rows"][-1].extend(value)
         else:
             _need(name == "row")
-            sheets[-1]["rows"].append(_texts(value))
+            sheets[-1]["rows"].append(value)
     return Table(sheets=sheets, stopped=head["stopped"])
 
 
@@ -205,12 +291,7 @@ def _slides_of(lines: list[tuple[str, Any]], _suffix: str) -> Slides:
     _need(name == "slides" and _is_count(head["total"]) and isinstance(head["stopped"], bool))
     slides: list[dict[str, Any]] = []
     for name, value in rest:
-        _need(name == "slide" and set(value) == {"number", "title", "paragraphs", "notes"})
-        _need(_is_count(value["number"]) and isinstance(value["title"], str))
-        _texts(value["notes"])
-        for para in value["paragraphs"]:
-            _need(set(para) == {"text", "level"} and isinstance(para["text"], str))
-            _need(_is_count(para["level"]))
+        _need(name == "slide")
         slides.append(value)
     return Slides(slides=slides, total=head["total"], stopped=head["stopped"])
 
@@ -236,9 +317,10 @@ def _read(op: str, data: bytes, suffix: str) -> Any:
             "cpu_seconds": CPU_SECONDS, "landlock_abi": LANDLOCK_ABI}
     attachment_ocr._note_unconfined()
     answer: Any = _Answer()
+    running = _CHILD.get() or attachment_ocr._Running()
     got = attachment_ocr._run_blocking(
         _argv(spec), data, max(seconds, 0.0) + KILL_MARGIN_S, _NoSlot(),  # type: ignore[arg-type]
-        attachment_ocr._Running(), answer,
+        running, answer,
     )
     if isinstance(got, str):
         raise _unavailable("no_start")
@@ -251,10 +333,12 @@ def _read(op: str, data: bytes, suffix: str) -> Any:
             return _SHAPES[op](answer.lines, suffix)
         except (ValueError, KeyError, TypeError, IndexError, AttributeError):
             answer.bad = True
+    code = getattr(running._proc, "returncode", None)
     why = ("flooded" if answer.flooded else "bad_answer" if answer.bad
-           else "timeout" if answer.timed_out
-           else "memory" if answer.fault == "memory" else "crash")
-    _log.warning("attachment.reader_ended", why=why, kind=suffix, size=len(data))
+           else "timeout" if answer.timed_out or code == -getattr(signal, "SIGXCPU", 0)
+           else "memory" if code == EXIT_MEMORY
+           else "crash" if answer.ended else "no_answer")
+    _log.warning("attachment.reader_ended", why=why, kind=suffix, size=len(data), code=code)
     if why == "timeout":
         raise AttachmentRefused(attachment_text._TOO_SLOW)
     if why == "flooded":
@@ -262,6 +346,8 @@ def _read(op: str, data: bytes, suffix: str) -> Any:
     if why == "memory":
         # OCR draws a page in its own child, so it may still read a PDF.
         raise (FontsRefused if suffix == ".pdf" else AttachmentRefused)(_MEMORY)
+    if why == "no_answer":
+        raise ReaderEnded(_CRASHED)
     raise AttachmentRefused(_CRASHED)
 
 
@@ -290,3 +376,29 @@ def extract_table(data: bytes, suffix: str) -> Table:
 def extract_slides(data: bytes, suffix: str = ".pptx") -> Slides:
     """:func:`acb_skills.attachment_text.extract_slides`, in a child."""
     return _read("slides", data, _checked(data, suffix, frozenset({".pptx", ".odp"})))
+
+
+#: A PDF of one page with no words. Its read loads each library of the child.
+_CHECK_PDF = (
+    b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n"
+    b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n"
+    b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] >>\nendobj\n"
+    b"trailer\n<< /Root 1 0 R /Size 4 >>\nstartxref\n0\n%%EOF\n"
+)
+
+
+def check() -> bool:
+    """True when a child reads a tiny text file and a tiny PDF on this system.
+
+    The deploy calls it before it restarts the gateway
+    (``scripts/attachment_reader_check.py``), and the gateway calls it once at
+    its start. It logs an error when a read fails.
+    """
+    try:
+        if extract_text(b"ok", ".txt").text == "ok" and extract_text(_CHECK_PDF, ".pdf").read == 1:
+            return True
+        why = "wrong_answer"
+    except Exception as exc:  # each fault is the answer of the check
+        why = f"{type(exc).__name__}: {exc}"[:200]
+    _log.error("attachment.reader_unavailable", why=why, at="check")
+    return False

@@ -91,10 +91,12 @@ from acb_common.db import current_tenant
 from acb_skills import attachment_ocr, attachment_text, safe_open
 from acb_skills.agent_paths import state_root, upload_dir_rel
 from acb_skills.attachment_child import (
+    ReaderEnded,
     ReaderUnavailable,
     extract_slides,
     extract_table,
     extract_text,
+    killed_with_caller,
 )
 from acb_skills.attachment_text import (
     KIND_NAMES,
@@ -106,6 +108,7 @@ from acb_skills.attachment_text import (
     Extracted,
     FontsRefused,
     ReaderBusy,
+    ReaderStopped,
     text_state,
     too_large_sentence,
 )
@@ -470,6 +473,13 @@ async def _parse_text(
         return _BUSY
     if held is not None:
         held.append(slot)
+    with killed_with_caller():
+        return await _await_parse(data, suffix, slot, fn)
+
+
+async def _await_parse(
+    data: bytes, suffix: str, slot: _Slot, fn: Callable[[bytes, str], Any] | None,
+) -> Any:
     try:
         job: Future[Any] = _PARSE_POOL.submit(
             contextvars.copy_context().run, _parse_and_release, data, suffix, slot, fn,
@@ -489,7 +499,7 @@ async def _parse_text(
         return _OcrMayRead(exc) if isinstance(exc, FontsRefused) else str(exc)
     except ReaderUnavailable as exc:
         # No fault of the file: the next read can work, so no caller keeps it.
-        return ReaderBusy(exc)
+        return (ReaderStopped if isinstance(exc, ReaderEnded) else ReaderBusy)(exc)
     except TimeoutError:
         # The slot stays held until the worker ends.
         return (

@@ -115,6 +115,16 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     # Fence: tests/unit/test_secret_startup_check.py.
     check_startup_secrets("gateway", settings)
 
+    # Task 6072: one read of two tiny files, in a thread. It only logs the error
+    # ``attachment.reader_unavailable`` when no attachment can be read here.
+    try:
+        import threading
+
+        from acb_skills.attachment_child import check as _check_reader
+        threading.Thread(target=_check_reader, name="attachment-check", daemon=True).start()
+    except Exception:  # a missing log line only
+        pass
+
     # A flag flip is a SIGHUP, not a restart (gateway/flag_reload.py). After
     # the logging set-up, so its lines are formatted. `/version` reports it.
     try:

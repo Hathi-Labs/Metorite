@@ -25,11 +25,15 @@ package, because the real ``__init__`` loads the whole tool set of the agents.
 **The contract.** One JSON object on each line of stdout, in UTF-8:
 
 * ``{"text": {...}}`` and then ``{"part": "..."}`` for each piece of the text.
-* ``{"table": {...}}``, then ``{"sheet": {...}}`` and its ``{"row": [...]}``.
+* ``{"table": {...}}``, then ``{"sheet": {...}}`` and its ``{"row": [...]}``. A
+  long row goes on with ``{"cells": [...]}``.
 * ``{"slides": {...}}`` and then ``{"slide": {...}}`` for each slide.
 * ``{"end": true}`` last. An answer with no end is a crash.
 * ``{"refused": "...", "fonts": bool}``: a sentence of the readers.
-* ``{"fault": "memory" | "unavailable" | "failed"}``: the parent owns the sentence.
+* ``{"fault": "unavailable" | "failed"}``: the parent owns the sentence.
+
+Out of memory is no line, because a line needs memory too. It is the exit code
+:data:`EXIT_MEMORY`, through ``os._exit``.
 
 Fence: ``tests/unit/test_attachment_child.py``.
 """
@@ -48,6 +52,10 @@ from typing import Any
 _HERE = Path(__file__).resolve().parent
 #: The characters of one piece of the text.
 _PART = 64 * 1024
+#: ``attachment_child.EXIT_MEMORY``. A fence keeps the two equal.
+EXIT_MEMORY = 71
+#: A row of more bytes goes out in pieces, under ``MAX_LINE_BYTES`` of the parent.
+_ROW_BYTES = 256 * 1024
 
 
 def _load_confine() -> Any:
@@ -95,9 +103,23 @@ def _readers() -> Any:
     return readers
 
 
+def _raw(item: dict[str, Any]) -> bytes:
+    return json.dumps(item, ensure_ascii=False).encode("utf-8", "surrogatepass") + b"\n"
+
+
 def _emit(item: dict[str, Any]) -> None:
-    raw = json.dumps(item, ensure_ascii=False).encode("utf-8", "surrogatepass")
-    sys.stdout.buffer.write(raw + b"\n")
+    sys.stdout.buffer.write(_raw(item))
+
+
+def _emit_row(row: list[str]) -> None:
+    """One row. A cell can be long, so a long row goes out in pieces."""
+    raw = _raw({"row": row})
+    if len(raw) <= _ROW_BYTES:
+        sys.stdout.buffer.write(raw)
+        return
+    _emit({"row": row[:4]})
+    for at in range(4, len(row), 4):
+        _emit({"cells": row[at:at + 4]})
 
 
 def _answer(readers: Any, data: bytes, op: str, suffix: str, seconds: float) -> None:
@@ -114,7 +136,7 @@ def _answer(readers: Any, data: bytes, op: str, suffix: str, seconds: float) -> 
         for sheet in table.sheets:
             _emit({"sheet": {k: v for k, v in sheet.items() if k != "rows"}})
             for row in sheet["rows"]:
-                _emit({"row": row})
+                _emit_row(row)
     else:
         deck = readers.extract_slides(data, suffix, seconds=seconds)
         _emit({"slides": {"total": deck.total, "stopped": deck.stopped}})
@@ -124,6 +146,13 @@ def _answer(readers: Any, data: bytes, op: str, suffix: str, seconds: float) -> 
 
 
 def main(argv: list[str]) -> int:
+    try:
+        return _main(argv)
+    except MemoryError:  # also one that the line of a fault raised
+        os._exit(EXIT_MEMORY)
+
+
+def _main(argv: list[str]) -> int:
     started = time.monotonic()
     fault = "unavailable"
     try:
@@ -146,8 +175,9 @@ def main(argv: list[str]) -> int:
         except readers.AttachmentRefused as exc:
             _emit({"refused": str(exc), "fonts": isinstance(exc, readers.FontsRefused)})
     except MemoryError:
-        fault = "memory" if fault == "failed" else fault
-        _emit({"fault": fault})
+        if fault == "failed":
+            raise
+        os._exit(1)  # before the file, so the file is not the cause
     except Exception:  # no traceback reaches the parent, only a code
         _emit({"fault": fault})
     sys.stdout.buffer.flush()

@@ -366,6 +366,14 @@ class ReaderBusy(str):
     """
 
 
+class ReaderStopped(ReaderBusy):
+    """The refusal of a read whose process ended with no answer (task 6072).
+
+    The file or the server can be the cause. So a background caller tries again,
+    and it bounds how often.
+    """
+
+
 @dataclass(frozen=True)
 class Extracted:
     """The text of one file, and how much of the file it covers.
@@ -575,10 +583,7 @@ def _delimited_table(
             if cells > MAX_XLSX_CELLS:
                 break
     except csv.Error:
-        raise AttachmentRefused(
-            "This file is not a readable table. Open it in a spreadsheet app, save "
-            "it as .xlsx, and attach that file."
-        ) from None
+        raise AttachmentRefused(_NOT_TABLE) from None
     return [grid.table()], stopped
 
 
@@ -664,6 +669,25 @@ def _wrong_content(kind: str) -> str:
     )
 
 
+def _locked(kind: str) -> str:
+    fmt = _kind_name(kind)
+    return (
+        f"I could not read this file as {_article(fmt)} {fmt}. It has a "
+        f"password, or it is an older file with a new name. Ask the member "
+        f"to remove the password, or to save it again as {kind}."
+    )
+
+
+_NOT_TABLE = (
+    "This file is not a readable table. Open it in a spreadsheet app, save "
+    "it as .xlsx, and attach that file."
+)
+_BINARY_DATA = (
+    "This file holds binary data, so it is not a text file. Open it in the "
+    "app that made it, save it as PDF or text, and attach that file."
+)
+
+
 def _check_magic(data: bytes, kind: str) -> None:
     """Refuse a file whose first bytes do not match its suffix.
 
@@ -673,12 +697,7 @@ def _check_magic(data: bytes, kind: str) -> None:
     """
     if kind in _ZIP_SUFFIXES:
         if data.startswith(_OLE_MAGIC):
-            fmt = _kind_name(kind)
-            raise AttachmentRefused(
-                f"I could not read this file as {_article(fmt)} {fmt}. It has a "
-                f"password, or it is an older file with a new name. Ask the member "
-                f"to remove the password, or to save it again as {kind}."
-            )
+            raise AttachmentRefused(_locked(kind))
         if not data.startswith(_ZIP_MAGIC):
             raise AttachmentRefused(_wrong_content(kind))
     elif kind == ".pdf":
@@ -701,10 +720,7 @@ def _decode(data: bytes) -> str:
     else:
         text = data.decode("utf-8-sig", errors="replace")
     if "\x00" in text:
-        raise AttachmentRefused(
-            "This file holds binary data, so it is not a text file. Open it in the "
-            "app that made it, save it as PDF or text, and attach that file."
-        )
+        raise AttachmentRefused(_BINARY_DATA)
     return text
 
 
@@ -1036,6 +1052,7 @@ def html_to_lines(text: str, deadline: _Deadline) -> tuple[list[str], bool]:
 #: first word is the app that saves the file.
 _WORD = "Word document"
 _EXCEL = "Excel workbook"
+_RTF = "Rich Text document"
 
 
 def _article(fmt: str) -> str:
@@ -2305,6 +2322,25 @@ def extract_slides(
     return Slides(slides=slides, total=total, stopped=deck.full())
 
 
+@functools.cache
+def refusal_sentences() -> frozenset[str]:
+    """Each sentence that a reader of this module can refuse a file with.
+
+    ``attachment_child`` takes a refusal of its child only when it is one of
+    these, so a child can give the model no words of its own (task 6072).
+    Fence: ``test_attachment_child.py``, which fails on a sentence off the list.
+    """
+    formats = {*KIND_NAMES.values(), _WORD, _EXCEL, _POWERPOINT, _RTF}
+    kinds = SUPPORTED_SUFFIXES | TABLE_SUFFIXES | frozenset(LEGACY_OFFICE)
+    return frozenset({
+        _TOO_SLOW, _NOT_TABLE, _BINARY_DATA, _NOT_HTML, _NOT_PDF, _PDF_PASSWORD,
+        _TOO_MANY_FONTS, too_large_sentence(),
+        *(say(f) for f in formats
+          for say in (_not_readable, _not_utf8, _too_complex, _too_large)),
+        *(say(k) for k in kinds for say in (unsupported_sentence, _wrong_content, _locked)),
+    })
+
+
 #: The kinds that the viewer reads as plain text, and the older Office kinds
 #: that it refuses with their own sentence (FV-4).
 TEXT_PREVIEW_SUFFIXES = frozenset({".odt"}) | frozenset(LEGACY_OFFICE)
@@ -2342,12 +2378,14 @@ def _open_pdf(data: bytes) -> Any:
         except Exception:  # a cipher that pypdf cannot run is a lock too
             opened = 0
         if not opened:
-            raise AttachmentRefused(
-                "This PDF has a password, so I cannot read it. Ask the member "
-                "to attach a copy without one."
-            )
+            raise AttachmentRefused(_PDF_PASSWORD)
     return reader
 
+
+_PDF_PASSWORD = (
+    "This PDF has a password, so I cannot read it. Ask the member "
+    "to attach a copy without one."
+)
 
 _TOO_MANY_FONTS = (
     "This PDF has too many fonts, or too much font data, so I did not read it. "
@@ -3024,7 +3062,7 @@ class _Rtf:
         if brace == b"{":
             self.stack.append((self.skipping, self.uc))
             if len(self.stack) > MAX_RTF_DEPTH:
-                raise AttachmentRefused(_too_complex("Rich Text document"))
+                raise AttachmentRefused(_too_complex(_RTF))
         elif self.stack:
             self.skipping, self.uc = self.stack.pop()
         self.fallback = 0
