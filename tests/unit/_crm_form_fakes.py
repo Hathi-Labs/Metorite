@@ -40,8 +40,36 @@ FORM: dict[str, Any] = {
     "updated_at": "2026-12-02T10:00:00+00:00",
 }
 
+#: A live form of an org on ``CRM_FORM_DRAFT_ORGS`` (WF-3c, task 6092). It keeps one
+#: change that waits. Its answers carry ``pending``, and :data:`FORM` has no such key.
+DRAFT_FORM_ID = "6f2e3d4c-5b6a-4798-8b2c-3d4e5f6a7b8c"
+DRAFT_FORM: dict[str, Any] = {**FORM, "id": DRAFT_FORM_ID, "pending": {"name": "Demo today"}}
+VERSIONS: list[dict[str, Any]] = [
+    {"number": 2, "by": "sales@fracktal.in", "at": "2026-12-03T10:00:00+00:00", "live": True,
+     "changed": ["name"]},
+    {"number": 1, "by": None, "at": "2026-12-03T10:00:00+00:00", "live": False, "changed": None},
+]
+
 _PATH = f"/crm/forms/{FORM_ID}"
+_DRAFT_PATH = f"/crm/forms/{DRAFT_FORM_ID}"
 _MOVES = {"publish": "live", "pause": "paused", "close": "closed"}
+
+
+def _draft_answer(path: str, method: str, body: dict) -> Any:
+    """The same, for the live form that keeps a draft (WF-3c)."""
+    if path == _DRAFT_PATH and method == "GET":
+        return copy.deepcopy(DRAFT_FORM)
+    if path == _DRAFT_PATH + "/versions" and method == "GET":
+        return {"items": copy.deepcopy(VERSIONS)}
+    if path == _DRAFT_PATH + "/pending" and method == "PUT":
+        kept = {k: v for k, v in body.items() if k != "version"}
+        return {**copy.deepcopy(DRAFT_FORM), "pending": kept, "version": 4}
+    if path == _DRAFT_PATH + "/update" and method == "POST":
+        return {**copy.deepcopy(DRAFT_FORM), **DRAFT_FORM["pending"], "pending": None, "version": 4}
+    if path == _DRAFT_PATH + "/versions/1/restore" and method == "POST":
+        return {**copy.deepcopy(DRAFT_FORM), "pending": {"daily_cap": 9}, "version": 4,
+                "missing_pictures": []}
+    return NOT_MINE
 
 
 def form_answer(call: dict) -> Any:
@@ -70,4 +98,4 @@ def form_answer(call: dict) -> Any:
             return {"form": {**copy.deepcopy(FORM), "target": made["target_id"]}, "target": made}
         if act in _MOVES:
             return {**copy.deepcopy(FORM), "status": _MOVES[act]}
-    return NOT_MINE
+    return _draft_answer(path, method, body)

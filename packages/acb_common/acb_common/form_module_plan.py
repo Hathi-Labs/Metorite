@@ -42,7 +42,7 @@ BASE_LABELS: tuple[str, ...] = ("Name", "Stage", "Added", "Owner", "Contact", "A
 FIELD_TYPE: Mapping[str, str] = {
     "text": "text", "email": "email", "phone": "phone", "textarea": "longText",
     "longText": "longText", "select": "text", "checkbox": "checkbox", "number": "number",
-    "date": "date",
+    "date": "date", "multiselect": "longText", "multiSelect": "longText", "rating": "number",
 }
 
 #: The labels of a question that asks for the whole name of a person.
@@ -58,7 +58,7 @@ def field_type(question_type: object) -> str:
 
 def is_dropdown(question: Mapping[str, Any]) -> bool:
     """True for a question whose choices the module does not keep."""
-    return str(question.get("type") or "") == "select"
+    return str(question.get("type") or "") in ("select", "multiselect")
 
 
 def clean(value: object) -> str:

@@ -563,6 +563,16 @@ async def test_r8_a_reconnect_takes_the_own_address_of_the_row(w) -> None:
     assert (await press(w, C)).status_code == 409
     set_row(w, rows(w)[C].id, "status = 'needs_reconnect'")
     assert (await press(w, C)).status_code == 200 and w.google.hints == [C]
+    # A personal and a work account of one address: the broken one is meant.
+    with w.p.admin_engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO integration_connections (organization_id, provider, owning_app, scope_kind, "
+            "member_email, status, provider_meta, created_at) SELECT organization_id, provider, "
+            "owning_app, scope_kind, member_email, 'connected', provider_meta || "
+            "'{\"account_id\": \"other\"}'::jsonb, created_at - interval '1 day' "
+            "FROM integration_connections WHERE id = CAST(:i AS uuid)"), {"i": rows(w)[C].id})
+    assert (await press(w, C)).status_code == 200
+    w.google.hints.pop()
     # The row of a colleague names nothing for me.
     bad = await press(w, C, member=BOB)
     assert bad.status_code == 422 and w.google.hints == [C]
@@ -590,6 +600,38 @@ async def test_r8_at_the_cap_no_offer_shows_and_a_new_address_is_refused(w) -> N
     assert [o["address"] for o in (await listing(w))["mailbox_offers"]] == [B]
     no = await press(w, A)
     assert (no.status_code, no.json()["detail"]) == (409, "too_many_accounts")
+
+
+@pytest.mark.asyncio
+@_DB_GATE
+async def test_r8_add_another_asks_which_account(w, monkeypatch) -> None:
+    """CE-10i-3. The first connect names my own address. With an account of this
+    provider here, no hint goes out, so the provider asks which account. Mutation:
+    keep ``hint = me`` -> the provider opens the account that is already here."""
+    assert (await press(w, None)).status_code == 200
+    await consent(w, A)
+    assert (await press(w, None)).status_code == 200
+    assert (await press(w, None, word="outlook")).status_code == 200
+    assert w.google.hints == [ANA, None] and w.outlook.hints == [ANA]
+    # A colleague with no account keeps the own hint. So does a member with the flag off.
+    assert (await press(w, None, member=BOB)).status_code == 200
+    assert w.google.hints[-1] == BOB
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "calendar_multi_account_orgs", "", raising=False)
+    assert (await press(w, None)).status_code == 200
+    assert w.google.hints[-1] == ANA
+
+
+def test_google_lets_me_choose_when_there_is_no_hint() -> None:
+    from gateway.calendar_sync.google import GoogleCalendar
+
+    from tests.unit.test_calendar_sync_read import CLIENT, FakeHttp
+
+    prov = GoogleCalendar(CLIENT, FakeHttp())  # type: ignore[arg-type]
+    assert "prompt=consent&" in prov.consent_url(state="S", login_hint=ANA) + "&"
+    url = prov.consent_url(state="S")
+    assert "prompt=consent+select_account" in url and "login_hint" not in url
 
 
 def test_the_row_of_an_account_goes_by_id_then_by_address() -> None:

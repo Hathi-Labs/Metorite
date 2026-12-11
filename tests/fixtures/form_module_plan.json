@@ -31,7 +31,9 @@
         {"key": "g", "label": "I agree", "type": "checkbox", "maps_to": null},
         {"key": "h", "label": "Seats", "type": "number", "maps_to": null},
         {"key": "i", "label": "Day", "type": "date", "maps_to": null},
-        {"key": "j", "label": "A kind of a later release", "type": "stars", "maps_to": null}
+        {"key": "j", "label": "A kind of a later release", "type": "stars", "maps_to": null},
+        {"key": "k", "label": "What do you use", "type": "multiselect", "maps_to": null},
+        {"key": "l", "label": "How was it", "type": "rating", "maps_to": null}
       ],
       "name": null,
       "person": {"a": "first_name", "b": "last_name", "c": "email"},
@@ -45,7 +47,9 @@
         {"question": "g", "label": "I agree", "type": "checkbox"},
         {"question": "h", "label": "Seats", "type": "number"},
         {"question": "i", "label": "Day", "type": "date"},
-        {"question": "j", "label": "A kind of a later release", "type": "text"}
+        {"question": "j", "label": "A kind of a later release", "type": "text"},
+        {"question": "k", "label": "What do you use", "type": "longText"},
+        {"question": "l", "label": "How was it", "type": "number"}
       ]
     },
     {

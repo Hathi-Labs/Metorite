@@ -393,6 +393,23 @@ async def test_r8_two_calls_at_once_make_one_module(mods) -> None:
     assert len(_objects(mods, a)) == 1
 
 
+@_DB_GATE
+async def test_r8_a_form_with_changes_that_wait_makes_no_module(mods, monkeypatch) -> None:
+    """WF-3c (task 6092): the new module would not know the changes of a draft.
+    Mutation: drop ``refuse_pending`` from the route -> 201 -> red."""
+    a = mods.org_a
+    form = await _draft(mods, a)
+    _exec(mods, "UPDATE crm_forms SET pending = '{\"name\": \"Later\"}' WHERE id = CAST(:f AS uuid)",
+          f=form["id"])
+    monkeypatch.setattr(get_settings(), "crm_form_draft_orgs", "*", raising=False)
+    res = await _call(mods, _admin(a), "POST", f"/forms/{form['id']}/module", _body(form))
+    assert (res.status_code, _code(res)) == (409, "draft_pending"), res.text
+    assert _objects(mods, a) == []
+    monkeypatch.setattr(get_settings(), "crm_form_draft_orgs", "", raising=False)
+    res = await _call(mods, _admin(a), "POST", f"/forms/{form['id']}/module", _body(form))
+    assert res.status_code == 201, res.text
+
+
 # ── 4. Who may ──────────────────────────────────────────────────────────────
 
 

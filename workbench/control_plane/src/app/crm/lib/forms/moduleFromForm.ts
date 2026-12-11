@@ -13,6 +13,7 @@
 
 import { BASE_LABELS, blankField, clean, emptyModuleDraft, type moduleBody, type ModuleDraft } from "../ownModules";
 import { isModuleTarget, toInput, validate, type FormModel, type Issue } from "./editorState";
+import { hasChoices } from "./kit";
 import { moveWords } from "./routing";
 import type { Form, FormField, FormIn, FormModuleMade, FormsApi, FormsLists, FormTargetDef } from "./types";
 
@@ -28,10 +29,11 @@ export const NAME_LABELS = new Set(["name", "full name", "your name", "your full
 /** The type of a question, and the type of its field in the module. A module takes no dropdown list. */
 const FIELD_TYPE: Record<string, string> = {
   text: "text", email: "email", phone: "phone", textarea: "longText", longText: "longText",
-  select: "text", checkbox: "checkbox", number: "number", date: "date",
+  select: "text", checkbox: "checkbox", number: "number", date: "date", multiselect: "longText", multiSelect: "longText", rating: "number",
 };
 
 export const DROPDOWN_NOTE = "A dropdown list. The module keeps the answer as text.";
+export const MANY_NOTE = "Choose many. The module keeps the choices as text.";
 export const FROM_FORM_HINT = "One field for each question. Take one out, or give it another name.";
 export const PERSON_NOTE = "Email and phone answers also link each record to the person in your contacts.";
 export const BOX_NOTE = "The marketing box makes no field.";
@@ -83,14 +85,14 @@ export function proposedName(formName: string): string {
 
 /** What the dialog opens with. */
 export function moduleDraftOf(model: Pick<FormModel, "name" | "fields">): ModuleDraft {
-  const dropdowns = new Set(model.fields.filter((f) => f.type === "select").map((f) => f.key));
+  const notes = new Map(model.fields.filter((f) => hasChoices(f.type)).map((f) => [f.key, f.type === "select" ? DROPDOWN_NOTE : MANY_NOTE]));
   return {
     ...emptyModuleDraft(),
     name: proposedName(model.name),
     fields: proposedFields(model.fields).map((f) => ({
       ...blankField(),
       ...f,
-      note: dropdowns.has(f.question) ? DROPDOWN_NOTE : undefined,
+      note: notes.get(f.question),
     })),
   };
 }
