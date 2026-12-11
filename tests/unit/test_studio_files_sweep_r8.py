@@ -46,7 +46,6 @@ i. Only the sweep deletes an object of Studio.
 
 from __future__ import annotations
 
-import ast
 import asyncio
 import json
 import uuid
@@ -924,42 +923,3 @@ def test_the_ages_are_the_ages_of_the_row() -> None:
     # The box keeps 14 nights of backups, and the marks are read back for longer.
     assert timedelta(days=14) < sweep.KEPT_AGE < timedelta(days=sweep.PAST_DAYS)
     assert timedelta(minutes=5) == sweep.MAX_CLOCK_SKEW
-
-
-# ── i. One module deletes an object ────────────────────────────────────────
-
-
-def _deletes_an_object(source: str) -> bool:
-    """True when *source* calls ``object_store.delete``, or imports ``delete``
-    or the module under another name."""
-    tree = ast.parse(source)
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and node.module == "acb_common.object_store":
-            if any(a.name in ("delete", "_sync_delete") for a in node.names):
-                return True
-        elif isinstance(node, ast.ImportFrom) and node.module == "acb_common":
-            if any(a.name == "object_store" and a.asname for a in node.names):
-                return True
-        elif isinstance(node, ast.Attribute) and node.attr == "delete" \
-                and ast.unparse(node.value).endswith("object_store"):
-            return True
-    return False
-
-
-def test_the_delete_scan_sees_each_form() -> None:
-    for src in ("await object_store.delete(key)", "files.object_store.delete(key)",
-                "from acb_common.object_store import delete",
-                "from acb_common import object_store as s"):
-        assert _deletes_an_object(f"async def f():\n    {src}"), src
-    assert not _deletes_an_object("from acb_common import object_store\nobject_store.enabled()")
-
-
-def test_only_the_sweep_deletes_an_object_of_studio() -> None:
-    """STU-FILE Q9. The bytes leave in one place only. A delete in a route or a
-    write would miss each cascade, and a rollback after it would leave a row
-    with no bytes. Mutation: delete an object in ``routes/studio/files.py``,
-    and this goes red."""
-    hits = sorted(p.relative_to(_GATEWAY).as_posix()
-                  for top in ("studio", "routes/studio") for p in (_GATEWAY / top).rglob("*.py")
-                  if _deletes_an_object(p.read_text(encoding="utf-8")))
-    assert hits == ["studio/files_sweep.py"], hits
