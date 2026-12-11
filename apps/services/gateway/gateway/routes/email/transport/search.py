@@ -49,6 +49,7 @@ from gateway.routes.email.core import (
     NOT_OUTBOUND_SQL,
     UNCATEGORIZED_SQL,
     _account_scope,
+    _owned_accounts_sql,
     _row_to_message,
     _tenant_session,
     folder_scope,
@@ -509,6 +510,139 @@ async def search_messages(
 #: the unrelated out. A default, tuned by the eval after the KG-2 backfill.
 VECTOR_MIN_SIM = 0.30
 
+# ── How the vector read finds its rows (task 6027) ──────────────────────────
+#
+# Production, 2026-12-12, one mailbox of 57,000 vectors (153,000 in the
+# table), read under the tenant policy. The old read joined the mail to its
+# vectors and ordered by distance. The planner thought the mailbox held 566
+# rows, so it computed the distance of all 57,366 and sorted them: 10.9 s.
+# The read has about 2.4 s. The ivfflat index of migration 73 does not help:
+# it was built on an empty table, so its lists are uneven. One probe read
+# 6,274 pages (4.8 s cold, 0.5 s from the OS cache) and another read 21,948
+# pages (11.3 s, on two runs).
+#
+# So the read now has two paths. Both start from `email_embeddings` with the
+# mailbox scope of the member, keep their candidates in a MATERIALIZED CTE,
+# and only then join the mail and apply the full scope of the search.
+#
+# * EXACT: a scope of at most VECTOR_EXACT_MAX vectors. The CTE computes each
+#   distance. No index can serve a CTE scan, so the answer is always exact.
+# * INDEX: a larger scope. The CTE orders by the Hamming distance of the
+#   binary-quantized vectors. The HNSW index of migration 731 serves that
+#   order, and it is small enough to stay in memory. The VECTOR_CANDIDATES
+#   nearest then get their exact cosine distance, and the outer query sorts
+#   them by it. On production, 40 candidates held 27 of the 30 exact top-10
+#   hits of three queries (2026-12-12).
+
+#: A scope with at most this many vectors takes the EXACT path. Each vector
+#: that is not in memory costs about one page read (production, 2026-12-12).
+VECTOR_EXACT_MAX = 1000
+#: The candidates of the INDEX path that get their exact distance.
+VECTOR_CANDIDATES = 80
+#: ``hnsw.ef_search`` of the INDEX path. It must be at least VECTOR_CANDIDATES,
+#: or the index gives fewer candidates than the read asks for.
+VECTOR_EF_SEARCH = 100
+#: The limit of the vector read, in ms, set LOCAL. Company search stops its
+#: wait for the meaning half before 4 s (``TOTAL_BUDGET_S`` less
+#: ``MEANING_RESERVE_S``), so its wait ends first and names the end
+#: ``timed_out``. This limit stops a statement that nobody waits for.
+VECTOR_STATEMENT_MS = 4000
+#: The dimension of ``email_embeddings.embedding``. The index expression of
+#: migration 731 names it, and the INDEX path must name the same expression.
+VECTOR_DIM = 1536
+
+#: The binary-quantized form of a vector, as the index of migration 731 holds it.
+_QUANTIZED = "binary_quantize({vector})::bit(" + str(VECTOR_DIM) + ")"
+
+#: The settings of the vector read, LOCAL to its transaction. ``set_config``
+#: takes a bind, and ``SET`` does not (``_RELATED_LIMIT_SQL``).
+#: * ``enable_sort`` off: a sort of the whole scope by Hamming distance is the
+#:   only other plan of the INDEX path, and it costs seconds. The planner
+#:   cannot price that, because it does not see the cost of a large vector.
+#:   The sort of the few rows of the outer query still runs.
+#: * ``hnsw.iterative_scan``: the tenant policy and the mailbox scope filter
+#:   the rows that the index gives. The scan goes on until it has enough rows,
+#:   up to ``hnsw.max_scan_tuples`` (pgvector 0.8).
+_VECTOR_LIMIT_SQL = "SELECT set_config('statement_timeout', :ms, true)"
+_VECTOR_INDEX_SQL = (
+    "SELECT set_config('statement_timeout', :ms, true),"
+    " set_config('enable_sort', 'off', true),"
+    " set_config('hnsw.ef_search', :ef, true),"
+    " set_config('hnsw.iterative_scan', 'relaxed_order', true)"
+)
+
+#: The columns of a hit, as :func:`search_messages` selects them.
+_VECTOR_HIT_COLUMNS = """em.id, em.provider_message_id, em.thread_id,
+       em.account_id, em.folder, em.labels,
+       em.from_address, em.to_addresses,
+       em.cc_addresses, em.bcc_addresses,
+       em.subject, '' AS body_text, NULL AS body_html,
+       em.snippet, em.has_attachments,
+       em.is_read, em.is_starred, em.is_flagged,
+       em.importance, em.categories,
+       em.received_at, em.synced_at,
+       0.0 AS rank,
+       1 - near.dist AS sim"""
+
+
+def vector_read_sql(where_sql: str, owned_sql: str, *, indexed: bool) -> str:
+    """The SQL of the vector read (task 6027). Pure.
+
+    *owned_sql* is the subquery of the member's mailboxes
+    (``core._owned_accounts_sql``), and *where_sql* is the full scope of the
+    search on ``em``. *indexed* picks the INDEX path, else the EXACT path.
+    Binds ``:qvec`` and ``:limit``, and ``:pool`` with *indexed*.
+    """
+    near = (
+        "SELECT ee.message_id, ee.embedding <=> CAST(:qvec AS vector) AS dist"
+        " FROM email_embeddings ee"
+        f" WHERE ee.account_id IN ({owned_sql})"
+    )
+    if indexed:
+        near += (
+            " ORDER BY " + _QUANTIZED.format(vector="ee.embedding")
+            + " <~> " + _QUANTIZED.format(vector="CAST(:qvec AS vector)")
+            + " LIMIT :pool"
+        )
+    return (
+        f"WITH near AS MATERIALIZED ({near})"
+        f" SELECT {_VECTOR_HIT_COLUMNS}"
+        " FROM near JOIN email_messages em ON em.id = near.message_id"
+        f" WHERE {where_sql}"
+        " ORDER BY near.dist"
+        " LIMIT :limit"
+    )
+
+
+async def vector_scope(
+    db: Any, uid: str, received_after: str | None,
+) -> tuple[str, str, dict[str, Any]]:
+    """The scope of the vector read of *uid* (task 6027).
+
+    It returns the full scope of the search on ``em`` (the account scope, the
+    folder scope and the date filter of :func:`search_messages` with
+    ``folder="all"``), the subquery of the member's mailboxes, and the binds
+    of both.
+    """
+    account_id = await resolve_account_filter(db, None, uid)
+    params: dict[str, Any] = {"uid": uid}
+    where = [_account_scope(account_id, params, pooled_only=True, level="read")]
+    folder_sql = folder_scope("all", params, include_sent=True)
+    if folder_sql:
+        where.append(folder_sql)
+    _state_filters(where, params, {"received_after": received_after})
+    owned = _owned_accounts_sql(account_id, params, pooled_only=True, level="read")
+    return " AND ".join(where), owned, params
+
+
+async def vector_settings(db: Any, *, indexed: bool) -> None:
+    """Set the LOCAL settings of the vector read on *db* (task 6027)."""
+    if indexed:
+        await db.execute(text(_VECTOR_INDEX_SQL), {
+            "ms": str(VECTOR_STATEMENT_MS), "ef": str(VECTOR_EF_SEARCH)})
+    else:
+        await db.execute(text(_VECTOR_LIMIT_SQL), {"ms": str(VECTOR_STATEMENT_MS)})
+
 
 async def semantic_messages(
     *, user: UserContext, words: str, k: int, received_after: str | None,
@@ -520,65 +654,43 @@ async def semantic_messages(
     :func:`search_messages` with ``folder="all"``: the vector half adds no read
     path around the gate. FORCE RLS binds both reads (the tenant session).
 
-    1. A first read asks whether any vector of this member's scope exists. With
-       none, this returns ``[]`` and *embed* is NOT called: an org that was
-       never backfilled costs no model call.
+    1. A first read counts the vectors of the member's mailboxes, up to
+       :data:`VECTOR_EXACT_MAX` + 1. With none, this returns ``[]`` and *embed*
+       is NOT called: an org that was never backfilled costs no model call.
     2. *embed* (``async (words) -> vector | None``) runs with no session open.
        ``None`` gives ``[]``.
-    3. A second read orders by cosine distance and keeps the hits at or above
-       :data:`VECTOR_MIN_SIM`.
+    3. A second read finds the nearest mail by cosine distance, on the EXACT
+       or the INDEX path (see the note above :data:`VECTOR_EXACT_MAX`), and
+       keeps the hits at or above :data:`VECTOR_MIN_SIM`.
     """
     text_q = (words or "").strip()
     if not text_q:
         return []
     uid = user.email or "anonymous"
 
-    async def scope(db: Any) -> tuple[str, dict[str, Any]]:
-        account_id = await resolve_account_filter(db, None, uid)
-        params: dict[str, Any] = {"uid": uid}
-        where = [_account_scope(account_id, params, pooled_only=True, level="read")]
-        folder_sql = folder_scope("all", params, include_sent=True)
-        if folder_sql:
-            where.append(folder_sql)
-        _state_filters(where, params, {"received_after": received_after})
-        return " AND ".join(where), params
-
     async with _tenant_session() as db:
-        where_sql, params = await scope(db)
-        present = (await db.execute(text(
-            "SELECT 1 FROM email_messages em "
-            "JOIN email_embeddings ee ON ee.message_id = em.id "
-            f"WHERE {where_sql} LIMIT 1"
-        ), params)).first()
-    if present is None:
+        _where, owned, params = await vector_scope(db, uid, received_after)
+        params["cap"] = VECTOR_EXACT_MAX + 1
+        count = (await db.execute(text(
+            "SELECT count(*) FROM (SELECT 1 FROM email_embeddings ee"
+            f" WHERE ee.account_id IN ({owned}) LIMIT :cap) AS s"
+        ), params)).scalar() or 0
+    if count == 0:
         return []
     qvec = await embed(text_q)
     if qvec is None:
         return []
+    indexed = count > VECTOR_EXACT_MAX
     async with _tenant_session() as db:
-        where_sql, params = await scope(db)
+        where_sql, owned, params = await vector_scope(db, uid, received_after)
+        await vector_settings(db, indexed=indexed)
         params["qvec"] = "[" + ",".join(f"{x:.7f}" for x in qvec) + "]"
         params["limit"] = max(1, int(k))
-        rows = (await db.execute(text(
-            f"""SELECT em.id, em.provider_message_id, em.thread_id,
-                       em.account_id, em.folder, em.labels,
-                       em.from_address, em.to_addresses,
-                       em.cc_addresses, em.bcc_addresses,
-                       em.subject, '' AS body_text, NULL AS body_html,
-                       em.snippet, em.has_attachments,
-                       em.is_read, em.is_starred, em.is_flagged,
-                       em.importance, em.categories,
-                       em.received_at, em.synced_at,
-                       0.0 AS rank,
-                       1 - (ee.embedding <=> CAST(:qvec AS vector)) AS sim
-                  FROM email_messages em
-                  JOIN email_embeddings ee ON ee.message_id = em.id
-                 WHERE {where_sql}
-                 ORDER BY ee.embedding <=> CAST(:qvec AS vector)
-                 LIMIT :limit"""
-        ), params)).fetchall()
-    # The floor and the tie-break run here: a second sort key or a WHERE on the
-    # distance would stop Postgres from using the ivfflat ordering scan.
+        if indexed:
+            params["pool"] = max(VECTOR_CANDIDATES, int(k))
+        rows = (await db.execute(
+            text(vector_read_sql(where_sql, owned, indexed=indexed)), params)).fetchall()
+    # The floor and the tie-break run here, on the few rows of the answer.
     rows = sorted(
         (r for r in rows if float(getattr(r, "sim", 0.0) or 0.0) >= VECTOR_MIN_SIM),
         key=lambda r: (-float(r.sim), -(r.received_at.timestamp() if r.received_at else 0.0),
