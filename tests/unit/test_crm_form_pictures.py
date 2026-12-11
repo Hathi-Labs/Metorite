@@ -749,6 +749,7 @@ def test_each_statement_names_the_org() -> None:
     statements = {name: sql for name, sql in vars(form_pictures).items()
                   if isinstance(sql, str) and "crm_form_pictures " in sql and name.endswith("_SQL")}
     assert set(statements) == {"_AGAIN_SQL", "_COUNT_SQL", "_SWEEP_SQL", "_KEEP_SQL", "_HELD_SQL",
+                               "_SWEEP_DRAFTS_SQL",  # WF-3c: keeps a picture of a draft
                                "_HASH_SQL", "_DATA_SQL"}
     for name, sql in statements.items():
         named = "organization_id = CAST(:org AS uuid)" in sql

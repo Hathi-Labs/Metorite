@@ -795,15 +795,6 @@ preview and each save ask it on each call. A reload applies a change. The flip i
 the owner's act, and for named organizations only (`crm_conversational.md` "WF-4
 build notes").
 
-`CRM_FUNNEL_ORGS` turns on the funnel of drop-offs of the CRM (`crm_complete.md`
-§7, slice 4c). For each listed org, `GET /crm/reports/funnel/v2` and its
-`/dropped` answer, and `GET /crm/mode` says `funnel`. `*` lists every org, and
-the default is empty. Empty gives 404 on both routes.
-
-Its one reader is `gateway.routes.crm.flags.funnel_allowed`. Each request asks
-it, so a reload applies a change. The routes only read, so the flip is
-`enforcement-flip`.
-
 `CRM_FORM_RESULTS_ORGS` lets the Results tab of a web form count the answers that
 became deals (`crm_conversational.md` CRM-M10, WF-5a, task 6091). For each listed
 org, `GET /crm/forms/{id}/submissions?detail=1` adds `deals` and `won` to the
@@ -823,6 +814,15 @@ leaves out `form_studio`. The flag changes the screen only. It acts only where
 Its one reader is `gateway.routes.crm.flags.form_studio_allowed`. `GET /crm/mode`
 asks it on each call. A reload applies a change. The flip is the owner's act,
 after a preview.
+
+`CRM_FUNNEL_ORGS` turns on the funnel of drop-offs of the CRM (`crm_complete.md`
+§7, slice 4c). For each listed org, `GET /crm/reports/funnel/v2` and its
+`/dropped` answer, and `GET /crm/mode` says `funnel`. `*` lists every org, and
+the default is empty. Empty gives 404 on both routes.
+
+Its one reader is `gateway.routes.crm.flags.funnel_allowed`. Each request asks
+it, so a reload applies a change. The routes only read, so the flip is
+`enforcement-flip`.
 
 `CRM_HEALTH_ORGS` turns on the hourly health check of the CRM store
 (`email_app_master_plan.md` §24.2a, DIG-6, task 5257). For each listed org,

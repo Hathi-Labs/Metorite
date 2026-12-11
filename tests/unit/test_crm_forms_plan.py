@@ -59,6 +59,8 @@ FORM_PATH: tuple[str, ...] = (
     "routes/crm/form_module.py",
     # WF-2d (task 5897): a module from the questions of a form.
     "routes/crm/form_new_module.py",
+    # WF-3c (task 6092): the draft and the old versions of a live form.
+    "routes/crm/form_versions.py",
     "form_targets.py",
     "routes/crm/form_consent.py",
     "routes/crm/form_retry.py",
