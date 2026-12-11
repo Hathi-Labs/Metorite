@@ -529,13 +529,22 @@ VECTOR_MIN_SIM = 0.30
 #   distance. No index can serve a CTE scan, so the answer is always exact.
 # * INDEX: a larger scope. The CTE orders by the Hamming distance of the
 #   binary-quantized vectors. The HNSW index of migration 731 serves that
-#   order, and it is small enough to stay in memory. The VECTOR_CANDIDATES
-#   nearest then get their exact cosine distance, and the outer query sorts
-#   them by it. On production, 40 candidates held 27 of the 30 exact top-10
+#   order. It is 6 percent of the size of the ivfflat index (72 MB against
+#   1,173 MB for 150,000 vectors on a scratch database). The
+#   VECTOR_CANDIDATES nearest then get their exact cosine distance, and the
+#   outer query sorts them by it. On production, 40 candidates held 27 of the 30 exact top-10
 #   hits of three queries (2026-12-12).
+#
+# ⚠️ On the INDEX path the folder and the date filter (`received_after`) run
+# after the cut to VECTOR_CANDIDATES. So a search with a recent `after` on a
+# large mailbox can give no hit by meaning, and `meaning` still reads `ran`.
+# The word hits still come. Before task 6027 that read timed out.
 
 #: A scope with at most this many vectors takes the EXACT path. Each vector
 #: that is not in memory costs about one page read (production, 2026-12-12).
+#: On a scratch database with 150,000 vectors, a scope of 1,000 read 1,507
+#: pages on the EXACT path and 4,020 on the INDEX path. A scope of 12,000 read
+#: 1,110 pages on the INDEX path.
 VECTOR_EXACT_MAX = 1000
 #: The candidates of the INDEX path that get their exact distance.
 VECTOR_CANDIDATES = 80
@@ -560,6 +569,9 @@ _QUANTIZED = "binary_quantize({vector})::bit(" + str(VECTOR_DIM) + ")"
 #:   only other plan of the INDEX path, and it costs seconds. The planner
 #:   cannot price that, because it does not see the cost of a large vector.
 #:   The sort of the few rows of the outer query still runs.
+#: * ``jit`` off: ``enable_sort`` off adds a large cost to the plan, and that
+#:   cost starts JIT where it is on. JIT then adds about 200 ms to a read of
+#:   about 5 ms (Postgres 16, 2026-12-12). Production has JIT off.
 #: * ``hnsw.iterative_scan``: the tenant policy and the mailbox scope filter
 #:   the rows that the index gives. The scan goes on until it has enough rows,
 #:   up to ``hnsw.max_scan_tuples`` (pgvector 0.8).
@@ -567,6 +579,7 @@ _VECTOR_LIMIT_SQL = "SELECT set_config('statement_timeout', :ms, true)"
 _VECTOR_INDEX_SQL = (
     "SELECT set_config('statement_timeout', :ms, true),"
     " set_config('enable_sort', 'off', true),"
+    " set_config('jit', 'off', true),"
     " set_config('hnsw.ef_search', :ef, true),"
     " set_config('hnsw.iterative_scan', 'relaxed_order', true)"
 )

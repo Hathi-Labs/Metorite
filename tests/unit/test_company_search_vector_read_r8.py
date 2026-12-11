@@ -212,10 +212,10 @@ async def test_the_settings_of_the_read_end_with_its_transaction(world) -> None:
         await email_search.vector_settings(db, indexed=True)
         inside = (await db.execute(text(
             "SELECT (SELECT setting FROM pg_settings WHERE name = 'statement_timeout'),"
-            " current_setting('enable_sort'), current_setting('hnsw.ef_search'),"
-            " current_setting('hnsw.iterative_scan')"
+            " current_setting('enable_sort'), current_setting('jit'),"
+            " current_setting('hnsw.ef_search'), current_setting('hnsw.iterative_scan')"
         ))).one()
-    assert tuple(inside) == (str(email_search.VECTOR_STATEMENT_MS), "off",
+    assert tuple(inside) == (str(email_search.VECTOR_STATEMENT_MS), "off", "off",
                              str(email_search.VECTOR_EF_SEARCH), "relaxed_order")
     async with tenant_session() as db:
         after = (await db.execute(text("SELECT current_setting('enable_sort')"))).scalar()

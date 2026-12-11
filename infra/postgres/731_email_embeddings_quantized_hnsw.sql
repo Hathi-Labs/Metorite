@@ -19,11 +19,12 @@
 --     on an empty table, so its lists are uneven. One probe read 6,274 pages
 --     (4.8 s cold), and another read 21,948 pages (11.3 s, on two runs).
 --
--- A binary-quantized vector is 192 bytes, not 6,152. So this index is about
--- 5 percent of the size of the ivfflat index, and it can stay in memory. The
--- read takes VECTOR_CANDIDATES rows in the order of this index, then computes
--- the exact cosine distance of only those rows. On production, the 40 nearest
--- by Hamming distance held 27 of the 30 exact top-10 hits of three queries.
+-- A binary-quantized vector is 192 bytes, not 6,152. On a scratch database
+-- with 150,000 vectors (2026-12-12), this index took 72 MB and the ivfflat
+-- index 1,173 MB. The read takes VECTOR_CANDIDATES rows in the order of this
+-- index, then computes the exact cosine distance of only those rows. On
+-- production, the 40 nearest by Hamming distance held 27 of the 30 exact
+-- top-10 hits of three queries.
 --
 -- Under FORCE ROW LEVEL SECURITY this index gives its ORDER to the read. It
 -- gives no index condition, and the read needs none: the tenant policy and
@@ -51,7 +52,9 @@
 -- UPDATE or a DELETE, so the embed job and the Email app go on. The first
 -- pass of the build reads each vector to quantize it (about 1.2 GB of TOAST
 -- on production, 2026-12-12). The second pass quantizes only the rows that
--- came during the first. `maintenance_work_mem` on production is 256 MB.
+-- came during the first. `maintenance_work_mem` on production is 256 MB. On
+-- the scratch database a plain build took 48 s, with the data in memory.
+-- Production reads the TOAST from disk first, so expect some minutes.
 --
 -- The build waits for each older transaction, and that wait obeys
 -- lock_timeout. The runner sets it to 5s. Raise it to 10 minutes for this
