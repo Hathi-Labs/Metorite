@@ -374,6 +374,10 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
           {decided.length ? (
             <section aria-label="Decided" className="flex flex-col gap-3">
               <h3 className="text-sm font-medium text-foreground">Decided</h3>
+              <div className="@[48rem]:hidden">
+                <Agenda people={allPeople} leaves={decided} clashes={[]} onOpen={(l) => setOpenLeave(l.id)} all />
+              </div>
+              <div className="hidden @[48rem]:block">
               <DataTable
                 pageSize={10}
                 filterable={false}
@@ -388,6 +392,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
                 ]}
                 data={decided as unknown as Row[]}
               />
+              </div>
             </section>
           ) : null}
         </>
@@ -448,6 +453,30 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
           <p className="text-sm text-muted-foreground">
             Balances for {year}, in working days. Annual and casual leave use the allowance. Waiting days are not taken yet.
           </p>
+          <ul className="flex flex-col divide-y divide-border rounded-xl border border-border bg-card @[48rem]:hidden" aria-label="Balances">
+            {balances.map((row) => (
+              <li key={row.id}>
+                <button type="button" disabled={isSample(row.id)} onClick={() => { const p = allPeople.find((x) => x.id === row.id); if (p) setEditing(p); }}
+                  className="flex w-full flex-col gap-2 px-3 py-3 text-left enabled:hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
+                  <span className="flex w-full items-start justify-between gap-3">
+                    <span className="flex min-w-0 flex-col">
+                      <span className="truncate text-sm font-medium text-foreground">{row.name}</span>
+                      <span className="truncate text-xs text-muted-foreground">{row.team || "No team"}</span>
+                    </span>
+                    <span className="shrink-0 text-right">
+                      <span className={row.left < 0 ? "block text-sm font-medium tabular-nums text-destructive" : "block text-sm font-medium tabular-nums text-foreground"}>
+                        {row.left < 0 ? `${-row.left} over` : `${row.left} left`}
+                      </span>
+                      <span className="block text-xs text-muted-foreground">of {row.allowance}{row.waiting ? `, ${row.waiting} waiting` : ""}</span>
+                    </span>
+                  </span>
+                  <Progress aria-label={`${row.name} used ${row.taken + row.booked} of ${row.allowance} days`}
+                    value={row.allowance ? Math.min(100, ((row.taken + row.booked) / row.allowance) * 100) : 0} />
+                </button>
+              </li>
+            ))}
+          </ul>
+          <div className="hidden @[48rem]:block">
           <DataTable
             pageSize={15}
             filterable
@@ -480,6 +509,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
             ]}
             data={balances as unknown as Row[]}
           />
+          </div>
         </>
       )}
     </div>
@@ -495,7 +525,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
           { id: "balances", label: "Balances", icon: "Scale" },
         ]}
         active={page}
-        onNavigate={setPage}
+        onNavigate={(id) => { setPage(id); setOpenLeave(null); }}
         actions={
           <>
             {page === "balances" && allPeople.length ? (

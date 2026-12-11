@@ -11,6 +11,8 @@ import { dayText, isActive, isWorkingDay, kindOf, rangeText, statusOf, type Clas
 export const FILL = {
   approved: "bg-success/70",
   waiting: "border border-dashed border-warning bg-warning/20",
+  /** A waiting bar over several days: one dashed outline round the whole bar, not one round each day. */
+  waitingMiddle: "border-y border-dashed border-warning bg-warning/20",
 } as const;
 
 const fillOf = (status: string) => (status === "approved" ? FILL.approved : FILL.waiting);
@@ -77,7 +79,9 @@ export function Roster({ days, people, leaves, clashes, today, onOpen }: RosterP
               if (!leave) return <div key={day} role="gridcell" className={cell} />;
               const first = day === leave.startsOn || day === days[0];
               const last = day === leave.endsOn || day === days[days.length - 1];
-              const fill = fillOf(leave.status);
+              const fill = leave.status === "approved"
+                ? FILL.approved
+                : join(FILL.waitingMiddle, first && "border-l", last && "border-r");
               const ring = clashDays.get(day)?.has(person.id) ? "ring-2 ring-inset ring-destructive" : "";
               const bar = join("absolute inset-y-2", first ? "left-1 rounded-l-md" : "left-0", last ? "right-1 rounded-r-md" : "right-0", fill, ring);
               const label = `${person.name}, ${kindOf(leave.kind).label}, ${rangeText(leave.startsOn, leave.endsOn)}, ${statusOf(leave.status).label}`;
@@ -123,18 +127,25 @@ export function Legend() {
   );
 }
 
-/** The month as a list, for a narrow screen: each leave of the month, in date order. */
-export function Agenda({ people, leaves, clashes, onOpen }: { people: PersonRow[]; leaves: LeaveRow[]; clashes: Clash[]; onOpen: (l: LeaveRow) => void }) {
+/**
+ * The month as a list, for a narrow screen: each leave that keeps a person away, in date order. With `all`, each
+ * leave of `leaves`, the decided ones too, newest first.
+ */
+export function Agenda({ people, leaves, clashes, onOpen, all }: {
+  people: PersonRow[]; leaves: LeaveRow[]; clashes: Clash[]; onOpen: (l: LeaveRow) => void; all?: boolean;
+}) {
   const name = (id: string) => people.find((p) => p.id === id)?.name ?? "Someone";
   const clashing = (l: LeaveRow) => clashes.some((c) => c.day >= l.startsOn && c.day <= l.endsOn && c.people.includes(l.person));
-  const list = leaves.filter(isActive).sort((a, b) => a.startsOn.localeCompare(b.startsOn));
+  const list = all
+    ? [...leaves].sort((a, b) => b.startsOn.localeCompare(a.startsOn))
+    : leaves.filter(isActive).sort((a, b) => a.startsOn.localeCompare(b.startsOn));
   return (
     <ul className="flex flex-col divide-y divide-border rounded-xl border border-border bg-card">
       {list.map((l) => (
         <li key={l.id}>
           <button type="button" onClick={() => onOpen(l)}
             className="flex w-full items-center gap-3 px-3 py-2.5 text-left hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
-            <span aria-hidden className={join("h-8 w-1.5 shrink-0 rounded-full", fillOf(l.status))} />
+            <span aria-hidden className={join("h-8 w-1.5 shrink-0 rounded-full", isActive(l) ? fillOf(l.status) : "bg-muted")} />
             <span className="flex min-w-0 flex-1 flex-col">
               <span className="truncate text-sm text-foreground">{name(l.person)}</span>
               <span className="truncate text-xs text-muted-foreground">{rangeText(l.startsOn, l.endsOn)} · {kindOf(l.kind).label}</span>

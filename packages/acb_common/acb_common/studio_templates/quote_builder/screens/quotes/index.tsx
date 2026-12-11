@@ -303,8 +303,8 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       ) : (
         <>
           <div className="grid grid-cols-2 gap-3 @[64rem]:grid-cols-4">
-            <StatTile label="Waiting on customers" icon="Send" value={compact(waiting.reduce((s, r) => s + r.total, 0))}
-              hint={plural(waiting.length, "quote sent", "quotes sent")} />
+            <StatTile label="Sent" icon="Send" value={compact(waiting.reduce((s, r) => s + r.total, 0))}
+              hint={plural(waiting.length, "quote waits for a reply", "quotes wait for a reply")} />
             <StatTile label="Won" icon="Trophy" value={compact(won.reduce((s, r) => s + r.total, 0))}
               hint={plural(won.length, "quote accepted", "quotes accepted")} />
             <StatTile label="Win rate" icon="Target" value={decided ? `${Math.round((won.length / decided) * 100)}%` : "-"}
@@ -323,6 +323,32 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
             <EmptyState icon="SearchX" title="No quote matches" description="Change the search or the status filter."
               action={<Button variant="secondary" size="sm" onClick={() => { setQ(""); setStatus(null); }}>Clear the filters</Button>} />
           ) : (
+            <>
+            {/* A phone reads a list of quotes. A table of six columns would scroll to the side. */}
+            <ul className="flex flex-col divide-y divide-border rounded-xl border border-border bg-card @[40rem]:hidden" aria-label="Quotes">
+              {shown.map((row) => (
+                <li key={row.id}>
+                  <button type="button" onClick={() => void openQuote(row)}
+                    className="flex w-full items-start justify-between gap-3 px-3 py-3 text-left hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
+                    <span className="flex min-w-0 flex-col gap-0.5">
+                      <span className="flex items-center gap-2">
+                        <span className="truncate text-sm font-medium text-foreground">{row.customer || "No customer yet"}</span>
+                        {row.sample ? <Badge variant="outline">Sample</Badge> : null}
+                      </span>
+                      <span className="truncate text-xs text-muted-foreground">{row.number}{row.company ? ` · ${row.company}` : ""}</span>
+                      <span className="text-xs text-muted-foreground">
+                        {isExpired(row.status, row.validUntil, today) ? `Expired ${dayText(row.validUntil)}` : `Valid until ${dayText(row.validUntil) || "-"}`}
+                      </span>
+                    </span>
+                    <span className="flex shrink-0 flex-col items-end gap-1">
+                      <span className="text-sm font-medium tabular-nums text-foreground">{rupees(row.total)}</span>
+                      <Badge variant={statusOf(row.status).badge}>{statusOf(row.status).label}</Badge>
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+            <div className="hidden @[40rem]:block">
             <DataTable
               pageSize={12}
               filterable={false}
@@ -362,6 +388,8 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
               ]}
               data={shown as unknown as Row[]}
             />
+            </div>
+            </>
           )}
         </>
       )}
@@ -389,6 +417,28 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
         <EmptyState icon="Users" title="No customers yet" description="A customer shows here with the total of their quotes, after their first quote."
           action={<Button variant="primary" size="sm" icon="Plus" onClick={startNew}>New quote</Button>} />
       ) : (
+        <>
+        <ul className="flex flex-col divide-y divide-border rounded-xl border border-border bg-card @[40rem]:hidden" aria-label="Customers">
+          {customers.map((c) => (
+            <li key={`${c.name}|${c.company}`}>
+              <button type="button" onClick={() => { setQ(c.name); setStatus(null); setPage("quotes"); }}
+                className="flex w-full items-start justify-between gap-3 px-3 py-3 text-left hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
+                <span className="flex min-w-0 flex-col gap-0.5">
+                  <span className="flex items-center gap-2">
+                    <span className="truncate text-sm font-medium text-foreground">{c.name}</span>
+                    {c.sample ? <Badge variant="outline">Sample</Badge> : null}
+                  </span>
+                  <span className="truncate text-xs text-muted-foreground">{c.company || "No company"} · {plural(c.quotes, "quote", "quotes")}</span>
+                </span>
+                <span className="flex shrink-0 flex-col items-end gap-0.5 text-right">
+                  <span className="text-sm font-medium tabular-nums text-foreground">{rupees(c.quoted)}</span>
+                  <span className="text-xs text-muted-foreground">{c.won ? `Won ${rupees(c.won)}` : "Nothing won yet"}</span>
+                </span>
+              </button>
+            </li>
+          ))}
+        </ul>
+        <div className="hidden @[40rem]:block">
         <DataTable
           pageSize={12}
           filterable
@@ -414,6 +464,8 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
           ]}
           data={customers as unknown as Row[]}
         />
+        </div>
+        </>
       )}
     </div>
   );
