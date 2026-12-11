@@ -1103,6 +1103,8 @@ def _head(tool: str, text: str, arguments: Any) -> str | None:
         data = _as_mapping(arguments)
         kind = str(data.get("kind") or "").replace("-", " and ") if isinstance(
             data, Mapping) else ""
+        if kind.strip().lower() == "lead and pipelines":
+            return "The leads of each lead pipeline"
         if kind.strip().lower() == "home":
             # AH-4: the read of the CRM Home page, not a report of deals only.
             return "The CRM Home"

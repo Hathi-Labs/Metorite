@@ -196,7 +196,12 @@ _STATUS_KIND: dict[str, str] = {"leads": "lead", "deals": "deal"}
 #: ``GET /crm/reports/{kind}``. The kind is a key here, never caller text.
 #: ``home`` reads ``GET /crm/home`` (AH-4, ``navigation_shell.md`` §4.6.9a
 #: rule 10), the read of the CRM Home page.
-REPORT_KINDS: tuple[str, ...] = ("pipeline", "funnel", "win-loss", "owners", "home")
+REPORT_KINDS: tuple[str, ...] = (
+    "pipeline", "funnel", "win-loss", "owners", "home", "lead-pipelines",
+)
+
+#: The kinds that take a deal pipeline (CRM-M3f): the route reads ``pipeline_id``.
+PIPELINE_REPORT_KINDS: frozenset[str] = frozenset({"pipeline", "funnel", "win-loss"})
 
 #: The gateway's own module-name rule (``core._MODULE_NAME``).
 _MODULE_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,99}$")
@@ -2408,26 +2413,75 @@ def _crm_report_spec(report: str, data: dict[str, Any],
             "sources": [f"CRM {report}, {day}"]}
 
 
+async def _report_pipeline(wanted: str) -> tuple[str, str]:
+    """The id and the name of the deal pipeline that the member named.
+
+    The model gives a NAME (CRM-M3f). Code resolves it from ``GET /crm/pipelines``,
+    so no id passes through the model. A name matches whole and without regard
+    to case, else as the one pipeline whose name holds it. No match, or two,
+    refuses with the names, so the model can ask the member.
+    """
+    key = wanted.strip().lower()
+    pipelines = [p for p in await _get("/crm/pipelines") or [] if isinstance(p, dict)]
+    exact = [p for p in pipelines
+             if str(p.get("name") or "").strip().lower() == key or str(p.get("id")) == wanted.strip()]
+    found = exact or [p for p in pipelines if key and key in str(p.get("name") or "").lower()]
+    if len(found) == 1:
+        return str(found[0]["id"]), str(found[0].get("name") or wanted)
+    names = ", ".join(str(p.get("name")) for p in pipelines) or "none"
+    raise GatewayRefusal(
+        (f"More than one pipeline matches {wanted!r}." if found
+         else f"No deal pipeline is named {wanted!r}.")
+        + f" The deal pipelines are: {names}. Ask the member which one.")
+
+
 # read_only=False, idempotent=False in TOOL_ANNOTATIONS (§14.10.9): with
 # make_report=true it writes two files and draws a card, so an edited turn
 # must not run it again unseen. It still sends only GET.
 @_read_tool
-async def crm_report(kind: str, page: int = 1, make_report: bool = False) -> str:
+async def crm_report(kind: str, page: int = 1, make_report: bool = False,
+                     pipeline: str | None = None) -> str:
     """A CRM report: kind 'pipeline' (forecast by open stage), 'funnel'
     (entered, conversion and median dwell by stage), 'win-loss' (the last 90
-    days), 'owners' (each owner's open deals, weighted and won) or 'home'
-    (the CRM Home: how the CRM is doing and what needs me). For a
+    days), 'owners' (each owner's open deals, weighted and won), 'home'
+    (the CRM Home: how the CRM is doing and what needs me) or 'lead-pipelines'
+    (the leads and the conversions of each lead pipeline). For one deal
+    pipeline, give its name in `pipeline` (kinds pipeline, funnel and
+    win-loss only). It is the name that crm_list_pipelines shows. With no
+    `pipeline`, the report reads every pipeline. For a
     report the member keeps, pass make_report=true, only when you hold
     make_report: code then makes the report card and its PDF from the same
     numbers, with no number from you."""
     report = _report_kind(kind)
+    scope: dict[str, Any] | None = None
+    pipeline_line: list[str] = []
+    if pipeline is not None and str(pipeline).strip():
+        if report not in PIPELINE_REPORT_KINDS:
+            raise GatewayRefusal(
+                "The pipeline choice works for the pipeline, funnel and win-loss "
+                f"reports only. The {report} report reads every pipeline.")
+        wanted_id, wanted_name = await _report_pipeline(str(pipeline))
+        scope = {"pipeline_id": wanted_id}
+        pipeline_line = [f"Pipeline: {wanted_name}."]
+    if report == "lead-pipelines":
+        rows = (await _get("/crm/reports/lead-pipelines") or {}).get("pipelines") or []
+        lines = [
+            f"- {r.get('name')}: {int(r.get('leads') or 0)} leads · "
+            f"{int(r.get('converted') or 0)} converted ({r.get('percent', 0)}%)"
+            for r in rows
+        ] or ["The CRM has no lead pipeline and no lead with no pipeline."]
+        shown = _page_of(lines, page, "lines")
+        return "CRM report lead-pipelines:\n" + "\n".join(
+            [*shown.items, *([shown.line] if shown.line else [])])
     if report == "home":
         # AH-4: the same read as the CRM Home page. No kept report.
         home = _page_of(_home_lines(await _get("/crm/home") or {}), page, "lines")
         return "CRM report home:\n" + "\n".join(
             [*home.items, *([home.line] if home.line else [])])
-    data = await _get(f"/crm/reports/{report}") or {}
-    if _no_deals(report, data):
+    data = await (_get(f"/crm/reports/{report}", scope) if scope
+                  else _get(f"/crm/reports/{report}")) or {}
+    # A pipeline with no deal is an empty answer, not a Mirror overlay slot.
+    if not scope and _no_deals(report, data):
         # CRM-Q20-3a: a report with no deal may be an overlaid slot.
         mod = await _overlay_module("deals")
         if mod is not None:
@@ -2480,6 +2534,7 @@ async def crm_report(kind: str, page: int = 1, make_report: bool = False) -> str
     # days"), so the result says it, and the number check finds it.
     head = ([f"The window is the last {int(data['window_days'])} days."]
             if report in ("win-loss", "owners") and data.get("window_days") else [])
+    head = [*pipeline_line, *head]
     tail = [shown.line] if shown.line else []
     if report == "owners" and int(data.get("omitted") or 0):
         # The route keeps the biggest owners and counts the rest.
