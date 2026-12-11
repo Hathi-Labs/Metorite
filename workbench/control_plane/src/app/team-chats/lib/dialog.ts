@@ -29,7 +29,7 @@ export interface DialogState {
   /** The time zone of the phone, for a new group only. */
   zone: string;
   error: { place: ErrorPlace; words: string } | null;
-  /** The send timed out, and it can still finish. Do not send it again. */
+  /** The send ran out of time, and it can have worked. Do not send it again. */
   mayFinish: boolean;
   result: { counts: CameIn; readers: ChatReader[]; chatId: string | null } | null;
 }
@@ -73,6 +73,13 @@ const PLACES: ReadonlyMap<string, ErrorPlace> = new Map([
   ["unknown_reader", "people"],
   ["inactive_reader", "people"],
 ]);
+
+/** A file that ran out of time can have worked. It is not sent again, and the list is read again. */
+const OUT_OF_TIME: ReadonlySet<string> = new Set(["timeout", "import_timeout"]);
+
+export function ranOutOfTime(code: string): boolean {
+  return OUT_OF_TIME.has(code);
+}
 
 export function placeOf(code: string): ErrorPlace {
   return PLACES.get(code) ?? "form";
@@ -146,7 +153,7 @@ export function dialogStep(adding: boolean) {
             place,
             words: errorWords(action.code === "db_busy" ? "file_busy" : action.code, action.names),
           },
-          mayFinish: action.code === "timeout",
+          mayFinish: ranOutOfTime(action.code),
         };
       }
       case "sent":

@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { TeamChat } from "./api";
-import { dialogStep, mayClose, missing, placeOf, startDialog, stepNumber, type DialogAction, type DialogState } from "./dialog";
+import { dialogStep, mayClose, missing, placeOf, ranOutOfTime, startDialog, stepNumber, type DialogAction, type DialogState } from "./dialog";
 import { MAX_FILE_BYTES, groupNameFromFile, refuseFile } from "./fileName";
 import { errorWords } from "./words";
 
@@ -117,11 +117,17 @@ describe("a refusal goes back to the step that repairs it", () => {
     expect(refused("db_busy").error?.words).toBe("Metorite is busy with another file. Try again in a minute.");
   });
 
-  it("a send that timed out can still finish, so it does not go again", () => {
-    const state = refused("timeout");
-    expect(state.mayFinish).toBe(true);
+  it.each(["timeout", "import_timeout"])("a send that ran out of time (%s) can have worked, so it does not go again", (code) => {
+    const state = refused(code);
+    expect([state.mayFinish, state.step, state.error?.place]).toEqual([true, "details", "form"]);
+    expect(state.error?.words).toContain("check the list before you try again");
     expect(run([{ type: "send" }], true, state)).toBe(state);
     expect(run([{ type: "picked", fileName: "new.txt" }], true, state).mayFinish).toBe(false);
+    expect(ranOutOfTime(code)).toBe(true);
+  });
+
+  it("a server that is busy did not start, so the person can send again", () => {
+    expect([refused("db_busy").mayFinish, ranOutOfTime("db_busy"), ranOutOfTime("search_timeout")]).toEqual([false, false, false]);
   });
 });
 

@@ -18,6 +18,10 @@ import { personDisplayName } from "@/lib/personName";
 /** The sentence when no other one fits. */
 export const SOMETHING_WRONG = "That did not work. Try again in a minute.";
 
+/** A file that ran out of time. It can have worked, so nobody sends it again before a look. */
+const TOOK_TOO_LONG =
+  "This took too long, but it may have worked. Close this, and check the list before you try again.";
+
 const ERRORS: Readonly<Record<string, string>> = {
   // The page itself.
   off: "Team chats is not on for your company yet.",
@@ -68,8 +72,8 @@ const ERRORS: Readonly<Record<string, string>> = {
   file_busy: "Metorite is busy with another file. Try again in a minute.",
   store_failed: "That did not save. Try again in a minute.",
   no_answer: "We got no answer. Try again in a minute.",
-  timeout:
-    "This takes longer than usual, and it can still finish. Close this, and check the list in a minute.",
+  timeout: TOOK_TOO_LONG,
+  import_timeout: TOOK_TOO_LONG,
 };
 
 /** Every code that has a sentence. The test compares it with the contract. */

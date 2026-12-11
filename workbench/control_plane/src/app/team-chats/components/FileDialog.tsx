@@ -21,7 +21,7 @@ import Modal from "@/components/ui/Modal";
 import SelectButton from "@/components/ui/SelectButton";
 
 import { addGroup, asTeamChatError, bringInFile, type DateOrder, type TeamChat } from "../lib/api";
-import { dialogStep, mayClose, missing, startDialog, stepNumber } from "../lib/dialog";
+import { dialogStep, mayClose, missing, ranOutOfTime, startDialog, stepNumber } from "../lib/dialog";
 import { MAX_NAME, refuseFile } from "../lib/fileName";
 import {
   KEEP_CHOICES,
@@ -105,8 +105,8 @@ export default function FileDialog({
         nameOf(state.people.find((p) => p.email === email) ?? { email, name: "" }),
       );
       dispatch({ type: "refused", code: error.code, names });
-      // The upload can still finish on the server, so the list reads again.
-      if (error.code === "timeout") onSaved(null, false);
+      // The messages can be in, so the list reads again.
+      if (ranOutOfTime(error.code)) onSaved(null, false);
     } finally {
       sending.current = false;
     }
