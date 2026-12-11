@@ -460,14 +460,21 @@ def _validator(tool: str, param: str, shape: str, *, refuse: bool = False) -> An
     """The reading validator of one object or list parameter.
 
     *refuse* is for a tool with no :func:`guard` (task 6156). A string that
-    does not read then fails the check with :func:`bad_shape_text`, so the
-    body never runs, and no empty value takes its place."""
-    from pydantic import WrapValidator
+    does not read goes to the check of the tool as it is, so a call that
+    passes today still passes. When that check fails, it fails with
+    :func:`bad_shape_text`. The body never runs, and no empty value takes the
+    place of the string."""
+    from pydantic import ValidationError, WrapValidator
 
     def read(value: Any, handler: Any) -> Any:
         if isinstance(value, str):
             got = _read_string(param, value, shape)
             if refuse and isinstance(got, (str, _Unreadable)):
+                try:
+                    return handler(value)
+                except ValidationError:
+                    pass
+                # Raised outside the except, so no error of today hangs on it.
                 raise ValueError(bad_shape_text(param, shape))
             if got is _UNREADABLE:
                 # The guard answers with text. The tool body never runs.
@@ -601,10 +608,12 @@ def install_tool_shapes(tool: Any, *, refuse: bool = False) -> int:
     number of parameters it watches.
 
     *refuse* is for a tool with no :func:`guard`, such as an MCP tool (task
-    6156). A string that does not read, or that is no JSON at all, then
-    raises :func:`_arg_refusal`. Nothing takes its place, so the outside
-    server never gets an empty value. A second call on the same object
-    changes nothing (:data:`SHAPES_ATTR`)."""
+    6156). A string that does not read, or that is no JSON at all, goes to the
+    check of MAF as it is, so a call that passes today still passes. When
+    that check fails, :func:`_arg_refusal` takes the place of its error.
+    Nothing takes the place of the string, so the outside server never gets
+    an empty value. A second call on the same object changes nothing
+    (:data:`SHAPES_ATTR`)."""
     if getattr(tool, "__dict__", {}).get(SHAPES_ATTR) == id(tool):
         return 0
     shapes, strings = _tool_shapes(tool)
@@ -620,15 +629,23 @@ def install_tool_shapes(tool: Any, *, refuse: bool = False) -> int:
         given = coerce_arguments(arguments, shapes, strings, tool=label)
         if not isinstance(given, Mapping):
             return original(arguments)
+        if refuse:
+            unread = [k for k, v in given.items()
+                      if k in shapes and isinstance(v, (str, _Unreadable))]
+            if unread:
+                try:
+                    return original(arguments)  # the check of today, on the raw value
+                except Exception:
+                    error = _arg_refusal(unread[0], shapes[unread[0]])
+                    if error is None:
+                        raise
+                # Raised outside the except: the failure log then reads this
+                # error as ours, and never as a call that may have run.
+                raise error
         clean = dict(given)
         for key, value in given.items():
             if key not in shapes:
                 continue
-            if refuse and isinstance(value, (str, _Unreadable)):
-                error = _arg_refusal(key, shapes[key])
-                if error is None:
-                    return original(arguments)
-                raise error
             if value is _UNREADABLE:
                 _note_bad(label, key, shapes[key])
                 clean[key] = _empty(shapes[key])

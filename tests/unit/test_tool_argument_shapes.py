@@ -679,6 +679,51 @@ async def test_a_floor_body_never_runs_on_a_string_that_does_not_read(monkeypatc
     assert ran == []
 
 
+async def test_a_floor_body_gets_the_parsed_value(monkeypatch) -> None:
+    """Through ``tool.invoke`` of MAF and the gate wrapper. Mutation: skip the
+    floor install → "Invalid arguments" → red."""
+    ran: list[Any] = []
+
+    async def make_document(spec: dict[str, Any]) -> str:
+        ran.append(spec)
+        return "ok"
+
+    _flag(monkeypatch, True)
+    gated = ti._gate_injected_tool(make_document)
+    ti._install_floor_shapes([gated])
+    tool = normalize_tools([gated])[0]
+    assert await _call(tool, spec='{"format": "pdf"}') == "ok"
+    assert ran == [{"format": "pdf"}]
+
+
+def _floor_samples(shape: str) -> list[Any]:
+    """Values that a model sends for an object or list parameter."""
+    native = {"a": 1} if shape == "object" else [1]
+    return [native, {}, [], "x", "", "{}", "[]", '{"a": 1}', "[1]", '{"a": ', "null", 3]
+
+
+def test_no_floor_call_that_passes_today_changes(monkeypatch) -> None:
+    """For each floor tool and each object or list parameter: what the check
+    of MAF takes with the flag off, it takes with the flag on, with the same
+    result. Mutation: refuse a string before the check of the tool (no
+    ``handler`` first) → a tool with its own string reader is refused → red."""
+    off = _floor_tools(monkeypatch, on=False)
+    on = _floor_tools(monkeypatch, on=True)
+    seen = 0
+    for name, before in off.items():
+        after = on[name]
+        for param, shape in _shaped(before).items():
+            for value in _floor_samples(shape):
+                args = _args_for(before, **{param: value})
+                try:
+                    want = before._prepare_arguments(dict(args))
+                except Exception:
+                    continue  # refused today: the flag may make it pass
+                assert after._prepare_arguments(dict(args)) == want, f"{name}.{param} {value!r}"
+                seen += 1
+    assert seen >= 10, "the sweep found too few floor parameters"
+
+
 def test_ask_questions_takes_the_object_and_the_string(monkeypatch) -> None:
     """A native list or object for ``questions`` becomes its JSON string, which
     the body reads. A string never changes, also one that does not parse.

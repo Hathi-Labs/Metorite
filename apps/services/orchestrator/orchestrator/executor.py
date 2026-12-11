@@ -10437,10 +10437,6 @@ async def run_agent_stream(
                                 if isinstance(_tc_args, dict) else "[]",
                                 "questions",
                             )
-                            # Task 6156: the object form, sent as an object
-                            # and not as a string. The tool reads it too.
-                            if isinstance(_qs, dict):
-                                _qs = _qs.get("questions")
                             _valid: list[dict] = []
                             if isinstance(_qs, list):
                                 for _qi, _q in enumerate(_qs):
