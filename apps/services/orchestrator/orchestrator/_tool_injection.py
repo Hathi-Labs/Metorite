@@ -1882,8 +1882,18 @@ def _build_injected_tools_addendum(
         own_risk=own_risk,
         agent_name=agent_name,
         image_org_on=image_org_on,
+        ocr_on=_ocr_on(),
         registry_key=_registry_cache_key(),
     )
+
+
+def _ocr_on() -> bool:
+    """``ATTACHMENT_OCR``, a setting of the process (task 6040)."""
+    try:
+        from acb_skills.attachment_ocr import ocr_enabled
+    except ImportError:
+        return False
+    return ocr_enabled()
 
 
 @functools.lru_cache(maxsize=64)
@@ -1894,6 +1904,7 @@ def _injected_tools_addendum_of(
     own_risk: frozenset[tuple[str, bool, bool, bool]] = frozenset(),
     agent_name: str | None = None,
     image_org_on: bool = False,
+    ocr_on: bool = False,
     registry_key: tuple[str, int, int] = ("", 0, 0),
 ) -> str:
     """Return a system-prompt addendum describing the Metorite-injected tools.
@@ -1904,6 +1915,10 @@ def _injected_tools_addendum_of(
     ``image_org_on`` is a CACHE KEY only (WS-VOX VOX-3 fix round). The renderer
     reads the run's org itself (``addendum._dark_tools``), so an unscoped
     agent of a dark org and one of a lit org need two cache entries.
+
+    ``ocr_on`` is a CACHE KEY only (task 6040). The renderer reads the flag
+    (``addendum._ocr_said``). It is a setting of the process, so a live process
+    holds one value.
 
     Appended to every GitHub Copilot agent's system message at run time so the
     LLM knows the injected tools exist, when to use them, and what valid agent
@@ -3148,8 +3163,8 @@ def _collect_injectable_platform_tools(agent_name: str | None = None) -> list[An
     # `analyze_image` (WS-VOX VOX-3) sends an attached image to `tier-vision`
     # through the Console, and decodes no pixel here.
     try:
-        from acb_skills.attachment_tools import analyze_image, read_attachment
-        _all_tools = [*_all_tools, read_attachment, analyze_image]
+        from acb_skills.attachment_tools import chat_file_tools
+        _all_tools = [*_all_tools, *chat_file_tools()]
     except ImportError:
         pass
 
