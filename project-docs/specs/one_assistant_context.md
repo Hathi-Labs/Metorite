@@ -1364,9 +1364,22 @@ fails when an OCR refusal has no next step. `test_unit_hardening.py` holds the
 - The other two are the line in `instructions.md` ("such as an image") and the silent docstring of `read_attachment`.
 - Slice 2 changes the first three and leaves `read_attachment` as it is on purpose. With OCR off and image analysis on, an OCR sentence would send the model to the free tool before `analyze_image`.
 - The new fence is `tests/unit/test_attachment_ocr_texts.py`. The `addendum.py` sections name only the kinds of `_ATTACHMENT_KINDS`. They are true both ways, so slice 2 leaves them.
-- Correction 2026-12-11: section 4.1 does not know `analyze_image` (VOX-3). `IMAGE_CALL_RULE` sends "to read its text" to the paid `analyze_image`. With OCR on, that routes a scan to a paid tool when `read_attachment` could read it. This is a routing conflict, not a false statement. Settle it in the flip task.
+- Correction 2026-12-11: section 4.1 does not know `analyze_image` (VOX-3). `IMAGE_CALL_RULE` sends "to read its text" to the paid `analyze_image`. With OCR on, that routed a scan to a paid tool. **Settled on 2026-12-11: see "The words of the model" below.**
 - Correction 2026-12-11: the trace box (aroh-dev-1) runs kernel 7.0.0-1018-gcp. The target box runs 6.8.
 - Correction 2026-12-11: while confined, the preload forks `/bin/sh` and tries an IPv6 socket. The kernel refuses both, and OCR still works.
+
+**The words of the model (2026-12-11, task 6040).** "A scan or image needs OCR" reads as "I cannot". So the model made no call, and a flip changed nothing for the member. With `ATTACHMENT_OCR` on, these texts now change. With it off, each one is byte for byte as before.
+
+| Text | With the flag on |
+|---|---|
+| The docstring of `read_email_attachment`, and of its `save_file` form | "It reads a scan and a .png, .jpg or .jpeg image by OCR." |
+| `instructions.md` of the email assistant, "Reading an attachment" | The same sentence |
+| The docstring of `read_attachment`, and its two sections of `addendum.py` | It also reads a scan and an image by OCR, which costs no credits |
+| `IMAGE_CALL_RULE`, in the docstring of `analyze_image` and in its two sections | `IMAGE_CALL_RULE_OCR`: the TEXT of a scan or an image goes to `read_attachment` first. `analyze_image` stays for what an image shows, and for a text that `read_attachment` did not find |
+
+The list of kinds in the instructions of the Projects assistant is gone, in both forms. It named no image, and the tool names its own kinds.
+
+The flag is a setting of the process. `flag_reload` never changes it, so a flip needs a restart. So each turn of a chat gets the same tools and the same words, and the prompt cache holds. `attachment_ocr.ocr_form` gives the same function object each time, and the addendum cache has the flag in its key. Fence: `tests/unit/test_attachment_ocr_texts.py`. The eval `evals/image_need` runs with the flag off, and its labels hold only there.
 
 ### 4.2 OA-7: the email tool pack, and the pack mechanism
 
