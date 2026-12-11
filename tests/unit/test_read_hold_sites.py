@@ -120,6 +120,8 @@ SITES: dict[str, str] = {
     _PACKS + "user_tool_build.py::_repair_gates": "write: the build of a tool",
     _PACKS + "user_tool_build.py::build_tool": "write: the build of a tool",
     _EGRESS + "_passes_card_write_tests": "write: the card writes of a held chat",
+    _PACKS + "late_approve.py::is_build_tool":
+        "write: the late yes of a plan card, which starts a build. A server tool takes none",
     _EGRESS + "chat_is_held": "write: the card writes of a held chat",
     _EGRESS + "write_must_show_card": "write: a write shows its card",
     _EGRESS + "run_holds_mail": "write: the memory stores",

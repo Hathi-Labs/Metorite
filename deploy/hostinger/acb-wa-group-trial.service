@@ -1,0 +1,73 @@
+[Unit]
+Description=Metorite WhatsApp group trial (listens only, FO-70a)
+# Spec: project-docs/specs/front_office_apps.md section 2.7, TR1 to TR10.
+# One bounded internal trial of an unofficial WhatsApp client (D241.15).
+#
+# ⚠️ The deploy copies this file to the box, as it copies each unit (BO-23),
+# and starts NOTHING. The pairing and the first start are owner acts (TR10).
+# apps/services/wa_group_trial/README.md holds the steps.
+#
+# A start with no binary, no user, no key or no env file fails at once. It
+# never reaches WhatsApp.
+After=network-online.target acb-gateway.service
+Wants=network-online.target
+# A client that connects again and again is a ban risk (TR8). Five starts in
+# one hour, and then the unit stays down.
+StartLimitIntervalSec=3600
+StartLimitBurst=5
+
+[Service]
+Type=simple
+# A user of its own, never acb. The 0600 files of acb are then closed to it.
+User=acb-wa-trial
+# Root owns the binary, outside the checkout that acb can write.
+ExecStart=/usr/local/lib/acb-wa-group-trial/wa_group_trial run
+# Its own two files, root:root 0600. systemd reads both as root. The env file
+# holds WA_GROUP_TRIAL_GATEWAY and WA_GROUP_TRIAL_SECRET.
+EnvironmentFile=/etc/acb-wa-group-trial/env
+LoadCredential=store-key:/etc/acb-wa-group-trial/store.key
+Environment=WA_GROUP_TRIAL_KEY_FILE=%d/store-key
+StateDirectory=acb-wa-group-trial
+StateDirectoryMode=0700
+UMask=0077
+MemoryMax=256M
+# The keys of the session store sit in the memory of the process. They must
+# never reach swap or a core file, where no key protects them (TR6).
+MemorySwapMax=0
+LimitCORE=0
+Environment=GOMEMLIMIT=200MiB
+Restart=on-failure
+RestartSec=60
+# 77: WhatsApp ended the link (a logout, a ban, an old client).
+# 78: a missing or unsafe setting, or no paired device.
+RestartPreventExitStatus=77 78
+
+# The sandbox. The shape is acb-agent-edge.service.d/50-hardening.conf.
+# Fence: tests/unit/test_unit_hardening.py.
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+# The whole app tree is hidden, with each env file in it.
+InaccessiblePaths=-/opt/acb -/etc/acb -/etc/sudoers.d
+InaccessiblePaths=-/var/lib/acb-gateway -/var/cache/acb-gateway
+InaccessiblePaths=-/run/user -/run/docker.sock -/var/run/docker.sock
+ProtectProc=invisible
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+MemoryDenyWriteExecute=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+LockPersonality=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictRealtime=yes
+
+[Install]
+WantedBy=multi-user.target

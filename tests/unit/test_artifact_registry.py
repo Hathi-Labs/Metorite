@@ -539,3 +539,32 @@ class TestRegistryR8:
                 assert await reg.list_artifacts(ANN, kind="image", session_id="chat-1") == []
         finally:
             release_tenant(token)
+
+    async def test_the_by_filter_splits_member_files_from_agent_files(self, promoted) -> None:  # noqa: F811
+        """AM-2a: "Uploaded by me" is ``by=member``, "Made by Mira" is ``by=agent``."""
+        from acb_common.db import bind_tenant, release_tenant
+
+        from tests.unit._tenant_ladder import tenant_engine_scope
+
+        tag = uuid.uuid4().hex
+        eng, s = _session(promoted, promoted.org_a)
+        try:
+            agent_file = _put(s, path=f"outputs/{tag}/made.md", data=b"# Made", session_id=f"by-{tag}")
+            up = _put(s, path=f"outputs/{tag}/up.md", data=b"# Up", session_id=f"by-{tag}")
+            s.execute(text("UPDATE artifacts SET made_by = 'member' WHERE id = CAST(:i AS uuid)"), {"i": up})
+            s.commit()
+        finally:
+            s.close()
+            eng.dispose()
+        token = bind_tenant(promoted.org_a)
+        try:
+            async with tenant_engine_scope(promoted.app_url.render_as_string(hide_password=False)):
+                sid = f"by-{tag}"
+                by_member = await reg.list_artifacts(ANN, by="member", session_id=sid)
+                by_agent = await reg.list_artifacts(ANN, by="agent", session_id=sid)
+                everything = await reg.list_artifacts(ANN, by="other", session_id=sid)
+                assert [r["id"] for r in by_member] == [up]
+                assert [r["id"] for r in by_agent] == [agent_file]
+                assert {r["id"] for r in everything} == {up, agent_file}
+        finally:
+            release_tenant(token)

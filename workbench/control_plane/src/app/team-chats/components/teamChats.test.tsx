@@ -10,6 +10,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
 import type { Insight } from "../lib/api";
+import { MAX_FILE_BYTES, refuseFile } from "../lib/fileName";
+import { CREDITS_LINE } from "../lib/words";
 import PeoplePicker, { keepEnter } from "./PeoplePicker";
 import { Item } from "./WhatHappened";
 
@@ -129,5 +131,25 @@ describe("a shorter time to keep", () => {
     expect(keep).toContain("const erases = isShorter(keep, now) ? erasesWords(keep, chat.first_at) : null;");
     expect(keep).toMatch(/else if \(erases\) setAsking\(true\);\s*else void send\(\)/);
     expect(keep).toMatch(/if \(asking && erases\)[\s\S]*<ConfirmDialog[\s\S]*defaultFocus="cancel"/);
+  });
+});
+
+describe("the cost of What happened (TC-L5, task 6165)", () => {
+  it("the details step says that Mira reads the messages and that it uses AI credits", () => {
+    expect(CREDITS_LINE).toBe(
+      "Mira reads new messages to find what happened in the group. This uses your company's AI credits.",
+    );
+    const dialog = read("FileDialog.tsx");
+    expect(dialog).toMatch(/<p className="text-xs text-muted-foreground">\{CREDITS_LINE\}<\/p>/);
+    // The line sits in the details form, before the error of the form.
+    const form = dialog.slice(dialog.indexOf('id="team-chat-details"'), dialog.indexOf("// ── The first step"));
+    expect(form.indexOf("{CREDITS_LINE}")).toBeGreaterThan(0);
+    expect(form.indexOf("{CREDITS_LINE}")).toBeLessThan(form.indexOf('error("form")'));
+  });
+
+  it("a file over 30 MiB is refused before the upload, and the words say what to do", () => {
+    expect(refuseFile({ name: "a.zip", size: MAX_FILE_BYTES + 1 })).toBe("too_large");
+    expect(read("FileDialog.tsx")).toMatch(/const code = refuseFile\(picked\);\s*if \(code\) \{\s*dispatch\(\{ type: "refused", code \}\)/);
+    expect(read("../lib/words.ts")).toContain("Export the chat again, and choose Without media.");
   });
 });

@@ -50,6 +50,7 @@ from pydantic import BaseModel, ConfigDict
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
+from tests.unit.test_studio_draft_live_r8 import go_live
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _DB_GATE,
     app_engine,
@@ -120,6 +121,7 @@ async def _package(org: str, mid: str) -> tuple[str, dict[str, str]]:
     manifest = _manifest(mid)
     async with tenant_session(org) as db:
         made = await packages_store.create_package(db, ANA, manifest, author=packages_store.NO_HISTORY)
+        await go_live(db, ANA, made.id)
         result = await objects_store.sync_objects(db, ANA, package_id=made.id,
                                                   objects=manifest["objects"])
         assert result is not None and set(result.options_set) == {"ledger", "journal", "entry", "slip"}
