@@ -35,6 +35,7 @@ import type { CrmModule } from "./modules";
 import { coreStatesOf, type CoreStates, type SourceLabels } from "./views";
 import { overlaysBySlug } from "./suggestions";
 import type { CrmModeBody } from "./api";
+import { listBin, type BinPage } from "./recycle";
 
 const KEY_CONNECTION = "crm:connection";
 const KEY_SETTINGS = "crm:settings";
@@ -287,6 +288,23 @@ export function useImportFlag(enabled: boolean): boolean {
  */
 export function useBulkFlag(enabled: boolean): boolean {
   return useModeBody(enabled)?.bulk === true;
+}
+
+/**
+ * CRX 6d (task 6114): true when a delete of this Native CRM goes to the Recycle bin
+ * (`recycle` of `GET /crm/mode`, behind `CRM_RECYCLE_BIN_ORGS`). Each route checks it.
+ */
+export function useRecycleFlag(): boolean {
+  return useModeBody(true)?.recycle === true;
+}
+
+/**
+ * CRX 6d: true while the bin of this CRM is off and it still holds records. An admin
+ * can then delete one for good. The list says 404 when it holds none.
+ */
+export function useBinLeft(enabled: boolean): boolean {
+  const left = useCachedResource<BinPage>(enabled ? "crm:recycle-left" : null, () => listBin(""));
+  return (left.data?.total ?? 0) > 0;
 }
 
 /**

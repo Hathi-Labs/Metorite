@@ -820,14 +820,25 @@ import (`studio/csv_import.py`) and the CRM import both use them. MIR-3 extends 
 - **Owner question:** may each member edit in bulk? Built with the safe default: a CRM admin only. The cap follows 6a.
 - **Not built:** a bulk edit of the company of a deal or a person, a bulk clear, a bulk stage move, and the bulk edit of a module of the company.
 
-### 6d. Recycle bin. HIGH, migration
-- **Why:** A delete is final. Its activities and links go with it (`records.delete_record`).
-- **A member can then:** open Recycle bin, and put a record back within 30 days.
-- **What exists:** a hard delete that counts what it took. The Undo of the Change history covers settings, and no record. `crm_zoho_tombstones` is for the sync, and it holds no values.
-- **Change:** `crm_deleted_records` holds the record and its cascaded rows as JSON, with who, when and the batch. `delete_record` writes it in the same transaction. A restore inserts the rows again with their ids. A daily job removes a row after 30 days.
-- **Acceptance (R8):** restore gives the same id, the same timeline and the same links. A link to a record that is gone is dropped and named. A purge of the org takes the bin. The bin of one org never shows in another.
-- **Flag:** `CRM_RECYCLE_BIN_ORGS`. **Files:** `records.py`, a new `routes/crm/recycle.py`, CRM settings.
-- **Owner question:** how long does a deleted record stay, for a request to erase a person? Safe default: 30 days, and an admin can empty one record at once.
+### 6d. Recycle bin. Task 6114. HIGH, migration. BUILT 2026-12-11 (branch `crm-recycle`, awaiting merge)
+- **Why:** A delete was final. Its activities and links went with it (`records.delete_record`).
+- **A member can then:** delete a record on its page, and press Undo. **A CRM admin can then:** open Recycle bin in CRM settings, and put a record back within 30 days.
+- **What existed:** a hard delete that counts what it took. The Undo of the Change history covers settings, and no record. `crm_zoho_tombstones` is for the sync, and it holds no values.
+- **Change:** `crm_deleted_records` (migration 718) holds the record, its timeline and its links as JSON, with who and when. `delete_record` writes it in the same transaction. A restore inserts the rows again with their ids. The code is `routes/crm/recycle.py`.
+- **Rules.**
+  - **R1. One transaction.** The copy is in the transaction of the delete. With the flag off, a delete runs no new SQL.
+  - **R2. The same again.** The database copies each value (`to_jsonb`) and puts it back (`jsonb_populate_record`). So an amount or a time is exact. A column that came later takes its default, and one that went is ignored.
+  - **R3. Nothing is overwritten.** A record with that id, or a link that names another record now, stays.
+  - **R4. What is gone is named.** A stage or a pipeline that is gone gives the first stage, as in 6a. An owner who left gives the person who puts it back. A link to a record that is gone is dropped. When that record is in the bin too, the link comes back with it, in either order.
+  - **R5. Who.** The list, and the delete for good, are for a CRM admin. A member puts back only what that member deleted.
+  - **R6. The size.** One entry holds 2,000 timeline rows, 4 MB of them and 5,000 links at most, the newest first. The list says how many were left out. A record above 1 MB is not kept.
+  - **R7. Silent.** A restore sends no event, so no automation and no bell hears it.
+  - **R8. One daily job.** `import_job.py` removes a row after 30 days, also for a company off the flag.
+- **What does not go to the bin.** The Undo of an import and the delete of a Mirror sync do not. A start over empties the bin. A record of a module of the company keeps its old values in the Studio. The bin does not keep the labels of the notes, or the values of an added app. Today's delete drops both.
+- **Zoho.** A delete still leaves its note for Zoho. A restore takes back a note that Zoho has not heard. After that, the record comes back with no copy in Zoho.
+- **Acceptance (R8):** restore gives the same id, the same timeline and the same links. A link to a record that is gone is dropped and named. A purge of the org takes the bin. The bin of one org never shows in another. Fence: `test_crm_recycle_r8.py`.
+- **Flag:** `CRM_RECYCLE_BIN_ORGS`.
+- **Owner question:** how long does a deleted record stay, for a request to erase a person? Safe default, as built: 30 days, and an admin can empty one record at once.
 
 ### 6e. Tags and saved lists. STANDARD, migration
 - **Why:** A team wants its own short lists, such as "Expo 2026".

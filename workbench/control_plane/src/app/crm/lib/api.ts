@@ -262,7 +262,13 @@ export function patchRecord<T>(
 export function deleteRecord(
   entity: EntitySlug,
   id: string
-): Promise<{ deleted: string; entity: string; cascaded: Record<string, number> }> {
+): Promise<{
+  deleted: string;
+  entity: string;
+  cascaded: Record<string, number>;
+  /** CRX 6d: the row of the Recycle bin, for the Undo. Absent when none was kept. */
+  recycle_id?: string;
+}> {
   return call(`/${entity}/${id}`, { method: "DELETE" });
 }
 
@@ -902,6 +908,11 @@ export type CrmModeBody = {
    * Native CRM change many records at once. Each other CRM leaves it out.
    */
   bulk?: boolean;
+  /**
+   * CRX 6d (task 6114): true when `CRM_RECYCLE_BIN_ORGS` gives this Native CRM a
+   * Recycle bin. Each other CRM leaves it out.
+   */
+  recycle?: boolean;
   /**
    * CRX 5c (task 6113): true when `CRM_FLOW_ORGS` gives this Native org the flow
    * charts under the funnel. Each other CRM leaves it out.

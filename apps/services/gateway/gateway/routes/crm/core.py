@@ -4030,6 +4030,8 @@ RESET_TABLES: tuple[str, ...] = (
     # CRX 6a (task 2735): an import names the records above, and it holds the
     # rows of a file of the old account.
     "crm_import_rows", "crm_import_runs",
+    # CRX 6d (task 6114): the Recycle bin holds deleted records of the old account.
+    "crm_deleted_records",
 )
 
 #: What the start over keeps: the access rule and the mode row, the saved

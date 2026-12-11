@@ -191,6 +191,8 @@ OUT: dict[str, str] = {
     "POST /crm/imports": "reads a file into a draft; it makes no record and changes no set-up value",
     "PATCH /crm/imports/{import_id}": "an edit of that draft",
     "DELETE /crm/imports/{import_id}": "the delete of that draft",
+    "POST /crm/recycle/{entry_id}/restore": "a deleted record that comes back (CRX 6d)",
+    "DELETE /crm/recycle/{entry_id}": "the erase of one deleted record: one-way (CRX 6d)",
     "PUT /crm/views/{view_id}/pin": "the member's own CRM Home; it changes no view (CRX 5e)",
     "DELETE /crm/views/{view_id}/pin": "the member's own CRM Home; it changes no view (CRX 5e)",
     "POST /crm/cutover/start": "the switch to Native: one-way, its own audit line",
