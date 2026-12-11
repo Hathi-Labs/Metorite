@@ -263,7 +263,7 @@ test.describe("the reply card in the main chat", () => {
     expect(parsed(a.answer).body).toBe(want);
   });
 
-  test("task 5909 PR 2: a link of a formatted reply opens on a click, and `__init__` takes the text box", async ({ page }) => {
+  test("task 5909 PR 2: a link of a formatted reply opens on a click, and a click on the words puts the cursor there", async ({ page }) => {
     await ask(page, { ...REPLY_FORM, body: "**Hi** Kim,\n\nSee the [plan](https://example.com/plan) for May." });
     await page.evaluate(() => {
       const w = window as unknown as { __opened: string[]; open: (u?: string) => null };
