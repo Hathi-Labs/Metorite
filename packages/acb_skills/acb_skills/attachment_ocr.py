@@ -74,7 +74,8 @@ pages that it read, and the text says how many.
 count of pages read. A refusal, a crash, a timeout and a busy slot each give
 one sentence, never a traceback.
 
-**Dark.** With ``ATTACHMENT_OCR`` off (the default) nothing here runs, and
+**The flag.** ``ATTACHMENT_OCR`` is on by default since 2026-12-11 (task 6040).
+``ATTACHMENT_OCR=false`` and a restart turn it off. Then nothing here runs, and
 both read paths are byte-identical to the paths before OA-3.
 
 Fence: ``tests/unit/test_attachment_ocr.py``.

@@ -48,7 +48,7 @@ really ends. One more call gets "Another file is being read now" at once.
 route and this tool share the one pool and the :data:`MAX_PARSES` slots. A
 second pool would double the bound on parse threads.
 
-**OCR** (WS-67 OA-3, behind ``ATTACHMENT_OCR``, default off). With the flag
+**OCR** (WS-67 OA-3, behind ``ATTACHMENT_OCR``, default on). With the flag
 on, :func:`parse_bounded` hands a PDF with no text layer and a ``.png``,
 ``.jpg`` or ``.jpeg`` image to :mod:`acb_skills.attachment_ocr`. That module
 reads the file in ONE child process at a time, with the scrubbed env, and

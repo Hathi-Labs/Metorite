@@ -435,8 +435,13 @@ def idx(kc, monkeypatch):  # noqa: F811 — a fixture
     """The fixture of the other R8 suites with the index flags on, and a fake
     adapter. ``extracted`` counts each call of the extraction."""
     from acb_common import get_settings
+    from acb_skills import attachment_child, attachment_text
     from gateway.kb_sync import index, scheduler
 
+    # This suite gates a release, and it indexes 50 files in one tick. A child for
+    # each file makes it red on a loaded host. ``test_attachment_child.py`` and
+    # ``test_kb_index_pass.py`` hold the child (task 6072).
+    monkeypatch.setattr(attachment_child, "extract_text", attachment_text.extract_text)
     settings = get_settings()
     for name, value in (("knowledge_enabled", True), ("knowledge_orgs", "*"),
                         ("knowledge_sync", "*"), ("knowledge_index", "*")):
@@ -664,11 +669,9 @@ async def test_a4_a_node_over_25_mb_is_never_fetched_and_a_pdf_keeps_100_pages(
     with the pages read. CAPS-4 (task 5431) raised ``MAX_PDF_PAGES`` from
     100 to 1,000, so this test sets the cap back to 100 to keep the PDF
     small. The index reads through the same reader."""
-    from acb_skills import attachment_child, attachment_text
+    from acb_skills import attachment_text
 
     monkeypatch.setattr(attachment_text, "MAX_PDF_PAGES", 100)
-    # The reader runs here for this test. The child has its own cap (task 6072).
-    monkeypatch.setattr(attachment_child, "extract_text", attachment_text.extract_text)
     pymupdf = pytest.importorskip("pymupdf")
     files = _files("I4", 1)
     files[1]["size"] = str(25 * 1024 * 1024 + 1)

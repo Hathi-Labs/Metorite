@@ -4241,6 +4241,14 @@ as the app role under FORCE RLS.
 4. `POST /agent/respond-input` checks `resolve_room_access(...).can_send`
    in the caller's tenant before it resolves or relays an answer. Fix round
    1 made the thread required, and the thread must own the request.
+5. Task 6063, built 2026-12-11, no flag. `query_history` answers from a
+   member's chats only in that member's own chat. The run boundary says which
+   run that is (`executor.run_is_solo`), and no input of the model does.
+   - A delegated run has the answer of its parent.
+   - The web chat and WhatsApp name the member's own chat as before.
+   - Each other run gets one sentence, `NOT_OWN_CHAT`, and reads nothing. That
+     is a room, a workflow, a project task run, a background run, a headless
+     turn and `POST /agent/run`.
 
 **Two faults that R8 found in `query_history`.** The join named a
 `thread_id` column that neither chat table has. Also, psycopg 3 sends a NULL
@@ -4276,6 +4284,7 @@ shows the following:
 | `query_history` back to `get_session()` | 2 |
 | `_member_graph_session` back to `get_session()` | 4 |
 | the room check removed from `respond-input` | 1 |
+| the own-chat check of `query_history` removed (task 6063) | 3 |
 
 **Fix round 1.** The review found that the bind made three dormant holes
 live. Each one blocked the merge.
@@ -5691,7 +5700,8 @@ at the timeout" is the mutation that turns red.
 - A `.docx` read covers the main body, its tables included. It does not read
   the headers, the footers, the footnotes or the comments.
 - A scanned PDF has no text layer, so it reads as pages with no text. The
-  tool runs no OCR.
+  tool runs no OCR. Since 2026-12-11 it does: OCR is on by default
+  (`one_assistant_context.md` §4.1, task 6040).
 - ✅ H-227 closed this gap on 2026-10-04 (§22.9). Before it, only this tool
   kept to the thread folder of `inputs/`. The workspace routes, the sandbox
   file store and the container mount reached the `inputs/` folder of another
@@ -7669,7 +7679,8 @@ The audit read `origin/main` at `15895c1be`.
    adds the file to the drawer.
 3. **The model gets the name and the path only.** The chat request carries
    text (`useAgentChat.ts`, `message: userMsg.content`). `read_attachment`
-   refuses an image unless `ATTACHMENT_OCR` is on, and it is off.
+   refused an image, because `ATTACHMENT_OCR` was off. Since 2026-12-11 the
+   flag is on by default, so it reads the text of an image (task 6040).
 4. **A task with an image takes two cards.** `create_task`
    (`skill_projects/writes.py`) takes no file. `attach_to_task`
    (`skill_projects/guarded.py`, WS-64 OP-6c) attaches one chat file to a
@@ -7928,7 +7939,7 @@ follows PST-4 (pull request 1834), because both change `writes.py`. IMG-4 is rep
 - **No upload over the MCP.** Task 413 keeps it, behind the base64 and
   signed-link decisions.
 - **No change to the 10 MB task budget**, or to the 25 MB chat upload cap.
-- **No OCR flip.** `ATTACHMENT_OCR` stays as it is.
+- **No OCR flip.** Task 6040 turned `ATTACHMENT_OCR` on, on 2026-12-11.
 - **No delete on remove.** A removed chip leaves the file in the thread.
 
 ## 31. Voice input and image analysis in the chat (VOX, 2026-11-08)
