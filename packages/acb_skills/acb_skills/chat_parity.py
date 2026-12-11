@@ -112,7 +112,7 @@ APP_PAGE: dict[str, str | None] = {
     "admin": "/settings/organization",
     "integrations": "/integrations",
     "studio": "/studio",
-    "team_chats": None,  # preview in nav.ts (TC-4, task 6038)
+    "team_chats": "/team-chats",  # live in nav.ts since 2026-12-11 (TC-L1, task 6161)
 }
 
 #: A BFF path prefix -> its app. The longest prefix that matches wins.
