@@ -102,8 +102,8 @@ describe("the save of a move", () => {
     });
     await spec.write();
     expect(orderPipelineStages).toHaveBeenLastCalledWith("Renewals", ["a", "c", "w"], ["c", "a", "w"]);
-    const undo = spec.undo as { undo: () => Promise<void> };
-    await undo.undo();
+    const entry = typeof spec.undo === "function" ? spec.undo(undefined) : spec.undo;
+    await entry?.undo();
     expect(orderPipelineStages).toHaveBeenLastCalledWith("Renewals", ["c", "a", "w"]);
   });
 });
