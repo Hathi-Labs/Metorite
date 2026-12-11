@@ -221,7 +221,66 @@ def _lane(body: dict, name: str) -> dict:
 
 # The answers of the routes BEFORE the slice: run on the base commit with this
 # seed, scrubbed of the row ids and the window start (`_scrub`).
-_BEFORE: dict[str, Any] = {}
+_BEFORE: dict[str, Any] = json.loads(
+    '{"funnel":{"deals":11,"stages":[{"advanced":0,"conversion_forward":0.0,"dwell_samples":0,"'
+    'entered":2,"median_dwell_days":null,"status":{"admin_order":false,"color":"gray","ext_id":'
+    'null,"forecast_category":null,"hidden":false,"is_default":true,"max_dwell_days":null,"name'
+    '":"Qualification","position":10,"probability":10,"required_fields":[],"source_color":"gray'
+    '","source_gone_at":null,"source_position":10,"source_probability":10,"type":"open","ui_col'
+    'or":null,"ui_position":null,"ui_probability":null}},{"advanced":0,"conversion_forward":0.0'
+    ',"dwell_samples":0,"entered":1,"median_dwell_days":null,"status":{"admin_order":false,"col'
+    'or":"blue","ext_id":null,"forecast_category":null,"hidden":false,"is_default":false,"max_d'
+    'well_days":null,"name":"Needs Analysis","position":20,"probability":25,"required_fields":['
+    '],"source_color":"blue","source_gone_at":null,"source_position":20,"source_probability":25'
+    ',"type":"ongoing","ui_color":null,"ui_position":null,"ui_probability":null}},{"advanced":0'
+    ',"conversion_forward":0.0,"dwell_samples":0,"entered":2,"median_dwell_days":null,"status":'
+    '{"admin_order":false,"color":"violet","ext_id":null,"forecast_category":null,"hidden":fals'
+    'e,"is_default":false,"max_dwell_days":null,"name":"Proposal","position":30,"probability":5'
+    '0,"required_fields":[],"source_color":"violet","source_gone_at":null,"source_position":30,'
+    '"source_probability":50,"type":"ongoing","ui_color":null,"ui_position":null,"ui_probabilit'
+    'y":null}},{"advanced":0,"conversion_forward":0.0,"dwell_samples":0,"entered":1,"median_dwe'
+    'll_days":null,"status":{"admin_order":false,"color":"amber","ext_id":null,"forecast_catego'
+    'ry":null,"hidden":false,"is_default":false,"max_dwell_days":null,"name":"Negotiation","pos'
+    'ition":40,"probability":75,"required_fields":[],"source_color":"amber","source_gone_at":nu'
+    'll,"source_position":40,"source_probability":75,"type":"ongoing","ui_color":null,"ui_posit'
+    'ion":null,"ui_probability":null}},{"advanced":0,"conversion_forward":0.0,"dwell_samples":0'
+    ',"entered":2,"median_dwell_days":null,"status":{"admin_order":false,"color":"green","ext_i'
+    'd":null,"forecast_category":null,"hidden":false,"is_default":false,"max_dwell_days":null,"'
+    'name":"Closed Won","position":50,"probability":100,"required_fields":[],"source_color":"gr'
+    'een","source_gone_at":null,"source_position":50,"source_probability":100,"type":"won","ui_'
+    'color":null,"ui_position":null,"ui_probability":null}},{"advanced":0,"conversion_forward":'
+    '0.0,"dwell_samples":0,"entered":3,"median_dwell_days":null,"status":{"admin_order":false,"'
+    'color":"red","ext_id":null,"forecast_category":null,"hidden":false,"is_default":false,"max'
+    '_dwell_days":null,"name":"Closed Lost","position":60,"probability":0,"required_fields":[],'
+    '"source_color":"red","source_gone_at":null,"source_position":60,"source_probability":0,"ty'
+    'pe":"lost","ui_color":null,"ui_position":null,"ui_probability":null}}],"transitions":0,"un'
+    'matched":[]},"pipeline":{"amount":5900.0,"count":6,"currency":"INR","others":[],"stages":['
+    '{"amount":900.0,"count":2,"currency":"INR","others":[],"status":{"admin_order":false,"colo'
+    'r":"gray","ext_id":null,"forecast_category":null,"hidden":false,"is_default":true,"max_dwe'
+    'll_days":null,"name":"Qualification","position":10,"probability":10,"required_fields":[],"'
+    'source_color":"gray","source_gone_at":null,"source_position":10,"source_probability":10,"t'
+    'ype":"open","ui_color":null,"ui_position":null,"ui_probability":null},"weighted":90.0},{"a'
+    'mount":200.0,"count":1,"currency":"INR","others":[],"status":{"admin_order":false,"color":'
+    '"blue","ext_id":null,"forecast_category":null,"hidden":false,"is_default":false,"max_dwell'
+    '_days":null,"name":"Needs Analysis","position":20,"probability":25,"required_fields":[],"s'
+    'ource_color":"blue","source_gone_at":null,"source_position":20,"source_probability":25,"ty'
+    'pe":"ongoing","ui_color":null,"ui_position":null,"ui_probability":null},"weighted":50.0},{'
+    '"amount":4000.0,"count":2,"currency":"INR","others":[],"status":{"admin_order":false,"colo'
+    'r":"violet","ext_id":null,"forecast_category":null,"hidden":false,"is_default":false,"max_'
+    'dwell_days":null,"name":"Proposal","position":30,"probability":50,"required_fields":[],"so'
+    'urce_color":"violet","source_gone_at":null,"source_position":30,"source_probability":50,"t'
+    'ype":"ongoing","ui_color":null,"ui_position":null,"ui_probability":null},"weighted":2000.0'
+    '},{"amount":800.0,"count":1,"currency":"INR","others":[],"status":{"admin_order":false,"co'
+    'lor":"amber","ext_id":null,"forecast_category":null,"hidden":false,"is_default":false,"max'
+    '_dwell_days":null,"name":"Negotiation","position":40,"probability":75,"required_fields":[]'
+    ',"source_color":"amber","source_gone_at":null,"source_position":40,"source_probability":75'
+    ',"type":"ongoing","ui_color":null,"ui_position":null,"ui_probability":null},"weighted":600'
+    '.0}],"weighted":2740.0},"win-loss":{"average_cycle_days":0.0,"closed_without_date":1,"curr'
+    'ency":"INR","lost":2,"lost_amount":170.0,"lost_reasons":[{"amount":100.0,"attributed":true'
+    ',"currency":"INR","deals":1,"label":"Price","others":[]},{"amount":70.0,"attributed":false'
+    ',"currency":"INR","deals":1,"label":"Not recorded","others":[]}],"others":[],"win_rate":50'
+    '.0,"window_days":90,"won":2,"won_amount":10000.0}}'
+)
 
 _ROUTES = {
     "pipeline": "/crm/reports/pipeline",
@@ -232,11 +291,6 @@ _ROUTES = {
 
 async def test_no_pipeline_id_gives_the_answer_of_before(ns, app_engine) -> None:  # noqa: F811
     got = {k: _scrub(await _get(ns, ns.org_a, path)) for k, path in _ROUTES.items()}
-    import os
-
-    if os.environ.get("M3F_DUMP"):
-        with open(os.environ["M3F_DUMP"], "w", encoding="utf-8") as fh:
-            json.dump(got, fh, sort_keys=True, indent=1)
     assert json.dumps(got, sort_keys=True) == json.dumps(_BEFORE, sort_keys=True)
     # An empty value is no filter, the same bytes.
     for key, path in _ROUTES.items():
