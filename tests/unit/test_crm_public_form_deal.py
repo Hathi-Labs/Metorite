@@ -632,6 +632,7 @@ class TestTheDealLockBound:
         Mutation: drop the ``StoreBusy`` raise of ``create_deal_from_form`` ->
         the lock is asked twice -> red."""
         from gateway.routes.crm import form_deal
+
         from tests.unit.test_crm_public_form_r8 import _lock_person, _waiting
 
         asked: list[str] = []
