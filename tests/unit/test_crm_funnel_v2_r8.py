@@ -410,6 +410,12 @@ async def test_a_chain_of_leads_and_deals_matches_the_hand_count(w) -> None:
     # X6 had a call on day 28. L5 is open: it is qualified, with no deal.
     assert dropped(body) == {
         "Enquiry": (1, 1, 1), "Called": (1, 2, 2), "Meet": (0, 1, 0), "Quote": (1, 0, 0)}
+    # The worked example of the spec (crm_complete.md 4c) shows these numbers.
+    assert [(s["percent_of_previous"], s["percent_of_start"]) for s in body["steps"]] == [
+        (None, 100.0), (100.0, 100.0), (75.0, 75.0), (50.0, 37.5), (100.0, 37.5),
+        (66.7, 25.0), (50.0, 12.5), (100.0, 12.5)]
+    assert [(s["median_days"], s["median_samples"]) for s in body["steps"]] == [
+        (None, 0), (0.0, 8), (1.0, 5), (None, 2), (None, 3), (None, 2), (None, 1), (None, 1)]
     assert body["pipeline"]["id"] == w.website
     assert body["feeds"] == {"id": w.machines, "name": "Machines", "kind": "deal"}
     assert (body["deals_elsewhere"], body["unmatched"]["records"]) == (0, 0)

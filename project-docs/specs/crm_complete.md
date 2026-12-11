@@ -376,7 +376,7 @@ in `routes/crm/pipeline.py`. The migration is the one `*_crm_journey_log.sql` fi
 - **Fence:** `tests/unit/test_crm_events.py` (named in CRM-M14): it lists the five topics against `EMIT_SITES`.
 - **Parallel:** yes, it edits `core_events.py` and the workflow catalog, not the CRM routes. It reads the 4a helper, so it starts after 4a merges.
 
-### 4c. H3, funnel route v2. Task 6059. HIGH, R8
+### 4c. H3, funnel route v2. Task 6059. HIGH, R8. BUILT 2026-12-11 (branch `crm-funnel`, awaiting merge)
 - **Why:** The Funnel counts "reached any later stage", has no pipeline or date filter, and mixes Lost into the order.
 - **A member can then:** read each step of one pipeline, or of a lead pipeline chained into a deal pipeline. The read takes a date range, a source group and an owner.
 - **Today:** `reports.py:443` `GET /crm/reports/funnel` returns entered, advanced, percent forward and a median dwell for each stage. It reads names (`reports.py:469`). It has no filter.
@@ -396,6 +396,108 @@ in `routes/crm/pipeline.py`. The migration is the one `*_crm_journey_log.sql` fi
 moved from one pipeline to another carries its old moves for each stage name that both
 pipelines share. The new funnel must read those moves by stage id, so a move is never counted
 in the pipeline that the deal left. Task 2046 (3g) does not fix this for the old funnel.
+
+**As built (4c).** The code is `routes/crm/funnel.py`. Its module docstring owns the rules of
+the numbers, and `test_crm_funnel_v2_r8.py` holds one test for each rule. The same file
+compares the route with a model of the rules over random data. These are the decisions.
+
+- **C1. The order is the order of the board.** Both halves rank by the position of the
+  organization (`crm_deal_statuses` and `crm_lead_statuses`), and never by the membership row.
+  A stage that the pipeline does not list is a step while it holds a record.
+- **C2. A step is a stage of type `open` or `ongoing`.** Lost and on hold are no step. The first
+  step is the entry, so the first stage often shows the same count.
+- **C3. A log row counts for the pipeline that it names.** Two pipelines can share one stage, so
+  the stage id alone is not enough. That closes the case above.
+- **C4. An id wins over a name.** The name decides for a row with no id, and for an id that names
+  no stage (B7 of 4a). A name that is no stage of this funnel is `unmatched`.
+- **C5. A chain with no feed goes to the default deal pipeline.** That is the feed rule of CRM-M4.
+  The default lead list goes there too.
+- **C6. A lead whose deal is in another deal pipeline reaches "Deal created" only.**
+  `deals_elsewhere` counts these leads. Until 3e ships, a convert ignores the feed, so this
+  count can be high for a lead pipeline that feeds another one than the default.
+- **C7. A record of the backfill is an estimate.** Its one row holds the stage of that day. It
+  gives a date, and no history.
+- **C8. `GET /crm/mode` says `funnel: true`** for a Native CRM with the flag on. So the screen
+  (4d) knows when to draw it.
+
+#### The contract of 4c, for the screen (4d) and the chat (4f)
+
+`GET /crm/reports/funnel/v2`, and `GET /crm/reports/funnel/v2/dropped` with the same inputs.
+
+| Input | Value |
+|---|---|
+| `pipeline` | A lead pipeline id, a deal pipeline id, or `leads` (the default lead list). Needed |
+| `chain` | `true`: go on into the deal pipeline that the lead pipeline feeds |
+| `from`, `to` | `YYYY-MM-DD`, both inclusive, on the day that the record entered |
+| `source` | A lead source, in any case and spacing. A deal has the source of its lead |
+| `owner` | An email address, or `me`. In a chain, the owner of the lead |
+| `recorded_only` | `true`: leave the estimates out |
+| `step`, `page` | `/dropped` only: the `key` of a step, and the page from 1. 50 records a page |
+
+| Answer | When |
+|---|---|
+| 404 | The flag is off. Or the organization does not hold the pipeline. Or the funnel has no such step |
+| 409 `mirror_mode_funnel` | A Mirror organization |
+| 422 | A bad date, `chain` on a deal pipeline, or `/dropped` on the last step. `detail` is plain words |
+
+**One worked example.** "Website" (Enquiry, Called) feeds "Machines" (Meet, Quote, Trial). Eight
+leads entered. Two stopped at Enquiry and three at Called. Three became deals: one is still in
+Meet, one was lost after Quote, and one was won. So 8 = 1 won + 2 + 3 + 0 + 1 + 1 + 0.
+
+```json
+{
+  "pipeline": {"id": "…", "name": "Website", "kind": "lead"},
+  "feeds": {"id": "…", "name": "Machines", "kind": "deal"},
+  "date_from": null, "date_to": null, "zone": "UTC", "recorded_only": false,
+  "entered": 8, "won": 1,
+  "estimated": 0, "estimates_left_out": 0, "undated": 0, "deals_elsewhere": 0,
+  "unmatched": {"records": 0, "stages": []},
+  "idle_after_days": 14,
+  "steps": [
+    {"key": "entry", "kind": "entry", "label": "Entered", "half": "lead", "stage_id": null,
+     "reached": 8, "estimated": 0, "percent_of_previous": null, "percent_of_start": 100.0,
+     "median_days": null, "median_samples": 0,
+     "drop": {"records": 0, "lost": 0, "open": 0, "idle": 0, "estimated": 0, "reasons": []}},
+    {"key": "<stage id>", "kind": "stage", "label": "Enquiry", "half": "lead",
+     "stage_id": "<stage id>",
+     "reached": 8, "estimated": 0, "percent_of_previous": 100.0, "percent_of_start": 100.0,
+     "median_days": 0.0, "median_samples": 8,
+     "drop": {"records": 2, "lost": 1, "open": 1, "idle": 1, "estimated": 0,
+              "reasons": [{"label": "No budget", "records": 1, "attributed": true}]}},
+    {"key": "<stage id>", "kind": "stage", "label": "Called", "half": "lead",
+     "stage_id": "<stage id>",
+     "reached": 6, "estimated": 0, "percent_of_previous": 75.0, "percent_of_start": 75.0,
+     "median_days": 1.0, "median_samples": 5,
+     "drop": {"records": 3, "lost": 1, "open": 2, "idle": 2, "estimated": 0,
+              "reasons": [{"label": "Price", "records": 1, "attributed": true}]}},
+    {"key": "deal_created", "kind": "deal_created", "label": "Deal created", "half": "deal",
+     "stage_id": null,
+     "reached": 3, "estimated": 0, "percent_of_previous": 50.0, "percent_of_start": 37.5,
+     "median_days": null, "median_samples": 2,
+     "drop": {"records": 0, "lost": 0, "open": 0, "idle": 0, "estimated": 0, "reasons": []}},
+    "… Meet 3, Quote 2, Trial 1 …",
+    {"key": "won", "kind": "won", "label": "Won", "half": "deal", "stage_id": null,
+     "reached": 1, "estimated": 0, "percent_of_previous": 100.0, "percent_of_start": 12.5,
+     "median_days": null, "median_samples": 1, "drop": null}
+  ]
+}
+```
+
+`GET /crm/reports/funnel/v2/dropped?pipeline=…&chain=true&step=<the id of Meet>` gives the one
+record of that drop. `total` is always the `drop.records` of the step.
+
+```json
+{"step": "<stage id>", "label": "Meet", "total": 1, "page": 1, "page_size": 50,
+ "rows": [{"id": "<lead id>", "kind": "lead", "name": "L6", "owner_email": "asha@x.test",
+           "stage": "Meet", "state": "open", "lost_reason": null, "idle_days": 2,
+           "idle": false, "estimated": false, "entered_at": "2026-10-01T12:00:00+00:00",
+           "deal_id": "<deal id>", "deal_name": "X6"}]}
+```
+
+**How to draw it.** Bars: `reached`. "Step to step" is `percent_of_previous`, and "From start"
+is `percent_of_start`. The line under a bar is its `drop`, and it is about the records that
+stopped THERE. `idle_days` is null when no date gives it, so show "unknown" and not 0. A null
+`median_days` has too few samples, so show nothing.
 
 ### 4d. H4, the Funnel screen. Task 6059. STANDARD
 `Reports.tsx:241` draws the old funnel. Behind `CRM_FUNNEL_ORGS`, a new screen replaces it.
