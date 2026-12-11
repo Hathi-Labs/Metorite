@@ -676,13 +676,15 @@ recorded says so in words. No slice needs a migration. A slice that finds that i
 - **Done when:** a saved funnel opens with each choice back, and its tile shows the numbers of the screen.
 - **Owner question, with the default:** how many pins? Default: 4 for each member.
 
-### 5f. The CRM reads for the chat's scripts. HIGH (the door)
+### 5f. The CRM reads for the chat's scripts. HIGH (the door), R8. BUILT 2026-12-11 (branch `crm-door-reads`, awaiting merge)
 - **Why:** A question that no report answers needs a script. The script can read records now, and not these reports.
 - **A member can then:** ask "which of our lost deals stayed over 30 days in Proposal?", and the chat writes a script that answers it.
-- **Today:** 30 CRM reads are on the sandbox door (`sandbox=True` in `app_manifests/crm.py`, SBX-2). The funnel of 4c, the lead pipelines, the journey routes of 5a and the aggregate route are not. The two timelines are on it (SBX-2b-1), and their first page holds the journey of 5a. So a script reads that journey now, and the numbers of 5b in it. The list is pinned by hand (`agent_sandbox.md` §12.2).
-- **Change:** add those four reads to the list. The journey row of 5a is class X now, and it becomes A. The `off_door` reasons of the MCP door stay: MCP-P2a owns them.
+- **Before:** 34 CRM reads were on the sandbox door (`sandbox=True` in `app_manifests/crm.py`, SBX-2 and SBX-2b-1). The funnel of 4c, the lead pipelines, the journey routes of 5a and the aggregate route were not. The list is pinned by hand (`agent_sandbox.md` §12.2).
+- **Change:** six rows join the list: the funnel, the list of one drop, the lead pipelines, the two journeys and the aggregate. So 40 CRM reads are on it. The journey rows and the list of a drop go from class X to A. The `off_door` reasons of the MCP door stay: MCP-P2a owns them.
+- **The aggregate writes nothing for a script:** for a person, a text filter keeps its spellings as a fact of the org. A door call skips that, and it takes no long read.
+- **Dark:** each read keeps its own flag. An org off `CRM_FUNNEL_ORGS` or `CRM_JOURNEY_STRIP_ORGS` gets 404 at the door too.
 - **Must not:** open a write, a setup read or a mail body. Each read keeps the access rule of the member who asks.
-- **Fence:** the pinned list of SBX-2, and `test_crm_ui_actions.py`.
+- **Fences:** `test_crm_door_reads_r8.py` (R8), the pinned list of SBX-2 (`test_sandbox_routes_coverage.py`), and `test_crm_ui_actions.py`.
 - **Done when:** a script on the dev stack reads a journey as the member, and gets 403 as a member with no CRM access.
 - **Owner question, with the default:** open it for which organizations? Default: none until the owner flips `SANDBOX_DOOR_ORGS`.
 
