@@ -877,7 +877,8 @@ reload applies a change. A name in the list spends nothing, so the flip is
 lead sources that mean the same into a group. The Leads list, the board, the
 totals and the chat then count each approved group as one source. `*` lists
 every org, and the default is empty. Empty answers 404 on the group paths, and
-the stored groups stay.
+the stored groups stay. A saved view that filters by a lead source opens with
+no such filter then, and it says so. The view keeps the filter for later.
 
 Its one reader is `gateway.routes.crm.flags.value_groups_allowed`. Each route
 and each read asks it. A reload applies a change. A name in the list spends
