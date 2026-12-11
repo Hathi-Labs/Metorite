@@ -8,7 +8,7 @@ Nothing here is a copy of `apps/services/whatsapp_bridge`. FO-70d deletes that b
 
 ## The wire contract
 
-FO-71a (task 4485) builds the other side from this section. It gives each message to `ingest_messages` (`gateway/team_channels/ingest.py`), the one writer of `team_channel_messages`, with the source `trial`. The service keeps no second store of messages, and it has no read rule of its own: the readers of a group are on its record in the gateway (D271).
+FO-71a (task 4485) builds the other side from this section. It gives each message to `ingest_messages` (`gateway/team_channels/ingest.py`), the one writer of `team_channel_messages`, with the source `trial`. The service keeps no second store of messages, and it has no read rule of its own. The readers of a group are on its record in the gateway (D271).
 
 The body is one of two kinds. Three files hold them:
 
@@ -80,7 +80,7 @@ It drops the rest, and keeps a count of each:
 - Its own messages, and a message that did not decrypt.
 - A sticker, a place, a contact and each other kind.
 
-It stops a group that has Advanced Chat Privacy on. One member can turn that on, so the owner can read the group again with `resume`. A delete always passes, also in a stopped group, in a group with a timer, and from the phone of the SIM: it only takes text away.
+It stops a group that has Advanced Chat Privacy on. One member can turn that on, so the owner can read the group again with `resume`. A delete always passes, because it only takes text away. It passes in a stopped group, in a group with a timer, and from the phone of the SIM.
 
 It drops a message whose id is empty after the clean of the text, and counts it as `bad_id`. The gateway refuses such a message, and one refusal holds each message behind it.
 
