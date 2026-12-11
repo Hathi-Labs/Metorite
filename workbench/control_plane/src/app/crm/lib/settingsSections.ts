@@ -79,6 +79,9 @@ export const SETTINGS_SECTIONS = [
   // CRX 6a (task 2735): the import of a file, while the server says that it is on
   // (`SectionContext.imports`). The page draws its card (`ImportCard.tsx`).
   { id: "import", label: "Import data", icon: "Upload", audience: "admin", modes: ["native"] },
+  // CRX 6d (task 6114): the deleted records, while the server says that the bin is on
+  // (`SectionContext.recycle`). The page draws its card (`RecycleBinCard.tsx`).
+  { id: "recycle-bin", label: "Recycle bin", icon: "Trash2", audience: "admin", modes: ["native", "mirror"] },
   // WS-CRM CRM-M1: each change of the CRM set-up, with before and after. The
   // page draws its card (`ChangeHistory.tsx`), not `PipelineSettings`.
   { id: "change-history", label: "Change history", icon: "History", audience: "admin", modes: ["native", "mirror"] },
@@ -109,6 +112,11 @@ export type SectionContext = {
   valueGroups?: boolean;
   /** CRX 6a: `imports` of `GET /crm/mode`. Absent, the section hides. */
   imports?: boolean;
+  /**
+   * CRX 6d: the Recycle bin is on, or it is off and it still holds records. An admin
+   * can then delete one for good. Absent, the section hides.
+   */
+  recycle?: boolean;
 };
 
 /** Is this a section id at all? An unknown `?section=` parses as `null`. */
@@ -137,7 +145,8 @@ export function visibleSections(ctx: SectionContext): SettingsSection[] {
       (section.id !== "questions" || ctx.questions === "on") &&
       (section.id !== "rules" || ctx.rules === "on") &&
       (section.id !== "value-groups" || ctx.valueGroups === true) &&
-      (section.id !== "import" || ctx.imports === true),
+      (section.id !== "import" || ctx.imports === true) &&
+      (section.id !== "recycle-bin" || ctx.recycle === true),
   );
 }
 

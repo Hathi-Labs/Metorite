@@ -141,7 +141,7 @@ async def test_a_source_that_no_lead_has_says_so(monkeypatch) -> None:
     world.report = {**REPORT, "source_values": [], "entered": 0, "steps": []}
     _gateway(monkeypatch, world)
     out = await _M.crm_funnel("leads", source="Nowhere")
-    assert "No lead has the source «Nowhere»" in out and "do not say that nothing dropped" in out
+    assert "No record has the source «Nowhere»" in out and "do not say that nothing dropped" in out
     assert "No record entered" not in out
 
 
@@ -151,7 +151,7 @@ async def test_an_empty_window_says_that_no_record_entered(monkeypatch) -> None:
     _gateway(monkeypatch, world)
     out = await _M.crm_funnel("leads", date_from="2026-01-01", date_to="2026-01-31")
     assert "No record entered this funnel in these dates." in out
-    assert "No lead has the source" not in out
+    assert "No record has the source" not in out
 
 
 async def test_the_pipeline_is_a_name_and_the_id_comes_from_the_code(monkeypatch) -> None:

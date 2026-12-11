@@ -109,8 +109,8 @@ export function MonthsCard({ reloadToken }: { reloadToken: number }) {
       controls={<DatesPick value={range} onPick={setRange} />}
       res={res}
     >
-      {/* A new question closes the list of records: they are of the old one. */}
-      {res.data && <MonthsView key={JSON.stringify(dates)} report={res.data} dates={dates} />}
+      {/* A new question or a Refresh closes the list of records: they are of the old one. */}
+      {res.data && <MonthsView key={JSON.stringify([dates, reloadToken])} report={res.data} dates={dates} />}
     </Card>
   );
 }
@@ -207,7 +207,7 @@ export function SourcesCard({ reloadToken }: { reloadToken: number }) {
       }
       res={res}
     >
-      {res.data && <SourcesView key={JSON.stringify(asked)} report={res.data} asked={asked} />}
+      {res.data && <SourcesView key={JSON.stringify([asked, reloadToken])} report={res.data} asked={asked} />}
     </Card>
   );
 }

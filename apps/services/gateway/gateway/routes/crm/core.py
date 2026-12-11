@@ -4030,6 +4030,8 @@ RESET_TABLES: tuple[str, ...] = (
     # CRX 6a (task 2735): an import names the records above, and it holds the
     # rows of a file of the old account.
     "crm_import_rows", "crm_import_runs",
+    # CRX 6d (task 6114): the Recycle bin holds deleted records of the old account.
+    "crm_deleted_records",
 )
 
 #: What the start over keeps: the access rule and the mode row, the saved
@@ -4204,7 +4206,7 @@ async def hold_deal_place(db: Any, pipeline_id: Any, status_id: Any) -> bool:
     the place of the DEFAULT pipeline, because that board shows it.
 
     It returns False when that pipeline does not list the stage. The caller
-    then refuses, or picks another stage. The removal of a stage locks the
+    then decides: a pipeline that lists no stage takes any of them. The removal of a stage locks the
     stage row ``FOR UPDATE`` first. So the removal waits for this transaction
     and counts its deal, or this call waits and reads no membership.
 

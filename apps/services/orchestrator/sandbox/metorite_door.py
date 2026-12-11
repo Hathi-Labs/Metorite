@@ -113,6 +113,7 @@ PAGED_ROUTES: dict[str, Paging] = {
     "/crm/modules/{module}/records": Paging(_PAGE, "rows"),
     "/crm/modules/{module}/records/{record_id}/timeline": Paging(_OFFSET, "entries"),
     "/crm/change-history": Paging(_PAGE, "rows"),
+    "/crm/reports/funnel/v2/dropped": Paging(_PAGE, "rows"),
     "/crm/aggregate/stage-dwell": Paging(_PAGE, "overdue"),
     "/projects/tasks": Paging(_PAGE, "rows"),
     "/projects/tasks/{task_id}/timeline": Paging(_PAGE, "rows"),

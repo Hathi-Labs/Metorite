@@ -43,6 +43,7 @@ import CallOffer, { CallTap } from "./CallOffer";
 import FieldsPanel from "./FieldsPanel";
 import JourneyStrip from "./JourneyStrip";
 import { RecordCard, RecordFacts, RecordLoadFailed, RecordTabBar } from "./RecordShell";
+import OwnRecordMenu from "./OwnRecordMenu";
 import RecordTouch from "./RecordTouch";
 import StatusPill from "./StatusPill";
 import Timeline, { TimelineItem } from "./Timeline";
@@ -114,6 +115,7 @@ export default function RecordSheet({
   related = NO_RELATED,
   labels = null,
   journey = false,
+  onDelete,
   ...actions
 }: {
   entity: EntitySlug;
@@ -137,6 +139,8 @@ export default function RecordSheet({
   labels?: SourceLabels | null;
   /** CRX 5a: show the journey strip on a lead or a deal (`useJourneyFlag`). */
   journey?: boolean;
+  /** CRX 6d: delete this record. Absent while the CRM has no Recycle bin. */
+  onDelete?: (title: string) => void;
 } & RecordActions &
   RecordOrder) {
   const { defs } = useFieldDefs(entity);
@@ -206,7 +210,12 @@ export default function RecordSheet({
       title={title}
       noun={sourceSingular(entity, labels) ?? ENTITY_NOUN[entity]}
       zoho={zoho}
-      actions={steps}
+      actions={
+        <>
+          {steps}
+          {record ? <OwnRecordMenu onDelete={onDelete && (() => onDelete(title))} /> : null}
+        </>
+      }
       onClose={onClose}
     >
       {record === null && loadFailed ? (
