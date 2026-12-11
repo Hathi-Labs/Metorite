@@ -238,6 +238,18 @@ async def test_a_delegated_run_reads_the_chat_that_asked(column) -> None:
         assert await egress.team_chat_state() == "clear"
 
 
+def test_the_run_end_recalls_the_mark_before_it_makes_the_row() -> None:
+    """``chat_fold`` makes the row of a deleted chat again. After a restart only
+    Redis knows the mark (``test_team_chats_guards_r8.py`` case 6)."""
+    import inspect
+
+    from gateway import chat_fold
+
+    source = inspect.getsource(chat_fold.persist_final_assistant_message)
+    recall = source.index("await recall(organization_id, thread_id)")
+    assert recall < source.index("_ensure_session, thread_id, user_id, agent_name,")
+
+
 # ── 4. The hold of a run, when Redis lost the mark ──────────────────────────
 
 
