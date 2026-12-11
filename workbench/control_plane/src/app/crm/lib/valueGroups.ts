@@ -44,6 +44,8 @@ export type ValueGroupsBody = {
   groups: ValueGroup[];
   /** The values outside each group, the most leads first. */
   values: ValueCount[];
+  /** The values outside each group that deals hold. Absent: a gateway before this list. */
+  deal_values?: ValueCount[];
   /** The count of values that the answer left out. */
   more: number;
   can_edit: boolean;
@@ -364,12 +366,17 @@ export function leadSourceDef(
  * The choices of the source picker of the Funnel (CRX 4d, task 6059): "All
  * sources", the approved groups, then each lead source outside them. Null with
  * no list, so the screen keeps its text box. A picked choice that is gone stays
- * in the list and says why.
+ * in the list and says why. `deals` is a funnel of deals: the sources that only
+ * deals hold, such as the one of a deal form, are choices of it too.
  */
 export function sourceChoices(
-  body: ValueGroupsBody | null,
+  answer: ValueGroupsBody | null,
   picked: string,
+  deals = false,
 ): Array<{ value: string; label: string; group?: string }> | null {
+  const seen = new Set((answer?.values ?? []).filter((v) => v.records > 0).map((v) => wordOf(v.value).toLowerCase()));
+  const extra = deals ? (answer?.deal_values ?? []).filter((v) => !seen.has(wordOf(v.value).toLowerCase())) : [];
+  const body = answer && extra.length > 0 ? { ...answer, values: [...answer.values, ...extra] } : answer;
   const isToken = GROUP_TOKEN.test(picked) || picked.startsWith(VALUE_TOKEN);
   const found =
     (leadSourceDef(body, isToken ? [picked] : []).options ?? []) as Array<{ value: string; label: string }>;

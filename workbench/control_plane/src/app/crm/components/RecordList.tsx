@@ -89,6 +89,29 @@ import type { EntitySlug, Status } from "../lib/types";
 
 type Row = Record<string, unknown>;
 
+/** The ticks of the rows (CRX 6c). Absent: the list has no checkbox. */
+export type RowPick = {
+  has: (id: string) => boolean;
+  onToggle: (id: string) => void;
+  /** Each row on screen, or none. */
+  onAll: (on: boolean) => void;
+};
+
+/** The name of a row, for its checkbox. */
+function rowName(row: Row, key: string | undefined): string {
+  const name = key === "first_name" ? `${row.first_name ?? ""} ${row.last_name ?? ""}`.trim() : key ? row[key] : "";
+  return name ? String(name) : "this record";
+}
+
+/** One checkbox with a place to press. The press does not open the record. */
+function PickBox({ label, className = "", ...box }: { label: string; className?: string } & React.ComponentProps<typeof Checkbox>) {
+  return (
+    <label className={`flex cursor-pointer items-center justify-center ${className}`} onClick={(event) => event.stopPropagation()}>
+      <Checkbox {...box} aria-label={label} />
+    </label>
+  );
+}
+
 /** What a renderer may read beside its row. */
 type CellContext = { statuses: ReadonlyArray<Status>; mode: CrmMode };
 
@@ -232,7 +255,10 @@ export default function RecordList({
   filtered = false,
   onClearFilters,
   onNew,
+  pick,
 }: {
+  /** The ticks of the rows, for the bulk edit (CRX 6c). Absent: no checkbox. */
+  pick?: RowPick;
   /** The collection, or a generic module (`module:Products`, CRM-Q6b). */
   entity: EntitySlug | `module:${string}`;
   /** The columns of a generic module. The four entities read `COLUMNS`. */
@@ -450,12 +476,24 @@ export default function RecordList({
               ctx={{ statuses, mode }}
               onOpen={onOpen}
               cursorId={cursor}
+              pick={pick}
             />
           </>
         ) : (
           <table className="w-full border-collapse text-xs">
             <thead className="sticky top-0 bg-background">
               <tr className="border-b border-border">
+                {pick && (
+                  <th className="w-10 p-0">
+                    <PickBox
+                      label="Select each record on screen"
+                      className="h-8 w-10"
+                      checked={rows.length > 0 && ids.every(pick.has)}
+                      indeterminate={ids.some(pick.has) && !ids.every(pick.has)}
+                      onChange={(event) => pick.onAll(event.target.checked)}
+                    />
+                  </th>
+                )}
                 {columns.map((column) => (
                   <th
                     key={column.key}
@@ -507,6 +545,16 @@ export default function RecordList({
                     String(row.id) === selectedId ? "bg-primary/10" : String(row.id) === cursor ? ROW_CURSOR : ""
                   }`}
                 >
+                  {pick && (
+                    <td className="w-10 p-0" onClick={(event) => event.stopPropagation()}>
+                      <PickBox
+                        label={`Select ${rowName(row, columns[0]?.key)}`}
+                        className="h-8 w-10"
+                        checked={pick.has(String(row.id))}
+                        onChange={() => pick.onToggle(String(row.id))}
+                      />
+                    </td>
+                  )}
                   {columns.map((column, index) => {
                     const content = cell(column.key, row, { statuses, mode });
                     const title = cellTitle(column.key, row, content);
@@ -663,6 +711,7 @@ export function RecordCards({
   ctx,
   onOpen,
   cursorId = null,
+  pick,
 }: {
   rows: Row[];
   columns: ReadonlyArray<{ key: string; label: string }>;
@@ -671,6 +720,8 @@ export function RecordCards({
   onOpen: (id: string) => void;
   /** The card under the key cursor (CRM-X9). */
   cursorId?: string | null;
+  /** The ticks of the rows (CRX 6c). */
+  pick?: RowPick;
 }) {
   return (
     <ul className="divide-y divide-border/60" aria-label="Records">
@@ -689,7 +740,15 @@ export function RecordCards({
           }
         }
         return (
-          <li key={String(row.id)}>
+          <li key={String(row.id)} className={pick ? "flex" : undefined}>
+            {pick && (
+              <PickBox
+                label={`Select ${rowName(row, first?.key)}`}
+                className="w-11 shrink-0"
+                checked={pick.has(String(row.id))}
+                onChange={() => pick.onToggle(String(row.id))}
+              />
+            )}
             <button
               type="button"
               {...{ [LIST_ROW_ATTR]: String(row.id) }}

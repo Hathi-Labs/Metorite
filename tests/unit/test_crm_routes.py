@@ -1726,7 +1726,9 @@ async def test_adding_an_unknown_contact_is_404(db: FakeCrmDB) -> None:
 #: the opposite seam by design — it PROMOTES, demoting the incumbent first —
 #: so routing the backfill through it would hand the primary back to Zoho on
 #: every cycle. Two writers, one invariant, and each direction is deliberate.
-_DEAL_CONTACT_WRITERS_OUTSIDE_CORE: frozenset[str] = frozenset({"import_zoho.py"})
+#: ``recycle.py`` (CRX 6d) puts a link back from the Recycle bin by the same two
+#: rules: the deal keeps the primary that it has now, and a link that exists stays.
+_DEAL_CONTACT_WRITERS_OUTSIDE_CORE: frozenset[str] = frozenset({"import_zoho.py", "recycle.py"})
 
 
 def test_the_primary_rule_has_exactly_one_implementation() -> None:
@@ -1769,7 +1771,9 @@ def test_the_one_excepted_writer_still_cannot_demote_a_primary() -> None:
     package = Path(crm_core.__file__).parent
     for name in sorted(_DEAL_CONTACT_WRITERS_OUTSIDE_CORE):
         source = (package / name).read_text(encoding="utf-8")
-        statement = source.split("INSERT INTO crm_deal_contacts", 1)[1][:600]
+        # ``recycle.py`` builds the columns in the lines before its statement.
+        before, after = source.split("INSERT INTO crm_deal_contacts", 1)
+        statement = before[-600:] + after[:600]
         assert "NOT EXISTS" in statement, name
         assert "ON CONFLICT DO NOTHING" in statement, name
 

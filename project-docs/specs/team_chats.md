@@ -361,8 +361,8 @@ Each slice is AGENT-SAFE to build, dark. The flip of `TEAM_CHATS_ORGS` is an OWN
 | **TC-6** | 2 | Three items at most in My Day, with Make a task and Not needed (§6.3). **Built dark.** The owner approved the captures on 2026-12-11 | STANDARD, UI | TC-5a, TC-4 | 6078 |
 | **TC-7** | 2 | Groups in the chat tool `search_company` (§6.4). Not in the graph, and not for an outside agent. **Built dark** | HIGH | TC-3b | 6079 |
 | **Demo 2** | 2 | A promise in the real group reaches My Day, and one tap makes the task | | TC-5, TC-6 | at rung 2 |
-| FO-70a, FO-71a | 3 | The live SIM gives its messages to `ingest_messages` (`front_office_apps.md` §10) | HIGH | TC-2a | 4484, 4485 |
-| **TC-8** | 3 | Voice notes as text, and a hole that shows on the page | HIGH | FO-71a | at rung 3 |
+| FO-70a, FO-71a | 3 | The live SIM gives its messages to `ingest_messages` (`front_office_apps.md` §10, §7.10 here) | HIGH | TC-2a | 4484, 4485 |
+| **TC-8** | 3 | Voice notes as text, and a hole that shows on the page (§7.11) | HIGH | FO-71a | 6167 |
 | **Demo 3** | 3 | A message in a real group shows in Metorite within a minute | | TC-8 | at rung 3 |
 
 The tag and the answer in the group stay on CH-TEAM and FO-76 (rung 4). The confirm belongs to FO-43c-2.
@@ -536,6 +536,36 @@ Fence: `tests/unit/test_team_chats_search_company_r8.py` (R8).
 
 ---
 
+### 7.10 FO-71a, done when
+
+FO-71a (task 4485) is the door of the gateway for the live SIM. `front_office_apps.md` §10 owns the row. The wire contract is the README of `apps/services/wa_group_trial`. Fence: `tests/unit/test_wa_trial_ingest_r8.py`, R8, with two members and a second org. A SIM is not needed: each test sends a signed request.
+
+1. `POST /internal/team-chats/ingest` answers only a request from a loopback address. Caddy does not route `/internal/*`.
+2. With `WA_GROUP_TRIAL_ORG` empty, the route answers 404. A value of `*` or of two orgs refuses the start. An org that `TEAM_CHATS_ORGS` does not hold gets a 404 too.
+3. A bad signature, or a time more than 300 seconds away, gets a 401. The check runs on the raw bytes.
+4. The route binds the tenant from the setting, never from the body (R5).
+5. Each 2xx and each 404 carries `X-Metorite-Answer`, as the README says. A 401 and a 422 carry none.
+6. A group that no admin linked, a removed group and a group of another org store nothing. They answer 404.
+7. An admin links a group by its id, with the notice of TR7 confirmed. The link writes the channel with its readers, through `store.py`. With no confirmed notice, there is no link.
+8. A new message goes through `ingest_messages` with the source `trial`. The same id again adds nothing.
+9. An edit applies only when its sender is the sender of the target. A delete applies from the sender of the target, or with `by_admin` true. The row then has the kind `deleted` and an empty body.
+10. A LID is never stored as a phone.
+11. A message that fits the schema gets a 2xx. When the store cannot take it, the route counts it, and never answers a 4xx. One 4xx holds each message of each group behind it, so a test names this case.
+12. A gap writes one row of `team_channel_gaps` (a new table, FORCE RLS, its own migration). A gap with no group covers each trial group of the org. A message with the id of an `undecryptable` gap closes that gap.
+13. No log line holds a text, a name, a phone or a group id.
+
+### 7.11 TC-8, done when
+
+TC-8 (task 6167) makes a voice note text, and shows a hole on the page. Fence: `tests/unit/test_team_chats_voice_r8.py` and `voice_test.go` of the service. A SIM is not needed: the Go side uses the fake device, and the gateway side uses a fake transcriber. Only the real download of a voice note is LIVE.
+
+1. The service fetches a voice note only after the gateway took its message (a signed 2xx). A group that no admin linked never has a voice note fetched.
+2. The service fetches only a voice note (PTT) of 10 minutes and 16 MB at most. It fetches no other file. The README and `listen_test.go` name this one exception to "no file is downloaded".
+3. The audio goes to the gateway on the same signed door, and it is never written to a disk. The gateway turns it into text through the one transcribe seam (`chat_transcribe.py`), and it keeps no audio.
+4. The text becomes the body of the same row, through a writer in `ingest.py`. A second try changes nothing.
+5. The text costs AI credits of the org, through the one meter path. With no credits left, the voice note stays a label, and the page says why.
+6. The page of a group shows each open hole as "Messages may be missing from X to Y". Only a reader of the group sees it (§4). A closed hole shows nothing.
+7. No log line holds a text, a name, a phone or a group id. The audio never reaches a log.
+
 ## 8. The page and the Shell manifest (R9)
 
 Rung 1 holds the list, the messages and the dialog. Rung 2 adds "What happened" (TC-5b).
@@ -569,6 +599,8 @@ cd workbench/control_plane && npx tsc --noEmit && npx vitest run
 ```
 
 A SKIP is not a pass.
+
+The runbook for support is `docs/team_chats_runbook.md`: remove a group, turn the flag off, the log lines and Mira's demo check (TC-L4, task 6164).
 
 ## 10. Owner acts
 

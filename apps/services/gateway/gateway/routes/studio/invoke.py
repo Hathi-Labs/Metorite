@@ -16,6 +16,11 @@ package declares. The route registers on the router of ``actions.py``, as
 3. The package. ``packages_store.get_package`` reads it for the caller. A
    package of another member or of another org, an App Workshop app and an id
    that names nothing all get 404 ``Not found``. The answer names nothing.
+   STU-RUN-2 (task 6019): the owner too runs the PUBLISHED version. The door
+   reads its number from the ``apps`` row (``studio/reach.live_package``), and
+   no query key picks a version. A draft action never runs. A package with no
+   published version gets 409 ``not_published``. One exception: the live read
+   of I11a, a ``preview=1`` call of an ``mcp:`` action of the draft.
    J2a: while ``PACKAGE_HOST_ORGS`` holds the org, a member who owns no such
    package reads the INSTALLED version that the member sees
    (``package_host/viewer.py``), and the declarations are those of that
@@ -28,7 +33,7 @@ package declares. The route registers on the router of ``actions.py``, as
    I1a: while ``STUDIO_CONNECTION_GATE_ORGS`` holds the org, a manifest
    that names a connection that the caller does not have now gets 409
    ``needs_connection`` for each action, before the declaration. With the
-   org off the list, the door is as before I1a and reads no connection. The draft decides for the owner, and the installed version
+   org off the list, the door is as before I1a and reads no connection. The published version decides for the owner, and the installed version
    for a viewer. The connections are the org rows of the bound org and the
    caller's own member rows (``package_host/resolve.met_connections``). A
    ``preview=1`` object action stays open. The row of the call holds the code.
@@ -493,6 +498,7 @@ from gateway.studio import logic as _logic
 from gateway.studio.form_view import press_refused
 from gateway.studio.logic import apply as logic_apply
 from gateway.studio.preview import emit_form_event, emit_record_event, preview_scope
+from gateway.studio.reach import live_package
 from gateway.studio.search import _reads_declared, _stop_if_cancelled
 from sqlalchemy.exc import DBAPIError, ProgrammingError, SQLAlchemyError
 
@@ -666,6 +672,15 @@ NO_PERSON = "no_person_present"
 READ_ONLY = "read_only"
 #: B2b-2b: a door op of a signed outside agent. Row B3 owns that caller.
 OUTSIDE_AGENT = "outside_agent"
+#: STU-RUN-2 (task 6019): no version of the app is published, so nothing runs.
+#: The code and the status are those of ``routes/studio/packages.py``.
+NOT_PUBLISHED = "not_published"
+NOT_PUBLISHED_STATUS = 409
+NOT_PUBLISHED_TEXT = "This app is not published yet, so publish it first, then try again."
+#: STU-RUN-2. The words of ``not_declared`` when only the draft of the owner
+#: holds the action. The code stays ``not_declared``.
+DRAFT_ONLY_TEXT = (
+    "Only the draft of this app holds this action, so publish the app first, then try again.")
 
 #: The code of each 403 and one sentence that a model can act on.
 REFUSALS: dict[str, str] = {
@@ -699,7 +714,10 @@ TOOL_WAITS_TEXT = (
 
 def _refusal_words(out: Any) -> str:
     """The words of a 403 of *out*: :data:`TOOL_WAITS_TEXT` for a tool that
-    waits for its approval, else ``REFUSALS`` of the code."""
+    waits for its approval, :data:`DRAFT_ONLY_TEXT` for an action that only
+    the draft of the owner holds, else ``REFUSALS`` of the code."""
+    if out.refusal == NOT_DECLARED and out.draft_only:
+        return DRAFT_ONLY_TEXT
     if out.refusal == SOURCE_NOT_OPEN and out.live_note == mcp_tools.LIVE_TOOL_CHANGED:
         ref = parse_uses(str(out.uses or ""))
         if ref is not None and ref.source == "mcp":
@@ -781,12 +799,13 @@ BAD_SET_TEXT = (
 #: F10b-2a. The verbs whose declared ``set`` the door merges into the data.
 SET_VERBS = frozenset({"create", "update"})
 
-#: The refusals that are not a 403 (J3a, I1a and F10b-2a): the status and the
+#: The refusals that are not a 403 (J3a, I1a, F10b-2a and STU-RUN-2): the status and the
 #: one sentence of each code. No code here is in :data:`REFUSALS`.
 _NOT_A_403: dict[str, tuple[int, str]] = {
     PACKAGE_PAUSED: (PAUSED_STATUS, PAUSED_TEXT),
     NEEDS_CONNECTION: (CONNECTION_STATUS, CONNECTION_TEXT),
     BAD_SET: (BAD_SET_STATUS, BAD_SET_TEXT),
+    NOT_PUBLISHED: (NOT_PUBLISHED_STATUS, NOT_PUBLISHED_TEXT),
 }
 
 #: The text of ``approval_required`` for a write of an object while
@@ -900,8 +919,7 @@ RECORD_CHANGED_TEXT = "This record changed while its PDF was made, so make the P
 APP_CHANGED = "app_changed"
 APP_CHANGED_TEXT = "This app was published while the PDF was made, so make the PDF again."
 #: D13c-3. A render needs a live version that holds its object. The code and
-#: the status are those of ``routes/studio/packages.py`` (``NOT_PUBLISHED``).
-NOT_PUBLISHED = "not_published"
+#: the status are those of :data:`NOT_PUBLISHED`.
 NO_LIVE_VERSION_TEXT = (
     "This app has no published version, so publish it first, then make the PDF again.")
 NO_LIVE_OBJECT_TEXT = (
@@ -1009,6 +1027,9 @@ class _Outcome:
     viewer: bool = False
     #: J2a. The installed version that a viewer read, for the audit row.
     version: int | None = None
+    #: STU-RUN-2. True when the last run of :func:`_check` refused an action of
+    #: the owner that the draft declares and the published version does not.
+    draft_only: bool = False
     #: C3: the record event of a write that ran, as ``(event_type, payload)``.
     #: The door emits it after the session commits, and never in a preview.
     event: tuple[str, dict[str, Any]] | None = None
@@ -1068,9 +1089,9 @@ class _Outcome:
     form_view: str | None = None
 
 
-#: What the door reads an action of: the package of its owner, or the
-#: installed version that a viewer reads (J2a). Both hold ``id`` and
-#: ``manifest``. A viewer's app reaches only the read executors.
+#: What the door reads an action of: the package of its owner with the manifest
+#: of the PUBLISHED version (STU-RUN-2), or the installed version that a viewer
+#: reads (J2a). Both hold ``id`` and ``manifest``. A viewer's app reaches only the read executors.
 _App = packages_store.Package | _viewer.InstalledApp
 
 
@@ -1440,7 +1461,7 @@ def _relation_ids(fields: Any, records: Any, *, core: bool = False,
 
 def _declared_objects(package: _App) -> frozenset[str]:
     """REL-R4a. The object names that the manifest in effect declares: the
-    installed version for a viewer (J2a), and the package manifest for the
+    installed version for a viewer (J2a), and the published version for the
     owner. The spelling rule of a bare core name reads it."""
     if isinstance(package, _viewer.InstalledApp):
         return package.object_names
@@ -1460,7 +1481,7 @@ async def _relation_names(db: Any, package: _App, obj: Any, records: Any,
     cases look the same.
 
     The manifest in effect is the installed version for a viewer (J2a), and
-    the package manifest for the owner. A target that it does not read runs no
+    the published version for the owner. A target that it does not read runs no
     statement. The first :data:`~objects_store.RELATION_NAMES_CAP` distinct
     ids of the page, in the order of :func:`_relation_ids`, get a read. The
     rest answer None.
@@ -2091,6 +2112,17 @@ def _refusal_detail(out: _Outcome, message: str) -> dict[str, Any]:
     return detail
 
 
+def _draft_read(manifest: dict[str, Any], action: str) -> bool:
+    """True when the draft *manifest* of the owner declares *action* with an
+    ``mcp:`` source (STU-RUN-2). Only a ``preview=1`` call asks it: the live
+    read of I11a, in the Draft of the Studio IDE. That read takes no record, runs
+    no write and sends nothing (``mcp_tools.call_read_tool``, class A only). Each
+    other preview reads the published version, as each real call does."""
+    entry = _declared(manifest, action)
+    ref = None if entry is None else parse_uses(entry.get("uses"))
+    return ref is not None and ref.source == "mcp"
+
+
 async def _check(db: Any, member: str, pid: str, action: str, out: _Outcome,
                  direct: bool = False, delegated: bool = False,
                  preview: bool = False, *,
@@ -2116,13 +2148,20 @@ async def _check(db: Any, member: str, pid: str, action: str, out: _Outcome,
     I1a: while ``STUDIO_CONNECTION_GATE_ORGS`` holds the org, a manifest
     that names a connection that *member* does not have now refuses each
     action with :data:`NEEDS_CONNECTION`, before the declaration, at each run
-    (:func:`_needs_connection`). The manifest is the draft for the owner, and
-    the installed version for a viewer. A *preview* of an object action stays
+    (:func:`_needs_connection`). The manifest is the published version for the
+    owner, and the installed version for a viewer. A *preview* of an object action stays
     open. The org of the gate is *org*, or the bound tenant for a workflow
     write, which passes no *org* and binds its run's org. WS-STU I9c:
     *may_use* is the ``has_permission`` of the session member, and only the
     three preview calls pass it. :func:`_needs_connection` reads it only for
-    a *preview* of the owner's own draft.
+    a *preview* of the owner.
+
+    STU-RUN-2 (task 6019): the owner runs the PUBLISHED version too
+    (``reach.live_package``), at each run. With none, each action refuses with
+    :data:`NOT_PUBLISHED`. An action that only the draft holds is
+    :data:`NOT_DECLARED`, and ``out.draft_only`` picks its words. The draft
+    decides for one call only: a *preview* of an ``mcp:`` action
+    (:func:`_draft_read`), the live read of I11a.
 
     F10b-2a: the ``set`` of an object action goes to ``out.set_values``, from
     the manifest of THIS run. A ``set`` on a verb that is not a create or an
@@ -2130,11 +2169,18 @@ async def _check(db: Any, member: str, pid: str, action: str, out: _Outcome,
     """
     out.uses, out.cls, out.refusal, out.unmet = None, None, None, None
     out.viewer, out.version, out.set_values = False, None, None
+    out.draft_only = False
     owned = await packages_store.get_package(db, member, pid)
     if owned is not None and owned.paused_at is not None:
         out.refusal = PACKAGE_PAUSED
         return owned, None
     package: _App | None = owned
+    if owned is not None and not (preview and _draft_read(owned.manifest, action)):
+        # STU-RUN-2: the published version, never the draft.
+        package = await live_package(db, owned)
+        if package is None:
+            out.refusal = NOT_PUBLISHED
+            return owned, None
     if package is None and package_host_allowed(org):
         package = await _viewer.installed_app(db, viewer=member, app_id=pid)
         if package is not None:
@@ -2156,6 +2202,8 @@ async def _check(db: Any, member: str, pid: str, action: str, out: _Outcome,
     ref = None if entry is None else parse_uses(entry.get("uses"))
     if entry is None or ref is None:
         out.refusal = NOT_DECLARED
+        out.draft_only = (owned is not None and entry is None
+                          and _declared(owned.manifest, action) is not None)
         return package, ref
     out.uses = str(entry["uses"])
     if ref.source == "object":

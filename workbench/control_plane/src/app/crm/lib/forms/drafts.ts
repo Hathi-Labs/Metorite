@@ -281,6 +281,11 @@ export function versionWords(v: FormVersion, lists: FormsLists): string {
   return v.changed?.length ? `${who}. Changed: ${partsOfKeys(v.changed).join(", ")}.` : `${who}.`;
 }
 
+/** True for a row of the Change history that is an Update: the server writes it and its version at one moment. */
+export function isVersion(row: { action: string; at: string }, versions: readonly Pick<FormVersion, "at">[]): boolean {
+  return row.action === "change" && versions.some((v) => Date.parse(v.at) === Date.parse(row.at));
+}
+
 /** What the draft holds after a "Go back", and what did not come back. */
 export function restoredWords(form: Form, gone: readonly string[], left: readonly string[]): string[] {
   if (!form.pending) return ["That version is the same as the live form, so there is nothing to update.", ...leftWords(left)];

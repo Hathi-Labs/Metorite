@@ -417,6 +417,17 @@ def test_a_read_line_has_plain_words_and_its_filters() -> None:
         "The win and loss report of deals. No filter.")
 
 
+def test_an_input_that_did_not_count_is_left_out_of_the_funnel_only() -> None:
+    """CRX 5d: ``crm_funnel`` says it. The same words in another read are data."""
+    asked = {"source": "Expo"}
+    line = "\nsource did not count: this report shows each source."
+    funnel = "Leads by source for all dates. A day is a day in UTC."
+    assert read_line(funnel + line, asked, "crm_funnel") == "Leads by source. No filter."
+    assert "Expo" in (read_line(funnel, asked, "crm_funnel") or "")
+    total = "Deals, count by status:\n- Open: 2\nTotal: 2."
+    assert "Expo" in (read_line(total + line, asked) or "")
+
+
 def test_the_note_has_no_internal_name(ledger: RunLedger) -> None:
     for text in ("Plans: ₹1.11 lakh, ₹2.22 lakh, ₹3.33 lakh, ₹4.44 lakh and ₹5.55 lakh.",
                  "Untagged rent is ₹9.60 crore. Plans ₹1.11 lakh.",

@@ -143,6 +143,11 @@ CATALOG: list[dict[str, Any]] = [
 RECORD_DATA = {"site": "Plant 4, Hosur", "notes": "Bring the nozzle kit"}
 
 
+#: The reads of one check of the door for the owner: the package, then its
+#: published version (STU-RUN-2).
+_CHECK_SQL = [packages_store._GET_SQL, invoke._resolve.LIVE_SQL]
+
+
 # ── The fake session ───────────────────────────────────────────────────────
 
 
@@ -194,6 +199,13 @@ class _FakeDB:
                                  json.dumps(pkg["manifest"]), None, NOW, NOW,
                                  pkg.get("paused_at"), None)])
             return _Result()
+        if sql == invoke._resolve.LIVE_SQL:
+            # STU-RUN-2: the published version. A test package is live with its own
+            # manifest, unless it names another one, or None for "not published".
+            pkg = w.packages.get(p["app"])
+            live = None if pkg is None or pkg["org"] != self.org else pkg.get(
+                "live_manifest", pkg["manifest"])
+            return _Result([] if live is None else [(1, NOW, json.dumps(live))])
         if sql == objects_store._OBJECT_BY_NAME_SQL:
             for o in w.objects:
                 if (o["org"], o["package"], o["name"]) == (self.org, p["pid"], p["name"]):
@@ -483,7 +495,7 @@ class TestTheChecks:
         r = _call(_client(world), pid, action, {"id": rid, "site": "x"})
         assert (r.status_code, _code(r)) == (403, "approval_required")
         # Nothing runs: no object read, no record read, no catalog read.
-        assert [sql for sql, _ in world.statements] == [packages_store._GET_SQL]
+        assert [sql for sql, _ in world.statements] == _CHECK_SQL
         assert "catalog" not in world.log
         assert world.audits[0]["detail"]["class"] == cls
 
@@ -508,7 +520,7 @@ class TestTheChecks:
         r = _call(_client(world), pid, action, {"id": rid})
         assert (r.status_code, _code(r)) == (403, "source_not_open")
         assert r.json()["detail"]["message"] == invoke.REFUSALS["source_not_open"]
-        assert [sql for sql, _ in world.statements] == [packages_store._GET_SQL]
+        assert [sql for sql, _ in world.statements] == _CHECK_SQL
         assert world.queries == []
 
     @pytest.mark.parametrize("action,code,cls", [
@@ -522,7 +534,7 @@ class TestTheChecks:
         pid, _, rid = _setup(world)
         r = _call(_client(world), pid, action, {"id": rid})
         assert (r.status_code, _code(r)) == (403, code)
-        assert [sql for sql, _ in world.statements] == [packages_store._GET_SQL]
+        assert [sql for sql, _ in world.statements] == _CHECK_SQL
         assert world.audits[0]["detail"]["class"] == cls
 
     def test_a_catalog_that_fails_is_503_and_audited(self, world):
@@ -657,7 +669,7 @@ NO_INPUT: dict[str, Any] = {"filter": None, "sort": None, "limit": None, "offset
 
 def _read_nothing(world: Any) -> None:
     """The door read the package, and no object and no record."""
-    assert {sql for sql, _ in world.statements} == {packages_store._GET_SQL}
+    assert {sql for sql, _ in world.statements} == set(_CHECK_SQL)
     assert world.queries == []
 
 
@@ -898,7 +910,7 @@ _AGG_OUTCOME = {"action": "tally", "uses": "object:visit.aggregate", "class": "A
 
 def _agg_read_nothing(world: Any) -> None:
     """The door read the package, and no object, no record and no aggregate."""
-    assert {sql for sql, _ in world.statements} == {packages_store._GET_SQL}
+    assert {sql for sql, _ in world.statements} == set(_CHECK_SQL)
     assert world.aggregates == [] and world.queries == []
 
 

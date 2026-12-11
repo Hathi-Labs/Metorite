@@ -409,13 +409,20 @@ def test_r8_with_the_flag_off_the_answer_is_org_approval(live, monkeypatch) -> N
     _nothing_sent(live)
 
 
-def test_r8_a_direct_run_of_the_draft_gives_org_approval(live) -> None:
-    async def go() -> tuple[str, tuple[int, Any]]:
+def test_r8_a_direct_run_gives_org_approval_and_a_draft_never_runs(live) -> None:
+    """STU-RUN-2 (task 6019): the preview is the one call that runs the draft. A
+    direct run of the draft is refused, and one of the published version still
+    needs the approval of an admin."""
+    async def go() -> tuple[str, tuple[int, Any], tuple[int, Any]]:
         s = await live.server(live.a)
         pid = await _draft(live.a, OWEN, [f"mcp:{s}"], s)
-        return s, await _door(live.a, OWEN, pid, grants=(_grant(s),), preview=False)
+        draft = await _door(live.a, OWEN, pid, grants=(_grant(s),), preview=False)
+        published = await _pkg_call("publish", live.a, OWEN, _PUBLISHER, package_id=pid, payload={})
+        assert published[0] == 200, published
+        return s, draft, await _door(live.a, OWEN, pid, grants=(_grant(s),), preview=False)
 
-    s, got = _run(live, go)
+    s, draft, got = _run(live, go)
+    assert (draft[0], draft[1]["code"]) == (409, invoke.NOT_PUBLISHED), draft
     _refused(got, "org_approval", f"mcp:{s}")
     _nothing_sent(live)
 

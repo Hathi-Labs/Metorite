@@ -219,6 +219,18 @@ _IMPORTS = (
     "CRX 6a: a CRM admin imports a CSV or an Excel file in CRM settings. One import makes "
     "up to 10,000 records, so the chat has no tool for it, and no door reaches this route."
 )
+#: CRX 6c (task 6130): one change of many records, behind CRM_BULK_EDIT_ORGS.
+_BULK = (
+    "CRX 6c: a CRM admin ticks the rows of a list and changes one field of all of them. One "
+    "run changes up to 10,000 records, so the chat has no tool for it, and no door reaches it."
+)
+#: CRX 6d (task 6114): the Recycle bin, behind CRM_RECYCLE_BIN_ORGS. The chat deletes a
+#: record on a card. A person puts one back, or removes it for good, on the screen.
+_RECYCLE = (
+    "CRX 6d: a CRM admin lists the deleted records, puts one back, or removes it for good in "
+    "CRM settings. Each act is of one person on the screen, so the chat has no tool for it, "
+    "and no door reaches this route."
+)
 CRM = App(
     id="crm",
     name="CRM",
@@ -410,7 +422,8 @@ CRM = App(
               off_door=_DOOR_READ, sandbox=True),
         # CRX 4c (task 6059), dark behind CRM_FUNNEL_ORGS. 4f gives the first row a tool.
         # The list of the records of a drop reads the cohort of the first row, so the
-        # chat says its numbers through crm_funnel. A script of 5f reads its names.
+        # chat says its numbers through crm_funnel. ⚠️ crm_funnel gives the numbers only:
+        # no chat tool names the records of a drop. A script of 5f reads their names.
         Route("GET", "/crm/reports/funnel/v2", "crm_funnel", "A", off_door=_DOOR_READ,
               sandbox=True),
         Route("GET", "/crm/reports/funnel/v2/dropped", "crm_funnel", "A",
@@ -446,6 +459,14 @@ CRM = App(
         Route("PATCH", "/crm/value-groups/{group_id}", "", "X", reason=_VALUE_GROUPS),
         Route("DELETE", "/crm/value-groups/{group_id}", "", "X", reason=_VALUE_GROUPS),
         Route("POST", "/crm/value-groups/{group_id}/restore", "", "X", reason=_VALUE_GROUPS),
+        # ── bulk_edit.py (CRX 6c, dark behind CRM_BULK_EDIT_ORGS) ──
+        Route("GET", "/crm/bulk/fields/{entity}", "", "X", reason=_BULK),
+        Route("POST", "/crm/bulk", "", "X", reason=_BULK),
+        Route("GET", "/crm/bulk/{run_id}", "", "X", reason=_BULK),
+        Route("DELETE", "/crm/bulk/{run_id}", "", "X", reason=_BULK),
+        Route("POST", "/crm/bulk/{run_id}/start", "", "X", reason=_BULK),
+        Route("POST", "/crm/bulk/{run_id}/stop", "", "X", reason=_BULK),
+        Route("POST", "/crm/bulk/{run_id}/undo", "", "X", reason=_BULK),
         # ── imports.py (CRX 6a, dark behind CRM_IMPORT_ORGS) ──
         Route("POST", "/crm/imports", "", "X", reason=_IMPORTS),
         Route("GET", "/crm/imports", "", "X", reason=_IMPORTS),
@@ -456,6 +477,10 @@ CRM = App(
         Route("POST", "/crm/imports/{import_id}/stop", "", "X", reason=_IMPORTS),
         Route("POST", "/crm/imports/{import_id}/undo", "", "X", reason=_IMPORTS),
         Route("GET", "/crm/imports/{import_id}/report.csv", "", "X", reason=_IMPORTS),
+        # ── recycle.py (CRX 6d, dark behind CRM_RECYCLE_BIN_ORGS) ──
+        Route("GET", "/crm/recycle", "", "X", reason=_RECYCLE),
+        Route("POST", "/crm/recycle/{entry_id}/restore", "", "X", reason=_RECYCLE),
+        Route("DELETE", "/crm/recycle/{entry_id}", "", "X", reason=_RECYCLE),
         # ── own_modules.py (CRX-1a, dark behind CRM_MODULES_ORGS) ──
         # CRX-1b (task 2734): the create and the add have a chat tool, on one card.
         Route("POST", "/crm/modules", "crm_create_module", "B", off_door=_DOOR_WRITE),
