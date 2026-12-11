@@ -1320,7 +1320,7 @@ async def add_pipeline_stage(
         }])
     status_id = checked_uuid(payload.status_id, "status_id") if payload.status_id else None
     via = await change_log.via_of(request)
-    async with _try_again(), _tenant_session() as db:
+    async with _try_again(editor), _tenant_session() as db:
         if editor:
             await add_to_pipeline_in(db, user, wanted, status_id, payload, via=via)
         else:
@@ -1329,13 +1329,14 @@ async def add_pipeline_stage(
 
 
 @asynccontextmanager
-async def _try_again() -> AsyncIterator[None]:
+async def _try_again(editor: bool) -> AsyncIterator[None]:
     """409 ``try_again`` for a lock that another write of the same pipeline
-    holds, or for a deadlock. Postgres rolled back, so nothing changed."""
+    holds, or for a deadlock. Postgres rolled back, so nothing changed. Off
+    ``CRM_STAGE_EDIT_ORGS`` the answer stays as before."""
     try:
         yield
     except DBAPIError as exc:
-        if not is_transient(exc):
+        if not editor or not is_transient(exc):
             raise
         raise _refuse(409, "try_again", (
             "Someone changed this pipeline at the same moment, so nothing changed. "
@@ -1364,7 +1365,8 @@ async def add_to_pipeline_in(
     if status_id is None:
         await assert_writable(db, current_tenant(), "crm_deal_statuses", creating=True)
         stage = (await _named_stages(
-            db, DEAL, [NewStageIn(name=payload.name or "", type=payload.type)], "",
+            db, DEAL, [NewStageIn(
+                name=" ".join((payload.name or "").split()), type=payload.type)], "",
         ))[0]
         if stage.id is None:
             _check_stage_values({**values, "probability": values.get(
@@ -1501,10 +1503,10 @@ async def remove_pipeline_stage(
     wanted = checked_uuid(pipeline_id, "pipeline_id")
     stage = checked_uuid(status_id, "status_id")
     via = await change_log.via_of(request)
-    async with _try_again(), _tenant_session() as db:
+    editor = stage_edit_allowed(user.organization_id)
+    async with _try_again(editor), _tenant_session() as db:
         await remove_stage_in(db, user, wanted, stage, via=via)
-        return await _one(
-            db, wanted, stage_edit=stage_edit_allowed(user.organization_id))
+        return await _one(db, wanted, stage_edit=editor)
 
 
 async def remove_stage_in(
@@ -1579,6 +1581,7 @@ _MEMBERS_SQL = (
 #: form's own place, or a rule of it ("Depends on an answer").
 _FORMS_OF_STAGE_SQL = (
     "SELECT name FROM crm_forms WHERE target = 'deal' AND status IN ('live', 'paused') "
+    "AND deleted_at IS NULL "
     "AND ((deal_pipeline_id = CAST(:p AS uuid) AND deal_stage_id = CAST(:s AS uuid)) "
     "OR routing -> 'rules' @> CAST(:rule AS jsonb)) ORDER BY name"
 )
@@ -1673,7 +1676,7 @@ async def order_pipeline_stages(
     ids = [checked_uuid(i, "ids") for i in payload.ids]
     seen = None if payload.seen is None else [checked_uuid(i, "seen") for i in payload.seen]
     via = await change_log.via_of(request)
-    async with _try_again(), _tenant_session() as db:
+    async with _try_again(True), _tenant_session() as db:
         await order_stages_in(db, user, wanted, ids, seen=seen, via=via)
         return await _one(db, wanted, stage_edit=True)
 
