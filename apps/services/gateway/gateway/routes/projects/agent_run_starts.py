@@ -54,6 +54,11 @@ The rules:
   task: only its run does, by the one open run of each task.
 * Each route takes its session from ``_tenant_session()``, so the tenant and
   the member are those of the session, never of the request (R5).
+
+**The claim with an order (FORGE-5, task 5958).** ``claim_task`` calls
+:func:`claim_with_order`, which reads an order and never writes it. The
+``needs_agent`` list of ``list_my_agent_runs`` adds :func:`one_starter_clause`.
+Fence: ``tests/unit/test_forge_claim_r8.py``.
 """
 
 from __future__ import annotations
@@ -70,6 +75,7 @@ from gateway.routes.projects.agent_runs import (
     StartIn,
     _clean_body,
     _free,
+    _lock_run,
     _member,
     _parse_uuid,
     _refusal,
@@ -90,6 +96,7 @@ from gateway.routes.projects.forge_checks import (
     forge_allowed,
     is_seat,
 )
+from gateway.routes.projects.tasks import CLAIM_START_ORDER_REFUSED
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
 
@@ -150,6 +157,22 @@ _STATE_SQL = (
     "                          WHERE sr.id = s.run_id AND sr.task_id IS NOT NULL"
     f"                           AND sr.status IN ({_OPEN_RUN_STATES_SQL})))"
     " THEN 'cancelled' ELSE s.state END"
+)
+
+#: FORGE-5 (§4.6). The derived states of an order whose run a claim may take.
+CLAIM_STATES: tuple[str, ...] = ("taken", "running")
+#: FORGE-5 (§4.9). The derived states of an order that a Foreman holds. Such
+#: an order hides its run from the ``needs_agent`` list, so the answer
+#: watcher of task 1731 never starts it too. A ``waiting`` order is NOT here:
+#: no Foreman may exist to take it, and the watcher must still see the run.
+HIDE_STATES: tuple[str, ...] = ("taken", "running", "stopping")
+
+#: FORGE-5. The clause of ``list_my_agent_runs`` over the run ``r``: no order
+#: of the run is in a state of :data:`HIDE_STATES`. It reads the derived
+#: state (:data:`_STATE_SQL`), so a stale order hides nothing.
+ONE_STARTER_SQL = (
+    "NOT EXISTS (SELECT 1 FROM pm_agent_run_starts s WHERE s.run_id = r.id"
+    f" AND ({_STATE_SQL}) IN ({', '.join(repr(x) for x in HIDE_STATES)}))"
 )
 
 _COLUMNS_SQL = (
@@ -334,6 +357,78 @@ async def order_of_run(db: Any, run_id: str, *, on: bool) -> dict[str, Any] | No
         return None
     row = (await db.execute(text(_RUN_ORDER_SQL), {"rid": run_id})).fetchone()
     return start_out(row) if row is not None else None
+
+
+# ── The claim with a start order (FORGE-5) ──────────────────────────────────
+
+#: The fixed text of the 409. The edge shows its own text
+#: (``agent_edge.tools.CLAIM_TEXTS``), never this one.
+START_ORDER_REFUSED_TEXT = (
+    "This start order does not give this session the run. It is not yours,"
+    " not of this task, or it does not run now.")
+
+#: The run of one order. A plain read, before the lock of the run.
+_ORDER_RUN_SQL = "SELECT s.run_id FROM pm_agent_run_starts s WHERE s.id = CAST(:oid AS uuid)"
+
+#: The order again, after the lock of its run, with its derived state. FOR
+#: SHARE: the claim only reads the order, and a write of the order waits.
+_CLAIM_ORDER_SQL = (
+    "SELECT s.run_id, s.task_id, s.member_email, s.seat_connection_id,"
+    f" {_STATE_SQL} AS state"
+    " FROM pm_agent_run_starts s WHERE s.id = CAST(:oid AS uuid) FOR SHARE OF s"
+)
+
+
+def one_starter_clause(user: UserContext) -> str | None:
+    """FORGE-5 (§4.9). :data:`ONE_STARTER_SQL` while ``FORGE_ORGS`` holds the
+    org of the session, else ``None``, and the list is as before."""
+    if not forge_allowed(getattr(user, "organization_id", None)):
+        return None
+    return ONE_STARTER_SQL
+
+
+def _order_refused() -> HTTPException:
+    return HTTPException(status_code=409, detail={
+        "error": CLAIM_START_ORDER_REFUSED, "message": START_ORDER_REFUSED_TEXT})
+
+
+async def claim_with_order(db: Any, user: UserContext, task_id: str,
+                           order_id: str | None) -> None:
+    """FORGE-5 (§4.6). The part of ``claim_task`` that reads ``start_order``.
+
+    It does nothing with no order, for a person, with the runs flag off, and
+    while ``FORGE_ORGS`` does not hold the org. Else, in the tenant session
+    of the claim (FORCE RLS), and before the claim locks the task row:
+
+    1. It reads the run of the order, and locks that run.
+    2. It reads the order again with its derived state (:data:`_STATE_SQL`).
+    3. 409 ``start_order_refused`` unless the order is of the session member
+       (``_member``, never a body value), of *task_id*, and its derived state
+       is in :data:`CLAIM_STATES`. An unknown order, and an order of another
+       organization, are the same 409.
+    4. ``agent_runs.take_seat_run``: a run that still holds the stamp of its
+       seat takes the caller's connection and session. Any other run is left
+       to the gate of the claim.
+
+    It never writes the order. ``write_order`` writes it, and the Foreman
+    writes ``running`` (§4.3)."""
+    if (order_id is None or getattr(user, "agent", None) is None
+            or not agent_runs.agent_runs_enabled()
+            or not forge_allowed(getattr(user, "organization_id", None))):
+        return
+    oid = _parse_uuid(order_id, "Start order")
+    found = (await db.execute(text(_ORDER_RUN_SQL), {"oid": oid})).fetchone()
+    if found is None:
+        raise _order_refused()
+    await _lock_run(db, str(found.run_id))
+    order = (await db.execute(text(_CLAIM_ORDER_SQL), {"oid": oid})).fetchone()
+    if (order is None or str(order.run_id) != str(found.run_id)
+            or order.member_email != _member(user) or str(order.task_id) != task_id
+            or order.state not in CLAIM_STATES):
+        raise _order_refused()
+    if order.seat_connection_id is not None:
+        await agent_runs.take_seat_run(db, user, str(order.run_id),
+                                       seat=str(order.seat_connection_id))
 
 
 def with_start(result: dict[str, Any], order: dict[str, Any] | None, *,

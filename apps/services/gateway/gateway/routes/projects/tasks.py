@@ -3172,13 +3172,16 @@ async def set_assignees(
 #: EA3-34). Each refusal is a 422 whose detail is ``{"error": <code>,
 #: "message": <text>}``. The MCP edge maps each code to a fixed text of its
 #: own (``agent_edge.tools.CLAIM_TEXTS``) and never shows the message. A test
-#: pins the two sets equal.
+#: pins the two sets equal. FORGE-5: :data:`CLAIM_START_ORDER_REFUSED` is the
+#: one code of a 409, not a 422 (``agent_run_starts.claim_with_order``).
 CLAIM_CLOSED = "claim_closed"
 CLAIM_TRIAGE = "claim_triage"
 CLAIM_ARCHIVED = "claim_archived"
 CLAIM_NO_STARTED_STATUS = "claim_no_started_status"
+CLAIM_START_ORDER_REFUSED = "start_order_refused"
 CLAIM_REFUSALS: frozenset[str] = frozenset({
     CLAIM_CLOSED, CLAIM_TRIAGE, CLAIM_ARCHIVED, CLAIM_NO_STARTED_STATUS,
+    CLAIM_START_ORDER_REFUSED,
 })
 
 
@@ -3248,6 +3251,13 @@ class ClaimIn(BaseModel):
     # agent, and the edge shows it as untrusted text.
     skip_reason: str | None = Field(default=None, max_length=300,
                                     pattern=r"^[^\x00-\x1f\x7f-\x9f]+$")
+    # FORGE-5 (metorite_forge.md §4.6): the id of the start order that
+    # started this session. Only an agent claim reads it, and only while
+    # FORGE_ORGS holds the org. The server checks the order itself: its
+    # member, its task and its state (``agent_run_starts.claim_with_order``).
+    start_order: str | None = Field(
+        default=None,
+        pattern=r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 
 
 #: EOS-7. ``meta.kind`` of the timeline row that holds a ``skip_reason``.
@@ -3395,8 +3405,17 @@ async def claim_task(
     not matter, because no run writer takes an assignee key, so no cycle can
     pass through the key. The answer carries ``agent_run_id``, which is None
     for a member and with the flag off.
+
+    **FORGE-5 (metorite_forge.md §4.6).** An agent claim may send
+    ``start_order``. While ``FORGE_ORGS`` holds the org, the order must be of
+    the session member and of this task, and its derived state must be
+    ``taken`` or ``running``. Else the claim is 409 ``start_order_refused``.
+    A run that still holds the stamp of its seat then takes the caller's
+    connection and session. The lock order is the run, then the order, then
+    the task row. The claim only reads the order.
     """
     me = actor(user).strip().lower()
+    from gateway.routes.projects import agent_run_starts as forge_starts
     from gateway.routes.projects import agent_runs
 
     link = agent_runs.check_run_link(payload.external_link)
@@ -3457,6 +3476,11 @@ async def claim_task(
         # the claim keeps that order (O-M9). Its place after the key does not
         # matter: no run writer takes an assignee key. A refusal below rolls
         # the run back with the claim. None for a member.
+        # FORGE-5 (§4.6): a claim with a start order first takes the run from
+        # the stamp of its seat. It locks the run, then reads the order, all
+        # before the task row. A refused order is 409 `start_order_refused`,
+        # and the keys of step 2 roll back. With FORGE_ORGS off it does nothing.
+        await forge_starts.claim_with_order(db, user, str(seen.id), payload.start_order)
         run_id = await agent_runs.open_run_for_claim(db, task_id, user, link, label,
                                                     place)
         # SW-107: the run's dispatcher, read in this tenant session, so RLS
