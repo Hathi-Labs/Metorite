@@ -109,6 +109,32 @@ export default function Reports({
         {notice && <p className="text-xs text-muted-foreground">{notice}</p>}
       </div>
     ) : null;
+  if (funnelScreen) {
+    // CRX 4d: the Funnel reads its own route. So it keeps one place in the tree: a
+    // report that loads or fails never takes it away, and never fades it.
+    const fade = { className: `space-y-6 ${loading ? "opacity-60" : ""}`, "aria-busy": loading || undefined };
+    return (
+      <div className="pb-askbar flex-1 space-y-6 overflow-y-auto p-4 sm:p-6">
+        {picker}
+        {reports ? (
+          <div {...fade}>
+            <DigestCard />
+            <Forecast reports={reports} />
+          </div>
+        ) : (
+          <p className="py-8 text-center text-sm text-muted-foreground">
+            {loading ? "Reading the pipeline…" : "The other reports are not here yet. Press Refresh."}
+          </p>
+        )}
+        {funnelScreen}
+        {reports && (
+          <div {...fade}>
+            <ReportsTail reports={reports} pipelineChosen={Boolean(pipelineId)} />
+          </div>
+        )}
+      </div>
+    );
+  }
   if (!reports) {
     return (
       <div className="flex flex-1 flex-col gap-6 p-4 sm:p-6">
@@ -130,14 +156,23 @@ export default function Reports({
       >
         <DigestCard />
         <Forecast reports={reports} />
-        {funnelScreen ?? <Funnel reports={reports} />}
-        <div className="grid gap-6 lg:grid-cols-2">
-          <WinLoss reports={reports} />
-          <Leaderboard reports={reports} pipelineChosen={Boolean(pipelineId)} />
-        </div>
-        <LeadPipelines reports={reports} />
+        <Funnel reports={reports} />
+        <ReportsTail reports={reports} pipelineChosen={Boolean(pipelineId)} />
       </div>
     </div>
+  );
+}
+
+/** The blocks under the funnel, for both funnels. */
+function ReportsTail({ reports, pipelineChosen }: { reports: CrmReports; pipelineChosen: boolean }) {
+  return (
+    <>
+      <div className="grid gap-6 lg:grid-cols-2">
+        <WinLoss reports={reports} />
+        <Leaderboard reports={reports} pipelineChosen={pipelineChosen} />
+      </div>
+      <LeadPipelines reports={reports} />
+    </>
   );
 }
 

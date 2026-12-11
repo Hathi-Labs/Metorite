@@ -444,7 +444,7 @@ compares the route with a model of the rules over random data. These are the dec
 | `pipeline` | A lead pipeline id, a deal pipeline id, or `leads` (the default lead list). Needed |
 | `chain` | `true`: go on into the deal pipeline that the lead pipeline feeds |
 | `from`, `to` | `YYYY-MM-DD`, both inclusive, on the day that the record entered |
-| `source` | A lead source, in any case and spacing. A deal has the source of its lead |
+| `source` | A lead source, in any case and spacing. With the value groups on (2b), also the name or the token of a group: it counts what `custom.lead_source` counts in a total. A deal has the source of its lead |
 | `owner` | An email address, or `me`. In a chain, the owner of the lead |
 | `recorded_only` | `true`: leave the estimates out |
 | `step`, `page` | `/dropped` only: the `key` of a step, and the page from 1. 50 records a page |
@@ -549,8 +549,12 @@ A chat twin on the same route as 4c in `apps/agents/agent-crm/agents.py` with a 
   not use `ReportView`. That component draws a made report document with a PDF, and the screen is a
   live read. The bars are the `bg-primary` token. The `funnel` chart kind is an ECharts funnel with no
   room for a drop line under each bar. "Entered" and the first stage fold into one row when their
-  counts match and no record stopped at "Entered". The source is a text box, because a lead source is
-  free text and no route lists the values. 2b (value groups) can turn it into a picker.
+  counts match and no record stopped at "Entered". With the value groups
+  on (2b), the source is a picker from `GET /crm/value-groups`: the groups, then the other sources. With
+  the groups off, or when that read fails, it is a text box, because no other route lists the values.
+  The pipeline at the top of the tab moves the Funnel card to the leads that lead into that pipeline, or
+  to its deals. A pick in the card holds until the next pick at the top. A failed report read leaves the
+  card on screen.
 - **4e.** `components/ConversionStrip.tsx`, with `lib/funnelStrip.ts`. The choice is in the member's
   board shape (`conversionStrip`, off by default), and Board options shows it only with the flag. The
   Leads board reads the default list as a chain, and the Deals board reads its pipeline. The window is

@@ -42,8 +42,10 @@ import {
   rangeDays,
   RANGE_OPTIONS,
   recordHref,
+  shownChoice,
   type FunnelBasis,
   type FunnelDropped,
+  type FunnelPick,
   type FunnelQuery,
   type FunnelReportV2,
   type FunnelStep,
@@ -51,6 +53,8 @@ import {
 } from "../lib/funnel";
 import { ME } from "../lib/filterBar";
 import { useLeadPipelines, useOwners } from "../lib/useCrmMode";
+import { useValueGroups } from "../lib/useValueGroups";
+import { sourceChoices } from "../lib/valueGroups";
 import type { DealPipeline } from "../lib/types";
 
 type Read =
@@ -58,15 +62,25 @@ type Read =
   | { state: "error"; message: string; mirror: boolean; key: string }
   | { state: "ready"; report: FunnelReportV2; key: string; query: FunnelQuery };
 
-export default function FunnelScreen({ pipelines }: { pipelines: DealPipeline[] | null }) {
+export default function FunnelScreen({
+  pipelines,
+  pipelineId,
+}: {
+  pipelines: DealPipeline[] | null;
+  /** The pipeline at the top of the Reports tab, or null for all of them. */
+  pipelineId: string | null;
+}) {
   const { pipelines: leadPipelines, loading: leadsLoading } = useLeadPipelines(true);
   const owners = useOwners(true);
   const choices = useMemo(() => funnelChoices(pipelines, leadPipelines), [pipelines, leadPipelines]);
-  const [picked, setPicked] = useState<string | null>(null);
-  const choice = choices.find((c) => c.value === picked) ?? choices[0] ?? null;
+  const [picked, setPicked] = useState<FunnelPick | null>(null);
+  const choice = shownChoice(choices, picked, pipelineId);
   const [range, setRange] = useState<RangeKey>("90");
   const [sourceText, setSourceText] = useState("");
   const [source, setSource] = useState("");
+  // CRX 2b: the known sources, the groups first. With no list, the source is free text.
+  const groups = useValueGroups(true);
+  const sources = sourceChoices(groups.body, sourceText);
   const [owner, setOwner] = useState(ANYONE);
   const [recordedOnly, setRecordedOnly] = useState(false);
   const [basis, setBasis] = useState<FunnelBasis>("previous");
@@ -75,7 +89,7 @@ export default function FunnelScreen({ pipelines }: { pipelines: DealPipeline[] 
   // The zone of the last answer. The days of a range are days of that zone (contract of 4c).
   const [zone, setZone] = useState<string | undefined>(undefined);
 
-  // The source is free text, so it reads after the member stops typing.
+  // A typed source reads after the member stops typing. A picked one reads at once.
   useEffect(() => {
     const t = setTimeout(() => setSource(sourceText), 500);
     return () => clearTimeout(t);
@@ -133,7 +147,7 @@ export default function FunnelScreen({ pipelines }: { pipelines: DealPipeline[] 
           label="Funnel"
           value={choice?.value ?? ""}
           options={choices.map((c) => ({ value: c.value, label: c.label, group: c.group }))}
-          onChange={setPicked}
+          onChange={(value) => setPicked({ value, under: pipelineId })}
           widthClass="w-56"
         />
       </label>
@@ -150,14 +164,29 @@ export default function FunnelScreen({ pipelines }: { pipelines: DealPipeline[] 
       </label>
       <label className="flex items-center gap-2 text-xs text-muted-foreground">
         Source
-        <Input
-          inputSize="sm"
-          value={sourceText}
-          placeholder="All sources"
-          aria-label="Lead source"
-          onChange={(e) => setSourceText(e.target.value)}
-          className="w-36"
-        />
+        {sources || groups.loading ? (
+          <SelectButton
+            label="Lead source"
+            value={sourceText}
+            options={sources ?? [{ value: "", label: "All sources" }]}
+            disabled={!sources}
+            onChange={(v) => {
+              setSourceText(v);
+              setSource(v);
+            }}
+            filterAbove={8}
+            widthClass="w-40"
+          />
+        ) : (
+          <Input
+            inputSize="sm"
+            value={sourceText}
+            placeholder="All sources"
+            aria-label="Lead source"
+            onChange={(e) => setSourceText(e.target.value)}
+            className="w-36"
+          />
+        )}
       </label>
       <label className="flex items-center gap-2 text-xs text-muted-foreground">
         Owner

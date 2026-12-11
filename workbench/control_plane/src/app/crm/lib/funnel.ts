@@ -119,7 +119,9 @@ export function funnelParams(q: FunnelQuery, extra: Record<string, string | numb
 /** The id that the route reads as the default list of leads. */
 export const DEFAULT_LEADS = "leads";
 
-export type FunnelChoice = { value: string; label: string; group: string; pipeline: string; chain: boolean };
+export type FunnelChoice = { value: string; label: string; group: string; pipeline: string; chain: boolean;
+  /** The deal pipeline that the funnel ends in. Null for leads alone. */
+  deal: string | null };
 
 const CHAIN = "chain:";
 
@@ -149,15 +151,15 @@ export function funnelChoices(
     if (feed) {
       out.push({
         value: `${CHAIN}${l.id}`, label: `${l.name} → ${feed.name}`,
-        group: "Lead to deal", pipeline: l.id, chain: true,
+        group: "Lead to deal", pipeline: l.id, chain: true, deal: feed.id,
       });
     }
   }
   for (const l of leadList) {
-    out.push({ value: l.id, label: l.name, group: "Leads", pipeline: l.id, chain: false });
+    out.push({ value: l.id, label: l.name, group: "Leads", pipeline: l.id, chain: false, deal: null });
   }
   for (const d of dealList) {
-    out.push({ value: d.id, label: d.name, group: "Deals", pipeline: d.id, chain: false });
+    out.push({ value: d.id, label: d.name, group: "Deals", pipeline: d.id, chain: false, deal: d.id });
   }
   return out;
 }
@@ -165,6 +167,28 @@ export function funnelChoices(
 /** The first choice: the chain of the default list when there is one, else the first. */
 export function firstChoice(choices: readonly FunnelChoice[]): FunnelChoice | null {
   return choices[0] ?? null;
+}
+
+/** A pick in the funnel, and the pipeline of the report that it was made under. */
+export type FunnelPick = { value: string; under: string | null };
+
+/**
+ * The funnel on show. The pipeline at the top of the Reports tab moves it: to
+ * the leads that lead into that pipeline, or to its deals alone when no list of
+ * leads does, or when the member looked at deals alone. A pick in the funnel
+ * holds until the next pick at the top.
+ */
+export function shownChoice(
+  choices: readonly FunnelChoice[],
+  picked: FunnelPick | null,
+  pipelineId: string | null,
+): FunnelChoice | null {
+  const last = choices.find((c) => c.value === picked?.value);
+  if (last && picked?.under === pipelineId) return last;
+  if (!pipelineId) return firstChoice(choices);
+  const into = choices.filter((c) => c.deal === pipelineId);
+  const dealsAlone = last !== undefined && last.deal !== null && !last.chain;
+  return into.find((c) => c.chain === !dealsAlone) ?? into[0] ?? firstChoice(choices);
 }
 
 // ── The date range ─────────────────────────────────────────────────────────

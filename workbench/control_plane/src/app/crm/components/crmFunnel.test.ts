@@ -1,6 +1,8 @@
 // The Funnel screen (CRX 4d, task 6059): the choices, the fold, the wording and the wiring.
 import { readFileSync } from "node:fs";
 
+import { createElement, type ReactElement, type ReactNode } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -18,9 +20,23 @@ import {
   noSourceNotice,
   rangeDays,
   recordHref,
+  shownChoice,
+  type FunnelPick,
   type FunnelReportV2,
   type FunnelStep,
 } from "../lib/funnel";
+import { boundaryKey } from "../lib/boundary";
+import type { CrmReports } from "../lib/types";
+import { sourceChoices } from "../lib/valueGroups";
+import Reports from "./Reports";
+
+const REPORTS: CrmReports = {
+  pipeline: { stages: [], count: 0, amount: 0, weighted: 0, currency: "INR", others: [] },
+  funnel: { stages: [], deals: 0, transitions: 0, unmatched: [] },
+  winLoss: { won: 0, lost: 0, won_amount: 0, lost_amount: 0, win_rate: null, average_cycle_days: null, lost_reasons: [], window_days: 90, since: "2026-10-01T00:00:00Z", undated: 0, others: [] },
+  owners: { owners: [], omitted: 0, window_days: 90 },
+  leadPipelines: null,
+} as unknown as CrmReports;
 
 const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), "utf-8");
 
@@ -144,10 +160,102 @@ describe("the review fixes", () => {
   });
 });
 
+describe("the pipeline at the top of the tab", () => {
+  const choices = funnelChoices(
+    [deal("d1", "Machines", { is_default: true }), deal("d2", "Spares"), deal("d3", "Service")],
+    [deal("l1", "Website", { kind: "lead", feeds_pipeline_id: "d2" })],
+  );
+  const label = (picked: FunnelPick | null, top: string | null) => shownChoice(choices, picked, top)?.label;
+  it("moves the funnel to the leads that lead into it", () => {
+    expect(label(null, null)).toBe("Leads → Machines");
+    expect(label(null, "d1")).toBe("Leads → Machines");
+    expect(label(null, "d2")).toBe("Website → Spares");
+  });
+  it("shows the deals alone when no leads lead into it, or when the member looked at deals", () => {
+    expect(label(null, "d3")).toBe("Service");
+    expect(label({ value: "d1", under: "d1" }, "d2")).toBe("Spares");
+  });
+  it("keeps a pick in the funnel until the next pick at the top, so a chain stays possible", () => {
+    expect(label({ value: "chain:l1", under: "d1" }, "d1")).toBe("Website → Spares");
+    expect(label({ value: "l1", under: null }, null)).toBe("Website");
+    expect(label({ value: "chain:l1", under: "d1" }, "d3")).toBe("Service");
+    expect(label({ value: "l1", under: "d1" }, null)).toBe("Leads → Machines");
+  });
+  it("never shows a pipeline that is gone", () => {
+    expect(label({ value: "gone", under: "d1" }, "d1")).toBe("Leads → Machines");
+    expect(label(null, "gone")).toBe("Leads → Machines");
+  });
+  it("does not mount the tab again, so the choices of the funnel stay", () => {
+    const key = (id: string | null) => boundaryKey({ tab: "reports", layout: "board" }, id);
+    expect(key("d1")).toBe(key("d2"));
+    expect(key("d1")).toBe(key(null));
+  });
+});
+
+describe("a report read beside the funnel", () => {
+  const card = createElement("i", { "data-new-funnel": "" });
+  const tree = (reports: typeof REPORTS | null, loading: boolean) =>
+    Reports({ reports, loading, funnelScreen: card }) as ReactElement<{ children: ReactNode[] }>;
+  it("keeps the funnel at one place of the tree when the read loads or fails", () => {
+    const places = [tree(REPORTS, false), tree(REPORTS, true), tree(null, true), tree(null, false)].map(
+      (t) => t.props.children.indexOf(card),
+    );
+    expect(places[0]).toBeGreaterThanOrEqual(0);
+    expect(new Set(places).size).toBe(1);
+    expect(new Set([tree(REPORTS, false), tree(null, false)].map((t) => t.type))).toEqual(new Set(["div"]));
+  });
+  it("says what to do after a failure, and fades the other blocks only", () => {
+    expect(renderToStaticMarkup(tree(null, false))).toContain("The other reports are not here yet. Press Refresh.");
+    const busy = renderToStaticMarkup(tree(REPORTS, true));
+    const faded = busy.match(/<div class="[^"]*opacity-60[^"]*" aria-busy="true">/g) ?? [];
+    expect(faded).toHaveLength(2);
+    // The funnel stands between the two faded blocks, in neither.
+    expect(busy).toMatch(/<\/div><i data-new-funnel=""><\/i><div class="space-y-6 opacity-60"/);
+  });
+});
+
+describe("the source picker", () => {
+  const value = (v: string, records = 3) => ({ value: v, records });
+  const online = { id: "0a0a0a0a-0000-4000-8000-000000000001", label: "Online", state: "approved" as const, records: 5, values: [value("Chat"), value("Web")] };
+  const waits = { ...online, id: "0a0a0a0a-0000-4000-8000-000000000002", label: "Waits", state: "proposed" as const, values: [value("Expo")] };
+  const body = { entity: "leads", field: "lead_source", label: "Lead source", groups: [online, waits], values: [value("Referral, warm", 9)], more: 0, can_edit: false, can_suggest: false };
+  it("offers all sources, the groups, then the other sources", () => {
+    expect(sourceChoices(body, "")).toEqual([
+      { value: "", label: "All sources" },
+      { value: `group:${online.id}:Online`, label: "Online", group: "Groups" },
+      { value: "value:Referral warm", label: "Referral, warm", group: "Lead sources" },
+      { value: "value:Expo", label: "Expo", group: "Lead sources" },
+    ]);
+  });
+  it("draws no heading with no group", () => {
+    expect(sourceChoices({ ...body, groups: [] }, "")?.some((o) => o.group)).toBe(false);
+  });
+  it("gives no list when none came, so the box stays free text", () => {
+    expect(sourceChoices(null, "")).toBeNull();
+    expect(sourceChoices(null, "web")).toBeNull();
+    expect(sourceChoices({ ...body, groups: [], values: [] }, "")).toBeNull();
+    expect(read("./FunnelScreen.tsx")).toMatch(/\{sources \|\| groups\.loading \? \(\s*<SelectButton[\s\S]*?\) : \(\s*<Input/);
+  });
+  it("keeps the picked group in the list after it is gone", () => {
+    const token = `group:${online.id}:Online`;
+    expect(sourceChoices(null, token)?.map((o) => o.value)).toContain(token);
+    expect(sourceChoices({ ...body, groups: [] }, token)?.find((o) => o.value === token)?.label).toBe("Online (no longer a group)");
+  });
+});
+
 describe("the wiring", () => {
   it("draws the new screen only with the flag, and the old funnel otherwise", () => {
-    expect(read("./Reports.tsx")).toContain("{funnelScreen ?? <Funnel reports={reports} />}");
-    expect(read("../page.tsx")).toContain("funnelScreen={funnelFlag ? <FunnelScreen pipelines={pipelines} /> : null}");
+    expect(read("../page.tsx")).toContain("funnelScreen={funnelFlag ? <FunnelScreen pipelines={pipelines} pipelineId={reportPipeline} /> : null}");
+    const draw = (funnelScreen: ReactNode) =>
+      renderToStaticMarkup(createElement(Reports, { reports: REPORTS, loading: false, funnelScreen }));
+    const card = createElement("i", { "data-new-funnel": "" });
+    expect(draw(card)).toContain("data-new-funnel");
+    expect(draw(card)).not.toContain("How many deals reached each stage.");
+    expect(draw(null)).toContain("How many deals reached each stage.");
+    for (const block of ["Forecast by stage", "Win / loss", "By owner"]) {
+      expect(draw(card)).toContain(block);
+      expect(draw(null)).toContain(block);
+    }
     expect(read("../lib/useCrmMode.ts")).toContain("useModeBody(enabled)?.funnel === true");
   });
   it("computes no figure of its own", () => {
