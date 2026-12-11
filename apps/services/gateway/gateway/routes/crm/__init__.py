@@ -200,7 +200,7 @@ records, with Undo. It uses the runs, the job and the Undo of ``imports.py``. An
 org outside ``CRM_BULK_EDIT_ORGS`` gets 404.
 
 ``tags.py`` is CRX rung 6e (task 6132) — ``/crm/tags``, the tags of the records
-(migration 721). An org outside ``CRM_TAGS_ORGS`` gets 404.
+(migration 728). An org outside ``CRM_TAGS_ORGS`` gets 404.
 
 ``recycle.py`` is CRX rung 6d (task 6114) — ``/crm/recycle``, the Recycle bin: each
 deleted record for 30 days (migration 727, ``crm_deleted_records``). An org outside

@@ -808,7 +808,7 @@ import (`studio/csv_import.py`) and the CRM import both use them. MIR-3 extends 
   - **R8. The bin follows a merge.** A deal in the bin that names a merged company, lead or person comes back with the one that stayed. The Undo of the merge gives it back.
   - **R9. The Change history holds no name** and no title of a record, because an erase does not reach it.
   - **R10. The mode of the CRM** does not end the Undo. A Mirror CRM refuses it, and a Native CRM takes it again.
-- **Migration:** `723_crm_merges.sql`, one nullable column on `crm_deleted_records`.
+- **Migration:** `729_crm_merges.sql`, one nullable column on `crm_deleted_records`.
 - **Fences:** `tests/unit/test_crm_merge_r8.py`, `crmMerge.test.ts`.
 - **Not built:** a merge of deals. "These are not the same", which hides a pair for good. The chat has no tool (class X).
 - **Acceptance (R8):** no timeline row is lost. The funnel counts the pair once. Undo gives both records back with their own rows. A record of another org gives 404. A Mirror org gives 409.
@@ -862,7 +862,7 @@ import (`studio/csv_import.py`) and the CRM import both use them. MIR-3 extends 
   - **G4. Quiet.** A tag changes no column of a record. It starts no automation and sends nothing.
   - **G5. Import and bulk edit.** An import tags the records that it adds, and the ones that it updates. A bulk edit adds or removes one tag. Both use the one Undo.
   - **G6. The life of a record.** A link holds the id of its record with no foreign key. So a restore of 6d gets its tags back. A final delete calls `tags.forget`, and a merge of 6b calls `tags.copy`. The Undo of the merge takes off what it copied.
-- **Migration:** `721_crm_tags.sql`, expand only. **Flag:** `CRM_TAGS_ORGS` (default OFF, 404). A Mirror org reads its tags, each write is 409, and its screen shows none.
+- **Migration:** `728_crm_tags.sql`, expand only. **Flag:** `CRM_TAGS_ORGS` (default OFF, 404). A Mirror org reads its tags, each write is 409, and its screen shows none.
 - **Fence:** `tests/unit/test_crm_tags_r8.py`, `crmTags.test.ts`.
 - **Not built:** tags on a row of a list, and tags that move from a lead to its deal.
 - **Why:** A team wants its own short lists, such as "Expo 2026".

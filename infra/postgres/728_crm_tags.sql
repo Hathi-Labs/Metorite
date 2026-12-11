@@ -1,5 +1,5 @@
 -- ============================================================================
--- 721_crm_tags.sql — the tags of CRM records (CRX rung 6e, task 6132, epic 2732).
+-- 728_crm_tags.sql — the tags of CRM records (CRX rung 6e, task 6132, epic 2732).
 --
 -- What:
 --   1. `crm_tags`: the tags of one organization. `name_fold` is the name with
