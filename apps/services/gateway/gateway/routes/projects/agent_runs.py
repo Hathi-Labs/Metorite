@@ -4374,7 +4374,7 @@ async def start_agent_run(
             # FORGE-3b: a double click joins with no second order. Only a run
             # still `created`, or a start of `/starts`, takes no prompt.
             order = await forge.order_of_run(db, str(existing.id), on=forge_on)
-            if via is None and not forge.skips_prompt(existing, payload, on=forge_on):
+            if via is None and not await forge.skips_prompt(db, existing, payload, on=forge_on):
                 locked = await _lock_run(db, str(existing.id))
                 written = await _write_activity(
                     db, locked, user, kind="prompt", key=payload.idempotency_key, body=body,

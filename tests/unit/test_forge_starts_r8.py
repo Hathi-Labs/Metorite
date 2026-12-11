@@ -40,6 +40,10 @@ not a pass.
   ``test_the_policy_text_of_the_file_is_the_tenant_form_of_655``.
 * M10 (FORGE-3b fix). ``S`` :func:`skips_prompt` skips each join.
   ``test_a_follow_up_on_a_live_run_writes_a_prompt_with_the_flag_on``.
+* M12 (FORGE-3b fix 2). ``S`` :func:`skips_prompt` skips on a ``created``
+  run for any text (it drops the compare with the first prompt).
+  ``test_another_text_on_a_created_run_gets_the_old_409`` and
+  ``test_a_join_skips_the_prompt_only_on_a_created_run_or_a_starts_call``.
 * M11 (FORGE-3b fix). ``R`` calls the takeover before the replay read.
   ``test_a_replay_with_the_key_of_a_stale_run_takes_nothing_over``.
 """
@@ -161,19 +165,40 @@ class TestTheShape:
         assert "_take_over(" not in check
         assert "_take_over(" in inspect.getsource(starts.free_stale_own_run)
 
-    def test_a_join_skips_the_prompt_only_on_a_created_run_or_a_starts_call(self) -> None:
-        """FORGE-3b review P1. A follow-up to a live run keeps its prompt."""
+    async def test_a_join_skips_the_prompt_only_on_a_created_run_or_a_starts_call(
+            self) -> None:
+        """FORGE-3b review P1. A plain start skips the prompt only on a
+        ``created`` run with the same text as its first prompt. A ``/starts``
+        call always skips it. Any other join keeps its prompt."""
         from types import SimpleNamespace
 
-        member = starts.StartIn(connection_id=str(uuid.uuid4()), body="x")
+        class _Db:
+            """The first prompt of the run is *first*."""
+
+            def __init__(self, first: str | None) -> None:
+                self.first = first
+
+            async def execute(self, *_: Any) -> Any:
+                return SimpleNamespace(scalar=lambda: self.first)
+
+        def plain(body: str) -> Any:
+            return starts.StartIn(connection_id=str(uuid.uuid4()), body=body)
+
         door = starts.SeatStartIn(connection_id=str(uuid.uuid4()), body="x")
-        created, live = SimpleNamespace(status="created"), SimpleNamespace(status="in_progress")
-        assert starts.skips_prompt(created, member, on=True)
-        assert starts.skips_prompt(live, door, on=True)
+        rid = str(uuid.uuid4())
+        created = SimpleNamespace(id=rid, status="created")
+        live = SimpleNamespace(id=rid, status="in_progress")
+        same = _Db("Fix it.")
+        assert await starts.skips_prompt(same, created, plain("  Fix it. "), on=True)
+        assert not await starts.skips_prompt(same, created, plain("Other."), on=True)
+        assert await starts.skips_prompt(
+            _Db(starts.DEFAULT_WISH), created, plain(starts.DEFAULT_WISH), on=True)
+        assert await starts.skips_prompt(same, live, door, on=True)
         for status in ("in_progress", "awaiting", "stopping"):
-            assert not starts.skips_prompt(SimpleNamespace(status=status), member, on=True)
-        assert not starts.skips_prompt(created, member, on=False)
-        assert not starts.skips_prompt(live, door, on=False)
+            run = SimpleNamespace(id=rid, status=status)
+            assert not await starts.skips_prompt(same, run, plain("Fix it."), on=True)
+        assert not await starts.skips_prompt(same, created, plain("Fix it."), on=False)
+        assert not await starts.skips_prompt(same, live, door, on=False)
 
     def test_the_policy_text_of_the_file_is_the_tenant_form_of_655(self) -> None:
         """FORGE-3b item 5. The file itself holds ENABLE, FORCE and one policy
@@ -260,12 +285,14 @@ class TestTheStartOrder:
     async def test_a_double_click_joins_the_run_and_writes_no_second_order(self, f) -> None:
         """FORGE-3b item 2. The second start of the same member joins the open
         run (EA12-6): 200, ``created: false``, the same run and order. No
-        second order and no second prompt. Both doors answer the same."""
+        second order and no second prompt. ``/starts`` skips the prompt for
+        any text. ``/agent-runs`` skips it for the SAME text as the first
+        prompt (here the standard wish)."""
         async with _session(f.p) as call:
             first = await order(call, f.a, f.task_a, f.seat_a, agent="claude")
             second = await order(call, f.a, f.task_a, f.seat_a, text="Again.")
             third = await call(f.a, "POST", _run_route(f.task_a),
-                               {"connection_id": f.seat_a, "body": "And again."})
+                               {"connection_id": f.seat_a, "body": starts.DEFAULT_WISH})
         assert first.status_code == 201, first.text
         got = first.json()
         assert got["created"] is True
@@ -445,8 +472,9 @@ class TestTheStartOrder:
     async def test_a_second_start_on_a_created_run_writes_no_prompt_or_order(
             self, f) -> None:
         """FORGE-3b review P1. On ``/agent-runs`` with the flag on, a second
-        start on a run that is still ``created`` is the double click that the
-        order covers: 200, no second prompt and no second order."""
+        start with the SAME text on a run that is still ``created`` is the
+        double click that the order covers: 200, no second prompt and no
+        second order."""
         async with _session(f.p) as call:
             first = await call(f.a, "POST", _run_route(f.task_a),
                                {"connection_id": f.seat_a, "body": "Fix it."})
@@ -461,10 +489,29 @@ class TestTheStartOrder:
         assert _count(f.p, "SELECT count(*) FROM pm_agent_run_activities"
                            " WHERE type = 'prompt'") == 1
 
+    async def test_another_text_on_a_created_run_gets_the_old_409(self, f) -> None:
+        """FORGE-3b review P1, round 2. With the flag on, another text on a run
+        that is still ``created`` takes the old path. The status machine
+        answers 409 "The agent has not picked this run up yet", as with the
+        flag off, so the screen keeps the text. No second prompt, no order."""
+        async with _session(f.p) as call:
+            first = await call(f.a, "POST", _run_route(f.task_a),
+                               {"connection_id": f.seat_a, "body": "Fix it."})
+            other = await call(f.a, "POST", _run_route(f.task_a),
+                               {"connection_id": f.seat_a, "body": "Fix the tests too."})
+        assert first.status_code == 201, first.text
+        assert other.status_code == 409, other.text
+        assert "not picked this run up" in other.text
+        assert _count(f.p, "SELECT count(*) FROM pm_agent_run_starts") == 1
+        assert _count(f.p, "SELECT count(*) FROM pm_agent_run_activities"
+                           " WHERE type = 'prompt'") == 1
+
     async def test_with_the_flag_off_a_follow_up_on_a_live_run_is_unchanged(
             self, f, monkeypatch) -> None:
         """Off, a follow-up on an ``in_progress`` run is a prompt, as before,
-        and the answer has no ``start`` key."""
+        and the answer has no ``start`` key. This case pins the old behavior.
+        No mutation of fix rounds 1 and 2 can fail it, because the flag-off
+        path never reaches :func:`skips_prompt` past its ``on`` test."""
         monkeypatch.setattr(get_settings(), "forge_orgs", "")
         async with _session(f.p) as call:
             first = await call(f.a, "POST", _run_route(f.task_a),

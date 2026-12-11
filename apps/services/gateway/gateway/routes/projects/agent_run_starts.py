@@ -40,8 +40,8 @@ The rules:
 * **A double click joins.** A second start of the same member finds the open
   run by the EA12-6 rule. Both doors answer 200 with ``created: false``, the
   run and its order. The second start writes no order. It writes no prompt
-  when the run is still ``created`` or the start came from ``/starts``
-  (:func:`skips_prompt`). A follow-up to a live run is a prompt, as before.
+  on a ``created`` run with the same text, or from ``/starts``
+  (:func:`skips_prompt`). Any other join is a prompt, as before.
 * **A stale own run does not block.** The open-run rule of a person takes no
   lease, so a ``created`` run with no Foreman would hold its member for
   ever. :func:`free_stale_own_run` moves the member's own open run of the
@@ -273,14 +273,43 @@ async def free_stale_own_run(db: Any, user: UserContext, task: Any, *, on: bool)
         await _take_over(db, holder, me=me, via=None)
 
 
-def skips_prompt(run: Any, payload: StartIn, *, on: bool) -> bool:
+#: The first prompt of one run: the text of the start that made it.
+_FIRST_PROMPT_SQL = (
+    "SELECT a.content ->> 'body' FROM pm_agent_run_activities a"
+    " WHERE a.run_id = CAST(:rid AS uuid) AND a.type = 'prompt'"
+    " ORDER BY a.created_at, a.id LIMIT 1"
+)
+
+
+def start_text(payload: StartIn) -> str:
+    """The text of a start, as the first prompt stores it: cleaned and
+    stripped (``agent_runs._clean_body``), or :data:`DEFAULT_WISH` when empty."""
+    return _clean_body(payload.body) or DEFAULT_WISH
+
+
+async def skips_prompt(db: Any, run: Any, payload: StartIn, *, on: bool) -> bool:
     """True when a start that joins the caller's own open *run* writes no
-    prompt: an order start (*on*) on a run that is still ``created``, which
-    is the double click that the order already covers, or any start of
-    ``/starts`` (:class:`SeatStartIn`). Any other join writes the prompt as
-    before, and the status machine decides. A follow-up to a live run is
-    never lost."""
-    return on and (run.status == "created" or isinstance(payload, SeatStartIn))
+    prompt. Only an order start (*on*) skips it, in two cases:
+
+    * ``/agent-runs`` on a run that is still ``created``, with the SAME text as
+      the first prompt of the run. That is the double click that the order
+      covers. Another text on a ``created`` run takes the old path, so the
+      status machine answers 409 "The agent has not picked this run up yet".
+    * Any start of ``/starts`` (:class:`SeatStartIn`). That route is dark,
+      and it is the only maker of the class. Its text on a live run is
+      dropped with 200, so a screen must not say "sent" for it.
+
+    Any other join writes the prompt as before, and the status machine
+    decides. A retry of the same request reuses its ``idempotency_key``, and
+    the replay read answers it before this point."""
+    if not on:
+        return False
+    if isinstance(payload, SeatStartIn):
+        return True
+    if run.status != "created":
+        return False
+    first = (await db.execute(text(_FIRST_PROMPT_SQL), {"rid": str(run.id)})).scalar()
+    return first == start_text(payload)
 
 
 async def write_order(db: Any, *, on: bool, run_id: str, task_id: str, me: str,
