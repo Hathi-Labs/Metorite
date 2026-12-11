@@ -113,6 +113,13 @@ starting_up() {
 #    no restart. A largest unit under MEM_RESTART_MIN_PCT % of RAM gets no
 #    restart either: the memory is elsewhere (Docker, an agent session), and a
 #    restart would only cut its users. A unit inside its startup grace waits.
+#    Task 6076: one low reading is not enough. The children of a scan read
+#    (OCR, 28 s at most) count in the cgroup of acb-gateway, and they make
+#    a short dip. The alert goes out at the first reading. Then the watchdog
+#    waits MEM_RECHECK_SECONDS (35, past the 28 s) and reads MemAvailable
+#    again. It restarts only when both readings are under the floor. The
+#    service has TimeoutStartSec=600 and the timer runs every 10 min, so the
+#    35 s fits in both.
 #
 # The probes below keep their gateway behaviour. A unit that this block
 # restarted is inside its grace for them.
@@ -128,6 +135,9 @@ MEM_LIMIT_ALERT_PCT="${WATCHDOG_MEM_LIMIT_ALERT_PCT:-80}"
 # still shows as Result=oom-kill until the unit starts again.
 MEM_OOM_WINDOW="${WATCHDOG_MEM_OOM_WINDOW:-10min}"
 MEM_ALERT_TAG="acb-mem-alert"
+# Task 6076: the wait between the two readings. It must stay above the 28 s
+# that a scan read (OCR) can run.
+MEM_RECHECK_SECONDS="${WATCHDOG_MEM_RECHECK_SECONDS:-35}"
 
 # One field of /proc/meminfo, in kB. Empty when the file or the field is not
 # there.
@@ -223,6 +233,21 @@ memory_watch() {
     return 0
   fi
   mem_log "PRESSURE memory available ${avail_pct}% ($(( avail / 1024 )) MiB of $(( total / 1024 )) MiB), floor ${MEM_PRESSURE_PCT}%"
+  # Task 6076: read again after the wait. A dry run restarts nothing, so it
+  # skips the wait and shows what the first reading says.
+  if [ "$DRY_RUN" != "1" ]; then
+    sleep "$MEM_RECHECK_SECONDS"
+    avail="$(meminfo_kb MemAvailable)"
+    case "$avail" in
+      ''|*[!0-9]*) log "WARN    memory: no MemAvailable at the second reading. No restart"; return 0 ;;
+    esac
+    avail_pct=$(( avail * 100 / total ))
+    if [ "$avail_pct" -ge "$MEM_PRESSURE_PCT" ]; then
+      log "OK      memory pressure was short: available ${avail_pct}% after ${MEM_RECHECK_SECONDS}s. No restart"
+      return 0
+    fi
+    log "PRESSURE memory still available ${avail_pct}% after ${MEM_RECHECK_SECONDS}s, so the pressure stays"
+  fi
   if [ -z "$top" ]; then
     mem_log "WARN    memory pressure, and no acb-* unit reports a MemoryCurrent. No restart"
     return 0

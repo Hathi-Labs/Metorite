@@ -701,6 +701,60 @@ def test_pressure_restarts_the_largest_unit_and_not_the_gateway(box: Box) -> Non
                for t in tagged), tagged
 
 
+#: A sleep that never waits. It logs the call, and it swaps in the second
+#: reading of /proc/meminfo when the test gives one.
+STUB_SLEEP_SWAP = r"""#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$STUB_LOG.sleep"
+[ -n "${STUB_MEMINFO_AFTER:-}" ] && cp "$STUB_MEMINFO_AFTER" "$WATCHDOG_MEMINFO"
+exit 0
+"""
+
+
+def _second_reading(box: Box, env: dict[str, str], avail_pct: int) -> dict[str, str]:
+    """The meminfo that the watchdog reads after its wait (task 6076)."""
+    box.stub("sleep", STUB_SLEEP_SWAP)
+    after = box.tmp / "meminfo_after"
+    after.write_text(f"MemTotal:       {TOTAL_KB} kB\nMemFree:          1000 kB\n"
+                     f"MemAvailable:   {TOTAL_KB * avail_pct // 100} kB\n",
+                     encoding="utf-8", newline="\n")
+    return dict(env, STUB_MEMINFO_AFTER=after.as_posix())
+
+
+@needs_bash
+def test_one_low_reading_alerts_but_does_not_restart(box: Box) -> None:
+    """Task 6076. Two scans can make a short dip. The second reading is fine."""
+    env = _second_reading(box, _mem_box(box, avail_pct=4, mem=INCIDENT), avail_pct=30)
+    r, lines = _watchdog(box, **env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert _restarts(box) == [], box.calls("systemctl")
+    assert any("PRESSURE memory available 4%" in ln for ln in lines), lines
+    assert any("memory pressure was short" in ln for ln in lines), lines
+    assert box.calls("sleep") == ["35"], box.calls("sleep")
+    assert any(t.startswith("-t acb-mem-alert") and "PRESSURE" in t
+               for t in box.calls("logger")), box.calls("logger")
+
+
+@needs_bash
+def test_two_low_readings_restart_the_largest_unit(box: Box) -> None:
+    """Task 6076. Both readings are under the floor, so the restart runs."""
+    env = _second_reading(box, _mem_box(box, avail_pct=4, mem=INCIDENT), avail_pct=5)
+    r, lines = _watchdog(box, **env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert _restarts(box) == ["restart acb-customer-console.service"], box.calls("systemctl")
+    assert box.calls("sleep")[0] == "35", box.calls("sleep")
+
+
+def test_the_recheck_wait_fits_the_unit_and_the_timer() -> None:
+    """Task 6076. The wait is past the 28 s OCR read, and under the unit and timer."""
+    src = WATCHDOG.read_text(encoding="utf-8")
+    assert 'WATCHDOG_MEM_RECHECK_SECONDS:-35' in src
+    root = WATCHDOG.parent
+    service = (root / "acb-health-watchdog.service").read_text(encoding="utf-8")
+    timer = (root / "acb-health-watchdog.timer").read_text(encoding="utf-8")
+    assert "TimeoutStartSec=600" in service
+    assert "OnUnitActiveSec=10min" in timer
+
+
 @needs_bash
 def test_a_unit_over_60_percent_raises_the_alert_with_the_fixed_tag(box: Box) -> None:
     """Acceptance 5. The alert is a log line, never a restart: here the box
