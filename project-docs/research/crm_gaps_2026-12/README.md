@@ -1,158 +1,180 @@
-# CRM gaps, 2026-12-11
+# CRM gaps, 2026-12-11 (refreshed at 2026-12-12 03:18 IST)
 
 This file is a research record (see `../README.md`). It owns no work and no status. Metorite holds the state (D118). `specs/crm_complete.md` and `specs/crm_conversational.md` own the scope.
 
-**The answer.** The three plans make 123 promises. 30 promises are live. 14 are built and switched off, 12 are in review, 59 are not started and 8 wait for the owner.
+**The answer.** The three plans now hold 127 promises. Of these, 32 are live on main and 38 are on main and dark. 5 are in an open pull request and 4 are in build. 39 are still open and 9 wait for the owner.
 
-The CRM plan alone has 64 promises (4 needs the owner, 35 not started, 9 live, 9 in review, 7 built but switched off). The web forms plan has 47 (1 needs the owner, 21 live, 17 not started, 5 built but switched off, 3 in review). The brand plan has 12 (2 built but switched off, 7 not started, 3 needs the owner). The imported org has no true history. The funnel and the win rate stay wrong until the owner runs three acts.
+The first version counted 123 promises. The split of rungs 5 to 10 into slices added four rows.
 
-Date and base: `origin/main` at `a7d4345dd6`, 2026-12-11 07:00 UTC. Production served `fa0e23298d` at that time (`/version`). A row marked "ships at the next release" is on main and not yet on production. A pull request can merge after this date. Read each row with its pull request page.
+The CRM plan has 68 promises (11 live, 25 dark, 4 in an open PR, 4 in build, 19 open, 5 owner). The web forms plan has 47 (21 live, 10 dark, 1 in an open PR, 14 open, 1 owner). The brand plan has 12 (3 dark, 6 open, 3 owner). 
 
-The word "live" means that a member can use it on main without a flag, or that the flag is on by a recorded decision. The word "switched off" means that the code is on main and a flag is off. I did not read the production flags today. See "Not checked".
+The imported org has no true history yet. The funnel and the win rate stay wrong until the owner runs three acts.
+
+Base: `origin/main` at `fa568efab5`.
+
+The first version of this page read `a7d4345dd6` at 07:00 UTC on 2026-12-11. Since then, main took #4386 (batch 4), #4444 (batch 5) and #4451 (batch 6). Three pull requests are open: #4466, #4480 and #4483.
+
+This refresh read the code paths and the log of main. It did not read the board.
+
+The state words are these.
+
+"Live" means a member can use it on main with no flag, or the flag is on by a recorded decision. "Dark" means the code is on main and a flag is off. "Open PR" means a pull request holds it and it is not merged. "In build" means a branch exists and no pull request is open. "Open" means no code and no pull request. "Owner" means the owner must decide or act first.
+
+I did not read the production flags. See "Not checked".
+
+## Production
+
+Production serves `606b698590`. The release run applied it at 12:33 UTC on 2026-12-11. The 13:30 and 21:30 UTC release runs did not start. Nothing that merged after `606b698590` is live. That covers #4386, #4444 and #4451 if they merged after it. I did not find the cause, and I do not guess one.
+
+A "live" row below means live on main. Read it as "ships at the next release that runs", unless the row says that production has it.
 
 ## 1. The full CRM plan
 
-Source: `../crm_full_plan_2026-12/index.html`. Rungs 2 to 4 are cut into slices. Rungs 5 to 10 are one line each in the plan, so each line here is one promise of that line.
+Source: `../crm_full_plan_2026-12/index.html`. Rungs 2 to 4 are cut into slices. Rungs 5 to 10 now have slices in `specs/crm_complete.md` (#4455).
 
-| Promise (what a person gets) | State | Task or PR | Question for the owner |
+| Promise (what a person gets) | State | Task or PR | Next slice and question for the owner |
 |---|---|---|---|
-| A true win rate, because imported deals get a close date | needs the owner | WS-26f f4, code on main | Apply the close-date fix for the imported org, after its dry run? |
-| A funnel that narrows, built from Zoho stage history. A converted lead opens its deal | not started | task 5884 (no route on main) | Q10 is answered (the team works in Metorite). Give the date when the Zoho account ends, because the read must run before it |
-| The imported CRM reads clean: no system fields, one name for a person, muted "No next step" | live | #4340 (task 6054) | |
-| The Zoho switch for the mirror org that stays on Zoho | needs the owner | tasks 806, 803 | Run the switch for that org? |
-| A website lead keeps its source at the top of its card, and the deal keeps it | in review | #4392 (task 6055), flag `CRM_TOUCH_ORGS`, migration 705 | |
-| Source as a filter and a group, by meaning ("Website" and "WebSite Visit" count as one) | in review | #4360 (task 6056), flag `CRM_VALUE_GROUPS_ORGS`, migration 703 | |
+| A true win rate, because imported deals get a close date | owner | WS-26f f4, code on main | Apply the close-date fix for the imported org, after its dry run? |
+| A funnel that narrows, built from Zoho stage history. A converted lead opens its deal | dark | #4386 (task 5884, `zoho_history.py`) | Give the date when the Zoho account ends. The read must run before it. The run is an owner act |
+| The imported CRM reads clean | live | #4340 (task 6054) | |
+| The Zoho switch for the mirror org that stays on Zoho | owner | tasks 806, 803 | Run the switch for that org? |
+| A website lead keeps its source at the top of its card | dark | #4386 (task 6055), `CRM_TOUCH_ORGS`, migration 714 | Flip after the owner looks |
+| Source as a filter and a group, by meaning | dark | #4386 and #4444 (task 6056), `CRM_VALUE_GROUPS_ORGS`, migration 713 | An admin approves the groups. It spends decide-tier credits |
 | The Results tab counts answers by source tag | live | #4224 (task 5012) | |
 | "Connect a website": install steps and a "Connected" mark | live | #4295 (task 5015) | |
-| The bell names a form row and a waiting-mail row correctly | not started | task 5567 (labels still read "New from a form" in `feed.ts` and `myDay.ts`) | |
-| The one-line script loads from the public forms address | live | #3739 (task 4938). `embed.js` answers 200 on 2026-12-11 | |
-| A visitor post is accepted by the forms host | needs the owner | task 4938 | Is `GATEWAY_SESSION_SECRET` a real value on the box? With the default, no post is accepted. I did not post a form to test it |
-| Web forms, the public door and the thank-you mail on for every org | live | D266. Not read on the box today | |
-| An optional captcha on a form | not started | no task | |
-| Captures of dark mode, compact density, a mirror org and the form screens | not started | slice 2e, no task | |
+| The bell names a form row and a waiting-mail row correctly | open | task 5567. `feed.ts` and `myDay.ts` still hold "New from a form" | Slice 2d |
+| The one-line script loads from the public forms address | live | #3739 (task 4938) | |
+| A visitor post is accepted by the forms host | owner | task 4938 | Is `GATEWAY_SESSION_SECRET` a real value on the box? I did not post a form |
+| Web forms, the public door and the thank-you mail on for every org | live | D266. Not read on the box | |
+| An optional captcha on a form | open | no task | |
+| Captures of dark mode, compact density, a mirror org and the form screens | open | slice 2e, no task | |
 | Won and Lost stages at the end of the board, and a setup check for look-alike stages | live | #4348 (task 6057). The board option is off by default | Make "Won and Lost at the end" the default for every board? |
-| Colour follows the kind of a stage (open, won, lost) | live | #4340 | |
-| The chat edits the stages of one pipeline | not started | task 4102. `crm_edit_status` has no pipeline argument | |
-| A stage editor for each pipeline | not started | task 2042. `PipelineSettings.tsx` still says "a later release" | |
-| An admin creates a lead pipeline or a deal pipeline and points a form at it | live | #1934, #4224, flag `CRM_PIPELINES_ORGS` | |
-| A lead pipeline feeds a deal pipeline, Convert uses it, the Leads board picks a pipeline | in review | #4382 (task 2045). It is visible with no new flag | Approve the captures before the merge (STATE.md, 07:32) |
-| Move a deal to another pipeline | needs the owner | task 2043 | Which change-history rule applies to a move between pipelines? |
-| Reports and forecast for each pipeline | in review | #4357 (task 2046). CI is green | |
-| The CRM Home: forecast and overview as the first screen | built but switched off | #3698, #3758, flag `APP_HOME_ORGS` | Flip it for each org that has it off. The home box cannot reach production |
-| The journey log: stage id, pipeline id, a row on create | built but switched off | #4354 (task 6058), flag `CRM_JOURNEY_LOG_ORGS`. Ships at the next release | |
-| One entry row for each record that exists, dated by its true date | not started | slice 4a-b. No route on main | Say "Run the journey backfill for the imported org" after the dry run |
-| Five CRM events for workflows: lead made, deal made, stage changed, won, lost | built but switched off | #4376 (task 6060), flag `CORE_EVENTS_ORGS`. Ships at the next release | Check `WORKFLOW_UNATTENDED_ORGS` first. D266.3 lists 16 ids, and `*` does not work for it |
-| The funnel route: chains of pipelines, steps, drop-off records | in review | #4361 (task 6059), flag `CRM_FUNNEL_ORGS` | |
-| The Funnel screen with the drop-off list | in review | #4386 (task 6059), stacked on #4361 | |
-| The conversion strip between board lanes | in review | #4386 | |
-| The chat answers "where do website leads drop off?" with the same numbers | in review | #4386 (tool `crm_funnel`) | |
-| A journey strip on each record | not started | rung 5, no task | |
-| A flow chart: source to lead outcome to deal outcome | not started | rung 5. No Sankey kind in the chart code | |
-| Cumulative flow and cohorts | not started | rung 5 | |
-| Source to revenue | not started | rung 5 | |
-| Saved funnels pinned to the CRM Home | not started | rung 5 | |
-| The chat's scripts read CRM rows | not started | rung 5. No CRM operation is on the door | |
-| Import CSV and Excel with a field map and duplicates | not started | task 2735, CRX-2. The only CSV import on main is in Studio | |
-| Find duplicates and merge them | not started | rung 6 | |
-| Bulk edit: owner, stage, tag | not started | rung 6 | |
-| A recycle bin | not started | rung 6 | |
-| Tags and segments | not started | rung 6 | |
-| Erase a person (DPDP) and delete one submission | in review | #4259 (task 5017) | |
-| A first-run path for a new org: add a form, add a pipeline, import a file | not started | rung 6 | |
-| Funnels and journey over a Zoho or Salesforce copy, with history | not started | rung 7 | |
-| A mirror org gets forms: the lead is written to Zoho or Salesforce | not started | rung 7. The source seam has no write operation | |
-| Reps see the Salesforce copy | not started | rung 7 (MIR-Q6) | |
-| The Salesforce copy, admin only | built but switched off | flag `SALESFORCE_MIRROR_ORGS` | |
-| HubSpot and Pipedrive adapters | not started | rung 7 and later | |
-| A workflow step that creates a lead, moves a stage or adds a follow-up | not started | rung 8 (CRM-M14) | |
-| The CRM through the MCP door and Studio charts over CRM data | not started | rung 8 | |
-| A Studio app adds a tab to a deal | not started | rung 8 | |
-| Follow-ups in Tasks and meetings from Calendar | not started | task 663 | |
-| A workflow step "send to a web address" on a CRM event | not started | rung 8 | |
-| A company makes its own CRM module, with list, record and settings screens | built but switched off | #4329, #4352, flag `CRM_MODULES_ORGS` | Look at it, then flip |
-| The Explore builder, dashboard tiles, targets, forecast categories, stage-exit rules | not started | rung 9, task 2593. Nothing of these on main | |
-| Scheduled reports | not started | rung 9 | |
-| Campaigns, lead score, assignment rules | not started | rung 10 (M8) | |
-| Stuck-deal cards and sales nudges | not started | rung 10 (M7) | |
-| Products on a catalog | built but switched off | flag `CRM_PRODUCTS_ORGS` | |
-| Quotes with an accept link, GST invoice, payment link | not started | rung 10. No quote table on main | |
-| A lead from a new mail sender | built but switched off | flag `CRM_AUTO_LEAD` | |
-| Scopes: mine, my team, everyone | not started | rung 10 (M6) | |
-| WhatsApp, email templates, calls and renewal quotes on the record | not started | rung 10 | |
+| Colour follows the kind of a stage | live | #4340 | |
+| The chat edits the stages of one pipeline | open | task 4102. I found no pipeline argument on `crm_edit_status` | Slice 3c |
+| A stage editor for each pipeline | dark | #4386 (task 2042), `CRM_STAGE_EDIT_ORGS` | `PipelineSettings.tsx` still shows "later release" text when the flag is off |
+| An admin creates a lead pipeline or a deal pipeline and points a form at it | live | #1934, #4224, `CRM_PIPELINES_ORGS` | |
+| A lead pipeline feeds a deal pipeline, Convert uses it, the Leads board picks a pipeline | live | #4382 (task 2045). Visible with no new flag | |
+| Move a deal to another pipeline | owner | task 2043 | Which change-history rule applies to a move between pipelines? |
+| Reports and forecast for each pipeline | live | #4386 (task 2046). The reports are not dark | |
+| The CRM Home: forecast and overview as the first screen | dark | #3698, #3758, `APP_HOME_ORGS` | Flip for each org that has it off. The home box cannot reach production |
+| The journey log: stage id, pipeline id, a row on create | dark | #4354 (task 6058), `CRM_JOURNEY_LOG_ORGS`, migration 701 | |
+| One entry row for each record that exists, dated by its true date | dark | #4386 (`journey_backfill.py`) | The run on the imported org is an owner act, after the dry run |
+| Five CRM events for workflows | dark | #4376 (task 6060), `CORE_EVENTS_ORGS` | Check `WORKFLOW_UNATTENDED_ORGS` first. D266.3 lists 16 ids, and `*` does not work for it |
+| The funnel route: chains of pipelines, steps, drop-off records | dark | #4386 (task 6059), `CRM_FUNNEL_ORGS` | |
+| The Funnel screen with the drop-off list | dark | #4386 and #4451 (slice 4d) | |
+| The conversion strip between board lanes | dark | #4451 (slice 4e) | |
+| The chat answers "where do website leads drop off?" | dark | #4451 (slice 4f, tool `crm_funnel`) | |
+| A journey strip on each record | dark | #4386 (task 6105), `CRM_JOURNEY_STRIP_ORGS` | |
+| Time in stage | dark | #4444 (task 6112), `CRM_STAGE_TIME_ORGS` | |
+| A flow chart: source to lead outcome to deal outcome, and cumulative flow | dark | #4444 (task 6113), `CRM_FLOW_ORGS` | |
+| Cohorts and source to revenue | dark | #4444 (task 6126), `CRM_COHORTS_ORGS` | Money care: a reviewer reads the revenue sums |
+| Saved funnels pinned to the CRM Home | dark | #4444 (slice 5e), `CRM_SAVED_FUNNELS_ORGS`, migration 717 | |
+| The chat's scripts read CRM rows | dark | #4444 (slice 5f), `metorite_door.py` reads | |
+| Import CSV and Excel with a field map and duplicates | dark | #4444 (task 6107), `CRM_IMPORT_ORGS`, migration 716 | |
+| Find duplicates and merge them | open PR | #4480 (slice 6b), migration 729 | |
+| Bulk edit: owner, stage, tag | dark | #4451 (task 6130), `CRM_BULK_EDIT_ORGS`, migration 726 | The tag part waits for #4480 |
+| A recycle bin | dark | #4451 (task 6114), `CRM_RECYCLE_BIN_ORGS`, migration 727 | |
+| Tags and segments | open PR | #4480 (slice 6e), migration 728 | |
+| Erase a person (DPDP) and delete one submission | open | task 5017. #4259 is not in the log of main | Find why #4259 is not on main |
+| A first-run path for a new org | open | rung 6 | |
+| Funnels and journey over a Zoho or Salesforce copy, with history | open PR | #4483 (slice 7a, task 6145). 7b is open | 7b needs 7a |
+| A mirror org gets forms: the lead is written to Zoho or Salesforce | open | slice 7c | Consent and the first real write are owner acts |
+| Reps see the Salesforce copy | owner | slice 7e (MIR-Q6) | The rule is an owner decision |
+| The Salesforce copy on the CRM boards | open | slice 7d (task 4711) | |
+| The Salesforce copy, admin only | dark | `SALESFORCE_MIRROR_ORGS` | |
+| HubSpot and Pipedrive adapters | open | later than rung 7 | |
+| A task names its customer | open PR | #4466 (slice 8a, task 6141), migration 730 | |
+| Follow-ups in Tasks | open | slice 8b (task 663). It waits for 8a | |
+| Meetings from Calendar on the record | in build | slice 8c, branch `crm-meetings` | |
+| A workflow step that creates a lead, moves a stage or adds a follow-up | open | slice 8d (CRM-M14) | |
+| Studio charts over CRM data, and a Studio app tab on a deal | open | slice 8e, 8f, 8g | |
+| A workflow step "send to a web address" on a CRM event | open | rung 8 | |
+| A company makes its own CRM module, with list, record and settings screens | dark | #4329, #4352, `CRM_MODULES_ORGS` | Look at it, then flip |
+| The Explore builder | in build | slice 9a, a session on the owner's laptop | |
+| Targets | in build | slice 9c (task 2593), same session | |
+| Stage-exit rules on the screen | in build | slice 9d, same session | |
+| Your number on the CRM Home | open | slice 9b. It waits for 9a | |
+| Forecast categories and a report each Monday | open | slice 9e and later | |
+| Campaigns, scopes | open | slice 10i (M8, M6) | |
+| Stuck-deal cards, lead score, assignment rules | open | slices 10a, 10b, 10c | |
+| Products on a catalog | dark | `CRM_PRODUCTS_ORGS` | A decision on price books and quotes |
+| Prices on products, quotes with an accept link, GST invoice, payment link | open | slices 10f, 10g, 10h. No quote table on main | 10h is an owner slice |
+| A lead from a new mail sender | dark | `CRM_AUTO_LEAD` | |
+| The customer card, WhatsApp, email templates, calls and renewal quotes on the record | open | slices 10d, 10e | |
 | The three CRM forecasts, the leaderboard and the win/loss report on each screen | live | built before 2026-12-09 | |
 
 ## 2. The web forms plan
 
 Source: `../web_forms_2026-12/index.html`, and `specs/crm_conversational.md` CRM-M10.
 
-| Promise (what a person gets) | State | Task or PR | Question for the owner |
+| Promise (what a person gets) | State | Task or PR | Next slice and question for the owner |
 |---|---|---|---|
-| Step 0: a form opens on its public address and sends a lead | needs the owner | #3739, task 4938 | See the question on `GATEWAY_SESSION_SECRET` in section 1 |
+| Step 0: a form opens on its public address and sends a lead | owner | #3739, task 4938 | See `GATEWAY_SESSION_SECRET` in section 1 |
 | Make a form in the CRM: pick questions, set the owner, publish | live | #3571 and later | |
-| Your colours, logo, headline and button words, with five looks and two columns | live | #4238 (task 5891) | |
-| The builder no longer says "Only you see this name" when the headline shows | live | `FormEditor.tsx` (`NAME_HIDDEN`) | |
+| Your colours, logo, headline and button words, five looks, two columns | live | #4238 (task 5891) | |
+| The builder no longer says "Only you see this name" when the headline shows | live | `FormEditor.tsx` | |
 | A lead pipeline picker in the builder | live | #4224 | |
-| Website steps for WordPress, Wix, Shopify and more, with "Connected" turning green | live | #4224, #4295 | |
+| Website steps for WordPress, Wix, Shopify and more | live | #4224, #4295 | |
 | A list of answers, with counts for each source tag | live | #4224 | |
-| The thank-you mail screen | live | #4234 (task 5351). A mail needs the mailbox owner for each form | |
-| Build a form by talking to Mira. A draft needs no approval, going live asks | live | #4256 (task 5905) | |
+| The thank-you mail screen | live | #4234 (task 5351) | A mail needs the mailbox owner for each form |
+| Build a form by talking to Mira | live | #4256 (task 5905) | |
 | A test answer shows where it would go, and keeps nothing | live | #4056 | |
-| Read the logo, colours and font from your website once, and keep them as the brand | not started | task 3043 (brand kit, spec only) | |
+| Read the logo, colours and font from your website once | open | task 3043 (brand kit, spec only) | |
 | Any pipeline for a lead or deal form, by product | live | #4272 (tasks 5894, 5895) | |
-| One form feeds several pipelines, by the answer to one question | live | #4272 (`form_routing.py`) | |
-| Your own module is a destination for a form | built but switched off | #4336 (task 5896), flag `CRM_MODULES_ORGS` | |
-| "New module" made from the questions of a form | built but switched off | #4365 (task 5897), flag `CRM_MODULES_ORGS`. Ships at the next release | |
-| A live form can send new answers to a new place, old answers stay | live | #4272 (`TARGET_KEYS` takes the change) | |
-| A deleted pipeline: the answer lands in the default place, marked "Needs a fix", with a task | live | #4272, `form_lead.py` | |
-| A person is one person: the same contact for the event, the quote and the sale | live | dedupe by email, then phone | |
-| The start box: one sentence or a template, and four steps | in review | #4393 (task 6089), flag `CRM_FORM_STUDIO_ORGS` | |
-| Duplicate a form, and "closes on" a date | in review | #4393 (the `closes_at` column is on main) | |
-| Click a part of the real page to edit it | not started | WF-3b, task 5899 | |
-| A sixth look (picture) and the layouts: one line, one question at a time | not started | WF-3e, task 5899 | |
-| Popup button and side tab | not started | WF-3e, second pull request | |
-| More questions: choose many, rating, a hidden value from the link | not started | WF-3d, task 5899 | |
-| "Show a question only if ..." | not started | WF-3d | |
-| A question that takes a file from the visitor | not started | WF-3f, task 5899 | Which file types, which size, how long to keep, who reads them? |
-| Edits of a live form wait as a draft until "Update" | not started | WF-3c, tasks 5899, 5671 | May the chat save to the draft with no card? Default: yes for free keys |
-| A history with "Go back to this version" | not started | WF-3c. The server writes history rows (#4231). The History tab is task 5671 | |
+| One form feeds several pipelines, by the answer to one question | live | #4272 | |
+| Your own module is a destination for a form | dark | #4336 (task 5896), `CRM_MODULES_ORGS` | |
+| "New module" made from the questions of a form | dark | #4365 (task 5897), `CRM_MODULES_ORGS` | |
+| A live form can send new answers to a new place, old answers stay | live | #4272 | |
+| A deleted pipeline: the answer lands in the default place, marked "Needs a fix" | live | #4272 | |
+| A person is one person across forms | live | dedupe by email, then phone | |
+| The start box: one sentence or a template, and four steps | dark | #4386 (task 6089), `CRM_FORM_STUDIO_ORGS` | The owner sees the captures first (D218) |
+| Duplicate a form, and "closes on" a date | dark | #4386 (task 6089) | |
+| Click a part of the real page to edit it | open | WF-3b, task 5899 | |
+| A sixth look (picture) and the layouts: one line, one question at a time | open | WF-3e, task 5899. I did not verify branch `crm-form-layouts` | |
+| Popup button and side tab | open PR | #4480 (WF-3e, second pull request) | |
+| More questions: choose many, rating, a hidden value from the link | open | WF-3d, task 5899 | |
+| "Show a question only if ..." | open | WF-3d | |
+| A question that takes a file from the visitor | open | WF-3f, task 5899 | Which file types, which size, how long to keep, who reads them? |
+| Edits of a live form wait as a draft until "Update" | dark | #4386 (WF-3c), `CRM_FORM_DRAFT_ORGS` | May the chat save to the draft with no card? Default: yes for free keys |
+| A history with "Go back to this version" | dark | #4386 (`form_versions.py`) and #4451 (History panel) | |
 | A second editor is told before anything is overwritten | live | `NewerVersionNotice.tsx` | |
 | Pause, resume and close a form | live | `forms.py` | |
-| A form made in the chat draws as a picture in the chat | not started | WF-6b, task 5906. A builder works on it, nothing is pushed | |
-| A landing page made from the chat | built but switched off | #4327 (task 5900), flag `CRM_FORM_LANDING_ORGS` | |
-| Edit a landing page by hand | built but switched off | #4338 | |
-| Pictures on a landing page | built but switched off | #4353 (migration 702). Ships at the next release | |
+| A form made in the chat draws as a picture in the chat | open | WF-6b, task 5906 | |
+| A landing page made from the chat | dark | #4327 (task 5900), `CRM_FORM_LANDING_ORGS` | |
+| Edit a landing page by hand | dark | #4338 | |
+| Pictures on a landing page | dark | #4353 (migration 702) | |
 | An operator takes one public form down | live | #4363 | |
-| A first landing page from a brochure or a web page, by AI | not started | task 5900, later part. I found no code for it | |
-| A readable address for a landing page, and an address of your own | not started | "Later" in the plan | |
+| A first landing page from a brochure or a web page, by AI | open | task 5900, later part. No code found | |
+| A readable address for a landing page, and an address of your own | open | "Later" in the plan | |
 | Results: sent, for each source | live | #4224 | |
-| Results: how many answers became deals | in review | #4394 (task 6091), flag `CRM_FORM_RESULTS_ORGS` | |
-| Results: saw the page, started the form | not started | WF-5b, task 5901 | Is a count with no person allowed? May the page send "started"? If not, ship "saw" only |
-| "118 people stopped at the phone number. Make it optional?" | not started | not in a slice | |
-| One view from the first visit to the paid invoice | not started | joins rung 4 and the funnel | |
+| Results: how many answers became deals | dark | #4386 (task 6091), `CRM_FORM_RESULTS_ORGS` | |
+| Results: saw the page, started the form | open | WF-5b, task 5901 | Is a count with no person allowed? May the page send "started"? If not, ship "saw" only |
+| "118 people stopped at the phone number. Make it optional?" | open | not in a slice | |
+| One view from the first visit to the paid invoice | open | joins rung 4 and the funnel | |
 | Script, iframe, link and QR code | live | #3776 | |
 | Spam dropped, one record for a double send, a retry that never sends twice | live | #4013, #4019, #4161 | |
-| A public post waits at most 1 second for a row lock | live | #4387. Ships at the next release | |
-| Keep your own form, one line sends a copy | not started | "Later" in the plan | |
-| A tablet mode that clears after each visitor, booking, tickets, more languages | not started | "Later" in the plan | |
+| A public post waits at most 1 second for a row lock | live | #4387 | |
+| Keep your own form, one line sends a copy | open | "Later" in the plan | |
+| A tablet mode, booking, tickets, more languages | open | "Later" in the plan | |
 
 ## 3. The brand and proposals plan
 
-Source: `../brand_and_proposals_2026-12/index.html`. A plan only. I checked the code for each step, and the board was not read.
+Source: `../brand_and_proposals_2026-12/index.html`. A plan only. I checked the code for each step, and I did not read the board. The 2026-12-11 state holds, except that the library page AM-2a (task 6146) merged as #4470, dark.
 
-| Promise (what a person gets) | State | Task or PR | Question for the owner |
+| Promise (what a person gets) | State | Task or PR | Next slice and question for the owner |
 |---|---|---|---|
-| A deleted chat keeps its files | built but switched off | #4331 (task 6041), flag `ARTIFACT_REGISTRY_ENABLED`, migration 694 | The handover says this flag stays off for now |
-| The Artifacts list shows documents, with search and filing | not started | tasks 206, 5762 | |
-| One document editor beside the chat | not started | step 2 | |
-| A Brand page, filled in from your website and a few files | not started | tasks 3041, 3043, 3044 | |
-| Prices and pictures on products | built but switched off | flag `CRM_PRODUCTS_ORGS` | |
-| A quote on a deal with GST, a number and versions, sent from your mailbox | not started | step 4. No quote table on main | |
-| A proposal written from the mail and notes of one deal | not started | tasks 3042, 2725 | |
-| A real PowerPoint or Word file in your own template | not started | task 3045 | |
-| A customer page with an Accept button | not started | step 7 | Approve a new public page first |
-| Keep older versions of a document (storage cost) | needs the owner | `artifact_management.md` section 13 Q6 | Keep the last five of each, and every version that was sent? |
-| Rename Artifacts to Documents | needs the owner | plan page | Rename it? |
-| Where the prices, brochures and old quotations are today | needs the owner | plan page | Is it a books system, a spreadsheet, a drive or sent mail? |
+| A deleted chat keeps its files | dark | #4331 (task 6041), `ARTIFACT_REGISTRY_ENABLED`, migration 694 | The handover says this flag stays off for now |
+| The Artifacts list shows documents, with search and filing | dark | #4470 (AM-2a, task 6146), library page. Tasks 206, 5762 stay open | |
+| One document editor beside the chat | open | step 2 | |
+| A Brand page, filled in from your website and a few files | open | tasks 3041, 3043, 3044 | |
+| Prices and pictures on products | dark | `CRM_PRODUCTS_ORGS` | |
+| A quote on a deal with GST, a number and versions | open | step 4. No quote table on main | |
+| A proposal written from the mail and notes of one deal | open | tasks 3042, 2725 | |
+| A real PowerPoint or Word file in your own template | open | task 3045 | |
+| A customer page with an Accept button | open | step 7 | Approve a new public page first |
+| Keep older versions of a document (storage cost) | owner | `artifact_management.md` section 13 Q6 | Keep the last five of each, and every version that was sent? |
+| Rename Artifacts to Documents | owner | plan page | Rename it? |
+| Where the prices, brochures and old quotations are today | owner | plan page | Is it a books system, a spreadsheet, a drive or sent mail? |
 
 ## What the owner decides
 
@@ -160,13 +182,13 @@ Each flag ships OFF. A flip needs a dated line in `.claude/OWNER_GRANTS.md`. Tha
 
 | Switch | What it shows | What it needs first |
 |---|---|---|
-| `CRM_TOUCH_ORGS` | Source and first touch at the top of a lead and a deal | #4392 merged, migration 705 applied, #4382 merged (it is stacked) |
-| `CRM_VALUE_GROUPS_ORGS` | Groups of look-alike lead sources, in filters, reports and the chat | #4360 merged, migration 703 applied, an admin to approve the groups. It spends decide-tier credits |
+| `CRM_TOUCH_ORGS` | Source and first touch at the top of a lead and a deal | #4386 on production, migration 714 applied |
+| `CRM_VALUE_GROUPS_ORGS` | Groups of look-alike lead sources, in filters, reports and the chat | #4386 on production, migration 713 applied, an admin to approve the groups. It spends decide-tier credits |
 | `CRM_JOURNEY_LOG_ORGS` | Nothing to see. It writes the entry and move rows | The release serves everywhere (spec rule), so an old gateway never meets the new rows |
-| `CRM_FUNNEL_ORGS` | The Funnel screen, the board strip and the chat tool | #4361 and #4386 merged. The journey log on. The backfill run (owner act). The Zoho history read (task 5884) for a true funnel in the imported org |
-| `CORE_EVENTS_ORGS` and `WORKFLOW_UNATTENDED_ORGS` | Workflows that start on a CRM event | #4376 on production. `STATE.md` says no stored workflow listens to the five events yet |
-| `CRM_FORM_STUDIO_ORGS` | The start box, templates, duplicate and "closes on" | #4393 merged. The owner sees the captures first (D218) |
-| `CRM_FORM_RESULTS_ORGS` | Answers that became deals, for each source | #4394 merged |
+| `CRM_FUNNEL_ORGS` | The Funnel screen, the board strip and the chat tool | #4386 and #4451 on production. The journey log on. The backfill run (owner act). The Zoho history read (task 5884) for a true funnel in the imported org |
+| `CORE_EVENTS_ORGS` and `WORKFLOW_UNATTENDED_ORGS` | Workflows that start on a CRM event | #4376 on production (it is on main, and production serves `606b698590`). `STATE.md` says no stored workflow listens to the five events yet |
+| `CRM_FORM_STUDIO_ORGS` | The start box, templates, duplicate and "closes on" | #4386 on production. The owner sees the captures first (D218) |
+| `CRM_FORM_RESULTS_ORGS` | Answers that became deals, for each source | #4386 on production |
 | `CRM_FORM_LANDING_ORGS` | Landing pages made in the chat, edited by hand, with pictures | The release with migration 702 served. The owner looks at a page first |
 | `CRM_MODULES_ORGS` | Your own CRM modules, and "New module" from a form | #4365 on production. The owner looks first (HANDOVER.md) |
 | `APP_HOME_ORGS` | The CRM Home as the first screen | A session on a machine that reaches production |
@@ -186,33 +208,33 @@ Owner acts that are not flags:
 
 ## The ten biggest gaps, in order of value to a sales team
 
-1. The imported org has no true history. The close-date fix is an owner act. The Zoho history read and the backfill are not built.
-2. No lead has a source on its card, and the chat cannot count website leads. #4392 and #4360 fix this, and both are still in review.
-3. The funnel and the drop-off list are not on main. #4361 and #4386 are in review, and the journey log is dark.
-4. A converted lead does not land in the deal pipeline it feeds. #4382 is in review, and the owner must approve the captures.
-5. Forms are on for every org, but a person cannot make one in two minutes. #4393 (start box) is in review. Edits that wait for "Update" are not started.
-6. No way to bring data in or clean it: no import, merge, bulk edit, recycle bin or tags.
-7. No view of what works for a form beyond "sent". "Became deals" is in review, and "saw" and "started" wait for the owner.
-8. A mirror org gets none of this. No history read, no push of a form lead, and the Salesforce copy is admin only.
+1. The imported org has no true history. The close-date fix is an owner act. The Zoho history read and the backfill are on main and dark. The owner runs them.
+2. Production does not serve main. The release runs of 13:30 and 21:30 UTC did not start. Every row marked "dark" or "live" above waits for a release.
+3. The funnel, the drop-off list, the journey strip, the flow chart and the cohorts are on main and dark. Each needs a flag flip and the owner's look at the captures.
+4. A person can import a file, bulk edit and use a recycle bin on main, dark. Merge of duplicates and tags wait in #4480.
+5. Forms: the start box, the draft until "Update" and the history are on main and dark. Click-to-edit, more questions, the file question and "saw and started" are open.
+6. A mirror org gets none of this. #4483 (7a) keeps the moves. Funnel for a mirror (7b), the form lead write (7c) and the Salesforce boards (7d) are open.
+7. A task names its customer in #4466 (8a). Follow-ups (8b) and workflow steps (8d) are open. Meetings (8c) are in build.
+8. Numbers you shape: Explore, targets and stage rules are in build on the owner's laptop. The CRM Home tile (9b) and the Monday report (9e) are open.
 9. No quote. Products are dark, and no quote table exists.
-10. No campaign, score, assignment rule, target or stuck-deal nudge, and a workflow cannot write a CRM record.
+10. No campaign, score, assignment rule or stuck-deal nudge, and a workflow cannot write a CRM record.
 
 ## Where the spec and the code disagree
 
-- `crm_complete.md` says 1c, 3a, 3b and 4b are "BUILT, awaiting merge". All four are merged (#4340, #4348, #4376). The spec text is stale.
-- `crm_complete.md` section 5, point 2c, says tasks 5012 and 5015 are "in review". Both are merged (#4224, #4295).
-- `crm_complete.md` 4b lists the five events as workflow triggers. `STATE.md` (05:50) says no stored workflow can listen to them yet. `workflows/catalog.py` and `triggers.py` do list the topics. I did not run a workflow to settle it.
-- `crm_complete.md` 4a-b names a "backfill route". `pipeline.py` has the origin `backfill_current`, and no route writes it.
+- The slice headers of `crm_complete.md` on main are stale. Slices 5b to 5f, 6a, 6c and 6d still say "BUILT, awaiting merge". #4444 and #4451 merged them. Slice 3a says "BUILT" and #4348 merged it. Slices 3d, 3g, 4a and 4a-b need a "MERGED" line too.
+- `crm_complete.md` 4b lists the five events as workflow triggers. `STATE.md` (05:50 on 2026-12-11) said no stored workflow can listen to them yet. I did not run a workflow to settle it.
+- `crm_complete.md` 4a-b names a "backfill route". `journey_backfill.py` is on main now. I did not run it.
+- `PipelineSettings.tsx` keeps the "later release" text for an org off `CRM_STAGE_EDIT_ORGS`. The text is right for that case.
+- #4259 (erase a person) is not in the log of main. The earlier page called it "in review". It may be closed or still open. I did not read it.
 - The plan page says the forms flags are off. D266 says `*`. The spec section 10 already notes this.
-- `evals/one_assistant_measure/prod_flags.json` is dated 2026-11-17, and holds no forms, journey or Home flag. It is no source for today.
-- The CRM flags live in `routes/crm/flags.py`. `acb_common/flag_registry.py` lists only `CORE_EVENTS_ORGS` and `WORKFLOW_UNATTENDED_ORGS` of the names above. I did not check the rule that asks each new flag to be there.
+- `evals/one_assistant_measure/prod_flags.json` is dated 2026-11-17 and holds no forms, journey or Home flag. It is no source for today.
 
 ## Not checked
 
-- The production flag values. No machine here reaches the box. D266 and the plan are my only sources for the forms flags.
-- A real form post on production. The brief bans a real lead.
-- Rung 0 (tasks 1827, 2313, 1444, 1570) and the board state of every task. I did not call the board.
-- The task numbers of rungs 5 to 10. The plan gives few.
+- The production flag values. No machine here reaches the box.
+- The cause of the missed release runs.
+- A real form post on production.
+- Rung 0 (tasks 1827, 2313, 1444, 1570) and the board state of every task.
 - Whether `CORE_EVENTS_ORGS` holds an org today.
-- Tasks 206 and 5762 of the brand plan (the Artifacts list).
-- Any screen in a browser. I read code and the pull request list only.
+- The content of the three open pull requests beyond their titles, and the branches `crm-meetings` and `crm-form-layouts`.
+- Any screen in a browser. I read code, the log of main and the pull request list only.
