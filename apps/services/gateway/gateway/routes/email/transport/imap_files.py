@@ -87,9 +87,22 @@ class PendingRead:
     member: str
 
 
+@dataclass(frozen=True)
+class MailRead:
+    """What one read of a mail gave."""
+
+    #: The bytes of each file, or its refusal, by row id.
+    files: dict[str, bytes | ProviderFileRefused]
+    #: None when nothing proves that the body is the one of the stored mail.
+    body_text: str | None = None
+    body_html: str | None = None
+    #: Set when the WHOLE mail was refused.
+    refused: ProviderFileRefused | None = None
+
+
 #: The reads that run now, by ``(account, mail)``. A request that comes while
 #: one runs waits for its answer, and starts none.
-_READS: dict[tuple[str, str], asyncio.Task[dict[str, bytes | ProviderFileRefused]]] = {}
+_READS: dict[tuple[str, str], asyncio.Task[MailRead]] = {}
 
 #: ``row id`` → ``(expiry on the monotonic clock, refusal)``.
 _REFUSED: dict[str, tuple[float, ProviderFileRefused]] = {}
@@ -122,7 +135,17 @@ async def prepare(
     kept = _REFUSED.get(row_id)
     if kept is not None and kept[0] > _clock():
         raise HTTPException(status_code=kept[1].status, detail=kept[1].reason)
-    account_id, mid = str(row.account_id), str(row.message_id)
+    return await prepare_mail(
+        db, row, message_id=str(row.message_id), org_id=org_id, user_email=user_email)
+
+
+async def prepare_mail(
+    db: Any, row: Any, *, message_id: str, org_id: Any, user_email: str | None,
+) -> PendingRead:
+    """What :func:`read_mail` needs for the stored mail *message_id*. The
+    caller proved that it may read it. ``row`` names its mailbox, its provider
+    id and its arrival date."""
+    account_id, mid = str(row.account_id), message_id
     if user_email is None:
         provider, _store, _owner = await _provider_for_account_any(db, account_id)
     else:
@@ -181,18 +204,24 @@ async def read_pending(got: Any) -> Any:
     pending: PendingRead | None = getattr(got, "pending", None)
     if pending is None:
         return got
+    answer = (await read_mail(pending)).files.get(str(got.row.id))
+    if answer is None:  # a row that came after the read began
+        raise HTTPException(status_code=503, detail=_BUSY)
+    if isinstance(answer, ProviderFileRefused):
+        raise HTTPException(status_code=answer.status, detail=answer.reason)
+    return _OwnedAttachment(row=got.row, content=answer)
+
+
+async def read_mail(pending: PendingRead) -> MailRead:
+    """The mail of *pending*, checked to be the stored one. Requests that run
+    at once for one mail share one read."""
     name = (pending.account_id, pending.provider_message_id)
     task = _READS.get(name)
     if task is None or task.get_loop() is not asyncio.get_running_loop():
         task = _READS[name] = asyncio.ensure_future(_read_mail(pending))
         task.add_done_callback(lambda done: _ended(name, done))
     # Shielded: a member who leaves does not stop the read of the others.
-    answer = (await asyncio.shield(task)).get(str(got.row.id))
-    if answer is None:  # a row that came after the read began
-        raise HTTPException(status_code=503, detail=_BUSY)
-    if isinstance(answer, ProviderFileRefused):
-        raise HTTPException(status_code=answer.status, detail=answer.reason)
-    return _OwnedAttachment(row=got.row, content=answer)
+    return await asyncio.shield(task)
 
 
 def _ended(name: tuple[str, str], task: asyncio.Task[Any]) -> None:
@@ -202,21 +231,24 @@ def _ended(name: tuple[str, str], task: asyncio.Task[Any]) -> None:
         task.exception()  # each request has it, so the loop need not log it
 
 
-async def _read_mail(pending: PendingRead) -> dict[str, bytes | ProviderFileRefused]:
-    """The files of one mail, by row id. It caches the bytes and keeps the
+async def _read_mail(pending: PendingRead) -> MailRead:
+    """The body and the files of one mail. It caches the bytes and keeps the
     refusals, so the next open of the mail reads nothing."""
     provider = pending.provider
+    whole: ProviderFileRefused | None = None
+    body_text, body_html = None, None
     try:
         async with _turn(pending.member), asyncio.timeout(READ_LIMIT_S):
             if not await provider.authenticate():
                 raise HTTPException(
                     status_code=401, detail="Email account authentication failed")
-            found = await provider.get_files(
+            found, body_text, body_html = await provider.get_checked_mail(
                 pending.provider_message_id, [want for _id, want in pending.files],
                 message_id=pending.message_id, received_at=pending.received_at)
     except ProviderFileRefused as exc:  # the whole mail
         # A new one: the traceback of `exc` keeps the whole parsed mail.
-        found = [ProviderFileRefused(exc.code, exc.reason, exc.status)] * len(pending.files)
+        whole = ProviderFileRefused(exc.code, exc.reason, exc.status)
+        found = [whole] * len(pending.files)
     except (HTTPException, ProviderSignInUnchecked):
         raise
     except Exception as exc:
@@ -230,6 +262,8 @@ async def _read_mail(pending: PendingRead) -> dict[str, bytes | ProviderFileRefu
     _log.info("email.imap_files_read", account_id=pending.account_id, files=len(answers),
               bytes=sum(len(a) for a in answers.values() if isinstance(a, bytes)))
     refused = [a for a in answers.values() if isinstance(a, ProviderFileRefused)]
+    if whole is not None and not refused:
+        refused = [whole]  # a mail with no file
     if refused:
         _log.warning("email.imap_file_refused", account_id=pending.account_id,
                      reason=",".join(sorted({a.code for a in refused})),
@@ -243,7 +277,7 @@ async def _read_mail(pending: PendingRead) -> dict[str, bytes | ProviderFileRefu
             _REFUSED[row_id] = (_clock() + REFUSAL_KEEP_S, answer)
         else:
             await _remember(pending.org_id, row_id, answer)
-    return answers
+    return MailRead(answers, body_text, body_html, whole)
 
 
 @asynccontextmanager

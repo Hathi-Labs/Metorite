@@ -305,6 +305,13 @@ export const removeRegistryMember = (body: unknown, d?: Deps) =>
 export const renameRegistryOrg = (body: unknown, d?: Deps) =>
   callConsole("/registry/orgs/rename", { method: "POST", body }, d ?? {});
 
+// One step of taking a public form down (task 5900). Body {org_slug, form_id,
+// form, reason, step}. It writes one audit row, with the person and the reason,
+// and nothing else. The BFF calls it with `asked` BEFORE the tenant act, and
+// then with what came of it.
+export const recordFormTakedown = (body: unknown, d?: Deps) =>
+  callConsole("/orgs/forms/takedown", { method: "POST", body }, d ?? {});
+
 // Provision a new organization (create-only): the Console POST /orgs/provision
 // under the `Operator` scheme creates the org + its owner + Core seats, PLACES
 // it on the named deployment and starts a trial subscription in one idempotent

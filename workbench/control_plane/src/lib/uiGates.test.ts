@@ -39,7 +39,6 @@ const OUTLINE_DEBT: Record<string, number> = {
   "app/agents/page.tsx": 8,
   "app/build/apps/[slug]/edit/page.tsx": 2,
   "app/studio/components/AppsGallery.tsx": 1,
-  "app/calendar/components/CalendarSettings.tsx": 5,
   "app/calendar/components/PlanDayPanel.tsx": 3,
   "app/chat/page.tsx": 1,
   "app/email/components/ComposePanel.tsx": 4,

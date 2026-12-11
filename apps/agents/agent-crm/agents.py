@@ -48,6 +48,7 @@ agent-whatsapp-assistant.
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import json
 import os
@@ -60,7 +61,7 @@ from urllib.parse import urlencode, urlsplit
 from uuid import UUID
 
 import httpx
-from acb_common import get_logger, get_settings
+from acb_common import form_module_plan, get_logger, get_settings
 from acb_common.brand import BRANDS, branded
 from acb_common.card_body import (
     CARD_CLIP,
@@ -7845,6 +7846,278 @@ async def crm_update_module_record(module: str, record_id: str, name: str | None
             + ". Nothing went to Zoho.")
 
 
+# ── The modules that a company makes (CRX-1b, task 2734) ─────────────────────
+
+#: The one sentence that says what a new module cannot undo. The card of
+#: ``crm_create_module`` says it. The dialog of the screen has the same
+#: sentence in ``lib/ownModules.ts`` (``NO_TAKING_AWAY``).
+MODULE_NO_TAKING_AWAY = "Stages and fields cannot be taken away later."
+
+#: The refusal of a company that is off ``CRM_MODULES_ORGS``. The route answers
+#: 404 and leaves ``modules`` out of ``GET /crm/mode``.
+_MODULES_OFF = (
+    "Modules of your own are not on for this organization, so the chat cannot "
+    "make one or add a record to one. Nothing was changed."
+)
+
+#: The refusal of a Mirror CRM (``mirror_mode_module``).
+_MODULES_MIRROR = (
+    "Your CRM shows a copy of Zoho, so it takes no module of your own. Move the "
+    "CRM here first. Nothing was changed."
+)
+
+_MODULE_WRITE_NOTE = branded(
+    "This writes to your CRM in Metorite. Change history keeps no Undo for it."
+)
+
+#: The words of a field type, as the screen says them.
+_MODULE_TYPE_WORDS: dict[str, str] = {
+    "text": "Text", "longText": "Long text", "number": "Number", "date": "Date",
+    "checkbox": "Yes or no", "email": "Email", "phone": "Phone", "url": "Web link",
+}
+
+#: The stages of a module that the chat gave none for (``own_modules.DEFAULT_STAGES``).
+_MODULE_DEFAULT_STAGES = ("New", "In progress", "Done")
+
+
+async def _modules_write_gate() -> str:
+    """The words that refuse a module write before its card, or "". One read
+    of ``GET /crm/mode``: Mirror mode, and the flag, which the route leaves
+    out of the answer when it is off."""
+    mode = await _get("/crm/mode")
+    mode = mode if isinstance(mode, dict) else {}
+    if mode.get("mode") == "mirror":
+        return _MODULES_MIRROR
+    if mode.get("modules") is not True:
+        return _MODULES_OFF
+    return ""
+
+
+def _module_write_refusal(refused: GatewayRefusal) -> str:
+    """The words of a refused module write. Nothing was changed in each case.
+    A refusal that the module routes do not make raises."""
+    said = f" The CRM said: {data(refused.detail)}." if refused.detail else ""
+    if refused.status == 404:
+        return _MODULES_OFF
+    if refused.status == 403:
+        return "Only a CRM admin can make a module. Nothing was changed."
+    if refused.status in (409, 422):
+        return f"Nothing was changed. The CRM refused it ({refused.status}).{said}"
+    raise refused
+
+
+def _module_field_asks(fields: Any) -> tuple[list[dict[str, str]], str]:
+    """The fields that the member asked for, as ``{label, type}``, or the words
+    of a refusal. A type that the screen does not offer goes to the route, which
+    names the types that it takes."""
+    if fields is None:
+        return [], ""
+    if not isinstance(fields, list):
+        return [], "fields is a list of {label, type}. Nothing was changed."
+    out: list[dict[str, str]] = []
+    for item in fields:
+        if isinstance(item, str):
+            item = {"label": item, "type": "text"}
+        if not isinstance(item, dict):
+            return [], "Each field is {label, type}. Nothing was changed."
+        label = " ".join(str(item.get("label") or "").split())
+        if not label:
+            return [], "Each field needs a label. Nothing was changed."
+        kind = str(item.get("type") or "text").strip() or "text"
+        if kind not in _MODULE_TYPE_WORDS:
+            return [], (f"{data(label)} has the type {data(kind)}, and a module takes none of "
+                        "that kind. Use one of: " + ", ".join(_MODULE_TYPE_WORDS)
+                        + ". Use text for a dropdown. Nothing was changed.")
+        out.append({"label": label, "type": kind})
+    return out, ""
+
+
+@_annotate_risk(destructive=True, idempotent=False, open_world=True)
+async def crm_create_module(
+    name: str,
+    fields: list[dict[str, Any]] | None = None,
+    stages: list[str] | None = None,
+) -> str:
+    """Make a list of the company's own in the CRM, with stages and fields, such
+    as "Event sign-ups" with "Company size" and "City". Only a CRM admin can,
+    and the person you act for approves it on a card first. A held chat does not
+    offer this tool.
+
+    ``name`` is the name of the module, at most 40 characters. ``stages`` is the
+    stage names in order. With none, the module has New, In progress and Done.
+    ``fields`` is a list of ``{"label", "type"}``. A type is text, longText,
+    number, date, checkbox, email, phone or url. Use text when a member asks for
+    a dropdown, because the choices of a dropdown cannot change later. Every
+    module has a name, a stage, an owner and a contact already, so do not list
+    those. Stages and fields cannot be taken away later: say so in your answer.
+    Then add records with crm_add_module_record."""
+    refusal = await _modules_write_gate()
+    if refusal:
+        return refusal
+    wanted = " ".join(str(name or "").split())
+    if not wanted:
+        return "A module needs a name. Ask what to call it. Nothing was changed."
+    asked, bad = _module_field_asks(fields)
+    if bad:
+        return bad
+    body: dict[str, Any] = {"name": wanted, "fields": asked}
+    if stages is not None:
+        body["stages"] = [" ".join(str(s).split()) for s in stages]
+    shown = body.get("stages") or list(_MODULE_DEFAULT_STAGES)
+    card: dict[str, Any] = {"field Module": data(wanted)}
+    for n, stage in enumerate(shown, start=1):
+        card[f"stage {n}"] = data(stage)
+    for item in asked:
+        card[f"field {item['label']}"] = _MODULE_TYPE_WORDS.get(item["type"], data(item["type"]))
+    card["what changes"] = (
+        f"The CRM keeps a new list called {data(wanted)}. {MODULE_NO_TAKING_AWAY}")
+    from acb_skills.ask_tools import request_confirmation
+
+    answer = await request_confirmation(
+        close_on_steer=True,
+        title=f"Make the module {data(wanted)}?",
+        detail=f"{data(wanted)} · {len(shown)} stages · {len(asked)} fields",
+        context=await _held_fields_block(card, note=_MODULE_WRITE_NOTE),
+    )
+    if not answer:
+        return _not_written(answer, unchanged=f"The module {data(wanted)} was not made.")
+    try:
+        made = await _post("/crm/modules", body)
+    except GatewayRefusal as refused:
+        return _module_write_refusal(refused)
+    made = made if isinstance(made, dict) else {}
+    return (f"Made the module {data(made.get('label') or wanted)} (id={made.get('api_name')}) "
+            f"with the stages {', '.join(data(s) for s in made.get('stages') or shown)}. "
+            f"{MODULE_NO_TAKING_AWAY} It shows in the CRM rail under More modules.")
+
+
+async def _module_contact_name(contact_id: str) -> tuple[str, str]:
+    """The name of the contact for a card, or the words that refuse a contact that is
+    not in the CRM. A card that shows an id tells a person nothing."""
+    record = _record_uuid(contact_id)
+    try:
+        row = await _get(f"/crm/contacts/{record}")
+    except GatewayRefusal as refused:
+        if refused.status == 404:
+            return "", "This contact is not in your CRM. Nothing was changed."
+        raise
+    return _row_title("contacts", row if isinstance(row, dict) else {}), ""
+
+
+async def _own_module(wanted: str) -> tuple[dict[str, Any] | None, str]:
+    """The one module of the company called *wanted* (its label or its id), or
+    the words of a refusal. An imported module is not one."""
+    rows = [m for m in (await _get("/crm/modules") or []) if isinstance(m, dict)]
+    mine = [m for m in rows if m.get("own") is True]
+    key = " ".join(str(wanted or "").split()).casefold()
+    found = [m for m in mine if key in (str(m.get("api_name") or "").casefold(),
+                                        " ".join(str(m.get("label") or "").split()).casefold())]
+    if len(found) == 1:
+        return found[0], ""
+    if found:
+        return None, f"{data(wanted)} names more than one module. Nothing was changed."
+    if any(" ".join(str(m.get("label") or "").split()).casefold() == key for m in rows):
+        return None, (f"{data(wanted)} is a module that comes from Zoho. It takes no new record "
+                      "here. Nothing was changed.")
+    names = ", ".join(data(m.get("label")) for m in mine) or "none yet"
+    return None, (f"Your CRM has no module of its own called {data(wanted)}. "
+                  f"Its own modules: {names}. Nothing was changed.")
+
+
+@_annotate_risk(destructive=True, idempotent=False, open_world=True)
+async def crm_add_module_record(
+    module: str,
+    name: str,
+    stage: str = "",
+    fields: dict[str, Any] | None = None,
+    owner_email: str = "",
+    contact_id: str = "",
+) -> str:
+    """Add one record to a module that the company made, such as "Asha" to
+    "Event sign-ups". The person you act for approves it on a card first. A
+    held chat does not offer this tool.
+
+    ``module`` is the name of the module, or its id, from crm_list_modules.
+    ``name`` is the name of the record. ``stage`` is one of the stages of the
+    module. With none, the record starts at the first stage. ``fields`` maps a
+    field of the module (its label) to its value. ``owner_email`` is a member,
+    and with none the record has no owner. ``contact_id`` links a contact from
+    crm_list_records. An imported Zoho module takes no record here."""
+    refusal = await _modules_write_gate()
+    if refusal:
+        return refusal
+    found, why = await _own_module(module)
+    if found is None:
+        return why
+    slug = _module_name(str(found.get("api_name")))
+    title = " ".join(str(name or "").split())
+    if not title:
+        return "A record needs a name. Nothing was changed."
+    page = await _get(f"/crm/modules/{slug}/records", {"page_size": 1})
+    defs = [d for d in (page.get("field_defs") if isinstance(page, dict) else None) or []
+            if isinstance(d, dict)]
+    body_fields: dict[str, Any] = {}
+    lines: dict[str, Any] = {}
+    if fields is not None and not isinstance(fields, dict):
+        return "fields maps a field to its value. Nothing was changed."
+    given = dict(fields or {})
+    if stage:
+        given["Stage"] = stage
+    for wanted, value in given.items():
+        field, bad = _module_field(defs, str(wanted))
+        if field is None:
+            return bad
+        key = str(field.get("key"))
+        if key == "stage":
+            options = [str(o) for o in field.get("options") or []]
+            match = [o for o in options if o.casefold() == str(value).strip().casefold()]
+            if not match:
+                return (f"The module has no stage {data(value)}. Its stages: "
+                        f"{', '.join(data(o) for o in options)}. Nothing was changed.")
+            value = match[0]
+        shown = _shown(value)
+        if key == "contact":
+            value = {"id": _record_uuid(str(value))}
+            shown, bad = await _module_contact_name(value["id"])
+            if bad:
+                return bad
+        body_fields[key] = value
+        label = " ".join(str(field.get("label") or key).split())
+        lines[f"field {label}"] = data(shown)
+    body: dict[str, Any] = {"name": title, "fields": body_fields}
+    if owner_email.strip():
+        body["owner_email"] = owner_email.strip()
+        lines["owner_email"] = data(owner_email.strip())
+    if contact_id.strip() and "contact" not in body_fields:
+        body_fields["contact"] = {"id": _record_uuid(contact_id)}
+        name_of, bad = await _module_contact_name(body_fields["contact"]["id"])
+        if bad:
+            return bad
+        lines["contact"] = data(name_of)
+    noun = str(found.get("label") or slug)
+    card: dict[str, Any] = {"field Module": data(noun), "name": data(title), **lines,
+                            "what changes": f"The CRM keeps a new record in {data(noun)}."}
+    from acb_skills.ask_tools import request_confirmation
+
+    answer = await request_confirmation(
+        close_on_steer=True,
+        title=f"Add {data(title)} to {data(noun)}?",
+        detail=f"{data(title)} · {data(noun)}",
+        context=await _held_fields_block(card, note=_MODULE_WRITE_NOTE),
+    )
+    if not answer:
+        return _not_written(answer, unchanged=f"{data(title)} was not added to {data(noun)}.")
+    try:
+        made = await _post(f"/crm/modules/{slug}/records", body)
+    except GatewayRefusal as refused:
+        return _module_write_refusal(refused)
+    row = (made.get("record") if isinstance(made, dict) else None) or {}
+    stage_now = (row.get("fields") or {}).get("stage") if isinstance(row, dict) else None
+    return (f"Added {data(title)} to {data(noun)}"
+            + (f", at the stage {data(stage_now)}" if stage_now else "")
+            + f" (record id={row.get('id')}).")
+
+
 async def _deal_people(deal_id: str) -> tuple[str, list[dict[str, Any]]]:
     """The name of the deal, and its contact links as the server reads them."""
     record = _record_uuid(deal_id)
@@ -9062,10 +9335,36 @@ async def _form_pick(form: str) -> tuple[str, str]:
     return _record_uuid(str(found[0].get("id") or "")), ""
 
 
-def _form_row_line(row: dict[str, Any]) -> str:
+async def _form_modules(*targets: Any) -> dict[str, str]:
+    """The label of each module of the company that a form can fill, by its
+    target id (WF-2c). It reads nothing when no target of *targets* is a module."""
+    if not any(_form_is_module(t) for t in targets):
+        return {}
+    got, refusal = await _forms_get("/crm/forms/targets")
+    rows = [] if refusal else _rows_of((got if isinstance(got, dict) else {}).get("items"))
+    return {str(r.get("target_id")): str(r.get("label") or "") for r in rows
+            if _form_is_module(r.get("target_id"))}
+
+
+def _form_is_module(target: Any) -> bool:
+    """True for the target id of a module that the company made (WF-2c)."""
+    return str(target or "").startswith("m_")
+
+
+def _form_target_words(target: Any, names: dict[str, str]) -> str:
+    """A form target in words: the name of a module, or the id. Fenced."""
+    if not _form_is_module(target):
+        return _form_value(target)
+    label = names.get(str(target))
+    return f"the module {data(label)}" if label else f"a module that is gone, id {data(target)}"
+
+
+def _form_row_line(row: dict[str, Any], names: dict[str, str] | None = None) -> str:
     """One form of the list. The name is fenced."""
+    target = row.get("target")
+    to = _form_target_words(target, names or {}) if _form_is_module(target) else data(target)
     return (f"- {data(row.get('name'))} (id={row.get('id')}): {row.get('status')}, "
-            f"target {data(row.get('target'))}, "
+            f"target {to}, "
             f"{int(row.get('submissions_7d') or 0)} submissions in 7 days, "
             f"{int(row.get('submissions_total') or 0)} in all, "
             f"changed {row.get('updated_at') or 'at an unknown time'}")
@@ -9099,7 +9398,9 @@ async def crm_list_forms(status: str = "", cursor: str = "") -> str:
                 f"{' on this page' if cursor else ''}.")
     head = f"Web forms ({len(rows)} on this page). {_FORMS_DATA_NOTE}"
     line = page_line(None, 0, len(rows), cursor=nxt, noun="forms")
-    return "\n".join([head, *(_form_row_line(r) for r in rows), *([line] if line else [])])
+    names = await _form_modules(*(r.get("target") for r in rows))
+    return "\n".join([head, *(_form_row_line(r, names) for r in rows),
+                      *([line] if line else [])])
 
 
 @_annotate_risk(read_only=True, idempotent=True, open_world=False)
@@ -9114,6 +9415,10 @@ async def crm_form_targets() -> str:
     if not targets:
         return "The CRM has no form target."
     out = [f"Form targets. {_FORMS_DATA_NOTE}"]
+    if any(_form_is_module(t.get("target_id")) for t in targets):
+        out.append("A target whose id starts with m_ is a module that this company made. A form "
+                   "takes that id as its target, and each answer becomes a record of the module. "
+                   "Such a form takes no pipeline and no routing.")
     for target in targets:
         out.append(f"Target {data(target.get('label'))} (id {data(target.get('target_id'))}):")
         fields = _rows_of(target.get("fields"))
@@ -9139,6 +9444,8 @@ def _form_field_line(field: dict[str, Any]) -> str:
     maps = field.get("maps_to") if isinstance(field.get("maps_to"), dict) else None
     if maps:
         bits.append(f"fills {data(maps.get('target_id'))} field {data(maps.get('field_key'))}")
+        if maps.get("also"):  # WF-2d: the answer fills a column of the person too
+            bits.append(f"also {data(maps.get('also'))}")
     else:
         bits.append("fills no CRM field")
     return f"  - {data(field.get('label'))} (key {data(field.get('key'))}, {', '.join(bits)})"
@@ -9194,9 +9501,9 @@ def _form_site_lines(form: dict[str, Any]) -> list[str]:
     return []
 
 
-def _form_lines(form: dict[str, Any]) -> list[str]:
+def _form_lines(form: dict[str, Any], names: dict[str, str] | None = None) -> list[str]:
     """One form as lines. It names each field that it prints, so the token
-    of a live form never reaches the model."""
+    of a live form never reaches the model. *names* is :func:`_form_modules`."""
     record = _record_uuid(str(form.get("id") or "")) if form.get("id") else ""
     fields = _rows_of(form.get("fields"))
     tags = [t for t in form.get("source_tags") or [] if t]
@@ -9204,7 +9511,9 @@ def _form_lines(form: dict[str, Any]) -> list[str]:
     out = [
         f"Form {data(form.get('name'))} (id={record}). {_FORMS_DATA_NOTE}",
         f"Status: {form.get('status')}. Version {form.get('version')}. "
-        f"Target: {data(form.get('target'))}.",
+        f"Target: {data(form.get('target'))}"
+        + (f", {_form_target_words(form.get('target'), names or {})}."
+           if _form_is_module(form.get("target")) else "."),
         f"Submissions in all: {int(form.get('submissions_total') or 0)}. "
         f"Daily cap: {form.get('daily_cap')}.",
     ]
@@ -9259,7 +9568,11 @@ async def crm_get_form(form: str) -> str:
     got, refusal = await _forms_get(f"/crm/forms/{record}")
     if refusal:
         return refusal
-    return "\n".join(_form_lines(got if isinstance(got, dict) else {}))
+    got = got if isinstance(got, dict) else {}
+    lines = _form_lines(got, await _form_modules(got.get("target")))
+    files = await _picture_lines(None, got.get("landing"), words=False)
+    lines += [f"The picture in part {n} of the page is {file}." for n, file in files.items()]
+    return "\n".join(lines)
 
 
 def _since_instant(since: str) -> tuple[datetime | None, str]:
@@ -9297,7 +9610,10 @@ def _submission_line(item: dict[str, Any]) -> str:
     if item.get("page_url"):
         bits.append(f"page {data(item.get('page_url'))}")
     rec = item.get("record") if isinstance(item.get("record"), dict) else None
-    if rec and rec.get("id"):
+    if rec and rec.get("id") and _form_is_module(rec.get("kind")):
+        bits.append(f"made a record of the module {data(rec.get('kind'))} id={data(rec.get('id'))}, "
+                    "read it with crm_get_module_record")
+    elif rec and rec.get("id"):
         bits.append(f"made {data(rec.get('kind'))} id={data(rec.get('id'))}")
     else:
         bits.append("made no record")
@@ -9499,6 +9815,15 @@ _FORM_CODE_WORDS: dict[str, str] = {
     "asks_for_secret": (
         "A landing page must not ask for a password, a one-time code, a PIN or a "
         "card number. Change the words of that question or remove it. Then publish."),
+    "picture_too_large": "The picture is larger than 5 MB. Ask for a smaller one.",
+    "picture_invalid": (
+        "The file is not a picture that a page can show. Use another one, as a PNG or a JPEG."),
+    "picture_busy": "Other pictures are being read now. Try again in a moment.",
+    "pictures_full": (
+        "The company holds 100 pictures, the most that it can. Take a picture out of a form "
+        "that nobody uses, and save that form. A picture that no form uses makes room 12 hours "
+        "after it was added."),
+    "unknown_picture": "A picture of this page is gone. Ask the member to attach it again.",
     "mail_off": "The thank-you mail is off for this company. Ask the owner of the company.",
     "not_mailbox_owner": (
         "Only a CRM admin who owns that private mailbox can pick it for the "
@@ -9613,6 +9938,8 @@ def _form_field_card(field: Any) -> str:
     maps = field.get("maps_to")
     if isinstance(maps, dict):
         bits.append(f"saves to {data(maps.get('target_id'))} field {data(maps.get('field_key'))}")
+        if maps.get("also"):  # WF-2d
+            bits.append(f"also {data(maps.get('also'))}")
     else:
         bits.append("saves to no CRM field")
     extra = sorted(set(field) - {"key", "label", "type", "required", "placeholder",
@@ -9641,8 +9968,13 @@ def _form_required_refusal(fields: Any) -> str:
 #: What a member calls each kind of a part of a landing page (WF-4, task 5900).
 _LANDING_WORDS: dict[str, str] = {
     "form": "the form", "points": "key points", "text": "text", "quote": "a quote",
-    "questions": "common questions",
+    "questions": "common questions", "picture": "a picture",
 }
+
+#: The most bytes of a picture that the route takes (``form_pictures.UPLOAD_MAX``),
+#: and the first bytes of a PNG and of a JPEG. The route checks both again.
+_PICTURE_BYTES = 5 * 1024 * 1024
+_PICTURE_MAGIC = (b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff")
 
 #: What the answer of a write says of a landing page. The model wrote the words
 #: of the page, so a person reads them before visitors do.
@@ -9686,16 +10018,143 @@ def _landing_leaves(part: dict[str, Any]) -> dict[str, Any]:
 
 def _landing_known(leaf: str) -> bool:
     """True for a text that a part of a page has, such as ``item 2 text``."""
-    return str(leaf).rsplit(" ", 1)[-1] in ("title", "text", "name", "role", "question", "answer")
+    return str(leaf).rsplit(" ", 1)[-1] in ("title", "text", "name", "role", "question", "answer",
+                                            "alt", "caption", "file")
 
 
 def _landing_part_words(part: dict[str, Any]) -> str:
     """One part of a page in words: its kind, then each text, whole and fenced.
     The name of a text that nobody knows shows too, so a card hides nothing."""
     kind = str(part.get("kind") or "")
+    leaves = _landing_leaves(part)
+    if kind == "picture" and _is_uuid(leaves.get("id")):
+        del leaves["id"]  # the id of a picture tells a person nothing
     texts = [data(v) if _landing_known(k) else f"other key {data(k)} {_form_value(v)}"
-             for k, v in _landing_leaves(part).items() if v not in (None, "", [])]
+             for k, v in leaves.items() if v not in (None, "", [])]
     return f"{_LANDING_WORDS.get(kind) or 'a part ' + data(kind)} {' '.join(texts)}".rstrip()
+
+
+def _is_uuid(value: Any) -> bool:
+    try:
+        return str(UUID(str(value))) == str(value).lower()
+    except ValueError:
+        return False
+
+
+async def _landing_files(landing: Any) -> tuple[Any, dict[str, bytes], str]:
+    """``(the page, the bytes of each file, "")``, or the words that refuse it
+    (WF-4 LP-3). The files are the ones that the member attached to this chat,
+    read with the member's own rights (``attachment_tools.read_attachment_bytes``).
+    The page that comes back names each file as the reader found it, and not as
+    the model wrote it: "our-printer.jpg/passport.jpg" reads ``passport.jpg``, so
+    a card must say ``passport.jpg``. It reads before the card, so no card shows
+    for a file that is not there. Nothing is sent yet."""
+    names = [str(p["file"]) for p in _landing_parts(landing)
+             if p.get("kind") == "picture" and p.get("file")]
+    if not names:
+        return landing, {}, ""
+    from acb_skills.attachment_tools import read_attachment_bytes
+
+    found: dict[str, str] = {}
+    out: dict[str, bytes] = {}
+    for name in dict.fromkeys(names):
+        got = await read_attachment_bytes(name)
+        if isinstance(got, str):
+            return landing, {}, f"Nothing was changed. {got}"
+        real, content = got
+        if len(content) > _PICTURE_BYTES:
+            return landing, {}, f"Nothing was changed. {_FORM_CODE_WORDS['picture_too_large']}"
+        if not content.startswith(_PICTURE_MAGIC):
+            return landing, {}, f"Nothing was changed. {_FORM_CODE_WORDS['picture_invalid']}"
+        found[name] = real
+        out[real] = content
+    parts = [{**p, "file": found[str(p["file"])]}
+             if isinstance(p, dict) and p.get("kind") == "picture" and p.get("file") else p
+             for p in landing["parts"]]
+    return {**landing, "parts": parts}, out, ""
+
+
+async def _landing_upload(landing: Any, files: dict[str, bytes]) -> Any:
+    """*landing* with the id of each picture in place of its file. It sends the
+    files, so a caller calls it only after the gate of the write."""
+    if not files:
+        return landing
+    ids = {}
+    for name, content in files.items():
+        made = await _post("/crm/forms/pictures", {
+            "data": base64.b64encode(content).decode("ascii"), "name": name})
+        ids[name] = _record_uuid(str((made if isinstance(made, dict) else {}).get("id") or ""))
+    parts = []
+    for part in landing["parts"]:
+        if isinstance(part, dict) and part.get("kind") == "picture" and part.get("file"):
+            part = {**{k: v for k, v in part.items() if k != "file"}, "id": ids[str(part["file"])]}
+        parts.append(part)
+    return {**landing, "parts": parts}
+
+
+async def _picture_rows(parts: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The file name of each stored picture of *parts* that the company holds,
+    by the id of the picture. None when the chat cannot read them."""
+    ids = list(dict.fromkeys(str(p["id"]).lower() for p in parts if _is_uuid(p.get("id"))))
+    if not ids:
+        return {}
+    try:
+        got = await _get("/crm/forms/pictures", {"ids": ",".join(ids)})
+    except Exception:  # an answer that says less, and never a write that looks failed
+        return None
+    return {str(r.get("id")): r.get("name")
+            for r in _rows_of(got.get("items") if isinstance(got, dict) else None)}
+
+
+def _picture_file(part: dict[str, Any], held: dict[str, Any] | None) -> str:
+    """One picture in words: the name of its file, and where it comes from. The
+    name comes from the server or from this chat, and never from the model."""
+    if part.get("file"):
+        return f"the file {data(part['file'])} from this chat"
+    if held is None:
+        return "a picture whose file name the chat cannot read now"
+    key = str(part.get("id") or "").lower()
+    if key not in held:
+        return "a picture that your company does not hold"
+    what = f"the file {data(held[key])}" if held[key] else "a picture with no file name"
+    return f"{what}, which your company holds already"
+
+
+async def _picture_lines(before: Any, after: Any, *, words: bool = True) -> dict[int, str]:
+    """Each picture of the page *after* that the page *before* does not have, in
+    words, by the place of its part (WF-4 LP-3). *words* adds what the page says
+    of it."""
+    old = {str(p.get("id")) for p in _landing_parts(before) if p.get("kind") == "picture"}
+    new = {n: p for n, p in enumerate(_landing_parts(after), start=1)
+           if p.get("kind") == "picture" and (p.get("file") or str(p.get("id")) not in old)}
+    held = await _picture_rows(list(new.values())) if new else {}
+    out = {}
+    for n, part in new.items():
+        said = " ".join(data(part[k]) for k in ("alt", "caption") if part.get(k))
+        out[n] = _picture_file(part, held) + (
+            f". The page says of it: {said or 'nothing'}" if words else "")
+    return out
+
+
+async def _picture_card(before: Any, after: Any, look: str) -> dict[str, Any]:
+    """The lines of a card that puts pictures in public: the publish, and a
+    change of a form that is not a draft. A card draws no picture, so it names
+    each one and says how to see it (*look*). Empty with no new picture."""
+    lines = await _picture_lines(before, after)
+    if not lines:
+        return {}
+    return {"field Pictures": f"This card cannot show a picture. {look}",
+            **{f"field Picture in part {n}": words for n, words in lines.items()}}
+
+
+async def _picture_said(before: Any, after: Any) -> str:
+    """What the answer of a draft write says of its new pictures, so the member
+    knows which file went on the draft. "" with none."""
+    lines = await _picture_lines(before, after, words=False)
+    if not lines:
+        return ""
+    return (" New on the draft: " + "; ".join(lines.values())
+            + ". Tell the member the name of each file that is on the draft now.")
 
 
 def _landing_words(landing: Any) -> str:
@@ -9721,9 +10180,15 @@ def _landing_changes(before: Any, after: Any, *, whole: bool) -> list[str]:
         out = []
         for n, (was, now) in enumerate(zip(old, new, strict=True), start=1):
             a, b = _landing_leaves(was), _landing_leaves(now)
-            out += [f"landing part {n} {data(was.get('kind'))} {key if _landing_known(key) else data(key)}: "
-                    f"{_form_value(a.get(key))} → {_form_value(b.get(key))}"
-                    for key in dict.fromkeys([*a, *b]) if a.get(key) != b.get(key)]
+            for key in dict.fromkeys([*a, *b]):
+                if a.get(key) == b.get(key):
+                    continue
+                head = f"landing part {n} {data(was.get('kind'))}"
+                if whole and key == "id" and all(_is_uuid(v) for v in (a.get(key), b.get(key)) if v):
+                    out.append(f"{head}: another picture")  # ``_picture_card`` names it
+                else:
+                    out.append(f"{head} {key if _landing_known(key) else data(key)}: "
+                               f"{_form_value(a.get(key))} → {_form_value(b.get(key))}")
         return out or ["landing page: no change"]
     out = []
     flat = [[json.dumps(p, sort_keys=True) for p in parts] for parts in (old, new)]
@@ -9758,10 +10223,11 @@ def _form_key_card(key: str, value: Any) -> str:
     return _form_value(value)
 
 
-async def _form_place_names() -> dict[str, str]:
-    """The name of each pipeline and each stage by id, for a card (WF-2b). An id
-    with no name that the chat can read shows as the id."""
-    names: dict[str, str] = {}
+async def _form_place_names(*targets: Any) -> dict[str, str]:
+    """The name of each pipeline and each stage by id, for a card (WF-2b), and
+    of each module when one of *targets* is one (WF-2c). An id with no name that
+    the chat can read shows as the id."""
+    names: dict[str, str] = await _form_modules(*targets)
     for params in (None, {"kind": "lead"}):
         try:
             rows = _rows_of(await _get("/crm/pipelines", params))
@@ -9775,6 +10241,8 @@ async def _form_place_names() -> dict[str, str]:
 
 def _form_spot_words(target: Any, pipeline: Any, stage: Any, names: dict[str, str]) -> str:
     """One place: the pipeline, and the stage of a deal. Each name is fenced."""
+    if _form_is_module(target):
+        return _form_target_words(target, names)
     if not pipeline:
         return "no pipeline" if target == "deal" else "the leads, with no pipeline"
     out = data(names.get(str(pipeline)) or pipeline)
@@ -10026,6 +10494,10 @@ async def _form_change_card(row: dict[str, Any], sent: dict[str, Any], title: st
         saves = ", ".join(_FORM_KEY_WORDS[k].lower() for k in sent)
         card["what changes"] = f"The draft saves: {saves}."
     else:
+        if "landing" in sent:
+            card.update(await _picture_card(row.get("landing"), sent["landing"], (
+                "To see each one first, say no here and add it in the editor: "
+                f"{_form_link(str(row.get('id') or ''))}")))
         for key, value in sent.items():
             if key == "thank_you":
                 card.update(_form_redirect_card(value))
@@ -10034,7 +10506,11 @@ async def _form_change_card(row: dict[str, Any], sent: dict[str, Any], title: st
                 else f"{_form_key_card(key, row.get(key))} → {_form_key_card(key, value)}")
         card["what changes"] = "Only the values above."
     if any(k in sent for k in _FORM_PLACE_KEYS):
-        after, names = {**row, **sent}, await _form_place_names()
+        after = {**row, **sent}
+        names = await _form_place_names(row.get("target"), after.get("target"))
+        if _form_card_key("target") in card:
+            card[_form_card_key("target")] = (f"{_form_target_words(row.get('target'), names)} → "
+                                              f"{_form_target_words(after.get('target'), names)}")
         if _form_card_key("routing") in card:
             card[_form_card_key("routing")] = (f"{_form_routing_words(row, names)} → "
                                                f"{_form_routing_words(after, names)}")
@@ -10196,6 +10672,9 @@ def _form_question(field: dict[str, Any], label: int, choice: int, hint: int = 0
         bits.append(f"choices {shown}{more}" if first else f"{more} choices")
     if saves and not _form_saves_plainly(field):
         bits.append(f"saves to {_form_cut(data(field['maps_to'].get('field_key')), saves)}")
+    maps = field.get("maps_to")
+    if saves and isinstance(maps, dict) and maps.get("also"):  # WF-2d
+        bits.append(f"also {_form_cut(data(maps.get('also')), saves)}")
     return f"{_form_cut(data(field.get('label')), label)}: {', '.join(bits)}"
 
 
@@ -10203,6 +10682,8 @@ async def _form_answer_becomes(row: dict[str, Any]) -> str:
     """What each answer of a form makes, with the names of its pipeline and
     stage. An id with no name that the chat can read shows as the id."""
     target = str(row.get("target") or "")
+    if _form_is_module(target):
+        return f"a new record in {_form_target_words(target, await _form_modules(target))}"
     out = {"lead": "a new lead", "deal": "a new deal"}.get(target) or f"a new {data(target)}"
     deal = target == "deal"
     pipeline = row.get("deal_pipeline_id" if deal else "lead_pipeline_id")
@@ -10276,6 +10757,8 @@ async def _form_live_card(row: dict[str, Any], form: str) -> dict[str, Any]:
     look = _form_card_key("design")
     if page and look in rest:
         page = {look: rest.pop(look), **page}
+    page = {**await _picture_card(None, row.get("landing"), (
+        f"Look at the page in the editor first: {_form_link(str(row.get('id') or ''))}")), **page}
     fields = _rows_of(row.get("fields"))
     loose = [str(n) for n, f in enumerate(fields, start=1) if not isinstance(f.get("maps_to"), dict)]
     if loose:
@@ -10352,8 +10835,12 @@ async def crm_create_form(
     ``{"kind": "form", "title"}``. Put it first to show it beside the headline.
     The others are ``{"kind": "points", "title", "items": [{"title", "text"}]}``
     with 2 to 6 points, ``{"kind": "text", "title", "text"}``, ``{"kind":
-    "questions", "title", "items": [{"question", "answer"}]}`` and ``{"kind":
-    "quote", "text", "name", "role"}``. Give a ``design`` too: a headline of what
+    "questions", "title", "items": [{"question", "answer"}]}``, ``{"kind":
+    "quote", "text", "name", "role"}`` and ``{"kind": "picture", "file", "alt",
+    "caption"}``. ``file`` is the name of a PNG or a JPEG that the member
+    attached to this chat. ``alt`` says what it shows, in the member's words, for
+    people who cannot see it. Ask when you do not know. A picture that comes
+    first shows beside the headline. A page holds 3. Give a ``design`` too: a headline of what
     the visitor gets, one line of intro and a button such as "Book a demo". Keep
     each text short. A part holds plain words, and never a web address.
 
@@ -10370,6 +10857,9 @@ async def crm_create_form(
     and names what it refuses."""
     landing = _landing_sent(landing)
     refusal = await _forms_write_gate(landing) or _form_required_refusal(fields)
+    if refusal:
+        return refusal
+    landing, files, refusal = await _landing_files(landing)
     if refusal:
         return refusal
     body: dict[str, Any] = {"name": name, "target": target, "fields": fields,
@@ -10398,6 +10888,8 @@ async def crm_create_form(
                 card[_form_card_key(key)] = _form_key_card(key, body[key])
         if "owner_rule" not in body:
             card[_form_card_key("owner_rule")] = "you"
+    if _form_card_key("target") in card and _form_is_module(target):
+        card[_form_card_key("target")] = _form_target_words(target, await _form_modules(target))
     if _form_card_key("routing") in card:
         card[_form_card_key("routing")] = _form_routing_words(body, await _form_place_names())
     card["what changes"] = ("The CRM keeps a new draft form. It takes no answer until a "
@@ -10410,6 +10902,8 @@ async def crm_create_form(
     if not answer:
         return _not_written(answer, unchanged="No form was made.")
     try:
+        if files:
+            body["landing"] = await _landing_upload(landing, files)
         made = await _post("/crm/forms", body)
     except GatewayRefusal as refused:
         return _form_write_refusal(refused)
@@ -10417,6 +10911,7 @@ async def crm_create_form(
     record = _record_uuid(str(made.get("id") or ""))
     await _show_form_in_page(record)
     page = " " + _LANDING_NOTE.format(count=len(_landing_parts(landing))) if landing else ""
+    page += await _picture_said(None, landing)
     return _form_done(made, record, f"Made the draft form {data(made.get('name') or name)} "
                                     f"(id={record}). {_FORM_DRAFT_NOTE}{page}")
 
@@ -10439,7 +10934,8 @@ async def crm_update_form(form: str, changes: dict[str, Any]) -> str:
     campaign_id, closes_at, design, landing or routing. ``fields`` is the whole new
     list of fields. It needs ``version``, the newest one that a tool gave, so read
     crm_get_form first. Then a change of another person is not lost. ``landing`` is
-    the whole new landing page, so keep each part that stays. It needs ``version``
+    the whole new landing page, so keep each part that stays, with the ``id`` of
+    each picture. It needs ``version``
     too, and null makes the form a plain form. The rule of crm_create_form holds:
     never make up a fact, a price, a customer name or a quote.
     ``design`` holds only the look keys that change. Null clears one, and {}
@@ -10479,6 +10975,11 @@ async def crm_update_form(form: str, changes: dict[str, Any]) -> str:
     refusal = _form_required_refusal(sent.get("fields"))
     if refusal:
         return refusal
+    page_given, files, refusal = await _landing_files(sent.get("landing"))
+    if refusal:
+        return refusal
+    if files:
+        sent["landing"] = page_given
     changed = ", ".join(_FORM_KEY_WORDS[k].lower() for k in sent)
     before = _form_draft_change(row, sent)
     # WF-6a: a draft in a clear chat needs no card, except for the lines of
@@ -10496,6 +10997,8 @@ async def crm_update_form(form: str, changes: dict[str, Any]) -> str:
     if not answer:
         return _not_written(answer, unchanged=f"The form {data(title)} did not change.")
     try:
+        if files:
+            sent["landing"] = await _landing_upload(sent["landing"], files)
         done = await _patch(f"/crm/forms/{record}", {**sent, "version": row.get("version")})
     except GatewayRefusal as refused:
         return _form_write_refusal(refused)
@@ -10503,9 +11006,158 @@ async def crm_update_form(form: str, changes: dict[str, Any]) -> str:
         said = before or f"{changed}. The values before are too long to show, so it has no undo."
         page = (" " + _LANDING_NOTE.format(count=len(_landing_parts(sent["landing"])))
                 if sent.get("landing") else "")
+        page += await _picture_said(row.get("landing"), page_given)
         return _form_done(done, record, f"Changed the draft form {data(title)}: {said} "
                                         f"{_FORM_DRAFT_NOTE}{page}")
     return _form_done(done, record, f"Changed the form {data(title)}: {changed}.")
+
+
+# ── A module from a form (WF-2d, task 5897) ──────────────────────────────────
+
+#: What a module that a form makes cannot undo. No route removes a module. The
+#: dialog has the same sentence in ``lib/ownModules.ts`` (``MODULE_STAYS``).
+MODULE_STAYS = "The module, its stages and its fields cannot be taken away later."
+
+
+def _module_question_asks(questions: list[dict[str, Any]],
+                          fields: Any) -> tuple[list[dict[str, str]], str]:
+    """The questions that become fields, as ``{question, label, type}``, or the
+    words of a refusal. With no *fields*, each question becomes one, and the
+    question "Name" gives the record its name (``form_module_plan``)."""
+    if fields is None:
+        return form_module_plan.proposed_fields(questions), ""
+    if not isinstance(fields, list):
+        return [], "fields is a list of {question, label}. Nothing was changed."
+    out: list[dict[str, str]] = []
+    for item in fields:
+        item = {"question": item} if isinstance(item, str) else item
+        if not isinstance(item, dict):
+            return [], "Each field is {question, label}. Nothing was changed."
+        wanted = form_module_plan.clean(item.get("question"))
+        found = [q for q in questions if wanted and (
+            str(q.get("key")) == wanted
+            or form_module_plan.clean(q.get("label")).casefold() == wanted.casefold())]
+        if len(found) != 1:
+            asked = ", ".join(f"{data(q.get('label'))} (key {data(q.get('key'))})" for q in questions)
+            return [], (f"The form has {'no' if not found else 'more than one'} question "
+                        f"{data(wanted)}. Its questions: {asked}. Nothing was changed.")
+        out.append({"question": str(found[0].get("key")),
+                    "label": form_module_plan.clean(item.get("label") or found[0].get("label")),
+                    "type": form_module_plan.field_type(found[0].get("type"))})
+    return out, ""
+
+
+def _module_from_form_lines(questions: list[dict[str, Any]],
+                            picks: list[dict[str, str]]) -> dict[str, str]:
+    """The lines of the card that say what each question becomes."""
+    by_key = {str(q.get("key")): q for q in questions}
+    out: dict[str, str] = {}
+    for n, pick in enumerate(picks, start=1):
+        said = f"{_form_cut(data(pick['label']), 64)}, {_MODULE_TYPE_WORDS.get(pick['type'], pick['type'])}"
+        if form_module_plan.is_dropdown(by_key[pick["question"]]):
+            said += ", from a dropdown list"
+        out[f"field Field {n}"] = said
+    taken = {p["question"] for p in picks}
+    name = form_module_plan.name_question(questions)
+    if name is not None and name not in taken:
+        out["field Name of each record"] = f"the answer to {_form_cut(data(by_key[name].get('label')), 64)}"
+    if {"email", "phone"} & set(form_module_plan.person_columns(questions).values()):
+        out["field Contact"] = "each record links to the person in your contacts"
+    left = [q for k, q in by_key.items() if k not in taken and k != name]
+    if left:
+        out["field No field for"] = (
+            ", ".join(_form_cut(data(q.get("label")), 40) for q in left)
+            + ". The record keeps each answer in Answers.")
+    return out
+
+
+@_annotate_risk(destructive=True, idempotent=False, open_world=True)
+async def crm_module_from_form(
+    form: str,
+    name: str = "",
+    fields: list[dict[str, Any]] | None = None,
+    stages: list[str] | None = None,
+) -> str:
+    """Make a module of the CRM from the questions of a web form, and send the
+    answers of that form to it. Use it for "make a module from this form". Each
+    question becomes a field. Only a CRM admin can, and the person you act for
+    approves it on one card first. A held chat does not offer this tool.
+
+    ``form`` is the id of the form, or its exact name. "This form" is the form
+    that the member has open, with the id that the page gives. ``name`` is the
+    name of the module, at most 40 characters. With none, it is the name of the
+    form. ``stages`` is the stage names in order. With none, the module has New,
+    In progress and Done. ``fields`` is a list of ``{"question", "label"}`` for
+    only some of the questions, or to rename a field. With none, each question
+    becomes a field. A dropdown is kept as text. The module, its stages and its
+    fields cannot be taken away later: say so in your answer. A module that
+    exists already needs no new one: change where the form sends its answers."""
+    refusal = await _modules_write_gate()
+    if refusal:
+        return refusal
+    record, refusal = await _form_pick(form)
+    if refusal:
+        return refusal
+    got, refusal = await _forms_get(f"/crm/forms/{record}")
+    if refusal:
+        return refusal
+    row = got if isinstance(got, dict) else {}
+    title = str(row.get("name") or form)
+    if row.get("status") == "closed":
+        return f"Nothing was changed. {_FORM_CODE_WORDS['form_closed']}"
+    questions = _rows_of(row.get("fields"))
+    if not questions:
+        return (f"The form {data(title)} has no question yet. Add one, then make the module. "
+                "Nothing was changed.")
+    picks, bad = _module_question_asks(questions, fields)
+    if bad:
+        return bad
+    wanted = " ".join(str(name or "").split()) or form_module_plan.proposed_name(title)
+    body: dict[str, Any] = {
+        "version": row.get("version"), "name": wanted,
+        "fields": [{"question": p["question"], "label": p["label"]} for p in picks]}
+    if stages is not None:
+        body["stages"] = [" ".join(str(s).split()) for s in stages]
+    shown = body.get("stages") or list(_MODULE_DEFAULT_STAGES)
+    moved = _form_move_words(row, {**row, "target": "m_", "routing": None}, {"target": "m_"},
+                             {"m_": wanted})
+    card: dict[str, Any] = {
+        "field Module": data(wanted), "field Form": data(title),
+        **{f"stage {n}": data(stage) for n, stage in enumerate(shown, start=1)},
+        **_module_from_form_lines(questions, picks),
+        "what changes": (f"The CRM keeps a new list called {data(wanted)}. Each new answer of the "
+                         f"form {data(title)} becomes a record in it.{moved} {MODULE_STAYS}")}
+    from acb_skills.ask_tools import request_confirmation
+
+    try:
+        context = await _held_fields_block({k: _form_seen(v) for k, v in card.items()},
+                                           note=_MODULE_WRITE_NOTE)
+    except CardWontFit:
+        return (f"Nothing was changed. The form {data(title)} has too many questions for one card. "
+                f"Make the module in the form editor: {_form_link(record)}.")
+    answer = await request_confirmation(
+        close_on_steer=True,
+        title=_form_seen(f"Make the module {data(wanted)} from the form {data(title)}?"),
+        detail=_form_seen(f"{data(wanted)} · {len(shown)} stages · {len(picks)} fields"),
+        context=context,
+    )
+    if not answer:
+        return _not_written(answer, unchanged=f"The module {data(wanted)} was not made, and the "
+                                              f"form {data(title)} did not change.")
+    try:
+        # The version of the card. A form that changed after the card showed it
+        # makes no module (409).
+        done = await _post(f"/crm/forms/{record}/module", body)
+    except GatewayRefusal as refused:
+        if refused.status == 404 or (refused.status != 403 and _form_refusal_code(refused)):
+            return _form_write_refusal(refused)
+        return _module_write_refusal(refused)
+    done = done if isinstance(done, dict) else {}
+    made = done.get("target") if isinstance(done.get("target"), dict) else {}
+    return _form_done(done.get("form"), record, (
+        f"Made the module {data(made.get('label') or wanted)} (id={made.get('target_id')}) from the "
+        f"form {data(title)}. The form sends its answers to it. {MODULE_STAYS} The module shows in "
+        "the CRM rail under More modules."))
 
 
 @_annotate_risk(destructive=True, idempotent=False, open_world=True)
@@ -10784,6 +11436,29 @@ def _form_test_place(place: dict[str, Any], kind: str) -> str:
     return out
 
 
+def _form_test_module(got: dict[str, Any], outcome: str) -> str:
+    """What a real post does in a module of the company (WF-2c), or in the place
+    of a form whose module is gone. The ``pipeline`` of the place is the name of
+    the module."""
+    if not _form_is_module(got.get("record_kind")):
+        return ("The module that this form sends its answers to is gone, or the CRM has no room "
+                "for one more record. A real post keeps its answers in the Results of the form, "
+                "marked to fix"
+                + (", and makes the contact of the person." if got.get("record_kind") else ".")
+                + " An admin must pick another place, or delete records.")
+    if outcome not in ("created", "linked", "needs_fix"):
+        return _FORM_TEST_OUTCOMES.get(outcome, f"The outcome is {data(outcome)}.")
+    place = got.get("place") if isinstance(got.get("place"), dict) else {}
+    out = f"A real post with these answers makes a new record in the module {data(place.get('pipeline'))}"
+    out += f", at {data(place.get('stage'))}." if place.get("stage") else "."
+    if outcome == "linked":
+        out += " It links to a contact whom the CRM has already."
+    if outcome == "needs_fix":
+        out += (" The CRM marks the submission to fix, because a field of the form saves to no "
+                "field of the module now, or the full write failed. Every answer is on the record.")
+    return out
+
+
 def _form_test_lines(got: dict[str, Any], record: str) -> list[str]:
     """The answer of a test as lines. Each value of a record is fenced."""
     outcome = str(got.get("outcome") or "")
@@ -10795,9 +11470,13 @@ def _form_test_lines(got: dict[str, Any], record: str) -> list[str]:
         out.append(f"A real post to this form NOW gets no record, because {why}. "
                    "The lines below say what a post does when the form takes posts.")
     out.append(f"Test of the form (id={record}). {_FORM_TEST_KEPT_NOTHING} {_FORMS_DATA_NOTE}")
+    module = _form_is_module(kind)
     if outcome == "linked" and kind == "deal":
         out.append("A real post with these answers makes a new deal for a contact whom the "
                    "CRM has already.")
+    elif module or (outcome == "needs_fix" and kind in ("contact", "record")):
+        out.append(_form_test_module(got, outcome))
+        kind = "record"
     else:
         out.append(_FORM_TEST_OUTCOMES.get(outcome, f"The outcome is {data(outcome)}.")
                    .format(kind=kind))
@@ -10809,7 +11488,7 @@ def _form_test_lines(got: dict[str, Any], record: str) -> list[str]:
         owner = rec.get("owner_email")
         out.append(f"Its owner would be {data(owner)}." if owner else "It would have no owner.")
     place = got.get("place") if isinstance(got.get("place"), dict) else None
-    if place is not None:
+    if place is not None and not module:
         out.append(_form_test_place(place, kind))
     task_to = got.get("task_to")
     if task_to == "match_owner":
@@ -10967,6 +11646,12 @@ _TOOLS = [
     # CRM-M10-UX-4 (task 5014): the test submit of a form. It writes nothing,
     # so it is a read, and a held chat keeps it.
     crm_test_form,
+    # CRX-1b (task 2734): the modules that a company makes. Two writes on one
+    # card each. A held chat drops both (no owner decision keeps them).
+    crm_create_module,
+    crm_add_module_record,
+    # WF-2d (task 5897): a module from the questions of a form, on one card.
+    crm_module_from_form,
     # CRM-C7: the shared read tools (records, fields, pipelines, contacts,
     # owners, reports, totals, stage dwell and the mirrored modules).
     *CRM_TOOLS,

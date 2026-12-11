@@ -1,8 +1,12 @@
 # Email App — Master Plan (single source of truth)
 
-> **Dated 2026-12-10, a file of an IMAP mailbox reads (task 6029, Rung 0, §10.4.12).** Built on branch `imap-files-6029`, not merged. No flag and no migration. Fence: `tests/unit/test_email_imap_files.py`.
+> **Dated 2026-12-11, no read shows or stores the text of another IMAP mail (task 6066, Rung 0, §10.4.12).** Built on branch `imap-uid-6066`, not merged. No flag and no migration. Fence: `tests/unit/test_email_imap_checked_read.py`.
 
-> The IMAP fetch read the stored ordinal of a file as a MIME section. So each IMAP file was wrong, and the text route refused it. The fetch now walks the mail as the import does. It checks the name and the size, and it gives the decoded bytes. A forward of an IMAP file still answers 422.
+> **Dated 2026-12-11, a forward from an IMAP mailbox carries its files, and never another mail (task 6029, Rung 0, §15.1).** Built on branch `imap-forward-2`, not merged. No flag and no migration. Fence: `tests/unit/test_email_forward_imap.py`.
+
+> **Dated 2026-12-10, a file of an IMAP mailbox reads (task 6029, Rung 0, §10.4.12).** Merged, PR #4303, live. No flag and no migration. Fence: `tests/unit/test_email_imap_files.py`.
+
+> The IMAP fetch read the stored ordinal of a file as a MIME section. So each IMAP file was wrong, and the text route refused it. The fetch now walks the mail as the import does. It checks the name and the size, and it gives the decoded bytes.
 
 > **Dated 2026-12-08, the default rules run by default (task 5636, D-EM-75, §12.3.13.7).** Owner 2026-12-08: "Have the default rules run by default." Built on branch `mailrules-5636`, not merged. Dark behind `EMAIL_DEFAULT_RULES_ORGS` (empty). Migration 656 adds `email_accounts.preset_rules_seeded_at`. For a listed org, a mailbox gets the preset rules once after its first sync, and a Gmail mailbox with no settings row reads Auto-run ON. `scripts/seed_default_email_rules.py` seeds the mailboxes with no rules (a dry run by default, `--apply` writes). Fences: `tests/unit/test_email_default_rules.py` and its `_r8` half.
 
@@ -5106,7 +5110,7 @@ because `read_email` frames nothing (`agents.py` ~:487-509).
   both callers, and `test_read_attachment.py` (~:264-266) pins `.xlsx` as refused.
 - IMAP was a non-goal here. Task 6029 removed that limit on 2026-12-10. See "A file of an IMAP
   mailbox" at the end of this section.
-- An attached mail (`.eml`) and a link to a cloud file. Outlook gives `b""` for an item or a
+- An attached mail (task 6040 added it) and a link to a cloud file. Outlook gives `b""` for an item or a
   reference attachment (`outlook.py` ~:2217, ~:2328-2337). Gmail lists `message/rfc822` as `.eml`
   (`gmail.py` ~:144-151). The route answers `unsupported` with a reason for empty bytes and for
   `.eml`. It never caches empty bytes.
@@ -5351,9 +5355,32 @@ summarise a PDF that came in a mail. Each chat must quote the file.
 9. **The cache.** The bytes have the namespace `email-att-imap`, so the old encoded bytes in `email-att` are never served.
 10. **The log.** `email.imap_file_refused` gives the reason: `moved_uid_gone`, `moved_other_mail`, `several_mails`, `search_failed`, `mismatch`, `ambiguous`, `too_large` or `busy`. It holds no name and no address. `email.imap_files_read` is a read that worked, and `email.imap_file_failed` is a fault of the server.
 
-Known limits: an inline file with a name (`Content-Disposition: inline`) is not imported. An attached mail gives no bytes. A send with a pasted file of an IMAP mailbox holds its database session during the read. Fence: `tests/unit/test_email_imap_files.py` (R8 too).
+**An attached mail (task 6040, 2026-12-11).** The text route reads it, for each provider. Before this, the route refused 207 of these files.
 
-**A download (task 6029).** It goes out in chunks of 64 KB, because one chunk for each line took 30 s for 26 MB. A file with no bytes, such as an attached mail, answers 422 with words. A fault of the mail server answers 502. The route sends an ASCII `filename` and the real name in `filename*`. Before this, a name outside Latin-1 answered 500, for each provider. Fence: `test_email_attachment_text.py::test_a_file_of_any_name_downloads`.
+1. **The reader.** `acb_skills.attachment_mail` gives the headers, the names of the files and the body. It reads no bytes of a file inside the mail. It reads a mail inside a mail to a depth of 3. The caps stand in front of the standard library parser, because a thread cannot stop a parser. Fence: `tests/unit/test_attachment_mail.py`.
+2. **The type.** `message/rfc822` wins over the suffix of the name, because Outlook names an attached mail after its subject.
+3. **The bytes.** IMAP gives the mail inside the part (`imap._mail_bytes`). Its stored size stays 0, so each old row still fits. Outlook gives it through `$value`. Gmail gives it as each other file. Mails inside each other hold one another, so the attached mails of one mail share 35 MB, 10 s and a budget of copies (`imap._files_of_mail`). The other files come first and are never refused for it.
+4. **The job of the facts.** `insights_extract.EXTRACT_SUFFIXES` leaves `.eml` out, so no model call reads an attached mail there. An inline file of an IMAP mail keeps the free skip of a newsletter, unless the job reads that file (`insights_job._KEEPS_THE_READ`). Each attachment takes the skip away, as before.
+5. **The charset.** A sender names it, and `punycode` decodes in minutes. The reader knows a list of charsets (`attachment_mail._MAIL_CODECS`), and each other one reads as UTF-8.
+
+**An inline file (task 6040, 2026-12-11).** `base.inline_document` is the one rule of the three providers. A part with a name that is no picture, no text, no signature and no part of Word or Outlook (such as `oledata.mso`) is a file, also with `Content-Disposition: inline` or with no disposition. Before this, each provider dropped such a PDF.
+
+1. **An inline picture.** Gmail and Outlook show it in the body, so it stays out of the list. IMAP shows none. So the IMAP import lists a picture with a name, of 50 KB or more. A smaller one is the logo of a signature.
+2. **The id on IMAP.** An inline file has the id `i` and its place in `walk()`. So no stored ordinal moves, and the change needs no migration. Fences: `test_email_imap_files.py::test_an_inline_file_moves_no_stored_ordinal` and `test_email_attachment_part_key_r8.py` (R8).
+3. **The mail that is stored already.** It keeps its rows. An inline file never takes a row from before migration 660 by its name and size (`persist`), because that row is an attachment. A file with no part id still does, or each fetch adds a row. Only a Gmail mail that IS the file has none. Its inline files come only with a new read of the mail. `scripts/backfill_imap_inline_files.py` does that for one mailbox, with bounds and no model call. It is a dry run unless you pass `--apply`.
+
+**A file that the reader refuses (task 6040, 2026-12-11).** Fence: `tests/unit/test_attachment_refusals.py`.
+
+1. **A PDF with too many fonts.** The guard and its limit of 64 fonts stay, because pypdf builds each font of a page before the first check of the deadline. A page past the guard is now a page that did not parse, pypdf never parses it, and the other pages read. When no page gives text and OCR is on, OCR draws the pages in its confined child. With OCR off, the sentence says what to do.
+2. **The limit.** 256 normal fonts cost 0.36 s, so 64 is low. But a font of 40 bytes costs 0.16 s, and a rule that counts what a font holds was bypassed three times in review. Task 6072 moves each reader into a confined child with a memory limit. The limit can rise after that.
+3. **An older Office name.** The reader looks at the bytes of a `.doc`, `.xls` or `.ppt` file. A web page, rows of text, an RTF file or a new Office file with such a name reads. A real binary file gets the sentence "Open it in Excel, save it as .xlsx, and attach that file". `uv.lock` holds no reader of these kinds, and none is added.
+4. **The next step.** Each refusal sentence says what the member can do.
+
+Known limits: a mail with one part, which is the file itself, shows no file on IMAP. A Gmail mail whose attached mail has no `attachmentId` does not list it. A send with a pasted file of an IMAP mailbox holds its database session during the read. Fence: `tests/unit/test_email_imap_files.py` (R8 too).
+
+**The text of an IMAP mail (task 6066, 2026-12-11).** A UID can name another mail after the server built the folder again. So each read of a stored mail goes through `base.read_stored_mail`. The pane, "Load full message", the HTML, the file list, the drafter and the body backfill call it. IMAP proves the mail by the Message-ID of the row, and looks for it in the other folders. A row with no Message-ID of its own, or with one that Python cut, needs the same arrival date too. With no proof, the read stores nothing. The pane shows `body_notice` in place of the body, and a new AI reply stops with the same words. Gmail and Outlook read as before. Fence: `test_email_imap_checked_read.py`.
+
+**A download (task 6029).** It goes out in chunks of 64 KB, because one chunk for each line took 30 s for 26 MB. A file with no bytes, such as a link to a cloud file, answers 422 with words. An attached mail downloads as an `.eml` file. A fault of the mail server answers 502. The route sends an ASCII `filename` and the real name in `filename*`. Before this, a name outside Latin-1 answered 500, for each provider. Fence: `test_email_attachment_text.py::test_a_file_of_any_name_downloads`.
 
 #### 10.4.13 EM-T11b — the assistant reads an Excel file and an HTML file
 
@@ -20423,7 +20450,7 @@ optional note, and `include_attachments` (true by default) or `attachment_ids`.
    after it. Above the cap it answers 413 and sends nothing.
 4. **The bytes.** Each file comes through `_fetch_owned_attachment`, the one owned fetch of a
    file. A file with no bytes (an attached mail, a cloud link) answers 422 and sends nothing.
-   An IMAP mailbox forwards no file (422).
+   A file of an IMAP mailbox comes from one read of its mail (point 9).
 5. **The body.** The note and the signature of the mailbox come first. Then a forwarded header
    (From, Date, Subject, To, Cc), then the original. The original HTML is kept. The route reads
    it from the row, then from the cache of the reading pane, then once from the provider.
@@ -20449,6 +20476,25 @@ optional note, and `include_attachments` (true by default) or `attachment_ids`.
    provider is 422, and it names the status and the provider's error code. A provider
    that is down is 502, because a 4xx would tell the caller to change a right request.
    No detail holds a URL.
+9. **An IMAP mailbox** (task 6029). A forward goes to an outside person, and a stored UID can
+   name another mail.
+   - **The body.** The route reads the body and the files in one read through `imap_files`,
+     which proves the mail by its stored Message-ID (§10.4.12). It takes every word from
+     there, because a past sync can have mixed two mails in one row. With no answer in time,
+     or with no proof, the forward carries the stored text alone. It never takes the stored
+     HTML, the HTML cache of the pane, or `get_message_body`. A mail with HTML only then
+     answers 503, because an empty forward is wrong.
+   - **The row.** When a UID names another mail, `persist` empties the row before the upsert
+     (`provider_id_reusable`). Gmail and Outlook never use an id twice, so they do not
+     change. Fence: `tests/unit/test_email_row_of_another_mail_r8.py` (R8).
+   - **The files.** A file that cannot be read stops the forward, with 422 or 503 and
+     `FILES_UNREAD`. The pane then offers "Forward without files".
+   - **The time.** No database session is open during the read. It ends after 25 s
+     (`IMAP_READ_S`), because the chat waits 60 s. The read goes on and fills the cache, so
+     the next try is fast.
+   - **The end.** "Did not send" shows only when the server said no, or when the send never
+     started. Any other fault answers "We could not confirm that it was sent. Look in Sent".
+     The chat says the same when no answer comes in 60 s.
 
 The agent tool `forward_email` shows a confirmation card before it posts. Each target is in
 `context`: the From mailbox, then each To, Bcc and Cc address, one line each
@@ -20569,7 +20615,7 @@ migration, and no flag.
    - The route sends from the mailbox that holds the email. A forward with another From
      stops in the pane and names that mailbox.
    - `forwardFailure` gives each answer of the route its words. A 413, the Outlook 422,
-     the IMAP 422 and the 422 of a file with no bytes offer "Forward without files",
+     `FILES_UNREAD` and the 422 of a file with no bytes offer "Forward without files",
      which sends again with no file. A 401, a 404, a 429 and a 502 each say what to do.
    - The note and the AI help (`compose-assist`, forward mode) are as before. The
      server adds the forwarded header, the original and the signature.

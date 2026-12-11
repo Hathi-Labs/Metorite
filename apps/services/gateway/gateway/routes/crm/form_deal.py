@@ -72,6 +72,7 @@ from acb_common import get_logger
 from gateway.form_targets import Made, SubmitContext
 from gateway.routes.crm.core import (
     CLOSING_TYPES,
+    DEALS,
     default_pipeline_id,
     entry_probability,
     insert_row,
@@ -83,6 +84,7 @@ from gateway.routes.crm.currency import DEFAULT_CURRENCY
 from gateway.routes.crm.field_studio import custom_for_create
 from gateway.routes.crm.form_lead import (
     DESCRIPTION_MAX,
+    FORM_ACTOR,
     add_activity,
     lock_key,
     minimal_twin,
@@ -90,6 +92,8 @@ from gateway.routes.crm.form_lead import (
     task_subject,
     today_utc,
 )
+from gateway.routes.crm.pipeline import ORIGIN_LIVE, record_entry
+from gateway.studio import objects_store
 from sqlalchemy import text
 
 _log = get_logger("gateway.crm.form_deal")
@@ -326,7 +330,10 @@ async def _new_deal(ctx: SubmitContext, place: Place, values: dict[str, Any],
         checked = await custom_for_create(ctx.db, "deals", custom, system=True)
         if checked:
             row["custom"] = checked
-    return str((await insert_row(ctx.db, "crm_deals", row)).id)
+    made = await insert_row(ctx.db, "crm_deals", row)
+    # CRX 4a: the entry row. A failed one keeps the deal, and a twin makes none.
+    await record_entry(ctx.db, DEALS, made, actor=FORM_ACTOR, origin=ORIGIN_LIVE)
+    return str(made.id)
 
 
 async def _task(ctx: SubmitContext, deal_id: str, owner: str | None, *lines: str | None) -> None:
@@ -389,7 +396,7 @@ async def _full(ctx: SubmitContext) -> Made:
         outcome = "needs_fix"
     else:
         outcome = "linked" if match is not None else "created"
-    return Made(outcome, "deal", deal_id)
+    return Made(outcome, "deal", deal_id, new=True)
 
 
 async def _minimal(ctx: SubmitContext) -> Made:
@@ -414,7 +421,7 @@ async def _minimal(ctx: SubmitContext) -> Made:
     deal_id = await _new_deal(ctx, place, values, None, owner)
     await link_deal_contact(ctx.db, deal_id, contact_id, is_primary=True)
     await _task(ctx, deal_id, owner, ctx.place_note, place.fix)
-    return Made("needs_fix", "deal", deal_id)
+    return Made("needs_fix", "deal", deal_id, new=True)
 
 
 async def create_deal_from_form(ctx: SubmitContext) -> Made:
@@ -423,6 +430,8 @@ async def create_deal_from_form(ctx: SubmitContext) -> Made:
     try:
         async with ctx.db.begin_nested():
             return await _full(ctx)
+    except objects_store.StoreBusy:
+        raise  # a lock that stays busy: the post is ``failed`` and the retry runs it again
     except Exception as exc:  # the minimal deal keeps the answers
         _log.warning("crm.form_deal.full_write_failed", form_id=ctx.form_id,
                      error_class=type(exc).__name__)

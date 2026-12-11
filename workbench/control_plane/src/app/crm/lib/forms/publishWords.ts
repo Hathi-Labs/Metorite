@@ -6,6 +6,7 @@
 // that the confirm showed. A form that changed since answers 409.
 
 import { withoutBidi } from "@/lib/bidi";
+import { nameOf, partsOf } from "./landing";
 import type { Form } from "./types";
 
 export const LIVE_WORDS = "Anyone with the link can send you a submission.";
@@ -24,9 +25,18 @@ function pageOf(url: string): { host: string; address: string } {
 }
 
 /** The lines of the confirm of a publish or a resume. The host stands alone on its line. */
-export function publishWords(form: Form): string {
+/** With `landingOn` (the company's flag), the line of a landing page names each part in page order (WF-4). */
+export function publishWords(form: Form, landingOn = false): string {
   const out = [LIVE_WORDS];
-  if (form.landing) out.push(`This is a landing page with ${form.landing.parts.length} parts. Read it in the preview first.`);
+  if (form.landing) {
+    const parts = partsOf(form.landing).map((p) => {
+      const words = p.kind === "picture" ? p.alt : p.title;
+      const title = plain(typeof words === "string" ? words : "");
+      return title ? `${nameOf(p)} (${title})` : nameOf(p);
+    });
+    const names = landingOn ? `: ${parts.join(", ")}` : "";
+    out.push(`This is a landing page with ${form.landing.parts.length} parts${names}. Read it in the preview first.`);
+  }
   if (form.thank_you.kind === "redirect") {
     const page = pageOf(form.thank_you.url);
     out.push("", "After they send it, visitors go to:", page.host, page.address);

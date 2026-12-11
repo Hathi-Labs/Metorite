@@ -78,7 +78,9 @@ TIMES = {"start": {"dateTime": "2026-11-20T09:00:00Z"},
 def test_google_gives_my_answer_from_my_own_row(people, want) -> None:
     item = {"id": "g"} | TIMES | ({"attendees": people} if people else {})
     assert google.map_event(item).my_rsvp == want
-    assert "attendees(self,responseStatus)" in google.EVENT_FIELDS
+    # MEET-3 added email, organizer and resource to the attendee fields.
+    fields = google.EVENT_FIELDS.split("attendees(", 1)[1].split(")", 1)[0].split(",")
+    assert {"self", "responseStatus"} <= set(fields)
 
 
 @pytest.mark.parametrize(("response", "want"), [

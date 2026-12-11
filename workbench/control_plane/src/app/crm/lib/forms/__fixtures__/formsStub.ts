@@ -19,6 +19,7 @@ import type {
   FormTestResult,
   Submission,
 } from "../types";
+import type { FormModuleIn } from "../moduleFromForm";
 import type { DealPipeline } from "../../types";
 import type { CrmOwner } from "../../filterBar";
 
@@ -211,6 +212,8 @@ export type StubOptions = {
   submissions?: Record<string, Submission[]>;
   /** False: the org has no lead pipeline. */
   leadPipelines?: boolean;
+  /** The modules that the company made. `POST /forms/{id}/module` adds one (WF-2d). */
+  modules?: FormTargetDef[];
 };
 
 /** The mailboxes of the signed-in member in the tests (the Email app lists them). */
@@ -226,8 +229,8 @@ const copy = <T,>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
 /** The 422 of a save, or null. */
-function check(input: FormIn): StubReply | null {
-  const target = TARGETS.find((t) => t.target_id === input.target);
+function check(input: FormIn, modules: readonly FormTargetDef[]): StubReply | null {
+  const target = [...TARGETS, ...modules].find((t) => t.target_id === input.target);
   if (!target) return refuse(422, "unknown_target");
   if (!input.fields.length || input.fields.some((x) => !x.label || !/^[a-z][a-z0-9_]{0,47}$/.test(x.key))) {
     return refuse(422, "invalid_field_spec", { problems: [{ message: "Each field needs a key and a label." }] });
@@ -254,6 +257,7 @@ function check(input: FormIn): StubReply | null {
 
 export function createFormsStub(options: StubOptions = {}) {
   const forms: Form[] = options.forms ?? seedForms();
+  const modules: FormTargetDef[] = [...(options.modules ?? [])];
   const admin = options.admin ?? true;
   const pageSize = options.pageSize ?? 50;
   const calls: { method: string; path: string; body: unknown }[] = [];
@@ -329,6 +333,44 @@ export function createFormsStub(options: StubOptions = {}) {
     return json(200, result);
   }
 
+  /** The shape of `POST /crm/forms/{id}/module` (`routes/crm/form_new_module.py`, WF-2d). */
+  function moduleOf(x: Form, body: FormModuleIn): StubReply {
+    if (body.version !== x.version) return refuse(409, "version_conflict", { message: "Someone changed this form. Load it again, then save.", version: x.version });
+    if (modules.some((m) => m.label.toLowerCase() === body.name.toLowerCase())) {
+      return refuse(409, "module_name_taken", { message: "Your CRM has a list with this name. Pick another name.", field: "name" });
+    }
+    const id = `m_${String(modules.length + 1).padStart(12, "0")}`;
+    const questions = body.changes?.fields ?? x.fields;
+    const key = (label: string) => label.toLowerCase().replace(/[^a-z0-9]+/g, "_");
+    const target: FormTargetDef = {
+      target_id: id,
+      label: body.name,
+      fields: [
+        f("module.name", "Name", ["text", "select"]),
+        f("module.stage", "Stage", ["select"]),
+        ...body.fields.map((p) => {
+          const kind = questions.find((q) => q.key === p.question)!.type;
+          return f(`module.${key(p.label)}`, p.label, kind === "text" || kind === "select" ? ["text", "select"] : [kind]);
+        }),
+        f("contact.last_name", "Last name", ["text", "select"]),
+        f("contact.email", "Email", EMAIL),
+        f("contact.phone", "Phone", PHONE),
+      ],
+    };
+    modules.push(target);
+    const { changes } = body;
+    Object.assign(x, changes ?? {}, {
+      target: id, lead_pipeline_id: null, deal_pipeline_id: null, deal_stage_id: null, routing: null,
+      version: x.version + 1, updated_at: now(),
+      fields: questions.map((q) => {
+        const pick = body.fields.find((p) => p.question === q.key);
+        const also = q.type === "email" ? { also: "contact.email" } : q.type === "phone" ? { also: "contact.phone" } : {};
+        return { ...q, maps_to: pick ? { target_id: id, field_key: `module.${key(pick.label)}`, ...also } : null };
+      }),
+    });
+    return json(201, { form: JSON.parse(answer(200, x).body) as Form, target });
+  }
+
   /** `path` is the address after the origin, for example `/api/crm/forms?cursor=2`. */
   function handle(method: string, path: string, body?: unknown): StubReply {
     calls.push({ method, path, body });
@@ -339,17 +381,22 @@ export function createFormsStub(options: StubOptions = {}) {
       return json(200, PIPELINES);
     }
     if (method === "GET" && p === "/owners") return json(200, { owners: OWNERS });
-    if (method === "GET" && p === "/forms/targets") return json(200, { items: TARGETS });
+    if (method === "GET" && p === "/forms/targets") return json(200, { items: [...TARGETS, ...modules] });
     if (method === "POST" && p === "/forms/preview") {
       const input = body as FormPreviewIn;
       const title = esc(input.design?.headline || input.name || "Untitled form");
       return { status: 200, contentType: "text/html; charset=utf-8", body: `<!doctype html><title>${title}</title><h1>${title}</h1>` };
     }
     if (options.mirror && method !== "GET") return refuse(409, "mirror_mode_create");
+    if (method === "POST" && p === "/forms/pictures") {
+      const name = (body as { name?: string } | null)?.name ?? null;
+      return json(201, { id: "3f2b8c1e-5d4a-4b7e-9c11-0a1b2c3d4e5f", width: 1280, height: 853, bytes: 90000, name });
+    }
+    if (method === "GET" && p === "/forms/pictures") return json(200, { items: [] });
     if (p === "/forms") {
       if (method === "POST") {
         const input = body as FormIn;
-        const bad = check(input);
+        const bad = check(input, modules);
         if (bad) return bad;
         const made: Form = {
           ...copy(input),
@@ -372,7 +419,7 @@ export function createFormsStub(options: StubOptions = {}) {
       const end = start + pageSize;
       return json(200, { items: rows.slice(start, end).map(summary), next_cursor: end < rows.length ? String(end) : null });
     }
-    const hit = /^\/forms\/([^/]+)(?:\/(publish|pause|close|rotate-token|embed|qr\.svg|submissions|test|confirmation-mail\/approve))?$/.exec(p);
+    const hit = /^\/forms\/([^/]+)(?:\/(publish|pause|close|rotate-token|embed|qr\.svg|submissions|test|module|confirmation-mail\/approve))?$/.exec(p);
     if (!hit) return NOT_FOUND();
     const form = forms.find((x) => x.id === decodeURIComponent(hit[1]));
     if (!form) return NOT_FOUND();
@@ -418,6 +465,7 @@ export function createFormsStub(options: StubOptions = {}) {
         if (form.status === "live") form.token = token;
         return json(200, { token });
       }
+      if (action === "module") return moduleOf(form, body as FormModuleIn);
       if (action === "publish") {
         // WF-6a: a publish names the version that its confirm showed. No body publishes the newest one.
         const shown = (body as { version?: number } | undefined)?.version;
@@ -465,7 +513,7 @@ export function createFormsStub(options: StubOptions = {}) {
       if (form.status !== "draft" && !admin) return refuse(403, "not_crm_admin");
       if (moved && form.status === "closed") return refuse(409, "form_closed");
       if (moved && answered && !admin) return refuse(409, "form_live");
-      const bad = check(input);
+      const bad = check(input, modules);
       if (bad) return bad;
       // A live or paused form takes the checks of a publish.
       if ((form.status === "live" || form.status === "paused") && !input.privacy_contact?.trim()) {

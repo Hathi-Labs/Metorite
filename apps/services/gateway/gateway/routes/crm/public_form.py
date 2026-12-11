@@ -165,7 +165,10 @@ This module is the ONE writer of ``crm_consents``, and it only inserts.
 
 **The targets.** ``lead`` (``form_lead.py``, S3) and ``deal``
 (``form_deal.py``, S7, task 4940). The :class:`SubmitContext` carries the
-lead pipeline, and the deal pipeline and stage, of the form row.
+lead pipeline, and the deal pipeline and stage, of the form row. A module of
+the company (``form_module.py``, WF-2c) comes from
+``form_targets.post_target``, which reads in its own savepoint. The id is the
+one of the form row under the lock, never a value of the body.
 
 **The owner** (:class:`_Owner`). A member rule takes that member when the
 member is active. A round robin skips members who are not active, and moves
@@ -225,7 +228,9 @@ from gateway.routes.crm import (
     form_design,
     form_landing,
     form_mail,
+    form_module,
     form_page,
+    form_pictures,
     form_routing,
     form_seen,
 )
@@ -956,12 +961,14 @@ class FormSurface:
         if design.get("logo"):
             logo = await form_design.read_logo(db, org, await form_consent.org_name(db, org),
                                                design)
+        landing = await _landing(db, org, form, embedded)
         page = _page(form_page.render_form(form.name, fields, nonce, config,
                                            notice=wording.notice, box=box, design=design,
                                            embedded=embedded,
-                                           landing=await _landing(db, org, form, embedded),
+                                           landing=landing,
                                            logo=logo),
-                     form_page.page_csp(nonce, origins, script=True, image=logo is not None))
+                     form_page.page_csp(nonce, origins, script=True,
+                                        image=logo is not None or _has_pictures(landing)))
         # UX-5: last, so a sighting holds the form row for the commit only.
         await form_seen.record(req, form)
         return page
@@ -1010,7 +1017,13 @@ async def _landing(db: Any, org: str, form: Any, embedded: bool) -> form_landing
     landing = form_landing.shown(getattr(form, "landing", None), org, embedded=embedded)
     if landing is None:
         return None
-    return form_landing.Page(landing, await form_consent.org_name(db, org))
+    return form_landing.Page(landing, await form_consent.org_name(db, org),
+                             await form_pictures.read(db, org, landing))
+
+
+def _has_pictures(landing: form_landing.Page | None) -> bool:
+    """True when the page draws a picture, so its CSP lets a ``data:`` image in."""
+    return landing is not None and bool(landing.pictures)
 
 
 def _version_ok(consent: Any, wording: form_consent.Rendered) -> bool:
@@ -1155,7 +1168,9 @@ async def _store(req: public_door.DoorRequest, form: Any, fields: list[dict[str,
     idem = idem_key(body.get("idem"))
     outer = await db.begin_nested()
     try:
-        locked = await load_form(db, req.door, lock=True)
+        # WF-2c: a post waits for the form row with a bound, whatever the target.
+        async with form_module.form_wait(db):
+            locked = await load_form(db, req.door, lock=True)
         if locked is None or locked.status != "live" or _past(locked):
             await outer.rollback()
             return public_door.not_found(public_door.SUBMIT)
@@ -1183,7 +1198,7 @@ async def _store(req: public_door.DoorRequest, form: Any, fields: list[dict[str,
                 await outer.rollback()
                 _log.info("crm.public_form.refused", reason="form_changed", form_id=fid)
                 return _error(422, "reload")
-        target = form_targets.target_for(str(locked.target))
+        target = await form_targets.post_target(db, str(locked.target))
         wrote = await write_post(
             db, org, locked, locked, target, fields, answers, tag,
             consent=body.get("consent"), wording=wording, idem=idem, utm=utm,
@@ -1273,7 +1288,7 @@ async def retry_one(db: Any, org: str, submission_id: str, *, last: bool) -> Ret
         return await _stop(db, org, submission_id, "too_old")
     fields = list(_json(form.fields) or [])
     answers = dict(_json(row.answers) or {})
-    target = form_targets.target_for(str(form.target))
+    target = await form_targets.post_target(db, str(form.target))
     inner = None
     try:
         inner = await db.begin_nested()
@@ -1312,7 +1327,7 @@ def with_event(resp: Response, org: str, form: Any, made: form_targets.Made,
     if made.outcome in core_events.FORM_EMIT_OUTCOMES:
         resp.background = BackgroundTask(
             core_events.emit_form_submitted, str(org), str(form.id), str(form.target),
-            made.record_kind, made.record_id, made.outcome, tag)
+            made.record_kind, made.record_id, made.outcome, tag, made.new)
     return resp
 
 
@@ -1346,17 +1361,20 @@ async def _create(db: Any, org: str, form: Any, target: form_targets.FormTarget 
             key = str(field.get("key") or "")
             if not maps or key not in answers:
                 continue
-            if maps.get("target_id") != target.target_id or maps.get("field_key") not in by_key:
-                broken = True
-                continue
-            # FX-6: a choice may name a picklist option by its label. A choice
-            # that now names two options stays on the submission only.
-            target_field = by_key[maps["field_key"]]
-            if (target_field.ambiguous(answers[key])
-                    or form_routing.unknown_choice(switch, field, answers[key])):
-                broken = True
-                continue
-            values[str(maps["field_key"])] = target_field.stored(answers[key])
+            # WF-2d: an answer may fill a field of the person too (``also``). Each
+            # place stands alone, so a field that is gone never takes the other.
+            for place_key in [maps.get("field_key"), *([maps["also"]] if maps.get("also") else [])]:
+                if maps.get("target_id") != target.target_id or place_key not in by_key:
+                    broken = True
+                    continue
+                # FX-6: a choice may name a picklist option by its label. A choice
+                # that now names two options stays on the submission only.
+                target_field = by_key[place_key]
+                if (target_field.ambiguous(answers[key])
+                        or form_routing.unknown_choice(switch, field, answers[key])):
+                    broken = True
+                    continue
+                values[str(place_key)] = target_field.stored(answers[key])
 
         async def recent(kind: str, record_id: str) -> bool:
             params = {"f": str(form.id), "k": kind, "r": record_id, "a": _answers_json(answers)}

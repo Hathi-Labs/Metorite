@@ -312,6 +312,15 @@ shows no answer button, and the route answers 404. Its one reader is
 `gateway.calendar_sync.flags.rsvp_allowed`. A reload applies a change. The flip
 is OWNER-GATE (`enforcement-flip`).
 
+`CALENDAR_SEND_INVITES_ORGS` lets a member make a meeting with guests in
+Metorite (`calendar_events_reminders.md` §8.5, MEET-1). Google or Microsoft then
+sends the invite to each guest, a real person, from the member's own account.
+The org also needs `CALENDAR_EVENTS` and `CALENDAR_SYNC_READ`. `*` lists every
+org, and the default is empty. Empty refuses guests, an account and a call, and
+the Google connect asks no new scope. Its one reader is
+`gateway.calendar_sync.flags.send_invites_allowed`. A reload applies a change.
+The flip is OWNER-GATE (`enforcement-flip`).
+
 `CHAT_CARD_PRECONDITION_ORGS` turns on the version check of a card
 (`chat_failure_modes.md` §6 row HRD-10a). For each listed org, `update_task`
 sends the `updated_at` of the read that the card shows as `If-Match`. A task
@@ -726,9 +735,13 @@ gateway reads it. A reload applies a change. The flip stays OWNER-GATE
 (`ai_studio.md` §14 E12a). For each listed org, a person edit emits one
 `people.person.updated` event after the commit. `*` lists every org, and the
 default is empty. Its one reader is `gateway.core_events.core_events_allowed`,
-and each emit asks it. A
-workflow that listens still needs its org on `WORKFLOW_UNATTENDED_ORGS`. A
+and each emit asks it. A workflow that listens still needs its org on `WORKFLOW_UNATTENDED_ORGS`. A
 reload applies a change, and the flip stays OWNER-GATE (`enforcement-flip`).
+
+The CRM sends five more events through the same flag, after the commit.
+They are `crm.lead.created`, `crm.deal.created`, `crm.deal.stage_changed`,
+`crm.deal.won` and `crm.deal.lost` (`crm_complete.md` §7 4b). The journey-log
+flag does not matter for them.
 
 `CRM_CORE_FILTER_WORDS_ORGS` turns on the filter words of the core CRM lists
 (`crm_platform.md` §21, CRM-UI-1g, task 4622). For each listed org, the lists
@@ -760,9 +773,9 @@ CRM-M10 "WF-4 build notes", LP-1, task 5900). For each listed org, the public pa
 of a form that holds a landing page shows its parts around the form. `*` lists
 every org, and the default is empty. Empty keeps each public page byte for byte.
 A new landing page is then 409 `landing_off`, each form reads as a plain form, and
-`GET /crm/mode` leaves out `form_landing`. It acts only where `CRM_FORMS_ORGS`
-names the org too. ⚠️ A flip back shows the stored page of each live form at once,
-with no new approval.
+`GET /crm/mode` leaves out `form_landing`. An upload of a picture is 404 (LP-3).
+It acts only where `CRM_FORMS_ORGS` names the org too. ⚠️ A flip back shows the
+stored page of each live form at once, with no new approval.
 
 Its one reader is `gateway.routes.crm.flags.form_landing_allowed`. The page, the
 preview and each save ask it on each call. A reload applies a change. The flip is
@@ -779,6 +792,17 @@ canary reads it zero.
 Its readers are `gateway.mail_health.crm_health_orgs` and
 `gateway.mail_health.crm_org_enabled`. The seed and each job ask them, so a
 reload applies at the next hour. A flip is `enforcement-flip`.
+
+`CRM_JOURNEY_LOG_ORGS` turns on the journey log of the CRM (`crm_complete.md`
+§7, slice 4a). For each listed org, a new lead or deal writes one `entered` row
+with its first stage. A move of one also writes the pipeline, both stage ids and
+the kind of the new stage. `*` lists every org, and the default is empty. Empty
+writes the rows of before.
+
+Its one reader is `gateway.routes.crm.flags.journey_log_allowed`. Each write asks
+it. A reload applies a change. ⚠️ Flip it only after the release serves on every
+box, because an older release shows an `entered` row as a stage move. A name in
+the list spends nothing, so the flip is `enforcement-flip`.
 
 `CRM_MIRROR_AGE_ORGS` turns on the age line of the CRM read tools
 (`crm_platform.md` §18.11.2, CRM-Q30c). For each listed org, a read of one
@@ -972,6 +996,16 @@ The flip is owner-only.
 (`my_day_command_centre.md` §9.3). With the org off the list, each
 `/projects/my/focus-sessions` route answers 404 before any database work. A
 reload applies it. The flip stays OWNER-GATE (`enforcement-flip`).
+
+`FORGE_ORGS` turns on the start order of Metorite Forge for each org
+(`metorite_forge.md` §4 and §14.2, FORGE-3). For a listed org, a member orders
+a start of a coding agent at one of their own seats through
+`POST /projects/tasks/{task_id}/starts`, and reads the orders of a task
+through the GET of the same path. `*` lists every org, and the default is
+empty. Empty means both routes answer 404 before any read. Its one reader is
+`gateway.routes.projects.forge_checks.forge_allowed`, and only the gateway
+reads it. A reload applies a change. The flip stays OWNER-GATE
+(`enforcement-flip`), and FORGE-11 is the flip task.
 
 `FORGE_PLAYBOOK_ORGS` is the second flag of the topic `foreman` and of its text
 in the prompt `set_up_agent_team` (`metorite_forge.md` §14.1, FORGE-2). It needs
@@ -1884,6 +1918,18 @@ stored policy whatever the flag says.
 Its one reader is `gateway.team_channels.flags.team_channels_allowed`. Each
 request asks it, so a reload applies at once. The flip waits for the owner,
 and it stays OWNER-GATE (`enforcement-flip`).
+
+`TEAM_CHATS_ORGS` opens Team chats for each listed org (`team_chats.md`,
+D271). On, the org keeps the messages of a work group, and a named person
+reads them. `*` lists every org, and the default is empty. Off, each route of
+`/team-chats` answers 404 before any other check. The sweep of the old
+messages reads no flag. TC-3a: a run of a listed org reads whether its chat
+read a team chat. TC-3b: only a listed org has the chat pack `team-chats`, also
+where `TOOL_PACKS` is `*`.
+
+Its one reader is `gateway.team_channels.flags.team_chats_allowed`. A reload
+applies a change. Any value other than empty is OWNER-ONLY (`work_plan.md` §6
+D4), because the store holds the words of real people.
 
 `TODAY_RULE_ORGS` moves the Today chip of My work and its count to the one
 Today rule (`my_day_command_centre.md` §9.2). A reload applies it, and the flip
