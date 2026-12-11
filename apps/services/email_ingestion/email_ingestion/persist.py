@@ -203,10 +203,16 @@ _EMPTY_OTHER_MAIL = """UPDATE email_messages
    AND internet_message_id ~ '<[^<>]+>' AND internet_message_id <> :imid
  RETURNING id"""
 
-#: What the old mail left on the id of the row.
-_DROP_OTHER_MAIL = tuple(
-    f"DELETE FROM {table} WHERE message_id = :id"
-    for table in ("email_insights", "email_attachments", "email_embeddings"))
+#: What the old mail left on the id of the row. The approve and the undo of a
+#: rule run act on the PROVIDER id that the run holds, which names the new mail
+#: now. So the run keeps neither id, and one that waits for an answer is closed.
+_DROP_OTHER_MAIL = (
+    *(f"DELETE FROM {table} WHERE message_id = :id"
+      for table in ("email_insights", "email_attachments", "email_embeddings")),
+    "UPDATE email_executed_rules SET message_id = NULL, provider_message_id = NULL,"
+    " status = CASE WHEN status = 'PENDING' THEN 'SKIPPED' ELSE status END"
+    " WHERE message_id = :id",
+)
 
 
 async def _empty_row_of_another_mail(db: Any, account_id: str, msg: Any) -> None:

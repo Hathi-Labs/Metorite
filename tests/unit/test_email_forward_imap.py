@@ -523,6 +523,37 @@ async def test_did_not_send_only_when_nothing_was_sent(monkeypatch, at, fault, w
     assert err.detail.startswith(words)
 
 
+@pytest.mark.parametrize("why", ["no-id", "down", "slow"])
+async def test_a_mail_with_html_only_and_no_proof_sends_nothing(monkeypatch, why) -> None:
+    """The stored HTML can be of another mail, and there is no stored text. An
+    empty forward went out, and the answer said that it was right."""
+    h = _Forward(monkeypatch, _nested(), text_body=" ", html_body="<p>Stored.</p>")
+    await h.store()
+    go = threading.Event()
+    if why == "no-id":
+        h.row.internet_message_id = None
+    elif why == "down":
+        monkeypatch.setattr(h.box.server, "select", lambda *_a, **_k: 1 / 0)
+    else:
+        h.box.server.on_fetch = lambda: go.wait(10)
+        monkeypatch.setattr(fwd, "IMAP_READ_S", 0.05)
+    err = await h.refused(include_attachments=False)
+    go.set()
+    assert (err.status_code, err.detail) == (503, fwd.BODY_UNREAD)
+    while files_mod._READS:
+        await asyncio.sleep(0.01)
+
+
+async def test_a_mail_with_no_words_at_all_still_goes(monkeypatch) -> None:
+    """The server proved it, so it is a mail with a file and no words."""
+    a = _add(_mail("A"), "scan.pdf", PDF)
+    a.get_payload()[0].set_content("")
+    h = _Forward(monkeypatch, a, text_body="", html_body="<p>SALARY of another mail</p>")
+    await h.store()
+    await h.send()
+    assert _parts(h.mail()) == [("scan.pdf", PDF)] and "SALARY" not in _words(h.mail())
+
+
 @pytest.mark.parametrize("fault", [
     smtplib.SMTPServerDisconnected("closed"), TimeoutError(), OSError("reset"),
 ], ids=["closed", "slow", "reset"])

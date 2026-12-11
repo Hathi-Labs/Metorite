@@ -1967,7 +1967,10 @@ async def read_email(
         body = (e.get("body_text") or "").strip()
         if not body:
             html = (e.get("body_html") or "").strip()
-            body = re.sub(r"<[^>]+>", " ", html) if html else ""
+            # No `<` after the last `>` is a tag. The pattern would look for its
+            # end to the end of the mail, for each one.
+            cut = html.rfind(">") + 1
+            body = re.sub(r"<[^>]+>", " ", html[:cut]) + html[cut:]
         if not body:
             return "(The provider returned an empty body for this email.)"
         return _frame_email(
@@ -10322,7 +10325,7 @@ async def send_draft(account_id: str, draft_id: str) -> str:
     # HRD-10d-2: with the flag on, ``expect`` holds the files that the card listed.
     expect, files_version = _card_expect(lists, seal, draft)
     try:
-        await _post(
+        await _post_mail(
             "/email/drafts/send",
             {"account_id": account_id, "draft_id": draft_id, "expect": expect},
         )

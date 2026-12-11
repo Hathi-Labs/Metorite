@@ -20457,7 +20457,8 @@ optional note, and `include_attachments` (true by default) or `attachment_ids`.
      which proves the mail by its stored Message-ID (§10.4.12). It takes every word from
      there, because a past sync can have mixed two mails in one row. With no answer in time,
      or with no proof, the forward carries the stored text alone. It never takes the stored
-     HTML, the HTML cache of the pane, or `get_message_body`.
+     HTML, the HTML cache of the pane, or `get_message_body`. A mail with HTML only then
+     answers 503, because an empty forward is wrong.
    - **The row.** When a UID names another mail, `persist` empties the row before the upsert
      (`provider_id_reusable`). Gmail and Outlook never use an id twice, so they do not
      change. Fence: `tests/unit/test_email_row_of_another_mail_r8.py` (R8).

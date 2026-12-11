@@ -36,7 +36,9 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import random
 import re
+import time
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -583,6 +585,67 @@ def _load_agents() -> Any:
 agents = _load_agents()
 
 
+class TestNoMailHoldsTheLoop:
+    """Task 6029. A pattern that is quadratic in the mail holds the event loop,
+    and every organization waits. Before: 30 s at 200 KB."""
+
+    @staticmethod
+    def _took(call: Any) -> float:
+        start = time.process_time()
+        call()
+        return time.process_time() - start
+
+    @pytest.mark.parametrize("html", [
+        "<body>" * 350_000, "<body " * 350_000, "<body>" + "</body" * 350_000,
+        "<body>x</body>" * 150_000, "<" * 2_000_000,
+    ], ids=["open", "no-end", "cut-close", "many-close", "less-than"])
+    def test_two_mb_of_body_tags(self, html) -> None:
+        assert self._took(lambda: fwd.forward_bodies("", None, [], "", html)) < 1
+
+    def test_a_subject_of_one_mb(self) -> None:
+        assert self._took(lambda: fwd.forward_subject("re" + " " * 1_000_000)) < 1
+        assert self._took(lambda: fwd.forward_subject("re: " * 250_000)) < 1
+
+    @pytest.mark.parametrize("html", [
+        '<a href="http://x.test">' * 80_000, "<a " * 600_000, '<a href="' * 200_000,
+        '<a href="http://x.test">' + "<" * 2_000_000 + "</a>",
+        '<a href="http://x.test">' + "<a" * 900_000 + "</a>",
+    ], ids=["no-close", "no-end", "no-quote", "less-than-inside", "open-inside"])
+    def test_two_mb_of_anchors(self, html) -> None:
+        from email_ingestion.providers.base import find_unsubscribe_link_in_html
+
+        assert self._took(lambda: find_unsubscribe_link_in_html(html)) < 1
+
+    def test_the_answers_are_the_ones_of_the_patterns(self) -> None:
+        """On mails of a few random pieces, also with no end of a tag."""
+        from email_ingestion.providers import base
+
+        rng = random.Random(6029)
+        old_body = re.compile(r"<body[^>]*>(.*)</body>", re.IGNORECASE | re.DOTALL)
+        pieces = ["<body>", "<BODY class='x'>", "<body", "</body>", "</Body>", ">", "<p>",
+                  "İx", "\n", "</body", "<html>"]
+        for _ in range(4_000):
+            html = "".join(rng.choices(pieces, k=rng.randint(0, 7)))
+            old = old_body.search(html)
+            assert fwd._inner_body(html) == (old.group(1) if old else None), html
+        old_link = re.compile(
+            r'<a\b[^>]*\bhref\s*=\s*["\']([^"\']+)["\'][^>]*>(.*?)</a>',
+            re.IGNORECASE | re.DOTALL)
+        parts = ['<a href="http://x.test/1">', "<A class='b' HREF = 'http://x.test/opt-out'>",
+                 '<a name="n">', "Unsubscribe", "<b>manage preferences</b>", "</a>", "</A>",
+                 "text", "<abbr>", '<a href="mailto:u@x.test">', "\n"]
+        for _ in range(4_000):
+            html = "".join(rng.choices(parts, k=rng.randint(0, 8)))
+            old = None
+            for m in old_link.finditer(html):
+                href = m.group(1).strip()
+                words = f"{href.lower()} {re.sub(r'<[^>]+>', ' ', m.group(2)).lower()}"
+                if href.startswith("http") and any(w in words for w in base._UNSUB_WORDS):
+                    old = href
+                    break
+            assert base.find_unsubscribe_link_in_html(html) == old, html
+
+
 class TestTheAnswerOfASend:
     """Task 6029. The gateway can still send after the 60 s of ``_post``, so
     the words of a send with no answer never say that nothing was sent."""
@@ -621,10 +684,11 @@ class TestTheAnswerOfASend:
 
     @pytest.mark.parametrize("path", [
         "/email/forward", "/email/send", "/email/held-card/act", "/email/new-card/act",
-        "/email/reply-card/act"])
+        "/email/reply-card/act", "/email/drafts/send"])
     def test_each_send_of_the_chat_uses_it(self, path) -> None:
         src = (_AGENT_DIR / "agents.py").read_text(encoding="utf-8")
-        assert f'_post_mail("{path}"' in src and f'_post("{path}"' not in src
+        calls = re.findall(rf'(\w+)\(\s*"{path}"', src)
+        assert calls and set(calls) == {"_post_mail"}
 
     async def test_a_refused_person_is_not_named_as_sent(self, monkeypatch) -> None:
         res = {"id": "x", "to": ["a@x.test"], "refused": ["b@x.test"]}

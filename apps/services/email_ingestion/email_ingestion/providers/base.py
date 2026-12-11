@@ -485,10 +485,11 @@ def canonical_folder(name: str | None) -> str:
 
 
 # Anchor tags + the words that signal an unsubscribe / opt-out link in a body.
-_UNSUB_ANCHOR_RE = re.compile(
-    r'<a\b[^>]*\bhref\s*=\s*["\']([^"\']+)["\'][^>]*>(.*?)</a>',
-    re.IGNORECASE | re.DOTALL,
-)
+# 🔴 In linear time (task 6029). One pattern for the anchor and its text tried
+# each ``<a`` to the end of the mail. Any sender could hold the process with it.
+_ANCHOR_OPEN = re.compile(r"<a\b([^<>]*)>", re.IGNORECASE)
+_ANCHOR_CLOSE = re.compile(r"</a>", re.IGNORECASE)
+_ANCHOR_HREF = re.compile(r"""\bhref\s*=\s*["']([^"']+)["']""", re.IGNORECASE)
 _UNSUB_WORDS = (
     "unsubscribe", "opt out", "opt-out", "optout", "manage preferences",
     "manage your subscription", "manage subscription", "email preferences",
@@ -508,11 +509,22 @@ def find_unsubscribe_link_in_html(html: str | None) -> str | None:
     """
     if not html:
         return None
-    for m in _UNSUB_ANCHOR_RE.finditer(html):
-        href = (m.group(1) or "").strip()
+    pos = 0
+    while (tag := _ANCHOR_OPEN.search(html, pos)) is not None:
+        pos = tag.end()
+        hrefs = _ANCHOR_HREF.findall(tag.group(1))
+        if not hrefs:
+            continue
+        close = _ANCHOR_CLOSE.search(html, pos)
+        if close is None:
+            return None  # no later anchor closes either
+        inner, pos = html[pos:close.start()], close.end()
+        href = hrefs[-1].strip()
         if not href.lower().startswith("http"):
             continue
-        text = re.sub(r"<[^>]+>", " ", m.group(2) or "").lower()
+        # No `<` after the last `>` is a tag, and the pattern would look for one.
+        cut = inner.rfind(">") + 1
+        text = (re.sub(r"<[^>]+>", " ", inner[:cut]) + inner[cut:]).lower()
         haystack = f"{href.lower()} {text}"
         if any(word in haystack for word in _UNSUB_WORDS):
             # Decode the entity-escaped ampersands mailers put in href query

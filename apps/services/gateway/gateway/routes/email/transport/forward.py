@@ -115,6 +115,9 @@ OUTLOOK_SUBSET = (
 #: pane then offers a forward without files (`lib/forward.ts`).
 FILES_UNREAD = "I could not read the files of this email, so nothing was sent."
 
+#: The answer when the mail has HTML only and the server gives no proof of it.
+BODY_UNREAD = "I could not read this email, so nothing was sent."
+
 #: The seconds that a forward waits for the mail of an IMAP mailbox. The chat
 #: waits 60 s for the whole forward, and the send needs its part of that. The
 #: read goes on after it and fills the cache, so the next try is fast.
@@ -149,15 +152,34 @@ def forward_subject(subject: str | None) -> str:
     """``Fwd: <subject>``, with every reply, forward and "Subject:" mark that
     led the original removed. A mail with no subject gives
     ``Fwd: (no subject)``."""
-    # A line break of the sender would break the header of the send.
-    core = " ".join(_SUBJECT_MARKS.sub("", subject or "").split())
+    # A line break of the sender would break the header of the send. The white
+    # space goes BEFORE the marks: a long run of it took the pattern minutes.
+    core = _SUBJECT_MARKS.sub("", " ".join((subject or "").split())).strip()
     return f"Fwd: {core}" if core else "Fwd: (no subject)"
 
 
 # ── The body ────────────────────────────────────────────────────────────────
 
 _FORWARD_LINE = "---------- Forwarded message ---------"
-_BODY_INNER = re.compile(r"<body[^>]*>(.*)</body>", re.IGNORECASE | re.DOTALL)
+_BODY_OPEN = re.compile(r"<body", re.IGNORECASE)
+_BODY_CLOSE = re.compile(r"</body>", re.IGNORECASE)
+
+
+def _inner_body(html: str) -> str | None:
+    """What is between the first ``<body ...>`` and the last ``</body>``, or
+    None.
+
+    🔴 In linear time. One pattern for the whole thing tried each ``<body`` to
+    the end of the mail. So 200 KB of ``<body>`` with no ``</body>`` held the
+    event loop, and each organization waited 30 s."""
+    start = _BODY_OPEN.search(html)
+    inner = html.find(">", start.end()) + 1 if start else 0
+    if not inner:
+        return None
+    close = None
+    for close in _BODY_CLOSE.finditer(html, inner):  # noqa: B007 - the last one
+        pass
+    return html[inner:close.start()] if close else None
 
 
 def _address(value: Any) -> str:
@@ -212,8 +234,8 @@ def forward_bodies(
     head_html = "<br>".join(
         f"{_html.escape(k)}: {_html.escape(v)}" for k, v in header)
     if original_html and original_html.strip():
-        inner = _BODY_INNER.search(original_html)
-        orig_html = inner.group(1) if inner else original_html
+        inner = _inner_body(original_html)
+        orig_html = original_html if inner is None else inner
     else:
         orig_html = _html.escape(original_text or "").replace("\n", "<br>")
     note_block = f"<div>{note_html}</div><br>" if note_html and note_html.strip() else ""
@@ -543,6 +565,8 @@ async def _read_imap_mail(row: Any, files_due: list[Any], body_due: Any) -> _Ori
     deadline = asyncio.get_running_loop().time() + IMAP_READ_S
     # Started first, so that the files join its read.
     body = asyncio.ensure_future(_imap_body(row, body_due))
+    # A file can fail first, and then nothing awaits the body.
+    body.add_done_callback(lambda t: t.cancelled() or t.exception())
     attachments: list[dict[str, Any]] = []
     total = 0
     try:
@@ -561,8 +585,17 @@ async def _read_imap_mail(row: Any, files_due: list[Any], body_due: Any) -> _Ori
             text_body, html_body = await body
     except TimeoutError:
         _log.warning("email.forward_body_unread", message_id=str(row.id), error="slow")
-        text_body, html_body = row.body_text or "", None
+        text_body, html_body = _stored_text(row), None
     return _Original(attachments, total, text_body, html_body)
+
+
+def _stored_text(row: Any) -> str:
+    """The stored text of a mail that the server did not prove. A mail with
+    HTML only has none, and an empty forward is not sent as if it were right."""
+    stored = row.body_text or ""
+    if not stored.strip() and (row.body_html or "").strip():
+        raise HTTPException(status_code=503, detail=BODY_UNREAD)
+    return stored
 
 
 async def _imap_body(row: Any, due: Any) -> tuple[str, str | None]:
@@ -580,19 +613,18 @@ async def _imap_body(row: Any, due: Any) -> tuple[str, str | None]:
     """
     from gateway.routes.email.transport.imap_files import read_mail
 
-    stored = row.body_text or "", None
     if due is None:
-        return stored
+        return _stored_text(row), None
     try:
         read = await read_mail(due)
     except Exception as exc:  # the stored text still goes out
         _log.warning("email.forward_body_unread", message_id=str(row.id),
                      error=type(exc).__name__)
-        return stored
+        return _stored_text(row), None
     if read.refused is not None or read.body_text is None:
         _log.warning("email.forward_body_unread", message_id=str(row.id),
                      error=read.refused.code if read.refused else "no_proof")
-        return stored
+        return _stored_text(row), None
     # The mail itself, with no word of the row. It can have HTML only.
     return read.body_text or _html_to_text(read.body_html or ""), read.body_html
 

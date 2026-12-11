@@ -128,6 +128,17 @@ class _Box:
                  "'SALARY', 1, 'v', :k)", r=rid, o=self.org, k=uuid.uuid4().hex)
 
 
+    def rule_run(self, status: str) -> None:
+        self.sql("INSERT INTO email_executed_rules (account_id, message_id, "
+                 "provider_message_id, status, organization_id) VALUES (CAST(:acc AS uuid), "
+                 ":r, '1', :s, CAST(:o AS uuid))", r=self.row().id, s=status, o=self.org)
+
+    def rule_runs(self) -> list[Any]:
+        return [tuple(r) for r in self.sql(
+            "SELECT status, message_id, provider_message_id FROM email_executed_rules "
+            "WHERE account_id = CAST(:acc AS uuid) ORDER BY status")]
+
+
 @pytest.fixture()
 def box(promoted, app_engine):  # noqa: F811
     _assert_non_priv(app_engine)
@@ -166,6 +177,20 @@ async def test_the_row_keeps_nothing_of_the_old_mail(box, kind) -> None:
     assert (row.insights_at, row.insights_tries, row.invite_tries) == (None, 0, None)
     # The rules do not run again: a rule can send mail out.
     assert row.rules_processed_at == before.rules_processed_at is not None
+
+
+async def test_an_old_rule_run_never_acts_on_the_new_mail(box) -> None:
+    """The approve and the undo of a run act on the provider id that it holds.
+    A run that waits for an answer is closed, and no run names the new mail."""
+    b = box()
+    await b.sync(_parsed(_old()))
+    for status in ("PENDING", "APPLIED", "FAILED"):
+        b.rule_run(status)
+    await b.sync(_parsed(_old()))  # the same mail: nothing changes
+    assert [s for s, _m, _p in b.rule_runs()] == ["APPLIED", "FAILED", "PENDING"]
+    assert all(p == "1" and m for _s, m, p in b.rule_runs())
+    await b.sync(_parsed(_new("text-only")))
+    assert b.rule_runs() == [(s, None, None) for s in ("APPLIED", "FAILED", "SKIPPED")]
 
 
 async def test_the_files_of_the_new_mail_come_in(box) -> None:
