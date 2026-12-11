@@ -78,6 +78,7 @@ from gateway.studio.objects_store import Write
 from sqlalchemy import text
 
 from tests.unit._tenant_ladder import tenant_engine_scope
+from tests.unit.test_studio_draft_live_r8 import go_live
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _DB_GATE,
     app_engine,
@@ -395,6 +396,7 @@ def door(promoted, monkeypatch):  # noqa: F811
         for key, org in (("pkg", w.a), ("pkg_b", w.b)):
             async with tenant_session(org) as db:
                 made = await packages_store.create_package(db, OWNER, _door_manifest(mid), author=packages_store.NO_HISTORY)
+                await go_live(db, OWNER, made.id)
             setattr(w, key, made.id)
         async with tenant_session(w.a) as db:
             obj = await store.define_object(db, OWNER, package_id=w.pkg, name="visit",

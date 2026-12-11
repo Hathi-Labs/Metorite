@@ -8,17 +8,16 @@
  * over the same map. {@link screenSource} reads the one path rule of `draftScreens.ts`, which the
  * draft preview reads too.
  *
- * {@link screenUrl} picks the route by the `access` of the package answer. A viewer
- * (J2a) reads `GET /api/studio/packages/{id}/screen`: the screen files of the APPROVED
- * installed version, and nothing else. The owner reads the draft files of G8a and draws
- * them as the author. Both go through the one studio proxy (`app/api/studio`).
+ * {@link screenUrl} picks the route by the PLACE that draws the screen (STU-RUN-2, task 6019). The page of an app
+ * and the Live view of the Studio IDE read `GET /api/studio/packages/{id}/screen`: the approved installed version
+ * of a viewer, or the published version of the owner. Only a place that says "draft" reads the draft files of G8a
+ * (`/files`), and it draws them on sample rows. Both go through the one studio proxy (`app/api/studio`).
  *
  * The client does not check `files_sha256`. The hash is an opaque id of the version.
  * Fence: `screenFiles.test.ts`.
  */
 import { STUDIO_CODE_ERRORS } from "./codeErrors";
 import { compileMap, screenEntry } from "./draftScreens";
-import type { PackageAccess } from "./realDoor";
 import type { ScreenFiles } from "./screenCompile";
 
 /** The first folder of a screen path. The gateway twin is `packages_store.SCREENS_DIR`. */
@@ -43,13 +42,18 @@ export type ScreenLoad =
 
 /** The words of a read that got no answer. */
 export const SCREEN_READ_FAILED = "The screen could not be read. Try again in a moment.";
+/** STU-RUN-2. The words of a 423: someone paused the app, so none of its code runs. */
+export const SCREEN_APP_PAUSED = "This app is paused, so its screen does not run until someone resumes it.";
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
-/** The route of the screen files: the viewer read of L1b, or the draft files of G8a for each other answer. */
-export function screenUrl(pkg: string, access: PackageAccess): string {
+/** Which files a place draws (STU-RUN-2): the version that runs, or the draft on sample rows. */
+export type ScreenFrom = "live" | "draft";
+
+/** The route of the screen files: the version that runs, or the draft files of G8a. */
+export function screenUrl(pkg: string, from: ScreenFrom): string {
   const id = encodeURIComponent(pkg);
-  return access === "viewer" ? `/api/studio/packages/${id}/screen` : `/api/studio/packages/${id}/files`;
+  return from === "draft" ? `/api/studio/packages/${id}/files` : `/api/studio/packages/${id}/screen`;
 }
 
 /**
@@ -57,16 +61,15 @@ export function screenUrl(pkg: string, access: PackageAccess): string {
  * mounted before Mira wrote the file read `missing`, so a new `sha` must read again (STU-CF-R2, task 5548).
  * On the page of a live app the `version` is {@link liveScreenVersion}, so a publish reads the screen again.
  */
-export function screenCacheKey(pkg: string, access: PackageAccess, name: string, version: string | null = null): string {
-  return `studio:screen:${access}:${pkg}:${name}:${version ?? ""}`;
+export function screenCacheKey(pkg: string, from: ScreenFrom, name: string, version: string | null = null): string {
+  return `studio:screen:${from}:${pkg}:${name}:${version ?? ""}`;
 }
 
 /**
  * The `version` of a screen on the page of a live app: the number of the published version. It says WHEN the
- * page reads the screen again, and not which files it gets. A viewer reads the files of that version. The
- * OWNER reads the draft files ({@link screenUrl}), so for the owner one number can stand for many sets of
- * files: a save of the draft runs on the owner's page at the next read. A save does not move the number, so
- * a member who types in the live app keeps the screen while Mira edits. Null while nothing is live.
+ * page reads the screen again. The gateway picks the files of that version for the owner and for a viewer
+ * ({@link screenUrl}), so a save of the draft changes nothing here. A member who types in the live app keeps the
+ * screen while Mira edits. Null while nothing is live.
  */
 export function liveScreenVersion(liveVersion: number | undefined): string | null {
   return liveVersion === undefined ? null : `live:${liveVersion}`;
@@ -74,7 +77,7 @@ export function liveScreenVersion(liveVersion: number | undefined): string | nul
 
 /** The screen that a cell draws now: its files, and the text that tells two screens apart. */
 export interface HeldScreen {
-  /** The screen that the files belong to: the access, the package and the name. */
+  /** The screen that the files belong to: the place, the package and the name. */
   of: string;
   text: string;
   source: ScreenSource;
@@ -109,13 +112,13 @@ export function screenSource(files: unknown, name: string): ScreenSource | null 
   return entry === null ? null : { files: map, entry };
 }
 
-/** Read the files of the screen `name` of `pkg`, by the route that `access` picks. */
+/** Read the files of the screen `name` of `pkg`, by the route that `from` picks. */
 export async function loadScreen(
-  pkg: string, access: PackageAccess, name: string, fetchImpl: typeof fetch = fetch,
+  pkg: string, from: ScreenFrom, name: string, fetchImpl: typeof fetch = fetch,
 ): Promise<ScreenLoad> {
   let res: Response;
   try {
-    res = await fetchImpl(screenUrl(pkg, access), { credentials: "same-origin" });
+    res = await fetchImpl(screenUrl(pkg, from), { credentials: "same-origin" });
   } catch {
     return { kind: "failed", message: SCREEN_READ_FAILED };
   }
@@ -126,6 +129,7 @@ export async function loadScreen(
     const code = detail.code === "not_approved" ? "not_approved" : "code_paused";
     return { kind: "refused", code, message: STUDIO_CODE_ERRORS[code] };
   }
+  if (res.status === 423) return { kind: "failed", message: SCREEN_APP_PAUSED };
   if (!res.ok || !isObject(body)) return { kind: "failed", message: SCREEN_READ_FAILED };
   const source = screenSource(body.files, name);
   if (!source) return { kind: "missing" };

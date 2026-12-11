@@ -7,6 +7,9 @@
  * server markup of each case below, rendered from `Tabs.tsx` and `ui/Switch.tsx` of origin/main
  * at 548b8403fa. With the defaults, the markup of today must be the same text.
  *
+ * STU-RUN-2 (task 6019): a `disabled` segment carries `aria-disabled` and is dim, as the Draft / Live switch needs.
+ * The two segmented cases of the fixture hold that. No tab bar of main set `disabled` on a segment.
+ *
  * Mutation: change a class of `segmentClass`, or always write the `id` of a Switch. A case turns red.
  */
 import { readFileSync } from "node:fs";
