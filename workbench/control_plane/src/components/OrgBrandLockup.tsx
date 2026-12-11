@@ -314,7 +314,13 @@ export function BrandMark({
     return (
       <span className="flex min-w-0 items-center">
         <span data-brand-mark="" className="hidden shrink-0 items-center" style={{ width: height, height }}>
-          <ProductMark size={Math.round(height * 0.86)} mode={mode} />
+          {/* The fold hides the wide form with `display: none`, so this mark is
+              then the only name of the home link. It says what that form says. */}
+          <ProductMark
+            size={Math.round(height * 0.86)}
+            mode={mode}
+            label={orgLabel ? `${mark.title}, ${orgLabel}` : mark.title}
+          />
         </span>
         <span data-brand-wide="" className="flex min-w-0 items-center gap-2.5">
           <ArohLockup height={Math.round(height * 0.86)} mode={mode} label={mark.title} />

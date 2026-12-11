@@ -31,6 +31,17 @@ describe("BrandMark under BRAND=aroh", () => {
     }
   });
 
+  // The fold hides the wide form with `display: none`. Without this name, a
+  // screen reader met an unnamed home link (review of PR 4264).
+  it("names the mark that stands alone in the folded rail", async () => {
+    const slot = (out: string) => out.slice(out.indexOf("data-brand-mark"), out.indexOf("data-brand-wide"));
+    const named = slot(await html("aroh", "Acme Ltd", true));
+    expect(named).toContain('role="img"');
+    expect(named).toContain('aria-label="Aroh, Acme Ltd"');
+    expect(named).not.toContain("aria-hidden");
+    expect(slot(await html("aroh", " ", true))).toContain('aria-label="Aroh"');
+  });
+
   it("keeps the name of a logo-less organization (D51.2)", async () => {
     expect(await html("aroh", "Acme Ltd", true)).toContain("Acme Ltd");
     expect(await html("aroh", "  ", true)).not.toContain("truncate text-sm");
