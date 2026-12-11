@@ -339,7 +339,10 @@ async def test_the_pipelines_add_up_to_the_total(ns, app_engine) -> None:  # noq
     assert sum(f["deals"] for f in fun) == fun_total["deals"] == 11
 
 
-async def test_the_forecast_equals_the_tile_of_the_crm_home(ns, app_engine) -> None:  # noqa: F811
+async def test_the_forecast_equals_the_tile_of_the_crm_home(ns, app_engine, monkeypatch) -> None:  # noqa: F811
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "app_home_orgs", "*", raising=False)
     home = await _get(ns, ns.org_a, "/crm/home")
     tiles = {t["id"]: t for t in home["places"]["pipelines"]}
     for key in ("sales", "web"):
