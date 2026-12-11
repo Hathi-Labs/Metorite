@@ -1,4 +1,5 @@
 // @vitest-environment node
+/// <reference types="vite/client" />
 /**
  * Task 5554 (STU-CF-EX) fence: the reference apps of the template registry
  * (`packages/acb_common/acb_common/studio_templates/<id>/`) run their own tests here, and each screen compiles
