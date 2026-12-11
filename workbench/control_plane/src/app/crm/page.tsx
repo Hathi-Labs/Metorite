@@ -114,7 +114,7 @@ import {
 } from "./lib/board";
 import { railOpenFor, readBoardRail, writeBoardRail } from "./lib/boardRail";
 import { readShowEmpty, showEmptyStages, writeShowEmpty } from "./lib/emptyStages";
-import { shownLanes } from "./lib/boardShape";
+import { groupsClosed, shownLanes } from "./lib/boardShape";
 import { useBoardShape } from "./lib/useBoardShape";
 import { readCardSort, writeCardSort, type CardSort } from "./lib/nextActivity";
 import { chatScope } from "@/lib/sessions";
@@ -344,6 +344,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     status: Status;
     needsReason: boolean;
     missing: RequireableField[];
+    /** A lead move from the record page: one `patchRecord`, and no record reload. */
+    fromRecord?: boolean;
   } | null>(null);
 
   /**
@@ -672,8 +674,9 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   const dealLanes = shownLanes(
     orderLanes(store.lanes, ctx.mode, places),
     showEmpty,
-    // A merged board where a card moves keeps each won and lost stage, to drop on.
-    boardShape.shape.mergeClosed && ctx.mode !== "mirror",
+    // With "Won and Lost at the end", a board where a card moves keeps each
+    // of them, to drop on (CRM tidy 3a). Off, the saved order rules (D137).
+    groupsClosed(boardShape.shape) && ctx.mode !== "mirror",
   );
   // AH-6: the dashboard is no board, so its rail follows `rail`, as on a list.
   const dealBoard = !showHome && boardOn && view.tab === "deals";
@@ -1337,6 +1340,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
           ) : view.tab === "settings" ? (
             <PipelineSettings
               section={settingsSection}
+              memberScope={memberScope}
               setup={
                 // CRM-X0: the one setup hub. It holds the connection too.
                 ctx.isAdmin ? (
@@ -1472,6 +1476,22 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                   },
                   target
                 );
+              } else if (view.record!.entity === "leads" && target.type === "lost" && !store.record?.lost_reason_id) {
+                // A lost status needs a reason. Ask first, then save the status and
+                // the reason in one `patchRecord` (CRM tidy 3a). `moveCard` reloads
+                // the record, which unmounts the sheet and loses a half-typed note.
+                setPendingMove({
+                  entity: "leads",
+                  move: {
+                    dealId: view.record!.id,
+                    fromStatusId: (store.record?.status_id as string) ?? null,
+                    toStatusId: statusId,
+                  },
+                  status: target,
+                  needsReason: true,
+                  missing: [],
+                  fromRecord: true,
+                });
               } else {
                 store.patchRecord(view.record!.entity, view.record!.id, {
                   status_id: statusId,
@@ -1599,6 +1619,10 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
             // PATCH that either lands or does not, rather than two that can
             // half-apply, where the half that lands is the one that moved the
             // deal.
+            if (pendingMove.fromRecord) {
+              await store.patchRecord("leads", move.dealId, { status_id: move.toStatusId, ...payload });
+              return;
+            }
             if (pendingMove.entity === "leads") await store.moveLead(move, payload);
             else await store.moveDeal(move, payload);
             if (view.record) store.loadRecord(view.record.entity, view.record.id);
