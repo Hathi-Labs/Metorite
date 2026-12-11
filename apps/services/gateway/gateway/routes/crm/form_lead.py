@@ -225,7 +225,7 @@ def task_subject(form_name: str) -> str:
     return f"Follow up a form submission: {form_name}"[:200]
 
 
-def _note_subject(form_name: str) -> str:
+def note_subject(form_name: str) -> str:
     return f"Form submission: {form_name}"[:200]
 
 
@@ -291,7 +291,7 @@ async def _full(ctx: SubmitContext) -> Made:
         owner = match_owner if await ctx.active(match_owner) else await ctx.owner(False)
         note_by = owner or FORM_ACTOR
         await add_activity(ctx.db, ctx.org, kind="note", record_kind=kind, record_id=record_id,
-                           subject=_note_subject(ctx.form_name), body=ctx.summary,
+                           subject=note_subject(ctx.form_name), body=ctx.summary,
                            created_by=note_by, due_at=None, form_id=ctx.form_id)
         await _first_task(ctx, kind, record_id, owner)
         return Made("linked", kind, record_id)
@@ -364,6 +364,7 @@ __all__ = [
     "lead_status",
     "lock_key",
     "minimal_twin",
+    "note_subject",
     "phone_key",
     "task_subject",
     "today_utc",

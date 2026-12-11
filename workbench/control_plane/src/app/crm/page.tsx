@@ -278,7 +278,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   const filterEntity: EntitySlug | null = isEntity(view.tab) ? view.tab : null;
   const { defs: filterDefs, loading: defsLoading } = useFieldDefs(filterEntity);
   /** The owner filter's choices: every member and record owner (CRM-X1). */
-  const owners = useOwners(filterEntity !== null);
+  // Always read: every surface names an owner by the name of this list.
+  const owners = useOwners(true);
   // A filter the gateway would refuse is dropped before the fetch (CRM-Q8):
   // a saved view can name a custom field that is gone, and one 422 would
   // empty the whole list.

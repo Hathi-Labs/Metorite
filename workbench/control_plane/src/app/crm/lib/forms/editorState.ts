@@ -45,10 +45,16 @@ export const TYPES = Object.keys(TYPE_LABELS) as FormFieldType[];
 // A deal target names the record first: `contact.email`, `company.name`, `deal.amount`.
 const GROUPS: Record<string, string> = { contact: "Contact", company: "Company", deal: "Deal", lead: "Lead" };
 
-/** The record that a CRM field belongs to: "Lead", "Contact", "Company" or "Deal". */
-export function groupOf(targetId: string, fieldKey: string): string {
-  const head = targetId === "deal" ? fieldKey.split(".")[0] : targetId;
-  return GROUPS[head] ?? targetId;
+/** A module that the company made (WF-2c). Its target id starts with `m_`. */
+export const isModuleTarget = (targetId: string): boolean => targetId.startsWith("m_");
+/** The name of a module that this form still names, and that is not there any more. */
+export const GONE_PLACE = "A module that is gone";
+
+/** The record that a CRM field belongs to: "Lead", "Contact", "Company", "Deal" or the name of a module. */
+export function groupOf(targetId: string, fieldKey: string, label = ""): string {
+  const module = isModuleTarget(targetId);
+  const head = targetId === "deal" || module ? fieldKey.split(".")[0] : targetId;
+  return GROUPS[head] ?? (module ? label || GONE_PLACE : targetId);
 }
 
 export const sameMapping = (a: FieldMapping | null, b: FieldMapping | null): boolean =>
@@ -73,7 +79,7 @@ export function groupedMappable(
 ): { label: string; fields: TargetField[] }[] {
   const groups: { label: string; fields: TargetField[] }[] = [];
   for (const f of mappableFor(lists, type, target)) {
-    const label = groupOf(target, f.field_key);
+    const label = groupOf(target, f.field_key, targetOf(lists, target)?.label);
     const hit = groups.find((g) => g.label === label);
     if (hit) hit.fields.push(f);
     else groups.push({ label, fields: [f] });
@@ -114,7 +120,7 @@ export function commonField(which: CommonField, target: string, fields: readonly
     case "phone":
       return { key, label: "Phone", type: "phone", required: false, maps_to: person("phone") };
     case "company":
-      return { key, label: "Company", type: "text", required: false, maps_to: to(lead ? "organization_name" : "company.name") };
+      return { key, label: "Company", type: "text", required: false, maps_to: isModuleTarget(target) ? null : to(lead ? "organization_name" : "company.name") };
     case "message":
       return { key, label: "Message", type: "textarea", required: false, maps_to: lead ? to("description") : null };
   }
@@ -252,9 +258,34 @@ export function dealPlace(
   return { deal_pipeline_id: pipeline?.id ?? null, deal_stage_id: stage?.id ?? null };
 }
 
-/** Switch Lead and Deal. A mapping of the old target is cleared. */
-export function setTarget(m: FormModel, target: string, lists: Pick<FormsLists, "pipelines">): FormModel {
+/**
+ * Each question of a form, mapped to a module (WF-2c). The first email, phone and name question find the person.
+ * Any other question goes to the field of the module with its own words. One with no such field stays in "Answers".
+ */
+function moduleFields(fields: readonly FormField[], target: string, lists: Partial<Pick<FormsLists, "targets">>): FormField[] {
+  const open = [...(targetOf({ targets: lists.targets ?? [] }, target)?.fields ?? [])];
+  const take = (fits: (t: TargetField) => boolean): TargetField | undefined => {
+    const at = open.findIndex(fits);
+    return at < 0 ? undefined : open.splice(at, 1)[0];
+  };
+  return fields.map((f) => {
+    const was = (f.maps_to?.field_key ?? "").split(".").pop() ?? "";
+    const words = f.label.trim().toLowerCase();
+    const person = f.type === "email" ? "email" : f.type === "phone" ? "phone" : /^(first|last)_name$/.test(was) ? was : "";
+    const hit =
+      (person ? take((t) => t.field_key === `contact.${person}` && t.types.includes(f.type)) : undefined) ??
+      (words ? take((t) => !t.field_key.startsWith("contact.") && t.label.trim().toLowerCase() === words && t.types.includes(f.type)) : undefined);
+    return { ...f, maps_to: hit ? { target_id: target, field_key: hit.field_key } : null };
+  });
+}
+
+/** Switch the place of the answers. A mapping of the old place is cleared, and a module maps each question that it can. */
+export function setTarget(m: FormModel, target: string, lists: Pick<FormsLists, "pipelines"> & Partial<Pick<FormsLists, "targets">>): FormModel {
   if (target === m.target) return m;
+  if (isModuleTarget(target)) {
+    // A module has no pipeline and no rules.
+    return { ...m, target, lead_pipeline_id: null, deal_pipeline_id: null, deal_stage_id: null, routing: null, fields: moduleFields(m.fields, target, lists) };
+  }
   const place = target === "deal" ? dealPlace(lists) : { deal_pipeline_id: null, deal_stage_id: null };
   return {
     ...m,
@@ -336,7 +367,12 @@ export function validate(m: FormModel, lists: FormsLists): Issue[] {
 
   // Where it goes.
   if (!targetOf(lists, m.target)) {
-    out.push({ section: "target", message: "This kind of record is not available for forms. Pick another one." });
+    out.push({
+      section: "target",
+      message: isModuleTarget(m.target)
+        ? "The module that this form sends answers to is gone. Pick another place."
+        : "This kind of record is not available for forms. Pick another one.",
+    });
   } else if (m.target === "deal") {
     const pipeline = lists.pipelines.find((p) => p.id === m.deal_pipeline_id);
     if (!pipeline) out.push({ section: "target", message: "Pick the pipeline for the new deals." });
@@ -360,7 +396,7 @@ export function validate(m: FormModel, lists: FormsLists): Issue[] {
       bad(`"${label || "A field"}" saves to a CRM field that this form cannot fill.`);
       continue;
     }
-    const crm = `${groupOf(m.target, hit.field_key)} ${hit.label.toLowerCase()}`;
+    const crm = `${groupOf(m.target, hit.field_key, targetOf(lists, m.target)?.label)} ${hit.label.toLowerCase()}`;
     if (!hit.types.includes(f.type)) {
       bad(`"${label || "A field"}" is a ${TYPE_LABELS[f.type].toLowerCase()} field. It cannot fill ${crm}.`);
     }
@@ -420,10 +456,16 @@ const optionsCount = (f: FormField) => (f.options ?? []).map((o) => o.trim()).fi
 
 /** The words under "Where do submissions go?" */
 export function targetSentence(
-  m: Pick<FormModel, "target" | "deal_pipeline_id" | "deal_stage_id">,
-  lists: Pick<FormsLists, "pipelines">,
+  m: Pick<FormModel, "target" | "deal_pipeline_id" | "deal_stage_id"> & Partial<Pick<FormModel, "fields">>,
+  lists: Pick<FormsLists, "pipelines"> & Partial<Pick<FormsLists, "targets">>,
 ): string {
   if (m.target === "lead") return "Each submission becomes a Lead.";
+  if (isModuleTarget(m.target)) {
+    const label = targetOf({ targets: lists.targets ?? [] }, m.target)?.label;
+    if (!label) return "New answers wait in Results until you pick another place.";
+    const asks = m.fields?.some((f) => f.maps_to?.field_key === "contact.email" || f.maps_to?.field_key === "contact.phone");
+    return `Each submission becomes a record in ${label}. ${asks ? "It links to the contact of the person." : "Ask for an email or a phone to link it to a contact."}`;
+  }
   const pipeline = lists.pipelines.find((p) => p.id === m.deal_pipeline_id);
   const stage = pipeline?.stages.find((s) => s.id === m.deal_stage_id);
   return `Each submission finds or makes the contact and the company, then opens a Deal in ${pipeline?.name ?? "the pipeline"}, ${stage?.name ?? "the first stage"}.`;

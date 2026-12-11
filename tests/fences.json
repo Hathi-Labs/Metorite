@@ -422,6 +422,7 @@
       "tests/unit/test_crm_consent_r8.py",
       "tests/unit/test_crm_form_bell_r8.py",
       "tests/unit/test_crm_form_landing_r8.py",
+      "tests/unit/test_crm_form_module_r8.py",
       "tests/unit/test_crm_form_routing_r8.py",
       "tests/unit/test_crm_form_seen_r8.py",
       "tests/unit/test_crm_form_test_r8.py",
