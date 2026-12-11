@@ -83,14 +83,17 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import json
 import math
 import os
+import re
 import signal
 import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
@@ -123,6 +126,8 @@ __all__ = [
     "no_words_sentence",
     "ocr_bounded",
     "ocr_enabled",
+    "ocr_form",
+    "ocr_words",
     "wants_ocr",
 ]
 
@@ -143,7 +148,12 @@ OTHER_IMAGE_SENTENCE = (
     "Save it as one of those kinds, and attach that file."
 )
 #: The sentence for a scan in which OCR found no words.
-NO_WORDS_SENTENCE = "I read this file by OCR, and OCR found no words in it."
+#: "No words" can be a faint scan, so the sentence says what to do next.
+_IF_WORDS = (
+    "Open the file. If it holds words, type the part that matters, or attach a "
+    "sharper copy."
+)
+NO_WORDS_SENTENCE = f"I read this file by OCR, and OCR found no words in it. {_IF_WORDS}"
 
 #: The pages of one file that OCR reads.
 MAX_OCR_PAGES = 15
@@ -262,6 +272,50 @@ def ocr_enabled() -> bool:
     except Exception:  # a fault in the settings read is off
         _log.warning("attachment_ocr.flag_read_failed")
         return False
+
+
+# ── The words for the model (task 6040) ──────────────────────────────────────
+#
+# A text that says "a scan needs OCR" reads as "I cannot", so the model made no
+# call and a flip changed nothing for the member. With the flag on, the tool
+# texts say what OCR reads. Each caller holds its two sentences: the words with
+# OCR off, which its docstring holds, and the words with OCR on. The flag is a
+# setting of the process and not of a request, and a restart alone changes it.
+# So each turn of a chat gets the same text, and the prompt cache holds.
+
+
+def ocr_words(text: str, off: str, on: str) -> str:
+    """*text*, with *on* in the place of *off* while ``ATTACHMENT_OCR`` is on.
+
+    A line break in *text* counts as a space, so a sentence of a docstring is
+    found where it wraps. With the flag off the text comes back as it is.
+    """
+    if not ocr_enabled():
+        return text
+    return re.sub(r"\s+".join(re.escape(w) for w in off.split()), lambda _m: on, text)
+
+
+def ocr_form(fn: Any, off: str, on: str) -> Any:
+    """*fn*, or with ``ATTACHMENT_OCR`` on the form of it whose docstring says
+    *on* in the place of *off* (:func:`ocr_words`).
+
+    The model reads the docstring of a tool. The form has the name, the
+    signature and the marks of *fn*, and it runs *fn*. The same *fn* gives the
+    same object each time, so a tool list does not change between two turns.
+    """
+    doc = fn.__doc__ or ""
+    said = ocr_words(doc, off, on)
+    return fn if said == doc else _form(fn, said)
+
+
+@functools.lru_cache(maxsize=32)
+def _form(fn: Callable[..., Any], doc: str) -> Callable[..., Any]:
+    @functools.wraps(fn)
+    async def form(*args: Any, **kwargs: Any) -> Any:
+        return await fn(*args, **kwargs)
+
+    form.__doc__ = doc
+    return form
 
 
 def image_suffix(suffix: str, mime: str = "") -> str | None:
@@ -703,7 +757,7 @@ def no_words_sentence(got: Extracted) -> str:
     if got.total and got.read < got.total:
         return (
             f"I read the first {got.read} of {got.total} pages of this file by OCR, "
-            "and OCR found no words in them."
+            f"and OCR found no words in them. {_IF_WORDS}"
         )
     return NO_WORDS_SENTENCE
 
