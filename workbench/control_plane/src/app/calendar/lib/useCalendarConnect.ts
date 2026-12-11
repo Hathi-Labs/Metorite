@@ -17,6 +17,7 @@ import {
   OFFER_LATER_KEY,
   getConnections,
   laterValue,
+  liveLater,
   readLater,
   type MailboxOffer,
   rememberStarted,
@@ -66,18 +67,26 @@ const LATER_CACHE_KEY = "calendar:offer-later";
 /**
  * The offers that the member put off with "Later" (CE-10h, task 5908). The server holds them in
  * the member's prefs, so a Later holds on each device. `later` is null until the first read, and
- * an empty list when the read failed, so the line shows rather than hide for good. `putOff`
- * saves a Later. A failed save keeps the line.
+ * an empty list when the read failed, so the line shows rather than hide for good.
+ *
+ * `putOff` saves a Later, and answers false when it did not hold. The save replaces the whole
+ * list, so it reads the stored list first. A Later of another tab stays, and a failed read never
+ * wipes the list.
  */
 export function useOfferLater() {
-  const res = useCachedResource<string[]>(LATER_CACHE_KEY, async () => readLater(await loadFeedPrefs()));
+  const res = useCachedResource<string[]>(LATER_CACHE_KEY, async () => {
+    const prefs = await loadFeedPrefs();
+    if (!prefs) throw new Error("The prefs did not load.");
+    return readLater(prefs);
+  });
   const later = res.data ?? (res.error ? [] : null);
-  async function putOff(offers: readonly MailboxOffer[]) {
-    const next = laterValue(later ?? [], offers);
-    put(LATER_CACHE_KEY, next);
-    const saved = await saveFeedPref(OFFER_LATER_KEY, next);
-    if (saved) put(LATER_CACHE_KEY, readLater(saved));
-    else put(LATER_CACHE_KEY, later ?? []);
+  async function putOff(offers: readonly MailboxOffer[], list: ConnectionsList | null | undefined): Promise<boolean> {
+    // The line goes at once.
+    put(LATER_CACHE_KEY, laterValue(later ?? [], offers));
+    const prefs = await loadFeedPrefs();
+    const saved = prefs && (await saveFeedPref(OFFER_LATER_KEY, laterValue(liveLater(readLater(prefs), list), offers)));
+    put(LATER_CACHE_KEY, saved ? readLater(saved) : later ?? []);
+    return Boolean(saved);
   }
   return { later, putOff };
 }

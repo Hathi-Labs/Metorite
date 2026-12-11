@@ -119,6 +119,39 @@ test.describe("the calendar offer line in the mail sidebar (CE-10h)", () => {
     await expect(line(page)).toContainText("Sync your calendar");
   });
 
+  test("Later keeps the Later of another tab, and a failed read wipes nothing", async ({ page }) => {
+    const server: Server = { offers: THREE, prefs: {}, puts: [] };
+    await install(page, server);
+    let down = true;
+    await page.route("**/api/shell/feed/prefs", (r) =>
+      down ? r.fulfill({ status: 503, contentType: "application/json", body: "{}" }) : r.fallback());
+    await page.goto("/email");
+    await expect(line(page)).toHaveCount(1, { timeout: 60_000 });
+    // The read fails: nothing is saved, the member reads why, and the line comes back.
+    await line(page).getByRole("button", { name: /^Later/ }).click();
+    await expect(page.getByText("That was not saved. Try again.").first()).toBeVisible();
+    await expect(line(page)).toHaveCount(1);
+    expect(server.puts).toEqual([]);
+    // Another tab put one mailbox off. This tab has not read it.
+    server.offers = [THREE[0], THREE[1]];
+    server.prefs = { calendar_offer_later: ["google:ada@example.com"] };
+    down = false;
+    await line(page).getByRole("button", { name: /^Later/ }).click();
+    await expect(line(page)).toHaveCount(0);
+    await expect.poll(() => server.puts.length).toBe(1);
+    expect((server.puts[0] as { value: string[] }).value).toContain("google:ada@example.com");
+  });
+
+  test("a connect that fails from the mailbox menu says so", async ({ page }) => {
+    await install(page, { offers: THREE, prefs: {}, puts: [] });
+    await page.route("**/api/calendar/connections/outlook/connect", (r) =>
+      r.fulfill({ status: 500, contentType: "application/json", body: "{}" }));
+    await page.goto("/email");
+    await page.getByRole("button", { name: "Account menu for bo@contoso.com" }).click({ timeout: 60_000 });
+    await page.getByRole("menuitem", { name: "Sync its calendar…" }).click();
+    await expect(page.locator("[data-toast], [role=alert], [role=status], [role=dialog], [role=alertdialog]").filter({ hasText: /did not work|try again/i }).first()).toBeVisible();
+  });
+
   test("a member with no offer sees nothing", async ({ page }) => {
     await install(page, { offers: [], prefs: {}, puts: [] });
     await page.goto("/email");

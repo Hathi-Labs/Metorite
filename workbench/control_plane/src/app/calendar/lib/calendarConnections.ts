@@ -110,6 +110,8 @@ export const OFFER_LATER_MAX = 20;
 /** Where the line goes: Calendar settings, at Connected calendars. */
 export const OFFER_SETTINGS_HREF = "/calendar?settings=1";
 export const LATER_LABEL = "Later";
+/** What the member reads when a Later was not saved. The line comes back. */
+export const LATER_FAILED = "That was not saved. Try again.";
 /** The mailbox menu item. It ignores Later. */
 export const MENU_OFFER_LABEL = "Sync its calendar…";
 /** Calendar settings says it before the list: the gateway keeps one calendar for each provider (D215 point 5). */
@@ -140,6 +142,16 @@ export function nudgeOffers(list: ConnectionsList | null | undefined, later: rea
 export function laterValue(prev: readonly string[], offers: readonly MailboxOffer[]): string[] {
   const next = [...prev.filter((k) => !offers.some((o) => offerKey(o) === k)), ...offers.map(offerKey)];
   return next.slice(-OFFER_LATER_MAX);
+}
+
+/**
+ * The stored keys that the gateway still offers. A mailbox that left takes its Later with it, so
+ * the line shows when it comes back, and dead keys do not fill the cap. No list keeps each key.
+ */
+export function liveLater(prev: readonly string[], list: ConnectionsList | null | undefined): string[] {
+  if (!list?.mailbox_offers) return [...prev];
+  const live = new Set(list.mailbox_offers.map(offerKey));
+  return prev.filter((k) => live.has(k));
 }
 
 /** The pref as the server returns it: a list of strings, else empty. */

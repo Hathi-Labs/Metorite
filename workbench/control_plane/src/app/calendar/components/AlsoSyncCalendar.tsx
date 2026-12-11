@@ -27,11 +27,13 @@
 import { useState } from "react";
 
 import Button from "@/components/ui/Button";
+import { useToast } from "@/components/ui/Toast";
 
 import {
   FULL_GUIDE_LINE,
 } from "../lib/connectGuide";
 import {
+  LATER_FAILED,
   LATER_LABEL,
   OFFER_BUTTON,
   OFFER_SETTINGS_HREF,
@@ -215,13 +217,17 @@ export function OfferLineView({ offers, onOpen, onLater, className = "" }: Offer
 export function CalendarOfferLine({ className = "", onOpen }: { className?: string; onOpen?: () => void }) {
   const res = useCalendarConnections();
   const { later, putOff } = useOfferLater();
+  const toast = useToast();
   const offers = nudgeOffers(res.data, later);
+  async function onLater() {
+    if (!(await putOff(offers, res.data))) toast.show({ key: "calendar-later", variant: "error", title: LATER_FAILED });
+  }
   return (
     <OfferLineView
       offers={offers}
       className={className}
       onOpen={onOpen}
-      onLater={() => void putOff(offers)}
+      onLater={() => void onLater()}
     />
   );
 }

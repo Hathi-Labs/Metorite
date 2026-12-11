@@ -8,6 +8,7 @@ import { describe, expect, it } from "vitest";
 import {
   OFFER_LATER_MAX,
   laterValue,
+  liveLater,
   nudgeLine,
   nudgeOffers,
   offerFor,
@@ -161,6 +162,16 @@ describe("the one line (CE-10h)", () => {
     const html = draw({ list: list([O, O2]), outlookNote: true });
     expect(html.indexOf("One Outlook calendar can sync at a time.")).toBeLessThan(html.indexOf("bo@contoso.com"));
     expect(draw({ list: list([O, O2]) })).not.toContain("One Outlook");
+  });
+});
+
+describe("a Later of a mailbox that left", () => {
+  it("drops the key, so the line shows when the mailbox comes back", () => {
+    expect(liveLater([offerKey(G), offerKey(O)], list([O]))).toEqual([offerKey(O)]);
+  });
+  it("keeps each key while the list is not read", () => {
+    expect(liveLater([offerKey(G)], null)).toEqual([offerKey(G)]);
+    expect(liveLater([offerKey(G)], list(undefined))).toEqual([offerKey(G)]);
   });
 });
 

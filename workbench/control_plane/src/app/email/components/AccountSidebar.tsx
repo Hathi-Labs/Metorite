@@ -9,9 +9,10 @@ import Badge from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
 import OverflowTip from "@/components/ui/OverflowTip";
 import RailRow from "@/components/ui/RailRow";
+import { useToast } from "@/components/ui/Toast";
 import { shellChatOn } from "@/lib/shell/chatFlag";
 import { DESIGN_REFRESH } from "@/lib/designRefresh";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { EmailAccount, EmailFolder, AutomationFeature } from "../lib/types";
 import { MailboxAvatar, mailboxLabel } from "./MailboxChip";
 import { allInboxesFolders } from "../lib/emailStore";
@@ -210,7 +211,12 @@ export function AccountSidebar({
   const [menu, setMenu] = useState<{ account: EmailAccount; x: number; y: number } | null>(null);
   // CE-10h: the mailbox menu offers "Sync its calendar…" from the same cached list.
   const calendars = useCalendarConnections();
-  const { connect: connectCalendar } = useConnect();
+  const { connect: connectCalendar, error: connectError } = useConnect();
+  const toast = useToast();
+  // The menu closes on the press, so a refused connect says why in a toast.
+  useEffect(() => {
+    if (connectError) toast.show({ key: "calendar-connect", variant: "error", title: connectError });
+  }, [connectError, toast]);
 
   return (
     <div className="flex flex-col h-full bg-sidebar text-sidebar-foreground overflow-hidden" {...(DESIGN_REFRESH ? { "data-rf-mail-rail": "" } : {})}>
