@@ -277,7 +277,7 @@ async def free_stale_own_run(db: Any, user: UserContext, task: Any, *, on: bool)
 _FIRST_PROMPT_SQL = (
     "SELECT a.content ->> 'body' FROM pm_agent_run_activities a"
     " WHERE a.run_id = CAST(:rid AS uuid) AND a.type = 'prompt'"
-    " ORDER BY a.created_at, a.id LIMIT 1"
+    " ORDER BY a.seq LIMIT 1"
 )
 
 
