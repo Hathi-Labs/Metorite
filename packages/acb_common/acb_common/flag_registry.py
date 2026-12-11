@@ -1060,8 +1060,8 @@ class FlagRegistry(BaseSettings):
     crm_catalogue_orgs: str = ""
 
     # `crm_cohorts_orgs` (CRX rung 5d, task 6126, 2026-12-11) lists the
-    # organization ids whose CRM gets "Leads by month" and "Which source pays"
-    # (`crm_complete.md` §7a, 5d), in the grammar of `crm_orgs`. An org needs
+    # organization ids whose CRM gets "Leads by month" and the report of the
+    # sources (`crm_complete.md` §7a, 5d), in the grammar of `crm_orgs`. An org needs
     # `crm_funnel_orgs` too. Default empty means NO organization:
     # `GET /crm/reports/cohorts`, `/sources` and their `/records` answer 404,
     # and `GET /crm/mode` leaves out `cohorts`. The one reader is
