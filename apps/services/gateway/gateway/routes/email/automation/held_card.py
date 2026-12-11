@@ -1623,8 +1623,11 @@ async def _act_forward(
         bcc=ticked[KIND_BCC] or None, note=rec.get("note") or None,
         include_attachments=False, attachment_ids=files, account_id=rec["account_id"],
     ), user=user)
+    # A person that the mail server refused got nothing, as in ``_act_new``.
+    refused = sorted({str(a).lower() for a in (res or {}).get("refused") or []})
+    went = {k: [a for a in v if a.lower() not in refused] for k, v in ticked.items()}
     return {"ok": True, "action": "forward", "id": (res or {}).get("id"),
-            "files": len(files), **ticked}
+            "files": len(files), **went, **({"refused": refused} if refused else {})}
 
 
 async def _new_attachments(

@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from typing import Any
 from uuid import uuid4
 
@@ -176,6 +177,61 @@ _ON_CONFLICT_UPDATE = "".join((
     ", ".join(expr for _, expr in _SYNCED_COLUMNS),
     ")\n",
 ))
+
+# ── A provider id that names another mail now (task 6029) ───────────────────
+# An IMAP server that builds a folder again gives the UIDs to other mails. The
+# upsert keeps what a re-sync left empty, so the row of the UID then held the
+# NEW mail's subject with the OLD mail's HTML, and a forward sent it out.
+#
+# So a row with another Message-ID is emptied first. The upsert after it, in
+# the same transaction, then writes the new mail and keeps nothing. Only a mail
+# with ``provider_id_reusable`` comes here, so Gmail and Outlook never do.
+#
+# ⚠️ `rules_processed_at` stays. Without it, the rules run again on each mail
+# of the rebuilt folder, and a rule can send mail out. Fence: the R8 tests of
+# tests/unit/test_email_row_of_another_mail_r8.py.
+
+#: Only two ids of this form say that two mails differ. Python cuts an odd id.
+_USABLE_MESSAGE_ID = re.compile(r"<[^<>]+>")
+
+_EMPTY_OTHER_MAIL = """UPDATE email_messages
+   SET internet_message_id = NULL, body_text = NULL, body_html = NULL,
+       snippet = NULL, unsubscribe_link = NULL, received_at = NULL,
+       categories = '{}', snoozed_until = NULL, invite_tries = NULL,
+       insights_at = NULL, insights_tries = 0, insights_busy_since = NULL
+ WHERE account_id = :account_id AND provider_message_id = :provider_id
+   AND internet_message_id ~ '<[^<>]+>' AND internet_message_id <> :imid
+ RETURNING id"""
+
+#: What the old mail left on the id of the row. The approve and the undo of a
+#: rule run act on the PROVIDER id that the run holds, which names the new mail
+#: now. So the run keeps neither id, and one that waits for an answer is closed.
+_DROP_OTHER_MAIL = (
+    *(f"DELETE FROM {table} WHERE message_id = :id"
+      for table in ("email_insights", "email_attachments", "email_embeddings")),
+    "UPDATE email_executed_rules SET message_id = NULL, provider_message_id = NULL,"
+    " status = CASE WHEN status = 'PENDING' THEN 'SKIPPED' ELSE status END"
+    " WHERE message_id = :id",
+)
+
+
+async def _empty_row_of_another_mail(db: Any, account_id: str, msg: Any) -> None:
+    """Empty the stored row of *msg*'s provider id when it holds another mail."""
+    imid = strip_nul(getattr(msg, "internet_message_id", None) or "")
+    if not _USABLE_MESSAGE_ID.search(imid):
+        return
+    res = await db.execute(text(_EMPTY_OTHER_MAIL), {
+        "account_id": account_id, "provider_id": strip_nul(msg.provider_message_id),
+        "imid": imid})
+    try:
+        ids = [row.id for row in res.fetchall()]
+    except Exception:  # a test fake with no rows API
+        ids = []
+    for row_id in ids:
+        logger.info("email.row_of_another_mail account=%s", account_id)
+        for sql in _DROP_OTHER_MAIL:
+            await db.execute(text(sql), {"id": row_id})
+
 
 # Insert-only: never touch an existing row (inbound SMTP/webhook — the message is
 # authoritative on first arrival and later reconciled by the sync paths).
@@ -512,6 +568,9 @@ async def upsert_message(
             "          AND c.internet_message_id = :imid) = 1"),
             {"new_pmid": strip_nul(msg.provider_message_id), "aid": account_id,
              "imid": strip_nul(imid)})
+
+    if on_conflict == "update" and getattr(msg, "provider_id_reusable", False) is True:
+        await _empty_row_of_another_mail(db, account_id, msg)
 
     conflict = _ON_CONFLICT_UPDATE if on_conflict == "update" else _ON_CONFLICT_NOTHING
     res = await db.execute(text(_INSERT + conflict + _RETURNING),

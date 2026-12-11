@@ -28,9 +28,12 @@ while it has one thread. Landlock lets it read only the Python and library
 dirs, write nowhere, and not bind or connect a TCP socket (Landlock ABI
 :data:`MIN_LANDLOCK_ABI`). A seccomp DENY list refuses the calls that reach
 another process or open a socket, as spec §4.1 lists them. It may not fork
-or grow a file. A Linux kernel below that ABI, a second thread, another
-machine than x86-64, or a filter that does not install makes the child answer
-``unavailable``, so it fails closed. The worker's docstring gives the steps.
+or grow a file. When it has loaded everything, and before the first untrusted
+byte, a second filter lets it make the twelve calls of an ALLOW list only
+(task 6040 C3, spec §4.1.2). A Linux kernel below that ABI, a second thread,
+another machine than x86-64, or a filter that does not install makes the child
+answer ``unavailable``, so it fails closed, and the parent logs
+``attachment_ocr.unavailable``. The worker's docstring gives the steps.
 
 **The child dies with its read.** It starts in a new session. The parent
 kills its process group at the timeout, on a cancel, and when its answer
@@ -96,6 +99,7 @@ from typing import Any
 from acb_common import get_logger
 from acb_common.child_env import child_env
 from acb_common.db import current_tenant
+from acb_common.pg_text import storable
 
 from acb_skills.attachment_text import (
     _CONTROLS,
@@ -134,7 +138,10 @@ _IMAGE_MIMES = {"image/png": ".png", "image/jpeg": ".jpg"}
 #: The one sentence that names the image kinds.
 IMAGES_SENTENCE = "I read the text of a .png, .jpg or .jpeg image by OCR."
 #: The sentence for an image of another kind, while the flag is on.
-OTHER_IMAGE_SENTENCE = f"This attachment is an image of a kind that I do not read. {IMAGES_SENTENCE}"
+OTHER_IMAGE_SENTENCE = (
+    f"This attachment is an image of a kind that I do not read. {IMAGES_SENTENCE} "
+    "Save it as one of those kinds, and attach that file."
+)
 #: The sentence for a scan in which OCR found no words.
 NO_WORDS_SENTENCE = "I read this file by OCR, and OCR found no words in it."
 
@@ -207,23 +214,42 @@ _TOO_SLOW = (
     "for a shorter file or a text copy."
 )
 _NO_START = "The OCR reader could not start. Try again in a moment."
-_FAILED = "I could not read the scanned pages of this file."
+#: What works when no scan reads here. A scan has no text to copy, so the
+#: member types it.
+_TYPE_IT = (
+    "Open the file and type the part that matters, or attach a copy with text, "
+    "such as a Word file."
+)
+#: What works for a picture that is too large.
+_SMALLER = "Save it at a smaller size, or attach a picture of the part that matters."
+# Each refusal says what happened and what to do next (task 6040).
+_FAILED = f"I could not read the scanned pages of this file. {_TYPE_IT}"
 _REASONS = {
-    "password": "This PDF has a password, so I cannot read its scanned pages.",
-    "broken": "I could not read this file. It can be damaged.",
+    "password": (
+        "This PDF has a password, so I cannot read its scanned pages. Open it with "
+        "the password, print it to a new PDF, and attach that file."
+    ),
+    "broken": (
+        "I could not read this file. It can be damaged. Open it in the app that made "
+        "it, save it again, and attach that file."
+    ),
     "pixels": (
         f"This image has more than {MAX_IMAGE_PIXELS // 1_000_000} million "
-        "pixels, so I did not read it."
+        f"pixels, so I did not read it. {_SMALLER}"
     ),
-    "size": f"This image is larger than {MAX_IMAGE_BYTES // (1024 * 1024)} MB, so I did not read it.",
+    "size": (
+        f"This image is larger than {MAX_IMAGE_BYTES // (1024 * 1024)} MB, so I did "
+        f"not read it. {_SMALLER}"
+    ),
     "unavailable": (
-        "I cannot read scanned files on this server, because it cannot isolate "
-        "the OCR reader."
+        "I cannot read scanned files on this server now, because the scan reader "
+        f"could not start safely. {_TYPE_IT}"
     ),
 }
 _NOT_AN_IMAGE = (
     "I could not read this file as an image. Its name says image, but its "
-    "content is a different kind of file."
+    "content is a different kind of file. Open it in the app that made it, save "
+    "it again, and attach that file."
 )
 
 
@@ -662,8 +688,10 @@ async def _run_child(
 
 
 def _clean(text: object) -> str:
-    """One page's text with no control character, within the page cap."""
-    return str(text).translate(_CONTROLS)[:MAX_PAGE_CHARS].strip()
+    """One page's text with no control character and no lone surrogate, within
+    the page cap. The child's JSON can spell a surrogate, and no later step can
+    encode one as UTF-8 (the answer of the route, the database)."""
+    return storable(str(text).translate(_CONTROLS), replacement="")[:MAX_PAGE_CHARS].strip()
 
 
 def no_words_sentence(got: Extracted) -> str:
@@ -739,6 +767,9 @@ def _answer_of(
         _log.warning("attachment_ocr.bad_answer", kind=kind)
         return _FAILED
     if stream.refused is not None:
+        if stream.refused == "unavailable":
+            # The confinement did not apply, so no file reads on this box.
+            _log.error("attachment_ocr.unavailable", kind=kind)
         return _REASONS.get(stream.refused, _FAILED)
     if stream.ended:
         stop = stream.end
