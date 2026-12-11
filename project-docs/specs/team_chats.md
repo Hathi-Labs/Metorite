@@ -365,7 +365,7 @@ Each slice is AGENT-SAFE to build, dark. The flip of `TEAM_CHATS_ORGS` is an OWN
 | **TC-8** | 3 | Voice notes as text, and a hole that shows on the page | HIGH | FO-71a | at rung 3 |
 | **Demo 3** | 3 | A message in a real group shows in Metorite within a minute | | TC-8 | at rung 3 |
 
-The tag, the answer in the group and the confirm stay on CH-TEAM and FO-76 (rung 4).
+The tag and the answer in the group stay on CH-TEAM and FO-76 (rung 4). The confirm belongs to FO-43c-2.
 
 ### 7.1 TC-2a, done when
 
