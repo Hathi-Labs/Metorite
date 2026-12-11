@@ -491,7 +491,7 @@ def _climb(
     The order is the one of the board (module docstring): the position of the
     organization, then the name. *ends* is True for the half that Won closes.
     """
-    order = sorted(rows, key=lambda r: (int(r.position or 0), str(r.name), str(r.id)))
+    order = sorted(rows, key=lambda r: (int(r.position or 0), str(r.name).lower(), str(r.id)))
     found: list[tuple[Any, int | None, bool]] = []
     steps: list[_Step] = []
     for row in order:
