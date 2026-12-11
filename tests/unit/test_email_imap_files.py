@@ -145,10 +145,11 @@ def _attached_mail() -> EmailMessage:
 PHOTO = b"\x89PNG photo" + bytes(60_000)
 
 
-def _inline_files() -> EmailMessage:
+def _inline_files(twin: bool = False) -> EmailMessage:
     """What Apple Mail and a scanner send (task 6040): a PDF with an inline
     disposition before the attachment, a document with a name and no
-    disposition, a large picture, a logo, a text part and a signed part."""
+    disposition, a large picture, a logo, a text part and a signed part. With
+    *twin*, an inline file has the name and the size of an attachment."""
     msg = _mail()
     msg.add_alternative("<p>The body.</p>", subtype="html")
     msg.make_mixed()
@@ -164,6 +165,8 @@ def _inline_files() -> EmailMessage:
         msg.attach(part)
 
     _part(PDF_2, "application", "pdf", "inline.pdf", "inline")
+    if twin:
+        _part(PDF[::-1], "application", "pdf", "quote.pdf", "inline")
     _add(msg, "quote.pdf", PDF)
     _part(b"PK sheet", "application", "vnd.ms-excel", "scan.xls", None)
     _part(PHOTO, "image", "png", "photo.png", "inline")
@@ -959,11 +962,16 @@ class TestOnARealDatabase:
 
 @_DB_GATE
 class TestTheBackfill:
+    @pytest.mark.parametrize(("old", "old_handle"), [
+        (False, ""), (True, ""), (True, "-old")], ids=["part-id", "no-part-id", "another-handle"])
     async def test_it_adds_each_inline_file_once_and_nothing_else(
-        self, monkeypatch, promoted, app_engine,  # noqa: F811
+        self, monkeypatch, promoted, app_engine, old, old_handle,  # noqa: F811
     ) -> None:
         """``scripts/backfill_imap_inline_files.py``, under the row level
-        security of the organization. The mail was stored before task 6040."""
+        security of the organization. The mail was stored before task 6040, and
+        an *old* row has no part id (before migration 660). Then the row of an
+        attachment fits an inline file by its name and size, so the attachment
+        must find it first."""
         path = Path(__file__).parents[2] / "scripts/backfill_imap_inline_files.py"
         spec = importlib.util.spec_from_file_location("backfill_imap_inline_files", path)
         assert spec is not None and spec.loader is not None
@@ -971,7 +979,7 @@ class TestTheBackfill:
         spec.loader.exec_module(script)
 
         _assert_non_priv(app_engine)
-        box = _Mailbox(monkeypatch, _inline_files(), _mail("B"))
+        box = _Mailbox(monkeypatch, _inline_files(twin=True), _mail("B"))
         monkeypatch.undo()  # the real session, SQL and seam
         rows = await box.rows()
         received = rows[0].received_at
@@ -996,36 +1004,54 @@ class TestTheBackfill:
                     c.execute(text(
                         "INSERT INTO email_attachments (message_id, filename, mime_type, "
                         "size_bytes, provider_attachment_id, provider_part_id, organization_id) "
-                        "VALUES (CAST(:m AS uuid), :n, :t, :s, :p, :p, CAST(:o AS uuid))"),
+                        "VALUES (CAST(:m AS uuid), :n, :t, :s, :h, :p, CAST(:o AS uuid))"),
                         {"m": ids[0], "n": r.filename, "t": r.mime_type, "s": r.size_bytes,
-                         "p": r.provider_attachment_id, "o": promoted.org_a})
+                         "h": f"{r.provider_attachment_id}{old_handle}",
+                         "p": None if old else r.provider_attachment_id,
+                         "o": promoted.org_a})
 
-        def _stored() -> list[tuple[str, str]]:
+        def _stored() -> dict[str, tuple[str, str | None]]:
             with promoted.admin_engine.begin() as c:
-                return [(r.filename, r.provider_part_id) for r in c.execute(text(
-                    "SELECT filename, provider_part_id FROM email_attachments "
-                    "WHERE message_id = ANY(CAST(:m AS uuid[])) ORDER BY filename"), {"m": ids})]
+                return {str(r.id): (r.filename, r.provider_part_id) for r in c.execute(text(
+                    "SELECT id, filename, provider_part_id FROM email_attachments "
+                    "WHERE message_id = ANY(CAST(:m AS uuid[]))"), {"m": ids})}
 
         async def _run(apply: bool, org: str = promoted.org_a) -> dict[str, Any]:
             return await script.run(
                 org, acc, days=400, mails=10, apply=apply,
                 before=datetime(2030, 1, 1, tzinfo=UTC))
 
-        before = [("last.pdf", "2"), ("quote.pdf", "1")]
+        before = _stored()
+        assert sorted(name for name, _p in before.values()) == ["last.pdf", "quote.pdf"]
         dsn = promoted.app_url.render_as_string(hide_password=False)
         try:
             async with tenant_engine_scope(dsn):
                 assert (await _run(True, promoted.org_b))["read"] == 0
                 dry = await _run(False)
-                assert (dry["read"], dry["files"], dry["other_mail"]) == (2, 3, 1)
+                assert (dry["read"], dry["files"], dry["other_mail"]) == (2, 4, 1)
                 assert _stored() == before
-                assert (await _run(True))["files"] == 3
+                assert (await _run(True))["files"] == 4
                 after = _stored()
                 again = await _run(True)
-            assert [x for x in after if x in before] == before
-            assert {n for n, _p in after} == {
-                "inline.pdf", "last.pdf", "photo.png", "quote.pdf", "scan.xls"}
+            assert {after[k] for k in before} == {("last.pdf", "2"), ("quote.pdf", "1")}
+            new = {k: v for k, v in after.items() if k not in before}
+            assert sorted(name for name, _p in new.values()) == [
+                "inline.pdf", "photo.png", "quote.pdf", "scan.xls"]
+            assert all(str(part).startswith("i") for _n, part in new.values())
             assert (again["read"], again["files"]) == (1, 0), "a mail is done once"
+            # Mail that moved is no fault of the server, so it never stops a run.
+            with promoted.admin_engine.begin() as c:
+                for n in range(script.MAX_FAULTS + 2):
+                    c.execute(text(
+                        "INSERT INTO email_messages (account_id, provider_message_id, "
+                        "thread_id, folder, from_address, to_addresses, subject, body_text, "
+                        "received_at, organization_id) VALUES (CAST(:a AS uuid), :p, 't', "
+                        "'inbox', '{}'::jsonb, '[]'::jsonb, 's', 'b', :r, CAST(:o AS uuid))"),
+                        {"a": acc, "p": str(900 + n), "r": received, "o": promoted.org_a})
+            async with tenant_engine_scope(dsn):
+                moved = await _run(False)
+            assert (moved["moved"], moved["faults"], moved["read"]) == (
+                script.MAX_FAULTS + 2, 0, 1)
             assert box.server.boxes["INBOX"][1][1] == set(), "the read set a flag"
             with promoted.admin_engine.begin() as c:
                 flags = [r.has_attachments for r in c.execute(text(

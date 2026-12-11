@@ -116,6 +116,79 @@ class TestTooManyFonts:
         with pytest.raises(at.FontsRefused):
             at.extract_text(_pdf((60, "x"), cid_w=cid_w), ".pdf", seconds=5.0)
 
+    @pytest.mark.parametrize("widths", [
+        b"1 1 256 [" + b"1 " * 65_000 + b"]", b"/X 256 [" + b"1 " * 65_000 + b"]",
+        b"null 256 [" + b"1 " * 65_000 + b"]", b"(a) 256 [" + b"1 " * 65_000 + b"]",
+        b"0 (" + b"a" * 65_000 + b")", b"256 [" + b"1 " * 65_000 + b"] 7",
+    ], ids=["four-numbers", "a-name", "null", "a-string-first", "a-string", "a-rest"])
+    @pytest.mark.parametrize("fonts", [1, 256])
+    def test_widths_that_cannot_be_counted_are_too_many(self, widths, fonts) -> None:
+        """The reviewer's file of 180 KB: the count raised, the font cost 0, and
+        pypdf built 65,000 widths for each of 256 fonts (1.5 GB)."""
+        start = time.monotonic()
+        with pytest.raises(at.FontsRefused):
+            at.extract_text(_pdf((fonts, "x"), cid_w=widths), ".pdf", seconds=5.0)
+        assert time.monotonic() - start < SLOW_S
+
+    def test_normal_widths_read(self) -> None:
+        widths = b"0 [500 600.5] 3 40 500 41 [" + b"500 " * 20 + b"]"
+        got = at.extract_text(_pdf((40, "x"), cid_w=widths), ".pdf")
+        assert at.PAGE_UNREADABLE not in got.text
+
+    @pytest.mark.parametrize("form", [
+        b"/Subtype /Form /Resources << /Font << %s >> >>",
+        b"/Subtype /Other /Resources << /Font << %s >> >>",
+        b"/Subtype /Form /Parent << /Resources << /Font << %s >> >> >>",
+    ], ids=["a-form", "another-subtype", "the-resources-of-a-parent"])
+    def test_the_fonts_of_each_object_that_pypdf_enters_count(self, form, monkeypatch) -> None:
+        names = b" ".join(b"/F%d 4 0 R" % n for n in range(HEAVY))
+        data = _raw_pdf([
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R /Resources "
+            b"<< /XObject << /X0 6 0 R >> >> >>",
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+            _flate(b"/X0 Do"),
+            _flate(b"BT /F0 12 Tf 10 10 Td (Hello) Tj ET",
+                   b"/Type /XObject /BBox [0 0 612 792] " + form % names + b" "),
+        ])
+        with pytest.raises(at.FontsRefused):
+            at.extract_text(data, ".pdf")
+
+    def test_the_forms_of_one_page_share_a_budget(self) -> None:
+        """A form inside a form keeps the fonts of both in memory."""
+        forms = 12
+        font = b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /ToUnicode 5 0 R >>"
+        names = b" ".join(b"/F%d 4 0 R" % n for n in range(8))
+        data = _raw_pdf([
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 6 0 R /Resources "
+            b"<< /XObject << /X0 7 0 R >> >> >>",
+            font, _flate(RANGE), _flate(b"/X0 Do"),
+            *[_flate(b"BT /F0 12 Tf (Hello) Tj ET /X0 Do",
+                     b"/Type /XObject /Subtype /Form /BBox [0 0 612 792] /Resources << /Font << "
+                     + names + b" >> /XObject << /X0 %d 0 R >> >> " % (8 + n))
+              for n in range(forms)],
+            _flate(b" ", b"/Type /XObject /Subtype /Form /BBox [0 0 1 1] "),
+        ])
+        with pytest.raises(at.FontsRefused):
+            at.extract_text(data, ".pdf")
+
+    def test_the_read_stops_after_many_such_pages(self) -> None:
+        """pypdf keeps what it decoded of each page, 3 MB, also of a page that
+        the guard refused. 300 of them kept 1 GB."""
+        pages = [(2, "the words"), *[(HEAVY, "x")] * 60]
+        got = at.extract_text(_pdf(*pages), ".pdf")
+        assert (got.read, got.total, got.stopped) == (at._MAX_FONT_PAGES_READ + 1, 61, True)
+        assert "the words" in got.text
+
+    def test_a_million_broken_lines_write_no_log(self, caplog) -> None:
+        cmap = b"1 beginbfrange\n" + b"x\n" * 100_000 + b"endbfrange"
+        with caplog.at_level("DEBUG"):
+            at.extract_text(_pdf((2, "words"), cmap=cmap), ".pdf")
+        assert not [r for r in caplog.records if r.name.startswith("pypdf")]
+
     @pytest.mark.parametrize("font", [
         b"/Subtype /Type0 /DescendantFonts [" + b"5 0 R " * 500 + b"]",
         b"/Subtype /Type3 /FontBBox [" + b"0 " * 60_000 + b"]",
@@ -124,9 +197,9 @@ class TestTooManyFonts:
         with pytest.raises(at.FontsRefused):
             at.extract_text(_pdf((60, "x"), font=font), ".pdf", seconds=5.0)
 
-    def test_fifteen_fonts_with_an_identity_cmap_read(self) -> None:
+    def test_ten_fonts_with_an_identity_cmap_read(self) -> None:
         """A real file has them, and each maps 65,536 characters."""
-        got = at.extract_text(_pdf((15, "x"), cmap=RANGE), ".pdf")
+        got = at.extract_text(_pdf((10, "x"), cmap=RANGE), ".pdf")
         assert at.PAGE_UNREADABLE not in got.text
 
     def test_a_long_pdf_that_shares_one_large_cmap_is_refused_at_once(

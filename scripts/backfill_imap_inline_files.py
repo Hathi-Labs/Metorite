@@ -3,15 +3,15 @@
 
 The import lists an inline file since task 6040. A mail from before has no
 row for one, and no sync reads it again. This script reads each mail of ONE
-mailbox once more, newest first, and adds only the rows of its inline files.
+mailbox once more, newest first, and adds the rows of its inline files.
 
 It calls no model, changes no mail, and leaves each mail unread. It is a dry
 run unless you pass ``--apply``. Spec: ``email_app_master_plan.md`` §10.4.12.
 
 The bounds: one mailbox, ``--days`` back, at most ``--max-mails`` mails, a
-pause after each one, and a stop after 5 faults in a row. A mail whose
-Message-ID is not the stored one is left alone, because a UID can name another
-mail. The last line says how to go on with older mail.
+pause after each one, and a stop after 5 faults in a row. A mail that moved is
+no fault. A mail whose Message-ID is not the stored one is left alone, because
+a UID can name another mail. The last line says how to go on with older mail.
 
     uv run python scripts/backfill_imap_inline_files.py --org <uuid> --account <uuid>
     uv run python scripts/backfill_imap_inline_files.py --org <uuid> --account <uuid> --apply
@@ -63,7 +63,8 @@ async def run(
     from sqlalchemy import text
 
     got: dict[str, Any] = {
-        "read": 0, "with_files": 0, "files": 0, "other_mail": 0, "faults": 0, "oldest": None}
+        "read": 0, "with_files": 0, "files": 0, "other_mail": 0, "moved": 0, "faults": 0,
+        "oldest": None}
     async with tenant_session(org) as db:
         rows = (await db.execute(text(_rows_sql()), {
             "account": account, "days": days, "before": before, "mails": mails})).fetchall()
@@ -78,6 +79,9 @@ async def run(
             got["oldest"] = row.received_at
             try:
                 mail = await provider.get_message(row.provider_message_id)
+            except ValueError:  # the provider holds no mail at this id now
+                got["moved"] += 1
+                continue
             except Exception as exc:
                 got["faults"] += 1
                 in_a_row += 1
@@ -97,7 +101,10 @@ async def run(
                 got["files"] += len(files)
             if files and apply:
                 async with tenant_session(org) as db:
-                    await _insert_attachments(db, str(row.id), files)
+                    # Each file of the mail, so that an attachment finds its own
+                    # old row first. An old row has no part id, and an inline
+                    # file of the same name and size would take it.
+                    await _insert_attachments(db, str(row.id), mail.attachments)
                     await db.execute(text(_FLAG_SQL), {"id": str(row.id)})
             await asyncio.sleep(pause_s)
     finally:
