@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createFormsStub, OWNERS, PIPELINES, LEAD_PIPELINES, TARGETS, seedForms } from "./__fixtures__/formsStub";
 import {
-  draftBody, draftChanges, keepsDraft, MAIL_CLEARS, partsOfKeys, restoredWords, sameValue, savedWords, shownForm,
+  clashesOf, draftBody, draftChanges, keepsDraft, MAIL_CLEARS, partsOfKeys, restoredWords, sameValue, savedWords, shownForm,
   updateBody, updateNotes, versionModel, versionWords, whatChanges, whenWords, withoutKeys,
 } from "./drafts";
 import { modelOf, type FormModel } from "./editorState";
@@ -104,6 +104,13 @@ describe("what changes, in plain words", () => {
     expect(all.filter((c) => c.label === "Where answers go")).toHaveLength(1);
     expect(all.find((c) => c.label === "Where answers go")?.keys).toEqual(["target", "deal_pipeline_id", "deal_stage_id"]);
   });
+  it("says the live value beside the change, where the change does not", () => {
+    const form = waits({ name: "Mine", owner_rule: { kind: "member", email: "dev@example.com" } });
+    const [name, owner] = clashesOf(form, ["name", "owner_rule"], lists);
+    expect([name.live, owner.live]).toEqual([undefined, ["New answers go in turn to Asha Rao, Dev Menon."]]);
+    expect(clashesOf(form, ["name"], lists)).toHaveLength(1);
+    expect(said({ design: { look: "bold", columns: 2, color: "#112233" } })[0].lines).toEqual(["The look, columns and colour of the page change."]);
+  });
   it("turns no letters around, and names a key of a later server", () => {
     expect(said({ name: "evil‮fdp" })[0].lines[0]).not.toContain("‮");
     expect(partsOfKeys(["fields", "target", "routing", "new_key"])).toEqual(["Questions", "Where answers go", "new key"]);
@@ -127,7 +134,7 @@ describe("who and when", () => {
   it("says a version", () => {
     const v = { number: 2, by: OWNERS[0].email, at: "2026-12-11T08:35:00Z", live: true, changed: ["fields", "design"] };
     expect(versionWords(v, lists)).toBe("Updated by Asha Rao. Changed: Questions, Words and look.");
-    expect(versionWords({ ...v, by: null, changed: null }, lists)).toBe("Before the update that came next.");
+    expect(versionWords({ ...v, by: null, changed: null }, lists)).toBe("What was live before the next update.");
     expect(versionModel(live(), { name: "Old" }).name).toBe("Old");
   });
   it("says what a Go back did", () => {

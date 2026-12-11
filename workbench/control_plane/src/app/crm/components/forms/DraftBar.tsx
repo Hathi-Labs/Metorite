@@ -8,11 +8,12 @@
 
 import { useState } from "react";
 
-import { StatusChip } from "@/components/StatusChip";
 import Button from "@/components/ui/Button";
 import { accentForHue } from "@/lib/statusAccent";
-import { draftChanges, savedWords, type Change } from "../../lib/forms/drafts";
+import { draftChanges, savedWords, type Change, type Clash } from "../../lib/forms/drafts";
 import type { Form, FormsLists } from "../../lib/forms/types";
+
+const AMBER = accentForHue("amber");
 
 export const WAITING = "Visitors do not see your changes until you press Update.";
 export const stateWords = (status: Form["status"]): string => `${status === "paused" ? "Paused" : "Live"}, with changes not published`;
@@ -40,9 +41,14 @@ export default function DraftBar({ form, lists, dirty, busy, notice, onDiscard }
   return (
     <section aria-label={stateWords(form.status)} className="border-b border-border bg-card px-4 py-2" data-forms-draft="">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
-        <StatusChip accent={accentForHue("amber")} label={stateWords(form.status)} />
-        <p className="min-w-0 flex-1 basis-56 text-xs text-muted-foreground">
-          {WAITING} {saved}
+        <p className="min-w-0 flex-1 basis-64 text-xs text-muted-foreground">
+          <span className="inline-flex items-center gap-1.5 text-sm font-medium text-foreground">
+            <span aria-hidden="true" className={`size-2 shrink-0 rounded-full ${AMBER.dot}`} />
+            {stateWords(form.status)}
+          </span>
+          <span className="block">
+            {WAITING} {saved}
+          </span>
         </p>
         {form.pending ? (
           <span className="flex flex-wrap items-center gap-1">
@@ -73,7 +79,7 @@ export default function DraftBar({ form, lists, dirty, busy, notice, onDiscard }
 }
 
 /** The live form changed after the draft began. The member picks for each part. Nothing is lost until then. */
-export function ClashList({ changes, busy, onKeepLive, onUseMine }: { changes: Change[]; busy: boolean; onKeepLive: (keys: string[]) => void; onUseMine: (keys: string[]) => void }) {
+export function ClashList({ changes, busy, onKeepLive, onUseMine }: { changes: Clash[]; busy: boolean; onKeepLive: (keys: string[]) => void; onUseMine: (keys: string[]) => void }) {
   return (
     <section aria-label="Parts that changed on the live form" role="alert" className="space-y-2 border-b border-border bg-card px-4 py-2.5" data-forms-clash="">
       <p className="text-xs font-medium text-foreground">
@@ -84,6 +90,7 @@ export function ClashList({ changes, busy, onKeepLive, onUseMine }: { changes: C
           <li key={c.label} className="flex flex-wrap items-center gap-x-3 gap-y-1.5" data-forms-clash-part={c.label}>
             <div className="min-w-0 flex-1 basis-56 text-xs">
               <p className="font-medium text-foreground">{c.label}</p>
+              {c.live?.length ? <p className="break-words text-muted-foreground [overflow-wrap:anywhere]">Live now: {c.live.join(" ")}</p> : null}
               <p className="break-words text-muted-foreground [overflow-wrap:anywhere]">Your change: {c.lines.join(" ")}</p>
             </div>
             <span className="flex flex-wrap gap-1">

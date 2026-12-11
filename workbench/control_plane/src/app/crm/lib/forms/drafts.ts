@@ -89,7 +89,8 @@ function designLines(a: FormModel, b: FormModel): string[] {
   const now = (b.design ?? {}) as Record<string, unknown>;
   const out = Object.keys(WORDS).filter((k) => !sameValue(was[k], now[k])).map((k) => `${WORDS[k]}: ${turns(was[k], now[k])}`);
   const look = Object.keys(LOOKS).filter((k) => !sameValue(was[k], now[k])).map((k) => LOOKS[k]);
-  return look.length ? [...out, `The ${look.join(", ")} of the page ${look.length > 1 ? "change" : "changes"}.`] : out;
+  const named = look.length > 1 ? `${look.slice(0, -1).join(", ")} and ${look[look.length - 1]}` : look[0];
+  return look.length ? [...out, `The ${named} of the page ${look.length > 1 ? "change" : "changes"}.`] : out;
 }
 
 function fieldLines(a: readonly FormField[], b: readonly FormField[]): string[] {
@@ -186,6 +187,19 @@ export function whatChanges(from: FormModel, to: FormModel, lists: FormsLists): 
 /** What Update changes on the live page. */
 export const draftChanges = (form: Form, lists: FormsLists): Change[] => whatChanges(modelOf(form), modelOf(shownForm(form)), lists);
 
+/** A part that changed on the live form too. `live` says the value of now, where the line of the change does not. */
+export type Clash = Change & { live?: string[] };
+/** The parts whose line names the new value alone. */
+const NEW_ONLY = [...PLACE, "owner_rule", "thank_you", "show_marketing_box", "closes_at", "allowed_origins", "source_tags"];
+
+/** The parts of the draft that `keys` name, for the choice after a 409 `live_changed`. */
+export function clashesOf(form: Form, keys: readonly string[], lists: FormsLists): Clash[] {
+  const back = whatChanges(modelOf(shownForm(form)), modelOf(form), lists);
+  return draftChanges(form, lists)
+    .filter((c) => c.keys.some((k) => keys.includes(k)))
+    .map((c) => (c.keys.some((k) => NEW_ONLY.includes(k)) ? { ...c, live: back.find((x) => x.label === c.label)?.lines } : c));
+}
+
 export const MAIL_CLEARS =
   "The thank-you mail changes, so its approval ends. The form sends no mail until the owner of the mailbox approves it again.";
 
@@ -231,7 +245,7 @@ export const versionModel = (form: Form, content: Partial<FormIn>): FormModel =>
 
 /** The line of a version in History. */
 export function versionWords(v: FormVersion, lists: FormsLists): string {
-  const who = v.by ? `Updated by ${whoIs(v.by, lists)}` : "Before the update that came next";
+  const who = v.by ? `Updated by ${whoIs(v.by, lists)}` : "What was live before the next update";
   return v.changed?.length ? `${who}. Changed: ${partsOfKeys(v.changed).join(", ")}.` : `${who}.`;
 }
 

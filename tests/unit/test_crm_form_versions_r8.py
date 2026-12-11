@@ -171,8 +171,12 @@ def test_the_migration_runs_twice_and_old_code_still_writes(on) -> None:
         raw.autocommit = True
         for _ in range(2):
             raw.cursor().execute(sql)
+            # An earlier build of this file made the table with no `changed` (P3-d).
+            raw.cursor().execute("ALTER TABLE crm_form_versions DROP COLUMN changed")
+        raw.cursor().execute(sql)
     finally:
         raw.close()
+    _q(on, "SELECT changed FROM crm_form_versions")
     _exec(on, "INSERT INTO crm_forms (organization_id, name, owner_rule, thank_you, created_by) "
               "VALUES (CAST(:o AS uuid), 'Old', '{\"kind\":\"member\",\"email\":\"a@b.test\"}', "
               "'{\"kind\":\"message\",\"text\":\"Thanks\"}', 'a@b.test')", o=on.org_a)
@@ -878,8 +882,8 @@ async def test_the_flag_off_runs_no_new_sql_and_the_answers_are_of_before(ns, mo
     finally:
         event.remove(Engine, "before_cursor_execute", note)
     assert any("crm_forms" in s for s in seen), "the listener saw the statements"
-    ours = [s for s in seen if "crm_form_versions" in s or re.search(r"\bpending\b", s)
-            and "strpos" not in s]
+    ours = [s for s in seen if "crm_form_versions" in s or (re.search(r"\bpending\b", s)
+            and "strpos" not in s)]
     assert ours == []
     mode = (await _call(ns, _rep(ns.org_b), "GET", "/mode")).json()
     assert mode["form_draft"] is True

@@ -72,7 +72,7 @@ import {
 import { ownedBy } from "../../lib/forms/templates";
 import { addSwitchQuestion, asksBeforeMove, followChoices, moveWords, retarget, routingIssues, rulesSentence } from "../../lib/forms/routing";
 import { clashKeys, codeOfError, FORM_ERROR_WORDS, formsErrorMessage, PRIVACY_CODE } from "../../lib/forms/formsErrors";
-import { draftBody, draftChanges, keepsDraft, restoredWords, shownForm, updateBody, updateNotes, updateTitle, withoutKeys, type Change } from "../../lib/forms/drafts";
+import { clashesOf, draftBody, draftChanges, keepsDraft, restoredWords, shownForm, updateBody, updateNotes, updateTitle, withoutKeys } from "../../lib/forms/drafts";
 import { followRead, keepEdits, landAnswer, takeRead, type Held } from "../../lib/forms/followServer";
 import { LATE_PICTURE, placePicture } from "../../lib/forms/landing";
 import { setFormsDirty } from "../../lib/forms/leaveGuard";
@@ -98,7 +98,7 @@ import LookCard from "./LookCard";
 import PartSettings, { pickTitle, QuestionList, QUESTIONS_NOTE } from "./PartSettings";
 import { ThankYouMailSection } from "./ThankYouMailCard";
 import NewerVersionNotice from "./NewerVersionNotice";
-import DraftBar, { ChangeList, ClashList, WAITING } from "./DraftBar";
+import DraftBar, { ChangeList, ClashList } from "./DraftBar";
 import HistoryPanel from "./HistoryPanel";
 
 export const CLOSE_WORDS = "Closing is final. The form takes no more answers, and it cannot open again.";
@@ -647,8 +647,7 @@ export default function FormEditor({
   const updating = asking !== null && typeof asking === "object" && "update" in asking ? asking.update : null;
   const keeps = keepsDraft(saved, drafts);
   const waiting = keeps && (dirty || !!saved?.pending);
-  const clashes: Change[] =
-    saved && clash.length > 0 ? draftChanges(saved, lists).filter((c) => c.keys.some((k) => clash.includes(k))) : [];
+  const clashes = saved && clash.length > 0 ? clashesOf(saved, clash, lists) : [];
   const note = saveNote(!!saved, dirty);
   const title = saved?.name || model.name.trim() || "New form";
   const pipelines = [...lists.pipelines].sort((a, b) => a.position - b.position);
@@ -1089,7 +1088,7 @@ export default function FormEditor({
         ) : note === "dirty" ? (
           <UnsavedMark label />
         ) : (
-          <span className="text-muted-foreground">{note === "not_saved" ? "Not saved yet" : keeps && saved?.pending ? `Saved. ${WAITING}` : "All changes saved."}</span>
+          <span className="text-muted-foreground">{note === "not_saved" ? "Not saved yet" : keeps && saved?.pending ? "Saved, and not live yet." : "All changes saved."}</span>
         )}
       </div>
       <Button variant="ghost" size="md" onClick={discard} disabled={!dirty || saving}>
