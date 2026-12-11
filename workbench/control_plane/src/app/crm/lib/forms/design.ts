@@ -24,7 +24,7 @@ export const LOOKS: { id: FormLook; label: string; note: string }[] = [
 ];
 
 export const CORNERS: { id: "auto" | "square" | "soft" | "round"; label: string }[] = [
-  { id: "auto", label: "Automatic" },
+  { id: "auto", label: "Auto" },
   { id: "square", label: "Square" },
   { id: "soft", label: "Soft" },
   { id: "round", label: "Round" },

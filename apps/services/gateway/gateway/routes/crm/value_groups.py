@@ -135,7 +135,7 @@ class ValueGroupsOut(BaseModel):
     #: The values outside each group, the most records first.
     values: list[ValueOut]
     #: The values outside each group that deals hold, for a funnel of deals. A
-    #: deal form writes one that no lead may hold.
+    #: deal form writes one that no lead may hold. Only ``?deals=1`` reads them.
     deal_values: list[ValueOut] = []
     #: The count of values past :data:`VALUES_MAX`.
     more: int = 0
@@ -509,7 +509,8 @@ def _by_value(row: Row) -> list[ValueOut]:
     return list(out.values())
 
 
-async def _answer(db: Any, field: GroupField, user: UserContext) -> ValueGroupsOut:
+async def _answer(db: Any, field: GroupField, user: UserContext, *,
+                  deals: bool = False) -> ValueGroupsOut:
     from gateway import decide_features as df
 
     admin = bool(user.has_permission(ADMIN_PERMISSION))
@@ -522,7 +523,7 @@ async def _answer(db: Any, field: GroupField, user: UserContext) -> ValueGroupsO
                       key=lambda r: (-r.count, r.name))
 
     outside = listed(rows)
-    deals = listed(await _deal_rows(db, stored, vg.approved(groups)))
+    of_deals = listed(await _deal_rows(db, stored, vg.approved(groups))) if deals else []
     return ValueGroupsOut(
         entity=field.entity, field=field.key, label=field.label,
         groups=[ValueGroupOut(id=r.group.id, label=r.group.label, state=r.group.state,
@@ -531,7 +532,7 @@ async def _answer(db: Any, field: GroupField, user: UserContext) -> ValueGroupsO
         values=[ValueOut(value=vg.shown(r.name), records=r.count)
                 for r in outside[:VALUES_MAX]],
         deal_values=[ValueOut(value=vg.shown(r.name), records=r.count)
-                     for r in deals[:VALUES_MAX]],
+                     for r in of_deals[:VALUES_MAX]],
         more=max(0, len(outside) - VALUES_MAX),
         can_edit=admin, can_suggest=admin and df.mode_for(FEATURE) != "off",
     )
@@ -546,14 +547,14 @@ async def _wanted(db: Any, group_id: str) -> tuple[GroupField, Group]:
 
 @router.get("/value-groups", response_model=ValueGroupsOut, dependencies=_GUARDS)
 async def list_value_groups(
-    entity: str = "leads", field: str = "lead_source",
+    entity: str = "leads", field: str = "lead_source", deals: bool = False,
     user: UserContext = Depends(get_current_user),
 ) -> ValueGroupsOut:
     """The values of one field with their counts, and its groups. An admin also
-    reads the suggestions."""
+    reads the suggestions. *deals* also reads ``deal_values``, for the Funnel."""
     wanted = _field(entity, field)
     async with _tenant_session() as db:
-        return await _answer(db, wanted, user)
+        return await _answer(db, wanted, user, deals=deals)
 
 
 @router.post("/value-groups", status_code=201, response_model=ValueGroupsOut,

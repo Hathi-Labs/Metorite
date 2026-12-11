@@ -988,10 +988,11 @@ def check_kit(body: FormIn, row: Any = None) -> None:
 
 async def check_picture(db: Any, body: FormIn, row: Any = None) -> None:
     """422 ``unknown_picture`` when the look names a picture that the org does not
-    hold (WF-3e). The picture that the stored form *row* names already passes."""
+    hold (WF-3e). It checks a picture that the page draws, so another look may keep
+    one that is gone. The picture that the page of *row* draws already passes."""
     await form_pictures.check_look(
-        db, form_design.stored_design(body.design).get("picture"),
-        form_design.design_of(getattr(row, "design", None)).get("picture"))
+        db, form_design.picture_id(form_design.stored_design(body.design)),
+        form_design.picture_id(form_design.design_of(getattr(row, "design", None))))
 
 
 async def landing_value(db: Any, body: FormIn, row: Any = None, *, sent: bool = True,

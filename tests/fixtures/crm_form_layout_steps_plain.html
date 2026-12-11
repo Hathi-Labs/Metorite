@@ -1,0 +1,83 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><title>Tell us</title><style nonce="n0nce">:root{--bg:#ffffff;--fg:#1f2328;--mut:#57606a;--err:#cf222e;--ring:#0969da;--fbg:#ffffff;--fbd:#8c959f;--fbw:1px;--fp:10px 14px;--lw:600;--hf:inherit;--hs:28px;--hw:700;--hl:1.2;--ht:-.015em;--bp:8px 28px;--bw:auto;--pg:#f1f3f5;--cr:16px;--cb:0;--cs:0 1px 2px rgba(16,24,40,.06),0 16px 40px -16px rgba(16,24,40,.22);--fr:10px;--tr:10px;--br:10px;--mbg:#1f2328;--mfg:#ffffff;--bb:0;--acc:#1f2328}*{box-sizing:border-box}body{margin:0;padding:16px;font:16px/1.5 system-ui,-apple-system,'Segoe UI',sans-serif;color:var(--fg);background:var(--bg)}main{max-width:560px;margin:0 auto;overflow-wrap:anywhere}h1{font-family:var(--hf);font-size:var(--hs);font-weight:var(--hw);line-height:var(--hl);letter-spacing:var(--ht);margin:0 0 24px}.intro{margin:-14px 0 24px;color:var(--mut)}.logo{display:block;max-width:min(240px,100%);max-height:56px;margin:0 0 24px}.plate{padding:8px;border-radius:8px;background:#fff}.f{margin:0 0 22px}label{display:block;font-weight:var(--lw);margin:0 0 6px}.req{font-weight:400;font-size:14px;color:var(--mut)}input[type=text],input[type=email],input[type=tel],input[type=number],input[type=date],select,textarea{width:100%;min-height:48px;padding:var(--fp);font:inherit;border:solid var(--fbd);border-width:var(--fbw);border-radius:var(--fr);background:var(--fbg);color:inherit}textarea{min-height:120px;resize:vertical;border-radius:var(--tr)}.cb{display:flex;gap:8px;align-items:center}.cb label{font-weight:400;margin:0;padding:10px 0}input[type=checkbox]{flex:none;width:20px;height:20px}:focus-visible{outline:3px solid var(--ring);outline-offset:2px}[aria-invalid=true]{border-color:var(--err)}.err{display:block;padding:6px 0 0;color:var(--err);font-size:14px;line-height:20px}.err:empty{display:none}button{min-height:50px;width:var(--bw);padding:var(--bp);font:inherit;font-weight:600;border:var(--bb);border-radius:var(--br);background:var(--mbg);color:var(--mfg);cursor:pointer}button:hover{filter:brightness(.93)}button[disabled]{opacity:.6;cursor:default;filter:none}.hp{position:absolute;left:-10000px;width:1px;height:1px;overflow:hidden}.notice{font-size:13px;color:var(--mut);margin:4px 0 20px}#status{margin:16px 0 0;color:var(--err);font-weight:600}form[hidden]~#status{color:inherit;font-weight:400;font-size:20px;line-height:1.4}main:has(form[hidden]) .intro{display:none}.h{padding:24px 20px 40px}@media (min-width:640px){.h{padding:clamp(32px,8vh,88px) 24px;background:var(--pg)}.h main{max-width:600px;padding:44px 48px 36px;background:var(--bg);border:var(--cb);border-radius:var(--cr);box-shadow:var(--cs)}}.off{display:none!important}#step{margin:0 0 22px}#step p{margin:0 0 8px;font-size:14px;color:var(--mut)}#step b{display:block;height:4px;border-radius:2px;overflow:hidden;background:color-mix(in srgb,var(--fg) 16%,transparent)}#step i{display:block;height:100%;background:var(--acc)}@media (forced-colors:active){#step i{forced-color-adjust:none;background:Highlight}}#nav{display:flex;flex-wrap:wrap;gap:12px}#nav button{width:auto}#nav #next,#nav #send{margin-inline-start:auto}#nav #back{background:transparent;color:inherit;border:1px solid var(--fbd)}.nth{margin:0 0 8px;padding:8px 0 0;border-top:2px solid var(--acc);font-size:14px;color:var(--mut)}</style></head><body class="h"><main><h1>Tell us</h1><form id="form" method="post" novalidate><div class="f"><label for="f_name">Name <span class="req">(Required)</span></label><input type="text" id="f_name" name="f_name" aria-describedby="e_name" required aria-required="true" maxlength="2000" dir="auto"><span class="err" id="e_name" role="alert"></span></div><div class="f"><label for="f_email">Email <span class="req">(Required)</span></label><input type="email" id="f_email" name="f_email" aria-describedby="e_email" required aria-required="true" maxlength="254" dir="auto"><span class="err" id="e_email" role="alert"></span></div><p class="notice" id="notice">Your privacy notice.</p><div class="hp" aria-hidden="true"><label for="hp">Leave this empty</label><input type="text" id="hp" name="x-hp-n" tabindex="-1" autocomplete="off"></div><button type="submit" id="send">Send</button></form><p id="status" role="status" aria-live="polite"></p><p><a id="go" href="#" target="_top" rel="noopener" hidden>Continue</a></p></main><script nonce="n0nce">var C={"fields":[{"key":"name","type":"text"},{"key":"email","type":"email"}],"ft":"1.x","tag":null,"context":{},"pm":null,"t":{"send":"Send","sending":"Sending","thanks":"Thank you. We got your answer.","invalid":"Check the marked fields.","error":"We could not send this. Try again.","network":"No connection. We keep your answers. Try again.","full":"This form is full today. Please try again tomorrow.","origin":"This website may not show this form.","reload":"This page is old. Reload it, then send again.","gone":"This form is not available.","too_large":"Your answers are too long. Make them shorter.","go":"Continue","choose":"Choose one","required":"Required"},"nv":"v1:x","codes":{},"s":{"next":"Next","back":"Back","at":"Question {n} of {all}","need":"Fill in this field.","req":["name","email"]}};(function(){
+var f=document.getElementById('form'),st=document.getElementById('status'),
+btn=document.getElementById('send'),go=document.getElementById('go');
+function show(m){st.textContent=m||'';}
+function own(o,k){return o&&Object.prototype.hasOwnProperty.call(o,k);}
+function el(p,k){return document.getElementById(p+k);}
+function clear(){C.fields.forEach(function(x){var e=el('e_',x.key),i=el('f_',x.key);
+if(e)e.textContent='';if(i)i.removeAttribute('aria-invalid');});}
+function value(x){var i=el('f_',x.key);if(!i)return null;
+return x.type==='checkbox'?i.checked:i.value;}
+function fail(m){btn.disabled=false;btn.textContent=C.t.send;show(m);}
+var W=window,M=document.querySelector('main'),
+TK=location.pathname.replace(/\/+$/,'').split('/').pop();
+function tell(t){if(!C.pm||W.parent===W||!M)return;
+try{W.parent.postMessage({type:t,token:TK,height:M.offsetTop+M.offsetHeight+16},C.pm);}catch(e){}}
+if(C.pm&&W.parent!==W&&M){if(W.ResizeObserver){new W.ResizeObserver(function(){tell('form:resize');}).observe(M);}
+tell('form:resize');}
+function key(){var a=new Uint8Array(24),s='',
+h='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+try{W.crypto.getRandomValues(a);}catch(e){return null;}
+Array.prototype.forEach.call(a,function(b){s+=h.charAt(b%64);});return s;}
+var ID=key();
+function done(s,j){
+if(s===200&&j&&j.ok===true){f.hidden=true;tell('form:done');
+if(typeof j.redirect_url==='string'&&/^https:\/\//.test(j.redirect_url)){
+go.href=j.redirect_url;go.hidden=false;show('');
+try{window.top.location.href=j.redirect_url;}catch(e){}}
+else{show(typeof j.message==='string'?j.message:C.t.thanks);}return;}
+if(s===400&&j&&j.fields&&typeof j.fields==='object'){var first=null;
+Object.keys(j.fields).forEach(function(k){var e=el('e_',k),i=el('f_',k);
+if(e)e.textContent=String(j.fields[k]);
+if(i){i.setAttribute('aria-invalid','true');if(!first)first=i;}});
+if(first)to(first.id.slice(2));return fail(C.t.invalid);}
+var code=j&&typeof j.error==='string'?j.error:'';
+if(code==='too_fast'&&typeof j.message==='string')return fail(j.message);
+fail(own(C.codes,code)?C.codes[code]:C.t.error);}
+var S=C.s,Q='',many=C.rules&&C.rules.length,stp=document.createElement('div'),say=document.createElement('p'),
+trk=document.createElement('b'),bar=document.createElement('i'),nav=document.createElement('div');
+function mk(id,t){var b=document.createElement('button');b.type='button';b.id=id;b.textContent=t;
+nav.appendChild(b);return b;}
+var bk=mk('back',S.back),nx=mk('next',S.next);
+function part(k){var e=el('e_',k);return e?e.parentNode:null;}
+function list(){return C.fields.filter(function(x){var p=part(x.key);return p&&!p.hidden;});}
+function at(l){for(var i=0;i<l.length;i++)if(l[i].key===Q)return i;return 0;}
+function off(e,no){if(e)e.classList.toggle('off',no);}
+function paint(){var l=list(),n=at(l),end=n>=l.length-1;Q=l.length?l[n].key:'';
+C.fields.forEach(function(x){off(part(x.key),x.key!==Q);});
+var mb=document.getElementById('mk');off(mb&&mb.closest('.f'),!end);
+off(document.getElementById('notice'),!end);off(btn,!end);
+bk.hidden=n<1;nx.hidden=end;stp.hidden=l.length<2;
+var m=S.at.replace('{n}',n+1).replace('{all}',l.length);if(!many&&say.textContent!==m)say.textContent=m;
+bar.style.width=(l.length?(n+1)/l.length*100:0)+'%';}
+function to(k){Q=k;paint();var i=el('f_',k);if(i)(i.querySelector('input')||i).focus();}
+function blank(x){var v=value(x);
+return !v||(typeof v==='string'?!v.trim():typeof v==='object'&&!v.length);}
+function next(){var l=list(),n=at(l),x=l[n],e=el('e_',x.key),i=el('f_',x.key),
+no=S.req.indexOf(x.key)>=0&&blank(x);
+e.textContent=no?S.need:'';if(!i)return;
+if(no){i.setAttribute('aria-invalid','true');to(x.key);return;}
+i.removeAttribute('aria-invalid');show('');if(l[n+1])to(l[n+1].key);}
+bk.addEventListener('click',function(){var l=list(),n=at(l);show('');if(n>0)to(l[n-1].key);});
+nx.addEventListener('click',next);
+f.addEventListener('submit',function(ev){if(nx.hidden)return;
+ev.preventDefault();ev.stopImmediatePropagation();next();});
+f.addEventListener('keydown',function(ev){if(ev.key!=='Enter'||ev.isComposing||nx.hidden||
+ev.target.tagName!=='INPUT')return;ev.preventDefault();next();});
+f.addEventListener('change',paint);f.addEventListener('input',paint);
+W.addEventListener('pageshow',paint);
+stp.id='step';nav.id='nav';say.hidden=!!many;say.setAttribute('aria-live','polite');trk.setAttribute('aria-hidden','true');
+trk.appendChild(bar);stp.appendChild(say);stp.appendChild(trk);
+f.insertBefore(stp,f.firstChild);f.appendChild(nav);nav.appendChild(btn);paint();
+f.addEventListener('submit',function(ev){ev.preventDefault();if(btn.disabled)return;
+clear();show('');var fields={};C.fields.forEach(function(x){fields[x.key]=value(x);});
+var hp=document.getElementById('hp'),mk=document.getElementById('mk');
+var body={fields:fields,tag:C.tag,context:C.context,hp:hp?hp.value:'',ft:C.ft,
+consent:{marketing:mk?mk.checked===true:false,notice_version:C.nv}};
+if(ID)body.idem=ID;
+btn.disabled=true;btn.textContent=C.t.sending;
+fetch(location.pathname.replace(/\/+$/,'')+'/submit',{method:'POST',headers:{'Content-Type':'application/json'},
+body:JSON.stringify(body),credentials:'omit',cache:'no-store',redirect:'error'})
+.then(function(r){return r.json().catch(function(){return {};})
+.then(function(j){done(r.status,j);});},function(){fail(C.t.network);});});
+})();</script></body></html>

@@ -115,6 +115,7 @@ export default function LookCard({
   landing = false,
   onPicture,
   onSay,
+  pageLink,
   only,
   children,
 }: {
@@ -135,6 +136,8 @@ export default function LookCard({
   /** A part that the member picked on the page: its words, or the rest (WF-3b). Absent: the whole card. */
   only?: "words" | "look";
   /** The issues of this card. */
+  /** A link to the public page, for a live form. */
+  pageLink?: React.ReactNode;
   children?: React.ReactNode;
 }) {
   const uid = useId();
@@ -307,6 +310,7 @@ export default function LookCard({
               ))}
             </div>
             <p className="text-xs text-muted-foreground">{LAYOUTS.find((l) => l.id === layout)?.note}.</p>
+            {pageLink}
           </div>
         ) : (
         <div className="space-y-1.5">

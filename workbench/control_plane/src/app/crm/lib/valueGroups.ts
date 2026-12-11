@@ -44,7 +44,7 @@ export type ValueGroupsBody = {
   groups: ValueGroup[];
   /** The values outside each group, the most leads first. */
   values: ValueCount[];
-  /** The values outside each group that deals hold. Absent: a gateway before this list. */
+  /** The values outside each group that deals hold. Empty without `deals=1`. Absent: a gateway before this list. */
   deal_values?: ValueCount[];
   /** The count of values that the answer left out. */
   more: number;
@@ -66,8 +66,11 @@ const FIELD = { entity: "leads", field: "lead_source" } as const;
 /** The cache key of the one read. */
 export const VALUE_GROUPS_KEY = "crm:value-groups:leads:lead_source";
 
-export function readValueGroups(): Promise<ValueGroupsBody> {
-  return call<ValueGroupsBody>("/value-groups?entity=leads&field=lead_source");
+/** The same read with `deal_values`, which costs a read of the deals. Only the Funnel asks for it. */
+export const VALUE_GROUPS_DEALS_KEY = `${VALUE_GROUPS_KEY}:deals`;
+
+export function readValueGroups(deals = false): Promise<ValueGroupsBody> {
+  return call<ValueGroupsBody>(`/value-groups?entity=leads&field=lead_source${deals ? "&deals=1" : ""}`);
 }
 
 /** Each write wakes every CRM read, whatever the answer was. */
