@@ -3167,6 +3167,10 @@ def marks_chat(owner: str, tool: str, args: Mapping[str, Any] | None = None) -> 
 #: Production's list names both parents, so both packs are on there with no
 #: flag change. Fence: ``tests/unit/test_tool_packs_registry.py``.
 FOLLOWS: dict[str, str] = {
+    # CRX-1b (task 2734): the dark module pack is held where the CRM records pack is held,
+    # so an admin who turns that skill off turns it off too. ``packs_on`` still adds it
+    # only for an org on CRM_MODULES_ORGS, and ``hidden_packs`` hides it from the others.
+    "crm-modules": "crm-records",
     "projects-reports": "projects-plan",
     "projects-authority": "projects",
     # WS-39 SP-5a: the cycle tools are held where the core Projects pack is held.
@@ -3244,7 +3248,16 @@ def hidden_packs(org: object) -> frozenset[str]:
         on = agent_chat_start_on(org)
     except Exception:  # never show a hidden pack after a fault
         on = False
-    return frozenset() if on else frozenset({AGENTS_PACK})
+    out = frozenset() if on else frozenset({AGENTS_PACK})
+    # CRX-1b: the dark ``crm-modules`` pack is hidden from each org off CRM_MODULES_ORGS, so
+    # the Skills page, the Agent Registry and the tool gaps never name it there.
+    try:
+        from acb_common import get_settings
+
+        shown = _modules_on(get_settings(), str(org or "").strip().lower())
+    except Exception:  # never show a hidden pack after a fault
+        shown = False
+    return out if shown else out | {MODULES_PACK}
 
 
 def with_followers(slugs: Iterable[str], org: object = None) -> frozenset[str]:
@@ -3261,7 +3274,7 @@ def with_followers(slugs: Iterable[str], org: object = None) -> frozenset[str]:
     out = base | {pack for pack, parent in FOLLOWS.items() if parent in base}
     if org is not None and code_first_on(org):
         out |= {pack for pack, parent in CODE_FIRST_FOLLOWS.items() if parent in base}
-    if org is not None and AGENTS_PACK_PARENT in base and not hidden_packs(org):
+    if org is not None and AGENTS_PACK_PARENT in base and AGENTS_PACK not in hidden_packs(org):
         out |= {AGENTS_PACK}
     return out
 

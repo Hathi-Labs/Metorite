@@ -116,3 +116,55 @@ def test_the_dark_pack_stays_out_of_studio_and_of_the_studio_catalog() -> None:
 
     assert tp.PACKS[tp.MODULES_PACK].quiet_on == ("studio",)
     assert tp.MODULES_PACK in skp.CHAT_TOOL_LEFT_OUT
+
+
+# ── The pack is hidden from each list of families while the flag is off ─────
+
+
+def _flags(monkeypatch, box, *, modules: bool, agents: bool) -> None:
+    monkeypatch.setattr(box, "crm_modules_orgs", ORG if modules else "")
+    monkeypatch.setattr(box, "agent_chat_start_orgs", ORG if agents else "", raising=False)
+
+
+@pytest.mark.parametrize("modules", [False, True])
+@pytest.mark.parametrize("agents", [False, True])
+def test_hidden_packs_follows_each_flag_alone(box, monkeypatch, modules, agents) -> None:
+    """The four mixes of the two flags. ``projects-agents`` is hidden exactly as on main."""
+    _flags(monkeypatch, box, modules=modules, agents=agents)
+    hidden = tp.hidden_packs(ORG)
+    assert (tp.AGENTS_PACK in hidden) is (not agents)
+    assert (tp.MODULES_PACK in hidden) is (not modules)
+    on = tp.packs_on(ORG)
+    assert (tp.AGENTS_PACK in on) is agents
+    assert (tp.MODULES_PACK in on) is modules
+
+
+def test_the_three_lists_do_not_name_the_pack_off_the_flag(box, monkeypatch) -> None:
+    from acb_common.db import bind_tenant, release_tenant
+    from acb_skills.agent_registry_tools import switchable_families
+    from orchestrator import tool_gap_path
+
+    _flags(monkeypatch, box, modules=False, agents=False)
+    token = bind_tenant(ORG)
+    try:
+        assert tp.MODULES_PACK not in switchable_families()
+        assert tp.MODULES_PACK not in tool_gap_path.categories()
+        monkeypatch.setattr(box, "crm_modules_orgs", ORG)
+        assert tp.MODULES_PACK in switchable_families()
+        assert tp.MODULES_PACK in tool_gap_path.categories()
+    finally:
+        release_tenant(token)
+
+
+def test_the_skills_page_filters_with_hidden_packs() -> None:
+    import inspect
+
+    from gateway.routes import integrations_skills
+
+    src = inspect.getsource(integrations_skills)
+    assert "hidden_packs(user.organization_id)" in src and "not in hidden" in src
+
+
+def test_an_admin_who_turns_crm_records_off_turns_this_pack_off() -> None:
+    assert tp.FOLLOWS[tp.MODULES_PACK] == "crm-records"
+    assert tp.MODULES_PACK in tp.with_followers({"crm-records"})

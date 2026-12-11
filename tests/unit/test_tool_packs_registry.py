@@ -336,7 +336,8 @@ def test_each_following_pack_has_a_parent_of_its_own_owner() -> None:
                           "mail-tasks": "projects",  # P-1b (task 3922)
                           "calendar-day-state": "projects",  # CAL-6a (task 1680)
                           "studio-more": "studio",  # WS-67 TS-1b
-                          "crm-forms": "crm-records"}  # CRM-FORMS WF-6a (task 5905)
+                          "crm-forms": "crm-records",  # CRM-FORMS WF-6a (task 5905)
+                          "crm-modules": "crm-records"}  # CRX-1b (task 2734)
     # STU-J2b-3a: studio-approvals is NOT here. It ships dark (tool_packs.FOLLOWS).
     # STU-LAND (task 5554): studio-code follows studio only for an org on STUDIO_CODE_FIRST_ORGS
     # (tool_packs.CODE_FIRST_FOLLOWS), never for every org.
