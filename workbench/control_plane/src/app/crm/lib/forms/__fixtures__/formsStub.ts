@@ -106,8 +106,8 @@ export const TARGETS: FormTargetDef[] = [
       f("email", "Email", EMAIL),
       f("phone", "Phone", PHONE),
       f("organization_name", "Company", ["text", "select"]),
-      f("description", "Description", ["textarea", "text"]),
-      f("custom.budget", "Budget (custom)", ["number", "select"]),
+      f("description", "Description", ["textarea", "text", "multiselect"]),
+      f("custom.budget", "Budget (custom)", ["number", "select", "rating"]),
     ],
   },
   {

@@ -69,6 +69,22 @@ function PreviewInput({ field, uid }: { field: PreviewField; uid: string }) {
       </label>
     );
   }
+  if (field.input === "many") {
+    return (
+      <fieldset className="space-y-1">
+        <legend className="text-xs font-medium text-foreground">
+          {field.label}
+          {field.required ? <span className="text-destructive" aria-hidden> *</span> : null}
+        </legend>
+        {field.options.map((o) => (
+          <label key={o} className="flex items-start gap-2 text-sm text-foreground">
+            <Checkbox className="mt-0.5" />
+            <span>{o}</span>
+          </label>
+        ))}
+      </fieldset>
+    );
+  }
   return (
     <div className="space-y-1">
       <label htmlFor={id} className="block text-xs font-medium text-foreground">

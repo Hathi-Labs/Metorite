@@ -13,12 +13,16 @@ import Button from "@/components/ui/Button";
 import { Input, Textarea } from "@/components/ui/Input";
 import { SelectButton, type SelectOption } from "@/components/ui/SelectButton";
 import Switch from "@/components/ui/Switch";
-import { groupedMappable, isSamePick, LABEL_MAX, optionsOfText, TYPE_LABELS, TYPES } from "../../lib/forms/editorState";
+import { groupedMappable, isSamePick, LABEL_MAX, optionsOfText, takesExample, TYPE_LABELS, typesFor } from "../../lib/forms/editorState";
+import { ALWAYS, choicesOf, hasChoices, ruleOn } from "../../lib/forms/kit";
 import type { FieldMapping, FormField, FormFieldType, FormsLists } from "../../lib/forms/types";
 
 export const NO_MAPPING = "No CRM field (keep on the submission only)";
 /** An answer that fills a field of a module and a column of the person (WF-2d). */
 export const ALSO_PERSON = "This answer also goes to the person in your contacts.";
+
+/** The pick of "Show this question" when its question can no longer decide. */
+export const GONE_RULE = "Only for an answer that cannot come";
 
 export default function FieldRow({
   field,
@@ -33,6 +37,8 @@ export default function FieldRow({
   onMove,
   onRemove,
   as: Tag = "li",
+  kit = false,
+  sources = [],
 }: {
   field: FormField;
   index: number;
@@ -47,10 +53,16 @@ export default function FieldRow({
   onRemove: () => void;
   /** The settings of one picked question stand alone, so they are no row of a list (WF-3b). */
   as?: "li" | "div";
+  /** `form_kit` of `GET /crm/mode` (WF-3d): choose many, a rating and "show only if". */
+  kit?: boolean;
+  /** The questions that this one can wait for (`kit.ts`). */
+  sources?: readonly FormField[];
 }) {
   const uid = useId();
   const [optionsText, setOptionsText] = useState((field.options ?? []).join("\n"));
   const groups = groupedMappable(lists, field.type, target);
+  const rule = field.show_if ?? null;
+  const source = rule ? sources.find((s) => s.key === rule.key) : undefined;
   const name = field.label.trim() || `field ${index + 1}`;
   const mapOptions: SelectOption[] = [
     { value: "", label: NO_MAPPING },
@@ -79,7 +91,7 @@ export default function FieldRow({
             id={`${uid}-type`}
             label="Type"
             value={field.type}
-            options={TYPES.map((t) => ({ value: t, label: TYPE_LABELS[t] }))}
+            options={typesFor(kit, field.type).map((t) => ({ value: t, label: TYPE_LABELS[t] }))}
             onChange={(v) => onType(v as FormFieldType)}
             widthClass="w-full"
           />
@@ -100,7 +112,7 @@ export default function FieldRow({
           />
           {field.maps_to?.also ? <p className="text-xs text-muted-foreground">{ALSO_PERSON}</p> : null}
         </div>
-        {field.type !== "checkbox" ? (
+        {takesExample(field.type) ? (
           <div className="space-y-1">
             <label htmlFor={`${uid}-ph`} className="block text-xs font-medium text-foreground">Placeholder (optional)</label>
             <Input
@@ -111,7 +123,7 @@ export default function FieldRow({
             />
           </div>
         ) : null}
-        {field.type === "select" ? (
+        {hasChoices(field.type) ? (
           <div className="space-y-1 @md:col-span-2">
             <label htmlFor={`${uid}-opts`} className="block text-xs font-medium text-foreground">Options (one on each line)</label>
             <Textarea
@@ -124,6 +136,39 @@ export default function FieldRow({
               }}
             />
           </div>
+        ) : null}
+        {rule || (kit && sources.length > 0) ? (
+          <>
+            <div className="space-y-1">
+              <label htmlFor={`${uid}-when`} className="block text-xs font-medium text-foreground">Show this question</label>
+              <SelectButton
+                id={`${uid}-when`}
+                label="Show this question"
+                value={rule?.key ?? ""}
+                options={[
+                  { value: "", label: ALWAYS },
+                  ...sources.map((s) => ({ value: s.key, label: `Only for an answer to "${s.label.trim() || "a question with no words"}"` })),
+                ]}
+                prompt={GONE_RULE}
+                onChange={(v) => onPatch({ show_if: ruleOn(sources.find((s) => s.key === v)) })}
+                widthClass="w-full"
+              />
+            </div>
+            {source ? (
+              <div className="space-y-1">
+                <label htmlFor={`${uid}-is`} className="block text-xs font-medium text-foreground">When the answer is</label>
+                <SelectButton
+                  id={`${uid}-is`}
+                  label="When the answer is"
+                  value={rule?.is ?? ""}
+                  options={choicesOf(source).map((o) => ({ value: o, label: o }))}
+                  prompt={rule?.is}
+                  onChange={(is) => onPatch({ show_if: { key: source.key, is } })}
+                  widthClass="w-full"
+                />
+              </div>
+            ) : null}
+          </>
         ) : null}
       </div>
       <div className="mt-3 flex flex-wrap items-center justify-between gap-2">

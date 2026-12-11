@@ -89,6 +89,7 @@ export default function FormsSection({
   studio = false,
   banners = false,
   drafts = false,
+  kit = false,
   admin = false,
   memberEmail = null,
   view,
@@ -106,6 +107,8 @@ export default function FormsSection({
   banners?: boolean;
   /** `form_draft` of `GET /crm/mode`: a live form keeps its changes until Update (WF-3c). */
   drafts?: boolean;
+  /** `form_kit` of `GET /crm/mode`: choose many, a rating and "show only if" (WF-3d). */
+  kit?: boolean;
   /** A CRM admin. Only an admin changes a form in use, so each other member reads "Ask a CRM admin". */
   admin?: boolean;
   /** The address of the member. A template and a copy use it as the privacy contact (WF-3a). */
@@ -524,6 +527,7 @@ export default function FormsSection({
             return out;
           }}
           drafts={drafts}
+          kit={kit}
           onSaveDraft={async (keys, version) => {
             const out = adopt(await getFormsApi().savePending(view.form as string, keys, version));
             setContactFor(null);

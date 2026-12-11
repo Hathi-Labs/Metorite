@@ -782,6 +782,18 @@ Each route asks it on each call. `acb_skills.tool_packs` asks the same question
 for the chat. A reload applies a change. The flip is the owner's act, after a
 preview.
 
+`CRM_FORM_KIT_ORGS` lets a web form ask more kinds of question
+(`crm_conversational.md` CRM-M10 "WF-3d build notes", task 6093). For each listed
+org, a member adds a choose-many question, a rating or a "show only if" rule. `*`
+lists every org, and the default is empty. Empty gives 409 `kit_off` on a save
+that adds one, and the editor draws as before. `GET /crm/mode` leaves out
+`form_kit`. It acts only where `CRM_FORMS_ORGS` names the org too. A flip back
+changes no form: one that holds them keeps its page, and it can still be saved.
+
+Its one reader is `gateway.routes.crm.flags.form_kit_allowed`. Each save asks it.
+A reload applies a change. The flip is the owner's act. Flip it only after the
+release is final, because an older gateway refuses a stored question of the kit.
+
 `CRM_FORM_LANDING_ORGS` lets a web form be a landing page (`crm_conversational.md`
 CRM-M10 "WF-4 build notes", LP-1, task 5900). For each listed org, the public page
 of a form that holds a landing page shows its parts around the form. `*` lists

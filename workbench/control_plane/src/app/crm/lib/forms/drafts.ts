@@ -106,6 +106,7 @@ function fieldLines(a: readonly FormField[], b: readonly FormField[]): string[] 
     if (was.required !== f.required) what.push(f.required ? "an answer is needed" : "an answer is not needed");
     if (!sameValue(was.options, f.options)) what.push(`the choices are ${(f.options ?? []).map(q).join(", ") || "none"}`);
     if (!sameValue(was.placeholder, f.placeholder)) what.push("the example text changes");
+    if (!sameValue(was.show_if, f.show_if)) what.push(f.show_if ? `it shows only for the answer ${q(f.show_if.is)}` : "it always shows");
     if (!sameValue(was.maps_to, f.maps_to)) what.push("the answer saves to another CRM field");
     out.push(`${q(was.label)}: ${what.join(", ") || "its settings change"}.`);
   }

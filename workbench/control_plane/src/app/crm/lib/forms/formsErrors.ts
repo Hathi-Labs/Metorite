@@ -21,6 +21,8 @@ export const FORM_ERROR_WORDS: Record<string, string> = {
   target_not_ready: "This kind of form cannot go live yet. It stays a draft.",
   mirror_mode_create: "Your CRM is synced from Zoho, so it takes no new form or change.",
   invalid_field_spec: "A field is not valid. Check its label, type and choices.",
+  show_if_invalid: "A question waits for an answer that cannot come. Check its Show this question.",
+  kit_off: "Choose many, ratings and questions that show only for an answer are off for your company.",
   unknown_target: "This kind of record is not available for forms. Pick another one.",
   unknown_field_key: "A field saves to a CRM field that no longer exists. Pick another CRM field.",
   pipeline_not_found: "The pipeline of this form is gone. Pick another pipeline.",
@@ -72,7 +74,7 @@ function problemsOf(e: CrmError): string[] {
 }
 
 /** The codes whose server message says more than the map words (FX-6). */
-const NAMES_THE_CHOICE = new Set(["choice_not_in_list", "choice_ambiguous", "routing_choice"]);
+const NAMES_THE_CHOICE = new Set(["choice_not_in_list", "choice_ambiguous", "routing_choice", "show_if_invalid"]);
 
 export function formsErrorMessage(e: unknown, fallback: string = TRY_AGAIN): string {
   if (!(e instanceof CrmError)) return fallback;

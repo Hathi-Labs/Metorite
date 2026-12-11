@@ -38,6 +38,7 @@ _SWITCHES = frozenset({
     "crm_value_groups_orgs",
     # CRM-FORMS WF-3c: the list of the draft of a live form.
     "crm_form_draft_orgs",
+    "crm_form_kit_orgs",
 })
 
 

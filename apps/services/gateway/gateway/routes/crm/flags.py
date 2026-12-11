@@ -237,6 +237,15 @@ gateway reads them.
   ``form_draft``. :func:`form_draft_allowed` is the one check, and it needs
   :func:`forms_allowed` too. 🔴 The flip is the owner's act. Fences:
   ``tests/unit/test_crm_forms.py``, ``tests/unit/test_crm_form_versions_r8.py``.
+* ``CRM_FORM_KIT_ORGS`` — the organization ids whose members may put a
+  choose-many question, a rating or a "show only if" rule in a web form
+  (CRM-FORMS WF-3d, task 6093, ``crm_conversational.md`` CRM-M10). The grammar
+  is the one of ``CRM_ORGS``. An empty list allows no organization: a save that
+  adds one is 409 ``kit_off``, and ``GET /crm/mode`` leaves out ``form_kit``. A
+  form that holds one already keeps its page. :func:`form_kit_allowed` is the
+  one check, and it needs :func:`forms_allowed` too. 🔴 The flip is the owner's
+  act, after the release is final, because an older gateway refuses a stored
+  type. Fence: ``tests/unit/test_crm_form_kit.py``.
 * ``CRM_FORMS_MAIL_ORGS`` — the organization ids whose web forms may queue
   the thank-you mail (CRM-FORMS S13b, task 5349, ``crm_conversational.md``
   CRM-M12 and "S13 build notes" B9). The grammar is the one of ``CRM_ORGS``.
@@ -485,6 +494,26 @@ def form_draft_allowed(organization_id: str | None) -> bool:
         return False
     org = str(organization_id).strip().lower()
     orgs = crm_form_draft_orgs()
+    return ALL_ORGS in orgs or org in orgs
+
+
+def crm_form_kit_orgs() -> frozenset[str]:
+    """The organization ids whose forms take the question kit (WF-3d). Empty
+    means none."""
+    return _parse_orgs(str(get_settings().crm_form_kit_orgs or ""))
+
+
+def form_kit_allowed(organization_id: str | None) -> bool:
+    """True when a member of this org may save a choose-many question, a rating
+    or a "show only if" rule (task 6093).
+
+    It needs :func:`forms_allowed` AND a place on ``CRM_FORM_KIT_ORGS``, or ``*``
+    there. It reads the settings on each call, so a reload applies a flip.
+    """
+    if not forms_allowed(organization_id):
+        return False
+    org = str(organization_id).strip().lower()
+    orgs = crm_form_kit_orgs()
     return ALL_ORGS in orgs or org in orgs
 
 

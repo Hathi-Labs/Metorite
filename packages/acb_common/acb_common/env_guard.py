@@ -689,6 +689,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # STU-CF-R1 (task 5554): the rig of e2e/studio-kit-mount.visual.ts. Only a local capture run
     # sets them. They name the screen, the rows, the width, the name and the folder of a capture.
     "KIT_NAME", "KIT_ROWS", "KIT_SCREEN", "KIT_SHOTS", "KIT_WIDTH",
+    # CRM-FORMS WF-6b: the rig of e2e/crm-form-chat.spec.ts. Only a local capture run sets them.
+    # They name the look, the size, the page and the folder of a capture.
+    "FORMCHAT_ACCENT", "FORMCHAT_DENSITY", "FORMCHAT_DOCK", "FORMCHAT_HEIGHT", "FORMCHAT_NAME",
+    "FORMCHAT_PAGE", "FORMCHAT_SHOTS", "FORMCHAT_THEME", "FORMCHAT_WIDTH",
     # Server: uvicorn reads these from the env of acb-gateway.service.
     "FORWARDED_ALLOW_IPS", "WEB_CONCURRENCY",
     # CIV-14f: the answer watcher of the home box (scripts/home_server). The

@@ -14,7 +14,10 @@ import type { FormVersion, FormVersionFull } from "./drafts";
 import type { FormModuleIn } from "./moduleFromForm";
 
 /** What a visitor types into one input. */
-export type FormFieldType = "text" | "email" | "phone" | "textarea" | "select" | "checkbox" | "number" | "date";
+export type FormFieldType = "text" | "email" | "phone" | "textarea" | "select" | "checkbox" | "number" | "date" | "multiselect" | "rating";
+
+/** WF-3d: a question shows only when the earlier question `key` holds the choice `is`. */
+export type ShowIf = { key: string; is: string };
 
 /** Where the answer of a field goes: a field of a registered target. */
 export type FieldMapping = {
@@ -32,10 +35,12 @@ export type FormField = {
   type: FormFieldType;
   required: boolean;
   placeholder?: string | null;
-  /** For `select`: the choices, in order. */
+  /** For `select` and `multiselect`: the choices, in order. */
   options?: string[] | null;
   /** Null: the answer stays on the submission and goes to no CRM field. */
   maps_to: FieldMapping | null;
+  /** WF-3d (`kit.ts`). Absent: it always shows. */
+  show_if?: ShowIf | null;
 };
 
 export type OwnerRule =

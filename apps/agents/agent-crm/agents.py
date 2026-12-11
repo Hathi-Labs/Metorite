@@ -9609,6 +9609,16 @@ async def crm_form_targets() -> str:
     return "\n".join(out)
 
 
+def _form_rule_words(field: dict[str, Any]) -> list[str]:
+    """The "show only if" rule of one field in words (WF-3d), or an empty list."""
+    rule = field.get("show_if")
+    if not rule:
+        return []
+    if not isinstance(rule, dict):
+        return [f"shows only if {data(rule)}"]
+    return [f"shows only if the field {data(rule.get('key'))} is {data(rule.get('is'))}"]
+
+
 def _form_field_line(field: dict[str, Any]) -> str:
     """One field of a form. Each value that a member typed is fenced."""
     bits = [str(field.get("type") or "")]
@@ -9619,6 +9629,7 @@ def _form_field_line(field: dict[str, Any]) -> str:
     options = [o for o in field.get("options") or [] if o is not None]
     if options:
         bits.append("options " + ", ".join(data(o) for o in options))
+    bits += _form_rule_words(field)
     maps = field.get("maps_to") if isinstance(field.get("maps_to"), dict) else None
     if maps:
         bits.append(f"fills {data(maps.get('target_id'))} field {data(maps.get('field_key'))}")
@@ -10078,7 +10089,15 @@ _FORM_CODE_WORDS: dict[str, str] = {
         "A required CRM field has no required form field. Add one, or mark the "
         "field required. Then publish."),
     "target_not_ready": "This kind of form cannot go live yet. It stays a draft.",
-    "invalid_field_spec": "A field is not valid. Check its label, type and choices.",
+    "invalid_field_spec": "A field is not valid. Check its label, type and choices. "
+                          "Choose many saves to long text, and a rating to a number.",
+    "show_if_invalid": (
+        "A field shows only for an answer that cannot come. It needs an earlier select or "
+        "multiselect field, and one of its options. The field that picks the pipeline always "
+        "shows."),
+    "kit_off": (
+        "Choose-many fields, ratings and fields that show only for an answer are not on for "
+        "this company yet."),
     "unknown_target": "This kind of record is not available for forms. Pick another one.",
     "unknown_field_key": (
         "A field saves to a CRM field that does not exist. Pick another CRM field."),
@@ -10226,6 +10245,7 @@ def _form_field_card(field: Any) -> str:
     options = field.get("options")
     if isinstance(options, list) and options:
         bits.append("options " + ", ".join(data(o) for o in options))
+    bits += _form_rule_words(field)
     maps = field.get("maps_to")
     if isinstance(maps, dict):
         bits.append(f"saves to {data(maps.get('target_id'))} field {data(maps.get('field_key'))}")
@@ -10234,7 +10254,7 @@ def _form_field_card(field: Any) -> str:
     else:
         bits.append("saves to no CRM field")
     extra = sorted(set(field) - {"key", "label", "type", "required", "placeholder",
-                                 "options", "maps_to"})
+                                 "options", "maps_to", "show_if"})
     if extra:
         bits.append("other keys " + ", ".join(data(k) for k in extra))
     return f"{data(field.get('label'))} (key {data(field.get('key'))}, {', '.join(bits)})"
@@ -10978,6 +10998,9 @@ def _form_question(field: dict[str, Any], label: int, choice: int, hint: int = 0
         shown = ", ".join(_form_cut(data(o), choice) for o in first)
         more = (f" and {rest} more" if first else f"{rest}") if rest else ""
         bits.append(f"choices {shown}{more}" if first else f"{more} choices")
+    if isinstance(field.get("show_if"), dict):  # WF-3d: a visitor does not always see it
+        bits.append(f"only if {_form_cut(data(field['show_if'].get('key')), 24)} is "
+                    f"{_form_cut(data(field['show_if'].get('is')), choice or 12)}")
     if saves and not _form_saves_plainly(field):
         bits.append(f"saves to {_form_cut(data(field['maps_to'].get('field_key')), saves)}")
     maps = field.get("maps_to")
@@ -11124,10 +11147,12 @@ async def crm_create_form(
     ``name`` is the name of the form. ``fields`` is a list of fields, each
     ``{"key", "label", "type", "required", "placeholder", "options",
     "maps_to": {"target_id", "field_key"}}``. A type is text, email, phone,
-    textarea, select, checkbox, number or date. Read crm_form_targets for the
-    CRM fields that ``maps_to`` can name. ``target`` is "lead" or "deal". A
-    deal form needs ``deal_pipeline_id`` and ``deal_stage_id``. Read
-    crm_list_pipelines for each pipeline id and stage id.
+    textarea, select, checkbox, number, date, multiselect or rating (1 to 5).
+    ``"show_if": {"key", "is"}`` shows a field only when an earlier select or
+    multiselect field holds that option. Read crm_form_targets for the CRM
+    fields that ``maps_to`` can name. ``target`` is "lead" or "deal". A deal form
+    needs ``deal_pipeline_id`` and ``deal_stage_id``. Read crm_list_pipelines
+    for each pipeline id and stage id.
     ``owner_rule`` is ``{"kind": "member", "email"}`` or ``{"kind":
     "round_robin", "emails": [...]}``. With none, you own the new records.
     ``allowed_origins`` are the https sites that may embed it, empty for any.

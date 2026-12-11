@@ -1125,6 +1125,19 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_crm_form_draft_tools.py, tests/unit/test_flag_reload.py.
     crm_form_draft_orgs: str = ""
 
+    # `crm_form_kit_orgs` (CRM-FORMS WF-3d, task 6093, 2026-12-11) lists the
+    # organization ids whose members may put a choose-many question, a rating or
+    # a "show only if" rule in a web form (`crm_conversational.md` CRM-M10), in
+    # the grammar of `crm_orgs`, or `*`. Default empty means NO organization: a
+    # save that adds one is 409, the editor draws as before, and `GET /crm/mode`
+    # leaves out `form_kit`. It acts only while `crm_forms_orgs` holds the org
+    # too. The one reader is `gateway.routes.crm.flags.form_kit_allowed`. A
+    # `*_ORGS` key, so a SIGHUP reload applies it (`docs/flag_reload.md`). The
+    # flip is the owner's act, after the release is final: an older gateway
+    # refuses a stored type. Fences: tests/unit/test_crm_form_kit.py,
+    # tests/unit/test_flag_reload.py.
+    crm_form_kit_orgs: str = ""
+
     # `crm_form_landing_orgs` (CRM-FORMS WF-4 LP-1, task 5900, 2026-12-10)
     # lists the organization ids whose web forms may be a landing page
     # (`crm_conversational.md` CRM-M10, "WF-4 build notes"), in the grammar of
@@ -3011,6 +3024,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     crm_decide_orgs
     crm_digest_orgs
     crm_form_draft_orgs
+    crm_form_kit_orgs
     crm_form_landing_orgs
     crm_form_retry_orgs
     crm_form_studio_orgs

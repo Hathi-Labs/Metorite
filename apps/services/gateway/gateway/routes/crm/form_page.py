@@ -68,6 +68,13 @@ caller gives a ``form_landing.Page``. That module calls :func:`_head`,
 are the ones of the plain page. With no ``landing``, the page is byte for byte
 the page of before (``test_crm_form_landing.py``, the golden).
 
+**The kit** (WF-3d, task 6093). A form with a choose-many question, a rating or
+a "show only if" rule gets :data:`_KIT_STYLE` and :func:`kit_script` too. Each
+other form gets the bytes of before. A choose-many question is a ``fieldset`` of
+tick boxes and a rating a ``fieldset`` of five radio buttons, so each one works
+with a keyboard and with no script. The HTML hides no question: the script hides
+by ``C.rules``, and the server decides (``form_kit``).
+
 This module holds no SQL. Fences: ``tests/unit/test_crm_public_form.py`` and
 ``tests/unit/test_crm_form_design.py``.
 """
@@ -81,7 +88,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any, Protocol
 
 from gateway import form_targets
-from gateway.routes.crm import form_design
+from gateway.routes.crm import form_design, form_kit
 from gateway.routes.crm.form_consent import BOX_NAME
 
 #: The text of a closed form (Forms UX, Decision 1).
@@ -110,6 +117,11 @@ TEXTS: dict[str, str] = {
     "choose": "Choose one",
     "required": "Required",
 }
+
+#: The words of the kit (WF-3d). They are no part of ``C.t``, so a page with no
+#: kit question keeps its bytes.
+RATING_HINT = "From 1 to 5, where 5 is best."
+MANY_HINT = "Choose one or more."
 
 #: The autofill hint of a mapped lead field.
 _AUTOCOMPLETE: dict[str, str] = {
@@ -168,6 +180,23 @@ _STYLE = (
     "@media (min-width:640px){.h{padding:clamp(32px,8vh,88px) 24px;background:var(--pg)}"
     ".h main{max-width:600px;padding:44px 48px 36px;background:var(--bg);"
     "border:var(--cb);border-radius:var(--cr);box-shadow:var(--cs)}}"
+)
+
+#: The rules of the kit. They go to a page with a kit question only.
+_KIT_STYLE = (
+    ".f[hidden]{display:none}"
+    ".f fieldset{min-width:0;margin:0;padding:0;border:0}"
+    ".f fieldset:focus{outline:0}"
+    "legend{padding:0;font-weight:var(--lw);margin:0 0 6px}"
+    ".hint{margin:0 0 4px;font-size:14px;color:var(--mut)}"
+    ".only{margin:0 0 6px;font-size:14px;color:var(--mut)}"
+    "input[type=radio]{flex:none;width:20px;height:20px;margin:0}"
+    ".rate{display:flex;gap:4px}"
+    ".rate label{display:flex;flex:1;max-width:64px;min-height:56px;margin:0;flex-direction:column;"
+    "align-items:center;justify-content:center;gap:4px;font-weight:400;cursor:pointer}"
+    ".many label{display:flex;gap:8px;align-items:center;margin:0;padding:10px 0;font-weight:400;"
+    "cursor:pointer}"
+    "fieldset[aria-invalid=true] input{outline:2px solid var(--err);outline-offset:1px}"
 )
 
 _SCRIPT = r"""(function(){
@@ -236,6 +265,54 @@ W.crypto.getRandomValues(w);setTimeout(function(){post(left-1);},left>1?1000+w[0
 if(left<2&&r.status===429&&j&&j.error!=='form_full')return fail(C.t.error);
 done(r.status,j);});},function(){fail(C.t.network);});})(2);});
 })();""")
+
+
+def _swap(script: str, old: str, new: str) -> str:
+    """*script* with *old* once as *new*. A change of the script that this
+    module does not know stops the import, and not a visitor."""
+    if script.count(old) != 1:
+        raise RuntimeError("the kit script does not fit the script of the page")
+    return script.replace(old, new)
+
+
+def kit_script(script: str) -> str:
+    """*script*, the one of a plain page, for a form of the kit (WF-3d).
+
+    It reads the answer of a choose-many question and of a rating. It hides each
+    question that ``C.rules`` hides, on each change and when the browser brings
+    back an old page, and it sends no answer of a hidden one. A question that the
+    server marks shows again, because the form can be newer than the page."""
+    script = _swap(script, "return x.type==='checkbox'?i.checked:i.value;}",
+                   """if(x.type==='multiselect')return Array.prototype.map.call(
+i.querySelectorAll('input:checked'),function(b){return b.value;});
+if(x.type==='rating'){var c=i.querySelector('input:checked');return c?c.value:'';}
+return x.type==='checkbox'?i.checked:i.value;}
+var OFF={};
+function look(){OFF={};C.rules.forEach(function(r){
+var s=C.fields.filter(function(x){return x.key===r[1];})[0],v=s?value(s):null;
+if(OFF[r[1]]||!(v&&typeof v==='object'?v.indexOf(r[2])>=0:v===r[2]))OFF[r[0]]=true;});
+C.rules.forEach(function(r){var e=el('e_',r[0]);
+if(e)e.parentNode.hidden=OFF[r[0]]===true;});}""")
+    script = _swap(script, "if(e)e.textContent=String(j.fields[k]);",
+                   "if(e){e.textContent=String(j.fields[k]);e.parentNode.hidden=false;}")
+    script = _swap(script, "if(first)first.focus();",
+                   "if(first)(first.querySelector('input')||first).focus();")
+    script = _swap(script, "C.fields.forEach(function(x){fields[x.key]=value(x);});",
+                   "look();C.fields.forEach(function(x){if(!OFF[x.key])fields[x.key]=value(x);});")
+    return _swap(script, "var ID=key();", """var ID=key();
+f.addEventListener('change',look);f.addEventListener('input',look);
+W.addEventListener('pageshow',look);look();""")
+
+
+_KIT_SCRIPT, _KIT_SCRIPT_AGAIN = kit_script(_SCRIPT), kit_script(_SCRIPT_AGAIN)
+
+
+def kit_css(fields: Sequence[Mapping[str, Any]], look: Mapping[str, Any]) -> str:
+    """The rules of the kit for a form that uses it, else nothing."""
+    if not form_kit.uses_kit(fields):
+        return ""
+    plain = look.get("look") in (None, "clean") and not look.get("color")
+    return _KIT_STYLE + ("" if plain else "input[type=radio]{accent-color:var(--acc)}")
 
 
 def esc(value: Any) -> str:
@@ -375,7 +452,8 @@ def _input(field: Mapping[str, Any]) -> str:
 def _wide(fields: Sequence[Mapping[str, Any]]) -> list[bool]:
     """Which fields take a whole row of two columns: a long text, a tick box,
     and a field that would stand alone in its row."""
-    kinds = [form_targets.form_type(str(f.get("type") or "text")) in ("textarea", "checkbox")
+    kinds = [form_targets.form_type(str(f.get("type") or "text")) in ("textarea", "checkbox",
+                                                                      *form_kit.TYPES)
              for f in fields]
     out = list(kinds)
     left = True
@@ -389,19 +467,51 @@ def _wide(fields: Sequence[Mapping[str, Any]]) -> list[bool]:
     return out
 
 
-def _field(field: Mapping[str, Any], *, wide: bool = False) -> str:
+def _group(field: Mapping[str, Any], cls: str, label: str, error: str, only: str) -> str:
+    """A choose-many question or a rating: a ``fieldset`` whose legend is the
+    question. A keyboard reaches each choice."""
+    key = esc(field.get("key") or "")
+    many = form_kit.kind_of(field) == form_kit.CHOOSE_MANY
+    if many:
+        kind, name, hint, box = "checkbox", "group", MANY_HINT, "many"
+        values = [str(o) for o in field.get("options") or []]
+    else:
+        kind, name, hint, box = "radio", "radiogroup", RATING_HINT, "rate"
+        values = [str(n) for n in form_kit.SCALE]
+    need = ' aria-required="true"' if field.get("required") and not many else ""
+    turn = ' dir="auto"' if many else ""
+    choices = "".join(
+        f'<label{turn}><input type="{kind}" name="f_{key}" value="{esc(v)}">'
+        f"<span>{esc(v)}</span></label>" for v in values)
+    return (f'<div class="{cls}">{only}<fieldset id="f_{key}" role="{name}" tabindex="-1"{need} '
+            f'aria-describedby="h_{key} e_{key}"><legend>{label}</legend>'
+            f'<p class="hint" id="h_{key}">{hint}</p><div class="{box}">{choices}</div>'
+            f"</fieldset>{error}</div>")
+
+
+def _only(field: Mapping[str, Any], rule: str | None) -> str:
+    """The line of a preview that says when the question shows. A visitor never
+    sees it."""
+    return f'<p class="only" dir="auto">{esc(rule)}</p>' if rule else ""
+
+
+def _field(field: Mapping[str, Any], *, wide: bool = False, rule: str | None = None) -> str:
     """One field with its label and its error line. A *wide* field takes the
-    whole row of two columns (the class ``w``)."""
+    whole row of two columns (the class ``w``). *rule* is the line of
+    :func:`_only`, for a preview."""
     key = str(field.get("key") or "")
     kind = form_targets.form_type(str(field.get("type") or "text"))
     cls = "f w" if wide else "f"
     label = esc(field.get("label") or key)
     mark = f' <span class="req">({esc(TEXTS["required"])})</span>' if field.get("required") else ""
     error = f'<span class="err" id="e_{esc(key)}" role="alert"></span>'
+    only = _only(field, rule)
+    if kind in form_kit.TYPES:
+        return _group(field, cls, f"{label}{mark}", error, only)
     if kind == "checkbox":
-        return (f'<div class="{cls}"><div class="cb">{_input(field)}'
+        return (f'<div class="{cls}">{only}<div class="cb">{_input(field)}'
                 f'<label for="f_{esc(key)}">{label}{mark}</label></div>{error}</div>')
-    return (f'<div class="{cls}"><label for="f_{esc(key)}">{label}{mark}</label>'
+    return (f'<div class="{cls}">{only}<label for="f_{esc(key)}">{label}{mark}</label>'
             f"{_input(field)}{error}</div>")
 
 
@@ -447,7 +557,8 @@ def render_form(name: str, fields: Sequence[Mapping[str, Any]], nonce: str,
     look = design or {}
     title = form_design.headline(look, name)
     return (
-        _head(title, nonce, look, preview=config is None, image=logo is not None)
+        _head(title, nonce, look, preview=config is None, image=logo is not None,
+              css=kit_css(fields, look))
         + f"<body{_ground(embedded)}><main>{_title(title, look, logo)}"
         + form_block(fields, look, live=config is not None, notice=notice, box=box)
         + f"</main>{script_tag(nonce, config)}</body></html>"
@@ -460,7 +571,11 @@ def form_block(fields: Sequence[Mapping[str, Any]], look: Mapping[str, Any], *, 
     post. With *live* False the button is off."""
     two = look.get("columns") == 2
     wide = _wide(fields) if two else [False] * len(fields)
-    body = ("".join(_field(f, wide=w) for f, w in zip(fields, wide, strict=True))
+    names = {str(f.get("key")): str(f.get("label") or f.get("key")) for f in fields}
+    said = {} if live else {key: f'Shows only if "{names[source]}" is "{choice}".'
+                            for key, source, choice in form_kit.rules(fields)}
+    body = ("".join(_field(f, wide=w, rule=said.get(str(f.get("key"))))
+                    for f, w in zip(fields, wide, strict=True))
             + consent_html(notice, box, two=two))
     honeypot = (
         f'<div class="hp" aria-hidden="true"><label for="hp">Leave this empty</label>'
@@ -480,7 +595,10 @@ def script_tag(nonce: str, config: Mapping[str, Any] | None) -> str:
     """The one script of a live page, or nothing for a preview."""
     if config is None:
         return ""
-    script = _SCRIPT_AGAIN if config.get("again") else _SCRIPT
+    if config.get("kit"):
+        script = _KIT_SCRIPT_AGAIN if config.get("again") else _KIT_SCRIPT
+    else:
+        script = _SCRIPT_AGAIN if config.get("again") else _SCRIPT
     return f'<script nonce="{esc(nonce)}">var C={script_json(config)};{script}</script>'
 
 

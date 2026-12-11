@@ -90,6 +90,7 @@ from gateway.routes.crm.forms import (
     _refused,
     _require_admin,
     check_form,
+    check_kit,
     check_mail,
     draft_of,
     landing_value,
@@ -176,6 +177,7 @@ async def pending_values(db: Any, user: UserContext, row: Any, sent: dict[str, A
         body = FormIn.model_validate({**_form_in_of(row), **given})
     except ValidationError as exc:
         raise _bad_body(exc) from None
+    check_kit(body, row)
     values = await check_form(db, body, _member(user))
     values["landing"] = await landing_value(db, body, row, sent="landing" in given, later=later)
     mail = body.confirmation_mail.model_dump() if body.confirmation_mail else None

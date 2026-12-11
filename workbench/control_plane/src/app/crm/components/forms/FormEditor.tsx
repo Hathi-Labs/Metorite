@@ -74,6 +74,7 @@ import { addSwitchQuestion, asksBeforeMove, followChoices, moveWords, retarget, 
 import { clashKeys, codeOfError, FORM_ERROR_WORDS, formsErrorMessage, PRIVACY_CODE } from "../../lib/forms/formsErrors";
 import { clashesOf, draftBody, draftChanges, keepsDraft, restoredWords, shownForm, updateBody, updateNotes, updateTitle, withoutKeys } from "../../lib/forms/drafts";
 import { followRead, keepEdits, landAnswer, takeRead, type Held } from "../../lib/forms/followServer";
+import { followRules, sourcesFor } from "../../lib/forms/kit";
 import { LATE_PICTURE, placePicture } from "../../lib/forms/landing";
 import { setFormsDirty } from "../../lib/forms/leaveGuard";
 import { STATUS_WORDS, statusAccentOf } from "../../lib/forms/listModel";
@@ -165,6 +166,7 @@ export default function FormEditor({
   fixPart = null,
   onFixed,
   drafts = false,
+  kit = false,
   onSaveDraft,
   onUpdate,
   onDiscardDraft,
@@ -179,6 +181,8 @@ export default function FormEditor({
   onSave: (input: FormIn, version: number | null) => Promise<Form>;
   /** `form_draft` of `GET /crm/mode` (WF-3c): a live form keeps its changes until Update. Off: a save is live, as before. */
   drafts?: boolean;
+  /** `form_kit` of `GET /crm/mode` (WF-3d, task 6093): choose many, a rating and "show only if". */
+  kit?: boolean;
   /** Keep `keys`, the whole draft of a live form. */
   onSaveDraft?: (keys: Partial<FormIn>, version: number) => Promise<Form>;
   onUpdate?: (version: number) => Promise<Form>;
@@ -790,7 +794,14 @@ export default function FormEditor({
         target={model.target}
         lists={lists}
         issues={fieldIssues(f.key)}
-        onPatch={(patch) => setModel((m) => followChoices(m, patchField(m, f.key, patch)))}
+        kit={kit}
+        sources={model.routing?.field_key === f.key ? [] : sourcesFor(model.fields, f.key)}
+        onPatch={(patch) =>
+          setModel((m) => {
+            const next = patchField(m, f.key, patch);
+            return followRules(m, followChoices(m, next));
+          })
+        }
         onType={(type) => setModel((m) => setType(m, f.key, type, lists))}
         onMap={(mapping) => setModel((m) => setMapping(m, f.key, mapping))}
         onMove={(dir) => setModel((m) => moveField(m, f.key, dir))}

@@ -134,6 +134,7 @@ from gateway.routes.crm.fill_rank import (
 from gateway.routes.crm.flags import (
     crm_mirror_allowed,
     form_draft_allowed,
+    form_kit_allowed,
     form_landing_allowed,
     form_retry_allowed,
     form_studio_allowed,
@@ -501,6 +502,12 @@ class CrmModeModel(BaseModel):
     form_draft: bool | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
+    #: CRM-FORMS WF-3d (task 6093): ``true`` when ``CRM_FORM_KIT_ORGS`` lets a
+    #: form of this Native CRM take choose many, a rating and "show only if". Each
+    #: other CRM leaves it OUT. Each save checks the flag again (409).
+    form_kit: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
 
 
 #: CRM-Z10b: a Native CRM that the switch made. Read in Native mode only.
@@ -552,6 +559,7 @@ async def get_crm_mode(
         form_studio=True if mode == "native" and form_studio_allowed(org) else None,
         form_retry=True if mode == "native" and form_retry_allowed(org) else None,
         form_draft=True if mode == "native" and form_draft_allowed(org) else None,
+        form_kit=True if mode == "native" and form_kit_allowed(org) else None,
     )
 
 
