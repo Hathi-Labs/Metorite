@@ -132,7 +132,14 @@ export function PageFrame({ html, kind, narrow = false, wide = false }: { html: 
         sandbox=""
         referrerPolicy="no-referrer"
         className="mx-auto block border-0 bg-white"
-        style={{ width, height: FRAME_HEIGHT / scale, colorScheme: "light", ...(scale < 1 ? { transform: `scale(${scale})`, transformOrigin: kind === "phone" ? "top center" : "top left" } : {}) }}
+        style={{ width, height: FRAME_HEIGHT / scale, colorScheme: "light", ...(scale < 1
+            ? {
+                transform: `scale(${scale})`,
+                transformOrigin: "top left",
+                // A frame wider than its room cannot centre with auto margins, so the offset is written (WF-6b).
+                ...(kind === "phone" ? { marginLeft: Math.max(0, (room - width * scale) / 2) } : {}),
+              }
+            : {}) }}
       />
     </div>
   );
