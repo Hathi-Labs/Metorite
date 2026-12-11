@@ -457,7 +457,7 @@ def test_the_full_changes_outputs_match_the_fallback_of_pr_check():
     runs. The e2e job reads them, and `test_every_job_renders[e2e]` needs them."""
     run = next(s["run"] for s in steps.load_jobs()["changes"]["steps"] if s.get("id") == "diff")
     fallback = run.split("cannot read the diff", 1)[1].split("exit 0", 1)[0]
-    for area in ("frontend", "operator", "database", "caddy"):
+    for area in ("frontend", "operator", "database", "caddy", "wa_group_trial"):
         assert area in fallback
         assert steps.CHANGES_FULL[f"needs.changes.outputs.{area}"] == "true"
     printf = next(ln for ln in fallback.splitlines() if "e2e_files=" in ln)

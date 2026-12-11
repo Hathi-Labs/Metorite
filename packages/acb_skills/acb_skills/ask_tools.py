@@ -292,6 +292,16 @@ DECLINED_KEY = "declined"
 CRM_DEFAULT_KEY = "@default"
 
 
+def _answer_came(cleaned: list[dict], result: Any) -> None:
+    """The member answered a question card: the pick of a CRM card goes on record, and the run holds words
+    of the member now (``assistant_profile.only_a_click``, task 6012)."""
+    _record_crm_pick(cleaned, result)
+    if not is_declined(result):
+        from acb_common.assistant_profile import note_member_answer
+
+        note_member_answer()
+
+
 def is_declined(result: Any) -> bool:
     """True when a parked Future's *result* is the member's "Not now"."""
     return isinstance(result, dict) and result.get(DECLINED_KEY) is True
@@ -874,7 +884,7 @@ async def ask_questions(questions: str) -> str:
             _pending_user_input.pop(_request_id, None)
             return "User did not respond in time."
 
-        _record_crm_pick(cleaned, _result)
+        _answer_came(cleaned, _result)
         return answer_text(_result, cleaned)
 
     # ── Path B: Copilot SDK / standalone ──────────────────────────────
@@ -936,7 +946,7 @@ async def ask_questions(questions: str) -> str:
                     _fut, _req_id, _baseline_b, _publish_b, park_after=_park_after)
                 if _result is None:
                     return "User did not respond in time."
-                _record_crm_pick(cleaned, _result)
+                _answer_came(cleaned, _result)
                 return answer_text(_result, cleaned)
     except Exception:  # noqa: BLE001
         pass
@@ -994,7 +1004,7 @@ async def ask_questions(questions: str) -> str:
             if _result is None:
                 return "User did not respond in time."
 
-            _record_crm_pick(cleaned, _result)
+            _answer_came(cleaned, _result)
             return answer_text(_result, cleaned)
     except Exception:  # noqa: BLE001
         pass
@@ -2071,6 +2081,18 @@ def card_outcome_text(outcome: str, act: str = "") -> str:
 #: None, never a mutable object.
 _LAST_OUTCOME: _contextvars.ContextVar[str | None] = _contextvars.ContextVar(
     "acb_last_card_outcome", default=None)
+
+
+#: Task 6012: True when the last card of this frame took a late yes, so it did
+#: not show. ⚠️ Set it on each card, as :data:`_LAST_OUTCOME`.
+_LATE_YES: _contextvars.ContextVar[bool] = _contextvars.ContextVar(
+    "acb_late_yes", default=False)
+
+
+def last_card_was_late() -> bool:
+    """True when the member approved the last card of this frame after its run
+    parked: the card took that late yes and did not show (task 6012)."""
+    return _LATE_YES.get()
 
 
 def last_card_outcome() -> str | None:
@@ -3519,6 +3541,7 @@ async def request_confirmation(
         answered. A raise (a park, a stop) records no outcome.
     """
     _LAST_OUTCOME.set(None)
+    _LATE_YES.set(False)
     # Task 3978: the choice of an earlier card is never the choice of this one.
     _EARLIER_CHOICE.set("")
     # WT-6a: a card of an earlier call is never the card of this one. A path
@@ -3607,6 +3630,7 @@ async def request_confirmation(
         await _record_approved_card(None)
         # MM-1b: the late yes of the run's own member (the grant binds it).
         await _record_card_act(CARD_APPROVED, None, late=True)
+        _LATE_YES.set(True)
         return _noted(CARD_APPROVED, True)
     # HRD-6: the card is the sign of the wait. The tool call that shows it
     # gets no "Please wait" line, and a line that shows goes.

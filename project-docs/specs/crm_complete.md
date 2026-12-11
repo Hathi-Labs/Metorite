@@ -889,13 +889,21 @@ One job for the history of a Native org (`routes/crm/zoho_history.py`). The Sale
 
 | Slice | Tier | Flag (new ones default OFF) | OWNER? |
 |---|---|---|---|
-| 7a. The mirror keeps the moves | HIGH, migration, R8 | `CRM_MIRROR_JOURNEY_ORGS` | The flip and the first real run |
+| 7a. The mirror keeps the moves. **BUILT, dark** | HIGH, R8 | `CRM_MIRROR_JOURNEY_ORGS`, `CRM_MIRROR_HISTORY_ORGS` | The flip and the first real run |
 | 7b. Funnel and journey for a Mirror org | HIGH, R8 | `CRM_MIRROR_JOURNEY_ORGS` | No |
 | 7c. Form leads go to their CRM | HIGH, migration, R8 | `CRM_MIRROR_LEADS_ORGS` | The consent and the first real write |
 | 7d. Salesforce on the CRM boards (MIR-3) | HIGH | owned by `crm_connectors.md` | The flip |
 | 7e. The sales team sees the Salesforce copy | HIGH | `SALESFORCE_MIRROR_ORGS` (exists) | **Yes.** The rule |
 
-### 7a. The mirror keeps the moves. HIGH, migration, R8
+### 7a. The mirror keeps the moves. HIGH, R8
+
+**Status: BUILT, dark** (2026-12-11, task 6145, branch `crm-mirror-journey`). The owner flips the flag, then starts the history job.
+It needed no migration: `origin` has no CHECK, and the basis comes from it (`mirror` is `estimated`, `zoho_history` is `recorded`).
+
+- **The sync:** a first sight is no move. Only a newer `Modified_Time` of Zoho makes one, so a full read or our own repair makes none. A rename of a stage takes its false moves back.
+- **The history:** `scripts/crm_zoho_history.py --mirror` (`docs/crm_zoho_history.md` §6). It opens with `CRM_MIRROR_HISTORY_ORGS` too, for one customer. The recorded moves of a deal take the place of what the sync saw.
+- **No screen changes:** the two reads of the log that a Mirror org has leave these rows out (`core.SHOWN_MOVES_SQL`). 7b removes that.
+
 - **Why:** A Zoho customer has stage history, and our funnel cannot read it.
 - **A member can then:** nothing new yet. 7b shows it. The done-when is a count.
 - **What exists:** `crm_status_changes` with `origin` (migration 701). `pipeline.py:212` writes no entry row in Mirror mode, and the sync writes no move.

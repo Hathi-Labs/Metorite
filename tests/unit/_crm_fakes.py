@@ -43,6 +43,10 @@ from uuid import uuid4
 
 # ── Statement shapes the routes actually emit ───────────────────────────────
 
+#: ``core.SHOWN_MOVES_SQL`` (CRX 7a).
+_SHOWN_MOVES_RE = re.compile(
+    r" AND NOT \(COALESCE\(crm_status_changes\.origin.*? = 'mirror'\)\)")
+
 _TABLE_RE = re.compile(
     r"(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM|FROM)\s+([a-z_][a-z0-9_]*)", re.I
 )
@@ -638,6 +642,8 @@ class FakeCrmDB:
 
     async def execute(self, sql: Any, params: dict | None = None) -> _Result:
         statement = " ".join(str(sql).split())
+        # CRX 7a: no org of this fake is a Mirror with moves, so each row shows.
+        statement = _SHOWN_MOVES_RE.sub("", statement)
         args = dict(params or {})
         self.statements.append(statement)
         self.calls.append((statement, args))

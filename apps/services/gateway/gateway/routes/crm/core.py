@@ -705,6 +705,15 @@ ENTITIES: dict[str, Entity] = {
 #: that names no event writes a move.
 EVENT_ENTERED = "entered"
 
+#: The log rows of a Mirror org that no screen shows yet (CRX 7a): the moves of
+#: the sync and of the Zoho history. Slice 7b shows them. A read of the log that
+#: answers in Mirror mode puts this in its WHERE. Native rows always pass.
+SHOWN_MOVES_SQL = (
+    "NOT (COALESCE(crm_status_changes.origin, '') IN "
+    "('mirror', 'zoho_history') AND EXISTS (SELECT 1 FROM crm_settings t "
+    "WHERE t.organization_id = crm_status_changes.organization_id AND t.mode = 'mirror'))"
+)
+
 #: Activity target column → the table whose recency that target drives.
 #: :func:`record_activity` bumps through this, so no caller can forget to.
 TABLE_BY_ACTIVITY_TARGET: dict[str, str] = {

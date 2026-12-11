@@ -44,6 +44,8 @@ import {
 import { linkedFileEntry } from "@/components/ArtifactLink";
 import { artifactsTab, chatToShow, linkedFile, type ArtifactsTab } from "./lib/chatFiles";
 import { DESIGN_REFRESH } from "@/lib/designRefresh";
+import Library from "./Library";
+import { filtersFromParams, useLibraryOn } from "@/lib/artifactLibrary";
 
 // ─── Page ─────────────────────────────────────────────────────────────────
 
@@ -57,27 +59,43 @@ export default function ArtifactsPage() {
 
 function ArtifactsInner() {
   const params = useSearchParams();
-  const [tab, setTab] = useState<ArtifactsTab>(() => artifactsTab(params.get("tab")));
+  const [picked, setTab] = useState<ArtifactsTab>(() => artifactsTab(params.get("tab")));
   const asked = params.get("session");
   const askedFile = params.get("file");
+  // WS-60 AM-2a: the library is a third tab while the registry is on. With it
+  // off, the page is the page it was: two tabs, and the chats first.
+  const libraryOn = useLibraryOn() === true;
+  const [chosen, setChosen] = useState(false);
+  const wantsChats = Boolean(params.get("tab") || asked || askedFile);
+  const tab: ArtifactsTab = libraryOn
+    ? picked === "chats" && !chosen && !wantsChats ? "library" : picked
+    : picked === "library" ? "chats" : picked;
+  const pick = (t: ArtifactsTab) => {
+    setChosen(true);
+    setTab(t);
+  };
   // On a phone the bottom bar holds the two tabs (MOB-12), so the top bar
   // drops its own.
   const { isMobile } = useViewMode();
-  usePhoneBar({ active: tab === "chats" ? "artifacts-chats" : "artifacts-workspaces" });
+  usePhoneBar({
+    active: tab === "agents" ? "artifacts-workspaces" : tab === "chats" ? "artifacts-chats" : undefined,
+  });
   useEffect(() => {
     const h = (e: Event) => {
       const t = (e as CustomEvent<string>).detail;
-      if (t === "artifacts-chats") setTab("chats");
-      else if (t === "artifacts-workspaces") setTab("agents");
+      if (t === "artifacts-chats") pick("chats");
+      else if (t === "artifacts-workspaces") pick("agents");
     };
     window.addEventListener("cc-mobile-nav", h);
     return () => window.removeEventListener("cc-mobile-nav", h);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const tabs = (
     <div role="tablist" aria-label="What to show" className="flex items-center gap-1">
       {(
         [
+          ...(libraryOn ? ([["library", "Library", "FolderOpen"]] as const) : []),
           ["chats", "Chats", "MessagesSquare"],
           ["agents", "Agent workspaces", "Bot"],
         ] as const
@@ -89,7 +107,7 @@ function ArtifactsInner() {
           variant={tab === id ? "secondary" : "ghost"}
           size="sm"
           icon={icon}
-          onClick={() => setTab(id)}
+          onClick={() => pick(id)}
         >
           {label}
         </Button>
@@ -97,11 +115,34 @@ function ArtifactsInner() {
     </div>
   );
 
+  // On a phone the bottom bar holds Chats and Workspaces, so the top bar draws
+  // the Library tab alone, and only while the registry is on.
+  const phoneLibrary = (
+    <Button
+      variant={tab === "library" ? "secondary" : "ghost"}
+      size="sm"
+      icon="FolderOpen"
+      aria-pressed={tab === "library"}
+      onClick={() => pick("library")}
+    >
+      Library
+    </Button>
+  );
+
+  // Until the probe says on, the page is the page of today. Nothing waits.
+  const barActions = isMobile ? (libraryOn ? phoneLibrary : undefined) : tabs;
+
   return (
     <div className="flex h-full flex-col" {...(DESIGN_REFRESH ? { "data-design-refresh": "artifacts" } : {})}>
-      <AppTopBar title="Artifacts" subtitle="The files your chats made" actions={isMobile ? undefined : tabs} />
+      <AppTopBar title="Artifacts" subtitle="The files your chats made" actions={barActions} />
       <div className="min-h-0 flex-1">
-        {tab === "chats" ? <ChatFiles asked={asked} askedFile={askedFile} /> : <AgentWorkspaces />}
+        {tab === "library" ? (
+          <Library initial={filtersFromParams((n) => params.get(n))} />
+        ) : tab === "chats" ? (
+          <ChatFiles asked={asked} askedFile={askedFile} />
+        ) : (
+          <AgentWorkspaces />
+        )}
       </div>
     </div>
   );
