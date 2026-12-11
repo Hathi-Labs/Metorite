@@ -278,6 +278,9 @@ def test_the_command_prints_the_block(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("TALLY_BRIDGE_ALLOWED_COMPANIES", COMPANY)
     for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy"):
         monkeypatch.delenv(name, raising=False)
+    import urllib.request
+
+    monkeypatch.setattr(urllib.request, "getproxies", lambda: {})
     assert cli.main(["diagnostics"]) == 0
     out = capsys.readouterr().out
     assert out.startswith("Connector diagnostics\n")
@@ -659,6 +662,11 @@ LEAK_CASES = [
     ("credentials: ['aaa', 'bbb']", "bbb"),
     ("the pairing code abcd efgh", "efgh"),
     ("token\uff1aabc", "abc"),
+    ("password: abc,def123", "def123"),
+    ("db_password=hun;ter2", "ter2"),
+    ("BC_PASSWORD=x;y2", "y2"),
+    ("smtp_password: abc,def123", "def123"),
+    ("userPassword=p,q9", "q9"),
 ]
 
 
@@ -687,3 +695,10 @@ def test_a_system_proxy_counts_even_without_a_variable(monkeypatch: pytest.Monke
     monkeypatch.setattr(urllib.request, "getproxies", lambda: {})
     assert diagnostics.proxy_in_use({"PATH": "/bin"}) is False
     assert diagnostics.proxy_in_use({"HTTPS_PROXY": "http://p:1"}) is True
+
+
+def test_only_no_proxy_is_not_a_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
+    import urllib.request
+
+    monkeypatch.setattr(urllib.request, "getproxies", lambda: {"no": "localhost"})
+    assert diagnostics.proxy_in_use({"PATH": "/bin"}) is False

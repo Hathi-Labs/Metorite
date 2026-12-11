@@ -91,7 +91,7 @@ _PAIR = re.compile(
 #: An Authorization header keeps no part of its value, scheme word included.
 _AUTH_HEADER = re.compile(r"(?i)\bauthorization\s*[=:]\s*[^\n,;]+")
 #: A password may hold spaces, so it takes the rest of the line.
-_PASSWORD = re.compile(r"(?i)\b(pass(?:word|wd)?|pwd)\b(\s*[=:]\s*)[^\n]*")
+_PASSWORD = re.compile(r"(?i)([\w.-]*(?:pass(?:word|wd)?|pwd)[\w.-]{0,20}\s*[=:]\s*)[^\n]*")
 #: A secret word and its value with no ``=`` or ``:``, for example "setup key abc123".
 _WORD_VALUE = re.compile(
     r"(?i)\b(setup[\s_-]?key|api[\s_-]?key|token|secret)\b(\s+(?:is\s+)?)(?!\[redacted\])\S*\d\S*"
@@ -147,7 +147,7 @@ def redact_line(line: str, company_names: Iterable[str] = ()) -> str:
     text = _ENCODED_K.sub("?k=" + HIDDEN, text)
     text = _QUERY.sub("?" + HIDDEN, text)
     text = _AUTH_HEADER.sub("Authorization: " + HIDDEN, text)
-    text = _PASSWORD.sub(_hide_pair, text)
+    text = _PASSWORD.sub(lambda m: m.group(1) + HIDDEN, text)
     text = _JWT.sub(HIDDEN, text)
     text = _WORD_VALUE.sub(_hide_pair, text)
     text = _PAIR.sub(_hide_pair, text)
@@ -166,7 +166,8 @@ def proxy_in_use(environ: Mapping[str, str]) -> bool:
     It never returns a value."""
     import urllib.request
 
-    return proxy_variable_set(environ) or bool(urllib.request.getproxies())
+    system = {k: v for k, v in urllib.request.getproxies().items() if k != "no" and v}
+    return proxy_variable_set(environ) or bool(system)
 
 
 def proxy_variable_set(environ: Mapping[str, str]) -> bool:
