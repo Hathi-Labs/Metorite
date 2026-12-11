@@ -2627,7 +2627,7 @@ async def _wait_for_next_cycle(
     except Exception as exc:
         logger.warning("sync.old_mail_failed account_id=%s error_type=%s",
                        account_id, type(exc).__name__)
-    await asyncio.sleep(max(0, interval_secs - (time.monotonic() - started)))
+    await asyncio.sleep(max(0, interval_secs - int(time.monotonic() - started)))
 
 
 async def _account_sync_loop(
