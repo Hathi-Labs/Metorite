@@ -882,7 +882,8 @@ async def test_a_slow_database_does_not_hold_the_turn(titles, packs) -> None:
     assert titles.words.WAIT_S <= 1.0
     packs.setattr(titles.words, "readable_channels", slow)
     packs.setattr(titles.words, "WAIT_S", 0.05)
-    assert await titles.words.names_a_group(ORG, MEMBER, "Dispatch") is False
+    async with asyncio.timeout(5):
+        assert await titles.words.names_a_group(ORG, MEMBER, "Dispatch") is False
 
 
 async def test_the_run_asks_for_the_titles_only_when_it_can_matter(titles) -> None:

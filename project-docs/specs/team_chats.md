@@ -181,6 +181,7 @@ A pack, `team-chats`, gives three tools in the member's own run. Each tool calls
 The code is `acb_skills/team_chat_tools.py`. The owner of the pack is `org-admin`, which never runs as an agent.
 
 - **The link.** Each message carries `/team-chats/<channel>?message=<id>` as a token of its own, on a line with a title in guillemets. The chat draws a source pill from that shape (`linkChips.ts`). A pill also needs the pane of TC-4.
+- **The pill of a long answer.** The browser gets the first 2,000 characters of a tool's answer (`event_translator.RESULT_CAP`). So the first rows draw a pill, and the link of a later row is an ordinary link of the app.
 - **All text is untrusted.** Each answer sits in an `UntrustedFrame`. A line of a message starts with `|`, so it cannot look like the row of another person.
 - **An answer holds 56,000 characters at most.** It says how many messages it left out, and how to read them. One message shows 4,000 characters at most in a page, and 1,500 in a search.
 - **Mark first.** The tool calls `egress.mark_team_chat_read()` before it returns a row (§6.1). Each answer but `ok` gives no row. The refusals name a team chat, and not an email.
