@@ -362,7 +362,7 @@ authority: the route still checks the member's own access.
 | Export | `GET /projects/export/tasks.csv` | One tool. The file comes back as a chat document (S8). **BUILT in OP-6c** as `export_tasks` |
 | Attachments | `POST /projects/tasks/{id}/attachments` | One tool that attaches a file the member uploaded to the chat (H-229). **BUILT in OP-6c** as `attach_to_task` |
 | Report delivery | recipients and schedule | Four tools: `report_recipients` (a read) and three writes behind a card. **BUILT in OP-6d.** The send switch stays the owner's (§3a rule 3), and no tool reads it or sets it |
-| Agent runs | `waiting_agent_requests` (BUILT, OP-6e). The other `PLANNED` tools wait for EA-12e | The chat lists the waiting requests and links each to its task card. It answers none (D-OP-13, OP-6e) |
+| Agent runs | `waiting_agent_requests` (BUILT, OP-6e). FORGE-W4 built the start, the sessions and the stop (`metorite_forge.md` §11.5). The other `PLANNED` tools wait for EA-12e | The chat lists the waiting requests and links each to its task card. It answers none (D-OP-13, OP-6e) |
 | Stays X | view state, positions, delta, raw bytes, `/projects/nodes`, `/search/refs`, `/vocabulary` | These are client plumbing or a second door to a read the chat has. There is no act to give |
 | Stays X | the import wizard, the Calendar planner routes | The import needs the review grid. The Calendar app owns the planner. Both have a door in their own app |
 | Stays X | the six `/my/...` doors of My Tasks (project, batch capture, organize, checklist, purge, lanes), `GET /vocabulary/{kind}/{id}/impact`, `POST /tasks/{id}/agent-delete`, `POST /nodes/{id}/sequences/{name}/reserve` and `POST /reservations/{id}/mark` | The chat gives the same acts through `create_personal_task`, `update_task`, `add_subtasks` and `delete_task`. The impact count belongs to the admin screen. The agent-delete door is for an outside agent (EA3-51, pinned by `test_mcp_edge_coverage.py`). So is the reserve door (SW-27a): an agent reserves a number, and SW-27b gives it the MCP tool. So is the mark door (SW-27c1): the agent of the run marks its number. So is the batch path (`POST /tasks/batch`, MCP-G28b): it is the gateway side of the MCP tool `update_tasks`, and the chat edits many tasks through `bulk_edit`. The release of a session of the Agents map (`POST /agents/sessions/{id}/release`, SW-62 item 4) is a member act in the map dock. SW-62 item 5 gives the chat its tool. The stage times read (`GET /analytics/stage-times`, SF-9) feeds the flow figures of the Agents map only (`software_factory.md` §5.2) |
@@ -971,7 +971,8 @@ request in plain words, its age and the link `/projects?task=<id>`. Text that
 an agent wrote is fenced as data. `POST …/archive-approval` is class X with a
 reason that cites D-OP-13 and EA3-40, and `test_projects_agent_requests_tools.py`
 fails if a tool of the skill names an answer route. `agent_summary` and the
-start, post, finish and claim tools stay `PLANNED` for EA-12e.
+post, finish and claim tools stay `PLANNED` for EA-12e. FORGE-W4 built the start
+(`metorite_forge.md` §11.5).
 
 D-OP-13. The chat lists the waiting agent requests of the member, and each
 row links to its task card. No chat tool answers a request, and

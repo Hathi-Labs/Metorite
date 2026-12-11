@@ -124,11 +124,13 @@ SECRET_TITLE = "Quartz buyers"
 
 PAIRS = {
     ("GET", "/team-chats"), ("POST", "/team-chats"),
-    ("GET", "/team-chats/search"), ("GET", "/team-chats/{chat_id}/messages"),
+    ("POST", "/team-chats/search"), ("GET", "/team-chats/{chat_id}/messages"),
     ("POST", "/team-chats/{chat_id}/import"),
     ("PATCH", "/team-chats/{chat_id}"), ("DELETE", "/team-chats/{chat_id}"),
 }
-WRITES = [p for p in sorted(PAIRS) if p[0] != "GET"]
+#: Each route with a body. The search is one of them, and it is a read.
+BODIES = [p for p in sorted(PAIRS) if p[0] != "GET"]
+WRITES = [p for p in BODIES if p != ("POST", "/team-chats/search")]
 
 
 # ── Hermetic ────────────────────────────────────────────────────────────────
@@ -166,7 +168,17 @@ def test_the_flag_is_the_first_dependency_and_each_write_holds_the_right() -> No
     for route in team_chats_router.routes:
         assert route.dependencies[0].dependency is core.require_team_chats, route.path
         holds = core.MANAGE.dependency in [d.dependency for d in route.dependencies]
-        assert holds is (set(route.methods) != {"GET"}), route.path
+        (method,) = route.methods
+        assert holds is ((method, route.path) in WRITES), route.path
+
+
+def test_no_route_takes_a_word_or_a_name_in_its_url() -> None:
+    """A URL stands in the access log and in the history of the browser."""
+    takes = {(method, route.path): {p.name for p in route.dependant.query_params}
+             for route in team_chats_router.routes for method in route.methods}
+    page = ("GET", "/team-chats/{chat_id}/messages")
+    assert takes.pop(page) == {"around", "before", "after", "at", "limit"}
+    assert set().union(*takes.values()) == set()
 
 
 def test_no_door_of_an_outside_agent_holds_team_chats() -> None:
@@ -486,6 +498,16 @@ async def _texts(w: Any, who: str, path: str) -> list[str]:
     return [m["body"] for m in r.json()["messages"]]
 
 
+async def _search(w: Any, who: str | None, **asked: Any) -> httpx.Response:
+    return await _http(w, who, "POST", "/team-chats/search", json=asked)
+
+
+async def _found(w: Any, who: str, **asked: Any) -> list[str]:
+    r = await _search(w, who, **asked)
+    assert r.status_code == 200, r.text
+    return [m["body"] for m in r.json()["messages"]]
+
+
 async def _every_route(w: Any, who: str | None, chat: str) -> dict[str, httpx.Response]:
     """One request to each of the seven routes, about the group *chat*. The
     one that removes it comes last."""
@@ -494,7 +516,7 @@ async def _every_route(w: Any, who: str | None, chat: str) -> dict[str, httpx.Re
         "list": await _http(w, who, "GET", "/team-chats"),
         "add": await _add(w, file, who=who, title=f"New {uuid.uuid4().hex[:6]}")
         if who else await _http(w, who, "POST", "/team-chats", **_form(file)),
-        "search": await _http(w, who, "GET", f"/team-chats/search?q=text&chat={chat}"),
+        "search": await _search(w, who, q="text", chat=chat),
         "messages": await _http(w, who, "GET", f"/team-chats/{chat}/messages"),
         "import": await _http(w, who, "POST", f"/team-chats/{chat}/import",
                               **_form(file, title=None, readers=None)),
@@ -519,7 +541,7 @@ async def test_dw1_each_route_is_404_while_the_flag_leaves_the_org_out(ns, monke
         # A body that no route could read is still the 404 of the flag, and so
         # is a member with no right.
         for who in ("admin", "asha"):
-            for method, path in WRITES:
+            for method, path in BODIES:
                 r = await _http(ns, who, method, path.replace("{chat_id}", chat),
                                 content=b"\x00 not a body", headers={"content-type": "x/y"})
                 assert r.json() == {"detail": "Not Found"}, (who, method, path)
@@ -570,19 +592,23 @@ async def test_dw2_a_group_that_the_caller_does_not_read_is_an_unknown_id(ns, wh
     _admin(ns.p, ns.a, "UPDATE team_channels SET state = 'archived', archived_at = now() "
                        "WHERE id = CAST(:c AS uuid)", c=gone)
     other = await _group(ns, "bob", org=ns.b)
+    async def ask(member: str, path: str, cid: str) -> httpx.Response:
+        if path == "search":
+            return await _search(ns, member, q="secret", chat=cid)
+        return await _http(ns, member, "GET", path.format(cid))
+
     for path in ("/team-chats/{}/messages", f"/team-chats/{{}}/messages?around={seen}",
-                 "/team-chats/{}/messages?around=a&before=b", "/team-chats/search?q=secret&chat={}"):
-        answers = {cid: await _http(ns, who, "GET", path.format(cid))
+                 "/team-chats/{}/messages?around=a&before=b", "search"):
+        answers = {cid: await ask(who, path, cid)
                    for cid in (MISSING, chat, gone, other, "no-uuid", chat.upper())}
         want = _answer(answers[MISSING])
         assert want[0] == 404
         for cid, r in answers.items():
             assert _answer(r) == want, (path, cid)
         # The positive control: the person whom the admin named.
-        assert (await _http(ns, "asha", "GET", path.format(chat))).status_code in (200, 422)
-    r = await _http(ns, who, "GET", "/team-chats/search?q=secret")
-    assert (r.status_code, r.json()["messages"]) == (200, [])
-    assert await _texts(ns, "asha", "/team-chats/search?q=secret") == ["secret words"]
+        assert (await ask("asha", path, chat)).status_code in (200, 422)
+    assert await _found(ns, who, q="secret") == []
+    assert await _found(ns, "asha", q="secret") == ["secret words"]
 
 
 @_DB_GATE
@@ -634,8 +660,7 @@ async def test_dw3_a_member_of_another_org_gets_404_on_each_route(ns) -> None:
         assert [got[n].status_code for n in ("search", "messages")] == [404, 404]
         assert [got[n].status_code for n in ("import", "change", "remove")] == [writes] * 3
         assert chat not in got["list"].text and "Pune sales" not in got["list"].text
-        r = await _http(ns, who, "GET", "/team-chats/search?q=secret")
-        assert (r.status_code, r.json()["messages"]) == (200, [])
+        assert await _found(ns, who, q="secret") == []
     assert _all(ns) == before
     # The positive control: the admin of org A on the same id.
     assert {k: r.status_code for k, r in (await _every_route(ns, "admin", chat)).items()} == _OK
@@ -799,10 +824,13 @@ async def test_dw5_a_member_with_no_right_sends_a_body_that_nobody_reads(ns, par
             asked.append(i)
             yield b"x" * 1024
 
-    for who, status in (("asha", 403), ("nochat", 403), (None, 404)):
-        r = await _http(ns, who, "POST", "/team-chats", content=chunks(),
+    for url, who, status in (
+        ("/team-chats", "asha", 403), ("/team-chats", "nochat", 403), ("/team-chats", None, 404),
+        ("/team-chats/search", "nochat", 403), ("/team-chats/search", None, 404),
+    ):
+        r = await _http(ns, who, "POST", url, content=chunks(),
                         headers={"content-type": "multipart/form-data; boundary=x"})
-        assert r.status_code == status, who
+        assert r.status_code == status, (url, who)
     assert asked == [] and parsers == []
 
 
@@ -1096,7 +1124,7 @@ async def test_a_reader_who_is_taken_off_the_list_loses_the_read_at_once(ns) -> 
     assert r.status_code == 200
     assert (await _http(ns, "ben", "GET", path)).status_code == 404
     assert (await _http(ns, "ben", "GET", "/team-chats")).json()["chats"] == []
-    assert await _texts(ns, "ben", "/team-chats/search?q=text") == []
+    assert await _found(ns, "ben", q="text") == []
     assert (await _http(ns, "asha", "GET", path)).status_code == 200
 
 
@@ -1228,9 +1256,8 @@ async def test_the_same_message_from_two_sources_shows_once(ns) -> None:
     assert [m["id"] for m in r.json()["messages"]] == [ids["e0"]]
     # And the search gives each one once, with the id that the page shows.
     for q, body, n in (("hello", "hello", 1), ("ok", "ok", 2), ("photo", "photo", 2)):
-        r = await _http(ns, "asha", "GET", f"/team-chats/search?q={q}")
-        assert [m["body"] for m in r.json()["messages"]] == [body] * n, q
-    r = await _http(ns, "asha", "GET", "/team-chats/search?q=hello")
+        assert await _found(ns, "asha", q=q) == [body] * n, q
+    r = await _search(ns, "asha", q="hello")
     assert r.json()["messages"][0]["id"] == ids["e0"]
 
 
@@ -1243,7 +1270,7 @@ async def test_a_search_by_a_person_finds_a_message_whose_first_row_names_anothe
     await _fill(ns, chat, [_msg("t", t, "hello", sender_label="Sales desk")], source="trial")
     first = _rows(ns.p, ns.a, "SELECT id::text FROM team_channel_messages "
                               "WHERE source = 'export'")[0][0]
-    r = await _http(ns, "asha", "GET", "/team-chats/search?sender=sales")
+    r = await _search(ns, "asha", sender="sales")
     assert [m["id"] for m in r.json()["messages"]] == [first]
 
 
@@ -1263,14 +1290,14 @@ async def test_dw7_the_search_finds_the_words_in_the_groups_of_the_caller(ns) ->
     await _fill(ns, hidden, [_msg("1", t, "Pune order, hidden")])
 
     async def find(**params: Any) -> list[str]:
-        r = await _http(ns, "asha", "GET", "/team-chats/search", params=params)
+        r = await _search(ns, "asha", **params)
         assert r.status_code == 200, r.text
         assert (r.json()["read_back_to"], r.json()["more"]) == (None, False)
         return [m["media_name"] or m["body"] for m in r.json()["messages"]]
 
     both = ["Pune order from Nashik", "The Pune ORDER is late", "pune order, old"]
     assert await find(q="pune order") == both, "each word, any case, newest first, all groups"
-    r = await _http(ns, "asha", "GET", "/team-chats/search?q=pune")
+    r = await _search(ns, "asha", q="pune")
     assert {frozenset(m) for m in r.json()["messages"]} == {frozenset((
         "id", "sent_at", "kind", "sender", "body", "media_name", "edited", "chat_id",
         "chat_title"))}, "an answer holds no `seq`"
@@ -1291,13 +1318,48 @@ async def test_dw7_the_search_finds_the_words_in_the_groups_of_the_caller(ns) ->
     assert await find(q="late", after=t.isoformat()) == ["The Pune ORDER is late"]
     assert await find(q="late", before=t.isoformat()) == []
     assert await find(q="a\x00b" + "x" * 100) == []
-    for bad in ({}, {"q": "  "}, {"q": "x" * 201}, {"q": "x", "after": "soon"}):
-        r = await _http(ns, "asha", "GET", "/team-chats/search", params=bad)
-        assert r.status_code == 422, bad
-    assert (await _http(ns, "asha", "GET", "/team-chats/search", params={"q": "late"})).json()[
-        "messages"][0]["chat_title"] == "Pune sales"
+    assert await find(q="late", chat=None, sender=None, after=None, before=None) == [
+        "The Pune ORDER is late"], "null is the same as no key"
+    r = await _search(ns, "asha", q="late")
+    assert r.json()["messages"][0]["chat_title"] == "Pune sales"
     # Ben reads one group of the three.
-    assert await _texts(ns, "ben", "/team-chats/search?q=pune") == both[1:]
+    assert await _found(ns, "ben", q="pune") == both[1:]
+    assert ns.audit == [], "a search is a read"
+
+
+@_DB_GATE
+async def test_dw7_a_bad_search_is_a_typed_error(ns) -> None:
+    for asked, code in (
+        ({}, "no_words"), ({"q": "  "}, "no_words"), ({"chat": MISSING}, "no_words"),
+        ({"q": "x" * 201}, "bad_search"), ({"q": "x", "after": "soon"}, "bad_search"),
+        ({"q": ["x"]}, "bad_search"), ({"q": 1}, "bad_search"),
+        ({"q": "x", "organization_id": ns.b}, "bad_search"),
+    ):
+        r = await _search(ns, "asha", **asked)
+        assert (r.status_code, _code(r)) == (422, code), asked
+    path = "/team-chats/search"
+    for raw in (b"", b"{", b"[]", b"null", b"\xff\xfe", b"[" * 5000):
+        r = await _http(ns, "asha", "POST", path, content=raw)
+        assert (r.status_code, _code(r)) == (422, "bad_search"), raw[:9]
+    # A refusal says nothing of what came in.
+    r = await _search(ns, "asha", q=SECRET_TEXT, after="soon")
+    assert r.status_code == 422 and not _leaks(r.text)
+    # The cap, with a declared size and with none. The control is below it.
+    asked_for: list[int] = []
+
+    async def chunks() -> AsyncIterator[bytes]:
+        yield b'{"q": "'
+        for i in range(64):
+            asked_for.append(i)
+            yield b"x" * 1024
+
+    for content in (b'{"q": "' + b"x" * 9000 + b'"}', chunks()):
+        r = await _http(ns, "asha", "POST", path, content=content)
+        assert (r.status_code, _code(r)) == (413, "too_large")
+    assert len(asked_for) < 16, "the read stopped at the cap"
+    assert (await _search(ns, "asha", q="x" * 200)).status_code == 200
+    # The old way is gone, so no word stands in a URL.
+    assert (await _http(ns, "asha", "GET", f"{path}?q=x")).status_code == 405
 
 
 @_DB_GATE
@@ -1305,10 +1367,10 @@ async def test_dw7_the_search_gives_50_rows_and_says_that_there_are_more(ns) -> 
     chat, t = await _group(ns, "asha"), _noon()
     await _fill(ns, chat, [_msg(f"k{i}", t - timedelta(minutes=i), f"word {i}")
                            for i in range(51)])
-    body = (await _http(ns, "asha", "GET", "/team-chats/search?q=word")).json()
+    body = (await _search(ns, "asha", q="word")).json()
     assert [m["body"] for m in body["messages"]] == [f"word {i}" for i in range(50)]
     assert body["more"] is True
-    body = (await _http(ns, "asha", "GET", "/team-chats/search?q=word 4")).json()
+    body = (await _search(ns, "asha", q="word 4")).json()
     assert (len(body["messages"]), body["more"]) == (14, False)
 
 
@@ -1321,7 +1383,7 @@ async def test_dw7_the_search_says_how_far_back_it_read(ns, monkeypatch) -> None
     one, two, t = await _group(ns, "asha"), await _group(ns, "asha", title="Nashik"), _noon()
 
     async def back(**params: Any) -> tuple[list[str], str | None]:
-        r = await _http(ns, "asha", "GET", "/team-chats/search", params={"q": "word", **params})
+        r = await _search(ns, "asha", **{"q": "word", **params})
         return [m["body"] for m in r.json()["messages"]], r.json()["read_back_to"]
 
     def stamp(at: datetime) -> str:
@@ -1352,11 +1414,10 @@ async def test_dw7_a_search_that_takes_too_long_is_a_typed_503(ns) -> None:
     with ns.p.admin_engine.begin() as c:
         c.execute(text("LOCK TABLE team_channel_messages IN ACCESS EXCLUSIVE MODE"))
         # The lock ends after this block. So only the limit ends the statement.
-        r = await asyncio.wait_for(
-            _http(ns, "asha", "GET", "/team-chats/search?q=price"), timeout=30)
+        r = await asyncio.wait_for(_search(ns, "asha", q="price"), timeout=30)
     assert (r.status_code, _code(r)) == (503, "search_timeout")
     # The limit is LOCAL: the next search of the pool is not late.
-    assert await _texts(ns, "asha", "/team-chats/search?q=price") == [SECRET_TEXT]
+    assert await _found(ns, "asha", q="price") == [SECRET_TEXT]
 
 
 def _nodes(plan: dict[str, Any]) -> Iterator[dict[str, Any]]:
@@ -1414,7 +1475,7 @@ async def test_dw7_the_statements_of_the_reads_use_the_index(ns, app_engine) -> 
             assert "sent_at" in scans[-1]["Index Cond"], (name, scans[-1]["Index Cond"])
         print(f"EXPLAIN {name}: {[s['Node Type'] for s in scans]}, "
               f"{plan['Execution Time']:.0f} ms")
-    body = (await _http(ns, "asha", "GET", "/team-chats/search?q=24999")).json()
+    body = (await _search(ns, "asha", q="24999")).json()
     assert len(body["messages"]) == 2 and body["read_back_to"] is not None
 
 
@@ -1568,6 +1629,7 @@ async def test_dw9_each_write_leaves_an_audit_row_with_no_text(ns) -> None:
     assert (await _http(ns, "admin", "DELETE", path)).status_code == 200
     # The reads, and the writes that a rule refused, leave none.
     await _http(ns, "asha", "GET", "/team-chats")
+    await _search(ns, "asha", q="order")
     await _http(ns, "asha", "DELETE", path)
     await _http(ns, "admin", "DELETE", path)
     await _http(ns, "bea", "DELETE", path)
@@ -1616,8 +1678,9 @@ async def test_no_log_line_holds_a_text_a_name_a_phone_or_a_title(ns, logs) -> N
     await _later(ns, chat, file)
     await _http(ns, "admin", "PATCH", path, json={"title": f"{SECRET_TITLE} 2"})
     await _add(ns, file, title=f"{SECRET_TITLE} 2")
-    for url in ("/team-chats", f"{path}/messages", "/team-chats/search?q=order"):
+    for url in ("/team-chats", f"{path}/messages"):
         assert (await _http(ns, "asha", "GET", url)).status_code == 200
+    assert await _found(ns, "asha", q="price", sender=SECRET_NAME) == [SECRET_TEXT]
     _admin(ns.p, ns.a, "UPDATE team_channels SET keep_days = 1")
     _admin(ns.p, ns.a, "UPDATE team_channel_messages SET sent_at = now() - interval '9 days'")
     async with tenant_engine_scope(ns.dsn):
@@ -1645,8 +1708,8 @@ async def test_a_database_error_holds_no_value(ns, logs, monkeypatch, where: str
         real = chat_messages.search_sql
         monkeypatch.setattr(chat_messages, "search_sql",
                             lambda scan: real(scan).replace("n.media_name", "n.no_such_column"))
-        call = {"params": {"q": SECRET_TEXT}}
-        args = ("asha", "GET", "/team-chats/search")
+        call = {"json": {"q": SECRET_TEXT}}
+        args = ("asha", "POST", "/team-chats/search")
     with pytest.raises(Exception) as exc:
         await _http(ns, *args, raises=True, **call)
     trace = "".join(traceback.format_exception(exc.value))
@@ -1668,8 +1731,8 @@ async def test_a_refusal_of_the_store_is_a_503_and_never_a_500(
     module = chat_read if name == "_READABLE_SQL" else store
     monkeypatch.setattr(module, name, f"SELECT no_such_column /* {name} */")
     for r in (await _add(ns, title=SECRET_TITLE), *(
-            [await _http(ns, "asha", "GET", path) for path in (
-                "/team-chats", "/team-chats/search?q=x", f"/team-chats/{MISSING}/messages")]
+            [await _http(ns, "asha", "GET", "/team-chats"), await _search(ns, "asha", q="x"),
+             await _http(ns, "asha", "GET", f"/team-chats/{MISSING}/messages")]
             if name == "_READABLE_SQL" else [])):
         assert (r.status_code, _code(r)) == (503, "store_failed"), r.text
     assert _all(ns) == before
@@ -1694,6 +1757,6 @@ async def test_the_read_rule_is_asked_on_each_request(ns, monkeypatch) -> None:
     monkeypatch.setattr(core, "readable_channels", _none)
     monkeypatch.setattr(reads, "readable_channels", _none)
     assert (await _http(ns, "asha", "GET", f"/team-chats/{chat}/messages")).status_code == 404
-    assert await _texts(ns, "asha", "/team-chats/search?q=word") == []
+    assert await _found(ns, "asha", q="word") == []
     assert (await _http(ns, "asha", "GET", "/team-chats")).json()["chats"] == []
     assert asked == [_email("asha")] * 3

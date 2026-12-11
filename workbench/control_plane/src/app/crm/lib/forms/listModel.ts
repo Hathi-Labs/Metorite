@@ -1,6 +1,7 @@
 // ── The list of forms, as rows (CRM-FORMS-UI, task 4934) ───────────────────
 
 import { accentForHue, type StatusAccent } from "@/lib/statusAccent";
+import { GONE_PLACE, isModuleTarget } from "./editorState";
 import type { FormStatus, FormSummary, FormTargetDef } from "./types";
 
 export const STATUS_WORDS: Record<FormStatus, string> = { draft: "Draft", live: "Live", paused: "Paused", closed: "Closed" };
@@ -16,7 +17,8 @@ const TARGET_WORDS: Record<string, string> = { lead: "Leads", deal: "Deals" };
 
 /** "Leads", "Deals", or the label of another registered target. */
 export function targetText(form: Pick<FormSummary, "target">, targets: readonly FormTargetDef[] = []): string {
-  return TARGET_WORDS[form.target] ?? targets.find((t) => t.target_id === form.target)?.label ?? form.target;
+  const label = TARGET_WORDS[form.target] ?? targets.find((t) => t.target_id === form.target)?.label;
+  return label ?? (isModuleTarget(form.target) ? GONE_PLACE : form.target);
 }
 
 export type RowAction = "edit" | "embed" | "publish" | "pause" | "close" | "delete";

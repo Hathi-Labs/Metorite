@@ -54,6 +54,8 @@ FORM_PATH: tuple[str, ...] = (
     "routes/crm/form_lead.py",
     "routes/crm/form_deal.py",
     "routes/crm/form_targets.py",
+    # WF-2c (task 5896): a module of the company as a place.
+    "routes/crm/form_module.py",
     "form_targets.py",
     "routes/crm/form_consent.py",
     "routes/crm/form_retry.py",

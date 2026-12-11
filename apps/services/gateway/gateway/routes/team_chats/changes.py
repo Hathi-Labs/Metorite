@@ -11,7 +11,6 @@ themselves as a reader leaves the audit row that says so.
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
 from acb_auth import UserContext, get_current_user
@@ -27,7 +26,7 @@ from gateway.routes.team_chats.core import (
     title_free,
     write_session,
 )
-from gateway.routes.team_chats.upload import read_capped
+from gateway.routes.team_chats.upload import read_json
 from gateway.team_channels import store
 from pydantic import BaseModel, ConfigDict, StrictInt, ValidationError
 
@@ -48,10 +47,10 @@ class ChatChange(BaseModel):
 
 async def _change_of(request: Request) -> ChatChange:
     """The body, read after the flag and the right."""
-    raw = await read_capped(request, MAX_CHANGE_BYTES)
+    body = await read_json(request, MAX_CHANGE_BYTES)
     try:
-        change = ChatChange.model_validate(json.loads(bytes(raw)))
-    except (ValueError, ValidationError, RecursionError):
+        change = ChatChange.model_validate(body)
+    except ValidationError:
         change = ChatChange()
     if not change.model_fields_set:
         raise refuse(422, "bad_change", "A change holds a title, readers or keep_days.")

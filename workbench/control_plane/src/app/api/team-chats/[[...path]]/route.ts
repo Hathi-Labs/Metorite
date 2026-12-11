@@ -7,7 +7,7 @@
  *
  * - GET    /api/team-chats                 the groups that the member sees
  * - POST   /api/team-chats                 add a group from a file (multipart)
- * - GET    /api/team-chats/search          search the messages
+ * - POST   /api/team-chats/search          search the messages (JSON)
  * - GET    /api/team-chats/{id}/messages   one page of a group
  * - POST   /api/team-chats/{id}/import     add a later file (multipart)
  * - PATCH  /api/team-chats/{id}            the title, the readers, the period
@@ -15,8 +15,10 @@
  *
  * The gateway decides every rule: the flag, the right, who reads and the size.
  * A refusal is `{ detail: { code, message } }`, and this route passes it on.
- * An error of this route holds no URL, because a URL can hold the words of a
- * search.
+ *
+ * The search is a POST, so that its words and the name of a person stand in no
+ * URL, no log and no history. It is a read: it waits as a read does, and a
+ * connection that the gateway refused is tried again.
  */
 import { NextRequest, NextResponse } from "next/server";
 import { GATEWAY_URL, gatewayFetch, gatewayHeaders, requireIdentity } from "@/lib/gateway";
@@ -30,6 +32,9 @@ const CALL_MS = 30_000;
 
 /** `MAX_BODY_BYTES` of the gateway's `routes/team_chats/upload.py`. */
 const MAX_UPLOAD_BYTES = 30 * 1024 * 1024 + 512 * 1024;
+
+/** `MAX_CHANGE_BYTES` of the gateway's `routes/team_chats/changes.py`. */
+const MAX_JSON_BYTES = 128 * 1024;
 
 type Ctx = { params: Promise<{ path?: string[] }> };
 type Method = "GET" | "POST" | "PATCH" | "DELETE";
@@ -65,6 +70,14 @@ async function upload(req: NextRequest): Promise<ArrayBuffer | NextResponse> {
   }
 }
 
+/** The text of a JSON body, or a refusal. The gateway reads what it says. */
+async function jsonBody(req: NextRequest): Promise<string | NextResponse> {
+  if (Number(req.headers.get("content-length") ?? "0") > MAX_JSON_BYTES) {
+    return refusal(413, "too_large", "The request is too large.");
+  }
+  return req.text().catch(() => "");
+}
+
 async function forward(method: Method, req: NextRequest, ctx: Ctx): Promise<NextResponse> {
   const me = await requireIdentity();
   if (me instanceof NextResponse) return me;
@@ -72,34 +85,40 @@ async function forward(method: Method, req: NextRequest, ctx: Ctx): Promise<Next
   const refused = refuseUnsafePath(path);
   if (refused) return refused;
 
+  const isSearch = method === "POST" && path.length === 1 && path[0] === "search";
+  const isUpload = method === "POST" && !isSearch;
   const extra: Record<string, string> = {};
   let body: BodyInit | undefined;
-  if (method === "POST") {
+  if (isUpload) {
     const bytes = await upload(req);
     if (bytes instanceof NextResponse) return bytes;
     // Byte-exact, with the boundary of the browser.
     extra["Content-Type"] = req.headers.get("content-type") ?? "";
     body = Buffer.from(bytes);
-  } else if (method === "PATCH") {
+  } else if (isSearch || method === "PATCH") {
+    const text = await jsonBody(req);
+    if (text instanceof NextResponse) return text;
     extra["Content-Type"] = "application/json";
-    body = await req.text();
+    body = text;
   }
 
   try {
-    const res = await gatewayFetch(upstreamUrl(path, req), {
+    const init: RequestInit = {
       method,
       headers: await gatewayHeaders(extra),
       body,
       cache: "no-store",
-      signal: AbortSignal.timeout(method === "POST" ? UPLOAD_MS : CALL_MS),
-    });
+      signal: AbortSignal.timeout(isUpload ? UPLOAD_MS : CALL_MS),
+    };
+    // A search changes nothing, so a second try is harmless.
+    const res = await gatewayFetch(upstreamUrl(path, req), init, isSearch ? { retry: true } : {});
     const answer = await res.json().catch(() => null);
     if (answer === null) {
       return refusal(res.ok ? 502 : res.status, "no_answer", "The server did not answer. Try again.");
     }
     return NextResponse.json(answer, { status: res.status });
   } catch (err) {
-    if (method === "POST" && err instanceof Error && err.name === "TimeoutError") {
+    if (isUpload && err instanceof Error && err.name === "TimeoutError") {
       // The import can still finish, so a retry gets the gateway's 409.
       return refusal(504, "timeout", "The import takes a long time. Look at the list in a minute.");
     }
