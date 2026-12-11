@@ -24,7 +24,7 @@ vi.mock("./api", () => ({
 import * as api from "./api";
 import { readFileSync } from "node:fs";
 
-import { sameId, useCrmStore } from "./store";
+import { recordKey, sameId, useCrmStore } from "./store";
 
 const getRecord = vi.mocked(api.getRecord);
 const patchRecord = vi.mocked(api.patchRecord);
@@ -197,5 +197,85 @@ describe("a fence for every writer of a record-scoped value", () => {
       if (!/isCurrentRecord\(|latestRecord !== asked|latestRelated === asked/.test(near)) loose.push(`${i + 1}: ${line.trim()}`);
     });
     expect(loose).toEqual([]);
+  });
+});
+
+describe("the words of a refused save belong to their record", () => {
+  beforeEach(openAThenB);
+
+  it("a refusal of the open record is kept with its key, and the page banner is not used", async () => {
+    getRecord.mockResolvedValueOnce({ id: "b", name: "B" });
+    patchRecord.mockRejectedValueOnce(new Error("Name is taken"));
+    await useCrmStore.getState().patchRecord("deals", "b", { name: "x" });
+    const s = useCrmStore.getState();
+    expect(s.recordRefusal).toEqual({ key: recordKey("deals", "b"), text: expect.stringContaining("Name is taken") });
+    expect(s.error).toBeNull();
+  });
+
+  it("a refusal of A after the member moved to B does not show on the card of B", async () => {
+    useCrmStore.setState({ rows: [{ id: "a", name: "Kite renewal" }] });
+    patchRecord.mockRejectedValueOnce(new Error("A refused it"));
+    await useCrmStore.getState().patchRecord("deals", "a", { name: "x" });
+    const s = useCrmStore.getState();
+    expect(s.recordRefusal).toBeNull();
+    // The page banner says it, with the name of the record.
+    expect(s.error).toContain("Kite renewal: ");
+    expect(s.error).toContain("A refused it");
+  });
+
+  it("the next good save of that record clears the words, and a dismiss clears them too", async () => {
+    getRecord.mockResolvedValue({ id: "b", name: "B" });
+    patchRecord.mockRejectedValueOnce(new Error("no"));
+    await useCrmStore.getState().patchRecord("deals", "b", { name: "x" });
+    expect(useCrmStore.getState().recordRefusal).not.toBeNull();
+    patchRecord.mockResolvedValueOnce({ id: "b", name: "x" });
+    await useCrmStore.getState().patchRecord("deals", "b", { name: "x" });
+    expect(useCrmStore.getState().recordRefusal).toBeNull();
+    patchRecord.mockRejectedValueOnce(new Error("no"));
+    await useCrmStore.getState().patchRecord("deals", "b", { name: "y" });
+    useCrmStore.getState().dismissRecordRefusal();
+    expect(useCrmStore.getState().recordRefusal).toBeNull();
+  });
+
+  it("opening another record drops the words of the old one", async () => {
+    patchRecord.mockRejectedValueOnce(new Error("no"));
+    getRecord.mockResolvedValue({ id: "b", name: "B" });
+    await useCrmStore.getState().patchRecord("deals", "b", { name: "x" });
+    getRecord.mockResolvedValueOnce({ id: "c", name: "C" });
+    await useCrmStore.getState().loadRecord("deals", "c");
+    expect(useCrmStore.getState().recordRefusal).toBeNull();
+  });
+
+  it("the page error of a good save (a failed list re-read) is not the card's words", async () => {
+    getRecord.mockResolvedValue({ id: "b", name: "B" });
+    patchRecord.mockResolvedValueOnce({ id: "b", name: "x" });
+    useCrmStore.setState({ error: "That did not work. Try again." });
+    await useCrmStore.getState().patchRecord("deals", "b", { name: "x" });
+    expect(useCrmStore.getState().recordRefusal).toBeNull();
+  });
+});
+
+describe("an old re-read never lands after a newer save", () => {
+  beforeEach(openAThenB);
+
+  it("drops a re-read that began before the newest save of the record", async () => {
+    const old = deferred<Record<string, unknown>>();
+    getRecord.mockReturnValueOnce(old.promise);
+    const reread = useCrmStore.getState().refreshRecord("deals", "b");
+    // A newer save begins and lands, with the new value on screen.
+    patchRecord.mockResolvedValueOnce({ id: "b", name: "New value" });
+    await useCrmStore.getState().patchRecord("deals", "b", { name: "New value" });
+    expect(useCrmStore.getState().record).toEqual({ id: "b", name: "New value" });
+    old.resolve({ id: "b", name: "Old value" });
+    await reread;
+    expect(useCrmStore.getState().record).toEqual({ id: "b", name: "New value" });
+  });
+
+  it("still lands a re-read that began after the newest save", async () => {
+    patchRecord.mockResolvedValueOnce({ id: "b", name: "Saved" });
+    await useCrmStore.getState().patchRecord("deals", "b", { name: "Saved" });
+    getRecord.mockResolvedValueOnce({ id: "b", name: "Read after" });
+    await useCrmStore.getState().refreshRecord("deals", "b");
+    expect(useCrmStore.getState().record).toEqual({ id: "b", name: "Read after" });
   });
 });

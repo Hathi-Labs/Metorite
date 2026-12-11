@@ -84,6 +84,23 @@ let latestRelated = "";
 // to the record on screen, not the one in the URL (ORC-1).
 let latestRecord = "";
 
+/** How many saves of each record began. A re-read that began before the newest save is old. */
+const saveCount = new Map<string, number>();
+const savesOf = (key: string) => saveCount.get(key) ?? 0;
+
+/** The name of a record, when the store holds it: the open one, or a row of the list. */
+function recordName(state: { record: Record<string, unknown> | null; rows: Rows }, entity: string, id: string): string | null {
+  const read = (row: Record<string, unknown> | null | undefined) => {
+    if (!row) return null;
+    for (const k of ["name", "lead_name", "full_name", "title"]) {
+      if (typeof row[k] === "string" && row[k]) return row[k] as string;
+    }
+    return null;
+  };
+  if (state.record && sameId(state.record.id, id)) return read(state.record);
+  return read(Array.isArray(state.rows) ? state.rows.find((r) => sameId(r.id, id)) : null);
+}
+
 /**
  * The one guard of a late answer (CRM record race, task 6070). A write or a
  * re-read that finishes after the member moved to another record must not
@@ -100,7 +117,7 @@ export function sameId(a: unknown, b: unknown): boolean {
   return form(a) !== "" && form(a) === form(b);
 }
 
-function recordKey(entity: string, id: string): string {
+export function recordKey(entity: string, id: string): string {
   return `${entity}:${String(id).toLowerCase().replace(/-/g, "")}`;
 }
 
@@ -193,6 +210,15 @@ type CrmState = {
    * message beside that field. `null` at the start of each of the two writes.
    */
   refusal: CrmRefusal | null;
+  /**
+   * The words of the last refused `patchRecord`, kept WITH the key of its
+   * record (`recordKey`). The card of that record draws them, and no other card
+   * does. The page banner does not show them, so they are not said twice. The
+   * next good save of that record clears them.
+   */
+  recordRefusal: { key: string; text: string } | null;
+  /** Dismiss the words of `recordRefusal`. */
+  dismissRecordRefusal: () => void;
   /**
    * CRM-C1: the unsaved edits of the settings rows, by row key. A section
    * change unmounts the rows, and this keeps the edits (`draftOf`).
@@ -407,6 +433,8 @@ export const useCrmStore = create<CrmState>((set, get) => ({
   saving: false,
   error: null,
   refusal: null,
+  recordRefusal: null,
+  dismissRecordRefusal: () => set({ recordRefusal: null }),
   lastView: null,
   settingsDrafts: {},
   newPipeline: { open: false, draft: null },
@@ -682,6 +710,8 @@ export const useCrmStore = create<CrmState>((set, get) => ({
     const asked = recordKey(entity, id);
     latestRecord = asked;
     set({ record: null, recordFailed: false, timeline: [], dealContacts: [], related: NO_RELATED });
+    // The words of a refusal belong to their own record. Another record starts clean.
+    if (get().recordRefusal?.key !== asked) set({ recordRefusal: null });
     try {
       const [record, timeline] = await Promise.all([
         api.getRecord<Record<string, unknown>>(entity, id),
@@ -707,12 +737,14 @@ export const useCrmStore = create<CrmState>((set, get) => ({
 
   async refreshRecord(entity, id) {
     if (!isCurrentRecord(entity, id)) return;
+    const began = savesOf(recordKey(entity, id));
     try {
       const [record, timeline] = await Promise.all([
         api.getRecord<Record<string, unknown>>(entity, id),
         api.getTimeline(entity, id),
       ]);
-      if (!isCurrentRecord(entity, id)) return;
+      // A save that began after this read began makes the answer old.
+      if (!isCurrentRecord(entity, id) || savesOf(recordKey(entity, id)) !== began) return;
       set({ record, timeline: timeline.entries });
       if (entity === "deals") {
         const people = await api.listDealContacts(id);
@@ -814,6 +846,8 @@ export const useCrmStore = create<CrmState>((set, get) => ({
   },
 
   async patchRecord(entity, id, body) {
+    const key = recordKey(entity, id);
+    saveCount.set(key, savesOf(key) + 1);
     set({ saving: true, error: null, refusal: null });
     try {
       const record = await api.patchRecord<Record<string, unknown>>(
@@ -823,6 +857,8 @@ export const useCrmStore = create<CrmState>((set, get) => ({
       );
       // A late answer for another record never replaces the one on screen.
       if (isCurrentRecord(entity, id)) set({ record });
+      // A good save clears the words of an earlier refusal of this record.
+      if (get().recordRefusal?.key === key) set({ recordRefusal: null });
       // The sheet is open OVER a list, and the list is showing the row that
       // was just edited: renaming a deal and watching the card behind the
       // sheet keep the old name is the same class of lie as a stale row
@@ -834,8 +870,15 @@ export const useCrmStore = create<CrmState>((set, get) => ({
       // Re-read on EVERY response, refusals included: a stale row after a 409
       // reads as success. It reads only while the sheet still names this record.
       await get().refreshRecord(entity, id);
-      // The words come AFTER the re-read, so nothing clears them.
-      set({ error: text, refusal: refusalOf(err, text) });
+      // The words come AFTER the re-read, so nothing clears them. They go with the
+      // key of their record. The card of that record draws them. When the member
+      // moved on, the page banner says them, with the name of the record.
+      if (isCurrentRecord(entity, id)) {
+        set({ recordRefusal: { key, text }, refusal: refusalOf(err, text) });
+      } else {
+        const name = recordName(get(), entity, id);
+        set({ error: name ? `${name}: ${text}` : text, refusal: refusalOf(err, text) });
+      }
       return false;
     } finally {
       set({ saving: false });

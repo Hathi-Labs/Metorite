@@ -39,6 +39,11 @@ describe("the record page and the race", () => {
   it("shows a refusal in the card, as well as in the page banner", () => {
     const sheet = readFileSync(new URL("./RecordSheet.tsx", import.meta.url), "utf-8");
     expect(sheet).toContain("data-record-error");
-    expect(sheet).toContain("useCrmStore((s) => s.error)");
+    // It reads the words of its own record, and never the page's error.
+    expect(sheet).toContain("useCrmStore((s) => s.recordRefusal)");
+    expect(sheet).not.toContain("useCrmStore((s) => s.error)");
+    expect(sheet).toContain("recordRefusal.key === recordKey(entity, id)");
+    // A small X takes the strip away, because a phone has nothing else.
+    expect(sheet).toMatch(/aria-label="Dismiss"[^]*?onClick=\{dismissRefusal\}/);
   });
 });
