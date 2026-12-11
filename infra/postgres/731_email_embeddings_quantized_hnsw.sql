@@ -48,13 +48,21 @@
 --
 -- CREATE INDEX CONCURRENTLY takes a SHARE UPDATE EXCLUSIVE lock on
 -- `email_embeddings`. That lock does not block a SELECT, an INSERT, an
--- UPDATE or a DELETE, so the embed job and the Email app go on. The build
--- reads each vector twice (about 1.2 GB of TOAST on production, 2026-12-12).
--- The graph of 192-byte vectors is small, and `maintenance_work_mem` on
--- production is 256 MB. The build waits for each older transaction, and that
--- wait obeys lock_timeout. The runner sets it to 5s. Raise it to 10 minutes
--- for this statement, as 433, 635, 667 and 684 do. It stays finite, so an
+-- UPDATE or a DELETE, so the embed job and the Email app go on. The first
+-- pass of the build reads each vector to quantize it (about 1.2 GB of TOAST
+-- on production, 2026-12-12). The second pass quantizes only the rows that
+-- came during the first. `maintenance_work_mem` on production is 256 MB.
+--
+-- The build waits for each older transaction, and that wait obeys
+-- lock_timeout. The runner sets it to 5s. Raise it to 10 minutes for this
+-- statement, as 433, 635, 667 and 684 do. It stays finite, so an
 -- idle-in-transaction session cannot stall a release forever.
+--
+-- Production sets `statement_timeout` to 120 s in its configuration file
+-- (2026-12-12), and no role setting of `postgres` changes it. Migration 671,
+-- two GIN builds on `email_messages`, took 132 s in all. This build reads
+-- more data than each of those, so this file raises the limit to 30 minutes
+-- for the session. It stays finite, for the same reason as lock_timeout.
 --
 -- The runner (`scripts/apply_migrations.sh`) pipes this file to psql with no
 -- single transaction, so this file has NO BEGIN, as 684. A failed
@@ -94,9 +102,11 @@ $do$;
 
 -- psql runs with no transaction, so SET holds for the session.
 SET lock_timeout = '10min';
+SET statement_timeout = '30min';
 
 CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_email_embeddings_quantized_hnsw
     ON email_embeddings
     USING hnsw ((binary_quantize(embedding)::bit(1536)) bit_hamming_ops);
 
+RESET statement_timeout;
 RESET lock_timeout;
