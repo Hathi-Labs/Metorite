@@ -185,6 +185,8 @@ def _engine_fakes(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any:
     monkeypatch.setattr(sandbox_capabilities, "revoke_step", nothing)
     monkeypatch.setattr(sandbox_capabilities, "door_counts", counts)
     monkeypatch.setattr(sandbox_door_faults, "door_faults", no_faults)
+    # SBX-2b-1: the run step reads the mail count. The R8 world has no Redis.
+    monkeypatch.setattr(sandbox_door_faults, "door_mail_reads", no_faults)
     monkeypatch.setattr(sandbox_dry_writes, "dry_writes", no_dry)
     stub_pypi(monkeypatch)
     return ute
