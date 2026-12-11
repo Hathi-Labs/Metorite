@@ -20,6 +20,8 @@
 
 import { useEffect, useRef, useState } from "react";
 
+import { shellChatOn } from "@/lib/shell/chatFlag";
+
 import { EmptyState } from "@/components/EmptyState";
 import Button from "@/components/ui/Button";
 import ConfirmDialog from "@/components/ui/ConfirmDialog";
@@ -62,6 +64,9 @@ export const GATE_LINES: Record<"mirror" | "off", { message: string; hint: strin
 export const VERSION_WORDS = "Someone else saved this form. Close this window and look at their changes, then try again.";
 
 export const STATUS_DONE: Record<StatusAction, string> = { publish: "Form is live", pause: "Form paused", close: "Form closed" };
+
+/** The list of forms is on screen, with no form open. */
+const stillOnList = (v: CrmView) => v.tab === "forms" && !v.form;
 
 /** The list row of a full form. The 7 day count comes from the list only. */
 function rowOf(form: Form, old?: FormSummary): FormSummary {
@@ -132,6 +137,13 @@ export default function FormsSection({
 
   // WF-3a: the template that a save is making now.
   const [starting, setStarting] = useState<TemplateId | null>(null);
+  // A copy is on its way. One mark for the templates and the copy, so a second press makes no second form.
+  const [copying, setCopying] = useState(false);
+  // The view that is on screen now, for an answer that comes late.
+  const viewNow = useRef(view);
+  viewNow.current = view;
+  // Without the chat of the shell, "Make it" would open nothing.
+  const [chatOn] = useState(() => shellChatOn());
 
   const [attempt, setAttempt] = useState(0);
   const retry = () => {
@@ -291,13 +303,16 @@ export default function FormsSection({
 
   /** A draft from a template: no model call. It opens in the editor. */
   async function startFrom(id: TemplateId) {
-    if (!lists || starting) return;
+    if (!lists || starting || copying) return;
     setStarting(id);
     try {
       const made = adopt(await getFormsApi().create(toInput(templateModel(id, lists, memberEmail))));
-      say("Draft made. Change what you need, then publish it.");
-      setChatOpened(null);
-      onNavigate(openForm(view, made.id));
+      // The member may have gone elsewhere while it saved. Then the draft waits in the list, and nothing moves.
+      if (stillOnList(viewNow.current)) {
+        say("Draft made. Change what you need, then publish it.");
+        setChatOpened(null);
+        onNavigate(openForm(viewNow.current, made.id));
+      } else say("Draft made. It is in the list of forms.");
     } catch (e) {
       say(formsErrorMessage(e, "The form was not made."), "error");
     } finally {
@@ -307,14 +322,20 @@ export default function FormsSection({
 
   /** A copy of a form, as a draft: it takes the editable part of the form, and no thank-you mail. */
   async function duplicate(row: FormSummary) {
+    if (starting || copying) return;
+    setCopying(true);
     try {
       const api = getFormsApi();
       const made = adopt(await api.create(copyInput(await api.get(row.id), memberEmail)));
-      say("Copy made as a draft.");
-      setChatOpened(null);
-      onNavigate(openForm(view, made.id));
+      if (stillOnList(viewNow.current)) {
+        say("Copy made as a draft.");
+        setChatOpened(null);
+        onNavigate(openForm(viewNow.current, made.id));
+      } else say("Copy made as a draft. It is in the list of forms.");
     } catch (e) {
       say(formsErrorMessage(e, "The copy was not made."), "error");
+    } finally {
+      setCopying(false);
     }
   }
 
@@ -347,6 +368,8 @@ export default function FormsSection({
         say("Form deleted");
       } else {
         await status(ask.row.id, ask.kind, ask.kind === "publish" ? ask.form.version : 0);
+        // With the steps on, a form that went live opens on Share, where the link and the code are (WF-3a).
+        if (ask.kind === "publish" && studio && viewNow.current.tab === "forms") onNavigate(openForm(viewNow.current, ask.row.id, "embed"));
       }
     } catch (e) {
       say(formsErrorMessage(e), "error");
@@ -513,6 +536,7 @@ export default function FormsSection({
                 onSentence: (words) => void sendSentence(words),
                 onTemplate: (id) => void startFrom(id),
                 busy: starting,
+                sentence: chatOn,
               }
             : undefined
         }

@@ -385,7 +385,22 @@ describe("FormEditor steps (WF-3a, task 6089)", () => {
     expect(draw()).not.toContain("Close on a day");
   });
   it("shows the four steps with the flag on", () => {
-    expect(tabs(draw({ studio: true }))).toEqual(["Design", "Answers", "Publish", "Results"]);
+    expect(tabs(draw({ studio: true }))).toEqual(["Design", "Answers", "Share", "Results"]);
+  });
+  it("shows the questions before the look on Design", () => {
+    const out = draw({ studio: true, tab: "edit" });
+    expect(out.indexOf("What the visitor fills in")).toBeGreaterThan(0);
+    expect(out.indexOf("What the visitor fills in")).toBeLessThan(out.indexOf("Pick a look"));
+  });
+  it("shows the link and the code of Share before the websites, the tags and the closing day", () => {
+    const out = draw({ studio: true, tab: "embed", form: of("live") });
+    expect(out.indexOf("Where may the form show up?")).toBeGreaterThan(out.indexOf("data-forms-embed"));
+    expect(out.indexOf("Close on a day")).toBeGreaterThan(out.indexOf("Source tags"));
+  });
+  it("calls the tab Share, so only the button says Publish, and says one thing on a new form", () => {
+    const out = draw({ studio: true, form: null });
+    expect(out).toContain("Publish saves the form. Then Share and Results open.");
+    expect(out).not.toContain("Save the form first. Then the Publish");
   });
   it("puts the look, the name and the fields on Design, and only them", () => {
     const out = draw({ studio: true, tab: "edit" });
@@ -420,7 +435,7 @@ describe("FormEditor steps (WF-3a, task 6089)", () => {
     expect(out).toMatch(/type="email"[^>]*aria-invalid="true"/);
   });
   it("opens only Design for a new form, even if the address says Publish", () => {
-    expect(tabs(draw({ studio: true, form: null, tab: "embed" }))).toEqual(["Design", "Answers", "Publish", "Results"]);
+    expect(tabs(draw({ studio: true, form: null, tab: "embed" }))).toEqual(["Design", "Answers", "Share", "Results"]);
     expect(draw({ studio: true, form: null, tab: "embed" })).toContain("Form name");
   });
 });
@@ -430,6 +445,6 @@ describe("FormEditor steps: the source holds the one save, then ask (WF-3a)", ()
   it("saves first and then shows the question of the publish, with the version that it saved", () => {
     expect(src).toContain("const out = await save(false, base);");
     expect(src).toContain("if (publishAsks(ready, liveAcked())) setAsking({ publish: ready });");
-    expect(src).toContain("if (studio) onTab(stepToShow(found, step));");
+    expect(src).toContain("onTab(stepToShow(found, step));");
   });
 });

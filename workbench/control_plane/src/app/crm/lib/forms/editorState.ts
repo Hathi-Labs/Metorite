@@ -383,6 +383,34 @@ export function stepToShow(issues: readonly Issue[], current: FormTab): FormTab 
   return STEP_OF[issues[0].section];
 }
 
+/**
+ * A last day that the member picked and that is already past. The form would go live and shut at once.
+ * Only a day that differs from the saved one counts, so an old closed form still saves.
+ */
+export function pastCloseIssue(m: Pick<FormModel, "closes_at">, baseline: Pick<FormModel, "closes_at">, now: Date = new Date()): Issue | null {
+  const day = closesDay(m.closes_at);
+  if (!day || m.closes_at === baseline.closes_at) return null;
+  return day < now.toISOString().slice(0, 10) ? { section: "closes", message: "This day is past. The form would close at once. Pick a day that has not come." } : null;
+}
+
+/**
+ * Each CRM field of the target that the CRM needs: a form that publishes must have a required question that saves to it.
+ * A publish without it gets 422 `required_unmapped`, so the editor says it first.
+ */
+export function requiredIssues(m: FormModel, lists: Pick<FormsLists, "targets">): Issue[] {
+  const target = targetOf(lists, m.target);
+  if (!target) return [];
+  const out: Issue[] = [];
+  for (const need of target.fields.filter((f) => f.required)) {
+    const has = m.fields.some((f) => f.required && f.maps_to && placesOf(f.maps_to).includes(need.field_key));
+    if (!has) {
+      const crm = `${groupOf(m.target, need.field_key, target.label)} ${need.label.toLowerCase()}`;
+      out.push({ section: "fields", message: `The CRM needs ${crm}. Add a required question that saves to it, then publish.` });
+    }
+  }
+  return out;
+}
+
 /** The date of a `closes_at` for an input of type date. */
 export const closesDay = (closes: string | null): string => (closes && /^\d{4}-\d{2}-\d{2}/.test(closes) ? closes.slice(0, 10) : "");
 

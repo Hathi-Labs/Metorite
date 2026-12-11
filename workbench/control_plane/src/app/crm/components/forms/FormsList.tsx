@@ -70,7 +70,7 @@ export default function FormsList({
    * The start box (WF-3a, `CRM_FORM_STUDIO_ORGS`). Absent: the list is as it was. Present: the box shows
    * over the list, or in place of the empty state, and each row can be copied.
    */
-  start?: { onSentence: (words: string) => void; onTemplate: (id: TemplateId) => void; busy: TemplateId | null };
+  start?: { onSentence: (words: string) => void; onTemplate: (id: TemplateId) => void; busy: TemplateId | null; sentence?: boolean };
 }) {
   const startBox = (compact: boolean) =>
     start ? <StartBox {...start} onBlank={onNew} compact={compact} /> : null;
