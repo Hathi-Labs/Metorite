@@ -1035,6 +1035,7 @@ Saved views with a pin (`crm_views`, 5e). The weekly digest (`crm_sync/digest.py
 - **Change:** a "Needs" picker in the stage editor. Then the same rule for a lead stage and for the fields that a company made. The move dialog asks for the missing value.
 - **Acceptance:** a drag with a missing value opens the dialog, and one save moves the deal. A bulk edit (6c) and an import (6a) never move a stage, so the rule does not stop them.
 - **Files:** `PipelineStages.tsx`, `MoveModal.tsx`, `admin.py`, `pipeline.py`. **Fence:** a new case in the tests of `required_fields`.
+- **Built (2026-12-12, task 6150, migration 733, dark behind `CRM_STAGE_RULES_ORGS`):** the code differed from "What exists". A box list of the four deal columns and `MoveModal` were live already, so the flag only adds. The Needs picker is in `PipelineSettings.tsx`, for a deal stage and a lead status. `pipeline.entry_rules` reads what a stage needs. A move with a missing value opens `MoveModal`, and one PATCH moves the record. A retired field is no rule. The lead list is email, phone, company, lead source and owner. ⚠️ An import still starts a new lead in the stage that its file names, and the rule does not stop it (D-CRM-13). That is an owner question. Fences: `test_crm_stage_rules.py`, `test_crm_stage_rules_r8.py` and `crmStageRules.test.ts`.
 
 ### 9e. A report each Monday. STANDARD, migration. After 9b
 - **A member can then:** say "show me this report each Monday", and get it as a card in My Day.

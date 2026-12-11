@@ -19,6 +19,14 @@
  * ⚠️ It supersedes `LostReasonModal`, which it absorbed rather than sat beside:
  * a second surface that also knows how to ask for a lost reason is the second
  * copy that stops agreeing with the first.
+ *
+ * **CRX 9d (task 6150).** Behind `CRM_STAGE_RULES_ORGS`, the page passes
+ * `needs` in place of `missing`: the fields of a deal stage or of a lead
+ * status, with the fields that the company made (`lib/stageRules.ts`). A
+ * company field gets its own input (`FieldInput`), and its value goes in
+ * `custom` of the same PATCH. The page keeps the dialog open while the move
+ * saves, and a refusal shows in `error`. Off the flag, `needs` is absent and
+ * the dialog is the dialog of before.
  */
 
 import Icon from "@/components/Icon";
@@ -32,7 +40,15 @@ import {
   REQUIREABLE_FIELD_LABELS,
   type RequireableField,
 } from "../lib/board";
+import {
+  needError,
+  needsAnswered,
+  needsPayload,
+  type NeedAnswers,
+  type StageNeed,
+} from "../lib/stageRules";
 import type { LostReason, Organization } from "../lib/types";
+import FieldInput from "./FieldInput";
 
 export type MovePayload = Record<string, unknown>;
 
@@ -45,6 +61,9 @@ export default function MoveModal({
   saving,
   onCancel,
   onConfirm,
+  needs,
+  noun = "deal",
+  error = null,
 }: {
   statusName: string;
   /** The target is a lost-type stage and the deal carries no reason yet. */
@@ -57,6 +76,12 @@ export default function MoveModal({
   saving: boolean;
   onCancel: () => void;
   onConfirm: (payload: MovePayload) => void;
+  /** CRX 9d: what the stage needs, on `CRM_STAGE_RULES_ORGS`. It replaces `missing`. */
+  needs?: StageNeed[];
+  /** CRX 9d: the record that moves, in the words of the summary. */
+  noun?: "deal" | "lead";
+  /** CRX 9d: why the last save was refused. The dialog stays open with it. */
+  error?: string | null;
 }) {
   // CRM-C3: a hidden reason is never offered. The dialog opens only for a
   // deal with no reason, so no hidden reason is a current value here.
@@ -65,6 +90,7 @@ export default function MoveModal({
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const [note, setNote] = useState("");
   const [fields, setFields] = useState<Record<string, string>>({});
+  const [answers, setAnswers] = useState<NeedAnswers>({});
 
   const value = (field: RequireableField): string => fields[field] ?? "";
   const set = (field: RequireableField, next: string) =>
@@ -75,7 +101,9 @@ export default function MoveModal({
   // is what the server would refuse, so the button that would earn that
   // refusal is the one that stays disabled.
   const complete =
-    missing.every((field) => value(field).trim().length > 0) &&
+    (needs
+      ? needsAnswered(needs, answers)
+      : missing.every((field) => value(field).trim().length > 0)) &&
     (!needsReason || Boolean(reasonId));
 
   function confirm(): void {
@@ -83,6 +111,12 @@ export default function MoveModal({
     if (needsReason) {
       payload.lost_reason_id = reasonId;
       if (note.trim()) payload.lost_note = note.trim();
+    }
+    if (needs) {
+      // CRX 9d: each column at the top, each company field in `custom`.
+      Object.assign(payload, needsPayload(needs, answers));
+      onConfirm(payload);
+      return;
     }
     for (const field of missing) {
       const raw = value(field).trim();
@@ -93,12 +127,15 @@ export default function MoveModal({
     onConfirm(payload);
   }
 
+  const asked = needs ? needs.length : missing.length;
   const summary =
-    needsReason && missing.length > 0
-      ? "This stage needs a reason and a few details before a deal can enter it."
+    needsReason && asked > 0
+      ? `This stage needs a reason and a few details before a ${noun} can enter it.`
       : needsReason
-        ? "A lost deal needs a reason — it is what the funnel report is for."
-        : `${statusName} does not accept a deal without these.`;
+        ? `A lost ${noun} needs a reason — it is what the funnel report is for.`
+        : needs
+          ? `${statusName} needs these before a ${noun} can enter it.`
+          : `${statusName} does not accept a deal without these.`;
 
   return (
     // On `Modal` (CRM-U2). The page mounts this only while a move waits for
@@ -156,7 +193,17 @@ export default function MoveModal({
           </section>
         )}
 
-        {missing.map((field) => (
+        {needs?.map((need) => (
+          <NeedInput
+            key={need.key}
+            need={need}
+            value={answers[need.key]}
+            organizations={organizations}
+            onChange={(next) => setAnswers((a) => ({ ...a, [need.key]: next }))}
+          />
+        ))}
+
+        {!needs && missing.map((field) => (
           <section key={field} className="space-y-1.5">
             <label className="text-[10px] uppercase tracking-wide text-muted-foreground">
               {REQUIREABLE_FIELD_LABELS[field]}
@@ -194,6 +241,11 @@ export default function MoveModal({
         ))}
       </div>
 
+      {error ? (
+        <p role="alert" className="shrink-0 px-4 pb-2 text-xs text-destructive">
+          {error}
+        </p>
+      ) : null}
       <footer className="flex shrink-0 items-center justify-end gap-2 border-t border-border px-4 py-3">
         <Button variant="secondary" size="sm" onClick={onCancel}>
           Cancel
@@ -209,6 +261,76 @@ export default function MoveModal({
       </footer>
       </div>
     </Modal>
+  );
+}
+
+/**
+ * One need of the stage (CRX 9d), with the input of its kind. A column keeps
+ * the text that the member types, and a company field keeps its JSON value
+ * (`FieldInput`). A typed value that the gateway would refuse says why under
+ * the input.
+ */
+function NeedInput({
+  need,
+  value,
+  organizations,
+  onChange,
+}: {
+  need: StageNeed;
+  value: unknown;
+  organizations: Organization[];
+  onChange: (next: unknown) => void;
+}) {
+  const typed = need.input === "custom" ? value !== undefined : typeof value === "string" && value !== "";
+  const problem = typed ? needError(need, value) : null;
+  return (
+    <section className="space-y-1.5">
+      <label className="text-[10px] uppercase tracking-wide text-muted-foreground">
+        {need.label}
+      </label>
+      {need.input === "custom" ? (
+        <FieldInput def={need.def} value={value ?? null} onChange={onChange} error={problem} />
+      ) : need.input === "company" ? (
+        <OrganizationPicker
+          organizations={organizations}
+          selected={typeof value === "string" ? value : ""}
+          onSelect={(id) => onChange(id)}
+        />
+      ) : (
+        <>
+          <Input
+            inputSize="sm"
+            type={
+              need.input === "date"
+                ? "date"
+                : need.input === "amount"
+                  ? "number"
+                  : need.input === "email"
+                    ? "email"
+                    : need.input === "phone"
+                      ? "tel"
+                      : "text"
+            }
+            inputMode={need.input === "amount" ? "decimal" : undefined}
+            value={typeof value === "string" ? value : ""}
+            onChange={(e) => onChange(e.target.value)}
+            aria-label={need.label}
+            aria-invalid={problem ? true : undefined}
+            placeholder={
+              need.input === "amount"
+                ? "Amount (₹)"
+                : need.key === "owner_email"
+                  ? "owner@example.com"
+                  : need.input === "email"
+                    ? "name@example.com"
+                    : undefined
+            }
+            className="w-full"
+          />
+          {problem ? <p className="text-[11px] text-destructive">{problem}</p> : null}
+        </>
+      )}
+    </section>
   );
 }
 

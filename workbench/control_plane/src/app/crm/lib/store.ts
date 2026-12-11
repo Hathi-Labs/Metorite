@@ -261,8 +261,12 @@ type CrmState = {
   loadLeadBoard: (view: CrmView) => Promise<void>;
   /** The next page of one Leads lane (CRM-UX-1). */
   loadLeadLaneMore: (statusId: string) => Promise<void>;
-  /** A lead dropped on a Lead Status lane. `move.dealId` holds the lead id. */
-  moveLead: (move: DealMove, extra?: Record<string, unknown>) => Promise<void>;
+  /**
+   * A lead dropped on a Lead Status lane. `move.dealId` holds the lead id.
+   * Null when the move saved, else the refusal (CRX 9d: the move dialog
+   * stays open with it).
+   */
+  moveLead: (move: DealMove, extra?: Record<string, unknown>) => Promise<MoveRefusal | null>;
   /** WS-26g — the reports tab's read. All four blocks, in one pass. */
   /** `pipelineId` narrows the forecast, funnel and win/loss to one deal pipeline (CRM-M3f). */
   loadReports: (view: CrmView, pipelineId?: string | null, pick?: boolean) => Promise<void>;
@@ -300,7 +304,8 @@ type CrmState = {
   refreshRecord: (entity: EntitySlug, id: string) => Promise<void>;
   loadRelated: (entity: EntitySlug, id: string) => Promise<void>;
   loadDirectories: () => Promise<void>;
-  moveDeal: (move: DealMove, extra?: Record<string, unknown>) => Promise<void>;
+  /** Null when the move saved, else the refusal (CRX 9d, as `moveLead`). */
+  moveDeal: (move: DealMove, extra?: Record<string, unknown>) => Promise<MoveRefusal | null>;
   patchRecord: (
     entity: EntitySlug,
     id: string,
@@ -402,6 +407,17 @@ function message(err: unknown): string | null {
     return err.message;
   }
   return err instanceof Error ? err.message : String(err);
+}
+
+/**
+ * A refused move of a card (CRX 9d). `message` is the words of the gateway, or
+ * null when the toast said them already. `detail` is the object `detail` of the
+ * refusal: the move dialog reads `stage_needs_fields` from it.
+ */
+export type MoveRefusal = { message: string | null; detail?: Record<string, unknown> };
+
+function moveRefusal(err: unknown): MoveRefusal {
+  return { message: message(err), detail: err instanceof CrmError ? err.detail : undefined };
 }
 
 /**
@@ -613,8 +629,10 @@ export const useCrmStore = create<CrmState>((set, get) => ({
     try {
       await api.patchRecord("leads", move.dealId, { status_id: move.toStatusId, ...extra });
       await get().refreshCollection();
+      return null;
     } catch (err) {
       set({ leadLanes: previous, error: message(err) });
+      return moveRefusal(err);
     } finally {
       set({ saving: false });
     }
@@ -872,9 +890,11 @@ export const useCrmStore = create<CrmState>((set, get) => ({
       // which is why a failed RE-READ no longer reverts a move that the
       // server accepted; only a failed PATCH reaches the catch below.
       await get().refreshCollection();
+      return null;
     } catch (err) {
       // Put the card back where it was AND say why. Either alone is a lie.
       set({ lanes: previous, error: message(err) });
+      return moveRefusal(err);
     } finally {
       set({ saving: false });
     }

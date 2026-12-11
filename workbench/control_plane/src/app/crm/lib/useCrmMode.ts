@@ -347,6 +347,16 @@ export function useStageTimeFlag(enabled: boolean): boolean {
   return useModeBody(enabled)?.stage_time === true;
 }
 
+/**
+ * CRX 9d (task 6150): true when this Native CRM shows the rules of a stage on the
+ * screen (`stage_rules` of `GET /crm/mode`, behind `CRM_STAGE_RULES_ORGS`). The
+ * same one read as the labels. The admin write and the move check read the flag
+ * again, so the gateway stays the boundary.
+ */
+export function useStageRulesFlag(enabled: boolean): boolean {
+  return useModeBody(enabled)?.stage_rules === true;
+}
+
 export type CoreStatesState = {
   /** `null` with no `entities` block: the rail and `/crm` draw as before. */
   states: CoreStates | null;

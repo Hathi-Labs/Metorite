@@ -1067,6 +1067,19 @@ Its one reader is `gateway.routes.crm.flags.stage_edit_allowed`. Each route asks
 it on each call. A reload applies a change. A name in the list spends nothing, so
 the flip is `enforcement-flip`.
 
+`CRM_STAGE_RULES_ORGS` turns on the rules of a stage of the CRM (`crm_complete.md`
+§15, slice 9d, task 6150). For each listed org, the stage editor gets a Needs
+picker for a deal stage and for a lead status. A stage can then need a field that
+the company made. A move into a stage with an empty needed field opens a dialog
+that asks for each missing value. `*` lists every org, and the default is empty.
+Empty keeps the stage editor, the move and each answer as before. A flip back
+deletes no rule. The rules of a lead status and of a company field then stop
+acting.
+
+Its one reader is `gateway.routes.crm.flags.stage_rules_allowed`. Each request
+asks it, so a reload applies a change. A name in the list spends nothing, so the
+flip is `enforcement-flip`.
+
 `CRM_STAGE_TIME_ORGS` turns on the time in a stage of the CRM
 (`crm_complete.md` §7a, slice 5b). For each listed org, the stage of now on the
 journey strip shows the usual time, the Reports tab lists each stage, and the chat

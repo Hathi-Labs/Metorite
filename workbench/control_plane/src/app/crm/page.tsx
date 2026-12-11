@@ -134,6 +134,7 @@ import {
   type RequireableField,
 } from "./lib/board";
 import { railOpenFor, readBoardRail, writeBoardRail } from "./lib/boardRail";
+import { needsOfRefusal, stageNeeds, type StageNeed } from "./lib/stageRules";
 import { readShowEmpty, showEmptyStages, writeShowEmpty } from "./lib/emptyStages";
 import { groupsClosed, shownLanes } from "./lib/boardShape";
 import { useBoardShape } from "./lib/useBoardShape";
@@ -209,6 +210,7 @@ import {
   useBinLeft,
   useRecycleFlag,
   useStageTimeFlag,
+  useStageRulesFlag,
   useOwners,
   useLeadPipelines,
   usePipelineCreate,
@@ -322,6 +324,12 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   const journeyFlag = useJourneyFlag(true);
   // CRX 5b (task 6112): the time-in-stage card of the Reports tab.
   const stageTimeFlag = useStageTimeFlag(true);
+  // CRX 9d (task 6150): the rules of a stage on the screen. Native and
+  // `CRM_STAGE_RULES_ORGS` on. The fields that the company made give a need
+  // its words and its input. Off the flag, no field read starts here.
+  const stageRulesFlag = useStageRulesFlag(ctx.mode === "native");
+  const { defs: dealRuleDefs } = useFieldDefs(stageRulesFlag ? "deals" : null);
+  const { defs: leadRuleDefs } = useFieldDefs(stageRulesFlag ? "leads" : null);
   // CRX 5d (task 6126): "Leads by month" and "Which source pays", under the Funnel.
   const leadReportsFlag = useLeadReportsFlag(ctx.mode === "native");
   const canMakeModule = makeModuleOffered({ mode: ctx.mode, flag: modulesFlag, isAdmin: ctx.isAdmin });
@@ -451,6 +459,10 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     missing: RequireableField[];
     /** A lead move from the record page: one `patchRecord`, and no record reload. */
     fromRecord?: boolean;
+    /** CRX 9d: what the stage needs, on `CRM_STAGE_RULES_ORGS`. It replaces `missing`. */
+    needs?: StageNeed[];
+    /** CRX 9d: why the last save was refused. The dialog stays open with it. */
+    error?: string | null;
   } | null>(null);
 
   /**
@@ -888,6 +900,45 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     if (await store.patchRecord(entity, id, body)) await store.refreshRecord(entity, id);
   }
 
+  /** CRX 9d: the fields that the company made, for the needs of a stage of `entity`. */
+  function ruleDefsOf(entity: "deals" | "leads"): FieldDef[] | null {
+    return entity === "deals" ? dealRuleDefs : leadRuleDefs;
+  }
+
+  /**
+   * CRX 9d: the save of the move dialog on `CRM_STAGE_RULES_ORGS`. ONE PATCH
+   * carries the values and the stage, so a refused value moves nothing. The
+   * dialog stays open while it saves. A refusal keeps it open with the words of
+   * the gateway, and the card stays in its lane. Cancel leaves it there too.
+   */
+  async function confirmNeeds(
+    pending: NonNullable<typeof pendingMove>,
+    payload: Record<string, unknown>,
+  ) {
+    const { entity, move } = pending;
+    const kind = entity === "deals" ? "deal" : "lead";
+    if (pending.fromRecord) {
+      if (await store.patchRecord(entity, move.dealId, { status_id: move.toStatusId, ...payload })) {
+        setPendingMove(null);
+        await store.refreshRecord(entity, move.dealId);
+        return;
+      }
+      setPendingMove({ ...pending, error: useCrmStore.getState().refusal?.message ?? api.TRY_AGAIN });
+      return;
+    }
+    const refused =
+      entity === "leads" ? await store.moveLead(move, payload) : await store.moveDeal(move, payload);
+    if (!refused) {
+      setPendingMove(null);
+      if (view.record) void store.refreshRecord(view.record.entity, view.record.id);
+      return;
+    }
+    // The dialog says it, so the page banner does not say it twice.
+    store.setError(null);
+    const asked = needsOfRefusal(refused.detail, kind, ruleDefsOf(entity));
+    setPendingMove({ ...pending, needs: asked ?? pending.needs, error: refused.message ?? api.TRY_AGAIN });
+  }
+
   /** The same move for a lead on the Leads board. `move.dealId` holds the lead id. */
   async function moveCard(entity: "deals" | "leads", move: DealMove, target: Status) {
     const onBoard: Array<Record<string, unknown>> =
@@ -902,20 +953,32 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     // that discovered them from an error toast would have already animated the
     // card into the lane it is not allowed to be in.
     const needsReason = Boolean(deal && needsLostReason(deal, target));
+    // CRX 9d: on `CRM_STAGE_RULES_ORGS`, a lead status has needs too, and a
+    // stage may need a field that the company made.
+    const kind = entity === "deals" ? "deal" : "lead";
+    const needs = stageRulesFlag && deal ? stageNeeds(deal, target, kind, ruleDefsOf(entity)) : null;
     // Entry requirements belong to deal stages. A lead status requires nothing.
-    const missing = deal && entity === "deals" ? missingRequiredFields(deal, target) : [];
-    if (needsReason || missing.length > 0) {
+    const missing = !needs && deal && entity === "deals" ? missingRequiredFields(deal, target) : [];
+    if (needsReason || missing.length > 0 || (needs?.length ?? 0) > 0) {
       // The picker the organization requirement needs. Requested here rather
       // than on mount because the directory is a picker, not a mirror — and
       // unconditionally rather than only for that one field, because the call
       // is idempotent and a branch on which field is missing is a branch that
       // gets it wrong once.
       store.loadDirectories();
-      setPendingMove({ entity, move, status: target, needsReason, missing });
+      setPendingMove({ entity, move, status: target, needsReason, missing, needs: needs ?? undefined });
       return;
     }
-    if (entity === "leads") await store.moveLead(move);
-    else await store.moveDeal(move);
+    const refused = entity === "leads" ? await store.moveLead(move) : await store.moveDeal(move);
+    // CRX 9d: the gateway saw a need that the board did not (a value the card
+    // row does not carry). The card is back in its lane, and the dialog asks.
+    const asked = stageRulesFlag && refused ? needsOfRefusal(refused.detail, kind, ruleDefsOf(entity)) : null;
+    if (asked) {
+      store.setError(null);
+      store.loadDirectories();
+      setPendingMove({ entity, move, status: target, needsReason: false, missing: [], needs: asked });
+      return;
+    }
     // Guarded in the store: it reads only while the sheet still names this record.
     if (view.record) void store.refreshRecord(view.record.entity, view.record.id);
   }
@@ -1795,8 +1858,12 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
               // lost reason or a required field, and then sends ONE `patchRecord`.
               const now = (shownRecord ?? {}) as Record<string, unknown>;
               const needsReason = needsLostReason(now as { lost_reason_id?: string | null }, target);
-              const missing = entity === "deals" ? missingRequiredFields(now as unknown as Deal, target) : [];
-              if (needsReason || missing.length > 0) {
+              // CRX 9d: the needs of the stage, on `CRM_STAGE_RULES_ORGS`.
+              const needs = stageRulesFlag
+                ? stageNeeds(now, target, entity === "deals" ? "deal" : "lead", ruleDefsOf(entity))
+                : null;
+              const missing = !needs && entity === "deals" ? missingRequiredFields(now as unknown as Deal, target) : [];
+              if (needsReason || missing.length > 0 || (needs?.length ?? 0) > 0) {
                 store.loadDirectories();
                 setPendingMove({
                   entity,
@@ -1809,6 +1876,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                   needsReason,
                   missing,
                   fromRecord: true,
+                  needs: needs ?? undefined,
                 });
                 return;
               }
@@ -2000,8 +2068,15 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
           reasons={store.lostReasons}
           organizations={store.organizations}
           saving={store.saving}
+          needs={pendingMove.needs}
+          noun={pendingMove.entity === "leads" ? "lead" : "deal"}
+          error={pendingMove.error ?? null}
           onCancel={() => setPendingMove(null)}
           onConfirm={async (payload) => {
+            if (pendingMove.needs) {
+              await confirmNeeds(pendingMove, payload);
+              return;
+            }
             const { move } = pendingMove;
             setPendingMove(null);
             // The reason and the required fields travel WITH the move — one

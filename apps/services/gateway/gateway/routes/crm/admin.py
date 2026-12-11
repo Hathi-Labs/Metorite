@@ -56,8 +56,10 @@ from gateway.routes.crm.access import ADMIN_PERMISSION
 from gateway.routes.crm.change_log import Change, Logged, log_change, quoted
 from gateway.routes.crm.core import (
     CLAMPED_PROBABILITY,
+    LEAD_STAGE_REQUIREABLE_FIELDS,
     MEMBERSHIP_COLUMNS,
     MIRROR_OVERLAY_COLUMNS,
+    REQUIRED_CUSTOM_PREFIX,
     STAGE_REQUIREABLE_FIELDS,
     STATUS_TYPES,
     Holder,
@@ -84,6 +86,8 @@ from gateway.routes.crm.core import (
     update_row,
     write_memberships,
 )
+from gateway.routes.crm.field_studio import load_custom_fields
+from gateway.routes.crm.flags import stage_rules_allowed
 from gateway.routes.projects.core import is_transient
 from pydantic import BaseModel
 from sqlalchemy import text
@@ -111,7 +115,9 @@ class StatusIn(BaseModel):
     is_default: bool | None = None
     #: Both kinds since migration 288. The chance, in percent, of a win.
     probability: int | None = None
-    #: Deal statuses only (WS-26h) — see :data:`core.STAGE_REQUIREABLE_FIELDS`.
+    #: WS-26h — see :data:`core.STAGE_REQUIREABLE_FIELDS`. CRX 9d: a lead status
+    #: takes it too, and a name may be ``custom.<key>``, for an org on
+    #: ``CRM_STAGE_RULES_ORGS`` only.
     required_fields: list[str] | None = None
     #: Deal statuses only (WS-26h) — ``None`` means this stage never rots.
     max_dwell_days: int | None = None
@@ -172,9 +178,19 @@ CLAMPED_FIELDS: frozenset[str] = frozenset({"type", "probability"})
 #: `test_crm_migration.py::test_the_deal_only_field_set_matches_the_schema`
 #: derives the same set from the two CREATE TABLE bodies plus the WS-26h ALTER
 #: and fails if this one drifts from it.
-DEAL_ONLY_FIELDS: frozenset[str] = frozenset({
-    "required_fields", "max_dwell_days",
-})
+DEAL_ONLY_FIELDS: frozenset[str] = frozenset({"max_dwell_days"})
+
+#: CRX 9d (task 6150, migration 733): ``crm_lead_statuses`` has
+#: ``required_fields`` too, so it left :data:`DEAL_ONLY_FIELDS`. A lead status
+#: takes it only for an org on ``CRM_STAGE_RULES_ORGS``. For each other org it
+#: is refused with the words of before, as if it were still deal-only.
+LEAD_RULE_FIELDS: frozenset[str] = frozenset({"required_fields"})
+
+#: The fixed names a stage of each kind may need (WS-26h, CRX 9d).
+_REQUIREABLE: dict[str, tuple[str, ...]] = {
+    "deal": STAGE_REQUIREABLE_FIELDS,
+    "lead": LEAD_STAGE_REQUIREABLE_FIELDS,
+}
 
 #: The overlay fields that only Mirror mode takes (CRM-C3, §20.6 item 3). A
 #: Native admin edits the source column directly, so one of these is a 422.
@@ -187,14 +203,29 @@ UI_FIELDS: frozenset[str] = frozenset({"ui_position", "ui_probability", "ui_colo
 _COLOR_TOKEN = re.compile(r"^[a-z][a-z0-9-]{0,31}$")
 
 
-def _validate_required_fields(values: dict[str, Any]) -> None:
-    """`required_fields` names real, requirable deal columns — or it is a 422.
+def _is_custom_name(name: Any) -> bool:
+    """``custom.<key>`` with a key (CRX 9d). Its field is checked in the session."""
+    return (
+        isinstance(name, str) and name.startswith(REQUIRED_CUSTOM_PREFIX)
+        and bool(name[len(REQUIRED_CUSTOM_PREFIX):].strip())
+    )
+
+
+def _validate_required_fields(
+    values: dict[str, Any], kind: str = "deal", *, rules: bool = False,
+) -> None:
+    """`required_fields` names real, requirable columns — or it is a 422.
 
     Judged when the column is WRITTEN, never when it is read. A name that is
-    not a deal column can never be satisfied by any deal, so a lane holding one
+    not a column can never be satisfied by any record, so a lane holding one
     would refuse every move into it with a message about a field that does not
     exist — a lane bricked by a typo in a settings grid. Refusing the save is
     the cheap end of that.
+
+    CRX 9d: with *rules* (an org on ``CRM_STAGE_RULES_ORGS``), the fixed names
+    are those of *kind*, and ``custom.<key>`` passes here.
+    :func:`_check_custom_rules` then checks that the field exists for this org.
+    Without *rules*, each answer is the answer of before.
     """
     if "required_fields" not in values:
         return
@@ -208,15 +239,23 @@ def _validate_required_fields(values: dict[str, Any]) -> None:
     if not isinstance(supplied, list):
         raise HTTPException(
             status_code=422,
-            detail="'required_fields' is a list of deal column names.",
+            detail=(
+                "'required_fields' is a list of field names." if rules
+                else "'required_fields' is a list of deal column names."
+            ),
         )
-    unknown = [name for name in supplied if name not in STAGE_REQUIREABLE_FIELDS]
+    allowed = _REQUIREABLE[kind] if rules else STAGE_REQUIREABLE_FIELDS
+    unknown = [
+        name for name in supplied
+        if name not in allowed and not (rules and _is_custom_name(name))
+    ]
     if unknown:
         raise HTTPException(
             status_code=422,
             detail=(
                 f"{unknown} cannot be required on a stage. One of: "
-                f"{list(STAGE_REQUIREABLE_FIELDS)}."
+                f"{list(allowed)}"
+                + (", or custom.<key> of a field that your company made." if rules else ".")
             ),
         )
     if len(set(supplied)) != len(supplied):
@@ -226,6 +265,47 @@ def _validate_required_fields(values: dict[str, Any]) -> None:
             status_code=422,
             detail=f"'required_fields' lists a field twice: {supplied}.",
         )
+
+
+#: The record slug of each kind of status, for the field definitions.
+_RECORD_SLUGS: dict[str, str] = {"deal": "deals", "lead": "leads"}
+
+
+async def _check_custom_rules(db: Any, kind: str, values: dict[str, Any]) -> None:
+    """Each ``custom.<key>`` of ``required_fields`` names a field of this org (CRX 9d).
+
+    A field that the company made for this kind of record, and not retired,
+    else a 422 that names it. The read runs in the bound session, so row level
+    security keeps out a field of another org. No ``custom.`` name, no read:
+    :func:`_validate_required_fields` refuses one already off
+    ``CRM_STAGE_RULES_ORGS``.
+    """
+    supplied = values.get("required_fields")
+    if not isinstance(supplied, list):
+        return
+    wanted = [name for name in supplied if _is_custom_name(name)]
+    if not wanted:
+        return
+    fields = await load_custom_fields(db, _RECORD_SLUGS[kind])
+    noun = "deals" if kind == "deal" else "leads"
+    for name in wanted:
+        field = fields.get(name[len(REQUIRED_CUSTOM_PREFIX):])
+        if field is None:
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    f"{name} is not a field of your {noun}. Pick a field from "
+                    "the list, or add the field in CRM settings first."
+                ),
+            )
+        if field.retired:
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    f"{field.label} is retired, so a stage cannot need it. "
+                    "Restore the field first."
+                ),
+            )
 
 
 def _validate_max_dwell_days(values: dict[str, Any]) -> None:
@@ -339,8 +419,12 @@ def _validate_status(
     # `crm_deal_statuses` has them and `crm_lead_statuses` does not, so ONE
     # check over :data:`DEAL_ONLY_FIELDS` is the one that cannot forget the
     # third of them.
+    rules = stage_rules_allowed(current_tenant())
     if kind == "lead":
-        offered = sorted(DEAL_ONLY_FIELDS & values.keys())
+        # CRX 9d: off `CRM_STAGE_RULES_ORGS`, `required_fields` is refused with
+        # the words of before, in the same sorted list.
+        refused = DEAL_ONLY_FIELDS if rules else DEAL_ONLY_FIELDS | LEAD_RULE_FIELDS
+        offered = sorted(refused & values.keys())
         if offered:
             raise HTTPException(
                 status_code=422,
@@ -355,8 +439,10 @@ def _validate_status(
     # carry a bad `required_fields` or a 0-day rot threshold. They are deal
     # only. The clamp below binds both kinds (migration 288, CRM-U6).
     if kind == "deal":
-        _validate_required_fields(values)
+        _validate_required_fields(values, kind, rules=rules)
         _validate_max_dwell_days(values)
+    elif rules:
+        _validate_required_fields(values, kind, rules=True)
     # ⚠️ **The clamp judges a TRANSITION, not a resting state.** It fires only
     # when the payload itself names `type` or `probability`; a PATCH that
     # touches neither is not a forecast decision and cannot be refused on
@@ -559,6 +645,7 @@ async def create_status_in(
         raise HTTPException(status_code=422, detail="A status needs a name.")
     values.setdefault("type", "open")
     mirror = await _check_mode(db, table, values)
+    await _check_custom_rules(db, kind, values)
     if not mirror:
         await _check_visibility(db, kind, table, values)
     if values.get("position") is None:
@@ -715,6 +802,7 @@ async def patch_status_in(
     row = await require_row(db, table, status_id, "Status")
     mirror = await _check_mode(db, table, values)
     _validate_status(kind, values, existing=row)
+    await _check_custom_rules(db, kind, values)
     _validate_overlay(values)
     if not mirror:
         await _check_visibility(db, kind, table, values, row)

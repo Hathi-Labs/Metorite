@@ -101,7 +101,10 @@ import {
   type VocabularyState,
 } from "../lib/settings";
 import type { SettingsSectionId } from "../lib/settingsSections";
+import type { FieldDef } from "../lib/fields";
+import { needOptions, orderedNeeds, type NeedOption } from "../lib/stageRules";
 import { useCrmStore } from "../lib/store";
+import { useFieldDefs, useStageRulesFlag } from "../lib/useCrmMode";
 import ConvertMappingCard from "./ConvertMappingCard";
 import FieldMapCard from "./FieldMapCard";
 import MarkLine from "./MarkLine";
@@ -1065,6 +1068,10 @@ function StageEditModal({
   const status = editing && editing !== NEW ? (statuses.find((s) => s.id === editing) ?? null) : null;
   const adding = editing === NEW && mode === "native";
   const open = adding || status !== null;
+  // CRX 9d (task 6150): the Needs picker, on `CRM_STAGE_RULES_ORGS`. The fields
+  // that the company made are read only while the dialog is open.
+  const rulesOn = useStageRulesFlag(mode === "native");
+  const { defs } = useFieldDefs(rulesOn && open ? (kind === "deal" ? "deals" : "leads") : null);
   return (
     <Modal
       open={open}
@@ -1091,6 +1098,7 @@ function StageEditModal({
           status={status}
           saving={saving}
           refused={refused}
+          rules={rulesOn ? { defs } : undefined}
           onSave={(body) => (status ? onSave(status.id, body) : Promise.resolve(false))}
           onAdd={onAdd}
           onRemove={() => status && onAskRemove(status.id)}
@@ -1223,6 +1231,61 @@ function RequiredFieldsField({
   );
 }
 
+/**
+ * "Needs" (CRX 9d, task 6150): the fields a record must carry to enter this
+ * stage, on `CRM_STAGE_RULES_ORGS`. The fixed fields of the kind come first,
+ * then the fields that the company made. A field that the stage holds and that
+ * is retired shows last, ticked, so an admin can clear it. The stored order is
+ * the order of the list, whatever the order of the clicks.
+ */
+export function NeedsField({
+  kind,
+  options,
+  value,
+  onChange,
+}: {
+  kind: StatusKind;
+  options: NeedOption[];
+  value: string[];
+  onChange: (fields: string[]) => void;
+}) {
+  const fixed = options.filter((option) => !option.own && !option.gone);
+  const own = options.filter((option) => option.own || option.gone);
+  const box = (option: NeedOption) => {
+    const on = value.includes(option.key);
+    return (
+      <label key={option.key} className="flex items-center gap-1.5 text-xs text-foreground">
+        <Checkbox
+          size="sm"
+          checked={on}
+          onChange={() =>
+            onChange(orderedNeeds(options, on ? value.filter((k) => k !== option.key) : [...value, option.key]))
+          }
+        />
+        {option.label}
+        {option.gone && <span className="text-muted-foreground">(retired)</span>}
+      </label>
+    );
+  };
+  return (
+    <fieldset className="space-y-2">
+      <legend className="text-xs font-medium text-foreground">Needs</legend>
+      <p className="text-xs text-muted-foreground">
+        {kind === "deal"
+          ? "A deal must have these before it can enter this stage."
+          : "A lead must have these before it can enter this status."}
+      </p>
+      <div className="flex flex-wrap gap-x-4 gap-y-1">{fixed.map(box)}</div>
+      {own.length > 0 && (
+        <div className="space-y-1">
+          <p className="text-xs text-muted-foreground">Fields your company added</p>
+          <div className="flex flex-wrap gap-x-4 gap-y-1">{own.map(box)}</div>
+        </div>
+      )}
+    </fieldset>
+  );
+}
+
 /** The error of the dialog: the client rule, or the refusal of the server. */
 export function FormError({ text }: { text: string | null }) {
   if (!text) return null;
@@ -1279,8 +1342,11 @@ const NEW_STAGE: Status = {
   hidden: false,
 };
 
-/** The create body of "Add stage": the name, the type, and what was set. */
-function newStageBody(kind: StatusKind, draft: Status): Record<string, unknown> {
+/**
+ * The create body of "Add stage": the name, the type, and what was set. With
+ * `rules` (CRX 9d), a lead status sends its needs too.
+ */
+function newStageBody(kind: StatusKind, draft: Status, rules = false): Record<string, unknown> {
   const body: Record<string, unknown> = {
     name: draft.name.trim(),
     type: draft.type,
@@ -1292,6 +1358,8 @@ function newStageBody(kind: StatusKind, draft: Status): Record<string, unknown> 
   if (kind === "deal") {
     if ((draft.required_fields ?? []).length > 0) body.required_fields = draft.required_fields;
     if (draft.max_dwell_days != null) body.max_dwell_days = draft.max_dwell_days;
+  } else if (rules && (draft.required_fields ?? []).length > 0) {
+    body.required_fields = draft.required_fields;
   }
   return body;
 }
@@ -1310,6 +1378,7 @@ export function NativeStageForm({
   onAdd,
   onRemove,
   onCancel,
+  rules,
 }: {
   kind: StatusKind;
   /** Null for "Add stage". */
@@ -1317,6 +1386,12 @@ export function NativeStageForm({
   saving: boolean;
   /** The dialog opens on a refusal (a refused delete). */
   refused?: boolean;
+  /**
+   * CRX 9d: on `CRM_STAGE_RULES_ORGS`, the Needs picker replaces the box list of
+   * the deal fields, for a deal stage and a lead status. `defs` are the fields
+   * that the company made, or null while they load. Absent: the form of before.
+   */
+  rules?: { defs: FieldDef[] | null };
   onSave: (body: Record<string, unknown>) => Promise<boolean>;
   onAdd: (body: Record<string, unknown>) => Promise<boolean>;
   /** Delete. The list confirms it, outside this dialog (CRM-U17a). */
@@ -1331,6 +1406,8 @@ export function NativeStageForm({
   const storeError = useCrmStore((state) => state.error);
   const id = useId();
   const pinned = CLAMPED_PROBABILITY[draft.type];
+  // CRX 9d: what the Needs picker offers, with each name the stage holds now.
+  const options = rules ? needOptions(kind, rules.defs, status?.required_fields ?? []) : null;
 
   async function save() {
     const message = validateStatusDraft(
@@ -1342,13 +1419,14 @@ export function NativeStageForm({
         required_fields: draft.required_fields,
         max_dwell_days: draft.max_dwell_days,
       },
-      kind
+      kind,
+      options ? options.map((option) => option.key) : undefined
     );
     setInvalid(message);
     setFailed(false);
     if (message) return;
     if (!status) {
-      if (await onAdd(newStageBody(kind, draft))) clearDraft();
+      if (await onAdd(newStageBody(kind, draft, Boolean(options)))) clearDraft();
       else setFailed(true);
       return;
     }
@@ -1453,11 +1531,21 @@ export function NativeStageForm({
               days={draft.max_dwell_days}
               onChange={(days) => setDraft({ ...draft, max_dwell_days: days })}
             />
-            <RequiredFieldsField
-              value={draft.required_fields ?? []}
-              onChange={(fields) => setDraft({ ...draft, required_fields: fields })}
-            />
+            {!options && (
+              <RequiredFieldsField
+                value={draft.required_fields ?? []}
+                onChange={(fields) => setDraft({ ...draft, required_fields: fields })}
+              />
+            )}
           </>
+        )}
+        {options && (
+          <NeedsField
+            kind={kind}
+            options={options}
+            value={draft.required_fields ?? []}
+            onChange={(fields) => setDraft({ ...draft, required_fields: fields })}
+          />
         )}
       </div>
       <FormError text={invalid ?? (failed ? (storeError ?? TRY_AGAIN) : null)} />

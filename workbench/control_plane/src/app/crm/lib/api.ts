@@ -933,6 +933,13 @@ export type CrmModeBody = {
    * time-in-stage card. Each other CRM leaves it out.
    */
   stage_time?: boolean;
+  /**
+   * CRX 9d (task 6150): true when `CRM_STAGE_RULES_ORGS` gives this Native org the
+   * rules of a stage on the screen: the Needs picker of a deal stage and a lead
+   * status, and the move dialog that asks for each missing value. Each other CRM
+   * leaves it out.
+   */
+  stage_rules?: boolean;
 };
 
 /**

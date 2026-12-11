@@ -28,9 +28,10 @@ export type Status = {
   /** The win chance in percent. Both kinds carry it since migration 288. */
   probability?: number | null;
   /**
-   * Deal statuses only (WS-26h) — the deal columns a deal must carry before it
-   * may ENTER this stage. The gateway always sends it (empty on a lead
-   * status), and it is optional here only for the R6 window in which a
+   * WS-26h — the fields a record must carry before it may ENTER this stage.
+   * CRX 9d (migration 733): a lead status has them too, and a name may be
+   * `custom.<key>`, for an org on `CRM_STAGE_RULES_ORGS` only. The gateway
+   * always sends it, and it is optional here only for the R6 window in which a
    * newer browser bundle meets an older gateway.
    */
   required_fields?: string[];

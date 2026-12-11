@@ -188,7 +188,8 @@ export type StatusDraft = {
  */
 export function validateStatusDraft(
   draft: StatusDraft,
-  kind: "deal" | "lead"
+  kind: "deal" | "lead",
+  needs?: readonly string[]
 ): string | null {
   if (!draft.name.trim()) return "A status needs a name.";
 
@@ -209,15 +210,18 @@ export function validateStatusDraft(
     );
   }
 
+  // CRX 9d: on `CRM_STAGE_RULES_ORGS`, `needs` is what the Needs picker offers,
+  // for a deal stage and a lead status. Off it, the list of the deal fields.
+  const allowed: readonly string[] = needs ?? REQUIREABLE_FIELDS;
+  if (needs && kind !== "deal") return unknownNeeds(draft, allowed);
+
   // The two checks below are for deal stages. A lead status has neither.
   if (kind !== "deal") return null;
 
   // WS-26h. Same division of labour as the clamp above: the gateway is the
   // boundary and re-checks every PATCH, and this is the sentence that explains
   // the 422 before it happens.
-  const unknown = (draft.required_fields ?? []).filter(
-    (field) => !(REQUIREABLE_FIELDS as readonly string[]).includes(field)
-  );
+  const unknown = (draft.required_fields ?? []).filter((field) => !allowed.includes(field));
   if (unknown.length > 0) {
     const names = unknown.map((field) => humanizeKey(field)).join(", ");
     return `${names} cannot be required on a stage.`;
@@ -235,6 +239,13 @@ export function validateStatusDraft(
     }
   }
   return null;
+}
+
+/** CRX 9d: the needs of a lead status that the picker does not offer, or null. */
+function unknownNeeds(draft: StatusDraft, allowed: readonly string[]): string | null {
+  const unknown = (draft.required_fields ?? []).filter((field) => !allowed.includes(field));
+  if (unknown.length === 0) return null;
+  return `${unknown.map((field) => humanizeKey(field)).join(", ")} cannot be required on a stage.`;
 }
 
 /** The lost-reason grid's one rule. */
