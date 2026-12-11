@@ -76,7 +76,7 @@ from gateway.routes.crm.core import (
     wire,
 )
 from gateway.routes.crm.fields import read_layout
-from gateway.routes.crm.records import _recompute_lead_name
+from gateway.routes.crm.records import _recompute_lead_name, refuse_nul
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
@@ -422,6 +422,7 @@ async def compare_records(
 ) -> CompareOut:
     """The two records, what moves, and what an admin should know first."""
     kind = ENTITIES[entity]
+    refuse_nul([("keep", keep), ("other", other)])
     async with _tenant_session() as db:
         await _gate(db)
         kept, gone = await _two(db, kind, keep, other, lock=False)
@@ -483,6 +484,8 @@ async def _move(db: Any, entity: Entity, kept: str, other: str) -> list[dict[str
         if ids:
             out.append({"t": table, "c": column, "ids": ids})
 
+    # CRX 6e (tags, `crm-tags`): its `tags.move(db, entity.slug, [other], kept)` goes
+    # here, and its ids go into `out`, so the Undo of a merge gives the tags back.
     for table, column in MOVES[entity.slug]:
         await run(table, column,
                   f"UPDATE {table} SET {column} = CAST(:kept AS uuid){_dirty(table)} "

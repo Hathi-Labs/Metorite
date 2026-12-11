@@ -157,6 +157,11 @@ _EXEMPT = {
     # the start, each batch and the Undo refuse a Mirror CRM too, and
     # `test_crm_imports_r8.py` proves it.
     "imports.py",
+    # CRX 6c (task 6130): the bulk edit. It writes the runs of the import, and
+    # records through `records.patch_record`, which holds the guard. The count,
+    # the start, each batch and the Undo refuse a Mirror CRM too, and
+    # `test_crm_bulk_edit_r8.py` proves it.
+    "bulk_edit.py",
     # CRX 6d (task 6114): the Recycle bin. The delete for good, and the daily
     # clean-up, write `crm_deleted_records` only, in each mode: they erase personal
     # data. The restore calls `refuse_in_mirror_mode` and `assert_writable` first,

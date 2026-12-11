@@ -9,7 +9,8 @@ and §14.2 FORGE-3.
 
 This module is the ONE writer of ``pm_agent_run_starts`` (migration
 ``705_pm_agent_run_starts.sql``, FORCE RLS). It writes the order in the
-state ``waiting``. FORGE-4 adds the Foreman's call that takes it.
+state ``waiting``. The call of the Foreman (FORGE-4a, ``routes/foreman_sync.py``)
+takes it and reports its job, through :func:`sync_orders` at the end.
 
 **One door (FORGE-3b).** The member start ``POST /tasks/{id}/agent-runs``
 (``agent_runs.start_agent_run``) is the one start path. When ``FORGE_ORGS``
@@ -20,7 +21,8 @@ module. A seat is a connection with a machine record (``forge_checks.is_seat``).
    connection while the flag holds the org.
 2. :func:`check_start` runs after the project check. A connection with no
    machine record (an editor sign-in, §11.4 ``when_open``) keeps the path of
-   before, and the start writes no order. For a seat: the archived project
+   before, and the start writes no order. FORGE-4a: so does a machine that
+   never reported a Foreman. For a seat: the archived project
    (409) and the person check (403 ``not_your_machine``). A CLI key
    (``agent``) on a start that writes no order is 422.
    :func:`free_stale_own_run` takes the stale own run over after the replay
@@ -33,7 +35,8 @@ module. A seat is a connection with a machine record (``forge_checks.is_seat``).
 is empty. It adds the flag 404 (a route dependency) and the 403
 ``member_only`` of a signed agent first. It has no write of its own. Its
 body is a :class:`SeatStartIn`, so a connection with no machine record gets
-the 403 of the person check there, and never a run with no order.
+the 403 of the person check there. A machine with no Foreman gets 409
+``no_foreman``. Neither one makes a run with no order.
 
 The rules:
 
@@ -54,13 +57,20 @@ The rules:
   task: only its run does, by the one open run of each task.
 * Each route takes its session from ``_tenant_session()``, so the tenant and
   the member are those of the session, never of the request (R5).
+
+**The claim with an order (FORGE-5, task 5958).** ``claim_task`` calls
+:func:`claim_with_order`, which reads an order and never writes it. The
+``needs_agent`` list of ``list_my_agent_runs`` adds :func:`one_starter_clause`.
+Fence: ``tests/unit/test_forge_claim_r8.py``.
 """
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
-from acb_auth import UserContext, get_current_user
+from acb_auth import UserContext, agent_oauth, get_current_user
+from acb_common import get_logger
 from acb_common.brand import branded
 from fastapi import Depends, HTTPException, Response
 from gateway.routes.projects import agent_runs
@@ -70,6 +80,7 @@ from gateway.routes.projects.agent_runs import (
     StartIn,
     _clean_body,
     _free,
+    _lock_run,
     _member,
     _parse_uuid,
     _refusal,
@@ -80,6 +91,7 @@ from gateway.routes.projects.core import (
     _tenant_session,
     assert_task_project_open,
     resolve_visibility,
+    resolve_visibility_for,
     router,
 )
 from gateway.routes.projects.filters import AGENT_RUN_OPEN_STATUSES
@@ -89,15 +101,19 @@ from gateway.routes.projects.forge_checks import (
     check_project,
     forge_allowed,
     is_seat,
+    member_sees_project,
 )
+from gateway.routes.projects.tasks import CLAIM_START_ORDER_REFUSED
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
+
+_log = get_logger("gateway.projects.agent_run_starts")
 
 #: The standard wish of a start with no text (§14.2 FORGE-3).
 DEFAULT_WISH = "Work on this task"
 #: The age of an order that has not run, after which a read says ``cancelled``.
 ORDER_TTL_HOURS = 24
-#: The states of the table (migration 705). This module writes ``waiting``.
+#: The states of the table (migration 705). No code writes ``cancelled``.
 START_STATES: tuple[str, ...] = (
     "waiting", "taken", "running", "stopping", "ended", "refused", "cancelled",
 )
@@ -114,6 +130,9 @@ STARTS_READ_MAX = 50
 
 MEMBER_ONLY = "member_only"
 MEMBER_ONLY_TEXT = "Only a person orders a start of an agent here."
+#: FORGE-4a. The 409 of ``POST /starts`` at an own machine with no Foreman.
+NO_FOREMAN = "no_foreman"
+NO_FOREMAN_TEXT = "No Foreman runs on this machine yet."
 #: The 422 of a CLI key on a start that writes no order.
 CLI_KEY_REFUSED = branded("Only a start at a seat of Metorite Forge names a CLI.")
 
@@ -150,6 +169,22 @@ _STATE_SQL = (
     "                          WHERE sr.id = s.run_id AND sr.task_id IS NOT NULL"
     f"                           AND sr.status IN ({_OPEN_RUN_STATES_SQL})))"
     " THEN 'cancelled' ELSE s.state END"
+)
+
+#: FORGE-5 (§4.6). The derived states of an order whose run a claim may take.
+CLAIM_STATES: tuple[str, ...] = ("taken", "running")
+#: FORGE-5 (§4.9). The derived states of an order that a Foreman holds. Such
+#: an order hides its run from the ``needs_agent`` list, so the answer
+#: watcher of task 1731 never starts it too. A ``waiting`` order is NOT here:
+#: no Foreman may exist to take it, and the watcher must still see the run.
+HIDE_STATES: tuple[str, ...] = ("taken", "running", "stopping")
+
+#: FORGE-5. The clause of ``list_my_agent_runs`` over the run ``r``: no order
+#: of the run is in a state of :data:`HIDE_STATES`. It reads the derived
+#: state (:data:`_STATE_SQL`), so a stale order hides nothing.
+ONE_STARTER_SQL = (
+    "NOT EXISTS (SELECT 1 FROM pm_agent_run_starts s WHERE s.run_id = r.id"
+    f" AND ({_STATE_SQL}) IN ({', '.join(repr(x) for x in HIDE_STATES)}))"
 )
 
 _COLUMNS_SQL = (
@@ -241,6 +276,8 @@ async def check_start(db: Any, user: UserContext, task: Any, payload: StartIn, *
 
     1. The archived project: 409 (``core.assert_task_project_open``).
     2. The person check: 403 ``not_your_machine`` (``forge_checks.check_person``).
+    3. FORGE-4a, for a :class:`SeatStartIn` only: 409 :data:`NO_FOREMAN` when
+       the machine never reported a Foreman. Nothing there takes an order.
 
     The stale own run is :func:`free_stale_own_run`, after the replay read.
     """
@@ -251,6 +288,8 @@ async def check_start(db: Any, user: UserContext, task: Any, payload: StartIn, *
         return False
     await assert_task_project_open(db, task)
     await check_person(db, _member(user), seat)
+    if isinstance(payload, SeatStartIn) and not await is_seat(db, seat):
+        raise _refusal(409, NO_FOREMAN, NO_FOREMAN_TEXT)
     return True
 
 
@@ -336,6 +375,78 @@ async def order_of_run(db: Any, run_id: str, *, on: bool) -> dict[str, Any] | No
     return start_out(row) if row is not None else None
 
 
+# ── The claim with a start order (FORGE-5) ──────────────────────────────────
+
+#: The fixed text of the 409. The edge shows its own text
+#: (``agent_edge.tools.CLAIM_TEXTS``), never this one.
+START_ORDER_REFUSED_TEXT = (
+    "This start order does not give this session the run. It is not yours,"
+    " not of this task, or it does not run now.")
+
+#: The run of one order. A plain read, before the lock of the run.
+_ORDER_RUN_SQL = "SELECT s.run_id FROM pm_agent_run_starts s WHERE s.id = CAST(:oid AS uuid)"
+
+#: The order again, after the lock of its run, with its derived state. FOR
+#: SHARE: the claim only reads the order, and a write of the order waits.
+_CLAIM_ORDER_SQL = (
+    "SELECT s.run_id, s.task_id, s.member_email, s.seat_connection_id,"
+    f" {_STATE_SQL} AS state"
+    " FROM pm_agent_run_starts s WHERE s.id = CAST(:oid AS uuid) FOR SHARE OF s"
+)
+
+
+def one_starter_clause(user: UserContext) -> str | None:
+    """FORGE-5 (§4.9). :data:`ONE_STARTER_SQL` while ``FORGE_ORGS`` holds the
+    org of the session, else ``None``, and the list is as before."""
+    if not forge_allowed(getattr(user, "organization_id", None)):
+        return None
+    return ONE_STARTER_SQL
+
+
+def _order_refused() -> HTTPException:
+    return HTTPException(status_code=409, detail={
+        "error": CLAIM_START_ORDER_REFUSED, "message": START_ORDER_REFUSED_TEXT})
+
+
+async def claim_with_order(db: Any, user: UserContext, task_id: str,
+                           order_id: str | None) -> None:
+    """FORGE-5 (§4.6). The part of ``claim_task`` that reads ``start_order``.
+
+    It does nothing with no order, for a person, with the runs flag off, and
+    while ``FORGE_ORGS`` does not hold the org. Else, in the tenant session
+    of the claim (FORCE RLS), and before the claim locks the task row:
+
+    1. It reads the run of the order, and locks that run.
+    2. It reads the order again with its derived state (:data:`_STATE_SQL`).
+    3. 409 ``start_order_refused`` unless the order is of the session member
+       (``_member``, never a body value), of *task_id*, and its derived state
+       is in :data:`CLAIM_STATES`. An unknown order, and an order of another
+       organization, are the same 409.
+    4. ``agent_runs.take_seat_run``: a run that still holds the stamp of its
+       seat takes the caller's connection and session. Any other run is left
+       to the gate of the claim.
+
+    It never writes the order. ``write_order`` writes it, and the Foreman
+    writes ``running`` (§4.3)."""
+    if (order_id is None or getattr(user, "agent", None) is None
+            or not agent_runs.agent_runs_enabled()
+            or not forge_allowed(getattr(user, "organization_id", None))):
+        return
+    oid = _parse_uuid(order_id, "Start order")
+    found = (await db.execute(text(_ORDER_RUN_SQL), {"oid": oid})).fetchone()
+    if found is None:
+        raise _order_refused()
+    run = await _lock_run(db, str(found.run_id))
+    order = (await db.execute(text(_CLAIM_ORDER_SQL), {"oid": oid})).fetchone()
+    if (order is None or str(order.run_id) != str(found.run_id)
+            or order.member_email != _member(user) or str(order.task_id) != task_id
+            or order.state not in CLAIM_STATES):
+        raise _order_refused()
+    if order.seat_connection_id is not None:
+        await agent_runs.take_seat_run(db, user, run,
+                                       seat=str(order.seat_connection_id))
+
+
 def with_start(result: dict[str, Any], order: dict[str, Any] | None, *,
                on: bool) -> dict[str, Any]:
     """*result* of the member start, with the key ``start`` when *on*. With
@@ -411,3 +522,320 @@ async def list_start_orders(
         await check_project(db, vis, task_id)
         rows = (await db.execute(text(_LIST_SQL), {"tid": task_id})).fetchall()
     return {"starts": [start_out(r) for r in rows]}
+
+
+# ── The call of the Foreman (FORGE-4a, task 5957) ───────────────────────────
+#
+# `routes/foreman_sync.py` calls :func:`sync_orders`, in one tenant session
+# and after the report committed. Each statement names the seat and the
+# member of the SIGNED connection, so a Foreman never reaches the order of
+# another seat, also not of its own member. Nothing here writes `pm_agent_runs`.
+
+#: The lease of a taken order, in seconds (§4.3).
+TAKE_LEASE_S = 120
+#: The most waiting orders that one sync looks at. Far above
+#: ``agent_oauth.FOREMAN_ORDERS_MAX``, so an order that fails a check does not
+#: hold the place of the next one.
+TAKE_READ_MAX = 256
+#: The states of a job in a report (§4.2).
+JOB_STATES: tuple[str, ...] = ("running", "stopping", "ended", "refused")
+#: The result words of an ended job. The CHECK of migration 705 lists them.
+JOB_RESULTS: tuple[str, ...] = ("done", "failed", "stopped", "limit", "signed_out", "lost")
+#: The words of a refused job: the codes of §5, and ``bad_order`` for an order
+#: that the Foreman could not read. They go in ``reason`` of the order.
+JOB_REFUSALS: tuple[str, ...] = (
+    "not_your_machine", "machine_not_for_project", "no_folder", "agent_missing",
+    "signed_out", "account", "room", "bad_order",
+)
+#: The statuses of a run whose job must stop: a person pressed Stop or gave
+#: the run back, or another agent took the task over. A ``completed`` run is
+#: not here, because its agent finished.
+STOP_RUN_STATUSES: tuple[str, ...] = ("stopping", "stopped", "abandoned", "released")
+
+#: The keys of the two orders of the wire (§4.2). An order holds no other key.
+#: Fence: ``tests/unit/test_foreman_wire.py``.
+START_KEYS: tuple[str, ...] = (
+    "start_id", "run_id", "task_id", "project_id", "agent", "folder", "kind")
+STOP_KEYS: tuple[str, ...] = ("start_id",)
+
+#: The order *s* is of the calling seat and of its member.
+_MINE_SQL = "s.seat_connection_id = CAST(:seat AS uuid) AND s.member_email = :me"
+
+_STOP_STATUSES_SQL = ", ".join(f"'{x}'" for x in STOP_RUN_STATUSES)
+
+#: An older job of the same task may still live at the seat. Its run is over,
+#: so the task was free for a new start. The new one waits while this report
+#: names the old job as live (``:live``, at any seat of the member, because a
+#: machine that signs in again gets a new one), or while the old order is under its
+#: lease. The stored ``running`` is no reason, because a job that nobody
+#: reports would hold its task for ever.
+_TASK_BUSY_SQL = (
+    "EXISTS (SELECT 1 FROM pm_agent_run_starts o WHERE o.task_id = s.task_id"
+    " AND o.organization_id = s.organization_id AND o.member_email = s.member_email"
+    " AND o.id <> s.id AND (o.id = ANY(CAST(:live AS uuid[]))"
+    "      OR (o.seat_connection_id = s.seat_connection_id AND o.state = 'taken' AND o.lease_until > now())))"
+)
+
+#: Why an order waits for the older job of its task (§4.3).
+WAIT_LINE = "line"
+
+#: The order *s* of the run *r* that a sync may take. The derived state must
+#: be ``waiting`` (:data:`_STATE_SQL`), so the run is open and the order is
+#: young. The run must still be the one that the start wrote: ``created``, on
+#: the seat, with no session and no act of an agent. An agent that claimed
+#: the run changes one of the four, so a watcher and a Foreman never both
+#: start one run. A seat holds ``box:runner`` alone, so it cannot claim.
+_TAKEABLE_SQL = (
+    f"{_MINE_SQL} AND s.state = 'waiting' AND {_STATE_SQL} = 'waiting'"
+    " AND r.task_id IS NOT NULL AND r.status = 'created'"
+    " AND r.connection_id = s.seat_connection_id"
+    " AND r.session_key IS NULL AND r.last_agent_activity_at IS NULL"
+)
+
+_CANDIDATES_SQL = (
+    f"SELECT s.id, s.task_id, s.agent, {_TASK_BUSY_SQL} AS busy FROM pm_agent_run_starts s"
+    " JOIN pm_agent_runs r ON r.id = s.run_id"
+    f" WHERE {_TAKEABLE_SQL}"
+    f" ORDER BY s.made_at, s.id LIMIT {TAKE_READ_MAX}"
+)
+
+#: The take (§4.5, lock 3). It tests the whole rule again and locks the order
+#: and its run. ``SKIP LOCKED``: a second sync, or a claim that is in flight,
+#: gives no row and no wait.
+_TAKE_SQL = (
+    "WITH pick AS ("
+    "SELECT s.id FROM pm_agent_run_starts s JOIN pm_agent_runs r ON r.id = s.run_id"
+    f" WHERE s.id = CAST(:sid AS uuid) AND {_TAKEABLE_SQL}"
+    f" AND NOT {_TASK_BUSY_SQL}"
+    " FOR NO KEY UPDATE OF s, r SKIP LOCKED)"
+    " UPDATE pm_agent_run_starts AS s SET state = 'taken', taken_at = now(),"
+    f" lease_until = now() + interval '{TAKE_LEASE_S} seconds',"
+    " taken_by_instance = :instance, agent = :agent, folder = :folder, reason = NULL"
+    " FROM pick WHERE s.id = pick.id"
+    " RETURNING s.id, s.run_id, s.task_id, s.kind"
+)
+
+#: Why an order still waits: a closed word for the card (§5). It writes only
+#: a change, and it waits for no lock.
+_WAIT_REASON_SQL = (
+    "WITH pick AS (SELECT s.id FROM pm_agent_run_starts s"
+    f" WHERE s.id = CAST(:sid AS uuid) AND {_MINE_SQL} AND s.state = 'waiting'"
+    "   AND s.reason IS DISTINCT FROM CAST(:why AS text)"
+    " FOR NO KEY UPDATE SKIP LOCKED)"
+    " UPDATE pm_agent_run_starts AS s SET reason = CAST(:why AS text)"
+    " FROM pick WHERE s.id = pick.id"
+)
+
+#: A lease that ended with no word (§4.5). ``taken_by_instance`` stays, so a
+#: late ``running`` of the seat still counts.
+_LEASE_END_SQL = (
+    "WITH pick AS (SELECT s.id FROM pm_agent_run_starts s"
+    f" WHERE {_MINE_SQL} AND s.state = 'taken' AND s.lease_until <= now()"
+    " FOR NO KEY UPDATE SKIP LOCKED)"
+    " UPDATE pm_agent_run_starts AS s SET state = 'waiting', lease_until = NULL"
+    " FROM pick WHERE s.id = pick.id"
+)
+
+#: The counts that the report knows replace the stored ones. A count that it
+#: does not know stays (§4.8: never zero).
+_JOB_FACTS_SQL = (
+    "subagents = s.subagents || CAST(:subagents AS jsonb),"
+    " commit_sha = COALESCE(CAST(:sha AS text), s.commit_sha)"
+)
+
+#: A live job. Any instance of the seat may report it, also after the lease
+#: put the order back or the age made it read ``cancelled``: a Foreman that
+#: restarted adopts its process. The seat and the journal are the lock (§4.5).
+#: An order that the seat never took does not move.
+_JOB_LIVE_SQL = (
+    "UPDATE pm_agent_run_starts AS s SET"
+    " state = CASE WHEN s.state = 'stopping' THEN s.state ELSE CAST(:to AS text) END,"
+    " running_at = COALESCE(s.running_at, now()), lease_until = NULL, reason = NULL,"
+    f" {_JOB_FACTS_SQL}"
+    f" WHERE s.id = CAST(:sid AS uuid) AND {_MINE_SQL}"
+    "   AND (s.state IN ('running', 'stopping')"
+    "        OR (s.state IN ('waiting', 'taken') AND s.taken_by_instance IS NOT NULL))"
+    " RETURNING s.id"
+)
+
+#: A job that ended. A Foreman that restarted reports it with a new instance,
+#: so the seat alone decides. The order must have been taken once.
+_JOB_ENDED_SQL = (
+    "UPDATE pm_agent_run_starts AS s SET state = 'ended', result = CAST(:result AS text),"
+    f" ended_at = now(), lease_until = NULL, reason = NULL, {_JOB_FACTS_SQL}"
+    f" WHERE s.id = CAST(:sid AS uuid) AND {_MINE_SQL}"
+    "   AND s.state IN ('waiting', 'taken', 'running', 'stopping')"
+    "   AND s.taken_by_instance IS NOT NULL"
+)
+
+#: The own check of the Foreman said no. Only the instance that took the order.
+_JOB_REFUSED_SQL = (
+    "UPDATE pm_agent_run_starts AS s SET state = 'refused', reason = CAST(:result AS text),"
+    " ended_at = now(), lease_until = NULL"
+    f" WHERE s.id = CAST(:sid AS uuid) AND {_MINE_SQL}"
+    "   AND s.state IN ('waiting', 'taken') AND s.taken_by_instance = :instance"
+)
+
+#: True when a live job that moved no order must stop. It reads the STORED
+#: state: an order that only reads ``cancelled`` by its age is no reason.
+#: It names the organization and the member and no seat, because a machine
+#: that signs in again gets a new connection, and its jobs live on.
+_JOB_STOP_SQL = (
+    "SELECT s.state IN ('stopping', 'cancelled')"
+    f" OR r.status IN ({_STOP_STATUSES_SQL}) AS stop"
+    " FROM pm_agent_run_starts s JOIN pm_agent_runs r ON r.id = s.run_id"
+    f" WHERE r.task_id IS NOT NULL AND s.id = CAST(:sid AS uuid)"
+    "   AND s.organization_id = CAST(:org AS uuid) AND s.member_email = :me"
+)
+
+#: A running order whose run must stop moves to ``stopping`` (§4.7).
+_MARK_STOPPING_SQL = (
+    "WITH pick AS ("
+    "SELECT s.id FROM pm_agent_run_starts s JOIN pm_agent_runs r ON r.id = s.run_id"
+    f" WHERE r.task_id IS NOT NULL AND {_MINE_SQL}"
+    f"   AND s.state = 'running' AND r.status IN ({_STOP_STATUSES_SQL})"
+    " FOR NO KEY UPDATE OF s SKIP LOCKED)"
+    " UPDATE pm_agent_run_starts AS s SET state = 'stopping'"
+    " FROM pick WHERE s.id = pick.id"
+)
+
+#: The orders that get a ``stop``: each stopping one, and a taken one under
+#: its lease whose run must stop. The stop goes down at each sync until the
+#: Foreman reports ``ended``, at any age of the order.
+_STOPS_SQL = (
+    "SELECT s.id FROM pm_agent_run_starts s JOIN pm_agent_runs r ON r.id = s.run_id"
+    f" WHERE r.task_id IS NOT NULL AND {_MINE_SQL}"
+    "   AND (s.state = 'stopping' OR (s.state = 'taken' AND s.lease_until > now()"
+    f"        AND r.status IN ({_STOP_STATUSES_SQL})))"
+    " ORDER BY s.made_at DESC, s.id"
+)
+
+
+def pick_agent(wanted: str | None, agents: Sequence[dict[str, Any]]) -> tuple[str | None, str]:
+    """``(the CLI of the start, "")``, or ``(None, why the order waits)``.
+
+    *agents* are the rows of the report. An order that names a CLI gets that
+    one, unless the machine does not have it or says that it is signed out.
+    An order that names none gets the first CLI that is signed in, else the
+    first that does not know. Only ``no`` refuses."""
+    if wanted is None:
+        first = next((a["agent"] for word in ("yes", "unknown") for a in agents
+                      if a["signed_in"] == word), None)
+        return first, "" if first else ("signed_out" if agents else "agent_missing")
+    state = next((a["signed_in"] for a in agents if a["agent"] == wanted), None)
+    if state is None:
+        return None, "agent_missing"
+    return (None, "signed_out") if state == "no" else (wanted, "")
+
+
+async def _apply_job(
+    db: Any, job: dict[str, Any], keys: dict[str, Any], *, org: str | None, instance: str,
+) -> bool | None:
+    """One job of the report. True when the machine must stop it, and ``None``
+    for a live job that fits no order.
+
+    A stop needs a positive reason: the run must stop
+    (:data:`STOP_RUN_STATUSES`), or the stored order is ``cancelled``. An
+    order that the member does not have is none. So one bad release, or a
+    machine that connects again, never ends every job (§4.10)."""
+    sid = {"sid": job["start_id"], **keys}
+    facts = {"subagents": job["subagents"], "sha": job["commit_sha"]}
+    if job["state"] == "ended":
+        await db.execute(text(_JOB_ENDED_SQL), {**sid, **facts, "result": job["result"]})
+        return False
+    if job["state"] == "refused":
+        await db.execute(text(_JOB_REFUSED_SQL), {
+            **sid, "result": job["result"], "instance": instance})
+        return False
+    moved = (await db.execute(text(_JOB_LIVE_SQL), {
+        **sid, **facts, "to": job["state"]})).fetchone()
+    if moved is not None:
+        return False
+    must = (await db.execute(text(_JOB_STOP_SQL), {
+        "sid": job["start_id"], "me": keys["me"], "org": org})).scalar()
+    return True if must else None
+
+
+async def _take_orders(
+    db: Any, keys: dict[str, Any], *, instance: str, room: int, live: Sequence[str],
+    agents: Sequence[dict[str, Any]], folders: Sequence[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Take at most *room* waiting orders of the seat, oldest first (§4.5).
+
+    Each one passes the project check of its member again (§5). The member of
+    the order is the member of the seat, so the person check holds by
+    :data:`_MINE_SQL`, and :func:`check_person` reads the record once more. An
+    order that fails stays ``waiting``, and the next one gets its turn."""
+    out: list[dict[str, Any]] = []
+    found = (await db.execute(text(_CANDIDATES_SQL), {**keys, "live": list(live)})
+             ).fetchall() if room > 0 else []
+    if not found:
+        return out
+    try:
+        await check_person(db, keys["me"], keys["seat"])
+    except HTTPException:
+        return out
+    # The reach of the member, not of the runner token, which sees no task.
+    vis = await resolve_visibility_for(db, keys["me"])
+    for row in found:
+        if len(out) >= room:
+            break
+        project = await member_sees_project(db, vis, str(row.task_id))
+        if project is None:
+            continue
+        agent, why = pick_agent(row.agent, agents)
+        folder = next((f["label"] for f in folders if f["project_id"] == project), None)
+        if row.busy or agent is None or folder is None:
+            await db.execute(text(_WAIT_REASON_SQL), {
+                **keys, "sid": str(row.id),
+                "why": WAIT_LINE if row.busy else why or "no_folder"})
+            continue
+        taken = (await db.execute(text(_TAKE_SQL), {
+            **keys, "sid": str(row.id), "live": list(live), "instance": instance, "agent": agent,
+            "folder": folder})).fetchone()
+        if taken is not None:
+            out.append({
+                "start_id": str(taken.id), "run_id": str(taken.run_id),
+                "task_id": str(taken.task_id), "project_id": project,
+                "agent": agent, "folder": folder, "kind": taken.kind})
+    return out
+
+
+async def sync_orders(
+    db: Any, *, organization_id: str | None, seat: str, me: str, instance: str,
+    agents: Sequence[dict[str, Any]], folders: Sequence[dict[str, Any]],
+    jobs: Sequence[dict[str, Any]],
+) -> dict[str, Any]:
+    """The order half of one call of the Foreman (§4.2, §4.5, §4.7).
+
+    *seat* and *me* are the signed connection and its member, never a body
+    value (R5). The steps: the jobs of the report in the order of their
+    ids, the stops, and then the leases and the takes. Only the jobs wait for
+    a locked order, so two syncs wait in one direction and never deadlock.
+    While ``FORGE_ORGS`` does not hold
+    *organization_id*, the last step does not run, so the answer carries
+    stops only. The stops take at most half of the answer while a start
+    waits, so neither one starves the other."""
+    keys = {"seat": seat, "me": me}
+    cap = agent_oauth.FOREMAN_ORDERS_MAX
+    jobs = sorted(jobs, key=lambda job: job["start_id"])
+    stops: list[str] = []
+    strays: list[str] = []
+    for job in jobs:
+        must = await _apply_job(db, job, keys, org=organization_id, instance=instance)
+        if must is not False:
+            (stops if must else strays).append(job["start_id"])
+    if strays:
+        _log.warning("forge.jobs_with_no_order", seat=seat, start_ids=strays)
+    await db.execute(text(_MARK_STOPPING_SQL), keys)
+    due = [str(r.id) for r in (await db.execute(text(_STOPS_SQL), keys)).fetchall()]
+    # A job that lives now goes first, so an old order never holds its place.
+    alive = {job["start_id"] for job in jobs if job["state"] in ("running", "stopping")}
+    stops = list(dict.fromkeys([*stops, *sorted(due, key=lambda sid: sid not in alive)]))
+    start: list[dict[str, Any]] = []
+    if forge_allowed(organization_id):
+        await db.execute(text(_LEASE_END_SQL), keys)
+        start = await _take_orders(
+            db, keys, instance=instance, room=cap - min(len(stops), cap // 2),
+            live=sorted(alive), agents=agents, folders=folders)
+    return {"start": start, "stop": [{"start_id": sid} for sid in stops[:cap - len(start)]]}

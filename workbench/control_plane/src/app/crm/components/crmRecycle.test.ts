@@ -10,7 +10,7 @@ import { createElement, type ComponentProps } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
-import { binLine, binTimeline, deleteCopy, type BinRow } from "../lib/recycle";
+import { binLine, binTimeline, deleteCopy, listBin, type BinRow } from "../lib/recycle";
 import { visibleSections } from "../lib/settingsSections";
 import { RecycleBinView } from "./RecycleBinCard";
 
@@ -111,5 +111,27 @@ describe("the card", () => {
     expect(back).toContain("Asha is back.");
     expect(back).toContain("The stage X is gone.");
     expect(html({ actionError: "Your CRM has this record already." })).toContain('role="alert"');
+  });
+});
+
+describe("an erase with the bin off", () => {
+  const answer = (status: number, detail: unknown) =>
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response(JSON.stringify({ detail }), { status }));
+
+  it("reads a bin with nothing left as empty, so the erased name leaves the screen", async () => {
+    for (const [status, detail] of [
+      [404, "Not Found"],
+      [409, { code: "mirror_mode_recycle", message: "x" }],
+    ] as const) {
+      answer(status, detail);
+      await expect(listBin("")).resolves.toMatchObject({ total: 0, can_restore: false, rows: [] });
+    }
+  });
+
+  it("keeps each other error", async () => {
+    for (const [status, detail] of [[403, "no"], [500, "no"], [409, { code: "other", message: "x" }]] as const) {
+      answer(status, detail);
+      await expect(listBin("")).rejects.toMatchObject({ status });
+    }
   });
 });

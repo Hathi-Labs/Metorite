@@ -4,10 +4,14 @@
  * The old versions of a live form (CRM-M10 WF-3c, task 6092). A version is one Update. The member picks one,
  * sees its page and what goes back, and presses "Go back to this". That fills the changes that are not
  * published, and the live page moves only at Update.
+ *
+ * With `changes` (task 5671), an admin also sees who made, published, paused or changed the form. It is the
+ * one Change history list. An Update is a version, so it is in the versions only.
  */
 
 import { useEffect, useState } from "react";
 
+import { ModeSwitch } from "@/components/ModeSwitch";
 import { StatusChip } from "@/components/StatusChip";
 import Button from "@/components/ui/Button";
 import ConfirmDialog from "@/components/ui/ConfirmDialog";
@@ -15,17 +19,20 @@ import Modal from "@/components/ui/Modal";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { accentForHue } from "@/lib/statusAccent";
 import { modelOf } from "../../lib/forms/editorState";
-import { versionModel, versionWords, whatChanges, whenWords, type FormVersion, type FormVersionFull } from "../../lib/forms/drafts";
+import { isVersion, versionModel, versionWords, whatChanges, whenWords, type FormVersion, type FormVersionFull } from "../../lib/forms/drafts";
 import { getFormsApi } from "../../lib/forms/formsApi";
 import { formsErrorMessage } from "../../lib/forms/formsErrors";
 import type { Form, FormsLists } from "../../lib/forms/types";
+import { ChangesOfOne } from "../ChangeHistory";
 import { ChangeList } from "./DraftBar";
 import FormPreview from "./FormPreview";
 
 export const NO_VERSIONS = "No older version yet. Each Update keeps one here, so you can go back.";
 export const REPLACES = "It replaces your changes that are not published.";
+export const CHANGES_NOTE = "Who made, published, paused or changed this form.";
+export const IN_VERSIONS = "Each Update is in Versions.";
 
-export default function HistoryPanel({ form, lists, unpublished, canGoBack, onClose, onRestore }: { form: Form; lists: FormsLists; /** Changes wait, or the member has edits. "Go back" replaces them, so it asks. */ unpublished: boolean; /** A live or a paused form. */ canGoBack: boolean; onClose: () => void; /** It throws a refusal. */ onRestore: (number: number) => Promise<void> }) {
+export default function HistoryPanel({ versions = true, changes = false, form, lists, unpublished, canGoBack, onClose, onRestore }: { /** The old versions. Off: a form that no Update can change yet. */ versions?: boolean; /** Who changed the form, for an admin. */ changes?: boolean; form: Form; lists: FormsLists; /** Changes wait, or the member has edits. "Go back" replaces them, so it asks. */ unpublished: boolean; /** A live or a paused form. */ canGoBack: boolean; onClose: () => void; /** It throws a refusal. */ onRestore: (number: number) => Promise<void> }) {
   const [all, setAll] = useState<FormVersion[] | null>(null);
   const [picked, setPicked] = useState<number | null>(null);
   const [one, setOne] = useState<FormVersionFull | null>(null);
@@ -36,7 +43,10 @@ export default function HistoryPanel({ form, lists, unpublished, canGoBack, onCl
   // Counts the tries of one version that did not load.
   const [again, setAgain] = useState(0);
 
+  const [side, setSide] = useState<"versions" | "changes">(versions ? "versions" : "changes");
+
   useEffect(() => {
+    if (!versions) return;
     let live = true;
     getFormsApi()
       .versions(form.id)
@@ -45,7 +55,7 @@ export default function HistoryPanel({ form, lists, unpublished, canGoBack, onCl
     return () => {
       live = false;
     };
-  }, [form.id, attempt]);
+  }, [form.id, attempt, versions]);
 
   useEffect(() => {
     if (picked === null) return;
@@ -83,11 +93,24 @@ export default function HistoryPanel({ form, lists, unpublished, canGoBack, onCl
   }
 
   const row = all?.find((v) => v.number === picked) ?? null;
-  const changes = one ? whatChanges(modelOf(form), versionModel(form, one.content), lists) : [];
+  const back = one ? whatChanges(modelOf(form), versionModel(form, one.content), lists) : [];
   return (
-    <Modal open onClose={onClose} title="History" description="The versions of this form that were live." icon="History" size="6xl" className="flex max-h-[90dvh] flex-col">
+    <Modal open onClose={onClose} title="History" description={!versions ? "Who changed this form." : changes ? "The versions of this form, and who changed it." : "The versions of this form that were live."} icon="History" size="6xl" className="flex max-h-[90dvh] flex-col">
       <div className="@container min-h-0 flex-1 overflow-y-auto p-4" data-forms-history="">
-        {error ? (
+        {versions && changes ? (
+          <div className="mb-3">
+            <ModeSwitch<"versions" | "changes">
+              modes={[
+                { id: "versions", icon: "History", label: "Versions" },
+                { id: "changes", icon: "Users", label: "Other changes" },
+              ]}
+              mode={side}
+              onPick={setSide}
+              label="What to show"
+            />
+          </div>
+        ) : null}
+        {error && side === "versions" ? (
           <div className="mb-3 flex flex-wrap items-center gap-3" role="alert">
             <p className="text-sm text-destructive">{error}</p>
             {!all || (picked !== null && !one) ? (
@@ -101,7 +124,19 @@ export default function HistoryPanel({ form, lists, unpublished, canGoBack, onCl
             ) : null}
           </div>
         ) : null}
-        {!all ? (
+        {side === "changes" ? (
+          <ChangesOfOne
+            of={{ area: "form", entity: form.id }}
+            version={`${form.version}:${form.status}:${form.pending_at ?? ""}`}
+            shown={{
+              title: versions ? "Other changes" : "Changes",
+              note: versions ? `${CHANGES_NOTE} ${IN_VERSIONS}` : CHANGES_NOTE,
+              empty: versions ? `No other change yet. ${IN_VERSIONS}` : "No change yet.",
+              screen: "Form editor",
+              hide: (r) => isVersion(r, all ?? []),
+            }}
+          />
+        ) : !all ? (
           error ? null : (
             <div className="space-y-2" role="status" aria-label="Loading the history">
               <Skeleton className="h-14 w-full" />
@@ -150,14 +185,14 @@ export default function HistoryPanel({ form, lists, unpublished, canGoBack, onCl
                         </Button>
                       ) : null}
                     </div>
-                    {row.live && changes.length === 0 ? (
+                    {row.live && back.length === 0 ? (
                       <p className="text-xs text-muted-foreground">This is the form that is live now.</p>
                     ) : (
                       <div className="space-y-1.5">
                         <p className="text-xs text-muted-foreground">
                           {canGoBack ? "What goes back. Visitors see nothing until you press Update." : "What is different from the form of now."}
                         </p>
-                        <ChangeList changes={changes} label="What goes back" />
+                        <ChangeList changes={back} label="What goes back" />
                       </div>
                     )}
                     {one.missing_pictures.length > 0 ? (

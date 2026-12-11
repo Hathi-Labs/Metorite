@@ -171,6 +171,7 @@ export default function FormEditor({
   drafts = false,
   kit = false,
   canUpdate = true,
+  changeLog = false,
   onHistory,
   onSaveDraft,
   onUpdate,
@@ -195,6 +196,8 @@ export default function FormEditor({
   onSaveDraft?: (keys: Partial<FormIn>, version: number, rebase?: string[]) => Promise<Form>;
   /** A CRM admin: Update, Discard and "Go back" show (WF-3c). */
   canUpdate?: boolean;
+  /** History also shows who changed the form (task 5671). For a CRM admin with `studio`. */
+  changeLog?: boolean;
   /** History opens. A message that is over the page goes away. */
   onHistory?: () => void;
   onUpdate?: (version: number) => Promise<Form>;
@@ -1255,7 +1258,7 @@ export default function FormEditor({
               Close
             </Button>
           ) : null}
-          {drafts && saved && saved.status !== "draft" ? (
+          {saved && ((drafts && saved.status !== "draft") || changeLog) ? (
             <Button variant="ghost" size="sm" icon="History" onClick={() => {
               onHistory?.();
               setHistory(true);
@@ -1471,7 +1474,7 @@ export default function FormEditor({
         onCancel={() => setAsking(null)}
       />
       {history && saved ? (
-        <HistoryPanel form={saved} lists={lists} unpublished={waiting} canGoBack={keeps && canUpdate} onClose={() => setHistory(false)} onRestore={goBack} />
+        <HistoryPanel versions={drafts && saved.status !== "draft"} changes={changeLog} form={saved} lists={lists} unpublished={waiting} canGoBack={keeps && canUpdate} onClose={() => setHistory(false)} onRestore={goBack} />
       ) : null}
       <ConfirmDialog
         open={asking === "move"}

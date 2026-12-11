@@ -28,6 +28,8 @@ _SWITCHES = frozenset({
     "crm_cutover_orgs",
     # WS-OPS OPM-1b: the list of the catalog product.
     "crm_products_orgs",
+    # CRX rung 6c: the list of the bulk edit.
+    "crm_bulk_edit_orgs",
     # CRX rung 6a: the list of the import of a file.
     "crm_import_orgs",
     # CRX rung 6d: the list of the Recycle bin.

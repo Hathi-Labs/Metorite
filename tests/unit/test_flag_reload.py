@@ -305,10 +305,12 @@ _READERS = {
     "CHAT_CONTINUE_ORGS": ("acb_common.chat_continue_flag", "continue_allowed"),
     "CHAT_GLOSSARY_ORGS": ("gateway.routes.notes.glossary", "chat_glossary_allowed"),
     "CHAT_GUIDANCE_ORGS": ("gateway.routes.agent_guidance", "chat_guidance_allowed"),
+    "CHAT_MOVE_ORGS": ("acb_common.chat_continue_flag", "move_allowed"),
     "CONNECT_GUIDE_ORGS": (
         "gateway.routes.integrations_connections", "connect_guide_allowed",
     ),
     "CORE_EVENTS_ORGS": ("gateway.core_events", "core_events_allowed"),
+    "CRM_BULK_EDIT_ORGS": ("gateway.routes.crm.flags", "bulk_edit_allowed"),
     "CRM_COHORTS_ORGS": ("gateway.routes.crm.flags", "cohorts_allowed"),
     "CRM_CORE_FILTER_WORDS_ORGS": ("gateway.routes.crm.flags", "core_filter_words_allowed"),
     "CRM_FORMS_ORGS": ("gateway.routes.crm.flags", "forms_allowed"),

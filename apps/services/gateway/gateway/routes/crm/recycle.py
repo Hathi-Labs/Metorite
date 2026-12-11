@@ -10,7 +10,7 @@ the access rule (403). Then ``flags.require_crm_recycle_bin`` gives 404 to an or
 An admin can list and erase while rows are there, also off the flag or in Mirror mode.
 
 **The write.** :func:`keep` copies a record, its timeline rows and its links into
-``crm_deleted_records`` (migration 718), in the transaction of its delete. So a delete
+``crm_deleted_records`` (migration 722), in the transaction of its delete. So a delete
 that rolls back leaves no row here. Off the flag it sends no SQL.
 
 Two paths of a delete call it: ``records.delete_record`` (the route, and the chat's
@@ -683,9 +683,13 @@ async def list_recycle_bin(
     user: UserContext = Depends(get_current_user),
 ) -> RecycleOut:
     """What was deleted in the last 30 days, the newest first."""
+    # ``records`` imports this module, so the import is here.
+    from gateway.routes.crm.records import refuse_nul
+
+    refuse_nul([("q", q)])
     where = f"organization_id = CAST(:org AS uuid) AND {_FRESH}"
     args: dict[str, Any] = {"org": _org()}
-    words = " ".join(q.replace("\x00", " ").split())
+    words = " ".join(q.split())
     if words:
         where += " AND strpos(lower(title), lower(:q)) > 0"
         args["q"] = words

@@ -323,7 +323,7 @@ export type FunnelBasis = "previous" | "start";
 /** The line under the picker that says what a no-source answer means. Null when the source counted. */
 export function noSourceNotice(report: FunnelReportV2): string | null {
   return report.source_values !== null && report.source_values.length === 0
-    ? "No lead has this source."
+    ? "No record has this source."
     : null;
 }
 

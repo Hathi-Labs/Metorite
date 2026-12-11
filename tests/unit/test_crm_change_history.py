@@ -139,6 +139,11 @@ LOGGED: dict[str, str] = {
 HISTORY: dict[str, str] = {
     "POST /crm/change-history/{change_id}/undo": "the Undo of one change",
     "POST /crm/imports/{import_id}/undo": "the Undo of one import, through the one above",
+    # CRX 6c (task 6130): the job of the import ends a bulk edit, and ``imports._finish``
+    # logs the one row. `test_crm_bulk_edit_r8.py` proves it.
+    "POST /crm/bulk/{run_id}/start": "a change of many records (company); one row at its end",
+    "POST /crm/bulk/{run_id}/stop": "a bulk edit that an admin ended (company); the same row",
+    "POST /crm/bulk/{run_id}/undo": "the Undo of one bulk edit, through the one above",
     # CRX 2b (task 6056): it runs that same Undo for the delete of one group.
     # `test_crm_value_groups_r8.py` proves the history row.
     "POST /crm/value-groups/{group_id}/restore": "the Undo of a value group delete (company)",
@@ -182,6 +187,8 @@ PENDING: dict[str, str] = {
 
 #: Write routes that CRM-M1 never logs, each with the reason.
 OUT: dict[str, str] = {
+    "POST /crm/bulk": "counts what a bulk edit would do; it changes no record",
+    "DELETE /crm/bulk/{run_id}": "the delete of that draft",
     "POST /crm/imports": "reads a file into a draft; it makes no record and changes no set-up value",
     "PATCH /crm/imports/{import_id}": "an edit of that draft",
     "DELETE /crm/imports/{import_id}": "the delete of that draft",

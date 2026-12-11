@@ -122,7 +122,8 @@ ROW_DAYS = 30
 RESUME_HOURS = 24
 
 _ADMIN = [Depends(flags.require_crm_import), require_permission(ADMIN_PERMISSION)]
-_NOUNS = {"leads": ("lead", "leads"), "contacts": ("person", "people"),
+_NOUNS = {"leads": ("lead", "leads"), "deals": ("deal", "deals"),
+          "contacts": ("person", "people"),
           "organizations": ("company", "companies")}
 
 
@@ -237,7 +238,7 @@ class ImportPatch(BaseModel):
 _RUN_COLUMNS = (
     "id, entity, file_name, file_sha, sheet, sheets, encoding, headers, mapping, "
     "date_order, number_style, on_match, state, total, done, counts, created_by, created_at, "
-    "started_at, finished_at, change_id, "
+    "started_at, finished_at, change_id, kind, "
     f"(state = 'running' AND beat_at < now() - interval '{STALE_SECONDS} seconds') AS paused, "
     f"(state = 'done' AND finished_at > now() - interval '{ROW_DAYS} days') AS fresh"
 )
@@ -247,7 +248,7 @@ _RUN_SQL = (
 )
 _LIST_SQL = (
     f"SELECT {_RUN_COLUMNS} FROM crm_import_runs WHERE organization_id = CAST(:org AS uuid) "
-    "ORDER BY created_at DESC, id LIMIT 20"
+    "AND kind = 'file' ORDER BY created_at DESC, id LIMIT 20"
 )
 _INSERT_RUN_SQL = (
     "INSERT INTO crm_import_runs (organization_id, id, entity, file_name, file_sha, sheet, "
@@ -311,7 +312,8 @@ _STUCK_SQL = (
 _LOST_SQL = (
     "SELECT id FROM crm_import_runs WHERE organization_id = CAST(:org AS uuid) "
     f"AND state = 'running' AND beat_at < now() - interval '{STALE_SECONDS} seconds' "
-    f"AND beat_at > now() - interval '{RESUME_HOURS} hours'"
+    f"AND beat_at > now() - interval '{RESUME_HOURS} hours' "
+    "AND kind = ANY(CAST(:kinds AS text[]))"
 )
 #: One import of a company at a time, so each one sees what the other one made.
 _TURN_SQL = "SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"
@@ -321,8 +323,21 @@ _BEFORE_SQL = (
 )
 
 
-async def _run(db: Any, run_id: str, *, lock: bool = False) -> Any:
-    """One import, or 404. ``lock=True`` reads it FOR UPDATE."""
+#: The two kinds of a run (``crm_import_runs.kind``). Both write in batches, with
+#: the same job, the same turn and the same Undo.
+FILE = "file"
+BULK = "bulk"
+
+
+def _kinds(org: str | None) -> list[str]:
+    """The kinds of run that *org* may write now, each behind its own flag."""
+    return [kind for kind, on in ((FILE, flags.import_allowed(org)),
+                                  (BULK, flags.bulk_edit_allowed(org))) if on]
+
+
+async def _run(db: Any, run_id: str, *, lock: bool = False, kind: str | None = FILE) -> Any:
+    """One run, or 404. ``lock=True`` reads it FOR UPDATE. ``kind=None`` reads a
+    run of any kind: a route names its own kind, so it never opens the other."""
     try:
         uuid.UUID(str(run_id))
     except ValueError:
@@ -330,7 +345,7 @@ async def _run(db: Any, run_id: str, *, lock: bool = False) -> Any:
     row = (await db.execute(
         text(_RUN_SQL + (" FOR UPDATE" if lock else "")), {"org": _org(), "id": run_id},
     )).first()
-    if row is None:
+    if row is None or (kind is not None and row.kind != kind):
         raise _refuse(404, "no_import", "There is no such import.")
     return row
 
@@ -683,8 +698,8 @@ async def write_batch(org: str, run_id: str) -> bool:
     """Write the next :data:`BATCH` rows of an import, in one transaction. True
     while rows are left. False when the import ended, or stopped."""
     async with _tenant_session(org) as db:
-        run = await _run(db, run_id, lock=True)
-        if run.state != "running" or not flags.import_allowed(org):
+        run = await _run(db, run_id, lock=True, kind=None)
+        if run.state != "running" or run.kind not in _kinds(org):
             return False
         if await is_mirror_mode(db, org, lock=True):
             # The job asks each minute. One line says it, and not one a minute.
@@ -699,6 +714,13 @@ async def write_batch(org: str, run_id: str) -> bool:
         if not found:
             await _finish(db, run)
             return False
+        if run.kind == BULK:
+            from gateway.routes.crm import bulk_edit
+
+            saved = await bulk_edit.write_rows(db, run, found)
+            await db.execute(text(_SAVE_ROWS_SQL), {**args, "rows": json.dumps(saved)})
+            await db.execute(text(_BEAT_SQL), {**args, "n": len(found)})
+            return True
         ctx = await _context(db, run)
         rows = [ip.plan_row(r.n, from_jsonb(r.cells) or [], ctx) for r in found]
         entity = ENTITIES[run.entity]
@@ -706,7 +728,7 @@ async def write_batch(org: str, run_id: str) -> bool:
         b = _Batch(run=run, ctx=ctx, entity=entity, index=await _index(db, run.entity, rows),
                    companies=await _companies(db, (r.company for r in rows)),
                    status_id=str(status.id) if status is not None else None)
-        saved: list[dict[str, Any]] = []
+        saved = []
         for row in rows:
             b.writes = []
             known = dict(b.companies)
@@ -741,13 +763,18 @@ def _number(count: int, entity: str) -> str:
 async def _finish(db: Any, run: Any) -> None:
     """The end of an import: its counts, and its row of the Change history."""
     counts = await _counts(db, run)
-    parts = [f"{_number(counts['made'], run.entity)} added"]
-    if counts["changed"]:
-        parts.append(f"{counts['changed']:,} updated")
+    if run.kind == BULK:
+        area, what = "bulk_edit", (
+            f"Bulk edit of {_number(counts['changed'], run.entity)}: {run.file_name}")
+    else:
+        parts = [f"{_number(counts['made'], run.entity)} added"]
+        if counts["changed"]:
+            parts.append(f"{counts['changed']:,} updated")
+        area, what = AREA, f"Import of {quoted(run.file_name)}: {', '.join(parts)}"
     change = await log_change(
         # The admin who started it. A batch runs with no request.
         db, SimpleNamespace(email=run.created_by),
-        Change(AREA, change_log.CREATE, f"Import of {quoted(run.file_name)}: {', '.join(parts)}",
+        Change(area, change_log.CREATE, what,
                change_log.COMPANY, str(run.id), after={"entity": run.entity, **counts},
                reversible=bool(counts["made"] or counts["changed"])))
     args = {"org": _org(), "id": str(run.id)}
@@ -779,7 +806,7 @@ async def clean_up(org: str) -> None:
     async with _tenant_session(org) as db:
         stuck = (await db.execute(text(_STUCK_SQL), {"org": org})).fetchall()
         for r in stuck:
-            run = await _run(db, str(r.id), lock=True)
+            run = await _run(db, str(r.id), lock=True, kind=None)
             if run.state == "running":
                 await _finish(db, run)
         for sql in _SWEEP_SQL:
@@ -789,7 +816,7 @@ async def clean_up(org: str) -> None:
 async def resume_lost(org: str) -> int:
     """Go on with each run of *org* whose writer is gone, as after a restart."""
     async with _tenant_session(org) as db:
-        lost = [str(r.id) for r in (await db.execute(text(_LOST_SQL), {"org": org}))]
+        lost = [str(r.id) for r in (await db.execute(text(_LOST_SQL), {"org": org, "kinds": _kinds(org)}))]
     for run_id in lost:
         _spawn(org, run_id)
     return len(lost)
@@ -938,15 +965,18 @@ async def _take_out(db: Any, made: Mapping[tuple[str, str], str]) -> tuple[int, 
     return out, kept
 
 
-@change_log.undoes(AREA)
+@change_log.undoes(AREA, "bulk_edit")
 async def _undo_import(db: Any, user: Any, logged: Logged) -> None:
-    """Take an import back. See the module doc."""
-    run = await _run(db, str(logged.entity_id or ""), lock=True)
+    """Take an import or a bulk edit back. See the module doc."""
+    run = await _run(db, str(logged.entity_id or ""), lock=True, kind=None)
     if run.state != "done":
         raise change_log.changed_since()
     if not run.fresh:
-        raise _refuse(409, "too_old", f"An import can be taken back for {ROW_DAYS} days.")
-    await refuse_in_mirror_mode(db, "mirror_mode_import", _MIRROR)
+        raise _refuse(409, "too_old", f"{'A bulk edit' if run.kind == BULK else 'An import'} "
+                                      f"can be taken back for {ROW_DAYS} days.")
+    await refuse_in_mirror_mode(
+        db, "mirror_mode_import",
+        _MIRROR if run.kind == FILE else "Your CRM shows a copy of Zoho. Change the records there.")
     # In turn with the imports, before any record lock. The two would else wait
     # for each other, and a batch would name a good row as bad.
     await db.execute(text(_TURN_SQL), {"key": f"crm:import:{_org()}"})
@@ -962,10 +992,20 @@ async def _undo_import(db: Any, user: Any, logged: Logged) -> None:
     counts = {**(from_jsonb(run.counts) or {}), "out": out, "back": back,
               "kept": kept + kept_values}
     said = f"{out:,} taken out" + (f", {back:,} put back" if back else "")
+    what = f"the import of {quoted(run.file_name)}"
+    if run.kind == BULK:
+        said, what = f"{back:,} put back", f"the bulk edit {quoted(run.file_name)}"
+        # A record that somebody deleted since is named too, and never left out in silence.
+        ids = sorted({w["id"] for w in writes})
+        counts["gone"] = len(ids) - int((await db.execute(text(
+            f"SELECT count(*) FROM {ENTITIES[run.entity].table} "
+            "WHERE id = ANY(CAST(:ids AS uuid[]))"), {"ids": ids})).scalar() or 0)
     if counts["kept"]:
         said += f", {counts['kept']:,} kept because they changed since"
+    if counts.get("gone"):
+        said += f", {counts['gone']:,} gone since"
     await log_change(db, user, Change(
-        AREA, change_log.DELETE, f"Undo of the import of {quoted(run.file_name)}: {said}",
+        logged.area, change_log.DELETE, f"Undo of {what}: {said}",
         change_log.COMPANY, str(run.id), before={"entity": run.entity, **counts}),
         undoes=logged.id)
     await db.execute(text(

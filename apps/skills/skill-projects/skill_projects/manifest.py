@@ -365,6 +365,8 @@ SENDS: dict[tuple[str, str], dict[str, str | tuple[str, ...]]] = {
         "connection_id": "start_agent",
         "body": "start_agent.instruction",
         "idempotency_key": "start_agent",
+        # FORGE-9c: the chat states a new run (§11.5 C7).
+        "new_run": "start_agent",
     },
     # ── Questions for me (WS-55 EA-18d, spec §12.8) ──────────────────────
     ("GET", "/projects/agent-questions"): {
@@ -1230,6 +1232,10 @@ FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
         "skip_reason": (  # EOS-7
             "Why an agent session skips a higher ready slice of the plan. The "
             "chat has no claim tool, and no screen sends it."
+        ),
+        "start_order": (  # FORGE-5
+            "The id of the start order that a Foreman worker sends when it takes "
+            "a run. The chat has no claim tool, and no screen sends it."
         ),
     },
     # SW-7b. `start_agent` sends the other fields, but `external_link` (G23).

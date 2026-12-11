@@ -4206,7 +4206,7 @@ async def hold_deal_place(db: Any, pipeline_id: Any, status_id: Any) -> bool:
     the place of the DEFAULT pipeline, because that board shows it.
 
     It returns False when that pipeline does not list the stage. The caller
-    then refuses, or picks another stage. The removal of a stage locks the
+    then decides: a pipeline that lists no stage takes any of them. The removal of a stage locks the
     stage row ``FOR UPDATE`` first. So the removal waits for this transaction
     and counts its deal, or this call waits and reads no membership.
 

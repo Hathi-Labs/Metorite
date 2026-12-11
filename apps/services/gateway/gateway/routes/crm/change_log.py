@@ -149,13 +149,16 @@ AREAS: dict[str, str] = {
     # CRX 6b (task 6131): a merge of two records. ``entity_id`` is the id of the row
     # in the Recycle bin. Its Undo gives both records back.
     "merge": "Merge",
+    # CRX 6c (task 6130): one change of many records. ``entity_id`` is the id of
+    # the run. Its Undo puts the old values back.
+    "bulk_edit": "Bulk edit",
 }
 
 #: The areas whose routes need ``admin:access:manage``. Their Undo needs it too.
 ADMIN_AREAS: frozenset[str] = frozenset({
     "access", "setup", "record_names", "deal_stage", "lead_status",
     "lost_reason", "pipeline", "pipeline_stage", "mapping_suggestion", "analysis",
-    "module", "value_group", "import", "merge",
+    "module", "value_group", "import", "merge", "bulk_edit",
 })
 
 #: The longest summary. The CHECK of migration 341 holds the same number.

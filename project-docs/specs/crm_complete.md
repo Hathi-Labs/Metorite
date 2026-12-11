@@ -693,7 +693,7 @@ recorded says so in words. No slice needs a migration. A slice that finds that i
 - **A member can then:** ask "which of our lost deals stayed over 30 days in Proposal?", and the chat writes a script that answers it.
 - **Before:** 34 CRM reads were on the sandbox door (`sandbox=True` in `app_manifests/crm.py`, SBX-2 and SBX-2b-1). The funnel of 4c, the lead pipelines, the journey routes of 5a and the aggregate route were not. The list is pinned by hand (`agent_sandbox.md` §12.2).
 - **Change:** six rows join the list: the funnel, the list of one drop, the lead pipelines, the two journeys and the aggregate. So 40 CRM reads are on it. The journey rows and the list of a drop go from class X to A. The `off_door` reasons of the MCP door stay: MCP-P2a owns them.
-- **The aggregate writes nothing for a script:** for a person, a text filter keeps its spellings as a fact of the org. A door call skips that, and it takes no long read.
+- **The aggregate writes no row for a script:** for a person, a text filter keeps its spellings as a fact of the org. A door call skips that, and it takes no long read.
 - **Dark:** each read keeps its own flag. An org off `CRM_FUNNEL_ORGS` or `CRM_JOURNEY_STRIP_ORGS` gets 404 at the door too.
 - **Must not:** open a write, a setup read or a mail body. Each read keeps the access rule of the member who asks.
 - **Fences:** `test_crm_door_reads_r8.py` (R8), the pinned list of SBX-2 (`test_sandbox_routes_coverage.py`), and `test_crm_ui_actions.py`.
@@ -805,27 +805,37 @@ import (`studio/csv_import.py`) and the CRM import both use them. MIR-3 extends 
   - **R5. One lock order:** the turn lock of the imports, then the two records in the order of their ids. A merge of a record that changed on the way gets 409.
   - **R6. A copy in Zoho** follows the rule of the delete, and the screen says so. A value of an added app does not move, and the screen says that too.
   - **R7. An erase of the kept record** takes its old values out of the bin row of the merge.
-- **Migration:** `720_crm_merges.sql`, one nullable column on `crm_deleted_records`.
+- **Migration:** `723_crm_merges.sql`, one nullable column on `crm_deleted_records`.
 - **Fences:** `tests/unit/test_crm_merge_r8.py`, `crmMerge.test.ts`.
 - **Not built:** a merge of deals. "These are not the same", which hides a pair for good. The chat has no tool (class X).
 - **Acceptance (R8):** no timeline row is lost. The funnel counts the pair once. Undo gives both records back with their own rows. A record of another org gives 404. A Mirror org gives 409.
 - **Flag:** `CRM_MERGE_ORGS`. **Files:** a new `routes/crm/merge.py`, `RecordSheet.tsx`. **After:** 6a and 6d.
 - **Owner questions:** who may merge? Safe default, as built: a CRM admin only. May an admin hide a pair that is not the same, for good? It needs one small table.
 
-### 6c. Bulk edit and bulk assign. HIGH
+### 6c. Bulk edit and bulk assign. Task 6130. HIGH, migration. BUILT 2026-12-11 (branch `crm-bulk`, awaiting merge)
 - **Why:** An admin moves 200 leads of a person who left, one at a time.
-- **A member can then:** select rows of a list, change the owner or one field, and undo it.
-- **What exists:** no route changes records in bulk (§6 3a). The list has no checkbox (`RecordList.tsx`). `records.patch_record` is the one write, with its stage rules.
-- **Change:** a checkbox column, and "Select all N of this filter". One `POST /crm/{entity}/bulk` takes ids or the filter, one field and one value. It runs `patch_record` for each record, in batches of 200, with the run table of 6a (`kind = 'bulk'`). A stage change is not in this slice, because it moves the funnel.
-- **Acceptance:** 1,000 records in under a minute. A record that the member may not write is counted, not skipped in silence. One Undo row in the Change history. A record that changed since keeps its new value.
-- **Migration:** expand only (`kind` on `crm_import_runs`). **Flag:** `CRM_BULK_EDIT_ORGS`. **Files:** `imports.py`, `RecordList.tsx`, `page.tsx`.
-- **Owner question:** may each member edit in bulk? Safe default: a CRM admin only, at most 1,000 records.
+- **A CRM admin can then:** tick rows of a list, or "Select all 214 leads of this filter". Then change the owner or one field, see how many will change, run it, and undo it.
+- **What existed:** no route changed records in bulk. The list had no checkbox. `records.patch_record` is the one write, with its rules.
+- **Change:** a checkbox column and a bar in `RecordList.tsx`, and one dialog (`BulkEdit.tsx`). `POST /crm/bulk?entity=` takes ids, or the query string of the list. `routes/crm/bulk_edit.py` owns the freeze, the count and the write of one record.
+- **Rules.**
+  - **R1. One mechanism with 6a.** A bulk edit is a row of `crm_import_runs` with `kind = 'bulk'`. The batches of 200, the job, the turn with an import and the Undo are the ones of the import.
+  - **R2. The ids freeze at the count.** The filter goes through `records.list_query`, the one list builder. So the count is the list, and the run is the count. A record that enters the filter later does not change.
+  - **R3. One write path.** Each record goes through `records.patch_record`. A stage, a status, a pipeline, a name, an email and a phone are no field here.
+  - **R4. No silent skip.** The check counts the records that will change, that hold the value, and that are gone. The end names each record that a rule refused.
+  - **R5. Quiet.** Nobody gets a message, and no automation starts. The dialog says so.
+  - **R6. One Undo.** It keeps a value that somebody changed since, and it counts that record. It works for 30 days.
+- **Limits:** 10,000 records for a filter, and 1,000 ticked rows. One value is necessary: a bulk edit clears no field.
+- **Measured:** 1,000 records in 4.3 seconds, and the Undo in 1.7 seconds (a scratch database).
+- **Migration:** `719_crm_bulk_edit.sql`, expand only (`kind`, and `deals` in the CHECK of `entity`). **Flag:** `CRM_BULK_EDIT_ORGS` (default OFF). With it off, each path is 404 and no list shows a checkbox. A Mirror org gets 409.
+- **Fence:** `tests/unit/test_crm_bulk_edit_r8.py`, `crmBulk.test.ts`.
+- **Owner question:** may each member edit in bulk? Built with the safe default: a CRM admin only. The cap follows 6a.
+- **Not built:** a bulk edit of the company of a deal or a person, a bulk clear, a bulk stage move, and the bulk edit of a module of the company.
 
 ### 6d. Recycle bin. Task 6114. HIGH, migration. BUILT 2026-12-11 (branch `crm-recycle`, awaiting merge)
 - **Why:** A delete was final. Its activities and links went with it (`records.delete_record`).
 - **A member can then:** delete a record on its page, and press Undo. **A CRM admin can then:** open Recycle bin in CRM settings, and put a record back within 30 days.
 - **What existed:** a hard delete that counts what it took. The Undo of the Change history covers settings, and no record. `crm_zoho_tombstones` is for the sync, and it holds no values.
-- **Change:** `crm_deleted_records` (migration 718) holds the record, its timeline and its links as JSON, with who and when. `delete_record` writes it in the same transaction. A restore inserts the rows again with their ids. The code is `routes/crm/recycle.py`.
+- **Change:** `crm_deleted_records` (migration 722) holds the record, its timeline and its links as JSON, with who and when. `delete_record` writes it in the same transaction. A restore inserts the rows again with their ids. The code is `routes/crm/recycle.py`.
 - **Rules.**
   - **R1. One transaction.** The copy is in the transaction of the delete. With the flag off, a delete runs no new SQL.
   - **R2. The same again.** The database copies each value (`to_jsonb`) and puts it back (`jsonb_populate_record`). So an amount or a time is exact. A column that came later takes its default, and one that went is ignored.

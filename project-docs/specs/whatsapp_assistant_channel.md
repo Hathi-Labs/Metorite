@@ -795,8 +795,10 @@ uv run pytest tests/unit/test_team_channel_*.py tests/unit/test_integration_acce
 uv run ruff check apps/services/gateway/gateway/team_channels apps/services/gateway/gateway/routes/admin/team_channel_policy.py apps/services/gateway/gateway/routes/admin/_common.py tests/unit/test_team_channel_*.py
 uv run pytest tests/unit/test_team_channel_read_scope_r8.py tests/unit/test_crm_access.py tests/unit/test_crm_access_r8.py -q   # CH-TEAM-1b, after dev_db.sh
 uv run ruff check packages/acb_skills/acb_skills/team_channel.py packages/acb_skills/acb_skills/crm_tools.py apps/skills/skill-projects/skill_projects/reads.py apps/services/gateway/gateway/routes/crm/access.py
-uv run pytest tests/unit/test_team_channel_email_adapter_r8.py tests/unit/test_workflow_channel_post.py tests/unit/test_team_channel_*.py tests/unit/test_workflows_tool_contract.py -q   # CH-TEAM-2, after dev_db.sh
-uv run ruff check apps/services/gateway/gateway/team_channels apps/services/gateway/gateway/routes/workflows
+uv run pytest tests/unit/test_team_channel_email_adapter_r8.py tests/unit/test_team_channel_*.py tests/unit/test_crm_thank_you_send.py tests/unit/test_crm_thank_you_send_r8.py -q   # CH-TEAM-2a, after dev_db.sh
+uv run ruff check apps/services/gateway/gateway/team_channels apps/services/gateway/gateway/routes/email/transport/send.py tests/unit/test_team_channel_*.py   # CH-TEAM-2a
+uv run pytest tests/unit/test_workflow_channel_post.py tests/unit/test_team_channel_*.py tests/unit/test_workflows_tool_contract.py -q   # CH-TEAM-2b, after dev_db.sh
+uv run ruff check apps/services/gateway/gateway/team_channels apps/services/gateway/gateway/routes/workflows   # CH-TEAM-2b
 node .claude/hooks/ste-lint.mjs project-docs/specs/whatsapp_assistant_channel.md
 cd workbench/control_plane && npx tsc --noEmit && npx vitest run   # the My Profile section
 ```
@@ -2683,6 +2685,8 @@ The gate imports the read inside the function, as it imports `rules_name_group`.
 
 #### CH-TEAM-2a. The email adapter at the seam (task 6007)
 
+**Status.** BUILT on branch `ch-team-2a` (2026-12-10). It stays dark. Nothing registers the adapter at startup, and CH-TEAM-2b adds that step.
+
 **Gate.** AGENT-SAFE. **HIGH tier**: a send, identity and privacy. No migration. A fake provider only. No live send.
 
 **Build.**
@@ -2690,7 +2694,12 @@ The gate imports the read inside the function, as it imports `rules_name_group`.
 - A sibling of `send_plain_as_owner` in `routes/email/transport/send.py` sends one plain mail to a list of addresses. It keeps each rule of its sibling: the owner session, no Cc, no attachment, no signature and no HTML. It does not try a send again after the send call starts (B8).
 - The sender is the reader. The mail goes from the reader's own private mailbox. The adapter refuses when the reader has no connected private mailbox, or more than one. Default, the owner may change it.
 - The addresses are the member addresses of the email channel, read at send time. `channel_audience` maps each one to an active member, and an outsider pauses the channel (CH-TEAM-1a).
-- `ChannelAdapter.deliver_checked` gets the sender as a third argument. `send_to_channel` passes `run.reader`. The registry keeps one path out, through the send check.
+- `ChannelAdapter.deliver_checked(channel, message, sender, *, db)` gets the sender and the caller's session. `send_to_channel` passes `run.reader` and its own session. The adapter opens no second session (R5). The registry keeps one path out, through the send check.
+- Before the send, the adapter refuses with a typed `ChannelSendRefused(code)`. `send_to_channel` turns it into `SendResult(False, code)`. Any other exception goes up unchanged (B8).
+- The codes are `flag_off`, `wrong_channel`, `no_sender`, `no_channel`, `paused`, `audience_changed`, `no_audience`, `reader_not_in_org`, `no_mailbox`, `many_mailboxes` and `send_not_started:<code>`.
+- `partial_refused:<n>` means that the server refused n addresses and took the others. The mail has left, so the adapter does not send again.
+- The mailbox read names the bound org. `email_accounts` has no RLS on a migrated database, so this clause is the only tenant guard of the read.
+- Just before the send, the adapter reads the audience again. It refuses when the channel is paused or when `participants_version` changed. It also checks again that the reader is an active member of the org.
 - The subject is the title of the channel. The body is the checked message.
 - The email adapter registers for the kind `email`. It sends only while `TEAM_CHANNELS_ORGS` holds the org.
 
@@ -2700,8 +2709,12 @@ The gate imports the read inside the function, as it imports `rules_name_group`.
 2. DW2 as amended. A ref outside the policy of the channel comes out of the mail.
 3. An org that `TEAM_CHANNELS_ORGS` does not hold sends nothing, and the fake records no call.
 4. A reader who is not an active member sends nothing.
+5. A reader with no private mailbox, or with two, sends nothing. A shared mailbox is never used, also with `EMAIL_SHARED_MAILBOX` on.
+6. A mailbox of org B is never used, also on a connection that bypasses RLS. A channel of org B does not resolve from org A.
+7. A change of the audience between the check and the send stops the post, and nothing is sent.
+8. A raise after the send starts goes up once, with no second send. A refused address gives `partial_refused:<n>`, not a plain success.
 
-**Fence.** `tests/unit/test_team_channel_email_adapter_r8.py` (planned), R8, with a second org. `test_team_channel_read_scope_r8.py` stays green.
+**Fence.** `tests/unit/test_team_channel_email_adapter_r8.py`, R8, with a second org. `test_team_channel_read_scope_r8.py` stays green.
 
 #### CH-TEAM-2b. The step `channel.post` at Ask each run (task 6008)
 

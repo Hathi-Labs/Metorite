@@ -132,6 +132,7 @@ from gateway.routes.crm.fill_rank import (
     source_labels,
 )
 from gateway.routes.crm.flags import (
+    bulk_edit_allowed,
     cohorts_allowed,
     crm_mirror_allowed,
     flow_allowed,
@@ -536,6 +537,12 @@ class CrmModeModel(BaseModel):
     imports: bool | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
+    #: CRX 6c (task 6130): ``true`` when ``CRM_BULK_EDIT_ORGS`` lets the admins of
+    #: this Native CRM change many records at once. Each other CRM leaves it OUT.
+    #: Each bulk route checks the flag and the admin again.
+    bulk: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
     #: CRX 6d (task 6114): ``true`` when ``CRM_RECYCLE_BIN_ORGS`` gives this Native
     #: CRM a Recycle bin. Each other CRM leaves it OUT. The routes check it again.
     recycle: bool | None = Field(
@@ -625,6 +632,7 @@ async def get_crm_mode(
         stage_time=True if mode == "native" and stage_time_allowed(org) else None,
         value_groups=True if mode and value_groups_allowed(org) else None,
         imports=True if mode == "native" and import_allowed(org) else None,
+        bulk=True if mode == "native" and bulk_edit_allowed(org) else None,
         recycle=True if mode == "native" and recycle_bin_allowed(org) else None,
         merge=True if mode == "native" and merge_allowed(org) else None,
         form_studio=True if mode == "native" and form_studio_allowed(org) else None,

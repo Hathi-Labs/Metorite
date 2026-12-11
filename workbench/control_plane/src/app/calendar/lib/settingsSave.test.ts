@@ -1,4 +1,4 @@
-// CAL-UX-1: the mark follows every write, and "Try again" never sends an old value.
+// CAL-UX-1 and 7: the mark follows every write, and "Try again" sends what the member set.
 import { describe, expect, it } from "vitest";
 import { createSettingsSave, type SaveState } from "./settingsSave";
 
@@ -39,12 +39,25 @@ describe("the Saved mark of Calendar settings", () => {
     await r.answer(0, true);
     expect(r.state().running).toBe(1);
   });
-  it("sends the value of the screen on Try again, not the old patch", async () => {
+  it("sends the newest value of a key on Try again, not an older one", async () => {
     const r = rig();
     void r.save.change({ text: "d" });
+    void r.save.change({ text: "deep work first" });
     await r.answer(0, false);
-    void r.save.retry({ text: "deep work first", auto: false });
+    await r.answer(1, false);
+    void r.save.retry();
     expect(r.sent.at(-1)).toEqual({ text: "deep work first" });
+  });
+  it("keeps the failed value after another setting saves (CAL-UX-7)", async () => {
+    // The server answer of the second write puts the old switch back on screen.
+    const r = rig();
+    void r.save.change({ auto: true });
+    await r.answer(0, false);
+    void r.save.change({ text: "x" });
+    await r.answer(1, true);
+    expect([...r.state().failed]).toEqual(["auto"]);
+    void r.save.retry();
+    expect(r.sent.at(-1)).toEqual({ auto: true });
   });
   it("forgets a failure when a newer write of the same key succeeds", async () => {
     const r = rig();

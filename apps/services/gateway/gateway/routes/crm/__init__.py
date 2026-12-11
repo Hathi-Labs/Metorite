@@ -195,8 +195,12 @@ or an Excel file, with Undo (migration 716, ``crm_import_runs`` and
 ``crm_import_rows``). ``import_plan.py`` is its pure half. An org outside
 ``CRM_IMPORT_ORGS`` gets 404.
 
+``bulk_edit.py`` is CRX rung 6c (task 6130) — ``/crm/bulk``, one change of many
+records, with Undo. It uses the runs, the job and the Undo of ``imports.py``. An
+org outside ``CRM_BULK_EDIT_ORGS`` gets 404.
+
 ``recycle.py`` is CRX rung 6d (task 6114) — ``/crm/recycle``, the Recycle bin: each
-deleted record for 30 days (migration 718, ``crm_deleted_records``). An org outside
+deleted record for 30 days (migration 722, ``crm_deleted_records``). An org outside
 ``CRM_RECYCLE_BIN_ORGS`` gets 404, and its deletes keep nothing.
 
 ``merge.py`` is CRX rung 6b (task 6131) — ``/crm/duplicates/{entity}`` and
@@ -271,6 +275,7 @@ from gateway.routes.crm import activities as _activities  # noqa: F401
 from gateway.routes.crm import admin as _admin  # noqa: F401
 from gateway.routes.crm import aggregate as _aggregate  # noqa: F401
 from gateway.routes.crm import analysis as _analysis  # noqa: F401
+from gateway.routes.crm import bulk_edit as _bulk_edit  # noqa: F401
 from gateway.routes.crm import catalogue as _catalogue  # noqa: F401
 from gateway.routes.crm import change_log as _change_log  # noqa: F401
 from gateway.routes.crm import cohorts as _cohorts  # noqa: F401

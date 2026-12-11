@@ -473,6 +473,18 @@ Approve of a parked plain card approves the same card once in the next run.
 the card gate each ask it. So a reload applies at once, and an org that leaves
 the list uses no grant. A flip stays OWNER-GATE (`enforcement-flip`).
 
+`CHAT_MOVE_ORGS` turns on the move of a typed message to a new chat
+(`chat_organization.md` §7.4, CO-19a). For each listed org,
+`POST /chat/sessions/{id}/continue` takes the body `{"mode": "move"}`, and the
+chat offers Ctrl+Shift+Enter and "Move to a new chat". The move carries nothing
+from the old chat.
+
+`*` lists every org, and the default is empty. Empty means a move answers 404
+and the chat shows no move. Its one reader is
+`acb_common.chat_continue_flag.move_allowed`, and it fails closed. The route and
+`GET /auth/me/shell` ask it at each call, so a reload applies at once. A flip
+stays OWNER-GATE (`enforcement-flip`).
+
 `CHAT_NO_SHRINK_ORGS` turns on the guard of a chat save
 (`chat_failure_modes.md` §6 row HRD-17e-1). For each listed org, a client
 save that makes an agent row shorter before the fold seals it keeps the stored
@@ -750,6 +762,16 @@ The CRM sends five more events through the same flag, after the commit.
 They are `crm.lead.created`, `crm.deal.created`, `crm.deal.stage_changed`,
 `crm.deal.won` and `crm.deal.lost` (`crm_complete.md` §7 4b). The journey-log
 flag does not matter for them.
+
+`CRM_BULK_EDIT_ORGS` turns on the bulk edit of the CRM (`crm_complete.md` §12,
+slice 6c). For each listed org, a CRM admin of a Native CRM ticks rows of a list
+and changes the owner or one field. `*` lists every org, and the default is
+empty. Empty answers 404 on the bulk paths, and no list shows a checkbox. A run
+then pauses, and the records that it changed stay.
+
+Its one reader is `gateway.routes.crm.flags.bulk_edit_allowed`. Each route and
+each batch asks it. A reload applies a change. A name in the list spends
+nothing, so the flip is `enforcement-flip`.
 
 `CRM_COHORTS_ORGS` turns on "Leads by month" and "Which source pays" in the CRM
 (`crm_complete.md` §7a, slice 5d). For each listed org, `GET /crm/reports/cohorts`
@@ -1196,6 +1218,10 @@ empty. Empty means both routes answer 404 before any read. Its one reader is
 `gateway.routes.projects.forge_checks.forge_allowed`, and only the gateway
 reads it. A reload applies a change. The flip stays OWNER-GATE
 (`enforcement-flip`), and FORGE-11 is the flip task.
+
+`GET /agent-access/connections` asks `forge_allowed` too, and gives the answer
+as `quick_start` (FORGE-9a). With it on, "Ask an agent" on one card needs no
+text.
 
 `FORGE_PLAYBOOK_ORGS` is the second flag of the topic `foreman` and of its text
 in the prompt `set_up_agent_team` (`metorite_forge.md` §14.1, FORGE-2). It needs

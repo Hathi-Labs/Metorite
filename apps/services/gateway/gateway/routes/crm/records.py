@@ -28,6 +28,7 @@ functions below, so there is exactly one implementation of each rule.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from collections.abc import Iterable
 from datetime import UTC, datetime
 from typing import Any
@@ -376,6 +377,8 @@ async def _check_stage_in_pipeline(
     """422 ``stage_not_in_pipeline`` when a pipeline lists stages and the deal's
     stage is not one of them. A pipeline with no listed stage allows any.
     *lead*: the status of a new lead in its lead pipeline (CRM-M4b)."""
+    words = ("This status is not in the lead's pipeline." if lead
+             else "This stage is not in the deal's pipeline.")
     if not lead:
         # CRM-M3c: hold the place before the read, so no removal lands between
         # this check and the write.
@@ -383,6 +386,7 @@ async def _check_stage_in_pipeline(
         if not held and not pipeline_id:
             # The default board shows a deal with no pipeline, so its stages count.
             pipeline_id = await default_pipeline_id(db)
+            words = "This stage is not on the board of the default pipeline."
     if not pipeline_id or not status_id:
         return
     row = (await db.execute(
@@ -397,10 +401,7 @@ async def _check_stage_in_pipeline(
     if row is not None and int(row.total or 0) and not int(row.hit or 0):
         raise HTTPException(status_code=422, detail={
             "code": "stage_not_in_pipeline",
-            "message": (
-                "This status is not in the lead's pipeline." if lead
-                else "This stage is not in the deal's pipeline."
-            ),
+            "message": words,
         })
 
 
@@ -538,7 +539,7 @@ async def create_record(
 
 async def patch_record(
     entity: Entity, record_id: str, payload: BaseModel, user: UserContext,
-    *, if_match: str | None = None,
+    *, if_match: str | None = None, within: Any = None,
 ) -> dict:
     """Update a record. A body that moves ``status_id`` is a status TRANSITION.
 
@@ -554,8 +555,14 @@ async def patch_record(
     ``detail.current``, before any write. With a header, the row is read
     ``FOR UPDATE``, so no other write lands between the check and this write.
     With no header, the statements are the statements of before.
+
+    CRX 6c: *within* is the session of a caller that changes many records in one
+    transaction (``bulk_edit.py``). Such a caller moves no stage, because the
+    events of a move leave after the commit, and this function does not see it.
     """
     values = clean_payload(payload)
+    if within is not None and "status_id" in values:
+        raise ValueError("a write in the caller's session moves no stage")
     given_custom = values.pop("custom", None)
     validate_source(values)
     # An endpoint called DIRECTLY gets FastAPI's sentinel, not a string. Only a
@@ -563,7 +570,8 @@ async def patch_record(
     guarded = isinstance(if_match, str)
     staged = Staged()
     moved: list[dict[str, Any]] = []
-    async with _tenant_session() as db:
+    own = contextlib.nullcontext(within) if within is not None else _tenant_session()
+    async with own as db:
         record = await require_row(db, entity.table, record_id, entity.label, lock=guarded)
         if guarded:
             require_precondition(record, if_match, row_to_dict(record, entity.model))
@@ -590,7 +598,9 @@ async def patch_record(
             values.get("status_id") is not None
             and str(values["status_id"]) != str(getattr(record, "status_id", "") or "")
         )
-        if entity is DEALS and ("pipeline_id" in values or stage_changes):
+        pipeline_changes = "pipeline_id" in values and (
+            str(values["pipeline_id"] or "") != str(getattr(record, "pipeline_id", "") or ""))
+        if entity is DEALS and (pipeline_changes or stage_changes):
             await _check_stage_in_pipeline(
                 db,
                 values.get("pipeline_id", getattr(record, "pipeline_id", None)),

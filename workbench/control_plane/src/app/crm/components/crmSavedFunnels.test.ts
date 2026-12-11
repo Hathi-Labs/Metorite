@@ -117,7 +117,7 @@ describe("the tiles of the Home", () => {
   it("says in words why it has no number", () => {
     expect(body({ report: null })).toContain('aria-label="Reading Monday"');
     expect(body({ report: report({ entered: 0 }) })).toContain("No record entered this funnel in these dates.");
-    expect(body({ report: report({ source_values: [] }) })).toContain("No lead has this source.");
+    expect(body({ report: report({ source_values: [] }) })).toContain("No record has this source.");
     const gone = body({ report: null, gone: PIPELINE_GONE[0].message });
     expect(gone).toContain("The pipeline of this funnel is gone.");
     expect(gone).not.toContain("Reading");

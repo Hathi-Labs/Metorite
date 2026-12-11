@@ -776,6 +776,19 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_late_approve_grant_r8.py.
     chat_late_approve_orgs: str = ""
 
+    # ── Move a typed message to a new chat (chat_organization.md §7.4, CO-19a) ─
+    #
+    # `chat_move_orgs` lists the organization ids where
+    # `POST /chat/sessions/{id}/continue` takes the body `{"mode": "move"}`,
+    # or `*` for each one. Empty means off, and a move answers 404. The move
+    # carries nothing from the old chat: the browser sends the member's words
+    # and files to the new chat. The one reader is
+    # `acb_common.chat_continue_flag.move_allowed`, and it fails closed. The
+    # name ends in `_orgs`, so a SIGHUP applies a change with no restart
+    # (`docs/flag_reload.md`). A flip on a box is gate `enforcement-flip`.
+    # Fence: tests/unit/test_continue_move.py.
+    chat_move_orgs: str = ""
+
     # ── No shrink before the seal (HRD-17e-1, chat_failure_modes.md §6) ─────
     #
     # Two comma lists of organization ids, or `*`. Each is empty by default,
@@ -1047,6 +1060,17 @@ class FlagRegistry(BaseSettings):
     # flip on a box is gate `enforcement-flip`. Fence:
     # tests/unit/test_crm_answer_first.py.
     crm_answer_first_orgs: str = ""
+
+    # `crm_bulk_edit_orgs` (CRX rung 6c, task 6130, 2026-12-11) lists the
+    # organization ids whose CRM admins may change the owner or one field of
+    # many records at once (`crm_complete.md` §12 6c), in the grammar of
+    # `crm_orgs`. Default empty means NO organization (fail closed): each
+    # `/crm/bulk` path answers 404, and no list shows a checkbox. The one reader
+    # is `gateway.routes.crm.flags.bulk_edit_allowed`. A `*_ORGS` key, so a
+    # SIGHUP reload applies it (`docs/flag_reload.md`). A name in the list spends
+    # nothing, so a flip on a box is gate `enforcement-flip`. Fence:
+    # tests/unit/test_crm_bulk_edit_r8.py.
+    crm_bulk_edit_orgs: str = ""
 
     # `crm_catalogue_orgs` (WS-53 CRM-Q31-1, 2026-10-17) lists the
     # organization ids that get the CRM catalogue for the AI
@@ -1320,6 +1344,17 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_crm_large_reads.py.
     crm_long_read_orgs: str = ""
 
+    # `crm_merge_orgs` (CRX rung 6b, task 6131, 2026-12-11) lists the
+    # organization ids whose admins merge duplicate records (`crm_complete.md`
+    # §12 6b), in the grammar of `crm_orgs`. Default empty means NO organization
+    # (fail closed): the duplicates and the merge answer 404. It needs
+    # `crm_recycle_bin_orgs` too. The one reader is
+    # `gateway.routes.crm.flags.merge_allowed`. A `*_ORGS` key, so a SIGHUP
+    # reload applies it (`docs/flag_reload.md`). A name in the list spends
+    # nothing, so a flip on a box is gate `enforcement-flip`. Fence:
+    # tests/unit/test_crm_merge_r8.py.
+    crm_merge_orgs: str = ""
+
     # `crm_mirror_age_orgs` (WS-53 CRM-Q30c, task 3868, 2026-11-22) lists the
     # organization ids whose CRM read tools say how old the Zoho mirror of a
     # module is, in the grammar of `crm_orgs`. Default empty means NO
@@ -1398,17 +1433,6 @@ class FlagRegistry(BaseSettings):
     # `gateway.routes.crm.flags`. 🔴 A flip on a box is gate
     # `enforcement-flip`. Fence: tests/unit/test_crm_pipelines_native.py.
     crm_pipelines_orgs: str = ""
-
-    # `crm_merge_orgs` (CRX rung 6b, task 6131, 2026-12-11) lists the
-    # organization ids whose admins merge duplicate records (`crm_complete.md`
-    # §12 6b), in the grammar of `crm_orgs`. Default empty means NO organization
-    # (fail closed): the duplicates and the merge answer 404. It needs
-    # `crm_recycle_bin_orgs` too. The one reader is
-    # `gateway.routes.crm.flags.merge_allowed`. A `*_ORGS` key, so a SIGHUP
-    # reload applies it (`docs/flag_reload.md`). A name in the list spends
-    # nothing, so a flip on a box is gate `enforcement-flip`. Fence:
-    # tests/unit/test_crm_merge_r8.py.
-    crm_merge_orgs: str = ""
 
     # `crm_products_orgs` (WS-OPS OPM-1b, task 4609, 2026-12-01) lists the
     # organization ids that get the catalog product, a Studio object of the
