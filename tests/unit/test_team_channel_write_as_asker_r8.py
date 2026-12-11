@@ -65,10 +65,14 @@ Mutation table (R7).
 | X8 | ``_make_task`` drops the check of the personal project | ``test_dw5_a_project_that_is_not_personal_makes_no_task`` | yes, 2026-12-11 |
 | X9 | ``settle_allowed`` drops ``DECISIONS_ORGS`` | ``test_q_b_the_settle_opens_only_with_both_flags``, ``test_dw5_either_flag_off_settles_nothing`` | yes, 2026-12-11 |
 | X10 | ``_make_task`` passes ``announce=False`` | ``test_dw4_a_yes_from_the_asker_makes_one_task``, ``test_team_channel_structure.py::test_fo43c2_the_park_is_the_one_quiet_capture_of_the_package`` | yes, 2026-12-11 |
-| X11 | ``acts._PARKED_SQL`` drops ``organization_id = <bound org>`` | ``test_dw6_an_act_of_org_a_never_settles_in_org_b`` | yes, 2026-12-11 |
+| X11 | ``acts._PARKED_SQL`` drops ``a.organization_id = <bound org>`` | ``test_dw6_an_act_of_org_a_never_settles_in_org_b`` | yes, 2026-12-11 |
+| X11b | ``acts._PARKED_SQL`` drops ``d.organization_id = <bound org>`` from the join | none: it survives. The act clause already keeps each act in its org, and the decision of an act is in the same org. It is defence in depth, and no test holds it | yes, 2026-12-11, stays green |
 | X12 | ``settle._DECISION_SQL`` drops ``organization_id = <bound org>`` | ``test_dw6_an_act_of_org_a_never_settles_in_org_b`` | yes, 2026-12-11 |
 | X13 | ``settle_act`` drops the org check of the act row | ``test_dw6_an_act_of_org_a_never_settles_in_org_b`` | yes, 2026-12-11 |
 | X14 | ``_make_task`` calls ``resolve_session_access`` | each settle test (the ``no_rsa`` fixture), and ``test_team_channel_structure.py`` | yes, 2026-12-11 |
+| X15 | ``acts._PARKED_SQL`` lists each parked act, ready or not (the readiness filter of the join removed) | ``test_p2_open_cards_never_hold_back_a_newer_yes`` | yes, 2026-12-11 |
+| X16 | ``settle_org`` drops ``_end_failed``, so a failed act stays parked | ``test_p2_a_settle_that_raises_ends_the_act_refused`` | yes, 2026-12-11 |
+| OWN_EVENT | ``_make_task`` checks the personal project after ``create_personal_task`` | ``test_dw5_a_project_that_is_not_personal_makes_no_task`` | yes, 2026-12-11 |
 
 Run (real Postgres)::
 
@@ -964,7 +968,8 @@ async def test_dw4_the_scheduler_tick_settles_the_act(ns, no_rsa, monkeypatch) -
 @_DB_GATE
 async def test_dw5_no_and_expiry_make_no_task(ns, no_rsa) -> None:
     """Done-when 5 (X2, X3): a no ends the act ``refused``, and expiry ends it
-    ``expired``. Neither makes a task. An open card waits."""
+    ``expired``. Neither makes a task. An open card waits, and the pass does
+    not list it."""
     no, late, open_ = _title("Say no"), _title("Too late"), _title("Still open")
     p_no = await _park(ns, "ana", no)
     p_late = await _park(ns, "ana", late)
@@ -978,14 +983,15 @@ async def test_dw5_no_and_expiry_make_no_task(ns, no_rsa) -> None:
         "refused", settle.DECLINED)
     assert (_mine(results, p_late.act_id).state, _mine(results, p_late.act_id).reason) == (
         "expired", settle.EXPIRED)
-    assert (_mine(results, p_open.act_id).state, _mine(results, p_open.act_id).reason) == (
-        None, settle.WAITING)
+    # An open card is not ready, so the pass does not list it.
+    assert _mine(results, p_open.act_id) is None
     for parked, state in ((p_no, "refused"), (p_late, "expired"), (p_open, "parked")):
         row = _act_row(ns, parked.act_id)
         assert (row[0], row[1]) == (state, None)
         assert (row[2] is None) == (state == "parked")
     for title in (no, late, open_):
         assert _made(ns, "ana", title) == []
+    assert "pm.task.created" not in ns.events
 
 
 @_DB_GATE
@@ -1001,6 +1007,7 @@ async def test_dw5_a_yes_from_another_decider_makes_no_task(ns, no_rsa) -> None:
     got = _mine(await _settle(ns, ns.a), parked.act_id)
     assert (got.state, got.reason) == ("refused", settle.NOT_THE_ASKER)
     assert _made(ns, "ana", title) == [] and _made(ns, "ben", title) == []
+    assert "pm.task.created" not in ns.events
 
 
 @_DB_GATE
@@ -1024,6 +1031,7 @@ async def test_dw5_a_changed_digest_makes_no_task(ns, no_rsa) -> None:
         assert (got.state, got.reason) == ("refused", settle.DIGEST_CHANGED)
         assert _act_row(ns, parked.act_id)[:2] == ("refused", None)
         assert _made(ns, "ana", title) == []
+    assert "pm.task.created" not in ns.events
 
 
 @_DB_GATE
@@ -1044,6 +1052,7 @@ async def test_dw5_a_project_that_is_not_personal_makes_no_task(ns, no_rsa) -> N
     got = _mine(await _settle(ns, ns.a), parked.act_id)
     assert (got.state, got.reason) == ("refused", settle.NOT_PERSONAL)
     assert _made(ns, "ana", title) == []
+    assert "pm.task.created" not in ns.events
 
 
 @_DB_GATE
@@ -1061,6 +1070,7 @@ async def test_dw5_a_suspended_asker_makes_no_task(ns, no_rsa) -> None:
                    e=_email("hal"))
     assert (got.state, got.reason) == ("refused", settle.NOT_MEMBER)
     assert _made(ns, "hal", title) == []
+    assert "pm.task.created" not in ns.events
 
 
 @_DB_GATE
@@ -1081,6 +1091,7 @@ async def test_dw5_a_moved_asker_makes_no_task(ns, no_rsa) -> None:
     assert _made(ns, "gil", title) == []
     found = _admin_sql(ns.p, ns.b, "SELECT count(*) FROM pm_tasks WHERE title = :t", t=title)
     assert found[0] == 0
+    assert "pm.task.created" not in ns.events
 
 
 @_DB_GATE
@@ -1102,6 +1113,7 @@ async def test_dw5_a_lost_projects_feature_makes_no_task(ns, no_rsa) -> None:
                    e=_email("ivy"))
     assert (got.state, got.reason) == ("refused", settle.NO_PROJECTS)
     assert _made(ns, "ivy", title) == []
+    assert "pm.task.created" not in ns.events
 
 
 @_DB_GATE
@@ -1119,6 +1131,7 @@ async def test_dw5_either_flag_off_settles_nothing(ns, no_rsa, monkeypatch) -> N
             assert await _settle(ns, ns.a) == [], flag
         assert _act_row(ns, parked.act_id)[0] == "parked", flag
     assert _made(ns, "ana", title) == []
+    assert "pm.task.created" not in ns.events
     assert _mine(await _settle(ns, ns.a), parked.act_id).state == "done"
 
 
@@ -1153,3 +1166,45 @@ async def test_dw6_an_act_of_org_a_never_settles_in_org_b(ns, no_rsa, monkeypatc
     # The pass of org A settles it.
     assert _mine(await _settle(ns, ns.a), parked.act_id).state == "done"
     assert len(_made(ns, "ana", title)) == 1
+
+
+@_DB_GATE
+async def test_p2_open_cards_never_hold_back_a_newer_yes(ns, no_rsa, monkeypatch) -> None:
+    """X15: the batch holds 2 acts, and more open cards than that are older.
+    A newer act with a yes still settles in one pass, because the read lists
+    only the acts whose decision is ready."""
+    await _settle(ns, ns.a)  # settle each act that is ready now
+    for n in range(3):
+        await _park(ns, "ben", _title(f"Open card {n}"))
+    title = _title("The newer yes")
+    parked = await _park(ns, "ben", title)
+    await _answer(ns, parked, "yes", "ben")
+    monkeypatch.setattr(acts, "SETTLE_BATCH", 2)
+    got = _mine(await _settle(ns, ns.a), parked.act_id)
+    assert got is not None and (got.state, got.reason) == ("done", settle.MADE)
+    assert len(_made(ns, "ben", title)) == 1
+
+
+@_DB_GATE
+async def test_p2_a_settle_that_raises_ends_the_act_refused(ns, no_rsa, monkeypatch) -> None:
+    """X16: ``create_personal_task`` raises a RuntimeError after the claim.
+    The savepoint takes back the claim, and a second savepoint ends the act
+    ``refused`` (``settle_failed``). No task exists, and a second pass does
+    nothing with the act."""
+    from gateway.routes.projects import personal
+
+    async def _boom(*_a: Any, **_k: Any) -> Any:
+        raise RuntimeError("a fault for the test")
+
+    title = _title("Poison")
+    parked = await _park(ns, "ana", title)
+    await _answer(ns, parked, "yes", "ana")
+    monkeypatch.setattr(personal, "create_personal_task", _boom)
+    got = _mine(await _settle(ns, ns.a), parked.act_id)
+    assert got is not None and (got.state, got.reason) == ("refused", settle.SETTLE_FAILED)
+    row = _act_row(ns, parked.act_id)
+    assert (row[0], row[1]) == ("refused", None) and row[2] is not None
+    assert _mine(await _settle(ns, ns.a), parked.act_id) is None
+    assert _act_row(ns, parked.act_id)[0] == "refused"
+    assert _made(ns, "ana", title) == []
+    assert "pm.task.created" not in ns.events

@@ -11,7 +11,9 @@ answer, on the pattern of ``scheduler.scan_decided_pauses`` (Q-B).
 ``scheduler.scan_channel_acts`` calls :func:`settle_org` on the scheduler
 tick, for each org that :func:`settle_allowed` opens.
 
-For each parked act of the org, in its own savepoint:
+``acts.parked_acts`` lists only the acts whose decision has an answer or
+is past its expiry, so open cards never fill the batch. For each such act,
+in its own savepoint:
 
 1. Read the decision ROW only (source ``channel``, the payload names the
    act, the bound org). The answer of the row alone decides, through
@@ -25,7 +27,8 @@ For each parked act of the org, in its own savepoint:
    member of the org, and must hold ``feature:projects``
    (``read_scope._has_permission``). The planned project must be the
    personal project of the asker (``ensure_personal_project``). A failed
-   check sets the act ``refused``, and no task exists.
+   check sets the act ``refused``, and no task exists. Each check runs
+   before ``create_personal_task``, so a refused act sends no event.
 5. ``create_personal_task(..., announce=True)`` as the asker, so the asker
    is ``created_by``. ``acts.finish_act`` writes the task id and sets the act
    ``done``.
@@ -43,6 +46,10 @@ Rules that must stay true:
   Broker or ``routes/actions``.
 * With ``TEAM_CHANNELS_ORGS`` or ``DECISIONS_ORGS`` off for the org, it reads
   and writes nothing.
+* An act whose settle raises ends ``refused`` with the reason
+  ``settle_failed``, in a second savepoint. It never tries again on each tick.
+* It runs only on the tick of the workflow scheduler. While
+  ``WORKFLOW_SCHEDULER_ENABLED`` is off, no act settles or expires.
 
 Fences: ``tests/unit/test_team_channel_write_as_asker_r8.py`` (R8 and
 hermetic) and ``tests/unit/test_team_channel_structure.py``.
@@ -81,6 +88,7 @@ NOT_MEMBER = "asker_not_member"
 NO_PROJECTS = "no_projects"
 NOT_PERSONAL = "not_personal_project"
 TASK_REFUSED = "task_refused"
+SETTLE_FAILED = "settle_failed"
 
 #: The decision of one act. It must be a ``channel`` decision of the bound
 #: org, and its payload must name the act. The expiry uses the DB clock.
@@ -155,8 +163,9 @@ async def settle_org(organization_id: str) -> list[Settled]:
 
     It opens one ``tenant_session`` of the org, with the same org bound as
     the context tenant, and it settles each act in a savepoint. A failed act
-    rolls back its own savepoint, so it stays parked for the next pass, and
-    the other acts go on. Nothing runs while :func:`settle_allowed` is False.
+    rolls back its own savepoint, and :func:`_end_failed` then sets it
+    ``refused``. The other acts go on. Nothing runs while
+    :func:`settle_allowed` is False.
     """
     from acb_common.db import bind_tenant, release_tenant, tenant_session
 
@@ -177,8 +186,7 @@ async def settle_org(organization_id: str) -> list[Settled]:
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:  # one act must not stall the rest
-                    _log.warning("team_channels.settle_failed", act_id=str(act.get("id")),
-                                 error=type(exc).__name__)
+                    out.extend(await _end_failed(db, act, exc))
     finally:
         release_tenant(token)
     for s in out:
@@ -186,6 +194,29 @@ async def settle_org(organization_id: str) -> list[Settled]:
             _log.info("team_channels.act_settled", act_id=s.act_id, state=s.state,
                       reason=s.reason)
     return out
+
+
+async def _end_failed(db: Any, act: dict[str, Any], exc: Exception) -> list[Settled]:
+    """End an act whose settle raised, so it never tries again on each tick.
+
+    The savepoint of the act rolled back, so the act is ``parked`` again and
+    no task exists. A second savepoint sets it ``refused`` with the reason
+    :data:`SETTLE_FAILED`. When that write fails too, the act stays parked,
+    and the next pass tries it again.
+    """
+    act_id = str(act.get("id") or "")
+    _log.warning("team_channels.settle_failed", act_id=act_id, error=type(exc).__name__)
+    try:
+        async with db.begin_nested():
+            moved = await acts.end_act(db, act_id, from_state=acts.PARKED,
+                                       to_state=acts.REFUSED)
+    except asyncio.CancelledError:
+        raise
+    except Exception as again:
+        _log.warning("team_channels.settle_fail_end_failed", act_id=act_id,
+                     error=type(again).__name__)
+        return []
+    return [Settled(act_id, acts.REFUSED, SETTLE_FAILED)] if moved else []
 
 
 async def settle_act(db: Any, org: str, act: dict[str, Any]) -> Settled:

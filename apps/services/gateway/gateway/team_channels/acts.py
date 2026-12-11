@@ -127,14 +127,25 @@ settled_at
 #: The columns of a move of the settle: the act columns and the org.
 _SETTLE_COLUMNS = f"organization_id::text AS organization_id, {_ACT_COLUMNS}"
 
-#: The parked acts of the bound org, the oldest first. The org clause holds
-#: on its own where a role skips RLS.
+#: The parked acts of the bound org that are ready to settle, the oldest
+#: first. An act is ready when its decision has an answer or is past its
+#: expiry by the DB clock, or when its decision is missing. So a waiting card
+#: never takes a place in the batch, and many open cards cannot hold back a
+#: newer answer. Each org clause holds on its own where a role skips RLS.
 _PARKED_SQL = f"""
-SELECT {_SETTLE_COLUMNS}
-  FROM team_channel_acts
- WHERE organization_id = {_BOUND_ORG}
-   AND state = '{PARKED}'
- ORDER BY created_at, id
+SELECT a.organization_id::text AS organization_id, a.id::text AS id,
+       a.channel_id::text AS channel_id, a.asker,
+       a.decision_id::text AS decision_id, a.write_digest,
+       a.project_id::text AS project_id, a.title, a.description, a.state,
+       a.task_id::text AS task_id, a.created_at, a.updated_at, a.settled_at
+  FROM team_channel_acts a
+  LEFT JOIN pm_decisions d
+         ON d.organization_id = {_BOUND_ORG}
+        AND d.id = a.decision_id
+ WHERE a.organization_id = {_BOUND_ORG}
+   AND a.state = '{PARKED}'
+   AND (d.id IS NULL OR d.answered_at IS NOT NULL OR d.expires_at <= now())
+ ORDER BY a.created_at, a.id
  LIMIT :limit
 """
 
@@ -358,9 +369,11 @@ async def read_act(db: Any, act_id: Any) -> dict[str, Any] | None:
 SETTLE_BATCH = 100
 
 
-async def parked_acts(db: Any, limit: int = SETTLE_BATCH) -> list[dict[str, Any]]:
-    """The parked acts of the bound org, the oldest first."""
-    rows = (await db.execute(text(_PARKED_SQL), {"limit": int(limit)})).mappings().all()
+async def parked_acts(db: Any, limit: int | None = None) -> list[dict[str, Any]]:
+    """The parked acts of the bound org that are ready to settle, the oldest
+    first. *limit* defaults to :data:`SETTLE_BATCH`, read on each call."""
+    cap = SETTLE_BATCH if limit is None else limit
+    rows = (await db.execute(text(_PARKED_SQL), {"limit": int(cap)})).mappings().all()
     return [dict(r) for r in rows]
 
 

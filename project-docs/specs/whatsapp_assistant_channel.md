@@ -2712,7 +2712,9 @@ The owner answered on 2026-12-11 (answer 364a50ac, task 5513). The write parks f
 - `routes/projects/personal.py:512` (`ensure_personal_project`) and `:700` (`create_personal_task`).
 - `failures/sync.py:516` (`_create`, the precedent for a write as a named member, with `UserContext` at `:522`).
 
-**Dependency.** The flip needs `DECISIONS_ORGS` as well, as decision 1 of CH-TEAM-2 says. The answer route and the lists of My Day read `decisions_allowed`. Without it, each parked act expires.
+**Dependency.** The flip needs `DECISIONS_ORGS` as well, as decision 1 of CH-TEAM-2 says. The answer route and the lists of My Day read `decisions_allowed`. Without it, the asker cannot answer the card, and the settle does not run. So each parked act stays `parked`, and it does not expire.
+
+The settle runs only on the tick of the workflow scheduler. So the flip also needs `WORKFLOW_SCHEDULER_ENABLED` on. It is off in `scripts/dev_up.sh`, in `scripts/dev_up/prod_flags.env` and in `deploy/gcp/env/app.env.template`. While it is off, a parked act does not settle, and it does not expire.
 
 **Verification.** §8, with the FO-43c-2 lines. Run `bash scripts/dev_db.sh` first, else the R8 tests SKIP.
 
