@@ -801,14 +801,18 @@ class TestFollowupThreads:
         assert settings_sql.startswith(
             "SELECT follow_up_awaiting_days, follow_up_auto_draft FROM email_assistant_settings")
         assert TENANT in settings_sql
-        # Drafts off, a thread waits, the member manages the mailbox: the offer.
+        # Drafts off, a thread waits, the member owns the mailbox: the offer.
         assert out["auto_draft"] is False
         assert out["offer"] == {"waiting": 7, "wait_days": 3}
         [(count_sql, _c)] = [x for x in s.sql if x[0].startswith("SELECT COUNT(*)")]
         assert f"AND ts.{TENANT}" in count_sql
-        # Two owner checks: read first, then manage. Both name the tenant.
+        # Two checks: read first, then ownership. Both name the tenant.
         checks = [x for x in s.sql if x[0].startswith("SELECT 1 FROM email_accounts")]
         assert len(checks) == 2 and all(TENANT in c[0] for c in checks)
+        # PW-1 fix 2: the second check is OWNERSHIP, with no grant in it.
+        assert "shared_since IS NULL" in checks[1][0]
+        assert "email_mailbox_grants" not in checks[1][0]
+        assert "manage" not in checks[1][0] and checks[1][1] == {"id": "acc-1", "uid": ME}
 
     def test_the_offer_keeps_the_members_own_wait(self, monkeypatch):
         _s, out = self._run(monkeypatch, threads=[self.ROW], waiting=1,
@@ -821,7 +825,7 @@ class TestFollowupThreads:
          "threads": [ROW]},
         {"settings": None, "threads": []},
         {"settings": None, "threads": [ROW], "manage": False},
-    ], ids=["drafts-on", "nothing-waits", "no-manage-shared"])
+    ], ids=["drafts-on", "nothing-waits", "not-the-owner-shared-or-grant"])
     def test_no_offer(self, monkeypatch, kw):
         s, out = self._run(monkeypatch, **kw)
         assert out["offer"] is None

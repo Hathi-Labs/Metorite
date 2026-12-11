@@ -244,7 +244,7 @@ class TestTheKindsOnARealDatabase:
         late = promises[f"tasks:{s['p_late']}"]
         assert (late["kind"], late["folded"]) == ("overdue", ["promise_due"])
         assert late["why"].endswith(" You promised this by mail.")
-        # PW-1: both mailboxes of ME have drafts off, ME manages both, and a
+        # PW-1: both mailboxes of ME have drafts off, ME owns both, and a
         # thread waits in each. So ME gets ONE offer, for one mailbox.
         offers = _by_kind(answer, "followup_offer")
         assert len(offers) == 1
@@ -630,6 +630,71 @@ class TestTheDraftOnARealDatabase:
                 await digest.followup_threads(_member(ME), drafted["box"], 16,
                                               after=NOW - timedelta(days=30))
         assert err.value.status_code == 404
+
+
+@pytest.fixture(scope="module")
+def shared(promoted, seeded):  # noqa: F811
+    """PW-1 fix 2. ``box`` is a SHARED mailbox that B connected. ME holds a
+    ``manage`` grant on it, and a thread waits in it. ``own`` is a private
+    mailbox of ME with the same shape (drafts off, one thread waits)."""
+    p = promoted
+    org = p.org_b
+    s: dict[str, str] = {}
+    with p.admin_engine.begin() as c:
+        s["box"] = box = _account(c, org=org, owner=B, wait_days=3)
+        c.execute(text("UPDATE email_accounts SET shared_since = now() "
+                       "WHERE id = CAST(:a AS uuid)"), {"a": box})
+        c.execute(text(
+            "INSERT INTO email_mailbox_grants (organization_id, account_id, subject, level, "
+            "created_by) VALUES (CAST(:o AS uuid), CAST(:a AS uuid), :m, 'manage', :b)"),
+            {"o": org, "a": box, "m": ME.lower(), "b": B})
+        # B connected the mailbox, so B holds a grant too (a shared mailbox
+        # reads by grant only).
+        c.execute(text(
+            "INSERT INTO email_mailbox_grants (organization_id, account_id, subject, level, "
+            "created_by) VALUES (CAST(:o AS uuid), CAST(:a AS uuid), :m, 'manage', :b)"),
+            {"o": org, "a": box, "m": B.lower(), "b": B})
+        _thread(c, org=org, box=box, subject="Shared quote", at=NOW - timedelta(days=6))
+        s["own"] = own = _account(c, org=org, owner=ME, wait_days=3)
+        _thread(c, org=org, box=own, subject="Own quote", at=NOW - timedelta(days=6))
+    return s
+
+
+class TestTheOfferIsForTheOwner:
+    """Only the OWNER of a private mailbox gets the offer. A ``manage`` grant
+    on a shared mailbox never does, because one tap changes its settings."""
+
+    async def test_the_owner_gets_the_offer(self, promoted, shared):  # noqa: F811
+        async with _as_member(promoted, promoted.org_b):
+            view = await digest.followup_threads(_member(ME), shared["own"], 16,
+                                                 after=NOW - timedelta(days=30))
+        assert view["threads"] and view["offer"] == {"waiting": 1, "wait_days": 3}
+
+    async def test_a_manager_by_grant_gets_no_offer(self, promoted, shared, monkeypatch):  # noqa: F811
+        from acb_common.db import tenant_session
+        from gateway.routes.email import mailbox_access
+
+        monkeypatch.setattr(mailbox_access, "shared_enabled", lambda: True)
+        async with _as_member(promoted, promoted.org_b):
+            # Non-vacuity: the old check ("manage", with the tenant) passes.
+            async with tenant_session() as db:
+                assert await mailbox_access.may_access(
+                    db, shared["box"], ME, "manage", this_tenant=True)
+            view = await digest.followup_threads(_member(ME), shared["box"], 16,
+                                                 after=NOW - timedelta(days=30))
+        assert len(view["threads"]) == 1 and view["auto_draft"] is False
+        assert view["offer"] is None
+
+    async def test_the_member_who_connected_a_shared_mailbox_gets_none(
+        self, promoted, shared, monkeypatch,  # noqa: F811
+    ):
+        from gateway.routes.email import mailbox_access
+
+        monkeypatch.setattr(mailbox_access, "shared_enabled", lambda: True)
+        async with _as_member(promoted, promoted.org_b):
+            view = await digest.followup_threads(_member(B), shared["box"], 16,
+                                                 after=NOW - timedelta(days=30))
+        assert view["threads"] and view["offer"] is None
 
 
 # ── done-when 8: the digest did not change, on a real mailbox ───────────────

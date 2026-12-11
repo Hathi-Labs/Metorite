@@ -7,7 +7,8 @@
  * card again with an error line. It sets no needs mark.
  *
  * The write is the email app's own settings write (`followUpOffer.ts`), so
- * the gateway checks there that the member may manage the mailbox. The tap
+ * the gateway checks there the grant of the mailbox. The offer itself shows only
+ * to the OWNER of the mailbox (`digest.followup_threads`). The tap
  * then dismisses the card, so the offer shows once. Undo puts both settings
  * back, and then restores the card. The tap sends no mail.
  */

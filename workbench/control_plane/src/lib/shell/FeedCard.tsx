@@ -1205,6 +1205,11 @@ export function FeedCard({
   // the row, before the tap, and never cut in the meta line. A `no_answer`
   // card with a draft shows the draft, read only.
   const whyBelow = isOfferCard(card) && !!card.why;
+  // PW-1 fix 1. On a phone the acts sit in the "···" menu, so a member needs
+  // two taps to open a draft. The link "Review and send" shows under the
+  // draft there, and its href is the DRAFT (`draft_href`), never the thread.
+  // From `sm` the row draws the act itself, so this link hides.
+  const reviewAct = card.draft ? acts.find((a) => a.id === "review-send" && !!a.href) : undefined;
   const body =
     whyBelow || card.draft ? (
       <>
@@ -1214,6 +1219,18 @@ export function FeedCard({
           </p>
         ) : null}
         {card.draft ? <DraftPreview text={card.draft} /> : null}
+        {reviewAct ? (
+          <Button
+            href={reviewAct.href ?? undefined}
+            variant="secondary"
+            size="sm"
+            icon="ArrowRight"
+            className="self-start sm:hidden"
+            data-feed-phone-review=""
+          >
+            {reviewAct.label}
+          </Button>
+        ) : null}
       </>
     ) : null;
   // "Why am I seeing this" (LOOP-4b). The box shows only while the card still

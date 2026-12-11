@@ -14,6 +14,8 @@
  *      offers Undo. Undo restores both settings, then the card.
  *   5. A tap that fails shows the card again with an error line.
  */
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
 import type { AssistantSettings } from "@/app/email/lib/types";
@@ -31,6 +33,7 @@ import {
   readFeedAnswer,
   tapIcon,
 } from "./feed";
+import { FeedCard as FeedCardView } from "./FeedCard";
 import { OFFER_DONE, OFFER_FAILED, type OfferDeps, runOfferAct } from "./feedOffer";
 import { MENU_PENDING, type MenuOverlay, type StateItem } from "./feedState";
 
@@ -74,6 +77,33 @@ describe("1. the drafted follow-up", () => {
     expect(read({ kind: "needs_reply", facts: { draft: "x" } }).draft).toBeUndefined();
     expect(read({ facts: { draft: "  " } }).draft).toBeUndefined();
     expect(read({}).draft).toBeUndefined();
+  });
+});
+
+describe("1b. the phone shows Review and send under the draft (PW-1 fix 1)", () => {
+  const drafted = read({
+    facts: { draft: "Hello Ravi, any news on the quote?", draft_id: "d-1" },
+    acts: [{ id: "review-send", label: "Review and send", class: "A", way: "open", href: "/email?email=d-1&account=a-1" }],
+  });
+  const html = (card: FeedCard) =>
+    renderToStaticMarkup(createElement(FeedCardView, { card, nowMs: null, layout: "row", onAct: () => {} }));
+
+  it("draws a visible link under the draft that opens the DRAFT, and only on a phone", () => {
+    const out = html(drafted);
+    const link = out.match(/<a[^>]*data-feed-phone-review[^>]*>/)?.[0] ?? "";
+    expect(link).toContain('href="/email?email=d-1&amp;account=a-1"');
+    expect(link).not.toContain("email=m-1");
+    expect(link).toContain("sm:hidden");
+    expect(out).toContain("Review and send");
+    // Under the draft, inside the body.
+    expect(out.indexOf("data-feed-phone-review")).toBeGreaterThan(out.indexOf("Hello Ravi"));
+  });
+
+  it("keeps the desktop act, and a card with no draft draws no phone link", () => {
+    expect(html(drafted)).toContain("data-feed-open");
+    expect(html(read({ acts: [{ id: "open-thread", label: "Open thread", class: "A", way: "open", href: "/email?email=m-1" }] }))).not.toContain(
+      "data-feed-phone-review",
+    );
   });
 });
 

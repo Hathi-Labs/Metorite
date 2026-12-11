@@ -8,10 +8,11 @@
 // member's own, and Undo reverses it.
 //
 // The write is the email app's own settings write, `PUT
-// /email/assistant/settings`. The gateway checks there that the member may
-// MANAGE the mailbox, inside the tenant session (`_assert_account_owner`). So
-// a mailbox id in the card is never trusted alone. A shared mailbox answers
-// 404, and the card shows the error line. No new route exists, so the chat
+// /email/assistant/settings`. The gateway checks there the grant of the
+// member, inside the tenant session (`_assert_account_owner`), so a mailbox
+// id in the card is never trusted alone. The route lets a manager of a
+// shared mailbox write, for the email settings. The offer on My Day does not:
+// `digest.followup_threads` gives it to the OWNER of a private mailbox only. No new route exists, so the chat
 // twin is the existing tool `update_assistant_settings` (chat parity).
 //
 // The tap sends no mail. The job then writes a DRAFT for each thread that

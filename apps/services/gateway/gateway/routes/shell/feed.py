@@ -625,9 +625,10 @@ def _no_answer_signal(thread: dict[str, Any], account_id: str) -> Signal | None:
 
 
 #: The act of the offer (PW-1). The client runs it through the email app's
-#: own settings read and write, ``PUT /email/assistant/settings``, so the
-#: owner check of that route decides (``_assert_account_owner`` at
-#: ``manage``). ``act_ref`` is the mailbox.
+#: own settings read and write, ``PUT /email/assistant/settings``. The offer
+#: reaches the OWNER of a private mailbox only (``digest.followup_threads``).
+#: The grant check of that route (``_assert_account_owner``) still decides
+#: the write. ``act_ref`` is the mailbox.
 FOLLOW_UP_OFFER_ACT = "follow_up_drafts"
 
 

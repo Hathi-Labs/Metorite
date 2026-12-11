@@ -425,10 +425,13 @@ async def followup_threads(
       row reads False, as the column default of migration 81 does.
     * ``offer``: None, or ``{"waiting", "wait_days"}`` when the card may
       offer "Draft follow-ups for me". The offer needs three things. Drafts
-      are off, a thread waits, and the member may MANAGE the mailbox
-      (``may_access`` at ``manage``, with the tenant). So a mailbox that is
-      shared with the member never gets the offer, because its settings
-      are not the member's (D-EM-4). ``waiting`` counts the threads that
+      are off, a thread waits, and the member OWNS the mailbox: the account
+      is private (``shared_since`` is NULL) and its ``user_id`` is the member,
+      inside the tenant. A grant never counts, not even ``manage``. So a
+      shared mailbox, and a mailbox that the member only manages by grant,
+      never gets the offer, because its settings are not the member's
+      (D-EM-4). The settings route that the tap calls keeps its ``manage``
+      check for managers on purpose. ``waiting`` counts the threads that
       wait now, with the window of the rows. ``wait_days`` is the wait that
       the offer keeps: the mailbox's own, or :data:`FOLLOW_UP_OFFER_DAYS`.
 
@@ -438,8 +441,6 @@ async def followup_threads(
     Not a route: the shell calls it after its own ``feature:email`` check.
     """
     from gateway.routes.email.automation.replyzero import _business_days_cutoff
-    from gateway.routes.email.mailbox_access import may_access
-
     member = user.email or "anonymous"
     async with _tenant_session() as db:
         await _assert_account_owner(db, account_id, member, this_tenant=True, level="read")
@@ -455,8 +456,8 @@ async def followup_threads(
             db, account_id, "AWAITING", limit, with_time=True,
             before=before, after=after, this_tenant=True, drafts=True)
         offer: dict[str, int] | None = None
-        if not auto_draft and threads and await may_access(
-                db, account_id, member, "manage", this_tenant=True):
+        if not auto_draft and threads and await _owns_private_mailbox(
+                db, account_id, member):
             waiting = (await db.execute(text(
                 f"""SELECT COUNT(*) FROM email_thread_status ts
                     WHERE ts.account_id = :aid AND ts.status = 'AWAITING'
@@ -467,6 +468,18 @@ async def followup_threads(
             offer = {"waiting": int(waiting),
                      "wait_days": stored if stored > 0 else FOLLOW_UP_OFFER_DAYS}
         return {"threads": threads, "auto_draft": auto_draft, "offer": offer}
+
+
+async def _owns_private_mailbox(db: Any, account_id: str, member: str) -> bool:
+    """True when ``member`` OWNS the private mailbox ``account_id`` (PW-1).
+    Owner means ``user_id`` is the member and ``shared_since`` is NULL. A
+    grant never counts. The statement names the bound tenant beside RLS
+    (R5). R8: ``tests/unit/test_feed_mail_kinds_r8.py``."""
+    res = await db.execute(text(
+        "SELECT 1 FROM email_accounts WHERE id = :id AND user_id = :uid "
+        f"AND shared_since IS NULL AND organization_id = {_bound_org()}"
+    ), {"id": account_id, "uid": member})
+    return res.fetchone() is not None
 
 
 async def _digest_backlog_aging(
