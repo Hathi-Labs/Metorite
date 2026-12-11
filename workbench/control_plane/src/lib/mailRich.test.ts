@@ -266,3 +266,19 @@ describe("space at the end of a line", () => {
     expect(survives(md)).toBe(false);
   });
 });
+
+describe("a text that only one of the two parsers reads in another way", () => {
+  it.each(["a. x", "a. **b**: c", "ii. x", "i. 1.5 x", "Mr. Roy, **hi**", "**b**\n\na. x"])("a lettered marker, %j, does not survive", (md) => {
+    // Mutation: `blockOk` does not read the type of a list -> red.
+    expect(survives(md)).toBe(false);
+  });
+
+  it.each(["\u2028", "\u2029", "\r", "\u0085", "\u0000"])("a control character, %j, does not survive", (ch) => {
+    // Mutation: UNSEEN is dropped from `survives` -> red.
+    expect(survives(`**a**${ch}b`)).toBe(false);
+  });
+
+  it("a short word with a period inside a line still survives", () => {
+    expect(survives("Dear Mr. Roy, **hi**")).toBe(true);
+  });
+});

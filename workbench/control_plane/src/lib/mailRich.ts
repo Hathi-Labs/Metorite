@@ -90,6 +90,9 @@ const LIST_LINE = /^\s*(?:[-+*]|\d+[.)])(?:\s|$)/;
 /** A line with a space, a tab or a no-break space at an end. */
 const PADDED = /^\s|\s$/;
 
+/** A control or a line separator (U+2028): the converter ends a line at some of them. */
+const UNSEEN = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u2028\u2029]/;
+
 const ALNUM = /[\p{L}\p{N}]/u;
 
 type Run = { text: string; bold: boolean; italic: boolean; href: string | null };
@@ -156,6 +159,9 @@ export function blockOk(n: JSONContent): boolean {
   if (n.type !== "bulletList" && n.type !== "orderedList") return false;
   const start = n.attrs?.start;
   if (n.type === "orderedList" && start != null && start !== 1) return false;
+  // `a. x` is a lettered list for the editor, and plain words for the converter.
+  const kind = n.attrs?.type;
+  if (n.type === "orderedList" && kind != null && kind !== "1") return false;
   const items = n.content ?? [];
   return items.length > 0 && items.every((li) => {
     const p = li.content ?? [];
@@ -182,7 +188,7 @@ export function splitBlocks(md: string): { blocks: string[]; tail: string } {
  * fails is edited as PR 1 does.
  */
 export function survives(md: string): boolean {
-  if (!md.trim() || md.split("\n").some((l) => PADDED.test(l))) return false;
+  if (!md.trim() || UNSEEN.test(md) || md.split("\n").some((l) => PADDED.test(l))) return false;
   try {
     const m = mailMarkdown();
     const doc = m.parse(md);
