@@ -166,7 +166,8 @@ for (const width of [320, 390, 1280]) {
     const x = (await page.getByRole("button", { name: "Close" }).boundingBox())!;
     expect([x.width, x.height]).toEqual([44, 44]);
     // A form that is higher than the screen scrolls, and Close stays.
-    await form.getByRole("button", { name: "Send" }).scrollIntoViewIfNeeded();
+    await page.setViewportSize({ width, height: 220 });
+    expect(await dialog(page).evaluate((e) => { e.scrollTop = 999; return e.scrollTop; })).toBeGreaterThan(20);
     await expect(page.getByRole("button", { name: "Close" })).toBeInViewport({ ratio: 1 });
   });
 }
