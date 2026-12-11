@@ -204,7 +204,13 @@ Four locks stand behind each other.
 
 ### 4.6 The claim
 
-The agent calls `claim_task` with the new input `start_order`. The server accepts it when two things are true. The order is `taken` or `running`, and its member is the member of the caller. The run then takes the connection of the caller. Until then it holds the stamp of the seat. So the rule works for each CLI and for each kind of sign-in.
+The agent calls `claim_task` with the new input `start_order`.
+
+The server makes three checks of the order. The member of the order is the member of the caller. The order is of the task of the claim. Its derived state is `taken` or `running`.
+
+The run then takes the connection of the caller. Until then it holds the stamp of the seat. So the rule works for each CLI and for each kind of sign-in.
+
+Any other order gets 409 `start_order_refused` (FORGE-5).
 
 The id of an order is not a secret. Another session of the same member could send it, and it would act with the same authority (D140.2).
 
@@ -234,7 +240,7 @@ A person answers a question on the phone. The process of the agent has often end
 
 One answer gives one order. The key is the run id and the id of the answer. The vet of CIV-14f binds: the newest prompt must come from the member of the run.
 
-**One starter.** `list_agent_runs` with `needs_agent` leaves out each run that has an open order. So the watcher of task 1731 never starts the same run. A machine with a Foreman runs no watcher.
+**One starter.** `list_agent_runs` with `needs_agent` leaves out each run whose order a Foreman holds: the derived state is `taken`, `running` or `stopping`. So the watcher of task 1731 never starts the same run. A `waiting` order hides nothing, because no Foreman may exist to take it (FORGE-5). A machine with a Foreman runs no watcher.
 
 ### 4.10 When one side is down
 
@@ -907,10 +913,12 @@ The instructions for an agent say: attach each file that you made for a person, 
 - **Verify.** `uv run pytest tests/unit/test_foreman_sync_r8.py tests/unit/test_foreman_wire.py tests/unit/test_agent_box_health_r8.py tests/unit/test_agent_box_health_no_secret.py tests/unit/test_mcp_edge_coverage.py tests/unit/test_mcp_edge_readonly.py -q`
 - **Fence.** `test_foreman_wire.py` and `test_foreman_sync_r8.py` (new), and the one-channel test of SW-77a.
 - **Note from FORGE-3b.** A run that moves to `abandoned` keeps its order stored as `waiting`. Only the read derives `cancelled` (`agent_run_starts._STATE_SQL`). So the sync read of the open orders of a seat must read the state through `_STATE_SQL`, and never the stored column.
+- **The lock order (from FORGE-5).** The take locks the run first and the order second. The claim of FORGE-5 locks the run, then the order. So the two never deadlock.
+- **A dead Foreman (from FORGE-5).** `_STATE_SQL` gives no time limit to an order stored `running` or `stopping`. So FORGE-4 or FORGE-6 must give such an order a way out when its Foreman is dead.
 
 **FORGE-5 · The claim with a start order.**
-- **Scope.** §4.6, on `claim_task` and its route. Until the claim, the run holds the stamp of the seat. The list of `needs_agent` leaves out a run with an open order (§4.9).
-- **Done when.** R8: the claim with the id of a `running` order of the same member takes the run. The id of an order of another member, of an ended order or of another task gets 409. After the claim, a second session gets `task_held`. A run with an open order is not in `list_agent_runs` with `needs_agent`.
+- **Scope.** §4.6, on `claim_task` and its route. Until the claim, the run holds the stamp of the seat. The list of `needs_agent` leaves out a run whose order a Foreman holds (§4.9).
+- **Done when.** R8: the claim with the id of a `taken` or `running` order of the same member takes the run. The state is the derived state of `agent_run_starts._STATE_SQL`, never the stored column. An order of another member or of another task gets 409 `start_order_refused`. So does an unknown id, and an order that is `waiting`, `ended` or `cancelled`. An order stored `running` on a closed run gets no 409. The claim then goes on as a claim with no order. FORGE-4 must end such orders. After the claim, a second session gets `task_held`, with or without the order. A run is not in `list_agent_runs` with `needs_agent` only when the derived state of its order is `taken`, `running` or `stopping`. A `waiting` order keeps the run on the list, because no Foreman may exist to take it. With `FORGE_ORGS` off, the claim and the list are as before.
 - **Verify.** `uv run pytest tests/unit/test_forge_claim_r8.py tests/unit/test_mcp_edge_claim.py tests/unit/test_answer_watcher.py tests/unit/test_agent_label_fence.py -q`
 - **Fence.** `test_forge_claim_r8.py` (new).
 
