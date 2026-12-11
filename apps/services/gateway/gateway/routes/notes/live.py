@@ -241,12 +241,19 @@ async def live_wanted(meeting_id: str, db=None) -> tuple[bool, str]:
     try:
         from gateway.routes.notes.core import _get_db
         from gateway.routes.notes.settings import (
+            NotesSettings,
             load_for_meeting,
             wants_live_transcription,
         )
         from sqlalchemy import text as _text
 
-        settings, _ = await load_for_meeting(meeting_id, db)
+        # Task 3886: ``load_for_meeting`` needs a bound session. With no
+        # ``db`` the defaults apply, as the unbound read gave them before.
+        settings = (
+            (await load_for_meeting(meeting_id, db))[0]
+            if db is not None
+            else NotesSettings()
+        )
         if db is not None:
             row = (
                 await db.execute(_text(_LIVE_COPILOT_SQL), {"m": meeting_id})

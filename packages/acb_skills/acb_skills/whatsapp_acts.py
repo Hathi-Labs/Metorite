@@ -56,6 +56,7 @@ from acb_skills.egress import (
     EGRESS_CARD_DETAIL,
     EGRESS_CARD_DETAIL_PROGRAM,
     egress_card_detail,
+    in_words_of_mark,
     mark_is_program,
 )
 from acb_skills.whatsapp_ui import BODY_MAX, OutMessage, current_run
@@ -453,7 +454,8 @@ def egress_parked_text() -> str:
     """What a parked egress call tells the model, in the words of the source
     of the mark (``egress.mark_is_program``): :data:`EGRESS_PARKED_TEXT` or
     :data:`EGRESS_PARKED_TEXT_PROGRAM`."""
-    return EGRESS_PARKED_TEXT_PROGRAM if mark_is_program() else EGRESS_PARKED_TEXT
+    return (EGRESS_PARKED_TEXT_PROGRAM if mark_is_program()
+            else in_words_of_mark(EGRESS_PARKED_TEXT))
 
 
 def egress_detail() -> str:

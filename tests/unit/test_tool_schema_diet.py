@@ -111,7 +111,9 @@ CALL_CONTRACTS: dict[str, dict[str, object]] = {
                                     'updated_from': 'string', 'updated_to': 'string'},
                          'required': ['entity']},
     # projects_ai_chat.md §14.10.9 (B3): make_report makes a kept report by code.
-    'crm_report': {'params': {'kind': 'string', 'make_report': 'boolean', 'page': 'integer'},
+    'crm_report': {'params': {'kind': 'string', 'make_report': 'boolean', 'page': 'integer',
+                              # CRM-M3f, task 2046: a deal pipeline, by name.
+                              'pipeline': 'string'},
                    'required': ['kind']},
     # WS-53 CRM-Q27 (crm_platform.md §18.11.2, done-when 15 and 16): search of
     # note text by meaning. A new tool, so no call breaks.
@@ -284,7 +286,10 @@ CORE_SCHEMA_CEILINGS: dict[str, int] = {
     "read_attachment": 300,
     # WS-VOX VOX-3: the "when to call" rule is in the docstring in full,
     # because a native agent reads no addendum. Measured 252.
-    "analyze_image": 280,
+    # 2026-12-11, task 6040: 280 -> 300. ATTACHMENT_OCR is on by default, so the
+    # rule also sends the text of a scan to the free read_attachment. Measured
+    # 292, and 277 with the flag off. The total ceiling did not move.
+    "analyze_image": 300,
     "recall_notes": 215,
     "run_diagnostics": 240,
     "run_script": 270,

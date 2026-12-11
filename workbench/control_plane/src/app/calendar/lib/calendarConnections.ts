@@ -46,7 +46,8 @@ export interface CalendarChoice {
 /** The title above the tick list. */
 export const CALENDARS_TITLE = "Calendars to show";
 /** The line under an unticked calendar. */
-export const CALENDAR_OFF_NOTE = "Its events leave your calendar at the next sync.";
+/** The note under the tick list, for the one calendar the member just unticked. */
+export const calendarOffNote = (name: string) => `${name}: its events leave at the next sync.`;
 export const CALENDAR_TICK_FAILED_LINE = "The change did not save. Try again.";
 
 function parseChoices(v: unknown): CalendarChoice[] {
@@ -76,6 +77,10 @@ export interface ConnectionsList {
   connections: CalendarConnection[];
   /** Absent from an old server: read it as an empty list. */
   mailbox_offers?: MailboxOffer[];
+  /** CE-10i: may the member connect several accounts of one provider? Absent means no. */
+  multi_account?: boolean;
+  /** The live accounts that one provider may have. Absent means 1. */
+  account_limit?: number;
 }
 
 export const MAX_OFFERS = 10;
@@ -171,6 +176,22 @@ export function connectedLine(row: CalendarConnection): string {
   return `Connected as ${row.account_email}. ${reading} ${tasks}`;
 }
 
+/** CAL-UX-1: the one status line of an account card, such as "Connected · synced just now · 50 events". */
+export function accountStatusLine(row: CalendarConnection, now: number = Date.now()): string {
+  if (rowState(row) === "needs_reconnect") return reconnectLine(row.provider);
+  if (hasSyncError(row)) return `Sync problem · ${syncFailedLine(row)}`;
+  const synced = row.last_sync_at ? `synced ${relativeTime(row.last_sync_at, now)}` : "not synced yet";
+  return `Connected · ${synced} · ${plural(row.entry_count, "event", "events")}`;
+}
+
+/** CAL-UX-1: the one success line after a connect. Drawn once, in the card of that account. */
+export const CONNECTED_LINE = "Connected. Your events appear in about a minute.";
+
+/** CAL-UX-1: the fold of the tick list, such as "Choose calendars (3 of 5)". */
+export function chooseCalendarsLabel(row: Pick<CalendarConnection, "calendars">): string {
+  return `Choose calendars (${row.calendars.filter((c) => c.on).length} of ${row.calendars.length})`;
+}
+
 /** The row line while the switch is off. */
 export const PUSH_OFF_LINE = "Your tasks do not go to this calendar.";
 /** The note after the member turns the switch off. The server note wins when it sends one. */
@@ -220,6 +241,9 @@ export function errorCopy(
     return text(`The sign-in was cancelled or blocked. ${admin} See How to connect. Then press Connect.`);
   }
   if (c === "already_connected") return text("This calendar is already connected. Reload the page.");
+  if (c === "too_many_accounts") {
+    return text(`You have the most ${provider ? `${who} ` : ""}calendars that ${productName()} allows. Disconnect one, then add the new one.`);
+  }
   if (c === "scope_missing") return text("The consent did not include calendar access. Press Connect and allow every box.");
   if (c === "scope_extra") {
     return text(`${who} gave ${productName()} more access than it asks for. Remove ${productName()} at ${page}, then connect again.`);
@@ -232,6 +256,9 @@ export function errorCopy(
   }
   if (c === "forbidden" || c === "unauthorized_client" || c === "invalid_scope") {
     return text(`${who} does not let ${productName()} read this calendar. Ask your administrator to allow ${productName()}. See How to connect.`);
+  }
+  if (c === "service_off") {
+    return text(`Calendar sync is not ready at ${productName()} yet. We have been told. Try again in an hour.`);
   }
   const host = provider === "google" ? "Google" : provider === "outlook" ? "Microsoft" : "Your calendar provider";
   if (c === "transport") return text(`${productName()} could not reach ${host}. It will try again in a minute.`);
@@ -254,11 +281,11 @@ export function errorCopy(
   return text(context === "sync" ? "The last sync did not work. Press Sync now. Try again in a minute." : "Connecting did not work. Try again.");
 }
 
-export function disconnectCopy(provider: Provider): { title: string; body: string } {
+export function disconnectCopy(provider: Provider, address = ""): { title: string; body: string } {
   const name = PROVIDER_NAME[provider];
   return {
-    title: `Disconnect ${name}?`,
-    body: `The ${name} events leave ${productName()}. Your tasks stay. The ${productName()} calendar in ${name} stays until you delete it.`,
+    title: address ? `Disconnect ${address}?` : `Disconnect ${name}?`,
+    body: `The ${name} events${address ? ` of ${address}` : ""} leave ${productName()}. Your tasks stay. The ${productName()} calendar in ${name} stays until you delete it.`,
   };
 }
 
@@ -331,7 +358,7 @@ export function adminConsentNote(link: string | null, adminNote: string): string
 // ── The page the browser returns to ─────────────────────────────────────────
 
 export type ReturnNotice =
-  | { kind: "connected"; provider: Provider }
+  | { kind: "connected"; provider: Provider; reconnect?: string }
   | { kind: "error"; code: string; provider: Provider | null };
 
 const CODE = /^[a-z0-9_]{1,64}$/;
@@ -339,7 +366,10 @@ const CODE = /^[a-z0-9_]{1,64}$/;
 /** Read `calendar_connected` or `calendar_error` from the URL. Anything odd gives null or "failed". */
 export function returnNotice(search: URLSearchParams, started: Provider | null = null): ReturnNotice | null {
   const ok = search.get("calendar_connected");
-  if (isProvider(ok)) return { kind: "connected", provider: ok };
+  if (isProvider(ok)) {
+    const still = search.get("calendar_reconnect");
+    return isPlausibleAddress(still) ? { kind: "connected", provider: ok, reconnect: still } : { kind: "connected", provider: ok };
+  }
   const err = search.get("calendar_error");
   if (err !== null) return { kind: "error", code: CODE.test(err) ? err : "failed", provider: started };
   return null;
@@ -360,7 +390,7 @@ export function calendarResultCard(
   return connectResultCard(CARD_ROW[notice.provider]);
 }
 
-const RETURN_KEYS = ["calendar_connected", "calendar_error", "settings"];
+const RETURN_KEYS = ["calendar_connected", "calendar_error", "calendar_reconnect", "settings"];
 
 /** The path and query that remain once the return keys are gone. */
 export function cleanedHref(pathname: string, search: URLSearchParams): string {
@@ -381,6 +411,35 @@ export function wantsSettings(search: URLSearchParams): boolean {
 export function connectable(list: ConnectionsList | null | undefined): Provider[] {
   if (!list || !list.enabled) return [];
   return PROVIDERS.filter((p) => list.providers[p]?.available);
+}
+
+/** CE-10i-3: the providers that take one more account, each with the words of its menu item. */
+export function addable(list: ConnectionsList | null | undefined): { provider: Provider; label: string }[] {
+  const limit = list?.account_limit ?? 1;
+  return connectable(list).flatMap((p) => {
+    const have = list?.connections.filter((r) => r.provider === p).length ?? 0;
+    if (have >= limit) return [];
+    return [{ provider: p, label: have > 0 ? `Another ${PROVIDER_NAME[p]} calendar` : PROVIDER_NAME[p] }];
+  });
+}
+
+/**
+ * The address that a Reconnect press sends, so the provider opens the account of that row. The
+ * server takes it only with several accounts on, so with one account there is none.
+ */
+export function reconnectHint(list: ConnectionsList, row: Pick<CalendarConnection, "account_email">): string | undefined {
+  return list.multi_account && isPlausibleAddress(row.account_email) ? row.account_email : undefined;
+}
+
+/**
+ * The line after a connect, when another account of the member still needs a sign-in. Anybody can
+ * craft the link, so it shows only for an account that the list holds in that state.
+ */
+export function stillReconnectLine(list: ConnectionsList, notice: ReturnNotice | null): string | null {
+  if (notice?.kind !== "connected" || !notice.reconnect) return null;
+  const want = notice.reconnect.toLowerCase();
+  const row = list.connections.find((r) => rowState(r) === "needs_reconnect" && r.account_email.toLowerCase() === want);
+  return row ? `${row.account_email} still needs you to sign in. Press Reconnect in its row.` : null;
 }
 
 /** Show the Connect UI at all? */
@@ -427,6 +486,8 @@ export function parseList(body: unknown): ConnectionsList | null {
     providers: { google: { available: avail("google") }, outlook: { available: avail("outlook") } },
     connections: rows.map(parseRow).filter((r): r is CalendarConnection => !!r && r.status !== "disconnected"),
     mailbox_offers: parseOffers(body.mailbox_offers),
+    multi_account: body.multi_account === true,
+    account_limit: typeof body.account_limit === "number" && body.account_limit >= 1 ? body.account_limit : 1,
   };
 }
 

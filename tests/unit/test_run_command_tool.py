@@ -66,6 +66,7 @@ async def test_a_broker_that_fails_runs_nothing_on_the_host(sandbox, host_trap) 
     with bound_run(ORG_A, agent=PA, thread=new_thread()):
         out = await st.run_command("echo hi")
     assert "failed" in out and "Nothing ran on the host" in out
+    assert "Try it once more." in out and "tell the member" in out  # task 6028
     assert sandbox.docker.command_execs() == []
     assert host_trap == []
 
@@ -82,6 +83,8 @@ async def test_an_exec_that_raises_runs_nothing_on_the_host(
     with bound_run(ORG_A, agent=PA, thread=new_thread()):
         out = await st.run_command("python3 /workspace/.run/chart.py")
     assert "failed" in out and "Nothing ran on the host" in out
+    # Task 6028: part of it may have run, so the model does not run it again.
+    assert out.endswith(st._NOT_FINISHED) and "Try it once more" not in out
     assert sandbox.docker.runs(), "the container never started, so the test proves nothing"
     assert host_trap == []
 

@@ -24,15 +24,16 @@
 
 import Button from "@/components/ui/Button";
 import { useCachedResource } from "@/lib/useCachedResource";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import * as api from "../lib/api";
 import { importedLine, isLocked, zohoLink } from "../lib/connect";
 import { summaryFacts, type FieldDef } from "../lib/fields";
 import { NO_RELATED, type RelatedLists } from "../lib/related";
 import { navLabel, navStep, neighbour, RECORD_PAGE_ATTR } from "../lib/recordNav";
 import { nextOpenActivities } from "../lib/timeline";
+import { hasJourney } from "../lib/journey";
 import type { FieldLayout } from "../lib/fieldLayout";
-import { useCrmStore, type CrmRefusal } from "../lib/store";
+import { recordKey, useCrmStore, type CrmRefusal } from "../lib/store";
 import { recordTabsFor, shownRecordTab, type CrmView, type RecordTab } from "../lib/urlState";
 import { useCrmModeValue } from "../lib/modeContext";
 import { useFieldDefs, useFieldLayout } from "../lib/useCrmMode";
@@ -40,7 +41,9 @@ import { ENTITY_NOUN, sourceSingular, type SourceLabels } from "../lib/views";
 import { callAskNumber, offerFor, type PendingCall } from "../lib/callOffer";
 import CallOffer, { CallTap } from "./CallOffer";
 import FieldsPanel from "./FieldsPanel";
+import JourneyStrip from "./JourneyStrip";
 import { RecordCard, RecordFacts, RecordLoadFailed, RecordTabBar } from "./RecordShell";
+import RecordTouch from "./RecordTouch";
 import StatusPill from "./StatusPill";
 import Timeline, { TimelineItem } from "./Timeline";
 import type { DealContact, EntitySlug, Status, TimelineEntry } from "../lib/types";
@@ -110,6 +113,7 @@ export default function RecordSheet({
   onStep,
   related = NO_RELATED,
   labels = null,
+  journey = false,
   ...actions
 }: {
   entity: EntitySlug;
@@ -131,12 +135,22 @@ export default function RecordSheet({
    * mode a contact can read "Existing Site". `null` keeps the CRM's noun.
    */
   labels?: SourceLabels | null;
+  /** CRX 5a: show the journey strip on a lead or a deal (`useJourneyFlag`). */
+  journey?: boolean;
 } & RecordActions &
   RecordOrder) {
   const { defs } = useFieldDefs(entity);
   // CRM-C4b: the layout draws the Fields tab when it says `studio`.
   const { layout } = useFieldLayout(entity);
   const refusal = useCrmStore((s) => s.refusal);
+  // The words of a refused save of THIS record. Another record's words, and the
+  // page's own errors, never show here.
+  const recordRefusal = useCrmStore((s) => s.recordRefusal);
+  const dismissRefusal = useCrmStore((s) => s.dismissRecordRefusal);
+  const saveError =
+    recordRefusal && recordRefusal.key === recordKey(entity, id) && !(tab === "fields" && refusal)
+      ? recordRefusal.text
+      : null;
   const loadFailed = useCrmStore((s) => s.recordFailed);
   const loadRecord = useCrmStore((s) => s.loadRecord);
   const attachContact = useCrmStore((s) => s.attachContact);
@@ -200,6 +214,18 @@ export default function RecordSheet({
       ) : record === null ? (
         <p className="p-8 text-center text-xs text-muted-foreground">Loading…</p>
       ) : (
+        <>
+        {saveError ? (
+          // The page banner does not say these words, and at a phone width it sits behind the card.
+          <div
+            role="alert"
+            data-record-error=""
+            className="flex shrink-0 items-start gap-2 border-b border-destructive/30 bg-destructive/10 px-4 py-2"
+          >
+            <p className="min-w-0 flex-1 text-xs text-destructive">{saveError}</p>
+            <Button variant="ghost" size="icon-xs" icon="X" aria-label="Dismiss" title="Dismiss" onClick={dismissRefusal} />
+          </div>
+        ) : null}
         <RecordPage
           entity={entity}
           record={record}
@@ -221,8 +247,21 @@ export default function RecordSheet({
               : undefined
           }
           related={related}
+          journey={
+            journey && hasJourney(entity) ? (
+              <JourneyStrip
+                // A key, so the next record of the list starts folded.
+                key={id}
+                entity={entity}
+                id={id}
+                stageId={typeof record.status_id === "string" ? record.status_id : null}
+                onOpen={actions.onOpenRelated}
+              />
+            ) : null
+          }
           {...actions}
         />
+        </>
       )}
     </RecordCard>
   );
@@ -317,6 +356,7 @@ export function RecordPage({
   onRetryRelated,
   onViewAll,
   callRequest = 0,
+  journey = null,
 }: {
   entity: EntitySlug;
   record: Row;
@@ -339,6 +379,8 @@ export function RecordPage({
   labels?: SourceLabels | null;
   /** "+ Add contact" on a deal (CRM-U16). Absent on any other record. */
   onAttach?: (contactId: string) => void;
+  /** The journey strip (CRX 5a), at the top of the Overview tab. */
+  journey?: ReactNode;
   /** Today, for the due dates and the next activities. A test passes a fixed one. */
   now?: Date;
 } & RecordActions) {
@@ -384,6 +426,7 @@ export function RecordPage({
   return (
     <CallTap.Provider value={(phone) => setPendingCall({ id: String(record.id), phone })}>
     <div className="flex min-h-0 flex-1 flex-col" {...{ [RECORD_PAGE_ATTR]: "" }}>
+      <RecordTouch key={String(record.id)} record={record} />
       {/* The summary header (CRM-X4 item 1). It wraps in a narrow card. */}
       <div className="@container flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2 border-b border-border px-4 py-3">
         {statuses.length > 0 && (
@@ -433,6 +476,7 @@ export function RecordPage({
           <FieldsPanel part="fields" {...panel} />
         ) : (
           <>
+            {journey}
             <FieldsPanel part="overview" {...panel} />
             {/* The next three open activities (CRM-X4 item 2), by the rule
                 of section 19.7. The Timeline tab holds the rest. */}

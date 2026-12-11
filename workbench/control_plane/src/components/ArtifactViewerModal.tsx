@@ -388,8 +388,8 @@ export default function ArtifactViewerModal({ sessionId, entry, onClose, onDelet
           }
           if (!preview.ok) throw new Error(`HTTP ${preview.status} ${preview.statusText}`);
           if (kind === "office") {
-            // FV-4: an OpenDocument text shows as read-only text. An older
-            // Office file got the 422 sentence above.
+            // FV-4: an OpenDocument text or an older Word file shows as
+            // read-only text.
             const { text } = (await preview.json()) as { text: string };
             if (!cancelled) setState({ status: "text", content: text });
           } else if (kind === "deck") {

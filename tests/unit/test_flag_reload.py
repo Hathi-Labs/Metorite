@@ -268,6 +268,7 @@ _READERS = {
     "AGENT_BULK_RELEASE_ORGS": (
         "gateway.routes.projects.agent_summary", "agent_bulk_release_allowed",
     ),
+    "AGENT_CHAT_START_ORGS": ("acb_common.agent_chat_start_flag", "agent_chat_start_on"),
     "AGENT_PERSON_REVIEW_ORGS": (
         "gateway.routes.projects.agent_summary", "agent_person_review_allowed",
     ),
@@ -290,8 +291,15 @@ _READERS = {
     "CORE_EVENTS_ORGS": ("gateway.core_events", "core_events_allowed"),
     "CRM_CORE_FILTER_WORDS_ORGS": ("gateway.routes.crm.flags", "core_filter_words_allowed"),
     "CRM_FORMS_ORGS": ("gateway.routes.crm.flags", "forms_allowed"),
+    "CRM_FUNNEL_ORGS": ("gateway.routes.crm.flags", "funnel_allowed"),
+    "CRM_JOURNEY_LOG_ORGS": ("gateway.routes.crm.flags", "journey_log_allowed"),
+    "CRM_JOURNEY_STRIP_ORGS": ("gateway.routes.crm.flags", "journey_strip_allowed"),
+    "CRM_MODULES_ORGS": ("gateway.routes.crm.flags", "modules_allowed"),
     "CRM_PRODUCTS_ORGS": ("gateway.routes.crm.flags", "products_allowed"),
     "CRM_TAX_ID_TERM_ORGS": ("gateway.routes.crm.flags", "tax_id_term_allowed"),
+    "CRM_TOUCH_ORGS": ("gateway.routes.crm.flags", "touch_allowed"),
+    "CRM_VALUE_GROUPS_ORGS": ("gateway.routes.crm.flags", "value_groups_allowed"),
+    "FORGE_ORGS": ("gateway.routes.projects.forge_checks", "forge_allowed"),
     "GITHUB_WRITEBACK_ORGS": ("gateway.github_writeback", "writeback_org_listed"),
     "GRAPH_CONNECTION_ORGS": ("gateway.kb_entities.graph_connections", "connection_allowed"),
     "GRAPH_KEYS_ORGS": ("gateway.kb_entities.graph", "keys_allowed"),
@@ -330,6 +338,7 @@ _READERS = {
     "TASK_VECTORS_ORGS": ("gateway.routes.projects.flags", "task_vectors_allowed"),
     "TEAMS_ORGS": ("gateway.routes.projects.team_scope", "teams_allowed"),
     "TEAM_CHANNELS_ORGS": ("gateway.team_channels.flags", "team_channels_allowed"),
+    "TEAM_CHATS_ORGS": ("gateway.team_channels.flags", "team_chats_allowed"),
     "TRIAGE_VERDICT_ORGS": ("gateway.routes.projects.flags", "triage_verdict_allowed"),
     "WAIT_SHARE_ORGS": ("gateway.wait_share_flag", "wait_share_allowed"),
     "WHATSAPP_BOTS_ORGS": ("gateway.routes.whatsapp.org_events", "bots_enabled"),
@@ -624,6 +633,77 @@ def test_crm_module_find_orgs_reloads_and_its_reader_follows(env, monkeypatch) -
     assert fr.reload_flags().applied == ("CRM_MODULE_FIND_ORGS",)
     assert crm_flags.module_find_allowed("acme")
     assert not crm_flags.module_find_allowed("globex")
+
+
+def test_crm_form_results_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
+    """CRM-FORMS WF-5a, task 6091. The reload list holds the key, and the one
+    reader of the deal counts sees a change with no restart. The reader needs
+    the forms flag too, so a list of one flag alone opens nothing."""
+    assert fr.reloadable("CRM_FORM_RESULTS_ORGS")
+    monkeypatch.setenv("CRM_FORM_RESULTS_ORGS", "")
+    monkeypatch.setenv("CRM_FORMS_ORGS", "*")
+    get_settings.cache_clear()
+    assert not crm_flags.form_results_allowed("acme")
+    env(**{**_START, "CRM_FORMS_ORGS": "*", "CRM_FORM_RESULTS_ORGS": "acme"})
+    assert "CRM_FORM_RESULTS_ORGS" in fr.reload_flags().applied
+    assert crm_flags.form_results_allowed("acme")
+    assert not crm_flags.form_results_allowed("globex")
+    env(**{**_START, "CRM_FORMS_ORGS": "", "CRM_FORM_RESULTS_ORGS": "acme"})
+    fr.reload_flags()
+    assert not crm_flags.form_results_allowed("acme")
+
+
+def test_crm_form_retry_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
+    """CRM-FORMS UX-1b2, task 5568. The reload list holds the key, and the one
+    reader sees a change with no restart. It needs the forms flag too."""
+    assert fr.reloadable("CRM_FORM_RETRY_ORGS")
+    monkeypatch.setenv("CRM_FORM_RETRY_ORGS", "")
+    monkeypatch.setenv("CRM_FORMS_ORGS", "*")
+    get_settings.cache_clear()
+    assert not crm_flags.form_retry_allowed("acme")
+    env(**{**_START, "CRM_FORMS_ORGS": "*", "CRM_FORM_RETRY_ORGS": "acme"})
+    assert "CRM_FORM_RETRY_ORGS" in fr.reload_flags().applied
+    assert crm_flags.form_retry_allowed("acme")
+    assert not crm_flags.form_retry_allowed("globex")
+    env(**{**_START, "CRM_FORMS_ORGS": "", "CRM_FORM_RETRY_ORGS": "acme"})
+    fr.reload_flags()
+    assert not crm_flags.form_retry_allowed("acme")
+
+
+def test_crm_form_draft_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
+    """CRM-FORMS WF-3c, task 6092. The reload list holds the key, and the one
+    reader of the draft of a live form sees a change with no restart. The reader
+    needs the forms flag too, so a list of one flag alone opens nothing."""
+    assert fr.reloadable("CRM_FORM_DRAFT_ORGS")
+    monkeypatch.setenv("CRM_FORM_DRAFT_ORGS", "")
+    monkeypatch.setenv("CRM_FORMS_ORGS", "*")
+    get_settings.cache_clear()
+    assert not crm_flags.form_draft_allowed("acme")
+    env(**{**_START, "CRM_FORMS_ORGS": "*", "CRM_FORM_DRAFT_ORGS": "acme"})
+    assert "CRM_FORM_DRAFT_ORGS" in fr.reload_flags().applied
+    assert crm_flags.form_draft_allowed("acme")
+    assert not crm_flags.form_draft_allowed("globex")
+    env(**{**_START, "CRM_FORMS_ORGS": "", "CRM_FORM_DRAFT_ORGS": "acme"})
+    fr.reload_flags()
+    assert not crm_flags.form_draft_allowed("acme")
+
+
+def test_crm_form_kit_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
+    """CRM-FORMS WF-3d, task 6093. The reload list holds the key, and the one
+    reader of the question kit of a form sees a change with no restart. The reader
+    needs the forms flag too, so a list of one flag alone opens nothing."""
+    assert fr.reloadable("CRM_FORM_KIT_ORGS")
+    monkeypatch.setenv("CRM_FORM_KIT_ORGS", "")
+    monkeypatch.setenv("CRM_FORMS_ORGS", "*")
+    get_settings.cache_clear()
+    assert not crm_flags.form_kit_allowed("acme")
+    env(**{**_START, "CRM_FORMS_ORGS": "*", "CRM_FORM_KIT_ORGS": "acme"})
+    assert "CRM_FORM_KIT_ORGS" in fr.reload_flags().applied
+    assert crm_flags.form_kit_allowed("acme")
+    assert not crm_flags.form_kit_allowed("globex")
+    env(**{**_START, "CRM_FORMS_ORGS": "", "CRM_FORM_KIT_ORGS": "acme"})
+    fr.reload_flags()
+    assert not crm_flags.form_kit_allowed("acme")
 
 
 def test_crm_module_reread_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:

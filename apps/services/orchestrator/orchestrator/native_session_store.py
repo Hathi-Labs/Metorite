@@ -63,6 +63,11 @@ and takes no ambient tenant, so a worker thread could not resolve it.
     (:func:`mark_stale`). The next load gives ``digest_drop`` with the reason
     ``resume_stale``, and the run reads the text history. The mark makes no
     row, and a run that is not a continuation never sends it.
+11. **One failed run saves** (RUN-CEIL-1, task 4718). A run saves only when it
+    finished, with one exception: a run that used the credits of one answer
+    (``run_errors`` code ``answer_cap``). Its tools all returned, so
+    :func:`keep_stopped_run` gives the session what a finished run gives it.
+    Each other failure still saves nothing.
 """
 from __future__ import annotations
 
@@ -82,6 +87,7 @@ from acb_common.setup_markers import redact_tree  # type: ignore[import-untyped,
 from agent_framework import (
     GROUP_ANNOTATION_KEY,
     SUMMARY_OF_GROUP_IDS_KEY,
+    AgentResponse,
     AgentSession,
     CharacterEstimatorTokenizer,
     Content,
@@ -209,6 +215,22 @@ class SessionHistoryProvider(InMemoryHistoryProvider):
 
     def __init__(self) -> None:
         super().__init__(HISTORY_SOURCE_ID)
+        #: MAF's context of the run, which holds its input. MAF gives it to
+        #: :meth:`after_run` only for a run that finished, so a run that the
+        #: credits stopped reads it here (:func:`keep_stopped_run`).
+        self.run_context: Any = None
+
+    async def before_run(
+        self,
+        *,
+        agent: Any,
+        session: AgentSession,
+        context: Any,
+        state: dict[str, Any],
+    ) -> None:
+        """Load the history as MAF does, and keep the context of the run."""
+        self.run_context = context
+        await super().before_run(agent=agent, session=session, context=context, state=state)
 
     async def after_run(
         self,
@@ -227,15 +249,21 @@ class SessionHistoryProvider(InMemoryHistoryProvider):
         result. The next turn then reads the member's words as their own turn.
         A run with no steer stores exactly what MAF 1.19 stores.
         """
+        response = context.response
+        messages = self.run_messages(context, response.messages if response else [])
+        if messages:
+            await self.save_messages(context.session_id, messages, state=state)
+
+    def run_messages(self, context: Any, answer: Sequence[Message]) -> list[Message]:
+        """What the session keeps of one run whose response is *answer*."""
         from orchestrator.steer import with_steer_turns
 
         messages: list[Message] = [*self._get_context_messages_to_store(context)]
         if self.store_inputs:
             messages.extend(context.input_messages)
-        if self.store_outputs and context.response and context.response.messages:
-            messages.extend(with_steer_turns(context, context.response.messages))
-        if messages:
-            await self.save_messages(context.session_id, messages, state=state)
+        if self.store_outputs and answer:
+            messages.extend(with_steer_turns(context, answer))
+        return messages
 
     async def save_messages(
         self,
@@ -1054,8 +1082,52 @@ def add_closing_line(turn: SessionTurn, line: str) -> bool:
         return False
 
 
+def _whole_calls(messages: Sequence[Message]) -> list[Message]:
+    """*messages* with no tool call that has no result, and no result that has
+    no call. A model API refuses a history that holds one of the two."""
+    def ids(kind: str) -> set[str]:
+        return {str(c.call_id) for m in messages for c in m.contents if c.type == kind}
+
+    whole = ids("function_call") & ids("function_result")
+    out: list[Message] = []
+    for message in messages:
+        message.contents = [
+            c for c in message.contents
+            if c.type not in ("function_call", "function_result") or str(c.call_id) in whole
+        ]
+        if message.contents:
+            out.append(message)
+    return out
+
+
+def keep_stopped_run(turn: SessionTurn, updates: Sequence[Any], line: str) -> bool:
+    """Put a run that its credits stopped into the session of *turn*
+    (RUN-CEIL-1, task 4718).
+
+    MAF stores a run only after it finished, so the tool results of a stopped
+    run were lost, and the next turn read none of them. *updates* are the
+    stream updates that the run gave. MAF builds its response from the same
+    ones, so the next turn reads what it reads after a finished run. *line* is
+    the server's last line of the answer. The caller then saves the session
+    with :func:`finish_turn`.
+
+    False, and no change, for a run whose own agent holds the history
+    provider (WS-43h): its input is not known here."""
+    context = turn.history.run_context
+    if not turn.usable or context is None:
+        return False
+    answer = _whole_calls(AgentResponse.from_updates(list(updates)).messages)
+    state = turn.session.state.setdefault(HISTORY_SOURCE_ID, {})
+    state["messages"] = [
+        *state.get("messages", []), *turn.history.run_messages(context, answer),
+    ]
+    add_closing_line(turn, line)
+    return True
+
+
 async def finish_turn(turn: SessionTurn, *, token_budget: int) -> str:
-    """Compact, bound and save the session of a run that succeeded.
+    """Compact, bound and save the session of a run that succeeded, or of a
+    run that :func:`keep_stopped_run` kept.
 
     Returns ``saved``, ``too_large``, ``chat_gone``, ``failed`` or
     ``skipped``. Never raises: a save that fails leaves the run as it was.

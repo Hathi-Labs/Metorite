@@ -184,6 +184,17 @@ describe("the launch allowlist (LS-1)", () => {
     expect(featureForPath("/whatsapp")).toBe("whatsapp");
   });
 
+  it("keeps Team chats a preview pane of the feature chat (TC-4, team_chats.md §8)", () => {
+    const pane = panesWithSection().find(([, p]) => p.href === "/team-chats")!;
+    expect(pane[0]).toBe("apps");
+    expect(pane[1].launch).toBe("preview");
+    expect(pane[1].team).toBe("across");
+    expect(pane[1].feature).toBe("chat");
+    expect(pane[1].blurb).toBe("Read the company's group chats in one place");
+    expect(featureForPath("/team-chats")).toBe("chat");
+    expect(featureForPath("/team-chats/3f2a9c1e-0000-4000-8000-000000000000")).toBe("chat");
+  });
+
   it("has no Centers section — D49 withdrew the surface", () => {
     for (const s of NAV_SECTIONS) {
       expect(s.id).not.toBe("centers");

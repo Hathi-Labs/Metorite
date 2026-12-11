@@ -27,7 +27,7 @@
  *    all motion sits behind `prefers-reduced-motion: no-preference`.
  *
  * The test reads the brand values from the blocks. Its one literal brand
- * colour is MARK.hex, the Evergreen of the Aroh mark. Rule 1 does not scan
+ * colours are MARK.hexes, the gradient stops of the Aroh mark. Rule 1 does not scan
  * this test file.
  */
 import { readdirSync, readFileSync, statSync } from "node:fs";
@@ -130,23 +130,28 @@ function brandPatterns(layer: string): RegExp[] {
 const CP = split(read(CP_CSS));
 const OC = split(read(OC_CSS));
 /**
- * The Evergreen of the Aroh mark. The mark draws in it in light mode. A logo
- * keeps its colour under every accent, so it cannot read a token. The layers
- * no longer hold this value (AROH-10b), so the scan adds it here: it stays a
- * brand colour, and it is legal only in the mark and its test.
+ * The Aroh mark draws in its own gradient (Forest, Growth, Sky) in light mode
+ * and in white in dark mode. A logo keeps its colours under every accent, so
+ * it cannot read a token. The nine gradient stops are brand colours, and they
+ * are legal only in the mark, the lockup and the mark's test. They are read
+ * from the master, so a stop that drifts from it fails here too.
  */
-const MARK = { files: ["components/ArohMark.tsx", "components/arohMark.test.ts"], hex: "#1f6e4b" };
+const MARK = {
+  files: ["components/ArohMark.tsx", "components/ArohLockup.tsx", "components/arohMark.test.ts"],
+  hexes: [...read(join(CP_SRC, "..", "..", "..", "brand", "aroh-logo.svg")).matchAll(/stop-color="(#[0-9a-fA-F]{6})"/g)].map((m) => m[1].toLowerCase()),
+};
+const MARK_TEXT = MARK.hexes.map((h) => `${h};`).join("\n");
 // The two apps share the brand values, so each pattern is kept once.
 const PATTERNS = [
   ...new Map(
-    [...brandPatterns(CP.layer), ...brandPatterns(OC.layer), ...brandPatterns(`${MARK.hex};`)].map((p) => [p.source, p]),
+    [...brandPatterns(CP.layer), ...brandPatterns(OC.layer), ...brandPatterns(MARK_TEXT)].map((p) => [p.source, p]),
   ).values(),
 ];
 
 /** The brand colours as 8-bit triples, for the notations that hold no hex and no rgb(). */
 const BRAND_TRIPLES: number[][] = (() => {
   const out = new Map<string, number[]>();
-  for (const layer of [CP.layer, OC.layer, `${MARK.hex};`]) {
+  for (const layer of [CP.layer, OC.layer, MARK_TEXT]) {
     for (const [hex] of layer.matchAll(/#[0-9a-f]{6}\b/gi)) {
       if (NEUTRAL.has(hex.toLowerCase())) continue;
       const rgb = parseColor(hex)!;
@@ -319,29 +324,28 @@ describe("the brand layer holds the brand colours", () => {
   });
 
   it("1. no brand colour appears outside the two brand blocks", () => {
-    // The one exception: the Evergreen of the Aroh mark (`MARK`, above). Only
-    // this value, and only in the mark and its test, is exempt.
+    // The one exception: the nine gradient stops of the Aroh mark (`MARK`,
+    // above). Only these values, and only in the mark files, are exempt.
+    expect(MARK.hexes).toHaveLength(9);
     const hits: string[] = [];
     let exempt = 0;
     for (const { path, text } of scanned()) {
       const isMark = MARK.files.some((f) => path.replaceAll("\\", "/").endsWith(f));
       for (const p of PATTERNS) {
-        if (isMark && p.test(MARK.hex) && !p.test(text.replaceAll(MARK.hex, ""))) {
-          if (p.test(text)) exempt++;
-          continue;
-        }
-        if (p.test(text)) hits.push(`${path}: ${p.source}`);
+        const rest = isMark ? MARK.hexes.reduce((t, h) => t.replace(new RegExp(h, "gi"), ""), text) : text;
+        if (isMark && p.test(text) && !p.test(rest)) exempt++;
+        if (p.test(rest)) hits.push(`${path}: ${p.source}`);
       }
     }
     expect(hits).toEqual([]);
     // The exemption is live: the mark holds the colour, and a pattern finds it.
     expect(exempt).toBeGreaterThan(0);
-    expect(PATTERNS.some((p) => p.test(MARK.hex))).toBe(true);
+    for (const hex of MARK.hexes) expect(PATTERNS.some((p) => p.test(hex)), hex).toBe(true);
   });
 
   it("1a. finds a brand colour in every notation: a hex with alpha, rgb(), hsl() and oklch()", () => {
     const hit = (text: string) => PATTERNS.some((p) => p.test(text)) || functionalColours(text).some((c) => isBrandTriple(c.triple));
-    for (const text of ["#087a50", "#087A50cc", "rgb(8 122 80)", "rgba(8, 122, 80, 0.5)", "hsl(158 88% 25%)", "hsl(158, 88%, 25%, 0.4)", "oklch(0.512 0.113 160.3)", "oklch(51.2% 0.113 160.3 / 0.5)", "#1f6e4b"]) {
+    for (const text of ["#087a50", "#087A50cc", "rgb(8 122 80)", "rgba(8, 122, 80, 0.5)", "hsl(158 88% 25%)", "hsl(158, 88%, 25%, 0.4)", "oklch(0.512 0.113 160.3)", "oklch(51.2% 0.113 160.3 / 0.5)", MARK.hexes[0]]) {
       expect(hit(text), text).toBe(true);
     }
     // A colour of Metorite and a longer hex that only starts like a brand colour are not hits.
@@ -561,10 +565,12 @@ describe("6. the look blocks (AROH-10b, task 6046, aroh_look.md §3.1, §4, §6)
       primary: resolve(t, "--accent"),
       onPrimary: resolve(t, "--on-accent"),
       fresh: resolve(t, "--aroh-fresh"),
+      controlEdge: resolve(t, "--aroh-control-edge"),
     });
-    // The console has no icon tile, no active row and no control edge token.
-    const { elevated: _d, controlEdge: _d1, tile: _d2, tileInk: _d3, activeInk: _d4, ...ocWantDark } = AROH_LOOK.dark;
-    const { elevated: _l, controlEdge: _l1, tile: _l2, tileInk: _l3, activeInk: _l4, ...ocWantLight } = AROH_LOOK.light;
+    // The console has no icon tile and no active row. It has fields, so it
+    // has the control edge.
+    const { elevated: _d, tile: _d2, tileInk: _d3, activeInk: _d4, ...ocWantDark } = AROH_LOOK.dark;
+    const { elevated: _l, tile: _l2, tileInk: _l3, activeInk: _l4, ...ocWantLight } = AROH_LOOK.light;
     expect(oc(ocDark)).toEqual(ocWantDark);
     expect(oc(ocLight)).toEqual(ocWantLight);
     // The raised step of the console is the elevated role in dark mode.
@@ -573,7 +579,7 @@ describe("6. the look blocks (AROH-10b, task 6046, aroh_look.md §3.1, §4, §6)
 
   it("holds the values of the spec table (§3.1), so a wrong value in both copies still fails", () => {
     // The digest of the twenty-eight values, in the order of the table. It is not
-    // a colour, so this file holds no brand colour beside MARK.hex.
+    // a colour, so this file holds no brand colour beside the stops of MARK.
     const order = ["background", "sidebar", "surface", "elevated", "text", "textSecondary", "border", "controlEdge", "tile", "tileInk", "activeInk", "primary", "onPrimary", "fresh"] as const;
     const row = (m: "dark" | "light") => order.map((k) => AROH_LOOK[m][k].slice(1)).join("");
     let sum = 0;
@@ -744,6 +750,20 @@ describe("6b. the contrast of aroh_look.md §3.2", () => {
     const dark = block(CP.layer, LOOK.dark);
     expect(dark["--input"]).toBe("var(--aroh-control-edge)");
     expect(block(CP.layer, LOOK.light)["--input"]).toBeUndefined();
+  });
+
+  it("operator console: a field takes the control edge, 3 : 1 on the page and on the panel", () => {
+    // A console field has the page colour as its ground, and it sits on a panel.
+    for (const m of [L, D]) {
+      for (const ground of [m.background, m.surface]) {
+        expect(ratio(m.controlEdge, ground), `${m.controlEdge} on ${ground}`).toBeGreaterThanOrEqual(3);
+      }
+    }
+    // One rule, under the brand only. The focused field keeps the accent edge.
+    expect(OC.layer).toContain(
+      ':root[data-brand="aroh"] :is(input, select, textarea):not(:focus) {\n  border-color: var(--aroh-control-edge);\n}',
+    );
+    expect(OC.layer.match(/--aroh-control-edge/g)?.length).toBe(3);
   });
 
   it("keeps the icon tile neutral in light mode, never a tint of the accent (decision 20)", () => {
@@ -1115,8 +1135,17 @@ describe("the mode tile previews (THEME-1c, task 5164)", () => {
 describe("the logo slot", () => {
   it("draws the mark only through ProductMark", () => {
     const hits = sourceFiles(CP_SRC)
-      .filter((path) => !/\.test\.tsx?$/.test(path) && !path.endsWith("ProductMark.tsx"))
+      .filter((path) => !/\.test\.tsx?$/.test(path) && !path.endsWith("ProductMark.tsx") && !path.endsWith("ArohLockup.tsx"))
       .filter((path) => /from "(@\/components|\.)\/(MetoriteMark|ArohMark)"/.test(read(path)));
+    expect(hits).toEqual([]);
+  });
+
+  it("draws the lockup only through OrgBrandLockup", () => {
+    // AROH-10c (task 6047): ArohLockup imports the mark path, so the rule
+    // above lets it through. This rule keeps its importers to one file.
+    const hits = sourceFiles(CP_SRC)
+      .filter((path) => !/\.test\.tsx?$/.test(path) && !path.endsWith("OrgBrandLockup.tsx") && !path.endsWith("ArohLockup.tsx"))
+      .filter((path) => /from "(@\/components|\.)\/ArohLockup"/.test(read(path)));
     expect(hits).toEqual([]);
   });
 });
@@ -1203,7 +1232,7 @@ describe("4. each brand accent passes AA", () => {
     expect(Object.keys(block(OC.layer, OC_LOOK.dark)).sort()).toEqual(
       [
         "--bg", "--bg-subtle", "--panel", "--panel-2", "--panel-3", "--border", "--border-strong", "--text", "--muted", "--faint",
-        "--accent", "--accent-soft", "--accent-line", "--accent-2", "--on-accent", "--aroh-fresh", "--bg-glow",
+        "--accent", "--accent-soft", "--accent-line", "--accent-2", "--on-accent", "--aroh-fresh", "--aroh-control-edge", "--bg-glow",
         "--r-sm", "--r", "--r-lg", "--shadow-1", "--shadow-2", "--lift",
       ].sort(),
     );

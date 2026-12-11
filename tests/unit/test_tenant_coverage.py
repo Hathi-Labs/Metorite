@@ -545,6 +545,22 @@ def test_the_notice_table_is_tenant_scoped() -> None:
     assert "ALTER TABLE pm_agent_run_notices FORCE  ROW LEVEL SECURITY" in policies
 
 
+def test_the_start_order_table_is_tenant_scoped() -> None:
+    """FORGE-3 (task 5956, ``metorite_forge.md`` §4.4, migration 705).
+    ``pm_agent_run_starts`` holds the start orders of the agent runs of one
+    organization. It must never be exempt, and the committed policy phase
+    must carry it (R5). Mutation: remove the table from ``generated/04``, and
+    this fails."""
+    gen = _generator()
+    assert "pm_agent_run_starts" in gen.discover_tables()
+    assert "pm_agent_run_starts" not in gen.EXEMPT
+    assert "pm_agent_run_starts" not in gen.HOMONYM_BLOCKED
+    policies = (_REPO / "infra" / "postgres" / "generated" / "04_policies.sql").read_text(
+        encoding="utf-8",
+    )
+    assert "ALTER TABLE pm_agent_run_starts FORCE  ROW LEVEL SECURITY" in policies
+
+
 def test_the_dispatch_cap_ledger_is_tenant_scoped() -> None:
     """H-444 gap 1 (``project_management_app.md`` §6.4, migration 575).
     ``pm_agent_dispatch_runs`` holds the agent runs of the members of one
@@ -576,7 +592,7 @@ def test_the_public_doors_table_is_tenant_scoped() -> None:
     assert "ALTER TABLE public_doors FORCE  ROW LEVEL SECURITY" in policies
 
 
-@pytest.mark.parametrize("table", ["crm_forms", "crm_form_submissions"])
+@pytest.mark.parametrize("table", ["crm_forms", "crm_form_submissions", "crm_form_versions"])
 def test_the_crm_forms_tables_are_tenant_scoped(table: str) -> None:
     """CRM-FORMS S2 (task 4936, ``crm_conversational.md`` CRM-M10, migration
     612). A web form and its submissions hold the data of one organization,
@@ -598,6 +614,41 @@ def test_the_team_channel_tables_are_tenant_scoped(table: str) -> None:
     migration 647). A team channel and its participants hold the data of one
     organization, and a participant holds a phone or an address. Neither may
     be exempt, and the committed policy phase must carry each (R5)."""
+    gen = _generator()
+    assert table in gen.discover_tables()
+    assert table not in gen.EXEMPT
+    assert table not in gen.HOMONYM_BLOCKED
+    policies = (_REPO / "infra" / "postgres" / "generated" / "04_policies.sql").read_text(
+        encoding="utf-8",
+    )
+    assert f"ALTER TABLE {table} FORCE  ROW LEVEL SECURITY" in policies
+
+
+@pytest.mark.parametrize("table", ["team_channel_messages", "team_channel_readers",
+                                   "team_channel_imports", "team_channel_insights",
+                                   "team_channel_insight_marks"])
+def test_the_team_chat_tables_are_tenant_scoped(table: str) -> None:
+    """TC-2a (task 6036, ``team_chats.md`` §3). A message of a work group, the
+    people who may read it and the file that it came from hold the data of
+    one organization. So does what happened in the group (TC-5a, task 6077). None may be exempt, and the committed policy phase must
+    carry each (R5). Mutation: remove one from ``generated/04``, and this
+    fails."""
+    gen = _generator()
+    assert table in gen.discover_tables()
+    assert table not in gen.EXEMPT
+    assert table not in gen.HOMONYM_BLOCKED
+    policies = (_REPO / "infra" / "postgres" / "generated" / "04_policies.sql").read_text(
+        encoding="utf-8",
+    )
+    assert f"ALTER TABLE {table} FORCE  ROW LEVEL SECURITY" in policies
+
+
+@pytest.mark.parametrize("table", ["crm_value_groups", "crm_value_group_members"])
+def test_the_crm_value_group_tables_are_tenant_scoped(table: str) -> None:
+    """CRX 2b (task 6056, ``crm_complete.md`` §5). A value group and its values
+    hold the lead sources of one organization. Neither may be exempt, and the
+    committed policy phase must carry both (R5). Mutation: remove one from
+    ``generated/04``, and this fails."""
     gen = _generator()
     assert table in gen.discover_tables()
     assert table not in gen.EXEMPT

@@ -172,6 +172,8 @@
   --on-accent: #080e0c;
   /* The fresh accent: a dot, a ring or a gradient stop. Never a text colour. */
   --aroh-fresh: #35d68a;
+  /* The edge of a field: 3 : 1 or more on its ground (WCAG 1.4.11, §3.1). */
+  --aroh-control-edge: #647a6f;
   --bg-glow: none;
 
   /* Shape (§6): 12 px for a row and a button, 16 px for a card. */
@@ -200,6 +202,7 @@
   --on-accent: #ffffff;
   /* 2.6 : 1 on white: a fill, never a text colour. */
   --aroh-fresh: #20b879;
+  --aroh-control-edge: #7e8c83;
 
   /* Very soft shadows (§6). */
   --shadow-1: 0 1px 2px rgba(23, 33, 28, 0.04);
@@ -219,6 +222,11 @@
   font-weight: 100 900;
   font-style: normal;
   font-display: swap;
+}
+/* A field takes the control edge of the look. A card keeps `--border`. The
+   focused field keeps the accent edge of the base rule. */
+:root[data-brand="aroh"] :is(input, select, textarea):not(:focus) {
+  border-color: var(--aroh-control-edge);
 }
 :root[data-brand="aroh"] body {
   font-family: "Aroh Geist", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;

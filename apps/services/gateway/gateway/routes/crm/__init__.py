@@ -83,6 +83,16 @@ the Field map.
 migration; the weighted-₹ expression it shares with ``pipeline`` lives in
 ``core.WEIGHTED_SQL`` so there is exactly one copy of the formula.
 
+``funnel.py`` is CRX rung 4c (task 6059, ``crm_complete.md`` §7) — ``GET
+/crm/reports/funnel/v2`` and its ``/dropped``: how far the records of one
+pipeline came, and where they dropped off. Read only. Its module docstring
+holds the rules of the numbers. An org outside ``CRM_FUNNEL_ORGS`` gets 404.
+
+``journey.py`` is CRX rung 5a (task 6105, ``crm_complete.md`` §7a) — ``GET
+/crm/leads/{id}/journey`` and the one of a deal: the stages that one record went
+through, with the time in each. Read only. Its module docstring holds the rules.
+An org outside ``CRM_JOURNEY_STRIP_ORGS`` gets 404.
+
 ``settings.py`` is WS-53 CRM-T5 — ``GET`` and ``PATCH /crm/settings``, the
 organization's CRM mode and its access rule, admin only. Its two helpers
 register no routes: ``access.py`` holds the router dependency that ``core``
@@ -156,6 +166,20 @@ catalog product. The product is a Studio object of the system package
 ``crm``, read and written through ``gateway/studio``. An org outside
 ``CRM_PRODUCTS_ORGS`` gets 404.
 
+``own_modules.py`` is CRX-1a (task 2734) — ``POST /crm/modules`` and ``POST
+/crm/modules/{module}/records``, the modules that a company makes. A module is
+a Studio object of the system package ``crm``. ``modules.py`` asks it first for
+a name that starts with ``m_``. An org outside ``CRM_MODULES_ORGS`` gets 404.
+
+``value_groups.py`` is CRX rung 2b (task 6056) — ``/crm/value-groups``, the
+groups of the values of a field, and the readers that count them (tables
+``crm_value_groups`` and ``crm_value_group_members``). An org outside
+``CRM_VALUE_GROUPS_ORGS`` gets 404.
+
+``form_module.py`` is WF-2c (task 5896): a module of the company as the place
+of a form's answers. It adds no route. It is one ``TargetSource`` of
+``gateway/form_targets.py``.
+
 ``forms.py`` is CRM-FORMS S2 (task 4936, ``crm_conversational.md`` CRM-M10)
 — the web forms of a Native CRM: the list, the targets, the draft and its
 PATCH, publish, pause, close, the token rotate, the soft delete and the
@@ -191,6 +215,21 @@ pipeline, the stage and the owner of an answer. It has no route.
 the test submit of a CRM admin. It runs the one write of a post in a
 savepoint, answers what it did, and rolls the savepoint back.
 
+``form_again.py`` is CRM-M10-UX-1b2 (task 5568): ``POST
+/crm/forms/{id}/submissions/{submission_id}/retry``, the try of a CRM admin on a
+failed form answer.
+
+``form_new_module.py`` is CRM-FORMS WF-2d (task 5897): ``POST
+/crm/forms/{id}/module``. It makes a module from the questions of a form and
+sends the answers of the form to it, in one transaction.
+
+``form_pictures.py`` is CRM-FORMS WF-4 LP-3 (task 5900): ``POST
+/crm/forms/pictures``, and the one reader and writer of ``crm_form_pictures``.
+
+``form_versions.py`` is CRM-FORMS WF-3c (task 6092): the draft of a live form,
+its Update and its old versions (``crm_forms.pending`` and the table
+``crm_form_versions``). An org outside ``CRM_FORM_DRAFT_ORGS`` gets 404.
+
 ``form_consent.py`` is CRM-FORMS S4 (task 1439): the one home of the consent
 wording, each version word for word. ``public_form.py`` is the one writer of
 ``crm_consents``, and it only inserts.
@@ -216,15 +255,22 @@ from gateway.routes.crm import export as _export  # noqa: F401
 from gateway.routes.crm import field_rules as _field_rules  # noqa: F401
 from gateway.routes.crm import field_studio as _field_studio  # noqa: F401
 from gateway.routes.crm import fields as _fields  # noqa: F401
+from gateway.routes.crm import form_again as _form_again  # noqa: F401
 from gateway.routes.crm import form_embed as _form_embed  # noqa: F401
+from gateway.routes.crm import form_new_module as _form_new_module  # noqa: F401
+from gateway.routes.crm import form_pictures as _form_pictures  # noqa: F401
 from gateway.routes.crm import form_preview as _form_preview  # noqa: F401
 from gateway.routes.crm import form_test as _form_test  # noqa: F401
+from gateway.routes.crm import form_versions as _form_versions  # noqa: F401
 from gateway.routes.crm import forms as _forms  # noqa: F401
+from gateway.routes.crm import funnel as _funnel  # noqa: F401
 from gateway.routes.crm import home as _home  # noqa: F401
 from gateway.routes.crm import import_zoho as _import_zoho  # noqa: F401
+from gateway.routes.crm import journey as _journey  # noqa: F401
 from gateway.routes.crm import mapping_plans as _mapping_plans  # noqa: F401
 from gateway.routes.crm import modules as _modules  # noqa: F401
 from gateway.routes.crm import note_search as _note_search  # noqa: F401
+from gateway.routes.crm import own_modules as _own_modules  # noqa: F401
 from gateway.routes.crm import package_fields as _package_fields  # noqa: F401
 from gateway.routes.crm import pipeline as _pipeline  # noqa: F401
 from gateway.routes.crm import pipelines as _pipelines  # noqa: F401
@@ -241,6 +287,7 @@ from gateway.routes.crm import suggestions as _suggestions  # noqa: F401
 from gateway.routes.crm import sync as _sync  # noqa: F401
 from gateway.routes.crm import sync_zoho as _sync_zoho  # noqa: F401
 from gateway.routes.crm import terms as _terms  # noqa: F401
+from gateway.routes.crm import value_groups as _value_groups  # noqa: F401
 from gateway.routes.crm import verified_queries as _verified_queries  # noqa: F401
 from gateway.routes.crm import views as _views  # noqa: F401
 from gateway.routes.crm.core import router

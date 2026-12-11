@@ -77,6 +77,12 @@ REPLY_FORWARDED = (
     "A forwarded message cannot approve a request, so nothing was sent or "
     "changed. Type YES and the code as a new message."
 )
+#: Task 4733 (WB-45): a forwarded "Link me:" message. Another person wrote it,
+#: so its code is not the member's to redeem.
+REPLY_FORWARDED_LINK = (
+    branded("A forwarded message cannot link this phone. Open My Profile in "
+    "Metorite and get your own link.")
+)
 REPLY_OTHER_PERSON = (
     branded("This phone is already linked to another Metorite account. Unlink it "
     "there first.")
@@ -496,6 +502,14 @@ async def _handle_message(msg: Any) -> Reply | bot_run.RunRequest | None:
 
     rest = link_code_attempt(msg.body_text) if mtype == "text" else None
     if rest is not None:
+        # Task 4733 (WB-45): another person wrote a forward, so its code links
+        # nothing. It is not a failed try of this phone, so nothing counts it.
+        # ⚠️ Answer HERE. A fall through to the turn below would store a live
+        # code in the thread and send it to the model. No per-org flag gates
+        # this, because no row names the org of the code yet.
+        if is_forwarded(msg.raw):
+            _log.info("whatsapp_channel.link.forwarded", phone_hint=wa_id[-4:])
+            return Reply(wa_id, REPLY_FORWARDED_LINK, "forwarded")
         return await redeem(wa_id, rest, str(msg.wa_message_id or "") or None)
 
     links = await _active_links_for_phone(wa_id)
