@@ -28,14 +28,15 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
 import { headBox } from "@/components/AccountSwitcher";
-import { AROH_ICON_STROKE, NavLink, NavSectionBlock, arohIconTone, arohRowTone } from "@/components/Sidebar";
+import { AROH_ICON_STROKE, AROH_NAV_LABEL, NavLink, NavSectionBlock, arohIconTone, arohLabelWeight, arohRowTone } from "@/components/Sidebar";
+import { MAIN_CONTENT_ID, SkipToContent } from "@/lib/shell/skipLink";
 import { arohLook, brandFor } from "@/lib/brand";
 import { PANES, visibleSections, type NavPane, type NavSection } from "@/lib/nav";
 import { settingsAreaGroups } from "@/lib/shell/settingsArea";
 import { AGENTS_LINK, ASSISTANT_LINK, arohAccountMenu } from "@/lib/shell/shellNav";
 import { settingsAreaLinks } from "@/lib/shell/useSettingsArea";
 
-import { ArohBarRow } from "./ShellBar";
+import { ArohBarRow, arohShortcut } from "./ShellBar";
 import { BellButton } from "./ShellBell";
 
 const SRC = fileURLToPath(new URL("../..", import.meta.url));
@@ -111,9 +112,13 @@ describe("the Aroh row (§8.1)", () => {
     expect(html).toContain("bg-gradient-to-r from-primary/25 to-primary/10");
     expect(html).toContain("before:w-[3px]");
     expect(html).toContain("before:bg-primary");
-    expect(html).toMatch(/<svg[^>]*class="[^"]*\btext-primary\b/);
-    // The label keeps the text colour, so it reads at AA on the fill.
-    expect(html).toContain("text-sidebar-foreground");
+    // The icon and the label take the active ink of the brand layer
+    // (AROH-10b, decision 18), and the label its active weight (decision 21).
+    expect(html).toMatch(/<svg[^>]*class="[^"]*text-\[color:var\(--aroh-active-ink\)\]/);
+    expect(html).toMatch(/<a[^>]*class="[^"]*text-\[color:var\(--aroh-active-ink\)\]/);
+    expect(html).toContain("[font-weight:var(--aroh-active-weight)]");
+    // This slice writes no colour value of its own.
+    expect(SIDEBAR).not.toMatch(/#[0-9a-f]{6}\b/i);
   });
 
   it("every other app: no fill, no bar, and an icon in the row's own ink", () => {
@@ -233,7 +238,11 @@ describe("the Aroh header (§8.1)", () => {
       createElement(ArohBarRow, { onOpen: () => {}, bell: zone("bell"), mode: zone("mode") }),
     );
     expect(html).toMatch(/^<header data-shell-bar="true" data-shell-bar-look="aroh"/);
-    expect(html).toContain("Search anything… (Ctrl + K)");
+    expect(html).toContain("Search anything…");
+    // The badge is a separate mark. The server draws "Ctrl+K", and the
+    // browser corrects it from the platform (decision 22).
+    expect(html).toMatch(/<kbd data-shell-search-keys="" aria-hidden="true"[^>]*>Ctrl\+K<\/kbd>/);
+    expect(html).toContain('aria-keyshortcuts="Control+K"');
     expect(html).toMatch(/<button[^>]*aria-haspopup="dialog"[^>]*data-shell-search=""/);
     expect(html).toMatch(/<i data-zone="bell"><\/i><i data-zone="mode"><\/i><\/div><\/header>$/);
     // One button (the search) and the two zones. No chip, no other control.
@@ -486,5 +495,84 @@ describe("Settings in the foot (§8.1, §8.4)", () => {
     expect(foot).not.toMatch(/AccountFoot|SidebarAccountFooter|signOut/);
     // The class is the brand layer's (AROH-10b), and `brandLayer.test.ts`
     // holds its rule. This slice defines no colour of its own.
+  });
+});
+
+describe("the accessibility rules of the Aroh shell (§6a, decisions 21 to 23)", () => {
+  it("shows the open row by weight too, not by colour alone", () => {
+    expect(arohLabelWeight(true)).toBe("[font-weight:var(--aroh-active-weight)]");
+    expect(arohLabelWeight(false)).toBe("font-medium");
+    // The sidebar rows and Settings in the foot both read the one helper.
+    expect(SIDEBAR.match(/arohLabelWeight\(/g) ?? []).toHaveLength(5);
+  });
+
+  it("says Online with the word, and the dot is a decoration", () => {
+    const row = SWITCHER.slice(SWITCHER.indexOf('data-account-online=""'));
+    expect(row.slice(0, 260)).toMatch(/<span aria-hidden className="[^"]*rounded-full bg-primary" \/>\s*Online/);
+  });
+
+  it("reads the search shortcut from the platform", () => {
+    const desk = { touchPoints: 0, touchOnly: false };
+    expect(arohShortcut({ platform: "macOS", ...desk })).toBe("⌘K");
+    expect(arohShortcut({ platform: "MacIntel", ...desk })).toBe("⌘K");
+    // An iPad says it is a Mac with touch points, or it says iPad.
+    expect(arohShortcut({ platform: "MacIntel", touchPoints: 5, touchOnly: true })).toBe("⌘K");
+    expect(arohShortcut({ platform: "iPad", touchPoints: 5, touchOnly: true })).toBe("⌘K");
+    expect(arohShortcut({ platform: "Windows", ...desk })).toBe("Ctrl+K");
+    expect(arohShortcut({ platform: "Linux x86_64", ...desk })).toBe("Ctrl+K");
+    // A laptop with a touch screen still has keys.
+    expect(arohShortcut({ platform: "Win32", touchPoints: 10, touchOnly: false })).toBe("Ctrl+K");
+    // A phone with only a touch screen shows no badge.
+    expect(arohShortcut({ platform: "iPhone", touchPoints: 5, touchOnly: true })).toBeNull();
+    // With no platform, the user agent of an iPhone also says "Mac OS X".
+    expect(arohShortcut({ platform: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)", touchPoints: 5, touchOnly: true })).toBeNull();
+    expect(arohShortcut({ platform: "Android", touchPoints: 5, touchOnly: true })).toBeNull();
+    expect(arohShortcut({ platform: "Linux armv81", touchPoints: 5, touchOnly: true })).toBeNull();
+    expect(SHELL_BAR).toMatch(/userAgentData\?\.platform \|\| nav\.platform/);
+  });
+
+  it("starts each Aroh frame with a skip link to the page region", () => {
+    const html = renderToStaticMarkup(createElement(SkipToContent));
+    expect(html).toMatch(/^<a href="#main-content" data-skip-link=""[^>]*>Skip to content<\/a>$/);
+    expect(html).toContain("sr-only");
+    expect(html).toContain("focus:not-sr-only");
+    expect(MAIN_CONTENT_ID).toBe("main-content");
+    // The link is the first child of both frames, and only in an Aroh build.
+    expect(APP_SHELL.match(/<div data-app-shell=""[^>]*>\s*\{aroh \? <SkipToContent \/> : null\}/g) ?? []).toHaveLength(2);
+    // Each frame that an Aroh build draws marks its page region.
+    // No lasting tabindex on the page region: a click on the page must leave
+    // the focus on the body. The link lends one for the jump.
+    expect(APP_SHELL).toContain("const mainMark = aroh ? { id: MAIN_CONTENT_ID } : undefined;");
+    expect(code(read("lib/shell/skipLink.tsx"))).toContain("focusLandmark(main)");
+    expect(APP_SHELL.match(/<main ref=\{holdPage\} className="[^"]*" \{\.\.\.mainMark\}>/g) ?? []).toHaveLength(4);
+  });
+
+  it("draws the icon of the open row in the Fill weight of the icon pack (decision 17)", () => {
+    // Three Aroh rows: the pane row, the rail row and Settings in the foot.
+    expect(SIDEBAR.match(/strokeWidth=\{AROH_ICON_STROKE\} weight=\{active \? "fill" : undefined\}/g) ?? []).toHaveLength(3);
+    // The seam picks the glyph. This file names no icon pack.
+    expect(SIDEBAR).not.toMatch(/phosphor/i);
+  });
+
+  it("names the sidebar and the phone drawer as one nav landmark", () => {
+    expect(AROH_NAV_LABEL).toBe("Main");
+    expect(SIDEBAR).toContain("aria-label={aroh ? AROH_NAV_LABEL : undefined}");
+    expect(APP_SHELL).toContain('<nav data-guide="home.app-list" aria-label={AROH_NAV_LABEL}');
+  });
+
+  it("makes the sidebar and the drawer one roving-tabindex list, on the one helper", () => {
+    const rove = code(read("lib/shell/rovingFocus.ts"));
+    // The DOM form calls the two pure parts of the helper. It has no key logic of its own.
+    const dom = rove.slice(rove.indexOf("export function useRovingRows"));
+    expect(dom).toContain("roveKey(event,");
+    expect(dom).toContain("roveMoved(");
+    expect(dom).toContain("roveStop(rows.length, preferred, last)");
+    expect(dom).not.toMatch(/Arrow|"Home"|"End"|altKey|roveStep/);
+    expect(rove).not.toMatch(/arohLook|brand/i);
+    // Only an Aroh build turns it on.
+    expect(SIDEBAR).toContain("useRovingRows(AROH_NAV_ROWS, aroh)");
+    expect(SIDEBAR).toContain("ref={holdNav}");
+    expect(APP_SHELL).toContain("useRovingRows(AROH_NAV_ROWS, aroh)");
+    expect(APP_SHELL).toContain("ref={roveDrawer}");
   });
 });

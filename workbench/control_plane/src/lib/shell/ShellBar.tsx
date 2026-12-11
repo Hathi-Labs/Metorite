@@ -296,6 +296,45 @@ const AROH_STROKE = 1.75;
 /** An Aroh header control: a 40 px circle with a thin neutral line, never an accent line (§6). */
 const AROH_ROUND = "h-10! w-10! rounded-full! border border-border";
 
+/** What the Aroh search badge needs to know about the device. */
+export type ShortcutDevice = { platform: string; touchPoints: number; touchOnly: boolean };
+
+/**
+ * The badge of the Aroh search field (`aroh_look.md` §6a, decision 22): "⌘K"
+ * on macOS and iPadOS, "Ctrl+K" on Windows and Linux, and none on a phone
+ * that has only a touch screen. An iPad says it is a Mac with touch points.
+ */
+export function arohShortcut(device: ShortcutDevice): "⌘K" | "Ctrl+K" | null {
+  // A phone first: the user agent of an iPhone also says "Mac OS X".
+  if (/iphone|ipod/i.test(device.platform)) return null;
+  if (/mac|ipad/i.test(device.platform)) return "⌘K";
+  if (device.touchOnly) return null;
+  return "Ctrl+K";
+}
+
+/** The device, from `navigator.userAgentData` first and `navigator.platform` next. */
+function readShortcutDevice(): ShortcutDevice {
+  const nav = navigator as Navigator & { userAgentData?: { platform?: string } };
+  return {
+    platform: nav.userAgentData?.platform || nav.platform || nav.userAgent || "",
+    touchPoints: nav.maxTouchPoints ?? 0,
+    touchOnly: (nav.maxTouchPoints ?? 0) > 0 && window.matchMedia("(hover: none) and (pointer: coarse)").matches,
+  };
+}
+
+/** The Aroh badge. The server and the first paint show "Ctrl+K", and the effect corrects it. */
+function useArohShortcut(): "⌘K" | "Ctrl+K" | null {
+  const [keys, setKeys] = useState<"⌘K" | "Ctrl+K" | null>("Ctrl+K");
+  useEffect(() => {
+    try {
+      setKeys(arohShortcut(readShortcutDevice()));
+    } catch {
+      /* keep Ctrl+K */
+    }
+  }, []);
+  return keys;
+}
+
 /** "⌘K" on a Mac, "Ctrl K" elsewhere. Read after mount, so the server agrees. */
 function useShortcutLabel(): string {
   const [label, setLabel] = useState("Ctrl K");
@@ -446,7 +485,7 @@ export function ArohBarRow({
   mode?: ReactNode;
   phone?: boolean;
 }) {
-  const shortcut = useShortcutLabel();
+  const keys = useArohShortcut();
   // The desktop row is 64px high. It tells the `end` panels (the bell's and
   // the run panel's) to hang under it, and not 16px inside it.
   useEffect(() => {
@@ -455,8 +494,6 @@ export function ArohBarRow({
     root.setAttribute(END_LOW_ATTRIBUTE, "");
     return () => root.removeAttribute(END_LOW_ATTRIBUTE);
   }, [phone]);
-  // "⌘ + K" on a Mac, "Ctrl + K" elsewhere, as the spec prints it.
-  const keys = shortcut.replace("⌘K", "⌘ + K").replace("Ctrl K", "Ctrl + K");
   if (phone) {
     return (
       <header data-shell-bar data-shell-bar-look="aroh-phone" className="flex h-14 shrink-0 items-center gap-2 border-b border-border bg-background px-3">
@@ -485,12 +522,18 @@ export function ArohBarRow({
         type="button"
         onClick={onOpen}
         aria-haspopup="dialog"
-        aria-label={`Search anything (${keys})`}
+        aria-label="Search anything"
+        aria-keyshortcuts={keys === "⌘K" ? "Meta+K" : keys ? "Control+K" : undefined}
         data-shell-search=""
         className="cc-link flex h-11 w-full min-w-0 max-w-md items-center gap-3 rounded-full border border-border bg-card px-4 text-left text-sm text-muted-foreground tech-transition hover:text-foreground"
       >
         <Icon name="Search" size={20} strokeWidth={AROH_STROKE} className="shrink-0" />
-        <span className="min-w-0 flex-1 truncate">Search anything… ({keys})</span>
+        <span className="min-w-0 flex-1 truncate">Search anything…</span>
+        {keys ? (
+          <kbd data-shell-search-keys="" aria-hidden className="shrink-0 rounded-md border border-border px-1.5 py-0.5 font-sans text-xs text-muted-foreground">
+            {keys}
+          </kbd>
+        ) : null}
       </button>
       <div className="ml-auto flex shrink-0 items-center gap-2">
         {bell}

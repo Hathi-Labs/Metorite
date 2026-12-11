@@ -2,7 +2,8 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode, type RefObject } from "react";
+import { useRovingRows } from "@/lib/shell/rovingFocus";
 import { useSession, signOut } from "next-auth/react";
 import { forgetThisDevice } from "@/lib/push";
 import { clearOutbox } from "@/lib/chatOutbox";
@@ -197,6 +198,16 @@ export default function Sidebar() {
   // we have more apps"). The head and the foot stay put, and only the list
   // scrolls.
   const navRef = useRef<HTMLElement>(null);
+  // Aroh (§6a): the rows of the list are one Tab stop, and the arrow keys
+  // move between them. A Metorite build keeps the tab order of the document.
+  const roveNav = useRovingRows(AROH_NAV_ROWS, aroh);
+  const holdNav = useCallback(
+    (nav: HTMLElement | null) => {
+      navRef.current = nav;
+      roveNav(nav);
+    },
+    [roveNav],
+  );
   const edges = useScrollEdges(
     navRef,
     useDocumentLook() === "glass",
@@ -557,7 +568,8 @@ export default function Sidebar() {
           the width moves (`.sidebar-swap`), rather than snapping. */}
       <nav
         data-guide="home.app-list"
-        ref={navRef}
+        aria-label={aroh ? AROH_NAV_LABEL : undefined}
+        ref={holdNav}
         key={collapsed ? "rail" : "full"}
         data-more-below={edges.below ? "" : undefined}
         data-more-above={edges.above ? "" : undefined}
@@ -749,16 +761,22 @@ export default function Sidebar() {
 /** The one stroke of every icon in the Aroh shell (`aroh_look.md` §5). */
 export const AROH_ICON_STROKE = 1.75;
 
+/** The name of the Aroh sidebar's `<nav>` landmark (§6a). The phone drawer uses it too. */
+export const AROH_NAV_LABEL = "Main";
+
+/** The rows of the Aroh nav that take the focus: each link and each button in it. */
+export const AROH_NAV_ROWS = "a[href], button:not([disabled])";
+
 /**
  * The tone of an Aroh sidebar row. The open app takes a soft fill of the
- * accent and a 3 px bar of the accent on its left. Its label keeps the text
- * colour, so it reads at AA on the fill, and its icon takes the accent
- * (`arohIconTone`). Every colour is a token, so a member's accent recolours
- * the row. No row has an outline in the accent (§6).
+ * accent and a 3 px bar of the accent on its left. Its label and its icon
+ * take the active ink of the brand layer (`--aroh-active-ink`, AROH-10b),
+ * which reads at AA on the fill. Every colour is a token. No row has an
+ * outline in the accent (§6).
  */
 export function arohRowTone(active: boolean): string {
   return active
-    ? "relative bg-gradient-to-r from-primary/25 to-primary/10 text-sidebar-foreground before:absolute before:inset-y-2 before:left-0 before:w-[3px] before:rounded-full before:bg-primary before:content-['']"
+    ? "relative bg-gradient-to-r from-primary/25 to-primary/10 text-[color:var(--aroh-active-ink)] before:absolute before:inset-y-2 before:left-0 before:w-[3px] before:rounded-full before:bg-primary before:content-['']"
     : "text-sidebar-foreground hover:bg-sidebar-accent";
 }
 
@@ -767,7 +785,17 @@ export function arohRowTone(active: boolean): string {
  * elsewhere, as the mockups draw it. §3.3 keeps the accent for the open row.
  */
 export function arohIconTone(active: boolean): string {
-  return active ? "text-primary" : "text-sidebar-foreground/80";
+  return active ? "text-[color:var(--aroh-active-ink)]" : "text-sidebar-foreground/80";
+}
+
+/**
+ * The weight of an Aroh row label: 600 on the open row and 500 elsewhere
+ * (`aroh_look.md` §6a, decision 21). The open row then differs by more than
+ * colour. The weight and the ink of the open row are tokens of the brand
+ * layer (AROH-10b): `--aroh-active-weight` and `--aroh-active-ink`.
+ */
+export function arohLabelWeight(active: boolean): string {
+  return active ? "[font-weight:var(--aroh-active-weight)]" : "font-medium";
 }
 
 /**
@@ -809,11 +837,11 @@ export function ArohSettingsFoot({
           collapsed ? "justify-center p-2.5" : "gap-3 px-3 py-2.5"
         }`}
       >
-        <Icon name="Settings" size={20} strokeWidth={AROH_ICON_STROKE} className={`shrink-0 ${arohIconTone(active)}`} />
+        <Icon name="Settings" size={20} strokeWidth={AROH_ICON_STROKE} weight={active ? "fill" : undefined} className={`shrink-0 ${arohIconTone(active)}`} />
         {collapsed ? (
-          <RailPeekLabel>{SETTINGS_AREA_LABEL}</RailPeekLabel>
+          <RailPeekLabel weight={arohLabelWeight(active)}>{SETTINGS_AREA_LABEL}</RailPeekLabel>
         ) : (
-          <span className="min-w-0 truncate text-[15px] font-medium">{SETTINGS_AREA_LABEL}</span>
+          <span className={`min-w-0 truncate text-[15px] ${arohLabelWeight(active)}`}>{SETTINGS_AREA_LABEL}</span>
         )}
       </Link>
       {children}
@@ -937,9 +965,9 @@ const PEEK_SETTLE_MS = 340;
  * expand"). The link's own name says it already, so it is hidden from
  * assistive tech.
  */
-function RailPeekLabel({ children }: { children: ReactNode }) {
+function RailPeekLabel({ children, weight = "font-medium" }: { children: ReactNode; weight?: string }) {
   return (
-    <span data-rail-label="" aria-hidden className="truncate text-[13px] font-medium glass:text-subhead">
+    <span data-rail-label="" aria-hidden className={`truncate text-[13px] ${weight} glass:text-subhead`}>
       {children}
     </span>
   );
@@ -1402,11 +1430,11 @@ export function NavLink({
       >
         {/* `shrink-0`: a squeezed rail must not shrink the icon (task 998). */}
         {aroh ? (
-          <Icon name={pane.icon} size={20} strokeWidth={AROH_ICON_STROKE} className={`shrink-0 ${arohIconTone(!!active)}`} />
+          <Icon name={pane.icon} size={20} strokeWidth={AROH_ICON_STROKE} weight={active ? "fill" : undefined} className={`shrink-0 ${arohIconTone(!!active)}`} />
         ) : (
           <Icon name={pane.icon} size={18} strokeWidth={active ? 2.5 : 2} className="shrink-0" />
         )}
-        <RailPeekLabel>{pane.label}</RailPeekLabel>
+        <RailPeekLabel weight={aroh ? arohLabelWeight(!!active) : undefined}>{pane.label}</RailPeekLabel>
         {/* The icon has no text, so the link's name starts with the pane's. */}
         {badge !== undefined && badge > 0 && <span className="sr-only">{pane.label}</span>}
         <NavBadge
@@ -1452,11 +1480,11 @@ export function NavLink({
       >
         <div className={`flex items-center ${aroh ? "gap-3" : "gap-2.5"}`}>
           {aroh ? (
-            <Icon name={pane.icon} size={20} strokeWidth={AROH_ICON_STROKE} className={`shrink-0 ${arohIconTone(!!active)}`} />
+            <Icon name={pane.icon} size={20} strokeWidth={AROH_ICON_STROKE} weight={active ? "fill" : undefined} className={`shrink-0 ${arohIconTone(!!active)}`} />
           ) : (
             <Icon name={pane.icon} size={16} strokeWidth={active ? 2.5 : 2} className={`shrink-0 ${active ? "glass:text-sidebar-foreground" : "glass:text-muted-foreground"}`} />
           )}
-          <span className={aroh ? "min-w-0 truncate text-[15px] font-medium" : "min-w-0 truncate font-medium text-[13px] glass:text-subhead"}>{pane.label}</span>
+          <span className={aroh ? `min-w-0 truncate text-[15px] ${arohLabelWeight(!!active)}` : "min-w-0 truncate font-medium text-[13px] glass:text-subhead"}>{pane.label}</span>
           {/* With a menu, the badge gives its place to the "···" on hover or
               focus, as a `RailRow` count does (`rail-row-meta`). It is
               hidden from sight only, so it stays in the link's name. The
