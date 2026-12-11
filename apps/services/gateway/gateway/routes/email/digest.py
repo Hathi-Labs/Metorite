@@ -475,9 +475,11 @@ async def _owns_private_mailbox(db: Any, account_id: str, member: str) -> bool:
     Owner means ``user_id`` is the member and ``shared_since`` is NULL. A
     grant never counts. The statement names the bound tenant beside RLS
     (R5). R8: ``tests/unit/test_feed_mail_kinds_r8.py``."""
+    from gateway.routes.email.mailbox_access import private_predicate
+
     res = await db.execute(text(
-        "SELECT 1 FROM email_accounts WHERE id = :id AND user_id = :uid "
-        f"AND shared_since IS NULL AND organization_id = {_bound_org()}"
+        f"SELECT 1 FROM email_accounts WHERE id = :id AND {private_predicate()} "
+        f"AND organization_id = {_bound_org()}"
     ), {"id": account_id, "uid": member})
     return res.fetchone() is not None
 
