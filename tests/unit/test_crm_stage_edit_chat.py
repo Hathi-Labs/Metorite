@@ -15,6 +15,7 @@ from uuid import uuid4
 import pytest
 
 from tests.unit._crm_agent_fakes import (
+    FakeClient,
     FakeResponse,
     approve,
     deny,
@@ -49,7 +50,7 @@ _STATE: dict[str, Any] = {}
 def _reset(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("GATEWAY_INTERNAL_TOKEN", "test-internal-token")
     _STATE.clear()
-    _STATE.update(mode={"mode": "native", "stage_edit": True}, total=0, refuse=None)
+    _STATE.update(mode={"mode": "native", "stage_edit": True}, total=0)
 
 
 def _responder(call: dict) -> Any:
@@ -63,7 +64,7 @@ def _responder(call: dict) -> Any:
     if method == "GET" and path == "/crm/deals":
         return {"rows": [], "total": _STATE["total"]}
     if method in ("POST", "PATCH", "DELETE", "PUT") and path.startswith("/crm/pipelines/"):
-        return _STATE["refuse"] or {}
+        return {}
     raise AssertionError(f"a tool reached an unexpected route: {method} {path}")
 
 
@@ -139,12 +140,22 @@ async def test_a_stage_with_deals_is_refused_before_the_card(monkeypatch) -> Non
     assert read["params"]["pipeline_id"] == _RENEW
 
 
+class _ChangedClient(FakeClient):
+    """Another admin changed the stages: the write answers 409."""
+
+    async def request(self, method: str, url: str, **kwargs: Any) -> FakeResponse:
+        resp = await super().request(method, url, **kwargs)
+        return resp if method.upper() == "GET" else FakeResponse(
+            {"detail": {"code": "stages_changed", "message": "The stages changed."}}, 409)
+
+
 async def test_the_words_of_a_refusal_reach_the_member(monkeypatch) -> None:
-    _STATE["refuse"] = FakeResponse(
-        {"detail": {"code": "stages_changed", "message": "The stages changed."}}, 409)
     approve(monkeypatch)
-    _gateway(monkeypatch)
-    out = await _CALLS["order"]()
+    fake_gateway(_M, monkeypatch, _responder, user="admin@example.test",
+                 client_class=_ChangedClient)
+    tool = next(t for t in _M._agent_tools()
+                if getattr(t, "__name__", "") == "crm_order_statuses")
+    out = await tool("deal", ["Won", "Qualify", "Proposal"], pipeline="Renewals")
     assert "The stages changed." in out and "are in the new order" not in out
 
 
