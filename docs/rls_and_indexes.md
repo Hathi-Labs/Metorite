@@ -193,3 +193,36 @@ role bypasses RLS, so the owner meets it.
 form. `tests/unit/test_tenant_policy_nullif.py` fails when a new numbered file
 writes the old form. `tests/unit/test_tenant_policy_empty_setting_r8.py`
 proves the behaviour on a real Postgres.
+
+## A vector index under FORCE RLS (task 6027)
+
+**Rule.** A vector index gives its ORDER to the app role. It gives no index
+condition, and the read does not need one. The tenant policy filters the rows
+that the index gives. So read the nearest rows from the vector table first,
+in a MATERIALIZED CTE with `LIMIT`, and join the other tables after it.
+
+**Measured (production, 2026-12-12).** The vector read of company search
+joined the mail to its vectors and ordered by distance. The planner expected
+566 rows and got 57,366. So it computed every distance and sorted them. That
+took 10.9 seconds.
+
+The ivfflat index of migration 73 does not help. Migration 73 built it on an
+empty table, so its lists were never trained. One probe read 21,948 pages
+(11.3 s).
+
+**The pattern.** `semantic_messages` (`routes/email/transport/search.py`):
+
+- A small scope: the CTE computes each distance. No index can serve a CTE
+  scan, so the answer is exact.
+- A large scope: the CTE orders by the HNSW index of migration 731, over
+  `binary_quantize(embedding)::bit(1536)`, with the mailbox scope inside it.
+  The outer query re-ranks the candidates by the exact distance.
+- The read sets `enable_sort = off` and `hnsw.iterative_scan` LOCAL. The
+  planner cannot price a sort of large vectors, and the iterative scan goes
+  on until enough rows pass the filters.
+
+**Build an ivfflat index on data.** An ivfflat index trains its lists when it
+is built. An index built with its table has untrained lists.
+
+**The fence.** `tests/unit/test_company_search_vector_read_r8.py` reads the
+plan as the app role.
