@@ -612,6 +612,10 @@ UNKNOWN_GROUP = "unknown_group"
 OWNER_ACTIVE = "owner_active"
 UNKNOWN_TEMPLATE = ("The template is not in the registry. Send an id that GET /studio/templates "
                     "lists.")
+#: Task 5554: the code of a reference app whose screen files this build does not hold.
+TEMPLATE_FILES_MISSING = "template_files_missing"
+TEMPLATE_FILES_MISSING_TEXT = ("This ready app is missing its screens on this server, so it cannot "
+                               "start. Nothing was created. Try again after the next update.")
 
 TEMPLATE_OFF = ("This app is not open for your organization yet, so it was not published. "
                 "Ask an admin to turn it on.")
@@ -1187,6 +1191,11 @@ async def create_from_template(
     if manifest is None:
         raise _unprocessable(UNKNOWN_TEMPLATE, [{"path": "$.template", "message": UNKNOWN_TEMPLATE}])
     files = templates.get_template_files(wanted)
+    if wanted in templates.CODE_TEMPLATE_IDS and not files:
+        # A reference app with no files would publish a code view with no screen. A build that
+        # lost the folder refuses here, before any read, and installs nothing.
+        raise HTTPException(status_code=503, detail={
+            "code": TEMPLATE_FILES_MISSING, "message": TEMPLATE_FILES_MISSING_TEXT})
     # The catalog first: a catalog that is down answers 503 and writes nothing.
     known = await _catalog(user)
     files_sha: str | None = None

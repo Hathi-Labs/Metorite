@@ -407,3 +407,40 @@ def test_a_reference_app_is_served_only_to_a_code_first_org(monkeypatch) -> None
         assert not packages._template_served(tid, "globex"), tid
         assert not packages._template_served(tid, None), tid
     assert packages._template_served("field-visits", "globex")
+
+
+def test_a_reference_app_with_no_files_is_refused_before_any_read(monkeypatch) -> None:
+    """A build that lost the folder of a reference app would publish a code view with no screen.
+    The install route refuses it with 503 `template_files_missing`, before the catalog read."""
+    pytest.importorskip("sqlalchemy")
+    import asyncio
+    import json as _json
+    from types import SimpleNamespace
+
+    from acb_auth import UserContext, UserRole, build_access
+    from acb_common import get_settings
+    from fastapi import HTTPException
+    from gateway.routes.studio import packages
+
+    class _Request:
+        def __init__(self, payload: object) -> None:
+            self._raw = _json.dumps(payload).encode("utf-8")
+            self.method, self.headers = "POST", {}
+            self.url = SimpleNamespace(path="/studio/packages/from-template")
+
+        async def stream(self):  # the shape of a Starlette request
+            yield self._raw
+
+    async def no_catalog(*_a: object, **_k: object) -> dict[str, str]:
+        raise AssertionError("the route read the catalog")
+
+    monkeypatch.setattr(get_settings(), "studio_orgs", "*")
+    monkeypatch.setattr(get_settings(), "studio_code_first_orgs", "acme")
+    monkeypatch.setattr(packages, "_catalog", no_catalog)
+    monkeypatch.setattr(packages.templates, "get_template_files", lambda _tid: {})
+    user = UserContext(email="ana@cfex.test", role=UserRole.EMPLOYEE,
+                       access=build_access(["feature:studio"]), organization_id="acme")
+    with pytest.raises(HTTPException) as caught:
+        asyncio.run(packages.create_from_template(request=_Request({"template": CODE_IDS[0]}), user=user))
+    assert caught.value.status_code == 503
+    assert caught.value.detail["code"] == packages.TEMPLATE_FILES_MISSING
