@@ -26,6 +26,11 @@ run. ``run_tools`` holds ``CHANNEL_RUN_TOOLS``, the filter of each row and
 the run. ``send_check`` reads each typed reference again before a send.
 ``adapters`` is the registry, with no real adapter.
 
+TC-5a (task 6077) adds three modules, and this file imports none of them.
+``insights`` is the one writer of ``team_channel_insights`` and the read of a
+member. ``insight_batch`` is the read of the job, and ``insight_prompt`` holds
+the prompt and the checks of the answer.
+
 Fences: ``tests/unit/test_team_channel_audience.py``,
 ``tests/unit/test_team_channel_policy_r8.py`` and
 ``tests/unit/test_team_channel_read_scope_r8.py`` (R8 and hermetic).
