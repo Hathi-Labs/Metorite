@@ -95,6 +95,8 @@ The messages of a company's groups (spec `team_chats.md` §7.5 and §8). The pan
 - `lib/api.ts` is the one client, and `lib/words.ts` holds each sentence. The page never shows the sentence of the server. A new code of the contract needs a sentence. Fence: `lib/words.test.ts`, which reads the codes from the spec.
 - ⚠️ No message leaves the screen. No file writes to a store of the browser, to a log or to the title of the page. The words of a search go in a POST body. Only the list goes through `dataCache`. Fence: `lib/api.test.ts`.
 - ⚠️ A 404 of the flag holds no code, and a 404 of a group holds `no_chat`. `codeOf` sorts them. An answer of `closesGroup` takes the messages off the screen.
+- ⚠️ An idle page must not keep messages that a person may not read. `lib/listPoll.ts` reads the list again each minute, and when the tab comes back. Fences: `lib/listPoll.test.ts`, `e2e/team-chats.spec.ts`.
+- ⚠️ A newer file of a group sends no time zone. The server takes the zone of the last file, and another one doubles the history.
 - ⚠️ A change of the people sends only what the admin changed (`peopleChange`), never the whole list.
 - `lib/dialog.ts` holds the steps of the upload. While a file is held or sent, a press outside does not close the dialog. Fence: `lib/dialog.test.ts`.
 

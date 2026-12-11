@@ -21,7 +21,18 @@ import {
   type TeamChat,
 } from "../lib/api";
 import { MAX_NAME } from "../lib/fileName";
-import { errorWords, keepDays, keepLine, keepOf, nameOf, removeWords, type Keep, type Person } from "../lib/words";
+import {
+  errorWords,
+  isShorter,
+  keepDays,
+  keepLine,
+  keepOf,
+  nameOf,
+  removeWords,
+  shorterWords,
+  type Keep,
+  type Person,
+} from "../lib/words";
 import { KeepSelect } from "./FileDialog";
 import PeoplePicker from "./PeoplePicker";
 
@@ -36,17 +47,20 @@ interface DialogProps {
 function useSave({ chat, onClose, onSaved }: DialogProps, names: (email: string) => string = (e) => e) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  async function save(change: GroupChange, said: (chat: TeamChat) => string) {
-    if (busy) return;
+  /** True when the change is saved. */
+  async function save(change: GroupChange, said: (chat: TeamChat) => string): Promise<boolean> {
+    if (busy) return false;
     setBusy(true);
     setError(null);
     try {
       const saved = await changeGroup(chat.id, change);
       onSaved(saved, said(saved));
       onClose();
+      return true;
     } catch (err) {
       const refused = asTeamChatError(err);
       setError(errorWords(refused.code, refused.emails.map(names)));
+      return false;
     } finally {
       setBusy(false);
     }
@@ -170,9 +184,9 @@ export function PeopleDialog(props: DialogProps & { me: string }) {
       busy={busy}
       onClose={onClose}
       onSave={() => {
+        // The last person may go too (`team_chats.md` §4). The group then has no reader.
         const change = peopleChange(before, people.map((p) => p.email));
-        if (people.length === 0) setError(errorWords("no_readers"));
-        else if (!change) onClose();
+        if (!change) onClose();
         else void save(change, () => "The list is saved.");
       }}
     >
@@ -196,16 +210,32 @@ export function PeopleDialog(props: DialogProps & { me: string }) {
   );
 }
 
-/** The time that erases more than `now` does. */
-function isShorter(next: Keep, now: Keep): boolean {
-  return (keepDays(next) ?? Infinity) < (keepDays(now) ?? Infinity);
-}
-
 export function KeepDialog(props: DialogProps) {
   const { chat, onClose } = props;
   const now = keepOf(chat.keep_days);
   const [keep, setKeep] = useState<Keep>(now);
+  /** A shorter time erases messages, so it asks first (`DESIGN_SYSTEM.md` §12). */
+  const [asking, setAsking] = useState(false);
   const { busy, error, save } = useSave(props);
+  const send = () => save({ keep_days: keepDays(keep) }, () => keepLine(keep));
+  if (asking) {
+    return (
+      <ConfirmDialog
+        open
+        title="Erase older messages?"
+        subject={chat.title}
+        body={shorterWords(keep, chat.first_at)}
+        confirmLabel="Erase them"
+        defaultFocus="cancel"
+        busy={busy}
+        onCancel={() => {
+          if (!busy) setAsking(false);
+        }}
+        // A refusal goes back to the dialog, which shows its words.
+        onConfirm={() => void send().then((saved) => saved || setAsking(false))}
+      />
+    );
+  }
   return (
     <EditDialog
       title="Keep messages for"
@@ -214,7 +244,8 @@ export function KeepDialog(props: DialogProps) {
       onClose={onClose}
       onSave={() => {
         if (keep === now) onClose();
-        else void save({ keep_days: keepDays(keep) }, () => keepLine(keep));
+        else if (isShorter(keep, now)) setAsking(true);
+        else void send();
       }}
     >
       <label htmlFor="team-chat-keep-edit" className="sr-only">
@@ -223,7 +254,7 @@ export function KeepDialog(props: DialogProps) {
       <KeepSelect id="team-chat-keep-edit" value={keep} onChange={setKeep} disabled={busy} />
       <p className="text-xs text-muted-foreground" role="status">
         {isShorter(keep, now)
-          ? "Older messages are erased within a few hours. You cannot get them back."
+          ? "Older messages are erased. You cannot get them back."
           : "Older messages are erased by themselves."}
       </p>
       <FieldError id="team-chat-keep-error" words={error} />

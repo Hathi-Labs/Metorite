@@ -16,6 +16,7 @@ import {
   dayLine,
   errorWords,
   groupNotice,
+  isShorter,
   joinNames,
   keepDays,
   keepLine,
@@ -24,8 +25,10 @@ import {
   messageCount,
   removeWords,
   shortDate,
+  shorterWords,
   whatIsKept,
   whoReads,
+  zoneLine,
 } from "./words";
 
 const APP = path.resolve(__dirname, "..");
@@ -133,7 +136,7 @@ describe("who can read it", () => {
     expect(whoReads([me], me.email)).toBe("Only you can read this.");
     expect(whoReads([person("Arun")], me.email)).toBe("Only Arun can read this.");
     expect(whoReads([person("Arun"), person("Meena")], me.email)).toBe("Arun and Meena can read this.");
-    expect(whoReads([], me.email)).toBe("Nobody can read this yet.");
+    expect(whoReads([], me.email)).toBe("Nobody can read this now.");
   });
 
   it("counts a long list", () => {
@@ -175,11 +178,32 @@ describe("what a file brought in", () => {
   });
 });
 
+describe("the time zone of the phone", () => {
+  it("says the zone in plain words", () => {
+    expect(zoneLine("Asia/Kolkata")).toBe("The times in the file are in India time.");
+    expect(zoneLine("America/New_York")).toBe("The times in the file are in Eastern time.");
+    expect(zoneLine("Not/AZone")).toBe("The times in the file are in Not/AZone.");
+  });
+});
+
 describe("the time to keep, and the remove", () => {
   it("goes to the server and back", () => {
     for (const days of [30, 90, 365, null]) expect(keepDays(keepOf(days))).toBe(days);
     expect(keepLine("365")).toBe("Messages are kept for 1 year.");
     expect(keepLine("none")).toBe("Messages are kept until you remove the group.");
+  });
+
+  it("a shorter time is one that erases more", () => {
+    expect([isShorter("30", "90"), isShorter("365", "none"), isShorter("90", "90")]).toEqual([true, true, false]);
+    expect([isShorter("90", "30"), isShorter("none", "365")]).toEqual([false, false]);
+  });
+
+  it("says what a shorter time erases", () => {
+    expect(shorterWords("30", at(2026, 3, 3), NOW)).toBe(
+      "This erases the messages before 11 Nov. It cannot be undone.",
+    );
+    expect(shorterWords("30", at(2026, 12, 1), NOW)).toContain("nothing goes now");
+    expect(shorterWords("90", null, NOW)).toContain("No message is older than 90 days yet");
   });
 
   it("says what a remove erases", () => {

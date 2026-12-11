@@ -243,7 +243,8 @@ WAVES: dict[str, tuple[str, tuple[str, ...], tuple[int, ...]]] = {
     # PAR-9b (task 4816): the install POST of the consent screen.
     # STU-G16c-2 (task 5162): the files read and save of G8c, paid by the tools of G16a.
     "P-9": ("AI Studio", ("studio",), (3115, 4129, 4816, 4787, 5162)),
-    # TC-3b (task 6037, team_chats.md section 6): the pack team-chats. Its three tools read.
+    # TC-3b (task 6037, team_chats.md section 6): the pack team-chats. Its three tools read,
+    # so it pays three of the five rows. No task pays the change and the remove of a group.
     "P-10": ("Team chats", ("team_chats",), (6037,)),
 }
 
@@ -1833,8 +1834,8 @@ DEBT: dict[str, str] = {
     "POST /api/team-chats/search": "P-10",
     # The change of a group names the people who read it, and so it names whose chat reads it.
     # The remove erases the history of the group, and it has no undo. An admin does both on the
-    # page. No task builds a chat tool for them, and an exemption of the kind `member-only`
-    # needs the owner (test_par13b), so each one is a debt row.
+    # page. No task pays these two rows. They name P-10 only because a row names the wave of
+    # its app. An exemption of the kind `member-only` needs the owner (test_par13b).
     "PATCH /api/team-chats/{}": "P-10",
     "DELETE /api/team-chats/{}": "P-10",
 }

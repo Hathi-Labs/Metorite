@@ -88,6 +88,8 @@ export default function MessageThread({
   /** The person reads the newest message, so it stays in view (`lib/stickToBottom.ts`). */
   const atEnd = useRef(true);
   const lastTop = useRef(0);
+  /** When the person last opened or folded a long message by hand. It keeps its place. */
+  const toggledAt = useRef(-Infinity);
   const { flash, attach } = useFlash();
   const late = useLate(thread === null && failure === null);
 
@@ -212,7 +214,7 @@ export default function MessageThread({
       setNearBottom: (near) => {
         atEnd.current = near;
       },
-      lastManualToggleAt: () => -Infinity,
+      lastManualToggleAt: () => toggledAt.current,
     });
   }, [open]);
 
@@ -285,7 +287,12 @@ export default function MessageThread({
         // The older pages go on top by hand, so the browser must not also hold the place.
         className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 [overflow-anchor:none] outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
       >
-        <div className="mx-auto flex min-h-full max-w-3xl flex-col justify-end gap-3 py-4">
+        <div
+          className="mx-auto flex min-h-full max-w-3xl flex-col justify-end gap-3 py-4"
+          onClickCapture={(e) => {
+            if ((e.target as Element).closest("[data-show-more] button")) toggledAt.current = performance.now();
+          }}
+        >
           {thread.hasOlder ? <EdgeRow state={edges.older} onRetry={() => void readMore("older")} /> : null}
           {items.length === 0 ? (
             <p className="py-8 text-center text-sm text-muted-foreground">No messages here yet.</p>

@@ -20,6 +20,14 @@ import { nameOf, type Person } from "../lib/words";
 /** The words under each list of people (`team_chats.md` §7.5). */
 export const ONLY_THESE = "Only these people can read it, not even other admins.";
 
+/** The words in their place when an admin takes the last person off a group. */
+const NOBODY = "Nobody can read this group until you add a person.";
+
+/** Keep Enter from the form around a field. */
+export function keepEnter(e: { key: string; preventDefault: () => void }): void {
+  if (e.key === "Enter") e.preventDefault();
+}
+
 export default function PeoplePicker({
   people,
   onChange,
@@ -67,7 +75,9 @@ export default function PeoplePicker({
                 className="flex max-w-full items-center gap-0.5 rounded-full bg-secondary pl-3 text-xs text-foreground"
               >
                 <span className="min-w-0 truncate">{p.email === me ? `${name} (you)` : name}</span>
+                {/* `type`: a button of a form with none is its submit button, so Enter would press it. */}
                 <Button
+                  type="button"
                   variant="ghost"
                   size="icon-xs"
                   icon="X"
@@ -80,31 +90,36 @@ export default function PeoplePicker({
           })}
         </ul>
       ) : null}
-      <SearchPicker
-        id={id}
-        label="People"
-        placeholder="Add a person"
-        icon="User"
-        search={search}
-        searchKey={people.map((p) => p.email).join(" ")}
-        searchEmpty
-        openOnFocus={false}
-        value={null}
-        onChange={(hit) => {
-          if (hit) onChange([...people, { email: hit.id, name: hit.name }]);
-        }}
-        errorText={() => "We could not load the people of your company. Try again."}
-        invalid={Boolean(error)}
-        refused={Boolean(error)}
-        describedBy={error ? errorId : undefined}
-        disabled={disabled}
-      />
+      {/* Enter in the search picks a person, and it never sends the form around it. */}
+      <div onKeyDown={keepEnter}>
+        <SearchPicker
+          id={id}
+          label="People"
+          placeholder="Add a person"
+          icon="User"
+          search={search}
+          searchKey={people.map((p) => p.email).join(" ")}
+          searchEmpty
+          openOnFocus={false}
+          value={null}
+          onChange={(hit) => {
+            if (hit) onChange([...people, { email: hit.id, name: hit.name }]);
+          }}
+          errorText={() => "We could not load the people of your company. Try again."}
+          invalid={Boolean(error)}
+          refused={Boolean(error)}
+          describedBy={error ? errorId : undefined}
+          disabled={disabled}
+        />
+      </div>
       {error ? (
         <p id={errorId} role="alert" className="text-xs text-destructive">
           {error}
         </p>
       ) : null}
-      <p className="text-xs text-muted-foreground">{ONLY_THESE}</p>
+      <p className="text-xs text-muted-foreground">
+        {titled && people.length === 0 ? NOBODY : ONLY_THESE}
+      </p>
     </div>
   );
 }

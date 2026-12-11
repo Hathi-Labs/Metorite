@@ -56,9 +56,9 @@ export interface FoundPage {
   more: boolean;
 }
 
-/** The list, or the answer that Team chats is not on for the company. */
+/** The list, or the words of an answer that shows no group at all. */
 export type ChatList =
-  | { on: false }
+  | { on: false; code: string; words: string }
   | { on: true; chats: TeamChat[]; canManage: boolean };
 
 /** The key of the list in the read cache. */
@@ -144,7 +144,12 @@ export async function listTeamChats(): Promise<ChatList> {
   try {
     body = (await send(() => fetch("/api/team-chats", { cache: "no-store" }))) as typeof body;
   } catch (err) {
-    if (err instanceof TeamChatError && err.code === "off") return { on: false };
+    // An answer that says no replaces the list, so the messages leave the screen.
+    // A lost line is no answer, and it keeps what the person has.
+    if (err instanceof TeamChatError && closesGroup(err)) {
+      const words = err.code === "not_allowed" ? errorWords("no_access") : err.message;
+      return { on: false, code: err.code, words };
+    }
     throw err;
   }
   return { on: true, chats: newestFirst(body.chats ?? []), canManage: body.can_manage === true };
@@ -213,30 +218,38 @@ export interface NewGroup {
   title: string;
   emails: readonly string[];
   keep: Keep;
+  /** The time zone of the phone. The dialog shows it, and the person can change it. */
+  tz: string;
   dateOrder?: DateOrder;
 }
 
 /** The form of a new group. Each person is one field of the same name. */
-export function newGroupForm(group: NewGroup, tz: string): FormData {
+export function newGroupForm(group: NewGroup): FormData {
   const form = new FormData();
   form.append("file", group.file, group.file.name);
   form.append("title", group.title.trim());
   for (const email of group.emails) form.append("readers", email);
   form.append("keep_days", group.keep);
-  form.append("tz", tz);
+  form.append("tz", group.tz);
   if (group.dateOrder) form.append("date_order", group.dateOrder);
   return form;
 }
 
 export async function addGroup(group: NewGroup): Promise<{ chat: TeamChat; counts: CameIn }> {
-  const body = newGroupForm(group, browserZone());
+  const body = newGroupForm(group);
   return (await send(() => fetch("/api/team-chats", { method: "POST", body }))) as {
     chat: TeamChat;
     counts: CameIn;
   };
 }
 
-/** Bring a newer file in to a group that is here. */
+/**
+ * Bring a newer file in to a group that is here.
+ *
+ * It sends NO time zone. The server then takes the zone of the last file. A
+ * zone that differs changes the key of each message, and the history doubles
+ * (`team_chats.md` §5).
+ */
 export async function bringInFile(
   chatId: string,
   file: File,
@@ -244,7 +257,6 @@ export async function bringInFile(
 ): Promise<{ counts: CameIn }> {
   const body = new FormData();
   body.append("file", file, file.name);
-  body.append("tz", browserZone());
   if (dateOrder) body.append("date_order", dateOrder);
   return (await send(() =>
     fetch(`/api/team-chats/${chatId}/import`, { method: "POST", body }),

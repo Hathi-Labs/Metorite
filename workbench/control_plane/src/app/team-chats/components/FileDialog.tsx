@@ -19,6 +19,7 @@ import Button from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import Modal from "@/components/ui/Modal";
 import SelectButton from "@/components/ui/SelectButton";
+import { zoneOptions } from "@/app/calendar/lib/zoneChoices";
 
 import { addGroup, asTeamChatError, bringInFile, type DateOrder, type TeamChat } from "../lib/api";
 import { dialogStep, mayClose, missing, startDialog, stepNumber } from "../lib/dialog";
@@ -30,6 +31,7 @@ import {
   keepOf,
   leftOutLine,
   nameOf,
+  zoneLine,
   type Keep,
   type Person,
 } from "../lib/words";
@@ -91,6 +93,7 @@ export default function FileDialog({
           title: state.title,
           emails: state.people.map((p) => p.email),
           keep: state.keep,
+          tz: state.zone,
           dateOrder,
         });
         dispatch({ type: "sent", counts, chat: added });
@@ -152,14 +155,19 @@ export default function FileDialog({
                 void send();
               }}
             >
-              <p
-                data-step-focus=""
-                tabIndex={-1}
-                className="flex items-center gap-2 rounded-lg border border-border px-3 py-2 text-xs text-foreground"
-              >
-                <Icon name="FileText" size={14} className="shrink-0 text-muted-foreground" aria-hidden />
-                <span className="min-w-0 flex-1 truncate">{state.fileName}</span>
-              </p>
+              <div className="flex flex-col gap-1.5">
+                <p
+                  data-step-focus=""
+                  tabIndex={-1}
+                  className="flex items-center gap-2 rounded-lg border border-border px-3 py-2 text-xs text-foreground"
+                >
+                  <Icon name="FileText" size={14} className="shrink-0 text-muted-foreground" aria-hidden />
+                  <span className="min-w-0 flex-1 truncate">{state.fileName}</span>
+                </p>
+                {adding ? (
+                  <ZoneLine zone={state.zone} onChange={(value) => dispatch({ type: "zone", value })} />
+                ) : null}
+              </div>
               {adding ? (
                 <>
                   <div className="flex flex-col gap-1.5">
@@ -225,10 +233,10 @@ export default function FileDialog({
                 </p>
               </div>
               <div className="flex flex-wrap gap-2">
-                <Button variant="secondary" data-step-focus="" onClick={() => void send("dmy")}>
+                <Button type="button" variant="secondary" data-step-focus="" onClick={() => void send("dmy")}>
                   The 4th of May
                 </Button>
-                <Button variant="secondary" onClick={() => void send("mdy")}>
+                <Button type="button" variant="secondary" onClick={() => void send("mdy")}>
                   The 5th of April
                 </Button>
               </div>
@@ -254,18 +262,18 @@ export default function FileDialog({
         {state.step !== "sending" ? (
           <footer className="flex shrink-0 items-center justify-end gap-2 border-t border-border px-4 py-3">
             {state.step === "file" || state.step === "date" ? (
-              <Button variant="secondary" size="sm" onClick={onClose}>
+              <Button type="button" variant="secondary" size="sm" onClick={onClose}>
                 Cancel
               </Button>
             ) : null}
             {state.step === "details" ? (
               <>
-                <Button variant="ghost" size="sm" onClick={onClose}>
+                <Button type="button" variant="ghost" size="sm" onClick={onClose}>
                   {state.mayFinish ? "Close" : "Cancel"}
                 </Button>
                 {state.mayFinish ? null : (
                   <>
-                    <Button variant="secondary" size="sm" onClick={() => dispatch({ type: "back" })}>
+                    <Button type="button" variant="secondary" size="sm" onClick={() => dispatch({ type: "back" })}>
                       Back
                     </Button>
                     <Button type="submit" form="team-chat-details" size="sm">
@@ -277,6 +285,7 @@ export default function FileDialog({
             ) : null}
             {state.step === "done" ? (
               <Button
+                type="button"
                 size="sm"
                 data-step-focus=""
                 onClick={() => {
@@ -363,7 +372,7 @@ function FileStep({ error, onPick }: { error: string | null; onPick: (file: File
             e.target.value = "";
           }}
         />
-        <Button icon="Upload" data-step-focus="" onClick={() => input.current?.click()}>
+        <Button type="button" icon="Upload" data-step-focus="" onClick={() => input.current?.click()}>
           Choose the file
         </Button>
         <p className="text-xs text-muted-foreground">
@@ -377,6 +386,48 @@ function FileStep({ error, onPick }: { error: string | null; onPick: (file: File
         </p>
       ) : null}
     </div>
+  );
+}
+
+// ── The time zone ───────────────────────────────────────────────────────────
+
+/**
+ * The zone of the times in the file, in one quiet line. The file does not say
+ * it, and a wrong one moves each message (`team_chats.md` §5).
+ */
+function ZoneLine({ zone, onChange }: { zone: string; onChange: (zone: string) => void }) {
+  const [choosing, setChoosing] = useState<"no" | "yes" | "done">("no");
+  if (choosing === "yes") {
+    return (
+      <SelectButton
+        label="Time zone of the phone"
+        value={zone}
+        options={zoneOptions(zone)}
+        filterAbove={8}
+        autoOpen
+        widthClass="w-full"
+        onChange={onChange}
+        onClose={() => setChoosing("done")}
+      />
+    );
+  }
+  return (
+    <p className="px-1 text-xs text-muted-foreground">
+      {zoneLine(zone)}{" "}
+      <Button
+        type="button"
+        variant="text"
+        size="none"
+        layout="inline"
+        className="text-xs underline underline-offset-2"
+        aria-label="Change the time zone"
+        // The focus comes back here after a choice.
+        autoFocus={choosing === "done"}
+        onClick={() => setChoosing("yes")}
+      >
+        Change
+      </Button>
+    </p>
   );
 }
 
@@ -429,6 +480,7 @@ function Notice({ text }: { text: string }) {
       <div className="flex flex-col items-start gap-3 rounded-lg bg-muted px-3 py-3">
         <p className="text-sm text-foreground [overflow-wrap:anywhere]">{text}</p>
         <Button
+          type="button"
           variant="secondary"
           size="sm"
           icon={copied === "yes" ? "Check" : "Copy"}

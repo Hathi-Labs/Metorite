@@ -106,7 +106,7 @@ export default function GroupPane({
         </header>
       )}
 
-      {search ? (
+      {search && chat.can_read ? (
         <div className="flex shrink-0 items-center gap-2 border-b border-border px-4 py-2">
           <Input
             ref={field}

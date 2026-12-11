@@ -7,9 +7,11 @@
  * list, or the group on its own. The page opens on messages, and everything
  * that changes a group is in its menu, for an admin.
  *
- * The server decides who reads what. The page shows its answer. A group that
- * a person may not read any more leaves the screen at once: its messages
- * live in `MessageThread`, which unmounts.
+ * The server decides who reads what. The page shows its answer. It reads the
+ * list again each minute while it shows, and when its tab comes back
+ * (`lib/listPoll.ts`). So a group that a person may not read any more leaves
+ * an idle screen within a minute, and an active one at its next read. Its
+ * messages live in `MessageThread`, which unmounts.
  */
 
 import { useParams, useRouter, useSearchParams } from "next/navigation";
@@ -27,6 +29,7 @@ import { fetchDirectory } from "@/lib/rooms";
 import { useCachedResource } from "@/lib/useCachedResource";
 
 import { LIST_KEY, listTeamChats, newestFirst, type ChatList, type TeamChat } from "../lib/api";
+import { startListPoll } from "../lib/listPoll";
 import type { Person } from "../lib/words";
 import { useLate } from "../lib/useLate";
 import FileDialog from "./FileDialog";
@@ -79,6 +82,17 @@ export default function TeamChats() {
   const { isMobile } = useViewMode();
   const { access } = useAccess();
   const list = useCachedResource<ChatList>(LIST_KEY, listTeamChats);
+  const readList = list.refresh;
+  useEffect(
+    () =>
+      startListPoll({
+        doc: document,
+        read: readList,
+        setIntervalFn: (fn, ms) => window.setInterval(fn, ms),
+        clearIntervalFn: (handle) => window.clearInterval(handle as number),
+      }),
+    [readList],
+  );
   const canManage = list.data?.on === true && list.data.canManage;
   const me = useMe(access.email, canManage);
   const late = useLate(list.loading);
@@ -109,6 +123,13 @@ export default function TeamChats() {
   if (firstId === null && newest !== null) setFirstId(newest);
   const openId = routeId ?? (isMobile ? null : (firstId ?? newest));
   const open = openId === goneId ? undefined : chats.find((c) => c.id === openId);
+
+  /**
+   * The list was read, and it does not hold this group. A later read of the
+   * list then keeps the words on the screen, and never a blank.
+   */
+  const [missingId, setMissingId] = useState<string | null>(null);
+  if (list.data && !list.refreshing && !open && openId !== missingId) setMissingId(openId);
 
   const onGone = () => {
     setGoneId(openId);
@@ -148,9 +169,9 @@ export default function TeamChats() {
   } else if (!list.data.on) {
     body = (
       <EmptyState
-        icon="MessagesSquare"
-        message="Team chats is not on for your company yet."
-        hint="When it is on, you read your work groups here."
+        icon={list.data.code === "off" ? "MessagesSquare" : "Lock"}
+        message={list.data.words}
+        hint={list.data.code === "off" ? "When it is on, you read your work groups here." : undefined}
       />
     );
   } else if (chats.length === 0 && !routeId) {
@@ -179,7 +200,7 @@ export default function TeamChats() {
       />
     ) : openId === null ? (
       <EmptyState icon="MessagesSquare" message="Choose a group to read." />
-    ) : list.refreshing && openId !== goneId ? (
+    ) : list.refreshing && openId !== goneId && openId !== missingId ? (
       <div className="flex-1" aria-busy="true" />
     ) : (
       <NoGroup isMobile={isMobile} />

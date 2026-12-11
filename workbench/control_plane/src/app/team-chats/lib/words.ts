@@ -24,6 +24,7 @@ const ERRORS: Readonly<Record<string, string>> = {
   not_found: "Team chats is not on for your company yet.",
   signed_out: "You are signed out. Sign in again.",
   not_allowed: "Only an admin can do this. Ask an admin in your company.",
+  no_access: "You cannot open Team chats. Ask an admin in your company.",
   offline: "The connection dropped. Check your internet, and try again.",
   not_a_chat_file: "Choose the .txt or .zip file that WhatsApp made.",
   // 409
@@ -39,8 +40,7 @@ const ERRORS: Readonly<Record<string, string>> = {
   // 422
   bad_title: "Give the group a name of 1 to 120 letters.",
   bad_keep_days: "Choose how long to keep the messages.",
-  bad_timezone:
-    "We could not read the time zone of this computer. Check its clock settings, and try again.",
+  bad_timezone: "We do not know this time zone. Change it, and try again.",
   bad_date_order: "Choose one of the two dates.",
   no_readers: "Choose one person or more who can read it.",
   unknown_reader: "Someone on the list is not in your company. Take them off, and try again.",
@@ -165,7 +165,7 @@ const SHOWN = 3;
 export function whoReads(people: readonly Person[], me: string): string {
   const mine = people.some((p) => p.email === me);
   const others = people.filter((p) => p.email !== me).map(nameOf);
-  if (!mine && others.length === 0) return "Nobody can read this yet.";
+  if (!mine && others.length === 0) return "Nobody can read this now.";
   if (mine && others.length === 0) return "Only you can read this.";
   if (!mine && others.length === 1) return `Only ${others[0]} can read this.`;
   const all = [...(mine ? ["You"] : []), ...others];
@@ -215,6 +215,42 @@ export function keepDays(keep: Keep): number | null {
 export function keepLine(keep: Keep): string {
   if (keep === "none") return "Messages are kept until you remove the group.";
   return `Messages are kept for ${KEEP_CHOICES.find((c) => c.value === keep)?.label ?? ""}.`;
+}
+
+/** True when `next` erases more than `now` does. */
+export function isShorter(next: Keep, now: Keep): boolean {
+  return (keepDays(next) ?? Infinity) < (keepDays(now) ?? Infinity);
+}
+
+/**
+ * What a shorter time erases: "This erases the messages before 11 Nov. It
+ * cannot be undone." The server gives no count of them, so the day says it.
+ */
+export function shorterWords(keep: Keep, firstAt: string | null | undefined, now: Date = new Date()): string {
+  const days = keepDays(keep) ?? 0;
+  const before = new Date(now.getTime() - days * 24 * 60 * 60 * 1000);
+  if (!firstAt || new Date(firstAt) >= before) {
+    return `No message is older than ${days} days yet, so nothing goes now. From now on, a message goes when it is ${days} days old.`;
+  }
+  return `This erases the messages before ${shortDate(before.toISOString(), now)}. It cannot be undone.`;
+}
+
+// ── The time zone of the phone ──────────────────────────────────────────────
+
+/** "India time" for Asia/Kolkata. A zone that the browser does not know gives its own name. */
+export function zoneName(zone: string): string {
+  try {
+    const parts = new Intl.DateTimeFormat("en", { timeZone: zone, timeZoneName: "longGeneric" }).formatToParts();
+    const name = parts.find((p) => p.type === "timeZoneName")?.value ?? zone;
+    return name.replace(/ Standard(?= Time$)/, "").replace(/ Time$/, " time");
+  } catch {
+    return zone;
+  }
+}
+
+/** The quiet line of "Add a group": "The times in the file are in India time." */
+export function zoneLine(zone: string): string {
+  return `The times in the file are in ${zoneName(zone)}.`;
 }
 
 // ── What came in ────────────────────────────────────────────────────────────

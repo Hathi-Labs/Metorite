@@ -9,7 +9,7 @@
  *   A file that does not say its date order asks, and the answer sends again.
  */
 
-import type { ChatReader, TeamChat } from "./api";
+import { browserZone, type ChatReader, type TeamChat } from "./api";
 import { groupNameFromFile } from "./fileName";
 import { errorWords, type CameIn, type Keep, type Person } from "./words";
 
@@ -26,6 +26,8 @@ export interface DialogState {
   titleTouched: boolean;
   people: Person[];
   keep: Keep;
+  /** The time zone of the phone, for a new group only. */
+  zone: string;
   error: { place: ErrorPlace; words: string } | null;
   /** The send timed out, and it can still finish. Do not send it again. */
   mayFinish: boolean;
@@ -40,6 +42,7 @@ export type DialogAction =
   /** The name of a person on the list arrived. It changes the label only. */
   | { type: "named"; person: Person }
   | { type: "keep"; value: Keep }
+  | { type: "zone"; value: string }
   | { type: "back" }
   | { type: "send" }
   | { type: "sent"; counts: CameIn; chat?: TeamChat };
@@ -52,6 +55,7 @@ export function startDialog(me: Person | null): DialogState {
     titleTouched: false,
     people: me ? [me] : [],
     keep: "365",
+    zone: browserZone(),
     error: null,
     mayFinish: false,
     result: null,
@@ -120,6 +124,8 @@ export function dialogStep(adding: boolean) {
         };
       case "keep":
         return { ...state, keep: action.value, error: null };
+      case "zone":
+        return { ...state, zone: action.value, error: null };
       case "back":
         return { ...state, step: "file", error: null };
       case "send": {

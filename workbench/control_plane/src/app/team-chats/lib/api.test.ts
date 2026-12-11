@@ -61,8 +61,10 @@ describe("the requests", () => {
 
   it("a new group sends one field for each person", () => {
     const form = newGroupForm(
-      { file: new File(["x"], "a.txt"), title: " Dispatch ", emails: ["a@x.test", "b@x.test"], keep: "none", dateOrder: "dmy" },
-      "Asia/Kolkata",
+      {
+        file: new File(["x"], "a.txt"), title: " Dispatch ", emails: ["a@x.test", "b@x.test"], keep: "none",
+        tz: "Asia/Kolkata", dateOrder: "dmy",
+      },
     );
     expect([...form.entries()].filter(([k]) => k !== "file")).toEqual([
       ["title", "Dispatch"], ["readers", "a@x.test"], ["readers", "b@x.test"],
@@ -70,10 +72,12 @@ describe("the requests", () => {
     ]);
   });
 
-  it("a newer file goes to its group", async () => {
+  it("a newer file goes to its group, and it sends no time zone", async () => {
+    // The zone of the browser wins over the zone of the last file, and a wrong zone doubles the history.
     answer = () => json({ counts: {} });
-    await bringInFile("c1", new File(["x"], "a.txt"));
+    await bringInFile("c1", new File(["x"], "a.txt"), "dmy");
     expect([calls[0].url, calls[0].init.method]).toEqual(["/api/team-chats/c1/import", "POST"]);
+    expect([...(calls[0].init.body as FormData).keys()]).toEqual(["file", "date_order"]);
   });
 
   it("a change sends one key, and a remove sends none", async () => {
@@ -94,6 +98,10 @@ describe("the people go as what the admin changed, never as the whole list", () 
     expect(peopleChange(["a", "b"], ["a"])).toEqual({ remove_readers: ["b"] });
   });
 
+  it("the last person may go", () => {
+    expect(peopleChange(["a"], [])).toEqual({ remove_readers: ["a"] });
+  });
+
   it("a person who came and went again changes nothing", () => {
     expect(peopleChange(["a", "b"], ["b", "a"])).toBeNull();
   });
@@ -107,9 +115,21 @@ describe("the list", () => {
 
   it("the 404 of the flag says that Team chats is not on", async () => {
     answer = () => json({ detail: { code: "not_found", message: "x" } }, 404);
-    expect(await listTeamChats()).toEqual({ on: false });
+    expect(await listTeamChats()).toEqual({ on: false, code: "off", words: errorWords("off") });
     answer = () => json({ chats: [chat({})], can_manage: true });
     expect(await listTeamChats()).toMatchObject({ on: true, canManage: true });
+  });
+
+  it("an answer that says no takes the place of the list, so no group stays on the screen", async () => {
+    answer = () => json({ error: "x" }, 401);
+    expect(await listTeamChats()).toEqual({ on: false, code: "signed_out", words: errorWords("signed_out") });
+    answer = () => json({ detail: { code: "not_allowed", message: "x" } }, 403);
+    expect(await listTeamChats()).toEqual({ on: false, code: "not_allowed", words: errorWords("no_access") });
+  });
+
+  it("a server that is down is no such answer", async () => {
+    answer = () => json({ detail: { code: "db_busy", message: "x" } }, 503);
+    await expect(listTeamChats()).rejects.toMatchObject({ code: "db_busy" });
   });
 });
 

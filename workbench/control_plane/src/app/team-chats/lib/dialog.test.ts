@@ -55,6 +55,11 @@ describe("the steps", () => {
     expect([state.people, state.title, state.keep]).toEqual([[ME], "Dispatch", "365"]);
   });
 
+  it("starts with the zone of this browser, and the person can change it", () => {
+    expect(run([picked]).zone).toBe(Intl.DateTimeFormat().resolvedOptions().timeZone);
+    expect(run([picked, { type: "zone", value: "Asia/Dubai" }, { type: "send" }]).zone).toBe("Asia/Dubai");
+  });
+
   it("keeps the name that the person typed when the file changes", () => {
     const state = run([picked, { type: "title", value: "Loading" }, { type: "back" }, { type: "picked", fileName: "WhatsApp Chat with Sales.txt" }]);
     expect(state.title).toBe("Loading");

@@ -1007,7 +1007,7 @@ def test_four_ceilings_are_above_p0() -> None:
     # CE-19 (task 3774) put the calendar one above its baseline, with the meeting answer.
     # Task 5000 (the wave P-1) pays it.
     # TC-4 (task 6038) added Team chats, an app that P-0 did not hold. TC-3b (task 6037)
-    # pays its three reads.
+    # pays its three reads. No task pays the change and the remove of a group.
     assert up == ["calendar", "studio", "team_chats"]
 
 

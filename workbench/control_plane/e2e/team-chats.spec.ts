@@ -1,0 +1,231 @@
+import { expect, test, type Page } from "@playwright/test";
+
+import { stubApi } from "./visual/harness";
+
+/**
+ * Team chats, in a real browser (TC-4, task 6038, `team_chats.md` §7.5).
+ *
+ * vitest has no DOM here, so only a browser can see what a key does in a form,
+ * and what stands on the screen after a click. Each case is a fault that the
+ * review of TC-4 found, and each one fails with the fix taken out:
+ *
+ *   1. Enter in a field took the first person off the list.
+ *   2. The last person could not leave the list of a group.
+ *   3. A newer file sent the zone of the browser, and a new group did not say
+ *      which zone it used.
+ *   4. A person taken off the list kept the messages on an idle screen.
+ *   5. "Show all" on the newest message jumped past it.
+ *   6. A shorter time to keep erased messages with no question.
+ */
+
+const ME = {
+  email: "asha@acme.example",
+  name: "Asha Rao",
+  authenticated: true,
+  is_active: true,
+  is_admin: true,
+  features: ["chat", "projects", "email"],
+  permissions: ["admin:access:manage"],
+  capabilities: ["admin:access:manage"],
+  roles: ["owner"],
+  organization: { id: "org1", slug: "acme", display_name: "Acme Works" },
+};
+
+const ID = "3f2a9c1e-0000-4000-8000-000000000001";
+const reader = (email: string, name: string) => ({ email, name, active: true });
+const ARUN = reader("arun@acme.example", "Arun Nair");
+const MEENA = reader("meena@acme.example", "Meena Iyer");
+
+const CHAT = {
+  id: ID,
+  title: "Dispatch",
+  kind: "whatsapp_group",
+  message_count: 40,
+  first_at: "2026-01-03T04:00:00Z",
+  last_at: "2026-12-09T04:40:00Z",
+  can_read: true,
+  keep_days: 365 as number | null,
+  readers: [ARUN, MEENA],
+};
+
+const messages = (last: string) =>
+  Array.from({ length: 40 }, (_, i) => ({
+    id: `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`,
+    sent_at: new Date(Date.UTC(2026, 11, 9, 4, i)).toISOString(),
+    kind: "text",
+    sender: i % 2 ? "Arun" : "Meena",
+    body: i === 39 ? last : `message ${i}`,
+    media_name: null,
+    edited: false,
+  }));
+
+interface Sent {
+  method: string;
+  path: string;
+  body: string;
+}
+
+interface World {
+  sent: Sent[];
+  /** The answer of the list. A test changes it while the page is open. */
+  list: { status: number; body: unknown };
+}
+
+async function openTeamChats(page: Page, newest = "the newest message"): Promise<World> {
+  const world: World = {
+    sent: [],
+    list: { status: 200, body: { chats: [CHAT], can_manage: true } },
+  };
+  await stubApi(page, {
+    "auth/me": ME,
+    "chat/directory": { people: [{ subject: ME.email, displayName: ME.name, kind: "person" }], groups: [] },
+  });
+  await page.route("**/api/team-chats**", async (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname.replace("/api/team-chats", "");
+    const method = request.method();
+    if (method !== "GET") world.sent.push({ method, path, body: request.postData() ?? "" });
+    if (method === "PATCH") return route.fulfill({ json: { chat: CHAT } });
+    if (method === "POST") {
+      const counts = { added: 1, skipped: 0, too_old: 0, first_at: null, last_at: null };
+      return route.fulfill({ status: path === "" ? 201 : 200, json: { chat: CHAT, counts } });
+    }
+    return route.fulfill({ status: world.list.status, json: world.list.body as object });
+  });
+  await page.route("**/api/team-chats/*/messages**", (route) =>
+    route.fulfill({ json: { chat: {}, messages: messages(newest), has_older: false, has_newer: false } }),
+  );
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/team-chats");
+  await expect(page.getByRole("region", { name: "Messages of Dispatch" })).toBeVisible({ timeout: 30_000 });
+  return world;
+}
+
+async function act(page: Page, name: string) {
+  await page.getByRole("button", { name: "Change this group" }).click();
+  await page.getByRole("menuitem", { name }).click();
+}
+
+async function pickFile(page: Page) {
+  await page.locator('input[type="file"]').setInputFiles({
+    name: "WhatsApp Chat with Sales.txt",
+    mimeType: "text/plain",
+    buffer: Buffer.from("09/12/26, 4:12 pm - Arun: hello"),
+  });
+}
+
+test.describe("team chats", () => {
+  test.setTimeout(90_000);
+
+  test("Enter in a field takes nobody off the list", async ({ page }) => {
+    const world = await openTeamChats(page);
+    await act(page, "Change who can read it");
+    const dialog = page.getByRole("dialog");
+    await dialog.getByPlaceholder("Add a person").click();
+    await page.keyboard.type("zz");
+    await page.keyboard.press("Enter");
+    await page.waitForTimeout(400);
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByRole("button", { name: "Take Arun Nair off the list" })).toBeVisible();
+    await expect(dialog.getByRole("button", { name: "Take Meena Iyer off the list" })).toBeVisible();
+    expect(world.sent).toEqual([]);
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+
+    // The name of a new group: Enter adds the group, with the person still on the list.
+    await page.getByRole("button", { name: "Add a group" }).first().click();
+    await pickFile(page);
+    const add = page.getByRole("dialog");
+    await expect(add.getByRole("button", { name: "Take Asha Rao off the list" })).toBeVisible();
+    await add.getByRole("textbox", { name: "Name" }).press("Enter");
+    await expect(add.getByText("1 message brought in")).toBeVisible();
+    expect(world.sent.map((s) => `${s.method} ${s.path}`)).toEqual(["POST "]);
+    expect(world.sent[0].body).toContain(ME.email);
+  });
+
+  test("the last person may leave the list of a group", async ({ page }) => {
+    const world = await openTeamChats(page);
+    await act(page, "Change who can read it");
+    // By its name: the toast of the save has the role of a dialog too.
+    const dialog = page.getByRole("dialog", { name: "Who can read this group" });
+    await dialog.getByRole("button", { name: "Take Arun Nair off the list" }).click();
+    await dialog.getByRole("button", { name: "Take Meena Iyer off the list" }).click();
+    await dialog.getByRole("button", { name: "Save" }).click();
+    await expect(dialog).toBeHidden();
+    expect(world.sent.map((s) => JSON.parse(s.body))).toEqual([
+      { remove_readers: [ARUN.email, MEENA.email] },
+    ]);
+  });
+
+  test("a new group says which zone it uses, and a newer file sends none", async ({ page }) => {
+    const world = await openTeamChats(page);
+    await page.getByRole("button", { name: "Add a group" }).first().click();
+    await pickFile(page);
+    const dialog = page.getByRole("dialog");
+    await expect(dialog.getByText(/^The times in the file are in .+\. Change$/)).toBeVisible();
+    await dialog.getByRole("button", { name: "Change the time zone" }).click();
+    await page.getByPlaceholder("Type to filter").fill("Dubai");
+    await page.getByRole("option", { name: /Asia\/Dubai/ }).click();
+    await expect(dialog.getByText("The times in the file are in Gulf time. Change")).toBeVisible();
+    await dialog.getByRole("button", { name: "Add group" }).click();
+    await expect(dialog.getByText("1 message brought in")).toBeVisible();
+    expect(world.sent[0].body).toMatch(/name="tz"\s+Asia\/Dubai/);
+    await dialog.getByRole("button", { name: "Done" }).click();
+
+    await act(page, "Bring in a newer file");
+    await pickFile(page);
+    await page.getByRole("button", { name: "Bring in", exact: true }).click();
+    await expect(page.getByText("1 new message brought in.")).toBeVisible();
+    expect(world.sent[1].path).toBe(`/${ID}/import`);
+    expect(world.sent[1].body).not.toContain('name="tz"');
+  });
+
+  for (const [why, status, body] of [
+    ["is not on the list any more", 200, { chats: [], can_manage: false }],
+    ["may not open the page any more", 403, { detail: { code: "not_allowed", message: "x" } }],
+    ["is signed out", 401, { error: "x" }],
+  ] as const) {
+    test(`the messages leave an idle screen when the person ${why}`, async ({ page }) => {
+      const world = await openTeamChats(page);
+      await expect(page.getByText("the newest message")).toBeVisible();
+      world.list = { status, body };
+      // The tab comes back. Nothing else happens: no click, no scroll.
+      await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+      await expect(page.getByText("the newest message")).toBeHidden({ timeout: 5_000 });
+      await expect(page.getByText("message 38")).toBeHidden();
+    });
+  }
+
+  test("Show all on the newest message keeps the place", async ({ page }) => {
+    await openTeamChats(page, `${"A long line of a long message. ".repeat(220)} the very end`);
+    const box = page.getByRole("region", { name: "Messages of Dispatch" });
+    await page.waitForTimeout(800); // The room for the Ask bar comes a moment later.
+    const before = await box.evaluate((e) => e.scrollTop);
+    await page.getByRole("button", { name: "Show all" }).click();
+    await page.waitForTimeout(600);
+    await expect(page.getByRole("button", { name: "Show less" })).toBeAttached();
+    expect(Math.abs((await box.evaluate((e) => e.scrollTop)) - before)).toBeLessThanOrEqual(2);
+  });
+
+  test("a shorter time to keep asks first, and a longer one does not", async ({ page }) => {
+    const world = await openTeamChats(page);
+    const choose = async (label: string) => {
+      await act(page, "Keep messages for...");
+      await page.getByRole("dialog").getByRole("button", { name: /Keep messages for/ }).click();
+      await page.getByRole("option", { name: label }).click();
+      await page.getByRole("dialog").getByRole("button", { name: "Save" }).click();
+    };
+    await choose("30 days");
+    const question = page.getByRole("dialog").filter({ hasText: "cannot be undone" });
+    await expect(question).toContainText(/erases the messages before \d+ \w{3}/);
+    expect(world.sent).toEqual([]);
+    await question.getByRole("button", { name: "Cancel" }).last().click();
+    // Back in the dialog, with the choice still there.
+    await page.getByRole("dialog").getByRole("button", { name: "Save" }).click();
+    await page.getByRole("button", { name: "Erase them" }).click();
+    await expect.poll(() => world.sent.map((s) => JSON.parse(s.body))).toEqual([{ keep_days: 30 }]);
+
+    await choose("Until I remove it");
+    await expect.poll(() => world.sent.length).toBe(2);
+    expect(JSON.parse(world.sent[1].body)).toEqual({ keep_days: null });
+  });
+});
