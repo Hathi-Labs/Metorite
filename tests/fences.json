@@ -517,6 +517,7 @@
       "tests/unit/test_failure_store_r8.py",
       "tests/unit/test_focus_session_rls_r8.py",
       "tests/unit/test_focus_sessions_r8.py",
+      "tests/unit/test_foreman_door_r8.py",
       "tests/unit/test_foreman_sync_r8.py",
       "tests/unit/test_forge_checks_r8.py",
       "tests/unit/test_forge_claim_r8.py",

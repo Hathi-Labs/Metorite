@@ -9,7 +9,9 @@ code decides what a channel run may read. A record passes only when all
 four are true:
 
 * The reader can open it with the reader's own read. The reader is the asker
-  of a tag run, or the ``run_as`` member of a workflow post (D-CHT-2).
+  of a tag run, or the ``run_as`` member of a workflow post (D-CHT-2). A
+  task also needs ``feature:projects``, the gate of the Projects router.
+  With no such grant, the scope holds no project and no reason (task 6073).
 * The bound ``group:<slug>`` can read it. That read comes from
   ``group_read.bound_group_read``, and this module keeps no copy of it.
 * The policy of the channel names its project, its app and its kind
@@ -100,7 +102,8 @@ class ChannelReadScope:
     """What one channel run may read, for one reader. It is data.
 
     ``projects`` holds the projects that the policy names and that both the
-    bound group and the reader can read. ``crm_kinds`` holds the kinds that
+    bound group and the reader can read. It is empty when the reader holds
+    no ``feature:projects``. ``crm_kinds`` holds the kinds that
     the policy names, when both the group and the reader can read the CRM.
     ``fields`` holds, for each of those kinds, the fields that the policy
     names. ``actions`` holds the actions that the policy names and that
@@ -215,8 +218,10 @@ async def channel_read_scope(db: Any, channel_id: Any, reader: str) -> ChannelRe
     apps = set(scope.get("apps") or ())
     projects: frozenset[str] = frozenset()
     named = [p for p in (_channel_uuid(x) for x in scope.get("projects") or ()) if p]
-    if "projects" in apps and named:
-        both = await _readable(db, group.visibility, named) & await _readable(db, mine, named)
+    # Task 6073: the Projects router needs `feature:projects`. A reader with
+    # no such grant reads no task, and the CRM half of the scope stays.
+    if "projects" in apps and named and await _has_permission(db, who, "feature:projects"):
+        both =await _readable(db, group.visibility, named) & await _readable(db, mine, named)
         projects = frozenset(p for p in named if p in both)
     kinds: frozenset[str] = frozenset()
     wanted = [k for k in scope.get("crm_kinds") or () if k in CRM_KINDS]
