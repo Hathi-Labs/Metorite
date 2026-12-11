@@ -1570,8 +1570,8 @@ def test_mutation_the_heading_rule_removed_lets_the_bare_bullet_pass(
 #: 2026-12-06 it had 6 tokens of room on 3.12, and one text change on main
 #: (CAPS-4) turned main red. With each injected description cleaned, the room
 #: was about 570 tokens on 3.12 and 720 on 3.13. On 2026-12-11 main had exactly
-#: 400 on 3.12. Task 6040 cut words that the model does not need, so it is 689
-#: there, and 668 with ``ATTACHMENT_OCR`` on. A change that eats it must raise
+#: 400 on 3.12. Task 6040 cut words that the model does not need, so it is 651
+#: there, and 630 with ``ATTACHMENT_OCR`` on. A change that eats it must raise
 #: the budget (spec §4.2.9) or cut tool text, and say which in its PR.
 CAP_TURN4_MARGIN = 400
 
