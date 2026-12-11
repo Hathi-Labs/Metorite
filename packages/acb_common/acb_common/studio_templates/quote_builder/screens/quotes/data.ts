@@ -3,10 +3,15 @@
  * Pure: it imports only `./quote`. The screen passes the door, and the tests pass plain rows.
  *
  * A quote is one record of `quote` and its lines, records of `quote_line`. The lines field of `quote` lets ONE
- * write save the quote and each new or changed line together, all or none. A removed line is its own delete.
- * The quote keeps its `total`, so the list reads no line.
+ * write save the quote and each new, changed or removed line together, all or none. A screen write waits for the
+ * member to approve it, one card for each write, so one save is one card.
+ *
+ * A removed line keeps its record, marked `removed`, because a delete is a write of its own. The list of lines
+ * leaves out each removed line. The quote keeps its `total`, so the list of quotes reads no line.
  */
-import { DEFAULT_GST, VALID_DAYS, addDays, lineProblem, nextQuoteNumber, paiseOf, quoteTotals, rupeesText, type QuoteStatus } from "./quote";
+import {
+  DEFAULT_GST, MAX_LINES, VALID_DAYS, addDays, lineProblem, nextQuoteNumber, paiseOf, quoteTotals, rupeesText, type QuoteStatus,
+} from "./quote";
 
 /** A money value as the store keeps it: whole paise and a currency code. */
 export interface Money {
@@ -110,9 +115,10 @@ export function lineFormOf(row: Record<string, unknown>): LineForm {
   };
 }
 
-/** The lines of one quote, in their saved order. */
+/** The lines of one quote, in their saved order, less each removed line. */
 export function linesOf(rows: readonly Record<string, unknown>[]): LineForm[] {
-  return [...rows]
+  return rows
+    .filter((r) => r.removed !== true)
     .sort((a, b) => (Number(a.position) || 0) - (Number(b.position) || 0))
     .map(lineFormOf);
 }
@@ -173,8 +179,11 @@ export function formTotals(form: QuoteForm) {
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-/** What stops the quote from being saved: a field key, or `line:<key>`, to its words. Empty means it can go. */
-export function formProblems(form: QuoteForm): Record<string, string> {
+/**
+ * What stops the quote from being saved: a field key, or `line:<key>`, to its words. Empty means it can go.
+ * `before` is the quote as it was read: one save writes at most `MAX_LINES` new, changed or removed lines.
+ */
+export function formProblems(form: QuoteForm, before?: QuoteForm): Record<string, string> {
   const out: Record<string, string> = {};
   if (!form.number.trim()) out.number = "Give the quote a number.";
   if (!form.customer.trim()) out.customer = "Name the customer.";
@@ -194,6 +203,9 @@ export function formProblems(form: QuoteForm): Record<string, string> {
     if (problem) out[`line:${line.key}`] = problem;
   }
   if (form.lines.length === 0 && form.status !== "draft") out.lines = "Add at least one line before you send the quote.";
+  else if (lineWrites(form, before).length > MAX_LINES) {
+    out.lines = `One save changes at most ${MAX_LINES} lines. Save the changes you have, then make the rest.`;
+  }
   return out;
 }
 
@@ -220,14 +232,30 @@ export interface SavePlan {
   /** `object:quote.create` or `object:quote.update`. */
   action: string;
   args: Record<string, unknown>;
-  /** The ids of the lines that the save removes, each one delete after the save. */
-  removed: string[];
 }
 
 /**
- * The one write of a save. A new quote sends every line as new. A saved quote sends only the lines that are new or
- * changed, so an unchanged line is not written again, and `removed` names each line that the person took out.
- * `before` is the quote as it was read.
+ * The lines that one save writes. A new quote sends every line as new. A saved quote sends each new line, each
+ * changed line, and each line that the person took out, marked `removed`. An unchanged line is not sent.
+ */
+export function lineWrites(form: QuoteForm, before?: QuoteForm): Record<string, unknown>[] {
+  const old = new Map((before?.lines ?? []).map((l, i) => [l.id, lineData(l, i + 1)]));
+  const out: Record<string, unknown>[] = [];
+  form.lines.forEach((line, i) => {
+    const next = lineData(line, i + 1);
+    // A new line leaves out each empty value, as a new quote does, so the store keeps no null.
+    if (!form.id || !line.id) out.push({ data: Object.fromEntries(Object.entries(next).filter(([, v]) => v !== null)) });
+    else if (!old.has(line.id) || !sameData(old.get(line.id) as Record<string, unknown>, next)) out.push({ id: line.id, data: next });
+  });
+  if (form.id) {
+    const kept = new Set(form.lines.map((l) => l.id).filter(Boolean));
+    for (const l of before?.lines ?? []) if (l.id && !kept.has(l.id)) out.push({ id: l.id, data: { removed: true } });
+  }
+  return out;
+}
+
+/**
+ * The one write of a save: the quote, its total and `lineWrites`. `before` is the quote as it was read.
  */
 export function savePlan(form: QuoteForm, before?: QuoteForm): SavePlan {
   const totals = formTotals(form);
@@ -246,21 +274,13 @@ export function savePlan(form: QuoteForm, before?: QuoteForm): SavePlan {
     terms: orNull(form.terms),
     total: INR(totals.total),
   };
-  const old = new Map((before?.lines ?? []).map((l, i) => [l.id, lineData(l, i + 1)]));
-  const lines: Record<string, unknown>[] = [];
-  form.lines.forEach((line, i) => {
-    const next = lineData(line, i + 1);
-    if (!form.id || !line.id) lines.push({ data: next });
-    else if (!old.has(line.id) || !sameData(old.get(line.id) as Record<string, unknown>, next)) lines.push({ id: line.id, data: next });
-  });
+  const lines = lineWrites(form, before);
   if (!form.id) {
     // A create leaves out each empty value, so the store keeps no null.
     for (const k of Object.keys(data)) if (data[k] === null) delete data[k];
-    return { action: "object:quote.create", args: { data: { ...data, lines } }, removed: [] };
+    return { action: "object:quote.create", args: { data: { ...data, lines } } };
   }
-  const kept = new Set(form.lines.map((l) => l.id).filter(Boolean));
-  const removed = (before?.lines ?? []).map((l) => l.id).filter((id): id is string => !!id && !kept.has(id));
-  return { action: "object:quote.update", args: { id: form.id, data: lines.length ? { ...data, lines } : data }, removed };
+  return { action: "object:quote.update", args: { id: form.id, data: lines.length ? { ...data, lines } : data } };
 }
 
 /** The id of a record that a create answered: `{ id }` or `{ record: { id } }`. */

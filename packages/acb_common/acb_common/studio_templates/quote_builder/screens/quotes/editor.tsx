@@ -47,7 +47,7 @@ export function QuoteEditor({ form, sample, problems, onChange }: EditorProps) {
   const full = form.lines.length >= MAX_LINES;
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className="@container flex flex-col gap-4">
       {sample ? (
         <Alert icon="Info">
           <div className="flex flex-col gap-0.5">
@@ -59,140 +59,140 @@ export function QuoteEditor({ form, sample, problems, onChange }: EditorProps) {
         </Alert>
       ) : null}
 
-      <div className="grid gap-4 @[72rem]:grid-cols-[minmax(0,1fr)_20rem]">
-        <div className="flex min-w-0 flex-col gap-4">
-          <Card>
-            <CardHeader>
-              <CardTitle>Customer</CardTitle>
-              <CardDescription>Who the quote is for. The quote prints these details.</CardDescription>
-            </CardHeader>
-            <CardContent className="grid gap-3 @[40rem]:grid-cols-2">
-              <Field id="q-customer" label="Customer name" error={problems.customer}>
-                <Input id="q-customer" value={form.customer} placeholder="Meera Iyer" autoComplete="off"
-                  onChange={(e) => set("customer", e.target.value)} {...errorProps("q-customer", problems.customer)} />
+      <div className="grid gap-4 @[44rem]:grid-cols-2">
+        <Card>
+          <CardHeader>
+            <CardTitle>Customer</CardTitle>
+            <CardDescription>Who the quote is for. The quote prints these details.</CardDescription>
+          </CardHeader>
+          <CardContent className="grid gap-3 @[64rem]:grid-cols-2">
+            <Field id="q-customer" label="Customer name" error={problems.customer}>
+              <Input id="q-customer" value={form.customer} placeholder="Meera Iyer" autoComplete="off"
+                onChange={(e) => set("customer", e.target.value)} {...errorProps("q-customer", problems.customer)} />
+            </Field>
+            <Field id="q-company" label="Company">
+              <Input id="q-company" value={form.company} placeholder="Sahyadri Foods" autoComplete="off"
+                onChange={(e) => set("company", e.target.value)} />
+            </Field>
+            <Field id="q-email" label="Email" error={problems.email}>
+              <Input id="q-email" type="email" value={form.email} placeholder="name@company.in" autoComplete="off"
+                onChange={(e) => set("email", e.target.value)} {...errorProps("q-email", problems.email)} />
+            </Field>
+            <Field id="q-phone" label="Phone">
+              <Input id="q-phone" type="tel" value={form.phone} placeholder="+91 98450 67890" autoComplete="off"
+                onChange={(e) => set("phone", e.target.value)} />
+            </Field>
+            <div className="@[64rem]:col-span-2">
+              <Field id="q-address" label="Billing address">
+                <Textarea id="q-address" rows={2} value={form.address} placeholder="Street, city, PIN and state"
+                  onChange={(e) => set("address", e.target.value)} />
               </Field>
-              <Field id="q-company" label="Company">
-                <Input id="q-company" value={form.company} placeholder="Sahyadri Foods" autoComplete="off"
-                  onChange={(e) => set("company", e.target.value)} />
-              </Field>
-              <Field id="q-email" label="Email" error={problems.email}>
-                <Input id="q-email" type="email" value={form.email} placeholder="name@company.in" autoComplete="off"
-                  onChange={(e) => set("email", e.target.value)} {...errorProps("q-email", problems.email)} />
-              </Field>
-              <Field id="q-phone" label="Phone">
-                <Input id="q-phone" type="tel" value={form.phone} placeholder="+91 98450 67890" autoComplete="off"
-                  onChange={(e) => set("phone", e.target.value)} />
-              </Field>
-              <div className="@[40rem]:col-span-2">
-                <Field id="q-address" label="Billing address">
-                  <Textarea id="q-address" rows={2} value={form.address} placeholder="Street, city, PIN and state"
-                    onChange={(e) => set("address", e.target.value)} />
-                </Field>
-              </div>
-            </CardContent>
-          </Card>
+            </div>
+          </CardContent>
+        </Card>
 
-          <Card>
-            <CardHeader>
-              <CardTitle>Line items</CardTitle>
-              <CardDescription>Each line is quantity times unit price, less its own discount.</CardDescription>
-            </CardHeader>
-            <CardContent className="@container flex flex-col gap-3">
-              <div aria-hidden className="hidden gap-2 px-1 text-[11px] font-medium text-muted-foreground @[44rem]:grid @[44rem]:grid-cols-[minmax(0,1fr)_4.5rem_4.5rem_7rem_4.5rem_7.5rem_2rem]">
-                <span>Item</span>
-                <span className="text-right">Qty</span>
-                <span>Unit</span>
-                <span className="text-right">Unit price</span>
-                <span className="text-right">Disc. %</span>
-                <span className="text-right">Amount</span>
-                <span />
-              </div>
-              <ol className="flex flex-col gap-3 @[44rem]:gap-2">
-                {form.lines.map((line, i) => (
-                  <LineRow key={line.key} line={line} place={i + 1} error={problems[`line:${line.key}`]}
-                    onChange={(patch) => setLine(line.key, patch)}
-                    onRemove={form.lines.length > 1 ? () => onChange({ ...form, lines: form.lines.filter((l) => l.key !== line.key) }) : undefined} />
-                ))}
-              </ol>
-              {problems.lines ? <p className="text-xs text-destructive">{problems.lines}</p> : null}
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <Button variant="secondary" size="sm" icon="Plus" disabled={full}
-                  onClick={() => onChange({ ...form, lines: [...form.lines, emptyLine()] })}>
-                  Add line
-                </Button>
-                <span className="text-xs text-muted-foreground">
-                  {full ? `A quote holds up to ${MAX_LINES} lines.` : `${form.lines.length} of ${MAX_LINES} lines`}
-                </span>
-              </div>
-            </CardContent>
-          </Card>
+        <Card>
+          <CardHeader>
+            <CardTitle>Details</CardTitle>
+            <CardDescription>The number, the dates and the tax of this quote.</CardDescription>
+          </CardHeader>
+          <CardContent className="grid grid-cols-1 gap-3 @[30rem]:grid-cols-2">
+            <Field id="q-number" label="Quote number" error={problems.number}>
+              <Input id="q-number" value={form.number} onChange={(e) => set("number", e.target.value)}
+                {...errorProps("q-number", problems.number)} />
+            </Field>
+            <Field id="q-status" label="Status">
+              <Select value={form.status} onValueChange={(v) => set("status", v as QuoteStatus)}>
+                <SelectTrigger aria-label="Status"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  {STATUSES.map((s) => <SelectItem key={s.id} value={s.id}>{s.label}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            </Field>
+            <Field id="q-issued" label="Issued on">
+              <Input id="q-issued" type="date" value={form.issuedOn} onChange={(e) => set("issuedOn", e.target.value)} />
+            </Field>
+            <Field id="q-valid" label="Valid until" error={problems.validUntil}>
+              <Input id="q-valid" type="date" value={form.validUntil} onChange={(e) => set("validUntil", e.target.value)}
+                {...errorProps("q-valid", problems.validUntil)} />
+            </Field>
+            <Field id="q-tax" label="GST rate" error={problems.tax} hint="Check the rate of each item on gst.gov.in.">
+              <Select value={form.tax} onValueChange={(v) => set("tax", v)}>
+                <SelectTrigger aria-label="GST rate"><SelectValue placeholder="Choose a rate" /></SelectTrigger>
+                <SelectContent>
+                  {GST_RATES.map((r) => <SelectItem key={r} value={String(r)}>{r === 0 ? "No GST (0%)" : `${r}%`}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            </Field>
+            <Field id="q-discount" label="Discount on the quote (%)" error={problems.discount}
+              hint="Comes off after the line discounts.">
+              <Input id="q-discount" inputMode="decimal" value={form.discount} placeholder="None"
+                onChange={(e) => set("discount", e.target.value)} {...errorProps("q-discount", problems.discount)} />
+            </Field>
+          </CardContent>
+        </Card>
+      </div>
 
-          <Card>
-            <CardHeader>
-              <CardTitle>Terms and notes</CardTitle>
-              <CardDescription>Payment terms, delivery and anything the customer must know.</CardDescription>
-            </CardHeader>
-            <CardContent>
-              <Textarea id="q-terms" aria-label="Terms and notes" rows={3} value={form.terms}
-                onChange={(e) => set("terms", e.target.value)} />
-            </CardContent>
-          </Card>
-        </div>
+      <Card>
+        <CardHeader>
+          <CardTitle>Line items</CardTitle>
+          <CardDescription>Each line is quantity times unit price, less its own discount.</CardDescription>
+        </CardHeader>
+        <CardContent className="@container flex flex-col gap-3">
+          <div aria-hidden className="hidden gap-2 px-1 text-[11px] font-medium text-muted-foreground @[44rem]:grid @[44rem]:grid-cols-[minmax(0,1fr)_4.5rem_4.5rem_7rem_4.5rem_7.5rem_2rem]">
+            <span>Item</span>
+            <span className="text-right">Qty</span>
+            <span>Unit</span>
+            <span className="text-right">Unit price (₹)</span>
+            <span className="text-right">Disc. %</span>
+            <span className="text-right">Amount</span>
+            <span />
+          </div>
+          <ol className="flex flex-col gap-3 @[44rem]:gap-2">
+            {form.lines.map((line, i) => (
+              <LineRow key={line.key} line={line} place={i + 1} error={problems[`line:${line.key}`]}
+                onChange={(patch) => setLine(line.key, patch)}
+                onRemove={form.lines.length > 1 ? () => onChange({ ...form, lines: form.lines.filter((l) => l.key !== line.key) }) : undefined} />
+            ))}
+          </ol>
+          {problems.lines ? <p className="text-xs text-destructive">{problems.lines}</p> : null}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <Button variant="secondary" size="sm" icon="Plus" disabled={full}
+              onClick={() => onChange({ ...form, lines: [...form.lines, emptyLine()] })}>
+              Add line
+            </Button>
+            <span className="text-xs text-muted-foreground">
+              {full ? `A quote holds up to ${MAX_LINES} lines.` : plural(form.lines.length, "line", "lines")}
+            </span>
+          </div>
+        </CardContent>
+      </Card>
 
-        <div className="flex flex-col gap-4 @[72rem]:sticky @[72rem]:top-4 @[72rem]:self-start">
-          <Card>
-            <CardHeader>
-              <CardTitle>Total</CardTitle>
-            </CardHeader>
-            <CardContent>
-              <Totals totals={totals} discount={numberOf(form.discount) ?? 0} tax={numberOf(form.tax) ?? 0} />
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader>
-              <CardTitle>Details</CardTitle>
-            </CardHeader>
-            <CardContent className="grid gap-3 @[40rem]:grid-cols-2 @[72rem]:grid-cols-1">
-              <Field id="q-number" label="Quote number" error={problems.number}>
-                <Input id="q-number" value={form.number} onChange={(e) => set("number", e.target.value)}
-                  {...errorProps("q-number", problems.number)} />
-              </Field>
-              <Field id="q-status" label="Status">
-                <Select value={form.status} onValueChange={(v) => set("status", v as QuoteStatus)}>
-                  <SelectTrigger aria-label="Status"><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    {STATUSES.map((s) => <SelectItem key={s.id} value={s.id}>{s.label}</SelectItem>)}
-                  </SelectContent>
-                </Select>
-              </Field>
-              <Field id="q-issued" label="Issued on">
-                <Input id="q-issued" type="date" value={form.issuedOn} onChange={(e) => set("issuedOn", e.target.value)} />
-              </Field>
-              <Field id="q-valid" label="Valid until" error={problems.validUntil}>
-                <Input id="q-valid" type="date" value={form.validUntil} onChange={(e) => set("validUntil", e.target.value)}
-                  {...errorProps("q-valid", problems.validUntil)} />
-              </Field>
-              <Field id="q-tax" label="GST rate" error={problems.tax} hint="Check the rate of each item on gst.gov.in.">
-                <Select value={form.tax} onValueChange={(v) => set("tax", v)}>
-                  <SelectTrigger aria-label="GST rate"><SelectValue placeholder="Choose a rate" /></SelectTrigger>
-                  <SelectContent>
-                    {GST_RATES.map((r) => <SelectItem key={r} value={String(r)}>{r === 0 ? "No GST (0%)" : `${r}%`}</SelectItem>)}
-                  </SelectContent>
-                </Select>
-              </Field>
-              <Field id="q-discount" label="Discount on the quote (%)" error={problems.discount}
-                hint="Comes off after the line discounts.">
-                <Input id="q-discount" inputMode="decimal" value={form.discount} placeholder="0"
-                  onChange={(e) => set("discount", e.target.value)} {...errorProps("q-discount", problems.discount)} />
-              </Field>
-            </CardContent>
-          </Card>
-        </div>
+      <div className="grid gap-4 @[44rem]:grid-cols-2">
+        <Card className="@[44rem]:order-2">
+          <CardHeader>
+            <CardTitle>Total</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <Totals totals={totals} discount={numberOf(form.discount) ?? 0} tax={numberOf(form.tax) ?? 0} />
+          </CardContent>
+        </Card>
+        <Card className="@[44rem]:order-1">
+          <CardHeader>
+            <CardTitle>Terms and notes</CardTitle>
+            <CardDescription>Payment terms, delivery and anything the customer must know.</CardDescription>
+          </CardHeader>
+          <CardContent>
+            <Textarea id="q-terms" aria-label="Terms and notes" rows={4} value={form.terms}
+              onChange={(e) => set("terms", e.target.value)} />
+          </CardContent>
+        </Card>
       </div>
     </div>
   );
 }
+
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
 /** One line of the editor: a row of boxes on a wide card, and a small block on a phone. */
 function LineRow(props: {

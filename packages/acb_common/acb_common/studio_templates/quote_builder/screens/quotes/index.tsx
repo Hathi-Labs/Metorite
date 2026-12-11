@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import {
-  Alert, AlertDescription, AlertTitle, AppShell, Badge, Button, DataTable, Dialog, DialogContent, DialogDescription,
-  DialogFooter, DialogHeader, DialogTitle, EmptyState, FilterBar, Skeleton, StatTile, formatMoney, useMe, useToast,
+  Alert, AlertDescription, AlertTitle, AppShell, Badge, Button, DataTable, EmptyState, FilterBar, Skeleton, StatTile, formatMoney,
+  useMe,
 } from "@cc/ui/blocks";
 import type { Row, StudioDataDoor } from "@cc/ui/blocks";
 
@@ -40,8 +40,19 @@ const compact = (paise: number) => formatMoney({ minor: paise, currency: "INR" }
 const same = (a?: QuoteForm, b?: QuoteForm) => JSON.stringify(a) === JSON.stringify(b);
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
+/** The result of the last action, shown at the top of the page. A screen sits in a frame as tall as its content, so a
+ * toast or a dialog of the frame can draw out of sight: each result and each question stays in the page. */
+type Notice = { tone: "success" | "error"; title: string; text?: string };
+
+/** The words of a write that did not land, with the next step. */
+function notSaved(message: string | undefined, what: string): Notice {
+  const declined = !!message && /declined/i.test(message);
+  return declined
+    ? { tone: "error", title: `${what} is not saved`, text: "You declined the change. Save again when you are ready." }
+    : { tone: "error", title: `${what} is not saved`, text: `${message ?? "The change did not go through."} Try again.` };
+}
+
 export default function Screen({ door }: { door: StudioDataDoor }) {
-  const toast = useToast();
   const me = useMe();
   const today = isoDay(new Date());
 
@@ -53,8 +64,8 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   const [saving, setSaving] = useState(false);
   const [samplesHidden, setSamplesHidden] = useState(false);
   const [leaving, setLeaving] = useState<null | (() => void)>(null);
-  const [confirmDelete, setConfirmDelete] = useState(false);
-  const [deleting, setDeleting] = useState(false);
+  const [notice, setNotice] = useState<Notice | null>(null);
+  const [slow, setSlow] = useState(false);
   const [q, setQ] = useState("");
   const [status, setStatus] = useState<string | null>(null);
   const [sort, setSort] = useState("issued");
@@ -71,6 +82,22 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   useEffect(() => {
     void load();
   }, [load]);
+
+  // A success notice closes after 6 s. An error stays until the next action.
+  useEffect(() => {
+    if (notice?.tone !== "success") return;
+    const t = setTimeout(() => setNotice(null), 6000);
+    return () => clearTimeout(t);
+  }, [notice]);
+  // A write on the live app waits for the member to approve its card, under the app. After a moment the header says so.
+  useEffect(() => {
+    if (!saving || door.sample) {
+      setSlow(false);
+      return;
+    }
+    const t = setTimeout(() => setSlow(true), 1200);
+    return () => clearTimeout(t);
+  }, [saving, door]);
 
   const real = useMemo(() => (records ?? []).map((r) => quoteRowOf(r as Record<string, unknown>)), [records]);
   const showSamples = records !== null && !failed && real.length === 0 && !samplesHidden;
@@ -98,12 +125,13 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       const form = quoteFormOf(record, await readLines(door, row.id));
       setOpen({ mode, form, before: form });
     } catch {
-      toast.show({ variant: "error", title: "The lines of this quote did not load. Try again." });
+      setNotice({ tone: "error", title: "The quote did not open", text: "Its lines did not load. Check the connection, then try again." });
     }
   };
 
   const startNew = () => {
     setTried(false);
+    setNotice(null);
     setOpen({ mode: "edit", form: newQuote(real.map((r) => r.number), today) });
   };
 
@@ -117,8 +145,9 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   const save = async () => {
     if (!open || saving) return;
     setTried(true);
-    if (Object.keys(formProblems(open.form)).length) {
-      toast.show({ variant: "error", title: "Some fields need a fix before the quote can be saved." });
+    const found = formProblems(open.form, sample ? undefined : open.before);
+    if (Object.keys(found).length) {
+      setNotice({ tone: "error", title: "The quote is not saved yet", text: `Fix ${Object.keys(found).length === 1 ? "the field" : "the fields"} marked in red, then save again.` });
       return;
     }
     // A sample saves as a new quote, with the next real number.
@@ -128,21 +157,19 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       : open.form;
     const plan = savePlan(form, sample ? undefined : open.before);
     setSaving(true);
+    setNotice(null);
     try {
+      // One write: the quote and each new, changed or removed line. On the live app it is one approval.
       const res = await door.run(plan.action, plan.args);
       if (!res.ok) {
-        toast.show({ variant: "error", title: res.message ?? "The quote was not saved. Try again." });
+        setNotice(notSaved(res.message, `Quote ${form.number}`));
         return;
       }
-      let stayed = 0;
-      for (const id of plan.removed) if (!(await door.run("object:quote_line.delete", { id })).ok) stayed += 1;
       const id = form.id ?? createdId(res.data);
       const fresh = await readAll(door, "object:quote.list");
       setRecords(fresh);
       setSamplesHidden(false);
-      toast.show(stayed
-        ? { variant: "error", title: `Quote ${form.number} is saved, but ${plural(stayed, "removed line", "removed lines")} stayed. Remove them again.` }
-        : { variant: "success", title: `Quote ${form.number} saved.` });
+      setNotice({ tone: "success", title: `Quote ${form.number} is saved` });
       const record = fresh.find((r) => String(r.id) === id) as Record<string, unknown> | undefined;
       if (id && record) {
         const saved = quoteFormOf(record, await readLines(door, id));
@@ -152,7 +179,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
         setOpen(null);
       }
     } catch {
-      toast.show({ variant: "error", title: "The connection dropped, so the quote may not be saved. Check the list, then try again." });
+      setNotice({ tone: "error", title: `Quote ${form.number} may not be saved`, text: "The connection dropped. Open the list to check, then try again." });
     } finally {
       setSaving(false);
     }
@@ -162,36 +189,20 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     if (!open?.form.id || saving) return;
     const form = { ...open.form, status: "sent" as const };
     setSaving(true);
+    setNotice(null);
     try {
       const res = await door.run("object:quote.update", { id: form.id, data: { status: "sent" } });
       if (!res.ok) {
-        toast.show({ variant: "error", title: res.message ?? "The status was not saved. Try again." });
+        setNotice(notSaved(res.message, "The sent mark"));
         return;
       }
-      toast.show({ variant: "success", title: `Quote ${form.number} is marked as sent.` });
+      setNotice({ tone: "success", title: `Quote ${form.number} is marked as sent` });
       setOpen({ ...open, form, before: form });
       await load();
+    } catch {
+      setNotice({ tone: "error", title: "The list did not load again", text: "Check the connection, then try again." });
     } finally {
       setSaving(false);
-    }
-  };
-
-  const remove = async () => {
-    if (!open?.form.id || sample) return;
-    setDeleting(true);
-    try {
-      for (const line of open.before?.lines ?? []) if (line.id) await door.run("object:quote_line.delete", { id: line.id });
-      const res = await door.run("object:quote.delete", { id: open.form.id });
-      if (!res.ok) {
-        toast.show({ variant: "error", title: res.message ?? "The quote was not deleted. Try again." });
-        return;
-      }
-      toast.show({ variant: "success", title: `Quote ${open.form.number} is deleted.` });
-      setOpen(null);
-      await load();
-    } finally {
-      setDeleting(false);
-      setConfirmDelete(false);
     }
   };
 
@@ -200,7 +211,9 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     <Button variant="primary" size="sm" icon="Plus" onClick={startNew}>New quote</Button>
   ) : open.mode === "edit" ? (
     <>
-      {dirty && !sample ? <span role="status" className="hidden text-xs text-muted-foreground @[48rem]:inline">Not saved yet</span> : null}
+      <span role="status" className="hidden text-xs text-muted-foreground @[48rem]:inline">
+        {slow ? "Approve the change in the card under the app" : dirty && !sample ? "Not saved yet" : ""}
+      </span>
       <Button variant="secondary" size="sm" icon="Eye" onClick={() => setOpen({ ...open, mode: "view" })}>Preview</Button>
       <Button variant="primary" size="sm" icon="Check" loading={saving} onClick={() => void save()}>
         {sample ? "Save as a new quote" : open.form.id ? "Save changes" : "Save quote"}
@@ -213,12 +226,27 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
         Edit
       </Button>
       {!sample && open.form.id && open.form.status === "draft" && !dirty ? (
-        <Button variant="primary" size="sm" icon="Send" loading={saving} onClick={() => void markSent()}>Mark as sent</Button>
+        <>
+          {slow ? <span role="status" className="hidden text-xs text-muted-foreground @[48rem]:inline">Approve the change in the card under the app</span> : null}
+          <Button variant="primary" size="sm" icon="Send" loading={saving} onClick={() => void markSent()}>Mark as sent</Button>
+        </>
       ) : null}
     </>
   );
 
   // ── the pages ──────────────────────────────────────────────────────────────
+  const noticeView = notice ? (
+    <Alert variant={notice.tone === "error" ? "destructive" : "default"} icon={notice.tone === "error" ? "TriangleAlert" : "CircleCheck"}>
+      <div className="flex min-w-0 flex-1 items-start justify-between gap-2">
+        <div className="min-w-0">
+          <AlertTitle>{notice.title}</AlertTitle>
+          {notice.text ? <AlertDescription>{notice.text}</AlertDescription> : null}
+        </div>
+        <Button variant="ghost" size="icon-sm" icon="X" aria-label="Close the message" onClick={() => setNotice(null)} />
+      </div>
+    </Alert>
+  ) : null;
+
   const sampleBanner = showSamples ? (
     <Alert icon="Sparkles">
       <div className="flex min-w-0 flex-1 flex-col gap-2 @[48rem]:flex-row @[48rem]:items-center @[48rem]:justify-between">
@@ -245,6 +273,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     </div>
   ) : (
     <div className="flex flex-col gap-4">
+      {noticeView}
       {failed ? (
         <Alert variant="destructive" icon="TriangleAlert">
           <div className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-2">
@@ -391,11 +420,26 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   const quoteView = open ? (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <Button variant="ghost" size="sm" icon="ArrowLeft" onClick={() => leave(() => setOpen(null))}>All quotes</Button>
-        {open.mode === "edit" && open.form.id && !sample ? (
-          <Button variant="ghost" size="sm" icon="Trash2" onClick={() => setConfirmDelete(true)}>Delete quote</Button>
-        ) : null}
+        <Button variant="ghost" size="sm" icon="ArrowLeft" onClick={() => leave(() => { setOpen(null); setNotice(null); })}>All quotes</Button>
+        <span className="text-xs text-muted-foreground @[48rem]:hidden" role="status">
+          {slow ? "Approve the change in the card under the app" : ""}
+        </span>
       </div>
+      {leaving ? (
+        <Alert icon="TriangleAlert">
+          <div className="flex min-w-0 flex-1 flex-col gap-2 @[48rem]:flex-row @[48rem]:items-center @[48rem]:justify-between">
+            <div className="min-w-0">
+              <AlertTitle>Leave without saving?</AlertTitle>
+              <AlertDescription>The changes to quote {open.form.number} are not saved, and they are lost when you leave.</AlertDescription>
+            </div>
+            <div className="flex shrink-0 gap-2">
+              <Button variant="ghost" size="sm" onClick={() => setLeaving(null)}>Keep editing</Button>
+              <Button variant="destructive" size="sm" onClick={() => { const then = leaving; setLeaving(null); then?.(); }}>Leave and lose the changes</Button>
+            </div>
+          </div>
+        </Alert>
+      ) : null}
+      {noticeView}
       {open.mode === "edit" ? (
         <QuoteEditor form={open.form} sample={sample} problems={problems} onChange={(form) => setOpen({ ...open, form })} />
       ) : (
@@ -420,33 +464,6 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
         {() => (open ? quoteView : page === "customers" ? customersPage : quotesPage)}
       </AppShell>
 
-      <Dialog open={!!leaving} onOpenChange={(o) => { if (!o) setLeaving(null); }}>
-        <DialogContent size="sm">
-          <DialogHeader>
-            <DialogTitle>Leave without saving?</DialogTitle>
-            <DialogDescription>The changes to quote {open?.form.number} are not saved, and they are lost when you leave.</DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <Button variant="ghost" onClick={() => setLeaving(null)}>Keep editing</Button>
-            <Button variant="destructive" onClick={() => { const then = leaving; setLeaving(null); then?.(); }}>Leave and lose the changes</Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      <Dialog open={confirmDelete} onOpenChange={setConfirmDelete}>
-        <DialogContent size="sm">
-          <DialogHeader>
-            <DialogTitle>Delete quote {open?.form.number}?</DialogTitle>
-            <DialogDescription>
-              This removes the quote and its {plural(open?.before?.lines.length ?? 0, "line", "lines")}. You cannot undo this.
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <Button variant="ghost" onClick={() => setConfirmDelete(false)}>Keep the quote</Button>
-            <Button variant="destructive" loading={deleting} onClick={() => void remove()}>Delete quote</Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
     </>
   );
 }

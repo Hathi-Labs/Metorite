@@ -31,26 +31,32 @@ export default function dataTests({ test, expect }: TestKit): void {
   test("a create sends the quote, each line as new, and the total, with no empty value", () => {
     const plan = savePlan(quote({ lines: [line("a", "Pump", "2", "1500"), line("b", "Fitting", "1", "250.50", { unit: "set", discount: "10" })] }));
     expect(plan.action).toBe("object:quote.create");
-    expect(plan.removed).toEqual([]);
     const data = (plan.args as { data: Record<string, unknown> }).data;
     expect(Object.keys(data).includes("company")).toBe(false);
     expect(data.total).toEqual({ minor: 3_80_603, currency: "INR" }); // (Rs 3,000 + Rs 225.45) x 1.18 = Rs 3,806.03
     expect(data.lines).toEqual([
-      { data: { item: "Pump", detail: null, unit: null, quantity: 2, unit_price: { minor: 1_50_000, currency: "INR" }, discount_percent: null, position: 1 } },
-      { data: { item: "Fitting", detail: null, unit: "set", quantity: 1, unit_price: { minor: 25_050, currency: "INR" }, discount_percent: 10, position: 2 } },
+      { data: { item: "Pump", quantity: 2, unit_price: { minor: 1_50_000, currency: "INR" }, position: 1 } },
+      { data: { item: "Fitting", unit: "set", quantity: 1, unit_price: { minor: 25_050, currency: "INR" }, discount_percent: 10, position: 2 } },
     ]);
   });
 
-  test("an update sends only the new and changed lines, and names each removed line", () => {
+  test("an update is one write: the new and changed lines, and each removed line marked removed", () => {
     const before = quote({ id: "q1", lines: [line("a", "Pump", "2", "1500", { id: "l1" }), line("b", "Valve", "1", "800", { id: "l2" }), line("c", "Hose", "3", "90", { id: "l3" })] });
     const after: QuoteForm = { ...before, lines: [before.lines[0], { ...before.lines[2], quantity: "4" }, line("d", "Clamp", "10", "12")] };
     const plan = savePlan(after, before);
     expect(plan.action).toBe("object:quote.update");
-    expect(plan.removed).toEqual(["l2"]);
     const args = plan.args as { id: string; data: { lines: { id?: string; data: Record<string, unknown> }[] } };
     expect(args.id).toBe("q1");
     // The hose moved from place 3 to place 2 and changed its quantity. The pump is the same, so it is not sent.
-    expect(args.data.lines.map((l) => [l.id ?? "new", l.data.item, l.data.position])).toEqual([["l3", "Hose", 2], ["new", "Clamp", 3]]);
+    expect(args.data.lines.map((l) => [l.id ?? "new", l.data.item ?? "-", l.data.position ?? "-"])).toEqual([["l3", "Hose", 2], ["new", "Clamp", 3], ["l2", "-", "-"]]);
+    expect(args.data.lines[2].data).toEqual({ removed: true });
+  });
+
+  test("a removed line does not read back, and one save changes at most 49 lines", () => {
+    expect(linesOf([{ id: "l1", item: "Pump", position: 1 }, { id: "l2", item: "Valve", position: 2, removed: true }]).map((l) => l.id)).toEqual(["l1"]);
+    const before = quote({ id: "q1", lines: Array.from({ length: 30 }, (_, i) => line(`o${i}`, `Old ${i}`, "1", "10", { id: `l${i}` })) });
+    const after: QuoteForm = { ...before, lines: Array.from({ length: 20 }, (_, i) => line(`n${i}`, `New ${i}`, "1", "10")) };
+    expect(formProblems(after, before).lines).toBe("One save changes at most 49 lines. Save the changes you have, then make the rest.");
   });
 
   test("an update that changes no line sends no lines key, and clears an emptied field", () => {

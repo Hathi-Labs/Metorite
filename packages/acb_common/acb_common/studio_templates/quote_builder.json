@@ -36,7 +36,8 @@
         {"key": "unit", "type": "text", "label": "Unit"},
         {"key": "unit_price", "type": "money", "label": "Unit price"},
         {"key": "discount_percent", "type": "number", "label": "Line discount (%)"},
-        {"key": "position", "type": "number", "label": "Order"}
+        {"key": "position", "type": "number", "label": "Order"},
+        {"key": "removed", "type": "checkbox", "label": "Removed from the quote"}
       ]
     }
   ],
@@ -46,8 +47,7 @@
     {"id": "quote_create", "uses": "object:quote.create"},
     {"id": "quote_update", "uses": "object:quote.update"},
     {"id": "quote_delete", "uses": "object:quote.delete"},
-    {"id": "find_lines", "uses": "object:quote_line.list"},
-    {"id": "line_delete", "uses": "object:quote_line.delete"}
+    {"id": "find_lines", "uses": "object:quote_line.list"}
   ],
   "views": [
     {"id": "main", "block": "code", "screen": "quotes"}

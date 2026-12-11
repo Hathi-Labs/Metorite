@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
 
 import {
-  Alert, AlertDescription, Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, Input,
-  Label, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Textarea,
+  Alert, AlertDescription, Button, Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle, Input, Label, Select,
+  SelectContent, SelectItem, SelectTrigger, SelectValue, Textarea,
 } from "@cc/ui/blocks";
 
 import type { LeaveRow, PersonRow } from "./data";
@@ -18,8 +18,12 @@ export interface RequestDraft {
   reason: string;
 }
 
-/** The form of a new leave request. It shows the working days, the balance after it and each clash before it sends. */
-export function RequestDialog(props: {
+/**
+ * The form of a new leave request, in the page. It shows the working days, the balance after it and each clash
+ * before it sends. A screen sits in a frame as tall as its content, so the form is a card at the top of the page,
+ * never a dialog that could draw out of sight.
+ */
+export function RequestForm(props: {
   open: boolean;
   people: PersonRow[];
   leaves: LeaveRow[];
@@ -59,15 +63,16 @@ export function RequestDialog(props: {
     if (problems.length === 0) onSend(draft);
   };
 
+  if (!open) return null;
   return (
-    <Dialog open={open} onOpenChange={(o) => { if (!o) onClose(); }}>
-      <DialogContent size="md">
-        <DialogHeader>
-          <DialogTitle>Request leave</DialogTitle>
-          <DialogDescription>The request waits for a decision on the Requests page. Nothing is booked until it is approved.</DialogDescription>
-        </DialogHeader>
-        <div className="grid gap-3 sm:grid-cols-2">
-          <div className="flex flex-col gap-1.5 sm:col-span-2">
+    <Card role="region" aria-label="Request leave" className="@container">
+      <CardHeader>
+        <CardTitle>Request leave</CardTitle>
+        <CardDescription>The request waits for a decision on the Requests page. Nothing is booked until it is approved.</CardDescription>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-3">
+        <div className="grid gap-3 @[36rem]:grid-cols-2">
+          <div className="flex flex-col gap-1.5 @[36rem]:col-span-2">
             <Label htmlFor="r-person">Person</Label>
             <Select value={draft.person} onValueChange={(v) => set("person", v)}>
               <SelectTrigger aria-label="Person"><SelectValue placeholder="Choose the person" /></SelectTrigger>
@@ -85,7 +90,7 @@ export function RequestDialog(props: {
             <Label htmlFor="r-end">Last day</Label>
             <Input id="r-end" type="date" value={draft.endsOn} min={draft.startsOn} onChange={(e) => set("endsOn", e.target.value)} />
           </div>
-          <div className="flex flex-col gap-1.5 sm:col-span-2">
+          <div className="flex flex-col gap-1.5">
             <Label htmlFor="r-kind">Type</Label>
             <Select value={draft.kind} onValueChange={(v) => set("kind", v as LeaveKind)}>
               <SelectTrigger aria-label="Type"><SelectValue /></SelectTrigger>
@@ -94,9 +99,9 @@ export function RequestDialog(props: {
               </SelectContent>
             </Select>
           </div>
-          <div className="flex flex-col gap-1.5 sm:col-span-2">
+          <div className="flex flex-col gap-1.5">
             <Label htmlFor="r-reason">Reason (optional)</Label>
-            <Textarea id="r-reason" rows={2} value={draft.reason} placeholder="A family function, a trip, a doctor's visit"
+            <Input id="r-reason" value={draft.reason} placeholder="A family function, a trip, a doctor's visit"
               onChange={(e) => set("reason", e.target.value)} />
           </div>
         </div>
@@ -125,13 +130,12 @@ export function RequestDialog(props: {
             <AlertDescription>{problems.join(" ")}</AlertDescription>
           </Alert>
         ) : null}
-
-        <DialogFooter>
-          <Button variant="ghost" onClick={onClose}>Cancel</Button>
-          <Button variant="primary" icon="Send" loading={sending} onClick={send}>Send request</Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+      </CardContent>
+      <CardFooter className="flex justify-end gap-2">
+        <Button variant="ghost" onClick={onClose}>Cancel</Button>
+        <Button variant="primary" icon="Send" loading={sending} onClick={send}>Send request</Button>
+      </CardFooter>
+    </Card>
   );
 }
 
@@ -142,8 +146,8 @@ export interface PersonDraft {
   allowance: string;
 }
 
-/** The form of a person: a new one, or the one that `person` names. */
-export function PersonDialog(props: {
+/** The form of a person, in the page: a new one, or the one that `person` names. */
+export function PersonForm(props: {
   open: boolean;
   person: PersonRow | null;
   teams: string[];
@@ -174,14 +178,15 @@ export function PersonDialog(props: {
   const show = (key: string) => (tried ? errors[key] : undefined);
   const invalid = (key: string) => (show(key) ? { "aria-invalid": true as const, "aria-describedby": `p-${key}-error` } : {});
 
+  if (!open) return null;
   return (
-    <Dialog open={open} onOpenChange={(o) => { if (!o) onClose(); }}>
-      <DialogContent size="sm">
-        <DialogHeader>
-          <DialogTitle>{person ? `Edit ${person.name}` : "Add a person"}</DialogTitle>
-          <DialogDescription>People of one team who are away on the same day show as a clash.</DialogDescription>
-        </DialogHeader>
-        <div className="flex flex-col gap-3">
+    <Card role="region" aria-label={person ? `Edit ${person.name}` : "Add a person"} className="@container">
+      <CardHeader>
+        <CardTitle>{person ? `Edit ${person.name}` : "Add a person"}</CardTitle>
+        <CardDescription>People of one team who are away on the same day show as a clash.</CardDescription>
+      </CardHeader>
+      <CardContent>
+        <div className="grid gap-3 @[36rem]:grid-cols-2">
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="p-name">Name</Label>
             <Input id="p-name" value={draft.name} placeholder="Asha Nair" onChange={(e) => set("name", e.target.value)} {...invalid("name")} />
@@ -207,13 +212,13 @@ export function PersonDialog(props: {
             )}
           </div>
         </div>
-        <DialogFooter>
-          <Button variant="ghost" onClick={onClose}>Cancel</Button>
-          <Button variant="primary" loading={saving} onClick={() => { setTried(true); if (!Object.keys(errors).length) onSave(draft); }}>
-            {person ? "Save changes" : "Add person"}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+      </CardContent>
+      <CardFooter className="flex justify-end gap-2">
+        <Button variant="ghost" onClick={onClose}>Cancel</Button>
+        <Button variant="primary" loading={saving} onClick={() => { setTried(true); if (!Object.keys(errors).length) onSave(draft); }}>
+          {person ? "Save changes" : "Add person"}
+        </Button>
+      </CardFooter>
+    </Card>
   );
 }
