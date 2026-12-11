@@ -104,8 +104,39 @@ describe("/ in an Aroh build", () => {
     for (const id of ["home-card-needs-you", "home-card-today", "home-card-aroh-agents"]) {
       expect(html, id).toMatch(new RegExp(`<h3 id="${id}" tabindex="-1" data-leave-focus=""`));
     }
-    // Each launcher section is a level 2 title too, and no card title is one.
-    expect(html.match(/<h2[\s>]/g)?.length).toBe(4);
+    // Two landmarks, each a section with a real heading of level 2 (decision
+    // 23): Needs you, and Your apps. No card title is a level 2.
+    expect(html).toMatch(/<section class="ah-section" aria-labelledby="ah-needs-title"/);
+    expect(html).toMatch(
+      /<section class="ah-apps" aria-labelledby="ah-apps-title" data-testid="aroh-apps"><h2 id="ah-apps-title" class="sr-only">Your apps<\/h2>/,
+    );
+    expect(html.match(/<h2[\s>]/g)?.length).toBe(2);
+    // The three groups of the launcher sit inside Your apps, each a named
+    // group with a title of level 3. They are not three more landmarks.
+    const apps = html.slice(html.indexOf('data-testid="aroh-apps"'), html.indexOf("</section>", html.indexOf('data-testid="aroh-apps"')));
+    for (const id of ["personal", "apps", "ai-studio"]) {
+      expect(apps, id).toMatch(
+        new RegExp(`<div class="ah-section" role="group" aria-labelledby="ah-launch-${id}" data-launcher="${id}">`),
+      );
+      expect(apps, id).toMatch(new RegExp(`<h3 id="ah-launch-${id}" class="ah-section-title">`));
+    }
+    // Every aria-labelledby names an id that the page holds.
+    for (const [, id] of html.matchAll(/aria-labelledby="([^"]+)"/g)) {
+      expect(html, id).toContain(`id="${id}"`);
+    }
+    // The page adds these two landmarks and no other. The banner has no
+    // name, so it is none. A shared card is a named section of its own, as on
+    // My Day, and each one sits inside Needs you.
+    expect(html.match(/<section class="ah-[^>]*aria-labelledby/g)?.length).toBe(2);
+    expect(html.match(/<section[^>]*aria-labelledby/g)?.length).toBe(5);
+  });
+
+  it("keeps Your apps as a landmark for a member with no grant", async () => {
+    access.features = [];
+    access.is_admin = false;
+    const html = await renderHome("aroh");
+    expect(html).not.toContain('data-testid="aroh-needs"');
+    expect(html).toContain('<h2 id="ah-apps-title" class="sr-only">Your apps</h2>');
   });
 
   it("parts the name from the note in the accessible name of an app card", async () => {

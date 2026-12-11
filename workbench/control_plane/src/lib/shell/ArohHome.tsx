@@ -135,10 +135,18 @@ export default function ArohHome() {
               </section>
             )}
 
-            {/* ── The launcher: discovery below the work ───────────────────── */}
-            {sections.map((section) => (
-              <LauncherSection key={section.id} section={section} />
-            ))}
+            {/* ── Your apps: discovery below the work. One landmark with a
+                real heading (decision 23). The heading is for a screen reader
+                and the outline: the three group titles below are what a
+                sighted member reads, as in the mockups. */}
+            <section className="ah-apps" aria-labelledby="ah-apps-title" data-testid="aroh-apps">
+              <h2 id="ah-apps-title" className="sr-only">
+                Your apps
+              </h2>
+              {sections.map((section) => (
+                <LauncherSection key={section.id} section={section} />
+              ))}
+            </section>
           </>
         )}
       </div>
@@ -218,11 +226,11 @@ function LauncherSection({ section }: { section: NavSection }) {
   const { items, hidden } = launcherShown(section.items, expanded || Boolean(section.sub));
   const more = section.items.length > LAUNCHER_ROW && !section.sub;
   return (
-    <section className="ah-section" aria-labelledby={titleId} data-launcher={section.id}>
+    <div className="ah-section" role="group" aria-labelledby={titleId} data-launcher={section.id}>
       <div className="ah-section-head">
-        <h2 id={titleId} className="ah-section-title">
+        <h3 id={titleId} className="ah-section-title">
           {section.label}
-        </h2>
+        </h3>
         {more ? (
           <Button
             variant="text"
@@ -243,7 +251,7 @@ function LauncherSection({ section }: { section: NavSection }) {
           </li>
         ))}
       </ul>
-    </section>
+    </div>
   );
 }
 

@@ -4347,6 +4347,14 @@ html[data-refresh] [data-drawer-row="active"] {
   gap: 1rem;
   min-width: 0;
 }
+/* "Your apps": the one landmark of the launcher. It keeps the page rhythm
+   between its three groups. */
+.ah-apps {
+  display: flex;
+  flex-direction: column;
+  gap: 2rem;
+  min-width: 0;
+}
 .ah-section-head {
   display: flex;
   align-items: center;
@@ -4530,6 +4538,9 @@ html[data-refresh] [data-drawer-row="active"] {
   .ah-page {
     gap: 1.5rem;
     padding: 1rem 1rem 2.5rem;
+  }
+  .ah-apps {
+    gap: 1.5rem;
   }
   .ah-banner {
     min-height: 0;
