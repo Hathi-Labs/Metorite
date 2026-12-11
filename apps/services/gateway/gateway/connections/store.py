@@ -205,7 +205,7 @@ _BLOB_BY_ID_SQL = (
 #: The arbiter of each upsert is the 6-part key of migration 681
 #: (``integration_connections_account_live_idx``). ``account_key`` is a
 #: generated column: '' for every app except ``calendar``, so every other app
-#: keeps one row. Migration 705 (CE-10i-2) dropped the old 5-part index, so
+#: keeps one row. Migration 707 (CE-10i-2) dropped the old 5-part index, so
 #: a 5-part target finds no arbiter. Fence:
 #: ``tests/unit/test_calendar_account_key_r8.py``.
 _UPSERT_SQL = (

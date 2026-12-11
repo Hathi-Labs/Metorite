@@ -1,5 +1,5 @@
 -- ============================================================================
--- 705_calendar_one_live_contract.sql - drop the one-row index, so one member
+-- 707_calendar_one_live_contract.sql - drop the one-row index, so one member
 -- can hold several calendar accounts of one provider (CE-10i-2, task 5924)
 -- ============================================================================
 -- Spec: project-docs/specs/calendar_events_reminders.md §8.1a point 5, §10
@@ -31,7 +31,7 @@ BEGIN
          WHERE i.indexrelid = to_regclass('integration_connections_account_live_idx')
            AND i.indisunique AND i.indisvalid
     ) THEN
-        RAISE EXCEPTION '705: integration_connections_account_live_idx (681) is missing';
+        RAISE EXCEPTION '707: integration_connections_account_live_idx (681) is missing';
     END IF;
 END
 $$;
