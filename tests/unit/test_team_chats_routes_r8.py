@@ -53,6 +53,18 @@ The build ran each one on 2026-12-11, and each one went red.
 | M29 | a write sets no ``lock_timeout`` | ``test_a_write_that_an_import_holds_is_busy`` |
 | M30 | a member sees the readers of a group | ``test_the_list_shows_a_member_what_they_read_and_an_admin_all`` |
 | M31 | the import runs in the lane of members | ``test_the_import_runs_in_the_background_lane_and_gives_it_back`` |
+| M32 | one search reads past the place of ``before_id`` | ``test_dw7_the_search_pages_when_many_messages_share_one_time`` |
+| M33 | the place of a search is its time only | ``test_dw7_the_search_pages_when_many_messages_share_one_time`` |
+| M34 | ``before_id`` names a message of any group | ``test_dw7_the_search_pages_when_many_messages_share_one_time`` |
+| M35 | a double shows when its first row is on another page | ``test_dw7_a_message_of_two_sources_is_on_one_page`` |
+| M36 | a removal locks the group | ``test_a_change_of_the_readers_waits_for_no_import`` |
+| M37 | a third import runs | ``test_two_imports_run_at_once_and_the_third_reads_no_file`` |
+| M38 | the import keeps the file | ``test_an_import_lets_its_file_and_its_messages_go`` |
+| M39 | the import keeps the messages | ``test_an_import_lets_its_file_and_its_messages_go`` |
+| M40 | the readers have no check before the parse | ``test_a_wrong_field_fails_before_the_parse`` |
+| M41 | a time with no zone reads as UTC | ``test_dw7_a_bad_search_is_a_typed_error`` |
+| M42 | FastAPI answers a bad value | ``test_a_row_of_a_page_and_the_limits`` |
+| M43 | one request holds the people and the title | ``test_a_change_of_each_field`` |
 
 Run (real Postgres)::
 
@@ -74,6 +86,7 @@ import json
 import logging
 import traceback
 import uuid
+import weakref
 import zipfile
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager, nullcontext
@@ -277,6 +290,28 @@ async def test_dw8_the_sweep_starts_once_and_stops(monkeypatch) -> None:
     assert ran == [True], "it runs at once, in the background lane"
     await sweep.stop_sweep()
     assert first.cancelled() and sweep._task is None
+
+
+async def test_the_look_for_equal_messages_is_bounded() -> None:
+    """Each edge reads the rows of its minute. A file with a whole history in
+    one minute would ask for all of them, at the square of its length."""
+    asked: list[int] = []
+
+    class _Db:
+        async def execute(self, statement: Any, params: dict[str, Any]) -> Any:
+            asked.append(len(params["n"]))
+            return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: [0]))
+
+    held: dict[Any, bool] = {}
+    rows = [{"repeat_edge": True, "sent_at": _noon(), "kind": "text", "body": f"b{i}"}
+            for i in range(500)]
+    kept = await ingest._without_held_edges(_Db(), "c", rows[:80], held)
+    assert [r["body"] for r in kept] == [f"b{i}" for i in range(1, 80)], "the first one is held"
+    kept = await ingest._without_held_edges(_Db(), "c", rows[80:], held)
+    assert asked == [80, 20] and ingest.MAX_EDGES == 100
+    assert len(kept) == 419
+    kept = await ingest._without_held_edges(_Db(), "c", rows, held)
+    assert asked == [80, 20] and len(kept) == 498, "each answer stays for the call"
 
 
 def test_the_escape_of_a_like_pattern() -> None:
@@ -484,8 +519,12 @@ def _all(w: Any, org: str | None = None) -> tuple[int, ...]:
 
 
 def _code(r: httpx.Response) -> str:
+    """The code of a refusal. Each refusal has the one shape (§7.2)."""
     detail = r.json()["detail"]
-    return detail["code"] if isinstance(detail, dict) else detail
+    assert isinstance(detail, dict), r.text
+    assert set(detail) - {"emails"} == {"code", "message"}, r.text
+    assert len(detail["message"]) > 10, r.text
+    return detail["code"]
 
 
 def _answer(r: httpx.Response) -> tuple[int, bytes, str | None]:
@@ -537,14 +576,14 @@ async def test_dw1_each_route_is_404_while_the_flag_leaves_the_org_out(ns, monke
     for value in ("", ns.b, "x"):
         monkeypatch.setattr(get_settings(), "team_chats_orgs", value, raising=False)
         for name, r in (await _every_route(ns, "admin", chat)).items():
-            assert (r.status_code, r.json()) == (404, {"detail": "Not Found"}), (value, name)
+            assert (r.status_code, _code(r)) == (404, "not_found"), (value, name)
         # A body that no route could read is still the 404 of the flag, and so
         # is a member with no right.
         for who in ("admin", "asha"):
             for method, path in BODIES:
                 r = await _http(ns, who, method, path.replace("{chat_id}", chat),
                                 content=b"\x00 not a body", headers={"content-type": "x/y"})
-                assert r.json() == {"detail": "Not Found"}, (who, method, path)
+                assert (r.status_code, _code(r)) == (404, "not_found"), (who, method, path)
     assert _all(ns) == (1, 0, 1, 0)
     # The positive control: the same requests, with the org in the list.
     monkeypatch.setattr(get_settings(), "team_chats_orgs", ns.a, raising=False)
@@ -559,8 +598,7 @@ async def test_dw1_a_write_is_403_without_the_right(ns) -> None:
     before = _all(ns)
     got = await _every_route(ns, "asha", chat)
     for name in ("add", "import", "change", "remove"):
-        assert got[name].status_code == 403, name
-        assert "admin:access:manage" in got[name].text
+        assert (got[name].status_code, _code(got[name])) == (403, "not_allowed"), name
     assert [got[n].status_code for n in ("list", "search", "messages")] == [200, 200, 200]
     assert _all(ns) == before
     # A 403 says the same for an id that does not exist.
@@ -573,9 +611,9 @@ async def test_dw1_a_write_is_403_without_the_right(ns) -> None:
 async def test_dw1_a_caller_with_no_member_or_no_chat_feature_gets_nothing(ns) -> None:
     chat = await _group(ns, "admin")
     for name, r in (await _every_route(ns, None, chat)).items():
-        assert r.status_code == 404, f"the service principal has no org: {name}"
+        assert (r.status_code, _code(r)) == (404, "not_found"), f"the service has no org: {name}"
     for name, r in (await _every_route(ns, "nochat", chat)).items():
-        assert r.status_code == 403, name
+        assert (r.status_code, _code(r)) == (403, "not_allowed"), name
     assert _all(ns) == (1, 0, 1, 0)
 
 
@@ -618,7 +656,9 @@ async def test_dw2_a_write_gives_one_404_for_each_id_that_is_not_there(ns) -> No
     other = await _group(ns, "bob", org=ns.b)
     before = _all(ns, ns.b)
     for method, path, kw in (
-        ("PATCH", "/team-chats/{}", {"json": {"title": "x", "readers": [_email("asha")]}}),
+        ("PATCH", "/team-chats/{}", {"json": {"title": "x"}}),
+        ("PATCH", "/team-chats/{}", {"json": {"add_readers": [_email("asha")]}}),
+        ("PATCH", "/team-chats/{}", {"json": {"remove_readers": [_email("asha")]}}),
         ("DELETE", "/team-chats/{}", {}),
         ("POST", "/team-chats/{}/import", _form(_export(*_day(2)))),
     ):
@@ -929,6 +969,71 @@ async def test_a_second_import_of_the_org_is_busy_and_reads_no_file(ns, parsers)
 
 
 @_DB_GATE
+async def test_two_imports_run_at_once_and_the_third_reads_no_file(ns, parsers) -> None:
+    """Over all the orgs, because one import holds much memory."""
+    assert imports.MAX_IMPORTS == 2
+    chat = await _group(ns, "asha", title="Target")
+    imports._RUNNING.update({"org one", "org two"})
+    asked: list[int] = []
+
+    async def chunks() -> AsyncIterator[bytes]:
+        asked.append(1)
+        yield b"x"
+
+    for url in ("/team-chats", f"/team-chats/{chat}/import"):
+        r = await _http(ns, "admin", "POST", url, content=chunks(),
+                        headers={"content-type": "multipart/form-data; boundary=x"})
+        assert (r.status_code, _code(r)) == (503, "db_busy")
+        assert r.headers["retry-after"] == "5"
+    assert asked == [] and parsers == []
+    # One ends, and the next one runs. Its place is free again after it.
+    imports._RUNNING.discard("org two")
+    assert (await _add(ns)).status_code == 201
+    assert {"org one"} == imports._RUNNING
+
+
+@_DB_GATE
+async def test_an_import_lets_its_file_and_its_messages_go(ns, monkeypatch) -> None:
+    """The form goes after the parse, and each message goes when the store has
+    it. Else one import holds them all until the end."""
+    forms: list[weakref.ref[Any]] = []
+    rows: list[weakref.ref[Any]] = []
+    alive: list[int] = []
+    real_form, real_row = imports.read_form, imports.from_export
+
+    async def _form_of(request: Any) -> Any:
+        form = await real_form(request)
+        forms.append(weakref.ref(form))
+        return form
+
+    def _row(message: Any) -> Any:
+        alive.append(sum(r() is not None for r in [*forms, *rows]))
+        rows.append(weakref.ref(message))
+        return real_row(message)
+
+    monkeypatch.setattr(imports, "read_form", _form_of)
+    monkeypatch.setattr(imports, "from_export", _row)
+    r = await _add(ns, _export(*_day(30)))
+    assert (r.status_code, r.json()["counts"]["added"]) == (201, 30)
+    assert len(forms) == 1 and len(alive) == 30
+    assert alive == [0] * 30, "no file, and no message that went out before"
+
+
+@_DB_GATE
+@pytest.mark.parametrize(("over", "code"), [
+    ({"readers": ["who@x.test"]}, "unknown_reader"), ({"readers": None}, "no_readers"),
+    ({"title": "PUNE sales "}, "title_taken"), ({"title": " "}, "bad_title")])
+async def test_a_wrong_field_fails_before_the_parse(ns, parsers, over, code: str) -> None:
+    """The file can hold 100,000 messages, so a wrong email must not wait."""
+    await _group(ns, "asha")
+    r = await _add(ns, **{"title": "Nashik", **over})
+    assert (r.status_code, _code(r)) == (409 if code == "title_taken" else 422, code)
+    assert parsers == ["form"], "the messages were not read"
+    assert (await _add(ns, title="Nashik")).status_code == 201
+    assert parsers == ["form", "form", "export"]
+
+
+@_DB_GATE
 async def test_the_turn_of_the_org_is_in_the_database(ns) -> None:
     """The process can restart, so the check in memory is not the truth."""
     chat = await _group(ns, "asha", title="Target")
@@ -941,7 +1046,7 @@ async def test_the_turn_of_the_org_is_in_the_database(ns) -> None:
         # Another org takes its own turn, and a change of the readers needs none.
         assert (await _add(ns, who="bea", readers=[_email("bob")])).status_code == 201
         r = await _http(ns, "admin", "PATCH", f"/team-chats/{chat}",
-                        json={"readers": [_email("ben")]})
+                        json={"add_readers": [_email("ben")]})
         assert r.status_code == 200, r.text
     assert (await _add(ns)).status_code == 201
 
@@ -1074,13 +1179,18 @@ async def test_dw6_a_failure_of_the_store_is_a_typed_500(ns, monkeypatch) -> Non
 
 @_DB_GATE
 async def test_dw6_a_failed_change_changes_nothing(ns) -> None:
-    """The title is free, and the reader list is not good."""
+    """The first half of each change is good, and the second half is not."""
     chat = (await _add(ns)).json()["chat"]["id"]
-    r = await _http(ns, "admin", "PATCH", f"/team-chats/{chat}", json={
-        "title": "Nashik", "keep_days": 30, "readers": [_email("ben"), "who@x.test"]})
-    assert (r.status_code, _code(r)) == (422, "unknown_reader")
+    for body, code in (
+        ({"title": "Nashik", "keep_days": 31}, "bad_keep_days"),
+        ({"remove_readers": [_email("asha")], "add_readers": [_email("ben"), "who@x.test"]},
+         "unknown_reader"),
+    ):
+        r = await _http(ns, "admin", "PATCH", f"/team-chats/{chat}", json=body)
+        assert (r.status_code, _code(r)) == (422, code)
     assert _rows(ns.p, ns.a, "SELECT title, keep_days FROM team_channels") == [("Pune sales", 365)]
     assert (await _http(ns, "asha", "GET", f"/team-chats/{chat}/messages")).status_code == 200
+    assert (await _http(ns, "ben", "GET", f"/team-chats/{chat}/messages")).status_code == 404
     assert [e.action for e in ns.audit] == ["org.team_chat_added"]
 
 
@@ -1109,7 +1219,7 @@ async def test_the_list_shows_a_member_what_they_read_and_an_admin_all(ns) -> No
         assert "text 1" not in json.dumps(body)
     # An admin who names themselves reads it, and only then.
     r = await _http(ns, "admin", "PATCH", f"/team-chats/{mine}",
-                    json={"readers": [_email("asha"), _email("admin")]})
+                    json={"add_readers": [_email("admin")]})
     assert (r.status_code, r.json()["chat"]["can_read"]) == (200, True)
     assert len(await _texts(ns, "admin", f"/team-chats/{mine}/messages")) == 3
     assert (await _http(ns, "owner", "GET", f"/team-chats/{mine}/messages")).status_code == 404
@@ -1120,8 +1230,10 @@ async def test_a_reader_who_is_taken_off_the_list_loses_the_read_at_once(ns) -> 
     chat = (await _add(ns, readers=[_email("asha"), _email("ben")])).json()["chat"]["id"]
     path = f"/team-chats/{chat}/messages"
     assert (await _http(ns, "ben", "GET", path)).status_code == 200
-    r = await _http(ns, "admin", "PATCH", f"/team-chats/{chat}", json={"readers": [_email("asha")]})
-    assert r.status_code == 200
+    r = await _http(ns, "admin", "PATCH", f"/team-chats/{chat}",
+                    json={"remove_readers": [_email("ben")]})
+    assert (r.status_code, [x["email"] for x in r.json()["chat"]["readers"]]) == (
+        200, [_email("asha")]), "the answer gives the list as it is now"
     assert (await _http(ns, "ben", "GET", path)).status_code == 404
     assert (await _http(ns, "ben", "GET", "/team-chats")).json()["chats"] == []
     assert await _found(ns, "ben", q="text") == []
@@ -1178,7 +1290,7 @@ async def test_the_paging_is_stable_when_many_messages_share_one_time(ns) -> Non
     got = [b for page in reversed(back) for b in page] + [m["body"] for m in newest["messages"]]
     assert got == want, "each message once, in order"
 
-    first = (await _http(ns, "asha", "GET", f"{path}?limit=20&at=2020-01-01")).json()
+    first = (await _http(ns, "asha", "GET", f"{path}?limit=20&at=2020-01-01T00:00:00Z")).json()
     assert [m["body"] for m in first["messages"]] == want[:10], "the half after the time"
     assert (first["has_older"], first["has_newer"]) == (False, True)
     ahead = await _walk(ns, chat, "after", first, 33)
@@ -1208,9 +1320,13 @@ async def test_a_row_of_a_page_and_the_limits(ns) -> None:
                     "sender": f"+{SECRET_PHONE}", "body": "cap", "media_name": "a.jpg",
                     "edited": True}
     assert len((await _http(ns, "asha", "GET", f"{path}?limit=100")).json()["messages"]) == 100
-    for bad in ("limit=101", "limit=0", "at=x", f"around={MISSING}&before={MISSING}",
-                "at=2026-01-01&after=x"):
-        assert (await _http(ns, "asha", "GET", f"{path}?{bad}")).status_code == 422, bad
+    for bad, code in (
+        ("limit=101", "bad_request"), ("limit=0", "bad_request"), ("limit=x", "bad_request"),
+        ("around=" + "x" * 65, "bad_request"), (f"around={MISSING}&before={MISSING}", "bad_page"),
+        ("at=2026-01-01T00:00:00Z&after=x", "bad_page"), ("at=x", "bad_time"),
+    ):
+        r = await _http(ns, "asha", "GET", f"{path}?{bad}")
+        assert (r.status_code, _code(r)) == (422, code), bad
     empty = await _group(ns, "asha", title="Empty")
     r = await _http(ns, "asha", "GET", f"/team-chats/{empty}/messages")
     assert (r.json()["messages"], r.json()["has_older"], r.json()["has_newer"]) == (
@@ -1263,15 +1379,19 @@ async def test_the_same_message_from_two_sources_shows_once(ns) -> None:
 
 @_DB_GATE
 async def test_a_search_by_a_person_finds_a_message_whose_first_row_names_another(ns) -> None:
-    """The two sources show another name for the person. The hit then has the
-    id of the row that the page shows."""
+    """The two sources show another name for the person. So the row that came
+    in first does not answer the search, and the other one does."""
     chat, t = await _group(ns, "asha"), _noon()
     await _fill(ns, chat, [_msg("e", t, "hello", sender_label="Arun E")])
     await _fill(ns, chat, [_msg("t", t, "hello", sender_label="Sales desk")], source="trial")
-    first = _rows(ns.p, ns.a, "SELECT id::text FROM team_channel_messages "
-                              "WHERE source = 'export'")[0][0]
-    r = await _search(ns, "asha", sender="sales")
-    assert [m["id"] for m in r.json()["messages"]] == [first]
+    ids = dict(_rows(ns.p, ns.a, "SELECT source, id::text FROM team_channel_messages"))
+    for asked, want in (({"sender": "sales"}, "trial"), ({"sender": "arun"}, "export"),
+                        ({"q": "hello"}, "export")):
+        r = await _search(ns, "asha", **asked)
+        assert [m["id"] for m in r.json()["messages"]] == [ids[want]], asked
+    # Its link opens the group at the place, where the first row shows.
+    r = await _http(ns, "asha", "GET", f"/team-chats/{chat}/messages?around={ids['trial']}")
+    assert [m["id"] for m in r.json()["messages"]] == [ids["export"]]
 
 
 # ── R8: item 7, the search ──────────────────────────────────────────────────
@@ -1329,15 +1449,29 @@ async def test_dw7_the_search_finds_the_words_in_the_groups_of_the_caller(ns) ->
 
 @_DB_GATE
 async def test_dw7_a_bad_search_is_a_typed_error(ns) -> None:
+    chat = await _group(ns, "asha")
     for asked, code in (
         ({}, "no_words"), ({"q": "  "}, "no_words"), ({"chat": MISSING}, "no_words"),
-        ({"q": "x" * 201}, "bad_search"), ({"q": "x", "after": "soon"}, "bad_search"),
+        ({"q": "x" * 201}, "bad_search"), ({"sender": "x" * 201}, "bad_search"),
         ({"q": ["x"]}, "bad_search"), ({"q": 1}, "bad_search"),
+        ({"q": "x", "after": 1700000000}, "bad_search"), ({"q": "x", "after": "soon"}, "bad_time"),
         ({"q": "x", "organization_id": ns.b}, "bad_search"),
     ):
         r = await _search(ns, "asha", **asked)
         assert (r.status_code, _code(r)) == (422, code), asked
     path = "/team-chats/search"
+    # Each zone is another moment, so a time with none is a guess.
+    for at in ("2026-12-11", "2026-12-11T09:00:00", "0001-01-01T00:00:00+14:00",
+               "9999-12-31T23:59:59-14:00"):
+        for key in ("after", "before"):
+            r = await _search(ns, "asha", q="x", **{key: at})
+            assert (r.status_code, _code(r)) == (422, "bad_time"), (key, at)
+        r = await _http(ns, "asha", "GET", f"/team-chats/{chat}/messages", params={"at": at})
+        assert (r.status_code, _code(r)) == (422, "bad_time"), at
+    for at in ("2026-12-11T09:00:00+05:30", "2026-12-11T09:00:00Z"):
+        assert (await _search(ns, "asha", q="x", after=at, before=at)).status_code == 200
+        r = await _http(ns, "asha", "GET", f"/team-chats/{chat}/messages", params={"at": at})
+        assert r.status_code == 200, r.text
     for raw in (b"", b"{", b"[]", b"null", b"\xff\xfe", b"[" * 5000):
         r = await _http(ns, "asha", "POST", path, content=raw)
         assert (r.status_code, _code(r)) == (422, "bad_search"), raw[:9]
@@ -1372,6 +1506,60 @@ async def test_dw7_the_search_gives_50_rows_and_says_that_there_are_more(ns) -> 
     assert body["more"] is True
     body = (await _search(ns, "asha", q="word 4")).json()
     assert (len(body["messages"]), body["more"]) == (14, False)
+
+
+async def _pages(w: Any, **asked: Any) -> list[list[str]]:
+    """Each page of a search, by ``before_id``."""
+    pages: list[list[str]] = []
+    last: str | None = None
+    for _ in range(10):
+        r = await _search(w, "asha", **asked, before_id=last)
+        assert r.status_code == 200, r.text
+        pages.append([m["body"] for m in r.json()["messages"]])
+        if not r.json()["more"]:
+            return pages
+        last = r.json()["messages"][-1]["id"]
+    raise AssertionError(f"the pages have no end: {[len(p) for p in pages]}")
+
+
+@_DB_GATE
+async def test_dw7_the_search_pages_when_many_messages_share_one_time(ns) -> None:
+    """130 hits in two groups have one ``sent_at``. A time cannot say where a
+    page ends, and the id of the last message does."""
+    one, two, t = await _group(ns, "asha"), await _group(ns, "asha", title="Nashik"), _noon()
+    hidden = await _group(ns, "ben", title="Hidden")
+    await _fill(ns, one, [_msg("old", t - timedelta(days=1), "word old")])
+    for i in range(13):
+        await _fill(ns, (one, two)[i % 2], [_msg(f"k{i}-{j}", t, f"word {i * 10 + j}")
+                                            for j in range(10)])
+    await _fill(ns, hidden, [_msg("h", t, "word hidden")])
+    pages = await _pages(ns, q="word")
+    assert [len(p) for p in pages] == [50, 50, 31]
+    assert [b for p in pages for b in p] == [
+        *(f"word {i}" for i in reversed(range(130))), "word old"], "each one once, in order"
+    # It works with a filter too, and in one group.
+    assert [len(p) for p in await _pages(ns, q="word", chat=one)] == [50, 21]
+    # A message that the caller does not read is an unknown one, and so is a
+    # message of a group that the search does not hold.
+    ids = {b: m for b, m in _rows(ns.p, ns.a, "SELECT body, id::text FROM team_channel_messages")}
+    for asked in ({"before_id": ids["word hidden"]}, {"before_id": "no-uuid"},
+                  {"before_id": ids["word 10"], "chat": one}):
+        r = await _search(ns, "asha", q="word", **asked)
+        missing = await _search(ns, "asha", q="word", before_id=MISSING)
+        assert _answer(r) == _answer(missing) and _code(r) == "no_message", asked
+    r = await _search(ns, "nobody", q="word", before_id=ids["word old"])
+    assert (r.status_code, _code(r)) == (404, "no_message")
+
+
+@_DB_GATE
+async def test_dw7_a_message_of_two_sources_is_on_one_page(ns, monkeypatch) -> None:
+    """The row that came in first ends page 1. The other one is next in the
+    order, and page 2 must not show it."""
+    monkeypatch.setattr(chat_messages, "SEARCH_ROWS", 1)
+    chat, t = await _group(ns, "asha"), _noon()
+    await _fill(ns, chat, [_msg("t", t + timedelta(seconds=40), "word")], source="trial")
+    await _fill(ns, chat, [_msg("e", t, "word"), _msg("old", t - timedelta(hours=1), "word old")])
+    assert await _pages(ns, q="word") == [["word"], ["word old"]]
 
 
 @_DB_GATE
@@ -1441,13 +1629,17 @@ async def test_dw7_the_statements_of_the_reads_use_the_index(ns, app_engine) -> 
     _admin(ns.p, ns.a, "ANALYZE team_channel_messages")
     month = datetime.now(UTC) - timedelta(days=5)
     scan = {"ids": ids, "scan": 20_000}
-    rare = {**scan, "n": 101, "words": ["%24999%"], "sender": None}
+    rare = {**scan, "n": 51, "matches": 200, "words": ["%24999%"], "sender": None}
     place = {"cid": ids[0], "at": month, "seq": 1, "n": 51}
     statements = {
         "found": (chat_messages.found_sql(), rare),
         "found in the dates": (chat_messages.found_sql(after=True, before=True), {
             **rare, "after": month, "before": datetime.now(UTC)}),
+        "found after a place": (chat_messages.found_sql(place=True), {
+            **rare, "at": month, "seq": 1}),
         "read back": (chat_messages.read_back_sql(), scan),
+        "read back after a place": (chat_messages.read_back_sql(place=True), {
+            **scan, "at": month, "seq": 1}),
         "newest": (chat_messages._NEWEST_SQL, {"cid": ids[0], "n": 51}),
         "older": (chat_messages._OLDER_SQL, place),
         "newer": (chat_messages._NEWER_SQL, place),
@@ -1564,18 +1756,33 @@ async def test_a_change_of_each_field(ns) -> None:
     assert (await change(keep_days=None))["keep_days"] is None
     assert (await change(title="Pune"))["keep_days"] is None
     assert (await change(keep_days=90))["keep_days"] == 90
-    got = await change(readers=[_email("ben").upper()])
-    assert [x["email"] for x in got["readers"]] == [_email("ben")]
+    got = await change(add_readers=[_email("ben").upper(), _email("asha")])
+    assert [x["email"] for x in got["readers"]] == [_email("asha"), _email("ben")]
     assert got["message_count"] == 3
+    # A person who is not on the list, and nobody at all, changes nothing.
+    got = await change(remove_readers=[_email("nobody"), "who@x.test", "a\x00@x.test"])
+    assert len(got["readers"]) == 2
+    got = await change(remove_readers=[f" {_email('asha').upper()} "], add_readers=[_email("owner")])
+    assert [x["email"] for x in got["readers"]] == [_email("ben"), _email("owner")]
 
     before = _all(ns)
     for body, status, code in (
         ({}, 422, "bad_change"), ({"org": ns.b}, 422, "bad_change"),
         ({"organization_id": ns.b, "title": "x"}, 422, "bad_change"),
         ({"keep_days": "90"}, 422, "bad_change"), ({"keep_days": True}, 422, "bad_change"),
-        ({"readers": None}, 422, "bad_change"), ([], 422, "bad_change"),
+        ([], 422, "bad_change"), ({"add_readers": None}, 422, "bad_change"),
+        # The whole list is gone: a page that is out of date would give a
+        # removed person the read again.
+        ({"readers": [_email("asha")]}, 422, "bad_change"),
+        # The people change at once, and the rest can wait for an import.
+        ({"title": "x", "remove_readers": [_email("ben")]}, 422, "bad_change"),
+        ({"keep_days": 30, "add_readers": [_email("asha")]}, 422, "bad_change"),
+        ({"add_readers": [_email("asha")], "remove_readers": [f" {_email('asha').upper()}"]},
+         422, "bad_change"),
+        ({"add_readers": [], "remove_readers": []}, 422, "bad_change"),
         ({"keep_days": 31}, 422, "bad_keep_days"), ({"title": " "}, 422, "bad_title"),
-        ({"readers": []}, 422, "no_readers"),
+        ({"add_readers": [" "]}, 422, "no_readers"),
+        ({"add_readers": [_email("bob")]}, 422, "unknown_reader"),
     ):
         r = await _http(ns, "admin", "PATCH", path, json=body)
         assert (r.status_code, _code(r)) == (status, code), body
@@ -1585,6 +1792,48 @@ async def test_a_change_of_each_field(ns) -> None:
     r = await _http(ns, "admin", "PATCH", path, content=b" " * (129 * 1024))
     assert (r.status_code, _code(r)) == (413, "too_large")
     assert _all(ns) == before
+
+
+@_DB_GATE
+async def test_a_change_of_the_readers_waits_for_no_import(ns) -> None:
+    """§4: a person whom the admin takes off loses the read at once. An import
+    of the group holds its row and the turn of the org here."""
+    chat = await _group(ns, "asha", "ben")
+    path = f"/team-chats/{chat}"
+    async with _as(ns) as db:
+        assert await chat_admin.take_turn(db)
+        await ingest_messages(db, chat, "export", [_msg("k1", _noon())])
+        r = await asyncio.wait_for(_http(ns, "admin", "PATCH", path, json={
+            "remove_readers": [_email("ben")], "add_readers": [_email("nobody")]}), timeout=30)
+        assert r.status_code == 200, r.text
+        assert [x["email"] for x in r.json()["chat"]["readers"]] == [
+            _email("asha"), _email("nobody")]
+        assert (await _http(ns, "ben", "GET", f"{path}/messages")).status_code == 404
+        assert (await _http(ns, "nobody", "GET", f"{path}/messages")).status_code == 200
+        # The control: the import does hold up a change of the group.
+        r = await _http(ns, "admin", "PATCH", path, json={"title": "x"})
+        assert (r.status_code, _code(r)) == (409, "busy")
+
+
+@_DB_GATE
+async def test_the_last_reader_and_a_suspended_one_may_go(ns) -> None:
+    chat = await _group(ns, "asha", "ben")
+    path = f"/team-chats/{chat}"
+    status = "UPDATE app_user SET status = :s WHERE id = CAST(:u AS uuid)"
+    try:
+        # By the database alone, so the row of the reader is still there.
+        _admin(ns.p, ns.a, status, s="suspended", u=ns.uid["ben"])
+        shown = (await _http(ns, "admin", "GET", "/team-chats")).json()["chats"][0]["readers"]
+        assert [(x["email"], x["active"]) for x in shown] == [
+            (_email("asha"), True), (_email("ben"), False)]
+        r = await _http(ns, "admin", "PATCH", path, json={"remove_readers": [_email("ben")]})
+        assert r.status_code == 200, r.text
+    finally:
+        _admin(ns.p, ns.a, status, s="active", u=ns.uid["ben"])
+    r = await _http(ns, "admin", "PATCH", path, json={"remove_readers": [_email("asha")]})
+    assert (r.status_code, r.json()["chat"]["readers"]) == (200, [])
+    assert (await _http(ns, "asha", "GET", "/team-chats")).json()["chats"] == []
+    assert _all(ns) == (1, 0, 0, 0)
 
 
 @_DB_GATE
@@ -1624,7 +1873,7 @@ async def test_dw9_each_write_leaves_an_audit_row_with_no_text(ns) -> None:
     assert (await _later(ns, chat, file)).status_code == 200
     path = f"/team-chats/{chat}"
     for body in ({"title": f"{SECRET_TITLE} 2"}, {"keep_days": 30},
-                 {"readers": [_email("admin")]}):
+                 {"add_readers": [_email("admin")], "remove_readers": [_email("asha")]}):
         assert (await _http(ns, "admin", "PATCH", path, json=body)).status_code == 200
     assert (await _http(ns, "admin", "DELETE", path)).status_code == 200
     # The reads, and the writes that a rule refused, leave none.
@@ -1705,9 +1954,9 @@ async def test_a_database_error_holds_no_value(ns, logs, monkeypatch, where: str
         call = _form(_export(*_day(3)), title=SECRET_TITLE)
         args: tuple[Any, ...] = ("admin", "POST", "/team-chats")
     else:
-        real = chat_messages.search_sql
-        monkeypatch.setattr(chat_messages, "search_sql",
-                            lambda scan: real(scan).replace("n.media_name", "n.no_such_column"))
+        real = chat_messages.found_sql
+        monkeypatch.setattr(chat_messages, "found_sql",
+                            lambda **k: real(**k).replace("n.media_name", "n.no_such_column"))
         call = {"json": {"q": SECRET_TEXT}}
         args = ("asha", "POST", "/team-chats/search")
     with pytest.raises(Exception) as exc:

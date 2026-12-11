@@ -103,9 +103,16 @@ Limits (a typed ``ExportError`` on each)
 limit (the declared size AND the bytes read are both checked, because a zip
 can lie), an encrypted chat, no chat, or two chats. The zip itself must be
 under ``MAX_ARCHIVE_BYTES`` and hold at most ``MAX_ZIP_ENTRIES`` entries.
+A long message is no error: it is cut at ``MAX_MESSAGE_CHARS`` characters.
 
 Run time is linear. Every regex is anchored and runs on a bounded prefix of a
 line. The sender label is searched in a bounded prefix only.
+
+The parse runs in a thread, and one C call on a long text holds the GIL, so it
+stops the event loop of the gateway. Any person in the group can write that
+text. So a message is cut at ``MAX_MESSAGE_CHARS`` before any work on it, and
+``unicodedata.normalize``, which is QUADRATIC on a run of combining marks, gets
+at most ``NFC_SLICE`` characters at a time.
 
 Privacy: the module has no logger. Error text is fixed text. The ``repr`` of
 a message hides the sender, phone, body and file name.
@@ -124,6 +131,11 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 MAX_TEXT_BYTES = 25 * 1024 * 1024
 MAX_MESSAGES = 100_000
+#: A message is cut here before any work on it. The store keeps 65,536
+#: characters (``ingest.MAX_BODY``), and WhatsApp sends no more than that.
+MAX_MESSAGE_CHARS = 2 * 65_536
+#: The longest text of one ``unicodedata.normalize`` call.
+NFC_SLICE = 256
 MAX_ARCHIVE_BYTES = 256 * 1024 * 1024
 MAX_ZIP_ENTRIES = 100_000
 
@@ -225,9 +237,43 @@ def _lstrip_marks(s: str) -> str:
     return s.lstrip(_MARKS)
 
 
+def _nfc(s: str) -> str:
+    """*s* in NFC, at most ``NFC_SLICE`` characters for each call.
+
+    NFC sorts each run of combining marks, and a run of two marks in turn costs
+    the square of its length. A slice ends before an ASCII character when one
+    is there. Nothing joins an ASCII character to the text before it, so that
+    cut gives the NFC of the whole text. A text with no ASCII character in a
+    whole slice is cut anyway, and it gives the same key each time.
+    """
+    if s.isascii():
+        return s
+    out: list[str] = []
+    start, n = 0, len(s)
+    while start < n:
+        end = min(start + NFC_SLICE, n)
+        if end < n:
+            cut = end
+            while cut > start and not s[cut].isascii():
+                cut -= 1
+            end = cut if cut > start else end
+        out.append(unicodedata.normalize("NFC", s[start:end]))
+        start = end
+    return "".join(out)
+
+
 def _norm_text(s: str) -> str:
-    s = _strip_marks(s).translate(_SPACES)
-    return unicodedata.normalize("NFC", s).strip()
+    return _nfc(_strip_marks(s).translate(_SPACES)).strip()
+
+
+#: The part of a line from its first character that shows to its end. One match
+#: for each line that is not blank.
+_SHOWN = re.compile(r"[^\n \t" + _MARKS + r"][^\n]*")
+
+
+def _shown_lines(text: str, end: int) -> int:
+    """How many lines of ``text[:end]`` are not blank. It copies no line."""
+    return sum(1 for _ in _SHOWN.finditer(text, 0, end))
 
 
 # ---------------------------------------------------------------- header scan
@@ -581,21 +627,16 @@ def parse_chat_text(
         if utc is not None:
             starts.append((h, hour or 0, utc))
     starts, pasted = _drop_pastes(starts)
-    dropped = 0
-    if starts:
-        above = text[: starts[0][0].line_start]
-        dropped = sum(1 for ln in above.split("\n") if ln.strip(_MARKS + " \t"))
-    raw: list[tuple[datetime, str]] = []
-    for i, (h, _hour, utc) in enumerate(starts):
-        stop = starts[i + 1][0].line_start - 1 if i + 1 < len(starts) else len(text)
-        raw.append((utc, text[h.rest_start : max(stop, h.rest_start)]))
+    dropped = _shown_lines(text, starts[0][0].line_start) if starts else 0
 
-    # Pass 3: build messages and keys.
+    # Pass 3: build messages and keys. A message is cut here, before any work.
     built: list[tuple[ParsedMessage, str, str]] = []  # message, minute, base digest
     seen: dict[str, int] = {}
     totals: dict[str, int] = {}
-    for utc, rest in raw:
-        sender, body = _split_sender(_lstrip_marks(rest))
+    for i, (h, _hour, utc) in enumerate(starts):
+        stop = starts[i + 1][0].line_start - 1 if i + 1 < len(starts) else len(text)
+        stop = min(max(stop, h.rest_start), h.rest_start + MAX_MESSAGE_CHARS)
+        sender, body = _split_sender(_lstrip_marks(text[h.rest_start : stop]))
         body = _strip_marks(body)
         edited = False
         stripped = body.rstrip()
@@ -660,6 +701,9 @@ def _read_capped(fp: io.BufferedIOBase | zipfile.ZipExtFile) -> bytes:
 
 
 def _chat_bytes_from_zip(data: bytes) -> bytes:
+    # `ZipFile` reads the whole list of the entries before anybody can count it.
+    if data.count(b"PK\x01\x02") > MAX_ZIP_ENTRIES:
+        raise ExportError(ExportError.E_TOO_LARGE)
     try:
         zf = zipfile.ZipFile(io.BytesIO(data))
     except (zipfile.BadZipFile, OSError, ValueError, NotImplementedError):

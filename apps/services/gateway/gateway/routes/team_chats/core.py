@@ -9,6 +9,10 @@ Rules that must stay true:
   ``TEAM_CHATS_ORGS`` does not hold the org of the session. No route declares
   a body or a file, because FastAPI parses those before any dependency.
 * **The right comes next.** Each write carries :data:`MANAGE`.
+* **Each refusal has one shape** (:func:`refuse`), also the ones of FastAPI
+  (:class:`ShapedRoute`). So the page always finds a code and a sentence.
+* **A time holds its time zone** (:func:`moment`). "After 11 December" is
+  another moment in India than in UTC.
 * **One 404.** A group that the caller does not read, an unknown id, a bad id
   and a group of another org give the same bytes (:func:`no_chat`).
 * **No value in a log.** The text of a database error holds the values of the
@@ -20,14 +24,17 @@ Rules that must stay true:
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Awaitable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from typing import Any
 
-from acb_auth import UserContext, get_current_user, require_feature_router, require_permission
+from acb_auth import UserContext, get_current_user, require_feature_router
 from acb_common import db_busy
 from acb_common.db import BackgroundSlotTimeout
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.routing import APIRoute
 from gateway.db import tenant_session
 from gateway.team_channels import chat_admin
 from gateway.team_channels.chat_read import ReadableChannel, readable_channels
@@ -42,19 +49,8 @@ from sqlalchemy.exc import SQLAlchemyError
 ACCESS_MANAGE = "admin:access:manage"
 
 
-async def require_team_chats(user: UserContext = Depends(get_current_user)) -> None:
-    """404 unless ``TEAM_CHATS_ORGS`` holds the org of the session."""
-    if not team_chats_allowed(user.organization_id):
-        raise HTTPException(status_code=404, detail="Not Found")
-
-
-router = APIRouter(
-    prefix="/team-chats", tags=["team-chats"],
-    dependencies=[Depends(require_team_chats), require_feature_router("chat")],
-)
-
-#: The dependency of each write: 403 without :data:`ACCESS_MANAGE`.
-MANAGE = require_permission(ACCESS_MANAGE)
+#: The feature of the page. A member with no chat has no team chat.
+FEATURE = "chat"
 
 
 # ── The refusals ────────────────────────────────────────────────────────────
@@ -77,6 +73,22 @@ def busy() -> HTTPException:
     needs."""
     return refuse(409, "busy", "Another change to your team chats runs now. "
                                "Try again in a minute.")
+
+
+def moment(raw: str | None) -> datetime | None:
+    """The time *raw*, in UTC, or 422 ``bad_time``. A time with no time zone
+    is refused, because each reading of it would be a guess."""
+    if raw is None or not raw.strip():
+        return None
+    try:
+        at = datetime.fromisoformat(raw.strip())
+        at = at.astimezone(UTC) if at.tzinfo is not None else None
+    except (ValueError, OverflowError):
+        at = None
+    if at is None:
+        raise refuse(422, "bad_time", "Give the time with its time zone, such as "
+                                      "2026-12-11T09:00:00+05:30.")
+    return at
 
 
 #: The sentence of each refusal of the store, the parser and the form.
@@ -131,11 +143,11 @@ def _database_answer(exc: SQLAlchemyError) -> Exception:
         return busy()
     if db_busy.is_db_unavailable(exc):
         db_busy.mark()
-        return _server_busy()
+        return server_busy()
     return TeamChatsDatabaseError(f"{type(exc).__name__}:{state}")
 
 
-def _server_busy() -> HTTPException:
+def server_busy() -> HTTPException:
     return refuse(503, "db_busy", "The server is busy for a moment. Try again.")
 
 
@@ -153,10 +165,54 @@ async def answered[T](work: Awaitable[T]) -> T:
     except (TeamChannelError, ExportError) as exc:
         failed = _refusal(exc)
     except BackgroundSlotTimeout:
-        failed = _server_busy()
+        failed = server_busy()
     except SQLAlchemyError as exc:
         failed = _database_answer(exc)
     raise failed
+
+
+# ── The router ──────────────────────────────────────────────────────────────
+
+async def require_team_chats(user: UserContext = Depends(get_current_user)) -> None:
+    """404 unless ``TEAM_CHATS_ORGS`` holds the org of the session. Then 403
+    for a member with no chat, in the one shape. ``require_feature_router``
+    beside it is the gate of the platform, and its 403 is plain text."""
+    if not team_chats_allowed(user.organization_id):
+        raise refuse(404, "not_found", "There is nothing here.")
+    if not user.has_permission(f"feature:{FEATURE}"):
+        raise refuse(403, "not_allowed", "You do not have the chat, so you have no team chat.")
+
+
+async def require_manage(user: UserContext = Depends(get_current_user)) -> None:
+    """403 without :data:`ACCESS_MANAGE`."""
+    if not can_manage(user):
+        raise refuse(403, "not_allowed", "Only an admin can change the team chats.")
+
+
+class ShapedRoute(APIRoute):
+    """A route whose every refusal has the one shape. FastAPI answers a bad
+    query value with a list, and the page finds no sentence in a list."""
+
+    def get_route_handler(self) -> Callable[[Request], Awaitable[Response]]:
+        handler = super().get_route_handler()
+
+        async def shaped(request: Request) -> Response:
+            try:
+                return await handler(request)
+            except RequestValidationError:
+                pass  # its text holds the value that came in
+            raise refuse(422, "bad_request", "The request holds a value that is not good.")
+
+        return shaped
+
+
+router = APIRouter(
+    prefix="/team-chats", tags=["team-chats"], route_class=ShapedRoute,
+    dependencies=[Depends(require_team_chats), require_feature_router(FEATURE)],
+)
+
+#: The dependency of each write.
+MANAGE = Depends(require_manage)
 
 
 # ── The sessions ────────────────────────────────────────────────────────────
@@ -180,8 +236,8 @@ async def write_session(*, turn: bool) -> AsyncIterator[Any]:
 
 
 async def title_free(db: Any, title: str, *, but: str | None = None) -> None:
-    """409 ``title_taken`` when another active group has the title. Call it
-    in a ``write_session(turn=True)``."""
+    """409 ``title_taken`` when another active group has the title. Only in a
+    ``write_session(turn=True)`` does the answer stay true."""
     if await chat_admin.title_taken(db, title, but=but):
         raise refuse(409, "title_taken", "You have a group with this name already.")
 

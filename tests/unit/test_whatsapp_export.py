@@ -483,6 +483,96 @@ def test_many_header_like_lines_do_not_blow_up():
     assert len(r.messages) == 1
 
 
+#: Two combining marks in turn. NFC sorts the run, at the square of its length.
+_MARK_RUN = "\u0301\u0323"
+
+
+def test_no_call_of_normalize_is_long(monkeypatch):
+    """One call on 65,000 of these marks holds the GIL for 2.4 seconds, and the
+    event loop of the gateway with it. Any person of the group can write them."""
+    lengths = []
+    real = wx.unicodedata.normalize
+
+    def spy(form, s):
+        lengths.append(len(s))
+        return real(form, s)
+
+    monkeypatch.setattr(wx.unicodedata, "normalize", spy)
+    run = _MARK_RUN * 130_000
+    r = parse("13/10/26, 9:00 am - Arun: a" + run + "\n13/10/26, 9:01 am - Ben: ok\n")
+    assert [m.kind for m in r.messages] == ["text", "text"]
+    assert lengths and max(lengths) <= wx.NFC_SLICE == 256
+    # The limit on one message comes first, so the rest of the run costs nothing.
+    assert sum(lengths) <= wx.MAX_MESSAGE_CHARS
+
+
+def test_a_run_of_260000_marks_ends(monkeypatch):
+    """The same run in the function alone, with no limit of a message before
+    it. The whole run in one call takes 37 seconds. The guard catches a hang."""
+    t0 = time.perf_counter()
+    out = wx._nfc(_MARK_RUN * 130_000)
+    assert time.perf_counter() - t0 < 10
+    assert len(out) == 260_000
+
+
+@pytest.mark.parametrize("text", [
+    "cafe\u0301 " * 200,
+    "x" * 255 + "e\u0301" + "y" * 300,
+    "x" * 254 + "e\u0301" + "\u0323 z" * 200,
+    "\u0928\u093c " * 300,
+    "a" * 1000,
+    "",
+])
+def test_the_slices_give_the_nfc_of_the_whole_text(text):
+    assert wx._nfc(text) == wx.unicodedata.normalize("NFC", text)
+
+
+def test_a_long_message_is_cut_before_any_work(monkeypatch):
+    longest = []
+    for name in ("_split_sender", "_classify", "_strip_marks"):
+        real = getattr(wx, name)
+
+        def spy(s, real=real):
+            longest.append(len(s))
+            return real(s)
+
+        monkeypatch.setattr(wx, name, spy)
+    r = parse("13/10/26, 9:00 am - Arun: " + "a" * 1_000_000 + "\n13/10/26, 9:01 am - B: ok\n")
+    assert max(longest) <= wx.MAX_MESSAGE_CHARS
+    assert [len(m.body) for m in r.messages] == [wx.MAX_MESSAGE_CHARS - len("Arun: "), 2]
+    # The store keeps 65,536 characters of a message, so this cut loses none.
+    from gateway.team_channels.ingest import MAX_BODY
+
+    assert wx.MAX_MESSAGE_CHARS >= 2 * MAX_BODY
+
+
+def test_the_lines_above_the_chat_are_counted_and_never_copied():
+    text = "one\n\n  \t\n" + LRM + "\ntwo \n three"
+    assert wx._shown_lines(text, len(text)) == 3
+    assert wx._shown_lines(text, 3) == 1
+    above = "a\n" * 50_000 + "\n" * 50_000 + " " * 50_000 + "\n"
+    r = parse(above + "13/10/26, 9:00 am - Arun: x\n")
+    assert (r.dropped_lines, len(r.messages)) == (50_000, 1)
+    import inspect
+
+    assert ".split(\"\\n\")" not in inspect.getsource(wx), "a list of 12 million lines"
+
+
+def test_a_zip_with_too_many_entries_is_refused_before_it_is_read(monkeypatch):
+    """``ZipFile`` makes an object of each entry before anybody can count."""
+    data = _zip([(f"IMG-{i}.jpg", b"") for i in range(4)] + [("_chat.txt", ANDROID)])
+    assert len(parse_export(data, tz=IST).messages) == 3
+    monkeypatch.setattr(wx, "MAX_ZIP_ENTRIES", 4)
+
+    def never(*a, **k):
+        raise AssertionError("the zip was read")
+
+    monkeypatch.setattr(wx.zipfile, "ZipFile", never)
+    with pytest.raises(ExportError) as e:
+        parse_export(data, tz=IST)
+    assert e.value.code == "too_large"
+
+
 # ---- criterion 8: no logging of content ---------------------------------------
 
 

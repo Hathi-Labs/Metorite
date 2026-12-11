@@ -32,7 +32,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
@@ -98,6 +98,10 @@ class Found:
     more: bool
 
 
+#: The most rows that hold the words, of one search, before the doubles go.
+_MATCHES = 200
+
+
 @dataclass(frozen=True)
 class _Cursor:
     """A place in the order of :data:`NEWEST_FIRST`."""
@@ -111,12 +115,16 @@ _COLUMNS = """m.id, m.seq, m.channel_id, m.sent_at, m.kind, m.sender_label, m.se
          m.body, m.media_name, m.edited, m.source, m.created_at, m.organization_id,
          date_trunc('minute', m.sent_at) AS minute"""
 
-#: The id of the same message of another source, when that one came in first
-#: (§5), or NULL. ``p`` is a row of a MATERIALIZED set. ``date_trunc`` is not
-#: leakproof, so a clause that calls it on a row could not be an index
-#: condition under row security (docs/rls_and_indexes.md). A column of the set
-#: can.
-_FIRST = """(
+
+def _first(also: str = "") -> str:
+    """The id of the same message of another source, when that one came in
+    first (§5), or NULL. *also* is one more clause on that first row ``t``.
+
+    ``p`` is a row of a MATERIALIZED set. ``date_trunc`` is not leakproof, so a
+    clause that calls it on a row could not be an index condition under row
+    security (docs/rls_and_indexes.md). A column of the set can.
+    """
+    return f"""(
          SELECT t.id FROM team_channel_messages t
           WHERE t.organization_id = p.organization_id
             AND t.channel_id = p.channel_id
@@ -126,7 +134,7 @@ _FIRST = """(
             AND t.kind = p.kind
             AND t.body = p.body
             AND (t.created_at, t.source) < (p.created_at, p.source)
-          ORDER BY t.created_at, t.source, t.id
+            {also}
           LIMIT 1)"""
 
 
@@ -150,7 +158,7 @@ WITH raw AS MATERIALIZED (
 ), p AS MATERIALIZED (
   SELECT raw.*, raw.minute + interval '1 minute' AS next_minute FROM raw
 )
-SELECT p.*, {_FIRST} AS first_id
+SELECT p.*, {_first()} AS first_id
   FROM p
  ORDER BY {order}
 """
@@ -164,53 +172,78 @@ _NEWER_SQL = _walk_sql(
     _OLDEST_FIRST)
 _NEWEST_SQL = _walk_sql("true", NEWEST_FIRST)
 _ONE_SQL = _walk_sql("m.id = CAST(:id AS uuid)", NEWEST_FIRST)
-
-
-def search_sql(scan: str) -> str:
-    """The one statement of the search. *scan* is the read of one group ``g``,
-    which ends in a ``LIMIT``. The words and the person are outside it."""
-    return f"""
-WITH raw AS MATERIALIZED (
-  SELECT n.*
-    FROM unnest(CAST(:ids AS uuid[])) AS g (id)
-   CROSS JOIN LATERAL ({scan}) n
-   WHERE (n.body || ' ' || COALESCE(n.media_name, '')) ILIKE ALL (CAST(:words AS text[]))
-     AND (CAST(:sender AS text) IS NULL
-          OR COALESCE(n.sender_label, '+' || n.sender_address, '') ILIKE CAST(:sender AS text))
-   ORDER BY {NEWEST_FIRST}
-   LIMIT CAST(:n AS integer)
-), p AS MATERIALIZED (
-  SELECT raw.*, raw.minute + interval '1 minute' AS next_minute FROM raw
-)
-SELECT p.*, {_FIRST} AS first_id
-  FROM p
- ORDER BY {NEWEST_FIRST}
+_PLACE_SQL = f"""
+SELECT m.sent_at, m.seq
+  FROM team_channel_messages m
+ WHERE m.organization_id = {_BOUND_ORG}
+   AND m.id = CAST(:id AS uuid)
+   AND m.channel_id = ANY (CAST(:ids AS uuid[]))
 """
 
 
-def _scan_sql(*, columns: str, after: bool, before: bool, limit: str) -> str:
-    """The newest rows of one group ``g`` through the index, in the dates."""
+def _holds(row: str) -> str:
+    """The clause: the row holds each word, and it is of the person."""
+    return f"""({row}.body || ' ' || COALESCE({row}.media_name, '')) ILIKE ALL (CAST(:words AS text[]))
+     AND (CAST(:sender AS text) IS NULL
+          OR COALESCE({row}.sender_label, '+' || {row}.sender_address, '')
+             ILIKE CAST(:sender AS text))"""
+
+
+def _dates(row: str, after: bool, before: bool) -> str:
+    return (f"{f'AND {row}.sent_at >= :after' if after else ''}"
+            f" {f'AND {row}.sent_at < :before' if before else ''}")
+
+
+def _scan_sql(*, columns: str, after: bool, before: bool, place: bool, limit: str) -> str:
+    """The newest rows of one group ``g`` through the index, in the dates, and
+    with *place* only the rows after a place in the order."""
+    beyond = ("AND m.sent_at <= :at AND (m.sent_at < :at OR m.seq < CAST(:seq AS bigint))"
+              if place else "")
     return f"""
     SELECT {columns}
       FROM team_channel_messages m
      WHERE m.organization_id = {_BOUND_ORG}
        AND m.channel_id = g.id
-       {"AND m.sent_at >= :after" if after else ""}
-       {"AND m.sent_at < :before" if before else ""}
+       {_dates("m", after, before)}
+       {beyond}
      ORDER BY {NEWEST_FIRST}
      {limit}"""
 
 
-def found_sql(*, after: bool = False, before: bool = False) -> str:
-    """The statement that finds the messages."""
-    return search_sql(_scan_sql(columns=_COLUMNS, after=after, before=before,
-                                limit="LIMIT CAST(:scan AS integer)"))
+def found_sql(*, after: bool = False, before: bool = False, place: bool = False) -> str:
+    """The statement that finds the messages. The words and the person are
+    OUTSIDE the limit of each group.
+
+    A message of two sources shows once. The row that another source gave first
+    shows, when that one holds the words and the person too. That does not
+    depend on the page, so a message is never on two pages.
+    """
+    scan = _scan_sql(columns=_COLUMNS, after=after, before=before, place=place,
+                     limit="LIMIT CAST(:scan AS integer)")
+    first = _first(f"AND {_holds('t')} {_dates('t', after, before)}")
+    return f"""
+WITH raw AS MATERIALIZED (
+  SELECT n.*
+    FROM unnest(CAST(:ids AS uuid[])) AS g (id)
+   CROSS JOIN LATERAL ({scan}) n
+   WHERE {_holds("n")}
+   ORDER BY {NEWEST_FIRST}
+   LIMIT CAST(:matches AS integer)
+), p AS MATERIALIZED (
+  SELECT raw.*, raw.minute + interval '1 minute' AS next_minute FROM raw
+)
+SELECT p.*, (SELECT count(*) FROM raw) AS matched
+  FROM p
+ WHERE {first} IS NULL
+ ORDER BY {NEWEST_FIRST}
+ LIMIT CAST(:n AS integer)
+"""
 
 
-def read_back_sql(*, after: bool = False, before: bool = False) -> str:
+def read_back_sql(*, after: bool = False, before: bool = False, place: bool = False) -> str:
     """The time of the newest message that the search left out, over all the
     groups, or NULL. It reads the index only."""
-    scan = _scan_sql(columns="m.sent_at", after=after, before=before,
+    scan = _scan_sql(columns="m.sent_at", after=after, before=before, place=place,
                      limit="OFFSET CAST(:scan AS integer) LIMIT 1")
     return f"""
 SELECT max(n.sent_at)
@@ -255,22 +288,6 @@ async def _walk(db: Any, sql: str, channel_id: str, cursor: _Cursor | None,
             sql = _OLDER_SQL
 
 
-def _once(rows: Sequence[Any]) -> list[ChatMessage]:
-    """The messages of *rows*, each one once. A row that another source gave
-    first goes when that first row is here too. When it is not (the person of
-    the filter has another name there), the row stays with the first id, so
-    its link opens the row that the page shows."""
-    here = {r._mapping["id"] for r in rows}
-    out: list[ChatMessage] = []
-    for row in rows:
-        first = row._mapping["first_id"]
-        if first is None:
-            out.append(_message(row))
-        elif first not in here:
-            out.append(replace(_message(row), id=str(first)))
-    return out
-
-
 def _message_uuid(value: str) -> str | None:
     try:
         return str(uuid.UUID(value))
@@ -285,6 +302,19 @@ async def _find(db: Any, channel_id: str, message_id: str) -> Any | None:
     if mid is None:
         return None
     return (await db.execute(text(_ONE_SQL), {"cid": channel_id, "id": mid, "n": 1})).first()
+
+
+async def _place_of(
+    db: Any, channels: Sequence[ReadableChannel], message_id: str,
+) -> _Cursor | None:
+    """The place of one message of any of the groups, or None as in
+    :func:`_find`."""
+    mid = _message_uuid(message_id)
+    if mid is None:
+        return None
+    row = (await db.execute(
+        text(_PLACE_SQL), {"id": mid, "ids": [c.id for c in channels]})).first()
+    return None if row is None else _Cursor(row._mapping["sent_at"], int(row._mapping["seq"]))
 
 
 async def read_page(
@@ -344,30 +374,40 @@ async def search(
     sender: str = "",
     after: datetime | None = None,
     before: datetime | None = None,
-) -> Found:
+    before_id: str | None = None,
+) -> Found | None:
     """The messages of *channels* that hold each word of *q*, newest first.
 
-    It reads the newest :data:`SEARCH_SCAN` messages of each group, under a
-    LOCAL time limit of :data:`SEARCH_TIMEOUT_MS` for each statement. The
-    database then cancels the statement (SQLSTATE 57014), and the caller
+    ``before_id`` is the last message of the page before, and the search goes
+    on after it. Many messages share one time, so a time cannot say where a
+    page ends. None when no group of *channels* holds that message.
+
+    It reads the newest :data:`SEARCH_SCAN` messages of each group from there,
+    under a LOCAL time limit of :data:`SEARCH_TIMEOUT_MS` for each statement.
+    The database then cancels the statement (SQLSTATE 57014), and the caller
     answers for it.
     """
+    place = await _place_of(db, channels, before_id) if before_id is not None else None
+    if before_id is not None and place is None:
+        return None
     if not channels:
         return Found((), None, False)
     words = clean_text(q, MAX_QUERY).split()[:MAX_WORDS]
     person = clean_text(sender, MAX_QUERY).strip()
-    dates = {"after": after is not None, "before": before is not None}
+    shape = {"after": after is not None, "before": before is not None,
+             "place": place is not None}
     base: dict[str, Any] = {"ids": [c.id for c in channels], "scan": SEARCH_SCAN}
     if after is not None:
         base["after"] = after
     if before is not None:
         base["before"] = before
+    if place is not None:
+        base.update(at=place.sent_at, seq=place.seq)
     await db.execute(text(_TIMEOUT_SQL), {"ms": str(SEARCH_TIMEOUT_MS)})
-    # A message has one twin at most, so twice the rows is enough.
-    rows = (await db.execute(text(found_sql(**dates)), {
-        **base, "n": 2 * SEARCH_ROWS + 1, "words": [like(w) for w in words] or ["%"],
-        "sender": like(person) if person else None,
+    rows = (await db.execute(text(found_sql(**shape)), {
+        **base, "matches": _MATCHES, "n": SEARCH_ROWS + 1,
+        "words": [like(w) for w in words] or ["%"], "sender": like(person) if person else None,
     })).all()
-    back = (await db.execute(text(read_back_sql(**dates)), base)).scalar_one()
-    hits = _once(rows)
-    return Found(tuple(hits[:SEARCH_ROWS]), back, len(hits) > SEARCH_ROWS)
+    back = (await db.execute(text(read_back_sql(**shape)), base)).scalar_one()
+    more = len(rows) > SEARCH_ROWS or (bool(rows) and rows[0]._mapping["matched"] >= _MATCHES)
+    return Found(tuple(_message(r) for r in rows[:SEARCH_ROWS]), back, more)

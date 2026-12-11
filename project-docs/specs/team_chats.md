@@ -112,7 +112,7 @@ The index is `(organization_id, channel_id, sent_at DESC, seq DESC)`.
 
 **`team_channels.keep_days`**, a nullable `int`. NULL means "until I remove the group". A new row of this spec sets 365.
 
-**The writer.** `team_channels/store.py` stays the one writer of `team_channels`. It gains `create_channel`, `rename_channel`, `set_keep_days`, `set_readers` and `archive_channel`. `ingest.record_import` writes the row of an import.
+**The writer.** `team_channels/store.py` stays the one writer of `team_channels`. It gains `create_channel`, `rename_channel`, `set_keep_days`, `set_readers`, `add_readers`, `remove_readers` and `archive_channel`. `ingest.record_import` writes the row of an import.
 
 - **No policy row.** This spec writes no `team_channel_policies` row. A policy rebinds a group for posts, and it must never open the history.
 - **Remove a group.** One transaction deletes its messages, its imports and its readers, and archives the channel. The `provider_id` becomes `removed:<channel id>`, so an admin can add the same group again.
@@ -130,6 +130,8 @@ The index is `(organization_id, channel_id, sent_at DESC, seq DESC)`.
 3. A `team_channel_readers` row names the member for the channel.
 
 No role, no `data:org:read` and no admin right widens it. The function reads the row at each call. A person whom the admin takes off the list loses the read at once.
+
+**A change names who comes and who goes, and never the whole list.** A page that is out of date would give a removed person the read again. A removal takes no lock on the group, so it waits for no import. The last reader may go.
 
 **A member who comes back must be named again.** A removal or a suspension deletes each reader row of the member, in its transaction. A suspension that ends gives none back. `members.drop_team_chat_reads` does it for each door.
 
@@ -151,7 +153,9 @@ No role, no `data:org:read` and no admin right widens it. The function reads the
 
 - The route checks the flag and the right first. Then it reads at most 30 MiB by hand, as `chat_transcribe.py` does. FastAPI parses a declared file before any dependency runs.
 - The parse runs in `asyncio.to_thread`. One import runs for each org at a time, and a second one gets a 409 with `busy`. The session holds `mark_background()`.
-- The readers of a new group are named after its messages, in the same transaction. A naming locks the row of each member, and a suspension must not wait for an import.
+- Two imports run at once over all the orgs, because one takes about 380 MB. The next one gets a 503 with `db_busy` before its body is read.
+- The title and the readers of a new group are checked before the parse, with no lock. The readers are named after its messages, in the same transaction. A naming locks the row of each member, and a suspension must not wait for an import.
+- A message is cut at 131,072 characters before any work on it. One C call on a long text stops the event loop, and any person of the group can write that text.
 - The browser route waits 180 seconds.
 - A second active group with the same title gets a 409. Else a retry after a timeout makes two groups.
 - `tz` is a field of each import. With no field, the zone of the group's last import counts. The phone of a second person may be in another zone. A wrong zone changes each key and doubles the history, so the page asks.
@@ -235,8 +239,8 @@ Fence: `tests/unit/test_team_chats_routes_r8.py`, R8.
 | `POST /team-chats` | Admin | Multipart: `file`, `title`, `readers`, `tz`, `keep_days`, `date_order` | 201, `{"chat": chat, "counts": counts}` |
 | `POST /team-chats/{id}/import` | Admin | Multipart: `file`, `tz`, `date_order` | `{"counts": counts}` |
 | `GET /team-chats/{id}/messages` | A reader | One of `around`, `before` and `after` (a message id) and `at` (a time), or none. `limit` is 50, and 100 at most | `{"chat": {"id", "title", "kind"}, "messages": [message], "has_older": bool, "has_newer": bool}` |
-| `POST /team-chats/search` | A reader | JSON: `q`, `chat`, `sender`, `after`, `before` | `{"messages": [message], "read_back_to": time or null, "more": bool}` |
-| `PATCH /team-chats/{id}` | Admin | JSON: `title`, `readers`, `keep_days` | `{"chat": chat}` |
+| `POST /team-chats/search` | A reader | JSON: `q`, `chat`, `sender`, `after`, `before`, `before_id` | `{"messages": [message], "read_back_to": time or null, "more": bool}` |
+| `PATCH /team-chats/{id}` | Admin | JSON: `title` and `keep_days`, or `add_readers` and `remove_readers` | `{"chat": chat}` |
 | `DELETE /team-chats/{id}` | Admin | | `{"status": "removed", "id": id}` |
 
 **The shapes.**
@@ -244,11 +248,12 @@ Fence: `tests/unit/test_team_chats_routes_r8.py`, R8.
 - **`chat`**: `id`, `title`, `kind`, `message_count`, `first_at`, `last_at` and `can_read`. For an admin also `keep_days` and `readers`, a list of `{"email", "name", "active"}`. An admin also gets the chats with `can_read` false.
 - **`counts`**: `read`, `added`, `skipped`, `too_old`, `first_at`, `last_at`, `pasted_lines` and `dropped_lines`.
 - **`message`**: `id`, `sent_at`, `kind`, `sender`, `body`, `media_name` and `edited`. The search adds `chat_id` and `chat_title`.
-- **A refusal**: `{"detail": {"code", "message"}}`. The `message` is a sentence for the member. The 404 of the flag and the 403 hold a plain text.
+- **A refusal**: `{"detail": {"code", "message"}}` on each route. The `message` is a sentence for the member.
 
 **The requests.**
 
-- `readers` is one form field for each email. A PATCH takes the whole list, as a JSON list of emails.
+- `readers` is one form field for each email. In a PATCH, `add_readers` and `remove_readers` are JSON lists of emails. The answer gives the list as it is now.
+- A PATCH holds the people, or the title and the period, and not both. The people change at once, and the rest can wait for an import.
 - In a form, `keep_days` is `30`, `90`, `365` or `none`, and no field gives 365. In a PATCH, null is "no end", and a key that is absent changes nothing.
 - `date_order` is `dmy` or `mdy`. A form with no field lets the file decide.
 - The fields of an upload and of a search are in the body. A URL stands in the access log and in the history of the browser. A title, an email, the words of a search and the name of a person must not.
@@ -256,13 +261,15 @@ Fence: `tests/unit/test_team_chats_routes_r8.py`, R8.
 - A page of messages is oldest first, and with no place it is the newest page. `around` puts the message in the middle.
 - No answer and no cursor holds `seq`, because it counts over every company. A page starts at a message id.
 - A search needs `q` or `sender`. Each word of `q` must be in the message. `after` is the first time that counts, and `before` is the first that does not.
+- The next page of a search is the same search with `before_id`, the id of the last message. `more` says if there is one.
+- A time is ISO 8601 with its time zone, such as `2026-12-11T09:00:00+05:30`. A time with no zone is refused.
 
 **The answers.**
 
 - `read_back_to` is null when the search read every message that its dates let in. Else it read every message after that time.
 - 409: `busy` (try again), `title_taken`, `date_order_unknown`.
-- 404: `no_chat`, `no_message`. 413: `too_large`, `too_many_messages`.
-- 422: `bad_title`, `bad_keep_days`, `bad_timezone`, `bad_date_order`, `no_readers`, `unknown_reader`, `inactive_reader`, `no_file`, `no_messages`, `bad_change`, `bad_page`, `bad_search`, `no_words`, and a `zip_` code of the parser. The two reader codes add `emails`.
+- 403: `not_allowed`. 404: `not_found` (the flag), `no_chat`, `no_message`. 413: `too_large`, `too_many_messages`.
+- 422: `bad_title`, `bad_keep_days`, `bad_timezone`, `bad_date_order`, `no_readers`, `unknown_reader`, `inactive_reader`, `no_file`, `no_messages`, `bad_change`, `bad_page`, `bad_search`, `bad_time`, `bad_request`, `no_words`, and a `zip_` code of the parser. The two reader codes add `emails`.
 - 400: `bad_form`. 500: `import_failed`. 503: `search_timeout`, `db_busy`, `store_failed`.
 
 **The browser.** The proxy is `/api/team-chats`, with the same paths. It adds 411 `bad_form`, 502 `no_answer` and 504 `timeout`. After a 504 the import can still finish.
@@ -304,7 +311,7 @@ Fence: `tests/unit/test_team_chats_pack_r8.py` (planned).
 4. A member with no group sees one sentence that says what Team chats is, and who to ask.
 5. The pane is `preview`, with the feature `chat`.
 6. Captures in dark and light, at a phone width, stand beside the Email app. `npx tsc --noEmit` and `npx vitest run` pass.
-7. Each call of the page has its row in `acb_skills/chat_parity.py`. The two uploads are EXEMPT, the GETs and the search are DEBT until TC-3b, and the PATCH and the DELETE have a reason. The fence refuses a row that no page sends, so TC-2b adds none.
+7. Each call of the page has its row in `acb_skills/chat_parity.py`. The two uploads are EXEMPT. The GETs and the search are DEBT until TC-3b. The PATCH and the DELETE have a reason. The fence refuses a row that no page sends, so TC-2b adds none.
 
 ---
 
