@@ -177,7 +177,7 @@ groups of the values of a field, and the readers that count them (tables
 ``CRM_VALUE_GROUPS_ORGS`` gets 404.
 
 ``imports.py`` is CRX rung 6a (task 2735) — ``/crm/imports``, the import of a CSV
-or an Excel file, with Undo (migration 714, ``crm_import_runs`` and
+or an Excel file, with Undo (migration 716, ``crm_import_runs`` and
 ``crm_import_rows``). ``import_plan.py`` is its pure half. An org outside
 ``CRM_IMPORT_ORGS`` gets 404.
 

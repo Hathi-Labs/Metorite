@@ -1,5 +1,5 @@
 -- ============================================================================
--- 715_crm_imports.sql — the import of a CSV or an Excel file into the CRM (CRX
+-- 716_crm_imports.sql — the import of a CSV or an Excel file into the CRM (CRX
 -- rung 6a, task 2735, epic 2732).
 --
 -- What:

@@ -17,7 +17,7 @@ and the access rule (403). Then ``flags.require_crm_import`` gives 404 to an org
 off ``CRM_IMPORT_ORGS``, before the admin check (403) and before a body is read.
 A Mirror CRM gets 409: its records come from Zoho.
 
-**The two tables** (migration 714). ``crm_import_runs`` is one import.
+**The two tables** (migration 716). ``crm_import_runs`` is one import.
 ``crm_import_rows`` is one row of its file: the cells, then the outcome, the
 reason, and each record that the row wrote. So a lost page loses nothing.
 

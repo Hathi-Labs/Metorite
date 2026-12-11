@@ -770,7 +770,7 @@ import (`studio/csv_import.py`) and the CRM import both use them. MIR-3 extends 
   - **R7. Silent.** An import sends no mail and no `crm.lead.created` event. So no automation and no bell hears an imported row. Records carry `source = 'import'`. A lead gets its entry row of today, with `origin = 'live'` (§7 B9).
   - **R8. The bad rows come back.** A download lists each row that was left out, with the reason. `csv_export.py` writes it, so a formula never runs.
 - **Limits:** 20 MB, 10,000 rows, 200 columns. An Excel file that unpacks to more than 60 MB is refused.
-- **Migration:** `715_crm_imports.sql`, two new tables (R6). **Flag:** `CRM_IMPORT_ORGS` (new, default OFF). **Tier:** HIGH (a bulk write, a file from outside).
+- **Migration:** `716_crm_imports.sql`, two new tables (R6). **Flag:** `CRM_IMPORT_ORGS` (new, default OFF). **Tier:** HIGH (a bulk write, a file from outside).
 - **Fence:** `tests/unit/test_crm_imports_r8.py`, `tests/unit/test_crm_import_plan.py`, `tests/unit/test_table_file.py`, `crmImport.test.ts`.
 - **Done when:** on a seeded org an admin imports 5,000 leads, a second run of the same file makes no record, and Undo gives the old counts.
 - **Not built:** deals (6a-2, the same path, with a pipeline and a stage for each row). The AI mapper for a header that no rule knows. A saved map for the next file. **Retention:** the rows of a file go after 30 days, and a draft after 7. A daily job deletes them, for each company.
