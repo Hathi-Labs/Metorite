@@ -67,6 +67,10 @@ copy the word from the pictures.
 | 17 | Icon pack (2026-12-11, after the preview) | **Phosphor.** Bold in the sidebar and the header, Fill for the active item, Duotone on Home card tiles. Lucide looked cheap |
 | 18 | Light-mode reading (2026-12-11, after the preview) | **Grey secondary text, faint card and field edges, and pale green icons and tiles were too weak.** §3.1 now holds stronger values |
 | 19 | Logo in the preview | The preview must hold 10c. The first preview left it out |
+| 20 | Icon tiles in light mode (accessibility review, 2026-12-11) | **A neutral tile, never a green tint.** `#087A50` on `#F0F4F1` (4.8:1). It replaces the `#DCECE6` tile of decision 18 |
+| 21 | Status not by colour alone | The active sidebar row also goes from weight 500 to 600. Online shows the word, not only the dot. Under `forced-colors: active`, the active bar and every focus ring use the `Highlight` system colour |
+| 22 | The search shortcut | ⌘K on macOS and iPadOS, Ctrl+K on Windows and Linux, from the platform. No badge on a touch-only phone. The `$$ + K` in the light mockup is a fault of the picture |
+| 23 | Landmarks and keyboard | A skip link to `#main-content`. Home's Needs you and Your apps are each a `<section aria-labelledby>`. The sidebar is one roving-tabindex list (arrow keys move, Tab leaves) |
 
 ## 3. Colour
 
@@ -82,8 +86,9 @@ copy the word from the pictures.
 | Secondary text | `#A3B3AA` | `#47544D` (was `#59665F`, decision 18) |
 | Border (cards, dividers) | `#263B30` | `#C2CEC5` (was `#DFE7E1`, decision 18) |
 | Control edge (input, select, checkbox, toggle) | `#647A6F` (3.8 on `#111B17`, 3.3 on `#1B2A22`) | `#7E8C83` (3.5 on white), for WCAG 1.4.11 |
-| Icon tile | emerald at 12% on the surface | `#DCECE6` |
-| Icon on a tile, active row text and icon | `#35D68A` | `#065C3C` |
+| Icon tile | `#1B2A22` (the elevated surface) | `#F0F4F1`, neutral (decision 20) |
+| Icon on a tile | `#35D68A` | `#087A50` (4.8:1 on the tile) |
+| Active row text and icon | `#35D68A` | `#065C3C`, weight 600 (decision 21) |
 | Primary (active state, main button) | `#35D68A` emerald | `#087A50` deep forest |
 | Text on primary | `#080E0C` | `#FFFFFF` |
 | Fresh accent (sparingly: a dot, a ring, a gradient stop) | `#35D68A` | `#20B879` |
@@ -101,7 +106,8 @@ copy the word from the pictures.
 | `#17211C` on `#F7F9F7` | 15.6 |
 | `#47544D` on `#FFFFFF` / `#F7F9F7` / `#F0F4F1` | 7.9 / 7.5 / 7.2 |
 | `#7E8C83` (control edge) on `#FFFFFF` | 3.5 |
-| `#065C3C` on `#DCECE6` (icon on tile) | 6.6 |
+| `#087A50` on `#F0F4F1` (icon on tile) | 4.8 |
+| `#065C3C` on `#FFFFFF` (active row) | 8.1 |
 | `#087A50` on `#FFFFFF` / `#F7F9F7` | 5.4 / 5.1 |
 | `#FFFFFF` on `#087A50` (light button) | 5.4 |
 
@@ -170,12 +176,33 @@ and never a glow. Use dark neutral surfaces with restrained emerald.
   - **Bold** weight in the sidebar, the header and inline controls.
   - **Fill** for the active sidebar item and a selected state.
   - **Duotone** on the Home card tiles and the Settings rows: the glyph in
-    `#065C3C` (light) or `#35D68A` (dark), with the duotone layer at 20%.
+    `#087A50` on the neutral `#F0F4F1` tile (light) or `#35D68A` (dark),
+    with the duotone layer at 20%.
   - 20 px in the sidebar, 24 px on a card tile, 16 px inline.
   - Every name in use must map. A test fails on a name with no Phosphor glyph.
 - **The edge of a control** (input, select, checkbox, toggle) uses the
   control edge token: 3:1 or more against its ground (WCAG 1.4.11). A card
   edge may be lighter, because a card is not a control.
+
+## 6a. Accessibility rules (decisions 20 to 23)
+
+- **No state by colour alone.** The active sidebar row has the fill, the
+  3 px bar AND weight 600 (500 when not active). Online has the word and the
+  dot. A badge has a number or a word.
+- **Forced colours.** Under `@media (forced-colors: active)`, the active bar,
+  the focus ring and each selected state use `Highlight` and `HighlightText`.
+  Nothing that carries meaning is a background image or a box-shadow only.
+- **The search shortcut** reads the platform (`navigator.userAgentData`, then
+  `navigator.platform`): ⌘K on macOS and iPadOS, Ctrl+K elsewhere. A
+  touch-only phone shows no badge.
+- **Landmarks.** The first focus stop is a "Skip to content" link to
+  `#main-content`. Home's Needs you and Your apps are each a
+  `<section aria-labelledby>` with a real heading. The sidebar is a `<nav>`
+  with a label.
+- **Keyboard.** The sidebar is one roving-tabindex list: the arrow keys move,
+  Home and End jump, Tab leaves. The Settings area list works the same way.
+- **The fence.** An automatic check (axe-core) of each Aroh screen, in light
+  and dark, shows no serious or critical finding.
 
 ## 7. Gradients and motion
 
