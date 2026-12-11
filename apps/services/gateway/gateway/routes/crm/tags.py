@@ -308,6 +308,19 @@ async def forget(
         {"org": org or _org(), "entity": slug, "ids": [str(i) for i in record_ids]})
 
 
+async def to_copy(db: Any, slug: str, from_id: str, to_id: str) -> int:
+    """How many tags :func:`copy` would give, for the Compare of a merge."""
+    return int((await db.execute(text(
+        "SELECT LEAST(count(*), GREATEST(0, CAST(:most AS int) - (SELECT count(*) "
+        f"FROM crm_record_tags WHERE {_LINK} AND record_id = CAST(:to AS uuid)))) "
+        f"FROM crm_record_tags t WHERE {_LINK} AND record_id = CAST(:from AS uuid) "
+        "AND NOT EXISTS (SELECT 1 FROM crm_record_tags x WHERE x.organization_id = "
+        "t.organization_id AND x.entity = t.entity AND x.tag_id = t.tag_id "
+        "AND x.record_id = CAST(:to AS uuid))"),
+        {"org": _org(), "entity": slug, "from": str(from_id), "to": str(to_id),
+         "most": MAX_ON_RECORD})).scalar() or 0)
+
+
 async def copy(db: Any, slug: str, from_id: str, to_id: str) -> list[str]:
     """Give the tags of one record to another one too, for a merge (CRX 6b). It gives
     the ids of the tags that are new there. The caller holds both records. A record has

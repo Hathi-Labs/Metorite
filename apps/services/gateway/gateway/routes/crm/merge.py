@@ -112,6 +112,7 @@ _WORDS = {
     "crm_deal_contacts": ("deal", "deals"),
     "crm_form_submissions": ("form entry", "form entries"),
     "crm_consents": ("consent", "consents"),
+    "crm_record_tags": ("tag", "tags"),
 }
 #: A field that the screen does not offer. The stage and its reason stay.
 _NOT_OFFERED = frozenset({"status_id", "lost_reason_id", "lost_note"})
@@ -463,7 +464,8 @@ async def compare_records(
         return CompareOut(
             keep=await _read_out(db, kind, str(kept.id)),
             other=await _read_out(db, kind, str(gone.id)), fields=fields,
-            moves=_moved_words(counts), notes=await _notes(db, kind, kept, gone),
+            moves=_moved_words([*counts, ("crm_record_tags", await tags.to_copy(
+                db, kind.slug, str(gone.id), str(kept.id)))]), notes=await _notes(db, kind, kept, gone),
             refusal=_refusal(kept, gone, counts), seen=_seen(kept, gone))
 
 
@@ -658,9 +660,9 @@ async def merge_records(
 
 
 async def _move_back(db: Any, entity: Entity, kept: str, other: str,
-                     moved: Iterable[dict[str, Any]]) -> tuple[int, int]:
-    """``(back, stayed)``. A row goes back only while it still names *kept*."""
-    back = stayed = 0
+                     moved: Iterable[dict[str, Any]]) -> tuple[int, int, int]:
+    """``(back, stayed, tags off)``. A row goes back only while it still names *kept*."""
+    back = stayed = off = 0
     for m in moved:
         table, column, ids = m["t"], m["c"], m["ids"]
         if column == "is_primary":
@@ -670,7 +672,7 @@ async def _move_back(db: Any, entity: Entity, kept: str, other: str,
             # A tag that a person took off since is off already. The record that comes
             # back has its own links, so nothing stayed.
             for tag in ids:
-                back += int(await tags.take_off(db, entity.slug, [kept], tag) or 0)
+                off += int(await tags.take_off(db, entity.slug, [kept], tag) or 0)
             continue
         if table == "crm_deal_contacts":
             sql = ("UPDATE crm_deal_contacts t SET contact_id = CAST(:other AS uuid) WHERE "
@@ -689,7 +691,7 @@ async def _move_back(db: Any, entity: Entity, kept: str, other: str,
         n = int((await db.execute(text(sql), args)).rowcount or 0)
         back += n
         stayed += len(ids) - n
-    return back, stayed
+    return back, stayed, off
 
 
 async def _values_back(db: Any, entity: Entity, record: Any, before: dict[str, Any],
@@ -741,10 +743,12 @@ async def _undo_merge(db: Any, user: Any, logged: Logged) -> None:
     moved = [m if m["t"] != "crm_record_tags" else
              {**m, "ids": [i for i in m["ids"] if i not in tags_stay]} for m in held["moved"]]
     back = await recycle.restore_in(db, entry_id, user, merge=True)
-    count, stayed = await _move_back(db, entity, kept_id, other_id, moved)
+    count, stayed, off = await _move_back(db, entity, kept_id, other_id, moved)
     later = await recycle.pass_on(db, entry_id, held)
     changed = await _values_back(db, entity, kept, held["before"], held["after"], later)
-    said = [f"{count:,} {'row' if count == 1 else 'rows'} went back"]
+    said = [f"{count:,} {'row' if count == 1 else 'rows'} went back"] if count or not off else []
+    if off:
+        said.append(f"{off:,} {'tag' if off == 1 else 'tags'} that it copied came off")
     if stayed:
         said.append(f"{stayed:,} stayed because they changed since")
     if changed:

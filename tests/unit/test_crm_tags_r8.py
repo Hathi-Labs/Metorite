@@ -733,9 +733,15 @@ async def test_r8_a_merge_holds_the_bound_of_a_record(mg, app_engine, monkeypatc
     monkeypatch.setattr(tags, "MAX_ON_RECORD", 3)
     for record, name in ((kept, "A"), (kept, "B"), (gone, "B"), (gone, "C"), (gone, "D")):
         await _tag(mg, mg.org_a, "contacts", record, name)
+    seen = await _ok(mg, mg.org_a, "GET", f"/crm/duplicates/contacts/compare?keep={kept}"
+                                          f"&other={gone}")
+    assert seen["moves"] == ["1 tag"], "Compare counts the tag that the merge copies"
     change = await _merged(mg, mg.org_a, kept, gone)
     assert await _on(mg, mg.org_a, kept) == ["A", "B", "C"], "the oldest one comes first"
     await _ok(mg, mg.org_a, "POST", f"/crm/merges/{change}/undo")
+    said = _rows(mg, mg.org_a, "SELECT summary FROM crm_change_log WHERE organization_id = "
+                               "CAST(:o AS uuid) AND undoes_id IS NOT NULL")[0].summary
+    assert "1 tag that it copied came off" in said and "0 rows" not in said, said
     assert await _on(mg, mg.org_a, kept) == ["A", "B"]
     assert await _on(mg, mg.org_a, gone) == ["B", "C", "D"]
 
