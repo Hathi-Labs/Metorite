@@ -119,6 +119,12 @@ NOT_STARTED = (
     "compute_run once more. If it fails again, tell the member that the calculation "
     "could not run, and to ask again in a few minutes."
 )
+#: The broker took the run and its reply is lost, so the code may have run.
+LOST = (
+    "compute_run: the sandbox gave no answer, so the result is lost. The code may "
+    "have run. Do not run it again now. Tell the member that the calculation gave no "
+    "result, and to ask again in a few minutes."
+)
 REFUSED_START = (
     "compute_run: the sandbox could not start the run, so nothing ran. Do not try "
     "again, because it fails the same way. Tell the member that the calculation could "
@@ -432,6 +438,8 @@ async def _run_or_refusal(org: str, member: str, files: dict[str, bytes],
         _log.info("compute_run.refused", reason=type(exc).__name__)
         if isinstance(exc, sandbox_broker.SandboxRefused):
             return REFUSED_START  # it comes back each time
+        if isinstance(exc, sandbox_broker.SandboxLost):
+            return LOST
         return NOT_STARTED
     except Exception as exc:
         _log.warning("compute_run.failed", error=type(exc).__name__)

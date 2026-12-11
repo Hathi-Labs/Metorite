@@ -4433,6 +4433,10 @@ MODULE_REFUSED = ("run_module refused: the module {module} of the package {packa
 MODULE_NOT_STARTED = ("run_module could not start the module {module} of the package "
                       "{package} ({why}). Nothing ran. Try again in a few minutes. If it "
                       "fails again, ask the maker of the app to check it.")
+#: Task 6028: a refusal comes back each time (:func:`_retry_helps`).
+MODULE_NOT_STARTED_FINAL = ("run_module could not start the module {module} of the package "
+                            "{package} ({why}). Nothing ran. Another try gives the same "
+                            "answer. Ask the maker of the app to check it.")
 MODULE_FAILED = ("The run of the module {module} of version {version} of the package "
                  "{package} failed ({why}).")
 MODULE_RAN = ("The module {module} of version {version} of the package {package} ran. Its "
@@ -4545,7 +4549,7 @@ def _module_call(package_id: Any, name: Any,
             why=f"inputs must be a JSON object of at most {INPUTS_MAX_BYTES} bytes")
     member = str(binding.member or "").strip().lower()
     if not member:
-        return MODULE_NOT_STARTED.format(module=name, package=pid, why=NO_RUN_BOUND)
+        return MODULE_NOT_STARTED_FINAL.format(module=name, package=pid, why=NO_RUN_BOUND)
     return org, member, _run_id(binding.thread), pid, name, text
 
 
@@ -4586,7 +4590,8 @@ async def run_module(package_id: str, name: str, inputs: dict[str, Any]) -> str:
     except (sb.SandboxBusy, sb.SandboxRefused, sb.SandboxUnavailable, ValueError) as exc:
         _log_module(org, run, pid, module, version, backend, "not_started",
                     int((time.monotonic() - started) * 1000))
-        return MODULE_NOT_STARTED.format(module=module, package=pid, why=type(exc).__name__)
+        told = MODULE_NOT_STARTED if _retry_helps(exc) else MODULE_NOT_STARTED_FINAL
+        return told.format(module=module, package=pid, why=type(exc).__name__)
     except BuildStartFault:
         _log_module(org, run, pid, module, version, backend, "failed",
                     int((time.monotonic() - started) * 1000))

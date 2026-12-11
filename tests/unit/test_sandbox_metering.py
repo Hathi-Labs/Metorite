@@ -448,12 +448,12 @@ class TestTheRefusals:
         from acb_common import db as acb_db
 
         opened: list[str] = []
-        fails = 1
+        fails, fault = 1, ConnectionError("gone")
 
         class _Db:
             async def execute(self, *a: Any) -> Any:
                 if len(opened) <= fails:
-                    raise ConnectionError("gone")
+                    raise fault
                 return type("R", (), {"first": lambda self: (SLUG,)})()
 
         @contextlib.asynccontextmanager
@@ -467,6 +467,10 @@ class TestTheRefusals:
         opened.clear()
         fails = 9
         assert await sm._bound_slug(ORG) is None and opened == [ORG, ORG]
+        # A fault that is no lost connection gets no second try.
+        fault = RuntimeError("no tenant")
+        opened.clear()
+        assert await sm._bound_slug(ORG) is None and opened == [ORG]
 
     async def test_an_unproven_member_refuses_with_no_request(
             self, box: Any, console: FakeConsole) -> None:  # noqa: F811
@@ -619,6 +623,7 @@ class TestTheRecord:
             self, box: Any, console: FakeConsole) -> None:  # noqa: F811
         """Task 6028. Mutation: one text for each class -> red."""
         for exc, want in ((broker.SandboxUnavailable, cr.NOT_STARTED),
+                          (broker.SandboxLost, cr.LOST),
                           (broker.SandboxRefused, cr.REFUSED_START)):
             box["raises"] = exc("did not settle")
             assert await cr.compute_run("print(1)", [box["keep"](ROWS)]) == want

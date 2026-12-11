@@ -549,6 +549,27 @@ async def test_a_server_that_is_down_gives_unavailable_and_no_fallback(
     assert local_docker.calls == [] and gateway._compute_live == {}
 
 
+async def test_t6028_a_lost_reply_is_not_a_failed_connect(sock_path: str) -> None:
+    """Task 6028: a broker that took the request and closed gives
+    ``SandboxLost``, because the work may have run. No socket at all gives
+    plain ``SandboxUnavailable``. Mutation: one class for both -> red."""
+    async def drop(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        await reader.read(4)
+        writer.close()
+
+    path = sock_path
+    with pytest.raises(sb.SandboxUnavailable) as none:
+        await client.call(path, {"verb": "status"}, wait_s=5)
+    assert not isinstance(none.value, sb.SandboxLost)
+    server = await asyncio.start_unix_server(drop, path)
+    try:
+        with pytest.raises(sb.SandboxLost) as lost:
+            await client.call(path, {"verb": "status"}, wait_s=5)
+        assert "nothing ran" not in str(lost.value)
+    finally:
+        server.close()
+
+
 async def test_a_closed_server_gives_unavailable(
     env: dict[str, Any], docker: ComputeDocker, sock_path: str,
 ) -> None:

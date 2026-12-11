@@ -6704,8 +6704,9 @@ async def test_t6028_a_start_retries_only_a_busy_or_unsettled_box(
     assert w.moves == [] and w.sessions == []
 
 
+@pytest.mark.parametrize("name", ["SandboxUnavailable", "SandboxRefused"])
 async def test_t6028_run_module_answers_a_sandbox_that_did_not_start(
-        monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch: pytest.MonkeyPatch, name: str) -> None:
     """``run_module`` gives its fixed text, and no raw error goes up.
     Mutation: drop ``SandboxUnavailable`` from its catch -> red."""
     from acb_skills import user_tool_build as ute
@@ -6715,13 +6716,14 @@ async def test_t6028_run_module_answers_a_sandbox_that_did_not_start(
         return SimpleNamespace(package=SimpleNamespace(input_schema={})), 1, None
 
     def start(**_k: Any) -> Any:
-        raise sb.SandboxUnavailable("The sandbox container did not settle after start.")
+        raise getattr(sb, name)("The sandbox container did not settle after start.")
 
     monkeypatch.setattr(ute, "_module_call", lambda *a: ("o", "m", "r", "p", "count", "{}"))
     monkeypatch.setattr(ute, "_stored_module", stored)
     monkeypatch.setattr(ute, "_valid", lambda *a: True)
     monkeypatch.setattr(ute, "start_run", start)
     told = await ute.run_module("p", "count", {})
-    assert told == ute.MODULE_NOT_STARTED.format(
-        module="count", package="p", why="SandboxUnavailable")
-    assert "did not settle" not in told and "Try again" in told
+    retry = name == "SandboxUnavailable"
+    want = ute.MODULE_NOT_STARTED if retry else ute.MODULE_NOT_STARTED_FINAL
+    assert told == want.format(module="count", package="p", why=name)
+    assert "did not settle" not in told and ("Try again" in told) is retry

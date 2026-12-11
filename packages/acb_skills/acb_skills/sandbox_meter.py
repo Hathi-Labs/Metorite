@@ -190,11 +190,12 @@ async def _bound_slug(org: str) -> str | None:
     """The slug of the bound tenant org, or ``None`` when it cannot be read.
 
     ``organization`` is the tenant registry and carries no RLS policy. The
-    read still goes through the one seam, ``tenant_session``. A fault gets
-    one more try (task 6028), because a lost connection ends in a moment.
+    read still goes through the one seam, ``tenant_session``. Only a lost
+    connection gets one more try (task 6028), because it ends in a moment.
     """
     from acb_common.db import tenant_session
     from sqlalchemy import text
+    from sqlalchemy.exc import InterfaceError, OperationalError
 
     for attempt in (1, 2):
         try:
@@ -206,6 +207,8 @@ async def _bound_slug(org: str) -> str | None:
         except Exception as exc:
             _log.warning("sandbox.meter.slug_unreadable", error=type(exc).__name__,
                          attempt=attempt)
+            if not isinstance(exc, OperationalError | InterfaceError | ConnectionError):
+                return None
             if attempt == 1:
                 await asyncio.sleep(CHECK_RETRY_S)
             continue
