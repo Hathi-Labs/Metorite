@@ -164,6 +164,21 @@ def test_outlook_list_fetch_trusts_graph_flag() -> None:
     ("smime.p7s", "application/pkcs7-signature", False),
     ("report", "message/delivery-status", False),
     ("x", "multipart/mixed", False),
+    # What Word, Outlook and a signature put in a mail.
+    ("oledata.mso", "application/octet-stream", False),
+    ("editdata.mso", "application/x-mso", False),
+    ("image001.wmz", "application/x-ms-wmz", False),
+    ("image002.emz", "application/octet-stream", False),
+    ("themedata.thmx", "application/vnd.ms-officetheme", False),
+    ("colorschememapping.xml", "text/xml", False),
+    ("filelist.xml", "application/xml", False),
+    ("winmail.dat", "application/ms-tnef", False),
+    ("WINMAIL.DAT", "application/octet-stream", False),
+    ("Asha Rao.vcf", "text/x-vcard", False),
+    ("card.vcf", "application/octet-stream", False),
+    ("smime.p7m", "application/pkcs7-mime", False),
+    ("data.xml", "application/xml", True),
+    ("part.dat", "application/octet-stream", True),
 ])
 def test_the_one_rule_of_an_inline_document(name, mime, want) -> None:
     assert inline_document(name, mime) is want
@@ -175,8 +190,8 @@ def test_gmail_lists_an_inline_pdf_and_no_inline_picture() -> None:
         _gmail_part("cid.pdf", "att-cid", content_id="<x>", mime="application/pdf"),
         _gmail_part("logo.png", "att-logo", disposition="inline", content_id="<logo>"),
     ]}
-    assert [a.filename for a in _collect_gmail_attachments(payload, "m1")] == [
-        "apple.pdf", "cid.pdf"]
+    files = _collect_gmail_attachments(payload, "m1")
+    assert [(a.filename, a.inline) for a in files] == [("apple.pdf", True), ("cid.pdf", True)]
 
 
 def test_outlook_lists_an_inline_pdf_and_gives_an_attached_mail_its_type() -> None:
@@ -185,8 +200,8 @@ def test_outlook_lists_an_inline_pdf_and_gives_an_attached_mail_its_type() -> No
             "@odata.type": "#microsoft.graph.itemAttachment"}
     atts = _outlook_attachments({"attachments": [
         pdf, item, _graph_att("a-logo", "logo.png", is_inline=True)]})
-    assert [(a.filename, a.mime_type) for a in atts] == [
-        ("apple.pdf", "application/pdf"), ("Order 4471", "message/rfc822")]
+    assert [(a.filename, a.mime_type, a.inline) for a in atts] == [
+        ("apple.pdf", "application/pdf", True), ("Order 4471", "message/rfc822", False)]
 
 
 @pytest.mark.parametrize(("answer", "want", "paths"), [

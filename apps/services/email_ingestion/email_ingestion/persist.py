@@ -128,7 +128,16 @@ _SYNCED_COLUMNS: tuple[tuple[str, str], ...] = (
                   "email_messages.body_text) END"),
     ("body_html", "COALESCE(NULLIF(EXCLUDED.body_html, ''), email_messages.body_html)"),
     ("snippet", "COALESCE(NULLIF(EXCLUDED.snippet, ''), email_messages.snippet)"),
-    ("has_attachments", "EXCLUDED.has_attachments"),
+    # Task 6040: a list of Graph gives ``hasAttachments`` false for a mail whose
+    # only file is an inline PDF. So a stored file keeps the flag. A draft can
+    # lose a file, so its flag follows the provider. The look at the files runs
+    # only when the flag would go from true to false.
+    ("has_attachments",
+     "CASE WHEN email_messages.has_attachments AND NOT EXCLUDED.has_attachments "
+     "AND LOWER(EXCLUDED.folder) NOT IN ('drafts', 'draft') "
+     "THEN EXISTS (SELECT 1 FROM email_attachments f"
+     " WHERE f.message_id = email_messages.id) "
+     "ELSE EXCLUDED.has_attachments END"),
     ("is_read", "EXCLUDED.is_read"),
     ("is_starred", "EXCLUDED.is_starred"),
     ("is_flagged", "EXCLUDED.is_flagged"),
@@ -199,7 +208,9 @@ _RETURNING = "\n   RETURNING id"
 #:
 #: 1. ``hit`` finds the row of this part: a row with this part id, else a
 #:    legacy row (NULL part id, from before migration 660) with this handle,
-#:    or with this file name and size.
+#:    or with this file name and size. ⚠️ An inline file never takes a legacy
+#:    row by its name and size (task 6040): that row is an attachment of the
+#:    same name and size, and a stored id would then serve other bytes.
 #: 2. ``upd`` writes the part id and the newest handle on that row. It skips
 #:    the write when another row of the mail holds the handle, so the 88
 #:    index never refuses the statement.
@@ -213,7 +224,8 @@ hit AS (
      AND (x.provider_part_id = CAST(:provider_part_id AS text)
           OR (x.provider_part_id IS NULL
               AND (x.provider_attachment_id = CAST(:provider_attachment_id AS text)
-                   OR (x.filename = CAST(:filename AS text)
+                   OR (NOT CAST(:inline AS boolean)
+                       AND x.filename = CAST(:filename AS text)
                        AND x.size_bytes IS NOT DISTINCT FROM
                            CAST(:size_bytes AS bigint)))))
    ORDER BY (x.provider_part_id IS NULL),
@@ -275,6 +287,7 @@ def attachment_params(att: Any) -> dict[str, Any]:
         "size_bytes": att.size_bytes,
         "provider_attachment_id": strip_nul(att.provider_attachment_id),
         "provider_part_id": strip_nul(part) if part is not None else None,
+        "inline": bool(getattr(att, "inline", False)),
     }
 
 

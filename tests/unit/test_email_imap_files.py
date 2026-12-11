@@ -449,7 +449,28 @@ def test_mails_inside_each_other_have_one_budget_of_bytes(monkeypatch) -> None:
     mails = [x for x in found[:-1] if isinstance(x, bytes)]
     assert [len(x) // 1_000_000 for x in mails] == [1, 1, 1]
     refused = [x for x in found if not isinstance(x, bytes)]
-    assert len(refused) == 97 and {(x.code, x.status) for x in refused} == {("too_large", 413)}
+    assert len(refused) == 97 and {(x.code, x.status) for x in refused} == {("too_deep", 413)}
+
+
+def test_one_mail_with_many_levels_has_a_budget_too(monkeypatch) -> None:
+    """The verifier's mail of 34 MB with 100 levels took 34.6 s for ONE build,
+    because the generator copies the mail once for each level."""
+    monkeypatch.setattr(imap_mod, "FILE_BUILD_WORK", 30_000_000)
+    raw = _mails_in_mails(100, (b"y" * 76 + b"\r\n") * 13_000)
+    found = imap_mod._files_of_mail(raw, imap_mod._parse_as_import(raw), _wanted(raw))
+    built = [n for n, x in enumerate(found) if isinstance(x, bytes)]
+    # The innermost mails have few levels, so one of them reads, and the file.
+    assert built[-1] == 100 and len(built) == 2 and 60 < built[0] < 85
+    assert {x.code for x in found if not isinstance(x, bytes)} == {"too_deep"}
+
+
+def test_a_normal_mail_is_far_under_the_budget() -> None:
+    raw = _mails_in_mails(3, (b"y" * 76 + b"\r\n") * 60_000)
+    parsed = imap_mod._parse_as_import(raw)
+    costs = imap_mod._build_costs(parsed)
+    top = max(costs[id(f.part)] for f in imap_mod._file_parts(parsed))
+    assert 4 * len(raw) < top < 8 * len(raw)
+    assert all(isinstance(x, bytes) for x in imap_mod._files_of_mail(raw, parsed, _wanted(raw)))
 
 
 def test_mails_inside_each_other_have_one_budget_of_time(monkeypatch) -> None:

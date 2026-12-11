@@ -3182,6 +3182,7 @@ def _outlook_attachments(raw: dict) -> list[Attachment]:
             size_bytes=att.get("size", 0),
             provider_attachment_id=att["id"],
             provider_part_id=att["id"],
+            inline=bool(att.get("isInline")),
         ))
     return out
 

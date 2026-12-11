@@ -193,6 +193,15 @@ async def _upsert(db, msg, **kw) -> bool:
         return await upsert_message(conn, db.account, msg, **kw)
 
 
+def _flag(db, pmid: str) -> bool:
+    from sqlalchemy import text
+
+    with db.engine.connect() as c:
+        return c.execute(text(
+            "SELECT has_attachments FROM email_messages WHERE provider_message_id = :p"),
+            {"p": pmid}).scalar_one()
+
+
 def _row(db, pmid: str):
     from sqlalchemy import text
 
@@ -270,6 +279,27 @@ class TestTheGuardOnARealDatabase:
         assert second.xmin == first.xmin
         assert second.body_text == "the body"
         assert second.snippet == "the body"
+
+    @pytest.mark.parametrize(("folder", "files", "want"), [
+        ("inbox", True, True), ("inbox", False, False), ("drafts", True, False),
+    ], ids=["a-stored-file", "no-stored-file", "a-draft"])
+    async def test_a_stored_file_keeps_the_flag_of_the_files(
+        self, private_db, folder, files, want,
+    ):
+        """Task 6040: the list of Outlook says no file for a mail whose only
+        file is an inline PDF. The open stored it, and the next sync hid it."""
+        pmid = f"pm-{uuid.uuid4().hex[:8]}"
+        await _upsert(private_db, _Msg(
+            provider_message_id=pmid, internet_message_id=None, folder=folder,
+            attachments=[_Att()] if files else []))
+        first = _row(private_db, pmid)
+        wrote = await _upsert(private_db, _Msg(
+            provider_message_id=pmid, internet_message_id=None, folder=folder,
+            attachments=[], has_attachments=False))
+        second = _row(private_db, pmid)
+        assert _flag(private_db, pmid) is want
+        # The guard sees the same value, so a flag that stays writes no row.
+        assert (second.xmin == first.xmin) is want and wrote is not want
 
     async def test_rule_labels_on_a_non_authoritative_provider_write_nothing(
         self, private_db,

@@ -195,8 +195,9 @@ def _collect_gmail_attachments(part: dict, msg_id: str) -> list[Attachment]:
         body = p.get("body", {}) or {}
         att_id = body.get("attachmentId")
         filename = p.get("filename")
+        inline = _gmail_part_is_inline(p)
         if filename and att_id and (
-                not _gmail_part_is_inline(p) or inline_document(filename, p.get("mimeType"))):
+                not inline or inline_document(filename, p.get("mimeType"))):
             out.append(Attachment(
                 id=f"{msg_id}_{att_id}",
                 filename=filename,
@@ -205,6 +206,7 @@ def _collect_gmail_attachments(part: dict, msg_id: str) -> list[Attachment]:
                 provider_attachment_id=att_id,
                 # Task 5779: the partId is stable, the attachmentId is not.
                 provider_part_id=p.get("partId") or None,
+                inline=inline,
             ))
     return out
 
