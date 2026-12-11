@@ -20,6 +20,7 @@ match of the organizer. ``test_r8_a_meeting_of_another_organizer_takes_no_answer
 # ruff: noqa: F811 - pytest takes the imported fixtures by name.
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
 import httpx
@@ -42,7 +43,6 @@ from tests.unit.test_calendar_sync_read import (  # noqa: F401
     _scope,
     answer,
     app_engine,
-    cred,
     promoted,
 )
 from tests.unit.test_calendar_sync_read_outlook import (  # noqa: F401
@@ -401,7 +401,8 @@ async def _screen_copy(w: Any, seat: str, *, host: str = "host@example.test") ->
     async with _scope(w), tenant_session(w.org) as db:
         conn = await store.save_credential(
             db, w.org, "outlook_calendar", OWNING_APP,
-            cred(provider_meta={"account_email": "ana@other.test", "account_id": "a2"}),
+            replace(cred(), provider_meta={"account_email": "ana@other.test",
+                                           "account_id": "a2"}),
             connected_by=ANA, scope_kind=store.SCOPE_MEMBER, member_email=ANA,
             scopes=outlook.SCOPES)
     with w.p.admin_engine.begin() as c:
