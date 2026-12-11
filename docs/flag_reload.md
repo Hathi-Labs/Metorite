@@ -864,6 +864,17 @@ Its one reader is `gateway.routes.crm.flags.products_allowed`. Each route asks
 it on each call. A reload applies a change. A name in the list spends nothing,
 so the flip is `enforcement-flip`.
 
+`CRM_STAGE_EDIT_ORGS` lets a CRM admin edit the stages of each deal pipeline
+(`crm_conversational.md` §8, CRM-M3c, task 2042). For each listed org, the board
+of a pipeline shows the order of that pipeline. CRM settings adds, removes and
+orders its stages. `*` lists every org, and the default is empty. Empty keeps the
+Deal stages card, the board and each answer as before. It acts only where
+`CRM_PIPELINES_ORGS` names the org too. A flip back deletes nothing.
+
+Its one reader is `gateway.routes.crm.flags.stage_edit_allowed`. Each route asks
+it on each call. A reload applies a change. A name in the list spends nothing, so
+the flip is `enforcement-flip`.
+
 `CRM_TAX_ID_TERM_ORGS` turns on the tax id term of the CRM (`semantic_model.md`
 §10.2, SEM-22). For each listed org, the open questions ask a CRM admin which
 text field of the companies holds the tax id. The answer goes in the store of

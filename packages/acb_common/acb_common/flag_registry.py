@@ -1267,6 +1267,19 @@ class FlagRegistry(BaseSettings):
     # `enforcement-flip`. Fence: tests/unit/test_crm_pipelines_native.py.
     crm_pipelines_orgs: str = ""
 
+    # `crm_stage_edit_orgs` (CRM-M3c, task 2042, 2026-12-11) lists the
+    # organization ids whose admins edit the stages of each deal pipeline
+    # (`crm_conversational.md` §8 "Built as (CRM-M3c)"), in the grammar of
+    # `crm_orgs`. Default empty means NO organization: the Deal stages card of
+    # two pipelines reads only, the board keeps the org-wide stage order, and
+    # the order route answers 404. It acts only while `crm_pipelines_orgs`
+    # holds the org too. The one reader is
+    # `gateway.routes.crm.flags.stage_edit_allowed`. A `*_ORGS` key, so a
+    # SIGHUP reload applies it (`docs/flag_reload.md`). A name in the list
+    # spends nothing, so a flip on a box is gate `enforcement-flip`. Fence:
+    # tests/unit/test_crm_stage_edit.py.
+    crm_stage_edit_orgs: str = ""
+
     # `crm_products_orgs` (WS-OPS OPM-1b, task 4609, 2026-12-01) lists the
     # organization ids that get the catalog product, a Studio object of the
     # system package `crm` (`operations_apps.md` §5.1). The grammar is the
