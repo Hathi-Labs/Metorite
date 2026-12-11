@@ -31,6 +31,13 @@ async function readAll(door: StudioDataDoor, action: string): Promise<Row[]> {
  * toast or a dialog of the frame can draw out of sight: each result, each form and each detail stays in the page. */
 type Notice = { tone: "success" | "error"; title: string; text?: string };
 
+/**
+ * The changes that one page of a live app can send. Each change waits for the member to approve its own card, and
+ * the frame of a screen takes at most 5 of them for each page load. The app counts them, so it can warn before the
+ * last one and never offer a change that cannot go.
+ */
+export const CHANGES_PER_PAGE = 5;
+
 /** The words of a write that did not land, with the next step. */
 function notSaved(message: string | undefined, what: string): Notice {
   return /declined/i.test(message ?? "")
@@ -57,6 +64,13 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [slow, setSlow] = useState(false);
+  const [changes, setChanges] = useState(0);
+  // The test door of the Studio IDE writes to memory at once, with no card and no limit.
+  const left = door.sample ? Number.POSITIVE_INFINITY : CHANGES_PER_PAGE - changes;
+  const run = (action: string, args: Record<string, unknown>) => {
+    if (!door.sample) setChanges((n) => n + 1);
+    return door.run(action, args);
+  };
 
   // A success notice closes after 6 s. An error stays until the next action.
   useEffect(() => {
@@ -104,6 +118,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
 
   // ── the writes ─────────────────────────────────────────────────────────────
   const decide = async (leave: LeaveRow, status: LeaveStatus) => {
+    if (left <= 0 && !isSample(leave.id)) return;
     const words = { approved: "approved", declined: "declined", cancelled: "cancelled", requested: "sent" }[status];
     const decidedBy = me?.name || me?.email || "";
     setOpenLeave(null);
@@ -115,7 +130,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     setBusy(true);
     setNotice(null);
     try {
-      const res = await door.run("object:leave.update", { id: leave.id, data: { status, decided_by: decidedBy || null } });
+      const res = await run("object:leave.update", { id: leave.id, data: { status, decided_by: decidedBy || null } });
       if (!res.ok) {
         setNotice(notSaved(res.message, "The decision"));
         return;
@@ -135,10 +150,11 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       setNotice({ tone: "success", title: `The sample request of ${name(draft.person)} is added`, text: "Nothing is saved. Add your own people to start." });
       return;
     }
+    if (left <= 0) return;
     setBusy(true);
     setNotice(null);
     try {
-      const res = await door.run("object:leave.create", { data: requestData(draft) });
+      const res = await run("object:leave.create", { data: requestData(draft) });
       if (!res.ok) {
         setNotice(notSaved(res.message, "The request"));
         return;
@@ -153,12 +169,13 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
 
   const savePerson = async (draft: PersonDraft) => {
     const person = editing && editing !== "new" ? editing : null;
+    if (left <= 0) return;
     setBusy(true);
     setNotice(null);
     try {
       const res = person
-        ? await door.run("object:teammate.update", { id: person.id, data: personData(draft, true) })
-        : await door.run("object:teammate.create", { data: personData(draft, false) });
+        ? await run("object:teammate.update", { id: person.id, data: personData(draft, true) })
+        : await run("object:teammate.create", { data: personData(draft, false) });
       if (!res.ok) {
         setNotice(notSaved(res.message, draft.name.trim() || "The person"));
         return;
@@ -218,6 +235,18 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       {slow ? (
         <p role="status" className="text-sm text-muted-foreground">Approve the change in the card under the app. Nothing is saved until you do.</p>
       ) : null}
+      {left <= 1 ? (
+        <Alert icon="Info">
+          <div className="min-w-0">
+            <AlertTitle>{left <= 0 ? "This page has sent its 5 changes" : "One more change fits on this page"}</AlertTitle>
+            <AlertDescription>
+              {left <= 0
+                ? "Reload the page to make more changes. A reload drops a form that is not sent, so note it first."
+                : "Each change waits for your approval, and a page sends 5 at most. After the next one, reload the page to go on."}
+            </AlertDescription>
+          </div>
+        </Alert>
+      ) : null}
       {notice ? (
         <Alert variant={notice.tone === "error" ? "destructive" : "default"} icon={notice.tone === "error" ? "TriangleAlert" : "CircleCheck"}>
           <div className="flex min-w-0 flex-1 items-start justify-between gap-2">
@@ -263,11 +292,11 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
             <Button variant="ghost" onClick={() => setOpenLeave(null)}>Close</Button>
             {open.status === "requested" ? (
               <>
-                <Button variant="secondary" disabled={busy} onClick={() => void decide(open, "declined")}>Decline</Button>
-                <Button variant="primary" icon="Check" disabled={busy} onClick={() => void decide(open, "approved")}>Approve</Button>
+                <Button variant="secondary" disabled={busy || left <= 0} onClick={() => void decide(open, "declined")}>Decline</Button>
+                <Button variant="primary" icon="Check" disabled={busy || left <= 0} onClick={() => void decide(open, "approved")}>Approve</Button>
               </>
             ) : open.status === "approved" && open.endsOn >= today ? (
-              <Button variant="destructive" disabled={busy} onClick={() => void decide(open, "cancelled")}>Cancel this leave</Button>
+              <Button variant="destructive" disabled={busy || left <= 0} onClick={() => void decide(open, "cancelled")}>Cancel this leave</Button>
             ) : null}
           </CardFooter>
         </Card>
@@ -435,8 +464,8 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
           ) : null}
         </div>
         <div className="flex flex-wrap justify-end gap-2">
-          <Button variant="ghost" size="sm" disabled={busy} onClick={() => void decide(leave, "declined")}>Decline</Button>
-          <Button variant="primary" size="sm" icon="Check" disabled={busy} onClick={() => void decide(leave, "approved")}>Approve</Button>
+          <Button variant="ghost" size="sm" disabled={busy || left <= 0} onClick={() => void decide(leave, "declined")}>Decline</Button>
+          <Button variant="primary" size="sm" icon="Check" disabled={busy || left <= 0} onClick={() => void decide(leave, "approved")}>Approve</Button>
         </div>
       </li>
     );
