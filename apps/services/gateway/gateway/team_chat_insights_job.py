@@ -17,12 +17,15 @@ Rules that must stay true:
 * **One transaction writes one batch.** It moves the cursor first, and only
   from the value that the run read before the call. So a second run of one
   batch, and a run that lost its lease, write nothing.
-* **Only a bad answer counts a try** (``store.fail_insight_batch``). A refused
-  payment, the cap of the day and a call with no answer move nothing. Each one
+* **Only a bad answer counts a try** (``store.fail_insight_batch``). A request
+  that the AI vendor refuses is a bad answer too (:data:`VENDOR_REFUSED`),
+  because the same batch fails each time. A refused payment, the cap of the
+  day and a call with no answer move nothing. Each one
   ends the job ``done``, and a later seed tries again.
 * **The member of the newest import pays** (``insight_batch``). With none, or
   with no reader, no call runs.
-* **No value in a log.** A line holds counts. A failure raises
+* **No value in a log.** A line holds the count of the messages that it read,
+  and it never says that an insight exists. A failure raises
   :class:`InsightsFailed` with a constant text and no link to the first error,
   because the worker writes the text into ``jobs.last_error``.
 
@@ -36,7 +39,7 @@ from __future__ import annotations
 import asyncio
 import time
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from acb_common import get_logger
@@ -66,6 +69,14 @@ CAP = "team_chats.insights"
 #: one job at a time. So the rest of a long group waits for a new job.
 MAX_CALLS = 10
 RUN_S = 120.0
+#: The rest of a long group waits this long, so one org does not hold the one
+#: worker. An import in that time finds the job that waits, and it reads both.
+AGAIN = timedelta(seconds=60)
+#: A refusal of the AI vendor for what the request holds, such as a content
+#: filter. The Console gives every such refusal this one detail
+#: (``_upstream_refusal``). Its own refusals say another thing.
+VENDOR_REFUSED = "upstream provider error"
+_VENDOR_STATUSES = frozenset({400, 413, 422})
 #: A write waits this long for a row that an import holds.
 _LOCK_SQL = "SELECT set_config('lock_timeout', '5000', true)"
 
@@ -108,7 +119,7 @@ async def _end(org: str, claim: queue.Claim, reason: str, *, again: str | None =
             now = _now()
             await queue.complete(db, claim, now=now)
             if again is not None:
-                await _enqueue(db, again, now)
+                await _enqueue(db, again, now, run_at=now + AGAIN)
     _log.info("team_chats.insights_end", reason=reason)
 
 
@@ -117,7 +128,6 @@ async def _store(org: str, claim: queue.Claim, channel_id: str, batch: Batch,
     """Write one batch, and move the cursor in the same transaction. False
     when the run must stop: its lease is gone, the org left the flag, or
     another run or a remove of the group came first."""
-    added = closed = 0
     async with tenant_session(org) as db:
         await db.execute(text(_LOCK_SQL))
         if not await queue.hold(db, claim) or not team_chats_allowed(org):
@@ -125,9 +135,9 @@ async def _store(org: str, claim: queue.Claim, channel_id: str, batch: Batch,
         if not await store.move_insight_cursor(db, channel_id, was=batch.was, to=batch.to):
             return False
         if answer is not None:
-            added = await insights.add(db, channel_id, answer.found)
-            closed = await insights.close(db, channel_id, answer.closed)
-    _log.info("team_chats.insights_batch", read=len(batch.messages), added=added, closed=closed)
+            await insights.add(db, channel_id, answer.found)
+            await insights.close(db, channel_id, answer.closed)
+    _log.info("team_chats.insights_batch", read=len(batch.messages))
     return True
 
 
@@ -139,13 +149,16 @@ async def _fail_batch(org: str, claim: queue.Claim, channel_id: str, batch: Batc
 
 
 async def _call(member: str, batch: Batch, now: datetime) -> str | None:
-    """The raw answer. None when no answer came, and that is no bad answer."""
+    """The raw answer. ``""``, a bad answer, when the vendor refused the batch.
+    None when no answer came, and that is no bad answer."""
     from acb_llm import routed
 
     try:
         return await _ask(member, insight_prompt.messages_for(batch, now=now))
     except routed.RoutedRefusal as exc:
         _log.warning("team_chats.insights_refused", router_status=exc.status)
+        if exc.status in _VENDOR_STATUSES and exc.detail == VENDOR_REFUSED:
+            return ""
     except Exception as exc:
         _log.warning("team_chats.insights_no_answer", error=type(exc).__name__)
     return None
@@ -196,8 +209,10 @@ async def extract(org: str, payload: dict[str, Any], claim: queue.Claim) -> None
 
 # ── The queue ───────────────────────────────────────────────────────────────
 
-async def _enqueue(db: Any, channel_id: str, now: datetime) -> None:
-    await queue.enqueue(db, KIND, {"channel_id": channel_id}, dedupe_key=channel_id, now=now)
+async def _enqueue(db: Any, channel_id: str, now: datetime,
+                   run_at: datetime | None = None) -> None:
+    await queue.enqueue(db, KIND, {"channel_id": channel_id}, dedupe_key=channel_id, now=now,
+                        run_at=run_at)
 
 
 async def after_import(org: str, channel_id: str) -> None:

@@ -42,8 +42,10 @@ from gateway.team_channels.store import _BOUND_ORG, _execute
 KINDS: tuple[str, ...] = ("promise", "question", "problem", "decision")
 #: The longest label. The CHECK of migration 705 holds the same number.
 MAX_LABEL = 120
-#: The messages that the job and a read look at.
-WINDOW = "interval '30 days'"
+#: The messages ``m`` that the job and a read look at. A message of a wrong
+#: clock lies in the future, and it would stay at the top for ever.
+RECENT = ("m.sent_at > now() - interval '30 days' "
+          "AND m.sent_at <= now() + interval '1 day'")
 #: The most insights of one read, and the longest text of a message in one.
 ROWS = 100
 EXCERPT = 500
@@ -110,7 +112,7 @@ SELECT i.id AS insight_id, i.kind AS insight_kind, i.label, i.due_on, i.sure, i.
    AND m.id = i.message_id
  WHERE i.organization_id = {_BOUND_ORG}
    AND i.channel_id = CAST(:cid AS uuid)
-   AND m.sent_at > now() - {WINDOW}
+   AND {RECENT}
  ORDER BY {NEWEST_FIRST}, i.kind
  LIMIT {ROWS}
 """

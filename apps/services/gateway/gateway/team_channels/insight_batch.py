@@ -33,7 +33,7 @@ from sqlalchemy import text
 from gateway.team_channels import chat_messages
 from gateway.team_channels.chat_messages import ChatMessage
 from gateway.team_channels.chat_read import NEWEST_FIRST
-from gateway.team_channels.insights import WINDOW
+from gateway.team_channels.insights import RECENT
 from gateway.team_channels.store import _BOUND_ORG
 
 #: The messages of one call, and the ones before them that it also shows.
@@ -105,7 +105,7 @@ SELECT c.id::text
          FROM team_channel_messages m
         WHERE m.organization_id = {_BOUND_ORG}
           AND m.channel_id = c.id
-          AND m.sent_at > now() - {WINDOW}
+          AND {RECENT}
           AND m.seq > COALESCE(c.insight_seq, 0))
  ORDER BY c.id
 """
@@ -131,7 +131,7 @@ SELECT {chat_messages._COLUMNS}
   FROM team_channel_messages m
  WHERE m.organization_id = {_BOUND_ORG}
    AND m.channel_id = CAST(:cid AS uuid)
-   AND m.sent_at > now() - {WINDOW}
+   AND {RECENT}
    AND m.seq > CAST(:was AS bigint)
    AND m.seq <= CAST(:top AS bigint)
    AND {_SEEN}
@@ -144,7 +144,7 @@ SELECT {chat_messages._COLUMNS}
   FROM team_channel_messages m
  WHERE m.organization_id = {_BOUND_ORG}
    AND m.channel_id = CAST(:cid AS uuid)
-   AND m.sent_at > now() - {WINDOW}
+   AND {RECENT}
    AND m.sent_at <= :at
    AND (m.sent_at < :at OR m.seq < CAST(:seq AS bigint))
    AND {_SEEN}
@@ -152,6 +152,7 @@ SELECT {chat_messages._COLUMNS}
  LIMIT {CONTEXT}
 """
 
+#: An import can bring old messages late. They never close a newer item.
 _OPEN_SQL = f"""
 SELECT i.id AS insight_id, i.kind AS insight_kind, i.label, {chat_messages._COLUMNS}
   FROM team_channel_insights i
@@ -163,7 +164,8 @@ SELECT i.id AS insight_id, i.kind AS insight_kind, i.label, {chat_messages._COLU
    AND i.channel_id = CAST(:cid AS uuid)
    AND i.state = 'open'
    AND i.kind <> 'decision'
-   AND m.sent_at > now() - {WINDOW}
+   AND m.sent_at <= :newest
+   AND {RECENT}
  ORDER BY {NEWEST_FIRST}
  LIMIT {OPEN}
 """
@@ -197,7 +199,8 @@ async def read_batch(db: Any, channel_id: str) -> Batch | None:
         first = rows[0]._mapping
         context = list((await db.execute(text(_CONTEXT_SQL), {
             "cid": channel_id, "at": first["sent_at"], "seq": first["seq"]})).all())
-        held = list((await db.execute(text(_OPEN_SQL), {"cid": channel_id})).all())
+        held = list((await db.execute(text(_OPEN_SQL), {
+            "cid": channel_id, "newest": rows[-1]._mapping["sent_at"]})).all())
     return Batch(
         member=member, tz=tz, was=was, to=to, more=more,
         messages=tuple(chat_messages._message(r) for r in rows),

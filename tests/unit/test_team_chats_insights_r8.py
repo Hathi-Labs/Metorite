@@ -33,6 +33,10 @@ Mutation table (R7). Each row names a mutation and the test that it breaks.
 | M14 | ``extract`` lets the error go up | ``test_dw14_no_log_no_job_and_no_usage_label_holds_a_word`` |
 | M15 | ``closed`` numbers start at 1 | ``test_dw15_a_later_message_closes_a_question`` |
 | M16 | ``_GROUP_SQL`` waits for the lock | ``test_an_import_that_runs_is_left_alone`` |
+| M17 | ``_call`` gives None for a vendor refusal | ``test_dw11_a_batch_that_the_vendor_refuses_does_not_stick`` |
+| M18 | the rest of a group is due at once | ``test_a_long_group_goes_on_in_a_new_job`` |
+| M19 | ``_OPEN_SQL`` drops the newest time | ``test_dw15_an_old_message_that_comes_late_closes_no_newer_item`` |
+| M20 | ``RECENT`` drops the end | ``test_a_message_of_a_wrong_clock_shows_nowhere`` |
 
 Run (real Postgres)::
 
@@ -122,13 +126,13 @@ class _Console:
 
     def __init__(self) -> None:
         self.calls: list[dict[str, Any]] = []
-        self.status = 200
+        self.status, self.detail = 200, "refused"
         self.reply: Callable[[], str] = lambda: _items()
 
     async def __call__(self, payload: dict[str, Any], **attribution: Any) -> tuple[int, Any]:
         self.calls.append({"payload": payload, "attribution": attribution})
         if self.status != 200:
-            return self.status, {"detail": "refused"}
+            return self.status, {"detail": self.detail}
         return 200, {
             "id": "cmpl", "model": "fake/model",
             "choices": [{"index": 0, "finish_reason": "stop",
@@ -554,7 +558,16 @@ async def test_a_long_group_goes_on_in_a_new_job(ns, console, monkeypatch) -> No
     monkeypatch.setattr(job, "MAX_CALLS", 2)
     chat = await _ready(ns, *_recent(150))
     await _queued(ns, chat)
-    assert await _tick(ns, seed=False) == {"done": 2}
+    assert await _tick(ns, seed=False) == {"done": 1}, "the rest waits for other orgs"
+    assert len(console.calls) == 2
+    waits = ("SELECT run_at > now() + interval '30 seconds' FROM jobs "
+             "WHERE kind = :k AND state = 'queued'")
+    assert _rows(ns.p, ns.a, waits, k=job.KIND) == [(True,)]
+    async with tenant_engine_scope(ns.dsn):  # an import finds the job that waits
+        await job.after_import(ns.a, chat)
+    assert _rows(ns.p, ns.a, waits, k=job.KIND) == [(True,)]
+    _admin(ns.p, ns.a, "UPDATE jobs SET run_at = now() WHERE state = 'queued'")
+    assert await _tick(ns, seed=False) == {"done": 1}
     assert len(console.calls) == 3 and _state(ns, chat)[0] == _top(ns, chat)
 
 
@@ -621,6 +634,19 @@ async def test_dw11_the_cap_of_the_day_stops_the_calls(ns, console, monkeypatch)
     assert await _tick(ns) == {"done": 1} and len(console.calls) == 1
     assert await _tick(ns, ns.b) == {"done": 1} and len(console.calls) == 2, "another org"
     assert other
+
+
+@_DB_GATE
+async def test_dw11_a_batch_that_the_vendor_refuses_does_not_stick(ns, console) -> None:  # noqa: F811
+    chat = await _ready(ns)
+    console.status, console.detail = 400, "unknown tier 'x'"
+    await _tick(ns)
+    assert _state(ns, chat) == (None, 0), "a refusal of the Console counts no try"
+    console.detail = job.VENDOR_REFUSED
+    for _ in range(3):
+        assert await _tick(ns) == {"done": 1}
+    assert _state(ns, chat) == (_top(ns, chat), 0)
+    assert await _tick(ns) == {} and len(console.calls) == 4
 
 
 @_DB_GATE
@@ -707,6 +733,35 @@ async def test_dw15_a_later_message_closes_a_question(ns, console) -> None:  # n
     await _fill(ns, chat, _recent(1, "q", 0.5))
     await _tick(ns)
     assert "OPEN WORK" not in console.prompts()[-1]
+
+
+@_DB_GATE
+async def test_dw15_an_old_message_that_comes_late_closes_no_newer_item(
+        ns, console) -> None:  # noqa: F811
+    chat = await _ready(ns, *_recent(2))
+    console.reply = lambda: _items(_item(1, "question"))
+    await _tick(ns)
+    console.reply = lambda: _items(closed=(101,))
+    await _fill(ns, chat, _recent(1, "late", 9))
+    await _tick(ns)
+    assert "OPEN WORK" not in console.prompts()[-1]
+    assert _found(ns, chat) == [("m0", "question", "open")]
+    await _fill(ns, chat, _recent(1, "new", 1))  # the control
+    await _tick(ns)
+    assert _found(ns, chat) == [("m0", "question", "closed")]
+
+
+@_DB_GATE
+async def test_a_message_of_a_wrong_clock_shows_nowhere(ns, console) -> None:  # noqa: F811
+    now = datetime.now(UTC)
+    chat = await _ready(ns, _msg("far", now + timedelta(days=2), "far text"),
+                        _msg("near", now + timedelta(hours=2), "near text"))
+    _insight(ns, chat, "far")
+    near = _insight(ns, chat, "near")
+    assert [i["id"] for i in (await _read(ns, "asha", chat)).json()["insights"]] == [near]
+    await _tick(ns)
+    assert "near text" in console.prompts()[0] and "far text" not in console.prompts()[0]
+    assert _state(ns, chat)[0] == _top(ns, chat)
 
 
 # ── Item 17 and the import ──────────────────────────────────────────────────

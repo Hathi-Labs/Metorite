@@ -72,7 +72,7 @@ Each slice ships dark behind `TEAM_CHATS_ORGS`, default empty. Verified against 
 | **D-TCH-6** | The default period is 365 days. The admin picks 30, 90 or 365 days, or "until I remove the group" | D241.11 gives the period to the admin. The owner asked for a backup |
 | **D-TCH-7** | No full-text index at first. The search reads the newest 20,000 rows of each group through the index of §3 | A text index does not work under row level security here (task 5827). A local test took 65 ms for each 20,000 rows |
 | **D-TCH-8** | A chat that read a group message cannot be shared with another person | A shared chat shows every answer to each person in it, also one who may not read the group |
-| **D-TCH-9** | An insight is a row of its own table, with a foreign key to its message. It holds no words of the message and no name | The delete of a message deletes the insight in the same statement. So the sweep, the remove of a group and the purge need no new code |
+| **D-TCH-9** | An insight is a row of its own table, with a foreign key to its message. It holds no quote and no sender. The label is the words of the model, so it can name what the message names | The delete of a message deletes the insight in the same statement. So the sweep, the remove of a group and the purge need no new code |
 | **D-TCH-10** | The My Day block reads its own route. It is no provider of the Shell feed | A feed card also reaches the WhatsApp reach loop, the stored morning brief, a second model and a Redis copy that lives 600 seconds. Each one leaves the named person |
 | **D-TCH-11** | The job that reads a group bills the member of the newest import. No member, no call | A job needs a member for its usage row. That member is an admin who sees the group already. A reader must not show on the Usage page |
 | **D-TCH-12** | `search_company` gives group rows from the chat tool, and never from the registry of sources | The registry also feeds the command palette, the outside agents, the Studio apps and the names of the sources that did not answer. Each one would tell a person who is not named that the groups exist |
@@ -277,13 +277,13 @@ A pack, `team-chats`, gives three tools in the member's own run. Each tool calls
 
 **Hinglish and messages with no name.** The prompt says that the messages mix Hindi, English and other languages, and that a message can name nobody. "I", "main" and "hum" mean the sender. The label is in plain English. A sender that is a phone number stays a phone number. The model must not guess a name.
 
-**The text is data.** The messages sit in an `UntrustedFrame`, with a number for each one. The answer gives numbers, and the code maps a number to a message of the batch. A number outside the batch, an unknown kind, a label that is too long and a broken answer write nothing. An answer gives 8 items at most. A `due` that is no real day from 31 days before to 366 days after the job becomes null. An open insight has a number from 101, so the number of a message closes nothing. The job has no tool, so a message that gives an order can at most make a wrong label.
+**The text is data.** The messages sit in an `UntrustedFrame`, with a number for each one. The answer gives numbers, and the code maps a number to a message of the batch. A number outside the batch, an unknown kind, a label that is too long and a broken answer write nothing. An answer gives 8 items at most. A `due` that is no real day from 31 days before to 366 days after the job becomes null. An open insight has a number from 101, so the number of a message closes nothing. The job has no tool, so a message that gives an order can at most make a wrong label or close an open item.
 
 **When it runs.** After an import commits, the import puts one job on the queue (`gateway/jobs`). The 15-minute seed of the worker finds each group that has newer messages, so the live source of rung 3 needs no new code. The queue runs only with `JOB_QUEUE` on. The seed and the job also need the Router (`routed.routing_is_on`), because only that path bills the member. An import that runs holds the row of the group. The job then ends, and that import queues a new one.
 
-**What it reads.** The messages of the last 30 days that came in after `insight_seq`, 60 for each call, with the 20 before them as context. It also shows the open questions, promises and problems of the group, and the model gives back the numbers that a later message closes. A first import of a year reads 30 days only.
+**What it reads.** The messages of the last 30 days that came in after `insight_seq`, and none from more than a day in the future, 60 for each call, with the 20 before them as context. It also shows the open questions, promises and problems that are not newer than the batch, and the model gives back the numbers that a later message closes. A first import of a year reads 30 days only.
 
-**A bad answer.** Three bad answers in a row move the group past that batch. Each one ends the job, and a later seed tries again. A refused payment, a cap and a call with no answer move nothing, and they count no try. A job makes 10 calls at most, and it starts none after 120 seconds. The rest waits for a new job, because the worker runs one job at a time.
+**A bad answer.** Three bad answers in a row move the group past that batch. Each one ends the job, and a later seed tries again. A request that the AI vendor refuses (400, 413 or 422, such as a content filter) counts as a bad answer. If not, one message could stop the group for ever. So a vendor that refuses each request for an hour makes a group lose a batch. A refused payment, a cap and a call with no answer move nothing, and they count no try. A job makes 10 calls at most, and it starts none after 120 seconds. The rest waits 60 seconds for a new job, because the one worker serves each org.
 
 **What it costs.** One call goes to `tier-fast` through `acb_llm`, with no thinking. A group of 200 messages a day needs about 4 calls a day. That is about 0.5 million input tokens and 40,000 output tokens a month, about 0.25 US dollars, or about 5 credits at D19.2. An org makes 100 calls a day at most (`gateway/jobs/daily_cap.py`). So a day costs about 0.20 US dollars at most.
 
@@ -440,6 +440,8 @@ Fence: `tests/unit/test_team_chats_pack_r8.py` (planned).
 Fence: `tests/unit/test_team_chats_insights_r8.py` (R8), and `tests/unit/test_team_chats_insights.py` where the item says "hermetic".
 
 **Built on 2026-12-11.** Each item has a test. Item 18 runs a hand-written answer through the real checks (`evals/team_chat_insights/`). It calls no model, so nothing measures yet how well `tier-fast` does it.
+
+⚠️ A known gap: an import can bring an old question after its answer is stored. The job does not see that newer answer, so the question shows as open.
 
 ⚠️ A known gap: the same message from two sources (an export, and the live SIM of rung 3) is two rows. So it can give two insights.
 

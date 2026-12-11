@@ -345,6 +345,31 @@ async def test_a_call_with_no_answer_is_no_bad_answer(wired, monkeypatch) -> Non
     assert wired.steps == ["read", "reserve", "hold", "complete"]
 
 
+@pytest.mark.parametrize(("status", "detail", "bad"), [
+    (400, job.VENDOR_REFUSED, True), (413, job.VENDOR_REFUSED, True),
+    (422, job.VENDOR_REFUSED, True), (404, job.VENDOR_REFUSED, False),
+    (429, job.VENDOR_REFUSED, False), (502, job.VENDOR_REFUSED, False),
+    (400, "unknown tier 'x'", False), (402, "insufficient_credits", False)])
+async def test_a_batch_that_the_vendor_refuses_is_a_bad_answer(
+        wired, monkeypatch, status: int, detail: str, bad: bool) -> None:
+    from acb_llm.routed import RoutedRefusal
+
+    async def _refused(*_a: Any) -> str:
+        raise RoutedRefusal(status, detail)
+
+    monkeypatch.setattr(job, "_ask", _refused)
+    await _go()
+    assert wired.steps == ["read", "reserve", *(["hold", "fail"] if bad else []),
+                           "hold", "complete"]
+
+
+def test_the_detail_of_a_vendor_refusal_is_the_one_of_the_console() -> None:
+    src = (_ROOT / "apps/services/customer_console/customer_console/main.py").read_text(
+        encoding="utf-8")
+    body = src.split("def _upstream_refusal(", 1)[1].split("\ndef ", 1)[0]
+    assert f'detail="{job.VENDOR_REFUSED}"' in body
+
+
 @pytest.mark.parametrize(("finish", "content", "want"), [
     ("stop", '{"items": []}', '{"items": []}'), ("length", '{"items": []}', ""),
     ("stop", None, "")])
@@ -378,7 +403,7 @@ def test_the_kind_is_registered_once_and_main_imports_it() -> None:
 
 
 def test_each_log_line_of_the_job_holds_a_count_or_a_type() -> None:
-    allowed = {"reason", "read", "added", "closed", "error", "router_status"}
+    allowed = {"reason", "read", "error", "router_status"}
     tree = ast.parse((_ROOT / "apps/services/gateway/gateway/team_chat_insights_job.py")
                      .read_text(encoding="utf-8"))
     calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)
