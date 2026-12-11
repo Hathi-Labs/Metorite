@@ -4,7 +4,7 @@ The R8 file ``test_company_search_vector_read_r8.py`` proves the plan and the
 answers on Postgres. This file pins the text that the plan depends on:
 
 * (a) The INDEX path orders by the same expression as the index of migration
-  731. A different expression gets no index, and the read sorts the whole
+  733. A different expression gets no index, and the read sorts the whole
   scope.
 * (b) Both paths keep the mailbox scope inside the CTE, and the full scope
   of the search outside it.

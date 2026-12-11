@@ -528,7 +528,7 @@ VECTOR_MIN_SIM = 0.30
 # * EXACT: a scope of at most VECTOR_EXACT_MAX vectors. The CTE computes each
 #   distance. No index can serve a CTE scan, so the answer is always exact.
 # * INDEX: a larger scope. The CTE orders by the Hamming distance of the
-#   binary-quantized vectors. The HNSW index of migration 731 serves that
+#   binary-quantized vectors. The HNSW index of migration 733 serves that
 #   order. It is 6 percent of the size of the ivfflat index (72 MB against
 #   1,173 MB for 150,000 vectors on a scratch database). The
 #   VECTOR_CANDIDATES nearest then get their exact cosine distance, and the
@@ -557,10 +557,10 @@ VECTOR_EF_SEARCH = 100
 #: ``timed_out``. This limit stops a statement that nobody waits for.
 VECTOR_STATEMENT_MS = 4000
 #: The dimension of ``email_embeddings.embedding``. The index expression of
-#: migration 731 names it, and the INDEX path must name the same expression.
+#: migration 733 names it, and the INDEX path must name the same expression.
 VECTOR_DIM = 1536
 
-#: The binary-quantized form of a vector, as the index of migration 731 holds it.
+#: The binary-quantized form of a vector, as the index of migration 733 holds it.
 _QUANTIZED = "binary_quantize({vector})::bit(" + str(VECTOR_DIM) + ")"
 
 #: The settings of the vector read, LOCAL to its transaction. ``set_config``

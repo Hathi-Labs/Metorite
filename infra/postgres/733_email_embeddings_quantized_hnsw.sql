@@ -1,5 +1,5 @@
 -- ============================================================================
--- 731_email_embeddings_quantized_hnsw.sql — the index of the vector read of
+-- 733_email_embeddings_quantized_hnsw.sql — the index of the vector read of
 -- company search (Metorite task 6027, Rung 0).
 --
 -- What: one HNSW index on `email_embeddings`, over the binary-quantized form
@@ -77,12 +77,14 @@
 -- Tenancy (R5): no new table. `email_embeddings` keeps its FORCE row level
 -- security, and the index holds no tenant rule of its own.
 --
--- Depends on: 73 (`email_embeddings`, `embedding vector(1536)`), and pgvector
--- 0.7 or later for `binary_quantize` and HNSW on `bit`. Production has 0.8.2.
+-- Depends on: 73 (`email_embeddings`, `embedding vector(1536)`). The index
+-- needs pgvector 0.7 or later (`binary_quantize`, HNSW on `bit`). The read
+-- needs 0.8 or later (`hnsw.iterative_scan`). Production has 0.8.2, and the
+-- CI image `pgvector/pgvector:pg16` had 0.8.7 on 2026-12-12.
 --
--- The number is taken at build time (R1): 731 on 2026-12-12. origin/main held
--- up to 727, and open PR 4466 held 730. Check it again at merge
--- (scripts/premerge.sh). The tests find this file by CONTENT
+-- The number is taken at build time (R1): 733 on 2026-12-12. origin/main held
+-- up to 727. Open PRs held 730 (4466), 731 (4475) and 732 (4476). Check it
+-- again at merge (scripts/premerge.sh). The tests find this file by CONTENT
 -- (`idx_email_embeddings_quantized_hnsw`), never by number.
 -- ============================================================================
 

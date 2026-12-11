@@ -3,7 +3,7 @@
 ``semantic_messages`` reads ``email_embeddings`` under FORCE RLS, as the
 non-privileged app role. A scope of at most ``VECTOR_EXACT_MAX`` vectors takes
 the EXACT path. A larger one takes the INDEX path, over the binary-quantized
-HNSW index of migration 731. Each test sets the limit, so a few rows take
+HNSW index of migration 733. Each test sets the limit, so a few rows take
 either path. The embedder is a FAKE: no test here calls a model.
 
 * (a) Each path finds the nearest mail, and drops the mail below the floor.

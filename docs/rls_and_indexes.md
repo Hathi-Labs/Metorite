@@ -214,7 +214,7 @@ empty table, so its lists were never trained. One probe read 21,948 pages
 
 - A small scope: the CTE computes each distance. No index can serve a CTE
   scan, so the answer is exact.
-- A large scope: the CTE orders by the HNSW index of migration 731, over
+- A large scope: the CTE orders by the HNSW index of migration 733, over
   `binary_quantize(embedding)::bit(1536)`, with the mailbox scope inside it.
   The outer query re-ranks the candidates by the exact distance.
 - The read sets `enable_sort = off` and `hnsw.iterative_scan` LOCAL. The
