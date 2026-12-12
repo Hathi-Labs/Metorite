@@ -11,7 +11,7 @@ import MessageActionBar from "@/components/MessageActionBar";
 import { DESIGN_REFRESH } from "@/lib/designRefresh";
 import { isHelloRow } from "@/lib/shell/buddyHello";
 import GenerativeUIPanel from "@/components/GenerativeUIPanel";
-import ArtifactCard, { type ArtifactMeta } from "@/components/ArtifactCard";
+import ArtifactCard, { type ArtifactMeta, artifactEntry, isPictureArtifact } from "@/components/ArtifactCard";
 import { fileCardsOf } from "@/lib/artifactCards";
 import { ArtifactOpenContext, type ArtifactOpeners } from "@/components/ArtifactLink";
 import EmailToolCards, { emailEvidence } from "@/components/email/EmailToolCards";
@@ -202,7 +202,7 @@ function MessageBubble({
   /** The answers this session sent to blocking cards, by `request_id`
    *  (`lib/askAnswers.ts`). A card that has one stays locked on a remount. */
   askAnswers?: ReadonlyMap<string, string>;
-  onFileOpen?: (entry: FileEntry) => void;
+  onFileOpen?: (entry: FileEntry, pictures?: readonly FileEntry[]) => void;
   /** Present on the member's LAST user message only (`lib/chatEdit.ts`).
    *  The edit replaces that message and every reply after it. An earlier
    *  message offers no Edit, because editing it would fork the thread. */
@@ -1019,6 +1019,8 @@ function MessageBubble({
           (a) => !dismissed.has(a.sha256 ?? a.path),
         );
         if (visible.length === 0) return null;
+        // The pictures of this message, in order, for Back and Next in the viewer.
+        const pictureEntries = visible.filter(isPictureArtifact).map(artifactEntry);
         return (
           <div className="mt-3 space-y-2">
             {visible.map((a) => {
@@ -1029,6 +1031,7 @@ function MessageBubble({
                     artifact={a}
                     sessionId={sessionId}
                     onOpen={onFileOpen}
+                    pictures={pictureEntries}
                     // Absent where the board would lose its minimum width
                     // (`lib/sidePanelFit.ts`): the card then opens the
                     // full-screen viewer instead.

@@ -493,6 +493,23 @@ def test_forge_playbook_orgs_reload_and_the_reader_follows(env, monkeypatch) -> 
     assert not forge_playbook_allowed(other)
 
 
+def test_foreman_map_orgs_reload_and_the_reader_follows(env, monkeypatch) -> None:
+    """FORGE-W12a. The reader takes an organization id, so it is not in
+    ``_READERS``."""
+    from acb_auth.agent_oauth import foreman_map_allowed
+
+    org = "00000000-0000-4000-8000-00000000000a"
+    other = "00000000-0000-4000-8000-00000000000b"
+    assert fr.reloadable("FOREMAN_MAP_ORGS")
+    monkeypatch.setenv("FOREMAN_MAP_ORGS", "")
+    get_settings.cache_clear()
+    assert not foreman_map_allowed(org)
+    env(**{**_START, "FOREMAN_MAP_ORGS": org})
+    assert "FOREMAN_MAP_ORGS" in fr.reload_flags().applied
+    assert foreman_map_allowed(org)
+    assert not foreman_map_allowed(other)
+
+
 def test_chat_no_shrink_orgs_reload_and_their_reader_follows(env, monkeypatch) -> None:
     """HRD-17e-1, chat_failure_modes.md §6. The reload list holds both keys,
     and the one reader of the guard sees each change with no restart."""

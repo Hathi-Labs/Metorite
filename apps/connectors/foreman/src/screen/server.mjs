@@ -11,6 +11,9 @@ import { fileURLToPath } from 'node:url';
 import { HOST, PORT, refusal, url } from './guard.mjs';
 import { loadAddons } from './addons.mjs';
 import { screenState } from './state.mjs';
+import { maskDeep } from './words.mjs';
+import { createFeed, defaultMapReader } from './machines.mjs';
+import { connectionInfo } from '../connection.mjs';
 import { homeDir, readJson, writeJson } from '../store.mjs';
 
 /** The file that only this person reads: the pid and the secret of the running screen. */
@@ -27,8 +30,21 @@ const HEAD = {
 };
 const MAX_BODY = 64 * 1024;
 
-/** @param {http.ServerResponse} res */
-const send = (res, status, type, body) => { res.writeHead(status, { ...HEAD, 'content-type': type }); res.end(body); };
+/** @param {http.ServerResponse} res @param {Record<string,string>} [extra] */
+const send = (res, status, type, body, extra = {}) => { res.writeHead(status, { ...HEAD, ...extra, 'content-type': type }); res.end(body); };
+
+/**
+ * The page of the bare address (FORGE-W12, task 6153): a person who types the address with no cookie gets a short
+ * help in the one look, with the status 403 as before. The page holds the one stylesheet inline, because the
+ * stylesheet route needs a cookie. THE ONE CHANGE OF THE CSP: this one answer says `style-src 'sha256-...'` (the hash
+ * of that inline text) and `default-src 'none'`, so nothing else loads, and no script runs.
+ */
+function barePage() {
+  const css = web('screen.css').toString('utf8');
+  const hash = crypto.createHash('sha256').update(css).digest('base64');
+  const html = `<!doctype html>\n<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Metorite Foreman</title><style>${css}</style></head>\n<body><main class="bare"><h1>Metorite Foreman</h1><p>Open Metorite Foreman from the Start menu or the desktop, or run <code>foreman open</code> in a terminal.</p></main></body></html>\n`;
+  return { html, csp: `default-src 'none'; style-src 'sha256-${hash}'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'` };
+}
 const sendJson = (res, status, o) => send(res, status, 'application/json; charset=utf-8', JSON.stringify(o));
 
 /** @param {http.IncomingMessage} req */
@@ -42,13 +58,14 @@ function readBody(req) {
 }
 
 /**
- * @param {{port?:number,addons?:any[]}} [o]
+ * @param {{port?:number,addons?:any[],mapReader?:()=>Promise<{map:any,machines:any}>}} [o] `mapReader` replaces the one read of Metorite (a test or a capture serves fixture data)
  * @returns {Promise<{server:http.Server,port:number,close:()=>Promise<void>}>}
  */
 export async function startScreen(o = {}) {
   const want = o.port ?? PORT;
   const loaded = o.addons ? { addons: o.addons, problems: [] } : await loadAddons();
   const addons = loaded.addons;
+  const feed = createFeed({ read: o.mapReader || defaultMapReader() });
   let port = want;
   // Another OS user of this machine can reach the loopback port too. So a call needs a cookie, and only the
   // person who can read screen.json (mode 0600) can get one: through a one-time code, from `foreman open`.
@@ -79,9 +96,18 @@ export async function startScreen(o = {}) {
         return res.end();
       }
       const mine = cookieOf(req);
-      if (!mine || !sessions.has(mine)) return send(res, 403, 'text/plain; charset=utf-8', 'Open the screen with: foreman open');
+      if (!mine || !sessions.has(mine)) {
+        if (method === 'GET' && u.pathname === '/') { const b = barePage(); return send(res, 403, 'text/html; charset=utf-8', b.html, { 'content-security-policy': b.csp }); }
+        return send(res, 403, 'text/plain; charset=utf-8', 'Open the screen with: foreman open');
+      }
       if (method === 'GET' && FILES[u.pathname]) return send(res, 200, FILES[u.pathname][1], web(FILES[u.pathname][0]));
-      if (method === 'GET' && u.pathname === '/api/state') return sendJson(res, 200, { ...(await screenState(addons)), problems: loaded.problems });
+      if (method === 'GET' && u.pathname === '/api/state') {
+        const st = await screenState(addons);
+        const c = connectionInfo();
+        const machines = feed.snapshot(c ? { machine: c.machine, email: c.email, stamp: c.stamp } : null, { account: st.account, maxRunning: st.maxRunning, running: st.running, noTask: st.noTask });
+        // ONE pass masks each address in each string of the final object.
+        return sendJson(res, 200, maskDeep({ ...st, machines, problems: loaded.problems }));
+      }
       const m = /^\/addon\/([a-z][a-z0-9-]{0,30})(\/.*)?$/.exec(u.pathname);
       if (m && (method === 'GET' || method === 'POST')) {
         const a = addons.find((x) => x.id === m[1]);
