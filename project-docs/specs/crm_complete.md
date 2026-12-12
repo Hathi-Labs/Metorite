@@ -1292,7 +1292,7 @@ These bind every slice of this rung. A reviewer refuses a slice that breaks one.
 |---|---|---|---|
 | 11a. A place on each record (task 6240) | HIGH, migration, R8 | `CRM_PLACES_ORGS` | No |
 | 11b. Fill and tidy the places (task 6241) | STANDARD | `CRM_PLACES_ORGS` | No |
-| 11c. The map part and our street map (task 6242) | HIGH (new dependency, deploy path) | `CRM_MAP_ORGS` | No |
+| 11c. The map part and our street map (task 6242) | HIGH (new dependency, deploy path) | none: its callers carry `CRM_MAP_ORGS` or `MAPS_ORGS` | No |
 | 11d. The Map layout (task 6243) | STANDARD | `CRM_MAP_ORGS` | The flip, after a preview |
 | 11e. The place on a record page (task 6244) | STANDARD | `CRM_MAP_ORGS` | No |
 | 11f. States and countries (task 6245) | STANDARD | `CRM_MAP_ORGS` | No |
@@ -1342,7 +1342,11 @@ These bind every slice of this rung. A reviewer refuses a slice that breaks one.
   - `ai_studio_rows/STU-MAPS.md`, section "11c", holds the API of the part and the done-when of
     this slice. It is one API for the CRM and Studio, and 11c is the first part of that row.
   - The boundary files (DataMeet India states and outline, Natural Earth countries from India's point
-    of view) ship as static files with their credit line.
+    of view) ship as built files in `apps/services/gateway/gateway/maps/data/`, with their credit line.
+    The gateway serves them (STU-MAPS MAPS-1a).
+  - 11c has no flag of its own. Its callers carry `CRM_MAP_ORGS` (11d to 11g) or `MAPS_ORGS`
+    (STU-MAPS MAPS-1a and MAPS-1b).
+  - The part draws each state of rule 9 that is its own: loading, empty, and failed with Try again.
 - **Acceptance:** the map draws in light, dark, compact and a changed accent. Its network
   calls reach only our own host. India's official outline is on top.
 - **OWNER:** none for the build. The street map file is a deploy step (grant `deploy-write`).

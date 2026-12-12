@@ -135,15 +135,15 @@ screen frame (opaque, connect-src 'none')     CRM pages and the chat (not sandbo
 
 Gate: AGENT-SAFE for the build. The street map file on the box is a deploy step (`deploy-write`).
 
-Flag: none on the part. Its callers carry the flags: `CRM_MAP_ORGS` (CRX 11d) and `MAPS_ORGS` (MAPS-1a and MAPS-1b).
+Flag: none. 11c has no flag of its own. Its callers carry `CRM_MAP_ORGS` (CRX 11d to 11g) or `MAPS_ORGS` (MAPS-1a and MAPS-1b).
 
 **The read.** One map part draws each map of the product, in the one look, on our own street map.
 
 ### What 11c brings
 
 - **The part.** `src/components/ui/MapView.tsx` is the one importer of MapLibre, and it loads MapLibre on first use. `maplibre-gl` 6.x joins `package.json` at an exact version. The spike used 6.22.0.
-- **The transport.** The host passes the tile transport in. A page uses `fetch` of the paths of "The shape". A frame uses the bridge lane of MAPS-1a. MapView registers the `cc-map` protocol with it.
-- **The colours.** MapView reads its colours through a `tokens` reader. A page reads the shell tokens, and a frame reads the `--cc-*` tokens (DESIGN_SYSTEM §5).
+- **The transport.** The host passes the tile transport in, as the prop `transport`. A page uses `fetch` of the paths of "The shape". A frame uses the bridge lane of MAPS-1a. MapView registers the `cc-map` protocol with it.
+- **The colours.** MapView reads its colours through a `tokens` reader, the prop `tokens`. A page reads the shell tokens, and a frame reads the `--cc-*` tokens (DESIGN_SYSTEM §5).
 - **The street map file.** One Protomaps (PMTiles) file, from OpenStreetMap, holds the world at low zoom and India in full. The script `scripts/maps/build_street_map.sh` (new) cuts it from a Protomaps build. The same script makes a small extract for the local stack and a tiny fixture for the tests.
 - **The style.**
   - `src/lib/maps/styles/light.json` and `dark.json` come from `@protomaps/basemaps`, the flavors `light` and `dark`. The script `scripts/maps-styles.mjs` (new, with `--check`) writes them.
@@ -156,8 +156,10 @@ Flag: none on the part. Its callers carry the flags: `CRM_MAP_ORGS` (CRX 11d) an
   - the Natural Earth countries from the point of view of India (public domain).
   - `scripts/maps/build_boundaries.py` (new) makes them from their sources, with the tolerances of the research page: 0.03 for India and 0.08 for the world.
   - It does not copy the scratch files of `project-docs/research/crm_map_2026-12/`. The gateway ships the built files.
+  - The one directory of the built files is `apps/services/gateway/gateway/maps/data/`. 11c writes the files there, with their credit lines. MAPS-1a D6 serves them from there.
 - **The look.** `project-docs/research/crm_map_2026-12/prototype/index.html` and its pictures under `shots/` are the target.
 - **The fence of rule 5.** A rule in `src/lib/theme/conformance.test.ts` refuses each import of `maplibre-gl` outside `MapView.tsx`. The vendor build of MAPS-1a reads `node_modules` from a script, so the rule does not see it.
+- **The spike moves here.** The spike spec is on the branch `stu-maps-spike` (commit `7f1ecaa7cd`): `e2e/maplibre-frame-spike.spec.ts` and `e2e/maplibre-spike.config.ts`. 11c carries it into the config `e2e/maps-browsers.config.ts`, which runs Chromium, Firefox and WebKit. The carried spec has a name that the `ci` project does not collect, because `ci` has no SwiftShader. MAPS-1a adds its own spec to that config (MAPS-1a done-when 4).
 
 ### The MapView API (one API for the CRM and Studio)
 
@@ -165,6 +167,10 @@ The CRM asked for items 1 to 7 of the list after the block. Studio asked for the
 
 ```ts
 MapView({
+  // the host (a page passes the readers of src/lib/maps/, a frame passes the kit readers of MAPS-1a)
+  transport,      // (request: MapRequest, signal: AbortSignal) => Promise<ArrayBuffer | null>
+                  //   MapRequest is the closed set of MAPS-1a D4: tile, boundary, glyph or sprite. null is "no data here"
+  tokens,         // (name: MapToken) => string, one colour token as CSS. A page reads the shell tokens, a frame the --cc-* tokens
   // the points
   markers,        // { id: string; lat: number; lng: number; label?: string; props?: Record<string, string | number> }[]
   cluster?,       // default true
@@ -196,7 +202,10 @@ decodeLine(line: string)          // an encoded polyline (precision 5) to [lng, 
 4. **The view.** `view` and `onViewChange` make a controlled view: the part reports each move. `onMoveEnd` gives the view and the bounds when a move ends.
 5. **Regions.** `regions` fills the states of India at India zoom and the countries at world zoom. The value of each region goes in by feature state, keyed by the feature property `key`. A click on a region gives its key.
 6. **Load, credit, look and network.** The part loads MapLibre only on first use. The attribution names DataMeet, Natural Earth and OpenStreetMap, and it is always on. The map follows light, dark, compact density and a changed accent. Each network call goes to our own host.
-7. **Keyboard and empty state.** The zoom buttons and each other control take the focus. With no marker and no region, the map shows `emptyText`.
+7. **Keyboard and the states** (CRX rule 9). The zoom buttons and each other control take the focus. The part draws each state:
+   - **loading**, while MapLibre, the style or the boundary files load.
+   - **empty**: with no marker and no region, the map shows `emptyText`.
+   - **failed**, when MapLibre, the style or a boundary file does not load. It has the button Try again, which loads them again. One tile that fails is not a failed map.
 
 Two more rules:
 
@@ -208,7 +217,7 @@ Two more rules:
 Each item names its fence (R7). 11c has no SQL, so no item is R8.
 
 1. No source file other than `MapView.tsx` imports `maplibre-gl`. Fence: `src/lib/theme/conformance.test.ts`.
-2. The layer builders hold API items 1, 2, 3 and 5. They give the cluster and its expansion zoom, the count and a ramp with no status colour. They also give `colorBy`, the ring and the region fill by feature state. Fence: `src/lib/maps/layers.test.ts` (new). Item 4 fences the React part, because `vitest.config.ts` does not collect a `.tsx`.
+2. The layer builders hold API items 1, 2, 3 and 5. They give the cluster and its expansion zoom, the count and a ramp with no status colour. They also give `colorBy`, the ring and the region fill by feature state. Fence: `src/lib/maps/layers.test.ts` (new). Item 4 fences the React part in a real browser. `vitest.config.ts` collects `src/**/*.test.tsx`, but its environment is `node`, with no DOM and no WebGL, so a vitest case cannot draw the map.
 3. The styles equal a fresh build from `@protomaps/basemaps`. They hold no `https:` URL, and they name only the local glyphs and sprite. They hide the country lines, and they name only the layers of the built file. Fence: `src/lib/maps/styles.test.ts` (new) and `node scripts/maps-styles.mjs --check`.
 4. In a real Chromium, a page with `MapView` and stubbed tiles shows these things:
    - clusters with counts, and a click on a cluster zooms in.
@@ -216,10 +225,11 @@ Each item names its fence (R7). 11c has no SQL, so no item is R8.
    - a region fill, and a controlled view that reports its moves and its bounds.
    - the official outline on top, and the attribution.
    - the "nothing to show" state, and controls that take the focus.
+   - the loading state, and the failed state with Try again.
 
    Each request goes to our own host. Fence: `e2e/map-view.spec.ts` (new), in the `ci` project of pr-check.
 5. Each boundary file has its schema, its property keys and its credit line. Fence: `tests/unit/test_maps_boundaries.py` (new). A fresh build from the sources needs the network, so `scripts/maps/build_boundaries.py --check` is advisory.
-6. The street map file is on the box, and the gateway names its sha256 in one log line at start. Fence: advisory. It is the evidence of the deploy (CLAUDE.md §3 rule 8).
+6. The street map file is on the box. The evidence is `ls -l` and `sha256sum` of the file on the box, equal to the size and the sha256 that the build script printed. Fence: advisory. It is the evidence of the deploy (CLAUDE.md §3 rule 8). 11c has no gateway code, so the log line of the sha256 at start is MAPS-1a D6.
 7. The UI gate of DESIGN_SYSTEM §11 passes, with four captures beside the pictures of the research page. Fence: advisory.
 
 ### Risks (11c)
@@ -258,7 +268,7 @@ Gate: AGENT-SAFE. The build ships dark behind `MAPS_ORGS`. The flip of `MAPS_ORG
 - `acb_common/maps_flag.py` (new) holds the readers, in the shape of `chat_voice_flag.py`. A fault reads as off.
   - `maps_on(org)` reads `MAPS_ORGS`.
   - `tiles_on(org)` is true for an org on `CRM_MAP_ORGS` or on `MAPS_ORGS`. The tile and boundary routes read it.
-- `CRM_MAP_ORGS` is the flag of CRX 11c to 11g. If its field is not in `flag_registry.py` yet, MAPS-1a adds it, and its meaning stays the one of `crm_complete.md` §18.
+- `CRM_MAP_ORGS` is the flag of CRX 11d to 11g. 11c has no flag of its own. If its field is not in `flag_registry.py` yet, MAPS-1a adds it, and its meaning stays the one of `crm_complete.md` §18.
 - The shell read (`routes/admin/me.py`) answers the fact `studio_maps`, and `READ_ONLY_ANSWER_KEYS` holds it. `shellPrefs.ts` reads it, and a missing field reads as off.
 - `studio_maps` is true only when `MAPS_ORGS` and `STUDIO_CODE_FIRST_ORGS` both hold the org, as `studio_file_upload` is. The reason: `resolveImport` takes a curated library only with the code-first fact.
 - The flags of the rung 1 demo for one org: `STUDIO_ORGS`, `STUDIO_CODE_FIRST_ORGS`, `MAPS_ORGS` and `MAPS_ROUTE_ORGS`. `STUDIO_SCREEN_CLICK_WRITES_ORGS` is optional. With it, a click on Save stores the route with no card (L1e).
@@ -318,8 +328,9 @@ Gate: AGENT-SAFE. The build ships dark behind `MAPS_ORGS`. The flip of `MAPS_ORG
 - The setting `MAPS_PMTILES_PATH` names the file. The gateway opens it read only, with a reader of the PMTiles v3 format: the `pmtiles` package of Protomaps, a new entry in `uv.lock`. The read runs in `asyncio.to_thread`, and the header and the directories stay in memory.
 - The gateway unzips a gzip tile, so a fetch and the lane get the same plain bytes.
 - A tile that the file does not hold gets 204 with no body. A tile past 512 KiB is refused. A missing file gets 503 `street_map_missing`, with one log line.
+- At start, the gateway writes one log line with the path, the size and the sha256 of the street map file. With no file, the line says so. It is the deploy evidence of 11c (11c done-when 6).
 - An answer holds `Cache-Control: private, max-age=86400` and an `ETag` of the file. No tile goes into Redis.
-- The boundary route serves the built files of 11c from disk.
+- The boundary route serves the built files of 11c from disk, from `gateway/maps/data/`.
 - No route of this slice calls another host, so no call goes through `outbound_guard`.
 - Each member has a cap of 1,200 tile calls a minute, through the one limiter `acb_common.door_limiter.take`, as L1e uses it. Its key has the tenant prefix. Past the cap, the answer is 429 `maps_busy`.
 
@@ -337,14 +348,14 @@ Each item names its fence (R7). MAPS-1a has no SQL, so no item is R8.
    Fence: `src/lib/studio/customScreenFrame.test.ts`, `ccBridge.test.ts`, `screenCompile.test.ts` and `src/lib/shell/shellPrefs.test.ts`.
 2. With the flag on, a screen frame has `FRAME_CSP` plus `; worker-src blob:` and nothing more. The artifact frame keeps `FRAME_CSP`. Fence: an exact pin of each string in `customScreenFrame.test.ts`, and `src/lib/studio/frameRuntime.test.ts`. Mutation: drop the check of the fact, and the case of a screen with the fact off turns red.
 3. In a real Chromium, a screen with `MapView` draws a vector tile, a glyph label and a sprite icon. It also draws the India outline, three markers, one route line and the attribution line. Each byte comes through `cc.maps.tile`. A fetch from the frame, and from a worker that screen code starts, fails. Fence: `e2e/studio-map-frame.spec.ts` (new), in the `ci` project of pr-check. It stubs `/api/maps/**` with bytes from the fixture file of 11c.
-4. The test of item 3 passes in Firefox and WebKit too. Fence: advisory, because pr-check runs Chromium only. Run `npx playwright test -c e2e/maps-browsers.config.ts`, the config of the spike with a new name.
+4. The test of item 3 passes in Firefox and WebKit too. Fence: advisory, because pr-check runs Chromium only. Run `npx playwright test -c e2e/maps-browsers.config.ts`. 11c made that config from the config of the spike, and MAPS-1a adds the test of item 3 to it.
 5. The lane holds its limits:
    - it never takes from the shared bucket.
    - past each limit it gives `runtime_busy` or `limit_exceeded`.
    - a bad kind, zoom, `x`, `y`, font stack, range, sprite or boundary name gets `door_refused`, and no fetch runs.
 
    Fence: `ccBridge.test.ts`.
-6. The gateway serves the closed set from the file for an org on either flag. Each other org gets the one 404 body. A tile that the file does not hold gets 204, and a missing file gets 503. A member past the cap gets 429 `maps_busy`. No route calls another host. Fence: `tests/unit/test_maps_routes.py` (new), on a fixture file, and `tests/unit/test_tenant_redis.py` (the key of the limiter has the prefix).
+6. The gateway serves the closed set from the file for an org on either flag. Each other org gets the one 404 body. A tile that the file does not hold gets 204, and a missing file gets 503. A member past the cap gets 429 `maps_busy`. No route calls another host. The start writes the one log line of the sha256 of the file. Fence: `tests/unit/test_maps_routes.py` (new), on a fixture file, and `tests/unit/test_tenant_redis.py` (the key of the limiter has the prefix).
 7. The BFF refuses a request from another site with 403. A part outside the closed set gets 404, and no gateway call runs. Fence: `src/app/api/maps/[[...path]]/route.test.ts` (new).
 8. `flag_registry.py` and `docs/flag_reload.md` list `MAPS_ORGS` and `CRM_MAP_ORGS`, and the shell read answers `studio_maps`. Fence: `tests/unit/test_flag_registry.py`, `tests/unit/test_flag_reload.py` and `tests/unit/test_auth_me_shell.py`.
 9. The vendor file of `maplibre-gl` has the version of `package.json`. The sha256 pin of `@cc/ui/maps` holds, and the outside kit does not change. Fence: `screenAssetBuild.test.ts` and `src/lib/studio/outsideKit/kitFiles.test.ts`.
@@ -364,11 +375,12 @@ Each item names its fence (R7). MAPS-1a has no SQL, so no item is R8.
 
 - `workbench/control_plane/src/lib/theme/sandbox-frame.ts`, `src/components/SandboxedHtml.tsx` and `src/components/studio/CustomScreen.tsx`: D2.
 - `src/lib/studio/screenCompile.ts`, `src/lib/studio/kit/maps.tsx` (new), `scripts/build-screen-runtime.mjs` and `scripts/build-studio-kit.mjs`: D3.
+- `tsconfig.json` and `vitest.config.ts`: the alias `@cc/ui/maps`, beside the alias `@cc/ui/blocks` that each file has (D3).
 - `src/app/build/apps/lib/ccBridge.ts`, `src/lib/studio/limits.ts`, `packages/acb_common/acb_common/studio_limits.py` and the golden file: D4.
 - `src/app/api/maps/[[...path]]/route.ts` (new): D5.
 - `apps/services/gateway/gateway/routes/maps.py` (new), `gateway/maps/street_map.py` (new), `gateway/main.py` and `uv.lock`: D6.
 - `packages/acb_common/acb_common/maps_flag.py` (new), `flag_registry.py`, `routes/admin/me.py`, `src/lib/shell/shellPrefs.ts` and `docs/flag_reload.md`: D1.
-- `e2e/studio-map-frame.spec.ts` (new) and `e2e/maps-browsers.config.ts` (new).
+- `e2e/studio-map-frame.spec.ts` (new), and `e2e/maps-browsers.config.ts` (from 11c), which gets the test of done-when 3.
 
 ### Verify (MAPS-1a)
 
@@ -733,8 +745,9 @@ The demo task of each rung is not made yet. A route that a workflow fills on the
 
 ## Files (all slices)
 
-- Gateway: `routes/maps.py` (new), `gateway/maps/` (new: `street_map.py`, `openrouteservice.py`, `places.py`), `gateway/main.py`, `connections/api_egress.py` (it owns `spend_day`, and MAPS-2 calls it with no change).
+- Gateway: `routes/maps.py` (new), `gateway/maps/` (new: `street_map.py`, `openrouteservice.py`, `places.py`), `gateway/maps/data/` (11c, the built boundary files), `gateway/main.py`, `connections/api_egress.py` (it owns `spend_day`, and MAPS-2 calls it with no change).
 - Packages: `acb_common/maps_flag.py` (new), `acb_common/flag_registry.py`, `acb_common/studio_limits.py`, `acb_skills/map_tools.py` (new), `acb_skills/tool_packs.py`, `acb_skills/subagent_contract.py`, `acb_skills/whatsapp_ui.py`, `acb_skills/chat_parity.py`, and `uv.lock` (the PMTiles reader).
-- Control plane: `src/components/ui/MapView.tsx` (11c), `src/lib/maps/` (11c), `public/maps/` (11c), `package.json`, the files of MAPS-1a and MAPS-1b, `src/lib/studio/sampleDoor.ts` (MAPS-2) and `src/lib/studio/outsideKit/` (MAPS-4).
+- Control plane: `src/components/ui/MapView.tsx` (11c), `src/lib/maps/` (11c), `public/maps/` (11c), `e2e/map-view.spec.ts` and `e2e/maps-browsers.config.ts` (11c), `package.json`, the files of MAPS-1a and MAPS-1b, `src/lib/studio/sampleDoor.ts` (MAPS-2) and `src/lib/studio/outsideKit/` (MAPS-4).
 - Scripts: `scripts/maps/build_street_map.sh`, `scripts/maps/build_boundaries.py` and `workbench/control_plane/scripts/maps-styles.mjs` (11c).
+- Tests: `tests/unit/test_maps_boundaries.py` (11c), and the fixture of the street map file (11c).
 - Docs: `docs/flag_reload.md`, a runbook of the street map file (11c), and a runbook of the server (MAPS-6).
