@@ -285,6 +285,19 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_agent_questions_r8.py.
     agent_questions_orgs: str = ""
 
+    # ── Metorite Forge: Ready on a board card (FORGE-W8, task 6065,
+    #    metorite_forge.md §11.6a) ───────────────────────────────────────────
+    #
+    # A comma list of organization ids, or `*`. Empty, the default, is off:
+    # no list row gets the key `agent_ready`, no Ready statement runs, and
+    # `POST /projects/agent-runs/{run_id}/seen` answers 404 and writes no row.
+    # On, each list row whose newest run completed and that the viewer has not
+    # seen gets `agent_ready`, and the route marks a run seen for the caller.
+    # The one reader is `gateway.routes.projects.filters.agent_ready_allowed`.
+    # A SIGHUP reload applies a change. The flip is owner-only
+    # (`enforcement-flip`). Fence: tests/unit/test_agent_ready_r8.py.
+    agent_ready_orgs: str = ""
+
     # `agent_registry_orgs` (2026-10-11, found in the WS-54 IN-7 review) lists
     # the organization ids that may change the agent registry: register, pull,
     # delete and patch on `/agent`. Grammar of `crm_orgs`: ids with a comma
@@ -2940,6 +2953,17 @@ class FlagRegistry(BaseSettings):
     # `enforcement-flip`. Spec: ai_studio_rows/B6c-3.md.
     studio_run_as_consent_orgs: str = ""
 
+    # STU-L1e (task 6191): STUDIO_SCREEN_CLICK_WRITES_ORGS lists the org ids
+    # where a real click on Save in a custom screen stores a create or an
+    # update at once, with no card. A delete still asks. `*` opens every org.
+    # Empty opens none, and each screen write draws the card of L1c. It also
+    # needs STUDIO_ORGS. Reader:
+    # `gateway.routes.studio.flags.screen_click_writes_allowed`, for the shell
+    # fact `studio_screen_click_writes` and for the `click` key of the action
+    # door. A SIGHUP reload applies a change (docs/flag_reload.md). A flip in
+    # production is the gate `enforcement-flip`. Spec: ai_studio_rows/L1.md L1e.
+    studio_screen_click_writes_orgs: str = ""
+
     # STU-C5a: STUDIO_SEARCH_ORGS lists the org ids where company search reads
     # the objects that an app names in `shell.search`, for the packages that the
     # member owns or has installed. `*` opens every org. Empty opens none, and
@@ -3338,6 +3362,7 @@ class FlagRegistry(BaseSettings):
 OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     agent_access_orgs
     agent_change_access_orgs
+    agent_ready_orgs
     ai_turn_kind_nowait_orgs
     api_discovery_orgs
     app_home_orgs

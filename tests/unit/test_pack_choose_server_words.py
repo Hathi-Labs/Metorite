@@ -382,7 +382,10 @@ def test_the_mcp_gate_reads_the_mark_that_fails_closed() -> None:
     from orchestrator import _maf_mcp
 
     src = inspect.getsource(_maf_mcp)
-    assert "after_untrusted_answer=await session_is_marked()" in src
+    # Task 6229: the gate reads the mark once, before the class of the call,
+    # and passes the same value on. The read still fails closed.
+    assert "marked = await session_is_marked() or server_after_mail(owner)" in src
+    assert "after_untrusted_answer=marked" in src
 
 
 # ── 12. The flag sits in each place of a flag ───────────────────────────────

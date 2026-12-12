@@ -62,6 +62,8 @@ import {
   studioLogoOn,
   studioFileUploadAllowed,
   studioFileUploadOn,
+  studioScreenClickWritesAllowed,
+  studioScreenClickWritesOn,
   openOnOf,
   saveOpenOn,
 } from "./shellPrefs";
@@ -320,6 +322,7 @@ describe("GD-5a: the tour mark and the guide's switch", () => {
       studio_code_first?: boolean;
       studio_logo?: boolean;
       studio_file_upload?: boolean;
+      studio_screen_click_writes?: boolean;
     },
   ) =>
     vi.fn(async (_url: string, init?: RequestInit) => {
@@ -573,6 +576,30 @@ describe("GD-5a: the tour mark and the guide's switch", () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response("unavailable", { status: 503 })));
     await expect(readShellPrefs()).rejects.toThrow();
     expect(studioFileUploadAllowed()).toBe(false);
+  });
+
+  // STU-L1e (task 6191). The case fails if the fact reads as truthy, or stays on after a failed read.
+  it("the read sets the click write of a screen, a new member resets it, and a failed read is off (STU-L1e)", async () => {
+    expect(studioScreenClickWritesOn({ ...NEVER, studio_screen_click_writes: true })).toBe(true);
+    expect(studioScreenClickWritesOn({ ...NEVER, studio_screen_click_writes: "true" })).toBe(false);
+    expect(studioScreenClickWritesOn({ ...NEVER, studio_file_upload: true })).toBe(false);
+    expect(studioScreenClickWritesOn(null)).toBe(false);
+    vi.stubGlobal("fetch", server({ ...NEVER, studio_screen_click_writes: true }));
+    await readShellPrefs();
+    expect(studioScreenClickWritesAllowed()).toBe(true);
+    clearAll();
+    expect(studioScreenClickWritesAllowed()).toBe(false);
+    expect(asLayout({ ...NEVER, studio_screen_click_writes: true })).not.toHaveProperty("studio_screen_click_writes");
+    await readShellPrefs();
+    expect(studioScreenClickWritesAllowed()).toBe(true);
+    vi.stubGlobal("fetch", server({ ...NEVER }));
+    await readShellPrefs();
+    expect(studioScreenClickWritesAllowed()).toBe(false);
+    vi.stubGlobal("fetch", server({ ...NEVER, studio_screen_click_writes: true }));
+    await readShellPrefs();
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("unavailable", { status: 503 })));
+    await expect(readShellPrefs()).rejects.toThrow();
+    expect(studioScreenClickWritesAllowed()).toBe(false);
   });
 
   it("the read sets Studio code first, a new member resets it, and a failed read is off (STU-LAND)", async () => {

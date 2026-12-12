@@ -58,7 +58,7 @@ copy the word from the pictures.
 | 8 | Approvals | **On Home and in the bell.** The full list stays in the Settings area |
 | 9 | Gradients | **Strong in the banner and onboarding, soft on cards, none on inner pages** |
 | 10 | Icon colour | **All icons emerald** |
-| 11 | Onboarding | **The same as aroh.si:** its photographs, glass cards and pill buttons |
+| 11 | Onboarding | **The same as aroh.si:** its photographs, glass cards and pill buttons. **Replaced 2026-12-12** (task 6217, AROH-11d): the Metorite flow and frame, with the Aroh photographs, lockup, tokens and pill buttons as skin (§8.3) |
 | 12 | Logo | **Lockup: the mark + "aroh"** in the open sidebar. The mark alone in the folded rail and the tab |
 | 13 | First wave | **Shell, Home, onboarding, Settings area** |
 | 14 | Review | **Captures on the task, and the Aroh test stack** |
@@ -68,9 +68,9 @@ copy the word from the pictures.
 | 18 | Light-mode reading (2026-12-11, after the preview) | **Grey secondary text, faint card and field edges, and pale green icons and tiles were too weak.** §3.1 now holds stronger values |
 | 19 | Logo in the preview | The preview must hold 10c. The first preview left it out |
 | 20 | Icon tiles in light mode (accessibility review, 2026-12-11) | **A neutral tile, never a green tint.** `#087A50` on `#F0F4F1` (4.8:1). It replaces the `#DCECE6` tile of decision 18 |
-| 21 | Status not by colour alone | The active sidebar row also goes from weight 500 to 600. Online shows the word, not only the dot. Under `forced-colors: active`, the active bar and every focus ring use the `Highlight` system colour |
+| 21 | Status not by colour alone | The active sidebar row also goes from weight 500 to 600. Online shows the word, not only the dot (withdrawn with the member row, AROH-11b). Under `forced-colors: active`, the active bar and every focus ring use the `Highlight` system colour |
 | 22 | The search shortcut | ⌘K on macOS and iPadOS, Ctrl+K on Windows and Linux, from the platform. No badge on a touch-only phone. The `$$ + K` in the light mockup is a fault of the picture |
-| 23 | Landmarks and keyboard | A skip link to `#main-content`. Home's Needs you and Your apps are each a `<section aria-labelledby>`. The sidebar is one roving-tabindex list (arrow keys move, Tab leaves) |
+| 23 | Landmarks and keyboard | Home's Needs you and Your apps are each a `<section aria-labelledby>`. The skip link and the roving sidebar list are withdrawn: the shell is Metorite's (AROH-11b) |
 
 ## 3. Colour
 
@@ -190,20 +190,20 @@ and never a glow. Use dark neutral surfaces with restrained emerald.
 ## 6a. Accessibility rules (decisions 20 to 23)
 
 - **No state by colour alone.** The active sidebar row has the fill, the
-  3 px bar AND weight 600 (500 when not active). Online has the word and the
-  dot. A badge has a number or a word.
+  3 px bar AND weight 600 (500 when not active). A badge has a number or a
+  word. The Online word left with the Aroh member row (AROH-11b).
 - **Forced colours.** Under `@media (forced-colors: active)`, the active bar,
   the focus ring and each selected state use `Highlight` and `HighlightText`.
   Nothing that carries meaning is a background image or a box-shadow only.
 - **The search shortcut** reads the platform (`navigator.userAgentData`, then
   `navigator.platform`): ⌘K on macOS and iPadOS, Ctrl+K elsewhere. A
   touch-only phone shows no badge.
-- **Landmarks.** The first focus stop is a "Skip to content" link to
-  `#main-content`. Home's Needs you and Your apps are each a
-  `<section aria-labelledby>` with a real heading. The sidebar is a `<nav>`
-  with a label.
-- **Keyboard.** The sidebar is one roving-tabindex list: the arrow keys move,
-  Home and End jump, Tab leaves. The Settings area list works the same way.
+- **Landmarks.** Home's Needs you and Your apps are each a
+  `<section aria-labelledby>` with a real heading.
+- **Withdrawn by AROH-11b (task 6220).** An Aroh build draws the Metorite
+  shell, so it has no skip link, no labelled sidebar `<nav>` and no
+  roving-tabindex sidebar list of its own. A change to the landmarks or the
+  keyboard of the shell is a change for both builds.
 - **The fence.** An automatic check (axe-core) of each Aroh screen, in light
   and dark, shows no serious or critical finding.
 
@@ -217,7 +217,7 @@ and never a glow. Use dark neutral surfaces with restrained emerald.
 | Onboarding | The aroh.si photographs and glass (§9) |
 | Cards on Home | Soft. A faint emerald glow in one corner, and a slight top-to-bottom sheen. The text area stays calm |
 | The AI Studio cards | A soft decorative wave or shape on the right half, as in the mockups |
-| Sidebar foot | A low emerald hill or mountain shape, very faint |
+| Sidebar foot | Withdrawn by AROH-11b: the foot is the Metorite account row. The `.aroh-sidebar-hill` rule has no caller |
 | Inner pages (tables, forms, lists, settings) | **No gradient.** Flat, for reading |
 
 A gradient never sits behind body text at less than the contrast of §3.2.
@@ -234,22 +234,20 @@ A gradient never sits behind body text at less than the contrast of §3.2.
 
 ### 8.1 The shell: sidebar and header
 
-**Sidebar** (decision 5):
+**Sidebar** (AROH-11b, task 6220, Ishaan 2026-12-12 on task 6217: "Aroh is
+Metorite with a skin"):
 
-- The top: the lockup and the fold control.
-- Below it: the member's avatar, name and an Online dot. Its menu holds **My
-  Profile** and **Sign Out**, plus the colour mode.
-- Three groups with caps, and clear space between them:
-  - **Personal:** Home, My Email, Calendar, Artifacts
-  - **Apps:** Projects, CRM, People, Knowledge
-  - **AI Studio:** Chat, Studio
-- The foot: **Settings** (it opens the Settings area of §8.4), above a faint
-  hill shape.
-- The active row has a soft emerald fill, an emerald icon and a 3 px emerald
-  bar on the left (as in the light mockup).
-- The live set of apps still comes from `launch_surface.md` §2 and `nav.ts`.
-  This list orders and groups them. It does not add or remove an app. When
-  the live set and this list differ, say so on the task.
+- An Aroh build draws the Metorite sidebar, with the same rows, order and
+  flags. The rows are My Day, Chat, the starred apps with their badges, and
+  the Admin group. Add apps, All apps and the account row follow them.
+- Decision 5 is withdrawn: the three Aroh groups, the member row at the head
+  and the Settings foot.
+- The skin stays: the Aroh lockup, the brand tokens, and the open row. The
+  open row has a soft emerald fill, an emerald icon and a 3 px emerald bar
+  (`AROH_ACTIVE_ROW` in `Sidebar.tsx`). Its weight is 600
+  (`AROH_ACTIVE_WEIGHT`). It is the one brand read of the sidebar.
+- Fence: `src/lib/shell/arohShell.test.ts`, "the nav of an Aroh build is the
+  Metorite nav".
 
 **Header** (the header must not waste space):
 
@@ -270,9 +268,8 @@ A gradient never sits behind body text at less than the contrast of §3.2.
   foot of the page ("Ask or search…"). It asks, searches and opens, as in
   Metorite. So an Aroh desktop has two ways to search until AROH-11 (task
   6221) moves the Aroh header to Metorite's one field (D102).
-- Phone: the drawer foot has a door to the assistant, beside the door to the
-  run panel. The door and the bottom bar's Ask tab open the same full-height
-  sheet.
+- Phone: the bottom bar's Ask tab opens the full-height sheet. The Menu
+  drawer is the Metorite drawer (AROH-11b), so it has no Aroh door of its own.
 - With the flag off, the shell has no assistant, as before.
 - Fence: `src/lib/shell/arohShell.test.ts`.
 
@@ -299,22 +296,29 @@ Top to bottom:
 Home holds **no Admin section** (decision 4). The sidebar is for navigation,
 and Home is for discovery. A card on Home describes. A sidebar row only names.
 
-### 8.3 Onboarding (decision 11)
+### 8.3 Onboarding (decision 11, replaced 2026-12-12)
 
-Sign-in, the first-run welcome and the organisation set-up take the look of
-aroh.si:
+**Aroh is Metorite with a skin** (Ishaan, task 6217, comments 102a275b and
+640cbed9). Onboarding is the Metorite flow in one frame,
+`components/onboarding/OnboardingFrame.tsx` (AROH-11d, task 6222). The refresh
+flag `NEXT_PUBLIC_DESIGN_REFRESH` alone picks the frame or the classic card,
+for both brands. An Aroh build changes only these skin parts:
 
-- **Photographs** from `aroh-web/brand/backgrounds/` (meadow, sky, night
-  field, green aura), as the full-bleed ground.
-- **Glass cards:** `linear-gradient(160deg, rgba(252,250,244,.86),
-  rgba(252,250,244,.66))`, `backdrop-filter: blur(22px) saturate(170%)`,
-  with the edge `inset 0 1px 0 rgba(255,255,255,.75), inset 0 0 0 1px
-  rgba(255,255,255,.45)`.
-- **Buttons:** `aroh-web/brand/components/buttons.css`. The primary is the
-  evergreen pill with the round lime "seed" that holds the arrow. One primary
-  per view. `.btn-ghost` is the second choice. `.btn-glass` sits on a photo.
-- Copy the values into the brand layer. Do not link the aroh.si files at run
-  time.
+- **The lockup** of §5 in place of the tile and the name.
+- **The photographs** from `aroh-web/brand/backgrounds/`, in the picture
+  panel on a wide screen and in the band on a phone. Sign-in shows the sky,
+  the welcome shows the meadow, and the set-up shows the green aura. Dark mode
+  shows the night field.
+- **The colour tokens** of §3, and the member's colour mode. The frame of
+  Metorite is always light.
+- **The pill buttons** of `aroh-web/brand/components/buttons.css`. The main
+  act is the evergreen pill with the round lime "seed" that holds the arrow.
+  A view has one main act. The ghost pill is the second act. The pills show
+  only inside the frame.
+
+The glass card and the text on a full-bleed photograph are gone. Copy the
+values into the brand layer. Do not link the aroh.si files at run time.
+Fence: `components/onboarding/arohOnboarding.test.tsx`.
 
 ### 8.4 The Settings area (decision 4)
 
@@ -329,9 +333,10 @@ aroh.si:
 
 ### 8.5 Phone (decision 16)
 
-Below tablet width, the sidebar becomes a drawer, the cards stack in one
-column, the banner gets shorter, and the search becomes an icon that opens
-the palette.
+Below tablet width, the cards stack in one column and the banner gets
+shorter. The Menu drawer is the Metorite drawer, a sheet from the bottom with
+the account header, the search, the apps and the account foot (AROH-11b). The
+open row takes the Metorite tint of the accent, so it is emerald.
 
 ## 9. The problems this look fixes
 
@@ -371,6 +376,7 @@ the palette.
 | AROH-10h | Phosphor icons through the icon seam (§6, decision 17) | 10b | 6080 |
 | 10b amend | The light-mode values of decision 18 | 10b | 6046 |
 | AROH-10j | The assistant panel: §8.1, with the chat flag on | 10d | 6216 |
+| AROH-11b | The sidebar and the phone drawer are the Metorite nav, with the skin of §8.1 | 10j | 6220 |
 
 ## Appendix A. Ishaan's brief, verbatim (2026-12-11)
 

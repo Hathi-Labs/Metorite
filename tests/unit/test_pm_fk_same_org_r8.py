@@ -225,6 +225,8 @@ PROBES: dict[tuple[str, str], tuple[str, dict[str, Any]]] = {
     # FORGE-3 (686, task 5956): a start order, its run and its task.
     ("pm_agent_run_starts", "run_id"): ("pm_agent_runs", _start_order()),
     ("pm_agent_run_starts", "task_id"): ("pm_tasks", _start_order()),
+    # FORGE-W8 (763, task 6065): the mark of a member who saw a run.
+    ("pm_agent_run_seen", "run_id"): ("pm_agent_runs", {"run_id": _RUN, "member_email": _ME}),
     ("pm_agent_run_strands", "run_id"): ("pm_agent_runs", {
         "run_id": _RUN, "task_id": _T, "member_email": _ME, "reason": "agent_quiet",
         "seen_activity_at": _NOW}),
@@ -273,6 +275,9 @@ LATER_ATTACHMENTS = frozenset({
     # keys.
     ("pm_agent_run_starts", "run_id"),
     ("pm_agent_run_starts", "task_id"),
+    # FORGE-W8 (763, task 6065): the file that adds the table attaches its
+    # one key.
+    ("pm_agent_run_seen", "run_id"),
 })
 
 # A NULL key makes a valid row here. `status_id` is NOT NULL. A run or a run

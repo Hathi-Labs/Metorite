@@ -5,9 +5,8 @@ import { currentIdentity } from "@/lib/gateway";
 
 import { signInErrorMessage } from "../signin/errorCopy";
 import SignUpForm from "./SignUpForm";
-import { arohLook, productName } from "@/lib/brand";
-import { OnboardingFrame, OnboardingNotice } from "@/components/onboarding/OnboardingFrame";
-import { OnboardingAct } from "@/components/onboarding/OnboardingAct";
+import { productName } from "@/lib/brand";
+import { OnboardingFrame } from "@/components/onboarding/OnboardingFrame";
 import { onboardingFrameOn } from "@/lib/designRefresh";
 
 /**
@@ -40,21 +39,7 @@ export const dynamic = "force-dynamic";
  */
 function SignupOff() {
   // AROH-8 (task 4947): the design refresh, stage 8a. Off, the card below.
-  // An Aroh build: the heading is the title of the page, and the fact is a
-  // notice in the card (owner, 2026-12-11, task 6050). The card's one act
-  // goes back to the start page (task 6142). For a member with no company,
-  // that page holds the acts that help: the address to copy for the admin,
-  // and the sign-out.
-  if (arohLook()) {
-    return (
-      <OnboardingFrame full scene="welcome" heading="Create your organization">
-        <div className="mb-5">
-          <OnboardingNotice>Signup is off here. Ask your admin to invite you, then sign in.</OnboardingNotice>
-        </div>
-        <OnboardingAct href="/">Back to start</OnboardingAct>
-      </OnboardingFrame>
-    );
-  }
+  // One page for both brands (AROH-11d, task 6222).
   if (onboardingFrameOn()) {
     return (
       <OnboardingFrame

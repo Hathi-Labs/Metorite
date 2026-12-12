@@ -28,6 +28,10 @@
  * The door words of a refused ask or spend are written for an agent, so the model maps
  * them to member sentences (audit H5, {@link askRefusalSentence}). Fence:
  * `screenAskModel.test.ts`.
+ *
+ * STU-L1e (task 6191, owner answer 106acb63): a real click on Save stores a create or an update at once.
+ * The dispatcher decides that a real click started the call (`clicked`), and {@link runClickWrite} then
+ * runs it through `run` of the door with one new key, with no card.
  */
 import { BridgeCallError, NO_ASK_REASON, SCREEN_CALL_LIMITS } from "@/app/build/apps/lib/ccBridge";
 import type { AppRequest, AppRequestDecision, AppRequestState } from "@/lib/appRequest";
@@ -117,6 +121,22 @@ function limited<T>(p: Promise<T>, ms: number): Promise<T> {
 /** What a screen gets for a write that ran: the `ActionResult` of the spend. */
 function ran(answer: DoorAnswer): { ok: true; data?: unknown } {
   return answer.data === undefined ? { ok: true } : { ok: true, data: answer.data };
+}
+
+/**
+ * STU-L1e D4. One click write of a screen: `run` of the door with the key `key`, and no card. The door sends
+ * the query `click=<key>` with no `ask`, so the BFF signs the direct proof and the gateway writes once as the
+ * member. The screen gets the `ActionResult` of a write that ran, or `door_refused` with the sentence of the
+ * door. The call has the 30 s limit of a call.
+ */
+export async function runClickWrite(
+  door: StudioDataDoor, action: string, args: Record<string, unknown>, gone: AbortSignal, key: string,
+  callMs: number = SCREEN_CALL_LIMITS.call_seconds * 1000,
+): Promise<unknown> {
+  if (gone.aborted) throw gone.reason;
+  const out = await limited(door.run(action, args, { click: key }), callMs);
+  if (out.ok) return out.data === undefined ? { ok: true } : { ok: true, data: out.data };
+  throw new BridgeCallError("door_refused", out.message || ACTION_FAILED);
 }
 
 /**

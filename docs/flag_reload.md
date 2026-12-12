@@ -159,6 +159,18 @@ the gateway reads it. A reload applies a change. The flip stays OWNER-GATE
 it does not change who may flip it. The flip stays OWNER-GATE
 (`enforcement-flip`).
 
+`AGENT_READY_ORGS` turns on Ready on a board card for each org
+(`metorite_forge.md` §11.6a, FORGE-W8). For a listed org, a list row gets
+`agent_ready` when the newest run of its task completed and the viewer has not
+seen that run. `POST /projects/agent-runs/{run_id}/seen` marks a run seen for
+the caller. Off, the default, no row gets the key, no Ready statement runs, and
+the route answers 404 and writes no row.
+
+`*` lists every org. Its one reader is
+`gateway.routes.projects.filters.agent_ready_allowed`, and only the gateway
+reads it. A reload applies a change. The flip stays OWNER-GATE
+(`enforcement-flip`).
+
 `AGENT_WRITE_CAP`, `AGENT_WRITE_ROW_CAP` and `AGENT_WRITE_WINDOW_S` set the
 write cap of each agent connection (`external_agent_access.md` §9.2, MCP-G20
 and MCP-G28a, D209). The cap has two counters. The defaults are 120 write
@@ -2201,6 +2213,17 @@ Its one reader is `gateway.routes.studio.flags.run_as_consent_allowed`, and
 each request asks it. It also needs `STUDIO_ORGS` and `PACKAGE_HOST_ORGS`, and
 the screen needs `NEXT_PUBLIC_STUDIO_RUN_AS_CONSENT`. A reload applies a
 change, and the flip stays OWNER-GATE (`enforcement-flip`).
+
+`STUDIO_SCREEN_CLICK_WRITES_ORGS` opens the click write of a custom screen
+(`ai_studio_rows/L1.md` L1e, task 6191). For each listed org, a real click on
+Save stores a create or an update at once, with no card. A delete still asks.
+`*` lists every org, and the default is empty. Empty means each screen write
+draws the card of L1c, and the action door refuses a call with the `click` key.
+
+Its one reader is `gateway.routes.studio.flags.screen_click_writes_allowed`.
+The shell read and each door call ask it, and it also needs `STUDIO_ORGS`. The
+page reads the fact `studio_screen_click_writes` at the next shell read. A
+reload applies a change, and the flip stays OWNER-GATE (`enforcement-flip`).
 
 `STUDIO_SEARCH_ORGS` opens the `studio` source of company search
 (`ai_studio.md` §14 C5a). For each listed org, `search_company` reads the
