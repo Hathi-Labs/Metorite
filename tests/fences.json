@@ -453,6 +453,7 @@
       "tests/unit/test_crm_form_tools_r8.py",
       "tests/unit/test_crm_form_versions_r8.py",
       "tests/unit/test_crm_forms_audit_r8.py",
+      "tests/unit/test_crm_forms_erasure_r8.py",
       "tests/unit/test_crm_forms_r8.py",
       "tests/unit/test_crm_funnel_v2_r8.py",
       "tests/unit/test_crm_imports_r8.py",

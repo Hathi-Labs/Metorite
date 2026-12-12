@@ -179,6 +179,12 @@ _EXEMPT = {
     # data. The restore calls `refuse_in_mirror_mode` and `assert_writable` first,
     # and `test_crm_recycle_r8.py` proves it.
     "recycle.py",
+    # CRM-M10-UX-7b (task 5017, owner answer D1): the delete of one form
+    # submission. It deletes `crm_form_submissions`, `crm_consents` and
+    # `crm_form_mails` only, which no sync reads or writes, and no record. It
+    # erases personal data, so it works in each mode, the same as the Recycle
+    # bin. `test_crm_forms_erasure_r8.py` proves the delete in Mirror mode.
+    "form_erase.py",
 }
 
 

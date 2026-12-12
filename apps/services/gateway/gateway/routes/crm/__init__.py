@@ -291,6 +291,11 @@ and form lead (migration 760). An org outside ``CRM_LEAD_ASSIGN_ORGS`` gets 404.
 wording, each version word for word. ``public_form.py`` makes each row of
 ``crm_consents``. A merge of two records (``merge.py``) points a row at the one that stays.
 
+``form_erase.py`` is CRM-M10-UX-7b (task 5017): ``DELETE
+/crm/forms/{id}/submissions/{id}``. A CRM admin deletes one submission, with
+its consent rows and its mail row, and one Change history row records it.
+It is the one module that deletes a consent row.
+
 ``change_log.py`` is WS-CRM CRM-M1 — ``GET /crm/change-history`` and
 ``POST /crm/change-history/{id}/undo`` (table ``crm_change_log``), and
 ``log_change``, the one writer of a Change history row. Each feature module
@@ -319,6 +324,7 @@ from gateway.routes.crm import fields as _fields  # noqa: F401
 from gateway.routes.crm import flow as _flow  # noqa: F401
 from gateway.routes.crm import form_again as _form_again  # noqa: F401
 from gateway.routes.crm import form_embed as _form_embed  # noqa: F401
+from gateway.routes.crm import form_erase as _form_erase  # noqa: F401
 from gateway.routes.crm import form_new_module as _form_new_module  # noqa: F401
 from gateway.routes.crm import form_pictures as _form_pictures  # noqa: F401
 from gateway.routes.crm import form_preview as _form_preview  # noqa: F401

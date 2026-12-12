@@ -100,7 +100,10 @@ SPEC = REPO_ROOT / "project-docs" / "specs" / "crm_conversational.md"
 #: the CRM-M2j row of crm_conversational.md tracks it.
 #: CRM-M3c (task 2042) paid the three stage routes of a pipeline: the three
 #: stage tools take a `pipeline` (12 to 9).
-PLANNED_CEILING = 9
+#: CRM-M10-UX-7b (task 5017) raised it by one, for the delete of one
+#: submission, planned for the chat tools of S10 (owner answer D5) (9 to 10).
+#: The "UX-7 build notes" record why.
+PLANNED_CEILING = 10
 
 #: The directory of the CRM client files, relative to ``src``.
 CLIENT_DIR = "app/crm/lib/"
