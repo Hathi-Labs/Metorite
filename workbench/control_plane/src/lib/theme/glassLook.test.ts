@@ -256,7 +256,10 @@ function utilityOf(token: string): string {
  * goes here only when its component is never mounted in classic, and the
  * comment says where that is decided.
  */
-const GLASS_ONLY_FILES: string[] = [];
+const GLASS_ONLY_FILES: string[] = [
+  // STU-MAPS 11c: `text-field` there is a layout key of MapLibre, not a class. The file holds no class.
+  "lib/maps/layers.ts",
+];
 
 // ── The colour edge and the scrollbars (GL-10) ───────────────────────────────
 
