@@ -6228,17 +6228,23 @@ async def get_agent_run(
     return {"run": run, "activities": activities, "cursor": cursor}
 
 
-#: FORGE-W8. The one write of ``pm_agent_run_seen`` (migration 763). The org
-#: comes from the DEFAULT, the bound tenant. A second mark finds the key of
-#: the caller and moves ``seen_at`` to now, so the table keeps one row for
-#: each run and member. The read counts a mark only when it is as new as the
-#: end of the run, so a run that ends again reads Ready again. The time is
-#: ``clock_timestamp()``, the clock of ``_clock`` that stamps ``ended_at``.
+#: FORGE-W8. The one write of ``pm_agent_run_seen`` (migration 763). ONE
+#: statement reads the run under the tenant session (FORCE RLS on both tables)
+#: and stores its ``ended_at`` as ``seen_at``. So the mark hides exactly the
+#: end that the caller's read saw, and never an end that commits later. An
+#: open run (``ended_at`` NULL) gets no row. A second mark updates only the
+#: caller's own row, through the key (org, run, member), to the end it read.
+#: The org of a new row comes from the DEFAULT, the bound tenant, and the run
+#: must be of the same org (the org arm, and the same-org guard of 491).
 _MARK_SEEN_SQL = (
     "INSERT INTO pm_agent_run_seen (run_id, member_email, seen_at)"
-    " VALUES (CAST(:rid AS uuid), :me, clock_timestamp())"
+    " SELECT r.id, :me, r.ended_at FROM pm_agent_runs r"
+    " WHERE r.id = CAST(:rid AS uuid) AND r.task_id IS NOT NULL"
+    f"   AND r.organization_id = {BOUND_ORG_SQL}"
+    "   AND r.ended_at IS NOT NULL"
     " ON CONFLICT ON CONSTRAINT pm_agent_run_seen_one"
-    " DO UPDATE SET seen_at = clock_timestamp()"
+    " DO UPDATE SET seen_at = EXCLUDED.seen_at"
+    " RETURNING seen_at"
 )
 
 
@@ -6258,9 +6264,11 @@ async def mark_agent_run_seen(
       get the same 404 (:func:`_load_visible_run`).
     * The address is the signed session's, in lower case. No body, query or
       header value names the member (R5).
-    * A second mark updates the caller's own row only (``seen_at``). The
-      table keeps one row, and the answer is the same. A mark hides the run
-      only until it ends again.
+    * The mark stores the ``ended_at`` that it read, so it hides that end
+      only, and the run reads Ready again when it ends again. A second mark
+      updates the caller's own row only, and the table keeps one row.
+    * An open run gets no row. The answer is still 200, with ``seen: false``.
+      For an ended run the answer is ``{run_id, seen: true}``.
     """
     if not agent_ready_allowed(getattr(user, "organization_id", None)):
         raise HTTPException(status_code=404, detail="Not Found")
@@ -6270,8 +6278,9 @@ async def mark_agent_run_seen(
     me = _member(user)
     async with _tenant_session() as db:
         await _load_visible_run(db, user, run_id)
-        await db.execute(text(_MARK_SEEN_SQL), {"rid": run_id, "me": me})
-    return {"run_id": run_id, "seen": True}
+        stored = (await db.execute(
+            text(_MARK_SEEN_SQL), {"rid": run_id, "me": me})).fetchone()
+    return {"run_id": run_id, "seen": stored is not None}
 
 
 @router.post("/agent-runs/{run_id}/activities", status_code=201, dependencies=_ENABLED)

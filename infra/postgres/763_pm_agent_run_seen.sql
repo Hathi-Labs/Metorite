@@ -12,8 +12,11 @@
 --         and the plain column is in the key. `id` is the row id, as each
 --         pm_ table has one.
 --       Only gateway/routes/projects/agent_runs.py writes the table
---       (`POST /projects/agent-runs/{run_id}/seen`). It inserts with
---       ON CONFLICT DO NOTHING, so a second mark changes nothing.
+--       (`POST /projects/agent-runs/{run_id}/seen`). One statement reads the
+--       run and stores its `ended_at` as `seen_at`, so a mark hides exactly
+--       the end that the member saw. An open run gets no row. A second mark
+--       updates the row of the caller (ON CONFLICT ... DO UPDATE) to the
+--       end it read, so the table keeps one row for each run and member.
 -- Why:  task 6065 (FORGE-W8), spec project-docs/specs/metorite_forge.md
 --       §11.6a and §14.
 -- Depends on: 130_org_access_control.sql (organization), 267_pm_agent_runs.sql
@@ -71,9 +74,12 @@ CREATE TABLE IF NOT EXISTS pm_agent_run_seen (
                        CHECK (member_email = lower(member_email)
                               AND member_email <> ''
                               AND char_length(member_email) <= 320),
+    -- The `ended_at` of the run that the mark saw. The route always writes
+    -- it. The DEFAULT is unused by the route: it only fills a direct insert,
+    -- such as a probe of the same-org guard.
     seen_at            TIMESTAMPTZ NOT NULL DEFAULT now(),
-    -- One mark for each run and member. The write is ON CONFLICT DO NOTHING
-    -- on this key, and the read finds the mark of the viewer through it.
+    -- One mark for each run and member. The write is ON CONFLICT ... DO
+    -- UPDATE on this key, and the read finds the mark of the viewer through it.
     CONSTRAINT pm_agent_run_seen_one UNIQUE (organization_id, run_id, member_email)
 );
 

@@ -28,6 +28,10 @@ Mutations (R7). ``F`` is ``gateway/routes/projects/filters.py``.
   ``test_a_run_that_ends_again_is_ready_again`` and its siblings.
 * M6. ``F`` ``agent_ready_sql``: drop the NOT EXISTS of an open run.
   ``test_an_older_open_run_hides_a_newer_completed_one``.
+* M7. ``agent_runs._MARK_SEEN_SQL``: drop ``r.ended_at IS NOT NULL``.
+  ``test_a_mark_while_the_run_is_open_hides_nothing``.
+* M8. ``agent_runs._MARK_SEEN_SQL``: store ``clock_timestamp()`` for
+  ``r.ended_at``. ``test_a_mark_stores_the_end_it_read`` and its siblings.
 """
 
 from __future__ import annotations
@@ -51,6 +55,7 @@ from sqlalchemy.exc import DBAPIError
 from tests.unit.test_agent_run_exclusive import (
     _agent,
     _connection,
+    _in_session,
     _member_row,
     _person,
     _seed_task,
@@ -161,6 +166,12 @@ def _seen_at(w: Any, run_id: str, member: str) -> Any:
         return c.execute(text(
             "SELECT seen_at FROM pm_agent_run_seen WHERE run_id = CAST(:r AS uuid)"
             " AND member_email = :m"), {"r": run_id, "m": member}).scalar_one()
+
+
+def _ended_at(w: Any, run_id: str) -> Any:
+    with w.p.admin_engine.begin() as c:
+        return c.execute(text("SELECT ended_at FROM pm_agent_runs WHERE id = CAST(:r AS uuid)"),
+                         {"r": run_id}).scalar_one()
 
 
 def _finish(w: Any, run_id: str) -> None:
@@ -390,8 +401,9 @@ class TestTheSeenMark:
             second = await call(w.alice, "POST", f"/projects/agent-runs/{rid}/seen")
         assert (first.status_code, second.status_code) == (200, 200)
         assert first.json() == second.json()
+        assert first.json() == {"run_id": rid, "seen": True}
         assert len(_seen_rows(w, rid)) == 1
-        assert _seen_at(w, rid, ALICE) >= at
+        assert _seen_at(w, rid, ALICE) == at == _ended_at(w, rid)
 
     async def test_the_address_comes_from_the_session_never_the_body(self, w):
         task = _task(w)
@@ -547,12 +559,55 @@ class TestAMarkEndsWithTheRun:
         task = _task(w)
         rid = _run(w, task, "in_progress", ago_min=30)
         async with _session(w.p) as call:
-            await _mark(call, w.alice, rid)
+            got = await call(w.alice, "POST", f"/projects/agent-runs/{rid}/seen")
             assert (await _listed(call, w, w.alice, task))["agent_ready"] is None
             _finish(w, rid)
             row = await _listed(call, w, w.alice, task)
+        # Review round 3 (a): a mark on an open run writes no row, and the
+        # answer says so with the same shape.
+        assert got.status_code == 200, got.text
+        assert got.json() == {"run_id": rid, "seen": False}
+        assert _seen_rows(w, rid) == []
         assert row["agent_ready"] is not None
         assert row["agent_ready"]["run_id"] == rid
+
+    async def test_a_mark_stores_the_end_it_read(self, w):
+        """Review round 3 (b). ``seen_at`` is the ``ended_at`` of the run,
+        never a later clock."""
+        task = _task(w)
+        rid = _run(w, task, "completed")
+        async with _session(w.p) as call:
+            await _mark(call, w.alice, rid)
+        assert _seen_at(w, rid, ALICE) == _ended_at(w, rid)
+
+    async def test_an_end_that_commits_after_the_mark_reads_ready(self, w):
+        """Review round 3 (c), the race. The mark read the end T. An end T2
+        that commits later must read Ready. The admin UPDATE stands in for
+        the finish that commits after the read of the mark."""
+        task = _task(w)
+        rid = _run(w, task, "completed")
+        async with _session(w.p) as call:
+            await _mark(call, w.alice, rid)
+            with w.p.admin_engine.begin() as c:
+                c.execute(text("UPDATE pm_agent_runs SET ended_at = ended_at + interval '1 second'"
+                               " WHERE id = CAST(:r AS uuid)"), {"r": rid})
+            row = await _listed(call, w, w.alice, task)
+        assert row["agent_ready"] is not None
+        assert row["agent_ready"]["run_id"] == rid
+
+    async def test_a_mark_after_a_second_end_moves_to_that_end(self, w):
+        """Review round 3 (d)."""
+        task = _task(w)
+        rid = _run(w, task, "completed", ago_min=30)
+        async with _session(w.p) as call:
+            await _mark(call, w.alice, rid)
+            first = _seen_at(w, rid, ALICE)
+            await _reopen(call, w.alice, rid)
+            _finish(w, rid)
+            await _mark(call, w.alice, rid)
+        assert _seen_at(w, rid, ALICE) == _ended_at(w, rid)
+        assert _seen_at(w, rid, ALICE) > first
+        assert len(_seen_rows(w, rid)) == 1
 
     async def test_two_members_stay_apart_through_a_reopen(self, w):
         task = _task(w)
@@ -632,6 +687,75 @@ class TestTheDeltaFeed:
         assert rows[0]["agent_ready"]["run_id"] == rid
         assert "agent_ready" in rows[1] and rows[1]["agent_ready"] is None
         assert "agent_ready" not in rows[2]
+
+
+@_DB_GATE
+class TestTheCallerAndThePlace:
+
+    async def test_the_real_finish_route_makes_a_run_ready(self, w):
+        """One run claimed and finished by the agent through the routes, with
+        no admin UPDATE. The mark then stores the end of that finish."""
+        task = _task(w)
+        agent = _in_session(w.agent, secrets.token_urlsafe(16))
+        async with _session(w.p) as call:
+            claimed = await call(agent, "POST", f"/projects/tasks/{task}/claim", None)
+            assert claimed.status_code == 200, claimed.text
+            rid = claimed.json()["agent_run_id"]
+            done = await call(agent, "POST", f"/projects/agent-runs/{rid}/finish",
+                              {"summary": "Done", "idempotency_key": secrets.token_urlsafe(16)})
+            assert done.status_code == 200, done.text
+            ready = (await _listed(call, w, w.alice, task))["agent_ready"]
+            await _mark(call, w.alice, rid)
+            after = (await _listed(call, w, w.alice, task))["agent_ready"]
+        assert ready is not None and ready["run_id"] == rid
+        assert after is None
+        assert _seen_at(w, rid, ALICE) == _ended_at(w, rid)
+
+    async def test_an_agent_caller_of_the_list_gets_the_key(self, w):
+        """The list adds ``agent_ready`` for an agent caller too, for the
+        member that the agent acts as. It is display data only: no gate reads
+        it, and the agent cannot write a mark (403)."""
+        task = _task(w)
+        rid = _run(w, task, "completed")
+        agent = _in_session(w.agent, secrets.token_urlsafe(16))
+        async with _session(w.p) as call:
+            row = await _listed(call, w, agent, task)
+        assert row["agent_ready"] is not None
+        assert row["agent_ready"]["run_id"] == rid
+
+    async def test_a_personal_task_is_ready_for_its_owner_only(self, w):
+        task = _task(w)
+        rid = _run(w, task, "completed")
+        with w.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE pm_projects SET personal_owner = :o"
+                           " WHERE id = (SELECT project_id FROM pm_tasks"
+                           "             WHERE id = CAST(:t AS uuid))"), {"o": ALICE, "t": task})
+        pid = _project_of(w, task)
+        async with _session(w.p) as call:
+            mine = await _listed(call, w, w.alice, task)
+            bobs = await call(w.bob, "GET", f"/projects/tasks?project_id={pid}")
+            posted = await call(w.bob, "POST", f"/projects/agent-runs/{rid}/seen")
+        assert mine["agent_ready"]["run_id"] == rid
+        assert task not in {r["id"] for r in bobs.json().get("rows", [])}, bobs.text
+        assert posted.status_code == 404, posted.text
+        assert _seen_rows(w, rid) == []
+
+    async def test_an_archived_task_leaves_the_list_as_its_neighbours_do(self, w):
+        """The list drops an archived task unless the caller asks for it. With
+        ``include_archived`` the row comes back with its Ready."""
+        task = _task(w)
+        rid = _run(w, task, "completed")
+        with w.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE pm_tasks SET archived_at = now() WHERE id = CAST(:t AS uuid)"),
+                      {"t": task})
+        pid = _project_of(w, task)
+        async with _session(w.p) as call:
+            plain = await call(w.alice, "GET", f"/projects/tasks?project_id={pid}")
+            asked = await call(w.alice, "GET",
+                               f"/projects/tasks?project_id={pid}&include_archived=true")
+        assert task not in {r["id"] for r in plain.json()["rows"]}
+        rows = {r["id"]: r for r in asked.json()["rows"]}
+        assert rows[task]["agent_ready"]["run_id"] == rid
 
 
 @_DB_GATE
