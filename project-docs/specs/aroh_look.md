@@ -265,7 +265,11 @@ A gradient never sits behind body text at less than the contrast of §3.2.
   (D99): `AssistantDock` in `AssistantWorkArea`. It is not a second assistant.
   It takes the Aroh tokens, so the accent is emerald.
 - Desktop: the panel sits beside the page. The header button and ⌘J (Ctrl+J)
-  open and close it. The wide search still opens the one palette.
+  open and close it. The wide search and ⌘K still open the one palette.
+- Desktop: while the panel is closed, the Ask bar of Metorite floats at the
+  foot of the page ("Ask or search…"). It asks, searches and opens, as in
+  Metorite. So an Aroh desktop has two ways to search until AROH-11 (task
+  6221) moves the Aroh header to Metorite's one field (D102).
 - Phone: the drawer foot has a door to the assistant, beside the door to the
   run panel. The door and the bottom bar's Ask tab open the same full-height
   sheet.
@@ -360,6 +364,7 @@ the palette.
 | AROH-10g | Settings area: §8.4 | 10b, 10d | 6051 |
 | AROH-10h | Phosphor icons through the icon seam (§6, decision 17) | 10b | 6080 |
 | 10b amend | The light-mode values of decision 18 | 10b | 6046 |
+| AROH-10j | The assistant panel: §8.1, with the chat flag on | 10d | 6216 |
 
 ## Appendix A. Ishaan's brief, verbatim (2026-12-11)
 
