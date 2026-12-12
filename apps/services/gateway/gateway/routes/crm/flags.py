@@ -159,6 +159,13 @@ gateway reads them.
   and the merge answer 404, and ``GET /crm/mode`` leaves out ``merge``. An Undo of an
   earlier merge still works. :func:`merge_allowed` is the one check. Its flip is gate
   ``enforcement-flip``. Fence: ``tests/unit/test_crm_merge_r8.py``.
+* ``CRM_LEAD_ASSIGN_ORGS`` — the organization ids whose CRM admins set the rules
+  that give a new lead its owner (CRX rung 10b, task 6195, ``crm_complete.md``
+  §16). The grammar is the one of ``CRM_ORGS``. An empty list allows no
+  organization: each ``/crm/lead-assign`` path answers 404, ``GET /crm/mode``
+  leaves out ``lead_assign``, and a new lead gets its owner as before. The stored
+  rules stay. :func:`lead_assign_allowed` is the one check. Its flip is gate
+  ``enforcement-flip``. Fence: ``tests/unit/test_crm_assign_r8.py``.
 * ``CRM_TASK_LINKS_ORGS`` — the organization ids whose tasks may name a CRM record
   (CRX rung 8a, task 6141, ``crm_complete.md`` §14). The grammar is the one of
   ``CRM_ORGS``. An empty list allows no organization: a CRM link on a task is the
@@ -1008,6 +1015,24 @@ def merge_allowed(organization_id: str | None) -> bool:
     return ALL_ORGS in orgs or org in orgs
 
 
+def crm_lead_assign_orgs() -> frozenset[str]:
+    """The organization ids that set the rules of a new lead's owner (CRX 10b)."""
+    return _parse_orgs(str(get_settings().crm_lead_assign_orgs or ""))
+
+
+def lead_assign_allowed(organization_id: str | None) -> bool:
+    """True when the rules of this org give a new lead its owner (CRX 10b, task 6195).
+
+    It needs the CRM switch with the CRM list (:func:`crm_org_allowed`) AND a place
+    on ``CRM_LEAD_ASSIGN_ORGS``, or ``*`` there. It reads the settings and nothing
+    else, so a SIGHUP reload applies a flip (``docs/flag_reload.md``)."""
+    if not crm_org_allowed(organization_id):
+        return False
+    org = str(organization_id).strip().lower()
+    orgs = crm_lead_assign_orgs()
+    return ALL_ORGS in orgs or org in orgs
+
+
 def crm_task_links_orgs() -> frozenset[str]:
     """The organization ids whose tasks may name a CRM record (CRX 8a). Empty means none."""
     return _parse_orgs(str(get_settings().crm_task_links_orgs or ""))
@@ -1392,6 +1417,27 @@ def core_filter_words_allowed(organization_id: str | None) -> bool:
     return ALL_ORGS in orgs or org in orgs
 
 
+def crm_followup_owner_orgs() -> frozenset[str]:
+    """The organization ids whose "my follow-up" means the record owner
+    (#1443 item 4). Empty means none."""
+    return _parse_orgs(str(get_settings().crm_followup_owner_orgs or ""))
+
+
+def followup_owner_allowed(organization_id: str | None) -> bool:
+    """True when "my follow-up" of this org means the owner of the record and
+    not the creator of the activity (#1443 item 4).
+
+    It needs the CRM switch with the CRM list (:func:`crm_org_allowed`) AND a
+    place on ``CRM_FOLLOWUP_OWNER_ORGS``, or ``*`` there. It reads the settings
+    on each call, so a SIGHUP reload applies a flip (``docs/flag_reload.md``).
+    Mirror mode needs no extra rule: the Zoho sync writes ``owner_email``."""
+    if not organization_id or not crm_org_allowed(organization_id):
+        return False
+    org = str(organization_id).strip().lower()
+    orgs = crm_followup_owner_orgs()
+    return ALL_ORGS in orgs or org in orgs
+
+
 def crm_tax_id_term_orgs() -> frozenset[str]:
     """The organization ids whose admin may certify the tax id term
     (SEM-22). Empty means none."""
@@ -1671,6 +1717,16 @@ async def require_crm_merge(
     """404 unless the caller's organization merges records (CRX 6b). It runs before
     the admin check. It reads ``user.organization_id`` and nothing else."""
     if not merge_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail="Not Found")
+
+
+async def require_crm_lead_assign(
+    user: Annotated[UserContext, Depends(get_current_user)],
+) -> None:
+    """404 unless the caller's organization sets the rules of a new lead's owner
+    (CRX 10b). It runs before the admin check. It reads ``user.organization_id``
+    and nothing else."""
+    if not lead_assign_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail="Not Found")
 
 
