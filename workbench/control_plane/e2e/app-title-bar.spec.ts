@@ -191,6 +191,8 @@ const PAGES: Array<[string, string]> = [
   ["Knowledge", "/knowledge"],
   // Live since 2026-12-11 (TC-L1, task 6161). It was preview from TC-4.
   ["Team chats", "/team-chats"],
+  // Live since 2026-12-12 (MAP-2, task 5811). It was preview.
+  ["Company map", "/company-map"],
   ["Teams", "/settings/groups"],
   ["Roles", "/settings/roles"],
   ["Billing", "/settings/billing"],

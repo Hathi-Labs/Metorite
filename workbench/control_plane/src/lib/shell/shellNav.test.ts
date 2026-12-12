@@ -31,7 +31,7 @@ describe("the sidebar holds places to work, by team", () => {
     expect(shape(shellSidebar(visibleSections(ALL, true)))).toEqual([
       ["personal", ["/calendar", "/email", "/artifacts"]],
       // Knowledge since 2026-10-18 (WS-61 KB-12), when its pane went live.
-      ["across", ["/projects", "/crm", "/people", "/knowledge", "/team-chats"]],
+      ["across", ["/projects", "/crm", "/people", "/knowledge", "/team-chats", "/company-map"]],
       ["studio", ["/chat", "/studio"]],
       ["admin", ["/approvals", "/settings/organization", "/settings/appearance", "/integrations"]],
     ]);
@@ -332,7 +332,7 @@ describe("All apps lists every app the member holds, never a preference", () => 
     expect(shape(launcherGroups(visibleSections(ALL, true)))).toEqual([
       ["personal", ["/calendar", "/email", "/artifacts"]],
       // Knowledge since 2026-10-18 (WS-61 KB-12), when its pane went live.
-      ["across", ["/projects", "/crm", "/people", "/knowledge", "/team-chats"]],
+      ["across", ["/projects", "/crm", "/people", "/knowledge", "/team-chats", "/company-map"]],
       ["studio", ["/chat", "/studio"]],
       ["admin", ["/approvals", "/settings/organization", "/settings/appearance", "/integrations"]],
     ]);
