@@ -590,8 +590,8 @@ jobs:
     runs-on: ubuntu-24.04
     needs: [lint, release-commit]
     if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && !inputs.skip_tests) }}
-    # Task 6200: 90, not 60. On 2026-12-11 shard 3 needed about 62 minutes (10
-    # of setup and 52 of tests, three CRM files about 29 of them), so the 21:30
+    # Task 6200: 90, not 60. On 2026-12-11 shard 3 needed about 66 minutes (10
+    # of collection and 56 of tests, three CRM files about 29 of them), so the 21:30
     # release shipped nothing. The shards are not balanced yet, and task 6200
     # holds the real fix. This limit only stops a hung shard.
     timeout-minutes: 90

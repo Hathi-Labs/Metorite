@@ -1006,7 +1006,7 @@ def test_each_r8_shard_runs_the_r8_files_in_pr_checks_split(parsed: dict, pr_che
 
 def test_a_hung_r8_shard_cannot_hold_the_release_for_hours(parsed: dict) -> None:
     """A shard took about 20 min in the measurement of 2026-11. By 2026-12-11
-    shard 3 needed about 62 min, so the 21:30 release shipped nothing (task
+    shard 3 needed about 66 min, so the 21:30 release shipped nothing (task
     6200). 90 min holds that with room. A hung shard still ends red within
     an hour and a half, and a re-run gets the release out long before the
     next slot, eight hours later. Task 6200 balances the shards."""
