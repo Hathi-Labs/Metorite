@@ -568,3 +568,60 @@ def test_this_suite_is_named_in_the_ci_skip_guard() -> None:
     """An R8 suite that CI does not list still skips in silence when the
     database gate is disarmed. Match the argument line, not a mention."""
     assert "tests/unit/test_studio_templates_r8.py" in r8_lists.must_run()
+
+
+def test_r8_a_reference_app_is_a_private_draft_of_its_member_in_its_org_only(world, monkeypatch) -> None:
+    """Task 5554, the isolation of a code-first install. Ana installs a reference app in org A.
+    (a) The package, its draft files and its version files live in org A only: Zed of org B sees
+    nothing, by list and by id. (b) It is a private draft of Ana: one private install of hers,
+    and no grant to anyone. (c) Ben, another member of org A, sees nothing by list or by id, and
+    reads no file, because nobody shared it. A share of a code package needs an approved
+    version (SBX-6c), and the share suites hold that path."""
+    _code_first(world, monkeypatch, code_right=True)
+    # Both orgs on code first and on the folder routes, so each 404 below is the isolation, not a flag.
+    monkeypatch.setattr(get_settings(), "studio_code_first_orgs", f"{world.a},{world.b}")
+    monkeypatch.setattr(get_settings(), "studio_folder_orgs", "*")
+    status, got = _run(world, lambda: _call("create_from_template", world.a, ANA, {"template": CODE}))
+    assert status == 200, got
+    pid = got["package"]["id"]
+
+    # (a) The rows sit in org A, and org B holds no row of a reference app.
+    with world.p.admin_engine.connect() as c:
+        org, visibility = c.execute(text(
+            "SELECT organization_id::text, visibility FROM apps WHERE id = CAST(:p AS uuid)"), {"p": pid}).one()
+        draft_files = c.execute(text(
+            "SELECT draft_files FROM apps WHERE id = CAST(:p AS uuid)"), {"p": pid}).scalar()
+        in_b = c.execute(text(
+            "SELECT count(*) FROM apps WHERE organization_id = CAST(:b AS uuid) AND slug LIKE :s"),
+            {"b": world.b, "s": f"{CODE}-%"}).scalar()
+        version_orgs = {str(r[0]) for r in c.execute(text(
+            "SELECT organization_id FROM app_versions WHERE app_id = CAST(:p AS uuid)"), {"p": pid}).all()}
+        grants = c.execute(text(
+            "SELECT count(*) FROM app_grants WHERE app_id = CAST(:p AS uuid)"), {"p": pid}).scalar()
+    assert org == world.a and version_orgs == {world.a}
+    assert draft_files == reg.get_template_files(CODE)
+    assert in_b == 0
+
+    async def reads(org_id: str, email: str) -> Any:
+        return (await _call("list_packages", org_id, email),
+                await _call("get_package", org_id, email, pid=pid),
+                await _call("get_draft_files", org_id, email, pid=pid),
+                await _call("get_draft_tree", org_id, email, pid=pid))
+
+    zed_list, zed_get, zed_files, zed_tree = _run(world, lambda: reads(world.b, ZED))
+    assert zed_list[1]["packages"] == []
+    assert zed_get[0] == 404 and zed_files[0] == 404 and zed_tree[0] == 404
+
+    # (b) A private draft of Ana: one private install, hers, and no grant.
+    assert visibility == "private" and grants == 0
+    (inst,) = _installs(world, pid)
+    assert inst[0] == world.a and inst[2] == "private" and inst[4] == ANA
+    ana_list, ana_get, ana_files, ana_tree = _run(world, lambda: reads(world.a, ANA))
+    assert [p["id"] for p in ana_list[1]["packages"]] == [pid]
+    assert ana_get[0] == 200 and ana_files[0] == 200 and ana_tree[0] == 200
+    assert ana_files[1]["files"] == reg.get_template_files(CODE)
+
+    # (c) Ben of org A sees nothing until somebody shares it.
+    ben_list, ben_get, ben_files, ben_tree = _run(world, lambda: reads(world.a, BEN))
+    assert ben_list[1]["packages"] == []
+    assert ben_get[0] == 404 and ben_files[0] == 404 and ben_tree[0] == 404
