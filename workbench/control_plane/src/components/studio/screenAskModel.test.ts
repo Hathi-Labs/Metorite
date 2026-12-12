@@ -23,9 +23,10 @@ import { ACTION_FAILED } from "@/lib/studio/TypedActionButton";
 
 import {
   DECLINED_SENTENCE, NO_CARD_SENTENCE, type OpenAskCard, RETRY_SENTENCE, STALE_SENTENCE, askRefusalSentence, nextCard, runScreenAsk,
+  runClickWrite,
 } from "./screenAskModel";
 
-const RID = "0b9f1c2e-6a4d-4e8f-9b1a-2c3d4e5f6a7b";
+const RID = "11111111-1111-4111-8111-111111111111";
 
 function request(id = RID): AppRequest {
   return {
@@ -455,5 +456,49 @@ describe("an approved request that did not run (task 5937)", () => {
     await refusal(runScreenAsk(w.deps, "object:visit.create", {}, new AbortController().signal));
     expect(w.card()).toBeNull();
     expect(w.log.some((l) => l.startsWith("decide"))).toBe(false);
+  });
+});
+
+// STU-L1e (task 6191). A click write runs `run` of the door with its key and no card. The first case fails if
+// the key is dropped, and the second if a refusal resolves.
+describe("a click write of a screen (STU-L1e)", () => {
+  const KEY = "11111111-1111-4111-8111-111111111111";
+  function runDoor(answer: { ok: boolean; message?: string; data?: unknown }) {
+    const runs: [string, unknown, unknown][] = [];
+    let asks = 0;
+    const door: StudioDataDoor = {
+      scope: "t", read: async () => [],
+      run: async (action, args, opts) => { runs.push([action, args, opts]); return answer; },
+      ask: async () => { asks += 1; return { state: "awaiting", requestId: "r", expiresAt: null }; },
+    };
+    return { door, runs, asks: () => asks };
+  }
+
+  it("runs the write once with its key, and gives the screen the answer of the door", async () => {
+    const { door, runs, asks } = runDoor({ ok: true, data: { record: { id: "r1" } } });
+    const out = await runClickWrite(door, "object:visit.create", { data: { site: "A" } }, new AbortController().signal, KEY);
+    expect(out).toEqual({ ok: true, data: { record: { id: "r1" } } });
+    expect(runs).toEqual([["object:visit.create", { data: { site: "A" } }, { click: KEY }]]);
+    expect(asks()).toBe(0);
+  });
+
+  it("a refusal of the door is door_refused with its sentence, and a gone frame sends nothing", async () => {
+    const refused = runDoor({ ok: false, message: APPROVAL_SENTENCE });
+    await expect(runClickWrite(refused.door, "object:visit.update", {}, new AbortController().signal, KEY))
+      .rejects.toMatchObject({ code: "door_refused", reason: APPROVAL_SENTENCE });
+    const blank = runDoor({ ok: false });
+    await expect(runClickWrite(blank.door, "object:visit.update", {}, new AbortController().signal, KEY))
+      .rejects.toMatchObject({ code: "door_refused", reason: ACTION_FAILED });
+    const gone = new AbortController();
+    gone.abort(new BridgeCallError("runtime_busy"));
+    const idle = runDoor({ ok: true });
+    await expect(runClickWrite(idle.door, "object:visit.create", {}, gone.signal, KEY)).rejects.toMatchObject({ code: "runtime_busy" });
+    expect(idle.runs).toEqual([]);
+  });
+
+  it("a door that never answers gets timeout after the limit of a call", async () => {
+    const door: StudioDataDoor = { scope: "t", read: async () => [], run: () => new Promise(() => undefined) };
+    await expect(runClickWrite(door, "object:visit.create", {}, new AbortController().signal, KEY, 10))
+      .rejects.toMatchObject({ code: "timeout" });
   });
 });

@@ -146,6 +146,7 @@ async def test_another_organization_never_reads_the_layout(db) -> None:
                  "chat_move_offer": False, "agent_lenses": False,
                  "integrations_catalog": False, "app_home": False, "studio_code_first": False,
                  "studio_logo": False, "studio_file_upload": False,
+                 "studio_screen_click_writes": False,
                               "chat_files_stay": False}
 
 

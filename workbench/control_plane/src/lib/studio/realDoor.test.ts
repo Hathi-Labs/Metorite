@@ -48,7 +48,7 @@ import { recordTabs } from "./recordPageModel";
 import {
   AGGREGATE_KEYS, HISTORY_KEYS, HISTORY_LIMIT, historyBody, RUNS_KEYS, RUNS_LIMIT, runsBody, TREE_KEYS, TREE_LEVEL, TREE_PARENT, treeBody, flattenTree, aggregateBody, APPROVAL_SENTENCE, WAITING_SENTENCE, DoorReadError, STUDIO_OFF, createRealDoor, flattenRecords, getPackage, isReadSource, answerNames,
   listOrgPackages, listPackages, mapAnswer, ownMessage, createDoorKeeper, createLivePreviewDoor, verbMap,
-  NOT_OPEN_SENTENCE, READ_ONLY_SENTENCE, packageAccess, readActions,
+  NOT_OPEN_SENTENCE, READ_ONLY_SENTENCE, VIEW_HEADER, packageAccess, readActions,
   GONE_SENTENCE, NEEDS_CONNECTION_SENTENCE, NOT_DECLARED_SENTENCE, SIGN_IN_SENTENCE, UNPUBLISHED_SENTENCE, busySentence, refusalOf,
   type ObjectRow,
 } from "./realDoor";
@@ -398,6 +398,55 @@ describe("a write", () => {
   });
   it("scopes its cache keys by the package id and ':live'", () => {
     expect(createRealDoor({ packageId: PKG, actions: ACTIONS }).scope).toBe(`${PKG}:live`);
+  });
+});
+
+// STU-L1e (task 6191). A click write is `run` with a key: only an object create or update posts, with the query
+// `click=<key>`, no `ask`, no `request_id` and no view. The delete case fails if `clickRun` drops its
+// `isClickAction` test, and the header case fails if a click write sends the view.
+describe("a click write (STU-L1e)", () => {
+  const KEY = "11111111-1111-4111-8111-111111111111";
+  it("posts a create or an update with click=<key> and no other query", async () => {
+    const { impl, calls, spy } = fakeFetch(200, { record: { id: "r1", data: { site: "A" } } });
+    const door = createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: impl });
+    expect(await door.run("object:visit.create", { data: { site: "A" } }, { click: KEY })).toMatchObject({ ok: true });
+    expect(await door.run("object:visit.update", { id: "r1", data: { site: "B" } }, { click: KEY, view: "new_visit" }))
+      .toMatchObject({ ok: true });
+    expect(calls.map((c) => c.url)).toEqual([
+      `/api/studio/apps/${PKG}/actions/add?click=${KEY}`,
+      `/api/studio/apps/${PKG}/actions/change?click=${KEY}`,
+    ]);
+    expect(calls[0].body).toEqual({ data: { site: "A" } });
+    // A click write sends no view, so a form view never binds it.
+    const headers = (spy.mock.calls[1][1] as RequestInit).headers as Record<string, string>;
+    expect(headers[VIEW_HEADER]).toBeUndefined();
+  });
+
+  it("sends nothing for a delete, a render, a declared id, a read or a bad key", async () => {
+    const { impl, calls } = fakeFetch(200, {});
+    const door = createRealDoor({ packageId: PKG, actions: [...ACTIONS, { id: "pdf", uses: "object:visit.render" }], fetchImpl: impl });
+    for (const action of ["object:visit.delete", "object:visit.render", "add", "close_visit", "object:visit.list", "tasks.create"]) {
+      expect(await door.run(action, { id: "r1" }, { click: KEY })).toEqual({ ok: false, message: NOT_OPEN_SENTENCE });
+    }
+    for (const bad of ["", "x", KEY.toUpperCase(), `${KEY}&ask=1`]) {
+      expect(await door.run("object:visit.create", {}, { click: bad })).toEqual({ ok: false, message: NOT_OPEN_SENTENCE });
+    }
+    expect(calls).toEqual([]);
+    // A run with no key is the Save of a block, as before: no query.
+    await door.run("object:visit.create", { data: { site: "A" } });
+    expect(calls.map((c) => c.url)).toEqual([`/api/studio/apps/${PKG}/actions/add`]);
+  });
+
+  it("maps the refusals of the door: a repeated key, the cap and the flag", async () => {
+    const repeated = createRealDoor({ packageId: PKG, actions: ACTIONS,
+      fetchImpl: fakeFetch(409, { detail: { code: "click_repeated", message: "x" } }).impl });
+    expect(await repeated.run("object:visit.create", {}, { click: KEY })).toMatchObject({ ok: false });
+    const capped = createRealDoor({ packageId: PKG, actions: ACTIONS,
+      fetchImpl: fakeFetch(429, { detail: { code: "click_capped" } }, { "Retry-After": "7" }).impl });
+    expect((await capped.run("object:visit.create", {}, { click: KEY })).ok).toBe(false);
+    const off = createRealDoor({ packageId: PKG, actions: ACTIONS,
+      fetchImpl: fakeFetch(403, { detail: { code: "approval_required" } }).impl });
+    expect(await off.run("object:visit.create", {}, { click: KEY })).toEqual({ ok: false, message: APPROVAL_SENTENCE });
   });
 });
 
@@ -955,7 +1004,7 @@ describe("STU-D14b-1: the rows keep who and when as record meta", () => {
 //   - drop `ask=1` from the query -> "posts ask=1".
 //   - send the args in a spend -> "a spend posts no body".
 describe("the ask and the spend of a custom screen (STU-L1c D3)", () => {
-  const RID = "0b9f1c2e-6a4d-4e8f-9b1a-2c3d4e5f6a7b";
+  const RID = "11111111-1111-4111-8111-111111111111";
   const ASK_ACTIONS = [
     ...ACTIONS,
     { id: "pdf", uses: "object:visit.render" },
@@ -1190,7 +1239,7 @@ describe("the live preview door (STU-I11b)", () => {
 // STU-CF-R3 (task 5554). A screen of Mira passes a bare row. The server takes {data}, {id, data} and {id} only
 // (`_write_input`). Mutation: send `args` as they are in `run` or in `ask` -> the next two cases turn red.
 describe("STU-CF-R3: the write body that the server takes", () => {
-  const RID = "0b9f1c2e-6a4d-4e8f-9b1a-2c3d4e5f6a7b";
+  const RID = "11111111-1111-4111-8111-111111111111";
   it("run sends a bare row as {data}, {id, ...fields} as {id, data} and a delete as {id}", async () => {
     const { impl, calls } = fakeFetch(200, { record: { id: "a" } });
     const door = createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: impl, codeFirst: true });
@@ -1237,7 +1286,7 @@ describe("STU-FILE Q6: the file methods of the real door (slice 6, task 5774)", 
   // turns red. Drop the `Content-Disposition` check of `file` and "refuses an answer with no
   // Content-Disposition" turns red. Build the upload URL without `uploadPath` and "refuses an object or a
   // field outside its grammar" turns red.
-  const FID = "0b9f1c2e-6a4d-4e8f-9b1a-2c3d4e5f6a7b";
+  const FID = "11111111-1111-4111-8111-111111111111";
   const RID = "7d4c3b2a-1f0e-4d9c-8b7a-6f5e4d3c2b1a";
   const REF = { object: "expense", record: RID, field: "receipt", id: FID };
   function rawFetch(make: () => Response) {

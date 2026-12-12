@@ -2926,6 +2926,17 @@ class FlagRegistry(BaseSettings):
     # `enforcement-flip`. Spec: ai_studio_rows/B6c-3.md.
     studio_run_as_consent_orgs: str = ""
 
+    # STU-L1e (task 6191): STUDIO_SCREEN_CLICK_WRITES_ORGS lists the org ids
+    # where a real click on Save in a custom screen stores a create or an
+    # update at once, with no card. A delete still asks. `*` opens every org.
+    # Empty opens none, and each screen write draws the card of L1c. It also
+    # needs STUDIO_ORGS. Reader:
+    # `gateway.routes.studio.flags.screen_click_writes_allowed`, for the shell
+    # fact `studio_screen_click_writes` and for the `click` key of the action
+    # door. A SIGHUP reload applies a change (docs/flag_reload.md). A flip in
+    # production is the gate `enforcement-flip`. Spec: ai_studio_rows/L1.md L1e.
+    studio_screen_click_writes_orgs: str = ""
+
     # STU-C5a: STUDIO_SEARCH_ORGS lists the org ids where company search reads
     # the objects that an app names in `shell.search`, for the packages that the
     # member owns or has installed. `*` opens every org. Empty opens none, and

@@ -286,6 +286,23 @@ POST
     }
   });
 
+  // STU-L1e (task 6191). A click write of a screen is a member's own Save: the query holds `click=<uuid>` and
+  // no `ask` or `request_id`, so the proxy signs the proof and forwards the key. The case fails if
+  // `askedCall` counts `click`.
+  it("signs a POST whose query holds a click key, and forwards the key (STU-L1e)", async () => {
+    const key = "11111111-1111-4111-8111-111111111111";
+    await POST(req(`http://x/api/studio/a?click=${key}`, { method: "POST", body: "{}", headers: SAME_ORIGIN }),
+      ctx(["apps", APP, "actions", "add"]));
+    expect(seen).toHaveLength(1);
+    expect(Object.keys(seen[0].init.headers as Record<string, string>)).toContain("X-Studio-Direct");
+    expect(seen[0].url).toBe(`http://gw.test/studio/apps/${APP}/actions/add?click=${key}`);
+    seen.length = 0;
+    // A click key beside an ask is still an asked call: no proof.
+    await POST(req(`http://x/api/studio/a?click=${key}&ask=1`, { method: "POST", body: "{}", headers: SAME_ORIGIN }),
+      ctx(["apps", APP, "actions", "add"]));
+    expect(Object.keys(seen[0].init.headers as Record<string, string>)).not.toContain("X-Studio-Direct");
+  });
+
   it("forwards Retry-After on a 503", async () => {
     reply = () =>
       new Response(JSON.stringify({ detail: { code: "store_busy" } }), {
