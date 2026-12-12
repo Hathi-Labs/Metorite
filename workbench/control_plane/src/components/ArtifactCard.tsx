@@ -218,7 +218,7 @@ export default function ArtifactCard({
   // ── Image artifact: render inline thumbnail ─────────────────────────────
   if (image && !imgError) {
     return (
-      <div className="mt-3 rounded-lg overflow-hidden border border-border bg-card/40 group/card">
+      <div className="mt-3 rounded-lg overflow-hidden border border-border bg-card/40 group group/card">
         {/* Image. A click or a tap opens the viewer, where the picture zooms (task 6230). */}
         <div className="relative">
           <button
@@ -238,8 +238,10 @@ export default function ArtifactCard({
               onError={() => setImgError(true)}
             />
           </button>
-          {/* The actions show on hover and on focus, and always on a screen that cannot hover. */}
-          <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-center justify-end gap-2 p-2 opacity-0 transition-opacity group-hover/card:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100">
+          {/* The actions show on hover and on keyboard focus (`reveal-on-hover`,
+              which works on a touch-capable display too). On a phone the
+              picture itself is the open button, so the viewer is one tap away. */}
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-center justify-end gap-2 p-2 reveal-on-hover transition-opacity">
             <Button
               variant="secondary"
               size="sm"

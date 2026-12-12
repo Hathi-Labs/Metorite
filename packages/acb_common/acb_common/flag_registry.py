@@ -2327,6 +2327,19 @@ class FlagRegistry(BaseSettings):
     # section 19.4. Fence: tests/unit/test_member_action_writer.py.
     member_actions_orgs: str = ""
 
+    # ── The usage report of Organisation (ORG-USAGE, D273) ──────────────────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. Off, `GET /admin/usage/members` answers 404 and the Usage
+    # tab does not draw. On, a holder of `admin:audit:read` reads the counts of
+    # each member. Only the owner flips it: it shows the usage of real people
+    # to their admins, and the DPDP notice binds the flip (launch_surface.md
+    # §12.9, Q-USAGE-2). The one reader is
+    # `gateway.routes.admin._common.member_usage_allowed`. A SIGHUP reload
+    # applies a change. Spec: launch_surface.md §12.7. Fence:
+    # tests/unit/test_org_usage_r8.py.
+    member_usage_orgs: str = ""
+
     # ── Member code runs on the box (WS-STU STU-Q15a) ──────────────────────
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,
@@ -2641,6 +2654,16 @@ class FlagRegistry(BaseSettings):
     # SELF_SERVE_SIGNUP_ENABLED is on. Its one reader is
     # `acb_auth.sandbox_capabilities.door_orgs`. A flip is `enforcement-flip`.
     sandbox_door_orgs: str = ""
+
+    # SBX-MULTI (agent_sandbox.md §0e, D227 item 6): on the remote
+    # backend, a start of a listed org removes the IDLE containers of another
+    # listed org that hold the box, then starts. Both orgs must be listed. A
+    # `*_orgs` list ("" off, "*" all, else org ids), so SIGHUP reloads it
+    # (docs/flag_reload.md). Its one reader is
+    # `orchestrator.sandbox_broker.idle_evict_enabled`. A flip on production
+    # is the gate `enforcement-flip`. Fence SBX-F21:
+    # tests/unit/test_sandbox_remote_backend.py.
+    sandbox_idle_evict_orgs: str = ""
 
     # ── Seamless tools of the one assistant (STL-1, task 4679, D244) ────────
     #
@@ -3452,6 +3475,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     integrations_catalog_orgs
     mcp_mail_precedence_orgs
     mcp_oauth_own_client_orgs
+    member_usage_orgs
     module_run_orgs
     my_day_decide_orgs
     outlook_all_mail_webhook_orgs

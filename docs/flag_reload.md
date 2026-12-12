@@ -1746,6 +1746,19 @@ after 180 days. The profile must also be on for the org:
 `ASSISTANT_PROFILE_ENABLED` on, and `ASSISTANT_PROFILE_ORGS` empty or with the
 org in it. Without the profile, the member cannot see or turn off `learning`.
 
+`MEMBER_USAGE_ORGS` turns on the usage report of Organisation for each listed
+org (`launch_surface.md` §12, ORG-USAGE, D273). A holder of `admin:audit:read`
+then sees the Usage tab, with the counts of each member for the last 7 days.
+The report shows no message text and no title. `*` lists every org, and the
+default is empty. Empty: `GET /admin/usage/members` answers 404, and the tab
+does not draw.
+
+Its one reader is `gateway.routes.admin._common.member_usage_allowed`, on the
+org of the session. A reload applies a change. Only the owner flips it, by
+gate `enforcement-flip`. Before the flip for a customer org, the org gives each
+member the notice, and a person measures the read on production
+(`launch_surface.md` §12.8, item (o), and §12.9, Q-USAGE-2).
+
 `MY_DAY_LEARN_ORGS` lets the My Day feed of each listed org learn from the
 member (`proactive_loop.md` §7.2, LOOP-4a). The feed reads the kind mutes of
 the member, and it adds the affinity of each kind to the score. A needs card
@@ -1901,6 +1914,18 @@ SBX-2). Empty, each request with a capability gets 401 before any read. `*`
 lists every org, and it is allowed only while self-serve signup is off. Its
 one reader is `acb_auth.sandbox_capabilities.door_orgs`. A reload applies a
 change. The flip stays OWNER-GATE (`enforcement-flip`).
+
+`SANDBOX_IDLE_EVICT_ORGS` frees the remote sandbox box for a second org
+(`agent_sandbox.md` §0e). When only IDLE containers of org A hold
+the box, a start of org B removes them, proves the box clean, and then
+starts. The flag must name A and B both.
+
+`*` lists every org, and the
+default is empty. Empty means a start of B refuses as before. Its one reader
+is `orchestrator.sandbox_broker.idle_evict_enabled`, and it reads the value
+on each start. A reload applies a change to the gateway. Where the broker
+runs as its own unit (BH-3), restart that unit, because its reload is not
+proven. The flip stays OWNER-GATE (`enforcement-flip`).
 
 `SEAMLESS_TOOLS_ORGS` lets the chat of each listed org load tool packs with
 no count of packs and a guard of 128 tools (STL-1). It acts only where `TOOL_PACKS`
