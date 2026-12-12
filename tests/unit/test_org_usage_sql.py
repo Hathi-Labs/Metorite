@@ -233,3 +233,10 @@ class TestTheConsoleClientWindow:
                 "usage_activity", actor_email="a@x.test", scope="org",
                 window=(date(2026, 12, 7), date(2026, 12, 13))))
         assert sent == []
+
+
+def test_the_r8_half_is_named_in_the_ci_skip_guard() -> None:
+    """A skip of the R8 half is not a pass, so the guard must name it."""
+    from tests.unit import _r8_lists as r8_lists
+
+    assert "tests/unit/test_org_usage_r8.py" in r8_lists.must_run()
