@@ -581,9 +581,9 @@ change_log.gated(AREA, flags.targets_allowed)
 async def _undo_target(db: Any, user: Any, logged: Logged) -> None:
     """A set target goes, a change goes back, and a cleared target comes back
     with its id. A target that changed again since is 409 ``changed_since``, and
-    so is a cleared target whose key a newer target holds now. A Mirror CRM
-    gets 409, as the write does, through either Undo route."""
-    await refuse_in_mirror_mode(db, "mirror_mode_targets", _mirror_text())
+    so is a cleared target whose key a newer target holds now. A row of a
+    Native CRM that is in Mirror mode now never reaches here: ``undo_change``
+    refuses it first with 409 ``mode_changed``."""
     await _lock(db)
     target_id = str(logged.entity_id or "")
     found = await _by_id(db, target_id)

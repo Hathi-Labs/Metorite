@@ -787,7 +787,8 @@ async def test_r8_with_the_flag_off_each_answer_is_the_one_of_main(ns, monkeypat
 
 
 async def test_r8_a_mirror_crm_gets_409_and_no_target(ns) -> None:
-    """Mutation: an Undo of a target that runs in Mirror mode."""
+    """The one Undo refuses a row of a Native CRM that is in Mirror mode now
+    (``mode_changed``), through either route."""
     org = ns.org_a
     made = (await _set(ns, org, 1000))["change_id"]
     _run(ns, "UPDATE crm_settings SET mode = 'mirror' WHERE organization_id = CAST(:o AS uuid)",
@@ -798,7 +799,7 @@ async def test_r8_a_mirror_crm_gets_409_and_no_target(ns) -> None:
         assert got["detail"]["code"] == "mirror_mode_targets"
     for path in (f"/crm/change-history/{made}/undo", f"{PATH}/{made}/undo"):
         got = await _ok(ns, _admin(org), "POST", path, {}, 409)
-        assert got["detail"]["code"] == "mirror_mode_targets"
+        assert got["detail"]["code"] == "mode_changed", got
     assert _scalar(ns, "SELECT count(*) FROM crm_targets WHERE organization_id = "
                        "CAST(:o AS uuid)", o=org) == 1
     assert "targets" not in await _ok(ns, _admin(org), "GET", "/crm/mode")
