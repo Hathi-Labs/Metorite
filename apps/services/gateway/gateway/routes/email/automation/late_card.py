@@ -12,6 +12,19 @@ answer or a new-mail answer that no run took. It acts on the OLD card, with no
 model, through the one act of the card (``new_mail_card.act_new_mail``,
 ``reply_card.act_reply_card``). There is no second send path.
 
+Task 6226 (owner answer cc21dfca, 2026-12-12): the PLAIN card of a new mail
+too. ``send_email`` records the card's exact mail before the card
+(``new_mail_card.plain_mail_card``). A bare ``APPROVE`` on that parked card
+turns into the record's own new-mail answer (:func:`_plain_mail_answer`), and
+each step below runs as for a new-mail card. The act sends the record whole,
+or nothing (``act_new_mail(plain=True)``). A REJECT, and an ``APPROVE`` of a
+card with no such record, keep the old path. Dark behind
+``CHAT_LATE_PLAIN_SEND_ORGS``: off, a bare ``APPROVE`` reads nothing here.
+Two fences stop a late send of a mail that went another way. The member's
+sent-mail mark (:func:`_refuse_sent_mail`, then :func:`_take_mail` after the
+claim), and each newer approved card of the chat
+(:func:`_refuse_live_plain`), unless it provably sent another mail.
+
 **Exactly once.** The steps run in this order, and each claim is one atomic
 statement, never a read and then a write:
 
@@ -84,13 +97,22 @@ WORDS = {
     EXPIRED: "This card expired, so nothing was sent. Ask the assistant to draft it again.",
     UNKNOWN: "The mail server did not confirm the send. Check Sent before you draft it again.",
     ANSWERED: "Someone already answered this card. Check Sent before you ask again.",
-    NEWER_SENT: "A newer card already sent this mail at {at}. It was not sent again.",
-    NEWER_ANSWERED: ("A newer card of this mail was already answered, so nothing was sent. "
-                     "Check Sent before you ask again."),
+    # Task 6226 (review of a2d71d65, P3): the words claim only what the
+    # evidence shows. A mark or a newer answer records an attempt or a
+    # schedule, not a delivered mail.
+    NEWER_SENT: ("You already sent or scheduled this mail from another card or from "
+                 "Email, so nothing was sent. Check Sent."),
+    NEWER_ANSWERED: ("You approved a newer card, so this card closed and nothing was sent. "
+                     "Check Sent before you send again."),
 }
 #: The words when the sending mark cannot be written. Nothing was sent.
 NOT_RECORDED = ("This card could not be recorded, so nothing was sent. "
                 "Ask the assistant to draft it again.")
+#: The words when another card of the same mail holds the late claim (review
+#: of 8967bc7b, P3). That card can still fail before its send, so the words
+#: claim no send. The browser draws them in its ``not_sent`` line.
+TAKE_LOST = ("Another card of this mail took the send first, so this card sent nothing. "
+             "Check Sent in a few minutes.")
 #: The 503 when the card cannot be checked before any claim. The card stays.
 UNCHECKED = "The card could not be checked, so nothing was sent. Try again."
 
@@ -316,6 +338,141 @@ async def _refuse_newer(org: str, me: str, row: dict[str, Any], kind: str,
             raise refusal(NEWER_SENT, at=str(other.get("answered_at") or ""))
 
 
+def _same_digests(mine: tuple[str, str, frozenset[str]], mark: dict[str, Any]) -> bool:
+    """True when the live mark *mark* names the mail *mine*: the same subject
+    and a shared person of To and Cc (:func:`_same_mail`, as digests)."""
+    from gateway.routes.email.automation.new_mail_card import mail_digests
+
+    have = mail_digests(mine[1], list(mine[2]))
+    return (have["subject"] == mark.get("subject")
+            and bool(set(have["people"]) & {str(p) for p in mark.get("people") or []}))
+
+
+def _other_mail(mine: tuple[str, str, frozenset[str]] | None, said: str,
+                mark: dict[str, Any] | None) -> bool:
+    """True only when a newer approved card provably sent ANOTHER mail than
+    *mine*: its live mark names another mail, or its form answer parses as
+    a reply (a reply answers an email) or as a new mail with another subject
+    or no shared person. Everything else may be the same mail."""
+    from acb_skills.reply_card import parse_reply_answer
+
+    if mine is None:
+        return False
+    if mark is not None:
+        return not _same_digests(mine, mark)
+    theirs = _mail_key("new", said)
+    if theirs is not None:
+        return not _same_mail(mine, theirs)
+    reply = parse_reply_answer(said)
+    return reply is not None and reply.action == "send"
+
+
+async def _refuse_live_plain(org: str, me: str, row: dict[str, Any], answer: str,
+                             user: UserContext) -> None:
+    """The second fence of a late plain act (task 6226, reviews of 41961414).
+
+    Each card of the chat that the member approved after this card was asked
+    may have sent this mail: a newer plain card ("Send this email?"), a draft
+    ("Send this draft?", "Send this draft at ...?"), the held rows card
+    ("Send this mail?"), or any other. Its row holds a bare ``APPROVE`` or an
+    ``APPROVE <payload>``, and no title list can name each send card. So each
+    such row refuses this card, unless its live mark (``card_sent.read_live``)
+    or its parsed form answer proves another mail (:func:`_other_mail`).
+
+    The row cannot name the tool that drew its card (the one assistant runs
+    each tool), so a newer approved card of another app refuses too: it fails
+    closed. The refusal closes the row of this card. A fault is a 503, and
+    the row stays parked. The first fence is :func:`_refuse_sent_mail`."""
+    from orchestrator import pending_ask
+
+    rid = str(row.get("request_id") or "")
+    try:
+        rows = await asyncio.wait_for(asyncio.to_thread(
+            pending_ask.approvals_since, org, thread_id=str(row.get("thread_id") or ""),
+            member=me, since=str(row.get("asked_at") or ""), request_id=rid), 3.0)
+        marks = [await card_sent.read_live(user, str(o.get("request_id") or "")) for o in rows]
+    except Exception as exc:  # the class only
+        _log.warning("email.card_late_refused", reason="live_unread",
+                     error=type(exc).__name__)
+        raise HTTPException(status_code=503, detail=UNCHECKED) from None
+    mine = _mail_key("new", answer)
+    full = len(rows) >= pending_ask.APPROVALS_MAX
+    for other, mark in zip(rows, marks, strict=True):
+        if not full and _other_mail(mine, str(other.get("answer") or ""), mark):
+            continue
+        _log.info("email.card_late_refused", reason="newer_live" if mark else "newer_unknown")
+        await _close_spent(org, me, rid)
+        raise refusal(NEWER_ANSWERED)
+
+
+def _mail_parts(answer: str) -> tuple[str, list[str]]:
+    """The subject and each person (To, Cc and Bcc) of a new-mail answer."""
+    from acb_skills.reply_card import parse_new_mail_answer
+
+    mail = parse_new_mail_answer(answer)
+    if mail is None:  # the record's own answer always parses: a defect
+        raise ValueError("not a new mail")
+    return mail.subject, [*mail.to, *mail.cc, *mail.bcc]
+
+
+async def _refuse_sent_mail(org: str, me: str, row: dict[str, Any], answer: str) -> None:
+    """The first fence of a late plain act (task 6226, reviews of 41961414):
+    the member's sent-mail mark (``transport.sent_mark``).
+
+    Each outbound send of the email app writes the mark before its provider
+    call: a live card, a draft, a schedule, the held rows card, a forward, in
+    any chat. A mark of this subject and of one of this mail's people, at or
+    after the time this card was asked, refuses with ``NEWER_SENT`` and closes
+    the row. A fault is a 503, and the row stays parked. Read-only."""
+    from gateway.routes.email.transport import sent_mark
+
+    rid = str(row.get("request_id") or "")
+    try:
+        subject, people = _mail_parts(answer)
+        sent = await sent_mark.sent_since(org, me, subject=subject, people=people,
+                                          since=str(row.get("asked_at") or ""))
+    except Exception as exc:  # the class only
+        _log.warning("email.card_late_refused", reason="sent_unread",
+                     error=type(exc).__name__)
+        raise HTTPException(status_code=503, detail=UNCHECKED) from None
+    if sent:
+        _log.info("email.card_late_refused", reason="sent_mark")
+        await _close_spent(org, me, rid)
+        raise refusal(NEWER_SENT)
+
+
+async def _take_mail(org: str, me: str, row: dict[str, Any], answer: str,
+                     user: UserContext, request_id: str, *, plain: bool) -> None:
+    """After THE claim and the ``sending`` mark of a late plain act: read the
+    sent-mail mark again, then take the one late send of this mail
+    (``sent_mark.claim_late``, ``SET NX``). A mark, a lost claim and a fault
+    each settle ``not_sent`` and refuse, so the act never runs. The row has
+    left the waiting states at the claim, so no fault can leave it parked.
+    The act itself sends through ``POST /email/send``, which writes the mark
+    of its own send. A card that is not plain does nothing here."""
+    from gateway.routes.email.transport import sent_mark
+
+    if not plain:
+        return
+
+    try:
+        subject, people = _mail_parts(answer)
+        sent = await sent_mark.sent_since(org, me, subject=subject, people=people,
+                                          since=str(row.get("asked_at") or ""))
+        took = not sent and await sent_mark.claim_late(
+            org, me, subject=subject, people=people, card_id=request_id,
+            since=str(row.get("asked_at") or ""))
+    except Exception as exc:  # the class only
+        _log.warning("email.card_late_refused", reason="take_failed",
+                     error=type(exc).__name__)
+        await card_sent.settle(user, request_id, card_sent.NOT_SENT)
+        raise refusal(NOT_SENT, UNCHECKED) from None
+    if not took:
+        _log.info("email.card_late_refused", reason="sent_mark" if sent else "take_lost")
+        await card_sent.settle(user, request_id, card_sent.NOT_SENT)
+        raise refusal(NEWER_SENT) if sent else refusal(NOT_SENT, TAKE_LOST)
+
+
 async def _close_spent(org: str, me: str, request_id: str) -> None:
     """Close the row of a card that a newer card made spent. My Day then drops
     it, and a reload draws no Send. A fault only logs: the refusal stands,
@@ -376,12 +533,14 @@ def _is_expired(kind: str, exc: HTTPException) -> bool:
 
 async def _act(kind: str, card_id: str, answer: str, thread_id: str,
                background: BackgroundTasks, user: UserContext,
-               progress: dict[str, bool]) -> dict[str, Any]:
-    """The one act of the card, with the record strict."""
+               progress: dict[str, bool], *, plain: bool = False) -> dict[str, Any]:
+    """The one act of the card, with the record strict. A plain card (task
+    6226) takes the act of a new-mail card, with its record's own answer."""
     if kind == "new":
         from gateway.routes.email.automation.new_mail_card import act_new_mail
 
-        return await act_new_mail(card_id, answer, background, user, progress=progress)
+        return await act_new_mail(card_id, answer, background, user, progress=progress,
+                                  plain=plain)
     from acb_skills.reply_card import parse_reply_answer
     from gateway.routes.email.automation.reply_card import (
         ReplyCardActRequest,
@@ -397,7 +556,8 @@ async def _act(kind: str, card_id: str, answer: str, thread_id: str,
 
 
 async def _checked_row(org: str, me: str, request_id: str, thread_id: str, kind: str,
-                       answer: str, user: UserContext) -> dict[str, Any] | None:
+                       answer: str, user: UserContext, *, plain: bool = False
+                       ) -> dict[str, Any] | None:
     """The waiting row of the card when a late act may claim it, or None for
     the old path. Each check reads, and none claims. A refusal raises."""
     # A mark says that an earlier press acted on this card.
@@ -419,7 +579,54 @@ async def _checked_row(org: str, me: str, request_id: str, thread_id: str, kind:
     # The checks of the answer (review P1-b and P1-a).
     _refuse_lookalike(kind, answer)
     await _refuse_newer(org, me, row, kind, answer)
+    if plain:
+        await _refuse_sent_mail(org, me, row, answer)
+        await _refuse_live_plain(org, me, row, answer, user)
     return row
+
+
+#: The answer of a plain card's Approve (``ask_tools.request_confirmation``).
+#: The browser sends exactly this word.
+APPROVE = "APPROVE"
+
+
+def _plain_send_on(user: UserContext) -> bool:
+    """``CHAT_LATE_PLAIN_SEND_ORGS`` names the session's org (task 6226). Off,
+    a bare APPROVE takes the old path with no read at all."""
+    from gateway.routes.email.automation.new_mail_card import plain_send_on
+
+    return plain_send_on(user)
+
+
+async def _plain_mail_answer(user: UserContext, request_id: str, thread_id: str
+                             ) -> str | None:
+    """The answer of a late ``APPROVE`` on the plain card of a new mail (task
+    6226), or None for the old path.
+
+    The plain card of ``send_email`` records its exact mail under its card id
+    (``new_mail_card.plain_mail_card``). Only that record turns a bare
+    ``APPROVE`` into a late Send. Read-only, and it spends nothing:
+
+    1. A mark of an earlier press refuses, as for each email card. The record
+       of a card that sent is gone, so the mark must come first.
+    2. The record must name the session's member and the request's thread
+       (``new_mail_card.peek_plain``). Its answer sends each recorded person,
+       with the recorded subject and text (``new_mail_card.plain_answer``).
+
+    A bare ``APPROVE`` of each other plain card reaches here too, so a fault
+    of Redis takes the old path. That path sends nothing."""
+    from gateway.routes.email.automation.new_mail_card import peek_plain, plain_answer
+
+    try:
+        mark = await card_sent.read(user, request_id)
+        rec = None if mark is not None else await peek_plain(user, request_id, thread_id)
+    except Exception as exc:  # the class only
+        _log.warning("email.card_late_plain_unread", error=type(exc).__name__)
+        return None
+    if mark is not None:
+        _log.info("email.card_late_refused", reason="marked", state=mark.get("state", ""))
+        raise _from_mark(mark)
+    return plain_answer(rec) if rec is not None else None
 
 
 async def act_parked_card(
@@ -441,10 +648,19 @@ async def act_parked_card(
     if not org or not me or not thread_id or not request_id:
         return None
     kind = card_kind(answer, org)
+    # Task 6226: a bare APPROVE on the plain card of a new mail sends the
+    # card's recorded mail. The answer of the claim and of the act is the
+    # record's own, so each check below reads the recorded mail.
+    plain = False
+    if kind is None and answer.strip() == APPROVE and _plain_send_on(user):
+        recorded = await _plain_mail_answer(user, request_id, thread_id)
+        if recorded is not None:
+            kind, answer, plain = "new", recorded, True
     if kind is None:
         return None
     # 1. The read-only checks. None takes the old path.
-    if await _checked_row(org, me, request_id, thread_id, kind, answer, user) is None:
+    row = await _checked_row(org, me, request_id, thread_id, kind, answer, user, plain=plain)
+    if row is None:
         return None
     # 2. THE claim: one statement moves the row once.
     try:
@@ -476,10 +692,13 @@ async def act_parked_card(
     await feed_cache.bump_member_safe(org, me)
     if not claimed:
         raise refusal(NOT_SENT, NOT_RECORDED)
+    # Task 6226: the sent-mail mark again, then the one late send of the mail.
+    await _take_mail(org, me, row, answer, user, request_id, plain=plain)
     # 4. The one act of the card, which takes the record once.
     progress = {"sending": False}
     try:
-        out = await _act(kind, request_id, answer, thread_id, background, user, progress)
+        out = await _act(kind, request_id, answer, thread_id, background, user, progress,
+                         plain=plain)
     except HTTPException as exc:
         if progress["sending"] and exc.status_code >= 500:
             await card_sent.settle(user, request_id, card_sent.UNKNOWN)

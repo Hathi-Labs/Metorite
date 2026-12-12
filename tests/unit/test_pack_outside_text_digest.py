@@ -118,6 +118,13 @@ OWNER_FILES: dict[str, str] = {
 #: people that the mail server refused (``_refused_people_text``). Those are
 #: addresses of the send itself, which the member ticked on the card. Neither
 #: holds a word of a mail, so the entry stays ``("reply_to_email_id",)``.
+#: Task 6226 (2026-12-12) gave ``send_email`` three helpers around its plain
+#: card. ``_record_plain_card`` gives a card id and a thread, or None, and only
+#: the card takes it. ``_card_shows_mail`` gives a bool. ``_spend_plain_card``
+#: gives nothing. None of them puts a word into the answer, so the entry stays
+#: ``("reply_to_email_id",)``. Review of 8967bc7b gave the record and the spend
+#: a time limit (``_PLAIN_CARD_TIMEOUT_S``). A timeout gives None or nothing,
+#: as a fault does, so the entry stays as it was.
 DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
     (3, 12): {
         (EA, "apply_settings_to_mailboxes"):
@@ -145,7 +152,7 @@ DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
         (EA, "save_knowledge"):
             "be9778e336cecef196d3c4648b09c2f42c0177a9a06bdeb253c5d1821bff1c02",
         (EA, "send_email"):
-            "0be5989899da3e11c4e5a379036f3b72a2ffb2c9c0d28656b02f92fe80dddb11",
+            "6920a665caefa8a64851cb5f913579097f83c0519ffe26169fdf4a4706dd5b46",
         (EA, "sync_account"):
             "864ea0920e3fcf9a78c6ff43db1ba65e42ffafb6ef92f91062e5a0d77ff97f3a",
         (EA, "update_account"):
@@ -179,7 +186,7 @@ DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
         (EA, "save_knowledge"):
             "ca686a6d9a4f8cd6fc488c21b6280368f0503676b75fc2316eaa82d3ebafb9ec",
         (EA, "send_email"):
-            "a9c690db83b77223b78d1de8ccbb2ed96b3865b1bf805ca85d4b8891bb832fb8",
+            "0b20e7c8def2c22b3268f71f6eb6212024c9869155cd183c6c5da782ce1b274d",
         (EA, "sync_account"):
             "6b310a35e719f8d4a1ff976eb94a71e8390f613af0ff9320a5829f12e96be36b",
         (EA, "update_account"):

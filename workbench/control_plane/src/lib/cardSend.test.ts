@@ -116,10 +116,10 @@ describe("the line of an email card", () => {
   it("reads the 409 of a newer card that sent the mail or answered it", () => {
     const sent = cardActOf(REFUSED("newer_sent", { at: AT }));
     expect(sent).toMatchObject({ outcome: "newer_sent", at: AT });
-    expect(cardActText(sent!, LABEL)).toBe(`Not sent · ${LABEL}. A newer card already sent this mail at ${hhmm(AT)}. Check Sent.`);
+    expect(cardActText(sent!, LABEL)).toBe(`Not sent · ${LABEL}. You already sent or scheduled this mail from another card or from Email. Check Sent.`);
     const twin = cardActOf(REFUSED("newer_answered"));
     expect(twin?.outcome).toBe("newer_answered");
-    expect(cardActText(twin!, LABEL)).toBe(`Not sent · ${LABEL}. A newer card of this mail was already answered. Check Sent before you ask again.`);
+    expect(cardActText(twin!, LABEL)).toBe(`Not sent · ${LABEL}. You approved a newer card, so this card closed. Check Sent before you send again.`);
     expect(respondFailure(409, REFUSED("newer_sent", { at: AT }))).toBe("answered");
     const line = confirmationReducer(pressed(), settleAnswer(card, "answered", "x", sent!));
     expect(line.receipts[0].kind).toBe("refused");

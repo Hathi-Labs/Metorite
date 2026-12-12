@@ -24,10 +24,21 @@ new addresses. Fence: ``tests/unit/test_email_new_mail_card.py``.
 through ``POST /email/new-card/revise`` (``redraft.py``). The record keeps the
 chat thread and the draft number, and only the gateway links a new card to
 the old one (``redraft.link_fields``).
+
+Task 6226 (§18.9.2): the PLAIN card of a new mail ("Send this email?", the
+card of ``send_email`` while ``EMAIL_EDIT_CARD_ORGS`` leaves the org out)
+records its mail too, through ``POST /email/new-card/plain``, in the SAME
+namespace, with ``plain: true``. The live Approve keeps the tool's own send,
+and the tool then spends the record (``DELETE /email/new-card/plain/{id}``).
+Only a card that parked keeps it. A late ``APPROVE`` of that card sends
+exactly the record through :func:`act_new_mail`, the one act
+(``late_card.act_parked_card``). Dark behind ``CHAT_LATE_PLAIN_SEND_ORGS``.
 """
 from __future__ import annotations
 
+import asyncio
 import base64
+from collections.abc import Awaitable
 from typing import Any
 
 from acb_auth import UserContext, get_current_user
@@ -36,7 +47,7 @@ from acb_skills.reply_card import (
     MAX_REPLY_BODY,
     MAX_REPLY_RECIPIENTS,
 )
-from fastapi import BackgroundTasks, Depends, HTTPException
+from fastapi import BackgroundTasks, Depends, HTTPException, Query
 from gateway.routes.email.automation.held_card import (
     _clean_subject,
     _org_of,
@@ -48,7 +59,7 @@ from gateway.routes.email.automation.held_card import (
 from gateway.routes.email.automation.identity import resolve_self
 from gateway.routes.email.automation.reply_card import ticked_subset
 from gateway.routes.email.core import _log, _tenant_session, router
-from gateway.routes.email.transport.send import ArtifactAttachment
+from gateway.routes.email.transport.send import ArtifactAttachment, MetoriteFileRef
 from pydantic import BaseModel, ConfigDict, Field
 
 #: The Redis namespace of a new-mail card (``cc:<org>:new-mail-card:<id>``).
@@ -249,6 +260,230 @@ async def new_mail_card(
             **({"ticked": start, "unticked": unticked} if unticked else {})}
 
 
+# ── The plain card of a new mail (task 6226, §18.9.2) ────────────────────────
+
+
+class PlainMailCardRequest(BaseModel):
+    """The exact mail of a plain "Send this email?" card, as the tool sends it
+    after a live Approve. ``extra="forbid"``: any other field is a 422.
+
+    The text and the subject are the bytes that the card showed and that the
+    live send sends. A Metorite file comes with the digest that the card
+    named, and the send checks it again. A workspace file has no digest, so
+    a card with one records nothing (review P3, task 6226): the request has
+    no field for it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    account_id: str = Field(min_length=1, max_length=64)
+    to: list[str] = Field(default_factory=list, max_length=MAX_REPLY_RECIPIENTS)
+    cc: list[str] = Field(default_factory=list, max_length=MAX_REPLY_RECIPIENTS)
+    bcc: list[str] = Field(default_factory=list, max_length=MAX_REPLY_RECIPIENTS)
+    subject: str = Field(default="", max_length=200)
+    body: str = Field(default="", max_length=MAX_REPLY_BODY)
+    metorite_files: list[MetoriteFileRef] = Field(default_factory=list,
+                                                   max_length=MAX_CARD_FILES)
+    #: The run's own chat thread (``_run_thread``), never a value of the model.
+    #: A late press counts only in this thread (``peek_record``).
+    card_thread_id: str = Field(min_length=1, max_length=200)
+
+
+#: The answer of the plain record route while the late Send is off for the
+#: org, or ``CHAT_DURABLE_ASKS`` is off.
+PLAIN_OFF = "Not found"
+#: The 422 of a text or a subject that a send would not carry as the card
+#: showed it. The tool then draws the card with no record, as before.
+PLAIN_NOT_EXACT = "The card cannot record this email exactly, so it keeps no late Send."
+
+
+def plain_send_on(user: UserContext) -> bool:
+    """True when a late Approve of a plain card may send, for the session's
+    org: ``CHAT_LATE_PLAIN_SEND_ORGS`` names it (``reply_card.late_plain_send_on``)
+    and ``CHAT_DURABLE_ASKS`` is on. The org comes from the session (R5).
+    It needs no ``EMAIL_EDIT_CARD_ORGS``: the plain card is the card of an
+    org off that list."""
+    from acb_skills.reply_card import late_plain_send_on
+    from orchestrator import pending_ask
+
+    org = str(getattr(user, "organization_id", None) or "")
+    return bool(org) and late_plain_send_on(org) and pending_ask.durable_asks_enabled()
+
+
+def plain_body(body: str) -> str:
+    """The text of a plain card as it leaves: the exact bytes, or a 422.
+
+    A text with a character that hides data or changes what a reader sees is
+    refused (``reply_card.reply_body_refusal``, the check of
+    :func:`checked_text`). It is never cleaned: the live send of the plain
+    card carries the text as the tool wrote it, so the late send does too."""
+    from acb_skills.reply_card import reply_body_refusal
+
+    refusal = reply_body_refusal(body or "")
+    if refusal:
+        raise HTTPException(status_code=422, detail=refusal)
+    if not str(body or "").strip():
+        raise HTTPException(status_code=422, detail=NO_TEXT)
+    return str(body)
+
+
+@router.post("/new-card/plain")
+async def plain_mail_card(
+    req: PlainMailCardRequest,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Record the exact mail of a plain card of a new mail. Nothing is sent.
+
+    The answer is ``{"card_id"}``. The tool passes it to
+    ``request_confirmation(request_id=...)``, so the card's ask row and this
+    record share one key. The org and the member come from the session (R5,
+    R11). The mailbox must be the member's to send from. A bad address, a
+    subject that is not sent as it is, and a text with hidden characters are
+    each a 422, and the tool then draws the card with no record, as before."""
+    from gateway.routes.email.core import _assert_account_owner
+
+    if not plain_send_on(user):
+        raise HTTPException(status_code=404, detail=PLAIN_OFF)
+    owner = _owner(user)
+    lists = _people(req)
+    body = plain_body(req.body)
+    if _clean_subject(req.subject) != req.subject:
+        raise HTTPException(status_code=422, detail=PLAIN_NOT_EXACT)
+    async with _tenant_session() as db:
+        await _assert_account_owner(db, req.account_id, owner, level="send")
+    record = {
+        "v": 1, "owner": owner.lower(), "kind": "new-mail", "plain": True,
+        "account_id": req.account_id,
+        "to": lists["to"], "cc": lists["cc"], "bcc": lists["bcc"],
+        "subject": req.subject, "body": body, "artifacts": [],
+        "metorite": [{"ref": f.ref, "digest": f.digest} for f in req.metorite_files],
+        "thread": req.card_thread_id.strip(),
+    }
+    from gateway.routes.email.automation.card_sent import card_record_ttl_s
+
+    card_id = await write_record(user, record, namespace=RECORD_NAMESPACE,
+                                 ttl_s=card_record_ttl_s())
+    _log.info("email.plain_mail_card_recorded",
+              people=sum(len(v) for v in lists.values()), files=len(req.metorite_files))
+    return {"card_id": card_id}
+
+
+@router.delete("/new-card/plain/{card_id}")
+async def spend_plain_mail_card(
+    card_id: str,
+    card_thread_id: str = Query(min_length=1, max_length=200),
+    approved: bool = False,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Spend the record of a plain card that its run answered (task 6226).
+
+    The tool calls it after its card returns: an Approve, a decline, a close.
+    So only a card that parked keeps its record, and no later press can send
+    a mail that the live Approve sent.
+
+    Review P2: it reads the record first (``peek_plain``), and spends it only
+    when the record is a PLAIN record of the session's member in
+    *card_thread_id*. The record of another member, and a §18.10 form record,
+    stay as they are.
+
+    *approved*: the run took APPROVE. Then the mail key of the record goes
+    into the live mark of the card (``card_sent.note_live``) BEFORE the spend,
+    so the late act of an older card of the same mail refuses (review P1).
+    The record is the mail that the live card shows and sends.
+
+    Review of 8967bc7b, P2: the tool waits for this route before its live
+    send. So each Redis step waits :data:`sent_mark.NOTE_TIMEOUT_S` at most,
+    and a slow step answers ``spent: False``. The live mark comes before the
+    take, so a slow take keeps it. The record can stay, but the ask row no
+    longer waits, so no late press can claim the card."""
+    from gateway.routes.email.automation import card_sent
+
+    if len(card_id) != 32 or any(c not in "0123456789abcdef" for c in card_id):
+        raise HTTPException(status_code=422, detail="Not a card id.")
+    done, rec = await _in_time("peek", peek_plain(user, card_id, card_thread_id))
+    if not done or rec is None:
+        return {"ok": True, "spent": False}
+    if approved:
+        await card_sent.note_live(user, card_id, mail_digests(
+            str(rec.get("subject") or ""),
+            [*(rec.get("to") or []), *(rec.get("cc") or [])]))
+    done, taken = await _in_time(
+        "take", take_record(user, card_id, namespace=RECORD_NAMESPACE, strict=True))
+    return {"ok": True, "spent": done and taken is not None}
+
+
+async def _in_time(step: str, work: Awaitable[Any]) -> tuple[bool, Any]:
+    """``(True, value)`` of *work*, or ``(False, None)`` when it takes longer
+    than ``sent_mark.NOTE_TIMEOUT_S``. Each other fault raises, as before."""
+    from gateway.routes.email.transport.sent_mark import NOTE_TIMEOUT_S
+
+    try:
+        return True, await asyncio.wait_for(work, NOTE_TIMEOUT_S)
+    except TimeoutError:
+        _log.warning("email.plain_card_spend_slow", step=step)
+        return False, None
+
+
+def mail_digests(subject: str, people: list[str]) -> dict[str, Any]:
+    """The mail key of a new mail as digests: the subject without case and
+    with one space (``late_card._subject_key``), and each person of To and Cc
+    without case. Two mails are one mail when the subjects match and they
+    share a person (``late_card._mail_key``). A digest holds no address and
+    no subject, as a ``card_sent`` mark must (review P1, task 6226)."""
+    import hashlib
+
+    def h(text: str) -> str:
+        return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+    key = " ".join(str(subject or "").split()).casefold()
+    return {"subject": h(key),
+            "people": sorted({h(str(p).strip().lower()) for p in people if str(p).strip()})}
+
+
+def _unique(addresses: list[str]) -> list[str]:
+    """Each address once, without case, in its first order."""
+    seen: set[str] = set()
+    out: list[str] = []
+    for a in addresses:
+        k = str(a).strip().lower()
+        if k and k not in seen:
+            seen.add(k)
+            out.append(str(a).strip())
+    return out
+
+
+def plain_answer(rec: dict[str, Any]) -> str | None:
+    """The new-mail answer of a plain record: Send, to each recorded person,
+    with the recorded subject and text. None for a record that is not plain.
+
+    The late act of a plain card (``late_card``) claims the ask row with this
+    answer, so ``pending_ask.answered_since`` can see the mail later, and it
+    passes this answer to :func:`act_new_mail`. The act takes the people from
+    the record, so the answer can only name them."""
+    import json
+
+    from acb_skills.reply_card import NEW_MAIL_KIND, REPLY_ANSWER_PREFIX
+
+    if rec.get("kind") != "new-mail" or rec.get("plain") is not True:
+        return None
+    mail = {"kind": NEW_MAIL_KIND, "action": "send",
+            "subject": str(rec.get("subject") or ""), "body": str(rec.get("body") or ""),
+            "to": _unique(list(rec.get("to") or [])), "cc": _unique(list(rec.get("cc") or [])),
+            "bcc": _unique(list(rec.get("bcc") or []))}
+    return REPLY_ANSWER_PREFIX + json.dumps({"reply": mail}, ensure_ascii=False)
+
+
+async def peek_plain(user: UserContext, card_id: str, thread_id: str) -> dict[str, Any] | None:
+    """The plain record of *card_id*, of the session's member, in *thread_id*,
+    without spending it. None for no record, another kind, another member or
+    another thread. A fault of Redis raises 503 (``held_card.peek_record``)."""
+    from gateway.routes.email.automation.held_card import peek_record
+
+    rec = await peek_record(user, card_id, thread_id=thread_id, namespace=RECORD_NAMESPACE)
+    if rec is None or rec.get("kind") != "new-mail" or rec.get("plain") is not True:
+        return None
+    return rec
+
+
 async def _metorite_attachments(user: UserContext, recorded: list[dict[str, str]]) -> list[Any]:
     """The bytes of each recorded Metorite file, for a saved draft. Each one
     resolves again as the member, and goes only while its digest is the
@@ -326,7 +561,7 @@ MARK_UNREAD = "The card could not be checked, so nothing was sent or saved. Try 
 
 async def act_new_mail(
     card_id: str, answer: str, background: BackgroundTasks, user: UserContext,
-    *, progress: dict[str, bool] | None = None,
+    *, progress: dict[str, bool] | None = None, plain: bool = False,
 ) -> dict[str, Any]:
     """The one act of a new-mail card, after the answer is proved.
 
@@ -341,7 +576,13 @@ async def act_new_mail(
     4. Send, or save a NEW draft, with exactly that text, the ticked people
        and the recorded files. ``progress["sending"]`` becomes True just
        before the send, so a caller can tell a refusal from a send that may
-       have gone. A send writes the ``sent`` mark (``card_sent``)."""
+       have gone. A send writes the ``sent`` mark (``card_sent``).
+
+    *plain* (task 6226): the late Approve of a plain card. Only a record with
+    ``plain: true`` takes it, and it takes no other answer: the answer must
+    send each recorded person, with the recorded subject and text
+    (:func:`plain_answer`). A record with ``plain: true`` takes no form
+    answer, so a member's edit never reaches a card that showed no form."""
     from acb_skills.reply_card import parse_new_mail_answer
     from gateway.routes.email.automation import card_sent
     from gateway.routes.email.automation.drafting import replace_fields, save_chat_draft
@@ -358,7 +599,7 @@ async def act_new_mail(
     owner = member.lower()
     org = _org_of(user)
     rec = await take_record(user, card_id, namespace=RECORD_NAMESPACE)
-    if rec is None or rec.get("kind") != "new-mail":
+    if rec is None or rec.get("kind") != "new-mail" or (rec.get("plain") is True) != plain:
         _log.warning("email.new_mail_card_refused", reason="no_card")
         raise HTTPException(status_code=409, detail=NO_CARD)
     choice = parse_new_mail_answer(answer)
@@ -373,7 +614,9 @@ async def act_new_mail(
     if not to or cc is None or bcc is None:
         _log.warning("email.new_mail_card_refused", reason="people")
         raise HTTPException(status_code=409, detail=PEOPLE_CHANGED)
-    body = checked_text(choice.body)
+    # Task 6226 (review P3): a plain card sends the exact text that it showed
+    # and that its live send carries. Only the refusal of hidden text applies.
+    body = plain_body(choice.body) if plain else checked_text(choice.body)
     subject = _clean_subject(choice.subject)
     account_id = str(rec["account_id"])
     async with _tenant_session() as db:
@@ -384,6 +627,11 @@ async def act_new_mail(
     edited = subject != rec.get("subject") or body != rec.get("body")
     left_out = (len(rec.get("to") or []) + len(rec.get("cc") or []) + len(rec.get("bcc") or [])
                 - len(to) - len(cc) - len(bcc))
+    if plain and (edited or left_out or choice.action != "send"):
+        # Task 6226: a plain card showed no form, so its late Approve sends
+        # the recorded mail whole, or nothing.
+        _log.warning("email.new_mail_card_refused", reason="plain_changed")
+        raise HTTPException(status_code=409, detail=PEOPLE_CHANGED)
     out: dict[str, Any] = {"ok": True, "to": to, "cc": cc, "subject": subject, "body": body,
                            "edited": edited, "left_out": left_out,
                            "files": len(artifacts) + len(metorite)}
