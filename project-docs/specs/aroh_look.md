@@ -260,6 +260,12 @@ A gradient never sits behind body text at less than the contrast of §3.2.
 
 ### 8.2 Home (decisions 3, 6, 8)
 
+**Replaced on 2026-12-12 (AROH-11a, task 6219).** Ishaan's rule: Aroh is
+Metorite with a skin. An Aroh build draws the Metorite `/` (My Day or Welcome
+back, picked by `NEXT_PUBLIC_MY_DAY`) with the Aroh tokens. This slice
+removes the Aroh Home below and its code. Fence:
+`src/lib/shell/homePage.test.ts`. The list below is history.
+
 Top to bottom:
 
 1. **The full welcome banner.** "Welcome back," on one line, the first name
