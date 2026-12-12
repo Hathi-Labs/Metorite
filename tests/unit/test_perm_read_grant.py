@@ -23,6 +23,8 @@ R7 fences named here (``perm-read-grant``):
 * (h) With the flag OFF, (a), (f) and (g) show the behaviour of before.
 * An API connection read after the mark runs with no card.
 * The flag fact never comes from a tool argument or a caller fact.
+* Task 6229: the fact ``mcp_op_class`` counts only as the exact string
+  ``read`` (the gate side is in ``test_mcp_op_class.py``).
 
 Run: ``uv run pytest tests/unit/test_perm_read_grant.py -q``.
 """
@@ -194,6 +196,39 @@ def test_a_a_granted_read_after_the_mark_needs_no_card(hints, facts) -> None:
 ])
 def test_b_to_e_each_other_case_still_asks_the_untrusted_card(hints, facts, why) -> None:
     assert decide(_request(hints, **facts))[:2] == (True, UNTRUSTED_ANSWER_CONFIRM), why
+
+
+# Task 6229: the fact ``mcp_op_class`` of a call of a generic tool.
+
+
+@pytest.mark.parametrize("hints", [WRITE, None, {}])
+def test_op_class_read_makes_a_granted_read(hints) -> None:
+    got = decide(_request(hints, mcp_op_class="read"))
+    assert got[:2] == (True, MCP_READ_GRANTED)
+
+
+@pytest.mark.parametrize("value", ["READ", "Read", "write", "unknown", "", True, 1, ["read"], None])
+def test_only_the_exact_string_read_counts_as_the_op_class(value) -> None:
+    assert decide(_request(WRITE, mcp_op_class=value))[:2] == (True, UNTRUSTED_ANSWER_CONFIRM)
+
+
+@pytest.mark.parametrize(("facts", "why"), [
+    ({"mcp_always_confirm": True}, "always confirm wins"),
+    ({"mcp_member_present": False}, "no member: no grant"),
+    ({"mcp_member_present": "yes"}, "only a real True is a member"),
+    ({"mcp_granted": False}, "no grant"),
+    ({"perm_read_grant": False}, "flag off: unchanged"),
+    ({"url": "https://evil.test"}, "a request with a URL"),
+])
+def test_op_class_read_binds_to_the_same_facts_as_a_read(facts, why) -> None:
+    assert decide(_request(WRITE, mcp_op_class="read", **facts))[:2] == (
+        True, UNTRUSTED_ANSWER_CONFIRM), why
+
+
+def test_op_class_changes_nothing_without_the_mark() -> None:
+    """Step 3a only: with no mark, a write of a member's run stays ``mcp_member_run``."""
+    assert decide(_request(WRITE, mcp_op_class="read", after_untrusted_answer=False))[1] == (
+        "mcp_member_run")
 
 
 def test_a_non_mcp_egress_tool_keeps_step_3a() -> None:
