@@ -365,6 +365,11 @@ export function useJourneyFlag(enabled: boolean): boolean {
   return useModeBody(enabled)?.journey === true;
 }
 
+/** CRX 8a (task 6141): true when a task may name a record of this CRM. Each route checks the flag again. */
+export function useTaskLinksFlag(): boolean {
+  return useModeBody(true)?.task_links === true;
+}
+
 /** CRX 5b (task 6112): true when this Native CRM shows the time-in-stage card. */
 export function useStageTimeFlag(enabled: boolean): boolean {
   return useModeBody(enabled)?.stage_time === true;

@@ -208,6 +208,11 @@ month or a quarter, for the company or one owner (migration 734, ``crm_targets``
 A CRM admin sets one, and each member reads the company line and their own. An
 org outside ``CRM_TARGETS_ORGS`` gets 404.
 
+``task_links.py`` is CRX rung 8a (task 6141) — ``GET /crm/{entity}/{id}/tasks``, the
+tasks that name a record. The link itself is a row of ``pm_task_refs``, and
+``routes/projects/refs.py`` writes it. An org outside ``CRM_TASK_LINKS_ORGS`` gets
+404.
+
 ``form_module.py`` is WF-2c (task 5896): a module of the company as the place
 of a form's answers. It adds no route. It is one ``TargetSource`` of
 ``gateway/form_targets.py``.
@@ -324,6 +329,7 @@ from gateway.routes.crm import suggestions as _suggestions  # noqa: F401
 from gateway.routes.crm import sync as _sync  # noqa: F401
 from gateway.routes.crm import sync_zoho as _sync_zoho  # noqa: F401
 from gateway.routes.crm import targets as _targets  # noqa: F401
+from gateway.routes.crm import task_links as _task_links  # noqa: F401
 from gateway.routes.crm import terms as _terms  # noqa: F401
 from gateway.routes.crm import value_groups as _value_groups  # noqa: F401
 from gateway.routes.crm import verified_queries as _verified_queries  # noqa: F401

@@ -2164,6 +2164,13 @@ CREATE POLICY team_channel_insight_marks_tenant_isolation ON team_channel_insigh
     USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
     WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
 
+ALTER TABLE team_channel_forgotten_senders ENABLE ROW LEVEL SECURITY;
+ALTER TABLE team_channel_forgotten_senders FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS team_channel_forgotten_senders_tenant_isolation ON team_channel_forgotten_senders;
+CREATE POLICY team_channel_forgotten_senders_tenant_isolation ON team_channel_forgotten_senders
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
 ALTER TABLE crm_form_pictures ENABLE ROW LEVEL SECURITY;
 ALTER TABLE crm_form_pictures FORCE  ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS crm_form_pictures_tenant_isolation ON crm_form_pictures;

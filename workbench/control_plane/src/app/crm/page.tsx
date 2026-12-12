@@ -212,6 +212,7 @@ import {
   useMonthTargets,
   useStageTimeFlag,
   useTargetsFlag,
+  useTaskLinksFlag,
   useOwners,
   useLeadPipelines,
   usePipelineCreate,
@@ -327,6 +328,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   // CRX 5a (task 6105): the journey strip on a lead and a deal. The server says it for a
   // Native CRM on `CRM_JOURNEY_STRIP_ORGS` only, so `ctx.mode` adds nothing (see `labels`).
   const journeyFlag = useJourneyFlag(true);
+  // CRX 8a (task 6141): the tasks of a record, on its Overview.
+  const taskLinksFlag = useTaskLinksFlag();
   // CRX 5b (task 6112): the time-in-stage card of the Reports tab.
   const stageTimeFlag = useStageTimeFlag(true);
   // CRX 5d (task 6126): "Leads by month" and "Which source pays", under the Funnel.
@@ -1760,6 +1763,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
             statuses={statusesFor(view.record.entity)}
             places={recordPlaces}
             journey={journeyFlag}
+            tasks={taskLinksFlag}
             timeline={store.timeline}
             dealContacts={store.dealContacts}
             saving={store.saving}

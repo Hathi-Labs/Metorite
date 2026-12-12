@@ -415,7 +415,10 @@ test.describe("the assistant opens, closes and goes full screen as one element",
 
   test("a narrow desktop floats the panel over the page, with no spacer", async ({ page }) => {
     // 900 floats: the floor fell from 1280 to 1024 in GL-11 (8f497e7b8).
-    await openHome(page, 900);
+    // Taller than the other cases: Home holds a Team chats card now (TC-L1), and on a
+    // 900 px page it would sit under the Ask bar, which then rests as a pill with no
+    // side-panel button (`askBarRest.ts`).
+    await openHome(page, 900, 1100);
     await openPanel(page);
     await expect(panel(page)).toHaveAttribute("data-panel-form", "dock");
     await expect(spacer(page)).toHaveCount(0);
