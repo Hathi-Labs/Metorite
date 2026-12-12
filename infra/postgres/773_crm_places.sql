@@ -50,8 +50,8 @@
 --   the record takes it.
 -- The number was booked for this branch (crm-laptop 6240, R1). Check it again
 --   at merge.
--- Fences: tests/unit/test_crm_places_r8.py (R8, finds this file by CONTENT,
---   never by number), tests/unit/test_crm_migration.py.
+-- Fence: tests/unit/test_crm_places_r8.py (R8, finds this file by CONTENT,
+--   never by number).
 -- ============================================================================
 
 SET lock_timeout = '5s';

@@ -253,6 +253,40 @@ async def test_r8_a_typed_value_wins_over_a_filled_one(pl, app_engine) -> None:
     assert (moved["place"]["state_name"], moved["place"]["city"]) == ("Maharashtra", "Pune")
 
 
+async def test_r8_a_new_pin_with_no_city_clears_the_old_city(pl, app_engine) -> None:
+    """The body that the screen sends names only what changed (`placeBody`)."""
+    lead = await _lead(pl, pl.org_a, "Moved", {"pin": "560066"})
+    assert lead["place"]["city"] == "Bengaluru"
+    # A save while the lookup failed: the PIN alone.
+    moved = await _ok(pl, pl.org_a, "PATCH", f"/crm/leads/{lead['id']}",
+                      {"place": {"pin": "194101"}})
+    assert (moved["place"]["state_name"], moved["place"]["city"]) == ("Ladakh", None)
+    assert moved["place"]["district"] == "Leh"
+    # A save after the lookup: the PIN and what it changed on the screen.
+    other = await _lead(pl, pl.org_a, "Moved too", {"pin": "560066"})
+    shown = await _ok(pl, pl.org_a, "PATCH", f"/crm/leads/{other['id']}", {
+        "place": {"pin": "194101", "state_name": "Ladakh", "city": None}})
+    assert (shown["place"]["state_name"], shown["place"]["city"]) == ("Ladakh", None)
+    # A PIN sent as a number is its digits.
+    number = await _lead(pl, pl.org_a, "Number", {"pin": 411001})
+    assert number["place"]["pin"] == "411001"
+    bad = await _call(pl, _member(pl.org_a), "POST", "/crm/leads",
+                      {"first_name": "Bad", "place": "Pune"})
+    assert bad.status_code == 422 and bad.json()["detail"]["code"] == "place_shape"
+
+
+async def test_r8_a_mirror_crm_holds_no_place(pl, app_engine) -> None:
+    lead = await _lead(pl, pl.org_a, "Mirrored later", {"pin": "560066"})
+    with pl.admin_engine.begin() as c:
+        c.execute(text("UPDATE crm_settings SET mode = 'mirror' WHERE organization_id = "
+                       "CAST(:o AS uuid)"), {"o": pl.org_a})
+    assert "places" not in await _ok(pl, pl.org_a, "GET", "/crm/mode")
+    read = await _ok(pl, pl.org_a, "GET", f"/crm/leads/{lead['id']}")
+    assert "place" not in read
+    listed = await _ok(pl, pl.org_a, "GET", "/crm/leads")
+    assert all("place" not in r for r in listed["rows"])
+
+
 async def test_r8_an_unknown_pin_is_a_422_and_writes_nothing(pl, app_engine) -> None:
     before = _scalar(pl, "SELECT count(*) FROM crm_leads WHERE organization_id = "
                          "CAST(:o AS uuid)", o=pl.org_a)
@@ -386,9 +420,10 @@ async def test_r8_off_the_flag_each_answer_is_the_answer_of_before(
     off = await _lead(pl, pl.org_a, "Off", {"pin": "560066"})
     assert "place" not in off
     assert _row(pl, "crm_leads", off["id"]).pin is None
-    bad = await _call(pl, _member(pl.org_a), "POST", "/crm/leads",
-                      {"first_name": "Off bad", "place": {"pin": "999999"}})
-    assert bad.status_code == 201, "an unknown key was left out before the slice"
+    for body in ({"pin": "999999"}, "x", {"pin": 560066}, 7, ["a"]):
+        bad = await _call(pl, _member(pl.org_a), "POST", "/crm/leads",
+                          {"first_name": "Off bad", "place": body})
+        assert bad.status_code == 201, (body, "an unknown key was left out before the slice")
     patched = await _ok(pl, pl.org_a, "PATCH", f"/crm/leads/{plain['id']}",
                         {"place": {"pin": "411001"}})
     assert "place" not in patched and _row(pl, "crm_leads", plain["id"]).pin is None

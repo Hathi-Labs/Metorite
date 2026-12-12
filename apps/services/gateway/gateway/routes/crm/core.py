@@ -247,24 +247,6 @@ class OrganizationModel(MirrorFields):
     updated_at: str | None = None
 
 
-class PlaceIn(BaseModel):
-    """The place of a lead, a contact or a company, as a member types it (CRX
-    11a, ``crm_complete.md`` §18).
-
-    Each field is optional, and a key that the body names is a TYPED value: it
-    always wins over a value that a PIN, a city or a GSTIN fills.
-    ``places.plan_place`` holds every rule. Only an org on
-    ``CRM_PLACES_ORGS`` reads it, so for each other org the key is left out,
-    as an unknown key was before the slice.
-    """
-
-    country_code: str | None = None
-    state_name: str | None = None
-    district: str | None = None
-    city: str | None = None
-    pin: str | None = None
-
-
 class OrganizationIn(BaseModel):
     name: str | None = None
     website: str | None = None
@@ -280,8 +262,10 @@ class OrganizationIn(BaseModel):
     source: str | None = None
     #: CRM-C4a: a partial map of custom key to value. See :class:`CustomMerge`.
     custom: dict[str, Any] | None = None
-    #: CRX 11a: the place, on the flag only. See :class:`PlaceIn`.
-    place: PlaceIn | None = None
+    #: CRX 11a: the place, an object of ``country_code``, ``state_name``,
+    #: ``district``, ``city`` and ``pin``. Any value passes here, as an unknown
+    #: key did before the slice. ``places.resolve`` checks it, on the flag only.
+    place: Any = None
 
 
 class ContactModel(MirrorFields):
@@ -317,8 +301,10 @@ class ContactIn(BaseModel):
     source: str | None = None
     #: CRM-C4a: a partial map of custom key to value. See :class:`CustomMerge`.
     custom: dict[str, Any] | None = None
-    #: CRX 11a: the place, on the flag only. See :class:`PlaceIn`.
-    place: PlaceIn | None = None
+    #: CRX 11a: the place, an object of ``country_code``, ``state_name``,
+    #: ``district``, ``city`` and ``pin``. Any value passes here, as an unknown
+    #: key did before the slice. ``places.resolve`` checks it, on the flag only.
+    place: Any = None
 
 
 class LeadModel(MirrorFields):
@@ -383,8 +369,10 @@ class LeadIn(BaseModel):
     source: str | None = None
     #: CRM-C4a: a partial map of custom key to value. See :class:`CustomMerge`.
     custom: dict[str, Any] | None = None
-    #: CRX 11a: the place, on the flag only. See :class:`PlaceIn`.
-    place: PlaceIn | None = None
+    #: CRX 11a: the place, an object of ``country_code``, ``state_name``,
+    #: ``district``, ``city`` and ``pin``. Any value passes here, as an unknown
+    #: key did before the slice. ``places.resolve`` checks it, on the flag only.
+    place: Any = None
 
 
 class DealModel(MirrorFields):

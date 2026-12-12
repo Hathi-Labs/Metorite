@@ -64,7 +64,8 @@ export default function RecordPlace({
     setEditing(true);
   };
   const save = async () => {
-    const ok = await onPatch({ place: placeBody(form) });
+    // Only the inputs that changed: an unchanged one would read as typed.
+    const ok = await onPatch({ place: placeBody(form, formOf(place)) });
     // A refusal keeps the editor open with the typed values (the 422 rule).
     if (ok !== false) setEditing(false);
   };

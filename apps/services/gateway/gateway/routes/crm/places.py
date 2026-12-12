@@ -36,7 +36,9 @@ gateway, holds no tenant row, and makes no outside call (§18.1 rule 6).
    the regions of the map read the same text.
 
 **Off the flag** a place field of a body is dropped, no filter pair is taken,
-no read holds ``place``, and the lookup route answers 404.
+no read holds ``place``, and the lookup route answers 404. **A Mirror CRM** is
+off too: Zoho owns its records, so ``GET /crm/mode`` says no ``places`` and no
+read or write holds one (slice 11h brings the places of Zoho).
 """
 
 from __future__ import annotations
@@ -57,6 +59,7 @@ from gateway.routes.crm.core import (
     ORGANIZATIONS,
     Entity,
     current_tenant,
+    is_mirror_mode,
     router,
 )
 from sqlalchemy import text
@@ -66,7 +69,7 @@ PLACE_COLUMNS: tuple[str, ...] = (
     "country_code", "state_code", "state_name", "district", "city", "pin",
     "lat", "lng", "place_precision", "place_source",
 )
-#: The fields that a person types (``core.PlaceIn``).
+#: The fields that a person types (``place`` of a body of ``records.py``).
 TYPED_FIELDS: tuple[str, ...] = ("country_code", "state_name", "district", "city", "pin")
 #: The entities with place columns. A deal reads the place of its company.
 PLACE_TABLES: frozenset[str] = frozenset({
@@ -112,14 +115,20 @@ def _text(field: str, value: Any) -> str | None:
     return clean or None
 
 
-def clean_typed(given: Mapping[str, Any]) -> dict[str, str | None]:
+def clean_typed(given: Any) -> dict[str, str | None]:
     """The keys of *given* that a person typed, each checked. A key that the
     body does not name is absent. The PIN is checked in :func:`plan_place`,
-    because its shape needs the country."""
+    because its shape needs the country. A PIN sent as a number is its digits."""
+    if not isinstance(given, Mapping):
+        raise _refused("place_shape", "Send the place as an object with country_code, "
+                       "state_name, city and pin.")
     typed: dict[str, str | None] = {}
     for field in TYPED_FIELDS:
         if field in given:
-            typed[field] = _text(field, given[field])
+            value = given[field]
+            if field == "pin" and isinstance(value, int) and not isinstance(value, bool):
+                value = str(value)
+            typed[field] = _text(field, value)
     country = typed.get("country_code")
     if country is not None:
         if not _COUNTRY.fullmatch(country):
@@ -162,7 +171,8 @@ def _pin_place(place: dict[str, Any], typed: Mapping[str, Any]) -> None:
         "district": found.district, "city": found.city or None,
     }
     for key, value in fills.items():
-        if typed.get(key) is None and value is not None:
+        # A PIN with no city clears the city of an older place, unless typed.
+        if typed.get(key) is None:
             place[key] = value
     place["lat"], place["lng"] = found.lat, found.lng
     place["place_precision"] = place["place_source"] = "pin"
@@ -329,9 +339,12 @@ async def resolve(
         return {}
     if not sent and not custom_changed and row is not None:
         return {}
+    if await is_mirror_mode(db, current_tenant()):
+        # 11a is a Native feature, as `GET /crm/mode` says. Zoho owns a mirror.
+        return {}
     if sent and given is None:
         return plan_place({}, stored_place(row), clear=True)
-    typed = clean_typed(given if sent and isinstance(given, Mapping) else {})
+    typed = clean_typed(given if sent else {})
     certified = await _certified(db, entity) if custom else None
     gstin = gstin_state_of(custom, certified)
     if not sent and gstin is None:
@@ -365,7 +378,7 @@ async def attach(db: Any, entity: Entity, rows: list[dict[str, Any]]) -> None:
     A lead, a contact and a company read their own columns. A deal reads the
     place of its company at query time (§18, 11a), so a move of the company
     moves its deals. Off the flag no key is added and no SQL runs."""
-    if not rows or not _on():
+    if not rows or not _on() or await is_mirror_mode(db, current_tenant()):
         return
     if entity is DEALS:
         ids = sorted({str(r["company_id"]) for r in rows if r.get("company_id")})
@@ -404,7 +417,7 @@ async def attach_written(db: Any, entity: Entity, row: Any, out: dict[str, Any])
     the write returned, or the place of a deal's company (one read). The page
     puts the answer in place of the record, so a key that the answer lacked
     would leave the screen. Off the flag no key and no SQL."""
-    if not _on():
+    if not _on() or await is_mirror_mode(db, current_tenant()):
         return
     if entity is DEALS:
         await attach(db, DEALS, [out])

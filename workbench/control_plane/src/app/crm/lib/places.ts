@@ -233,7 +233,8 @@ export function fillFromPin(form: PlaceForm, typed: ReadonlySet<PlaceKey>, found
     pin: pinDigits(form.pin),
     country_code: keep("country_code") ? form.country_code : found.country_code,
     state_name: keep("state_name") ? form.state_name : found.state_name,
-    city: keep("city") ? form.city : (found.city ?? form.city),
+    // A PIN with no city empties the city, unless the member typed one.
+    city: keep("city") ? form.city : (found.city ?? ""),
   };
 }
 
@@ -242,12 +243,17 @@ export function pinNote(pin: string): string {
   return `Filled from PIN ${pinDigits(pin)}`;
 }
 
-/** The `place` of a write: each input, with an empty one as null. */
-export function placeBody(form: PlaceForm): Record<PlaceKey, string | null> {
-  const out = {} as Record<PlaceKey, string | null>;
+/**
+ * The `place` of a write: each input that differs from `before`, with an empty
+ * one as null. The gateway reads a named key as typed, and a typed value wins
+ * over a PIN (`places.plan_place`). So an input that the member did not change
+ * stays out, and a new PIN fills it.
+ */
+export function placeBody(form: PlaceForm, before: PlaceForm = EMPTY_FORM): Partial<Record<PlaceKey, string | null>> {
+  const out: Partial<Record<PlaceKey, string | null>> = {};
   for (const key of PLACE_KEYS) {
-    const value = key === "pin" ? pinDigits(form[key]) : form[key].trim();
-    out[key] = value || null;
+    const clean = (value: string) => (key === "pin" ? pinDigits(value) : value.trim());
+    if (clean(form[key]) !== clean(before[key])) out[key] = clean(form[key]) || null;
   }
   return out;
 }

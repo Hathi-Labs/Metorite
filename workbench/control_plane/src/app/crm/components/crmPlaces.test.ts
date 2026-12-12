@@ -133,15 +133,22 @@ describe("the form of the Place group", () => {
     // An input that the member typed and then emptied takes the PIN's value.
     const emptied = fillFromPin({ ...EMPTY_FORM, pin: "560066" }, new Set(["pin", "city"]), FOUND);
     expect(emptied.city).toBe("Bengaluru");
+    // A PIN with no city empties a city that the member did not type.
+    const leh = fillFromPin({ ...EMPTY_FORM, pin: "194101", city: "Bengaluru" }, new Set(["pin"]), {
+      ...FOUND, pin: "194101", state_name: "Ladakh", city: null,
+    });
+    expect(leh.city).toBe("");
   });
 
   it("sends each input, with an empty one as null", () => {
     expect(placeBody({ ...EMPTY_FORM, pin: "560 066", city: " Pune " })).toEqual({
-      country_code: null,
-      state_name: null,
       city: "Pune",
       pin: "560066",
     });
+    // An edit sends only what changed, so a new PIN fills each other input.
+    const stored = { country_code: "IN", state_name: "Karnataka", city: "Bengaluru", pin: "560066" };
+    expect(placeBody({ ...stored, pin: "194101" }, stored)).toEqual({ pin: "194101" });
+    expect(placeBody({ ...stored, city: "" }, stored)).toEqual({ city: null });
     expect(formEmpty(EMPTY_FORM)).toBe(true);
     expect(formChanged(EMPTY_FORM, { ...EMPTY_FORM, city: "Pune" })).toBe(true);
     expect(pinNote("560 066")).toBe("Filled from PIN 560066");
