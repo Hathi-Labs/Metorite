@@ -90,15 +90,14 @@ export default function WhatsAppDialog({
     [onStatus],
   );
 
-  // The first read, when the entry had none.
+  // A fresh read on each open. The answer of the entry shows until it comes.
   useEffect(() => {
-    if (first) return;
     const stop = new AbortController();
     readWhatsApp(stop.signal).then(take, (err) => {
       if (!isAbort(err)) setError(asTeamChatError(err).message);
     });
     return () => stop.abort();
-  }, [first, take]);
+  }, [take]);
 
   // While a pairing runs, ask each 2 seconds. A new QR code replaces the old one.
   const polling = polls(screen);

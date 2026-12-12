@@ -135,6 +135,33 @@ The door writes one line for each request: `team_chats.wa_door`. Its fields are 
 
 Two more lines can show. `team_chats.wa_door_cap_unavailable` says that Redis did not answer, and the door took the message with no count. `team_chats.wa_control` is one call of the control client, with `path`, `status` and `code` (`ok`, `refused`, `bad_answer`, `unavailable` or `try_again`). `try_again` says that the store of the service did not open for a pairing. Ask the admin to try again in a minute.
 
+## 6b. Connect WhatsApp: the page (TC-WA-3)
+
+An admin of an org on both flags sees **Connect WhatsApp** next to **Add a group**. A member who is not an admin sees nothing. These are the steps of the admin:
+
+1. Click **Connect WhatsApp**. The dialog shows the state of the number.
+2. Click **Connect WhatsApp** again. Read the words of the risk, and tick **I read this**.
+3. Click **Show the QR code**. On the phone of the company, open WhatsApp. Tap **Settings**, then **Linked devices**, then **Link a device**. Scan the code. The page asks for the state each 2 seconds, and a new code replaces the old one.
+4. The dialog shows **Connected** and the name of the number, then the groups of the number.
+5. Click **Pick** on a group. Name who can read it, and choose how long to keep the messages. Post the notice in the group, and tick **I posted this notice in the group**. Click **Link group**.
+6. A group whose name matches a group from a file offers **Join the history from the file**. Then the new messages go to that group, and it keeps its time.
+
+A second admin who opens the dialog while a pairing runs sees "A connection is in progress", and no QR code. A pairing that the service ended frees the number after 10 minutes.
+
+**Unlink** stops the new messages of one group. **Disconnect** logs the number out. In both cases the messages that are here stay until an admin removes the group.
+
+| State on the page | What the admin does |
+|---|---|
+| Not connected | Click **Connect WhatsApp**. |
+| Connecting | Scan the code, or click **Cancel**. |
+| Connected | Pick the groups. |
+| "WhatsApp logged this device out" | Click **Connect again**, and scan a new code. |
+| "WhatsApp blocked or banned this number" | Use another company number. Read the words of the risk again. |
+
+The routes are `/team-chats/whatsapp` and its six sub-paths (`team_chats.md` §7.12.6). Each answer holds `Cache-Control: no-store`. The page writes the line `team_chats.wa_page_control` when the service gave no good answer. It holds the `code` only. The page then says "We cannot reach WhatsApp now" (`wa_unavailable`) or "WhatsApp did not start" (`try_again`). Check that the service runs and that both sides hold the same `WA_GROUP_TRIAL_SECRET`.
+
+The audit rows are `org.team_chat_wa_pairing`, `org.team_chat_linked`, `org.team_chat_unlinked` and `org.team_chat_wa_disconnected`. No row holds a title, a group id or a QR code.
+
 ## 7. Common questions from an admin
 
 **The file is too big.** Export the chat again and choose **Without media**. The limit is 30 MiB.
