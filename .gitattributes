@@ -33,3 +33,9 @@ project-docs/HANDOFF.md merge=union
 # and still shows a diff of the text files.
 tests/fixtures/app_release/** -text
 tests/fixtures/app_release/make_golden.py text eol=lf
+
+# STU-MAPS 11c (task 6242): the map files are bytes that a build makes. A CRLF checkout would
+# differ from a fresh build (`--check`) and from what the gateway serves.
+apps/services/gateway/gateway/maps/data/*.geojson text eol=lf
+workbench/control_plane/src/lib/maps/styles/*.json text eol=lf
+*.pmtiles binary
