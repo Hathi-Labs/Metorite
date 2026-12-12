@@ -243,33 +243,31 @@ A gradient never sits behind body text at less than the contrast of §3.2.
   - **Personal:** Home, My Email, Calendar, Artifacts
   - **Apps:** Projects, CRM, People, Knowledge
   - **AI Studio:** Chat, Studio
-- The foot: **Settings** (it opens the Settings area of §8.4), above a faint
-  hill shape.
+- The foot: **Settings** (it opens `/settings`, which goes to Appearance, as
+  in Metorite: §8.4), above a faint hill shape.
 - The active row has a soft emerald fill, an emerald icon and a 3 px emerald
   bar on the left (as in the light mockup).
 - The live set of apps still comes from `launch_surface.md` §2 and `nav.ts`.
   This list orders and groups them. It does not add or remove an app. When
   the live set and this list differ, say so on the task.
 
-**Header** (the header must not waste space):
+**Header** (AROH-11c, task 6221, Ishaan 2026-12-12: Aroh is Metorite with a
+skin):
 
-- A wide search field with the hint "Search anything… (⌘ + K)". It opens the
-  one palette of the shell. No second handler.
-- At the right: the assistant button, the notification bell (with a live
-  emerald dot) and the colour mode switch. Nothing else. The assistant button
-  shows only when the chat flag `NEXT_PUBLIC_SHELL_CHAT` is on.
+- An Aroh build draws the Metorite shell bar row (`ShellBarRow`), with the
+  Aroh tokens. It has the same zones, the same one field (D102) and the same
+  flags as Metorite. The Aroh header (`ArohBarRow`) is retired.
+- The bell, the mode switch and the dialogs at the end place have no Aroh
+  form.
 
 **Assistant panel** (AROH-10j, task 6216, Ishaan 2026-12-12):
 
 - With the chat flag on, an Aroh build has the one assistant of Metorite
   (D99): `AssistantDock` in `AssistantWorkArea`. It is not a second assistant.
   It takes the Aroh tokens, so the accent is emerald.
-- Desktop: the panel sits beside the page. The header button and ⌘J (Ctrl+J)
-  open and close it. The wide search and ⌘K still open the one palette.
-- Desktop: while the panel is closed, the Ask bar of Metorite floats at the
-  foot of the page ("Ask or search…"). It asks, searches and opens, as in
-  Metorite. So an Aroh desktop has two ways to search until AROH-11 (task
-  6221) moves the Aroh header to Metorite's one field (D102).
+- Desktop: the panel sits beside the page. The assistant button of the shell
+  bar and ⌘J (Ctrl+J) open and close it. ⌘K puts the cursor in the one field
+  of the shell bar (D102), as in Metorite.
 - Phone: the drawer foot has a door to the assistant, beside the door to the
   run panel. The door and the bottom bar's Ask tab open the same full-height
   sheet.
@@ -310,22 +308,20 @@ aroh.si:
 - Copy the values into the brand layer. Do not link the aroh.si files at run
   time.
 
-### 8.4 The Settings area (decision 4)
+### 8.4 Settings (decision 4, replaced by AROH-11c)
 
-- The Settings row in the sidebar foot opens one area with its own left list:
-  **Organisation** (members and roles, seat assignments, branding),
-  **Appearance** (colour mode, density, accent), **Integrations** (AI agents,
-  connections, API keys) and **Approvals** (the full list).
-- It looks like a utility, not like an app: flat, dense lists and forms, no
-  gradient, the rows of the Admin section of the light mockup.
-- An item shows only to a member who may use it. Hiding is never a
-  permission (`CLAUDE.md` §2).
+- **Retired (AROH-11c, task 6221, Ishaan 2026-12-12).** An Aroh build draws
+  the Metorite Settings pages. `/settings` goes to Appearance. No left list,
+  frame or area page wraps the Settings, Integrations or Approvals pages.
+- The pages keep the Aroh tokens. An item shows only to a member who may use
+  it. Hiding is never a permission (`CLAUDE.md` §2).
+- Fence: `src/lib/shell/settingsArea.test.ts`.
 
 ### 8.5 Phone (decision 16)
 
 Below tablet width, the sidebar becomes a drawer, the cards stack in one
-column, the banner gets shorter, and the search becomes an icon that opens
-the palette.
+column, and the banner gets shorter. The phone has no header row, as in
+Metorite (AROH-11c). The search and the bell are in the Menu drawer.
 
 ## 9. The problems this look fixes
 
