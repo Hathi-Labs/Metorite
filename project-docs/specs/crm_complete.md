@@ -1320,6 +1320,7 @@ These bind every slice of this rung. A reviewer refuses a slice that breaks one.
     The files and their credit are in `gateway/places_data`.
   - A GSTIN in a tax field of a record, or in the certified tax id of a company, fills an empty
     state. The GSTIN map holds the codes 01 to 38.
+  - A Mirror CRM holds no place, as `GET /crm/mode` says. Slice 11h brings the places of Zoho.
   - A saved view keeps no place filter yet, and the chat has no place tool yet.
 
 ### 11b. Fill and tidy the places. STANDARD
