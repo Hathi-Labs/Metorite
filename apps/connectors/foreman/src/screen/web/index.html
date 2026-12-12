@@ -10,10 +10,16 @@
 <header class="bar">
   <h1>Metorite Foreman</h1>
   <nav id="tabs" role="tablist" aria-label="Foreman"></nav>
-  <span id="fresh" class="muted" role="status"></span>
+  <a id="maplink" class="link" href="#" target="_blank" rel="noopener noreferrer" hidden>Open the map in Metorite</a>
 </header>
 <div id="stale" class="notice" hidden>Foreman does not answer. What you see is old.</div>
-<main id="home" class="grid">
+<main id="machines" class="machines" aria-label="Machines">
+  <div id="topline" class="top" hidden><span id="lead"></span><span class="sep" aria-hidden="true">&middot;</span><span id="asks"></span><a id="answer" class="btn" href="#" target="_blank" rel="noopener noreferrer" hidden>Answer</a></div>
+  <p id="mnote" class="notice" role="status" hidden></p>
+  <div id="groups"></div>
+  <p id="mfoot" class="muted" hidden></p>
+</main>
+<main id="home" class="grid" hidden>
   <section class="card" aria-labelledby="h-link"><h2 id="h-link">Metorite</h2><div id="link" class="rows"></div></section>
   <section class="card" aria-labelledby="h-acct"><h2 id="h-acct">Claude account</h2><div id="account" class="rows"></div></section>
   <section class="card wide" aria-labelledby="h-jobs"><h2 id="h-jobs">Jobs on this machine</h2><div id="jobs"></div></section>

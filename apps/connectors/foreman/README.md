@@ -188,17 +188,42 @@ That is more than this slice needs, so the table uses each CLI's own headless mo
 
 ## The screen (FORGE-W9)
 
-On a PC with a display, `foreman` opens one page. It shows the link to Metorite, the allowed folders, the jobs of this machine, and the Claude account. On a server, `foreman` prints the help, and `foreman watch` is the program.
+On a PC with a display, `foreman` opens one page in your default browser. On a server, `foreman` prints the help, and `foreman watch` is the program. `foreman --help` and `foreman -h` print the help on any machine.
+
+The window opens on **Machines**. It has three tabs: **Machines**, **Accounts** and **This PC**. Accounts is the private add-on tab, and it shows only when an add-on gives it. **This PC** holds the link to Metorite, the allowed folders, the start at sign-in and the jobs of this PC. A link at the top right, "Open the map in Metorite", opens the map in Metorite.
 
 | Command | What it does |
 |---|---|
-| `foreman open` | Starts the screen server if it does not run, then shows the page. |
+| `foreman open` | Starts the screen server if it does not run. Then it shows the page in your default browser. |
+| `foreman open --app` | Shows the page in an app window (Edge or Chrome with no address bar) when one is on this PC. The desktop entry uses it. |
 | `foreman screen` | Runs the server with no window. `foreman screen --stop` ends it. |
 | `foreman app install` | Sets up the Start menu or desktop entry, and the start at sign-in. No console window shows. |
 | `foreman app uninstall` | Removes both. |
 | `foreman addon add <folder>`, `remove <id>`, `list` | Loads a tab and its routes into the screen. |
 | `foreman update --from <folder or .tgz>` | Installs a new Foreman over this one. Later runs need no argument. |
 
+### The Machines view (FORGE-W12)
+
+- **The top line** says where the orchestrator is ("metorite-78 on This PC leads 2 sessions"). It also says how many sessions ask you ("1 asks you"). The **Answer** button opens that task in Metorite.
+- **One group for each machine** shows its name and kind (`your PC`, `cloud server`, `home server`). It shows the Claude account, the use of the week, the free memory and the room for more jobs. **This PC** is the machine of this Foreman, and it is first.
+- **One row for each session** shows its name, its role and `#number`. The task title is a link to the task in Metorite. The state is in words: Working, Waits on CI, Asks you, Done or Stopped at the limit. The row also says "Leads N sessions, on A and B" and "Led by X on Y". The view draws no line and no graph.
+- A session of this PC with no task shows as one quiet line. The line comes from the jobs of Foreman itself.
+- **The data** is ONE read: `GET /foreman/map` on the host of the sync, with the token of this machine. Foreman reads it at most once in 15 seconds. The page shows the last good answer with "Updated N min ago". After 2 minutes the list reads as old.
+- Metorite can answer 404 (the read is not on for your organization yet). Foreman can be not connected, or the call can fail. In each case the tab shows one calm line, and the rest of the screen works.
+- Metorite decides which sessions a member sees. Foreman shows what it gets and nothing more.
+- **No full address** shows on the screen. An address shows as its first letter, "...", and its domain (`a...@example.com`).
+- Dates are short: "12 min", "2 min ago", "resets 18 Dec".
+
+### The first start (task 6153)
+
+- The bare address `http://127.0.0.1:47821/` opened with no cookie shows a small page. The page says how to open Foreman. The status stays 403, and the cookie guard is as before.
+- The first `foreman open` (or plain `foreman`) on a PC with no desktop entry asks once in the terminal. The question is "Add Metorite Foreman to the Start menu and the desktop? (y/N)". A yes sets up the entry only.
+- "Start Foreman when you sign in? (y/N)" is a separate question with its own yes. A no is kept in the Foreman home folder (`app-offer.json`), so Foreman asks once.
+- With `--json`, with no terminal, and on a server, Foreman never asks. `foreman app install` still sets up both.
+
+### Other facts of the screen
+
 - The page is at `http://127.0.0.1:47821`. Set `FOREMAN_SCREEN_PORT` to use another port. Only this machine reaches it, and a web page of another site cannot call it.
-- The account comes from the status command of the coding program. Foreman opens no login file and reads no token. The screen shows the account name and whether a job hit a limit. It does not show the use in percent.
+- The account comes from the status command of the coding program. Foreman opens no login file and reads no token. The screen shows the account name and whether a job hit a limit. It does not show the use in percent. A private add-on may add it.
 - Set `FOREMAN_SCREEN=0` to keep a machine headless, and `FOREMAN_SCREEN=1` to force the screen.
+- To look at the view with fixture data and no network, run `node test/fixtures/serve-machines.mjs [port] [--empty|--404]` from a checkout. It uses a sandbox home.

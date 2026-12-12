@@ -1,0 +1,354 @@
+{
+  "_note": "SYNTHETIC. The shape of GET /foreman/map: {map, machines}. The times are offsets from 2026-12-12T10:00:00Z. Names and addresses are examples.",
+  "anchor": "2026-12-12T10:00:00Z",
+  "map": {
+    "people": [
+      {
+        "person": "alice@example.com",
+        "sessions": 3
+      },
+      {
+        "person": "ishaan@example.com",
+        "sessions": 1
+      }
+    ],
+    "sessions": [
+      {
+        "id": "aaaaaaaaaaaaaaaaaaaaaaaa",
+        "person": "alice@example.com",
+        "name": "metorite-78",
+        "client": "claude-code",
+        "state": "working",
+        "last_at": "2026-12-12T09:59:00.000Z",
+        "run_count": 1,
+        "quiet_count": 0,
+        "quiet_last_at": null,
+        "role": "orchestrator",
+        "team": null,
+        "topology": null,
+        "host": "dev-pc",
+        "host_kind": "computer",
+        "host_source": "checked",
+        "model": "sonnet"
+      },
+      {
+        "id": "bbbbbbbbbbbbbbbbbbbbbbbb",
+        "person": "alice@example.com",
+        "name": "gcp-askcard",
+        "client": "claude-code",
+        "state": "awaiting",
+        "last_at": "2026-12-12T09:56:00.000Z",
+        "run_count": 1,
+        "quiet_count": 0,
+        "quiet_last_at": null,
+        "role": "builder",
+        "team": null,
+        "topology": null,
+        "host": "aroh-dev-1",
+        "host_kind": "cloud",
+        "host_source": "checked",
+        "model": "sonnet"
+      },
+      {
+        "id": "cccccccccccccccccccccccc",
+        "person": "alice@example.com",
+        "name": "gcp-forge",
+        "client": "claude-code",
+        "state": "waiting",
+        "last_at": "2026-12-12T09:54:00.000Z",
+        "run_count": 1,
+        "quiet_count": 0,
+        "quiet_last_at": null,
+        "role": "builder",
+        "team": null,
+        "topology": null,
+        "host": "aroh-dev-1",
+        "host_kind": "cloud",
+        "host_source": "checked",
+        "model": "sonnet"
+      },
+      {
+        "id": "dddddddddddddddddddddddd",
+        "person": "ishaan@example.com",
+        "name": "ishaan-cx",
+        "client": "claude-code",
+        "state": "working",
+        "last_at": "2026-12-12T09:20:00.000Z",
+        "run_count": 1,
+        "quiet_count": 0,
+        "quiet_last_at": null,
+        "role": null,
+        "team": null,
+        "topology": null,
+        "host": "aroh-dev-1",
+        "host_kind": "cloud",
+        "host_source": "checked",
+        "model": "sonnet"
+      },
+      {
+        "id": "eeeeeeeeeeeeeeeeeeeeeeee",
+        "person": "alice@example.com",
+        "name": "lane-meet",
+        "client": "claude-code",
+        "state": "working",
+        "last_at": "2026-12-12T09:48:00.000Z",
+        "run_count": 1,
+        "quiet_count": 0,
+        "quiet_last_at": null,
+        "role": "builder",
+        "team": null,
+        "topology": null,
+        "host": "metorite-home",
+        "host_kind": "server",
+        "host_source": "checked",
+        "model": "sonnet"
+      },
+      {
+        "id": "ffffffffffffffffffffffff",
+        "person": "alice@example.com",
+        "name": "Ask an agent",
+        "client": "claude-code",
+        "state": "completed",
+        "last_at": "2026-12-12T09:58:00.000Z",
+        "run_count": 1,
+        "quiet_count": 0,
+        "quiet_last_at": null,
+        "role": null,
+        "team": null,
+        "topology": null,
+        "host": "metorite-home",
+        "host_kind": "server",
+        "host_source": "checked",
+        "model": "sonnet"
+      },
+      {
+        "id": "111111111111111111111111",
+        "person": "alice@example.com",
+        "name": "scratch-agent",
+        "client": "claude-code",
+        "state": "working",
+        "last_at": "2026-12-12T09:51:00.000Z",
+        "run_count": 1,
+        "quiet_count": 0,
+        "quiet_last_at": null,
+        "role": null,
+        "team": null,
+        "topology": null,
+        "host": "",
+        "host_kind": null,
+        "host_source": "checked",
+        "model": "sonnet"
+      }
+    ],
+    "runs": [
+      {
+        "run_id": "00000000-0000-4000-8000-000000006829",
+        "session_id": "aaaaaaaaaaaaaaaaaaaaaaaa",
+        "task_id": "00000000-0000-4000-8000-000000005929",
+        "task_number": 5929,
+        "title": "Metorite Forge: one session runs many coding agents",
+        "state": "working",
+        "quiet": false,
+        "age": 60,
+        "last_at": "2026-12-12T09:59:00.000Z",
+        "waiting_on": null,
+        "waiting_until": null,
+        "waiting_ref": null
+      },
+      {
+        "run_id": "00000000-0000-4000-8000-000000006788",
+        "session_id": "bbbbbbbbbbbbbbbbbbbbbbbb",
+        "task_id": "00000000-0000-4000-8000-000000005888",
+        "task_number": 5888,
+        "title": "The message box becomes the answer box",
+        "state": "awaiting",
+        "quiet": false,
+        "age": 240,
+        "last_at": "2026-12-12T09:56:00.000Z",
+        "waiting_on": null,
+        "waiting_until": null,
+        "waiting_ref": null
+      },
+      {
+        "run_id": "00000000-0000-4000-8000-000000007053",
+        "session_id": "cccccccccccccccccccccccc",
+        "task_id": "00000000-0000-4000-8000-000000006153",
+        "task_number": 6153,
+        "title": "The Foreman has a screen on a PC",
+        "state": "waiting",
+        "quiet": false,
+        "age": 360,
+        "last_at": "2026-12-12T09:54:00.000Z",
+        "waiting_on": "ci",
+        "waiting_until": null,
+        "waiting_ref": null
+      },
+      {
+        "run_id": "00000000-0000-4000-8000-000000006858",
+        "session_id": "dddddddddddddddddddddddd",
+        "task_id": "00000000-0000-4000-8000-000000005958",
+        "task_number": 5958,
+        "title": "The claim with a start order",
+        "state": "working",
+        "quiet": false,
+        "age": 2400,
+        "last_at": "2026-12-12T09:20:00.000Z",
+        "waiting_on": null,
+        "waiting_until": null,
+        "waiting_ref": null
+      },
+      {
+        "run_id": "00000000-0000-4000-8000-000000006821",
+        "session_id": "eeeeeeeeeeeeeeeeeeeeeeee",
+        "task_id": "00000000-0000-4000-8000-000000005921",
+        "task_number": 5921,
+        "title": "Start a Google Meet from a calendar event",
+        "state": "working",
+        "quiet": false,
+        "age": 720,
+        "last_at": "2026-12-12T09:48:00.000Z",
+        "waiting_on": null,
+        "waiting_until": null,
+        "waiting_ref": null
+      },
+      {
+        "run_id": "00000000-0000-4000-8000-000000006890",
+        "session_id": "ffffffffffffffffffffffff",
+        "task_id": "00000000-0000-4000-8000-000000005990",
+        "task_number": 5990,
+        "title": "Forge test: press \"Ask an agent\" here",
+        "state": "completed",
+        "quiet": false,
+        "age": 120,
+        "last_at": "2026-12-12T09:58:00.000Z",
+        "waiting_on": null,
+        "waiting_until": null,
+        "waiting_ref": null
+      },
+      {
+        "run_id": "00000000-0000-4000-8000-000000006899",
+        "session_id": "111111111111111111111111",
+        "task_id": "00000000-0000-4000-8000-000000005999",
+        "task_number": 5999,
+        "title": "A task of a session with no known machine",
+        "state": "working",
+        "quiet": false,
+        "age": 540,
+        "last_at": "2026-12-12T09:51:00.000Z",
+        "waiting_on": null,
+        "waiting_until": null,
+        "waiting_ref": null
+      }
+    ],
+    "lines": [
+      {
+        "from": "aaaaaaaaaaaaaaaaaaaaaaaa",
+        "to": "cccccccccccccccccccccccc",
+        "kind": "hands_off_to"
+      },
+      {
+        "from": "aaaaaaaaaaaaaaaaaaaaaaaa",
+        "to": "eeeeeeeeeeeeeeeeeeeeeeee",
+        "kind": "dispatched_by"
+      }
+    ],
+    "handoffs": [],
+    "children": [],
+    "count": 7,
+    "truncated": false,
+    "viewer": "member"
+  },
+  "machines": {
+    "machines": [
+      {
+        "connection_id": "00000000-0000-4000-8000-000000000007",
+        "member": "alice@example.com",
+        "reported_at": "2026-12-12T09:59:00.000Z",
+        "offline": false,
+        "mem_free_mb": 24576,
+        "mem_total_mb": 69632,
+        "sessions": 2,
+        "sign_in_state": "signed_in",
+        "account_state": "ok",
+        "quota_state": "ok",
+        "os": "linux",
+        "host_label": "dev-pc",
+        "room_for": 3,
+        "room_limit": "memory",
+        "accounts": [
+          {
+            "id": "alice@example.com",
+            "provider": "claude",
+            "plan": "Max 20x",
+            "live": true,
+            "session_pct": 10,
+            "session_resets_at": "2026-12-12T12:00:00.000Z",
+            "weekly_pct": 56,
+            "weekly_resets_at": "2026-12-18T10:00:00.000Z"
+          }
+        ],
+        "accounts_at": "2026-12-12T09:59:00.000Z"
+      },
+      {
+        "connection_id": "00000000-0000-4000-8000-000000000007",
+        "member": "alice@example.com",
+        "reported_at": "2026-12-12T09:59:00.000Z",
+        "offline": false,
+        "mem_free_mb": 26624,
+        "mem_total_mb": 68608,
+        "sessions": 2,
+        "sign_in_state": "signed_in",
+        "account_state": "ok",
+        "quota_state": "ok",
+        "os": "linux",
+        "host_label": "aroh-dev-1",
+        "room_for": 2,
+        "room_limit": "memory",
+        "accounts": [
+          {
+            "id": "bob@example.com",
+            "provider": "claude",
+            "plan": "Max 20x",
+            "live": true,
+            "session_pct": 10,
+            "session_resets_at": "2026-12-12T12:00:00.000Z",
+            "weekly_pct": 61,
+            "weekly_resets_at": "2026-12-15T10:00:00.000Z"
+          }
+        ],
+        "accounts_at": "2026-12-12T09:59:00.000Z"
+      },
+      {
+        "connection_id": "00000000-0000-4000-8000-000000000007",
+        "member": "alice@example.com",
+        "reported_at": "2026-12-12T09:59:00.000Z",
+        "offline": false,
+        "mem_free_mb": 22528,
+        "mem_total_mb": 25600,
+        "sessions": 2,
+        "sign_in_state": "signed_in",
+        "account_state": "ok",
+        "quota_state": "near_limit",
+        "os": "linux",
+        "host_label": "metorite-home",
+        "room_for": 1,
+        "room_limit": "memory",
+        "accounts": [
+          {
+            "id": "carol@example.com",
+            "provider": "claude",
+            "plan": "Max 20x",
+            "live": true,
+            "session_pct": 10,
+            "session_resets_at": "2026-12-12T12:00:00.000Z",
+            "weekly_pct": 88,
+            "weekly_resets_at": "2026-12-14T10:00:00.000Z"
+          }
+        ],
+        "accounts_at": "2026-12-12T09:59:00.000Z"
+      }
+    ],
+    "offline_after_s": 900,
+    "truncated": false
+  }
+}
