@@ -1,0 +1,114 @@
+/**
+ * The closed set of map requests, and the pure geometry of the map part (STU-MAPS 11c, task 6242).
+ * A URL outside the set parses to null, so MapView refuses it with no fetch. Each path that a
+ * request names is on our own host.
+ */
+import { describe, expect, it } from "vitest";
+
+import { boundsOf, clampHeight, decodeLine, encodeLine, MAX_CLUSTERED, MAX_POINTS, splitMarkers, splitNote, viewMoved } from "./geo";
+import { canvasResolver, parseColor, toHex } from "./paint";
+import { parseMapUrl, requestPath, validTile } from "./requests";
+
+describe("the grammar of a map request", () => {
+  it("parses each kind of the closed set to a path on our own host", () => {
+    const cases: [string, string][] = [
+      ["cc-map://tiles/4/11/6", "/api/maps/tiles/4/11/6"],
+      ["cc-map://boundary/india-outline", "/api/maps/boundary/india-outline"],
+      ["cc-map://boundary/countries", "/api/maps/boundary/countries"],
+      ["cc-map://glyphs/Noto%20Sans%20Regular/0-255.pbf", "/maps/glyphs/Noto%20Sans%20Regular/0-255.pbf"],
+      ["cc-map://glyphs/Noto%20Sans%20Medium/65280-65535.pbf", "/maps/glyphs/Noto%20Sans%20Medium/65280-65535.pbf"],
+      ["cc-map://sprites/light.json", "/maps/sprites/light.json"],
+      ["cc-map://sprites/dark@2x.png", "/maps/sprites/dark@2x.png"],
+    ];
+    for (const [url, want] of cases) {
+      const r = parseMapUrl(url);
+      expect(r, url).not.toBeNull();
+      expect(requestPath(r!)).toBe(want);
+      expect(want.startsWith("/")).toBe(true);
+    }
+  });
+
+  it("refuses each URL outside the set", () => {
+    for (const url of [
+      "https://tile.openstreetmap.org/4/11/6.png",
+      "cc-map://tiles/16/0/0",
+      "cc-map://tiles/4/16/0",
+      "cc-map://tiles/-1/0/0",
+      "cc-map://tiles/4/1/1/extra",
+      "cc-map://boundary/../../etc/passwd",
+      "cc-map://boundary/pakistan",
+      "cc-map://glyphs/Comic%20Sans/0-255.pbf",
+      "cc-map://glyphs/Noto%20Sans%20Regular/1-256.pbf",
+      "cc-map://glyphs/Noto%20Sans%20Regular/0-511.pbf",
+      "cc-map://glyphs/Noto%20Sans%20Regular/65536-65791.pbf",
+      "cc-map://glyphs/%E0%A4/0-255.pbf",
+      "cc-map://sprites/black.json",
+      "cc-map://sprites/light@3x.png",
+      "cc-map://other/1",
+    ]) {
+      expect(parseMapUrl(url), url).toBeNull();
+    }
+  });
+
+  it("holds a tile to the range of the street map file", () => {
+    expect(validTile(0, 0, 0)).toBe(true);
+    expect(validTile(15, 32767, 32767)).toBe(true);
+    expect(validTile(15, 32768, 0)).toBe(false);
+    expect(validTile(16, 0, 0)).toBe(false);
+    expect(validTile(2, 1.5, 0)).toBe(false);
+  });
+});
+
+describe("the geometry of the part", () => {
+  it("decodes an encoded polyline of precision 5, and encodes it back", () => {
+    // The example of the format: (38.5, -120.2), (40.7, -120.95), (43.252, -126.453).
+    expect(decodeLine("_p~iF~ps|U_ulLnnqC_mqNvxq`@")).toEqual([
+      [-120.2, 38.5],
+      [-120.95, 40.7],
+      [-126.453, 43.252],
+    ]);
+    const pts: [number, number][] = [[77.5946, 12.9716], [77.6408, 12.9784], [73.8567, 18.5204]];
+    expect(decodeLine(encodeLine(pts))).toEqual(pts);
+    expect(decodeLine("")).toEqual([]);
+    expect(decodeLine("~~~")).toEqual([]);
+  });
+
+  it("a marker out of range draws no point, and the caps hold", () => {
+    const split = splitMarkers(
+      [
+        { id: "ok", lat: 12, lng: 77 },
+        { id: "lat", lat: 91, lng: 77 },
+        { id: "nan", lat: Number.NaN, lng: 77 },
+        { id: "lng", lat: 0, lng: -181 },
+      ],
+      true,
+    );
+    expect(split.drawn.map((m) => m.id)).toEqual(["ok"]);
+    expect(split.invalid).toEqual(["lat", "nan", "lng"]);
+    expect(splitNote(split)).toBe("MapView: 3 with no valid point (lat, nan, lng) did not draw");
+    const many = Array.from({ length: MAX_POINTS + 5 }, (_, i) => ({ id: String(i), lat: 10, lng: 70 }));
+    expect(splitMarkers(many, false)).toMatchObject({ over: 5 });
+    expect(splitMarkers(many, true).drawn).toHaveLength(MAX_POINTS + 5);
+    expect(MAX_CLUSTERED).toBe(20000);
+    expect(splitNote(splitMarkers([], true))).toBeNull();
+  });
+
+  it("bounds, height and view", () => {
+    expect(boundsOf([[77, 12], [73, 18], [88, 22]])).toEqual([73, 12, 88, 22]);
+    expect(boundsOf([])).toBeNull();
+    expect(clampHeight(undefined)).toBe(360);
+    expect(clampHeight(50)).toBe(160);
+    expect(clampHeight(5000)).toBe(960);
+    expect(viewMoved({ lat: 1, lng: 2, zoom: 3 }, { lat: 1, lng: 2, zoom: 3 })).toBe(false);
+    expect(viewMoved({ lat: 1, lng: 2, zoom: 3 }, { lat: 1, lng: 2.001, zoom: 3 })).toBe(true);
+  });
+
+  it("parses the token syntax of globals.css", () => {
+    expect(toHex(parseColor("hsl(198 89% 50%)")!)).toBe("#0eadf1");
+    expect(toHex(parseColor("hsl(0, 0%, 100%)")!)).toBe("#ffffff");
+    expect(toHex(parseColor("#0a84ff")!)).toBe("#0a84ff");
+    expect(parseColor("rgb(84 84 88 / 0.5)")).toMatchObject({ r: 84, g: 84, b: 88, a: 0.5 });
+    expect(parseColor("oklch(0.7 0.1 200)")).toBeNull();
+    expect(canvasResolver()).toBeUndefined();
+  });
+});

@@ -59,6 +59,13 @@
  *    `app/layout.tsx`, the wrapper's own portal + viewport, and that the wired
  *    `/projects` call sites still go through `useToast`. All of that is one
  *    rule — *the primitive layer is real where it claims to be* — not a ninth.
+ * 9. **One map engine, imported in one file.** CRX §18 rule 5 and STU-MAPS 11c
+ *    (task 6242): `components/ui/MapView.tsx` is the one file that imports
+ *    `maplibre-gl`, its types and its CSS included. A CRM layout, the chat card
+ *    and the screen kit draw a map through that part, so the map keeps one
+ *    look, one credit line and one transport to our own host. The vendor build
+ *    of a screen frame (MAPS-1a) reads `node_modules` from a script, outside
+ *    `src/`, so this rule does not see it.
  *
  * ## Ratchet, not a wall
  *
@@ -1367,6 +1374,38 @@ describe("the headless substrate is wrapped, not imported", () => {
         "behind it uses `toast.promise(…)`, which mutates one toast through " +
         "loading → success | error; `show()` is for a fact with no promise.",
     ).toEqual([]);
+  });
+});
+
+// ── Rule 9: one map engine, imported in one file ───────────────────────────
+
+describe("the map engine is imported by the map part alone", () => {
+  /**
+   * `maplibre-gl` and every subpath (`maplibre-gl/dist/maplibre-gl.css`), in the
+   * `from` form, the side-effect form, the type form and the `import()` form.
+   * ⚠️ No `g` flag, for the reason that rule 8 gives.
+   */
+  const ENGINE =
+    /from\s+["']maplibre-gl(?:\/[^"']*)?["']|import\s+["']maplibre-gl(?:\/[^"']*)?["']|import\(\s*["']maplibre-gl(?:\/[^"']*)?["']|require\(\s*["']maplibre-gl(?:\/[^"']*)?["']/;
+  const MAP_PART = "components/ui/MapView.tsx";
+
+  it("no file other than components/ui/MapView.tsx imports maplibre-gl", () => {
+    const offenders = sourceFiles().filter((f) => f !== MAP_PART && ENGINE.test(strip(read(f))));
+    expect(
+      offenders,
+      "Draw a map with `components/ui/MapView.tsx`, and never import MapLibre " +
+        "beside it (CRX §18 rule 5). A second importer is a second map: its own " +
+        "colours, its own credit line, its own fetch to another host. If the " +
+        "part lacks a prop that you need, add the prop to MapView.",
+    ).toEqual([]);
+  });
+
+  it("the map part does import it, so the rule fences something", () => {
+    expect(ENGINE.test(strip(read(MAP_PART))), "MapView.tsx no longer imports maplibre-gl").toBe(true);
+    expect(ENGINE.test('import type { Map } from "maplibre-gl";')).toBe(true);
+    expect(ENGINE.test('import "maplibre-gl/dist/maplibre-gl.css";')).toBe(true);
+    expect(ENGINE.test('const ml = await import("maplibre-gl");')).toBe(true);
+    expect(ENGINE.test('import x from "maplibre-gl-extra";')).toBe(false);
   });
 });
 

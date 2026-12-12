@@ -42,11 +42,12 @@ gradients and the reference pictures.
    "Choose Files / No file chosen" is the browser's string in the browser's
    font, and the app cannot reach it.
 
-All three are enforced by `src/lib/theme/conformance.test.ts` (**eight** rules:
+All three are enforced by `src/lib/theme/conformance.test.ts` (**nine** rules:
 literals, `lucide-react`, bracket classes, solid-button chrome, raw palette
 classes, the `bg-accent text-accent-foreground` active pair rule 6 below forbids
-— since S4 — since S5, raw `<select>`s and visible file inputs, and since
-WS-27ak, an `@base-ui/react` import outside `src/components/ui/`), which
+— since S4 — since S5, raw `<select>`s and visible file inputs, since
+WS-27ak, an `@base-ui/react` import outside `src/components/ui/`, and since
+STU-MAPS 11c, a `maplibre-gl` import outside `src/components/ui/MapView.tsx`), which
 carries a frozen baseline for existing debt: a file with no
 budget must be clean, a baselined file may not get worse, and a baselined file
 that got *better* fails until you lower its number — so the debt figures never
@@ -689,7 +690,7 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
 
 **What CI cannot catch, and you must.** There is no structural or layout test in
 this tree: nothing asserts panel counts, shell adoption, mobile branches, or that
-two apps draw a card the same way. The conformance suite checks eight regexes.
+two apps draw a card the same way. The conformance suite checks nine regexes.
 (`src/lib/sharedTaskUi.test.ts` is the nearest thing to a structural test and is
 narrower than it sounds: it pins that a shared module is declared **once** and
 that each app still imports it — never that a surface actually uses it.)

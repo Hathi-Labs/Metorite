@@ -39,3 +39,5 @@ tests/fixtures/app_release/make_golden.py text eol=lf
 apps/services/gateway/gateway/maps/data/*.geojson text eol=lf
 workbench/control_plane/src/lib/maps/styles/*.json text eol=lf
 *.pmtiles binary
+# The worker copy and the asset files are hashed by `maps-styles.mjs --check`, so git keeps their bytes.
+workbench/control_plane/public/maps/** -text

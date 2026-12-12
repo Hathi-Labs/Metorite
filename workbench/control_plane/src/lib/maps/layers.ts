@@ -1,0 +1,302 @@
+/**
+ * The layer builders of the map part (STU-MAPS 11c, API items 1, 2, 3 and 5).
+ *
+ * `composeStyle` puts the base style of the street map and the layers of the part into ONE style
+ * object. MapView sets it with `setStyle(…, { diff: true })`, so a new mode, a new accent or new
+ * points change only what moved. Each builder is pure, so `layers.test.ts` holds each rule:
+ *
+ * 1. Points and clusters: one GeoJSON source with clusters. A cluster shows its count, and its
+ *    colour is a step ramp of ONE family (`paint.ts`) that gets darker as the count grows.
+ * 2. The colour of a point comes from `colorBy`, set on each feature as `c` (`pointColor`).
+ * 3. The ring of the selected point is its own source, so it shows when the point is in a cluster.
+ * 5. Regions: the states of India at India zoom and the countries at world zoom. The value of each
+ *    region goes in by feature state (`v`), keyed by the feature property `key` (`promoteId`).
+ *
+ * The India outline is always on top of the street map, below the labels (CRX rule 7). The base
+ * style draws no border line of its own (`scripts/maps-styles.mjs`).
+ */
+import { routePoints } from "./geo";
+import type { MapPalette } from "./paint";
+import { pointColor } from "./paint";
+import { boundaryUrl } from "./requests";
+import type { Expression, GeoCollection, GeoFeature, LayerSpec, MapColorBy, MapMarker, MapRoute, SourceSpec, StyleSpec } from "./types";
+
+export const SOURCES = {
+  markers: "cc-markers",
+  ring: "cc-ring",
+  routes: "cc-routes",
+  outline: "cc-outline",
+  states: "cc-states",
+  countries: "cc-countries",
+} as const;
+
+export const LAYERS = {
+  countriesFill: "cc-countries-fill",
+  countriesFarFill: "cc-countries-far-fill",
+  statesFill: "cc-states-fill",
+  statesLine: "cc-states-line",
+  outline: "cc-outline",
+  routeCasing: "cc-route-casing",
+  route: "cc-route",
+  clusters: "cc-clusters",
+  clusterCount: "cc-cluster-count",
+  points: "cc-points",
+  ring: "cc-ring",
+} as const;
+
+/** The counts where a cluster takes the next step of the ramp. */
+export const CLUSTER_STEPS = [10, 40, 120] as const;
+export const CLUSTER_RADII = [13, 17, 22, 28] as const;
+export const CLUSTER_RADIUS = 46;
+export const CLUSTER_MAX_ZOOM = 11;
+/** One font of a stack of the style, so each glyph range is one local file. */
+export const COUNT_FONT = ["Noto Sans Medium"];
+/** At this zoom and past it, the states of India show in place of India the country. */
+export const STATES_MIN_ZOOM = 3.5;
+
+const VALUE: Expression = ["coalesce", ["feature-state", "v"], 0];
+
+// ── 1 and 2. Points and clusters ─────────────────────────────────────────────
+
+/** The GeoJSON of the points. `c` is the colour of `colorBy`, and `id` the id of the caller. */
+export function markerData(markers: readonly MapMarker[], colorBy: MapColorBy | undefined, palette: MapPalette): GeoCollection {
+  return {
+    type: "FeatureCollection",
+    features: markers.map(
+      (m): GeoFeature => ({
+        type: "Feature",
+        properties: { id: m.id, c: pointColor(m, colorBy, palette), label: m.label ?? null },
+        geometry: { type: "Point", coordinates: [m.lng, m.lat] },
+      }),
+    ),
+  };
+}
+
+export function markerSource(data: GeoCollection, cluster: boolean): SourceSpec {
+  return cluster
+    ? { type: "geojson", data, cluster: true, clusterRadius: CLUSTER_RADIUS, clusterMaxZoom: CLUSTER_MAX_ZOOM }
+    : { type: "geojson", data };
+}
+
+/** `["step", input, a, 10, b, 40, c, 120, d]`. */
+function countStep(values: readonly (string | number)[]): Expression {
+  const out: Expression = ["step", ["get", "point_count"], values[0]];
+  CLUSTER_STEPS.forEach((n, i) => out.push(n, values[i + 1]));
+  return out;
+}
+
+export function clusterLayer(p: MapPalette): LayerSpec {
+  return {
+    id: LAYERS.clusters,
+    type: "circle",
+    source: SOURCES.markers,
+    filter: ["has", "point_count"],
+    paint: {
+      "circle-color": countStep(p.ramp),
+      "circle-radius": countStep(CLUSTER_RADII),
+      "circle-stroke-color": p.halo,
+      "circle-stroke-width": 2,
+    },
+  };
+}
+
+export function clusterCountLayer(p: MapPalette): LayerSpec {
+  return {
+    id: LAYERS.clusterCount,
+    type: "symbol",
+    source: SOURCES.markers,
+    filter: ["has", "point_count"],
+    layout: {
+      "text-field": ["get", "point_count_abbreviated"],
+      "text-font": COUNT_FONT,
+      "text-size": 12,
+      "text-allow-overlap": true,
+      "text-ignore-placement": true,
+    },
+    paint: { "text-color": countStep(p.rampInk) },
+  };
+}
+
+export function pointLayer(p: MapPalette): LayerSpec {
+  return {
+    id: LAYERS.points,
+    type: "circle",
+    source: SOURCES.markers,
+    filter: ["!", ["has", "point_count"]],
+    paint: {
+      "circle-color": ["get", "c"],
+      "circle-radius": ["interpolate", ["linear"], ["zoom"], 4, 4, 10, 7],
+      "circle-stroke-color": p.halo,
+      "circle-stroke-width": 1.5,
+    },
+  };
+}
+
+// ── 3. The ring ──────────────────────────────────────────────────────────────
+
+export function ringData(marker: MapMarker | null): GeoCollection {
+  return {
+    type: "FeatureCollection",
+    features: marker
+      ? [{ type: "Feature", properties: { id: marker.id }, geometry: { type: "Point", coordinates: [marker.lng, marker.lat] } }]
+      : [],
+  };
+}
+
+export function ringLayer(p: MapPalette): LayerSpec {
+  return {
+    id: LAYERS.ring,
+    type: "circle",
+    source: SOURCES.ring,
+    paint: {
+      "circle-radius": 11,
+      "circle-color": p.ring,
+      "circle-opacity": 0,
+      "circle-stroke-color": p.ring,
+      "circle-stroke-width": 2.2,
+    },
+  };
+}
+
+// ── Routes ───────────────────────────────────────────────────────────────────
+
+export function routeData(routes: readonly MapRoute[]): GeoCollection {
+  return {
+    type: "FeatureCollection",
+    features: routes
+      .map((r) => ({ id: r.id, points: routePoints(r) }))
+      .filter((r) => r.points.length >= 2)
+      .map((r): GeoFeature => ({ type: "Feature", properties: { id: r.id }, geometry: { type: "LineString", coordinates: r.points } })),
+  };
+}
+
+export function routeLayers(p: MapPalette): LayerSpec[] {
+  const layout = { "line-join": "round", "line-cap": "round" };
+  return [
+    { id: LAYERS.routeCasing, type: "line", source: SOURCES.routes, layout, paint: { "line-color": p.halo, "line-width": 7 } },
+    { id: LAYERS.route, type: "line", source: SOURCES.routes, layout, paint: { "line-color": p.route, "line-width": 4 } },
+  ];
+}
+
+// ── 5. Regions, and the official outline ─────────────────────────────────────
+
+export function boundarySource(name: "india-outline" | "india-states" | "countries"): SourceSpec {
+  return { type: "geojson", data: boundaryUrl(name), promoteId: "key" };
+}
+
+/**
+ * The thresholds of the region ramp for the largest value, strictly rising, from 1. A region with
+ * no value, or 0, draws no fill.
+ */
+export function regionStops(max: number): number[] {
+  if (!(max >= 1)) return [1];
+  const out: number[] = [];
+  for (const f of [0, 0.15, 0.35, 0.6, 0.85]) {
+    const t = Math.max(1, Math.ceil(1 + (max - 1) * f));
+    if (out.length === 0 || t > out[out.length - 1]) out.push(t);
+  }
+  return out;
+}
+
+/** The fill colour of a region: the step of its feature state `v` on the region ramp. */
+export function regionFill(p: MapPalette, max: number): Expression {
+  const stops = regionStops(max);
+  // The first stop is 1, so the value below it (0, or none) takes the opacity of 0 anyway.
+  const ramp = p.regionRamp.slice(p.regionRamp.length - stops.length);
+  const out: Expression = ["step", VALUE, ramp[0]];
+  stops.forEach((t, i) => out.push(t, ramp[i]));
+  return out;
+}
+
+export function regionLayers(p: MapPalette, max: number): LayerSpec[] {
+  const paint = {
+    "fill-color": regionFill(p, max),
+    "fill-opacity": ["case", [">", VALUE, 0], 0.85, 0],
+  };
+  return [
+    { id: LAYERS.countriesFill, type: "fill", source: SOURCES.countries, maxzoom: STATES_MIN_ZOOM, paint },
+    {
+      id: LAYERS.countriesFarFill,
+      type: "fill",
+      source: SOURCES.countries,
+      minzoom: STATES_MIN_ZOOM,
+      filter: ["!=", ["get", "key"], "IN"],
+      paint,
+    },
+    { id: LAYERS.statesFill, type: "fill", source: SOURCES.states, minzoom: STATES_MIN_ZOOM, paint },
+  ];
+}
+
+export function statesLineLayer(p: MapPalette): LayerSpec {
+  return {
+    id: LAYERS.statesLine,
+    type: "line",
+    source: SOURCES.states,
+    minzoom: 2.5,
+    paint: {
+      "line-color": p.stateLine,
+      "line-opacity": 0.45,
+      "line-width": ["interpolate", ["linear"], ["zoom"], 3, 0.4, 7, 1.2],
+    },
+  };
+}
+
+export function outlineLayer(p: MapPalette): LayerSpec {
+  return {
+    id: LAYERS.outline,
+    type: "line",
+    source: SOURCES.outline,
+    paint: {
+      "line-color": p.outline,
+      "line-width": ["interpolate", ["linear"], ["zoom"], 2, 0.6, 7, 1.6],
+    },
+  };
+}
+
+// ── One style ────────────────────────────────────────────────────────────────
+
+export interface OverlayInput {
+  palette: MapPalette;
+  /** The markers that draw (`splitMarkers`). */
+  markers: readonly MapMarker[];
+  cluster: boolean;
+  colorBy?: MapColorBy;
+  /** The point with the highlight ring, or `null`. */
+  ring: MapMarker | null;
+  routes: readonly MapRoute[];
+  /** The largest region value, or `null` with no regions. */
+  regionMax: number | null;
+}
+
+/**
+ * The base style with the layers of the part. The fills and the lines of the part go below the
+ * first label of the base map, so a place name stays readable. The points, the clusters and the
+ * ring go on top of everything.
+ */
+export function composeStyle(base: StyleSpec, input: OverlayInput): StyleSpec {
+  const p = input.palette;
+  const firstLabel = base.layers.findIndex((l) => l.type === "symbol");
+  const split = firstLabel < 0 ? base.layers.length : firstLabel;
+  const sources: Record<string, SourceSpec> = {
+    ...base.sources,
+    [SOURCES.outline]: boundarySource("india-outline"),
+    [SOURCES.states]: boundarySource("india-states"),
+    [SOURCES.routes]: { type: "geojson", data: routeData(input.routes) },
+    [SOURCES.markers]: markerSource(markerData(input.markers, input.colorBy, p), input.cluster),
+    [SOURCES.ring]: { type: "geojson", data: ringData(input.ring) },
+  };
+  const below: LayerSpec[] = [];
+  if (input.regionMax !== null) {
+    sources[SOURCES.countries] = boundarySource("countries");
+    below.push(...regionLayers(p, input.regionMax));
+  }
+  below.push(statesLineLayer(p), outlineLayer(p));
+  const top: LayerSpec[] = [...routeLayers(p)];
+  if (input.cluster) top.push(clusterLayer(p), clusterCountLayer(p));
+  top.push(pointLayer(p), ringLayer(p));
+  return {
+    ...base,
+    sources,
+    layers: [...base.layers.slice(0, split), ...below, ...base.layers.slice(split), ...top],
+  };
+}

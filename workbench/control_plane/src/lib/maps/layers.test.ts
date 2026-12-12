@@ -1,0 +1,208 @@
+/**
+ * The layer builders of the map part (STU-MAPS 11c done-when 2, task 6242).
+ *
+ * They hold API items 1, 2, 3 and 5: the cluster and its expansion zoom, the count, and a ramp of
+ * ONE colour family with no status colour (CRX rule 3); `colorBy`; the ring; and the region fill by
+ * feature state. The React part draws in a real browser (`e2e/map-view.spec.ts`), because vitest
+ * runs in node with no DOM and no WebGL.
+ */
+import { describe, expect, it } from "vitest";
+
+import { hashSlot } from "@/lib/categorical";
+import { resolveHue } from "@/lib/statusAccent";
+import { THEME } from "@/lib/theme/themes";
+
+import {
+  CLUSTER_STEPS,
+  clusterCountLayer,
+  clusterLayer,
+  composeStyle,
+  COUNT_FONT,
+  LAYERS,
+  markerData,
+  markerSource,
+  regionFill,
+  regionLayers,
+  regionStops,
+  ringData,
+  SOURCES,
+  STATES_MIN_ZOOM,
+} from "./layers";
+import { HUE_TOKENS, hueOf, isStatusHue, mapPalette, parseColor, toHex, type MapPalette } from "./paint";
+import { FONT_STACKS } from "./requests";
+import { mapStyle } from "./styles";
+import type { MapMarker, MapToken } from "./types";
+
+type Mode = "dark" | "light";
+
+/** A token reader over the theme manifest (the mirror of globals.css), with an accent override. */
+function reader(mode: Mode, primary?: string) {
+  const c = THEME.colors[mode] as unknown as Record<string, string>;
+  const camel = (name: string) => name.replace(/-([a-z])/g, (_, x: string) => x.toUpperCase());
+  return (name: MapToken) => (name === "primary" && primary ? primary : (c[name] ?? c[camel(name)]));
+}
+
+const palette = (mode: Mode = "light", primary?: string): MapPalette => mapPalette(reader(mode, primary));
+
+const MARKERS: MapMarker[] = [
+  { id: "a", lat: 12.97, lng: 77.59, props: { stage: "won", owner: "Asha" } },
+  { id: "b", lat: 18.52, lng: 73.86, props: { stage: "lost", owner: "Ravi" } },
+  { id: "c", lat: 28.61, lng: 77.21, props: { stage: "open", owner: "Asha" } },
+  { id: "d", lat: 19.08, lng: 72.88 },
+];
+
+const hex = (name: MapToken, mode: Mode = "light") => toHex(parseColor(reader(mode)(name))!);
+
+describe("item 1: points and clusters", () => {
+  it("one GeoJSON source with clusters, so a click can ask for the expansion zoom", () => {
+    const src = markerSource(markerData(MARKERS, undefined, palette()), true);
+    expect(src).toMatchObject({ type: "geojson", cluster: true });
+    expect(markerSource(markerData(MARKERS, undefined, palette()), false)).not.toHaveProperty("cluster");
+  });
+
+  it("a cluster shows its count in a local font", () => {
+    const layer = clusterCountLayer(palette());
+    expect(layer.filter).toEqual(["has", "point_count"]);
+    expect(layer.layout?.["text-field"]).toEqual(["get", "point_count_abbreviated"]);
+    expect(COUNT_FONT).toHaveLength(1);
+    expect(FONT_STACKS).toContain(COUNT_FONT[0]);
+  });
+
+  it("the cluster colour is a step ramp on the count", () => {
+    const paint = clusterLayer(palette()).paint!;
+    const step = paint["circle-color"] as unknown[];
+    expect(step.slice(0, 2)).toEqual(["step", ["get", "point_count"]]);
+    expect(step.filter((x) => typeof x === "number")).toEqual([...CLUSTER_STEPS]);
+  });
+
+  for (const mode of ["light", "dark"] as const) {
+    it(`the ramp is one family from the accent, and gets darker as it grows (${mode})`, () => {
+      const p = palette(mode);
+      const accent = hueOf(parseColor(reader(mode)("primary"))!)!;
+      const rgb = p.ramp.map((c) => parseColor(c)!);
+      for (const c of rgb) {
+        expect(isStatusHue(c), `${toHex(c)} is a status hue`).toBe(false);
+        expect(Math.abs(hueOf(c)! - accent)).toBeLessThan(12);
+      }
+      const light = (c: { r: number; g: number; b: number }) => c.r + c.g + c.b;
+      for (let i = 1; i < rgb.length; i++) expect(light(rgb[i])).toBeLessThan(light(rgb[i - 1]));
+      for (const status of ["success", "warning", "destructive"] as const) expect(p.ramp).not.toContain(hex(status, mode));
+    });
+  }
+
+  it("an accent in a status hue falls back to the info family, never green, amber or red", () => {
+    for (const accent of ["#22c55e", "#f59e0b", "#ef4444"]) {
+      const p = palette("light", accent);
+      for (const c of [...p.ramp, ...p.regionRamp]) expect(isStatusHue(parseColor(c)!), `${accent} → ${c}`).toBe(false);
+      expect(p.family).toBe(hex("info"));
+    }
+    expect(palette("light", "#7c3aed").family).toBe("#7c3aed");
+  });
+
+  it("a count stays readable on each step", () => {
+    const p = palette("light");
+    expect(p.rampInk).toHaveLength(p.ramp.length);
+    expect(new Set(p.rampInk).size).toBe(2);
+  });
+});
+
+describe("item 2: the colour of a point", () => {
+  it("status reads statusAccent, and category reads the hashSlot of categorical.ts", () => {
+    const p = palette();
+    const byStatus = markerData(MARKERS, { key: "stage", scale: "status" }, p).features.map((f) => f.properties.c);
+    const want = ["won", "lost", "open"].map((v) => hex(HUE_TOKENS[resolveHue({ stageType: v, name: v })]));
+    expect(byStatus.slice(0, 3)).toEqual(want);
+    expect(want.slice(0, 2)).toEqual([hex("success"), hex("destructive")]);
+    const byOwner = markerData(MARKERS, { key: "owner", scale: "category" }, p).features.map((f) => f.properties.c);
+    expect(byOwner[0]).toBe(hex(`cat-${hashSlot("Asha") + 1}` as MapToken));
+    expect(byOwner[1]).toBe(hex(`cat-${hashSlot("Ravi") + 1}` as MapToken));
+    expect(byOwner[2]).toBe(byOwner[0]);
+  });
+
+  it("a point with no value is muted, and no colorBy takes the family", () => {
+    const p = palette();
+    expect(markerData(MARKERS, { key: "stage", scale: "status" }, p).features[3].properties.c).toBe(hex("muted-foreground"));
+    expect(markerData(MARKERS, undefined, p).features[0].properties.c).toBe(p.family);
+  });
+
+  it("the id of the caller rides on each feature, for the click", () => {
+    expect(markerData(MARKERS, undefined, palette()).features.map((f) => f.properties.id)).toEqual(["a", "b", "c", "d"]);
+  });
+});
+
+describe("item 3: the ring", () => {
+  it("is its own source, so it shows when its point is in a cluster", () => {
+    expect(ringData(MARKERS[1]).features[0].geometry.coordinates).toEqual([73.86, 18.52]);
+    expect(ringData(null).features).toEqual([]);
+    const style = composeStyle(mapStyle("light"), { palette: palette(), markers: MARKERS, cluster: true, ring: MARKERS[1], routes: [], regionMax: null });
+    const ring = style.layers.find((l) => l.id === LAYERS.ring)!;
+    expect(ring.source).toBe(SOURCES.ring);
+    expect(ring.paint?.["circle-opacity"]).toBe(0);
+    expect(style.layers[style.layers.length - 1].id).toBe(LAYERS.ring);
+  });
+});
+
+describe("item 5: regions by feature state", () => {
+  it("the fill reads the feature state v, keyed by the property key", () => {
+    const layers = regionLayers(palette(), 50);
+    for (const l of layers) {
+      expect(JSON.stringify(l.paint?.["fill-color"])).toContain('["feature-state","v"]');
+      expect(JSON.stringify(l.paint?.["fill-opacity"])).toContain('["feature-state","v"]');
+    }
+    const style = composeStyle(mapStyle("light"), { palette: palette(), markers: [], cluster: true, ring: null, routes: [], regionMax: 50 });
+    expect(style.sources[SOURCES.states]).toMatchObject({ type: "geojson", data: "cc-map://boundary/india-states", promoteId: "key" });
+    expect(style.sources[SOURCES.countries]).toMatchObject({ data: "cc-map://boundary/countries", promoteId: "key" });
+  });
+
+  it("states at India zoom, countries at world zoom, and India once", () => {
+    const [world, far, states] = regionLayers(palette(), 10);
+    expect(world.maxzoom).toBe(STATES_MIN_ZOOM);
+    expect(far.minzoom).toBe(STATES_MIN_ZOOM);
+    expect(far.filter).toEqual(["!=", ["get", "key"], "IN"]);
+    expect(states.minzoom).toBe(STATES_MIN_ZOOM);
+  });
+
+  it("the stops rise strictly from 1, and a region of 0 draws no fill", () => {
+    for (const max of [1, 2, 3, 7, 50, 1000]) {
+      const s = regionStops(max);
+      expect(s[0]).toBe(1);
+      for (let i = 1; i < s.length; i++) expect(s[i]).toBeGreaterThan(s[i - 1]);
+      expect(s.length).toBeLessThanOrEqual(5);
+    }
+    expect(regionStops(0)).toEqual([1]);
+    const fill = regionFill(palette(), 50);
+    expect(fill[0]).toBe("step");
+    for (const c of palette().regionRamp) expect(isStatusHue(parseColor(c)!)).toBe(false);
+  });
+
+  it("no regions, no countries file", () => {
+    const style = composeStyle(mapStyle("light"), { palette: palette(), markers: [], cluster: true, ring: null, routes: [], regionMax: null });
+    expect(style.sources[SOURCES.countries]).toBeUndefined();
+    expect(style.layers.some((l) => l.id === LAYERS.statesFill)).toBe(false);
+  });
+});
+
+describe("one style", () => {
+  it("the outline sits under the first label, and the points on top", () => {
+    const base = mapStyle("dark");
+    const style = composeStyle(base, { palette: palette("dark"), markers: MARKERS, cluster: true, ring: null, routes: [], regionMax: 5 });
+    const ids = style.layers.map((l) => l.id);
+    const firstLabel = ids.indexOf(base.layers.find((l) => l.type === "symbol")!.id);
+    expect(ids.indexOf(LAYERS.outline)).toBeLessThan(firstLabel);
+    expect(ids.indexOf(LAYERS.statesFill)).toBeLessThan(ids.indexOf(LAYERS.outline));
+    expect(ids.indexOf(LAYERS.clusters)).toBeGreaterThan(firstLabel);
+    expect(ids.slice(-5)).toEqual([LAYERS.route, LAYERS.clusters, LAYERS.clusterCount, LAYERS.points, LAYERS.ring]);
+    expect(style.sources[SOURCES.outline]).toMatchObject({ data: "cc-map://boundary/india-outline" });
+  });
+
+  it("with no clusters, the cluster layers are gone", () => {
+    const style = composeStyle(mapStyle("light"), { palette: palette(), markers: MARKERS, cluster: false, ring: null, routes: [], regionMax: null });
+    expect(style.layers.some((l) => l.id === LAYERS.clusters)).toBe(false);
+    expect(style.sources[SOURCES.markers]).not.toHaveProperty("cluster");
+  });
+
+  it("the mode follows the background token", () => {
+    expect(palette("dark").mode).toBe("dark");
+    expect(palette("light").mode).toBe("light");
+  });
+});
