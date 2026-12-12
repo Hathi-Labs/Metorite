@@ -23,6 +23,7 @@ import pytest
 pytest.importorskip("sqlalchemy")
 
 from acb_common import get_settings
+from sqlalchemy import text
 
 from tests.unit import _r8_lists as r8_lists
 from tests.unit.test_crm_forms_r8 import _call, _principal
@@ -75,6 +76,18 @@ def worth(m: Any, deal: str, amount: float | None, currency: str = "INR",
     return deal
 
 
+def logged(m: Any, lead: str, at: float, type_: str = "call", source: str | None = None,
+           by: str = "rep@map-r8.test") -> str:
+    """One activity on a lead, at noon of day *at*. *source* stands in ``meta``."""
+    import json
+
+    m.one("INSERT INTO crm_activities (organization_id, type, subject, lead_id, created_by, "
+          "meta, created_at, occurred_at) VALUES (CAST(:o AS uuid), :t, 'x', CAST(:l AS uuid), "
+          ":b, CAST(:meta AS jsonb), :at, :at)", o=m.a, t=type_, l=lead, b=by,
+          meta=json.dumps({"source": source}) if source else None, at=day(at))
+    return lead
+
+
 def kind(m: Any, lead: str, industry: str | None) -> str:
     m.one("UPDATE crm_leads SET industry = :x WHERE id = CAST(:i AS uuid)", x=industry, i=lead)
     return lead
@@ -83,14 +96,15 @@ def kind(m: Any, lead: str, industry: str | None) -> str:
 def seed(m: Any) -> dict[str, str]:
     """The hand-counted CRM of org A. Each line says where the enquiry ends."""
     ids: dict[str, str] = {}
-    # Not answered: open, never moved, never touched, 28 and 25 days old.
+    # Not answered: open, never moved, never touched, 28 and 25 days old. The
+    # web form that made L3 wrote its note: a creation, not an answer.
     ids["L1"] = kind(m, m.lead("L1", "New 2", source="Web"), "Medical")
-    # A touch within the hour of the entry is the create, not an answer.
-    ids["L3"] = kind(m, m.lead("L3", "New 5", source="web", alive=5.02), "medical ")
+    ids["L3"] = kind(m, m.lead("L3", "New 5", source="web"), "medical ")
+    logged(m, ids["L3"], 5, "note", source="form", by="visitor@site.test")
     # Waiting: 2 days old, so not late yet.
     ids["L2"] = m.lead("L2", "New 28")
     # Waiting: a call on day 10 answered it.
-    ids["L4"] = m.lead("L4", "New 5", alive=10)
+    ids["L4"] = logged(m, m.lead("L4", "New 5"), 10)
     # Waiting: it moved, and it moved back to New.
     ids["L5"] = m.lead("L5", "New 3 > Contacted 4 > New 6")
     # Lost before a quote, by a lead stage and by a deal with no amount.
@@ -142,24 +156,20 @@ def parts(item: dict[str, Any]) -> dict[str, tuple[int, float]]:
 
 
 def check_sums(body: dict[str, Any]) -> None:
-    """Rule 6: the enquiries and the quotes add up. Rule 7: each part list adds up."""
+    """Rule 4: the period adds up on the wire, with no term that a test derives.
+    Rule 7: each part list adds up."""
     enq, quo, won = (stage(body, k) for k in ("enquiries", "quotes", "won"))
     lost = leak(body, "lost")
-    assert enq["records"] == (quo["records"] + leak(body, "not_answered")["records"]
+    assert enq["records"] == (enq["went_on"] + leak(body, "not_answered")["records"]
                               + leak(body, "lost_before_quote")["records"]
-                              + _waiting(body))
-    assert quo["records"] >= won["records"] + lost["records"]
+                              + enq["waiting_records"])
+    assert quo["records"] == won["records"] + lost["records"] + quo["waiting_records"]
+    assert quo["value"] == pytest.approx(won["value"] + lost["value"] + quo["waiting_value"])
     for item in [*body["stages"], *body["money_leaks"], *body["count_leaks"]]:
         assert sum(p["records"] for p in item["parts"]) == item["records"], item["key"]
     for item in [*body["stages"], *body["money_leaks"]]:
         assert sum(p["value"] for p in item["parts"]) == pytest.approx(item["value"]), item["key"]
     assert enq["value"] == quo["value"], "an enquiry has no value of its own"
-
-
-def _waiting(body: dict[str, Any]) -> int:
-    enq, quo = stage(body, "enquiries"), stage(body, "quotes")
-    return (enq["records"] - quo["records"] - leak(body, "not_answered")["records"]
-            - leak(body, "lost_before_quote")["records"])
 
 
 def test_this_suite_is_named_in_the_must_run_list() -> None:
@@ -189,8 +199,13 @@ async def test_the_stretch_matches_the_hand_count(m) -> None:
     assert (won["records"], won["value"]) == (3, 140000)
     assert body["other_currencies"] == [
         {"currency": "USD", "quotes": 20000, "won": 20000, "lost": 0}]
-    # Now: L1, L2, L3, L4, L5, L10 and the undated L13 wait with no quote. X9,
-    # X16 and last year's X14 are open quotes.
+    # The period: L2, L4, L5 and L10 wait (L1 and L3 are not answered). X9 and
+    # X16 are the open quotes, 40,000. And 14 = 6 + 2 + 2 + 4, 6 = 3 + 1 + 2.
+    assert (enq["went_on"], enq["waiting_records"], enq["waiting_value"]) == (6, 4, None)
+    assert (quo["went_on"], quo["waiting_records"], quo["waiting_value"]) == (3, 2, 40000)
+    assert (won["went_on"], won["waiting_records"], won["waiting_value"]) == (0, 0, None)
+    # Now, of any entry day: L1, L2, L3, L4, L5, L10 and the undated L13 wait with
+    # no quote. X9, X16 and last year's X14 are open quotes.
     assert (enq["now_records"], enq["now_value"]) == (7, None)
     assert (quo["now_records"], quo["now_value"]) == (3, 110000)
     assert (won["now_records"], won["now_value"]) == (0, None)
@@ -230,7 +245,7 @@ async def test_the_stretch_matches_the_hand_count(m) -> None:
     assert na["why"] == {"key": na["parts"][0]["key"], "label": "Medical",
                          "share": 100.0, "rate": 50.0}
     assert [s["key"] for s in body["later"]] == ["invoiced", "cash_in", "kept"]
-    assert (body["answer_days"], body["answer_grace_hours"]) == (3, 1)
+    assert body["answer_days"] == 3 and "answer_grace_hours" not in body
 
 
 async def test_not_answered_has_a_count_and_never_a_value(m) -> None:
@@ -246,13 +261,18 @@ async def test_not_answered_has_a_count_and_never_a_value(m) -> None:
     assert [x["key"] for x in body["money_leaks"]] == ["lost"]
 
 
-@pytest.mark.parametrize(("path", "alive", "unanswered"), [
+@pytest.mark.parametrize(("path", "touch", "unanswered"), [
     ("New 2", None, True),
     # Mutation: no wait of 3 days. The enquiry came in 2 days ago.
     ("New 28", None, False),
-    # Mutation: no hour of grace. A form touched it at its create.
-    ("New 2", 2.02, True),
-    ("New 2", 2.5, False),
+    # Mutation: a window of grace after the entry. A call 20 minutes after the
+    # entry is an answer, and so is a call days later.
+    ("New 2", (2 + 20 / 1440, "call", None), False),
+    ("New 2", (9, "note", None), False),
+    # A side effect of the creation is no answer: the note of a web form, and
+    # the mail that made the lead (`system`). Mutation: any activity counts.
+    ("New 2", (2, "note", "form"), True),
+    ("New 2", (2, "system", "auto_lead"), True),
     # Mutation: the move term left out. It moved, and it came back to New.
     ("New 2 > Contacted 3 > New 4", None, False),
     # Mutation: the type term left out. Contacted is `ongoing`: the lead came in
@@ -261,10 +281,13 @@ async def test_not_answered_has_a_count_and_never_a_value(m) -> None:
     ("New 2 > Contacted 3", None, False),
     ("New 2 > Lost 4", None, False),
 ])
-async def test_the_rule_of_not_answered(m, path: str, alive: float | None,
+async def test_the_rule_of_not_answered(m, path: str, touch: tuple | None,
                                         unanswered: bool) -> None:
     """Rule 6: the definition, one term at a time."""
-    m.lead("Q", path, alive=alive)
+    lead = m.lead("Q", path)
+    if touch:
+        at, type_, source = touch
+        logged(m, lead, at, type_, source=source)
     na = leak(await read(m), "not_answered")
     assert na["records"] == (1 if unanswered else 0)
 
@@ -412,18 +435,135 @@ async def test_a_mirror_crm_gets_409(m) -> None:
 # ── The records behind a leak (rule 8) ─────────────────────────────────────
 
 
-async def test_each_list_holds_the_records_of_its_count(m) -> None:
-    """Mutation: the list picks rows of its own (a total that differs)."""
+#: An independent count of each leak of the seed, in plain SQL over the tables,
+#: with none of the route's code. Each record of the seed that a leak may hold
+#: came in after day -334, so the created day stands for the entry day.
+_BY_HAND = {
+    "not_answered": """
+        SELECT l.id FROM crm_leads l JOIN crm_lead_statuses s ON s.id = l.status_id
+        WHERE l.organization_id = CAST(:o AS uuid) AND s.type = 'open'
+          AND l.ext_source IS NULL AND l.created_at < :late AND l.created_at >= :since
+          AND l.converted_deal_id IS NULL
+          AND NOT EXISTS (SELECT 1 FROM crm_deals d WHERE d.lead_id = l.id)
+          AND NOT EXISTS (SELECT 1 FROM crm_status_changes c
+                          WHERE c.entity_id = l.id AND c.event = 'move')
+          AND NOT EXISTS (SELECT 1 FROM crm_activities a WHERE a.lead_id = l.id
+                          AND a.type IN ('note', 'call', 'meeting', 'task')
+                          AND COALESCE(a.meta ->> 'source', '') <> 'form')""",
+    "lost_before_quote": """
+        SELECT l.id FROM crm_leads l JOIN crm_lead_statuses s ON s.id = l.status_id
+        WHERE l.organization_id = CAST(:o AS uuid) AND l.created_at >= :since
+          AND l.created_at <= :today
+          AND NOT EXISTS (SELECT 1 FROM crm_deals d JOIN crm_deal_statuses t ON t.id = d.status_id
+                          WHERE d.lead_id = l.id AND (COALESCE(d.amount, 0) > 0 OR t.type = 'won'))
+          AND (s.type = 'lost' AND NOT EXISTS (SELECT 1 FROM crm_deals d WHERE d.lead_id = l.id)
+               OR EXISTS (SELECT 1 FROM crm_deals d JOIN crm_deal_statuses t ON t.id = d.status_id
+                          WHERE d.lead_id = l.id AND t.type = 'lost'))""",
+    "lost": """
+        SELECT d.id FROM crm_deals d JOIN crm_deal_statuses t ON t.id = d.status_id
+        LEFT JOIN crm_leads l ON l.id = d.lead_id
+        WHERE d.organization_id = CAST(:o AS uuid) AND t.type = 'lost'
+          AND COALESCE(d.amount, 0) > 0
+          AND COALESCE(l.created_at, d.created_at) >= :since""",
+}
+
+
+def by_hand(m: Any, leak_key: str) -> set[str]:
+    with m.p.admin_engine.begin() as c:
+        rows = c.execute(text(_BY_HAND[leak_key]), {
+            "o": m.a, "since": day(-334), "today": day(TODAY), "late": day(TODAY - 3)})
+        return {str(r[0]) for r in rows}
+
+
+async def test_each_list_holds_the_records_that_a_plain_count_finds(m) -> None:
+    """Rule 8. Each list equals a count in plain SQL (``_BY_HAND``), and each
+    part of each split equals its count on the map. Mutation: the list picks
+    rows of its own (a total that differs)."""
     seed(m)
+    body = await read(m)
+    for item in [*body["money_leaks"], *body["count_leaks"]]:
+        page = await read(m, _RECORDS, leak=item["key"])
+        assert {r["id"] for r in page["rows"]} == by_hand(m, item["key"]), item["key"]
+        assert page["total"] == item["records"] == len(by_hand(m, item["key"])), item["key"]
     for split in ("segment", "channel", "team"):
         body = await read(m, split=split)
         for item in [*body["money_leaks"], *body["count_leaks"]]:
-            page = await read(m, _RECORDS, leak=item["key"], split=split)
-            assert page["total"] == item["records"], (split, item["key"])
-            assert len({r["id"] for r in page["rows"]}) == len(page["rows"]) == item["records"]
             for part in item["parts"]:
                 one = await read(m, _RECORDS, leak=item["key"], split=split, part=part["key"])
                 assert one["total"] == part["records"], (split, item["key"], part["label"])
+                assert len(one["rows"]) == part["records"]
+
+
+async def test_a_list_of_more_than_one_page_has_its_second_page(m) -> None:
+    """Rule 8: the page is in SQL. 55 lost quotes give 50, then 5, with no record
+    twice. Mutation: each cohort reads only one page (page 2 is empty)."""
+    for n in range(55):
+        lead = m.lead(f"P{n:02d}", f"New {1 + n % 20}")
+        worth(m, m.deal(f"Q{n:02d}", f"Meet {2 + n % 20} > Lost {3 + n % 20}", m.machines,
+                        lead=lead, reason="Price"), 1000)
+    # Five of them have no lead, so both cohorts fill the pages.
+    for n in range(5):
+        worth(m, m.deal(f"R{n}", "Meet 4 > Lost 6", m.machines, reason="Price"), 1000)
+    first = await read(m, _RECORDS, leak="lost")
+    second = await read(m, _RECORDS, leak="lost", page=2)
+    assert (first["total"], second["total"]) == (60, 60)
+    assert (len(first["rows"]), len(second["rows"])) == (50, 10)
+    ids = [r["id"] for r in first["rows"] + second["rows"]]
+    assert len(set(ids)) == 60
+    days = [r["entered_at"] for r in first["rows"] + second["rows"]]
+    assert days == sorted(days), "the one that came in first comes first"
+    assert (await read(m, _RECORDS, leak="lost", page=3))["rows"] == []
+
+
+async def test_a_list_with_only_mine_holds_only_my_enquiries(m) -> None:
+    """``owner=me`` on a list: the enquiries that the member owns, and the lost
+    quotes of those enquiries, each deal with the owner of the deal."""
+    me = _admin(m.a)
+    mine = m.lead("mine", "New 2", owner=me.email)
+    m.lead("theirs", "New 2", owner="asha@x.test")
+    my_lost = m.lead("my lost", "New 2", owner=me.email)
+    deal = worth(m, m.deal("theirs on mine", "Meet 3 > Lost 5", m.machines, lead=my_lost,
+                           reason="Price", owner="ravi@x.test"), 7000)
+    na = await read(m, _RECORDS, leak="not_answered", owner="me")
+    assert [r["id"] for r in na["rows"]] == [mine]
+    lost = await read(m, _RECORDS, leak="lost", owner="me")
+    assert [(r["id"], r["owner_email"]) for r in lost["rows"]] == [(deal, "ravi@x.test")]
+    assert (await read(m, _RECORDS, leak="not_answered"))["total"] == 2
+
+
+async def test_each_deal_of_a_lead_counts_in_the_money(m, monkeypatch) -> None:
+    """B1 of the review, rules 2 and 3: a lead with a won deal and a lost deal is
+    one enquiry with two quotes. Each deal keeps its money, and the won money
+    equals the Sources report for the same records. Mutation: one deal for each
+    lead (the won 1,00,000 or the lost 50,000 is gone)."""
+    lead = m.lead("two deals", "New 2")
+    worth(m, m.deal("won one", "Meet 3 > Won 9", m.machines, lead=lead), 100000)
+    worth(m, m.deal("lost one", "Meet 4 > Lost 8", m.machines, lead=lead, reason="Price"), 50000)
+    worth(m, m.deal("open one", "Meet 5", m.machines, lead=lead), 20000)
+    body = await read(m)
+    check_sums(body)
+    enq, quo, won = (stage(body, k) for k in ("enquiries", "quotes", "won"))
+    assert (enq["records"], enq["went_on"], enq["value"]) == (1, 1, 170000)
+    assert (quo["records"], quo["value"], quo["waiting_value"]) == (3, 170000, 20000)
+    assert (won["records"], won["value"]) == (1, 100000)
+    assert (leak(body, "lost")["records"], leak(body, "lost")["value"]) == (1, 50000)
+    monkeypatch.setattr(get_settings(), "crm_cohorts_orgs", "*", raising=False)
+    sources = await read(m, "/reports/sources", from_=body["date_from"], to=body["date_to"])
+    assert sources["total"]["won"] == won["records"]
+    assert sources["total"]["won_amounts"] == [{"currency": "INR", "amount": won["value"]}]
+
+
+async def test_the_seed_agrees_with_the_sources_report(m, monkeypatch) -> None:
+    """The won deals and the won money of the map equal the Sources report over
+    the same period, in each currency."""
+    seed(m)
+    monkeypatch.setattr(get_settings(), "crm_cohorts_orgs", "*", raising=False)
+    body = await read(m)
+    sources = await read(m, "/reports/sources", from_=body["date_from"], to=body["date_to"])
+    won = stage(body, "won")
+    assert sources["total"]["won"] == won["records"] == 3
+    money = {x["currency"]: x["amount"] for x in sources["total"]["won_amounts"]}
+    assert money == {"INR": won["value"], "USD": body["other_currencies"][0]["won"]}
 
 
 async def test_a_lost_quote_opens_its_deal_and_an_enquiry_opens_its_lead(m) -> None:
