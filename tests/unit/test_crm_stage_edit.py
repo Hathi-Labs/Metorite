@@ -685,8 +685,13 @@ async def test_deal_writes_and_stage_writes_at_one_moment_never_deadlock(se, boa
             _order(se, target, [*reversed(stages)]),
             _call(se, admin, "POST", _path(target), {"status_id": stage}),
         ]
+        # Task 6186: a real deadlock ends in about 1 s (Postgres aborts one
+        # side), and the asserts below then fail on its 500 or try_again. So
+        # this wait only guards a hang. A case takes 35-37 s on an idle box,
+        # and on 2026-12-11 the 120 s wait ran out in CI while calls waited
+        # for a database connection of the shared shard Postgres.
         done = await asyncio.wait_for(
-            asyncio.gather(*map(turn, calls), return_exceptions=True), timeout=120)
+            asyncio.gather(*map(turn, calls), return_exceptions=True), timeout=300)
         for r in done:
             if isinstance(r, BaseException):
                 raise r

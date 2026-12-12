@@ -19,16 +19,18 @@ The remove erases the messages, the records of each file, the list of readers an
 
 An admin who does not read the group can still remove it. `DELETE /team-chats/{id}` needs only the right `admin:access:manage` (`routes/team_chats/changes.py`, `core.require_manage`). The admin sees the group in the list for that reason.
 
-## 3. Remove one person's messages (after task 6163 merges)
+## 3. Remove one person's messages
 
-Do not use this section before task 6163 is on production. Task 6163 builds the action "Remove one person's messages".
+Use this section when a person in a group asks for their messages to go. That person is often not a Metorite user. Task 6163 built the action. The page has no button for it yet, so the admin sends two calls from a signed-in browser.
 
-1. The admin names themselves a reader of the group, if they are not one. The action needs a reader.
-2. The admin opens the group and opens the group menu.
-3. The admin picks the person.
-4. The admin confirms.
+1. The admin names themselves a reader of the group, if they are not one. The action needs a reader and the right `admin:access:manage`.
+2. The admin sends `POST /api/team-chats/{id}/senders` with no body. The answer lists each person of the group, with `sender` and `address`.
+3. The admin copies the row of the person. Then the admin sends `POST /api/team-chats/{id}/forget-sender` with `{"sender": ..., "address": ...}` from that row. Send both fields. A name that is not in the group removes nothing.
+4. The answer is `{"removed": n}`. Write `n` in the reply to the person.
 
-The messages of the person go. The items of What happened that came from them go too. A later file keeps their messages out.
+The messages of the person go. The items of What happened that came from them, or that name them, go too. A later file keeps their messages out. The audit row `org.team_chat_sender_removed` holds the count only.
+
+If the admin removes the whole group and adds it again, the list of removed people is gone. Do steps 2 and 3 again after the new import.
 
 ## 4. Turn Team chats off for one company
 

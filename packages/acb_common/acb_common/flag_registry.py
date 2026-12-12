@@ -2006,6 +2006,19 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_email_search_ids_r8.py.
     mail_search_index_orgs: str = ""
 
+    # `MAIL_SEARCH_VECTOR_ORGS` (task 6027) lists the organization ids whose
+    # vector read of company search (`semantic_messages`) keeps the whole
+    # scope inside the read and takes one of two paths: an exact read of a
+    # scope of up to 5,000 vectors, or the binary-quantized HNSW index of
+    # migration 733 for a larger one. `*` opens every org. Empty: off, the
+    # default, and the read sends the SQL of before. The one reader is
+    # `gateway.routes.email.transport.search.vector_read_allowed`. A SIGHUP
+    # reload applies a change. 🔴 A flip on a box is gate `enforcement-flip`,
+    # and it needs migration 733 applied first. Fences:
+    # tests/unit/test_company_search_vector_read.py and
+    # tests/unit/test_company_search_vector_read_r8.py.
+    mail_search_vector_orgs: str = ""
+
     # `MAIL_SEARCH_WINDOWS_ORGS` (FS-2, task 5829) lists the organization ids
     # whose chat full-text mail read goes in windows of `received_at`, newest
     # first (one month, three months, one year, then the rest), within a time budget. `*`

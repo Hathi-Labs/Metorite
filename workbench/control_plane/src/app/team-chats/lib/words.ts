@@ -56,6 +56,7 @@ const ERRORS: Readonly<Record<string, string>> = {
   bad_page: "We could not open that place in the group. Try again.",
   no_words: "Type a word to search for.",
   bad_search: "That search did not work. Try other words.",
+  bad_sender: "We could not find that person in the group. Pick them from the list.",
   bad_time: "We could not read that date. Try again.",
   bad_request: "That did not work. Try again.",
   zip_bad: "This file is damaged. Export the chat again, and choose the new file.",
