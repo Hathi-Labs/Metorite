@@ -1676,7 +1676,7 @@ def test_outlook_connect_readme_names_every_graph_scope():
     from email_ingestion.providers.outlook import GRAPH_SCOPES
 
     readme = _read(GCP / "README.md")
-    row = next(l for l in readme.splitlines() if l.startswith("| `outlook-oauth-id`"))
+    row = next(line for line in readme.splitlines() if line.startswith("| `outlook-oauth-id`"))
     for scope in GRAPH_SCOPES:
         assert f"`{scope.rsplit('/', 1)[-1]}`" in row, scope
 
