@@ -20,6 +20,9 @@ What it holds (R7). Each test names the mutation that turns it red.
    first card sent late: the real ``answered_since`` and ``twin_approved_since``.
 5. A live Approve moved the row to ``answered``: a later press sends nothing,
    even with the record still in Redis.
+6. Review P1: a NEWER plain card that the member approved LIVE, with a changed
+   text, stops the old card. A newer card of another mail does not. The real
+   ``pending_ask.plain_approved_since`` runs under RLS.
 
 Redis and the provider are fakes. No test sends a mail. They skip without
 ``TENANT_LADDER_DATABASE_URL``, and a skip is not a pass::
@@ -83,6 +86,7 @@ def email(as_app, monkeypatch) -> dict[str, Any]:
 
     F.flag_on(monkeypatch)
     monkeypatch.setattr(get_settings(), "email_edit_card_orgs", "")
+    monkeypatch.setattr(get_settings(), "chat_late_plain_send_orgs", "*")
     monkeypatch.setattr(get_settings(), "chat_durable_asks", True)
     monkeypatch.setattr(late_card, "MARK_WAIT_S", 1.0)
     redis = F.install_redis(monkeypatch)
@@ -102,7 +106,8 @@ def email(as_app, monkeypatch) -> dict[str, Any]:
 
 
 async def _parked_plain(email: dict[str, Any], *, detail: str = "From Work · Plant visit",
-                        body: str = TEXT) -> str:
+                        body: str = TEXT, subject: str = SUBJECT,
+                        to: list[str] | None = None) -> str:
     """A plain card of Alice: its record in Redis, and its REAL ask row,
     parked, in Alice's chat of org A. The row is what the card's event
     writes: the title, the detail and the context of the card."""
@@ -110,8 +115,8 @@ async def _parked_plain(email: dict[str, Any], *, detail: str = "From Work · Pl
 
     w = email["w"]
     out = await nm.plain_mail_card(nm.PlainMailCardRequest(
-        account_id=F.BOX, to=TO, cc=CC, subject=SUBJECT, body=body,
-        card_thread_id=w.t_alice), F.user(_ALICE, w.org_a))
+        account_id=F.BOX, to=to or TO, cc=CC if to is None else [], subject=subject,
+        body=body, card_thread_id=w.t_alice), F.user(_ALICE, w.org_a))
     rid = out["card_id"]
     assert pending_ask.insert_ask(w.org_a, {
         "request_id": rid, "thread_id": w.t_alice, "actor_email": _ALICE,
@@ -234,3 +239,131 @@ async def test_a_live_approve_leaves_nothing_to_send(email) -> None:
     assert await _press(email, rid) is None
     assert email["sends"].mails == []
     assert tuple(_row(email, rid)) == ("answered", "APPROVE")
+
+
+async def _live_approved(email: dict[str, Any], *, approved: bool = True, **over: Any) -> str:
+    """Card B, approved LIVE: the real row moves to ``answered`` with a bare
+    APPROVE, as ``pending_ask.settle`` moves it. Then the tool spends B's
+    record. *approved* False spends it with no live mark, as the spend of
+    f1c2de29 did."""
+    from gateway.routes.email.automation import new_mail_card as nm
+
+    w = email["w"]
+    b = await _parked_plain(email, detail="From Work · Plant visit (v2)", **over)
+    assert pending_ask.move_ask(w.org_a, b, to="answered", from_states=pending_ask.WAITING,
+                                answer="APPROVE")
+    out = await nm.spend_plain_mail_card(b, w.t_alice, approved, F.user(_ALICE, w.org_a))
+    assert out == {"ok": True, "spent": True}
+    return b
+
+
+@pytest.mark.parametrize("live_mark", [True, False])
+async def test_a_newer_plain_card_approved_live_stops_the_old_card(email, live_mark) -> None:
+    """The order that the verifier ran on f1c2de29 (one send there): park A,
+    park B with another text, answer B with a bare APPROVE, spend B's record,
+    press A. A sends nothing, with a live mark of B and with none. Mutation:
+    drop ``_refuse_live_plain``, or the ``question`` or the bare-APPROVE
+    predicate of ``_PLAIN_APPROVED_SINCE_SQL``."""
+    from gateway.routes.email.automation import late_card
+
+    a = await _parked_plain(email)
+    await _live_approved(email, approved=live_mark, body=TEXT + "\n\nSee you there.")
+    with pytest.raises(HTTPException) as exc:
+        await _press(email, a)
+    assert exc.value.status_code == 409
+    assert exc.value.detail["outcome"] == late_card.NEWER_ANSWERED
+    assert email["sends"].mails == []
+    assert _row(email, a)[0] == "closed"
+
+
+async def test_a_newer_plain_card_of_another_mail_lets_the_old_card_send(email) -> None:
+    a = await _parked_plain(email)
+    await _live_approved(email, subject="Quarterly numbers", to=["z@contoso.test"])
+    out = await _press(email, a)
+    assert out is not None and out["card"]["action"] == "send"
+    assert len(email["sends"].mails) == 1
+
+
+async def test_the_live_read_stays_in_its_thread_and_its_org(email) -> None:
+    """Mutation: drop the thread or the org predicate."""
+    w = email["w"]
+    a = await _parked_plain(email)
+    b = await _live_approved(email)
+    since = "2000-01-01T00:00:00+00:00"
+    titles = ("Send this email?",)
+    rows = pending_ask.plain_approved_since(w.org_a, thread_id=w.t_alice, member=_ALICE,
+                                            since=since, request_id=a, titles=titles)
+    # The module shares one thread, so the rows of earlier tests may stand too.
+    assert b in [r["request_id"] for r in rows] and a not in [r["request_id"] for r in rows]
+    assert pending_ask.plain_approved_since(
+        w.org_a, thread_id="another-thread", member=_ALICE, since=since, request_id=a,
+        titles=titles) == []
+    assert pending_ask.plain_approved_since(
+        w.org_b, thread_id=w.t_alice, member=_ALICE, since=since, request_id=a,
+        titles=titles) == []
+    assert pending_ask.plain_approved_since(
+        w.org_a, thread_id=w.t_alice, member=_ALICE, since=since, request_id=a,
+        titles=("Send this reply?",)) == []
+
+
+async def test_with_the_flag_off_the_card_takes_the_old_path(email, monkeypatch) -> None:
+    from acb_common import get_settings
+
+    rid = await _parked_plain(email)
+    monkeypatch.setattr(get_settings(), "chat_late_plain_send_orgs", "")
+    assert await _press(email, rid) is None
+    assert tuple(_row(email, rid)) == ("parked", None)
+    assert email["sends"].mails == []
+
+
+async def test_a_press_that_loses_the_mark_race_sends_nothing(email, monkeypatch) -> None:
+    """Review P3: the ``sending`` mark (``card_sent.claim``) on the plain
+    path. Press A moves the row and stops before its mark. Press B reads no
+    waiting row and waits for the mark. A writes it and sends once, and B
+    sends nothing. In the style of ``test_late_card_send_r8.py``."""
+    from gateway.routes.email.automation import card_sent, late_card
+
+    rid = await _parked_plain(email)
+    a_claimed, go, b_waits = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    real_claim, real_wait = card_sent.claim, late_card._wait_mark
+
+    async def claim(*a: Any, **k: Any) -> bool:
+        a_claimed.set()
+        await go.wait()
+        return await real_claim(*a, **k)
+
+    async def wait_mark(*a: Any, **k: Any) -> Any:
+        b_waits.set()
+        return await real_wait(*a, **k)
+
+    monkeypatch.setattr(card_sent, "claim", claim)
+    monkeypatch.setattr(late_card, "_wait_mark", wait_mark)
+    a = asyncio.create_task(_press(email, rid))
+    await asyncio.wait_for(a_claimed.wait(), 30)
+    assert _row(email, rid)[0] == "answered"
+    b = asyncio.create_task(_press(email, rid))
+    await asyncio.wait_for(b_waits.wait(), 30)
+    go.set()
+    got = await asyncio.gather(a, b, return_exceptions=True)
+    assert isinstance(got[0], dict) and got[0]["card"]["action"] == "send", got
+    assert isinstance(got[1], HTTPException), got
+    assert got[1].detail["outcome"] in (late_card.SENDING, late_card.ALREADY_SENT)
+    assert len(email["sends"].mails) == 1
+
+
+async def test_a_press_whose_mark_is_taken_sends_nothing(email, monkeypatch) -> None:
+    """The claim of the mark loses (``SET NX`` finds a mark), so the press
+    sends nothing, though it moved the row. Mutation: remove the
+    ``card_sent.claim`` step, and this press sends."""
+    from gateway.routes.email.automation import card_sent, late_card
+
+    rid = await _parked_plain(email)
+
+    async def lost(*_a: Any, **_k: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(card_sent, "claim", lost)
+    with pytest.raises(HTTPException) as exc:
+        await _press(email, rid)
+    assert exc.value.detail["outcome"] == late_card.NOT_SENT
+    assert email["sends"].mails == []

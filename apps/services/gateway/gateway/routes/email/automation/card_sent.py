@@ -160,6 +160,67 @@ async def read(user: UserContext, card_id: str) -> dict[str, str] | None:
     return {k: str(v) for k, v in mark.items() if k in ("state", "at", "id")}
 
 
+# ── The live mark of a plain card (task 6226, review P1) ─────────────────────
+#
+# A plain card that the member approved LIVE stores a bare ``APPROVE`` in its
+# ask row, so ``pending_ask.answered_since`` and ``late_card._mail_key``
+# cannot say which mail it sent. Its tool asks the gateway to write this mark
+# just before the send: the digests of the mail key (``new_mail_card.
+# mail_digests``), and no address, no subject and no text. The late act of an
+# older plain card reads it (``late_card._refuse_live_plain``).
+
+#: The Redis namespace of a live mark (``cc:<org>:email-card-live:<card id>``).
+LIVE_NAMESPACE = "email-card-live"
+
+
+def _live_key(card_id: str) -> Any:
+    from acb_common.tenant_redis import key
+
+    return key(LIVE_NAMESPACE, str(card_id))
+
+
+async def note_live(user: UserContext, card_id: str, digests: dict[str, Any]) -> bool:
+    """Write the live mark of *card_id*. True when written. A fault only logs:
+    with no mark, the late act of an older card refuses (it fails closed)."""
+    from acb_common.tenant_redis import organization_scope
+
+    org = _org(user)
+    if not org or not card_id:
+        return False
+    try:
+        with organization_scope(org):
+            await _tenant_redis().set(_live_key(card_id), json.dumps(digests),
+                                      ex=card_record_ttl_s())
+    except Exception as exc:  # the class only
+        _log.warning("email.card_live_mark_failed", error=type(exc).__name__)
+        return False
+    return True
+
+
+async def read_live(user: UserContext, card_id: str) -> dict[str, Any] | None:
+    """The live mark of *card_id* (``{"subject", "people"}``), or None. It
+    RAISES on a fault of Redis, so the caller fails closed."""
+    from acb_common.tenant_redis import organization_scope
+
+    org = _org(user)
+    if not org or not card_id:
+        return None
+    with organization_scope(org):
+        raw = await _tenant_redis().get(_live_key(card_id))
+    if isinstance(raw, bytes):
+        raw = raw.decode("utf-8", errors="replace")
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        mark = json.loads(raw)
+    except ValueError:
+        return None
+    if (not isinstance(mark, dict) or not isinstance(mark.get("subject"), str)
+            or not isinstance(mark.get("people"), list)):
+        return None
+    return mark
+
+
 def age_s(at: str) -> float:
     """Seconds since the ISO time *at*. A time that does not parse is old."""
     try:

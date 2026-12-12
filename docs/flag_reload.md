@@ -477,6 +477,19 @@ It is also the kill switch of a late "Build it" in AI Studio (task 6012,
 `ai_studio_rows/G16.md`). That has no flag of its own. An org that leaves the
 list sees the plan card again after each late answer, as before.
 
+`CHAT_LATE_PLAIN_SEND_ORGS` turns on the late Send of the plain send card
+(`email_app_master_plan.md` §18.9.2, task 6226). For each listed org, the email
+tool records the exact mail of the plain card "Send this email?" before the
+card. A late `APPROVE` of that parked card then sends the recorded mail once. It
+also needs `CHAT_DURABLE_ASKS`. `*` lists every org, and the default is empty.
+Empty means the card is as before: the tool records nothing, and a late
+`APPROVE` takes the old path.
+
+Its one reader is `acb_skills.reply_card.late_plain_send_on`. The tool asks it
+before each plain card, and the gateway asks it at each record and at each late
+`APPROVE`, so a reload applies at once. The flip stays OWNER-GATE
+(`enforcement-flip`), because the flag sends mail.
+
 `CHAT_MOVE_OFFER_ORGS` turns on the offer line of a new request
 (`chat_organization.md` §7.4, CO-19b). For each listed org, the chat shows
 "Looks like a new request · Start it in a new chat" above the message box. A

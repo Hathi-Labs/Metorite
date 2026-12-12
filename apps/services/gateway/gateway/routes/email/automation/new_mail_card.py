@@ -32,7 +32,7 @@ namespace, with ``plain: true``. The live Approve keeps the tool's own send,
 and the tool then spends the record (``DELETE /email/new-card/plain/{id}``).
 Only a card that parked keeps it. A late ``APPROVE`` of that card sends
 exactly the record through :func:`act_new_mail`, the one act
-(``late_card.act_parked_card``).
+(``late_card.act_parked_card``). Dark behind ``CHAT_LATE_PLAIN_SEND_ORGS``.
 """
 from __future__ import annotations
 
@@ -45,7 +45,7 @@ from acb_skills.reply_card import (
     MAX_REPLY_BODY,
     MAX_REPLY_RECIPIENTS,
 )
-from fastapi import BackgroundTasks, Depends, HTTPException
+from fastapi import BackgroundTasks, Depends, HTTPException, Query
 from gateway.routes.email.automation.held_card import (
     _clean_subject,
     _org_of,
@@ -265,9 +265,11 @@ class PlainMailCardRequest(BaseModel):
     """The exact mail of a plain "Send this email?" card, as the tool sends it
     after a live Approve. ``extra="forbid"``: any other field is a 422.
 
-    The files come as the tool resolved them for the card: the workspace paths
-    and each Metorite file with the digest that the card named. The send
-    checks each digest again, so a file that changed sends nothing."""
+    The text and the subject are the bytes that the card showed and that the
+    live send sends. A Metorite file comes with the digest that the card
+    named, and the send checks it again. A workspace file has no digest, so
+    a card with one records nothing (review P3, task 6226): the request has
+    no field for it."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -275,9 +277,8 @@ class PlainMailCardRequest(BaseModel):
     to: list[str] = Field(default_factory=list, max_length=MAX_REPLY_RECIPIENTS)
     cc: list[str] = Field(default_factory=list, max_length=MAX_REPLY_RECIPIENTS)
     bcc: list[str] = Field(default_factory=list, max_length=MAX_REPLY_RECIPIENTS)
-    subject: str = Field(default="", max_length=1000)
+    subject: str = Field(default="", max_length=200)
     body: str = Field(default="", max_length=MAX_REPLY_BODY)
-    artifacts: list[ArtifactAttachment] = Field(default_factory=list, max_length=MAX_CARD_FILES)
     metorite_files: list[MetoriteFileRef] = Field(default_factory=list,
                                                    max_length=MAX_CARD_FILES)
     #: The run's own chat thread (``_run_thread``), never a value of the model.
@@ -285,18 +286,42 @@ class PlainMailCardRequest(BaseModel):
     card_thread_id: str = Field(min_length=1, max_length=200)
 
 
-#: The answer of the plain record routes while ``CHAT_DURABLE_ASKS`` is off:
-#: no card parks, so no late press needs the record.
+#: The answer of the plain record route while the late Send is off for the
+#: org, or ``CHAT_DURABLE_ASKS`` is off.
 PLAIN_OFF = "Not found"
+#: The 422 of a text or a subject that a send would not carry as the card
+#: showed it. The tool then draws the card with no record, as before.
+PLAIN_NOT_EXACT = "The card cannot record this email exactly, so it keeps no late Send."
 
 
-def _plain_off() -> None:
-    """404 unless ``CHAT_DURABLE_ASKS`` is on. It needs no
-    ``EMAIL_EDIT_CARD_ORGS``: the plain card is the card of an org off that list."""
+def plain_send_on(user: UserContext) -> bool:
+    """True when a late Approve of a plain card may send, for the session's
+    org: ``CHAT_LATE_PLAIN_SEND_ORGS`` names it (``reply_card.late_plain_send_on``)
+    and ``CHAT_DURABLE_ASKS`` is on. The org comes from the session (R5).
+    It needs no ``EMAIL_EDIT_CARD_ORGS``: the plain card is the card of an
+    org off that list."""
+    from acb_skills.reply_card import late_plain_send_on
     from orchestrator import pending_ask
 
-    if not pending_ask.durable_asks_enabled():
-        raise HTTPException(status_code=404, detail=PLAIN_OFF)
+    org = str(getattr(user, "organization_id", None) or "")
+    return bool(org) and late_plain_send_on(org) and pending_ask.durable_asks_enabled()
+
+
+def plain_body(body: str) -> str:
+    """The text of a plain card as it leaves: the exact bytes, or a 422.
+
+    A text with a character that hides data or changes what a reader sees is
+    refused (``reply_card.reply_body_refusal``, the check of
+    :func:`checked_text`). It is never cleaned: the live send of the plain
+    card carries the text as the tool wrote it, so the late send does too."""
+    from acb_skills.reply_card import reply_body_refusal
+
+    refusal = reply_body_refusal(body or "")
+    if refusal:
+        raise HTTPException(status_code=422, detail=refusal)
+    if not str(body or "").strip():
+        raise HTTPException(status_code=422, detail=NO_TEXT)
+    return str(body)
 
 
 @router.post("/new-card/plain")
@@ -310,27 +335,24 @@ async def plain_mail_card(
     ``request_confirmation(request_id=...)``, so the card's ask row and this
     record share one key. The org and the member come from the session (R5,
     R11). The mailbox must be the member's to send from. A bad address, a
-    subject with a line break and a text with hidden characters are each a
-    422, and the tool then draws the card with no record, as before."""
+    subject that is not sent as it is, and a text with hidden characters are
+    each a 422, and the tool then draws the card with no record, as before."""
     from gateway.routes.email.core import _assert_account_owner
 
-    _plain_off()
+    if not plain_send_on(user):
+        raise HTTPException(status_code=404, detail=PLAIN_OFF)
     owner = _owner(user)
     lists = _people(req)
-    # The text as the act checks it again (``checked_text``), so a late press
-    # never meets a text that the act refuses.
-    body = checked_text(req.body)
-    subject = _clean_subject(req.subject)
-    artifacts = [a.model_dump(exclude_none=True) for a in req.artifacts]
-    if any(str(a.get("path", "")).startswith("email-attachment:") for a in artifacts):
-        raise HTTPException(status_code=422, detail="A mail attachment cannot go on this card.")
+    body = plain_body(req.body)
+    if _clean_subject(req.subject) != req.subject:
+        raise HTTPException(status_code=422, detail=PLAIN_NOT_EXACT)
     async with _tenant_session() as db:
         await _assert_account_owner(db, req.account_id, owner, level="send")
     record = {
         "v": 1, "owner": owner.lower(), "kind": "new-mail", "plain": True,
         "account_id": req.account_id,
         "to": lists["to"], "cc": lists["cc"], "bcc": lists["bcc"],
-        "subject": subject, "body": body, "artifacts": artifacts,
+        "subject": req.subject, "body": body, "artifacts": [],
         "metorite": [{"ref": f.ref, "digest": f.digest} for f in req.metorite_files],
         "thread": req.card_thread_id.strip(),
     }
@@ -339,26 +361,61 @@ async def plain_mail_card(
     card_id = await write_record(user, record, namespace=RECORD_NAMESPACE,
                                  ttl_s=card_record_ttl_s())
     _log.info("email.plain_mail_card_recorded",
-              people=sum(len(v) for v in lists.values()),
-              files=len(artifacts) + len(req.metorite_files))
+              people=sum(len(v) for v in lists.values()), files=len(req.metorite_files))
     return {"card_id": card_id}
 
 
 @router.delete("/new-card/plain/{card_id}")
 async def spend_plain_mail_card(
     card_id: str,
+    card_thread_id: str = Query(min_length=1, max_length=200),
+    approved: bool = False,
     user: UserContext = Depends(get_current_user),
 ) -> dict[str, Any]:
     """Spend the record of a plain card that its run answered (task 6226).
 
     The tool calls it after its card returns: an Approve, a decline, a close.
     So only a card that parked keeps its record, and no later press can send
-    a mail that the live Approve sent. It takes only a record of the session's
-    member (``take_record``)."""
+    a mail that the live Approve sent.
+
+    Review P2: it reads the record first (``peek_plain``), and spends it only
+    when the record is a PLAIN record of the session's member in
+    *card_thread_id*. The record of another member, and a §18.10 form record,
+    stay as they are.
+
+    *approved*: the run took APPROVE. Then the mail key of the record goes
+    into the live mark of the card (``card_sent.note_live``) BEFORE the spend,
+    so the late act of an older card of the same mail refuses (review P1).
+    The record is the mail that the live card shows and sends."""
+    from gateway.routes.email.automation import card_sent
+
     if len(card_id) != 32 or any(c not in "0123456789abcdef" for c in card_id):
         raise HTTPException(status_code=422, detail="Not a card id.")
-    rec = await take_record(user, card_id, namespace=RECORD_NAMESPACE, strict=True)
-    return {"ok": True, "spent": rec is not None}
+    rec = await peek_plain(user, card_id, card_thread_id)
+    if rec is None:
+        return {"ok": True, "spent": False}
+    if approved:
+        await card_sent.note_live(user, card_id, mail_digests(
+            str(rec.get("subject") or ""),
+            [*(rec.get("to") or []), *(rec.get("cc") or [])]))
+    taken = await take_record(user, card_id, namespace=RECORD_NAMESPACE, strict=True)
+    return {"ok": True, "spent": taken is not None}
+
+
+def mail_digests(subject: str, people: list[str]) -> dict[str, Any]:
+    """The mail key of a new mail as digests: the subject without case and
+    with one space (``late_card._subject_key``), and each person of To and Cc
+    without case. Two mails are one mail when the subjects match and they
+    share a person (``late_card._mail_key``). A digest holds no address and
+    no subject, as a ``card_sent`` mark must (review P1, task 6226)."""
+    import hashlib
+
+    def h(text: str) -> str:
+        return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+    key = " ".join(str(subject or "").split()).casefold()
+    return {"subject": h(key),
+            "people": sorted({h(str(p).strip().lower()) for p in people if str(p).strip()})}
 
 
 def _unique(addresses: list[str]) -> list[str]:
@@ -536,7 +593,9 @@ async def act_new_mail(
     if not to or cc is None or bcc is None:
         _log.warning("email.new_mail_card_refused", reason="people")
         raise HTTPException(status_code=409, detail=PEOPLE_CHANGED)
-    body = checked_text(choice.body)
+    # Task 6226 (review P3): a plain card sends the exact text that it showed
+    # and that its live send carries. Only the refusal of hidden text applies.
+    body = plain_body(choice.body) if plain else checked_text(choice.body)
     subject = _clean_subject(choice.subject)
     account_id = str(rec["account_id"])
     async with _tenant_session() as db:

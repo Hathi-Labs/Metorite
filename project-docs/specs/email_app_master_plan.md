@@ -1,6 +1,6 @@
 # Email App — Master Plan (single source of truth)
 
-> **Dated 2026-12-12, a late Approve of the plain send card sends its mail once (task 6226, Rung 0, §18.9.2).** Built on branch `chatfix-6226-parked-approve`, not merged. No migration and no new flag. It acts where `CHAT_DURABLE_ASKS` is on, and it needs no `EMAIL_EDIT_CARD_ORGS`. The plain card of a new mail records its exact mail, and a late `APPROVE` sends that record through `act_new_mail`, once. Fences: `tests/unit/test_late_plain_card_send.py`, `tests/unit/test_late_plain_card_send_r8.py` (R8).
+> **Dated 2026-12-12, a late Approve of the plain send card sends its mail once (task 6226, Rung 0, §18.9.2).** Built on branch `chatfix-6226-r2`, not merged. No migration. It ships dark behind the new per-org flag `CHAT_LATE_PLAIN_SEND_ORGS` (default empty, off). It also needs `CHAT_DURABLE_ASKS`, and no `EMAIL_EDIT_CARD_ORGS`. The plain card of a new mail records its exact mail, and a late `APPROVE` sends that record through `act_new_mail`, once. Fences: `tests/unit/test_late_plain_card_send.py`, `tests/unit/test_late_plain_card_send_r8.py` (R8).
 
 > **Dated 2026-12-11, no read shows or stores the text of another IMAP mail (task 6066, Rung 0, §10.4.12).** Built on branch `imap-uid-6066`, not merged. No flag and no migration. Fence: `tests/unit/test_email_imap_checked_read.py`.
 
@@ -22243,8 +22243,11 @@ press sent nothing, and the old card read "Approved". The RESUME path of
 `tests/unit/test_late_card_send_r8.py`, and `src/lib/cardSend.test.ts`.
 
 **2026-12-12, task 6226, owner answer cc21dfca: the plain send card too.**
-**Status:** 🔨 BUILT on branch `chatfix-6226-parked-approve`, not merged (Metorite task 6226).
-No migration and no new flag.
+**Status:** 🔨 BUILT on branch `chatfix-6226-r2`, not merged (Metorite task 6226).
+No migration. Dark behind `CHAT_LATE_PLAIN_SEND_ORGS`, a per-org flag. The default is
+empty, which is off. With the flag off, the tool makes no record call and the card takes
+no `request_id`. A bare `APPROVE` then takes the old path with no read. A SIGHUP applies a
+change (`docs/flag_reload.md`).
 
 The defect. An org off `EMAIL_EDIT_CARD_ORGS` gets the plain card "Send this email?" of
 `send_email` for a new mail. That card parked, and the member pressed Approve nine minutes
@@ -22258,9 +22261,13 @@ and a late Approve sends that exact mail once, through the same act as 5642".
     level send), and takes the org and the member from the session. It writes the record in
     the `new-mail-card` namespace with `plain: true` and the life of the ask row. The card
     takes the minted id as its `request_id`, so the ask row and the record share one key.
-    A run with no chat card or no chat thread records nothing. A fault draws the card of
-    before, with no late path. It never sends. The route answers 404 while
-    `CHAT_DURABLE_ASKS` is off.
+    The record holds the exact text and subject that the card showed and that the live
+    send sends. The route never cleans them. It refuses a text with a tag or bidi
+    character, and a subject with extra spaces, with a 422. The tool records nothing when
+    the card clips a field: the text, the subject or a person. A run with no chat card or
+    no chat thread records nothing. A fault draws the card of before, with no late path.
+    It never sends. The route answers 404 when `CHAT_LATE_PLAIN_SEND_ORGS` leaves the
+    session's org out, or `CHAT_DURABLE_ASKS` is off.
 12. **The late Approve.** A bare `APPROVE` on a parked card reads the mark first, then the
     plain record of the session's member in the request's thread (`peek_plain`). The record
     turns the answer into its own new-mail answer (`plain_answer`), and each rule above runs
@@ -22271,12 +22278,27 @@ and a late Approve sends that exact mail once, through the same act as 5642".
     path too, because it sends nothing.
 13. **The live Approve.** The tool still sends its own payload. After the card returns
     with any answer, the tool spends the record (`DELETE /email/new-card/plain/{id}`), and
-    its ask row moved to `answered`. So a later press claims nothing.
+    its ask row moved to `answered`. So a later press claims nothing. The route reads the
+    record first, and spends only a plain record of the session's member in the card's
+    thread. On an Approve it first writes the live mark of the card
+    (`card_sent.note_live`): the digests of the subject and of each person of To and Cc.
+    The mark holds no address and no text.
+14. **A newer plain card approved live.** Its row holds a bare `APPROVE`, so the checks of
+    rule 12 cannot say which mail it sent. Before THE claim, the late act reads each newer
+    "Send this email?" row of the member in the thread with a bare `APPROVE`
+    (`pending_ask.plain_approved_since`). Each one refuses the late act with
+    `NEWER_ANSWERED`, unless its live mark names another mail: another subject, or no
+    shared person. A row with no live mark refuses. A fault is a 503, and the row stays
+    parked.
 
 Limits of the plain card. A plain REPLY card records nothing, because it threads and
-checks the head of its thread. A record that is gone before the press, as after a loss of
-Redis, keeps the old path. A newer plain card that the member approved live stores a bare
-`APPROVE`, so only `twin_ran` sees it, and only with the same card text.
+checks the head of its thread. A card with a workspace file records nothing, because a
+workspace path carries no digest, so a late send cannot prove the file unchanged. A card
+that clips its text, its subject or its people records nothing, because the member did not
+see the whole mail. A text that the form card would clean, such as hard breaks or blank
+lines in a fenced block, is recorded as it is, and it is sent as it is. A record that is
+gone before the press, as after a loss of Redis, keeps the old path. A live mark that is
+gone makes rule 14 refuse, so a lost mark can cost a send and never doubles one.
 
 ### 18.10 One email card for a new mail (2026-11-03, owner)
 

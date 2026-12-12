@@ -48,28 +48,52 @@ from tests.unit.test_late_card_send import THREAD, Rows
 TO = [f"p{i}@contoso.test" for i in range(1, 9)]
 CC = ["cc1@contoso.test", "cc2@contoso.test"]
 SUBJECT = "Plant visit on Friday"
-TEXT = "Hello all,\n\nThe visit starts at 10:00. **Bring your badge.**"
+TEXT = "Hello all,\n\nThe visit starts at 10:00. **Bring your badge.**\n"
+#: Review P3: a hard break (two spaces at a line end) and a fenced block with
+#: two blank lines. The cleaning of a form card would change both.
+TEXT_EXACT = ("Line one  \nLine two  \n\n```\ncode a\n\n\ncode b\n```\n\nBye  \n")
 DIGEST = "a" * 64
-FILES = [{"path": "outputs/agenda.pdf", "name": "agenda.pdf"}]
 SHARED = [{"ref": "knowledge:page-1", "digest": DIGEST}]
+
+
+class PlainRows(Rows):
+    """The ask rows, with the question column and the read of the plain cards
+    that the member approved live (``pending_ask.plain_approved_since``)."""
+
+    def park(self, rid: str, **kw: Any) -> None:  # type: ignore[override]
+        super().park(rid, **kw)
+        self.rows[rid]["question"] = self.rows[rid]["payload"]["title"]
+
+    def plain_approved_since(self, org: str, *, thread_id: str, member: str, since: str,
+                             request_id: str, titles: tuple[str, ...]) -> list[dict[str, Any]]:
+        return [{"request_id": r["request_id"], "answered_at": r["answered_at"]}
+                for r in self.rows.values()
+                if r["state"] == "answered" and r["thread_id"] == thread_id
+                and r["actor_email"] == member and r["request_id"] != request_id
+                and r.get("answered_at", "") > since
+                and str(r.get("answer") or "").strip().upper() == "APPROVE"
+                and r.get("question") in titles]
 
 
 @pytest.fixture()
 def world(monkeypatch) -> dict[str, Any]:
-    """The late act of a plain card, with ``EMAIL_EDIT_CARD_ORGS`` OFF."""
+    """The late act of a plain card: ``CHAT_LATE_PLAIN_SEND_ORGS`` on, and
+    ``EMAIL_EDIT_CARD_ORGS`` OFF."""
     from acb_common import get_settings
     from gateway.routes.shell import cache as feed_cache
     from orchestrator import pending_ask
 
     F.flag_on(monkeypatch)
     monkeypatch.setattr(get_settings(), "email_edit_card_orgs", "")
+    monkeypatch.setattr(get_settings(), "chat_late_plain_send_orgs", F.ORG)
     monkeypatch.setattr(get_settings(), "chat_durable_asks", True)
     monkeypatch.setattr(late_card, "MARK_WAIT_S", 0.2)
     redis = F.install_redis(monkeypatch)
     db = F.install_db(monkeypatch)
     sends = F.install_sends(monkeypatch)
     monkeypatch.setattr(nm, "_tenant_session", hc._tenant_session)
-    rows = Rows()
+    rows = PlainRows()
+    monkeypatch.setattr(pending_ask, "plain_approved_since", rows.plain_approved_since)
     monkeypatch.setattr(pending_ask, "read_ask", rows.read_ask)
     monkeypatch.setattr(pending_ask, "move_ask", rows.move_ask)
     monkeypatch.setattr(pending_ask, "twin_approved_since", rows.twin_approved_since)
@@ -85,7 +109,7 @@ def world(monkeypatch) -> dict[str, Any]:
 def _request(**over: Any) -> nm.PlainMailCardRequest:
     fields: dict[str, Any] = dict(
         account_id=F.BOX, to=TO, cc=CC, subject=SUBJECT, body=TEXT,
-        artifacts=FILES, metorite_files=SHARED, card_thread_id=THREAD)
+        metorite_files=SHARED, card_thread_id=THREAD)
     fields.update(over)
     return nm.PlainMailCardRequest(**fields)
 
@@ -132,18 +156,59 @@ async def test_a_late_approve_sends_exactly_the_recorded_mail_once(world) -> Non
     assert out["card"]["action"] == "send" and out["card"]["at"]
     [sent] = world["sends"].mails
     assert sent.to == TO and sent.cc == CC and not sent.bcc
-    assert sent.subject == SUBJECT and sent.body_text == TEXT.strip()
-    assert sent.body_markdown is True
-    assert [a.path for a in sent.artifacts] == ["outputs/agenda.pdf"]
+    assert sent.subject == SUBJECT and sent.body_text == TEXT, "the text is not exact"
+    assert sent.body_markdown is True and not sent.artifacts
     assert [(m.ref, m.digest) for m in sent.metorite_files] == [("knowledge:page-1", DIGEST)]
     row = world["rows"].rows[card_id]
     assert row["state"] == "answered"
     assert row["answer"] == nm.plain_answer({**json.loads(json.dumps(
-        {"kind": "new-mail", "plain": True, "subject": SUBJECT, "body": TEXT.strip(),
+        {"kind": "new-mail", "plain": True, "subject": SUBJECT, "body": TEXT,
          "to": TO, "cc": CC, "bcc": []}))}), "the claim stores the record's own answer"
     assert _record_keys(world, card_id) == [], "the act did not take the record"
     mark = await card_sent.read(F.user(), card_id)
     assert mark is not None and mark["state"] == card_sent.SENT
+
+
+async def test_the_late_send_carries_the_text_exactly_as_the_card_showed_it(world) -> None:
+    """Review P3: hard breaks and blank lines in a fenced block stay. The
+    cleaning of a form card would drop them. Mutation: send ``checked_text``
+    of the text from the plain act, or record the cleaned text."""
+    card_id = await _parked_plain(world, body=TEXT_EXACT)
+    [key] = _record_keys(world, card_id)
+    assert json.loads(world["redis"].keys[key])["body"] == TEXT_EXACT
+    assert (await _press(card_id))["card"]["action"] == "send"
+    [sent] = world["sends"].mails
+    assert sent.body_text == TEXT_EXACT
+
+
+async def test_with_the_flag_off_a_bare_approve_reads_nothing(world, monkeypatch) -> None:
+    """``CHAT_LATE_PLAIN_SEND_ORGS`` off: the old path, with no read of a mark
+    or a record. Mutation: drop the flag test of ``act_parked_card``."""
+    from acb_common import get_settings
+
+    card_id = await _parked_plain(world)
+    monkeypatch.setattr(get_settings(), "chat_late_plain_send_orgs", "")
+
+    async def no_read(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("the flag is off, and the late act read Redis")
+
+    monkeypatch.setattr(card_sent, "read", no_read)
+    monkeypatch.setattr(nm, "peek_plain", no_read)
+    assert await _press(card_id) is None
+    assert world["sends"].mails == [] and world["rows"].moves == []
+    monkeypatch.setattr(get_settings(), "chat_late_plain_send_orgs", "another-org")
+    assert await _press(card_id) is None
+    assert world["sends"].mails == []
+
+
+async def test_with_the_flag_off_the_record_route_records_nothing(world, monkeypatch) -> None:
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "chat_late_plain_send_orgs", "")
+    with pytest.raises(HTTPException) as exc:
+        await nm.plain_mail_card(_request(), F.user())
+    assert exc.value.status_code == 404
+    assert world["redis"].keys == {}
 
 
 async def test_respond_input_sends_the_parked_plain_card_with_no_resend(
@@ -358,21 +423,140 @@ async def test_a_live_approve_leaves_nothing_that_a_late_press_can_send(world) -
     kept = await _parked_plain(world)
     for rid in (spent, kept):
         world["rows"].rows[rid].update(state="answered", answer="APPROVE")
-    out = await nm.spend_plain_mail_card(spent, F.user())
+    out = await nm.spend_plain_mail_card(spent, THREAD, True, F.user())
     assert out == {"ok": True, "spent": True}
     assert _record_keys(world, spent) == []
+    assert await card_sent.read_live(F.user(), spent) is not None, "no live mark"
     assert await _press(spent) is None
     assert await _press(kept) is None, "an answered row was claimed"
     assert world["sends"].mails == []
 
 
-async def test_the_spend_route_takes_only_the_members_record(world) -> None:
+@pytest.mark.parametrize("who,thread", [(F.OTHER, THREAD), (F.MEMBER, "chat-thread-2")])
+async def test_the_spend_route_leaves_a_record_of_another_member_or_thread(
+    world, who: str, thread: str,
+) -> None:
+    """Review P2: the route reads first, and spends only the member's own
+    plain record of the thread. Mutation: ``take_record`` before the check."""
     card_id = await _parked_plain(world)
-    out = await nm.spend_plain_mail_card(card_id, F.user(F.OTHER))
+    out = await nm.spend_plain_mail_card(card_id, thread, True, F.user(who))
     assert out == {"ok": True, "spent": False}
+    assert _record_keys(world, card_id), "another member's call spent the record"
+    assert await card_sent.read_live(F.user(), card_id) is None
     with pytest.raises(HTTPException) as exc:
-        await nm.spend_plain_mail_card("not-an-id", F.user())
+        await nm.spend_plain_mail_card("not-an-id", THREAD, False, F.user())
     assert exc.value.status_code == 422
+
+
+async def test_the_spend_route_leaves_a_form_record(world, monkeypatch) -> None:
+    """A §18.10 form record shares the namespace. The plain spend never takes
+    it. Mutation: drop the ``plain`` test of ``peek_plain``."""
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "email_edit_card_orgs", "*")
+    monkeypatch.setattr(nm, "resolve_self", hc.resolve_self)
+    out = await nm.new_mail_card(nm.NewMailCardRequest(
+        account_id=F.BOX, to=[F.KNOWN], subject="Rates", body="Hi", card_thread_id=THREAD),
+        F.user())
+    spent = await nm.spend_plain_mail_card(out["card_id"], THREAD, True, F.user())
+    assert spent == {"ok": True, "spent": False}
+    assert _record_keys(world, out["card_id"]), "the plain spend took a form record"
+
+
+# ── 5b. A newer plain card that the member approved live (review P1) ────────
+
+
+async def _live_approved(world: dict[str, Any], *, mark: bool = True, **over: Any) -> str:
+    """Card B: a plain card that the member approved LIVE. Its row holds a
+    bare APPROVE, and the tool spent its record with ``approved``."""
+    b = await _parked_plain(world, detail="From Work · Plant visit (v2)", **over)
+    world["rows"].rows[b].update(state="answered", answer="APPROVE",
+                                 answered_at=late_card_now())
+    if mark:
+        await nm.spend_plain_mail_card(b, THREAD, True, F.user())
+    return b
+
+
+def late_card_now() -> str:
+    from tests.unit.test_late_card_send import _now
+
+    return _now()
+
+
+async def test_a_press_whose_mark_is_taken_sends_nothing(world, monkeypatch) -> None:
+    """Review P3: the ``sending`` mark on the plain path. The claim of the
+    mark loses (``SET NX`` finds a mark), so the press sends nothing, though
+    it moved the row. Mutation: remove the ``card_sent.claim`` step."""
+    card_id = await _parked_plain(world)
+
+    async def lost(*_a: Any, **_k: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(card_sent, "claim", lost)
+    detail = await _refused(card_id)
+    assert detail["outcome"] == late_card.NOT_SENT
+    assert world["sends"].mails == []
+    assert _record_keys(world, card_id), "a press with no mark took the record"
+
+
+async def test_a_newer_plain_card_approved_live_stops_the_old_card(world) -> None:
+    """The reviewer's and the verifier's order: park A, park B with another
+    text, answer B with a bare APPROVE, spend B's record, press A. A sends
+    nothing. Mutation: drop ``_refuse_live_plain``, and A sends the mail a
+    second time."""
+    a = await _parked_plain(world)
+    await _live_approved(world, body=TEXT + "\nSee you there.")
+    detail = await _refused(a)
+    assert detail["outcome"] == late_card.NEWER_ANSWERED
+    assert world["sends"].mails == []
+    assert world["rows"].rows[a]["state"] == "closed"
+
+
+async def test_a_newer_plain_card_with_no_live_mark_stops_the_old_card(world) -> None:
+    """B was approved live, and its live mark is missing (the spend failed,
+    or B was drawn with the flag off). Fail closed. Mutation: skip a row with
+    no mark."""
+    a = await _parked_plain(world)
+    await _live_approved(world, mark=False, subject="Another topic", to=["z@contoso.test"],
+                         cc=[])
+    detail = await _refused(a)
+    assert detail["outcome"] == late_card.NEWER_ANSWERED
+    assert world["sends"].mails == []
+
+
+async def test_a_newer_plain_card_of_another_mail_lets_the_old_card_send(world) -> None:
+    """B is another mail: another subject and other people. Its live mark
+    says so, and A still sends once. Mutation: refuse on any live row."""
+    a = await _parked_plain(world)
+    await _live_approved(world, subject="Quarterly numbers", to=["z@contoso.test"], cc=[])
+    out = await _press(a)
+    assert out is not None and out["card"]["action"] == "send"
+    assert len(world["sends"].mails) == 1
+
+
+async def test_a_newer_reply_card_does_not_stop_the_old_card(world) -> None:
+    """A reply card says "Send this reply?", and a reply is another mail."""
+    a = await _parked_plain(world)
+    rid = "d" * 32
+    world["rows"].park(rid, title="Send this reply?", detail="From Work · Re: x")
+    world["rows"].rows[rid].update(state="answered", answer="APPROVE",
+                                   answered_at=late_card_now())
+    assert (await _press(a))["card"]["action"] == "send"
+
+
+async def test_a_fault_of_the_live_read_keeps_the_card(world, monkeypatch) -> None:
+    a = await _parked_plain(world)
+    await _live_approved(world)
+
+    async def broken(*_a: Any, **_k: Any) -> Any:
+        raise ConnectionError("redis down")
+
+    monkeypatch.setattr(card_sent, "read_live", broken)
+    with pytest.raises(HTTPException) as exc:
+        await _press(a)
+    assert exc.value.status_code == 503
+    assert world["rows"].rows[a]["state"] == "parked"
+    assert world["sends"].mails == []
 
 
 class _Gw:
@@ -392,8 +576,9 @@ class _Gw:
             return {"id": "sent-1"}
         raise AssertionError(f"unexpected POST {path}")
 
-    async def delete(self, path: str) -> Any:
-        self.calls.append(("DELETE", path, {}))
+    async def request(self, method: str, path: str, **kw: Any) -> Any:
+        assert method == "DELETE", method
+        self.calls.append(("DELETE", path, dict(kw.get("params") or {})))
         return {"ok": True}
 
 
@@ -416,7 +601,8 @@ def _agent(monkeypatch, gw: _Gw, answer: Any = True) -> tuple[Any, list[dict[str
         return cc, []
 
     monkeypatch.setattr(agents, "_post", gw.post)
-    monkeypatch.setattr(agents, "_delete", gw.delete)
+    monkeypatch.setattr(agents, "_request", gw.request)
+    monkeypatch.setattr("acb_skills.reply_card.late_plain_send_on", lambda *_a: True)
     monkeypatch.setattr(agents, "_current_user_email", lambda: F.MEMBER)
     monkeypatch.setattr(agents, "_mailbox_name", name)
     monkeypatch.setattr(agents, "_usual_mailbox_note", no_note)
@@ -446,7 +632,9 @@ async def test_the_tool_records_the_card_then_a_live_approve_sends_as_before(
         ("DELETE", f"/email/new-card/plain/{'ab' * 16}"), ("POST", "/email/send")]
     record = gw.calls[0][2]
     send = gw.calls[3][2]
+    assert gw.calls[2][2] == {"card_thread_id": THREAD, "approved": "true"}
     assert cards[0]["request_id"] == "ab" * 16
+    assert cards[0]["title"] == late_card.PLAIN_SEND_TITLES[0], "the live check reads this title"
     assert record["card_thread_id"] == THREAD
     assert (record["to"], record["cc"], record["subject"], record["body"]) == (
         send["to"], send["cc"], send["subject"], send["body_text"])
@@ -461,6 +649,7 @@ async def test_a_live_decline_spends_the_record_and_sends_nothing(monkeypatch, a
     assert [(v, p) for v, p, _ in gw.calls] == [
         ("POST", "/email/new-card/plain"), ("CARD", ""),
         ("DELETE", f"/email/new-card/plain/{'ab' * 16}")]
+    assert gw.calls[2][2]["approved"] == "false", "a decline wrote a live mark"
 
 
 @pytest.mark.parametrize("record", [
@@ -477,17 +666,36 @@ async def test_a_record_that_fails_draws_the_card_of_before(monkeypatch, record)
         ("POST", "/email/new-card/plain"), ("CARD", ""), ("POST", "/email/send")]
 
 
-@pytest.mark.parametrize("case", ["no_thread", "no_channel"])
-async def test_a_run_with_no_chat_card_records_nothing(monkeypatch, case: str) -> None:
-    """A WhatsApp run, and a run with no chat thread, draw no chat card that
-    can park. Mutation: record in each run."""
+@pytest.mark.parametrize("case", ["no_thread", "no_channel", "flag_off", "workspace_file",
+                                  "long_text", "long_subject", "many_people"])
+async def test_each_card_that_cannot_send_late_records_nothing(monkeypatch, case: str) -> None:
+    """No record, no call and no id: the card of before. A run with no chat
+    card or no thread cannot park a card. The flag off changes nothing (review
+    P3). A workspace file has no digest (review P3). A card that clips the
+    text, the subject or the people did not show the whole mail. Mutation:
+    record in each case."""
     gw = _Gw()
     agents, cards = _agent(monkeypatch, gw)
+    kw: dict[str, Any] = {"body": TEXT, "to": TO, "subject": SUBJECT}
     if case == "no_thread":
         monkeypatch.setattr(agents, "_run_thread", lambda: "")
-    else:
+    elif case == "no_channel":
         monkeypatch.setattr("acb_skills.ask_tools.reply_card_channel_open", lambda: False)
-    await agents.send_email(F.BOX, body=TEXT, to=TO, subject=SUBJECT)
+    elif case == "flag_off":
+        monkeypatch.setattr("acb_skills.reply_card.late_plain_send_on", lambda *_a: False)
+    elif case == "workspace_file":
+        async def fine(_refs: Any) -> None:
+            return None
+
+        monkeypatch.setattr(agents, "_unattachable_files", fine)
+        kw["attachments"] = ["outputs/agenda.pdf"]
+    elif case == "long_text":
+        kw["body"] = "word " * 1000
+    elif case == "long_subject":
+        kw["subject"] = "S" * 150
+    elif case == "many_people":
+        kw["to"] = [f"person{i}@contoso.test" for i in range(60)]
+    await agents.send_email(F.BOX, **kw)
     assert [(v, p) for v, p, _ in gw.calls] == [("CARD", ""), ("POST", "/email/send")]
     assert "request_id" not in cards[0]
 
@@ -526,7 +734,8 @@ async def test_the_record_binds_the_session_and_the_ask_row_life(world) -> None:
     assert key.startswith(f"cc:{F.ORG}:new-mail-card:"), key
     assert rec["owner"] == F.MEMBER and rec["plain"] is True and rec["kind"] == "new-mail"
     assert rec["thread"] == THREAD and rec["to"] == TO and rec["cc"] == CC
-    assert rec["metorite"] == SHARED and rec["artifacts"] == FILES
+    assert rec["metorite"] == SHARED and rec["artifacts"] == []
+    assert rec["body"] == TEXT, "the record cleaned the text"
     assert world["redis"].ttls[key] == card_sent.card_record_ttl_s()
 
 
@@ -556,7 +765,8 @@ async def test_the_record_needs_durable_asks_and_no_edit_card(world, monkeypatch
 
 
 @pytest.mark.parametrize("over", [
-    {"owner": F.OTHER}, {"organization_id": "org-held-2"}, {"plain": False}])
+    {"owner": F.OTHER}, {"organization_id": "org-held-2"}, {"plain": False},
+    {"artifacts": [{"path": "outputs/agenda.pdf"}]}])
 def test_the_record_takes_no_owner_org_or_kind_from_the_body(over: dict[str, Any]) -> None:
     with pytest.raises(ValidationError):
         _request(**over)
@@ -566,7 +776,7 @@ def test_the_record_takes_no_owner_org_or_kind_from_the_body(over: dict[str, Any
     ({"to": []}, 422), ({"to": ["not an address"]}, 422),
     ({"subject": "Line\nbreak"}, 422), ({"body": "  "}, 422),
     ({"body": "Hi \u202e there"}, 422),
-    ({"artifacts": [{"path": "email-attachment:x"}]}, 422)])
+    ({"subject": " Rates "}, 422)])
 async def test_the_record_refuses_what_the_act_would_refuse(world, over, status) -> None:
     with pytest.raises(HTTPException) as exc:
         await nm.plain_mail_card(_request(**over), F.user())

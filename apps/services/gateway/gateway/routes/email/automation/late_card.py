@@ -18,7 +18,10 @@ too. ``send_email`` records the card's exact mail before the card
 turns into the record's own new-mail answer (:func:`_plain_mail_answer`), and
 each step below runs as for a new-mail card. The act sends the record whole,
 or nothing (``act_new_mail(plain=True)``). A REJECT, and an ``APPROVE`` of a
-card with no such record, keep the old path.
+card with no such record, keep the old path. Dark behind
+``CHAT_LATE_PLAIN_SEND_ORGS``: off, a bare ``APPROVE`` reads nothing here.
+A newer plain card of the chat that the member approved live refuses the
+late act, unless its live mark names another mail (:func:`_refuse_live_plain`).
 
 **Exactly once.** The steps run in this order, and each claim is one atomic
 statement, never a read and then a write:
@@ -324,6 +327,55 @@ async def _refuse_newer(org: str, me: str, row: dict[str, Any], kind: str,
             raise refusal(NEWER_SENT, at=str(other.get("answered_at") or ""))
 
 
+#: The titles of a plain card that sends a NEW mail (``send_email``:
+#: ``f"Send this {verb}?"`` with ``verb == "email"``). A reply card says
+#: "Send this reply?": a reply answers an email, so it is never the same mail.
+PLAIN_SEND_TITLES = ("Send this email?",)
+
+
+def _same_digests(mine: tuple[str, str, frozenset[str]], mark: dict[str, Any]) -> bool:
+    """True when the live mark *mark* names the mail *mine*: the same subject
+    and a shared person of To and Cc (:func:`_same_mail`, as digests)."""
+    from gateway.routes.email.automation.new_mail_card import mail_digests
+
+    have = mail_digests(mine[1], list(mine[2]))
+    return (have["subject"] == mark.get("subject")
+            and bool(set(have["people"]) & {str(p) for p in mark.get("people") or []}))
+
+
+async def _refuse_live_plain(org: str, me: str, row: dict[str, Any], answer: str,
+                             user: UserContext) -> None:
+    """Review P1 of task 6226: a NEWER plain card of the chat that the member
+    approved live may have sent the same mail. Its row holds a bare
+    ``APPROVE``, so :func:`_refuse_newer` cannot see it.
+
+    Each such row, after this card was asked, refuses this card, unless its
+    live mark (``card_sent.read_live``) names another mail. A row with no
+    mark refuses: it fails closed. The refusal closes the row of this card,
+    as :func:`_refuse_newer` does. A fault is a 503, and the row stays parked."""
+    from orchestrator import pending_ask
+
+    rid = str(row.get("request_id") or "")
+    try:
+        rows = await asyncio.wait_for(asyncio.to_thread(
+            pending_ask.plain_approved_since, org, thread_id=str(row.get("thread_id") or ""),
+            member=me, since=str(row.get("asked_at") or ""), request_id=rid,
+            titles=PLAIN_SEND_TITLES), 3.0)
+        marks = [await card_sent.read_live(user, str(o.get("request_id") or "")) for o in rows]
+    except Exception as exc:  # the class only
+        _log.warning("email.card_late_refused", reason="live_unread",
+                     error=type(exc).__name__)
+        raise HTTPException(status_code=503, detail=UNCHECKED) from None
+    mine = _mail_key("new", answer)
+    full = len(rows) >= pending_ask.PLAIN_APPROVED_MAX
+    for mark in marks:
+        if not full and mark is not None and mine is not None and not _same_digests(mine, mark):
+            continue  # another mail
+        _log.info("email.card_late_refused", reason="newer_live" if mark else "newer_unknown")
+        await _close_spent(org, me, rid)
+        raise refusal(NEWER_ANSWERED)
+
+
 async def _close_spent(org: str, me: str, request_id: str) -> None:
     """Close the row of a card that a newer card made spent. My Day then drops
     it, and a reload draws no Send. A fault only logs: the refusal stands,
@@ -407,7 +459,8 @@ async def _act(kind: str, card_id: str, answer: str, thread_id: str,
 
 
 async def _checked_row(org: str, me: str, request_id: str, thread_id: str, kind: str,
-                       answer: str, user: UserContext) -> dict[str, Any] | None:
+                       answer: str, user: UserContext, *, plain: bool = False
+                       ) -> dict[str, Any] | None:
     """The waiting row of the card when a late act may claim it, or None for
     the old path. Each check reads, and none claims. A refusal raises."""
     # A mark says that an earlier press acted on this card.
@@ -429,12 +482,22 @@ async def _checked_row(org: str, me: str, request_id: str, thread_id: str, kind:
     # The checks of the answer (review P1-b and P1-a).
     _refuse_lookalike(kind, answer)
     await _refuse_newer(org, me, row, kind, answer)
+    if plain:
+        await _refuse_live_plain(org, me, row, answer, user)
     return row
 
 
 #: The answer of a plain card's Approve (``ask_tools.request_confirmation``).
 #: The browser sends exactly this word.
 APPROVE = "APPROVE"
+
+
+def _plain_send_on(user: UserContext) -> bool:
+    """``CHAT_LATE_PLAIN_SEND_ORGS`` names the session's org (task 6226). Off,
+    a bare APPROVE takes the old path with no read at all."""
+    from gateway.routes.email.automation.new_mail_card import plain_send_on
+
+    return plain_send_on(user)
 
 
 async def _plain_mail_answer(user: UserContext, request_id: str, thread_id: str
@@ -491,14 +554,15 @@ async def act_parked_card(
     # card's recorded mail. The answer of the claim and of the act is the
     # record's own, so each check below reads the recorded mail.
     plain = False
-    if kind is None and answer.strip() == APPROVE:
+    if kind is None and answer.strip() == APPROVE and _plain_send_on(user):
         recorded = await _plain_mail_answer(user, request_id, thread_id)
         if recorded is not None:
             kind, answer, plain = "new", recorded, True
     if kind is None:
         return None
     # 1. The read-only checks. None takes the old path.
-    if await _checked_row(org, me, request_id, thread_id, kind, answer, user) is None:
+    if await _checked_row(org, me, request_id, thread_id, kind, answer, user,
+                          plain=plain) is None:
         return None
     # 2. THE claim: one statement moves the row once.
     try:

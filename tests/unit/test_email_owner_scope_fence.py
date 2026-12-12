@@ -155,9 +155,11 @@ OWNER_SCOPE_EXEMPT: dict[str, str] = {
     ),
     "spend_plain_mail_card": (
         "Task 6226. Reads no email table and no mailbox, and sends nothing. "
-        "It spends the caller's own plain card record in tenant Redis "
-        "(take_record checks the owner of the record), so a late press of a "
-        "card that its run answered sends nothing. The record route "
+        "It reads the card record first (peek_plain, through peek_record), "
+        "and acts only on a PLAIN record whose owner is the session's member "
+        "and whose thread is the request's. Only then does it write the live "
+        "mark and spend the record with take_record. The record of another "
+        "member and a §18.10 form record stay as they are. The record route "
         "plain_mail_card calls _assert_account_owner (test_late_plain_card_send.py)."
     ),
     "reply_card_draft_state": (
