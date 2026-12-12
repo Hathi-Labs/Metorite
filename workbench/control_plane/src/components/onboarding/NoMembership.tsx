@@ -34,7 +34,7 @@ import Button from "@/components/ui/Button";
 import { addAccount, fetchAccounts, readAccounts, signOutAll, signOutThis, type Accounts } from "@/lib/accountSwitch";
 import { arohLook, productName } from "@/lib/brand";
 import { onboardingFrameOn } from "@/lib/designRefresh";
-import { useSignupOpen } from "@/lib/signupStatus";
+import { offersSignup, useSignupOpen } from "@/lib/signupStatus";
 
 export const NO_MEMBERSHIP_TITLE = "This address is not a member of any company here";
 
@@ -234,8 +234,8 @@ export function NoMembership({ email, onCheckAgain }: { email: string; onCheckAg
   // does not ask, and keeps the act as before.
   const aroh = arohLook();
   const signupOpen = useSignupOpen(aroh);
-  const acts = <NoMembershipActs email={email} onCheckAgain={onCheckAgain} offerSignup={!aroh || signupOpen === true} />;
-  if (arohLook()) {
+  const acts = <NoMembershipActs email={email} onCheckAgain={onCheckAgain} offerSignup={offersSignup(aroh, signupOpen)} />;
+  if (aroh) {
     return (
       <OnboardingFrame full scene="welcome" heading={`Welcome to ${productName()}`} lead={lead}>
         <div className="mb-5">

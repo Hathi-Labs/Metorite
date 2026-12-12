@@ -23,6 +23,15 @@ export async function readSignupOpen(fetcher: typeof fetch = fetch): Promise<boo
   }
 }
 
+/**
+ * Does the no-company screen offer "Create a new organization"? The default
+ * brand always does, as before. An Aroh build does only when the answer is
+ * open: not while it waits (`null`), and not on "closed".
+ */
+export function offersSignup(aroh: boolean, open: boolean | null): boolean {
+  return !aroh || open === true;
+}
+
 /** `null` until the answer comes, then the answer. With `ask` false it never asks. */
 export function useSignupOpen(ask: boolean): boolean | null {
   const [open, setOpen] = useState<boolean | null>(null);

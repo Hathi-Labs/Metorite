@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 const h = vi.hoisted(() => ({ identity: null as null | { email: string } }));
 vi.mock("@/lib/gateway", () => ({ currentIdentity: async () => h.identity }));
 
-import { GET } from "./route";
+import { GET, dynamic } from "./route";
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -15,6 +15,10 @@ afterEach(() => {
 });
 
 describe("GET /api/signup/status", () => {
+  it("reads the flag at request time, never at build", () => {
+    expect(dynamic).toBe("force-dynamic");
+  });
+
   it("refuses a signed-out visitor, and says nothing about the flag", async () => {
     vi.stubEnv("SELF_SERVE_SIGNUP_ENABLED", "true");
     const res = await GET();

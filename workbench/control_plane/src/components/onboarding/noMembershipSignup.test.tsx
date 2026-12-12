@@ -22,7 +22,8 @@ vi.mock("next-auth/react", () => ({ useSession: () => ({ data: null }), signOut:
 vi.mock("@/components/AccountSwitcher", () => ({ OrglessAccounts: () => null }));
 
 import { NoMembership, NoMembershipActs } from "./NoMembership";
-import { SIGNUP_STATUS_PATH, readSignupOpen } from "@/lib/signupStatus";
+import { SIGNUP_STATUS_PATH, offersSignup, readSignupOpen } from "@/lib/signupStatus";
+import { readFileSync } from "node:fs";
 
 const CREATE = /<a [^>]*href="\/signup"[^>]*>[\s\S]*?Create a new organization/;
 const noop = async () => {};
@@ -62,6 +63,27 @@ describe("the act Create a new organization follows the signup flag (task 6206)"
     expect(html).not.toContain("ao-frame");
     expect(fetchSpy).not.toHaveBeenCalled();
     fetchSpy.mockRestore();
+  });
+});
+
+describe("offersSignup: the one rule from the answer to the act", () => {
+  it("an Aroh build offers the act only on open, and the default brand always", () => {
+    expect(offersSignup(true, true)).toBe(true);
+    expect(offersSignup(true, false)).toBe(false);
+    expect(offersSignup(true, null)).toBe(false);
+    expect(offersSignup(false, true)).toBe(true);
+    expect(offersSignup(false, false)).toBe(true);
+    expect(offersSignup(false, null)).toBe(true);
+  });
+
+  it("NoMembership passes the hook's answer through offersSignup, and no other rule", () => {
+    // The verifier of task 6206 proved that `offerSignup={!aroh}` passed every
+    // render test, because a static render never runs the effect. This pins the
+    // wiring to the rule tested above.
+    const src = readFileSync(new URL("./NoMembership.tsx", import.meta.url), "utf8");
+    expect(src).toMatch(/const signupOpen = useSignupOpen\(aroh\);/);
+    expect(src).toMatch(/offerSignup=\{offersSignup\(aroh, signupOpen\)\}/);
+    expect(src.match(/offerSignup=/g)?.length).toBe(1);
   });
 });
 
