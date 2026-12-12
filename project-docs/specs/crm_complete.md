@@ -731,6 +731,7 @@ for each flag, in Backlog under epic 2732:
 - `CRM_FLOW_ORGS` (5c, 5d).
 - `CORE_EVENTS_ORGS` and `WORKFLOW_UNATTENDED_ORGS` (4b). Check them first. D266.3 lists 16 ids, and task 5902 changes the `*` rule.
 - `CRM_PIPELINES_ORGS` and `APP_HOME_ORGS`, for each org where they are off.
+- `CRM_TARGETS_ORGS` (9c). Before the flip, the owner decides one question: does the purge of a member delete the targets of that member? Today the purge keeps them with the address (`crm_member_targets` of `_PURGE_KEEPS`), as it keeps a deal of the member.
 
 Each flip names the flag, the box and the evidence (§3a rule 2). All orgs are beta, so a
 flip goes to `*` unless the slice says otherwise.
@@ -1065,7 +1066,7 @@ Saved views with a pin (`crm_views`, 5e). The weekly digest (`crm_sync/digest.py
 - **Acceptance (R8):** a tile equals its screen. A shared report of a member who left still opens. A field that is gone is said in words.
 - **Files:** `saved_funnels.py`, `views.py`, `HomeFunnels.tsx`. **Fence:** `test_crm_saved_funnels_r8.py`.
 
-### 9c. Targets. Task 2593. HIGH, migration, R8
+### 9c. Targets. Task 2593. HIGH, migration, R8. Task 6151. BUILT 2026-12-12 (branch `crm-targets`, awaiting merge), dark
 - **Why:** "Are we on plan?" has no answer.
 - **A CRM admin can then:** set a won amount for a month or a quarter, for the company or one owner. A member sees "62% of target".
 - **What exists:** won amounts in `reports.MoneyTotals`. No target anywhere in `routes/crm`.
@@ -1073,6 +1074,8 @@ Saved views with a pin (`crm_views`, 5e). The weekly digest (`crm_sync/digest.py
 - **Acceptance (R8):** the won side equals Win/loss for the same dates. A deal in another currency shows apart and adds nothing. Change history holds each edit, with Undo.
 - **Files:** a new `routes/crm/targets.py`, `home.py`, `Reports.tsx`. **Fence:** `test_crm_targets_r8.py` (new).
 - **Owner question:** may each member see the target of another person? Safe default: no. A member sees the company and their own line, and an admin sees all.
+- **Built (2026-12-12).** Migration 774 adds `crm_targets`. `routes/crm/targets.py` holds `GET` and `PUT /crm/targets`, behind `CRM_TARGETS_ORGS`, Native only. `targets.VISIBLE_SQL` holds the safe default above. The won side is `reports.closed_in`, the read of Win/loss. A quarter is a calendar quarter, because the code holds no fiscal year. The days are days in the CRM zone. The sentence of the CRM Home says "62% of target, ₹X of ₹Y, this month", so the four number tiles stay. "By owner" shows a Target column, and CRM settings has "Targets". Each write is a Change history row with Undo. No chat tool. The flip is a dated task of §8.
+- **Fix round (2026-12-12).** A write sends `expect`, the amount that the screen read. A newer amount gives 409 `changed_since`, and nothing changes. A write that asks for what the key holds now answers 200 before that check. So a retry after a lost answer never reads "Nothing was saved". The Undo of the screen is `POST /crm/targets/{change_id}/undo`, which runs the one Undo of the Change history. The undo of a pipeline create refuses while a target names that pipeline. Off the flag, the Change history knows no area `target`, and its rows have no Undo (`change_log.gated`).
 
 ### 9d. Rules of a stage, on the screen. STANDARD, migration
 - **Why:** The rule "no Proposal without an amount" exists, and no screen sets it.

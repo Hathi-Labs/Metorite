@@ -1199,6 +1199,17 @@ filter by name. The stored tags stay.
 
 Its one reader is `gateway.routes.crm.flags.tags_allowed`. A reload applies a
 change. A name in the list spends nothing, so the flip is `enforcement-flip`.
+
+`CRM_TARGETS_ORGS` turns on the targets of the CRM (`crm_complete.md` §15,
+slice 9c). For each listed org with a Native CRM, a CRM admin sets a won amount
+for a month or a quarter in CRM settings. The CRM Home and the Owners report show
+"62% of target". `*` lists every org, and the default is empty. Empty answers 404
+on each `/crm/targets` path, and the Home reads no target.
+
+Its one reader is `gateway.routes.crm.flags.targets_allowed`. Each request asks
+it, so a reload applies a change. A name in the list spends nothing, so the flip
+is `enforcement-flip`.
+
 `CRM_TASK_LINKS_ORGS` lets a task name a record of the CRM (`crm_complete.md` §14,
 slice 8a). For each listed org, a member links a task to a lead, a deal, a contact
 or a company, and the record shows its tasks. `*` lists every org, and the default

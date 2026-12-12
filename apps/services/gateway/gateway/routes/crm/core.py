@@ -4179,6 +4179,9 @@ RESET_TABLES: tuple[str, ...] = (
     "crm_lead_assign_rules",
     # CRX 6d (task 6114): the Recycle bin holds deleted records of the old account.
     "crm_deleted_records",
+    # CRX 9c (task 6151): a target names the pipelines and the owners of the old
+    # setup. A start over starts a new plan too.
+    "crm_targets",
 )
 
 #: What the start over keeps: the access rule and the mode row, the saved

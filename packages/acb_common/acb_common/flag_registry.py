@@ -1662,6 +1662,18 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_crm_tags_r8.py.
     crm_tags_orgs: str = ""
 
+    # `crm_targets_orgs` (CRX rung 9c, task 6151, 2026-12-12) lists the
+    # organization ids whose CRM admins set a won amount for a month or a
+    # quarter, and whose members see "62% of target" (`crm_complete.md` §15
+    # 9c), in the grammar of `crm_orgs`. Default empty means NO organization:
+    # each `/crm/targets` path answers 404, `GET /crm/mode` leaves out
+    # `targets`, and `GET /crm/home` leaves out `targets` and reads no target.
+    # The one reader is `gateway.routes.crm.flags.targets_allowed`. A `*_ORGS`
+    # key, so a SIGHUP reload applies it (`docs/flag_reload.md`). A name in the
+    # list spends nothing, so a flip on a box is gate `enforcement-flip`.
+    # Fence: tests/unit/test_crm_targets_r8.py.
+    crm_targets_orgs: str = ""
+
     # `crm_task_links_orgs` (CRX rung 8a, task 6141, 2026-12-11) lists the
     # organization ids whose tasks may name a CRM record (`crm_complete.md` §14
     # 8a), in the grammar of `crm_orgs`. Default empty means NO organization

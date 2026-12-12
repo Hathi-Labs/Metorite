@@ -25,6 +25,8 @@
  *   every pipeline (`listOnly`), as the tile does.
  * - **The names are the CRM's names** (`crm_settings.labels`, D238.6). A CRM
  *   that calls its contacts "Patients" reads "Patients" here too.
+ * - **A target is the server's line** (CRX 9c, `lib/targets.ts`). The sentence
+ *   says it, so the number tiles stay four. No line reads "No target", never 0%.
  *
  * Fence: `crmHome.test.ts`.
  */
@@ -32,6 +34,7 @@ import { HOME_LIMITS, type HomeNumber, type HomeRow } from "@/components/appHome
 import { relativeTime } from "@/lib/taskCard";
 
 import { CrmError, call } from "./api";
+import { homeTargetWords, type HomeTargets } from "./targets";
 import type { EntitySlug } from "./types";
 import {
   DEFAULT_VIEW,
@@ -138,6 +141,12 @@ export interface CrmHomeBody {
     more: Record<string, boolean>;
   };
   recent: { items: HomeRecentItem[]; more: boolean };
+  /**
+   * CRX 9c (task 6151): the company line and the member's own line of this
+   * month and this quarter. Absent while `CRM_TARGETS_ORGS` leaves the org out,
+   * and in Mirror mode. Then the Home draws no target tile.
+   */
+  targets?: HomeTargets;
 }
 
 /** The answer of a read when `APP_HOME_ORGS` leaves the org out (404 `app_home_off`). */
@@ -357,10 +366,14 @@ export function homeSentence(body: CrmHomeBody, words: HomeWords): string {
   if (closing && !isHidden(body, "numbers.closing_this_month")) {
     parts.push(closing.count === 0 ? "None close this month." : `${closing.count} ${closing.count === 1 ? "closes" : "close"} this month.`);
   }
+  // CRX 9c: the targets, as one more sentence. None without the key.
+  const target = homeTargetWords(body.targets, words.money);
   if (parts.length === 0) {
     const due = body.numbers.my_overdue_followups;
-    return due > 0 ? `${due} of your follow-ups ${due === 1 ? "is" : "are"} overdue.` : "Your CRM, at a glance.";
+    const base = due > 0 ? `${due} of your follow-ups ${due === 1 ? "is" : "are"} overdue.` : "Your CRM, at a glance.";
+    return target ? `${base} ${target}` : base;
   }
+  if (target) parts.push(target);
   return parts.join(" ");
 }
 

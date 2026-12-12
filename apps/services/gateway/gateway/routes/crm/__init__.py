@@ -221,6 +221,11 @@ outside ``CRM_LEAD_POINTS_ORGS`` gets 404, and ``best_first`` is a 422 as before
 deleted record for 30 days (migration 727, ``crm_deleted_records``). An org outside
 ``CRM_RECYCLE_BIN_ORGS`` gets 404, and its deletes keep nothing.
 
+``targets.py`` is CRX rung 9c (task 6151) — ``/crm/targets``, a won amount for a
+month or a quarter, for the company or one owner (migration 774, ``crm_targets``).
+A CRM admin sets one, and each member reads the company line and their own. An
+org outside ``CRM_TARGETS_ORGS`` gets 404.
+
 ``merge.py`` is CRX rung 6b (task 6131) — ``/crm/duplicates/{entity}`` and
 ``/crm/{entity}/{id}/merge``: the likely duplicates, and the merge of two, with Undo.
 The record that goes is in the Recycle bin. An org outside ``CRM_MERGE_ORGS`` gets 404.
@@ -354,6 +359,7 @@ from gateway.routes.crm import suggestions as _suggestions  # noqa: F401
 from gateway.routes.crm import sync as _sync  # noqa: F401
 from gateway.routes.crm import sync_zoho as _sync_zoho  # noqa: F401
 from gateway.routes.crm import tags as _tags  # noqa: F401
+from gateway.routes.crm import targets as _targets  # noqa: F401
 from gateway.routes.crm import task_links as _task_links  # noqa: F401
 from gateway.routes.crm import terms as _terms  # noqa: F401
 from gateway.routes.crm import value_groups as _value_groups  # noqa: F401

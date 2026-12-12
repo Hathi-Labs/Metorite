@@ -34,6 +34,8 @@ _SWITCHES = frozenset({
     "crm_import_orgs",
     # CRX rung 6d: the list of the Recycle bin.
     "crm_recycle_bin_orgs",
+    # CRX rung 9c: the list of the targets.
+    "crm_targets_orgs",
     # CRX rung 6b: the list of the merge of two records.
     "crm_merge_orgs",
     # CRX rung 10c: the list of the points of a lead.
