@@ -1,0 +1,470 @@
+"""AROH-DEMO S0 (task 6279): the foundation of the Kaveri demo seed.
+
+Pure unit tests, plus one R8 case on a real Postgres clone that skips when
+TENANT_LADDER_DATABASE_URL is unset.
+"""
+
+from __future__ import annotations
+
+import argparse
+import dataclasses
+import re
+import uuid
+from collections import Counter
+from datetime import date, timedelta
+from types import SimpleNamespace
+
+import pytest
+
+from scripts.demo_seed.aroh_mfg import ctx as ctx_mod
+from scripts.demo_seed.aroh_mfg import guard, run, world
+from scripts.demo_seed.aroh_mfg.ctx import Ctx, monday_of, sid
+
+# ── Fakes ────────────────────────────────────────────────────────────────
+
+
+class FakeResult:
+    def __init__(self, rows):
+        self.rows = list(rows)
+
+    def fetchall(self):
+        return self.rows
+
+    def fetchone(self):
+        return self.rows[0] if self.rows else None
+
+
+class FakeConn:
+    """Answers each statement by the first matching substring of ``answers``."""
+
+    def __init__(self, answers=None):
+        self.answers = answers or {}
+        self.calls = []
+
+    def execute(self, sql, params=None):
+        self.calls.append((sql, params))
+        for needle, rows in self.answers.items():
+            if needle in sql:
+                return FakeResult(rows)
+        return FakeResult([])
+
+    def close(self):
+        pass
+
+
+GOOD_ENV = {
+    "DEMO_DATABASE_URL": "postgresql://acb:pw@127.0.0.1:15432/acb_tenant?sslmode=require",
+    "DEMO_GATEWAY_URL": "http://127.0.0.1:8080",
+    "AROH_DEMO_STACK": "aroh-app-test",
+    "APP_URL": "https://app.34-1-2-3.sslip.io",
+    "EMAIL_OTP_FROM": "no-reply@34-1-2-3.sslip.io",
+}
+GOOD_ORGS = {
+    "WHERE slug = ANY": [("default",), ("northwind-demo",)],
+    "lower(coalesce(domain": [("default", "kiteandco.example"),
+                              ("northwind-demo", "northwind.example")],
+}
+
+
+def ok_health(_url):
+    return {"status": "ok", "env": "staging"}
+
+
+# ── guard ────────────────────────────────────────────────────────────────
+
+
+def test_guard_passes_a_good_test_stack():
+    guard.check(GOOD_ENV, FakeConn(GOOD_ORGS), health=ok_health)
+
+
+@pytest.mark.parametrize("key,url", [
+    ("DEMO_DATABASE_URL", "postgresql://acb:pw@10.20.0.3:5432/acb_tenant"),
+    ("DEMO_DATABASE_URL", "postgresql+psycopg://acb:pw@db.internal/acb"),
+    ("DEMO_GATEWAY_URL", "https://api.example.org"),
+    ("DEMO_GATEWAY_URL", "http://10.0.0.5:8080"),
+])
+def test_guard_refuses_a_remote_database_or_gateway(key, url):
+    env = {**GOOD_ENV, key: url}
+    with pytest.raises(guard.GuardRefused, match="not on loopback"):
+        guard.check_loopback(env)
+
+
+def test_guard_container_host_only_for_local():
+    env = {**GOOD_ENV, "DEV_UP_IN_CONTAINER": "1",
+           "DEMO_DATABASE_URL": "postgresql://acb:acb@host.docker.internal:5436/acb"}
+    with pytest.raises(guard.GuardRefused):
+        guard.check_loopback(env, local=False)
+    guard.check_loopback(env, local=True)
+
+
+@pytest.mark.parametrize("value", [None, "", "aroh-prod", "aroh-app-test "])
+def test_guard_refuses_a_wrong_stack_name(value):
+    env = {k: v for k, v in GOOD_ENV.items() if k != "AROH_DEMO_STACK"}
+    if value is not None:
+        env["AROH_DEMO_STACK"] = value
+    with pytest.raises(guard.GuardRefused, match="AROH_DEMO_STACK"):
+        guard.check_stack(env)
+    guard.check_stack(env, local=True)
+
+
+def test_guard_refuses_acb_env_prod():
+    with pytest.raises(guard.GuardRefused, match="ACB_ENV is prod"):
+        guard.check_gateway_env({**GOOD_ENV, "ACB_ENV": "prod"}, ok_health)
+
+
+@pytest.mark.parametrize("body", [{"env": "prod"}, {"env": "PROD"}, {"env": ""}, {}, None])
+def test_guard_refuses_a_prod_or_unnamed_gateway(body):
+    with pytest.raises(guard.GuardRefused):
+        guard.check_gateway_env(GOOD_ENV, lambda _u: body)
+
+
+def test_guard_refuses_an_unreachable_gateway():
+    def boom(_url):
+        raise OSError("connection refused")
+    with pytest.raises(guard.GuardRefused, match="cannot read"):
+        guard.check_gateway_env(GOOD_ENV, boom)
+
+
+@pytest.mark.parametrize("env_name", ["dev", "staging"])
+def test_guard_passes_a_dev_or_staging_gateway(env_name):
+    guard.check_gateway_env(GOOD_ENV, lambda _u: {"env": env_name})
+
+
+@pytest.mark.parametrize("rows", [[], [("default",)], [("northwind-demo",)]])
+def test_guard_refuses_a_stack_without_both_seed_orgs(rows):
+    with pytest.raises(guard.GuardRefused, match="missing"):
+        guard.check_seed_orgs(FakeConn({"WHERE slug = ANY": rows}))
+
+
+@pytest.mark.parametrize("domain", ["dewin.in", "FRACKTAL.IN", "metorite.com",
+                                    "ops.metorite.com", "dewin.in."])
+def test_guard_refuses_an_org_with_a_real_domain(domain):
+    conn = FakeConn({"lower(coalesce(domain": [("default", "kiteandco.example"),
+                                               ("acme", domain.lower())]})
+    with pytest.raises(guard.GuardRefused, match="real domain"):
+        guard.check_no_real_domains(conn)
+
+
+def test_guard_passes_a_lookalike_domain():
+    guard.check_no_real_domains(FakeConn({"lower(coalesce(domain": [
+        ("x", "notmetorite.com.example"), ("y", "dewin.in.example"), ("z", "")]}))
+
+
+@pytest.mark.parametrize("value", [
+    "https://app.aroh.si", "https://api.aroh.si/version", "operator.aroh.si",
+    "https://metorite.com/x", "http://app.metorite.com", "a,https://mcp.aroh.si",
+])
+def test_guard_refuses_a_production_url_in_env(value):
+    with pytest.raises(guard.GuardRefused, match="production host"):
+        guard.check_env_urls({**GOOD_ENV, "SOME_URL": value})
+
+
+@pytest.mark.parametrize("value", [
+    "someone@metorite.com", "https://app.34-1-2-3.sslip.io", "https://aroh.si.example",
+    "3.12", "plain text",
+])
+def test_guard_passes_a_safe_env_value(value):
+    guard.check_env_urls({**GOOD_ENV, "SOME_VALUE": value})
+
+
+# ── world ────────────────────────────────────────────────────────────────
+
+MEMBERS = (world.OWNER, *world.PEOPLE)
+
+
+def test_world_volume():
+    assert len(world.PEOPLE) >= 55
+    assert len(world.CUSTOMERS) >= 35
+    assert len(world.SUPPLIERS) >= 12
+    assert len(world.PRODUCTS) >= 25
+    assert len(world.DEALS) >= 110
+    assert {d.stage for d in world.DEALS} == {s.name for s in world.STAGES}
+    assert all(1 <= len(c.contacts) <= 3 for c in world.CUSTOMERS)
+    assert sum(c.hero for c in world.CUSTOMERS) in (3, 4)
+
+
+def test_world_emails_are_unique_and_fictional():
+    emails = [e.lower() for e in world.all_emails()]
+    assert len(emails) == len(set(emails))
+    for e in emails:
+        if e == world.OWNER.email:
+            continue
+        assert e.endswith(".example"), e
+    assert world.OWNER.email == "ishaan.pilar@dewin.in"
+    assert all(p.email.endswith("@kaveri.example") for p in world.PEOPLE)
+    for org in (*world.CUSTOMERS, *world.SUPPLIERS):
+        assert org.domain.endswith(".example")
+        assert all(c.email.endswith("@" + org.domain) for c in org.contacts)
+
+
+def test_world_member_phones_are_unique_and_fake():
+    phones = [p.phone for p in MEMBERS]
+    assert len(phones) == len(set(phones))
+    pat = re.compile(r"^\+91 98000 000\d\d$")
+    for c in world.all_contacts():
+        assert pat.match(c.phone), c
+    assert all(pat.match(p) for p in phones)
+    assert all(p.phone not in set(phones) for p in world.all_contacts())
+
+
+def test_world_keys_are_unique():
+    for items, attr in ((MEMBERS, "key"), (world.CUSTOMERS, "key"),
+                        (world.SUPPLIERS, "key"), (world.PRODUCTS, "sku"),
+                        (world.DEALS, "key"), (world.PROJECTS, "key"),
+                        (world.STORYLINES, "key"), (world.all_contacts(), "key")):
+        keys = [getattr(x, attr) for x in items]
+        assert len(keys) == len(set(keys)), Counter(keys).most_common(2)
+
+
+def test_world_manager_tree_reaches_the_owner():
+    for p in world.PEOPLE:
+        seen, cur = set(), p
+        while cur.manager is not None:
+            assert cur.key not in seen, f"manager loop at {cur.key}"
+            seen.add(cur.key)
+            cur = world.person(cur.manager)
+        assert cur is world.OWNER
+        world.department(p.dept)
+    for d in world.DEPARTMENTS:
+        world.person(d.head)
+
+
+def test_world_deals_reference_real_things():
+    keys = [d.key for d in world.DEALS]
+    assert keys[0] == "DL-2041"
+    assert keys == [f"DL-{2041 + i}" for i in range(len(keys))]
+    for d in world.DEALS:
+        cust = world.customer(d.customer)
+        assert d.contact in {c.key for c in cust.contacts}
+        assert d.products and all(world.product(s) for s in d.products)
+        world.stage(d.stage)
+        world.person(d.owner)
+        assert d.value_inr > 0
+        if world.stage(d.stage).kind != "open":
+            assert d.close_offset < 0
+    offsets = [d.close_offset for d in world.DEALS]
+    assert min(offsets) < 0 < max(offsets)
+
+
+def test_world_projects_and_storylines_resolve():
+    for p in world.PROJECTS:
+        assert p.space in world.SPACES
+        assert p.lead in p.members
+        for k in p.members:
+            world.person(k)
+        if p.customer:
+            world.customer(p.customer)
+    for s in world.STORYLINES:
+        assert world.customer(s.customer).hero
+        assert world.deal(s.deal).customer == s.customer
+        assert s.threads and s.task_titles and s.approvals
+        for a in s.approvals:
+            world.person(a.requested_by)
+
+
+def test_world_org_id_is_fixed():
+    assert uuid.uuid5(world.NAMESPACE, "org:kaveri-demo") == world.ORG_ID
+    assert world.COMPANY.org_id == world.ORG_ID
+    assert world.COMPANY.domain == "kaveri.example"
+
+
+def test_world_is_frozen():
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        world.OWNER.email = "x@y.example"  # type: ignore[misc]
+
+
+# ── ctx ──────────────────────────────────────────────────────────────────
+
+
+def test_sid_is_deterministic():
+    assert sid("deal", "DL-2041") == sid("deal", "DL-2041")
+    assert sid("deal", "DL-2041") != sid("deal", "DL-2042")
+    assert sid("deal", "DL-2041") != sid("task", "DL-2041")
+    assert sid("deal", "DL-2041") == uuid.uuid5(world.NAMESPACE, "deal:DL-2041")
+    assert Ctx.sid("a", "b") == sid("a", "b")
+
+
+@pytest.mark.parametrize("offset", range(7))
+def test_anchor_is_the_monday_of_the_week(offset):
+    today = date(2026, 12, 14) + timedelta(days=offset)  # 14 Dec 2026 is a Monday
+    c = Ctx.open(env={}, today=today, conn=FakeConn(), api=object())
+    assert c.anchor == date(2026, 12, 14)
+    assert c.anchor.weekday() == 0
+    assert c.day(2) == date(2026, 12, 16)
+    assert c.at(1, 9, 30).isoformat() == "2026-12-15T09:30:00+05:30"
+    assert monday_of(today) == c.anchor
+
+
+def test_ctx_open_binds_the_tenant_by_the_seed_idiom():
+    conn = FakeConn()
+    c = Ctx.open(env={}, today=date(2026, 12, 13), conn=conn, api=object())
+    assert c.org_id == str(world.ORG_ID)
+    assert conn.calls == [("SELECT set_config('app.tenant_id', %s, false)",
+                           (str(world.ORG_ID),))]
+    assert c.person("owner") is world.OWNER
+    assert c.email_of("priya") == "priya@kaveri.example"
+
+
+def test_api_acts_as_the_owner_by_default():
+    sent = {}
+
+    class Http:
+        def request(self, method, path, headers, **kw):
+            sent.update(method=method, path=path, headers=headers)
+            return SimpleNamespace(status_code=200, content=b"{}", json=lambda: {})
+
+    api = ctx_mod.Api("http://127.0.0.1:8011", "tok", http=Http())
+    api.call("GET", "/projects/nodes")
+    assert sent["headers"]["X-User-Email"] == world.OWNER.email
+    assert sent["headers"]["X-User-Role"] == "executive"
+    assert sent["headers"]["Authorization"] == "Bearer tok"
+    api.call("GET", "/x", as_="priya@kaveri.example")
+    assert sent["headers"]["X-User-Role"] == "employee"
+
+
+# ── run ──────────────────────────────────────────────────────────────────
+
+
+def _fake_module(name, log):
+    return SimpleNamespace(
+        seed=lambda ctx: log.append(("seed", name)),
+        reset=lambda ctx: log.append(("reset", name)),
+        verify=lambda ctx: {f"{name}_rows": 1},
+    )
+
+
+def test_run_skips_a_missing_module():
+    log, out = [], []
+
+    def importer(full):
+        name = full.rsplit(".", 1)[1]
+        if name in ("people", "crm"):
+            return _fake_module(name, log)
+        raise ModuleNotFoundError(f"No module named {full!r}", name=full)
+
+    loaded = run.load_modules(run.MODULES, importer, out=out.append)
+    assert [n for n, _ in loaded] == ["people", "crm"]
+    assert "skip email" in out and "skip artifacts" in out
+    assert len(out) == len(run.MODULES) - 2
+
+
+def test_run_does_not_hide_a_broken_module():
+    def importer(full):
+        raise ModuleNotFoundError("No module named 'nope'", name="nope")
+    with pytest.raises(ModuleNotFoundError):
+        run.load_modules(["people"], importer)
+
+
+def test_run_order_and_counts(monkeypatch):
+    log = []
+    monkeypatch.setattr(run, "seed_foundation",
+                        lambda ctx: log.append(("foundation",)) or {"members": 60})
+
+    def importer(full):
+        name = full.rsplit(".", 1)[1]
+        if name in ("people", "email"):
+            return _fake_module(name, log)
+        raise ModuleNotFoundError(full, name=full)
+
+    args = argparse.Namespace(local=False, only=None, reset_only=False)
+    counts = run.run(args, GOOD_ENV, open_conn=lambda dsn: FakeConn(GOOD_ORGS),
+                     importer=importer, health=ok_health)
+    assert log == [("foundation",), ("reset", "people"), ("seed", "people"),
+                   ("reset", "email"), ("seed", "email")]
+    assert counts == {"foundation": {"members": 60}, "people": {"people_rows": 1},
+                      "email": {"email_rows": 1}}
+
+
+def test_run_reset_only_runs_reset_in_reverse(monkeypatch):
+    log = []
+    monkeypatch.setattr(run, "seed_foundation", lambda ctx: pytest.fail("seeded"))
+
+    def importer(full):
+        return _fake_module(full.rsplit(".", 1)[1], log)
+
+    args = argparse.Namespace(local=True, only=["people", "crm"], reset_only=True)
+    run.run(args, {}, open_conn=lambda dsn: FakeConn(GOOD_ORGS),
+            importer=importer, health=lambda _u: {"env": "dev"})
+    assert log == [("reset", "crm"), ("reset", "people")]
+
+
+def test_run_guard_refuses_before_connecting():
+    def no_connect(dsn):
+        pytest.fail("connected before the guard passed")
+    args = argparse.Namespace(local=False, only=None, reset_only=False)
+    with pytest.raises(guard.GuardRefused):
+        run.run(args, {**GOOD_ENV, "AROH_DEMO_STACK": ""}, open_conn=no_connect,
+                health=ok_health)
+
+
+def test_main_exits_non_zero_on_error(monkeypatch):
+    monkeypatch.setattr(run, "run", lambda args, env: (_ for _ in ()).throw(
+        RuntimeError("boom")))
+    assert run.main([]) == 1
+
+
+def test_foundation_stops_when_the_owner_is_elsewhere():
+    conn = FakeConn({"JOIN org_membership m ON m.user_id = ui.id "
+                     "JOIN organization o": [("acme-real",)]})
+    c = Ctx(conn=conn, api=None, org_id=str(world.ORG_ID), anchor=date(2026, 12, 14))
+    with pytest.raises(run.FoundationError, match="owner already belongs to org acme-real"):
+        run.ensure_org(c)
+    writes = [s for s, _ in conn.calls
+              if re.match(r"\s*(INSERT|UPDATE|DELETE)", s) or "provision_organization" in s]
+    assert writes == []
+
+
+# ── R8: the foundation on a real Postgres ────────────────────────────────
+
+from tests.unit._projects_clone import clone_url, module_clone  # noqa: E402
+
+_TENANT_URL = clone_url("aroh_mfg_foundation")
+_aroh_clone = module_clone("aroh_mfg_foundation")
+_r8 = pytest.mark.skipif(
+    not _TENANT_URL, reason="TENANT_LADDER_DATABASE_URL unset — R8 requires a REAL Postgres.")
+
+
+def _connect():
+    import psycopg
+
+    dsn = re.sub(r"^postgresql\+\w+://", "postgresql://", _TENANT_URL)
+    return psycopg.connect(dsn, autocommit=True)
+
+
+@_r8
+def test_r8_foundation_is_idempotent_and_refuses_to_move_the_owner(monkeypatch):
+    conn = _connect()
+    try:
+        # 1. The owner already belongs to another org: nothing is written.
+        stranger = dataclasses.replace(world.OWNER, email="taken.owner@elsewhere.example")
+        monkeypatch.setattr(world, "OWNER", stranger)
+        conn.execute("SELECT provision_organization(%s, %s, %s, %s)",
+                     ("elsewhere-r8", "Elsewhere", stranger.email, "elsewhere.example"))
+        c = Ctx.open(env={}, today=date(2026, 12, 14), conn=conn, api=None)
+        with pytest.raises(run.FoundationError, match="elsewhere-r8"):
+            run.seed_foundation(c)
+        assert conn.execute("SELECT 1 FROM organization WHERE slug = %s",
+                            (world.COMPANY.slug,)).fetchone() is None
+        monkeypatch.undo()
+
+        # 2. A clean seed, twice: the same counts, one owner membership.
+        c = Ctx.open(env={}, today=date(2026, 12, 14), conn=conn, api=None)
+        first = run.seed_foundation(c)
+        second = run.seed_foundation(c)
+        want = {"members": len(world.PEOPLE) + 1, "owner_memberships": 1}
+        assert first == second == want
+        org = conn.execute("SELECT id FROM organization WHERE slug = %s",
+                           (world.COMPANY.slug,)).fetchone()[0]
+        assert org == world.ORG_ID
+        c.bind()
+        owner_role = conn.execute(
+            "SELECT r.slug FROM user_role ur JOIN org_role r ON r.id = ur.role_id "
+            "JOIN app_user u ON u.id = ur.user_id WHERE lower(u.email) = lower(%s)",
+            (world.OWNER.email,)).fetchall()
+        assert ("owner",) in owner_role
+        n_users = conn.execute("SELECT count(*) FROM app_user WHERE organization_id = %s",
+                               (str(world.ORG_ID),)).fetchone()[0]
+        assert n_users == len(world.PEOPLE) + 1
+        assert run.owner_memberships(conn) == [str(world.ORG_ID)]
+    finally:
+        conn.close()
