@@ -178,6 +178,8 @@ const PURGE_LABELS: Record<string, string> = {
   agent_run_strands: "stranded agent run record",
   // FORGE-3: a start order of an agent that the member gave, kept.
   agent_run_starts: "agent start order",
+  // FORGE-W8: a mark that the member saw an ended agent run, kept.
+  agent_run_seen: "seen agent run mark",
   // WS-39 SP-1: the member's review minutes in a started cycle's capacity snapshot, kept.
   cycle_capacity: "cycle capacity record",
   // The keys that came to the purge before its fence held them to this map.

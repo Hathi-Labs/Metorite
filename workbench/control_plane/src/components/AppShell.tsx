@@ -37,7 +37,7 @@ import {
 import { createPortal } from "react-dom";
 import { useSession } from "next-auth/react";
 import { useChatScope, useChatSignOutClear } from "@/hooks/useChatSessions";
-import Sidebar, { AROH_NAV_LABEL, AROH_NAV_ROWS, ArohSettingsFoot, NavSectionBlock, NeedsCount } from "@/components/Sidebar";
+import Sidebar, { NeedsCount } from "@/components/Sidebar";
 import { useViewMode } from "@/components/ViewModeProvider";
 import { useRunActivity } from "@/hooks/useActiveSessions";
 import NavBadge from "@/components/NavBadge";
@@ -50,11 +50,9 @@ import WelcomeDialog from "@/components/WelcomeDialog";
 import { ModeQuestion } from "@/components/onboarding/ModeQuestion";
 import { useAccess } from "@/components/AccessProvider";
 import { ThemeToggleMenuItem } from "@/components/ThemeToggle";
-import { DrawerAccountFoot, DrawerAccountHeader, MemberRow } from "@/components/AccountSwitcher";
+import { DrawerAccountFoot, DrawerAccountHeader } from "@/components/AccountSwitcher";
 import { clearSignOutNotice, useAccountTabSync } from "@/lib/accountSwitch";
 import { ShellFrame } from "@/lib/shell/ShellBar";
-import { useRovingRows } from "@/lib/shell/rovingFocus";
-import { MAIN_CONTENT_ID, SkipToContent } from "@/lib/shell/skipLink";
 import { OPEN_COMMAND_BAR, shellBarOn } from "@/lib/shell/registry";
 import { ActivityControl, ActivityHost } from "@/lib/shell/ActivityControl";
 import { shellDockOn } from "@/lib/shell/dockFlag";
@@ -66,7 +64,7 @@ import { AssistantWorkArea } from "@/lib/shell/ChatBar";
 import { DESIGN_REFRESH } from "@/lib/designRefresh";
 import { usePinOpenCount } from "@/lib/shell/usePinOpenCount";
 import { ChatNudge, useChatFirstLanding } from "@/lib/shell/ChatNudge";
-import { ASSISTANT_NAME, closeAssistant, openAssistant, useAssistant } from "@/lib/shell/assistant";
+import { closeAssistant, openAssistant, useAssistant } from "@/lib/shell/assistant";
 // D99: the one assistant, loaded on demand, so a shell with the flag off
 // never carries the chat in its bundle.
 const AssistantDock = dynamic(() => import("@/lib/shell/AssistantDock"), { ssr: false });
@@ -78,7 +76,6 @@ import { GUIDE_MENU_EVENT } from "@/lib/shell/guide";
 import {
   ADD_APPS_HINT,
   accountLinks,
-  arohSidebar,
   desktopFrame,
   homePane,
   isActive,
@@ -86,8 +83,6 @@ import {
   shellNavOn,
   shellSidebar,
 } from "@/lib/shell/shellNav";
-import { arohLook } from "@/lib/brand";
-import { inSettingsArea } from "@/lib/shell/settingsArea";
 import { useAssistantProfileEnabled } from "@/lib/useAssistantProfileEnabled";
 import { useAgentGuidanceEnabled } from "@/lib/useAgentGuidanceEnabled";
 import { rowMeta, rowName } from "@/lib/shell/navNeeds";
@@ -95,7 +90,6 @@ import { useNavNeeds } from "@/lib/shell/useNavNeeds";
 import { canUseFeature, hasCapability, isOrgless, shouldPollWorkspace } from "@/lib/access";
 import { useSaveZone } from "@/lib/shell/saveZone";
 import { useShellPending, useShellPrefs } from "@/lib/shell/shellPrefs";
-import OrgBrandLockup from "@/components/OrgBrandLockup";
 import { SidebarFoldProvider } from "@/components/SidebarFold";
 // The task manager's Focus Mode session (room + minimizable timer dock). Lives
 // in the SHELL so the running timer stays visible across every app in the
@@ -156,15 +150,6 @@ export function useMobileDrawer(): MobileDrawerCtx {
  */
 const FULL_MAIN =
   "min-h-0 min-w-0 flex-1 overflow-auto glass:mt-2 glass:mr-2 glass:mb-2 glass:rounded-2xl glass:bg-card glass:shadow-card";
-
-/**
- * The door to the run panel in the foot of the Aroh phone drawer (task 6144).
- * It is flat, as the Settings row beside it is: the glass chrome of the
- * control draws a raised disc, and in the drawer that disc read as a button
- * that floats over it. The `!` beats the chrome's own shadow, fill and blur.
- */
-const AROH_FOOT_DOOR =
-  "h-10 w-10 shrink-0 glass:bg-transparent! glass:shadow-none! glass:backdrop-blur-none!";
 
 /**
  * The host of the page (task 4807). The shell makes it once, and the page
@@ -249,12 +234,9 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   useChatFirstLanding(isMobile);
 
   // The shell nav flag, read once as the Sidebar reads it: the dev override
-  // must not flip mid-session, and the two must agree on the frame.
-  // AROH-10d (`aroh_look.md` §8.1): an Aroh build draws its own sidebar and
-  // the slim header over the page column. So it takes the `column` frame with
-  // the bar on and the `classic` frame with it off, and never the `full` one.
-  const aroh = arohLook();
-  const [navOn] = useState(() => shellNavOn() && !arohLook());
+  // must not flip mid-session, and the two must agree on the frame. An Aroh
+  // build reads the same flag and takes the same frame (AROH-11b, task 6220).
+  const [navOn] = useState(() => shellNavOn());
   // NS-6: the one bell, behind its own flag. Read once, as above.
   const [dockOn] = useState(() => shellDockOn());
   // D99: the chat bar and the one assistant, behind their own flag. An Aroh
@@ -270,26 +252,12 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
     [pageHost],
   );
 
-  // Aroh (`aroh_look.md` §6a): the page region is the target of the skip link.
-  // It carries no `tabIndex`: a lasting one makes `<main>` take the focus on
-  // each click of the page, and pages expect `<body>` there. The link lends
-  // one for the jump. A Metorite build adds nothing.
-  const mainMark = aroh ? { id: MAIN_CONTENT_ID } : undefined;
-
   const openDrawer = useCallback((content: ReactNode, kind: DrawerKind = "sheet") => {
     setDrawerContent(content);
     setDrawerKind(kind);
     setDrawerOpen(true);
   }, []);
   const closeDrawer = useCallback(() => setDrawerOpen(false), []);
-  // AROH-10d (§8.5): the Aroh Menu drawer is the sidebar, at the left edge.
-  // It closes when the page changes, so a link of the member menu closes it
-  // too. A sheet of a tab stays, as before.
-  const sideDrawer = aroh && drawerKind === "menu";
-  useEffect(() => {
-    if (aroh && drawerKind === "menu") setDrawerOpen(false);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- the page alone starts it
-  }, [pathname]);
 
   // ── Onboarding routes carry NO application chrome ────────────────────────
   // Sign-in and sign-up are the doorway, not the house: the sidebar, docks
@@ -436,7 +404,6 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
     // outside the sidebar.
     return shell(
       <div data-app-shell="" className="relative flex h-dvh overflow-clip glass:bg-grouped">
-        {aroh ? <SkipToContent /> : null}
         {frame === "full" ? (
           <>
             <Sidebar />
@@ -472,26 +439,13 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
         {frame === "column" ? (
           <div className="flex min-w-0 flex-1 flex-col">
             <ShellFrame>
-              {/* AROH-10j (task 6216, `aroh_look.md` §8.1): an Aroh build takes
-                  this frame, and the one assistant sits beside its page, as in
-                  the `full` frame. A Metorite build in this frame is as before. */}
-              {chatOn && aroh ? (
-                <div className="flex min-h-0 min-w-0 flex-1">
-                  <AssistantWorkArea assistant={<AssistantDock />}>
-                    <main ref={holdPage} className="min-h-0 min-w-0 flex-1 overflow-auto" {...mainMark}>
-                      {inMain}
-                    </main>
-                  </AssistantWorkArea>
-                </div>
-              ) : (
-                <main ref={holdPage} className="min-h-0 min-w-0 flex-1 overflow-auto" {...mainMark}>
-                  {inMain}
-                </main>
-              )}
+              <main ref={holdPage} className="min-h-0 min-w-0 flex-1 overflow-auto">
+                {inMain}
+              </main>
             </ShellFrame>
           </div>
         ) : frame === "classic" ? (
-          <main ref={holdPage} className="flex-1 min-w-0 overflow-auto" {...mainMark}>
+          <main ref={holdPage} className="flex-1 min-w-0 overflow-auto">
             {inMain}
           </main>
         ) : null}
@@ -529,22 +483,17 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
           content out of the notch/status bar. */}
       {/* `relative overflow-clip` for the reason of the desktop root above. */}
       <div data-app-shell="" className="relative flex flex-col overflow-clip bg-background glass:bg-grouped pt-safe" style={{ height: "100dvh" }}>
-        {aroh ? <SkipToContent /> : null}
         {/* Page content — pb-nav reserves the fixed bottom bar's FULL height
             (content + safe-area inset), so nothing hides under it */}
         {shellBarOn() ? (
-          // The same command bar, and its keys, with no row on the phone. An
-          // Aroh phone gets the slim header, and `lead` is its lockup.
-          <ShellFrame
-            bar={false}
-            lead={aroh ? <OrgBrandLockup fallbackCaption="Control Plane" height={24} maxWidth={160} compact /> : undefined}
-          >
-            <main ref={holdPage} className="flex-1 min-h-0 overflow-y-auto pb-nav" {...mainMark}>
+          // The same command bar, and its keys, with no row on the phone.
+          <ShellFrame bar={false}>
+            <main ref={holdPage} className="flex-1 min-h-0 overflow-y-auto pb-nav">
               {inMain}
             </main>
           </ShellFrame>
         ) : (
-          <main ref={holdPage} className="flex-1 min-h-0 overflow-y-auto pb-nav" {...mainMark}>
+          <main ref={holdPage} className="flex-1 min-h-0 overflow-y-auto pb-nav">
             {inMain}
           </main>
         )}
@@ -594,19 +543,13 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
                 near-opaque one (95%) that is made to read over anything, so
                 no word of the page shows through it (D143, GL-3). */}
             <aside
-              data-drawer={sideDrawer ? "side" : "sheet"}
-              className={
-                sideDrawer
-                  ? "absolute inset-y-0 left-0 flex w-72 max-w-[86%] flex-col border-r border-sidebar-border bg-sidebar pt-safe shadow-2xl"
-                  : "absolute inset-x-0 bottom-0 flex max-h-[85%] flex-col rounded-t-2xl border-t border-border bg-card shadow-2xl chat-fade-in glass:border-t-0 glass:glass-menu-flat"
-              }
+              data-drawer="sheet"
+              className="absolute inset-x-0 bottom-0 flex max-h-[85%] flex-col rounded-t-2xl border-t border-border bg-card shadow-2xl chat-fade-in glass:border-t-0 glass:glass-menu-flat"
             >
               {/* Drag handle */}
-              {sideDrawer ? null : (
               <div className="flex justify-center pt-2 pb-1">
                 <div className="w-10 h-1 rounded-full bg-muted-foreground/30" />
               </div>
-              )}
               <div className="flex-1 min-h-0 overflow-y-auto pb-safe">
                 {drawerContent}
               </div>
@@ -655,14 +598,10 @@ function MobileBottomNavInner({
     accessLoading ? null : access.features,
     access.is_admin,
   );
-  // The shell nav (NS-2): the drawer takes the sidebar's shape (§9).
-  // AROH-10d: the Aroh drawer takes the Aroh sidebar's groups, and none of
-  // the shell nav's rows, as the desktop sidebar does.
-  // `navOn` is the nav flag less the look, as in `Sidebar.tsx`. The needs
-  // counts read the flag itself in both files.
-  const aroh = arohLook();
+  // The shell nav (NS-2): the drawer takes the sidebar's shape (§9). An Aroh
+  // build draws this same drawer (AROH-11b, task 6220).
   const [shellNav] = useState(() => shellNavOn());
-  const navOn = shellNav && !aroh;
+  const navOn = shellNav;
   // WS-63 PZ-25: the "Assistant settings" account row, only with the profile on for this org.
   const assistant = useAssistantProfileEnabled();
   const agents = useAgentGuidanceEnabled();
@@ -694,11 +633,7 @@ function MobileBottomNavInner({
   // PKG-8a: the panes of the installs join "Apps" here too, through the hook that
   // the desktop sidebar calls, so the phone shows the same installs.
   const drawerSections = useInstallNav(
-    aroh
-      ? arohSidebar(navSections, home)
-      : shellNav
-        ? shellSidebar(navSections, shell.loading ? undefined : shell.layout)
-        : navSections,
+    shellNav ? shellSidebar(navSections, shell.loading ? undefined : shell.layout) : navSections,
     access.features,
     navOn ? { held: navSections, layout: shell.loading ? undefined : shell.layout } : undefined,
   );
@@ -732,98 +667,7 @@ function MobileBottomNavInner({
   // "Add apps" carries no count (owner, 2026-11-01): My Day counts what
   // waits in an app the drawer does not show, as on the desktop sidebar.
 
-  // The Aroh drawer (AROH-10d, `aroh_look.md` §8.5): the sidebar itself. The
-  // lockup, the member row, the groups and Settings above the hill, drawn by
-  // the sidebar's own parts. The search and the bell are in the slim header.
-  // The drawer's rows are one roving-tabindex list, as the sidebar's are (§6a).
-  const roveDrawer = useRovingRows(AROH_NAV_ROWS, aroh);
-  const arohMenu = (
-    <div data-aroh-drawer="" className="flex min-h-full flex-col">
-      <div className="flex items-center gap-2 px-4 pb-3 pt-4">
-        <div className="min-w-0 flex-1">
-          <OrgBrandLockup fallbackCaption="Control Plane" height={24} maxWidth={176} compact />
-        </div>
-        {/* With the bar flag off the phone has no header, so the one bell
-            sits here. */}
-        {dockOn && !shellBarOn() ? <ShellBell onBeforeOpen={close} className="h-10 w-10 shrink-0" /> : null}
-        <Button variant="ghost" size="icon-sm" icon="X" aria-label="Close the menu" title="Close" onClick={close} />
-      </div>
-      <MemberRow collapsed={false} sections={navSections} />
-      <nav data-guide="home.app-list" aria-label={AROH_NAV_LABEL} ref={roveDrawer} className="flex flex-col">
-        {navWaiting ? (
-          <div className="px-2 py-3" aria-hidden data-testid="nav-skeleton">
-            {[0, 1, 2, 3, 4, 5].map((row) => (
-              <div key={row} className="mb-1 flex items-center gap-2.5 px-3 py-2.5">
-                <div className="h-5 w-5 shrink-0 motion-safe:animate-pulse rounded bg-secondary" />
-                <div className="h-3 flex-1 motion-safe:animate-pulse rounded bg-secondary" />
-              </div>
-            ))}
-          </div>
-        ) : (
-          drawerSections.map((section) => (
-            <NavSectionBlock
-              key={section.id}
-              section={section}
-              pathname={pathname}
-              collapsed={false}
-              folded={false}
-              onToggle={() => {}}
-              onNavigate={close}
-              runCounts={runCounts}
-              needsCounts={needsCounts}
-              unreadCounts={unreadCounts}
-              appNeeds={appNeeds}
-              appFloors={navNeeds.floors}
-              shellNav
-              aroh
-            />
-          ))
-        )}
-      </nav>
-      <div className="mt-auto pt-4">
-        {/* The run panel has no other steady door on a phone: the Aroh header
-            holds the search, the bell and the mode only (§8.1). The door sits
-            flat beside Settings, so the head row keeps its width for the
-            organization name (task 6144, Vijay's answer of 2026-12-12). */}
-        <ArohSettingsFoot
-          collapsed={false}
-          active={inSettingsArea(pathname)}
-          onNavigate={close}
-          aside={
-            <>
-              {/* AROH-10j (task 6216): the one assistant's door, beside the run
-                  panel's. It opens the same full-height sheet as the Ask tab. */}
-              {chatOn ? (
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  layout=""
-                  onClick={() => {
-                    close();
-                    openAssistant({ mode: "full" });
-                  }}
-                  aria-label={`Open ${ASSISTANT_NAME}`}
-                  title={`Open ${ASSISTANT_NAME}`}
-                  data-aroh-assistant-door=""
-                  className={AROH_FOOT_DOOR}
-                >
-                  <AppIcon name="Sparkles" size={20} strokeWidth={1.75} className="text-primary" />
-                </Button>
-              ) : null}
-              <ActivityControl onBeforeOpen={close} className={AROH_FOOT_DOOR} />
-            </>
-          }
-        >
-          <Button variant="ghost" size="none" layout="flex items-center" onClick={() => { toggleView(); close(); }} className="mt-1 w-full gap-3 rounded-xl px-3 py-2.5 text-[15px] font-medium text-sidebar-foreground">
-            <AppIcon name="Monitor" size={20} strokeWidth={1.75} className="shrink-0 text-sidebar-foreground/80" />
-            Desktop view
-          </Button>
-        </ArohSettingsFoot>
-      </div>
-    </div>
-  );
-
-  const menuContent = aroh ? arohMenu : (
+  const menuContent = (
     <>
       {/* The header is the account surface (owner, 2026-10-09): the mark and
           the organization, the signed-in address under it, and a tap opens
