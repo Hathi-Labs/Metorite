@@ -787,7 +787,9 @@ then pauses, and the records that it changed stay.
 
 Its one reader is `gateway.routes.crm.flags.bulk_edit_allowed`. Each route and
 each batch asks it. A reload applies a change. A name in the list spends
-nothing, so the flip is `enforcement-flip`.
+nothing, so the flip is `enforcement-flip`. Flip it only after the release of
+the bulk edit is final. An older gateway knows no bulk run, so after a roll back
+it goes on with one as if it were the import of a file.
 
 `CRM_COHORTS_ORGS` turns on "Leads by month" and "Which source pays" in the CRM
 (`crm_complete.md` §7a, slice 5d). For each listed org, `GET /crm/reports/cohorts`
@@ -812,6 +814,18 @@ Its one reader is `gateway.routes.crm.flags.core_filter_words_allowed`. The
 list filters and the read of the saved views ask it on each call. A reload
 applies a change. A name in the list spends nothing, so the flip is
 `enforcement-flip`.
+
+`CRM_EXPLORE_ORGS` turns on the Explore screen of the CRM (`crm_complete.md` §15,
+slice 9a, task 6149). For each listed org, the Reports tab gets an Explore button.
+A member picks a record kind, a measure, a group and the filters. The screen then
+shows a chart with its table.
+`*` lists every org, and the default is empty. Empty keeps the Reports tab as
+before, and `GET /crm/mode` leaves out `explore`. The screen adds no route: it
+reads `GET /crm/aggregate`, which every member of the CRM can read.
+
+Its one reader is `gateway.routes.crm.flags.explore_allowed`. Each request of
+`GET /crm/mode` asks it, so a reload applies a change. The screen only reads, so
+the flip is `enforcement-flip`.
 
 `CRM_FLOW_ORGS` turns on the flow chart and the cumulative flow of the CRM
 (`crm_complete.md` §7a, slice 5c). For each listed org, the two charts show under
@@ -850,7 +864,8 @@ preview.
 
 `CRM_FORM_KIT_ORGS` lets a web form ask more kinds of question
 (`crm_conversational.md` CRM-M10 "WF-3d build notes", task 6093). For each listed
-org, a member adds a choose-many question, a rating or a "show only if" rule. `*`
+org, a member adds a choose-many question, a rating or a "show only if" rule. A
+member also picks the look `picture` or a layout (WF-3e, task 6094). `*`
 lists every org, and the default is empty. Empty gives 409 `kit_off` on a save
 that adds one, and the editor draws as before. `GET /crm/mode` leaves out
 `form_kit`. It acts only where `CRM_FORMS_ORGS` names the org too. A flip back
@@ -860,7 +875,8 @@ save and on Update. The way out is Discard, or the flag on again.
 
 Its one reader is `gateway.routes.crm.flags.form_kit_allowed`. Each save asks it.
 A reload applies a change. The flip is the owner's act. Flip it only after the
-release is final, because an older gateway refuses a stored question of the kit.
+release is final, because an older gateway refuses a stored question of the kit
+and drops a stored layout.
 
 `CRM_FORM_LANDING_ORGS` lets a web form be a landing page (`crm_conversational.md`
 CRM-M10 "WF-4 build notes", LP-1, task 5900). For each listed org, the public page
@@ -959,6 +975,36 @@ Its one reader is `gateway.routes.crm.flags.journey_strip_allowed`. Each request
 asks it, so a reload applies a change. The routes only read, so the flip is
 `enforcement-flip`. It shows more when `CRM_JOURNEY_LOG_ORGS` is on too.
 
+`CRM_LEAD_POINTS_ORGS` lets a member sort the Leads list by "Best first" and read
+the points of each lead (`crm_complete.md` §12, slice 10c). For each listed org,
+the sort key `best_first` works, a lead row says `lead_points`, and `GET /crm/mode`
+says `lead_points`. `*` lists every org, and the default is empty. Empty answers as
+before the slice: `best_first` is a 422, as for any unknown key.
+
+Its one reader is `gateway.routes.crm.flags.lead_points_allowed`. Each request
+asks it, so a reload applies a change. A name in the list spends nothing, so the
+flip is `enforcement-flip`.
+
+`CRM_MEETINGS_ORGS` turns on the meetings on the timeline of the CRM
+(`crm_complete.md` §14, slice 8c). For each listed org, the timeline of a deal
+and of a contact shows the past and next meetings. Each member sees only the
+meetings that the Calendar lets that member see. `*` lists every org. The default is empty. Empty keeps the
+answer of a timeline byte for byte.
+
+Its one reader is `gateway.routes.crm.flags.meetings_allowed`. Each request asks
+it, so a reload applies a change. The read changes nothing, so the flip is
+`enforcement-flip`.
+
+`CRM_MERGE_ORGS` lets a CRM admin find and merge duplicate records
+(`crm_complete.md` §12, slice 6b). For each listed org, CRM settings shows
+Duplicates. `*` lists every org, and the default is empty. Empty answers 404 on the
+duplicates and on the merge. An org needs a place on `CRM_RECYCLE_BIN_ORGS` too,
+because the record that goes waits in the bin. A flip back changes no record, and the
+Change history still undoes an earlier merge.
+
+Its one reader is `gateway.routes.crm.flags.merge_allowed`. Each request asks it, so
+a reload applies a change. The flip is `enforcement-flip`.
+
 `CRM_MIRROR_AGE_ORGS` turns on the age line of the CRM read tools
 (`crm_platform.md` §18.11.2, CRM-Q30c). For each listed org, a read of one
 module or core entity adds one line when its Zoho mirror is held, not
@@ -982,8 +1028,10 @@ for one customer at a time. `enforcement-flip` does not cover it.
 
 `CRM_MIRROR_JOURNEY_ORGS` makes the Zoho sync keep the stage moves of the leads and
 deals of a Mirror CRM (`crm_complete.md` §13, slice 7a). `*` lists every org, and
-the default is empty. Empty writes no move. No screen shows the moves yet. A flip
-back deletes nothing, and the sync writes no more moves.
+the default is empty. Empty writes no move. A listed org with 10 moves or more
+reads them in the funnel, the flow and the journey strip (slice 7b,
+`core.mirror_moves_since`). A flip back deletes nothing, and the sync writes no more
+moves. The screens then give the 409 of before.
 
 Its one reader is `gateway.routes.crm.flags.mirror_journey_allowed`. The sync asks
 it for each lead and deal, so a reload applies a change. A name in the list spends
@@ -1089,6 +1137,14 @@ Its one reader is `gateway.routes.crm.flags.stage_time_allowed`. Each request as
 it, so a reload applies a change. It only reads, so the flip is `enforcement-flip`.
 The strip needs `CRM_JOURNEY_STRIP_ORGS` too.
 
+`CRM_TAGS_ORGS` turns on the tags of the CRM records (`crm_complete.md` §12,
+slice 6e). For each listed org, a member of a Native CRM tags a record and
+filters a list by a tag. `*` lists every org, and the default is empty. Empty
+answers 404 on the tag paths, no screen shows a tag, and a list refuses a tag
+filter by name. The stored tags stay.
+
+Its one reader is `gateway.routes.crm.flags.tags_allowed`. A reload applies a
+change. A name in the list spends nothing, so the flip is `enforcement-flip`.
 `CRM_TASK_LINKS_ORGS` lets a task name a record of the CRM (`crm_complete.md` §14,
 slice 8a). For each listed org, a member links a task to a lead, a deal, a contact
 or a company, and the record shows its tasks. `*` lists every org, and the default
@@ -1418,6 +1474,18 @@ with the ids takes no FS-2 window.
 Apply migrations 670 and 671 before a flip. The role of the gateway must hold
 EXECUTE on the function. A reload applies a change. The flip stays OWNER-GATE
 (`enforcement-flip`).
+
+`MAIL_SEARCH_VECTOR_ORGS` turns on the new vector read of company search
+(task 6027). For each listed org, `semantic_messages` keeps the mailboxes,
+the folders and the date inside the read. A scope of up to 5,000 vectors is
+read exactly. A larger scope reads the HNSW index of migration 733 and
+re-ranks its candidates by the exact distance. `*` lists every org, and the
+default is empty. Empty keeps the old read, with the same SQL text.
+
+Its one reader is `gateway.routes.email.transport.search.vector_read_allowed`.
+Apply migration 733 before a flip. With no index, the read sorts the whole
+scope, and company search names the meaning half `timed_out`. A reload
+applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
 
 `MAIL_SEARCH_WINDOWS_ORGS` turns on the windowed full-text mail read of the
 chat (`FS-2`, task 5829). For each listed org, `query_inbox` with `query` reads

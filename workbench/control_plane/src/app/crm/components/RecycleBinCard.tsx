@@ -28,6 +28,7 @@ import {
   listBin,
   putBack,
   removeForGood,
+  unmerge,
   wakeCrm,
   type BinPage,
   type BinRow,
@@ -66,10 +67,10 @@ function BinItem({
             variant="secondary"
             icon="Undo2"
             disabled={busy}
-            aria-label={`Put back ${row.title}`}
+            aria-label={`${row.merge_id ? "Undo the merge of" : "Put back"} ${row.title}`}
             onClick={() => onPutBack(row)}
           >
-            Put back
+            {row.merge_id ? "Undo merge" : "Put back"}
           </Button>
         )}
         <Button
@@ -252,7 +253,7 @@ export default function RecycleBinCard({ onOpen }: { onOpen?: (record: Restored)
         onPutBack={(row) =>
           void act(async () => {
             setRestored(null);
-            setRestored(await putBack(row.id));
+            setRestored(row.merge_id ? await unmerge(row) : await putBack(row.id));
             changed();
           })
         }

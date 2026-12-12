@@ -104,6 +104,10 @@ class TimelineEntry(BaseModel):
     #: by `EmailThread` in `src/app/crm/lib/types.ts`, whose union is closed
     #: so tsc fails if only one side of this pair is updated.
     email_thread: dict | None = None
+    #: CRX 8c (task 6175): a meeting of the Calendar. An org off
+    #: ``CRM_MEETINGS_ORGS`` has no such entry, and the key stays OUT of every
+    #: entry, so its answer is the one of before, byte for byte.
+    meeting: dict | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class TimelineResponse(BaseModel):
@@ -127,7 +131,7 @@ MAX_TIMELINE_OFFSET = 5000
 
 #: The tie-break between two sources at the same instant. Any fixed order
 #: works. It only has to be the same on every page.
-_KIND_RANK = {"activity": 0, "status_change": 1, "email_thread": 2}
+_KIND_RANK = {"activity": 0, "status_change": 1, "email_thread": 2, "meeting": 3}
 
 
 def _entry_key(entry: TimelineEntry) -> tuple[bool, datetime | str, int, str]:
@@ -138,7 +142,8 @@ def _entry_key(entry: TimelineEntry) -> tuple[bool, datetime | str, int, str]:
     first ``n`` merged rows always come from the first ``n`` rows of each
     source. ``at`` is None last.
     """
-    payload = entry.activity or entry.status_change or entry.email_thread or {}
+    payload = (entry.activity or entry.status_change or entry.email_thread
+               or entry.meeting or {})
     row_id = str(payload.get("message_id") or payload.get("id") or "")
     if not entry.at:
         return (False, "", _KIND_RANK.get(entry.kind, 9), row_id)
@@ -195,13 +200,26 @@ async def _timeline(
         # Email is resolved ONCE for the whole record rather than per source:
         # a deal's addresses already include its originating lead's, so running
         # it per source would return every inherited thread twice.
+        origins = await _record_addresses(db, entity, record_id, record)
+        # CRX 8c: mail and meetings SHARE the one budget that mail had (half of an
+        # unpaged read), so the record's own notes and tasks keep their half.
+        meetings_on = await _meetings_on(db, entity)
+        shared = _email_budget(limit)
+        meeting_budget = (shared + 1) // 2 if meetings_on else 0
         entries.extend(await _email_entries(
             db,
-            await _record_addresses(db, entity, record_id, record),
+            origins,
             user,
-            want if strict else _email_budget(limit),
+            want if strict else shared - meeting_budget,
             strict=strict,
         ))
+        # CRX 8c: the meetings of the Calendar, for an org on the flag. One more
+        # query for the page, and none for an org off it.
+        if meetings_on:
+            entries.extend(await _meeting_entries(
+                db, entity, record_id, origins, user,
+                want if strict else meeting_budget,
+            ))
         if strict:
             page, more = merge_page(entries, offset or 0, limit)
             return TimelineResponse(
@@ -552,6 +570,46 @@ async def _email_entries(
         )
         for row in rows
     ]
+
+
+async def _meetings_on(db: Any, entity: Entity) -> bool:
+    """True when this timeline reads meetings: a deal or a contact, an org on
+    ``CRM_MEETINGS_ORGS``, and not Mirror mode. An org off the flag runs no SQL."""
+    from gateway.routes.crm.flags import meetings_allowed
+
+    if entity not in (DEALS, CONTACTS) or not meetings_allowed(current_tenant()):
+        return False
+    return not await is_mirror_mode(db, current_tenant())
+
+
+async def _meeting_entries(
+    db: Any, entity: Entity, record_id: str, origins: dict[str, str],
+    user: UserContext, limit: int,
+) -> list[TimelineEntry]:
+    """The meetings of the Calendar that this record owns (CRX 8c, task 6175).
+
+    A deal or a contact, in an org on ``CRM_MEETINGS_ORGS`` and not in Mirror
+    mode. Nothing else reads here, and an org off the flag runs no SQL.
+
+    ⚠️ **Like email, the read is the VIEWER's.** The rule of who sees an entry
+    is the Calendar's (``tasks.entries``: the owner, or a member with a seat),
+    never a rule of the CRM. So the private entry of a colleague shows to no
+    one else, and ``has_more`` and the budget count only what the viewer reads.
+    A guest whose address is a contact of the record makes the entry the
+    record's too, and that is how a meeting that nobody linked still shows.
+    The deal's own addresses are those of its linked contacts. The ones of its
+    lead are not: the lead is no contact.
+    """
+    from gateway.routes.tasks.entries import read_record_entries
+
+    found = await read_record_entries(
+        db, str(user.email or "").strip().lower(),
+        column="crm_deal_id" if entity is DEALS else "crm_contact_id",
+        record_id=record_id,
+        addresses=tuple(a for a, origin in origins.items() if origin == "own"),
+        limit=limit,
+    )
+    return [TimelineEntry(kind="meeting", at=item["at"], meeting=item) for item in found]
 
 
 async def _log_activity(

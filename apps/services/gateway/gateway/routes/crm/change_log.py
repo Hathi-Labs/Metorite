@@ -146,16 +146,22 @@ AREAS: dict[str, str] = {
     # CRX 6a (task 2735): an import of a file. ``entity_id`` is the id of the
     # import. Its Undo takes back the records that it made.
     "import": "Import",
+    # CRX 6b (task 6131): a merge of two records. ``entity_id`` is the id of the row
+    # in the Recycle bin. Its Undo gives both records back.
+    "merge": "Merge",
     # CRX 6c (task 6130): one change of many records. ``entity_id`` is the id of
     # the run. Its Undo puts the old values back.
     "bulk_edit": "Bulk edit",
+    # CRX 6e (task 6132): the rename and the delete of a tag. ``entity_id`` is the
+    # id of the tag. The Undo puts an old name back, and a delete has none.
+    "tag": "Tag",
 }
 
 #: The areas whose routes need ``admin:access:manage``. Their Undo needs it too.
 ADMIN_AREAS: frozenset[str] = frozenset({
     "access", "setup", "record_names", "deal_stage", "lead_status",
     "lost_reason", "pipeline", "pipeline_stage", "mapping_suggestion", "analysis",
-    "module", "value_group", "import", "bulk_edit",
+    "module", "value_group", "import", "merge", "bulk_edit", "tag",
 })
 
 #: The longest summary. The CHECK of migration 341 holds the same number.
@@ -231,10 +237,13 @@ AfterCommit = Callable[[], Awaitable[None]]
 UndoFn = Callable[[Any, UserContext, Logged], Awaitable[AfterCommit | None]]
 
 _UNDO: dict[str, UndoFn] = {}
+#: The areas whose Undo function checks the mode itself.
+_ANY_MODE: set[str] = set()
 
 
-def undoes(*areas: str) -> Callable[[UndoFn], UndoFn]:
-    """Register the Undo function of *areas*. One function for each area."""
+def undoes(*areas: str, any_mode: bool = False) -> Callable[[UndoFn], UndoFn]:
+    """Register the Undo function of *areas*. One function for each area. *any_mode*:
+    the function checks the CRM mode, so a mode that changed since is no refusal."""
     def register(fn: UndoFn) -> UndoFn:
         for area in areas:
             if area not in AREAS:
@@ -242,6 +251,8 @@ def undoes(*areas: str) -> Callable[[UndoFn], UndoFn]:
             if area in _UNDO:
                 raise ValueError(f"the area {area!r} has an Undo already")
             _UNDO[area] = fn
+            if any_mode:
+                _ANY_MODE.add(area)
         return fn
     return register
 
@@ -626,7 +637,8 @@ def _row_out(row: Any, names: dict[str, str], *, admin: bool, me: str,
         undoes_id=str(row.undoes_id) if row.undoes_id else None,
         undone_by=str(row.undone_by) if row.undone_by else None,
         can_undo=bool(
-            row.reversible and not undone and row.mode == mode
+            row.reversible and not undone
+            and (row.mode == mode or row.area in _ANY_MODE)
             and area in _UNDO and allowed
         ),
     )
@@ -755,7 +767,7 @@ async def undo_change(
             raise _refuse(409, "already_undone", "This change is undone already.")
         if not row.reversible:
             raise _refuse(409, "not_reversible", "This change cannot be undone.")
-        if row.mode != await current_mode(db):
+        if row.area not in _ANY_MODE and row.mode != await current_mode(db):
             raise _refuse(409, "mode_changed", (
                 "The CRM setup changed after this change, so it cannot be undone now."
             ))

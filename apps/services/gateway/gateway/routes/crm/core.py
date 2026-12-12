@@ -65,7 +65,11 @@ from fastapi import APIRouter, Depends, HTTPException
 from gateway.db import get_db as _get_db  # noqa: F401
 from gateway.db import tenant_session as _tenant_session  # noqa: F401
 from gateway.routes.crm.access import require_crm_access
-from gateway.routes.crm.flags import require_crm_enabled, stage_edit_allowed
+from gateway.routes.crm.flags import (
+    mirror_journey_allowed,
+    require_crm_enabled,
+    stage_edit_allowed,
+)
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 
@@ -501,6 +505,10 @@ class ListResponse(BaseModel):
     #: CRX 2b (task 6056): the key of a filter on a value group or on one value
     #: of it → the stored values that it counted. Absent without such a filter.
     matched: dict[str, list[str]] | None = Field(
+        default=None, exclude_if=lambda value: value is None)
+    #: CRX 10c (task 6190): set only when "Best first" ranked the newest
+    #: ``lead_points.MAX_RANKED`` leads and the filters match more. Absent otherwise.
+    ranked_cap: int | None = Field(
         default=None, exclude_if=lambda value: value is None)
 
 
@@ -1829,13 +1837,16 @@ async def _custom_filters(
     # CRX 2b (task 6056): a field with value groups, such as the lead source.
     # It is a fixed column, so it is no custom key. Off the flag, no pair is
     # taken and no statement runs.
+    # CRX 6e (task 6132): the tag filter, on the same terms.
+    from gateway.routes.crm import tags
     from gateway.routes.crm.value_groups import list_filters
 
-    left, group_clauses, group_bound = await list_filters(db, entity, custom, known)
+    left, tag_clauses, tag_bound = await tags.list_filters(db, entity, custom)
+    left, group_clauses, group_bound = await list_filters(db, entity, left, known)
     grouped, worded = _parse_custom(entity, tuple(left), known, retired)
     clauses, bound = custom_value_clauses("custom", grouped)
-    clauses.extend(group_clauses)
-    bound.update(group_bound)
+    clauses.extend([*tag_clauses, *group_clauses])
+    bound.update({**tag_bound, **group_bound})
     if worded:
         more, more_bound = await _word_clauses(db, entity, worded, zoned=zoned)
         clauses.extend(more)
@@ -3125,6 +3136,59 @@ async def refuse_in_mirror_mode(db: Any, code: str, message: str) -> None:
         raise _conflict(code, message)
 
 
+#: The fewest moves of the log that let a Mirror org read its stage moves (CRX
+#: 7b). With fewer, a funnel of estimates only would look like a finding.
+MIRROR_MOVES_MIN = 10
+
+#: The moves of a Mirror org: the ones that the sync saw and the ones of the
+#: Zoho history (CRX 7a). ``n`` counts both. ``since`` is the first move of the
+#: SYNC only: one old history row of one deal must not move the day of the org.
+#: With no move of the sync, it is the first move of the history.
+_MIRROR_MOVES_SQL = (
+    "SELECT count(*) AS n, COALESCE(min(changed_at) FILTER (WHERE origin = 'mirror'), "
+    "min(changed_at)) AS since FROM crm_status_changes "
+    "WHERE organization_id = CAST(:org AS uuid) AND event = 'move' "
+    "AND origin IN ('mirror', 'zoho_history')"
+)
+
+
+async def mirror_moves_since(db: Any, organization_id: str | None) -> datetime | None:
+    """The time of the first move that the sync saw, for a Mirror org that may
+    read its moves, else None (CRX 7b, task 6189).
+
+    The org needs ``CRM_MIRROR_JOURNEY_ORGS`` (``flags.mirror_journey_allowed``)
+    AND :data:`MIRROR_MOVES_MIN` moves. The gate counts the moves of the sync AND
+    of the Zoho history. The time is the first move of the sync only (origin
+    ``mirror``), because the history of one deal can go back years. With no move
+    of the sync, it is the first move of the history. An org off the flag sends no
+    SQL. The caller knows that the org is in Mirror mode."""
+    if not organization_id or not mirror_journey_allowed(organization_id):
+        return None
+    row = (await db.execute(
+        text(_MIRROR_MOVES_SQL), {"org": str(organization_id)},
+    )).first()
+    if row is None or int(row.n or 0) < MIRROR_MOVES_MIN:
+        return None
+    return row.since
+
+
+async def refuse_unread_moves(db: Any, code: str, message: str) -> datetime | None:
+    """The ONE gate of each read of the stage moves (CRX 7b, task 6189): the
+    funnel, the flow and the journey strip. The cohorts (5d) keep the 409 of a
+    Mirror org, because a Mirror record has no entry date and is in no month.
+
+    A Native org reads, and gets None. A Mirror org reads when
+    :func:`mirror_moves_since` gives a time, and gets that time: the moves count
+    from then. Each other org gets the 409 ``code`` of before."""
+    org = current_tenant()
+    if not await is_mirror_mode(db, org):
+        return None
+    since = await mirror_moves_since(db, org)
+    if since is None:
+        raise _conflict(code, message)
+    return since
+
+
 async def assert_writable(
     db: Any, organization_id: str | None, entity: Any,
     fields: dict[str, Any] | None = None, *,
@@ -4086,6 +4150,8 @@ RESET_TABLES: tuple[str, ...] = (
     # CRX 6a (task 2735): an import names the records above, and it holds the
     # rows of a file of the old account.
     "crm_import_rows", "crm_import_runs",
+    # CRX 6e (task 6132): the tags name the records above.
+    "crm_record_tags", "crm_tags",
     # CRX 6d (task 6114): the Recycle bin holds deleted records of the old account.
     "crm_deleted_records",
 )

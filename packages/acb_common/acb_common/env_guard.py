@@ -374,6 +374,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # function of migration 670. It moves a tenant read, so only the
     # operator writes it.
     "MAIL_SEARCH_INDEX_ORGS",
+    # Task 6027: the orgs whose vector read of company search takes the
+    # exact read or the quantized index of migration 733. It moves a tenant
+    # read, so only the operator writes it.
+    "MAIL_SEARCH_VECTOR_ORGS",
     # FS-2 (task 5829): the orgs whose chat full-text mail read goes in
     # windows, with a time budget. It changes what the read returns, so only
     # the operator writes it.

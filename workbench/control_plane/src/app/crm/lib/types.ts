@@ -424,6 +424,8 @@ export type Deal = Provenance & {
 export type CrmRecord = Deal | Lead | Contact | Organization;
 
 export type ListResponse<T = Record<string, unknown>> = {
+  /** CRX 10c: set when "Best first" ranked the newest leads only. The number it ranks. */
+  ranked_cap?: number;
   rows: T[];
   total: number;
 };
@@ -544,6 +546,24 @@ export type EmailThread = {
   status?: string | null;
 };
 
+/** A meeting of the Calendar on a deal or a contact (CRX 8c). */
+export type Meeting = {
+  id: string;
+  title: string;
+  location?: string | null;
+  conference_url?: string | null;
+  /** A timed meeting holds the two instants, an all-day one the two dates. */
+  starts_at?: string | null;
+  ends_at?: string | null;
+  start_date?: string | null;
+  end_date?: string | null;
+  all_day: boolean;
+  status: string;
+  owner_email: string;
+  is_mine: boolean;
+  at: string;
+};
+
 export type TimelineEntry = {
   /**
    * A CLOSED union, deliberately: it is the fence that makes the gateway's
@@ -551,13 +571,14 @@ export type TimelineEntry = {
    * Adding a kind here without adding its payload field below (and a branch in
    * `timelineBranch`) is the shape of the bug this comment exists to prevent.
    */
-  kind: "activity" | "status_change" | "email_thread";
+  kind: "activity" | "status_change" | "email_thread" | "meeting";
   at?: string | null;
   /** 'lead' marks a deal inheriting its originating lead's history (§5.3). */
   origin: "own" | "lead";
   activity?: Activity | null;
   status_change?: StatusChange | null;
   email_thread?: EmailThread | null;
+  meeting?: Meeting | null;
 };
 
 export type DealContact = {

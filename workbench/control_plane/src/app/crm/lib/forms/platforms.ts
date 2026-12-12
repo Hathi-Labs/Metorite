@@ -138,6 +138,22 @@ export const CHOICES: { value: string; label: string }[] = [
 
 export const platformOf = (id: string): Platform | null => PLATFORMS.find((p) => p.id === id) ?? null;
 
+/** How the script code shows the form (WF-3e). `note` says it in one line. */
+export const SHOWS = [
+  { id: "inline", label: "Inline", note: "The form stands in the page, where you paste the line." },
+  { id: "popup", label: "Popup", note: "A button stands where you paste the line. It opens the form over the page." },
+  { id: "tab", label: "Side tab", note: "A tab stays at the right side of the page. It opens the form over the page. Paste the line once, anywhere on the page." },
+] as const;
+export type ShowId = (typeof SHOWS)[number]["id"];
+
+export const SHOW_HELP = "The words of the button are data-title in the line, and you can change them. An iframe code and a link always show the form itself. After you add it, open the form once, so that we see your website.";
+
+/** The codes of `embed`, with the script code of one way to show the form. */
+export function embedAs(embed: FormEmbed, show: ShowId): FormEmbed {
+  const script = show === "popup" ? embed.popup_snippet : show === "tab" ? embed.tab_snippet : null;
+  return script ? { ...embed, script_snippet: script } : embed;
+}
+
 /** The one code that this platform takes, with its name. */
 export function codeOf(platform: Platform, embed: FormEmbed): { title: string; text: string } {
   if (platform.code === "link") return { title: "Link", text: embed.hosted_url };

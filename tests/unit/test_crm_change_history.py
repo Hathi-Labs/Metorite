@@ -91,6 +91,7 @@ LOGGED: dict[str, str] = {
     "DELETE /crm/value-groups/{group_id}": "a value group delete (company); Undo brings it back",
     # CRX 6a (task 2735): one row at the end of an import (company). Undo takes it back.
     "POST /crm/imports/{import_id}/start": "an import of a file (company); Undo takes it back",
+    "POST /crm/{entity}/{record_id}/merge": "a merge of two records (company); Undo",
     "POST /crm/imports/{import_id}/stop": "an import that an admin ended (company)",
     "POST /crm/pipelines/{pipeline_id}/stages": "a stage into a pipeline (team)",
     "PUT /crm/pipelines/{pipeline_id}/stages/order":
@@ -101,6 +102,8 @@ LOGGED: dict[str, str] = {
     # pipeline (team). Undo puts the old values back.
     "PATCH /crm/pipelines/{pipeline_id}/stages/{status_id}":
         "a stage value in one pipeline (team); Undo puts it back",
+    "PATCH /crm/tags/{tag_id}": "a tag rename or colour (team); Undo puts it back",
+    "DELETE /crm/tags/{tag_id}": "a tag delete (team); the screen asks first",
     "POST /crm/views": "a saved view (own)",
     "PATCH /crm/views/{view_id}": "a saved view edit (own)",
     "DELETE /crm/views/{view_id}": "a saved view delete (own); Undo brings it back",
@@ -137,6 +140,7 @@ LOGGED: dict[str, str] = {
 #: and the R8 part below proves it: a registry hides the call from the scan.
 HISTORY: dict[str, str] = {
     "POST /crm/change-history/{change_id}/undo": "the Undo of one change",
+    "POST /crm/merges/{change_id}/undo": "the Undo of one merge, through the Undo of one change",
     "POST /crm/imports/{import_id}/undo": "the Undo of one import, through the one above",
     # CRX 6c (task 6130): the job of the import ends a bulk edit, and ``imports._finish``
     # logs the one row. `test_crm_bulk_edit_r8.py` proves it.
@@ -188,9 +192,13 @@ PENDING: dict[str, str] = {
 OUT: dict[str, str] = {
     "POST /crm/bulk": "counts what a bulk edit would do; it changes no record",
     "DELETE /crm/bulk/{run_id}": "the delete of that draft",
+    "POST /crm/tags": "a new tag name; it is on no record yet",
+    "POST /crm/tags/on/{entity}/{record_id}": "a tag on one record: data, not a set-up value",
+    "DELETE /crm/tags/on/{entity}/{record_id}/{tag_id}": "a tag off one record: data",
     "POST /crm/imports": "reads a file into a draft; it makes no record and changes no set-up value",
     "PATCH /crm/imports/{import_id}": "an edit of that draft",
     "DELETE /crm/imports/{import_id}": "the delete of that draft",
+    "PUT /crm/lead-points": "the admin points of a lead: one row of org_settings, no record (CRX 10c)",
     "POST /crm/recycle/{entry_id}/restore": "a deleted record that comes back (CRX 6d)",
     "DELETE /crm/recycle/{entry_id}": "the erase of one deleted record: one-way (CRX 6d)",
     "PUT /crm/views/{view_id}/pin": "the member's own CRM Home; it changes no view (CRX 5e)",

@@ -314,17 +314,22 @@ _READERS = {
     "CRM_BULK_EDIT_ORGS": ("gateway.routes.crm.flags", "bulk_edit_allowed"),
     "CRM_COHORTS_ORGS": ("gateway.routes.crm.flags", "cohorts_allowed"),
     "CRM_CORE_FILTER_WORDS_ORGS": ("gateway.routes.crm.flags", "core_filter_words_allowed"),
+    "CRM_EXPLORE_ORGS": ("gateway.routes.crm.flags", "explore_allowed"),
     "CRM_FORMS_ORGS": ("gateway.routes.crm.flags", "forms_allowed"),
     "CRM_FUNNEL_ORGS": ("gateway.routes.crm.flags", "funnel_allowed"),
     "CRM_IMPORT_ORGS": ("gateway.routes.crm.flags", "import_allowed"),
     "CRM_JOURNEY_LOG_ORGS": ("gateway.routes.crm.flags", "journey_log_allowed"),
     "CRM_JOURNEY_STRIP_ORGS": ("gateway.routes.crm.flags", "journey_strip_allowed"),
+    "CRM_LEAD_POINTS_ORGS": ("gateway.routes.crm.flags", "lead_points_allowed"),
+    "CRM_MEETINGS_ORGS": ("gateway.routes.crm.flags", "meetings_allowed"),
+    "CRM_MERGE_ORGS": ("gateway.routes.crm.flags", "merge_allowed"),
     "CRM_MIRROR_JOURNEY_ORGS": ("gateway.routes.crm.flags", "mirror_journey_allowed"),
     "CRM_MODULES_ORGS": ("gateway.routes.crm.flags", "modules_allowed"),
     "CRM_PRODUCTS_ORGS": ("gateway.routes.crm.flags", "products_allowed"),
     "CRM_RECYCLE_BIN_ORGS": ("gateway.routes.crm.flags", "recycle_bin_allowed"),
     "CRM_STAGE_RULES_ORGS": ("gateway.routes.crm.flags", "stage_rules_allowed"),
     "CRM_STAGE_TIME_ORGS": ("gateway.routes.crm.flags", "stage_time_allowed"),
+    "CRM_TAGS_ORGS": ("gateway.routes.crm.flags", "tags_allowed"),
     "CRM_TASK_LINKS_ORGS": ("gateway.routes.crm.flags", "task_links_allowed"),
     "CRM_TAX_ID_TERM_ORGS": ("gateway.routes.crm.flags", "tax_id_term_allowed"),
     "CRM_TOUCH_ORGS": ("gateway.routes.crm.flags", "touch_allowed"),
@@ -387,7 +392,7 @@ _READERS = {
 
 
 #: A flag → the flag that its reader needs too.
-_NEEDS = {"CRM_COHORTS_ORGS": "CRM_FUNNEL_ORGS"}
+_NEEDS = {"CRM_COHORTS_ORGS": "CRM_FUNNEL_ORGS", "CRM_MERGE_ORGS": "CRM_RECYCLE_BIN_ORGS"}
 
 
 @pytest.mark.parametrize("flag", sorted(_READERS))

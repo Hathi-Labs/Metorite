@@ -68,13 +68,13 @@ import {
   type FieldDef,
   type FieldGroup,
 } from "../lib/fields";
-import { useFieldLayout } from "../lib/useCrmMode";
+import { useFieldLayout, useLeadPointsFlag } from "../lib/useCrmMode";
 import FieldValue from "./FieldValue";
 import { stageAccent } from "../lib/board";
 import type { CrmMode } from "../lib/connect";
 import { useCrmModeValue } from "../lib/modeContext";
-import { COLUMNS, shownColumns } from "../lib/columns";
-import { SORTS } from "../lib/filters";
+import { COLUMNS, shownColumns, type CrmColumn } from "../lib/columns";
+import { POINTS_SORT, SORTS } from "../lib/filters";
 import { money, shortDate } from "../lib/format";
 import {
   LIST_OVERLAY,
@@ -183,6 +183,12 @@ const RENDERERS: Record<string, (row: Row, ctx: CellContext) => React.ReactNode>
   email: (r) => contactLink("email", r.email),
   phone: (r) => contactLink("phone", r.phone),
   last_activity_at: (r) => relativeTime(r.last_activity_at as string | null) || "—",
+  // CRX 10c: the reason of the points. A lead with no fact has no points, and
+  // no number is drawn for it (a dash, not 0).
+  lead_points: (r) => {
+    const points = r.lead_points as { total: number; reason: string } | null | undefined;
+    return points ? `${points.reason} · ${points.total}` : "—";
+  },
   converted_deal_id: (r) =>
     r.converted_deal_id ? (
       <span className="rounded-full bg-success/10 px-2 py-0.5 text-[10px] text-success">
@@ -203,6 +209,10 @@ function cellTitle(key: string, row: Row, node: React.ReactNode): string | undef
   if (typeof node === "string") return node && node !== "—" ? node : undefined;
   if ((key === "email" || key === "phone") && row[key]) return String(row[key]);
   if (key === "status_name" && row.status_name) return String(row.status_name);
+  if (key === "lead_points") {
+    const points = row.lead_points as { parts: { label: string; points: number }[] } | null | undefined;
+    return points?.parts.map((part) => `${part.label} ${part.points}`).join(", ");
+  }
   return undefined;
 }
 
@@ -226,6 +236,19 @@ const ROW_CURSOR = "bg-secondary/60";
 /** The bar at the start of the cursor row. It takes no space and no click. */
 function CursorBar() {
   return <span aria-hidden="true" className="pointer-events-none absolute inset-y-0 left-0 w-0.5 bg-ring" />;
+}
+
+/** The column of the points of a lead (CRX 10c). Its header sorts by `best_first`. */
+const POINTS_COLUMN: CrmColumn = { key: "lead_points", label: "Best first", sort: POINTS_SORT };
+
+/**
+ * The columns with the points column after the stage (CRX 10c). It sits near the front, so the
+ * reason shows in the first two details of a phone card, and not behind a scroll on a laptop.
+ */
+export function withPointsColumn(columns: CrmColumn[]): CrmColumn[] {
+  const at = columns.findIndex((column) => column.key === "status_name");
+  const place = at < 0 ? Math.min(1, columns.length) : at + 1;
+  return [...columns.slice(0, place), POINTS_COLUMN, ...columns.slice(place)];
 }
 
 export default function RecordList({
@@ -256,7 +279,10 @@ export default function RecordList({
   onClearFilters,
   onNew,
   pick,
+  rankedCap = null,
 }: {
+  /** CRX 10c: "Best first" ranked the newest this many leads. Absent: it ranked all. */
+  rankedCap?: number | null;
   /** The ticks of the rows, for the bulk edit (CRX 6c). Absent: no checkbox. */
   pick?: RowPick;
   /** The collection, or a generic module (`module:Products`, CRM-Q6b). */
@@ -336,7 +362,10 @@ export default function RecordList({
   const studio = layout?.studio === true ? layout : null;
   const defs = studio ? studio.fields : fieldDefs;
   // CRM-Q17a-2 item 1: a standard column that no record fills is not drawn.
-  const columns = shownColumns(columnsProp ?? COLUMNS[entity as EntitySlug], layout?.empty_columns);
+  // CRX 10c: with the points on, the Leads list gets a "Best first" column, and its header sorts.
+  const pointsOn = useLeadPointsFlag() && entity === "leads";
+  const shown = shownColumns(columnsProp ?? COLUMNS[entity as EntitySlug], layout?.empty_columns);
+  const columns = pointsOn ? withPointsColumn(shown) : shown;
   // CRM-Q17a-2 item 2: with no saved choice, the fields with the highest fill.
   const chosen = effectiveColumns(saved, defs);
   const available = pickable(defs);
@@ -355,6 +384,7 @@ export default function RecordList({
     onColumnsChange?.(keys);
   }
   const sortable = new Set(sortKeys ?? SORTS[entity as EntitySlug].map((s) => s.key));
+  if (pointsOn) sortable.add(POINTS_SORT);
 
   // CRM-X9: the row cursor. It follows the rows on screen: a filter, a sort,
   // a page or an empty list drops a cursor whose row left (`keepCursor`).
@@ -634,6 +664,9 @@ export default function RecordList({
       </div>
       <footer className="shrink-0 border-t border-border px-4 py-2 text-[10px] text-muted-foreground">
         {loading ? "Loading…" : `${rows.length} of ${total}`}
+        {!loading && rankedCap && sort === POINTS_SORT
+          ? ` · Best first ranks the newest ${rankedCap.toLocaleString("en-US")} leads`
+          : ""}
       </footer>
     </div>
   );

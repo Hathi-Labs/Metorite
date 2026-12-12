@@ -49,6 +49,11 @@
   "csp": "default-src 'none'; style-src 'nonce-N'; base-uri 'none'; form-action 'none'; script-src 'nonce-N'; connect-src 'self'; frame-ancestors *",
   "sha256": "bbfd519717ae8390ce7f97a6f030116d0b651b5483f79adf73930c9100727745"
  },
+ "look-picture": {
+  "bytes": 10264,
+  "csp": "default-src 'none'; style-src 'nonce-N'; base-uri 'none'; form-action 'none'; script-src 'nonce-N'; connect-src 'self'; frame-ancestors *",
+  "sha256": "1b779cf8fcf721ed370d483df54b7dee1a5e09c1fce107706105a43bbe2166bd"
+ },
  "look-quiet": {
   "bytes": 10309,
   "csp": "default-src 'none'; style-src 'nonce-N'; base-uri 'none'; form-action 'none'; script-src 'nonce-N'; connect-src 'self'; frame-ancestors *",

@@ -1223,6 +1223,8 @@ export const FEED_KIND_LABELS: Readonly<Record<string, string>> = {
   followup_offer: "Follow-up drafts",
   crm_followup_due: "Follow-up due",
   deal_quiet: "Quiet deal",
+  // CRM-M7 item 3: "N deals wait too long", one row for Needs you.
+  deals_waiting: "Deals waiting",
   deal_close_passed: "Close date passed",
   colleague_out: "Colleague away",
   agent_asks: "Waiting for your answer",

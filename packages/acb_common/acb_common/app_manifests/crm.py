@@ -224,12 +224,31 @@ _BULK = (
     "CRX 6c: a CRM admin ticks the rows of a list and changes one field of all of them. One "
     "run changes up to 10,000 records, so the chat has no tool for it, and no door reaches it."
 )
+#: CRX 6e (task 6132): the tags of the records, behind CRM_TAGS_ORGS.
+_TAGS = (
+    "CRX 6e: a member tags a record on its page, and an admin renames a tag on the Settings "
+    "screen. The chat filters a list and a total by a tag, with the custom filter `~tag` of "
+    "the field list, and it writes none. No door reaches this route."
+)
+#: CRX 10c (task 6190): the points of a lead, behind CRM_LEAD_POINTS_ORGS. The list of the
+#: chat reads the same sort through the Leads list, so these two routes are the screen's.
+_LEAD_POINTS = (
+    "CRX 10c: a CRM admin reads and sets the points of a lead on the screen. The act is of "
+    "one person, so the chat has no tool for it, and no door reaches this route."
+)
 #: CRX 6d (task 6114): the Recycle bin, behind CRM_RECYCLE_BIN_ORGS. The chat deletes a
 #: record on a card. A person puts one back, or removes it for good, on the screen.
 _RECYCLE = (
     "CRX 6d: a CRM admin lists the deleted records, puts one back, or removes it for good in "
     "CRM settings. Each act is of one person on the screen, so the chat has no tool for it, "
     "and no door reaches this route."
+)
+#: CRX 6b (task 6131): duplicates and merge, behind CRM_MERGE_ORGS. An admin reads the
+#: two records side by side first, so it is an act on the screen.
+_MERGE = (
+    "CRX 6b: a CRM admin compares two records in CRM settings and merges them. A merge moves "
+    "each row of one record to the other, so the chat has no tool for it in this slice, and "
+    "no door reaches this route."
 )
 CRM = App(
     id="crm",
@@ -477,6 +496,14 @@ CRM = App(
         Route("POST", "/crm/bulk/{run_id}/start", "", "X", reason=_BULK),
         Route("POST", "/crm/bulk/{run_id}/stop", "", "X", reason=_BULK),
         Route("POST", "/crm/bulk/{run_id}/undo", "", "X", reason=_BULK),
+        # ── tags.py (CRX 6e, dark behind CRM_TAGS_ORGS) ──
+        Route("GET", "/crm/tags", "", "X", reason=_TAGS),
+        Route("POST", "/crm/tags", "", "X", reason=_TAGS),
+        Route("PATCH", "/crm/tags/{tag_id}", "", "X", reason=_TAGS),
+        Route("DELETE", "/crm/tags/{tag_id}", "", "X", reason=_TAGS),
+        Route("GET", "/crm/tags/on/{entity}/{record_id}", "", "X", reason=_TAGS),
+        Route("POST", "/crm/tags/on/{entity}/{record_id}", "", "X", reason=_TAGS),
+        Route("DELETE", "/crm/tags/on/{entity}/{record_id}/{tag_id}", "", "X", reason=_TAGS),
         # ── imports.py (CRX 6a, dark behind CRM_IMPORT_ORGS) ──
         Route("POST", "/crm/imports", "", "X", reason=_IMPORTS),
         Route("GET", "/crm/imports", "", "X", reason=_IMPORTS),
@@ -487,10 +514,18 @@ CRM = App(
         Route("POST", "/crm/imports/{import_id}/stop", "", "X", reason=_IMPORTS),
         Route("POST", "/crm/imports/{import_id}/undo", "", "X", reason=_IMPORTS),
         Route("GET", "/crm/imports/{import_id}/report.csv", "", "X", reason=_IMPORTS),
+        # ── lead_points.py (CRX 10c, dark behind CRM_LEAD_POINTS_ORGS) ──
+        Route("GET", "/crm/lead-points", "", "X", reason=_LEAD_POINTS),
+        Route("PUT", "/crm/lead-points", "", "X", reason=_LEAD_POINTS),
         # ── recycle.py (CRX 6d, dark behind CRM_RECYCLE_BIN_ORGS) ──
         Route("GET", "/crm/recycle", "", "X", reason=_RECYCLE),
         Route("POST", "/crm/recycle/{entry_id}/restore", "", "X", reason=_RECYCLE),
         Route("DELETE", "/crm/recycle/{entry_id}", "", "X", reason=_RECYCLE),
+        # ── merge.py (CRX 6b, dark behind CRM_MERGE_ORGS) ──
+        Route("GET", "/crm/duplicates/{entity}", "", "X", reason=_MERGE),
+        Route("GET", "/crm/duplicates/{entity}/compare", "", "X", reason=_MERGE),
+        Route("POST", "/crm/{entity}/{record_id}/merge", "", "X", reason=_MERGE),
+        Route("POST", "/crm/merges/{change_id}/undo", "", "X", reason=_MERGE),
         # ── own_modules.py (CRX-1a, dark behind CRM_MODULES_ORGS) ──
         # CRX-1b (task 2734): the create and the add have a chat tool, on one card.
         Route("POST", "/crm/modules", "crm_create_module", "B", off_door=_DOOR_WRITE),

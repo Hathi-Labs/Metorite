@@ -174,6 +174,8 @@ type CrmState = {
   related: RelatedLists;
   rows: Rows;
   total: number;
+  /** CRX 10c: the cap of "Best first", when it bit. */
+  rankedCap: number | null;
   /** The last page of the list on screen (CRM-X1). `loadList` sets it to 1. */
   page: number;
   /** True while "Load more" reads the next page. The rows stay on screen. */
@@ -439,6 +441,7 @@ export const useCrmStore = create<CrmState>((set, get) => ({
   related: NO_RELATED,
   rows: [],
   total: 0,
+  rankedCap: null,
   page: 1,
   loadingMore: false,
   moreLane: null,
@@ -704,6 +707,7 @@ export const useCrmStore = create<CrmState>((set, get) => ({
       set({
         rows: page.rows,
         total: page.total,
+        rankedCap: page.ranked_cap ?? null,
         // The next "Load more" asks for the page after these rows.
         page: Math.max(1, Math.floor(size / LIST_PAGE_SIZE)),
         hasMore: page.rows.length >= size,

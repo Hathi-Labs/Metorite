@@ -95,6 +95,7 @@ import FieldRow from "./FieldRow";
 import { MOVE_NOTE } from "./FormModuleDialog";
 import FormPreview from "./FormPreview";
 import LandingCard from "./LandingCard";
+import PageLink from "./PageLink";
 import LookCard from "./LookCard";
 import PartSettings, { pickTitle, QuestionList, QUESTIONS_NOTE } from "./PartSettings";
 import { ThankYouMailSection } from "./ThankYouMailCard";
@@ -695,6 +696,16 @@ export default function FormEditor({
       design={model.design ?? {}}
       formName={model.name}
       onChange={(patch) => setModel((m) => patchModel(m, { design: { ...m.design, ...patch } }))}
+      kit={kit}
+      landing={landingOn && !!model.landing}
+      onPicture={(id, was) => {
+        // A save, another picture or another tab can come while the file goes up.
+        const now = latest.current.design ?? {};
+        if (here.current && (now.picture ?? "") === was && now.look === "picture") set({ design: { ...now, picture: id } });
+        else sayLate(LATE_PICTURE);
+      }}
+      onSay={sayLate}
+      pageLink={kit && saved?.status === "live" ? <PageLink formId={saved.id} token={saved.token} /> : null}
     >
       <IssueLines issues={bySection("look")} />
     </LookCard>
