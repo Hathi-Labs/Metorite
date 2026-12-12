@@ -176,6 +176,7 @@ import { canRetry, retryPlan } from "@/lib/chatRetry";
 import { CHAT_SYNC_REFUSAL_ID, mergeCappedText } from "@/lib/chatTurnFailure";
 import { createHistoryHold, drainAssumesRun, type HistoryHold } from "@/lib/historyHold";
 import { EDIT_LOADING, editableLastUserId, submitEdit, withoutSuperseded, type EditOutcome } from "@/lib/chatEdit";
+import { cancelSourceOf } from "@/lib/chatStop";
 import { describeToolStep } from "@/lib/toolSteps";
 import { RoomHeader } from "@/components/room/RoomHeader";
 import { ShareSheet } from "@/components/room/ShareSheet";
@@ -1161,6 +1162,8 @@ export default function AgentChat({
   const [bannerDismissed, setBannerDismissed] = useState(false);
   const [statuses, setStatuses] = useState<IntegrationStatus[]>(externalStatuses ?? []);
   const [viewerEntry, setViewerEntry] = useState<FileEntry | null>(null);
+  // The pictures of the message that opened the viewer: Back and Next move between them.
+  const [viewerPictures, setViewerPictures] = useState<readonly FileEntry[] | undefined>(undefined);
 
   // ── Context-window tracking + auto-compaction ─────────────────────────────
   // Recompute when the count changes (new message added), when the total settled
@@ -2488,10 +2491,12 @@ export default function AgentChat({
   }, [att.items]);
 
   /** Stop: it halts the run. There is no "stop and send". */
-  const handleStop = useCallback(() => {
+  // Task 6228: the cancel names what asked for it, for the server's log. A
+  // click passes its event, which is no source, so it reads as the button.
+  const handleStop = useCallback((source?: unknown) => {
     // One cancel at a time: Esc during "Stopping" does not send a second.
     if (stopping) return;
-    void stopGeneration();
+    void stopGeneration(cancelSourceOf(source) ?? "stop_button");
   }, [stopGeneration, stopping]);
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -2613,7 +2618,7 @@ export default function AgentChat({
     // usual meaning and the words stay (owner, 2026-10-12).
     if (e.key === "Escape" && primaryAction({ runActive: isRunActive && !loadingHistory, hasText: !!input.trim() || hasReadyFiles }) === "stop") {
       e.preventDefault();
-      handleStop();
+      handleStop("esc");
     }
   };
 
@@ -2693,7 +2698,11 @@ export default function AgentChat({
   // Stable callbacks for MessageBubble so React.memo can skip re-rendering
   // unchanged messages (per-message closures used to defeat the memoization —
   // every message re-ran ReactMarkdown on every streamed token).
-  const handleFileOpen = useCallback((entry: FileEntry) => setViewerEntry(entry), []);
+  const handleFileOpen = useCallback((entry: FileEntry, pictures?: readonly FileEntry[]) => {
+    setViewerEntry(entry);
+    // A tap on Back or Next calls this with no list, so the list stays.
+    if (pictures) setViewerPictures(pictures);
+  }, []);
   // An edit REPLACES the last user message (owner, 2026-10-09). It stops a
   // run in flight and waits for the stop, then starts one new run that takes
   // the old message's place. It never appends and never steers, so the thread
@@ -2711,7 +2720,7 @@ export default function AgentChat({
         threadId: sessionId,
         getMessages: () => messagesRef.current,
         isRunning: () => runActiveRef.current,
-        stop: stopGeneration,
+        stop: () => stopGeneration("edit"),
         send: (text, opts) => new Promise<EditOutcome>((resolve) => {
           void sendMessage(text, { ...opts, onEditOutcome: resolve });
         }),
@@ -4264,7 +4273,8 @@ export default function AgentChat({
       {/* Artifact viewer modal */}
       {viewerEntry && (
         <ArtifactViewerModal origin="workspace" sessionId={sessionId} entry={viewerEntry}
-          onClose={() => setViewerEntry(null)} onDelete={() => setViewerEntry(null)} />
+          pictures={viewerPictures} onNavigate={(e) => setViewerEntry(e)}
+          onClose={() => { setViewerEntry(null); setViewerPictures(undefined); }} onDelete={() => setViewerEntry(null)} />
       )}
 
       {/* CF-8: the Share sheet, raised from the phone's "…" control. The

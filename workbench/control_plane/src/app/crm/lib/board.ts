@@ -662,6 +662,31 @@ export const REQUIREABLE_FIELD_LABELS: Record<RequireableField, string> = {
 };
 
 /**
+ * The lead columns a lead status may demand (CRX 9d, task 6150). Mirrors
+ * `routes/crm/core.py::LEAD_STAGE_REQUIREABLE_FIELDS`, and the same fence
+ * (`tests/unit/test_crm_stage_discipline_parity.py`) holds both lists. Only
+ * an org on `CRM_STAGE_RULES_ORGS` stores one.
+ */
+export const LEAD_REQUIREABLE_FIELDS = [
+  "email",
+  "phone",
+  "organization_name",
+  "lead_source",
+  "owner_email",
+] as const;
+
+export type LeadRequireableField = (typeof LEAD_REQUIREABLE_FIELDS)[number];
+
+/** What each lead field is called where a human reads it. */
+export const LEAD_REQUIREABLE_FIELD_LABELS: Record<LeadRequireableField, string> = {
+  email: "Email",
+  phone: "Phone",
+  organization_name: "Company",
+  lead_source: "Lead source",
+  owner_email: "Owner",
+};
+
+/**
  * Is this value absent for the purposes of an entry requirement?
  *
  * Mirrors `pipeline.py::_is_blank`, including the part that matters: `0` is a

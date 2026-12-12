@@ -614,6 +614,8 @@ async def test_the_response_says_what_happened_table_by_table(
         "agent_run_strands": 0,
         # FORGE-3: the fake holds no start order of hers. They stay.
         "agent_run_starts": 0,
+        # FORGE-W8: the fake holds no seen mark of hers. They stay.
+        "agent_run_seen": 0,
         # WS-39 SP-1: the fake holds no cycle capacity row of hers. It stays.
         "cycle_capacity": 0,
         # WS-PKG PKG-4: the org install and the group install she made.
@@ -624,6 +626,8 @@ async def test_the_response_says_what_happened_table_by_table(
         "studio_shared_views": 1,
         # WS-STU J2d: her one skill that the org shares stays with the org.
         "studio_shared_skills": 1,
+        # CRX 9c: the fake holds no target of hers. A target stays with the plan.
+        "crm_member_targets": 0,
     }
 
 

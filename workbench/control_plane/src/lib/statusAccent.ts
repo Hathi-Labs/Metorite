@@ -554,6 +554,8 @@ export const AGENT_STATES: Record<string, AgentStateVisual> = {
   // AMR-4: a session whose last run completed, drawn by the Agents view only.
   // ⚠️ The key is not a state of the server. A `completed` run keeps the gray
   // chip on every surface outside `AGENT_LENSES_ORGS`.
+  // FORGE-W8: the Ready chip of a card (`AgentReady.tsx`) uses this look too.
+  // Ready is a finished run, so it needs no new colour.
   [AGENT_DONE_KEY]: { hue: "green", icon: "CircleCheck" },
 };
 

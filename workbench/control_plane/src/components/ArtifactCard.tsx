@@ -51,7 +51,12 @@ interface ArtifactCardProps {
   artifact: ArtifactMeta;
   sessionId: string;
   /** Called when the user clicks "open" to view in the full modal. */
-  onOpen?: (entry: import("./ArtifactSidebar").FileEntry) => void;
+  onOpen?: (
+    entry: import("./ArtifactSidebar").FileEntry,
+    pictures?: readonly import("./ArtifactSidebar").FileEntry[],
+  ) => void;
+  /** The pictures of the same message, in order. The viewer moves between them. */
+  pictures?: readonly import("./ArtifactSidebar").FileEntry[];
   /** Called to open the file in the side-panel editor (documents: md/html). */
   onOpenInSidePanel?: (entry: import("./ArtifactSidebar").FileEntry) => void;
 }
@@ -105,6 +110,22 @@ function isImage(artifact: ArtifactMeta): boolean {
   return false;
 }
 
+/** True for a card that shows a picture. The chat viewer pages through these. */
+export function isPictureArtifact(artifact: ArtifactMeta): boolean {
+  return isImage(artifact);
+}
+
+/** The viewer's file entry of a card. */
+export function artifactEntry(artifact: ArtifactMeta): import("./ArtifactSidebar").FileEntry {
+  return {
+    path: artifact.path,
+    name: artifact.name,
+    size: artifact.size ?? 0,
+    modified_at: new Date().toISOString(),
+    mime_type: artifact.mimeType ?? "application/octet-stream",
+  };
+}
+
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
@@ -141,6 +162,7 @@ export default function ArtifactCard({
   sessionId,
   onOpen,
   onOpenInSidePanel,
+  pictures,
 }: ArtifactCardProps) {
   const fileUrl = workspaceFileUrl(sessionId, artifact.path);
   // The Download button names `download`, so the proxy sends the raw bytes
@@ -168,16 +190,10 @@ export default function ArtifactCard({
   const [imgError, setImgError] = useState(false);
 
   // Build a FileEntry-compatible object for the ArtifactViewerModal
-  const buildFileEntry = useCallback((): import("./ArtifactSidebar").FileEntry => ({
-    path: artifact.path,
-    name: artifact.name,
-    size: artifact.size ?? 0,
-    modified_at: new Date().toISOString(),
-    mime_type: artifact.mimeType ?? "application/octet-stream",
-  }), [artifact]);
+  const buildFileEntry = useCallback(() => artifactEntry(artifact), [artifact]);
 
   const handleOpen = () => {
-    onOpen?.(buildFileEntry());
+    onOpen?.(buildFileEntry(), pictures);
   };
 
   const handleOpenPanel = () => {
@@ -203,30 +219,41 @@ export default function ArtifactCard({
   if (image && !imgError) {
     return (
       <div className="mt-3 rounded-lg overflow-hidden border border-border bg-card/40 group/card">
-        {/* Image */}
+        {/* Image. A click or a tap opens the viewer, where the picture zooms (task 6230). */}
         <div className="relative">
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img
-            src={fileUrl}
-            alt={artifact.name}
-            className="w-full max-h-80 object-contain bg-background/50"
-            loading="lazy"
-            onError={() => setImgError(true)}
-          />
-          {/* Hover overlay with actions */}
-          <div className="absolute inset-0 bg-black/0 group-hover/card:bg-black/40 transition-colors flex items-center justify-center gap-2 opacity-0 group-hover/card:opacity-100">
-            <button
+          <button
+            type="button"
+            onClick={handleOpen}
+            className="block w-full cursor-zoom-in focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            aria-label={`Open ${artifact.name} full size`}
+            title="Open full size"
+            data-chat-picture-open
+          >
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={fileUrl}
+              alt={artifact.name}
+              className="w-full max-h-80 object-contain bg-background/50"
+              loading="lazy"
+              onError={() => setImgError(true)}
+            />
+          </button>
+          {/* The actions show on hover and on focus, and always on a screen that cannot hover. */}
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-center justify-end gap-2 p-2 opacity-0 transition-opacity group-hover/card:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100">
+            <Button
+              variant="secondary"
+              size="sm"
+              icon="Maximize2"
               onClick={handleOpen}
-              className="rounded-lg bg-secondary/90 px-3 py-1.5 text-xs text-foreground hover:bg-secondary transition-colors flex items-center gap-1.5"
+              className="pointer-events-auto"
               title="Open full size"
             >
-              <Icon name="Maximize2" size={13} />
               Open
-            </button>
+            </Button>
             <a
               href={fileUrl}
               download={artifact.name}
-              className="rounded-lg bg-secondary/90 px-3 py-1.5 text-xs text-foreground hover:bg-secondary transition-colors flex items-center gap-1.5"
+              className="pointer-events-auto rounded-lg bg-secondary/90 px-3 py-1.5 text-xs text-foreground hover:bg-secondary transition-colors flex items-center gap-1.5"
             >
               <Icon name="Download" size={13} />
               Download

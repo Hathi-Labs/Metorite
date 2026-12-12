@@ -21,10 +21,11 @@ const MAX_REFUSAL_BYTES = 4096;
 /**
  * kind: `signin` (401), `revoked` (401 with the body `{"error":"revoked"}`, on
  * the sync only), `refused` (403), `busy` (429, or a wait that the server
- * names), `redirect`, `down` (no network, 5xx, or an answer we cannot read).
+ * names), `redirect`, `notyet` (404 on the map: the read is dark), `down` (no
+ * network, 5xx, or an answer we cannot read).
  */
 export class MetoriteError extends Error {
-  /** @param {'signin'|'revoked'|'refused'|'busy'|'redirect'|'down'} kind @param {number} [retryAfterS] */
+  /** @param {'signin'|'revoked'|'refused'|'busy'|'redirect'|'notyet'|'down'} kind @param {number} [retryAfterS] */
   constructor(kind, retryAfterS) {
     super({
       signin: 'Metorite did not accept this machine. Sign in again. Run: foreman connect',
@@ -32,6 +33,7 @@ export class MetoriteError extends Error {
       refused: 'Metorite refused this machine. Check its token in Metorite, under Integrations, AI agents.',
       busy: 'Metorite asked this machine to wait. Foreman tries again later.',
       redirect: 'Metorite answered with another address. Foreman did not follow it.',
+      notyet: 'Metorite does not show other machines yet.',
       down: 'Metorite does not answer. Foreman tries again by itself.',
     }[kind]);
     this.kind = kind;
@@ -67,15 +69,16 @@ function message(text) {
 }
 
 /**
- * The one network call of the program: a POST to a fixed route of Metorite,
- * with no redirect and with a time limit. The token goes only into the header.
- * @param {'mcp'|'sync'} route @param {string} token @param {Record<string,string>} headers @param {string} body
+ * The one network call of the program: a POST to a fixed route of Metorite
+ * (a GET for the one read, `map`), with no redirect and with a time limit.
+ * The token goes only into the header.
+ * @param {'mcp'|'sync'|'map'} route @param {string} token @param {Record<string,string>} headers @param {string} [body]
  * @returns {Promise<Response>}
  */
 async function send(route, token, headers, body) {
   try {
     headers = { ...headers, Authorization: `Bearer ${token}` };
-    return await fetch(metoriteUrl(route), { method: 'POST', redirect: 'manual', headers, body, signal: AbortSignal.timeout(TIMEOUT_MS) });
+    return await fetch(metoriteUrl(route), { method: route === 'map' ? 'GET' : 'POST', redirect: 'manual', headers, body, signal: AbortSignal.timeout(TIMEOUT_MS) });
   } catch {
     throw new MetoriteError('down');
   }
@@ -86,7 +89,7 @@ async function send(route, token, headers, body) {
  * is `revoked` only when its whole body is `{"error":"revoked"}`, the body of
  * `REVOKED` in apps/services/agent_edge/agent_edge/connector_link.py:85. Any
  * other 401 is `signin`. No body text reaches a message.
- * @param {Response} res @param {'mcp'|'sync'} route
+ * @param {Response} res @param {'mcp'|'sync'|'map'} route
  */
 async function refuseStatus(res, route) {
   const s = res.status;
@@ -94,6 +97,7 @@ async function refuseStatus(res, route) {
   if (s === 401 && route === 'sync' && (await isRevoked(res))) throw new MetoriteError('revoked');
   await res.body?.cancel().catch(() => {});
   if (res.type === 'opaqueredirect' || (s >= 300 && s < 400)) throw new MetoriteError('redirect');
+  if (s === 404 && route === 'map') throw new MetoriteError('notyet');
   if (s === 401) throw new MetoriteError('signin');
   if (s === 403) throw new MetoriteError('refused');
   if (s === 429) throw new MetoriteError('busy', seconds(res.headers.get('retry-after')));
@@ -133,6 +137,28 @@ export function createSyncer(token) {
       try { answer = JSON.parse(await bodyText(res)); } catch { throw new MetoriteError('down'); }
       if (!answer || typeof answer !== 'object' || Array.isArray(answer)) throw new MetoriteError('down');
       return answer;
+    },
+  };
+}
+
+/**
+ * The reader of the Machines view (FORGE-W12) for one token: ONE `GET /foreman/map`.
+ * The answer is `{map, machines}`. The caller reads each key as untrusted text and
+ * ignores a key that it does not know. A 404 is the error `notyet` (the read is dark).
+ * @param {string} token
+ */
+export function createMapReader(token) {
+  if (!TOKEN_RE.test(token)) throw new MetoriteError('signin');
+  return {
+    /** @returns {Promise<{map:any,machines:any}>} */
+    async read() {
+      const res = await send('map', token, { Accept: 'application/json' });
+      await refuseStatus(res, 'map');
+      let answer;
+      try { answer = JSON.parse(await bodyText(res)); } catch { throw new MetoriteError('down'); }
+      if (!answer || typeof answer !== 'object' || Array.isArray(answer)) throw new MetoriteError('down');
+      const obj = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : null);
+      return { map: obj(answer.map), machines: obj(answer.machines) };
     },
   };
 }

@@ -199,6 +199,20 @@ describe("the launch allowlist (LS-1)", () => {
     expect(featureForPath("/team-chats/3f2a9c1e-0000-4000-8000-000000000000")).toBe("chat");
   });
 
+  it("keeps the Company map a preview pane of the feature crm, out of the nav (MAP-2, D145)", () => {
+    const pane = panesWithSection().find(([, p]) => p.href === "/company-map")!;
+    expect(pane[0]).toBe("apps");
+    expect(pane[1].launch).toBe("preview");
+    expect(pane[1].team).toBe("across");
+    expect(pane[1].feature).toBe("crm");
+    expect(featureForPath("/company-map")).toBe("crm");
+    // A member with the CRM does not see it while the preview flag is off.
+    const hrefs = visibleSections(["crm"], true, false).flatMap((s) => s.items.map((p) => p.href));
+    expect(hrefs).toContain("/crm");
+    expect(hrefs).not.toContain("/company-map");
+    expect(LIVE_PANES.map((p) => p.href)).not.toContain("/company-map");
+  });
+
   it("has no Centers section — D49 withdrew the surface", () => {
     for (const s of NAV_SECTIONS) {
       expect(s.id).not.toBe("centers");

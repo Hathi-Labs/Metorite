@@ -31,6 +31,7 @@ export type NeedsKind =
   | "connection_ask"
   | "connection_broken"
   | "connection_attention"
+  | "server_down"
   | "due_today"
   | "notification"
   | "form_record"
@@ -277,6 +278,11 @@ export const KIND_ORDER: readonly NeedsKind[] = [
   // computer that needs a new code. The bell drops an unknown kind while the badge counts it, so this
   // line ships with the server kind, before CONNECT_GUIDE_ORGS goes on for a real org.
   "connection_attention",
+  // CSY-12 (`needs.py` `KIND_ORDER`): an MCP server that stopped answering the chat, for the admin who
+  // connected it. It comes after `connection_attention`. The bell drops an unknown kind while the badge
+  // counts it, so this line ships in the same change as the server kind. Its source `mcp_health` stays
+  // out of `NEEDS_SOURCE_APP`, for the reason of `studio_connections` above.
+  "server_down",
   "due_today",
   "notification",
   // CRM-FORMS S8 (`needs.py` `KIND_ORDER`): a lead, contact or deal that holds an open form task of

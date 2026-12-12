@@ -220,11 +220,11 @@ async def web_search(query: str, max_results: int = 5, source: str = "web") -> s
             )
 
     def _sync_search() -> list[dict]:
-        # backend="auto" rotates across ddgs' engines (duckduckgo, bing,
-        # brave, google, …) so one engine blocking the server's egress IP
-        # doesn't take the tool down.
-        with DDGS() as ddgs:
-            return list(ddgs.text(query, max_results=max_results, backend="auto"))
+        # The one shared helper (web_search_providers rule 7): pass one is
+        # backend="auto", pass two a fixed engine list, ad redirects dropped.
+        from acb_skills.web_search_providers import ddgs_text
+
+        return ddgs_text(DDGS, query, max_results)
 
     ddgs_error: str | None = None
     results: list[dict] = []

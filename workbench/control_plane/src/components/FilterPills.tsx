@@ -41,6 +41,11 @@ export interface FilterPillsProps {
   activeId: string;
   onChange: (id: string) => void;
   className?: string;
+  /**
+   * The name that a screen reader gives the strip. "Filters" unless the pills
+   * do something else, such as "Sort by" (ORG-USAGE-1 fix round 2).
+   */
+  label?: string;
 }
 
 export default function FilterPills({
@@ -48,12 +53,13 @@ export default function FilterPills({
   activeId,
   onChange,
   className = "",
+  label = "Filters",
 }: FilterPillsProps) {
   return (
     <div
       className={`flex items-center px-3 sm:px-4 py-2 border-b border-border shrink-0 ${className}`}
     >
-      <ScrollStrip label="Filters" revealKey={activeId} className="gap-1">
+      <ScrollStrip label={label} revealKey={activeId} className="gap-1">
         {items.map((item) => (
           <button
             key={item.id}

@@ -88,6 +88,7 @@ describe("the shell routes every search to the one field", () => {
   const shell = code(read("lib/shell/ShellBar.tsx"));
 
   it("with the chat on, the desktop row draws the real field in the middle", () => {
+    // An Aroh build has the same one field (AROH-11c, task 6221).
     expect(shell).toContain("const unified = chatOn && bar;");
     expect(shell).toContain("field={unified ? <AskField /> : undefined}");
   });
