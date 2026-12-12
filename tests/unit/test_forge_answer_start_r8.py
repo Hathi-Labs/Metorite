@@ -113,6 +113,12 @@ The repair round (each turned red first):
 * R5. ``R`` ``member_connection_stamp`` drops ``expires_at > now()``.
   ``test_an_expired_seat_makes_no_new_run``.
 * N5 and N6 hold one vet each now, in :func:`_answer_run_blocked`.
+* G1. ``S`` :data:`_AGENT_AFTER_SQL` drops ``x.actor_via IS NOT NULL``.
+  ``test_a_member_row_after_the_answer_is_no_agent_act``.
+
+Known limit (G2): with SW-43 off, any act of the agent after the answer, a
+thought or a heartbeat too, counts as a read. Then the report ``ended``
+starts no run. ``test_a_thought_after_the_answer_counts_as_a_read`` pins it.
 """
 
 from __future__ import annotations
@@ -887,6 +893,56 @@ class TestTheRepairRound:
             assert len(_runs_of(f, run)) == 1 and _status(f, run) == "in_progress"
         else:
             _the_hand_over(f, run)
+
+    async def test_a_member_row_after_the_answer_is_no_agent_act(self, f) -> None:
+        """G1. Alice writes a plain prompt after her answer. The row has no
+        ``actor_via``, so it is no act of an agent: the report ``ended``
+        starts the new run (the ``actor_via IS NOT NULL`` arm of
+        ``_AGENT_AFTER_SQL``)."""
+        async with _session(f.p) as call:
+            run, order, _ = await _asked(f, call, work=RUNNING)
+            got = await _answer(call, f.alice, run)
+            assert got.status_code == 201, got.text
+            more = await call(f.alice, "POST", f"/projects/agent-runs/{run}/activities",
+                              {"type": "prompt", "body": "Also check the index.",
+                               "idempotency_key": _key()})
+            assert more.status_code == 201, more.text
+            assert more.json()["activity"]["in_reply_to"] is None
+            await _sync(f, jobs=[_job(order)])
+        _the_hand_over(f, run)
+
+    async def test_a_thought_after_the_answer_counts_as_a_read(self, f, monkeypatch) -> None:
+        """G2, a KNOWN LIMIT. SW-43 is off. The agent posts a thought (or a
+        heartbeat) after the answer and reads nothing. Any act of the agent
+        after the answer counts as a read, the rule of SW-43
+        (``answer_changeable_sql``). So the report ``ended`` starts no run,
+        though the agent may not have seen the answer."""
+        monkeypatch.setattr(get_settings(), "agent_answer_change_enabled", False)
+        async with _session(f.p) as call:
+            run, order, _ = await _asked(f, call, work=RUNNING)
+            got = await _answer(call, f.alice, run)
+            assert got.status_code == 201, got.text
+            beat = await call(f.watcher, "POST", f"/projects/agent-runs/{run}/activities",
+                              {"type": "thought", "body": "Working.",
+                               "idempotency_key": _key()})
+            assert beat.status_code == 201, beat.text
+            await _sync(f, jobs=[_job(order)])
+        assert len(_runs_of(f, run)) == 1 and _status(f, run) == "in_progress"
+
+    async def test_a_withdraw_before_ended_makes_no_new_run(self, f) -> None:
+        """G3. Alice takes her answer back while the process runs. The live
+        answer is gone, so the report ``ended`` makes no new run."""
+        async with _session(f.p) as call:
+            run, order, _ = await _asked(f, call, work=RUNNING)
+            got = await _answer(call, f.alice, run)
+            assert got.status_code == 201, got.text
+            back = await call(f.alice, "POST", f"/projects/agent-runs/{run}/answer/withdraw",
+                              {"answer_id": got.json()["activity"]["id"],
+                               "idempotency_key": _key()})
+            assert back.status_code == 200, back.text
+            await _sync(f, jobs=[_job(order)])
+        assert len(_runs_of(f, run)) == 1 and _status(f, run) != "abandoned"
+        assert _orders_of(f, run)[0].state == "ended"
 
     async def test_a_withdraw_after_the_hand_over_gets_409(self, f) -> None:
         """R3 (§4.9). The hand-over closes the withdraw window: the old run
