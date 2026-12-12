@@ -1313,6 +1313,14 @@ These bind every slice of this rung. A reviewer refuses a slice that breaks one.
   A typed place wins over a filled one. Off the flag, every answer equals main's.
 - **Files:** a new `routes/crm/places.py`, `records.py`, `core.py` (list params), the record form,
   `RecordList.tsx` and `FilterBar`. **Fence:** `test_crm_places_r8.py` (new).
+- **Built (2026-12-12, dark behind `CRM_PLACES_ORGS`, migration 773).** `routes/crm/places.py`
+  is the one writer, reader and filter of a place. It holds the rules, and they are as above.
+  - The columns add `state_name` and `district`.
+  - The PIN codes come from GeoNames postal codes (CC BY), not from the India Post directory.
+    The files and their credit are in `gateway/places_data`.
+  - A GSTIN in a tax field of a record, or in the certified tax id of a company, fills an empty
+    state. The GSTIN map holds the codes 01 to 38.
+  - A saved view keeps no place filter yet, and the chat has no place tool yet.
 
 ### 11b. Fill and tidy the places. STANDARD
 - **A member can then:** read "312 of 763 companies have a place" on the CRM Home.
