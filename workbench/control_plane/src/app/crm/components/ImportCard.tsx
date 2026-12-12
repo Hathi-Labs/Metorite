@@ -50,15 +50,18 @@ const PART_TITLE = "text-xs font-medium text-foreground";
 const TONES = { new: "success", match: "warning", bad: "destructive" } as const;
 const WORDS = { new: "New", match: "Duplicate", bad: "Problem" } as const;
 
-/** The hidden file input behind a Button, as each upload of the app. */
-function FileButton({
+/** The hidden file input behind a Button, as each upload of the app. Products (CRX 10f-1) uses it too. */
+export function FileButton({
   label,
   busy,
   onFile,
+  accept = im.FILE_TYPES,
 }: {
   label: string;
   busy: boolean;
   onFile: (file: File) => void;
+  /** The file types that the picker offers. */
+  accept?: string;
 }) {
   const input = useRef<HTMLInputElement>(null);
   return (
@@ -66,7 +69,7 @@ function FileButton({
       <input
         ref={input}
         type="file"
-        accept={im.FILE_TYPES}
+        accept={accept}
         className="hidden"
         tabIndex={-1}
         aria-hidden="true"

@@ -144,8 +144,10 @@ def test_a_crm_read_is_evidence_and_a_crm_write_is_a_write() -> None:
     # WF-2d (task 5897) added the module from a form.
     # CRX-4f (task 6059) added the read of the funnel.
     # WF-3c (task 6092) added the two writes of the changes of a live form.
-    # 8 + 1 + 2 + 2 + 5 + 6 + 6 + 3 + 3 + 8 + 7 + 5 + 5 + 5 + 5 + 7 + 1 + 2 + 1 + 1 + 2 = 85.
-    assert len(hints) == 85
+    # CRX 10f-1 (task 6199) added two reads (products, prices) and two
+    # writes (add a price, change a price).
+    # 8 + 1 + 2 + 2 + 5 + 6 + 6 + 3 + 3 + 8 + 7 + 5 + 5 + 5 + 5 + 7 + 1 + 2 + 1 + 1 + 2 + 4 = 89.
+    assert len(hints) == 89
     wrong = []
     for name, hint in sorted(hints.items()):
         want = "evidence" if "read_only=True" in hint else "write"

@@ -133,6 +133,11 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "crm_restore_form": ("go back to the old version of the quote form",
                          "restore the last version of the form"),
     "crm_test_form": ("test the enquiry form with a sample answer",),
+    # CRX 10f-1 (task 6199): the products and their prices.
+    "crm_list_products": ("list our catalog products",),
+    "crm_list_prices": ("what is the price list of PRN-1?",),
+    "crm_add_price": ("add a new price for PRN-1 from next month",),
+    "crm_change_price": ("change the price that starts in April",),
     "crm_update_form": ("add a question to the form", "add an optional phone question to this form"),
     "update_deal_status": ("mark the Acme deal as won",),
     # -- projects (the core pack) --

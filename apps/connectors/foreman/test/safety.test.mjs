@@ -133,8 +133,26 @@ test('rule 6: only src/metorite.mjs uses the network, and only through fetch', (
       assert.deepEqual(found, ['fetch'], f);
       assert.ok(fs.readFileSync(f, 'utf8').includes("await git(repo, ['fetch', '--quiet', 'origin'], fetchMs());"), f);
     }
-    else assert.deepEqual(found, [], f);
+    else if (f.startsWith(path.join(src, 'src', 'screen', 'web') + path.sep)) {
+      // FORGE-W9: browser files. They run in the page, never in Foreman. Their one fetch calls the own origin by a fixed relative path.
+      assert.match(f, /\.(html|css|js)$/, 'the folder of browser files holds no Node module');
+      const t = fs.readFileSync(f, 'utf8');
+      assert.deepEqual([...t.matchAll(/fetch\(([^,)]*)/g)].map((m) => m[1]), f.endsWith('screen.js') ? ["'/api/state'"] : [], f);
+      assert.doesNotMatch(t, /https?:\/\/|XMLHttpRequest|WebSocket|EventSource/, f);
+    }
+    else if (f === path.join(src, 'src', 'screen', 'server.mjs')) {
+      // FORGE-W9: the screen is the one listening module. It imports node:http and nothing else, and it binds the loopback address of guard.mjs.
+      assert.deepEqual(found, ["from 'node:http'"], f);
+      assert.match(fs.readFileSync(f, 'utf8'), /server\.listen\(want, HOST,/);
+      assert.match(fs.readFileSync(f, 'utf8'), /http\.get\(\{ host: HOST, port, path: '\/api\/health'/);
+    }
+    else assert.deepEqual(found.filter(() => !f.endsWith(path.join('screen', 'guard.mjs'))), [], f); // guard.mjs only names the header sec-fetch-site
   }
+});
+
+test('rule 6: guard.mjs holds no network call, only the name of a header', () => {
+  const text = fs.readFileSync(path.join(src, 'src', 'screen', 'guard.mjs'), 'utf8');
+  assert.deepEqual(findNetwork(text.replaceAll('sec-fetch-site', '')), []);
 });
 
 test('rule 6: the one call goes to a fixed address, with no redirect and with a time limit', () => {
@@ -166,8 +184,9 @@ test('rule 1 fence: the shell scanner flags planted shell use', () => {
 });
 
 test('rule 1: no shell is used anywhere', () => {
-  for (const f of fs.readdirSync(path.join(src, 'src'))) {
-    assert.deepEqual(findShell(fs.readFileSync(path.join(src, 'src', f), 'utf8')), [], f);
+  for (const f of fs.readdirSync(path.join(src, 'src'), { recursive: true })) {
+    if (!/\.mjs$/.test(String(f))) continue;
+    assert.deepEqual(findShell(fs.readFileSync(path.join(src, 'src', String(f)), 'utf8')), [], String(f));
   }
 });
 

@@ -79,6 +79,9 @@ export function shownRecordTab(entity: EntitySlug, tab: RecordTab): RecordTab {
  * for a Native org with `CRM_FORMS_ORGS` on, and `lib/forms/formsFlag.ts` owns
  * that rule.
  *
+ * `products` is the prices of the catalog products (CRX 10f-1, task 6199). The tab
+ * shows while `prices` of `GET /crm/mode` is true (`usePricesFlag`).
+ *
  * The old `board` tab is gone (CRM-Q3, spec section 18.4). The board is the
  * `board` LAYOUT of the Deals view, and `LEGACY_TABS` keeps the old links alive.
  *
@@ -86,7 +89,7 @@ export function shownRecordTab(entity: EntitySlug, tab: RecordTab): RecordTab {
  * load effect both have to learn it, or the tab parses, the row highlights
  * and the screen keeps showing whatever was there.
  */
-export const NON_ENTITY_TABS = ["settings", "reports", "module", "forms"] as const;
+export const NON_ENTITY_TABS = ["settings", "reports", "module", "forms", "products"] as const;
 export type NonEntityTab = (typeof NON_ENTITY_TABS)[number];
 
 /**

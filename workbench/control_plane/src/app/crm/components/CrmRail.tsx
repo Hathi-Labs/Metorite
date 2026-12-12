@@ -54,6 +54,7 @@ import type { CrmModule } from "../lib/modules";
 import type { CrmView } from "../lib/urlState";
 import {
   CRM_FORMS_VIEW,
+  CRM_PRODUCTS_VIEW,
   CRM_SETTINGS_VIEW,
   MODULE_GROUP_LABEL,
   railEntries,
@@ -129,6 +130,7 @@ export default function CrmRail({
   overlays = null,
   states = null,
   forms = false,
+  products = false,
   home = null,
 }: {
   /** The view on screen. Null on the CRM dashboard, so no view row is selected. */
@@ -157,6 +159,11 @@ export default function CrmRail({
    * true only for a Native org with `CRM_FORMS_ORGS` on (`showFormsRow`).
    */
   forms?: boolean;
+  /**
+   * CRX 10f-1 (task 6199): draw the Products row after Forms. The page passes
+   * true only while `prices` of `GET /crm/mode` is true (`usePricesFlag`).
+   */
+  products?: boolean;
   /**
    * AH-6 (`navigation_shell.md` §4.6.9b): the Dashboard entry, first in the
    * rail, while the Home is on for the org. `selected` is true on `/crm/home`.
@@ -254,6 +261,7 @@ export default function CrmRail({
       ) : null}
       {sections.tail.map(viewEntry)}
       {forms ? row(CRM_FORMS_VIEW) : null}
+      {products ? row(CRM_PRODUCTS_VIEW) : null}
       <div className="my-1.5 h-px bg-border" aria-hidden />
       {row(CRM_SETTINGS_VIEW)}
     </div>
