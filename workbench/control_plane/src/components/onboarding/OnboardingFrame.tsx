@@ -61,7 +61,7 @@ export function homePictures(key: string): { light: string; dark: string } {
  */
 export function OnboardingNotice({ children }: { children: ReactNode }) {
   return (
-    <p role="status" data-onboarding-notice="" className="flex items-start gap-2 text-left text-sm font-medium text-foreground">
+    <p data-onboarding-notice="" className="flex items-start gap-2 text-left text-sm font-medium text-foreground">
       <Icon name="Info" size={16} className="mt-0.5 shrink-0" />
       <span>{children}</span>
     </p>

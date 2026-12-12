@@ -1151,6 +1151,10 @@ describe("the mode tile previews (THEME-1c, task 5164)", () => {
   });
 });
 
+// Task 6205: any import path whose last part is ArohLockup, with either quote
+// and an optional extension. `the lockup rule sees every spelling` fences it.
+const IMPORTS_LOCKUP = /from\s+["'](?:[^"']*\/)?ArohLockup(?:\.tsx?)?["']/;
+
 describe("the logo slot", () => {
   it("draws the mark only through ProductMark", () => {
     const hits = sourceFiles(CP_SRC)
@@ -1161,11 +1165,39 @@ describe("the logo slot", () => {
 
   it("draws the lockup only through OrgBrandLockup", () => {
     // AROH-10c (task 6047): ArohLockup imports the mark path, so the rule
-    // above lets it through. This rule keeps its importers to one file.
+    // above lets it through. This rule keeps its importers to two files.
+    // Task 6142: the Aroh onboarding frame draws the product's own lockup.
+    // Sign-in and sign-up have no organization yet, so OrgBrandLockup, which
+    // reads the organization's branding and name, does not fit there. The
+    // frame renders only in an Aroh build (`OnboardingFrame`, `arohLook()`).
+    const ALLOWED = ["OrgBrandLockup.tsx", "ArohLockup.tsx", "onboarding/ArohOnboardingFrame.tsx"];
     const hits = sourceFiles(CP_SRC)
-      .filter((path) => !/\.test\.tsx?$/.test(path) && !path.endsWith("OrgBrandLockup.tsx") && !path.endsWith("ArohLockup.tsx"))
-      .filter((path) => /from "(@\/components|\.)\/ArohLockup"/.test(read(path)));
+      .filter((path) => !/\.test\.tsx?$/.test(path) && !ALLOWED.some((f) => path.split("\\").join("/").endsWith(f)))
+      .filter((path) => IMPORTS_LOCKUP.test(read(path)));
     expect(hits).toEqual([]);
+  });
+
+  it("the lockup rule sees every spelling of the import", () => {
+    // Task 6205: the rule once read only `@/components/ArohLockup` and
+    // `./ArohLockup`. A file one folder down could write `../ArohLockup` and
+    // pass. Each spelling below must trip it, and the look-alikes must not.
+    for (const src of [
+      `import { ArohLockup } from "@/components/ArohLockup";`,
+      `import { ArohLockup } from "./ArohLockup";`,
+      `import { ArohLockup } from "../ArohLockup";`,
+      `import { ArohLockup } from "../../components/ArohLockup";`,
+      `import { ArohLockup } from '../ArohLockup';`,
+      `import { ArohLockup } from "@/components/ArohLockup.tsx";`,
+    ]) {
+      expect(IMPORTS_LOCKUP.test(src), src).toBe(true);
+    }
+    for (const src of [
+      `import OrgBrandLockup from "@/components/OrgBrandLockup";`,
+      `import { ArohLockupPreview } from "./ArohLockupPreview";`,
+      `import { ArohMark } from "@/components/ArohMark";`,
+    ]) {
+      expect(IMPORTS_LOCKUP.test(src), src).toBe(false);
+    }
   });
 });
 

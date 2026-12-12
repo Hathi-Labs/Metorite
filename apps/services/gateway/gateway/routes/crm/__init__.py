@@ -98,6 +98,12 @@ rules of the numbers. An org outside ``CRM_FLOW_ORGS`` gets 404.
 the leads of each month, and the won money of each source. Read only. It counts
 the records of ``funnel.py``. An org outside ``CRM_COHORTS_ORGS`` gets 404.
 
+``company_map.py`` is MAP-3 (task 5812, ``proactive_agent.md`` §13.10) — ``GET
+/crm/reports/company-map`` and its ``/records``: the sales stretch of the
+Company map, from an enquiry to an order won, with its leaks and one split.
+Read only. It counts the records of ``cohorts.py``. An org outside
+``COMPANY_MAP_ORGS`` gets 404.
+
 ``saved_funnels.py`` is CRX rung 5e (``crm_complete.md`` §7a) — the rules of a
 saved view of ``funnel``, for ``views.py``. It has no route. An org outside
 ``CRM_SAVED_FUNNELS_ORGS`` has no saved funnel.
@@ -179,6 +185,11 @@ gets 404 ``rules_off``.
 catalog product. The product is a Studio object of the system package
 ``crm``, read and written through ``gateway/studio``. An org outside
 ``CRM_PRODUCTS_ORGS`` gets 404.
+
+``prices.py`` is CRX rung 10f-1 (task 6199) — ``/crm/prices``, the price of a
+catalog product in a currency from a day, and the import of a price list. A
+price is a Studio object of the system package ``crm``. A started price is never
+written. An org outside ``CRM_PRODUCTS_ORGS`` or ``CRM_PRICES_ORGS`` gets 404.
 
 ``own_modules.py`` is CRX-1a (task 2734) — ``POST /crm/modules`` and ``POST
 /crm/modules/{module}/records``, the modules that a company makes. A module is
@@ -300,6 +311,7 @@ from gateway.routes.crm import bulk_edit as _bulk_edit  # noqa: F401
 from gateway.routes.crm import catalogue as _catalogue  # noqa: F401
 from gateway.routes.crm import change_log as _change_log  # noqa: F401
 from gateway.routes.crm import cohorts as _cohorts  # noqa: F401
+from gateway.routes.crm import company_map as _company_map  # noqa: F401
 from gateway.routes.crm import connection as _connection  # noqa: F401
 from gateway.routes.crm import convert_mapping as _convert_mapping  # noqa: F401
 from gateway.routes.crm import cutover as _cutover  # noqa: F401
@@ -332,6 +344,7 @@ from gateway.routes.crm import own_modules as _own_modules  # noqa: F401
 from gateway.routes.crm import package_fields as _package_fields  # noqa: F401
 from gateway.routes.crm import pipeline as _pipeline  # noqa: F401
 from gateway.routes.crm import pipelines as _pipelines  # noqa: F401
+from gateway.routes.crm import prices as _prices  # noqa: F401
 from gateway.routes.crm import products as _products  # noqa: F401
 from gateway.routes.crm import public_form as _public_form  # noqa: F401
 from gateway.routes.crm import questions as _questions  # noqa: F401

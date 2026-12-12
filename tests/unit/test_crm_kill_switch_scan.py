@@ -40,6 +40,8 @@ _SWITCHES = frozenset({
     "crm_merge_orgs",
     # CRX rung 10c: the list of the points of a lead.
     "crm_lead_points_orgs",
+    # CRX rung 10f-1: the list of the prices of the products.
+    "crm_prices_orgs",
     # CRX rung 10b: the list of the rules of a new lead's owner.
     "crm_lead_assign_orgs",
     # CRX rung 8a: the list of the links of a task to a record.
@@ -58,6 +60,8 @@ _SWITCHES = frozenset({
     "crm_flow_orgs",
     # CRX rung 5d: the list of the leads by month and of the sources.
     "crm_cohorts_orgs",
+    # MAP-3: the list of the Company map.
+    "company_map_orgs",
     # CRX rung 9a: the list of the Explore screen.
     "crm_explore_orgs",
     # CRX rung 5a: the list of the journey strip.
@@ -66,6 +70,8 @@ _SWITCHES = frozenset({
     "crm_meetings_orgs",
     # CRX rung 5b: the list of the time in a stage.
     "crm_stage_time_orgs",
+    # CRX rung 9d: the list of the rules of a stage on the screen.
+    "crm_stage_rules_orgs",
     # CRX rung 2b: the list of the value groups.
     "crm_value_groups_orgs",
     "crm_tags_orgs",

@@ -84,6 +84,13 @@ The native CRM (spec `crm_app.md` §5). Everything server-shaped is pure and liv
 - The targets (CRX 9c, `crm_complete.md` §15). `lib/targets.ts` holds the calls, the words, the Undo of a write and the tiles. `components/TargetsCard.tsx` draws them in CRM settings for an admin. `targets` of `GET /crm/mode` turns them on. The sentence of the Home says the `targets` key of `GET /crm/home`, so the four number tiles stay (`HOME_LIMITS.numbers`). "By owner" gets a Target column only with the flag. The server sends each number and decides who reads a line. Fence: `components/crmTargets.test.ts`.
 - Fences: the `components/crm*.test.ts` files. `components/crmX4.test.ts` fails a raw `<input>`, `<textarea>` or `<select>`.
 
+### Company map (`app/company-map/`)
+The sales stretch of the Company map (MAP-2, `proactive_agent.md` §13.10). The pane is `preview`, and the gateway gates it on `COMPANY_MAP_ORGS`.
+- `lib/companyMap.ts` holds the spec of the canvas, the order of "Where to look first" and each word. The page computes no figure. `lib/api.ts` is the one client, through `call`, the one seam of the CRM client.
+- The canvas draws through the app kind `valueflow` of `lib/charts/kinds.mjs`, and never through an SVG of its own. A part takes its colour from `hashSlot` of its key, never from its rank.
+- ⚠️ A leak of a count has no value field, and it draws no band (MAP-Q3). "Ask Mira about this" calls `openAssistant` with a `draft`, so nothing sends.
+- Fences: `lib/companyMap.test.ts`, `components/CompanyMap.test.tsx` and the `valueflow` cases of `lib/charts/charts.test.ts`.
+
 ### Knowledge (`app/knowledge/`)
 The Knowledge app (spec `knowledge_base.md` §11.1 and §21). Only the first `GET /knowledge/spaces` decides the phase.
 - `highlight` returns text parts and never HTML. Each write calls `invalidate("knowledge/")`.

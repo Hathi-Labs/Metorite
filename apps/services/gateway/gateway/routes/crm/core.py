@@ -157,6 +157,42 @@ STAGE_REQUIREABLE_FIELDS: tuple[str, ...] = (
     "amount", "expected_close_date", "company_id", "owner_email",
 )
 
+#: The lead columns a lead status may demand before a lead may ENTER it (CRX
+#: 9d, task 6150, migration 762). The same rule as the deal list above: each
+#: one is a nullable column of ``crm_leads`` that a person fills in. The name
+#: of the lead is not here (it is never empty), nor is ``status_id`` (the move
+#: sets it). Only an org on ``CRM_STAGE_RULES_ORGS`` may store one.
+#:
+#: Cross-language twin: ``lib/board.ts::LEAD_REQUIREABLE_FIELDS``. Fence:
+#: ``tests/unit/test_crm_stage_discipline_parity.py``.
+LEAD_STAGE_REQUIREABLE_FIELDS: tuple[str, ...] = (
+    "email", "phone", "organization_name", "lead_source", "owner_email",
+)
+
+#: The prefix of a field that the company made, in ``required_fields`` (CRX
+#: 9d): ``custom.<key>`` names the key of a ``crm_field_defs`` row of the
+#: entity. Only an org on ``CRM_STAGE_RULES_ORGS`` may store one.
+REQUIRED_CUSTOM_PREFIX = "custom."
+
+#: Each fixed field that a stage may need, in the words a person reads, with
+#: the kind of input that a dialog asks it with (CRX 9d). The labels of
+#: ``lib/board.ts`` say the same words.
+REQUIREABLE_FIELD_WORDS: dict[str, dict[str, tuple[str, str]]] = {
+    "crm_deal_statuses": {
+        "amount": ("Amount", "number"),
+        "expected_close_date": ("Expected close date", "date"),
+        "company_id": ("Company", "company"),
+        "owner_email": ("Owner", "email"),
+    },
+    "crm_lead_statuses": {
+        "email": ("Email", "email"),
+        "phone": ("Phone", "phone"),
+        "organization_name": ("Company", "text"),
+        "lead_source": ("Lead source", "text"),
+        "owner_email": ("Owner", "email"),
+    },
+}
+
 #: `crm_activities.type`, mirrored from the same migration.
 ACTIVITY_TYPES: tuple[str, ...] = (
     "note", "call", "meeting", "task", "status_change", "system",
@@ -421,10 +457,12 @@ class StatusModel(BaseModel):
     is_default: bool = False
     #: Deal statuses only — a lead status has no win probability.
     probability: int | None = None
-    #: Deal statuses only (WS-26h) — the deal columns a deal must carry before
-    #: it may ENTER this stage, drawn from :data:`STAGE_REQUIREABLE_FIELDS`.
-    #: Empty on a lead status, which is the honest answer rather than a
-    #: convenient one: leads have no entry requirements.
+    #: WS-26h — the fields a record must carry before it may ENTER this stage,
+    #: drawn from :data:`STAGE_REQUIREABLE_FIELDS`. CRX 9d (migration 762): a
+    #: lead status has the column too, drawn from
+    #: :data:`LEAD_STAGE_REQUIREABLE_FIELDS`, and a name may be
+    #: ``custom.<key>``. Only an org on ``CRM_STAGE_RULES_ORGS`` stores one of
+    #: those, so for each other org a lead status holds ``[]``, as before.
     required_fields: list[str] = []
     #: Deal statuses only (WS-26h) — days a deal may sit here before its card
     #: wears an age badge. ``None`` = this stage never rots.
@@ -965,6 +1003,11 @@ def _effective_columns(table: str, *, deal: bool, membership: str | None = None)
         columns += [
             "s.required_fields", f"{dwell} AS max_dwell_days", "s.forecast_category",
         ]
+    else:
+        # CRX 9d (migration 762): a lead status has the rules of a stage too.
+        # It holds `[]` until an org on `CRM_STAGE_RULES_ORGS` sets one, so the
+        # wire is the wire of before for each other org.
+        columns.append("s.required_fields")
     return ", ".join(columns)
 
 
@@ -2871,7 +2914,11 @@ NOT_NULL_DEFAULTED: dict[str, frozenset[str]] = {
     "crm_deals": frozenset({"source", "currency", "status_changed_at"}),
     # CRM-C3 (migration 257): `hidden` on the three settings tables. An admin
     # PATCHes it from the settings grid, in both modes.
-    "crm_lead_statuses": frozenset({"color", "is_default", "hidden", "probability"}),
+    # CRX 9d (migration 762): `required_fields` arrives by ALTER, as on the deal
+    # stages below.
+    "crm_lead_statuses": frozenset({
+        "color", "is_default", "hidden", "probability", "required_fields",
+    }),
     # `required_fields` arrives by ALTER in the WS-26h migration rather than in
     # 144's CREATE TABLE, and it is here for the same reason the others are: the
     # settings grid PATCHes it, so an explicit `null` is a request a client can
@@ -2994,7 +3041,12 @@ MIRROR_RECORD_TABLES: frozenset[str] = frozenset({
 #: ``Products`` module into ``crm_module_records``. So a new product is made in
 #: Zoho, and ``POST /crm/products`` gives 409 ``mirror_mode_create``.
 CATALOG_PRODUCT = "studio:crm.product"
-MIRROR_CREATE_ONLY: frozenset[str] = frozenset({CATALOG_PRODUCT})
+#: CRX 10f-1 (task 6199): the price of a catalog product. Zoho owns the products of
+#: a Mirror org, and so their prices. ``routes/crm/prices.py`` passes
+#: ``creating=True`` on each write of a price, so a Mirror org gets 409
+#: ``mirror_mode_create`` for a new price and for a change alike.
+CATALOG_PRICE = "studio:crm.price"
+MIRROR_CREATE_ONLY: frozenset[str] = frozenset({CATALOG_PRODUCT, CATALOG_PRICE})
 
 #: Targets that the guard refuses on each write (CRX-1a). They are no table. A
 #: module that the org makes is a Studio object of the system package ``crm``,

@@ -86,6 +86,14 @@ gateway reads them.
   out ``cohorts``. :func:`cohorts_allowed` is the one check. A name in the list
   spends nothing, so its flip is gate ``enforcement-flip``. Fence:
   ``tests/unit/test_crm_cohorts_r8.py``.
+* ``COMPANY_MAP_ORGS`` — the organization ids that get the sales stretch of the
+  Company map (MAP-2 and MAP-3, tasks 5811 and 5812, ``proactive_agent.md``
+  §13.10). The grammar is the one of ``CRM_ORGS``. It needs no other report
+  flag, because the map reads its own records route. An empty list allows no
+  organization: ``GET /crm/reports/company-map`` and its ``/records`` answer
+  404, and the page says that the map is not on. :func:`company_map_allowed`
+  is the one check. A name in the list spends nothing, so its flip is gate
+  ``enforcement-flip``. Fence: ``tests/unit/test_crm_company_map_r8.py``.
 * ``CRM_JOURNEY_STRIP_ORGS`` — the organization ids that get the journey strip
   of a lead and of a deal (CRX rung 5a, task 6105, ``crm_complete.md`` §7a). The
   grammar is the one of ``CRM_ORGS``. An empty list allows no organization:
@@ -145,6 +153,13 @@ gateway reads them.
   ``GET /crm/mode`` leaves out ``lead_points``. :func:`lead_points_allowed` is the
   one check. A name in the list spends nothing, so its flip is gate
   ``enforcement-flip``. Fence: ``tests/unit/test_crm_lead_points.py``.
+* ``CRM_PRICES_ORGS`` — the organization ids whose members read and change the
+  prices of the catalog products (CRX rung 10f-1, task 6199, ``crm_complete.md``
+  10f). The grammar is the one of ``CRM_ORGS``. An empty list allows no
+  organization: each ``/crm/prices`` path answers 404, and ``GET /crm/mode``
+  leaves out ``prices``. :func:`prices_allowed` is the one check. A name in the
+  list spends nothing, so its flip is gate ``enforcement-flip``. Fence:
+  ``tests/unit/test_crm_prices_r8.py``.
 * ``CRM_RECYCLE_BIN_ORGS`` — the organization ids with a Recycle bin of the CRM
   (CRX rung 6d, task 6114, ``crm_complete.md`` §12). The grammar is the one of
   ``CRM_ORGS``. An empty list allows no organization: a delete keeps nothing, each
@@ -759,6 +774,26 @@ def cohorts_allowed(organization_id: str | None) -> bool:
     return ALL_ORGS in orgs or org in orgs
 
 
+def company_map_orgs() -> frozenset[str]:
+    """The organization ids that get the Company map (MAP-3). Empty means none."""
+    return _parse_orgs(str(get_settings().company_map_orgs or ""))
+
+
+def company_map_allowed(organization_id: str | None) -> bool:
+    """True when this org gets the sales stretch of the Company map (MAP-2 and
+    MAP-3, tasks 5811 and 5812).
+
+    It needs the CRM switch with the CRM list (:func:`crm_org_allowed`) AND a
+    place on ``COMPANY_MAP_ORGS``, or ``*`` there. It reads the settings on
+    each call, so a SIGHUP reload applies a flip (``docs/flag_reload.md``).
+    """
+    if not crm_org_allowed(organization_id):
+        return False
+    org = str(organization_id).strip().lower()
+    orgs = company_map_orgs()
+    return ALL_ORGS in orgs or org in orgs
+
+
 def crm_explore_orgs() -> frozenset[str]:
     """The organization ids that get the Explore screen (CRX 9a). Empty means none."""
     return _parse_orgs(str(get_settings().crm_explore_orgs or ""))
@@ -896,6 +931,31 @@ def stage_time_allowed(organization_id: str | None) -> bool:
     return ALL_ORGS in orgs or org in orgs
 
 
+def crm_stage_rules_orgs() -> frozenset[str]:
+    """The organization ids that get the rules of a stage on the screen (CRX 9d).
+    Empty means none."""
+    return _parse_orgs(str(get_settings().crm_stage_rules_orgs or ""))
+
+
+def stage_rules_allowed(organization_id: str | None) -> bool:
+    """True when this org gets the rules of a stage of CRX 9d.
+
+    On the list, a stage may need a field that the company made
+    (``custom.<key>``), a lead status may need fields too, and a refused move
+    names the fields in plain words. Off the list, the rule is the rule of
+    before: a deal stage needs its plain deal columns only.
+
+    It needs the CRM switch with the CRM list (:func:`crm_org_allowed`) AND a
+    place on ``CRM_STAGE_RULES_ORGS``, or ``*`` there. It reads the settings on
+    each call, so a SIGHUP reload applies a flip (``docs/flag_reload.md``).
+    """
+    if not crm_org_allowed(organization_id):
+        return False
+    org = str(organization_id).strip().lower()
+    orgs = crm_stage_rules_orgs()
+    return ALL_ORGS in orgs or org in orgs
+
+
 def crm_products_orgs() -> frozenset[str]:
     """The organization ids that get the catalog product (OPM-1b). Empty means none."""
     return _parse_orgs(str(get_settings().crm_products_orgs or ""))
@@ -959,6 +1019,25 @@ def lead_points_allowed(organization_id: str | None) -> bool:
         return False
     org = str(organization_id).strip().lower()
     orgs = crm_lead_points_orgs()
+    return ALL_ORGS in orgs or org in orgs
+
+
+def crm_prices_orgs() -> frozenset[str]:
+    """The organization ids with the prices of the products (CRX 10f-1). Empty means none."""
+    return _parse_orgs(str(get_settings().crm_prices_orgs or ""))
+
+
+def prices_allowed(organization_id: str | None) -> bool:
+    """True when the members of this org read and change prices (CRX 10f-1, task 6199).
+
+    It needs the CRM switch with the CRM list (:func:`crm_org_allowed`) AND a
+    place on ``CRM_PRICES_ORGS``, or ``*`` there. It reads the settings and
+    nothing else, so a SIGHUP reload applies a flip (``docs/flag_reload.md``).
+    The routes of the prices need the products too (``require_crm_products``)."""
+    if not crm_org_allowed(organization_id):
+        return False
+    org = str(organization_id).strip().lower()
+    orgs = crm_prices_orgs()
     return ALL_ORGS in orgs or org in orgs
 
 
@@ -1555,6 +1634,18 @@ async def require_crm_cohorts(
         raise HTTPException(status_code=404, detail="Not Found")
 
 
+async def require_company_map(
+    user: Annotated[UserContext, Depends(get_current_user)],
+) -> None:
+    """404 unless the caller's organization gets the Company map (MAP-3).
+
+    It is a dependency of each route, so it runs before FastAPI checks a
+    query value. It reads ``user.organization_id`` and nothing else.
+    """
+    if not company_map_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail="Not Found")
+
+
 async def require_saved_funnels(
     user: Annotated[UserContext, Depends(get_current_user)],
 ) -> None:
@@ -1700,6 +1791,16 @@ async def require_crm_lead_points(
     """404 unless the caller's organization has the points of a lead (CRX 10c).
     It reads ``user.organization_id`` and nothing else from the request."""
     if not lead_points_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail="Not Found")
+
+
+async def require_crm_prices(
+    user: Annotated[UserContext, Depends(get_current_user)],
+) -> None:
+    """404 unless the caller's organization has the prices of the products (CRX
+    10f-1). It runs before FastAPI checks a query value or reads a body. It reads
+    ``user.organization_id`` and nothing else from the request."""
+    if not prices_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail="Not Found")
 
 

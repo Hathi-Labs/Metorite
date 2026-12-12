@@ -939,6 +939,11 @@ export type CrmModeBody = {
    */
   lead_points?: boolean;
   /**
+   * CRX 10f-1 (task 6199): true when `CRM_PRICES_ORGS` and `CRM_PRODUCTS_ORGS` let
+   * the members of this Native CRM read and change prices. Each other CRM leaves it out.
+   */
+  prices?: boolean;
+  /**
    * CRX 6d (task 6114): true when `CRM_RECYCLE_BIN_ORGS` gives this Native CRM a
    * Recycle bin. Each other CRM leaves it out.
    */
@@ -980,6 +985,13 @@ export type CrmModeBody = {
    * time-in-stage card. Each other CRM leaves it out.
    */
   stage_time?: boolean;
+  /**
+   * CRX 9d (task 6150): true when `CRM_STAGE_RULES_ORGS` gives this Native org the
+   * rules of a stage on the screen: the Needs picker of a deal stage and a lead
+   * status, and the move dialog that asks for each missing value. Each other CRM
+   * leaves it out.
+   */
+  stage_rules?: boolean;
 };
 
 /**

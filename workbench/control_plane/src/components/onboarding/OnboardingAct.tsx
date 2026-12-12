@@ -45,11 +45,14 @@ export function OnboardingAct({
   // The main act shows its loading state in the seed: the spinner takes the
   // place of the arrow, and the label does not move. `Button` puts its own
   // spinner before the label, so `loading` does not go to it. The button is
-  // disabled while it loads, as `Button` does it.
+  // disabled while it loads, as `Button` does it. The seed is the one glyph
+  // of the main act, so the caller's `icon` does not go to it either: it
+  // stayed beside the spinner while the act loaded (task 6142).
   const { loading = false, disabled, ...other } = rest;
   return (
     <Button
       {...other}
+      icon={undefined}
       variant="primary"
       size="lg"
       className={`${className} ao-act`}

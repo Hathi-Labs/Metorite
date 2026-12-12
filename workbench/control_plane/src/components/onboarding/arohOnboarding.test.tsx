@@ -586,7 +586,8 @@ describe("5. one frame, one control, one main act", () => {
     expect(card.indexOf("<button")).toBeGreaterThan(notice);
     // The page of a deployment with signup off has the same shape, in the source.
     const off = read("../../app/signup/page.tsx");
-    expect(off).toMatch(/if \(arohLook\(\)\) \{\s+return \(\s+<OnboardingFrame full scene="welcome" heading="Create your organization">\s+<OnboardingNotice>Signup is off here\./);
+    expect(off).toMatch(/if \(arohLook\(\)\) \{\s+return \(\s+<OnboardingFrame full scene="welcome" heading="Create your organization">\s+<div className="mb-5">\s+<OnboardingNotice>Signup is off here\./);
+    // `src/app/signup/signupOff.aroh.test.tsx` renders that page (task 6142).
     const setup = renderToStaticMarkup(<SignUpForm providers={[google, microsoft]} />);
     expect(setup).toContain('data-aroh-onboarding="setup"');
     expect(mains(setup)).toBe(1);
@@ -643,8 +644,47 @@ describe("5. one frame, one control, one main act", () => {
     expect(html).toContain('data-aroh-onboarding="welcome"');
     expect(html).toContain("/onboarding/aroh/meadow.webp");
     expect(html).toContain("/onboarding/aroh/night.webp");
-    expect(html).toContain("<span>Aroh</span>");
+    // The brand name is the lockup of AROH-10c, named for assistive technology (task 6142).
+    expect(html).toMatch(/<svg[^>]*role="img"[^>]*aria-label="Aroh"[^>]*data-aroh-lockup=""/);
     expect(html).toContain('class="ao-card"');
     expect(html).toMatch(/class="ao-frame min-h-dvh"/);
+  });
+});
+
+// Task 6142: four small items that the verifier and the review of AROH-10f left.
+describe("6. the follow-up of AROH-10f (task 6142)", () => {
+  it("the notice is static text: it has no live role", () => {
+    vi.stubEnv("NEXT_PUBLIC_BRAND", "aroh");
+    const html = renderToStaticMarkup(<NoMembership email="dana@example.com" onCheckAgain={async () => {}} />);
+    const notice = html.split("data-onboarding-notice")[0].split("<p").pop() ?? "";
+    expect(html).toContain("data-onboarding-notice");
+    expect(notice).not.toContain("role=");
+    expect(read("./OnboardingFrame.tsx")).not.toMatch(/role="status" data-onboarding-notice/);
+  });
+
+  it("the main act draws one glyph, the seed, and no icon of the caller", () => {
+    vi.stubEnv("NEXT_PUBLIC_BRAND", "aroh");
+    for (const loading of [false, true]) {
+      const plain = renderToStaticMarkup(<OnboardingAct loading={loading}>Go</OnboardingAct>);
+      const iconed = renderToStaticMarkup(<OnboardingAct icon="UserPlus" loading={loading}>Go</OnboardingAct>);
+      expect(iconed).toBe(plain);
+    }
+    // The default brand keeps the icon: a Metorite act does not change.
+    vi.stubEnv("NEXT_PUBLIC_BRAND", "");
+    const metorite = renderToStaticMarkup(<OnboardingAct icon="UserPlus">Go</OnboardingAct>);
+    expect(metorite).not.toBe(renderToStaticMarkup(<OnboardingAct>Go</OnboardingAct>));
+  });
+
+  it("the frame draws the lockup of AROH-10c, with the name for assistive technology", () => {
+    vi.stubEnv("NEXT_PUBLIC_BRAND", "aroh");
+    const html = renderToStaticMarkup(
+      // An h2: the page heading budget counts each raw h1 (`pageHeading.test.ts`).
+      <ArohOnboardingFrame title={(c) => <h2 className={c}>T</h2>} full scene="signin" />,
+    );
+    const brandRow = html.split('class="ao-brand"')[1]?.split('class="ao-copy"')[0] ?? "";
+    expect(brandRow).toContain("data-aroh-lockup");
+    expect(brandRow).toContain('aria-label="Aroh"');
+    expect(brandRow).not.toContain("<span>");
+    expect(read("./ArohOnboardingFrame.tsx")).not.toContain("ProductMark");
   });
 });

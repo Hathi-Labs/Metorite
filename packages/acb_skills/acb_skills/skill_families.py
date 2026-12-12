@@ -1895,6 +1895,31 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "scope_governed": True,
         "dynamic": False,
     },
+    # CRX 10f-1 (task 6199): the four tools of the products and their prices. A dark pack,
+    # as ``crm-funnel`` is: no surface, and it follows ``crm-records`` (FOLLOWS).
+    # ``tool_packs.packs_on`` adds it only for an org on CRM_PRICES_ORGS and
+    # CRM_PRODUCTS_ORGS that already has ``crm-records``.
+    "crm-prices": {
+        "label": "CRM prices",
+        "summary": "Read the catalog products, and read, add or change their prices.",
+        "description": (
+            "A tool pack: the CRM Assistant's four tools for the catalog products and "
+            "their prices. Two read the products and the prices of one. One adds a "
+            "price, and one changes a price that has not started. Each write asks the "
+            "member first. A run loads a pack only where tool packs are on, and this "
+            "one only for a company on the prices switch."
+        ),
+        "tools": (
+            "crm_add_price",
+            "crm_change_price",
+            "crm_list_prices",
+            "crm_list_products",
+        ),
+        "owner": "crm-assistant",
+        "core": False,
+        "scope_governed": True,
+        "dynamic": False,
+    },
 }
 
 

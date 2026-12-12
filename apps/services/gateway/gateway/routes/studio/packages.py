@@ -612,6 +612,10 @@ UNKNOWN_GROUP = "unknown_group"
 OWNER_ACTIVE = "owner_active"
 UNKNOWN_TEMPLATE = ("The template is not in the registry. Send an id that GET /studio/templates "
                     "lists.")
+#: Task 5554: the code of a reference app whose screen files this build does not hold.
+TEMPLATE_FILES_MISSING = "template_files_missing"
+TEMPLATE_FILES_MISSING_TEXT = ("This ready app is missing its screens on this server, so it cannot "
+                               "start. Nothing was created. Try again after the next update.")
 
 TEMPLATE_OFF = ("This app is not open for your organization yet, so it was not published. "
                 "Ask an admin to turn it on.")
@@ -1095,11 +1099,49 @@ def _template_served(template_id: object, organization_id: str | None) -> bool:
     """True when the org may see and install *template_id* (WS-OPS OPM-1). A
     listing of ``templates.OPS_TEMPLATE_IDS`` needs ``OPS_APPS_ORGS`` and, since
     OPM-1c repair round 1, ``STUDIO_LOGIC_ORGS``: its posting action is a logic
-    module, so the app does nothing without that flag. Each other id is served
-    as before. The org comes from the session (R5)."""
+    module, so the app does nothing without that flag. A reference app of
+    ``templates.CODE_TEMPLATE_IDS`` (task 5554) needs ``STUDIO_CODE_FIRST_ORGS``,
+    because its screens use the contract of a code-first org. Each other id is
+    served as before. The org comes from the session (R5)."""
+    if isinstance(template_id, str) and template_id in templates.CODE_TEMPLATE_IDS:
+        return code_first_on(organization_id)
     if not isinstance(template_id, str) or template_id not in templates.OPS_TEMPLATE_IDS:
         return True
     return flags.ops_apps_allowed(organization_id) and flags.logic_allowed(organization_id)
+
+
+async def _create_template_draft(user: UserContext, manifest: dict[str, Any],
+                                 files: dict[str, str]) -> tuple[dict[str, Any], str | None]:
+    """The create of a reference app (task 5554): the draft package and its
+    draft files in ONE session, as the folder create route makes them. Answers
+    the package and ``draft_files_sha256``, which the publish names.
+
+    :func:`_create_checked` with *resume* takes the create lock first. A new
+    package gets the files through ``store.save_draft_files``, so the code-right
+    gate, the path rules and the size limits of a member save apply, and a
+    refusal writes nothing, the package neither. A resumed draft (a publish
+    that failed) must hold exactly the files of the template, or the answer is
+    409 ``package_exists`` and nothing is written, as for a changed manifest."""
+    with _store_errors():
+        encoded = store.check_manifest(manifest)
+    held = await _studio_held(user)
+    async with _tenant_session() as db:
+        with _store_errors():
+            package, created = await _create_checked(db, user, manifest, resume=True)
+            if created:
+                saved = await store.save_draft_files(
+                    db, user.email, package.id, files, author=_draft_author(user),
+                    expected_hash=None, studio_held=held)
+            else:
+                saved = await store.get_draft_files(db, user.email, package.id, studio_held=held)
+                if saved is not None and saved.files != files:
+                    # A draft with other files is not the template.
+                    raise _package_exists(package.id)
+            if saved is None:
+                raise _not_found()
+    if created:
+        await _audit_create(user, package, encoded)
+    return {"package": _package_out(package)}, saved.sha256
 
 
 @router.get("/templates")
@@ -1133,7 +1175,13 @@ async def create_from_template(
 
     An Operations listing for an org off ``OPS_APPS_ORGS`` is an unknown
     template: 422 before any read, so the answer does not show that it exists
-    (OPM-1)."""
+    (OPM-1). So is a reference app for an org off ``STUDIO_CODE_FIRST_ORGS``.
+
+    A reference app (task 5554) carries draft files.
+    :func:`_create_template_draft` saves them with the package, and the publish
+    names their hash, so it copies exactly those files into version 1. A member
+    whom the code-right gate refuses gets 403 ``code_off`` or ``code_paused``,
+    and nothing is written."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     body = await _json_body(request)
@@ -1142,12 +1190,23 @@ async def create_from_template(
     manifest = templates.get_template(wanted) if served else None
     if manifest is None:
         raise _unprocessable(UNKNOWN_TEMPLATE, [{"path": "$.template", "message": UNKNOWN_TEMPLATE}])
+    files = templates.get_template_files(wanted)
+    if wanted in templates.CODE_TEMPLATE_IDS and not files:
+        # A reference app with no files would publish a code view with no screen. A build that
+        # lost the folder refuses here, before any read, and installs nothing.
+        raise HTTPException(status_code=503, detail={
+            "code": TEMPLATE_FILES_MISSING, "message": TEMPLATE_FILES_MISSING_TEXT})
     # The catalog first: a catalog that is down answers 503 and writes nothing.
     known = await _catalog(user)
-    created = await _create_draft(user, manifest, resume=True)
+    files_sha: str | None = None
+    if files:
+        created, files_sha = await _create_template_draft(user, manifest, files)
+    else:
+        created = await _create_draft(user, manifest, resume=True)
     pid = created["package"]["id"]
     published = await _publish_draft(user, pid, "", None, ORIGIN_IDE, known=known,
-                                     first_of=manifest["id"], template_manifest=manifest)
+                                     first_of=manifest["id"], template_manifest=manifest,
+                                     files_expected=files_sha)
     return {"package": created["package"], **published}
 
 

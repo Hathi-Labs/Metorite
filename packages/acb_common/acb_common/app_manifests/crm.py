@@ -180,9 +180,16 @@ _PACKAGE_FIELDS = (
 
 #: WS-OPS OPM-1b: the dark catalog product, behind CRM_PRODUCTS_ORGS.
 _PRODUCTS = (
-    "WS-OPS OPM-1b: the dark catalog product (operations_apps.md §5.1), with "
-    "no UI. No chat tool reaches it yet. The slice that adds the UI adds the "
-    "tool, and moves this row."
+    "WS-OPS OPM-1b: the dark catalog product (operations_apps.md §5.1). CRX 10f-1 "
+    "gives the list a screen (the Products tab) and the chat tool crm_list_products. "
+    "No screen makes a product yet, so no chat tool does. The slice that adds that "
+    "screen adds the tool, and moves this row."
+)
+#: CRX 10f-1 (task 6199): the price list file, dark behind CRM_PRICES_ORGS.
+_PRICE_IMPORT = (
+    "CRX 10f-1: an Excel price list is a file upload on the Products tab "
+    "(crm_complete.md 10f). A chat tool sends no file, as for the CSV import. A "
+    "member adds one price in the chat with crm_add_price."
 )
 
 #: CRX-1a (task 2734): the dark modules that a company makes, behind
@@ -203,6 +210,13 @@ _COHORTS = (
     "CRX 5d: the dark list of the records behind one number of Leads by month or of Which "
     "source pays (crm_complete.md §7a). The screen opens it. The chat tool crm_funnel says "
     "the numbers of the two reports and reads no record of them."
+)
+#: MAP-3 (task 5812): the sales stretch of the Company map, behind COMPANY_MAP_ORGS.
+_COMPANY_MAP = (
+    "MAP-3: the dark sales stretch of the Company map and the records behind one leak "
+    "(proactive_agent.md §13.10). The Company map page reads it. It adds no chat tool: "
+    "'Ask Mira about this' opens the chat with the leak named, and the chat reads the same "
+    "deals and leads through crm_funnel and crm_aggregate."
 )
 #: CRX 2b (task 6056): the value groups of a field, behind CRM_VALUE_GROUPS_ORGS.
 #: An approved group changes each count of the company, so an admin sets it up
@@ -374,8 +388,14 @@ CRM = App(
         Route("PUT", "/crm/organizations/{record_id}/package-fields/{install_id}/{field_key}", "",
               "X", reason=_PACKAGE_FIELDS),
         # ── products.py (WS-OPS OPM-1b, dark behind CRM_PRODUCTS_ORGS) ──
-        Route("GET", "/crm/products", "", "X", reason=_PRODUCTS),
+        # CRX 10f-1: the Products tab reads the list, so crm_list_products reaches it.
+        Route("GET", "/crm/products", "crm_list_products", "A", off_door=_DOOR_READ),
         Route("POST", "/crm/products", "", "X", reason=_PRODUCTS),
+        # ── prices.py (CRX 10f-1, dark behind CRM_PRICES_ORGS, the pack crm-prices) ──
+        Route("GET", "/crm/prices", "crm_list_prices", "A", off_door=_DOOR_READ),
+        Route("POST", "/crm/prices", "crm_add_price", "B", off_door=_DOOR_WRITE),
+        Route("PATCH", "/crm/prices/{price_id}", "crm_change_price", "B", off_door=_DOOR_WRITE),
+        Route("POST", "/crm/prices/import", "", "X", reason=_PRICE_IMPORT),
         # ── owners ──
         Route("GET", "/crm/owners", "crm_list_owners", "A", off_door=_DOOR_READ, sandbox=True),
         # ── activities ──
@@ -479,6 +499,9 @@ CRM = App(
         Route("GET", "/crm/reports/cohorts/records", "", "X", reason=_COHORTS),
         Route("GET", "/crm/reports/sources", "crm_funnel", "A", off_door=_DOOR_READ),
         Route("GET", "/crm/reports/sources/records", "", "X", reason=_COHORTS),
+        # MAP-3 (task 5812), dark behind COMPANY_MAP_ORGS. No chat tool.
+        Route("GET", "/crm/reports/company-map", "", "X", reason=_COMPANY_MAP),
+        Route("GET", "/crm/reports/company-map/records", "", "X", reason=_COMPANY_MAP),
         # AH-4 (task 5135, navigation_shell.md §4.6.9a rule 10): the CRM Home
         # read. The chat reads it through the `home` kind of crm_report.
         Route("GET", "/crm/home", "crm_report", "A", off_door=_DOOR_READ),

@@ -152,9 +152,12 @@ from gateway.routes.crm.flags import (
     merge_allowed,
     modules_allowed,
     pipelines_allowed,
+    prices_allowed,
+    products_allowed,
     recycle_bin_allowed,
     saved_funnels_allowed,
     stage_edit_allowed,
+    stage_rules_allowed,
     stage_time_allowed,
     tags_allowed,
     targets_allowed,
@@ -548,6 +551,14 @@ class CrmModeModel(BaseModel):
     stage_time: bool | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
+    #: CRX 9d (task 6150): ``true`` when ``CRM_STAGE_RULES_ORGS`` gives this
+    #: Native CRM the rules of a stage on the screen: the "Needs" picker of a
+    #: deal stage and a lead status, and the move dialog that asks for each
+    #: missing value. Each other CRM leaves it OUT. The admin write and the
+    #: move check read the flag again.
+    stage_rules: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
     #: CRX 2b (task 6056): ``true`` when ``CRM_VALUE_GROUPS_ORGS`` holds the org.
     #: The settings of an admin then show "Group values", and the filter bar of
     #: the leads shows the lead source. Each other CRM leaves it OUT.
@@ -575,6 +586,12 @@ class CrmModeModel(BaseModel):
     #: CRX 10c (task 6190): ``true`` when ``CRM_LEAD_POINTS_ORGS`` lets this Native
     #: CRM sort leads by "Best first". Each other CRM leaves it OUT.
     lead_points: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
+    #: CRX 10f-1 (task 6199): ``true`` when ``CRM_PRICES_ORGS`` and
+    #: ``CRM_PRODUCTS_ORGS`` both hold the org of this Native CRM. The rail then
+    #: shows Products. Each other CRM leaves it OUT. Each route checks both again.
+    prices: bool | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
     #: CRX 6d (task 6114): ``true`` when ``CRM_RECYCLE_BIN_ORGS`` gives this Native
@@ -686,6 +703,7 @@ async def get_crm_mode(
         explore=True if mode == "native" and explore_allowed(org) else None,
         journey=True if moves and journey_strip_allowed(org) else None,
         stage_time=True if mode == "native" and stage_time_allowed(org) else None,
+        stage_rules=True if mode == "native" and stage_rules_allowed(org) else None,
         value_groups=True if mode and value_groups_allowed(org) else None,
         imports=True if mode == "native" and import_allowed(org) else None,
         bulk=True if mode == "native" and bulk_edit_allowed(org) else None,
@@ -694,6 +712,8 @@ async def get_crm_mode(
         targets=True if mode == "native" and targets_allowed(org) else None,
         merge=True if mode == "native" and merge_allowed(org) else None,
         lead_points=True if mode == "native" and lead_points_allowed(org) else None,
+        prices=(True if mode == "native" and prices_allowed(org) and products_allowed(org)
+                else None),
         task_links=True if task_links_allowed(org) else None,
         lead_assign=True if mode == "native" and lead_assign_allowed(org) else None,
         form_studio=True if mode == "native" and form_studio_allowed(org) else None,

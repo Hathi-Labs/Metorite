@@ -80,6 +80,8 @@ SKU_TAKEN_TEXT = "Another product of your organization has this SKU."
 BUSY_TEXT = "The catalog is busy. Try again in a moment."
 NOT_READY_TEXT = "The catalog is not ready. Try again in a moment."
 NO_ROOM_TEXT = "The catalog has no room in your organization. {cap}"
+#: The longest search text of the products list (CRX 10f-1).
+MAX_SEARCH_CHARS = 64
 #: The largest body of a new product, in bytes.
 MAX_BODY_BYTES = 16 * 1024
 
@@ -221,15 +223,22 @@ async def _read_body(request: Request) -> ProductIn:
 async def list_products(
     limit: int | None = Query(default=None, ge=1),
     offset: int | None = Query(default=None, ge=0),
+    q: str | None = Query(default=None, max_length=MAX_SEARCH_CHARS),
     user: UserContext = Depends(get_current_user),
 ) -> dict[str, Any]:
-    """One page of the products of the caller's org, by SKU."""
+    """One page of the products of the caller's org, by SKU.
+
+    *q* (CRX 10f-1) keeps the products whose SKU holds that text, in any
+    case. The SKU is the one hot field, so the search reads its index. An
+    empty *q*, or none, gives each product, as before."""
     viewer = _viewer(user)
+    wanted = (q or "").strip()
+    found = [{"field": "sku", "op": "contains", "value": wanted}] if wanted else None
     try:
         async with _tenant_session() as db:
             pid, obj = await _product_object(db)
             page = await objects_store.query_records(
-                db, package_id=pid, object_id=obj.id, viewer=viewer,
+                db, package_id=pid, object_id=obj.id, viewer=viewer, filter=found,
                 sort={"field": "sku", "dir": "asc"}, limit=limit, offset=offset)
     except _REFUSALS as exc:
         raise _store_error(exc) from None

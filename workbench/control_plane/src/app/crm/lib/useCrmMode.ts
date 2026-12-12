@@ -300,6 +300,23 @@ export function useBulkFlag(enabled: boolean): boolean {
 }
 
 /**
+ * CRX 10f-1 (task 6199): true when the Products tab shows (`prices` of
+ * `GET /crm/mode`, behind `CRM_PRICES_ORGS` and `CRM_PRODUCTS_ORGS`).
+ */
+export function usePricesFlag(enabled: boolean): boolean {
+  return usePricesRead(enabled).on;
+}
+
+/**
+ * CRX 10f-1: the Products flag, and whether its read is still open. The page reads
+ * `settled` to send `?tab=products` back to the default tab when the flag is off.
+ */
+export function usePricesRead(enabled: boolean): { on: boolean; settled: boolean } {
+  const { body, loading } = useModeRead(enabled);
+  return { on: body?.prices === true, settled: !enabled || !loading };
+}
+
+/**
  * CRX 10c (task 6190): true when the Leads list may sort by "Best first"
  * (`lead_points` of `GET /crm/mode`, behind `CRM_LEAD_POINTS_ORGS`).
  */
@@ -421,6 +438,16 @@ export function useTaskLinksFlag(): boolean {
 /** CRX 5b (task 6112): true when this Native CRM shows the time-in-stage card. */
 export function useStageTimeFlag(enabled: boolean): boolean {
   return useModeBody(enabled)?.stage_time === true;
+}
+
+/**
+ * CRX 9d (task 6150): true when this Native CRM shows the rules of a stage on the
+ * screen (`stage_rules` of `GET /crm/mode`, behind `CRM_STAGE_RULES_ORGS`). The
+ * same one read as the labels. The admin write and the move check read the flag
+ * again, so the gateway stays the boundary.
+ */
+export function useStageRulesFlag(enabled: boolean): boolean {
+  return useModeBody(enabled)?.stage_rules === true;
 }
 
 export type CoreStatesState = {
@@ -566,7 +593,14 @@ export function useOwners(enabled: boolean): CrmOwner[] | null {
   return res.data ?? null;
 }
 
-export type FieldDefsState = { defs: FieldDef[] | null; loading: boolean };
+export type FieldDefsState = {
+  defs: FieldDef[] | null;
+  loading: boolean;
+  /** Read the definitions again (CRX 9d: "Try again" of the Needs picker). */
+  refresh: () => void;
+  /** A read again runs over the answer on screen (a `null` after a failure too). */
+  refreshing: boolean;
+};
 
 /**
  * The field definitions of one entity (CRM-Q4). Every failure reads as "no
@@ -578,7 +612,12 @@ export function useFieldDefs(entity: EntitySlug | null): FieldDefsState {
     entity ? `crm:fields:${entity}` : null,
     () => api.listFields(entity!).catch(() => null),
   );
-  return { defs: res.data ?? null, loading: entity !== null && res.loading };
+  return {
+    defs: res.data ?? null,
+    loading: entity !== null && res.loading,
+    refresh: res.refresh,
+    refreshing: entity !== null && res.refreshing,
+  };
 }
 
 export type FieldLayoutState = {

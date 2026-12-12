@@ -29,11 +29,11 @@ export const dynamic = "force-dynamic";
 const STREAMED_PATHS = new Set(["export/all.zip"]);
 
 /**
- * CRX 6a (task 2735): the one route whose POST body is a FILE. `req.json()` would
+ * CRX 6a (task 2735): the routes whose POST body is a FILE, and the price list of CRX 10f-1. `req.json()` would
  * lose it, so its bytes go on as they are. The gateway reads up to 10,000 rows
  * before it answers, so it gets more time. The gateway caps the size (20 MB).
  */
-const FILE_PATHS = new Set(["imports"]);
+const FILE_PATHS = new Set(["imports", "prices/import"]);
 const FILE_TIMEOUT_MS = 2 * 60_000;
 
 /** How long a streamed download may run. */

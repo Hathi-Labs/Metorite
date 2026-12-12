@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Metorite Foreman</title>
+<link rel="stylesheet" href="/screen.css">
+</head>
+<body>
+<header class="bar">
+  <h1>Metorite Foreman</h1>
+  <nav id="tabs" role="tablist" aria-label="Foreman"></nav>
+  <span id="fresh" class="muted" role="status"></span>
+</header>
+<div id="stale" class="notice" hidden>Foreman does not answer. What you see is old.</div>
+<main id="home" class="grid">
+  <section class="card" aria-labelledby="h-link"><h2 id="h-link">Metorite</h2><div id="link" class="rows"></div></section>
+  <section class="card" aria-labelledby="h-acct"><h2 id="h-acct">Claude account</h2><div id="account" class="rows"></div></section>
+  <section class="card wide" aria-labelledby="h-jobs"><h2 id="h-jobs">Jobs on this machine</h2><div id="jobs"></div></section>
+  <section class="card wide" aria-labelledby="h-fold"><h2 id="h-fold">Allowed folders</h2><div id="folders"></div></section>
+</main>
+<iframe id="addon" title="Add-on" hidden></iframe>
+<script src="/screen.js"></script>
+</body>
+</html>
