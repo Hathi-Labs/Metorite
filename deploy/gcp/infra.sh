@@ -431,6 +431,8 @@ SECRETS=(
   "operator-google-secret:operator"
   "gmail-oauth-id:operator"
   "gmail-oauth-secret:operator"
+  "outlook-oauth-id:operator"
+  "outlook-oauth-secret:operator"
   "cc-org-key:operator"
 )
 

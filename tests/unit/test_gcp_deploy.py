@@ -1653,3 +1653,36 @@ def test_org_ids_renders_a_comma_list(tmp_path: Path, value: str, want: str):
                        env={**os.environ, "VAL": value}, timeout=30)
     assert r.returncode == 0, r.stderr
     assert r.stdout == want
+
+
+# ── Task 6209: the Outlook connect ───────────────────────────────────────────
+# Two optional operator secrets render MSFT_OAUTH_*. A missing secret renders
+# blank, and the gateway then offers no Outlook connect.
+
+
+def test_outlook_connect_secrets_are_operator_secrets():
+    infra = _read(GCP / "infra.sh")
+    for sid in ("outlook-oauth-id", "outlook-oauth-secret"):
+        assert f'"{sid}:operator"' in infra, f"{sid} must be an operator secret, never generated"
+    readme = _read(GCP / "README.md")
+    assert "| `outlook-oauth-id` | operator, optional |" in readme
+    assert "| `outlook-oauth-secret` | operator, optional |" in readme
+    assert "https://app.<base>/api/email/oauth/microsoft/callback" in readme
+
+
+def test_outlook_connect_readme_names_every_graph_scope():
+    # The README tells the person which permissions to add to the Entra app.
+    # It must name each scope that the connect asks for, or the consent fails.
+    from email_ingestion.providers.outlook import GRAPH_SCOPES
+
+    readme = _read(GCP / "README.md")
+    row = next(l for l in readme.splitlines() if l.startswith("| `outlook-oauth-id`"))
+    for scope in GRAPH_SCOPES:
+        assert f"`{scope.rsplit('/', 1)[-1]}`" in row, scope
+
+
+def test_outlook_connect_template_lines():
+    app = _names(_read(ENV / "app.env.template"), commented=False)
+    # The names that the gateway reads (acb_common settings, app_credentials.py).
+    assert app["MSFT_OAUTH_CLIENT_ID"] == "{{secret?:outlook-oauth-id}}"
+    assert app["MSFT_OAUTH_CLIENT_SECRET"] == "{{secret?:outlook-oauth-secret}}"
