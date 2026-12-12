@@ -1355,6 +1355,16 @@ The flip is owner-only.
 `/projects/my/focus-sessions` route answers 404 before any database work. A
 reload applies it. The flip stays OWNER-GATE (`enforcement-flip`).
 
+`FOREMAN_MAP_ORGS` turns on the read of the Foreman screen for each org
+(`metorite_forge.md` §4.2 and §14.2, FORGE-W12a). For a listed org, or for
+each org with `*`, a Foreman reads the Agents map and the own machines of its
+member (`GET /foreman/map`). Empty, the default, makes the edge door and the
+gateway route answer 404 before any read. Its one reader is
+`acb_auth.agent_oauth.foreman_map_allowed`, and a reload applies a change on
+the gateway. The edge restarts through `scripts/flag_flip.py` (`EDGE_FLAGS`).
+On, the token of a machine reads the titles of tasks, so the flip is owner-only
+(`enforcement-flip`).
+
 `FORGE_ORGS` turns on the start order of Metorite Forge for each org
 (`metorite_forge.md` §4 and §14.2, FORGE-3). For a listed org, a member orders
 a start of a coding agent at one of their own seats through
@@ -2191,6 +2201,17 @@ Its one reader is `gateway.routes.studio.flags.run_as_consent_allowed`, and
 each request asks it. It also needs `STUDIO_ORGS` and `PACKAGE_HOST_ORGS`, and
 the screen needs `NEXT_PUBLIC_STUDIO_RUN_AS_CONSENT`. A reload applies a
 change, and the flip stays OWNER-GATE (`enforcement-flip`).
+
+`STUDIO_SCREEN_CLICK_WRITES_ORGS` opens the click write of a custom screen
+(`ai_studio_rows/L1.md` L1e, task 6191). For each listed org, a real click on
+Save stores a create or an update at once, with no card. A delete still asks.
+`*` lists every org, and the default is empty. Empty means each screen write
+draws the card of L1c, and the action door refuses a call with the `click` key.
+
+Its one reader is `gateway.routes.studio.flags.screen_click_writes_allowed`.
+The shell read and each door call ask it, and it also needs `STUDIO_ORGS`. The
+page reads the fact `studio_screen_click_writes` at the next shell read. A
+reload applies a change, and the flip stays OWNER-GATE (`enforcement-flip`).
 
 `STUDIO_SEARCH_ORGS` opens the `studio` source of company search
 (`ai_studio.md` §14 C5a). For each listed org, `search_company` reads the

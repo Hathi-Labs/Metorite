@@ -371,6 +371,7 @@ _READERS = {
     "STUDIO_PRESS_ORGS": ("gateway.routes.studio.flags", "press_allowed"),
     "STUDIO_REVISIONS_ORGS": ("gateway.routes.studio.flags", "revisions_allowed"),
     "STUDIO_RUN_AS_CONSENT_ORGS": ("gateway.routes.studio.flags", "run_as_consent_allowed"),
+    "STUDIO_SCREEN_CLICK_WRITES_ORGS": ("gateway.routes.studio.flags", "screen_click_writes_allowed"),
     "STUDIO_SEARCH_ORGS": ("gateway.routes.studio.flags", "search_allowed"),
     "STUDIO_TIMER_BELL_ORGS": ("gateway.routes.studio.flags", "timer_bell_allowed"),
     "SUBAGENT_DATA_TOOLS_ORGS": ("gateway.datasets.store", "subagent_data_tools_allowed"),
@@ -490,6 +491,23 @@ def test_forge_playbook_orgs_reload_and_the_reader_follows(env, monkeypatch) -> 
     assert "FORGE_PLAYBOOK_ORGS" in fr.reload_flags().applied
     assert forge_playbook_allowed(org)
     assert not forge_playbook_allowed(other)
+
+
+def test_foreman_map_orgs_reload_and_the_reader_follows(env, monkeypatch) -> None:
+    """FORGE-W12a. The reader takes an organization id, so it is not in
+    ``_READERS``."""
+    from acb_auth.agent_oauth import foreman_map_allowed
+
+    org = "00000000-0000-4000-8000-00000000000a"
+    other = "00000000-0000-4000-8000-00000000000b"
+    assert fr.reloadable("FOREMAN_MAP_ORGS")
+    monkeypatch.setenv("FOREMAN_MAP_ORGS", "")
+    get_settings.cache_clear()
+    assert not foreman_map_allowed(org)
+    env(**{**_START, "FOREMAN_MAP_ORGS": org})
+    assert "FOREMAN_MAP_ORGS" in fr.reload_flags().applied
+    assert foreman_map_allowed(org)
+    assert not foreman_map_allowed(other)
 
 
 def test_chat_no_shrink_orgs_reload_and_their_reader_follows(env, monkeypatch) -> None:

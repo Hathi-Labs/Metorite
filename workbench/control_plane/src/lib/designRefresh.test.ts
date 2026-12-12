@@ -40,7 +40,10 @@ describe("the design refresh flag", () => {
 
   it("an Aroh build forces no route to light: its onboarding has a dark form", () => {
     vi.stubEnv("NEXT_PUBLIC_BRAND", "aroh");
-    expect(onboardingFrameOn()).toBe(true);
+    // AROH-11d (task 6222): the flag alone draws the frame, for both brands.
+    // An Aroh build with the flag off keeps the classic card, as Metorite does.
+    expect(arohLook()).toBe(true);
+    expect(onboardingFrameOn()).toBe(false);
     for (const p of ["/signin", "/signin/code", "/signup"]) expect(refreshForcesLight(p)).toBe(false);
     vi.unstubAllEnvs();
   });
@@ -49,11 +52,16 @@ describe("the design refresh flag", () => {
     // The refresh branch returns early; the classic return stays below it.
     for (const f of ["../app/signin/SignInForm.tsx", "../app/signin/code/CodeForm.tsx", "../app/signup/SignUpForm.tsx", "../components/onboarding/NoMembership.tsx"]) {
       const src = readFileSync(new URL(f, import.meta.url), "utf8");
-      // AROH-10f (task 6050): the gate is `onboardingFrameOn()`, the flag or
-      // an Aroh build. The sign-up form reads it once, as `frame`.
+      // The gate is `onboardingFrameOn()`, the flag alone (AROH-11d, task
+      // 6222). The sign-up form reads it once, as `frame`.
       const gate = Math.max(src.indexOf("if (onboardingFrameOn())"), src.indexOf("if (frame) {\n    return ("));
       expect(gate, f).toBeGreaterThan(-1);
       expect(src.indexOf("return (", gate + 1), f).toBeGreaterThan(gate);
     }
+  });
+
+  it("reads the flag alone, and never the brand (AROH-11d, task 6222)", () => {
+    const src = readFileSync(new URL("./designRefresh.ts", import.meta.url), "utf8");
+    expect(src).toMatch(/export function onboardingFrameOn\(\): boolean \{\s+return DESIGN_REFRESH;\s+\}/);
   });
 });
