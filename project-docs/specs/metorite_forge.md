@@ -1088,7 +1088,7 @@ The instructions for an agent say: attach each file that you made for a person, 
 - **FORGE-6b, the fix case.** R8 in `test_forge_fix_r8.py`, with its helpers: `test_an_answer_on_a_fix_run_makes_a_fix_order`. An answer on a run with a `fix` order makes a new order of kind `fix`. An agent with no pinned connection then gets 403 `fix_needs_pinned_connection` on the claim and on a start of the new run.
 - **Verify.** `uv run pytest tests/unit/test_forge_answer_start_r8.py tests/unit/test_agent_run_dispatch_r8.py tests/unit/test_answer_watcher.py -q`
 - **Fence.** `test_forge_answer_start_r8.py` (new).
-- **Status (2026-12-12).** FORGE-6a merged as `d8615a7a84` (pull request 4457). It ships dark behind `FORGE_ORGS`, with no migration. FORGE-6b is not started. Its rule changed on 12 Dec 2026: an answer order starts a new run (§4.9). Pull request 4462 (FORGE-12) merges first, and 6b then rebases on it. 4462 is on hold, so 6b assumes no merge time.
+- **Status (2026-12-12).** FORGE-6a merged as `d8615a7a84` (pull request 4457). It ships dark behind `FORGE_ORGS`, with no migration. FORGE-6b is built on branch `forge-6b-5959`, the gateway half, and it is not merged. It ships dark behind `FORGE_ORGS`, with no migration. Its rule changed on 12 Dec 2026: an answer order starts a new run (§4.9). The branch stands on pull request 4462 (FORGE-12). 4462 merges first, and 6b then rebases on it.
 
 **FORGE-7 · The Foreman talks to Metorite.**
 - **Scope.** It works in the folder of FORGE-1. It adds the loop, the journal, the lock file, the stop and the results on disk. It adds the random wait, and its own half of the four checks. FORGE-W2 made `src/metorite.mjs` the one file with the network. FORGE-7 adds the sync to that file, and keeps one network call.

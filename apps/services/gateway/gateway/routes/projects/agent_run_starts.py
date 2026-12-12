@@ -77,14 +77,25 @@ calls :func:`after_member_prompt` after a new prompt of a person. An answer
 of the run's member makes one order of kind ``answer`` at the seat of the
 newest order, and a withdraw cancels one that did not start.
 Fence: ``tests/unit/test_forge_answer_start_r8.py``.
+
+**An answer starts a new run (FORGE-6b, task 5959, §4.9).** When the newest
+order of the run is stored ``ended``, :func:`start_answer_run` makes a NEW
+run in the transaction of the answer. The old run goes to ``abandoned``, and
+no answer order goes on it. The report ``ended`` of the Foreman does the same
+when the live answer of the member is unread (:func:`_answer_after_end`).
+Each path locks the run first, then the order. Fences:
+``tests/unit/test_forge_answer_start_r8.py`` and, for the kind ``fix``,
+``tests/unit/test_forge_fix_r8.py``.
 """
 
 from __future__ import annotations
 
+import json
 from collections.abc import Sequence
 from typing import Any
 
 from acb_auth import UserContext, agent_oauth, get_current_user
+from acb_auth.agent_oauth import ACTOR_VIA_PATTERN, actor_via_for
 from acb_common import get_logger
 from acb_common.brand import branded
 from fastapi import Depends, HTTPException, Response
@@ -559,10 +570,11 @@ KIND_ANSWER = "answer"
 
 _OPEN_STATES_SQL = ", ".join(f"'{s}'" for s in OPEN_STATES)
 
-#: The newest order of one run: its seat and its CLI. An answer order takes
-#: both from here, never from a request body.
+#: The newest order of one run: its seat, its CLI, its STORED state and its
+#: kind. An answer order takes the seat and the CLI from here, never from a
+#: request body. FORGE-6b reads the state and the kind.
 _LAST_ORDER_SQL = (
-    "SELECT s.seat_connection_id, s.agent FROM pm_agent_run_starts s"
+    "SELECT s.seat_connection_id, s.agent, s.state, s.kind FROM pm_agent_run_starts s"
     " WHERE s.run_id = CAST(:rid AS uuid)"
     " ORDER BY s.made_at DESC, s.id LIMIT 1"
 )
@@ -624,11 +636,17 @@ async def after_member_prompt(db: Any, run: Any, user: UserContext, *,
       member wrote that answer, the answer order of the run that is still
       ``waiting`` becomes ``cancelled``. A started order stays.
     * *answered* is true for a prompt that answers a question. When the
-      run's member wrote it and the newest order of the run names a seat,
-      one order of kind ``answer`` goes to the same seat and CLI. First, a
-      ``waiting`` order that a read shows as ``cancelled`` gets the stored
-      ``cancelled``. An open order of the run (by the stored state) makes
-      the insert do nothing.
+      run's member wrote it and the newest order of the run names a seat:
+
+      - FORGE-6b. The STORED state of that order is ``ended``: the answer
+        starts a NEW run (:func:`start_answer_run`). No order goes on this
+        run, also when the new run is not made.
+      - Else (FORGE-6a), one order of kind ``answer`` goes to the same seat
+        and CLI. First, a ``waiting`` order that a read shows as
+        ``cancelled`` gets the stored ``cancelled``. An open order of the
+        run (by the stored state) makes the insert do nothing. A newest
+        order that is ``refused`` or ``cancelled`` started no process, so
+        its order goes on this run.
 
     A replace is a withdraw and a new answer, so it cancels and then writes.
     The member, the seat and the org come from the session and the rows,
@@ -656,6 +674,10 @@ async def after_member_prompt(db: Any, run: Any, user: UserContext, *,
     last = (await db.execute(text(_LAST_ORDER_SQL), {"rid": rid})).fetchone()
     if last is None or last.seat_connection_id is None:
         return
+    if last.state == ORDER_ENDED:
+        # FORGE-6b: an answer order never goes on the old run.
+        await start_answer_run(db, rid, member=_member(user))
+        return
     # P2-1: a stale `waiting` order must not block the new order.
     await db.execute(text(_STALE_WAITING_SQL), {"rid": rid})
     made =(await db.execute(text(_ANSWER_INSERT_SQL), {
@@ -665,6 +687,167 @@ async def after_member_prompt(db: Any, run: Any, user: UserContext, *,
     })).fetchone()
     if made is None:
         _log.info("forge.answer_order_skipped", run_id=rid, reason="open_order")
+
+
+# ── An answer starts a new run (FORGE-6b, task 5959) ────────────────────────
+
+#: The stored state of an order whose process ended (§4.3).
+ORDER_ENDED = "ended"
+#: ``kind`` of an order of a fix (§9). An answer on a fix run makes a fix
+#: order again, so rule B4 of FORGE-12 binds the new run too (§14.2 FORGE-6b
+#: item 4).
+KIND_FIX = "fix"
+#: The marker of CIV-14g. The server prompt of a new run holds this text and
+#: the id of the OLD run, and no other text (§4.9 item 5).
+HANDOFF_MARKER = "ANSWER WATCHER HAND-OFF for run"
+#: The fixed system line on the old run (§14.2 FORGE-6b item 6).
+ANSWER_MOVED_TEXT = "The answer went to a new run. Metorite closed this run."
+
+#: The seat connection of the new run, live and of the run's member, as the
+#: member start reads it (``agent_runs.start_agent_run``). A revoked or an
+#: expired seat gives no row.
+_LIVE_SEAT_SQL = (
+    "SELECT id, client_origin, client_id, credential, client_name FROM agent_connection"
+    " WHERE id = CAST(:cid AS uuid) AND lower(member_email) = lower(:me)"
+    "   AND revoked_at IS NULL AND expires_at > now()"
+)
+
+#: The abandon step (item 6). It is its own step, and not ``_take_over``:
+#: the guard of ``_take_over`` tests ``last_activity_at``, and the answer
+#: changed it. It moves the run only while its status is open.
+_ABANDON_SQL = (
+    "UPDATE pm_agent_runs SET status = :to, ended_at = :ts, session_key = NULL,"
+    " waiting_on = NULL, waiting_until = NULL,"
+    " waiting_ref_kind = NULL, waiting_ref_target = NULL"
+    " WHERE id = CAST(:rid AS uuid) AND task_id IS NOT NULL AND status = ANY(:open)"
+    " RETURNING id"
+)
+
+#: The server prompt of the new run (§4.9 item 5). A prompt of the run's
+#: member with no client, so each read treats it as the prompt of the person.
+#: ``content.system`` is a record only. No other code writes a ``prompt``
+#: row with ``content.system``. Fence: ``test_forge_answer_start_r8.py``.
+_SERVER_PROMPT_SQL = (
+    "INSERT INTO pm_agent_run_activities"
+    " (run_id, task_id, type, content, ephemeral, signal, actor, actor_via)"
+    " VALUES (CAST(:rid AS uuid), CAST(:tid AS uuid), 'prompt', CAST(:content AS jsonb),"
+    "         false, 'continue', :actor, NULL)"
+)
+
+class _NoNewRun(Exception):
+    """Rolls the savepoint of :func:`start_answer_run` back."""
+
+
+async def start_answer_run(db: Any, run_id: str, *, member: str) -> str | None:
+    """FORGE-6b (§4.9 item 2, §14.2 FORGE-6b). The ONE maker of the new run
+    of an answer. The id of the new run, or ``None`` when it makes nothing.
+
+    Two callers, each in its own transaction, after the answer is saved:
+    :func:`after_member_prompt` when the newest order is stored ``ended``,
+    and :func:`_answer_after_end` when the Foreman reports ``ended`` and an
+    unread answer of the run's member waits. *member* is the writer of the
+    answer, from the session or from the row, never from a request (R5).
+
+    It locks the run FIRST. Then it reads the orders. It makes nothing when
+    ``FORGE_ORGS`` does not hold the org of the run, when the run is not
+    open, when *member* is not the run's member, when the newest order is
+    not stored ``ended``, and when the seat is revoked or expired. A skip
+    writes one log line with no text of the answer.
+
+    Else, under one savepoint: the abandon step, the new run (``created``,
+    on the seat, with no session and no act of an agent), the server prompt
+    and the new order through :func:`write_order`. The new order has the
+    kind ``fix`` when the newest order is a fix, else ``answer``. When the
+    insert of the run finds another open run of the task, the savepoint
+    rolls back, so the old run stays open."""
+    await db.execute(text(agent_runs._LOCK_TASK_RUN_SQL), {"rid": run_id})
+    run = (await db.execute(text(agent_runs._LOAD_TASK_RUN_SQL), {
+        "rid": run_id, **agent_runs._bound_needs_agent_binds()})).fetchone()
+    if run is None or not forge_allowed(getattr(run, "organization_id", None)):
+        return None
+    if run.status not in AGENT_RUN_OPEN_STATUSES:
+        _log.info("forge.answer_run_skipped", run_id=run_id, reason="run_not_open")
+        return None
+    if not _runs_member(run, member):
+        return None
+    last = (await db.execute(text(_LAST_ORDER_SQL), {"rid": run_id})).fetchone()
+    if last is None or last.state != ORDER_ENDED or last.seat_connection_id is None:
+        return None
+    seat = str(last.seat_connection_id)
+    conn = (await db.execute(text(_LIVE_SEAT_SQL), {
+        "cid": seat, "me": run.member_email})).fetchone()
+    via = actor_via_for(
+        conn.client_origin, client_id=conn.client_id, credential=conn.credential,
+        connection_id=str(conn.id), client_name=conn.client_name,
+    ) if conn is not None else ""
+    if conn is None or not ACTOR_VIA_PATTERN.fullmatch(via):
+        _log.info("forge.answer_run_skipped", run_id=run_id, reason="seat_gone")
+        return None
+    kind = KIND_FIX if last.kind == KIND_FIX else KIND_ANSWER
+    try:
+        async with agent_runs._savepoint(db):
+            made = await _hand_over(db, run, seat=seat, via=via, agent=last.agent, kind=kind)
+    except _NoNewRun:
+        _log.info("forge.answer_run_skipped", run_id=run_id, reason="task_held")
+        return None
+    _log.info("forge.answer_run_made", run_id=run_id, new_run_id=made, kind=kind)
+    return made
+
+
+async def _hand_over(db: Any, run: Any, *, seat: str, via: str, agent: str | None,
+                     kind: str) -> str:
+    """The writes of :func:`start_answer_run`, on the locked open *run*,
+    inside its savepoint. The abandon comes before the insert of the new
+    run, because the index ``pm_agent_runs_one_open_per_task`` is not
+    deferrable. :class:`_NoNewRun` rolls all of it back."""
+    rid, tid = str(run.id), str(run.task_id)
+    ts = await agent_runs._clock(db)
+    to = agent_runs.transition(run.status, "abandon")
+    gone = (await db.execute(text(_ABANDON_SQL), {
+        "to": to, "ts": ts, "rid": rid, "open": list(AGENT_RUN_OPEN_STATUSES)})).fetchone()
+    if gone is None:
+        raise _NoNewRun
+    await agent_runs._end_children(db, rid, to, ts)
+    # The answer moved the run out of `awaiting`, so this marks no bell in
+    # the common case. A run that asked again keeps no bell that asks.
+    await agent_runs._close_question_bells(db, run, to)
+    await agent_runs._system_activity(db, run, actor_email=run.member_email, via=None,
+                                      body=ANSWER_MOVED_TEXT)
+    made = (await db.execute(text(agent_runs._INSERT_RUN_SQL), {
+        "tid": tid, "me": run.member_email, "cid": seat, "via": via, "status": "created",
+        "by": run.member_email, "started": None, "link": None, "ts": ts, "agent_ts": None,
+        "key": None, "sk": None, "label": None, "own": None,
+        **agent_runs._place_binds(None),
+    })).fetchone()
+    if made is None:
+        raise _NoNewRun
+    new = str(made.id)
+    await db.execute(text(_SERVER_PROMPT_SQL), {
+        "rid": new, "tid": tid, "actor": run.member_email,
+        "content": json.dumps({"body": f"{HANDOFF_MARKER} {rid}", "system": True}),
+    })
+    await write_order(db, on=True, run_id=new, task_id=tid, me=run.member_email,
+                      seat=seat, agent=agent, kind=kind)
+    return new
+
+
+async def _answer_after_end(db: Any, run_id: str) -> None:
+    """FORGE-6b (§4.9 item 3). The Foreman reported ``ended`` on an order of
+    the LOCKED run *run_id*. When the live answer of the run is unread
+    (``agent_runs._live_unread``) and the run's member wrote it with no
+    client, the answer starts a new run (:func:`start_answer_run`)."""
+    run = (await db.execute(text(agent_runs._LOAD_TASK_RUN_SQL), {
+        "rid": run_id, **agent_runs._bound_needs_agent_binds()})).fetchone()
+    if run is None or run.status not in AGENT_RUN_OPEN_STATUSES:
+        return
+    live = await agent_runs._live_unread(db, run)
+    if live is None:
+        return
+    writer = (await db.execute(text(_ANSWER_WRITER_SQL),
+                               {"aid": str(live.id), "rid": run_id})).fetchone()
+    if writer is None or writer.actor_via is not None or not _runs_member(run, writer.actor):
+        return
+    await start_answer_run(db, run_id, member=str(writer.actor))
 
 
 # ── The routes ──────────────────────────────────────────────────────────────
@@ -870,11 +1053,22 @@ _JOB_LIVE_SQL = (
 )
 
 #: A job that ended. A Foreman that restarted reports it with a new instance,
-#: so the seat alone decides. The order must have been taken once.
+#: so the seat alone decides. The order must have been taken once. FORGE-6b:
+#: the run of the order is locked first (:data:`_JOB_RUN_SQL`).
 _JOB_ENDED_SQL = (
     "UPDATE pm_agent_run_starts AS s SET state = 'ended', result = CAST(:result AS text),"
     f" ended_at = now(), lease_until = NULL, reason = NULL, {_JOB_FACTS_SQL}"
     f" WHERE s.id = CAST(:sid AS uuid) AND {_MINE_SQL}"
+    "   AND s.state IN ('waiting', 'taken', 'running', 'stopping')"
+    "   AND s.taken_by_instance IS NOT NULL"
+    " RETURNING s.run_id"
+)
+
+#: FORGE-6b, the lock order (§14.2). The run of one order of the calling
+#: seat, by a plain read. The ``ended`` branch locks this run, and only then
+#: updates the order, as each other path does: the run first, then the order.
+_JOB_RUN_SQL = (
+    f"SELECT s.run_id FROM pm_agent_run_starts s WHERE s.id = CAST(:sid AS uuid) AND {_MINE_SQL}"
     "   AND s.state IN ('waiting', 'taken', 'running', 'stopping')"
     "   AND s.taken_by_instance IS NOT NULL"
 )
@@ -952,7 +1146,15 @@ async def _apply_job(
     sid = {"sid": job["start_id"], **keys}
     facts = {"subagents": job["subagents"], "sha": job["commit_sha"]}
     if job["state"] == "ended":
-        await db.execute(text(_JOB_ENDED_SQL), {**sid, **facts, "result": job["result"]})
+        # FORGE-6b, the lock order: a plain read, the run, then the order.
+        found = (await db.execute(text(_JOB_RUN_SQL), sid)).fetchone()
+        if found is None:
+            return False
+        await db.execute(text(agent_runs._LOCK_TASK_RUN_SQL), {"rid": str(found.run_id)})
+        ended = (await db.execute(text(_JOB_ENDED_SQL), {
+            **sid, **facts, "result": job["result"]})).fetchone()
+        if ended is not None and forge_allowed(org):
+            await _answer_after_end(db, str(ended.run_id))
         return False
     if job["state"] == "refused":
         await db.execute(text(_JOB_REFUSED_SQL), {
@@ -1020,16 +1222,22 @@ async def sync_orders(
     """The order half of one call of the Foreman (§4.2, §4.5, §4.7).
 
     *seat* and *me* are the signed connection and its member, never a body
-    value (R5). The steps: the jobs of the report in the order of their
-    ids, the stops, and then the leases and the takes. Only the jobs wait for
-    a locked order, so two syncs wait in one direction and never deadlock.
+    value (R5). The steps: the jobs of the report, the ``ended`` ones first
+    and each group in the order of its ids, the stops, and then the leases
+    and the takes. Only the jobs wait for a locked run or order, so two
+    syncs wait in one direction and never deadlock. An ``ended`` job locks
+    its run before its order (FORGE-6b), and may start the new run of an
+    unread answer (:func:`_answer_after_end`).
     While ``FORGE_ORGS`` does not hold
     *organization_id*, the last step does not run, so the answer carries
     stops only. The stops take at most half of the answer while a start
     waits, so neither one starves the other."""
     keys = {"seat": seat, "me": me}
     cap = agent_oauth.FOREMAN_ORDERS_MAX
-    jobs = sorted(jobs, key=lambda job: job["start_id"])
+    # FORGE-6b: the `ended` jobs first. Each one locks its run and then its
+    # order. The other jobs lock an order only. So no sync holds an order
+    # while it waits for a run, and the lock order of §14.2 holds.
+    jobs = sorted(jobs, key=lambda job: (job["state"] != "ended", job["start_id"]))
     stops: list[str] = []
     strays: list[str] = []
     for job in jobs:
