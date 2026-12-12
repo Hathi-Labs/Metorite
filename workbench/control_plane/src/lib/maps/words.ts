@@ -12,16 +12,24 @@ export const MAP_WORDS = {
   zoomOut: "Zoom out",
   closeCard: "Close the card",
   tilesFailed: "The street map did not load. Its server did not answer. Try again in a minute.",
+  moreCredits: "Show all map credits",
+  fewerCredits: "Show fewer map credits",
 } as const;
 
 /**
- * The credit line, always on and always in view (CRX rule 7). Each source is a link. The link of
- * OpenStreetMap says "© OpenStreetMap" and opens its copyright page, as the attribution guidelines
- * of the OSMF ask for an ODbL map.
+ * The credit line, always on and always in view (CRX rule 7). Each source is a link, and its title
+ * names the licence (`gateway/maps/data/README.md`). The link of OpenStreetMap says
+ * "© OpenStreetMap" and opens its copyright page, as the attribution guidelines of the OSMF ask for
+ * an ODbL map. A narrow map shows the `short` credits on one line, and a button opens the rest.
  */
 export const MAP_CREDITS = [
-  { name: "DataMeet", href: "https://github.com/datameet/maps" },
-  { name: "Natural Earth", href: "https://www.naturalearthdata.com/" },
-  { name: "Protomaps", href: "https://protomaps.com/" },
-  { name: "© OpenStreetMap", href: "https://www.openstreetmap.org/copyright" },
+  { name: "DataMeet", href: "https://github.com/datameet/maps", licence: "DataMeet: the outline of India CC0 1.0, the states CC BY 4.0", short: false },
+  { name: "Natural Earth", href: "https://www.naturalearthdata.com/", licence: "Natural Earth: the countries, public domain", short: false },
+  { name: "Protomaps", href: "https://protomaps.com/", licence: "Protomaps: the street map build and its style, BSD 3-Clause", short: false },
+  {
+    name: "© OpenStreetMap",
+    href: "https://www.openstreetmap.org/copyright",
+    licence: "OpenStreetMap contributors: the street map data, ODbL 1.0",
+    short: true,
+  },
 ] as const;

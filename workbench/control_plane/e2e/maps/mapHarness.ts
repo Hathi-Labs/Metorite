@@ -9,6 +9,7 @@
  *   /maps/*                    the static files of 11c under public/maps/ (worker, glyphs, sprites)
  *   /api/maps/tiles/z/x/y      a tile of the fixture street map file, unzipped as MAPS-1a D6 does.
  *                              204 when the file does not hold it. MAPS_TILES names another file.
+ *                              A test may change `tileStatus` and `tileDelayMs` while the page runs.
  *   /api/maps/boundary/name    a built boundary file of gateway/maps/data/
  *
  * A request to any other host is aborted and kept in `outside`, so a test can show that each
@@ -125,8 +126,10 @@ export interface ServeOptions {
   failOnce?: boolean;
   /** Answer the countries file with 500 the first time (a failure after the map is ready). */
   failCountriesOnce?: boolean;
-  /** Answer every tile with this status (503: the street map file is missing). */
+  /** Answer every tile with this status (503: the street map file is missing, 404: no map flag). */
   tileStatus?: number;
+  /** Hold each tile answer this long, in ms: a slow street map. */
+  tileDelayMs?: number;
 }
 
 export async function serveHarness(p: Page, harness: Harness, opts: ServeOptions = {}): Promise<Served> {
@@ -153,10 +156,13 @@ export async function serveHarness(p: Page, harness: Harness, opts: ServeOptions
     }
     const tile = /^\/api\/maps\/tiles\/(\d+)\/(\d+)\/(\d+)$/.exec(url.pathname);
     if (tile) {
-      if (opts.tileStatus) return route.fulfill({ status: opts.tileStatus, contentType: "application/json", body: '{"error":"street_map_missing"}' });
+      if (opts.tileDelayMs) await new Promise((r) => setTimeout(r, opts.tileDelayMs));
+      // The page may have aborted the request while it waited: then the answer goes nowhere.
+      const answer = (o: Parameters<Route["fulfill"]>[0]) => route.fulfill(o).catch(() => undefined);
+      if (opts.tileStatus) return answer({ status: opts.tileStatus, contentType: "application/json", body: '{"error":"street_map_missing"}' });
       const got = await tiles.getZxy(Number(tile[1]), Number(tile[2]), Number(tile[3]));
-      if (!got) return route.fulfill({ status: 204 });
-      return route.fulfill({ status: 200, contentType: "application/x-protobuf", body: Buffer.from(got.data) });
+      if (!got) return answer({ status: 204 });
+      return answer({ status: 200, contentType: "application/x-protobuf", body: Buffer.from(got.data) });
     }
     const boundary = /^\/api\/maps\/boundary\/(india-outline|india-states|countries)$/.exec(url.pathname);
     if (boundary) {

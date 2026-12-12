@@ -137,9 +137,26 @@ export function clampHeight(height: number | undefined): number {
   return Math.round(Math.max(MIN_HEIGHT, Math.min(MAX_HEIGHT, height)));
 }
 
-/** True when two views differ by more than a rounding step. */
-export function viewMoved(a: MapViewState, b: MapViewState): boolean {
-  return Math.abs(a.lat - b.lat) > 1e-6 || Math.abs(a.lng - b.lng) > 1e-6 || Math.abs(a.zoom - b.zoom) > 1e-4;
+/** The rounding step of a place that a page may write to its address: 4 decimals of a degree. */
+export const VIEW_DEGREE_STEP = 1e-4;
+/** The rounding step of a zoom that a page may write to its address: 2 decimals. */
+export const VIEW_ZOOM_STEP = 0.01;
+/** The size of one MapLibre tile, in px. One px at zoom z is 360 / (TILE_PX * 2^z) degrees. */
+const TILE_PX = 512;
+
+/**
+ * True when two views are one view to a page that rounds them. A page that writes the view to its
+ * address rounds it, so its echo never equals the report exactly (CRX 11d keeps the view in the
+ * address). The step is the larger of the address step and one px of the map at that zoom, so a page
+ * that rounds by the zoom matches too. The zoom step is 0.01.
+ */
+export function sameView(a: MapViewState, b: MapViewState): boolean {
+  if (Math.abs(a.zoom - b.zoom) > VIEW_ZOOM_STEP + 1e-9) return false;
+  const px = 360 / (TILE_PX * 2 ** Math.max(a.zoom, b.zoom));
+  const cos = Math.cos((Math.max(Math.abs(a.lat), Math.abs(b.lat)) * Math.PI) / 180);
+  const lngStep = Math.max(VIEW_DEGREE_STEP, px);
+  const latStep = Math.max(VIEW_DEGREE_STEP, px * cos);
+  return Math.abs(a.lng - b.lng) <= lngStep && Math.abs(a.lat - b.lat) <= latStep;
 }
 
 export interface CardPlace {
@@ -178,16 +195,25 @@ export function placeCard(
   return { left, top, below, maxHeight };
 }
 
+/** The `viewKey` prop of MapView: a new value applies the `view` again. */
+export type ViewKey = string | number | undefined;
+
+/** The key before the first prop, so the first prop always counts as new. */
+const NO_KEY: unique symbol = Symbol("no view key yet");
+
 /**
- * The rule of a controlled view: is a new `view` prop a command of the page, or an echo of a move
- * that the map reported through `onViewChange`?
+ * The rule of a controlled view (the contract of the `view` and `viewKey` props of MapView). Each
+ * new prop is one of these, in this order. "Same" is `sameView`, so a rounded echo is the same.
  *
- * - A prop with the value of the last prop is no change.
- * - A prop equal to a report that the page has not echoed yet is an echo: it moves nothing, so
- *   the echo of an older frame never pulls an animation back. The echo uses up that report and
- *   each report before it.
- * - Any other prop is a command, even a view that the map showed before: the page set it again
- *   (Back, "Go to a place" twice), so the map goes there. A command clears the reports.
+ * 1. The same `view` and the same `viewKey` as the last prop: no move. So a page that does not
+ *    echo, and draws again for another reason, never pulls the map back after a drag.
+ * 2. With the same `viewKey`, a `view` that is the same as a move that the map reported since the
+ *    last command is an echo: no move. The echo uses up that report and each report before it, so
+ *    the echo of an older frame never stops an animation.
+ * 3. Any other prop is a command, a view that the map showed before included (Back). A new
+ *    `viewKey` is always a command, so a page that does not echo sets "Go to a place" twice.
+ * 4. A command to the view that the map shows now needs no move. A command that moves clears the
+ *    reports.
  *
  * MapView reports the moves of the member and of an animation. It does not report a move that a
  * command or the fit causes, so a command never comes back as an echo of itself.
@@ -195,6 +221,7 @@ export function placeCard(
 export class ViewEchoes {
   private pending: MapViewState[] = [];
   private last: MapViewState | null = null;
+  private lastKey: ViewKey | typeof NO_KEY = NO_KEY;
 
   constructor(private readonly max = 60) {}
 
@@ -204,15 +231,25 @@ export class ViewEchoes {
     if (this.pending.length > this.max) this.pending.shift();
   }
 
-  /** The page set `v`. True when the map must go there. */
-  isCommand(v: MapViewState): boolean {
-    if (this.last && !viewMoved(this.last, v)) return false;
+  /** A new map starts at the view of the prop: no report of the old map is an echo. */
+  reset(): void {
+    this.pending.length = 0;
+  }
+
+  /** The page passed `v` with `key`, and the map shows `camera`. True when the map must go to `v`. */
+  take(v: MapViewState, key: ViewKey, camera: MapViewState): boolean {
+    const newKey = key !== this.lastKey;
+    this.lastKey = key;
+    if (!newKey && this.last && sameView(this.last, v)) return false;
     this.last = v;
-    const i = this.pending.findIndex((r) => !viewMoved(r, v));
-    if (i >= 0) {
-      this.pending.splice(0, i + 1);
-      return false;
+    if (!newKey) {
+      const i = this.pending.findIndex((r) => sameView(r, v));
+      if (i >= 0) {
+        this.pending.splice(0, i + 1);
+        return false;
+      }
     }
+    if (sameView(camera, v)) return false;
     this.pending.length = 0;
     return true;
   }

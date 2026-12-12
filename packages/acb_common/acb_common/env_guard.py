@@ -193,6 +193,11 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # (workbench/control_plane/e2e/touch-targets.spec.ts). A test-only read of
     # the test runner. No integration may write it.
     "TOUCH_OUT",
+    # STU-MAPS 11c (task 6242): the street map file that the map e2e harness
+    # serves in place of the fixture (workbench/control_plane/e2e/maps/
+    # mapHarness.ts). A test-only read of the test runner. No integration may
+    # write it.
+    "MAPS_TILES",
     # WS-FIND FIND-2 (find_engine.md section 8): the orgs whose search hits say
     # how they matched. It changes the order and the text of each answer, so
     # only the owner writes it (work_plan.md section 6 D4).

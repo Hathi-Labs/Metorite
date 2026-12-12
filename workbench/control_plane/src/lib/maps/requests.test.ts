@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { boundsOf, clampHeight, decodeLine, encodeLine, MAX_CLUSTERED, MAX_POINTS, placeCard, splitMarkers, splitNote, viewMoved, ViewEchoes } from "./geo";
+import { boundsOf, clampHeight, decodeLine, encodeLine, MAX_CLUSTERED, MAX_POINTS, placeCard, sameView, splitMarkers, splitNote, ViewEchoes } from "./geo";
 import { canvasResolver, parseColor, toHex } from "./paint";
 import { parseMapUrl, requestPath, validTile } from "./requests";
 import type { MapRequest } from "./types";
@@ -100,8 +100,16 @@ describe("the geometry of the part", () => {
     expect(clampHeight(undefined)).toBe(360);
     expect(clampHeight(50)).toBe(160);
     expect(clampHeight(5000)).toBe(960);
-    expect(viewMoved({ lat: 1, lng: 2, zoom: 3 }, { lat: 1, lng: 2, zoom: 3 })).toBe(false);
-    expect(viewMoved({ lat: 1, lng: 2, zoom: 3 }, { lat: 1, lng: 2.001, zoom: 3 })).toBe(true);
+    // The same view to a page that rounds it as an address: 4 decimals of a degree, 2 of a zoom.
+    const v = { lat: 12.971234, lng: 77.594567, zoom: 15.004 };
+    const r = (n: number, d: number) => Math.round(n * 10 ** d) / 10 ** d;
+    expect(sameView(v, { lat: r(v.lat, 4), lng: r(v.lng, 4), zoom: r(v.zoom, 2) })).toBe(true);
+    expect(sameView(v, { ...v, zoom: v.zoom + 0.02 })).toBe(false);
+    // At a street zoom one step of the address is the limit. A move of 3 steps is a new view.
+    expect(sameView(v, { ...v, lng: v.lng + 3e-4 })).toBe(false);
+    // At a far zoom one px of the map is the limit, so a page that rounds by the zoom matches too.
+    expect(sameView({ lat: 21.5, lng: 78.9, zoom: 3.7 }, { lat: 21.5, lng: 78.93, zoom: 3.7 })).toBe(true);
+    expect(sameView({ lat: 21.5, lng: 78.9, zoom: 3.7 }, { lat: 21.5, lng: 79.2, zoom: 3.7 })).toBe(false);
   });
 
   it("the card stays inside the map box: above, below near the top, and never past a side", () => {
@@ -132,30 +140,94 @@ describe("the geometry of the part", () => {
     }
   });
 
-  it("a view that the page sets is a command, and only an unechoed report is an echo", () => {
+  describe("the contract of a controlled view (ViewEchoes)", () => {
     const X = { lat: 19.4, lng: 75.7, zoom: 5.6 };
     const at = (lng: number, zoom = 5.6) => ({ lat: 19.4, lng, zoom });
-    // Set X, drag (the page echoes each report), set X again: the map must go back to X.
-    const a = new ViewEchoes();
-    expect(a.isCommand(X)).toBe(true);
-    for (const lng of [76, 76.5, 77]) a.report(at(lng));
-    for (const lng of [76, 76.5, 77]) expect(a.isCommand(at(lng))).toBe(false);
-    expect(a.isCommand(X)).toBe(true);
-    // Zoom in twice (the page echoes the end of each), then set the middle view: a command.
-    const b = new ViewEchoes();
-    b.report(at(75.7, 6.6));
-    expect(b.isCommand(at(75.7, 6.6))).toBe(false);
-    b.report(at(75.7, 7.6));
-    expect(b.isCommand(at(75.7, 7.6))).toBe(false);
-    expect(b.isCommand(at(75.7, 6.6))).toBe(true);
-    // During an animation the echo of an older frame moves nothing, and uses up the older reports.
-    const c = new ViewEchoes();
-    for (const z of [4, 4.5, 5, 5.5, 6]) c.report(at(75.7, z));
-    expect(c.isCommand(at(75.7, 4.5))).toBe(false);
-    expect(c.isCommand(at(75.7, 6))).toBe(false);
-    expect(c.isCommand(at(75.7, 4.5))).toBe(true);
-    // The same prop again is no change.
-    expect(c.isCommand(at(75.7, 4.5))).toBe(false);
+    const r = (v: { lat: number; lng: number; zoom: number }) => ({
+      lat: Math.round(v.lat * 1e4) / 1e4,
+      lng: Math.round(v.lng * 1e4) / 1e4,
+      zoom: Math.round(v.zoom * 100) / 100,
+    });
+    /** A first prop at the view where the map starts: no move. */
+    const started = (start = X) => {
+      const e = new ViewEchoes();
+      expect(e.take(start, undefined, start)).toBe(false);
+      return e;
+    };
+
+    it("an exact echo of each move moves nothing, and a later command does", () => {
+      const e = started();
+      let camera = X;
+      for (const lng of [76, 76.5, 77]) {
+        camera = at(lng);
+        e.report(camera);
+        expect(e.take(camera, undefined, camera)).toBe(false);
+      }
+      // Set X again after the drag: the map goes back.
+      expect(e.take(X, undefined, camera)).toBe(true);
+    });
+
+    it("a rounded echo of each frame, one frame late, never stops an animation", () => {
+      // Zoom in from 8 to 9 in 20 frames. The page writes each report to its address, rounded.
+      const e = started({ lat: 12.97, lng: 77.59, zoom: 8 });
+      const frames = Array.from({ length: 21 }, (_, i) => ({ lat: 12.97 + i * 1e-5, lng: 77.59, zoom: 8 + (1 - (1 - i / 20) ** 2) }));
+      let echoOf: (typeof frames)[number] | null = null;
+      for (const f of frames) {
+        e.report(f);
+        if (echoOf) expect(e.take(r(echoOf), undefined, f), JSON.stringify(echoOf)).toBe(false);
+        echoOf = f;
+      }
+      expect(e.take(r(echoOf!), undefined, echoOf!)).toBe(false);
+    });
+
+    it("an echo on the end of a move only moves nothing, and Back is a command", () => {
+      const e = started();
+      for (const lng of [76, 76.5, 77]) e.report(at(lng));
+      expect(e.take(at(77), undefined, at(77))).toBe(false);
+      // Go to X again: a command, though the drag started at X.
+      expect(e.take(X, undefined, at(77))).toBe(true);
+      // Zoom in twice, an echo at the end of each, then Back to the middle view: a command.
+      e.report(at(75.7, 6.6));
+      expect(e.take(at(75.7, 6.6), undefined, at(75.7, 6.6))).toBe(false);
+      e.report(at(75.7, 7.6));
+      expect(e.take(at(75.7, 7.6), undefined, at(75.7, 7.6))).toBe(false);
+      expect(e.take(at(75.7, 6.6), undefined, at(75.7, 7.6))).toBe(true);
+    });
+
+    it("a page that does not echo: a draw with the same view never pulls the map back", () => {
+      const e = started();
+      for (const lng of [76, 76.5, 77]) e.report(at(lng));
+      // The page draws again for another reason, with the same view, as a new object.
+      expect(e.take({ ...X }, undefined, at(77))).toBe(false);
+      expect(e.take({ ...X }, 0, at(77))).toBe(true);
+      // The same view and the same key again: no move, though the member dragged once more.
+      for (const lng of [78, 79]) e.report(at(lng));
+      expect(e.take({ ...X }, 0, at(79))).toBe(false);
+      // "Go to a place" twice: a new key applies the same view again.
+      expect(e.take({ ...X }, 1, at(79))).toBe(true);
+      // Back to a view that the map showed since the last command: a new key is a command.
+      e.report(at(76.2));
+      e.report(at(76.8));
+      expect(e.take(at(76.2), 2, at(76.8))).toBe(true);
+    });
+
+    it("a command to the view that the map shows needs no move", () => {
+      const e = started();
+      expect(e.take(at(76), undefined, at(76))).toBe(false);
+      expect(e.take(X, 7, X)).toBe(false);
+    });
+
+    it("an echo of an older frame uses up each report before it, and a new map drops them all", () => {
+      const e = started(at(75.7, 4));
+      for (const z of [4.5, 5, 5.5, 6]) e.report(at(75.7, z));
+      expect(e.take(at(75.7, 5), undefined, at(75.7, 6))).toBe(false);
+      // 4.5 is used up, so it is a command now (Back), and 6 is still an echo.
+      expect(e.take(at(75.7, 6), undefined, at(75.7, 6))).toBe(false);
+      expect(e.take(at(75.7, 4.5), undefined, at(75.7, 6))).toBe(true);
+      e.report(at(75.7, 5));
+      e.reset();
+      expect(e.take(at(75.7, 5), undefined, at(75.7, 4.5))).toBe(true);
+    });
   });
 
   it("requestPath checks the request itself: no traversal, no zoom past the file", () => {

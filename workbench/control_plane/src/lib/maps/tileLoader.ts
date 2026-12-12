@@ -5,9 +5,14 @@
  *   style source is `sparse`: MapLibre asks for the ancestor of a missing tile once for EACH child
  *   that misses. Twelve children of one zoom 6 tile ask for it twelve times. The loader joins the
  *   requests in flight and keeps a small LRU of the answers, a missing tile included.
- * - **One retry of a busy answer.** A 429 of the gateway, or `runtime_busy` of the lane of a screen
- *   frame (MAPS-1a D4), is a full queue, not a fault. The loader waits a short time and asks once
- *   more. A second busy answer, or any other error, fails the tile.
+ * - **A stale tile stops.** Each request that joins a call is one waiter, with its own signal. When
+ *   MapLibre no longer needs a tile, it aborts the signal. The loader aborts the call when every
+ *   waiter of it has aborted, so a quick move does not wait for the tiles of the old view.
+ * - **A retry only when the answer asks for one** (`retryDelay`). `runtime_busy` of the lane of a
+ *   screen frame (MAPS-1a D4) is a full queue: the loader asks once more after a short wait. A 429
+ *   of the gateway comes from `door_limiter`, which counts each refused call in fixed windows. So
+ *   the loader asks once more only after the `Retry-After` of the answer, and with no `Retry-After`
+ *   it does not ask again. A second refusal, or any other error, fails the tile.
  *
  * It holds no engine and no DOM, so `tileLoader.test.ts` holds each rule.
  */
@@ -15,10 +20,59 @@
 /** The bytes of one tile, or `null` for a tile that the file does not hold. */
 export type TileBytes = ArrayBuffer | null;
 
-/** True for an answer that means "the queue is full, ask again soon". */
-export function isBusy(err: unknown): boolean {
-  const e = err as { status?: unknown; code?: unknown } | null;
-  return Boolean(e) && (e!.status === 429 || e!.code === "runtime_busy");
+/** The wait before the one retry of `runtime_busy`, in ms. */
+export const BUSY_RETRY_MS = 400;
+/** The longest `Retry-After` that a retry waits for, in ms. A longer one fails the request now. */
+export const MAX_RETRY_AFTER_MS = 5_000;
+
+/**
+ * The wait before the one retry of a failed request, in ms, or `null` for no retry. `runtime_busy`
+ * waits `BUSY_RETRY_MS`. A 429 waits its `retryAfterMs` (the `Retry-After` header) when it is at
+ * most `MAX_RETRY_AFTER_MS`. Each other error gets no retry.
+ */
+export function retryDelay(err: unknown): number | null {
+  const e = err as { status?: unknown; code?: unknown; retryAfterMs?: unknown } | null;
+  if (!e) return null;
+  if (e.code === "runtime_busy") return BUSY_RETRY_MS;
+  if (e.status !== 429) return null;
+  const wait = e.retryAfterMs;
+  return typeof wait === "number" && Number.isFinite(wait) && wait >= 0 && wait <= MAX_RETRY_AFTER_MS ? wait : null;
+}
+
+/** The error of a request that its caller aborted. MapLibre ignores the answer of an aborted tile. */
+export function abortError(): Error {
+  const err = new Error("The map no longer needs this request");
+  err.name = "AbortError";
+  return err;
+}
+
+/** Wait `ms`, or reject at once when `signal` aborts. */
+export function sleepFor(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    if (signal?.aborted) return reject(abortError());
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(abortError());
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+/** Run `call`, and once more after `retryDelay` of its error. An abort during the wait stops it. */
+export async function withRetry<T>(call: () => Promise<T>, signal?: AbortSignal, sleep = sleepFor): Promise<T> {
+  try {
+    return await call();
+  } catch (err) {
+    const wait = signal?.aborted ? null : retryDelay(err);
+    if (wait === null) throw err;
+    await sleep(wait, signal);
+    if (signal?.aborted) throw abortError();
+    return call();
+  }
 }
 
 export interface TileLoaderOptions {
@@ -26,30 +80,42 @@ export interface TileLoaderOptions {
   maxEntries?: number;
   /** The most bytes that the cache keeps. */
   maxBytes?: number;
-  /** The wait before the one retry of a busy answer, in ms. */
-  retryDelayMs?: number;
   /** For a test: the timer of the retry. */
-  sleep?: (ms: number) => Promise<void>;
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
 }
 
 export interface TileLoader {
-  load(key: string): Promise<TileBytes>;
+  /** The bytes of one tile. An abort of `signal` rejects this request with an `AbortError`. */
+  load(key: string, signal?: AbortSignal): Promise<TileBytes>;
+  /** Forget each missing tile that the cache keeps. Try again calls it. */
+  clearMisses(): void;
   /** How many calls of `fetchOne` ran. For a test and for a log. */
   readonly calls: number;
+  /** How many calls the loader aborted, because no waiter needed them. */
+  readonly aborts: number;
   readonly size: number;
 }
 
+interface Flight {
+  controller: AbortController;
+  waiters: number;
+  answer: Promise<TileBytes>;
+}
+
 /** A loader over `fetchOne`, which gets the bytes of one tile once. */
-export function createTileLoader(fetchOne: (key: string) => Promise<TileBytes>, opts: TileLoaderOptions = {}): TileLoader {
+export function createTileLoader(
+  fetchOne: (key: string, signal: AbortSignal) => Promise<TileBytes>,
+  opts: TileLoaderOptions = {},
+): TileLoader {
   const maxEntries = opts.maxEntries ?? 512;
   const maxBytes = opts.maxBytes ?? 32 * 1024 * 1024;
-  const retryDelayMs = opts.retryDelayMs ?? 400;
-  const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const sleep = opts.sleep ?? sleepFor;
   /** Insertion order is the order of use: a hit moves its key to the end. */
   const cache = new Map<string, TileBytes>();
-  const inFlight = new Map<string, Promise<TileBytes>>();
+  const inFlight = new Map<string, Flight>();
   let bytes = 0;
   let calls = 0;
+  let aborts = 0;
 
   const sizeOf = (v: TileBytes) => (v ? v.byteLength : 0);
   const remember = (key: string, value: TileBytes) => {
@@ -62,48 +128,93 @@ export function createTileLoader(fetchOne: (key: string) => Promise<TileBytes>, 
       bytes -= sizeOf(v);
     }
   };
+  const copy = (v: TileBytes) => (v === null ? null : v.slice(0));
 
-  const fetchWithRetry = async (key: string): Promise<TileBytes> => {
-    calls++;
-    try {
-      return await fetchOne(key);
-    } catch (err) {
-      if (!isBusy(err)) throw err;
-      await sleep(retryDelayMs);
-      calls++;
-      return fetchOne(key);
-    }
+  const start = (key: string): Flight => {
+    const controller = new AbortController();
+    const flight: Flight = {
+      controller,
+      waiters: 0,
+      answer: withRetry(
+        () => {
+          calls++;
+          return fetchOne(key, controller.signal);
+        },
+        controller.signal,
+        sleep,
+      ).then(
+        (v) => {
+          if (inFlight.get(key) === flight) inFlight.delete(key);
+          if (!controller.signal.aborted) remember(key, v);
+          return v;
+        },
+        (err: unknown) => {
+          if (inFlight.get(key) === flight) inFlight.delete(key);
+          throw err;
+        },
+      ),
+    };
+    // Each waiter handles the answer. This keeps a call that every waiter left from a stray rejection.
+    flight.answer.catch(() => undefined);
+    inFlight.set(key, flight);
+    return flight;
   };
 
   return {
     get calls() {
       return calls;
     },
+    get aborts() {
+      return aborts;
+    },
     get size() {
       return cache.size;
     },
-    load(key: string): Promise<TileBytes> {
+    clearMisses() {
+      for (const [k, v] of cache) if (v === null) cache.delete(k);
+    },
+    load(key: string, signal?: AbortSignal): Promise<TileBytes> {
+      if (signal?.aborted) return Promise.reject(abortError());
       if (cache.has(key)) {
         const hit = cache.get(key)!;
         cache.delete(key);
         cache.set(key, hit);
-        return Promise.resolve(hit === null ? null : hit.slice(0));
+        return Promise.resolve(copy(hit));
       }
-      const pending = inFlight.get(key);
-      if (pending) return pending.then((v) => (v === null ? null : v.slice(0)));
-      const p = fetchWithRetry(key).then(
-        (v) => {
-          inFlight.delete(key);
-          remember(key, v);
-          return v;
-        },
-        (err: unknown) => {
-          inFlight.delete(key);
-          throw err;
-        },
-      );
-      inFlight.set(key, p);
-      return p.then((v) => (v === null ? null : v.slice(0)));
+      const flight = inFlight.get(key) ?? start(key);
+      flight.waiters++;
+      return new Promise<TileBytes>((resolve, reject) => {
+        let settled = false;
+        const leave = () => {
+          settled = true;
+          flight.waiters--;
+          signal?.removeEventListener("abort", onAbort);
+        };
+        const onAbort = () => {
+          if (settled) return;
+          leave();
+          if (flight.waiters === 0 && !flight.controller.signal.aborted) {
+            // No request needs this call now. A later ask for the key starts a new call.
+            if (inFlight.get(key) === flight) inFlight.delete(key);
+            aborts++;
+            flight.controller.abort();
+          }
+          reject(abortError());
+        };
+        signal?.addEventListener("abort", onAbort, { once: true });
+        flight.answer.then(
+          (v) => {
+            if (settled) return;
+            leave();
+            resolve(copy(v));
+          },
+          (err: unknown) => {
+            if (settled) return;
+            leave();
+            reject(err);
+          },
+        );
+      });
     },
   };
 }

@@ -6,6 +6,11 @@
  * reads its case from the address (`?case=points&mode=light`). It is a test page, not a screen of
  * the app: 11c ships the part, and CRX 11d builds the first screen with it.
  *
+ * `echo` picks how the page keeps the view, so a test can hold each form of the contract of `view`:
+ * `each` (the default) echoes each report as it is, `rounded` echoes each report rounded as an
+ * address rounds it, `moveend` echoes the end of each move only, and `none` echoes nothing.
+ * `window.__setView` sets the view. `window.__goTo` sets it with a new `viewKey`.
+ *
  * Every company, person and number here is made up.
  */
 import { useEffect, useState } from "react";
@@ -23,6 +28,7 @@ declare global {
     __maps: unknown[];
     __log: LogEntry[];
     __setView: (v: MapViewState) => void;
+    __goTo: (v: MapViewState) => void;
   }
 }
 window.__maps = [];
@@ -34,6 +40,13 @@ const CASE = params.get("case") ?? "points";
 if (params.get("mode") === "light") document.documentElement.classList.add("light");
 /** The card of the prototype: name, place, stage, owner, value, phone, email and an act. */
 const TALL_CARD = params.get("card") === "tall";
+const ECHO = params.get("echo") ?? "each";
+/** A view as an address holds it: 4 decimals of a degree, 2 of a zoom. */
+const rounded = (v: MapViewState): MapViewState => ({
+  lat: Math.round(v.lat * 1e4) / 1e4,
+  lng: Math.round(v.lng * 1e4) / 1e4,
+  zoom: Math.round(v.zoom * 100) / 100,
+});
 
 /** Keep each map that MapLibre makes, so a test can read its features. Test code only. */
 async function watchMaps(): Promise<void> {
@@ -126,9 +139,14 @@ function Harness() {
               ? { lat: 19.07, lng: 72.87, zoom: Number(params.get("zoom") ?? 11) }
               : { lat: 21.5, lng: 78.9, zoom: 3.7 },
   );
+  const [viewKey, setViewKey] = useState(0);
   const [withRegions, setWithRegions] = useState(false);
   useEffect(() => {
     window.__setView = setView;
+    window.__goTo = (v) => {
+      setView(v);
+      setViewKey((k) => k + 1);
+    };
   }, []);
   const [shown, setShown] = useState(CASE !== "lazy");
   const city = (name: string, n: number) => RECORDS.filter((r) => r.city === name).slice(0, n);
@@ -177,11 +195,16 @@ function Harness() {
       routes={CASE === "route" ? [{ id: "r1", line: encodeLine(ROUTE) }] : undefined}
       regions={CASE === "regions" ? { values: byState, onRegionClick: (k) => log("region", k) } : undefined}
       view={view}
+      viewKey={viewKey}
       onViewChange={(v) => {
         log("view", v);
-        setView(v);
+        if (ECHO === "each") setView(v);
+        if (ECHO === "rounded") setView(rounded(v));
       }}
-      onMoveEnd={(e) => log("moveend", e)}
+      onMoveEnd={(e) => {
+        log("moveend", e);
+        if (ECHO === "moveend") setView(e.view);
+      }}
       fit="none"
       height={Number(params.get("height") ?? 560)}
       emptyText="No record has a place yet."

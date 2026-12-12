@@ -50,6 +50,9 @@ entries in memory. These are the figures measured on this PC on 2026-12-13:
 - A real build of `local` peaked at 130 MB.
 - A real `full` build adds the buffers of its reads and the table of its 3.5 million contents. So
   expect about 3 GB to 3.5 GB. This is an estimate from the dry run, not a measured full build.
+- The default heap of node is too small for that. So `build_street_map.sh` starts node with
+  `--max-old-space-size=8192`, a limit of 8 GB. Run the build on a machine with 8 GB of free memory.
+  If you run `maps-street-map.mjs` without the script, give node the same flag.
 
 The production box shares its memory with the services, and the console box ran out of memory
 once. So the build stays off it.

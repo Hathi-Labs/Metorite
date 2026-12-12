@@ -321,6 +321,98 @@ test("a view that the map showed before is a command too: zoom in twice, then se
   onlyOurHost(served);
 });
 
+// ── The contract of `view` with each form of echo (`ViewEchoes`, `?echo=` of the harness) ──────
+
+const still = (page: Page) => page.waitForFunction(() => !(window.__maps.at(-1) as { isMoving(): boolean }).isMoving(), null, { timeout: 10_000 });
+
+async function drag(page: Page, dx: number, dy: number, steps = 5): Promise<void> {
+  const box = (await page.locator("canvas.maplibregl-canvas").boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2 + dx, box.y + box.height / 2 + dy, { steps });
+  await page.mouse.up();
+  await still(page);
+}
+
+/** The px between two views, at the zoom of the map now. */
+const pxBetween = (page: Page, a: { lat: number; lng: number }, b: { lat: number; lng: number }) =>
+  withMap<number>(page, `(map) => { const p = map.project([${a.lng}, ${a.lat}]); const q = map.project([${b.lng}, ${b.lat}]); return Math.hypot(q.x - p.x, q.y - p.y); }`);
+
+test("a page that echoes each move rounded, as an address does: Zoom in and a cluster click reach their zoom", async ({ page }) => {
+  const served = await open(page, "case=points&echo=rounded");
+  await ready(page);
+  const z0 = (await viewOfMap(page)).zoom;
+  await page.getByRole("button", { name: "Zoom in" }).click();
+  await page.waitForTimeout(300);
+  await still(page);
+  expect(Math.abs((await viewOfMap(page)).zoom - (z0 + 1)), "the echo stopped the zoom").toBeLessThan(0.01);
+
+  const target = await withMap<{ x: number; y: number; id: number }>(
+    page,
+    `(map) => { const f = map.queryRenderedFeatures({ layers: ["cc-clusters"] }).sort((a, b) => b.properties.point_count - a.properties.point_count)[0];
+       const p = map.project(f.geometry.coordinates); return { x: p.x, y: p.y, id: f.properties.cluster_id }; }`,
+  );
+  const want = await withMap<number>(page, `(map) => map.getSource("cc-markers").getClusterExpansionZoom(${target.id})`);
+  const box = (await page.locator("canvas.maplibregl-canvas").boundingBox())!;
+  await page.mouse.click(box.x + target.x, box.y + target.y);
+  await page.waitForTimeout(300);
+  await still(page);
+  expect(Math.abs((await viewOfMap(page)).zoom - want), "the echo stopped the cluster zoom").toBeLessThan(0.01);
+  expect(await page.evaluate(() => window.__log.filter((l) => l.kind === "view").length)).toBeGreaterThan(5);
+  onlyOurHost(served);
+});
+
+test("a page that echoes each move rounded: a drag of 300 px moves the map 300 px", async ({ page }) => {
+  const served = await open(page, "case=regions&echo=rounded");
+  await ready(page);
+  const before = await viewOfMap(page);
+  await drag(page, -300, 0, 10);
+  await page.waitForTimeout(500);
+  expect(await pxBetween(page, before, await viewOfMap(page)), "the echo stopped the drag").toBeGreaterThan(250);
+  onlyOurHost(served);
+});
+
+test("a page that echoes the end of each move: Go to a place twice, and Back", async ({ page }) => {
+  const served = await open(page, "case=regions&echo=moveend");
+  await ready(page);
+  const X = { lat: 12.97, lng: 77.59, zoom: 9 };
+  await page.evaluate((v) => window.__setView({ ...v }), X);
+  await expect.poll(async () => pxBetween(page, X, await viewOfMap(page))).toBeLessThan(1);
+  await drag(page, -250, 0);
+  const A = await viewOfMap(page);
+  expect(await pxBetween(page, X, A)).toBeGreaterThan(200);
+  await page.evaluate((v) => window.__setView({ ...v }), X);
+  await expect.poll(async () => pxBetween(page, X, await viewOfMap(page)), { timeout: 5_000 }).toBeLessThan(1);
+  await drag(page, 0, -200);
+  await page.evaluate((v) => window.__setView({ ...v }), A);
+  await expect.poll(async () => pxBetween(page, A, await viewOfMap(page)), { timeout: 5_000 }).toBeLessThan(1);
+  onlyOurHost(served);
+});
+
+test("a page that does not echo: a draw never pulls the map back, and a new viewKey goes again", async ({ page }) => {
+  const served = await open(page, "case=regions&echo=none");
+  await ready(page);
+  const X = { lat: 12.97, lng: 77.59, zoom: 9 };
+  await page.evaluate((v) => window.__goTo({ ...v }), X);
+  await expect.poll(async () => pxBetween(page, X, await viewOfMap(page))).toBeLessThan(1);
+  await drag(page, -250, 0);
+  const dragged = await viewOfMap(page);
+  // The page draws again with the same view and the same key: the map stays where the member left it.
+  await page.evaluate((v) => window.__setView({ ...v }), X);
+  await page.waitForTimeout(600);
+  expect(await pxBetween(page, dragged, await viewOfMap(page)), "the map jumped back after a drag").toBeLessThan(1);
+  // "Go to a place" again, with a new key: the map goes back to X.
+  await page.evaluate((v) => window.__goTo({ ...v }), X);
+  await expect.poll(async () => pxBetween(page, X, await viewOfMap(page)), { timeout: 5_000 }).toBeLessThan(1);
+  // Back to a view that the map showed since that command, with a new key.
+  await drag(page, -200, 0);
+  const B = await viewOfMap(page);
+  await drag(page, 0, -200);
+  await page.evaluate((v) => window.__goTo({ ...v }), B);
+  await expect.poll(async () => pxBetween(page, B, await viewOfMap(page)), { timeout: 5_000 }).toBeLessThan(1);
+  onlyOurHost(served);
+});
+
 test("each point draws its name under it", async ({ page }) => {
   const served = await open(page, "case=single");
   await ready(page);
@@ -338,6 +430,75 @@ test("when every tile fails, the map says so and offers Try again", async ({ pag
   onlyOurHost(served);
 });
 
+test("when the tiles fail after the first draw, the map says so and does not show an empty sea", async ({ page }) => {
+  const opts: ServeOptions = {};
+  const served = await open(page, "case=dubai", opts);
+  await ready(page);
+  opts.tileStatus = 503;
+  await page.evaluate(() => window.__setView({ lat: 12.97, lng: 77.59, zoom: 9 }));
+  const alert = page.getByRole("alert");
+  await expect(alert).toContainText("The street map did not load", { timeout: 30_000 });
+  // Try again, with the tiles back: the map draws land at the new place.
+  opts.tileStatus = undefined;
+  await alert.getByRole("button", { name: "Try again" }).click();
+  await ready(page);
+  expect(await withMap<number>(page, `(map) => map.queryRenderedFeatures({ layers: ["earth"] }).length`)).toBeGreaterThan(0);
+  onlyOurHost(served);
+});
+
+test("on a small map that asks for few tiles, every tile at 503 still shows the failed state", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 700 });
+  const served = await open(page, "case=single&height=160", { tileStatus: 503 });
+  await expect(page.getByRole("alert")).toContainText("The street map did not load", { timeout: 30_000 });
+  onlyOurHost(served);
+});
+
+test("a tile answer of 404 means no map flag: the failed state, never a missing tile", async ({ page }) => {
+  const served = await open(page, "case=points", { tileStatus: 404 });
+  const alert = page.getByRole("alert");
+  await expect(alert).toContainText("The map did not load", { timeout: 30_000 });
+  await expect(alert.getByRole("button", { name: "Try again" })).toBeVisible();
+  onlyOurHost(served);
+});
+
+test("a quick move aborts the tiles of the views that it left", async ({ page }) => {
+  await page.addInitScript(() => {
+    const plain = window.fetch;
+    const w = window as unknown as { __tiles: { asked: number; aborted: number } };
+    w.__tiles = { asked: 0, aborted: 0 };
+    window.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).includes("/api/maps/tiles/")) {
+        w.__tiles.asked++;
+        init?.signal?.addEventListener("abort", () => w.__tiles.aborted++);
+      }
+      return plain.call(window, input, init);
+    }) as typeof window.fetch;
+  });
+  const opts: ServeOptions = {};
+  const served = await open(page, "case=regions", opts);
+  await ready(page);
+  // Each tile answer now waits 1.5 s, and the page jumps to five places, one each 150 ms.
+  opts.tileDelayMs = 1500;
+  for (const v of [
+    { lat: 28.6, lng: 77.2, zoom: 9 },
+    { lat: 19.07, lng: 72.87, zoom: 10 },
+    { lat: 13.08, lng: 80.27, zoom: 11 },
+    { lat: 22.57, lng: 88.36, zoom: 12 },
+    { lat: 12.97, lng: 77.59, zoom: 12 },
+  ]) {
+    await page.evaluate((x) => window.__setView(x), v);
+    await page.waitForTimeout(150);
+  }
+  // The final view loads. The fixture holds few tiles, so most of its wait is the ancestor ladder
+  // of the missing tiles, one level each 1.5 s, and the time says nothing about the abort.
+  await page.waitForFunction(() => (window.__maps.at(-1) as { areTilesLoaded(): boolean }).areTilesLoaded(), null, { timeout: 35_000, polling: 100 });
+  const counts = await page.evaluate(() => (window as unknown as { __tiles: { asked: number; aborted: number } }).__tiles);
+  // Without the abort, no tile fetch ever aborts: 54 asked and 0 aborted (review of round 2).
+  expect(counts.asked, JSON.stringify(counts)).toBeGreaterThan(10);
+  expect(counts.aborted, JSON.stringify(counts)).toBeGreaterThan(counts.asked / 3);
+  onlyOurHost(served);
+});
+
 test("the credit links each source, and © OpenStreetMap opens its copyright page", async ({ page }) => {
   const served = await open(page, "case=empty");
   await ready(page);
@@ -346,7 +507,39 @@ test("the credit links each source, and © OpenStreetMap opens its copyright pag
   await expect(osm).toBeVisible();
   await expect(osm).toHaveAttribute("href", "https://www.openstreetmap.org/copyright");
   for (const name of ["DataMeet", "Natural Earth", "Protomaps"]) await expect(credit.getByRole("link", { name })).toBeVisible();
-  expect(await credit.evaluate((el) => getComputedStyle(el).pointerEvents)).not.toBe("none");
+  // Only the links take the pointer. The band lets a press through to the map.
+  expect(await osm.evaluate((el) => getComputedStyle(el).pointerEvents)).toBe("auto");
+  expect(await credit.evaluate((el) => getComputedStyle(el).pointerEvents)).toBe("none");
+  await expect(osm).toHaveAttribute("title", /ODbL/);
+  onlyOurHost(served);
+});
+
+test("on a narrow map the credit is one line, © OpenStreetMap stays, and a button shows the rest", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 700 });
+  const served = await open(page, "case=single&height=300");
+  await ready(page);
+  const credit = page.locator("[data-map-credit]");
+  await expect(credit).toHaveAttribute("data-credit-form", "short");
+  const osm = credit.getByRole("link", { name: "© OpenStreetMap" });
+  await expect(osm).toBeVisible();
+  await expect(osm).toHaveAttribute("href", "https://www.openstreetmap.org/copyright");
+  // One line: "©" and "OpenStreetMap" never split, and the band stays small.
+  const box = (await credit.boundingBox())!;
+  const rb = (await page.locator("[data-map-phase]").boundingBox())!;
+  expect(box.height).toBeLessThan(30);
+  expect(box.width).toBeLessThan(rb.width / 2);
+  expect(await osm.evaluate((el) => el.getClientRects().length)).toBe(1);
+  // A press on the band, beside the link, goes to the map.
+  const osmBox = (await osm.boundingBox())!;
+  const hit = await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.tagName ?? "", [osmBox.x - 3, box.y + box.height / 2]);
+  expect(hit).toBe("CANVAS");
+  const more = credit.getByRole("button", { name: "Show all map credits" });
+  await expect(more).toHaveAttribute("aria-expanded", "false");
+  await more.click();
+  await expect(credit).toHaveAttribute("data-credit-form", "open");
+  for (const name of ["DataMeet", "Natural Earth", "Protomaps", "© OpenStreetMap"]) await expect(credit.getByRole("link", { name })).toBeVisible();
+  await credit.getByRole("button", { name: "Show fewer map credits" }).click();
+  await expect(credit).toHaveAttribute("data-credit-form", "short");
   onlyOurHost(served);
 });
 

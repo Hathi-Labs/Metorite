@@ -6,7 +6,7 @@ Gate: AGENT-SAFE for each build. Each flag flip is OWNER-GATE (`enforcement-flip
 
 Verified against code at `b29e18ae20` (`origin/main`), 2026-12-12. That head holds `crm_complete.md` §18 (CRX rung 11, task 6236). Task 6235. The spike is commit `7f1ecaa7cd` on the branch `stu-maps-spike`.
 
-**Status (2026-12-13): CRX 11c BUILT on the branch `stu-maps-11c`, awaiting review, dark.** The part has no flag and no caller yet. The street map file is not on the box yet (a `deploy-write` step, `docs/street_map.md`). MAPS-1a to MAPS-6 are not built.
+**Status (2026-12-13): CRX 11c BUILT on the branch `stu-maps-11c` (fix round 3), awaiting review, dark.** The part has no flag and no caller yet. The street map file is not on the box yet (a `deploy-write` step, `docs/street_map.md`). MAPS-1a to MAPS-6 are not built.
 
 The order is CRX 11c (task 6242), then MAPS-1a, MAPS-1b and MAPS-2. Tasks 6249 to 6254 hold MAPS-1 to MAPS-6. MAPS-1 is split: MAPS-1a keeps task 6249, and MAPS-1b has no task yet. `ai_studio.md` §12 records the answer to STU-Q8, and §14 holds the index lines.
 
@@ -186,6 +186,7 @@ MapView({
   regions?,       // { values, onRegionClick? }: values keyed IN-KA or FR, and a click gives the key
   // the view
   view?,          // { lat: number; lng: number; zoom: number }, a controlled view
+  viewKey?,       // string | number: a new value applies view again, the same view included
   onViewChange?,  // (view) => void, on each move
   onMoveEnd?,     // ({ view, bounds: [west, south, east, north] }) => void
   fit?,           // "markers" (default) | "none" | [west, south, east, north]
@@ -201,7 +202,7 @@ decodeLine(line: string)          // an encoded polyline (precision 5) to [lng, 
 1. **Points and clusters.** The markers are one GeoJSON point layer. A cluster shows its count, and a click on a cluster zooms to its expansion zoom. The colour of a cluster is a step ramp of one colour family, from the accent (`--primary`). The ramp gets darker as the count grows, and it never uses green, amber or red (CRX rule 3).
 2. **The colour of a point.** `colorBy` names a key of `props`. With `category`, the part takes a slot of `categorical.ts` (`hashSlot`). With `status`, it takes `statusAccent.ts`. A caller names a key, never a colour.
 3. **The card and the ring.** `renderCard` draws a React card for the clicked point, in a slot of the map. It is not a MapLibre popup with HTML. `selectedId` draws a highlight ring on one point. A label is text, set with `setText`.
-4. **The view.** `view` and `onViewChange` make a controlled view: the part reports each move. `onMoveEnd` gives the view and the bounds when a move ends.
+4. **The view.** `view` and `onViewChange` make a controlled view: the part reports each move. `onMoveEnd` gives the view and the bounds when a move ends. A new `viewKey` applies the `view` again. "Built (11c)" holds the contract.
 5. **Regions.** `regions` fills the states of India at India zoom and the countries at world zoom. The value of each region goes in by feature state, keyed by the feature property `key`. A click on a region gives its key.
 6. **Load, credit, look and network.** The part loads MapLibre only on first use. The attribution names DataMeet, Natural Earth and OpenStreetMap, and it is always on. The map follows light, dark, compact density and a changed accent. Each network call goes to our own host.
 7. **Keyboard and the states** (CRX rule 9). The zoom buttons and each other control take the focus. The part draws each state:
@@ -263,11 +264,22 @@ The branch is `stu-maps-11c`, cut from `stu-maps`. What the build added to the t
 - **The borders stop at zoom 8** (`BORDER_MAX_ZOOM` in `lib/maps/layers.ts`). The outline, the state lines and the region fills draw below zoom 8 only. The files are simplified at 0.03 degrees, about 3.3 km, so a line at a street zoom could put a border village on the wrong side. Below zoom 8 the error stays under 6 px. At a street zoom, no country line and no state line draws, from either source.
 - **A missing tile draws its ancestor.** The style source is `sparse` (MapLibre 6). MapView answers each tile that the file does not hold with a 404, and MapLibre draws the nearest ancestor that exists. So past zoom 6 the land outside India comes from the tiles of zoom 6, and it does not draw as water.
 - **The card stays in the map.** It sits above its point, below it near the top edge, and never past a side edge (`placeCard` in `lib/maps/geo.ts`). A card taller than the map gets the height of the map less the margins, and it scrolls.
-- **A controlled view (round 2).** `ViewEchoes` in `lib/maps/geo.ts` holds the rule. A prop equal to a move that the page has not echoed yet moves nothing. Any other new prop is a command, a view that the map showed before included (Back, "Go to a place" twice). A move that a command or the fit causes is no report.
-- **The names of the points.** A symbol layer draws `label` under each point, with a halo, in the local `Noto Sans Regular`. A name that collides with another does not draw.
-- **One call for each tile.** The tile loader (`lib/maps/tileLoader.ts`) joins the asks in flight, keeps 512 tiles in an LRU, and asks once more after a 429 or `runtime_busy`. The page transport answers a tile of 204 or 404 as missing, so the ancestor draws.
-- **When the street map is down.** When 3 tiles fail and none drew (a 503 `street_map_missing`, or a 429 twice), the map shows the failed state with Try again.
-- **The credit links.** DataMeet, Natural Earth, Protomaps and "© OpenStreetMap" are links. The last opens the copyright page of OpenStreetMap, as the attribution guidelines of the OSMF ask.
+- **The contract of a controlled view (round 3).** `ViewEchoes` in `lib/maps/geo.ts` holds it, and the doc of the `view` prop says it to a caller. `sameView` decides what is the same view. Its step is 4 decimals of a degree or one px of the map, the larger of the two. Its zoom step is 0.01. So a view that a page rounds for its address is the same view. MapView takes each new prop by these rules, in this order:
+  1. The same `view` and the same `viewKey` as the last prop move nothing. So a page that does not echo can draw again. The map then stays where the member dragged it.
+  2. A prop with the same `viewKey` can be an echo. It is an echo when its `view` is the same as a report since the last command. It moves nothing, so it never stops an animation or a drag. The echo uses up that report and each report before it. An echo of each move, exact or rounded, and an echo on `onMoveEnd` only, are all echoes.
+  3. Any other prop is a command, and the map jumps there. A view that the map showed before is a command too (Back). A new `viewKey` is always a command.
+  4. A command to the view that the map shows now needs no move. A command that moves clears the reports.
+  - A page that does not echo sets a new `viewKey` with each command. Then "Go to a place" twice works, and so does Back to a view that the map showed since the last command.
+  - MapView reports the moves of the member and of an animation. A move that a command or the fit causes is no report, so a command never comes back as an echo of itself. `onViewChange` still gets it.
+  - Fences: `requests.test.ts` (the rules), and `e2e/map-view.spec.ts` with the harness `?echo=each|rounded|moveend|none`.
+- **The names of the points.** A symbol layer draws `label` under each point, with a halo, in the local `Noto Sans Regular`. A name that collides with another does not draw. The names draw above the points, so a near point never covers a letter (round 3). The clusters and the ring draw above the names. A cluster count keeps a box near the size of the smallest cluster, so a name does not go under it.
+- **One call for each tile.** The tile loader (`lib/maps/tileLoader.ts`) joins the asks in flight, and keeps 512 tiles in an LRU.
+  - Each ask that joins a call is one waiter with its own signal. When every waiter of a call has aborted, the loader aborts the call (round 3). So a quick move stops the tiles of the views that it left.
+  - It asks once more after `runtime_busy`, after 400 ms. A 429 comes from `door_limiter`, which counts each refused call in fixed windows. So the loader asks once more after a 429 only after its `Retry-After`, and only when that is 5 s or less. A 429 with no `Retry-After` gets no retry.
+- **The tile answers of MAPS-1a D6 (round 3).** The page transport answers 204 as a missing tile. MapView gives MapLibre a 404 for it, so the parent tile draws, and the loader keeps it. A tile answer of 404 means that the org has neither map flag. Then each map of the page shows the failed state, and the loader keeps nothing. Try again forgets the missing tiles that the loader keeps.
+- **When the street map is down.** When 3 tile requests fail in a row with no tile drawn between them, the map shows the failed state with Try again. This holds after the first draw too, so an outage never leaves an empty sea (round 3). A 503 `street_map_missing` and a 429 that gets no retry both count.
+- **The credit links.** DataMeet, Natural Earth, Protomaps and "© OpenStreetMap" are links. The last opens the copyright page of OpenStreetMap, as the attribution guidelines of the OSMF ask. The title of each link names its licence.
+- **The credit on a narrow map (round 3).** A map narrower than 30 rem shows "© OpenStreetMap" on one line, and a button "Show all map credits" opens the full line. The band lets a press through to the map, and only a link and the button take the pointer.
 - **The licences.** `gateway/maps/data/README.md` records the DataMeet licences as found. The sprites ship the MIT notice of `tangrams/icons`.
 - **The `local` preset** holds the world to zoom 5 (about 22 MB). Each preset that serves a map holds the world to zoom 15 less 10, the reach of the ancestor ladder of MapLibre.
 - **The runbook** builds the file on a dev machine and copies it to the box. The dry run of `full` peaked at 2,442 MB.
@@ -309,6 +321,7 @@ Gate: AGENT-SAFE. The build ships dark behind `MAPS_ORGS`. The flip of `MAPS_ORG
 - `buildSrcDoc` uses it only for the kind `screen`, and only when the caller passes the `studio_maps` fact. `CustomScreen.tsx` passes it through `SandboxedHtml`.
 - The artifact frame, and a screen frame with the fact off, keep `FRAME_CSP`.
 - A `blob:` worker takes the CSP of the frame that starts it. So `connect-src 'none'` binds the worker too. The spike measured this.
+- **The credit links need another way to open (found in 11c round 3).** A screen frame has no `allow-popups`, so a credit link with `target="_blank"` opens nothing there. MAPS-1a gives the links a way to open that the frame allows. One way is a bridge call that asks the parent to open the page. The credit stays in view in the frame in each case (CRX rule 7).
 
 **D3. The libraries of a screen.**
 
@@ -344,6 +357,8 @@ Gate: AGENT-SAFE. The build ships dark behind `MAPS_ORGS`. The flip of `MAPS_ORG
 
 **D5. The BFF.** `src/app/api/maps/[[...path]]/route.ts` (new) takes the shape of the Studio proxy (`src/app/api/studio/[[...path]]/route.ts`).
 
+- It passes back `Retry-After` too. The tile loader of 11c retries a 429 only after its `Retry-After`.
+
 - It takes GET for `tiles/{z}/{x}/{y}` and `boundary/{name}`. MAPS-2 adds one POST.
 - A request with no `sameOrigin(req)` gets 403.
 - A path part outside the closed set gets 404, and no gateway call runs.
@@ -361,7 +376,7 @@ Gate: AGENT-SAFE. The build ships dark behind `MAPS_ORGS`. The flip of `MAPS_ORG
 - An answer holds `Cache-Control: private, max-age=86400` and an `ETag` of the file. No tile goes into Redis.
 - The boundary route serves the built files of 11c from disk, from `gateway/maps/data/`.
 - No route of this slice calls another host, so no call goes through `outbound_guard`.
-- Each member has a cap of 1,200 tile calls a minute, through the one limiter `acb_common.door_limiter.take`, as L1e uses it. Its key has the tenant prefix. Past the cap, the answer is 429 `maps_busy`. A missing tile is a call too, with the ancestors that the ladder asks for. The tile loader asks for each z/x/y once for each page, and it asks once more after a 429.
+- Each member has a cap of 1,200 tile calls a minute, through the one limiter `acb_common.door_limiter.take`, as L1e uses it. Its key has the tenant prefix. Past the cap, the answer is 429 `maps_busy`, with the `Retry-After` of the limiter. A missing tile is a call too, with the ancestors that the ladder asks for. The tile loader asks for each z/x/y once for each page. After a 429 it asks once more only after a `Retry-After` of 5 s or less, because the limiter counts each refused call.
 
 **D7. The preview pane.** Tiles work in the preview pane of the IDE too. A tile holds no data of the org, so the sample door may serve it.
 

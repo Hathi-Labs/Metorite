@@ -54,6 +54,10 @@ export const CLUSTER_MAX_ZOOM = 11;
 export const COUNT_FONT = ["Noto Sans Medium"];
 /** The font of the name of a point: the regular stack of the style. */
 export const LABEL_FONT = ["Noto Sans Regular"];
+/** The padding of the box of a cluster count, in px: the box then covers about the smallest cluster. */
+export const COUNT_PADDING = 8;
+/** The gap from a point to the top of its name, in em. The name then clears the ring of its point. */
+export const LABEL_OFFSET_EM = 1.2;
 /** At this zoom and past it, the states of India show in place of India the country. */
 export const STATES_MIN_ZOOM = 3.5;
 /**
@@ -121,8 +125,11 @@ export function clusterCountLayer(p: MapPalette): LayerSpec {
       "text-field": ["get", "point_count_abbreviated"],
       "text-font": COUNT_FONT,
       "text-size": 12,
+      // A count always draws. It also keeps a box near the size of the smallest cluster, so the name
+      // of a point never goes under a cluster (MapLibre places the higher layer first).
       "text-allow-overlap": true,
-      "text-ignore-placement": true,
+      "text-ignore-placement": false,
+      "text-padding": COUNT_PADDING,
     },
     paint: { "text-color": countStep(p.rampInk) },
   };
@@ -147,6 +154,9 @@ export function pointLayer(p: MapPalette): LayerSpec {
  * The name of a point (`MapMarker.label`), under the point, with a halo of the card colour. The
  * names may hide each other: a name that collides with another does not draw, so a crowded view
  * shows the points and some names, never a pile of text. A cluster draws no name.
+ *
+ * The names draw above the points, so the circle of a near point never covers a letter. The
+ * clusters and the ring draw above the names (`composeStyle`).
  */
 export function pointLabelLayer(p: MapPalette): LayerSpec {
   return {
@@ -159,7 +169,7 @@ export function pointLabelLayer(p: MapPalette): LayerSpec {
       "text-font": LABEL_FONT,
       "text-size": 11,
       "text-anchor": "top",
-      "text-offset": [0, 0.9],
+      "text-offset": [0, LABEL_OFFSET_EM],
       "text-max-width": 10,
       "text-allow-overlap": false,
       "text-optional": true,
@@ -313,8 +323,9 @@ export interface OverlayInput {
 
 /**
  * The base style with the layers of the part. The fills and the lines of the part go below the
- * first label of the base map, so a place name stays readable. The points, the clusters and the
- * ring go on top of everything.
+ * first label of the base map, so a place name stays readable. The layers of the points go on top
+ * of everything, in this order from the bottom: the points, their names, the clusters with their
+ * counts, and the ring. So no circle of a point covers a name, and the ring shows on a cluster.
  */
 export function composeStyle(base: StyleSpec, input: OverlayInput): StyleSpec {
   const p = input.palette;
@@ -334,9 +345,9 @@ export function composeStyle(base: StyleSpec, input: OverlayInput): StyleSpec {
     below.push(...regionLayers(p, input.regionMax));
   }
   below.push(statesLineLayer(p), outlineLayer(p));
-  const top: LayerSpec[] = [...routeLayers(p)];
+  const top: LayerSpec[] = [...routeLayers(p), pointLayer(p), pointLabelLayer(p)];
   if (input.cluster) top.push(clusterLayer(p), clusterCountLayer(p));
-  top.push(pointLabelLayer(p), pointLayer(p), ringLayer(p));
+  top.push(ringLayer(p));
   return {
     ...base,
     sources,
