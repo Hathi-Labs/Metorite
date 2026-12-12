@@ -307,6 +307,7 @@ _READERS = {
     "CHAT_GUIDANCE_ORGS": ("gateway.routes.agent_guidance", "chat_guidance_allowed"),
     "CHAT_MOVE_OFFER_ORGS": ("acb_common.chat_continue_flag", "move_offer_allowed"),
     "CHAT_MOVE_ORGS": ("acb_common.chat_continue_flag", "move_allowed"),
+    "COMPANY_MAP_ORGS": ("gateway.routes.crm.flags", "company_map_allowed"),
     "CONNECT_GUIDE_ORGS": (
         "gateway.routes.integrations_connections", "connect_guide_allowed",
     ),
@@ -330,6 +331,7 @@ _READERS = {
     "CRM_PRICES_ORGS": ("gateway.routes.crm.flags", "prices_allowed"),
     "CRM_PRODUCTS_ORGS": ("gateway.routes.crm.flags", "products_allowed"),
     "CRM_RECYCLE_BIN_ORGS": ("gateway.routes.crm.flags", "recycle_bin_allowed"),
+    "CRM_STAGE_RULES_ORGS": ("gateway.routes.crm.flags", "stage_rules_allowed"),
     "CRM_STAGE_TIME_ORGS": ("gateway.routes.crm.flags", "stage_time_allowed"),
     "CRM_TAGS_ORGS": ("gateway.routes.crm.flags", "tags_allowed"),
     "CRM_TASK_LINKS_ORGS": ("gateway.routes.crm.flags", "task_links_allowed"),
@@ -488,6 +490,23 @@ def test_forge_playbook_orgs_reload_and_the_reader_follows(env, monkeypatch) -> 
     assert "FORGE_PLAYBOOK_ORGS" in fr.reload_flags().applied
     assert forge_playbook_allowed(org)
     assert not forge_playbook_allowed(other)
+
+
+def test_foreman_map_orgs_reload_and_the_reader_follows(env, monkeypatch) -> None:
+    """FORGE-W12a. The reader takes an organization id, so it is not in
+    ``_READERS``."""
+    from acb_auth.agent_oauth import foreman_map_allowed
+
+    org = "00000000-0000-4000-8000-00000000000a"
+    other = "00000000-0000-4000-8000-00000000000b"
+    assert fr.reloadable("FOREMAN_MAP_ORGS")
+    monkeypatch.setenv("FOREMAN_MAP_ORGS", "")
+    get_settings.cache_clear()
+    assert not foreman_map_allowed(org)
+    env(**{**_START, "FOREMAN_MAP_ORGS": org})
+    assert "FOREMAN_MAP_ORGS" in fr.reload_flags().applied
+    assert foreman_map_allowed(org)
+    assert not foreman_map_allowed(other)
 
 
 def test_chat_no_shrink_orgs_reload_and_their_reader_follows(env, monkeypatch) -> None:

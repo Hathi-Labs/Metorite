@@ -107,3 +107,60 @@ def test_the_allowlist_excludes_what_a_requirement_must_never_name() -> None:
         assert field not in STAGE_REQUIREABLE_FIELDS, (
             f"'{field}' must not be requirable — see this test's docstring"
         )
+
+
+# ── CRX 9d (task 6150): the lead list and the words of both kinds ───────────
+
+#: ``export const LEAD_REQUIREABLE_FIELDS = [ "email", … ] as const;``
+_LEAD_ARRAY_RE = re.compile(
+    r"export\s+const\s+LEAD_REQUIREABLE_FIELDS\s*=\s*\[(?P<body>.*?)\]\s*as\s+const",
+    re.S,
+)
+#: ``email: "Email",`` — one entry of a label table of ``board.ts``.
+_LABEL_ROW_RE = re.compile(r"(\w+):\s*\"([^\"]+)\"")
+
+
+def _labels(name: str) -> dict[str, str]:
+    source = BOARD_TS.read_text(encoding="utf-8")
+    found = re.search(
+        rf"export\s+const\s+{name}[^=]*=\s*\{{(?P<body>.*?)\n\}}", source, re.S,
+    )
+    assert found is not None, f"board.ts no longer exports {name}"
+    return dict(_LABEL_ROW_RE.findall(found.group("body")))
+
+
+def test_the_lead_list_is_the_same_list_on_both_sides() -> None:
+    """The lead twin of the deal fence above: the Needs picker of a lead status
+    renders the TypeScript list, and the admin write checks the Python one."""
+    from gateway.routes.crm.core import LEAD_STAGE_REQUIREABLE_FIELDS
+
+    found = _LEAD_ARRAY_RE.search(BOARD_TS.read_text(encoding="utf-8"))
+    assert found is not None, "board.ts no longer exports LEAD_REQUIREABLE_FIELDS"
+    assert re.findall(r'"([^"]+)"', found.group("body")) == list(LEAD_STAGE_REQUIREABLE_FIELDS)
+
+
+def test_each_lead_field_is_a_real_lead_column() -> None:
+    from gateway.routes.crm.core import LEAD_STAGE_REQUIREABLE_FIELDS, LEADS
+
+    unknown = [f for f in LEAD_STAGE_REQUIREABLE_FIELDS if f not in LEADS.model.model_fields]
+    assert not unknown, f"{unknown} are not columns of {LEADS.table}"
+    for field in ("status_id", "lead_name", "source", "probability"):
+        assert field not in LEAD_STAGE_REQUIREABLE_FIELDS, field
+
+
+def test_the_server_says_the_words_of_the_screen() -> None:
+    """A refused move names each field in the words of ``core``. The picker
+    and the dialog show the labels of ``board.ts``. They are one vocabulary."""
+    from gateway.routes.crm.core import (
+        LEAD_STAGE_REQUIREABLE_FIELDS,
+        REQUIREABLE_FIELD_WORDS,
+        STAGE_REQUIREABLE_FIELDS,
+    )
+
+    for table, ts_name, names in (
+        ("crm_deal_statuses", "REQUIREABLE_FIELD_LABELS", STAGE_REQUIREABLE_FIELDS),
+        ("crm_lead_statuses", "LEAD_REQUIREABLE_FIELD_LABELS", LEAD_STAGE_REQUIREABLE_FIELDS),
+    ):
+        words = {key: label for key, (label, _kind) in REQUIREABLE_FIELD_WORDS[table].items()}
+        assert list(words) == list(names), table
+        assert words == _labels(ts_name), table

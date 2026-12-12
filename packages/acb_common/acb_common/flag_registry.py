@@ -1001,6 +1001,17 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_claim_gate_r8.py and tests/unit/test_flag_reload.py.
     claim_gate_shadow_orgs: str = ""
 
+    # `company_map_orgs` (MAP-2 and MAP-3, tasks 5811 and 5812, 2026-12-12)
+    # lists the organization ids that get the sales stretch of the Company map
+    # (`proactive_agent.md` §13.10), in the grammar of `crm_orgs`. Default
+    # empty means NO organization: `GET /crm/reports/company-map` and its
+    # `/records` answer 404, and the page `/company-map` says that the map is
+    # not on. The one reader is `gateway.routes.crm.flags.company_map_allowed`.
+    # A `*_ORGS` key, so a SIGHUP reload applies it (`docs/flag_reload.md`).
+    # The routes read only, so a flip on a box is gate `enforcement-flip`.
+    # Fence: tests/unit/test_crm_company_map_r8.py.
+    company_map_orgs: str = ""
+
     # SBX-18 (agent_sandbox.md 0c, rung 6a'): the `compute` target runs Python
     # over data the chat holds, with no network, secret, mount or write. It
     # needs `compute:<org>` in MAF_CODING_SCOPE (sealed, restart) AND the org
@@ -1601,6 +1612,21 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_crm_stage_edit.py.
     crm_stage_edit_orgs: str = ""
 
+    # `crm_stage_rules_orgs` (CRX rung 9d, task 6150, 2026-12-12) lists the
+    # organization ids whose CRM gets the rules of a stage on the screen
+    # (`crm_complete.md` §15, 9d), in the grammar of `crm_orgs`. On the list,
+    # the stage editor gets a "Needs" picker for a deal stage and a lead
+    # status, a stage may need a field that the company made (`custom.<key>`),
+    # and the move dialog asks for each missing value. Default empty means NO
+    # organization: `GET /crm/mode` leaves out `stage_rules`, a lead status
+    # refuses `required_fields`, and a deal stage needs its plain deal columns
+    # only, as before. The one reader is
+    # `gateway.routes.crm.flags.stage_rules_allowed`. A `*_ORGS` key, so a
+    # SIGHUP reload applies it (`docs/flag_reload.md`). A name in the list
+    # spends nothing, so a flip on a box is gate `enforcement-flip`. Fence:
+    # tests/unit/test_crm_stage_rules.py and test_crm_stage_rules_r8.py.
+    crm_stage_rules_orgs: str = ""
+
     # `crm_stage_time_orgs` (CRX rung 5b, task 6112, 2026-12-11) lists the
     # organization ids that get the time in a stage from recorded stays
     # (`crm_complete.md` §7a, 5b), in the grammar of `crm_orgs`. Default empty
@@ -1822,6 +1848,20 @@ class FlagRegistry(BaseSettings):
     # on a box is gate `enforcement-flip`. Spec: my_day_command_centre.md
     # section 9.3.
     focus_log_orgs: str = ""
+
+    # ── Metorite Forge: the read of the Foreman screen (FORGE-W12a, task 6204,
+    #    metorite_forge.md §4.2 and §14.2) ─────────────────────────────────────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. On, a Foreman with a `box:runner` token reads the Agents map
+    # of its member and the member's own machines through `GET /foreman/map`.
+    # Off, the edge door and the gateway route answer the one 404 before any
+    # read. The one reader is `acb_auth.agent_oauth.foreman_map_allowed`. The
+    # gateway and the edge both read it, so both units need the same value. A
+    # SIGHUP reload applies a change in the gateway. On, the token of a machine
+    # reads task titles (a widening of Q18), so the flip is owner-only
+    # (`enforcement-flip`). Fence: tests/unit/test_foreman_map_door.py.
+    foreman_map_orgs: str = ""
 
     # ── Metorite Forge: the start order (FORGE-3, task 5956,
     #    metorite_forge.md §4 and §14.2) ─────────────────────────────────────
@@ -3329,6 +3369,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     decide_feature_modes
     due_push_orgs
     fleet_playbook_orgs
+    foreman_map_orgs
     forge_orgs
     forge_playbook_orgs
     github_app_orgs

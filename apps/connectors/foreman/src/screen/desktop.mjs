@@ -45,34 +45,43 @@ const deskQuote = (s) => `"${s.replace(/[\\"$`]/g, (c) => '\\' + c)}"`;
 const put = (file, text, mode = 0o644) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text, { mode }); };
 const rm = (file) => { try { fs.rmSync(file, { recursive: true, force: true }); return true; } catch { return false; } };
 
-/** The files that each system gets. @returns {{files:{file:string,text:string,mode?:number}[],remove:string[],after?:()=>void}} */
+/**
+ * The files that each system gets, in two parts: `entry` (Start menu, desktop: it opens the page in an app window) and
+ * `login` (the start at sign-in: the server with no page). `check` names the files that show a part is set up.
+ * @typedef {{files:{file:string,text:string,mode?:number}[],check:string[],after?:()=>void}} Part
+ * @returns {{files:{file:string,text:string,mode?:number}[],remove:string[],entry:Part,login:Part}}
+ */
 export function plan(c) {
   const { platform: p, home, env, node, foreman } = c;
   if (p === 'win32') {
     const app = env.APPDATA || path.join(home, 'AppData', 'Roaming');
     const vbs = path.join(app, 'MetoriteForeman', 'launch.vbs');
     const q = (s) => s.replace(/"/g, '""');
-    const text = `' Starts the Metorite Foreman with no console window. The one argument is "open" or "screen".\r\nSet sh = CreateObject("WScript.Shell")\r\nsh.Run """${q(node)}"" ""${q(foreman)}"" " & WScript.Arguments(0), 0, False\r\n`;
+    // The arguments of the shortcut ("open --app" or "screen") all go on to Foreman.
+    const text = `' Starts the Metorite Foreman with no console window. The arguments are "open --app" or "screen".\r\nSet sh = CreateObject("WScript.Shell")\r\nargs = ""\r\nFor Each a In WScript.Arguments\r\nargs = args & " " & a\r\nNext\r\nsh.Run """${q(node)}"" ""${q(foreman)}""" & args, 0, False\r\n`;
     const menu = path.join(app, 'Microsoft', 'Windows', 'Start Menu', 'Programs', `${NAME}.lnk`);
     const startup = path.join(app, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup', `${NAME}.lnk`);
     const desk = path.join(env.USERPROFILE || home, 'Desktop', `${NAME}.lnk`);
     const lnk = (file, arg) => { const r = c.run('powershell.exe', ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command',
       '$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:FM_LNK);$s.TargetPath="$env:SystemRoot\\System32\\wscript.exe";$s.Arguments=\'"\'+$env:FM_VBS+\'" \'+$env:FM_ARG;$s.WindowStyle=7;$s.Description=$env:FM_NAME;$s.Save()'],
     { ...env, FM_LNK: file, FM_VBS: vbs, FM_ARG: arg, FM_NAME: NAME }); if (r && r.status !== 0) throw new Error(`Windows could not make the shortcut "${file}".`); };
-    return { files: [{ file: vbs, text }], remove: [menu, startup, desk, vbs], after: () => { for (const [f, a] of [[menu, 'open'], [desk, 'open'], [startup, 'screen']]) { fs.mkdirSync(path.dirname(f), { recursive: true }); lnk(f, a); } } };
+    const links = (list) => () => { for (const [f, a] of list) { fs.mkdirSync(path.dirname(f), { recursive: true }); lnk(f, a); } };
+    return {
+      files: [{ file: vbs, text }], remove: [menu, startup, desk, vbs],
+      entry: { files: [{ file: vbs, text }], check: [menu, desk], after: links([[menu, 'open --app'], [desk, 'open --app']]) },
+      login: { files: [{ file: vbs, text }], check: [startup], after: links([[startup, 'screen']]) },
+    };
   }
   if (p === 'darwin') {
     const dir = path.join(home, 'Applications', `${NAME}.app`);
     const plist = (id, extra) => `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict>\n${extra}</dict></plist>\n`;
     const agent = path.join(home, 'Library', 'LaunchAgents', 'com.metorite.foreman.plist');
-    return {
-      files: [
-        { file: path.join(dir, 'Contents', 'Info.plist'), text: plist('app', `<key>CFBundleName</key><string>${xml(NAME)}</string><key>CFBundleIdentifier</key><string>com.metorite.foreman</string><key>CFBundleExecutable</key><string>foreman-open</string><key>CFBundlePackageType</key><string>APPL</string>\n`) },
-        { file: path.join(dir, 'Contents', 'MacOS', 'foreman-open'), text: `#!/bin/sh\nexec ${sh(node)} ${sh(foreman)} open\n`, mode: 0o755 },
-        { file: agent, text: plist('agent', `<key>Label</key><string>com.metorite.foreman</string><key>ProgramArguments</key><array><string>${xml(node)}</string><string>${xml(foreman)}</string><string>screen</string></array><key>RunAtLoad</key><true/>\n`) },
-      ],
-      remove: [dir, agent],
-    };
+    const entryFiles = [
+      { file: path.join(dir, 'Contents', 'Info.plist'), text: plist('app', `<key>CFBundleName</key><string>${xml(NAME)}</string><key>CFBundleIdentifier</key><string>com.metorite.foreman</string><key>CFBundleExecutable</key><string>foreman-open</string><key>CFBundlePackageType</key><string>APPL</string>\n`) },
+      { file: path.join(dir, 'Contents', 'MacOS', 'foreman-open'), text: `#!/bin/sh\nexec ${sh(node)} ${sh(foreman)} open --app\n`, mode: 0o755 },
+    ];
+    const loginFiles = [{ file: agent, text: plist('agent', `<key>Label</key><string>com.metorite.foreman</string><key>ProgramArguments</key><array><string>${xml(node)}</string><string>${xml(foreman)}</string><string>screen</string></array><key>RunAtLoad</key><true/>\n`) }];
+    return { files: [...entryFiles, ...loginFiles], remove: [dir, agent], entry: { files: entryFiles, check: [dir] }, login: { files: loginFiles, check: [agent] } };
   }
   const entry = (arg, extra = '') => `[Desktop Entry]\nType=Application\nName=${NAME}\nComment=Agents on this machine\nExec=${deskQuote(node)} ${deskQuote(foreman)} ${arg}\nTerminal=false\nCategories=Development;\n${extra}`;
   const data = env.XDG_DATA_HOME || path.join(home, '.local', 'share');
@@ -80,18 +89,25 @@ export function plan(c) {
   const apps = path.join(data, 'applications', 'metorite-foreman.desktop');
   const auto = path.join(conf, 'autostart', 'metorite-foreman.desktop');
   const desk = path.join(home, 'Desktop', 'metorite-foreman.desktop');
-  const files = [{ file: apps, text: entry('open'), mode: 0o755 }, { file: auto, text: entry('screen', 'X-GNOME-Autostart-enabled=true\n'), mode: 0o755 }];
-  if (fs.existsSync(path.join(home, 'Desktop'))) files.push({ file: desk, text: entry('open'), mode: 0o755 });
-  return { files, remove: [apps, auto, desk] };
+  const entryFiles = [{ file: apps, text: entry('open --app'), mode: 0o755 }];
+  if (fs.existsSync(path.join(home, 'Desktop'))) entryFiles.push({ file: desk, text: entry('open --app'), mode: 0o755 });
+  const loginFiles = [{ file: auto, text: entry('screen', 'X-GNOME-Autostart-enabled=true\n'), mode: 0o755 }];
+  return { files: [...entryFiles, ...loginFiles], remove: [apps, auto, desk], entry: { files: entryFiles, check: [apps, desk] }, login: { files: loginFiles, check: [auto] } };
 }
 
-/** @param {Parameters<typeof context>[0]} [o] */
+/**
+ * Set up the entry (Start menu, desktop) and the start at sign-in. `part` picks one: `entry` or `login`.
+ * With no `part`, both are set up, as `foreman app install` does.
+ * @param {Parameters<typeof context>[0] & {part?:'entry'|'login'}} [o]
+ */
 export function installApp(o) {
   const c = context(o);
   const p = plan(c);
-  for (const f of p.files) put(f.file, f.text, f.mode);
-  if (p.after) p.after();
-  return { platform: c.platform, files: p.files.map((f) => f.file) };
+  const todo = o && o.part ? [p[o.part]] : [p.entry, p.login];
+  /** @type {string[]} */ const files = [];
+  for (const part of todo) for (const f of part.files) if (!files.includes(f.file)) { put(f.file, f.text, f.mode); files.push(f.file); }
+  for (const part of todo) if (part.after) part.after();
+  return { platform: c.platform, files };
 }
 
 /** @param {Parameters<typeof context>[0]} [o] */
@@ -106,28 +122,38 @@ export function uninstallApp(o) {
 export function appStatus(o) {
   const c = context(o);
   const p = plan(c);
-  return { platform: c.platform, installed: p.remove.some((f) => fs.existsSync(f)), files: p.remove.filter((f) => fs.existsSync(f)) };
+  const has = (list) => list.some((f) => fs.existsSync(f));
+  return { platform: c.platform, installed: has(p.remove), entry: has(p.entry.check), login: has(p.login.check), files: p.remove.filter((f) => fs.existsSync(f)) };
 }
 
-/** The first window program that is on this machine. A page in an app window looks like a program. */
-function browser(c = context(), target = url()) {
+/**
+ * The program that shows the page. By default it is the DEFAULT browser of the person (FORGE-W12, task 6153).
+ * Only the desktop entry asks for `app`: then the first window program that is on this machine opens the page
+ * with no address bar, so that it looks like a program.
+ * @param {ReturnType<typeof context>} c @param {string} target @param {boolean} app
+ */
+export function browser(c = context(), target = url(), app = false) {
   const { platform: p, env } = c;
-  /** @type {{cmd:string,args:string[]}|null} */
-  let b = null;
+  /** @type {{cmd:string,args:string[]}} */
+  let b;
   if (p === 'win32') {
-    const pf = [env['ProgramFiles(x86)'], env.ProgramFiles, env.LOCALAPPDATA].filter(Boolean);
-    const rel = ['Microsoft\\Edge\\Application\\msedge.exe', 'Google\\Chrome\\Application\\chrome.exe', 'Programs\\Microsoft\\Edge\\Application\\msedge.exe'];
-    for (const d of pf) for (const r of rel) { const f = path.join(/** @type {string} */ (d), r); if (fs.existsSync(f)) { b = { cmd: f, args: ['--app=' + target] }; break; } }
-    if (!b) b = { cmd: 'cmd.exe', args: ['/c', 'start', '', target] };
-  } else if (p === 'darwin') {
-    const chrome = '/Applications/Google Chrome.app';
-    b = fs.existsSync(chrome) ? { cmd: 'open', args: ['-na', 'Google Chrome', '--args', '--app=' + target] } : { cmd: 'open', args: [target] };
-  } else {
-    for (const n of ['google-chrome', 'chromium', 'chromium-browser', 'microsoft-edge']) {
-      const hit = (env.PATH || '').split(path.delimiter).map((d) => path.join(d, n)).find((f) => fs.existsSync(f));
-      if (hit) { b = { cmd: hit, args: ['--app=' + target] }; break; }
+    b = { cmd: 'cmd.exe', args: ['/c', 'start', '', target] };
+    if (app) {
+      const pf = [env['ProgramFiles(x86)'], env.ProgramFiles, env.LOCALAPPDATA].filter(Boolean);
+      const rel = ['Microsoft\\Edge\\Application\\msedge.exe', 'Google\\Chrome\\Application\\chrome.exe', 'Programs\\Microsoft\\Edge\\Application\\msedge.exe'];
+      for (const d of pf) for (const r of rel) { const f = path.join(/** @type {string} */ (d), r); if (fs.existsSync(f)) return { cmd: f, args: ['--app=' + target] }; }
     }
-    if (!b) b = { cmd: 'xdg-open', args: [target] };
+  } else if (p === 'darwin') {
+    b = { cmd: 'open', args: [target] };
+    if (app && fs.existsSync('/Applications/Google Chrome.app')) b = { cmd: 'open', args: ['-na', 'Google Chrome', '--args', '--app=' + target] };
+  } else {
+    b = { cmd: 'xdg-open', args: [target] };
+    if (app) {
+      for (const n of ['google-chrome', 'chromium', 'chromium-browser', 'microsoft-edge']) {
+        const hit = (env.PATH || '').split(path.delimiter).map((d) => path.join(d, n)).find((f) => fs.existsSync(f));
+        if (hit) return { cmd: hit, args: ['--app=' + target] };
+      }
+    }
   }
   return b;
 }
@@ -140,7 +166,8 @@ export function spawnScreen() {
 }
 
 /** `foreman open`: make sure that the server runs, then show the page. */
-export async function openScreen({ show = true } = {}) {
+/** @param {{show?:boolean,app?:boolean}} [o] `app` asks for an app window (the desktop entry does). Plain `foreman open` uses the default browser. */
+export async function openScreen({ show = true, app = false } = {}) {
   let up = await ownScreen();
   if (!up) {
     if (await screenAnswers()) throw new Error('Another program answers on the address of the screen. Set FOREMAN_SCREEN_PORT to another port.');
@@ -151,7 +178,7 @@ export async function openScreen({ show = true } = {}) {
   if (show && process.env.FOREMAN_NO_BROWSER !== '1') {
     const code = await launchCode(up);
     if (!code) throw new Error('The screen did not give a code. Run: foreman screen --stop, then foreman open');
-    const b = browser(context(), `${url()}?c=${code}`);
+    const b = browser(context(), `${url()}?c=${code}`, app);
     if (b) { const ch = spawn(b.cmd, b.args, { detached: true, stdio: 'ignore', windowsHide: true }); ch.on('error', () => {}); ch.unref(); }
   }
   return { url: url(), pid: up.pid };

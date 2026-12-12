@@ -88,7 +88,8 @@ describe("the shell routes every search to the one field", () => {
   const shell = code(read("lib/shell/ShellBar.tsx"));
 
   it("with the chat on, the desktop row draws the real field in the middle", () => {
-    expect(shell).toContain("const unified = chatOn && bar;");
+    // An Aroh header keeps its search, which opens the palette (AROH-10j, task 6216).
+    expect(shell).toContain("const unified = chatOn && bar && !aroh;");
     expect(shell).toContain("field={unified ? <AskField /> : undefined}");
   });
 
