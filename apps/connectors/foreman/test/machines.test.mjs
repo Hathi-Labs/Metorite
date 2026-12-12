@@ -655,3 +655,22 @@ test('you: a colleague masked like the own address is never own, and a session N
   const b = { map: { sessions: [sess('3', 'old', 'laptop', 'alice@example.com')], runs: [], lines: [] }, machines: { machines: [] } };
   assert.equal(buildView(b, { machine: 'laptop', email: 'alice@example.com' }, local(), NOW).groups.find((g) => g.here).sessions.length, 1);
 });
+
+test('maskDeep reaches a session row at depth 7, and drops a node beyond its limits', () => {
+  const state = { machines: { view: { groups: [{ sessions: [{ title: 'owner alice@corp.example', deep: { a: { b: { c: ['x@y.zz'] } } } }] }] } } };
+  const out = maskDeep(state);
+  assert.equal(out.machines.view.groups[0].sessions[0].title, 'owner a...@corp.example');
+  assert.equal(out.machines.view.groups[0].sessions[0].deep.a.b.c[0], 'x...@y.zz');
+  assert.doesNotMatch(JSON.stringify(out), /\w\w@/);
+  let deep = 'z@q.rr'; for (let i = 0; i < 20; i++) deep = { n: deep };
+  assert.doesNotMatch(JSON.stringify(maskDeep(deep)), /@/, 'a value below depth 12 is dropped, never passed on unmasked');
+  assert.equal(maskDeep(Array.from({ length: 60000 }, () => 'a@b.cc')).filter((x) => x.includes('@') && !x.includes('...')).length, 0);
+});
+
+test('This PC forms with an empty own address when the person is `you`', () => {
+  const a = { map: { sessions: [sess('1', 'mine', 'laptop', 'you')], runs: [], lines: [] }, machines: { machines: [] } };
+  const pc = buildView(a, { machine: 'laptop', email: '' }, local(), NOW).groups.find((g) => g.here);
+  assert.deepEqual(pc.sessions.map((r) => r.name), ['mine']);
+  const b = { map: { sessions: [sess('2', 'theirs', 'laptop', 'a...@example.com')], runs: [], lines: [] }, machines: { machines: [] } };
+  assert.deepEqual(buildView(b, { machine: 'laptop', email: '' }, local(), NOW).groups.find((g) => g.here).sessions, []);
+});

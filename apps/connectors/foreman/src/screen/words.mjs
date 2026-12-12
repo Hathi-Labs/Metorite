@@ -44,10 +44,21 @@ export function plain(v, n = 120) {
   return maskAddress(t.replace(/[\p{C}]/gu, ' ').replace(/\s+/g, ' ').trim()).slice(0, n);
 }
 
-/** Mask each address in each string of a value. Strings only, to a depth of 6. @param {any} v @param {number} [depth] @returns {any} */
-export function maskDeep(v, depth = 0) {
-  if (typeof v === 'string') return maskAddress(v);
-  if (depth >= 6 || !v || typeof v !== 'object') return v;
-  if (Array.isArray(v)) return v.map((x) => maskDeep(x, depth + 1));
-  return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, k === 'folder' || k === 'tabs' ? x : maskDeep(x, depth + 1)]));
+/**
+ * Mask each address in each string of a value. Strings only, to a depth of 12 and at most 50000 nodes. A node beyond
+ * the limits is dropped (a string reads empty), so that nothing unmasked passes. The keys `folder` (a path) and `tabs`
+ * (paths that the server builds from a checked add-on id) are not masked.
+ * @param {any} v @returns {any}
+ */
+export function maskDeep(v) {
+  let budget = 50000;
+  const go = (x, depth) => {
+    budget -= 1;
+    if (typeof x === 'string') return budget < 0 ? '' : maskAddress(x);
+    if (!x || typeof x !== 'object') return x;
+    if (depth >= 12 || budget < 0) return Array.isArray(x) ? [] : {};
+    if (Array.isArray(x)) return x.map((y) => go(y, depth + 1));
+    return Object.fromEntries(Object.entries(x).map(([k, y]) => [k, k === 'folder' || k === 'tabs' ? y : go(y, depth + 1)]));
+  };
+  return go(v, 0);
 }

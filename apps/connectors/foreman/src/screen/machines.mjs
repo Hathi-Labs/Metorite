@@ -113,7 +113,7 @@ export function buildView(answer, here, local, now = Date.now()) {
   // The own member is the word `you` (the door of Metorite writes it), or the real own address (older data). A masked colleague is never own.
   const who = (v) => { const t = rawText(v); return t === YOU || (own !== '' && t === own) ? YOU : t; };
   const isHere = (name) => hereName !== '' && same(name, hereName);
-  const isHereSession = (s) => own !== '' && isHere(plain(s.host, 80)) && who(s.person) === YOU;
+  const isHereSession = (s) => isHere(plain(s.host, 80)) && who(s.person) === YOU;
 
   // Who leads whom: the lines of the map, between two sessions that this answer holds.
   /** @type {Map<string,Set<string>>} */ const leads = new Map();
