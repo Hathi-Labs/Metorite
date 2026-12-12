@@ -213,6 +213,7 @@ def _is_custom_name(name: Any) -> bool:
 
 def _validate_required_fields(
     values: dict[str, Any], kind: str = "deal", *, rules: bool = False,
+    held: list[str] | tuple[str, ...] = (),
 ) -> None:
     """`required_fields` names real, requirable columns — or it is a 422.
 
@@ -226,6 +227,11 @@ def _validate_required_fields(
     are those of *kind*, and ``custom.<key>`` passes here.
     :func:`_check_custom_rules` then checks that the field exists for this org.
     Without *rules*, each answer is the answer of before.
+
+    *held* is what the stage holds now (a PATCH). A held name passes: off the
+    flag, a stored ``custom.<key>`` acts on no move (``pipeline.entry_rules``),
+    and the box list sends it back as it is when an admin ticks another box.
+    A name that the stage does not hold gets the 422 of before.
     """
     if "required_fields" not in values:
         return
@@ -247,7 +253,8 @@ def _validate_required_fields(
     allowed = _REQUIREABLE[kind] if rules else STAGE_REQUIREABLE_FIELDS
     unknown = [
         name for name in supplied
-        if name not in allowed and not (rules and _is_custom_name(name))
+        if name not in allowed and name not in held
+        and not (rules and _is_custom_name(name))
     ]
     if unknown:
         raise HTTPException(
@@ -271,19 +278,22 @@ def _validate_required_fields(
 _RECORD_SLUGS: dict[str, str] = {"deal": "deals", "lead": "leads"}
 
 
-async def _check_custom_rules(db: Any, kind: str, values: dict[str, Any]) -> None:
+async def _check_custom_rules(
+    db: Any, kind: str, values: dict[str, Any], held: list[str] | tuple[str, ...] = (),
+) -> None:
     """Each ``custom.<key>`` of ``required_fields`` names a field of this org (CRX 9d).
 
     A field that the company made for this kind of record, and not retired,
     else a 422 that names it. The read runs in the bound session, so row level
     security keeps out a field of another org. No ``custom.`` name, no read:
     :func:`_validate_required_fields` refuses one already off
-    ``CRM_STAGE_RULES_ORGS``.
+    ``CRM_STAGE_RULES_ORGS``. A name that the stage holds (*held*) is not
+    checked again: its field may be retired since, and the gate skips it.
     """
     supplied = values.get("required_fields")
     if not isinstance(supplied, list):
         return
-    wanted = [name for name in supplied if _is_custom_name(name)]
+    wanted = [name for name in supplied if _is_custom_name(name) and name not in held]
     if not wanted:
         return
     fields = await load_custom_fields(db, _RECORD_SLUGS[kind])
@@ -420,6 +430,8 @@ def _validate_status(
     # check over :data:`DEAL_ONLY_FIELDS` is the one that cannot forget the
     # third of them.
     rules = stage_rules_allowed(current_tenant())
+    # CRX 9d: the names that the stage holds now pass the allowlist (a PATCH).
+    held = list(getattr(existing, "required_fields", None) or [])
     if kind == "lead":
         # CRX 9d: off `CRM_STAGE_RULES_ORGS`, `required_fields` is refused with
         # the words of before, in the same sorted list.
@@ -439,10 +451,10 @@ def _validate_status(
     # carry a bad `required_fields` or a 0-day rot threshold. They are deal
     # only. The clamp below binds both kinds (migration 288, CRM-U6).
     if kind == "deal":
-        _validate_required_fields(values, kind, rules=rules)
+        _validate_required_fields(values, kind, rules=rules, held=held)
         _validate_max_dwell_days(values)
     elif rules:
-        _validate_required_fields(values, kind, rules=True)
+        _validate_required_fields(values, kind, rules=True, held=held)
     # ⚠️ **The clamp judges a TRANSITION, not a resting state.** It fires only
     # when the payload itself names `type` or `probability`; a PATCH that
     # touches neither is not a forecast decision and cannot be refused on
@@ -802,7 +814,9 @@ async def patch_status_in(
     row = await require_row(db, table, status_id, "Status")
     mirror = await _check_mode(db, table, values)
     _validate_status(kind, values, existing=row)
-    await _check_custom_rules(db, kind, values)
+    await _check_custom_rules(
+        db, kind, values, held=list(getattr(row, "required_fields", None) or []),
+    )
     _validate_overlay(values)
     if not mirror:
         await _check_visibility(db, kind, table, values, row)

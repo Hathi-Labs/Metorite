@@ -1072,7 +1072,9 @@ function StageEditModal({
   // CRX 9d (task 6150): the Needs picker, on `CRM_STAGE_RULES_ORGS`. The fields
   // that the company made are read only while the dialog is open.
   const rulesOn = useStageRulesFlag(mode === "native");
-  const { defs, loading, refresh } = useFieldDefs(rulesOn && open ? (kind === "deal" ? "deals" : "leads") : null);
+  const { defs, loading, refresh, refreshing } = useFieldDefs(
+    rulesOn && open ? (kind === "deal" ? "deals" : "leads") : null,
+  );
   return (
     <Modal
       open={open}
@@ -1099,7 +1101,7 @@ function StageEditModal({
           status={status}
           saving={saving}
           refused={refused}
-          rules={rulesOn ? { defs, loading, retry: refresh } : undefined}
+          rules={rulesOn ? { defs, loading, retry: refresh, retrying: refreshing } : undefined}
           onSave={(body) => (status ? onSave(status.id, body) : Promise.resolve(false))}
           onAdd={onAdd}
           onRemove={() => status && onAskRemove(status.id)}
@@ -1243,6 +1245,7 @@ export function NeedsField({
   onChange,
   fields = "ready",
   onRetry,
+  retrying = false,
 }: {
   kind: StatusKind;
   options: NeedOption[];
@@ -1255,6 +1258,8 @@ export function NeedsField({
    */
   fields?: "ready" | "loading" | "failed";
   onRetry?: () => void;
+  /** The read runs again after "Try again". The button waits, and says so. */
+  retrying?: boolean;
 }) {
   const fixed = options.filter((option) => !option.own && !option.gone);
   const own = options.filter((option) => option.own || option.gone);
@@ -1292,8 +1297,8 @@ export function NeedsField({
         <div role="alert" className="flex flex-wrap items-center gap-2 text-xs text-destructive">
           The fields your company added did not load. Each rule on them stays as it is.
           {onRetry && (
-            <Button type="button" size="sm" variant="secondary" onClick={onRetry}>
-              Try again
+            <Button type="button" size="sm" variant="secondary" loading={retrying} onClick={onRetry}>
+              {retrying ? "Loading…" : "Try again"}
             </Button>
           )}
         </div>
@@ -1413,7 +1418,7 @@ export function NativeStageForm({
    * the deal fields, for a deal stage and a lead status. `defs` are the fields
    * that the company made, or null while they load. Absent: the form of before.
    */
-  rules?: { defs: FieldDef[] | null; loading?: boolean; retry?: () => void };
+  rules?: { defs: FieldDef[] | null; loading?: boolean; retry?: () => void; retrying?: boolean };
   onSave: (body: Record<string, unknown>) => Promise<boolean>;
   onAdd: (body: Record<string, unknown>) => Promise<boolean>;
   /** Delete. The list confirms it, outside this dialog (CRM-U17a). */
@@ -1576,6 +1581,7 @@ export function NativeStageForm({
             onChange={(fields) => setDraft({ ...draft, required_fields: fields })}
             fields={fieldsState ?? "ready"}
             onRetry={rules?.retry}
+            retrying={rules?.retrying ?? false}
           />
         )}
       </div>

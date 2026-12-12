@@ -9,7 +9,7 @@
 // children inline here, and a wiring rule is a scan of the source.
 import { readFileSync } from "node:fs";
 
-import { createElement, type ReactNode } from "react";
+import { createElement, isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -262,7 +262,7 @@ describe("the Needs picker of the stage editor", () => {
   it("reads the flag and the fields in the dialog, and sends lead needs on a create", () => {
     const source = read("./PipelineSettings.tsx");
     expect(source).toContain('const rulesOn = useStageRulesFlag(mode === "native");');
-    expect(source).toContain("rules={rulesOn ? { defs, loading, retry: refresh } : undefined}");
+    expect(source).toContain("rules={rulesOn ? { defs, loading, retry: refresh, retrying: refreshing } : undefined}");
     expect(source).toContain("} else if (rules && (draft.required_fields ?? []).length > 0) {");
   });
 });
@@ -549,9 +549,81 @@ describe("the amount box of the dialog (N3)", () => {
         needs,
       }),
     );
-    expect(html).toMatch(/<input[^>]*type="text"[^>]*inputMode="decimal"|<input[^>]*inputMode="decimal"[^>]*type="text"/i);
+    expect(html).toMatch(/<input[^>]*type="text"[^>]*inputMode="text"|<input[^>]*inputMode="text"[^>]*type="text"/i);
     expect(html).not.toContain('type="number"');
     // One line is kept under each answer, so a message does not move the dialog.
     expect((html.match(/aria-hidden="true" class="text-\[11px\]"/g) ?? []).length).toBe(2);
+  });
+});
+
+
+// ── Fix round 2 ─────────────────────────────────────────────────────────────
+
+describe("the round trip of a held company rule after the flag goes off (S3)", () => {
+  it("writes the PATCHes that the gateway test takes (tests/fixtures/crm_stage_rules_flip_back.json)", () => {
+    const fixture = JSON.parse(
+      readFileSync(new URL("../../../../../../tests/fixtures/crm_stage_rules_flip_back.json", import.meta.url), "utf-8"),
+    ) as { stored: string[]; patches: Record<string, Record<string, unknown>> };
+    const stage = { ...PROPOSAL, required_fields: fixture.stored };
+    const plan = (draft: Status) => planStatusEdit("deal", stage, draft);
+    expect(plan({ ...stage, name: "Proposal sent" })).toEqual({ patch: fixture.patches.rename });
+    expect(plan({ ...stage, required_fields: toggleRequirement(fixture.stored, "owner_email") })).toEqual({
+      patch: fixture.patches.tick_owner,
+    });
+    expect(plan({ ...stage, required_fields: toggleRequirement(fixture.stored, "amount") })).toEqual({
+      patch: fixture.patches.untick_amount,
+    });
+  });
+});
+
+describe("the amount of the dialog reads a number as Budget does", () => {
+  const [amount] = stageNeeds({ custom: {} }, PROPOSAL, "deal", DEAL_DEFS) as [StageNeed];
+
+  it("takes an Indian grouping, as FieldInput does", () => {
+    expect(needError(amount, "1,50,000")).toBeNull();
+    expect(needsPayload([amount], { amount: "1,50,000" })).toEqual({ amount: 150000 });
+  });
+
+  it("refuses a hex number and a comma that is no grouping", () => {
+    expect(needError(amount, "0x10")).toBe("Give a number.");
+    expect(needError(amount, "1,5")).toBe("Use a dot for decimals.");
+    expect(needsAnswered([amount], { amount: "0x10" })).toBe(false);
+  });
+});
+
+describe("Try again of the Needs picker (NIT 2)", () => {
+  /** Each element of a tree, by a walk of `props.children`. */
+  function elements(node: ReactNode): ReactElement[] {
+    if (Array.isArray(node)) return node.flatMap(elements);
+    if (!isValidElement(node)) return [];
+    const kids = (node.props as { children?: ReactNode }).children;
+    return [node, ...elements(kids)];
+  }
+  const options = needOptions("deal", null);
+  const tryAgain = (retrying: boolean, onRetry: () => void) =>
+    elements(
+      NeedsField({ kind: "deal", options, value: [], onChange: () => undefined, fields: "failed", onRetry, retrying }),
+    ).find((el) => (el.props as { onClick?: unknown }).onClick === onRetry) as ReactElement<{
+      onClick: () => void;
+      loading?: boolean;
+      children: ReactNode;
+    }>;
+
+  it("reads the fields again on a click", () => {
+    const onRetry = vi.fn();
+    const button = tryAgain(false, onRetry);
+    expect(button.props.children).toBe("Try again");
+    button.props.onClick();
+    expect(onRetry).toHaveBeenCalledTimes(1);
+  });
+
+  it("waits, and says so, while the read runs again", () => {
+    const button = tryAgain(true, vi.fn());
+    expect(button.props.loading).toBe(true);
+    expect(button.props.children).toBe("Loading…");
+    const html = renderToStaticMarkup(
+      createElement(NeedsField, { kind: "deal", options, value: [], onChange: () => undefined, fields: "failed", onRetry: () => undefined, retrying: true }),
+    );
+    expect(html).toContain("disabled");
   });
 });

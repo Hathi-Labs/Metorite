@@ -303,8 +303,10 @@ function NeedInput({
         <>
           <Input
             inputSize="sm"
-            // The amount is a text box with a number keypad, as `FieldInput`
-            // draws a number: no spin box of the browser, in either mode.
+            // The amount is a plain text box, as `FieldInput` draws a number:
+            // no spin box of the browser, and `inputMode="text"` because the
+            // number keypad of iOS has no minus key. `needError` reads it by
+            // the number rule of `toWire`.
             type={
               need.input === "date"
                 ? "date"
@@ -314,7 +316,7 @@ function NeedInput({
                     ? "tel"
                     : "text"
             }
-            inputMode={need.input === "amount" ? "decimal" : undefined}
+            inputMode={need.input === "amount" ? "text" : undefined}
             value={typeof value === "string" ? value : ""}
             onChange={(e) => onChange(e.target.value)}
             aria-label={need.label}

@@ -25,7 +25,7 @@ import {
   REQUIREABLE_FIELD_LABELS,
   REQUIREABLE_FIELDS,
 } from "./board";
-import { checkValue, isEmptyValue } from "./fieldLayout";
+import { checkValue, isEmptyValue, toWire } from "./fieldLayout";
 import type { FieldDef } from "./fields";
 import type { Status, StatusKind } from "./types";
 
@@ -259,6 +259,23 @@ export async function saveNeeds(
   };
 }
 
+/**
+ * The amount of a deal, read by the number rule of a field that the company
+ * made (`toWire` and `checkValue`): a grouping such as `1,50,000` is 150000,
+ * `1,5` asks for a dot, and `0x10` is no number. Budget and Amount in one
+ * dialog read a number the same way.
+ */
+const AMOUNT_DEF: FieldDef = {
+  key: "amount",
+  label: "Amount",
+  type: "decimal",
+  options: null,
+  position: 0,
+  visible: true,
+  source: "native",
+  api_name: null,
+};
+
 /** The answer to one need, as the dialog keeps it: text for a column, the JSON value for a company field. */
 export type NeedAnswers = Record<string, unknown>;
 
@@ -271,7 +288,7 @@ export function needError(need: StageNeed, value: unknown): string | null {
   if (need.input === "custom") return checkValue({ ...need.def, required: true }, value);
   const text = typeof value === "string" ? value.trim() : "";
   if (!text) return "Give a value. This stage needs it.";
-  if (need.input === "amount" && !Number.isFinite(Number(text))) return "Give a number.";
+  if (need.input === "amount") return checkValue({ ...AMOUNT_DEF, required: true }, toWire(AMOUNT_DEF, text));
   return null;
 }
 
@@ -307,7 +324,7 @@ export function needsPayload(needs: readonly StageNeed[], answers: NeedAnswers):
       custom[need.def.key] = value;
     } else {
       const text = typeof value === "string" ? value.trim() : "";
-      body[need.key] = need.input === "amount" ? Number(text) : text;
+      body[need.key] = need.input === "amount" ? toWire(AMOUNT_DEF, text) : text;
     }
   }
   if (Object.keys(custom).length > 0) body.custom = custom;

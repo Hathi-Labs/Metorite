@@ -552,6 +552,8 @@ export type FieldDefsState = {
   loading: boolean;
   /** Read the definitions again (CRX 9d: "Try again" of the Needs picker). */
   refresh: () => void;
+  /** A read again runs over the answer on screen (a `null` after a failure too). */
+  refreshing: boolean;
 };
 
 /**
@@ -564,7 +566,12 @@ export function useFieldDefs(entity: EntitySlug | null): FieldDefsState {
     entity ? `crm:fields:${entity}` : null,
     () => api.listFields(entity!).catch(() => null),
   );
-  return { defs: res.data ?? null, loading: entity !== null && res.loading, refresh: res.refresh };
+  return {
+    defs: res.data ?? null,
+    loading: entity !== null && res.loading,
+    refresh: res.refresh,
+    refreshing: entity !== null && res.refreshing,
+  };
 }
 
 export type FieldLayoutState = {

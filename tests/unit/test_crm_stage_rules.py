@@ -29,6 +29,7 @@ The R8 half (a real Postgres, the app role, FORCE RLS, two orgs) is
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -642,3 +643,57 @@ async def test_on_a_custom_value_of_the_same_patch_meets_the_rule_through_patch_
 
     out = await _move_deal(deal, stages["Proposal"], custom={"budget": 5000})
     assert out["status_id"] == str(stages["Proposal"].id)
+
+
+# ── Fix round 2: S3 at the gateway, a held rule after the flag goes off ─────
+
+_FLIP_BACK = Path(__file__).resolve().parents[1] / "fixtures" / "crm_stage_rules_flip_back.json"
+
+
+@pytest.mark.parametrize("case", ["rename", "tick_owner", "untick_amount"])
+async def test_off_each_patch_of_the_box_list_keeps_a_held_company_rule(db, case) -> None:
+    """The round trip of S3. ``crmStageRules.test.ts`` pins each PATCH of the
+    fixture to what the client writes (``toggleRequirement``,
+    ``planStatusEdit``). Off the flag, the gateway takes each one: a held
+    ``custom.<key>`` passes, so a tick of a box saves, and the rule stays."""
+    import json
+
+    fixture = json.loads(_FLIP_BACK.read_text(encoding="utf-8"))
+    stages = _stages(db)
+    _gate(db, "crm_deal_statuses", stages["Proposal"], *fixture["stored"])
+    patch = fixture["patches"][case]
+    out = await crm_admin.patch_status(
+        "deal", str(stages["Proposal"].id), crm_admin.StatusIn(**patch), USER,
+    )
+    assert "custom.budget" in out.required_fields
+    if "required_fields" in patch:
+        assert out.required_fields == patch["required_fields"]
+    else:
+        assert out.required_fields == fixture["stored"]
+
+
+async def test_off_a_new_company_rule_beside_a_held_one_is_the_422_of_before(db) -> None:
+    stages = _stages(db)
+    _gate(db, "crm_deal_statuses", stages["Proposal"], "amount", "custom.budget")
+    with pytest.raises(HTTPException) as exc:
+        await crm_admin.patch_status(
+            "deal", str(stages["Proposal"].id),
+            crm_admin.StatusIn(required_fields=["amount", "custom.budget", "custom.po_number"]),
+            USER,
+        )
+    assert exc.value.detail == (
+        "['custom.po_number'] cannot be required on a stage. One of: "
+        "['amount', 'expected_close_date', 'company_id', 'owner_email']."
+    )
+
+
+async def test_on_a_held_rule_of_a_retired_field_does_not_block_a_save(db, rules_on) -> None:
+    """The gate skips a retired field, and the picker shows it as "(retired)"
+    so an admin can clear it. A tick of another box keeps it and saves."""
+    stages = _stages(db)
+    _gate(db, "crm_deal_statuses", stages["Proposal"], "custom.old_code")
+    out = await crm_admin.patch_status(
+        "deal", str(stages["Proposal"].id),
+        crm_admin.StatusIn(required_fields=["amount", "custom.old_code"]), USER,
+    )
+    assert out.required_fields == ["amount", "custom.old_code"]

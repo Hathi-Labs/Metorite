@@ -213,9 +213,11 @@ export function validateStatusDraft(
 
   // CRX 9d: on `CRM_STAGE_RULES_ORGS`, `needs` is what the Needs picker offers,
   // for a deal stage and a lead status. Off it, the list of the deal fields.
-  // A name that the stage holds already (`held`) always passes: a save never
-  // fails for a rule that the form does not show, such as a `custom.<key>`
-  // after the flag goes off, or one whose field did not load yet.
+  // A name that the stage holds already (`held`) always passes this check, so
+  // the client refuses no save for a rule that the form does not show, such as
+  // a `custom.<key>` after the flag goes off, or one whose field did not load
+  // yet. The gateway takes such a held name back as it is
+  // (`admin._validate_required_fields`, `held`). A new unknown name is refused.
   const allowed: readonly string[] = [...(needs ?? REQUIREABLE_FIELDS), ...held];
   if (needs && kind !== "deal") return unknownNeeds(draft, allowed);
 
