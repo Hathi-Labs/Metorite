@@ -24,7 +24,7 @@ What this proves:
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -54,7 +54,8 @@ OWN = f"fo-own-{TAG}@fo.test"
 CRE = f"fo-cre-{TAG}@fo.test"
 OTHER = f"fo-other-{TAG}@fo.test"
 UTC_ZONE = ZoneInfo("UTC")
-TODAY = datetime.now(UTC).date()
+#: A fixed day, so the run does not depend on the wall clock (test_no_new_clock_flakes).
+TODAY = date(2026, 6, 15)
 TODAY_START = datetime.combine(TODAY, time.min, tzinfo=UTC)
 #: One call 3 days back (overdue), and one at the start of my today (fresh).
 OLD = TODAY_START - timedelta(days=3)
