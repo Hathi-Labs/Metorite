@@ -2230,6 +2230,9 @@ MIRROR_RECORD_WRITES: frozenset[str] = frozenset({
     "crm_update_record",
     "crm_delete_record", "crm_update_module_record", "crm_add_deal_contact",
     "crm_remove_deal_contact",
+    # CRX 10f-1 (task 6199): Zoho owns the products of a Mirror org, so each price write
+    # is 409 `mirror_mode_create` there. A Mirror run keeps the two price reads.
+    "crm_add_price", "crm_change_price",
 })
 
 #: The CRM write that ``CRM_PIPELINES_ORGS`` keeps out of a run (WS-CRM

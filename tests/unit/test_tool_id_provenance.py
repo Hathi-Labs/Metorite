@@ -113,6 +113,8 @@ CRM_PRINTED: dict[str, tuple[str, list[str]]] = {
     # CRM-M2h (task 3955): crm_list_questions prints each question id.
     "question_id": ("• id {data(q.get('id'))}", ["_question_text"]),
     "question_ids": ("• id {data(q.get('id'))}", ["_question_text"]),
+    # CRX 10f-1 (task 6199): crm_list_prices prints the id of each price.
+    "price_id": ("(id=", ["_price_line"]),
 }
 
 

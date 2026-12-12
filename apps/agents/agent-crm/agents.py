@@ -12862,9 +12862,10 @@ async def _catalog_product(product: str) -> tuple[dict[str, Any] | None, str]:
     same = [r for r in rows if str(r.get("sku") or "").casefold() == wanted.casefold()]
     if len(same) == 1:
         return same[0], ""
-    near = ", ".join(data(r.get("sku")) for r in rows[:5])
+    # No list here: the count and the read that pages them (crm_list_products).
     return None, (f"No product has the SKU {data(wanted)}."
-                  + (f" SKUs that hold it: {near}." if near else ""))
+                  + (f" {len(rows)} SKUs hold that text. Read them with crm_list_products "
+                     "and that text as the search." if rows else ""))
 
 
 def _product_words(row: dict[str, Any]) -> str:
