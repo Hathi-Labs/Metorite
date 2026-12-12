@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CRM · Map (working sample, made-up data)</title>
+<link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css">
+<script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+<script src="world.js"></script>
+<script src="india-states.js"></script>
+<style>
+  :root{--bg:#fbfbfa;--card:#fff;--ink:#1f2328;--muted:#6a6f76;--line:#e6e6e3;--accent:#2f5fd0;--accent-soft:#eaf0fd;
+        --open:#3b6fd8;--won:#1f8a55;--lost:#c0504d;--water:#dde8f2;--land:#f5f4f0}
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+  .app{display:grid;grid-template-rows:auto auto 1fr;height:100vh}
+  .appbar{display:flex;align-items:center;gap:10px;padding:10px 16px;border-bottom:1px solid var(--line);background:var(--card)}
+  .appbar h1{font-size:15px;margin:0}
+  .sub{color:var(--muted);font-size:12.5px}
+  .seg{display:inline-flex;border:1px solid var(--line);border-radius:999px;overflow:hidden;margin-left:10px}
+  .seg button{border:0;background:#fff;padding:4px 12px;font:inherit;font-size:12.5px;color:var(--ink);cursor:pointer}
+  .seg button.on{background:var(--accent-soft);color:var(--accent);font-weight:600}
+  .tools{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:8px 16px;border-bottom:1px solid var(--line);background:var(--card)}
+  .chip,select,input[type=search]{border:1px solid var(--line);border-radius:999px;padding:4px 11px;font:inherit;font-size:12.5px;background:#fff;color:var(--ink)}
+  input[type=search]{width:190px}
+  .chip.on{background:var(--accent-soft);border-color:#c9d6f7;color:var(--accent)}
+  .spacer{flex:1}
+  .warn{border:1px solid #f1d9b5;background:#fdf6ec;color:#7a4b00;border-radius:999px;padding:4px 11px;font-size:12.5px;cursor:pointer}
+  .main{display:grid;grid-template-columns:1fr 360px;min-height:0}
+  #map{position:relative;min-height:0}
+  .side{border-left:1px solid var(--line);background:var(--card);display:flex;flex-direction:column;min-height:0}
+  .side header{padding:12px 14px;border-bottom:1px solid var(--line)}
+  .side header b{font-size:14px}
+  .list{overflow:auto;flex:1}
+  .row{display:grid;grid-template-columns:10px 1fr auto;gap:10px;align-items:start;padding:9px 14px;border-bottom:1px solid #f0f0ee;cursor:pointer}
+  .row:hover,.row.hi{background:#f6f8fd}
+  .dot{width:10px;height:10px;border-radius:50%;margin-top:5px}
+  .row .t{font-weight:600;font-size:13px}
+  .row .m{color:var(--muted);font-size:12px}
+  .row .v{font-variant-numeric:tabular-nums;font-size:12.5px;text-align:right}
+  .bulk{display:none;gap:8px;align-items:center;padding:10px 14px;border-top:1px solid var(--line);background:#f6f8fd}
+  .bulk.show{display:flex}
+  .btn{border:1px solid var(--line);background:#fff;border-radius:8px;padding:5px 10px;font:inherit;font-size:12.5px;cursor:pointer}
+  .btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+  .legend{position:absolute;left:12px;bottom:12px;max-width:230px;background:rgba(255,255,255,.95);border:1px solid var(--line);border-radius:10px;padding:8px 10px;font-size:12px;z-index:2}
+  .legend .li{display:flex;align-items:center;gap:6px;margin:2px 0}
+  .legend .sw{width:10px;height:10px;border-radius:50%}
+  .legend .ramp{display:flex;gap:2px;margin-top:4px}.legend .ramp i{width:18px;height:9px;border-radius:2px;display:block}
+  .note{position:absolute;right:12px;bottom:12px;background:rgba(255,255,255,.95);border:1px solid var(--line);border-radius:8px;padding:6px 9px;font-size:11.5px;color:var(--muted);max-width:360px;z-index:2}
+  .maplibregl-popup-content{border-radius:12px;padding:12px 14px;box-shadow:0 6px 24px rgba(0,0,0,.14);font:inherit}
+  .pc .nm{font-weight:700;font-size:14px}.pc .co{color:var(--muted);font-size:12.5px;margin-bottom:6px}
+  .pill{display:inline-block;border-radius:999px;padding:1px 8px;font-size:11.5px;font-weight:600}
+  .pc table{border-collapse:collapse;font-size:12.5px;margin:6px 0}.pc td{padding:2px 8px 2px 0;vertical-align:top}.pc td:first-child{color:var(--muted)}
+  .pc .acts{display:flex;gap:6px;margin-top:8px}
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="appbar">
+    <h1>CRM · Deals</h1>
+    <span class="sub">Working sample · every company, person and number is made up</span>
+    <div class="seg"><button>List</button><button>Board</button><button class="on">Map</button></div>
+    <div class="spacer"></div>
+    <span class="sub">Production would use our own hosted street map</span>
+  </div>
+  <div class="tools">
+    <input type="search" id="q" placeholder="Go to a place: Pune, Karnataka, Dubai…">
+    <span class="sub">Stage</span>
+    <button class="chip on" data-stage="all">All</button><button class="chip" data-stage="open">Open</button><button class="chip" data-stage="won">Won</button><button class="chip" data-stage="lost">Lost</button>
+    <select id="owner"><option value="">Anyone</option><option>Asha</option><option>Ravi</option><option>Meera</option><option>Dev</option></select>
+    <span class="sub">Show</span>
+    <div class="seg" style="margin-left:0"><button id="mPins" class="on">Records</button><button id="mRegions">States and countries</button></div>
+    <span class="sub">Colour by</span>
+    <select id="colour"><option value="stage">Stage</option><option value="owner">Owner</option></select>
+    <label class="sub" style="display:flex;align-items:center;gap:5px"><input type="checkbox" id="street"> Street map (demo)</label>
+    <div class="spacer"></div>
+    <span class="warn" title="Records with no city, state or PIN code">1,840 have no place · Fill them</span>
+  </div>
+  <div class="main">
+    <div id="map">
+      <div class="legend" id="legend"></div>
+      <div class="note" id="note">Outlines: India's official boundary (DataMeet, CC0), its states (DataMeet, CC BY 2.5 India), countries (Natural Earth, India point of view).</div>
+    </div>
+    <div class="side">
+      <header><b id="inview">0 in view</b><div class="sub" id="inviewsub">Move or zoom the map; this list follows it.</div>
+        <div style="margin-top:8px;display:flex;gap:6px"><button class="btn" id="selArea">Select the records in view</button></div></header>
+      <div class="list" id="list"></div>
+      <div class="bulk" id="bulk"><b id="bulkN">0 selected</b><span class="spacer"></span><button class="btn">Assign owner</button><button class="btn">Add tag</button><button class="btn" id="bulkX">Clear</button></div>
+    </div>
+  </div>
+</div>
+<script>
+// ---------- made-up records ----------
+const CITIES=[
+ ["Mumbai",19.08,72.88,"Maharashtra","IN",70],["Pune",18.52,73.86,"Maharashtra","IN",80],["Nashik",20.0,73.79,"Maharashtra","IN",14],["Nagpur",21.15,79.09,"Maharashtra","IN",12],
+ ["Bengaluru",12.97,77.59,"Karnataka","IN",95],["Mysuru",12.30,76.64,"Karnataka","IN",12],["Chennai",13.08,80.27,"Tamil Nadu","IN",55],["Coimbatore",11.02,76.96,"Tamil Nadu","IN",24],
+ ["Hyderabad",17.39,78.49,"Telangana","IN",50],["Delhi",28.61,77.21,"Delhi","IN",48],["Gurugram",28.46,77.03,"Haryana","IN",30],["Noida",28.54,77.39,"Uttar Pradesh","IN",22],
+ ["Lucknow",26.85,80.95,"Uttar Pradesh","IN",10],["Ahmedabad",23.02,72.57,"Gujarat","IN",40],["Surat",21.17,72.83,"Gujarat","IN",18],["Vadodara",22.31,73.18,"Gujarat","IN",12],
+ ["Kolkata",22.57,88.36,"West Bengal","IN",26],["Kochi",9.93,76.27,"Kerala","IN",18],["Jaipur",26.91,75.79,"Rajasthan","IN",16],["Indore",22.72,75.86,"Madhya Pradesh","IN",14],
+ ["Chandigarh",30.73,76.78,"Chandigarh","IN",9],["Bhubaneswar",20.30,85.82,"Odisha","IN",7],["Guwahati",26.14,91.74,"Assam","IN",6],["Visakhapatnam",17.69,83.22,"Andhra Pradesh","IN",9],
+ ["Dubai",25.20,55.27,null,"AE",22],["Abu Dhabi",24.45,54.38,null,"AE",6],["Singapore",1.35,103.82,null,"SG",12],["London",51.51,-0.13,null,"GB",8],["New York",40.71,-74.01,null,"US",7],
+ ["San Jose",37.34,-121.89,null,"US",6],["Berlin",52.52,13.40,null,"DE",5],["Nairobi",-1.29,36.82,null,"KE",4],["Dhaka",23.81,90.41,null,"BD",5],["Colombo",6.93,79.86,null,"LK",4],
+ ["Kathmandu",27.72,85.32,null,"NP",3],["Sydney",-33.87,151.21,null,"AU",4]];
+const OWNERS=["Asha","Ravi","Meera","Dev"], OWNER_COL={Asha:"#2f5fd0",Ravi:"#b25d00",Meera:"#7b3fb4",Dev:"#0f7c86"};
+const STAGE_COL={open:"#3b6fd8",won:"#1f8a55",lost:"#c0504d"};
+const A=["Kite","Banyan","Saffron","Indigo","Monsoon","Peacock","Lotus","Teak","Coral","Jade","Amber","Cedar","Falcon","Orbit","Pixel","Nimbus","Vertex","Quartz"];
+const B=["Interiors","Labs","Foods","Textiles","Motors","Clinics","Studios","Robotics","Builders","Pharma","Logistics","Retail","Schools","Hotels"];
+const P=["Aarav","Diya","Kabir","Ananya","Vihaan","Isha","Arjun","Meher","Rohan","Tara","Nikhil","Zoya","Farhan","Leela","Sameer","Priya"];
+let seed=7;const rnd=()=>(seed=(seed*16807)%2147483647)/2147483647;const pick=a=>a[Math.floor(rnd()*a.length)];
+const recs=[];let id=1;
+for(const [city,lat,lon,state,iso,n] of CITIES){for(let i=0;i<n;i++){
+  const r=rnd(), stage=r<0.55?"open":(r<0.78?"won":"lost");const abroad=iso!=="IN";
+  const amt=Math.round((abroad?2+rnd()*40:1+rnd()*25)*(abroad?1000:100000));
+  recs.push({id:id++,name:pick(A)+" "+pick(B),person:pick(P),city,state,iso,stage,owner:pick(OWNERS),
+    amt,cur:abroad?"USD":"INR",lat:lat+(rnd()-.5)*0.18,lon:lon+(rnd()-.5)*0.18,phone:"+91 98000 "+String(10000+id).slice(-5),
+    email:"sales"+id+"@example.com"});}}
+const fmt=r=>r.cur==="INR"?"₹"+(r.amt>=1e5?(r.amt/1e5).toFixed(1)+" L":r.amt.toLocaleString("en-IN")):"$"+(r.amt/1000).toFixed(1)+"K";
+const stageWord={open:"Open",won:"Won",lost:"Lost"};
+// ---------- filters ----------
+let F={stage:"all",owner:"",colour:"stage",mode:"pins"};const sel=new Set();
+const shown=()=>recs.filter(r=>(F.stage==="all"||r.stage===F.stage)&&(!F.owner||r.owner===F.owner));
+const fc=list=>({type:"FeatureCollection",features:list.map(r=>({type:"Feature",id:r.id,properties:{id:r.id,stage:r.stage,owner:r.owner,
+  col:F.colour==="stage"?STAGE_COL[r.stage]:OWNER_COL[r.owner]},geometry:{type:"Point",coordinates:[r.lon,r.lat]}}))});
+// ---------- map ----------
+const INDIA_FEATS=window.INDIA_STATES.features.filter(f=>f.properties.kind==="state");
+const map=new maplibregl.Map({container:"map",center:[78.9,21.5],zoom:3.7,minZoom:1.2,maxZoom:14,attributionControl:{compact:true},
+ style:{version:8,glyphs:"https://demotiles.maplibre.org/font/{fontstack}/{range}.pbf",sources:{},layers:[{id:"water",type:"background",paint:{"background-color":"#dde8f2"}}]}});
+map.addControl(new maplibregl.NavigationControl({showCompass:false}),"top-right");
+map.on("load",()=>{
+ // street map: demo only, off by default
+ map.addSource("osm",{type:"raster",tiles:["https://tile.openstreetmap.org/{z}/{x}/{y}.png"],tileSize:256,attribution:"© OpenStreetMap contributors (demo only)"});
+ map.addLayer({id:"osm",type:"raster",source:"osm",layout:{visibility:"none"}});
+ map.addSource("world",{type:"geojson",data:window.WORLD,generateId:true,attribution:"Natural Earth"});
+ map.addSource("india",{type:"geojson",data:{type:"FeatureCollection",features:INDIA_FEATS},generateId:true,attribution:"DataMeet"});
+ map.addSource("outline",{type:"geojson",data:{type:"FeatureCollection",features:window.INDIA_STATES.features.filter(f=>f.properties.kind==="outline")}});
+ map.addLayer({id:"land",type:"fill",source:"world",paint:{"fill-color":"#f5f4f0"}});
+ map.addLayer({id:"world-fill",type:"fill",source:"world",layout:{visibility:"none"},paint:{"fill-color":["coalesce",["feature-state","c"],"#f5f4f0"]}});
+ map.addLayer({id:"world-line",type:"line",source:"world",filter:["!=",["get","iso"],"IN"],paint:{"line-color":"#cfcbc2","line-width":0.6}});
+ map.addLayer({id:"india-land",type:"fill",source:"outline",paint:{"fill-color":"#f5f4f0"}});
+ map.addLayer({id:"india-fill",type:"fill",source:"india",layout:{visibility:"none"},paint:{"fill-color":["coalesce",["feature-state","c"],"#f5f4f0"],"fill-opacity":0.95}});
+ map.addLayer({id:"india-states",type:"line",source:"india",paint:{"line-color":"#d6d2c8","line-width":["interpolate",["linear"],["zoom"],3,0.4,7,1.2]}});
+ map.addLayer({id:"india-outline",type:"line",source:"outline",paint:{"line-color":"#8d949c","line-width":["interpolate",["linear"],["zoom"],2,0.6,7,1.6]}});
+ map.addSource("recs",{type:"geojson",data:fc(shown()),cluster:true,clusterRadius:46,clusterMaxZoom:11});
+ map.addLayer({id:"clusters",type:"circle",source:"recs",filter:["has","point_count"],paint:{
+   "circle-color":["step",["get","point_count"],"#c7d7f5",10,"#8fb0eb",40,"#4f7fdc",120,"#2a4fa8"],
+   "circle-radius":["step",["get","point_count"],13,10,17,40,22,120,28],"circle-stroke-color":"#fff","circle-stroke-width":2}});
+ map.addLayer({id:"cluster-n",type:"symbol",source:"recs",filter:["has","point_count"],layout:{"text-field":["get","point_count_abbreviated"],
+   "text-font":["Open Sans Semibold"],"text-size":12},paint:{"text-color":["step",["get","point_count"],"#1f2328",40,"#ffffff"]}});
+ map.addLayer({id:"pins",type:"circle",source:"recs",filter:["!",["has","point_count"]],paint:{
+   "circle-color":["get","col"],"circle-radius":["interpolate",["linear"],["zoom"],4,4,10,7],"circle-stroke-color":"#fff","circle-stroke-width":1.5}});
+ map.addSource("hi",{type:"geojson",data:{type:"FeatureCollection",features:[]}});
+ map.addLayer({id:"hi",type:"circle",source:"hi",paint:{"circle-radius":11,"circle-color":"rgba(0,0,0,0)","circle-stroke-color":"#1f2328","circle-stroke-width":2.2}});
+ map.on("click","clusters",e=>{const f=e.features[0];map.getSource("recs").getClusterExpansionZoom(f.properties.cluster_id).then(z=>map.easeTo({center:f.geometry.coordinates,zoom:z}));});
+ map.on("click","pins",e=>openCard(recs.find(r=>r.id===e.features[0].properties.id)));
+ map.on("click",["world-fill","india-fill"],e=>{if(F.mode!=="regions")return;const f=e.features[0];const k=f.properties.name;
+   const n=F.mode==="regions"?regionCount(f):0;new maplibregl.Popup().setLngLat(e.lngLat).setHTML(`<div class="pc"><div class="nm">${k}</div><div class="co">${n} deals · press to open the list</div></div>`).addTo(map);});
+ for(const l of ["clusters","pins","world-fill","india-fill"]){map.on("mouseenter",l,()=>map.getCanvas().style.cursor="pointer");map.on("mouseleave",l,()=>map.getCanvas().style.cursor="");}
+ map.on("moveend",renderList);paintRegions();renderList();legend();
+});
+function openCard(r){map.getSource("hi").setData({type:"FeatureCollection",features:[{type:"Feature",geometry:{type:"Point",coordinates:[r.lon,r.lat]}}]});
+ new maplibregl.Popup({offset:12,maxWidth:"300px"}).setLngLat([r.lon,r.lat]).setHTML(`<div class="pc"><div class="nm">${r.name}</div><div class="co">${r.person} · ${r.city}${r.state?", "+r.state:""}</div>
+ <span class="pill" style="background:${STAGE_COL[r.stage]}22;color:${STAGE_COL[r.stage]}">${stageWord[r.stage]}</span>
+ <table><tr><td>Value</td><td><b>${fmt(r)}</b></td></tr><tr><td>Owner</td><td>${r.owner}</td></tr><tr><td>Phone</td><td>${r.phone}</td></tr><tr><td>Email</td><td>${r.email}</td></tr></table>
+ <div class="acts"><button class="btn primary">Open the deal</button><button class="btn">Call</button><button class="btn">Email</button></div></div>`).addTo(map);}
+function regionCount(f){const list=shown();return f.properties.iso!==undefined?list.filter(r=>r.iso===f.properties.iso).length:list.filter(r=>r.state===f.properties.name).length;}
+const ramp=["#eef3fc","#c7d7f5","#8fb0eb","#4f7fdc","#2a4fa8"];
+const rcol=n=>!n?null:n<5?ramp[0]:n<15?ramp[1]:n<40?ramp[2]:n<100?ramp[3]:ramp[4];
+function paintRegions(){const list=shown();const byIso={},bySt={};for(const r of list){byIso[r.iso]=(byIso[r.iso]||0)+1;if(r.state)bySt[r.state]=(bySt[r.state]||0)+1;}
+ window.WORLD.features.forEach((f,i)=>map.setFeatureState({source:"world",id:i},{c:rcol(byIso[f.properties.iso])}));
+ INDIA_FEATS.forEach((f,i)=>map.setFeatureState({source:"india",id:i},{c:rcol(bySt[f.properties.name])}));}
+function closeCards(){document.querySelectorAll(".maplibregl-popup").forEach(p=>p.remove());}
+function setMode(m){closeCards();F.mode=m;document.getElementById("mPins").classList.toggle("on",m==="pins");document.getElementById("mRegions").classList.toggle("on",m==="regions");
+ const vis=(id,on)=>map.setLayoutProperty(id,"visibility",on?"visible":"none");
+ ["clusters","cluster-n","pins","hi"].forEach(l=>vis(l,m==="pins"));vis("world-fill",m==="regions");vis("india-fill",m==="regions");legend();}
+function legend(){const el=document.getElementById("legend");
+ if(F.mode==="regions"){el.innerHTML=`<b>Deals by place</b><div class="ramp">${ramp.map(c=>`<i style="background:${c}"></i>`).join("")}</div><div class="sub">fewer → more · zoom in for states</div>`;return;}
+ const items=F.colour==="stage"?Object.entries(STAGE_COL).map(([k,c])=>[stageWord[k],c]):Object.entries(OWNER_COL);
+ el.innerHTML=`<b>${F.colour==="stage"?"Stage":"Owner"}</b>`+items.map(([k,c])=>`<div class="li"><span class="sw" style="background:${c}"></span>${k}</div>`).join("")+`<div class="sub" style="margin-top:4px">A bubble joins records that sit close; press it to zoom in.</div>`;}
+function refresh(){map.getSource("recs").setData(fc(shown()));paintRegions();renderList();legend();}
+function renderList(){const b=map.getBounds();const inv=shown().filter(r=>b.contains([r.lon,r.lat]));
+ inv.sort((x,y)=>(x.cur===y.cur?y.amt-x.amt:(x.cur==="INR"?-1:1)));
+ document.getElementById("inview").textContent=`${inv.length} deals in view`;
+ const sums={};for(const r of inv)sums[r.cur]=(sums[r.cur]||0)+r.amt;
+ document.getElementById("inviewsub").textContent="Worth "+Object.entries(sums).map(([c,v])=>c==="INR"?"₹"+(v/1e7).toFixed(2)+" Cr":(v>=1e6?"$"+(v/1e6).toFixed(2)+"M":"$"+(v/1000).toFixed(0)+"K")).join(" and ")+" · the two currencies are never added";
+ document.getElementById("list").innerHTML=inv.slice(0,200).map(r=>`<div class="row${sel.has(r.id)?" hi":""}" data-id="${r.id}"><span class="dot" style="background:${F.colour==="stage"?STAGE_COL[r.stage]:OWNER_COL[r.owner]}"></span>
+  <div><div class="t">${r.name}</div><div class="m">${r.city} · ${stageWord[r.stage]} · ${r.owner}</div></div><div class="v">${fmt(r)}</div></div>`).join("")+(inv.length>200?`<div class="row"><span></span><div class="m">and ${inv.length-200} more</div></div>`:"");}
+document.getElementById("list").addEventListener("mouseover",e=>{const row=e.target.closest(".row");if(!row||!row.dataset.id)return;const r=recs.find(x=>x.id==row.dataset.id);
+ map.getSource("hi").setData({type:"FeatureCollection",features:[{type:"Feature",geometry:{type:"Point",coordinates:[r.lon,r.lat]}}]});});
+document.getElementById("list").addEventListener("click",e=>{const row=e.target.closest(".row");if(!row||!row.dataset.id)return;const r=recs.find(x=>x.id==row.dataset.id);
+ map.easeTo({center:[r.lon,r.lat],zoom:Math.max(map.getZoom(),11)});setTimeout(()=>openCard(r),450);});
+document.querySelectorAll("[data-stage]").forEach(b=>b.onclick=()=>{document.querySelectorAll("[data-stage]").forEach(x=>x.classList.remove("on"));b.classList.add("on");F.stage=b.dataset.stage;refresh();});
+document.getElementById("owner").onchange=e=>{F.owner=e.target.value;refresh();};
+document.getElementById("colour").onchange=e=>{F.colour=e.target.value;refresh();};
+document.getElementById("mPins").onclick=()=>setMode("pins");document.getElementById("mRegions").onclick=()=>setMode("regions");
+document.getElementById("street").onchange=e=>{const on=e.target.checked;map.setLayoutProperty("osm","visibility",on?"visible":"none");
+ ["land","india-land"].forEach(l=>map.setPaintProperty(l,"fill-opacity",on?0:1));map.setPaintProperty("world-line","line-opacity",on?0:1);
+ document.getElementById("note").textContent=on?"Demo only: OpenStreetMap tiles, to show the look. Production: our own hosted street map with its country borders hidden, and India's official outline drawn on top (the grey line).":"Outlines: India's official boundary (DataMeet, CC0), its states (DataMeet, CC BY 2.5 India), countries (Natural Earth, India point of view).";};
+document.getElementById("selArea").onclick=()=>{const b=map.getBounds();shown().filter(r=>b.contains([r.lon,r.lat])).forEach(r=>sel.add(r.id));
+ document.getElementById("bulk").classList.add("show");document.getElementById("bulkN").textContent=sel.size+" selected";renderList();};
+document.getElementById("bulkX").onclick=()=>{sel.clear();document.getElementById("bulk").classList.remove("show");renderList();};
+const PLACES=Object.fromEntries(CITIES.map(c=>[c[0].toLowerCase(),[c[2],c[1],10]]));
+Object.assign(PLACES,{"karnataka":[76.2,14.8,6],"maharashtra":[75.7,19.4,5.6],"tamil nadu":[78.4,11.1,6.2],"gujarat":[71.6,22.4,6],"india":[78.9,21.5,3.7],"uae":[54.4,24.4,6],"world":[40,20,1.6]});
+document.getElementById("q").addEventListener("keydown",e=>{if(e.key!=="Enter")return;const p=PLACES[e.target.value.trim().toLowerCase()];if(p){closeCards();}if(p)map.flyTo({center:[p[0],p[1]],zoom:p[2]});});
+</script>
+</body>
+</html>

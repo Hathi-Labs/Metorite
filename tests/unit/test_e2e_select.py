@@ -285,12 +285,11 @@ def test_the_accounts_server_library_reaches_the_connect_specs():
 
 
 def test_a_shared_file_reached_only_as_an_importer_does_not_select_every_spec():
-    # `lib/shell/MyDayPage.tsx` is shared. TodayCard is imported only by the two
-    # Home pages (My Day, and the Aroh Home of AROH-10e), so it selects the home
+    # `lib/shell/MyDayPage.tsx` is shared. TodayCard is imported only by My Day
+    # (the Aroh Home of AROH-10e left in AROH-11a), so it selects the home
     # specs and the calendar specs, and not every spec.
     assert REV["src/app/calendar/components/TodayCard.tsx"] == {
         "src/lib/shell/MyDayPage.tsx",
-        "src/lib/shell/ArohHome.tsx",
     }
     mode, specs = run("src/app/calendar/components/TodayCard.tsx")
     assert mode == "partial" and len(specs) < len(LIVE)
