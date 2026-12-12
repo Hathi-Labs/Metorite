@@ -805,27 +805,26 @@ export function arohLabelWeight(active: boolean): string {
  * row on every page of the area. The hill is the class `aroh-sidebar-hill`
  * of the brand layer (AROH-10b). The foot draws no account: the member row
  * at the head holds it. The phone drawer of `AppShell` draws the same foot,
- * and adds its "Desktop view" row as `children`.
+ * and adds its "Desktop view" row as `children`. It also puts its door to the
+ * run panel beside Settings as `aside`, so the drawer's head row keeps its
+ * width for the organization name (task 6144).
  */
 export function ArohSettingsFoot({
   collapsed,
   active,
   onNavigate,
+  aside,
   children,
 }: {
   collapsed: boolean;
   active: boolean;
   onNavigate: (e: MouseEvent) => void;
+  /** A control on the Settings row, after the link. Only the phone drawer has one. */
+  aside?: ReactNode;
   /** A row under Settings. Only the phone drawer has one. */
   children?: ReactNode;
 }) {
-  return (
-    <div
-      data-aroh-foot=""
-      // The folded rail is 56px wide. The hill would squeeze into a spike
-      // there, so only the open sidebar draws it.
-      className={`shrink-0 border-t border-sidebar-border ${collapsed ? "flex flex-col p-2" : "aroh-sidebar-hill px-3 pt-3 pb-14"}`}
-    >
+  const settings = (
       <Link
         href={SETTINGS_AREA_HREF}
         onClick={onNavigate}
@@ -845,6 +844,22 @@ export function ArohSettingsFoot({
           <span className={`min-w-0 truncate text-[15px] ${arohLabelWeight(active)}`}>{SETTINGS_AREA_LABEL}</span>
         )}
       </Link>
+  );
+  return (
+    <div
+      data-aroh-foot=""
+      // The folded rail is 56px wide. The hill would squeeze into a spike
+      // there, so only the open sidebar draws it.
+      className={`shrink-0 border-t border-sidebar-border ${collapsed ? "flex flex-col p-2" : "aroh-sidebar-hill px-3 pt-3 pb-14"}`}
+    >
+      {aside ? (
+        <div className="flex items-center gap-2">
+          <div className="min-w-0 flex-1">{settings}</div>
+          {aside}
+        </div>
+      ) : (
+        settings
+      )}
       {children}
     </div>
   );

@@ -7025,6 +7025,9 @@ WRITE_REFUSALS: dict[str, str] = {
     "request_spent": ("This approval ran once already, so an earlier call saved the change. "
                       "Nothing more was written. Read the records to check it. For a new "
                       "change, call this tool with no request_id."),
+    "request_closed": ("The app refused this change when it ran, so nothing was saved and "
+                       "the approval is closed. Tell the member that nothing changed. Change "
+                       "the values, then ask again with no request_id."),
     "request_expired": ("This approval expired, so nothing was saved. To ask the member "
                         "again, call this tool with the same values and no request_id."),
     "request_mismatch": ("This approval does not match this change, so nothing was saved. Use "

@@ -767,9 +767,13 @@ _USER_TOOL_BUILD = "packages/acb_skills/acb_skills/user_tool_build.py"
 #: read of the draft of the two check routes. It reads the answer of the gate
 #: through ``get_draft_files`` and names no gate itself.
 _CHECK_READ = "_checked_draft"
+#: Task 5554 (STU-CF-EX) widens the routes by ONE scope: ``_create_template_draft``, the install
+#: of a reference app. It saves and reads the draft files through ``save_draft_files`` and
+#: ``get_draft_files``, so the store asks the gate, and it names no gate itself.
+_TEMPLATE_DRAFT = "_create_template_draft"
 _SCAN: dict[str, tuple[frozenset[str], frozenset[str]]] = {
     # (the scopes that name the gate, the scopes that name a draft-files function)
-    _PACKAGES: (frozenset(), _DRAFT_FILES | {_CHECK_READ}),
+    _PACKAGES: (frozenset(), _DRAFT_FILES | {_CHECK_READ, _TEMPLATE_DRAFT}),
     _PACKAGES_STORE: (_STORE_GATE, frozenset({"save_draft_files", _MODULE_MERGE})),
     _OBJECTS_STORE: (frozenset(), frozenset()),
     _CODE_SETTINGS: (frozenset({"get_my_code_right"}), frozenset()),
