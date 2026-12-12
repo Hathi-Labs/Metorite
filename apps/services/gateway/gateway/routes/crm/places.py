@@ -399,9 +399,16 @@ def hidden_columns(org: str | None, table: str) -> frozenset[str]:
     return frozenset()
 
 
-def attach_written(entity: Entity, row: Any, out: dict[str, Any]) -> None:
-    """``place`` on the answer of a write, from the row that it returned."""
-    if entity.table in PLACE_TABLES and _on():
+async def attach_written(db: Any, entity: Entity, row: Any, out: dict[str, Any]) -> None:
+    """``place`` on the answer of a write, so it equals the read: the row that
+    the write returned, or the place of a deal's company (one read). The page
+    puts the answer in place of the record, so a key that the answer lacked
+    would leave the screen. Off the flag no key and no SQL."""
+    if not _on():
+        return
+    if entity is DEALS:
+        await attach(db, DEALS, [out])
+    elif entity.table in PLACE_TABLES:
         out["place"] = wire_place(row)
 
 

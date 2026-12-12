@@ -338,6 +338,10 @@ async def test_r8_a_deal_reads_and_filters_by_its_company(pl, app_engine) -> Non
     read = await _ok(pl, pl.org_a, "GET", f"/crm/deals/{deal['id']}")
     assert read["place"]["state_name"] == "Maharashtra"
     assert read["place"] == company["place"]
+    # The answer of a write equals the read, so the page keeps the place.
+    assert deal["place"] == company["place"]
+    edited = await _ok(pl, pl.org_a, "PATCH", f"/crm/deals/{deal['id']}", {"amount": 5})
+    assert edited["place"] == company["place"]
     # Not stored: a move of the company moves the deal.
     await _ok(pl, pl.org_a, "PATCH", f"/crm/organizations/{company['id']}",
               {"place": {"pin": "560066"}})

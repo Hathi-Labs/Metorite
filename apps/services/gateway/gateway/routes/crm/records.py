@@ -627,7 +627,7 @@ async def create_record(
             else:
                 await staged.deal(db, row)
         out = row_to_dict(row, entity.model)
-        places.attach_written(entity, row, out)
+        await places.attach_written(db, entity, row, out)
     await staged.send()
     return out
 
@@ -724,11 +724,11 @@ async def patch_record(
         ))
         if not values:
             out = row_to_dict(record, entity.model)
-            places.attach_written(entity, record, out)
+            await places.attach_written(db, entity, record, out)
         else:
             row = await update_row(db, entity.table, record_id, values)
             out = row_to_dict(row, entity.model)
-            places.attach_written(entity, row, out)
+            await places.attach_written(db, entity, row, out)
     await staged.send()
     return out
 
