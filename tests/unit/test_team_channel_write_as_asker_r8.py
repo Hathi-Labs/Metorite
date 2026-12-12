@@ -1,9 +1,10 @@
-"""FO-43c-2a: a write from a tag parks for the asker (task 6099).
+"""FO-43c-2a and FO-43c-2b: a write from a tag parks for the asker, and the
+settle makes it as the asker (tasks 6099 and 6100).
 
 Spec: ``project-docs/specs/whatsapp_assistant_channel.md`` §19.3, the FO-43c
-block (done-when 2) and the FO-43c-2 block (done-whens 1, 2, 3, 6 and 7, Q-A
-to Q-H). ``front_office_apps.md`` §2.7 rule 3a. FO-43c-2b (task 6100) builds
-the settle, done-whens 4 and 5, and this file does not test it.
+block (done-when 2) and the FO-43c-2 block (done-whens 1 to 7, Q-A to Q-H).
+``front_office_apps.md`` §2.7 rule 3a. FO-43c-2a builds the park, and
+FO-43c-2b builds the settle (``team_channels/settle.py``).
 
 What this file proves:
 
@@ -24,6 +25,17 @@ What this file proves:
   reads no act of org A (RLS), and the org clause of ``acts.read_act``
   holds on its own on the admin engine.
 * No tool of ``CHANNEL_RUN_TOOLS`` is a write.
+* Done-when 4 (2b). A ``yes`` from the asker makes ONE task. The asker made
+  it, in the personal project, and it sends ``pm.task.created``. A second
+  pass, a redelivery and two passes at once make no second task. The tick of
+  the workflow scheduler settles it with ``WORKFLOW_UNATTENDED_ORGS`` empty.
+* Done-when 5 (2b). A ``no``, expiry, a changed digest, a suspended asker, an
+  asker who moved to org B, a lost ``feature:projects``, a project that is
+  not personal and a decider who is not the asker make no task. Each settle
+  test runs with ``resolve_session_access`` patched to raise.
+* Done-when 6 (the 2b half). A pass of org B leaves an act of org A parked,
+  under RLS and on the admin engine. Each read of the settle names the
+  bound org on its own.
 
 * **Hermetic**: the closed list, the route answer, the tool lists, the
   guard, the digest and the migration text.
@@ -43,6 +55,25 @@ Mutation table (R7).
 | S1 | ``park_act`` writes with no savepoint (``async with db.begin_nested():`` becomes ``if True:``) | ``test_dw3_a_refusal_inside_the_savepoint_leaves_no_row`` | yes, 2026-12-11 |
 | W7 | ``park_act`` drops the check of ``current_tenant()`` | ``test_dw3_a_context_of_no_org_or_of_org_b_parks_nothing`` | yes, 2026-12-11 |
 | W8 | ``_bound_create_task`` drops the ``__name__`` of the bound tool, so the guard withholds the real tool | ``test_dw2_a_tag_run_with_the_action_gets_the_write_tool`` | yes, 2026-12-11 |
+| X1 | ``acts._CLAIM_SQL`` drops ``AND state = 'parked'`` (no compare-and-set) | ``test_dw4_a_yes_from_the_asker_makes_one_task``, ``test_dw4_two_passes_at_once_make_one_task`` | yes, 2026-12-11 |
+| X2 | ``settle_act`` takes a ``no`` as a ``yes`` | ``test_dw5_no_and_expiry_make_no_task`` | yes, 2026-12-11 |
+| X3 | ``settle_act`` drops the expiry branch | ``test_dw5_no_and_expiry_make_no_task`` | yes, 2026-12-11 |
+| X4 | ``settle_act`` drops the check that the decider is the asker | ``test_dw5_a_yes_from_another_decider_makes_no_task`` | yes, 2026-12-11 |
+| X5 | ``_make_task`` drops the digest check | ``test_dw5_a_changed_digest_makes_no_task`` | yes, 2026-12-11 |
+| X6 | ``_make_task`` drops the active member check | ``test_dw5_a_suspended_asker_makes_no_task``, ``test_dw5_a_moved_asker_makes_no_task`` | yes, 2026-12-11 |
+| X7 | ``_make_task`` drops the check of ``feature:projects`` | ``test_dw5_a_lost_projects_feature_makes_no_task`` | yes, 2026-12-11 |
+| X8 | ``_make_task`` drops the check of the personal project | ``test_dw5_a_project_that_is_not_personal_makes_no_task`` | yes, 2026-12-11 |
+| X9 | ``settle_allowed`` drops ``DECISIONS_ORGS`` | ``test_q_b_the_settle_opens_only_with_both_flags``, ``test_dw5_either_flag_off_settles_nothing`` | yes, 2026-12-11 |
+| X10 | ``_make_task`` passes ``announce=False`` | ``test_dw4_a_yes_from_the_asker_makes_one_task``, ``test_team_channel_structure.py::test_fo43c2_the_park_is_the_one_quiet_capture_of_the_package`` | yes, 2026-12-11 |
+| X11 | ``acts._PARKED_SQL`` drops ``a.organization_id = <bound org>`` | ``test_dw6_an_act_of_org_a_never_settles_in_org_b`` | yes, 2026-12-11 |
+| X11b | ``acts._PARKED_SQL`` drops ``d.organization_id = <bound org>`` from the join | none: it survives. The act clause already keeps each act in its org, and the decision of an act is in the same org. It is defence in depth, and no test holds it | yes, 2026-12-11, stays green |
+| X12 | ``settle._DECISION_SQL`` drops ``organization_id = <bound org>`` | ``test_dw6_an_act_of_org_a_never_settles_in_org_b`` | yes, 2026-12-11 |
+| X13 | ``settle_act`` drops the org check of the act row | ``test_dw6_an_act_of_org_a_never_settles_in_org_b`` | yes, 2026-12-11 |
+| X14 | ``_make_task`` calls ``resolve_session_access`` | each settle test (the ``no_rsa`` fixture), and ``test_team_channel_structure.py`` | yes, 2026-12-11 |
+| X15 | ``acts._PARKED_SQL`` lists each parked act, ready or not (the readiness filter of the join removed) | ``test_p2_open_cards_never_hold_back_a_newer_yes`` | yes, 2026-12-11 |
+| X16 | ``settle_org`` drops ``_end_failed``, so a failed act stays parked | ``test_p2_a_settle_that_raises_ends_the_act_refused`` | yes, 2026-12-11 |
+| X17 | ``settle_org`` drops the check of ``current_tenant()`` | ``test_r5_a_context_of_no_org_or_of_org_b_settles_nothing`` | yes, 2026-12-11 |
+| OWN_EVENT | ``_make_task`` checks the personal project after ``create_personal_task`` | ``test_dw5_a_project_that_is_not_personal_makes_no_task`` | yes, 2026-12-11 |
 
 Run (real Postgres)::
 
@@ -70,7 +101,7 @@ pytest.importorskip("gateway.team_channels", reason="gateway not installed")
 from acb_skills.team_channel import CHANNEL_REFUSAL
 from acb_skills.tool_annotations import get_annotations
 from acb_skills.tool_guard import tool_name
-from gateway.team_channels import acts, policy
+from gateway.team_channels import acts, policy, settle
 from gateway.team_channels.run_tools import (
     CHANNEL_RUN_TOOLS,
     CHANNEL_WRITE_TOOLS,
@@ -85,7 +116,7 @@ from gateway.team_channels.run_tools import (
 from sqlalchemy import text
 
 from tests.unit import _r8_lists as r8_lists
-from tests.unit._tenant_ladder import tenant_engine_scope
+from tests.unit._tenant_ladder import tenant_engine_scope, triggers_off
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _DB_GATE,
     app_engine,
@@ -369,11 +400,16 @@ def world(promoted):  # noqa: F811 - a fixture
     dan = _person(p, a, "dan", ("feature:projects", "data:org:read", "admin:access:manage"))
     # Fay has no personal project until a park makes one.
     fay = _person(p, a, "fay", ("feature:projects",))
+    # FO-43c-2b: Gil moves to org B, Hal is suspended and Ivy loses Projects,
+    # each after the park.
+    gil = _person(p, a, "gil", ("feature:projects",))
+    hal = _person(p, a, "hal", ("feature:projects",))
+    ivy = _person(p, a, "ivy", ("feature:projects",))
     _person(p, b, "bob", ("feature:projects", "data:org:read"))
     gid = _admin_sql(p, a,
                      "INSERT INTO org_group (organization_id, slug, display_name, created_by) "
                      "VALUES (CAST(:o AS uuid), :s, :s, 'seed') RETURNING id::text", s=SALES)[0]
-    for uid in (erin, ana, ben, dan, fay):
+    for uid in (erin, ana, ben, dan, fay, gil, hal, ivy):
         _admin_sql(p, a,
                    "INSERT INTO org_group_member (group_id, user_id, role, added_by, "
                    "organization_id) VALUES (CAST(:g AS uuid), CAST(:u AS uuid), 'member', "
@@ -390,7 +426,7 @@ def world(promoted):  # noqa: F811 - a fixture
     # A stored row that a save refuses: the action with no Projects app.
     ch = _channel(p, a, "Admins", ["erin"], {"apps": ["crm"], "crm_kinds": ["deals"]},
                   ["create_task"])
-    ops = _channel(p, a, "Ops floor", ["ana", "ben", "dan", "fay"],
+    ops = _channel(p, a, "Ops floor", ["ana", "ben", "dan", "fay", "gil", "hal", "ivy"],
                    {"apps": ["projects"], "projects": [pid]}, ["create_task"])
     w = SimpleNamespace(p=p, a=a, b=b, ch=ch, ops=ops, p1=pid,
                         dsn=p.app_url.render_as_string(hide_password=False),
@@ -747,3 +783,451 @@ async def test_dw6_the_org_clause_of_read_act_holds_without_rls(ns) -> None:
                      dsn=ns.admin_dsn) is None
     got = await _in(ns, ns.a, lambda db: acts.read_act(db, parked.act_id), dsn=ns.admin_dsn)
     assert got is not None and got["id"] == parked.act_id
+
+
+# ══ FO-43c-2b: the settle as the asker (task 6100) ══════════════════════════
+
+def test_q_b_the_settle_opens_only_with_both_flags(monkeypatch) -> None:
+    """Q-B (X9): ``settle_allowed`` needs ``TEAM_CHANNELS_ORGS`` AND
+    ``DECISIONS_ORGS``. ``WORKFLOW_UNATTENDED_ORGS`` never decides."""
+    from acb_common import get_settings
+
+    org = str(uuid.uuid4())
+    s = get_settings()
+    monkeypatch.setattr(s, "workflow_unattended_orgs", "*", raising=False)
+    for tc, dec, want in (("", "", False), (org, "", False), ("", org, False),
+                          (org, org, True), ("*", "*", True)):
+        monkeypatch.setattr(s, "team_channels_orgs", tc, raising=False)
+        monkeypatch.setattr(s, "decisions_orgs", dec, raising=False)
+        assert settle.settle_allowed(org) is want, (tc, dec)
+    assert settle.settle_allowed("") is False
+
+
+async def test_the_moves_of_the_settle_take_only_their_states() -> None:
+    """``acts.end_act`` ends a parked or running act as refused or expired,
+    and nothing else."""
+    for frm, to in (("parked", "done"), ("done", "refused"), ("running", "parked")):
+        with pytest.raises(ValueError):
+            await acts.end_act(None, str(uuid.uuid4()), from_state=frm, to_state=to)
+
+
+@pytest.fixture
+def no_rsa(monkeypatch):
+    """Done-when 5 (D-CHT-2): ``resolve_session_access`` raises, in its
+    module and in each loaded module that holds the name."""
+    import sys
+
+    import acb_auth.access as access
+
+    async def _boom(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("the settle called resolve_session_access")
+
+    monkeypatch.setattr(access, "resolve_session_access", _boom)
+    for name, module in list(sys.modules.items()):
+        if (name.startswith(("gateway", "acb_auth")) and module is not None
+                and hasattr(module, "resolve_session_access")):
+            monkeypatch.setattr(module, "resolve_session_access", _boom)
+
+
+async def _pass(org: str, context: Any = _SAME) -> list[Any]:
+    """One pass of ``settle.settle_org`` in its own ``tenant_session(org)``.
+    With no *context*, it is ``team_channel_settle_pass.settle_pass``, the
+    pass that the scheduler runs. *context* binds another context tenant
+    (None leaves it unbound). The caller holds the engine scope."""
+    from acb_common.db import bind_tenant, clear_tenant, release_tenant, tenant_session
+    from gateway.team_channel_settle_pass import settle_pass
+
+    if context is _SAME:
+        return await settle_pass(org)
+    token = bind_tenant(context) if context else clear_tenant()
+    try:
+        async with tenant_session(org) as db:
+            return await settle.settle_org(db, org)
+    finally:
+        release_tenant(token)
+
+
+async def _settle(w: Any, org: str, *, dsn: str | None = None,
+                  context: Any = _SAME) -> list[Any]:
+    """One pass of ``settle.settle_org`` as the app role (or as the role of
+    *dsn*)."""
+    async with tenant_engine_scope(dsn or w.dsn):
+        return await _pass(org, context)
+
+
+def _mine(results: list[Any], act_id: str) -> Any:
+    got = [r for r in results if r.act_id == act_id]
+    assert len(got) <= 1
+    return got[0] if got else None
+
+
+def _act_row(w: Any, act_id: str) -> Any:
+    return _admin_sql(w.p, w.a,
+                      "SELECT state, task_id::text, settled_at FROM team_channel_acts "
+                      "WHERE id = CAST(:i AS uuid)", i=act_id)
+
+
+def _made(w: Any, who: str, title: str) -> list[Any]:
+    """The tasks of org A named *title* that *who* made, as the owner."""
+    with w.p.admin_engine.begin() as c:
+        c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": w.a})
+        return c.execute(text(
+            "SELECT id::text, created_by, project_id::text, description, source "
+            "FROM pm_tasks WHERE title = :t AND organization_id = CAST(:o AS uuid)"),
+            {"t": title, "o": w.a}).fetchall()
+
+
+def _forge_decision(w: Any, sql: str, **params: Any) -> None:
+    """Change a decision row as the owner. The guard trigger of migration 332
+    refuses each such change for each role, so the write skips the triggers
+    of ``pm_decisions`` for this one statement (as ``test_auto_park._expire``
+    does). Production code can never do this, so it tests the settle's own
+    checks."""
+    with w.p.admin_engine.begin() as c, triggers_off(c, "pm_decisions"):
+        c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": w.a})
+        c.execute(text(sql), params)
+
+
+async def _answer(w: Any, parked: Any, key: str, who: str = "") -> None:
+    from gateway.routes.projects.decisions import answer_decision
+
+    user = _user(_email(who), w.a, ["feature:projects"])
+    await _in(w, w.a, lambda db: answer_decision(db, user, parked.decision_id, key, None))
+
+
+def _title(word: str) -> str:
+    return f"{word} {uuid.uuid4().hex[:6]}"
+
+
+@_DB_GATE
+async def test_dw4_a_yes_from_the_asker_makes_one_task(ns, no_rsa) -> None:
+    """Done-when 4 (X1, X10): a yes from Ana makes ONE task. Ana made it,
+    in her personal project, with the planned text, and it announces itself.
+    A second pass and a redelivery of the same act make none."""
+    title = _title("Order the steel")
+    parked = await _park(ns, "ana", title)
+    await _answer(ns, parked, "yes", "ana")
+    ns.events.clear()
+    got = _mine(await _settle(ns, ns.a), parked.act_id)
+    assert got is not None and (got.state, got.reason) == ("done", settle.MADE)
+    tasks = _made(ns, "ana", title)
+    assert len(tasks) == 1
+    task_id, created_by, project, description, source = tasks[0]
+    assert (task_id, created_by, project, source) == (
+        got.task_id, _email("ana"), parked.project_id, "manual")
+    assert description == ""
+    owner = _admin_sql(ns.p, ns.a, "SELECT personal_owner FROM pm_projects "
+                                   "WHERE id = CAST(:pid AS uuid)", pid=project)[0]
+    assert owner == _email("ana")
+    state, act_task, settled_at = _act_row(ns, parked.act_id)
+    assert (state, act_task) == ("done", task_id) and settled_at is not None
+    assert ns.events == ["pm.task.created"]
+    # A second pass finds no parked act.
+    assert _mine(await _settle(ns, ns.a), parked.act_id) is None
+    # A redelivery of the act row: the compare-and-set lets nothing through.
+    act = {"id": parked.act_id, "organization_id": ns.a, "decision_id": parked.decision_id,
+           "asker": _email("ana")}
+    again = await _in(ns, ns.a, lambda db: settle.settle_act(db, ns.a, act))
+    assert (again.state, again.reason) == (None, settle.LOST)
+    assert len(_made(ns, "ana", title)) == 1
+    assert ns.events == ["pm.task.created"]
+
+
+@_DB_GATE
+async def test_dw4_two_passes_at_once_make_one_task(ns, no_rsa) -> None:
+    """Done-when 4 (X1): two settles of the same org at the same time make
+    one task. The loser of the compare-and-set writes nothing."""
+    import asyncio
+
+    title = _title("Book the crane")
+    parked = await _park(ns, "ben", title)
+    await _answer(ns, parked, "yes", "ben")
+    # Each pass has its own session and its own bound context.
+    async with tenant_engine_scope(ns.dsn):
+        one, two = await asyncio.gather(_pass(ns.a), _pass(ns.a))
+    states = sorted(str(r.state) for r in (_mine(one, parked.act_id), _mine(two, parked.act_id))
+                    if r is not None)
+    assert states.count("done") == 1 and set(states) <= {"done", "None"}
+    assert len(_made(ns, "ben", title)) == 1
+
+
+@_DB_GATE
+async def test_dw4_the_scheduler_tick_settles_the_act(ns, no_rsa, monkeypatch) -> None:
+    """Q-B: the tick of the workflow scheduler settles the act, with
+    ``WORKFLOW_UNATTENDED_ORGS`` empty."""
+    from acb_common import get_settings
+    from acb_common.db import clear_tenant, release_tenant
+    from gateway.routes.workflows import scheduler
+
+    monkeypatch.setattr(get_settings(), "workflow_unattended_orgs", "", raising=False)
+    title = _title("Pay the hauler")
+    parked = await _park(ns, "ana", title)
+    await _answer(ns, parked, "yes", "ana")
+    token = clear_tenant()
+    try:
+        async with tenant_engine_scope(ns.dsn):
+            ended = await scheduler.scan_channel_acts()
+    finally:
+        release_tenant(token)
+    assert ended >= 1
+    assert _act_row(ns, parked.act_id)[0] == "done"
+    assert len(_made(ns, "ana", title)) == 1
+
+
+@_DB_GATE
+async def test_dw5_no_and_expiry_make_no_task(ns, no_rsa) -> None:
+    """Done-when 5 (X2, X3): a no ends the act ``refused``, and expiry ends it
+    ``expired``. Neither makes a task. An open card waits, and the pass does
+    not list it."""
+    no, late, open_ = _title("Say no"), _title("Too late"), _title("Still open")
+    p_no = await _park(ns, "ana", no)
+    p_late = await _park(ns, "ana", late)
+    p_open = await _park(ns, "ana", open_)
+    await _answer(ns, p_no, "no", "ana")
+    _forge_decision(ns, "UPDATE pm_decisions SET created_at = now() - interval '2 hours', "
+                        "expires_at = now() - interval '1 second' "
+                        "WHERE id = CAST(:d AS uuid)", d=p_late.decision_id)
+    results = await _settle(ns, ns.a)
+    assert (_mine(results, p_no.act_id).state, _mine(results, p_no.act_id).reason) == (
+        "refused", settle.DECLINED)
+    assert (_mine(results, p_late.act_id).state, _mine(results, p_late.act_id).reason) == (
+        "expired", settle.EXPIRED)
+    # An open card is not ready, so the pass does not list it.
+    assert _mine(results, p_open.act_id) is None
+    for parked, state in ((p_no, "refused"), (p_late, "expired"), (p_open, "parked")):
+        row = _act_row(ns, parked.act_id)
+        assert (row[0], row[1]) == (state, None)
+        assert (row[2] is None) == (state == "parked")
+    for title in (no, late, open_):
+        assert _made(ns, "ana", title) == []
+    assert "pm.task.created" not in ns.events
+
+
+@_DB_GATE
+async def test_dw5_a_yes_from_another_decider_makes_no_task(ns, no_rsa) -> None:
+    """X4: the decision row names Ben as the decider and holds his yes, and
+    the act is Ana's. The settle refuses it: the decider must be the asker."""
+    title = _title("Not Ben's card")
+    parked = await _park(ns, "ana", title)
+    _forge_decision(ns,
+               "UPDATE pm_decisions SET decider = :b, answered_by = :b, answer_key = 'yes', "
+               "answered_at = now() WHERE id = CAST(:d AS uuid)",
+               b=_email("ben"), d=parked.decision_id)
+    got = _mine(await _settle(ns, ns.a), parked.act_id)
+    assert (got.state, got.reason) == ("refused", settle.NOT_THE_ASKER)
+    assert _made(ns, "ana", title) == [] and _made(ns, "ben", title) == []
+    assert "pm.task.created" not in ns.events
+
+
+@_DB_GATE
+async def test_dw5_a_changed_digest_makes_no_task(ns, no_rsa) -> None:
+    """Done-when 5 (X5, Q-E): a changed title in the act, or a changed digest
+    in the payload, voids the act after the yes."""
+    t1, t2 = _title("Digest one"), _title("Digest two")
+    p1 = await _park(ns, "ana", t1)
+    p2 = await _park(ns, "ana", t2)
+    for parked in (p1, p2):
+        await _answer(ns, parked, "yes", "ana")
+    _admin_sql(ns.p, ns.a, "UPDATE team_channel_acts SET title = :t WHERE id = CAST(:i AS uuid)",
+               t=t1 + " changed", i=p1.act_id)
+    _forge_decision(ns,
+               "UPDATE pm_decisions SET payload = jsonb_set(payload, '{write_digest}', "
+               "to_jsonb(CAST(:g AS text))) WHERE id = CAST(:d AS uuid)",
+               g="0" * 64, d=p2.decision_id)
+    results = await _settle(ns, ns.a)
+    for parked, title in ((p1, t1 + " changed"), (p2, t2)):
+        got = _mine(results, parked.act_id)
+        assert (got.state, got.reason) == ("refused", settle.DIGEST_CHANGED)
+        assert _act_row(ns, parked.act_id)[:2] == ("refused", None)
+        assert _made(ns, "ana", title) == []
+    assert "pm.task.created" not in ns.events
+
+
+@_DB_GATE
+async def test_dw5_a_project_that_is_not_personal_makes_no_task(ns, no_rsa) -> None:
+    """X8: the act names the shared board, with a digest that matches it. The
+    settle makes the task only in the personal project of the asker."""
+    title = _title("Into the board")
+    parked = await _park(ns, "ana", title)
+    digest = acts.act_digest(channel_id=ns.ops, asker=_email("ana"), project_id=ns.p1,
+                             title=title, description="")
+    _admin_sql(ns.p, ns.a, "UPDATE team_channel_acts SET project_id = CAST(:pid AS uuid), "
+                           "write_digest = :g WHERE id = CAST(:i AS uuid)",
+               pid=ns.p1, g=digest, i=parked.act_id)
+    _forge_decision(ns,
+               "UPDATE pm_decisions SET payload = jsonb_set(payload, '{write_digest}', "
+               "to_jsonb(CAST(:g AS text))) WHERE id = CAST(:d AS uuid)", g=digest, d=parked.decision_id)
+    await _answer(ns, parked, "yes", "ana")
+    got = _mine(await _settle(ns, ns.a), parked.act_id)
+    assert (got.state, got.reason) == ("refused", settle.NOT_PERSONAL)
+    assert _made(ns, "ana", title) == []
+    assert "pm.task.created" not in ns.events
+
+
+@_DB_GATE
+async def test_dw5_a_suspended_asker_makes_no_task(ns, no_rsa) -> None:
+    """Done-when 5 (X6): Hal is suspended after his yes. No task."""
+    title = _title("Suspended")
+    parked = await _park(ns, "hal", title)
+    await _answer(ns, parked, "yes", "hal")
+    _admin_sql(ns.p, ns.a, "UPDATE app_user SET status = 'suspended' WHERE email = :e",
+               e=_email("hal"))
+    try:
+        got = _mine(await _settle(ns, ns.a), parked.act_id)
+    finally:
+        _admin_sql(ns.p, ns.a, "UPDATE app_user SET status = 'active' WHERE email = :e",
+                   e=_email("hal"))
+    assert (got.state, got.reason) == ("refused", settle.NOT_MEMBER)
+    assert _made(ns, "hal", title) == []
+    assert "pm.task.created" not in ns.events
+
+
+@_DB_GATE
+async def test_dw5_a_moved_asker_makes_no_task(ns, no_rsa) -> None:
+    """Done-when 5 (X6): Gil moves to org B after his yes. No task in either
+    org."""
+    title = _title("Moved")
+    parked = await _park(ns, "gil", title)
+    await _answer(ns, parked, "yes", "gil")
+    _admin_sql(ns.p, ns.a, "UPDATE app_user SET organization_id = CAST(:b AS uuid) "
+                           "WHERE email = :e", b=ns.b, e=_email("gil"))
+    try:
+        got = _mine(await _settle(ns, ns.a), parked.act_id)
+    finally:
+        _admin_sql(ns.p, ns.a, "UPDATE app_user SET organization_id = CAST(:o AS uuid) "
+                               "WHERE email = :e", e=_email("gil"))
+    assert (got.state, got.reason) == ("refused", settle.NOT_MEMBER)
+    assert _made(ns, "gil", title) == []
+    found = _admin_sql(ns.p, ns.b, "SELECT count(*) FROM pm_tasks WHERE title = :t", t=title)
+    assert found[0] == 0
+    assert "pm.task.created" not in ns.events
+
+
+@_DB_GATE
+async def test_dw5_a_lost_projects_feature_makes_no_task(ns, no_rsa) -> None:
+    """Done-when 5 (X7): Ivy loses ``feature:projects`` after her yes."""
+    title = _title("No Projects")
+    parked = await _park(ns, "ivy", title)
+    await _answer(ns, parked, "yes", "ivy")
+    _admin_sql(ns.p, ns.a,
+               "UPDATE user_permission_override SET effect = 'deny' WHERE permission = "
+               "'feature:projects' AND user_id = (SELECT id FROM app_user WHERE email = :e)",
+               e=_email("ivy"))
+    try:
+        got = _mine(await _settle(ns, ns.a), parked.act_id)
+    finally:
+        _admin_sql(ns.p, ns.a,
+                   "UPDATE user_permission_override SET effect = 'allow' WHERE permission = "
+                   "'feature:projects' AND user_id = (SELECT id FROM app_user WHERE email = :e)",
+                   e=_email("ivy"))
+    assert (got.state, got.reason) == ("refused", settle.NO_PROJECTS)
+    assert _made(ns, "ivy", title) == []
+    assert "pm.task.created" not in ns.events
+
+
+@_DB_GATE
+async def test_dw5_either_flag_off_settles_nothing(ns, no_rsa, monkeypatch) -> None:
+    """Q-B (X9): with ``TEAM_CHANNELS_ORGS`` or ``DECISIONS_ORGS`` off for the
+    org, a yes waits, and no task exists."""
+    from acb_common import get_settings
+
+    title = _title("Flag off")
+    parked = await _park(ns, "ana", title)
+    await _answer(ns, parked, "yes", "ana")
+    for flag in ("decisions_orgs", "team_channels_orgs"):
+        with monkeypatch.context() as m:
+            m.setattr(get_settings(), flag, "", raising=False)
+            assert await _settle(ns, ns.a) == [], flag
+        assert _act_row(ns, parked.act_id)[0] == "parked", flag
+    assert _made(ns, "ana", title) == []
+    assert "pm.task.created" not in ns.events
+    assert _mine(await _settle(ns, ns.a), parked.act_id).state == "done"
+
+
+@_DB_GATE
+async def test_dw6_an_act_of_org_a_never_settles_in_org_b(ns, no_rsa, monkeypatch) -> None:
+    """Done-when 6, the settle half (X11, X12, X13): both flags hold both
+    orgs. A pass of org B leaves the act of org A parked, as the app role
+    under RLS and on the admin engine that skips RLS. Each read of the settle
+    names the bound org on its own."""
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "team_channels_orgs", f"{ns.a},{ns.b}", raising=False)
+    monkeypatch.setattr(get_settings(), "decisions_orgs", f"{ns.a},{ns.b}", raising=False)
+    title = _title("Stays in org A")
+    parked = await _park(ns, "ana", title)
+    await _answer(ns, parked, "yes", "ana")
+    for dsn in (ns.dsn, ns.admin_dsn):
+        assert _mine(await _settle(ns, ns.b, dsn=dsn), parked.act_id) is None
+        assert _act_row(ns, parked.act_id)[0] == "parked"
+    # The org clause of each read holds on the admin engine, alone.
+    listed = await _in(ns, ns.b, lambda db: acts.parked_acts(db, 10_000), dsn=ns.admin_dsn)
+    assert parked.act_id not in {r["id"] for r in listed}
+    act = await _in(ns, ns.a, lambda db: acts.read_act(db, parked.act_id))
+    act = {**act, "organization_id": ns.a}
+    assert await _in(ns, ns.b, lambda db: settle.read_decision(db, act),
+                     dsn=ns.admin_dsn) is None
+    # An act row of org A handed to a pass of org B: it never touches it.
+    got = await _in(ns, ns.b, lambda db: settle.settle_act(db, ns.b, act), dsn=ns.admin_dsn)
+    assert (got.state, got.reason) == (None, settle.WRONG_ORG)
+    assert _act_row(ns, parked.act_id)[0] == "parked"
+    assert _made(ns, "ana", title) == []
+    # The pass of org A settles it.
+    assert _mine(await _settle(ns, ns.a), parked.act_id).state == "done"
+    assert len(_made(ns, "ana", title)) == 1
+
+
+@_DB_GATE
+async def test_p2_open_cards_never_hold_back_a_newer_yes(ns, no_rsa, monkeypatch) -> None:
+    """X15: the batch holds 2 acts, and more open cards than that are older.
+    A newer act with a yes still settles in one pass, because the read lists
+    only the acts whose decision is ready."""
+    await _settle(ns, ns.a)  # settle each act that is ready now
+    for n in range(3):
+        await _park(ns, "ben", _title(f"Open card {n}"))
+    title = _title("The newer yes")
+    parked = await _park(ns, "ben", title)
+    await _answer(ns, parked, "yes", "ben")
+    monkeypatch.setattr(acts, "SETTLE_BATCH", 2)
+    got = _mine(await _settle(ns, ns.a), parked.act_id)
+    assert got is not None and (got.state, got.reason) == ("done", settle.MADE)
+    assert len(_made(ns, "ben", title)) == 1
+
+
+@_DB_GATE
+async def test_p2_a_settle_that_raises_ends_the_act_refused(ns, no_rsa, monkeypatch) -> None:
+    """X16: ``create_personal_task`` raises a RuntimeError after the claim.
+    The savepoint takes back the claim, and a second savepoint ends the act
+    ``refused`` (``settle_failed``). No task exists, and a second pass does
+    nothing with the act."""
+    from gateway.routes.projects import personal
+
+    async def _boom(*_a: Any, **_k: Any) -> Any:
+        raise RuntimeError("a fault for the test")
+
+    title = _title("Poison")
+    parked = await _park(ns, "ana", title)
+    await _answer(ns, parked, "yes", "ana")
+    monkeypatch.setattr(personal, "create_personal_task", _boom)
+    got = _mine(await _settle(ns, ns.a), parked.act_id)
+    assert got is not None and (got.state, got.reason) == ("refused", settle.SETTLE_FAILED)
+    row = _act_row(ns, parked.act_id)
+    assert (row[0], row[1]) == ("refused", None) and row[2] is not None
+    assert _mine(await _settle(ns, ns.a), parked.act_id) is None
+    assert _act_row(ns, parked.act_id)[0] == "refused"
+    assert _made(ns, "ana", title) == []
+    assert "pm.task.created" not in ns.events
+
+
+@_DB_GATE
+async def test_r5_a_context_of_no_org_or_of_org_b_settles_nothing(ns, no_rsa) -> None:
+    """X17: the session binds org A, and the context tenant is unbound or
+    org B. ``settle_org`` reads and writes nothing, and the yes waits."""
+    title = _title("Wrong context")
+    parked = await _park(ns, "ana", title)
+    await _answer(ns, parked, "yes", "ana")
+    for context in (None, ns.b):
+        assert await _settle(ns, ns.a, context=context) == [], context
+        assert _act_row(ns, parked.act_id)[0] == "parked", context
+    assert _made(ns, "ana", title) == []
+    assert _mine(await _settle(ns, ns.a), parked.act_id).state == "done"

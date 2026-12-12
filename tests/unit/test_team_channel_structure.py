@@ -149,12 +149,13 @@ def _node_names(root: ast.AST) -> set[str]:
 
 def test_fo43c2_the_park_is_the_one_quiet_capture_of_the_package() -> None:
     """Done-when 7: inside ``gateway/team_channels/``, ``acts.park_act`` is
-    the one caller of ``create_personal_task(announce=False)``. A call with
-    ``announce=True`` may live only in ``settle.py`` (FO-43c-2b). A ``**``
-    expansion counts as a quiet call. Other code outside the package calls
-    the helper too, and this test does not scan it."""
+    the one caller of ``create_personal_task(announce=False)``, and
+    ``settle._make_task`` is the one caller with ``announce=True``
+    (FO-43c-2b). A ``**`` expansion counts as a quiet call. A call with no
+    ``announce`` counts as loud, so it fails too. Other code outside the
+    package calls the helper too, and this test does not scan it."""
     quiet: list[tuple[str, str]] = []
-    loud: list[str] = []
+    loud: list[tuple[str, str]] = []
     for path in sorted(_PACKAGE.glob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for fn in ast.walk(tree):
@@ -171,9 +172,11 @@ def test_fo43c2_the_park_is_the_one_quiet_capture_of_the_package() -> None:
                 if is_quiet:
                     quiet.append((path.name, fn.name))
                 else:
-                    loud.append(path.name)
+                    loud.append((path.name, fn.name))
+                    assert any(kw.arg == "announce" and isinstance(kw.value, ast.Constant)
+                               and kw.value.value is True for kw in node.keywords), path.name
     assert quiet == [("acts.py", "park_act")]
-    assert set(loud) <= {"settle.py"}
+    assert loud == [("settle.py", "_make_task")]
 
 
 def test_fo43c2_the_tool_entry_makes_no_direct_write() -> None:
@@ -187,6 +190,50 @@ def test_fo43c2_the_tool_entry_makes_no_direct_write() -> None:
                      "gateway.routes.actions", "broker_write"):
             assert word not in used, word
         assert not any(n.startswith("gateway.routes.actions") for n in used)
+
+
+def test_fo43c2b_the_settle_makes_no_direct_write() -> None:
+    """Done-when 7 (FO-43c-2b): the settle never names ``create_task_in``,
+    ``_broker_write``, ``routes/actions`` or ``resolve_session_access``. It
+    names no SQL write of ``team_channel_acts``: the moves of ``acts.py``
+    are its only writes of the table."""
+    path = _PACKAGE / "settle.py"
+    used = _names(path)
+    for word in ("create_task_in", "_broker_write", "resolve_session_access",
+                 "gateway.routes.actions", "broker_write", "resolve_visibility",
+                 "resolve_access"):
+        assert word not in used, word
+    assert not any(n.startswith("gateway.routes.actions") for n in used)
+    assert not [n for n in used if "team_channel_acts" in n]
+    for move in ("claim_parked_act", "end_act", "finish_act", "parked_acts"):
+        assert move in used, move
+
+
+def test_fo43c2b_acts_is_the_one_writer_of_the_acts_table() -> None:
+    """Q-D: inside the package, only ``acts.py`` names an INSERT or UPDATE of
+    ``team_channel_acts``."""
+    import re
+
+    write = re.compile(r"\b(INSERT\s+INTO|UPDATE)\s+team_channel_acts\b", re.IGNORECASE)
+    writers = sorted(p.name for p in _PACKAGE.glob("*.py")
+                     if any(write.search(n) for n in _names(p)))
+    assert writers == ["acts.py"]
+
+
+def test_fo43c2b_the_scheduler_checks_both_flags_before_the_settle() -> None:
+    """Q-B: the loop of ``scan_channel_acts`` checks ``settle_allowed`` first,
+    and it never reads ``WORKFLOW_UNATTENDED_ORGS``."""
+    path = _GATEWAY / "routes" / "workflows" / "scheduler.py"
+    fn = _function(path, "scan_channel_acts")
+    loop = next(n for n in ast.walk(fn) if isinstance(n, ast.For))
+    first = loop.body[0]
+    assert isinstance(first, ast.If)
+    assert "settle_allowed" in _node_names(first.test)
+    assert "unattended" not in _node_names(fn) and "org_allowed" not in _node_names(fn)
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    calls = [n for n in ast.walk(tree)
+             if isinstance(n, ast.Call) and _call_name(n) == "scan_channel_acts"]
+    assert len(calls) == 1
 
 
 def test_fo43c2_the_answer_of_a_decision_gains_no_channel_import() -> None:
