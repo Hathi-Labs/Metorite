@@ -1979,6 +1979,33 @@ def _fmt_recipients(lst: Any) -> str:
     return ", ".join(out)
 
 
+#: Words for a row that the member never sent, and for a row that holds only
+#: the 200-character preview (task 6224). Our words, so the model never reports
+#: a draft as a reply, and never reads a preview as a cut mail.
+_DRAFT_MARK = " (your draft, NOT sent)"
+_PREVIEW_ONLY_NOTE = (
+    "[Only a 200-character preview is stored. Call read_email with "
+    "full=true to fetch the body.]"
+)
+
+
+def _row_mark(e: dict[str, Any]) -> str:
+    """The mark after the sender of a row: sent by me, an unsent draft, or none."""
+    folder = (e.get("folder") or "").lower()
+    if folder == "sent":
+        return " (you sent)"
+    if folder in ("draft", "drafts"):
+        return _DRAFT_MARK
+    return ""
+
+
+def _preview_only(e: dict[str, Any]) -> bool:
+    """True when the row has a snippet and no stored body."""
+    return bool((e.get("snippet") or "").strip()
+                and not (e.get("body_text") or "").strip()
+                and not (e.get("body_html") or "").strip())
+
+
 @_annotate_risk(open_world=False)
 async def read_email(
     email_id: str, full: bool = False, offset: int = 0, timeline: bool = False,
@@ -2020,7 +2047,7 @@ async def read_email(
     # gateway (`quoting.strip_for_reading`, the one seam). WS-17, 2026-10-09.
     e = await _get(f"/email/messages/{email_id}", params={"trim": "true"})
     frm = e.get("from_address", {}) or {}
-    you_sent = " (you sent)" if (e.get("folder") or "").lower() == "sent" else ""
+    you_sent = _row_mark(e)
     lines = [f"From: {frm.get('name')} <{frm.get('email')}>{you_sent}"]
     to = _fmt_recipients(e.get("to_addresses"))
     cc = _fmt_recipients(e.get("cc_addresses"))
@@ -2048,9 +2075,13 @@ async def read_email(
         lines.append(f"Attachments: {names}")
     body = _text_window(e.get("body_text") or "", 0, _READ_BODY_CHARS,
                         "Call read_email with full=true for more.")
+    if not (e.get("body_text") or "").strip() and (e.get("snippet") or "").strip():
+        body = (e.get("snippet") or "").strip()
     framed = _frame_email("\n".join(lines) + "\n---\n" + body)
     if e.get("body_notice"):  # our words, so outside the frame (task 6066)
         framed += f"\n{e['body_notice']}"
+    if _preview_only(e):  # our words, outside the frame (task 6224)
+        framed += f"\n{_PREVIEW_ONLY_NOTE}"
     if e.get("body_trimmed"):
         framed += _TRIMMED_NOTE
     return framed
@@ -2525,13 +2556,14 @@ async def read_thread(email_id: str = "", thread_id: str = "",
     blocks: list[str] = []
     for i, e in enumerate(msgs, start + 1):
         frm = e.get("from_address", {}) or {}
-        you = " (you sent)" if (e.get("folder") or "").lower() == "sent" else ""
+        you = _row_mark(e)
         body = (e.get("body_text") or e.get("snippet") or "").strip()
         more = f"Call read_email on {_one_line(e.get('id'), 64)} with full=true for more."
         blocks.append(
             f"[{i}] From: {frm.get('name')} <{frm.get('email')}>{you}  "
             f"Date: {e.get('received_at', '')}\n"
             f"    {_text_window(body, 0, _THREAD_BODY_CHARS, more)}"
+            + (f"\n    {_PREVIEW_ONLY_NOTE}" if _preview_only(e) else "")
         )
     # Keep the NEWEST mails whole. Drop the oldest of the page first.
     kept: list[str] = []

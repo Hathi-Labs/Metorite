@@ -219,3 +219,38 @@ def test_an_offset_past_the_end_never_says_the_file_is_unreadable(monkeypatch, e
     out = asyncio.run(ea.read_email_attachment(MAIL_ID, PDF_ID, offset=60_000))
     assert "Nothing at this offset. The text of this attachment has 50000 characters." in out
     assert "could not read" not in out
+
+
+# ── a draft and a preview-only row (task 6224) ──────────────────────────────
+
+
+def _draft_row() -> dict[str, Any]:
+    return {"id": "d1", "subject": "s", "thread_id": "t1", "account_id": "a1",
+            "folder": "drafts", "from_address": {"email": "me@y.io"},
+            "received_at": "2026-06-29", "body_text": "", "body_html": None,
+            "snippet": "I will send the bills to you by"}
+
+
+def test_a_thread_marks_a_draft_and_a_preview_only_row(monkeypatch, ea) -> None:
+    _fake_get(monkeypatch, ea, _route([_draft_row()]))
+    out = asyncio.run(ea.read_thread(thread_id="t1"))
+    assert "(your draft, NOT sent)" in out
+    assert "(you sent)" not in out
+    assert "Only a 200-character preview is stored" in out
+    assert "full=true" in out
+
+
+def test_a_read_marks_a_draft_and_a_preview_only_row(monkeypatch, ea) -> None:
+    _fake_get(monkeypatch, ea, lambda p, q: _draft_row())
+    out = asyncio.run(ea.read_email("d1"))
+    assert "(your draft, NOT sent)" in out
+    assert "Only a 200-character preview is stored" in out
+    assert "I will send the bills" in out
+
+
+def test_a_sent_row_with_a_body_gets_no_preview_note(monkeypatch, ea) -> None:
+    row = {**_draft_row(), "folder": "sent", "body_text": "all of it"}
+    _fake_get(monkeypatch, ea, _route([row]))
+    out = asyncio.run(ea.read_thread(thread_id="t1"))
+    assert "(you sent)" in out
+    assert "preview is stored" not in out
