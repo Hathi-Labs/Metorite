@@ -128,8 +128,11 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
    worker to `public/maps/` and fetches the glyphs and sprites. Its `--check`
    holds all three, and `styles.test.ts` runs the same check. Each tile goes through
    `src/lib/maps/tileLoader.ts`, the one tile loader: one call for each z/x/y.
+   A controlled `view` keeps the contract on its prop doc (`ViewEchoes` in
+   `src/lib/maps/geo.ts`). A page may echo each report, rounded or not. A page
+   that does not echo sets a new `viewKey` with each command.
    Fences: conformance rule 9, `src/lib/maps/layers.test.ts`, `styles.test.ts`,
-   `tileLoader.test.ts` and `e2e/map-view.spec.ts`.
+   `tileLoader.test.ts`, `requests.test.ts` and `e2e/map-view.spec.ts`.
    **`src/components/ui/StatTile.tsx` is the one stat tile** (AH-1). The
    chat templates, the report card and the App Home draw it. Do not add a
    second tile. **`src/components/ui/CardTile.tsx` is the one place tile.**

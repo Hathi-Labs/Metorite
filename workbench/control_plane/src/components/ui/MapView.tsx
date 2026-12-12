@@ -610,6 +610,7 @@ export default function MapView({
         data-map-credit=""
         data-credit-form={narrow ? (creditOpen ? "open" : "short") : "full"}
       >
+        {/* A link never breaks inside, so "©" stays with "OpenStreetMap" in the open form too. */}
         {credits.map((c, i) => (
           <Fragment key={c.name}>
             {i > 0 && " · "}
@@ -618,7 +619,7 @@ export default function MapView({
               target="_blank"
               rel="noopener noreferrer"
               title={c.licence}
-              className="pointer-events-auto hover:text-foreground hover:underline"
+              className="pointer-events-auto whitespace-nowrap hover:text-foreground hover:underline"
             >
               {c.name}
             </a>

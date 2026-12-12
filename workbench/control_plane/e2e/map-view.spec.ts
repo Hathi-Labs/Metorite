@@ -538,6 +538,8 @@ test("on a narrow map the credit is one line, © OpenStreetMap stays, and a butt
   await more.click();
   await expect(credit).toHaveAttribute("data-credit-form", "open");
   for (const name of ["DataMeet", "Natural Earth", "Protomaps", "© OpenStreetMap"]) await expect(credit.getByRole("link", { name })).toBeVisible();
+  // The open form may wrap, but only between two links: "©" never splits from "OpenStreetMap".
+  for (const link of await credit.getByRole("link").all()) expect(await link.evaluate((el) => el.getClientRects().length)).toBe(1);
   await credit.getByRole("button", { name: "Show fewer map credits" }).click();
   await expect(credit).toHaveAttribute("data-credit-form", "short");
   onlyOurHost(served);
