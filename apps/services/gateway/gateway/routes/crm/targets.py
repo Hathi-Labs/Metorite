@@ -95,7 +95,7 @@ AREA = "target"
 PERIODS: tuple[str, ...] = ("month", "quarter")
 #: The most targets of one period. A write past it is 409.
 LINES_MAX = 200
-#: The largest amount. ``NUMERIC(16, 2)`` of migration 761 holds less than 10**14.
+#: The largest amount. ``NUMERIC(16, 2)`` of migration 763 holds less than 10**14.
 AMOUNT_MAX = Decimal("10000000000000")
 #: The words of a member who is no CRM admin.
 ADMIN_TEXT = "Only a CRM admin can set a target. Ask a CRM admin."
@@ -581,7 +581,9 @@ change_log.gated(AREA, flags.targets_allowed)
 async def _undo_target(db: Any, user: Any, logged: Logged) -> None:
     """A set target goes, a change goes back, and a cleared target comes back
     with its id. A target that changed again since is 409 ``changed_since``, and
-    so is a cleared target whose key a newer target holds now."""
+    so is a cleared target whose key a newer target holds now. A Mirror CRM
+    gets 409, as the write does, through either Undo route."""
+    await refuse_in_mirror_mode(db, "mirror_mode_targets", _mirror_text())
     await _lock(db)
     target_id = str(logged.entity_id or "")
     found = await _by_id(db, target_id)

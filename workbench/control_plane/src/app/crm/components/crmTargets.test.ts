@@ -12,6 +12,8 @@ import { createElement, type ComponentProps } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
+import { failureWords } from "@/lib/failureWords";
+
 import { CrmError } from "../lib/api";
 import { visibleSections } from "../lib/settingsSections";
 import {
@@ -177,6 +179,11 @@ describe("the settings card", () => {
     const zero = await entryOf(setSpec(calls([wrote("c", "delete")]), key, 0, 500, "Company"));
     expect(zero?.label.startsWith("cleared")).toBe(true);
     expect(await entryOf(setSpec(calls([wrote(null, null)]), key, 0, null, "Company"))).toBeNull();
+  });
+
+  it("shows the words of the server when another admin changed the target first", () => {
+    const stale = "Someone changed this target after you read it. Nothing was saved. Read the targets again, and then make your change.";
+    expect(failureWords(new CrmError(stale, 409, "changed_since"), "Could not save the target. Try again.")).toBe(stale);
   });
 
   it("calls the Undo of the targets, and an Undo that ran already is done", async () => {

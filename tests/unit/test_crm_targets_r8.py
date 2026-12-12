@@ -7,7 +7,7 @@ What this proves against a REAL Postgres, as the NON-privileged role of the phas
 rehearsal (no superuser, no BYPASSRLS), through the real ``/crm`` router, with two
 organizations:
 
-1. Migration 761 runs twice with no change. The table holds FORCE RLS, and one key
+1. Migration 763 runs twice with no change. The table holds FORCE RLS, and one key
    holds one target: a NULL owner and a NULL pipeline are one value each.
 2. The won side equals Win/loss for the same dates, on random CRMs: for the company,
    for one pipeline (the rule of ``pipeline_takes_unset``) and for one owner (the
@@ -252,8 +252,8 @@ def _catalog(engine: Any) -> list[Any]:
         )]
 
 
-def test_r8_migration_761_runs_twice_and_holds_force_rls(promoted) -> None:
-    assert _migration().name.startswith("761_")
+def test_r8_migration_763_runs_twice_and_holds_force_rls(promoted) -> None:
+    assert _migration().name.startswith("763_")
     before = _catalog(promoted.admin_engine)
     for _ in range(2):
         with promoted.admin_engine.connect() as c:
@@ -787,13 +787,19 @@ async def test_r8_with_the_flag_off_each_answer_is_the_one_of_main(ns, monkeypat
 
 
 async def test_r8_a_mirror_crm_gets_409_and_no_target(ns) -> None:
+    """Mutation: an Undo of a target that runs in Mirror mode."""
     org = ns.org_a
-    await _set(ns, org, 1000)
+    made = (await _set(ns, org, 1000))["change_id"]
     _run(ns, "UPDATE crm_settings SET mode = 'mirror' WHERE organization_id = CAST(:o AS uuid)",
          o=org)
     for method, body in (("GET", None), ("PUT", {"period": "month", "start": DEC,
                                                   "currency": "INR", "amount": 5})):
         got = await _ok(ns, _admin(org), method, PATH, body, 409)
         assert got["detail"]["code"] == "mirror_mode_targets"
+    for path in (f"/crm/change-history/{made}/undo", f"{PATH}/{made}/undo"):
+        got = await _ok(ns, _admin(org), "POST", path, {}, 409)
+        assert got["detail"]["code"] == "mirror_mode_targets"
+    assert _scalar(ns, "SELECT count(*) FROM crm_targets WHERE organization_id = "
+                       "CAST(:o AS uuid)", o=org) == 1
     assert "targets" not in await _ok(ns, _admin(org), "GET", "/crm/mode")
     assert "targets" not in await _ok(ns, _admin(org), "GET", "/crm/home")

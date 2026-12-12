@@ -609,7 +609,7 @@ function Leaderboard({
         </table>
       )}
       {targets?.error && !targets.body && (
-        <p role="alert" className="mt-3 flex flex-wrap items-center gap-2 text-[11px] text-destructive">
+        <p role="alert" className="mt-3 flex flex-wrap items-center gap-2 text-xs text-destructive">
           {TARGETS_FAILED} {targets.error}
           <Button size="sm" variant="secondary" onClick={targets.retry}>
             Try again
@@ -628,8 +628,9 @@ function Leaderboard({
 
 /**
  * One cell of the Target column (CRX 9c). The words come from `lib/targets.ts`.
- * While the read runs, the cell holds a placeholder, so the column never jumps
- * in. A failed read leaves the cell empty, and the words under the table say why.
+ * While the read runs, the cell of an owner holds a placeholder, so the column
+ * never jumps in. A failed read leaves the cell empty, and the words under the
+ * table say why. The unassigned row has no target, so it holds none.
  */
 function TargetCell({
   targets,
@@ -642,7 +643,7 @@ function TargetCell({
   me: string | null;
   money: ReturnType<typeof useCompactMoney>;
 }) {
-  if (!targets.body && targets.loading) {
+  if (!targets.body && targets.loading && row.owner_email) {
     return (
       <td className="py-1.5 text-right">
         <Skeleton className="ml-auto h-3 w-12" />
@@ -653,7 +654,7 @@ function TargetCell({
   return (
     <td className="py-1.5 text-right tabular-nums text-muted-foreground" title={cell?.title}>
       {cell?.text ?? ""}
-      {cell?.note && <span className="block text-[11px]">{cell.note}</span>}
+      {cell?.note && <span className="block text-xs">{cell.note}</span>}
     </td>
   );
 }
