@@ -254,7 +254,7 @@ skin):
 
 - An Aroh build draws the Metorite shell bar (`ShellFrame`), in the frame
   that the same flags give Metorite. With the shell nav flag on, the desktop
-  draws no header row, and the one field (D102) is the Ask bar at the foot
+  draws no header row. The one field (D102) is then the Ask bar at the foot
   of the page. The Aroh header (`ArohBarRow`) is retired.
 - The bell, the mode switch and the dialogs at the end place have no Aroh
   form.
@@ -319,8 +319,8 @@ aroh.si:
 
 Below tablet width, the cards stack in one column and the banner gets
 shorter. The phone has no header row, as in Metorite (AROH-11c). The Menu
-drawer is the Metorite drawer, a sheet from the bottom with the account
-header, the search, the bell, the apps and the account foot (AROH-11b). The
+drawer is the Metorite drawer, a sheet from the bottom (AROH-11b). It holds
+the account header, the search, the bell, the apps and the account foot. The
 open row takes the Metorite tint of the accent, so it is emerald.
 
 ## 9. The problems this look fixes
