@@ -1097,7 +1097,7 @@ async def delete_pipeline_in(
         # pipeline FOR KEY SHARE, so the two never pass each other.
         if (await db.execute(text(_TARGETS_OF_SQL), {"p": str(row.id)})).first():
             raise change_log.in_use(TARGETS_HELD_TEXT)
-    stages =(await db.execute(text(_pipeline_stages_sql(kind)), {"p": str(row.id)})).fetchall()
+    stages = (await db.execute(text(_pipeline_stages_sql(kind)), {"p": str(row.id)})).fetchall()
     await db.execute(text(
         "DELETE FROM crm_pipelines WHERE id = CAST(:p AS uuid)"
     ), {"p": str(row.id)})
