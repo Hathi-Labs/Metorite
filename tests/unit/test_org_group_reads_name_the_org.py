@@ -6,7 +6,7 @@ share picker (``GET /chat/directory``) showed each member the group names of
 every company, and the room page took the group name of another company for a
 participant ``group:<slug>``.
 
-Since migration 734 (task 6061b) the table has the tenant policy and FORCE row
+Since migration 776 (task 6061b) the table has the tenant policy and FORCE row
 level security. This fence still binds: a superuser or a role with BYPASSRLS
 (a dev stack, a migration, a maintenance script) sees every row, and then the
 statement is the only thing that holds one organization.

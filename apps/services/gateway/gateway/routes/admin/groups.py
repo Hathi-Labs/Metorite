@@ -183,7 +183,7 @@ async def active_memberships(
     reader of `org_group_member` for reports is a defect.
 
     ⚠️ **The organization is stated in the SQL.** `org_group` has row level
-    security since migration 734, and a role that bypasses it reads every
+    security since migration 776, and a role that bypasses it reads every
     company. So `g.organization_id = :org` is the tenant bound, not a hint.
     A NULL ``org_id`` matches nothing.
 

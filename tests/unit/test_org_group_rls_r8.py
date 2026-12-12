@@ -1,6 +1,6 @@
 """R8: ``org_group`` holds the groups of one company under row level security.
 
-Task 6061, slice 6061b. Migration ``734_org_group_force_rls.sql`` gives the
+Task 6061, slice 6061b. Migration ``776_org_group_force_rls.sql`` gives the
 table the tenant policy in the NULLIF form of 608, and ENABLE and FORCE row
 level security. ``generated/04_policies.sql`` carries the same policy.
 
@@ -22,7 +22,7 @@ the same slug, and org B holds one more:
 
 Each fixed name carries a uuid, so a rerun in the same database finds no old
 row. Mutations, each red here: take the ENABLE, the FORCE or the policy out of
-734 and out of ``generated/04`` (cases 1 to 4); take
+776 and out of ``generated/04`` (cases 1 to 4); take
 ``AND g.organization_id = au.organization_id`` out of ``_MY_GROUPS_SQL`` (case
 5).
 
@@ -47,15 +47,15 @@ Each one below runs under 6061a's code, with ``IDENTITY_CUTOVER`` on:
   ``acb_graph.tenant_session(org)``, which refuses no org.
 * ``routes/people/chart.py``, ``team_channels/group_read.py`` and
   ``team_channels/policy.py``: the statement compares with the bound setting,
-  so an unbound session read no row before 734 too.
+  so an unbound session read no row before 776 too.
 * ``package_host/store.py``: it reads the bound setting, and refuses with
   ``TenantUnbound`` when none is bound.
 * Each statement that joins ``org_group_member`` or ``app_user`` with an
   INNER JOIN (``_MY_GROUPS_SQL`` and its users, ``acb_auth.access``,
   ``rooms.py``, ``kb_access/filing.py``, ``admin/groups.active_memberships``).
   Both tables have FORCE row level security since phase 4, so an unbound read
-  of the join found no row before 734 too.
-* Migration 141 seeds groups. It runs before 734 in a new database.
+  of the join found no row before 776 too.
+* Migration 141 seeds groups. It runs before 776 in a new database.
 * ``tests/live/live_ws29e.py`` and ``live_ws28ml.py`` write the table with the
   DSN of the operator. They are not code of a service.
 
@@ -150,10 +150,10 @@ def test_1_the_table_has_force_and_one_nullif_policy(promoted, app_engine) -> No
 
 
 def test_1_the_plain_ladder_alone_puts_org_group_under_force_rls() -> None:
-    """Migration 734 does the work, with no help from ``generated/04``.
+    """Migration 776 does the work, with no help from ``generated/04``.
 
     ``promoted`` is a clone that also applies the generated phases, so it would
-    pass with a 734 that did nothing. This test replays the numbered
+    pass with a 776 that did nothing. This test replays the numbered
     migrations only, into its own scratch database, and reads the catalog."""
     from sqlalchemy import create_engine
     from sqlalchemy.engine import make_url
@@ -161,7 +161,7 @@ def test_1_the_plain_ladder_alone_puts_org_group_under_force_rls() -> None:
     from tests.unit._tenant_ladder import apply_ladder, mark_scratch, owner_parity
 
     admin_url = make_url(_URL)
-    name = f"{admin_url.database}_og734_{uuid.uuid4().hex[:8]}"
+    name = f"{admin_url.database}_og776_{uuid.uuid4().hex[:8]}"
     maint = create_engine(admin_url, isolation_level="AUTOCOMMIT")
     with maint.connect() as c:
         c.execute(text(f'CREATE DATABASE "{name}"'))

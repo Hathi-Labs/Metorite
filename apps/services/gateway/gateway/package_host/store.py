@@ -868,7 +868,7 @@ async def group_exists(db: Any, *, group: str) -> bool:
     *db* is a session that the caller opened with ``tenant_session(org)``.
     *group* is a ``group:<slug>`` subject. The read is
     ``routes/projects/core.org_groups``, the group list of the grant routes,
-    with the bound org. ``org_group`` has row security since migration 734. A role that bypasses
+    with the bound org. ``org_group`` has row security since migration 776. A role that bypasses
     RLS reads every company, so the org filter of that list is the wall: a group of another org answers False. A value
     that is not a group subject answers False and reads nothing. The store
     takes no lock and writes nothing here. The install route of PKG-8b calls

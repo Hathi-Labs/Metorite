@@ -121,7 +121,7 @@ SCRUB_RULES_SQL = """
 """
 
 #: The groups of the org among the named slugs. ``org_group`` has row
-#: security since migration 734. A role that bypasses RLS reads every company,
+#: security since migration 776. A role that bypasses RLS reads every company,
 #: so the org is in the statement.
 _KNOWN_GROUPS_SQL = (
     "SELECT slug FROM org_group "

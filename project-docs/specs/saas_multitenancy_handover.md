@@ -1517,7 +1517,7 @@ at the flip, silently. The two background callers of `resolve_session_access`
 unbound, their fold drops to the actor alone, which opens the room and does not
 close it. (Update 2026-12-11, task 6061a: both bind the run's org now, when the run
 has one. Fence for `_run_authority`: `test_run_authority_tenant_r8.py`.) (Update
-2026-12-12, task 6061b: migration 734 gives `org_group` the NULLIF tenant policy and
+2026-12-12, task 6061b: migration 776 gives `org_group` the NULLIF tenant policy and
 FORCE row level security. The table left `EXEMPT`. Fences: `test_org_group_rls_r8.py`
 and `test_org_group_reads_name_the_org.py`.) **H4 (explicit-
 tenant threading for these jobs/consumers) MUST land before `IDENTITY_CUTOVER` is

@@ -357,7 +357,7 @@ _ACCESS_SQL = """
 #: (:func:`read_integration_rules`).
 #:
 #: ``organization`` carries no row security. ``org_group`` has it since
-#: migration 734, but a role that bypasses RLS reads every company. So the
+#: migration 776, but a role that bypasses RLS reads every company. So the
 #: statement names the org on both (R5). The org is the org of the member's ``app_user``
 #: row, or the org of the run, never a request field. ``org_group_member``
 #: has the row policy of ``user_role``, so this group read agrees with the

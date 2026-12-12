@@ -679,7 +679,7 @@ async def test_dw3_a_group_that_is_not_in_the_org_is_refused(ns) -> None:
 
 # ── R8: the org predicate of the two group reads (V3, V4) ─────────────────
 #
-# ``org_group`` has row security since migration 734, and a bypass role reads
+# ``org_group`` has row security since migration 776, and a bypass role reads
 # every company. So in ``_GROUP_ORG_SQL`` and in
 # ``_GROUP_LOCK_SQL`` the predicate ``organization_id = <bound org>`` is the
 # only tenant guard. Org B inserts its twin row FIRST, so a ``.first()``

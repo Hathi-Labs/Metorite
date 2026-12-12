@@ -1,5 +1,5 @@
 -- ============================================================================
--- 734_org_group_force_rls.sql — the groups of one company are visible only to
+-- 776_org_group_force_rls.sql — the groups of one company are visible only to
 -- that company (task 6061, slice 6061b).
 --
 -- What: `org_group` gets the tenant policy of every other tenant table, and

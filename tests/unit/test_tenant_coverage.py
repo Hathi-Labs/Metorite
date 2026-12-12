@@ -100,7 +100,7 @@ def test_exemptions_are_deliberate_and_few() -> None:
     ``test_the_connector_pairing_tables_are_exempt_with_their_reasons`` pins
     both entries and their reasons.
 
-    Lowered 22 → 21 by task 6061b (migration 734). ``org_group`` has the tenant
+    Lowered 22 → 21 by task 6061b (migration 776). ``org_group`` has the tenant
     policy and FORCE row level security now, so it left the list.
     ``test_the_org_group_table_is_tenant_scoped`` pins that."""
     gen = _generator()
@@ -1565,7 +1565,7 @@ def test_the_dataset_tables_are_tenant_scoped(table: str) -> None:
 def test_the_org_group_table_is_tenant_scoped() -> None:
     """Task 6061b. ``org_group`` holds the teams of one organization, and a slug
     is unique only inside it. So it must never be exempt again, and the
-    committed policy phase must carry it (R5). Migration 734 puts the policy
+    committed policy phase must carry it (R5). Migration 776 puts the policy
     on a live box. Mutation: put the table back in ``EXEMPT``, or remove it
     from ``generated/04``, and this fails."""
     gen = _generator()
