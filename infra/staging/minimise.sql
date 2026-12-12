@@ -171,6 +171,8 @@ BEGIN
   -- The messages of a company's WhatsApp groups (TC-2a, team_chats.md §3), who
   -- may read them and who imported them. The copy goes to a developer's PC.
   -- What happened in one (TC-5a) goes too, with the marks of the members.
+  -- So does the hash of each person whose messages an admin removed (TC-L3).
+  DELETE FROM public.team_channel_forgotten_senders;
   DELETE FROM public.team_channel_insight_marks;
   DELETE FROM public.team_channel_insights;
   DELETE FROM public.team_channel_messages;

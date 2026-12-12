@@ -47,7 +47,7 @@ from acb_common.db import tenant_session
 from sqlalchemy import text
 
 from gateway.jobs import daily_cap, queue, worker
-from gateway.team_channels import insight_batch, insight_prompt, insights, store
+from gateway.team_channels import chat_admin, insight_batch, insight_prompt, insights, store
 from gateway.team_channels.flags import team_chats_allowed
 from gateway.team_channels.insight_batch import Batch
 
@@ -131,6 +131,10 @@ async def _store(org: str, claim: queue.Claim, channel_id: str, batch: Batch,
     async with tenant_session(org) as db:
         await db.execute(text(_LOCK_SQL))
         if not await queue.hold(db, claim) or not team_chats_allowed(org):
+            return False
+        # The row lock first. A remove of a person that ran after the read
+        # makes the batch stale: the model may name that person (§5.1).
+        if not await chat_admin.batch_still_good(db, channel_id, batch.read_at):
             return False
         if not await store.move_insight_cursor(db, channel_id, was=batch.was, to=batch.to):
             return False

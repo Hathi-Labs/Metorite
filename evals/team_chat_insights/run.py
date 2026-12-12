@@ -56,7 +56,8 @@ def batch_of(group: dict[str, Any]) -> Batch:
         member="a@example.test", tz=group["tz"], was=None, to=1, more=False,
         messages=_messages(group["messages"], "m"), context=_messages(group["context"], "c"),
         open=tuple(OpenInsight(m.id, r["kind"], r["label"], m)
-                   for m, r in zip(held, group["open"], strict=True)))
+                   for m, r in zip(held, group["open"], strict=True)),
+        read_at=datetime.fromisoformat(group["now"]))
 
 
 def framed(group: dict[str, Any]) -> bool:
