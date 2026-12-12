@@ -888,19 +888,20 @@ the slice adds no BFF file. The choices that the text below did not record:
   `recurrence.spawn_successor` keeps the series creator as `created_by` and
   stamps `now()`. So the read counts only the first row of each
   `recurrence_id`. A series that "Stop repeating" detached loses that link,
-  so its old copies count again: a known limit.
+  so its old copies count again. The same holds when the first row of a
+  series is deleted. This is a known limit, and task 6272 fixes it.
 - Not excluded, and why: a task that the chat makes in a member's own turn is
   the member's request. A dispatched run (`run_agent`) and a sandbox call can
   also make a task with `source = 'manual'`, because `check_task_values`
   stamps only a signed agent (`mcp`). No column marks them, so the read
-  cannot tell them apart. Follow-up: stamp `agent` there.
+  cannot tell them apart. Task 6270 stamps `agent` there.
 - A first read that fails with a fault other than 401, 403 or 404 keeps the
   tab, with the words of the fault and Try again (fix round 2).
 - The chip "Members" counts the rows of the set (M). The invited and suspended
   rows sit apart under their own count.
 - A failed refresh over a report on screen keeps the report, with the error
   above it. A 401, a 403 or a 404 takes the tab away. The error state of item
-  (j) is that failed refresh, because §12.7 draws the tab only on a 200.
+  (j) is this failed refresh, or the failed first read above.
 - The usage report is the 17th caller of `console_resolve`
   (`test_console_dependency_boundary.py`), with three names only.
 

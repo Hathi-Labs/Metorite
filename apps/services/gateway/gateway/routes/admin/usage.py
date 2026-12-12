@@ -33,7 +33,7 @@ load. It has the gates of the report, runs no SQL, and answers
 ## The rules of the read (§12.3, §12.5)
 
 * **Counts only.** Each statement below selects a count, a set of days or the
-  latest time. No statement selects a text column of a message, a task or a
+  latest India day. No statement selects a text column of a message, a task or a
   tool run. ``test_org_usage_sql.py`` reads the SQL of this module and fails
   on each column that §12.5 rule 1 names.
 * **The tenant comes from the session.** The reads run in one
@@ -111,7 +111,7 @@ _UNATTRIBUTED = "unattributed"
 _FOUR_PLACES = Decimal("0.0001")
 
 
-# ── The SQL. Counts, days and times only (§12.5 rule 1) ─────────────────────
+# ── The SQL. Counts and days only (§12.5 rule 1) ────────────────────────────
 
 #: The roster that the Members tab reads, each status but ``removed``.
 ROSTER_SQL = """
