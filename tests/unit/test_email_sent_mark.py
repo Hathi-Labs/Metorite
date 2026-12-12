@@ -9,9 +9,13 @@ Every send here is a fake provider. No mail leaves.
 """
 from __future__ import annotations
 
+import ast
+import asyncio
 import inspect
 import json
+import time
 from contextlib import asynccontextmanager
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -325,3 +329,123 @@ async def test_a_schedule_writes_the_mark_and_the_flag_off_reads_nothing(
     flag("")
     await send_later._note_scheduled(F.user(), F.MEMBER, _Raises())
     assert touched == []
+
+
+# ── 5. Every provider send of the gateway: the fence of the AGENTS.md rule ──
+
+ROUTES = Path(__file__).resolve().parents[2] / "apps/services/gateway/gateway/routes"
+
+#: The provider sends of the gateway that write no sent-mail mark, each with
+#: the reason. A NEW provider send needs ``note_send`` in its function, or a
+#: line here that a reviewer reads (review of a2d71d65, R7).
+UNMARKED: dict[tuple[str, str], str] = {
+    ("email/transport/forward.py", "_send_forward"):
+        "forward_email writes the mark before it calls _send_forward.",
+    ("email/digest.py", "send_digest"):
+        "The inbox digest goes to the member's own address, never a chat mail.",
+    ("email/digest.py", "_maybe_send_digest"):
+        "The scheduled inbox digest goes to the member's own address.",
+    ("email/automation/senders.py", "_mailto_unsubscribe"):
+        "An RFC 2369 unsubscribe to a list address, with the list's own words.",
+    ("notes/dispatch.py", "_dispatch_email"):
+        "The follow-up of a meeting in Notes, with its own one-send claim "
+        "(task 4778). It is no mail of the email app, so no plain card records it.",
+    ("tasks/invite_reply.py", "_send"):
+        "An iCalendar REPLY to the organizer of an invite: Accepted or Declined.",
+}
+
+_SENDS = {"send_message", "send_draft", "forward_message"}
+
+
+def _provider_sends() -> dict[tuple[str, str], bool]:
+    """Each top-level function of the routes that calls a provider send, and
+    whether it writes the mark itself."""
+    found: dict[tuple[str, str], bool] = {}
+    for path in sorted(ROUTES.rglob("*.py")):
+        text = path.read_text(encoding="utf-8")
+        for top in ast.parse(text).body:
+            if not isinstance(top, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            calls = [n for n in ast.walk(top) if isinstance(n, ast.Call)
+                     and isinstance(n.func, ast.Attribute) and n.func.attr in _SENDS
+                     and "provider" in ast.unparse(n.func.value)]
+            if calls:
+                src = ast.get_source_segment(text, top) or ""
+                rel = path.relative_to(ROUTES).as_posix()
+                found[(rel, top.name)] = "note_send(" in src or "_note_draft_send(" in src
+    return found
+
+
+def test_each_provider_send_writes_the_mark_or_names_its_reason() -> None:
+    """Mutation: add a provider send in a new route with no ``note_send``,
+    or drop the mark of a marked route."""
+    found = _provider_sends()
+    unmarked = {k for k, marked in found.items() if not marked}
+    assert unmarked - set(UNMARKED) == set(), "a provider send writes no sent-mail mark"
+    assert set(UNMARKED) - unmarked == set(), "a stale line in UNMARKED"
+    assert {k for k, marked in found.items() if marked} >= {
+        ("email/transport/send.py", "send_email"),
+        ("email/automation/drafting.py", "send_draft_endpoint"),
+        ("email/transport/send.py", "send_plain_as_owner"),
+        ("email/transport/send.py", "send_plain_to_many_as_owner")}
+
+
+# ── 6. A Redis that hangs never holds a live send ───────────────────────────
+
+
+class _SlowRedis(F.FakeRedis):
+    """Each write waits far past the limit, as a Redis that hangs does."""
+
+    async def set(self, *_a: Any, **_k: Any) -> bool:
+        await asyncio.sleep(5)
+        return True
+
+    def pipeline(self, transaction: bool = False) -> Any:
+        fake = super().pipeline(transaction)
+
+        async def execute() -> list[Any]:
+            await asyncio.sleep(5)
+            return []
+
+        fake.execute = execute
+        return fake
+
+
+def _logged(monkeypatch, module: Any) -> list[tuple[str, dict[str, Any]]]:
+    seen: list[tuple[str, dict[str, Any]]] = []
+
+    class _Log:
+        def warning(self, event: str, **kw: Any) -> None:
+            seen.append((event, kw))
+
+        def info(self, *_a: Any, **_k: Any) -> None:
+            return None
+
+    monkeypatch.setattr(module, "_log", _Log())
+    return seen
+
+
+async def test_a_redis_that_hangs_never_holds_a_live_send(flag, monkeypatch) -> None:
+    """Review of a2d71d65, P2. Mutation: drop the ``wait_for`` of
+    ``note_send``, and the send waits 5 seconds."""
+    from acb_common.tenant_redis import TenantRedis
+
+    monkeypatch.setattr(sent_mark, "_tenant_redis", lambda: TenantRedis(_SlowRedis()))
+    seen = _logged(monkeypatch, sent_mark)
+    start = time.monotonic()
+    assert len(await _route_send(monkeypatch, None)) == 1, "the mail did not go"
+    assert time.monotonic() - start < 1.5
+    assert seen == [("email.sent_mark_failed", {"error": "TimeoutError"})]
+
+
+async def test_a_redis_that_hangs_never_holds_the_live_mark(flag, monkeypatch) -> None:
+    """``card_sent.note_live`` runs before the tool's own live send."""
+    from acb_common.tenant_redis import TenantRedis
+    from gateway.routes.email.automation import card_sent
+
+    monkeypatch.setattr(card_sent, "_tenant_redis", lambda: TenantRedis(_SlowRedis()))
+    seen = _logged(monkeypatch, card_sent)
+    start = time.monotonic()
+    assert not await card_sent.note_live(F.user(), "a" * 32, {"subject": "s", "people": []})
+    assert time.monotonic() - start < 1.5
+    assert seen == [("email.card_live_mark_failed", {"error": "TimeoutError"})]

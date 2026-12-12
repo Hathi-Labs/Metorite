@@ -188,9 +188,16 @@ async def note_live(user: UserContext, card_id: str, digests: dict[str, Any]) ->
     if not org or not card_id:
         return False
     try:
+        import asyncio
+
+        from gateway.routes.email.transport.sent_mark import NOTE_TIMEOUT_S
+
         with organization_scope(org):
-            await _tenant_redis().set(_live_key(card_id), json.dumps(digests),
-                                      ex=card_record_ttl_s())
+            # It runs before the tool's own live send, so a Redis that hangs
+            # must not hold that send (review of a2d71d65, P2).
+            await asyncio.wait_for(_tenant_redis().set(
+                _live_key(card_id), json.dumps(digests), ex=card_record_ttl_s()),
+                NOTE_TIMEOUT_S)
     except Exception as exc:  # the class only
         _log.warning("email.card_live_mark_failed", error=type(exc).__name__)
         return False

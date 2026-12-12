@@ -22299,7 +22299,8 @@ and a late Approve sends that exact mail once, through the same act as 5642".
     address, no subject and no text, and it lives as long as a card record. Only an org
     that `CHAT_LATE_PLAIN_SEND_ORGS` names writes it. With the flag off, no send path
     touches it. A fault of the write never stops a live send: the send goes, and the
-    gateway logs `email.sent_mark_failed` with the error class only.
+    gateway logs `email.sent_mark_failed` with the error class only. A write that takes
+    longer than 0.5 seconds counts as a fault, so a Redis that hangs never holds a send.
 15. **The late act reads the mark.** Before THE claim, a mark of the same subject and a
     shared person, written at or after the time the card was asked, refuses with
     `NEWER_SENT` and closes the row. A fault is a 503, and the row stays parked. After THE
@@ -22346,6 +22347,17 @@ Known gaps. Each one stays open, and the first one waits for an owner decision.
 4. A send outside Metorite, such as in Gmail itself, writes no mark.
 5. A mail that went in the 30 seconds before the card asked counts as newer. The clocks
    of the gateway and of Postgres can differ.
+6. A draft that the member scheduled BEFORE card A asked can send twice. Its mark has
+   the time of the schedule, which is older than the floor of the card. So a late press
+   of the card sends, and then the sweep sends the draft. This is the class of gap 1.
+7. Some provider sends of the gateway write no mark, because no plain card can record
+   their mail. The first is the inbox digest to the member's own address
+   (`email/digest.py`). The second is an RFC 2369 unsubscribe to a list (`senders.py`).
+   The third is the follow-up of a meeting in Notes (`notes/dispatch.py`). It has its
+   own one-send claim. The last is an iCalendar reply to an invite
+   (`tasks/invite_reply.py`). The fence `test_email_sent_mark.py` lists each one with
+   its reason. A new provider send fails the fence until it writes the mark or gets
+   a line there.
 
 ### 18.10 One email card for a new mail (2026-11-03, owner)
 

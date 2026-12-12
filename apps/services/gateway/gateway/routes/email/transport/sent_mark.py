@@ -39,6 +39,7 @@ Fence: ``tests/unit/test_late_plain_card_send.py``,
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 from collections.abc import Iterable
@@ -54,6 +55,10 @@ NAMESPACE = "email-sent-mail"
 CLAIM_NAMESPACE = "email-late-claim"
 #: The life of a late claim. It only needs to cover the race of two presses.
 CLAIM_TTL_S = 900
+#: The most that the write of a mark may take on a live send (review of
+#: a2d71d65, P2). The pools of ``tenant_redis`` set no socket timeout, so a
+#: Redis that hangs would hold each send. Past this limit the send goes on.
+NOTE_TIMEOUT_S = 0.5
 #: A send counts against a parked card when it went after the card was asked,
 #: less this margin for the clocks of the gateway and of Postgres.
 SINCE_MARGIN_S = 30
@@ -105,8 +110,9 @@ def _now() -> str:
 async def note_send(org: str, member: str, *, subject: str, to: Iterable[Any] = (),
                     cc: Iterable[Any] | None = (), bcc: Iterable[Any] | None = ()) -> bool:
     """Write the mark of one send of *member*, before its provider call. True
-    when written. It never raises: a fault logs ``email.sent_mark_failed``,
-    and the send goes on. With the flag off for *org*, it does nothing."""
+    when written. It never raises: a fault, or a write slower than
+    :data:`NOTE_TIMEOUT_S`, logs ``email.sent_mark_failed`` with the error
+    class, and the send goes on. With the flag off for *org*, it does nothing."""
     org = str(org or "")
     if not org or not str(member or "").strip() or not mark_on(org):
         return False
@@ -122,7 +128,7 @@ async def note_send(org: str, member: str, *, subject: str, to: Iterable[Any] = 
             pipe = _tenant_redis().pipeline(transaction=True)
             pipe.hset(k, mapping={p: at for p in people})
             pipe.expire(k, _ttl_s())
-            await pipe.execute()
+            await asyncio.wait_for(pipe.execute(), NOTE_TIMEOUT_S)
     except Exception as exc:  # the class only: no address reaches a log
         _log.warning("email.sent_mark_failed", error=type(exc).__name__)
         return False
