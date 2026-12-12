@@ -153,8 +153,15 @@ async def schedule_draft(
     when = _when(req.send_at)
     async with _tenant_session() as db:
         await _assert_account_owner(db, req.account_id, user.email or "anonymous", level="send")
+        # Task 6226: the address columns only while the sent-mail mark is on,
+        # so with CHAT_LATE_PLAIN_SEND_ORGS off the statement is as before.
+        from gateway.routes.email.transport import sent_mark
+
+        people = (", to_addresses, cc_addresses, bcc_addresses"
+                  if sent_mark.mark_on(str(getattr(user, "organization_id", None) or ""))
+                  else "")
         draft = (await db.execute(text(
-            "SELECT id, subject FROM email_messages WHERE id = CAST(:id AS uuid) "
+            f"SELECT id, subject{people} FROM email_messages WHERE id = CAST(:id AS uuid) "
             "AND account_id = CAST(:aid AS uuid) AND LOWER(folder) IN ('drafts', 'draft')"
         ), {"id": req.draft_id, "aid": req.account_id})).fetchone()
         if draft is None:
@@ -181,9 +188,30 @@ async def schedule_draft(
             # Two schedules of one draft at once: the unique index wins.
             raise HTTPException(
                 status_code=409, detail="This draft is already scheduled.") from None
+    # Task 6226: the sent-mail mark at the time of the schedule, because the
+    # send comes later. Off unless CHAT_LATE_PLAIN_SEND_ORGS names the org.
+    await _note_scheduled(user, owner, draft)
     out = _row(row)
     _log.info("email.send_later_scheduled", schedule_id=out.id)
     return out
+
+
+async def _note_scheduled(user: UserContext, owner: str, draft: Any) -> None:
+    """The sent-mail mark of a scheduled draft (task 6226). It never fails
+    the schedule: a column that does not read gives no mark."""
+    from gateway.routes.email.automation.drafting import _draft_addresses
+    from gateway.routes.email.transport import sent_mark
+
+    org = str(getattr(user, "organization_id", None) or "")
+    if not sent_mark.mark_on(org):
+        return
+    try:
+        people = {c: _draft_addresses(getattr(draft, f"{c}_addresses", None))
+                  for c in ("to", "cc", "bcc")}
+    except Exception as exc:  # the class only
+        _log.warning("email.sent_mark_failed", error=type(exc).__name__)
+        return
+    await sent_mark.note_send(org, owner, subject=str(draft.subject or ""), **people)
 
 
 async def _refuse_changed(db: Any, draft_id: str, expect: DraftExpect) -> None:

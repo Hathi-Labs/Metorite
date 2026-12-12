@@ -812,6 +812,33 @@ def edit_card_on(org: object = None) -> bool:
         return False
 
 
+def late_plain_send_on(org: object = None) -> bool:
+    """True when a late Approve of the PLAIN send card of a new mail sends its
+    recorded mail, for organization *org* (task 6226, §18.9.2). THE reader of
+    ``CHAT_LATE_PLAIN_SEND_ORGS``.
+
+    It reads as :func:`edit_card_on` does: a comma list of organization ids,
+    or ``*``. Empty means off, the default. *org* defaults to the bound tenant
+    of the run, and the gateway passes the session's organization, never a
+    request field (R5). A fault, or a frame with no tenant under a list of
+    ids, reads as off. Fence: ``tests/unit/test_late_plain_card_send.py``."""
+    try:
+        from acb_common import get_settings
+        from acb_common.assistant_profile import _parse_orgs
+
+        orgs = _parse_orgs(str(getattr(get_settings(), "chat_late_plain_send_orgs", "") or ""),
+                           star=True)
+        if not orgs or "*" in orgs:
+            return bool(orgs)
+        if org is None:
+            from acb_common.db import current_tenant
+
+            org = current_tenant()
+        return str(org or "").strip().lower() in orgs
+    except Exception:
+        return False
+
+
 def looks_like_send_answer(answer: Any) -> bool:
     """True when *answer* has the shape of the answer of a held send card
     (``email_app_master_plan.md`` §21): ``APPROVE {"rows": [...]}`` with 1 to
