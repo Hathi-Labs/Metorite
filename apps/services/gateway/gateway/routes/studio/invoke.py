@@ -4133,6 +4133,11 @@ async def _run_executor(request: Request, user: UserContext, pid: str, action: s
                                         preview, org=org, may_use=user.has_permission)
             if out.refusal is not None or ref is None:
                 return
+            if out.click and (ref.source, ref.op) not in click_write.EXECUTORS:
+                # STU-L1e: the manifest changed between the checks to name a delete or
+                # another verb. A click opens a create or an update of an object only.
+                out.refusal = APPROVAL_REQUIRED
+                return
             if _view_refused(package, action, raw, out):
                 # E3-2a: the view check on the manifest of THIS check and the body.
                 return

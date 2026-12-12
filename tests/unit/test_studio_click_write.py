@@ -187,3 +187,39 @@ def test_an_outage_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(tenant_redis, "get_tenant_redis", lambda **_: TenantRedis(_SlotDown()))
     assert _run(click_write.admit(ORG_A, ANA, str(uuid.uuid4()))) == click_write.Admit("busy")
+
+
+def test_the_second_check_refuses_a_click_that_now_names_a_delete(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Review P2 of 2026-12-12. The first check named ``object:visit.create``. The owner
+    published a version that names ``object:visit.delete`` before the second check. The
+    click call must get ``approval_required`` and run no write."""
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+
+    from gateway.routes.studio import invoke
+
+    ran: list[str] = []
+
+    @asynccontextmanager
+    async def _session() -> Any:
+        yield object()
+
+    async def _check(*_a: Any, **_k: Any) -> Any:
+        return object(), SimpleNamespace(source="object", op="delete")
+
+    async def _read(_request: Any) -> bytes:
+        return b"{}"
+
+    async def _write(*_a: Any, **_k: Any) -> None:
+        ran.append("write")
+
+    monkeypatch.setattr(invoke, "_tenant_session", _session)
+    monkeypatch.setattr(invoke, "_check", _check)
+    monkeypatch.setattr(invoke, "_read_body", _read)
+    monkeypatch.setattr(invoke, "_run_object_write", _write)
+    out = invoke._Outcome(action="add")
+    out.click = True
+    user = SimpleNamespace(email=ANA, organization_id=ORG_A, has_permission=lambda *_: True)
+    _run(invoke._run_executor(object(), user, "app", "add", out, True, False, "direct", None, False))
+    assert out.refusal == invoke.APPROVAL_REQUIRED
+    assert ran == []
