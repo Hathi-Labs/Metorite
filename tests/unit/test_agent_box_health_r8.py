@@ -271,6 +271,16 @@ def _limits_three_migration_path() -> Path:
     return found[0]
 
 
+def _foreman_migration_path() -> Path:
+    """The FORGE-4a migration, found by CONTENT (R1)."""
+    found = [
+        p for p in sorted(_MIGRATIONS.glob("[0-9]*_*.sql"))
+        if "ADD COLUMN IF NOT EXISTS foreman_seen_at" in p.read_text(encoding="utf-8")
+    ]
+    assert len(found) == 1, [p.name for p in found]
+    return found[0]
+
+
 def test_the_capacity_migration_adds_the_ten_columns() -> None:
     """MCAP-1: each field of ``agent_oauth.BOX_CAPACITY_KEYS`` is one nullable
     column, with no default and no backfill."""
@@ -408,6 +418,9 @@ def test_one_channel_writes_the_machine_record() -> None:
         # FLEET-8 (task 5089): the two account columns and their CHECK. It
         # reads and writes no row.
         _accounts_migration_path().relative_to(_REPO).as_posix(),
+        # FORGE-4a (task 5957): the four Foreman columns and their CHECKs. It
+        # reads and writes no row.
+        _foreman_migration_path().relative_to(_REPO).as_posix(),
         # AROH-1e (task 4420): the NULLIF move of every tenant policy names the
         # table once in its ALTER POLICY list. It reads and writes no row.
         # Found by name, so a renumber at merge does not break this line.
@@ -677,7 +690,7 @@ def test_the_sql_names_each_capacity_key() -> None:
     values = _sql_list(upsert, "VALUES (", "ON CONFLICT")
     values[-1] = values[-1].rstrip(")")
     assert len(columns) == len(values), (columns, values)
-    source = inspect.getsource(box_health.report_box_health)
+    source = inspect.getsource(box_health.store_report)
     for key in agent_oauth.BOX_CAPACITY_KEYS:
         assert key in columns, key
         param = values[columns.index(key)]

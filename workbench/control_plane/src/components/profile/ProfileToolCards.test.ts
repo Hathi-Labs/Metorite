@@ -336,7 +336,7 @@ describe("the offer to remember (PZ-32)", () => {
     'profile: {"reason":"no_offer","status":"refused","v":1}\n' +
     "For the assistant: you already offered once in this chat, so nothing is saved.";
 
-  it("a no_offer refusal draws nothing, with or without the offer argument", () => {
+  it("an old no_offer refusal with no member line draws nothing, with or without the offer argument", () => {
     expect(readProfileResult(NO_OFFER)).toMatchObject({ status: "refused", reason: "no_offer", text: "" });
     expect(drawsReceipt(remember(NO_OFFER, { offer: true }))).toBe(false);
     expect(drawsReceipt(remember(NO_OFFER))).toBe(false);
@@ -353,6 +353,24 @@ describe("the offer to remember (PZ-32)", () => {
       expect(drawsReceipt(remember(DUPLICATE, args))).toBe(true);
     }
     expect(html(remember(DUPLICATE))).toContain("Already saved");
+  });
+  // Task 6026. Mutations: hide a `no_offer` refusal with a member line, or
+  // draw it in the red tone of a failure.
+  const TOLD =
+    'profile: {"reason":"no_offer","status":"refused","v":1}\n' +
+    "This chat read text from outside, so I cannot change your profile here. You can change it in Settings.\n" +
+    "For the assistant: the offer did not show, so nothing is saved. Tell the member the line above once, in plain words.";
+  it("a no_offer refusal with a member line draws Not saved and that line, in the neutral tone", () => {
+    expect(readProfileResult(TOLD)).toMatchObject({ status: "refused", reason: "no_offer" });
+    expect(readProfileResult(TOLD).text).toBe(
+      "This chat read text from outside, so I cannot change your profile here. You can change it in Settings.",
+    );
+    expect(drawsReceipt(remember(TOLD, { offer: true }))).toBe(true);
+    const out = html(remember(TOLD, { offer: true }));
+    expect(out).toContain("Not saved");
+    expect(out).toContain("You can change it in Settings.");
+    expect(out).not.toContain("For the assistant");
+    expect(out).not.toContain("text-destructive");
   });
   it("a saved offer, a declined offer and a failed call still draw", () => {
     expect(html(remember(REMEMBER, { offer: true }))).toContain("Noted");

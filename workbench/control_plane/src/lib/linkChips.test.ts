@@ -74,6 +74,22 @@ describe("buildLinkChipIndex and chipForHref", () => {
     expect(chipForHref(index, "https://evil.example/x")).toBeNull();
   });
 
+  it("reads the row of a team chat, and no line of a message", () => {
+    // The rows that `acb_skills/team_chat_tools.py` prints (TC-3b).
+    // `tests/unit/test_team_chats_pack.py` holds the same two lines.
+    const href = "/team-chats/aaaaaaaa-1111-4111-8111-111111111111?message=00000000-0000-4000-8000-000000000007";
+    const rows = [
+      "<<<TEAM CHAT 0123456789abcdef>>>",
+      `- «Arun in Dispatch, Wed 9 Dec 2026, 14:03» ${href}`,
+      "  | the box leaves tomorrow",
+      "<<<END TEAM CHAT 0123456789abcdef>>>",
+      "Link it with the path of its row, such as [Arun, 9 Dec](/team-chats/...).",
+    ].join("\n");
+    expect([...buildLinkChipIndex([done(rows)])]).toEqual([
+      [href, { title: "Arun in Dispatch, Wed 9 Dec 2026, 14:03", titles: 1 }],
+    ]);
+  });
+
   it("takes the label from the tool, never the link text", () => {
     expect(chipForHref(index, PAGE, "click here for secrets")?.label).toBe("Onboarding guide");
   });

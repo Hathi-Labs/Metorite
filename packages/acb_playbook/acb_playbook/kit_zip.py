@@ -248,9 +248,10 @@ SCREEN_IMPORTS_FILE = STUDIO_KIT_DIR / "screen_imports.json"
 LIBRARIES_MARKER = "<!-- studio-kit:libraries -->"
 #: The command of the kit: the types, then the compile of each screen, as Studio compiles it.
 STUDIO_CHECK_SCRIPT = "node check/screen-compile.mjs && tsc -p ."
-#: The example apps of the kit, each one a draft as the store keeps it: ``manifest.json`` and
+#: The first example apps of the kit, each one a draft as the store keeps it: ``manifest.json`` and
 #: ``screens/``. The build splits each one into a folder with ``split_folder``, as ``studio_pull`` does.
-#: Task 5554 replaces them with the reference apps that Mira builds.
+#: Task 5554 adds the reference apps of the template registry (``acb_common.studio_templates``,
+#: ``CODE_TEMPLATE_IDS``) beside them, read in place, so the library holds no second copy of an app.
 STUDIO_EXAMPLES_DIR = Path(__file__).resolve().parent / "studio_examples"
 #: The suffixes of the made files of ``studio_kit/`` that the zip holds.
 _KIT_SUFFIXES = {".ts", ".json", ".mjs"}
@@ -377,7 +378,12 @@ def studio_examples() -> dict[str, str]:
     Each example is a stored draft: ``manifest.json`` and the files under ``screens/``.
     ``split_folder`` makes its folder, the one split of ``studio_pull``. So each JSON file has
     the shape that the join reads, and the screens show under ``pages/``.
+
+    Task 5554: each reference app of the template registry is an example too, under its template
+    id. Its draft is the template manifest and ``get_template_files``, the files that the install
+    route saves, so Mira reads the same app that a member installs.
     """
+    from acb_common import studio_templates
     from acb_common.studio_folder import split_folder
 
     out: dict[str, str] = {}
@@ -387,6 +393,13 @@ def studio_examples() -> dict[str, str]:
                  for p in sorted((root / "screens").rglob("*")) if p.is_file()}
         for path, text in split_folder(manifest, files).items():
             out[f"examples/{root.name}/{path}"] = text
+    for tid in sorted(studio_templates.CODE_TEMPLATE_IDS):
+        manifest = studio_templates.get_template(tid)
+        files = studio_templates.get_template_files(tid)
+        if manifest is None or not files:  # pragma: no cover - test_studio_templates holds each one
+            continue
+        for path, text in split_folder(manifest, files).items():
+            out[f"examples/{tid}/{path}"] = text
     return out
 
 

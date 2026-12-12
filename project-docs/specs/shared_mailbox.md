@@ -1,7 +1,7 @@
 # Shared mailbox — one company address that several members work from
 
 **Status: ACTIVE (2026-10-23). The owner answered §1 on 2026-10-23. SM-1 and SM-2 are
-BUILT on the branch `ws65-sm1-sm2`, not merged.** Verified against the code of `origin/main`
+MERGED (PR #1264, migration 296, dark).** Verified against the code of `origin/main`
 at `f72fafb92` on 2026-10-23.
 
 **Origin:** owner decision, 2026-10-23: "Spec a shared mailbox". The example is

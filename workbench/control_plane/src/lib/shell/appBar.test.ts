@@ -130,6 +130,8 @@ const APP_BAR_HOME: Record<string, string> = {
   // Live since 2026-10-18 (WS-61 KB-12). It was in `PREVIEW_BAR_HOME` before.
   // The layout draws the bar over every Knowledge route.
   "/knowledge": "app/knowledge/layout.tsx",
+  // Live since 2026-12-11 (TC-L1, task 6161). It was a `preview` pane from TC-4.
+  "/team-chats": "app/team-chats/components/TeamChats.tsx",
   // Live since 2026-11-05 (D179, STU-BETA). It was in `PREVIEW_BAR_HOME` before.
   "/studio": "app/studio/page.tsx",
 };

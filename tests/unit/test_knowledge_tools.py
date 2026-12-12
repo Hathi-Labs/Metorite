@@ -315,9 +315,9 @@ class TestTheAnswer:
         assert len(out) <= kt.MAX_CHARS
 
     def test_the_cap_cuts_and_says_so(self):
-        long_body = "word " * 10_000
+        long_body = "word " * 30_000
         out = kt.format_page(_page(body_md=long_body))
-        assert len(out) <= kt.MAX_CHARS == 16_000
+        assert len(out) <= kt.MAX_CHARS == 48_000
         assert out.endswith("to read the rest.]")
         assert kt.PAGE_HEADER in out
 

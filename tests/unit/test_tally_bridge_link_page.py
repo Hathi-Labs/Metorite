@@ -180,7 +180,7 @@ def test_link_mode_is_off_with_no_link_url():
 def test_a_second_pairing_is_refused_while_one_runs_or_the_machine_is_linked():
     linked = MemoryLinkStore(LinkState(CREDENTIAL, "conn-1", "Acme Traders", confirmed=True))
     _, error = asyncio.run(_controller(FakeLink(), linked).pair("example.com"))
-    assert error and "Unlink first" in error
+    assert error and "Disconnect it first" in error
 
     link = FakeLink(pending=10_000)
     ctl = _controller(link)
@@ -191,7 +191,7 @@ def test_a_second_pairing_is_refused_while_one_runs_or_the_machine_is_linked():
         await ctl.unlink()
         return error
 
-    assert "runs already" in asyncio.run(go())
+    assert "starting already" in asyncio.run(go())
 
 
 def test_a_pairing_that_fails_shows_its_error():
@@ -533,7 +533,7 @@ def test_two_pair_requests_at_once_start_one_pairing():
 
     a, b = asyncio.run(go())
     errors = [r[1] for r in (a, b)]
-    assert errors.count(None) == 1 and any(e and "runs already" in e for e in errors)
+    assert errors.count(None) == 1 and any(e and "starting already" in e for e in errors)
     assert len(link.starts) == 1
 
 

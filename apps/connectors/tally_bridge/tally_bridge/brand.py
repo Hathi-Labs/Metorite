@@ -75,3 +75,13 @@ def connector_name() -> str:
     ``BRAND`` setting can change it while the program runs. The macOS data
     folder uses the build brand only (``macos.folder_name``)."""
     return f"{product_name()} Connector"
+
+
+def build_connector_name(brand: str | None = None) -> str:
+    """The name that the Windows machine shows (CONN-9b): "Metorite Connector"
+    or "Aroh Connector". It takes the BUILD brand only, never the ``BRAND``
+    setting, so the service, the firewall rule and the task keep one name for
+    the whole life of an install. A test passes *brand*."""
+    raw = (brand if brand is not None else _build_default()).strip().lower()
+    key = raw if raw in PRODUCT_NAMES else DEFAULT_BRAND
+    return f"{PRODUCT_NAMES[key]} Connector"

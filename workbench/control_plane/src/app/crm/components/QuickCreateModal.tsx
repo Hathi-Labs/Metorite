@@ -31,6 +31,7 @@
 import Button from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import Modal from "@/components/ui/Modal";
+import SelectButton from "@/components/ui/SelectButton";
 import { firstField } from "../lib/focus";
 import { useId, useRef, useState, type RefObject } from "react";
 import type { FieldGroup } from "../lib/fields";
@@ -44,7 +45,8 @@ import {
   placeRefusal,
 } from "../lib/recordForm";
 import type { CrmRefusal } from "../lib/store";
-import type { EntitySlug } from "../lib/types";
+import { DEFAULT_LEAD_LIST, leadPipelineOptions } from "../lib/pipelines";
+import type { DealPipeline, EntitySlug } from "../lib/types";
 import { useFieldLayout, useSourceLabels } from "../lib/useCrmMode";
 import FieldInput from "./FieldInput";
 import RecordPicker from "./RecordPicker";
@@ -107,6 +109,10 @@ type CreateProps = {
   saving: boolean;
   /** The refusal of the last save (CRM-C4b, the 422 rule), from the store. */
   refusal?: CrmRefusal | null;
+  /** CRM-M4b: the lead pipelines that a new lead may join. None: no picker. */
+  leadPipelines?: DealPipeline[] | null;
+  /** The lead pipeline on screen, which the picker starts on. */
+  leadPipelineId?: string | null;
   onClose: () => void;
   onCreate: (body: Record<string, unknown>) => void | Promise<void>;
 };
@@ -140,6 +146,8 @@ export function QuickCreateForm({
   entity,
   saving,
   refusal = null,
+  leadPipelines = null,
+  leadPipelineId = null,
   onClose,
   onCreate,
   bodyRef,
@@ -159,6 +167,9 @@ export function QuickCreateForm({
   const takesContact = !locked && entity === "deals";
   const [company, setCompany] = useState<Pick | null>(null);
   const [contact, setContact] = useState<Pick | null>(null);
+
+  const pipes = entity === "leads" && !locked && leadPipelines?.length ? leadPipelines : null;
+  const [pipe, setPipe] = useState(leadPipelineId ?? DEFAULT_LEAD_LIST);
 
   const [values, setValues] = useState<Record<string, string>>({});
   /** The custom values that the member changed. The rest show their default. */
@@ -203,6 +214,7 @@ export function QuickCreateForm({
         field.kind === "number" ? Number.parseFloat(value) : value;
     }
     Object.assign(body, linkFields(entity, takesCompany ? company : null, takesContact ? contact : null));
+    if (pipes?.some((p) => p.id === pipe)) body.pipeline_id = pipe;
     const { custom, errors } = createSubmission(customDefs, edited, locked);
     setChecked(errors);
     if (Object.keys(errors).length > 0) return;
@@ -219,6 +231,18 @@ export function QuickCreateForm({
           <p role="alert" className="text-[11px] text-destructive">
             {placed.top}
           </p>
+        )}
+        {pipes && (
+          <PickerRow label="Lead pipeline">
+            <SelectButton
+              label="Lead pipeline"
+              value={pipe}
+              options={leadPipelineOptions(pipes).filter((o) => o.value)}
+              onChange={setPipe}
+              disabled={saving}
+              widthClass="w-full"
+            />
+          </PickerRow>
         )}
         {form.fields.map((field) => {
           const error = serverError(field.key);

@@ -30,6 +30,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from acb_common.linear_text import sub_closed
+
 #: ⚠️ **Decoded text only** (fix round 5, item 1). :func:`redact` works on a
 #: DECODED string: a chat message, a title, or one string that
 #: :func:`redact_tree` meets inside a parsed object. It must never get the
@@ -60,7 +62,12 @@ def redact(text: str) -> str:
     def _one(m: re.Match[str]) -> str:
         return REPLACEMENT.format(service=m.group(1) or "?", key=m.group(2) or "?")
 
-    return OPEN_MARKER_RE.sub(_one, MARKER_RE.sub(_one, text))
+    # One line at a time, because a marker never leaves its line. The text can
+    # hold the mail of a stranger, and 24 KB of markers with no end took 9 s
+    # (task 6069).
+    closed = "\n".join(sub_closed(MARKER_RE, _one, line, ">>>")
+                       for line in text.split("\n"))
+    return OPEN_MARKER_RE.sub(_one, closed)
 
 
 def redact_tree(value: Any) -> Any:

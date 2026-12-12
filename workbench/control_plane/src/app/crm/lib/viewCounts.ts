@@ -29,7 +29,7 @@ import type { FieldDef } from "./fields";
 import { pruneFilters } from "./filterBar";
 import { hasPipeline, listQuery, type ListQuery } from "./filters";
 import { moduleListQuery } from "./modules";
-import { resolvePipeline } from "./pipelines";
+import { resolveLeadPipeline, resolvePipeline } from "./pipelines";
 import {
   applyView,
   captureFilters,
@@ -64,6 +64,9 @@ export type CountContext = {
   /** The deal pipelines, or null when the gateway served none. */
   pipelines: readonly DealPipeline[] | null;
   pipelinesLoading: boolean;
+  /** CRM-M4b: the lead pipelines, and whether their read runs. */
+  leadPipelines?: readonly DealPipeline[] | null;
+  leadPipelinesLoading?: boolean;
   /** The pipeline this browser chose last. */
   remembered: string | null;
 };
@@ -124,6 +127,12 @@ function requestOf(
     if (ctx.pipelinesLoading) return null;
     if (storedPipeline && !ctx.pipelines?.some((p) => p.id === storedPipeline)) return null;
     pipelineId = resolvePipeline(ctx.pipelines, screen.pipelineId, ctx.remembered);
+  }
+  // CRM-M4b: the chip counts the list that the picker shows.
+  if (entity === "leads" && screen.pipelineId) {
+    if (ctx.leadPipelinesLoading) return null;
+    pipelineId = resolveLeadPipeline(ctx.leadPipelines, screen.pipelineId);
+    if (storedPipeline && !pipelineId) return null;
   }
   return {
     kind: "list",

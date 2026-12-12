@@ -38,6 +38,7 @@ import {
   hubNote,
   hubState,
   modeLabel,
+  removesRecords,
   type HubAction,
   type HubState,
   type RecordCounts,
@@ -126,7 +127,9 @@ export function SetupHubView({
           {plan.main.map((action) => (
             <Button
               key={action.id}
-              variant="primary"
+              // An action with a dialog empties the CRM, so it wears the
+              // danger style (CRM clean-up 1c, `removesRecords`).
+              variant={removesRecords(action) ? "destructive" : "primary"}
               size="sm"
               loading={
                 (action.id === "sync-now" && (busy.syncing || running)) ||
@@ -172,7 +175,7 @@ export function SetupHubView({
             <li key={action.id} className="flex flex-wrap items-center gap-3 px-4 py-2">
               <p className="min-w-0 flex-1 basis-60 text-[11px] text-muted-foreground">{action.explain}</p>
               <Button
-                variant="secondary"
+                variant={removesRecords(action) ? "destructive" : "secondary"}
                 size="sm"
                 disabled={busy.syncing || busy.connecting}
                 onClick={() => onAction(action)}

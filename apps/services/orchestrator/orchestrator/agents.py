@@ -797,10 +797,6 @@ async def search_timeline(entity_name: str, query: str) -> str:
     Args:
         entity_name: Name of the entity to search (deal name, person, project, company).
         query:       What aspect of the entity's timeline to focus on.
-
-    Returns:
-        Formatted string with timestamped facts, or empty string if Graphiti
-        is not enabled or no facts found.
     """
     # WS-63 PZ-6a fix round 2: the answer holds text of other people, so
     # the run's profile writes close for the rest of the run.
@@ -832,6 +828,7 @@ async def show_in_app(path: str, why: str) -> dict:
             /crm: Deals, contacts and accounts.
             /people: The company directory. /people/me: your own profile.
             /knowledge: The company wiki and its search.
+            /team-chats: Group chats of your team, and what they say.
             /artifacts: Files and documents the assistant made.
             /chat: Ask the assistant, or have it do the work.
             /studio: Build apps, workflows and skills for your company.

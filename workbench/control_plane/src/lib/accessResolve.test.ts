@@ -14,7 +14,7 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { NO_ACCESS, fetchAccess, resolveAccess } from "./access";
+import { NO_ACCESS, checkAccessAgain, fetchAccess, resolveAccess } from "./access";
 
 type FetchArgs = Parameters<typeof fetch>;
 
@@ -112,6 +112,26 @@ describe("resolveAccess reports WHETHER the answer is authoritative", () => {
       throw new Error("synchronous explosion");
     });
     await expect(resolveAccess()).resolves.toBeTruthy();
+  });
+});
+
+// Task 6025: the "Check again" of the no-company screen. `resolveAccess` never
+// throws, so an outage read as "still no access".
+describe("checkAccessAgain tells an outage from an answer", () => {
+  it("throws on a 503 and on a lost connection, and does not refresh", async () => {
+    const refresh = vi.fn(async () => {});
+    stubFetch(() => jsonResponse({ detail: "unavailable" }, 503));
+    await expect(checkAccessAgain(refresh)).rejects.toThrow("unavailable");
+    stubFetch(() => Promise.reject(new TypeError("Failed to fetch")));
+    await expect(checkAccessAgain(refresh)).rejects.toThrow("unavailable");
+    expect(refresh).not.toHaveBeenCalled();
+  });
+
+  it("refreshes on an answer", async () => {
+    const refresh = vi.fn(async () => {});
+    stubFetch(() => jsonResponse({ ...payload, no_membership: true }));
+    await checkAccessAgain(refresh);
+    expect(refresh).toHaveBeenCalledTimes(1);
   });
 });
 

@@ -61,3 +61,15 @@ def test_malformed_input_names_the_expected_shape(bad: str) -> None:
 def test_question_validation_is_kept() -> None:
     assert "has no question text" in _run(json.dumps([{"header": "x"}]))
     assert "is not an object" in _run(json.dumps(["text"]))
+
+
+def test_a_string_one_bracket_short_names_the_next_step() -> None:
+    """Task 6156. Production, 4 times from 2026-12-03 to 12-10: the documented
+    object as a JSON string, with its last ``}`` left out. The tool never
+    guesses the bracket. Its one-line refusal names the shape and the next
+    step. Mutation: drop the bracket line from the refusal → red."""
+    short = json.dumps({"questions": [Q]})[:-1]
+    result = _run(short)
+    assert result.startswith("Error: questions is not valid JSON of the expected shape.")
+    assert "Check that each { and [ has its closing } and ]." in result
+    assert '{"questions":[' in result and "\n" not in result

@@ -46,7 +46,10 @@ Decision policy (see specs/permissions_sandbox_b6.md for the table):
   * a READ of a granted MCP server or API      → APPROVE with ``mcp_read_granted``
     connection, after an untrusted answer, in    (no card). PERM-1, task 5527,
     a member's run                               dark behind ``PERM_READ_GRANT_ORGS``
-                                                 (:func:`_granted_read`)
+                                                 (:func:`_granted_read`). Task 6229:
+                                                 a call of a generic tool counts as a
+                                                 read when the server says so for THIS
+                                                 operation (fact ``mcp_op_class``)
   * a platform READ (its annotation says read  → APPROVE with ``tool_read_granted``
     only), after an untrusted answer, in a       (no card). PERM-1b, the same flag
     member's run                                 (:func:`_granted_platform_read`)
@@ -204,6 +207,9 @@ MCP_READ_ONLY_KEY = "mcp_read_only_key"
 #: :data:`UNTRUSTED_ANSWER_CONFIRM`, and the tool runs with no card
 #: (:func:`_granted_read`).
 MCP_READ_GRANTED = "mcp_read_granted"
+#: Task 6229: the one value of the fact ``mcp_op_class`` that counts. The gate
+#: sets it when the server described the operation of a generic tool as a read.
+MCP_OP_CLASS_READ = "read"
 #: The codes of an MCP or API call that runs with no card. The gate of
 #: ``orchestrator._maf_mcp`` reads this ONE set.
 MCP_NO_CARD_CODES = frozenset({MCP_READ_ONLY, MCP_READ_ONLY_KEY, MCP_MEMBER_RUN,
@@ -301,9 +307,13 @@ def _granted_read(request: Any, url: Any) -> bool:
       the API connection and the op of the call are in the run's grant;
     * no ``mcp_always_confirm``: "always confirm" revokes the grant, so it
       still asks the card;
-    * a READ: the admin's read-only key, or hints that say read-only and not
-      destructive (:func:`mcp_needs_confirmation`). A write, a send and a tool
-      with no hints still ask :data:`UNTRUSTED_ANSWER_CONFIRM`.
+    * a READ: the admin's read-only key, hints that say read-only and not
+      destructive (:func:`mcp_needs_confirmation`), or the fact
+      ``mcp_op_class`` (task 6229). The gate sets it to the exact string
+      ``"read"`` when the same server described THIS operation of a generic
+      tool as a read (``orchestrator.mcp_op_class``). Any other value counts
+      as no class. A write, a send and a tool with no hints still ask
+      :data:`UNTRUSTED_ANSWER_CONFIRM`.
 
     The hints are the server's own claim, and a hostile server can lie. That
     is the accepted risk of PERM-1, and "always confirm" stays the switch that
@@ -318,6 +328,8 @@ def _granted_read(request: Any, url: Any) -> bool:
     if _field(request, "mcp_always_confirm"):
         return False
     if _field(request, "mcp_read_only_key") is True:
+        return True
+    if _field(request, "mcp_op_class") == MCP_OP_CLASS_READ:
         return True
     return not mcp_needs_confirmation(_field(request, "mcp_annotations"))
 
@@ -1076,14 +1088,14 @@ def _egress_withheld_result() -> Any:
     """The SDK refusal for an H-236 request. No person can approve it."""
     from copilot.generated.rpc import PermissionDecisionReject
 
-    from acb_skills.egress import hold_is_for_mail, mark_is_program
+    from acb_skills.egress import hold_is_for_mail, in_words_of_mark, mark_is_program
 
     if not hold_is_for_mail():
         reason = EGRESS_WITHHELD_REASON
     else:
-        # LNK-OPEN-m2: the source of the mark picks the words only.
+        # LNK-OPEN-m2 and TC-3a: the source of the mark picks the words only.
         reason = (EGRESS_WITHHELD_PROGRAM_REASON if mark_is_program()
-                  else EGRESS_WITHHELD_MAIL_REASON)
+                  else in_words_of_mark(EGRESS_WITHHELD_MAIL_REASON))
     return PermissionDecisionReject(
         feedback=(
             branded("Blocked by Metorite: ") + reason + ". Read and "

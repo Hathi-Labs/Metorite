@@ -28,7 +28,7 @@ from typing import Any
 
 from acb_auth import UserContext, get_current_user
 from fastapi import Depends, HTTPException
-from gateway.routes.notes.core import _get_db, _log, _tenant_session, router
+from gateway.routes.notes.core import _log, _tenant_session, router
 from gateway.routes.notes.templates import TEMPLATES
 from pydantic import BaseModel
 from sqlalchemy import text
@@ -171,7 +171,15 @@ def _row_to_settings(row) -> NotesSettings:
     )
 
 
-_SETTINGS_SQL = "SELECT * FROM copilot_config WHERE owner_email = :e"
+#: The settings row of one member in the bound org (task 3886). FORCE RLS
+#: already hides the row of another org. The org predicate is defence in
+#: depth, for a role that bypasses RLS, because each org can now hold its own
+#: row for one address. An unbound session gives NULL, so it reads no row.
+_SETTINGS_SQL = (
+    "SELECT * FROM copilot_config WHERE owner_email = :e "
+    "AND organization_id = "
+    "CAST(NULLIF(current_setting('app.tenant_id', true), '') AS uuid)"
+)
 _MEETING_CFG_SQL = (
     "SELECT owner_email, template_key FROM meeting WHERE id = CAST(:id AS UUID)"
 )
@@ -184,25 +192,17 @@ _LIVE_STARTER_SQL = (
 )
 
 
-async def load(owner_email: str, db: Any = None) -> NotesSettings:
+async def load(owner_email: str, db: Any) -> NotesSettings:
     """Settings for a user — defaults when they've never saved any. Never
     raises: a settings read must not be able to break a meeting.
 
-    A request passes its tenant-bound session ``db`` (task 3966). With no
-    ``db`` it reads as before."""
+    ``db`` is the tenant-bound session of the caller (task 3966). Task 3886
+    removed the unbound read: under FORCE RLS it saw no row and gave the
+    defaults, and each org now holds its own row for one address."""
     if not owner_email:
         return NotesSettings()
     try:
-        if db is not None:
-            row = (await db.execute(text(_SETTINGS_SQL), {"e": owner_email})).fetchone()
-            return _row_to_settings(row) if row is not None else NotesSettings()
-        # H4: shared helper also consumed by background paths (`auto_dispatch`
-        # from the summary pipeline task, `load_for_meeting` below) — no
-        # ambient tenant there; derive it from the owner's app_user/meeting row.
-        async with await _get_db() as db:
-            row = (
-                await db.execute(text(_SETTINGS_SQL), {"e": owner_email})
-            ).fetchone()
+        row = (await db.execute(text(_SETTINGS_SQL), {"e": owner_email})).fetchone()
         return _row_to_settings(row) if row is not None else NotesSettings()
     except Exception as exc:
         _log.warning("notes.settings_load_failed", error=str(exc)[:200])
@@ -226,25 +226,16 @@ async def load_strict(owner_email: str, db: Any) -> NotesSettings:
 
 
 async def load_for_meeting(
-    meeting_id: str, db: Any = None
+    meeting_id: str, db: Any
 ) -> tuple[NotesSettings, str | None]:
     """Settings of whoever owns this meeting, plus its template key.
 
-    A request passes its tenant-bound session ``db`` (task 3966). With no
-    ``db`` it reads as before."""
+    ``db`` is the tenant-bound session of the caller (task 3966). Task 3886
+    removed the unbound read, because FORCE RLS hid the meeting from it."""
     try:
-        if db is not None:
-            row = (
-                await db.execute(text(_MEETING_CFG_SQL), {"id": meeting_id})
-            ).fetchone()
-        else:
-            # H4: the unbound session, for a caller with no session. Since
-            # slice C of task 4778 the copilot task reads its bound session,
-            # and since task 5060 it reads ``load_for_meeting_strict``.
-            async with await _get_db() as unbound:
-                row = (
-                    await unbound.execute(text(_MEETING_CFG_SQL), {"id": meeting_id})
-                ).fetchone()
+        row = (
+            await db.execute(text(_MEETING_CFG_SQL), {"id": meeting_id})
+        ).fetchone()
         if row is None:
             return NotesSettings(), None
         return await load(row.owner_email or "", db), row.template_key

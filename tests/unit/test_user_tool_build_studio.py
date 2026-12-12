@@ -366,9 +366,38 @@ async def test_another_member_in_the_binding_is_refused_before_the_card(
     w = studio
     monkeypatch.setattr(w.ute, "_binding_member", lambda: OTHER_MEMBER)
     told = await _studio_call(w)
-    assert told == w.ute.STUDIO_NOT_STARTED.format(module=MODULE, why=w.ute.MEMBER_MISMATCH)
+    # Task 6028: a member mismatch comes back each time, so no retry.
+    assert told == w.ute.STUDIO_NOT_STARTED_FINAL.format(
+        module=MODULE, why=w.ute.MEMBER_MISMATCH)
+    assert "Do not call build_tool again" in told
     assert w.cards == [] and w.draft_reads == []
     _nothing_started(w)
+
+
+@pytest.mark.parametrize(("name", "retry"), [
+    ("SandboxBusy", True), ("SandboxUnavailable", True),
+    ("SandboxRefused", False), ("ValueError", False),
+])
+async def test_t6028_a_studio_start_retries_only_a_busy_or_unsettled_box(
+        studio: Any, monkeypatch: pytest.MonkeyPatch, name: str, retry: bool) -> None:
+    """Task 6028 (review P2). A busy box and a container that did not
+    settle answer "try once more". A refusal and a bad value come back each
+    time, so they answer "do not call build_tool again". Mutation: answer
+    the retry text for each class -> red."""
+    from orchestrator import sandbox_broker as sb
+
+    w = studio
+    error = ValueError if name == "ValueError" else getattr(sb, name)
+
+    async def refuse() -> Any:
+        raise error("no start")
+
+    monkeypatch.setattr(w.broker, "acquire_tool", refuse)
+    told = await _studio_call(w)
+    want = w.ute.STUDIO_NOT_STARTED if retry else w.ute.STUDIO_NOT_STARTED_FINAL
+    assert told == want.format(module=MODULE, why=name), told
+    assert ("Try build_tool once more" in told) is retry
+    assert ("Do not call build_tool again" in told) is not retry
 
 
 # ── J7: the code right ─────────────────────────────────────────────────────
@@ -410,7 +439,9 @@ async def test_a_bad_studio_call_is_refused_before_any_read(studio: Any, case: s
         "bad_module": {"module": "Count"},
         "slash_module": {"module": "a/b"},
         "bad_based_on": {"based_on": "abc"},
-        "no_scopes": {"read_scopes": []},
+        # Task 6028: [] is a module that reads no data. A value that is not
+        # a list still refuses.
+        "no_scopes": {"read_scopes": "crm:read"},
         "no_brief": {"brief": " "},
     }[case]
     told = await _studio_call(w, **over)
@@ -466,7 +497,7 @@ async def test_each_merge_answer_maps_to_one_text(studio: Any, case: str) -> Non
     w.merge_none = case == "gone"
     told = await _studio_call(w)
     want = {
-        "tool_version": store.TOOL_MODULE_REFUSED_TEXT,
+        "tool_version": f"{store.TOOL_MODULE_REFUSED_TEXT} {ute.STUDIO_TOOL_PACKAGE_NEXT}",
         "code_off": ute.STUDIO_WRITE_CODE.format(why=ERROR_CODES["code_off"]),
         "code_paused": ute.STUDIO_WRITE_CODE.format(why=ERROR_CODES["code_paused"]),
         "too_large": ute.STUDIO_CAP,
@@ -517,7 +548,9 @@ async def test_a_stored_tool_package_is_refused_before_the_card(studio: Any) -> 
     w = studio
     w.live_tool[(ENGINE_ORG, ENGINE_MEMBER, PKG)] = _files()
     told = await _studio_call(w)
-    assert told == store.TOOL_MODULE_REFUSED_TEXT
+    from acb_skills import user_tool_build as ute
+
+    assert told == f"{store.TOOL_MODULE_REFUSED_TEXT} {ute.STUDIO_TOOL_PACKAGE_NEXT}"
     assert w.cards == [] and w.live_reads == [(ENGINE_ORG, ENGINE_MEMBER, PKG)]
     _nothing_started(w)
 

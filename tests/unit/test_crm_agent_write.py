@@ -62,9 +62,15 @@ from tests.unit._crm_agent_fakes import (
     load_agent_module,
     writes,
 )
+from tests.unit._crm_form_fakes import DRAFT_FORM_ID as _DRAFT_FORM_ID
 from tests.unit._crm_form_fakes import FORM_ID as _FORM_ID
 from tests.unit._crm_form_fakes import NOT_MINE as NOT_FORM
 from tests.unit._crm_form_fakes import form_answer
+from tests.unit._crm_price_fakes import LATER_ID as _LATER_PRICE
+from tests.unit._crm_price_fakes import NOT_MINE as NOT_PRICE
+from tests.unit._crm_price_fakes import price_answer
+from tests.unit._crm_module_fakes import NOT_MINE as NOT_MODULE
+from tests.unit._crm_module_fakes import module_answer
 from tests.unit._crm_record_fakes import NOT_MINE as NOT_RECORD
 from tests.unit._crm_record_fakes import record_answer
 from tests.unit._crm_rules_views_fakes import NOT_MINE, rules_views_answer, said
@@ -213,6 +219,14 @@ def _setup(call: dict) -> Any:
     form = form_answer(call)
     if form is not NOT_FORM:
         return form
+    # CRX-1b (task 2734): the routes of the modules that a company makes.
+    module = module_answer(call)
+    if module is not NOT_MODULE:
+        return module
+    # CRX 10f-1 (task 6199): the products and their prices.
+    price = price_answer(call)
+    if price is not NOT_PRICE:
+        return price
     if path.startswith(("/crm/statuses/", "/crm/lost-reasons")) and method in ("POST", "PATCH"):
         # CRM-M2e (task 3951): the set-up writes answer the row they wrote.
         made = path.rsplit("/", 1)[-1] if method == "PATCH" else str(uuid4())
@@ -574,7 +588,10 @@ _CARD_MUST_NAME["crm_rename_records"] = "«Projects»"               # the new n
 
 
 # CRM-M10 S10b (task 5352): the seven writes of the web forms. Each reads the
-# mode and the form first.
+# mode and the form first. WF-6a (task 5905): a write of a DRAFT form shows no
+# card in a clear chat with a member. These tests bind no run, so the gate
+# fails closed and each one shows its card. The free half is in
+# ``test_crm_form_write_tools.py``.
 _FORM_WRITES = ["crm_create_form", "crm_update_form", "crm_pause_form", "crm_publish_form",
                 "crm_close_form", "crm_new_form_link", "crm_delete_form"]
 _WRITE_TOOLS += _FORM_WRITES
@@ -1580,6 +1597,71 @@ async def test_a_bad_kind_or_feed_is_refused_before_any_card(monkeypatch, kwargs
     assert all(c["path"] != "/crm/pipelines/preview" for c in calls)
 
 
+def _feed_responder(feeds: str | None = None) -> Any:
+    base = _lead_responder()
+
+    def respond(call: dict) -> Any:
+        if call["method"] == "PATCH":
+            return {"id": _WEB_ID, "name": "Web", "kind": "lead"}
+        found = base(call)
+        if call["path"] == "/crm/pipelines" and (call["params"] or {}).get("kind") == "lead":
+            found[0]["feeds_pipeline_id"] = feeds
+        return found
+    return respond
+
+
+async def test_change_feed_patches_the_lead_pipeline_on_one_card(monkeypatch) -> None:
+    """CRM-M4b: the chat sets and clears what a lead pipeline feeds."""
+    cards = approve(monkeypatch)
+    calls = _gateway(monkeypatch, _feed_responder())
+    out = await _M.crm_create_pipeline("web", feeds="sales PIPELINE", change_feed=True)
+    (write,) = writes(calls)
+    assert (write["method"], write["path"]) == ("PATCH", f"/crm/pipelines/{_WEB_ID}")
+    assert write["json"] == {"feeds_pipeline_id": _PIPELINE_ID}
+    assert ("feeds deals into: Sales pipeline (before: the default deal pipeline "
+            "(now Sales pipeline))") in cards[0]["context"]
+    assert "Web feeds Sales pipeline now" in out
+    calls = _gateway(monkeypatch, _feed_responder(_PIPELINE_ID))
+    await _M.crm_create_pipeline("web", feeds="default", change_feed=True)
+    assert writes(calls)[0]["json"] == {"feeds_pipeline_id": None}
+
+
+@pytest.mark.parametrize(("name", "feeds", "words"), [
+    ("Events", "Sales pipeline", "no lead pipeline called 'Events'"),
+    ("Web", "Nowhere", "no deal pipeline called 'Nowhere'"),
+    ("Web", None, "Which deal pipeline"),
+    ("Web", "default", "already"),
+])
+async def test_a_bad_feed_change_writes_nothing(monkeypatch, name, feeds, words) -> None:
+    cards = approve(monkeypatch)
+    calls = _gateway(monkeypatch, _feed_responder())
+    out = await _M.crm_create_pipeline(name, feeds=feeds, change_feed=True)
+    assert words in out, out
+    assert cards == [] and writes(calls) == []
+
+
+async def test_a_declined_feed_change_writes_nothing(monkeypatch) -> None:
+    deny(monkeypatch)
+    calls = _gateway(monkeypatch, _feed_responder())
+    await _M.crm_create_pipeline("Web", feeds="Sales pipeline", change_feed=True)
+    assert writes(calls) == []
+
+
+async def test_the_convert_card_names_the_fed_pipeline(monkeypatch) -> None:
+    """CRM-M4b: a lead of a lead pipeline says where its deal opens."""
+    cards = approve(monkeypatch)
+    base = _feed_responder(_PIPELINE_ID)
+
+    def respond(call: dict) -> Any:
+        found = base(call)
+        if call["method"] == "GET" and call["path"].startswith("/crm/leads/"):
+            return {**found, "pipeline_id": _WEB_ID, "converted_deal_id": None}
+        return found
+    _gateway(monkeypatch, respond)
+    await _CALLS["convert_lead"]()
+    assert "pipeline: Sales pipeline" in cards[0]["context"]
+
+
 def test_the_tool_docstring_says_when_to_send_a_lead_kind() -> None:
     """The model picks the kind from the docstring, so it names the cue."""
     doc = _M.crm_create_pipeline.__doc__ or ""
@@ -1814,3 +1896,32 @@ async def test_a_card_that_times_out_sends_nothing(tool: str, monkeypatch) -> No
     finally:
         executor._active_run_queue.reset(token)
     assert out.startswith("Timed out:") and writes(calls) == []
+
+
+# CRX-1b (task 2734): a new module and a record of one. Each reads the mode first.
+_WRITE_TOOLS += ["crm_create_module", "crm_add_module_record"]
+_CALLS["crm_create_module"] = lambda: _M.crm_create_module(
+    "Event sign-ups", fields=[{"label": "Company size", "type": "number"}])
+_CALLS["crm_add_module_record"] = lambda: _M.crm_add_module_record("Event sign-ups", "Asha")
+_CARD_MUST_NAME["crm_create_module"] = "Stages and fields cannot be taken away later."
+_CARD_MUST_NAME["crm_add_module_record"] = "«Asha»"
+
+# WF-2d (task 5897): a module from the questions of a form.
+_WRITE_TOOLS += ["crm_module_from_form"]
+_CALLS["crm_module_from_form"] = lambda: _M.crm_module_from_form(_FORM_ID)
+_CARD_MUST_NAME["crm_module_from_form"] = "cannot be taken away later."
+
+# WF-3c (task 6092): the changes of a live form.
+_WRITE_TOOLS += ["crm_publish_form_changes", "crm_restore_form"]
+_CALLS["crm_publish_form_changes"] = lambda: _M.crm_publish_form_changes(_DRAFT_FORM_ID)
+_CALLS["crm_restore_form"] = lambda: _M.crm_restore_form(_DRAFT_FORM_ID)
+_CARD_MUST_NAME["crm_publish_form_changes"] = "«Demo request» → «Demo today»"
+_CARD_MUST_NAME["crm_restore_form"] = "Visitors see nothing new until a CRM admin publishes them."
+
+# CRX 10f-1 (task 6199): a price of a catalog product. Each reads the product and
+# its prices first, so the card names the product and the price of today.
+_WRITE_TOOLS += ["crm_add_price", "crm_change_price"]
+_CALLS["crm_add_price"] = lambda: _M.crm_add_price("PRN-1", "1400", valid_from="2027-05-01")
+_CALLS["crm_change_price"] = lambda: _M.crm_change_price("PRN-1", _LATER_PRICE, amount="1350")
+_CARD_MUST_NAME["crm_add_price"] = "«PRN-1» · «3D printer»"
+_CARD_MUST_NAME["crm_change_price"] = "«1300.00» → «1350»"

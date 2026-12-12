@@ -304,6 +304,25 @@ def _close_profile_writes() -> None:
         pass
 
 
+#: Task 6098: the answer of ``remember`` in a run that is not the member's
+#: own chat, such as a project task run, a workflow or a room.
+NOT_OWN_CHAT = ("A member's own memory is read only in that member's own chat, "
+                "and this run is not one. Nothing was read.")
+
+
+def _own_chat() -> bool:
+    """True when the run is the member's own chat (``home_tools._solo_run``,
+    the one answer of ``executor.run_is_solo``). A run that cannot say reads
+    False, and a delegated run reads its parent's answer. Task 6098. Fence:
+    ``tests/unit/test_task_run_memory_r8.py``."""
+    try:
+        from acb_skills.home_tools import _solo_run
+
+        return _solo_run()
+    except Exception:
+        return False
+
+
 async def remember(query: str) -> str:
     """Search episodic memory for facts about the current user related to *query*.
 
@@ -314,14 +333,6 @@ async def remember(query: str) -> str:
     Args:
         query: What to search for in natural language.
                E.g. "reporting preferences", "pricing discussions", "contact history"
-
-    Returns:
-        Formatted facts like "- Vijay prefers weekly Monday reports", or
-        "(no relevant memories found)" if nothing matches or Mem0 is disabled.
-
-    Examples:
-        facts = await remember("Vijay's preferred communication channel")
-        facts = await remember("ABC Corp deal status and contacts")
     """
     _close_profile_writes()
     try:
@@ -331,6 +342,11 @@ async def remember(query: str) -> str:
         if not user_id:
             _log.debug("memory_tools.remember_no_user_id")
             return "(memory system unavailable — no user context)"
+        # Task 6098: one member's own memory is read only in that member's
+        # own chat. A room id (``room:<thread>``) is not a member, so a room
+        # still reads its own compartment.
+        if run_member_address(user_id) is not None and not _own_chat():
+            return NOT_OWN_CHAT
 
         result = await get_memory_context(user_id, query)
         return result if result else "(no relevant memories found)"
@@ -352,12 +368,6 @@ async def recall_timeline(entity_name: str, query: str) -> str:
         entity_name: Name of the entity (person, company, deal, project).
         query:       What aspect of the timeline to focus on.
                      E.g. "deal stage changes", "meeting history", "follow-ups"
-
-    Returns:
-        Timestamped facts like:
-        "2026-05-12: Deal Acme-ABC moved to Awaiting PO [source: agent-sales]"
-        "2026-05-28: Follow-up sent by Vijay after 16 days stale"
-        Returns "(no timeline facts found)" if Graphiti is disabled or nothing matches.
     """
     _close_profile_writes()
     try:
@@ -457,9 +467,6 @@ async def save_episode(
         content: Full description. Graphiti extracts entities + relationships.
         source:  Origin label, e.g. "agent-sales", "agent-delivery".
                  Defaults to "agent".
-
-    Returns:
-        "Episode recorded." on success, or an error description on failure.
     """
     try:
         from acb_memory import add_episode  # noqa: PLC0415

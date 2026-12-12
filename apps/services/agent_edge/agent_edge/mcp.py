@@ -228,8 +228,8 @@ MAX_BODY_BYTES = 1024 * 1024
 #: :data:`UPLOAD_TOOL`: the base64 of a 3.75 MiB image is 5 MiB, and the rest
 #: holds its line breaks and the envelope. A body over :data:`MAX_BODY_BYTES`
 #: must declare its ``Content-Length``, and it must be such a call, or it
-#: gets 413. The ``max_size`` of ``mcp.metorite.com`` in the Caddyfile equals
-#: this cap.
+#: gets 413. The ``max_size`` of ``mcp.metorite.com`` in the Caddyfile is
+#: larger, for the upload door of FORGE-W6 (``agent_edge.file_upload``).
 MAX_UPLOAD_BODY_BYTES = 6 * 1024 * 1024
 
 #: CIV-14b. The most bodies over :data:`MAX_BODY_BYTES` that the edge holds at
@@ -307,6 +307,10 @@ SERVED_METHODS = frozenset({"initialize", "ping", "tools/list", "tools/call",
 #: (EA-6e, §9.6). ``prompts/list`` gives an empty list when the prompt hides.
 #: SW-34a adds ``resources``: no subscribe and no change notice. The list is
 #: empty for an organization off ``agent_resources_orgs``.
+#: Task 2474 (spec §12.5b): ``tools.listChanged`` stays false. Each POST gets
+#: one JSON answer and no GET stream exists, so the edge cannot push
+#: ``notifications/tools/list_changed``. The hint of ``my_work`` and
+#: ``whoami`` replaces it (:func:`_tools_changed`).
 CAPABILITIES: dict[str, Any] = {"tools": {"listChanged": False},
                                 "prompts": {"listChanged": False},
                                 "resources": {"subscribe": False, "listChanged": False}}
@@ -475,7 +479,8 @@ OPEN_SESSION_RULE = (
 OPEN_SESSION_RULE_MAX = 250
 
 
-def instructions(scopes: Iterable[str] = (), *, handles: bool = False) -> str:
+def instructions(scopes: Iterable[str] = (), *, handles: bool = False,
+                 files: bool = False) -> str:
     """The ``instructions`` of ``initialize``.
 
     The brief rule of §9.4 always shows (EA3-37). The routine shows only
@@ -489,6 +494,10 @@ def instructions(scopes: Iterable[str] = (), *, handles: bool = False) -> str:
     EA-3c-5: with *handles*, :data:`OPEN_SESSION_RULE` follows the brief
     rule. Only :func:`discover` sends it, for a 2026-07-28 request while both
     flags are on. ``initialize`` never does.
+
+    FORGE-W6: with *files*, ``prompts.FILE_RULE`` comes after every rule that
+    must end before the cut, and before the routine. The caller passes
+    ``agent_oauth.file_upload_allowed`` of the token row's organization.
     """
     held = frozenset(scopes)
     text = _INSTRUCTIONS + prompts.BRIEF_RULE + (OPEN_SESSION_RULE if handles else "")
@@ -513,13 +522,14 @@ def instructions(scopes: Iterable[str] = (), *, handles: bool = False) -> str:
         text += prompts.LANE_RULE
         # Task 4594: the host rule follows the lane rule, before the routine.
         text += prompts.HOST_RULE
-    text += _ROUTINE_INSTRUCTIONS + prompts.PR_RULE
+    text += (prompts.FILE_RULE if files else "") + _ROUTINE_INSTRUCTIONS + prompts.PR_RULE
     if not runs:
         text += prompts.LANE_RULE_NO_RUNS
     return text + _IMAGE_INSTRUCTIONS
 
 
-def discover(scopes: Iterable[str] = (), *, handles: bool = False) -> dict[str, Any]:
+def discover(scopes: Iterable[str] = (), *, handles: bool = False,
+             files: bool = False) -> dict[str, Any]:
     """The result of ``server/discover`` (EA-3c-1, spec §5.3a P2).
 
     The field names are those of ``DiscoverResult`` in the 2026-07-28
@@ -530,11 +540,12 @@ def discover(scopes: Iterable[str] = (), *, handles: bool = False) -> dict[str, 
     identity goes in ``_meta`` with ``resultType``, ``ttlMs`` and
     ``cacheScope``. :func:`_stamp_2026` adds them to a 2026-07-28 answer.
     EA-3c-5: *handles* adds :data:`OPEN_SESSION_RULE` after the brief rule.
+    FORGE-W6: *files* adds ``prompts.FILE_RULE``.
     """
     return {
         "supportedVersions": list(SUPPORTED_VERSIONS_2026),
         "capabilities": {name: dict(value) for name, value in CAPABILITIES.items()},
-        "instructions": instructions(scopes, handles=handles),
+        "instructions": instructions(scopes, handles=handles, files=files),
     }
 
 #: The methods the route accepts, so that check 3 answers and not the router.
@@ -846,6 +857,42 @@ def _method_headers_of(request: Request, method: str,
     return None
 
 
+def _split_tools(value: str) -> tuple[str, str | None]:
+    """Task 2474 (spec §12.5b). ``(signed id, fingerprint)`` of an
+    ``Mcp-Session-Id``.
+
+    An id that :func:`_initialize` minted with the hint flag on ends in one
+    more part: a dot and :data:`tools.TOOLS_FINGERPRINT_CHARS` lower-case hex
+    characters. The HMAC does not cover that part. It is a hint and no
+    authority, because it only shows or hides the hint for its own session.
+    Any other value is all signed id, with no fingerprint ("unknown")."""
+    head, dot, tail = value.rpartition(".")
+    if (dot and head.count(".") == 2 and len(tail) == tools.TOOLS_FINGERPRINT_CHARS
+            and all(c in "0123456789abcdef" for c in tail)):
+        return head, tail
+    return value, None
+
+
+def _tools_changed(request: Request, session: str | None, caller: bearer.Caller,
+                   tool: tools.Tool | None, *, stateless: bool) -> bool:
+    """Task 2474 (spec §12.5b). True when this is a call of ``my_work`` or
+    ``whoami``, and its verified ``Mcp-Session-Id`` carries a fingerprint
+    that differs from :func:`tools.offered_fingerprint` of this caller,
+    while ``agent_mcp_tools_hint_enabled`` is on. Only such a call computes
+    the fingerprint. No fingerprint is "unknown" and gives False. A
+    2026-07-28 request reads no ``Mcp-Session-Id``, so it gives False too."""
+    if (stateless or session is None or tool is None
+            or tool.name not in tools.TOOLS_HINT_TOOLS
+            or not agent_oauth.mcp_tools_hint_enabled()):
+        return False
+    sent = request.headers.getlist(SESSION_HEADER)
+    if len(sent) != 1:
+        return False
+    fingerprint = _split_tools(sent[0])[1]
+    return fingerprint is not None and fingerprint != tools.offered_fingerprint(
+        caller.scopes, caller.lookup.organization_id)
+
+
 def _session_of(request: Request, caller: bearer.Caller,
                 method: str | None) -> tuple[str | None, Response | None]:
     """Check 7b: ``(session key, None)``, or ``(None, refusal)``.
@@ -870,8 +917,10 @@ def _session_of(request: Request, caller: bearer.Caller,
         return None, http_error(400, INVALID_REQUEST, "Send one Mcp-Session-Id.")
     if not sent:
         return None, None
+    # Task 2474: the fingerprint part is not signed, so only the rest verifies.
     session = agent_signing.read_mcp_session(
-        sent[0], str(caller.lookup.connection_id), agent_signing.usable_keys().values())
+        _split_tools(sent[0])[0], str(caller.lookup.connection_id),
+        agent_signing.usable_keys().values())
     if session is None:
         return None, http_error(404, INVALID_REQUEST, "Session not found. Initialize again.")
     return session, None
@@ -1163,7 +1212,9 @@ async def _serve_body(request: Request, raw: bytes, key: str, *,
     if kind != "request":
         return Response(status_code=202)
     return await _dispatch(message["id"], str(method), params, tool, caller, key,
-                           session, stateless=stateless, bad_handle=bad_handle)
+                           session, stateless=stateless, bad_handle=bad_handle,
+                           tools_changed=_tools_changed(request, session, caller, tool,
+                                                        stateless=stateless))
 
 
 async def _resources_method(request_id: Any, method: str, params: dict[str, Any],
@@ -1206,14 +1257,19 @@ def _initialize(request_id: Any, params: dict[str, Any], caller: bearer.Caller,
         "protocolVersion": version,
         "capabilities": {name: dict(value) for name, value in CAPABILITIES.items()},
         "serverInfo": dict(SERVER_INFO),
-        "instructions": instructions(caller.scopes),
+        "instructions": instructions(caller.scopes, files=agent_oauth.file_upload_allowed(
+            caller.lookup.organization_id)),
     })
     # SW-7: each `initialize` starts a new session, with a new key, while
     # `agent_mcp_sessions_enabled` is on. Off, no id: the transport of
     # before SW-7.
     if agent_oauth.mcp_sessions_enabled():
-        answer.headers[SESSION_HEADER] = agent_signing.mint_mcp_session(
-            key, str(caller.lookup.connection_id))
+        sid = agent_signing.mint_mcp_session(key, str(caller.lookup.connection_id))
+        # Task 2474 (spec §12.5b): the fingerprint of the tool list that this
+        # session reads now. Off, the id stays as before.
+        if agent_oauth.mcp_tools_hint_enabled():
+            sid = f"{sid}.{tools.offered_fingerprint(caller.scopes, caller.lookup.organization_id)}"
+        answer.headers[SESSION_HEADER] = sid
     return answer
 
 
@@ -1248,29 +1304,35 @@ def _stamp_2026(response: Response, method: str) -> Response:
 async def _dispatch(request_id: Any, method: str, params: dict[str, Any],
                     tool: tools.Tool | None, caller: bearer.Caller,
                     key: str, session: str | None = None, *,
-                    stateless: bool = False, bad_handle: bool = False) -> Response:
+                    stateless: bool = False, bad_handle: bool = False,
+                    tools_changed: bool = False) -> Response:
     """The answer of one request. EA-3c-3: the ONE place that adds the
     result fields of a 2026-07-28 request (:func:`_stamp_2026`). A
     *stateless* request is a 2026-07-28 request, and only the flag
     ``agent_mcp_2026_enabled`` makes one, so an older revision gets each
     byte as before. EA-3c-5: *bad_handle* is a ``session`` input that did
-    not verify (:func:`_carried_session`)."""
+    not verify (:func:`_carried_session`). Task 2474: *tools_changed* is
+    :func:`_tools_changed`, and only a tool call reads it."""
     response = await _answer(request_id, method, params, tool, caller, key,
-                             session, stateless=stateless, bad_handle=bad_handle)
+                             session, stateless=stateless, bad_handle=bad_handle,
+                             tools_changed=tools_changed)
     return _stamp_2026(response, method) if stateless else response
 
 
 async def _answer(request_id: Any, method: str, params: dict[str, Any],
                   tool: tools.Tool | None, caller: bearer.Caller,
                   key: str, session: str | None = None, *,
-                  stateless: bool = False, bad_handle: bool = False) -> Response:
+                  stateless: bool = False, bad_handle: bool = False,
+                  tools_changed: bool = False) -> Response:
     # EA-3c-5: only a 2026-07-28 request with both flags on sees
     # open_session and the session input.
     handles = stateless and _handles_on()
     if method == DISCOVER_METHOD and agent_oauth.mcp_2026_enabled():
         # EA-3c-1: the method joins the served methods only with the flag on.
         # Off, it keeps the -32601 below, so Claude Code falls back.
-        return _result(request_id, discover(caller.scopes, handles=handles))
+        return _result(request_id, discover(
+            caller.scopes, handles=handles,
+            files=agent_oauth.file_upload_allowed(caller.lookup.organization_id)))
     if method not in SERVED_METHODS:
         return _rpc_error(request_id, METHOD_NOT_FOUND, "Method not found")
     if method == "initialize":
@@ -1308,7 +1370,8 @@ async def _answer(request_id: Any, method: str, params: dict[str, Any],
         return _rpc_error(request_id, INVALID_PARAMS, "Unknown tool")
     return await _call_tool(request_id, params, tool, caller,
                             tools.Context(caller=caller, key=key, session=session,
-                                          handles=handles), bad_handle=bad_handle)
+                                          handles=handles, tools_changed=tools_changed),
+                            bad_handle=bad_handle)
 
 
 async def _call_tool(request_id: Any, params: dict[str, Any], tool: tools.Tool,

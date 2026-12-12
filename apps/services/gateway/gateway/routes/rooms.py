@@ -54,6 +54,7 @@ from gateway.room_stream import (
     touch_presence,
 )
 from gateway.rooms import ROOM_ROLES, resolve_room_access
+from gateway.team_chat_mark import refuse_share
 from pydantic import BaseModel
 
 _log = get_logger("gateway.rooms.api")
@@ -141,6 +142,10 @@ def _load_room_state(
             {"sid": session_id},
         ).first()
 
+        # `org_group` has no row level security, so the join names the
+        # organization. A slug is unique only inside one organization, so
+        # without it a group of another company gives the name, or a second
+        # row. Fence: test_org_group_reads_name_the_org.py.
         parts = s.execute(
             text(
                 "SELECT p.subject, p.role, p.added_by, p.added_at, "
@@ -150,10 +155,11 @@ def _load_room_state(
                 "FROM chat_session_participant p "
                 "LEFT JOIN app_user u ON u.email = p.subject "
                 "LEFT JOIN org_group g ON ('group:' || g.slug) = p.subject "
+                "                     AND g.organization_id = CAST(:org AS uuid) "
                 "WHERE p.session_id = :sid "
                 "ORDER BY p.added_at"
             ),
-            {"sid": session_id},
+            {"sid": session_id, "org": organization_id},
         ).fetchall()
 
         agents = s.execute(
@@ -340,6 +346,9 @@ def _add_participant(
     from sqlalchemy import text
 
     with tenant_session(organization_id) as s:
+        # TC-3a (D-TCH-8): a chat that read a team chat is never shared. First,
+        # because it takes the lock that puts this share and that mark in order.
+        refuse_share(s, session_id)
         # S14 round 3: the creator owns a room with no participant row only
         # through the fallback in resolve_room_access, and the first row ends
         # that fallback. So the first add writes the creator's owner row
@@ -455,6 +464,9 @@ def _set_visibility(
     from sqlalchemy import text
 
     with tenant_session(organization_id) as s:
+        # TC-3a (D-TCH-8): the same lock and the same refusal as the add.
+        if visibility != "private":
+            refuse_share(s, session_id)
         s.execute(
             text("UPDATE chat_session SET visibility = :v, updated_at = now() WHERE id = :sid"),
             {"sid": session_id, "v": visibility},
@@ -667,6 +679,10 @@ def _update_room(
     # Column names come from the closed vocabularies above, never from input.
     sets = ", ".join(f"{col} = :{col}" for col in updates)
     with tenant_session(organization_id) as s:
+        # TC-3a (D-TCH-8): a change that opens the chat to more people. The
+        # floor, the history and a change back to `private` open nothing.
+        if updates.get("visibility", "private") != "private":
+            refuse_share(s, session_id)
         s.execute(
             text(f"UPDATE chat_session SET {sets}, updated_at = now() WHERE id = :sid"),
             {"sid": session_id, **updates},
@@ -945,15 +961,19 @@ def _directory(q: str, organization_id: str | None) -> dict[str, Any]:
             ),
             {"q": like},
         ).fetchall()
+        # `org_group` has no row level security, so the statement names the
+        # organization. The brackets keep the OR inside it. A NULL matches no
+        # group. Fence: test_org_group_reads_name_the_org.py.
         groups = s.execute(
             text(
                 "SELECT g.slug, g.display_name, "
                 "       (SELECT count(*) FROM org_group_member m WHERE m.group_id = g.id) AS n "
                 "FROM org_group g "
-                "WHERE lower(g.slug) LIKE :q OR lower(g.display_name) LIKE :q "
+                "WHERE g.organization_id = CAST(:org AS uuid) "
+                "  AND (lower(g.slug) LIKE :q OR lower(g.display_name) LIKE :q) "
                 "ORDER BY g.display_name LIMIT 50"
             ),
-            {"q": like},
+            {"q": like, "org": organization_id},
         ).fetchall()
 
     return {

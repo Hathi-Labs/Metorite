@@ -8,7 +8,8 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 from acb_auth import (UserContext, UserRole, get_current_user,
-                      identity_read_failed, require_authenticated,
+                      identity_has_no_org, identity_read_failed,
+                      require_authenticated,
                       require_role)
 from acb_auth.secret_check import check_startup_secrets
 from acb_common import configure_logging, get_logger, get_settings
@@ -16,11 +17,14 @@ from acb_common import db_busy
 from acb_common.brand import branded
 from acb_common.db import TenantUnbound, clear_tenant, release_tenant
 from fastapi import BackgroundTasks, Depends, FastAPI, Request
+from fastapi.exception_handlers import http_exception_handler
 from fastapi.responses import JSONResponse, PlainTextResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from gateway.build_info import applied_marker, build_sha
+from gateway.membership import NO_MEMBERSHIP, caused_by_no_tenant
 from pydantic import BaseModel, field_validator
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 _log = get_logger("gateway")
 
@@ -110,6 +114,16 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     # await: a swallow-all `except` would turn enforce into a log line.
     # Fence: tests/unit/test_secret_startup_check.py.
     check_startup_secrets("gateway", settings)
+
+    # Task 6072: one read of two tiny files, in a thread. It only logs the error
+    # ``attachment.reader_unavailable`` when no attachment can be read here.
+    try:
+        import threading
+
+        from acb_skills.attachment_child import check as _check_reader
+        threading.Thread(target=_check_reader, name="attachment-check", daemon=True).start()
+    except Exception:  # a missing log line only
+        pass
 
     # A flag flip is a SIGHUP, not a restart (gateway/flag_reload.py). After
     # the logging set-up, so its lines are formatted. `/version` reports it.
@@ -386,6 +400,16 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:
         _log.warning("gateway.wa_event_sweep_skipped", error=str(exc))
 
+    # TC-2b (task 6043): the sweep of the team chats. Each hour it deletes the
+    # messages that are older than the period of their group (team_chats.md
+    # §7.2). It reads no flag, so a group keeps its promise when the org
+    # leaves TEAM_CHATS_ORGS.
+    try:
+        from gateway.routes.team_chats.sweep import start_sweep as start_team_chats_sweep
+        await start_team_chats_sweep()
+    except Exception as exc:
+        _log.warning("gateway.team_chats_sweep_skipped", error=str(exc))
+
     # WS-WB WB-5b: the consumer of the WhatsApp hand-over (whatsapp_bots.md
     # §14.3). Every 5 s it binds each org of WHATSAPP_BOTS_ORGS in turn. With
     # the flag empty, a pass reads nothing.
@@ -623,6 +647,16 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:
         _log.warning("gateway.crm_form_mail_loop_skipped", error=str(exc))
 
+    # Start the job of the CRM imports (routes/crm/import_job.py; spec
+    # crm_complete.md section 12, 6a). It starts with no condition. It deletes the old
+    # rows of each org once a day, and it goes on with a lost import of an org
+    # on CRM_IMPORT_ORGS only. Fence: test_crm_imports_r8.py.
+    try:
+        from gateway.routes.crm.import_job import start_import_loop
+        _log.info("gateway.crm_import_loop", started=await start_import_loop())
+    except Exception as exc:
+        _log.warning("gateway.crm_import_loop_skipped", error=str(exc))
+
     # Start the reminder loop (gateway/reminders/loop.py; spec
     # calendar_events_reminders.md §5.4, WS-66 RM-2). Every 60 s it fires the
     # reminders that are due, checks back, and reschedules. Dark by default:
@@ -653,6 +687,13 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         from gateway import chat_summary_job  # noqa: F401
     except Exception as exc:
         _log.warning("gateway.chat_summary_jobs_skipped", error=str(exc))
+    try:
+        # What happened in a team chat (TC-5a, gateway/team_chat_insights_job.py):
+        # the kind and its seed hook register at import. Dark: the seed needs
+        # TEAM_CHATS_ORGS and the Router on. Its own try, as above.
+        from gateway import team_chat_insights_job as _team_chat_insights  # noqa: F401
+    except Exception as exc:
+        _log.warning("gateway.team_chat_insights_jobs_skipped", error=type(exc).__name__)
     try:
         # The retention of the waiting chat cards registers its prune hook at
         # import (task 3435, orchestrator/pending_ask.py). A route imports the
@@ -817,6 +858,18 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:
         _log.warning("gateway.package_expiry_skipped", error=str(exc))
 
+    # Start the daily sweep of the files of Studio records (gateway/studio/
+    # files_sweep.py; spec ai_studio_rows/STU-FILE.md Q9). Each day it deletes
+    # the uploads that no record holds, and their objects in the store. Dark
+    # by default: with STUDIO_FILE_SWEEP_ENABLED off it starts no task and
+    # logs once. The gate lives inside the start function.
+    try:
+        from gateway.studio.files_sweep import start_files_sweep
+        files_sweep_started = await start_files_sweep()
+        _log.info("gateway.studio_files_sweep", started=files_sweep_started)
+    except Exception as exc:
+        _log.warning("gateway.studio_files_sweep_skipped", error=str(exc))
+
     # Chat-run liveness (incident 2026-10-09). This process beats a heartbeat
     # key, so a run it holds reads as alive and a run of a dead process reads
     # as dead. The loop also sweeps: each run a dead process left is closed,
@@ -883,6 +936,12 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
             stop_sweep as stop_wa_event_sweep,
         )
         await stop_wa_event_sweep()
+    except Exception:
+        pass
+
+    try:
+        from gateway.routes.team_chats.sweep import stop_sweep as stop_team_chats_sweep
+        await stop_team_chats_sweep()
     except Exception:
         pass
 
@@ -983,6 +1042,13 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception:
         pass
 
+    # Stop the job of the CRM imports.
+    try:
+        from gateway.routes.crm.import_job import stop_import_loop
+        await stop_import_loop()
+    except Exception:
+        pass
+
     # Stop the thank-you mail job and wait for a tick in progress.
     try:
         from gateway.routes.crm.form_mail_job import stop_form_mail_loop
@@ -1044,6 +1110,14 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     try:
         from gateway.package_host.expiry_loop import stop_package_expiry
         await stop_package_expiry()
+    except Exception:
+        pass
+
+    # Stop the sweep of the files of Studio records and wait for a tick in
+    # progress.
+    try:
+        from gateway.studio.files_sweep import stop_files_sweep
+        await stop_files_sweep()
     except Exception:
         pass
 
@@ -1427,10 +1501,26 @@ app = FastAPI(
 # A call with NO user header is the other case, and it keeps its 500: a job, a
 # consumer or a service call that reached a tenant-scoped route is our defect,
 # and 5xx is the honest class for it.
+#
+# ⚠️ **The 403 needs a POSITIVE fact (task 6025).** "No tenant is bound" does
+# not say why. A bug of ours that forgets to bind the tenant of a real member
+# looks the same here. So the 403 asks `identity_has_no_org`: this request read
+# the identity of this person, and it names no organization. Without that fact
+# the answer is a 503, and one error line names the route.
+def _log_lost_tenant(request: Request) -> None:
+    """A signed-in person's request reached a route with no tenant, and the
+    directory did not say that they have none. It is our bug."""
+    _log.error(
+        "tenant.lost_for_a_member",
+        extra={"tenant_path": request.url.path, "tenant_method": request.method},
+    )
+
+
 @app.exception_handler(TenantUnbound)
 async def _tenant_unbound(request: Request, exc: TenantUnbound) -> JSONResponse:
     # Present/absent only, never the address itself.
-    identified = bool(request.headers.get("x-user-email"))
+    email = request.headers.get("x-user-email")
+    identified = bool(email)
     # 🔴 Did the directory REFUSE the read, or did it answer "nobody"?
     # Until 2026-09-20 nothing here could tell, because `resolve_identity`
     # returned the same `(None, None)` for both — so a database that refused
@@ -1473,17 +1563,31 @@ async def _tenant_unbound(request: Request, exc: TenantUnbound) -> JSONResponse:
                 "code": "identity_unavailable",
             },
         )
+    if identified and not identity_has_no_org(email):
+        _log_lost_tenant(request)
+        return JSONResponse(
+            status_code=503,
+            headers={"Retry-After": "2"},
+            content={
+                "detail": (
+                    "We lost track of your organization for this request."
+                    " This is a fault on our side and your account is fine."
+                    " Try again in a moment."
+                ),
+                "code": "tenant_unbound",
+            },
+        )
     if identified:
         return JSONResponse(
             status_code=403,
             content={
                 "detail": (
                     "This account is not a member of any organization, so"
-                    " there is no workspace to read. If you were invited just"
-                    " now, reload the page. If not, an administrator has to"
-                    " add you to one."
+                    " there is no workspace to read. If an administrator"
+                    " invited you, sign out and sign in again. If not, an"
+                    " administrator has to add you to one."
                 ),
-                "code": "no_organization",
+                "code": NO_MEMBERSHIP,
             },
         )
     return JSONResponse(
@@ -1498,6 +1602,23 @@ async def _tenant_unbound(request: Request, exc: TenantUnbound) -> JSONResponse:
             "code": "tenant_unbound",
         },
     )
+
+
+# ── "No organization" stays the final 403 inside a caught error (task 6025) ─
+# Many routes read inside `try` and answer `503 unavailable` for every fault.
+# For a person in no organization that fault is `TenantUnbound`, so the 503
+# said "this passes", and it never passes. This handler looks at what caused
+# the 5xx and gives the one answer above, with the same positive fact. Every
+# other answer is FastAPI's own, a member's 503 included.
+# Fence: tests/unit/test_no_membership.py.
+@app.exception_handler(StarletteHTTPException)
+async def _http_refusal(request: Request, exc: StarletteHTTPException):
+    email = request.headers.get("x-user-email")
+    if exc.status_code >= 500 and email and caused_by_no_tenant(exc):
+        if identity_read_failed() or identity_has_no_org(email):
+            return await _tenant_unbound(request, TenantUnbound("no tenant bound"))
+        _log_lost_tenant(request)
+    return await http_exception_handler(request, exc)
 
 
 # ── A refused database connection is a 503, not a 500 (2026-10-06) ─────────
@@ -1857,6 +1978,22 @@ if _HAS_MAF:
             # tenant-spoofing hole (R11, user_management_contract.md §0.9.3). DARK:
             # consumed only when ``ACB_GRAPH_TENANT_BIND`` is ON.
             _organization_id = getattr(user, "organization_id", None)
+
+            # WB-45 (task 4733): a web door asks before it builds an agent. For
+            # an org of WHATSAPP_FORWARD_GUARD_ORGS, a thread that holds a
+            # forwarded WhatsApp turn gets 409 ``forwarded_thread``. The org is
+            # the session's (R5). With the flag off, it reads no row. Fence:
+            # tests/unit/test_wa_forward_path.py.
+            from gateway import chat_deleted
+            from gateway.routes.agent import _refuse_forward_thread
+
+            # Task 6075: no run on a chat that the member deleted.
+            await chat_deleted.refuse_if_deleted(
+                None, input_data.get("thread_id") or input_data.get("threadId"),
+                _organization_id)
+            await _refuse_forward_thread(
+                input_data.get("thread_id") or input_data.get("threadId"),
+                _organization_id)
 
             # ── Set user context for memory tools (remember / save_memory / etc.) ──
             try:
@@ -2675,6 +2812,17 @@ except Exception:  # pragma: no cover
     pass
 
 try:
+    # TC-2b (task 6043): Team chats, the history of a company's groups
+    # (team_chats.md §7.2). Dark behind TEAM_CHATS_ORGS: off gives 404 on each
+    # route. `test_team_chats_routes_r8.py` fails if this mount is lost,
+    # because a failed import here answers 404 too.
+    from gateway.routes.team_chats import router as _team_chats_router
+
+    app.include_router(_team_chats_router)
+except Exception:  # pragma: no cover
+    pass
+
+try:
     # Custom Apps / App Workshop (docs/app-workshop/README.md) — app CRUD,
     # workspace files, publish/versions, and the App Runtime API (prefix /apps).
     from gateway.routes.apps import router as _apps_router
@@ -2904,6 +3052,21 @@ app.include_router(_box_health_router)
 # WS-MCP SW-77b: the read `GET /agent-machines` (`list_agent_machines`), in
 # the same module, behind the same flag.
 app.include_router(_box_machines_router)
+
+# FORGE-4a (metorite_forge.md §4.2): the call of the Foreman, for a box token
+# with `box:runner` only. Dark: 404 while `AGENT_BOX_HEALTH_ORGS` does not hold
+# the caller's org, and no start order while `FORGE_ORGS` does not.
+from gateway.routes.foreman_sync import router as _foreman_sync_router  # noqa: E402
+
+app.include_router(_foreman_sync_router)
+
+# FORGE-W12a (metorite_forge.md §4.2): the read of the Foreman screen, for a
+# box token with `box:runner` only. It calls the map read and the machines
+# read. Dark: 404 while `AGENT_BOX_HEALTH_ORGS`, `AGENTS_VIEW_ORGS` or
+# `AGENT_MAP_ORGS` leaves the caller's org out.
+from gateway.routes.foreman_map import router as _foreman_map_router  # noqa: E402
+
+app.include_router(_foreman_map_router)
 
 try:
     # WS-MCP SW-94 — one policy store for agent work (agent_coordination.md

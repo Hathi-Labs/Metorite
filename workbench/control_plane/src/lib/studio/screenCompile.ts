@@ -348,7 +348,15 @@ export interface TailwindApi {
 export const TAILWIND_CANDIDATE_LIMIT = 4000;
 
 const QUOTED_RE = /"((?:[^"\\\n]|\\.)*)"|'((?:[^'\\\n]|\\.)*)'|`((?:[^`\\]|\\.)*)`/g;
-const CANDIDATE_RE = /^[!-]?[A-Za-z0-9_@\[][^\s"'`<>{}\\;,$]*$/;
+/**
+ * A word that can be a class. A comma and a `>` are legal only INSIDE `[...]` or `(...)`, as in
+ * `grid-cols-[272px_minmax(0,1fr)_320px]` and `[&>svg]:size-4`. The first version refused both, so each such class
+ * had no CSS and nobody heard of it: a layout of three columns drew as one (owner, 2026-12-10, task 5554). Outside
+ * the brackets they end a word of prose or of markup.
+ */
+const CANDIDATE_RE = /^[!-]?[A-Za-z0-9_@\[][^\s"'`<{}\\;$]*$/;
+const BRACKETED_RE = /\[[^\]]*\]|\([^)]*\)/g;
+const isCandidate = (w: string): boolean => CANDIDATE_RE.test(w) && !/[,>]/.test(w.replace(BRACKETED_RE, ""));
 
 /**
  * The class candidates of a screen: each word of each quoted text. Most words are no class, and
@@ -362,7 +370,7 @@ export function tailwindCandidates(files: ScreenFiles): string[] {
     for (const m of src.matchAll(QUOTED_RE)) {
       const text = m[1] ?? m[2] ?? m[3] ?? "";
       for (const w of text.split(/\s+/)) {
-        if (w && w.length <= 120 && CANDIDATE_RE.test(w)) out.add(w);
+        if (w && w.length <= 120 && isCandidate(w)) out.add(w);
         if (out.size >= TAILWIND_CANDIDATE_LIMIT) return [...out];
       }
     }

@@ -18,7 +18,8 @@ import { filterRows, nextSort, pageCount, pageSlice, sortRows } from "./dataTabl
 import { acceptsFile, filesFrom } from "./fileDropModel";
 import { KIT_PART_NAMES } from "./partNames";
 import { collectOptions, SelectContent, SelectGroup, SelectItem, SelectLabel } from "./select";
-import { deltaSign } from "./app";
+import { FileFieldView, FileViewBody, deltaSign } from "./app";
+import { NO_PICK_LINE, PREVIEW_FILE_LINE, pickInto, placeOf, sizeText, stateAfter, typeText, viewKind, type FileFieldState } from "./fileFieldModel";
 import { eventsOn, monthGrid, shiftMonth, toDay } from "./calendarModel";
 import { niceScale } from "./chartModel";
 import { columnIds, holdKey, indexAt } from "./kanbanModel";
@@ -815,5 +816,126 @@ describe("the data helpers (STU-CF-R3)", () => {
     expect(formatMoney("1250")).toBe(formatMoney(1250));
     expect(formatMoney({ minor: 125000, currency: "INR" })).toBe(formatMoney(1250));
     expect(formatMoney(1250, "INR")).toBe(formatMoney(1250));
+  });
+});
+
+// STU-FILE Q10 (slice 8, task 5776). FileField asks the door to pick a file and gives {id}. FileView reads the file
+// through the door. Mutations, each run once (2026-12-09): drop the preview line of `FileFieldView` -> "in the
+// preview, the field shows the thumbnail and the preview sentence" turns red. Call `onChange` with a null id ->
+// "gives {id} of an upload" turns red. Draw a PDF as an image -> "draws a PDF as its name and a Download button" turns red.
+describe("FileField and FileView (STU-FILE Q10)", () => {
+  const FID = "0b9f1c2e-6a4d-4e8f-9b1a-2c3d4e5f6a7b";
+  const doorWith = (extra: Record<string, unknown>) => ({ scope: "t", read: async () => [], run: async () => ({ ok: false }), ...extra }) as never;
+
+  it("pickInto calls door.pickFile at once, and maps the answer, a cancel and a refusal", async () => {
+    const asked: unknown[] = [];
+    const picked = { id: FID, name: "r.jpg", mime: "image/jpeg", size: 2_100_000, preview: null };
+    const p = pickInto(doorWith({ pickFile: (r: unknown) => { asked.push(r); return Promise.resolve(picked); } }), { object: "expense", field: "receipt" });
+    // No wait ran before the call: the click of the member still holds.
+    expect(asked).toEqual([{ object: "expense", field: "receipt" }]);
+    expect(await p).toEqual({ kind: "picked", file: picked });
+    expect(await pickInto(doorWith({ pickFile: async () => null }), { object: "e", field: "f" })).toEqual({ kind: "idle" });
+    expect(await pickInto(doorWith({ pickFile: async () => { throw new Error("A file is at most 15 MB."); } }), { object: "e", field: "f" }))
+      .toEqual({ kind: "error", message: "A file is at most 15 MB." });
+  });
+
+  it("gives {id} of an upload to onChange, and nothing for a preview pick", async () => {
+    const { FileField } = blocks;
+    // The part calls `pickInto` from its button. The rule of the answer is the same one: only a real id is a value.
+    const saved = { id: FID, name: "r.jpg", mime: "image/jpeg", size: 9, preview: null };
+    const local = { ...saved, id: null };
+    const seen: unknown[] = [];
+    for (const file of [saved, local]) {
+      const next = await pickInto(doorWith({ pickFile: async () => file }), { object: "e", field: "f" });
+      if (next.kind === "picked" && next.file.id) seen.push({ id: next.file.id });
+    }
+    expect(seen).toEqual([{ id: FID }]);
+    const src = readFileSync(path.join(DIR, "app.tsx"), "utf8");
+    expect(src).toMatch(/if \(next\.kind === "picked" && next\.file\.id\) onChange\?\.\(\{ id: next\.file\.id \}\);/);
+    expect(typeof FileField).toBe("function");
+  });
+
+  // Review P2-3 of PR 4227. A file that the member picked belongs to one place and one value. The real browser case is
+  // in e2e/studio-pick-file.spec.ts. Mutations (2026-12-10): give `state` back for each change -> red. Drop the
+  // `stateAfter` line of `FileField` -> red.
+  it("another record, field, object or value clears the picked file, and the value of the pick keeps it", () => {
+    const picked: FileFieldState = { kind: "picked", file: { id: FID, name: "r.jpg", mime: "image/jpeg", size: 9, preview: null } };
+    const local: FileFieldState = { kind: "picked", file: { ...picked.file, id: null } };
+    const idle = { kind: "idle" };
+    const at = (record: string | undefined, given: string | null, field = "receipt", object = "expense") => placeOf(object, field, record, given);
+    // The screen keeps what onChange gave it, then clears it.
+    expect(stateAfter(picked, at("r1", null), at("r1", FID))).toBe(picked);
+    expect(stateAfter(picked, at("r1", FID), at("r1", null))).toEqual(idle);
+    expect(stateAfter(picked, at("r1", FID), at("r1", "another"))).toEqual(idle);
+    // Another record, with the same empty value. Then another field, and another object.
+    expect(stateAfter(picked, at("r1", null), at("r2", null))).toEqual(idle);
+    expect(stateAfter(picked, at("r1", FID), at("r2", FID))).toEqual(idle);
+    expect(stateAfter(picked, at("r1", null), at("r1", null, "photo"))).toEqual(idle);
+    expect(stateAfter(picked, at("r1", null), at("r1", null, "receipt", "visit"))).toEqual(idle);
+    // A preview pick has no id, so a new value clears it. A refusal goes too.
+    expect(stateAfter(local, at("r1", "old"), at("r1", null))).toEqual(idle);
+    expect(stateAfter({ kind: "error", message: "No." }, at("r1", null), at("r1", "x"))).toEqual(idle);
+    // A pick that runs goes on for a new value, and stops for another record. No change keeps the state.
+    expect(stateAfter({ kind: "busy" }, at("r1", null), at("r1", "x"))).toEqual({ kind: "busy" });
+    expect(stateAfter({ kind: "busy" }, at("r1", null), at("r2", null))).toEqual(idle);
+    expect(stateAfter(picked, at(undefined, null), at(undefined, null))).toBe(picked);
+    const src = readFileSync(path.join(DIR, "app.tsx"), "utf8");
+    expect(src).toContain("const now = placeOf(object, field, record, linkId(value));");
+    expect(src).toContain("setState(stateAfter(state, was, now));");
+    // A pick that ends for a place that went gives no state and no onChange.
+    expect(src).toMatch(/if \(showing\.current !== at\) return;\s*setState\(next\);/);
+  });
+
+  it("draws the field: a button with the label, and a door with no pick says so", () => {
+    const { FileField } = blocks;
+    const html = renderToStaticMarkup(
+      <FileField door={doorWith({ pickFile: async () => null })} object="expense" field="receipt" label="Receipt" value={null} />,
+    );
+    expect(html).toContain("Receipt");
+    expect(html).toContain("Choose a file");
+    expect(html).not.toContain(NO_PICK_LINE);
+    const none = renderToStaticMarkup(<FileField door={doorWith({})} object="expense" field="receipt" />);
+    expect(none).toContain(NO_PICK_LINE);
+    const held = renderToStaticMarkup(<FileField door={doorWith({ pickFile: async () => null })} object="expense" field="receipt" value={{ id: FID }} onChange={() => undefined} />);
+    expect(held).toContain("A file is attached.");
+    expect(held).toContain("Replace");
+    expect(held).not.toContain(FID);
+  });
+
+  it("in the preview, the field shows the thumbnail and the preview sentence", () => {
+    const file = { id: null, name: "site.jpg", mime: "image/jpeg", size: 48_213, preview: new ArrayBuffer(4) };
+    const html = renderToStaticMarkup(
+      <FileFieldView state={{ kind: "picked", file }} thumb="blob:x/1" has can disabled={false} onChoose={() => undefined} />,
+    );
+    expect(html).toContain('src="blob:x/1"');
+    expect(html).toContain("site.jpg");
+    expect(html).toContain("JPEG · 48 KB");
+    expect(html).toContain(PREVIEW_FILE_LINE);
+    const saved = renderToStaticMarkup(
+      <FileFieldView state={{ kind: "picked", file: { ...file, id: FID } }} thumb={null} has can disabled={false} onChoose={() => undefined} />,
+    );
+    expect(saved).not.toContain(PREVIEW_FILE_LINE);
+    expect(saved).not.toContain(FID);
+  });
+
+  it("FileView draws an image from its blob URL, and a PDF as its name and a Download button", () => {
+    const png = { name: "site.png", mime: "image/png", size: 2_100_000, bytes: new ArrayBuffer(1) };
+    const img = renderToStaticMarkup(<FileViewBody state={{ kind: "ready", file: png }} url="blob:x/2" canSave saving={false} onSave={() => undefined} />);
+    expect(img).toContain('<img src="blob:x/2" alt="site.png"');
+    expect(img).toContain("PNG · 2.1 MB");
+    const pdf = { name: "proof.pdf", mime: "application/pdf", size: 9_900_000, bytes: new ArrayBuffer(1) };
+    // The kind of the file decides: a PDF never draws in the frame, even with a URL.
+    const doc = renderToStaticMarkup(<FileViewBody state={{ kind: "ready", file: pdf }} url="blob:x/3" canSave saving={false} onSave={() => undefined} />);
+    expect(doc).not.toContain("<img");
+    expect(doc).toContain("proof.pdf");
+    expect(doc).toContain("Download");
+    expect(doc).toContain("PDF · 9.9 MB");
+    expect(renderToStaticMarkup(<FileViewBody state={{ kind: "none" }} url={null} canSave={false} saving={false} onSave={() => undefined} />)).toContain("No file.");
+  });
+
+  it("names the size and the type in plain words", () => {
+    expect([sizeText(512), sizeText(48_213), sizeText(2_100_000), sizeText(10_000_000)]).toEqual(["512 B", "48 KB", "2.1 MB", "10.0 MB"]);
+    expect([typeText("image/png"), typeText("image/jpeg"), typeText("application/pdf")]).toEqual(["PNG", "JPEG", "PDF"]);
+    expect([viewKind("image/jpeg"), viewKind("image/png"), viewKind("application/pdf"), viewKind("image/svg+xml")]).toEqual(["image", "image", "document", "document"]);
   });
 });

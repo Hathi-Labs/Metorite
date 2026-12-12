@@ -58,6 +58,7 @@ from gateway.routes.email.automation.identity import (
 from gateway.routes.email.core import (
     BODY_FETCH_TIMEOUT_S,
     BodyFetch,
+    mail_refused,
     _account_scope,
     _assert_account_owner,
     _attachment_summaries,
@@ -1523,8 +1524,9 @@ def _address_in(addr: str, people: list[str]) -> bool:
         return False
     for person in people:
         p = (person or "").strip().lower()
-        m = re.search(r"<([^>]*)>", p)
-        if (m.group(1).strip() if m else p) == want:
+        start = p.find("<")
+        end = p.find(">", start + 1) if start >= 0 else -1
+        if (p[start + 1:end].strip() if end >= 0 else p) == want:
             return True
     return False
 
@@ -2093,6 +2095,7 @@ async def _agent_draft_reply(
     follow_up: bool = False, confidence: str = "ALL_EMAILS",
     model: str = "tier-powerful", account_id: str = "",
     interactive_fallback: bool = False, extra_instructions: str = "",
+    remember: bool = True,
     on_activity: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
     on_delta: Callable[[str, str], Awaitable[None]] | None = None,
 ) -> str:
@@ -2108,7 +2111,9 @@ async def _agent_draft_reply(
     box's AI-bar prompt, a nudge preset) — it reaches the drafter as extra
     instructions alongside the follow-up/confidence ones.
 
-    ``model`` is the account's draft-writing model (default the powerful tier)."""
+    ``model`` is the account's draft-writing model (default the powerful tier).
+
+    ``remember`` False writes no memory of this draft (:func:`_orchestrate_draft`)."""
     instructions = _FOLLOW_UP_INSTRUCTION if follow_up else ""
     if (extra_instructions or "").strip():
         instructions = (instructions + "\n" + extra_instructions.strip()).strip()
@@ -2128,6 +2133,8 @@ async def _agent_draft_reply(
         instructions=instructions, model=model, account_id=account_id,
         interactive_fallback=interactive_fallback,
         on_activity=on_activity, on_delta=on_delta,
+        # Only a False goes on, so each other call keeps its arguments.
+        **({} if remember else {"remember": False}),
     )
 
 
@@ -2228,7 +2235,7 @@ async def _orchestrate_draft(
     email: dict[str, str], about: str, signature: str, user_email: str,
     *, max_agents: int = 2, agent_timeout: float = 90.0, instructions: str = "",
     model: str = "tier-powerful", account_id: str = "",
-    interactive_fallback: bool = False,
+    interactive_fallback: bool = False, remember: bool = True,
     on_activity: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
     on_delta: Callable[[str, str], Awaitable[None]] | None = None,
 ) -> str:
@@ -2241,9 +2248,15 @@ async def _orchestrate_draft(
     Setting the ContextVar here only steers this in-process ``remember`` call —
     it is NOT the agent's gateway-auth identity, so a scoped value is safe.
 
+    ``remember`` False writes no precedent of this draft to the memory of the
+    mailbox (TC-3a): the chat that asked read a team chat, and no memory keeps
+    a message of one. The read of the memory does not change.
+
     ``on_activity(event)`` (optional) receives structured progress events for
     streaming UIs (see _emit_activity). ``on_delta(kind, text)`` streams the
     draft itself (see _llm_draft_reply)."""
+    # A local name, because the memory tool below is a ``remember`` too.
+    keep_precedent = remember
     context_parts: list[str] = []
     mem_scope = email_memory_scope(user_email or "", account_id)
 
@@ -2366,7 +2379,7 @@ async def _orchestrate_draft(
     # finds. With no mailbox, the old code wrote "default" or the bare member
     # key, and no disconnect could ever delete that memory.
     write_scope = (writable_memory_scope(user_email, account_id, "draft_precedent")
-                   if not _is_no_draft(draft) else None)
+                   if keep_precedent and not _is_no_draft(draft) else None)
     if write_scope is not None:
         try:
             from acb_memory import add_memories_background  # noqa: PLC0415
@@ -2612,6 +2625,9 @@ class DraftReplyRequest(BaseModel):
     #: §22.6: the chat asks for the card's default. The draft takes Reply all
     #: when anyone besides the sender and the member is on the mail.
     auto_reply_all: bool = False
+    #: TC-3a: False writes no memory of the draft. The chat sends it when it
+    #: read a team chat. It can only take a write away.
+    remember: bool = True
 
 
 async def _auto_reply_lists(message_id: str, owner: str) -> tuple[list[str], list[str]]:
@@ -2680,6 +2696,7 @@ async def draft_reply_smart(
                 max_agents=1, agent_timeout=18.0, follow_up=req.follow_up,
                 model=EMAIL_TASK_TIERS["compose"], account_id=req.account_id,
                 interactive_fallback=True, extra_instructions=req.instruction,
+                remember=req.remember,
             )
         except HTTPException:
             # Task 3541, review P1. A failed model raises here, inside this
@@ -2942,6 +2959,13 @@ async def _compose_assist_run(
                 await fetch.store(db)
         except Exception as exc:  # a draft goes on without it
             _log.warning("email.draft_body_store_failed", error=str(exc)[:160])
+
+    # Task 6066: nothing proves which mail the mailbox holds, so a new reply has
+    # no text to answer. The member reads why. An improve works on own words.
+    refused = getattr(step.phased.fetch, "refused", None) if step.phased else None
+    if (refused is not None and req.mode == "reply"
+            and not strip_signature_text(step.signature or "", req.body or "").strip()):
+        raise mail_refused(refused)
 
     # Block 2b: the reads that need the body, in what is left of the bound.
     if step.needs_side() and step.phased is not None:

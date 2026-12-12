@@ -15,6 +15,7 @@ import InstallWords from "@/components/studio/InstallWords";
 import Button from "@/components/ui/Button";
 import Modal from "@/components/ui/Modal";
 import { INSTALL_WORDS_ON } from "@/lib/studio/installWordsFlag";
+import { OPEN_LIVE_APP } from "@/lib/studio/draftLive";
 import { previewHref } from "@/lib/studio/packagePreview";
 
 export function HistorySheet({ open, phone, onClose, change, versions }: {
@@ -56,7 +57,7 @@ export function ShareSheet({ open, phone, onClose, pkg, liveVersion, block, onPu
           <Button size="sm" icon="Rocket" disabled={block !== null} title={block ?? "Publish the saved draft"} onClick={onPublish}>
             {publishWords}
           </Button>
-          <Button size="sm" variant="secondary" icon="ExternalLink" href={previewHref(pkg)}>Open app</Button>
+          <Button size="sm" variant="secondary" icon="ExternalLink" href={previewHref(pkg)}>{live ? OPEN_LIVE_APP : "Open app"}</Button>
         </div>
         {block ? <p role="status" className="text-xs text-warning">{block}</p> : null}
         {/* STU-LAND: the plain-words dialog waits for NEXT_PUBLIC_STUDIO_INSTALL_WORDS. Off, the panel of before. */}

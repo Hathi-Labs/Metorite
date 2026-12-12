@@ -64,7 +64,7 @@ import json
 import math
 import re
 import uuid
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -264,6 +264,45 @@ def _unshowable(value: Any) -> bool:
     return False
 
 
+#: STU-FILE Q3. The most file entries of one card.
+MAX_CARD_FILES = 200
+_CARD_FILE_FIELD = re.compile(r"[a-z][a-z0-9_]{0,47}", re.ASCII)
+#: STU-FILE Q3 (D8 rule 1). The change of one file on a card. ``add`` holds
+#: the name of the staged upload, and ``remove`` may hold the name of the file
+#: that the record holds. No entry holds an id.
+CARD_FILE_CHANGES = frozenset({"add", "keep", "remove", "unknown"})
+
+
+def _clean_files(files: Sequence[Mapping[str, Any]] | None) -> list[dict[str, Any]]:
+    """STU-FILE Q3. The files of a card as ``{"field", "change"}``, with the
+    ``name`` of an ``add``, and nothing else: no id. A file of a line of the
+    save (C13, review P2-2) also holds ``list``, the key of the lines field, and
+    ``line``, its place from 1. The caller reads them from the staged rows and
+    the record, so a bad shape is a fault of the server, never of the agent."""
+    out: list[dict[str, Any]] = []
+    for f in files or ():
+        field, change, name = f.get("field"), f.get("change"), f.get("name")
+        if (not isinstance(field, str) or not _CARD_FILE_FIELD.fullmatch(field)
+                or change not in CARD_FILE_CHANGES):
+            raise ValueError("a file of a card is a field key and a change")
+        if change == "add" and (not isinstance(name, str) or not 0 < len(name) <= 255):
+            raise ValueError("an added file of a card has a name")
+        if change in ("add", "remove") and isinstance(name, str) and 0 < len(name) <= 255:
+            entry: dict[str, Any] = {"field": field, "change": change, "name": name}
+        else:
+            entry = {"field": field, "change": change}
+        lines, place = f.get("list"), f.get("line")
+        if lines is not None or place is not None:
+            if (not isinstance(lines, str) or not _CARD_FILE_FIELD.fullmatch(lines)
+                    or isinstance(place, bool) or not isinstance(place, int) or place < 1):
+                raise ValueError("a file of a line names its list and its place")
+            entry |= {"list": lines, "line": place}
+        out.append(entry)
+    if len(out) > MAX_CARD_FILES:
+        raise ValueError(f"a card names at most {MAX_CARD_FILES} files")
+    return out
+
+
 def _clean_call(call: Mapping[str, Any]) -> dict[str, Any]:
     """The call as the request stores it: the method, the template, the path,
     the sorted query pairs, the body and ``if_match``. A call of another
@@ -303,7 +342,10 @@ _REQUEST_SELECT = (
     "       r.app, r.status, r.client_via, r.connection_id, r.member_email,"
     "       (CAST(e.content_metadata->'request'->>'expires_at' AS timestamptz)"
     "          > clock_timestamp()) AS live,"
-    "       d.decision, d.created_at AS decided_at"
+    "       d.decision, d.created_at AS decided_at,"
+    "       EXISTS (SELECT 1 FROM pm_agent_run_activities u"
+    "                WHERE u.run_id = e.run_id AND u.type = 'action'"
+    "                  AND u.content->>'action' = 'app_request_refused') AS unrun"
     "  FROM pm_agent_run_activities e"
     "  JOIN pm_agent_runs r ON r.id = e.run_id"
     "  LEFT JOIN LATERAL ("
@@ -320,11 +362,13 @@ _REQUEST_SELECT = (
 
 
 def _state(row: Any) -> str:
-    """``awaiting``, ``approved``, ``declined``, ``done`` or ``expired``."""
+    """``awaiting``, ``approved``, ``declined``, ``done``, ``refused`` or
+    ``expired``. ``refused`` (task 5937) is an approved request that closed
+    because its write was refused: nothing was saved, so it is never ``done``."""
     if row.decision == store.DECLINE:
         return "declined"
     if row.decision == store.APPROVE and row.status == "completed":
-        return "done"
+        return "refused" if getattr(row, "unrun", False) else "done"
     if not row.live:
         return "expired"
     return "approved" if row.decision == store.APPROVE else "awaiting"
@@ -782,6 +826,7 @@ async def open_request(
     app_name: str = "",
     expires_at: datetime | None = None,
     held: Mapping[str, Any] | None = None,
+    files: Sequence[Mapping[str, Any]] | None = None,
 ) -> Opened:
     """Open one app request that waits for *member*, in the caller's tenant
     transaction. Nothing runs.
@@ -796,6 +841,14 @@ async def open_request(
     *held* links the request to one row of a held card. A caller that
     passes neither gets the request of before, with the expiry of
     :data:`REQUEST_TTL` and one unit of the cap.
+
+    STU-FILE Q3 (slice 9, task 5777): *files* are the files of a Studio write,
+    one ``{"field", "change", "name"?, "list"?, "line"?}`` for each file
+    (``invoke._ask_files``).
+    They go in ``request.card.files``, only when there is one, so the card of
+    each other request stays the same. The card shows each name as a value
+    under the mark of the agent, and no id. The digest covers the call and the
+    binding only.
     """
     me = _member(member)
     org_id = _uuid_or_none(org)
@@ -817,6 +870,7 @@ async def open_request(
     if str(bound or "") != org_id:
         raise ValueError("the org is not the org of the bound session")
 
+    card_files = _clean_files(files)
     stored = _clean_call(call)
     if _unshowable(stored):
         raise _refuse(422, BAD_ARGS,
@@ -877,6 +931,7 @@ async def open_request(
             "title": title or op,
             "class_line": CLASS_LINES[cls].format(app=name),
             "client": agent_oauth.client_label(via) if source == "mcp" else "Studio",
+            **({"files": card_files} if card_files else {}),
         },
         "expires_at": expires,
     }
@@ -957,6 +1012,49 @@ async def decide(
                    state=_state(now), created=True)
 
 
+# ── Close an approved request that cannot run (task 5937) ───────────────────
+
+#: The ``action`` of the activity that records why an approved request closed.
+UNRUN_ACTION = "app_request_refused"
+
+
+async def close_unrun(db: Any, *, org: str, member: str, request_id: str, code: str) -> bool:
+    """Close an approved request whose write a rule refused, in the caller's
+    transaction (task 5937).
+
+    A refusal that a second try cannot change (422, 404, 409) must not leave
+    the request approved. An approved request is the open request of its
+    change, so each ask of the same change would draw it again with no
+    Approve. The close moves the run ``in_progress`` to ``completed`` with the
+    event of a decline, and records *code*. The next ask of the change finds
+    no open request and opens a new card. Only the request of *member* in
+    *org* closes, and only while it is approved and not spent. It returns
+    True when this call closed it.
+    """
+    me = _member(member)
+    rid = _uuid_or_none(request_id)
+    if rid is None or not me:
+        return False
+    found = (await db.execute(
+        text(f"{_REQUEST_SELECT} AND e.id = CAST(:rid AS uuid)"),
+        {"org": org, "me": me, "rid": rid})).fetchone()
+    if found is None:
+        return False
+    run = await agent_runs._lock_run(db, str(found.run_id), app=True)
+    if run.status != "in_progress":
+        return False
+    ts = await agent_runs._clock(db)
+    await agent_runs._move_run(db, run, agent_runs.transition(run.status, "app_close"),
+                               ts=ts, user=None, via=None)
+    await db.execute(text(store._SPEND_ACTIVITY_SQL), {
+        "run": str(found.run_id), "app": str(run.app),
+        "content": json.dumps({"body": None, "action": UNRUN_ACTION,
+                               "parameters": {"request_id": rid, "code": str(code)[:64]}},
+                              ensure_ascii=False),
+        "member": me, "via": str(run.client_via or "studio")})
+    return True
+
+
 __all__ = [
     "ASKING_CLASSES",
     "CLASS_LINES",
@@ -978,6 +1076,7 @@ __all__ = [
     "Decided",
     "OpenList",
     "Opened",
+    "close_unrun",
     "decide",
     "list_open",
     "list_waiting",

@@ -18,6 +18,7 @@
 
 import type { Density, ThemeMode } from "./types";
 import { DENSITY_SCALE } from "./types";
+import { arohLook, brand, type Brand } from "../brand";
 
 import { accentFill, accentInk, accentText } from "./contrast";
 
@@ -96,8 +97,17 @@ export const ACCENT_TEXT_SEPARATOR = "|";
  */
 export const MODE_STORAGE_KEY = "theme";
 
+/**
+ * The colour mode of brand `b` for an account that never chose one. The Aroh
+ * look starts in light mode (aroh_look.md §2, decision 7). Metorite stays
+ * dark. A saved mode always wins. Fence: `defaultMode.test.ts`.
+ */
+export function defaultModeOf(b: Brand): ThemeMode {
+  return arohLook(b) ? "light" : "dark";
+}
+
 /** The colour mode of an account that never chose one. `Providers.tsx` reads it. */
-export const DEFAULT_MODE: ThemeMode = "dark";
+export const DEFAULT_MODE: ThemeMode = defaultModeOf(brand());
 
 /**
  * The appearance scope of the account that loaded LAST (`<email>|<orgId>`).

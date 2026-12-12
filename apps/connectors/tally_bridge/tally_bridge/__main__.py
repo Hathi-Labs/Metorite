@@ -14,6 +14,7 @@
     python -m tally_bridge pair --domain <domain>   # link mode (TLY-2): see linkcli.py
     python -m tally_bridge confirm-link --company "<name>"
     python -m tally_bridge unlink
+    python -m tally_bridge diagnostics   # LCJ-7a: the block for a support call
 
 On a dev box the settings and the hashes come from the environment
 (``TALLY_BRIDGE_*``), or from two files: ``--settings-file`` (the settings,
@@ -76,6 +77,7 @@ def main(argv: list[str] | None = None) -> int:
             "tray",
             "set-installer-sid",
             "setup-pipe-check",
+            "diagnostics",
         ],
     )
     parser.add_argument("folder", nargs="?", help="record-requests: where to write the requests")
@@ -167,6 +169,7 @@ def main(argv: list[str] | None = None) -> int:
     small = {
         "set-installer-sid": lambda: _set_installer_sid(args),
         "setup-pipe-check": _setup_pipe_check,
+        "diagnostics": lambda: _diagnostics(args),
     }
     if args.command in small:
         return small[args.command]()
@@ -317,6 +320,10 @@ def _apply_windows(args: argparse.Namespace, runner: Any = None, check_folder: A
     refused = False
     from tally_bridge.windows.acl import UnsafeTallyFolder
 
+    # CONN-9b: an upgrade over a build with the old names leaves no second task
+    # and no second rule.
+    system.remove_legacy(run)
+
     if settings.start_tally_at_signin or _had_startup(run):
         try:
             failed += (
@@ -458,6 +465,7 @@ def _uninstall_windows(args: argparse.Namespace, runner: Any = None) -> int:
     # nothing here.
     run(system.startup_off())
     run(system.firewall_off())
+    system.remove_legacy(run)
     settings_store, secrets = _stores(args)
     if isinstance(secrets, stores.DpapiSecretStore):
         secrets.delete()
@@ -641,6 +649,36 @@ def _setup_pipe_check(request: Any = None) -> int:
         print("The setup pipe check failed (NoAnswer).")
         return 1
     print("PIPE OK")
+    return 0
+
+
+def _diagnostics(args: argparse.Namespace) -> int:
+    """LCJ-7a (task 5878): print the diagnostics block for a support call.
+    It reads the settings and the log file. It never builds the link
+    controller and never opens the link store, because a second process
+    would show a wrong state. It starts nothing and asks nobody, so each field of a running bridge that this process
+    cannot see prints as not known."""
+    from tally_bridge import diagnostics
+
+    try:
+        store, _ = _stores(args)
+        settings = store.load()
+    except Exception as exc:
+        print(f"The diagnostics could not read the settings ({type(exc).__name__}).")
+        return 1
+
+    folder = settings.log_dir or _service_log_dir(args)
+    lines = diagnostics.tail_lines(Path(folder) / BRIDGE_LOG) if folder else []
+    print(
+        diagnostics.build_diagnostics(
+            version=__version__,
+            link_note="not known (open the setup page for the state)",
+            proxy_set=diagnostics.proxy_in_use(os.environ),
+            log_lines=lines,
+            company_names=list(settings.allowed_companies),
+        ),
+        end="",
+    )
     return 0
 
 
@@ -983,6 +1021,10 @@ def _configure_logging(log_dir: str) -> None:
         handler = logging.NullHandler()
     handler.setFormatter(logging.Formatter(LOG_FORMAT))
     logging.basicConfig(level=logging.INFO, handlers=[handler])
+    # LCJ-7a: the last lines stay in memory for the diagnostics of the setup page.
+    from tally_bridge import diagnostics
+
+    diagnostics.install_ring()
 
 
 def _awake_while(keep_awake: bool, run: Any, awake: Any = None) -> None:

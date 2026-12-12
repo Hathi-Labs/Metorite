@@ -30,6 +30,11 @@ _ALLOWED: dict[str, str] = {
         "acb_common, and test_console_dependency_boundary keeps the two apart. "
         "Its _KEY_SHAPE scrubs a vendor error and needs 6-character fragments."
     ),
+    "apps/connectors/tally_bridge/tally_bridge/diagnostics.py": (
+        "The Tally Bridge is a program on the customer's computer. Its pyproject "
+        "lists no acb_common and the program never ships it. Its _JWT scrubs one "
+        "log line of the diagnostics block, with no length floor (task 5878)."
+    ),
     "scripts/reaper.py": (
         "A stdlib-only operations script. It runs outside the workspace venv, so "
         "it cannot import acb_common."
@@ -416,6 +421,7 @@ _PGP_BODY = (
             "---- END SSH2 ENCRYPTED PRIVATE KEY ----",
         ),
     ],
+    ids=["pgp-email-comment", "pgp-apostrophe-comment", "ssh2-quoted-comment"],
 )
 def test_a_header_line_does_not_stop_the_block(begin: str, header: str, end: str) -> None:
     """Task 5381 round 3. An armor header can hold ``'``, ``(``, ``<``, ``@``
@@ -516,8 +522,9 @@ _JSON_BODY = "lQOYBF0abcdEFGHijklMNOP\nZYXWvutsRQPonmlk0123==\n"
             "---- END SSH2 ENCRYPTED PRIVATE KEY ----",
         ),
     ],
+    ids=["pgp-email-comment", "pgp-digit-name", "pgp-no-space", "ssh2-quoted-comment"],
 )
-@pytest.mark.parametrize("as_json", [False, True])
+@pytest.mark.parametrize("as_json", [False, True], ids=["text", "json"])
 def test_an_armor_header_in_any_form_does_not_stop_the_block(
     begin: str, header: str, end: str, as_json: bool
 ) -> None:

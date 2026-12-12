@@ -24,7 +24,7 @@ MAX_TEXT_CHARS = 20_000
 MAX_TITLE_CHARS = 200
 MAX_HEADING_CHARS = 200
 
-_HEADING = re.compile(r"^ {0,3}(#{1,6})[ \t]+(.*?)[ \t]*#*[ \t]*$")
+_HEADING = re.compile(r"^ {0,3}(#{1,6})[ \t]+(.*)$")
 _FENCE = re.compile(r"^ {0,3}(```|~~~)")
 
 
@@ -114,7 +114,9 @@ def extract_section(body_md: str, heading: str | None) -> str | None:
             continue
         depth = len(m.group(1))
         if start is None:
-            if _norm(m.group(2)) == want:
+            # The ``#`` at the end of a heading are no part of its text. One
+            # pattern for the whole line took cubic time (task 6069).
+            if _norm(m.group(2).rstrip(" \t").rstrip("#")) == want:
                 start, level = i, depth
         elif depth <= level:
             return "\n".join(lines[start:i]).strip("\n")

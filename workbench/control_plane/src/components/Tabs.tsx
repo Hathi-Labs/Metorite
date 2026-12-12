@@ -82,8 +82,8 @@ export interface TabDef {
    */
   guideAnchor?: boolean;
   /**
-   * The tab shows but does not open (underline button tabs only). It carries
-   * `aria-disabled`, and a click does nothing. Pair it with a visible hint.
+   * The tab shows but does not open (button tabs). It carries `aria-disabled`,
+   * and a click does nothing. Pair it with a visible hint.
    */
   disabled?: boolean;
 }
@@ -253,9 +253,10 @@ export default function Tabs({
               key={t.id}
               role="tab"
               aria-selected={active}
-              onClick={() => onTabChange(t.id)}
+              aria-disabled={t.disabled ? true : undefined}
+              onClick={() => (t.disabled ? undefined : onTabChange(t.id))}
               title={t.note}
-              className={segmentClass(active)}
+              className={t.disabled ? `${segmentClass(false)} opacity-50` : segmentClass(active)}
             >
               {t.icon && <Icon name={t.icon} className="w-3.5 h-3.5" />}
               {t.label}

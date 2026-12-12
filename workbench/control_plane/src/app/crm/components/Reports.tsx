@@ -33,7 +33,10 @@
 import { useEffect, useState } from "react";
 
 import Icon from "@/components/Icon";
+import Button from "@/components/ui/Button";
 import InfoTip from "@/components/ui/InfoTip";
+import SelectButton from "@/components/ui/SelectButton";
+import { Skeleton } from "@/components/ui/Skeleton";
 import { listDigests } from "../lib/api";
 import { stageAccent } from "../lib/board";
 import { useCrmModeValue } from "../lib/modeContext";
@@ -53,6 +56,7 @@ import {
   hasPipeline,
   hasWinLoss,
   newestDigest,
+  barClass,
   ownerLabel,
   percentLabel,
   plusLabel,
@@ -61,45 +65,166 @@ import {
   undatedNotice,
   windowLabel,
 } from "../lib/reports";
-import type { CrmDigest, CrmReports } from "../lib/types";
+import {
+  leadPipelineLine,
+  leadPipelineRows,
+  OWNERS_NOTE,
+  reportPipelineOptions,
+  WEIGHTED_NOTE,
+} from "../lib/reportPipeline";
+import { showPicker } from "../lib/pipelines";
+import { TARGETS_FAILED, ownerTargetCell, type MonthTargets } from "../lib/targets";
+import type { CrmDigest, CrmReports, DealPipeline } from "../lib/types";
 
 export default function Reports({
   reports,
   loading,
+  pipelines = null,
+  pipelineId = null,
+  onPipeline,
+  notice = null,
+  funnelScreen = null,
+  stageTime = null,
+  leadReports = null,
+  targets = null,
+  me = null,
+  exploreEntry = null,
 }: {
   reports: CrmReports | null;
   loading: boolean;
+  /** The deal pipelines. The picker shows for two or more (CRM-M3f). */
+  pipelines?: DealPipeline[] | null;
+  /** The pipeline that the three reports read, or null for all of them. */
+  pipelineId?: string | null;
+  onPipeline?: (id: string | null) => void;
+  /** A plain line above the blocks, for a fall back to all pipelines. */
+  notice?: string | null;
+  /** CRX 4d: the new Funnel screen, for an org on `CRM_FUNNEL_ORGS`. Null draws the old funnel. */
+  funnelScreen?: React.ReactNode;
+  /** CRX 5b: the time-in-stage card, for an org on `CRM_STAGE_TIME_ORGS`. */
+  stageTime?: React.ReactNode;
+  /** CRX 5d: "Leads by month" and "Which source pays", under the new Funnel. */
+  leadReports?: React.ReactNode;
+  /** CRX 9c: the read of the targets of this month, for a column of "By owner". Null: no column. */
+  targets?: MonthTargets | null;
+  /** The address of the caller, for the target of their own row. */
+  me?: string | null;
+  /** CRX 9a: the way into Explore, for an org on `CRM_EXPLORE_ORGS`. It sits in the head row, so every branch draws it. */
+  exploreEntry?: React.ReactNode;
 }) {
+  // The picker stays while a read fails or loads, so the member can go back.
+  const pipelineRow =
+    onPipeline && pipelines && showPicker(pipelines) ? (
+      <>
+        <SelectButton
+          label="Pipeline"
+          value={pipelineId ?? ""}
+          options={reportPipelineOptions(pipelines)}
+          defaultValue=""
+          onChange={(id) => onPipeline(id || null)}
+          widthClass="w-48"
+        />
+        {notice && <p className="text-xs text-muted-foreground">{notice}</p>}
+      </>
+    ) : null;
+  const picker =
+    pipelineRow || exploreEntry ? (
+      <div className="flex flex-wrap items-center gap-3">
+        {pipelineRow}
+        {exploreEntry}
+      </div>
+    ) : null;
+  if (funnelScreen) {
+    // CRX 4d: the Funnel reads its own route. So it keeps one place in the tree: a
+    // report that loads or fails never takes it away, and never fades it.
+    const fade = { className: `space-y-6 ${loading ? "opacity-60" : ""}`, "aria-busy": loading || undefined };
+    return (
+      <div className="pb-askbar flex-1 space-y-6 overflow-y-auto p-4 sm:p-6">
+        {picker}
+        {reports ? (
+          <div {...fade}>
+            <DigestCard />
+            <Forecast reports={reports} />
+          </div>
+        ) : (
+          <p className="py-8 text-center text-sm text-muted-foreground">
+            {loading ? "Reading the pipeline…" : "The other reports are not here yet. Press Refresh."}
+          </p>
+        )}
+        {funnelScreen}
+        {stageTime}
+        {leadReports}
+        {reports && (
+          <div {...fade}>
+            <ReportsTail reports={reports} pipelineChosen={Boolean(pipelineId)} targets={targets} me={me} />
+          </div>
+        )}
+      </div>
+    );
+  }
   if (!reports) {
     return (
-      <div className="flex flex-1 items-center justify-center p-8">
-        <p className="text-sm text-muted-foreground">
+      <div className="flex flex-1 flex-col gap-6 p-4 sm:p-6">
+        {picker}
+        <p className="py-8 text-center text-sm text-muted-foreground">
           {loading ? "Reading the pipeline…" : "No report yet — hit Refresh."}
         </p>
       </div>
     );
   }
   return (
-    <div className="flex-1 space-y-6 overflow-y-auto p-4 sm:p-6">
-      <DigestCard />
-      <Forecast reports={reports} />
-      <Funnel reports={reports} />
-      <div className="grid gap-6 lg:grid-cols-2">
-        <WinLoss reports={reports} />
-        <Leaderboard reports={reports} />
+    <div className="pb-askbar flex-1 space-y-6 overflow-y-auto p-4 sm:p-6">
+      {picker}
+      {/* While a new choice loads, the old numbers stay but fade, so a
+          pipeline's figures are never read under another pipeline's name. */}
+      <div
+        className={`space-y-6 ${loading ? "opacity-60" : ""}`}
+        aria-busy={loading || undefined}
+      >
+        <DigestCard />
+        <Forecast reports={reports} />
+        <Funnel reports={reports} />
+        {stageTime}
+        <ReportsTail reports={reports} pipelineChosen={Boolean(pipelineId)} targets={targets} me={me} />
       </div>
     </div>
   );
 }
 
+/** The blocks under the funnel, for both funnels. */
+function ReportsTail({
+  reports,
+  pipelineChosen,
+  targets,
+  me,
+}: {
+  reports: CrmReports;
+  pipelineChosen: boolean;
+  targets: MonthTargets | null;
+  me: string | null;
+}) {
+  return (
+    <>
+      <div className="grid gap-6 lg:grid-cols-2">
+        <WinLoss reports={reports} />
+        <Leaderboard reports={reports} pipelineChosen={pipelineChosen} targets={targets} me={me} />
+      </div>
+      <LeadPipelines reports={reports} />
+    </>
+  );
+}
+
 /** One report block: a titled card with a one-line reading instruction. */
-function Block({
+export function Block({
   title,
   blurb,
   method,
+  note,
   children,
 }: {
   title: string;
+  /** A short line under the title (CRM-M3f). */
+  note?: string;
   /** One short line (CRM-U15). */
   blurb: string;
   /** How the figures are worked out. It sits behind an info icon. */
@@ -109,6 +234,7 @@ function Block({
   return (
     <section className="rounded-xl border border-border bg-card p-4 sm:p-5">
       <h2 className="text-sm font-semibold text-foreground">{title}</h2>
+      {note && <p className="text-xs text-muted-foreground">{note}</p>}
       <p className="mt-0.5 flex items-center gap-1 text-xs text-muted-foreground">
         {blurb}
         {method && <InfoTip label={`How ${title.toLowerCase()} is worked out`}>{method}</InfoTip>}
@@ -146,6 +272,31 @@ function Figure({
   );
 }
 
+// ── Leads for each lead pipeline (CRM-M3f) ────────────────────────────────
+
+/** One small list. It shows only for an org that has a lead pipeline. */
+function LeadPipelines({ reports }: { reports: CrmReports }) {
+  const rows = leadPipelineRows(reports.leadPipelines);
+  if (rows.length === 0) return null;
+  return (
+    <Block
+      title="Leads by lead pipeline"
+      blurb="How many leads each lead pipeline holds, and how many became deals."
+    >
+      <ul className="divide-y divide-border">
+        {rows.map((row) => (
+          <li key={row.id ?? "default"} className="flex items-center justify-between gap-3 py-2">
+            <span className="min-w-0 truncate text-xs text-foreground">{row.name}</span>
+            <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+              {leadPipelineLine(row)}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </Block>
+  );
+}
+
 // ── 1 · the forecast ──────────────────────────────────────────────────────
 
 function Forecast({ reports }: { reports: CrmReports }) {
@@ -158,7 +309,7 @@ function Forecast({ reports }: { reports: CrmReports }) {
     <Block
       title="Forecast by stage"
       blurb="Open deals in each stage, with the weighted amount."
-      method="Open and ongoing lanes only. Weighted amount is each deal's amount at its own probability, falling back to its stage's default. Won is booked revenue, lost is nothing, and a parked deal is nobody's forecast."
+      method={`Open and ongoing lanes only. Weighted amount is each deal's amount at its own probability, falling back to its stage's default. Won is booked revenue, lost is nothing, and a parked deal is nobody's forecast. ${WEIGHTED_NOTE}`}
     >
       <div className="mb-4 grid grid-cols-2 gap-4 sm:grid-cols-3">
         <Figure label="Open deals" value={String(pipeline.count)} />
@@ -194,7 +345,7 @@ function Forecast({ reports }: { reports: CrmReports }) {
               </span>
               <span className="h-2 min-w-0 flex-1 overflow-hidden rounded-full bg-secondary">
                 <span
-                  className="block h-full rounded-full bg-primary"
+                  className={`block h-full rounded-full ${barClass(index)}`}
                   style={{ width: `${widths[index]}%` }}
                 />
               </span>
@@ -265,7 +416,7 @@ function Funnel({ reports }: { reports: CrmReports }) {
                   </span>
                   <span className="h-2 min-w-0 flex-1 overflow-hidden rounded-full bg-secondary">
                     <span
-                      className="block h-full rounded-full bg-primary"
+                      className={`block h-full rounded-full ${barClass(index)}`}
                       style={{ width: `${widths[index]}%` }}
                     />
                   </span>
@@ -391,13 +542,30 @@ function WinLoss({ reports }: { reports: CrmReports }) {
 
 // ── 4 · owner leaderboard ─────────────────────────────────────────────────
 
-function Leaderboard({ reports }: { reports: CrmReports }) {
+function Leaderboard({
+  reports,
+  pipelineChosen = false,
+  targets = null,
+  me = null,
+}: {
+  reports: CrmReports;
+  pipelineChosen?: boolean;
+  /** CRX 9c: the read of this month. Null: no Target column, as before. */
+  targets?: MonthTargets | null;
+  me?: string | null;
+}) {
   const { owners } = reports;
   const compact = useCompactMoney();
+  // CRX 9c: with the Target column, the number columns keep a gap at 390 px.
+  // Off the flag, the table is the one of before.
+  const gap = targets ? " pl-2" : "";
   return (
     <Block
       title="By owner"
-      blurb={`Open and won deals for each owner. Won is ${windowLabel(owners.window_days)}.`}
+      note={pipelineChosen ? OWNERS_NOTE : undefined}
+      blurb={`Open and won deals for each owner. Won is ${windowLabel(owners.window_days)}.${
+        targets ? " Target is this month: the share of it won this month, for all pipelines." : ""
+      }`}
     >
       {!hasOwners(owners) ? (
         <Empty>No deals are assigned yet.</Empty>
@@ -406,21 +574,22 @@ function Leaderboard({ reports }: { reports: CrmReports }) {
           <thead>
             <tr className="text-muted-foreground">
               <th className="pb-2 text-left font-normal">Owner</th>
-              <th className="pb-2 text-right font-normal">Open</th>
-              <th className="pb-2 text-right font-normal">Weighted</th>
-              <th className="pb-2 text-right font-normal">Won</th>
+              <th className={`pb-2${gap} text-right font-normal`}>Open</th>
+              <th className={`pb-2${gap} text-right font-normal`}>Weighted</th>
+              <th className={`pb-2${gap} text-right font-normal`}>Won</th>
+              {targets && <th className={`${TARGET_WIDTH} pb-2 pl-3 text-right font-normal`}>Target</th>}
             </tr>
           </thead>
           <tbody>
             {owners.owners.map((row) => (
               <tr key={row.owner_email ?? "__unassigned__"} className="border-t border-border">
-                <td className="max-w-[10rem] truncate py-1.5 text-foreground">
+                <td className="max-w-[10rem] truncate py-1.5 text-foreground" title={row.owner_email ?? undefined}>
                   {ownerLabel(row.owner_email)}
                 </td>
-                <td className="py-1.5 text-right tabular-nums text-muted-foreground">
+                <td className={`py-1.5${gap} text-right tabular-nums text-muted-foreground`}>
                   {row.open_deals}
                 </td>
-                <td className="py-1.5 text-right tabular-nums text-foreground">
+                <td className={`py-1.5${gap} text-right tabular-nums text-foreground`}>
                   {compact(row.weighted, row.currency)}
                   {(row.others?.length ?? 0) > 0 && (
                     <span className="block text-[11px] text-muted-foreground">
@@ -428,7 +597,7 @@ function Leaderboard({ reports }: { reports: CrmReports }) {
                     </span>
                   )}
                 </td>
-                <td className="py-1.5 text-right tabular-nums text-muted-foreground">
+                <td className={`py-1.5${gap} text-right tabular-nums text-muted-foreground`}>
                   {compact(row.won_amount, row.currency)}
                   {(row.others?.length ?? 0) > 0 && (
                     <span className="block text-[11px]">
@@ -436,10 +605,19 @@ function Leaderboard({ reports }: { reports: CrmReports }) {
                     </span>
                   )}
                 </td>
+                {targets && <TargetCell targets={targets} row={row} me={me} money={compact} />}
               </tr>
             ))}
           </tbody>
         </table>
+      )}
+      {targets?.error && !targets.body && (
+        <p role="alert" className="mt-3 flex flex-wrap items-center gap-2 text-xs text-destructive">
+          {TARGETS_FAILED} {targets.error}
+          <Button size="sm" variant="secondary" onClick={targets.retry}>
+            Try again
+          </Button>
+        </p>
       )}
       {owners.omitted > 0 && (
         <p className="mt-3 text-[11px] text-muted-foreground">
@@ -448,6 +626,51 @@ function Leaderboard({ reports }: { reports: CrmReports }) {
         </p>
       )}
     </Block>
+  );
+}
+
+/**
+ * The width of the Target column (CRX 9c). It is fixed, so the placeholder, a
+ * loaded cell and a failed read take the same room, and the columns of before
+ * never move when the read lands. The text inside wraps at the width less the
+ * padding of the cell (`pl-3`, 0.75rem).
+ */
+const TARGET_WIDTH = "w-28 sm:w-36";
+const TARGET_TEXT_WIDTH = "max-w-[6.25rem] sm:max-w-[8.25rem]";
+
+/**
+ * One cell of the Target column (CRX 9c). The words come from `lib/targets.ts`.
+ * While the read runs, the cell of an owner holds a placeholder, so the column
+ * never jumps in. A failed read leaves the cell empty, and the words under the
+ * table say why. The unassigned row has no target, so it holds none.
+ */
+function TargetCell({
+  targets,
+  row,
+  me,
+  money,
+}: {
+  targets: MonthTargets;
+  row: CrmReports["owners"]["owners"][number];
+  me: string | null;
+  money: ReturnType<typeof useCompactMoney>;
+}) {
+  if (!targets.body && targets.loading && row.owner_email) {
+    return (
+      <td className="py-1.5 pl-3 text-right">
+        <Skeleton className="ml-auto h-3 w-12" />
+      </td>
+    );
+  }
+  const cell = ownerTargetCell(targets.body, row.owner_email, row.currency, me, money);
+  return (
+    <td className="py-1.5 pl-3 text-right tabular-nums text-muted-foreground" title={cell?.title}>
+      {/* A long cell wraps, so the four columns of before keep their room. */}
+      <span className={`inline-block ${TARGET_TEXT_WIDTH}`}>
+        {cell?.text ?? ""}
+        {cell?.note && <span className="block">{cell.note}</span>}
+      </span>
+    </td>
   );
 }
 

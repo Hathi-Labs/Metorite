@@ -339,6 +339,20 @@ describe("U14", () => {
   });
 });
 
+describe("U15", () => {
+  it("flags text under 12 px in a class or a style", () => {
+    expect(only("U15", fixture("small-text-dropdown.html")).length).toBeGreaterThanOrEqual(2);
+    expect(only("U15", '<p class="mb-1 text-[10px] text-muted-foreground">Help</p>')).toHaveLength(1);
+    expect(only("U15", '<p style="font-size: 11px">Help</p>')).toHaveLength(1);
+  });
+
+  it("passes 12 px and up, and an element with no text of its own", () => {
+    expect(only("U15", '<p class="text-xs">Help</p>')).toEqual([]);
+    expect(only("U15", '<p class="text-[12px]">Help</p>')).toEqual([]);
+    expect(only("U15", '<div class="text-[10px]"><p class="text-sm">Help</p></div>')).toEqual([]);
+  });
+});
+
 describe("the UX_LINT switch", () => {
   const f = (rank: UxFinding["rank"]): UxFinding => ({ rule: "U1", rank, message: "", evidence: "", where: "" });
 

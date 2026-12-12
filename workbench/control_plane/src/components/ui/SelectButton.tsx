@@ -323,6 +323,12 @@ export interface SelectButtonProps {
    */
   prompt?: string;
   /**
+   * WF-2d. The open list holds the focus (`AnchoredPanel`, `lib/panelFocus.ts`):
+   * it starts on the first row, Tab stays in the list, and the trigger gets the
+   * focus back. For a list that ends in an act, so a keyboard reaches it.
+   */
+  containFocus?: boolean;
+  /**
    * WS-27bn R5b. Show a filter box when the list has MORE options than
    * this. Absent: no filter box.
    */
@@ -371,6 +377,7 @@ export function SelectButton({
   layer,
   prefix,
   prompt,
+  containFocus = false,
   filterAbove,
   panelMaxHeight,
   id,
@@ -506,6 +513,7 @@ export function SelectButton({
         // The inline max-height `AnchoredPanel` sets beats the class, so
         // `max-h-64` only stays as the fallback when no number is given.
         maxHeight={panelMaxHeight}
+        containFocus={containFocus}
         align={align}
         className="max-h-64 w-max p-1"
         panelProps={structured ? undefined : { id: listId, role: "listbox", "aria-label": label }}

@@ -174,6 +174,7 @@ export default function ConfirmationQueue({ cards, errors, onAnswer, initialInde
       context={card.context}
       fenced={card.fenced}
       plan={card.plan}
+      publish={card.publish}
       error={errors?.get(card.key)}
       rows={view.rows}
       onToggle={(id, on) => tick({ type: "toggle", card, id, on })}

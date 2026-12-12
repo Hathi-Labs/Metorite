@@ -2,10 +2,13 @@
 // in. The script is read from disk and run unchanged with `new Function`.
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { describe, expect, it } from "vitest";
+import { transformSync } from "esbuild";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 const PATH = resolve(__dirname, "../../../../../public/embed/form.js");
 const SRC = readFileSync(PATH, "utf-8");
+/** The script that the first lines loaded. A line with no `data-show` must get the same page from both. */
+const V1 = readFileSync(resolve(__dirname, "__fixtures__/embedV1.txt"), "utf-8");
 const ORIGIN = "https://forms.example.com";
 
 type Listener = (e: unknown) => void;
@@ -107,9 +110,9 @@ function makePage(search = "", referrer = "") {
     body.insertBefore(s, null);
     return s;
   }
-  function run(script: FakeEl, current = true) {
+  function run(script: FakeEl, current = true, source = SRC) {
     doc.currentScript = current ? script : null;
-    new Function("document", "window", "CustomEvent", SRC)(doc, win, CustomEventFake);
+    new Function("document", "window", "CustomEvent", source)(doc, win, CustomEventFake);
     body.children.filter((c) => c.tag === "iframe").forEach(applyStyle);
   }
   const frames = () => body.children.filter((c) => c.tag === "iframe");
@@ -117,7 +120,7 @@ function makePage(search = "", referrer = "") {
     (listeners.message || []).forEach((l) => l({ data, origin, source }));
   }
   const setPath = (path: string) => { win.location.pathname = path; };
-  return { addScript, run, frames, post, fired, listeners, setPath };
+  return { addScript, run, frames, post, fired, listeners, setPath, body, doc, win };
 }
 
 function query(src: string): Record<string, string> {
@@ -139,7 +142,7 @@ describe("form.js source", () => {
     },
   );
   it("is one IIFE with no global", () => {
-    expect(SRC.startsWith("(function () {")).toBe(true);
+    expect(SRC.startsWith("(function(){")).toBe(true);
     expect(SRC.trimEnd().endsWith("})();")).toBe(true);
     expect(SRC).not.toMatch(/window\.\w+\s*=/);
   });
@@ -404,5 +407,167 @@ describe("form.js fallback script choice", () => {
     const s = p.addScript(TOKEN);
     p.run(s, false);
     expect(s.attrs["data-form-frame"]).toBeTruthy();
+  });
+});
+
+describe("form.js against the first one", () => {
+  it("is its source, made small", () => {
+    // `node scripts/build-embed.mjs` writes it, with these options.
+    const source = readFileSync(resolve(__dirname, "../../../../../embed/form.js"), "utf-8");
+    expect(SRC).toBe(transformSync(source, { minify: true, target: "es2017", charset: "ascii", legalComments: "none" }).code);
+  });
+
+  const LINES: [string, string | null, Record<string, string>, string, string, string][] = [
+    ["a plain line", TOKEN, {}, "", "", `${ORIGIN}/f/embed.js`],
+    ["every part", TOKEN, { "data-tag": "poster", "data-title": "A & B", "data-page-path": "/x/y" }, "?utm_source=a%20b&utm_medium=&utm_content=%F0%9F%98%80&q=1", "https://user:pw@ref.example:8443/a?b=1#c", `${ORIGIN}/f/embed.js`],
+    ["bad parts", TOKEN, { "data-tag": "A B", "data-page-path": "//e" }, "?utm_term=" + "a".repeat(499) + "%F0%9F%98%80", "android-app://x/y", "http://localhost:4001/embed/form.js?v=2"],
+    ["a wrong way to show", TOKEN, { "data-show": "popups" }, "", "", `${ORIGIN}/f/embed.js`],
+    ["no token", null, {}, "", "", `${ORIGIN}/f/embed.js`],
+    ["a bad token", "a b", {}, "", "", `${ORIGIN}/f/embed.js`],
+    ["no address", TOKEN, {}, "", "", "javascript:void(0)"],
+  ];
+  it.each(LINES)("%s: the same page", (_n, token, extra, search, referrer, src) => {
+    const [old, now] = [V1, SRC].map((source) => {
+      const p = makePage(search, referrer);
+      for (const current of [true, false]) p.run(p.addScript(token, extra, src), current, source);
+      p.run(p.addScript("tok_secondXYZ", extra, src), true, source);
+      const frame = p.frames()[0];
+      const origin = new URL(src).origin;
+      if (frame) {
+        for (const height of [1, 900, 1e9, NaN, "9"]) p.post({ type: "form:resize", token, height }, origin, frame.contentWindow);
+        for (const m of [null, 5, "x", { type: "form:done", token }, { type: "form:close", token }, { type: "form:done", token: "other" }]) p.post(m, origin, frame.contentWindow);
+      }
+      return { page: p.body.children.map((c) => [c.tag, c.attrs, c.style.cssText, c.style.height, c.src]), fired: p.fired, listens: p.listeners.message?.length };
+    });
+    expect(now).toEqual(old);
+  });
+});
+
+// ── The popup and the side tab (WF-3e, task 6094) ──
+//
+// `e2e/crm-form-popup.spec.ts` proves them in a real browser, with a strict CSP.
+
+type Pop = FakeEl & { kids: Pop[]; textContent?: string; onclick?: () => void; offsetWidth?: number; open?: number; focused?: boolean; shadowRoot?: Pop };
+
+function makePopPage(dialog = true) {
+  const p = makePage();
+  const made = p.doc.createElement;
+  const full = (tag: string): Pop => {
+    const el = made(tag) as Pop;
+    el.kids = [];
+    Object.assign(el, {
+      append: (...all: Pop[]) => all.forEach((k) => { k.parentNode = el; el.kids.push(k); }),
+      attachShadow: () => (el.shadowRoot = full("shadow")),
+      focus: () => { el.focused = true; },
+      showModal: () => { el.open = (el.open ?? 0) + 1; size(el, 900); },
+      close: () => { if (el.open) { el.open = 0; size(el, 0); } },
+    });
+    if (tag === "iframe") el.src = "";
+    return el;
+  };
+  p.doc.createElement = full;
+  const style = { overflow: "scroll", set: [] as string[], setProperty(k: string, v: string, how: string) { style.set.push(`${k}:${v}:${how}`); style.overflow = v; } };
+  const body = p.body as unknown as { append: (n: FakeEl) => void };
+  body.append = (n) => p.body.insertBefore(n, null);
+  Object.assign(p.doc, { documentElement: { style }, body: p.body, head: makeEl("head") });
+  if (dialog) Object.assign(p.win, { HTMLDialogElement: class {} });
+  // A browser tells the size of the dialog: 0 when it is shut, or out of the page.
+  const sized: [Pop, () => void][] = [];
+  vi.stubGlobal("ResizeObserver", class { constructor(private tell: () => void) {} observe(el: Pop) { sized.push([el, this.tell]); } });
+  const size = (el: Pop, width: number) => { el.offsetWidth = width; sized.forEach(([of, tell]) => of === el && tell()); };
+  const boxes = () => p.body.children.filter((c) => c.tag.startsWith("form-")) as Pop[];
+  const parts = (n = 0) => {
+    const [button, dialogEl] = boxes()[n].shadowRoot!.kids;
+    return { button, dialog: dialogEl, close: dialogEl.kids[0], frame: dialogEl.kids[1] };
+  };
+  return { ...p, style, boxes, parts, size };
+}
+
+describe("form.js popup and side tab", () => {
+  afterEach(() => vi.unstubAllGlobals());
+  it("loads nothing and opens nothing before a click, and locks the page while it is open", () => {
+    const p = makePopPage();
+    p.run(p.addScript(TOKEN, { "data-show": "popup", "data-title": "<b>Ask us</b>" }));
+    const { button, dialog, close, frame } = p.parts();
+    expect(p.frames()).toHaveLength(0);
+    expect([frame.src, dialog.open]).toEqual(["", undefined]);
+    expect(button.textContent).toBe("<b>Ask us</b>");
+    expect([dialog.attrs["aria-label"], button.attrs["aria-haspopup"], close.attrs["aria-label"], frame.attrs.title]).toEqual(["<b>Ask us</b>", "dialog", "Close", "<b>Ask us</b>"]);
+    button.onclick!();
+    expect([dialog.open, button.focused]).toEqual([1, true]);
+    expect(p.style.set).toEqual(["overflow:hidden:important"]);
+    const src = frame.src!;
+    expect(query(src)).toMatchObject({ embed: "1", popup: "1", origin: "https://customer.example.org" });
+    close.onclick!();
+    expect([dialog.open, p.style.overflow]).toEqual([0, "scroll"]);
+    button.onclick!();
+    expect(frame.src).toBe(src);
+  });
+  it("closes for an Escape of its own form only, and stays after an answer", () => {
+    const p = makePopPage();
+    p.run(p.addScript(TOKEN, { "data-show": "tab" }));
+    const { button, dialog, frame } = p.parts();
+    button.onclick!();
+    p.post({ type: "form:done", token: TOKEN }, ORIGIN, frame.contentWindow);
+    expect([dialog.open, p.fired.length]).toEqual([1, 1]);
+    p.post({ type: "form:close", token: TOKEN }, "https://evil.example.com", frame.contentWindow);
+    p.post({ type: "form:close", token: TOKEN }, ORIGIN, {});
+    p.post({ type: "form:close", token: "other_token_1" }, ORIGIN, frame.contentWindow);
+    expect(dialog.open).toBe(1);
+    p.post({ type: "form:resize", token: TOKEN, height: 700 }, ORIGIN, frame.contentWindow);
+    expect(frame.style.height).toBe("700px");
+    p.post({ type: "form:close", token: TOKEN }, ORIGIN, frame.contentWindow);
+    expect(dialog.open).toBe(0);
+  });
+  it("frees the scroll when a router takes the dialog away, and closes on Back", () => {
+    const p = makePopPage();
+    p.run(p.addScript(TOKEN, { "data-show": "popup" }));
+    const { button, dialog } = p.parts();
+    button.onclick!();
+    expect(p.style.overflow).toBe("hidden");
+    p.size(dialog, 500); // A phone turns.
+    p.size(dialog, 0);
+    expect(p.style.overflow).toBe("scroll");
+    button.onclick!();
+    p.listeners.popstate.forEach((l) => l({}));
+    expect([dialog.open, p.style.overflow]).toEqual([0, "scroll"]);
+    const inline = makePage();
+    inline.run(inline.addScript(TOKEN));
+    expect(inline.listeners.popstate).toBeUndefined();
+  });
+  it("puts the popup where the line stands, and each tab at the side under the one before", () => {
+    const p = makePopPage();
+    const s = p.addScript(TOKEN, { "data-show": "popup" });
+    p.run(s);
+    p.run(p.addScript(TOKEN, { "data-show": "tab" }));
+    p.run(p.addScript("tok_secondXYZ", { "data-show": "tab", "data-color": "#8a3b1f", "data-ink": "#fff" }));
+    expect(p.body.children[1].tag).toBe("form-popup");
+    expect(p.boxes().map((b) => [b.tag, b.style.cssText])).toEqual(["form-popup", "form-tab", "form-tab"].map((t) => [t, "all:initial!important"]));
+    const css = p.boxes().map((_, n) => p.parts(n).button.style.cssText);
+    expect(css[0]).not.toContain("fixed");
+    expect([css[1], css[2]].map((c) => /top:(\d+vh)/.exec(c)?.[1])).toEqual(["25vh", "50vh"]);
+    expect(css[0]).toContain("background:#222;color:#fff");
+    expect(css[2]).toContain("background:#8a3b1f;color:#fff");
+  });
+  it("draws one button for a form, beside its inline form", () => {
+    const p = makePopPage();
+    for (const show of ["popup", "popup", "inline"]) p.run(p.addScript(TOKEN, { "data-show": show }));
+    expect([p.boxes().length, p.frames().length]).toEqual([1, 1]);
+  });
+  it("shows the form in the page when the browser has no dialog", () => {
+    const p = makePopPage(false);
+    p.run(p.addScript(TOKEN, { "data-show": "tab" }));
+    expect([p.boxes().length, p.frames().length]).toEqual([0, 1]);
+    expect(query(p.frames()[0].src!).popup).toBeUndefined();
+  });
+  it("shows a popup of the head in the body", () => {
+    const p = makePopPage();
+    const s = p.addScript(TOKEN, { "data-show": "popup" });
+    s.parentNode = (p.doc as unknown as { head: FakeEl }).head;
+    p.run(s);
+    expect(p.boxes()).toHaveLength(1);
+  });
+  it("writes no markup, so a strict style rule of a page stops nothing", () => {
+    expect(SRC).not.toMatch(/style=|<style|insertAdjacent|outerHTML|srcdoc/i);
   });
 });

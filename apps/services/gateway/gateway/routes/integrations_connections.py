@@ -32,6 +32,12 @@ result on the row (``mcp.record_test``), and the list returns it as
 ``MCP_TEST_STATE_ORGS`` holds the org. The flag comes with the rows in one
 read. Only with it does the console say "Not tested yet" or "Test failed".
 
+**The health (CSY-12, task 5300).** With ``MCP_SERVER_HEALTH_ORGS`` on for the
+org, each MCP row that a chat turn reached carries ``health``, from
+``acb_common.mcp_health``: up with the last answer, or down since the first
+failed turn, with a reason code. A Test that passes closes the breaker and the
+bell note of the server. Off, ``health`` is ``None`` and nothing reads Redis.
+
 **The connect guide (LCJ-1, task 5677).** ``connect_guide`` says whether
 ``CONNECT_GUIDE_ORGS`` holds the org. Only then does the Add menu show
 "Connect Tally" and "Connect Business Central (on-premises)".
@@ -66,7 +72,8 @@ who, what, when, which organization. Fence:
 from __future__ import annotations
 
 import uuid
-from dataclasses import replace
+from collections.abc import Set as AbstractSet
+from dataclasses import dataclass, replace
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -184,6 +191,21 @@ class LastTestOut(BaseModel):
     at: str
 
 
+class HealthOut(BaseModel):
+    """CSY-12 (task 5300): the health of an MCP server, as the chat saw it.
+
+    ``state`` is ``up`` or ``down``. A down server names the first failed turn
+    of its outage (``since``) and a reason code of ``mcp_health.REASONS``.
+    Times are epoch seconds. No message, no URL and no member."""
+
+    state: str
+    since: int | None = None
+    reason: str | None = None
+    last_ok_at: int | None = None
+    fails_in_row: int = 0
+    breaker_open: bool = False
+
+
 class Row(BaseModel):
     """One connection. It holds no credential, ever (spec §3.2)."""
 
@@ -202,6 +224,11 @@ class Row(BaseModel):
     #: after the first poll with its source up. ``None`` on each other row.
     #: Only the connect guide reads it. The Test and the run filters do not.
     link_first_poll_at: str | None = None
+    #: LCJ-5 (task 5879): a ``link`` row that needs an admin, by the one rule
+    #: of ``mcp.link_down_states``: ``needs_pairing`` or ``not_polling``. The
+    #: bell reads the same rule. ``None`` on each other row, and for an org off
+    #: ``CONNECT_GUIDE_ORGS``. The row then offers "Connect again".
+    link_attention: str | None = None
     last_error: str | None = None
     setup_href: str | None = None
     can_disconnect: bool = False
@@ -228,6 +255,10 @@ class Row(BaseModel):
     #: is a secret.
     connection_id: str | None = None
     consent_id: str | None = None
+    #: CSY-12 (task 5300): the health of an MCP row, from the chat's turns
+    #: (``acb_common.mcp_health``). Only while ``MCP_SERVER_HEALTH_ORGS`` holds
+    #: the org, and only for a server that a turn reached. ``None`` otherwise.
+    health: HealthOut | None = None
     #: FLOW-1 (§3.11.3): the state of an ``api:`` row, from
     #: ``connect.attention``. ``None`` on each other row. Never ``finishing``.
     attention: str | None = None
@@ -547,14 +578,71 @@ _LINK_DETAIL_KEYS = (
 )
 
 
+@dataclass(frozen=True)
+class _LinkLive:
+    """What the list shows of one ``link`` row beyond its stored state.
+    ``status`` is ``None`` to keep the stored one. ``entry`` is the input of
+    the one rule of LCJ-5 (``mcp.link_down_states``)."""
+
+    status: str | None
+    last_error: str | None
+    last_sync_at: str | None
+    first_poll_at: str | None
+    entry: tuple[Any, Any, bool]
+
+
+async def _link_live_facts(org: str, srv: Any, status: str,
+                           detail: dict[str, str]) -> _LinkLive | None:
+    """The live facts of one ``link`` row, or ``None`` to show the stored row.
+
+    * LNK-4c (§3.8.6): a ``connected`` row reads its health key. One read
+      for each link row, and none when the org is off ``LINK_CONNECTOR_ORGS``.
+      A fault keeps the stored row.
+    * LCJ-1b (task 5826): a row that waits for its first poll keeps its
+      stored status and error, as the Test and the run filters read them. The
+      poll time of a first poll with the source up rides in its own field.
+
+    The list writes no row. *detail* takes ``copy_at``."""
+    from gateway.connections import mcp as mcp_registry
+
+    if status == "connected":
+        view = await mcp_registry.link_view(org, srv)
+        if view is None:
+            return None
+        if view.copy_at:
+            detail["copy_at"] = view.copy_at
+        return _LinkLive(
+            status="error" if view.code else None,
+            last_error=view.code or None,
+            last_sync_at=_iso(view.polled_at) if view.polled_at is not None else None,
+            first_poll_at=None,
+            entry=(srv, view.polled_at or srv.last_sync_at, False),
+        )
+    if status == store.STATUS_NEEDS_RECONNECT:
+        shown = await mcp_registry.link_display_state(org, srv)
+        first = (_iso(shown.polled_at) if shown is not None and shown.code is None
+                 and shown.polled_at is not None else None)
+        return _LinkLive(status=None, last_error=None, last_sync_at=None,
+                         first_poll_at=first, entry=(srv, None, shown is not None))
+    return None
+
+
 async def _mcp_rows(org: str, user: UserContext) -> list[Row]:
     """The MCP servers of *org*, from the registry (IN-4). Never a header."""
     from gateway.connections import mcp as mcp_registry
+    from gateway.connections import mcp_health_probe
 
     oauth_on = _mcp_oauth_on()
     test_on = mcp_test_state_allowed(org)
+    guide_on = connect_guide_allowed(org)
     out: list[Row] = []
-    for srv in await mcp_registry.list_servers(org):
+    servers = await mcp_registry.list_servers(org)
+    # CSY-12: one read of the health of each server. Off, no read.
+    health = await _mcp_health(org, [srv.name for srv in servers],
+                               live={srv.name for srv in servers if mcp_health_probe.live(srv)})
+    #: LCJ-5: ``(server, polled_at, first_poll)`` of each link row, for the one rule.
+    down: list[tuple[Any, Any, bool]] = []
+    for srv in servers:
         detail = {
             "name": srv.name,
             "transport": srv.transport,
@@ -582,28 +670,14 @@ async def _mcp_rows(org: str, user: UserContext) -> list[Row]:
                       else None)
         last_sync_at: str | None = None
         link_first_poll_at: str | None = None
-        if (srv.transport == mcp_registry.LINK_TRANSPORT
-                and status == "connected" and srv.connection_id):
-            # LNK-4c (§3.8.6): the live state of a local connector, from its
-            # health key. One read for each link row, and none when the org
-            # is off ``LINK_CONNECTOR_ORGS``. A fault keeps the stored row.
-            view = await mcp_registry.link_view(org, srv)
-            if view is not None:
-                if view.code:
-                    status, last_error = "error", view.code
-                if view.polled_at is not None:
-                    last_sync_at = _iso(view.polled_at)
-                if view.copy_at:
-                    detail["copy_at"] = view.copy_at
-        elif (srv.transport == mcp_registry.LINK_TRANSPORT
-                and status == store.STATUS_NEEDS_RECONNECT and srv.connection_id):
-            # LCJ-1b (task 5826): a row that waits for its first poll keeps
-            # its stored status and error, as the Test and the run filters
-            # read them. The poll time of a first poll with the source up
-            # rides in its own field. The list writes no row.
-            shown = await mcp_registry.link_display_state(org, srv)
-            if shown is not None and shown.code is None and shown.polled_at is not None:
-                link_first_poll_at = _iso(shown.polled_at)
+        if srv.transport == mcp_registry.LINK_TRANSPORT and srv.connection_id:
+            live = await _link_live_facts(org, srv, status, detail)
+            if live is not None:
+                status = live.status or status
+                last_error = live.last_error if live.status else last_error
+                last_sync_at, link_first_poll_at = live.last_sync_at, live.first_poll_at
+                if guide_on:
+                    down.append(live.entry)
         out.append(Row(
             id=f"mcp:{srv.name}",
             kind="mcp",
@@ -627,8 +701,37 @@ async def _mcp_rows(org: str, user: UserContext) -> list[Row]:
             test_state=test_on,
             connection_id=srv.connection_id or None,
             consent_id=srv.consent_id or None,
+            health=HealthOut(**health[srv.name]) if srv.name in health else None,
         ))
+    if down:
+        # LCJ-5: the one rule of the bell. It reads the working week once, and
+        # only when a row has been quiet for 2 clock hours.
+        states = await mcp_registry.link_down_states(org, down)
+        out = [row.model_copy(update={"link_attention": states[row.detail["name"]].state})
+               if row.detail.get("transport") == mcp_registry.LINK_TRANSPORT
+               and row.detail.get("name") in states else row
+               for row in out]
     return out
+
+
+async def _mcp_health(org: str, names: list[str], *,
+                      live: AbstractSet[str] = frozenset()) -> dict[str, dict[str, Any]]:
+    """CSY-12: the health of each server of *names*, for an org with
+    ``MCP_SERVER_HEALTH_ORGS`` on. Empty with the flag off, and on a fault
+    (``mcp_health.read_health`` never raises but a cancel). A server of
+    *live* (enabled and connected) with an open breaker gets one background
+    probe (``mcp_health_probe.schedule``). A disabled server gets none."""
+    from acb_common import mcp_health
+    from gateway.connections import mcp_health_probe
+
+    if not mcp_health.health_org_allowed(org):
+        return {}
+    health = await mcp_health.read_health(org, names)
+    # §3.6 rule 5: an open breaker starts one background probe. The list
+    # does not wait on it.
+    mcp_health_probe.schedule(
+        org, [n for n, h in health.items() if h["breaker_open"] and n in live])
+    return health
 
 
 #: The names of one org's stored keys. No ``encrypted`` column, so no value.
@@ -1081,7 +1184,14 @@ async def run_stored_mcp_test(
     if srv is None:
         raise HTTPException(status_code=404, detail=f"MCP server '{name}' not found.")
     if srv.transport == mcp_registry.LINK_TRANSPORT:
-        return await _link_test(org, srv)
+        out = await _link_test(org, srv)
+        if out.ok:
+            # CSY-12: a link row gets no read probe, so a Test that passes (a
+            # fresh poll) is how an admin closes its breaker and bell row.
+            from acb_common import mcp_health
+
+            await mcp_health.answered(org, srv.name)
+        return out
     url = srv.url
     if srv.transport == "stdio":
         return McpTestOut(ok=False, error="stdio_unsupported")
@@ -1112,6 +1222,11 @@ async def run_stored_mcp_test(
         await _record_test(org, srv, ok=False, code=code)
         return McpTestOut(ok=False, error=code)
     await _record_test(org, srv, ok=True)
+    # CSY-12: a Test that passed is an answer. It closes the breaker and the
+    # note of the server. With MCP_SERVER_HEALTH_ORGS off it writes nothing.
+    from acb_common import mcp_health
+
+    await mcp_health.answered(org, srv.name)
     return McpTestOut(ok=True, tools=tools)
 
 

@@ -949,6 +949,80 @@ async def test_the_card_gets_a_result_for_each_row(door) -> None:
     assert door.ran == ["POST /crm/leads"]
 
 
+# ── SBX-12b1 D5 and D7. The report keeps the rows ───────────────────────────
+
+
+async def _watched_two_rows(door: Any, pick: Any) -> tuple[Any, Any]:
+    """One card of ``TWO_ROWS`` with the real watcher, the real routes and a
+    member who ticks the rows that *pick* names. It gives the answer of the
+    batch and the report of the watcher."""
+    queue: asyncio.Queue = asyncio.Queue()
+    seen: list[dict[str, Any]] = []
+    stop = asyncio.Event()
+    with _run_binding(queue=queue):
+        member = asyncio.create_task(_member_answers(queue, kit.ORG_A, pick, seen))
+        watcher = asyncio.create_task(sandbox_held.watch_held(RUN, THREAD, stop=stop,
+                                                              poll_s=0.02))
+        answer = await asyncio.wait_for(_start_batch(door.app, TWO_ROWS), timeout=20)
+        stop.set()
+        report = await asyncio.wait_for(watcher, timeout=20)
+        await asyncio.sleep(0)
+        member.cancel()
+    return answer, report
+
+
+async def test_the_report_keeps_the_row_statuses(door) -> None:
+    """SBX-12b1 D5. The member ticks one of two rows. The report keeps the
+    card id, the row id, the status and the code of EACH delivered row, so a
+    row that the member did not tick reads as a status that is not 2xx. The
+    report holds no body value.
+
+    Mutation: keep counts only, or keep the rows that landed only -> red."""
+    answer, report = await _watched_two_rows(door, lambda c: ["row-1"])
+    assert [e["status"] for e in answer.json()["rows"]] == [403, 201]
+    (card_id,) = report.cards
+    assert [(r.card_id, r.row_id, r.status, r.code) for r in report.rows] == [
+        (card_id, "row-0", 403, "sandbox_write_refused"), (card_id, "row-1", 201, None)]
+    assert [r.landed for r in report.rows] == [False, True]
+    assert card_id in report.done and report.refused == 0 and report.approved == 1
+    assert "Rao" not in repr(report) and "From the card" not in repr(report)
+
+
+async def test_the_report_keeps_the_landed_rows(door) -> None:
+    """SBX-12b1 D7. The watcher joins the label of the card (``_show``) with
+    the status of the result (``_deliver_results``), in memory. The landed
+    list holds the row that ran, with the label of the gateway: the method
+    and the route template, and no value of the body. A row that the member
+    left out is in ``rows`` and not in the landed list.
+
+    Mutation: join no label, or list a row with a status that is not 2xx -> red."""
+    answer, report = await _watched_two_rows(door, lambda c: ["row-1"])
+    assert [e["status"] for e in answer.json()["rows"]] == [403, 201]
+    (card_id,) = report.cards
+    assert report.labels[card_id] == {"row-0": "PATCH /projects/tasks/{task_id}",
+                                      "row-1": "POST /crm/leads"}
+    assert [(r.card_id, r.row_id, r.status, r.label) for r in report.landed] == [
+        (card_id, "row-1", 201, "POST /crm/leads")]
+    assert [r.label for r in report.rows] == ["PATCH /projects/tasks/{task_id}",
+                                              "POST /crm/leads"]
+
+
+def test_a_result_row_with_no_integer_status_never_lands() -> None:
+    """SBX-12b1 D5, a fail-closed read of the result. A row with no id, with a
+    status that is not an integer, or with a boolean status keeps status 0.
+    It is never in the landed list.
+
+    Mutation: read a string or a boolean as a status -> red."""
+    report = sandbox_held.WatchReport()
+    report.labels["c" * 32] = {"row-0": "POST /crm/leads"}
+    sandbox_held._keep_rows(report, "c" * 32, [
+        {"id": "row-0", "status": "201"}, {"id": "row-1", "status": True},
+        {"status": 201}, "junk", {"id": "row-2", "status": 201, "code": 7}])
+    assert [(r.row_id, r.status, r.code) for r in report.rows] == [
+        ("row-0", 0, None), ("row-1", 0, None), ("", 0, None), ("row-2", 201, None)]
+    assert [r.row_id for r in report.landed] == ["row-2"]
+
+
 # ── 23b. Two cards of one batch ─────────────────────────────────────────────
 
 

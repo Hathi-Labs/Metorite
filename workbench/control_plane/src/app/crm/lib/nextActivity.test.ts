@@ -112,7 +112,8 @@ describe("nextActivityChip", () => {
 
   it("says No next step when the gateway found none", () => {
     const chip = nextActivityChip(null, "open", NOW);
-    expect(chip!.tone).toBe("warning");
+    // Red means late and nothing else (CRM 1c, task 6054).
+    expect(chip!.tone).toBe("muted");
     expect(chip!.label).toBe("No next step");
   });
 

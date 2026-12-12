@@ -13,6 +13,9 @@
  *
  * STU-L1d D3: the card passes `asker="app"`, because the request came from the screen of the
  * cell. Only `CodeScreenCell` uses this hook, so no other host of the card passes it.
+ *
+ * STU-L1e (task 6191): when the dispatcher says that a real click started the call (`clicked`), the
+ * handler stores the create or the update at once (`runClickWrite`), and no card draws.
  */
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 
@@ -20,7 +23,8 @@ import type { ScreenAskHandler } from "@/app/build/apps/lib/ccBridge";
 import { decideRequest, readRequest } from "@/app/integrations/lib/appRequests";
 import AppRequestCard from "@/components/AppRequestCard";
 import type { StudioDataDoor } from "@/lib/studio/dataDoor";
-import { type OpenAskCard, nextCard, runScreenAsk } from "./screenAskModel";
+import { isTestDoor } from "@/lib/studio/sampleRows";
+import { type OpenAskCard, nextCard, runClickWrite, runScreenAsk, runTestAsk } from "./screenAskModel";
 
 export interface ScreenAsk {
   /** The ask handler for `CustomScreen`. Its identity stays the same for the life of the cell. */
@@ -40,17 +44,23 @@ export function useScreenAsk(door: StudioDataDoor): ScreenAsk {
     setOpen((prev) => nextCard(prev, card, requestId));
   }, []);
   const onAsk = useCallback<ScreenAskHandler>(
-    (action, args, gone) =>
-      runScreenAsk(
-        { door: doorRef.current, readRequest, decideRequest, newKey: () => crypto.randomUUID(), show },
-        action, args, gone,
-      ),
+    (action, args, gone, clicked) =>
+      // Task 6001: a test door of the Studio IDE runs the write on memory, with no card.
+      isTestDoor(doorRef.current) ? runTestAsk(doorRef.current, action, args, gone)
+        // STU-L1e: a real click of the member stores at once, with one new key and no card.
+        : clicked === true ? runClickWrite(doorRef.current, action, args, gone, crypto.randomUUID())
+          : runScreenAsk(
+            { door: doorRef.current, readRequest, decideRequest, newKey: () => crypto.randomUUID(), show },
+            action, args, gone,
+          ),
     [show],
   );
   const card = open ? (
     <div data-screen-ask="" className="mt-2">
       <AppRequestCard key={open.request.request_id} request={open.request} onDecide={open.decide}
-        busy={open.busy} error={open.error} asker="app" />
+        busy={open.busy} error={open.retry ? null : open.error} note={open.retry ? open.error : null}
+        act={open.retry ? { label: open.retrying ? "Trying again…" : "Try again", icon: "RefreshCw", onClick: open.retry } : null}
+        asker="app" />
     </div>
   ) : null;
   return { onAsk, card };

@@ -1902,6 +1902,8 @@ workbench can reach a cross-org read.
 > `OPERATOR_CONSOLE_DEFAULT_DEPLOYMENT_LABEL` on the box · provision a REAL
 > customer through the finished UI.
 
+**CP-8 · Take a public form down (task 5900, 2026-12-11).** The fourth gateway act of the operator console, and it needs ADMIN. `crm_conversational.md` CRM-M10 "The takedown" owns it.
+
 **CP-8 · Rename an organization (owner request, 2026-10-27).**
 
 **Status: BUILT 2026-10-27 on branch `org-rename`, not merged.** The two
@@ -2144,6 +2146,8 @@ these operator doors call it.
 **The mint CLI.** `python -m customer_console.deployment_keys` mints a key for
 any box (`mint`) and adds capabilities to a live key (`grant`). The runbook
 `deploy/hostinger/CUSTOMER_CONSOLE.md` step 4 uses it.
+Its third command, `register`, writes the row of a box and mints nothing (task
+6003). Each Aroh release runs it, because "New customer" needs the row.
 
 **Gate.** Building and testing all of it is AGENT-SAFE. Applying migration 038,
 minting a real key, growing a real key and turning Aroh on for a real

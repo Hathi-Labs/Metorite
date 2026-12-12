@@ -3,7 +3,7 @@
  *
  * With the default brand it IS `MetoriteMark`, with the same props, so a
  * Metorite screen does not change by one pixel. With `BRAND=aroh` it IS
- * `ArohMark`, the rising figure (AROH-3e, task 4689), with the same props.
+ * `ArohMark`, the rising bars in a circle (AROH-9, task 5940), with the same props.
  *
  * The logo slot (AROH-3d, task 4568). This file is the one slot for the mark.
  * Every surface that shows our mark draws `ProductMark`, and no other file

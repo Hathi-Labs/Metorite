@@ -28,6 +28,7 @@ from acb_auth import UserContext, UserRole
 
 import gateway.routes.integrations_skills as sk
 from acb_skills import skill_families as sf
+from acb_skills import tool_packs as tp
 
 USER = UserContext(email="vjvarada@fracktal.in", role=UserRole.EXECUTIVE)
 
@@ -81,7 +82,11 @@ async def test_catalog_shape_and_costs(monkeypatch):
     _agents(monkeypatch, [], {})
     out = await sk.skills_catalog(user=USER)
     slugs = [f["slug"] for f in out["families"]]
-    assert slugs == list(sf.SKILL_FAMILIES)
+    # FORGE-W4 and TC-3b: a pack that the org must not see yet has no row.
+    hidden = tp.hidden_packs(USER.organization_id)
+    # CRX-1b, TC-3b and CRX 4f: hidden off their flags.
+    assert hidden == {tp.AGENTS_PACK, tp.MODULES_PACK, tp.TEAM_CHATS_PACK, tp.FUNNEL_PACK, tp.FORM_DRAFTS_PACK, tp.PRICES_PACK}
+    assert slugs == [s for s in sf.SKILL_FAMILIES if s not in hidden]
     assert out["registry_hash"] == sf.registry_content_hash()
     assert out["total_injected_tokens"] > 0
     by_slug = {f["slug"]: f for f in out["families"]}

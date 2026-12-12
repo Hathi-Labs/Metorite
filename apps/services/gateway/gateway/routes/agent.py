@@ -48,6 +48,7 @@ from fastapi import (APIRouter, BackgroundTasks, Depends, Header,
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from gateway.connections import github as github_connection
 from gateway.db import TenantUnbound, current_tenant
+from gateway.membership import refuse_no_membership
 from gateway.room_stream import publish_room_event
 from pydantic import BaseModel, StrictBool, model_validator
 
@@ -563,6 +564,69 @@ _HOLDER_FAULT_EVENT: dict[str, str] = {
 }
 
 
+async def _close_parked_questions(
+    organization_id: str | None, thread_id: str, actor: str,
+) -> list[str]:
+    """ASK-1: close the parked question cards that *actor* was asked in
+    *thread_id* (``pending_ask.close_parked_questions``). Never raises: a
+    fault closes nothing, and the run starts as before."""
+    import asyncio  # noqa: PLC0415
+
+    from orchestrator import pending_ask  # noqa: PLC0415
+
+    if not organization_id or not pending_ask.durable_asks_enabled():
+        return []
+    try:
+        return await asyncio.to_thread(
+            pending_ask.close_parked_questions, str(organization_id), thread_id, actor,
+        )
+    except Exception:  # noqa: BLE001
+        _log.warning("agent.close_parked_questions_failed", thread_id=thread_id[:12])
+        return []
+
+
+async def _after_first_event(agen: Any, actor: str, thread_id: str,
+                             organization_id: str | None) -> Any:
+    """Pass the run's events through. After the first one (the run start,
+    which resets the thread's stream), close the parked question cards of
+    *actor* (:func:`_close_parked_questions`), and push one
+    ``question_resolved`` for each of them onto the run's stream with
+    ``stream_relay.push_event``. Each tab and a replay then close the card
+    (ASK-1). The events go to the stream itself, because the detached drain
+    does not tee the lines that this generator yields. A failed push never
+    stops the run.
+
+    The close is HERE, and not before the start, so a start that is refused
+    (another run took the thread) leaves each card open."""
+    from acb_skills.ask_tools import (  # noqa: PLC0415
+        QUESTION_CLOSED_BY_MESSAGE,
+        question_resolved_event,
+    )
+    from orchestrator.stream_relay import push_event  # noqa: PLC0415
+
+    first = True
+    try:
+        async for evt in agen:
+            yield evt
+            if first:
+                first = False
+                for rid in await _close_parked_questions(
+                        organization_id, thread_id, actor):
+                    try:
+                        await push_event(
+                            thread_id,
+                            question_resolved_event(rid, QUESTION_CLOSED_BY_MESSAGE),
+                            organization_id=organization_id,
+                        )
+                    except Exception:  # noqa: BLE001
+                        _log.warning("agent.question_resolved_push_failed",
+                                     thread_id=thread_id[:12])
+    finally:
+        aclose = getattr(agen, "aclose", None)
+        if aclose is not None:
+            await aclose()
+
+
 async def _apply_turn_decision(
     decision: "TurnDecision",
     req: AgentRunRequest,
@@ -596,6 +660,10 @@ async def _apply_turn_decision(
     # *organization_id* is the session's (``user.organization_id``), never a
     # request field. With none, ``steer`` stores and reads nothing.
     _org = organization_id
+    # ASK-1 (task 5887): the picks of a question card that the member made
+    # before writing. Only a steer carries them, and never to the model's
+    # payload.
+    _card_picks = req.payload.pop("card_picks", None)
 
     if decision.route is Route.ENGAGE:
         if thread_id:
@@ -700,11 +768,22 @@ async def _apply_turn_decision(
         )
 
     text = str(req.payload.get("message") or req.payload.get("user_query") or "")
+    # ASK-1: a card's picks count only from the member that the run asks, the
+    # run's own member. The session names the sender, never a body field.
+    if _card_picks is not None:
+        from orchestrator.stream_relay import get_run_actor  # noqa: PLC0415
+
+        try:
+            _run_actor = await get_run_actor(thread_id, organization_id=_org)
+        except Exception:  # noqa: BLE001 - no actor: no picks, the words still go
+            _run_actor = None
+        if not _run_actor or _run_actor.strip().lower() != (actor or "").strip().lower():
+            _card_picks = None
     # The author is the session's member (`actor`), never a body field. The
     # flag says the member typed `text` (PZ-31, `_STEER_TYPED`).
     signal = await send_steer(
         thread_id, actor, text, organization_id=_org, run_id=req.run_id,
-        typed=_STEER_TYPED.get() is True,
+        typed=_STEER_TYPED.get() is True, card_picks=_card_picks,
     )
 
     # ── A steer that NO process heard (incident 2026-10-09) ──────────────────
@@ -1595,7 +1674,7 @@ def _resolve_room(thread_id: str, email: str, organization_id: str | None):
 async def _prepare_if_new_thread(
     room: Any, thread_id: str | None, organization_id: str | None,
     user: Any, agent_name: str,
-) -> None:
+) -> bool:
     """A run on a thread with no row makes a NEW chat, so open it first.
 
     H-227, fix round 3 of PR #616: the run doors do what ``POST
@@ -1615,17 +1694,20 @@ async def _prepare_if_new_thread(
       late ``POST /chat/sessions`` finds the row and purges nothing. A failed
       insert answers 503, and the run does not start. The mint then finds the
       row, and changes nothing of it.
+
+    True when the chat has a row now. From then on nothing of the run may make
+    one, because a row that goes away was deleted (task 6075).
     """
     from gateway.routes import chat as chat_routes
     from gateway.routes.workspace import _is_service_caller
 
     if not thread_id:
-        return
+        return False
     if room is None:
         if _is_service_caller(user):
-            return
+            return False
     elif not getattr(room, "unknown_session", False) or getattr(room, "resolve_failed", False):
-        return
+        return not getattr(room, "resolve_failed", False)
     # The row as the mint makes it: the member as the session names it.
     member = (getattr(user, "email", "") or "").strip()
 
@@ -1637,6 +1719,7 @@ async def _prepare_if_new_thread(
     except chat_routes.SessionOfAnotherTenant:
         # The same answer as a session that does not exist for this caller.
         raise HTTPException(status_code=404, detail="Session not found") from None
+    return bool(organization_id)
 
 
 def _shadow_join_first_message(
@@ -1705,11 +1788,18 @@ async def _guard_run_thread(
         _resolve_room, thread_id, getattr(user, "email", "") or "", org,
     )
     if room is not None and not room.can_send:
-        raise HTTPException(status_code=room.refusal_status, detail=room.denied("send messages"))
+        refuse_no_membership(user)  # final (task 6025)
+        raise HTTPException(
+            status_code=room.refusal_status, detail=room.denied("send messages"),
+            headers=room.refusal_headers,
+        )
     # Task 4831: a live run of another org on a thread with no row.
     from gateway.rooms import refuse_run_of_another_org  # noqa: PLC0415
 
     await refuse_run_of_another_org(room, thread_id, org)
+    from gateway import chat_deleted
+
+    await chat_deleted.refuse_if_deleted(room, thread_id, org)  # task 6075
     await _refuse_forward_thread(thread_id, org)
     await _prepare_if_new_thread(room, thread_id, org, user, agent_name)
 
@@ -2960,6 +3050,7 @@ def fold_message_id(assistant_message_id: str | None, thread_id: str) -> str:
 def _mint_run_row(
     thread_id: str, message_id: str, *, member: str, agent_name: str,
     organization_id: str | None, prompt: PromptToSave | None = None,
+    make_chat: bool = True,
 ) -> None:
     """Create the agent row of a run before its stream opens (WS-27bm S14, §20).
 
@@ -2978,6 +3069,9 @@ def _mint_run_row(
     one time budget on the path to the first byte. A failed prompt write
     logs ``agent.prompt_save_failed`` and the mint still runs. The browser
     save still writes the turn.
+
+    Task 6075: *make_chat* False says that the chat has a row. When a delete
+    took it, the mint makes no row again and writes nothing.
     """
     import time
 
@@ -2996,7 +3090,7 @@ def _mint_run_row(
         # resolved from the server-side identity. No tenant fails closed.
         _ensure_session(
             thread_id, (member or "").strip(), agent_name,
-            organization_id=organization_id,
+            organization_id=organization_id, make=make_chat,
         )
     except Exception as exc:  # The mint must never stop a run.
         _log.warning(
@@ -3043,6 +3137,7 @@ _MINT_TIMEOUT_S = 2.0
 async def _mint_run_row_bounded(
     thread_id: str, message_id: str, *, member: str, agent_name: str,
     organization_id: str | None, prompt: PromptToSave | None = None,
+    make_chat: bool = True,
 ) -> None:
     """``_mint_run_row`` in ONE worker thread, bounded by ``_MINT_TIMEOUT_S``.
 
@@ -3062,7 +3157,7 @@ async def _mint_run_row_bounded(
             asyncio.to_thread(
                 _mint_run_row, thread_id, message_id,
                 member=member, agent_name=agent_name,
-                organization_id=organization_id, prompt=prompt,
+                organization_id=organization_id, prompt=prompt, make_chat=make_chat,
             ),
             _MINT_TIMEOUT_S,
         )
@@ -3247,20 +3342,21 @@ def _write_prompt_row(
 
 def _save_steered_prompt(
     thread_id: str, prompt: PromptToSave, *, member: str, agent_name: str,
-    organization_id: str | None,
+    organization_id: str | None, make_chat: bool = True,
 ) -> bool:
     """Save a steered turn (WS-51 S4). It runs AFTER the 202 is sent.
 
     The route adds it as a background task, so a slow database never holds
     the answer to a steer. A steer starts no run, so no mint shares this
-    call. The chat row is made first when it is missing.
+    call. The chat row is made first when it is missing, but never when
+    *make_chat* is False: a delete took that row (task 6075).
     """
     from gateway.routes.chat import _ensure_session, _newest_stamp
 
     try:
         _ensure_session(
             thread_id, (member or "").strip(), agent_name,
-            organization_id=organization_id,
+            organization_id=organization_id, make=make_chat,
         )
     except Exception as exc:  # A background save must never raise.
         _log.warning(
@@ -3289,6 +3385,7 @@ async def _extract_run_memory(
     member: str = "",
     holds_mail: bool | None = None,
     organization_id: str | None = None,
+    org_readable: bool = False,
 ) -> bool:
     """Extract one finished turn into Mem0, and record its Graphiti episode.
     Returns True when it extracted into Mem0.
@@ -3319,6 +3416,11 @@ async def _extract_run_memory(
     the read, nothing is extracted (fail closed). The Graphiti episode holds
     only the member's own *message*, so it still goes. Fence:
     ``tests/unit/test_memory_forward_guard.py``.
+
+    Task 6098: the Graphiti episode goes only when *org_readable* is True,
+    which is ``rooms.room_is_org_readable`` of the chat. Every member of the
+    organization searches the graph, so a chat that not all of them may read
+    writes no episode. Fence: ``tests/unit/test_chat_episode_audience_r8.py``.
     """
     if not (extract_user and folded):
         return False
@@ -3360,7 +3462,7 @@ async def _extract_run_memory(
     except Exception:  # extraction must never kill the relay
         _log.warning("agent.run_end_memory_extraction_failed",
                      thread_id=thread_id[:12])
-    if member and message:
+    if member and message and org_readable:
         try:
             from acb_memory import add_episode
             await add_episode(
@@ -3539,12 +3641,22 @@ async def run_agent_stream_endpoint(
         _resolve_room, req.thread_id or "", actor_email, _room_org,
     )
     if room is not None and not room.can_send:
-        raise HTTPException(status_code=room.refusal_status, detail=room.denied("send messages"))
+        # Task 6025: a person in no organization gets the final 403
+        # `no_membership`. The room check cannot tell that from an outage.
+        refuse_no_membership(user)
+        raise HTTPException(
+            status_code=room.refusal_status, detail=room.denied("send messages"),
+            headers=room.refusal_headers,
+        )
     # Task 4831: a live run of another org on a thread with no row. Before
     # the mint, the turn route, a steer, a bare stop and a supersede.
     from gateway.rooms import refuse_run_of_another_org  # noqa: PLC0415
 
     await refuse_run_of_another_org(room, req.thread_id, _room_org)
+    # Task 6075: a chat that the member deleted starts no run, also a retry.
+    from gateway import chat_deleted
+
+    await chat_deleted.refuse_if_deleted(room, req.thread_id, _room_org)
     # WS-WB WB-45: no web run in a thread that holds a forwarded WhatsApp turn.
     await _refuse_forward_thread(req.thread_id, _room_org)
 
@@ -3553,7 +3665,10 @@ async def run_agent_stream_endpoint(
     # endpoint is the boundary of record — a hand-crafted request naming an
     # agent the member cannot run is refused here, not in the UI.
     await assert_can_run_agent_in_session(user, agent_name, req.thread_id)
-    await _prepare_if_new_thread(room, req.thread_id, _room_org, user, agent_name)
+    # Task 6075: True says that the chat has a row, so a row that goes away was
+    # deleted, and nothing of this run may make it again.
+    _chat_had_row = bool(await _prepare_if_new_thread(
+        room, req.thread_id, _room_org, user, agent_name))
 
     # ── An edited message SUPERSEDES the last one (owner, 2026-10-09) ────────
     # Step 1 of 3, and it changes no row. Refuse an edit the rules forbid,
@@ -3822,6 +3937,10 @@ async def run_agent_stream_endpoint(
     # a paste send none, so they never get that card (PZ-32 repair 1).
     _sent_text = (_sent_words
                   if _card_answer is None and not _resume and not _followup else "")
+    # Task 6012: no message of the member started this run. They pressed
+    # Continue, or Yes or No on a card. An answer of a question is a message.
+    _click = _resume or (isinstance(_card_answer, dict)
+                         and _card_answer.get("kind") == "confirmation")
     # §18.11 step 2: a steer of the web chat keeps the member's version of an
     # open new-mail card BEFORE the steer goes out, so the tool that the
     # steer wakes finds it. This door is the web chat's: no WhatsApp turn
@@ -3862,7 +3981,7 @@ async def run_agent_stream_endpoint(
             background_tasks.add_task(
                 _save_steered_prompt, req.thread_id or "", _prompt,
                 member=actor_email, agent_name=agent_name,
-                organization_id=_room_org,
+                organization_id=_room_org, make_chat=not _chat_had_row,
             )
         # An ENGAGE that the decision still turned into an answer (a
         # recovery that steered) starts no run, so its reservation goes.
@@ -3890,14 +4009,16 @@ async def run_agent_stream_endpoint(
     # personal store — both directions are wrong, and the second is worse
     # because it is silent (groups_sessions_authority.md §3, "personal memory
     # in shared rooms"). Agent and org memory are unaffected: they were never
-    # one person's. A room of one takes neither branch.
-    _room_is_shared = room is not None and room.is_shared
+    # one person's. Task 6098: a room of one that other members can read
+    # (visibility org or people) counts as shared too (`room_reads_as_shared`).
+    from gateway.rooms import room_reads_as_shared
+    _room_is_shared = room_reads_as_shared(room)
 
     # Which compartments this run may read, and the one it may write. Solo
     # resolves to exactly the three scopes and the write target it always had.
     # `room_is_solo` is the profile block's bit (personalization.md §5.1).
     from acb_memory import resolve_clearance
-    from gateway.rooms import room_is_solo
+    from gateway.rooms import room_is_org_readable, room_is_solo
     _clearance = resolve_clearance(
         actor=user_id if user_id != "anonymous" else "",
         agent_name=agent_name,
@@ -4038,6 +4159,8 @@ async def run_agent_stream_endpoint(
         "agent": agent_name,
         "runId": run_id,
         "model": req.model,
+        # Task 6075: the sweep never makes a deleted chat again.
+        "chatHadRow": _chat_had_row,
         # RESUME-2b, P2-1: the sweep of a same-reply run that died never
         # writes part one over either (chat_recovery).
         **({"sameReplyFallbackId": _same_reply_fallback}
@@ -4051,7 +4174,8 @@ async def run_agent_stream_endpoint(
         try:
             from acb_skills.egress import run_holds_mail  # noqa: PLC0415
             _holds_mail = await run_holds_mail(
-                agent_name, {"session_id": thread_id, "member": _mem_user})
+                agent_name, {"session_id": thread_id, "member": _mem_user,
+                             "run_id": run_id})
         except Exception:  # noqa: BLE001 — fail closed: the run holds mail
             _holds_mail = True
         folded = await persist_final_assistant_message(
@@ -4070,7 +4194,13 @@ async def run_agent_stream_endpoint(
             same_reply_fallback_id=_same_reply_fallback,
             same_reply_parked_end=(str(_run_record.get("parkedEndId") or "") or None
                                    if _same_reply_fallback else None),
+            chat_had_row=_chat_had_row,
         )
+        if folded is None and await chat_deleted.run_chat_is_gone(
+                thread_id, _room_org, had_row=_chat_had_row):
+            # Task 6075: the member deleted the chat during the run, so
+            # nothing of it goes into memory either.
+            return
         if _superseded_ids:
             # A cancelled run on another worker can fold its row after the
             # edit deleted it. Delete the superseded rows again, by id.
@@ -4094,6 +4224,7 @@ async def run_agent_stream_endpoint(
             agent_name=agent_name, thread_id=thread_id,
             member=_mem_user, holds_mail=_holds_mail,
             organization_id=_room_org,
+            org_readable=room_is_org_readable(room),
         )
 
     _actor = (getattr(user, "email", "") or "").strip()
@@ -4152,7 +4283,7 @@ async def run_agent_stream_endpoint(
     await _mint_run_row_bounded(
         thread_id, _persist_message_id,
         member=_mem_user, agent_name=agent_name,
-        organization_id=_room_org, prompt=_prompt,
+        organization_id=_room_org, prompt=_prompt, make_chat=not _chat_had_row,
     )
     _shadow_join_first_message(
         room, req.thread_id, agent_name, user, _room_org, _new_user_id,
@@ -4212,6 +4343,17 @@ async def run_agent_stream_endpoint(
         # RESUME-2a: the claimed stored call, from the server only (R11).
         resume_call=_resume_launch.as_kwarg() if _resume_launch is not None else None,
     )
+
+    # ASK-1 (task 5887): the member's own message starts this run while a
+    # question card of theirs is parked. This run reads the words, so each such
+    # card closes, in each tab, and a late answer finds no waiting row. A card
+    # answer, a Continue, a steer follow-up and a stored call close nothing.
+    if (_decision.route.name == "ENGAGE" and thread_id and _card_answer is None
+            and not _resume and not _followup and _resume_launch is None
+            and _sent_words.strip()):
+        agent_gen = _after_first_event(
+            agent_gen, _actor, thread_id,
+            str(_organization_id) if _organization_id else None)
 
     # The roster this run's authority intersection is folded over, recorded so a
     # mid-run steer can be checked against the floor the turn is actually
@@ -4275,7 +4417,7 @@ async def run_agent_stream_endpoint(
         # A continuation has no app of the dock, so it binds no surface. Its
         # raw parts hold only the steers that ENGAGE replayed, which follow
         # the server's note: a bound run with no member words.
-        with member_typed(_typed, sent=_sent_text), surface_scope(None), \
+        with member_typed(_typed, sent=_sent_text, click=True), surface_scope(None), \
                 bind_raw_parts(_raw_parts):
             count_member_steers(_actor, _taken_steers)
             # Review, P2: `exclusive` refuses while ANY run is live on the
@@ -4354,7 +4496,7 @@ async def run_agent_stream_endpoint(
             # copies the context here, so the run reads them, and nothing
             # else does. D-PZ-37: `sent` is the sent words. They open only
             # the confirm card, and they feed the tool-pack chooser.
-            with member_typed(_typed, sent=_sent_text), surface_scope(_surface):
+            with member_typed(_typed, sent=_sent_text, click=_click), surface_scope(_surface):
                 # PZ-31: the session's member is the run member. Their own
                 # typed steers that ENGAGE took count now, and a tool result
                 # that reads one later adds it (`steer.take_steer_turns`).
@@ -4538,6 +4680,9 @@ async def _late_answer_from_row(
     resend = await card_answer_from_ask(req.thread_id, row, req.answer, organization_id=org)
     if resend is None:
         return None, True
+    # Task 6012: the web card sends "Not now" as the answer REJECT.
+    _turned_down = (await _call_of_late_no(org, req.request_id)
+                    if str(req.answer or "").strip().upper().startswith("REJECT") else None)
     try:
         moved = await asyncio.to_thread(
             pending_ask.move_ask, org, req.request_id,
@@ -4569,6 +4714,7 @@ async def _late_answer_from_row(
         from gateway.chat_recovery import with_late_approve_note
 
         resend = with_late_approve_note(resend)
+    await _close_late_plan(org, me, _turned_down)
     # The question no longer waits, so its My Day card leaves at once (WS-58
     # MD-3f fix round 1, §5.9 item 14). `bump_member_safe` waits 0.5 seconds
     # at most and never raises, so the answer stands.
@@ -4730,8 +4876,8 @@ async def _resume_from_row(
     * The row of the session's org (RLS) waits, the session's member is its
       ``actor_email``, the request's thread is its thread, and its kind is
       ``confirmation``.
-    * The stored call is version 1 of kind ``confirmation``, its tool is on
-      ``egress.HELD_CARD_WRITE_TOOLS``, and its agent is the row's agent (a
+    * The stored call is version 1 of kind ``confirmation``, its tool is one
+      of ``late_approve.late_yes_names``, and its agent is the row's agent (a
       card of a delegated child run, C8, takes the old path).
     * No run is live on the thread (case C, RESUME-2c, keeps today's path).
       An open row whose run is dead is closed and saved first.
@@ -4839,6 +4985,8 @@ async def _resume_from_row(
     from acb_skills.late_approve import drop_offer
 
     await drop_offer(org, me, req.thread_id, req.request_id)
+    if declined:
+        await _close_late_plan(org, me, claimed)
     # RESUME-2b: case A (the same reply) when the parked turn is the last
     # turn and its stream still ends in the park. Any doubt gives case B.
     # A decline (RESUME-4a-2) NEVER takes case A: it keeps no run and no
@@ -5039,7 +5187,7 @@ async def _same_label_as_park(
     if room is None or bool(getattr(room, "resolve_failed", True)):
         return False
     shared = bool(getattr(room, "is_shared", True))
-    now = label_of(await _run_authority(thread_id, member))
+    now = label_of(await _run_authority(thread_id, member, organization_id=org))
     if at_park is None:
         return not shared and now is None
     return now == at_park
@@ -5104,16 +5252,16 @@ async def _declined_with_no_run(
 
 def _stored_call_resumes(stored: Any, row: dict[str, Any]) -> bool:
     """True when *stored* may resume for *row* (RESUME-2a): version 1 of kind
-    ``confirmation``, a tool on ``egress.HELD_CARD_WRITE_TOOLS``, the row's
+    ``confirmation``, a tool of ``late_approve.late_yes_names``, the row's
     agent, and arguments that are an object. A fault reads False."""
     try:
-        from acb_skills.egress import HELD_CARD_WRITE_TOOLS
+        from acb_skills.late_approve import late_yes_names
 
         return (
             isinstance(stored, dict)
             and stored.get("v") == 1
             and stored.get("kind") == "confirmation"
-            and str(stored.get("tool") or "") in HELD_CARD_WRITE_TOOLS
+            and str(stored.get("tool") or "") in late_yes_names()
             and bool(row.get("agent_name"))
             and str(stored.get("agent") or "") == str(row.get("agent_name") or "")
             and isinstance(stored.get("arguments"), dict)
@@ -5145,6 +5293,37 @@ async def _resume_or_late_send(
         request_id=req.request_id, answer=req.answer, thread_id=req.thread_id,
         user=user, background=background or BackgroundTasks(),
     )
+
+
+async def _call_of_late_no(org: str, request_id: str) -> dict[str, Any] | None:
+    """The stored call of a card that the member turns down late, read BEFORE
+    its row moves, because the move clears it. None with no stored call, and
+    after a fault. With ``CHAT_RESUME_ORGS`` or ``CHAT_LATE_APPROVE_ORGS`` off
+    for *org* it reads nothing, as :func:`_resumable_row`."""
+    import asyncio
+
+    from acb_skills.late_approve import late_approve_on
+    from acb_skills.stored_call import chat_resume_on
+    from orchestrator import pending_ask
+
+    if not chat_resume_on(org) or not late_approve_on(org):
+        return None
+    try:
+        return await asyncio.to_thread(pending_ask.read_stored_call, org, request_id)
+    except Exception as exc:  # class only: the row holds the arguments of the call
+        _log.warning("agent.late_no_read_failed", error=type(exc).__name__)
+        return None
+
+
+async def _close_late_plan(org: str, me: str, stored: dict[str, Any] | None) -> None:
+    """Task 6012: a late "Not now" to the plan card of a Studio app closes that
+    plan (``studio_tools.close_late_plan``). *org* and *me* are the session's
+    (R5, R11). A card of another tool does nothing. It never raises."""
+    if not stored:
+        return
+    from acb_skills.studio_tools import close_late_plan
+
+    await close_late_plan(org, me, stored)
 
 
 async def _late_decline_from_row(
@@ -5194,6 +5373,7 @@ async def _late_decline_from_row(
             )
         elif liveness != "idle":
             return False
+    _turned_down = await _call_of_late_no(org, req.request_id)
     try:
         moved = await asyncio.to_thread(
             pending_ask.move_ask, org, req.request_id,
@@ -5209,6 +5389,7 @@ async def _late_decline_from_row(
     from acb_skills.late_approve import drop_offer
 
     await drop_offer(org, me, str(row.get("thread_id") or ""), req.request_id)
+    await _close_late_plan(org, me, _turned_down)
     from gateway.routes.shell import cache as feed_cache
 
     await feed_cache.bump_member_safe(org, me)

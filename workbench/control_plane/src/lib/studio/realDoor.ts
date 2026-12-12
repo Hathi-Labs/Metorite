@@ -17,8 +17,9 @@
  *    (STU-D18-2b), `object:<name>.history` (STU-C4b) and `object:<name>.runs` (STU-D22c-2), and
  *    refuses every other source with no network call. It
  *    holds for the manifest that the page read at open. The door maps a verb to the
- *    action id of that manifest. A later draft can re-point an id at a write, and the
- *    page does not know until it reads the package again.
+ *    action id of that manifest. A later publish can re-point an id at a write, and the
+ *    page does not know until it reads the package again. A draft cannot (STU-RUN-2, task
+ *    6019): the gateway runs the published version, for the owner too.
  * 2. The body marker: each `.get` body is `{id, read: true}`. The door ignores the
  *    marker for a get, and it refuses a body with that key for a create, an update and
  *    a delete (`_write_input` takes exactly the keys of the write). So a re-pointed id
@@ -36,6 +37,15 @@
  * A page reads on mount, on focus and on refresh, and none of those may write.
  * Fence: `realDoor.test.ts`.
  *
+ * STU-FILE Q6 (task 5774). Three file methods, which only the PARENT page calls:
+ *  - `upload(object, field, file)` posts the bytes of one picked file to the upload route, as
+ *    `application/octet-stream`, with the name in the query. The BFF signs no proof for it.
+ *  - `file(ref)` reads the serve route. It refuses an answer with no `Content-Disposition`, and a file past
+ *    `MAX_FILE_BYTES`: it checks `Content-Length` first, and it stops a read that goes past the cap.
+ *  - `fileUrl(ref)` gives the serve URL.
+ * `fileRef.ts` checks each part against its grammar and builds each path. This file builds none.
+ * The door still has no Gallery address. `writeBody` refuses a write that holds bytes.
+ *
  * ⚠️ A refusal never shows the raw text of an error. The member reads one of
  * the sentences below.
  *
@@ -44,13 +54,18 @@
 import { WAITING_SENTENCE } from "./doorWords";
 import {
   type ActionResult, type AskAnswer, type DoorAnswer, type Row, type RunOptions, type StudioDataDoor, type StudioSource,
+  isClickAction,
   withMeta, withRecordMeta,
 } from "./dataDoor";
 import { capReport, MAX_REPORT_BODY_BYTES, type LayoutReport } from "./layoutReport";
 import type { NavSection, PageDef, ViewDef } from "./manifest";
 import { ACTION_FAILED } from "./TypedActionButton";
 import { unknownActionMessage } from "./doorVet";
-import { writeBody } from "./outsideKit/writeBody";
+import { BytesInWriteError, writeBody } from "./outsideKit/writeBody";
+import {
+  FILE_TOO_LARGE_TO_READ, FileRefError, MAX_FILE_BYTES, NOT_A_FILE, UUID_PART, dispositionName, servePath, uploadPath,
+  type FileBytes, type FileRef, type UploadedFile,
+} from "./fileRef";
 
 /** The one shape of a source that a read may name. */
 const READ_SOURCE = /^object:[a-z][a-z0-9_]{0,47}\.(?:list|get|aggregate|tree|history|runs)$/;
@@ -320,6 +335,51 @@ export function busySentence(retryAfter: string | null | undefined): string {
   return `This app is busy now. Try again${wait}.`;
 }
 
+/**
+ * STU-FILE Q2 and Q5. The codes of a refused upload whose `message` the member reads as the gateway wrote
+ * it. Each sentence is a constant of the route that names the limit and the next step, and no value.
+ */
+const UPLOAD_OWN_CODES: ReadonlySet<string> = new Set([
+  "file_too_large", "file_type", "file_invalid", "field_invalid", "files_off", "store_unavailable",
+  "residency_refused", "storage_quota_exhausted", "access_denied", "package_paused", "upload_rate",
+]);
+
+/** STU-FILE Q2. The sentence of a refused upload: the own sentence of the route, else the door words. */
+export function uploadRefusal(status: number, body: unknown, retryAfter?: string | null): string {
+  const d = detailOf(body);
+  if (typeof d.code === "string" && UPLOAD_OWN_CODES.has(d.code) && text(d.message)) return d.message as string;
+  return mapAnswer(status, body, retryAfter).message ?? ACTION_FAILED;
+}
+
+/** Read at most `cap` bytes of an answer. A longer answer throws, and the rest is never read. */
+async function boundedBytes(res: Response, cap: number): Promise<ArrayBuffer> {
+  const reader = res.body?.getReader?.();
+  if (!reader) {
+    const whole = await res.arrayBuffer();
+    if (whole.byteLength > cap) throw new DoorReadError(FILE_TOO_LARGE_TO_READ, 413);
+    return whole;
+  }
+  const parts: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > cap) {
+      await reader.cancel().catch(() => undefined);
+      throw new DoorReadError(FILE_TOO_LARGE_TO_READ, 413);
+    }
+    parts.push(value);
+  }
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const p of parts) {
+    out.set(p, at);
+    at += p.byteLength;
+  }
+  return out.buffer;
+}
+
 /** The codes of a 409 or a 413 whose `message` the member reads as the door wrote it (STU-D13d). */
 const OWN_SENTENCE_CODES: ReadonlySet<string> = new Set([
   "record_changed", "app_changed", "not_published", "render_too_large",
@@ -424,6 +484,21 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor {
     return { status: res.status, body: parsed, wait: res.headers?.get?.("Retry-After") ?? null };
   }
 
+  // STU-L1e (task 6191). One click write: the query `click=<key>`, no `ask` and no `request_id`, so the BFF
+  // signs the direct proof (L1c D1). The gateway writes one row for a key (`click_write.py`).
+  async function clickRun(action: string, args: Record<string, unknown> | undefined, key: string): Promise<ActionResult> {
+    if (!isClickAction(action) || typeof key !== "string" || !REQUEST_ID.test(key)) return { ok: false, message: NOT_OPEN_SENTENCE };
+    const id = verbs[action];
+    if (!id) return { ok: false, message: NOT_DECLARED_SENTENCE };
+    try {
+      const out = await post(id, opts.codeFirst ? writeBody(action, args) : args ?? {}, undefined, `click=${key}`);
+      return mapAnswer(out.status, out.body, out.wait);
+    } catch (err) {
+      if (err instanceof BytesInWriteError) return { ok: false, message: err.message };
+      return { ok: false, message: ACTION_FAILED };
+    }
+  }
+
   return {
     scope: `${opts.packageId}:live`,
 
@@ -488,6 +563,9 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor {
     },
 
     async run(action: string, args?: Record<string, unknown>, runOpts?: RunOptions): Promise<ActionResult> {
+      // STU-L1e: a click write is a create or an update of an object, with one key and no view. Each
+      // other action with a key sends nothing, so a click never deletes, renders or runs a declared id.
+      if (runOpts?.click !== undefined) return clickRun(action, args, runOpts.click);
       // A write is a verb of an object, or an action that the package declares.
       let id: string | undefined;
       if (WRITE_ACTION.test(action)) id = verbs[action];
@@ -498,7 +576,9 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor {
         // {id, data} and {id}. Off the code-first fact the body is main's: the arguments as they came.
         const out = await post(id, opts.codeFirst ? writeBody(action, args) : args ?? {}, runOpts?.view);
         return mapAnswer(out.status, out.body, out.wait);
-      } catch {
+      } catch (err) {
+        // STU-FILE Q6: a write that holds a file sends nothing.
+        if (err instanceof BytesInWriteError) return { ok: false, message: err.message };
         return { ok: false, message: ACTION_FAILED };
       }
     },
@@ -519,7 +599,8 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor {
           return { state: "awaiting", requestId: b.request_id, expiresAt: typeof b.expires_at === "string" ? b.expires_at : null };
         }
         return doorAnswer(out.status, out.body, out.wait);
-      } catch {
+      } catch (err) {
+        if (err instanceof BytesInWriteError) return { ok: false, message: err.message, status: 0 };
         return { ok: false, message: ACTION_FAILED, status: 0 };
       }
     },
@@ -538,6 +619,64 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor {
         return { ok: false, message: ACTION_FAILED, status: 0 };
       }
     },
+
+    // STU-FILE Q6. The upload of one file that the parent picked. `uploadPath` checks the object and the
+    // field and encodes each part. The body is the file itself, so the parent holds no copy of the bytes.
+    async upload(object: string, field: string, file: Blob & { name?: string }): Promise<UploadedFile> {
+      const name = typeof file.name === "string" ? file.name : "";
+      let res: Response;
+      try {
+        // `uploadPath` checks each part first, so a bad part throws before any fetch.
+        res = await fetchImpl(uploadPath(opts.packageId, object, field, name), {
+          method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: file,
+        });
+      } catch (err) {
+        if (err instanceof FileRefError) throw err;
+        throw new DoorReadError(ACTION_FAILED, 0);
+      }
+      const body: unknown = await res.json().catch(() => ({}));
+      if (res.status !== 201 && res.status !== 200) {
+        throw new DoorReadError(uploadRefusal(res.status, body, res.headers?.get?.("Retry-After") ?? null), res.status);
+      }
+      const b = isObject(body) ? body : {};
+      if (typeof b.id !== "string" || !UUID_PART.test(b.id) || typeof b.name !== "string" || typeof b.mime !== "string"
+        || typeof b.size_bytes !== "number") {
+        throw new DoorReadError(ACTION_FAILED, 502);
+      }
+      return { id: b.id, name: b.name, mime: b.mime, size: b.size_bytes };
+    },
+
+    // STU-FILE Q6 and Q7. The bytes of one file. Only an answer of the serve route passes: it always
+    // sends a Content-Disposition. Content-Length comes first, then a read that stops at the cap.
+    async file(ref: FileRef): Promise<FileBytes> {
+      let res: Response;
+      try {
+        // `servePath` checks each part first, so a bad part throws before any fetch.
+        res = await fetchImpl(servePath(opts.packageId, ref), { method: "GET" });
+      } catch (err) {
+        if (err instanceof FileRefError) throw err;
+        throw new DoorReadError(ACTION_FAILED, 0);
+      }
+      if (!res.ok) {
+        const body: unknown = await res.json().catch(() => ({}));
+        throw new DoorReadError(mapAnswer(res.status, body, res.headers?.get?.("Retry-After") ?? null).message ?? ACTION_FAILED, res.status);
+      }
+      const disposition = res.headers.get("Content-Disposition");
+      if (!disposition) {
+        await res.body?.cancel?.().catch(() => undefined);
+        throw new DoorReadError(NOT_A_FILE, 502);
+      }
+      const length = res.headers.get("Content-Length");
+      if (length !== null && !(Number(length) <= MAX_FILE_BYTES)) {
+        await res.body?.cancel?.().catch(() => undefined);
+        throw new DoorReadError(FILE_TOO_LARGE_TO_READ, 413);
+      }
+      const bytes = await boundedBytes(res, MAX_FILE_BYTES);
+      const mime = (res.headers.get("Content-Type") ?? "").split(";")[0].trim().toLowerCase() || "application/octet-stream";
+      return { name: dispositionName(disposition) ?? "file", mime, size: bytes.byteLength, bytes };
+    },
+
+    fileUrl: (ref: FileRef): string => servePath(opts.packageId, ref),
   };
 }
 
@@ -599,6 +738,8 @@ export function createLivePreviewDoor(opts: LivePreviewDoorOptions): StudioDataD
     // Round 4 (task 5554): the preview's viewer is the sample viewer of its base door, never the signed-in
     // member. Without it every "My …" view of a preview read the session's address and showed nothing.
     me: base.me,
+    // Task 6001: a test door stays a test door under the live read, so a screen write still runs on memory.
+    ...((base as { test?: unknown }).test === true ? { test: true as const } : {}),
 
     async read(source: StudioSource): Promise<Row[]> {
       const action = source?.action;
@@ -734,8 +875,8 @@ export interface PackageDetail {
   /** The `access` of each object of the manifest, by object name (C8a). Absent when the answer has none. */
   objectAccess?: Record<string, Record<string, unknown>[] | null>;
   /**
-   * REL-R4c-3. The names of ALL the objects that the manifest declares: the draft for the owner, the
-   * installed version for a viewer. It is the twin of `_declared_objects` in `invoke.py`, so a bare
+   * REL-R4c-3. The names of ALL the objects that the manifest declares: the published version (or the
+   * draft, in the Studio IDE) for the owner, the installed version for a viewer. It is the twin of `_declared_objects` in `invoke.py`, so a bare
    * `task`, `person` or `project` that it does not hold is a core target (`coreKindOf`). `objects`
    * is not the same: it holds the published rows. Absent: the form keeps the id box of such a target.
    */
@@ -757,6 +898,16 @@ export interface PackageDetail {
    * page reads it on the preview door with its own samples. Absent for a live app and for a viewer.
    */
   draft?: boolean;
+  /**
+   * The published version that the answer names: `live_version` for the owner, and `version` (the installed
+   * one) for a viewer. Absent while nothing is live.
+   */
+  liveVersion?: number;
+  /**
+   * STU-RUN-2 (task 6019). True only when the gateway says that this answer IS the published version of the
+   * owner's app (`?live=1`): its manifest, its tables and its actions. A view that says "Live" draws nothing else.
+   */
+  live?: boolean;
 }
 
 /** A `manifest_hash`: 64 hexadecimal digits. */
@@ -855,16 +1006,39 @@ export async function listOrgPackages(fetchImpl: typeof fetch = fetch): Promise<
 
 export async function getPackage(id: string, fetchImpl: typeof fetch = fetch): Promise<PackageDetail> {
   if (!PACKAGE_ID.test(id)) throw new StudioOff();
-  const body = await getJson(`/api/studio/packages/${id}`, fetchImpl);
+  return packageDetail(id, await getJson(`/api/studio/packages/${id}`, fetchImpl));
+}
+
+/**
+ * The app as it RUNS (STU-RUN-2, task 6019): the published version, for the owner too. The query says "live" and
+ * names no version, because the gateway reads the number itself. The owner of an app with no published version gets
+ * the draft, with `draft` true. An answer that has a published version and does not say `live` comes from an older
+ * gateway and holds the draft, so it is a failed read: the draft never stands in for the live app.
+ */
+export async function getLivePackage(id: string, fetchImpl: typeof fetch = fetch): Promise<PackageDetail> {
+  if (!PACKAGE_ID.test(id)) throw new StudioOff();
+  const detail = packageDetail(id, await getJson(`/api/studio/packages/${id}?live=1`, fetchImpl));
+  if (detail.access === "owner" && detail.liveVersion !== undefined && !detail.live) throw new PackageReadError(ACTION_FAILED, 502);
+  return detail;
+}
+
+/** The detail of one answer of the package route. */
+function packageDetail(id: string, body: unknown): PackageDetail {
   const pkg = isObject(body) && isObject(body.package) ? body.package : {};
   const objects = isObject(body) && Array.isArray(body.objects) ? (body.objects.filter(isObject) as unknown as ObjectRow[]) : [];
   const access = packageAccess(pkg);
   const detail = manifestDetail(id, String(pkg.name ?? ""), access, pkg.manifest, objects);
+  // STU-RUN-2: the published version of the owner's app. It holds no draft hash and no draft manifest.
+  if (access === "owner" && pkg.live === true && typeof pkg.version === "number" && pkg.version > 0) {
+    return { ...detail, live: true, liveVersion: pkg.version };
+  }
   // LOOK-4c-2: the owner's frame names the hash of its manifest. The draft pane (ONE-2) mounts no probe.
   const hash = access === "owner" && typeof pkg.manifest_hash === "string" && MANIFEST_HASH.test(pkg.manifest_hash)
     ? pkg.manifest_hash : null;
   const withHash = hash ? { ...detail, draftHash: hash } : detail;
-  const withDraft = access === "owner" && pkg.status === "draft" ? { ...withHash, draft: true } : withHash;
+  const version = access === "owner" ? pkg.live_version : pkg.version;
+  const withVersion = typeof version === "number" && version > 0 ? { ...withHash, liveVersion: version } : withHash;
+  const withDraft = access === "owner" && pkg.status === "draft" ? { ...withVersion, draft: true } : withVersion;
   return access === "owner" && pkg.manifest !== undefined ? { ...withDraft, manifest: pkg.manifest } : withDraft;
 }
 

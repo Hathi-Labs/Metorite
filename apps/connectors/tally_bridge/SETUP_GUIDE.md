@@ -53,6 +53,7 @@ before.
 
 The card says "Connect TallyPrime to Metorite in a few minutes." Read the line
 "Read only. Your books cannot be changed." Click **Get started**.
+If your admin disconnected this computer, the card says so. Click **Connect again** in place of **Get started**.
 
 `[CAPTURE 2: the welcome card. Not taken: needs Windows.]`
 

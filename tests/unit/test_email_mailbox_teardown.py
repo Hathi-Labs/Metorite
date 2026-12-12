@@ -475,7 +475,8 @@ async def test_the_mailbox_redis_keys_go_and_no_other(gmail, monkeypatch):
 
 def test_the_namespaces_are_the_writers_own():
     assert teardown._mailbox_namespaces() == (
-        "email-brief", "email-status-backoff", "email-blank-rule", "email-llm")
+        "email-brief", "email-status-backoff", "email-blank-rule", "email-llm",
+        "email-inline-files")
 
 
 async def test_a_redis_failure_still_answers_204(gmail, monkeypatch):

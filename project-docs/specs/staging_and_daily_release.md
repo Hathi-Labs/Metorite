@@ -220,6 +220,8 @@ a day to three. The slots are **05:30, 13:30 and 21:30 UTC** (11:00, 19:00 and
   `tests/unit/test_nightly_release_box.py`. They fail when a slot loses its
   cron, its window or its timer line, or when two windows overlap.
 - `ci_velocity.md` §CIV-21 owns the detail.
+- **The slots bind `metorite.com` only (D269).** Aroh production (`aroh.si`) may
+  release at any time. `deploy/gcp/README.md` §12a holds the steps.
 
 ### 4.2 What the promotion picks
 

@@ -1,0 +1,773 @@
+"""The three chat tools of the ``team-chats`` pack (TC-3b, task 6037).
+
+Spec: ``project-docs/specs/team_chats.md`` §4, §6, §6.1 and §7.4. They let a
+member ask about the group chats of the company, such as a WhatsApp group:
+
+* :func:`list_team_chats`: the groups that the member reads, and the dates that
+  the history of each one covers (``GET /team-chats``).
+* :func:`search_team_chats`: the messages that hold some words
+  (``POST /team-chats/search``).
+* :func:`read_team_chat`: the messages of one group, in the order of time
+  (``GET /team-chats/{id}/messages``).
+
+Rules that must stay true:
+
+* **The routes hold the one read rule** (D271). Each tool calls its route as
+  the member of the run, and this module reads no table. Only a person whom an
+  admin named for a group reads it. ``GET /team-chats`` also gives an admin the
+  groups that the admin does NOT read, so :func:`_groups` keeps a row only
+  when ``can_read`` is true. Nothing here tells an admin that such a group is
+  there. An unread group and an unknown one get the same words.
+* **The member's own chat only.** :func:`_own_chat` runs first, before any
+  request. A room, a workflow, a headless run, a delegated run, a team channel
+  run and a WhatsApp run get the refusal ``own_chat_only``.
+* **Mark first.** Each answer that depends on a group of the member calls
+  ``egress.mark_team_chat_read()`` first, and only ``ok`` gives it. That
+  includes the list, and an answer with no message: it says that the member
+  reads the group, and which days the history covers. Nobody else in the chat
+  may know that (D271, D-TCH-3). So :func:`_begin` marks. Only ``no_group``
+  and the refusals before the list of the groups mark nothing.
+* **The text of other people is data.** Each row sits in ONE
+  ``UntrustedFrame``. A line of a message starts with ``|``, so the text of a
+  message cannot look like the row of another person. (A ``>`` would not do:
+  the frame breaks a run of angle brackets, also over the line ends.)
+* **Reads only.** The three say ``read_only``, so none shows a card. They say
+  ``open_world=False``, so a chat that read a group keeps them.
+* An answer holds :data:`MAX_CHARS` characters at most, and it says what it
+  left out.
+* A log line holds a code, a status or a count. It holds no word, no name, no
+  title and no id.
+
+**The link.** Each message prints ``/team-chats/<group>?message=<id>`` as a
+token of its own, on a line that starts with a title in guillemets. The chat
+turns a link of the answer into a source pill only for a path that a tool
+printed in that shape (``src/lib/linkChips.ts``).
+
+Fences: ``tests/unit/test_team_chats_pack.py`` and
+``tests/unit/test_team_chats_pack_r8.py``.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import re
+import unicodedata
+import uuid
+from collections.abc import Awaitable, Sequence
+from dataclasses import dataclass
+from datetime import date, datetime, time, timedelta
+from typing import Any
+from urllib.parse import quote
+from zoneinfo import ZoneInfo
+
+from acb_common import get_logger
+from acb_common.card_body import one_line
+
+from acb_skills import chat_pin_tools as _pin
+from acb_skills.hidden_text import strip_hidden
+from acb_skills.tool_annotations import annotate
+
+__all__ = [
+    "REFUSALS",
+    "TEAM_CHAT_TOOLS",
+    "list_team_chats",
+    "plain_words",
+    "read_team_chat",
+    "refusal",
+    "search_team_chats",
+]
+
+_log = get_logger("acb_skills.team_chat_tools")
+
+#: The routes (``team_chats.md`` §7.2).
+LIST_PATH = "/team-chats"
+SEARCH_PATH = "/team-chats/search"
+
+#: The longest answer, as in ``notes_read_tools``: it reaches the model whole.
+MAX_CHARS = 56_000
+#: The part of it that the rows may take. The rest is the head and the tail.
+ROOM = 51_000
+#: The longest text of ONE message, in a page and in a search.
+PAGE_BODY = 4_000
+SEARCH_BODY = 1_500
+#: The messages of one page, at most.
+MAX_PAGE = 100
+#: The longest words and the longest name of a search, as in the route.
+MAX_QUERY = 200
+#: The longest name of a person and of a group in a row.
+NAME_CHARS = 80
+
+_LABEL = "TEAM CHAT"
+_NOTE = "People in a group chat of the company wrote this text."
+
+#: The refusals, each with the sentence that the model reads. The code is the
+#: first word of the answer, so a test and a log can name it.
+REFUSALS: dict[str, str] = {
+    # Not the member's own chat.
+    "own_chat_only": (
+        "A team chat opens only in a chat that is the member's own, in the web app. Tell the "
+        "member to start a new chat of their own and to ask there."),
+    "no_member": "It is not clear who asks here, so no team chat opened.",
+    # The answers of the mark (team_chats.md §6.1).
+    "shared": ("Another person can read this chat, so no team chat opens in it. Tell the member "
+               "to start a chat of their own and to ask there."),
+    "unavailable": "The team chats did not answer. Call the same tool again.",
+    "not_a_chat": ("A team chat cannot be read here. Tell the member to start a new chat of "
+                   "their own and to ask there."),
+    # The answers of the routes.
+    "not_on": "Team chats is not on for this organization.",
+    "no_feature": "This member does not have the chat, so the member has no team chat.",
+    "no_group": ("The member is on the list of no team chat. An admin names the people who read "
+                 "a group. Say this, and do not guess which groups the company has."),
+    "unknown_group": (
+        "The member reads no team chat with that name. list_team_chats shows the ones that the "
+        "member reads. Say this, and do not guess if another one exists."),
+    "many_groups": ("More than one team chat of the member fits that name. Call "
+                    "list_team_chats, and then use the id of one."),
+    "which_group": ("The member reads more than one team chat. Name the one to read. "
+                    "list_team_chats shows them."),
+    "no_message": "That message is not there any more. Search for it again.",
+    "search_timeout": (
+        "The search took too long, and it read nothing. This does NOT mean that nobody said it. "
+        "Search again with fewer words, with one group, or with fewer days."),
+    "busy": "The server is busy for a moment. Call the same tool again.",
+    "no_answer": "The team chats did not answer. Call the same tool again, one time.",
+    # The arguments.
+    "no_words": "Give the words to look for, or the name of a person, or both.",
+    "too_long": f"The words and the name hold {MAX_QUERY} characters at most, each.",
+    "bad_day": ("since and until are a day such as 2026-12-08, or a time such as "
+                "2026-12-08T09:30. Nothing was read."),
+    "one_place": "Give one of around, before and after. Nothing was read.",
+}
+
+#: The code of a route -> the code here. A code that is not here is ``no_answer``.
+_ROUTE_CODES = {
+    "not_found": "not_on", "not_allowed": "no_feature", "no_chat": "unknown_group",
+    "no_message": "no_message", "search_timeout": "search_timeout", "db_busy": "busy",
+    "no_words": "no_words", "bad_search": "too_long", "bad_time": "bad_day",
+}
+
+_ID = r"[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}"
+#: The link of a group, or of one message, as the member or the model gives it.
+_LINK = re.compile(rf"/team-chats/({_ID})(?:\?message=({_ID}))?")
+
+
+def refusal(code: str) -> str:
+    """The answer of a tool that gives nothing: the code, then its sentence."""
+    return f"Not read ({code}). {REFUSALS[code]}"
+
+
+class _Stop(Exception):
+    """A refusal of :data:`REFUSALS`. It holds the code, and no value."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+@dataclass(frozen=True)
+class _Group:
+    """One group that the member reads. The ``repr`` never reaches a log."""
+
+    id: str
+    title: str
+    count: int
+    first: datetime | None
+    last: datetime | None
+
+
+@dataclass(frozen=True)
+class _Ask:
+    """What each tool knows before its own read."""
+
+    member: str
+    zone: ZoneInfo
+    groups: tuple[_Group, ...]
+
+
+# ── The run ─────────────────────────────────────────────────────────────────
+
+
+def _solo_run() -> bool:
+    """True only when the run boundary says that this is the member's own chat
+    (``executor.run_is_solo``). A room, a workflow and a headless run read
+    False, and so does a fault."""
+    try:
+        from orchestrator.executor import run_is_solo
+
+        return run_is_solo() is True
+    except Exception:
+        return False
+
+
+def _channel_run() -> bool:
+    """True in a run for a team channel (``team_channel.channel_pin``)."""
+    from acb_skills.team_channel import channel_pin
+
+    return channel_pin() is not None
+
+
+def _run_of_a_run() -> bool:
+    """True in a run that another run started, and in a batch run. Such a run
+    keeps the solo bit of its parent, and the mark refuses it too (§6)."""
+    from acb_skills.egress import _bound_context, _is_sub_run, _minted_session
+
+    ctx = _bound_context()
+    return _is_sub_run(ctx) or _minted_session(ctx)
+
+
+def _own_chat() -> str:
+    """The member of this run, for a run that may read a team chat. It sends
+    no request and reads no database."""
+    if not _solo_run() or _channel_run() or _run_of_a_run() or _pin._on_whatsapp():
+        raise _Stop("own_chat_only")
+    member = _pin._member()
+    if not member:
+        raise _Stop("no_member")
+    return member
+
+
+async def _marked() -> None:
+    """Mark the chat before an answer that depends on a group of the member
+    (§6.1), or raise the refusal."""
+    from acb_skills.egress import TeamChatMark, mark_team_chat_read
+
+    try:
+        answer = await mark_team_chat_read()
+    except Exception as exc:  # the class only: the seam never raises today
+        _log.warning("team_chat_tool.mark_failed", error=type(exc).__name__)
+        answer = TeamChatMark.UNAVAILABLE
+    if answer is not TeamChatMark.OK:
+        code = str(getattr(answer, "value", ""))
+        raise _Stop(code if code in REFUSALS else "unavailable")
+
+
+def _zone_name() -> str:
+    from orchestrator.executor import member_zone
+
+    return member_zone()
+
+
+async def _zone() -> ZoneInfo:
+    """The zone of the member, the one of the "Now" line of the chat. A read of
+    it can ask the database, so it runs in a thread."""
+    from acb_common.today import resolve_zone
+
+    try:
+        return ZoneInfo(resolve_zone(await asyncio.to_thread(_zone_name)))
+    except Exception:
+        return ZoneInfo(resolve_zone())
+
+
+# ── The routes, as the member ───────────────────────────────────────────────
+
+
+def _checked(status: int, body: Any) -> dict[str, Any]:
+    """The body of a good answer. A refusal of the route gets the words of
+    this module, because the sentence of the route speaks to the page."""
+    if status == 200 and isinstance(body, dict):
+        return body
+    detail = body.get("detail") if isinstance(body, dict) else None
+    code = detail.get("code") if isinstance(detail, dict) else None
+    _log.info("team_chat_tool.refused", status=status)
+    raise _Stop(_ROUTE_CODES.get(str(code), "not_on" if status == 404 else "no_answer"))
+
+
+def _moment(raw: Any) -> datetime | None:
+    """A time of a route, or None for no time."""
+    try:
+        at = datetime.fromisoformat(str(raw))
+    except ValueError:
+        return None
+    return at if at.tzinfo is not None else None
+
+
+def _groups(body: dict[str, Any]) -> tuple[_Group, ...]:
+    """The groups that the member READS. An admin also gets the groups that
+    the admin does not read, with ``can_read`` false. Those stop here (D271)."""
+    out: list[_Group] = []
+    for row in body.get("chats") or ():
+        if not isinstance(row, dict) or row.get("can_read") is not True:
+            continue
+        gid = str(row.get("id") or "")
+        if not re.fullmatch(_ID, gid):
+            continue
+        count = row.get("message_count")
+        out.append(_Group(
+            id=gid.lower(), title=_whole_name(row.get("title")) or "Group with no name",
+            count=count if isinstance(count, int) else 0,
+            first=_moment(row.get("first_at")), last=_moment(row.get("last_at"))))
+    return tuple(out)
+
+
+async def _begin(member: str) -> _Ask:
+    """The zone and the groups of *member*, the answer of :func:`_own_chat`.
+
+    It marks the chat (§6.1): each answer after this one, a refusal too, says
+    something of the groups that the member reads."""
+    (status, body), zone = await asyncio.gather(_pin._send("GET", LIST_PATH, member), _zone())
+    groups = _groups(_checked(status, body))
+    if not groups:
+        raise _Stop("no_group")
+    await _marked()
+    return _Ask(member, zone, groups)
+
+
+def plain_words(text: Any) -> str:
+    """*text* as words only, in lower case, with no emoji and no punctuation.
+    The name of a group and the words of a member meet in this form."""
+    folded = unicodedata.normalize("NFKC", str(text or "")).casefold()
+    return " ".join("".join(
+        ch if unicodedata.category(ch)[0] in "LMN" else " " for ch in folded).split())
+
+
+def _group(groups: Sequence[_Group], chat: Any) -> _Group:
+    """The one group that *chat* names: its id, its link or its name."""
+    asked = str(chat or "").strip()
+    link = _LINK.search(asked)
+    gid = (link.group(1) if link else asked).lower()
+    want = plain_words(asked)
+    names = [(g, plain_words(g.title)) for g in groups]
+    exact = [g for g, name in names if g.id == gid or (want and name == want)]
+    near = exact or [g for g, name in names if want and name
+                     and (f" {want} " in f" {name} " or f" {name} " in f" {want} ")]
+    if not near:
+        raise _Stop("unknown_group")
+    if len(near) > 1:
+        raise _Stop("many_groups")
+    return near[0]
+
+
+# ── The days ────────────────────────────────────────────────────────────────
+
+
+def _day(raw: Any, zone: ZoneInfo, *, end: bool = False) -> datetime | None:
+    """The moment of *raw*, a day or a time in the zone of the member. With
+    *end*, a day means its last moment, so "until 8 December" holds that day."""
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    try:
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
+            day = date.fromisoformat(text) + timedelta(days=1 if end else 0)
+            return datetime.combine(day, time.min, zone)
+        at = datetime.fromisoformat(text)
+        return at if at.tzinfo is not None else at.replace(tzinfo=zone)
+    except (ValueError, OverflowError):
+        raise _Stop("bad_day") from None
+
+
+def _when(at: datetime | None, zone: ZoneInfo) -> str:
+    """``Tue 9 Dec 2026, 14:03`` in the zone of the member."""
+    if at is None:
+        return "date not known"
+    local = at.astimezone(zone)
+    return f"{local:%a} {local.day} {local:%b %Y, %H:%M}"
+
+
+def _day_of(at: datetime | None, zone: ZoneInfo) -> str:
+    if at is None:
+        return "date not known"
+    local = at.astimezone(zone)
+    return f"{local.day} {local:%b %Y}"
+
+
+# ── The rows ────────────────────────────────────────────────────────────────
+
+
+def _whole_name(value: Any) -> str:
+    """The name of a person or a group as one line, with no guillemet, so it
+    cannot end the title of a row."""
+    return one_line(strip_hidden(str(value or ""))).replace("«", "").replace("»", "")
+
+
+def _name(value: Any) -> str:
+    """:func:`_whole_name`, cut at :data:`NAME_CHARS`."""
+    line = _whole_name(value)
+    return line if len(line) <= NAME_CHARS else f"{line[:NAME_CHARS].rstrip()}..."
+
+
+#: The line in place of the text of a message that is no text.
+_KIND_LINES = {
+    "media": "[a file, which is not kept here]",
+    "voice": "[a voice note, and its words are not kept here]",
+    "system": "[a notice of the group, such as a person who joined]",
+    "deleted": "[this message was deleted]",
+}
+
+
+def _text_lines(row: dict[str, Any], most: int) -> list[str]:
+    """The lines of one message. A line of the text starts with ``|``, so it
+    cannot look like the row of another person, or like a note of this tool."""
+    kind = str(row.get("kind") or "")
+    media = _name(row.get("media_name"))
+    out = []
+    if media:
+        out.append(f"  [a file, which is not kept here: {media}]")
+    elif kind in _KIND_LINES:
+        out.append(f"  {_KIND_LINES[kind]}")
+    body = "" if kind == "deleted" else strip_hidden(str(row.get("body") or "")).strip()
+    out += [f"  | {line}" for line in body[:most].splitlines()]
+    if len(body) > most:
+        out.append(f"  [cut here: the message goes on for {len(body) - most} more characters. "
+                   "Its link shows all of it]")
+    return out or ["  [no text]"]
+
+
+def _block(row: dict[str, Any], group_id: str, title: str, zone: ZoneInfo, most: int) -> str:
+    """One message: its title, its link, and its text."""
+    mid = str(row.get("id") or "")
+    sender = _name(row.get("sender"))
+    if not sender:
+        sender = "The group" if row.get("kind") == "system" else "A person with no name"
+    head = f"- «{sender} in {_name(title)}, {_when(_moment(row.get('sent_at')), zone)}»"
+    if re.fullmatch(_ID, mid) and re.fullmatch(_ID, group_id):
+        head += f" /team-chats/{group_id}?message={mid}"
+    if row.get("edited") is True:
+        head += " (edited)"
+    return "\n".join([head, *_text_lines(row, most)])
+
+
+def _fit(blocks: Sequence[str], start: int) -> tuple[int, int]:
+    """The range of *blocks* that fits :data:`ROOM`, and that holds *start*.
+
+    It grows from *start* to both sides, one block at a time, so a page
+    around a message keeps that message in it."""
+    if not blocks:
+        return 0, 0
+    low, high, size = start, start + 1, len(blocks[start]) + 1
+    down = up = True
+    while down or up:
+        if down := down and low > 0 and size + len(blocks[low - 1]) + 1 <= ROOM:
+            low -= 1
+            size += len(blocks[low]) + 1
+        if up := up and high < len(blocks) and size + len(blocks[high]) + 1 <= ROOM:
+            size += len(blocks[high]) + 1
+            high += 1
+    return low, high
+
+
+def _answer(head: str, blocks: Sequence[str], tail: Sequence[str]) -> str:
+    """The head, the note of the frame, the rows in the frame, then the tail."""
+    from acb_skills.untrusted import UntrustedFrame
+
+    frame = UntrustedFrame.new()
+    return "\n".join([
+        head, frame.note(_NOTE), frame.wrap(_LABEL, "\n".join(blocks)),
+        *(line for line in tail if line)])
+
+
+#: The last line of each answer with a message.
+_HOW = ("In the answer, name the person and the day of each message, and link it with the path "
+        "of its row, such as [Arun, 9 Dec](/team-chats/...). Say what the history covers.")
+
+
+def _times(zone: ZoneInfo) -> str:
+    return f"The times are in {zone.key}."
+
+
+def _covers(groups: Sequence[_Group], zone: ZoneInfo) -> str:
+    """What the history of *groups* covers. The chat is marked by now."""
+    held = [g for g in groups if g.first and g.last]
+    if not held:
+        return "The history holds no message yet. An admin adds it from a file."
+    first, last = min(g.first for g in held), max(g.last for g in held)
+    oldest = min(g.last for g in held)
+    said = (f"The history covers {_day_of(first, zone)} to {_when(last, zone)}. A message comes "
+            "in when an admin adds a file of the group, so the history does not hold a later "
+            "message. Say so for a question about a later day.")
+    if last - oldest > timedelta(days=1):
+        said += (f" It does not end on one day: for one of the {len(held)} groups it ends on "
+                 f"{_day_of(oldest, zone)}.")
+    return said
+
+
+# ── list_team_chats ─────────────────────────────────────────────────────────
+
+
+async def _list() -> str:
+    ask = await _begin(_own_chat())
+    blocks = []
+    for g in ask.groups:
+        about = (f"{g.count:,} messages, from {_day_of(g.first, ask.zone)} to "
+                 f"{_when(g.last, ask.zone)}" if g.count else "no message yet")
+        blocks.append(f"- «{_name(g.title)}» /team-chats/{g.id}\n  {about}\n  id: {g.id}")
+    low, high = _fit(blocks, 0)
+    count = len(blocks)
+    return _answer(
+        f"The member reads {count} team chat{'' if count == 1 else 's'}.",
+        blocks[low:high],
+        [f"{count - high} more are left out, because the answer is full."
+         if high < count else "",
+         _covers(ask.groups, ask.zone), _times(ask.zone)])
+
+
+# ── search_team_chats ───────────────────────────────────────────────────────
+
+#: What the model reads when a search finds nothing.
+_OTHER_WORDS = (
+    "Before you say that nobody said it, search again with other words. People mix Hindi and "
+    "English, spell freely and write short words: kal or tomorrow, bhej or send, dispatch, "
+    "ho gaya or done, pakka or sure. Use ONE word, or a part of a word, because a message must "
+    "hold every word. Or use a person with no words.")
+
+
+async def _search(words: str, sender: str, chat: str, since: str, until: str,
+                  before_id: str) -> str:
+    member = _own_chat()
+    q, person = one_line(words or ""), one_line(sender or "")
+    if len(q) > MAX_QUERY or len(person) > MAX_QUERY:
+        raise _Stop("too_long")
+    if not q and not person:
+        raise _Stop("no_words")
+    ask = await _begin(member)
+    asked = (_group(ask.groups, chat),) if str(chat or "").strip() else ask.groups
+    after, before = _day(since, ask.zone), _day(until, ask.zone, end=True)
+    place = _message_id(before_id)
+    body: dict[str, Any] = {"q": q, "sender": person}
+    if len(asked) == 1:
+        body["chat"] = asked[0].id
+    if after is not None:
+        body["after"] = after.isoformat()
+    if before is not None:
+        body["before"] = before.isoformat()
+    if place:
+        body["before_id"] = place
+    status, data = await _pin._send("POST", SEARCH_PATH, ask.member, body)
+    found = _checked(status, data)
+    # A group that the route gives and the list does not: the admin changed
+    # the list between the two calls. The route decides.
+    rows = [r for r in found.get("messages") or () if isinstance(r, dict)]
+    back = _moment(found.get("read_back_to"))
+    reach = _reach(back, after, before, ask.zone)
+    covers = _covers(asked, ask.zone)
+    if not rows:
+        return "\n".join([
+            "No message was found." if not place else "No more message was found.",
+            reach, covers, _OTHER_WORDS if back is None else "", _times(ask.zone)])
+    blocks = [_block(r, str(r.get("chat_id") or "").lower(),
+                     _whole_name(r.get("chat_title")) or "a group", ask.zone, SEARCH_BODY)
+              for r in rows]
+    low, high = _fit(blocks, 0)
+    last = str(rows[high - 1].get("id") or "")
+    left = len(rows) - high
+    more = ""
+    if left or found.get("more") is True:
+        more = (f"{left} found messages are left out, because the answer is full. " if left else "")
+        more += f"More messages match. For them, search again with before_id={last}."
+    noun = "message" if high == 1 else "messages"
+    return _answer(
+        f"Found {high} {noun}, newest first.", blocks[low:high],
+        [more, reach, covers, _times(ask.zone),
+         "A message alone can mislead. Before you answer, call read_team_chat with around=<the id "
+         "of the message> to see what came before it and after it.", _HOW])
+
+
+def _reach(back: datetime | None, after: datetime | None, before: datetime | None,
+           zone: ZoneInfo) -> str:
+    """How far back a search read. It stopped early when *back* is a time."""
+    if back is None:
+        days = " in these days" if after is not None or before is not None else ""
+        return f"The search read every message{days}."
+    again = (back + timedelta(seconds=1)).astimezone(zone).isoformat(timespec="seconds")
+    return (f"THE SEARCH STOPPED EARLY. It read back to {_when(back, zone)}, and it did not read "
+            "the older messages. Never say that nobody said it. Say how far back it read, or "
+            f"search the older messages with until={again}.")
+
+
+def _message_id(raw: Any) -> str:
+    """The id of a message: a bare id, or the one of its link. "" for none."""
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    link = _LINK.search(text)
+    if link and link.group(2):
+        return link.group(2).lower()
+    try:
+        return str(uuid.UUID(text))
+    except ValueError:
+        raise _Stop("no_message") from None
+
+
+# ── read_team_chat ──────────────────────────────────────────────────────────
+
+
+async def _page(ask: _Ask, group: _Group, **params: Any) -> dict[str, Any]:
+    """One page of the route, as the member."""
+    query = "&".join(f"{k}={quote(str(v), safe='')}" for k, v in params.items())
+    status, body = await _pin._send(
+        "GET", f"/team-chats/{quote(group.id, safe='')}/messages?{query}", ask.member)
+    page = _checked(status, body)
+    page["messages"] = [r for r in page.get("messages") or () if isinstance(r, dict)]
+    return page
+
+
+async def _from(ask: _Ask, group: _Group, at: datetime, limit: int) -> dict[str, Any]:
+    """The messages at *at* and after it. The route gives a page AROUND a time,
+    so its second half is what a person asked for, and one more page follows."""
+    page = await _page(ask, group, at=at.isoformat(), limit=limit)
+    rows = [r for r in page["messages"] if _at_or_after(r, at)]
+    page["has_older"] = page.get("has_older") is True or len(rows) < len(page["messages"])
+    if rows and page.get("has_newer") is True and len(rows) < limit:
+        rest = await _page(ask, group, after=rows[-1].get("id"), limit=limit - len(rows))
+        rows += rest["messages"]
+        page["has_newer"] = rest.get("has_newer")
+    return {**page, "messages": rows}
+
+
+async def _to(ask: _Ask, group: _Group, at: datetime, limit: int) -> dict[str, Any]:
+    """The newest messages before *at*."""
+    page = await _page(ask, group, at=at.isoformat(), limit=limit)
+    rows = [r for r in page["messages"] if not _at_or_after(r, at)]
+    page["has_newer"] = page.get("has_newer") is True or len(rows) < len(page["messages"])
+    if rows and page.get("has_older") is True and len(rows) < limit:
+        rest = await _page(ask, group, before=rows[0].get("id"), limit=limit - len(rows))
+        rows = [*rest["messages"], *rows]
+        page["has_older"] = rest.get("has_older")
+    return {**page, "messages": rows}
+
+
+def _at_or_after(row: dict[str, Any], at: datetime) -> bool:
+    sent = _moment(row.get("sent_at"))
+    return sent is None or sent >= at
+
+
+async def _read(chat: str, since: str, until: str, around: str, before: str, after: str,
+                limit: int) -> str:
+    member = _own_chat()
+    places = {k: v for k, v in (("around", around), ("before", before), ("after", after))
+              if str(v or "").strip()}
+    if len(places) > 1:
+        raise _Stop("one_place")
+    ask = await _begin(member)
+    link = _LINK.search(str(chat or "")) or _LINK.search(str(around or ""))
+    if link and link.group(2) and not places:
+        places = {"around": link.group(2)}
+    if not str(chat or "").strip() and link:
+        chat = link.group(1)
+    if not str(chat or "").strip() and len(ask.groups) > 1:
+        raise _Stop("which_group")
+    group = _group(ask.groups, chat) if str(chat or "").strip() else ask.groups[0]
+    start, end = _day(since, ask.zone), _day(until, ask.zone, end=True)
+    try:
+        size = min(max(int(limit), 1), MAX_PAGE)
+    except (TypeError, ValueError):
+        size = MAX_PAGE
+    if places:
+        ((how, raw),) = places.items()
+        page = await _page(ask, group, limit=size, **{how: _message_id(raw)})
+    elif start is not None:
+        how, page = "after", await _from(ask, group, start, size)
+    elif end is not None:
+        how, page = "before", await _to(ask, group, end, size)
+    else:
+        how, page = "before", await _page(ask, group, limit=size)
+    rows = page["messages"]
+    kept = [r for r in rows if (start is None or _at_or_after(r, start))
+            and (end is None or not _at_or_after(r, end) or _moment(r.get("sent_at")) is None)]
+    covers = _covers((group,), ask.zone)
+    if not kept:
+        return "\n".join(["There is no message of this group there.", covers, _times(ask.zone)])
+    return _page_answer(page, rows, kept, group, how, ask.zone, covers,
+                        anchor=places.get("around", ""))
+
+
+def _page_answer(page: dict[str, Any], rows: list[dict[str, Any]], kept: list[dict[str, Any]],
+                 group: _Group, how: str, zone: ZoneInfo, covers: str, *, anchor: str) -> str:
+    """The text of one page, oldest first, with the way to the next one."""
+    blocks = [_block(r, group.id, group.title, zone, PAGE_BODY) for r in kept]
+    ids = [str(r.get("id") or "") for r in kept]
+    if how == "around":
+        mid = _message_id(anchor)
+        start = ids.index(mid) if mid in ids else len(ids) // 2
+    else:  # the newest page starts at its end, a page after a place at its start
+        start = 0 if how == "after" else len(ids) - 1
+    low, high = _fit(blocks, start)
+    left = len(blocks) - (high - low)
+    tail = [f"{left} messages of this page are left out, because the answer is full."
+            if left else ""]
+    # A row that the days of the member cut is not "more": it is out of them.
+    if low > 0 or (page.get("has_older") is True and kept[0] is rows[0]):
+        tail.append(f"Older messages come before this page. For them: before={ids[low]}.")
+    if high < len(ids) or (page.get("has_newer") is True and kept[-1] is rows[-1]):
+        tail.append(f"Newer messages come after this page. For them: after={ids[high - 1]}.")
+    noun = "message" if high - low == 1 else "messages"
+    return _answer(f"{high - low} {noun}, oldest first.", blocks[low:high],
+                   [*tail, covers, _times(zone), _HOW])
+
+
+# ── The tools ───────────────────────────────────────────────────────────────
+
+
+async def _run(name: str, work: Awaitable[str]) -> str:
+    """The answer of *work*, or its refusal. It logs the code only."""
+    try:
+        return await work
+    except _Stop as stop:
+        _log.info("team_chat_tool.not_read", tool=name, code=stop.code)
+        return refusal(stop.code)
+
+
+@annotate(read_only=True, idempotent=True, open_world=False)
+async def list_team_chats() -> str:
+    """List the team chats (WhatsApp groups of the company) that this member reads: the name, the id, and the dates that the history covers.
+
+    Only people whom an admin named read a group. A group that is not in this
+    list is not the member's to read, so never hint that it can exist.
+    """
+    return await _run("list_team_chats", _list())
+
+
+@annotate(read_only=True, idempotent=True, open_world=False)
+async def search_team_chats(
+    words: str = "", sender: str = "", chat: str = "", since: str = "", until: str = "",
+    before_id: str = "",
+) -> str:
+    """Search the messages of the member's team chats (WhatsApp groups), newest first, 50 at most.
+
+    A message must hold EVERY word, and a part of a word counts: "box" finds
+    "boxes". So start with the ONE word that is the most special, such as
+    "Kaveri" and not "promise Kaveri Foods". People mix Hindi and English and
+    spell freely, so search again with other words before you say that a thing
+    was not said: kal / tomorrow / parso, dispatch / bhej do / nikal gaya, ho
+    gaya / done, pakka / confirm, paisa / payment, der / late. When the tool
+    says that the search stopped early, never say that nobody said it.
+
+    Args:
+        words: the words that a message holds. Empty with sender gives each message of that person.
+        sender: a part of the name of the person who wrote it, such as Arun.
+        chat: one group, by its name or its id. Empty searches each group of the member.
+        since: the first day, as YYYY-MM-DD in the member's time. Or a time.
+        until: the last day, as YYYY-MM-DD, with that day in it. Or a time.
+        before_id: the id of the last message of the page before, for the next page.
+    """
+    return await _run(
+        "search_team_chats", _search(words, sender, chat, since, until, before_id))
+
+
+@annotate(read_only=True, idempotent=True, open_world=False)
+async def read_team_chat(
+    chat: str = "", since: str = "", until: str = "", around: str = "", before: str = "",
+    after: str = "", limit: int = MAX_PAGE,
+) -> str:
+    """Read the messages of one team chat (WhatsApp group) in the order of time, 100 at most.
+
+    For "what happened in Dispatch this week", give chat and since. To see what
+    a found message means, give around with its id. With no place it gives the
+    newest messages.
+
+    Args:
+        chat: the group, by its name, its id or its link.
+        since: the first day, as YYYY-MM-DD in the member's time. Or a time.
+        until: the last day, as YYYY-MM-DD, with that day in it. Or a time.
+        around: the id of a message. The page holds the messages before it and after it.
+        before: the id of a message, for the page before it.
+        after: the id of a message, for the page after it.
+        limit: the number of messages, 100 at most.
+    """
+    return await _run(
+        "read_team_chat", _read(chat, since, until, around, before, after, limit))
+
+
+#: The tools of the pack, in the order of its skill family.
+TEAM_CHAT_TOOLS = (list_team_chats, search_team_chats, read_team_chat)

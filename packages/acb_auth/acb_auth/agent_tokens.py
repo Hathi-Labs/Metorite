@@ -183,6 +183,14 @@ store that must work before a tenant is known.
     ``tests/unit/test_agent_change_access.py`` (R8,
     ``TestTheMintAtTheRequestedScopes``).
 
+15. ⚠️ **A revoke that stops jobs (FORGE-4b, ``metorite_forge.md`` §14.2 C3).**
+    :func:`box_revoked_by_person` says that a person revoked the connection
+    of a dead box token. A Foreman ends every job of its machine on that
+    answer, so it reads the CONNECTION row and a reason of
+    :data:`PERSON_REVOKE_REASONS`. A revoked token alone never counts,
+    because "Rotate now" revokes a token while its connection lives. Fences:
+    ``tests/unit/test_foreman_door.py`` and ``test_foreman_door_r8.py`` (R8).
+
 Fence: ``tests/unit/test_agent_connection_tokens.py`` (R8, a phase-4-promoted
 catalog, as a NON-privileged role). D-EA-11:
 ``tests/unit/test_agent_first_party.py`` (R8). EA-17c-1:
@@ -266,6 +274,17 @@ REVOKE_REASONS: frozenset[str] = frozenset({
     REVOKE_CODE_REPLAY,
     REVOKE_OAUTH_REVOKE,
     REVOKE_APPROVE_ROLLBACK,
+    REVOKE_FLAG_OFF,
+})
+
+#: FORGE-4b. The reasons that only a deliberate act of a person of the
+#: organization writes, so the Foreman may stop its jobs on them (rule 15).
+#: ⚠️ Never add a reason that code, a job, a release or the holder of a token
+#: can write. Never write one of these three from such a path. Fence:
+#: ``test_only_a_person_writes_a_reason_that_stops_jobs``.
+PERSON_REVOKE_REASONS: frozenset[str] = frozenset({
+    REVOKE_MEMBER,
+    REVOKE_ADMIN,
     REVOKE_FLAG_OFF,
 })
 
@@ -629,6 +648,30 @@ SELECT CAST(organization_id AS TEXT) AS organization_id,
    AND organization_id = CAST(:org AS UUID)
    AND revoked_at IS NULL
    AND expires_at > now()
+"""
+
+#: FORGE-4b. The connection of an access token, live or not, by its hash. Runs
+#: UNBOUND, as :data:`_LOOKUP_SQL` does.
+_ANY_ACCESS_TOKEN_SQL = """
+SELECT CAST(connection_id AS TEXT) AS connection_id,
+       CAST(organization_id AS TEXT) AS organization_id, resource
+  FROM agent_token
+ WHERE token_hash = CAST(:hash AS TEXT)
+   AND kind = 'access'
+"""
+
+#: FORGE-4b. One row when a person revoked this box connection. Runs bound to
+#: the tenant of the token row. ⚠️ ``revoked_at`` is the one of the
+#: connection, never the one of the token (rule 15).
+_BOX_REVOKED_BY_PERSON_SQL = """
+SELECT 1
+  FROM agent_connection
+ WHERE id = CAST(:connection_id AS UUID)
+   AND organization_id = CAST(:org AS UUID)
+   AND credential = 'box'
+   AND CAST(:runner AS TEXT) = ANY(scopes)
+   AND revoked_at IS NOT NULL
+   AND revoked_reason = ANY(CAST(:reasons AS TEXT[]))
 """
 
 _REVOKE_CONNECTION_SQL = """
@@ -2096,6 +2139,60 @@ async def lookup_token(raw: str, *, kind: str = ACCESS) -> TokenLookup | None:
         connection_client_id=live.client_id or "",
         credential=live.credential or "oauth",
         client_name=live.client_name or "",
+    )
+
+
+@dataclass(frozen=True)
+class RevokedBox:
+    """A box connection that a person revoked (FORGE-4b, rule 15)."""
+
+    connection_id: str
+    organization_id: str
+    #: The audience of the token row. The edge compares it, as it does for a
+    #: live token.
+    resource: str | None
+
+
+async def box_revoked_by_person(raw: str) -> RevokedBox | None:
+    """The box connection of the token *raw*, only when a person revoked it
+    (FORGE-4b, rule 15). ``None`` for every other case.
+
+    The edge calls it only after :func:`lookup_token` refused *raw*. The
+    tenant comes from the token row, as in :func:`lookup_token`. An error
+    raises, and the caller must never read one as a revoke.
+    """
+    from sqlalchemy import text
+
+    if not raw.startswith(BOX_TOKEN_PREFIX):
+        return None
+
+    async def _work(session: Any) -> Any:
+        row = (
+            await session.execute(text(_ANY_ACCESS_TOKEN_SQL), {"hash": hash_token(raw)})
+        ).one_or_none()
+        if row is None:
+            return None
+        await _bind(session, row.organization_id)
+        revoked = (
+            await session.execute(
+                text(_BOX_REVOKED_BY_PERSON_SQL),
+                {
+                    "connection_id": row.connection_id,
+                    "org": row.organization_id,
+                    "runner": agent_oauth.BOX_RUNNER,
+                    "reasons": sorted(PERSON_REVOKE_REASONS),
+                },
+            )
+        ).one_or_none()
+        return row if revoked is not None else None
+
+    found = await _run(_work)
+    if found is None:
+        return None
+    return RevokedBox(
+        connection_id=found.connection_id,
+        organization_id=found.organization_id,
+        resource=found.resource,
     )
 
 

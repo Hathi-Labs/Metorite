@@ -48,6 +48,7 @@ import {
   approvalLine,
   errorMessage,
   lastSyncLabel,
+  mcpDown,
   mcpSwitches,
   mcpTestState,
   panelPlan,
@@ -65,10 +66,11 @@ import { ASK_ADMIN_LINE, RECONNECT_LABEL, SALESFORCE_PROVIDER, reconnectOffer, u
 import { USERS_UNREAD_LINE, hasUsersList, usedByView, usersUnknown, type ConnectionUsers, type UsersStatus } from "../lib/usedBy";
 
 import { linkStateLine } from "../lib/connectorLink";
-import { COMPANIES_NOTE } from "../lib/connectorPairing";
+import { companiesNote } from "../lib/connectorPairing";
 import { AlwaysConfirmField, ReadOnlyKeyField } from "./AddMcpModal";
 import { UsedBySection } from "./ApiConnect";
-import { ConnectionState } from "./ConnectionList";
+import { ConnectionState, HealthLine } from "./ConnectionList";
+import LinkTroublePanel from "./LinkTroublePanel";
 import SalesforceMirror from "./SalesforceMirror";
 
 /**
@@ -196,7 +198,7 @@ function OfficeActions({ onAddOffice }: { onAddOffice: () => void }) {
       </Button>
       {companiesOpen ? (
         <p className="w-full rounded-lg bg-secondary px-3 py-2 text-xs text-muted-foreground" data-companies-note="">
-          {COMPANIES_NOTE}
+          {companiesNote()}
         </p>
       ) : null}
     </>
@@ -250,9 +252,11 @@ export function SheetBody({
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4">
       <div className="flex items-center gap-2">
-        <ConnectionState status={row.status} test={mcpTestState(row)} />
+        <ConnectionState status={row.status} test={mcpTestState(row)} down={mcpDown(row)} />
         <span className="text-xs text-muted-foreground">{row.provider}</span>
       </div>
+      {/* CSY-12: the chat's view of the server, beside its Test button. */}
+      <HealthLine row={row} now={now} />
       {plan.actsAs ? (
         <p className="flex items-start gap-1.5 text-xs text-foreground" data-acts-as="">
           <Icon name="UserCheck" className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" />
@@ -371,6 +375,7 @@ export function SheetBody({
           </Button>
         ) : null}
       </div>
+      <LinkTroublePanel row={row} canManage={canManage} linkOn={Boolean(onAddOffice)} />
       {row.provider === SALESFORCE_PROVIDER && canManage ? <SalesforceMirror now={now} /> : null}
     </div>
   );

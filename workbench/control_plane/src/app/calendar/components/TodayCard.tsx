@@ -53,11 +53,14 @@ export default function TodayCard({
   today,
   now,
   className = "",
+  headingLevel,
 }: {
   today: CachedResource<MyTask[]>;
   /** The page's clock, by the minute. A render reads no clock itself. */
   now: Date | null;
   className?: string;
+  /** The level of the card title (`HomeCard`). 2 by default. */
+  headingLevel?: 2 | 3;
 }) {
   const plan = { href: "/calendar", label: "Plan my day" };
   const start = useStartFocus();
@@ -133,7 +136,7 @@ export default function TodayCard({
     );
   }
   return (
-    <HomeCard title="Today" icon="CalendarDays" source="Calendar" link={plan} testId="today" className={className}>
+    <HomeCard title="Today" icon="CalendarDays" source="Calendar" link={plan} testId="today" className={className} headingLevel={headingLevel}>
       {body}
     </HomeCard>
   );

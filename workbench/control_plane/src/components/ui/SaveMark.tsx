@@ -123,7 +123,8 @@ export interface SaveMarkProps {
   action: SaveMarkInput & {
     undoLabel?: string | null;
     undo?: () => Promise<ActionResult<unknown>> | void;
-    retry?: () => Promise<ActionResult<unknown>> | void;
+    /** Null: the same act would be refused again, so no "Try again" shows. */
+    retry?: (() => Promise<ActionResult<unknown>> | void) | null;
   };
   /** Layout only. A width class here replaces `SAVE_MARK_WIDTH`. */
   className?: string;
@@ -132,7 +133,7 @@ export interface SaveMarkProps {
 export default function SaveMark({ action, className }: SaveMarkProps) {
   const view = saveMarkView(action);
   const markRef = useRef<HTMLSpanElement>(null);
-  const press = (event: React.MouseEvent<HTMLButtonElement>, act?: () => unknown) => {
+  const press = (event: React.MouseEvent<HTMLButtonElement>, act?: (() => unknown) | null) => {
     const button = event.currentTarget;
     const hadFocus = keepsFocus(button, button.ownerDocument.activeElement);
     void act?.();
@@ -173,7 +174,7 @@ export default function SaveMark({ action, className }: SaveMarkProps) {
           {UNDO_LABEL}
         </Button>
       ) : null}
-      {view.button === "retry" ? (
+      {view.button === "retry" && action.retry !== null ? (
         <Button
           type="button"
           variant="text"

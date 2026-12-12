@@ -318,7 +318,8 @@ export function pruneFilters(
     if (defs === null || known.has(key)) continue;
     if (custom === view.custom) custom = { ...view.custom };
     delete custom[key];
-    removed.push(labels.get(key) ?? key);
+    // CRX 6e: the tag filter is no custom field, so no definition names it.
+    removed.push(labels.get(key) ?? (key === "~tag" ? "Tag" : key));
   }
   let ranges = view.ranges;
   if (mirror) {

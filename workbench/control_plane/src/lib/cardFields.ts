@@ -101,6 +101,8 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "copied from": { label: "Copied from", kind: "project" },
   "covers": { label: "Covers" },
   "created_at": { label: "Created", kind: "date" },
+  // CRX 10f-1 (task 6199): the cards of `crm_add_price` and `crm_change_price`.
+  "currency": { label: "Currency" },
   "current triage": { label: "Your triage now" },
   "cycle": { label: "Cycle" },
   "deal": { label: "Deal" },
@@ -134,6 +136,7 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   // IMG-2: the files that `create_task` attaches, with their sizes.
   "files": { label: "Files" },
   "filters": { label: "Filters" },
+  "first day": { label: "First day" },
   "first due": { label: "First due" },
   "flexible": { label: "Flexible", kind: "flag" },
   // WS-MDC CC-2: the member's mark of today's focus, a date or cleared.
@@ -157,6 +160,11 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "important": { label: "Important", kind: "flag" },
   // WS-CRM P-3e (task 3955): the answer in use that a change replaces.
   "in use now": { label: "In use now" },
+  // FORGE-W4: the card of `start_agent`. A task, a project or a status pill is one line and
+  // cuts a long name, so each row of this card is text and shows whole. `instruction N` is
+  // one line of the exact text that the agent gets.
+  "in project": { label: "Project" },
+  "instruction N": { label: "The agent gets", plural: "The agent gets" },
   "into": { label: "Into", kind: "tag" },
   "is_default": { label: "Default", kind: "flag" },
   "is_epic": { label: "Epic", kind: "flag" },
@@ -165,6 +173,7 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "kind": { label: "Kind", kind: "words" },
   "lands in": { label: "Lands in" },
   "lanes after": { label: "Lanes after", kind: "status", many: true },
+  "last day": { label: "Last day" },
   "last nudged": { label: "Last nudged" },
   "lead": { label: "Lead" },
   "lead_name": { label: "Lead" },
@@ -174,6 +183,8 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "link_type": { label: "Link type", kind: "words" },
   "links": { label: "Links" },
   "lost_reason_id": { label: "Lost reason" },
+  // FORGE-W4: the machine where an agent starts or stops.
+  "machine": { label: "Machine" },
   "mailbox": { label: "Mailbox" },
   "marks read": { label: "Marks read" },
   "mode": { label: "Mode", kind: "words" },
@@ -184,6 +195,8 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "new check N": { label: "New check", plural: "New checks" },
   // WS-CRM P-3e (task 3955): the answer that a change of an answer in use writes.
   "new answer": { label: "New answer" },
+  // FORGE-W4: the task that the card of `start_agent` makes.
+  "new task": { label: "New task" },
   "next copy": { label: "Next copy" },
   "next_action": { label: "Next action" },
   "no longer the default": { label: "No longer the default" },
@@ -191,6 +204,8 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "note": { label: "Note" },
   "notes": { label: "Notes" },
   "options": { label: "Options", kind: "words", many: true },
+  // FORGE-W4: the task that the card of `start_agent` or of `stop_agent` names, whole.
+  "on task": { label: "Task" },
   "order": { label: "Order" },
   "organization": { label: "Organisation" },
   "organization_name": { label: "Organisation" },
@@ -206,6 +221,8 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   // WS-CRM CRM-M2i (task 3953): an item of the mapping plan that is not a
   // field rule, such as the module that plays a slot, on an approve or a restore.
   "plan item N": { label: "Plan item", plural: "Plan items" },
+  "price of today": { label: "Price of today" },
+  "product": { label: "Product" },
   // The field rules of the same cards, one row each. The key is "rule N" and
   // never "field N": `cardKey` reads `field <Name>` as a custom field.
   "rule N": { label: "Rule", plural: "Rules" },
@@ -224,6 +241,8 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "reopens": { label: "Reopens" },
   "repeat day": { label: "Repeat day" },
   "repeats": { label: "Repeats" },
+  // WS-AP AP-9d: the words of a reply to a person ask (`answer_decision`).
+  "reply": { label: "Your reply" },
   // WS-SF SF-5b: the short reason of a triage verdict.
   "reason": { label: "Reason" },
   "recipient": { label: "Recipient" },
@@ -244,6 +263,8 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "seen by": { label: "Seen by" },
   "sent as": { label: "Sent as" },
   "sent to": { label: "Sent to" },
+  // FORGE-W4: the agent session that the card of `stop_agent` stops.
+  "session": { label: "Session" },
   "size": { label: "Size" },
   "source": { label: "Source", kind: "words" },
   "source N": { label: "Source", kind: "task" },
@@ -282,6 +303,8 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "task": { label: "Task", kind: "task" },
   "task N": { label: "Task", kind: "task" },
   "task N check": { label: "Check" },
+  // FORGE-W4: the status of the task on the card of `start_agent`, whole.
+  "task status": { label: "Status" },
   "tasks": { label: "Tasks" },
   "tasks renamed": { label: "Tasks renamed" },
   "timezone": { label: "Time zone" },
@@ -307,6 +330,8 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   // `file_tasks`: a subtask that moves with its parent's row, not on its own.
   "with parent N": { label: "With parent", plural: "With parent" },
   // SP-8a: the track that owns an epic.
+  // FORGE-W4: the card of `start_agent` says that the assistant wrote the text, never the member.
+  "who wrote it": { label: "Who wrote it" },
   "workstream": { label: "Workstream" },
   // WS-CRM P-3e (task 3955): the member's own pick that a clear removes.
   "your pick": { label: "Your pick" },

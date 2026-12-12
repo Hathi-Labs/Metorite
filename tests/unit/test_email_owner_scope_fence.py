@@ -282,6 +282,13 @@ OUTSIDE_EMAIL_READERS: dict[str, str] = {
         "of _account_scope bound to the caller (WS-26d-email). Mutation "
         "fence: test_crm_email_timeline.py."
     ),
+    "apps/services/gateway/gateway/routes/crm/lead_points.py": (
+        "Best first (CRX 10c), behind CRM_LEAD_POINTS_ORGS. The mail fact "
+        "reads only the viewer's own mailboxes through _email_account_scope "
+        "(user_id = the caller), and returns one boolean for each lead. No "
+        "mail field leaves it. Fence: test_crm_lead_points_r8.py (a mail of "
+        "another member does not count)."
+    ),
     "apps/services/gateway/gateway/routes/crm/auto_lead.py": (
         "Runs inside process_new_mail for ONE mailbox, after its own sync. It "
         "reads that mailbox only and files leads for its owner."

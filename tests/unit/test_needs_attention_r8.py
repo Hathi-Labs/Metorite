@@ -60,6 +60,21 @@ The fix round (2026-10-25):
   ``test_v7_can_act_is_the_rule_of_release`` and
   ``test_r3_an_assignee_and_an_admin_may_resume``.
 
+SW-62, the kind ``digest`` (task 5789):
+
+* G1. ``N`` ``digest_sql``: no ``person_may_end_sql`` arm (a reader who may
+  not end a run gets the row).
+  ``test_d2_a_reader_who_may_end_no_run_gets_no_row``.
+* G2. ``N`` ``digest_sql``: no ``_run_where`` (a hidden task is listed).
+  ``test_d3_a_restricted_admin_sees_only_the_runs_of_tasks_they_can_open``.
+* G3. ``N`` ``quiet_blocking_sql``: no ``NOT in_open_digest_sql`` (a run
+  shows twice). ``test_d5_a_run_in_the_digest_is_never_a_second_row``.
+* G4. ``F`` ``digest_entry_fits_sql``: no life clock test (a run that a
+  session took again stays listed).
+  ``test_d4_a_run_that_a_session_takes_again_leaves_the_row_at_once``.
+* G5. ``N`` ``digest_row``: no split of the epic holds.
+  ``test_d1_one_row_lists_the_runs_and_groups_the_epic_holds``.
+
 WS-MCP SW-44, the kind ``no_lead`` (``agent_coordination.md`` §3.10.1). ``A``
 is ``routes/projects/authority.py``:
 
@@ -284,6 +299,8 @@ def w(world, monkeypatch):
     sweep._stopping.clear()
     with world.p.admin_engine.begin() as c:
         c.execute(text("DELETE FROM pm_agent_runs"))
+        # SW-62. A digest names no run, so no run delete cascades to it.
+        c.execute(text("DELETE FROM pm_agent_run_strands"))
         c.execute(text("DELETE FROM pm_task_links"))
         c.execute(text("DELETE FROM pm_notifications"))
     return world
@@ -1531,3 +1548,195 @@ class TestTheQuietBlockingRow:
         finally:
             with w.p.admin_engine.begin() as c:
                 c.execute(text("DELETE FROM agent_box_health"))
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# SW-62 items 1 to 3: the digest row (task 5789)
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+class TestTheDigestShape:
+
+    def test_the_row_folds_the_runs_and_groups_the_epic_holds(self) -> None:
+        from datetime import UTC, datetime
+
+        clock = datetime(2026, 12, 10, 12, tzinfo=UTC)
+        opened = datetime(2026, 12, 10, 10, tzinfo=UTC)
+
+        def hit(n: int, *, epic: bool, yours: bool = False) -> Any:
+            return SimpleNamespace(
+                digest_id=_RUN, opened_at=opened, rolled_up_at=None,
+                task_id=_TASK, task_number=n, title=f"T{n}", project_id=_TASK,
+                parent_task_id=None, archived_at=None, project_name="Ops",
+                category="todo", run_id=_RUN, run_status="in_progress",
+                client_via=None, owner="a@x.io", owner_name=None, reason="agent_quiet",
+                since=opened, epic_hold=epic, yours=yours)
+
+        assert needs_attention.digest_row([], clock) is None
+        row = needs_attention.digest_row(
+            [hit(1, epic=False), hit(2, epic=True, yours=True), hit(3, epic=False)], clock)
+        assert row is not None
+        assert (row["kind"], row["title"], row["run_count"]) == (
+            "digest", "3 runs have no live session", 3)
+        assert [r["task_number"] for r in row["runs"]] == [1, 3]
+        assert [r["task_number"] for r in row["epic_holds"]] == [2]
+        assert row["task_id"] is None and row["can_act"] is True and row["yours"] is True
+        assert row["age_hours"] == 2.0 and row["rolled_up"] is False
+        assert needs_attention.digest_title(1) == "1 run has no live session"
+        assert needs_attention.KINDS[0] == "digest"
+
+    async def test_the_chat_read_prints_one_digest_row(self, monkeypatch):
+        import skill_projects
+
+        from tests.unit._projects_agent_fakes import fake_gateway
+
+        run = {"run_id": _RUN, "task_id": _TASK, "task_number": 4, "title": "Ship\nnow"}
+        row = {"kind": "digest", "task_id": None, "run_count": 2, "runs": [run],
+               "epic_holds": [{**run, "task_number": 5}], "action": "close_run",
+               "can_act": True, "yours": False}
+        fake_gateway(monkeypatch, {"rows": [row], "counts": {"digest": 1}, "total": 1,
+                                   "listed": 1})
+        out = await skill_projects.needs_attention()
+        assert "- 2 agent runs that no live session holds" in out
+        assert "#4 «Ship" in out and "#5" in out and "holds an epic" in out
+        assert f"run_id: {_RUN}" in out and "\nnow" not in out
+        assert "One row lists agent runs that no live session holds." in out
+
+
+def _digest_of(w: Any, runs: list[str]) -> None:
+    """The open digest of org A, as the REAL sweep writes it."""
+    with w.p.admin_engine.begin() as c:
+        assert c.execute(text("SELECT count(*) FROM pm_agent_run_strands"
+                              " WHERE reason = 'digest' AND cleared_at IS NULL")).scalar() == 1
+        held = c.execute(text("SELECT evidence FROM pm_agent_run_strands"
+                              " WHERE reason = 'digest' AND cleared_at IS NULL")).scalar()
+    assert sorted(e["run_id"] for e in held["runs"]) == sorted(runs)
+
+
+async def _backlog(w: Any, tasks: list[str], member: str = ALICE) -> list[str]:
+    runs = [_insert_run(w, t, member=member, idle_s=3 * 3600) for t in tasks]
+    result = await _sweep_org(w)
+    assert result.digested == len(runs) and result.nudged == 0
+    _digest_of(w, runs)
+    return runs
+
+
+def _digest_rows(body: dict[str, Any]) -> list[dict[str, Any]]:
+    return [r for r in body["rows"] if r["kind"] == "digest"]
+
+
+def _restricted_admin(email: str, org: str) -> Any:
+    """An admin of Release who sees only what a grant shows them."""
+    from acb_auth import UserContext, UserRole, build_access
+
+    return UserContext(email=email, role=UserRole.EMPLOYEE, organization_id=org,
+                       access=build_access(["feature:projects", "admin:members:manage"]))
+
+
+@_DB_GATE
+class TestTheDigestRow:
+
+    async def test_d1_one_row_lists_the_runs_and_groups_the_epic_holds(self, w):
+        proj = _project(w)
+        tasks = [_task(w, proj, title=f"Slice {i} {uuid.uuid4().hex[:6]}") for i in range(7)]
+        child = _task(w, proj)
+        with w.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE pm_tasks SET parent_task_id = CAST(:p AS uuid)"
+                           " WHERE id = CAST(:c AS uuid)"), {"p": tasks[0], "c": child})
+        runs = await _backlog(w, tasks)
+        body = await _list(w, w.alice)
+        [row] = _digest_rows(body)
+        assert body["rows"][0] is not None and body["rows"][0]["kind"] == "digest"
+        assert row["title"] == "7 runs have no live session" and row["run_count"] == 7
+        assert [r["run_id"] for r in row["epic_holds"]] == [runs[0]]
+        assert sorted(r["run_id"] for r in row["runs"]) == sorted(runs[1:])
+        assert row["can_act"] is True and row["yours"] is True
+        assert row["runs"][0]["owner_name"] == "Alice Archer"
+        assert body["counts"]["digest"] == 1 and body["counts"]["stalled"] == 0
+        # One lease later the digest rolls up, and it is still one row.
+        with w.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE pm_agent_run_strands SET nudged_at = nudged_at"
+                           " - make_interval(secs => :s) WHERE reason = 'digest'"),
+                      {"s": LEASE + 60})
+        assert (await _sweep_org(w)).rolled_up == 1
+        later = await _list(w, w.alice)
+        [rolled] = _digest_rows(later)
+        assert rolled["rolled_up"] is True and rolled["run_count"] == 7
+        assert [r for r in later["rows"] if r["kind"] == "stalled"] == []
+
+    async def test_d2_a_reader_who_may_end_no_run_gets_no_row(self, w):
+        """DAVE sees every task, and he is neither the member, an assignee
+        nor an admin of Release. ERIN is an assignee of one task, so her row
+        holds that one run. The admin gets all of them."""
+        proj = _project(w)
+        tasks = [_task(w, proj) for _ in range(5)]
+        tasks.append(_task(w, proj, assignee=ERIN))
+        runs = await _backlog(w, tasks)
+        assert _digest_rows(await _list(w, w.dave)) == []
+        [erin] = _digest_rows(await _list(w, w.erin))
+        assert erin["run_count"] == 1 and erin["runs"][0]["run_id"] == runs[-1]
+        assert erin["yours"] is False and erin["title"] == "1 run has no live session"
+        [admin] = _digest_rows(await _list(w, w.carol_admin))
+        assert admin["run_count"] == 6 and admin["yours"] is False
+        # `mine` keeps the caller's own runs only: the admin owns none.
+        assert _digest_rows(await _list(w, w.carol_admin, mine=True)) == []
+        [own] = _digest_rows(await _list(w, w.alice, mine=True))
+        assert own["run_count"] == 6
+
+    async def test_d3_a_restricted_admin_sees_only_the_runs_of_tasks_they_can_open(self, w):
+        rita = f"sw62-rita-{uuid.uuid4().hex[:8]}@attention.test"
+        with w.p.admin_engine.begin() as c:
+            _name(c, w.a, rita, "Rita Reader")
+        granted = _project(w, grant=rita)
+        hidden = _project(w)
+        seen = [_task(w, granted) for _ in range(3)]
+        unseen = [_task(w, hidden) for _ in range(4)]
+        runs = await _backlog(w, seen + unseen)
+        admin = _restricted_admin(rita, w.a)
+        [row] = _digest_rows(await _list(w, admin))
+        listed = sorted(r["run_id"] for r in row["runs"] + row["epic_holds"])
+        assert listed == sorted(runs[:3]) and row["run_count"] == 3
+        assert all(r["project_id"] == granted["id"] for r in row["runs"])
+        # A project scope keeps the runs inside it.
+        [scoped] = _digest_rows(await _list(w, w.alice, granted))
+        assert scoped["run_count"] == 3
+        # Org B sees nothing of A's digest.
+        assert _digest_rows(await _list(w, w.bob)) == []
+
+    async def test_d4_a_run_that_a_session_takes_again_leaves_the_row_at_once(self, w):
+        proj = _project(w)
+        tasks = [_task(w, proj) for _ in range(6)]
+        runs = await _backlog(w, tasks)
+        with w.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE pm_agent_runs SET last_activity_at = now(),"
+                           " last_agent_activity_at = now() WHERE id = CAST(:r AS uuid)"),
+                      {"r": runs[0]})
+            c.execute(text("UPDATE pm_agent_runs SET status = 'released', ended_at = now()"
+                           " WHERE id = CAST(:r AS uuid)"), {"r": runs[1]})
+        _move(w, tasks[2], proj, "done")
+        # Before any tick: the read applies the fit itself.
+        [row] = _digest_rows(await _list(w, w.alice))
+        assert sorted(r["run_id"] for r in row["runs"]) == sorted(runs[3:])
+        assert row["run_count"] == 3
+
+    async def test_d5_a_run_in_the_digest_is_never_a_second_row(self, w, monkeypatch):
+        """EOS-5 on: a quiet run that blocks open work and that the digest
+        holds shows in the digest row only."""
+        _nudge_on(w, monkeypatch)
+        proj = _project(w)
+        tasks = [_task(w, proj) for _ in range(6)]
+        blocked = _task(w, proj)
+        _link(w, tasks[0], blocked)
+        runs = await _backlog(w, tasks)
+        body = await _list(w, w.alice)
+        assert [r for r in body["rows"] if r["kind"] == "stalled"] == []
+        [row] = _digest_rows(body)
+        assert runs[0] in [r["run_id"] for r in row["runs"]]
+
+    async def test_d6_the_read_writes_nothing(self, w):
+        proj = _project(w)
+        await _backlog(w, [_task(w, proj) for _ in range(6)])
+        before = _rows(w.p, "SELECT * FROM pm_agent_run_strands ORDER BY id")
+        await _list(w, w.alice)
+        await _list(w, w.carol_admin)
+        assert _rows(w.p, "SELECT * FROM pm_agent_run_strands ORDER BY id") == before

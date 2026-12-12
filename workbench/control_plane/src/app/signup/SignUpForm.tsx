@@ -13,8 +13,9 @@ import { RESERVED_LABELS, SLUG_RE, suggestSlug } from "@/lib/subdomain";
 
 import { signInErrorMessage } from "../signin/errorCopy";
 import { productName } from "@/lib/brand";
+import { OnboardingAct } from "@/components/onboarding/OnboardingAct";
 import { OnboardingFrame } from "@/components/onboarding/OnboardingFrame";
-import { DESIGN_REFRESH } from "@/lib/designRefresh";
+import { DESIGN_REFRESH, onboardingFrameOn } from "@/lib/designRefresh";
 import { MODE_QUESTION, ModeTiles, modeQuestionLead } from "@/components/onboarding/ModeQuestion";
 import { markModeAsked, saveModeChoice } from "@/lib/theme/storage";
 import type { ThemeMode } from "@/lib/theme/types";
@@ -185,6 +186,8 @@ export default function SignUpForm({
   providers: ConfiguredProvider[];
 }) {
   const { data: session } = useSession();
+  // The refresh frame (AROH-8), or the Aroh look of it (AROH-10f, task 6050).
+  const frame = onboardingFrameOn();
   const [displayName, setDisplayName] = useState("");
   const [slug, setSlug] = useState("");
   // The address follows the company name until the founder edits it by hand —
@@ -276,6 +279,8 @@ export default function SignUpForm({
         // record the answer in the marker, so the dialog never asks again
         // and a sign-out does not lose the answer.
         // The first screen then paints it (`boot.ts`, `scope.ts`).
+        // Only with the refresh flag: `ThemeProvider` and `boot.ts` read the
+        // answer only then. The Aroh frame alone does not switch it on.
         if (DESIGN_REFRESH) {
           const email = session?.user?.email ?? null;
           saveModeChoice(email, mode);
@@ -355,7 +360,7 @@ export default function SignUpForm({
           not end up here thinking it is how you join one. */}
       {/* AROH-8 (task 4947): the refresh keeps this warning one step back,
           on the no-organization page, so the form stays short. */}
-      {!DESIGN_REFRESH && (
+      {!frame && (
         <div className="mt-4 rounded-md border border-border bg-secondary px-4 py-3 text-sm text-muted-foreground">
           Does your company already use {productName()}? Don&apos;t create a
           duplicate — ask your organization&apos;s admin to invite your email
@@ -394,11 +399,10 @@ export default function SignUpForm({
               No sign-in provider is configured for this deployment.
             </p>
           ) : (
-            providers.map((p) => (
-              <Button
+            providers.map((p, i) => (
+              <OnboardingAct
                 key={p.id}
-                size="lg"
-                className="w-full"
+                rank={i === 0 ? "main" : "second"}
                 loading={providerPending === p.id}
                 disabled={providerPending !== null}
                 onClick={() => {
@@ -407,7 +411,7 @@ export default function SignUpForm({
                 }}
               >
                 {p.label}
-              </Button>
+              </OnboardingAct>
             ))
           )}
         </div>
@@ -468,7 +472,7 @@ export default function SignUpForm({
               // typed letter is valid — so nothing ever told the founder
               // what an "address" is (owner feedback, 2026-08-24).
               <span className="text-xs text-muted-foreground">
-                {DESIGN_REFRESH ? (
+                {frame ? (
                   // AROH-8 (task 4947): the refresh keeps one short line.
                   <>Your permanent ID, such as <span className="font-medium">acme</span>.</>
                 ) : (
@@ -525,7 +529,7 @@ export default function SignUpForm({
               // LATER is fine, or the founder reads the field as a permanent
               // commitment and picks a number to be safe.
               <span className="text-xs text-muted-foreground">
-                {DESIGN_REFRESH
+                {frame
                   ? "You can change this later."
                   : "Sets how many seats your workspace starts with, you included. You can change this later from Settings."}
               </span>
@@ -553,8 +557,10 @@ export default function SignUpForm({
           </label>
 
           {/* THEME-1 (task 4966): the colour mode, with the design refresh
-              only. The page stays light, and the first screen after it
-              uses the answer. */}
+              only. The first screen after this page uses the answer. With
+              the default brand this page stays light. An Aroh build shows
+              it in the stored mode, or in the first mode of the brand
+              (AROH-10f, task 6050). */}
           {DESIGN_REFRESH && (
             <div className="flex flex-col gap-1.5 text-left">
               <span className="text-xs font-medium text-muted-foreground">{MODE_QUESTION}</span>
@@ -563,15 +569,9 @@ export default function SignUpForm({
             </div>
           )}
 
-          <Button
-            type="submit"
-            size="lg"
-            className="w-full"
-            loading={pending}
-            disabled={!canSubmit}
-          >
+          <OnboardingAct type="submit" loading={pending} disabled={!canSubmit}>
             Create new organization
-          </Button>
+          </OnboardingAct>
           <p className="text-center text-xs text-muted-foreground">
             Next: you land in your new workspace, ready to invite your team.
           </p>
@@ -580,10 +580,11 @@ export default function SignUpForm({
     </>
   );
 
-  if (DESIGN_REFRESH) {
+  if (frame) {
     return (
       <OnboardingFrame
         full
+        scene="setup"
         heading="Create your organization"
         lead="You will be its owner."
       >

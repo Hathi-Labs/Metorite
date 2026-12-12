@@ -26,10 +26,37 @@ from typing import Any, Protocol
 from urllib.parse import urlencode
 
 import httpx
+from acb_common import get_logger
 
 from gateway import outbound_guard
 from gateway.calendar_sync.provider import ProviderError
 from gateway.kb_sources.http import HttpAnswer, check_host
+
+_log = get_logger("calendar_sync.http")
+
+#: The words of a provider path that a log may show. Any other segment is an
+#: id, and the id of a Google calendar is often an email address.
+_PATH_WORDS = frozenset({
+    "calendar", "calendars", "calendarList", "calendarGroups", "calendarView",
+    "delta", "events", "me", "primary", "quickAdd", "users", "v1.0", "v3"})
+_REASON = re.compile(r"^[A-Za-z][A-Za-z0-9_.]{0,63}$")
+
+
+def log_forbidden(provider: str, reason: str, path: str, *, service_off: bool = False) -> None:
+    """One line for a 403 of a provider (task 5844): the reason word and the
+    shape of the path. Never the body, the token or an address.
+
+    *service_off* means that the calendar API is off in OUR project. Only an
+    operator can repair that, so the line is an error.
+    """
+    plain = path.split("?", 1)[0].split("://", 1)[-1]
+    if "://" in path:
+        plain = plain.partition("/")[2]  # drop the host of a full URL
+    shape = "/".join(p if p in _PATH_WORDS else "*" for p in plain.split("/") if p)
+    say = _log.error if service_off else _log.warning
+    say("calendar_sync.provider_forbidden", provider=provider,
+        reason=reason if _REASON.match(reason or "") else "unknown", path=shape)
+
 
 _CURSOR = re.compile(
     r"((?:sync|delta|page|skip)token=|\$deltatoken=|\$skiptoken=)[^&\s\"']+",

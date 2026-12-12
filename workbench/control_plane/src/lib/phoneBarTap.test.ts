@@ -21,8 +21,6 @@ const EXEMPT: Record<string, string> = {
     "Agent Registry is a preview surface with its own wizard windows, and no phone bar tab opens a sheet there.",
   "app/build/apps/[slug]/edit/page.tsx":
     "The workshop edit page is a non-pane page. Its history sheet has its own close and no bar tab acts there.",
-  "app/calendar/components/CalendarSettings.tsx":
-    "CalendarView draws it inside a relative isolate root, so it never covers the shell's layers.",
   "app/calendar/components/EndOfDayReview.tsx":
     "CalendarView draws it inside a relative isolate root, so it never covers the shell's layers.",
   "app/calendar/components/PlanDayPanel.tsx":

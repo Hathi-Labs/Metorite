@@ -19,6 +19,8 @@ from __future__ import annotations
 
 import re
 
+from acb_common.linear_text import sub_closed
+
 _QUOTED_LINE = re.compile(r"^>")
 _WROTE_LINE = re.compile(r"^\s*On\b.+\bwrote:\s*$", re.IGNORECASE)
 #: The header lines that quote each line under them, to the end of the body
@@ -39,6 +41,12 @@ _FROM_LINE = re.compile(r"^From:\s", re.IGNORECASE)
 _HEADER_AHEAD = re.compile(r"\n(Sent|Date|To|Subject):", re.IGNORECASE)
 
 
+def _can_mark(line: str) -> bool:
+    """False for a blank line, and for a line whose first character starts no
+    pattern above. A body of 500,000 short lines then reads in time."""
+    return line.strip() != "" and (line[0] in ">-_FfOo" or line[0].isspace())
+
+
 def split_quoted_text(text: str) -> tuple[str, str]:
     """Split a plain-text body into ``(new_text, quoted_trailing)``.
 
@@ -54,7 +62,7 @@ def split_quoted_text(text: str) -> tuple[str, str]:
     # lines and signing in the middle of somebody else's email.
     for i in range(len(lines)):
         line = lines[i]
-        if not any(rx.match(line) for rx in _TEXT_BOUNDARY):
+        if not _can_mark(line) or not any(rx.match(line) for rx in _TEXT_BOUNDARY):
             continue
         # "From:" alone is a weak signal — only a quote boundary when it heads a
         # header block (a nearby Sent/Date/To/Subject line follows). Otherwise a
@@ -82,6 +90,15 @@ def _from_header(lines: list[str], i: int) -> bool:
     the test of :func:`split_quoted_text`."""
     return bool(_FROM_LINE.match(lines[i])) and bool(
         _HEADER_AHEAD.search("\n" + "\n".join(lines[i:i + 5])))
+
+
+def _next_text(lines: list[str], i: int) -> str:
+    """The first line with text under line ``i``, or ``""``. A slice of
+    ``lines`` here copied the rest of the body for each "On ... wrote:"."""
+    for j in range(i + 1, len(lines)):
+        if lines[j].strip():
+            return lines[j]
+    return ""
 
 
 def _trailing_run(lines: list[str]) -> int:
@@ -129,16 +146,14 @@ def trailing_quote_start(text: str, *, from_block_quotes: bool = False) -> int:
     start = run
     for i in range(run):
         line = lines[i]
-        if _QUOTED_LINE.match(line):
+        if not _can_mark(line) or _QUOTED_LINE.match(line):
             continue
         if any(rx.match(line) for rx in _TO_THE_END):
             start = i
             break
-        if _WROTE_LINE.match(line):
-            ahead = next((x for x in lines[i + 1:] if x.strip()), "")
-            if not _QUOTED_LINE.match(ahead):
-                start = i
-                break
+        if _WROTE_LINE.match(line) and not _QUOTED_LINE.match(_next_text(lines, i)):
+            start = i
+            break
         if (from_block_quotes or run == len(lines)) and _from_header(lines, i):
             start = i
             break
@@ -148,19 +163,66 @@ def trailing_quote_start(text: str, *, from_block_quotes: bool = False) -> int:
 
 
 # HTML containers that begin a quoted block, most reliable first (quoting.ts
-# findQuoteBoundary). Regex rather than a DOM parse: the gateway has no HTML
-# parser dependency, and an unrecognised body simply falls through unsplit.
-_HTML_BOUNDARY: tuple[re.Pattern[str], ...] = (
-    re.compile(r"<div[^>]*\bid=[\"']?appendonsend\b", re.IGNORECASE),      # Outlook web
-    re.compile(r"<div[^>]*\bid=[\"']?divRplyFwdMsg\b", re.IGNORECASE),     # Outlook desktop
-    re.compile(r"<div[^>]*\bclass=[\"'][^\"']*gmail_quote", re.IGNORECASE),
-    re.compile(r"<div[^>]*\bclass=[\"'][^\"']*moz-cite-prefix", re.IGNORECASE),
-    re.compile(r"<blockquote[^>]*\btype=[\"']?cite", re.IGNORECASE),
-    re.compile(r"<blockquote\b", re.IGNORECASE),
+# findQuoteBoundary), as (the start of the tag, a mark inside the tag). Regex
+# rather than a DOM parse: the gateway has no HTML parser dependency, and an
+# unrecognised body simply falls through unsplit.
+#
+# 🔴 In linear time (task 6069). One pattern for the tag and its mark, as in
+# ``<div[^>]*\bid=...``, tried each ``<div`` to the end of the mail. The body
+# of a reply holds the mail of a stranger, so any sender could hold the process.
+_DIV = re.compile(r"<div", re.IGNORECASE)
+_BLOCKQUOTE = re.compile(r"<blockquote", re.IGNORECASE)
+_BARE_BLOCKQUOTE = re.compile(r"<blockquote\b", re.IGNORECASE)
+_HTML_BOUNDARY: tuple[tuple[re.Pattern[str], re.Pattern[str]], ...] = (
+    (_DIV, re.compile(r"\bid=[\"']?appendonsend\b", re.IGNORECASE)),      # Outlook web
+    (_DIV, re.compile(r"\bid=[\"']?divRplyFwdMsg\b", re.IGNORECASE)),     # Outlook desktop
+    (_DIV, re.compile(r"\bclass=[\"'][^\"']*gmail_quote", re.IGNORECASE)),
+    (_DIV, re.compile(r"\bclass=[\"'][^\"']*moz-cite-prefix", re.IGNORECASE)),
+    (_BLOCKQUOTE, re.compile(r"\btype=[\"']?cite", re.IGNORECASE)),
 )
 # Outlook draws a divider above the quote header; pull it into the quote so the
 # signature doesn't land between the rule and the thread it belongs to.
-_HR_BEFORE = re.compile(r"<hr\b[^>]*>(?:\s|<br\s*/?>|<div[^>]*>|</div>)*$", re.IGNORECASE)
+_HR = re.compile(r"<hr\b", re.IGNORECASE)
+_HR_FILLER = re.compile(r"(?:\s|<br\s*/?>|<div[^>]*>|</div>)*+", re.IGNORECASE)
+_ANY_TAG = re.compile(r"<[^>]*>")
+
+
+def _tag_with(raw: str, tag: re.Pattern[str], mark: re.Pattern[str]) -> int:
+    """Where the first *tag* starts that has a *mark* before its ``>``, or -1."""
+    done = 0
+    for m in mark.finditer(raw):
+        # The tag of this mark starts after the last ``>`` before it. No mark
+        # before ``done`` had a tag, so the search never reads a part twice.
+        start = max(done, raw.rfind(">", done, m.start()) + 1)
+        if found := tag.search(raw, start, m.start()):
+            return found.start()
+        done = m.start()
+    return -1
+
+
+def _html_boundary(raw: str) -> int:
+    """Where the quoted block of an HTML body starts, or -1."""
+    for tag, mark in _HTML_BOUNDARY:
+        if (at := _tag_with(raw, tag, mark)) >= 0:
+            return at
+    found = _BARE_BLOCKQUOTE.search(raw)
+    return found.start() if found else -1
+
+
+def _rule_at_end(head: str) -> int:
+    """Where the first ``<hr>`` starts with no text between it and the end of
+    *head*, or -1."""
+    pos = 0
+    while (hr := _HR.search(head, pos)) is not None:
+        close = head.find(">", hr.end())
+        if close < 0:
+            break
+        # Each ``<hr`` before the end of the filler has the same end of it.
+        filler = _HR_FILLER.match(head, close + 1)
+        pos = filler.end() if filler else close + 1
+        if pos == len(head):
+            return hr.start()
+    return -1
 
 
 def split_quoted_html(raw: str) -> tuple[str, str]:
@@ -172,22 +234,17 @@ def split_quoted_html(raw: str) -> tuple[str, str]:
     """
     if not (raw or "").strip():
         return raw, ""
-    cut = -1
-    for rx in _HTML_BOUNDARY:
-        m = rx.search(raw)
-        if m:
-            cut = m.start()
-            break
+    cut = _html_boundary(raw)
     if cut <= 0:
         return raw, ""
     head = raw[:cut]
-    hr = _HR_BEFORE.search(head)
-    if hr:
-        cut = hr.start()
+    hr = _rule_at_end(head)
+    if hr >= 0:
+        cut = hr
         head = raw[:cut]
     # Nothing but markup above the quote → don't split (an empty "new" part would
     # put the signature at the top of a bare forward).
-    if not re.sub(r"<[^>]*>", "", head).replace("&nbsp;", " ").strip() \
+    if not sub_closed(_ANY_TAG, "", head, ">").replace("&nbsp;", " ").strip() \
             and "<img" not in head.lower():
         return raw, ""
     return head, raw[cut:]
@@ -339,8 +396,10 @@ def strip_disclaimer(text: str) -> str:
 
 #: A list item: "1. ...", "2) ...", "- ...", "* ...".
 _LIST_ITEM = re.compile(r"^\s*(?:\d+[.)]|[-*•])\s")
-#: A postscript, which is content and not a signature.
-_POSTSCRIPT = re.compile(r"^\s*p\.?\s*p?\.?\s*s\b", re.IGNORECASE)
+#: A postscript, which is content and not a signature. ``\s*+`` never gives
+#: white space back. Three runs of ``\s*`` beside each other took a line of
+#: ``p`` and 100 KB of spaces minutes (task 6069).
+_POSTSCRIPT = re.compile(r"^\s*+p\.?\s*+p?\.?\s*+s\b", re.IGNORECASE)
 #: The longest line that a signature block holds.
 _SIG_LINE_MAX_CHARS = 100
 #: The longest name line under a closing line.
@@ -360,11 +419,17 @@ def _signature_like(tail: list[str]) -> bool:
     """A block that only a signature holds: at most :data:`_SIG_MAX_LINES`
     short lines, at least one contact line, and no list item, postscript or
     question among them."""
+    def has_contact(line: str) -> bool:
+        # A long run of white space at an end says what one space says.
+        left = " " if line[:1].isspace() else ""
+        right = " " if line[-1:].isspace() else ""
+        return _CONTACT_LINE.search(f"{left}{line.strip()}{right}") is not None
+
     return (bool(tail) and len(tail) <= _SIG_MAX_LINES
             and all(len(t.strip()) <= _SIG_LINE_MAX_CHARS for t in tail)
             and not any(_LIST_ITEM.match(t) or _POSTSCRIPT.match(t)
                         or t.strip().endswith("?") for t in tail)
-            and any(_CONTACT_LINE.search(t) for t in tail))
+            and any(has_contact(t) for t in tail))
 
 
 def strip_signature(text: str) -> str:
@@ -390,8 +455,10 @@ def strip_signature(text: str) -> str:
     # A body with two "--" lines uses them as rows of a table, not as the
     # one signature line.
     one_dash_line = sum(1 for line in lines if _SIG_DASHES.match(line)) == 1
-    for i in content[1:]:
-        after = [lines[j] for j in content if j > i]
+    # Each shape below has at most _SIG_MAX_LINES lines under it. A list of the
+    # lines under EACH line of a long mail took quadratic time (task 6069).
+    for k in range(max(1, len(content) - _SIG_MAX_LINES - 1), len(content)):
+        i, after = content[k], [lines[j] for j in content[k + 1:]]
         if _MOBILE_FOOTER.match(lines[i]) and len(after) <= 2:
             return _keep(text, "\n".join(lines[:i]).rstrip())
         if one_dash_line and _SIG_DASHES.match(lines[i]) and after \

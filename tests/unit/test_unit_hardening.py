@@ -564,6 +564,36 @@ def test_every_dynamic_user_unit_has_no_new_privileges() -> None:
         assert _last_value(u, "User") not in ("acb", "root", "0"), u.name
 
 
+#: Units that run as a user of their own, neither acb nor a DynamicUser. Each
+#: has a full sandbox in its own file. FO-70a:
+#: tests/unit/test_wa_trial_isolation.py.
+OWN_USER_UNITS = {"acb-wa-group-trial": "acb-wa-trial"}
+
+
+@pytest.mark.parametrize("name", sorted(OWN_USER_UNITS))
+def test_each_own_user_unit_has_the_full_sandbox(name: str) -> None:
+    unit = UNITS / f"{name}.service"
+    assert _last_value(unit, "User") == OWN_USER_UNITS[name]
+    for ln in (*THREE_LINES[1:], "ProtectSystem=strict", "ProtectHome=yes", "CapabilityBoundingSet=",
+               "AmbientCapabilities=", "ProtectProc=invisible", "LockPersonality=yes", "ProtectKernelTunables=yes",
+               "ProtectKernelModules=yes", "ProtectKernelLogs=yes", "ProtectControlGroups=yes", "ProtectClock=yes",
+               "ProtectHostname=yes", "RestrictRealtime=yes"):
+        key, value = ln.split("=", 1)
+        assert _last_value(unit, key) == value, f"{name}: {ln}"
+    hidden = {p.lstrip("-") for ln in _conf_lines(unit) if ln.startswith("InaccessiblePaths=")
+              for p in ln.split("=", 1)[1].split()}
+    assert {"/opt/acb", "/etc/acb", "/run/user", "/run/docker.sock", "/var/run/docker.sock", "/etc/sudoers.d"} <= hidden
+    assert _last_value(unit, "ReadWritePaths") is None
+    assert _bytes(_last_value(unit, "MemoryMax")) == 256 * 1024 ** 2
+
+
+def test_every_unit_has_a_scan() -> None:
+    """A unit whose user is on none of the lists is a unit that no test reads."""
+    root_units = {"acb", "acb-backup", "acb-health-watchdog"}
+    known = {u.stem for u in _acb_units()} | set(DYNAMIC_USER_UNITS) | set(OWN_USER_UNITS) | root_units
+    assert {u.stem for u in UNITS.glob("*.service")} == known
+
+
 @pytest.mark.parametrize("unit", OTHER_UNITS)
 def test_each_other_unit_gets_the_three_lines_and_no_more(unit: str) -> None:
     conf = UNITS / f"{unit}.service.d" / "50-hardening.conf"
@@ -974,3 +1004,69 @@ def test_the_operator_console_unit_is_a_repo_file() -> None:
     assert "ExecStart=/usr/bin/npm start" in keys
     assert "EnvironmentFile=/opt/acb/app/workbench/operator_console/.env.local" in keys
     assert _last_value(unit, "NoNewPrivileges") == "yes"
+
+
+# ── Task 5675: the memory cap of acb-customer-console ─────────────────────
+#
+# The Console grew to 5.8 GB on a 7.9 GB box with MemoryMax=infinity. Its
+# drop-in 60-memory.conf caps it. `_last_value` reads the value that systemd
+# uses, across the unit and its drop-ins in name order, so a later drop-in
+# that lifts the cap fails here too.
+
+CONSOLE_UNIT = UNITS / "acb-customer-console.service"
+CONSOLE_MEMORY_CONF = UNITS / "acb-customer-console.service.d" / "60-memory.conf"
+
+
+def _bytes(value: str | None) -> int | None:
+    units = {"K": 1024, "M": 1024 ** 2, "G": 1024 ** 3, "T": 1024 ** 4}
+    if value is None or value in ("infinity", ""):
+        return None
+    if value[-1].upper() in units:
+        return int(value[:-1]) * units[value[-1].upper()]
+    return int(value)
+
+
+def test_the_console_has_a_memory_cap() -> None:
+    """Mutation: drop MemoryMax from 60-memory.conf, or set it to infinity,
+    and this goes red."""
+    high = _bytes(_last_value(CONSOLE_UNIT, "MemoryHigh"))
+    cap = _bytes(_last_value(CONSOLE_UNIT, "MemoryMax"))
+    assert cap == 2 * 1024 ** 3, _last_value(CONSOLE_UNIT, "MemoryMax")
+    # Review P2 (task 5675): no swap, so MemoryHigh sits close under the wall.
+    # A low MemoryHigh throttles a leak for hours before the clean restart.
+    assert high == 1900 * 1024 ** 2, _last_value(CONSOLE_UNIT, "MemoryHigh")
+    assert cap * 9 // 10 <= high < cap
+    assert _last_value(CONSOLE_UNIT, "MemoryAccounting") == "yes"
+    # The wall stops the unit, and systemd starts it again.
+    assert _last_value(CONSOLE_UNIT, "Restart") == "always"
+
+
+# ── Task 6040: an OOM kill of one child does not stop the gateway ──────────
+#
+# The gateway starts its confined children in its own cgroup. systemd's
+# default OOMPolicy=stop ends the unit when the kernel kills ANY of them, and
+# that stops every organization.
+
+GATEWAY_UNIT = UNITS / "acb-gateway.service"
+GATEWAY_MEMORY_CONF = UNITS / "acb-gateway.service.d" / "60-memory.conf"
+
+
+def test_an_oom_kill_of_a_child_keeps_the_gateway_up() -> None:
+    """Mutation: drop the line, or set it to stop or kill, and this goes red.
+    Restart=always is what repairs a kill of the gateway itself."""
+    assert _last_value(GATEWAY_UNIT, "OOMPolicy") == "continue"
+    assert _last_value(GATEWAY_UNIT, "Restart") == "always"
+    # A `[Service]` file that the installer takes: not a 90-* rollback name.
+    assert _conf_lines(GATEWAY_MEMORY_CONF) == ["[Service]", "OOMPolicy=continue"]
+    assert not [ln for ln in _conf_lines(ROLLBACK_CONF) if ln.startswith("OOM")]
+
+
+def test_the_console_memory_cap_is_on_the_install_path() -> None:
+    """install_dropins installs every *.service.d/*.conf but a 90-* name,
+    then runs daemon-reload. So the cap must be such a file."""
+    assert CONSOLE_MEMORY_CONF.is_file()
+    assert not CONSOLE_MEMORY_CONF.name.startswith("90-")
+    assert _conf_lines(CONSOLE_MEMORY_CONF)[0] == "[Service]"
+    fn = _function("install_dropins")
+    assert '"$src"/*.service.d' in fn and '"$d"/*.conf' in fn
+    assert "sudo systemctl daemon-reload" in fn

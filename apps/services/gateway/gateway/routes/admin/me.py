@@ -19,22 +19,35 @@ from datetime import UTC, datetime
 from typing import Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from acb_auth import UserContext, get_current_user
+from acb_auth import (
+    UserContext,
+    get_current_user,
+    identity_has_no_org,
+    identity_read_failed,
+)
 from acb_auth.permissions import CAPABILITIES
 from acb_common import get_logger
 from acb_common.app_manifests.shell_manifest import load_vocabulary
+from acb_common.chat_continue_flag import move_allowed, move_offer_allowed
 from acb_common.guide_flags import guide_allowed
-from acb_common.studio_flags import code_first_on
+from acb_common.studio_flags import code_first_on, file_upload_on
+from acb_memory import artifacts as artifacts_registry
 from fastapi import APIRouter, Body, Depends, HTTPException
 from gateway.agent_lenses_flag import agent_lenses_allowed
 from gateway.app_home_flag import app_home_allowed
 from gateway.chat_session_member import pin_allowed
 from gateway.chat_topic import topics_allowed
 from gateway.integrations_catalog_flag import integrations_catalog_allowed
+from gateway.membership import lacks_membership
 from gateway.module_runs import module_runs_allowed
 from gateway.package_host.flags import package_host_allowed
 from gateway.routes.admin._common import _tenant_session, get_org_id
-from gateway.routes.studio.flags import logo_allowed, skill_offer_allowed, studio_allowed
+from gateway.routes.studio.flags import (
+    logo_allowed,
+    screen_click_writes_allowed,
+    skill_offer_allowed,
+    studio_allowed,
+)
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -267,6 +280,23 @@ async def _registry_projection(db, org_id: str) -> dict[str, str | None]:
 async def get_me(user: UserContext = Depends(get_current_user)) -> dict[str, Any]:
     access = user.access
 
+    # Task 6025: the workbench shows "not a member of any company" on
+    # `no_membership` below, and that screen replaces the whole app. So an
+    # unread directory must never look like it. 503 means "keep what you have".
+    # A bug of ours that drops the organization of a real member must not look
+    # like it either, so it needs the fact of the identity read.
+    lacks = lacks_membership(user)
+    if lacks and identity_read_failed():
+        raise HTTPException(
+            status_code=503, detail="unavailable", headers={"Retry-After": "2"},
+        )
+    no_membership = lacks and identity_has_no_org(user.email)
+    if lacks and not no_membership:
+        _log.error(
+            "tenant.lost_for_a_member",
+            extra={"tenant_path": "/auth/me", "tenant_method": "GET"},
+        )
+
     # `str | None` since CP-2j: `registry_status` and `trial_ends_at` are
     # legitimately absent on a box whose resolve flag has never been on.
     organization: dict[str, str | None] = {}
@@ -307,6 +337,12 @@ async def get_me(user: UserContext = Depends(get_current_user)) -> dict[str, Any
             # THEME-1: last, in its own savepoint, so a fault here cannot
             # change any answer above it.
             joined_at = await _joined_at(db, user.email or "")
+    except HTTPException as exc:
+        # `get_org_id` answers 403 when the read worked and no account row of
+        # this person exists. That is the same state (task 6025).
+        organization = {}
+        no_membership = no_membership or (
+            exc.status_code == 403 and "@" in (user.email or ""))
     except Exception:  # noqa: BLE001
         # An unprovisioned org must not stop a member from loading the app —
         # the access set is authoritative either way. An unreachable catalog
@@ -324,6 +360,10 @@ async def get_me(user: UserContext = Depends(get_current_user)) -> dict[str, Any
         "user_id": user.user_id or "",
         "authenticated": bool(user.email),
         "is_active": access.is_active,
+        # Task 6025: True only for a person who the directory says has no ACTIVE
+        # membership, so a suspended or an invited account is here too. An empty
+        # `organization` can also be a failed read.
+        "no_membership": no_membership,
         "organization": organization,
         "roles": sorted(access.roles),
         # Legacy coarse role, still consumed by pre-migration UI checks.
@@ -637,8 +677,10 @@ _SET_BY_MODE = {
 #: tab on an older bundle spreads the whole answer back into its save, so the
 #: PUT drops these before it validates, and never stores them.
 READ_ONLY_ANSWER_KEYS: tuple[str, ...] = (
-    "guide", "module_runs", "skill_offer", "chat_pin", "chat_topics",
-    "agent_lenses", "integrations_catalog", "app_home", "studio_code_first", "studio_logo")
+    "guide", "module_runs", "skill_offer", "chat_pin", "chat_topics", "chat_move",
+    "chat_move_offer",
+    "agent_lenses", "integrations_catalog", "app_home", "studio_code_first", "studio_logo",
+    "studio_file_upload", "studio_screen_click_writes", "chat_files_stay")
 
 
 def _server_stamp() -> str:
@@ -698,7 +740,7 @@ def stored_shell(raw: Any, installs: bool = False) -> dict[str, Any]:
 
 
 def _answer(layout: dict[str, Any], user: UserContext) -> dict[str, Any]:
-    """The layout, and ten facts of the server about the session's org.
+    """The layout, and fifteen facts of the server about the session's org.
 
     ``guide`` is true when ``GUIDE_ORGS`` holds it (WS-OB GD-5a).
     ``module_runs`` is true when ``MODULE_RUN_ORGS`` holds it (WS-STU
@@ -722,8 +764,22 @@ def _answer(layout: dict[str, Any], user: UserContext) -> dict[str, Any]:
     main's. ``studio_logo`` is true when ``STUDIO_LOGO_ORGS`` and
     ``STUDIO_ORGS`` both hold it (STU-LOGO, task 5588), and the bar of the
     Studio IDE shows the logo menu only then. Off, the bar is main's, with no
-    Generate and no Upload. None of the ten is a fact of the layout, so
-    ``ShellPrefs`` refuses each in a body."""
+    Generate and no Upload. ``studio_file_upload`` is true when
+    ``STUDIO_FILE_UPLOAD_ORGS`` and ``STUDIO_CODE_FIRST_ORGS`` both hold it
+    (STU-FILE), and the frame of a screen has its file methods only then.
+    ``studio_screen_click_writes`` is true when
+    ``STUDIO_SCREEN_CLICK_WRITES_ORGS`` and ``STUDIO_ORGS`` both hold it
+    (STU-L1e, task 6191), and a real click on Save in a custom screen stores
+    a create or an update with no card only then.
+    ``chat_files_stay`` is true while ``ARTIFACT_REGISTRY_ENABLED`` is on, for
+    every org (WS-60 AM-10), and the delete question of a chat says only then
+    that its files stay. ``chat_move`` is true when ``CHAT_MOVE_ORGS`` holds it
+    (WS-CO CO-19a), and the chat offers the move to a new chat only then.
+    ``chat_move_offer`` is true when ``CHAT_MOVE_OFFER_ORGS`` and
+    ``CHAT_MOVE_ORGS`` both hold it (WS-CO CO-19b), and the chat shows the
+    offer line of a new request only then.
+    None of the fifteen is a fact of the layout, so ``ShellPrefs`` refuses
+    each in a body."""
     org = getattr(user, "organization_id", None)
     bound = str(org) if org else None
     return {
@@ -733,11 +789,16 @@ def _answer(layout: dict[str, Any], user: UserContext) -> dict[str, Any]:
         "skill_offer": studio_allowed(bound) and skill_offer_allowed(bound),
         "chat_pin": pin_allowed(bound),
         "chat_topics": topics_allowed(bound),
+        "chat_move": move_allowed(bound),
+        "chat_move_offer": move_allowed(bound) and move_offer_allowed(bound),
         "agent_lenses": agent_lenses_allowed(bound),
         "integrations_catalog": integrations_catalog_allowed(bound),
         "app_home": app_home_allowed(bound),
         "studio_code_first": code_first_on(bound),
         "studio_logo": logo_allowed(bound),
+        "studio_file_upload": file_upload_on(bound),
+        "studio_screen_click_writes": screen_click_writes_allowed(bound),
+        "chat_files_stay": artifacts_registry.enabled(),
     }
 
 
@@ -843,7 +904,8 @@ async def get_my_shell(user: UserContext = Depends(get_current_user)) -> dict[st
     first sign-in question", and a database fault must not ask it again.
     The answer also carries ``guide`` (WS-OB GD-5a), ``module_runs``
     (WS-STU STU-Q15a), ``skill_offer`` (WS-TOF TOF-1d), ``chat_pin``
-    (WS-CO CO-11), ``chat_topics`` (WS-CO CO-2b), ``agent_lenses`` (WS-MCP
+    (WS-CO CO-11), ``chat_topics`` (WS-CO CO-2b), ``chat_move`` (WS-CO
+    CO-19a), ``chat_move_offer`` (WS-CO CO-19b), ``agent_lenses`` (WS-MCP
     AMR-1), ``integrations_catalog`` (task 4701) and ``app_home`` (AH-1),
     through ``_answer``.
     """

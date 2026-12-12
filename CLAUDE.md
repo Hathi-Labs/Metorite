@@ -252,6 +252,7 @@ D218, 2026-11-12)*. The owner retired staging (D144), and this PC does its job n
    Do not dispatch `deploy.yml` after a merge. Dispatch only for a hotfix the
    owner asks for, or when production is down.
    The home box starts each release: its timer dispatches `deploy.yml` with `nightly=true` (D178).
+   **Aroh production (`aroh.si`) has no slot (D269).** It may release at once: `deploy/gcp/README.md` §12a.
 4. **A flag flips only after the owner approves (D218).** Post the captures on
    the task, and ask "Approve the flag flip" or "Change it". A new page, screen,
    navigation entry or flow with no flag still waits for step 1 before the merge.

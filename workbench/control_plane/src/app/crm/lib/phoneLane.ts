@@ -20,7 +20,8 @@ type PickLane = {
   status: RetiredFlags & { id: string; name: string; type: StatusType };
 };
 
-export type LaneChoice = { id: string; label: string; count: number };
+/** `type` is the kind of the stage. The merged won and lost lane has none. */
+export type LaneChoice = { id: string; label: string; count: number; type?: StatusType };
 
 /**
  * The choices of the picker, in board order: each open lane, then the merged
@@ -31,10 +32,11 @@ export function laneChoices<T extends PickLane>(
   closed: readonly T[],
   closedName: string
 ): LaneChoice[] {
-  const choices = open.map((lane) => ({
+  const choices: LaneChoice[] = open.map((lane) => ({
     id: lane.status.id,
     label: lane.status.name,
     count: lane.count,
+    type: lane.status.type,
   }));
   if (closed.length > 0) {
     choices.push({
@@ -48,12 +50,14 @@ export function laneChoices<T extends PickLane>(
 
 /**
  * The lane on screen. The member's last pick shows while it still exists.
- * A lane that left the board (a filter, a hidden empty stage) gives the first
- * lane, and an empty board gives null.
+ * Otherwise the first OPEN stage shows (CRM clean-up 1c): a pipeline that
+ * starts with a lost stage must not open a phone on the lost pile. A board
+ * with no open stage gives its first lane, and an empty board gives null.
  */
 export function shownChoice(picked: string | null, choices: readonly LaneChoice[]): string | null {
   if (picked !== null && choices.some((c) => c.id === picked)) return picked;
-  return choices[0]?.id ?? null;
+  const open = choices.find((c) => c.type !== undefined && c.type !== "won" && c.type !== "lost");
+  return (open ?? choices[0])?.id ?? null;
 }
 
 /**

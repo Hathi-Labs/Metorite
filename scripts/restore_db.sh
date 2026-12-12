@@ -18,6 +18,11 @@
 #   scripts/restore_db.sh --table pm_tasks            # one table only
 #   scripts/restore_db.sh --target acb --force        # DESTRUCTIVE, see below
 #
+# 🔴 Before a restore of the LIVE database, switch the sweep of Studio files off
+# (STUDIO_FILE_SWEEP_ENABLED). It deletes each stored file that the database does
+# not name, and an older database names fewer files. The live path below prints
+# it. Runbook: project-docs/specs/backup_and_restore.md section 3b.
+#
 # Env: BACKUP_DIR (default /opt/acb/backups), PG_CONTAINER (default acb-postgres)
 set -euo pipefail
 
@@ -90,6 +95,18 @@ pgi() { if [ "$PG_MODE" = "local" ]; then "$@"; else docker exec -i "$PG_CONTAIN
 # Fence: tests/unit/test_backup_deploy_wiring.py.
 restore_256() { pgi env "PGOPTIONS=-c maintenance_work_mem=256MB" pg_restore "$@"; }
 
+# warn_file_sweep — the live path prints this before it changes a thing, and again
+# at its end. Fence: tests/unit/test_backup_deploy_wiring.py.
+warn_file_sweep() {
+  say "SWITCH THE SWEEP OF STUDIO FILES OFF FIRST: STUDIO_FILE_SWEEP_ENABLED=false in $ENV_FILE"
+  echo "    The sweep deletes each stored file that the database does not name."
+  echo "    A restored database names fewer files than the bucket holds."
+  echo "    Runbook: project-docs/specs/backup_and_restore.md section 3b."
+  if grep -qiE '^STUDIO_FILE_SWEEP_ENABLED=["'"'"']?(1|true|yes|on)' "$ENV_FILE" 2>/dev/null; then
+    echo "    🔴 IT IS ON IN $ENV_FILE NOW. The gateway reads it when this script restarts it."
+  fi
+}
+
 require_postgres() {
   if [ "$PG_MODE" = "local" ]; then
     command -v psql >/dev/null || { echo "ERROR: PG_MODE=local but psql is not on PATH." >&2; exit 1; }
@@ -146,6 +163,8 @@ sed -n '1,8p' "$BACKUP_DIR/$FROM/MANIFEST.txt" 2>/dev/null | sed 's/^/    /'
 if [ -n "$TARGET" ] && [ "$TARGET" = "$DB" ]; then
   [ "$FORCE" = "1" ] || die "refusing to overwrite live database '$TARGET' without --force"
 
+  warn_file_sweep
+
   # A restore over a live database is itself a chance to lose data — if the
   # dump turns out to be older or thinner than you thought, the current state
   # is already gone. Take a safety dump FIRST, unconditionally.
@@ -174,6 +193,7 @@ if [ -n "$TARGET" ] && [ "$TARGET" = "$DB" ]; then
   say "Restarting gateway + workbench"
   systemctl start acb-gateway acb-workbench
   echo "    if anything looks wrong, the pre-restore state is at $PRE"
+  warn_file_sweep
   exit 0
 fi
 

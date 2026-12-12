@@ -768,9 +768,14 @@ Stated plainly, so nobody reads silence as clearance.
    `(user_id, lower(term))`. RLS hides the row of another org, but a unique index does not. So
    the unique error told a second org that another org held the key.
 
-   Migration `487_notes_keys_per_org.sql` adds the per-org keys (expand, R6). A later release
-   drops the two old keys (contract). Until then the oracle stays open, and the xfail of each
-   table stays strict.
+   Migration `487_notes_keys_per_org.sql` adds the per-org keys (expand, R6).
+
+   **Update 2026-12-11 (task 3886): closed.** Migration `706_notes_keys_per_org_contract.sql`
+   (the contract) moves the primary key of `copilot_config` to `(organization_id, owner_email)`
+   and drops `notes_glossary_user_term_idx`. Each org now keeps its own row for one key, so the
+   unique error tells no org about another. The two strict xfails are gone. The settings reads
+   also name the bound org. Fences: `tests/unit/test_notes_keys_per_org_r8.py` and
+   `tests/unit/test_notes_tenant_isolation_r8.py`.
 6. **The frontend.** `workbench/control_plane` was out of scope; if any org identity is derived
    client-side it would compound S1-1's wrong `/auth/me` answer.
 
@@ -803,7 +808,7 @@ like infrastructure but are not (below).
 | `provider_keys` | does the platform supply LLM keys and bill usage, or does each tenant BYOK? Today: shared, silently (S1-2) |
 | `model_config` | is the enabled-model catalogue a platform choice or a tenant choice? |
 | `mcp_servers`, `plugins` | is the tool registry curated by the platform, or self-serve per tenant? Today: self-serve *and* shared, which is the worst pair (S3-10) |
-| `copilot_config` | Superseded: the table has `organization_id` and FORCE RLS. Task 3844 adds a per-org key. The global key stays until a later release drops it (§4 item 5) |
+| `copilot_config` | Superseded: the table has `organization_id` and FORCE RLS. Task 3844 added a per-org key, and task 3886 made it the primary key. No global key remains (§4 item 5) |
 | `access_request` | a knock from an address with no org yet — genuinely has no tenant at knock time, but *some* tenant's admin must see it. Needs a routing rule (domain? invite token?), not a column |
 
 Being in this set must mean "we chose this", with the reason in the file. It must not mean

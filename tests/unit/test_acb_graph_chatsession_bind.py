@@ -235,7 +235,7 @@ class TestChatSessionWriteBoundUnderRls:
     async def test_write_lands_bound_and_is_org_isolated(
         self, graph_on_promoted, monkeypatch,
     ):
-        """flag ON + org A bound: the UPSERT lands, is visible ONLY to org A, and
+        """flag ON + org A bound: the UPDATE lands, is visible ONLY to org A, and
         carries org A. RED-on-removal: reverting to the unbound ``get_session()``
         defaults ``organization_id`` to the unset GUC (NULL) → NOT-NULL refusal →
         no row lands → this assertion fails."""
@@ -244,12 +244,19 @@ class TestChatSessionWriteBoundUnderRls:
         tid = "cs-bind-" + uuid.uuid4().hex[:8]
         sid = "svc-" + uuid.uuid4().hex[:12]
         executor._RUN_ORG[tid] = p.org_a
+        # Task 6075: the write updates the row that the gateway made at the
+        # run start, and makes none.
+        with p.admin_engine.begin() as c:
+            c.execute(text(
+                "INSERT INTO chat_session (id, user_id, agent_name, organization_id) "
+                "VALUES (:i, 'system', 'orchestrator', CAST(:o AS uuid))"),
+                {"i": tid, "o": p.org_a})
         try:
             await _fire_and_flush(executor._store_session_id, tid, sid)
 
             assert _count_visible_as(p.app_url, p.org_a, sid) == 1, (
                 "the write did not land visible to its own tenant — the bound "
-                "UPSERT was refused, or reverted to the unbound get_session"
+                "UPDATE was refused, or reverted to the unbound get_session"
             )
             assert _count_visible_as(p.app_url, p.org_b, sid) == 0, (
                 "org B saw org A's chat_session row — RLS isolation failed"

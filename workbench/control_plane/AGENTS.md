@@ -16,6 +16,11 @@ member may still change **colour mode, density and accent** — those adjust the
 one look rather than replacing it, and every rule below still binds because of
 them. `DESIGN_SYSTEM.md` §0 is the detail.
 
+⚠️ **An Aroh screen has its own design bible** (AROH-10, 2026-12-11). Before
+you design or restyle anything that an Aroh build (`BRAND=aroh`) shows, read
+`project-docs/specs/aroh_look.md`. It holds the exact palette, type, spacing,
+gradients and the reference pictures.
+
 1. **Never write a colour.** `bg-primary`, `text-muted-foreground`,
    `var(--success)` — never `#0ea5e9`, `hsl(…)`, or `bg-[#1a1b1e]`. On a
    coloured fill use the `-foreground` partner, not `text-white`.
@@ -23,7 +28,9 @@ them. `DESIGN_SYSTEM.md` §0 is the detail.
    friendly name. See rule 7 for what to use instead.
 2. **Never `import … from "lucide-react"`.** Use `<Icon name="Plus" />`, which
    owns the default size, the class contract and the unknown-name fallback.
-   Only `lib/icons.tsx` may name the library.
+   Only `lib/icons.tsx` may name the library. The same rule binds
+   `@phosphor-icons/react`, the pack of an Aroh build (AROH-10h). A new icon
+   name needs a row in `PHOSPHOR` there. Fence: `lib/iconPack.test.ts`.
 3. **Never hand-roll a control.** `Button` / `Input` / `Select` / `Textarea` /
    `Badge` from `src/components/ui/`. The `--control-*` tokens carry the
    focus ring, the state layer and the label treatment, and no class string can

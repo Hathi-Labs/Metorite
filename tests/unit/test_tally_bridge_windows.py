@@ -157,10 +157,10 @@ def test_the_data_folder_is_under_programdata():
 
 def test_the_signin_task_command_word_for_word():
     assert system.startup_on(r"C:\t\task.xml") == [
-        "schtasks", "/Create", "/TN", "Tally Bridge - Start TallyPrime",
+        "schtasks", "/Create", "/TN", "Metorite Connector - Start TallyPrime",
         "/XML", r"C:\t\task.xml", "/F"]
     assert system.startup_off() == [
-        "schtasks", "/Delete", "/TN", "Tally Bridge - Start TallyPrime", "/F"]
+        "schtasks", "/Delete", "/TN", "Metorite Connector - Start TallyPrime", "/F"]
 
 
 def test_the_signin_task_runs_for_each_person_who_signs_in():
@@ -213,7 +213,7 @@ def test_the_firewall_rule_blocks_tally_and_the_bridge_from_the_network():
     assert "localport=9000,8765" in on
     assert system.firewall_off() == [
         "netsh", "advfirewall", "firewall", "delete", "rule",
-        "name=Tally Bridge - block network access"]
+        "name=Metorite Connector - block network access"]
 
 
 class FakePower:
@@ -388,3 +388,48 @@ def test_a_child_command_gets_only_the_windows_variables_it_needs():
 
 def _safe_folder(path: str) -> None:
     """Task 3974: these tests are about the task itself; the folder is safe."""
+
+
+# --- CONN-9b: one shown name, and a clean upgrade ---------------------------------
+
+
+def test_the_shown_names_take_the_build_brand():
+    assert system.task_name("aroh") == "Aroh Connector - Start TallyPrime"
+    assert system.firewall_rule("aroh") == "Aroh Connector - block network access"
+    assert system.task_name("nope") == "Metorite Connector - Start TallyPrime"
+
+
+def test_the_internal_service_name_stays_for_an_upgrade():
+    from tally_bridge.windows import service
+
+    assert service.SERVICE_NAME == "TallyBridge"
+    assert service.DISPLAY_NAME.endswith(" Connector")
+    assert "Tally" not in service.DISPLAY_NAME
+
+
+def test_remove_legacy_deletes_the_old_task_and_rule():
+    ran: list[list[str]] = []
+    system.remove_legacy(lambda argv: ran.append(list(argv)) or 1)
+    assert ran == [
+        ["schtasks", "/Delete", "/TN", "Tally Bridge - Start TallyPrime", "/F"],
+        ["netsh", "advfirewall", "firewall", "delete", "rule",
+         "name=Tally Bridge - block network access"]]
+
+
+def test_apply_windows_removes_the_legacy_names_first(windows_box):
+    FileSettingsStore(windows_box / "settings.json").save(Settings())
+    ran: list[list[str]] = []
+    cli._apply_windows(_args(), runner=lambda a: ran.append(list(a)) or 0,
+                       check_folder=_safe_folder)
+    assert system.legacy_startup_off() in ran and system.legacy_firewall_off() in ran
+    assert ran.index(system.legacy_firewall_off()) < ran.index(system.firewall_on())
+
+
+def test_the_installer_script_names_and_keeps_the_ids():
+    iss = (Path(__file__).resolve().parents[2] / "apps/connectors/tally_bridge/installer"
+           / "tally_bridge.iss").read_text(encoding="utf-8")
+    assert "AppName={#ConnectorName}" in iss
+    assert "UninstallDisplayName={#ConnectorName}" in iss
+    assert "DefaultDirName={autopf}\\{#ConnectorName}" in iss
+    assert "AppId={{6C1E2A1D-5B0F-4E9A-9C3B-2F7D8A4E1B60}" in iss
+    assert "TallyBridge'" in iss  # the service key is unchanged

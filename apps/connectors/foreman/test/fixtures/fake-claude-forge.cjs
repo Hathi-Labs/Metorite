@@ -1,0 +1,31 @@
+// A fake `claude` for a job of the sync loop (FORGE-7). SYNTHETIC.
+// It records its arguments, its environment and its prompt to FAKE_RECORD, so a
+// test can look for a token there. It writes its pid, and the pid of a
+// grandchild, to FAKE_PIDS/<pid>.json. FAKE_FORGE_MODE picks the behaviour:
+//   quick    : it ends at once with a result
+//   stubborn : it and its grandchild ignore SIGTERM, and they run on
+//   polite   : it ends at SIGTERM, and its grandchild ignores SIGTERM
+//   (none)   : it runs on, and SIGTERM ends it
+const fs = require('fs');
+const path = require('path');
+const cp = require('child_process');
+const a = process.argv.slice(2);
+if (a[0] === '--version') { console.log('9.9.9 (Fake Claude)'); process.exit(0); }
+if (a[0] === 'auth') { console.log(JSON.stringify({ loggedIn: true })); process.exit(0); }
+const mode = process.env.FAKE_FORGE_MODE || '';
+const out = (o) => fs.writeSync(1, JSON.stringify(o) + '\n');
+if (mode === 'stubborn') process.on('SIGTERM', () => {});
+if (mode === 'polite') process.on('SIGTERM', () => process.exit(0));
+let prompt = '';
+process.stdin.on('data', (d) => { prompt += d; });
+process.stdin.on('end', () => {
+  if (process.env.FAKE_RECORD) fs.appendFileSync(process.env.FAKE_RECORD, JSON.stringify({ argv: a, env: process.env, prompt, cwd: process.cwd() }) + '\n');
+  out({ type: 'system', subtype: 'init', session_id: 'sess-forge' });
+  if (mode === 'quick') { out({ type: 'result', is_error: false, result: 'done', session_id: 'sess-forge' }); process.exit(0); }
+  let grandchild = null;
+  if (mode === 'stubborn' || mode === 'polite') {
+    grandchild = cp.spawn(process.execPath, ['-e', "process.on('SIGTERM',()=>{});setInterval(()=>{},1000)"], { stdio: 'ignore' }).pid;
+  }
+  if (process.env.FAKE_PIDS) fs.writeFileSync(path.join(process.env.FAKE_PIDS, `${process.pid}.json`), JSON.stringify({ child: process.pid, grandchild }));
+  setInterval(() => {}, 1000);
+});

@@ -334,7 +334,7 @@ describe("agentPlaceLine (SW-106)", () => {
       fileURLToPath(new URL("../components/AgentRunPanel.tsx", import.meta.url)),
       "utf8",
     );
-    expect(src).toContain("const placeLook = agentPlaceLine(run);");
+    expect(src).toContain("const placeLook = agentPlaceLine(live);");
     expect(src).toContain("data-agent-place-source={placeLook.source}");
     expect(src).toContain("{hostSourceWord(placeLook.source)}");
   });

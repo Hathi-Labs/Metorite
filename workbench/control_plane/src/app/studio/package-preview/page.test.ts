@@ -54,7 +54,7 @@ describe("/studio/package-preview", () => {
   // STU-AF1: the fence above stays whole for page.tsx. The page model sits in AppFrame.tsx only,
   // and page.tsx reaches it under one build-time flag that is off by default.
   it("hands the app to AppFrame only under NEXT_PUBLIC_STUDIO_APP_FRAME, off by default", () => {
-    expect(page).toContain('import AppFrame from "./AppFrame"');
+    expect(page).toContain('import AppFrame, { framedNow } from "./AppFrame"');
     expect(page).toContain('process.env.NEXT_PUBLIC_STUDIO_APP_FRAME === "1"');
     expect(page).toMatch(/if \(APP_FRAME\) \{\s*return <>\s*<LayoutProbe draftHash=\{detail\.data\.draftHash\} \/>\s*<AppFrame /);
     // The flag-off path is the object preview: its sections are still in the page.
@@ -250,8 +250,16 @@ describe("the app page and the IDE off the code-first fact", () => {
   it("reads the real door for a draft, as on main, and shows no sample line", () => {
     // Mutation: read the sample door or draw the draft line with the fact off -> red.
     expect(page).toContain("const codeFirst = useStudioCodeFirstOn();");
-    expect(page).toContain("(codeFirst ? pageDoorFor(pkg, d, () => keeper(pkg, controls.actions, true)) : keeper(pkg, controls.actions))");
-    expect(page).toContain("const draftLine = codeFirst && d?.draft ?");
+    expect(page).toContain(": codeFirst ? pageDoorFor(pkg, d, () => keeper(pkg, controls.actions, true)) : keeper(pkg, controls.actions))");
+    expect(page).toContain("const draftLine = codeFirst && d?.draft && !look ?");
+  });
+  // STU-RUN-2 (task 6019). Mutation: read `getPackage` with no check of the probe. The page then draws the draft
+  // of the owner on the real door again (the hole of review P2-1 of PR 4257). Red.
+  it("draws the published version for each member, and the draft only in a frame of the layout probe", () => {
+    expect(page).toContain("if (!look) return getLivePackage(pkg);");
+    expect(page.match(/\bgetPackage\(/g)).toHaveLength(1);
+    expect(page).toContain("const look = draftProbeOn(search, framed);");
+    expect(page).toContain('look && d.access === "owner" ? draftDoorFor(pkg, d, codeFirst)');
   });
   it("mounts no hidden check in the IDE, so no check that main never wrote is stored", () => {
     const ide = readFileSync(new URL("../build/page.tsx", import.meta.url), "utf8").replace(/\r\n/g, "\n");

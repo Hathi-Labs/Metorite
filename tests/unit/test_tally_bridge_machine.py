@@ -87,6 +87,7 @@ def test_the_start_switch_saves_and_reloads(tmp_path):
             "start_tally_at_signin": True,
             "tally_exe": EXE,
             "keep_awake": False,
+            "saved": True,
             "problem": None,
         }
     saved = json.loads((tmp_path / "settings.json").read_text(encoding="utf-8"))
@@ -160,7 +161,8 @@ def test_a_body_of_the_wrong_type_gets_400(tmp_path, body):
 
 
 @pytest.mark.parametrize(
-    ("key", "origin"), [("x" + KEY, BASE), (KEY, "http://evil.example"), (KEY, None)],
+    ("key", "origin"),
+    [("x" + KEY, BASE), (KEY, "http://evil.example"), (KEY, None)],
     ids=["wrong-key", "wrong-origin", "no-origin"],
 )
 def test_the_route_needs_the_key_and_the_origin(tmp_path, key, origin):
@@ -310,8 +312,9 @@ def test_schtasks_runs_off_the_event_loop_and_keep_awake_on_it():
     assert threads["awake"] == threads["loop"] != threads["schtasks"]
 
 
-@pytest.mark.parametrize("exe", [r"C:\Users\Public\evil.exe", r"tally.exe",
-                                 r"\\server\share\tally.exe", r"C:tally.exe"])
+@pytest.mark.parametrize(
+    "exe", [r"C:\Users\Public\evil.exe", r"tally.exe", r"\\server\share\tally.exe", r"C:tally.exe"]
+)
 def test_the_path_must_be_tallyprime_on_a_drive(exe):
     """TLY-2d: an administrator sets the path, and the sign-in task runs it
     for each person who signs in. So only a full path to tally.exe on a drive
@@ -320,5 +323,48 @@ def test_the_path_must_be_tallyprime_on_a_drive(exe):
 
     with pytest.raises(SettingsError):
         Settings(start_tally_at_signin=True, tally_exe=exe).validate()
-    Settings(start_tally_at_signin=True,
-             tally_exe=r"D:\Apps\TallyPrime\TALLY.EXE").validate()
+    Settings(start_tally_at_signin=True, tally_exe=r"D:\Apps\TallyPrime\TALLY.EXE").validate()
+
+
+def test_a_saved_off_and_off_says_saved_so_the_page_draws_off(tmp_path):
+    """Mutation: make ``saved`` False, or drop machine_chosen from the save → red."""
+    with _client(tmp_path, _Link()) as c:
+        assert _post(c, _body(start=False, awake=False)).json()["machine"]["saved"] is True
+    with _client(tmp_path, _Link()) as c2:  # a new session over the same file
+        m = _state(c2)["machine"]
+        assert m["saved"] is True
+        assert m["start_tally_at_signin"] is False and m["keep_awake"] is False
+
+
+def test_never_saved_says_not_saved_so_the_page_draws_on(tmp_path):
+    with _client(tmp_path, _Link()) as c:
+        assert _state(c)["machine"]["saved"] is False
+
+
+def test_a_saved_on_says_saved(tmp_path):
+    _admin_path(tmp_path)
+    with _client(tmp_path, _Link()) as c:
+        assert _post(c, _body(start=True, awake=True)).status_code == 200
+    with _client(tmp_path, _Link()) as c2:
+        m = _state(c2)["machine"]
+        assert m["saved"] is True and m["keep_awake"] is True
+
+
+def test_an_older_file_with_an_on_value_and_no_flag_says_saved(tmp_path):
+    (tmp_path / "settings.json").write_text('{"KEEP_AWAKE": "true"}', encoding="utf-8")
+    with _client(tmp_path, _Link()) as c:
+        assert _state(c)["machine"]["saved"] is True
+
+
+def test_loading_the_state_never_writes_the_file(tmp_path):
+    """The server never turns a switch ON by itself. A GET changes nothing."""
+    _admin_path(tmp_path)
+    path = tmp_path / "settings.json"
+    before = path.read_bytes()
+    with _client(tmp_path, _Link()) as c:
+        for _ in range(3):
+            assert _state(c)["machine"]["saved"] is False
+    assert path.read_bytes() == before
+    with _client(tmp_path / "fresh", _Link()) as c:
+        _state(c)
+    assert not (tmp_path / "fresh" / "settings.json").exists()

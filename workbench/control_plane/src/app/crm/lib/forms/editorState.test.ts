@@ -3,22 +3,30 @@ import { describe, expect, it } from "vitest";
 import {
   addField,
   blankModel,
+  closesAtOf,
+  closesDay,
   commonField,
   dealPlace,
   openStages,
   isDirty,
   isHttpsUrl,
+  isSamePick,
   mappableFor,
   modelOf,
   moveField,
   newField,
   nextFieldKey,
   optionsOfText,
+  pastCloseIssue,
+  requiredIssues,
   patchField,
+  PRIVACY_STEP,
   removeField,
   setMapping,
   setTarget,
   setType,
+  STEP_OF,
+  stepToShow,
   targetSentence,
   toInput,
   validate,
@@ -245,9 +253,103 @@ describe("saving", () => {
     expect(d.fields[0].placeholder).toBeUndefined();
   });
   it("takes only the editable keys of a server form", () => {
-    const form = seedForms()[0];
+    // A server with landing pages on gives the key `landing` (WF-4). With them off it gives none.
+    const form = { ...seedForms()[0], landing: null };
     const model = modelOf(form);
     expect(Object.keys(model).sort()).toEqual(Object.keys(valid()).sort());
+    expect(Object.keys(modelOf(seedForms()[0]))).not.toContain("landing");
     expect(validate(model, lists)).toEqual([]);
+  });
+});
+
+describe("the second place of an answer (also)", () => {
+  const MODULE = "m_0000000000aa";
+  const place: FormsLists = {
+    ...lists,
+    targets: [...TARGETS, {
+      target_id: MODULE,
+      label: "Guests",
+      fields: [
+        { field_key: "module.email", label: "Email", types: ["email", "text"], required: false },
+        { field_key: "contact.email", label: "Email", types: ["email"], required: false },
+      ],
+    }],
+  };
+  const mapped = (type: "email" | "text"): FormModel => ({
+    ...valid(),
+    target: MODULE,
+    fields: [{
+      key: "f1", label: "Email", type, required: false,
+      maps_to: { target_id: MODULE, field_key: "module.email", also: "contact.email" },
+    }],
+  });
+
+  it("shows an issue when the type of the field does not fit the person", () => {
+    expect(validate(mapped("email"), place).map((i) => i.message)).toEqual([]);
+    expect(validate(mapped("text"), place).map((i) => i.message)).toContain(
+      '"Email" is a short text field. It cannot also fill the person\'s email.',
+    );
+  });
+
+  it("a repeat pick of the same CRM field changes nothing, so also stays", () => {
+    const current = { target_id: MODULE, field_key: "module.email", also: "contact.email" };
+    expect(isSamePick(current, "module.email")).toBe(true);
+    expect(isSamePick(current, "")).toBe(false);
+    expect(isSamePick(null, "")).toBe(true);
+    expect(isSamePick(current, "module.other")).toBe(false);
+  });
+});
+
+describe("the four steps (WF-3a, task 6089)", () => {
+  const issue = (section: keyof typeof STEP_OF) => ({ section, message: "x" });
+  it("puts each section of the editor on one step: Design, Answers or Publish", () => {
+    expect(STEP_OF.look).toBe("edit");
+    expect(STEP_OF.fields).toBe("edit");
+    expect(STEP_OF.target).toBe("answers");
+    expect(STEP_OF.owner).toBe("answers");
+    expect(STEP_OF.thanks).toBe("answers");
+    expect(STEP_OF.mail).toBe("answers");
+    expect(STEP_OF.consent).toBe("answers");
+    expect(STEP_OF.origins).toBe("embed");
+    expect(STEP_OF.tags).toBe("embed");
+    expect(STEP_OF.closes).toBe("embed");
+    expect(PRIVACY_STEP).toBe("answers");
+  });
+  it("stays on the step that holds a problem, else opens the step of the first problem", () => {
+    expect(stepToShow([issue("owner"), issue("look")], "edit")).toBe("edit");
+    expect(stepToShow([issue("owner"), issue("tags")], "edit")).toBe("answers");
+    expect(stepToShow([issue("tags")], "answers")).toBe("embed");
+    expect(stepToShow([], "answers")).toBe("answers");
+  });
+  it("takes the last day of the form as a date, and saves the end of that day", () => {
+    expect(closesAtOf("2026-12-31")).toBe("2026-12-31T23:59:00Z");
+    expect(closesAtOf("")).toBeNull();
+    expect(closesAtOf("soon")).toBeNull();
+    expect(closesDay("2026-12-31T23:59:00+00:00")).toBe("2026-12-31");
+    expect(closesDay(null)).toBe("");
+    expect(closesDay("soon")).toBe("");
+  });
+  it("refuses a closes-on value that is no day, on the Publish step", () => {
+    const m = { ...blankModel({ owners: OWNERS }), name: "F" };
+    expect(validate({ ...m, closes_at: "soon" }, lists).filter((i) => i.section === "closes")).toHaveLength(1);
+    expect(validate({ ...m, closes_at: "2026-12-31T23:59:00Z" }, lists).filter((i) => i.section === "closes")).toHaveLength(0);
+  });
+});
+
+describe("what a publish needs and a save does not (review of PR 4393)", () => {
+  const m = { ...blankModel({ owners: OWNERS }), name: "F" };
+  it("refuses a past day that the member picked, and lets an old saved day save", () => {
+    const now = new Date("2026-12-11T10:00:00Z");
+    expect(pastCloseIssue({ closes_at: "2026-11-01T23:59:00Z" }, { closes_at: null }, now)?.section).toBe("closes");
+    expect(pastCloseIssue({ closes_at: "2026-11-01T23:59:00Z" }, { closes_at: "2026-11-01T23:59:00Z" }, now)).toBeNull();
+    expect(pastCloseIssue({ closes_at: "2026-12-11T23:59:00Z" }, { closes_at: null }, now)).toBeNull();
+    expect(pastCloseIssue({ closes_at: null }, { closes_at: null }, now)).toBeNull();
+  });
+  it("names a required CRM field that no required question fills", () => {
+    const need = (extra: object) => ({ targets: [{ target_id: "lead", label: "Lead", fields: [{ field_key: "custom.budget", label: "Budget", types: ["number"] as never, required: true }, ...(extra as never[])] }] });
+    expect(requiredIssues(m, need([]) as never).map((i) => i.section)).toEqual(["fields"]);
+    const filled = { ...m, fields: [{ key: "f1", label: "Budget", type: "number" as const, required: true, maps_to: { target_id: "lead", field_key: "custom.budget" } }] };
+    expect(requiredIssues(filled, need([]) as never)).toEqual([]);
+    expect(requiredIssues({ ...filled, fields: [{ ...filled.fields[0], required: false }] }, need([]) as never)).toHaveLength(1);
   });
 });

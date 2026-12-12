@@ -37,6 +37,7 @@ __all__ = [
     "CardBody",
     "CardWontFit",
     "card_body",
+    "cut_line",
     "cut_refusal",
     "is_cut",
     "one_line",
@@ -120,7 +121,7 @@ def unseen_escaped(text: str, *, keep: str = " ", backslash: bool = False) -> st
     return "".join(out)
 
 
-def _cut_line(line: str, size: int) -> str:
+def cut_line(line: str, size: int) -> str:
     """*line* in at most *size* characters, with an ellipsis. A fence that the
     cut opens stays closed, so the client still draws one token."""
     text = line[: max(0, size - 2)].rstrip() + "…"
@@ -136,7 +137,7 @@ def _cut_lines(lines: list[str], room: int) -> list[str]:
     for done, i in enumerate(order):
         share = left // (len(order) - done)
         if len(lines[i]) > share:
-            out[i] = _cut_line(lines[i], share)
+            out[i] = cut_line(lines[i], share)
         left -= len(out[i])
     return [out[i] for i in range(len(lines))]
 

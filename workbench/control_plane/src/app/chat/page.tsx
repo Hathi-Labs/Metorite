@@ -21,6 +21,7 @@ import {
   buildEmailAssistantPersona,
   type PersonaAccountSettings,
 } from "@/app/email/lib/emailAssistantPersona";
+import { askDeleteChat } from "@/lib/chatDelete";
 import { getAssistantSettings } from "@/app/email/lib/api";
 import { EMAIL_CHAT_TIER } from "@/app/email/lib/assistantSettings";
 import AgentChat from "@/components/AgentChat";
@@ -1002,30 +1003,28 @@ function ChatPageInner() {
       // irreversible (it wipes the conversation's history) — confirm first so a
       // stray tap can't destroy a thread.
       const label = deleted?.title ?? deleted?.name ?? "this conversation";
-      if (typeof window !== "undefined" &&
-          !window.confirm(`Delete "${label}"? This can't be undone.`)) {
-        return;
-      }
-      deleteSession(id);
-      const remaining = getSessions();
-      setSessions(remaining);
-      if (id === activeSessionId) {
-        setRestoredId(null);
-        if (remaining.length > 0) {
-          // Prefer a sibling of the SAME agent so deleting a session doesn't
-          // bounce the user into an unrelated agent's conversation (sessions are
-          // sorted across all agents by recency).
-          const sameAgent = deleted
-            ? remaining.find((s) => s.agentName === deleted.agentName)
-            : undefined;
-          setActiveSessionId((sameAgent ?? remaining[0]).id);
-        } else {
-          // All sessions gone — show the agent picker instead of
-          // silently defaulting to the orchestrator.
-          setActiveSessionId("");
-          setShowPicker(true);
+      askDeleteChat(id, `Delete "${label}"? This can't be undone.`, () => {
+        deleteSession(id);
+        const remaining = getSessions();
+        setSessions(remaining);
+        if (id === activeSessionId) {
+          setRestoredId(null);
+          if (remaining.length > 0) {
+            // Prefer a sibling of the SAME agent so deleting a session doesn't
+            // bounce the user into an unrelated agent's conversation (sessions are
+            // sorted across all agents by recency).
+            const sameAgent = deleted
+              ? remaining.find((s) => s.agentName === deleted.agentName)
+              : undefined;
+            setActiveSessionId((sameAgent ?? remaining[0]).id);
+          } else {
+            // All sessions gone — show the agent picker instead of
+            // silently defaulting to the orchestrator.
+            setActiveSessionId("");
+            setShowPicker(true);
+          }
         }
-      }
+      });
     },
     [activeSessionId]
   );

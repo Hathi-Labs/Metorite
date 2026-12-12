@@ -240,6 +240,11 @@ job secret-scan "" secret-scan --ctx "github.event.pull_request.base.sha=$(git m
 # Caddy validates in its own image through the Docker socket: no pod needed,
 # and its `$PWD` mount must be a path the Docker engine sees (it is: /home/ci).
 job caddy "" caddy
+# The WhatsApp group trial is Go, in its own image (FO-70a). It downloads its
+# modules, so only a change to it runs it, as on GitHub.
+if ! git diff --quiet "$(git merge-base origin/main HEAD)" HEAD -- apps/services/wa_group_trial; then
+  job wa-group-trial "" wa-group-trial
+fi
 
 wait
 

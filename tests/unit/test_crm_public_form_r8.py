@@ -906,6 +906,46 @@ class TestThePreview:
         assert other.status_code == 404
 
 
+# ── 10. The look of the hosted page (WF-1a, task 5891) ──────────────────────
+
+
+@_DB_GATE
+class TestTheLook:
+
+    async def test_the_page_shows_the_headline_and_the_logo_of_its_org_only(self, ns) -> None:
+        """R5, R8: the door reads the branding row in the session of the org
+        of the token. Company B has no logo, so its page shows none. Each form
+        still takes a post."""
+        import base64
+
+        uri = "data:image/png;base64," + base64.b64encode(
+            b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x40\x00\x00\x00\x20\x08\x06"
+            + b"\x00" * 64).decode()
+        with ns.admin_engine.begin() as c:
+            c.execute(text(
+                "INSERT INTO org_settings (organization_id, key, value) VALUES "
+                "(CAST(:o AS uuid), 'branding', CAST(:v AS jsonb)) "
+                "ON CONFLICT (organization_id, key) DO UPDATE SET value = EXCLUDED.value"),
+                {"o": ns.org_a, "v": json.dumps({"logo": {"dataUri": uri}})})
+        try:
+            for org, shows in ((ns.org_a, True), (ns.org_b, False)):
+                form = await _form(ns, org, name="Q4 internal test",
+                                   design={"headline": "Get a quote", "logo": True})
+                page = await _door(ns, "GET", f"/f/{form['token']}")
+                assert page.status_code == 200, page.text
+                assert "Q4 internal test" not in page.text
+                assert "<title>Get a quote</title>" in page.text
+                assert (f'src="{uri}"' in page.text) is shows, org
+                csp = page.headers["content-security-policy"]
+                assert ("img-src data:" in csp) is shows, csp
+                done = await _submit(ns, form, {"first_name": "Asha", "email": "a@s3-r8.test"})
+                assert (done.status_code, done.json()["ok"]) == (200, True), done.text
+        finally:
+            with ns.admin_engine.begin() as c:
+                c.execute(text("DELETE FROM org_settings WHERE organization_id = "
+                               "CAST(:o AS uuid) AND key = 'branding'"), {"o": ns.org_a})
+
+
 # ── 11. S3b: the "form submitted" event ─────────────────────────────────────
 
 
@@ -1062,3 +1102,91 @@ class TestTheEvent:
             for table, col in (("workflow_runs", "workflow_id"), ("workflow_triggers", "workflow_id"),
                                ("workflow_versions", "workflow_id"), ("workflows", "id")):
                 _exec(ns, f"DELETE FROM {table} WHERE {col} = ANY(CAST(:ids AS uuid[]))", ids=ids)
+
+
+# ── 12. A post waits a short time for a lock (task 6064) ────────────────────
+
+
+def _waiting(p: Any) -> int:
+    """The sessions of the database that wait for a lock now."""
+    return int(_q(p, "SELECT count(*) AS n FROM pg_stat_activity WHERE datname = "
+                     "current_database() AND wait_event_type = 'Lock'")[0].n)
+
+
+def _lock_form_row(c: Any, form_id: str) -> None:
+    c.execute(text("SELECT 1 FROM crm_forms WHERE id = CAST(:f AS uuid) FOR UPDATE"), {"f": form_id})
+
+
+def _lock_person(c: Any, org: str, email: str) -> None:
+    c.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"),
+              {"k": f"crm-form:{org}:email:{email}"})
+
+
+@_DB_GATE
+class TestTheLockBound:
+    """The form row and the person of a lead post wait 1 s at most, as a post
+    to a module does. Mutations: let ``form_wait`` return ``nullcontext()`` ->
+    the first test never ends -> red. Drop the bound of ``form_lead.lock_key``
+    -> the second test never ends -> red. Make ``form_wait`` a wait of 30 s
+    -> the first test is red on its time."""
+
+    async def test_a_busy_form_row_gives_503_and_no_session_waits(self, ns) -> None:
+        a = ns.org_a
+        form = await _form(ns, a)
+        began = time.monotonic()
+        with ns.admin_engine.connect() as c, c.begin() as held:
+            _lock_form_row(c, form["id"])
+            res = await asyncio.wait_for(_submit(ns, form, {"first_name": "Mia",
+                                                            "email": "mia@lock.test"}), 30)
+            assert _waiting(ns) == 0, "the post gave its connection back"
+            held.rollback()
+        assert time.monotonic() - began < 15
+        assert (res.status_code, res.json()) == (503, {"error": "unavailable"})
+        assert _writes(ns, a) == (0, 0, 0, 0), "nothing is written"
+        assert _count(ns, "crm_leads", a) == 0
+
+    async def test_the_same_key_after_a_503_stores_once(self, ns) -> None:
+        a = ns.org_a
+        form = await _form(ns, a)
+        key = "k3y-Of_A-Page-Load-0603"
+        mia = {"first_name": "Mia", "email": "mia@lock.test"}
+        with ns.admin_engine.connect() as c, c.begin() as held:
+            _lock_form_row(c, form["id"])
+            busy = await asyncio.wait_for(_submit(ns, form, mia, idem=key), 30)
+            held.rollback()
+        assert busy.status_code == 503
+        first = await _submit(ns, form, mia, idem=key)
+        again = await _submit(ns, form, mia, idem=key)
+        assert (first.status_code, again.status_code) == (200, 200)
+        assert again.content == first.content, "the replay gets the same bytes"
+        assert _count(ns, "crm_leads", a) == 1 and _count(ns, "crm_form_submissions", a) == 1
+        keys = [r.idem_key for r in _q(ns, "SELECT idem_key FROM crm_form_submissions "
+                                           "WHERE form_id = CAST(:f AS uuid)", f=form["id"])]
+        assert keys == [key]
+
+    async def test_a_busy_person_keeps_the_answers_and_no_session_waits(self, ns) -> None:
+        a = ns.org_a
+        form = await _form(ns, a)
+        with ns.admin_engine.connect() as c, c.begin() as held:
+            _lock_person(c, a, "mia@lock.test")
+            res = await asyncio.wait_for(_submit(ns, form, {"first_name": "Mia",
+                                                            "email": "mia@lock.test",
+                                                            "message": "Call me"}), 30)
+            assert _waiting(ns) == 0, "the post gave its connection back"
+            held.rollback()
+        assert (res.status_code, res.json()) == (200, {"ok": True, "message": "Thanks. We will call."})
+        (sub,) = _q(ns, "SELECT outcome, answers FROM crm_form_submissions "
+                        "WHERE form_id = CAST(:f AS uuid)", f=form["id"])
+        assert sub.outcome == "failed" and "Call me" in json.dumps(sub.answers)
+        # With the queue off the row stays ``failed``. With it on, ``retrying``.
+        assert _count(ns, "crm_leads", a) == 0, "no half lead"
+        assert _waiting(ns) == 0
+
+    async def test_a_free_lock_posts_as_before(self, ns) -> None:
+        a = ns.org_a
+        form = await _form(ns, a)
+        res = await _submit(ns, form, {"first_name": "Mia", "email": "mia@lock.test"})
+        assert res.status_code == 200
+        assert [r.outcome for r in _q(ns, "SELECT outcome FROM crm_form_submissions "
+                                          "WHERE form_id = CAST(:f AS uuid)", f=form["id"])] == ["created"]
+        assert _count(ns, "crm_leads", a) == 1

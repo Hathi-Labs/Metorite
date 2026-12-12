@@ -67,7 +67,7 @@ class TestTheTextRoute:
         assert "Hello world" in body["text"] and body["stopped"] is False
 
     @pytest.mark.parametrize("suffix", [".doc", ".xls", ".ppt"])
-    def test_a_legacy_kind_gets_the_sentence_and_no_bytes(self, suffix: str) -> None:
+    def test_a_broken_legacy_file_gets_the_sentence_and_no_bytes(self, suffix: str) -> None:
         res = _call(b"\xd0\xcf\x11\xe0" + b"\x00" * 64, suffix, "text")
         assert res.status_code == 422
         assert json.loads(res.body)["detail"] == at.unsupported_sentence(suffix)

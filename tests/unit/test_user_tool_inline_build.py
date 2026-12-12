@@ -37,11 +37,14 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from acb_auth import sandbox_capabilities as _sandbox_capabilities
+from acb_auth import sandbox_door_faults as _sandbox_door_faults
 
 from tests.unit.test_coding_sandbox_image import coding_sandbox_image  # noqa: F401
 from tests.unit.test_user_tool_build import (
     BRIEF,
     CHAT_RUN,
+    DOOR_TOKEN,
     ENGINE_MEMBER,
     ENGINE_ORG,
     GAP,
@@ -52,6 +55,7 @@ from tests.unit.test_user_tool_build import (
     _acquired,
     _docker_chat,
     _fixture_package,
+    _input_now,
     _main_execs,
     _on_run,
     _proxy_lines,
@@ -62,8 +66,20 @@ from tests.unit.test_user_tool_build import (
     package_files,
     passing,
     real_build,  # noqa: F401  (a fixture)
+    stored_tool,  # noqa: F401  (a fixture)
     write_package,
 )
+from tests.unit.test_user_tool_repair import (
+    _EXIT_ONE,
+    FIXED,
+    INPUTS_R,
+    STORED_PKG,
+    repair,  # noqa: F401  (a fixture)
+)
+
+#: SBX-2b-1: the real readers, kept before a fixture replaces them.
+_REAL_DOOR_MAIL_READS = _sandbox_door_faults.door_mail_reads
+_REAL_REFUSAL_MARKED = _sandbox_capabilities.refusal_marked
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ENGINE = REPO_ROOT / "packages/acb_skills/acb_skills/user_tool_build.py"
@@ -935,6 +951,351 @@ def test_only_an_unmarked_inline_build_skips_the_card() -> None:
     assert any("else" in f for f in found), found
 
 
+# ── SBX-2b-1: a run that read the member's own mail marks the run ─────────
+#
+# Spec: ``project-docs/specs/agent_sandbox.md`` §12.2, the slice SBX-2b-1,
+# done-when 7, 8 and 9 (the owner answer 7fce21c2, Q3, D233.6). The door
+# counts each 200 of the four CRM record timelines in the gateway. The
+# orchestrator reads that count after each smoke round and each run step,
+# and marks the run with ``egress.mark_run_outside_text()``.
+
+
+def _token_hash(env: Any) -> str:
+    from acb_auth import agent_tokens
+
+    return agent_tokens.hash_token(str((env or {}).get("METORITE_API_TOKEN") or ""))
+
+
+def _read_mail_on(w: Any, phase: str, *, also: Any = None) -> None:
+    """In the exec of *phase* (``smoke``: the smoke input, ``run``: the input
+    ``INPUTS``), the door counts one mail read for the token of that exec.
+    Each other exec of ``main.py`` sets the count of its token to 0, and the
+    fake mints one token for each phase. *also* (command, env) runs in the
+    exec of *phase*, and its answer is the exec answer."""
+    plain = w.broker.on_exec
+    stores = w.engine.stores
+
+    def run(cmd: str, env: Any) -> Any:
+        if cmd != w.ute.RUN_COMMAND:
+            return plain(cmd, env)
+        token = _token_hash(env)
+        now = "run" if _input_now(w) == INPUTS else "smoke"
+        if now == phase:
+            stores.mail[token] = stores.mail.get(token, 0) + 1
+            if also is not None:
+                return also(cmd, env)
+        else:
+            stores.mail.pop(token, None)
+        return plain(cmd, env)
+
+    w.broker.on_exec = run
+
+
+def _inline_stored(w: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
+    """``stored_tool`` with the inline flag on, an empty store of run marks
+    and the default answer of one card."""
+    monkeypatch.setattr(w.engine.settings, "user_tool_inline_orgs", ENGINE_ORG)
+    monkeypatch.setattr(w.ute, "_INLINE_RUNS", {})
+    _fresh_run_marks(monkeypatch)
+    return w
+
+
+async def _next_build_shows_the_card(w: Any) -> None:
+    """With the inline flag on, an unmarked run builds with no card. A marked
+    run shows the build card (D233.6)."""
+    before = len(w.cards)
+    await w.ute.build_tool(GAP, ["crm:read"], BRIEF, INPUTS)
+    assert len(w.cards) == before + 1, "the next build_tool shows the card"
+
+
+async def test_a_smoke_round_that_read_mail_marks_the_run(inline: Any) -> None:
+    """SBX-2b-1 done-when 7, the smoke step of ``build_tool``. The smoke
+    command reads a timeline, and the first run reads none. The run reads
+    True after the build.
+
+    Mutation: drop the call of ``_mark_mail_read`` from ``ToolBuild._smoke``
+    -> red."""
+    from acb_skills import egress
+
+    w = inline
+    real_script = w.script
+
+    async def script(build: Any) -> None:
+        _read_mail_on(w, "smoke")
+        await real_script(build)
+
+    w.script = script
+    assert egress.run_read_outside_text() is False
+    await w.ute.build_tool(GAP, ["crm:read"], BRIEF, INPUTS)
+    assert len(_main_execs(w)) == 2, "the smoke round and the first run ran"
+    assert w.engine.stores.mail == {}, "the first run read no mail"
+    assert egress.run_read_outside_text() is True
+
+
+async def test_a_smoke_fault_after_a_mail_read_marks_the_run(inline: Any) -> None:
+    """SBX-2b-1: a sandbox fault in a smoke round, after the mint and after a
+    mail read, skips the read in the ``try``. The ``finally`` of the smoke
+    round reads the count, so the run is marked all the same.
+
+    Mutation: drop the read from the ``finally`` of ``ToolBuild._smoke``
+    -> red."""
+    from acb_skills import egress
+    from orchestrator import sandbox_broker as sb
+
+    w = inline
+    real_script = w.script
+
+    def fault(cmd: str, env: Any) -> Any:
+        raise sb.SandboxError("the box went away")
+
+    async def script(build: Any) -> None:
+        _read_mail_on(w, "smoke", also=fault)
+        await real_script(build)
+
+    w.script = script
+    assert egress.run_read_outside_text() is False
+    await w.ute.build_tool(GAP, ["crm:read"], BRIEF, INPUTS)
+    assert len(_main_execs(w)) == 1, "only the smoke round ran"
+    assert sum(w.engine.stores.mail.values()) == 1, "the smoke round read mail"
+    assert egress.run_read_outside_text() is True
+
+
+async def test_a_first_run_that_read_mail_marks_the_run(inline: Any) -> None:
+    """SBX-2b-1 done-when 7, the first run of ``build_tool``. The smoke
+    command reads no timeline, and the first run reads one.
+
+    Mutation: drop the call of ``_mark_mail_read`` from
+    ``ToolBuild._run_step`` -> red."""
+    from acb_skills import egress
+
+    w = inline
+    real_script = w.script
+
+    async def script(build: Any) -> None:
+        _read_mail_on(w, "run")
+        await real_script(build)
+
+    w.script = script
+    await w.ute.build_tool(GAP, ["crm:read"], BRIEF, INPUTS)
+    assert len(_main_execs(w)) == 2, "the smoke round and the first run ran"
+    assert sum(w.engine.stores.mail.values()) == 1, "only the first run read mail"
+    assert egress.run_read_outside_text() is True
+
+
+@pytest.mark.parametrize("mail", [True, False])
+async def test_a_run_tool_that_read_mail_marks_the_run(
+        stored_tool: Any, monkeypatch: pytest.MonkeyPatch, mail: bool) -> None:  # noqa: F811
+    """SBX-2b-1 done-when 7, ``run_tool``. A stored run that read a timeline
+    marks the run, and the next ``build_tool`` of the run shows the card. A
+    run that read only a CRM record row (no mail count) leaves the run
+    clear, and the next build shows no card.
+
+    Mutation: drop the call of ``_mark_mail_read`` from
+    ``ToolBuild._run_step``, or mark the run with no mail count -> red."""
+    from acb_skills import egress
+
+    w = _inline_stored(stored_tool, monkeypatch)
+    if mail:
+        _read_mail_on(w, "run")
+    told = await w.ute.run_tool(f"pkg:{STORED_PKG}", INPUTS)
+    assert told.startswith("You have the result"), told
+    assert egress.run_read_outside_text() is mail
+    if mail:
+        await _next_build_shows_the_card(w)
+    else:
+        await w.ute.build_tool(GAP, ["crm:read"], BRIEF, INPUTS)
+        assert w.cards == [], "a run that read no mail keeps the inline build"
+
+
+async def test_a_run_fault_after_a_mail_read_marks_the_run(
+        stored_tool: Any, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    """SBX-2b-1: a sandbox fault after the mint and after a mail read skips
+    the read in the ``try``. The ``finally`` of the run step reads the count,
+    so the run is marked all the same.
+
+    Mutation: drop the read from the ``finally`` of ``ToolBuild._run_step``
+    -> red."""
+    from acb_skills import egress
+    from orchestrator import sandbox_broker as sb
+
+    w = _inline_stored(stored_tool, monkeypatch)
+
+    def fault(cmd: str, env: Any) -> Any:
+        raise sb.SandboxError("the box went away")
+
+    _read_mail_on(w, "run", also=fault)
+    await w.ute.run_tool(f"pkg:{STORED_PKG}", INPUTS)
+    assert egress.run_read_outside_text() is True
+
+
+async def test_a_repair_first_run_that_read_mail_marks_the_run(
+        repair: Any, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    """SBX-2b-1 done-when 7, the repair of SBX-12a. The failed run reads no
+    mail, so the repair starts. The first run of version 2 reads a timeline,
+    and the run reads True after ``run_tool``.
+
+    Mutation: drop the call of ``_mark_mail_read`` from
+    ``ToolBuild._run_step`` -> red."""
+    from acb_skills import egress
+
+    w = repair
+    _fresh_run_marks(monkeypatch)
+    plain = w.broker.on_exec
+    stores = w.engine.stores
+
+    def run(cmd: str, env: Any) -> Any:
+        main = (w.broker.tool_data / "pkg" / "main.py").read_text(encoding="utf-8")
+        if cmd == w.ute.RUN_COMMAND and main == FIXED and _input_now(w) == INPUTS_R:
+            stores.mail[_token_hash(env)] = 1
+        return plain(cmd, env)
+
+    w.broker.on_exec = run
+    await w.ute.run_tool(f"pkg:{STORED_PKG}", INPUTS_R)
+    assert w.repairs or w.claims, "the repair ran"
+    assert any(v > 0 for v in stores.mail.values()), "the first run of version 2 read mail"
+    assert egress.run_read_outside_text() is True
+
+
+class _MarkRow:
+    """``agent_tokens._run`` on one capability row: the mark UPDATE of
+    SBX-5b1 sets the mark, and the read of ``refusal_marked`` gives it."""
+
+    def __init__(self) -> None:
+        self.marked = False
+        self.statements: list[tuple[str, Any]] = []
+
+    async def run(self, work: Any) -> Any:
+        row = self
+
+        class _Session:
+            async def execute(self, statement: Any, params: Any = None) -> Any:
+                sql = str(statement)
+                row.statements.append((sql, params))
+                if sql == _sandbox_capabilities._MARK_SQL:
+                    row.marked = True
+                return SimpleNamespace(scalar=lambda: row.marked)
+
+        return await work(_Session())
+
+
+async def test_a_lost_mail_count_marks_the_run(
+        stored_tool: Any, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    """SBX-2b-1 done-when 8. The run reads a timeline while Redis is down, so
+    the real ``count_mail_read`` fails its INCR and sets the mark of the row.
+    The count then reads 0 with no error, and the real ``refusal_marked``
+    reads True. The run is marked.
+
+    Mutation: drop the mark from ``count_mail_read``, or read only the count
+    in ``_mark_mail_read`` -> red."""
+    from acb_auth import agent_tokens
+    from acb_common import tenant_redis
+    from acb_skills import egress
+
+    from tests.unit import _sandbox_door_kit as kit
+
+    w = _inline_stored(stored_tool, monkeypatch)
+    redis = kit.FakeRedis()
+    row = _MarkRow()
+    monkeypatch.setattr(tenant_redis, "get_tenant_redis", lambda **_: redis)
+    monkeypatch.setattr(agent_tokens, "_run", row.run)
+    monkeypatch.setattr(_sandbox_door_faults, "door_mail_reads", _REAL_DOOR_MAIL_READS)
+    monkeypatch.setattr(_sandbox_capabilities, "refusal_marked", _REAL_REFUSAL_MARKED)
+
+    plain = w.broker.on_exec
+
+    async def lost(cmd: str, env: Any) -> Any:
+        # The door answered a timeline 200, and its INCR failed.
+        holder = _sandbox_capabilities.DoorCall(
+            admitted=True, token_sha256=_token_hash(env), token_org=ENGINE_ORG,
+            token_seconds_left=60)
+        redis.down = True
+        await _sandbox_door_faults.count_mail_read(holder)
+        redis.down = False
+        return plain(cmd, env)
+
+    w.broker.on_exec = lambda cmd, env: (
+        lost(cmd, env) if cmd == w.ute.RUN_COMMAND else plain(cmd, env))
+    await w.ute.run_tool(f"pkg:{STORED_PKG}", INPUTS)
+    assert row.marked, "the lost count set the mark of the row"
+    assert any(sql == _sandbox_capabilities._MARK_SQL for sql, _ in row.statements)
+    token = _token_hash({"METORITE_API_TOKEN": DOOR_TOKEN})
+    assert await _REAL_DOOR_MAIL_READS(ENGINE_ORG, token) == 0, "the count reads 0"
+    assert await _REAL_REFUSAL_MARKED(ENGINE_ORG, CHAT_RUN) is True
+    assert egress.run_read_outside_text() is True
+
+
+@pytest.mark.parametrize("fault", ["mail", "mark"])
+async def test_a_failed_mail_or_mark_read_marks_the_run(
+        stored_tool: Any, monkeypatch: pytest.MonkeyPatch, fault: str) -> None:  # noqa: F811
+    """SBX-2b-1 done-when 8, the read fault. A failed read of the mail count,
+    or of the mark of the run, marks the run. The log line names the class of
+    the error only.
+
+    Mutation: read a failed read as 0 or as no mark -> red."""
+    import structlog
+    from acb_skills import egress
+
+    w = _inline_stored(stored_tool, monkeypatch)
+    if fault == "mail":
+        w.engine.stores.mail_error = True
+    else:
+        w.mark_error = True
+    with structlog.testing.capture_logs() as logs:
+        await w.ute.run_tool(f"pkg:{STORED_PKG}", INPUTS)
+    unreadable = [line for line in logs if line["event"] == "user_tool_build.mail_unreadable"]
+    assert unreadable and unreadable[0]["error"] == "ConnectionError"
+    assert set(unreadable[0]) <= {"event", "error", "log_level"}, unreadable[0]
+    assert egress.run_read_outside_text() is True
+
+
+async def test_a_failed_run_that_read_mail_gets_no_repair(
+        repair: Any, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    """SBX-2b-1 done-when 9. ``run_tool`` runs a tool that reads a timeline
+    and then exits 1, with repairs on. The run step marks the run before
+    ``_failed_answer`` runs, so the repair gate refuses with ``marked``: no
+    repair card, no claim and no ``_repair_build``. The next ``build_tool``
+    of the run shows the build card.
+
+    Mutation: move the mail read after ``_failed_answer``, or drop it from
+    ``ToolBuild._run_step`` -> red."""
+    import structlog
+    from acb_skills import egress
+
+    w = repair
+    _fresh_run_marks(monkeypatch)
+    monkeypatch.setitem(_EXIT_ONE, "mail", lambda w, h: w.engine.stores.mail.__setitem__(h, 1))
+    w.mode = "mail"
+    events: list[str] = []
+    real_mark = egress.mark_run_outside_text
+    real_failed = w.ute._failed_answer
+
+    def mark() -> bool:
+        events.append("mark")
+        return real_mark()
+
+    async def failed_answer(*a: Any, **kw: Any) -> Any:
+        events.append("failed_answer")
+        return await real_failed(*a, **kw)
+
+    async def no_build(*a: Any, **kw: Any) -> Any:
+        events.append("repair_build")
+        raise AssertionError("a run that read mail gets no repair build")
+
+    monkeypatch.setattr(egress, "mark_run_outside_text", mark)
+    monkeypatch.setattr(w.ute, "_failed_answer", failed_answer)
+    monkeypatch.setattr(w.ute, "_repair_build", no_build)
+    with structlog.testing.capture_logs() as logs:
+        told = await w.ute.run_tool(f"pkg:{STORED_PKG}", INPUTS_R)
+    assert told == w.ute.RUN_FAILED_INLINE, told
+    assert events[:2] == ["mark", "failed_answer"], events
+    assert "repair_build" not in events
+    assert w.cards == [] and w.claims == [], "no repair card and no claim"
+    outcomes = [line.get("outcome") for line in logs if line["event"] == w.ute.REPAIR_EVENT]
+    assert outcomes == ["refused_marked"], outcomes
+    assert egress.run_read_outside_text() is True
+    await _next_build_shows_the_card(w)
+
+
 # ── done-when 9 and 10: image only ─────────────────────────────────────────
 
 
@@ -978,11 +1339,11 @@ async def test_an_inline_build_with_a_lock_fails_and_grants_no_pypi(inline: Any)
     # 5539 changed the lock rule: the model writes pins, and the host adds hashes.
     # Its fix round 2 added the allowed licences, the age rule and the advice to
     # prefer a pure-Python package. The owner added MIT-CMU to that list on
-    # 2026-12-08.
+    # 2026-12-08. Task 6028 added the rule of an empty `read_scopes`.
     import hashlib
 
     assert hashlib.sha256(w.ute._session_instructions().encode()).hexdigest() == (
-        "b29ae406d7230749c200dbae82c72c976093fad3cc93d266cf7913dd2bc7aa9d")
+        "768ae6b2ed901e30977ab0d78f5447799f668beabd3adc5c09c7bfdbdff0d5af")
     assert "{lock_rule}" not in w.ute._session_instructions()
 
 
@@ -1270,6 +1631,33 @@ async def test_inline_refusal_is_not_called_full(
     assert "capacity" not in told and "later" not in told
     _no_sandbox_word(told)
     assert any(e.get("outcome") == "not_started_SandboxRefused" for e in events), events
+    assert w.moves == [] and w.failures == [] and w.ute._INLINE_RUNS == {}
+
+
+@pytest.mark.parametrize(("name", "later"), [
+    ("SandboxBusy", True), ("SandboxUnavailable", True),
+    ("SandboxRefused", False), ("ValueError", False),
+])
+async def test_t6028_inline_uses_the_retry_rule_of_the_chat_path(
+        inline: Any, monkeypatch: pytest.MonkeyPatch, name: str, later: bool) -> None:
+    """Task 6028 round 3. The inline branch takes the rule of the chat path
+    (``_retry_helps``). A busy box and a container that did not settle answer
+    ``NOT_STARTED_INLINE`` (ask again later). A refusal and a bad value answer
+    ``REFUSED_INLINE``. The gap does not move, and the run keeps its build.
+
+    Mutation: answer ``NOT_STARTED_INLINE`` for a busy box only -> red."""
+    from orchestrator import sandbox_broker as sb
+
+    w = inline
+    error = ValueError if name == "ValueError" else getattr(sb, name)
+
+    async def fail() -> Any:
+        raise error("no start")
+
+    monkeypatch.setattr(w.broker, "acquire_tool", fail)
+    told = await w.ute.build_tool(GAP, ["crm:read"], BRIEF, INPUTS)
+    assert told == (w.ute.NOT_STARTED_INLINE if later else w.ute.REFUSED_INLINE), told
+    _no_sandbox_word(told)
     assert w.moves == [] and w.failures == [] and w.ute._INLINE_RUNS == {}
 
 

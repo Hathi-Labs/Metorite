@@ -40,6 +40,7 @@ pytest.importorskip("sqlalchemy")
 pytest.importorskip("gateway.routes.crm", reason="gateway not installed")
 
 from acb_common import get_settings
+from acb_common.db import bind_tenant, release_tenant
 from sqlalchemy import text
 
 from tests.unit import _r8_lists as r8_lists
@@ -326,6 +327,28 @@ class TestTheChecks:
         _exec(job, "UPDATE crm_forms SET closes_at = now() - interval '1 hour' "
                    "WHERE id = CAST(:f AS uuid)", f=other["id"])
         assert await _tick(job) == {job.org_b: 1}
+        assert _row(job, row2.id).status == "sent"
+
+    async def test_a_form_that_our_staff_took_down_sends_nothing(self, job) -> None:
+        """Task 5900. A bad form has thank-you mails in the queue, and they hold the
+        words of the form. A close by the company keeps its mails (B9). Mutation:
+        no look at the door -> a mail goes -> red."""
+        from acb_common.db import tenant_session
+        from gateway.routes.crm import forms
+
+        form, row = await _queued(job, job.org_a)
+        _exec(job, "UPDATE crm_forms SET status = 'closed' WHERE id = CAST(:f AS uuid)", f=form["id"])
+        other, row2 = await _queued(job, job.org_b)
+        _exec(job, "UPDATE crm_forms SET status = 'closed' WHERE id = CAST(:f AS uuid)", f=other["id"])
+        bound = bind_tenant(job.org_a)
+        try:
+            async with tenant_engine_scope(_app_dsn(job)), tenant_session(str(job.org_a)) as db:
+                done = await forms.take_down(db, form["id"], "It copies a bank")
+        finally:
+            release_tenant(bound)
+        assert done is not None and done["already_closed"] is False
+        assert await _tick(job) == {job.org_b: 1}
+        assert (_row(job, row.id).status, _row(job, row.id).error_code) == ("failed", "form_taken_down")
         assert _row(job, row2.id).status == "sent"
 
     async def test_a_mirror_org_holds_the_row_untouched(self, job) -> None:

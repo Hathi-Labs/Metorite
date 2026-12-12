@@ -146,13 +146,13 @@ export const FORWARD_UNSURE =
   "The pane got no answer about this forward. The mail can still go out. Look in Sent before you send it again.";
 
 /**
- * Markers of the route's own 422 details (`forward.py`). The fence in
+ * Markers of the route's own details (`forward.py`). The fence in
  * `forward.test.ts` reads the Python source and fails when a marker leaves
  * its detail.
  */
 export const FORWARD_DETAIL_MARKERS = {
   outlookSubset: "On an Outlook mailbox",
-  imapFiles: "files of an IMAP mailbox",
+  filesUnread: "could not read the files of this email",
   noBytes: "gave no bytes for the file",
 } as const;
 
@@ -172,8 +172,19 @@ function detailOf(err: unknown): string {
   return message.trim();
 }
 
+/**
+ * A part of the words of a send whose end the server does not know
+ * (`SEND_UNCONFIRMED` in `transport/send.py`). The mail can have gone out, so
+ * the pane offers Sent and never a retry.
+ */
+export const SEND_UNCONFIRMED_MARKER = "could not confirm that it was sent";
+
 /** The words that the pane shows for each answer of the route that is not 200. */
 export function forwardFailure(err: unknown): ForwardFailure {
+  const detail = detailOf(err);
+  if (detail.includes(SEND_UNCONFIRMED_MARKER)) {
+    return { text: detail, offerNoFiles: false, unsure: true };
+  }
   const f = knownFailure(err);
   return f ? { ...f, unsure: false } : { text: FORWARD_UNSURE, offerNoFiles: false, unsure: true };
 }
@@ -185,6 +196,10 @@ function knownFailure(err: unknown): Omit<ForwardFailure, "unsure"> | null {
   // No status (the request did not end) or a server error with no detail
   // (the proxy, not the gateway): the mail can still have gone out.
   if (status === undefined || (status >= 500 && !detail)) return null;
+  // The files of an IMAP mail, with a 422 or a 503: the text can still go.
+  if (detail.includes(FORWARD_DETAIL_MARKERS.filesUnread)) {
+    return { text: detail, offerNoFiles: true };
+  }
   if (status === 413) {
     return {
       text: detail || "This email and its files are too large to forward. Nothing was sent.",
@@ -195,7 +210,7 @@ function knownFailure(err: unknown): Omit<ForwardFailure, "unsure"> | null {
     if (detail.includes(FORWARD_DETAIL_MARKERS.outlookSubset)) {
       return { text: `${OUTLOOK_ALL_OR_NONE} Nothing was sent.`, offerNoFiles: true };
     }
-    if (detail.includes(FORWARD_DETAIL_MARKERS.imapFiles) || detail.includes(FORWARD_DETAIL_MARKERS.noBytes)) {
+    if (detail.includes(FORWARD_DETAIL_MARKERS.noBytes)) {
       return { text: detail, offerNoFiles: true };
     }
     return { text: detail || "The mail provider refused the forward. Nothing was sent.", offerNoFiles: false };

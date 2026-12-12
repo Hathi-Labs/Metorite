@@ -1518,3 +1518,251 @@ async def test_a_deals_view_refuses_a_lead_pipeline(pns) -> None:  # noqa: F811
     changed = await _call(pns, admin, "PATCH", f"/crm/views/{good.json()['id']}",
                           {"pipeline_id": trade["id"]})
     assert changed.status_code == 404, changed.text
+
+
+async def test_a_leads_view_keeps_its_lead_pipeline(pns) -> None:  # noqa: F811
+    """CRM-M4b: the view of a picked lead pipeline opens that pipeline. A deal
+    pipeline and another org's pipeline refuse, and the Undo brings it back."""
+    deal = _seed(pns, pns.org_a)
+    _leads(pns, pns.org_a)
+    _seed(pns, pns.org_b)
+    _leads(pns, pns.org_b)
+    admin = _admin(pns.org_a)
+    trade = (await _call(pns, admin, "POST", "/crm/pipelines", TRADE_SHOW)).json()
+    other = (await _call(pns, _admin(pns.org_b), "POST", "/crm/pipelines", TRADE_SHOW)).json()
+    body = {"entity": "leads", "name": "Trade leads", "layout": "board"}
+    for bad in (deal["pipeline"], other["id"]):
+        r = await _call(pns, admin, "POST", "/crm/views", {**body, "pipeline_id": bad})
+        assert r.status_code == 404, r.text
+    made = await _call(pns, admin, "POST", "/crm/views", {**body, "pipeline_id": trade["id"]})
+    assert made.status_code == 201 and made.json()["pipeline_id"] == trade["id"], made.text
+    path = f"/crm/views/{made.json()['id']}"
+    r = await _call(pns, admin, "PATCH", path, {"pipeline_id": deal["pipeline"]})
+    assert r.status_code == 404, r.text
+    assert (await _call(pns, admin, "PATCH", path, {"pipeline_id": None})).status_code == 200
+    (row,) = [x for x in _rows(pns, pns.org_a) if x.area == "view" and x.action == "change"]
+    undo = await _call(pns, admin, "POST", f"/crm/change-history/{row.id}/undo")
+    assert undo.status_code == 200, undo.text
+    (view,) = (await _call(pns, admin, "GET", "/crm/views", params={"entity": "leads"})).json()
+    assert view["pipeline_id"] == trade["id"]
+
+
+# ── CRM-M4b: the feed, the convert, and a new lead in a lead pipeline ───────
+
+
+async def _two_deal_pipelines(p: Any) -> tuple[dict[str, str], dict[str, str], Any, Any]:
+    """The seed, a second deal pipeline "Machines", and the lead pipeline
+    "Web", which feeds it. ``(deal, lead statuses, machines, web)``."""
+    deal = _seed(p, p.org_a)
+    statuses = _leads(p, p.org_a)
+    admin = _admin(p.org_a)
+    machines = await _call(p, admin, "POST", "/crm/pipelines", {
+        "name": "Machines", "stages": [{"name": "Won"}, {"name": "Site visit"},
+                                       {"name": "Proposal"}]})
+    assert machines.status_code == 201, machines.text
+    web = await _call(p, admin, "POST", "/crm/pipelines", {**WEB, "feeds": "Machines"})
+    assert web.status_code == 201, web.text
+    return deal, statuses, machines.json(), web.json()
+
+
+async def _convert(p: Any, lead: str, body: dict[str, Any] | None = None) -> Any:
+    r = await _call(p, _admin(p.org_a), "POST", f"/crm/leads/{lead}/convert", body or {})
+    assert r.status_code == 200, r.text
+    return r.json()["deal"]
+
+
+def _feed(p: Any, pipeline: str) -> str | None:
+    found = _one(p, "SELECT feeds_pipeline_id FROM crm_pipelines WHERE id = CAST(:pl AS uuid)",
+                 pl=pipeline)
+    return str(found) if found else None
+
+
+async def test_convert_opens_the_deal_in_the_fed_pipeline(pns) -> None:  # noqa: F811
+    """Done when 2. The deal opens in the fed pipeline, in ITS first open
+    stage. A named pipeline wins. An unfed lead pipeline, and a lead with no
+    pipeline, each give the default."""
+    deal, st, machines, web = await _two_deal_pipelines(pns)
+    visit = next(s["id"] for s in machines["stages"] if s["name"] == "Site visit")
+    made = await _convert(pns, _lead(pns, pns.org_a, st["new"], pipeline=web["id"]))
+    assert (made["pipeline_id"], made["status_id"]) == (machines["id"], visit)
+    named = await _convert(pns, _lead(pns, pns.org_a, st["new"], "Bo", pipeline=web["id"]),
+                           {"pipeline_id": deal["pipeline"]})
+    assert (named["pipeline_id"], named["status_id"]) == (deal["pipeline"], deal["qualify"])
+    trade = (await _call(pns, _admin(pns.org_a), "POST", "/crm/pipelines", TRADE_SHOW)).json()
+    for pipeline in (trade["id"], None):
+        plain = await _convert(pns, _lead(pns, pns.org_a, st["new"], "Cy", pipeline=pipeline))
+        assert (plain["pipeline_id"], plain["status_id"]) == (deal["pipeline"], deal["qualify"])
+
+
+async def test_a_fed_pipeline_that_is_gone_gives_the_default(pns) -> None:  # noqa: F811
+    deal, st, machines, web = await _two_deal_pipelines(pns)
+    lead = _lead(pns, pns.org_a, st["new"], pipeline=web["id"])
+    with pns.admin_engine.begin() as c:
+        c.execute(text("DELETE FROM crm_pipelines WHERE id = CAST(:p AS uuid)"),
+                  {"p": machines["id"]})
+    assert (await _convert(pns, lead))["pipeline_id"] == deal["pipeline"]
+
+
+async def test_a_convert_and_a_create_share_one_won_rule(pns) -> None:  # noqa: F811
+    """A hidden won status is no target of either. A lead in a lead pipeline
+    takes the won status of that pipeline. With every won status hidden, a
+    convert still moves the lead, as before."""
+    _deal, st, _machines, web = await _two_deal_pipelines(pns)
+    hidden = str(_one(
+        pns, "INSERT INTO crm_lead_statuses (organization_id, name, type, position, hidden) "
+             "VALUES (CAST(:o AS uuid), 'Old won', 'won', 1, true) RETURNING id", o=pns.org_a))
+
+    def status(lead: str) -> str:
+        return str(_one(pns, "SELECT status_id FROM crm_leads WHERE id = CAST(:l AS uuid)", l=lead))
+
+    plain = _lead(pns, pns.org_a, st["new"])
+    await _convert(pns, plain)
+    assert status(plain) == st["qualified"]
+    # "Web" took the org's "Qualified" at its create, by the same rule.
+    assert st["qualified"] in [s["id"] for s in web["stages"]]
+    out = (await _call(pns, _admin(pns.org_a), "POST", "/crm/pipelines", OUTBOUND)).json()
+    meeting = next(s["id"] for s in out["stages"] if s["name"] == "Meeting set")
+    own = _lead(pns, pns.org_a, st["new"], "Bo", pipeline=out["id"])
+    await _convert(pns, own)
+    assert status(own) == meeting
+    _one(pns, "UPDATE crm_lead_statuses SET hidden = true WHERE type = 'won' "
+              "AND organization_id = CAST(:o AS uuid) RETURNING id", o=pns.org_a)
+    last = _lead(pns, pns.org_a, st["new"], "Cy")
+    await _convert(pns, last)
+    assert status(last) == hidden
+
+
+async def test_a_patch_sets_and_clears_the_feed_with_history_and_undo(pns) -> None:  # noqa: F811
+    deal, _st, machines, web = await _two_deal_pipelines(pns)
+    admin, path = _admin(pns.org_a), f"/crm/pipelines/{web['id']}"
+    r = await _call(pns, admin, "PATCH", path, {"feeds_pipeline_id": deal["pipeline"]})
+    assert r.status_code == 200, r.text
+    assert (r.json()["kind"], r.json()["feeds_pipeline_id"]) == ("lead", deal["pipeline"])
+    # The same feed again is no change, and no row.
+    assert (await _call(pns, admin, "PATCH", path,
+                        {"feeds_pipeline_id": deal["pipeline"]})).status_code == 200
+    cleared = await _call(pns, admin, "PATCH", path, {"feeds_pipeline_id": None})
+    assert cleared.status_code == 200 and "feeds_pipeline_id" not in cleared.json()
+    changes = [x for x in _rows(pns, pns.org_a)
+               if x.area == "pipeline" and x.entity_id == web["id"]]
+    created, first, second = sorted(changes, key=lambda x: x.action != "create")
+    if first.after["feeds"] is None:
+        first, second = second, first
+    assert first.before == {"feeds": {"id": machines["id"], "name": "Machines"}}
+    assert first.after == {"feeds": {"id": deal["pipeline"], "name": "Sales pipeline"}}
+    assert (second.before["feeds"]["name"], second.after) == ("Sales pipeline", {"feeds": None})
+    assert (second.action, second.ladder_level) == ("change", "company")
+
+    async def undo(row: Any) -> Any:
+        return await _call(pns, admin, "POST", f"/crm/change-history/{row.id}/undo")
+
+    # Newest first: an older change, and the create, wait.
+    for row in (first, created):
+        early = await undo(row)
+        assert (early.status_code, _code(early)) == (409, "changed_since"), early.text
+    assert (await undo(second)).status_code == 200
+    assert _feed(pns, web["id"]) == deal["pipeline"]
+    assert (await undo(first)).status_code == 200
+    assert _feed(pns, web["id"]) == machines["id"]
+    assert (await undo(created)).status_code == 200
+    assert _lead_pipelines(pns, pns.org_a) == []
+
+
+async def test_the_undo_of_a_feed_whose_old_pipeline_is_gone_says_so(pns) -> None:  # noqa: F811
+    _deal, _st, machines, web = await _two_deal_pipelines(pns)
+    admin = _admin(pns.org_a)
+    await _call(pns, admin, "PATCH", f"/crm/pipelines/{web['id']}", {"feeds_pipeline_id": None})
+    (row,) = [x for x in _rows(pns, pns.org_a) if x.area == "pipeline" and x.action == "change"]
+    with pns.admin_engine.begin() as c:
+        c.execute(text("DELETE FROM crm_pipelines WHERE id = CAST(:p AS uuid)"),
+                  {"p": machines["id"]})
+    undo = await _call(pns, admin, "POST", f"/crm/change-history/{row.id}/undo")
+    assert (undo.status_code, _code(undo)) == (409, "gone"), undo.text
+
+
+async def test_the_feed_patch_refuses_a_member_another_org_and_the_wrong_kind(
+    pns, monkeypatch,  # noqa: F811
+) -> None:
+    from acb_common import get_settings
+
+    deal, _st, machines, web = await _two_deal_pipelines(pns)
+    other = _seed(pns, pns.org_b)
+    admin, path = _admin(pns.org_a), f"/crm/pipelines/{web['id']}"
+    for feed in (other["pipeline"], web["id"], "00000000-0000-0000-0000-000000000001"):
+        r = await _call(pns, admin, "PATCH", path, {"feeds_pipeline_id": feed})
+        assert (r.status_code, _code(r)) == (404, "no_pipeline"), r.text
+    assert (await _call(pns, admin, "PATCH", path,
+                        {"feeds_pipeline_id": "nope"})).status_code == 422
+    assert (await _call(pns, admin, "PATCH", f"/crm/pipelines/{machines['id']}",
+                        {"feeds_pipeline_id": deal["pipeline"]})).status_code == 422
+    assert (await _call(pns, admin, "PATCH", path,
+                        {"name": "X", "feeds_pipeline_id": None})).status_code == 422
+    # Org B cannot reach the lead pipeline of org A.
+    foreign = await _call(pns, _admin(pns.org_b), "PATCH", path, {"feeds_pipeline_id": None})
+    assert foreign.status_code == 404, foreign.text
+    _settings(pns, pns.org_a, "native", access="everyone")
+    assert (await _call(pns, _member(pns.org_a), "PATCH", path,
+                        {"feeds_pipeline_id": None})).status_code == 403
+    _settings(pns, pns.org_a, "mirror")
+    assert (await _call(pns, admin, "PATCH", path,
+                        {"feeds_pipeline_id": None})).status_code == 409
+    _settings(pns, pns.org_a, "native")
+    monkeypatch.setattr(get_settings(), "crm_pipelines_orgs", pns.org_b, raising=False)
+    assert (await _call(pns, admin, "PATCH", path,
+                        {"feeds_pipeline_id": None})).status_code == 404
+    assert _feed(pns, web["id"]) == machines["id"]
+
+
+async def test_the_feed_patch_of_the_chat_logs_chat(pns) -> None:  # noqa: F811
+    _deal, _st, _machines, web = await _two_deal_pipelines(pns)
+    r = await _call(pns, _admin(pns.org_a), "PATCH", f"/crm/pipelines/{web['id']}",
+                    {"feeds_pipeline_id": None},
+                    headers={"X-Actor-Via": STAMP, "Authorization": f"Bearer {TOKEN}"})
+    assert r.status_code == 200, r.text
+    (row,) = [x for x in _rows(pns, pns.org_a) if x.area == "pipeline" and x.action == "change"]
+    assert row.via == "chat"
+
+
+async def test_a_new_lead_picks_its_pipeline_and_keeps_it(pns) -> None:  # noqa: F811
+    """Done when 3. The lead starts in the first open status of its pipeline.
+    A deal pipeline, a foreign one and a status out of the pipeline refuse."""
+    deal, st, _machines, web = await _two_deal_pipelines(pns)
+    admin = _admin(pns.org_a)
+    out = (await _call(pns, admin, "POST", "/crm/pipelines", OUTBOUND)).json()
+    made = await _call(pns, admin, "POST", "/crm/leads",
+                       {"lead_name": "Ann", "pipeline_id": out["id"]})
+    assert made.status_code == 201, made.text
+    assert made.json()["pipeline_id"] == out["id"]
+    assert made.json()["status_id"] == out["stages"][0]["id"]
+    for bad in (deal["pipeline"], "00000000-0000-0000-0000-000000000001"):
+        r = await _call(pns, admin, "POST", "/crm/leads", {"lead_name": "B", "pipeline_id": bad})
+        assert r.status_code == 404, r.text
+    off = await _call(pns, admin, "POST", "/crm/leads", {
+        "lead_name": "C", "pipeline_id": out["id"], "status_id": st["contacted"]})
+    assert (off.status_code, _code(off)) == (422, "stage_not_in_pipeline"), off.text
+    lead = f"/crm/leads/{made.json()['id']}"
+    moved = await _call(pns, admin, "PATCH", lead, {"pipeline_id": web["id"]})
+    assert (moved.status_code, _code(moved)) == (422, "lead_pipeline_fixed"), moved.text
+    same = await _call(pns, admin, "PATCH", lead, {"pipeline_id": out["id"], "phone": "1"})
+    assert same.status_code == 200 and same.json()["phone"] == "1", same.text
+
+
+async def test_the_lead_list_reads_one_pipeline_or_the_default_list(pns) -> None:  # noqa: F811
+    """Done when 6. ``?pipeline_id=`` narrows the leads to one lead pipeline,
+    and ``none`` to the leads with no pipeline."""
+    _deal, st, _machines, web = await _two_deal_pipelines(pns)
+    admin = _admin(pns.org_a)
+    inside = _lead(pns, pns.org_a, st["new"], pipeline=web["id"])
+    loose = _lead(pns, pns.org_a, st["new"], "Bo")
+
+    async def ids(value: str | None) -> set[str]:
+        params = {"pipeline_id": value} if value else {}
+        r = await _call(pns, admin, "GET", "/crm/leads", params=params)
+        assert r.status_code == 200, r.text
+        return {x["id"] for x in r.json()["rows"]}
+
+    assert await ids(web["id"]) == {inside}
+    assert await ids("none") == {loose}
+    assert await ids(None) == {inside, loose}
+    assert (await _call(pns, admin, "GET", "/crm/leads",
+                        params={"pipeline_id": "x"})).status_code == 422

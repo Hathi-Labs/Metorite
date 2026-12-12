@@ -159,6 +159,12 @@ describe("describeToolStep — a step in words", () => {
     const silent = remember(refused("no_offer", "For the assistant: nothing is saved."));
     expect(silent).toMatchObject({ status: "done", label: NO_OFFER_LABEL });
     expect(silent.label).not.toMatch(/Saved/);
+    // Task 6026: an offer that tells the member reads as its receipt does.
+    // Mutation: drop `profileMemberLine`, and it reads "Nothing to save".
+    const told = remember(refused("no_offer",
+      "I did not keep that in your profile. You can add it in Settings → Assistant.\n" +
+      "For the assistant: tell the member the line above once."));
+    expect(told).toMatchObject({ status: "done", label: PROFILE_REFUSED_LABEL });
 
     for (const reason of ["not_your_words", "learning_off", "marked"]) {
       const row = remember(refused(reason, "Not saved."));
@@ -647,7 +653,12 @@ describe("compute_run draws as a Python terminal step", () => {
       ["compute_run: other runs hold the sandbox now, so nothing ran. Try again in a minute.", "busy"],
       ["compute_run: the daily limit of runs is reached. Try again tomorrow.", "daily_limit"],
       ["The sandbox is not priced yet, so nothing ran.", "not_priced"],
-      ["The sandbox could not check credits, so nothing ran. Try again later.", "meter_off"],
+      ["The sandbox could not check credits, so nothing ran. Try once more in a minute. If it fails again, an admin can contact support.", "meter_off"],
+      ["The sandbox could not check credits, so nothing ran. Another try gives the same answer. An admin can contact support to repair this.", "meter_off"],
+      ["The sandbox runs only for a signed-in member, so nothing ran. Sign in, and ask again in a chat.", "no_member"],
+      ["This run reached its AI credit limit, so the sandbox did not start. Another try in this run gives the same answer. Send a new message to go on.", "run_limit"],
+      ["compute_run: the sandbox could not start the run, so nothing ran. Do not try again, because it fails the same way. Tell the member that the calculation could not run, and answer the parts of the request that you can.", "not_started"],
+      ["compute_run: the sandbox gave no answer, so the result is lost. The code may have run. Do not run it again now. Tell the member that the calculation gave no result, and to ask again in a few minutes.", "lost"],
     ];
     for (const [text, kind] of cases) {
       expect(refusalOf(text)?.refusal).toBe(kind);

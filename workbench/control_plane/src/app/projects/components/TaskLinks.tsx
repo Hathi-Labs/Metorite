@@ -24,9 +24,12 @@ import AppIcon from "@/components/Icon";
 import Badge from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
+import { useToast } from "@/components/ui/Toast";
+import { failureWords } from "@/lib/failureWords";
 
 import { refsApi, type TaskRefRow } from "../lib/api";
 import { pastedLink, refAddedBy, refIcon, refNames, refState } from "../lib/taskLinks";
+import { CrmRecordPicker } from "./CrmRecordPicker";
 
 export function TaskLinks({
   taskId,
@@ -43,6 +46,10 @@ export function TaskLinks({
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // CRX 8a: this member may link a CRM record.
+  const [crm, setCrm] = useState(false);
+  const [picking, setPicking] = useState(false);
+  const toast = useToast();
   // A failed read says so: "no links" would be a false answer.
   const [unread, setUnread] = useState(false);
 
@@ -51,7 +58,9 @@ export function TaskLinks({
     refsApi
       .list(taskId)
       .then((res) => {
-        if (live) setRows(res.rows);
+        if (!live) return;
+        setRows(res.rows);
+        setCrm(res.crm === true);
       })
       .catch(() => {
         // The card still opens. The section says the read failed.
@@ -92,10 +101,34 @@ export function TaskLinks({
     [taskId, busy],
   );
 
+  /** The Undo of an unlink. It is its own write, so a busy field does not drop it. */
+  async function relink(row: TaskRefRow) {
+    try {
+      const back = await refsApi.add(taskId, row.url);
+      setRows((current) => (current.some((r) => r.id === back.id) ? current : [...current, back]));
+    } catch (err) {
+      toast.show({
+        key: `task-crm-link:${taskId}`,
+        variant: "error",
+        title: failureWords(err, "Could not link the CRM record again. Try again."),
+      });
+    }
+  }
+
   async function remove(row: TaskRefRow) {
     setRows((current) => current.filter((r) => r.id !== row.id));
     try {
       await refsApi.remove(taskId, row.id);
+      // CRX 8a: the link to a customer has an Undo, as it has on the record.
+      if (row.kind === "crm_record") {
+        toast.show({
+          key: `task-crm-link:${taskId}`,
+          variant: "success",
+          title: "CRM record unlinked.",
+          timeout: 10_000,
+          action: { label: "Undo", onClick: () => void relink(row) },
+        });
+      }
     } catch (err) {
       // Put it back, and say why.
       setRows((current) => (current.some((r) => r.id === row.id) ? current : [...current, row]));
@@ -144,14 +177,17 @@ export function TaskLinks({
                 {state.label}
               </Badge>
             ) : null}
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              icon="X"
-              aria-label={`Remove the link ${main}`}
-              title="Remove this link"
-              onClick={() => void remove(row)}
-            />
+            {/* CRX 8a: only a member who can open the CRM takes off a CRM link. */}
+            {row.kind === "crm_record" && !crm ? null : (
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                icon="X"
+                aria-label={`Remove the link ${main}`}
+                title="Remove this link"
+                onClick={() => void remove(row)}
+              />
+            )}
           </div>
         );
       })}
@@ -183,6 +219,21 @@ export function TaskLinks({
         placeholder="Paste a link: a pull request, an issue, a commit, a doc…"
         aria-label="Add a link"
       />
+      {crm ? (
+        picking ? (
+          <CrmRecordPicker
+            onPick={(url) => {
+              setPicking(false);
+              void add(url);
+            }}
+            onCancel={() => setPicking(false)}
+          />
+        ) : (
+          <Button variant="ghost" size="sm" icon="Handshake" onClick={() => setPicking(true)}>
+            Link a CRM record
+          </Button>
+        )
+      ) : null}
       {error ? (
         <p role="alert" className="text-xs text-destructive">
           {error}

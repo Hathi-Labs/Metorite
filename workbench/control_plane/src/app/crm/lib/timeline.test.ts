@@ -1,6 +1,9 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   filterTimeline,
+  meetingHref,
+  meetingWhen,
+  nextMeetingId,
   nextOpenActivities,
   TIMELINE_FILTERS,
   taskDueChips,
@@ -8,7 +11,7 @@ import {
   timelineBranch,
   timelineKey,
 } from "./timeline";
-import type { Activity, EmailThread, StatusChange, TimelineEntry } from "./types";
+import type { Activity, EmailThread, Meeting, StatusChange, TimelineEntry } from "./types";
 
 const activity: Activity = {
   id: "act-1",
@@ -272,5 +275,59 @@ describe("the next activity, by the rule of NEXT_ACTIVITY_SQL", () => {
     const b = act("b", { type: "task", due_at: "2026-10-13T00:00:00Z" });
     const a = act("a", { type: "task", due_at: "2026-10-13T00:00:00Z" });
     expect(first([b, a])).toBe("a");
+  });
+});
+
+describe("the meeting of the Calendar (CRX 8c)", () => {
+  const meeting: Meeting = {
+    id: "mt-1",
+    title: "Kick-off",
+    all_day: false,
+    starts_at: "2026-11-18T10:30:00+00:00",
+    status: "confirmed",
+    owner_email: "ana@example.test",
+    is_mine: true,
+    at: "2026-11-18T10:30:00+00:00",
+  };
+  const asEntry = (m: Meeting | null): TimelineEntry => entry({ kind: "meeting", meeting: m });
+
+  it("routes an entry with its payload, and refuses one with none", () => {
+    expect(timelineBranch(asEntry(meeting))).toBe("meeting");
+    expect(timelineBranch(asEntry(null))).toBe("unknown");
+  });
+
+  it("is of the Meetings filter, and of no other", () => {
+    const stream = [asEntry(meeting), act("n1", { type: "note" })];
+    expect(filterTimeline(stream, "meeting")).toHaveLength(1);
+    expect(filterTimeline(stream, "note")).toHaveLength(1);
+  });
+
+  it("keys the entry by the id of the meeting", () => {
+    expect(timelineKey(asEntry(meeting), 3)).toBe("meeting-mt-1");
+  });
+
+  it("links an all-day meeting to its date", () => {
+    expect(meetingHref({ ...meeting, all_day: true, start_date: "2026-11-18", starts_at: null })).toBe(
+      "/calendar?date=2026-11-18",
+    );
+  });
+
+  it("links a timed meeting to the day and the hour of the member", () => {
+    const start = new Date(2026, 10, 18, 9, 5);
+    const href = meetingHref({ ...meeting, starts_at: start.toISOString() });
+    expect(href).toBe("/calendar?date=2026-11-18&at=09:05");
+  });
+
+  it("calls only the nearest meeting ahead Next, the others Later, and a started one Past", () => {
+    const now = new Date("2026-11-18T10:00:00Z");
+    const soon = { ...meeting, id: "a", starts_at: "2026-11-18T12:00:00+00:00", at: "2026-11-18T12:00:00+00:00" };
+    const far = { ...meeting, id: "b", starts_at: "2026-11-25T12:00:00+00:00", at: "2026-11-25T12:00:00+00:00" };
+    const past = { ...meeting, id: "c", starts_at: "2026-11-01T12:00:00+00:00", at: "2026-11-01T12:00:00+00:00" };
+    const id = nextMeetingId([asEntry(far), asEntry(soon), asEntry(past)], now);
+    expect(id).toBe("a");
+    expect(meetingWhen(soon, id, now)).toBe("Next");
+    expect(meetingWhen(far, id, now)).toBe("Later");
+    expect(meetingWhen(past, id, now)).toBe("Past");
+    expect(nextMeetingId([asEntry(past)], now)).toBeNull();
   });
 });

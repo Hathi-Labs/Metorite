@@ -548,7 +548,8 @@ def _reads(c: Any, task: str, run: str) -> dict[str, Any]:
         {"t": task}).scalar()
     gate = c.execute(text(agent_runs._HOLDER_SQL),
                      {"tid": task, "open": list(filters.AGENT_RUN_OPEN_STATUSES)}).fetchall()
-    load = c.execute(text(agent_runs._LOAD_TASK_RUN_SQL), {"rid": run}).fetchall()
+    load = c.execute(text(agent_runs._LOAD_TASK_RUN_SQL),
+                     {"rid": run, **agent_runs.needs_agent_binds(None)}).fetchall()
     pill = c.execute(text(filters._AGENT_STATE_SQL), {"ids": [task]}).fetchall()
     return {"unheld": int(unheld), "holder": holder, "gate": len(gate), "load": len(load),
             "pill": len(pill)}

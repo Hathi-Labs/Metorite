@@ -1,0 +1,47 @@
+{
+  "group_id": "120363000000000001@g.us",
+  "messages": [
+    {
+      "id": "3EB0A1B2C3D4E5F60001",
+      "op": "new",
+      "target_id": "",
+      "by_admin": false,
+      "sent_at": "2026-12-10T13:00:00Z",
+      "kind": "media",
+      "sender_id": "777000111222333@lid",
+      "sender_phone": "919800000002",
+      "sender_name": "Asha",
+      "body": "The invoice for the second order",
+      "media_name": "invoice.pdf",
+      "reply_to_id": "3EB0A1B2C3D4E5F60000"
+    },
+    {
+      "id": "3EB0A1B2C3D4E5F60002",
+      "op": "edit",
+      "target_id": "3EB0A1B2C3D4E5F60001",
+      "by_admin": false,
+      "sent_at": "2026-12-10T13:02:00Z",
+      "kind": "media",
+      "sender_id": "777000111222333@lid",
+      "sender_phone": "",
+      "sender_name": "Asha",
+      "body": "The invoice for the third order",
+      "media_name": "",
+      "reply_to_id": ""
+    },
+    {
+      "id": "3EB0A1B2C3D4E5F60003",
+      "op": "delete",
+      "target_id": "3EB0A1B2C3D4E5F60001",
+      "by_admin": true,
+      "sent_at": "2026-12-10T13:05:00Z",
+      "kind": "system",
+      "sender_id": "919800000003@s.whatsapp.net",
+      "sender_phone": "919800000003",
+      "sender_name": "Ravi",
+      "body": "",
+      "media_name": "",
+      "reply_to_id": ""
+    }
+  ]
+}

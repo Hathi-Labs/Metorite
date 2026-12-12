@@ -108,33 +108,33 @@ class LinkReply:
 
 def pair_start_from(data: object) -> PairStart:
     if not isinstance(data, dict):
-        raise LinkError("The pairing start is not a JSON object.")
+        raise LinkError("The connect start is not a JSON object.")
     code = str(data.get("user_code", "")).replace("-", "").upper()
     device = data.get("device_code")
     if not isinstance(device, str) or len(device) < 32:
-        raise LinkError("The pairing start has no device code.")
+        raise LinkError("The connect start has no device code.")
     if not _CROCKFORD.match(code):
         raise LinkError("The user code is not 8 characters of Crockford base 32.")
     try:
         expires_in = int(data.get("expires_in", 600))
         interval = int(data.get("interval", 5))
     except (TypeError, ValueError) as exc:
-        raise LinkError("The pairing start has a bad expires_in or interval.") from exc
+        raise LinkError("The connect start has a bad expires_in or interval.") from exc
     return PairStart(device, code, max(1, min(expires_in, 600)), max(5, min(interval, 60)))
 
 
 def paired_from(data: object) -> Paired:
     if not isinstance(data, dict):
-        raise LinkError("The pairing answer is not a JSON object.")
+        raise LinkError("The connect answer is not a JSON object.")
     credential = data.get("credential")
     connector_id = data.get("connector_id")
     company = data.get("company_name")
     if not isinstance(credential, str) or not _CREDENTIAL.match(credential):
-        raise LinkError("The pairing answer has no link credential.")
+        raise LinkError("The connect answer has no key.")
     if not isinstance(connector_id, str) or not connector_id:
-        raise LinkError("The pairing answer has no connector id.")
+        raise LinkError("The connect answer has no connector id.")
     if not isinstance(company, str) or not company.strip():
-        raise LinkError("The pairing answer has no company name.")
+        raise LinkError("The connect answer has no company name.")
     return Paired(credential, connector_id, company.strip())
 
 

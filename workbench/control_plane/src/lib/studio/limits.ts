@@ -11,6 +11,9 @@ export const STUDIO_LIMITS = {
     input_bytes: 1048576,
     output_bytes: 4194304,
     door_calls_per_second: 20,
+    upload_bytes: 15728640,
+    pick_seconds: 300,
+    uploads_per_mount: 20,
   },
   server: {
     source_bytes: 262144,

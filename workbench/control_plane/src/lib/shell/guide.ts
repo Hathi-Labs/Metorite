@@ -148,6 +148,14 @@ export function withoutGuideParam(pathname: string, search: string, hash: string
   return `${pathname}${q ? `?${q}` : ""}${hash}`;
 }
 
+/** Whether the path of an `open` step names a shell job (`?do=<id>`, `doJob.tsx`). */
+export function namesJob(path: string): boolean {
+  const q = path.indexOf("?");
+  if (q < 0) return false;
+  const id = new URLSearchParams(path.slice(q + 1).split("#")[0]).get("do");
+  return !!id && id.trim() !== "";
+}
+
 /** Whether a step wants a ring on the page. */
 export function stepAnchor(step: GuideStep | undefined): string | null {
   return step && step.kind === "point" ? step.anchor : null;
@@ -228,8 +236,12 @@ export function createGuideRunner(opts: GuideRunnerOptions) {
       opts.log("guide_anchor_missing", { guide: guide.id, step: i, anchor: null, path: step.path });
       return set({ ...base, phase: "missing" });
     }
-    // Already there: nothing to push.
-    if (here !== null && inAppPathname(step.path) === here) return set({ ...base, phase: "pointing" });
+    // Already there: nothing to push. LCJ-1e: a path that names a job
+    // (`?do=`, `doJob.tsx`) is pushed in place, because the page runs the job
+    // from the address. The pathname does not change, so the step points now.
+    if (here !== null && inAppPathname(step.path) === here) {
+      return set({ ...base, phase: "pointing", push: namesJob(step.path) ? step.path : null });
+    }
     set({ ...base, phase: "opening", push: step.path });
   };
 

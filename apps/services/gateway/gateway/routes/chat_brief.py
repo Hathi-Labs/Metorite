@@ -81,6 +81,7 @@ from acb_auth import UserContext, get_current_user, require_feature_router
 from acb_common import get_logger
 from acb_common.brand import branded
 from fastapi import APIRouter, Depends, HTTPException, Response, status
+from gateway import chat_deleted
 from gateway.brief import flags as brief_flags
 from gateway.brief import gather as brief_gather
 from gateway.brief import store as brief_store
@@ -279,6 +280,7 @@ async def _mark(uid: str, key: str, value: str) -> None:
 def _post_row(
     session_id: str, message_id: str, *, member: str, agent_name: str,
     organization_id: str, lead: str, event: dict[str, Any], now_ms: int,
+    make_chat: bool = True,
 ) -> bool:
     """Mint the agent row, fill it, and set the session's preview. True when
     the row holds the brief after the write."""
@@ -291,7 +293,7 @@ def _post_row(
     # own upsert has not landed, and it never raises.
     _mint_run_row(
         session_id, message_id, member=member, agent_name=agent_name,
-        organization_id=organization_id,
+        organization_id=organization_id, make_chat=make_chat,
     )
     declined = _upsert_messages(
         session_id,
@@ -364,6 +366,7 @@ async def post_brief(
         raise HTTPException(status_code=404, detail="Session not found")
     if not room.can_send:
         raise HTTPException(status_code=room.refusal_status, detail=room.denied("post the brief"))
+    await chat_deleted.refuse_if_deleted(room, session_id, org)  # task 6075
     if room.is_shared:
         return _nothing(response)
 
@@ -414,6 +417,7 @@ async def post_brief(
         _post_row, session_id, message_id, member=email, agent_name=agent,
         organization_id=org, lead=lead, event=brief_event(parts),
         now_ms=int(now.timestamp() * 1000),
+        make_chat=room.unknown_session,
     )
     if not posted:
         raise HTTPException(status_code=503, detail="The brief could not be posted. Try again.")
@@ -579,6 +583,7 @@ async def post_buddy_hello(
         raise HTTPException(status_code=404, detail="Session not found")
     if not room.can_send:
         raise HTTPException(status_code=room.refusal_status, detail=room.denied("say hello"))
+    await chat_deleted.refuse_if_deleted(room, session_id, org)  # task 6075
     if room.is_shared:
         return _nothing(response)
 
@@ -601,6 +606,7 @@ async def post_buddy_hello(
             _post_row, session_id, HELLO_MESSAGE_ID, member=email, agent_name=agent,
             organization_id=org, lead=lead, event=hello_event(),
             now_ms=int(_now().timestamp() * 1000),
+            make_chat=room.unknown_session,
         )
     except Exception as exc:
         _log.warning("chat_brief.hello_post_failed", error=str(exc)[:160])

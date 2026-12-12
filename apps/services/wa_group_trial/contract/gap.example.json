@@ -1,0 +1,19 @@
+[
+  {
+    "gap": {
+      "reason": "offline",
+      "from": "2026-12-10T13:00:00Z",
+      "to": "2026-12-10T14:30:00Z",
+      "message_id": ""
+    }
+  },
+  {
+    "group_id": "120363000000000001@g.us",
+    "gap": {
+      "reason": "undecryptable",
+      "from": "2026-12-10T13:10:00Z",
+      "to": "2026-12-10T13:10:00Z",
+      "message_id": "3EB0A1B2C3D4E5F60009"
+    }
+  }
+]

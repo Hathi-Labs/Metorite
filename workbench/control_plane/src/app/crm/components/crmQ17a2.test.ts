@@ -273,7 +273,7 @@ describe("an owner who is not a member shows by the Zoho name (item 4)", () => {
 
   it("lets a member's email win over a stale name", () => {
     const facts = summaryFacts("deals", { ...ZOHO_OWNED, owner_email: "asha@x.in" }, null);
-    expect(facts.find((f) => f.key === "owner_email")?.value).toEqual({ kind: "text", text: "asha@x.in" });
+    expect(facts.find((f) => f.key === "owner_email")?.value).toEqual({ kind: "text", text: "Asha" });
   });
 
   it("names the owner on Overview and in the list", () => {

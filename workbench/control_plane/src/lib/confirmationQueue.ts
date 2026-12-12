@@ -36,6 +36,7 @@ import { archiveUndoText, type ArchiveUndo, type ArchiveUndoState } from "@/lib/
 import { CARD_OUTCOME_MEMBER_LINES } from "@/lib/cardOutcomes";
 import { unfenced } from "@/lib/fencedText";
 import { planFromEvent, type PlanCard } from "@/lib/studio/planCard";
+import { publishFromEvent, type PublishCard } from "@/lib/studio/publishCard";
 import { sharesTo, tickedOfSent, type PeopleBefore, type SentVersion } from "@/lib/redraftCard";
 import { DELETE_EARLIER_ANSWER, earlierFromEvent, isNewMail, isNewMailEdits, replyFromEvent, startTicks, type EarlierDraft, type NewMailEdits, type ReplyForm } from "@/lib/replyCard";
 import { classOf, kindOf, sendCanGo, type PersonClass, type SendRowKind } from "@/lib/sendCard";
@@ -138,6 +139,11 @@ export interface PendingConfirmation {
    * in place of `context`. A plan that cannot be read gives no `plan`, and the card is the card of before.
    */
   plan?: PlanCard;
+  /**
+   * The publish card of a Studio app (`lib/studio/publishCard.ts`): what a publish changes. It comes in the
+   * same key of the event, with `kind: "publish"`. Its buttons say Publish and Not yet.
+   */
+  publish?: PublishCard;
   /**
    * EM-CR: the reply form of a reply card (`lib/replyCard.ts`). `null` is a
    * form the card could not read: it then offers Discard only.
@@ -659,6 +665,10 @@ export type ConfirmationAction =
       cutoff?: number;
       answeredAt?: number;
     }
+  /** ASK-1b: the server proved that this card waits no more, and no close
+   *  event came. The card leaves. The id is NOT remembered, so a card that
+   *  the server sends again shows again. */
+  | { type: "settled"; requestId: string }
   /** §18.11: a chat message carried this version of the card. */
   | { type: "memberVersion"; key: string; version: SentVersion }
   /** §18.11: the slots that read "The draft did not change." close. */
@@ -723,7 +733,7 @@ export function cardFromEvent(value: unknown): PendingConfirmation | null {
     // ticked and Approve stays off. A plain APPROVE would be refused anyway.
     ...(v.rows !== undefined ? { rows: rowsFromEvent(v.rows) ?? [] } : {}),
     ...(v.fenced === true ? { fenced: true } : {}),
-    ...(planFromEvent(v.plan) ? { plan: planFromEvent(v.plan) } : {}),
+    ...(publishFromEvent(v.plan) ? { publish: publishFromEvent(v.plan) } : planFromEvent(v.plan) ? { plan: planFromEvent(v.plan) } : {}),
     ...(v.reply !== undefined ? { reply: replyFromEvent(v.reply, requestId) } : {}),
     // EAC-2: a form the client cannot read is no form, and the card is the card of before.
     ...(taskEditOf(v.edit) ? { edit: taskEditOf(v.edit) } : {}),
@@ -790,6 +800,11 @@ function noteNewer(cards: PendingConfirmation[], at: number, card: PendingConfir
 function endSlot(c: PendingConfirmation): PendingConfirmation[] {
   if (c.redraft !== "updating") return [c];
   return c.newerCard ? [] : [{ ...c, redraft: "unchanged" as const }];
+}
+
+/** The SAME new-mail card, shown again because the revise of a chat message did not run. */
+export function cameBack(card: PendingConfirmation): boolean {
+  return !!card.reply && isNewMail(card.reply) && card.reply.reopened === true;
 }
 
 function withRemoved(set: ReadonlySet<string>, key: string): Set<string> {
@@ -917,6 +932,18 @@ export function confirmationReducer(
         ...(action.answer === REVISED_ANSWER && !shown
           ? { reopenable: withAdded(state.reopenable ?? new Set(), key) }
           : {}),
+      };
+    }
+    case "settled": {
+      const shown = state.cards.find((c) => c.key === action.requestId);
+      // A slot of a redraft has its own end. A new-mail card that came BACK
+      // under its own id (§18.11 fix round 5) waits, and its old row still
+      // reads answered, so that row proves nothing about it.
+      if (!shown || shown.redraft || cameBack(shown)) return state;
+      return {
+        ...state,
+        cards: state.cards.filter((c) => c !== shown),
+        errors: withoutError(state.errors, action.requestId),
       };
     }
     case "answering": {

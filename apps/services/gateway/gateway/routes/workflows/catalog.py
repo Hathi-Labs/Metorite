@@ -178,6 +178,17 @@ EVENT_TOPICS = [
     {"source": "crm", "event_type": "crm.form.submitted", "label": "Form submitted"},
 ]
 
+#: The five CRM record events (CRX 4b). Like the WhatsApp topic, :func:`event_topics`
+#: serves them only to an org on ``CORE_EVENTS_ORGS``, because an org off the
+#: flag never gets the event and a published workflow would wait for ever.
+CRM_RECORD_TOPICS = [
+    {"source": "crm", "event_type": "crm.lead.created", "label": "Lead made"},
+    {"source": "crm", "event_type": "crm.deal.created", "label": "Deal made"},
+    {"source": "crm", "event_type": "crm.deal.stage_changed", "label": "Deal changed stage"},
+    {"source": "crm", "event_type": "crm.deal.won", "label": "Deal won"},
+    {"source": "crm", "event_type": "crm.deal.lost", "label": "Deal lost"},
+]
+
 #: The old name of the one list, kept for a reader that still imports it.
 PM_EVENT_TOPICS = EVENT_TOPICS
 
@@ -205,11 +216,15 @@ def event_topics(organization_id: str | None) -> list[dict[str, str]]:
     :data:`EVENT_TOPICS`, the same object as before WB-46a. On, the list
     ends with :data:`CHANNEL_EVENT_TOPIC`. The org comes from the session of
     the caller, never from input."""
+    from gateway.core_events import core_events_allowed
     from gateway.routes.whatsapp.org_events import channel_events_enabled
 
+    topics = EVENT_TOPICS
+    if core_events_allowed(organization_id):
+        topics = [*topics, *CRM_RECORD_TOPICS]
     if channel_events_enabled(organization_id):
-        return [*EVENT_TOPICS, CHANNEL_EVENT_TOPIC]
-    return EVENT_TOPICS
+        return [*topics, CHANNEL_EVENT_TOPIC]
+    return topics
 
 CONDITION_OPS = [
     "equals",

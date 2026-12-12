@@ -52,7 +52,7 @@ function joined(head: string, subject: string): string {
  * | Overdue | a task whose due day is before today     | `danger`  |
  * | Today   | a task due today, or a call or meeting   | `accent`  |
  * | Later   | after today                              | `muted`   |
- * | None    | `next_activity` is null                  | `warning` |
+ * | None    | `next_activity` is null                  | `muted`   |
  *
  * A card in a won or lost lane shows no chip. An absent field (an older
  * gateway) shows no chip either, because "No next step" would be a claim the
@@ -70,7 +70,9 @@ export function nextActivityChip(
       key: "next",
       icon: "CalendarX",
       label: "No next step",
-      tone: "warning",
+      // Red means late and nothing else (CRM clean-up 1c). A card with no
+      // planned step is a plain fact, so the chip is muted.
+      tone: "muted",
       title: "No open task, call or meeting is planned",
     };
   }

@@ -39,7 +39,7 @@ export type ListQuery = {
   owner?: string;
   source?: string;
   include_converted?: boolean;
-  /** Deals only (CRM-Q2). Sent only when the org has two pipelines or more. */
+  /** Deals (CRM-Q2), sent only with two pipelines or more. Leads (CRM-M4b). */
   pipeline_id?: string;
   /** Related lists (CRM-Q3): the contacts and deals of one company. */
   company_id?: string;
@@ -149,6 +149,10 @@ export function listQuery(
   if (entity === "deals" && view.pipelineId && !listOnly(view)) {
     query.pipeline_id = view.pipelineId;
   }
+  // CRM-M4b: the page gives a lead pipeline, or `none` for the default list.
+  if (entity === "leads" && view.pipelineId && !listOnly(view)) {
+    query.pipeline_id = view.pipelineId;
+  }
   if (entity === "leads" && view.includeConverted) {
     query.include_converted = true;
   }
@@ -194,6 +198,11 @@ export function appendPage<T extends { id?: unknown }>(shown: readonly T[], next
  */
 export function exportQuery(entity: EntitySlug, view: CrmView): ListQuery {
   const query = { ...listQuery(entity, view) };
+  // The export keeps the default order: the gateway reads no `best_first` there (CRX 10c).
+  if (query.sort === POINTS_SORT) {
+    delete query.sort;
+    delete query.dir;
+  }
   delete query.page;
   delete query.page_size;
   return query;
@@ -207,6 +216,10 @@ export function exportQuery(entity: EntitySlug, view: CrmView): ListQuery {
  * shared URL — `?tab=leads&sort=amount` is one paste away.
  */
 export function canSortBy(entity: EntitySlug, key: string): boolean {
+  // CRX 10c: "Best first" is not in `SORTS`, because the gateway allows it only
+  // for an org on CRM_LEAD_POINTS_ORGS. It passes only while the mode says so,
+  // so a shared URL or a saved view of another org is dropped, not a 422.
+  if (entity === "leads" && key === POINTS_SORT) return pointsSortOn;
   return SORTS[entity].some((option) => option.key === key);
 }
 
@@ -270,6 +283,29 @@ export function applyChip(view: CrmView, chipId: string): CrmView {
   if (chipId === "all") return { ...view, statusId: null };
   return { ...view, statusId: chipId };
 }
+
+let pointsSortOn = false;
+
+/**
+ * Says whether `GET /crm/mode` named `lead_points` (CRX 10c). The mode read sets it, so
+ * each caller of `listQuery` agrees, with no flag argument. It is a module value, as
+ * the one mode of a signed-in member does not change within a page.
+ */
+export function setPointsSort(on: boolean): void {
+  pointsSortOn = on;
+}
+
+/**
+ * The key that the load effect of the page watches for "Best first" (CRX 10c). It is true only
+ * when the view asks for the sort AND the mode allows it, so a late mode read makes ONE new
+ * read of the list, and a view with another sort makes none.
+ */
+export function pointsLoadKey(flag: boolean, sort: string | null | undefined): boolean {
+  return flag && sort === POINTS_SORT;
+}
+
+/** The sort of the points of a lead (CRX 10c). Not an entry of `SORTS`: it is behind a flag. */
+export const POINTS_SORT = "best_first";
 
 /** Sort keys the gateway allowlists per entity (an unknown one is a 422, not
  *  a silent fall back to the default), mirrored so the column headers can

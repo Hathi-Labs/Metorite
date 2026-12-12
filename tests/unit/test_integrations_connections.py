@@ -159,6 +159,8 @@ def test_the_row_model_has_no_field_that_can_hold_a_secret() -> None:
         "last_sync_at", "last_error", "setup_href", "can_disconnect", "detail",
         # LCJ-1b: an ISO poll time. It holds no secret.
         "link_first_poll_at",
+        # LCJ-5: a state word of a closed list (`needs_pairing`, `not_polling`).
+        "link_attention",
         # IN-8c (D98): an admin email and a flag. Neither can hold a secret.
         "acts_as", "can_connect",
         # INT-WALK-2: the last Test, a boolean, a short code and a time, and
@@ -166,11 +168,15 @@ def test_the_row_model_has_no_field_that_can_hold_a_secret() -> None:
         "last_test", "test_state",
         # WS-STU I9b-2: the id and the consent of an org row. Two UUIDs, never a secret.
         "connection_id", "consent_id",
+        # CSY-12: the health of an MCP row. Times, counts and a reason code.
+        "health",
         # FLOW-1 (§3.11.3): a state word, codes of a closed list, and ids and
         # titles of the template. None can hold a secret.
         "attention", "reasons", "missing",
     }
     assert set(mod.LastTestOut.model_fields) == {"ok", "code", "at"}
+    assert set(mod.HealthOut.model_fields) == {
+        "state", "since", "reason", "last_ok_at", "fails_in_row", "breaker_open"}
     assert mod.Row.model_fields["attention"].annotation == str | None
     assert mod.Row.model_fields["reasons"].annotation == list[str]
     assert mod.Row.model_fields["missing"].annotation == dict[str, list[dict[str, str]]]
@@ -179,6 +185,7 @@ def test_the_row_model_has_no_field_that_can_hold_a_secret() -> None:
     assert mod.Row.model_fields["detail"].annotation == dict[str, str]
     assert mod.Row.model_fields["acts_as"].annotation == str | None
     assert mod.Row.model_fields["can_connect"].annotation is bool
+    assert mod.Row.model_fields["link_attention"].annotation == str | None
     assert set(mod.McpTestOut.model_fields) == {"ok", "tools", "error"}
 
 

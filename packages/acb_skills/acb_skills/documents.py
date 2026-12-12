@@ -895,6 +895,10 @@ async def save_outputs(
             return scoped
         folder = scoped.rsplit("/", 1)[0]
     session_id = str(dest.get("session_id") or "")
+    # TC-3a: a chat that read a team chat writes no file that others read.
+    reason = await wa.team_chat_write_refusal(f"{folder}/{stem}{suffixes[0]}", dest)
+    if reason:
+        return {"error": f"The file was refused: {reason}."}
     try:
         async with wa._chat_dir_guard(root) as over_quota:
             if over_quota:

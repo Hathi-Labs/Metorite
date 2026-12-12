@@ -45,13 +45,14 @@ import {
   fieldRows,
   fillRankOn,
   filledFirst,
+  isImportedSystemField,
   foldFields,
   foldLabel,
   hiddenOnRecordPage,
   layoutGroups,
   undefinedRows,
+  ownerName,
   zohoOwnerName,
-  zohoOwnerText,
   type FieldDef,
   type FieldRow,
   type FieldValue as Value,
@@ -112,17 +113,20 @@ export type Field = {
  * an owner who is not a member, with "Zoho only" (CRM-Q17a-2 item 4).
  */
 function ownerShow(row: Row): string {
-  const zoho = zohoOwnerName(row);
-  if (zoho) return zohoOwnerText(zoho);
-  const email = row.owner_email;
-  return email === null || email === undefined || email === "" ? "—" : String(email);
+  return ownerName(row);
+}
+
+/** CRX 10b: the owner of a lead, and the rule that gave it, when a rule did. */
+function leadOwnerShow(row: Row): string {
+  const reason = typeof row.owner_reason === "string" ? row.owner_reason.trim() : "";
+  return reason ? `${ownerName(row)} · ${reason}` : ownerName(row);
 }
 
 /** The owner of the layout's Fields tab, when Zoho names one who is not a member. */
 function zohoOwnerValue(def: FieldDef, record: Row): Value | null {
   if (!def.is_system || def.key !== "owner_email") return null;
-  const zoho = zohoOwnerName(record);
-  return zoho ? { kind: "text", text: zohoOwnerText(zoho) } : null;
+  const text = ownerName(record);
+  return text === "—" ? null : { kind: "text", text };
 }
 
 /** A fixed field holds a value on this record. */
@@ -173,7 +177,7 @@ const FIELDS: Record<EntitySlug, Field[]> = {
     { key: "email", label: "Email", link: "email" },
     { key: "phone", label: "Phone", link: "phone" },
     { key: "lead_source", label: "Source" },
-    { key: "owner_email", label: "Owner", show: ownerShow },
+    { key: "owner_email", label: "Owner", show: leadOwnerShow },
     { key: "description", label: "Notes" },
   ],
   contacts: [
@@ -510,7 +514,11 @@ export function overviewEntries(
   const defOf = (entry: OverviewEntry) =>
     entry.kind === "fixed" ? byKey.get(`s:${entry.field.key}`) : byKey.get(`c:${entry.row.key}`);
   const custom = filledFirst(
-    fieldRows(record, defs).filter((row) => row.value.kind !== "empty"),
+    // CRM clean-up 1c: no stamp of an import (`isImportedSystemField`). The
+    // Fields tab keeps it.
+    fieldRows(record, defs).filter(
+      (row) => row.value.kind !== "empty" && !isImportedSystemField(byKey.get(`c:${row.key}`)),
+    ),
     () => true,
     (row) => byKey.get(`c:${row.key}`),
   )
@@ -960,6 +968,8 @@ export function LayoutFields({
                   saving={saving}
                   refusal={refusal}
                   locked={locked}
+                  // An imported stamp reads only, with no pencil and no Zoho tip (Native).
+                  readOnly={isImportedSystemField(def)}
                   onPatch={onPatch}
                 />
               );
@@ -1016,6 +1026,7 @@ function LayoutFieldRow({
   saving,
   refusal,
   locked,
+  readOnly = false,
   onPatch,
 }: {
   def: FieldDef;
@@ -1024,6 +1035,8 @@ function LayoutFieldRow({
   saving: boolean;
   refusal: CrmRefusal | null;
   locked: boolean;
+  /** A field that no person types: the value shows, with no pencil. */
+  readOnly?: boolean;
   onPatch: (body: Record<string, unknown>) => void | Promise<boolean>;
 }) {
   const id = useId();
@@ -1085,6 +1098,10 @@ function LayoutFieldRow({
           <LockedValue>
             <FieldValue value={shown} />
           </LockedValue>
+        ) : readOnly ? (
+          <span className="block break-words text-xs text-foreground">
+            <FieldValue value={shown} />
+          </span>
         ) : editing ? (
           <div
             className="flex items-start gap-1"

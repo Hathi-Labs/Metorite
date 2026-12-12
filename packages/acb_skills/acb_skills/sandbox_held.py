@@ -52,7 +52,8 @@ from acb_skills.memory_tools import run_member_address
 
 _log = get_logger("acb_skills.sandbox_held")
 
-__all__ = ["ACT_FAILED_LINE", "POLL_S", "RESULTS_GRACE_S", "WatchReport", "watch_held"]
+__all__ = ["ACT_FAILED_LINE", "LABEL_MAX", "POLL_S", "RESULTS_GRACE_S", "RowResult",
+           "WatchReport", "watch_held"]
 
 #: The watcher asks for the next card this often, in seconds.
 POLL_S = 1.0
@@ -73,9 +74,35 @@ ACT_FAILED_LINE = ("An approval of this tool could not be recorded, so it asks f
                    "approvals in this run.")
 
 
+#: The most characters of a row label that the report keeps. It is the cap of
+#: ``sandbox_batch.CARD_LABEL_MAX``, so a label of the gateway always fits.
+LABEL_MAX = 500
+
+
+@dataclass(frozen=True)
+class RowResult:
+    """One row result that the watcher read (SBX-12b1, D5 and D7): the card,
+    the row, the status and the door code, and the label that the card
+    showed for the row. The label is the method and the route template of
+    the gateway, never a body. *status* is 0 for a result that gave no
+    integer status, which is never a 2xx."""
+
+    card_id: str
+    row_id: str
+    status: int
+    code: str | None = None
+    label: str = ""
+
+    @property
+    def landed(self) -> bool:
+        """True when the row ran and the door answered 2xx."""
+        return 200 <= self.status < 300
+
+
 @dataclass
 class WatchReport:
-    """What one watch did: counts only, for the tool's own answer."""
+    """What one watch did: counts, the card ids, and the result of each row
+    that the watcher read (SBX-12b1). No body and no input value."""
 
     shown: int = 0
     approved: int = 0
@@ -91,6 +118,17 @@ class WatchReport:
     #: The latest deadline of a card that the watcher showed, on the clock of
     #: ``time.monotonic()``, or 0.0. The run step caps its wait on it.
     last_deadline: float = 0.0
+    #: SBX-12b1 (D5): each row result that the watcher read, with its label.
+    rows: list[RowResult] = field(default_factory=list)
+    #: SBX-12b1 (D7): the label of each row of each shown card, as
+    #: ``{card_id: {row_id: label}}``. ``_show`` sets it from the card,
+    #: before the member answers. ``_deliver_results`` joins it with a result.
+    labels: dict[str, dict[str, str]] = field(default_factory=dict)
+
+    @property
+    def landed(self) -> list[RowResult]:
+        """The rows that landed (2xx), in the order of their results (D7)."""
+        return [row for row in self.rows if row.landed]
 
 
 def _gateway_url() -> str:
@@ -175,8 +213,36 @@ async def _deliver_results(run_id: str, member: str, report: WatchReport) -> Non
         # The route spends a result once, so a result that came back is done,
         # also when no stream takes it (a run with no chat).
         report.done.add(card_id)
+        _keep_rows(report, card_id, one.get("rows"))
         if await publish_card_rows(card_id, one.get("rows")):
             report.results += 1
+
+
+def _keep_rows(report: WatchReport, card_id: str, rows: Any) -> None:
+    """Keep the id, the status, the code and the label of each row of one
+    result (SBX-12b1, D5 and D7). The label comes from the card that
+    ``_show`` kept. A row with no id or no integer status keeps status 0,
+    so no check reads it as a write that landed."""
+    labels = report.labels.get(card_id, {})
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict):
+            continue
+        row_id = str(row.get("id") or "")
+        raw = row.get("status")
+        status = raw if isinstance(raw, int) and not isinstance(raw, bool) else 0
+        code = row.get("code")
+        report.rows.append(RowResult(
+            card_id=card_id, row_id=row_id, status=status if row_id else 0,
+            code=code if isinstance(code, str) else None, label=labels.get(row_id, "")))
+
+
+def _keep_labels(report: WatchReport, card_id: str, rows: Any) -> None:
+    """Keep the label of each row of a card that the watcher shows."""
+    kept: dict[str, str] = {}
+    for row in rows if isinstance(rows, list) else []:
+        if isinstance(row, dict) and row.get("id") is not None:
+            kept[str(row["id"])] = str(row.get("label") or "")[:LABEL_MAX]
+    report.labels[card_id] = kept
 
 
 async def _show(card: dict[str, Any], thread_id: str, member: str,
@@ -188,6 +254,7 @@ async def _show(card: dict[str, Any], thread_id: str, member: str,
     card_id = str(card["card_id"])
     report.shown += 1
     report.cards.append(card_id)
+    _keep_labels(report, card_id, card.get("rows"))
     try:
         answer = await request_confirmation(
             str(card.get("title") or ""), str(card.get("detail") or ""),

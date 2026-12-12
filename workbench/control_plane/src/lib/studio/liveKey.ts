@@ -9,6 +9,12 @@
  * component under `lib/shell`. `realDoor.ts` pulls in the Button, so the key
  * rule lives here and `realDoor.ts` re-exports it.
  */
+/**
+ * The cache key of the package read of an app page (`app/studio/package-preview/page.tsx`), before the package id.
+ * A publish drops it, so an open app page reads the new version (`lib/assistantWrites.ts`, `lib/studio/publish.ts`).
+ */
+export const APP_PAGE_KEY_PREFIX = "studio:package-preview:pkg:";
+
 const LIVE_DOOR_KEY = /^studio:[0-9a-fA-F-]{36}:live:/;
 
 export function isLiveDoorKey(key: string): boolean {

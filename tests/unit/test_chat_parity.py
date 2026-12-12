@@ -731,6 +731,11 @@ UPLOAD_ROWS = {
     # STORE-2 (task 5573): the zip of an app folder that the member picks on the device.
     "POST /api/studio/folder/check": "studio",
     "POST /api/studio/packages/tree": "studio",
+    # STU-FILE Q6 (task 5774): the file of a record that the member picks on the device.
+    "POST /api/studio/packages/{}/objects/{}/files": "studio",
+    # TC-4 (task 6038): the file of a group that the phone of the admin exported.
+    "POST /api/team-chats": "team_chats",
+    "POST /api/team-chats/{}/import": "team_chats",
 }
 
 
@@ -857,7 +862,7 @@ def test_an_app_with_no_page_has_no_live_pane() -> None:
     none = {app for app, page in APP_PAGE.items() if page is None}
     assert none == {"notes", "whatsapp", "memory", "agents"}
     for app in none:
-        assert f"/{app}" not in live, app
+        assert f"/{app.replace('_', '-')}" not in live, app
     for app in set(APP_PAGE) - none:
         assert APP_PAGE[app] in live, app
 
@@ -1000,7 +1005,9 @@ def test_four_ceilings_are_above_p0() -> None:
     # save of the Files branch. G16a (task 4787, the wave P-9) pays both rows.
     # CE-19 (task 3774) put the calendar one above its baseline, with the meeting answer.
     # Task 5000 (the wave P-1) pays it.
-    assert up == ["calendar", "studio"]
+    # TC-4 (task 6038) added Team chats, an app that P-0 did not hold. TC-3b (task 6037)
+    # pays its three reads. No task pays the change and the remove of a group.
+    assert up == ["calendar", "studio", "team_chats"]
 
 
 def test_a_raise_with_no_task_in_its_comment_is_found() -> None:

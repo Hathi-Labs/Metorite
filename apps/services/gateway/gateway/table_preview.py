@@ -10,7 +10,11 @@ reader, slot pool and deadline as the chat text.
 """
 from __future__ import annotations
 
-from acb_skills.attachment_text import LEGACY_OFFICE, TEXT_PREVIEW_SUFFIXES, unsupported_sentence
+from acb_skills.attachment_text import (
+    TEXT_PREVIEW_SUFFIXES,
+    ReaderBusy,
+    unsupported_sentence,
+)
 from acb_skills.attachment_tools import parse_bounded, slides_bounded, table_bounded
 from fastapi.responses import JSONResponse
 
@@ -21,7 +25,7 @@ _RETRY = ("Another file is being read now", "Reading this file took too long")
 def _refusal(got: str) -> JSONResponse:
     # A busy reader or a slow parse is not a refusal of the file: the
     # member can try again, so it is a 503 and not a 422 (review round 1).
-    retry = got.startswith(_RETRY)
+    retry = isinstance(got, ReaderBusy) or got.startswith(_RETRY)
     return JSONResponse(status_code=503 if retry else 422, content={"detail": got})
 
 
@@ -34,14 +38,14 @@ async def slides_response(data: bytes, suffix: str) -> JSONResponse:
 
 
 async def text_response(data: bytes, suffix: str) -> JSONResponse:
-    """``{text, stopped}`` for an OpenDocument text file, or the refusal (FV-4).
+    """``{text, stopped}`` for an OpenDocument text file, or an older Office
+    file (task 6040), or the refusal (FV-4).
 
-    An older Office kind (``.doc``, ``.xls``, ``.ppt``) and any other kind get
-    the 422 and the sentence of ``unsupported_sentence``, so the viewer shows
-    a sentence and a Download button, never hex.
+    Any other kind gets the 422 and the sentence of ``unsupported_sentence``, so
+    the viewer shows a sentence and a Download button, never hex.
     """
     kind = (suffix or "").lower()
-    if kind not in TEXT_PREVIEW_SUFFIXES or kind in LEGACY_OFFICE:
+    if kind not in TEXT_PREVIEW_SUFFIXES:
         return JSONResponse(status_code=422, content={"detail": unsupported_sentence(kind)})
     got = await parse_bounded(data, kind, ocr=False)
     if isinstance(got, str):

@@ -7,7 +7,7 @@
 // source scan in `console.test.ts` fences it).
 //
 // This is the operator console's ONLY road to the tenant plane. It serves
-// three acts, and no others:
+// four acts, and no others:
 //
 //   1. `purgeTenantOrg` destroys an organization's tenant data after the
 //      Console (the lifecycle authority) already holds it at `deleted`.
@@ -18,8 +18,12 @@
 //      asked for it on 2026-10-27 (`customer_console.md` CP-8 "Rename an
 //      organization"), so one rename changes the name on both planes.
 //
+//   4. `findTenantForm` and `closeTenantForm` take ONE public form off the
+//      shared forms host (`crm_conversational.md` CRM-M10 "WF-4 build notes",
+//      "The takedown", task 5900). One bad page harms every customer.
+//
 // Everything else the console does stays Console-only (CP-8's "no
-// per-deployment round trip" rule). A fourth gateway call added here is a
+// per-deployment round trip" rule). A fifth gateway act added here is a
 // defect until a spec says otherwise.
 
 import type { ConsoleResult, FetchLike } from "./console";
@@ -164,3 +168,59 @@ export async function renameTenantOrg(
   );
   return { status: res.status, body: await res.text() };
 }
+
+// One call of the gateway's operator door for a form. The two tokens of the
+// acts above. Fails CLOSED when unconfigured, before any request.
+async function formDoor(
+  method: "GET" | "POST",
+  path: string,
+  body: unknown,
+  deps: { env?: TenantDoorEnv; fetchImpl?: FetchLike },
+): Promise<ConsoleResult> {
+  const env = deps.env ?? readTenantDoorEnv();
+  if (!env.url || !env.internalToken || !env.operatorToken) {
+    throw new TenantDoorUnconfigured(
+      "the gateway URL, internal token and operator-door token must all be " +
+        "set server-side before the operator console can close a form",
+    );
+  }
+  const fetchImpl = deps.fetchImpl ?? (globalThis.fetch as unknown as FetchLike);
+  const res = await fetchImpl(`${env.url}/internal/operator${path}`, {
+    method,
+    headers: {
+      Authorization: `Bearer ${env.internalToken}`,
+      "X-Operator-Token": env.operatorToken,
+      ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+    },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  return { status: res.status, body: await res.text() };
+}
+
+const formPath = (slug: string, formId: string) =>
+  `/organizations/${encodeURIComponent(slug)}/forms/${encodeURIComponent(formId)}`;
+
+/** Whose form a public link opens (task 5900). It changes nothing. */
+export const findTenantForm = (
+  link: string,
+  deps: { env?: TenantDoorEnv; fetchImpl?: FetchLike } = {},
+): Promise<ConsoleResult> => formDoor("POST", "/forms/find", { link }, deps);
+
+/** One form as it is now, with `up`: its link opens it (task 5900). */
+export const readTenantForm = (
+  slug: string,
+  formId: string,
+  deps: { env?: TenantDoorEnv; fetchImpl?: FetchLike } = {},
+): Promise<ConsoleResult> => formDoor("GET", formPath(slug, formId), undefined, deps);
+
+/** Take one form off the public host for good (task 5900). `staff` is the
+ *  person, for our own records: the company never reads it. A repeat changes
+ *  nothing, so a retry is safe. */
+export const closeTenantForm = (
+  slug: string,
+  formId: string,
+  reason: string,
+  staff: string,
+  deps: { env?: TenantDoorEnv; fetchImpl?: FetchLike } = {},
+): Promise<ConsoleResult> =>
+  formDoor("POST", `${formPath(slug, formId)}/close`, { reason, staff }, deps);

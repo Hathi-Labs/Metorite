@@ -14,7 +14,7 @@
 import { relativeTime } from "@/lib/taskCard";
 
 import type { Connection } from "./connections";
-import { isBcKind } from "./connectorPairing";
+import { isBcKind, programName } from "./connectorPairing";
 import { callTimeLabel } from "./mcpUse";
 
 /** The wait after which a connector that no program took reads "pair again". */
@@ -36,7 +36,7 @@ export function acceptedStampOf(rows: readonly Connection[] | null, name: string
 }
 
 function machineOf(row: Connection): string {
-  return row.detail?.machine?.trim() || "this machine";
+  return row.detail?.machine?.trim() || "this computer";
 }
 
 function minutesSince(iso: string | null, nowMs: number): number | null {
@@ -61,7 +61,7 @@ export function linkStateLine(row: Connection, nowMs = Date.now()): string | nul
     const since = row.detail?.notice_accepted_at;
     const then = since ? new Date(since).getTime() : Number.NaN;
     if (!Number.isNaN(then) && nowMs - then > PAIR_AGAIN_MS) return "Connect this computer again.";
-    return `Waiting for ${machine}. The customer confirms there.`;
+    return `Waiting for ${machine}. Confirm the connection on that computer.`;
   }
   if (row.status === "error" && row.last_error === "link_source_down") {
     // BC-OP-4a (§3.8.15.6): the source of the kind. The poll sends the BC
@@ -75,8 +75,8 @@ export function linkStateLine(row: Connection, nowMs = Date.now()): string | nul
   }
   if (row.status === "error" && row.last_error === "link_no_poll") {
     const age = minutesSince(row.last_sync_at, nowMs);
-    if (age === null) return `The program on ${machine} has not called lately.`;
-    return `The program on ${machine} has not called for ${age} ${age === 1 ? "minute" : "minutes"}.`;
+    if (age === null) return `The ${programName()} on ${machine} has not called lately.`;
+    return `The ${programName()} on ${machine} has not called for ${age} ${age === 1 ? "minute" : "minutes"}.`;
   }
   if (row.status === "connected") {
     const ago = relativeTime(row.last_sync_at, nowMs);

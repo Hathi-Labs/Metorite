@@ -59,6 +59,7 @@ CHANGES_FULL = {
     "needs.changes.outputs.operator": "true",
     "needs.changes.outputs.database": "true",
     "needs.changes.outputs.caddy": "true",
+    "needs.changes.outputs.wa_group_trial": "true",
     "needs.changes.outputs.e2e_files": "",
     "needs.changes.outputs.e2e_shards": "[1,2,3]",
     "needs.changes.outputs.e2e_total": "3",

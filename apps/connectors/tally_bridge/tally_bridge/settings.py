@@ -62,6 +62,9 @@ class Settings:
     start_tally_at_signin: bool = False
     tally_exe: str = ""
     keep_awake: bool = False
+    # LCJ-2b. True once a person saved the two switches. The page draws both ON
+    # until then, and draws the saved values after. Only the machine route sets it.
+    machine_chosen: bool = False
     # TLY-2, link mode (integrations_console.md §3.8). The address of
     # Metorite, such as https://metorite.example. Empty turns link mode off.
     # It has no default, so the program holds no domain of ours (test 17).
@@ -168,9 +171,7 @@ def _check_bc(s: Settings) -> None:
     if s.bc_mode not in ("", "api", "odata"):
         raise SettingsError("BC_MODE must be api or odata.")
     if s.bc_instance and not _BC_INSTANCE.match(s.bc_instance):
-        raise SettingsError(
-            "BC_INSTANCE must be 1 to 64 letters, digits, - or _, such as BC230."
-        )
+        raise SettingsError("BC_INSTANCE must be 1 to 64 letters, digits, - or _, such as BC230.")
     if s.bc_url:
         _check_bc_url(s.bc_url, s.bc_tls)
 
@@ -288,6 +289,7 @@ _NAMES: dict[str, tuple[str, type]] = {
     "START_TALLY_AT_SIGNIN": ("start_tally_at_signin", bool),
     "TALLY_EXE": ("tally_exe", str),
     "KEEP_AWAKE": ("keep_awake", bool),
+    "MACHINE_CHOSEN": ("machine_chosen", bool),
     "LINK_URL": ("link_url", str),
     "LOG_DIR": ("log_dir", str),
     "BRAND": ("brand", str),

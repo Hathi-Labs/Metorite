@@ -332,7 +332,7 @@ describe("every app the member holds, with nothing pinned", () => {
       .filter((i) => i.group === "go")
       .map((i) => i.href);
 
-  it("an admin who pinned nothing finds all twelve live panes, Admin and AI Studio too", () => {
+  it("an admin who pinned nothing finds all thirteen live panes, Admin and AI Studio too", () => {
     const sections = visibleSections([...LIVE_FEATURES, ...PREVIEW_FEATURES], true, false);
     // The sidebar's own input, with nothing starred and every app known: it
     // holds nothing to draw. The bar still lists the FULL held set below.
@@ -345,6 +345,8 @@ describe("every app the member holds, with nothing pinned", () => {
       "/projects",
       "/crm",
       "/people",
+      // Team chats since 2026-12-11 (TC-L1, task 6161), gated on `chat`.
+      "/team-chats",
       "/chat",
       // Studio since 2026-11-05 (D179), gated on `workflows` until J1-1.
       "/studio",
@@ -361,6 +363,7 @@ describe("every app the member holds, with nothing pinned", () => {
     expect(goHrefs(["tasks", "chat"], false)).toEqual([
       "/calendar",
       "/people/me",
+      "/team-chats",
       "/chat",
       "/settings/appearance",
       "/integrations",

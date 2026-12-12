@@ -24,6 +24,8 @@
  * it is safe, never by a pattern that happens to match.
  */
 
+import { classifyArtifact } from "@/lib/artifactKind";
+
 /** Rendered as an image, inline, on our own origin. SVG is NOT here. */
 export const PREVIEWABLE_IMAGE_MIMES: readonly string[] = [
   "image/png",
@@ -72,4 +74,20 @@ export function readableSize(bytes: number | null | undefined): string | null {
   if (size < 1024) return `${size} B`;
   if (size < 1024 * 1024) return `${Math.max(1, Math.round(size / 1024))} KB`;
   return `${(size / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+/**
+ * FORGE-W5. The kinds that the app's own viewer (`ArtifactViewerModal`) shows
+ * for a task file: a sheet, a deck, a Word file and an OpenDocument text. The
+ * server gives the grid, the slides and the text of the first three through
+ * `?format=` on the serve route (`attachments.serve_attachment`), and the
+ * viewer reads the bytes of a Word file itself. Every other file keeps
+ * `previewKind`.
+ */
+export function appViewerKind(
+  name: string,
+  mime: string | null | undefined,
+): "sheet" | "deck" | "docx" | "office" | null {
+  const kind = classifyArtifact(name, name, mime ?? "");
+  return kind === "sheet" || kind === "deck" || kind === "docx" || kind === "office" ? kind : null;
 }

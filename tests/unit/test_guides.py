@@ -24,6 +24,7 @@ import json
 import re
 from dataclasses import replace
 from pathlib import Path
+from urllib.parse import parse_qsl, urlsplit
 
 import pytest
 from acb_common.app_manifests import guide_manifest
@@ -271,12 +272,19 @@ def test_the_module_lists_the_four_step_kinds():
 # ── LCJ-1d: the Connect Tally guide ─────────────────────────────────────────
 
 
-def test_the_connect_tally_guide_points_at_a_real_anchor_and_opens_connections():
+def test_the_connect_tally_guide_opens_connections_then_the_dialog():
+    """LCJ-1e (task 5838): the second step opens the dialog through the page's
+    ``connect-tally`` job, and no longer points at the Add button."""
     g = {x.id: x for x in load_guides()}["integrations.connect-tally"]
     assert g.admin_only is True and g.app == "integrations" and 3 <= len(g.asks) <= 6
-    assert [s.kind for s in g.steps] == ["open", "point"]
-    assert is_in_app_path(g.steps[0].path) and pane_of(g.steps[0].path) is not None
-    anchor = g.steps[1].anchor
-    assert anchor in {a.full_id for a in load_anchors()}
+    assert [s.kind for s in g.steps] == ["open", "open"]
+    for step in g.steps:
+        assert is_in_app_path(step.path) and pane_of(step.path) is not None
+    assert g.steps[0].path == "/integrations?view=connections"
+    job = dict(parse_qsl(urlsplit(g.steps[1].path).query)).get("do")
+    assert job == "connect-tally"
+    # The page mounts the job with the same id, through the one const.
+    guide_ts = (ROOT / "workbench/control_plane/src/app/integrations/lib/connectGuide.ts").read_text(encoding="utf-8")
+    assert f'export const TALLY_JOB = "{job}";' in guide_ts
     page = (ROOT / "workbench/control_plane/src/app/integrations/page.tsx").read_text(encoding="utf-8")
-    assert f'data-guide="{anchor}"' in page
+    assert "<ShellJob id={TALLY_JOB}" in page

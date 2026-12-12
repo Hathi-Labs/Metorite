@@ -341,10 +341,12 @@ describe("the menu never leaves the top of the window", () => {
 // Review of 2026-10-14, P1: no sidebar mounts for a member with no
 // organization, so the foot cannot carry the account acts there.
 describe("a member with no organization keeps the account acts", () => {
-  it("the org-less card draws OrglessAccounts", () => {
+  it("the org-less screen draws OrglessAccounts", () => {
     const gate = code(read("components/AccessGate.tsx"));
     const arm = gate.slice(gate.indexOf("if (isOrgless(access))"), gate.indexOf("if (canSeePath(access, pathname))"));
-    expect(arm).toMatch(/<OrglessAccounts \/>/);
+    expect(arm).toMatch(/<NoMembership /);
+    // Behind a press, because it names the other accounts of this browser (task 6025).
+    expect(code(read("components/onboarding/NoMembership.tsx"))).toMatch(/\{showHeld && <OrglessAccounts \/>\}/);
   });
 
   it("draws the account and Sign out, and no page that needs an org", () => {

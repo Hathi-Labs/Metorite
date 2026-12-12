@@ -90,6 +90,7 @@ __all__ = [
     "automation_job",
     "automation_scope",
     "budget_mode",
+    "calls_today",
     "current_account",
     "llm_slot",
     "permits_in_use",
@@ -416,6 +417,41 @@ async def _budget_io(
                 return None
     except Exception as exc:  # an id that the key rules refuse: this call only
         _log.warning("email.llm_budget_unavailable", **ids, reason=type(exc).__name__)
+        return None
+
+
+async def calls_today(account_id: str) -> int | None:
+    """The count of model requests of the mailbox for today (UTC), or None.
+
+    WS-17 EM-T14b-2 (§13.6, the backlog throttle). It reads the ONE counter
+    of :func:`_charge`, and adds no second one. It counts nothing.
+
+    None means "unknown": the mode is ``off``, no tenant is bound, the
+    breaker is open, or Redis fails. A caller that reads the backlog only
+    under a share of the budget must read None as "no backlog". Never raises.
+    """
+    if budget_mode() == "off" or not account_id:
+        return None
+    org = current_tenant()
+    if not org or _breaker_open():
+        return None
+    ids = {"account_id": account_id, "mode": budget_mode()}
+    try:
+        with organization_scope(str(org)):
+            k = key(BUDGET_NAMESPACE, account_id, _utc_day())
+            try:
+                client = get_tenant_redis()
+                async with asyncio.timeout(BUDGET_REDIS_TIMEOUT_S):
+                    raw = await client.get(k)
+            except Exception as exc:  # Redis down, or a Redis that hangs
+                _open_breaker(ids, type(exc).__name__)
+                return None
+    except Exception as exc:  # an id that the key rules refuse
+        _log.warning("email.llm_budget_unavailable", **ids, reason=type(exc).__name__)
+        return None
+    try:
+        return max(0, int(raw or 0))
+    except (TypeError, ValueError):
         return None
 
 

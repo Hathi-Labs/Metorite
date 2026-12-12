@@ -11,7 +11,7 @@ import type { ActionResult, Row, StudioDataDoor } from "./dataDoor";
 import type { FieldSpec } from "./fieldCheck";
 import { autonumberText, validateRecord } from "./fieldCheck";
 import { unknownActionMessage } from "./doorVet";
-import { writeBody } from "./outsideKit/writeBody";
+import { BYTES_REASON, holdsBytes, writeBody } from "./outsideKit/writeBody";
 import { SAMPLE_ME } from "./screenMe";
 
 export const SAMPLE_COUNT = 5;
@@ -157,7 +157,8 @@ function one(f: FieldSpec, i: number, count: number, today: Date, objects: Reado
       // A link to its own object points at the previous row, so a screen that walks parents ends at row 1.
       if (f.to && f.to === self) return i > 0 ? { id: `s${i}` } : f.required ? { id: "s2" } : null;
       return f.to && objects.has(f.to) ? { id: `s${(i % SAMPLE_COUNT) + 1}` } : { id: `sample-${f.to || "record"}-${n}` };
-    case "file": return { id: `00000000-0000-4000-8000-00000000000${n % 10}` };
+    // STU-FILE Q8 (task 5776): a sample row holds no file. A fake id would name no file, and a screen would show it.
+    case "file": return null;
     case "url": return `https://example.com/${f.key}/${n}`;
     case "email": return `${NAMES[i % NAMES.length].split(" ")[0].toLowerCase()}@example.in`;
     case "phone": return PHONES[i % PHONES.length];
@@ -250,7 +251,8 @@ export function sampleRowsFor(fields: readonly FieldSpec[], count: number = SAMP
     const row: Row = { id: `s${i + 1}` };
     for (const f of fields) {
       const v = one(f, i, total, today, objects, opts.self);
-      row[f.key] = f.many && f.type !== "multiSelect" ? [v] : v;
+      // A `many` file field holds an empty list: no sample row holds a file (STU-FILE Q8).
+      row[f.key] = f.many && f.type !== "multiSelect" ? (f.type === "file" ? [] : [v]) : v;
     }
     rows.push(row);
   }
@@ -326,7 +328,8 @@ export function gotObject(action: string): string | null {
  * not even in memory. It has no `fileAddress`, no `ask` and no `spend`, so no part of the frame
  * reaches a file, a request or any live data of the package. `sample` tells a relation picker to
  * offer sample names, so no picker reads the live CRM, Projects or People either. A file field
- * holds a plain sample name and not a sample id.
+ * holds no value on the code-first fact (STU-FILE Q8): the door has no `upload`, so `door.pickFile` of
+ * a screen keeps a picked file in memory only. Off the fact it holds a plain sample name, as on main.
  */
 export function makeRefusingDoor(
   scope: string, objects: Readonly<Record<string, readonly FieldSpec[]>>, doorOpts: SampleDoorOptions = {},
@@ -335,13 +338,16 @@ export function makeRefusingDoor(
   const rowsOf = (name: string): Row[] => {
     let r = rows.get(name);
     if (!r) {
-      // A file cell shows its value as text. A plain sample name reads better than a sample id.
-      const files = objects[name].filter((f) => f.type === "file" && !f.many).map((f) => f.key);
-      r = rowsFor(name, objects, doorOpts).map((row, i) => {
-        const out: Row = { ...row };
-        for (const k of files) out[k] = { id: `sample-${k}-${i + 1}.pdf` };
-        return out;
-      });
+      r = rowsFor(name, objects, doorOpts);
+      // Off the code-first fact the rows are main's: a file cell shows a plain sample name, not a sample id.
+      if (!doorOpts.codeFirst) {
+        const files = objects[name].filter((f) => f.type === "file" && !f.many).map((f) => f.key);
+        r = r.map((row, i) => {
+          const out: Row = { ...row };
+          for (const k of files) out[k] = { id: `sample-${k}-${i + 1}.pdf` };
+          return out;
+        });
+      }
       rows.set(name, r);
     }
     return r;
@@ -368,6 +374,42 @@ export function makeRefusingDoor(
 
 const isPlain = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 
+type Store = { rows: Row[]; next: number };
+
+/**
+ * The one write of the in-memory doors: a create, an update or a delete on `store`. A record passes
+ * `validateRecord` first, and a refusal gives the sentence of the validator.
+ */
+function writeOn(
+  store: Store, fields: readonly FieldSpec[], verb: "create" | "update" | "delete", args: Record<string, unknown> | undefined,
+): ActionResult {
+  if (verb === "delete") {
+    const at = store.rows.findIndex((r) => r.id === args?.id);
+    if (at < 0) return { ok: false, message: "That record is gone." };
+    store.rows.splice(at, 1);
+    return { ok: true, message: PREVIEW_KEPT };
+  }
+  const at = verb === "update" ? store.rows.findIndex((r) => r.id === args?.id) : -1;
+  if (verb === "update" && at < 0) return { ok: false, message: "That record is gone." };
+  let data: unknown = args?.data;
+  if (at >= 0 && isPlain(data)) {
+    // A patch joins the stored record before the check, and a null clears the field.
+    const { id: _id, ...rest } = store.rows[at];
+    void _id;
+    const joined: Record<string, unknown> = { ...rest, ...data };
+    for (const k of Object.keys(joined)) if (joined[k] === null) delete joined[k];
+    data = joined;
+  }
+  const checked = validateRecord(fields, data);
+  if (!checked.ok) {
+    const fieldErrors = Object.fromEntries(checked.problems.map((p) => [p.field, p.message]));
+    return { ok: false, message: checked.problems[0]?.message ?? "Fix the marked fields.", data: { fieldErrors } };
+  }
+  if (at >= 0) store.rows[at] = { id: store.rows[at].id, ...checked.value };
+  else store.rows.push({ id: `s${store.next++}`, ...checked.value });
+  return { ok: true, message: PREVIEW_KEPT };
+}
+
 /**
  * A door over the sample rows of each object. `read` lists. `run` creates, updates and deletes
  * in an in-memory preview store that this door instance owns (slice G4b). The store lives in the
@@ -377,7 +419,7 @@ const isPlain = (v: unknown): v is Record<string, unknown> => !!v && typeof v ==
 export function makeDraftDoor(
   scope: string, objects: Readonly<Record<string, readonly FieldSpec[]>>, doorOpts: SampleDoorOptions = {},
 ): StudioDataDoor {
-  const stores = new Map<string, { rows: Row[]; next: number }>();
+  const stores = new Map<string, Store>();
   const storeOf = (name: string) => {
     let s = stores.get(name);
     if (!s) {
@@ -399,34 +441,104 @@ export function makeDraftDoor(
       const w = writtenObject(action);
       const fields = w ? objects[w.name] : undefined;
       if (!w || !fields) return { ok: false, message: SAMPLE_REFUSAL };
+      // STU-FILE Q6, on the code-first fact: a file never rides in a write, as on the real door.
+      if (doorOpts.codeFirst && holdsBytes(given)) return { ok: false, message: BYTES_REASON };
       // STU-CF-R3, on the code-first fact: the same body shape as the real door takes, whatever the screen passed.
       const args = doorOpts.codeFirst ? writeBody(action, given) : given;
-      const store = storeOf(w.name);
-      if (w.verb === "delete") {
-        const at = store.rows.findIndex((r) => r.id === args?.id);
-        if (at < 0) return { ok: false, message: "That record is gone." };
-        store.rows.splice(at, 1);
-        return { ok: true, message: PREVIEW_KEPT };
+      return writeOn(storeOf(w.name), fields, w.verb, args);
+    },
+  };
+}
+
+/** The words of an act that would reach the outside, in the test view of the Studio IDE (task 6001). */
+export const OUTSIDE_REFUSAL = "Not sent. This is the test view.";
+/** The one line over the app of the Studio IDE (task 6001). */
+export const TEST_LINE = "Draft · test data. Try anything, nothing is saved.";
+
+/** The door of the test view: a door with memory, and a way to put the sample rows back. */
+export interface TestDoor extends StudioDataDoor {
+  /** Marks a door whose writes run on memory at once, with no card to approve. A screen write goes to `run`. */
+  test: true;
+  /** Put the sample rows back, for each object. */
+  reset(): void;
+}
+
+/** True for the door of the test view (`makeTestDoor`). The flag is no part of `StudioDataDoor`, so the kit types stay as they are. */
+export function isTestDoor(door: StudioDataDoor): door is TestDoor {
+  return (door as { test?: unknown }).test === true;
+}
+
+/** The id of a file cell that a sample row holds (`mainOne` and `one` write it). */
+const SAMPLE_FILE_ID = /^00000000-0000-4000-8000-00000000000\d$/;
+
+/**
+ * The door of the app pane of the Studio IDE (task 6001, owner change of 2026-12-10). It reads the same sample
+ * rows as `makeRefusingDoor`: a `list`, and a `get` with an id. A create, an update and a delete of an object of the
+ * draft change rows in the memory of this door, and the next read shows them. Anything else that a screen could run
+ * (a send, a connection, a workflow, AI, a file upload) gets `OUTSIDE_REFUSAL`.
+ *
+ * NO NETWORK. The rows live in the closure. The door has no `ask`, no `spend` and no `fileAddress`, it calls no
+ * `fetch`, and it never touches browser storage. `reset` makes the store again, so the sample rows come back.
+ * `DraftScreenChecker` keeps `makeRefusingDoor`, because a check must never depend on what a person typed.
+ */
+export function makeTestDoor(
+  scope: string, objects: Readonly<Record<string, readonly FieldSpec[]>>, doorOpts: SampleDoorOptions = {},
+): TestDoor {
+  const stores = new Map<string, Store>();
+  const storeOf = (name: string) => {
+    let s = stores.get(name);
+    if (!s) {
+      const rows = rowsFor(name, objects, doorOpts);
+      s = { rows, next: rows.length + 1 };
+      stores.set(name, s);
+    }
+    return s;
+  };
+  // A file cell shows a plain sample name. The stored row keeps its valid value, so an update still passes the check.
+  const shown = (name: string, row: Row): Row => {
+    const out: Row = { ...row };
+    for (const f of objects[name]) {
+      const v = out[f.key];
+      if (f.type === "file" && !f.many && isPlain(v) && SAMPLE_FILE_ID.test(String(v.id))) {
+        out[f.key] = { id: `sample-${f.key}-${String(row.id).replace(/^s/, "")}.pdf` };
       }
-      const at = w.verb === "update" ? store.rows.findIndex((r) => r.id === args?.id) : -1;
-      if (w.verb === "update" && at < 0) return { ok: false, message: "That record is gone." };
-      let data: unknown = args?.data;
-      if (at >= 0 && isPlain(data)) {
-        // A patch joins the stored record before the check, and a null clears the field.
-        const { id: _id, ...rest } = store.rows[at];
-        void _id;
-        const joined: Record<string, unknown> = { ...rest, ...data };
-        for (const k of Object.keys(joined)) if (joined[k] === null) delete joined[k];
-        data = joined;
+    }
+    return out;
+  };
+  // A screen that sends back a row that it read holds the plain sample name of a file. That is no new file: drop it.
+  const unshown = (name: string, args: Record<string, unknown> | undefined): Record<string, unknown> | undefined => {
+    if (!args || !isPlain(args.data)) return args;
+    const data = { ...args.data };
+    for (const f of objects[name]) {
+      const v = data[f.key];
+      if (f.type === "file" && isPlain(v) && /^sample-.+\.pdf$/.test(String(v.id))) Reflect.deleteProperty(data, f.key);
+    }
+    return { ...args, data };
+  };
+  return {
+    scope: `sample-test:${scope}`,
+    sample: true,
+    test: true,
+    ...codeFirstParts(objects, doorOpts),
+    async read(source) {
+      const listed = listedObject(source.action);
+      if (listed && objects[listed]) return storeOf(listed).rows.map((r) => shown(listed, r));
+      const got = gotObject(source.action);
+      if (got && objects[got]) {
+        const id = source.args?.id;
+        return storeOf(got).rows.filter((r) => r.id === id).map((r) => shown(got, r));
       }
-      const checked = validateRecord(fields, data);
-      if (!checked.ok) {
-        const fieldErrors = Object.fromEntries(checked.problems.map((p) => [p.field, p.message]));
-        return { ok: false, message: checked.problems[0]?.message ?? "Fix the marked fields.", data: { fieldErrors } };
-      }
-      if (at >= 0) store.rows[at] = { id: store.rows[at].id, ...checked.value };
-      else store.rows.push({ id: `s${store.next++}`, ...checked.value });
-      return { ok: true, message: PREVIEW_KEPT };
+      return [];
+    },
+    async run(action, given): Promise<ActionResult> {
+      const w = writtenObject(action);
+      const fields = w ? objects[w.name] : undefined;
+      if (!w || !fields) return { ok: false, message: OUTSIDE_REFUSAL };
+      const args = unshown(w.name, doorOpts.codeFirst ? writeBody(action, given) : given);
+      return writeOn(storeOf(w.name), fields, w.verb, args);
+    },
+    reset() {
+      stores.clear();
     },
   };
 }

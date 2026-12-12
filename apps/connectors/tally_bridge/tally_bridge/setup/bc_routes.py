@@ -64,7 +64,7 @@ _HOST = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$")
 BC_OFF = "Business Central is off in this release."
 NO_STORE = "This program cannot store the Business Central key. Use the product store."
 NOT_SAVED = "Save the server and the sign-in first."
-UNLINK_FIRST = "Disconnect this computer first. One pairing serves one kind."
+UNLINK_FIRST = "Disconnect this computer first. One connection serves one kind."
 CHANGED = "The server changed while the test ran. Press Test connection again."
 
 

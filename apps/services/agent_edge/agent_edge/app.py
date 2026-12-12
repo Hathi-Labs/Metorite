@@ -21,6 +21,15 @@ Routes, all under the issuer ``https://mcp.metorite.com``:
 * ``GET /connectors/download/manifest``, ``/manifest.sig`` and ``/installer`` — the
   download door of the program (WS-LNK LNK-5), :mod:`agent_edge.connector_download`.
   Public, GET only, and each answers 404 while ``LINK_DOWNLOAD_ON`` is off.
+* ``POST /files/upload`` — the file of an ``attach_task_file`` link (FORGE-W6),
+  :mod:`agent_edge.file_upload`. The link is the bearer, and the route answers
+  404 while ``MCP_FILE_UPLOAD_ORGS`` is empty.
+* ``POST /foreman/sync`` — the call of a Foreman (FORGE-4b),
+  :mod:`agent_edge.foreman_door`. A ``box:runner`` token is the bearer. It
+  answers 404 for an organization off ``AGENT_BOX_HEALTH_ORGS``.
+* ``GET /foreman/map`` — the read of the Foreman screen (FORGE-W12a),
+  :mod:`agent_edge.foreman_map_door`. A ``box:runner`` token is the bearer.
+  It answers 404 while a flag of the map or of the machines is off.
 
 ⚠️ **The flag.** While ``agent_access_enabled`` is false, EVERY request
 answers 404 and does nothing else: every path, every method, ``OPTIONS`` and
@@ -52,6 +61,9 @@ from agent_edge import (
     connector_download,
     connector_link,
     connector_pairing,
+    file_upload,
+    foreman_door,
+    foreman_map_door,
     mcp,
     metadata,
     token_endpoint,
@@ -164,6 +176,15 @@ def create_app() -> FastAPI:
     app.add_api_route(connector_download.MANIFEST_PATH, connector_download.manifest, methods=["GET"])
     app.add_api_route(connector_download.SIGNATURE_PATH, connector_download.signature, methods=["GET"])
     app.add_api_route(connector_download.INSTALLER_PATH, connector_download.installer, methods=["GET"])
+    # FORGE-W6: the file of an attach_task_file link. The bearer is the link.
+    # Fences: tests/unit/test_mcp_edge_file_upload.py and its R8 half.
+    app.add_api_route(file_upload.PATH, file_upload.upload, methods=["POST"])
+    # FORGE-4b: the call of a Foreman (metorite_forge.md §14.2). Fences:
+    # tests/unit/test_foreman_door.py and its R8 half.
+    app.add_api_route(foreman_door.PATH, foreman_door.sync, methods=["POST"])
+    # FORGE-W12a: the read of the Foreman screen, the map and the machines.
+    # Fences: tests/unit/test_foreman_map_door.py and its R8 half.
+    app.add_api_route(foreman_map_door.PATH, foreman_map_door.read, methods=["GET"])
     return app
 
 

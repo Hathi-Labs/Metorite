@@ -1,0 +1,230 @@
+# Metorite Foreman
+
+<!-- ste-tier: strict -->
+
+The Foreman is a small program for one PC. It lets a coding session start other coding agents.
+The agents can be of any kind. You can then list them, read them, message them, wait for them and stop them.
+
+FORGE-1 (task 5930, epic 5929) built the local jobs. FORGE-W2 (task 5945) built `foreman connect` and `foreman watch`, which start a job when you press **Ask an agent** in Metorite.
+
+## What you need
+
+- Node 20 or newer.
+- Git, for `foreman watch` in a git project.
+- No dependency. Install Foreman in its own place, so that no agent can change it. Run these two commands in this folder:
+
+```
+npm pack
+npm install -g metorite-foreman-0.1.0.tgz
+```
+
+- State is in `~/.metorite/foreman`. Set `FOREMAN_HOME` to use another folder. Each file has mode 0600.
+
+## Commands
+
+Each command accepts `--json`.
+
+| Command | What it does |
+|---|---|
+| `foreman agents` | Shows each known agent: found or not, path, version, signed in, and what it can do. |
+| `foreman allow <folder>` | Allows agents to edit files in the folder and its sub-folders. |
+| `foreman allow <folder> --commands` | Lets them run commands there too. Only a person can do this. |
+| `foreman allow --list` | Lists the allowed folders. |
+| `foreman disallow <folder>` | Removes a folder from the list. |
+| `foreman start --agent <id> --folder <path> [--name n] [--model m] [--task n] --job "text"` | Starts a job and returns its id at once. The job text can come on stdin. |
+| `foreman jobs [--all]` | Lists the running jobs, or all jobs. |
+| `foreman read <id> [--tail N]` | Shows the last lines of the output and the result. |
+| `foreman wait <id...> [--timeout s]` | Waits until each job ends. Exit code 0: all done. 1: one failed. 2: timeout. |
+| `foreman tell <id> <text>` | Sends a follow-up turn into the same conversation. |
+| `foreman stop <id>` or `--all` | Ends the job and all of its processes. |
+| `foreman connect` | Signs this machine in to Metorite. It asks for the token at a hidden prompt. |
+| `foreman disconnect` | Deletes the saved token. |
+| `foreman watch [--once] [--agent <id>] [--folder <path>]` | Starts an agent here when you press **Ask an agent** and pick this machine. |
+| `foreman watch --status`, `--off` or `--on` | Shows the watcher, or stops or allows new agents here. |
+| `foreman config [key value]` | Shows or sets `maxRunning` (4), `maxLogBytes`, `maxLineBytes` and `agentsFolder` (beside the project). |
+
+`signed in` is `unknown` unless the vendor documents a status command. Foreman reads only the yes or no of that command.
+
+## Ask an agent starts an agent on this machine
+
+### Set it up one time
+
+1. In Metorite, open **Integrations**, then **AI agents**, and select **Connect a box**.
+2. Make a token for Foreman alone, with its own short name, such as `My PC`. Keep the two choices for tasks on.
+3. On this machine, run `foreman connect`. Use PowerShell or Windows Terminal on Windows.
+4. Paste the token at the prompt, and press Enter. Nothing shows while you paste.
+5. Run `foreman allow <folder>` for the folder where the agents may work. Add `--commands` if they may run commands.
+
+### Use it
+
+1. Run `foreman watch`, and keep that window open.
+2. In Metorite, open a task and press **Ask an agent**. Pick this machine, type what you want, and send it.
+3. An agent starts here in less than a minute. Run `foreman jobs` to see it.
+
+Foreman does not start the watcher by itself when you sign in to the computer. The screen (below) starts at sign-in, and it shows the state of the watcher.
+
+### Where an agent works
+
+In a git project, each task gets its own copy of the project, with its own branch `agent/<8 characters>`. The copy is in `<project>-agents`, beside the project. Your own files stay as they are. An answer goes on in the copy of the earlier session.
+
+- Foreman never deletes a copy. `foreman watch --status` says how many there are. To remove one, run `git worktree remove <copy>`.
+- A copy starts at the main branch of `origin`. Foreman runs no hook of the project when it makes one. A copy of a big project can take minutes.
+- For short paths on Windows, run `foreman config agentsFolder <folder>`.
+- A folder that is no git project holds one job at a time.
+
+### What an agent may do
+
+| | `foreman allow <folder>` | with `--commands` |
+|---|---|---|
+| Edit files | Yes | Yes |
+| Run commands, delete files, commit, push | No, the agent gets no shell | Claude Code checks each command (its auto mode) |
+
+- The rules of the project (`.claude/settings.json`) also apply. They cannot give a shell to a job with no `--commands`.
+- With `--commands`, Claude Code lets an agent push to any branch of the project. So protect the main branch on the server.
+- When Claude Code has no auto mode on this machine, the job ends and says so. It never goes on in a wider mode.
+- The choice applies to Claude Code. Another agent keeps its own rules.
+
+### What you agree to
+
+- The hooks and the settings of the project run on this PC, as they do when you open the project yourself.
+- An agent with `--commands` acts as you. It has your git and SSH sign-ins.
+- A setting that it writes to `.git/config` stays there after the job.
+
+### When no agent could take a task
+
+Foreman tries a press three times. Then `foreman watch --status` names the task and the reason. Run `foreman watch --on` to try again.
+
+### What starts a job
+
+The watcher asks Metorite every 20 seconds which runs wait. It starts a job only when all of these are true:
+
+- A person pressed **Ask an agent**, and no agent wrote on the run yet. Or a person answered the question of an agent, 2 minutes ago or more.
+- The run is yours, and you pressed the button.
+- The run names this machine. Metorite gives the name, from the token. A run that names no machine starts nothing.
+- Foreman has room, at least 5000 MB of memory is free (or a quarter of the machine, if that is less), and the folder is allowed. A Mac has no rule on memory.
+- No other session of the same task runs here.
+
+A press goes before an answer. A run with a live job on this machine starts no second one.
+
+One press starts one session, and so does one answer. One file for each start, in `watch/attempts`, holds that rule over two watchers, a crash and a restart. The watcher only reads Metorite. The agent does the writing.
+
+When Metorite does not answer, the watcher says so one time and tries again more slowly. `watch/watch.log` holds its lines, with no token and no text of a run.
+
+### How the token is kept
+
+- **Windows:** Foreman encrypts it with the data protection of your Windows user (DPAPI). A copy of the file does not open for another user or on another computer.
+- **Linux and macOS:** the file has mode 0600. Foreman refuses a link, another owner or a looser mode.
+- The file is `connection.json` in the Foreman home. Each program that runs as you can still read the token.
+- A job gets an MCP file that names a command, and that command prints the header for Metorite. So the token is in no argument, no environment value, no job file and no log.
+
+### Which agents can do this
+
+Only Claude Code, today. Foreman starts it with `--mcp-config` and `--strict-mcp-config`, so it uses this machine's sign-in and no other. `foreman watch` refuses each other agent with one sentence.
+
+Codex documents a header command (`http_headers_helper`), and nobody tried it here yet. The pages of Gemini CLI, Copilot CLI and OpenCode name only fixed headers or environment values.
+
+## How a job runs
+
+One detached supervisor process owns each job. The job outlives the caller, also when the caller's terminal closes.
+The supervisor starts the agent with an argument list and never with a shell. It writes three things in `jobs/<id>/`:
+
+- `job.json`: the state.
+- `out.log`: the readable text of the agent. It stops at `maxLogBytes`.
+- `result.json`: the short result, with the final text, the session id, an error, a limit and a question.
+
+`foreman stop` writes a stop request file for the current turn of the job, in every state that has no final status. The supervisor of that turn sees it and ends its own child tree, with `taskkill /T /F` on Windows and the process group on Linux. A supervisor that wakes late still finds its request.
+
+Foreman never signals a pid that it reads from a job record.
+The supervisor refreshes a `heartbeat.<turn>` file. A reader works out the state in memory and never writes it. The states are:
+
+- `running`: the heartbeat is fresh.
+- `not answering`: the heartbeat is stale, for example after a PC sleep. The job holds its slot. A fresh heartbeat brings it back to `running`.
+- `lost`: the heartbeat has been stale for more than 10 minutes. The job holds no slot. `foreman tell` writes the stop request of the old turn, then starts a new turn.
+
+`foreman stop <id> --force` is for a job that does not answer. It writes the stop request, waits, and then marks the job `gone` in a file of that turn. The slot is free at once. Foreman signals no pid. A fresh heartbeat refuses `--force`. A supervisor that wakes later finds its stop request and ends, and it changes nothing of a newer turn.
+
+A heartbeat that is ahead of the clock reads as stale. A job whose `job.json` cannot be read still holds its slot, and `stop` works from the turn files in the folder.
+
+Only the supervisor of a job writes a final status (`done`, `failed` or `stopped`). A supervisor of an old turn writes nothing after a new turn began.
+
+## The rules that Foreman enforces
+
+1. No shell. The job text goes by stdin or as one argument. A Windows `.cmd` shim is resolved to the real `.exe` or `.js`.
+2. No flag that skips permissions, such as `--yolo` or `--dangerously-*`. A custom entry that has one is refused unless it sets `"allowUnsafe": true`. The scanner is a help and not a wall. You own `agents.json`, so you can write a flag that the scanner does not know.
+3. A job starts only inside an allowed folder. Foreman follows links first, so `..` and a symlink cannot escape. It refuses a folder that holds the Foreman home, such as your whole home folder, and a folder inside it. The folder of the program has the same rule.
+4. At most 4 jobs run at once. Change it with `foreman config maxRunning <n>`.
+5. Foreman never opens a login file and never prints an environment value. It removes `CLAUDECODE` and `CLAUDE_CODE_ENTRYPOINT` from the child.
+6. Only `src/metorite.mjs` uses the network, and `git fetch` before a copy of a project. It calls one address, follows no redirect and calls three read tools only.
+7. Each error is one sentence that says what to do.
+
+The fences are in `test/`. Run them with `node --test test/*.test.mjs`.
+
+## The agents
+
+`src/adapters.mjs` holds one table entry for each agent. An entry holds the programs to look for, the start and resume arguments, and the reader of the output lines.
+Each entry names its source page and its proof for start, resume and read. `foreman agents` shows the proof.
+
+| Proof | Meaning |
+|---|---|
+| live | We ran it on this PC. |
+| docs | The vendor page states it. We did not run it. |
+| help | The installed `--help` lists it. We did not run it. |
+| untested | We could not confirm it. Treat it as a guess. |
+
+Add your own agent in `~/.metorite/foreman/agents.json`:
+
+```json
+{ "agents": { "mycli": { "program": "mycli", "args": ["--run", "{job}", { "if": "model", "args": ["--model", "{model}"] }] } } }
+```
+
+A placeholder (`{job}`, `{folder}`, `{model}`, `{session}`) must be a whole argument. Foreman always starts the `{job}` argument with the line `Task:`, so a CLI never reads the job text as an option. A session id must match `[A-Za-z0-9][A-Za-z0-9._:-]*`. Set `"stdin": true` to send the job text on stdin.
+Add `"resume": [...]` to let `foreman tell` continue a conversation. A custom agent output is read as plain text lines.
+
+## Agent Client Protocol (ACP)
+
+Several of these CLIs can run as an ACP server (`copilot --acp`, and others). One ACP adapter could then cover many CLIs.
+ACP keeps one process alive for each conversation and asks the client to answer permission requests.
+That is more than this slice needs, so the table uses each CLI's own headless mode. A later slice can add ACP.
+
+## The screen (FORGE-W9)
+
+On a PC with a display, `foreman` opens one page in your default browser. On a server, `foreman` prints the help, and `foreman watch` is the program. `foreman --help` and `foreman -h` print the help on any machine.
+
+The window opens on **Machines**. It has three tabs: **Machines**, **Accounts** and **This PC**. Accounts is the private add-on tab, and it shows only when an add-on gives it. **This PC** holds the link to Metorite, the allowed folders, the start at sign-in and the jobs of this PC. A link at the top right, "Open the map in Metorite", opens the map in Metorite.
+
+| Command | What it does |
+|---|---|
+| `foreman open` | Starts the screen server if it does not run. Then it shows the page in your default browser. |
+| `foreman open --app` | Shows the page in an app window (Edge or Chrome with no address bar) when one is on this PC. The desktop entry uses it. |
+| `foreman screen` | Runs the server with no window. `foreman screen --stop` ends it. |
+| `foreman app install` | Sets up the Start menu or desktop entry, and the start at sign-in. No console window shows. |
+| `foreman app uninstall` | Removes both. |
+| `foreman addon add <folder>`, `remove <id>`, `list` | Loads a tab and its routes into the screen. |
+| `foreman update --from <folder or .tgz>` | Installs a new Foreman over this one. Later runs need no argument. |
+
+### The Machines view (FORGE-W12)
+
+- **The top line** says where the orchestrator is ("metorite-78 on This PC leads 2 sessions"). It also says how many sessions ask you ("1 asks you"). The **Answer** button opens that task in Metorite.
+- **One group for each machine** shows its name and kind (`your PC`, `cloud server`, `home server`). It shows the Claude account, the use of the week, the free memory and the room for more jobs. **This PC** is the machine of this Foreman, and it is first.
+- **One row for each session** shows its name, its role and `#number`. The task title is a link to the task in Metorite. The state is in words: Working, Waits on CI, Asks you, Done or Stopped at the limit. The row also says "Leads N sessions, on A and B" and "Led by X on Y". The view draws no line and no graph.
+- Sessions group by the machine name, so one shared server is one group. Two machines with the same name read as one group, because the map holds no machine id.
+- A session of this PC with no task shows as one quiet line. The line comes from the jobs of Foreman itself.
+- **The data** is ONE read: `GET /foreman/map` on the host of the sync, with the token of this machine. Foreman reads it at most once in 15 seconds. The page shows the last good answer with "Updated N min ago". After 2 minutes the list reads as old.
+- Metorite can answer 404 (the read is not on for your organization yet). Foreman can be not connected, or the call can fail. In each case the tab shows one calm line, and the rest of the screen works.
+- Metorite decides which sessions a member sees. Foreman shows what it gets and nothing more.
+- **No full address** shows on the screen. An address shows as its first letter, "...", and its domain (`a...@example.com`).
+- Dates are short: "12 min", "2 min ago", "resets 18 Dec".
+
+### The first start (task 6153)
+
+- The bare address `http://127.0.0.1:47821/` opened with no cookie shows a small page. The page says how to open Foreman. The status stays 403, and the cookie guard is as before.
+- The first `foreman open` (or plain `foreman`) on a PC with no desktop entry asks once in the terminal. The question is "Add Metorite Foreman to the Start menu and the desktop? (y/N)". A yes sets up the entry only.
+- "Start Foreman when you sign in? (y/N)" is a separate question with its own yes. A no is kept in the Foreman home folder (`app-offer.json`), so Foreman asks once.
+- With `--json`, with no terminal, and on a server, Foreman never asks. `foreman app install` still sets up both.
+
+### Other facts of the screen
+
+- The page is at `http://127.0.0.1:47821`. Set `FOREMAN_SCREEN_PORT` to use another port. Only this machine reaches it, and a web page of another site cannot call it.
+- The account comes from the status command of the coding program. Foreman opens no login file and reads no token. The screen shows the account name and whether a job hit a limit. It does not show the use in percent. A private add-on may add it.
+- Set `FOREMAN_SCREEN=0` to keep a machine headless, and `FOREMAN_SCREEN=1` to force the screen.
+- To look at the view with fixture data and no network, run `node test/fixtures/serve-machines.mjs [port] [--empty|--404]` from a checkout. It uses a sandbox home.

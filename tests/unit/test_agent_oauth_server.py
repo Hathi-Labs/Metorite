@@ -416,6 +416,7 @@ class TestTheFlag:
          ("GET", "/.well-known/oauth-protected-resource/mcp"),
          ("POST", "/oauth/token"),
          ("POST", "/oauth/revoke"),
+         ("POST", "/foreman/sync"),
          # Fix round 1: a wrong method, OPTIONS and HEAD must not leak a 405
          # with an Allow header, and an unknown path is 404 too.
          ("GET", "/oauth/token"),
@@ -1372,19 +1373,24 @@ class TestTheStructuralFences:
         (``gateway_client.new_batch_key``). MCP-G28b leaves no tool that
         mints it. No request and no tool input sets it. EA-3c-5 adds ``handles``, a bool
         that ``mcp.py`` sets from the revision and two flags, still no
-        request."""
+        request. Task 2474 adds ``tools_changed``, a bool that ``mcp.py``
+        sets from the fingerprint of a verified ``Mcp-Session-Id`` and a
+        flag, still no request."""
         import dataclasses
         import inspect
 
         from agent_edge import tools
 
         fields = {f.name: f.type for f in dataclasses.fields(tools.Context)}
-        assert list(fields) == ["caller", "key", "session", "batch", "handles"]
+        assert list(fields) == ["caller", "key", "session", "batch", "handles",
+                                "tools_changed"]
         assert fields["session"] in ("str | None", str | None)
         assert fields["batch"] in ("str | None", str | None)
         assert fields["handles"] in ("bool", bool)
         assert tools.Context.__dataclass_fields__["batch"].default is None
         assert tools.Context.__dataclass_fields__["handles"].default is False
+        assert fields["tools_changed"] in ("bool", bool)
+        assert tools.Context.__dataclass_fields__["tools_changed"].default is False
         assert list(inspect.signature(tools.call).parameters) == [
             "tool", "ctx", "arguments"]
         assert list(inspect.signature(tools.Tool).parameters).count("request") == 0

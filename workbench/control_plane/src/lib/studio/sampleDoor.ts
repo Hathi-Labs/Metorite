@@ -13,7 +13,7 @@
  * The Gallery (STU-D19a) draws on sample assets. Its door gives the address of
  * a picture that ships in this repo (`fileAddress`). No real door has one.
  */
-import { writeBody } from "./outsideKit/writeBody";
+import { BYTES_REASON, holdsBytes, writeBody } from "./outsideKit/writeBody";
 import type { FieldSpec } from "./fieldCheck";
 import { validateRecord } from "./fieldCheck";
 import type { ActionResult, Row, StudioDataDoor } from "./dataDoor";
@@ -113,11 +113,19 @@ export const SAMPLE_ASSET_FIELDS: FieldSpec[] = [
 /** Every ninth sample asset has no photo, so its card shows the placeholder. */
 export const NO_PHOTO_EVERY = 9;
 
+/**
+ * The id of the sample photo of asset `n`. Its last digit picks a picture of `SAMPLE_PICTURES`. STU-FILE Q8:
+ * the sample rows hold no file, so the Gallery sets its own ids here, and only this door has an address.
+ */
+export function sampleAssetPhotoId(n: number): string {
+  return `00000000-0000-4000-8000-00000000000${n % 10}`;
+}
+
 /** `count` sample assets, with the ids `s1`, `s2` and on. */
 export function sampleAssetRows(count: number): Row[] {
   return sampleRowsFor(SAMPLE_ASSET_FIELDS, count).map((full, i) => {
     // Each asset keeps its own number, so a gallery of 200 cards never repeats a name.
-    const row: Row = { ...full, name: `Asset ${i + 1}` };
+    const row: Row = { ...full, name: `Asset ${i + 1}`, photo: { id: sampleAssetPhotoId(i + 1) } };
     if ((i + 1) % NO_PHOTO_EVERY !== 0) return row;
     const { photo: _photo, ...rest } = row;
     void _photo;
@@ -189,6 +197,8 @@ export function makeSampleDoor(
     },
     async run(action, given): Promise<ActionResult> {
       await wait();
+      // STU-FILE Q6, on the code-first fact: a file never rides in a write, as on the real door.
+      if (codeFirst && holdsBytes(given)) return { ok: false, message: BYTES_REASON };
       // STU-CF-R3, dark by STU-LAND: the body shape of the real door, whatever the screen passed.
       const args = codeFirst ? writeBody(action, given) : given;
       // A patch: an update that carries an id and lacks a required field. A

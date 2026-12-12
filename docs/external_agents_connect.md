@@ -233,6 +233,17 @@ Eight tools work with these runs:
 | `list_agent_runs` | It lists all your runs, from each agent, for the full history |
 | `finish_agent_run` | It ends a run |
 
+## After a Metorite release
+
+Metorite releases at 05:30, 13:30 and 21:30 UTC. A release can add a tool. Your client keeps the tool list that it read when it connected. So a session that was open across a release does not see the new tool.
+
+To see the new tools, reconnect:
+
+- In Claude Code, run `/mcp`, choose the Metorite server, then **Reconnect**. Or start a new session.
+- In another client, turn the connection off and on, or start a new chat.
+
+When the operator turns the hint on, `my_work` and `whoami` tell the agent: "The Metorite tool list changed after this session connected." Then reconnect.
+
 ## What the agent cannot do
 
 - It cannot cancel a task, and it cannot make a task in a done or cancelled status. A move to done does not close the subtasks.

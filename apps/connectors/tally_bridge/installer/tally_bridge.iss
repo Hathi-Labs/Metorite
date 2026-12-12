@@ -10,12 +10,22 @@
 #ifndef SetupBase
   #define SetupBase "MetoriteConnectorSetup"
 #endif
+; CONN-9b: the shown name ("<brand> Connector") of the folder and the Apps
+; list. build.ps1 passes /DProductName=<Brand>. The service name, the AppId
+; and the data folders keep their old spelling, so an upgrade finds them.
+#ifndef ProductName
+  #define ProductName "Metorite"
+#endif
+#define ConnectorName ProductName + " Connector"
+#define OldDirName "Tally Bridge"
 
 [Setup]
 AppId={{6C1E2A1D-5B0F-4E9A-9C3B-2F7D8A4E1B60}
-AppName=Tally Bridge
+AppName={#ConnectorName}
 AppVersion={#AppVersion}
-DefaultDirName={autopf}\Tally Bridge
+DefaultDirName={autopf}\{#ConnectorName}
+; An upgrade moves to the new folder. CurStepChanged removes the old one.
+UsePreviousAppDir=no
 DisableProgramGroupPage=yes
 PrivilegesRequired=admin
 ArchitecturesAllowed=x64compatible
@@ -23,7 +33,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
 OutputDir=..\dist
 OutputBaseFilename={#SetupBase}-{#AppVersion}
-UninstallDisplayName=Tally Bridge
+UninstallDisplayName={#ConnectorName}
 Compression=lzma2
 SolidCompression=yes
 
@@ -204,6 +214,32 @@ begin
   // folder while it is deleted and made again.
   if Result = '' then
     Result := ProtectStatusDir;
+end;
+
+// CONN-9b: an upgrade over a build that installed to "Tally Bridge" leaves that
+// folder behind. Inno ignores a failed [Run] step, so the setup removes the old
+// folder only when the service runs a file of the new folder. Otherwise it
+// keeps the folder, and a later setup removes it.
+function ServiceUsesNewDir(Old: String): Boolean;
+var
+  Image: String;
+begin
+  Result := RegQueryStringValue(HKLM, ServiceKey, 'ImagePath', Image)
+    and (Pos(Lowercase(ExpandConstant('{app}') + '\'), Lowercase(Image)) > 0)
+    and (Pos(Lowercase(Old + '\'), Lowercase(Image)) = 0);
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  Old: String;
+begin
+  if CurStep = ssDone then
+  begin
+    Old := ExpandConstant('{autopf}\{#OldDirName}');
+    if DirExists(Old) and (CompareText(Old, ExpandConstant('{app}')) <> 0)
+      and ServiceUsesNewDir(Old) then
+      DelTree(Old, True, True, True);
+  end;
 end;
 
 // The address that the elevated setup-link step wrote. Inno deletes {tmp},

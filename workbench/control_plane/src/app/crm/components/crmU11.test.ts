@@ -394,7 +394,7 @@ describe("no type group sits in orderLanes (A5)", () => {
   it("is the one order of the Deals board, with the places of the pipeline on screen", () => {
     const page = read("../page.tsx");
     expect(page).toContain("orderLanes(store.lanes, ctx.mode, places)");
-    expect(page).toContain("placesOf(pipelines, pipelineId)");
+    expect(page).toContain("placesOf(pipelines, pipelineId, ownPlaces)");
   });
 });
 

@@ -56,6 +56,13 @@ export const CRM_SETTINGS_VIEW: CrmRailView = {
  */
 export const CRM_FORMS_VIEW: CrmRailView = { id: "forms", label: "Forms", icon: "ClipboardList" };
 
+/**
+ * The Products row (CRX 10f-1, task 6199). It is NOT in `CRM_VIEWS`, because it
+ * shows only while `prices` of `GET /crm/mode` is true (`usePricesFlag`). The
+ * rail draws it after Forms.
+ */
+export const CRM_PRODUCTS_VIEW: CrmRailView = { id: "products", label: "Products", icon: "PackageOpen" };
+
 /** Every row the rail draws, settings last. */
 export const CRM_RAIL: readonly CrmRailView[] = [...CRM_VIEWS, CRM_SETTINGS_VIEW];
 
@@ -105,7 +112,7 @@ export function sourceSingular(
 
 /** The label of a view, for the phone bar's title and the list heading. */
 export function viewLabel(tab: CrmView["tab"], labels?: SourceLabels | null): string {
-  return sourcePlural(tab, labels) ?? [...CRM_RAIL, CRM_FORMS_VIEW].find((v) => v.id === tab)?.label ?? "Deals";
+  return sourcePlural(tab, labels) ?? [...CRM_RAIL, CRM_FORMS_VIEW, CRM_PRODUCTS_VIEW].find((v) => v.id === tab)?.label ?? "Deals";
 }
 
 /** The views of the rail, with the source's labels in place of the CRM's. */

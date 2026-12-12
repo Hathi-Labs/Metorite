@@ -137,18 +137,14 @@ test.describe("a second question starts empty", () => {
 
     const first = page.locator('[data-elicitation-card="open"]');
     await expect(first).toContainText(`Which tasks, ${"a".repeat(32)}?`, { timeout: 15_000 });
+    // ASK-2 (task 5888): one question with one choice sends on the tap.
     await first.getByRole("button", { name: "#22" }).click();
-    await first.getByRole("button", { name: "Submit", exact: true }).click();
     await expect.poll(async () => (await respond(page)).length).toBe(1);
 
     const second = page.locator('[data-elicitation-card="open"]');
     await expect(second).toContainText(`Which tasks, ${"b".repeat(32)}?`);
-    const submit = second.getByRole("button", { name: "Submit", exact: true });
-    await expect(submit).toBeDisabled();
     await expect(second.locator('[aria-pressed="true"]')).toHaveCount(0);
     await second.getByRole("button", { name: "#25" }).click();
-    await expect(submit).toBeEnabled();
-    await submit.click();
 
     await expect.poll(async () => (await respond(page)).length).toBe(2);
     const bodies = await respond(page);
@@ -171,11 +167,11 @@ test.describe("a second question starts empty", () => {
 
     const second = page.locator('[data-elicitation-card="open"]');
     await expect(second).toContainText(`Which place, ${"d".repeat(32)}?`);
-    await expect(second.getByRole("textbox", { name: "Your own answer" })).toHaveValue("");
-    const submit = second.getByRole("button", { name: "Submit", exact: true });
-    await expect(submit).toBeDisabled();
+    // ASK-2 (task 5888): the new card starts empty. One question with one
+    // choice sends on the tap, with no Submit.
+    await expect(second.getByRole("textbox", { name: "Your own answer" })).toHaveCount(0);
+    await expect(second.getByRole("button", { name: "Submit", exact: true })).toHaveCount(0);
     await second.getByRole("button", { name: "production" }).click();
-    await submit.click();
 
     await expect.poll(async () => (await respond(page)).length).toBe(2);
     const bodies = await respond(page);
@@ -199,7 +195,7 @@ test.describe("a typed message answers the one waiting question", () => {
     const box = page.getByRole("textbox", { name: /^Message / });
     await box.fill("Veena is the name");
     await expect(page.locator("[data-steer-caption]")).toHaveText("Answers the question above");
-    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await page.getByRole("button", { name: "Answer", exact: true }).click(); // ASK-2: Send reads Answer while a card waits
 
     await expect.poll(async () => (await respond(page)).length).toBe(1);
     expect((await respond(page))[0]).toMatchObject({
@@ -217,19 +213,23 @@ test.describe("a typed message answers the one waiting question", () => {
     await expect(page.locator('[data-elicitation-card="open"]')).toBeVisible({ timeout: 15_000 });
     const box = page.getByRole("textbox", { name: /^Message / });
     await box.fill("veena@fracktal.in");
-    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await page.getByRole("button", { name: "Answer", exact: true }).click(); // ASK-2: Send reads Answer while a card waits
     await expect.poll(async () => (await respond(page)).length).toBeGreaterThan(0);
     await expect(box).toHaveValue("veena@fracktal.in");
     await expect(page.locator('[data-elicitation-card="open"]')).toBeVisible();
   });
 
-  test("ask_questions of one pick-only question: a typed message steers", async ({ page }) => {
+  // ASK-1 (task 5887): words typed while a question card waits never sit
+  // unread. A one-question card takes them as its answer even when it offers
+  // picks only, and the model reads them under the question's header. Only a
+  // CRM question (its pick saves a rule) still steers: typedAnswer.test.ts.
+  test("ask_questions of one pick-only question: a typed message answers it", async ({ page }) => {
     await install(page, [{ kind: "questions", rid: "f".repeat(32), options: ["#22", "#23"], freeform: false }]);
     await startTurn(page);
 
     await expect(page.locator('[data-elicitation-card="open"]')).toBeVisible({ timeout: 15_000 });
     await page.getByRole("textbox", { name: /^Message / }).fill("also tidy the old ones");
-    await expect(page.locator("[data-steer-caption]")).toHaveText("Adds to the current reply");
+    await expect(page.locator("[data-steer-caption]")).toHaveText("Answers the question above");
   });
 });
 
@@ -246,8 +246,8 @@ test.describe("the reply goes on below an answered card", () => {
 
     const card = page.locator('[data-elicitation-card="open"]');
     await expect(card).toContainText("Which place", { timeout: 15_000 });
+    // ASK-2 (task 5888): one question with one choice sends on the tap.
     await card.getByRole("button", { name: "staging" }).click();
-    await card.getByRole("button", { name: "Submit", exact: true }).click();
 
     // The paragraph: the status line of a live reply repeats its tail.
     const after = page.getByRole("paragraph").filter({ hasText: "I will use staging." });

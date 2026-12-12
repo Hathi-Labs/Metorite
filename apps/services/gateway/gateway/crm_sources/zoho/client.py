@@ -996,6 +996,35 @@ class ZohoSource:
             out.append((contact, str(role).strip() or None if role else None))
         return out
 
+    # ── 11b. Stage history (CRX 1b, task 5884) ──────────────────────────────
+
+    async def list_stage_history(self, deal_ext_id: str) -> list[dict[str, Any]]:
+        """The stages one deal was in: ``GET /crm/v2/Deals/{id}/Stage_History``.
+
+        The raw rows, in the order of Zoho. One credit a page. An empty answer
+        (204) is an empty list. ⚠️ No live account has confirmed the shape of
+        a row yet. The caller reads ``Stage`` and the time of it, and checks
+        them (``routes/crm/zoho_history.py``).
+        """
+        if not is_plain_id(deal_ext_id):
+            raise SourceError("The deal id is not a plain id")
+        path = f"/crm/{RECORDS_API_VERSION}/Deals/{deal_ext_id}/Stage_History"
+        out: list[dict[str, Any]] = []
+        page = 1
+        while True:
+            r = await self._get(path, params={"page": page, "per_page": PER_PAGE})
+            if r.status_code in (204, 304):
+                return out
+            if _is_scope_refusal(r):
+                raise ZohoScopeError("ZohoCRM.modules.deals.READ")
+            self._raise_for_status(r, path)
+            body = _error_body(r)
+            rows = _dict_rows(body.get("data"))
+            out += rows
+            if not _more(body, len(rows))[0]:
+                return out
+            page += 1
+
     # ── 12. Records by id (CRM-Q23b) ────────────────────────────────────────
 
     async def list_by_ids(

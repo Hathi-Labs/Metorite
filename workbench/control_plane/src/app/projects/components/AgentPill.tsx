@@ -37,13 +37,15 @@ export function AgentPill({ state, size = "xs", className = "", ...facts }: Agen
   const known = asAgentState(state);
   if (!known) return null;
   const { text, title } = agentPillText(known, facts);
-  const visual = agentStateVisual(known);
+  // SW-121e3: a gone question draws the neutral `waiting` look. No new colour.
+  const look = known === "awaiting" && facts.gone === true ? "waiting" : known;
+  const visual = agentStateVisual(look);
   const dims = SIZE[size];
   return (
     <span
       data-agent-pill={known}
       title={title}
-      className={`${BADGE_SHAPE} max-w-full shrink-0 whitespace-nowrap ${dims.chip} ${agentStateChip(known)} ${className}`}
+      className={`${BADGE_SHAPE} max-w-full shrink-0 whitespace-nowrap ${dims.chip} ${agentStateChip(look)} ${className}`}
     >
       {visual ? <Icon name={visual.icon} size={dims.icon} className="shrink-0" aria-hidden /> : null}
       <span className="truncate">{text}</span>

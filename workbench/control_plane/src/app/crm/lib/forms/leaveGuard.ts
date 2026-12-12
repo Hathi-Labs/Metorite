@@ -12,6 +12,14 @@ export function formsDirty(): boolean {
   return dirty;
 }
 
+/**
+ * A late answer may open the form `id`: the list of forms is on screen, or that same form. A member who went to
+ * Leads, or who has another form open, is never pulled away.
+ */
+export function mayOpenLate(view: { tab: string; form?: string | null }, id: string): boolean {
+  return view.tab === "forms" && (!view.form || view.form === id);
+}
+
 export const LEAVE_WORDS = "You have changes that are not saved. Leave and lose them?";
 
 /** Ask once, only when there is something to lose. */

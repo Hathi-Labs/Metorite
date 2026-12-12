@@ -8,11 +8,21 @@
 
 import { useRef, useState } from "react";
 
+import { useToast } from "@/components/ui/Toast";
+import { put } from "@/lib/dataCache";
+import { loadFeedPrefs, saveFeedPref } from "@/lib/shell/feed";
 import { useCachedResource } from "@/lib/useCachedResource";
 
 import {
   CONNECTIONS_KEY,
+  LATER_FAILED,
+  OFFER_LATER_KEY,
   getConnections,
+  laterValue,
+  liveLater,
+  nudgeOffers,
+  readLater,
+  type MailboxOffer,
   rememberStarted,
   startConnect,
   type ConnectionsList,
@@ -52,4 +62,48 @@ export function useConnect() {
     inFlight.current = false;
   }
   return { connecting, error, connect };
+}
+
+/** The cache key of the offers put off with "Later" (CE-10h). */
+const LATER_CACHE_KEY = "calendar:offer-later";
+
+/**
+ * The offers that the member put off with "Later" (CE-10h, task 5908). The server holds them in
+ * the member's prefs, so a Later holds on each device. `later` is null until the first read, and
+ * an empty list when the read failed, so the line shows rather than hide for good.
+ *
+ * `putOff` saves a Later, and answers false when it did not hold. The save replaces the whole
+ * list, so it reads the stored list first. A Later of another tab stays, and a failed read never
+ * wipes the list.
+ */
+export function useOfferLater() {
+  const res = useCachedResource<string[]>(LATER_CACHE_KEY, async () => {
+    const prefs = await loadFeedPrefs();
+    if (!prefs) throw new Error("The prefs did not load.");
+    return readLater(prefs);
+  });
+  const later = res.data ?? (res.error ? [] : null);
+  async function putOff(offers: readonly MailboxOffer[], list: ConnectionsList | null | undefined): Promise<boolean> {
+    // The line goes at once.
+    put(LATER_CACHE_KEY, laterValue(later ?? [], offers));
+    const prefs = await loadFeedPrefs();
+    const saved = prefs && (await saveFeedPref(OFFER_LATER_KEY, laterValue(liveLater(readLater(prefs), list), offers)));
+    put(LATER_CACHE_KEY, saved ? readLater(saved) : later ?? []);
+    return Boolean(saved);
+  }
+  return { later, putOff };
+}
+
+/** The offers that the one line stands for now, and the press on Later. */
+export function useOfferNudge() {
+  const res = useCalendarConnections();
+  const { later, putOff } = useOfferLater();
+  const toast = useToast();
+  const offers = nudgeOffers(res.data, later);
+  const onLater = () => {
+    void putOff(offers, res.data).then((saved) => {
+      if (!saved) toast.show({ key: "calendar-later", variant: "error", title: LATER_FAILED });
+    });
+  };
+  return { offers, onLater };
 }

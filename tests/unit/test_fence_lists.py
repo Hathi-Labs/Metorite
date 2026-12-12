@@ -124,6 +124,7 @@ def test_the_changes_job_fails_open():
     ("backup-restore", "database"),
     ("migrations", "database"),
     ("caddy", "caddy"),
+    ("wa-group-trial", "wa_group_trial"),
 ])
 def test_a_path_skip_is_an_if_on_the_job_never_a_trigger_filter(job, area):
     # GitHub counts a job skipped by `if:` as satisfied. A workflow skipped by

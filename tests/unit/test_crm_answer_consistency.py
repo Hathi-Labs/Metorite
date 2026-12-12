@@ -963,7 +963,7 @@ def test_the_whatsapp_question_shows_each_total_and_still_matches() -> None:
 
 #: The words of the incident's org. A test and a fixture may hold them, and
 #: product code may not.
-ORG_WORDS = re.compile(r"IPF|Mumbai|\bcircles?\b|Ip_Rent|Total_Product_Amount|DEWiN",
+ORG_WORDS = re.compile(r"(?<!z)IPF|Mumbai|\bcircles?\b|Ip_Rent|Total_Product_Amount|DEWiN",
                        re.IGNORECASE)
 
 #: The product files that this batch adds, read in full.

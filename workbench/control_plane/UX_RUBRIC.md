@@ -56,11 +56,13 @@ checks it by eye.
 | U12 | No developer words in member text: a phrase for a builder or a model, such as "the door refused the call", "read its reason", `based_on`, "package id" or "refresh the page and type continue". "Door 4" and "Call Asha" pass | complaint 2026-12-08, developer text in a draft app page | P1 | `uxLint.test.ts` › U12 |
 | U13 | An icon does not cover the text of a field: an absolute icon with a `left-*` class needs a field with `pl-7` or more (or the same in `ps-` or `px-`) | complaint 2026-12-08, the search icon over the word Search | P1 | `uxLint.test.ts` › U13 |
 | U14 | The sidebar of pages sits beside the page at a desktop width, not above it. The markup check finds a `flex-col` container with a nav sidebar, a main and no row rule | complaint 2026-12-08, the side panel above the page | P2 | `uxLint.test.ts` › U14 |
+| U15 | No text under 12 px: a `text-[10px]` or `text-[11px]` class, or a `font-size` under 12 px, on an element that has its own text | complaint 2026-12-10, the Calendar settings drop-down held too much small text in one place | P2 | `uxLint.test.ts` › U15 |
 | J1 | A setup screen shows what the setup makes: the app, the record or the result. It does not show only a form | a setup screen shows the result | P1 | advisory |
 | J2 | Setup needs one click from the place where the member starts. A second step asks only for what the app cannot guess | setup takes one click | P1 | advisory |
 | J3 | The app comes first in the navigation and on the page. An admin view is one click away, never the landing view | the app first, the admin second | P1 | advisory |
 | J4 | The assistant's words are plain. It names what it did and what the member sees next, with no tool, field or model name | AI copy is plain | P1 | advisory |
 | J5 | One thing has one name on each screen. A screen adds no new term when a known one fits | few terms | P2 | advisory |
+| J6 | A place that shows a test copy and the real thing says which one is on the screen, in words and with a mark, and never by colour alone | the owner, 2026-12-10: "What is a mockup? What is the actual app?" (task 6019) | P1 | advisory |
 
 ## The ranks
 

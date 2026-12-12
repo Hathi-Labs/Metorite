@@ -69,6 +69,8 @@ const DATA: Record<string, Record<string, unknown>> = {
   reminderCard: { reminderId: UUID, title: LINKED, when: "15:00 today", state: "due", kind: "action", link: "Task: Fix" },
   // WS-BUD BUD-1: no head and no toggle; the chips are pills in the body.
   buddyHello: { chips: [{ id: "tour", label: "Show me around" }] },
+  // WF-6b: the page loads in the browser, so the server markup holds the head and the loading line.
+  formPreview: { form_id: UUID },
 };
 
 /** An older long card in a transcript: its toggle shows. */

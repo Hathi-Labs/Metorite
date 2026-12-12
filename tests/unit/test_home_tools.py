@@ -459,6 +459,30 @@ async def test_the_feed_read_returns_no_why_seen(gw: Gateway) -> None:
     assert "why_seen" not in whole and said not in whole
 
 
+async def test_the_feed_read_names_the_draft_and_the_mailbox_of_a_follow_up(gw: Gateway) -> None:
+    """PW-1 chat parity (``proactive_agent.md`` §13.6). A ``no_answer`` row
+    with a draft names the mailbox and the draft, so the chat can call
+    ``send_draft``. The offer names the mailbox, for
+    ``update_assistant_settings``. The draft text never comes back, and no
+    other kind gets the ids. Mutation: copy every fact to the row -> red."""
+    draft = "Hello Ravi, any news on the quote?"
+    gw.cards = [
+        _card(signal_id="email:a-1:th-1", app="email", kind="no_answer",
+              facts={"account": "a-1", "draft_id": "d-1", "draft": draft, "who": "Ravi"}),
+        _card(signal_id="email:a-1:followup-offer", app="email", kind="followup_offer",
+              facts={"account": "a-1", "waiting": 6, "wait_days": 3}),
+        _card(signal_id="email:a-1:th-2", app="email", kind="needs_reply",
+              facts={"account": "a-1"}),
+    ]
+    with _run():
+        got = await ht.home_read("feed")
+    whole = json.dumps(got, ensure_ascii=False)
+    assert '"account_id": "a-1", "draft_id": "d-1"' in got["block"]
+    assert got["block"].count('"account_id": "a-1"') == 2
+    assert draft not in whole and '"who"' not in whole and "waiting" not in got["block"]
+    assert "send_draft" in ht.FEED_NOTE and "update_assistant_settings" in ht.FEED_NOTE
+
+
 async def test_a_full_feed_says_that_home_holds_the_rest(gw: Gateway) -> None:
     gw.cards = [_card(signal_id=f"tasks:t{i}") for i in range(90)]
     with _run():
