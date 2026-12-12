@@ -29,6 +29,8 @@ Mutation table (R7). Each row names a mutation and the test that it breaks.
 | M9 | the disconnect deletes the channels | ``test_disconnect_and_unlink_keep_the_history`` |
 | M10 | the status names the group of a hole | ``test_the_status_shows_the_holes_and_names_no_group`` |
 | M11 | a failed start keeps the pairing of the row | ``test_a_start_that_the_service_refuses_holds_no_pairing`` |
+| M12 | ``_status`` ends a pairing only after ``PAIRING_STALE_S`` | ``test_a_pairing_past_the_grace_ends_when_the_service_holds_none`` |
+| M13 | the audit of a join holds the asked period | ``test_join_binds_the_group_from_a_file`` |
 
 Run (real Postgres)::
 
@@ -376,6 +378,26 @@ async def test_a_stale_pairing_ends_when_the_service_holds_none(wa) -> None:
 
 
 @_DB_GATE
+async def test_a_pairing_past_the_grace_ends_when_the_service_holds_none(wa) -> None:
+    await _post(wa, "admin", "/connect", {"risk_read": True})
+    wa.svc.device(wa.a)["state"] = "none"
+    # A pairing that is younger than the grace stays: its start may still wait.
+    r = (await _get(wa, "owner")).json()
+    assert (r["state"], r["pairing_by_other"]) == ("pairing", True)
+    assert _devices(wa, wa.a) == [("pairing", wa.uid["admin"])]
+    _admin(wa.p, wa.a, "UPDATE team_chat_wa_devices SET state_changed_at = now() - "
+                       "make_interval(secs => :s) WHERE organization_id = CAST(:o AS uuid)",
+           s=wa_link.PAIRING_GRACE_S + 5)
+    assert wa_link.PAIRING_GRACE_S + 5 < wa_link.PAIRING_STALE_S
+    r = (await _get(wa, "owner")).json()
+    assert (r["state"], r["pairing_by_other"]) == ("none", False)
+    assert _devices(wa, wa.a) == [("disconnected", None)]
+    # So the second admin starts a pairing, and gets no 409.
+    r = await _post(wa, "owner", "/connect", {"risk_read": True})
+    assert r.status_code == 200 and r.json()["qr"] == f"{QR_PREFIX}{wa.a}"
+
+
+@_DB_GATE
 async def test_an_admin_of_b_never_gets_the_status_or_the_qr_of_a(wa) -> None:
     await _post(wa, "admin", "/connect", {"risk_read": True})
     wa.svc.seen.clear()
@@ -443,7 +465,7 @@ async def test_a_group_linked_in_a_is_not_linked_in_b(wa) -> None:
 
 @_DB_GATE
 async def test_join_binds_the_group_from_a_file(wa) -> None:
-    file_chat = await _group(wa, "asha", title=TITLE)
+    file_chat = await _group(wa, "asha", title=TITLE, keep_days=30)
     from datetime import UTC, datetime
 
     await _fill(wa, file_chat, [_msg("f1", datetime(2026, 12, 1, 10, tzinfo=UTC))])
@@ -458,6 +480,10 @@ async def test_join_binds_the_group_from_a_file(wa) -> None:
     r = await _post(wa, "admin", "/link", _link_body(join_channel_id=file_chat))
     assert r.status_code == 200, r.text
     assert (r.json()["chat"]["id"], r.json()["joined"]) == (file_chat, True)
+    # The group keeps its own period, and the audit row holds that period.
+    assert r.json()["chat"]["keep_days"] == 30
+    audit = [e for e in wa.audit if e.action == "org.team_chat_linked"]
+    assert [(e.payload["joined"], e.payload["keep_days"]) for e in audit] == [(True, 30)]
     assert _rows(wa.p, wa.a, "SELECT provider_id FROM team_channels WHERE id = CAST(:c AS uuid)",
                  c=file_chat) == [(f"wal:{wa.a}:{GROUP_A}",)]
     assert _count(wa, "team_channels") == 1 and _count(wa) == 1

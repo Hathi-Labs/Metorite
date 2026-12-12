@@ -60,6 +60,10 @@ EVENTS: tuple[str, ...] = ("paired", "connected", "disconnected", "logged_out", 
 #: A pairing older than this is over: WhatsApp gives a QR for a few minutes
 #: only. Another admin may then start a new one.
 PAIRING_STALE_S = 600
+#: When the service holds no pairing, a pairing row older than this is over.
+#: It is longer than ``wa_control.TIMEOUT_S``, so the start of a pairing that
+#: still waits for the answer of the service stays (TC-WA-3).
+PAIRING_GRACE_S = 30
 _MAX_NAME = 100
 _MAX_DEVICE = 255
 
@@ -324,10 +328,11 @@ async def start_pairing(db: Any, member_email: str) -> str:
 
 
 async def end_pairing(db: Any, member_email: str | None = None, *,
-                      stale_only: bool = False) -> bool:
+                      stale_only: bool = False, older_than_s: int = PAIRING_STALE_S) -> bool:
     """End the pairing of the member *member_email* that runs. With no member
     and *stale_only*, end a pairing of any member that is older than
-    :data:`PAIRING_STALE_S` seconds. True when a row changed.
+    *older_than_s* seconds (:data:`PAIRING_STALE_S` when not given). True when
+    a row changed.
 
     The page calls it after the service ended the pairing: a cancel, a start
     that the service refused, or a pairing whose time ran out (TC-WA-3)."""
@@ -335,7 +340,7 @@ async def end_pairing(db: Any, member_email: str | None = None, *,
     if uid is None and not stale_only:
         raise WaLinkError("not_member", "name the member, or end a stale pairing only")
     return (await _execute(db, _END_PAIRING_SQL, {
-        "uid": uid, "stale": stale_only, "secs": PAIRING_STALE_S})).first() is not None
+        "uid": uid, "stale": stale_only, "secs": int(older_than_s)})).first() is not None
 
 
 async def apply_event(db: Any, device: str, event: str, name: str | None = None) -> bool:

@@ -179,8 +179,10 @@ def _holes(gaps: tuple[wa_link.OpenGap, ...]) -> dict[str, Any]:
 
 def _shown_state(service: str, row: wa_link.DeviceStatus) -> str:
     """The state that the page shows. The service knows the live state. After
-    a logout or a ban the service forgets the device, and the row keeps why."""
-    if service == "none" and row.state in ("logged_out", "banned"):
+    a logout or a ban the service forgets the device, and the row keeps why.
+    A pairing row that is still in its grace shows as a pairing, so a second
+    admin sees "in progress" and not a Connect that the start refuses."""
+    if service == "none" and row.state in ("logged_out", "banned", "pairing"):
         return row.state
     return service
 
@@ -192,9 +194,11 @@ async def _status(user: UserContext) -> dict[str, Any]:
     email = user.email or ""
     async with tenant_session() as db:
         if service == "none":
-            # The service holds no pairing, so a pairing of the row whose time
-            # ran out is over. A newer one may still wait for its first QR.
-            await wa_link.end_pairing(db, stale_only=True)
+            # The service holds no pairing, so a pairing row past the grace is
+            # over, and another admin may start one. A newer row may still wait
+            # for the answer of the service to its start.
+            await wa_link.end_pairing(db, stale_only=True,
+                                      older_than_s=wa_link.PAIRING_GRACE_S)
         row = await wa_link.status(db, email)
     state = _shown_state(service, row)
     mine = state == "pairing" and row.mine
@@ -351,7 +355,9 @@ async def _link(request: Request, user: UserContext) -> dict[str, Any]:
                 db, _title(asked.title), but=linked.channel_id):
             raise refuse(409, "title_taken", "You have a group with this name already.")
         chat = await chat_row(db, user, linked.channel_id)
-    wa_link.record_link(by, linked, asked.keep_days)
+    # A joined group keeps the period of its channel, so the audit row holds
+    # the period of the channel and not the asked one.
+    wa_link.record_link(by, linked, chat.get("keep_days") if isinstance(chat, dict) else None)
     return {"chat": chat, "joined": linked.joined}
 
 
