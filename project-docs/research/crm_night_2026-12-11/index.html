@@ -17,7 +17,7 @@ code{font:13px ui-monospace,Consolas,monospace;background:#efefe9;border-radius:
 <p class="lead">From the evening of 2026-12-11 to the morning of 2026-12-12. Written for the owner. The answer comes first.</p></header>
 
 <h2>The answer</h2>
-<p><b>Production does not run any of tonight's work.</b> Production serves <code>606b698590</code>, applied at 12:33 UTC on 2026-12-11. Nothing that merged after that is live. The 13:30 and 21:30 UTC release runs did not move it. I do not know the cause.</p>
+<p><b>Production does not run any of tonight's work.</b> Production serves <code>606b698590</code>, applied at 12:33 UTC on 2026-12-11. Nothing that merged after that is live. The 21:30 UTC release started and failed its R8 gate, and its re-run failed too. I did not read <code>/version</code> since, so this is the last state known from here.</p>
 <p>Tonight 4 pull requests merged to main, all dark: batch 6 (#4451), the library page (#4470), the mirror journey (#4483) and task links (#4466). Batch 7 (#4480) is merging. Three more are approved and verified: #4488, #4494 and #4496. Each waits for batch 7 and then takes main.</p>
 <p>Four decisions wait for you. They are in "Questions" below. Questions (a), (b) and (c) are new tonight.</p>
 
@@ -26,10 +26,10 @@ code{font:13px ui-monospace,Consolas,monospace;background:#efefe9;border-radius:
 
 <h2>On main, dark, ready to look at</h2>
 <div class="tb"><table><tr><th>What</th><th>Pull request</th><th>Flag</th><th>Flip task</th></tr>
-<tr><td>Form history: "Go back to this version"</td><td>#4451 (batch 6)</td><td>forms flags of batch 4</td><td>none yet</td></tr>
+<tr><td>Form history: "Go back to this version"</td><td>#4451 (batch 6)</td><td>no flag of its own. The History panel follows the studio switch <code>CRM_FORM_STUDIO_ORGS</code> (batch 4)</td><td>none yet</td></tr>
 <tr><td>Bulk edit (migration 726)</td><td>#4451</td><td><code>CRM_BULK_EDIT_ORGS</code></td><td>6148</td></tr>
 <tr><td>Recycle bin (migration 727)</td><td>#4451</td><td><code>CRM_RECYCLE_BIN_ORGS</code></td><td>6147</td></tr>
-<tr><td>The library page: find and open each kept file</td><td>#4470 (AM-2a)</td><td>library flag of AM-2a</td><td>none yet</td></tr>
+<tr><td>The library page: find and open each kept file</td><td>#4470 (AM-2a)</td><td><code>ARTIFACT_REGISTRY_ENABLED</code> (the handover keeps it off)</td><td>none yet</td></tr>
 <tr><td>The mirror keeps the moves (Zoho history)</td><td>#4483 (7a)</td><td><code>CRM_MIRROR_JOURNEY_ORGS</code> and <code>CRM_MIRROR_HISTORY_ORGS</code> (owner only)</td><td>6182</td></tr>
 <tr><td>A task names its customer (migration 730)</td><td>#4466 (8a)</td><td><code>CRM_TASK_LINKS_ORGS</code></td><td>6185</td></tr>
 </table></div>
@@ -75,7 +75,7 @@ code{font:13px ui-monospace,Consolas,monospace;background:#efefe9;border-radius:
 
 <h2>Facts to know</h2>
 <ul>
-<li><b>Release.</b> Production serves <code>606b698590</code>. The release timer looks silent, and the deploy runs start on a push only. I did not dispatch <code>deploy.yml</code>, because the rules forbid it. A note of the laptop session in <code>STATE.md</code> says the 21:30 slot run (sha <code>3caddea35c</code>) did start and failed its R8 gate, shard 2 of 6 (<code>test_calendar_mail_invites</code>), and that its re-run failed the same way. The fix is PR 4490 (task 6183, another session). These two accounts disagree. Read the run list to settle it.</li>
+<li><b>Release.</b> The 21:30 UTC release (sha <code>3caddea35c</code>) started and failed its R8 gate, shard 2 of 6 (<code>test_calendar_mail_invites</code>). Its re-run failed the same way. The fix is PR 4490 (task 6183, "the R8 release shards get 90 minutes"). It is open, and another session owns it. The <code>deploy.yml</code> runs since 12:33 UTC are push events (build checks), not releases. I did not dispatch <code>deploy.yml</code>, because the rules forbid it.</li>
 <li><b>A red test on main.</b> <code>pageHeading.test.ts</code> is red on <code>origin/main</code> (<code>lib/shell/ErrorScreen.tsx</code> has 27 where the limit is 26). It is not our change.</li>
 <li><b>Migration numbers.</b> Twice tonight another pull request took our migration number during CI (732, then 733). Batch 7 now uses 740 and 741. The board's <code>reserve_number</code> "migration" sequence is not used by the repo. It returned 18, so it cannot prevent this.</li>
 <li><b>A refused check.</b> The permission check refused the database test runs of the 10c builder twice. The verifier ran them instead, and 10 of 10 pass.</li>
