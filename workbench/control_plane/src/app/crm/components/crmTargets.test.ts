@@ -260,7 +260,7 @@ describe("the column of By owner", () => {
 
   it("keeps the four columns of before while the flag is off", () => {
     const source = read("./Reports.tsx");
-    expect(source).toContain('{targets && <th className="pb-2 text-right font-normal">Target</th>}');
+    expect(source).toContain('{targets && <th className="pb-2 pl-3 text-right font-normal">Target</th>}');
     expect(read("../page.tsx")).toContain("targets={targetsFlag ? monthTargets : null}");
   });
 });

@@ -571,10 +571,10 @@ function Leaderboard({
           <thead>
             <tr className="text-muted-foreground">
               <th className="pb-2 text-left font-normal">Owner</th>
-              <th className="pb-2 text-right font-normal">Open</th>
-              <th className="pb-2 text-right font-normal">Weighted</th>
-              <th className="pb-2 text-right font-normal">Won</th>
-              {targets && <th className="pb-2 text-right font-normal">Target</th>}
+              <th className="pb-2 pl-2 text-right font-normal">Open</th>
+              <th className="pb-2 pl-2 text-right font-normal">Weighted</th>
+              <th className="pb-2 pl-2 text-right font-normal">Won</th>
+              {targets && <th className="pb-2 pl-3 text-right font-normal">Target</th>}
             </tr>
           </thead>
           <tbody>
@@ -583,10 +583,10 @@ function Leaderboard({
                 <td className="max-w-[10rem] truncate py-1.5 text-foreground" title={row.owner_email ?? undefined}>
                   {ownerLabel(row.owner_email)}
                 </td>
-                <td className="py-1.5 text-right tabular-nums text-muted-foreground">
+                <td className="py-1.5 pl-2 text-right tabular-nums text-muted-foreground">
                   {row.open_deals}
                 </td>
-                <td className="py-1.5 text-right tabular-nums text-foreground">
+                <td className="py-1.5 pl-2 text-right tabular-nums text-foreground">
                   {compact(row.weighted, row.currency)}
                   {(row.others?.length ?? 0) > 0 && (
                     <span className="block text-[11px] text-muted-foreground">
@@ -594,7 +594,7 @@ function Leaderboard({
                     </span>
                   )}
                 </td>
-                <td className="py-1.5 text-right tabular-nums text-muted-foreground">
+                <td className="py-1.5 pl-2 text-right tabular-nums text-muted-foreground">
                   {compact(row.won_amount, row.currency)}
                   {(row.others?.length ?? 0) > 0 && (
                     <span className="block text-[11px]">
@@ -645,16 +645,19 @@ function TargetCell({
 }) {
   if (!targets.body && targets.loading && row.owner_email) {
     return (
-      <td className="py-1.5 text-right">
+      <td className="py-1.5 pl-3 text-right">
         <Skeleton className="ml-auto h-3 w-12" />
       </td>
     );
   }
   const cell = ownerTargetCell(targets.body, row.owner_email, row.currency, me, money);
   return (
-    <td className="py-1.5 text-right tabular-nums text-muted-foreground" title={cell?.title}>
-      {cell?.text ?? ""}
-      {cell?.note && <span className="block text-xs">{cell.note}</span>}
+    <td className="py-1.5 pl-3 text-right tabular-nums text-muted-foreground" title={cell?.title}>
+      {/* A long cell wraps, so the four columns of before keep their room. */}
+      <span className="inline-block max-w-[8.5rem]">
+        {cell?.text ?? ""}
+        {cell?.note && <span className="block">{cell.note}</span>}
+      </span>
     </td>
   );
 }
