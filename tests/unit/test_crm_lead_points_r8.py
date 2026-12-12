@@ -55,7 +55,7 @@ def _lead(w: Any, name: str, *, email: str | None = None, source: str = "manual"
         "INSERT INTO crm_leads (organization_id, lead_name, email, source, status_id, created_at) "
         "VALUES (CAST(:o AS uuid), :n, :e, :s, CAST(:st AS uuid), now() - make_interval(secs => :d)) "
         "RETURNING id", o=org, n=name, e=email, s=source,
-        st=w.stage_id("Enquiry", "lead", org), d=days * 86400))
+        st=w.one("SELECT id FROM crm_lead_statuses WHERE organization_id = CAST(:o AS uuid) ORDER BY position LIMIT 1", o=org), d=days * 86400))
 
 
 def _step(w: Any, lead: str) -> None:
@@ -179,8 +179,9 @@ async def test_a_mail_that_is_closed_or_old_counts_for_nothing(p) -> None:
     _lead(p, "Pat", email="pat@buyer.test", days=400)
     _mail(p, f"ana@{_TAG}", "pat@buyer.test", "m-3")
     p.one("UPDATE email_messages SET thread_id = 't1' WHERE organization_id = CAST(:o AS uuid)", o=p.a)
-    p.one("INSERT INTO email_thread_status (account_id, thread_id, status) "
-          "SELECT account_id, 't1', 'DONE' FROM email_messages WHERE thread_id = 't1'")
+    p.one("INSERT INTO email_thread_status (organization_id, account_id, thread_id, status) "
+          "SELECT organization_id, account_id, 't1', 'DONE' FROM email_messages "
+          "WHERE thread_id = 't1'")
     got = await _list(p, _member(p.a))
     assert got["rows"][0]["lead_points"] is None
     p.one("DELETE FROM email_thread_status WHERE thread_id = 't1'")

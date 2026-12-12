@@ -300,8 +300,11 @@ def _out(points: dict[str, int]) -> PointsOut:
 
 @router.get("/lead-points", response_model=PointsOut,
             dependencies=[Depends(flags.require_crm_lead_points)])
-async def read_points() -> PointsOut:
+async def read_points(
+    user: Annotated[UserContext, Depends(get_current_user)],
+) -> PointsOut:
     """The points that count, for the screen and for a member who asks why."""
+    # The org comes from the bound tenant of the session, never from the request.
     async with _tenant_session() as db:
         return _out(await load_points(db))
 
