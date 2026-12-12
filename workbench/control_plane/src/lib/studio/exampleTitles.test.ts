@@ -14,6 +14,8 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 const EXAMPLES = path.resolve(__dirname, "../../../../../packages/acb_playbook/acb_playbook/studio_examples");
+/** Task 5554: the reference apps of the template registry are examples too. */
+const TEMPLATES = path.resolve(__dirname, "../../../../../packages/acb_common/acb_common/studio_templates");
 
 function screens(dir: string): string[] {
   const out: string[] = [];
@@ -52,14 +54,16 @@ export function repeats(src: string): string[] {
 }
 
 describe("the app examples show each title once (task 5761)", () => {
-  const files = screens(EXAMPLES);
+  const files = [...screens(EXAMPLES), ...screens(TEMPLATES)];
 
-  it("finds the example screens", () => {
+  it("finds the example screens and the screens of the reference apps", () => {
     expect(files.length).toBeGreaterThanOrEqual(2);
+    expect(screens(TEMPLATES).length).toBeGreaterThanOrEqual(2);
   });
 
   for (const f of files) {
-    it(`${path.relative(EXAMPLES, f).split(path.sep).join("/")} repeats no page label as a PageHeader`, () => {
+    const root = f.startsWith(TEMPLATES) ? TEMPLATES : EXAMPLES;
+    it(`${path.relative(root, f).split(path.sep).join("/")} repeats no page label as a PageHeader`, () => {
       expect(repeats(readFileSync(f, "utf8"))).toEqual([]);
     });
   }
