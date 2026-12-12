@@ -598,3 +598,29 @@ test('a home folder that cannot hold a hard link refuses the lock with one plain
   assert.match(fs.readFileSync(path.join(forgeDir, 'forge.log'), 'utf8'), /cannot hold its lock file/);
   assert.ok(!/raw text of the system/.test(fs.readFileSync(path.join(forgeDir, 'forge.log'), 'utf8')));
 }));
+
+// FORGE-W10: the account list of the report.
+const ACCOUNTS = [{ id: 'abcdef012345', provider: 'claude', plan: 'max', live: true, session_pct: null, session_resets_at: null, weekly_pct: 47, weekly_resets_at: null, usage_error: null }];
+
+test('a Foreman with an account provider adds `accounts` to the report, and one with none adds no key', T, () => world(async (w) => {
+  w.answer({});
+  await w.m.cycle(w.make());
+  assert.equal(Object.hasOwn(w.syncs().at(-1).body, 'accounts'), false, 'no provider, no key');
+  await w.m.cycle(w.make({ accounts: async () => ACCOUNTS }));
+  assert.deepEqual(w.syncs().at(-1).body.accounts, ACCOUNTS);
+  await w.m.cycle(w.make({ accounts: () => [] }));
+  assert.deepEqual(w.syncs().at(-1).body.accounts, [], 'an empty list says: no account');
+}));
+
+test('a provider that fails or answers null never stops the sync, and adds no key', T, () => world(async (w) => {
+  w.answer({});
+  const n = w.syncs().length;
+  const r1 = await w.m.cycle(w.make({ accounts: async () => { throw new Error('the status command hung'); } }));
+  const r2 = await w.m.cycle(w.make({ accounts: () => null }));
+  assert.equal(r1.error, undefined);
+  assert.equal(r2.error, undefined);
+  const s = w.syncs();
+  assert.equal(s.length, n + 2, 'both reports went up');
+  assert.equal(Object.hasOwn(s.at(-1).body, 'accounts'), false);
+  assert.equal(Object.hasOwn(s.at(-2).body, 'accounts'), false);
+}));
