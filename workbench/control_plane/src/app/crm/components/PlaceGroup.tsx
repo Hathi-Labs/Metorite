@@ -57,12 +57,18 @@ export default function PlaceGroup({
   onChange,
   disabled = false,
   initialNote = null,
+  showLegend = true,
 }: {
   value: PlaceForm;
   onChange: (next: PlaceForm) => void;
   disabled?: boolean;
   /** A note to start with, such as the PIN of a stored place. */
   initialNote?: string | null;
+  /**
+   * Draw the "Place" legend. The record page has its own heading, so it keeps
+   * the legend for a screen reader only.
+   */
+  showLegend?: boolean;
 }) {
   const id = useId();
   const [typed, setTyped] = useState<ReadonlySet<PlaceKey>>(() => new Set());
@@ -126,7 +132,7 @@ export default function PlaceGroup({
 
   return (
     <fieldset data-place-group="" className="min-w-0 space-y-2" aria-describedby={noteId}>
-      <legend className="mb-1 text-xs font-medium text-foreground">Place</legend>
+      <legend className={showLegend ? "mb-1 text-xs font-medium text-foreground" : "sr-only"}>Place</legend>
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
         <div className="min-w-0">
           <span className={LABEL} id={`${id}-country`}>

@@ -87,6 +87,7 @@ export default function RecordPlace({
             value={form}
             onChange={setForm}
             disabled={saving}
+            showLegend={false}
             initialNote={place?.pin && place.source === "pin" ? `Filled from PIN ${place.pin}` : null}
           />
           <div className="flex flex-wrap justify-end gap-2">

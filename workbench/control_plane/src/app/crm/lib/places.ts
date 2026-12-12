@@ -182,12 +182,17 @@ export function placeLine(place: Place | null): string {
   return place.pin ? `${line}${line ? " " : ""}${place.pin}`.trim() : line;
 }
 
-/** The short text of the Place column: the city and the state, or "". */
+/**
+ * The short text of the Place column: the city and the state, and the country
+ * outside India. "" for no place.
+ */
 export function placeCell(place: Place | null): string {
   if (!place) return "";
   const parts = [place.city, place.state_name].filter((p): p is string => Boolean(p));
-  if (parts.length > 0) return parts.join(", ");
-  return place.country_code ? countryName(place.country_code) : (place.pin ?? "");
+  if (place.country_code && (place.country_code !== INDIA || parts.length === 0)) {
+    parts.push(countryName(place.country_code));
+  }
+  return parts.length > 0 ? parts.join(", ") : (place.pin ?? "");
 }
 
 export const EMPTY_FORM: PlaceForm = { country_code: "", state_name: "", city: "", pin: "" };

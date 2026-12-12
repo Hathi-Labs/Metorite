@@ -97,6 +97,9 @@ describe("the place of a read (CRX 11a)", () => {
   it("says the place in one line, and the city and state in the column", () => {
     expect(placeLine(placeOf({ place: BENGALURU }))).toBe("Bengaluru, Karnataka 560066");
     expect(placeCell(placeOf({ place: BENGALURU }))).toBe("Bengaluru, Karnataka");
+    expect(placeCell(placeOf({ place: { city: "Austin", state_name: "Texas", country_code: "US" } }))).toBe(
+      "Austin, Texas, United States",
+    );
     expect(placeLine(placeOf({ place: { country_code: "DE", city: "Berlin" } }))).toBe("Berlin, Germany");
     expect(placeLine(placeOf({ place: { state_name: "Goa", country_code: "IN" } }))).toBe("Goa");
     expect(placeLine(null)).toBe("");
@@ -216,6 +219,8 @@ describe("the Place group of the record page", () => {
     );
     expect(html).toContain("data-place-group");
     expect(html).toContain('value="Bengaluru"');
+    // The page has its own heading, so the legend is for a screen reader only.
+    expect(html).toContain('<legend class="sr-only">Place</legend>');
     expect(html).toContain("Save place");
     const locked = renderToStaticMarkup(
       createElement(RecordPlace, { entity: "leads", record: { id: "1", place: BENGALURU }, saving: false, locked: true, onPatch: noop }),
