@@ -374,6 +374,13 @@ _FORGE_START = (
     "seat, dark behind FORGE_ORGS. FORGE-9 (task 5962) builds the chat twin "
     "and the MCP tools start_job and stop_job. The route refuses an agent caller."
 )
+#: FORGE-W8 (task 6065). The seen mark of the board card.
+_RUN_SEEN = (
+    "FORGE-W8 (task 6065): a member marks the end of an agent run as seen, so "
+    "the board card stops saying Ready for that member. Only the card of a "
+    "person sends it, dark behind AGENT_READY_ORGS. The route refuses an agent "
+    "caller, and the chat has no card to mark."
+)
 #: WS-MCP SW-108b-1.
 _DISPATCH_RECORD = (
     "The typed tool dispatch_task of §9 serves this route (SW-108b). Only a "
@@ -975,6 +982,8 @@ PROJECTS_DOOR = App(
         # the chat tools.
         Route("POST", "/projects/tasks/{task_id}/starts", "", "X", reason=_FORGE_START),
         Route("GET", "/projects/tasks/{task_id}/starts", "", "X", reason=_FORGE_START),
+        # FORGE-W8 (task 6065): a member marks the end of a run as seen.
+        Route("POST", "/projects/agent-runs/{run_id}/seen", "", "X", reason=_RUN_SEEN),
         # WS-55 EA-6h (EA3-51). The ONE destructive pair of MCP_WRITE_ROUTES. It
         # is class X: the chat never reaches it. `test_mcp_edge_coverage.py`
         # names it as the one class X pair that the edge may hold (§9.5).

@@ -165,6 +165,7 @@ from gateway.routes.projects.epic_contract import (
 from gateway.routes.projects.filters import (
     UPDATED_AGE_SQL,
     agent_filter_clauses,
+    attach_agent_ready,
     attach_agent_state,
     attach_assignees,
     attach_parent_context,
@@ -1067,6 +1068,9 @@ async def list_tasks(
             await attach_assignees(db, page_rows)
             # WS-55 EA-12a — the agent pill, in one query for the page.
             await attach_agent_state(db, page_rows)
+            # FORGE-W8 — Ready for the viewer, in one query for the page.
+            # Off (`AGENT_READY_ORGS`), no key and no query.
+            await attach_agent_ready(db, page_rows, user)
             # SW-23 — the Check of each row, in one query. `my_work` reads
             # `check.due`. No key while the flag is off.
             await attach_check(db, page_rows)
