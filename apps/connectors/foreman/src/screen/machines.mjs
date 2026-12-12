@@ -35,6 +35,8 @@ const gb = (mb) => Math.round(mb / 1024);
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 /** The real value of an address or a name, for a comparison only. It never reaches the page. @param {unknown} v */
 const rawText = (v) => { const x = v && typeof v === 'object' && !Array.isArray(v) ? /** @type {any} */ (v).untrusted_text : v; return typeof x === 'string' ? x.trim().toLowerCase().slice(0, 200) : ''; };
+/** The word that the door of Metorite writes for the signed-in member (W12a). */
+const YOU = 'you';
 const sentence = (t) => t.charAt(0).toUpperCase() + t.slice(1);
 
 /**
@@ -108,8 +110,10 @@ export function buildView(answer, here, local, now = Date.now()) {
   const hereName = plain(here && here.machine, 80);
   // The identity is compared on the real values, before any mask. A name alone never makes a machine "This PC".
   const own = rawText(here && here.email);
+  // The own member is the word `you` (the door of Metorite writes it), or the real own address (older data). A masked colleague is never own.
+  const who = (v) => { const t = rawText(v); return t === YOU || (own !== '' && t === own) ? YOU : t; };
   const isHere = (name) => hereName !== '' && same(name, hereName);
-  const isHereSession = (s) => own !== '' && isHere(plain(s.host, 80)) && rawText(s.person) === own;
+  const isHereSession = (s) => own !== '' && isHere(plain(s.host, 80)) && who(s.person) === YOU;
 
   // Who leads whom: the lines of the map, between two sessions that this answer holds.
   /** @type {Map<string,Set<string>>} */ const leads = new Map();
@@ -140,16 +144,16 @@ export function buildView(answer, here, local, now = Date.now()) {
   // Sessions group by the host label, so one shared server is one group, whoever the people are. A label splits into one
   // group for each member only when the machine rows of that label name two or more different members.
   // Known limit: two machines with the same name read as one group, because the map holds no machine id.
-  const splitLabel = (name) => new Set(labelRecords(name).map((m) => rawText(m.member)).filter(Boolean)).size > 1;
+  const splitLabel = (name) => new Set(labelRecords(name).map((m) => who(m.member)).filter(Boolean)).size > 1;
 
   /** @type {Map<string, {name:string,kind:string,here:boolean,label:string,person:string,persons:Set<string>,sessions:any[]}>} */
   const groups = new Map();
   /** @param {any} s */
   const group = (s) => {
     const host = hostOf(s);
-    const person = rawText(s.person);
+    const person = who(s.person);
     if (host === 'This PC') {
-      if (!groups.has('\0here')) groups.set('\0here', { name: 'This PC', kind: 'your PC', here: true, label: hereName, person: own, persons: new Set([own]), sessions: [] });
+      if (!groups.has('\0here')) groups.set('\0here', { name: 'This PC', kind: 'your PC', here: true, label: hereName, person: YOU, persons: new Set([YOU]), sessions: [] });
       return /** @type {any} */ (groups.get('\0here'));
     }
     const key = host === UNKNOWN ? '\0unknown' : splitLabel(host) ? `${host.toLowerCase()}\0${person}` : host.toLowerCase();
@@ -163,11 +167,11 @@ export function buildView(answer, here, local, now = Date.now()) {
   const recordOf = (g) => {
     if (g.label === '') return null;
     const recs = labelRecords(g.label);
-    if (g.here) return recs.find((m) => { const mm = rawText(m.member); return mm === '' || mm === own; }) || null;
-    if (g.person) return recs.find((m) => rawText(m.member) === g.person) || null;
-    return recs.find((m) => { const mm = rawText(m.member); return mm === '' || g.persons.has(mm); }) || null;
+    if (g.here) return recs.find((m) => { const mm = who(m.member); return mm === '' || mm === YOU; }) || null;
+    if (g.person) return recs.find((m) => who(m.member) === g.person) || null;
+    return recs.find((m) => { const mm = who(m.member); return mm === '' || g.persons.has(mm); }) || null;
   };
-  if (here) groups.set('\0here', { name: 'This PC', kind: 'your PC', here: true, label: hereName, person: own, persons: new Set([own]), sessions: [] });
+  if (here) groups.set('\0here', { name: 'This PC', kind: 'your PC', here: true, label: hereName, person: YOU, persons: new Set([YOU]), sessions: [] });
 
   let asks = 0;
   /** @type {string|null} */ let answerUrl = null;
@@ -191,7 +195,7 @@ export function buildView(answer, here, local, now = Date.now()) {
       name: nameOf(s),
       role: ROLES[plain(s.role, 20)] || null,
       orchestrator: s.role === 'orchestrator',
-      person: person && rawText(s.person) !== own ? person : null,
+      person: person && who(s.person) !== YOU ? person : null,
       number,
       title: run ? plain(run.title, 140) : '',
       taskUrl: run ? appTaskUrl(run.task_id) : null,

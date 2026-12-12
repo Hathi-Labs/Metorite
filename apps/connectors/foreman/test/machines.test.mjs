@@ -628,3 +628,30 @@ test('P3-b: one pass covers the final object: an address in problems is masked',
     assert.doesNotMatch(JSON.stringify(st), /\w\w@/);
   } finally { await s.close(); for (const k of Object.keys(process.env)) if (!(k in keep2)) delete process.env[k]; Object.assign(process.env, keep2); forgetAccount(); sb.cleanup(); }
 });
+
+// ---- The word `you` (W12a): the door writes it for the signed-in member ----
+
+test('you: a session or a machine row with the person or member `you` is the own one', () => {
+  const a = { map: { sessions: [sess('1', 'mine', 'laptop', 'you'), sess('2', 'theirs', 'laptop', 'a...@example.com')], runs: [], lines: [] }, machines: { machines: [rec('laptop', 'you', 4096, { room_for: 2 })] } };
+  const v = buildView(a, { machine: 'laptop', email: 'alice@example.com' }, local(), NOW);
+  const pc = v.groups.find((g) => g.here);
+  assert.deepEqual([pc.sessions.map((r) => r.name), pc.memory, pc.room], [['mine'], '4 of 8 GB free', 'Room for 2 more jobs']);
+  const other = v.groups.find((g) => !g.here);
+  assert.deepEqual([other.name, other.sessions[0].name, other.memory], ['laptop', 'theirs', null], 'the colleague is not own, and the own row is not his');
+  assert.equal(pc.sessions[0].person, null);
+  assert.equal(other.sessions[0].person, 'a...@example.com');
+});
+
+test('you: a colleague masked like the own address is never own, and a session NAMED you is not own', () => {
+  // The own address is alice@example.com. A colleague adam@example.com masks to a...@example.com: the same first letter and domain.
+  const a = { map: { sessions: [sess('1', 'you', 'laptop', 'a...@example.com'), sess('2', 'also', 'laptop', 'A...@Example.com')], runs: [], lines: [] }, machines: { machines: [rec('laptop', 'a...@example.com', 1024)] } };
+  const v = buildView(a, { machine: 'laptop', email: 'alice@example.com' }, local(), NOW);
+  const pc = v.groups.find((g) => g.here);
+  assert.deepEqual(pc.sessions, [], 'no session of a masked person is on This PC');
+  assert.notEqual(pc.memory, '1 of 2 GB free');
+  assert.equal(v.groups.filter((g) => !g.here).length, 1);
+  assert.equal(v.groups.find((g) => !g.here).sessions.length, 2);
+  // The old match on the real own address still works.
+  const b = { map: { sessions: [sess('3', 'old', 'laptop', 'alice@example.com')], runs: [], lines: [] }, machines: { machines: [] } };
+  assert.equal(buildView(b, { machine: 'laptop', email: 'alice@example.com' }, local(), NOW).groups.find((g) => g.here).sessions.length, 1);
+});

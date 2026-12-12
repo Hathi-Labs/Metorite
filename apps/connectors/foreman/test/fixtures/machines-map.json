@@ -4,18 +4,18 @@
   "map": {
     "people": [
       {
-        "person": "alice@example.com",
-        "sessions": 3
+        "person": "you",
+        "sessions": 6
       },
       {
-        "person": "ishaan@example.com",
+        "person": "i...@example.com",
         "sessions": 1
       }
     ],
     "sessions": [
       {
         "id": "aaaaaaaaaaaaaaaaaaaaaaaa",
-        "person": "alice@example.com",
+        "person": "you",
         "name": "metorite-78",
         "client": "claude-code",
         "state": "working",
@@ -33,7 +33,7 @@
       },
       {
         "id": "bbbbbbbbbbbbbbbbbbbbbbbb",
-        "person": "alice@example.com",
+        "person": "you",
         "name": "gcp-askcard",
         "client": "claude-code",
         "state": "awaiting",
@@ -51,7 +51,7 @@
       },
       {
         "id": "cccccccccccccccccccccccc",
-        "person": "alice@example.com",
+        "person": "you",
         "name": "gcp-forge",
         "client": "claude-code",
         "state": "waiting",
@@ -69,7 +69,7 @@
       },
       {
         "id": "dddddddddddddddddddddddd",
-        "person": "ishaan@example.com",
+        "person": "i...@example.com",
         "name": "ishaan-cx",
         "client": "claude-code",
         "state": "working",
@@ -87,7 +87,7 @@
       },
       {
         "id": "eeeeeeeeeeeeeeeeeeeeeeee",
-        "person": "alice@example.com",
+        "person": "you",
         "name": "lane-meet",
         "client": "claude-code",
         "state": "working",
@@ -105,7 +105,7 @@
       },
       {
         "id": "ffffffffffffffffffffffff",
-        "person": "alice@example.com",
+        "person": "you",
         "name": "Ask an agent",
         "client": "claude-code",
         "state": "completed",
@@ -123,7 +123,7 @@
       },
       {
         "id": "111111111111111111111111",
-        "person": "alice@example.com",
+        "person": "you",
         "name": "scratch-agent",
         "client": "claude-code",
         "state": "working",
@@ -262,7 +262,7 @@
     "machines": [
       {
         "connection_id": "00000000-0000-4000-8000-000000000007",
-        "member": "alice@example.com",
+        "member": "you",
         "reported_at": "2026-12-12T09:59:00.000Z",
         "offline": false,
         "mem_free_mb": 24576,
@@ -277,7 +277,7 @@
         "room_limit": "memory",
         "accounts": [
           {
-            "id": "alice@example.com",
+            "id": "a...@example.com",
             "provider": "claude",
             "plan": "Max 20x",
             "live": true,
@@ -291,7 +291,7 @@
       },
       {
         "connection_id": "00000000-0000-4000-8000-000000000007",
-        "member": "alice@example.com",
+        "member": "you",
         "reported_at": "2026-12-12T09:59:00.000Z",
         "offline": false,
         "mem_free_mb": 26624,
@@ -306,7 +306,7 @@
         "room_limit": "memory",
         "accounts": [
           {
-            "id": "bob@example.com",
+            "id": "b...@example.com",
             "provider": "claude",
             "plan": "Max 20x",
             "live": true,
@@ -320,7 +320,7 @@
       },
       {
         "connection_id": "00000000-0000-4000-8000-000000000007",
-        "member": "alice@example.com",
+        "member": "you",
         "reported_at": "2026-12-12T09:59:00.000Z",
         "offline": false,
         "mem_free_mb": 22528,
@@ -335,7 +335,7 @@
         "room_limit": "memory",
         "accounts": [
           {
-            "id": "carol@example.com",
+            "id": "c...@example.com",
             "provider": "claude",
             "plan": "Max 20x",
             "live": true,
