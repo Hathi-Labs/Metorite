@@ -61,6 +61,7 @@ from gateway.routes.crm.core import (
     current_tenant,
     is_mirror_mode,
     router,
+    update_row,
 )
 from sqlalchemy import text
 
@@ -175,7 +176,9 @@ def _pin_place(place: dict[str, Any], typed: Mapping[str, Any]) -> None:
         if typed.get(key) is None:
             place[key] = value
     place["lat"], place["lng"] = found.lat, found.lng
-    place["place_precision"] = place["place_source"] = "pin"
+    # A placeholder of GeoNames got the point of its city: no PIN precision.
+    place["place_precision"] = "pin" if found.exact else "city"
+    place["place_source"] = "pin"
 
 
 def _india_state(place: dict[str, Any]) -> None:
@@ -233,14 +236,14 @@ def plan_place(
         _pin_place(place, typed)
     _india_state(place)
     kept_pin_point = (
-        india_pin and "pin" not in typed and stored.get("place_precision") == "pin"
+        india_pin and "pin" not in typed and stored.get("place_source") == "pin"
         and stored.get("lat") is not None and stored.get("pin") == pin
     )
     if kept_pin_point:
-        # Rule 3: the PIN did not change, so its point stays.
+        # Rule 3: the PIN did not change, so its point and precision stay.
         place["lat"], place["lng"] = stored.get("lat"), stored.get("lng")
-        place["place_precision"] = "pin"
-        place["place_source"] = stored.get("place_source") or "pin"
+        place["place_precision"] = stored.get("place_precision") or "pin"
+        place["place_source"] = "pin"
     elif not (india_pin and "pin" in typed):
         # Rule 4: no PIN point. A known city gives the point.
         city = None
@@ -256,8 +259,12 @@ def plan_place(
             place["place_source"] = stored.get("place_source") or "typed"
         else:
             place["place_source"] = None
-    if not place["state_name"] and gstin_state and place["country_code"] in (None, pd.INDIA):
-        # Rule 5: the GSTIN fills an empty state, and never a typed one.
+    follows = stored.get("place_source") == "gstin" and place["state_code"] != gstin_state
+    if (gstin_state and place["country_code"] in (None, pd.INDIA)
+            and typed.get("state_name") is None
+            and (not place["state_name"] or follows)):
+        # Rule 5: the GSTIN fills an empty state, and a state that an older
+        # GSTIN filled follows a corrected one. A typed state never moves.
         place["state_name"] = pd.STATE_NAME[gstin_state]
         place["state_code"] = gstin_state
         place["country_code"] = pd.INDIA
@@ -356,6 +363,43 @@ async def resolve(
     if not sent and gstin is None:
         return {}
     return plan_place(typed, stored_place(row), gstin)
+
+
+# ── A convert and a merge ───────────────────────────────────────────────────
+
+
+def has_place(row: Any) -> bool:
+    """True when *row* names a country, a state, a city or a PIN."""
+    stored = stored_place(row)
+    return any(stored[c] for c in ("country_code", "state_name", "city", "pin"))
+
+
+async def carry(db: Any, source: Any, targets: list[tuple[Entity, Any]]) -> list[Any]:
+    """The place of a converted lead (*source*) on the contact and the company
+    of the convert, each only when it has none (``pipeline.convert_lead``).
+    The deal reads the place of its company, so the company carries it for
+    the deal. Returns each target row, written or as it was. Off the flag, for
+    a Mirror CRM, or for a lead with no place, it writes nothing."""
+    rows = [row for _, row in targets]
+    if not _on() or not has_place(source) or await is_mirror_mode(db, current_tenant()):
+        return rows
+    values = stored_place(source)
+    out = []
+    for (entity, row) in targets:
+        if row is None or entity.table not in PLACE_TABLES or has_place(row):
+            out.append(row)
+            continue
+        out.append(await update_row(db, entity.table, str(row.id), dict(values)))
+    return out
+
+
+def merge_values(entity: Entity, kept: Any, other: Any) -> dict[str, Any]:
+    """The place columns that a merge gives the kept record (``merge._take``):
+    the place of the other record when the kept one has none, the rule of the
+    other values with no row on the screen. ``{}`` off the flag."""
+    if entity.table not in PLACE_TABLES or not _on() or has_place(kept) or not has_place(other):
+        return {}
+    return stored_place(other)
 
 
 # ── The read ────────────────────────────────────────────────────────────────
@@ -468,24 +512,29 @@ def _part_clause(name: str, values: list[str], prefix: str) -> tuple[str, str, l
         return (f"{prefix}{column} = ANY(CAST(:pl_country AS text[]))", "pl_country",
                 [v.upper() for v in values])
     if name == "place.state":
-        states = [pd.STATE_NAME[c] if (c := pd.india_state(v)) else v for v in values]
-        return f"{prefix}{column} = ANY(CAST(:pl_state AS text[]))", "pl_state", states
-    return (f"lower({prefix}{column}) = ANY(CAST(:pl_city AS text[]))", "pl_city",
-            [v.casefold() for v in values])
+        # Case is no part of a state: the index reads `lower(state_name)`.
+        states = [(pd.STATE_NAME[c] if (c := pd.india_state(v)) else v).lower() for v in values]
+        return f"lower({prefix}{column}) = ANY(CAST(:pl_state AS text[]))", "pl_state", states
+    # Case and accents are no part of a city: "Ghāziābād" is "ghaziabad". SQL and
+    # Python fold with the one map of `places_data.ACCENT_FROM`.
+    return (f"translate(lower({prefix}{column}), :pl_from, :pl_to) "
+            "= ANY(CAST(:pl_city AS text[]))", "pl_city",
+            [pd.fold_accents(v) for v in values])
 
 
 def list_filters(
-    entity: Entity, pairs: Iterable[tuple[str, str]],
+    entity: Entity, pairs: Iterable[tuple[str, str]], *, mirror: bool = False,
 ) -> tuple[list[str], dict[str, Any]]:
     """The place filters of a list, an export, an aggregate and the board.
 
     ``place.country=IN``, ``place.state=Karnataka`` and ``place.city=Pune``
     each match one value, and a name given twice matches either value.
     ``place=none`` keeps the records with no place. A deal filters by the
-    place of its company. Off the flag no pair is taken, as an unknown name
-    was before the slice. Every value is bound."""
+    place of its company. Off the flag, and for a Mirror CRM (*mirror*), no
+    pair is taken, as an unknown name was before the slice. Every value is
+    bound."""
     pairs = list(pairs)
-    if not pairs or not _on():
+    if not pairs or not _on() or mirror:
         return [], {}
     none, wanted = _parse_filters(pairs)
     if not none and not wanted:
@@ -499,11 +548,46 @@ def list_filters(
         clause, key, value = _part_clause(name, values, prefix)
         clauses.append(clause)
         bound[key] = value
+        if key == "pl_city":
+            bound["pl_from"], bound["pl_to"] = pd.ACCENT_FROM, pd.ACCENT_TO
     inner = " AND ".join(clauses)
     if entity is not DEALS:
         return [inner], bound
     sub = f"company_id IN (SELECT pc.id FROM crm_companies pc WHERE {inner})"
     return [f"(company_id IS NULL OR {sub})" if none else sub], bound
+
+
+# ── The place filter of a saved view ────────────────────────────────────────
+
+#: The key of ``filters`` of a saved view (``views.FILTER_KEYS`` on the flag).
+VIEW_KEY = "place"
+_VIEW_PARTS = {"country", "state", "city", "none"}
+
+
+def on_for_view() -> bool:
+    """True when a saved view of this org may keep a place filter."""
+    return _on()
+
+
+def check_view_place(value: Any) -> None:
+    """The shape of ``filters.place`` of a saved view, as ``lib/places.ts``
+    writes it: ``{country, state, city}`` or ``{none: true}``. Else a 422."""
+    bad = _refused("place_filter", "A view keeps a place as country, state and city, "
+                   "or as none.")
+    if not isinstance(value, Mapping) or not value or set(value) - _VIEW_PARTS:
+        raise bad
+    if "none" in value:
+        if value["none"] is not True or len(value) != 1:
+            raise bad
+        return
+    for key in ("country", "state", "city"):
+        part = value.get(key)
+        if part is None:
+            continue
+        if not isinstance(part, str) or not part.strip() or len(part) > TEXT_MAX:
+            raise bad
+    if "country" in value and not _COUNTRY.fullmatch(str(value["country"])):
+        raise bad
 
 
 # ── The lookup route ────────────────────────────────────────────────────────
@@ -518,8 +602,9 @@ def _pin_wire(found: pd.PinPlace) -> dict[str, Any]:
 
 
 def _city_wire(city: pd.City) -> dict[str, Any]:
+    # The ASCII name, so a picked city matches the filter as it is typed.
     return {
-        "name": city.name, "country_code": city.country_code,
+        "name": city.ascii_name, "country_code": city.country_code,
         "state_name": pd.STATE_NAME.get(city.state_code) if city.state_code else None,
         "lat": city.lat, "lng": city.lng,
     }
@@ -558,11 +643,14 @@ __all__ = [
     "PLACE_COLUMNS",
     "attach",
     "attach_written",
+    "carry",
     "clean_typed",
     "gstin_state_of",
+    "has_place",
     "hidden_columns",
     "list_filters",
     "lookup_place",
+    "merge_values",
     "plan_place",
     "resolve",
     "stored_place",

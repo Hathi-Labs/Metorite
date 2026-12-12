@@ -27,6 +27,9 @@ import {
 } from "../lib/places";
 import type { EntitySlug } from "../lib/types";
 import { DEFAULT_VIEW, parseView, selectTab, serializeView } from "../lib/urlState";
+import { applyView, captureFilters, isFiltered, type SavedView } from "../lib/savedViews";
+import { activeCount } from "../lib/filterBar";
+import { PLACES_CREDIT, typedKeys, withPlaces } from "../lib/places";
 import PlaceGroup, { PlaceNote } from "./PlaceGroup";
 import { withPlaceColumn } from "./RecordList";
 import RecordPlace from "./RecordPlace";
@@ -154,6 +157,17 @@ describe("the form of the Place group", () => {
     expect(pinNote("560 066")).toBe("Filled from PIN 560066");
   });
 
+  it("credits GeoNames under the group (CC BY 4.0)", () => {
+    expect(group()).toContain(PLACES_CREDIT);
+    expect(PLACES_CREDIT).toBe("Places: GeoNames (CC BY 4.0)");
+  });
+
+  it("seeds the typed inputs of a typed place only", () => {
+    const typed = placeOf({ place: { ...BENGALURU, source: "typed", city: "Leh", pin: "194101" } });
+    expect(typedKeys(typed)).toEqual(["country_code", "state_name", "city", "pin"]);
+    expect(typedKeys(placeOf({ place: BENGALURU }))).toEqual([]);
+  });
+
   it("draws Country, State, City and PIN in one group, one column on a phone", () => {
     const html = group();
     expect(html).toContain("data-place-group");
@@ -268,6 +282,29 @@ describe("the place filter of a list (the one filter grammar)", () => {
     expect(activeFilterChips(view, off).some((c) => c.id === "place")).toBe(false);
     expect(placeChip({ none: true })).toBe("No place");
     expect(parsePlaceFilter(new URLSearchParams("place.country=India")).country).toBeUndefined();
+  });
+
+  it("keeps a place filter in a saved view, and counts it as a filter (fix round B3)", () => {
+    const view = { ...DEFAULT_VIEW, tab: "leads" as const, place: { state: "Karnataka" } };
+    expect(captureFilters(view).place).toEqual({ state: "Karnataka" });
+    expect(isFiltered(view)).toBe(true);
+    expect(isFiltered({ ...DEFAULT_VIEW, tab: "leads" })).toBe(false);
+    const saved = {
+      id: "v1", entity: "leads", name: "Karnataka", owner_email: "a@b.test", shared: false,
+      layout: "list", filters: { place: { state: "Karnataka" } }, sort: null, columns: null,
+      pipeline_id: null,
+    } as unknown as SavedView;
+    expect(applyView(saved).place).toEqual({ state: "Karnataka" });
+    expect("place" in applyView({ ...saved, filters: {} } as SavedView)).toBe(false);
+  });
+
+  it("drops the place keys of the address off the flag (fix round N2)", () => {
+    const view = parseView("tab=leads&place.state=Karnataka");
+    expect(withPlaces(view, false).place).toBeUndefined();
+    expect(activeCount(withPlaces(view, false))).toBe(0);
+    expect(activeCount(withPlaces(view, true))).toBe(1);
+    // While the flag is unknown, the filter of a link waits.
+    expect(withPlaces(view, null).place).toEqual({ state: "Karnataka" });
   });
 
   it("puts the Place column before the owner", () => {

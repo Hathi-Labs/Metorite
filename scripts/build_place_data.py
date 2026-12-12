@@ -6,14 +6,18 @@ files and their credit: ``apps/services/gateway/gateway/places_data/README.md``.
 Usage (the downloads are untrusted data: put each in a new empty folder, and
 run this script from the repo with ``-I``)::
 
-    curl -L -o <dl>/IN.zip https://download.geonames.org/export/zip/IN.zip
+    curl -L -o <dl1>/IN.zip https://download.geonames.org/export/zip/IN.zip
     curl -L -o <dl2>/cities15000.zip \\
         https://download.geonames.org/export/dump/cities15000.zip
-    uv run python -I scripts/build_place_data.py <dl>/IN.zip <dl2>/cities15000.zip
+    curl -L -o <dl3>/IN.zip https://download.geonames.org/export/dump/IN.zip
+    uv run python -I scripts/build_place_data.py <dl1>/IN.zip \\
+        <dl2>/cities15000.zip <dl3>/IN.zip
 
-It reads the two zip files as data, and it writes ``in_pins.tsv.gz`` and
-``cities.tsv.gz`` beside ``places_data/__init__.py``. The gzip time stamp is
-0 and the rows are sorted, so the same input gives the same bytes.
+The first ``IN.zip`` is the postal codes, and the third is the gazetteer of
+India (every named place). The script reads the zip files as data, and it
+writes ``in_pins.tsv.gz`` and ``cities.tsv.gz`` beside
+``places_data/__init__.py``. The gzip time stamp is 0 and the rows are sorted,
+so the same input gives the same bytes.
 
 **The PIN rows.** GeoNames lists each post office of a PIN code. One PIN row is:
 
@@ -23,11 +27,24 @@ It reads the two zip files as data, and it writes ``in_pins.tsv.gz`` and
 * the state: the ``admin1`` code of the PIN, as the ISO code of
   ``places_data.INDIA_STATES``. GeoNames still puts Leh and Kargil in Jammu &
   Kashmir, so a PIN of those two districts goes to Ladakh.
-* the centre: the mean of the points of its post offices.
-* the city: a city of ``cities15000`` in the same state, 30 km or less from the
-  centre, whose name is the sub-district (``admin3``) or the district of the
-  PIN, or a new name of it (``places_data.CITY_ALIASES``). The sub-district is
-  tried first. The largest such city wins. Else no city.
+* the city: a city of ``cities15000`` in the same state, whose name is the
+  sub-district (``admin3``) or the district of the PIN, or a new name of it
+  (``places_data.CITY_ALIASES``). Its ASCII name is kept, so a filter needs no
+  accent. The city must lie 20 km or less from the point below.
+* the point and ``exact``, by the first rule that holds:
+
+  1. The places of the gazetteer that carry the name of a post office of the
+     PIN, in the same state, 30 km or less from the city (or from their own
+     middle): their median point. ``exact`` is 1.
+  2. The mean point of the post offices, when it is no placeholder: fewer than
+     :data:`SHARED_MAX` PINs share it, and it lies 20 km or less from the city.
+     ``exact`` is 1.
+  3. Else the point of the city, or of the district (a city with the name of
+     the district, or the median of the exact points of the district).
+     ``exact`` is 0, and a write stores the precision ``city``.
+
+  An exact point that :data:`SHARED_MAX` or more PINs share after the three
+  rules is a placeholder too, and it takes rule 3.
 """
 
 from __future__ import annotations
@@ -37,6 +54,7 @@ import gzip
 import importlib.util
 import io
 import math
+import statistics
 import sys
 import zipfile
 from collections import Counter, defaultdict
@@ -46,8 +64,12 @@ from types import ModuleType
 REPO = Path(__file__).resolve().parents[1]
 DATA = REPO / "apps" / "services" / "gateway" / "gateway" / "places_data"
 
-#: The farthest a city may be from the centre of a PIN, in km.
+#: The farthest a city, or a place of a post office, may be from the PIN, in km.
 CITY_RADIUS_KM = 30.0
+#: The farthest the mean point of the post offices may be from the city, in km.
+POSTAL_RADIUS_KM = 20.0
+#: A point that this many PINs or more share is a placeholder.
+SHARED_MAX = 5
 #: The districts of Ladakh, which GeoNames still puts in Jammu & Kashmir.
 LADAKH_DISTRICTS = frozenset({"leh", "kargil", "leh ladakh"})
 #: (state, GeoNames district) → the official name of the district. GeoNames
@@ -56,6 +78,12 @@ DISTRICT_NAMES: dict[tuple[str, str], str] = {
     ("KA", "Bengaluru"): "Bengaluru Urban",
     ("KA", "Bangalore Rural"): "Bengaluru Rural",
 }
+#: The words of a post office name that are no place: "Whitefield S.O" is
+#: Whitefield, and "Pune H.O" is Pune.
+OFFICE_WORDS = frozenset({
+    "ho", "so", "bo", "h o", "s o", "b o", "gpo", "post office", "po", "nso",
+    "mdg", "edso",
+})
 
 
 def _tables() -> ModuleType:
@@ -91,6 +119,18 @@ def _majority(values: list[str]) -> str:
     return sorted(v for v, n in counts.items() if n == best)[0]
 
 
+def _median(points: list[tuple[float, float]]) -> tuple[float, float]:
+    return (statistics.median(p[0] for p in points), statistics.median(p[1] for p in points))
+
+
+def _office_name(tables: ModuleType, raw: str) -> str:
+    """The place name inside a post office name: "Whitefield S.O" → "whitefield"."""
+    words = tables.fold(raw.replace(".", " ").replace("(", " ").replace(")", " ")).split()
+    while words and (words[-1] in OFFICE_WORDS or " ".join(words[-2:]) in OFFICE_WORDS):
+        words = words[:-2] if " ".join(words[-2:]) in OFFICE_WORDS else words[:-1]
+    return " ".join(words)
+
+
 def build_cities(tables: ModuleType, rows: list[list[str]]) -> list[list[str]]:
     """The city rows: name, ascii name, country, state (India only), lat, lng,
     population. GeoNames ``cities15000`` columns: 1 name, 2 ascii name,
@@ -109,11 +149,44 @@ def build_cities(tables: ModuleType, rows: list[list[str]]) -> list[list[str]]:
     return out
 
 
-def build_pins(tables: ModuleType, rows: list[list[str]],
-               cities: list[list[str]]) -> list[list[str]]:
-    """The PIN rows: pin, district, state, city, lat, lng. GeoNames postal
-    columns: 1 postal code, 4 admin1 code, 5 admin2 name, 7 admin3 name,
-    9 latitude, 10 longitude."""
+def _gazetteer(tables: ModuleType, rows: list[list[str]]) -> dict[tuple[str, str], list[tuple[float, float]]]:
+    """(state, folded name) → the points of the populated places of India
+    (feature class ``P``). Gazetteer columns: 1 name, 2 ascii name,
+    4 latitude, 5 longitude, 6 feature class, 10 admin1 code."""
+    found: dict[tuple[str, str], list[tuple[float, float]]] = defaultdict(list)
+    for r in rows:
+        if len(r) < 11 or r[6] != "P":
+            continue
+        state = tables.ADMIN1_STATE.get(r[10].strip())
+        if state is None:
+            continue
+        point = (float(r[4]), float(r[5]))
+        for name in {tables.fold(r[1]), tables.fold(r[2])} - {""}:
+            found[(state, name)].append(point)
+    return found
+
+
+def _city_of(tables: ModuleType, by_state: dict[str, list[list[str]]], state: str,
+             wants: list[str], near: tuple[float, float]) -> list[str] | None:
+    """The city of ``cities15000`` that a PIN names (sub-district first, then
+    district), the nearest to *near* when two share the name."""
+    for want in wants:
+        key = tables.fold(want)
+        keys = {key, tables.CITY_ALIASES.get(key, key)} - {""}
+        named = [c for c in by_state.get(state, ())
+                 if keys & {tables.fold(c[0]), tables.fold(c[1] or c[0])}]
+        if named:
+            return min(named, key=lambda c: (_km(near[0], near[1], float(c[4]), float(c[5])),
+                                             -int(c[6])))
+    return None
+
+
+def build_pins(tables: ModuleType, rows: list[list[str]], cities: list[list[str]],
+               gazetteer: list[list[str]]) -> list[list[str]]:
+    """The PIN rows: pin, district, state, city, lat, lng, exact. GeoNames
+    postal columns: 1 postal code, 2 place name, 4 admin1 code, 5 admin2
+    name, 7 admin3 name, 9 latitude, 10 longitude. The rules are the
+    docstring of this module."""
     offices: dict[str, list[list[str]]] = defaultdict(list)
     for r in rows:
         pin = r[1].strip()
@@ -123,32 +196,75 @@ def build_pins(tables: ModuleType, rows: list[list[str]],
     for c in cities:
         if c[2] == "IN" and c[3]:
             by_state[c[3]].append(c)
-    out = []
+    places = _gazetteer(tables, gazetteer)
+    postal: dict[str, tuple[float, float]] = {}
+    for pin, group in offices.items():
+        postal[pin] = (sum(float(r[9]) for r in group) / len(group),
+                       sum(float(r[10]) for r in group) / len(group))
+    shared = Counter((round(p[0], 4), round(p[1], 4)) for p in postal.values())
+
+    plan: dict[str, dict] = {}
     for pin in sorted(offices):
         group = offices[pin]
         state = tables.ADMIN1_STATE.get(_majority([r[4] for r in group]))
         if state is None:
             raise SystemExit(f"PIN {pin}: unknown admin1 code {group[0][4]!r}")
-        district = _majority([r[5] for r in group])
-        if tables.fold(district) in LADAKH_DISTRICTS:
+        raw_district = _majority([r[5] for r in group])
+        if tables.fold(raw_district) in LADAKH_DISTRICTS:
             state = "LA"
-        lat = sum(float(r[9]) for r in group) / len(group)
-        lng = sum(float(r[10]) for r in group) / len(group)
-        city = ""
-        for want in (_majority([r[7] for r in group]), district):
-            key = tables.fold(want)
-            keys = {key, tables.CITY_ALIASES.get(key, key)} - {""}
-            near = [
-                c for c in by_state.get(state, ())
-                if keys & {tables.fold(c[0]), tables.fold(c[1] or c[0])}
-                and _km(lat, lng, float(c[4]), float(c[5])) <= CITY_RADIUS_KM
-            ]
-            if near:
-                city = max(near, key=lambda c: int(c[6]))[0]
-                break
-        # The city match reads the GeoNames name. The row keeps the official one.
-        district = DISTRICT_NAMES.get((state, district), district)
-        out.append([pin, district, state, city, f"{lat:.4f}", f"{lng:.4f}"])
+        point = postal[pin]
+        city = _city_of(tables, by_state, state, [_majority([r[7] for r in group]), raw_district],
+                        point)
+        anchor = (float(city[4]), float(city[5])) if city else None
+        # Rule 1: the places that carry the names of the post offices.
+        found: list[tuple[float, float]] = []
+        for name in {_office_name(tables, r[2]) for r in group} - {""}:
+            found.extend(places.get((state, name), ()))
+        if found:
+            middle = anchor or _median(found)
+            found = [p for p in found if _km(middle[0], middle[1], p[0], p[1]) <= CITY_RADIUS_KM]
+        exact = True
+        if found:
+            point = _median(found)
+        elif shared[(round(point[0], 4), round(point[1], 4))] >= SHARED_MAX or (
+                anchor and _km(point[0], point[1], anchor[0], anchor[1]) > POSTAL_RADIUS_KM):
+            exact = False  # rule 3, below
+        plan[pin] = {"state": state, "raw_district": raw_district, "city": city,
+                     "point": point, "exact": exact}
+
+    # An exact point that many PINs share is a placeholder too.
+    counts = Counter((round(v["point"][0], 4), round(v["point"][1], 4))
+                     for v in plan.values() if v["exact"])
+    for v in plan.values():
+        if v["exact"] and counts[(round(v["point"][0], 4), round(v["point"][1], 4))] >= SHARED_MAX:
+            v["exact"] = False
+    # Rule 3: the city, else the district.
+    district_points: dict[tuple[str, str], list[tuple[float, float]]] = defaultdict(list)
+    for v in plan.values():
+        if v["exact"]:
+            district_points[(v["state"], v["raw_district"])].append(v["point"])
+    for v in plan.values():
+        if v["exact"]:
+            continue
+        if v["city"]:
+            v["point"] = (float(v["city"][4]), float(v["city"][5]))
+            continue
+        named = _city_of(tables, by_state, v["state"], [v["raw_district"]], v["point"])
+        if named:
+            v["point"] = (float(named[4]), float(named[5]))
+        elif district_points.get((v["state"], v["raw_district"])):
+            v["point"] = _median(district_points[(v["state"], v["raw_district"])])
+
+    out = []
+    for pin in sorted(plan):
+        v = plan[pin]
+        city = v["city"]
+        # A PIN far from the city that its district names is no part of it.
+        if city and _km(v["point"][0], v["point"][1], float(city[4]), float(city[5])) > POSTAL_RADIUS_KM:
+            city = None
+        district = DISTRICT_NAMES.get((v["state"], v["raw_district"]), v["raw_district"])
+        out.append([pin, district, v["state"], (city[1] or city[0]) if city else "",
+                    f"{v['point'][0]:.4f}", f"{v['point'][1]:.4f}", "1" if v["exact"] else "0"])
     return out
 
 
@@ -162,19 +278,23 @@ def _write(path: Path, header: list[str], rows: list[list[str]]) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
-    parser.add_argument("postal_zip", type=Path, help="GeoNames IN.zip")
+    parser.add_argument("postal_zip", type=Path, help="GeoNames postal codes, IN.zip")
     parser.add_argument("cities_zip", type=Path, help="GeoNames cities15000.zip")
+    parser.add_argument("gazetteer_zip", type=Path, help="GeoNames gazetteer dump, IN.zip")
     parser.add_argument("--out", type=Path, default=DATA)
     args = parser.parse_args(argv)
     tables = _tables()
     cities = build_cities(tables, _lines(args.cities_zip, "cities15000.txt"))
-    pins = build_pins(tables, _lines(args.postal_zip, "IN.txt"), cities)
+    pins = build_pins(tables, _lines(args.postal_zip, "IN.txt"), cities,
+                      _lines(args.gazetteer_zip, "IN.txt"))
     _write(args.out / "cities.tsv.gz",
            ["name", "ascii", "country", "state", "lat", "lng", "population"], cities)
-    _write(args.out / "in_pins.tsv.gz", ["pin", "district", "state", "city", "lat", "lng"], pins)
+    _write(args.out / "in_pins.tsv.gz",
+           ["pin", "district", "state", "city", "lat", "lng", "exact"], pins)
     with_city = sum(1 for p in pins if p[3])
-    states = sorted({p[2] for p in pins})
-    print(f"pins: {len(pins)} rows, {with_city} with a city, {len(states)} states")
+    exact = sum(1 for p in pins if p[6] == "1")
+    print(f"pins: {len(pins)} rows, {with_city} with a city, {exact} exact, "
+          f"{len({p[2] for p in pins})} states")
     print(f"cities: {len(cities)} rows, {len({c[2] for c in cities})} countries")
     for name in ("cities.tsv.gz", "in_pins.tsv.gz"):
         print(f"{name}: {(args.out / name).stat().st_size} bytes")

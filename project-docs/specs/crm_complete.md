@@ -1309,10 +1309,11 @@ These bind every slice of this rung. A reviewer refuses a slice that breaks one.
   - Leads, contacts and companies get place columns: `country_code`, `state_code`, `city`,
     `pin`, `lat`, `lng`, `place_precision` (`pin`, `city`, `state` or `country`) and
     `place_source` (`typed`, `pin`, `gstin`, `form` or `import`). The migration is expand only.
-  - A lookup table ships with the gateway as a data file: India's PIN codes, from India Post's
-    directory (GODL-India), with district, state and centre point; the cities of the world from GeoNames
-    (CC BY); and the 37 state codes of a GSTIN. The table is reference data. It holds no
-    tenant row.
+  - A lookup table ships with the gateway as a data file: India's PIN codes with district,
+    state and centre point, and the cities of the world, both from GeoNames (CC BY 4.0); and
+    the state codes of a GSTIN. The table is reference data. It holds no tenant row. The India
+    Post directory (GODL-India) needs a sign-in or an API key to download, so the build uses
+    GeoNames, and it marks each GeoNames placeholder point (11a "Built").
   - The record form gets one Place group (country, state, city and PIN). A PIN fills the rest.
   - The list gets a Place column, and the filter grammar gets `place.country`,
     `place.state`, `place.city` and `place=none`.
@@ -1323,12 +1324,17 @@ These bind every slice of this rung. A reviewer refuses a slice that breaks one.
 - **Built (2026-12-12, dark behind `CRM_PLACES_ORGS`, migration 776).** `routes/crm/places.py`
   is the one writer, reader and filter of a place. It holds the rules, and they are as above.
   - The columns add `state_name` and `district`.
-  - The PIN codes come from GeoNames postal codes (CC BY), not from the India Post directory.
-    The files and their credit are in `gateway/places_data`.
+  - The PIN codes come from GeoNames (CC BY 4.0): the postal codes and the gazetteer of India.
+    A placeholder point of GeoNames takes the point of its city, with the precision `city`.
+    The files and their credit are in `gateway/places_data`, and `THIRD_PARTY_NOTICES.md`
+    holds the notice.
   - A GSTIN in a tax field of a record, or in the certified tax id of a company, fills an empty
     state. The GSTIN map holds the codes 01 to 38.
   - A Mirror CRM holds no place, as `GET /crm/mode` says. Slice 11h brings the places of Zoho.
-  - A saved view keeps no place filter yet, and the chat has no place tool yet.
+  - A saved view keeps a place filter. A convert carries the place of the lead to its contact
+    and company, and a merge keeps the place of the record that has one.
+  - Follow-ups before the flip: the chat writes and filters a place, the CSV list gets a Place
+    column, and the form gets the `?q=` city lookup.
 
 ### 11b. Fill and tidy the places. STANDARD
 - **A member can then:** read "312 of 763 companies have a place" on the CRM Home.

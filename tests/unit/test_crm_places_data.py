@@ -69,6 +69,17 @@ def test_each_file_is_under_the_repo_limit() -> None:
         assert 0 < path.stat().st_size < MAX_FILE_BYTES, path.name
 
 
+def test_the_notices_and_the_screen_credit_geonames() -> None:
+    """S3 of the review: CC BY 4.0 needs the credit."""
+    root = pd.HERE.parents[4]
+    notices = (root / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
+    assert "## GeoNames (CC BY 4.0)" in notices
+    assert "places_data/in_pins.tsv.gz" in notices
+    screen = (root / "workbench" / "control_plane" / "src" / "app" / "crm" / "lib"
+              / "places.ts").read_text(encoding="utf-8")
+    assert 'PLACES_CREDIT = "Places: GeoNames (CC BY 4.0)"' in screen
+
+
 def test_the_readme_credits_geonames() -> None:
     readme = (pd.HERE / "README.md").read_text(encoding="utf-8")
     assert "GeoNames" in readme and "CC BY 4.0" in readme
@@ -92,6 +103,64 @@ def test_a_known_pin_reads_its_place(pin: str, district: str, state: str, city: 
 
 def test_a_pin_of_leh_is_in_ladakh() -> None:
     assert pd.pins()["194101"].state_name == "Ladakh"
+    assert pd.pins()["194101"].city == "Leh"
+
+
+# ── 2a. The points (S2 of the review: GeoNames gave placeholders) ──────────
+
+#: A point that this many PINs share is a placeholder (`build_place_data.SHARED_MAX`).
+SHARED_MAX = 5
+
+
+def _km(a: tuple[float, float], b: tuple[float, float]) -> float:
+    import math
+
+    p1, p2 = math.radians(a[0]), math.radians(b[0])
+    dp, dl = p2 - p1, math.radians(b[1] - a[1])
+    x = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return 6371.0 * 2 * math.asin(math.sqrt(x))
+
+
+def test_no_exact_point_is_a_placeholder_that_many_pins_share() -> None:
+    from collections import Counter
+
+    shared = Counter((p.lat, p.lng) for p in pd.pins().values() if p.exact)
+    point, count = shared.most_common(1)[0]
+    assert count < SHARED_MAX, f"{count} PINs share the exact point {point}"
+
+
+def test_known_pins_sit_at_their_place() -> None:
+    pins = pd.pins()
+    assert _km((pins["560066"].lat, pins["560066"].lng), (12.97, 77.75)) < 10, "Whitefield"
+    pune = pd.find_city("IN", "Pune")
+    assert _km((pins["411001"].lat, pins["411001"].lng), (pune.lat, pune.lng)) < 5
+    assert pins["560066"].exact and pins["411001"].exact
+
+
+def test_a_placeholder_takes_the_point_of_its_city_and_no_pin_precision() -> None:
+    pins = pd.pins()
+    loose = [p for p in pins.values() if not p.exact]
+    assert loose, "GeoNames gives placeholders, so some PINs take the city point"
+    gurgaon = pins["122001"]
+    assert not gurgaon.exact
+    city = pd.find_city("IN", "Gurugram")
+    assert _km((gurgaon.lat, gurgaon.lng), (city.lat, city.lng)) < 1
+    out = _plan({"pin": "122001"})
+    assert (out["place_precision"], out["place_source"]) == ("city", "pin")
+
+
+def test_each_city_of_a_pin_is_ascii() -> None:
+    """B1 of the review: "Ghāziābād" never matched a filter of "Ghaziabad"."""
+    pins = pd.pins()
+    assert all(p.city.isascii() for p in pins.values())
+    assert (pins["201001"].city, pins["416001"].city) == ("Ghaziabad", "Kolhapur")
+
+
+def test_the_accent_fold_strips_the_marks_of_a_transliteration() -> None:
+    assert pd.fold_accents("Ghāziābād") == "ghaziabad"
+    assert pd.fold_accents("KOLHĀPUR") == "kolhapur"
+    assert pd.fold_accents("Ṭhāṇe") == "thane"
+    assert len(pd.ACCENT_FROM) == len(pd.ACCENT_TO)
 
 
 # ── 3. The states ───────────────────────────────────────────────────────────
@@ -227,6 +296,15 @@ def test_a_gstin_fills_an_empty_state_only() -> None:
                       "place_precision": "state", "place_source": "typed"}, "KA") == {}
 
 
+def test_a_state_of_a_gstin_follows_a_corrected_gstin() -> None:
+    filled = _plan({}, gstin="KA")
+    moved = _plan({}, filled, "MH")
+    assert (moved["state_name"], moved["place_source"]) == ("Maharashtra", "gstin")
+    # A typed state never follows.
+    typed = _plan({"state_name": "Goa"}, filled)
+    assert _plan({}, {**filled, **typed}, "MH") == {}
+
+
 def test_a_write_that_types_nothing_keeps_the_source() -> None:
     filled = _plan({}, gstin="KA")
     assert filled["place_source"] == "gstin"
@@ -280,11 +358,14 @@ def _filters(entity, pairs, monkeypatch) -> tuple[list[str], dict]:
 
 def test_the_filters_bind_every_value(monkeypatch) -> None:
     clauses, bound = _filters(LEADS, [("place.state", "karnataka"), ("place.country", "in"),
-                                      ("place.city", "Pune")], monkeypatch)
-    assert bound == {"pl_state": ["Karnataka"], "pl_country": ["IN"], "pl_city": ["pune"]}
+                                      ("place.city", "Ghāziābād")], monkeypatch)
+    assert {k: bound[k] for k in ("pl_state", "pl_country", "pl_city")} == {
+        "pl_state": ["karnataka"], "pl_country": ["IN"], "pl_city": ["ghaziabad"]}
+    assert (bound["pl_from"], bound["pl_to"]) == (pd.ACCENT_FROM, pd.ACCENT_TO)
     joined = " ".join(clauses)
+    assert "lower(state_name)" in joined and "translate(lower(city)" in joined
     assert "karnataka" not in joined.lower().replace("pl_state", "")
-    assert "Pune" not in joined
+    assert "hazi" not in joined
 
 
 def test_a_deal_filters_by_its_company(monkeypatch) -> None:
@@ -302,6 +383,11 @@ def test_a_bad_filter_is_a_422(pairs, monkeypatch) -> None:
     with pytest.raises(HTTPException) as caught:
         _filters(LEADS, pairs, monkeypatch)
     assert caught.value.status_code == 422
+
+
+def test_a_mirror_crm_takes_no_pair(monkeypatch) -> None:
+    monkeypatch.setattr(places, "_on", lambda org=None: True)
+    assert places.list_filters(LEADS, [("place.state", "Goa")], mirror=True) == ([], {})
 
 
 def test_off_the_flag_no_pair_is_taken(monkeypatch) -> None:

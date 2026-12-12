@@ -1527,6 +1527,12 @@ async def convert_lead(
         organization = await _resolve_organization(db, lead, body, plan, skipped)
         deal = await _create_deal(db, lead, body, contact, organization, who, plan)
         await staged.deal(db, deal)  # CRX 4b: sent after the commit
+        # CRX 11a: the place of the lead goes to the contact and the company that
+        # have none, so the deal reads it through its company. Off the flag, nothing.
+        from gateway.routes.crm import places
+
+        contact, organization = await places.carry(
+            db, lead, [(CONTACTS, contact), (ORGANIZATIONS, organization)])
         # A value is skipped only for a record that the conversion has. A
         # lead with no company makes no company, and its company mapping does
         # nothing.

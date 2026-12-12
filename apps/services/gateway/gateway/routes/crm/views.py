@@ -52,7 +52,7 @@ from typing import Any, Literal
 
 from acb_auth import UserContext, get_current_user
 from fastapi import Depends, HTTPException, Query, Request, Response
-from gateway.routes.crm import change_log, saved_funnels, tags
+from gateway.routes.crm import change_log, places, saved_funnels, tags
 from gateway.routes.crm.access import ADMIN_PERMISSION
 from gateway.routes.crm.change_log import Change, Logged, log_change, quoted
 from gateway.routes.crm.core import (
@@ -239,12 +239,17 @@ def _check_view_filters(entity: str, filters: dict[str, Any]) -> None:
 
 
 def _check_filters(filters: dict[str, Any]) -> None:
-    unknown = sorted(set(filters) - FILTER_KEYS)
+    # CRX 11a: a view keeps the place filter for an org on CRM_PLACES_ORGS only.
+    # Off the flag the name is unknown, as before the slice.
+    keys = FILTER_KEYS | ({places.VIEW_KEY} if places.on_for_view() else frozenset())
+    unknown = sorted(set(filters) - keys)
     if unknown:
         raise HTTPException(
             status_code=422,
-            detail=f"Unknown filter {unknown}. One of: {sorted(FILTER_KEYS)}.",
+            detail=f"Unknown filter {unknown}. One of: {sorted(keys)}.",
         )
+    if places.VIEW_KEY in filters:
+        places.check_view_place(filters[places.VIEW_KEY])
     for key in _RANGE_KEYS:
         value = filters.get(key)
         if value is not None and not (

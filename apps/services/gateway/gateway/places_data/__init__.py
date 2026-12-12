@@ -159,6 +159,37 @@ def fold(text: str) -> str:
     return " ".join(plain.casefold().split())
 
 
+def _accent_map() -> tuple[str, str]:
+    """The ``translate()`` pairs that strip a mark from one Latin letter, for
+    SQL. The ladder has no ``unaccent``, so a filter folds both sides with
+    ``translate(lower(x), ACCENT_FROM, ACCENT_TO)``, and Python folds a value
+    with :func:`fold_accents`. The letters are Latin-1, Latin Extended-A and B,
+    and Latin Extended Additional, which holds the marks of the Indian
+    transliterations (ṭ, ḍ, ṇ, ṣ). A letter that folds to two letters stays."""
+    src: list[str] = []
+    dst: list[str] = []
+    for code in [*range(0xC0, 0x250), *range(0x1E00, 0x1F00)]:
+        ch = chr(code).lower()
+        if ch in src or len(ch) != 1:
+            continue
+        plain = "".join(c for c in unicodedata.normalize("NFKD", ch)
+                        if not unicodedata.combining(c)).lower()
+        if len(plain) == 1 and plain.isascii() and plain != ch:
+            src.append(ch)
+            dst.append(plain)
+    return "".join(src), "".join(dst)
+
+
+ACCENT_FROM, ACCENT_TO = _accent_map()
+_ACCENTS = str.maketrans(ACCENT_FROM, ACCENT_TO)
+
+
+def fold_accents(text: str) -> str:
+    """*text* in lower case with each mark of :data:`ACCENT_FROM` stripped: the
+    Python half of the SQL fold of a city filter."""
+    return text.lower().translate(_ACCENTS)
+
+
 def india_state(text: str | None) -> str | None:
     """The ISO code of the Indian state that *text* names, or None.
 
@@ -180,11 +211,15 @@ class PinPlace:
     pin: str
     district: str
     state_code: str
-    #: A city of 15,000 people or more that fits the PIN, or "" (the README
-    #: says the rule).
+    #: A city of 15,000 people or more that fits the PIN, by its ASCII name,
+    #: or "" (the README says the rule).
     city: str
     lat: float
     lng: float
+    #: True when the point is the place of the PIN. False when GeoNames gave a
+    #: placeholder, so the point is the city or the district: a write then
+    #: stores the precision ``city``, never ``pin``.
+    exact: bool = True
 
     @property
     def state_name(self) -> str:
@@ -217,7 +252,7 @@ def pins() -> dict[str, PinPlace]:
     """Each PIN code of India → its place. Read once."""
     return {
         r[0]: PinPlace(pin=r[0], district=r[1], state_code=r[2], city=r[3],
-                       lat=float(r[4]), lng=float(r[5]))
+                       lat=float(r[4]), lng=float(r[5]), exact=r[6] == "1")
         for r in _rows(PINS_FILE)
     }
 

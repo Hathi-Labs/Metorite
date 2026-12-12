@@ -11,7 +11,7 @@
 --   * `lat`, `lng`    the point: the middle of a PIN code or of a city.
 --   * `place_precision`  pin, city, state or country: the finest part known.
 --   * `place_source`     typed, pin, gstin, form or import: where it came from.
---   Two indexes per table: the state of an org (the place filter and the
+--   Two indexes per table: the state of an org, case-free (the place filter and the
 --   regions of the map), and the records that have a point (the map, 11d).
 -- Why:  `crm_complete.md` §18, slice 11a. No record had a place column, so the
 --       CRM could not filter by place or draw a map. Only
@@ -233,13 +233,13 @@ $validate$;
 
 -- ── The indexes ────────────────────────────────────────────────────────────
 
--- The place filter by state, and the regions of the map.
+-- The place filter by state (it reads case-free), and the regions of the map.
 CREATE INDEX IF NOT EXISTS idx_crm_leads_place_state
-    ON crm_leads (organization_id, state_name);
+    ON crm_leads (organization_id, lower(state_name));
 CREATE INDEX IF NOT EXISTS idx_crm_contacts_place_state
-    ON crm_contacts (organization_id, state_name);
+    ON crm_contacts (organization_id, lower(state_name));
 CREATE INDEX IF NOT EXISTS idx_crm_companies_place_state
-    ON crm_companies (organization_id, state_name);
+    ON crm_companies (organization_id, lower(state_name));
 
 -- The records that have a point: the points of the map (11d).
 CREATE INDEX IF NOT EXISTS idx_crm_leads_place_point

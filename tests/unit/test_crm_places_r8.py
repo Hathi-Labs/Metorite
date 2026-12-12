@@ -44,7 +44,7 @@ from acb_common import get_settings
 from sqlalchemy import text
 
 from tests.unit import _r8_lists as r8_lists
-from tests.unit.test_crm_product_r8 import _call, _member, _scalar
+from tests.unit.test_crm_product_r8 import _admin, _call, _member, _scalar
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _DB_GATE,
     app_engine,
@@ -54,7 +54,8 @@ from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
 pytestmark = _DB_GATE
 
 _MIGRATIONS = Path(__file__).resolve().parents[2] / "infra" / "postgres"
-_WIPE = ("crm_status_changes", "crm_activities", "crm_deal_contacts", "crm_deals",
+_WIPE = ("crm_deleted_records", "crm_views", "crm_status_changes", "crm_activities",
+         "crm_deal_contacts", "crm_deals",
          "crm_leads", "crm_contacts", "crm_companies", "crm_change_log",
          "crm_deal_statuses", "crm_lead_statuses", "crm_field_defs", "crm_settings")
 _TABLES = ("crm_leads", "crm_contacts", "crm_companies")
@@ -257,15 +258,15 @@ async def test_r8_a_new_pin_with_no_city_clears_the_old_city(pl, app_engine) -> 
     """The body that the screen sends names only what changed (`placeBody`)."""
     lead = await _lead(pl, pl.org_a, "Moved", {"pin": "560066"})
     assert lead["place"]["city"] == "Bengaluru"
-    # A save while the lookup failed: the PIN alone.
+    # A save while the lookup failed: the PIN alone. 194107 has no city.
     moved = await _ok(pl, pl.org_a, "PATCH", f"/crm/leads/{lead['id']}",
-                      {"place": {"pin": "194101"}})
+                      {"place": {"pin": "194107"}})
     assert (moved["place"]["state_name"], moved["place"]["city"]) == ("Ladakh", None)
     assert moved["place"]["district"] == "Leh"
     # A save after the lookup: the PIN and what it changed on the screen.
     other = await _lead(pl, pl.org_a, "Moved too", {"pin": "560066"})
     shown = await _ok(pl, pl.org_a, "PATCH", f"/crm/leads/{other['id']}", {
-        "place": {"pin": "194101", "state_name": "Ladakh", "city": None}})
+        "place": {"pin": "194107", "state_name": "Ladakh", "city": None}})
     assert (shown["place"]["state_name"], shown["place"]["city"]) == ("Ladakh", None)
     # A PIN sent as a number is its digits.
     number = await _lead(pl, pl.org_a, "Number", {"pin": 411001})
@@ -285,6 +286,10 @@ async def test_r8_a_mirror_crm_holds_no_place(pl, app_engine) -> None:
     assert "place" not in read
     listed = await _ok(pl, pl.org_a, "GET", "/crm/leads")
     assert all("place" not in r for r in listed["rows"])
+    # A place filter answers as off: the whole list, never an empty one.
+    for query in ("place.state=Karnataka", "place=none", "place.zip=1"):
+        filtered = await _ok(pl, pl.org_a, "GET", f"/crm/leads?{query}")
+        assert filtered["total"] == listed["total"], query
 
 
 async def test_r8_an_unknown_pin_is_a_422_and_writes_nothing(pl, app_engine) -> None:
@@ -472,3 +477,124 @@ async def test_r8_off_the_flag_the_full_export_is_the_file_of_before(
     off = await _zip_heads(pl, pl.org_a)
     assert off["leads"] == [c for c in on["leads"] if c not in _COLUMNS]
     assert not set(_COLUMNS) & set(off.get("companies", []))
+
+
+# ── B1. A city with accents in GeoNames, and case ───────────────────────────
+
+
+async def test_r8_the_city_filter_folds_accents_and_case(pl, app_engine) -> None:
+    """GeoNames writes "Ghāziābād" and "Kolhāpur". A PIN stores the ASCII name,
+    and the filter folds the marks of both sides, so each spelling finds it."""
+    g = await _lead(pl, pl.org_a, "Gauri", {"pin": "201001"})
+    k = await _lead(pl, pl.org_a, "Kiran", {"pin": "416001"})
+    typed = await _lead(pl, pl.org_a, "Typed", {"city": "Ghāziābād", "country_code": "IN"})
+    assert (g["place"]["city"], k["place"]["city"]) == ("Ghaziabad", "Kolhapur")
+    for city, ids in (("Ghaziabad", {g["id"], typed["id"]}), ("ghāziābād", {g["id"], typed["id"]}),
+                      ("KOLHAPUR", {k["id"]}), ("Kolhāpur", {k["id"]})):
+        listed = await _ok(pl, pl.org_a, "GET", f"/crm/leads?place.city={city}")
+        assert {r["id"] for r in listed["rows"]} == ids, city
+    # N3: the state ignores case too, in India and outside it.
+    texas = await _lead(pl, pl.org_a, "Tex", {"state_name": "Texas", "country_code": "US"})
+    for query, want in (("place.state=uttar%20pradesh", g["id"]), ("place.state=TEXAS", texas["id"])):
+        listed = await _ok(pl, pl.org_a, "GET", f"/crm/leads?{query}")
+        assert [r["id"] for r in listed["rows"]] == [want], query
+
+
+# ── S1. A state of a GSTIN follows a corrected GSTIN ────────────────────────
+
+
+async def test_r8_a_gstin_state_follows_a_corrected_gstin_and_a_typed_one_stays(
+        pl, app_engine) -> None:
+    company = await _ok(pl, pl.org_a, "POST", "/crm/organizations", {
+        "name": "Wrong GSTIN Ltd", "custom": {"gstin": _gstin("29")}}, code=201)
+    assert company["place"]["state_name"] == "Karnataka"
+    fixed = await _ok(pl, pl.org_a, "PATCH", f"/crm/organizations/{company['id']}",
+                      {"custom": {"gstin": _gstin("27")}})
+    assert (fixed["place"]["state_name"], fixed["place"]["source"]) == ("Maharashtra", "gstin")
+    typed = await _ok(pl, pl.org_a, "PATCH", f"/crm/organizations/{company['id']}",
+                      {"place": {"state_name": "Goa"}})
+    assert typed["place"]["state_name"] == "Goa"
+    again = await _ok(pl, pl.org_a, "PATCH", f"/crm/organizations/{company['id']}",
+                      {"custom": {"gstin": _gstin("29")}})
+    assert again["place"]["state_name"] == "Goa"
+
+
+# ── S2. A placeholder PIN stores no PIN precision ───────────────────────────
+
+
+async def test_r8_a_placeholder_pin_stores_the_city_point_as_city(pl, app_engine) -> None:
+    lead = await _lead(pl, pl.org_a, "Gurgaon", {"pin": "122001"})
+    assert (lead["place"]["precision"], lead["place"]["source"]) == ("city", "pin")
+    assert lead["place"]["city"] == "Gurugram"
+
+
+# ── B3. A saved view keeps the place filter ─────────────────────────────────
+
+
+async def test_r8_a_saved_view_keeps_the_place_filter_on_the_flag_only(
+        pl, app_engine, monkeypatch) -> None:
+    body = {"entity": "leads", "name": "Karnataka leads",
+            "filters": {"place": {"state": "Karnataka", "city": "Bengaluru"}}}
+    made = await _ok(pl, pl.org_a, "POST", "/crm/views", body, code=201)
+    assert made["filters"]["place"] == {"state": "Karnataka", "city": "Bengaluru"}
+    listed = await _ok(pl, pl.org_a, "GET", "/crm/views?entity=leads")
+    rows = listed if isinstance(listed, list) else listed.get("views", listed.get("rows", []))
+    assert any(v["filters"].get("place") == body["filters"]["place"] for v in rows)
+    bad = await _call(pl, _member(pl.org_a), "POST", "/crm/views", {
+        **body, "name": "Bad", "filters": {"place": {"none": True, "state": "Goa"}}})
+    assert bad.status_code == 422 and bad.json()["detail"]["code"] == "place_filter"
+    _flag(monkeypatch, "")
+    off = await _call(pl, _member(pl.org_a), "POST", "/crm/views", {**body, "name": "Off"})
+    assert off.status_code == 422 and "Unknown filter ['place']" in off.text
+
+
+# ── Convert and merge ───────────────────────────────────────────────────────
+
+
+async def test_r8_a_convert_carries_the_place_to_the_contact_and_the_company(
+        pl, app_engine) -> None:
+    lead = await _ok(pl, pl.org_a, "POST", "/crm/leads", {
+        "first_name": "Convert", "organization_name": "Convert Co", "email": "conv@places.test",
+        "place": {"pin": "560066"}}, code=201)
+    made = await _ok(pl, pl.org_a, "POST", f"/crm/leads/{lead['id']}/convert", {})
+    contact, company, deal = made["contact"], made["organization"], made["deal"]
+    for table, record in (("crm_contacts", contact), ("crm_companies", company)):
+        row = _row(pl, table, record["id"])
+        assert (row.pin, row.state_name, row.place_source) == ("560066", "Karnataka", "pin"), table
+    read = await _ok(pl, pl.org_a, "GET", f"/crm/deals/{deal['id']}")
+    assert read["place"]["pin"] == "560066"
+
+
+async def test_r8_a_convert_keeps_the_place_of_a_company_that_has_one(pl, app_engine) -> None:
+    company = await _ok(pl, pl.org_a, "POST", "/crm/organizations", {
+        "name": "Placed Co", "place": {"pin": "411001"}}, code=201)
+    lead = await _lead(pl, pl.org_a, "Second", {"pin": "560066"})
+    made = await _ok(pl, pl.org_a, "POST", f"/crm/leads/{lead['id']}/convert",
+                     {"company_id": company["id"]})
+    assert made["organization"]["id"] == company["id"]
+    assert _row(pl, "crm_companies", company["id"]).pin == "411001"
+
+
+async def test_r8_a_merge_keeps_the_place_of_the_record_that_has_one(
+        pl, app_engine, monkeypatch) -> None:
+    monkeypatch.setattr(get_settings(), "crm_merge_orgs", "*", raising=False)
+    monkeypatch.setattr(get_settings(), "crm_recycle_bin_orgs", "*", raising=False)
+    kept = await _lead(pl, pl.org_a, "Kept")
+    other = await _lead(pl, pl.org_a, "Other", {"pin": "411001"})
+    compare = await _call(pl, _admin(pl.org_a), "GET",
+                          f"/crm/duplicates/leads/compare?keep={kept['id']}&other={other['id']}")
+    assert compare.status_code == 200, compare.text
+    res = await _call(pl, _admin(pl.org_a), "POST", f"/crm/leads/{kept['id']}/merge",
+                      {"other": other["id"], "picks": [], "seen": compare.json()["seen"]})
+    assert res.status_code == 200, res.text
+    row = _row(pl, "crm_leads", kept["id"])
+    assert (row.pin, row.state_name, row.city) == ("411001", "Maharashtra", "Pune")
+    # A kept record with its own place keeps it.
+    mine = await _lead(pl, pl.org_a, "Mine", {"pin": "560066"})
+    theirs = await _lead(pl, pl.org_a, "Theirs", {"pin": "411001"})
+    compare = await _call(pl, _admin(pl.org_a), "GET",
+                          f"/crm/duplicates/leads/compare?keep={mine['id']}&other={theirs['id']}")
+    res = await _call(pl, _admin(pl.org_a), "POST", f"/crm/leads/{mine['id']}/merge",
+                      {"other": theirs["id"], "picks": [], "seen": compare.json()["seen"]})
+    assert res.status_code == 200, res.text
+    assert _row(pl, "crm_leads", mine["id"]).pin == "560066"

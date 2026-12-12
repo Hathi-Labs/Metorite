@@ -1847,8 +1847,11 @@ async def extra_filters(
         # clause is added, as an unknown name was before. `places` imports
         # this module, so the import is here.
         from gateway.routes.crm import places
+        from gateway.routes.crm.flags import places_allowed
 
-        more, more_bound = places.list_filters(entity, given.place)
+        # A Mirror CRM answers as off: Zoho owns its records (one read, on the flag only).
+        mirror = places_allowed(current_tenant()) and await is_mirror_mode(db, current_tenant())
+        more, more_bound = places.list_filters(entity, given.place, mirror=mirror)
         clauses.extend(more)
         bound.update(more_bound)
     return tuple(clauses), bound

@@ -238,6 +238,15 @@ export function fillFromPin(form: PlaceForm, typed: ReadonlySet<PlaceKey>, found
   };
 }
 
+/**
+ * The inputs of a stored place that a person typed: each one that holds a value
+ * when the source of the place is `typed`. A PIN fill on the editor keeps them.
+ */
+export function typedKeys(place: Place | null): PlaceKey[] {
+  if (!place || place.source !== "typed") return [];
+  return PLACE_KEYS.filter((key) => Boolean(formOf(place)[key].trim()));
+}
+
 /** The note under a filled group: "Filled from PIN 560066". */
 export function pinNote(pin: string): string {
   return `Filled from PIN ${pinDigits(pin)}`;
@@ -271,7 +280,13 @@ export function formEmpty(form: PlaceForm): boolean {
 // ── The words of the lookup ─────────────────────────────────────────────────
 
 export const LOOKING_UP = (pin: string) => `Looking up PIN ${pinDigits(pin)}…`;
-export const LOOKUP_FAILED = "Could not look up the PIN. Check the connection, then try again.";
+export const LOOKUP_FAILED = "Could not look up the PIN.";
+
+/**
+ * The credit of the lookup files (GeoNames, CC BY 4.0). It shows where a filled
+ * place shows. `THIRD_PARTY_NOTICES.md` holds the full notice.
+ */
+export const PLACES_CREDIT = "Places: GeoNames (CC BY 4.0)";
 
 /** The words of a refused lookup: the gateway's own, which name a next step. */
 export function lookupRefusal(message: string | undefined, pin: string): string {
@@ -322,6 +337,18 @@ export function placeQuery(filter: PlaceFilter | undefined | null): Record<strin
   if (filter.state?.trim()) out[PLACE_PARAMS.state] = filter.state.trim();
   if (filter.city?.trim()) out[PLACE_PARAMS.city] = filter.city.trim();
   return out;
+}
+
+/**
+ * The view with its place filter only on the flag. Off it, a place key of the
+ * address is no filter: the list, the count, the chips and Clear read the view
+ * of before the slice.
+ */
+export function withPlaces<V extends { place?: PlaceFilter }>(view: V, on: boolean | null): V {
+  // `null`: the flag is not known yet, so the filter of a link waits for it.
+  if (on !== false || view.place === undefined) return view;
+  const { place: _dropped, ...rest } = view;
+  return rest as V;
 }
 
 /** The chip of the filter: "Place: Pune, Maharashtra" or "No place". */

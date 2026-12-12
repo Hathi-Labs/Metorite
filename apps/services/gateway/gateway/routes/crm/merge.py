@@ -559,6 +559,11 @@ def _take(kept: Any, other: Any, entity: Entity, offered: Iterable[str],
     shown = set(offered)
     if entity is ORGANIZATIONS and _empty(_value(kept, "address")):
         out["address"] = _value(other, "address")
+    # CRX 11a: the place of the other record when the kept one has none, as the
+    # address. Off the flag, nothing.
+    from gateway.routes.crm import places
+
+    out.update(places.merge_values(entity, kept, other))
     mine = from_jsonb(kept.custom) or {}
     for key, value in (from_jsonb(other.custom) or {}).items():
         if ip.CUSTOM + key not in shown and _empty(mine.get(key)) and not _empty(value):
@@ -582,7 +587,9 @@ def _as_row(values: dict[str, Any], gone: Iterable[str] = ()) -> dict[str, Any]:
         if key.startswith(ip.CUSTOM):
             put[key.removeprefix(ip.CUSTOM)] = value
         else:
-            out[key] = Decimal(str(value)) if isinstance(value, float) else value
+            # The point of a place (CRX 11a) is a double, never a numeric.
+            out[key] = (Decimal(str(value)) if isinstance(value, float)
+                        and key not in ("lat", "lng") else value)
     drop = tuple(k.removeprefix(ip.CUSTOM) for k in gone)
     if put or drop:
         out["custom"] = CustomMerge(put=put, drop=drop)

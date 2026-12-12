@@ -1,0 +1,161 @@
+// "Edit place" changes nothing by itself (CRX rung 11a, fix round B2).
+//
+// The runner has no DOM, so this test runs the effects of the editor with a
+// small hook runtime: `useState`, `useRef` and `useEffect` keep their slots in
+// call order, each effect runs after a render, and the fake timers run the
+// wait of the PIN box. The lookup is a fake. The shared select is a plain
+// stand-in, because the real one listens to the document.
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const hooks = vi.hoisted(() => ({
+  slots: [] as unknown[],
+  at: 0,
+  effects: [] as Array<() => void | (() => void)>,
+}));
+
+vi.mock("react", async (orig) => {
+  const real = await orig<typeof import("react")>();
+  return {
+    ...real,
+    useState: (init: unknown) => {
+      const k = hooks.at++;
+      if (!(k in hooks.slots)) hooks.slots[k] = typeof init === "function" ? (init as () => unknown)() : init;
+      const set = (next: unknown) => {
+        hooks.slots[k] = typeof next === "function" ? (next as (v: unknown) => unknown)(hooks.slots[k]) : next;
+      };
+      return [hooks.slots[k], set];
+    },
+    useRef: (init: unknown) => {
+      const k = hooks.at++;
+      if (!(k in hooks.slots)) hooks.slots[k] = { current: init };
+      return hooks.slots[k];
+    },
+    useEffect: (fn: () => void | (() => void), deps?: unknown[]) => {
+      const k = hooks.at++;
+      const before = hooks.slots[k] as unknown[] | undefined;
+      if (!before || !deps || deps.some((d, j) => !Object.is(d, before[j]))) {
+        hooks.slots[k] = deps ?? [];
+        hooks.effects.push(fn);
+      }
+    },
+    useId: () => "place",
+  };
+});
+
+vi.mock("@/components/ui/SelectButton", async () => {
+  const { createElement: h } = await vi.importActual<typeof import("react")>("react");
+  return {
+    default: (props: { label: string; value: string }) =>
+      h("output", { "data-select": props.label }, props.value),
+  };
+});
+
+const lookupPin = vi.hoisted(() => vi.fn());
+vi.mock("../lib/api", async (orig) => ({
+  ...(await orig<typeof import("../lib/api")>()),
+  lookupPin,
+}));
+
+import RecordPlace from "./RecordPlace";
+
+/** One render, then each effect that it asked for. */
+function render(element: ReturnType<typeof createElement>): string {
+  hooks.at = 0;
+  hooks.effects = [];
+  const html = renderToStaticMarkup(element);
+  for (const effect of hooks.effects) effect();
+  return html;
+}
+
+/** Mount, run the effects and the timers of the PIN box, and render again. */
+async function mount(record: Record<string, unknown>, onPatch = vi.fn()): Promise<string> {
+  hooks.slots = [];
+  const element = createElement(RecordPlace, {
+    entity: "leads",
+    record,
+    saving: false,
+    startEditing: true,
+    onPatch,
+  });
+  render(element);
+  await vi.advanceTimersByTimeAsync(1000);
+  render(element);
+  return render(element);
+}
+
+const TYPED_LEH = {
+  id: "1",
+  place: {
+    country_code: "IN",
+    state_code: "LA",
+    state_name: "Ladakh",
+    district: "Leh",
+    city: "Leh",
+    pin: "194101",
+    lat: 34.165,
+    lng: 77.584,
+    precision: "pin",
+    source: "typed",
+  },
+};
+
+const WHITEFIELD = {
+  id: "2",
+  place: {
+    country_code: "IN",
+    state_code: "KA",
+    state_name: "Karnataka",
+    district: "Bengaluru Urban",
+    city: "Whitefield",
+    pin: "560066",
+    lat: 12.97,
+    lng: 77.75,
+    precision: "pin",
+    source: "pin",
+  },
+};
+
+/** A lookup that would overwrite the city, if the editor asked it. */
+const OTHER_PLACE = {
+  place: {
+    pin: "560066",
+    district: "Bengaluru Urban",
+    state_name: "Karnataka",
+    state_code: "KA",
+    country_code: "IN",
+    city: "Bengaluru",
+    lat: 12.97,
+    lng: 77.59,
+  },
+};
+
+describe("Edit place on a stored place (fix round B2)", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    lookupPin.mockReset();
+    lookupPin.mockResolvedValue(OTHER_PLACE);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("asks no lookup on mount, keeps the typed city, and Save waits for an edit", async () => {
+    const onPatch = vi.fn();
+    const html = await mount(TYPED_LEH, onPatch);
+    expect(lookupPin).not.toHaveBeenCalled();
+    expect(html).toContain('value="Leh"');
+    expect(html).toContain('value="194101"');
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Save place<\/button>/);
+    expect(onPatch).not.toHaveBeenCalled();
+  });
+
+  it("keeps a city that a PIN place holds, such as Whitefield on 560066", async () => {
+    const html = await mount(WHITEFIELD);
+    expect(lookupPin).not.toHaveBeenCalled();
+    expect(html).toContain('value="Whitefield"');
+    expect(html).not.toContain('value="Bengaluru"');
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Save place<\/button>/);
+  });
+});

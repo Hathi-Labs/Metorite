@@ -14,6 +14,10 @@
  * refused with the gateway's words, and failed with "Try again". It is one
  * `role="status"` region (M9). A newer PIN drops the answer of an older one
  * (M17). Shared controls only: `Input`, `SelectButton` and `Button`.
+ *
+ * ⚠️ Only a PIN that the member typed asks. A stored PIN on mount asks
+ * nothing, so "Edit place" never changes a stored city or state by itself, and
+ * Save waits for a real edit. Fence: `components/crmPlacesMount.test.ts`.
  */
 
 import { useEffect, useId, useRef, useState } from "react";
@@ -29,6 +33,7 @@ import {
   INDIA_STATES,
   LOOKING_UP,
   LOOKUP_FAILED,
+  PLACES_CREDIT,
   countryOptions,
   fillFromPin,
   lookupRefusal,
@@ -58,6 +63,7 @@ export default function PlaceGroup({
   disabled = false,
   initialNote = null,
   showLegend = true,
+  initialTyped = [],
 }: {
   value: PlaceForm;
   onChange: (next: PlaceForm) => void;
@@ -69,9 +75,13 @@ export default function PlaceGroup({
    * the legend for a screen reader only.
    */
   showLegend?: boolean;
+  /** The inputs that hold a typed value already: a PIN fill keeps them. */
+  initialTyped?: readonly PlaceKey[];
 }) {
   const id = useId();
-  const [typed, setTyped] = useState<ReadonlySet<PlaceKey>>(() => new Set());
+  const [typed, setTyped] = useState<ReadonlySet<PlaceKey>>(() => new Set(initialTyped));
+  // Only a PIN that the member typed asks: a stored one on mount never does.
+  const [pinTyped, setPinTyped] = useState(false);
   const [lookup, setLookup] = useState<LookupState>({ kind: "idle" });
   const [retry, setRetry] = useState(0);
   // The form of the moment, for the answer of a lookup that the member typed past.
@@ -81,14 +91,14 @@ export default function PlaceGroup({
   typedRef.current = typed;
 
   const pin = pinDigits(value.pin);
-  const asks = wantsLookup(value);
+  const asks = pinTyped && wantsLookup(value);
   useEffect(() => {
     if (!asks) {
       setLookup((was) => (was.kind === "idle" ? was : { kind: "idle" }));
       return;
     }
     const stop = new AbortController();
-    const timer = window.setTimeout(() => {
+    const timer = setTimeout(() => {
       setLookup({ kind: "loading", pin });
       api
         .lookupPin(pin, stop.signal)
@@ -108,7 +118,7 @@ export default function PlaceGroup({
     }, LOOKUP_WAIT_MS);
     return () => {
       stop.abort();
-      window.clearTimeout(timer);
+      clearTimeout(timer);
     };
     // `onChange` is the caller's setter. The lookup runs again for a new PIN only.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -116,6 +126,7 @@ export default function PlaceGroup({
 
   const set = (key: PlaceKey, next: string) => {
     setTyped((was) => new Set(was).add(key));
+    if (key === "pin") setPinTyped(true);
     onChange({ ...latest.current, [key]: next });
   };
 
@@ -208,6 +219,7 @@ export default function PlaceGroup({
         idleText={initialNote}
         onRetry={() => setRetry((n) => n + 1)}
       />
+      <p className="text-[10px] text-muted-foreground">{PLACES_CREDIT}</p>
     </fieldset>
   );
 }
@@ -225,7 +237,7 @@ export function PlaceNote({
   onRetry: () => void;
 }) {
   return (
-    <div id={id} role="status" className="flex min-h-5 flex-wrap items-center gap-x-2 text-[11px]">
+    <div id={id} role="status" className="flex min-h-7 flex-wrap items-center gap-x-2 text-[11px]">
       {state.kind === "loading" ? (
         <span className="text-muted-foreground">{LOOKING_UP(state.pin)}</span>
       ) : state.kind === "filled" ? (
@@ -235,7 +247,7 @@ export function PlaceNote({
       ) : state.kind === "failed" ? (
         <>
           <span className="text-destructive">{LOOKUP_FAILED}</span>
-          <Button variant="text" size="none" className="text-[11px]" onClick={onRetry}>
+          <Button variant="secondary" size="sm" onClick={onRetry}>
             Try again
           </Button>
         </>

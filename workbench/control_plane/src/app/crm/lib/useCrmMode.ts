@@ -460,6 +460,16 @@ export function usePlacesFlag(enabled: boolean): boolean {
   return useModeBody(enabled)?.places === true;
 }
 
+/**
+ * The same flag for the address of the page: `null` while the mode read runs,
+ * so a place filter of a link waits for the answer and is not dropped first.
+ */
+export function usePlacesFlagKnown(enabled: boolean): boolean | null {
+  const { body, loading } = useModeRead(enabled);
+  if (enabled && loading && body === null) return null;
+  return body?.places === true;
+}
+
 export type CoreStatesState = {
   /** `null` with no `entities` block: the rail and `/crm` draw as before. */
   states: CoreStates | null;

@@ -19,7 +19,16 @@ import { useState } from "react";
 
 import Button from "@/components/ui/Button";
 
-import { formChanged, formOf, placeBody, placeLine, placeOf, type PlaceForm } from "../lib/places";
+import {
+  PLACES_CREDIT,
+  formChanged,
+  formOf,
+  placeBody,
+  placeLine,
+  placeOf,
+  typedKeys,
+  type PlaceForm,
+} from "../lib/places";
 import type { EntitySlug } from "../lib/types";
 import PlaceGroup from "./PlaceGroup";
 
@@ -89,6 +98,7 @@ export default function RecordPlace({
             onChange={setForm}
             disabled={saving}
             showLegend={false}
+            initialTyped={typedKeys(place)}
             initialNote={place?.pin && place.source === "pin" ? `Filled from PIN ${place.pin}` : null}
           />
           <div className="flex flex-wrap justify-end gap-2">
@@ -109,6 +119,9 @@ export default function RecordPlace({
         <div className="mt-1 min-w-0">
           <p className="break-words text-xs text-foreground">{line}</p>
           {detail && <p className="break-words text-xs text-muted-foreground">{detail}</p>}
+          {place?.lat !== null && place?.lat !== undefined && (
+            <p className="text-[10px] text-muted-foreground">{PLACES_CREDIT}</p>
+          )}
         </div>
       ) : (
         <p className="mt-1 text-xs text-muted-foreground">
