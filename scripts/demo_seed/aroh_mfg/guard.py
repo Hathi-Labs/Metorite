@@ -18,12 +18,12 @@ check below holds. Each check is its own function, so a test can hit each one.
 
 from __future__ import annotations
 
+import ipaddress
 import re
 from collections.abc import Callable, Mapping
 from typing import Any
 from urllib.parse import urlparse
 
-LOOPBACK = frozenset({"127.0.0.1", "localhost", "::1"})
 STACK_NAME = "aroh-app-test"
 SEED_ORG_SLUGS = ("default", "northwind-demo")
 REAL_ORG_DOMAINS = ("dewin.in", "fracktal.in", "metorite.com")
@@ -38,22 +38,72 @@ class GuardRefused(RuntimeError):
 
 
 def _host(url: str) -> str | None:
-    return urlparse(url.replace("postgresql+psycopg", "postgresql")).hostname
+    try:
+        return urlparse(url.replace("postgresql+psycopg", "postgresql")).hostname
+    except ValueError:
+        return None
 
 
 # ── 1. Loopback ──────────────────────────────────────────────────────────
+#
+# The database DSN goes through libpq's own parser, because a query parameter
+# (`?host=`, `?hostaddr=`) overrides the netloc, and a `service` reads its
+# host from a file this guard cannot see. Every `host` and `hostaddr` element
+# (libpq splits them on commas) must be loopback. A unix-socket path (it
+# starts with "/") is accepted: a socket reaches only a server on this machine.
+# A DSN with no host refuses, because libpq then takes PGHOST or a default.
+
+_ENV_HOST_KEYS = ("PGHOST", "PGHOSTADDR")
+
+
+def is_loopback(host: str) -> bool:
+    h = host.strip().lower().rstrip(".")
+    if h == "localhost" or h.startswith("/"):
+        return True
+    try:
+        return ipaddress.ip_address(h.strip("[]")).is_loopback
+    except ValueError:
+        return False
+
+
+def _db_hosts(dsn: str) -> list[str]:
+    from psycopg.conninfo import conninfo_to_dict
+
+    try:
+        params = conninfo_to_dict(dsn.replace("postgresql+psycopg://", "postgresql://"))
+    except Exception as exc:
+        raise GuardRefused(f"the database DSN does not parse: {exc}") from exc
+    if params.get("service"):
+        raise GuardRefused("the database DSN names a service")
+    hosts = []
+    for key in ("host", "hostaddr"):
+        # An empty element means the default socket on this machine.
+        hosts.extend(h.strip() for h in str(params.get(key) or "").split(",") if h.strip())
+    if not hosts:
+        raise GuardRefused("the database DSN names no host")
+    return hosts
+
 
 def check_loopback(env: Mapping[str, str], local: bool = False) -> None:
-    dsn = env.get("DEMO_DATABASE_URL", DEFAULT_DSN)
-    gateway = env.get("DEMO_GATEWAY_URL", DEFAULT_GATEWAY)
-    for what, url in (("database", dsn), ("gateway", gateway)):
-        host = _host(url)
-        # The seed_demo.py exception: inside the dev container (task 5638) the
-        # host's Docker publishes the database. Only for a --local run.
-        container = (local and env.get("DEV_UP_IN_CONTAINER") == "1"
-                     and host == "host.docker.internal")
-        if host not in LOOPBACK and not container:
-            raise GuardRefused(f"the {what} URL is not on loopback ({host})")
+    # The seed_demo.py exception: inside the dev container (task 5638) the
+    # host's Docker publishes the database. Only for a --local run.
+    container = local and env.get("DEV_UP_IN_CONTAINER") == "1"
+
+    def ok(host: str) -> bool:
+        return is_loopback(host) or (container and host == "host.docker.internal")
+
+    if env.get("PGSERVICE"):
+        raise GuardRefused("PGSERVICE is set")
+    for key in _ENV_HOST_KEYS:
+        for h in str(env.get(key) or "").split(","):
+            if h.strip() and not ok(h.strip()):
+                raise GuardRefused(f"{key} is not on loopback ({h.strip()})")
+    for h in _db_hosts(env.get("DEMO_DATABASE_URL", DEFAULT_DSN)):
+        if not ok(h.strip()):
+            raise GuardRefused(f"the database URL is not on loopback ({h.strip() or 'empty'})")
+    gateway = _host(env.get("DEMO_GATEWAY_URL", DEFAULT_GATEWAY))
+    if not gateway or not ok(gateway):
+        raise GuardRefused(f"the gateway URL is not on loopback ({gateway})")
 
 
 # ── 2. The stack name ────────────────────────────────────────────────────
@@ -127,16 +177,26 @@ _HOSTNAME = re.compile(r"^[a-z0-9-]+(\.[a-z0-9-]+)+\.?$", re.IGNORECASE)
 
 
 def _url_hosts(value: str) -> list[str]:
-    """The host names in a URL-like value: each ``scheme://host`` part, or the
-    whole value when it is a bare host name. An email address is not a URL."""
+    """The host names in a URL-like value.
+
+    A part is ``scheme://host...``, ``//host...`` or a scheme-less
+    ``host[:port][/path]``. A plain email address (``user@host``, no scheme)
+    is not a URL, so it is skipped.
+    """
     hosts = []
     for part in re.split(r"[\s,;]+", value.strip()):
-        if "://" in part:
+        if not part:
+            continue
+        if "://" in part or part.startswith("//"):
             h = _host(part)
-            if h:
-                hosts.append(h.lower())
-        elif _HOSTNAME.match(part):
-            hosts.append(part.lower().rstrip("."))
+        elif "@" in part:
+            continue
+        else:
+            h = _host("//" + part)
+            if h and not _HOSTNAME.match(h):
+                h = None
+        if h:
+            hosts.append(h.lower().rstrip("."))
     return hosts
 
 
