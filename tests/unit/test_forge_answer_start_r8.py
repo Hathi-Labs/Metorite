@@ -97,8 +97,22 @@ FORGE-6b:
 * N10. ``S`` :func:`start_answer_run` and :func:`_answer_after_end` drop the
   test of an open run.
   ``test_an_old_run_that_is_not_open_makes_no_new_run``.
-* N11. A second writer of a ``prompt`` row with ``content.system``.
-  ``test_only_the_hand_over_writes_a_server_prompt``.
+* N11. A second writer of a ``prompt`` row with ``content.system``: a dict
+  literal, ``x["system"] = True``, a keyword or a JSON text.
+  ``test_only_the_hand_over_writes_a_server_prompt`` and
+  ``TestTheFenceFindsEachForm``.
+
+The repair round (each turned red first):
+
+* R1. ``S`` :data:`ANSWER_RUN_STATUSES` takes ``stopping`` again.
+  ``test_a_stop_of_the_person_is_never_lost``.
+* R2. ``S`` :func:`_answer_after_end` drops :data:`_AGENT_AFTER_SQL`.
+  ``test_the_unread_test_needs_no_flag[agent_acted]``.
+* R4. ``R`` ``_write_activity`` calls the hook on a replay.
+  ``test_a_replay_on_an_open_run_makes_nothing``.
+* R5. ``R`` ``member_connection_stamp`` drops ``expires_at > now()``.
+  ``test_an_expired_seat_makes_no_new_run``.
+* N5 and N6 hold one vet each now, in :func:`_answer_run_blocked`.
 """
 
 from __future__ import annotations
@@ -107,6 +121,7 @@ import ast
 import asyncio
 import inspect
 import itertools
+import re
 import secrets
 import uuid
 from pathlib import Path
@@ -824,6 +839,165 @@ class TestAnAnswerStartsANewRun:
 
 
 @_DB_GATE
+class TestTheRepairRound:
+    """The repair round of 6b: a Stop, the unread test with SW-43 off, the
+    withdraw window, a replay and an expired seat."""
+
+    async def test_a_stop_of_the_person_is_never_lost(self, f) -> None:
+        """R1. Alice answers while the process runs, then presses Stop. The
+        run is ``stopping``. The report ``ended`` makes no new run, and the
+        hook does not abandon the run."""
+        async with _session(f.p) as call:
+            run, order, _ = await _asked(f, call, work=RUNNING)
+            got = await _answer(call, f.alice, run)
+            assert got.status_code == 201, got.text
+            stop = await call(f.alice, "POST", f"/projects/agent-runs/{run}/activities",
+                              {"type": "prompt", "signal": "stop", "body": "Stop.",
+                               "idempotency_key": _key()})
+            assert stop.status_code == 201, stop.text
+            assert _status(f, run) == "stopping"
+            await _sync(f, jobs=[_job(order, "stopping")])
+            await _sync(f, jobs=[_job(order)])
+        assert len(_runs_of(f, run)) == 1
+        assert _status(f, run) == "stopping"
+        assert [a for a in _acts(f, run, "response") if a.content.get("system")] == []
+
+    @pytest.mark.parametrize("acted", [True, False], ids=["agent_acted", "no_act"])
+    async def test_the_unread_test_needs_no_flag(self, f, monkeypatch, acted) -> None:
+        """R2. SW-43 is off, so no read writes ``read_at``. An act of the
+        agent after the answer means that the agent read it: the report
+        ``ended`` makes no run. With no act after the answer, it makes one."""
+        monkeypatch.setattr(get_settings(), "agent_answer_change_enabled", False)
+        async with _session(f.p) as call:
+            run, order, _ = await _asked(f, call, work=RUNNING)
+            got = await _answer(call, f.alice, run)
+            assert got.status_code == 201, got.text
+            if acted:
+                read = await call(f.watcher, "GET", f"/projects/agent-runs/{run}")
+                assert read.status_code == 200, read.text
+                said = await call(f.watcher, "POST", f"/projects/agent-runs/{run}/activities",
+                                  {"type": "thought", "body": "Got it.",
+                                   "idempotency_key": _key()})
+                assert said.status_code == 201, said.text
+            stamped = _rows(f.p, "SELECT content ? 'read_at' AS r FROM pm_agent_run_activities"
+                                 " WHERE id = CAST(:a AS uuid)", a=got.json()["activity"]["id"])
+            assert stamped[0].r is False
+            await _sync(f, jobs=[_job(order)])
+        if acted:
+            assert len(_runs_of(f, run)) == 1 and _status(f, run) == "in_progress"
+        else:
+            _the_hand_over(f, run)
+
+    async def test_a_withdraw_after_the_hand_over_gets_409(self, f) -> None:
+        """R3 (§4.9). The hand-over closes the withdraw window: the old run
+        is no longer ``in_progress``. The new run and its order stay."""
+        async with _session(f.p) as call:
+            run, _, _ = await _asked(f, call)
+            got = await _answer(call, f.alice, run)
+            assert got.status_code == 201, got.text
+            back = await call(f.alice, "POST", f"/projects/agent-runs/{run}/answer/withdraw",
+                              {"answer_id": got.json()["activity"]["id"],
+                               "idempotency_key": _key()})
+        assert back.status_code == 409, back.text
+        assert agent_runs._ANSWER_STALE in back.text
+        new = _the_hand_over(f, run)
+        assert [o.state for o in _orders_of(f, str(new.id))] == ["waiting"]
+
+    async def test_a_replay_on_an_open_run_makes_nothing(self, f) -> None:
+        """R4 (K5 by behaviour). The newest order was refused, so the answer
+        puts its order on the same run, and that order then ends. A hook on
+        the replay would see an open run and an ``ended`` newest order, and
+        start a run. The replay writes nothing."""
+        key = _key()
+        async with _session(f.p) as call:
+            run, _, _ = await _asked(f, call, work=REFUSED)
+            first = await _answer(call, f.alice, run, key)
+            assert first.status_code == 201, first.text
+            (made,) = _answer_orders(f, run)
+            _order_set(f, str(made.id), ENDED)
+            again = await _answer(call, f.alice, run, key)
+        assert again.status_code == 200, again.text
+        assert again.json()["activity"]["id"] == first.json()["activity"]["id"]
+        assert len(_runs_of(f, run)) == 1 and _status(f, run) == "in_progress"
+        assert [str(o.id) for o in _answer_orders(f, run)] == [str(made.id)]
+
+    async def test_an_expired_seat_makes_no_new_run(self, f, monkeypatch) -> None:
+        """R5. The seat connection expired. The answer is saved, no run is
+        new, and one log line says why."""
+        said: list[tuple[str, dict[str, Any]]] = []
+        monkeypatch.setattr(starts, "_log", SimpleNamespace(
+            info=lambda event, **kw: said.append((event, kw))))
+        seat = _seat(f.p, f.org, ALICE, _connection(f.p, f.org, ALICE, CLIENT_ID, "Seat 3"))
+        async with _session(f.p) as call:
+            run, _, question = await _asked(f, call, seat=seat)
+            with f.p.admin_engine.begin() as c:
+                c.execute(text("UPDATE agent_connection SET expires_at = now() - interval '1 minute'"
+                               " WHERE id = CAST(:c AS uuid)"), {"c": seat})
+            got = await _answer(call, f.alice, run)
+        assert got.status_code == 201, got.text
+        assert got.json()["activity"]["in_reply_to"] == question
+        assert len(_runs_of(f, run)) == 1 and _status(f, run) == "in_progress"
+        assert _answer_orders(f, run) == []
+        assert ("forge.answer_run_skipped", {"run_id": run, "reason": "seat_gone"}) in said
+
+
+#: N11. The text of a module that can write a row of ``pm_agent_run_activities``.
+_ACTIVITY_WRITERS = ("pm_agent_run_activities", "_write_activity(", "_system_activity(")
+_JSON_SYSTEM = re.compile(r"""["']system["']\s*:\s*true\b""", re.IGNORECASE)
+
+
+def _system_writers(tree: ast.AST) -> list[str]:
+    """N11. The name of each function (or ``<module>``) of *tree* that sets a
+    ``system`` key to True: a dict literal, ``x["system"] = True``, a keyword
+    ``system=True`` (``dict(...)``, ``.update(...)``), or a JSON text."""
+    out: list[str] = []
+
+    def true(node: ast.AST | None) -> bool:
+        return isinstance(node, ast.Constant) and node.value is True
+
+    def visit(node: ast.AST, owner: str) -> None:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            owner = node.name
+        hit = (
+            (isinstance(node, ast.Dict) and any(
+                isinstance(k, ast.Constant) and k.value == "system" and true(v)
+                for k, v in zip(node.keys, node.values, strict=True)))
+            or (isinstance(node, ast.Assign) and true(node.value) and any(
+                isinstance(t, ast.Subscript) and isinstance(t.slice, ast.Constant)
+                and t.slice.value == "system" for t in node.targets))
+            or (isinstance(node, ast.Call) and any(
+                k.arg == "system" and true(k.value) for k in node.keywords))
+            or (isinstance(node, ast.Constant) and isinstance(node.value, str)
+                and _JSON_SYSTEM.search(node.value) is not None)
+        )
+        if hit:
+            out.append(owner)
+        for child in ast.iter_child_nodes(node):
+            visit(child, owner)
+
+    visit(tree, "<module>")
+    return out
+
+
+class TestTheFenceFindsEachForm:
+    """N11. The detector of the fence finds each way to write the key."""
+
+    @pytest.mark.parametrize("snippet", [
+        'def w():\n    c = {"body": "x", "system": True}\n',
+        'def w():\n    c = {}\n    c["system"] = True\n',
+        'def w():\n    c = dict(body="x", system=True)\n',
+        'def w():\n    c.update(system=True)\n',
+        'def w():\n    c = \'{"body": "x", "system": true}\'\n',
+    ], ids=["literal", "item", "dict_call", "update", "json_text"])
+    def test_each_form_is_found(self, snippet) -> None:
+        assert _system_writers(ast.parse(snippet)) == ["w"]
+
+    def test_a_false_value_is_not_found(self) -> None:
+        tree = ast.parse('def w():\n    c = {"system": False}\n    c["system"] = False\n')
+        assert _system_writers(tree) == []
+
+
+@_DB_GATE
 class TestTheLockOrder:
     """§14.2 FORGE-6b, the lock order: real races on two connections."""
 
@@ -876,9 +1050,10 @@ class TestTheServerPrompt:
     """§4.9 "The fence of the prompt"."""
 
     def test_only_the_hand_over_writes_a_server_prompt(self) -> None:
-        """N11. A ``system`` key set to True in a dict literal exists in two
-        places only: ``agent_runs._system_activity``, which writes a
-        ``response``, and ``agent_run_starts._hand_over``. And only
+        """N11. A ``system`` key set to True exists in two places only:
+        ``agent_runs._system_activity``, which writes a ``response``, and
+        ``agent_run_starts._hand_over``. :func:`_system_writers` finds a dict
+        literal, an item assignment, a keyword and a JSON text. And only
         ``_SERVER_PROMPT_SQL`` inserts a ``'prompt'`` row by a fixed type."""
         found: list[str] = []
         fixed_prompt: list[str] = []
@@ -890,17 +1065,15 @@ class TestTheServerPrompt:
                 if "system" not in source and "'prompt'" not in source:
                     continue
                 tree = ast.parse(source)
+                rel = path.relative_to(ROOT).as_posix()
+                # Only a module that can write a row of a run: it names the
+                # table, or it calls the one write path of an activity.
+                if any(w in source for w in _ACTIVITY_WRITERS):
+                    found.extend(f"{rel}:{name}" for name in _system_writers(tree))
                 for node in ast.walk(tree):
-                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                        for sub in ast.walk(node):
-                            if isinstance(sub, ast.Dict) and any(
-                                    isinstance(k, ast.Constant) and k.value == "system"
-                                    and isinstance(v, ast.Constant) and v.value is True
-                                    for k, v in zip(sub.keys, sub.values, strict=True)):
-                                found.append(f"{path.relative_to(ROOT).as_posix()}:{node.name}")
                     if (isinstance(node, ast.Constant) and isinstance(node.value, str)
                             and "'prompt'" in node.value and "VALUES" in node.value):
-                        fixed_prompt.append(path.relative_to(ROOT).as_posix())
+                        fixed_prompt.append(rel)
         assert sorted(set(found)) == [
             "apps/services/gateway/gateway/routes/projects/agent_run_starts.py:_hand_over",
             "apps/services/gateway/gateway/routes/projects/agent_runs.py:_system_activity",

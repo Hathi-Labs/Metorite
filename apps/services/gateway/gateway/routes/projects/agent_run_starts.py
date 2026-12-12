@@ -703,6 +703,16 @@ HANDOFF_MARKER = "ANSWER WATCHER HAND-OFF for run"
 #: The fixed system line on the old run (§14.2 FORGE-6b item 6).
 ANSWER_MOVED_TEXT = "The answer went to a new run. Metorite closed this run."
 
+#: FORGE-6b, "nobody read the answer" with no flag: an activity of an agent
+#: (``actor_via`` set) on the run after the answer :aid. The rule of
+#: ``filters.answer_changeable_sql`` without its status and stamp arms.
+_AGENT_AFTER_SQL = (
+    "SELECT EXISTS (SELECT 1 FROM pm_agent_run_activities x"
+    " WHERE x.run_id = CAST(:rid AS uuid) AND x.actor_via IS NOT NULL"
+    "   AND x.seq > (SELECT a.seq FROM pm_agent_run_activities a"
+    "                 WHERE a.id = CAST(:aid AS uuid) AND a.run_id = CAST(:rid AS uuid)))"
+)
+
 #: The server prompt of the new run (§4.9 item 5). A prompt of the run's
 #: member with no client, so each read treats it as the prompt of the person.
 #: ``content.system`` is a record only. No other code writes a ``prompt``
@@ -713,6 +723,26 @@ _SERVER_PROMPT_SQL = (
     " VALUES (CAST(:rid AS uuid), CAST(:tid AS uuid), 'prompt', CAST(:content AS jsonb),"
     "         false, 'continue', :actor, NULL)"
 )
+
+
+def _answer_run_blocked(run: Any, member: str) -> str | None:
+    """The ONE vet of a new run of an answer, for both callers of
+    :func:`start_answer_run`. ``None`` when the answer may start a run, else
+    a closed word for the log line:
+
+    * ``flag_off``: ``FORGE_ORGS`` does not hold the org of the RUN.
+    * ``run_not_open``: the run is not ``created``, ``in_progress`` or
+      ``awaiting`` (:data:`ANSWER_RUN_STATUSES`). A run in ``stopping`` is
+      out: a person said Stop, so no new agent may start.
+    * ``not_the_runs_member``: *member* is not the member of the run (the
+      vet of CIV-14f)."""
+    if run is None or not forge_allowed(getattr(run, "organization_id", None)):
+        return "flag_off"
+    if run.status not in ANSWER_RUN_STATUSES:
+        return "run_not_open"
+    if not _runs_member(run, member):
+        return "not_the_runs_member"
+    return None
 
 
 class _NoNewRun(Exception):
@@ -744,12 +774,9 @@ async def start_answer_run(db: Any, run_id: str, *, member: str) -> str | None:
     await db.execute(text(agent_runs._LOCK_TASK_RUN_SQL), {"rid": run_id})
     run = (await db.execute(text(agent_runs._LOAD_TASK_RUN_SQL), {
         "rid": run_id, **agent_runs._bound_needs_agent_binds()})).fetchone()
-    if run is None or not forge_allowed(getattr(run, "organization_id", None)):
-        return None
-    if run.status not in AGENT_RUN_OPEN_STATUSES:
-        _log.info("forge.answer_run_skipped", run_id=run_id, reason="run_not_open")
-        return None
-    if not _runs_member(run, member):
+    blocked = _answer_run_blocked(run, member)
+    if blocked is not None:
+        _log.info("forge.answer_run_skipped", run_id=run_id, reason=blocked)
         return None
     last = (await db.execute(text(_LAST_ORDER_SQL), {"rid": run_id})).fetchone()
     if last is None or last.state != ORDER_ENDED or last.seat_connection_id is None:
@@ -797,17 +824,27 @@ async def _answer_after_end(db: Any, run_id: str) -> None:
     """FORGE-6b (§4.9 item 3). The Foreman reported ``ended`` on an order of
     the LOCKED run *run_id*. When the live answer of the run is unread
     (``agent_runs._live_unread``) and the run's member wrote it with no
-    client, the answer starts a new run (:func:`start_answer_run`)."""
+    client, the answer starts a new run (:func:`start_answer_run`).
+
+    "Unread" needs no flag: no activity of an agent (a row with
+    ``actor_via``) follows the answer on the run (:data:`_AGENT_AFTER_SQL`).
+    The SW-43 stamp ``read_at`` exists only while
+    ``AGENT_ANSWER_CHANGE_ENABLED`` is on. When it is present, it counts as a
+    read too. :func:`start_answer_run` holds every other vet."""
     run = (await db.execute(text(agent_runs._LOAD_TASK_RUN_SQL), {
         "rid": run_id, **agent_runs._bound_needs_agent_binds()})).fetchone()
-    if run is None or run.status not in AGENT_RUN_OPEN_STATUSES:
+    if run is None:
         return
     live = await agent_runs._live_unread(db, run)
     if live is None:
         return
+    acted = (await db.execute(text(_AGENT_AFTER_SQL),
+                              {"aid": str(live.id), "rid": run_id})).scalar()
+    if acted:
+        return
     writer = (await db.execute(text(_ANSWER_WRITER_SQL),
                                {"aid": str(live.id), "rid": run_id})).fetchone()
-    if writer is None or writer.actor_via is not None or not _runs_member(run, writer.actor):
+    if writer is None or writer.actor_via is not None:
         return
     await start_answer_run(db, run_id, member=str(writer.actor))
 
@@ -907,6 +944,10 @@ JOB_REFUSALS: tuple[str, ...] = (
 #: the run back, or another agent took the task over. A ``completed`` run is
 #: not here, because its agent finished.
 STOP_RUN_STATUSES: tuple[str, ...] = ("stopping", "stopped", "abandoned", "released")
+#: FORGE-6b. The statuses of a run whose answer may start a new run: open,
+#: and not one whose job must stop. So a Stop of a person is never lost.
+ANSWER_RUN_STATUSES: tuple[str, ...] = tuple(
+    s for s in AGENT_RUN_OPEN_STATUSES if s not in STOP_RUN_STATUSES)
 
 #: The keys of the two orders of the wire (§4.2). An order holds no other key.
 #: Fence: ``tests/unit/test_foreman_wire.py``.
@@ -1115,7 +1156,8 @@ async def _apply_job(
         await db.execute(text(agent_runs._LOCK_TASK_RUN_SQL), {"rid": str(found.run_id)})
         ended = (await db.execute(text(_JOB_ENDED_SQL), {
             **sid, **facts, "result": job["result"]})).fetchone()
-        if ended is not None and forge_allowed(org):
+        if ended is not None:
+            # The flag and every other vet: `start_answer_run`.
             await _answer_after_end(db, str(ended.run_id))
         return False
     if job["state"] == "refused":
