@@ -625,10 +625,11 @@ The commands of the usage report are in §12.10.
 
 ## 12. The usage report — ORG-USAGE (D273)
 
-**Status: 📐 SPEC ONLY, nothing built. Written on 2026-12-12 and verified against
-code on 2026-12-12, at `origin/main` `b29e18ae20`.** Metorite task 6237. Owner
-decision **D273**. The four slices are board tasks 6259 to 6262 (§12.8).
-Re-verify each anchor at dispatch.
+**Status: 🟡 ORG-USAGE-1 BUILT, dark behind `MEMBER_USAGE_ORGS` (empty), on
+branch `org-usage-1` (2026-12-13). ORG-USAGE-2 to ORG-USAGE-4 are SPEC ONLY.**
+Written on 2026-12-12 and verified against code on 2026-12-12, at `origin/main`
+`b29e18ae20`. Metorite task 6237. Owner decision **D273**. The four slices are
+board tasks 6259 to 6262 (§12.8). Re-verify each anchor at dispatch.
 
 ### 12.1 The owner's words
 
@@ -812,7 +813,7 @@ and `admin:members:manage` are write verbs.
 | The admin read | A new module of the admin package, `GET /admin/usage/members` | `apps/services/gateway/gateway/routes/admin/` |
 | The AI numbers | `store.usage_by_member`, extended. It gets no twin | `customer_console/store.py:1533` |
 | The Console door | `/registry/usage/members`, with an optional window | `customer_console/main.py:13758` |
-| The browser read | A BFF route under `/api/admin` | `workbench/control_plane/src/app/api/admin/` |
+| The browser read | The admin BFF catch-all, with no new route file | `workbench/control_plane/src/app/api/admin/[...path]/route.ts` |
 | The tab | `UsageTab.tsx` beside `SeatsTab.tsx`. `ORG_TABS` gains `usage` | `settings/organization/lib/orgTab.ts:12`, `OrganizationAdmin.tsx:614` |
 | The member's own view | `/settings/usage`, a link of the account menu. The Settings area lists the same link | `lib/shell/shellNav.ts:229`, `lib/shell/useSettingsArea.ts` |
 | The weekly card | A feed-only provider of My Day, `gated`, with `permission = "admin:audit:read"` | `routes/shell/needs.py:1126` |
@@ -852,7 +853,23 @@ it here.
 | ORG-USAGE-3 | 3 | HIGH: a tenancy write | A member opens Your usage and sees their own counts and the notice line | 6261 |
 | ORG-USAGE-4 | 4 | STANDARD | On Monday the My Day of an admin shows the totals of last week, with a link to the tab | 6262 |
 
-#### ORG-USAGE-1 · The Usage tab, one week — **AGENT-SAFE** · 📐 SPEC ONLY
+#### ORG-USAGE-1 · The Usage tab, one week — **AGENT-SAFE** · 🟡 BUILT, dark
+
+**As built (2026-12-13, branch `org-usage-1`, task 6259).** The gateway read is
+`routes/admin/usage.py`. The flag reader is `_common.member_usage_allowed`. The
+Console door takes `UsageMembersRequest`, and `usage_by_member` takes
+`every_member`. `console_resolve.billing_read_on_console` sends a `window` to
+that door only. The tab is `UsageTab.tsx`, with `lib/usageTable.ts` and
+`lib/useUsageReport.ts`. The browser reads through `/api/admin/[...path]`, so
+the slice adds no BFF file. Three choices that the text below did not record:
+
+- The last-active read is "at any time" (§12.3), so it has no `created_at`
+  bound. The org alone bounds its cost. Item (l) holds for the window read.
+- A failed refresh over a report on screen keeps the report, with the error
+  above it. A 404 takes the report away. The error state of item (j) is that
+  failed refresh, because §12.7 draws the tab only on a 200 answer.
+- The usage report is the 17th caller of `console_resolve`
+  (`test_console_dependency_boundary.py`), with three names only.
 
 **The interaction.** An admin opens Organisation and picks Usage. They see the
 counts of each member for the last 7 days. A click on a column header sorts by
@@ -920,8 +937,12 @@ What it builds:
 - `tests/unit/test_org_usage_sql.py` (new). It reads the SQL of the read module
   and fails on each column that §12.5 rule 1 names, in the shape of
   `TestNoModelReachesTheCustomer`. It pins (e).
-- `tests/unit/test_customer_console_spend_reads.py` (extended). It pins (f) and
-  (n). The check of the `model` column stays green.
+- `tests/unit/test_customer_console_usage_range.py` (extended, R8),
+  `TestTheMemberDoorWindow`. It pins (f) and (n) on the door, under a deployment
+  key. `tests/unit/test_customer_console_spend_reads.py` (extended, hermetic)
+  pins the body of the door and the page cut. The check of the `model` column
+  stays green. `tests/unit/test_customer_console_billing_reads.py` (R8) still
+  pins that the door with no window answers what its twin answers.
 - (o) has no fence. It is advisory (R7).
 - `src/app/settings/organization/lib/orgTab.test.ts` (extended) and a new
   `usageTable.test.ts`. They pin (h), the sort, the absence of a rank column,
@@ -1064,7 +1085,9 @@ bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
 
 # ORG-USAGE-1
 uv run pytest tests/unit/test_org_usage_r8.py tests/unit/test_org_usage_sql.py \
-    tests/unit/test_customer_console_spend_reads.py tests/unit/test_chat_parity.py -q
+    tests/unit/test_customer_console_spend_reads.py \
+    tests/unit/test_customer_console_usage_range.py \
+    tests/unit/test_customer_console_billing_reads.py tests/unit/test_chat_parity.py -q
 cd workbench/control_plane && npx tsc --noEmit && npx vitest run \
     src/app/settings/organization/lib/orgTab.test.ts \
     src/app/settings/organization/lib/usageTable.test.ts \
