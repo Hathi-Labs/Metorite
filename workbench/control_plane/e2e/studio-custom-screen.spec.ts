@@ -149,6 +149,39 @@ const ASKER = {
   ].join("\n"),
 };
 
+/**
+ * STU-L1e (task 6191): a screen with a Save button. A real click on Save stores at once. "Save two" sends two
+ * writes from ONE click, so the second draws the card. With `?auto`, screen code clicks Save itself at load.
+ */
+const CLICKER = {
+  "index.tsx": [
+    'import { useEffect, useState } from "react";',
+    'import { type StudioDataDoor } from "@cc/ui/blocks";',
+    "",
+    "export default function Clicker({ door }: { door: StudioDataDoor }) {",
+    '  const [out, setOut] = useState("idle");',
+    "  const save = (site: string) => door.run(\"object:visit.create\", { data: { site } })",
+    '    .then((r) => setOut((o) => (o === "idle" ? "" : o + "|") + (r.ok ? "saved" : "refused")));',
+    "  useEffect(() => {",
+    '    if (document.body.dataset.auto === "1") (document.querySelector("[data-save]") as HTMLButtonElement).click();',
+    "  }, []);",
+    "  return (",
+    '    <div className="flex gap-2 p-3">',
+    '      <button data-save="" onClick={() => save("By a click")}>Save</button>',
+    '      <button data-twice="" onClick={() => { save("First"); save("Second"); }}>Save two</button>',
+    "      <p data-clicker={out}>{out}</p>",
+    "    </div>",
+    "  );",
+    "}",
+    "",
+  ].join("\n"),
+};
+
+/** STU-L1e: the same screen, with code that clicks Save at load (`el.click()` gives no activation). */
+const AUTO_CLICKER = {
+  "index.tsx": CLICKER["index.tsx"].replace('document.body.dataset.auto === "1"', "true"),
+};
+
 /** The request id that the stubbed door answers, and the request that the stubbed route reads. */
 const ASK_RID = "0b9f1c2e-6a4d-4e8f-9b1a-2c3d4e5f6a7b";
 const ASK_REQUEST = {
@@ -197,6 +230,7 @@ import { useScreenAsk } from "@/components/studio/ScreenAskCard";
 import { StudioStat } from "@/components/studio/StudioStat";
 import { SAMPLE_ROWS, makeSampleDoor, sampleAggregate } from "@/lib/studio/sampleDoor";
 import { screenCompiler } from "@/lib/studio/screenCompile";
+import { __setStudioScreenClickWritesForTests } from "@/lib/shell/shellPrefs";
 
 const H = window.__harness;
 const w = window;
@@ -210,8 +244,12 @@ const navigate = (href) => { w.__nav.push(href); };
 w.__rows = 0;
 w.__asks = [];
 w.__spends = [];
+// STU-L1e: a click write runs \`run\` with its key. The fact of the org comes from the harness.
+w.__runs = [];
+if (H.click) __setStudioScreenClickWritesForTests(true);
 const writeDoor = {
   ...door,
+  run: async (action, args, opts) => { w.__runs.push([action, args, opts]); w.__rows += 1; return { ok: true, data: { record: { id: "r-click" } } }; },
   ask: async (action, args) => { w.__asks.push([action, args]); return { state: "awaiting", requestId: H.askRid, expiresAt: null }; },
   spend: async (action, rid) => { w.__spends.push([action, rid]); w.__rows += 1; return { ok: true, data: { record: { id: "r-new" } }, status: 200 }; },
 };
@@ -241,7 +279,7 @@ function Page() {
     cell("c-broken", h(CustomScreen, { screenId: "broken", files: H.broken, door, onNavigate: navigate, author: true })),
     cell("c-hostile", h(CustomScreen, { screenId: "hostile", files: H.hostile, door, onNavigate: navigate })),
     cell("c-app", h(StudioStat, { data: { label: "Visits", measure: 0 }, rows: stat })),
-    ...(H.extra || []).map(([id, files]) => cell("c-" + id, id === "asker"
+    ...(H.extra || []).map(([id, files]) => cell("c-" + id, id === "asker" || id.startsWith("clicker")
       ? h(Asker, { files })
       : h(CustomScreen, { screenId: id, files, door, onNavigate: navigate }))),
   );
@@ -296,7 +334,7 @@ interface Seen {
 
 async function open(
   page: Page, mode: "dark" | "light" = "dark", width = 1100, extra: [string, Record<string, string>][] = [],
-  beforeGo?: () => Promise<unknown>, l1d = false,
+  beforeGo?: () => Promise<unknown>, l1d = false, click = false,
 ): Promise<Seen[]> {
   const seen: Seen[] = [];
   page.on("request", (r: Request) => {
@@ -313,7 +351,7 @@ async function open(
   await page.route(`${ORIGIN}/**`, async (route) => {
     const u = new URL(route.request().url());
     if (u.pathname === "/") {
-      const data = JSON.stringify({ fixture: { "index.tsx": FIXTURE }, broken: BROKEN, hostile: HOSTILE, extra, mode, width, askRid: ASK_RID, l1d, askRequest: ASK_REQUEST }).replace(/</g, "\\u003c");
+      const data = JSON.stringify({ fixture: { "index.tsx": FIXTURE }, broken: BROKEN, hostile: HOSTILE, extra, mode, width, askRid: ASK_RID, l1d, askRequest: ASK_REQUEST, click }).replace(/</g, "\\u003c");
       const html =
         `<!doctype html><html class="${mode === "light" ? "light" : ""}"><head><meta charset="utf-8">` +
         `<link rel="stylesheet" href="/host.css"><style>:root{color-scheme:${mode};\n${appTokenCss(THEME, mode, "  ", "classic")}\n}</style></head><body class="bg-background text-foreground"><div id="root"></div>` +
@@ -825,6 +863,112 @@ test("L1c 8: a screen that calls cc.door.run at load draws a card in the cell, a
   expect(decided).toEqual(["approve"]);
   // The frame asked the network for nothing.
   expect(seen.filter((r) => r.fromFrame)).toEqual([]);
+});
+
+// ── STU-L1e (task 6191, owner answer 106acb63): a real click on Save stores at once ─────────────────
+//
+// A Playwright click is a real input of the browser, so it gives the page a user activation. Screen code
+// cannot make one: `el.click()` gives none. Mutations, each turns a named case red:
+//   - CustomScreen passes no `clickWrites` -> "L1e 7" draws a card.
+//   - the dispatcher reads `hasActivation` in place of `parentActivation` -> no change in Chromium, so the unit
+//     case "fails closed" in ccBridge.test.ts holds that rule.
+//   - the gate passes two writes for one activation -> "L1e 5" stores two rows.
+//   - the gate passes with no activation -> "L1e 4" stores at load.
+
+/** The request routes of the card, as in "L1c 8". */
+async function stubRequests(page: Page): Promise<void> {
+  await page.route(`${ORIGIN}/api/agent-access/requests/**`, async (route) => {
+    const u = new URL(route.request().url());
+    if (u.pathname.endsWith("/decision")) {
+      const body = route.request().postDataJSON() as { decision: string };
+      return route.fulfill({ status: 200, contentType: "application/json",
+        body: JSON.stringify({ state: body.decision === "approve" ? "approved" : "declined" }) });
+    }
+    return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(ASK_REQUEST) });
+  });
+}
+
+async function writes(page: Page): Promise<{ rows: number; runs: unknown[]; asks: unknown[] }> {
+  return page.evaluate(() => {
+    const w = window as unknown as { __rows: number; __runs: unknown[]; __asks: unknown[] };
+    return { rows: w.__rows, runs: w.__runs, asks: w.__asks };
+  });
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+test("L1e 7: a real click on Save stores at once, with one key, and no card draws", async ({ page }) => {
+  const seen = await open(page, "dark", 1100, [["clicker", CLICKER]], () => stubRequests(page), false, true);
+  const cell = page.locator("#c-clicker");
+  await expect(cell.locator("iframe")).toHaveCount(1, { timeout: 60_000 });
+  const frame = await frameOf(page, "c-clicker");
+  await expect(frame.locator("[data-clicker]")).toHaveAttribute("data-clicker", "idle", { timeout: 60_000 });
+  await frame.locator("[data-save]").click();
+  await expect(frame.locator("[data-clicker]")).toHaveAttribute("data-clicker", "saved", { timeout: 10_000 });
+  const got = await writes(page);
+  expect(got.rows).toBe(1);
+  expect(got.asks).toEqual([]);
+  expect(got.runs).toHaveLength(1);
+  const [action, args, opts] = got.runs[0] as [string, unknown, { click?: string }];
+  expect([action, args]).toEqual(["object:visit.create", { data: { site: "By a click" } }]);
+  expect(opts.click).toMatch(UUID);
+  await expect(page.locator("[data-screen-ask]")).toHaveCount(0);
+  expect(seen.filter((r) => r.fromFrame)).toEqual([]);
+});
+
+test("L1e 5: one click gives one write, so the second write of the click draws the card", async ({ page }) => {
+  await open(page, "dark", 1100, [["clicker", CLICKER]], () => stubRequests(page), false, true);
+  const cell = page.locator("#c-clicker");
+  await expect(cell.locator("iframe")).toHaveCount(1, { timeout: 60_000 });
+  const frame = await frameOf(page, "c-clicker");
+  await expect(frame.locator("[data-clicker]")).toHaveAttribute("data-clicker", "idle", { timeout: 60_000 });
+  await frame.locator("[data-twice]").click();
+  await expect(cell.locator(`[data-app-request-card="${ASK_RID}"]`)).toBeVisible({ timeout: 30_000 });
+  const got = await writes(page);
+  expect(got.rows).toBe(1);
+  expect(got.runs.map((r) => (r as [string, { data: { site: string } }])[1].data.site)).toEqual(["First"]);
+  expect(got.asks).toEqual([["object:visit.create", { data: { site: "Second" } }]]);
+});
+
+test("L1e 4: screen code that clicks Save itself draws the card, and nothing stores", async ({ page }) => {
+  await open(page, "dark", 1100, [["clicker-auto", AUTO_CLICKER]], () => stubRequests(page), false, true);
+  const cell = page.locator("#c-clicker-auto");
+  await expect(cell.locator("iframe")).toHaveCount(1, { timeout: 60_000 });
+  await expect(cell.locator(`[data-app-request-card="${ASK_RID}"]`)).toBeVisible({ timeout: 60_000 });
+  const got = await writes(page);
+  expect(got.runs).toEqual([]);
+  expect(got.rows).toBe(0);
+  expect(got.asks).toEqual([["object:visit.create", { data: { site: "By a click" } }]]);
+});
+
+test("L1e 1: with the fact off, a real click on Save draws the card of L1c", async ({ page }) => {
+  await open(page, "dark", 1100, [["clicker", CLICKER]], () => stubRequests(page));
+  const cell = page.locator("#c-clicker");
+  await expect(cell.locator("iframe")).toHaveCount(1, { timeout: 60_000 });
+  const frame = await frameOf(page, "c-clicker");
+  await expect(frame.locator("[data-clicker]")).toHaveAttribute("data-clicker", "idle", { timeout: 60_000 });
+  await frame.locator("[data-save]").click();
+  await expect(cell.locator(`[data-app-request-card="${ASK_RID}"]`)).toBeVisible({ timeout: 30_000 });
+  const got = await writes(page);
+  expect(got.runs).toEqual([]);
+  expect(got.rows).toBe(0);
+});
+
+test("L1e D3: Chromium ends the activation of a click before CLICK_SPAN_MS", async ({ page }) => {
+  const source = fs.readFileSync(path.join(ROOT, "src/app/build/apps/lib/ccBridge.ts"), "utf8");
+  const span = Number(/export const CLICK_SPAN_MS = ([\d_]+);/.exec(source)?.[1].replace(/_/g, ""));
+  expect(span).toBeGreaterThan(0);
+  await open(page, "dark", 1100, [["clicker", CLICKER]], () => stubRequests(page), false, true);
+  const frame = await frameOf(page, "c-clicker");
+  await expect(frame.locator("[data-clicker]")).toHaveAttribute("data-clicker", "idle", { timeout: 60_000 });
+  // A click in the frame gives the parent its activation too, and the activation ends by itself.
+  expect(await page.evaluate(() => navigator.userActivation.isActive)).toBe(false);
+  await frame.locator("p[data-clicker]").click();
+  const start = Date.now();
+  expect(await page.evaluate(() => navigator.userActivation.isActive)).toBe(true);
+  await page.waitForFunction(() => !navigator.userActivation.isActive, null, { polling: 50, timeout: span + 2_000 });
+  const lived = Date.now() - start;
+  expect(lived).toBeLessThan(span);
 });
 
 test("captures for the visual review", async ({ page }) => {

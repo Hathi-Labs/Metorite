@@ -239,6 +239,23 @@ export type AskAnswer = AskAwaiting | DoorAnswer;
 export interface RunOptions {
   /** The id of the form view that sends its submit. */
   view?: string;
+  /**
+   * STU-L1e (task 6191). The key of ONE click write of a custom screen, a UUID that the parent made for
+   * one activation. The real door sends it as the query `click=<key>`, only for {@link isClickAction}, and
+   * the gateway writes one row for a key. A door that has no use for it ignores it.
+   */
+  click?: string;
+}
+
+/**
+ * STU-L1e (task 6191, `ai_studio_rows/L1.md` D4). The only writes that a real click in a custom screen
+ * stores at once: the create and the update of an object. A delete, a render and a declared id keep the card.
+ */
+const CLICK_ACTION = /^object:[a-z][a-z0-9_]{0,47}\.(?:create|update)$/;
+
+/** STU-L1e. Is `action` a write that a real click may store at once? */
+export function isClickAction(action: unknown): action is string {
+  return typeof action === "string" && CLICK_ACTION.test(action);
 }
 
 /** JSON with sorted keys at every depth. Null stays. Two equal reads give one string. */
