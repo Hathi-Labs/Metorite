@@ -28,7 +28,7 @@ import {
   BUCKET_OPTIONS,
   CHART_SCALE,
   chartNote,
-  clearRecordFilters,
+  clearForEmpty,
   columnWord,
   backToReports,
   drillScope,
@@ -309,8 +309,8 @@ export default function ExploreScreen({
               body={read.body}
               title={title}
               open={opener}
-              filtered={hasFilters(view)}
-              onClear={() => onChange({ ...clearRecordFilters(view), explore: choice })}
+              filtered={hasFilters(view, choice.entity)}
+              onClear={() => onChange(clearForEmpty(view, choice))}
               column={columnWord(choice, body, defs)}
             />
           </div>

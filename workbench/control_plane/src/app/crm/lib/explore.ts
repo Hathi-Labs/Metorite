@@ -245,6 +245,11 @@ export function clearRecordFilters(view: CrmView): CrmView {
   };
 }
 
+/** The view after "Clear the filters" of an empty answer: every filter goes, the picked pipeline too. */
+export function clearForEmpty(view: CrmView, choice: ExploreChoice): CrmView {
+  return { ...clearRecordFilters(view), pipelineId: null, explore: choice };
+}
+
 /** The view that a member sees on Back: the Reports tab, with no Explore and no record filter. */
 export function backToReports(view: CrmView): CrmView {
   return { ...clearRecordFilters(view), explore: null };
@@ -588,9 +593,13 @@ export type DrillScope = {
   many: boolean;
   /** The default pipeline, when deals with no pipeline exist in the answer and the list adds them to it. Else null. */
   unsetIn: string | null;
+  /** True for a deal report when the pipelines could not be read: no row can say which list it opens. */
+  unknown: boolean;
 };
 
-export const NO_SCOPE: DrillScope = { many: false, unsetIn: null };
+export const NO_SCOPE: DrillScope = { many: false, unsetIn: null, unknown: false };
+
+export const NO_LINK_UNKNOWN = "The pipelines could not be read, so this bar cannot open its list.";
 
 export const NO_LINK_UNSET =
   "Deals with no pipeline show in this pipeline's list, so this bar cannot open alone.";
@@ -608,7 +617,7 @@ export function drillScope(
   // deal (one pipeline: `resolvePipeline` gives none). So the bar of the default pipeline opens no list alone.
   const hasNone = body?.groups.some((g) => g.key === null || g.key === "") ?? false;
   const unsetIn = choice.entity === "deals" && choice.group === "pipeline" && hasNone && pipelines ? (defaultDeal(pipelines)?.id ?? null) : null;
-  return { many, unsetIn };
+  return { many, unsetIn, unknown: choice.entity === "deals" && !pipelines };
 }
 
 /** A range of days, narrowed by another: the later start and the earlier end. */
@@ -643,6 +652,8 @@ export function drill(
   scope: DrillScope = NO_SCOPE,
 ): { view: CrmView | null; why: string | null } {
   const base = carry(view, choice.entity);
+  // With no pipelines read, the list narrows by a pipeline that this screen cannot name, so no row is safe.
+  if (scope.unknown) return { view: null, why: NO_LINK_UNKNOWN };
   // The deals list of a company with two pipelines or more shows one pipeline. Only a row that names one pipeline has a list.
   // No pick opens only the deals with no pipeline, so that row says so and not "pick a pipeline".
   if (choice.group === "pipeline" && (key === null || key === "")) return { view: null, why: NO_LINK_NONE };
@@ -688,8 +699,9 @@ export function drill(
 // ── The filters of the view ────────────────────────────────────────────────
 
 /** True when a view holds a filter that a report reads. For the "Clear" line and the empty answer. */
-export function hasFilters(view: CrmView): boolean {
-  return Boolean(view.q.trim() || view.owner || view.statusId || view.source || view.pipelineId || Object.keys(view.ranges).length || Object.keys(view.custom).length);
+export function hasFilters(view: CrmView, entity: EntitySlug): boolean {
+  // Only the deals list narrows by a pipeline, so no other kind has one as a filter.
+  return Boolean(view.q.trim() || view.owner || view.statusId || view.source || (entity === "deals" && view.pipelineId) || Object.keys(view.ranges).length || Object.keys(view.custom).length);
 }
 
 export type { EntitySlug, ExploreBucket as Bucket };
