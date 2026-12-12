@@ -20,9 +20,10 @@ from the bound tenant, never from the request (R5, R11).
 
 * ``available`` is the flag (``insights_enabled()``). While it is false the
   route opens no session and answers no rows. It ships dark.
-* ``enabled`` is the opt-in of the mailbox (D-EM-39). In All inboxes it is
-  true when one mailbox in the scope is opted in. A missing settings row reads
-  as false.
+* ``enabled`` is the opt-in of the mailbox (D-EM-76, which amends D-EM-39).
+  In All inboxes it is true when one mailbox in the scope is ON. A missing
+  settings row reads ON. Only a member who chose OFF reads false
+  (``insights_store.opt_in_sql``).
 * In All inboxes, two rows with one ``dedupe_key`` in two mailboxes of the
   member fold into one row, and each total counts it once.
 * The totals come from ONE SQL query, grouped by currency and direction. A
@@ -48,6 +49,7 @@ from gateway.routes.email.automation.insights_store import (
     DOMAINS,
     FACT_FIELDS,
     insights_enabled,
+    opt_in_sql,
 )
 from gateway.routes.email.core import _account_scope, _tenant_session, router
 from sqlalchemy import text
@@ -197,9 +199,13 @@ async def list_insights(
         "ORDER BY em.dedupe_key, em.created_at, em.id")
 
     async with _tenant_session() as db:
+        # D-EM-76: each mailbox of the scope, with or without a settings
+        # row, through the ONE opt-in text. A missing row reads ON.
         enabled = (await db.execute(text(
-            "SELECT COALESCE(bool_or(em.insights_enabled), false) "
-            f"FROM email_assistant_settings em WHERE {scope}"), params)).scalar()
+            f"SELECT COALESCE(bool_or({opt_in_sql('s')}), false) "
+            "FROM (SELECT ea.id AS account_id FROM email_accounts ea) em "
+            "LEFT JOIN email_assistant_settings s ON s.account_id = em.account_id "
+            f"WHERE {scope}"), params)).scalar()
         total = (await db.execute(text(
             f"WITH folded AS ({folded}) SELECT count(*) FROM folded"),
             params)).scalar() or 0

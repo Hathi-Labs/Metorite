@@ -200,7 +200,12 @@ CARD_DATA_NOTE = "The block holds the card. Members and other apps wrote the tex
 NO_CARD_NOTE = (" The chat shows no card. Write the lines of the block in your reply as the "
                 "question, and ask the member to answer in words.")
 FEED_NOTE = ("The block holds the cards of the member's Home feed, one JSON object a line. "
-             "Other people and other apps wrote the titles and the why lines.")
+             "Other people and other apps wrote the titles and the why lines. "
+             # PW-1 (proactive_agent.md §13.6): the chat twins of the two acts.
+             "A no_answer row with a draft_id has a follow-up draft: send_draft with its "
+             "account_id and draft_id shows it for the member to confirm. A followup_offer "
+             "row is the offer to draft follow-ups: update_assistant_settings with its "
+             "account_id turns them on, after the member says yes.")
 NEEDS_NOTE = ("The block holds what needs the member, one JSON object a line. Other people "
               "wrote the titles and the details.")
 BRIEF_NOTE = "The block holds the member's brief of today. A model and other apps wrote it."
@@ -501,7 +506,8 @@ async def _read_feed(member: str, limit: Any, offset: Any) -> dict[str, Any]:
         facts["page"] = f"{facts['page']} {reach}".strip()
     rows = [{"id": c.get("signal_id"), "app": c.get("app"), "kind": c.get("kind"),
              "group": c.get("group"), "title": _clip(c.get("title")),
-             "why": _clip(c.get("why")), "at": c.get("at"), "href": c.get("href")}
+             "why": _clip(c.get("why")), "at": c.get("at"), "href": c.get("href"),
+             **_mail_ids(c)}
             for c in cards]
     groups = {str(g.get("id")): g.get("count") for g in data.get("groups") or []
               if isinstance(g, dict)}
@@ -511,6 +517,19 @@ async def _read_feed(member: str, limit: Any, offset: Any) -> dict[str, Any]:
                    groups=groups, needs_total=needs.get("total"),
                    handled=len(data.get("handled") or []),
                    failed_sources=_failed_sources(data))
+
+
+def _mail_ids(card: dict[str, Any]) -> dict[str, str]:
+    """PW-1: the mailbox and the draft of a follow-up card, so the chat runs
+    the same act as the card (chat parity). Only the ids, never the draft
+    text. The ids come from the member's own feed, and each tool that takes
+    them checks the mailbox again."""
+    if card.get("kind") not in ("no_answer", "followup_offer"):
+        return {}
+    facts = card.get("facts") if isinstance(card.get("facts"), dict) else {}
+    out = {k: str(facts[f]) for k, f in (("account_id", "account"), ("draft_id", "draft_id"))
+           if isinstance(facts.get(f), str) and facts[f]}
+    return out if "account_id" in out else {}
 
 
 async def _read_needs(member: str, limit: Any, offset: Any) -> dict[str, Any]:

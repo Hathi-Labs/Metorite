@@ -77,6 +77,119 @@ const SPECS: Record<string, Record<string, unknown>> = {
   gantt: { title: "Plan", today: "2026-10-11", rows: [{ label: "Design", start: "2026-09-01", end: "2026-09-20", progress: 100, status: "green" }] },
 };
 
+describe("the app kinds", () => {
+  const flow = { type: "sankey", columns: ["Source", "Outcome"],
+    nodes: [{ label: "Web", value: 3, column: 0, slot: 0 }, { label: "None", value: 1, column: 0 }, { label: "Won {x}", value: 4, column: 1 }],
+    links: [[0, 2, 3], [1, 2, 1]] };
+  it("draws a sankey, and the AI is not told about it", async () => {
+    expect(Object.keys(KINDS)).not.toContain("sankey");
+    const png = renderPng(flow) as Uint8Array;
+    expect(png.length).toBeGreaterThan(1000);
+    const s = chartOption(flow).option.series[0];
+    expect(s.links.map((l: { source: string; target: string; value: number }) => [l.source, l.target, l.value])).toEqual([["0", "2", 3], ["1", "2", 1]]);
+    expect(s.links[0].lineStyle.color).toBe(theme("dark").series[0]);
+    expect(s.label.formatter({ dataIndex: 2 })).toBe("Won  x  4");
+    expect(s.tooltip.formatter({ dataType: "edge", dataIndex: 0 })).toBe("Web \u2192 Won  x : 3");
+  });
+  it("on a phone the count of a long source stays, and a head has two lines", () => {
+    const long = { ...flow, columns: ["Source", "Deal outcome"], nodes: [{ ...flow.nodes[0], label: "Trade show 2026, Mumbai" }, ...flow.nodes.slice(1)],
+      links: flow.links };
+    const at = (width: number) => chartOption(long, { width, scale: 0.5 }).option;
+    expect(at(240).series[0].label.formatter({ dataIndex: 0 })).toMatch(/^Trade .*… 3$/);
+    expect(at(700).series[0].label.formatter({ dataIndex: 0 })).toBe("Trade show 2026, Mumbai 3");
+    const end = { ...long, nodes: [...long.nodes.slice(0, 2), { label: "In another pipeline", value: 4, column: 1 }] };
+    expect(chartOption(end, { width: 240, scale: 0.5 }).option.series[0].label.formatter({ dataIndex: 2 })).toBe("In another\npipeline 4");
+    expect(JSON.stringify(at(240).graphic)).toContain("Deal\\noutcome");
+    expect(JSON.stringify(at(700).graphic)).toContain("Deal outcome");
+  });
+  it("refuses a band that goes back, and one of nothing", () => {
+    for (const links of [[[2, 0, 1]], [[0, 9, 1]], [[0, 1, 1]], [[0, 2, 0]]]) {
+      expect(() => chartOption({ ...flow, links })).toThrow(ChartSpecError);
+    }
+    expect(() => chartOption({ ...flow, nodes: [{ ...flow.nodes[0], slot: 99 }, flow.nodes[2]] })).toThrow(/palette/);
+  });
+  // MAP-2 (task 5811): the value flow of the Company map.
+  const valueflow = {
+    type: "valueflow", labels: ["Medical · 1.4 L", "None · 30K"],
+    stages: [
+      { label: "Enquiries", lines: ["₹1.7 L a year"], value: 170000 },
+      { label: "Quotes", lines: ["₹1.7 L a year"], value: 170000 },
+      { label: "Orders won", lines: ["₹1 L a year"], value: 100000 },
+      { label: "Invoiced", lines: ["Comes when the books are connected"], value: 0, grey: true },
+    ],
+    bands: [{ from: 0, parts: [{ value: 140000, slot: 2 }, { value: 30000 }] }, { from: 1, parts: [{ value: 100000, slot: 2 }] }],
+    leaks: [
+      { at: 0, label: "Not answered", lines: ["2 enquiries"], count: true },
+      { at: 1, label: "Lost", lines: ["₹50K a year"], parts: [{ value: 50000, slot: 2 }], estimate: true },
+    ],
+  };
+  it("draws a value flow, and the AI is not told about it", () => {
+    expect(Object.keys(KINDS)).not.toContain("valueflow");
+    const png = renderPng(valueflow) as Uint8Array;
+    expect(png.length).toBeGreaterThan(1000);
+    const { option } = chartOption(valueflow);
+    const marks = option.series[0].data.map((_d: unknown, i: number) => option.series[0].renderItem({ dataIndex: i }).children);
+    // One mark for each stage, the grey one too, and one for each leak.
+    expect(marks).toHaveLength(6);
+    // The leak with money keeps the colour of its part, and it has a hatch and a dashed edge.
+    const lost = marks[5];
+    expect(lost.some((e: { style: { decal?: unknown; fill?: string } }) => e.style.decal && e.style.fill?.startsWith("rgba"))).toBe(true);
+    expect(lost.some((e: { style: { lineDash?: number[] } }) => Array.isArray(e.style.lineDash))).toBe(true);
+    // A leak of a count has no band: a dashed tick and a dot, and no hatch.
+    const count = marks[4];
+    expect(count.some((e: { style: { decal?: unknown } }) => e.style.decal)).toBe(false);
+    expect(count.filter((e: { type: string }) => e.type === "path")).toHaveLength(1);
+    // A grey stage has a dashed outline and no fill.
+    expect(marks[3][0].style).toMatchObject({ fill: "none" });
+  });
+  it("refuses a band into a grey stage, and a leak of a grey stage", () => {
+    expect(() => chartOption({ ...valueflow, bands: [{ from: 2, parts: [{ value: 1 }] }] })).toThrow(/not grey/);
+    expect(() => chartOption({ ...valueflow, leaks: [{ at: 3, label: "x", parts: [] }] })).toThrow(/not grey/);
+    expect(() => chartOption({ ...valueflow, labels: ["only one"] })).toThrow(/one label per part/);
+  });
+  it("caps each head line to its room, so two heads never touch", () => {
+    // 656 px: a 1280 window with the sidebar open. The tip still holds each whole line.
+    const spec = { ...valueflow, stages: [...valueflow.stages, { label: "Cash in", lines: [], value: 0, grey: true }] };
+    const { option } = chartOption(spec, { width: 656 });
+    type Text = { type: string; x: number; y: number; style: { align: string; overflow?: string; width?: number; ellipsis?: string; text: string } };
+    // The head of a stage: its left-aligned words. The part names stand right-aligned at its left.
+    const heads = (i: number) => (option.series[0].renderItem({ dataIndex: i }).children as Text[])
+      .filter((e) => e.type === "text" && e.style.align === "left");
+    for (let i = 0; i < spec.stages.length; i++) {
+      for (const t of heads(i)) {
+        expect(t.style).toMatchObject({ overflow: "truncate", ellipsis: "…" });
+        // Each later head with a row at the same height starts after this row ends.
+        for (let n = i + 1; n < spec.stages.length; n++) {
+          const same = heads(n).find((u) => u.y === t.y);
+          if (same) expect(t.x + (t.style.width ?? Infinity)).toBeLessThan(same.x);
+        }
+      }
+    }
+    // The one line of the books runs on past "Cash in", a grey stage with no line of its own.
+    const books = heads(3).find((t) => t.style.text.startsWith("Comes when"))!;
+    expect(books.style.width).toBeGreaterThan(heads(3)[0].style.width!);
+    expect(books.x + books.style.width!).toBeGreaterThan(heads(4)[0].x);
+  });
+  it("gives a stage with a fourth line a taller head, and refuses a fifth line", () => {
+    const four = { ...valueflow, stages: valueflow.stages.map((s, i) => (i === 0 ? { ...s, lines: ["a", "b", "c", "median 3 days here"] } : s)) };
+    expect(chartOption(four, { width: 1080 }).height).toBeGreaterThan(chartOption(valueflow, { width: 1080 }).height);
+    const five = { ...valueflow, stages: valueflow.stages.map((s, i) => (i === 0 ? { ...s, lines: ["a", "b", "c", "d", "e"] } : s)) };
+    expect(() => chartOption(five)).toThrow();
+  });
+  it("draws an area with the colours of its screen, straight, with no legend of its own", () => {
+    const { option } = chartOption({ type: "area", labels: ["a", "b"], slots: [2, 0], series: [{ name: "x", values: [1, 2] }, { name: "y", values: [0, 1] }] });
+    expect(option.series.map((s: { itemStyle: { color: string } }) => s.itemStyle.color)).toEqual([theme("dark").series[2], theme("dark").series[0]]);
+    expect([option.series[0].smooth, option.legend, option.xAxis.axisLabel.showMaxLabel]).toEqual([false, undefined, true]);
+    const drawn = (labels: string[]) => {
+      const { formatter } = chartOption({ type: "area", labels, slots: [1], series: [{ name: "x", values: labels.map(() => 1) }] }).option.xAxis.axisLabel;
+      return labels.map((label, at) => formatter(label, at));
+    };
+    expect(drawn(["29 Nov", "6 Dec", "Now"])).toEqual(["29 Nov", "", "Now"]);
+    expect(drawn(["6 Dec", "Now"])).toEqual(["6 Dec", "Now"]);
+    expect(() => chartOption({ type: "area", labels: ["a"], slots: [1], series: [{ name: "x", values: [1] }, { name: "y", values: [1] }] })).toThrow(/one value per series/);
+  });
+});
+
 describe("wac10f-every-kind-draws", () => {
   it("covers every kind the AI is told about", () => {
     expect(Object.keys(SPECS).sort()).toEqual(Object.keys(KINDS).sort());

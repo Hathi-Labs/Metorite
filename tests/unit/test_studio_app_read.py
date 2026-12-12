@@ -222,7 +222,7 @@ async def test_the_door_call_uses_the_long_limit_and_the_package_read_the_short(
 async def test_the_call_sends_one_get_and_one_post_to_the_declared_action(gw: Gateway) -> None:
     await st.studio_app_read(PID, "spaces", {"limit": 5})
     assert [(c[0], c[1]) for c in gw.calls] == [
-        ("GET", f"/studio/packages/{PID}"), ("POST", f"/studio/apps/{PID}/actions/spaces")]
+        ("GET", f"/studio/packages/{PID}?live=1"), ("POST", f"/studio/apps/{PID}/actions/spaces")]
     assert gw.sent("POST")[0][2] == {"limit": 5}
 
 
@@ -305,6 +305,17 @@ async def test_a_503_says_a_retry_can_work(gw: Gateway) -> None:
     gw.door_body = {"detail": {"code": "app_unavailable", "message": "x"}}
     out = await st.studio_app_read(PID, "spaces")
     assert "retry can work" in out["errors"][0]["message"]
+
+
+async def test_an_app_that_is_not_published_names_the_next_step(gw: Gateway) -> None:
+    """STU-RUN-2: the door runs the published version only, so a draft answers 409. The sentence says what to
+    do next, and it shows no code. Mutation: drop the ``not_published`` branch of ``_door_refusal`` -> red."""
+    gw.door_status = 409
+    gw.door_body = {"detail": {"code": "not_published", "message": "x"}}
+    out = await st.studio_app_read(PID, "spaces")
+    message = out["errors"][0]["message"]
+    assert out["status"] == 409 and "Publish the app first" in message
+    assert "not_published" not in message and "409" not in message
 
 
 async def test_a_door_that_is_shut_gives_an_honest_sentence(gw: Gateway) -> None:

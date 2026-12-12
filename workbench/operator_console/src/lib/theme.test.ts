@@ -105,6 +105,20 @@ describe("the default", () => {
     expect(RULES).not.toContain("prefers-color-scheme");
   });
 
+  it("AROH-10b: the Aroh look starts in light mode, and Metorite, an empty and an unknown brand stay dark", async () => {
+    // aroh_look.md §2, decision 7. The fence that `defaultThemeOf` names.
+    const { brandFor } = await import("./brand");
+    const { defaultThemeOf } = await import("./theme");
+    for (const raw of [undefined, "", "metorite", "dewin"]) expect(defaultThemeOf(brandFor(raw))).toBe("dark");
+    expect(defaultThemeOf(brandFor("aroh"))).toBe("light");
+  });
+
+  it("AROH-10b: a stored choice still wins, because the boot script sets it over the default", () => {
+    // The layout stamps the default, and the script then writes a stored theme over it.
+    expect(bootScript()).toContain('setAttribute("data-theme",t)');
+    expect(LAYOUT).toContain("data-theme={DEFAULT_THEME}");
+  });
+
   it("recognises only the two themes", () => {
     expect(isTheme("light")).toBe(true);
     expect(isTheme("dark")).toBe(true);

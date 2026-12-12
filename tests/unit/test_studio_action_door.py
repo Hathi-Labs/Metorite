@@ -143,6 +143,11 @@ CATALOG: list[dict[str, Any]] = [
 RECORD_DATA = {"site": "Plant 4, Hosur", "notes": "Bring the nozzle kit"}
 
 
+#: The reads of one check of the door for the owner: the package, then its
+#: published version (STU-RUN-2).
+_CHECK_SQL = [packages_store._GET_SQL, invoke._resolve.LIVE_SQL]
+
+
 # ── The fake session ───────────────────────────────────────────────────────
 
 
@@ -194,6 +199,13 @@ class _FakeDB:
                                  json.dumps(pkg["manifest"]), None, NOW, NOW,
                                  pkg.get("paused_at"), None)])
             return _Result()
+        if sql == invoke._resolve.LIVE_SQL:
+            # STU-RUN-2: the published version. A test package is live with its own
+            # manifest, unless it names another one, or None for "not published".
+            pkg = w.packages.get(p["app"])
+            live = None if pkg is None or pkg["org"] != self.org else pkg.get(
+                "live_manifest", pkg["manifest"])
+            return _Result([] if live is None else [(1, NOW, json.dumps(live))])
         if sql == objects_store._OBJECT_BY_NAME_SQL:
             for o in w.objects:
                 if (o["org"], o["package"], o["name"]) == (self.org, p["pid"], p["name"]):
@@ -483,7 +495,7 @@ class TestTheChecks:
         r = _call(_client(world), pid, action, {"id": rid, "site": "x"})
         assert (r.status_code, _code(r)) == (403, "approval_required")
         # Nothing runs: no object read, no record read, no catalog read.
-        assert [sql for sql, _ in world.statements] == [packages_store._GET_SQL]
+        assert [sql for sql, _ in world.statements] == _CHECK_SQL
         assert "catalog" not in world.log
         assert world.audits[0]["detail"]["class"] == cls
 
@@ -508,7 +520,7 @@ class TestTheChecks:
         r = _call(_client(world), pid, action, {"id": rid})
         assert (r.status_code, _code(r)) == (403, "source_not_open")
         assert r.json()["detail"]["message"] == invoke.REFUSALS["source_not_open"]
-        assert [sql for sql, _ in world.statements] == [packages_store._GET_SQL]
+        assert [sql for sql, _ in world.statements] == _CHECK_SQL
         assert world.queries == []
 
     @pytest.mark.parametrize("action,code,cls", [
@@ -522,7 +534,7 @@ class TestTheChecks:
         pid, _, rid = _setup(world)
         r = _call(_client(world), pid, action, {"id": rid})
         assert (r.status_code, _code(r)) == (403, code)
-        assert [sql for sql, _ in world.statements] == [packages_store._GET_SQL]
+        assert [sql for sql, _ in world.statements] == _CHECK_SQL
         assert world.audits[0]["detail"]["class"] == cls
 
     def test_a_catalog_that_fails_is_503_and_audited(self, world):
@@ -657,7 +669,7 @@ NO_INPUT: dict[str, Any] = {"filter": None, "sort": None, "limit": None, "offset
 
 def _read_nothing(world: Any) -> None:
     """The door read the package, and no object and no record."""
-    assert {sql for sql, _ in world.statements} == {packages_store._GET_SQL}
+    assert {sql for sql, _ in world.statements} == set(_CHECK_SQL)
     assert world.queries == []
 
 
@@ -898,7 +910,7 @@ _AGG_OUTCOME = {"action": "tally", "uses": "object:visit.aggregate", "class": "A
 
 def _agg_read_nothing(world: Any) -> None:
     """The door read the package, and no object, no record and no aggregate."""
-    assert {sql for sql, _ in world.statements} == {packages_store._GET_SQL}
+    assert {sql for sql, _ in world.statements} == set(_CHECK_SQL)
     assert world.aggregates == [] and world.queries == []
 
 
@@ -1963,8 +1975,13 @@ def rw(dw, monkeypatch):
 
     monkeypatch.setattr(app_requests, "open_request", _open)
     monkeypatch.setattr(app_requests, "read_request", _read)
+    async def _close(db: Any, **kw: Any) -> bool:
+        dw.log.append("close_unrun")
+        return True
+
     monkeypatch.setattr(request_store, "spend", _spend)
     monkeypatch.setattr(request_store, "classify_refusal", _classify)
+    monkeypatch.setattr(app_requests, "close_unrun", _close)
     return dw
 
 
@@ -2079,7 +2096,17 @@ class TestTheDelegatedWrites:
         rw.write_raises = _batch(FieldError("site", "Field `site` is too long."))
         status, detail = _delegated(rw, pid, "add", _request(rw, request_id=RID, fails=True))
         assert (status, detail["code"]) == (422, "field_invalid")
-        assert rw.log[-4:] == ["write", "rollback_savepoint", "audit_in", "close"]
+        # Task 5937. A 422 closes the request after the rollback, before the audit row.
+        assert rw.log[-5:] == ["write", "rollback_savepoint", "close_unrun", "audit_in", "close"]
+
+    def test_a_busy_store_leaves_the_request_approved(self, rw):
+        """Task 5937. A 503 is a fault that a second try can mend, so the request stays open."""
+        pid, _, _ = _setup(rw)
+        rw.stored_body = BODIES["add"]
+        rw.write_raises = _batch(objects_store.StoreBusy("busy"))
+        status, detail = _delegated(rw, pid, "add", _request(rw, request_id=RID, fails=True))
+        assert (status, detail["code"]) == (503, "store_busy")
+        assert "close_unrun" not in rw.log
 
     @pytest.mark.parametrize("request_id", [None, RID], ids=["no-request", "a-request"])
     def test_a_run_with_no_person_present_reads_no_byte_and_asks_nothing(self, rw, request_id):
@@ -3009,3 +3036,38 @@ class TestTheConnections:
         named = {n.attr for n in ast.walk(ast.parse(src)) if isinstance(n, ast.Attribute)}
         assert {"connection_names", "first_unmet_need", "met_connections"} <= named
         assert "integration_connections" not in inspect.getsource(invoke)
+
+
+def _fail_of(status: int) -> invoke._Fail:
+    from fastapi import HTTPException
+    return invoke._Fail("refused", "x", HTTPException(status_code=status, detail={"code": "x"}))
+
+
+@pytest.mark.parametrize(("status", "closes"), [
+    (503, False), (500, False), (429, False), (422, True), (409, True), (404, True)])
+def test_a_spend_that_failed_closes_the_request_only_for_a_refusal_that_stays(status, closes) -> None:
+    """Task 5937. A busy store (503) leaves the request approved for "Try
+    again". A rule refusal (422) closes it, so the next try opens a new card."""
+    out = invoke._Outcome(action="add", fail=_fail_of(status))
+    assert invoke._closes_request(out) is closes
+
+
+def test_a_missing_record_closes_the_request_and_no_failure_does_not() -> None:
+    assert invoke._closes_request(invoke._Outcome(action="add", missing=True)) is True
+    assert invoke._closes_request(invoke._Outcome(action="add")) is False
+
+
+def test_a_closed_unrun_request_reads_refused_and_never_done() -> None:
+    """Task 5937. Approved and completed is ``done`` only when the write ran.
+    A request that closed on a refused write is ``refused``, so no card shows
+    a green Done and no resend answers that the change was saved."""
+    row = SimpleNamespace(decision="approve", status="completed", live=True, unrun=True)
+    assert app_requests._state(row) == "refused"
+    assert app_requests._state(SimpleNamespace(decision="approve", status="completed",
+                                               live=True, unrun=False)) == "done"
+    assert "refused" in request_store.REFUSALS
+    code = invoke.SPEND_REFUSALS["refused"][1]
+    assert code != "request_spent"
+    from acb_skills import studio_tools
+    assert code in studio_tools.WRITE_REFUSALS
+    assert "saved the change" not in studio_tools.WRITE_REFUSALS[code]

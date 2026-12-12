@@ -306,7 +306,7 @@ const CONTROL_DEBT: Record<string, { count: number; why: string }> = {
   },
   "components/projects/ProjectToolCards.tsx": { count: 1, why: "the task row's open button" },
   "components/tasks/TaskToolCards.tsx": { count: 3, why: "the row, Apply plan and Open in My work. The Tasks pass" },
-  "components/ArtifactCard.tsx": { count: 1, why: "the file card's open row" },
+  "components/ArtifactCard.tsx": { count: 1, why: "the picture that wraps the inline image and opens the viewer" },
   "components/TodoPanel.tsx": { count: 1, why: "the plan's fold" },
 };
 
@@ -355,8 +355,19 @@ describe("a template with its own head draws it as the card's one header", () =>
   // is in OWN_HEAD_TEMPLATES only so the frame adds no generic header.
   const HEADLESS_TEMPLATES: ReadonlySet<string> = new Set(["buddyHello"]);
 
+  // WF-6b: the form card lives in its own file, and the next test reads that file.
+  const OWN_FILE_TEMPLATES: Readonly<Record<string, string>> = { formPreview: "components/FormPreviewCard.tsx" };
+
+  it("a template in its own file draws TemplateHead and TemplateBody there", () => {
+    for (const [name, file] of Object.entries(OWN_FILE_TEMPLATES)) {
+      const src = read(file);
+      expect(src, name).toContain("<TemplateHead");
+      expect(src, name).toContain("<TemplateBody>");
+    }
+  });
+
   it("names every chat template", () => {
-    expect([...OWN_HEAD_TEMPLATES].filter((n) => !HEADLESS_TEMPLATES.has(n)).sort()).toEqual(Object.keys(NAMES).sort());
+    expect([...OWN_HEAD_TEMPLATES].filter((n) => !HEADLESS_TEMPLATES.has(n) && !(n in OWN_FILE_TEMPLATES)).sort()).toEqual(Object.keys(NAMES).sort());
   });
 
   it("every template in the registry draws its own head, so no title draws twice", () => {

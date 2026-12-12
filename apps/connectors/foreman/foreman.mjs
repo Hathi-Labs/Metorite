@@ -7,11 +7,19 @@
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { connectCommand } from './src/connect.mjs';
+import { redact } from './src/connection.mjs';
 import { agentsReport, listJobs, readJob, startJob, stopAll, stopJob, tellJob, waitJobs } from './src/jobs.mjs';
-import { allowFolder, allowedFolders, disallowFolder, settings, setSetting } from './src/store.mjs';
+import { allowFolder, allowedFolders, commandFolders, disallowFolder, settings, setSetting } from './src/store.mjs';
+import { watchCommand } from './src/watch.mjs';
+import { addAddon, addonList, removeAddon } from './src/screen/addons.mjs';
+import { appStatus, hasScreen, installApp, openScreen, runScreen, stopScreen, uninstallApp } from './src/screen/desktop.mjs';
+import { updateCommand } from './src/screen/update.mjs';
+import { offerApp } from './src/screen/offer.mjs';
 
 const HELP = `foreman agents                          Show each known coding agent and what it can do.
-foreman allow <folder> | --list         Allow agents to work in a folder, or list the folders.
+foreman allow <folder> [--commands] | --list
+                                        Allow agents to work in a folder, or list the folders. --commands lets them run commands too.
 foreman disallow <folder>               Remove a folder from the list.
 foreman start --agent <id> --folder <path> [--name n] [--model m] [--task n] (--job "text" | text on stdin)
 foreman jobs [--all]                    List running jobs, or all jobs.
@@ -19,7 +27,19 @@ foreman read <id> [--tail N]            Show the last lines and the result of a 
 foreman wait <id...> [--timeout s]      Wait until each job ends.
 foreman tell <id> <text>                Send a follow-up turn into the same conversation.
 foreman stop <id> [--force] | --all     End a job and all its processes. --force frees the slot of a job that does not answer.
-foreman config [key value]              Show or set maxRunning, maxLogBytes, maxLineBytes.
+foreman config [key value]              Show or set maxRunning, maxLogBytes, maxLineBytes, agentsFolder.
+foreman connect | disconnect            Sign this machine in to Metorite at a hidden prompt, or sign it out.
+foreman watch [--once] [--agent <id>] [--folder <path>]
+                                        Start an agent here when you press "Ask an agent" in Metorite.
+foreman watch --status | --off | --on   Show the watcher, or stop or allow new agents here.
+foreman open                            Show the Foreman screen in your browser. On a PC with a screen, plain "foreman" does the same.
+foreman help | --help | -h              Show this help.
+foreman screen [--stop]                 Run the server of the screen with no window, or stop it.
+foreman app install | uninstall | status
+                                        Set up (or remove) the Start menu or desktop entry and the start at sign-in.
+foreman addon add <folder> | remove <id> | list
+                                        Load a tab and its routes into the screen.
+foreman update [--from <folder|.tgz>]   Install a new Foreman over this one.
 Add --json to any command for machine output.`;
 
 /** One plain sentence for any error. A file error names the file. */
@@ -27,7 +47,7 @@ function sentence(e) {
   if (e && typeof e.code === 'string' && /^E[A-Z]+$/.test(e.code)) {
     return e.path ? `Foreman could not use the file "${e.path}". Check that file, or remove it, then run the command again.` : 'Foreman could not use a file. Check the Foreman home folder, then run the command again.';
   }
-  return String(e && e.message ? e.message : e).split('\n')[0];
+  return redact(String(e && e.message ? e.message : e).split('\n')[0]);
 }
 
 /** @param {string[]} argv */
@@ -37,23 +57,56 @@ export async function main(argv) {
     options: {
       json: { type: 'boolean' }, force: { type: 'boolean' }, all: { type: 'boolean' }, list: { type: 'boolean' }, agent: { type: 'string' }, folder: { type: 'string' },
       name: { type: 'string' }, model: { type: 'string' }, task: { type: 'string' }, job: { type: 'string' }, tail: { type: 'string' }, timeout: { type: 'string' },
+      help: { type: 'boolean' }, h: { type: 'boolean', short: 'h' }, app: { type: 'boolean' }, once: { type: 'boolean' }, status: { type: 'boolean' }, off: { type: 'boolean' }, on: { type: 'boolean' }, commands: { type: 'boolean' }, from: { type: 'string' }, stop: { type: 'boolean' },
     },
   });
   const [cmd, ...rest] = positionals;
   const out = (data, text) => console.log(values.json ? JSON.stringify(data) : text);
   const line = (j) => `${j.id}  ${String(j.status).padEnd(8)} ${j.agent}${j.name ? ` "${j.name}"` : ''}${j.task ? ` task ${j.task}` : ''}  ${j.folder}`;
 
+  // `--help` and `-h` print the help, also on a PC with a screen (FORGE-W12). Nothing else runs.
+  if (values.help === true || values.h === true) { console.log(HELP); return 0; }
+
   switch (cmd) {
-    case undefined: case 'help': console.log(HELP); return 0;
+    case undefined: if (hasScreen()) { await offerApp({ json: values.json === true }); const r = await openScreen(); out(r, `The screen is at ${r.url}`); return 0; } console.log(HELP); return 0;
+    case 'help': console.log(HELP); return 0;
+    case 'open': { await offerApp({ json: values.json === true }); const r = await openScreen({ app: values.app === true }); out(r, `The screen is at ${r.url}`); return 0; }
+    case 'screen': {
+      if (values.stop) { const s = await stopScreen(); out({ stopped: s }, s ? 'The screen is stopped.' : 'No screen runs.'); return 0; }
+      return runScreen({ log: (t) => { if (!values.json) console.log(t); } });
+    }
+    case 'app': {
+      const sub = rest[0];
+      if (sub === 'install') { const r = installApp(); out(r, `Set up: ${r.files.join('\n')}\nForeman now starts at sign-in, and a Start menu or desktop entry opens the screen.`); return 0; }
+      if (sub === 'uninstall') { const r = uninstallApp(); out(r, r.removed.length ? `Removed:\n${r.removed.join('\n')}` : 'Nothing was set up.'); return 0; }
+      if (sub === 'status') { const r = appStatus(); out(r, r.installed ? `Set up:\n${r.files.join('\n')}` : 'Not set up. Run: foreman app install'); return 0; }
+      throw new Error('Run: foreman app install, uninstall or status');
+    }
+    case 'addon': {
+      const [sub, arg] = rest;
+      if (sub === 'add' && arg) { const id = await addAddon(arg); out({ id }, `Added the add-on "${id}". It shows in the screen at the next start. Run: foreman screen --stop, then foreman open`); return 0; }
+      if (sub === 'remove' && arg) { const had = removeAddon(arg); out({ removed: had }, had ? `Removed the add-on "${arg}".` : `No add-on "${arg}".`); return 0; }
+      if (sub === 'list') { const l = addonList(); out({ addons: l }, l.length ? l.map((a) => `${a.id}  ${a.folder}`).join('\n') : 'No add-on.'); return 0; }
+      throw new Error('Run: foreman addon add <folder>, remove <id> or list');
+    }
+    case 'update': return updateCommand(values, out);
     case 'agents': {
       const r = agentsReport();
       out(r, r.agents.map((a) => `${a.id.padEnd(12)} ${a.found ? 'found' : 'not found'}${a.version ? `  ${a.version}` : ''}  signed in: ${a.signedIn}  start: ${a.can.start ? 'yes' : 'no'} message: ${a.can.message ? 'yes' : 'no'}  proof: start ${a.proof.start}, resume ${a.proof.resume}, read ${a.proof.parse}${a.path ? `\n             ${a.path}` : ''}`).concat(r.problems.map((p) => `PROBLEM: ${p}`)).join('\n'));
       return 0;
     }
     case 'allow': case 'disallow': {
-      if (cmd === 'allow' && (values.list || !rest[0])) { const l = allowedFolders(); out({ allowed: l }, l.length ? l.join('\n') : 'No folder is allowed. Run: foreman allow <folder>'); return 0; }
+      if (cmd === 'allow' && (values.list || !rest[0])) { const l = allowedFolders(); const c = commandFolders(); out({ allowed: l, commands: l.filter((f) => c.includes(f)) }, l.length ? l.map((f) => `${f}${c.includes(f) ? '  (files and commands)' : '  (files only)'}`).join('\n') : 'No folder is allowed. Run: foreman allow <folder>'); return 0; }
       if (!rest[0]) throw new Error('Give the folder after the command.');
-      if (cmd === 'allow') { const f = allowFolder(rest[0]); out({ allowed: f }, `Allowed: ${f}`); }
+      if (cmd === 'allow') {
+        const commands = values.commands === true;
+        // Only a person gives this right. An agent that a CLI runs has one of these in its environment.
+        if (commands && ['CLAUDECODE', 'CODEX_SANDBOX', 'CODEX_THREAD_ID', 'GEMINI_CLI'].some((k) => process.env[k])) throw new Error('A person must allow commands. Run this command yourself, in your own terminal.');
+        const f = allowFolder(rest[0], { commands });
+        out({ allowed: f, commands }, `Allowed: ${f}\n${commands
+          ? `Agents may edit files and run commands there, and the agent program checks each command. For files only, run: foreman allow "${f}"`
+          : `Agents may edit files there, and they may not run commands. To let them, run: foreman allow "${f}" --commands`}`);
+      }
       else { const r = disallowFolder(rest[0]); out(r, r.removed ? `Removed: ${r.folder}` : `That folder was not in the list: ${r.folder}`); }
       return 0;
     }
@@ -97,6 +150,8 @@ export async function main(argv) {
       out(s, Object.entries(s).map(([k, v]) => `${k} ${v}`).join('\n'));
       return 0;
     }
+    case 'connect': case 'disconnect': return connectCommand(cmd, argv, out);
+    case 'watch': return watchCommand(values, rest, out);
     default: throw new Error(`There is no command "${cmd}". Run: foreman help`);
   }
 }

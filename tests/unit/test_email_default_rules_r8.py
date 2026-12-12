@@ -14,7 +14,9 @@ It proves:
   stored false stays OFF;
 * the seeded rules reach new mail only, never older mail and never history;
 * the backfill: a dry run writes nothing, and ``--apply`` seeds only a
-  mailbox with zero rules and no mark, and runs no rule.
+  mailbox with zero rules and no mark, and runs no rule;
+* task 5759: Email Cleaner log rows do not stop the seed, a row of a deleted
+  member rule does, and the dry run reads the log as the seed does.
 
 Run (real Postgres)::
 
@@ -334,6 +336,170 @@ async def test_a_mailbox_that_ran_rules_before_gets_the_mark_only(
         _drop(m)
 
 
+def _cleaner_rows(m: SimpleNamespace, *names: str) -> None:
+    """Log rows as the Email Cleaner writes them (``cleanup.py``): no rule,
+    no match source, ``["LABEL"]``, APPLIED and automated."""
+    with m.admin.begin() as c:
+        for name in names:
+            c.execute(text(
+                "INSERT INTO email_executed_rules (account_id, rule_id, "
+                "rule_name, status, automated, actions_taken, reason, "
+                "organization_id) VALUES (CAST(:a AS uuid), NULL, :n, "
+                "'APPLIED', true, '[\"LABEL\"]', 'Categorized as X from Y.', "
+                "CAST(:o AS uuid))"), {"a": m.aid, "n": name, "o": m.org})
+
+
+def _deleted_rule_row(m: SimpleNamespace, name: str) -> None:
+    """A row of a member rule, as ``runner._apply_and_log_match`` writes it.
+    Then the member deletes the rule, and ON DELETE SET NULL clears the id."""
+    with m.admin.begin() as c:
+        rid = c.execute(text(
+            "INSERT INTO email_rules (account_id, name, enabled, "
+            "organization_id) VALUES (CAST(:a AS uuid), :n, true, "
+            "CAST(:o AS uuid)) RETURNING id"),
+            {"a": m.aid, "n": name, "o": m.org}).scalar_one()
+        c.execute(text(
+            "INSERT INTO email_executed_rules (account_id, rule_id, rule_name, "
+            "status, automated, actions_taken, reason, match_source, "
+            "organization_id) VALUES (CAST(:a AS uuid), :r, :n, 'APPLIED', "
+            "true, '[\"LABEL\"]', 'Matched.', 'static', CAST(:o AS uuid))"),
+            {"a": m.aid, "r": rid, "n": name, "o": m.org})
+        c.execute(text("DELETE FROM email_rules WHERE id = :r"), {"r": rid})
+        left = c.execute(text(
+            "SELECT count(*) FROM email_executed_rules WHERE account_id = "
+            "CAST(:a AS uuid) AND rule_id IS NULL AND rule_name = :n"),
+            {"a": m.aid, "n": name}).scalar_one()
+    assert left == 1, "the delete keeps the log row with rule_id NULL"
+
+
+def _cleaner_names() -> tuple[str, ...]:
+    from gateway.routes.email.automation import cleanup
+
+    return (f"{cleanup.CLEANER_LOG_NAME} · Newsletter",
+            "Email Cleaner · Notification", "Email Cleaner · Receipt",
+            "Inbox Cleaner · Marketing")
+
+
+async def test_a_mailbox_with_only_cleaner_rows_is_seeded(
+        promoted, app_engine, monkeypatch):  # noqa: F811
+    """Task 5759 (a). The Email Cleaner rows are not a member's choice."""
+    _assert_non_priv(app_engine)
+    _flag(monkeypatch, "*")
+    m = _box(promoted, promoted.org_b)
+    try:
+        _cleaner_rows(m, *_cleaner_names())
+        installed = await _seed(m)
+        assert installed is not None and len(installed) == PRESETS
+        n, mark, types = _state(m)
+        assert n == PRESETS and mark is not None
+        assert "DRAFT_EMAIL" not in types  # no settings row (D-EM-6)
+    finally:
+        _drop(m)
+
+
+async def test_a_deleted_member_rule_in_the_log_gives_the_mark_only(
+        promoted, app_engine, monkeypatch):  # noqa: F811
+    """Task 5759 (b). A row of a deleted member rule still counts. That holds
+    for a member rule with a Cleaner-like name too."""
+    _assert_non_priv(app_engine)
+    _flag(monkeypatch, "*")
+    plain = _box(promoted, promoted.org_b)
+    alike = _box(promoted, promoted.org_b, provider="microsoft")
+    try:
+        _deleted_rule_row(plain, f"Newsletters {uuid.uuid4().hex[:8]}")
+        _deleted_rule_row(alike, f"Email Cleaner · {uuid.uuid4().hex[:8]}")
+        for m in (plain, alike):
+            assert await _seed(m) == []
+            n, mark, _ = _state(m)
+            assert n == 0 and mark is not None
+    finally:
+        _drop(plain, alike)
+
+
+async def test_cleaner_rows_and_a_deleted_member_rule_give_the_mark_only(
+        promoted, app_engine, monkeypatch):  # noqa: F811
+    """Task 5759 (c). The member emptied the rules, and the Cleaner ran too."""
+    _assert_non_priv(app_engine)
+    _flag(monkeypatch, "*")
+    m = _box(promoted, promoted.org_b)
+    try:
+        _cleaner_rows(m, *_cleaner_names())
+        _deleted_rule_row(m, f"Receipts {uuid.uuid4().hex[:8]}")
+        assert await _seed(m) == []
+        n, mark, _ = _state(m)
+        assert n == 0 and mark is not None
+    finally:
+        _drop(m)
+
+
+async def test_a_stamped_mailbox_with_only_cleaner_rows_returns_none(
+        promoted, app_engine, monkeypatch):  # noqa: F811
+    """Task 5759 (d). The claim stays first: a stamp wins over the log."""
+    _assert_non_priv(app_engine)
+    _flag(monkeypatch, "*")
+    m = _box(promoted, promoted.org_b)
+    try:
+        _cleaner_rows(m, *_cleaner_names())
+        with m.admin.begin() as c:
+            c.execute(text("UPDATE email_accounts SET preset_rules_seeded_at "
+                           "= now() WHERE id = CAST(:a AS uuid)"), {"a": m.aid})
+        async with _as_member(m), core._tenant_session() as db:
+            assert await rules.seed_presets_once(db, m.aid) is None
+        assert _state(m)[0] == 0
+    finally:
+        _drop(m)
+
+
+async def test_a_cleaner_like_row_with_other_actions_gives_the_mark_only(
+        promoted, app_engine, monkeypatch):  # noqa: F811
+    """Task 5759 (e). The ``actions_taken`` term: no rule id, no match source
+    and a Cleaner name are not enough. The actions must be ``["LABEL"]``."""
+    _assert_non_priv(app_engine)
+    _flag(monkeypatch, "*")
+    m = _box(promoted, promoted.org_b)
+    try:
+        name = f"Email Cleaner · {uuid.uuid4().hex[:8]}"
+        _cleaner_rows(m, name)
+        with m.admin.begin() as c:
+            c.execute(text(
+                "UPDATE email_executed_rules SET actions_taken = '[]' "
+                "WHERE account_id = CAST(:a AS uuid) AND rule_name = :n"),
+                {"a": m.aid, "n": name})
+        assert await _seed(m) == []
+        n, mark, _ = _state(m)
+        assert n == 0 and mark is not None
+    finally:
+        _drop(m)
+
+
+async def test_a_cleaner_like_row_with_a_live_rule_id_counts(
+        promoted, app_engine, monkeypatch):  # noqa: F811
+    """Task 5759 (f). The ``rule_id IS NULL`` term: a row of a live rule, with
+    no match source, ``["LABEL"]`` and a Cleaner name, still counts."""
+    _assert_non_priv(app_engine)
+    _flag(monkeypatch, "*")
+    m = _box(promoted, promoted.org_b)
+    try:
+        name = f"Email Cleaner · {uuid.uuid4().hex[:8]}"
+        with m.admin.begin() as c:
+            rid = c.execute(text(
+                "INSERT INTO email_rules (account_id, name, enabled, "
+                "organization_id) VALUES (CAST(:a AS uuid), :n, true, "
+                "CAST(:o AS uuid)) RETURNING id"),
+                {"a": m.aid, "n": name, "o": m.org}).scalar_one()
+            c.execute(text(
+                "INSERT INTO email_executed_rules (account_id, rule_id, "
+                "rule_name, status, automated, actions_taken, reason, "
+                "organization_id) VALUES (CAST(:a AS uuid), :r, :n, "
+                "'APPLIED', true, '[\"LABEL\"]', 'Matched.', "
+                "CAST(:o AS uuid))"),
+                {"a": m.aid, "r": rid, "n": name, "o": m.org})
+        async with _as_member(m), core._tenant_session() as db:
+            assert await rules.ran_rules_before(db, m.aid) is True
+    finally:
+        _drop(m)
+
+
 async def test_the_seed_and_add_defaults_at_once_both_succeed(
         promoted, app_engine, monkeypatch):  # noqa: F811
     """Review P2: ``ON CONFLICT DO NOTHING`` in the one seeder."""
@@ -454,3 +620,38 @@ async def test_backfill_dry_run_writes_nothing_and_apply_seeds_only_the_empty(
         assert _state(empty)[0] == PRESETS
     finally:
         _drop(empty, full, gone)
+
+
+async def test_backfill_dry_run_reads_the_log_as_the_seed_does(
+        promoted, app_engine, monkeypatch):  # noqa: F811
+    """Task 5759. The dry run says "would seed" only where the seed seeds."""
+    _assert_non_priv(app_engine)
+    mod = _script()
+    _flag(monkeypatch, promoted.org_b)
+    cleaner = _box(promoted, promoted.org_b)
+    emptied = _box(promoted, promoted.org_b, provider="microsoft")
+    try:
+        _cleaner_rows(cleaner, *_cleaner_names())
+        _deleted_rule_row(emptied, f"Mine {uuid.uuid4().hex[:8]}")
+        mine = {cleaner.aid, emptied.aid}
+
+        def _lines(out: dict[str, Any]) -> dict[str, str]:
+            return {ln.split(" ")[0]: ln.split("-> ")[1]
+                    for ln in out["lines"] if ln.split(" ")[0] in mine}
+
+        async with _as_member(cleaner):
+            out = await mod.run_org(promoted.org_b, apply=False)
+        assert _lines(out) == {cleaner.aid: "would seed",
+                               emptied.aid: "would mark only"}
+        assert _state(cleaner)[:2] == (0, None)
+        assert _state(emptied)[:2] == (0, None)
+
+        async with _as_member(cleaner):
+            out = await mod.run_org(promoted.org_b, apply=True)
+        assert _lines(out) == {cleaner.aid: f"seeded {PRESETS}",
+                               emptied.aid: "marked only"}
+        assert _state(cleaner)[0] == PRESETS
+        n, mark, _ = _state(emptied)
+        assert n == 0 and mark is not None
+    finally:
+        _drop(cleaner, emptied)

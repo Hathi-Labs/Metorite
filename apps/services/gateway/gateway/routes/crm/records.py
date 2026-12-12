@@ -28,6 +28,8 @@ functions below, so there is exactly one implementation of each rule.
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import copy
 from collections.abc import Iterable
 from datetime import UTC, datetime
 from typing import Any
@@ -35,6 +37,7 @@ from typing import Any
 from acb_auth import UserContext, get_current_user
 from acb_common import name_match
 from fastapi import Depends, Header, HTTPException, Query, Request
+from gateway.routes.crm import flags, lead_points, recycle, touch
 from gateway.routes.crm.core import (
     CLOSING_TYPES,
     CONTACTS,
@@ -56,6 +59,7 @@ from gateway.routes.crm.core import (
     actor,
     assert_writable,
     attach_ext_urls,
+    checked_uuid,
     clean_payload,
     clip_query,
     compute_lead_name,
@@ -68,6 +72,7 @@ from gateway.routes.crm.core import (
     extra_filters,
     from_jsonb,
     has_column,
+    hold_deal_place,
     insert_row,
     lead_name_is_derived,
     list_contract,
@@ -78,6 +83,7 @@ from gateway.routes.crm.core import (
     related_filters,
     related_hits,
     require_deal_pipeline,
+    require_lead_pipeline,
     require_row,
     resolve_owner,
     router,
@@ -92,12 +98,17 @@ from gateway.routes.crm.field_studio import (
     custom_for_patch,
 )
 from gateway.routes.crm.pipeline import (
+    ENTITY_TYPES,
     NO_EXISTING_RECORD,
+    ORIGIN_LIVE,
     _require_entry_fields,
     apply_status_transition,
+    entry_rules,
+    record_entry,
 )
+from gateway.routes.crm.record_events import Staged
 from gateway.routes.projects.core import require_precondition
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import text
 
 #: What a caller reads when a query name or value holds a NUL (CRM-Q25c).
@@ -209,7 +220,8 @@ class ListParams:
         self.owner = owner
         self.source = source
         self.include_converted = include_converted
-        #: Deals only (WS-53 CRM-Q2). With none, a list behaves as it always did.
+        #: Deals (WS-53 CRM-Q2), and leads (CRM-M4b: a lead pipeline, or ``none``).
+        #: With none, a list behaves as it always did.
         self.pipeline_id = pipeline_id
         self.company_id = company_id
         self.contact_id = contact_id
@@ -242,6 +254,9 @@ class DeleteResponse(BaseModel):
     #: ``crm_zoho_tombstones`` row was written, so the next sync cycle will
     #: delete it there too. The caller is told the deletion leaves this app.
     zoho_delete_queued: bool = False
+    #: CRX 6d (task 6114): the row of the Recycle bin, for the Undo. Absent when
+    #: nothing was kept, so an org off the flag gets the answer of before.
+    recycle_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 # ── Shared behaviour ────────────────────────────────────────────────────────
@@ -250,12 +265,62 @@ async def _list(
     entity: Entity, params: ListParams, user: Any = None,
 ) -> ListResponse:
     async with _tenant_session() as db:
-        query = await list_query(db, entity, params, user, near=params.near)
-        found = await run_list(db, entity, query)
+        points_on = entity is LEADS and flags.lead_points_allowed(
+            getattr(user, "organization_id", None))
+        if points_on and params.sort == lead_points.SORT_KEY:
+            query, found = await _best_first(db, params, user)
+        else:
+            query = await list_query(db, entity, params, user, near=params.near)
+            found = await run_list(db, entity, query)
+        if points_on:
+            # CRX 10c: the points of each lead of this page, one read of the facts.
+            scores = await lead_points.score_leads(
+                db, [str(r["id"]) for r in found.rows if r.get("id")], user)
+            lead_points.attach(found.rows, scores)
+        # CRX 2b: the stored values that a filter on a value group counted.
+        from gateway.routes.crm.value_groups import counted_of
+
+        found.matched = counted_of(query.params) or None
         # CRM-C4a: the live name of each lookup value, one query for each
         # target entity.
         await attach_lookup_names(db, entity.slug, found.rows)
         return found
+
+
+async def _best_first(
+    db: Any, params: ListParams, user: Any,
+) -> tuple[ListQuery, ListResponse]:
+    """The Leads list, sorted by points (CRX 10c). The filters are the ones of the list.
+
+    It reads the ids that the filters match (newest first, at most
+    ``lead_points.MAX_RANKED``), scores them in ONE read of the facts, ranks them in
+    code, and reads the rows of the page. A lead with no score goes last.
+    """
+    flat = copy.copy(params)
+    flat.sort, flat.direction = None, "desc"
+    query = await list_query(db, LEADS, flat, user)
+    ids = [str(r.id) for r in (await db.execute(
+        text(f"SELECT id FROM crm_leads{query.where} ORDER BY created_at DESC NULLS LAST, id DESC "
+             f"LIMIT {lead_points.MAX_RANKED}"), query.params)).fetchall()]
+    scores = await lead_points.score_leads(db, ids, user)
+    ranked = lead_points.rank(ids, scores, direction=params.direction)
+    page = ranked[query.offset:query.offset + query.limit]
+    found = await run_list(db, LEADS, ListQuery(
+        where=" WHERE id = ANY(CAST(:page_ids AS uuid[]))",
+        order_by="created_at DESC NULLS LAST, id DESC", limit=max(1, len(page)), offset=0,
+        params={"page_ids": page},
+    ))
+    place = {i: n for n, i in enumerate(page)}
+    found.rows.sort(key=lambda r: place.get(str(r["id"]), len(page)))
+    # The total is the true count, as the default sort gives it. Only the ranking is capped.
+    if len(ids) >= lead_points.MAX_RANKED:
+        found.total = int((await db.execute(
+            text(f"SELECT count(*) FROM crm_leads{query.where}"), query.params)).scalar() or 0)
+        if found.total > len(ids):
+            found.ranked_cap = lead_points.MAX_RANKED
+    else:
+        found.total = len(ids)
+    return query, found
 
 
 async def list_query(
@@ -325,19 +390,30 @@ async def _get(entity: Entity, record_id: str) -> dict:
         wired = row_to_dict(row, entity.model)
         await attach_ext_urls(db, entity.table, [wired])
         await attach_lookup_names(db, entity.slug, [wired])
+        # CRX 2a: where a lead or a deal came from. No key for an org off the flag.
+        await touch.attach(db, current_tenant(), entity, row, wired)
         return wired
 
 
 async def _resolve_pipeline(db: Any, entity: Entity, values: dict[str, Any]) -> None:
     """A deal names an existing pipeline, or joins the default one (CRM-Q2).
 
+    A lead may name a lead pipeline (CRM-M4b). With none, it stays on the
+    default lead list.
+
     A stated ``pipeline_id`` must be a pipeline of this organization, else 404.
     With none stated on a create, the deal joins the default pipeline when the
     organization has one. An organization with no pipeline leaves it ``None``.
     """
+    stated = values.get("pipeline_id")
+    if entity is DEALS and isinstance(stated, str) and not stated.strip():
+        # An empty text is no id, and the column refuses it with a fault.
+        raise HTTPException(status_code=422, detail={
+            "code": "pipeline_invalid", "message": "Give the id of a pipeline, or null for none."})
+    if entity is LEADS and stated:
+        await require_lead_pipeline(db, checked_uuid(str(stated), "pipeline_id"))
     if entity is not DEALS:
         return
-    stated = values.get("pipeline_id")
     if stated:
         # CRM-M4a: a lead pipeline is never the pipeline of a deal.
         await require_deal_pipeline(db, str(stated))
@@ -348,29 +424,42 @@ async def _resolve_pipeline(db: Any, entity: Entity, values: dict[str, Any]) -> 
 
 
 async def _check_stage_in_pipeline(
-    db: Any, pipeline_id: Any, status_id: Any,
+    db: Any, pipeline_id: Any, status_id: Any, *, lead: bool = False,
 ) -> None:
     """422 ``stage_not_in_pipeline`` when a pipeline lists stages and the deal's
-    stage is not one of them. A pipeline with no listed stage allows any."""
+    stage is not one of them. A pipeline with no listed stage allows any.
+    *lead*: the status of a new lead in its lead pipeline (CRM-M4b)."""
+    words = ("This status is not in the lead's pipeline." if lead
+             else "This stage is not in the deal's pipeline.")
+    if not lead:
+        # CRM-M3c: hold the place before the read, so no removal lands between
+        # this check and the write.
+        held = await hold_deal_place(db, pipeline_id, status_id)
+        if not held and not pipeline_id:
+            # The default board shows a deal with no pipeline, so its stages count.
+            pipeline_id = await default_pipeline_id(db)
+            words = "This stage is not on the board of the default pipeline."
     if not pipeline_id or not status_id:
         return
     row = (await db.execute(
         text(
             "SELECT count(*) AS total, "
             "count(*) FILTER (WHERE status_id = CAST(:s AS uuid)) AS hit "
-            "FROM crm_pipeline_stages WHERE pipeline_id = CAST(:p AS uuid)"
+            f"FROM {'crm_lead_pipeline_stages' if lead else 'crm_pipeline_stages'} "
+            "WHERE pipeline_id = CAST(:p AS uuid)"
         ),
         {"p": str(pipeline_id), "s": str(status_id)},
     )).first()
     if row is not None and int(row.total or 0) and not int(row.hit or 0):
         raise HTTPException(status_code=422, detail={
             "code": "stage_not_in_pipeline",
-            "message": "This stage is not in the deal's pipeline.",
+            "message": words,
         })
 
 
 async def _resolve_status(
     db: Any, entity: Entity, values: dict[str, Any],
+    *, custom: dict[str, Any] | None = None,
 ) -> Any | None:
     """The status a new record starts in, plus the rules that ride on it.
 
@@ -393,6 +482,10 @@ async def _resolve_status(
 
     The permissive direction is deliberate and cheaply reversible: deleting the
     ``if chosen`` condition yields the strict rule. The reverse is not.
+
+    CRX 9d: *custom* is the ``custom`` object of the body. The rules of the
+    stage (``pipeline.entry_rules``) read it, so a field that the company made
+    can satisfy its rule on the create too.
     """
     if not entity.status_table:
         return None
@@ -419,7 +512,10 @@ async def _resolve_status(
         # `owner_email` default `create_record` has already applied — so the
         # requirement is judged on the state this write will LEAVE, and there
         # is no stored row to fall back to.
-        _require_entry_fields(status, NO_EXISTING_RECORD, values)
+        _require_entry_fields(
+            status, NO_EXISTING_RECORD, values,
+            rules=await entry_rules(db, entity, status), custom=custom or {},
+        )
     values["status_id"] = str(status.id)
     if has_column(entity, "probability") and values.get("probability") is None:
         # §3.4 — a deal with no stated probability inherits its stage's default.
@@ -436,6 +532,19 @@ async def _resolve_status(
         # record directly in one IS entering it (same reach as the lost gate).
         values["closed_at"] = now()
     return status
+
+
+async def _rule_owner(db: Any, values: dict[str, Any]) -> None:
+    """CRX 10b: the owner of a new lead by the rules of its lead list, and why.
+    With the org off ``CRM_LEAD_ASSIGN_ORGS``, or no rule that fits, the values
+    stay as they are. The import is here, because ``assign`` imports this module."""
+    from gateway.routes.crm.assign import pick_owner
+
+    pick = await pick_owner(db, current_tenant(), pipeline_id=values.get("pipeline_id"),
+                            lead=values)
+    if pick is not None:
+        values["owner_email"] = pick.email
+        values["owner_reason"] = pick.reason
 
 
 async def create_record(
@@ -467,7 +576,11 @@ async def create_record(
     # only an ABSENT owner defaults to the person creating the record, because
     # an unassigned record is nobody's follow-up and the `owner` filter would
     # have nothing to match.
+    # CRX 10b: an owner that the maker named always wins, so only a lead with
+    # no owner in the body asks the rules (`assign.pick_owner`).
+    owner_named = "owner_email" in values
     values.setdefault("owner_email", actor(user))
+    staged = Staged("system" if system else "member")
 
     async with _tenant_session() as db:
         await assert_writable(
@@ -475,21 +588,36 @@ async def create_record(
         )
         chosen_stage = values.get("status_id")
         await _resolve_pipeline(db, entity, values)
+        if entity is LEADS and not owner_named:
+            await _rule_owner(db, values)
         if entity is DEALS and chosen_stage:
             await _check_stage_in_pipeline(db, values.get("pipeline_id"), chosen_stage)
-        await _resolve_status(db, entity, values)
+        if entity is LEADS and chosen_stage:
+            await _check_stage_in_pipeline(
+                db, values.get("pipeline_id"), chosen_stage, lead=True)
+        await _resolve_status(db, entity, values, custom=given_custom)
         # CRM-C4a (§20.7 item 5): each value checked against its field, the
         # defaults filled, and each required field present, or 422.
         custom = await custom_for_create(db, entity.slug, given_custom, system=system)
         if custom:
             values["custom"] = custom
         row = await insert_row(db, entity.table, values)
-        return row_to_dict(row, entity.model)
+        if entity.slug in ENTITY_TYPES:
+            # CRX 4a: the entry row of a new lead or deal, in this transaction.
+            await record_entry(db, entity, row, actor=actor(user), origin=ORIGIN_LIVE)
+            # CRX 4b: the event is noted here and sent after the commit.
+            if entity is LEADS:
+                await staged.lead(db, row)
+            else:
+                await staged.deal(db, row)
+        out = row_to_dict(row, entity.model)
+    await staged.send()
+    return out
 
 
 async def patch_record(
     entity: Entity, record_id: str, payload: BaseModel, user: UserContext,
-    *, if_match: str | None = None,
+    *, if_match: str | None = None, within: Any = None,
 ) -> dict:
     """Update a record. A body that moves ``status_id`` is a status TRANSITION.
 
@@ -505,20 +633,31 @@ async def patch_record(
     ``detail.current``, before any write. With a header, the row is read
     ``FOR UPDATE``, so no other write lands between the check and this write.
     With no header, the statements are the statements of before.
+
+    CRX 6c: *within* is the session of a caller that changes many records in one
+    transaction (``bulk_edit.py``). Such a caller moves no stage, because the
+    events of a move leave after the commit, and this function does not see it.
     """
     values = clean_payload(payload)
+    if within is not None and "status_id" in values:
+        raise ValueError("a write in the caller's session moves no stage")
     given_custom = values.pop("custom", None)
     validate_source(values)
     # An endpoint called DIRECTLY gets FastAPI's sentinel, not a string. Only a
     # string is a header (see `require_precondition`).
     guarded = isinstance(if_match, str)
-    async with _tenant_session() as db:
+    staged = Staged()
+    moved: list[dict[str, Any]] = []
+    own = contextlib.nullcontext(within) if within is not None else _tenant_session()
+    async with own as db:
         record = await require_row(db, entity.table, record_id, entity.label, lock=guarded)
         if guarded:
             require_precondition(record, if_match, row_to_dict(record, entity.model))
         await assert_writable(
             db, current_tenant(), entity, values, row=record,
         )
+        if entity is LEADS and "pipeline_id" in values:
+            _keep_lead_pipeline(record, values)
         merge: CustomMerge | None = None
         if given_custom:
             # CRM-C4a (§20.7 item 5): checked before any other write, so a bad
@@ -529,7 +668,7 @@ async def patch_record(
                 db, entity.slug, given_custom, stored if isinstance(stored, dict) else {},
             )
             merge = CustomMerge(put=put, drop=drop)
-        if values.get("pipeline_id"):
+        if values.get("pipeline_id") is not None:
             await _resolve_pipeline(db, entity, values)
         # Only a CHANGE is checked: a new stage, or a new pipeline. A deal that
         # keeps its stage is never refused for it.
@@ -537,7 +676,9 @@ async def patch_record(
             values.get("status_id") is not None
             and str(values["status_id"]) != str(getattr(record, "status_id", "") or "")
         )
-        if entity is DEALS and ("pipeline_id" in values or stage_changes):
+        pipeline_changes = "pipeline_id" in values and (
+            str(values["pipeline_id"] or "") != str(getattr(record, "pipeline_id", "") or ""))
+        if entity is DEALS and (pipeline_changes or stage_changes):
             await _check_stage_in_pipeline(
                 db,
                 values.get("pipeline_id", getattr(record, "pipeline_id", None)),
@@ -548,15 +689,33 @@ async def patch_record(
             values.update(await apply_status_transition(
                 db, entity, record,
                 new_status_id=str(wanted), patch=values, actor_email=actor(user),
+                moved=moved, custom=merge,
             ))
+            await staged.moves(db, record_id, moved)  # CRX 4b: sent after the commit
         if entity is LEADS:
             _recompute_lead_name(record, values)
         if merge is not None and (merge.put or merge.drop):
             values["custom"] = merge
         if not values:
-            return row_to_dict(record, entity.model)
-        row = await update_row(db, entity.table, record_id, values)
-        return row_to_dict(row, entity.model)
+            out = row_to_dict(record, entity.model)
+        else:
+            row = await update_row(db, entity.table, record_id, values)
+            out = row_to_dict(row, entity.model)
+    await staged.send()
+    return out
+
+
+def _keep_lead_pipeline(record: Any, values: dict[str, Any]) -> None:
+    """A lead keeps the lead pipeline it was made in (CRM-M4b). The same value
+    is no change. Another one is a 422, because no rule says which status the
+    lead would take there."""
+    asked = str(values.pop("pipeline_id") or "").strip().lower()
+    held = str(getattr(record, "pipeline_id", None) or "").lower()
+    if asked != held:
+        raise HTTPException(status_code=422, detail={
+            "code": "lead_pipeline_fixed",
+            "message": "A lead keeps the lead pipeline it was made in.",
+        })
 
 
 #: The lead fields the display name is derived from. Touching any of them may
@@ -609,7 +768,9 @@ async def delete_record(
     must not leave a tombstone that would delete a live Zoho record.
     """
     async with _tenant_session() as db:
-        record = await require_row(db, entity.table, record_id, entity.label)
+        # CRX 6d: the bin copies the record, so it holds the row to the commit.
+        binned = flags.recycle_bin_allowed(current_tenant())
+        record = await require_row(db, entity.table, record_id, entity.label, lock=binned)
         await assert_writable(db, current_tenant(), entity, None, row=record)
         cascaded: dict[str, int] = {}
         for table, column in entity.cascades:
@@ -617,13 +778,24 @@ async def delete_record(
         queued = await record_zoho_tombstone(
             db, entity, record, deleted_by=actor(user),
         )
+        # Before the line below, so the bin holds the touches that it clears.
+        recycle_id = await recycle.keep(db, entity, record, who=actor(user))
+        if entity is LEADS:
+            # CRX 2a (DPDP): the touch that the deals of this lead copied.
+            await touch.clear_copies(db, record)
         await db.execute(
             text(f"DELETE FROM {entity.table} WHERE id = CAST(:id AS uuid)"),
             {"id": record_id},
         )
+        if recycle_id is None:
+            # CRX 6e: the bin holds no copy, so no restore needs the tags. `tags`
+            # imports this module, so the import is here.
+            from gateway.routes.crm import tags
+
+            await tags.forget(db, entity.slug, [record_id])
         return DeleteResponse(
             deleted=record_id, entity=entity.slug, cascaded=cascaded,
-            zoho_delete_queued=queued,
+            zoho_delete_queued=queued, recycle_id=recycle_id,
         )
 
 

@@ -64,19 +64,18 @@ import {
   readColumns,
   toggleColumn,
   writeColumns,
-  zohoOwnerName,
-  zohoOwnerText,
+  ownerName,
   type FieldDef,
   type FieldGroup,
 } from "../lib/fields";
-import { useFieldLayout } from "../lib/useCrmMode";
+import { useFieldLayout, useLeadPointsFlag } from "../lib/useCrmMode";
 import FieldValue from "./FieldValue";
 import { stageAccent } from "../lib/board";
 import type { CrmMode } from "../lib/connect";
 import { useCrmModeValue } from "../lib/modeContext";
-import { COLUMNS, shownColumns } from "../lib/columns";
-import { SORTS } from "../lib/filters";
-import { money, shortDate, shortEmail } from "../lib/format";
+import { COLUMNS, shownColumns, type CrmColumn } from "../lib/columns";
+import { POINTS_SORT, SORTS } from "../lib/filters";
+import { money, shortDate } from "../lib/format";
 import {
   LIST_OVERLAY,
   LIST_ROW_ATTR,
@@ -89,6 +88,29 @@ import {
 import type { EntitySlug, Status } from "../lib/types";
 
 type Row = Record<string, unknown>;
+
+/** The ticks of the rows (CRX 6c). Absent: the list has no checkbox. */
+export type RowPick = {
+  has: (id: string) => boolean;
+  onToggle: (id: string) => void;
+  /** Each row on screen, or none. */
+  onAll: (on: boolean) => void;
+};
+
+/** The name of a row, for its checkbox. */
+function rowName(row: Row, key: string | undefined): string {
+  const name = key === "first_name" ? `${row.first_name ?? ""} ${row.last_name ?? ""}`.trim() : key ? row[key] : "";
+  return name ? String(name) : "this record";
+}
+
+/** One checkbox with a place to press. The press does not open the record. */
+function PickBox({ label, className = "", ...box }: { label: string; className?: string } & React.ComponentProps<typeof Checkbox>) {
+  return (
+    <label className={`flex cursor-pointer items-center justify-center ${className}`} onClick={(event) => event.stopPropagation()}>
+      <Checkbox {...box} aria-label={label} />
+    </label>
+  );
+}
 
 /** What a renderer may read beside its row. */
 type CellContext = { statuses: ReadonlyArray<Status>; mode: CrmMode };
@@ -131,10 +153,13 @@ const RENDERERS: Record<string, (row: Row, ctx: CellContext) => React.ReactNode>
   amount: (r) => money(r.amount as number | null, (r.currency as string) || "INR"),
   expected_close_date: (r) => shortDate(r.expected_close_date as string | null),
   // CRM-Q17a-2 item 4: an owner who is not a member, by the Zoho name.
-  owner_email: (r) => {
-    const zoho = zohoOwnerName(r);
-    return zoho ? zohoOwnerText(zoho) : shortEmail(r.owner_email as string | null);
-  },
+  // The address is the tooltip, where two people could be confused.
+  owner_email: (r) =>
+    typeof r.owner_email === "string" && r.owner_email.trim() ? (
+      <span title={r.owner_email}>{ownerName(r)}</span>
+    ) : (
+      ownerName(r)
+    ),
   first_name: (r) => `${text(r, "first_name")} ${r.last_name ?? ""}`.trim(),
   // CRM-X1: the stage by name, with the dot of `stageAccent`, the one stage
   // colour of the CRM. A stage the vocabulary does not hold draws a muted dot.
@@ -158,6 +183,12 @@ const RENDERERS: Record<string, (row: Row, ctx: CellContext) => React.ReactNode>
   email: (r) => contactLink("email", r.email),
   phone: (r) => contactLink("phone", r.phone),
   last_activity_at: (r) => relativeTime(r.last_activity_at as string | null) || "—",
+  // CRX 10c: the reason of the points. A lead with no fact has no points, and
+  // no number is drawn for it (a dash, not 0).
+  lead_points: (r) => {
+    const points = r.lead_points as { total: number; reason: string } | null | undefined;
+    return points ? `${points.reason} · ${points.total}` : "—";
+  },
   converted_deal_id: (r) =>
     r.converted_deal_id ? (
       <span className="rounded-full bg-success/10 px-2 py-0.5 text-[10px] text-success">
@@ -178,6 +209,10 @@ function cellTitle(key: string, row: Row, node: React.ReactNode): string | undef
   if (typeof node === "string") return node && node !== "—" ? node : undefined;
   if ((key === "email" || key === "phone") && row[key]) return String(row[key]);
   if (key === "status_name" && row.status_name) return String(row.status_name);
+  if (key === "lead_points") {
+    const points = row.lead_points as { parts: { label: string; points: number }[] } | null | undefined;
+    return points?.parts.map((part) => `${part.label} ${part.points}`).join(", ");
+  }
   return undefined;
 }
 
@@ -201,6 +236,19 @@ const ROW_CURSOR = "bg-secondary/60";
 /** The bar at the start of the cursor row. It takes no space and no click. */
 function CursorBar() {
   return <span aria-hidden="true" className="pointer-events-none absolute inset-y-0 left-0 w-0.5 bg-ring" />;
+}
+
+/** The column of the points of a lead (CRX 10c). Its header sorts by `best_first`. */
+const POINTS_COLUMN: CrmColumn = { key: "lead_points", label: "Best first", sort: POINTS_SORT };
+
+/**
+ * The columns with the points column after the stage (CRX 10c). It sits near the front, so the
+ * reason shows in the first two details of a phone card, and not behind a scroll on a laptop.
+ */
+export function withPointsColumn(columns: CrmColumn[]): CrmColumn[] {
+  const at = columns.findIndex((column) => column.key === "status_name");
+  const place = at < 0 ? Math.min(1, columns.length) : at + 1;
+  return [...columns.slice(0, place), POINTS_COLUMN, ...columns.slice(place)];
 }
 
 export default function RecordList({
@@ -230,7 +278,13 @@ export default function RecordList({
   filtered = false,
   onClearFilters,
   onNew,
+  pick,
+  rankedCap = null,
 }: {
+  /** CRX 10c: "Best first" ranked the newest this many leads. Absent: it ranked all. */
+  rankedCap?: number | null;
+  /** The ticks of the rows, for the bulk edit (CRX 6c). Absent: no checkbox. */
+  pick?: RowPick;
   /** The collection, or a generic module (`module:Products`, CRM-Q6b). */
   entity: EntitySlug | `module:${string}`;
   /** The columns of a generic module. The four entities read `COLUMNS`. */
@@ -308,7 +362,10 @@ export default function RecordList({
   const studio = layout?.studio === true ? layout : null;
   const defs = studio ? studio.fields : fieldDefs;
   // CRM-Q17a-2 item 1: a standard column that no record fills is not drawn.
-  const columns = shownColumns(columnsProp ?? COLUMNS[entity as EntitySlug], layout?.empty_columns);
+  // CRX 10c: with the points on, the Leads list gets a "Best first" column, and its header sorts.
+  const pointsOn = useLeadPointsFlag() && entity === "leads";
+  const shown = shownColumns(columnsProp ?? COLUMNS[entity as EntitySlug], layout?.empty_columns);
+  const columns = pointsOn ? withPointsColumn(shown) : shown;
   // CRM-Q17a-2 item 2: with no saved choice, the fields with the highest fill.
   const chosen = effectiveColumns(saved, defs);
   const available = pickable(defs);
@@ -327,6 +384,7 @@ export default function RecordList({
     onColumnsChange?.(keys);
   }
   const sortable = new Set(sortKeys ?? SORTS[entity as EntitySlug].map((s) => s.key));
+  if (pointsOn) sortable.add(POINTS_SORT);
 
   // CRM-X9: the row cursor. It follows the rows on screen: a filter, a sort,
   // a page or an empty list drops a cursor whose row left (`keepCursor`).
@@ -448,12 +506,24 @@ export default function RecordList({
               ctx={{ statuses, mode }}
               onOpen={onOpen}
               cursorId={cursor}
+              pick={pick}
             />
           </>
         ) : (
           <table className="w-full border-collapse text-xs">
             <thead className="sticky top-0 bg-background">
               <tr className="border-b border-border">
+                {pick && (
+                  <th className="w-10 p-0">
+                    <PickBox
+                      label="Select each record on screen"
+                      className="h-8 w-10"
+                      checked={rows.length > 0 && ids.every(pick.has)}
+                      indeterminate={ids.some(pick.has) && !ids.every(pick.has)}
+                      onChange={(event) => pick.onAll(event.target.checked)}
+                    />
+                  </th>
+                )}
                 {columns.map((column) => (
                   <th
                     key={column.key}
@@ -505,6 +575,16 @@ export default function RecordList({
                     String(row.id) === selectedId ? "bg-primary/10" : String(row.id) === cursor ? ROW_CURSOR : ""
                   }`}
                 >
+                  {pick && (
+                    <td className="w-10 p-0" onClick={(event) => event.stopPropagation()}>
+                      <PickBox
+                        label={`Select ${rowName(row, columns[0]?.key)}`}
+                        className="h-8 w-10"
+                        checked={pick.has(String(row.id))}
+                        onChange={() => pick.onToggle(String(row.id))}
+                      />
+                    </td>
+                  )}
                   {columns.map((column, index) => {
                     const content = cell(column.key, row, { statuses, mode });
                     const title = cellTitle(column.key, row, content);
@@ -584,6 +664,9 @@ export default function RecordList({
       </div>
       <footer className="shrink-0 border-t border-border px-4 py-2 text-[10px] text-muted-foreground">
         {loading ? "Loading…" : `${rows.length} of ${total}`}
+        {!loading && rankedCap && sort === POINTS_SORT
+          ? ` · Best first ranks the newest ${rankedCap.toLocaleString("en-US")} leads`
+          : ""}
       </footer>
     </div>
   );
@@ -661,6 +744,7 @@ export function RecordCards({
   ctx,
   onOpen,
   cursorId = null,
+  pick,
 }: {
   rows: Row[];
   columns: ReadonlyArray<{ key: string; label: string }>;
@@ -669,6 +753,8 @@ export function RecordCards({
   onOpen: (id: string) => void;
   /** The card under the key cursor (CRM-X9). */
   cursorId?: string | null;
+  /** The ticks of the rows (CRX 6c). */
+  pick?: RowPick;
 }) {
   return (
     <ul className="divide-y divide-border/60" aria-label="Records">
@@ -687,7 +773,15 @@ export function RecordCards({
           }
         }
         return (
-          <li key={String(row.id)}>
+          <li key={String(row.id)} className={pick ? "flex" : undefined}>
+            {pick && (
+              <PickBox
+                label={`Select ${rowName(row, first?.key)}`}
+                className="w-11 shrink-0"
+                checked={pick.has(String(row.id))}
+                onChange={() => pick.onToggle(String(row.id))}
+              />
+            )}
             <button
               type="button"
               {...{ [LIST_ROW_ATTR]: String(row.id) }}

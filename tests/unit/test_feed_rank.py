@@ -73,10 +73,14 @@ class TestTheTable:
             "unblocked": 38, "waiting_quiet": 37, "block_soon": 36, "no_answer": 35,
             "deal_close_passed": 34, "deal_quiet": 33, "day_overbooked": 32,
             "stale_next": 30, "no_plan_yet": 28, "colleague_out": 26,
+            # PW-1: the offer "Draft follow-ups for me", a suggestion.
+            "followup_offer": 25,
             # WS-53 CRM-Q28 item 14.
             "digest_ready": 24,
             # WS-53 CRM-Q32-4: the open questions, below the digest.
             "crm_open_questions": 22,
+            # CRM-M7 item 3: the one row "N deals wait too long".
+            "deals_waiting": 34,
             # WS-61 KB-9a: a Knowledge gap, below every other kind.
             "kb_gap": 20,
             # WS-61 KB-9b: the review above the gap, the new page below it.

@@ -104,6 +104,30 @@ case "${email_otp:-off}" in on) email_otp=true ;; off) email_otp=false ;; *) fai
 # mailbox syncs again after a restart.
 gmail_members="$(gmail_connect_members)" || exit 1
 if [ -n "$gmail_members" ]; then gmail_connect=true; else gmail_connect=false; fi
+# The AI Router hop (task 5952): ON only when the metadata says `on`. A
+# missing key is OFF. On a box that is not ACB_ENV=dev the gateway refuses
+# the direct model arm, so the Router is the only way to a model. The hop
+# needs CUSTOMER_CONSOLE_ORG_KEY too: with no key, the gateway is not wired,
+# and each AI call fails as it does with the hop off.
+router_serving="$(md_key instance/attributes/aroh-router-serving)" || exit 1
+case "${router_serving:-off}" in on) router_serving=true ;; off) router_serving=false ;; *) fail "aroh-router-serving must be on or off" ;; esac
+# The Outlook connect (task 6209): ON only when the metadata says `on`. A
+# missing key is OFF. The code has no member list for Outlook, so with the
+# secrets every member of every org on the box may connect. OFF pins both
+# secrets to blank in the cache, so the render never fetches them, and the
+# gateway then offers no Outlook connect. With it ON, the sync sweep at
+# gateway start runs too, so a connected mailbox syncs again after a restart.
+outlook_connect="$(md_key instance/attributes/aroh-outlook-connect)" || exit 1
+case "${outlook_connect:-off}" in on) outlook_connect=true ;; off) outlook_connect=false ;; *) fail "aroh-outlook-connect must be on or off" ;; esac
+if [ "$outlook_connect" != true ]; then cache[outlook-oauth-id]=""; cache[outlook-oauth-secret]=""; fi
+if [ "$gmail_connect" = true ] || [ "$outlook_connect" = true ]; then email_sync=true; else email_sync=false; fi
+# CRM and Knowledge (task 5936): ON only for the org ids that the metadata
+# names. No list is OFF. The gateway reads "*" as every org, and org_ids
+# refuses it, so this path never turns either on for every org.
+crm_orgs="$(org_ids aroh-crm-orgs)" || exit 1
+if [ -n "$crm_orgs" ]; then crm_enabled=true; else crm_enabled=false; fi
+knowledge_orgs="$(org_ids aroh-knowledge-orgs)" || exit 1
+if [ -n "$knowledge_orgs" ]; then knowledge_enabled=true; else knowledge_enabled=false; fi
 label="$(deployment_label)"
 env_name="$(acb_env)"
 declare -A var=(
@@ -126,7 +150,12 @@ declare -A var=(
   [ACB_ENV]="$env_name"
   [EMAIL_GMAIL_CONNECT]="$gmail_connect"
   [EMAIL_GMAIL_CONNECT_MEMBERS]="$gmail_members"
-  [EMAIL_SYNC_ENABLED]="$gmail_connect"
+  [EMAIL_SYNC_ENABLED]="$email_sync"
+  [ROUTER_SERVING_ENABLED]="$router_serving"
+  [CRM_ENABLED]="$crm_enabled"
+  [CRM_ORGS]="$crm_orgs"
+  [KNOWLEDGE_ENABLED]="$knowledge_enabled"
+  [KNOWLEDGE_ORGS]="$knowledge_orgs"
 )
 
 # render TEMPLATE TARGET: fill each placeholder, then write TARGET in place.

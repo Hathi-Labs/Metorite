@@ -16,6 +16,11 @@ package declares. The route registers on the router of ``actions.py``, as
 3. The package. ``packages_store.get_package`` reads it for the caller. A
    package of another member or of another org, an App Workshop app and an id
    that names nothing all get 404 ``Not found``. The answer names nothing.
+   STU-RUN-2 (task 6019): the owner too runs the PUBLISHED version. The door
+   reads its number from the ``apps`` row (``studio/reach.live_package``), and
+   no query key picks a version. A draft action never runs. A package with no
+   published version gets 409 ``not_published``. One exception: the live read
+   of I11a, a ``preview=1`` call of an ``mcp:`` action of the draft.
    J2a: while ``PACKAGE_HOST_ORGS`` holds the org, a member who owns no such
    package reads the INSTALLED version that the member sees
    (``package_host/viewer.py``), and the declarations are those of that
@@ -28,7 +33,7 @@ package declares. The route registers on the router of ``actions.py``, as
    I1a: while ``STUDIO_CONNECTION_GATE_ORGS`` holds the org, a manifest
    that names a connection that the caller does not have now gets 409
    ``needs_connection`` for each action, before the declaration. With the
-   org off the list, the door is as before I1a and reads no connection. The draft decides for the owner, and the installed version
+   org off the list, the door is as before I1a and reads no connection. The published version decides for the owner, and the installed version
    for a viewer. The connections are the org rows of the bound org and the
    caller's own member rows (``package_host/resolve.met_connections``). A
    ``preview=1`` object action stays open. The row of the call holds the code.
@@ -225,6 +230,20 @@ store.
 * A refused spend answers the code of ``classify_refusal``
   (:data:`SPEND_REFUSALS`). A refused write answers 422 ``{code, message,
   rule, fieldErrors}``, as a direct write does.
+
+**A click write (STU-L1e, ``ai_studio_rows/L1.md``, task 6191).** The parent
+page of a custom screen posts a create or an update that a real click of the
+member started as a DIRECT call with the query key ``click=<uuid>``
+(``click_write.MARKER``). :func:`_mark_click` runs after the first check, so
+another org got the one 404 and a viewer got ``read_only`` first. The key opens
+only a direct, non-preview create or update of an object, for an org on
+``STUDIO_SCREEN_CLICK_WRITES_ORGS``. Each other such call gets 403
+``approval_required``, a delete and a door op too. :func:`_run_click` then
+counts the member (429 ``click_capped``) and claims the key (409
+``click_repeated``), with no session open, through ``click_write.admit``. A
+Redis fault is 503 ``store_busy``. The write is the direct write of B2c-1, and
+its audit row holds ``click: true`` and never the key. A write that did not run
+gives its key back. A direct call with no key runs as before.
 
 **The preview (G4, ``ai_studio.md`` §6.2 step 4).** A call with the query
 mark ``preview=1`` (:data:`PREVIEW_MARKER`) changes nothing outside its
@@ -486,13 +505,14 @@ from gateway.package_host import store as host_store
 from gateway.package_host import viewer as _viewer
 from gateway.package_host.flags import package_host_allowed
 from gateway.routes.apps._common import record_app_audit_bound, record_app_audit_in
-from gateway.routes.studio import actions, door_op, flags
+from gateway.routes.studio import actions, click_write, door_op, flags
 from gateway.routes.studio.actions import NOT_FOUND, router
 from gateway.studio import files_store, objects_store, packages_store, record_document
 from gateway.studio import logic as _logic
 from gateway.studio.form_view import press_refused
 from gateway.studio.logic import apply as logic_apply
 from gateway.studio.preview import emit_form_event, emit_record_event, preview_scope
+from gateway.studio.reach import live_package
 from gateway.studio.search import _reads_declared, _stop_if_cancelled
 from sqlalchemy.exc import DBAPIError, ProgrammingError, SQLAlchemyError
 
@@ -666,6 +686,15 @@ NO_PERSON = "no_person_present"
 READ_ONLY = "read_only"
 #: B2b-2b: a door op of a signed outside agent. Row B3 owns that caller.
 OUTSIDE_AGENT = "outside_agent"
+#: STU-RUN-2 (task 6019): no version of the app is published, so nothing runs.
+#: The code and the status are those of ``routes/studio/packages.py``.
+NOT_PUBLISHED = "not_published"
+NOT_PUBLISHED_STATUS = 409
+NOT_PUBLISHED_TEXT = "This app is not published yet, so publish it first, then try again."
+#: STU-RUN-2. The words of ``not_declared`` when only the draft of the owner
+#: holds the action. The code stays ``not_declared``.
+DRAFT_ONLY_TEXT = (
+    "Only the draft of this app holds this action, so publish the app first, then try again.")
 
 #: The code of each 403 and one sentence that a model can act on.
 REFUSALS: dict[str, str] = {
@@ -699,7 +728,10 @@ TOOL_WAITS_TEXT = (
 
 def _refusal_words(out: Any) -> str:
     """The words of a 403 of *out*: :data:`TOOL_WAITS_TEXT` for a tool that
-    waits for its approval, else ``REFUSALS`` of the code."""
+    waits for its approval, :data:`DRAFT_ONLY_TEXT` for an action that only
+    the draft of the owner holds, else ``REFUSALS`` of the code."""
+    if out.refusal == NOT_DECLARED and out.draft_only:
+        return DRAFT_ONLY_TEXT
     if out.refusal == SOURCE_NOT_OPEN and out.live_note == mcp_tools.LIVE_TOOL_CHANGED:
         ref = parse_uses(str(out.uses or ""))
         if ref is not None and ref.source == "mcp":
@@ -781,12 +813,13 @@ BAD_SET_TEXT = (
 #: F10b-2a. The verbs whose declared ``set`` the door merges into the data.
 SET_VERBS = frozenset({"create", "update"})
 
-#: The refusals that are not a 403 (J3a, I1a and F10b-2a): the status and the
+#: The refusals that are not a 403 (J3a, I1a, F10b-2a and STU-RUN-2): the status and the
 #: one sentence of each code. No code here is in :data:`REFUSALS`.
 _NOT_A_403: dict[str, tuple[int, str]] = {
     PACKAGE_PAUSED: (PAUSED_STATUS, PAUSED_TEXT),
     NEEDS_CONNECTION: (CONNECTION_STATUS, CONNECTION_TEXT),
     BAD_SET: (BAD_SET_STATUS, BAD_SET_TEXT),
+    NOT_PUBLISHED: (NOT_PUBLISHED_STATUS, NOT_PUBLISHED_TEXT),
 }
 
 #: The text of ``approval_required`` for a write of an object while
@@ -811,6 +844,9 @@ SPEND_REFUSALS: dict[str, tuple[int, str, str]] = {
     "spent": (409, "request_spent",
               "This approval ran once already, so send the action again with ask=1 for a "
               "new approval."),
+    "refused": (409, "request_closed",
+                "The app refused this change when it ran, so nothing was saved, and a "
+                "new ask=1 opens a new approval."),
     "expired": (409, "request_expired",
                 "This approval expired, so send the action again with ask=1 for a new "
                 "approval."),
@@ -900,8 +936,7 @@ RECORD_CHANGED_TEXT = "This record changed while its PDF was made, so make the P
 APP_CHANGED = "app_changed"
 APP_CHANGED_TEXT = "This app was published while the PDF was made, so make the PDF again."
 #: D13c-3. A render needs a live version that holds its object. The code and
-#: the status are those of ``routes/studio/packages.py`` (``NOT_PUBLISHED``).
-NOT_PUBLISHED = "not_published"
+#: the status are those of :data:`NOT_PUBLISHED`.
 NO_LIVE_VERSION_TEXT = (
     "This app has no published version, so publish it first, then make the PDF again.")
 NO_LIVE_OBJECT_TEXT = (
@@ -1009,6 +1044,9 @@ class _Outcome:
     viewer: bool = False
     #: J2a. The installed version that a viewer read, for the audit row.
     version: int | None = None
+    #: STU-RUN-2. True when the last run of :func:`_check` refused an action of
+    #: the owner that the draft declares and the published version does not.
+    draft_only: bool = False
     #: C3: the record event of a write that ran, as ``(event_type, payload)``.
     #: The door emits it after the session commits, and never in a preview.
     event: tuple[str, dict[str, Any]] | None = None
@@ -1066,11 +1104,15 @@ class _Outcome:
     #: E3-2a. The form view that a ``v2`` proof binds, while
     #: ``STUDIO_PRESS_ORGS`` holds the org. None for each other call.
     form_view: str | None = None
+    #: STU-L1e. True when the query held a click key and the first check found
+    #: the action. The audit row then holds ``click: true``, and never the key.
+    click: bool = False
+    click_key: str | None = None
 
 
-#: What the door reads an action of: the package of its owner, or the
-#: installed version that a viewer reads (J2a). Both hold ``id`` and
-#: ``manifest``. A viewer's app reaches only the read executors.
+#: What the door reads an action of: the package of its owner with the manifest
+#: of the PUBLISHED version (STU-RUN-2), or the installed version that a viewer
+#: reads (J2a). Both hold ``id`` and ``manifest``. A viewer's app reaches only the read executors.
 _App = packages_store.Package | _viewer.InstalledApp
 
 
@@ -1440,7 +1482,7 @@ def _relation_ids(fields: Any, records: Any, *, core: bool = False,
 
 def _declared_objects(package: _App) -> frozenset[str]:
     """REL-R4a. The object names that the manifest in effect declares: the
-    installed version for a viewer (J2a), and the package manifest for the
+    installed version for a viewer (J2a), and the published version for the
     owner. The spelling rule of a bare core name reads it."""
     if isinstance(package, _viewer.InstalledApp):
         return package.object_names
@@ -1460,7 +1502,7 @@ async def _relation_names(db: Any, package: _App, obj: Any, records: Any,
     cases look the same.
 
     The manifest in effect is the installed version for a viewer (J2a), and
-    the package manifest for the owner. A target that it does not read runs no
+    the published version for the owner. A target that it does not read runs no
     statement. The first :data:`~objects_store.RELATION_NAMES_CAP` distinct
     ids of the page, in the order of :func:`_relation_ids`, get a read. The
     rest answer None.
@@ -2091,6 +2133,17 @@ def _refusal_detail(out: _Outcome, message: str) -> dict[str, Any]:
     return detail
 
 
+def _draft_read(manifest: dict[str, Any], action: str) -> bool:
+    """True when the draft *manifest* of the owner declares *action* with an
+    ``mcp:`` source (STU-RUN-2). Only a ``preview=1`` call asks it: the live
+    read of I11a, in the Draft of the Studio IDE. That read takes no record, runs
+    no write and sends nothing (``mcp_tools.call_read_tool``, class A only). Each
+    other preview reads the published version, as each real call does."""
+    entry = _declared(manifest, action)
+    ref = None if entry is None else parse_uses(entry.get("uses"))
+    return ref is not None and ref.source == "mcp"
+
+
 async def _check(db: Any, member: str, pid: str, action: str, out: _Outcome,
                  direct: bool = False, delegated: bool = False,
                  preview: bool = False, *,
@@ -2116,13 +2169,20 @@ async def _check(db: Any, member: str, pid: str, action: str, out: _Outcome,
     I1a: while ``STUDIO_CONNECTION_GATE_ORGS`` holds the org, a manifest
     that names a connection that *member* does not have now refuses each
     action with :data:`NEEDS_CONNECTION`, before the declaration, at each run
-    (:func:`_needs_connection`). The manifest is the draft for the owner, and
-    the installed version for a viewer. A *preview* of an object action stays
+    (:func:`_needs_connection`). The manifest is the published version for the
+    owner, and the installed version for a viewer. A *preview* of an object action stays
     open. The org of the gate is *org*, or the bound tenant for a workflow
     write, which passes no *org* and binds its run's org. WS-STU I9c:
     *may_use* is the ``has_permission`` of the session member, and only the
     three preview calls pass it. :func:`_needs_connection` reads it only for
-    a *preview* of the owner's own draft.
+    a *preview* of the owner.
+
+    STU-RUN-2 (task 6019): the owner runs the PUBLISHED version too
+    (``reach.live_package``), at each run. With none, each action refuses with
+    :data:`NOT_PUBLISHED`. An action that only the draft holds is
+    :data:`NOT_DECLARED`, and ``out.draft_only`` picks its words. The draft
+    decides for one call only: a *preview* of an ``mcp:`` action
+    (:func:`_draft_read`), the live read of I11a.
 
     F10b-2a: the ``set`` of an object action goes to ``out.set_values``, from
     the manifest of THIS run. A ``set`` on a verb that is not a create or an
@@ -2130,11 +2190,18 @@ async def _check(db: Any, member: str, pid: str, action: str, out: _Outcome,
     """
     out.uses, out.cls, out.refusal, out.unmet = None, None, None, None
     out.viewer, out.version, out.set_values = False, None, None
+    out.draft_only = False
     owned = await packages_store.get_package(db, member, pid)
     if owned is not None and owned.paused_at is not None:
         out.refusal = PACKAGE_PAUSED
         return owned, None
     package: _App | None = owned
+    if owned is not None and not (preview and _draft_read(owned.manifest, action)):
+        # STU-RUN-2: the published version, never the draft.
+        package = await live_package(db, owned)
+        if package is None:
+            out.refusal = NOT_PUBLISHED
+            return owned, None
     if package is None and package_host_allowed(org):
         package = await _viewer.installed_app(db, viewer=member, app_id=pid)
         if package is not None:
@@ -2156,6 +2223,8 @@ async def _check(db: Any, member: str, pid: str, action: str, out: _Outcome,
     ref = None if entry is None else parse_uses(entry.get("uses"))
     if entry is None or ref is None:
         out.refusal = NOT_DECLARED
+        out.draft_only = (owned is not None and entry is None
+                          and _declared(owned.manifest, action) is not None)
         return package, ref
     out.uses = str(entry["uses"])
     if ref.source == "object":
@@ -2747,18 +2816,101 @@ async def _run_preview_write(db: Any, member: str, package: packages_store.Packa
 # ── The delegated writes (B2c-2a) ─────────────────────────────────────────
 
 
-def _door_call(pid: str, action: str, uses: str | None, body: Any) -> dict[str, Any]:
+def _door_call(pid: str, action: str, uses: str | None, body: Any,
+               if_match: str | None = None) -> dict[str, Any]:
     """The call of a delegated write, as the request stores it and as the
     digest reads it. The query holds the ``uses`` of the action, so a request
-    spends only while the action names the same object and verb."""
+    spends only while the action names the same object and verb.
+
+    STU-FILE (verifier P2-A): *if_match* is the ``updated_at`` of the record
+    that the ask read, for an update that names a file field. The spend
+    refuses the write when the record moved (:func:`_record_unmoved`)."""
     return {
         "method": "POST",
         "template": DOOR_TEMPLATE,
         "path": DOOR_TEMPLATE.format(app_id=pid, action=action),
         "query": [["uses", str(uses or "")]],
         "body": body,
-        "if_match": None,
+        "if_match": if_match,
     }
+
+
+async def _record_unmoved(db: Any, member: str, package: packages_store.Package,
+                          ref: UsesRef, call: Mapping[str, Any], out: _Outcome) -> bool:
+    """STU-FILE (verifier P2-A). The card of a write that names a file field
+    showed which files stay and which go, as the record was at the ask. A
+    write between the ask and Approve can add a file. The stored body would
+    then take that file out, and the sweep would delete its bytes. So the spend
+    locks the record and compares its ``updated_at`` with the stamp of the
+    ask, in the SAVEPOINT of the spend. A moved record gives 409
+    ``record_changed``, and nothing is written. A call with no stamp passes.
+
+    Review P2-2: a changed line that names a file field has a stamp of its own
+    (:func:`_stamp_text`), and its record is locked and compared too.
+
+    ⚠️ Review P2-1. ``StoreBusy`` is a subclass of ``ObjectStoreError``, so it
+    comes first. A busy store did not compare the stamp, so the spend refuses
+    with 503 and writes nothing. The request stays approved."""
+    stamps = _stamps(call.get("if_match"))
+    body = call.get("body")
+    if not stamps or not isinstance(body, dict) or not isinstance(body.get("id"), str):
+        return True
+    try:
+        obj = await objects_store.get_object_by_name(db, str(ref.object), package_id=package.id)
+        if obj is None:
+            return True
+        split = _split_lines(str(ref.op), obj, body)
+        lines = [] if isinstance(split, _Fail) else split[1]
+        if RECORD_STAMP in stamps:
+            await objects_store.lock_record(db, obj.id, body["id"], package_id=package.id,
+                                            viewer=_row_viewer(member),
+                                            updated_at=datetime.fromisoformat(stamps[RECORD_STAMP]))
+        for line in lines:
+            lid = _uuid_or_none(str(line.id))
+            if lid is None or lid not in stamps:
+                continue
+            child = await objects_store.get_object_by_name(db, line.to, package_id=package.id)
+            if child is not None:
+                await objects_store.lock_record(db, child.id, lid, package_id=package.id,
+                                                viewer=_row_viewer(member),
+                                                updated_at=datetime.fromisoformat(stamps[lid]))
+    except objects_store.StoreBusy:
+        out.fail = _busy()
+        return False
+    except objects_store.RecordChanged:
+        out.fail = _Fail("refused", RECORD_CHANGED, HTTPException(status_code=409, detail={
+            "code": RECORD_CHANGED, "message": RECORD_MOVED_TEXT}))
+        return False
+    except (ValueError, objects_store.ObjectStoreError):
+        return True
+    return True
+
+
+#: The key of the stamp of the record itself in :func:`_stamps`.
+RECORD_STAMP = ""
+
+
+def _stamp_text(record: str | None, lines: Mapping[str, str]) -> str | None:
+    """Review P2-2. The stamps of one asked write, as the stored call holds them
+    in ``if_match``: the ``updated_at`` of the record, then ``<line id>=<its
+    updated_at>`` for each changed line that names a file field, with one space
+    between. A write with no such line keeps the plain stamp."""
+    parts = [record] if record else []
+    parts += [f"{lid}={at}" for lid, at in lines.items()]
+    return " ".join(parts) or None
+
+
+def _stamps(text: Any) -> dict[str, str]:
+    """The stamps of :func:`_stamp_text`, by the id of the line. The stamp of
+    the record has the key :data:`RECORD_STAMP`."""
+    out: dict[str, str] = {}
+    for part in str(text or "").split():
+        lid, eq, at = part.partition("=")
+        if eq:
+            out[lid] = at
+        else:
+            out[RECORD_STAMP] = part
+    return out
 
 
 def _ask_key(digest: str) -> str:
@@ -2771,10 +2923,16 @@ def _ask_key(digest: str) -> str:
 
 async def _open_or_find(db: Any, *, org: str, member: str, package: packages_store.Package,
                         ref: UsesRef, call: dict[str, Any], binding: str,
-                        out: _Outcome) -> app_requests.Opened:
+                        out: _Outcome,
+                        files: _AskFiles | None = None) -> app_requests.Opened:
     """The open request of this exact change, or a new one. ONE lock and ONE
     read, then at most one ``open_request``, so the cost does not grow with
-    the closed requests of the change."""
+    the closed requests of the change.
+
+    STU-FILE Q3 (slice 9, task 5777): *files* are the files of the write
+    (:func:`_ask_files`). The title gets the server words of
+    :func:`_files_line`, and ``card.files`` gets one entry for each file, with
+    no id. Neither part is in the digest."""
     digest = store.call_digest(call, binding)
     found = await app_requests.open_studio_request(
         db, org=org, member=member, app=REQUEST_APP, binding=binding, digest=digest)
@@ -2784,12 +2942,248 @@ async def _open_or_find(db: Any, *, org: str, member: str, package: packages_sto
         db, org=org, member=member, source="studio", app=REQUEST_APP,
         subject=package.id, op=out.action, cls=str(out.cls), call=call,
         idempotency_key=_ask_key(digest), connection_id=None,
-        via=REQUEST_VIA, title=_card_title(ref), app_name=package.name)
+        via=REQUEST_VIA, title=" ".join(filter(None, (_card_title(ref), _files_line(
+            files.staged if files else [],
+            sum(1 for e in (files.entries if files else []) if e["change"] == FILE_REMOVE))))),
+        app_name=package.name,
+        files=files.entries if files else None)
 
 
 def _card_title(ref: UsesRef) -> str:
     """The title of the card, from the verb and the object name."""
     return CARD_TITLES[str(ref.op)].format(object=ref.object)
+
+
+#: STU-FILE Q3. The short name of each type that an upload stores.
+FILE_TYPE_WORDS: dict[str, str] = {"application/pdf": "PDF", "image/png": "PNG", "image/jpeg": "JPEG"}
+#: A file id of a value of a ``file`` field, as the store keeps it.
+_FILE_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.ASCII)
+
+
+def size_words(size: int) -> str:
+    """The size as a member reads it: ``512 B``, ``48 KB``, ``2.1 MB``. A KB is
+    1,000 bytes, as the kit ``sizeText`` counts it."""
+    if size < 1000:
+        return f"{size} B"
+    if size < 1_000_000:
+        return f"{max(1, int(size / 1000 + 0.5))} KB"
+    return f"{size / 1_000_000:.1f} MB"
+
+
+def _files_line(files: list[files_store.FileInfo], removed: int = 0) -> str:
+    """STU-FILE Q3, the card. The server words of the files that a write
+    attaches and takes out: ``Attach 1 file (PNG, 2.1 MB). Remove 1 file.``
+    The type and the size come from the staged rows, never from the screen.
+    The line holds no name: a name is a value, and the card shows it under the
+    mark of the agent."""
+    parts: list[str] = []
+    if files:
+        kinds = ", ".join(dict.fromkeys(FILE_TYPE_WORDS.get(f.mime, "file") for f in files))
+        noun = "file" if len(files) == 1 else "files"
+        parts.append(f"Attach {len(files)} {noun} ({kinds}, {size_words(sum(f.size_bytes for f in files))}).")
+    if removed:
+        parts.append(f"Remove {removed} file{'' if removed == 1 else 's'}.")
+    return " ".join(parts)
+
+
+def _canon_file_ids(value: Any) -> list[str]:
+    """The file ids of one value of a ``file`` field, in the canonical form that
+    ``studio_fields._file`` stores and that the claim binds: ``str(UUID(...))``.
+    So an upper-case id, braces, ``urn:uuid:`` and bare hex each name the same
+    row as the lower-case id. A value that ``_file`` refuses adds nothing."""
+    items = value if isinstance(value, list) else [value]
+    out: list[str] = []
+    for item in items:
+        if not (isinstance(item, Mapping) and set(item) == {"id"} and isinstance(item["id"], str)):
+            continue
+        try:
+            fid = str(uuid.UUID(item["id"]))
+        except ValueError:
+            continue
+        if fid not in out:
+            out.append(fid)
+    return out
+
+
+#: STU-FILE Q3 (D8 rule 1). The change of one file in a write, as the card shows it.
+FILE_ADD, FILE_KEEP, FILE_REMOVE, FILE_UNKNOWN = "add", "keep", "remove", "unknown"
+
+
+@dataclasses.dataclass
+class _AskFiles:
+    """The files of one asked write: the staged uploads that it claims, and one
+    entry of the card for each file that the write names or takes out.
+
+    ``stamp`` is the ``updated_at`` of the record that the ask read, for an
+    update that names a file field (verifier P2-A), with the stamp of each
+    changed line that names one (review P2-2, :func:`_stamp_text`). The stored
+    call holds it as ``if_match``, and the spend refuses the write when the
+    record or a line moved.
+    ``refusal`` is a 422 of a write that names too many files (verifier P3-1)."""
+
+    staged: list[files_store.FileInfo]
+    entries: list[dict[str, Any]]
+    stamp: str | None = None
+    refusal: _Fail | None = None
+
+
+#: STU-FILE (verifier P2-A). The sentence of a spend whose record moved after the ask.
+RECORD_MOVED_TEXT = "This record changed after the card was made, so ask for the change again."
+#: STU-FILE (verifier P3-1). The sentence of a write that names more files than one card shows.
+TOO_MANY_CARD_FILES = "This change names too many files for one card. Change fewer files at a time."
+
+
+async def _record_before(db: Any, member: str, package: packages_store.Package, obj: Any,
+                         rid: Any) -> tuple[Mapping[str, Any], str | None] | _Fail:
+    """STU-FILE Q3. The value of the record that an update names, and the stamp
+    of that read (verifier P2-A), or ``({}, None)`` for a create or a record
+    that is not there. A busy store is a refusal (verifier P3-2): with no read,
+    a held file would read as ``unknown``, and the words "will be refused"
+    would be false."""
+    if not isinstance(rid, str) or _uuid_or_none(rid) is None:
+        return {}, None
+    try:
+        rec = await objects_store.get_record(db, obj.id, rid, package_id=package.id,
+                                             viewer=_row_viewer(member))
+    except objects_store.StoreBusy:
+        return _busy()
+    except objects_store.ObjectStoreError:
+        return {}, None
+    if rec is None:
+        return {}, None
+    return rec.data, rec.updated_at.isoformat()
+
+
+def _field_entries(key: str, new: list[str], old: list[str], names: Mapping[tuple[str, str], str],
+                   gone_names: Mapping[tuple[str, str], str]) -> list[dict[str, Any]]:
+    """The card entries of one file field: one for each file that the write
+    names, then one for each file that it takes out. No entry holds an id."""
+    out: list[dict[str, Any]] = []
+    for fid in new:
+        if fid in old:
+            out.append({"field": key, "change": FILE_KEEP})
+        elif (key, fid) in names:
+            out.append({"field": key, "change": FILE_ADD, "name": names[(key, fid)]})
+        else:
+            out.append({"field": key, "change": FILE_UNKNOWN})
+    for fid in old:
+        if fid not in new:
+            name = gone_names.get((key, fid))
+            out.append({"field": key, "change": FILE_REMOVE, **({"name": name} if name else {})})
+    return out
+
+
+@dataclasses.dataclass(frozen=True)
+class _FilePlace:
+    """One record of an asked write: the record itself, or one of its lines
+    (C13), with the data that the write gives it."""
+
+    obj: Any
+    data: Mapping[str, Any]
+    rid: str | None
+    line: _Line | None = None
+
+    @property
+    def fields(self) -> list[FieldSpec]:
+        """The ``file`` fields that the data names."""
+        return [f for f in self.obj.fields if f.type == "file" and f.key in self.data]
+
+
+async def _file_places(db: Any, package: packages_store.Package, obj: Any,
+                       body: Mapping[str, Any], lines: list[_Line]) -> list[_FilePlace]:
+    """Review P2-2. Each record of the write that names a ``file`` field: the
+    record of *body*, then each of its *lines*, in the order of the save. One
+    read for each line object. A line of an object that the package does not
+    hold adds nothing, because the write is then refused."""
+    data = body.get("data")
+    found: list[_FilePlace] = []
+    if isinstance(data, Mapping):
+        rid = body.get("id")
+        found.append(_FilePlace(obj, data, rid if isinstance(rid, str) else None))
+    children: dict[str, Any] = {}
+    for line in lines:
+        if line.to not in children:
+            try:
+                children[line.to] = await objects_store.get_object_by_name(
+                    db, line.to, package_id=package.id)
+            except objects_store.ObjectStoreError:
+                children[line.to] = None
+        if children[line.to] is not None:
+            found.append(_FilePlace(children[line.to], line.data, line.id, line))
+    return [place for place in found if place.fields]
+
+
+async def _place_files(db: Any, member: str, package: packages_store.Package,
+                       place: _FilePlace) -> _AskFiles:
+    """The files of one record of an asked write (:func:`_ask_files`)."""
+    new = {f.key: _canon_file_ids(place.data[f.key]) for f in place.fields}
+    # Verifier P3-1: the store refuses a field past its cap, so the card refuses it first, with the same words.
+    for key, ids in new.items():
+        if len(ids) > objects_store.MAX_FILES_PER_FIELD:
+            return _AskFiles([], [], refusal=_refused(FIELD_INVALID, _at(
+                place.line, objects_store.TOO_MANY_FILES_TEXT.format(
+                    key=key, n=objects_store.MAX_FILES_PER_FIELD)),
+                field=key if place.line is None else place.line.key))
+    read = await _record_before(db, member, package, place.obj, place.rid)
+    if isinstance(read, _Fail):
+        return _AskFiles([], [], refusal=read)
+    before, stamp = read
+    old = {key: _canon_file_ids(before.get(key)) for key in new}
+    wanted = [(k, fid) for k, ids in new.items() for fid in ids if fid not in old[k]]
+    staged = (await files_store.describe(db, member, package_id=package.id, object_id=place.obj.id,
+                                         wanted=wanted)) if wanted else []
+    names = {(f.field_key, f.id): f.name for f in staged}
+    gone = [(k, fid) for k, ids in old.items() for fid in ids if fid not in new[k]]
+    gone_names = (await files_store.held_names(db, package_id=package.id, object_id=place.obj.id,
+                                               record_id=str(place.rid), wanted=gone)) if gone else {}
+    where = {} if place.line is None else {"list": place.line.key, "line": place.line.place}
+    entries = [{**entry, **where} for key in new
+               for entry in _field_entries(key, new[key], old[key], names, gone_names)]
+    return _AskFiles(staged, entries, stamp)
+
+
+async def _ask_files(db: Any, member: str, package: packages_store.Package, obj: Any,
+                     body: Mapping[str, Any], lines: list[_Line]) -> _AskFiles:
+    """STU-FILE Q3, the card. For each ``file`` field that the write of *body*
+    names, one entry for each file: ``add`` with the name of a staged upload of
+    *member* that the write claims, ``keep`` for a file that the record already
+    holds, ``remove`` for a file that the write takes out, and ``unknown`` for an
+    id that names neither, which the claim refuses. Each id is canonical first,
+    as the claim reads it (verifier P1), so the card names each file that Approve
+    takes. It reads metadata only (:func:`files_store.describe`) and the value of
+    the record, and no byte. A file of another member, field, object or package
+    is ``unknown``. No entry holds an id.
+
+    Review P2-2: the claim also takes the files of the *lines* of the save
+    (C13). So each line that names a ``file`` field adds its entries, with the
+    key of its lines field (``list``) and its place (``line``). The stamp then
+    covers the record and each changed line that names a file."""
+    places = await _file_places(db, package, obj, body, lines)
+    if not places:
+        return _AskFiles([], [])
+    staged: list[files_store.FileInfo] = []
+    entries: list[dict[str, Any]] = []
+    stamp: str | None = None
+    line_stamps: dict[str, str] = {}
+    for place in places:
+        got = await _place_files(db, member, package, place)
+        if got.refusal is not None:
+            return got
+        staged += got.staged
+        entries += got.entries
+        if place.line is None:
+            stamp = got.stamp
+        elif got.stamp and (lid := _uuid_or_none(str(place.rid))):
+            line_stamps[lid] = got.stamp
+    if len(entries) > app_requests.MAX_CARD_FILES:
+        return _AskFiles([], [], refusal=_refused(FIELD_INVALID, TOO_MANY_CARD_FILES))
+    if places[0].line is not None:
+        # Only the lines name a file. The record of the save still gets its stamp.
+        read = await _record_before(db, member, package, obj, body.get("id"))
+        if isinstance(read, _Fail):
+            return _AskFiles([], [], refusal=read)
+        stamp = read[1]
+    return _AskFiles(staged, entries, _stamp_text(stamp, line_stamps))
 
 
 def _ask_refused(exc: HTTPException) -> _Fail:
@@ -2844,19 +3238,39 @@ async def _run_ask(db: Any, org: str, member: str, package: packages_store.Packa
         # C13: a list of lines that the resend would refuse opens no card.
         out.fail = split
     else:
-        call = _door_call(package.id, out.action, out.uses, body)
         binding = store.studio_binding(member, REQUEST_APP, package.id)
         try:
-            out.asked = await _open_or_find(db, org=org, member=member, package=package,
-                                            ref=ref, call=call, binding=binding, out=out)
+            # STU-FILE Q3: the card names the staged files that the write claims.
+            files = await _ask_files(db, member, package, obj, body, split[1])
+            if files.refusal is not None:
+                out.fail = files.refusal
+            else:
+                # Verifier P2-A: the stored call holds the stamp of the record that the card read.
+                call = _door_call(package.id, out.action, out.uses, body, if_match=files.stamp)
+                out.asked = await _open_or_find(db, org=org, member=member, package=package,
+                                                ref=ref, call=call, binding=binding, out=out,
+                                                files=files)
         except HTTPException as exc:
             # Each refusal of the store comes before its first write.
             out.fail = _ask_refused(exc)
         else:
-            out.request_id = out.asked.request_id
+            if out.asked is not None and out.fail is None:
+                out.request_id = out.asked.request_id
     await record_app_audit_in(db, app_id=package.id, user_email=member, kind="action",
                               detail=_audit_detail(out))
     out.audited = True
+
+
+def _closes_request(out: _Outcome) -> bool:
+    """Task 5937. True when the write of a spend did not run for a reason that
+    no second try changes: a rule or field refusal (422), a record that moved
+    (409) or a record or object that is gone (404). A busy or failed store
+    (5xx) and a limit (429) are not: the request stays approved, and "Try
+    again" runs it."""
+    if out.fail is not None:
+        status = out.fail.error.status_code
+        return 400 <= status < 500 and status != 429
+    return out.missing or out.object_missing
 
 
 async def _run_spend(db: Any, org: str, member: str, package: packages_store.Package,
@@ -2875,14 +3289,19 @@ async def _run_spend(db: Any, org: str, member: str, package: packages_store.Pac
     out.request_id = _uuid_or_none(request_id)
     binding = store.studio_binding(member, REQUEST_APP, package.id)
     stored = await app_requests.read_request(db, org=org, member=member, request_id=request_id)
-    body = ((stored or {}).get("call") or {}).get("body")
-    digest = store.call_digest(_door_call(package.id, out.action, out.uses, body), binding)
+    stored_call = (stored or {}).get("call") or {}
+    body = stored_call.get("body")
+    digest = store.call_digest(_door_call(package.id, out.action, out.uses, body,
+                                          if_match=stored_call.get("if_match")), binding)
     spent: store.Spent | None = None
     try:
         async with db.begin_nested():
             spent = await store.spend(db, org=org, request_id=request_id, app=REQUEST_APP,
                                       member=member, binding=binding, digest=digest)
             if spent is None:
+                raise _Undo
+            # Verifier P2-A: a record that moved after the ask writes nothing.
+            if not await _record_unmoved(db, member, package, ref, spent.call, out):
                 raise _Undo
             # C4a-1: the history names an agent. A delegated call is the contract
             # of an agent: the chat tools are the senders of ``ask=1``, and a Save
@@ -2895,6 +3314,13 @@ async def _run_spend(db: Any, org: str, member: str, package: packages_store.Pac
                 raise _Undo
     except _Undo:
         pass
+    if spent is not None and _closes_request(out):
+        # Task 5937. The write was refused for a reason that a second try keeps.
+        # The request closes, so the next ask of the change opens a new card.
+        await app_requests.close_unrun(
+            db, org=org, member=member, request_id=request_id,
+            code=out.fail.error.detail.get("code", "") if out.fail is not None
+            and isinstance(out.fail.error.detail, dict) else "write_refused")
     if spent is None:
         why = await store.classify_refusal(db, org=org, request_id=request_id, app=REQUEST_APP,
                                            member=member, binding=binding, digest=digest)
@@ -3705,7 +4131,7 @@ async def _run_executor(request: Request, user: UserContext, pid: str, action: s
         async with _tenant_session() as db:
             package, ref = await _check(db, member, pid, action, out, direct, delegated,
                                         preview, org=org, may_use=user.has_permission)
-            if out.refusal is not None or ref is None:
+            if out.refusal is not None or ref is None or _click_drifted(out, ref):
                 return
             if _view_refused(package, action, raw, out):
                 # E3-2a: the view check on the manifest of THIS check and the body.
@@ -4266,8 +4692,11 @@ async def _run_mode(request: Request, user: UserContext, pid: str, action: str,
     runs in :func:`_run_executor`. A render (D13c) does not: its preview only
     simulates, so it reads no body and starts no child process (G4), and a
     direct call runs :func:`_run_render`. ``refusal_for`` refused each other
-    call of a render, so each other mode fails closed."""
-    if ref.source != "object" or ref.op != RENDER_OP:
+    call of a render, so each other mode fails closed. A click write (STU-L1e)
+    runs :func:`_run_click`."""
+    if out.click:
+        await _run_click(request, user, pid, action, out, mode)
+    elif ref.source != "object" or ref.op != RENDER_OP:
         await _run_executor(request, user, pid, action, out, direct, delegated, mode,
                             request_id, preview)
     elif mode == "preview":
@@ -4276,6 +4705,61 @@ async def _run_mode(request: Request, user: UserContext, pid: str, action: str,
         await _run_render(request, user, pid, action, out)
     else:
         out.refusal = APPROVAL_REQUIRED
+
+
+def _click_drifted(out: _Outcome, ref: UsesRef) -> bool:
+    """STU-L1e. True, with ``approval_required`` set, when a click call finds at the
+    second check an action that is no create or update of an object. The owner can
+    publish a version between the checks, and a click never runs a delete."""
+    if out.click and (ref.source, ref.op) not in click_write.EXECUTORS:
+        out.refusal = APPROVAL_REQUIRED
+        return True
+    return False
+
+
+def _mark_click(out: _Outcome, ref: UsesRef | None, click: str | None, direct: bool,
+                preview: bool, organization_id: str | None) -> None:
+    """STU-L1e. Mark a call that holds a click key, after the first check. The
+    key opens only a direct create or update of an object, for an org on
+    ``STUDIO_SCREEN_CLICK_WRITES_ORGS``. Each other such call gets
+    ``approval_required``, so a click never deletes, renders, runs a logic
+    module or reaches a door op. A call with no key, or one that the first
+    check refused, stays as it is."""
+    if click is None or ref is None or out.refusal is not None:
+        return
+    out.click, out.can_ask, out.click_key = True, False, click
+    if click_write.refusal(ref.source, ref.op, direct=direct, preview=preview,
+                           organization_id=organization_id):
+        out.refusal = APPROVAL_REQUIRED
+
+
+async def _run_click(request: Request, user: UserContext, pid: str, action: str,
+                     out: _Outcome, mode: str) -> None:
+    """STU-L1e. One click write of a custom screen: the cap of the member and
+    the key (``click_write.admit``), with no session open, then the direct
+    write of B2c-1 in :func:`_run_executor`. A write that did not run gives
+    its key back. A raw fault keeps the key, because the door cannot tell if a
+    row exists."""
+    org, member, key = str(user.organization_id or ""), str(user.email), str(out.click_key)
+    admitted = await click_write.admit(org, member, key)
+    if admitted.code == click_write.CAPPED:
+        out.fail = _Fail("refused", click_write.CAPPED, HTTPException(
+            status_code=429, detail={"code": click_write.CAPPED, "message": click_write.CAPPED_TEXT},
+            headers={"Retry-After": str(max(1, admitted.retry_after))}))
+        return
+    if admitted.code == click_write.REPEATED:
+        out.fail = _Fail("refused", click_write.REPEATED, HTTPException(
+            status_code=409, detail={"code": click_write.REPEATED, "message": click_write.REPEATED_TEXT}))
+        return
+    if admitted.code is not None:
+        out.fail = _busy()
+        return
+    await _run_executor(request, user, pid, action, out, True, False, mode, None, False)
+    wrote = (out.refusal is None and out.fail is None and not out.too_large
+             and not out.missing and not out.invalid and not out.object_missing
+             and out.record is not None)
+    if not wrote:
+        await click_write.release(org, member, key)
 
 
 def _is_direct(request: Request, user: UserContext) -> bool:
@@ -4423,11 +4907,21 @@ def _audit_detail(out: _Outcome) -> dict[str, Any]:
     if out.line_rows is not None:
         # D13c-2: the size of the lines table, and no value, label or line id.
         detail["line_rows"], detail["line_columns"] = out.line_rows, out.line_columns
-    if out.viewer:
-        # J2a: the row of a viewer names the installed version that it read.
-        detail["viewer"] = True
-        detail["version"] = out.version
+    detail.update(_who_marks(out))
     return detail
+
+
+def _who_marks(out: _Outcome) -> dict[str, Any]:
+    """The marks of the audit row that say who sent the call. J2a: the row of a
+    viewer names the installed version that it read. STU-L1e: the row of a
+    click write of a custom screen holds ``click: true``, and never the key."""
+    marks: dict[str, Any] = {}
+    if out.viewer:
+        marks["viewer"] = True
+        marks["version"] = out.version
+    if out.click:
+        marks["click"] = True
+    return marks
 
 
 def _wire(value: Any) -> Any:
@@ -4588,6 +5082,8 @@ async def invoke_action(
     # G4: the preview mark, from the query only. A bad value is 422 here,
     # before any read, so it never falls through to a live write.
     preview = _previews(request)
+    # STU-L1e: the click key, from the query only. A bad value is 422 here, before any read.
+    click = click_write.key_of(request)
     out = _Outcome(action=action)
     # The proof is read once, here, before any body read (B2c-1).
     direct = _is_direct(request, user)
@@ -4612,10 +5108,15 @@ async def invoke_action(
         out.can_ask = (allowed and ref is not None and not out.viewer
                        and (ref.source, ref.op) in DELEGATED_EXECUTORS
                        and not no_person_present())
+        # STU-L1e: after the first check, so another org got the one 404 and a
+        # viewer got read_only first.
+        _mark_click(out, ref, click, direct, preview, user.organization_id)
         # E3-2a: a bound view that this action cannot submit stops the call here.
         fits = ref is None or out.refusal is not None or not _view_refused(
             package, action, None, out)
-        if ref is not None and fits and out.uses is not None \
+        # STU-L1e: a click call of another source keeps the refusal above, so it
+        # never reaches the catalog class or a door op.
+        if ref is not None and fits and out.uses is not None and not out.click \
                 and ref.source not in ("object", "logic"):
             try:
                 out.cls = await _catalog_class(out.uses, user)

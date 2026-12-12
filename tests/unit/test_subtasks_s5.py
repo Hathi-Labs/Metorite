@@ -25,7 +25,8 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
-from gateway.routes.projects import bulk, cascade, core, move, personal, tasks
+from gateway.routes.projects import agent_review, bulk, cascade, core, move, personal, tasks
+
 
 @pytest.fixture(autouse=True)
 def _project_is_open(monkeypatch):
@@ -401,7 +402,24 @@ async def test_patch_into_done_without_the_flag_does_not_cascade(patch_door):
 
 
 @pytest.fixture
-def shelf(monkeypatch):
+def bells(monkeypatch):
+    """SW-18e (task 5932). A fake of the single close, since ``db`` is None.
+    SW-18f (task 5946): ``archive_subtree`` calls it for no task. Its caller
+    closes the bells of the whole archive once."""
+    from gateway.routes.projects import agent_review
+
+    closed: list[str] = []
+
+    async def close_review_bells(db, task_id):
+        closed.append(task_id)
+        return []
+
+    monkeypatch.setattr(agent_review, "close_review_bells", close_review_bells)
+    return closed
+
+
+@pytest.fixture
+def shelf(monkeypatch, bells):
     written: list[tuple] = []
 
     async def update_row(db, table, rid, values):
@@ -416,7 +434,7 @@ def shelf(monkeypatch):
     return written
 
 
-async def test_archive_cascade_shelves_every_visible_descendant(subtree, shelf):
+async def test_archive_cascade_shelves_every_visible_descendant(subtree, shelf, bells):
     got = await cascade.archive_subtree(None, VIS, "parent", by="me@x.in")
     # The done child is shelved too (archive is any status). The archived
     # one is already there, and the hidden one is not the actor's to touch.
@@ -424,6 +442,9 @@ async def test_archive_cascade_shelves_every_visible_descendant(subtree, shelf):
     assert [w[0] for w in shelf if w[0] != "activity"] == got.ids
     assert ("activity", "great-1", {"cascade_from": "parent"}) in shelf
     assert [e[0] for e in got.events] == ["pm.task.archived"] * 4
+    # SW-18f (task 5946): the cascade closes no bell. Its caller closes the
+    # bells of the whole archive once (``test_archive_door_closes_the_bells_once``).
+    assert bells == []
 
 
 @pytest.fixture
@@ -453,10 +474,11 @@ async def test_complete_cascade_skips_a_subtask_in_a_filed_project(
 
 
 async def test_archive_cascade_skips_a_subtask_in_a_filed_project(
-    subtree, shelf, proj_b_filed,
+    subtree, shelf, proj_b_filed, bells,
 ):
     got = await cascade.archive_subtree(None, VIS, "parent", by="me@x.in")
     assert got.ids == ["child-1", "child-2"]
+    assert bells == []  # the caller closes the bells, once (SW-18f)
     assert proj_b_filed == ["proj-a", "proj-b"]
 
 
@@ -493,7 +515,20 @@ def archive_door(monkeypatch):
     monkeypatch.setattr(tasks, "emit", noop)
     monkeypatch.setattr(tasks, "emit_all", noop)
     monkeypatch.setattr(tasks, "row_to_dict", lambda row, model: {"id": row.id})
+
+    async def close_review_bells_many(db, task_ids):
+        seen.setdefault("bells", []).append(list(task_ids))
+        return []
+
+    monkeypatch.setattr(tasks, "close_review_bells_many", close_review_bells_many)
     return seen
+
+
+async def test_archive_door_closes_the_bells_once(archive_door):
+    """SW-18f (task 5946). One close for the task and the subtasks that it
+    shelved. Mutation: close task by task, or skip the call, and this goes red."""
+    await tasks.archive_task("parent", user=_user(), include_subtasks=True)
+    assert archive_door["bells"] == [["parent", "child-1", "grand-1", "great-1"]]
 
 
 async def test_archive_door_reports_the_count_and_the_ids(archive_door):
@@ -895,7 +930,7 @@ async def test_the_bulk_apply_refuses_a_d62_subtask_before_any_write(monkeypatch
 
 @pytest.fixture
 def bulk_door(monkeypatch):
-    seen: dict = {"completed": [], "archived": []}
+    seen: dict = {"completed": [], "archived": [], "bells": []}
 
     async def resolve_visibility(db, user):
         return VIS
@@ -934,6 +969,13 @@ def bulk_door(monkeypatch):
     monkeypatch.setattr(bulk, "archive_subtree", archive_subtree)
     monkeypatch.setattr(bulk, "emit", noop)
     monkeypatch.setattr(bulk, "emit_all", noop)
+
+    async def close_review_bells_many(db, task_ids):
+        seen["bells"].append(list(task_ids))
+        return []
+
+    # `bulk_edit` imports it inside the function, so the patch sits on its module.
+    monkeypatch.setattr(agent_review, "close_review_bells_many", close_review_bells_many)
     return seen
 
 
@@ -962,6 +1004,16 @@ async def test_bulk_archive_with_the_flag_shelves_each_subtree(bulk_door):
     assert bulk_door["archived"] == ["a"]
     assert got["subtasks_archived"] == 2
     assert got["subtask_ids"] == ["a-kid", "a-kid2"]
+
+
+async def test_bulk_archive_closes_the_bells_of_the_subtasks_once(bulk_door):
+    """SW-18f (task 5946). One close for the selected task and the subtasks
+    that the archive shelved. Mutation: drop `shelved_ids.extend(shelved.ids)`
+    in `bulk.bulk_edit`, and this goes red."""
+    await bulk.bulk_edit(
+        bulk.BulkIn(task_ids=["a"], action="archive", include_subtasks=True),
+        user=_user())
+    assert bulk_door["bells"] == [["a", "a-kid", "a-kid2"]]
 
 
 # ── The walk itself ─────────────────────────────────────────────────────────

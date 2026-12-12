@@ -22,7 +22,7 @@
  *   pass `languageOf` with the flag off. The ONE-1a fences below turn red.
  * Fix round 1: add `addCommand(` to `CodeEditor`, drop `key={editorKey}`, use a bare `Input` for a label, or call `onRevert` with no question. The fences of P1-b to P2-a turn red.
  * STU-I11b: import `createRealDoor`, `createDoorKeeper` or `getPackage` into a part, call `createLivePreviewDoor(`
- *   twice, or drop `?preview=1` from it. "the app pane reaches the network only through createLivePreviewDoor" turns red.
+ *   twice, or drop `?preview=1` from it. Or mount `LiveApp` with no check of the view. "the app pane reaches the network only through createLivePreviewDoor" turns red.
  */
 import { readFileSync, readdirSync } from "node:fs";
 import { describe, expect, it } from "vitest";
@@ -89,7 +89,15 @@ describe("/studio/build", () => {
 
   it("the app pane reaches the network only through createLivePreviewDoor", () => {
     // STU-I11b. The one exception to "no tab calls the network": a declared mcp read, with preview=1.
-    expect(all).not.toMatch(/\b(?:createRealDoor|createDoorKeeper|getPackage)\b/);
+    // STU-RUN-2 (task 6019): the Live view is the one other exception. It draws the published app on its real door.
+    const liveApp = read("components/LiveApp.tsx");
+    const others = [page, ...parts.filter((x) => x !== liveApp)].join("\n");
+    expect(others).not.toMatch(/\b(?:createRealDoor|createDoorKeeper|getPackage|getLivePackage)\b/);
+    expect(liveApp).not.toMatch(/\b(?:createRealDoor|getPackage)\b/);
+    expect(liveApp.match(/getLivePackage\(/g)).toHaveLength(1);
+    // Only the stage mounts it, and only under the Live view.
+    expect(parts.filter((x) => x.includes("<LiveApp "))).toHaveLength(1);
+    expect(read("components/Stage.tsx")).toMatch(/\{live \? \([\s\S]*?<LiveApp [\s\S]*?\) : null\}/);
     const pane = read("components/AppPreview.tsx");
     expect(pane.match(/createLivePreviewDoor\(/g)).toHaveLength(1);
     const door = readFileSync(new URL("../../../lib/studio/realDoor.ts", here), "utf8").replace(/\r\n/g, "\n");
@@ -398,15 +406,17 @@ describe("/studio/build", () => {
   });
 
   // ── STU-CF-R2: the shape of the one IDE ──
-  it("holds Run, Tests, History and Share in the bar, and the outside kit in the menu", () => {
+  it("holds the state, Tests, History and Share in the bar, and the outside kit in the menu", () => {
     const shell = read("components/OneShell.tsx");
     const bar = shell.slice(shell.indexOf("const tools = phone ? more"), shell.indexOf("return (\n    <div className=\"flex h-full min-h-0 flex-col\" data-one-ide"));
-    for (const word of ["Run", "NO_TESTS", "historyWords", "Share"]) expect(bar).toContain(word);
+    // Task 6001: no Run button. The bar holds History and Share, and the tests only when the app has one.
+    for (const word of ["testsShown", "NO_TESTS", "historyWords", "Share"]) expect(bar).toContain(word);
+    expect(bar).not.toContain(">Run<");
     expect(bar).not.toContain("OUTSIDE_KIT");
     expect(bar).not.toMatch(/manifest/i);
     expect(page).toContain("{ label: OUTSIDE_KIT_LABEL, icon: \"Download\", onSelect: saveOutsideKit }");
-    // On a phone, Run, History and Share are in the "…" menu.
-    for (const row of ['{ label: "Run"', "{ label: historyWords", '{ label: "Share"']) expect(shell).toContain(row);
+    // On a phone, Restart, History and Share are in the "…" menu. Restart is in the menu on a desktop too.
+    for (const row of ["restartItem,", "{ label: historyWords", '{ label: "Share"', "[restartItem, ...p.menu]"]) expect(shell).toContain(row);
   });
   it("puts the files first and folds the manifest into one Settings node that starts closed", () => {
     const shell = read("components/OneShell.tsx");
@@ -427,11 +437,11 @@ describe("/studio/build", () => {
     expect(sheets).toContain("disabled={block !== null}");
     expect(sheets).toContain('<InstallConsent pkg={pkg} scope="org" />');
   });
-  it("runs a screen over the refusing door only, and never leaves the IDE from it", () => {
+  it("runs a screen over the test door only (task 6001), and never leaves the IDE from it", () => {
     const stage = read("components/Stage.tsx");
-    expect(stage).toContain("makeRefusingDoor(");
+    expect(stage).toContain("useTestDoor(");
     expect(stage).toContain("door={door} author onNavigate={STAY}");
-    expect(stage).not.toMatch(/createLivePreviewDoor|createRealDoor/);
+    expect(stage).not.toMatch(/makeRefusingDoor|createLivePreviewDoor|createRealDoor/);
   });
   it("hands a picked part to the shell composer, unsent, and mounts no chat", () => {
     const shell = read("components/OneShell.tsx");
@@ -471,9 +481,10 @@ describe("/studio/build: the one IDE and its leaves (STU-CF-R2)", () => {
   // F1. Mutation: call router.push from the menu with no question.
   it("asks before a menu item leaves the page", () => {
     expect(page).toContain("if (mayLeave(editor.dirty || files.dirty)) router.push(previewHref(pkg, object ?? undefined));");
-    // Each move of the page, by name: Off (no app), after a delete, the same page with a new object, and "Open app".
+    // Each move of the page, by name: Off (no app), after a delete, the same page with a new object, the same page
+    // after a change of the Draft / Live switch (STU-RUN-2), and "Open app".
     expect(page.match(/router\.(?:push|replace)\([^;]*/g)?.map((m) => m.split("(")[1].split(/[,)]/)[0])).toEqual(
-      ['"/studio"', '"/studio"', "buildHref", "previewHref"],
+      ['"/studio"', '"/studio"', "buildHref", "`/studio/build?${qs}`", "previewHref"],
     );
     for (const part of parts) expect(part).not.toMatch(/router\.(?:push|replace)\(|location\.(?:assign|href\s*=)/);
   });

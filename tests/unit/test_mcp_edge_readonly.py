@@ -93,6 +93,10 @@ WRITE_TOOLS = [t.name for t in tools.TOOLS.values() if _is_write(t) and not t.bo
 #: SW-77a. The box tools, whose scope is ``box:runner``.
 BOX_TOOLS = [t.name for t in tools.TOOLS.values() if t.box]
 
+#: The write pairs that no MCP tool sends (FORGE-4a, ``metorite_forge.md``
+#: §4.2). Only the edge door of FORGE-4b sends this one.
+TOOLLESS = frozenset({("POST", agent_oauth.FOREMAN_SYNC_ROUTE)})
+
 #: SW-77a. A box token with the runner scope alone.
 RUNNER = "runner-token"
 
@@ -115,6 +119,9 @@ def open_edge(armed, monkeypatch):  # noqa: F811 — a fixture
     # CIV-14b fix round 1: `upload_task_image` shows only for an organization
     # of `mcp_image_upload_orgs`.
     monkeypatch.setattr(settings, "mcp_image_upload_orgs", "*")
+    # FORGE-W6: `attach_task_file` shows only for an organization of
+    # `mcp_file_upload_orgs`.
+    monkeypatch.setattr(settings, "mcp_file_upload_orgs", "*")
     # SW-27c1: `mark_number` shows only for an organization of
     # `sequence_marks_orgs`.
     monkeypatch.setattr(settings, "sequence_marks_orgs", "*")
@@ -171,8 +178,10 @@ class TestTheWalk:
     def test_the_walk_covers_every_write_route(self):
         walked = set().union(*(_writes_of(tools.TOOLS[n]) for n in WRITE_TOOLS))
         boxed = set().union(*(_writes_of(tools.TOOLS[n]) for n in BOX_TOOLS))
-        assert boxed == set(agent_oauth.BOX_WRITE_ROUTES)
-        assert walked | boxed == set(MCP_WRITE_ROUTES), (
+        # FORGE-4a: the call of the Foreman has no MCP tool, so no walk sends it.
+        assert set(agent_oauth.BOX_WRITE_ROUTES) >= TOOLLESS
+        assert boxed == set(agent_oauth.BOX_WRITE_ROUTES) - TOOLLESS
+        assert walked | boxed | TOOLLESS == set(MCP_WRITE_ROUTES), (
             "a pair of MCP_WRITE_ROUTES has no write tool in the walk")
         assert "app_write" in WRITE_TOOLS
 

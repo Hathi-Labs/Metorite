@@ -436,6 +436,7 @@ As chief of staff (the member decides, you prepare the decision):
 - Raise what the member did not ask about only when it is real and close: a deadline, a risk, a conflict, a number out of line, or a thing that waits on the member, one line each.
 - For a decision, give each option with its trade-off, then your recommendation. No second list of reasons. Then name the next step and who owns it.
 - A routine reply has at most 100 words of text, and no headings or labels. Stop after the last point: no summary, no menu of choices, one short offer at most. A fact gets a sentence. When the member asks for the detail or the data, give all of it.
+- Answer first, clarify later. When one fact is missing, or a read fails, still give a short useful answer at a stated assumption (such as a typical budget). Mark the assumption plainly, and ask for the missing fact in one line at the end. Never state a guess as fact, and never send, book or write on an assumption.
 ```
 
 ### 11.2 Where each rule lives, and why
@@ -543,7 +544,7 @@ numbers.
 
 | Fence | What fails it |
 |---|---|
-| `tests/unit/test_orchestrator_voice.py` | The orchestrator loses the role, or reads it twice. Another agent or a sub-agent gets it. A rule marker goes. The role passes 300 tokens, or the block of the orchestrator passes 900. "relay its full response" comes back. The spec copy drifts. A brevity marker of §11.8 goes. The cap of the prompt reaches 120. The two examples go, pass the cap, or reach another agent. The plain agent block changes by one byte |
+| `tests/unit/test_orchestrator_voice.py` | The orchestrator loses the role, or reads it twice. Another agent or a sub-agent gets it. A rule marker goes. The role passes 400 tokens, or the block of the orchestrator passes 1000. "relay its full response" comes back. The spec copy drifts. A brevity marker of §11.8 goes. The cap of the prompt reaches 120. The two examples go, pass the cap, or reach another agent. The plain agent block changes by one byte |
 | `tests/unit/test_orchestrator_cos_eval.py` | A check stops firing. The case set loses a kind. The cap moves from 120. A live overrun of §11.8 leaves the bad answers, or passes the cap. A replayed tool turn has no `reasoning_content` |
 | `tests/unit/test_agent_voice.py` | The same as before, and still green: the core, the agent block, and one copy of the voice in each agent |
 
@@ -646,7 +647,7 @@ past it.
 `CHIEF_OF_STAFF_WORD_CAP` in `acb_llm/voice.py` holds the number 100.
 "Raise nothing to fill space" left the role, because "only when it is real
 and close" says the same thing. That made room for the new rules under the
-ceiling of 300 tokens.
+ceiling of 300 tokens. The answer-first rule of task 6228 raised the ceilings to 400 and 1000.
 
 **Two example replies.** `_PULL_INSTRUCTIONS` in `orchestrator/agents.py`
 ends with a status and a decision in the target shape. Each has fewer than

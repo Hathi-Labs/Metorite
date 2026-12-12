@@ -98,6 +98,7 @@ from gateway.routes.projects.core import (
     triage_exclusion_clause,
 )
 from gateway.routes.projects.filters import (
+    attach_agent_ready,
     attach_agent_state,
     attach_assignees,
     attach_parent_context,
@@ -396,6 +397,9 @@ async def delta_tasks(
             await attach_parent_context(db, vis, page_rows)
             # WS-55 EA-12c — a synced row carries the agent pill too.
             await attach_agent_state(db, page_rows)
+            # FORGE-W8 — and Ready, because the client merges the row over
+            # its own copy. Off (`AGENT_READY_ORGS`), no key and no query.
+            await attach_agent_ready(db, page_rows, user)
             # WS-64 OP-8 — and the flag that hides Delete, as the list does.
             await attach_can_delete(db, user, page_rows, kind="task")
             kept = {str(r["id"]) for r in page_rows}

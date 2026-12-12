@@ -142,6 +142,22 @@ export const KIND_LABELS: Readonly<Record<NeedsKind, string>> = {
   provider_alert: "AI providers",
 };
 
+/**
+ * The label of a `form_record` row that is no new record (task 5567, `_FORM_GROUPS` in
+ * `routes/shell/needs.py`). A failed answer is not "New from a form".
+ */
+export const FORM_GROUP_LABELS: Readonly<Record<string, string>> = {
+  form_failed: "Failed form answers",
+  form_full: "Form full today",
+  form_mail_wait: "Thank-you mail waiting",
+  form_taken: "Form taken down",
+};
+
+/** The label over a row: the words of its group when it has one, else the words of its kind. */
+function labelOf(item: NeedsItem): string {
+  return (item.group && Object.hasOwn(FORM_GROUP_LABELS, item.group) && FORM_GROUP_LABELS[item.group]) || KIND_LABELS[item.kind];
+}
+
 /** Rows shown before "Show all". Seven is what the eye takes in one look. */
 export const NEEDS_SHOWN = 7;
 
@@ -178,6 +194,8 @@ export function keepApprovals(items: readonly NeedsItem[], allowed: boolean, run
 }
 
 export interface NeedsGroup {
+  /** One for each group on screen. A kind can have more than one group. */
+  key: string;
   kind: NeedsKind;
   label: string;
   items: NeedsItem[];
@@ -213,11 +231,16 @@ export function kindOrder(first?: string): readonly NeedsKind[] {
  * the shell sorts nothing again.
  */
 export function groupNeeds(items: readonly NeedsItem[], first?: string): NeedsGroup[] {
-  return kindOrder(first).map((kind) => ({
-    kind,
-    label: KIND_LABELS[kind],
-    items: items.filter((i) => i.kind === kind),
-  })).filter((g) => g.items.length > 0);
+  return kindOrder(first).flatMap((kind) => {
+    const rows = items.filter((i) => i.kind === kind);
+    const labels = [...new Set(rows.map(labelOf))];
+    return labels.map((label, n) => ({
+      key: n === 0 ? kind : `${kind}-${n}`,
+      kind,
+      label,
+      items: rows.filter((i) => labelOf(i) === label),
+    }));
+  });
 }
 
 /**

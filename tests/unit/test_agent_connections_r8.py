@@ -411,7 +411,9 @@ class TestTheMembersList:
             "requested_scopes", "ceiling_scopes",
             # EA-19c (spec §10.9): the kind of the credential, and the
             # address and the mark of a box.
-            "credential", "last_seen_addr", "addr_changed_at"}
+            "credential", "last_seen_addr", "addr_changed_at",
+            # FORGE-W3: the name of the place, and when an agent starts there.
+            "place"}
         assert row["credential"] == "oauth"
         assert row["last_seen_addr"] is None and row["addr_changed_at"] is None
         assert row["left_out_projects"] == []
@@ -420,12 +422,37 @@ class TestTheMembersList:
         assert row["include_personal"] is False
         assert row["requested_scopes"] is None, "a seeded row from before EA-17a"
         assert row["ceiling_scopes"] == ["projects:read"]
+        assert set(row["place"]) == {
+            "name", "detail", "starts", "starts_text", "offer", "order"}
+        assert row["place"]["offer"] is False, "a read-only sign-in starts nothing"
 
     async def test_a_row_carries_its_left_out_list(self, live):
         # EA-17b: a screen must not claim more reach than the agent has.
         rows = (await _as(live, MEMBER, "GET", MEMBER_LIST)).json()["connections"]
         row = next(r for r in rows if r["id"] == live.c["mine2"])
         assert row["left_out_projects"] == [LEFT_OUT_ID]
+
+    async def test_quick_start_is_true_for_a_listed_org_only(self, live, monkeypatch):
+        # FORGE-9a: the org is the one of the session, so a member of B gets
+        # B's answer also when the request names A.
+        async def said(email: str, path: str = MEMBER_LIST) -> bool:
+            body = (await _as(live, email, "GET", path)).json()
+            assert set(body) == {"connections", "change_access", "quick_start"}
+            return body["quick_start"]
+
+        settings = get_settings()
+        monkeypatch.setattr(settings, "forge_orgs", "")
+        assert await said(MEMBER) is False
+        monkeypatch.setattr(settings, "forge_orgs", live.org_a)
+        assert await said(MEMBER) is True
+        # The admin list does not say it, also for a listed org: a start is
+        # the member's own. It pins the default of the field.
+        assert await said(ADMIN, ADMIN_LIST) is False
+        assert await said(MEMBER_B) is False
+        assert await said(MEMBER_B, f"{MEMBER_LIST}?organization_id={live.org_a}") is False
+        monkeypatch.setattr(settings, "forge_orgs", live.org_b)
+        assert await said(MEMBER) is False
+        assert await said(MEMBER_B) is True
 
     async def test_the_suite_runs_as_a_role_that_cannot_bypass_rls(self, live):
         engine = create_engine(make_url(live.app_dsn), future=True)

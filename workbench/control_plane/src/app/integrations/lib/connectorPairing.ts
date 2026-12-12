@@ -139,7 +139,7 @@ function shared(status: number, code: string | null, retryAfter: number | null):
   if (status === 422 && code === "wrong_code") {
     return {
       kind: "wrong",
-      text: "Check the code. It is wrong, used or expired. Ask for a new code in the program on the machine.",
+      text: `Check the code. It is wrong, used or expired. Ask for a new code in the ${programName()} on that computer.`,
     };
   }
   if (status === 422 && code === "malformed_code") {
@@ -190,7 +190,7 @@ export function approveFailure(
     const org = detail?.org_domain ? ` Your organization is ${detail.org_domain}.` : "";
     return {
       kind: "domain_mismatch",
-      text: `The program named another company domain.${org} Tick the second confirm to go on.`,
+      text: `The ${programName()} named another company domain.${org} Tick the second confirm to go on.`,
       domain: detail?.domain,
       orgDomain: detail?.org_domain ?? undefined,
     };
@@ -215,7 +215,7 @@ export function approveFailure(
         "An admin who holds it can open it for you. Or pick another choice.",
     };
   }
-  return { kind: "other", text: `${productName()} could not approve this connector (${status}). Try again.` };
+  return { kind: "other", text: `${productName()} could not approve this connection (${status}). Try again.` };
 }
 
 // ── The name ───────────────────────────────────────────────────────────────
@@ -434,6 +434,15 @@ export function nameClash(name: string, rows: readonly Connection[]): NameClash 
 }
 
 /**
+ * The name of the program that runs on the customer's computer, in the brand
+ * of this build ("Aroh Connector"). LCJ-2c (task 5869): every link screen says
+ * this name, never "the program", "the connector" or "the machine".
+ */
+export function programName(): string {
+  return `${productName()} Connector`;
+}
+
+/**
  * LCJ-6: the question and the cost of a move to a new computer. `clash.machine`
  * is the computer of the old row, and `newMachine` is the computer of the code.
  */
@@ -445,7 +454,7 @@ export function replaceWarning(
   const old = clash.machine || name;
   return (
     `Replace ${old} with ${newMachine || "the new computer"}? ` +
-    `The program on ${old} stops until you connect it again. ` +
+    `The ${programName()} on ${old} stops until you connect it again. ` +
     "This form sets who may use it again."
   );
 }
@@ -462,10 +471,13 @@ export function freeName(name: string, rows: readonly Connection[] | null): stri
 }
 
 /** LCJ-6: the words of the "Change the companies" note on a connector row. */
-export const COMPANIES_NOTE =
-  "The program on that computer keeps the list of companies. " +
-  "Open its setup page on that computer, at http://127.0.0.1:8765/setup. " +
-  "Choose the companies there. This page needs no change.";
+export function companiesNote(): string {
+  return (
+    `The ${programName()} on that computer keeps the list of companies. ` +
+    "Open its setup page on that computer, at http://127.0.0.1:8765/setup. " +
+    "Choose the companies there. This page needs no change."
+  );
+}
 
 /** A change of the form. A new name clears the replace tick, so it never carries over. */
 export function editForm(form: ApproveForm, patch: Partial<ApproveForm>): ApproveForm {
@@ -563,5 +575,5 @@ export function approveBody(code: string, form: ApproveForm): ApproveBody {
 }
 
 export function successLine(machine: string): string {
-  return `Waiting for ${machine}. The customer confirms there.`;
+  return `Waiting for ${machine}. Confirm the connection on that computer.`;
 }

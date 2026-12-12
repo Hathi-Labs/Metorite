@@ -13,6 +13,7 @@ approved_at
 archived_at
 auto_run_chosen_at
 avatar_updated_at
+beat_at
 built_at
 cancelled_at
 categorized_at
@@ -64,9 +65,11 @@ fields_at
 finished_at
 first_fired_at
 first_seen_at
+first_sent_at
 fix_live_at
 fix_merged_at
 follow_up_reminded_at
+foreman_seen_at
 health_since
 heartbeat_at
 hidden_at
@@ -77,6 +80,8 @@ import_reached_at
 import_since
 initial_done_at
 insights_at
+insights_busy_since
+insights_chosen_at
 invalidated_at
 invite_backfill_at
 invite_graph_backfill_at
@@ -130,6 +135,7 @@ overridden_at
 parked_at
 parsed_at
 paused_at
+pending_at
 pinned_at
 planned_end
 pr_updated_at
@@ -164,6 +170,7 @@ run_as_consented_at
 run_as_declined_at
 run_as_set_at
 run_final_at
+running_at
 scheduled_at
 scheduled_end
 scheduled_for
@@ -171,10 +178,12 @@ scheduled_start
 sealed_at
 sent_at
 service_window_expires_at
+settled_at
 share_decided_at
 share_requested_at
 shared_since
 snoozed_until
+source_deleted_at
 source_gone_at
 stage_entered_at
 started_at
@@ -183,6 +192,8 @@ stopped_at
 stored_at
 stored_bytes_at
 surfaced_at
+taken_at
+team_chat_read_at
 trashed_at
 unblocked_at
 unreadable_since

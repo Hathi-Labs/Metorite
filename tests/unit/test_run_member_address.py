@@ -471,6 +471,8 @@ ALLOWED: dict[tuple[str, str, str], str] = {
         "a reply form's address keys, not the run identity",
     ("ask_tools.py", "_title_words", "'@' in w"): "splits the words of a card title",
     ("ask_tools.py", "_title_words", "w.split('@', 1)"): "splits the words of a card title",
+    ("attachment_old_office.py", "_msg_text", "'@' in mail"):
+        "the sender of a .msg file, not the run identity",
     ("held_card.py", "address_problem", "'@' not in a"):
         "a row's address of a held send, not the run identity",
     ("held_card.py", "domain_of", "str(addr or '').rpartition('@')"):

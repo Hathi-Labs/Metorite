@@ -32,6 +32,14 @@ export function surfaceOfPane(here: { href: string } | null | undefined): string
   return cleanSurface(first);
 }
 
+/** The surface of a turn: the one that the page names for a part of its app, else the pane's. */
+export function surfaceOfTurn(
+  here: { href: string } | null | undefined,
+  facts: { surface?: string } | null | undefined,
+): string | null {
+  return cleanSurface(facts?.surface) ?? surfaceOfPane(here);
+}
+
 /** The request-body field for a surface: `{ surface }`, or nothing. */
 export function surfaceField(surface: string | null | undefined): { surface?: string } {
   const slug = cleanSurface(surface);

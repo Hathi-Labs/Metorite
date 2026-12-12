@@ -122,6 +122,7 @@ from gateway.routes.crm.core import (
     count_records,
     count_salesforce_records,
     from_jsonb,
+    mirror_moves_since,
     reset_crm_from_admin,
     router,
 )
@@ -131,7 +132,37 @@ from gateway.routes.crm.fill_rank import (
     entity_states,
     source_labels,
 )
-from gateway.routes.crm.flags import crm_mirror_allowed, forms_allowed, pipelines_allowed
+from gateway.routes.crm.flags import (
+    bulk_edit_allowed,
+    cohorts_allowed,
+    crm_mirror_allowed,
+    explore_allowed,
+    flow_allowed,
+    form_draft_allowed,
+    form_kit_allowed,
+    form_landing_allowed,
+    form_retry_allowed,
+    form_studio_allowed,
+    forms_allowed,
+    funnel_allowed,
+    import_allowed,
+    journey_strip_allowed,
+    lead_assign_allowed,
+    lead_points_allowed,
+    merge_allowed,
+    modules_allowed,
+    pipelines_allowed,
+    prices_allowed,
+    products_allowed,
+    recycle_bin_allowed,
+    saved_funnels_allowed,
+    stage_edit_allowed,
+    stage_rules_allowed,
+    stage_time_allowed,
+    tags_allowed,
+    task_links_allowed,
+    value_groups_allowed,
+)
 from gateway.routes.crm.records import refuse_nul
 from gateway.routes.crm.seed import seed_native_pipeline
 from gateway.routes.projects.core import validate_grant_subject
@@ -196,6 +227,12 @@ _RESET_DELETES: tuple[str, ...] = (
     "crm_convert_mappings",
     # CRM-Q28: the weekly digests count the records of the old setup.
     "crm_digests",
+    # CRX 2b (task 6056): the value groups hold the values of the old records.
+    "crm_value_group_members", "crm_value_groups",
+    # CRX 6e (task 6132): the tags of the old records.
+    "crm_record_tags", "crm_tags",
+    # CRX 10b (task 6195): the owner rules name the old lead pipelines.
+    "crm_lead_assign_rules",
 )
 
 #: MIR-1b (``crm_connectors.md`` §4.8): the setup check and the setup change
@@ -440,10 +477,163 @@ class CrmModeModel(BaseModel):
     pipeline_create: bool | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
+    #: CRM-M3c (task 2042): ``true`` when ``CRM_STAGE_EDIT_ORGS`` holds this
+    #: Native CRM. Each deal pipeline then keeps its own column order, for
+    #: each member, and CRM settings edits its stages, for an admin. Each
+    #: other CRM leaves it OUT. Each route checks the flag again.
+    stage_edit: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
     #: CRM-FORMS S2 (task 4936): ``true`` when ``CRM_FORMS_ORGS`` gives this
     #: Native CRM the web forms of CRM-M10. The rail shows Forms only then.
     #: Each other CRM leaves it OUT. Each form route checks the flag again (404).
     forms: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
+    #: CRX-1b (task 2734): ``true`` when ``CRM_MODULES_ORGS`` lets this Native
+    #: CRM make modules of its own. The rail shows "New module" to an admin
+    #: only then. Each other CRM leaves it OUT. Each module route checks the
+    #: flag again (404).
+    modules: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
+    #: CRM-FORMS WF-4 (task 5900): ``true`` when ``CRM_FORM_LANDING_ORGS`` lets a
+    #: form of this Native CRM be a landing page. Each other CRM leaves it OUT.
+    form_landing: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
+    #: CRX 4c (task 6059): ``true`` when ``CRM_FUNNEL_ORGS`` gives this Native CRM
+    #: the funnel of drop-offs. Each other CRM leaves it OUT. Each funnel route
+    #: checks the flag again (404). CRX 7b: a Mirror CRM that may read its moves
+    #: (``core.mirror_moves_since``) gets ``funnel``, ``flow`` and ``journey`` as a
+    #: Native one does. ``cohorts`` stays Native: a Mirror record has no entry
+    #: date, so it is in no month, and the card would always be empty.
+    funnel: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
+    #: CRX 5c (task 6113): ``true`` when ``CRM_FLOW_ORGS`` gives this Native CRM the
+    #: flow charts. Each other CRM leaves it OUT. Each route checks the flag
+    #: again (404).
+    flow: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
+    #: CRX 5d (task 6126): ``true`` when ``CRM_COHORTS_ORGS`` gives this Native
+    #: CRM "Leads by month" and "Which source pays". Each other CRM leaves it
+    #: OUT. Each route checks the flag again (404).
+    cohorts: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
+    #: CRX 9a (task 6149): ``true`` when ``CRM_EXPLORE_ORGS`` gives this Native
+    #: CRM the Explore screen under Reports. Each other CRM leaves it OUT. The
+    #: screen reads ``GET /crm/aggregate``, and no route checks this flag.
+    explore: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
+    #: CRX 5e: ``true`` when ``CRM_SAVED_FUNNELS_ORGS`` lets this Native CRM save
+    #: a funnel and pin it to the CRM Home. It needs the funnel too. Each other
+    #: CRM leaves it OUT. Each route checks the flag again.
+    saved_funnels: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
+    #: CRX 5a (task 6105): ``true`` when ``CRM_JOURNEY_STRIP_ORGS`` gives this
+    #: Native CRM the journey strip of a record. Each other CRM leaves it OUT. Each
+    #: journey route checks the flag again (404).
+    journey: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
+    #: CRX 5b (task 6112): ``true`` when ``CRM_STAGE_TIME_ORGS`` gives this Native
+    #: CRM the time-in-stage card. Each other CRM leaves it OUT. The route checks
+    #: the flag again (404).
+    stage_time: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
+    #: CRX 9d (task 6150): ``true`` when ``CRM_STAGE_RULES_ORGS`` gives this
+    #: Native CRM the rules of a stage on the screen: the "Needs" picker of a
+    #: deal stage and a lead status, and the move dialog that asks for each
+    #: missing value. Each other CRM leaves it OUT. The admin write and the
+    #: move check read the flag again.
+    stage_rules: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
+    #: CRX 2b (task 6056): ``true`` when ``CRM_VALUE_GROUPS_ORGS`` holds the org.
+    #: The settings of an admin then show "Group values", and the filter bar of
+    #: the leads shows the lead source. Each other CRM leaves it OUT.
+    value_groups: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
+    #: CRX 6a (task 2735): ``true`` when ``CRM_IMPORT_ORGS`` lets the admins of
+    #: this Native CRM import a file. Each other CRM leaves it OUT. Each import
+    #: route checks the flag and the admin again.
+    imports: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
+    #: CRX 6c (task 6130): ``true`` when ``CRM_BULK_EDIT_ORGS`` lets the admins of
+    #: this Native CRM change many records at once. Each other CRM leaves it OUT.
+    #: Each bulk route checks the flag and the admin again.
+    bulk: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
+    #: CRX 6e (task 6132): ``true`` when ``CRM_TAGS_ORGS`` lets the members of this
+    #: Native CRM tag records. Each other CRM leaves it OUT. Each tag route checks
+    #: the flag again.
+    tags: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
+    #: CRX 10c (task 6190): ``true`` when ``CRM_LEAD_POINTS_ORGS`` lets this Native
+    #: CRM sort leads by "Best first". Each other CRM leaves it OUT.
+    lead_points: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
+    #: CRX 10f-1 (task 6199): ``true`` when ``CRM_PRICES_ORGS`` and
+    #: ``CRM_PRODUCTS_ORGS`` both hold the org of this Native CRM. The rail then
+    #: shows Products. Each other CRM leaves it OUT. Each route checks both again.
+    prices: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
+    #: CRX 6d (task 6114): ``true`` when ``CRM_RECYCLE_BIN_ORGS`` gives this Native
+    #: CRM a Recycle bin. Each other CRM leaves it OUT. The routes check it again.
+    recycle: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
+    #: CRX 6b (task 6131): ``true`` when ``CRM_MERGE_ORGS`` lets the admins of this
+    #: Native CRM merge two records. Each other CRM leaves it OUT.
+    merge: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
+    #: CRX 8a (task 6141): ``true`` when ``CRM_TASK_LINKS_ORGS`` lets a task name a
+    #: record of this CRM, in each mode. Each other CRM leaves it OUT. Each route
+    #: checks the flag again.
+    task_links: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
+    #: CRX 10b (task 6195): ``true`` when ``CRM_LEAD_ASSIGN_ORGS`` lets the admins
+    #: of this Native CRM set the rules of a new lead's owner. Each other CRM
+    #: leaves it OUT. Each route checks the flag and the admin again.
+    lead_assign: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
+    #: CRM-FORMS WF-3a (task 6089): ``true`` when ``CRM_FORM_STUDIO_ORGS`` lets
+    #: the Forms tab of this Native CRM show the start box and the four steps.
+    #: Each other CRM leaves it OUT. It changes the screen only.
+    form_studio: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
+    #: CRM-FORMS UX-1b2 (task 5568): ``true`` when ``CRM_FORM_RETRY_ORGS`` holds
+    #: the org of this Native CRM. The form editor then shows the banners of FX-7
+    #: to FX-11. Each other CRM leaves it OUT.
+    form_retry: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
+    #: CRM-FORMS WF-3c (task 6092): ``true`` when ``CRM_FORM_DRAFT_ORGS`` lets a
+    #: live form of this Native CRM keep a draft. Each other CRM leaves it OUT.
+    #: Each route checks the flag again (404).
+    form_draft: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
+    #: CRM-FORMS WF-3d (task 6093): ``true`` when ``CRM_FORM_KIT_ORGS`` lets a
+    #: form of this Native CRM take choose many, a rating and "show only if". Each
+    #: other CRM leaves it OUT. Each save checks the flag again (409).
+    form_kit: bool | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
 
@@ -485,11 +675,40 @@ async def get_crm_mode(
         switched = mode == "native" and (
             await db.execute(text(_CUTOVER_DONE_SQL), {"o": org})
         ).first() is not None
+        # CRX 7b: the reads of the stage moves. An org off the flag sends no SQL.
+        moves = mode == "native" or (
+            mode == "mirror" and await mirror_moves_since(db, org) is not None)
     return CrmModeModel(
         mode=mode, labels=labels, overlays=overlays or None, entities=entities,
         cutover_done=True if switched else None,
         pipeline_create=True if mode == "native" and pipelines_allowed(org) else None,
+        stage_edit=True if mode == "native" and stage_edit_allowed(org) else None,
         forms=True if mode == "native" and forms_allowed(org) else None,
+        modules=True if mode == "native" and modules_allowed(org) else None,
+        form_landing=True if mode == "native" and form_landing_allowed(org) else None,
+        funnel=True if moves and funnel_allowed(org) else None,
+        flow=True if moves and flow_allowed(org) else None,
+        cohorts=True if mode == "native" and cohorts_allowed(org) else None,
+        saved_funnels=True if mode == "native" and saved_funnels_allowed(org) else None,
+        explore=True if mode == "native" and explore_allowed(org) else None,
+        journey=True if moves and journey_strip_allowed(org) else None,
+        stage_time=True if mode == "native" and stage_time_allowed(org) else None,
+        stage_rules=True if mode == "native" and stage_rules_allowed(org) else None,
+        value_groups=True if mode and value_groups_allowed(org) else None,
+        imports=True if mode == "native" and import_allowed(org) else None,
+        bulk=True if mode == "native" and bulk_edit_allowed(org) else None,
+        tags=True if mode == "native" and tags_allowed(org) else None,
+        recycle=True if mode == "native" and recycle_bin_allowed(org) else None,
+        merge=True if mode == "native" and merge_allowed(org) else None,
+        lead_points=True if mode == "native" and lead_points_allowed(org) else None,
+        prices=(True if mode == "native" and prices_allowed(org) and products_allowed(org)
+                else None),
+        task_links=True if task_links_allowed(org) else None,
+        lead_assign=True if mode == "native" and lead_assign_allowed(org) else None,
+        form_studio=True if mode == "native" and form_studio_allowed(org) else None,
+        form_retry=True if mode == "native" and form_retry_allowed(org) else None,
+        form_draft=True if mode == "native" and form_draft_allowed(org) else None,
+        form_kit=True if mode == "native" and form_kit_allowed(org) else None,
     )
 
 

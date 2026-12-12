@@ -410,6 +410,7 @@ def routes(monkeypatch):
     monkeypatch.setattr(get_settings(), "studio_orgs", "*")
     monkeypatch.setattr(get_settings(), "studio_logic_orgs", "*")
     monkeypatch.setattr(get_settings(), "ops_apps_orgs", "")
+    monkeypatch.setattr(get_settings(), "studio_code_first_orgs", "")
     return packages
 
 
@@ -418,13 +419,17 @@ def _listed(packages: Any, org: str) -> list[str]:
     return [t["id"] for t in got["templates"]]
 
 
+#: The reference apps of task 5554 need ``STUDIO_CODE_FIRST_ORGS``, which this fixture leaves off.
+_NOT_CODE = [t for t in reg.TEMPLATE_IDS if t not in reg.CODE_TEMPLATE_IDS]
+
+
 def test_the_flag_off_list_leaves_out_operations(routes) -> None:
-    assert _listed(routes, "acme") == [t for t in reg.TEMPLATE_IDS if t != TID]
+    assert _listed(routes, "acme") == [t for t in _NOT_CODE if t != TID]
 
 
 def test_the_flag_on_list_holds_operations_for_that_org_only(routes, monkeypatch) -> None:
     monkeypatch.setattr(get_settings(), "ops_apps_orgs", "acme")
-    assert _listed(routes, "acme") == list(reg.TEMPLATE_IDS)
+    assert _listed(routes, "acme") == _NOT_CODE
     assert TID not in _listed(routes, "globex")
 
 

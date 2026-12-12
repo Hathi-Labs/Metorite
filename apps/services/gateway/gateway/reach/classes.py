@@ -50,12 +50,17 @@ REACH_CLASS: dict[str, str] = {
     # The planned CRM and sales kinds.
     "crm_followup_due": "interrupt",
     "deal_quiet": "interrupt",
+    # CRM-M7 item 3: one row for the member, in the brief. It goes to nobody else.
+    "deals_waiting": "brief",
     "lead_replied": "interrupt",
     "deal_stage_changed": "brief",
     "deal_close_passed": "brief",
     # The MD-3 kinds, as the table of proactive_reach.md §4.2 gives them.
     "no_answer": "brief",
     "promise_due": "brief",
+    # PW-1 (proactive_agent.md §13.6): the offer "Draft follow-ups for me".
+    # An offer asks for a choice in the app, so it never leaves My Day.
+    "followup_offer": "none",
     "unblocked": "brief",
     "colleague_out": "brief",
     "agent_asks": "interrupt",

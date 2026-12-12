@@ -42,7 +42,9 @@ _WRITES = {"create_lead", "update_deal_status", "convert_lead", "crm_update_reco
 
 #: A write of a record route that stays in a Mirror run, with its reason. A
 #: Metorite-only note or task saves in Mirror mode (CRM-Z6).
-_KEPT_IN_MIRROR = {"log_activity"}
+#: CRX-1b: ``crm_add_module_record`` refuses a Mirror CRM itself, before its card, in words
+#: ("Move the CRM here first"), and the dark pack is on only for a company on the flag.
+_KEPT_IN_MIRROR = {"log_activity", "crm_add_module_record"}
 
 #: The paths of the records that Zoho owns in Mirror mode: the four record
 #: types and the records of a module.
@@ -124,8 +126,13 @@ async def test_a_native_run_keeps_every_tool(monkeypatch) -> None:
     # CRM-M3a: an org on CRM_PIPELINES_ORGS keeps crm_create_pipeline too.
     # The flag drop has its own fence (test_crm_pipelines_native.py).
     monkeypatch.setattr(ti, "_crm_pipelines_open", lambda: True)
+    monkeypatch.setattr(ti, "_crm_modules_open", lambda: True)  # CRX-1b
+    monkeypatch.setattr(ti, "_crm_funnel_open", lambda: True)  # CRX 4f
+    monkeypatch.setattr(ti, "_crm_form_drafts_open", lambda: True)  # WF-3c
+    monkeypatch.setattr(ti, "_crm_prices_open", lambda: True)  # CRX 10f-1
     agents = _M.build_agents()
     before = _names(agents)
+    assert {"crm_list_products", "crm_list_prices", "crm_add_price", "crm_change_price"} <= before
     await ti._drop_mirror_record_writes(agents)
     assert _names(agents) == before
 
@@ -204,7 +211,9 @@ def test_each_record_write_of_the_manifest_leaves_a_mirror_run() -> None:
 
 
 def test_the_dropped_set_keeps_log_activity() -> None:
-    assert frozenset(_WRITES) == ti.MIRROR_RECORD_WRITES
+    # CRX 10f-1 (task 6199): the two price writes are dark, so they have their own test
+    # above (test_a_mirror_run_lacks_the_price_writes_and_keeps_the_reads).
+    assert frozenset(_WRITES) | {"crm_add_price", "crm_change_price"} == ti.MIRROR_RECORD_WRITES
     assert "log_activity" not in ti.MIRROR_RECORD_WRITES
     assert Path(crm_tools.__file__).name == "crm_tools.py"
 
@@ -249,3 +258,17 @@ def _held_card_writes_on(monkeypatch) -> None:
     from acb_common import get_settings
 
     monkeypatch.setattr(get_settings(), "held_card_writes_orgs", "*")
+
+
+async def test_a_mirror_run_lacks_the_price_writes_and_keeps_the_reads(monkeypatch) -> None:
+    """CRX 10f-1 (task 6199): Zoho owns the products of a Mirror org, so each price
+    write is 409 there. A Mirror run drops the two writes and keeps the two reads.
+    Mutation: take ``crm_add_price`` out of ``MIRROR_RECORD_WRITES`` -> red."""
+    _gateway(monkeypatch, {"mode": "mirror"})
+    monkeypatch.setattr(ti, "_crm_prices_open", lambda: True)
+    agents = _M.build_agents()
+    assert {"crm_add_price", "crm_change_price"} <= _names(agents), "non-vacuity"
+    await ti._drop_mirror_record_writes(agents)
+    held = _names(agents)
+    assert not {"crm_add_price", "crm_change_price"} & held
+    assert {"crm_list_products", "crm_list_prices"} <= held

@@ -15,9 +15,18 @@ manifest of ``kind: system`` with the id ``crm``, and
 reads :data:`MANIFEST`. It keeps one ``apps`` row of the package for each
 org, as the anchor of the objects, and it brings the objects to this list
 through ``objects_store.sync_objects``. No other path writes them.
+An org may add objects of its own beside them (CRX-1a, task 2734,
+``packages_store.add_org_object``). Their names start with ``m_``, so ⚠️ no
+object of this list starts with ``m_`` (``test_crm_own_modules.py``).
 
 **One owner of ``product``.** No other manifest of the repo declares an
 object named ``product``. Fence: ``tests/unit/test_crm_product_owner.py``.
+
+**The price** (CRX 10f-1, task 6199, ``crm_complete.md`` 10f). One price of one
+product in one currency, from one day. It has no cost field and no ``access``
+list, so each member who passes the CRM gates reads it, as a product. The cost
+is 10f-2, after C8b. ``routes/crm/prices.py`` holds the rule that a started
+price is never written.
 
 Pure data, as each module of this folder: the standard library only.
 """
@@ -75,13 +84,65 @@ PRODUCT_OBJECT: dict = {
     "rules": [{"name": "one_sku", "kind": "unique", "fields": ["sku"]}],
 }
 
+#: The name of the price object (CRX 10f-1).
+PRICE = "price"
+
+#: The currencies of a price (FO-30, ``front_office_apps.md`` §2.1a). Each one
+#: has two minor digits. ⚠️ Pinned, as :data:`GST_RATES`: ``sync_objects``
+#: refuses a changed option list on a stored object (``field_changed``).
+PRICE_CURRENCIES: tuple[str, ...] = ("INR", "USD", "EUR", "GBP", "AED")
+
+#: The minor units of one unit of each currency of :data:`PRICE_CURRENCIES`.
+MINOR_DIGITS = 2
+
+#: The price of a product (CRX 10f-1). ``amount`` is a money value, and its
+#: currency is the one of ``currency``. ``slot`` is the product, the currency
+#: and the start day in one text, which the route writes. The rule
+#: ``one_start`` keeps one price of a product, a currency and a day.
+PRICE_OBJECT: dict = {
+    "name": PRICE,
+    "label": "Price",
+    "fields": [
+        {"key": "product", "type": "relation", "label": "Product", "to": PRODUCT,
+         "required": True, "hot": True},
+        {"key": "amount", "type": "money", "label": "Price", "required": True},
+        {"key": "currency", "type": "select", "label": "Currency", "required": True,
+         "options": list(PRICE_CURRENCIES)},
+        {"key": "valid_from", "type": "date", "label": "Starts", "required": True, "hot": True},
+        {"key": "valid_to", "type": "date", "label": "Ends"},
+        {"key": "slot", "type": "text", "label": "Product, currency and start day",
+         "required": True, "hot": True},
+    ],
+    "rules": [{"name": "one_start", "kind": "unique", "fields": ["slot"]}],
+}
+
+#: The objects of this package that an app of a member may name in a relation,
+#: as ``crm.product`` (``studio_fields.SYSTEM_OBJECT_TARGETS``). A price is not
+#: one: an app names the product, and the CRM reads its price. So the price adds
+#: nothing to the target lists of the Studio, and those stay as before 10f-1.
+LINK_TARGETS: tuple[str, ...] = (PRODUCT,)
+
+#: The objects of this package that join an org only when a route asks for
+#: them and the hot budget holds them (CRX 10f-1). The price is dark behind
+#: ``CRM_PRICES_ORGS``: only the prices routes ask for it, so no org off the
+#: flag gets it. It must never refuse the product or a module of an org near
+#: the cap of 96 hot fields. ``packages_store._sync_system`` leaves it out
+#: until both hold, and the prices routes then answer 409 ``catalog_no_room``.
+WAIT_FOR_ROOM: tuple[str, ...] = (PRICE,)
+
 #: The manifest of the Studio objects of the system package ``crm``.
 MANIFEST: dict = {
     "studio": 1,
     "kind": "system",
     "id": PACKAGE,
-    "objects": [PRODUCT_OBJECT],
+    "objects": [PRODUCT_OBJECT, PRICE_OBJECT],
 }
+
+
+def price_slot(product_id: str, currency: str, valid_from: str) -> str:
+    """The ``slot`` of a price: one text for the product, the currency and the
+    start day, so the rule ``one_start`` keeps one price of the three."""
+    return f"{product_id}|{currency}|{valid_from}"
 
 
 def hsn_sac_ok(code: object) -> bool:

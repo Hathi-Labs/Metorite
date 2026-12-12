@@ -69,8 +69,10 @@ AGENTS: tuple[tuple[str, str], ...] = (
 #: orchestrator's voice block 847. In tiktoken ``o200k_base``: 256 and 794.
 #: Measured 2026-10-14, after the brevity rules of spec 11.8: the role 296,
 #: the block 866. In ``o200k_base``: 276 and 814. Neither ceiling moved.
-ROLE_TOKEN_CEILING = 300
-ORCHESTRATOR_BLOCK_TOKEN_CEILING = 900
+#: Measured 2026-12-12, after the answer-first rule (task 6228): the role 376,
+#: so the block 976, so the ceilings moved to 400 and 1000.
+ROLE_TOKEN_CEILING = 400
+ORCHESTRATOR_BLOCK_TOKEN_CEILING = 1000
 
 
 @pytest.fixture(autouse=True)

@@ -28,11 +28,18 @@
  * renderer; the browser has one.
  */
 
+import dynamic from "next/dynamic";
+
 import Button from "@/components/ui/Button";
+import { ImageStage, SWIPE_MIN_PX, neighbours } from "@/components/ImageStage";
 import Modal from "@/components/ui/Modal";
 
 import type { AttachmentRow } from "../lib/api";
-import { previewKind, readableSize } from "../lib/preview";
+import { appViewerKind, previewKind, readableSize } from "../lib/preview";
+
+// FORGE-W5: the app's own viewer for a sheet, a deck and a Word file. It is
+// heavy, so it loads only when a member opens such a file.
+const ArtifactViewerModal = dynamic(() => import("@/components/ArtifactViewerModal"), { ssr: false });
 
 interface Props {
   /** The attachment to show. `null` closes the dialog. */
@@ -41,13 +48,43 @@ interface Props {
   /** Detach it from this task. The panel owns the call and the refresh. */
   onRemove?: (attachmentId: string) => void;
   busy?: boolean;
+  /**
+   * The pictures of one question, in order. With two or more, the viewer
+   * draws Back and Next, and the arrow keys and a swipe move between them.
+   */
+  siblings?: readonly AttachmentRow[];
+  /** Show another picture of `siblings`. */
+  onNavigate?: (file: AttachmentRow) => void;
 }
 
-export function AttachmentViewer({ file, onClose, onRemove, busy }: Props) {
+// The picture viewer body is shared with the chat (`@/components/ImageStage`, task 6230).
+export { ImageStage, neighbours, SWIPE_MIN_PX };
+
+export function AttachmentViewer({ file, onClose, onRemove, busy, siblings, onNavigate }: Props) {
   if (!file) return null;
+
+  if (appViewerKind(file.name, file.mime)) {
+    return (
+      <ArtifactViewerModal
+        sessionId=""
+        entry={{
+          path: file.name,
+          name: file.name,
+          size: file.size,
+          modified_at: file.created_at ?? "",
+          mime_type: file.mime || "application/octet-stream",
+        }}
+        downloadUrl={file.url}
+        readOnly
+        onClose={onClose}
+      />
+    );
+  }
 
   const kind = previewKind(file.mime);
   const size = readableSize(file.size);
+  const { index, total, prev, next } = neighbours(file, siblings);
+  const wide = kind === "image" || kind === "document";
 
   return (
     <Modal
@@ -55,36 +92,31 @@ export function AttachmentViewer({ file, onClose, onRemove, busy }: Props) {
       onClose={onClose}
       title={file.name}
       icon={kind === "image" ? "Image" : kind === "document" ? "FileText" : "Paperclip"}
-      size="lg"
-      description={[file.mime, size].filter(Boolean).join(" · ")}
+      size={wide ? "6xl" : "lg"}
+      // Nearly the whole window on a PC. On a phone the dialog fills the viewport of the Modal.
+      className={wide ? "h-[92dvh] max-h-[92dvh] max-w-[96vw]! max-sm:h-full max-sm:max-h-full max-sm:max-w-full!" : ""}
+      description={[total > 1 ? `Picture ${index + 1} of ${total}` : "", file.mime, size].filter(Boolean).join(" · ")}
     >
-      <div className="p-3">
-        {kind === "image" ? (
-          // `max-h` in viewport units so a tall screenshot scrolls the page
-          // rather than the dialog growing past the window. `object-contain`
-          // because cropping somebody's screenshot loses the part they
-          // attached it for.
-          // eslint-disable-next-line @next/next/no-img-element
-          <img
-            src={file.url}
-            alt={file.name}
-            className="mx-auto max-h-[60vh] w-auto max-w-full rounded-md border border-border object-contain"
-          />
-        ) : kind === "document" ? (
+      {kind === "image" ? (
+        <ImageStage file={file} prev={prev} next={next} onNavigate={onNavigate} />
+      ) : kind === "document" ? (
+        <div className="min-h-0 flex-1 p-3">
           <iframe
             src={file.url}
             title={file.name}
-            className="h-[60vh] w-full rounded-md border border-border bg-card"
+            className="h-full w-full rounded-md border border-border bg-card"
           />
-        ) : (
+        </div>
+      ) : (
+        <div className="p-3">
           <p className="rounded-md border border-border bg-card p-4 text-xs text-muted-foreground">
             This kind of file cannot be shown here, so Open downloads it.
             {file.mime === "image/svg+xml"
               ? " An SVG can carry a script, so it is never rendered in the app."
               : ""}
           </p>
-        )}
-      </div>
+        </div>
+      )}
 
       <div className="flex flex-wrap justify-end gap-2 px-3 pb-3">
         {onRemove ? (

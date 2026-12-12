@@ -1,0 +1,475 @@
+"use client";
+
+/**
+ * Products (CRX 10f-1, task 6199): a member picks a product and reads its prices,
+ * the newest start first, with the price of today marked. The member adds a price
+ * from today or later, changes a price that has not started, or sends one Excel
+ * price list. A price that has started stays as it is: its "New price" opens the
+ * form to add one in its place. The page mounts it while `prices` of
+ * `GET /crm/mode` is true. The product list reads 50 products a page, by SKU,
+ * and a search keeps the SKUs that hold its text.
+ */
+
+import { useCallback, useEffect, useState } from "react";
+
+import Badge from "@/components/ui/Badge";
+import Button from "@/components/ui/Button";
+import { Input } from "@/components/ui/Input";
+import SelectButton from "@/components/ui/SelectButton";
+import { failureWords } from "@/lib/failureWords";
+
+import { CrmError, TRY_AGAIN } from "../lib/api";
+import * as pr from "../lib/prices";
+import type { CatalogPage, CatalogProduct, Price, PriceProblem } from "../lib/prices";
+import { FileButton } from "./ImportCard";
+import { Card, STATE_ROW } from "./SettingsCards";
+
+const CURRENCIES = pr.PRICE_CURRENCIES.map((c) => ({ value: c, label: c }));
+const STATE_WORDS = { today: "Price of today", later: "Starts later", past: "Past" } as const;
+const STATE_TONES = { today: "success", later: "info", past: "neutral" } as const;
+
+/** The values of the price form. `id` is set for a change of a price that has not started. */
+export type PriceDraft = {
+  id: string | null;
+  updated_at: string | null;
+  amount: string;
+  currency: string;
+  valid_from: string;
+  valid_to: string;
+};
+
+/** A new price, from today, in the currency of *from* when it is given. */
+export function newDraft(today: string, from?: Price): PriceDraft {
+  return { id: null, updated_at: null, amount: from?.amount ?? "", currency: from?.currency ?? "INR", valid_from: today, valid_to: "" };
+}
+
+/** The draft of a change of a price that has not started. */
+export function changeDraft(price: Price): PriceDraft {
+  return {
+    id: price.id,
+    updated_at: price.updated_at,
+    amount: price.amount,
+    currency: price.currency,
+    valid_from: price.valid_from,
+    valid_to: price.valid_to ?? "",
+  };
+}
+
+function PriceForm({
+  draft,
+  today,
+  busy,
+  onChange,
+  onSave,
+  onCancel,
+}: {
+  draft: PriceDraft;
+  today: string;
+  busy: boolean;
+  onChange: (next: PriceDraft) => void;
+  onSave: () => void;
+  onCancel: () => void;
+}) {
+  const ok = pr.amountOk(draft.amount) && draft.valid_from >= today && (!draft.valid_to || draft.valid_to >= draft.valid_from);
+  return (
+    <form
+      className="flex flex-wrap items-end gap-2 px-4 py-3"
+      aria-label={draft.id ? "Change the price" : "New price"}
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (ok && !busy) onSave();
+      }}
+      onKeyDown={(e) => {
+        if (e.key === "Escape") onCancel();
+      }}
+    >
+      <label className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground">
+        Price
+        <Input
+          autoFocus
+          inputSize="sm"
+          inputMode="decimal"
+          className="w-32"
+          value={draft.amount}
+          placeholder="1250.00"
+          onChange={(e) => onChange({ ...draft, amount: e.target.value })}
+        />
+      </label>
+      <div className="flex flex-col gap-1 text-xs text-muted-foreground">
+        <span>Currency</span>
+        <SelectButton
+          label="Currency"
+          widthClass="w-24"
+          value={draft.currency}
+          options={CURRENCIES}
+          onChange={(currency) => onChange({ ...draft, currency })}
+        />
+      </div>
+      <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+        Starts
+        <Input
+          inputSize="sm"
+          type="date"
+          min={today}
+          value={draft.valid_from}
+          onChange={(e) => onChange({ ...draft, valid_from: e.target.value })}
+        />
+      </label>
+      <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+        Ends (optional)
+        <Input
+          inputSize="sm"
+          type="date"
+          min={draft.valid_from}
+          value={draft.valid_to}
+          onChange={(e) => onChange({ ...draft, valid_to: e.target.value })}
+        />
+      </label>
+      <div className="flex items-center gap-1">
+        <Button type="submit" size="sm" loading={busy} disabled={!ok}>
+          {draft.id ? "Save the change" : "Add the price"}
+        </Button>
+        <Button type="button" variant="ghost" size="sm" onClick={onCancel}>
+          Cancel
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+function PriceRow({ price, busy, onEdit }: { price: Price; busy: boolean; onEdit: (draft: PriceDraft, from: Price) => void }) {
+  const state = pr.priceState(price);
+  return (
+    <li className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3">
+      <div className="flex min-w-0 flex-1 basis-48 flex-wrap items-center gap-2">
+        <span className="text-sm font-medium tabular-nums text-foreground">{pr.priceText(price)}</span>
+        <Badge tone={STATE_TONES[state]} size="sm">
+          {STATE_WORDS[state]}
+        </Badge>
+      </div>
+      <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+        From {price.valid_from}
+        {price.valid_to ? ` to ${price.valid_to}` : ""}
+      </span>
+      {price.started ? (
+        <Button variant="ghost" size="sm" disabled={busy} onClick={() => onEdit(newDraft("", price), price)}>
+          New price
+        </Button>
+      ) : (
+        <Button variant="ghost" size="sm" disabled={busy} onClick={() => onEdit(changeDraft(price), price)}>
+          Change
+        </Button>
+      )}
+    </li>
+  );
+}
+
+/** The prices of one product, drawn from props only. */
+export function PricesView({
+  product,
+  prices,
+  today,
+  draft,
+  busy,
+  error,
+  onEdit,
+  onDraft,
+  onSave,
+  onCancel,
+}: {
+  product: CatalogProduct;
+  prices: Price[] | null;
+  today: string;
+  draft: PriceDraft | null;
+  busy: boolean;
+  error: string | null;
+  onEdit: (draft: PriceDraft) => void;
+  onDraft: (draft: PriceDraft) => void;
+  onSave: () => void;
+  onCancel: () => void;
+}) {
+  return (
+    <Card
+      title={`Prices of ${product.name}`}
+      note="A price that has started stays as it is. To change it, add a new price from today or a later day."
+      action={
+        draft === null ? (
+          <Button size="sm" icon="Plus" disabled={busy || prices === null} onClick={() => onEdit(newDraft(today))}>
+            New price
+          </Button>
+        ) : null
+      }
+    >
+      {error && (
+        <p className={STATE_ROW} role="alert">
+          <span className="text-destructive">{error}</span>
+        </p>
+      )}
+      {draft && <PriceForm draft={draft} today={today} busy={busy} onChange={onDraft} onSave={onSave} onCancel={onCancel} />}
+      {prices === null ? (
+        !error && (
+          <p className={STATE_ROW} role="status">
+            Loading…
+          </p>
+        )
+      ) : prices.length === 0 ? (
+        <p className="px-4 py-3 text-xs text-muted-foreground">This product has no price yet. Add one.</p>
+      ) : (
+        <ul className="divide-y divide-border/60 border-t border-border/60">
+          {prices.map((p) => (
+            <PriceRow key={p.id} price={p} busy={busy} onEdit={(d) => onEdit(d.id ? d : { ...d, valid_from: today })} />
+          ))}
+        </ul>
+      )}
+    </Card>
+  );
+}
+
+function ImportPart({ busy, onFile, done, problems }: { busy: boolean; onFile: (f: File) => void; done: string | null; problems: PriceProblem[] }) {
+  return (
+    <Card
+      title="Import a price list"
+      note="One Excel or CSV file, with a column of SKU and of price. Currency, Starts and Ends are optional. With no currency, the price is in INR. With no start day, it starts today. One bad row stops the whole file, and nothing is added."
+      action={<FileButton label="Choose a file" busy={busy} accept={pr.PRICE_FILE_TYPES} onFile={onFile} />}
+      stack
+    >
+      {done && (
+        <p className="px-4 py-3 text-xs text-foreground" role="status">
+          {done}
+        </p>
+      )}
+      {problems.length > 0 && (
+        <ul className="divide-y divide-border/60" aria-label="The rows with a problem">
+          {problems.map((p) => (
+            <li key={p.row} className="flex flex-wrap gap-x-2 px-4 py-2 text-xs">
+              <span className="text-muted-foreground">Row {p.row}</span>
+              <span className="min-w-0 break-words text-foreground">{p.reason}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Card>
+  );
+}
+
+export default function ProductsScreen() {
+  const [page, setPage] = useState<CatalogPage | null>(null);
+  const [readError, setReadError] = useState<string | null>(null);
+  const [search, setSearch] = useState("");
+  const [asked, setAsked] = useState({ query: "", offset: 0 });
+  const [product, setProduct] = useState<CatalogProduct | null>(null);
+  const [prices, setPrices] = useState<Price[] | null>(null);
+  const [today, setToday] = useState("");
+  const [draft, setDraft] = useState<PriceDraft | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [done, setDone] = useState<string | null>(null);
+  const [problems, setProblems] = useState<PriceProblem[]>([]);
+
+  // Each state change is in a callback of the read, so no effect sets state at once.
+  const readProducts = useCallback(() => {
+    pr.listCatalog(asked.query, asked.offset)
+      .then((got) => {
+        setReadError(null);
+        setPage(got);
+        setProduct((now) => now ?? got.products[0] ?? null);
+      })
+      .catch((exc) => setReadError(failureWords(exc, TRY_AGAIN)));
+  }, [asked]);
+
+  const readPrices = useCallback((id: string) => {
+    pr.listPrices(id)
+      .then((got) => {
+        setPrices(got.prices);
+        setToday(got.today);
+      })
+      .catch((exc) => setError(failureWords(exc, TRY_AGAIN)));
+  }, []);
+
+  useEffect(readProducts, [readProducts]);
+  const picked = product?.id ?? null;
+  useEffect(() => {
+    if (picked) readPrices(picked);
+  }, [picked, readPrices]);
+
+  const products = page?.products ?? null;
+  const shown = products?.length ?? 0;
+  const count = page ? pr.catalogCountText(page, shown) : "";
+  const hasNext = page ? pr.catalogHasNext(page, shown) : false;
+  const go = (query: string, offset: number) => {
+    setPage(null);
+    setAsked({ query: query.trim(), offset: Math.max(0, offset) });
+  };
+
+  const save = async () => {
+    if (!draft || !product) return;
+    setBusy(true);
+    setError(null);
+    try {
+      if (draft.id && draft.updated_at) {
+        await pr.changePrice(draft.id, {
+          updated_at: draft.updated_at,
+          amount: draft.amount.trim(),
+          currency: draft.currency,
+          valid_from: draft.valid_from,
+          valid_to: draft.valid_to || null,
+        });
+      } else {
+        await pr.addPrice({
+          product_id: product.id,
+          amount: draft.amount.trim(),
+          currency: draft.currency,
+          valid_from: draft.valid_from,
+          valid_to: draft.valid_to || null,
+        });
+      }
+      setDraft(null);
+    } catch (exc) {
+      setError(failureWords(exc, TRY_AGAIN));
+    } finally {
+      setBusy(false);
+      readPrices(product.id);
+    }
+  };
+
+  const upload = async (file: File) => {
+    setBusy(true);
+    setDone(null);
+    setProblems([]);
+    setError(null);
+    try {
+      const got = await pr.importPrices(file);
+      setDone(pr.addedText(got.added));
+    } catch (exc) {
+      setDone(failureWords(exc, TRY_AGAIN));
+      if (exc instanceof CrmError) setProblems(pr.problemsOf(exc.detail));
+    } finally {
+      setBusy(false);
+      if (picked) readPrices(picked);
+    }
+  };
+
+  return (
+    <div className="flex-1 space-y-6 overflow-y-auto p-4 sm:p-6">
+      <Card title="Products" note="Pick a product to read and change its prices.">
+        <form
+          role="search"
+          className="flex flex-wrap items-center gap-2 px-4 pt-3"
+          onSubmit={(e) => {
+            e.preventDefault();
+            go(search, 0);
+          }}
+        >
+          <Input
+            inputSize="sm"
+            className="w-full sm:w-64"
+            value={search}
+            maxLength={64}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search by SKU"
+            aria-label="Search products by SKU"
+          />
+          <Button size="sm" variant="secondary" type="submit">
+            Search
+          </Button>
+          {asked.query && (
+            <Button
+              size="sm"
+              variant="ghost"
+              type="button"
+              onClick={() => {
+                setSearch("");
+                go("", 0);
+              }}
+            >
+              Clear
+            </Button>
+          )}
+        </form>
+        {readError ? (
+          <div className={STATE_ROW} role="alert">
+            <span className="text-destructive">{readError}</span>
+            <Button size="sm" variant="secondary" onClick={readProducts}>
+              Retry
+            </Button>
+          </div>
+        ) : products === null ? (
+          <p className={STATE_ROW} role="status">
+            Loading…
+          </p>
+        ) : products.length === 0 ? (
+          <p className="px-4 py-3 text-xs text-muted-foreground">
+            {asked.query ? "No product has that text in its SKU." : "No products yet."}
+          </p>
+        ) : (
+          <>
+            <ul className="flex flex-wrap gap-2 px-4 py-3" aria-label="Products">
+              {products.map((p) => (
+                <li key={p.id} className="min-w-0 max-w-full">
+                  <Button
+                    size="sm"
+                    className="max-w-full"
+                    variant={p.id === picked ? "primary" : "secondary"}
+                    aria-pressed={p.id === picked}
+                    title={`${p.sku} · ${p.name}`}
+                    onClick={() => {
+                      setDraft(null);
+                      setError(null);
+                      if (p.id !== picked) setPrices(null);
+                      setProduct(p);
+                    }}
+                  >
+                    <span className="truncate">
+                      {p.sku} · {p.name}
+                    </span>
+                  </Button>
+                </li>
+              ))}
+            </ul>
+            <div className="flex flex-wrap items-center gap-2 px-4 pb-3 text-xs text-muted-foreground">
+              <span aria-live="polite">{count}</span>
+              {(asked.offset > 0 || hasNext) && (
+                <span className="ml-auto flex gap-2">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={asked.offset === 0}
+                    onClick={() => go(asked.query, asked.offset - pr.CATALOG_PAGE)}
+                  >
+                    Previous
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={!hasNext}
+                    onClick={() => go(asked.query, asked.offset + pr.CATALOG_PAGE)}
+                  >
+                    Next
+                  </Button>
+                </span>
+              )}
+            </div>
+          </>
+        )}
+      </Card>
+      {product && (
+        <PricesView
+          product={product}
+          prices={prices}
+          today={today}
+          draft={draft}
+          busy={busy}
+          error={error}
+          onEdit={(d) => {
+            setError(null);
+            setDraft(d);
+          }}
+          onDraft={setDraft}
+          onSave={() => void save()}
+          onCancel={() => setDraft(null)}
+        />
+      )}
+      <ImportPart busy={busy} onFile={(f) => void upload(f)} done={done} problems={problems} />
+    </div>
+  );
+}

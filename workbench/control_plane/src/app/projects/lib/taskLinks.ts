@@ -37,6 +37,9 @@ export function refIcon(ref: Pick<Drawn, "kind" | "provider" | "state">): string
       if (ref.provider === "figma") return "PenTool";
       if (ref.provider === "notion") return "BookOpen";
       return "FileText";
+    // CRX 8a: a lead, a deal, a contact or a company of the CRM.
+    case "crm_record":
+      return "Handshake";
     default:
       return "Link";
   }

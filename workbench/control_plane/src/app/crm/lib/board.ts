@@ -6,12 +6,21 @@
 //
 // Spec: project-docs/specs/crm_app.md §5 surface 1.
 
-import { statusAccent, type StatusAccent } from "@/lib/statusAccent";
+import { resolveHue, statusAccent, type StatusAccent } from "@/lib/statusAccent";
 
 import type { CrmMode } from "./connect";
 import { isRetired, visibleLanes } from "./emptyStages";
 import { stageAgeDays } from "./format";
-import type { Deal, Lead, MoneyTotals, Pipeline, PipelineLane, Status, StatusType } from "./types";
+import type {
+  Deal,
+  DealPipeline,
+  Lead,
+  MoneyTotals,
+  Pipeline,
+  PipelineLane,
+  Status,
+  StatusType,
+} from "./types";
 
 /** A lane as the board renders it: the wire lane. Its colour is `stageAccent`. */
 export type BoardLane = PipelineLane;
@@ -41,10 +50,34 @@ export function stageAccent(
   mode: CrmMode,
 ): StatusAccent {
   return statusAccent({
-    color: mode === "mirror" ? (status.ui_color ?? null) : status.color,
+    // Mirror: `ui_color` is only ever an admin's pick (null means "by type").
+    color: mode === "mirror" ? (status.ui_color ?? null) : chosenColor(status.color, status.name),
     stageType: status.type,
     name: status.name,
   });
+}
+
+/**
+ * The stored colour of a stage, when a person chose it (CRM clean-up 3b).
+ *
+ * A Native stage always stores a colour. The column holds `gray` until
+ * somebody picks one, and the switch from Zoho writes the hue that the words
+ * of the name gave. Neither is a choice. So a stored colour that equals the
+ * hue that the words of the name give is automatic, and the KIND of the stage
+ * decides. So does the default `gray`. A stored colour that differs is a
+ * person's choice and wins. No row
+ * is written. Every surface calls `stageAccent`, so each one gives the same
+ * answer: the board, the list, the pill, the reports, the Home bar and the
+ * stage editor.
+ */
+export function chosenColor(stored: string | null | undefined, name: string): string | null {
+  const color = stored?.trim();
+  if (!color) return null;
+  const hue = resolveHue({ color });
+  // `gray` is the column default, so it is never a pick. A Native pick that
+  // equals the hue of the words cannot be told from a seed without a write,
+  // so it reads as automatic (build notes, crm_complete.md 3b).
+  return hue === "gray" || hue === resolveHue({ name }) ? null : color;
 }
 
 /**
@@ -91,6 +124,9 @@ function compareAdminOrder(a: Status, b: Status): number {
   return (a.source_position ?? a.position) - (b.source_position ?? b.position);
 }
 
+/** `Places` of `lib/pipelines.ts`, to read. */
+type ReadonlyPlaces = ReadonlyMap<string, number> & { readonly own?: boolean };
+
 /**
  * THE order of the board columns (D137, owner decision 2026-10-27). This is
  * the one place that decides it. The Deals board and the stage list in CRM
@@ -110,7 +146,9 @@ function compareAdminOrder(a: Status, b: Status): number {
  * - **Mirror mode, no saved order.** The place in the pipeline on screen
  *   first. The stages that the pipeline does not list follow, by the source
  *   position, which is the order of the Zoho picklist.
- * - **Native mode, and a mode not yet known.** The admin's order, `position`.
+ * - **Native mode, and a mode not yet known.** The own order of the pipeline on
+ *   screen, when `places` says it has one (`own`, CRM-M3c). Then the admin's
+ *   order, `position`.
  * - Last, the name.
  *
  * `places` maps a status id to its place in the pipeline on screen: the
@@ -121,9 +159,10 @@ function compareAdminOrder(a: Status, b: Status): number {
 export function orderLanes<T extends Pick<PipelineLane, "status" | "pipeline_position">>(
   lanes: readonly T[],
   mode: CrmMode,
-  places?: ReadonlyMap<string, number>
+  places?: ReadonlyPlaces
 ): T[] {
   const mirror = mode === "mirror";
+  const ownPlaces = places?.own ? places : null;
   const adminOrder = mirror && lanes.some((lane) => lane.status.admin_order);
   const placeOf = (lane: T) =>
     typeof lane.pipeline_position === "number"
@@ -143,6 +182,12 @@ export function orderLanes<T extends Pick<PipelineLane, "status" | "pipeline_pos
         (b.status.source_position ?? b.status.position);
       if (source !== 0) return source;
     } else {
+      // CRM-M3c: each Native pipeline keeps its own order. The places come from
+      // `GET /crm/pipelines`, where the default pipeline has the lane order.
+      if (ownPlaces) {
+        const place = comparePlaces(ownPlaces.get(a.status.id), ownPlaces.get(b.status.id));
+        if (place !== 0) return place;
+      }
       const own = a.status.position - b.status.position;
       if (own !== 0) return own;
     }
@@ -163,7 +208,7 @@ export function orderStageList(
   entity: "deals" | "leads" | string,
   statuses: readonly Status[],
   mode: CrmMode,
-  places?: ReadonlyMap<string, number>
+  places?: ReadonlyPlaces
 ): Status[] {
   if (entity !== "deals") {
     return [...statuses].sort(
@@ -229,6 +274,23 @@ export function toLeadLanes(
       };
     });
   return visibleLanes(lanes, true);
+}
+
+/**
+ * The lanes of the Leads board in one lead pipeline (CRM-M4b): its statuses in
+ * its own order, then each other status that still holds a lead of it, so no
+ * lead disappears. No pipeline: every lane, as it was.
+ */
+export function leadLanesOf(
+  lanes: readonly LeadLane[],
+  pipeline: Pick<DealPipeline, "stages"> | null | undefined,
+): LeadLane[] {
+  if (!pipeline) return [...lanes];
+  const place = new Map(pipeline.stages.map((stage) => [stage.id, stage.position]));
+  const at = (lane: LeadLane) => place.get(lane.status.id) ?? Number.MAX_SAFE_INTEGER;
+  return lanes
+    .filter((lane) => place.has(lane.status.id) || lane.count > 0)
+    .sort((a, b) => at(a) - at(b));
 }
 
 /**
@@ -596,6 +658,31 @@ export const REQUIREABLE_FIELD_LABELS: Record<RequireableField, string> = {
   amount: "Amount",
   expected_close_date: "Expected close date",
   company_id: "Company",
+  owner_email: "Owner",
+};
+
+/**
+ * The lead columns a lead status may demand (CRX 9d, task 6150). Mirrors
+ * `routes/crm/core.py::LEAD_STAGE_REQUIREABLE_FIELDS`, and the same fence
+ * (`tests/unit/test_crm_stage_discipline_parity.py`) holds both lists. Only
+ * an org on `CRM_STAGE_RULES_ORGS` stores one.
+ */
+export const LEAD_REQUIREABLE_FIELDS = [
+  "email",
+  "phone",
+  "organization_name",
+  "lead_source",
+  "owner_email",
+] as const;
+
+export type LeadRequireableField = (typeof LEAD_REQUIREABLE_FIELDS)[number];
+
+/** What each lead field is called where a human reads it. */
+export const LEAD_REQUIREABLE_FIELD_LABELS: Record<LeadRequireableField, string> = {
+  email: "Email",
+  phone: "Phone",
+  organization_name: "Company",
+  lead_source: "Lead source",
   owner_email: "Owner",
 };
 

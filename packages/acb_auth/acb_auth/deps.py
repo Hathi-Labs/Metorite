@@ -108,6 +108,7 @@ from acb_auth.access import (
     IdentityUnavailable,
     identity_cutover_enabled,
     identity_read_failed,
+    note_identity,
     resolve_access,
     resolve_identity,
     role_read_failed,
@@ -354,6 +355,8 @@ async def _resolve_and_bind(user: UserContext) -> UserContext:
         )
         if enriched.organization_id:
             bind_tenant(enriched.organization_id)
+    # Task 6025: the one fact behind "you are not a member of any organization".
+    note_identity(user.email, organization_id)
 
     # Keep the legacy coarse role consistent with the org model, so a member
     # promoted to `admin` in the members UI immediately passes the
@@ -890,12 +893,25 @@ async def _claim_call(
     with that scope in place of ``projects:write``. A connection whose row
     holds a box scope reaches no other pair: the coded 403
     ``box_runner_only``. The credential and the scopes come from the
-    connection row, never from the request."""
+    connection row, never from the request.
+
+    FORGE-W12a: a pair of ``agent_oauth.BOX_READ_ROUTES`` takes the same
+    lock, and then no nonce and no cap. Any other connection gets the coded
+    403 ``box_only``."""
     if approval is not None and (door is None or door.asks == "never"
                                  or approval[1] is None):
         _audit_door(connection, door, via, "approval", approval[0])
         return "approval"
     template = pair[1]
+    # FORGE-W12a: a box READ pair (`agent_oauth.BOX_READ_ROUTES`). The same
+    # credential and scope lock as a box write, and then no nonce and no cap.
+    box_read = (agent_oauth.BOX_READ_ROUTES.get((pair[0], template))
+                if template is not None else None)
+    if box_read is not None:
+        if (connection.credential != agent_oauth.BOX_CREDENTIAL
+                or box_read not in connection.scopes):
+            raise _box_only(agent_oauth.BOX_ONLY_CODE)
+        return "method" if nonce is not None or batch is not None else None
     box_scope = (agent_oauth.BOX_WRITE_ROUTES.get((pair[0], template))
                  if template is not None else None)
     if box_scope is not None:

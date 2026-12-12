@@ -24,6 +24,8 @@ GATED: dict[str, Callable[[object], bool]] = {
     "fleet": agent_oauth.fleet_playbook_allowed,
     # FLEET-18 (task 5102): the recipes of each topology for each harness.
     "fleet/recipes": agent_oauth.fleet_playbook_allowed,
+    # FORGE-2 (task 5953): the Foreman, and the text of it in set_up_agent_team.
+    "foreman": agent_oauth.forge_playbook_allowed,
 }
 
 

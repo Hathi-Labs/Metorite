@@ -87,10 +87,9 @@ import { useAssistantProfileEnabled } from "@/lib/useAssistantProfileEnabled";
 import { useAgentGuidanceEnabled } from "@/lib/useAgentGuidanceEnabled";
 import { rowMeta, rowName } from "@/lib/shell/navNeeds";
 import { useNavNeeds } from "@/lib/shell/useNavNeeds";
-import { canUseFeature, hasCapability, shouldPollWorkspace } from "@/lib/access";
+import { canUseFeature, hasCapability, isOrgless, shouldPollWorkspace } from "@/lib/access";
 import { useSaveZone } from "@/lib/shell/saveZone";
 import { useShellPending, useShellPrefs } from "@/lib/shell/shellPrefs";
-import OrgBrandLockup from "@/components/OrgBrandLockup";
 import { SidebarFoldProvider } from "@/components/SidebarFold";
 // The task manager's Focus Mode session (room + minimizable timer dock). Lives
 // in the SHELL so the running timer stays visible across every app in the
@@ -235,11 +234,13 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   useChatFirstLanding(isMobile);
 
   // The shell nav flag, read once as the Sidebar reads it: the dev override
-  // must not flip mid-session, and the two must agree on the frame.
+  // must not flip mid-session, and the two must agree on the frame. An Aroh
+  // build reads the same flag and takes the same frame (AROH-11b, task 6220).
   const [navOn] = useState(() => shellNavOn());
   // NS-6: the one bell, behind its own flag. Read once, as above.
   const [dockOn] = useState(() => shellDockOn());
-  // D99: the chat bar and the one assistant, behind their own flag.
+  // D99: the chat bar and the one assistant, behind their own flag. An Aroh
+  // build carries the same assistant (AROH-10j, task 6216, `aroh_look.md` §8.1).
   const [chatOn] = useState(() => shellChatOn());
 
   // Task 4807: the one host of the page, and the ref that puts it in a frame's `<main>`.
@@ -300,6 +301,20 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
           Loading your workspace…
         </p>
       </div>
+    );
+  }
+
+  // ── No organization: one page, and no app around it (task 6025) ──────────
+  // `AccessGate` draws that page, and it keeps the org-aware link. Before, only
+  // the page went. The command bar, the assistant, the phone's Ask tab and the
+  // polls stayed, so such a person could chat, and each run was refused: 269
+  // runs in 15 minutes (production, 2026-12-10).
+  // Fence: `src/components/onboarding/noMembership.test.tsx`.
+  if (isOrgless(access)) {
+    return (
+      <main className="h-dvh overflow-auto bg-background">
+        <AccessGate>{children}</AccessGate>
+      </main>
     );
   }
 
@@ -527,7 +542,10 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
                 Glass keeps the reason: the sheet takes the menu material, the
                 near-opaque one (95%) that is made to read over anything, so
                 no word of the page shows through it (D143, GL-3). */}
-            <aside className="absolute inset-x-0 bottom-0 flex max-h-[85%] flex-col rounded-t-2xl border-t border-border bg-card shadow-2xl chat-fade-in glass:border-t-0 glass:glass-menu-flat">
+            <aside
+              data-drawer="sheet"
+              className="absolute inset-x-0 bottom-0 flex max-h-[85%] flex-col rounded-t-2xl border-t border-border bg-card shadow-2xl chat-fade-in glass:border-t-0 glass:glass-menu-flat"
+            >
               {/* Drag handle */}
               <div className="flex justify-center pt-2 pb-1">
                 <div className="w-10 h-1 rounded-full bg-muted-foreground/30" />
@@ -580,8 +598,10 @@ function MobileBottomNavInner({
     accessLoading ? null : access.features,
     access.is_admin,
   );
-  // The shell nav (NS-2): the drawer takes the sidebar's shape (§9).
+  // The shell nav (NS-2): the drawer takes the sidebar's shape (§9). An Aroh
+  // build draws this same drawer (AROH-11b, task 6220).
   const [shellNav] = useState(() => shellNavOn());
+  const navOn = shellNav;
   // WS-63 PZ-25: the "Assistant settings" account row, only with the profile on for this org.
   const assistant = useAssistantProfileEnabled();
   const agents = useAgentGuidanceEnabled();
@@ -594,7 +614,8 @@ function MobileBottomNavInner({
   const [home] = useState(() => homePane());
   // NS-6: the one bell sits beside the activity control here, as on the bar.
   const [dockOn] = useState(() => shellDockOn());
-  // D99: the chat bar replaces each app's own assistant tab.
+  // D99: the chat bar replaces each app's own assistant tab. An Aroh build
+  // carries it too (AROH-10j, task 6216).
   const [chatOn] = useState(() => shellChatOn());
   const [launcherOpen, setLauncherOpen] = useState(false);
   const [launcherHint, setLauncherHint] = useState<string | undefined>(undefined);
@@ -614,11 +635,11 @@ function MobileBottomNavInner({
   const drawerSections = useInstallNav(
     shellNav ? shellSidebar(navSections, shell.loading ? undefined : shell.layout) : navSections,
     access.features,
-    shellNav ? { held: navSections, layout: shell.loading ? undefined : shell.layout } : undefined,
+    navOn ? { held: navSections, layout: shell.loading ? undefined : shell.layout } : undefined,
   );
   // The skeleton holds the place while the first layout read is out, as on
   // the desktop sidebar (`useShellPending`).
-  const shellPending = useShellPending(shellNav && shell.loading);
+  const shellPending = useShellPending(navOn && shell.loading);
   const navWaiting = accessLoading || shellPending;
   // The run badge (WS-51 S1), from the one shared poller. Each drawer link
   // shows its app's count. The bottom bar shows the total on every page: on
