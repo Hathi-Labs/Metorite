@@ -1119,6 +1119,19 @@ so the flip is `enforcement-flip`.
 The sync deletes a mirror row that two complete weekly reads missed, with the
 guards of the core walk. It deletes mirror rows only, never a Zoho record.
 
+`CRM_PLACES_ORGS` gives each lead, contact and company of the CRM a place
+(`crm_complete.md` §18, slice 11a, task 6240). For each listed org, the record
+form and the record page show a Place group. A PIN code fills the district, the
+state, the country and the point. A city fills the point, and a GSTIN fills the
+state. The lists take a place filter, and `GET /crm/mode` says `places`. `*`
+lists every org, and the default is empty. Empty keeps each answer as before:
+`/crm/places/lookup` answers 404, and a place field or filter is left out. A
+flip back deletes no place.
+
+Its one reader is `gateway.routes.crm.flags.places_allowed`. Each request asks
+it, so a reload applies a change. A name in the list spends nothing, so the flip
+is `enforcement-flip`.
+
 `CRM_PRICES_ORGS` lets the members read and change the prices of the catalog
 products (`crm_complete.md` §16, slice 10f-1). For each listed org that is also on
 `CRM_PRODUCTS_ORGS`, the `/crm/prices` routes answer, and `GET /crm/mode` says
