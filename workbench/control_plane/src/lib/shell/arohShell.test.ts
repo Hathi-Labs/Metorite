@@ -13,8 +13,8 @@
  *    `NEXT_PUBLIC_SHELL_BAR` and `NEXT_PUBLIC_SHELL_DOCK`
  *    (`navigation_shell.md` §13.1, task 6052).
  * 4. **The shell stays one seam.** The Aroh header adds no key handler and no
- *    palette. The member row is `AccountFoot`, and the Settings row opens the
- *    Settings area of `settingsArea.ts` (AROH-10g).
+ *    palette. The member row is `AccountFoot`, and the Settings row opens
+ *    `/settings`, which redirects as in Metorite (AROH-11c).
  *
  * The model of the sidebar's groups and of the member menu is fenced in
  * `shellNav.test.ts`.
@@ -31,10 +31,7 @@ import { headBox } from "@/components/AccountSwitcher";
 import { AROH_ICON_STROKE, AROH_NAV_LABEL, NavLink, NavSectionBlock, arohIconTone, arohLabelWeight, arohRowTone } from "@/components/Sidebar";
 import { MAIN_CONTENT_ID, SkipToContent } from "@/lib/shell/skipLink";
 import { arohLook, brandFor } from "@/lib/brand";
-import { PANES, visibleSections, type NavPane, type NavSection } from "@/lib/nav";
-import { settingsAreaGroups } from "@/lib/shell/settingsArea";
-import { AGENTS_LINK, ASSISTANT_LINK, arohAccountMenu } from "@/lib/shell/shellNav";
-import { settingsAreaLinks } from "@/lib/shell/useSettingsArea";
+import type { NavPane, NavSection } from "@/lib/nav";
 
 import { ArohBarRow, arohShortcut } from "./ShellBar";
 import { BellButton } from "./ShellBell";
@@ -86,12 +83,11 @@ describe("one switch: the look", () => {
       expect(src).toContain('import { arohLook } from "@/lib/brand";');
       expect(src).not.toMatch(/\bbrand\(\)|key === "aroh"|NEXT_PUBLIC_BRAND|BRAND_ATTRIBUTE/);
     }
-    // The account file takes the placement from its caller. Its one read of
-    // the brand is the indent under the lockup of the phone drawer (AROH-10c),
-    // and that read goes through the same helper.
-    expect(SWITCHER).not.toMatch(/\bbrand\(\)|key === "aroh"|NEXT_PUBLIC_BRAND/);
-    expect(SWITCHER.match(/arohLook\(\)/g) ?? []).toHaveLength(1);
-    expect(SWITCHER).toMatch(/branding\?\.logo \|\| arohLook\(\) \? "" : "pl-\[38px\]"/);
+    // The account file takes the placement from its caller, and it reads no
+    // brand at all. AROH-11c (task 6221) gave the phone drawer the Metorite
+    // indent under the mark: only a customer's logo drops it.
+    expect(SWITCHER).not.toMatch(/\bbrand\(\)|key === "aroh"|NEXT_PUBLIC_BRAND|arohLook/);
+    expect(SWITCHER).toMatch(/\$\{branding\?\.logo \? "" : "pl-\[38px\]"\}/);
   });
 
   it("turns on no flag: the shell flags read no brand", () => {
@@ -485,28 +481,12 @@ describe("the member row (§8.1)", () => {
 });
 
 describe("Settings in the foot (§8.1, §8.4)", () => {
-  it("opens the Settings area of AROH-10g, and is the open row on each of its pages", () => {
+  it("opens /settings, and is the open row on each Settings page", () => {
     const foot = SIDEBAR.slice(SIDEBAR.indexOf("export function ArohSettingsFoot"), SIDEBAR.indexOf("function AddAppsRow"));
     expect(foot).toMatch(/href=\{SETTINGS_AREA_HREF\}/);
     expect(foot).toMatch(/aria-current=\{active \? "page" : undefined\}/);
     expect(SIDEBAR).toMatch(/active=\{inSettingsArea\(pathname\)\}/);
     expect(SIDEBAR).toContain('import { SETTINGS_AREA_HREF, SETTINGS_AREA_LABEL, inSettingsArea } from "@/lib/shell/settingsArea";');
-  });
-
-  // Review of AROH-10d. The Aroh member menu holds My Profile, the mode and
-  // Sign Out only. "Agents" is under an admin-only page, so a member who is
-  // not an admin needs its door in the area (AROH-10g, the More group).
-  it("gives a member who is not an admin a door to each page that left the member menu", () => {
-    const held = PANES.map((p) => p.feature).filter((f): f is string => !!f);
-    const member = visibleSections(held, false);
-    const menu = arohAccountMenu(member, { switcher: false, others: 0 });
-    const inMenu = menu.flatMap((g) => g.items.map((i) => (i.kind === "link" ? i.href : null)));
-    const area = settingsAreaGroups(member, settingsAreaLinks({ assistant: true, agents: true }));
-    const inArea = area.flatMap((g) => g.rows.map((r) => r.href));
-    for (const link of [ASSISTANT_LINK, AGENTS_LINK]) {
-      expect(inMenu).not.toContain(link.href);
-      expect(inArea).toContain(link.href);
-    }
   });
 
   it("makes the lockup larger only in the open Aroh sidebar", () => {
