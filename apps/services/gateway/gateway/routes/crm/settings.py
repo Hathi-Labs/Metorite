@@ -122,6 +122,7 @@ from gateway.routes.crm.core import (
     count_records,
     count_salesforce_records,
     from_jsonb,
+    mirror_moves_since,
     reset_crm_from_admin,
     router,
 )
@@ -146,6 +147,7 @@ from gateway.routes.crm.flags import (
     funnel_allowed,
     import_allowed,
     journey_strip_allowed,
+    lead_points_allowed,
     merge_allowed,
     modules_allowed,
     pipelines_allowed,
@@ -496,7 +498,10 @@ class CrmModeModel(BaseModel):
     )
     #: CRX 4c (task 6059): ``true`` when ``CRM_FUNNEL_ORGS`` gives this Native CRM
     #: the funnel of drop-offs. Each other CRM leaves it OUT. Each funnel route
-    #: checks the flag again (404).
+    #: checks the flag again (404). CRX 7b: a Mirror CRM that may read its moves
+    #: (``core.mirror_moves_since``) gets ``funnel``, ``flow`` and ``journey`` as a
+    #: Native one does. ``cohorts`` stays Native: a Mirror record has no entry
+    #: date, so it is in no month, and the card would always be empty.
     funnel: bool | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
@@ -558,6 +563,11 @@ class CrmModeModel(BaseModel):
     #: Native CRM tag records. Each other CRM leaves it OUT. Each tag route checks
     #: the flag again.
     tags: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
+    #: CRX 10c (task 6190): ``true`` when ``CRM_LEAD_POINTS_ORGS`` lets this Native
+    #: CRM sort leads by "Best first". Each other CRM leaves it OUT.
+    lead_points: bool | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
     #: CRX 6d (task 6114): ``true`` when ``CRM_RECYCLE_BIN_ORGS`` gives this Native
@@ -639,6 +649,9 @@ async def get_crm_mode(
         switched = mode == "native" and (
             await db.execute(text(_CUTOVER_DONE_SQL), {"o": org})
         ).first() is not None
+        # CRX 7b: the reads of the stage moves. An org off the flag sends no SQL.
+        moves = mode == "native" or (
+            mode == "mirror" and await mirror_moves_since(db, org) is not None)
     return CrmModeModel(
         mode=mode, labels=labels, overlays=overlays or None, entities=entities,
         cutover_done=True if switched else None,
@@ -647,12 +660,12 @@ async def get_crm_mode(
         forms=True if mode == "native" and forms_allowed(org) else None,
         modules=True if mode == "native" and modules_allowed(org) else None,
         form_landing=True if mode == "native" and form_landing_allowed(org) else None,
-        funnel=True if mode == "native" and funnel_allowed(org) else None,
-        flow=True if mode == "native" and flow_allowed(org) else None,
+        funnel=True if moves and funnel_allowed(org) else None,
+        flow=True if moves and flow_allowed(org) else None,
         cohorts=True if mode == "native" and cohorts_allowed(org) else None,
         saved_funnels=True if mode == "native" and saved_funnels_allowed(org) else None,
         explore=True if mode == "native" and explore_allowed(org) else None,
-        journey=True if mode == "native" and journey_strip_allowed(org) else None,
+        journey=True if moves and journey_strip_allowed(org) else None,
         stage_time=True if mode == "native" and stage_time_allowed(org) else None,
         value_groups=True if mode and value_groups_allowed(org) else None,
         imports=True if mode == "native" and import_allowed(org) else None,
@@ -660,6 +673,7 @@ async def get_crm_mode(
         tags=True if mode == "native" and tags_allowed(org) else None,
         recycle=True if mode == "native" and recycle_bin_allowed(org) else None,
         merge=True if mode == "native" and merge_allowed(org) else None,
+        lead_points=True if mode == "native" and lead_points_allowed(org) else None,
         task_links=True if task_links_allowed(org) else None,
         form_studio=True if mode == "native" and form_studio_allowed(org) else None,
         form_retry=True if mode == "native" and form_retry_allowed(org) else None,

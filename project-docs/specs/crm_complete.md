@@ -890,7 +890,7 @@ One job for the history of a Native org (`routes/crm/zoho_history.py`). The Sale
 | Slice | Tier | Flag (new ones default OFF) | OWNER? |
 |---|---|---|---|
 | 7a. The mirror keeps the moves. **BUILT, dark** | HIGH, R8 | `CRM_MIRROR_JOURNEY_ORGS`, `CRM_MIRROR_HISTORY_ORGS` | The flip and the first real run |
-| 7b. Funnel and journey for a Mirror org | HIGH, R8 | `CRM_MIRROR_JOURNEY_ORGS` | No |
+| 7b. Funnel and journey for a Mirror org. **BUILT, dark** | HIGH, R8 | `CRM_MIRROR_JOURNEY_ORGS` | No |
 | 7c. Form leads go to their CRM | HIGH, migration, R8 | `CRM_MIRROR_LEADS_ORGS` | The consent and the first real write |
 | 7d. Salesforce on the CRM boards (MIR-3) | HIGH | owned by `crm_connectors.md` | The flip |
 | 7e. The sales team sees the Salesforce copy | HIGH | `SALESFORCE_MIRROR_ORGS` (exists) | **Yes.** The rule |
@@ -914,12 +914,23 @@ It needed no migration: `origin` has no CHECK, and the basis comes from it (`mir
 - **Owner question:** may the history job use the Zoho credits of the customer? Safe default: no. The moves of now need no extra call.
 
 ### 7b. Funnel and journey for a Mirror org. HIGH, R8
+
+**Status: BUILT, dark** (2026-12-12, task 6189, branch `crm-mirror-funnel`). It needed no migration and no new flag.
+
+The one gate is `core.refuse_unread_moves`. `GET /crm/mode` gives `funnel`, `flow` and `journey` by the same rule, and the chat tool reads that.
+The funnel answer of a Mirror org holds `moves_from`: the first move of the sync, never of the Zoho history. The Funnel screen shows it in one line. A Native answer has no such key.
+
+A Mirror record has no entry row, so it has no entry date (rule 1 of 4c). So the screen of a Mirror org opens at "All time", and the conversion strip of the board stays Native.
+The cohorts (5d) stay Native until a Mirror record has an entry date. Their route gives a Mirror org the 409 of before, because each record is in no month.
+
+Not in this slice: the record timeline and the old funnel (`GET /crm/reports/funnel`) still leave the rows of the mirror out (`core.SHOWN_MOVES_SQL`).
+
 - **Why:** The funnel, the journey strip, the flow and the cohorts refuse a Mirror org.
 - **A member can then:** see where their Zoho deals drop off, with a line that says from which day the moves count.
 - **What exists:** one call of `refuse_in_mirror_mode` in each read (`funnel.py:1089`, `journey.py:457`). The rules of 4c.
 - **Change:** one helper in `core.py` decides: Native reads, a Mirror org with the flag and 10 moves reads, and each other org gets the 409 of today. A Mirror org has no lead pipeline, so the chain starts at the Zoho lead statuses.
 - **Acceptance (R8):** a Native org gets byte-equal answers. The sum of the steps equals the records of the board. The chat tool `crm_funnel` gives the same numbers.
-- **Files:** `funnel.py`, `flow.py`, `cohorts.py`, `journey.py`, `FunnelScreen.tsx`. **Fence:** the R8 files of 4c to 5d, with a Mirror org. **After:** 7a.
+- **Files:** `funnel.py`, `flow.py`, `cohorts.py`, `journey.py`, `FunnelScreen.tsx`. **Fence:** the R8 files of 4c to 5d, and `test_crm_mirror_funnel_r8.py` (new). **After:** 7a.
 - **Owner question:** none.
 
 ### 7c. Form leads go to their CRM. HIGH, migration, R8 (Q5 A)
@@ -988,13 +999,14 @@ A workflow can call a web address (`http.request`, `routes/workflows/tools.py:25
 - **Files:** `activities.py`, `form_lead.py`, `routes/shell/feed.py`. **Fence:** `test_crm_followup_tasks_r8.py` (new), `test_feed_crm_kinds_r8.py`.
 - **Owner question:** where do the follow-ups live? Safe default: one team project that a CRM admin picks in CRM settings. With no pick, follow-ups stay as today. A private project would hide them from the team.
 
-### 8c. Meetings on the record. STANDARD, R8
+### 8c. Meetings on the record. Task 6175. STANDARD, R8. BUILT 2026-12-11, dark (branch `crm-meetings`, awaiting merge)
 - **Why:** A meeting with a customer does not show on the deal.
 - **A member can then:** see the past and the next meetings of a deal, and open one.
 - **What exists:** `calendar_entries.crm_deal_id` and `crm_contact_id` (migration 331), which `routes/tasks/entries.py:607` writes. No CRM code reads them.
 - **Change:** one timeline source in `activities.py`, through the Calendar read rule of the viewer. A guest whose address is a contact of the record counts too.
 - **Acceptance (R8):** a private entry of another member never shows, and no line counts it. The timeline stays one read for each page.
 - **Files:** `activities.py`, `Timeline.tsx`. **Fence:** `test_crm_meetings_r8.py` (new).
+- **Built:** `activities.py::_meeting_entries` calls `tasks/entries.py::read_record_entries`, which holds the Calendar rule (`_visible_ids`) once. Only a deal and a contact read it. A Mirror org reads none. An org off `CRM_MEETINGS_ORGS` gets the answer of before, byte for byte. A press on a line opens the Calendar at the day and hour of the meeting (`/calendar?date=&at=`).
 
 ### 8d. Workflow steps that write the CRM. HIGH, R8 (CRM-M14)
 - **Why:** A rule can hear a won deal, and it can change nothing in the CRM.
@@ -1092,7 +1104,7 @@ A product list with no price (`app_manifests/crm_objects.py:66`). `wa_contacts.c
 |---|---|---|---|
 | 10a. Stuck deals ask for action (CRM-M7) | STANDARD | `MY_DAY_PROVIDERS` (exists) | The flip |
 | 10b. Who gets the new lead | HIGH, migration, R8 | `CRM_ASSIGN_ORGS` | No |
-| 10c. Which lead first | STANDARD | `CRM_LEAD_SCORE_ORGS` | No |
+| 10c. Which lead first | STANDARD | `CRM_LEAD_POINTS_ORGS` | No |
 | 10d. The customer card (CRM-SIG-1, task 2435) | HIGH | owned by `crm_conversational.md` §14 | No |
 | 10e. WhatsApp on the record | HIGH, R8 | `CRM_RECORD_WHATSAPP_ORGS` | Whose chats, with a safe default |
 | 10f. Prices on products (CRX-3a) | HIGH, migration, R8 (money) | `CRM_PRICES_ORGS` | Where the prices are, with a safe default |
@@ -1114,7 +1126,8 @@ A product list with no price (`app_manifests/crm_objects.py:66`). `wa_contacts.c
 - **Acceptance (R8):** 9 leads at the same moment go 3, 3 and 3. A member who left gets none. With no rule, the owner is as today. The card and the chat say why.
 - **Files:** a new `routes/crm/assign.py`, `pipeline.py`, `form_routing.py`. **Fence:** `test_crm_assign_r8.py` (new). **Must not:** change the owner of a record that exists.
 
-### 10c. Which lead first. STANDARD
+### 10c. Which lead first. STANDARD. **Built, dark (task 6190, 2026-12-12)**
+- **Status:** built behind `CRM_LEAD_POINTS_ORGS`, default empty. `routes/crm/lead_points.py` holds the rule. The sort `best_first` is read in `records._list`, and the Leads list draws a "Best first" column. The admin points are one row of `org_settings` (key `crm_lead_points`), so no migration. The flag stays off until the owner approves the flip (D218).
 - **Why:** 500 open leads are in the order of their date.
 - **A member can then:** sort the Leads list by "Best first", and read the reason on each lead: "Asked for a quote, 2 days ago".
 - **Change:** points by code, from five facts that exist: the source, a form answer, an open mail thread, the age and the next step. The admin changes the points. No model gives a number, and no person gets a score (`crm_conversational.md` §14.2).

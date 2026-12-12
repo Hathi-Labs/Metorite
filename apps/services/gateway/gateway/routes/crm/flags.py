@@ -94,6 +94,13 @@ gateway reads them.
   :func:`journey_strip_allowed` is the one check. A name in the list spends
   nothing, so its flip is gate ``enforcement-flip``. Fence:
   ``tests/unit/test_crm_journey_strip_r8.py``.
+* ``CRM_MEETINGS_ORGS`` — the organization ids whose timeline of a deal and of a
+  contact holds the meetings of the Calendar (CRX rung 8c, task 6175,
+  ``crm_complete.md`` §14). The grammar is the one of ``CRM_ORGS``. An empty
+  list allows no organization, and the answer of a timeline is then the one of
+  before, byte for byte. :func:`meetings_allowed` is the one check. The read
+  spends nothing, so its flip is gate ``enforcement-flip``. Fence:
+  ``tests/unit/test_crm_meetings_r8.py``.
 * ``CRM_STAGE_TIME_ORGS`` — the organization ids that get the time in a stage
   from recorded stays (CRX rung 5b, task 6112, ``crm_complete.md`` §7a). The
   grammar is the one of ``CRM_ORGS``. An empty list allows no organization:
@@ -130,6 +137,14 @@ gateway reads them.
   and an import that runs pauses. :func:`import_allowed` is the one check. A
   name in the list spends nothing, so its flip is gate ``enforcement-flip``.
   Fence: ``tests/unit/test_crm_imports_r8.py``.
+* ``CRM_LEAD_POINTS_ORGS`` — the organization ids whose members sort the Leads list
+  by "Best first" and read the points of each lead (CRX rung 10c, task 6190,
+  ``crm_complete.md`` 10c). The grammar is the one of ``CRM_ORGS``. An empty list
+  allows no organization: ``best_first`` is a 422 like any unknown sort key, a lead
+  has no ``lead_points``, each ``/crm/lead-points`` path answers 404, and
+  ``GET /crm/mode`` leaves out ``lead_points``. :func:`lead_points_allowed` is the
+  one check. A name in the list spends nothing, so its flip is gate
+  ``enforcement-flip``. Fence: ``tests/unit/test_crm_lead_points.py``.
 * ``CRM_RECYCLE_BIN_ORGS`` — the organization ids with a Recycle bin of the CRM
   (CRX rung 6d, task 6114, ``crm_complete.md`` §12). The grammar is the one of
   ``CRM_ORGS``. An empty list allows no organization: a delete keeps nothing, each
@@ -157,6 +172,9 @@ gateway reads them.
   organization: the sync writes no move. :func:`mirror_journey_allowed` is the
   one check. A name in the list spends nothing, so its flip is gate
   ``enforcement-flip``. Fence: ``tests/unit/test_crm_mirror_journey_r8.py``.
+  CRX 7b (task 6189): a listed Mirror org with 10 moves reads its funnel, flow
+  and journey strip (``core.mirror_moves_since``). Fence:
+  ``tests/unit/test_crm_mirror_funnel_r8.py``.
 * ``CRM_MIRROR_HISTORY_ORGS`` — the Mirror organizations whose old Zoho history
   the owner lets us read (CRX 7a). ``*`` counts for nothing.
   :func:`mirror_history_allowed` is the one check. 🔴 A name in the list is
@@ -825,6 +843,25 @@ def journey_strip_allowed(organization_id: str | None) -> bool:
     return ALL_ORGS in orgs or org in orgs
 
 
+def crm_meetings_orgs() -> frozenset[str]:
+    """The organization ids whose timeline holds meetings (CRX 8c). Empty means none."""
+    return _parse_orgs(str(get_settings().crm_meetings_orgs or ""))
+
+
+def meetings_allowed(organization_id: str | None) -> bool:
+    """True when the timeline of this org holds the meetings of the Calendar (CRX 8c).
+
+    It needs the CRM switch with the CRM list (:func:`crm_org_allowed`) AND a
+    place on ``CRM_MEETINGS_ORGS``, or ``*`` there. It reads the settings on
+    each call, so a SIGHUP reload applies a flip (``docs/flag_reload.md``).
+    """
+    if not crm_org_allowed(organization_id):
+        return False
+    org = str(organization_id).strip().lower()
+    orgs = crm_meetings_orgs()
+    return ALL_ORGS in orgs or org in orgs
+
+
 def crm_stage_time_orgs() -> frozenset[str]:
     """The organization ids that get the time in a stage (CRX 5b). Empty means none."""
     return _parse_orgs(str(get_settings().crm_stage_time_orgs or ""))
@@ -890,6 +927,24 @@ def crm_value_groups_orgs() -> frozenset[str]:
 def crm_import_orgs() -> frozenset[str]:
     """The organization ids that may import a file (CRX 6a). Empty means none."""
     return _parse_orgs(str(get_settings().crm_import_orgs or ""))
+
+
+def crm_lead_points_orgs() -> frozenset[str]:
+    """The organization ids with the points of a lead (CRX 10c). Empty means none."""
+    return _parse_orgs(str(get_settings().crm_lead_points_orgs or ""))
+
+
+def lead_points_allowed(organization_id: str | None) -> bool:
+    """True when this org sorts leads by "Best first" (CRX 10c, task 6190).
+
+    It needs the CRM switch with the CRM list (:func:`crm_org_allowed`) AND a
+    place on ``CRM_LEAD_POINTS_ORGS``, or ``*`` there. It reads the settings and
+    nothing else, so a SIGHUP reload applies a flip (``docs/flag_reload.md``)."""
+    if not crm_org_allowed(organization_id):
+        return False
+    org = str(organization_id).strip().lower()
+    orgs = crm_lead_points_orgs()
+    return ALL_ORGS in orgs or org in orgs
 
 
 def crm_recycle_bin_orgs() -> frozenset[str]:
@@ -1564,6 +1619,15 @@ async def require_crm_tags(
     before the admin check (403) and before the handler reads the body. It reads
     ``user.organization_id`` and nothing else from the request."""
     if not tags_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail="Not Found")
+
+
+async def require_crm_lead_points(
+    user: Annotated[UserContext, Depends(get_current_user)],
+) -> None:
+    """404 unless the caller's organization has the points of a lead (CRX 10c).
+    It reads ``user.organization_id`` and nothing else from the request."""
+    if not lead_points_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail="Not Found")
 
 

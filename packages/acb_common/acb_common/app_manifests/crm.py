@@ -230,6 +230,12 @@ _TAGS = (
     "screen. The chat filters a list and a total by a tag, with the custom filter `~tag` of "
     "the field list, and it writes none. No door reaches this route."
 )
+#: CRX 10c (task 6190): the points of a lead, behind CRM_LEAD_POINTS_ORGS. The list of the
+#: chat reads the same sort through the Leads list, so these two routes are the screen's.
+_LEAD_POINTS = (
+    "CRX 10c: a CRM admin reads and sets the points of a lead on the screen. The act is of "
+    "one person, so the chat has no tool for it, and no door reaches this route."
+)
 #: CRX 6d (task 6114): the Recycle bin, behind CRM_RECYCLE_BIN_ORGS. The chat deletes a
 #: record on a card. A person puts one back, or removes it for good, on the screen.
 _RECYCLE = (
@@ -508,6 +514,9 @@ CRM = App(
         Route("POST", "/crm/imports/{import_id}/stop", "", "X", reason=_IMPORTS),
         Route("POST", "/crm/imports/{import_id}/undo", "", "X", reason=_IMPORTS),
         Route("GET", "/crm/imports/{import_id}/report.csv", "", "X", reason=_IMPORTS),
+        # ── lead_points.py (CRX 10c, dark behind CRM_LEAD_POINTS_ORGS) ──
+        Route("GET", "/crm/lead-points", "", "X", reason=_LEAD_POINTS),
+        Route("PUT", "/crm/lead-points", "", "X", reason=_LEAD_POINTS),
         # ── recycle.py (CRX 6d, dark behind CRM_RECYCLE_BIN_ORGS) ──
         Route("GET", "/crm/recycle", "", "X", reason=_RECYCLE),
         Route("POST", "/crm/recycle/{entry_id}/restore", "", "X", reason=_RECYCLE),

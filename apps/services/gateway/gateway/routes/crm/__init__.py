@@ -202,6 +202,10 @@ org outside ``CRM_BULK_EDIT_ORGS`` gets 404.
 ``tags.py`` is CRX rung 6e (task 6132) — ``/crm/tags``, the tags of the records
 (migration 740). An org outside ``CRM_TAGS_ORGS`` gets 404.
 
+``lead_points.py`` is CRX rung 10c (task 6190) — ``/crm/lead-points``, and the sort
+``best_first`` of the Leads list: points by code from five facts of a lead. An org
+outside ``CRM_LEAD_POINTS_ORGS`` gets 404, and ``best_first`` is a 422 as before.
+
 ``recycle.py`` is CRX rung 6d (task 6114) — ``/crm/recycle``, the Recycle bin: each
 deleted record for 30 days (migration 727, ``crm_deleted_records``). An org outside
 ``CRM_RECYCLE_BIN_ORGS`` gets 404, and its deletes keep nothing.
@@ -309,6 +313,7 @@ from gateway.routes.crm import home as _home  # noqa: F401
 from gateway.routes.crm import import_zoho as _import_zoho  # noqa: F401
 from gateway.routes.crm import imports as _imports  # noqa: F401
 from gateway.routes.crm import journey as _journey  # noqa: F401
+from gateway.routes.crm import lead_points as _lead_points  # noqa: F401
 from gateway.routes.crm import mapping_plans as _mapping_plans  # noqa: F401
 from gateway.routes.crm import merge as _merge  # noqa: F401
 from gateway.routes.crm import modules as _modules  # noqa: F401

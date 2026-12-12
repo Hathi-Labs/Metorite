@@ -1151,6 +1151,15 @@ async def get_timeline(entity: str, record_id: str, limit: int = 20,
                 f"{_email_line(entry.get('email_thread') or {})}"
             )
             continue
+        if entry.get("kind") == "meeting":
+            # CRX 8c: a meeting of the Calendar. The title is the member's own text.
+            meeting = entry.get("meeting") or {}
+            out.append(
+                f"• {when}{inherited} — meeting: "
+                f"{(meeting.get('title') or '(no title)')!s:.200}"
+                + (f" at {meeting['location']!s:.100}" if meeting.get("location") else "")
+            )
+            continue
         act = entry.get("activity") or {}
         body = (act.get("body") or "").strip().replace("\n", " ")
         subject = act.get("subject") or "(no subject)"
@@ -8553,7 +8562,8 @@ async def crm_create_module(
 #: The refusal of a company that is off ``CRM_FUNNEL_ORGS``. The route answers 404.
 _FUNNEL_OFF = "The funnel is not on for this organization. Nothing was read."
 
-#: The refusal of a Mirror CRM (``mirror_mode_funnel``).
+#: The refusal of a Mirror CRM (``mirror_mode_funnel``). CRX 7b: a Mirror CRM that may
+#: read its moves gets ``funnel`` in ``GET /crm/mode``, and then the numbers.
 _FUNNEL_MIRROR = (
     "Your CRM shows a copy of Zoho, so it keeps no history of moves for a funnel. "
     "Nothing was read."
@@ -8644,6 +8654,9 @@ def _funnel_text(got: dict[str, Any], source: str) -> str:
         lines.append(f"{got.get('entered')} records entered, and {got.get('won')} reached Won.")
         idle = int(got.get("idle_after_days") or 14)
         lines.extend(_funnel_step_line(s, idle) for s in steps)
+    if got.get("moves_from"):
+        lines.append(f"The moves of this CRM count from {got['moves_from']}. Before that day, "
+                     "the steps of a record are estimates.")
     if int(got.get("estimated") or 0):
         lines.append(f"{got['estimated']} records are estimates, because no move was recorded for them.")
     if int(got.get("estimates_left_out") or 0):
@@ -8794,10 +8807,8 @@ async def crm_funnel(
     as the answer gives it."""
     mode = await _get("/crm/mode")
     mode = mode if isinstance(mode, dict) else {}
-    if mode.get("mode") == "mirror":
-        return _FUNNEL_MIRROR
     if mode.get("funnel") is not True:
-        return _FUNNEL_OFF
+        return _FUNNEL_MIRROR if mode.get("mode") == "mirror" else _FUNNEL_OFF
     if str(by or "").strip():
         if mode.get("cohorts") is not True:
             return _COHORTS_OFF
