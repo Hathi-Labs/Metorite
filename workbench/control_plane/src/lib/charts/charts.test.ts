@@ -147,6 +147,29 @@ describe("the app kinds", () => {
     expect(() => chartOption({ ...valueflow, leaks: [{ at: 3, label: "x", parts: [] }] })).toThrow(/not grey/);
     expect(() => chartOption({ ...valueflow, labels: ["only one"] })).toThrow(/one label per part/);
   });
+  it("caps each head line to its room, so two heads never touch", () => {
+    // 656 px: a 1280 window with the sidebar open. The tip still holds each whole line.
+    const spec = { ...valueflow, stages: [...valueflow.stages, { label: "Cash in", lines: [], value: 0, grey: true }] };
+    const { option } = chartOption(spec, { width: 656 });
+    type Text = { type: string; x: number; y: number; style: { align: string; overflow?: string; width?: number; ellipsis?: string; text: string } };
+    // The head of a stage: its left-aligned words. The part names stand right-aligned at its left.
+    const heads = (i: number) => (option.series[0].renderItem({ dataIndex: i }).children as Text[])
+      .filter((e) => e.type === "text" && e.style.align === "left");
+    for (let i = 0; i < spec.stages.length; i++) {
+      for (const t of heads(i)) {
+        expect(t.style).toMatchObject({ overflow: "truncate", ellipsis: "…" });
+        // Each later head with a row at the same height starts after this row ends.
+        for (let n = i + 1; n < spec.stages.length; n++) {
+          const same = heads(n).find((u) => u.y === t.y);
+          if (same) expect(t.x + (t.style.width ?? Infinity)).toBeLessThan(same.x);
+        }
+      }
+    }
+    // The one line of the books runs on past "Cash in", a grey stage with no line of its own.
+    const books = heads(3).find((t) => t.style.text.startsWith("Comes when"))!;
+    expect(books.style.width).toBeGreaterThan(heads(3)[0].style.width!);
+    expect(books.x + books.style.width!).toBeGreaterThan(heads(4)[0].x);
+  });
   it("gives a stage with a fourth line a taller head, and refuses a fifth line", () => {
     const four = { ...valueflow, stages: valueflow.stages.map((s, i) => (i === 0 ? { ...s, lines: ["a", "b", "c", "median 3 days here"] } : s)) };
     expect(chartOption(four, { width: 1080 }).height).toBeGreaterThan(chartOption(valueflow, { width: 1080 }).height);

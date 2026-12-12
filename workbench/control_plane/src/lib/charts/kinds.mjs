@@ -672,10 +672,21 @@ const BUILD = {
       return `M${sx(x1)} ${sx(a1)} C${sx(m)} ${sx(a1)} ${sx(m)} ${sx(a2)} ${sx(x2)} ${sx(a2)} `
         + `L${sx(x2)} ${sx(b2)} C${sx(m)} ${sx(b2)} ${sx(m)} ${sx(b1)} ${sx(x1)} ${sx(b1)} Z`;
     };
-    const words = (xx, yy, rows, colour, align = "left", lh = 26) => rows.map(([t, size, weight, col], j) => ({
+    // `room` gives the width of each row, and caps the row to it with an ellipsis,
+    // so a long line never runs into the next one.
+    const words = (xx, yy, rows, colour, align = "left", lh = 26, room = null) => rows.map(([t, size, weight, col], j) => ({
       type: "text", x: sx(xx), y: sx(yy + j * lh), silent: true,
-      style: { text: plain(t), fill: col ?? colour, fontSize: c.u(size), fontWeight: weight, fontFamily: c.t.font, align, verticalAlign: "top" },
+      style: { text: plain(t), fill: col ?? colour, fontSize: c.u(size), fontWeight: weight, fontFamily: c.t.font, align, verticalAlign: "top",
+        ...(room ? { width: sx(room(j)), overflow: "truncate", ellipsis: "…" } : {}) },
     }));
+    // The room of row j of the head of stage i (row 0 is the name): up to the
+    // next stage that has a row j too, less a gap, or to the right edge. So a
+    // line runs on past a grey stage with no line of its own. The tip holds
+    // each whole line.
+    const room = (i) => (j) => {
+      const n = stages.findIndex((t, m) => m > i && t.lines.length >= j);
+      return (n > 0 ? x[n] : W) - x[i] - 14;
+    };
 
     /** @type {any[][]} */
     const marks = stages.map(() => []);
@@ -687,7 +698,7 @@ const BUILD = {
       if (s.grey) {
         g.push({ type: "rect", shape: { x: sx(x[i]), y: sx(y0), width: sx(NODE), height: sx(tall[i]), r: sx(3) },
           style: { fill: "none", stroke: faint, lineWidth: c.u(2), lineDash: [c.u(5), c.u(4)] } });
-        g.push(...words(x[i], y0 - HEAD + 6, [[s.label, 26, 600, c.t.muted], ...s.lines.map((l) => [l, 21, 400, c.t.muted])], c.t.muted, "left", 31));
+        g.push(...words(x[i], y0 - HEAD + 6, [[s.label, 26, 600, c.t.muted], ...s.lines.map((l) => [l, 21, 400, c.t.muted])], c.t.muted, "left", 31, room(i)));
         return;
       }
       const band = bands.find((b) => b.from === i);
@@ -701,7 +712,7 @@ const BUILD = {
       }
       g.push({ type: "rect", shape: { x: sx(x[i]), y: sx(y0), width: sx(NODE), height: sx(tall[i]), r: sx(3) },
         style: { fill: s.fade ? faint : ink } });
-      g.push(...words(x[i], y0 - HEAD + 6, [[s.label, 26, 650], ...s.lines.map((l, j) => [l, 22, j ? 400 : 600, j ? c.t.muted : c.t.fg])], s.fade ? c.t.muted : c.t.fg, "left", 31));
+      g.push(...words(x[i], y0 - HEAD + 6, [[s.label, 26, 650], ...s.lines.map((l, j) => [l, 22, j ? 400 : 600, j ? c.t.muted : c.t.fg])], s.fade ? c.t.muted : c.t.fg, "left", 31, room(i)));
     });
     // The leaks of each stage drop below the band that goes on, one under the
     // other. A leak of a count has no band, so it waits on one line under them all.

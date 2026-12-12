@@ -133,13 +133,16 @@ export function slotOf(key: string): number | undefined {
  * Enquiries it counts each enquiry of any entry day with no quote that is not
  * lost, the ones not answered too. So its words say "open with no quote", and
  * never "waiting".
+ *
+ * `head` gives the short words of the canvas, where a stage has the room of
+ * one step only: "now 131 open". The panel and the phone get the whole line.
  */
-export function stageLines(stage: MapStage, report: CompanyMapReport, system?: NumberSystem): string[] {
+export function stageLines(stage: MapStage, report: CompanyMapReport, system?: NumberSystem, head = false): string[] {
   const cur = report.currency;
   const year = `${money(stage.value, cur, system)} a year`;
   const days = stage.median_days !== null ? [`median ${stage.median_days} days here`] : [];
   if (stage.key === "enquiries") {
-    const now = `now ${stage.now_records.toLocaleString("en-IN")} open with no quote`;
+    const now = `now ${stage.now_records.toLocaleString("en-IN")} open${head ? "" : " with no quote"}`;
     return [year, plural(stage.records, "enquiry", "enquiries"), now, ...days];
   }
   if (stage.key === "quotes") {
@@ -178,7 +181,7 @@ export function mapSpec(report: CompanyMapReport, pick: MapPick | null, system?:
     type: "valueflow",
     labels: enquiries.parts.filter((p) => p.value > 0).map((p) => `${p.label} · ${money(p.value, report.currency, system)}`),
     stages: [
-      ...report.stages.map((s) => ({ label: s.label, lines: stageLines(s, report, system), value: s.value, fade: fade(s.key) })),
+      ...report.stages.map((s) => ({ label: s.label, lines: stageLines(s, report, system, true), value: s.value, fade: fade(s.key) })),
       ...report.later.map((l, i) => ({ label: l.label, lines: i === 0 ? [LATER_LINE] : [], value: 0, grey: true })),
     ],
     // A band or a leak with no money in the currency of the map draws no band:
@@ -314,7 +317,7 @@ export function fateLine(report: CompanyMapReport, stage: MapStage, system?: Num
   const leak = (key: string) => allLeaks(report).find((l) => l.key === key)?.records ?? 0;
   if (stage.key === "enquiries") {
     return `Of ${plural(stage.records, "enquiry", "enquiries")}: ${n(stage.went_on)} went on to a quote, `
-      + `${n(leak("not_answered"))} not answered, ${n(leak("lost_before_quote"))} lost before a quote, ${n(stage.waiting_records)} answered and still open.`;
+      + `${n(leak("not_answered"))} not answered, ${n(leak("lost_before_quote"))} lost before a quote, ${n(stage.waiting_records)} still open.`;
   }
   if (stage.key === "quotes") {
     const open = stage.waiting_value !== null ? ` (${money(stage.waiting_value, report.currency, system)})` : "";
@@ -331,24 +334,27 @@ export type RecordsState = { key: string; data: MapRecords | null; failed: boole
 /** What the list of a leak draws now. */
 export type RecordsView =
   | { kind: "first" }
-  | { kind: "failed" }
+  | { kind: "failed"; data: MapRecords | null }
   | { kind: "list"; data: MapRecords; busy: boolean };
 
 /**
  * The list of a leak while it reads (DESIGN_SYSTEM.md §9). The skeleton shows
  * only on the first read. On a page turn the old rows and the pager stay,
- * dimmed and busy, until the next page arrives, so the panel never jumps.
+ * dimmed and busy, until the next page arrives, so the panel never jumps. A
+ * failed read keeps the old rows too, under its alert.
  */
 export function recordsView(state: RecordsState, want: string): RecordsView {
-  if (state.key === want && state.failed) return { kind: "failed" };
+  if (state.key === want && state.failed) return { kind: "failed", data: state.data };
   if (state.data) return { kind: "list", data: state.data, busy: state.key !== want };
   return { kind: "first" };
 }
 
-/** The words of the pager: what it shows, or what it reads now. */
-export function pagerText(page: number, total: number, size: number, busy: boolean): string {
+/** The words of the pager: what it shows, what it reads now, or what did not load. */
+export function pagerText(page: number, total: number, size: number, state: "here" | "busy" | "failed"): string {
   const pages = Math.max(1, Math.ceil(total / size));
-  return busy ? `Reading page ${page} of ${pages}` : `Page ${page} of ${pages}`;
+  if (state === "busy") return `Reading page ${page} of ${pages}`;
+  if (state === "failed") return `Page ${page} of ${pages} did not load`;
+  return `Page ${page} of ${pages}`;
 }
 
 // ── The phone ──────────────────────────────────────────────────────────────

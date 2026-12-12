@@ -225,6 +225,14 @@ describe("the canvas", () => {
     expect(stageLines(report.stages[2], report)).toEqual([nb("₹7.9 Cr a year"), "88 orders"]);
     expect(stageLines(report.stages[1], report, "international")[0]).toBe("₹184M a year");
   });
+  it("the head of a stage on the canvas has the short words, and the panel the whole line", () => {
+    const report = copy();
+    const heads = (mapSpec(report, null).stages as { lines: string[] }[]).map((s) => s.lines);
+    expect(heads[0]).toEqual([nb("₹18.4 Cr a year"), "412 enquiries", "now 131 open", "median 3 days here"]);
+    expect(heads[1]).toEqual([nb("₹18.4 Cr a year"), "236 quotes", nb("now ₹3.3 Cr open"), "median 40 days here"]);
+    expect(stagePanel(report, "enquiries").sub).toContain("now 131 open with no quote");
+    expect(phoneStages(report)[0].lines).toContain("now 131 open with no quote");
+  });
 });
 
 describe("the stage panel", () => {
@@ -243,7 +251,9 @@ describe("the stage panel", () => {
   it("says what became of the records of the stage, and the figures add up", () => {
     const report = copy();
     expect(stagePanel(report, "enquiries").fate).toBe(
-      "Of 412 enquiries: 220 went on to a quote, 61 not answered, 77 lost before a quote, 54 answered and still open.");
+      "Of 412 enquiries: 220 went on to a quote, 61 not answered, 77 lost before a quote, 54 still open.");
+    // "Still open" claims no answer: a lead of the last 3 days that nobody answered is in it too.
+    expect(stagePanel(report, "enquiries").fate).not.toMatch(/answered and/);
     expect(fateLine(report, report.stages[1])).toBe(nb("Of 236 quotes: 88 won, 104 lost, 44 still open (₹3.1 Cr)."));
     expect(stagePanel(report, "won").fate).toBeNull();
   });
@@ -313,9 +323,12 @@ describe("the words", () => {
     expect(recordsView({ key: "lost|1", data: one, failed: false }, "lost|1")).toEqual({ kind: "list", data: one, busy: false });
     // Next: the read of page 2 runs, and page 1 stays on screen.
     expect(recordsView({ key: "lost|1", data: one, failed: false }, "lost|2")).toEqual({ kind: "list", data: one, busy: true });
-    expect(recordsView({ key: "lost|2", data: one, failed: true }, "lost|2")).toEqual({ kind: "failed" });
-    expect(pagerText(2, 60, 50, true)).toBe("Reading page 2 of 2");
-    expect(pagerText(2, 60, 50, false)).toBe("Page 2 of 2");
+    // A failed read keeps the old rows, under its alert.
+    expect(recordsView({ key: "lost|2", data: one, failed: true }, "lost|2")).toEqual({ kind: "failed", data: one });
+    expect(recordsView({ key: "lost|1", data: null, failed: true }, "lost|1")).toEqual({ kind: "failed", data: null });
+    expect(pagerText(2, 60, 50, "busy")).toBe("Reading page 2 of 2");
+    expect(pagerText(2, 60, 50, "here")).toBe("Page 2 of 2");
+    expect(pagerText(2, 60, 50, "failed")).toBe("Page 2 of 2 did not load");
   });
   it("Ask Mira names the leak, its figure and its period", () => {
     expect(askText(copy(), "lost")).toBe(nb(

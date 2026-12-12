@@ -400,32 +400,35 @@ function LeakRecords({ report, row, mine, system, onClose }: {
 /**
  * The list of a leak in each of its states. The skeleton is for the first read
  * only. On a page turn the old rows stay, dimmed and `aria-busy`, with the
- * pager, until the next page arrives (DESIGN_SYSTEM.md §9).
+ * pager, until the next page arrives (DESIGN_SYSTEM.md §9). A failed read puts
+ * its alert above the old rows, which stay dimmed with the pager.
  */
 export function RecordsBody({ view, page, report, label, mine, system, onPage, onRetry }: {
   view: RecordsView; page: number; report: CompanyMapReport; label: string; mine: boolean;
   system?: "indian" | "international"; onPage: (page: number) => void; onRetry: () => void;
 }) {
-  if (view.kind === "failed") {
-    return (
-      <div role="alert" className="flex items-center gap-2 text-xs text-foreground">
-        <p className="flex-1">The records did not load. Try again.</p>
-        <Button variant="secondary" size="sm" onClick={onRetry}>Try again</Button>
-      </div>
-    );
-  }
   if (view.kind === "first") return <SkeletonRows count={5} label="Reading the records" />;
-  const { data, busy } = view;
+  const failed = view.kind === "failed";
+  const alert = failed ? (
+    <div role="alert" className="flex items-center gap-2 text-xs text-foreground">
+      <p className="flex-1">The records did not load. Try again.</p>
+      <Button variant="secondary" size="sm" onClick={onRetry}>Try again</Button>
+    </div>
+  ) : null;
+  if (!view.data) return alert;
+  const data = view.data;
+  const busy = view.kind === "list" && view.busy;
   const pages = Math.max(1, Math.ceil(data.total / data.page_size));
   return (
     <div className="space-y-3" aria-busy={busy} data-records-busy={busy ? "" : undefined}>
-      <div className={`transition-opacity ${busy ? "opacity-60" : ""}`}>
+      {alert}
+      <div className={`transition-opacity ${busy || failed ? "opacity-60" : ""}`}>
         <RecordList data={data} report={report} label={label} mine={mine} system={system} />
       </div>
       {pages > 1 ? (
         <div className="flex items-center justify-between text-xs text-muted-foreground">
           <Button variant="secondary" size="sm" disabled={page <= 1} onClick={() => onPage(page - 1)}>Back</Button>
-          <span role="status">{pagerText(page, data.total, data.page_size, busy)}</span>
+          <span role="status">{pagerText(page, data.total, data.page_size, failed ? "failed" : busy ? "busy" : "here")}</span>
           <Button variant="secondary" size="sm" disabled={page >= pages} onClick={() => onPage(page + 1)}>Next</Button>
         </div>
       ) : null}

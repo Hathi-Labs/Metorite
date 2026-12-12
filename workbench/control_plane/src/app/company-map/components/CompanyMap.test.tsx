@@ -4,7 +4,8 @@
  * R7 fences named here:
  *   • a list of records with no row says so, and draws no empty list;
  *   • on a phone, "Where to look first" follows the stages, each row with its act;
- *   • a page turn keeps the old rows and the pager, dimmed and busy, with no skeleton.
+ *   • a page turn keeps the old rows and the pager, dimmed and busy, with no skeleton;
+ *   • a failed page turn puts its alert above the kept rows and the pager.
  */
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
@@ -56,7 +57,16 @@ describe("a page turn", () => {
     expect(html).not.toContain("opacity-60");
     expect(html).toContain("Page 1 of 2");
     expect(draw({ kind: "first" }, 1)).toContain("Reading the records");
-    expect(draw({ kind: "failed" }, 2)).toContain("The records did not load");
+    expect(draw({ kind: "failed", data: null }, 1)).toContain("The records did not load");
+  });
+  it("a failed page turn puts its alert above the kept rows, dimmed, with the pager", () => {
+    const html = draw({ kind: "failed", data: page1 }, 2);
+    expect(html.indexOf('role="alert"')).toBeGreaterThan(-1);
+    expect(html.indexOf('role="alert"')).toBeLessThan(html.indexOf("Lathe for Unit 4"));
+    expect(html).toContain("opacity-60");
+    expect(html).toContain("Page 2 of 2 did not load");
+    expect(html).toContain(">Try again<");
+    expect(html).toContain(">Back<");
   });
 });
 
