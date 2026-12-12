@@ -51,16 +51,16 @@ copy the word from the pictures.
 | 1 | Who gets the look | Aroh builds first. Metorite later, if Vijay agrees |
 | 2 | Font | **Geist Sans** |
 | 3 | What Home is for | **Work first, apps below** |
-| 4 | Where Admin lives | **A Settings area**, out of the sidebar and out of Home |
+| 4 | Where Admin lives | **A Settings area**, out of the sidebar and out of Home. Withdrawn: Admin is the Metorite group of the sidebar (AROH-11b), and Settings are the Metorite pages (AROH-11c) |
 | 5 | Sidebar | **Groups, fewer rows.** My Profile and Sign Out go into the menu under the name |
 | 6 | The welcome banner | **Full banner, like the mockup** |
 | 7 | First colour mode | **Light first** (a member may switch) |
-| 8 | Approvals | **On Home and in the bell.** The full list stays in the Settings area |
+| 8 | Approvals | **On Home and in the bell.** The full list is the Metorite Approvals page (AROH-11c) |
 | 9 | Gradients | **Strong in the banner and onboarding, soft on cards, none on inner pages** |
 | 10 | Icon colour | **All icons emerald** |
 | 11 | Onboarding | **The same as aroh.si:** its photographs, glass cards and pill buttons |
 | 12 | Logo | **Lockup: the mark + "aroh"** in the open sidebar. The mark alone in the folded rail and the tab |
-| 13 | First wave | **Shell, Home, onboarding, Settings area** |
+| 13 | First wave | **Shell, Home, onboarding, Settings area.** The Settings area is withdrawn (AROH-11c) |
 | 14 | Review | **Captures on the task, and the Aroh test stack** |
 | 15 | Motion | **Calm** |
 | 16 | Phone | **A full mobile layout** |
@@ -69,7 +69,7 @@ copy the word from the pictures.
 | 19 | Logo in the preview | The preview must hold 10c. The first preview left it out |
 | 20 | Icon tiles in light mode (accessibility review, 2026-12-11) | **A neutral tile, never a green tint.** `#087A50` on `#F0F4F1` (4.8:1). It replaces the `#DCECE6` tile of decision 18 |
 | 21 | Status not by colour alone | The active sidebar row also goes from weight 500 to 600. Online shows the word, not only the dot (withdrawn with the member row, AROH-11b). Under `forced-colors: active`, the active bar and every focus ring use the `Highlight` system colour |
-| 22 | The search shortcut | ⌘K on macOS and iPadOS, Ctrl+K on Windows and Linux, from the platform. No badge on a touch-only phone. The `$$ + K` in the light mockup is a fault of the picture |
+| 22 | The search shortcut | ⌘K on macOS and iPadOS, Ctrl+K on Windows and Linux, from the platform. No badge on a touch-only phone. The `$$ + K` in the light mockup is a fault of the picture. Withdrawn with the Aroh header: the shell bar is Metorite's (AROH-11c) |
 | 23 | Landmarks and keyboard | Home's Needs you and Your apps are each a `<section aria-labelledby>`. The skip link and the roving sidebar list are withdrawn: the shell is Metorite's (AROH-11b) |
 
 ## 3. Colour
@@ -333,7 +333,7 @@ open row takes the Metorite tint of the accent, so it is emerald.
 | Green | Too much green outline | Dark neutral surfaces with restrained emerald |
 | Spacing | Dense and tiring | More space between sections |
 | Navigation | The sidebar and Home repeat everything | The sidebar navigates, and Home is for discovery |
-| Admin | It looks like another app group | A separate Settings area, like a utility |
+| Admin | It looks like another app group | A separate Settings area, like a utility. Withdrawn (AROH-11c): Admin is the Metorite group |
 | Header | It wastes space | Search, notifications and profile controls (the profile menu sits at the top of the sidebar, §8.1) |
 
 ## 10. How a lane works on this look
@@ -362,6 +362,7 @@ open row takes the Metorite tint of the accent, so it is emerald.
 | 10b amend | The light-mode values of decision 18 | 10b | 6046 |
 | AROH-10j | The assistant panel: §8.1, with the chat flag on | 10d | 6216 |
 | AROH-11b | The sidebar and the phone drawer are the Metorite nav, with the skin of §8.1 | 10j | 6220 |
+| AROH-11c | Settings, the shell bar and the account indent are Metorite: §8.1, §8.4, §8.5 | 11b | 6221 |
 
 ## Appendix A. Ishaan's brief, verbatim (2026-12-11)
 
