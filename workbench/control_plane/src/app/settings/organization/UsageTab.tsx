@@ -80,6 +80,11 @@ export default function UsageTab({ report, loading, error, onRefresh }: UsageTab
     };
   }, [report, filter, sort]);
 
+  if (!report && error && !loading) {
+    // A fault of the first read (fix round 2): the tab stays and says so.
+    return <UsageLoadError message={error} onRetry={onRefresh} />;
+  }
+
   if (!report) {
     return (
       <div className="flex flex-col gap-4" aria-busy="true">
@@ -139,9 +144,11 @@ export default function UsageTab({ report, loading, error, onRefresh }: UsageTab
         </p>
       )}
 
+      {/* "Members" counts the rows of the set, the same M as the line. The
+          invited and suspended rows sit apart under their own count. */}
       <FilterPills
         items={[
-          { id: "all", label: "All members", count: report.company.members },
+          { id: "all", label: "Members", count: report.company.members },
           { id: "inactive", label: "Not active this week", count: idle },
         ]}
         activeId={filter}
@@ -157,6 +164,7 @@ export default function UsageTab({ report, loading, error, onRefresh }: UsageTab
           {/* A phone: one stacked row per member, and the sort as pills. */}
           <div className="flex flex-col gap-2 sm:hidden">
             <FilterPills
+              label="Sort by"
               items={USAGE_COLUMNS.map((c) => ({
                 id: c.key,
                 label:
@@ -173,7 +181,7 @@ export default function UsageTab({ report, loading, error, onRefresh }: UsageTab
             {groups.others.length > 0 && (
               <>
                 <p className="mt-2 text-[11px] text-muted-foreground">
-                  Invited or suspended. Not counted in the line above.
+                  {othersLabel(groups.others.length)}
                 </p>
                 {groups.others.map((row) => (
                   <UsageCard key={row.email} row={row} muted />
@@ -211,7 +219,7 @@ export default function UsageTab({ report, loading, error, onRefresh }: UsageTab
                       colSpan={USAGE_COLUMNS.length}
                       className="px-3 py-1.5 text-left text-[11px] font-normal text-muted-foreground"
                     >
-                      Invited or suspended. Not counted in the line above.
+                      {othersLabel(groups.others.length)}
                     </th>
                   </tr>
                 )}
@@ -238,6 +246,38 @@ export default function UsageTab({ report, loading, error, onRefresh }: UsageTab
           0 days active. A deleted chat takes its questions out of the count.
         </p>
         <p>Admins see counts only, never messages.</p>
+      </div>
+    </div>
+  );
+}
+
+/** The label of the muted group, with its own count. */
+export function othersLabel(count: number): string {
+  return `Invited or suspended · ${count}. Not counted in the line above.`;
+}
+
+/**
+ * The first read failed with a fault that is not a refusal (fix round 2).
+ * It says what happened, why and what to do next (DESIGN_SYSTEM.md §10), and
+ * Try again reads the report again.
+ */
+export function UsageLoadError({
+  message,
+  onRetry,
+}: {
+  message: string;
+  onRetry: () => void;
+}) {
+  return (
+    <div className="flex flex-col gap-3 rounded-xl border border-destructive/30 bg-destructive/10 p-4">
+      <div className="flex items-start gap-2 text-xs text-destructive" role="alert">
+        <Icon name="AlertTriangle" size={13} className="mt-0.5 shrink-0" />
+        <span className="flex-1">{message}</span>
+      </div>
+      <div>
+        <Button size="sm" variant="secondary" icon="RefreshCw" onClick={onRetry}>
+          Try again
+        </Button>
       </div>
     </div>
   );

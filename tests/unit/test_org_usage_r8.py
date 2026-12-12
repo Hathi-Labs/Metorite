@@ -82,6 +82,11 @@ PEOPLE: dict[str, tuple[str, str]] = {
     "paused": ("member", "suspended"),
     # Fix round 1: a member whose last act is 120 days old.
     "old": ("member", "active"),
+    # Fix round 2: a member who made a weekly task 60 days ago and stopped.
+    # A colleague closes it each week, so a copy lands this week.
+    "weekly": ("member", "active"),
+    # Fix round 2: a member who made a recurring task by hand today.
+    "planner": ("member", "active"),
 }
 
 
@@ -152,14 +157,24 @@ _NUMBER = [0]
 
 
 def _task(c: Any, org: str, proj: tuple[str, str], by: str, at: datetime, *,
-          source: str = "manual") -> None:
+          source: str = "manual", recurrence: str | None = None) -> None:
     _NUMBER[0] += 1
     c.execute(text(
         "INSERT INTO pm_tasks (id, organization_id, project_id, root_project_id, "
-        "task_number, status_id, title, created_by, created_at, source) "
-        "VALUES (:id, CAST(:o AS uuid), :p, :p, :n, :s, 'never shown', :e, :at, :src)"),
+        "task_number, status_id, title, created_by, created_at, source, recurrence_id) "
+        "VALUES (:id, CAST(:o AS uuid), :p, :p, :n, :s, 'never shown', :e, :at, :src, "
+        "CAST(:r AS uuid))"),
         {"id": str(uuid.uuid4()), "o": org, "p": proj[0], "n": 900000 + _NUMBER[0],
-         "s": proj[1], "e": by, "at": at, "src": source})
+         "s": proj[1], "e": by, "at": at, "src": source, "r": recurrence})
+
+
+def _rule(c: Any, org: str, proj: tuple[str, str], by: str, at: datetime) -> str:
+    """A weekly rule of the root project, as ``set_recurrence`` writes one."""
+    return str(c.execute(text(
+        "INSERT INTO pm_recurrences (organization_id, project_id, freq, weekdays, "
+        "created_by, created_at) VALUES (CAST(:o AS uuid), :p, 'weekly', "
+        "ARRAY[1]::smallint[], :e, :at) RETURNING id"),
+        {"o": org, "p": proj[0], "e": by, "at": at}).scalar())
 
 
 def _tool_run(c: Any, org: str, member: str, at: datetime, phase: str) -> None:
@@ -219,6 +234,16 @@ def people(promoted):  # noqa: F811 - a fixture
         _task(c, a, proj, _email("member"), _ist(1, 14), source="agent")
         _task(c, a, proj, _email("admin"), _ist(0, 8))
         _tool_run(c, a, _email("admin"), _ist(0, 9), "build")
+        # Fix round 2. The series of `weekly`: the hand-made first row 60 days
+        # ago, and the copies that each close made (`spawn_successor` keeps
+        # the series creator as `created_by` and stamps `now()`).
+        weekly = _rule(c, a, proj, _email("weekly"), _ist(60, 10))
+        _task(c, a, proj, _email("weekly"), _ist(60, 9), recurrence=weekly)
+        _task(c, a, proj, _email("weekly"), _ist(30, 16), recurrence=weekly)
+        _task(c, a, proj, _email("weekly"), _ist(0, 16), recurrence=weekly)
+        # The series of `planner`: its first row is today, a hand act.
+        planner = _rule(c, a, proj, _email("planner"), _ist(0, 7))
+        _task(c, a, proj, _email("planner"), _ist(0, 7), recurrence=planner)
         _tool_run(c, a, _email("member"), _ist(0, 9), "run")
 
         sb = _session(c, b, MEMBER_B)
@@ -237,6 +262,8 @@ def people(promoted):  # noqa: F811 - a fixture
             c.execute(text("DELETE FROM pm_tasks WHERE organization_id = CAST(:o AS uuid)"),
                       {"o": org})
             c.execute(text("DELETE FROM pm_task_statuses WHERE organization_id = "
+                           "CAST(:o AS uuid)"), {"o": org})
+            c.execute(text("DELETE FROM pm_recurrences WHERE organization_id = "
                            "CAST(:o AS uuid)"), {"o": org})
             c.execute(text("DELETE FROM pm_projects WHERE organization_id = CAST(:o AS uuid)"),
                       {"o": org})
@@ -381,15 +408,15 @@ async def test_a_the_counts_follow_section_12_3(ns) -> None:
     assert admin["apps"] == ["projects", "studio"]
     idle = rows[_email("idle")]
     assert (idle["questions"], idle["days_active"], idle["apps"]) == (0, 0, [])
-    # Last active is at any time, so the turn of 30 days ago shows.
-    assert datetime.fromisoformat(idle["last_active"]) == _ist(30, 12)
-    assert datetime.fromisoformat(member["last_active"]) == _ist(0, 14)
+    # Last active is the India day of the latest act in 90 days.
+    assert idle["last_active"] == _ist(30, 12).date().isoformat()
+    assert member["last_active"] == _ist(0, 14).date().isoformat()
     # The company line: active members only.
     company = (await _get(ns, _email("admin"))).json()["company"]
     # One set: the members with status `active`. owner, admin, manager,
-    # member, mixed, idle, old, and the member of the fixture.
-    assert company["members"] == 8
-    assert company["used"] == 3  # admin, member, mixed
+    # member, mixed, idle, old, weekly, planner, and the member of the fixture.
+    assert company["members"] == 10
+    assert company["used"] == 4  # admin, member, mixed, planner
     # The suspended member's question is on its row, and not in the line.
     assert company["questions"] == 3
     assert rows[_email("paused")]["questions"] == 1
@@ -411,9 +438,36 @@ async def test_one_set_the_company_line_counts_active_members_only(ns) -> None:
 async def test_last_active_reads_the_last_90_days(ns) -> None:
     """Fix round 1 (cost): last active is bounded by the org and 90 days."""
     rows = _rows((await _get(ns, _email("admin"))).json())
-    assert datetime.fromisoformat(rows[_email("idle")]["last_active"]) == _ist(30, 12)
+    assert rows[_email("idle")]["last_active"] == _ist(30, 12).date().isoformat()
     # The turn of 120 days ago is outside the bound.
     assert rows[_email("old")]["last_active"] is None
+
+
+async def test_last_active_is_a_day_and_never_a_time(ns) -> None:
+    """Fix round 2 (§12.2, no unit below a day): the field is ``YYYY-MM-DD``."""
+    import re
+
+    body = (await _get(ns, _email("admin"))).json()
+    days = [r["last_active"] for r in body["rows"] if r["last_active"] is not None]
+    assert len(days) >= 5
+    for day in days:
+        assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", day), day
+
+
+async def test_a_recurring_copy_is_no_hand_act(ns) -> None:
+    """Fix round 2 (P1). ``weekly`` made a weekly task 60 days ago. A colleague
+    closed it this week, and its copy (``created_by`` = the series creator)
+    landed today. That copy is no act of ``weekly``."""
+    body = (await _get(ns, _email("admin"))).json()
+    rows = _rows(body)
+    weekly = rows[_email("weekly")]
+    assert (weekly["days_active"], weekly["apps"]) == (0, [])
+    # The hand-made first row of the series is the last act, 60 days ago.
+    assert weekly["last_active"] == _ist(60, 9).date().isoformat()
+    # Positive control: the first row of a series made today is a hand act.
+    planner = rows[_email("planner")]
+    assert (planner["days_active"], planner["apps"]) == (1, ["projects"])
+    assert planner["last_active"] == _ist(0, 7).date().isoformat()
 
 
 # ── The status check: the gates of the report, and no SQL ───────────────────
@@ -602,7 +656,7 @@ def test_l_the_window_read_carries_the_org_and_the_window(ns, app_engine) -> Non
     reads = (
         (usage.QUESTIONS_SQL, {"org": ns.a, "lo": lo, "hi": hi, "tz": usage.REPORT_TZ}),
         # Fix round 1: the last-active read is bounded by 90 days too.
-        (usage.LAST_ACTIVE_SQL, {"org": ns.a, "since": since}),
+        (usage.LAST_ACTIVE_SQL, {"org": ns.a, "since": since, "tz": usage.REPORT_TZ}),
     )
     for sql, params in reads:
         with app_engine.begin() as c:

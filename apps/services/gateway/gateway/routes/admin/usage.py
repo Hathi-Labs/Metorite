@@ -142,6 +142,17 @@ SELECT lower(m.author_email) AS email_key,
 """
 
 #: The tasks that each member made by hand in the window.
+#:
+#: A copy of a recurring task is no hand act (fix round 2). Each close of a
+#: recurring task makes the next copy (``recurrence.spawn_successor``): it
+#: carries ``source`` and ``recurrence_id``, keeps the series creator as
+#: ``created_by``, and takes ``created_at = now()``. So a member who made a
+#: weekly task months ago would show as active each week that a colleague
+#: closes it. The first row of a series is the hand act. Each later row of
+#: the same ``recurrence_id`` is a copy, and the statement leaves it out. The
+#: partial index ``idx_pm_tasks_recurrence`` serves the probe. A series that
+#: "Stop repeating" detached keeps no ``recurrence_id``, so its copies made
+#: before the stop count again: that is a known limit.
 TASKS_SQL = """
 SELECT lower(t.created_by) AS email_key,
        COUNT(*) AS tasks,
@@ -150,6 +161,11 @@ SELECT lower(t.created_by) AS email_key,
   FROM pm_tasks t
  WHERE t.organization_id = CAST(:org AS uuid)
    AND t.source = 'manual'
+   AND (t.recurrence_id IS NULL
+        OR NOT EXISTS (SELECT 1 FROM pm_tasks f
+                        WHERE f.recurrence_id = t.recurrence_id
+                          AND f.organization_id = t.organization_id
+                          AND (f.created_at, f.id) < (t.created_at, t.id)))
    AND t.created_at >= :lo
    AND t.created_at < :hi
  GROUP BY lower(t.created_by)
@@ -169,9 +185,12 @@ SELECT lower(r.member_email) AS email_key,
 
 #: The latest question or task made by hand of each member, in the last
 #: ``LAST_ACTIVE_DAYS`` days. The bound keeps the read inside the org and a
-#: window, as the window statements are.
+#: window, as the window statements are. It answers the India day, as
+#: ``YYYY-MM-DD``, and never a time (§12.2). A recurring copy is left out, as
+#: in ``TASKS_SQL``.
 LAST_ACTIVE_SQL = """
-SELECT a.email_key AS email_key, MAX(a.at) AS last_at
+SELECT a.email_key AS email_key,
+       to_char(MAX(a.at) AT TIME ZONE CAST(:tz AS text), 'YYYY-MM-DD') AS last_on
   FROM (
         SELECT lower(m.author_email) AS email_key, MAX(m.created_at) AS at
           FROM chat_message m
@@ -186,6 +205,11 @@ SELECT a.email_key AS email_key, MAX(a.at) AS last_at
           FROM pm_tasks t
          WHERE t.organization_id = CAST(:org AS uuid)
            AND t.source = 'manual'
+           AND (t.recurrence_id IS NULL
+                OR NOT EXISTS (SELECT 1 FROM pm_tasks f
+                                WHERE f.recurrence_id = t.recurrence_id
+                                  AND f.organization_id = t.organization_id
+                                  AND (f.created_at, f.id) < (t.created_at, t.id)))
            AND t.created_at >= :since
          GROUP BY lower(t.created_by)
        ) a
@@ -341,7 +365,10 @@ async def usage_members(
             await db.execute(text(BUILDS_SQL), {**org, "lo": lo, "hi": hi})
         ).mappings().all()
         last = (
-            await db.execute(text(LAST_ACTIVE_SQL), {**org, "since": last_active_since()})
+            await db.execute(
+                text(LAST_ACTIVE_SQL),
+                {**org, "since": last_active_since(), "tz": REPORT_TZ},
+            )
         ).mappings().all()
 
     # The Console hop runs after the session closed.
@@ -350,7 +377,7 @@ async def usage_members(
     asked = {r["email_key"]: r for r in questions}
     made = {r["email_key"]: r for r in tasks}
     built = {r["email_key"]: int(r["builds"] or 0) for r in builds}
-    latest = {r["email_key"]: r["last_at"] for r in last}
+    latest = {r["email_key"]: r["last_on"] for r in last}
 
     rows: list[dict[str, Any]] = []
     shown_credits = Decimal(0)
@@ -380,7 +407,8 @@ async def usage_members(
             "questions": int(q["questions"]) if q else 0,
             "credits": mine,
             "apps": apps,
-            "last_active": at.isoformat() if at is not None else None,
+            # The India day, never a time (§12.2: no unit below a day).
+            "last_active": str(at) if at is not None else None,
         })
 
     total = sum(credits.values(), Decimal(0)) if credits is not None else None

@@ -702,10 +702,10 @@ screen). The two tabs always list the same people.
 | Column | What it counts | Source |
 |---|---|---|
 | Questions asked | Member turns in the window: `role = 'user'`, the member as `author_email` in any case, `created_at` in the window, and `member_typed IS NOT FALSE` | `chat_message`, under FORCE RLS (`generated/04_policies.sql:200`) |
-| Days active | The India days in the window with one or more questions asked, or with one or more tasks that the member made by hand (`pm_tasks.created_by`, `source = 'manual'`) | `chat_message`, `pm_tasks` |
+| Days active | The India days in the window with one or more questions asked, or with one or more tasks that the member made by hand (`pm_tasks.created_by`, `source = 'manual'`). A copy of a recurring task is no hand act: only the first row of each `recurrence_id` counts | `chat_message`, `pm_tasks` |
 | AI used | The credits that the Console attributed to the member in the window. Refusal rows do not count (`refusal_reason IS NULL`). It includes AI work that runs for the member in the background, such as the sorting of their mail (`decide_features.ask`, its `member` argument). So a member can show credits with 0 days active, and the footnote says so | `usage_event`, through `store.usage_by_member` (`store.py:1533`) |
 | Apps used | The number of distinct apps in which the member acted: `chat` for a question, `projects` for a task made by hand, and `studio` for a `build` step of a user tool (`user_tool_runs.member_email`, `phase = 'build'`). The names show on hover | `chat_message`, `pm_tasks`, `user_tool_runs` (FORCE RLS, `506_user_tool_runs.sql`) |
-| Last active | The latest question or task made by hand in the last 90 days. The 90-day bound keeps the read bounded by the org and a window. From ORG-USAGE-3, also `app_user.last_active_at`. "Not in 90 days" when there is none | `chat_message`, `pm_tasks`, `app_user` |
+| Last active | The India day (`YYYY-MM-DD`, never a time) of the latest question or task made by hand in the last 90 days. The 90-day bound keeps the read bounded by the org and a window. From ORG-USAGE-3, also `app_user.last_active_at`. "Not in 90 days" when there is none | `chat_message`, `pm_tasks`, `app_user` |
 
 **The company line.** One line above the table gives the totals: "N of M
 members used the app this week", the questions of those M members, and the
@@ -882,7 +882,22 @@ the slice adds no BFF file. The choices that the text below did not record:
 - One set of people (fix round 1): the company line, the filter and the empty
   notice count the members with status `active`. Invited and suspended rows
   show under them, muted, and in no count. The line says "used the app".
-- On a phone, each member is one stacked row, with the sort as pills.
+- On a phone, each member is one stacked row, with the sort as pills that a
+  screen reader names "Sort by".
+- A copy of a recurring task is no hand act (fix round 2).
+  `recurrence.spawn_successor` keeps the series creator as `created_by` and
+  stamps `now()`. So the read counts only the first row of each
+  `recurrence_id`. A series that "Stop repeating" detached loses that link,
+  so its old copies count again: a known limit.
+- Not excluded, and why: a task that the chat makes in a member's own turn is
+  the member's request. A dispatched run (`run_agent`) and a sandbox call can
+  also make a task with `source = 'manual'`, because `check_task_values`
+  stamps only a signed agent (`mcp`). No column marks them, so the read
+  cannot tell them apart. Follow-up: stamp `agent` there.
+- A first read that fails with a fault other than 401, 403 or 404 keeps the
+  tab, with the words of the fault and Try again (fix round 2).
+- The chip "Members" counts the rows of the set (M). The invited and suspended
+  rows sit apart under their own count.
 - A failed refresh over a report on screen keeps the report, with the error
   above it. A 401, a 403 or a 404 takes the tab away. The error state of item
   (j) is that failed refresh, because §12.7 draws the tab only on a 200.

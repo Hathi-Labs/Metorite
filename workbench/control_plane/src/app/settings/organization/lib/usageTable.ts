@@ -49,7 +49,10 @@ export interface UsageRow {
   /** Credits as a decimal string, or null when the Console gave no answer. */
   credits: string | null;
   apps: string[];
-  /** ISO time of the latest question or task made by hand, or null. */
+  /**
+   * The India day (`YYYY-MM-DD`) of the latest question or task made by hand
+   * in the last 90 days, or null. Never a time (§12.2).
+   */
   last_active: string | null;
 }
 
@@ -250,10 +253,11 @@ export function windowLabel(report: UsageReport): string {
 }
 
 /** Last active, as a day in India, or "Not in 90 days" when the read found none. */
-export function lastActiveCell(iso: string | null): string {
+export function lastActiveCell(day: string | null): string {
   const none = `Not in ${LAST_ACTIVE_DAYS} days`;
-  if (iso === null) return none;
-  const at = new Date(iso);
+  if (day === null || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return none;
+  // Noon in India, so no time zone of the browser moves the day.
+  const at = new Date(`${day}T12:00:00+05:30`);
   if (Number.isNaN(at.getTime())) return none;
   return at.toLocaleDateString("en-IN", {
     day: "numeric",
@@ -261,6 +265,38 @@ export function lastActiveCell(iso: string | null): string {
     year: "numeric",
     timeZone: "Asia/Kolkata",
   });
+}
+
+/** The answers that take the Usage tab off the screen (§12.7: fail closed). */
+export const FAIL_CLOSED_STATUSES: readonly number[] = [401, 403, 404];
+
+/**
+ * What the tab does after one read of the report (fix round 2).
+ *
+ * - `show`: a report to draw.
+ * - `close`: a 401, a 403 or a 404. The right went away, or the flag is off,
+ *   so the tab leaves the strip (§12.7).
+ * - `error`: any other fault, such as a 502 at a gateway restart. The tab
+ *   stays, and it says what happened, with Try again (DESIGN_SYSTEM.md §10).
+ *   With a report on screen, the report stays under the error.
+ */
+export function afterRead(
+  status: number | null,
+  parsed: UsageReport | null,
+): "show" | "close" | "error" {
+  if (parsed) return "show";
+  if (status !== null && FAIL_CLOSED_STATUSES.includes(status)) return "close";
+  return "error";
+}
+
+/** The words of a failed read: what happened, why, and what to do next. */
+export function readErrorText(status: number | null, hasReport: boolean): string {
+  const why =
+    status === null
+      ? "The connection failed."
+      : `The server answered ${status}, so it may be busy or restarting.`;
+  const now = hasReport ? " The table shows the last counts." : "";
+  return `Could not load the usage counts. ${why}${now} Try again.`;
 }
 
 /**

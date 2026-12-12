@@ -266,3 +266,25 @@ def test_the_r8_half_is_named_in_the_ci_skip_guard() -> None:
     from tests.unit import _r8_lists as r8_lists
 
     assert "tests/unit/test_org_usage_r8.py" in r8_lists.must_run()
+
+
+@pytest.mark.parametrize("path", ["/admin/usage/members", "/admin/usage/status"])
+def test_no_session_is_401(monkeypatch, path) -> None:
+    """Fix round 2: a request with no session gets 401 from the app-wide
+    guard, before the flag, the permission and any read."""
+    pytest.importorskip("gateway.main", reason="gateway not installed")
+    import httpx
+    from acb_common import get_settings
+    from gateway.main import app as gateway_app
+
+    monkeypatch.setenv("GATEWAY_INTERNAL_TOKEN", "org-usage-internal-token")
+    monkeypatch.delenv("GATEWAY_TRUST_UNVERIFIED_SSO_HEADERS", raising=False)
+    monkeypatch.setattr(get_settings(), "member_usage_orgs", "*", raising=False)
+
+    async def _call() -> httpx.Response:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=gateway_app),
+                                     base_url="http://gateway.test") as client:
+            return await client.get(path)
+
+    r = asyncio.run(_call())
+    assert r.status_code == 401, (path, r.status_code, r.text[:200])

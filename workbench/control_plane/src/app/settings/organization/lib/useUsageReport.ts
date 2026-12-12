@@ -13,13 +13,14 @@
  *    admin opens the tab, and again on Refresh (fix round 1: a page open costs
  *    no read of the counts).
  *
- * A failed refresh over a report already on screen keeps the report and raises
- * the error beside it. A 401, a 403 or a 404 of either read takes the tab away.
+ * A 401, a 403 or a 404 of either read takes the tab away (`afterRead`). Any
+ * other fault keeps the tab, and it says what happened, with Try again (fix
+ * round 2). Over a report on screen, the report stays under the error.
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { readUsageReport, type UsageReport } from "./usageTable";
+import { afterRead, readErrorText, readUsageReport, type UsageReport } from "./usageTable";
 
 export interface UsageReportState {
   /** True once the check answered 200 and no read since closed the tab. */
@@ -34,9 +35,6 @@ export interface UsageReportState {
   error: string;
   refresh: () => void;
 }
-
-/** The answers that take the tab off the screen (§12.7: fail closed). */
-const FAIL_CLOSED = new Set([401, 403, 404]);
 
 /**
  * @param enabled the viewer holds `admin:audit:read`.
@@ -69,32 +67,25 @@ export function useUsageReport(enabled: boolean, open: boolean): UsageReportStat
       const res = await fetch("/api/admin/usage/members", { cache: "no-store" });
       if (mine !== seq.current) return;
       const parsed = res.ok ? readUsageReport(await res.json().catch(() => null)) : null;
-      if (parsed) {
+      const next = afterRead(res.status, parsed);
+      if (next === "show" && parsed) {
         hasReport.current = true;
         setReport(parsed);
         setError("");
-        return;
-      }
-      // A 404 (the flag went off), a 401 or a 403 (the right went away) takes
-      // the tab away, so it fails closed. So does a first read that gave no
-      // report.
-      if (FAIL_CLOSED.has(res.status) || !hasReport.current) {
+      } else if (next === "close") {
+        // A 404 (the flag went off), a 401 or a 403 (the right went away)
+        // takes the tab away, so it fails closed.
         hasReport.current = false;
         setReport(null);
         setClosed(true);
         setError("");
-        return;
+      } else {
+        // Any other fault keeps the tab, with words and Try again.
+        setError(readErrorText(res.status, hasReport.current));
       }
-      setError(
-        `Could not refresh the usage counts (${res.status}). The table shows the last counts. Try again.`
-      );
     } catch {
       if (mine !== seq.current) return;
-      if (hasReport.current) {
-        setError("Could not refresh the usage counts. The connection failed. Try again.");
-      } else {
-        setClosed(true);
-      }
+      setError(readErrorText(null, hasReport.current));
     } finally {
       if (mine === seq.current) setLoading(false);
     }

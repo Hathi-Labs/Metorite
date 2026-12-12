@@ -9,12 +9,14 @@ import {
   USAGE_COLUMNS,
   USAGE_STATUS_URL,
   USAGE_URL,
+  afterRead,
   appNames,
   companyLine,
   creditCell,
   lastActiveCell,
   nextSort,
   notActive,
+  readErrorText,
   readUsageReport,
   restLine,
   sortUsageRows,
@@ -47,7 +49,7 @@ const ROWS: UsageRow[] = [
   row({ email: "c@x.test", name: "Chitra", questions: 9, days_active: 3, credits: "4.5000", apps: ["chat"] }),
   row({ email: "a@x.test", name: "anil", questions: 2, days_active: 1, credits: "12.0000", apps: ["chat", "projects"] }),
   row({ email: "b@x.test", name: "Bala", questions: 0, days_active: 0, credits: null }),
-  row({ email: "d@x.test", name: "", questions: 0, days_active: 0, credits: "0.0000", last_active: "2026-12-01T10:00:00Z" }),
+  row({ email: "d@x.test", name: "", questions: 0, days_active: 0, credits: "0.0000", last_active: "2026-12-01" }),
 ];
 
 function report(over: Partial<UsageReport> = {}): UsageReport {
@@ -87,7 +89,7 @@ describe("the sort", () => {
   });
 
   it("sorts never-active members last by last active", () => {
-    const rows = [row({ email: "x@x.test", name: "X", last_active: "2026-12-12T00:00:00Z" }), ...ROWS];
+    const rows = [row({ email: "x@x.test", name: "X", last_active: "2026-12-12" }), ...ROWS];
     const order = sortUsageRows(rows, "last_active", "desc").map((r) => r.email);
     expect(order.slice(0, 2)).toEqual(["x@x.test", "d@x.test"]);
   });
@@ -142,7 +144,7 @@ describe("no rank and no score", () => {
     expect(tab).toContain('count: report.company.members }');
     expect(tab).toContain("const idle = notActive(report.rows).length;");
     expect(tab).toContain("const nobody = report.company.used === 0;");
-    expect(tab).toContain("Invited or suspended. Not counted in the line above.");
+    expect(tab).toContain("othersLabel(groups.others.length)");
   });
 });
 
@@ -180,8 +182,10 @@ describe("credits and the rupee value", () => {
 describe("the cells", () => {
   it("last active is a day in India, or 'Not in 90 days'", () => {
     expect(lastActiveCell(null)).toBe("Not in 90 days");
-    // 20:00 UTC on 13 Dec is 14 Dec in India.
-    expect(lastActiveCell("2026-12-13T20:00:00Z")).toContain("14");
+    // The gateway sends the India day, and no time zone of the browser moves it.
+    expect(lastActiveCell("2026-12-14")).toBe("14 Dec 2026");
+    // A time is no day (§12.2): the cell takes only `YYYY-MM-DD`.
+    expect(lastActiveCell("2026-12-13T20:00:00Z")).toBe("Not in 90 days");
   });
 
   it("the apps show their names on hover", () => {
@@ -226,9 +230,30 @@ describe("who sees the tab (h)", () => {
     expect(page).not.toMatch(/is_admin[^\n]*usage|usage[^\n]*is_admin/);
   });
 
-  it("a 401, a 403 or a 404 of the read takes the report away", () => {
+  it("only a 401, a 403 or a 404 takes the tab away", () => {
+    for (const status of [401, 403, 404]) expect(afterRead(status, null)).toBe("close");
+    // Fix round 2: a 502 at a gateway restart is a fault, not a refusal.
+    for (const status of [500, 502, 503, 504, 200]) expect(afterRead(status, null)).toBe("error");
+    expect(afterRead(null, null)).toBe("error");
+    expect(afterRead(200, report())).toBe("show");
+  });
+
+  it("the hook closes the tab only in the close branch", () => {
     const hook = readFileSync(`${__dirname}/useUsageReport.ts`, "utf8");
-    expect(hook).toContain("const FAIL_CLOSED = new Set([401, 403, 404]);");
-    expect(hook).toMatch(/FAIL_CLOSED\.has\(res\.status\) \|\| !hasReport\.current/);
+    // Mutation: a close on a first read with no report (`!hasReport`) -> red.
+    expect(hook.match(/setClosed\(true\)/g)).toHaveLength(1);
+    expect(hook).toMatch(/next === "close"\) \{[\s\S]{0,200}setClosed\(true\)/);
+    expect(hook).not.toMatch(/!hasReport\.current\)\s*\{[\s\S]{0,80}setClosed/);
+    // Try again is `refresh`, which reads again with no `asked` guard.
+    expect(hook).toContain("refresh: () => void load(),");
+  });
+
+  it("the words of a failed read say what happened and what to do", () => {
+    const first = readErrorText(502, false);
+    expect(first).toContain("Could not load the usage counts.");
+    expect(first).toContain("502");
+    expect(first).toContain("Try again.");
+    expect(readErrorText(null, true)).toContain("The connection failed.");
+    expect(readErrorText(null, true)).toContain("The table shows the last counts.");
   });
 });
