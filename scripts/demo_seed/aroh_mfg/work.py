@@ -5,7 +5,8 @@ that the app uses (``seed_demo.seed_projects`` and ``seed_my_tasks`` are the
 pattern). Comments go in as the member who wrote them, always an assignee
 of that task. Volume comes from templates in code, never from a random
 number, so two runs give the same rows. Every date counts from ``ctx.anchor``
-(the Monday of the run week). No date is hard-coded.
+(the Monday of the run week) or from ``ctx.today`` (:func:`today_shift`). No
+date is hard-coded.
 
 What it writes:
 
@@ -15,15 +16,18 @@ What it writes:
   descriptions, and about 300 comments;
 * the storyline tasks of ``world.STORYLINES`` in the project of their
   customer, due before the close of their deal;
-* sixteen team tasks for the OWNER, due from two days ago to the end of the
-  run week, so My Day has rows on every day of the week;
+* sixteen team tasks for the OWNER, due from two days before the run day to
+  six days after it, so My Day has rows on each of those days;
 * the OWNER's own lens: about 160 calendar blocks on each working day from
   ``anchor - 28`` to ``anchor + 13`` (Monday to Saturday), next actions with
   contexts, an inbox, waiting items on named members and someday items.
 
 Idempotency (the scheme):
 
-1. ``seed`` calls ``reset`` first, so a second run makes the same rows again.
+1. ``run.py`` calls ``reset`` and then ``seed``. ``seed`` calls ``reset``
+   too, so a direct call of ``seed`` is also safe. After the reset of
+   ``run.py``, that second reset finds no space and no title, and deletes
+   nothing.
 2. ``reset`` deletes, by SQL in the bound tenant only (every statement names
    ``organization_id = ctx.org_id``), the root spaces whose names are in
    ``world.SPACES`` and that the OWNER made. It deletes their tasks first,
@@ -100,6 +104,17 @@ def ymd(day: date) -> str:
     """A due time of 18:00 IST, as ``seed_demo.ymd``. A bare date reads as
     midnight, so a task due today would show as overdue all day."""
     return f"{day.isoformat()}T18:00:00+05:30"
+
+
+def today_shift(ctx) -> int:
+    """Days from the anchor Monday to the run day (0 to 6).
+
+    Team task due dates and the done blocks count from the run day. The
+    calendar weeks and the storyline dates count from the anchor, as the
+    deals of ``world`` do.
+    """
+    today = getattr(ctx, "today", None) or ctx.anchor
+    return max(0, min(6, (today - ctx.anchor).days))
 
 
 def _tx(conn):
@@ -573,8 +588,12 @@ def _description(spec: ProjectSpec, title: str, lead_name: str) -> str:
     )
 
 
-def plan_tasks(world, specs: list[ProjectSpec]) -> list[TaskPlan]:
-    """The generated tasks of every project, without the OWNER's own."""
+def plan_tasks(world, specs: list[ProjectSpec], shift: int = 0) -> list[TaskPlan]:
+    """The generated tasks of every project, without the OWNER's own.
+
+    ``shift`` is :func:`today_shift`. A due date counts from the run day, so a
+    run late in the week does not make the whole board overdue.
+    """
     out: list[TaskPlan] = []
     for index, spec in enumerate(specs):
         customs = tuple(s[0] for s in _space_meta(spec.space).statuses)
@@ -583,6 +602,7 @@ def plan_tasks(world, specs: list[ProjectSpec]) -> list[TaskPlan]:
         for title in project_titles(world, spec, index):
             h = _h(spec.key, title)
             status, due = _status_and_due(h, customs)
+            due = None if due is None else due + shift
             pick = (h // 23) % len(team)
             who = [team[pick].email]
             if (h // 19) % 3 == 0 and len(team) > 1:
@@ -639,7 +659,8 @@ def plan_storyline_tasks(world, specs: list[ProjectSpec]) -> list[TaskPlan]:
     return out
 
 
-#: The OWNER's team tasks, so My Day has rows on every day of the run week.
+#: The OWNER's team tasks, so My Day has rows on the run day and each of the
+#: six days after it.
 #: title, project key, day offset, status
 OWNER_TASKS = (
     ("Approve the capex note for a second HMC", "pj-cnc-line2", -2, "In progress"),
@@ -661,7 +682,9 @@ OWNER_TASKS = (
 )
 
 
-def plan_owner_tasks(world, specs: list[ProjectSpec]) -> list[TaskPlan]:
+def plan_owner_tasks(world, specs: list[ProjectSpec], shift: int = 0) -> list[TaskPlan]:
+    """The OWNER's team tasks, due from two days before the run day to six
+    days after it. ``shift`` is :func:`today_shift`."""
     keys = {s.key: s for s in specs}
     owner = _owner(world)
     out = []
@@ -671,7 +694,7 @@ def plan_owner_tasks(world, specs: list[ProjectSpec]) -> list[TaskPlan]:
             continue
         lead = world.person(spec.lead)
         out.append(TaskPlan(
-            project=pkey, title=title, status=status, due=due,
+            project=pkey, title=title, status=status, due=due + shift,
             importance=3 if i % 3 == 0 else 2, estimate=ESTIMATES[1 + i % 4],
             tags=(PROJECT_TAG.get(pkey, "general"), "md-review"),
             assignees=(owner, lead.email) if lead.email != owner else (owner,),
@@ -741,6 +764,12 @@ def comment_texts(plan: TaskPlan, customs: tuple[str, ...]) -> list[tuple[str, s
 
 #: Calendar range, in days from the anchor Monday. Sundays have no blocks.
 CAL_FIRST, CAL_LAST = -28, 13
+
+#: Complete each personal block before the run day. The Calendar shows no
+#: done task, so a completed past block leaves its day empty there. False
+#: keeps the past weeks full, but then the lens lists each past block as
+#: unfinished. The demo owner decides. True is the quiet choice.
+COMPLETE_PAST_BLOCKS = True
 
 
 @dataclass(frozen=True)
@@ -820,6 +849,12 @@ def _week_blocks(n: dict[str, Any], weekday: int, w: int) -> list[tuple]:
     return days.get(weekday, [])
 
 
+#: English month names. ``%b`` follows the locale of the process, and the
+#: title of a block must not change with the box it runs on.
+MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun",
+          "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
 def _raw_blocks(world) -> list[Block]:
     """The blocks by offset, with no date in them. The anchor is a Monday,
     so ``offset % 7`` is the weekday (0 is Monday, 6 is Sunday)."""
@@ -844,7 +879,8 @@ def calendar_blocks(world, anchor: date) -> list[Block]:
             out.append(b)
             continue
         day = anchor + timedelta(days=b.offset)
-        out.append(Block(b.offset, f"{b.title} (week of {day.day} {day:%b})",
+        label = f"{day.day} {MONTHS[day.month - 1]}"
+        out.append(Block(b.offset, f"{b.title} (week of {label})",
                          b.context, b.start, b.end, b.project))
     return out
 
@@ -1034,8 +1070,9 @@ def _seed_team(ctx, world, owner: str) -> tuple[dict, dict, _Made, dict[str, int
         })
         pids[spec.key] = str(node["id"])
     by_key = {s.key: s for s in specs}
-    plans = (plan_tasks(world, specs) + plan_storyline_tasks(world, specs)
-             + plan_owner_tasks(world, specs))
+    shift = today_shift(ctx)
+    plans = (plan_tasks(world, specs, shift) + plan_storyline_tasks(world, specs)
+             + plan_owner_tasks(world, specs, shift))
     made = _Made([], [])
     for plan in plans:
         spec = by_key[plan.project]
@@ -1061,7 +1098,7 @@ def _seed_lens(ctx, world, owner: str, spaces: dict, pids: dict,
     for b in calendar_blocks(world, ctx.anchor):
         start = _at(ctx, b.offset, *b.start).isoformat()
         end = _at(ctx, b.offset, *b.end).isoformat()
-        past = b.offset < 0
+        past = b.offset < today_shift(ctx)
         if b.project and b.project in pids:
             pid, spec = pids[b.project]
             lead = world.person(spec.lead).email
@@ -1085,7 +1122,7 @@ def _seed_lens(ctx, world, owner: str, spaces: dict, pids: dict,
                 "title": b.title, "context": b.context, "next_action": b.title,
                 "scheduled_start": start, "scheduled_end": end,
             })
-            if past:
+            if past and COMPLETE_PAST_BLOCKS:
                 _call(ctx, "POST", f"/projects/tasks/{task['id']}/complete", owner)
                 completed += 1
         else:
@@ -1209,12 +1246,13 @@ def verify(ctx) -> dict[str, int]:
             "WHERE a.organization_id = %s AND a.type = 'comment' "
             f"AND t.organization_id = %s AND t.root_project_id::text IN {spaces}",
             (org, org, *sp)),
-        "owner_tasks_this_week": one(
+        "owner_tasks_next_7_days": one(
             "SELECT count(*) FROM pm_tasks t JOIN pm_task_assignees a ON a.task_id = t.id "
             "WHERE t.organization_id = %s AND lower(a.assignee) = lower(%s) "
             "AND t.due_at >= %s AND t.due_at < %s "
             f"AND t.root_project_id::text IN {spaces}",
-            (org, owner, _at(ctx, 0, 0), _at(ctx, 7, 0), *sp)),
+            (org, owner, _at(ctx, today_shift(ctx), 0),
+             _at(ctx, today_shift(ctx) + 7, 0), *sp)),
         "personal_tasks": one(
             "SELECT count(*) FROM pm_tasks WHERE organization_id = %s "
             "AND project_id IN (SELECT id FROM pm_projects WHERE organization_id = %s "

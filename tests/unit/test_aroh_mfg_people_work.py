@@ -190,14 +190,32 @@ def test_blocks_are_ist_and_end_after_they_start(seeded):
             assert c[3]["due_at"].endswith("T18:00:00+05:30")
 
 
-def test_the_owner_has_team_tasks_due_on_each_day_of_the_run_week(seeded):
+def test_the_owner_has_team_tasks_due_on_the_run_day_and_the_six_after(seeded):
     ctx, _ = seeded
     days = Counter()
     for c in calls(ctx, "POST", "/projects/tasks"):
         if OWNER in c[3].get("assignees", []) and c[3].get("due_at"):
             days[day_of(c[3]["due_at"])] += 1
     for o in range(7):
-        assert days[ctx.anchor + timedelta(days=o)] >= 1, o
+        assert days[ctx.today + timedelta(days=o)] >= 1, o
+
+
+def test_open_team_tasks_count_from_the_run_day():
+    """A run on a Sunday gives the same share of late tasks as a Monday run."""
+    def late(ctx):
+        n = 0
+        for c in calls(ctx, "POST", "/projects/tasks"):
+            if c[3].get("due_at") and not c[3]["status_id"].endswith("-Done"):
+                n += day_of(c[3]["due_at"]) < ctx.today
+        return n
+
+    mon, sun = make_ctx(), make_ctx()
+    sun.today = sun.anchor + timedelta(days=6)
+    mon.today = mon.anchor
+    work.seed(mon)
+    work.seed(sun)
+    assert abs(late(sun) - late(mon)) <= 10
+    assert work.today_shift(sun) == 6 and work.today_shift(mon) == 0
 
 
 def test_the_lens_has_next_inbox_waiting_and_someday(seeded):
@@ -401,3 +419,28 @@ def test_verify_returns_integer_counts():
     for mod in (work, people):
         out = mod.verify(ctx)
         assert out and all(isinstance(v, int) for v in out.values())
+
+
+def test_a_week_label_uses_english_months_in_any_locale():
+    ctx = make_ctx()
+    blocks = work.calendar_blocks(world, ctx.anchor)
+    linked = [b.title for b in blocks if b.project]
+    assert linked
+    for title in linked:
+        label = title.rsplit("(week of ", 1)[1].rstrip(")")
+        day, month = label.split()
+        assert day.isdigit() and month in work.MONTHS
+
+
+def test_the_order_of_run_py_gives_the_same_rows_as_a_direct_seed():
+    """run.py calls reset, then seed, then verify. seed resets again, and that
+    second reset only repeats the same scoped statements."""
+    direct = make_ctx()
+    work.seed(direct)
+    ordered = make_ctx()
+    work.reset(ordered)
+    n_reset = len(ordered.conn.calls)
+    work.seed(ordered)
+    assert Counter(s for s, _ in ordered.conn.calls[n_reset:]) == Counter(
+        s for s, _ in direct.conn.calls)
+    assert len(ordered.api.calls) == len(direct.api.calls)
