@@ -130,6 +130,13 @@ NAMED_EXCEPTIONS: dict[tuple[str, str], str] = {
         "FORGE-4a. The Foreman of a machine reports and takes its start orders."
         " Only a box token with box:runner reaches it. It is not a Projects route."
     ),
+    # FORGE-W12a (metorite_forge.md §4.2): the read of the Foreman screen. It
+    # has no MCP tool, and the edge door `foreman_map_door` sends it.
+    ("GET", "/foreman/map"): (
+        "FORGE-W12a. The Foreman screen reads the agent map and the own machines"
+        " of its member. Only a box token with box:runner reaches it."
+        " It is not a Projects route."
+    ),
     # WS-MCP SW-77b (agent_coordination.md SW-77b): the read of the machine
     # record. It is not a Projects route, and the chat never reaches it.
     ("GET", "/agent-machines"): (

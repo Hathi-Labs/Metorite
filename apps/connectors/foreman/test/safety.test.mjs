@@ -157,11 +157,12 @@ test('rule 6: guard.mjs holds no network call, only the name of a header', () =>
 
 test('rule 6: the one call goes to a fixed address, with no redirect and with a time limit', () => {
   const text = fs.readFileSync(path.join(src, 'src', NETWORK_FILE), 'utf8');
-  assert.match(text, /fetch\(metoriteUrl\(route\), \{ method: 'POST', redirect: 'manual', .*signal: AbortSignal\.timeout\(TIMEOUT_MS\) \}\)/);
-  // The route is one of two fixed words (FORGE-7): never an address from input.
-  assert.deepEqual([...text.matchAll(/send\('([a-z]+)'/g)].map((m) => m[1]).sort(), ['mcp', 'sync']);
+  // FORGE-W12 (named exception): the one read of the Machines view is a GET. The method is a fixed word of the route `map`, never from input.
+  assert.match(text, /fetch\(metoriteUrl\(route\), \{ method: route === 'map' \? 'GET' : 'POST', redirect: 'manual', .*signal: AbortSignal\.timeout\(TIMEOUT_MS\) \}\)/);
+  // The route is one of three fixed words (FORGE-7, FORGE-W12): never an address from input.
+  assert.deepEqual([...text.matchAll(/send\('([a-z]+)'/g)].map((m) => m[1]).sort(), ['map', 'mcp', 'sync']);
   const conn = fs.readFileSync(path.join(src, 'src', 'connection.mjs'), 'utf8');
-  assert.match(conn, /export const ROUTES = Object\.freeze\(\{ mcp: '\/mcp', sync: '\/foreman\/sync' \}\);/);
+  assert.match(conn, /export const ROUTES = Object\.freeze\(\{ mcp: '\/mcp', sync: '\/foreman\/sync', map: '\/foreman\/map' \}\);/);
 });
 
 test('rule 6: the sync loop and the process facts (FORGE-7) import no network module', () => {

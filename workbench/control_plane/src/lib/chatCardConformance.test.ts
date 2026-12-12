@@ -306,7 +306,7 @@ const CONTROL_DEBT: Record<string, { count: number; why: string }> = {
   },
   "components/projects/ProjectToolCards.tsx": { count: 1, why: "the task row's open button" },
   "components/tasks/TaskToolCards.tsx": { count: 3, why: "the row, Apply plan and Open in My work. The Tasks pass" },
-  "components/ArtifactCard.tsx": { count: 1, why: "the file card's open row" },
+  "components/ArtifactCard.tsx": { count: 1, why: "the picture that wraps the inline image and opens the viewer" },
   "components/TodoPanel.tsx": { count: 1, why: "the plan's fold" },
 };
 
