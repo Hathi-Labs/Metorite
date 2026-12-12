@@ -498,13 +498,21 @@ class TestTwoOrgs:
             c.execute(text("INSERT INTO pm_agent_run_seen (run_id, member_email)"
                            " VALUES (CAST(:r AS uuid), :m)"), {"r": rid, "m": BEA})
         assert _seen_rows(w, rid) == []
+        from tests.unit._tenant_ladder import HARNESS_POLICY
+
+        # The product policies only: a local login that is not a superuser
+        # adds the harness policy (HARNESS_POLICY), and it is not the product's.
         with w.p.admin_engine.begin() as c:
-            forced, policies = c.execute(text(
+            forced, policies, tenant = c.execute(text(
                 "SELECT c.relforcerowsecurity,"
                 " (SELECT count(*) FROM pg_policies p WHERE p.tablename = c.relname"
+                "   AND p.policyname <> :harness),"
+                " (SELECT count(*) FROM pg_policies p WHERE p.tablename = c.relname"
+                "   AND p.policyname <> :harness"
                 "   AND p.qual LIKE '%app.tenant_id%' AND p.with_check LIKE '%app.tenant_id%')"
-                " FROM pg_class c WHERE c.oid = to_regclass('pm_agent_run_seen')")).one()
-        assert (forced, policies) == (True, 1)
+                " FROM pg_class c WHERE c.oid = to_regclass('pm_agent_run_seen')"),
+                {"harness": HARNESS_POLICY}).one()
+        assert (forced, policies, tenant) == (True, 1, 1)
 
     async def test_an_upper_case_address_is_refused_by_the_table(self, w, app_engine):  # noqa: F811
         task = _task(w)
