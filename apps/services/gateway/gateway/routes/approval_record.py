@@ -26,6 +26,10 @@ What it does, and what it does not do:
 * **The tenant is the bound one (R5).** The broker reads and writes
   ``pending_actions`` through ``acb_graph.tenant_session(current_tenant())``.
   This handler opens no session and reads no tenant of its own.
+* **It needs a person.** A proposal whose authority does not give
+  ``needs_approval`` (``suggest+apply`` with ``destructive=False``, or
+  ``autonomous``) gets ``ok: False``, so ``submit`` cannot record an
+  approval that no person made. A proposer uses ``authority="suggest"``.
 * **It does not fail on an odd payload.** An unknown ``kind`` is recorded as
   given. A missing kind or summary records ``None``. An ``args`` that is not a
   dict records ``{}``. Each text field has a cap, and ``args`` over
@@ -89,7 +93,29 @@ async def _record_handler(proposal: Any) -> dict[str, Any]:
     It is pure. It reads the proposal and returns the record. The broker
     persists the record on the row and stamps who and when. It never raises
     on an odd payload.
+
+    **It refuses when no person had to decide.** This record says "a person
+    approved". A proposal whose authority and ``destructive`` flag give a
+    disposition other than ``needs_approval`` can reach ``execute`` through
+    ``submit`` with no person, for example ``suggest+apply`` with
+    ``destructive=False``, or ``autonomous``. Then the handler answers
+    ``ok: False``, and the broker reads a failure. The check recomputes the
+    disposition from the authority, so it does not trust the ``disposition``
+    column of a row. A proposer uses ``authority="suggest"``.
     """
+    from action_broker.broker import AuthorityTier, Disposition, decide_disposition
+
+    try:
+        tier = AuthorityTier(getattr(proposal, "authority", None))
+        needs_person = decide_disposition(
+            tier, destructive=bool(getattr(proposal, "destructive", True)),
+        ) == Disposition.NEEDS_APPROVAL
+    except ValueError:
+        needs_person = False
+    if not needs_person:
+        return {"ok": False, "error": f"{ACTION} records a decision of a person, "
+                                      "so it needs the authority 'suggest'"}
+
     payload = getattr(proposal, "payload", None)
     if not isinstance(payload, dict):
         payload = {}

@@ -14,6 +14,7 @@ They show:
 * Approve makes no outbound call: each socket, SMTP and HTTP door raises, and
   none is called. The module imports no network library.
 * Decline (``reject``) ends ``rejected`` and runs no handler.
+* An auto-apply proposal, which no person decides, records no approval.
 * ``register_handlers`` is idempotent, and ``main.py`` calls it.
 """
 
@@ -109,7 +110,8 @@ def db(monkeypatch):
         release_tenant(token)
 
 
-def _row(payload, *, target="po:PO-2026-0412", actor="agent:procurement") -> dict:
+def _row(payload, *, target="po:PO-2026-0412", actor="agent:procurement",
+         authority="suggest") -> dict:
     """A pending ``approval.record`` row, as a SELECT reads it."""
     return {
         "id": uuid4(),
@@ -117,7 +119,7 @@ def _row(payload, *, target="po:PO-2026-0412", actor="agent:procurement") -> dic
         "action": ACTION,
         "target": target,
         "payload": payload,
-        "authority": "suggest",
+        "authority": authority,
         "destructive": True,
         "disposition": "needs_approval",
         "status": "pending",
@@ -216,6 +218,41 @@ def test_the_recorded_fields_are_bounded(db):
     assert len(record["target"]) == approval_record.TARGET_MAX
     assert len(record["proposed_by"]) == approval_record.ACTOR_MAX
     assert record["args"] == {} and record["args_truncated"] is True
+
+
+# ── No person, no record ─────────────────────────────────────────────────────
+
+def test_auto_apply_through_submit_records_no_approval(db):
+    """``submit`` with an auto-apply disposition runs ``execute`` with no
+    person. The handler refuses, so nothing reads as approved."""
+    from action_broker.broker import AuthorityTier, propose, submit
+
+    register_handlers()
+    for authority, destructive in ((AuthorityTier.SUGGEST_APPLY, False),
+                                   (AuthorityTier.AUTONOMOUS, True)):
+        proposal = propose("agent:procurement", ACTION, "po:PO-2026-0412",
+                           {"kind": "purchase_order", "summary": "x"},
+                           authority, destructive=destructive)
+        res = asyncio.run(submit(proposal))
+        assert res["ok"] is False and res["status"] == "failed", res
+        assert "suggest" in res["error"]
+
+
+def test_a_row_with_the_authority_autonomous_fails_on_approve(db):
+    register_handlers()
+    res = _approve(db, _row({"kind": "leave", "summary": "x"}, authority="autonomous"))
+    assert res["ok"] is False and res["status"] == "failed"
+    assert [u["status"] for u in db.updates()] == ["approved", "failed"]
+
+
+def test_a_row_marked_auto_apply_with_the_authority_suggest_still_applies(db):
+    """The check reads the authority, not the ``disposition`` column."""
+    register_handlers()
+    row = _row({"kind": "leave", "summary": "x"})
+    row["disposition"] = "auto_apply"
+    row["destructive"] = False
+    res = _approve(db, row)
+    assert res["ok"] is True and res["status"] == "applied"
 
 
 # ── No outbound call ─────────────────────────────────────────────────────────
