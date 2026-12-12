@@ -130,6 +130,7 @@ from gateway.routes.crm.core import (
     _tenant_session,
     custom_pairs,
     from_jsonb,
+    place_pairs,
     project_joined,
     qualify,
     router,
@@ -265,6 +266,8 @@ class ExportParams:
         self.closed_to = closed_to
         self.state = state
         self.custom = tuple(custom_pairs(request.query_params if request else None))
+        #: CRX 11a: the place filters, as ``records.ListParams`` reads them.
+        self.place = tuple(place_pairs(request.query_params if request else None))
         #: Read by ``records.list_query`` only. The export reads no page: its
         #: cap is a refusal (rule 2 above), and the clamp is never read here.
         self.page = 1

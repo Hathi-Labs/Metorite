@@ -37,7 +37,7 @@ from typing import Any
 from acb_auth import UserContext, get_current_user
 from acb_common import name_match
 from fastapi import Depends, Header, HTTPException, Query, Request
-from gateway.routes.crm import flags, lead_points, recycle, touch
+from gateway.routes.crm import flags, lead_points, places, recycle, touch
 from gateway.routes.crm.core import (
     CLOSING_TYPES,
     CONTACTS,
@@ -79,6 +79,7 @@ from gateway.routes.crm.core import (
     load_pipeline_start_status,
     now,
     pipeline_takes_unset,
+    place_pairs,
     record_zoho_tombstone,
     related_filters,
     related_hits,
@@ -242,6 +243,10 @@ class ListParams:
         #: ``custom.<key>=<value>`` and ``custom.<key>.in=a,b``, read off the
         #: request because the key names are not known up front.
         self.custom = tuple(custom_pairs(request.query_params if request else None))
+        #: CRX 11a: ``place.country``, ``place.state``, ``place.city`` and
+        #: ``place=none``, read off the request as ``custom`` is. Off the flag
+        #: ``places.list_filters`` takes none of them.
+        self.place = tuple(place_pairs(request.query_params if request else None))
 
 
 class DeleteResponse(BaseModel):
@@ -284,6 +289,8 @@ async def _list(
         # CRM-C4a: the live name of each lookup value, one query for each
         # target entity.
         await attach_lookup_names(db, entity.slug, found.rows)
+        # CRX 11a: the place of each row of the page, one read, on the flag only.
+        await places.attach(db, entity, found.rows)
         return found
 
 
@@ -364,6 +371,8 @@ async def list_query(
             closed_from=getattr(params, "closed_from", None),
             closed_to=getattr(params, "closed_to", None),
             custom=params.custom,
+            # CRX 11a: `getattr` keeps a caller whose params predate the place.
+            place=getattr(params, "place", ()),
         ),
     )
     # HRD-18a: the related names, read once for the count and the page.
@@ -392,6 +401,8 @@ async def _get(entity: Entity, record_id: str) -> dict:
         await attach_lookup_names(db, entity.slug, [wired])
         # CRX 2a: where a lead or a deal came from. No key for an org off the flag.
         await touch.attach(db, current_tenant(), entity, row, wired)
+        # CRX 11a: the place, or the place of a deal's company. No key off the flag.
+        await places.attach(db, entity, [wired])
         return wired
 
 
@@ -560,6 +571,9 @@ async def create_record(
     # CRM-C4a: `custom` is checked against the field definitions below, in
     # the session, and never written as the caller sent it.
     given_custom = values.pop("custom", None)
+    # CRX 11a: the place leaves the values first, so each check reads the keys
+    # of before the slice. `places.resolve` gives its columns on the flag only.
+    given_place = places.take(values)
     validate_source(values)
     missing = [
         name for name in entity.required
@@ -601,6 +615,8 @@ async def create_record(
         custom = await custom_for_create(db, entity.slug, given_custom, system=system)
         if custom:
             values["custom"] = custom
+        values.update(await places.resolve(
+            db, entity, given_place, custom=custom or None, custom_changed=bool(custom)))
         row = await insert_row(db, entity.table, values)
         if entity.slug in ENTITY_TYPES:
             # CRX 4a: the entry row of a new lead or deal, in this transaction.
@@ -611,6 +627,7 @@ async def create_record(
             else:
                 await staged.deal(db, row)
         out = row_to_dict(row, entity.model)
+        places.attach_written(entity, row, out)
     await staged.send()
     return out
 
@@ -642,6 +659,8 @@ async def patch_record(
     if within is not None and "status_id" in values:
         raise ValueError("a write in the caller's session moves no stage")
     given_custom = values.pop("custom", None)
+    # CRX 11a: the place leaves the values first (see `create_record`).
+    given_place = places.take(values)
     validate_source(values)
     # An endpoint called DIRECTLY gets FastAPI's sentinel, not a string. Only a
     # string is a header (see `require_precondition`).
@@ -696,12 +715,33 @@ async def patch_record(
             _recompute_lead_name(record, values)
         if merge is not None and (merge.put or merge.drop):
             values["custom"] = merge
+        # CRX 11a: the place columns, after the custom merge, so a GSTIN that
+        # this PATCH writes can fill the state. `{}` off the flag.
+        values.update(await places.resolve(
+            db, entity, given_place, row=record,
+            custom=_merged_custom(record, merge),
+            custom_changed=merge is not None and bool(merge.put or merge.drop),
+        ))
         if not values:
             out = row_to_dict(record, entity.model)
+            places.attach_written(entity, record, out)
         else:
             row = await update_row(db, entity.table, record_id, values)
             out = row_to_dict(row, entity.model)
+            places.attach_written(entity, row, out)
     await staged.send()
+    return out
+
+
+def _merged_custom(record: Any, merge: CustomMerge | None) -> dict[str, Any]:
+    """The custom map of *record* after *merge*: the put keys over the stored
+    ones, less the dropped keys (CRX 11a reads a GSTIN from it)."""
+    stored = from_jsonb(getattr(record, "custom", None))
+    out = dict(stored) if isinstance(stored, dict) else {}
+    if merge is not None:
+        out.update(merge.put)
+        for key in merge.drop:
+            out.pop(key, None)
     return out
 
 

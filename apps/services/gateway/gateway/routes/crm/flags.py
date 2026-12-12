@@ -1823,6 +1823,16 @@ async def require_crm_merge(
         raise HTTPException(status_code=404, detail="Not Found")
 
 
+async def require_crm_places(
+    user: Annotated[UserContext, Depends(get_current_user)],
+) -> None:
+    """404 unless the caller's organization has a place on each record (CRX
+    11a). It runs before FastAPI checks a query value. It reads
+    ``user.organization_id`` and nothing else."""
+    if not places_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail="Not Found")
+
+
 async def require_crm_lead_assign(
     user: Annotated[UserContext, Depends(get_current_user)],
 ) -> None:

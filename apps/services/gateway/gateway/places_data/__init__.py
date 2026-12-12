@@ -248,13 +248,15 @@ def find_city(country_code: str, name: str, state_code: str | None = None) -> Ci
 
     The largest city of that name wins. With *state_code* (India only), a city
     of that state wins over a larger one of another state. A renamed Indian
-    city matches its old name (:data:`CITY_ALIASES`)."""
+    city matches its old name too (:data:`CITY_ALIASES`), so "Baroda" finds
+    Vadodara and not the smaller town that GeoNames calls Baroda."""
     key = fold(name)
     country = country_code.upper()
-    found = _city_index().get((country, key))
-    if not found and country == INDIA:
-        alias = CITY_ALIASES.get(key)
-        found = _city_index().get((country, alias)) if alias else None
+    found = list(_city_index().get((country, key), ()))
+    alias = CITY_ALIASES.get(key) if country == INDIA else None
+    if alias:
+        found += _city_index().get((country, alias), ())
+        found.sort(key=lambda c: -c.population)
     if not found:
         return None
     if state_code:

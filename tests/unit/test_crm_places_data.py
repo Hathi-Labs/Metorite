@@ -1,0 +1,288 @@
+"""The place lookup files of the gateway, and the pure rules of a place (CRX 11a).
+
+Spec: ``project-docs/specs/crm_complete.md`` §18, slice 11a (task 6240). Code:
+``gateway/places_data`` (the files and their reader) and
+``gateway/routes/crm/places.py`` (``plan_place``, ``list_filters``).
+
+Hermetic: no database and no network. The R8 suite is
+``tests/unit/test_crm_places_r8.py``.
+
+What this proves:
+
+1. The two files hold the rows that the build made: 19,238 PIN codes and
+   34,275 cities. Each file is under the 1024 KB limit of the repo.
+2. Known PIN codes read their place: 560066 is Bengaluru Urban in Karnataka,
+   411001 is Pune in Maharashtra, and 110001 is in Delhi with the city New
+   Delhi.
+3. The 36 states are the names of the DataMeet state map, each PIN names
+   one of them, and each state holds a PIN.
+4. The state codes of a GSTIN name a state of the list. 97 names none.
+5. Each new name of a renamed city is a city of the file.
+6. The rules of a write: a PIN fills, a typed value wins, an unknown PIN is a
+   422, a city gives a point, a GSTIN fills an empty state only.
+7. The filter grammar binds every value, and a deal filters by its company.
+"""
+
+from __future__ import annotations
+
+import pytest
+from fastapi import HTTPException
+from gateway import places_data as pd
+from gateway.routes.crm import places
+from gateway.routes.crm.core import DEALS, LEADS
+
+#: The names of the DataMeet state map (`india-states.js` of the research page
+#: `project-docs/research/crm_map_2026-12/`): 36 states and union territories.
+DATAMEET_STATES = frozenset({
+    "Andaman & Nicobar", "Andhra Pradesh", "Arunachal Pradesh", "Assam", "Bihar",
+    "Chandigarh", "Chhattisgarh", "Dadra and Nagar Haveli and Daman and Diu", "Delhi",
+    "Goa", "Gujarat", "Haryana", "Himachal Pradesh", "Jammu & Kashmir", "Jharkhand",
+    "Karnataka", "Kerala", "Ladakh", "Lakshadweep", "Madhya Pradesh", "Maharashtra",
+    "Manipur", "Meghalaya", "Mizoram", "Nagaland", "Odisha", "Puducherry", "Punjab",
+    "Rajasthan", "Sikkim", "Tamil Nadu", "Telangana", "Tripura", "Uttar Pradesh",
+    "Uttarakhand", "West Bengal",
+})
+
+#: The limit of `check-added-large-files` in `.pre-commit-config.yaml`.
+MAX_FILE_BYTES = 1024 * 1024
+
+
+def _gstin(state: str, pan: str = "AAPFU0939F", entity: str = "1") -> str:
+    """A GSTIN of the standard form, with its correct check character."""
+    from gateway.kb_entities.graph import gstin_check
+
+    first14 = f"{state}{pan}{entity}Z"
+    return first14 + gstin_check(first14)
+
+
+# ── 1. The files ────────────────────────────────────────────────────────────
+
+
+def test_the_files_hold_the_rows_of_the_build() -> None:
+    assert len(pd.pins()) == 19238
+    assert len(pd.cities()) == 34275
+    assert len({c.country_code for c in pd.cities()}) == 244
+
+
+def test_each_file_is_under_the_repo_limit() -> None:
+    for path in (pd.PINS_FILE, pd.CITIES_FILE):
+        assert 0 < path.stat().st_size < MAX_FILE_BYTES, path.name
+
+
+def test_the_readme_credits_geonames() -> None:
+    readme = (pd.HERE / "README.md").read_text(encoding="utf-8")
+    assert "GeoNames" in readme and "CC BY 4.0" in readme
+    assert "scripts/build_place_data.py" in readme
+
+
+# ── 2. Known PIN codes ──────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(("pin", "district", "state", "city"), [
+    ("560066", "Bengaluru Urban", "Karnataka", "Bengaluru"),
+    ("411001", "Pune", "Maharashtra", "Pune"),
+    ("110001", "Central Delhi", "Delhi", "New Delhi"),
+    ("122001", "Gurgaon", "Haryana", "Gurugram"),
+])
+def test_a_known_pin_reads_its_place(pin: str, district: str, state: str, city: str) -> None:
+    found = pd.pins()[pin]
+    assert (found.district, found.state_name, found.city) == (district, state, city)
+    assert 6 < found.lat < 37 and 68 < found.lng < 98, "a point in India"
+
+
+def test_a_pin_of_leh_is_in_ladakh() -> None:
+    assert pd.pins()["194101"].state_name == "Ladakh"
+
+
+# ── 3. The states ───────────────────────────────────────────────────────────
+
+
+def test_the_states_are_the_datameet_names() -> None:
+    assert {name for name, _, _ in pd.INDIA_STATES} == DATAMEET_STATES
+    assert len(pd.INDIA_STATES) == 36
+    assert len(pd.STATE_CODE) == 36 and len(pd.ADMIN1_STATE) == 36
+
+
+def test_each_pin_names_a_state_of_the_list_and_each_state_has_a_pin() -> None:
+    named = {p.state_name for p in pd.pins().values()}
+    assert named == DATAMEET_STATES
+
+
+@pytest.mark.parametrize(("typed", "code"), [
+    ("Karnataka", "KA"), ("karnataka", "KA"), ("KA", "KA"), ("Orissa", "OD"),
+    ("Pondicherry", "PY"), ("Jammu and Kashmir", "JK"), ("Andaman and Nicobar Islands", "AN"),
+    ("Atlantis", None), ("", None),
+])
+def test_a_typed_state_finds_its_code(typed: str, code: str | None) -> None:
+    assert pd.india_state(typed) == code
+
+
+# ── 4. GSTIN state codes ────────────────────────────────────────────────────
+
+
+def test_the_gstin_codes_name_states_of_the_list() -> None:
+    # 01 to 38: 25 and 26 are one territory now, and 28 and 37 are one state.
+    assert sorted(pd.GSTIN_STATES) == [f"{n:02d}" for n in range(1, 39)]
+    assert set(pd.GSTIN_STATES.values()) <= set(pd.STATE_NAME)
+    assert "97" not in pd.GSTIN_STATES, "the other territory names no state"
+    assert pd.STATE_NAME[pd.GSTIN_STATES["29"]] == "Karnataka"
+    assert pd.STATE_NAME[pd.GSTIN_STATES["27"]] == "Maharashtra"
+
+
+def test_a_gstin_in_a_tax_field_names_its_state() -> None:
+    assert places.gstin_state_of({"gstin": _gstin("29")}) == "KA"
+    assert places.gstin_state_of({"GST_No": f"GSTIN: {_gstin('27')}"}) == "MH"
+    # A field whose name is no tax word is not read.
+    assert places.gstin_state_of({"notes": _gstin("29")}) is None
+    # Except the certified tax id field of the companies.
+    assert places.gstin_state_of({"registration": _gstin("29")}, "registration") == "KA"
+    # A wrong check character is no GSTIN.
+    bad = _gstin("29")[:-1] + ("A" if _gstin("29")[-1] != "A" else "B")
+    assert places.gstin_state_of({"gstin": bad}) is None
+
+
+# ── 5. City names ───────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("old", sorted(pd.CITY_ALIASES))
+def test_each_old_city_name_finds_a_city(old: str) -> None:
+    found = pd.find_city("IN", old)
+    assert found is not None, f"{old} -> {pd.CITY_ALIASES[old]} is no city of the file"
+    assert pd.fold(found.name) == pd.CITY_ALIASES[old] or pd.fold(
+        found.ascii_name) == pd.CITY_ALIASES[old]
+
+
+def test_a_city_of_a_state_wins_over_a_larger_one_of_another() -> None:
+    assert pd.find_city("IN", "Aurangabad", "BR").state_code == "BR"
+    assert pd.find_city("IN", "Aurangabad").state_code == "MH", "the largest wins"
+
+
+# ── 6. The rules of a write ─────────────────────────────────────────────────
+
+EMPTY = dict.fromkeys(places.PLACE_COLUMNS)
+
+
+def _plan(typed: dict, stored: dict | None = None, gstin: str | None = None) -> dict:
+    return places.plan_place(places.clean_typed(typed), {**EMPTY, **(stored or {})}, gstin)
+
+
+def test_a_pin_fills_the_district_the_state_the_country_and_the_point() -> None:
+    out = _plan({"pin": "560 066"})
+    assert out["pin"] == "560066"
+    assert (out["district"], out["state_name"], out["state_code"], out["country_code"]) == (
+        "Bengaluru Urban", "Karnataka", "KA", "IN")
+    assert out["city"] == "Bengaluru"
+    assert out["lat"] == pd.pins()["560066"].lat
+    assert (out["place_precision"], out["place_source"]) == ("pin", "pin")
+
+
+def test_a_typed_value_wins_over_the_pin() -> None:
+    out = _plan({"pin": "560066", "city": "Whitefield", "state_name": "kerala"})
+    assert out["city"] == "Whitefield"
+    assert out["state_name"] == "Kerala", "typed, and in its DataMeet form"
+    assert out["district"] == "Bengaluru Urban", "the PIN fills what was not typed"
+
+
+@pytest.mark.parametrize(("pin", "code"), [("999999", "pin_unknown"), ("012345", "pin_shape"),
+                                           ("5600", "pin_shape")])
+def test_a_bad_pin_is_a_422_with_a_next_step(pin: str, code: str) -> None:
+    with pytest.raises(HTTPException) as caught:
+        _plan({"pin": pin})
+    assert caught.value.status_code == 422
+    assert caught.value.detail["code"] == code
+    assert "type the city" in caught.value.detail["message"]
+
+
+def test_a_city_with_a_country_gives_the_point_of_the_city() -> None:
+    out = _plan({"city": "Bangalore", "country_code": "in"})
+    assert out["country_code"] == "IN"
+    assert (out["lat"], out["lng"]) == (pd.find_city("IN", "Bengaluru").lat,
+                                        pd.find_city("IN", "Bengaluru").lng)
+    assert (out["place_precision"], out["place_source"]) == ("city", "typed")
+    assert out["state_name"] is None, "a city fills no state"
+
+
+def test_an_unknown_city_keeps_no_point() -> None:
+    out = _plan({"city": "Nowhere Town", "country_code": "IN"})
+    assert out["lat"] is None and out["place_precision"] == "city"
+
+
+def test_a_gstin_fills_an_empty_state_only() -> None:
+    out = _plan({}, gstin="KA")
+    assert (out["state_name"], out["country_code"]) == ("Karnataka", "IN")
+    assert (out["place_precision"], out["place_source"]) == ("state", "gstin")
+    # A stored state, typed or filled, never moves for a GSTIN.
+    assert _plan({}, {"state_name": "Kerala", "state_code": "KL", "country_code": "IN",
+                      "place_precision": "state", "place_source": "typed"}, "KA") == {}
+
+
+def test_a_new_pin_moves_the_place_and_an_unchanged_one_keeps_its_point() -> None:
+    first = _plan({"pin": "560066"})
+    assert _plan({}, first) == {}, "nothing changes"
+    moved = _plan({"pin": "411001"}, first)
+    assert (moved["state_name"], moved["district"]) == ("Maharashtra", "Pune")
+    kept = _plan({"city": "Whitefield"}, first)
+    assert kept["lat"] == first["lat"] and kept["place_precision"] == "pin"
+
+
+def test_a_cleared_pin_takes_its_district_and_its_point() -> None:
+    first = _plan({"pin": "560066"})
+    out = _plan({"pin": None, "city": "Mumbai"}, first)
+    assert out["pin"] is None and out["district"] is None
+    assert out["lat"] == pd.find_city("IN", "Mumbai").lat and out["place_precision"] == "city"
+
+
+def test_a_state_off_the_list_of_india_is_a_422() -> None:
+    with pytest.raises(HTTPException) as caught:
+        _plan({"state_name": "Atlantis", "country_code": "IN"})
+    assert caught.value.detail["code"] == "state_unknown"
+
+
+def test_a_state_of_another_country_stays_as_typed() -> None:
+    out = _plan({"state_name": "Bavaria", "country_code": "DE"})
+    assert (out["state_name"], out["state_code"], out["place_precision"]) == (
+        "Bavaria", None, "state")
+
+
+def test_a_clear_empties_every_column() -> None:
+    first = _plan({"pin": "560066"})
+    assert places.plan_place({}, first, clear=True) == EMPTY
+
+
+# ── 7. The filter grammar ───────────────────────────────────────────────────
+
+
+def _filters(entity, pairs, monkeypatch) -> tuple[list[str], dict]:
+    monkeypatch.setattr(places, "_on", lambda org=None: True)
+    return places.list_filters(entity, pairs)
+
+
+def test_the_filters_bind_every_value(monkeypatch) -> None:
+    clauses, bound = _filters(LEADS, [("place.state", "karnataka"), ("place.country", "in"),
+                                      ("place.city", "Pune")], monkeypatch)
+    assert bound == {"pl_state": ["Karnataka"], "pl_country": ["IN"], "pl_city": ["pune"]}
+    joined = " ".join(clauses)
+    assert "karnataka" not in joined.lower().replace("pl_state", "")
+    assert "Pune" not in joined
+
+
+def test_a_deal_filters_by_its_company(monkeypatch) -> None:
+    (clause,), _ = _filters(DEALS, [("place.state", "Karnataka")], monkeypatch)
+    assert clause.startswith("company_id IN (SELECT pc.id FROM crm_companies pc")
+    (none,), _ = _filters(DEALS, [("place", "none")], monkeypatch)
+    assert none.startswith("(company_id IS NULL OR company_id IN")
+
+
+@pytest.mark.parametrize("pairs", [
+    [("place", "some")], [("place.zip", "1")], [("place", "none"), ("place.state", "Goa")],
+    [("place.country", "India")],
+])
+def test_a_bad_filter_is_a_422(pairs, monkeypatch) -> None:
+    with pytest.raises(HTTPException) as caught:
+        _filters(LEADS, pairs, monkeypatch)
+    assert caught.value.status_code == 422
+
+
+def test_off_the_flag_no_pair_is_taken(monkeypatch) -> None:
+    monkeypatch.setattr(places, "_on", lambda org=None: False)
+    assert places.list_filters(LEADS, [("place.zip", "bad")]) == ([], {})

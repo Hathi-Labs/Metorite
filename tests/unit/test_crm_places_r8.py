@@ -1,0 +1,402 @@
+"""R8 — a place on each record (CRX rung 11a, task 6240).
+
+Spec: ``project-docs/specs/crm_complete.md`` §18, slice 11a. Code:
+``routes/crm/places.py``, its callers in ``records.py``, ``core.extra_filters``
+and ``settings.py``, and migration 773 (found by CONTENT, never by number).
+
+What this proves against a REAL Postgres, as the NON-privileged role under
+FORCE RLS, through the real ``/crm`` router, with two organizations:
+
+1. Migration 773 runs again and changes nothing. The columns are nullable,
+   the CHECKs are valid, and the two indexes of each table exist.
+2. ``GET /crm/mode`` says ``places`` only on the flag.
+3. A PIN fills the district, the state, the country and the point of a lead.
+4. A typed value wins over a filled one, in one write and across writes.
+5. A PIN that the lookup does not know is a 422 in plain words, and it writes
+   nothing.
+6. A GSTIN in a tax field of a company fills an empty state, and never a
+   typed one.
+7. The place filters narrow the list, the aggregate and the export the same
+   way, and org B sees none of org A's records.
+8. A deal reads the place of its company at query time, and filters by it.
+9. The lookup route answers a PIN and a city.
+10. Off the flag, each answer is the answer of before: no ``place`` key, no
+    column written, each filter left out, and the lookup is a 404.
+
+Without the database every test here SKIPS, and the run reads green. A skip is
+not a pass.
+"""
+
+# ruff: noqa: F811 - the fixtures come in by import and are used as arguments
+from __future__ import annotations
+
+import csv
+import io
+import re
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+pytest.importorskip("sqlalchemy")
+
+from acb_common import get_settings
+from sqlalchemy import text
+
+from tests.unit import _r8_lists as r8_lists
+from tests.unit.test_crm_product_r8 import _call, _member, _scalar
+from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
+    _DB_GATE,
+    app_engine,
+    promoted,
+)
+
+pytestmark = _DB_GATE
+
+_MIGRATIONS = Path(__file__).resolve().parents[2] / "infra" / "postgres"
+_WIPE = ("crm_status_changes", "crm_activities", "crm_deal_contacts", "crm_deals",
+         "crm_leads", "crm_contacts", "crm_companies", "crm_change_log",
+         "crm_deal_statuses", "crm_lead_statuses", "crm_field_defs", "crm_settings")
+_TABLES = ("crm_leads", "crm_contacts", "crm_companies")
+_COLUMNS = ("country_code", "state_code", "state_name", "district", "city", "pin",
+            "lat", "lng", "place_precision", "place_source")
+
+
+def _gstin(state: str) -> str:
+    from gateway.kb_entities.graph import gstin_check
+
+    first14 = f"{state}AAPFU0939F1Z"
+    return first14 + gstin_check(first14)
+
+
+def _flag(monkeypatch: pytest.MonkeyPatch, orgs: str) -> None:
+    monkeypatch.setattr(get_settings(), "crm_places_orgs", orgs, raising=False)
+
+
+@pytest.fixture
+def pl(promoted, monkeypatch):
+    """Two Native orgs with the CRM on. The places flag is on for both. Org A
+    made the company field `gstin`."""
+    from tests.unit._crm_fakes import crm_switch_on
+
+    crm_switch_on(monkeypatch, "*")
+    _flag(monkeypatch, "*")
+    orgs = (promoted.org_a, promoted.org_b)
+
+    def wipe(c: Any) -> None:
+        for org in orgs:
+            for table in _WIPE:
+                c.execute(text(f"DELETE FROM {table} WHERE organization_id = "
+                               "CAST(:o AS uuid)"), {"o": org})
+
+    with promoted.admin_engine.begin() as c:
+        wipe(c)
+        for org in orgs:
+            o = {"o": org}
+            c.execute(text("INSERT INTO crm_settings (organization_id, mode, access) "
+                           "VALUES (CAST(:o AS uuid), 'native', 'everyone')"), o)
+            c.execute(text("INSERT INTO crm_deal_statuses (organization_id, name, position, "
+                           "type, is_default, probability) VALUES "
+                           "(CAST(:o AS uuid), 'Open', 0, 'open', true, 10)"), o)
+            c.execute(text("INSERT INTO crm_lead_statuses (organization_id, name, position, "
+                           "type, is_default) VALUES (CAST(:o AS uuid), 'New', 0, 'open', true)"),
+                      o)
+        c.execute(text("INSERT INTO crm_field_defs (organization_id, entity, key, label, type, "
+                       "source) VALUES (CAST(:a AS uuid), 'company', 'gstin', 'GSTIN', 'text', "
+                       "'manual')"), {"a": promoted.org_a})
+    yield promoted
+    with promoted.admin_engine.begin() as c:
+        wipe(c)
+
+
+async def _ok(p: Any, org: str, method: str, path: str, body: Any = None,
+              code: int = 200) -> Any:
+    res = await _call(p, _member(org), method, path, body)
+    assert res.status_code == code, res.text
+    return res.json()
+
+
+def _row(p: Any, table: str, record_id: str) -> Any:
+    with p.admin_engine.connect() as c:
+        return c.execute(text(f"SELECT * FROM {table} WHERE id = CAST(:i AS uuid)"),
+                         {"i": record_id}).first()
+
+
+def _raw_lead(c: Any, org: str, name: str) -> Any:
+    """A lead as the SQL of an old gateway writes it: no place column named."""
+    return c.execute(text(
+        "INSERT INTO crm_leads (organization_id, lead_name, status_id) VALUES "
+        "(CAST(:o AS uuid), :n, (SELECT id FROM crm_lead_statuses WHERE "
+        "organization_id = CAST(:o AS uuid) AND name = 'New')) RETURNING id"),
+        {"o": org, "n": name}).scalar()
+
+
+async def _lead(p: Any, org: str, name: str, place: dict | None = None) -> dict:
+    body: dict[str, Any] = {"first_name": name}
+    if place is not None:
+        body["place"] = place
+    return await _ok(p, org, "POST", "/crm/leads", body, code=201)
+
+
+# ── Static ──────────────────────────────────────────────────────────────────
+
+
+def test_this_suite_is_named_in_the_ci_skip_guard() -> None:
+    assert "tests/unit/test_crm_places_r8.py" in r8_lists.must_run()
+
+
+# ── 1. The migration ────────────────────────────────────────────────────────
+
+
+def _migration() -> Path:
+    adds = re.compile(r"ADD\s+COLUMN\s+IF\s+NOT\s+EXISTS\s+place_precision\b")
+    found = [f for f in _MIGRATIONS.glob("*.sql") if adds.search(f.read_text(encoding="utf-8"))]
+    assert len(found) == 1, found
+    return found[0]
+
+
+def test_r8_the_migration_runs_again_and_changes_nothing(pl) -> None:
+    sql = _migration().read_text(encoding="utf-8")
+    raw = pl.admin_engine.raw_connection()
+    try:
+        raw.autocommit = True
+        with raw.cursor() as cur:
+            cur.execute(sql)
+            cur.execute(sql)
+    finally:
+        raw.close()
+    with pl.admin_engine.connect() as c:
+        for table in _TABLES:
+            cols = {r.column_name: r for r in c.execute(text(
+                "SELECT column_name, is_nullable, column_default FROM information_schema.columns "
+                "WHERE table_name = :t AND column_name = ANY(:c)"),
+                {"t": table, "c": list(_COLUMNS)})}
+            assert set(cols) == set(_COLUMNS), table
+            assert all(r.is_nullable == "YES" and r.column_default is None
+                       for r in cols.values()), table
+            checks = c.execute(text(
+                "SELECT conname, convalidated FROM pg_constraint WHERE conrelid = "
+                "CAST(:t AS regclass) AND conname LIKE :n"),
+                {"t": table, "n": f"{table}_place_%"}).fetchall()
+            assert {r.conname for r in checks} == {
+                f"{table}_place_{k}" for k in ("precision", "source", "point", "country")}
+            assert all(r.convalidated for r in checks), table
+            indexes = {r.indexname for r in c.execute(text(
+                "SELECT indexname FROM pg_indexes WHERE tablename = :t"), {"t": table})}
+            assert {f"idx_{table}_place_state", f"idx_{table}_place_point"} <= indexes
+
+
+def test_r8_the_checks_refuse_a_bad_value(pl) -> None:
+    with pl.admin_engine.begin() as c:
+        lead = _raw_lead(c, pl.org_a, "Checked")
+    for column, value in (("place_precision", "street"), ("place_source", "guess"),
+                          ("country_code", "india"), ("lat", "91")):
+        with pytest.raises(Exception, match="place_"), pl.admin_engine.begin() as c:
+            extra = ", lng = 1" if column == "lat" else ""
+            c.execute(text(f"UPDATE crm_leads SET {column} = :v{extra} WHERE id = :i"),
+                      {"v": float(value) if column == "lat" else value, "i": lead})
+
+
+def test_r8_old_code_still_inserts_and_updates(pl) -> None:
+    """An old gateway names none of the columns: its INSERT and UPDATE work."""
+    with pl.admin_engine.begin() as c:
+        lead = _raw_lead(c, pl.org_a, "Old code")
+        c.execute(text("UPDATE crm_leads SET lead_name = 'Old code 2' WHERE id = :i"),
+                  {"i": lead})
+    row = _row(pl, "crm_leads", str(lead))
+    assert row.lead_name == "Old code 2"
+    assert all(getattr(row, col) is None for col in _COLUMNS)
+
+
+# ── 2. The mode ─────────────────────────────────────────────────────────────
+
+
+async def test_r8_the_mode_says_places_only_on_the_flag(pl, app_engine, monkeypatch) -> None:
+    body = await _ok(pl, pl.org_a, "GET", "/crm/mode")
+    assert body.get("places") is True
+    _flag(monkeypatch, "")
+    body = await _ok(pl, pl.org_a, "GET", "/crm/mode")
+    assert "places" not in body
+
+
+# ── 3, 4 and 5. A PIN, a typed value, an unknown PIN ────────────────────────
+
+
+async def test_r8_a_pin_fills_the_place_of_a_lead(pl, app_engine) -> None:
+    lead = await _lead(pl, pl.org_a, "Asha", {"pin": "560066"})
+    place = lead["place"]
+    assert (place["district"], place["state_name"], place["state_code"],
+            place["country_code"], place["city"], place["pin"]) == (
+        "Bengaluru Urban", "Karnataka", "KA", "IN", "Bengaluru", "560066")
+    assert (place["precision"], place["source"]) == ("pin", "pin")
+    row = _row(pl, "crm_leads", lead["id"])
+    assert (row.state_name, row.place_precision, row.place_source) == ("Karnataka", "pin", "pin")
+    assert 12 < row.lat < 14 and 77 < row.lng < 78
+    read = await _ok(pl, pl.org_a, "GET", f"/crm/leads/{lead['id']}")
+    assert read["place"] == place
+
+
+async def test_r8_a_typed_value_wins_over_a_filled_one(pl, app_engine) -> None:
+    contact = await _ok(pl, pl.org_a, "POST", "/crm/contacts", {
+        "first_name": "Ravi", "place": {"pin": "560066", "city": "Whitefield"}}, code=201)
+    assert contact["place"]["city"] == "Whitefield"
+    assert contact["place"]["state_name"] == "Karnataka"
+    # Across writes: a later PATCH that names only the state keeps the PIN point.
+    patched = await _ok(pl, pl.org_a, "PATCH", f"/crm/contacts/{contact['id']}",
+                        {"place": {"state_name": "Kerala"}})
+    assert patched["place"]["state_name"] == "Kerala"
+    assert patched["place"]["city"] == "Whitefield"
+    assert patched["place"]["precision"] == "pin"
+    # A new PIN fills each field that its body does not name.
+    moved = await _ok(pl, pl.org_a, "PATCH", f"/crm/contacts/{contact['id']}",
+                      {"place": {"pin": "411001"}})
+    assert (moved["place"]["state_name"], moved["place"]["city"]) == ("Maharashtra", "Pune")
+
+
+async def test_r8_an_unknown_pin_is_a_422_and_writes_nothing(pl, app_engine) -> None:
+    before = _scalar(pl, "SELECT count(*) FROM crm_leads WHERE organization_id = "
+                         "CAST(:o AS uuid)", o=pl.org_a)
+    res = await _call(pl, _member(pl.org_a), "POST", "/crm/leads",
+                      {"first_name": "Nobody", "place": {"pin": "999999"}})
+    assert res.status_code == 422
+    detail = res.json()["detail"]
+    assert detail["code"] == "pin_unknown" and detail["field"] == "place.pin"
+    assert "We do not know the PIN code 999999" in detail["message"]
+    assert "type the city" in detail["message"]
+    after = _scalar(pl, "SELECT count(*) FROM crm_leads WHERE organization_id = "
+                        "CAST(:o AS uuid)", o=pl.org_a)
+    assert after == before
+
+
+async def test_r8_a_city_with_a_country_gives_the_point(pl, app_engine) -> None:
+    lead = await _lead(pl, pl.org_a, "Meera", {"city": "Pune", "country_code": "IN"})
+    assert lead["place"]["precision"] == "city" and lead["place"]["source"] == "typed"
+    assert 18 < lead["place"]["lat"] < 19
+
+
+# ── 6. A GSTIN ──────────────────────────────────────────────────────────────
+
+
+async def test_r8_a_gstin_fills_the_state_and_never_a_typed_one(pl, app_engine) -> None:
+    company = await _ok(pl, pl.org_a, "POST", "/crm/organizations", {
+        "name": "Fracktal Test", "custom": {"gstin": _gstin("29")}}, code=201)
+    assert company["place"]["state_name"] == "Karnataka"
+    assert (company["place"]["precision"], company["place"]["source"]) == ("state", "gstin")
+    # A typed state wins.
+    typed = await _ok(pl, pl.org_a, "PATCH", f"/crm/organizations/{company['id']}",
+                      {"place": {"state_name": "Goa"}})
+    assert typed["place"]["state_name"] == "Goa"
+    # A new GSTIN of another state does not move a stored state.
+    again = await _ok(pl, pl.org_a, "PATCH", f"/crm/organizations/{company['id']}",
+                      {"custom": {"gstin": _gstin("27")}})
+    assert again["place"]["state_name"] == "Goa"
+    assert _row(pl, "crm_companies", company["id"]).state_name == "Goa"
+
+
+# ── 7. The filters: the list, the aggregate and the export ─────────────────
+
+
+async def test_r8_the_filters_narrow_the_list_the_aggregate_and_the_export(pl, app_engine) -> None:
+    await _lead(pl, pl.org_a, "K1", {"pin": "560066"})
+    await _lead(pl, pl.org_a, "K2", {"state_name": "karnataka"})
+    await _lead(pl, pl.org_a, "M1", {"pin": "411001"})
+    await _lead(pl, pl.org_a, "None1")
+    await _lead(pl, pl.org_b, "B-K", {"pin": "560066"})
+    for query, total in (("place.state=Karnataka", 2), ("place.country=IN", 3),
+                         ("place.city=pune", 1), ("place=none", 1),
+                         ("place.state=Karnataka&place.state=Maharashtra", 3)):
+        listed = await _ok(pl, pl.org_a, "GET", f"/crm/leads?{query}")
+        assert listed["total"] == total, query
+        assert all("place" in r for r in listed["rows"])
+        agg = await _ok(pl, pl.org_a, "GET", f"/crm/aggregate?entity=leads&{query}")
+        assert agg["total"] == total, query
+    res = await _call(pl, _member(pl.org_a), "GET",
+                      "/crm/export/leads.csv?place.state=Karnataka")
+    assert res.status_code == 200, res.text
+    rows = list(csv.reader(io.StringIO(res.text.lstrip("﻿"))))
+    assert len(rows) - 1 == 2
+    # Org B sees its own lead only, under RLS.
+    theirs = await _ok(pl, pl.org_b, "GET", "/crm/leads?place.state=Karnataka")
+    assert theirs["total"] == 1 and theirs["rows"][0]["first_name"] == "B-K"
+
+
+async def test_r8_a_bad_filter_is_a_422(pl, app_engine) -> None:
+    res = await _call(pl, _member(pl.org_a), "GET", "/crm/leads?place=somewhere")
+    assert res.status_code == 422
+    assert res.json()["detail"]["code"] == "place_filter"
+
+
+# ── 8. A deal reads the place of its company ────────────────────────────────
+
+
+async def test_r8_a_deal_reads_and_filters_by_its_company(pl, app_engine) -> None:
+    company = await _ok(pl, pl.org_a, "POST", "/crm/organizations", {
+        "name": "Acme Pune", "place": {"pin": "411001"}}, code=201)
+    deal = await _ok(pl, pl.org_a, "POST", "/crm/deals", {
+        "name": "Two printers", "company_id": company["id"]}, code=201)
+    lone = await _ok(pl, pl.org_a, "POST", "/crm/deals", {"name": "No company"}, code=201)
+    read = await _ok(pl, pl.org_a, "GET", f"/crm/deals/{deal['id']}")
+    assert read["place"]["state_name"] == "Maharashtra"
+    assert read["place"] == company["place"]
+    # Not stored: a move of the company moves the deal.
+    await _ok(pl, pl.org_a, "PATCH", f"/crm/organizations/{company['id']}",
+              {"place": {"pin": "560066"}})
+    read = await _ok(pl, pl.org_a, "GET", f"/crm/deals/{deal['id']}")
+    assert read["place"]["state_name"] == "Karnataka"
+    assert "state_name" not in set(_row(pl, "crm_deals", deal["id"])._mapping)
+    listed = await _ok(pl, pl.org_a, "GET", "/crm/deals?place.state=Karnataka")
+    assert [r["id"] for r in listed["rows"]] == [deal["id"]]
+    assert listed["rows"][0]["place"]["state_name"] == "Karnataka"
+    none = await _ok(pl, pl.org_a, "GET", "/crm/deals?place=none")
+    assert [r["id"] for r in none["rows"]] == [lone["id"]]
+    assert none["rows"][0]["place"] is None
+
+
+# ── 9. The lookup ───────────────────────────────────────────────────────────
+
+
+async def test_r8_the_lookup_answers_a_pin_and_a_city(pl, app_engine) -> None:
+    found = await _ok(pl, pl.org_a, "GET", "/crm/places/lookup?pin=110001")
+    assert found["place"]["state_name"] == "Delhi" and found["place"]["city"] == "New Delhi"
+    res = await _call(pl, _member(pl.org_a), "GET", "/crm/places/lookup?pin=999999")
+    assert res.status_code == 422 and res.json()["detail"]["code"] == "pin_unknown"
+    cities = await _ok(pl, pl.org_a, "GET", "/crm/places/lookup?q=pun&country=IN")
+    assert cities["cities"][0]["name"] == "Pune"
+    assert cities["cities"][0]["state_name"] == "Maharashtra"
+
+
+# ── 10. Off the flag ────────────────────────────────────────────────────────
+
+
+async def test_r8_off_the_flag_each_answer_is_the_answer_of_before(
+        pl, app_engine, monkeypatch) -> None:
+    on = await _lead(pl, pl.org_a, "Before", {"pin": "560066"})
+    plain = await _lead(pl, pl.org_a, "Plain")
+    _flag(monkeypatch, "")
+    # The read of a record holds no `place`, and is the on-flag read less it.
+    read = await _ok(pl, pl.org_a, "GET", f"/crm/leads/{on['id']}")
+    assert "place" not in read
+    assert read == {k: v for k, v in on.items() if k != "place"} | {
+        "updated_at": read["updated_at"], "last_activity_at": read["last_activity_at"]}
+    # A write drops the place: no key in the answer, and no column written.
+    off = await _lead(pl, pl.org_a, "Off", {"pin": "560066"})
+    assert "place" not in off
+    assert _row(pl, "crm_leads", off["id"]).pin is None
+    bad = await _call(pl, _member(pl.org_a), "POST", "/crm/leads",
+                      {"first_name": "Off bad", "place": {"pin": "999999"}})
+    assert bad.status_code == 201, "an unknown key was left out before the slice"
+    patched = await _ok(pl, pl.org_a, "PATCH", f"/crm/leads/{plain['id']}",
+                        {"place": {"pin": "411001"}})
+    assert "place" not in patched and _row(pl, "crm_leads", plain["id"]).pin is None
+    # A filter is left out, as an unknown name was: the list of before.
+    every = await _ok(pl, pl.org_a, "GET", "/crm/leads")
+    for query in ("place.state=Karnataka", "place=somewhere", "place.zip=1"):
+        listed = await _ok(pl, pl.org_a, "GET", f"/crm/leads?{query}")
+        assert listed == every, query
+    agg = await _ok(pl, pl.org_a, "GET", "/crm/aggregate?entity=leads&place.state=Karnataka")
+    assert agg["total"] == every["total"]
+    rows = (await _ok(pl, pl.org_a, "GET", "/crm/leads"))["rows"]
+    assert all("place" not in r for r in rows)
+    # The lookup route is a 404.
+    res = await _call(pl, _member(pl.org_a), "GET", "/crm/places/lookup?pin=560066")
+    assert res.status_code == 404

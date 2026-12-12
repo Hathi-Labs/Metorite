@@ -83,6 +83,7 @@ from gateway.routes.crm.core import (
     now,
     pipeline_scope_sql,
     pipeline_takes_unset,
+    place_pairs,
     project_joined,
     read_deal_stages,
     record_activity,
@@ -1350,6 +1351,8 @@ async def get_pipeline(
                 updated_from=updated_from, updated_to=updated_to,
                 close_from=close_from, close_to=close_to,
                 custom=tuple(custom_pairs(request.query_params if request else None)),
+                # CRX 11a: the place filters of the list narrow the board too.
+                place=tuple(place_pairs(request.query_params if request else None)),
             ),
         )
         for clause in more_where:
