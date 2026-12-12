@@ -42,7 +42,8 @@ if TYPE_CHECKING:
 GROUP_PREFIX = "group:"
 
 #: The org of the bound session, when it holds a group with the slug.
-#: ``org_group`` carries no row security, so the statement names the org.
+#: ``org_group`` has row security since migration 734. A role that bypasses
+#: RLS reads every company, so the statement names the org.
 _GROUP_ORG_SQL = f"""
 SELECT organization_id::text AS organization_id
   FROM org_group

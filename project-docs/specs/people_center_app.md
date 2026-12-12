@@ -825,8 +825,8 @@ component, two entry points, so a field added to one cannot be missing from the 
 > (admin class §4.3) — no new write path, and the module's never-writes fence
 > proves it. **Adversarially reviewed 2026-08-15; findings fixed:**
 > 🔴 the legend's `org_group` read carried no tenant predicate — and
-> `org_group` is EXEMPT from the generated RLS (it has carried
-> `organization_id` since 138), so the query listed EVERY customer's
+> `org_group` was EXEMPT from the generated RLS then (it has row security
+> since migration 734, and a role that bypasses RLS reads every company), so the query listed EVERY customer's
 > groups and fabricated department-mismatch warnings from another
 > tenant's slugs. Predicate now explicit (`current_setting`, fails
 > closed), asserted hermetically on the SQL shape and MEASURED live with

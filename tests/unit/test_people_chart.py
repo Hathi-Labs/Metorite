@@ -68,7 +68,7 @@ class FakeDB:
             assert "status IS NULL OR status <> 'alumni'" in s
             return _Result(self.people)
         if "FROM org_group_member" in s or " FROM org_group " in s:
-            # ⚠️ org_group is EXEMPT from generated RLS — the tenant predicate
+            # ⚠️ org_group has RLS since migration 734, but a bypass role reads every company — the tenant predicate
             # must be explicit or the legend lists every customer's groups.
             assert "current_setting('app.tenant_id'" in s
         if "FROM org_group_member" in s:

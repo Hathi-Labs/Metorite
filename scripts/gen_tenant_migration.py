@@ -375,6 +375,14 @@ def gen_backfill(tables: list[str]) -> str:
     return "\n".join(out)
 
 
+#: Tables that already hold NOT NULL, the FK and a leading index on
+#: ``organization_id`` from their own migration. Phase 3 writes a one-line
+#: comment for them, and no second FK or index.
+CONSTRAINTS_COVERED: dict[str, str] = {
+    "org_group": "migration 138 holds NOT NULL, the FK and UNIQUE (organization_id, slug)",
+}
+
+
 def gen_constraints(tables: list[str]) -> str:
     out = [_header("3/4 constraints",
                    "SET NOT NULL + FK + index. ⚠️ THIS IS THE ACCESS EXCLUSIVE "
@@ -383,6 +391,9 @@ def gen_constraints(tables: list[str]) -> str:
                    "transaction (see the generator docstring: that is the exact "
                    "shape of the 14h44m outage).", len(tables))]
     for t in tables:
+        if t in CONSTRAINTS_COVERED:
+            out.append(f"-- {t}: none here, {CONSTRAINTS_COVERED[t]}.\n")
+            continue
         out.append(
             f"-- {t}\n"
             f"DO $$\nBEGIN\n"

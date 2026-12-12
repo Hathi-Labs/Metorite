@@ -1323,17 +1323,7 @@ ALTER TABLE notes_glossary ADD CONSTRAINT notes_glossary_org_fk
     FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
 CREATE INDEX IF NOT EXISTS notes_glossary_org_idx ON notes_glossary (organization_id);
 
--- org_group
-DO $$
-BEGIN
-    IF EXISTS (SELECT 1 FROM org_group WHERE organization_id IS NULL) THEN
-        RAISE EXCEPTION 'MT-1b: org_group still has unowned rows — run phase 2 (backfill) to completion first';
-    END IF;
-END $$;
-ALTER TABLE org_group ALTER COLUMN organization_id SET NOT NULL;
-ALTER TABLE org_group ADD CONSTRAINT org_group_org_fk
-    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
-CREATE INDEX IF NOT EXISTS org_group_org_idx ON org_group (organization_id);
+-- org_group: none here, migration 138 holds NOT NULL, the FK and UNIQUE (organization_id, slug).
 
 -- org_group_member
 DO $$

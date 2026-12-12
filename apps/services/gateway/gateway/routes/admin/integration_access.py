@@ -120,8 +120,9 @@ SCRUB_RULES_SQL = """
      WHERE id = CAST(:org AS uuid)
 """
 
-#: The groups of the org among the named slugs. ``org_group`` carries no row
-#: security, so the org is in the statement.
+#: The groups of the org among the named slugs. ``org_group`` has row
+#: security since migration 734. A role that bypasses RLS reads every company,
+#: so the org is in the statement.
 _KNOWN_GROUPS_SQL = (
     "SELECT slug FROM org_group "
     " WHERE organization_id = CAST(:org AS uuid) AND slug = ANY(CAST(:slugs AS text[]))"

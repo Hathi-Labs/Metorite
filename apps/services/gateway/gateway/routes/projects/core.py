@@ -5171,8 +5171,8 @@ def validate_grant_subject(subject: str) -> str:
 
 
 #: The groups of one organization, for the grant routes (WS-64 OP-6b, fix
-#: round 1). ``org_group`` has no row security, so the statement names the
-#: organization, as ``report_scope`` does.
+#: round 1). ``org_group`` has row security since migration 734. A role that bypasses
+#: RLS reads every company, so the statement names the organization, as ``report_scope`` does.
 _ORG_GROUPS_SQL = (
     "SELECT slug, display_name FROM org_group "
     " WHERE organization_id = CAST(:org AS uuid) ORDER BY slug"

@@ -142,7 +142,8 @@ def _load_room_state(
             {"sid": session_id},
         ).first()
 
-        # `org_group` has no row level security, so the join names the
+        # `org_group` has row level security since migration 734. A role that
+        # bypasses RLS reads every company, so the join names the
         # organization. A slug is unique only inside one organization, so
         # without it a group of another company gives the name, or a second
         # row. Fence: test_org_group_reads_name_the_org.py.
@@ -961,7 +962,8 @@ def _directory(q: str, organization_id: str | None) -> dict[str, Any]:
             ),
             {"q": like},
         ).fetchall()
-        # `org_group` has no row level security, so the statement names the
+        # `org_group` has row level security since migration 734. A role that
+        # bypasses RLS reads every company, so the statement names the
         # organization. The brackets keep the OR inside it. A NULL matches no
         # group. Fence: test_org_group_reads_name_the_org.py.
         groups = s.execute(

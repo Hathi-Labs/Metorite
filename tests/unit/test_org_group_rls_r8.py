@@ -76,6 +76,7 @@ from sqlalchemy.exc import DBAPIError
 from tests.unit import _r8_lists as r8_lists
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401 (fixtures)
     _DB_GATE,
+    _URL,
     app_engine,
     promoted,
 )
@@ -145,6 +146,44 @@ def test_1_the_table_has_force_and_one_nullif_policy(promoted, app_engine) -> No
     assert [(p.policyname, p.cmd) for p in policies] == [("org_group_tenant_isolation", "ALL")]
     for clause in (policies[0].qual, policies[0].with_check):
         assert "NULLIF" in clause and "app.tenant_id" in clause
+
+
+def test_1_the_plain_ladder_alone_puts_org_group_under_force_rls() -> None:
+    """Migration 734 does the work, with no help from ``generated/04``.
+
+    ``promoted`` is a clone that also applies the generated phases, so it would
+    pass with a 734 that did nothing. This test replays the numbered
+    migrations only, into its own scratch database, and reads the catalog."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.engine import make_url
+
+    from tests.unit._tenant_ladder import apply_ladder, mark_scratch
+
+    admin_url = make_url(_URL)
+    name = f"{admin_url.database}_og734_{uuid.uuid4().hex[:8]}"
+    maint = create_engine(admin_url, isolation_level="AUTOCOMMIT")
+    with maint.connect() as c:
+        c.execute(text(f'CREATE DATABASE "{name}"'))
+        mark_scratch(c, name)
+    eng = create_engine(admin_url.set(database=name), future=True)
+    try:
+        with eng.begin() as conn:
+            apply_ladder(conn)
+        with eng.connect() as c:
+            enabled, forced = c.execute(text(
+                "SELECT relrowsecurity, relforcerowsecurity FROM pg_class "
+                "WHERE oid = 'org_group'::regclass")).one()
+            names = [r[0] for r in c.execute(text(
+                "SELECT policyname FROM pg_policies "
+                "WHERE schemaname = 'public' AND tablename = 'org_group'"))]
+    finally:
+        eng.dispose()
+        with maint.connect() as c:
+            c.execute(text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
+        maint.dispose()
+    assert enabled is True, "relrowsecurity is off on the plain ladder"
+    assert forced is True, "relforcerowsecurity is off on the plain ladder"
+    assert names == ["org_group_tenant_isolation"]
 
 
 # ── 2. A bound session ──────────────────────────────────────────────────────

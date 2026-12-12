@@ -25,6 +25,9 @@
 --   the join already finds no row. The list of readers and their binding is in
 --   tests/unit/test_org_group_rls_r8.py.
 --   A role with BYPASSRLS, or a superuser, sees no change at all.
+--   ⚠️ A later migration that writes `org_group` must bind `app.tenant_id`. On
+--   Cloud SQL the migration owner does not bypass RLS. An unbound UPDATE or
+--   DELETE then changes 0 rows and raises no error.
 --   A foreign key check and an ON DELETE CASCADE ignore row level security, so
 --   `org_group_member` and the purge of an organization work as before.
 --

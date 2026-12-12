@@ -592,7 +592,7 @@ def test_the_rules_read_is_never_part_of_the_access_read() -> None:
     assert "integration_access" not in access_mod._ACCESS_IN_ORG_SQL
     flat = " ".join(access_mod._INTEGRATION_RULES_SQL.split())
     assert "WHERE o.id = CAST(:org AS uuid)" in flat
-    assert "g.organization_id = o.id" in flat, "org_group has no row security"
+    assert "g.organization_id = o.id" in flat, "org_group names the org (a bypass role reads every company)"
 
 
 def test_only_the_route_module_writes_the_key() -> None:
