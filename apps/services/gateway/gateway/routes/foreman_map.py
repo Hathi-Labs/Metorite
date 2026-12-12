@@ -21,6 +21,9 @@ second query and no cache:
 at branch 0 (``agent_oauth.BOX_READ_ROUTES``) and again here
 (``box_health._box_caller``). Any other caller gets 403 ``box_only``.
 
+**The answer.** ``map``, ``machines`` and ``me``, the address of the member
+of the box. The edge reads ``me`` to mark the own values, and drops it.
+
 **Dark.** 404 while ``AGENT_BOX_HEALTH_ORGS`` does not hold the org (the
 router gate). Then the ONE 404 of the map while ``AGENTS_VIEW_ORGS`` or
 ``AGENT_MAP_ORGS`` leaves the org out. Fences:
@@ -61,12 +64,15 @@ def own_boxes_only(user: UserContext) -> UserContext:
 async def foreman_map(user: UserContext = Depends(get_current_user)) -> dict[str, Any]:
     """The map and the own machines of the member of the calling box. 403
     ``box_only`` for any other caller, and the ONE 404 of the map read."""
-    _box_caller(user)
+    _seat, member = _box_caller(user)
     found = await agents_overview(
         shape="map", project_id=None, show_quiet=None, detail=None, session=None,
         pr=None, run=None, days=None, user=user)
     machines = await list_agent_machines(user=own_boxes_only(user))
-    return {"map": found, "machines": machines}
+    # FORGE-W12a: `me` is the address of the member of the box, from the
+    # signed connection. The edge turns it into the word `you` and never
+    # sends it on.
+    return {"map": found, "machines": machines, "me": member}
 
 
 __all__ = ["foreman_map", "own_boxes_only", "router"]

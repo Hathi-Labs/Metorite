@@ -12,7 +12,7 @@ mock transport under the real ``gateway_client``, so each signed call is real.
 
 * M1. ``E`` moves the dark flag before the token check.
   ``test_no_token_is_401_even_with_the_flag_off``.
-* M2. ``E`` drops :func:`foreman_map_door.masked`.
+* M2. ``E`` drops :func:`foreman_map_door.masked`, or makes ``you`` of a mask.
   ``test_the_happy_answer_has_two_keys_and_no_full_address``.
 * M3. ``E`` lets a key of the gateway through.
   ``test_the_happy_answer_has_two_keys_and_no_full_address``.
@@ -53,27 +53,43 @@ from tests.unit.test_foreman_door import (  # noqa: F401 (door is a fixture)
 PATH = "/foreman/map"
 NOT_FOUND = {"detail": "Not Found"}
 WHO, OTHER = "owner-a@example.com", "zed.other@example.org"
+#: A colleague with the same first letter and the same domain as WHO.
+SAME = "olga@example.com"
 #: A full address: a local part of two or more characters before the ``@``.
 _FULL = re.compile(r"[A-Za-z0-9._%+-]*[A-Za-z0-9_%+-]{2}@")
+RUN = "11111111-1111-1111-1111-111111111111"
+TASK = "22222222-2222-2222-2222-222222222222"
+
+
+def _run(n: int, title: str, target: str) -> dict[str, Any]:
+    return {"run_id": RUN[:-1] + str(n), "session_id": "a" * 24, "task_id": TASK,
+            "task_number": 7, "title": title, "state": "in_progress",
+            "waiting_on": "member", "waiting_ref": {"kind": "member", "target": target}}
+
 
 MAP = {
-    "people": [{"person": WHO, "sessions": 1}, {"person": OTHER, "sessions": 1}],
-    "sessions": [{"id": "a" * 24, "person": WHO, "name": f"run of {OTHER}",
+    "people": [{"person": WHO, "sessions": 1}, {"person": OTHER, "sessions": 1},
+               {"person": SAME, "sessions": 1}],
+    "sessions": [{"id": "a" * 24, "person": f" {WHO.upper()} ", "name": "you",
                   "client": "claude", "state": "active", "host": "vj-pc",
-                  "secret": "never"}],
-    "runs": [{"run_id": "11111111-1111-1111-1111-111111111111", "session_id": "a" * 24,
-              "task_id": "22222222-2222-2222-2222-222222222222", "task_number": 7,
-              "title": f"Mail {OTHER} today", "state": "in_progress",
-              "waiting_on": "member", "waiting_ref": {"kind": "member", "target": OTHER}}],
+                  "secret": "never"},
+                 {"id": "b" * 24, "person": SAME, "name": f"run of {OTHER}",
+                  "client": "claude", "state": "active", "host": "o-pc"}],
+    "runs": [_run(1, f"Mail {OTHER} today", OTHER), _run(2, f"Ask {WHO} now", WHO),
+             _run(3, "Plain", SAME)],
     "lines": [], "children": [],
-    "handoffs": [{"kind": "person", "from": "a" * 24, "to": None, "person": OTHER}],
-    "count": 1, "truncated": False, "viewer": "member", "extra": "never",
+    "handoffs": [{"kind": "person", "from": "a" * 24, "to": None, "person": OTHER},
+                 {"kind": "person", "from": "b" * 24, "to": None, "person": WHO},
+                 {"kind": "person", "from": "a" * 24, "to": None, "person": SAME}],
+    "count": 3, "truncated": False, "viewer": "member", "extra": "never",
 }
-MACHINES = {"machines": [{"connection_id": CONN, "member_email": WHO,
-                          "reported_at": "2026-12-12T10:00:00+00:00", "offline": False,
-                          "host_label": "vj-pc", "token": "never"}],
-            "offline_after_s": 180, "truncated": False, "address": "x"}
-GOOD = {"map": MAP, "machines": MACHINES, "secret": OTHER}
+MACHINES = {"machines": [
+    {"connection_id": CONN, "member_email": WHO, "reported_at": "2026-12-12T10:00:00+00:00",
+     "offline": False, "host_label": "vj-pc", "token": "never"},
+    {"connection_id": RUN, "member_email": SAME, "reported_at": "2026-12-12T10:00:00+00:00",
+     "offline": False, "host_label": f"pc of {WHO}"}],
+    "offline_after_s": 180, "truncated": False, "address": "x"}
+GOOD = {"map": MAP, "machines": MACHINES, "me": WHO, "secret": OTHER}
 
 
 async def call(token: str | None = TOKEN, *, query: str = "",
@@ -94,6 +110,12 @@ def mapped(door):  # noqa: F811 (a fixture)
 # ── The good read ───────────────────────────────────────────────────────────
 
 
+async def _good() -> dict[str, Any]:
+    r = await call()
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
 async def test_the_happy_answer_has_two_keys_and_no_full_address(mapped) -> None:
     r = await call()
     assert r.status_code == 200, r.text
@@ -102,14 +124,61 @@ async def test_the_happy_answer_has_two_keys_and_no_full_address(mapped) -> None
     assert list(out) == ["map", "machines"]
     assert tuple(out) == foreman_map_door.ANSWER_KEYS
     flat = json.dumps(out)
-    assert WHO not in flat and OTHER not in flat and "never" not in flat
+    for full in (WHO, OTHER, SAME, "never"):
+        assert full not in flat
     assert not _FULL.search(flat), flat
-    assert out["map"]["people"][0]["person"] == {"untrusted_text": "o...@example.com"}
-    assert out["map"]["people"][1]["person"] == {"untrusted_text": "z...@example.org"}
-    assert out["map"]["runs"][0]["title"] == {"untrusted_text": "Mail z...@example.org today"}
-    assert out["machines"]["machines"][0]["member"] == "o...@example.com"
     assert set(out["machines"]) == {"machines", "offline_after_s", "truncated"}
-    assert "extra" not in out["map"] and "secret" not in flat
+    assert "extra" not in out["map"] and "secret" not in flat and '"me"' not in flat
+
+
+async def test_the_own_address_is_you_in_each_field(mapped) -> None:
+    out = await _good()
+    you = {"untrusted_text": "you"}
+    assert out["map"]["people"][0]["person"] == you
+    # Trim and case do not matter.
+    assert out["map"]["sessions"][0]["person"] == you
+    assert out["map"]["handoffs"][1]["person"] == you
+    assert out["map"]["runs"][1]["waiting_ref"] == {"kind": "member", "target": you}
+    assert out["machines"]["machines"][0]["member"] == "you"
+
+
+async def test_a_colleague_with_the_same_mask_is_never_you(mapped) -> None:
+    """SAME masks as WHO would: ``o...@example.com``. It is never ``you``."""
+    out = await _good()
+    mask = {"untrusted_text": "o...@example.com"}
+    assert out["map"]["people"][2]["person"] == mask
+    assert out["map"]["sessions"][1]["person"] == mask
+    assert out["map"]["handoffs"][2]["person"] == mask
+    assert out["map"]["runs"][2]["waiting_ref"]["target"] == mask
+    assert out["machines"]["machines"][1]["member"] == "o...@example.com"
+    others = {"untrusted_text": "z...@example.org"}
+    assert out["map"]["people"][1]["person"] == others
+    assert out["map"]["runs"][0]["waiting_ref"]["target"] == others
+
+
+async def test_the_own_address_in_a_longer_text_is_masked(mapped) -> None:
+    out = await _good()
+    assert out["map"]["runs"][1]["title"] == {"untrusted_text": "Ask o...@example.com now"}
+    assert out["map"]["runs"][0]["title"] == {"untrusted_text": "Mail z...@example.org today"}
+    assert out["machines"]["machines"][1]["host_label"] == {
+        "untrusted_text": "pc of o...@example.com"}
+
+
+async def test_a_session_name_of_you_stays_a_name(mapped) -> None:
+    """The screen reads ``you`` only in a person or a member field. A name
+    that is the word ``you`` stays as it is, and it is no address."""
+    out = await _good()
+    assert out["map"]["sessions"][0]["name"] == {"untrusted_text": "you"}
+
+
+@pytest.mark.parametrize("me", [None, "", "no-address", 7])
+async def test_an_answer_with_no_own_address_is_503(mapped, me) -> None:
+    body = {k: v for k, v in GOOD.items() if k != "me"}
+    if me is not None:
+        body["me"] = me
+    mapped.answer = httpx.Response(200, json=body)
+    r = await call()
+    assert (r.status_code, r.json()) == (503, BUSY)
 
 
 async def test_the_read_is_one_signed_get_with_no_bearer(mapped) -> None:
@@ -223,6 +292,17 @@ async def test_a_time_out_is_503(mapped, monkeypatch) -> None:
 ])
 def test_the_mask(raw, want) -> None:
     assert foreman_map_door.masked(raw) == want
+
+
+@pytest.mark.parametrize(("raw", "want"), [
+    ("a@example.com", "you"),
+    ("  A@Example.COM ", "you"),
+    ("amy@example.com", "a...@example.com"),
+    ("to a@example.com", "to a...@example.com"),
+    ("you", "you"),
+])
+def test_the_mask_of_the_own_address(raw, want) -> None:
+    assert foreman_map_door.masked(raw, "a@example.com") == want
 
 
 def test_the_mask_walks_lists_and_dicts_and_keeps_keys() -> None:

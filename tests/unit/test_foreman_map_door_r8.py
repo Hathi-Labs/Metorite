@@ -26,6 +26,8 @@ is ``gateway/routes/foreman_map.py`` and ``E`` is
 * M3. ``G`` reads the map with the visibility of another member, or ``E``
   drops the map shape. ``test_a_run_on_a_hidden_task_never_shows``.
 * M4. ``E`` drops :func:`masked`. ``test_no_full_address_leaves``.
+* M5. ``G`` drops ``me``, or sends the address of another member.
+  ``test_the_own_address_is_you``.
 """
 
 from __future__ import annotations
@@ -74,6 +76,9 @@ NOT_FOUND = (404, {"detail": "Not Found"})
 _FULL = re.compile(r"[A-Za-z0-9._%+-]*[A-Za-z0-9_%+-]{2}@")
 #: The task titles. Only the first one may show for OWNER_A.
 SEEN, HIDDEN, OTHERS = "Seen task", "Hidden task of A2", "Private task of A2"
+#: The title of the seen task holds two addresses, so the mask of a longer
+#: text shows. Neither one becomes ``you``.
+SEEN_TITLE = f"{SEEN} for {MEMBER_A2} and {OWNER_A}"
 
 
 @pytest.fixture(scope="module")
@@ -146,7 +151,7 @@ async def fm(live, monkeypatch):  # noqa: F811 (a fixture)
         monkeypatch.setattr(get_settings(), name, value, raising=False)
     with live.admin.begin() as c:
         c.execute(text("DELETE FROM pm_agent_runs"))
-    seen = live.a.task(live.project, live.lane, SEEN)
+    seen = live.a.task(live.project, live.lane, SEEN_TITLE)
     hidden = live.a.task(live.private, live.private_lane, HIDDEN)
     others = live.a.task(live.private, live.private_lane, OTHERS)
     live.runs = {"seen": _run(live, seen, OWNER_A, "seat_a"),
@@ -203,7 +208,7 @@ class TestTheRead:
         """OWNER_A sees the run on a seen task only. The own run on a task of
         a private project of A2, and the run of A2, never show."""
         _, out = await read(fm)
-        assert _titles(out) == {SEEN}
+        assert _titles(out) == {f"{SEEN} for m...@{DOMAIN} and o...@{DOMAIN}"}
         ids = {run["run_id"] for run in out["map"]["runs"]}
         assert ids == {fm.runs["seen"]}
         assert HIDDEN not in json.dumps(out) and OTHERS not in json.dumps(out)
@@ -227,7 +232,18 @@ class TestTheRead:
         for full in (OWNER_A, MEMBER_A2, ADMIN_A):
             assert full not in flat
         assert not _FULL.search(flat), flat
-        assert f"o...@{DOMAIN}" in flat
+        assert f"o...@{DOMAIN}" in flat and f"m...@{DOMAIN}" in flat
+
+    async def test_the_own_address_is_you(self, fm) -> None:
+        """The person of the own run and session, and the member of the own
+        machine, read ``you``. The address inside the title stays masked."""
+        _, out = await read(fm)
+        you = {"untrusted_text": "you"}
+        assert [p["person"] for p in out["map"]["people"]] == [you]
+        assert {s["person"]["untrusted_text"] for s in out["map"]["sessions"]} == {"you"}
+        assert [m["member"] for m in out["machines"]["machines"]] == ["you"]
+        _, a2 = await read(fm, "seat_a2")
+        assert [p["person"] for p in a2["map"]["people"]] == [you]
 
     async def test_a_token_that_is_no_runner_gets_403(self, fm) -> None:
         for name in ("box_a_projects", "oauth_a"):

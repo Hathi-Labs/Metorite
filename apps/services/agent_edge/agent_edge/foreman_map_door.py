@@ -15,9 +15,20 @@ shaped by :func:`tools.agent_map`, and ``machines`` by
 keys and the untrusted-text marks are the same.
 
 **No full address leaves.** The two reads hold the address of a person in
-some values. :func:`masked` keeps the first character, ``...`` and the domain
-of each address in each string of the answer, for example
-``a...@example.com``. Only this door masks. The two tools are not changed.
+some values. :func:`masked` walks each string of the answer:
+
+* A value that is the address of the member of the box alone, after trim and
+  in any case, becomes the word :data:`YOU`. The gateway sends that address
+  as ``me``, from the signed connection, and the door never sends it on. So
+  the screen knows its own sessions and machines with no guess from a mask.
+* Each other address, and each address inside a longer text (the own one
+  too), keeps the first character, ``...`` and the domain, for example
+  ``a...@example.com``.
+
+A value that is the word ``you`` already stays as it is. The screen reads
+``you`` only in a ``person`` or a ``member`` field, and the two shapes give
+those fields only from addresses. Only this door masks. The two tools are
+not changed.
 
 **The order of the checks.** The token, the dark flag
 ``AGENT_BOX_HEALTH_ORGS``, the scope ``box:runner``, the request shape, the
@@ -52,6 +63,9 @@ PATH = agent_oauth.FOREMAN_MAP_ROUTE
 #: The two keys of a good answer, and no other.
 ANSWER_KEYS: tuple[str, ...] = ("map", "machines")
 
+#: The word of each value that is the address of the member of the box.
+YOU = "you"
+
 #: An address in a text: a local part, ``@`` and a domain with a dot. The
 #: domain stays, and the local part keeps its first character.
 _ADDRESS = re.compile(
@@ -64,15 +78,26 @@ def _mask_one(found: re.Match[str]) -> str:
     return f"{found.group(1)[0]}...@{found.group(2)}"
 
 
-def masked(value: Any) -> Any:
-    """*value* with each address in each string masked. Keys stay, because
-    each key of the two shapes is a fixed word or a pattern with no ``@``."""
+def _own(me: Any) -> str | None:
+    """The address of the member, trimmed and in lower case, or ``None``."""
+    if not isinstance(me, str) or "@" not in me:
+        return None
+    return me.strip().lower() or None
+
+
+def masked(value: Any, me: str | None = None) -> Any:
+    """*value* with each address in each string masked. A string that is the
+    address *me* alone (after trim, in any case) becomes :data:`YOU`. Keys
+    stay, because each key of the two shapes is a fixed word or a pattern
+    with no ``@``."""
     if isinstance(value, str):
+        if me is not None and value.strip().lower() == me:
+            return YOU
         return _ADDRESS.sub(_mask_one, value)
     if isinstance(value, list):
-        return [masked(item) for item in value]
+        return [masked(item, me) for item in value]
     if isinstance(value, dict):
-        return {key: masked(item) for key, item in value.items()}
+        return {key: masked(item, me) for key, item in value.items()}
     return value
 
 
@@ -80,12 +105,15 @@ def _shaped(body: Any) -> dict[str, Any] | None:
     """The two shaped keys of a good answer, or ``None`` for another shape."""
     if not isinstance(body, dict):
         return None
+    me = _own(body.get("me"))
+    if me is None:
+        return None
     try:
         out = {"map": tools.agent_map(body.get("map")),
                "machines": tools.agent_machines(body.get("machines"))}
     except tools.ToolError:
         return None
-    return masked(out)
+    return masked(out, me)
 
 
 def _mapped(answer: Answer) -> Response:
@@ -139,4 +167,4 @@ async def read(request: Request) -> Response:
         return _answer({"error": UNAVAILABLE}, 503, OUTAGE_RETRY_AFTER_S)
 
 
-__all__ = ["ANSWER_KEYS", "PATH", "masked", "read"]
+__all__ = ["ANSWER_KEYS", "PATH", "YOU", "masked", "read"]
