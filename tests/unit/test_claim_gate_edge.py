@@ -326,7 +326,12 @@ class TestTheRowsOfMyWork:
 
     def test_the_reason_its_place_and_its_route(self):
         reasons = tools.MY_WORK_REASONS
-        assert reasons.index("land_your_pr") == reasons.index("run_stopping") + 1
+        # SW-121e2: the run reasons stay one group, first. land_your_pr comes
+        # right after the LAST run reason, and run_addressee_gone is that last one.
+        runs = tuple(tools.WAITING_REASONS.values())
+        assert reasons[:len(runs)] == runs
+        assert reasons.index("run_addressee_gone") == reasons.index("run_stopping") + 1
+        assert reasons.index("land_your_pr") == len(runs)
         assert reasons.index("land_your_pr") + 1 == reasons.index("held_by_you")
         assert LANDING in tools.MY_WORK.routes
         assert tools.MY_WORK.param_routes == (LANDING,)

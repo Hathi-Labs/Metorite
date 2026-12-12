@@ -112,7 +112,9 @@ case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) WIN=1 ;; *) WIN=0 ;; esac
 # matches it reaches a person or a third party, so it stays OFF here.
 # tests/unit/test_dev_up.py fails when the two copies differ. MAIL holds
 # CRM_FORMS_MAIL_ORGS, which has no EMAIL in its name (CRM-FORMS S13a).
-HELD='(WHATSAPP|MEETING_BOT|EMAIL|MAIL|REACH_|INVITE|CUSTOMER_CONSOLE|SELF_SERVE|SIGNUP|GMAIL|MSFT|SYNC|SEND|OUTBOUND|NOTIFY|PUSH|DIGEST|WEBHOOK|SMS|SCHEDULER)'
+# FILE_SWEEP reaches no person. It deletes each stored file that its own database
+# does not name, so a copy of production must never run it (STU-FILE slice 5).
+HELD='(WHATSAPP|MEETING_BOT|EMAIL|MAIL|REACH_|INVITE|CUSTOMER_CONSOLE|SELF_SERVE|SIGNUP|GMAIL|MSFT|SYNC|SEND|OUTBOUND|NOTIFY|PUSH|DIGEST|WEBHOOK|SMS|SCHEDULER|FILE_SWEEP)'
 SWITCH='^(NEXT_PUBLIC_[A-Z0-9_]+|[A-Z0-9_]+_ENABLED|[A-Z0-9_]+_LENS|IDENTITY_CUTOVER|ACB_GRAPH_TENANT_BIND)$'
 # Also OFF here: the Console bootstrap needs the Console database, and the
 # local stack does not run one.
@@ -706,7 +708,9 @@ while IFS='|' read -r ext nsp; do
   nsp="${nsp%$'\r'}"
   # A name may hold a hyphen: uuid-ossp. The SQL below quotes the name.
   [[ "$ext" =~ ^[a-z0-9_-]+$ && "$nsp" =~ ^[a-z0-9_]+$ ]] || continue
-  if printf '%s\n' "$available" | grep -qxF "$ext"; then
+  # No pipe here (task 6088). grep -q stops at the first match, printf can then
+  # die of SIGPIPE, and pipefail reads that as "not in the image".
+  if grep -qxF "$ext" <<<"$available"; then
     q -c "CREATE SCHEMA IF NOT EXISTS \"$nsp\"; CREATE EXTENSION IF NOT EXISTS \"$ext\" WITH SCHEMA \"$nsp\" CASCADE" < /dev/null
   else
     echo "extension $ext is not in the image, so it is skipped"

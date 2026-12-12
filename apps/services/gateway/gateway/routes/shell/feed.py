@@ -98,7 +98,7 @@ import logging
 import math
 import re
 from dataclasses import dataclass
-from datetime import date, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
@@ -498,11 +498,13 @@ async def _my_days_away(user: UserContext, today: date) -> set[date]:
     return days
 
 
-def _followup_order(signal: Signal) -> tuple[int, float, str]:
-    """By ``BASE``, then by age: the oldest time first (§5.9 item 11)."""
+def _followup_order(signal: Signal) -> tuple[int, int, float, str]:
+    """By ``BASE``, then a card with a draft first (PW-1), then by age: the
+    oldest time first (§5.9 item 11). So the cap of the source never cuts a
+    drafted ``no_answer`` card for one with no draft."""
     at = _instant(signal.at)
-    return (-feed_rank.base(signal.kind), at.timestamp() if at is not None else float("inf"),
-            signal.signal_id)
+    return (-feed_rank.base(signal.kind), 0 if signal.facts.get("draft") else 1,
+            at.timestamp() if at is not None else float("inf"), signal.signal_id)
 
 
 async def _tasks_followups(user: UserContext) -> Found:
@@ -561,8 +563,9 @@ register(Provider("tasks_followups", ("projects",), _tasks_followups, TASK_FOLLO
 # (§5.9 item 7). A failed mailbox costs only its own rows, as in the needs
 # provider `_email`.
 
-#: The kinds of the source (§5.9 item 12).
-MAIL_FOLLOWUP_KINDS = frozenset({"promise_due", "no_answer"})
+#: The kinds of the source (§5.9 item 12). PW-1 (``proactive_agent.md``
+#: §13.6) adds ``followup_offer``: the one offer "Draft follow-ups for me".
+MAIL_FOLLOWUP_KINDS = frozenset({"promise_due", "no_answer", "followup_offer"})
 #: A promise is due within this many days, or past due: the horizon of the
 #: emailed digest (``digest._generate_digest``).
 PROMISE_HORIZON_DAYS = 3
@@ -589,24 +592,62 @@ def _promise_signal(row: dict[str, Any], account_id: str) -> Signal:
 
 
 def _no_answer_signal(thread: dict[str, Any], account_id: str) -> Signal | None:
-    """``no_answer``, from one row of ``digest.awaiting_threads``. It keys on
+    """``no_answer``, from one row of ``digest.followup_threads``. It keys on
     the thread, as a needs-reply row does. A thread with no last message has
-    nothing to open, so it gives no signal."""
+    nothing to open, so it gives no signal.
+
+    PW-1 (``proactive_agent.md`` §13.6): a thread with a draft carries the
+    draft in ``facts["draft"]``, read only, and its one act is "Review and
+    send". That act is a LINK to the draft in the email app. The email app's
+    own Send sends it, so nothing goes out without the member's tap. The card
+    holds no act that sends. Fence: ``test_feed_mail_kinds.py``
+    (``TestTheDraftedFollowUp``)."""
     message_id = thread.get("message_id")
     if not message_id:
         return None
     subject = str(thread.get("subject") or "").strip() or "(no subject)"
     href = needs._email_href(str(message_id), account_id)
     sent = _iso(thread.get("last_message_at"))
+    facts: dict[str, Any] = {"who": str(thread.get("who") or "").strip() or None,
+                             "waiting_since": sent, "account": account_id,
+                             "message_id": str(message_id)}
+    act = link("follow-up", "Follow up", href)
+    if thread.get("draft_id") and thread.get("draft_text"):
+        draft_href = needs._email_href(str(thread["draft_id"]), account_id)
+        facts.update(draft=str(thread["draft_text"]), draft_id=str(thread["draft_id"]))
+        act = link("review-send", "Review and send", draft_href)
     return Signal(
         signal_id=f"email:{account_id}:{thread['thread_id']}", app="email",
         kind="no_answer",
         entity={"type": "thread", "id": str(thread["thread_id"]), "label": subject},
-        title=subject,
-        facts={"who": str(thread.get("who") or "").strip() or None,
-               "waiting_since": sent, "account": account_id,
-               "message_id": str(message_id)},
-        href=href, acts=(link("follow-up", "Follow up", href),), at=sent,
+        title=subject, facts=facts, href=href, acts=(act,), at=sent,
+    )
+
+
+#: The act of the offer (PW-1). The client runs it through the email app's
+#: own settings read and write, ``PUT /email/assistant/settings``. The offer
+#: reaches the OWNER of a private mailbox only (``digest.followup_threads``).
+#: The grant check of that route (``_assert_account_owner``) still decides
+#: the write. ``act_ref`` is the mailbox.
+FOLLOW_UP_OFFER_ACT = "follow_up_drafts"
+
+
+def _followup_offer_signal(account_id: str, offer: dict[str, Any]) -> Signal:
+    """``followup_offer``: the one offer "Draft follow-ups for me", for a
+    mailbox with drafts off (PW-1, ``proactive_agent.md`` §13.6). It keys on
+    the mailbox, so a mailbox gets one offer card. Its facts hold no state
+    fact, so a dismiss holds for good (``state.state_fp``). The why line
+    states the cost before the tap (``_offer_line``)."""
+    return Signal(
+        signal_id=f"email:{account_id}:followup-offer", app="email",
+        kind="followup_offer",
+        entity={"type": "mailbox", "id": account_id, "label": "Follow-up drafts"},
+        title="Let Mira draft your follow-ups",
+        facts={"account": account_id, "waiting": int(offer.get("waiting") or 0),
+               "wait_days": int(offer.get("wait_days") or 0)},
+        href="/email",
+        acts=(needs.tap("follow-up-drafts", "Draft follow-ups for me",
+                        FOLLOW_UP_OFFER_ACT, account_id),),
     )
 
 
@@ -624,15 +665,19 @@ async def _email_followups(user: UserContext) -> Found:
     # 12). Without it, the provider makes no promise read at all.
     promises = user.has_permission("feature:projects")
 
-    async def _mailbox(account_id: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-        threads = await digest.awaiting_threads(user, account_id, size, after=after)
+    async def _mailbox(account_id: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        view = await digest.followup_threads(user, account_id, size, after=after)
         rows: list[dict[str, Any]] = []
         if promises:
             rows = await digest.promise_tasks(
                 user, account_id, horizon_days=PROMISE_HORIZON_DAYS, limit=size, now=now)
-        return threads, rows
+        return view, rows
 
     signals: list[Signal] = []
+    # PW-1: one offer at most, for the first mailbox that may get one, in
+    # the order of the mailbox list. So a member sees one unprompted offer
+    # at a time from this source (D-PZ-13, the gap is in `_offer_line`).
+    offer: Signal | None = None
     asked = failed = 0
     full = False
     for mailbox in await feed_mailboxes(user):
@@ -641,8 +686,8 @@ async def _email_followups(user: UserContext) -> Found:
         account_id = str(mailbox["id"])
         try:
             # One bound for the mailbox, both reads in it (§5.9 item 12).
-            threads, rows = await asyncio.wait_for(_mailbox(account_id),
-                                                   needs.MAILBOX_TIMEOUT_S)
+            view, rows = await asyncio.wait_for(_mailbox(account_id),
+                                                needs.MAILBOX_TIMEOUT_S)
         except HTTPException as exc:
             if exc.status_code == 404:
                 # The owner check names the bound tenant. Read past RLS, the
@@ -663,15 +708,20 @@ async def _email_followups(user: UserContext) -> Found:
                            type(exc).__name__)
             continue
         asked += 1
+        threads = list(view.get("threads") or [])
         full = full or len(threads) >= size or len(rows) >= size
         signals += [s for s in (_no_answer_signal(t, account_id) for t in threads) if s]
         signals += [_promise_signal(r, account_id) for r in rows if r.get("due_at")]
+        if offer is None and view.get("offer"):
+            offer = _followup_offer_signal(account_id, view["offer"])
     if asked and failed == asked:
         # Every mailbox failed: the source failed, never an empty `ok`.
         raise RuntimeError("every mailbox failed")
     signals.sort(key=_followup_order)
-    return Found([], 0, capped=full or failed > 0 or len(signals) > PER_APP,
-                 signals=lambda: signals[:PER_APP])
+    # The offer leads, so the cap of the source never cuts it.
+    found = ([offer] if offer else []) + signals
+    return Found([], 0, capped=full or failed > 0 or len(found) > PER_APP,
+                 signals=lambda: found[:PER_APP])
 
 
 # The gate (§5.9 item 12): the mail reads need `feature:email`, and the
@@ -706,8 +756,12 @@ register(Provider("email_followups", ("email",), _email_followups, MAIL_FOLLOWUP
 #: admin. It keys on `crm:questions:<UTC date of new_at>`, so one day gives
 #: one card, and its one act opens CRM settings at Open questions. Only an
 #: org on `CRM_QUESTIONS_ORGS` reads it (`aggregate.my_day_rows`).
+#: CRM-M7 item 3 (task 6194) adds `deals_waiting`: ONE row for
+#: Needs you, "N deals wait too long", when two or more of my open deals are
+#: past the limit of their stage. Its one act opens the oldest of them,
+#: through `sources.crm_href`, the one builder of a CRM link.
 CRM_KINDS = frozenset({"crm_followup_due", "deal_quiet", "deal_close_passed",
-                       "digest_ready", "crm_open_questions"})
+                       "digest_ready", "crm_open_questions", "deals_waiting"})
 #: The record word of a signal id → the kind of ``sources.CRM_KINDS``.
 _CRM_RECORDS = {"deal": "deal", "lead": "lead", "contact": "contact",
                 "organization": "company"}
@@ -771,6 +825,34 @@ def _quiet_deal_signal(row: dict[str, Any], now: datetime) -> Signal:
         facts={"stage": row.get("stage"), "stage_days": days,
                "stage_limit": row.get("limit_days"), "waiting_since": _iso(since)},
         act=("log-call", "Log a call"), at=since)
+
+
+def _waiting_deals_signal(rows: list[dict[str, Any]], today: date, now: datetime,
+                          *, more: bool) -> Signal:
+    """``deals_waiting``: my open deals past their stage limit, as one row
+    (CRM-M7 item 3). ``rows`` is the read of ``deal_quiet``. The deal longest in
+    its stage is the one to open. The id holds my
+    local day, so a dismiss holds for this day only. ``more`` says that the
+    read hit its cap, so the count is a floor. The facts are a count and
+    the oldest deal, never a note of the deal."""
+    from gateway.retrieval.sources import crm_href
+
+    first = min(rows, key=lambda r: _instant(r.get("status_changed_at"))
+                or datetime.max.replace(tzinfo=UTC))
+    href = crm_href("deal", str(first["id"]))
+    n = len(rows)
+    title = f"{n}{'+' if more else ''} deals wait too long"
+    since = _instant(first.get("status_changed_at"))
+    return Signal(
+        signal_id=f"crm:waiting:{today.isoformat()}", app="crm", kind="deals_waiting",
+        entity={"type": "deals", "id": today.isoformat(), "label": title}, title=title,
+        facts={"count": n, "more": more, "oldest": first.get("name"),
+               "stage": first.get("stage"),
+               "stage_days": 0 if since is None else max(
+                   0, math.ceil((now - since).total_seconds() / 86400))},
+        href=href, acts=(link("open-deal", "Open the oldest deal", href),),
+        at=_iso(since),
+    )
 
 
 def _close_passed_signal(row: dict[str, Any], tz: ZoneInfo) -> Signal:
@@ -870,6 +952,8 @@ async def _crm(user: UserContext) -> Found:
     signals: list[Signal] = [_followup_signal(r, tz) for r in due]
     signals += [_quiet_deal_signal(r, now) for r in quiet]
     signals += [_close_passed_signal(r, tz) for r in passed]
+    if len(quiet) >= 2:
+        signals.append(_waiting_deals_signal(quiet, today, now, more=len(quiet) >= size))
     if rows.get("digest"):
         signals.append(_digest_signal(rows["digest"]))
     if rows.get("questions"):
@@ -1470,6 +1554,18 @@ def _digest_line(facts: dict[str, Any]) -> str:
             "is ready in Reports.")
 
 
+def _waiting_line(facts: dict[str, Any]) -> str:
+    """The why line of ``deals_waiting`` (CRM-M7 item 3): a code template
+    over a count, the oldest deal and its days. It shows no note."""
+    n = facts.get("count")
+    n = n if isinstance(n, int) and not isinstance(n, bool) and n > 0 else 0
+    days = _days(facts.get("stage_days"))
+    stage = facts.get("stage") or "its stage"
+    oldest = facts.get("oldest") or "The oldest deal"
+    return (f"{n} of your open deals passed the limit of their stage. "
+            f"{oldest} has been in {stage} for {days}. Set a next step to clear it.")
+
+
 def _questions_line(facts: dict[str, Any]) -> str:
     """The why line of ``crm_open_questions`` (CRM-Q32-4). A code template
     over a count: it shows no question and no model text. CRM-Q32-8: it
@@ -1537,6 +1633,13 @@ def _broken_line(_facts: dict[str, Any]) -> str:
     return "An app needs this connection, and it stopped working. Open the connect page."
 
 
+def _attention_line(_facts: dict[str, Any]) -> str:
+    """The why line of ``connection_attention`` (LCJ-5). The source gives no
+    feed signal today, so no card uses it. A fixed sentence: it names no
+    member and no computer."""
+    return "A connection of your company needs an admin. Open it to connect it again."
+
+
 def _idle_work_line(facts: dict[str, Any]) -> str:
     """The why line of ``idle_work`` (IDLE-6d). A code template over two
     counts: never a word that a box wrote."""
@@ -1566,6 +1669,8 @@ def _shared_line(facts: dict[str, Any]) -> str:
 _ORG_CARD_LINES: dict[str, tuple[str, Any]] = {
     "digest_ready": ("digest_ready", lambda f, _tz, _today: _digest_line(f)),
     "crm_open_questions": ("open_questions", lambda f, _tz, _today: _questions_line(f)),
+    # CRM-M7 item 3: the one row "N deals wait too long".
+    "deals_waiting": ("deals_waiting", lambda f, _tz, _today: _waiting_line(f)),
     "kb_gap": ("gap", lambda f, _tz, _today: _gap_line(f)),
     # WS-55 EA-18c: the agent questions that wait on the member.
     "agent_questions": ("agent_questions", lambda f, _tz, _today: _questions_card_line(f)),
@@ -1580,6 +1685,9 @@ _ORG_CARD_LINES: dict[str, tuple[str, Any]] = {
     "connection_ask": ("connection_ask", lambda f, _tz, _today: _ask_line(f)),
     # WS-STU I10a-2b: an org connection that an app needs broke.
     "connection_broken": ("connection_broken", lambda f, _tz, _today: _broken_line(f)),
+    # LCJ-5: a connection of the org that needs an admin.
+    "connection_attention": ("connection_attention",
+                             lambda f, _tz, _today: _attention_line(f)),
     # IDLE-6d: the idle work of the machines that the member may see.
     "idle_work": ("idle_work", lambda f, _tz, _today: _idle_work_line(f)),
     # CRM-FORMS S8: a record that holds an open form task of the member. The
@@ -1615,10 +1723,8 @@ def _md3_why(kind: str, facts: dict[str, Any], tz: ZoneInfo,
     if kind == "promise_due":
         return "promised", (f"You promised this by mail. It is due "
                             f"{_when(facts.get('due_at'), tz, today)}.")
-    if kind == "no_answer":
-        return "no_answer", (f"You wrote {_when(facts.get('waiting_since'), tz, today)}. "
-                             f"{facts.get('who') or 'They'} "
-                             f"{'has' if facts.get('who') else 'have'} not answered.")
+    if kind in ("no_answer", "followup_offer"):
+        return _mail_followup_why(kind, facts, tz, today)
     if kind == "crm_followup_due":
         return "followup_due", _followup_line(facts, tz, today)
     if kind == "deal_quiet":
@@ -1641,6 +1747,43 @@ def _md3_why(kind: str, facts: dict[str, Any], tz: ZoneInfo,
         return "asks", (f"Asked {_when(at, tz, today)} at {_clock(at, tz)}. "
                         "The run waits for your answer.")
     raise KeyError(kind)
+
+
+def _mail_followup_why(kind: str, facts: dict[str, Any], tz: ZoneInfo,
+                       today: date) -> tuple[str, str]:
+    """``no_answer`` and PW-1's ``followup_offer``. A thread with a draft
+    says so, and the draft shows under the line, read only."""
+    if kind == "followup_offer":
+        return "followup_offer", _offer_line(facts)
+    line = (f"You wrote {_when(facts.get('waiting_since'), tz, today)}. "
+            f"{facts.get('who') or 'They'} "
+            f"{'has' if facts.get('who') else 'have'} not answered.")
+    if facts.get("draft"):
+        return "no_answer_draft", f"{line} A follow-up draft is ready."
+    return "no_answer", line
+
+
+def _offer_line(facts: dict[str, Any]) -> str:
+    """The why line of ``followup_offer`` (PW-1, ``proactive_agent.md``
+    §13.6 and §12). It states the cost BEFORE the tap: how many drafts the
+    first scans write, and that each draft uses the member's AI credits.
+
+    ⚠️ It gives no credit figure. No per-draft price exists in this tree:
+    the rate card is Console data, and a draft costs what its model call
+    costs. The count of drafts is the cost that code knows. Advisory (R7)
+    until a priced rate card gives a figure.
+
+    ⚠️ D-PZ-13 (one unprompted offer a day) has no shared budget in code.
+    The provider gives one offer at most for each member, and a mailbox
+    gets one offer card. A dismiss holds, because the card has no state
+    fact. Advisory (R7) until a shared budget exists."""
+    n = max(0, int(facts.get("waiting") or 0))
+    days = max(1, int(facts.get("wait_days") or 1))
+    mails = "1 mail that you sent waits" if n == 1 else f"{n} mails that you sent wait"
+    drafts = "1 draft" if n == 1 else f"{n} drafts"
+    return (f"{mails} for an answer. Mira can draft a follow-up after "
+            f"{_days(days).replace('day', 'business day')}, and you send it. "
+            f"That is about {drafts} now, and each draft uses your AI credits.")
 
 
 def _questions_card_line(facts: dict[str, Any]) -> str:

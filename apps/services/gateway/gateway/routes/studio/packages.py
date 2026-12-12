@@ -11,6 +11,8 @@ router of ``actions.py``, as ``skills.py`` and ``invoke.py`` do, so
 ``GET /packages``                        the packages of the caller, no manifest
 ``GET /packages/{id}``                   one package, its manifest and objects;
                                          a viewer reads the installed version
+                                         and ``?live=1`` gives the owner the
+                                         published version (STU-RUN-2)
 ``PUT /packages/{id}/draft``             replace the draft manifest
 ``GET /packages/{id}/tree``              the draft as a folder (ONE-3)
 ``PUT /packages/{id}/tree``              save changed files of the folder
@@ -19,7 +21,7 @@ router of ``actions.py``, as ``skills.py`` and ``invoke.py`` do, so
 ``POST /folder/check``                   check a whole folder, write nothing
 ``POST /packages/{id}/versions``         publish the draft, project its objects
 ``GET /packages/{id}/versions``          a page of 100 versions, no manifest
-``GET /packages/{id}/versions/{n}``      one version, its manifest and hash
+``GET /packages/{id}/versions/{n}``      one version, its manifest and hashes
 ``GET /packages/{id}/revisions``         a page of 100 draft revisions (G17)
 ``GET /packages/{id}/revisions/{seq}``   one revision, its manifest and diff
 ``POST .../revisions/{seq}/revert``      revert the draft to a revision (G17)
@@ -610,6 +612,10 @@ UNKNOWN_GROUP = "unknown_group"
 OWNER_ACTIVE = "owner_active"
 UNKNOWN_TEMPLATE = ("The template is not in the registry. Send an id that GET /studio/templates "
                     "lists.")
+#: Task 5554: the code of a reference app whose screen files this build does not hold.
+TEMPLATE_FILES_MISSING = "template_files_missing"
+TEMPLATE_FILES_MISSING_TEXT = ("This ready app is missing its screens on this server, so it cannot "
+                               "start. Nothing was created. Try again after the next update.")
 
 TEMPLATE_OFF = ("This app is not open for your organization yet, so it was not published. "
                 "Ask an admin to turn it on.")
@@ -1093,11 +1099,49 @@ def _template_served(template_id: object, organization_id: str | None) -> bool:
     """True when the org may see and install *template_id* (WS-OPS OPM-1). A
     listing of ``templates.OPS_TEMPLATE_IDS`` needs ``OPS_APPS_ORGS`` and, since
     OPM-1c repair round 1, ``STUDIO_LOGIC_ORGS``: its posting action is a logic
-    module, so the app does nothing without that flag. Each other id is served
-    as before. The org comes from the session (R5)."""
+    module, so the app does nothing without that flag. A reference app of
+    ``templates.CODE_TEMPLATE_IDS`` (task 5554) needs ``STUDIO_CODE_FIRST_ORGS``,
+    because its screens use the contract of a code-first org. Each other id is
+    served as before. The org comes from the session (R5)."""
+    if isinstance(template_id, str) and template_id in templates.CODE_TEMPLATE_IDS:
+        return code_first_on(organization_id)
     if not isinstance(template_id, str) or template_id not in templates.OPS_TEMPLATE_IDS:
         return True
     return flags.ops_apps_allowed(organization_id) and flags.logic_allowed(organization_id)
+
+
+async def _create_template_draft(user: UserContext, manifest: dict[str, Any],
+                                 files: dict[str, str]) -> tuple[dict[str, Any], str | None]:
+    """The create of a reference app (task 5554): the draft package and its
+    draft files in ONE session, as the folder create route makes them. Answers
+    the package and ``draft_files_sha256``, which the publish names.
+
+    :func:`_create_checked` with *resume* takes the create lock first. A new
+    package gets the files through ``store.save_draft_files``, so the code-right
+    gate, the path rules and the size limits of a member save apply, and a
+    refusal writes nothing, the package neither. A resumed draft (a publish
+    that failed) must hold exactly the files of the template, or the answer is
+    409 ``package_exists`` and nothing is written, as for a changed manifest."""
+    with _store_errors():
+        encoded = store.check_manifest(manifest)
+    held = await _studio_held(user)
+    async with _tenant_session() as db:
+        with _store_errors():
+            package, created = await _create_checked(db, user, manifest, resume=True)
+            if created:
+                saved = await store.save_draft_files(
+                    db, user.email, package.id, files, author=_draft_author(user),
+                    expected_hash=None, studio_held=held)
+            else:
+                saved = await store.get_draft_files(db, user.email, package.id, studio_held=held)
+                if saved is not None and saved.files != files:
+                    # A draft with other files is not the template.
+                    raise _package_exists(package.id)
+            if saved is None:
+                raise _not_found()
+    if created:
+        await _audit_create(user, package, encoded)
+    return {"package": _package_out(package)}, saved.sha256
 
 
 @router.get("/templates")
@@ -1131,7 +1175,13 @@ async def create_from_template(
 
     An Operations listing for an org off ``OPS_APPS_ORGS`` is an unknown
     template: 422 before any read, so the answer does not show that it exists
-    (OPM-1)."""
+    (OPM-1). So is a reference app for an org off ``STUDIO_CODE_FIRST_ORGS``.
+
+    A reference app (task 5554) carries draft files.
+    :func:`_create_template_draft` saves them with the package, and the publish
+    names their hash, so it copies exactly those files into version 1. A member
+    whom the code-right gate refuses gets 403 ``code_off`` or ``code_paused``,
+    and nothing is written."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     body = await _json_body(request)
@@ -1140,12 +1190,23 @@ async def create_from_template(
     manifest = templates.get_template(wanted) if served else None
     if manifest is None:
         raise _unprocessable(UNKNOWN_TEMPLATE, [{"path": "$.template", "message": UNKNOWN_TEMPLATE}])
+    files = templates.get_template_files(wanted)
+    if wanted in templates.CODE_TEMPLATE_IDS and not files:
+        # A reference app with no files would publish a code view with no screen. A build that
+        # lost the folder refuses here, before any read, and installs nothing.
+        raise HTTPException(status_code=503, detail={
+            "code": TEMPLATE_FILES_MISSING, "message": TEMPLATE_FILES_MISSING_TEXT})
     # The catalog first: a catalog that is down answers 503 and writes nothing.
     known = await _catalog(user)
-    created = await _create_draft(user, manifest, resume=True)
+    files_sha: str | None = None
+    if files:
+        created, files_sha = await _create_template_draft(user, manifest, files)
+    else:
+        created = await _create_draft(user, manifest, resume=True)
     pid = created["package"]["id"]
     published = await _publish_draft(user, pid, "", None, ORIGIN_IDE, known=known,
-                                     first_of=manifest["id"], template_manifest=manifest)
+                                     first_of=manifest["id"], template_manifest=manifest,
+                                     files_expected=files_sha)
     return {"package": created["package"], **published}
 
 
@@ -1192,12 +1253,51 @@ def _viewer_out(app: viewer.InstalledApp) -> dict[str, Any]:
             "manifest_hash": manifest_hash(app.manifest)}
 
 
+def _live_out(package: store.Package, app: viewer.InstalledApp,
+              files_sha256: str | None) -> dict[str, Any]:
+    """The app as its owner RUNS it (STU-RUN-2, task 6019): the manifest of the
+    published version, with no sample rows. ``live`` is True, so a client never
+    takes the answer of an older gateway, the draft, for the live app. The two
+    hashes are those of the version."""
+    return {"id": app.id, "name": app.name or package.name, "description": app.description,
+            "access": "owner", "live": True, "status": package.status,
+            "version": app.version, "live_version": app.version,
+            "manifest": _without_samples(app.manifest),
+            "manifest_hash": manifest_hash(app.manifest), "files_sha256": files_sha256}
+
+
+async def _live_package(db: Any, user: UserContext,
+                        package: store.Package) -> dict[str, Any] | None:
+    """The answer of ``?live=1`` for the owner of *package*, or None when no
+    version is published. The number comes from the ``apps`` row
+    (``host_resolve.live_version``), never from the request (R5). The objects are
+    those that the version declares, with its fields and its rules, as a viewer
+    of that version reads them."""
+    live = await host_resolve.live_version(db, app_id=package.id)
+    app = (None if live is None
+           else viewer.version_app(package.id, live.version, live.manifest))
+    if app is None:
+        return None
+    sha = await store.version_files_sha256(db, user.email, package.id, app.version)
+    names = app.object_names
+    shown = [app.project(o) for o in await objects_store.list_objects(db, package.id)
+             if o.name in names]
+    return {"package": _live_out(package, app, sha), "objects": [_object_out(o) for o in shown]}
+
+
 @router.get("/packages/{package_id}")
 async def get_package(
     package_id: str,
     user: UserContext = Depends(get_current_user),
+    live: str | None = None,
 ) -> dict[str, Any]:
     """One package of the caller, with its draft manifest and its object rows.
+
+    STU-RUN-2 (task 6019): with ``?live=1``, the owner reads the PUBLISHED
+    version instead (:func:`_live_package`), which is the version that each real
+    door runs. An app with no published version answers the draft, with
+    ``live_version`` null. ``live`` names no version, so any other value of it
+    changes nothing. A viewer gets the same answer with it or without it.
 
     J2a: a member who does not own the package reads the installed version
     that the member sees (``package_host/viewer.py``), while
@@ -1218,6 +1318,10 @@ async def get_package(
             shown = [app.project(o) for o in await objects_store.list_objects(db, pid)
                      if o.name in names]
             return {"package": _viewer_out(app), "objects": [_object_out(o) for o in shown]}
+        if live == "1":
+            found = await _live_package(db, user, package)
+            if found is not None:
+                return found
         objects = await objects_store.list_objects(db, pid)
     return {"package": _package_out(package), "objects": [_object_out(o) for o in objects]}
 
@@ -1302,12 +1406,39 @@ def _screen_refused(code: str) -> HTTPException:
     return HTTPException(status_code=403, detail={"code": code, "message": ERROR_CODES[code]})
 
 
+async def _owner_screen(db: Any, user: UserContext, owned: store.Package) -> dict[str, Any]:
+    """The screen files of the published version of *owned*, for its owner
+    (STU-RUN-2). See :func:`get_screen_files`."""
+    if owned.paused_at is not None:
+        raise HTTPException(status_code=PAUSED_STATUS, detail={
+            "code": PACKAGE_PAUSED, "message": PAUSED_TEXT})
+    if await store.screen_paused(db):
+        raise _screen_refused(SCREEN_PAUSED)
+    try:
+        found = await store.owner_screen_files(db, user.email, owned.id)
+    except store.ScreenRejected:
+        raise _screen_refused(SCREEN_NOT_APPROVED) from None
+    if found is None:
+        raise _not_found()
+    return {"files": found.files, "files_sha256": found.files_sha256}
+
+
 @router.get("/packages/{package_id}/screen")
 async def get_screen_files(
     package_id: str,
     user: UserContext = Depends(get_current_user),
 ) -> dict[str, Any]:
-    """The screen files of the installed version that the caller sees (L1b D4).
+    """The screen files of the version that the caller runs (L1b D4): the
+    installed version of a viewer, or the PUBLISHED version of the owner
+    (STU-RUN-2, task 6019). The draft files never leave here. The owner reads
+    them from ``GET /packages/{id}/files``, for the Draft of the Studio IDE.
+
+    **The owner.** No install and no approval is necessary, because the code
+    runs for its author only. A paused app is 423 ``package_paused``, as at the
+    door. A paused org is 403 ``code_paused``, and a version that an admin
+    rejected is 403 ``not_approved``, as for a viewer.
+
+    **A viewer.**
 
     The answer is ``{"files": {...}, "files_sha256": "<hex>"}``: the paths of
     ``store.is_screen_source`` only (L1b-2 D9: each ``.ts`` and ``.tsx`` file
@@ -1320,12 +1451,17 @@ async def get_screen_files(
     ``code_refusal``, because a viewer is not a writer."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
-    if not flags.code_screens_allowed(user.organization_id):
-        raise HTTPException(status_code=404, detail=NOT_FOUND)
     pid = _package_id(package_id)
-    if not package_host_allowed(user.organization_id):
-        raise _not_found()
+    # The two switches open the read of a viewer. The owner read the screen of
+    # their own app before them, so they do not bind the owner (STU-RUN-2).
+    org = user.organization_id
+    viewers = flags.code_screens_allowed(org) and package_host_allowed(org)
     async with _tenant_session() as db:
+        owned = await store.get_package(db, user.email, pid)
+        if owned is not None:
+            return await _owner_screen(db, user, owned)
+        if not viewers:
+            raise _not_found()
         app = await viewer.installed_app(db, viewer=user.email, app_id=pid)
         if app is None:
             raise _not_found()
@@ -2081,10 +2217,14 @@ async def get_version(
     package_id: str,
     version: str,
     user: UserContext = Depends(get_current_user),
+    files: str | None = None,
 ) -> dict[str, Any]:
     """One version of a package of the caller, with its manifest and the
     ``manifest_hash`` of that manifest (STU-G5). The Studio IDE reads the live
-    version with it, to show what a publish changes. It writes nothing. A
+    version with it, to show what a publish changes. With ``?files=1`` the
+    answer also holds ``files``, the files of that version (an empty map for
+    none): the publish card of Mira counts the lines that a publish changes
+    (``studio_publish_card``). It writes nothing. A
     package of another member or org, and a version that does not exist, answer
     404. A version that is not a whole number from 1 is 422."""
     if not flags.studio_allowed(user.organization_id):
@@ -2096,10 +2236,20 @@ async def get_version(
         if await store.get_package(db, user.email, pid) is None:
             raise _not_found()
         found = await store.get_version(db, user.email, pid, int(version))
+        held = (await store.version_files(db, user.email, pid, int(version))
+                if files == "1" and found is not None else None)
+        sha = (None if found is None
+               else await store.version_files_sha256(db, user.email, pid, int(version)))
     if found is None or found.manifest is None:
         raise _not_found()
-    return {"version": {**_version_out(found), "manifest": found.manifest},
-            "manifest_hash": manifest_hash(found.manifest)}
+    out: dict[str, Any] = {"version": {**_version_out(found), "manifest": found.manifest},
+                           "manifest_hash": manifest_hash(found.manifest),
+                           # STU-RUN-2: with the hash above, what the Studio IDE compares with
+                           # the draft to say that the draft differs from the live version.
+                           "files_sha256": sha}
+    if held is not None:
+        out["files"] = held
+    return out
 
 
 # ── The save history of a draft (G17 routes, task 5293) ────────────────────
@@ -2840,6 +2990,39 @@ async def uninstall_package(
     _log.info("studio.packages.uninstalled", package_id=pid, scope_kind=kind,
               version=gone.version)
     return {"install": _install_out(gone), "removed": True}
+
+
+@router.delete("/packages/{package_id}/pin")
+async def remove_my_pin(
+    package_id: str,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Remove the repair pin of the caller on a package (SBX-12d,
+    ``agent_sandbox.md`` §12.12, owner answer q1a and q2b).
+
+    The member comes from the session only (R5). The route reads no body and
+    no query, so a key such as ``organization_id`` or ``email`` changes
+    nothing. It does NOT read ``user_tool_repair_others``: a member must
+    always be able to drop their own pin, so a pin that runs after the
+    setting goes off can still go. 404 for a package that the caller cannot
+    see, or when the caller holds no pin. 409 ``owner_path`` for the owner.
+    200 with the version of the pin that went."""
+    if not flags.studio_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    if not package_host_allowed(user.organization_id):
+        raise _not_found()
+    pid = _package_id(package_id)
+    async with _tenant_session() as db:
+        try:
+            version = await store.remove_member_pin(db, user.email, pid)
+        except store.ToolPersistRefused as exc:
+            if str(exc) == "owner_path":
+                raise HTTPException(status_code=409, detail={
+                    "code": "owner_path",
+                    "message": "The owner of a package has no repair pin to remove."}) from None
+            raise _not_found() from None
+    _log.info("studio.packages.pin_removed", package_id=pid, version=version)
+    return {"package_id": pid, "removed": True, "version": version}
 
 
 # ── The member of a run with no viewer (WS-STU B6a) ─────────────────────────

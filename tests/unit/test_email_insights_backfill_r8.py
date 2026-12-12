@@ -1,0 +1,177 @@
+"""Task 5644 PR (b) — ``scripts/backfill_email_insights.py``.
+
+Spec: ``project-docs/specs/email_app_master_plan.md`` §13.6 and §13.9.2,
+D-EM-76 and ``work_plan.md`` D261.
+
+R7 fences named here:
+
+* ``email-insights-backfill-estimate`` (R8): ``--estimate`` counts the rows,
+  the skips and the candidates of a mailbox, history included, through the
+  ONE skip text of the job. It calls no model and prints no mail text.
+* ``email-insights-backfill-cap`` (R8): ``--max-calls`` holds over the whole
+  run, across mailboxes and batches.
+* ``email-insights-backfill-gate``: a run with the flag off refuses with
+  exit 2 and calls nothing. A run with no ``--max-calls`` refuses too.
+* ``email-insights-backfill-history`` (R8): the run reads history mail that
+  the throttle of the hook leaves out.
+
+**R8.** The real SQL against the phase-4-promoted two-org catalog, as the role
+``acb_app_h3rls``. The model and the screen are the fakes of
+``test_email_insights_job.py``.
+
+Run (real Postgres)::
+
+    bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
+    uv run pytest tests/unit/test_email_insights_backfill_r8.py -v -rs
+"""
+from __future__ import annotations
+
+import importlib.util
+import sys
+import uuid
+from datetime import timedelta
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("sqlalchemy")
+
+from acb_common import get_settings
+from email_ingestion import llm_cap
+from gateway.routes.email import core as email_core
+
+from tests.unit.test_email_insights_job import (  # noqa: F401
+    _DB_GATE,
+    _INVOICE,
+    Model,
+    _as_app,
+    _box,
+    _facts,
+    _message,
+    _purge,
+    _row,
+    app_engine,
+    promoted,
+    ready,
+)
+
+_SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "backfill_email_insights.py"
+
+
+def _load():
+    spec = importlib.util.spec_from_file_location("backfill_email_insights", _SCRIPT)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["backfill_email_insights"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+bf = _load()
+
+
+class TestTheGate:
+    """``email-insights-backfill-gate``."""
+
+    def test_a_run_needs_max_calls(self, capsys):
+        assert bf.main(["--org", str(uuid.uuid4())]) == 2
+        assert "--max-calls" in capsys.readouterr().out
+
+    def test_a_run_with_the_flag_off_refuses(self, monkeypatch, capsys):
+        monkeypatch.setattr(get_settings(), "email_insights", False, raising=False)
+
+        async def _never(*_a, **_k):
+            raise AssertionError("the run started")
+        monkeypatch.setattr(bf, "_run", _never)
+        assert bf.main(["--org", str(uuid.uuid4()), "--max-calls", "5"]) == 2
+        assert "Refused" in capsys.readouterr().out
+
+    def test_the_cost_follows_the_cost_model(self):
+        got = bf._cost(1000, 400)
+        assert got["screen_calls"] == 1000
+        assert got["extraction_calls"] == round(1000 * bf.PASS_RATE + 400 * bf.PASS_RATE)
+
+
+@_DB_GATE
+class TestTheEstimate:
+    """``email-insights-backfill-estimate``."""
+
+    async def test_it_counts_and_prints_no_mail_text(
+        self, promoted, app_engine, monkeypatch, capsys,  # noqa: F811
+    ):
+        p, tag = promoted, uuid.uuid4().hex[:8]
+        box = _box(p, p.org_a, tag, history=True)
+        model = Model(monkeypatch)
+        _message(p.admin_engine, org=p.org_a, aid=box.aid)
+        _message(p.admin_engine, org=p.org_a, aid=box.aid, age=timedelta(days=200))
+        _message(p.admin_engine, org=p.org_a, aid=box.aid, folder="sent")
+        try:
+            async with _as_app(p, p.org_a):
+                total = await bf._estimate([p.org_a])
+            out = capsys.readouterr().out
+            assert model.screens == [] and model.calls == []
+            # The promoted org may hold rows of other tests, so count >=.
+            assert total["rows"] >= 3 and total["skipped"] >= 1
+            assert total["candidates"] >= 2
+            assert "INV-204" not in out and "Your invoice" not in out
+            assert "billing@acme.test" not in out
+        finally:
+            _purge(p.admin_engine, tag)
+
+
+@_DB_GATE
+class TestTheRun:
+    """``email-insights-backfill-cap`` and ``-history``."""
+
+    async def test_the_cap_holds_over_mailboxes_and_history_is_read(
+        self, promoted, app_engine, ready, monkeypatch,  # noqa: F811
+    ):
+        p, tag = promoted, uuid.uuid4().hex[:8]
+        # Over half of the daily calls: the hook would read no backlog.
+        async def _busy(_aid):
+            return 60
+        monkeypatch.setattr(llm_cap, "calls_today", _busy)
+        model = Model(monkeypatch)
+        one = _box(p, p.org_b, tag, history=True)
+        two = _box(p, p.org_b, tag, history=True)
+        old = _message(p.admin_engine, org=p.org_b, aid=one.aid, age=timedelta(days=200))
+        for _ in range(3):
+            _message(p.admin_engine, org=p.org_b, aid=two.aid, age=timedelta(days=100))
+        try:
+            async with _as_app(p, p.org_b):
+                total = await bf._run([p.org_b], batch=10, pause_s=0, max_calls=6)
+            assert total["calls"] <= 6
+            assert len(model.screens) + len(model.calls) == total["calls"]
+            # The history mail of the first mailbox gave its fact.
+            assert [str(f["message_id"]) for f in _facts(p.admin_engine, one.aid)] == [old]
+            assert _row(p.admin_engine, old).insights_at is not None
+            assert total["capped"] >= 1
+        finally:
+            _purge(p.admin_engine, tag)
+
+    async def test_a_busy_row_is_read_once_in_a_run(
+        self, promoted, app_engine, ready, monkeypatch,  # noqa: F811
+    ):
+        """Review of d15ff221b9: a row that a batch found busy is not read
+        again 1 s later in the same run, so it costs no second screen call."""
+        p, tag = promoted, uuid.uuid4().hex[:8]
+        model = Model(monkeypatch)
+
+        from acb_auth.console_resolve import ConsoleRouterUnavailable
+
+        async def _down(model_name, messages, *, max_tokens, feature=None, **_kw):
+            model.calls.append(messages)
+            # The shape of a 5xx on the Router path in production. A bare
+            # RuntimeError is a permanent error now, and it adds a try.
+            raise ConsoleRouterUnavailable("HTTP 502")
+        monkeypatch.setattr(email_core, "_llm_json", _down)
+        box = _box(p, p.org_b, tag)
+        mid = _message(p.admin_engine, org=p.org_b, aid=box.aid, age=timedelta(days=5))
+        try:
+            async with _as_app(p, p.org_b):
+                total = await bf._run([p.org_b], batch=10, pause_s=0, max_calls=50)
+            assert [s["message_id"] for s in model.screens].count(mid) == 1
+            assert total["busy"] >= 1
+            row = _row(p.admin_engine, mid)
+            assert (row.insights_at, row.insights_tries) == (None, 0)
+        finally:
+            _purge(p.admin_engine, tag)

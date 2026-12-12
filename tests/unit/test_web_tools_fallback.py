@@ -97,3 +97,28 @@ async def test_serpapi_helper_returns_empty_string_without_key(monkeypatch):
                return_value=SimpleNamespace(serpapi_api_key="")):
         res = await web_tools._serpapi_search("q", 5)
     assert res == ""
+
+
+@pytest.mark.asyncio
+async def test_old_chain_runs_the_second_pass_and_drops_ad_redirects(monkeypatch):
+    monkeypatch.delenv("SERPAPI_API_KEY", raising=False)
+    monkeypatch.setattr(web_tools, "_serpapi_search", AsyncMock(return_value=""))
+    backends: list[str] = []
+
+    class _TwoPassDDGS:
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+        def text(self, query, max_results=5, backend="auto", **k):
+            backends.append(backend)
+            if backend == "auto":
+                return []
+            return [{"title": "Ad", "href": "https://www.bing.com/aclick?x=1", "body": "ad"},
+                    {"title": "Hotel B", "href": "https://hotel-b.example", "body": "rooms"}]
+
+    import ddgs as ddgs_mod
+    monkeypatch.setattr(ddgs_mod, "DDGS", _TwoPassDDGS)
+    out = await web_tools.web_search("hotels in Hebbal")
+    assert backends == ["auto", "brave,mojeek,duckduckgo"]
+    assert "Hotel B" in out and "aclick" not in out

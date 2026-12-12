@@ -27,6 +27,10 @@ import { myDayOn, myDayOnServer } from "@/lib/shell/myDayFlag";
 // after hydration, with no mismatch.
 const noSubscribe = () => () => {};
 
+// AROH-11a (task 6219): an Aroh build draws the same `/` as a Metorite build.
+// Aroh is Metorite with a skin, so the brand picks no page here. The flag
+// above picks it, and the Aroh tokens paint it. Fence:
+// `src/lib/shell/homePage.test.ts`.
 export default function Home() {
   const on = useSyncExternalStore(noSubscribe, myDayOn, myDayOnServer);
   return on ? <MyDay /> : <WelcomeBack />;

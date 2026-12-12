@@ -64,6 +64,8 @@ NO_BUILDER = {
     "connection_broken": "studio_connections:broken:mcp:tally",
     # CRM-FORMS S8: the form bell gives no feed signal. Its entity is the record.
     "form_record": "crm_forms:lead:l-1",
+    # LCJ-5: the link bell gives no feed signal. Its entity is the connection.
+    "connection_attention": "integrations:link:tally-office:needs_pairing",
 }
 
 
@@ -150,6 +152,18 @@ def _real(kind: str) -> shell.Signal | None:
     return None
 
 
+def _waiting() -> shell.Signal:
+    """CRM-M7 item 3: one row over the stuck deals. Its id is
+    `crm:waiting:<day>` and its entity is "deals", so it folds with no
+    `deal_quiet` card."""
+    return feed._waiting_deals_signal(
+        [{"id": "d-1", "name": "Pump", "stage": "Proposal",
+          "status_changed_at": NOW - timedelta(days=12), "limit_days": 10},
+         {"id": "d-2", "name": "Valve", "stage": "Proposal",
+          "status_changed_at": NOW - timedelta(days=20), "limit_days": 10}],
+        TODAY, NOW, more=False)
+
+
 def _reminder(kind: str) -> shell.Signal:
     """WS-66 RM-2: one reminder, in the state that gives *kind*."""
     state, step = {"reminder_due": ("due", "fired"),
@@ -169,9 +183,14 @@ def _signal_of(kind: str) -> shell.Signal:
             "activity_id": "a-1", "task_id": TID, "task_title": "T", "asked_at": NOW,
             "project_path": [{"id": "p", "name": "P"}], "agent_name": "Claude Code",
             "question": {"body": "Which?", "options": [{"id": "x", "label": "X"}]}}], 1)
+    if kind == "deals_waiting":
+        return _waiting()
     if kind == "idle_work":
         # IDLE-6d: the idle work of the machines, keyed on the day.
         return feed._idle_work_signal(3, 1, NOW)
+    if kind == "followup_offer":
+        # PW-1: the one offer, keyed on the mailbox. It folds with no kind.
+        return feed._followup_offer_signal(ACCT, {"waiting": 3, "wait_days": 3})
     real = _real(kind)
     if real is not None:
         return real
@@ -218,6 +237,8 @@ class TestAFoldNeverMovesTheStateFingerprint:
         assert ("deal_close_passed", "deal_quiet") in pairs
         assert ("crm_followup_due", "deal_quiet") in pairs
         assert ("needs_reply", "no_answer") in pairs
+        # CRM-M7 item 3: the row of the stuck deals folds with no deal card.
+        assert not [p for p in pairs if "deals_waiting" in p]
         assert len(FEED_ONLY_PAIRS) > 40
 
     @pytest.mark.parametrize(("main", "folded"), FEED_ONLY_PAIRS)

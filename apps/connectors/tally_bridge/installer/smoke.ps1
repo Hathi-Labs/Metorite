@@ -11,6 +11,11 @@
 # program on a new setup address, checks that the window lives, and saves
 # captures there (window.png, screen.png).
 #
+# CONN-9b (task 5856): the machine must show only "<brand> Connector" in
+# Services, Apps, the firewall and Task Scheduler. The script checks the names
+# after the fresh install. Then it puts back the names and the folder of a build
+# before CONN-9b, runs the setup again as an upgrade, and checks the names again.
+#
 # Needs administrator rights. A GitHub-hosted Windows runner has them. Run it
 # only on a throwaway machine: it installs and removes a Windows service.
 param(
@@ -18,7 +23,10 @@ param(
     [int]$Port = 8765,
     [int]$WaitSeconds = 120,
     [string]$ShotDir = "",
-    [string]$WindowTitle = "Aroh Connector"
+    [string]$WindowTitle = "Aroh Connector",
+    # CONN-9b: the shown name. Empty takes it from the setup file name
+    # (ArohConnectorSetup-0.1.0.exe gives "Aroh Connector").
+    [string]$Shown = ""
 )
 $ErrorActionPreference = "Stop"
 
@@ -26,6 +34,16 @@ $temp = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { $env:TEMP }
 $setupLog = Join-Path $temp "tally-bridge-setup.log"
 $bridgeLog = Join-Path $env:ProgramData "TallyBridge\logs\bridge.log"
 $health = "http://127.0.0.1:$Port/health"
+if (-not $Shown) {
+    $leaf = Split-Path $Setup -Leaf
+    if ($leaf -notmatch '^([A-Za-z]+)ConnectorSetup-') { throw "Cannot read the brand from '$leaf'. Give -Shown." }
+    $Shown = "$($Matches[1]) Connector"
+}
+# The install folder of this build, and the folder of a build before CONN-9b.
+$appDir = Join-Path $env:ProgramFiles $Shown
+$oldDir = Join-Path $env:ProgramFiles "Tally Bridge"
+$oldRule = "Tally Bridge - block network access"
+$oldTask = "Tally Bridge - Start TallyPrime"
 
 function Show-Evidence {
     Write-Host "--- setup log (last 40 lines)"
@@ -93,7 +111,7 @@ function Test-Pipe {
     # CONN-7i: the installed service must serve the setup pipe, and a client
     # must get a key through it. The command prints "PIPE OK" and nothing of
     # the key. The service starts the pipe a moment after /health answers.
-    $app = Join-Path $env:ProgramFiles "Tally Bridge"
+    $app = $appDir
     $end = (Get-Date).AddSeconds(30)
     $out = ""
     $code = -1
@@ -114,7 +132,7 @@ function Test-Pipe {
 function Test-Window {
     # The installer's last step, as the CI account: a new setup address, then
     # the program with --open-url. Silent setups skip that step.
-    $app = Join-Path $env:ProgramFiles "Tally Bridge"
+    $app = $appDir
     $urlFile = Join-Path $temp "setup-url.txt"
     Remove-Item $urlFile -ErrorAction SilentlyContinue
     & (Join-Path $app "tally_bridge.exe") setup-link --windows --url-file $urlFile
@@ -150,14 +168,76 @@ function Test-Window {
     }
 }
 
-$p = Start-Process -FilePath $Setup -PassThru -Wait `
-    -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/LOG=`"$setupLog`""
-if ($p.ExitCode -ne 0) {
-    Show-Evidence
-    throw "The setup exited with code $($p.ExitCode)."
+function Test-Names {
+    # CONN-9b: one name in Services, Apps, the firewall and Task Scheduler. The
+    # old "Tally Bridge" is gone, and the internal service name stays.
+    $svc = Get-CimInstance Win32_Service -Filter "Name='TallyBridge'"
+    if (-not $svc -or $svc.DisplayName -ne $Shown) { throw "The service display name is '$($svc.DisplayName)', want '$Shown'." }
+    if ($svc.PathName -notlike "*$appDir\*") { throw "The service runs '$($svc.PathName)', want a file in '$appDir'." }
+    $oldSvc = @(Get-CimInstance Win32_Service | Where-Object { $_.DisplayName -like "*Tally Bridge*" })
+    if ($oldSvc.Count -ne 0) { throw "A service still says Tally Bridge: $($oldSvc.Name -join ', ')" }
+    $rules = @(Get-NetFirewallRule -ErrorAction SilentlyContinue |
+        Where-Object { $_.DisplayName -like "*Connector*" -or $_.DisplayName -like "Tally Bridge*" })
+    $want = "$Shown - block network access"
+    if (@($rules | Where-Object { $_.DisplayName -eq $want }).Count -ne 1) { throw "Want one firewall rule '$want'." }
+    if (@($rules | Where-Object { $_.DisplayName -like "Tally Bridge*" }).Count -ne 0) { throw "The old firewall rule is still there." }
+    $tasks = @(Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { $_.TaskName -like "Tally Bridge*" })
+    if ($tasks.Count -ne 0) { throw "The old scheduled task is still there." }
+    $apps = @(Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*",
+        "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*" -ErrorAction SilentlyContinue |
+        Where-Object { $_.DisplayName -like "*Connector*" -or $_.DisplayName -like "*Tally Bridge*" })
+    if ($apps.Count -ne 1 -or $apps[0].DisplayName -ne $Shown) { throw "Apps must list only '$Shown': $($apps.DisplayName -join ', ')" }
+    if (Test-Path $oldDir) { throw "The old install folder $oldDir is still there." }
+    if (-not (Test-Path (Join-Path $appDir "tally_bridge.exe"))) { throw "No program in '$appDir'." }
+    Write-Host "PASS: only '$Shown' shows in Services, Apps, the firewall and Task Scheduler."
 }
 
-try {
+function Install-Setup {
+    $p = Start-Process -FilePath $Setup -PassThru -Wait `
+        -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/LOG=`"$setupLog`""
+    if ($p.ExitCode -ne 0) {
+        Show-Evidence
+        throw "The setup exited with code $($p.ExitCode)."
+    }
+}
+
+function Set-OldNames {
+    # CONN-9b: make the machine look like an install of a build before CONN-9b.
+    # The program runs from "Tally Bridge", and every shown name says Tally
+    # Bridge. The next setup is then an upgrade over the old build.
+    Stop-Service TallyBridge
+    Copy-Item -Path $appDir -Destination $oldDir -Recurse -Force
+    $svc = Get-CimInstance Win32_Service -Filter "Name='TallyBridge'"
+    $oldPath = $svc.PathName -replace [regex]::Escape($appDir), $oldDir
+    if ($oldPath -eq $svc.PathName) { throw "The service path '$($svc.PathName)' is not in '$appDir'." }
+    $r = Invoke-CimMethod -InputObject $svc -MethodName Change `
+        -Arguments @{ DisplayName = "Tally Bridge"; PathName = $oldPath }
+    if ($r.ReturnValue -ne 0) { throw "Could not give the service the old names (code $($r.ReturnValue))." }
+    & netsh advfirewall firewall delete rule "name=$Shown - block network access" | Out-Null
+    & netsh advfirewall firewall add rule "name=$oldRule" dir=in action=block protocol=TCP localport=9000,8765 | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Could not add the old firewall rule." }
+    & schtasks /Create /TN $oldTask /TR "cmd.exe /c exit 0" /SC ONLOGON /RU SYSTEM /F | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Could not add the old scheduled task." }
+    $key = Get-ChildItem "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+        "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall" -ErrorAction SilentlyContinue |
+        Where-Object { $_.PSChildName -like "{6C1E2A1D-5B0F-4E9A-9C3B-2F7D8A4E1B60}*" } | Select-Object -First 1
+    if (-not $key) { throw "The setup wrote no Apps entry." }
+    Set-ItemProperty -Path $key.PSPath -Name DisplayName -Value "Tally Bridge"
+    # The old entry points at the old folder: the uninstaller, the icon and
+    # the "Inno Setup: App Path" value.
+    $entry = Get-ItemProperty -Path $key.PSPath
+    foreach ($prop in $entry.PSObject.Properties) {
+        if ($prop.Value -is [string] -and $prop.Value -like "*$appDir*") {
+            Set-ItemProperty -Path $key.PSPath -Name $prop.Name `
+                -Value ($prop.Value -replace [regex]::Escape($appDir), $oldDir)
+        }
+    }
+    Remove-Item -Path $appDir -Recurse -Force
+    Start-Service TallyBridge
+    Write-Host "The machine now has the names and the folder of the old build."
+}
+
+function Test-Service {
     $first = $null
     $end = (Get-Date).AddSeconds($WaitSeconds)
     while (-not $first -and (Get-Date) -lt $end) {
@@ -185,12 +265,25 @@ try {
         throw "The service wrote no $bridgeLog."
     }
     Write-Host "PASS: the installed service runs and answers /health."
+}
+
+Install-Setup
+try {
+    Test-Service
     Test-Pipe
+    Test-Names
+    Set-OldNames
+    Test-Service
+    Install-Setup
+    Write-Host "Upgrade over the old names is done."
+    Test-Service
+    Test-Pipe
+    Test-Names
     if ($ShotDir) { Test-Window }
 } finally {
-    $unins = Join-Path $env:ProgramFiles "Tally Bridge\unins000.exe"
-    if (Test-Path $unins) {
-        Start-Process -FilePath $unins -Wait -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"
-        Write-Host "Uninstalled."
+    $unins = @(@($appDir, $oldDir) | ForEach-Object { Join-Path $_ "unins000.exe" } | Where-Object { Test-Path $_ })
+    foreach ($u in $unins) {
+        Start-Process -FilePath $u -Wait -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"
+        Write-Host "Uninstalled ($u)."
     }
 }

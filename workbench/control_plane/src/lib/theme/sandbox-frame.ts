@@ -38,7 +38,10 @@ export const FRAME_CSP = [
   "default-src 'none'",
   "style-src 'unsafe-inline'",
   "script-src 'unsafe-inline' 'unsafe-eval'",
-  "img-src data:",
+  // STU-FILE Q7 (task 5776): `blob:` lets the kit draw a thumbnail from bytes that the bridge gave the frame
+  // (`FileField`, `FileView`). A `blob:` URL of an opaque frame names only memory of that frame, and
+  // `connect-src 'none'` still holds, so the frame reaches no network.
+  "img-src data: blob:",
   "font-src data:",
   "connect-src 'none'",
   "form-action 'none'",

@@ -385,7 +385,10 @@ async def test_a_category_off_the_list_reads_as_other(monkeypatch) -> None:
 
 def test_the_categories_are_the_pack_families_and_other() -> None:
     """Decision 4: a Python test pins the set, and the CHECK holds the shape."""
-    assert tgp.categories() == (*SKILL_FAMILIES, "other")
+    # FORGE-W4, CRX-1b and TC-3b: less each pack that a flag hides.
+    assert tgp.categories() == (
+        *(s for s in SKILL_FAMILIES
+          if s not in ("projects-agents", "crm-modules", "team-chats", "crm-funnel", "crm-form-drafts", "crm-prices")), "other")
     shape = re.compile(r"[a-z0-9-]{1,40}")
     assert all(shape.fullmatch(c) for c in tgp.categories())
     assert "CHECK (category ~ '^[a-z0-9-]{1,40}$')" in _migration()
@@ -718,7 +721,8 @@ async def test_build_tool_refuses_each_bad_gap(chat, case) -> None:  # noqa: F81
         assert told.startswith("build_tool refused: the gap"), told
 
 
-@pytest.mark.parametrize("scopes", [[], ["crm:write"], ["crm:read"] * 9, "crm:read", [7]])
+# Task 6028: [] is a tool that reads no data, so it is not here.
+@pytest.mark.parametrize("scopes", [["crm:write"], ["crm:read"] * 9, "crm:read", [7]])
 async def test_build_tool_refuses_bad_scopes_before_any_read(chat, scopes) -> None:  # noqa: F811
     w = chat
     told = await w.ute.build_tool(GAP, scopes, BRIEF, INPUTS)

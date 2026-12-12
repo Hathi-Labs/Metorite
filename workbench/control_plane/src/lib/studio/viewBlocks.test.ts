@@ -575,11 +575,13 @@ describe("the ready apps map with no problem view", () => {
   const dir = resolve(__dirname, "../../../../../packages/acb_common/acb_common/studio_templates");
   const files = readdirSync(dir).filter((f) => f.endsWith(".json"));
 
-  it("finds the nine ready apps", () => {
+  it("finds the eleven ready apps", () => {
     // WS-OPS OPM-1 adds `operations.json`. The flag OPS_APPS_ORGS gates it in the routes.
+    // Task 5554 adds the two reference apps, `leave_planner.json` and `quote_builder.json`. Each holds one code view,
+    // and its screen draws the rest. The flag STUDIO_CODE_FIRST_ORGS gates them in the routes.
     expect(files.sort()).toEqual([
-      "expense_claims.json", "field_visits.json", "hiring.json", "operations.json",
-      "purchase_requests.json", "shipment_tracker.json", "site_survey.json", "spares.json",
+      "expense_claims.json", "field_visits.json", "hiring.json", "leave_planner.json", "operations.json",
+      "purchase_requests.json", "quote_builder.json", "shipment_tracker.json", "site_survey.json", "spares.json",
       "support_desk.json",
     ]);
   });

@@ -80,11 +80,29 @@ S13B_ROUTES = {("POST", "/crm/forms/{form_id}/confirmation-mail/approve")}
 UX4_ROUTES = {("POST", "/crm/forms/{form_id}/test")}
 #: CRM-M10-UX-7b (task 5017): the delete of one submission, in ``form_erase.py``.
 UX7B_ROUTES = {("DELETE", "/crm/forms/{form_id}/submissions/{submission_id}")}
+#: WF-1a (task 5891): the preview of edits that are not saved.
+WF1A_ROUTES = {("POST", "/crm/forms/preview")}
+#: WF-4 LP-3 (task 5900): the picture of a landing page, in ``form_pictures.py``.
+LP3_ROUTES = {("POST", "/crm/forms/pictures"), ("GET", "/crm/forms/pictures")}
 
 
-def test_the_router_serves_the_routes_of_s2_s3_s6_s13b_ux4_and_ux7b_and_no_other() -> None:
+#: WF-2d (task 5897): a module from the questions of a form.
+WF2D_ROUTES = {("POST", "/crm/forms/{form_id}/module")}
+
+
+#: CRM-M10-UX-1b2 (task 5568): the try of a failed answer, in ``form_again.py``.
+UX1B2_ROUTES = {("POST", "/crm/forms/{form_id}/submissions/{submission_id}/retry")}
+#: WF-3c (task 6092): the draft and the old versions of a live form, in ``form_versions.py``.
+WF3C_ROUTES = {("PUT", "/crm/forms/{form_id}/pending"), ("DELETE", "/crm/forms/{form_id}/pending"),
+               ("POST", "/crm/forms/{form_id}/update"), ("GET", "/crm/forms/{form_id}/versions"),
+               ("GET", "/crm/forms/{form_id}/versions/{number}"),
+               ("POST", "/crm/forms/{form_id}/versions/{number}/restore")}
+
+
+def test_the_router_serves_the_routes_of_each_slice_and_no_other() -> None:
     served = {(m, r.path) for r in _form_routes() for m in r.methods if m not in ("HEAD",)}
     assert served == (S2_ROUTES | S3_ROUTES | S6_ROUTES | S13B_ROUTES | UX4_ROUTES
+                      | WF1A_ROUTES | LP3_ROUTES | WF2D_ROUTES | UX1B2_ROUTES | WF3C_ROUTES
                       | UX7B_ROUTES)
 
 
@@ -101,6 +119,8 @@ def test_the_targets_route_comes_before_the_form_id_route() -> None:
     """``/crm/forms/targets`` must not read as a form id."""
     paths = [r.path for r in _form_routes()]
     assert paths.index("/crm/forms/targets") < paths.index("/crm/forms/{form_id}")
+    assert max(n for n, p in enumerate(paths) if p == "/crm/forms/pictures") < paths.index(
+        "/crm/forms/{form_id}")
 
 
 def test_each_route_carries_the_flag_dependency() -> None:
@@ -121,18 +141,22 @@ def test_a_patch_and_a_delete_need_an_admin_when_the_form_is_not_a_draft(name: s
     src = inspect.getsource(getattr(forms, name))
     gate = 'if row.status != "draft":\n            _require_admin(user)'
     assert gate in src, name
-    assert src.index("_load(db") < src.index(gate) < src.index("execute(text(")
+    # WF-2d: the PATCH writes through ``save_change``.
+    write = "save_change(db" if name == "patch_form" else "execute(text("
+    assert src.index("_load(db") < src.index(gate) < src.index(write)
 
 
 def test_a_live_edit_and_a_resume_run_the_checks_of_a_publish() -> None:
-    patch = inspect.getsource(forms.patch_form)
-    assert 'if row.status in ("live", "paused"):\n            values = await check_publish(' in patch
+    # WF-2d: ``save_change`` is the one write of a change of a form.
+    assert "await save_change(" in inspect.getsource(forms.patch_form)
+    change = inspect.getsource(forms.save_change)
+    assert 'if row.status in ("live", "paused"):\n        values = await check_publish(' in change
     publish = inspect.getsource(forms.publish_form)
     assert publish.index("check_publish(") < publish.index('if row.status == "paused"')
 
 
 def test_a_door_that_is_gone_is_409_not_500() -> None:
-    for name in ("patch_form", "rotate_form_token", "delete_form"):
+    for name in ("save_change", "rotate_form_token", "delete_form"):
         src = inspect.getsource(getattr(forms, name))
         assert "except public_door.DoorMissing:" in src, name
     assert forms._door_missing().status_code == 409
@@ -182,6 +206,76 @@ def test_the_flag_is_owner_only_and_the_mode_names_forms() -> None:
     assert "forms" in crm_settings.CrmModeModel.model_fields
     src = inspect.getsource(crm_settings.get_crm_mode)
     assert 'forms=True if mode == "native" and forms_allowed(org) else None' in src
+
+
+def test_the_results_flag_has_one_reader() -> None:
+    """WF-5a (task 6091). The reader needs the forms flag too. The route runs the
+    deal query only behind that reader."""
+    from gateway.routes.crm import flags
+
+    assert "forms_allowed(organization_id)" in inspect.getsource(flags.form_results_allowed)
+    route = inspect.getsource(forms.list_submissions)
+    assert "flags.form_results_allowed(current_tenant())" in route
+    assert "not (cursor and not counts_only)" in route
+    assert route.index("if results:") > route.index("_SUBMISSION_COUNTS_SQL")
+
+
+def test_the_deal_query_is_distinct_org_bound_and_drops_a_deleted_deal() -> None:
+    sql = forms._SUBMISSION_DEALS_SQL
+    assert "count(DISTINCT d.id)" in sql
+    assert "JOIN crm_deals d ON d.id = k.deal_id AND d.organization_id = k.organization_id" in sql
+    assert "converted_deal_id" in sql and "s.record_kind WHEN 'deal'" in sql
+    assert "GROUPING SETS ((k.tag), ())" in sql
+
+
+def test_put_deals_reads_a_missing_tag_as_zero() -> None:
+    from types import SimpleNamespace as R
+
+    counts = {"total": 3, "by_tag": [{"tag": "a", "count": 2}, {"tag": None, "count": 1}]}
+    forms._put_deals(counts, [R(tag="a", whole=0, deals=1, won=1), R(tag=None, whole=1, deals=1, won=1)])
+    assert counts == {"total": 3, "deals": 1, "won": 1, "by_tag": [
+        {"tag": "a", "count": 2, "deals": 1, "won": 1}, {"tag": None, "count": 1, "deals": 0, "won": 0}]}
+
+
+def test_the_studio_flag_needs_the_forms_flag_and_the_mode_names_it(monkeypatch) -> None:
+    """WF-3a (task 6089): `form_studio` is dark, owner only, and it needs the forms flag."""
+    from acb_common import flag_registry, get_settings
+    from gateway.routes.crm import settings as crm_settings
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, "crm_enabled", True, raising=False)
+    monkeypatch.setattr(settings, "crm_orgs", "acme,globex", raising=False)
+    monkeypatch.setattr(settings, "crm_forms_orgs", "acme", raising=False)
+    monkeypatch.setattr(settings, "crm_form_studio_orgs", "", raising=False)
+    assert not flags.form_studio_allowed("acme"), "empty lets no org in"
+    monkeypatch.setattr(settings, "crm_form_studio_orgs", "acme,globex", raising=False)
+    assert flags.form_studio_allowed("acme")
+    assert not flags.form_studio_allowed("globex"), "globex has no forms"
+    assert not flags.form_studio_allowed(None)
+    assert "crm_form_studio_orgs" in flag_registry.OWNER_ONLY_FLAGS
+    assert "form_studio" in crm_settings.CrmModeModel.model_fields
+    src = inspect.getsource(crm_settings.get_crm_mode)
+    assert 'form_studio=True if mode == "native" and form_studio_allowed(org) else None' in src
+
+
+def test_the_draft_flag_needs_the_forms_flag_and_the_mode_names_it(monkeypatch) -> None:
+    """WF-3c (task 6092): `form_draft` is dark, owner only, and it needs the forms flag."""
+    from acb_common import flag_registry, get_settings
+    from gateway.routes.crm import settings as crm_settings
+
+    settings = get_settings()
+    for name, value in (("crm_enabled", True), ("crm_orgs", "acme,globex"),
+                        ("crm_forms_orgs", "acme"), ("crm_form_draft_orgs", "")):
+        monkeypatch.setattr(settings, name, value, raising=False)
+    assert not flags.form_draft_allowed("acme"), "empty lets no org in"
+    monkeypatch.setattr(settings, "crm_form_draft_orgs", "acme,globex", raising=False)
+    assert flags.form_draft_allowed("acme")
+    assert not flags.form_draft_allowed("globex"), "globex has no forms"
+    assert not flags.form_draft_allowed(None)
+    monkeypatch.setattr(settings, "crm_enabled", False, raising=False)
+    assert not flags.form_draft_allowed("acme")
+    assert "crm_form_draft_orgs" in flag_registry.OWNER_ONLY_FLAGS
+    assert "form_draft" in crm_settings.CrmModeModel.model_fields
 
 
 # ── The checks of a save ────────────────────────────────────────────────────

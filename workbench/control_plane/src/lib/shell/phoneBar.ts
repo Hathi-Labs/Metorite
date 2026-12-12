@@ -270,6 +270,11 @@ export const PHONE_BARS: RegisteredBar[] = [
     },
   },
   {
+    app: "Team chats",
+    path: "/team-chats",
+    entry: { none: "One page. The list of groups and the group beside it hold their own moves." },
+  },
+  {
     app: "Tasks",
     path: "/tasks",
     entry: {

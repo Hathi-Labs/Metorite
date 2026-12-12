@@ -20,6 +20,17 @@ is `CHAT_RUN_PHASE_ORGS`. HRD-5 (a per-turn budget for each read tool, task
 once, and a steer seen twice counts once. A repeat answer gets the 409
 `answered_once`, and the browser sends nothing again (owner, 2026-11-23).**
 
+**Task 6156 (HRD-3 on every chat tool) is BUILT, 2026-12-12, behind
+`TOOL_ARG_SHAPES` (PR 4481, §7 rule 2). A floor tool and an MCP tool now read
+an object or list argument that the model sends as a JSON string. A string
+that does not read gets a refusal that names the shape and the next step.
+Production runs it when the flag is on there. The box had it on at
+2026-11-17.**
+
+**RUN-CEIL-1 (task 4718, parts 1 and 2) is BUILT, 2026-12-11, with no flag
+(§4.8b). An answer that used its credits keeps its work, and the chat offers
+Continue. Part 3 (a long bulk job runs in the background) is open.**
+
 **Task 4036 (the HRD-16 follow-up) is BUILT, 2026-11-27, with no flag. The
 answered mark holds the responder, from the session and never from the body.
 A repeat of the same member gets `by_you` true and reads "You already answered
@@ -30,6 +41,10 @@ another member's answer gives the words back.**
 says whether it took the answer. When the park ended the wait first, the
 route sets no mark, and the answer takes the late path. Fence:
 `tests/unit/test_card_answer_once.py` and `src/lib/respondInput.test.ts`.**
+
+**Task 6024 (the failure of an outside system) is BUILT, 2026-12-10, with no
+flag. The chat says what happened, what was tried and the next step (§7 rule
+8). A read that timed out runs one more time by itself.**
 
 **HRD-1b (the HRD-1 answer on the batch path, task 3230) is BUILT,
 2026-11-17, with no flag. The model of a batch run, a delegated agent and a
@@ -272,6 +287,7 @@ the slice. "Dark" means that the code exists behind a flag that is off.
 | C5 | A write reaches more than the member thinks | PST-4 guards shared statuses (on in production). Tags, custom fields and types have a part guard today: the org-wide delete and merge refusal (`guarded.py` ~:176), the root name on a create (`writes.py` ~:4715), and the task count on a tag rename, delete and merge. The gap: no card gives a PROJECT count. The update and delete cards name the subproject, not the space. Note: `GET /tags/{id}/impact` and `GET /vocabulary/{kind}/{id}/impact` return a key `projects`. It counts distinct trees, NOT projects. Do not reuse it as N | A shared vocabulary change says how many projects it changes | HRD-9a, HRD-9b, HRD-9c |
 | C6 | A late approve opens nothing | The member approves a parked card after the chat stopped waiting. The answer starts a new run, which plans again and draws a new card. On 2026-11-14 one deal move needed three approvals | A late approve is the member's own consent. It approves the same card once, in the same thread, within 30 minutes. The fix lands in `chat_run_continuity.md` S2, item 8 | HRD-22 |
 | C7 | A chat message does not close a mailbox card, and a redraft adds a second draft | On 2026-11-18 the owner wrote "I think you can draft it better" while the card "Save this new email in Drafts?" was open. The chat said "Added to the reply", and the card did not change. The cards of the email gate `_confirm_destructive` and the plain `send_draft` card did not close on a steer. Each new draft of a redraft was a second draft | A chat message closes each card of the email agent. The tool answers with the closed text of its act. That text gives three ways to read the message: a change, an end of the act, or a new subject. A new draft of a chat updates the draft of the same email that the chat saved before | HRD-8c |
+| C8 | A save that the member asked for refuses with no word to the member | Before task 6026, an offer of `profile_remember` refused in silence after the chat read mail (production, 2026-12-09). The text told the model to say nothing | Nothing fails without a word to the member. After outside text, the member's typed words ask one card. On that path a setting changes only a typed name or new typed notes, and a fact takes no area. A refusal with no card gives one member line that names Settings. `personalization.md` §5.5 "As built (task 6026)". BUILT 2026-12-10 | Task 6026 |
 
 ### 4.4 Claims and promises (D)
 
@@ -303,6 +319,14 @@ the slice. "Dark" means that the code exists behind a flag that is off.
 | G1 | A double tap or a retried answer | The prompt save is idempotent. No write key on a card answer. A steer can repeat | Each card answer has a one-use key. A steer seen twice counts once | HRD-16 |
 | G2 | The phone sleeps during a stream | Live: detached runs, replay by `lastEventId`, durable asks on | No change | none |
 | G3 and G4 | Two devices, a send while offline, a send while the history loads | Designed in §4.7a (2026-11-16). Not built | An outbox sends once. A send waits for the load. The server's copy wins the fold | HRD-17a to HRD-17f |
+
+**As built, task 6025 (2026-12-10): no refused run goes out without end.**
+
+- A held send goes out by itself three times at the most. The waits are 0, 5 and 15 seconds (`RESEND_WAITS_MS`). Then the chat shows its error card, and only the member's Retry sends again.
+- A 401 or a 403 never goes out by itself.
+- The follow-up of a steer asks an app that is down three times (`followUpAfterOutage`).
+- The poll of the live runs stops after a 401 or a 403, until the next ask.
+- Verify: `npx vitest run src/lib/chatRetryLimit.test.ts src/lib/liveRuns.test.ts`.
 
 ### 4.7a The design of G3 and G4 (HRD-17, PROPOSED 2026-11-16)
 
@@ -840,6 +864,55 @@ a later slice. Task 3692 (AO-3b) holds that marker-row slice.
 `src/components/aiRestingCard.test.ts` and
 `src/lib/assistantCheckpoint.test.ts`.
 
+### 4.8b As built: an answer used its credits (RUN-CEIL-1, task 4718)
+
+Between 2026-12-01 and 2026-12-08, a customer lost four long reports. Each
+report made 22 to 50 tool calls. Then the Console refused the next model call
+with 403 `run_ceiling_exceeded`, the ceiling of one run. The saved reply held
+no text. The notice spoke of a build and a draft, and it had no button. The
+limit itself does not change here.
+
+**The code.** `acb_llm.run_errors` gives `run_ceiling_exceeded` its own code,
+`answer_cap`. A Studio build keeps `credit_cap`, and every other 403 keeps
+`permission`. A browser from before this slice draws the `unknown` words with
+Retry.
+
+**The reply.** `executor._answer_cap_end` sends one line just before the
+`RUN_ERROR`, with no model call (`orchestrator/answer_cap.py`). The line says
+that the answer reached its limit, how many steps it finished, and in which
+systems. It holds no argument, no result and no number of credits. The fold
+saves the line below the text so far, so the saved reply is never empty.
+
+**The next turn.** A run saves its native session only when it finished. This
+one stop is the exception (`native_session_store.keep_stopped_run`). The
+session gets the calls and the results of the run, as a finished run gives
+them. It drops a call that has no result, because a model API refuses one. In
+a shared room there is no session, so the next turn reads the text only. The
+same holds for a session that is too large, a save that failed, an agent that
+holds its own history, and a Copilot run. Then the line says that the chat
+does not keep what it read, and that a new try starts again.
+
+**The notice.** It is a notice with the button Continue. The reply stays in
+the chat (`settleFailedTurn`). Continue sends the member's word "Continue" and
+never the `resume` flag (`retryPlan`). That flag is for a reply that an app
+update cut, and its server note would make the stored session a miss.
+
+- Title: "This answer reached its limit"
+- Line: "It used the credits that one answer may use, so it stopped. Press
+  Continue to carry on, or ask for a smaller part."
+
+A member who joins the run while it works sees the notice too, after a reload
+or on another device (`settleReplayedCap`).
+
+**Not built.** A reload after the stop removes the notice, as it does for
+every failure but `ai_unavailable`. The saved line stays in the reply. The
+model gets no warning before the limit: the Console sends the spend only with
+the refusal, and the gateway does not know the ceiling. A Studio build that
+meets both caps in one answer shows this notice first.
+
+**Fences.** `tests/unit/test_answer_cap.py`, `tests/unit/test_run_errors.py`,
+and in the workbench `src/lib/answerCap.test.ts`.
+
 ## 5. The ladder (D211)
 
 | Rung | Demo task | The demo | Slices |
@@ -975,7 +1048,18 @@ fences of rules 1 to 3. Until those land, the rules are advisory (R7).
    prints it, or the tool resolves a near form. A near form is a number, a
    name, a `kind:` prefix, or an email id for its thread.
 2. **Each argument works in the shape that the model sends.** The seam of
-   HRD-3 gives a JSON string or a list the shape of the schema.
+   HRD-3 gives a JSON string or a list the shape of the schema. Task 6156
+   puts the same seam on each floor tool and each MCP tool of a chat, behind
+   the same flag `TOOL_ARG_SHAPES`.
+
+   MAF shows the model only "Error: Argument
+   parsing failed." for a bad argument, because `include_detailed_errors` is
+   off. So a step of ours answers a string that does not read. For a floor
+   tool, the gate wrapper answers before any card or body. For an MCP tool,
+   `McpPermissionGate` answers before its card. The answer names the shape
+   and the next step, and the body or the server never gets the call. On
+   these two paths, the reader parses at most 200,000 characters, and only
+   the top level of the arguments.
 3. **Each failure is text with a next step.** No raw exception reaches the
    model. A refusal names a tool or a step that works.
 4. **A card names its reach.** A change to something shared says how many
@@ -984,6 +1068,18 @@ fences of rules 1 to 3. Until those land, the rules are advisory (R7).
 6. **A bulk act stops at the first failure,** and says what exists and what
    does not.
 7. **A date argument reads the member's day** from `acb_common.today`.
+8. **A failure keeps the member in the loop** (task 6024, owner, 2026-12-10).
+   - A failure of an outside system takes its text from the ONE seam
+     `acb_common.outside_failures`. The text says what happened, what was
+     tried and the next step.
+   - A pack tool that only reads runs one more time after the timeout of a
+     GET (`pack_tool_guard.with_second_try`). Its risk annotation must say
+     that a second call is safe. A write never runs again, because it may
+     have changed something before the timeout.
+   - No text of a tool tells the model to hide a failure.
+   - Fences: `tests/unit/test_outside_failures.py`,
+     `tests/unit/test_every_pack_tool_answers_text.py` and
+     `tests/unit/test_no_tool_text_hides_a_failure.py`.
 
 ## 8. Decisions
 

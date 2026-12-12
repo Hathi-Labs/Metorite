@@ -41,7 +41,7 @@ import Modal from "@/components/ui/Modal";
 import ThemeToggle, { ThemeToggleMenuItem } from "@/components/ThemeToggle";
 import { useAccess } from "@/components/AccessProvider";
 import { ProductMark } from "@/components/ProductMark";
-import { productName } from "@/lib/brand";
+import { arohLook, productName } from "@/lib/brand";
 import { DESIGN_REFRESH } from "@/lib/designRefresh";
 import { BrandMark, useOrgBranding } from "@/components/OrgBrandLockup";
 import { categoricalAccent } from "@/lib/categorical";
@@ -294,7 +294,15 @@ function initial(name: string | null | undefined, email: string): string {
 }
 
 /** A round initial, in the account's own stable hue, as Gmail does. */
-function Avatar({ email, name, size = "md" }: { email: string; name?: string | null; size?: "xs" | "sm" | "md" | "lg" }) {
+function Avatar({
+  email,
+  name,
+  size = "md",
+}: {
+  email: string;
+  name?: string | null;
+  size?: "xs" | "sm" | "md" | "lg";
+}) {
   const box =
     size === "lg"
       ? "h-10 w-10 text-base"
@@ -648,7 +656,8 @@ export function footBox(rect: { left: number; top: number }, innerHeight: number
  * the trigger. Fences: `shellAccount.test.ts` and `e2e/shell-account.spec.ts`.
  *
  * The classic frame (shell bar off) keeps `SidebarAccountFooter`. The phone
- * has no sidebar, so this never shows there.
+ * has no sidebar, so this never shows there. An Aroh build draws this same
+ * foot (AROH-11b, task 6220).
  */
 export function AccountFoot({
   collapsed,
@@ -737,6 +746,22 @@ export function AccountFoot({
     setOpen((o) => !o);
   };
 
+  const menu = (
+    <AccountFootMenu
+      accounts={accounts}
+      orgName={orgName}
+      sections={sections}
+      layout={layout}
+      assistant={assistant}
+      agents={agents}
+      tour={tour}
+      go={router.push}
+      onChanged={() => void reload(true)}
+      onCover={setCover}
+      onDone={close}
+      push={push}
+    />
+  );
   return (
     <div data-account-foot="" className={block}>
       <div ref={rootRef} className={collapsed ? "flex flex-col" : ""}>
@@ -793,20 +818,7 @@ export function AccountFoot({
             style={{ left: box.left, bottom: box.bottom, maxHeight: box.maxHeight }}
             className="fixed z-[60] w-80 max-w-[calc(100vw-1.5rem)] overflow-y-auto overscroll-contain rounded-md border border-border bg-card shadow-md"
           >
-            <AccountFootMenu
-              accounts={accounts}
-              orgName={orgName}
-              sections={sections}
-              layout={layout}
-              assistant={assistant}
-              agents={agents}
-              tour={tour}
-              go={router.push}
-              onChanged={() => void reload(true)}
-              onCover={setCover}
-              onDone={close}
-              push={push}
-            />
+            {menu}
           </div>
         )}
         {cover && <SwitchingCover email={cover.email} message={cover.message} />}
@@ -1085,7 +1097,8 @@ export function AccountFootMenu({
 
 /**
  * The account acts for a member with NO organization (review of 2026-10-14,
- * P1). `AccessGate` shows them in its org-less card, on every frame.
+ * P1). `onboarding/NoMembership.tsx` shows them after "Sign in with another
+ * address", when this browser holds another account (task 6025).
  *
  * The sidebar does not mount for an org-less member (`Sidebar.tsx`, the
  * `canPoll` gate), so the foot cannot carry them. Before 2026-10-14 the bar's
@@ -1185,9 +1198,10 @@ export function DrawerAccountHeader({ onClose }: { onClose: () => void }) {
             {/* Under the organization's name. Our square comet puts the name
                 beside it, so the address takes the same indent. A customer's
                 logo stands alone with no name beside it, so the address
-                stays at its left edge. */}
+                stays at its left edge. The Aroh lockup does the same: its
+                word fills the space where the indent would start. */}
             {email && (
-              <span className={`mt-1 block truncate text-xs text-muted-foreground ${branding?.logo ? "" : "pl-[38px]"}`}>
+              <span className={`mt-1 block truncate text-xs text-muted-foreground ${branding?.logo || arohLook() ? "" : "pl-[38px]"}`}>
                 {email}
               </span>
             )}

@@ -113,3 +113,14 @@ def test_manifest_caps_equal_the_table():
         m = re.search(r"^MAX_MANIFEST_BYTES = (\d+)$", STORE.read_text(encoding="utf-8"), re.M)
         assert m, "MAX_MANIFEST_BYTES is missing"
         assert int(m.group(1)) == LIMITS["server"]["source_bytes"]
+
+
+def test_the_upload_cap_of_a_pick_equals_the_cap_of_the_route():
+    """STU-FILE Q5 and Q6 (task 5775). The parent refuses a picked file past ``upload_bytes``
+    before it reads it. The upload route takes at most ``MAX_CAPTURE_UPLOAD_BYTES`` (D24a).
+    So the two caps are one number. Mutation: set ``upload_bytes`` to 16 MiB -> red."""
+    from gateway import signature_image
+
+    assert LIMITS["browser"]["upload_bytes"] == signature_image.MAX_CAPTURE_UPLOAD_BYTES
+    assert LIMITS["browser"]["pick_seconds"] == 300
+    assert LIMITS["browser"]["uploads_per_mount"] == 20

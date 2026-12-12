@@ -70,7 +70,7 @@ from urllib.parse import quote
 
 import httpx
 from acb_common.card_body import one_line
-from acb_common.paging import paged
+from acb_common.paging import page_line, paged
 from acb_common.settings import internal_auth_headers
 
 from acb_skills.hidden_text import strip_hidden
@@ -100,7 +100,13 @@ DEFAULT_ROWS = 25
 MAX_ROWS = 50
 #: The longest text of one value in a result, and of a long text.
 MAX_FIELD_CHARS = 300
-MAX_LONG_CHARS = 4000
+MAX_LONG_CHARS = 40_000
+#: CTX-2 (task 5890, owner 2026-12-10): a transcript page of one meeting holds
+#: 400 segments by default and 1000 at most. Its whole result stays under
+#: :data:`MAX_RESULT_CHARS`, so it reaches the model whole (below the spill size).
+SEGMENT_ROWS = 400
+SEGMENT_MAX = 1000
+MAX_RESULT_CHARS = 56_000
 #: The most items of one list inside a value, and the deepest nesting.
 MAX_LIST_ITEMS = 20
 MAX_DEPTH = 4
@@ -405,7 +411,7 @@ async def notes_meetings(query: str = "", offset: int = 0,
 
 @annotate(read_only=True, idempotent=True, open_world=False)
 async def notes_meeting(meeting_id: str, segments_offset: int = 0,
-                        segments_limit: int = DEFAULT_ROWS) -> dict[str, Any]:
+                        segments_limit: int = SEGMENT_ROWS) -> dict[str, Any]:
     """Read one of your meetings: the details, the summary, the attendees, the last runs and one page of the transcript."""
     got = await _read_meeting(meeting_id, "/notes/meetings/{}")
     if isinstance(got, dict):
@@ -415,8 +421,8 @@ async def notes_meeting(meeting_id: str, segments_offset: int = 0,
     if not isinstance(data, dict):
         return _refusal(_SHAPE)
     segments = [s for s in (data.get("segments") or []) if isinstance(s, dict)]
-    seg_page = paged(segments, segments_offset, segments_limit, default=DEFAULT_ROWS,
-                     maximum=MAX_ROWS, noun="transcript segments", param="segments_offset")
+    seg_page = paged(segments, segments_offset, segments_limit, default=SEGMENT_ROWS,
+                     maximum=SEGMENT_MAX, noun="transcript segments", param="segments_offset")
     recs = [r for r in (data.get("recordings") or []) if isinstance(r, dict)]
     runs = [r for r in (data.get("runs") or []) if isinstance(r, dict)]
     run_page = paged(runs, 0, MAX_RUNS, default=MAX_RUNS, maximum=MAX_RUNS, noun="runs")
@@ -444,11 +450,33 @@ async def notes_meeting(meeting_id: str, segments_offset: int = 0,
         {**_pick(r, ("kind", "status", "stage", "created_at", "finished_at")),
          **({"error": _RUN_FAILED} if not _empty(r.get("error")) else {})}
         for r in run_page.items]
-    body["transcript"] = [_pick(s, _SEGMENT_FIELDS) for s in seg_page.items]
+    segs = [_pick(s, _SEGMENT_FIELDS) for s in seg_page.items]
+    body["transcript"] = segs
+
+    def answer() -> dict[str, Any]:
+        shown = len(segs)
+        line = seg_page.line if shown == len(seg_page.items) else page_line(
+            seg_page.total, seg_page.offset, shown,
+            noun="transcript segments", param="segments_offset")
+        return _framed("MEETING", body, "meeting", meeting_id=mid,
+                       transcript_total=seg_page.total, transcript_shown=shown,
+                       transcript_page=line)
+
+    def size() -> int:
+        return len(json.dumps(answer(), ensure_ascii=False))
+
+    # CTX-2 (task 5890): the whole answer, as it is sent, stays under
+    # MAX_RESULT_CHARS. The long texts come down to 12,000 first, because they
+    # do not page. Then the page gives up its last segments, and its line names
+    # the offset to go on with.
+    if size() > MAX_RESULT_CHARS:
+        for key in ("summary_md", "scratch_notes", "copilot_brief"):
+            if key in body:
+                body[key] = _long(data[key], 12_000)
+    while len(segs) > 1 and size() > MAX_RESULT_CHARS:
+        del segs[max(1, len(segs) * 3 // 4):]
     await _mark_read()
-    return _framed("MEETING", body, "meeting", meeting_id=mid,
-                   transcript_total=seg_page.total, transcript_shown=len(seg_page.items),
-                   transcript_page=seg_page.line)
+    return answer()
 
 
 @annotate(read_only=True, idempotent=True, open_world=False)

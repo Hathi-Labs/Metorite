@@ -1222,6 +1222,24 @@ async def test_mirror_gives_409_and_its_warning_days_reach_every_pipeline(pns) -
         assert (lane["probability"], lane["max_dwell_days"]) == (70, 12), pipeline
 
 
+async def test_an_empty_pipeline_of_a_deal_is_refused(pns) -> None:
+    """It was a 500 on a deal with no pipeline, because the column takes no text."""
+    ids = _seed(pns, pns.org_a)
+    admin = _admin(pns.org_a)
+    deal = (await _call(pns, admin, "POST", "/crm/deals",
+                        {"name": "A deal", "status_id": ids["proposal"]})).json()
+    with pns.admin_engine.begin() as conn:
+        conn.execute(text("UPDATE crm_deals SET pipeline_id = NULL WHERE id = CAST(:i AS uuid)"),
+                     {"i": deal["id"]})
+    for empty in ("", "  "):
+        for method, path, body in (("PATCH", f"/crm/deals/{deal['id']}", {}),
+                                   ("POST", "/crm/deals", {"name": "B"})):
+            res = await _call(pns, admin, method, path, {**body, "pipeline_id": empty})
+            assert res.status_code == 422, (method, res.text)
+    res = await _call(pns, admin, "PATCH", f"/crm/deals/{deal['id']}", {"pipeline_id": None})
+    assert res.status_code == 200, res.text
+
+
 async def test_a_new_a_moved_and_a_converted_deal_read_the_membership(pns) -> None:
     """A deal with no win chance takes the one of its stage in ITS pipeline:
     a new deal, a moved deal and the deal of a convert."""

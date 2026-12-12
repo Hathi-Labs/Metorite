@@ -95,10 +95,15 @@ SPEC = REPO_ROOT / "project-docs" / "specs" / "crm_conversational.md"
 #: the targets, one form, the submissions and the codes (27 to 22).
 #: CRM-M10 S10b (task 5352) paid the seven writes of the web forms, and made
 #: the preview page and the QR image class X (22 to 13).
+#: CRM-M4b (task 2045) gave the PATCH of a pipeline a tool, for the feed of a
+#: lead pipeline (13 to 12). The rename of a pipeline still has no chat tool:
+#: the CRM-M2j row of crm_conversational.md tracks it.
+#: CRM-M3c (task 2042) paid the three stage routes of a pipeline: the three
+#: stage tools take a `pipeline` (12 to 9).
 #: CRM-M10-UX-7b (task 5017) raised it by one, for the delete of one
-#: submission, planned for the chat tools of S10 (owner answer D5) (13 to 14).
+#: submission, planned for the chat tools of S10 (owner answer D5) (9 to 10).
 #: The "UX-7 build notes" record why.
-PLANNED_CEILING = 14
+PLANNED_CEILING = 10
 
 #: The directory of the CRM client files, relative to ``src``.
 CLIENT_DIR = "app/crm/lib/"
@@ -190,9 +195,22 @@ def unrouted(acts: dict[str, r.Action], rows: tuple[Route, ...]) -> list[str]:
 #: tool disconnect_integration sends the Integrations disconnect, and its
 #: handler calls ``connection.disconnect_zoho`` for the Zoho row, as the CRM
 #: route does. ``test_a_shared_logic_row_runs_one_function`` proves each entry.
+#: CRX 5f: get_timeline sends the timeline, whose first page holds the journey of
+#: the journey route (``journey_of``). crm_funnel sends the funnel, and the list of
+#: the records of a drop reads the one cohort of it (``_open``).
 SHARED_LOGIC: dict[tuple[str, str], tuple[str, str, str]] = {
     ("POST", "/crm/connection/disconnect"): (
         "POST", "/integrations/connections/{}/disconnect", "disconnect_zoho"),
+    ("GET", "/crm/leads/{record_id}/journey"): (
+        "GET", "/crm/leads/{}/timeline", "journey_of"),
+    ("GET", "/crm/deals/{record_id}/journey"): (
+        "GET", "/crm/deals/{}/timeline", "journey_of"),
+    ("GET", "/crm/reports/funnel/v2/dropped"): (
+        "GET", "/crm/reports/funnel/v2", "_open"),
+    # CRX 8a (task 6141): the first page of the timeline holds the tasks of the record.
+    **{("GET", f"/crm/{slug}/{{record_id}}/tasks"): (
+        "GET", f"/crm/{slug}/{{}}/timeline", "tasks_of")
+       for slug in ("leads", "deals", "contacts", "organizations")},
 }
 
 
@@ -343,9 +361,27 @@ def test_a_shared_logic_row_runs_one_function() -> None:
     gets its own Zoho logic -> red."""
     pytest.importorskip("gateway.routes.crm", reason="gateway not installed")
     from gateway.routes import integrations_connections as ic
-    from gateway.routes.crm import connection
+    from gateway.routes.crm import activities, connection, funnel, journey, task_links
 
-    assert set(SHARED_LOGIC) == {("POST", "/crm/connection/disconnect")}
+    assert set(SHARED_LOGIC) == {
+        ("POST", "/crm/connection/disconnect"),
+        ("GET", "/crm/leads/{record_id}/journey"),
+        ("GET", "/crm/deals/{record_id}/journey"),
+        ("GET", "/crm/reports/funnel/v2/dropped"),
+        ("GET", "/crm/leads/{record_id}/tasks"),
+        ("GET", "/crm/deals/{record_id}/tasks"),
+        ("GET", "/crm/contacts/{record_id}/tasks"),
+        ("GET", "/crm/organizations/{record_id}/tasks"),
+    }
+    assert "tasks_of" in _calls_of(task_links._tasks) & _calls_of(activities._linked_tasks)
+    for handler in (task_links.lead_tasks, task_links.deal_tasks, task_links.contact_tasks,
+                    task_links.organization_tasks):
+        assert "_tasks" in _calls_of(handler)
+    assert "journey_of" in _calls_of(journey._read)
+    assert "_read" in _calls_of(journey.lead_journey) & _calls_of(journey.deal_journey)
+    assert "journey_of" in _calls_of(activities._journey)
+    assert "_open" in _calls_of(funnel.funnel_v2)
+    assert "_open" in _calls_of(funnel.funnel_v2_dropped)
     assert "disconnect_zoho" in _calls_of(connection.disconnect_crm_connection)
     assert "disconnect_zoho" in _calls_of(ic._disconnect_registry)
     assert "_disconnect_registry" in _calls_of(ic.disconnect_connection)

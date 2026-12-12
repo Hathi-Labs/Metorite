@@ -19,6 +19,7 @@ import {
   type ReplaceBody,
   type WithdrawBody,
   agentRunRows,
+  agentRunRowsOrNull,
   normalizeRunDetail,
   stampStrands,
 } from "./agentRuns";
@@ -3426,7 +3427,9 @@ export type TaskRefKind =
   | "branch"
   | "comment"
   | "doc"
-  | "url";
+  | "url"
+  /** A record of the CRM (CRX 8a, task 6141). */
+  | "crm_record";
 
 /**
  * One link on a task: a pull request, an issue, a commit, a doc or a plain
@@ -3455,7 +3458,8 @@ export interface TaskRefRow {
 
 /** Task references (WS-57 TR-1). A second add of one URL returns its row. */
 export const refsApi = {
-  list: (taskId: string) => call<{ rows: TaskRefRow[] }>(`tasks/${taskId}/refs`),
+  /** `crm` is true when this member may link a CRM record (CRX 8a). */
+  list: (taskId: string) => call<{ rows: TaskRefRow[]; crm?: boolean }>(`tasks/${taskId}/refs`),
 
   add: (taskId: string, url: string, title?: string) =>
     call<TaskRefRow>(`tasks/${taskId}/refs`, {
@@ -3555,12 +3559,13 @@ export const agentRunsApi = {
   /**
    * The runs of a task, newest first. `null` means the routes are OFF: the
    * flag `agent_runs_enabled` makes every route answer 404, and then the
-   * task detail draws nothing at all.
+   * task detail draws nothing at all. With `proof` (FORGE-9a), an answer that
+   * holds no list is `null` too. Without it, that answer reads as no runs.
    */
-  list: async (taskId: string): Promise<AgentRun[] | null> => {
+  list: async (taskId: string, proof = false): Promise<AgentRun[] | null> => {
     try {
       const raw = await call<unknown>(`tasks/${encodeURIComponent(taskId)}/agent-runs`);
-      return agentRunRows<AgentRun>(raw);
+      return proof ? agentRunRowsOrNull<AgentRun>(raw) : agentRunRows<AgentRun>(raw);
     } catch (err) {
       if (err instanceof ProjectsApiError && err.status === 404) return null;
       throw err;
@@ -3568,8 +3573,13 @@ export const agentRunsApi = {
   },
 
   /** One run, with the activities after the cursor `after` (a `seq`). */
-  get: async (runId: string, after?: number): Promise<AgentRunDetail> => {
-    const query = after !== undefined ? `?after=${after}` : "";
+  get: async (runId: string, after?: number, order?: "newest"): Promise<AgentRunDetail> => {
+    const parts = [
+      after !== undefined ? `after=${after}` : "",
+      // A closed session is read once: the newest page holds its summary.
+      order ? `order=${order}` : "",
+    ].filter(Boolean);
+    const query = parts.length ? `?${parts.join("&")}` : "";
     const raw = await call<unknown>(`agent-runs/${encodeURIComponent(runId)}${query}`);
     return normalizeRunDetail(raw);
   },

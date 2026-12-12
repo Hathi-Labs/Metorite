@@ -45,11 +45,28 @@ describe("/api/auth/me under a gateway that cannot reach the directory", () => {
     expect(body).not.toHaveProperty("features");
   });
 
-  it("keeps the 200 of NO_ACCESS for any other failure", async () => {
-    stubGateway(500);
+  // Task 6025: a restart answered 200 of NO_ACCESS, which reads as an answer.
+  // The shell then drew the whole app around a person who is in no company.
+  it.each([500, 502, 504])("reads a %i as nobody answered", async (status) => {
+    stubGateway(status);
+    const { GET } = await import("./route");
+    const res = await GET();
+    expect(res.status).toBe(503);
+    expect(res.headers.get("Retry-After")).toBe("2");
+  });
+
+  it("reads a timeout and a lost connection as nobody answered", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => { throw new DOMException("timeout", "TimeoutError"); }));
+    const { GET } = await import("./route");
+    expect((await GET()).status).toBe(503);
+  });
+
+  it("keeps the 200 of NO_ACCESS for an answer that says no", async () => {
+    stubGateway(403);
     const { GET } = await import("./route");
     const res = await GET();
     expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ authenticated: false, features: [] });
   });
 
   it("forwards a real answer unchanged", async () => {

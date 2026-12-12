@@ -517,7 +517,11 @@ H2_WHATSAPP_EXEMPT_SITES: dict[str, int] = {
 #: binds the tenant of the meeting and writes in one `_tenant_session()`
 #: (-1). `copilot.py` has no `get_db()` left.
 #: Fence: `test_notes_copilot_persist_bound_r8.py`.
-H2_BASELINE_ELSEWHERE = 30
+#: 30 → 27: task 3886 (2026-12-11). `settings.load` and
+#: `settings.load_for_meeting` take a required bound `db` and lost their
+#: unbound branch (-2). `copilot_agenda.instructions_for_meeting` had no
+#: caller and is gone (-1). Fence: `test_notes_copilot_bound_r8.py`.
+H2_BASELINE_ELSEWHERE = 27
 
 #: routes/apps (H2 slice, 2026-08-10): the sites that STAY on the unbound
 #: seam, as file → exact remaining count. Counts rather than whole files
@@ -874,6 +878,14 @@ H2_TENANT_DISCOVERY_SITES: dict[tuple[str, str], str] = {
         "and each call of `expire_due` after it binds one organization with "
         "`tenant_session`. The loop starts only while "
         "`PACKAGE_EXPIRY_ENABLED` is on",
+    ("apps/services/gateway/gateway/studio/files_sweep.py",
+     "_organization_ids"):
+        "STU-FILE slice 5 (task 5773): which organizations the daily sweep of "
+        "the files of Studio records looks at. It lists the RLS-EXEMPT "
+        "`organization` table, so it does not go blind. Each read and delete "
+        "after it binds one organization with `tenant_session`, and each call "
+        "of the object store names that one organization. The loop starts "
+        "only while `STUDIO_FILE_SWEEP_ENABLED` is on",
     ("apps/services/gateway/gateway/routes/notes/live.py",
      "_meeting_org"):
         "Task 4126: which org owns the meeting that the meeting-bot worker "

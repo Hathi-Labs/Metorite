@@ -9,6 +9,12 @@ Spec: ``project-docs/specs/projects_ai_chat.md``.
 tool that is not exported is in ``manifest.PLANNED`` with its slice.
 """
 
+from skill_projects.agent_starts import (
+    agent_places,
+    agent_sessions,
+    start_agent,
+    stop_agent,
+)
 from skill_projects.cycles import (
     close_cycle,
     create_cycle,
@@ -209,6 +215,10 @@ __all__ = [  # noqa: RUF022 — grouped by class, which is the reader's question
     "agent_questions",
     # Class A — SW-121c, who answers for the member (agent_coordination.md §5.13.8)
     "answer_stand_ins",
+    # Class A — FORGE-W4, the machines and the sessions of the member's own agents
+    # (metorite_forge.md §11.5)
+    "agent_places",
+    "agent_sessions",
     # Class A — WS-AGA AGA-11, the member view of agents (agents_view.md §6)
     "agents_list",
     "agent_recent_runs",
@@ -276,6 +286,9 @@ __all__ = [  # noqa: RUF022 — grouped by class, which is the reader's question
     "watch",
     # Class B — WS-55 EA-18d, the member answers one agent question (spec §12.8)
     "answer_agent_question",
+    # Class B — FORGE-W4, the member starts or stops a coding agent, one card each
+    "start_agent",
+    "stop_agent",
     # Class B — SW-121c, the member names or ends a stand-in, one card each
     "add_answer_stand_in",
     "remove_answer_stand_in",

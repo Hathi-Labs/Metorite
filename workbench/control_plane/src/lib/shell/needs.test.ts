@@ -26,6 +26,7 @@ import {
   NEEDS_APP_HREF,
   NEEDS_CACHE,
   NEEDS_SOURCE_APP,
+  NEEDS_SOURCE_KINDS,
   carryNeeds,
   countsByApp,
   fetchNeeds,
@@ -127,11 +128,11 @@ describe("readFeed", () => {
   });
 
   it("puts the timers that end soon, then the approvals, right after the overdue rows", () => {
-    expect(KIND_ORDER.slice(3, 12)).toEqual([
-      "overdue", "timer_soon", "approval", "connection_ask", "connection_broken", "due_today", "notification",
-      "form_record", "needs_reply",
+    expect(KIND_ORDER.slice(3, 13)).toEqual([
+      "overdue", "timer_soon", "approval", "connection_ask", "connection_broken", "connection_attention",
+      "due_today", "notification", "form_record", "needs_reply",
     ]);
-    expect(KIND_ORDER[11]).toBe("needs_reply");
+    expect(KIND_ORDER[12]).toBe("needs_reply");
   });
 
   // CRM-FORMS S8. Mutation: take `form_record` out of KIND_ORDER, and `isItem` drops the row while the bell
@@ -147,6 +148,20 @@ describe("readFeed", () => {
     expect(NEEDS_SOURCE_APP.crm_forms).toBe("crm");
     expect(NEEDS_APP_HREF.crm).toBe("/crm");
     expect(countsByApp(feed, feed.items, false)).toEqual({ crm: 1 });
+  });
+
+  // LCJ-5. Mutation: take `connection_attention` out of KIND_ORDER, and `isItem` drops the row while the bell
+  // badge still counts it. Its source is `integrations`, so it joins the count of the Integrations row.
+  it("keeps a link row that needs an admin, after the broken rows, and counts it on Integrations", () => {
+    const link = item({
+      id: "integrations:link:tally-office:needs_pairing", app: "integrations", kind: "connection_attention",
+      title: "Connect Tally again", detail: "The connection tally-office needs a new code from its computer.",
+      href: "/integrations?view=connections&reconnect=tally-office", act: null, act_ref: null,
+    });
+    const feed = readFeed({ count: 1, total: 1, items: [link], sources: { integrations: "ok" }, totals: { integrations: 1 } });
+    expect(feed.items).toEqual([link]);
+    expect(KIND_ORDER.indexOf("connection_attention")).toBe(KIND_ORDER.indexOf("connection_broken") + 1);
+    expect(NEEDS_SOURCE_KINDS.integrations).toContain("connection_attention");
   });
 
   // WS-STU I10a-2b. Mutation: take `connection_broken` out of KIND_ORDER, and `isItem` drops the row while

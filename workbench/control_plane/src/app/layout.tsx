@@ -35,6 +35,7 @@ import { brand, brandAttributes } from "@/lib/brand";
 import { DESIGN_REFRESH } from "@/lib/designRefresh";
 import Providers from "@/components/Providers";
 import { UndoProvider } from "@/components/UndoProvider";
+import ChatDeleteDialog from "@/components/ChatDeleteDialog";
 import { ToastProvider } from "@/components/ui/Toast";
 import InstallNudge from "@/lib/shell/InstallNudge";
 import UpdateNotice from "@/lib/shell/UpdateNotice";
@@ -127,6 +128,8 @@ export default function RootLayout({
           <UndoProvider>
             <Providers>
               <AppShell>{children}</AppShell>
+              {/* WS-60 AM-10: the one question before a chat goes. */}
+              <ChatDeleteDialog />
             </Providers>
           </UndoProvider>
         </ToastProvider>

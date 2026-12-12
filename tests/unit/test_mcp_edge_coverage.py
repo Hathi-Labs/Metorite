@@ -124,6 +124,19 @@ NAMED_EXCEPTIONS: dict[tuple[str, str], str] = {
         "SW-77a. `report_box_health` posts the health of a box. Only a box"
         " token with box:runner reaches it. It is not a Projects route."
     ),
+    # FORGE-4a (metorite_forge.md §4.2): the call of the Foreman. It has no MCP
+    # tool, and the edge door of FORGE-4b sends it.
+    ("POST", "/foreman/sync"): (
+        "FORGE-4a. The Foreman of a machine reports and takes its start orders."
+        " Only a box token with box:runner reaches it. It is not a Projects route."
+    ),
+    # FORGE-W12a (metorite_forge.md §4.2): the read of the Foreman screen. It
+    # has no MCP tool, and the edge door `foreman_map_door` sends it.
+    ("GET", "/foreman/map"): (
+        "FORGE-W12a. The Foreman screen reads the agent map and the own machines"
+        " of its member. Only a box token with box:runner reaches it."
+        " It is not a Projects route."
+    ),
     # WS-MCP SW-77b (agent_coordination.md SW-77b): the read of the machine
     # record. It is not a Projects route, and the chat never reaches it.
     ("GET", "/agent-machines"): (
@@ -266,7 +279,9 @@ CLASS_C_WRITES: dict[tuple[str, str], str] = {
         " attach_to_task and its card, so the chat manifest keeps class C. For an"
         " outside agent the upload is a class B write: one png, jpeg, gif or webp"
         " image of 3.75 MB at most, dark behind mcp_image_upload_orgs, and the"
-        " author removes it in the Files tab through the detach route."
+        " author removes it in the Files tab through the detach route. FORGE-W6"
+        " (metorite_forge.md §11.7): or one file of the closed list of"
+        " file_probe, of 10 MB at most, dark behind mcp_file_upload_orgs."
     ),
 }
 
@@ -358,6 +373,7 @@ def test_the_write_pairs_are_those_of_ea_6a_ea_6d_and_ea_12a():
         # MCP-P1b-2: the ask of `app_write` (spec §19.5). It runs nothing.
         ("POST", "/agent-access/apps/{app}/requests"),
         # CIV-14b: `upload_task_image` (spec §12.9). One image, multipart.
+        # FORGE-W6: the upload door of `attach_task_file` sends it too.
         ("POST", "/projects/tasks/{task_id}/attachments"),
         # WS-MCP SW-114: `report_subagent` (agent_coordination.md SW-114).
         ("POST", "/projects/agent-runs/{run_id}/children"),
@@ -375,6 +391,8 @@ def test_the_write_pairs_are_those_of_ea_6a_ea_6d_and_ea_12a():
         ("POST", "/projects/reservations/{reservation_id}/mark"),
         # WS-MCP SW-77a: `report_box_health`, for a box token with box:runner.
         ("POST", "/agent-box-health"),
+        # FORGE-4a: the call of the Foreman, for the same token. No tool.
+        ("POST", "/foreman/sync"),
         # STU-ONE-5: `studio_push` and `studio_check` (ai_studio.md §6.5).
         ("PUT", "/studio/packages/{package_id}/tree"),
         ("POST", "/studio/packages/tree"),
@@ -435,6 +453,9 @@ NEVER_ON_THE_EDGE = (
     ("POST", "/studio/packages/{package_id}/keep"),
     ("POST", "/studio/packages/{package_id}/restore"),
     ("PUT", "/studio/packages/{package_id}/files"),
+    # SBX-12d (agent_sandbox.md §12.12): a member drops their own repair pin.
+    # An agent never writes it, as it never writes an install.
+    ("DELETE", "/studio/packages/{package_id}/pin"),
 )
 
 
@@ -894,6 +915,12 @@ NAMED_EDGE_INPUTS: frozenset[tuple[str, str]] = frozenset({
     # CIV-14b (spec §12.9). The slot of `add_comment`, keyed by the tool name.
     # The upload route takes a form with one file and no key.
     ("upload_task_image", "idempotency_key"),
+    # FORGE-W6 (metorite_forge.md §11.7). The slot of `add_comment`, keyed by
+    # the tool name. The upload route takes a form with one file. The size and
+    # the SHA-256 are the promise that the upload door holds the file to.
+    ("attach_task_file", "idempotency_key"),
+    ("attach_task_file", "size_bytes"),
+    ("attach_task_file", "sha256"),
     # STU-ONE-5 (ai_studio.md §6.5, spec §9.5 rule 4). The slot of
     # `add_comment` keeps the key of `studio_push`, with the tool name. The
     # edge picks the route from `package_id` and `new_name`. `PUT .../tree`

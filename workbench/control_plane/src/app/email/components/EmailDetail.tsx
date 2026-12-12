@@ -1582,7 +1582,7 @@ export function EmailDetail({ email }: EmailDetailProps) {
             )}
             {flagged && (
               <span className="inline-flex items-center gap-0.5 text-[9px] px-1.5 py-0.5 bg-warning/15 text-warning rounded-full">
-                <AppIcon name="Flag" size={9} /> Flagged
+                <AppIcon name="Flag" size={9} weight="fill" /> Flagged
               </span>
             )}
             {!read && (
@@ -1704,17 +1704,20 @@ export function EmailDetail({ email }: EmailDetailProps) {
           <div className="select-text text-sm text-foreground/85 leading-relaxed whitespace-pre-wrap max-w-2xl">
             {fullBodyText}
           </div>
+        ) : !view.bodyHtml && !view.bodyText && view.bodyNotice && !view.bodyRetry ? (
+          <p className="text-sm text-muted-foreground py-4">{view.bodyNotice}</p>
         ) : !view.bodyHtml && !view.bodyText ? (
           <div className="text-sm text-muted-foreground italic py-4">
-            This message has no preview text.{" "}
+            {view.bodyNotice || "This message has no preview text."}{" "}
             <button
               onClick={async () => {
                 setLoadingFullBody(true);
                 try {
                   const fb = await fetchFullBody(view.id);
                   setFullBodyText(fb.body_text || "(empty message)");
-                } catch {
-                  setFullBodyText("(failed to load message)");
+                } catch (err) {
+                  // The gateway says why, such as a mail it cannot prove (task 6066).
+                  setFullBodyText((err as Error)?.message || "(failed to load message)");
                 } finally {
                   setLoadingFullBody(false);
                 }

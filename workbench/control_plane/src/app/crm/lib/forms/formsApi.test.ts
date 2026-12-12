@@ -32,7 +32,7 @@ describe("the forms client", () => {
     await api.get(made.id);
     const saved = await api.update(made.id, ready, 1);
     expect(saved.version).toBe(2);
-    expect((await api.publish(made.id)).status).toBe("live");
+    expect((await api.publish(made.id, 2)).status).toBe("live");
     await api.embed(made.id);
     await api.rotateToken(made.id);
     expect((await api.pause(made.id)).status).toBe("paused");
@@ -55,6 +55,7 @@ describe("the forms client", () => {
     ]) {
       expect(seen).toContain(route);
     }
+    expect(stub.calls.find((c) => c.path.endsWith("/publish"))?.body).toEqual({ version: 2 });
     const patch = stub.calls.find((c) => c.method === "PATCH")!.body as Record<string, unknown>;
     expect(patch.version).toBe(1);
     expect(Object.keys(patch)).not.toContain("status");
@@ -91,7 +92,7 @@ describe("each refusal has plain words", () => {
   };
   it("403 not_crm_admin", async () => {
     const { api } = setup({ admin: false });
-    for (const run of [() => api.publish("form-draft"), () => api.pause("form-live"), () => api.close("form-live"), () => api.rotateToken("form-live")]) {
+    for (const run of [() => api.publish("form-draft", 1), () => api.pause("form-live"), () => api.close("form-live"), () => api.rotateToken("form-live")]) {
       expect(await words(run)).toBe(FORM_ERROR_WORDS.not_crm_admin);
     }
   });
@@ -99,9 +100,14 @@ describe("each refusal has plain words", () => {
     const { api } = setup();
     const body = await input();
     expect(await words(() => api.update("form-draft", body, 9))).toBe(FORM_ERROR_WORDS.version_conflict);
+    // WF-6a: a form that changed after the confirm showed it does not go live. A resume is the same.
+    for (const id of ["form-draft", "form-paused"]) {
+      expect(await words(() => api.publish(id, 9))).toBe(FORM_ERROR_WORDS.version_conflict);
+      expect((await api.get(id)).status).not.toBe("live");
+    }
     expect(await words(() => api.remove("form-live"))).toBe(FORM_ERROR_WORDS.form_live);
     expect(await words(() => api.remove("form-paused"))).toBe(FORM_ERROR_WORDS.form_live);
-    expect(await words(() => api.publish("form-closed"))).toBe(FORM_ERROR_WORDS.form_closed);
+    expect(await words(() => api.publish("form-closed", 1))).toBe(FORM_ERROR_WORDS.form_closed);
     expect(await words(() => api.pause("form-draft"))).toBe(FORM_ERROR_WORDS.form_not_live);
     expect(await words(() => api.close("form-draft"))).toBe(FORM_ERROR_WORDS.form_not_live);
     expect(await words(() => api.embed("form-draft"))).toBe(FORM_ERROR_WORDS.form_not_live);
@@ -111,7 +117,7 @@ describe("each refusal has plain words", () => {
     const { api } = setup();
     for (const code of ["duplicate_mapping", "required_unmapped", "target_not_ready"]) {
       vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ detail: { code } }), { status: 422 }));
-      expect(await words(() => api.publish("form-draft"))).toBe(FORM_ERROR_WORDS[code]);
+      expect(await words(() => api.publish("form-draft", 1))).toBe(FORM_ERROR_WORDS[code]);
     }
   });
   it.each(["choice_not_in_list", "choice_ambiguous"])("422 %s says the server message, and the map words with none (FX-6)", async (code) => {
@@ -120,25 +126,25 @@ describe("each refusal has plain words", () => {
       vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ detail }), { status: 422 }));
     const message = "Choice 'Gold' is not in the CRM list. Add it or remove it.";
     refuse({ code, message, choices: ["Gold"] });
-    expect(await words(() => api.publish("form-draft"))).toBe(message);
+    expect(await words(() => api.publish("form-draft", 1))).toBe(message);
     refuse({ code });
-    expect(await words(() => api.publish("form-draft"))).toBe(FORM_ERROR_WORDS[code]);
+    expect(await words(() => api.publish("form-draft", 1))).toBe(FORM_ERROR_WORDS[code]);
   });
   it("publishes a Deal form with an open stage, and refuses a won stage (S7)", async () => {
     const { api, stub } = setup();
     // Publish also needs a privacy contact (S4, S9b).
     const draft = stub.forms.find((x) => x.id === "form-draft");
     Object.assign(draft!, { privacy_contact: "privacy@example.com" });
-    const live = await api.publish("form-draft");
+    const live = await api.publish("form-draft", 1);
     expect(live.status).toBe("live");
     const closed = stub.forms.find((x) => x.id === "form-paused");
     Object.assign(closed!, { target: "deal", deal_pipeline_id: "pl-sales", deal_stage_id: "st-won" });
-    expect(await words(() => api.publish("form-paused"))).toBe(FORM_ERROR_WORDS.stage_closed);
+    expect(await words(() => api.publish("form-paused", 1))).toBe(FORM_ERROR_WORDS.stage_closed);
     expect(FORM_ERROR_WORDS.stage_closed).toMatch(/open stage/);
   });
   it("409 mirror_mode_create", async () => {
     const { api } = setup({ mirror: true });
-    expect(await words(() => api.publish("form-draft"))).toBe(FORM_ERROR_WORDS.mirror_mode_create);
+    expect(await words(() => api.publish("form-draft", 1))).toBe(FORM_ERROR_WORDS.mirror_mode_create);
   });
   it("each 422 code of a save", async () => {
     const { api } = setup();

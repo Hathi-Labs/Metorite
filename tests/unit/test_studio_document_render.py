@@ -360,7 +360,8 @@ class _World(SimpleNamespace):
     async def get_package(self, db: Any, member: str, package_id: str, **_k: Any) -> Any:
         self.checks += 1
         if self.change_manifest is not None and self.checks == 3:
-            self.manifest = self.change_manifest
+            # STU-RUN-2: the door runs the published version, so the change is a publish.
+            self.manifest = self.live_manifest = self.change_manifest
         if member != ANA or package_id != self.pid:
             return None
         return packages_store.Package(self.pid, "invoices-x", "Invoices", "", ANA, "private",
@@ -677,7 +678,8 @@ def test_no_live_version_is_409_not_published(rw, monkeypatch) -> None:
     monkeypatch.setattr(resolve, "live_version", _none)
     r = _render(rw)
     assert (r.status_code, _code(r)) == (409, "not_published")
-    assert r.json()["detail"]["message"] == invoke.NO_LIVE_VERSION_TEXT
+    # STU-RUN-2: the check of the door refuses first, before the render reads a byte.
+    assert r.json()["detail"]["message"] == invoke.NOT_PUBLISHED_TEXT
     assert rw.renders == [] and rw.puts == [] and rw.drops == []
     detail = rw.audits[-1]["detail"]
     assert (detail["outcome"], detail["reason"]) == ("refused", "not_published")
@@ -885,12 +887,13 @@ def test_a_publish_between_the_sessions_is_409_and_puts_no_file(rw) -> None:
     """Session A read version 1, and session B finds version 2 under the
     ``apps`` row lock. Mutation: drop the version compare of ``_render_store``,
     and this goes red."""
-    rw.versions = [1, 2]
+    # STU-RUN-2: each of the three checks of the door reads the live version too.
+    rw.versions = [1, 1, 1, 1, 2]
     r = _render(rw)
     assert (r.status_code, _code(r)) == (409, "app_changed")
     assert rw.puts == [] and rw.writes == [] and "drop" not in rw.log
     order = [x for x in rw.log if x in ("lock_record", "live")]
-    assert order == ["live", "lock_record", "live"]
+    assert order == ["live", "live", "live", "live", "lock_record", "live"]
 
 
 def test_the_file_row_holds_the_live_version_of_the_render(rw) -> None:

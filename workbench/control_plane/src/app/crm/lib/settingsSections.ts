@@ -72,6 +72,26 @@ export const SETTINGS_SECTIONS = [
   // CRM-Q20-2: the suggestions of the mapping, and Undo of each one in use.
   { id: "suggestions", label: "Suggestions", icon: "Sparkles", audience: "admin", modes: ["mirror"] },
   { id: "sync-health", label: "Sync health", icon: "Activity", audience: "admin", modes: ["mirror"] },
+  // CRX 2b (task 6056): the groups of the lead sources, while the server says
+  // that they are on (`SectionContext.valueGroups`). The page draws its card
+  // (`ValueGroupsCard.tsx`), not `PipelineSettings`.
+  { id: "value-groups", label: "Group values", icon: "Group", audience: "admin", modes: ["native", "mirror"] },
+  // CRX 10b (task 6195): the rules that give a new lead its owner, while the server
+  // says that they are on (`SectionContext.leadAssign`). The page draws its card
+  // (`LeadAssignCard.tsx`).
+  { id: "lead-assign", label: "Who gets new leads", icon: "UserCheck", audience: "admin", modes: ["native"] },
+  // CRX 6e (task 6132): the tags of the records, while the server says that they
+  // are on (`SectionContext.tags`). The page draws its card (`TagsCard.tsx`).
+  { id: "tags", label: "Tags", icon: "Tag", audience: "admin", modes: ["native"] },
+  // CRX 6a (task 2735): the import of a file, while the server says that it is on
+  // (`SectionContext.imports`). The page draws its card (`ImportCard.tsx`).
+  { id: "import", label: "Import data", icon: "Upload", audience: "admin", modes: ["native"] },
+  // CRX 6b (task 6131): the likely duplicates, while the server says that the merge is
+  // on (`SectionContext.merge`). The page draws its card (`DuplicatesCard.tsx`).
+  { id: "duplicates", label: "Duplicates", icon: "Combine", audience: "admin", modes: ["native"] },
+  // CRX 6d (task 6114): the deleted records, while the server says that the bin is on
+  // (`SectionContext.recycle`). The page draws its card (`RecycleBinCard.tsx`).
+  { id: "recycle-bin", label: "Recycle bin", icon: "Trash2", audience: "admin", modes: ["native", "mirror"] },
   // WS-CRM CRM-M1: each change of the CRM set-up, with before and after. The
   // page draws its card (`ChangeHistory.tsx`), not `PipelineSettings`.
   { id: "change-history", label: "Change history", icon: "History", audience: "admin", modes: ["native", "mirror"] },
@@ -98,6 +118,21 @@ export type SectionContext = {
   openQuestions?: number;
   /** CRM-Q33: the gate of the business rules, from `GET /crm/rules`. Absent, it is `unknown`. */
   rules?: RulesGate;
+  /** CRX 2b: `value_groups` of `GET /crm/mode`. Absent, the section hides. */
+  valueGroups?: boolean;
+  /** CRX 6a: `imports` of `GET /crm/mode`. Absent, the section hides. */
+  imports?: boolean;
+  /** CRX 6e: `tags` of `GET /crm/mode`. Absent, the section hides. */
+  tags?: boolean;
+  /**
+   * CRX 6d: the Recycle bin is on, or it is off and it still holds records. An admin
+   * can then delete one for good. Absent, the section hides.
+   */
+  recycle?: boolean;
+  /** CRX 6b: `merge` of `GET /crm/mode`. Absent, the section hides. */
+  merge?: boolean;
+  /** CRX 10b: `lead_assign` of `GET /crm/mode`. Absent, the section hides. */
+  leadAssign?: boolean;
 };
 
 /** Is this a section id at all? An unknown `?section=` parses as `null`. */
@@ -124,7 +159,13 @@ export function visibleSections(ctx: SectionContext): SettingsSection[] {
       (section.modes as readonly string[]).includes(mode) &&
       (!(section.studioIn ?? []).includes(mode) || ctx.studioAdmin === true) &&
       (section.id !== "questions" || ctx.questions === "on") &&
-      (section.id !== "rules" || ctx.rules === "on"),
+      (section.id !== "rules" || ctx.rules === "on") &&
+      (section.id !== "value-groups" || ctx.valueGroups === true) &&
+      (section.id !== "tags" || ctx.tags === true) &&
+      (section.id !== "lead-assign" || ctx.leadAssign === true) &&
+      (section.id !== "import" || ctx.imports === true) &&
+      (section.id !== "duplicates" || ctx.merge === true) &&
+      (section.id !== "recycle-bin" || ctx.recycle === true),
   );
 }
 

@@ -63,6 +63,9 @@ VOICE_SITES: dict[str, tuple[tuple[str, ...], str | None]] = {
     # WS-63 PZ-33b: the summary of a private chat, a note the member reads.
     "apps/services/gateway/gateway/chat_summary_job.py::_ask": (
         ("summary",), "apps/services/gateway/gateway/chat_summary_job.py::SYSTEM"),
+    # TC-5a: the one line of what happened in a team chat, which a reader sees.
+    "apps/services/gateway/gateway/team_chat_insights_job.py::_ask": (
+        ("title",), "apps/services/gateway/gateway/team_channels/insight_prompt.py::SYSTEM"),
     # WS-ALN ALN-5b: the rules that Mira proposes from a page. A lead reads
     # each one-line rule, so it takes the voice of a title.
     GW + "project_rules_propose.py::_ask": (
@@ -136,6 +139,7 @@ MACHINE_SITES: dict[str, str] = {
     GW + "email/automation/senders.py::_llm_is_cold._old": "cold-sender classifier; its short reason is a label",
     GW + "email/automation/learning.py::_ai_confirms_sender_pattern._old": "yes or no",
     GW + "email/automation/replyzero.py::_llm_determine_thread_status._old": "thread status",
+    GW + "email/automation/insights_job.py::_extract": "JSON facts from a mail; a member never reads the model's text",
     GW + "notes/copilot.py::_decide": "act or stay silent, as JSON",
     GW + "tasks/ai.py::_llm_parent_check": "an index",
     GW + "tasks/ai.py::_llm_enrich": "enum and assignee fields",

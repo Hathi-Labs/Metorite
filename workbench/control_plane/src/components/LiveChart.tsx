@@ -71,13 +71,17 @@ export function webScale(width: number): number {
  * It wins over the spec's own `numbering`, which the server stamped when it
  * made the chart. Until the member's preference loads it is undefined, and
  * the chart draws with the spec's value.
+ *
+ * `scale` overrides {@link webScale}. A screen gives one, so its type keeps one
+ * size at each width, and a narrow box is a narrower drawing.
  */
 export function buildChart(
   spec: Spec, width: number, mode: "dark" | "light", font?: string, maxHeight?: number, numbering?: NumberSystem,
+  scale: number = webScale(width),
 ): Built {
   try {
     const { option, height, fits } = chartOption(withHues(spec), {
-      width, scale: webScale(width), mode, font, footer: false, animate: true, interactive: true, maxHeight, numbering,
+      width, scale, mode, font, footer: false, animate: true, interactive: true, maxHeight, numbering,
     });
     return { option, height, fits };
   } catch (err) {
@@ -102,16 +106,20 @@ export function chartScrollProps(
 }
 
 /** What an ECharts click event says, as `pickedIndex` reads it. */
-export interface PickEvent { componentType?: string; dataIndex?: number; value?: unknown }
+export interface PickEvent { componentType?: string; dataType?: string; dataIndex?: number; value?: unknown }
 
 /**
  * The index of the mark that a click picked, in the order of the main list of the spec: `labels`, `days` of a
- * calendar, or `rows` of a gantt (STU-LY-7c-2). `null` for a click that picked no mark. A calendar draws only its
+ * calendar, `rows` of a gantt (STU-LY-7c-2), or `links` of a sankey. `null` for a click that picked no mark. A calendar draws only its
  * days above zero, so its index comes from the day, and a gantt row carries its own index.
  */
 export function pickedIndex(spec: Spec, e: PickEvent): number | null {
   if (e.componentType !== "series") return null;
   const kind = typeof spec.type === "string" ? spec.type.trim().toLowerCase() : "";
+  // A sankey picks a band. A node is not one mark of the main list.
+  if (kind === "sankey" && e.dataType !== "edge") return null;
+  // A valueflow (MAP-2) has one mark for each item of `[...stages, ...leaks]`,
+  // so its index is the `dataIndex` of the custom series, as below.
   const first = Array.isArray(e.value) ? e.value[0] : undefined;
   if (kind === "calendar") {
     const days = Array.isArray(spec.days) ? spec.days : [];
@@ -130,7 +138,7 @@ const AXIS_PICK = new Set(["line", "area"]);
  * the card's header (`ChartCard` in `genUITemplates.tsx`), and a second
  * border there drew a card in a card.
  */
-export default function LiveChart({ spec, bare = false, maxHeight, label, onPick }: {
+export default function LiveChart({ spec, bare = false, maxHeight, label, onPick, scale }: {
   spec: Spec;
   bare?: boolean;
   maxHeight?: number;
@@ -141,6 +149,8 @@ export default function LiveChart({ spec, bare = false, maxHeight, label, onPick
    * chart takes no click. The caller also gives a keyboard path, because a mark is not a Tab stop.
    */
   onPick?: (index: number) => void;
+  /** The scale of the type, for a screen that draws at each width: 0.5 is 12 px. Absent: it follows the box. */
+  scale?: number;
 }) {
   const box = useRef<HTMLDivElement>(null);
   const mode = useMode();
@@ -164,8 +174,8 @@ export default function LiveChart({ spec, bare = false, maxHeight, label, onPick
   // identity redrew the chart from zero on every token (WAC-10g review).
   const specKey = JSON.stringify(spec);
   const built = useMemo(
-    () => (width > 0 ? buildChart(JSON.parse(specKey) as Spec, width, mode, pageFont(), maxHeight, numbering) : null),
-    [specKey, width, mode, maxHeight, numbering],
+    () => (width > 0 ? buildChart(JSON.parse(specKey) as Spec, width, mode, pageFont(), maxHeight, numbering, scale) : null),
+    [specKey, width, mode, maxHeight, numbering, scale],
   );
 
   useEffect(() => {

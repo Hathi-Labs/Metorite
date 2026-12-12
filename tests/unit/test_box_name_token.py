@@ -43,6 +43,9 @@ LEAKY_NAMES = [
     f"metorite home builder {TOKEN[:30]}",                    # the start only
     f"metorite home builder {TOKEN.upper()}",                 # any case
 ]
+#: Plain ids, so that no test id holds the token: the timing file
+#: `.test_durations` stores each id, and the secret scan reads it (task 6200).
+LEAKY_IDS = [f"leaky-{i}" for i in range(len(LEAKY_NAMES))]
 
 
 def test_the_token_shape_is_public():
@@ -50,14 +53,14 @@ def test_the_token_shape_is_public():
     assert BOX_TOKEN_RE.fullmatch(TOKEN)
 
 
-@pytest.mark.parametrize("name", LEAKY_NAMES)
+@pytest.mark.parametrize("name", LEAKY_NAMES, ids=LEAKY_IDS)
 def test_the_old_clean_shows_a_part_of_the_token(name):
     """Not vacuous: the old display path shows the secret for each name."""
     shown = agent_runs.clean_agent_place(name) or ""
     assert SECRET.lower() in shown.lower()
 
 
-@pytest.mark.parametrize("name", LEAKY_NAMES)
+@pytest.mark.parametrize("name", LEAKY_NAMES, ids=LEAKY_IDS)
 def test_a_box_name_with_a_token_shows_no_name(name):
     assert agent_oauth.box_name_shown(name, agent_runs.AGENT_PLACE_MAX) is None
     assert agent_runs.box_place_name(name) is None
@@ -93,7 +96,7 @@ def _box_user() -> SimpleNamespace:
     return SimpleNamespace(agent=agent)
 
 
-@pytest.mark.parametrize("name", LEAKY_NAMES)
+@pytest.mark.parametrize("name", LEAKY_NAMES, ids=LEAKY_IDS)
 async def test_box_place_keeps_the_agents_host_when_the_name_holds_a_token(name):
     """The fence of the task: ``_box_place`` with a token after character 20."""
     place = await agent_runs._box_place(
@@ -109,7 +112,7 @@ async def test_box_place_shows_a_clean_box_name():
     assert place.host == "metorite-home"
 
 
-@pytest.mark.parametrize("host", LEAKY_NAMES)
+@pytest.mark.parametrize("host", LEAKY_NAMES, ids=LEAKY_IDS)
 def test_a_stored_host_with_a_token_reads_none(host):
     """A run that a box claimed before BOX-ON-3 stored the cut name."""
     stored = agent_runs.clean_agent_place(host)
@@ -121,7 +124,7 @@ def test_a_stored_host_with_a_token_reads_none(host):
     assert agent_runs.child_run_out(row)["agent_host"] is None
 
 
-@pytest.mark.parametrize("host", LEAKY_NAMES)
+@pytest.mark.parametrize("host", LEAKY_NAMES, ids=LEAKY_IDS)
 def test_the_map_node_shows_no_stored_token(host):
     row = SimpleNamespace(agent_host=agent_runs.clean_agent_place(host),
                           agent_host_kind="server", box_checked=True, agent_model=None)
@@ -149,7 +152,8 @@ INVISIBLE_SPLITS = [
 ]
 
 
-@pytest.mark.parametrize("name", INVISIBLE_SPLITS)
+@pytest.mark.parametrize("name", INVISIBLE_SPLITS,
+                         ids=[f"split-{i}" for i in range(len(INVISIBLE_SPLITS))])
 def test_an_invisible_split_is_still_a_token(name):
     assert agent_oauth.holds_box_token(name)
     assert agent_oauth.box_name_mint_refused(name)
@@ -163,7 +167,8 @@ def _stamp(name: str) -> str:
 
 
 @pytest.mark.parametrize("name", [TOKEN, f"prod box {TOKEN}", *INVISIBLE_SPLITS,
-                                  f"box {TOKEN[:20]}\u200b{TOKEN[20:]}"])
+                                  f"box {TOKEN[:20]}\u200b{TOKEN[20:]}"],
+                         ids=lambda _name: "token")
 def test_a_name_with_a_token_gives_a_stamp_with_no_slug(name):
     """Review P0: the stamp ``mcp:box:<slug>-<8 hex>`` came from the name, and
     the map shows it as ``Box <slug>``."""

@@ -67,10 +67,13 @@ import { useCallback, useEffect, useMemo, useState, useSyncExternalStore, type R
 import { usePathname } from "next/navigation";
 import { useSession } from "next-auth/react";
 import Icon from "@/components/Icon";
+import { arohLook } from "@/lib/brand";
+import ThemeToggle from "@/components/ThemeToggle";
 import { useAccess } from "@/components/AccessProvider";
 import { visibleSections } from "@/lib/nav";
 import { ActivityControl } from "./ActivityControl";
 import Button from "@/components/ui/Button";
+import { END_LOW_ATTRIBUTE } from "@/components/ui/Modal";
 import {
   ASSISTANT_NAME,
   assistantState,
@@ -80,6 +83,7 @@ import {
   useAssistant,
 } from "./assistant";
 import { AskField, FOCUS_ASK_FIELD, type FocusAskFieldDetail, useBarKeyLabel } from "./ChatBar";
+import { isTypingTarget } from "@/lib/keyboard";
 import { shellChatOn } from "./chatFlag";
 import { CommandBar } from "./CommandBar";
 import { shellDockOn } from "./dockFlag";
@@ -91,9 +95,7 @@ import { useShellPrefs } from "./shellPrefs";
 export { FILL_PAGE_FILTER, OPEN_COMMAND_BAR } from "./registry";
 
 function isTyping(target: EventTarget | null): boolean {
-  const el = target as HTMLElement | null;
-  if (!el) return false;
-  return el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable;
+  return isTypingTarget(target as HTMLElement | null);
 }
 
 /**
@@ -154,6 +156,10 @@ export function ShellFrame({
   const { open, seed, openWith, close, toggle } = useCommandBarState();
 
   // D99: the chat bar's key. Read once, as the flags below are.
+  // AROH-10j (task 6216, `aroh_look.md` §8.1): an Aroh build carries the one
+  // assistant, with its button in the header and the same ⌘J. Its header keeps
+  // the wide search, which opens the one palette: no one field there.
+  const aroh = arohLook();
   const [chatOn] = useState(() => shellChatOn());
   // D102: with the chat on, a desktop has ONE field, in the middle of this
   // row (owner, 2026-10-14). ⌘K, `/` and "search everywhere for …" put the
@@ -161,7 +167,7 @@ export function ShellFrame({
   // the field shows in every form, and the modal never opens on a desktop.
   // It runs the same engine (`useBarResults`). The phone draws no row, so
   // the phone keeps the modal.
-  const unified = chatOn && bar;
+  const unified = chatOn && bar && !aroh;
   const search = useCallback(
     (query: string) => {
       if (unified) {
@@ -246,7 +252,7 @@ export function ShellFrame({
   return (
     <>
       {/* The phone draws no row: its Menu drawer opens the same bar (§9). */}
-      {bar && row ? (
+      {bar && row && !aroh ? (
         <ShellBarRow
           here={here}
           onOpen={() => openWith("")}
@@ -255,6 +261,18 @@ export function ShellFrame({
           assistant={chatOn ? <ShellAssistantButton /> : null}
           bell={dockOn ? <ShellBell /> : null}
           activity={<ActivityControl />}
+        />
+      ) : null}
+      {/* Aroh: the slim header, in every frame that has the shell bar. A
+          phone gets its short form (§8.5), where `lead` is the lockup. */}
+      {aroh && (bar ? row : true) ? (
+        <ArohBarRow
+          onOpen={() => openWith("")}
+          lead={lead}
+          assistant={chatOn ? <ShellAssistantButton aroh /> : null}
+          bell={dockOn ? <ShellBell dot className={AROH_ROUND} /> : null}
+          mode={<ThemeToggle iconSize={20} strokeWidth={AROH_STROKE} className={AROH_ROUND} />}
+          phone={!bar}
         />
       ) : null}
       {children}
@@ -269,6 +287,51 @@ export function ShellFrame({
       />
     </>
   );
+}
+
+/** The one stroke of the Aroh header's icons (`aroh_look.md` §5). */
+const AROH_STROKE = 1.75;
+
+/** An Aroh header control: a 40 px circle with a thin neutral line, never an accent line (§6). */
+const AROH_ROUND = "h-10! w-10! rounded-full! border border-border";
+
+/** What the Aroh search badge needs to know about the device. */
+export type ShortcutDevice = { platform: string; touchPoints: number; touchOnly: boolean };
+
+/**
+ * The badge of the Aroh search field (`aroh_look.md` §6a, decision 22): "⌘K"
+ * on macOS and iPadOS, "Ctrl+K" on Windows and Linux, and none on a phone
+ * that has only a touch screen. An iPad says it is a Mac with touch points.
+ */
+export function arohShortcut(device: ShortcutDevice): "⌘K" | "Ctrl+K" | null {
+  // A phone first: the user agent of an iPhone also says "Mac OS X".
+  if (/iphone|ipod/i.test(device.platform)) return null;
+  if (/mac|ipad/i.test(device.platform)) return "⌘K";
+  if (device.touchOnly) return null;
+  return "Ctrl+K";
+}
+
+/** The device, from `navigator.userAgentData` first and `navigator.platform` next. */
+function readShortcutDevice(): ShortcutDevice {
+  const nav = navigator as Navigator & { userAgentData?: { platform?: string } };
+  return {
+    platform: nav.userAgentData?.platform || nav.platform || nav.userAgent || "",
+    touchPoints: nav.maxTouchPoints ?? 0,
+    touchOnly: (nav.maxTouchPoints ?? 0) > 0 && window.matchMedia("(hover: none) and (pointer: coarse)").matches,
+  };
+}
+
+/** The Aroh badge. The server and the first paint show "Ctrl+K", and the effect corrects it. */
+function useArohShortcut(): "⌘K" | "Ctrl+K" | null {
+  const [keys, setKeys] = useState<"⌘K" | "Ctrl+K" | null>("Ctrl+K");
+  useEffect(() => {
+    try {
+      setKeys(arohShortcut(readShortcutDevice()));
+    } catch {
+      /* keep Ctrl+K */
+    }
+  }, []);
+  return keys;
 }
 
 /** "⌘K" on a Mac, "Ctrl K" elsewhere. Read after mount, so the server agrees. */
@@ -290,10 +353,28 @@ function useShortcutLabel(): string {
  * press will do (owner, 2026-10-14: "I'm not sure when to expect the sidebar
  * or the full screen").
  */
-export function ShellAssistantButton() {
+export function ShellAssistantButton({ aroh = false }: { aroh?: boolean } = {}) {
   const st = useAssistant();
   const key = useBarKeyLabel().replace("K", "J");
   const label = st.open ? `Close ${ASSISTANT_NAME} (${key})` : `Open ${ASSISTANT_NAME} (${key})`;
+  // AROH-10j: the same button in the Aroh header's round, with its stroke (§5, §6).
+  if (aroh) {
+    return (
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        layout=""
+        data-assistant-toggle={st.open ? "open" : "closed"}
+        aria-label={label}
+        title={label}
+        aria-pressed={st.open}
+        onClick={() => (st.open ? closeAssistant() : openAssistant())}
+        className={AROH_ROUND}
+      >
+        <Icon name={st.open ? "PanelRightClose" : "PanelRightOpen"} size={20} strokeWidth={AROH_STROKE} />
+      </Button>
+    );
+  }
   return (
     <Button
       variant="ghost"
@@ -386,6 +467,98 @@ export function ShellBarRow({
         {assistant}
         {bell}
         {activity}
+      </div>
+    </header>
+  );
+}
+
+/**
+ * The Aroh header (AROH-10d, task 6048, `aroh_look.md` §8.1 and §8.5). Only
+ * `ShellFrame` mounts it, and only in an Aroh build, in place of
+ * `ShellBarRow`.
+ *
+ * - **Desktop:** the wide search at the left, then the assistant button
+ *   (with the chat flag on, AROH-10j), the bell and the colour mode switch at
+ *   the right. No lead zone, no scope chip and no activity control.
+ * - **Phone:** the lockup (`lead`), a search icon, the bell and the switch.
+ *
+ * The search is a fake field, as in `ShellBarRow`: a press calls `onOpen`,
+ * and `ShellFrame` opens the one palette. This row adds no key handler.
+ * Fence: `arohShell.test.ts`.
+ */
+export function ArohBarRow({
+  onOpen,
+  lead,
+  assistant,
+  bell,
+  mode,
+  phone = false,
+}: {
+  onOpen: () => void;
+  /** The one assistant's button (AROH-10j). The desktop row only: a phone opens it from the drawer. */
+  assistant?: ReactNode;
+  /** The phone's lockup. The desktop row has none: the sidebar holds it. */
+  lead?: ReactNode;
+  /** The shell's one bell (NS-6), in its dot form. */
+  bell?: ReactNode;
+  /** The colour mode switch. */
+  mode?: ReactNode;
+  phone?: boolean;
+}) {
+  const keys = useArohShortcut();
+  // The desktop row is 64px high. It tells the `end` panels (the bell's and
+  // the run panel's) to hang under it, and not 16px inside it.
+  useEffect(() => {
+    if (phone) return;
+    const root = document.documentElement;
+    root.setAttribute(END_LOW_ATTRIBUTE, "");
+    return () => root.removeAttribute(END_LOW_ATTRIBUTE);
+  }, [phone]);
+  if (phone) {
+    return (
+      <header data-shell-bar data-shell-bar-look="aroh-phone" className="flex h-14 shrink-0 items-center gap-2 border-b border-border bg-background px-3">
+        <div className="min-w-0 flex-1">{lead}</div>
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          layout=""
+          onClick={onOpen}
+          aria-haspopup="dialog"
+          aria-label="Search anything"
+          title="Search anything"
+          data-shell-search=""
+          className={AROH_ROUND}
+        >
+          <Icon name="Search" size={20} strokeWidth={AROH_STROKE} />
+        </Button>
+        {bell}
+        {mode}
+      </header>
+    );
+  }
+  return (
+    <header data-shell-bar data-shell-bar-look="aroh" className="flex h-16 shrink-0 items-center gap-4 bg-background px-6">
+      <button
+        type="button"
+        onClick={onOpen}
+        aria-haspopup="dialog"
+        aria-label="Search anything"
+        aria-keyshortcuts={keys === "⌘K" ? "Meta+K" : keys ? "Control+K" : undefined}
+        data-shell-search=""
+        className="cc-link flex h-11 w-full min-w-0 max-w-md items-center gap-3 rounded-full border border-border bg-card px-4 text-left text-sm text-muted-foreground tech-transition hover:text-foreground"
+      >
+        <Icon name="Search" size={20} strokeWidth={AROH_STROKE} className="shrink-0" />
+        <span className="min-w-0 flex-1 truncate">Search anything…</span>
+        {keys ? (
+          <kbd data-shell-search-keys="" aria-hidden className="shrink-0 rounded-md border border-border px-1.5 py-0.5 font-sans text-xs text-muted-foreground">
+            {keys}
+          </kbd>
+        ) : null}
+      </button>
+      <div className="ml-auto flex shrink-0 items-center gap-2">
+        {assistant}
+        {bell}
+        {mode}
       </div>
     </header>
   );

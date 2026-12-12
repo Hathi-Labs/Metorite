@@ -182,6 +182,21 @@ export async function fetchAccounts(withOrgs: boolean): Promise<Accounts> {
 }
 
 /**
+ * The accounts, or a throw when nobody could answer (task 6025).
+ *
+ * ⚠️ `fetchAccounts` answers `NO_ACCOUNTS` for every fault, and that also
+ * reads as "the switcher is off". A caller that signs out on that answer
+ * must not do it for a failed read.
+ */
+export async function readAccounts(): Promise<Accounts> {
+  const res = await fetch("/api/accounts", { cache: "no-store" });
+  if (!res.ok) throw new Error(`the accounts read answered ${res.status}`);
+  const body = (await res.json()) as Partial<Accounts> | null;
+  if (!body || body.enabled !== true) return NO_ACCOUNTS;
+  return { enabled: true, active: body.active ?? null, others: body.others ?? [] };
+}
+
+/**
  * True when another account of the switcher stays on this browser (WS-66
  * PN-1). Only then must the web push toggle keep the browser subscription,
  * because every account shares that one subscription.

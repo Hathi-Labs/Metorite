@@ -61,7 +61,10 @@ const PACKAGE = {
   package: {
     id: PKG,
     name: "Field visits",
-    manifest: { actions: [{ id: "visits_list", uses: "object:visit.list" }] },
+    manifest: {
+      objects: [{ name: "visit", label: "Visit", fields: [{ key: "name", type: "text", label: "Name" }] }],
+      actions: [{ id: "visits_list", uses: "object:visit.list" }],
+    },
   },
   objects: [],
 };
@@ -224,7 +227,7 @@ async function open(page: Page, query: string, mock: Mock = {}): Promise<Seen[]>
 
 const cell = (page: Page, entry: string) => page.locator(`[data-screen-entry="${entry}"] section`);
 
-test("1, 2, 3: one files read, one cell for each screen, each compiled in the worker over the real door", async ({ page }) => {
+test("1, 2, 3: one files read, one cell for each screen, each compiled in the worker on test data", async ({ page }) => {
   test.setTimeout(90_000);
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
@@ -235,10 +238,11 @@ test("1, 2, 3: one files read, one cell for each screen, each compiled in the wo
   expect(await page.locator("[data-screen-entry]").evaluateAll((els) => els.map((e) => e.getAttribute("data-screen-entry"))))
     .toEqual(["screens/Broken.tsx", "screens/Pay.tsx", "screens/Plain.tsx", "screens/Visits.tsx"]);
 
-  // Acceptance 3: a compiled screen draws over the real door, as the owner.
+  // Acceptance 3: a compiled screen draws on the sample rows of the draft. STU-RUN-2 (task 6019): a draft never runs on
+  // real records, so the page makes no call of the action route (below).
   const visits = page.frameLocator(`[data-screen-entry="screens/Visits.tsx"] iframe`);
-  await expect(visits.locator("[data-visits]")).toHaveAttribute("data-visits", "3", { timeout: 30_000 });
-  await expect(visits.locator("[data-visits]")).toContainText("Visits of the draft: 3");
+  await expect(visits.locator("[data-visits]")).toHaveAttribute("data-visits", /^[1-9]/, { timeout: 30_000 });
+  await expect(visits.locator("[data-visits]")).toContainText(/Visits of the draft: [1-9]/);
   await expect(page.frameLocator(`[data-screen-entry="screens/Plain.tsx"] iframe`).locator("[data-plain]")).toBeVisible();
 
   // A failed screen shows StudioBlockState with the file, the line and the column. The other cells still draw.
@@ -279,8 +283,8 @@ test("1, 2, 3: one files read, one cell for each screen, each compiled in the wo
   const reads = filesReads(seen);
   expect(reads.length).toBeGreaterThanOrEqual(1);
   for (let i = 1; i < reads.length; i++) expect(reads[i].at - reads[i - 1].at).toBeGreaterThanOrEqual(9_000);
-  expect(api.filter((s) => s.method !== "GET" && !s.path.endsWith("/actions/visits_list") && s.path !== CHECK)).toEqual([]);
-  expect(api.filter((s) => s.method === "POST").every((s) => s.path === `/api/studio/apps/${PKG}/actions/visits_list`)).toBe(true);
+  expect(api.filter((s) => s.method !== "GET" && s.path !== CHECK)).toEqual([]);
+  expect(api.filter((s) => s.path.startsWith("/api/studio/apps/"))).toEqual([]);
   expect(seen.some((s) => /compile/.test(s.path) && s.path !== "/studio/screen/compile-worker.js")).toBe(false);
   expect(seen.some((s) => s.path === "/studio/screen/fixture.json")).toBe(false);
   expect(seen.filter((s) => s.path === "/studio/screen/compile-worker.js")).toHaveLength(1);

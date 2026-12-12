@@ -74,7 +74,22 @@ _GUARD_NAMES = {"assert_writable", "insert_row", "update_row"}
 #: (task 4936). ``test_crm_forms_r8.py`` proves the 409 for each write.
 #: CRM-M10-UX-4 (task 5014): the test submit imports ``_refuse_mirror`` of
 #: ``forms.py`` and calls it before it reads the form.
-_MODULE_GUARDS = {"forms.py": {"_refuse_mirror"}, "form_test.py": {"_refuse_mirror"}}
+#: WF-4 LP-3 (task 5900): the picture of a page does the same.
+#: WF-2d (task 5897): so does the module from a form, before it reads the form.
+#: ``test_crm_module_from_form_r8.py`` proves the 409.
+_MODULE_GUARDS = {"forms.py": {"_refuse_mirror"}, "form_test.py": {"_refuse_mirror"},
+                  "form_pictures.py": {"_refuse_mirror"}, "form_new_module.py": {"_refuse_mirror"},
+                  # UX-1b2 (task 5568): the try of a failed answer, proven in
+                  # ``test_crm_form_again_r8.py``.
+                  "form_again.py": {"_refuse_mirror"},
+                  # WF-3c (task 6092): the draft of a live form, the same way.
+                  "form_versions.py": {"_refuse_mirror"},
+                  # CRX 6b (task 6131): a merge and its Undo, proven in
+                  # ``test_crm_merge_r8.py``.
+                  "merge.py": {"_gate"},
+                  # CRX 10b (task 6195): the save of the lead rules, proven in
+                  # ``test_crm_assign_r8.py``.
+                  "assign.py": {"refuse_in_mirror_mode"}}
 
 #: Write routes that may skip the guard, each with the reason.
 #: ⚠️ The legacy Zoho sync must be OFF in Mirror mode, and CRM-Z5 replaces it.
@@ -94,6 +109,12 @@ _EXEMPT = {
     # Re-run AI analysis: starts the mapping, labels and questions steps that
     # end a sync run. It writes no record table, and works in Mirror mode only.
     "analysis.py",
+    # CRM-FORMS WF-1a (task 5891): the preview of a form. It is a POST because
+    # a form does not fit in a URL. It is a read, and it writes nothing.
+    "form_preview.py",
+    # CRX 10c (task 6190): the points of a lead. A save writes one row of
+    # `org_settings` and no record table, so it works in Mirror mode too.
+    "lead_points.py",
     # CRM-Q8: saved views. A view is a member's saved list, not a CRM record, so
     # it works in Mirror mode. It writes `crm_views` and no record table.
     "views.py",
@@ -136,6 +157,28 @@ _EXEMPT = {
     # the guard of its route. The registry of the Undo functions hides
     # those calls from this scan, so `test_crm_change_history.py` holds them.
     "change_log.py",
+    # CRX 2b (task 6056): the value groups. They write `crm_value_groups` and
+    # `crm_value_group_members` and no record table, so they work in Mirror
+    # mode too: a group changes no value of Zoho.
+    "value_groups.py",
+    # CRX 6a (task 2735): the import. It writes its own two tables, and records
+    # through `insert_row` and `update_row`, which hold the guard. The upload,
+    # the start, each batch and the Undo refuse a Mirror CRM too, and
+    # `test_crm_imports_r8.py` proves it.
+    "imports.py",
+    # CRX 6c (task 6130): the bulk edit. It writes the runs of the import, and
+    # records through `records.patch_record`, which holds the guard. The count,
+    # the start, each batch and the Undo refuse a Mirror CRM too, and
+    # `test_crm_bulk_edit_r8.py` proves it.
+    "bulk_edit.py",
+    # CRX 6e (task 6132): the tags. They write `crm_tags` and `crm_record_tags` and
+    # no record table, and each write route refuses Mirror mode by itself.
+    "tags.py",
+    # CRX 6d (task 6114): the Recycle bin. The delete for good, and the daily
+    # clean-up, write `crm_deleted_records` only, in each mode: they erase personal
+    # data. The restore calls `refuse_in_mirror_mode` and `assert_writable` first,
+    # and `test_crm_recycle_r8.py` proves it.
+    "recycle.py",
 }
 
 
@@ -519,6 +562,12 @@ _RAW_WRITE = re.compile(
 #: a reason. A bookkeeping write on a row that a guarded function already loaded
 #: is fine. A new entry needs a reason a reviewer accepts.
 _RAW_ALLOW = {
+    # CRX 6d: the writes of a restore. Only `recycle.restore_in` calls them, and it
+    # runs `refuse_in_mirror_mode` and `assert_writable` before any of them.
+    "recycle.py::_put_record", "recycle.py::_put_timeline", "recycle.py::_put_links",
+    # CRX 6b: the rows that a merge and its Undo move. Only `merge._merge` and
+    # `merge._undo_merge` call them, after `refuse_in_mirror_mode`.
+    "merge.py::_move", "merge.py::_move_back",
     # Bump `last_activity_at` after a guarded activity write.
     "core.py::bump_last_activity",
     # The mirror's own bypass and the legacy upsert helpers (not routes).

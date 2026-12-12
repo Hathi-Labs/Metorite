@@ -1,0 +1,225 @@
+"""The structure of ``gateway/team_channels/``: what its code may name (CH-TEAM-1b, task 5124).
+
+Spec: ``project-docs/specs/whatsapp_assistant_channel.md`` §19.3 CH-TEAM-1,
+done-whens 6, 10 and 13. Hermetic: it reads the source and runs no SQL.
+
+These tests list the Python files of the package, so any change of a Python
+file selects them. That is why they are not in the R8 file
+``test_team_channel_read_scope_r8.py``: a scan there makes each change run a
+slow database suite (``test_affected_tests.py`` holds the cap, CIV-3d).
+"""
+
+from __future__ import annotations
+
+import ast
+from pathlib import Path
+
+_ROOT = Path(__file__).resolve().parents[2]
+_GATEWAY = _ROOT / "apps" / "services" / "gateway" / "gateway"
+_PACKAGE = _GATEWAY / "team_channels"
+
+
+def _names(path: Path) -> set[str]:
+    """Each name that the code of *path* uses: names, attributes, imports
+    and string constants that are not docstrings."""
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    docs = {
+        id(node.body[0].value) for node in ast.walk(tree)
+        if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+        and node.body and isinstance(node.body[0], ast.Expr)
+        and isinstance(node.body[0].value, ast.Constant)
+    }
+    out: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name):
+            out.add(node.id)
+        elif isinstance(node, ast.Attribute):
+            out.add(node.attr)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            out.update(a.name.rsplit(".", 1)[-1] for a in node.names)
+            if isinstance(node, ast.ImportFrom) and node.module:
+                out.add(node.module)
+        elif (isinstance(node, ast.Constant) and isinstance(node.value, str)
+              and id(node) not in docs):
+            out.add(node.value)
+    return out
+
+
+def test_dw13_the_package_never_names_resolve_session_access() -> None:
+    """Done-when 13 (D-CHT-2): no module of ``gateway/team_channels/``
+    names ``resolve_session_access`` in code."""
+    files = sorted(_PACKAGE.glob("*.py"))
+    assert {p.name for p in files} >= {"read_scope.py", "run_tools.py", "send_check.py",
+                                       "adapters.py", "group_read.py", "email_adapter.py"}
+    for path in files:
+        assert "resolve_session_access" not in _names(path), path.name
+
+
+def test_dw10_the_run_module_reads_no_thread_memory_or_mail() -> None:
+    """Done-when 10 (structure): the run module and the read rule import no
+    chat store, no memory and no mail, and name no chat table."""
+    for name in ("run_tools.py", "read_scope.py", "send_check.py", "adapters.py"):
+        used = _names(_PACKAGE / name)
+        for word in ("gateway.routes.chat", "gateway.chat_fold", "bot_run",
+                     "acb_memory", "memory_tools", "email_chat_context"):
+            assert word not in used, (name, word)
+        src = (_PACKAGE / name).read_text(encoding="utf-8").lower()
+        assert "chat_messages" not in src and "chat_sessions" not in src
+
+
+def test_dw6_no_code_calls_deliver_but_send_to_channel() -> None:
+    """Done-when 6 (structure): the one call of ``deliver_checked`` in the gateway
+    is in ``send_to_channel``, after its call of ``send_check``. Only
+    ``send_check.py`` names the seal."""
+    calls: list[tuple[str, str]] = []
+    for path in sorted(_GATEWAY.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for fn in ast.walk(tree):
+            if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            for node in ast.walk(fn):
+                if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                        and node.func.attr == "deliver_checked"):
+                    calls.append((path.relative_to(_GATEWAY).as_posix(), fn.name))
+        if path.name != "send_check.py":
+            assert "_SEAL" not in _names(path), path
+    assert calls == [("team_channels/adapters.py", "send_to_channel")]
+    tree = ast.parse((_PACKAGE / "adapters.py").read_text(encoding="utf-8"))
+    fn = next(n for n in ast.walk(tree)
+              if isinstance(n, ast.AsyncFunctionDef) and n.name == "send_to_channel")
+    lines = {}
+    for node in ast.walk(fn):
+        if isinstance(node, ast.Call):
+            name = getattr(node.func, "id", None) or getattr(node.func, "attr", None)
+            lines.setdefault(name, node.lineno)
+    assert lines["send_check"] < lines["deliver_checked"]
+
+
+def test_fo43c_the_handoff_sends_nothing_and_starts_no_turn() -> None:
+    """FO-43c (d), D-CHT-5: no module of the package names the headless
+    turn or its switch. ``handoff.py`` calls no send and imports no way out."""
+    for path in sorted(_PACKAGE.glob("*.py")):
+        used = _names(path)
+        for word in ("HEADLESS_TURN_ORGS", "headless_turn", "headless_allowed", "HeadlessTurn",
+                     "run_turn", "run_worker", "gateway.jobs.headless_turn"):
+            assert word not in used, (path.name, word)
+    used = _names(_PACKAGE / "handoff.py")
+    for word in ("gateway.team_channels.adapters", "gateway.reach", "gateway.push",
+                 "gateway.jobs", "bot_run", "run_agent", "enqueue"):
+        assert not any(n == word or n.startswith(word + ".") for n in used), word
+    tree = ast.parse((_PACKAGE / "handoff.py").read_text(encoding="utf-8"))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            name = getattr(node.func, "id", None) or getattr(node.func, "attr", None) or ""
+            assert not any(w in name.lower() for w in ("send", "deliver", "push", "notify")), name
+
+
+def test_fo43c_a_policy_names_only_projects_and_crm() -> None:
+    """FO-43c Q3: no Studio app joins ``policy.APPS`` before C9 (FO-8)."""
+    from gateway.team_channels import policy
+
+    assert set(policy.APPS) == {"projects", "crm"}
+
+
+# ── FO-43c-2a: the park of a write (task 6099, done-when 7) ─────────────────
+
+def _function(path: Path, name: str) -> ast.AST:
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    return next(n for n in ast.walk(tree)
+                if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == name)
+
+
+def _call_name(node: ast.Call) -> str:
+    return getattr(node.func, "id", None) or getattr(node.func, "attr", None) or ""
+
+
+def _node_names(root: ast.AST) -> set[str]:
+    out: set[str] = set()
+    for node in ast.walk(root):
+        if isinstance(node, ast.Name):
+            out.add(node.id)
+        elif isinstance(node, ast.Attribute):
+            out.add(node.attr)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            out.update(a.name.rsplit(".", 1)[-1] for a in node.names)
+            if isinstance(node, ast.ImportFrom) and node.module:
+                out.add(node.module)
+    return out
+
+
+def test_fo43c2_the_park_is_the_one_quiet_capture_of_the_package() -> None:
+    """Done-when 7: inside ``gateway/team_channels/``, ``acts.park_act`` is
+    the one caller of ``create_personal_task(announce=False)``. A call with
+    ``announce=True`` may live only in ``settle.py`` (FO-43c-2b). A ``**``
+    expansion counts as a quiet call. Other code outside the package calls
+    the helper too, and this test does not scan it."""
+    quiet: list[tuple[str, str]] = []
+    loud: list[str] = []
+    for path in sorted(_PACKAGE.glob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for fn in ast.walk(tree):
+            if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            for node in ast.walk(fn):
+                if not (isinstance(node, ast.Call)
+                        and _call_name(node) == "create_personal_task"):
+                    continue
+                is_quiet = any(
+                    kw.arg is None or (kw.arg == "announce" and not (
+                        isinstance(kw.value, ast.Constant) and kw.value.value is True))
+                    for kw in node.keywords)
+                if is_quiet:
+                    quiet.append((path.name, fn.name))
+                else:
+                    loud.append(path.name)
+    assert quiet == [("acts.py", "park_act")]
+    assert set(loud) <= {"settle.py"}
+
+
+def test_fo43c2_the_tool_entry_makes_no_direct_write() -> None:
+    """Done-when 7: the tool entry and the park it calls never name
+    ``create_task_in``, ``_broker_write``, ``routes/actions`` or
+    ``resolve_session_access``. The write parks for the asker, and only."""
+    entry = _node_names(_function(_PACKAGE / "run_tools.py", "create_task_for_asker"))
+    park = _names(_PACKAGE / "acts.py")
+    for used in (entry, park):
+        for word in ("create_task_in", "_broker_write", "resolve_session_access",
+                     "gateway.routes.actions", "broker_write"):
+            assert word not in used, word
+        assert not any(n.startswith("gateway.routes.actions") for n in used)
+
+
+def test_fo43c2_the_answer_of_a_decision_gains_no_channel_import() -> None:
+    """Done-when 7: ``decisions.py`` imports nothing of the team channels,
+    and ``answer_decision`` names no channel. The settle runs outside the
+    answer (Q-B)."""
+    path = _GATEWAY / "routes" / "projects" / "decisions.py"
+    used = _names(path)
+    assert not any(n.startswith("gateway.team_channels") for n in used)
+    body = _node_names(_function(path, "answer_decision"))
+    assert not [n for n in body if "channel" in n.lower()]
+
+
+def test_ch_team_2a_nothing_registers_the_email_adapter_yet() -> None:
+    """CH-TEAM-2a: no code of the gateway calls ``register_email_adapter``,
+    and the module runs no call at import. The R8 fixture of
+    ``test_team_channel_read_scope_r8.py`` registers a fake for ``email``,
+    and a second adapter for one kind raises. CH-TEAM-2b wires the startup."""
+    adapter = _PACKAGE / "email_adapter.py"
+    tree = ast.parse(adapter.read_text(encoding="utf-8"))
+    assert not [n for n in tree.body if isinstance(n, ast.Expr) and isinstance(n.value, ast.Call)]
+    for path in sorted(_GATEWAY.rglob("*.py")):
+        if path == adapter:
+            continue
+        assert "register_email_adapter" not in _names(path), path
+
+
+def test_ch_team_2a_only_the_email_adapter_names_the_plain_sibling_send() -> None:
+    """CH-TEAM-2a: ``email_adapter.py`` is the one caller of
+    ``send_plain_to_many_as_owner`` outside ``transport/send.py``, and
+    ``adapters.py`` imports no email module (done-when 10)."""
+    send = _GATEWAY / "routes" / "email" / "transport" / "send.py"
+    callers = {path.relative_to(_GATEWAY).as_posix() for path in sorted(_GATEWAY.rglob("*.py"))
+               if path != send and "send_plain_to_many_as_owner" in _names(path)}
+    assert callers == {"team_channels/email_adapter.py"}
+    assert not any(n.startswith("gateway.routes.email") for n in _names(_PACKAGE / "adapters.py"))

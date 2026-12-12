@@ -23,10 +23,12 @@ import {
   nameClash,
   replaceWarning,
   freeName,
-  COMPANIES_NOTE,
+  companiesNote,
   approveBody,
   approveFailure,
   defaultForm,
+  reconnectForm,
+  BC_KIND,
   formatCode,
   lookupFailure,
   nameProblem,
@@ -38,6 +40,7 @@ import {
   kindLabel,
   namePlaceholders,
   type Lookup,
+  programName,
 } from "./connectorPairing";
 
 const LOOKUP: Lookup = {
@@ -273,7 +276,7 @@ describe("the answers of the approve", () => {
     expect(approveBody("ABCD2345", form).notice_version).toBe(CONNECTOR_NOTICE_VERSION);
   });
   it("names the machine on success", () => {
-    expect(successLine("OFFICE-PC")).toBe("Waiting for OFFICE-PC. The customer confirms there.");
+    expect(successLine("OFFICE-PC")).toBe("Waiting for OFFICE-PC. Confirm the connection on that computer.");
   });
 });
 
@@ -306,7 +309,7 @@ describe("a name that exists already", () => {
   });
   it("asks to replace the old computer with the new one", () => {
     expect(replaceWarning({ kind: "link", machine: "OFFICE-PC" }, "tally-office", "NEW-PC")).toBe(
-      "Replace OFFICE-PC with NEW-PC? The program on OFFICE-PC stops until you connect it again. " +
+      `Replace OFFICE-PC with NEW-PC? The ${programName()} on OFFICE-PC stops until you connect it again. ` +
         "This form sets who may use it again.",
     );
     expect(replaceWarning({ kind: "link", machine: "" }, "tally-office", "NEW-PC")).toContain(
@@ -321,8 +324,12 @@ describe("a name that exists already", () => {
     expect(freeName("tally-office", null)).toBe("tally-office");
   });
   it("says where the companies change", () => {
-    expect(COMPANIES_NOTE).toContain("http://127.0.0.1:8765/setup");
-    expect(COMPANIES_NOTE).toContain("Choose the companies there.");
+    expect(companiesNote()).toContain("http://127.0.0.1:8765/setup");
+    expect(companiesNote()).toContain("Choose the companies there.");
+  });
+  it("names the program with programName() (LCJ-2c)", () => {
+    expect(companiesNote()).toContain(`The ${programName()} on that computer`);
+    expect(companiesNote()).not.toMatch(/\b[Pp]rogram\b|\bconnector\b|\b[Mm]achine\b/);
   });
   const ready = () => ({ ...defaultForm("d@a.in", "PC", "on"), name: "tally-office", accepted: true });
   it("needs a confirm tick to replace a link row", () => {
@@ -413,5 +420,37 @@ describe("a connection list that could not be read", () => {
     const form = { ...defaultForm("d@a.in", "PC", "on"), name: "tally-pc", accepted: true };
     expect(approveBlock(form, LOOKUP, "on", { rowsUnknown: true })).toBe("rows_unknown");
     expect(approveBlock(form, LOOKUP, "on", {})).toBeNull();
+  });
+});
+
+describe("LCJ-5: the form of Connect again", () => {
+  const base = defaultForm("dana@acme.in", "NEW-PC", "on", "tally");
+  const linkRow = row({
+    id: "mcp:tally-main",
+    kind: "mcp",
+    provider: "mcp:tally-main",
+    label: "Tally main office",
+    detail: { name: "tally-main", transport: "link", connector_kind: "tally", machine: "OLD-PC" },
+  });
+  it("starts on the name and label of the row that pairs again, so no second row is made", () => {
+    const f = reconnectForm(base, [linkRow], "tally-main", "tally");
+    expect(f.name).toBe("tally-main");
+    expect(f.label).toBe("Tally main office");
+    // The approval replaces that row only after the admin ticks the replace confirmation.
+    expect(nameClash(f.name, [linkRow]).kind).toBe("link");
+    expect(f.confirmReplace).toBe(false);
+    expect({ ...f, name: base.name, label: base.label }).toEqual(base);
+  });
+  it("keeps the suggested form for a new link, or a name that no row holds", () => {
+    expect(reconnectForm(base, [linkRow], null, "tally")).toEqual(base);
+    expect(reconnectForm(base, [linkRow], "other", "tally")).toEqual(base);
+    expect(reconnectForm(base, null, "tally-main", "tally")).toEqual(base);
+  });
+  it("keeps the suggested form for a URL row of that name", () => {
+    const urlRow = { ...linkRow, detail: { name: "tally-main", transport: "http" } };
+    expect(reconnectForm(base, [urlRow], "tally-main", "tally")).toEqual(base);
+  });
+  it("keeps the suggested form when the code is of the other product", () => {
+    expect(reconnectForm(base, [linkRow], "tally-main", BC_KIND)).toEqual(base);
   });
 });
