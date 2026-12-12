@@ -61,7 +61,7 @@ Each command accepts `--json`.
 2. In Metorite, open a task and press **Ask an agent**. Pick this machine, type what you want, and send it.
 3. An agent starts here in less than a minute. Run `foreman jobs` to see it.
 
-Foreman does not start by itself when you sign in to the computer. That is a later slice.
+Foreman does not start the watcher by itself when you sign in to the computer. The screen (below) starts at sign-in, and it shows the state of the watcher.
 
 ### Where an agent works
 
@@ -185,3 +185,20 @@ Add `"resume": [...]` to let `foreman tell` continue a conversation. A custom ag
 Several of these CLIs can run as an ACP server (`copilot --acp`, and others). One ACP adapter could then cover many CLIs.
 ACP keeps one process alive for each conversation and asks the client to answer permission requests.
 That is more than this slice needs, so the table uses each CLI's own headless mode. A later slice can add ACP.
+
+## The screen (FORGE-W9)
+
+On a PC with a display, `foreman` opens one page. It shows the link to Metorite, the allowed folders, the jobs of this machine, and the Claude account. On a server, `foreman` prints the help, and `foreman watch` is the program.
+
+| Command | What it does |
+|---|---|
+| `foreman open` | Starts the screen server if it does not run, then shows the page. |
+| `foreman screen` | Runs the server with no window. `foreman screen --stop` ends it. |
+| `foreman app install` | Sets up the Start menu or desktop entry, and the start at sign-in. No console window shows. |
+| `foreman app uninstall` | Removes both. |
+| `foreman addon add <folder>`, `remove <id>`, `list` | Loads a tab and its routes into the screen. |
+| `foreman update --from <folder or .tgz>` | Installs a new Foreman over this one. Later runs need no argument. |
+
+- The page is at `http://127.0.0.1:47821`. Set `FOREMAN_SCREEN_PORT` to use another port. Only this machine reaches it, and a web page of another site cannot call it.
+- The account comes from the status command of the coding program. Foreman opens no login file and reads no token. The screen shows the account name and whether a job hit a limit. It does not show the use in percent.
+- Set `FOREMAN_SCREEN=0` to keep a machine headless, and `FOREMAN_SCREEN=1` to force the screen.
