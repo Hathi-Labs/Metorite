@@ -1,0 +1,73 @@
+{
+  "about": "Test vectors of the wire, version 2 (project-docs/specs/team_chats.md 7.12.2). Fake secret, fake ids, fixed nonces for the test only: a real nonce is random.",
+  "secret": "example-example-example-example-",
+  "seal_key_hex": "10f6ae4da47b23beb9cf985762addbdb47e3b94ccca5fdb608088b2df6a11bb9",
+  "sign_key_hex": "34b6b62d174756f23a65766bc1faf00970667db81db419894fe118cf6cdb04f3",
+  "cases": [
+    {
+      "name": "a message",
+      "path": "/internal/team-chats/ingest",
+      "org": "00000000-0000-4000-8000-000000000aaa",
+      "time": 1765432100,
+      "plaintext": "{\"device\":\"15550000001.0:1@s.whatsapp.net\",\"group_id\":\"120363000000000001@g.us\",\"messages\":[{\"id\":\"3EB0EXAMPLE1\",\"op\":\"new\",\"target_id\":\"\",\"by_admin\":false,\"sent_at\":\"2025-12-11T05:48:20Z\",\"kind\":\"text\",\"sender_id\":\"100000000000001@lid\",\"sender_phone\":\"\",\"sender_name\":\"Example\",\"body\":\"hello\",\"media_name\":\"\",\"reply_to_id\":\"\"}]}",
+      "envelope": "{\"v\":2,\"n\":\"AQEBAQEBAQEBAQEB\",\"c\":\"ao0TE+Bg5+fOz3/EZ7E6zfXYBQ4r5VNhLqfROQdf5vhuVkOywtx6+S56yrNr94Y20tXdqr6klNoP7u1UIMiO1UAnf76u6DKz4kGqrQR1usZ9Qfx0M2J5LFjCreOsyY3xhn+Z4kw8dXWGyFal06TGuzu+n1AMmh1cA77oPy6jB8tbSO8FZkiQfKMtL6DC7al9zO9N+wQzAdzyLD4JBdPEpfLGta1q5t+5N3rX5v5UIh3Cg5RABBmizSJVuPtCLajVdMHDwo3fXrKXZgLGcco5RBbkjszq7qgtmHZi7/C0YQ5e1c5ypCOo0OM4M5Ysf2qdu/+U5GVFGPU3wrFojoump12oPQc3lta6BG5Pl5txirOAiMT3IreNeKPex8742uTmM1X4rWPVpkD8+mB7EgmyEiQ7FYKbnw/ynNbG9j3WMeci8yP2L+i7KBYBsGt/4wEIY9lOUZ7JVbnV\"}",
+      "signature": "sha256=0d01db470a135e231ab591acbc0e958c895c4568b9b86aa5a751652171230f59",
+      "answer_status": 200,
+      "answer_signature": "sha256=f11f13d46efe1d2405513ac656a977c666e764c9d19aa6ef668e8d3f4831d2b8",
+      "answer_plaintext": "{}",
+      "answer_envelope": "{\"v\":2,\"n\":\"AgICAgICAgICAgIC\",\"c\":\"YtbRWOYHdHzLbfVKbsBAbwd/\"}"
+    },
+    {
+      "name": "a gap",
+      "path": "/internal/team-chats/ingest",
+      "org": "00000000-0000-4000-8000-000000000aaa",
+      "time": 1765432101,
+      "plaintext": "{\"device\":\"15550000001.0:1@s.whatsapp.net\",\"gap\":{\"reason\":\"offline\",\"from\":\"2025-12-11T05:00:00Z\",\"to\":\"2025-12-11T05:30:00Z\",\"message_id\":\"\"}}",
+      "envelope": "{\"v\":2,\"n\":\"AwMDAwMDAwMDAwMD\",\"c\":\"FK//284+dmZed2txx4pujMaK4SVz7+KRfAPCtBGOC13f3r5ASWGJy7bZNJ9cggvNwsxFMu6PsBsiXyHQSsRMXsNvPuoNoxz60kMsKGbErm4q7XNRYa08UAPVcEsrUC/vqVqWRzd6pUlTCvGKu3/wZbzHN33vCUkrb+mIQsCCFZ1h6nBFLgsRRAnF1AGrsGTvPkrryvrmsPnokpUwWogVvA==\"}",
+      "signature": "sha256=24dc5ff3d1b81d5610ee669ca486afb1477884a594f7f0f32e1460e8e58bb5ca",
+      "answer_status": 200,
+      "answer_signature": "sha256=c8bd0173b3a29bac5e5e91defa562241f63b5890d47c9a1905956ab9fb018195",
+      "answer_plaintext": "{}",
+      "answer_envelope": "{\"v\":2,\"n\":\"BAQEBAQEBAQEBAQE\",\"c\":\"5ZDByZZ1rXxegfPUtppy8awm\"}"
+    },
+    {
+      "name": "an event",
+      "path": "/internal/team-chats/wa-event",
+      "org": "00000000-0000-4000-8000-000000000aaa",
+      "time": 1765432102,
+      "plaintext": "{\"device\":\"15550000001.0:1@s.whatsapp.net\",\"event\":\"connected\",\"name\":\"Example Co\"}",
+      "envelope": "{\"v\":2,\"n\":\"BQUFBQUFBQUFBQUF\",\"c\":\"DZiRYF8yYa7kZvFQW+O31TOX0dey4CAtEzsTAp0xf8AQ9yCZw2ddI9ojhiBeTvvz+kgy6mW1KO7uU/t+gZ2kJiw8w1jeVknhKuhHow4jBmAO0cHWnD4HDHd131XXLyhFhQ79\"}",
+      "signature": "sha256=5853ff94124cfde97c4a8d6f337836ed13ee0608f4d85c71d9ce0804769e638f",
+      "answer_status": 200,
+      "answer_signature": "sha256=b7c1da1162643f3f808f9166be7a3a0271ec9869d02a4057ded9e78b27b64a55",
+      "answer_plaintext": "{}",
+      "answer_envelope": "{\"v\":2,\"n\":\"BgYGBgYGBgYGBgYG\",\"c\":\"JGs+4K+/yAQxrCLVHZe8bVuL\"}"
+    },
+    {
+      "name": "a pairing status",
+      "path": "/v2/status",
+      "org": "00000000-0000-4000-8000-000000000aaa",
+      "time": 1765432103,
+      "plaintext": "{}",
+      "envelope": "{\"v\":2,\"n\":\"BwcHBwcHBwcHBwcH\",\"c\":\"v8YX5nAPjqDvFK3aLy1bCyG1\"}",
+      "signature": "sha256=1475769767b0c89b1f64dbd148b36c60ea2349d89ed39a2624c4deb27af2aff6",
+      "answer_status": 200,
+      "answer_signature": "sha256=c7d87813e4b3b8452c68c3085d5a5f24e4583993acb12ec0a43ab56651228d6d",
+      "answer_plaintext": "{\"state\":\"pairing\",\"qr\":\"2@EXAMPLE-NOT-A-REAL-CODE\",\"qr_expires_at\":\"2025-12-11T05:48:40Z\"}",
+      "answer_envelope": "{\"v\":2,\"n\":\"CAgICAgICAgICAgI\",\"c\":\"ET/HbLqUrsooKWp7Zq5wD0xTTv6G8pbYdpEX7eV0xre44RPKA/qYUWm/8Tx3VRXj0sQYMnKWqTvWNeZlZhpe2QcO2MiqcRYU4suJw5AriPRIp8/tykcnswvexDKwR33fVymcrT7QfJL8bcA=\"}"
+    },
+    {
+      "name": "a closed door",
+      "path": "/internal/team-chats/ingest",
+      "org": "00000000-0000-4000-8000-000000000aaa",
+      "time": 1765432104,
+      "plaintext": "{\"device\":\"15550000001.0:1@s.whatsapp.net\",\"group_id\":\"120363000000000001@g.us\",\"messages\":[{\"id\":\"3EB0EXAMPLE2\",\"op\":\"new\",\"target_id\":\"\",\"by_admin\":false,\"sent_at\":\"2025-12-11T05:49:00Z\",\"kind\":\"text\",\"sender_id\":\"100000000000001@lid\",\"sender_phone\":\"\",\"sender_name\":\"Example\",\"body\":\"hi\",\"media_name\":\"\",\"reply_to_id\":\"\"}]}",
+      "envelope": "{\"v\":2,\"n\":\"CQkJCQkJCQkJCQkJ\",\"c\":\"LRCgZtudLDZ1fUGDce+hHq65b1tN+sgZ45EHpN1PDn6W+pzQXaGT3tBZNQa+rafSjtl7vAaHHCgkBSqKo5RoDe5zSKAf2aevZgGksZtT5+U5XikidrH1qpjkhV9E06yAV5LfF58R67XS1Sa0dfc3WEf4X6yzeEUCu5PwTN/u25WchpaaTyeI6GIfbB73DVGvLU2pYTyKKzWPzXSPk9U70f8P1+2nt4dbvL+0HGlR5OAsUAtzrz7v/glV9KBw1qXIUCPvaVqHx4190OmkIezxGS2341OtwQfHuXqwMUlLvaKCXHmDRMm4xaVeSM1rH72F5yTbOHj2or4ymli2oMwpYHKnAhWiZcO/pcxhpZVkK/mPPFz631M4IQdbGGnzu2jvZ3lWvJs1r/KdJVQrjirmLjG+CthsAQa8YK4wlSTyikaJMyx9Z903TLwMBtto5AS/dV5PUMky\"}",
+      "signature": "sha256=a34f804931b8b1e3daa6ff592faadf371bde4800568d497ff02a9996b918e992",
+      "answer_status": 404,
+      "answer_signature": "sha256=7fc9bbe4570ef9e2734073ef6c9af99eacbf6296f3dbfc6f2e16f4786e7caab7",
+      "answer_plaintext": "{}",
+      "answer_envelope": "{\"v\":2,\"n\":\"CgoKCgoKCgoKCgoK\",\"c\":\"8qh7x9h/yccaHHP6cFL013yc\"}"
+    }
+  ]
+}

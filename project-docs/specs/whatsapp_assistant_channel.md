@@ -2211,6 +2211,7 @@ with no text does not park.
 
 > - D241.11 amends CH-TEAM-4 items 4 and 5. The bot keeps the messages of a bound group as channel events, for a period that the admin sets.
 > - D241.15 adds one internal trial of an unofficial client, as a transport into this seam, for the team of Hathi Labs only. It reuses nothing of the retired whatsmeow bridge.
+> - D272 (2026-12-12) lets an admin of every org connect a number from the app, to keep the messages of picked groups (`team_chats.md` §7.12). That link only listens. A post and a tag answer on that transport stay for Hathi Labs only.
 > - An "Amended by D241" line under the done-whens of CH-TEAM-1, CH-TEAM-2, CH-TEAM-4 and CH-TEAM-6 names each change.
 
 > `front_office_apps.md` §2.7 holds the rules and their tests. FO-43 rewrites this section, and it brings §19.2 fact 6 up to date.

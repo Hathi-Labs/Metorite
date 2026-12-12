@@ -7353,6 +7353,24 @@ D271 (2026-12-10, owner, in chat, recorded on task 6030). Owning spec: **`specs/
 
 Fence: `tests/unit/test_team_chats_r8.py` (R8, TC-2a). **Re-check this number at merge.**
 
+### D272 — Every company connects its own WhatsApp number from inside Metorite (DECIDED, owner, 2026-12-12)
+
+D272 (2026-12-12, owner, in chat, recorded on task 6218). Owning spec: **`specs/team_chats.md`** §7.12. It replaces D241.15 point 1 ("It serves the team of Hathi Labs only").
+
+```text
+"but i should be doing this via the metorite app no?"
+"make it live to conenct the whatsapp number"
+"everyone gets the connect button"
+```
+
+1. **Every company.** An admin of any org presses **Connect WhatsApp** in Team chats, scans a QR with the phone, and picks the groups. The pairing in a server terminal ends. TR1 of `specs/front_office_apps.md` §2.7 no longer binds the service to one org.
+2. **One device for each org.** The service holds one linked device for each org that connects. Each device belongs to one org, and its messages reach that org only (R5, R8).
+3. **A new per-org flag.** `TEAM_CHATS_CONNECT_ORGS` gates the button and the routes. It ships empty and goes to `*` after the release, on the words above.
+4. **The risk stays plain.** This is not the official WhatsApp connection, and WhatsApp can block a number that uses it. The page says so before the first scan, and it asks for a company number in normal use for one to two weeks.
+5. **What stays.** D271: only the people named on a group's list read it. The service listens only, and it sends nothing. The tag and the answer in a group (FO-71b) stay for Hathi Labs only, under TR4 and TR8, until the owner decides again. The lawyer review of the notice (task 6166) stays open.
+
+Fence: `tests/unit/test_wa_connect_r8.py` (R8, two orgs). **Re-check this number at merge.**
+
 ## 4. Single-owner registry (who owns duplicated work)
 
 

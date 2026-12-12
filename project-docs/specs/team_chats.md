@@ -1,6 +1,6 @@
 # Team chats: the messages of a company's groups, kept, searched and acted on (TC)
 
-**Status: ACTIVE, 2026-12-10 (D271, task 6030). TC-1 is on `main` (PR 4306). TC-2a (task 6036) is built dark: migration 693, fences `tests/unit/test_team_chats_r8.py` and `tests/unit/test_team_chats_structure.py`. TC-2b (task 6043) is built dark: the seven routes, the sweep and the browser proxy, fence `tests/unit/test_team_chats_routes_r8.py`. TC-3a (task 6044) is built: its holds of a run follow the flag, and its share and save doors do not (§6.1). TC-4 (task 6038) is built dark: the page `/team-chats` and the dialog, as a `preview` pane. Its fences are the tests in `src/app/team-chats/lib/`. TC-3b (task 6037) is built dark: the pack `team-chats` with its three read tools (§6, §7.4). TC-5a (task 6077) is built dark: migration 709 and the job, fences `tests/unit/test_team_chats_insights_r8.py` and `tests/unit/test_team_chats_insights.py`. It ran no real model. TC-7 (task 6079) is built dark: the rows of a group in the chat tool `search_company` (§6.4), fence `tests/unit/test_team_chats_search_company_r8.py`. TC-L3 (task 6163) is built: the remove of the messages of one person (§5.1), migration 732, fence `tests/unit/test_team_chats_forget_r8.py`. It has no page button yet.**
+**Status: ACTIVE, 2026-12-10 (D271, task 6030). D272 (2026-12-12, task 6218) adds §7.12: Connect WhatsApp from the app, for every org. TC-1 is on `main` (PR 4306). TC-2a (task 6036) is built dark: migration 693, fences `tests/unit/test_team_chats_r8.py` and `tests/unit/test_team_chats_structure.py`. TC-2b (task 6043) is built dark: the seven routes, the sweep and the browser proxy, fence `tests/unit/test_team_chats_routes_r8.py`. TC-3a (task 6044) is built: its holds of a run follow the flag, and its share and save doors do not (§6.1). TC-4 (task 6038) is built dark: the page `/team-chats` and the dialog, as a `preview` pane. Its fences are the tests in `src/app/team-chats/lib/`. TC-3b (task 6037) is built dark: the pack `team-chats` with its three read tools (§6, §7.4). TC-5a (task 6077) is built dark: migration 709 and the job, fences `tests/unit/test_team_chats_insights_r8.py` and `tests/unit/test_team_chats_insights.py`. It ran no real model. TC-7 (task 6079) is built dark: the rows of a group in the chat tool `search_company` (§6.4), fence `tests/unit/test_team_chats_search_company_r8.py`. TC-L3 (task 6163) is built: the remove of the messages of one person (§5.1), migration 732, fence `tests/unit/test_team_chats_forget_r8.py`. It has no page button yet.**
 
 Each slice ships dark behind `TEAM_CHATS_ORGS`, default empty. Verified against code on 2026-12-10 at `origin/main` `fc308bf703`, with an Opus audit of the same day.
 
@@ -381,6 +381,7 @@ Each slice is AGENT-SAFE to build, dark. The flip of `TEAM_CHATS_ORGS` is an OWN
 | **Demo 2** | 2 | A promise in the real group reaches My Day, and one tap makes the task | | TC-5, TC-6 | at rung 2 |
 | **TC-L3** | 1 | An admin who reads a group removes the messages of one person, and a later import keeps them out (§5.1). **Built**, no page button | HIGH, migration 732 | TC-2b, TC-5a | 6163 |
 | FO-70a, FO-71a | 3 | The live SIM gives its messages to `ingest_messages` (`front_office_apps.md` §10, §7.10 here) | HIGH | TC-2a | 4484, 4485 |
+| **TC-WA-0 to TC-WA-3** | 3 | Connect WhatsApp from the app, for every company (§7.12, D272) | HIGH | FO-70a | 6218, 4485 |
 | **TC-8** | 3 | Voice notes as text, and a hole that shows on the page (§7.11) | HIGH | FO-71a | 6167 |
 | **Demo 3** | 3 | A message in a real group shows in Metorite within a minute | | TC-8 | at rung 3 |
 
@@ -562,11 +563,11 @@ Fence: `tests/unit/test_team_chats_search_company_r8.py` (R8).
 FO-71a (task 4485) is the door of the gateway for the live SIM. `front_office_apps.md` §10 owns the row. The wire contract is the README of `apps/services/wa_group_trial`. Fence: `tests/unit/test_wa_trial_ingest_r8.py`, R8, with two members and a second org. A SIM is not needed: each test sends a signed request.
 
 1. `POST /internal/team-chats/ingest` answers only a request from a loopback address. Caddy does not route `/internal/*`.
-2. With `WA_GROUP_TRIAL_ORG` empty, the route answers 404. A value of `*` or of two orgs refuses the start. An org that `TEAM_CHATS_ORGS` does not hold gets a 404 too.
+2. **Amended by D272.** An org that `TEAM_CHATS_CONNECT_ORGS` or `TEAM_CHATS_ORGS` does not hold gets a signed 404. `WA_GROUP_TRIAL_ORG` is gone (§7.12).
 3. A bad signature, or a time more than 300 seconds away, gets a 401. The check runs on the raw bytes.
-4. The route binds the tenant from the setting, never from the body (R5).
+4. The route binds the tenant from the signed header and the device row, never from the body (R5, §7.12.2 rule 7).
 5. Each 2xx and each 404 carries `X-Metorite-Answer`, as the README says. A 401 and a 422 carry none.
-6. A group that no admin linked, a removed group and a group of another org store nothing. They answer 404.
+6. A group that no admin linked, a removed group and a group of another org store nothing. They answer a signed 2xx (item 11, §7.12.2 rule 8).
 7. An admin links a group by its id, with the notice of TR7 confirmed. The link writes the channel with its readers, through `store.py`. With no confirmed notice, there is no link.
 8. A new message goes through `ingest_messages` with the source `trial`. The same id again adds nothing.
 9. An edit applies only when its sender is the sender of the target. A delete applies from the sender of the target, or with `by_admin` true. The row then has the kind `deleted` and an empty body.
@@ -586,6 +587,84 @@ TC-8 (task 6167) makes a voice note text, and shows a hole on the page. Fence: `
 5. The text costs AI credits of the org, through the one meter path. With no credits left, the voice note stays a label, and the page says why.
 6. The page of a group shows each open hole as "Messages may be missing from X to Y". Only a reader of the group sees it (§4). A closed hole shows nothing.
 7. No log line holds a text, a name, a phone or a group id. The audio never reaches a log.
+
+### 7.12 TC-WA: Connect WhatsApp from the app, for every company (D272)
+
+D272 (task 6218) replaces the pairing in a server terminal. An admin of any org connects the company's WhatsApp number from the page Team chats. The service `apps/services/wa_group_trial` holds one linked device for each org that connects. FO-71a (§7.10) is the door of the gateway, and this section widens it from one org to many.
+
+**The risk, in the words of the page.** This is not WhatsApp's official connection. WhatsApp can block a number that uses it. Use a company number that has been in normal use for one to two weeks, and never the number of a person. Ask the people in each group, and post the notice of §8 in the group. The page shows these words before the first scan, and the admin ticks that they read them.
+
+#### 7.12.1 The shape
+
+| Part | Rule |
+|---|---|
+| The flag | `TEAM_CHATS_CONNECT_ORGS`, a comma list, default empty, `*` opens every org. `flags.team_chats_connect_allowed(org)` is its one reader. It needs `TEAM_CHATS_ORGS` to hold the org too. It gates the button, the routes of the page and the door. The flip is the owner's (§10) |
+| One device for each org | The gateway table `team_chat_wa_devices` holds one row for each org: its state, the name of the number, the device id (JID) after the pairing, the time of the last message, and who started the pairing. FORCE ROW LEVEL SECURITY. The service keeps the session store of each device in `devices/<org id>/session.db` of its state folder, encrypted at rest |
+| The link of a group | The table `team_chat_wa_links` holds one row for each picked group: the org, the channel, the group JID, who linked it, when the notice was confirmed, and when it was unlinked. FORCE ROW LEVEL SECURITY. One group JID links once in an org |
+| The record of a group | A picked group is a `team_channels` row of kind `whatsapp_group`. Its `provider_id` is `wal:<org id>:<group JID>`. The unique index `uq_team_channels_provider` holds across tenants, so a bare JID would collide when two companies sit in one group, and the collision would tell one company of the other |
+| A hole | `team_channel_gaps`, one row for each hole of one channel (§7.10 item 12). FORCE ROW LEVEL SECURITY |
+| The cap | The service holds 20 devices at most (`WA_GROUP_TRIAL_MAX_DEVICES`). A pairing past the cap gets `full`. Slice TC-WA-2 measures one idle device and 20, and sets the number |
+
+#### 7.12.2 The wire, version 2
+
+The README of the service owns the bytes. The gateway and the service test against the same vectors in `apps/services/wa_group_trial/contract/v2/`. These rules bind both sides:
+
+1. **Two directions.** The service calls the gateway at `/internal/team-chats/ingest` (messages and gaps) and `/internal/team-chats/wa-event` (a change of a device). The gateway calls the service at its control address, `WA_GROUP_TRIAL_CONTROL` (default `http://127.0.0.1:8096`), at `/v2/pair`, `/v2/status`, `/v2/groups`, `/v2/cancel` and `/v2/logout`.
+2. **Loopback only.** Each side refuses a peer that is not a loopback address. Caddy routes no `/internal/*` path and no port of the service.
+3. **The bodies.** The plain text of an ingest body is the body of `contract/ingest.schema.json` with one more field, `device`, the JID of the device. A `wa-event` body holds `device`, `event` (`paired`, `connected`, `disconnected`, `logged_out` or `banned`) and, for `connected`, `name`, the name of the number. `/v2/groups` answers each group with its id, its title and its size.
+4. **Each body is sealed.** The body is AES-256-GCM under a key that HKDF-SHA256 takes from `WA_GROUP_TRIAL_SECRET` (info `metorite-wa-seal-v2`). The nonce is 12 random bytes. The additional data is the time, the path and the org. The envelope is JSON: `{"v":2,"n":<base64 nonce>,"c":<base64 sealed bytes>}`. An answer is sealed in the same way, with the path `answer`.
+5. **Each request is signed.** `X-Metorite-Time`, `X-Metorite-Org` and `X-Metorite-Signature`. The signature is an HMAC-SHA256 with a second key from the same secret (info `metorite-wa-sign-v2`), over the time, the path, the org and the raw bytes of the envelope, each joined by a dot. A time more than 300 seconds away gets a 401.
+6. **Each answer is signed.** `X-Metorite-Answer` is the HMAC over `answer`, the status and the signature of the request. A side acts on an answer only when it carries a good signature.
+7. **The org comes from the signed header and from a row.** The gateway takes a message only when the header names an org that the flag holds, that org has a device row, and the device JID in the body is the JID of that row. The body never names an org. The gateway never takes an org from the browser for a call to the service: it uses the bound org of the session (R5).
+8. **What the gateway answers.** A message of a group that no admin of that org linked gets a signed 2xx, and the gateway stores nothing (§7.10 item 11). A message of an org with the door closed gets a signed 404. The service then drops it and acknowledges it.
+9. **No secret on the wire twice.** The QR code goes only in a sealed answer of `/v2/status`. The gateway gives it only to the browser of the admin who started that pairing, and it never logs it, stores it or puts it in Redis. The service keeps it in memory only, and it forgets it when the pairing ends.
+
+#### 7.12.3 The slices
+
+| Id | What | Tier | Depends on | Fence |
+|---|---|---|---|---|
+| **TC-WA-0** | This section, D272, the vectors of the wire, and the spec changes of §11 | docs | none | `tests/unit/test_wa_contract_vectors.py` |
+| **TC-WA-1** | The door for many orgs (FO-71a, §7.10): the three tables, the two internal routes, the seal, the link of a group, the gaps, and the control client | HIGH, migration | TC-WA-0 | `tests/unit/test_wa_trial_ingest_r8.py` and `tests/unit/test_wa_connect_r8.py` |
+| **TC-WA-2** | The service holds many devices: one store for each org, the control address, the seal, the cap, the log lines, the move of the paired device, and the unit | HIGH | TC-WA-0 | `go test` of the service: `devices_test.go`, `control_test.go`, `seal_test.go` |
+| **TC-WA-3** | The page: Connect WhatsApp, the QR, the words of the risk, the pick of groups and readers, the status, Disconnect, and the browser routes | HIGH, UI | TC-WA-1 | `tests/unit/test_wa_connect_routes_r8.py` and the tests in `src/app/team-chats/lib/` |
+
+TC-WA-1 and TC-WA-2 build side by side, each against the vectors.
+
+#### 7.12.4 TC-WA-1, done when
+
+1. §7.10 items 1, 3, 5 and 8 to 13 hold, with the seal and the signature of §7.12.2.
+2. `WA_GROUP_TRIAL_ORG` is gone. The flag `TEAM_CHATS_CONNECT_ORGS` and `TEAM_CHATS_ORGS` must both hold the org, or the door answers a signed 404.
+3. A message with the header of org A and the JID of the device of org B stores nothing in either org. A test of two orgs proves it (R8).
+4. A message of a group that org A linked, sent with the header of org B, stores nothing in org B and nothing in org A.
+5. A `wa-event` of `connected` sets the state, the name and the JID of the device row of its org. `logged_out` and `banned` set that state at once. An event of an org that the flag does not hold changes nothing.
+6. An offline gap with no group writes one row for each linked channel of that org, and none of another org.
+7. A body that does not open (a wrong key, a changed byte) gets a 401. No log line holds a body, a QR, a name, a phone or a group id.
+8. The control client seals and signs each call, and it acts on an answer only with a good `X-Metorite-Answer`.
+
+#### 7.12.5 TC-WA-2, done when
+
+1. The service starts idle with no device, and it does not exit. It loads each device folder at the start.
+2. `/v2/pair` for org A makes a new device for org A only. A second `/v2/pair` while one runs gives the same pairing. The QR lives in memory only. It dies with a success, a cancel or a time-out.
+3. A message of the device of org A goes to the gateway with the org A header only. A test with two fake devices proves it.
+4. A logout, a ban or a panic in the handler of the device of org A stops that device only. The device of org B keeps its connection. The process exits on none of them.
+5. Each store opens only with the key. A store of org A in the folder of org B does not open as org B: the store names its org, and the service checks it.
+6. The cap holds. The README gives the measured memory of one idle device and of 20.
+7. The log lines of the library show their values, such as a count or an error kind, and no text, name, phone, JID or QR.
+8. `wa_group_trial.sh adopt <org id>` moves the paired device of the old layout into `devices/<org id>/`, and keeps it paired. A test runs it on a copy of a state folder.
+9. The unit starts at boot and stays up with no device. The release builds the binary and restarts the unit only when the unit is enabled. The README says exactly what each release does.
+
+#### 7.12.6 TC-WA-3, done when
+
+1. An admin (`admin:access:manage`) of an org on both flags sees **Connect WhatsApp** in Team chats. A member who is not an admin sees no button and gets a 403 from each route. An org off the flag sees nothing and gets a 404.
+2. The page shows the words of the risk first. The admin ticks that they read them, then the QR shows. A new QR replaces the old one when it ends. On success the page shows "Connected" and the name of the number.
+3. A second admin of the same org sees "A connection is in progress", and no QR.
+4. After the connection the page lists the groups of the number. The admin picks a group, names its readers (D271), picks the keep period (D-TCH-6) and confirms the notice (TR7). With no reader, or no confirmed notice, there is no link.
+5. A group whose title matches a group from a file offers "Join the history from the file". Then the two sources fill one record, and the read shows one row for a message of both (§5, the read rule of `chat_messages._first`).
+6. An admin unlinks a group. The history stays until the group is removed.
+7. The status shows Connected, Not connected, "WhatsApp logged this device out" and "WhatsApp blocked or banned this number", with the time of the last message and each open hole. A logged-out device says what to do: connect again.
+8. **Disconnect** logs the device out and keeps the history.
+9. A member who is not named on a group's list reads no message of it, also an admin. The pick lists the group titles to an admin only (§4).
+10. The owner approves the captures on task 6218 before the merge.
 
 ## 8. The page and the Shell manifest (R9)
 
@@ -628,6 +707,7 @@ The runbook for support is `docs/team_chats_runbook.md`: remove a group, turn th
 - The flip of `TEAM_CHATS_ORGS` on production, with the box named.
 - One exported group for Demo 1.
 - The company SIM for rung 3 (task 5112).
+- The flip of `TEAM_CHATS_CONNECT_ORGS` to `*`, the first start of the service unit, and the move of the device that the owner paired on 2026-12-12 (§7.12, D272).
 - A lawyer reads the notice before a customer uses it.
 
 ## 11. What this changed in other specs
@@ -637,3 +717,8 @@ Done on 2026-12-10, after PR 4288 merged:
 - `whatsapp_bots.md` WB-46 decision 2: a group message is a `team_channel_messages` row.
 - `front_office_apps.md` §2.7: the store, TR1, TR5 to TR7, TR9, TR10, and the rows FO-70a, FO-70d, FO-71a and FO-71b.
 - `whatsapp_assistant_channel.md` §19: the people who read a group, and the store.
+
+Done on 2026-12-12, for D272 (task 6218):
+
+- `front_office_apps.md` §2.7: TR1, TR5 and TR10 now name every org, the flag `TEAM_CHATS_CONNECT_ORGS` and the pairing in the app. TR2 asks for a company number in the words of the page. The rows FO-70a and FO-71a point to §7.12.
+- `whatsapp_assistant_channel.md` §19: the listen-only link is for every org. The tag and the answer stay for Hathi Labs only.
