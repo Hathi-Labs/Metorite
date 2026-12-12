@@ -1161,6 +1161,8 @@ export default function AgentChat({
   const [bannerDismissed, setBannerDismissed] = useState(false);
   const [statuses, setStatuses] = useState<IntegrationStatus[]>(externalStatuses ?? []);
   const [viewerEntry, setViewerEntry] = useState<FileEntry | null>(null);
+  // The pictures of the message that opened the viewer: Back and Next move between them.
+  const [viewerPictures, setViewerPictures] = useState<readonly FileEntry[] | undefined>(undefined);
 
   // ── Context-window tracking + auto-compaction ─────────────────────────────
   // Recompute when the count changes (new message added), when the total settled
@@ -2693,7 +2695,11 @@ export default function AgentChat({
   // Stable callbacks for MessageBubble so React.memo can skip re-rendering
   // unchanged messages (per-message closures used to defeat the memoization —
   // every message re-ran ReactMarkdown on every streamed token).
-  const handleFileOpen = useCallback((entry: FileEntry) => setViewerEntry(entry), []);
+  const handleFileOpen = useCallback((entry: FileEntry, pictures?: readonly FileEntry[]) => {
+    setViewerEntry(entry);
+    // A tap on Back or Next calls this with no list, so the list stays.
+    if (pictures) setViewerPictures(pictures);
+  }, []);
   // An edit REPLACES the last user message (owner, 2026-10-09). It stops a
   // run in flight and waits for the stop, then starts one new run that takes
   // the old message's place. It never appends and never steers, so the thread
@@ -4264,7 +4270,8 @@ export default function AgentChat({
       {/* Artifact viewer modal */}
       {viewerEntry && (
         <ArtifactViewerModal origin="workspace" sessionId={sessionId} entry={viewerEntry}
-          onClose={() => setViewerEntry(null)} onDelete={() => setViewerEntry(null)} />
+          pictures={viewerPictures} onNavigate={(e) => setViewerEntry(e)}
+          onClose={() => { setViewerEntry(null); setViewerPictures(undefined); }} onDelete={() => setViewerEntry(null)} />
       )}
 
       {/* CF-8: the Share sheet, raised from the phone's "…" control. The

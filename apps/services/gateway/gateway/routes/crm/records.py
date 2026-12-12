@@ -103,6 +103,7 @@ from gateway.routes.crm.pipeline import (
     ORIGIN_LIVE,
     _require_entry_fields,
     apply_status_transition,
+    entry_rules,
     record_entry,
 )
 from gateway.routes.crm.record_events import Staged
@@ -458,6 +459,7 @@ async def _check_stage_in_pipeline(
 
 async def _resolve_status(
     db: Any, entity: Entity, values: dict[str, Any],
+    *, custom: dict[str, Any] | None = None,
 ) -> Any | None:
     """The status a new record starts in, plus the rules that ride on it.
 
@@ -480,6 +482,10 @@ async def _resolve_status(
 
     The permissive direction is deliberate and cheaply reversible: deleting the
     ``if chosen`` condition yields the strict rule. The reverse is not.
+
+    CRX 9d: *custom* is the ``custom`` object of the body. The rules of the
+    stage (``pipeline.entry_rules``) read it, so a field that the company made
+    can satisfy its rule on the create too.
     """
     if not entity.status_table:
         return None
@@ -506,7 +512,10 @@ async def _resolve_status(
         # `owner_email` default `create_record` has already applied — so the
         # requirement is judged on the state this write will LEAVE, and there
         # is no stored row to fall back to.
-        _require_entry_fields(status, NO_EXISTING_RECORD, values)
+        _require_entry_fields(
+            status, NO_EXISTING_RECORD, values,
+            rules=await entry_rules(db, entity, status), custom=custom or {},
+        )
     values["status_id"] = str(status.id)
     if has_column(entity, "probability") and values.get("probability") is None:
         # §3.4 — a deal with no stated probability inherits its stage's default.
@@ -586,7 +595,7 @@ async def create_record(
         if entity is LEADS and chosen_stage:
             await _check_stage_in_pipeline(
                 db, values.get("pipeline_id"), chosen_stage, lead=True)
-        await _resolve_status(db, entity, values)
+        await _resolve_status(db, entity, values, custom=given_custom)
         # CRM-C4a (§20.7 item 5): each value checked against its field, the
         # defaults filled, and each required field present, or 422.
         custom = await custom_for_create(db, entity.slug, given_custom, system=system)
@@ -680,7 +689,7 @@ async def patch_record(
             values.update(await apply_status_transition(
                 db, entity, record,
                 new_status_id=str(wanted), patch=values, actor_email=actor(user),
-                moved=moved,
+                moved=moved, custom=merge,
             ))
             await staged.moves(db, record_id, moved)  # CRX 4b: sent after the commit
         if entity is LEADS:

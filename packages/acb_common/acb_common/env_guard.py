@@ -282,6 +282,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # credits, so only the operator writes it. The `CRM_` prefix covers it
     # too, and the exact name keeps the fence if that prefix ever narrows.
     "CRM_MODULE_REREAD_ORGS",
+    # proactive_agent.md §13.10, MAP-2 and MAP-3 (tasks 5811 and 5812): the orgs
+    # that get the sales stretch of the Company map. It changes what members of
+    # the org read, so only the operator writes it (gate enforcement-flip).
+    "COMPANY_MAP_ORGS",
     # api_connections.md API-1 (D-API-8): the orgs whose chat may call an
     # outside API through a connection. It opens an egress path for the org,
     # so only the operator writes it.
@@ -394,6 +398,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # the org's own OAuth client for an MCP server. It opens a path for a
     # client secret, so only the owner writes it.
     "MCP_OAUTH_OWN_CLIENT_ORGS",
+    # CSY-12: the orgs whose chat keeps the health of each MCP server, skips
+    # a server that stopped answering, and rings the bell of its admin. It
+    # changes the reach of each turn, so only the operator writes it.
+    "MCP_SERVER_HEALTH_ORGS",
     # INT-WALK-2 (integrations_console.md §3.5): the orgs whose console shows
     # the last Test of an MCP row. It changes what an admin reads about each
     # server, so only the operator writes it.
@@ -609,6 +617,14 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # agent on a machine. A tenant must not open it for another org, so only
     # the owner writes it.
     "FORGE_ORGS",
+    # FORGE-W8: AGENT_READY_ORGS shows Ready on the board cards of an org and
+    # opens the write of a seen mark. A tenant must not open it for another
+    # org, so only the owner writes it.
+    "AGENT_READY_ORGS",
+    # FORGE-W12a: FOREMAN_MAP_ORGS lets the token of a machine read the Agents
+    # map of its member. A tenant must not open it for another org, so only
+    # the owner writes it.
+    "FOREMAN_MAP_ORGS",
     # EOS-5: AGENT_BLOCKER_NUDGE_ORGS sends an early bell to the members of an
     # org and changes its Needs attention list, so only the owner writes it.
     "AGENT_BLOCKER_NUDGE_ORGS",

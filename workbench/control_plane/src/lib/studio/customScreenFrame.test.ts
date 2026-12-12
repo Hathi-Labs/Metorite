@@ -160,7 +160,9 @@ describe("CustomScreen brokers through the one seam, and fills a cell", () => {
   it("takes an optional ask handler, and only CodeScreenCell passes one (STU-L1c D6a)", () => {
     expect(SCREEN).toMatch(/const ask: ScreenAskHandler \| undefined = canAsk/);
     // STU-FILE Q6: the dispatcher also gets the picker of this block, over its own hidden input.
-    expect(SCREEN).toMatch(/screenDispatcher\(\{ door: bridgeDoor, navigate: \(href\) => navRef\.current\(href\), ask, picker, limits \}\)/);
+    // STU-L1e: the click writes of the org reach the dispatcher, never a test door.
+    expect(SCREEN).toMatch(/screenDispatcher\(\{ door: bridgeDoor, navigate: \(href\) => navRef\.current\(href\), ask, picker, limits, clickWrites \}\)/);
+    expect(SCREEN).toContain("const clickWrites = useStudioScreenClickWritesOn() && !isTestDoor(door);");
     expect(SCREEN).toMatch(/createFramePicker\(\{\s*input: \(\) => pickInput\.current,\s*open: openPicker,/);
     // Dark: the picker, its input and the file methods of the SDK are only for an org on both flags.
     // Mutation (2026-12-10): drop `codeFirst &&` or the `uploads ?` of the picker -> red.

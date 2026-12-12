@@ -115,6 +115,8 @@ onClear(() => {
   setStudioLogo(false);
   // A new member: the file upload of a Studio screen is off until their own read says so (STU-FILE).
   setStudioFileUpload(false);
+  // A new member: the click write of a Studio screen is off until their own read says so (STU-L1e).
+  setStudioScreenClickWrites(false);
 });
 
 /** Tests only: start a new page. */
@@ -775,6 +777,53 @@ export function __setStudioFileUploadForTests(on: boolean): void {
   setStudioFileUpload(on);
 }
 
+// ── The click write of a Studio screen (STU-L1e, task 6191, `ai_studio_rows/L1.md`) ──
+//
+// `studio_screen_click_writes` is a fact of the server, as `studio_file_upload` is:
+// `STUDIO_SCREEN_CLICK_WRITES_ORGS` and `STUDIO_ORGS` on the gateway hold the
+// member's org. On, a real click on Save in a custom screen stores a create or
+// an update at once. Off, each screen write draws the card of L1c. Before the
+// read answers, after a member change and after a FAILED read, it reads as off.
+
+let studioScreenClickWritesHere = false;
+const studioScreenClickWritesListeners = new Set<() => void>();
+
+function setStudioScreenClickWrites(on: boolean): void {
+  if (studioScreenClickWritesHere === on) return;
+  studioScreenClickWritesHere = on;
+  studioScreenClickWritesListeners.forEach((l) => l());
+}
+
+/** True only when the gateway says `studio_screen_click_writes: true`. A missing field is off. */
+export function studioScreenClickWritesOn(body: unknown): boolean {
+  return !!body && typeof body === "object"
+    && (body as { studio_screen_click_writes?: unknown }).studio_screen_click_writes === true;
+}
+
+/** What the last shell read of this page said about the click write of a screen. */
+export function studioScreenClickWritesAllowed(): boolean {
+  return studioScreenClickWritesHere;
+}
+
+/** Live: whether a real click on Save in a Studio screen stores at once (STU-L1e). */
+export function useStudioScreenClickWritesOn(): boolean {
+  return useSyncExternalStore(
+    (l) => {
+      studioScreenClickWritesListeners.add(l);
+      return () => {
+        studioScreenClickWritesListeners.delete(l);
+      };
+    },
+    studioScreenClickWritesAllowed,
+    () => false,
+  );
+}
+
+/** Tests only: set what the shell read said about the click write of a screen. */
+export function __setStudioScreenClickWritesForTests(on: boolean): void {
+  setStudioScreenClickWrites(on);
+}
+
 /**
  * "Open on" of one app in a layout (§4.6.5). Home is the default, so a
  * missing layout, a missing map and a missing app all read as Home.
@@ -823,6 +872,7 @@ export async function readShellPrefs(): Promise<StoredShell> {
     setStudioCodeFirst(false);
     setStudioLogo(false);
     setStudioFileUpload(false);
+    setStudioScreenClickWrites(false);
     throw new Error(`shell layout ${res.status}`);
   }
   const body: unknown = await res.json();
@@ -832,6 +882,7 @@ export async function readShellPrefs(): Promise<StoredShell> {
     setStudioCodeFirst(false);
     setStudioLogo(false);
     setStudioFileUpload(false);
+    setStudioScreenClickWrites(false);
     throw new Error("shell layout: not a layout");
   }
   confirmed = layout;
@@ -866,6 +917,8 @@ export async function readShellPrefs(): Promise<StoredShell> {
   setStudioLogo(studioLogoOn(body));
   // And it tells the frame of a Studio screen whether it may take a file (STU-FILE).
   setStudioFileUpload(studioFileUploadOn(body));
+  // And it tells a Studio screen whether a real click on Save stores at once (STU-L1e).
+  setStudioScreenClickWrites(studioScreenClickWritesOn(body));
   return layout;
 }
 

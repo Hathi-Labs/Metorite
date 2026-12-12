@@ -118,6 +118,8 @@ export function pickedIndex(spec: Spec, e: PickEvent): number | null {
   const kind = typeof spec.type === "string" ? spec.type.trim().toLowerCase() : "";
   // A sankey picks a band. A node is not one mark of the main list.
   if (kind === "sankey" && e.dataType !== "edge") return null;
+  // A valueflow (MAP-2) has one mark for each item of `[...stages, ...leaks]`,
+  // so its index is the `dataIndex` of the custom series, as below.
   const first = Array.isArray(e.value) ? e.value[0] : undefined;
   if (kind === "calendar") {
     const days = Array.isArray(spec.days) ? spec.days : [];

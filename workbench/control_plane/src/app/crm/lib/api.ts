@@ -951,6 +951,11 @@ export type CrmModeBody = {
   /** CRX 6b (task 6131): true when `CRM_MERGE_ORGS` lets an admin merge two records. */
   merge?: boolean;
   /**
+   * CRX 9c (task 6151): true when `CRM_TARGETS_ORGS` gives this Native CRM the
+   * targets. Each other CRM leaves it out.
+   */
+  targets?: boolean;
+  /**
    * CRX 10b (task 6195): true when `CRM_LEAD_ASSIGN_ORGS` lets an admin of this Native
    * CRM set the rules that give a new lead its owner. Each other CRM leaves it out.
    */
@@ -980,6 +985,13 @@ export type CrmModeBody = {
    * time-in-stage card. Each other CRM leaves it out.
    */
   stage_time?: boolean;
+  /**
+   * CRX 9d (task 6150): true when `CRM_STAGE_RULES_ORGS` gives this Native org the
+   * rules of a stage on the screen: the Needs picker of a deal stage and a lead
+   * status, and the move dialog that asks for each missing value. Each other CRM
+   * leaves it out.
+   */
+  stage_rules?: boolean;
 };
 
 /**

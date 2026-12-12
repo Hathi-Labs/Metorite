@@ -178,6 +178,8 @@ const PURGE_LABELS: Record<string, string> = {
   agent_run_strands: "stranded agent run record",
   // FORGE-3: a start order of an agent that the member gave, kept.
   agent_run_starts: "agent start order",
+  // FORGE-W8: a mark that the member saw an ended agent run, kept.
+  agent_run_seen: "seen agent run mark",
   // WS-39 SP-1: the member's review minutes in a started cycle's capacity snapshot, kept.
   cycle_capacity: "cycle capacity record",
   // The keys that came to the purge before its fence held them to this map.
@@ -193,6 +195,7 @@ const PURGE_LABELS: Record<string, string> = {
   chat_pending_asks: "chat card question",
   studio_shared_views: "shared AI Studio saved view",
   studio_shared_skills: "shared AI Studio skill",
+  crm_member_targets: "CRM target",
   // SBX-1a, SBX-4b1 and SBX-2: the member's tool gaps, tool runs and sandbox tokens.
   tool_gaps: "tool gap",
   user_tool_runs: "tool run",

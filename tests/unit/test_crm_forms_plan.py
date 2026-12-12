@@ -73,6 +73,8 @@ FORM_PATH: tuple[str, ...] = (
     "routes/crm/form_test.py",
     # CRM-M10-UX-1b2 (task 5568): the try of a CRM admin on a failed answer.
     "routes/crm/form_again.py",
+    # CRM-M10-UX-7b (task 5017): the delete of one submission by a CRM admin.
+    "routes/crm/form_erase.py",
     "public_door.py",
     "routes/public_door.py",
 )

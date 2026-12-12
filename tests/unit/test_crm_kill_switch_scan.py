@@ -34,6 +34,8 @@ _SWITCHES = frozenset({
     "crm_import_orgs",
     # CRX rung 6d: the list of the Recycle bin.
     "crm_recycle_bin_orgs",
+    # CRX rung 9c: the list of the targets.
+    "crm_targets_orgs",
     # CRX rung 6b: the list of the merge of two records.
     "crm_merge_orgs",
     # CRX rung 10c: the list of the points of a lead.
@@ -58,6 +60,8 @@ _SWITCHES = frozenset({
     "crm_flow_orgs",
     # CRX rung 5d: the list of the leads by month and of the sources.
     "crm_cohorts_orgs",
+    # MAP-3: the list of the Company map.
+    "company_map_orgs",
     # CRX rung 9a: the list of the Explore screen.
     "crm_explore_orgs",
     # CRX rung 5a: the list of the journey strip.
@@ -66,6 +70,8 @@ _SWITCHES = frozenset({
     "crm_meetings_orgs",
     # CRX rung 5b: the list of the time in a stage.
     "crm_stage_time_orgs",
+    # CRX rung 9d: the list of the rules of a stage on the screen.
+    "crm_stage_rules_orgs",
     # CRX rung 2b: the list of the value groups.
     "crm_value_groups_orgs",
     "crm_tags_orgs",

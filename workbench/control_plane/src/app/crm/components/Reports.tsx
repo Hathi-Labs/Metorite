@@ -33,8 +33,10 @@
 import { useEffect, useState } from "react";
 
 import Icon from "@/components/Icon";
+import Button from "@/components/ui/Button";
 import InfoTip from "@/components/ui/InfoTip";
 import SelectButton from "@/components/ui/SelectButton";
+import { Skeleton } from "@/components/ui/Skeleton";
 import { listDigests } from "../lib/api";
 import { stageAccent } from "../lib/board";
 import { useCrmModeValue } from "../lib/modeContext";
@@ -71,6 +73,7 @@ import {
   WEIGHTED_NOTE,
 } from "../lib/reportPipeline";
 import { showPicker } from "../lib/pipelines";
+import { TARGETS_FAILED, ownerTargetCell, type MonthTargets } from "../lib/targets";
 import type { CrmDigest, CrmReports, DealPipeline } from "../lib/types";
 
 export default function Reports({
@@ -83,6 +86,8 @@ export default function Reports({
   funnelScreen = null,
   stageTime = null,
   leadReports = null,
+  targets = null,
+  me = null,
   exploreEntry = null,
 }: {
   reports: CrmReports | null;
@@ -100,6 +105,10 @@ export default function Reports({
   stageTime?: React.ReactNode;
   /** CRX 5d: "Leads by month" and "Which source pays", under the new Funnel. */
   leadReports?: React.ReactNode;
+  /** CRX 9c: the read of the targets of this month, for a column of "By owner". Null: no column. */
+  targets?: MonthTargets | null;
+  /** The address of the caller, for the target of their own row. */
+  me?: string | null;
   /** CRX 9a: the way into Explore, for an org on `CRM_EXPLORE_ORGS`. It sits in the head row, so every branch draws it. */
   exploreEntry?: React.ReactNode;
 }) {
@@ -147,7 +156,7 @@ export default function Reports({
         {leadReports}
         {reports && (
           <div {...fade}>
-            <ReportsTail reports={reports} pipelineChosen={Boolean(pipelineId)} />
+            <ReportsTail reports={reports} pipelineChosen={Boolean(pipelineId)} targets={targets} me={me} />
           </div>
         )}
       </div>
@@ -176,19 +185,29 @@ export default function Reports({
         <Forecast reports={reports} />
         <Funnel reports={reports} />
         {stageTime}
-        <ReportsTail reports={reports} pipelineChosen={Boolean(pipelineId)} />
+        <ReportsTail reports={reports} pipelineChosen={Boolean(pipelineId)} targets={targets} me={me} />
       </div>
     </div>
   );
 }
 
 /** The blocks under the funnel, for both funnels. */
-function ReportsTail({ reports, pipelineChosen }: { reports: CrmReports; pipelineChosen: boolean }) {
+function ReportsTail({
+  reports,
+  pipelineChosen,
+  targets,
+  me,
+}: {
+  reports: CrmReports;
+  pipelineChosen: boolean;
+  targets: MonthTargets | null;
+  me: string | null;
+}) {
   return (
     <>
       <div className="grid gap-6 lg:grid-cols-2">
         <WinLoss reports={reports} />
-        <Leaderboard reports={reports} pipelineChosen={pipelineChosen} />
+        <Leaderboard reports={reports} pipelineChosen={pipelineChosen} targets={targets} me={me} />
       </div>
       <LeadPipelines reports={reports} />
     </>
@@ -526,17 +545,27 @@ function WinLoss({ reports }: { reports: CrmReports }) {
 function Leaderboard({
   reports,
   pipelineChosen = false,
+  targets = null,
+  me = null,
 }: {
   reports: CrmReports;
   pipelineChosen?: boolean;
+  /** CRX 9c: the read of this month. Null: no Target column, as before. */
+  targets?: MonthTargets | null;
+  me?: string | null;
 }) {
   const { owners } = reports;
   const compact = useCompactMoney();
+  // CRX 9c: with the Target column, the number columns keep a gap at 390 px.
+  // Off the flag, the table is the one of before.
+  const gap = targets ? " pl-2" : "";
   return (
     <Block
       title="By owner"
       note={pipelineChosen ? OWNERS_NOTE : undefined}
-      blurb={`Open and won deals for each owner. Won is ${windowLabel(owners.window_days)}.`}
+      blurb={`Open and won deals for each owner. Won is ${windowLabel(owners.window_days)}.${
+        targets ? " Target is this month: the share of it won this month, for all pipelines." : ""
+      }`}
     >
       {!hasOwners(owners) ? (
         <Empty>No deals are assigned yet.</Empty>
@@ -545,9 +574,10 @@ function Leaderboard({
           <thead>
             <tr className="text-muted-foreground">
               <th className="pb-2 text-left font-normal">Owner</th>
-              <th className="pb-2 text-right font-normal">Open</th>
-              <th className="pb-2 text-right font-normal">Weighted</th>
-              <th className="pb-2 text-right font-normal">Won</th>
+              <th className={`pb-2${gap} text-right font-normal`}>Open</th>
+              <th className={`pb-2${gap} text-right font-normal`}>Weighted</th>
+              <th className={`pb-2${gap} text-right font-normal`}>Won</th>
+              {targets && <th className={`${TARGET_WIDTH} pb-2 pl-3 text-right font-normal`}>Target</th>}
             </tr>
           </thead>
           <tbody>
@@ -556,10 +586,10 @@ function Leaderboard({
                 <td className="max-w-[10rem] truncate py-1.5 text-foreground" title={row.owner_email ?? undefined}>
                   {ownerLabel(row.owner_email)}
                 </td>
-                <td className="py-1.5 text-right tabular-nums text-muted-foreground">
+                <td className={`py-1.5${gap} text-right tabular-nums text-muted-foreground`}>
                   {row.open_deals}
                 </td>
-                <td className="py-1.5 text-right tabular-nums text-foreground">
+                <td className={`py-1.5${gap} text-right tabular-nums text-foreground`}>
                   {compact(row.weighted, row.currency)}
                   {(row.others?.length ?? 0) > 0 && (
                     <span className="block text-[11px] text-muted-foreground">
@@ -567,7 +597,7 @@ function Leaderboard({
                     </span>
                   )}
                 </td>
-                <td className="py-1.5 text-right tabular-nums text-muted-foreground">
+                <td className={`py-1.5${gap} text-right tabular-nums text-muted-foreground`}>
                   {compact(row.won_amount, row.currency)}
                   {(row.others?.length ?? 0) > 0 && (
                     <span className="block text-[11px]">
@@ -575,10 +605,19 @@ function Leaderboard({
                     </span>
                   )}
                 </td>
+                {targets && <TargetCell targets={targets} row={row} me={me} money={compact} />}
               </tr>
             ))}
           </tbody>
         </table>
+      )}
+      {targets?.error && !targets.body && (
+        <p role="alert" className="mt-3 flex flex-wrap items-center gap-2 text-xs text-destructive">
+          {TARGETS_FAILED} {targets.error}
+          <Button size="sm" variant="secondary" onClick={targets.retry}>
+            Try again
+          </Button>
+        </p>
       )}
       {owners.omitted > 0 && (
         <p className="mt-3 text-[11px] text-muted-foreground">
@@ -587,6 +626,51 @@ function Leaderboard({
         </p>
       )}
     </Block>
+  );
+}
+
+/**
+ * The width of the Target column (CRX 9c). It is fixed, so the placeholder, a
+ * loaded cell and a failed read take the same room, and the columns of before
+ * never move when the read lands. The text inside wraps at the width less the
+ * padding of the cell (`pl-3`, 0.75rem).
+ */
+const TARGET_WIDTH = "w-28 sm:w-36";
+const TARGET_TEXT_WIDTH = "max-w-[6.25rem] sm:max-w-[8.25rem]";
+
+/**
+ * One cell of the Target column (CRX 9c). The words come from `lib/targets.ts`.
+ * While the read runs, the cell of an owner holds a placeholder, so the column
+ * never jumps in. A failed read leaves the cell empty, and the words under the
+ * table say why. The unassigned row has no target, so it holds none.
+ */
+function TargetCell({
+  targets,
+  row,
+  me,
+  money,
+}: {
+  targets: MonthTargets;
+  row: CrmReports["owners"]["owners"][number];
+  me: string | null;
+  money: ReturnType<typeof useCompactMoney>;
+}) {
+  if (!targets.body && targets.loading && row.owner_email) {
+    return (
+      <td className="py-1.5 pl-3 text-right">
+        <Skeleton className="ml-auto h-3 w-12" />
+      </td>
+    );
+  }
+  const cell = ownerTargetCell(targets.body, row.owner_email, row.currency, me, money);
+  return (
+    <td className="py-1.5 pl-3 text-right tabular-nums text-muted-foreground" title={cell?.title}>
+      {/* A long cell wraps, so the four columns of before keep their room. */}
+      <span className={`inline-block ${TARGET_TEXT_WIDTH}`}>
+        {cell?.text ?? ""}
+        {cell?.note && <span className="block">{cell.note}</span>}
+      </span>
+    </td>
   );
 }
 
