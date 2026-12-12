@@ -1264,6 +1264,7 @@ class TestTheWrite:
                               "integrations_catalog": False,
                               "app_home": False, "studio_code_first": False,
                               "studio_logo": False, "studio_file_upload": False,
+                              "studio_screen_click_writes": False,
                               "chat_files_stay": False}
         [(sql, params)] = _writes(fake)
         assert sql.startswith("UPDATE user_settings SET shell_prefs = NULL")
@@ -1333,6 +1334,7 @@ class TestTheRead:
                               "integrations_catalog": False,
                               "app_home": False, "studio_code_first": False,
                               "studio_logo": False, "studio_file_upload": False,
+                              "studio_screen_click_writes": False,
                               "chat_files_stay": False}
 
     def test_a_failed_read_is_503_never_the_empty_layout(self, fake: _FakeDB) -> None:
@@ -1356,6 +1358,7 @@ class TestTheRead:
                               "integrations_catalog": False,
                               "app_home": False, "studio_code_first": False,
                               "studio_logo": False, "studio_file_upload": False,
+                              "studio_screen_click_writes": False,
                               "chat_files_stay": False}
 
     def test_a_stale_known_entry_is_dropped_not_refused(self, fake: _FakeDB) -> None:
@@ -1566,3 +1569,50 @@ class TestTheStudioFileUploadFact:
         assert "studio_file_upload" in me.READ_ONLY_ANSWER_KEYS
         with pytest.raises(ValidationError, match="studio_file_upload"):
             me.ShellPrefs.model_validate({"studio_file_upload": True})
+
+
+def _click_orgs(monkeypatch: pytest.MonkeyPatch, studio: str, click: str) -> None:
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "studio_orgs", studio, raising=False)
+    monkeypatch.setattr(get_settings(), "studio_screen_click_writes_orgs", click, raising=False)
+
+
+class TestTheScreenClickWritesFact:
+    """STU-L1e (task 6191): the shell read says `studio_screen_click_writes: true` only for an
+    org on STUDIO_SCREEN_CLICK_WRITES_ORGS and STUDIO_ORGS. The parent sends a click write of a
+    custom screen only then. `gateway.routes.studio.flags.screen_click_writes_allowed` is the one
+    reader, and the org is the session's. Mutation: answer True always, or drop the STUDIO_ORGS
+    check -> red."""
+
+    @pytest.mark.parametrize(("studio", "click", "org", "on"), [
+        ("*", "*", "org-a", True),
+        ("org-a", "org-b, ORG-A", "org-a", True),
+        ("*", "org-b", "org-a", False),
+        ("*", "", "org-a", False),
+        ("", "*", "org-a", False),
+        ("*", "*", None, False),
+    ])
+    def test_the_read_says_click_writes_for_the_session_s_org(
+        self, fake: _FakeDB, monkeypatch: pytest.MonkeyPatch, studio: str, click: str,
+        org: str | None, on: bool,
+    ) -> None:
+        _click_orgs(monkeypatch, studio, click)
+        body = _client(_in_org(org)).get("/auth/me/shell").json()
+        assert body["studio_screen_click_writes"] is on
+
+    def test_the_org_comes_from_the_session_never_the_request(
+        self, fake: _FakeDB, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        _click_orgs(monkeypatch, "*", "org-b")
+        res = _client(_in_org("org-a")).get(
+            "/auth/me/shell?organization_id=org-b", headers={"X-Organization-Id": "org-b"},
+        )
+        assert res.json()["studio_screen_click_writes"] is False
+
+    def test_the_layout_model_refuses_the_key(self) -> None:
+        from pydantic import ValidationError
+
+        assert "studio_screen_click_writes" in me.READ_ONLY_ANSWER_KEYS
+        with pytest.raises(ValidationError, match="studio_screen_click_writes"):
+            me.ShellPrefs.model_validate({"studio_screen_click_writes": True})

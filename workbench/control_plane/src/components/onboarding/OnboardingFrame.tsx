@@ -23,23 +23,62 @@
  * The frame is light (`useForceLight`), and the member's own mode is kept for
  * every other screen.
  *
- * ⚠️ An Aroh build draws `ArohOnboardingFrame` in its place (AROH-10f, task
- * 6050, `aroh_look.md` §8.3): the photographs, the glass card and the pill
- * buttons of aroh.si. This file stays the one frame that a page imports.
- * `scene` picks the photograph there. The layout below does not read it.
+ * One frame for both brands (AROH-11d, task 6222). An Aroh build draws this
+ * same layout. Only the skin differs: the Aroh lockup in place of the tile and
+ * the name, the Aroh photographs of the scene (the sky, the meadow or the
+ * aura, and the night field in dark mode), the colour tokens, and the pill
+ * acts of `OnboardingAct`. An Aroh build keeps the member's colour mode
+ * (`useForceLight` is a no-op there).
  */
 import Image from "next/image";
 import type { ReactNode } from "react";
 
-import Icon from "@/components/Icon";
 import { ProductMark } from "@/components/ProductMark";
-import { ArohOnboardingFrame, type OnboardingScene } from "@/components/onboarding/ArohOnboardingFrame";
+import { ArohLockup } from "@/components/ArohLockup";
 import { useForceLight } from "@/components/onboarding/ForcedLight";
-import { arohLook, brand, productName } from "@/lib/brand";
+import { brand, productName } from "@/lib/brand";
+
+/** The three moments of onboarding. In an Aroh build each has its own photograph. */
+export type OnboardingScene = "signin" | "welcome" | "setup";
 
 /** The picture of each brand, under `public/onboarding/`. */
 export function onboardingPicture(key: string): string {
   return key === "aroh" ? "/onboarding/aroh.webp" : "/onboarding/metorite.webp";
+}
+
+/**
+ * The pictures of the onboarding frame, for the light and the dark mode.
+ * Aroh has a photograph for each scene (from aroh-web `brand/backgrounds/`):
+ * the sky for sign-in, the meadow for the welcome, the green aura for the
+ * set-up, and the night field for each scene in dark mode. Metorite has one
+ * picture for both modes and every scene, so the frame draws it once.
+ */
+export function onboardingPictures(key: string, scene: OnboardingScene): { light: string; dark: string } {
+  if (key !== "aroh") {
+    const one = onboardingPicture(key);
+    return { light: one, dark: one };
+  }
+  const light = scene === "signin" ? "sky" : scene === "welcome" ? "meadow" : "aura";
+  return { light: `/onboarding/aroh/${light}.webp`, dark: "/onboarding/aroh/night.webp" };
+}
+
+/**
+ * The picture of the frame. One picture is one image. A pair is two images,
+ * and the stylesheet shows the one of the colour mode (`rf-pic-light`,
+ * `rf-pic-dark`), so the server needs no mode. Light is the default mode of
+ * Aroh, so only its picture loads first. The dark picture loads lazily: a
+ * hidden lazy image does not load.
+ */
+function FramePicture({ pictures, sizes }: { pictures: { light: string; dark: string }; sizes: string }) {
+  if (pictures.light === pictures.dark) {
+    return <Image src={pictures.light} alt="" fill priority sizes={sizes} className="object-cover" />;
+  }
+  return (
+    <>
+      <Image src={pictures.light} alt="" fill priority sizes={sizes} className="rf-pic-light object-cover" />
+      <Image src={pictures.dark} alt="" fill sizes={sizes} className="rf-pic-dark object-cover" />
+    </>
+  );
 }
 
 /**
@@ -51,21 +90,6 @@ export function homePictures(key: string): { light: string; dark: string } {
   if (key === "aroh") return { light: "/onboarding/aroh-home.webp", dark: "/onboarding/aroh-home-dark.webp" };
   const one = onboardingPicture(key);
   return { light: one, dark: one };
-}
-
-/**
- * A fact that the person must read before the acts, such as "no company" or
- * "signup is off". It goes in the card, above the acts. The place of the
- * heading is for the title of the page, not for a message (owner, 2026-12-11,
- * task 6050).
- */
-export function OnboardingNotice({ children }: { children: ReactNode }) {
-  return (
-    <p data-onboarding-notice="" className="flex items-start gap-2 text-left text-sm font-medium text-foreground">
-      <Icon name="Info" size={16} className="mt-0.5 shrink-0" />
-      <span>{children}</span>
-    </p>
-  );
 }
 
 export function OnboardingFrame({
@@ -80,22 +104,14 @@ export function OnboardingFrame({
   children?: ReactNode;
   /** Fill the viewport. False inside the app shell, which sizes the page. */
   full?: boolean;
-  /** The moment of onboarding. Only the Aroh look reads it, for its photograph. */
+  /** The moment of onboarding. It picks the Aroh photograph. Metorite has one picture. */
   scene?: OnboardingScene;
 }) {
   // A no-op in an Aroh build, so the hook order is the same for both brands.
   useForceLight();
-  // The one heading element of onboarding. Each frame gives its own class.
-  const title = (className: string) => <h1 className={className}>{heading}</h1>;
-  if (arohLook()) {
-    return (
-      <ArohOnboardingFrame title={title} lead={lead} full={full} scene={scene}>
-        {children}
-      </ArohOnboardingFrame>
-    );
-  }
   const name = productName();
-  const picture = onboardingPicture(brand().key);
+  const key = brand().key;
+  const pictures = onboardingPictures(key, scene);
   return (
     <div
       data-design-refresh=""
@@ -103,25 +119,33 @@ export function OnboardingFrame({
     >
       <div className="flex w-full flex-col lg:w-1/2">
         <div className="relative h-36 overflow-hidden lg:hidden" aria-hidden="true">
-          <Image src={picture} alt="" fill priority sizes="100vw" className="object-cover" />
+          <FramePicture pictures={pictures} sizes="100vw" />
           <div className="rf-band-fade absolute inset-0" />
         </div>
         <div className="flex items-center gap-2.5 px-6 pt-6 sm:px-10">
-          <span className="rf-tile" aria-hidden="true">
-            <ProductMark size={18} mode="dark" />
-          </span>
-          <span className="rf-wordmark">{name}</span>
+          {key === "aroh" ? (
+            // The Aroh lockup of AROH-10c: the mark and the word, as the brand
+            // draws them (task 6142). It follows the colour mode.
+            <ArohLockup height={32} label={name} />
+          ) : (
+            <>
+              <span className="rf-tile" aria-hidden="true">
+                <ProductMark size={18} mode="dark" />
+              </span>
+              <span className="rf-wordmark">{name}</span>
+            </>
+          )}
         </div>
         <div className="flex flex-1 items-center px-6 pb-12 pt-10 sm:px-10">
           <div className="mx-auto w-full max-w-[380px]">
-            {title("rf-display")}
+            <h1 className="rf-display">{heading}</h1>
             {lead && <p className="rf-lead">{lead}</p>}
             {children && <div className="mt-8">{children}</div>}
           </div>
         </div>
       </div>
       <div className="rf-panel relative hidden overflow-hidden lg:block lg:w-1/2" aria-hidden="true">
-        <Image src={picture} alt="" fill priority sizes="50vw" className="object-cover" />
+        <FramePicture pictures={pictures} sizes="50vw" />
       </div>
     </div>
   );

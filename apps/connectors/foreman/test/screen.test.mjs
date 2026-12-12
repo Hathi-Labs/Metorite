@@ -58,7 +58,7 @@ test('the page and the state: account from the status command, a folder, no toke
   assert.match(page.headers['content-security-policy'], /frame-ancestors 'self'/);
   const st = JSON.parse((await call('/api/state')).text);
   assert.equal(st.account.signedIn, 'yes');
-  assert.equal(st.account.name, 'secret@example.invalid');
+  assert.equal(st.account.name, 's...@example.invalid', 'no full address on the screen');
   assert.equal(st.account.usage, undefined, 'the customer Foreman has no use in percent');
   assert.deepEqual(st.folders.map((f) => f.folder), [sb.work]);
   assert.equal(st.metorite.connected, false);
@@ -147,7 +147,7 @@ for (const platform of ['linux', 'darwin', 'win32']) {
       if (platform === 'win32') {
         assert.match(all, /sh\.Run .* 0, False/, 'window style 0 hides the console');
         assert.equal(calls.length, 3, 'start menu, desktop, startup');
-        assert.deepEqual(calls.map((c) => c.env.FM_ARG).sort(), ['open', 'open', 'screen']);
+        assert.deepEqual(calls.map((c) => c.env.FM_ARG).sort(), ['open --app', 'open --app', 'screen']);
         assert.match(calls[0].args.join(' '), /-WindowStyle Hidden/);
       } else if (platform === 'linux') {
         assert.match(all, /Terminal=false/); assert.match(all, /Exec="\/opt\/n ode\/node" "\/opt\/f \\"x\\"\/foreman\.mjs" screen/);

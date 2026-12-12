@@ -54,6 +54,7 @@
 import { WAITING_SENTENCE } from "./doorWords";
 import {
   type ActionResult, type AskAnswer, type DoorAnswer, type Row, type RunOptions, type StudioDataDoor, type StudioSource,
+  isClickAction,
   withMeta, withRecordMeta,
 } from "./dataDoor";
 import { capReport, MAX_REPORT_BODY_BYTES, type LayoutReport } from "./layoutReport";
@@ -483,6 +484,21 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor {
     return { status: res.status, body: parsed, wait: res.headers?.get?.("Retry-After") ?? null };
   }
 
+  // STU-L1e (task 6191). One click write: the query `click=<key>`, no `ask` and no `request_id`, so the BFF
+  // signs the direct proof (L1c D1). The gateway writes one row for a key (`click_write.py`).
+  async function clickRun(action: string, args: Record<string, unknown> | undefined, key: string): Promise<ActionResult> {
+    if (!isClickAction(action) || typeof key !== "string" || !REQUEST_ID.test(key)) return { ok: false, message: NOT_OPEN_SENTENCE };
+    const id = verbs[action];
+    if (!id) return { ok: false, message: NOT_DECLARED_SENTENCE };
+    try {
+      const out = await post(id, opts.codeFirst ? writeBody(action, args) : args ?? {}, undefined, `click=${key}`);
+      return mapAnswer(out.status, out.body, out.wait);
+    } catch (err) {
+      if (err instanceof BytesInWriteError) return { ok: false, message: err.message };
+      return { ok: false, message: ACTION_FAILED };
+    }
+  }
+
   return {
     scope: `${opts.packageId}:live`,
 
@@ -547,6 +563,9 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor {
     },
 
     async run(action: string, args?: Record<string, unknown>, runOpts?: RunOptions): Promise<ActionResult> {
+      // STU-L1e: a click write is a create or an update of an object, with one key and no view. Each
+      // other action with a key sends nothing, so a click never deletes, renders or runs a declared id.
+      if (runOpts?.click !== undefined) return clickRun(action, args, runOpts.click);
       // A write is a verb of an object, or an action that the package declares.
       let id: string | undefined;
       if (WRITE_ACTION.test(action)) id = verbs[action];

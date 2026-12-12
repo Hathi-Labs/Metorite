@@ -72,7 +72,7 @@ import {
 } from "@/app/build/apps/lib/ccBridge";
 import { useAccess } from "@/components/AccessProvider";
 import { ScreenFactContext } from "@/components/studio/screenFact";
-import { useStudioCodeFirstOn, useStudioFileUploadOn } from "@/lib/shell/shellPrefs";
+import { useStudioCodeFirstOn, useStudioFileUploadOn, useStudioScreenClickWritesOn } from "@/lib/shell/shellPrefs";
 import type { StudioDataDoor } from "@/lib/studio/dataDoor";
 import { type PickOffer, type PickWords, createFramePicker, openPicker } from "@/lib/studio/filePick";
 import { meOf, type ScreenMe } from "@/lib/studio/screenMe";
@@ -243,6 +243,9 @@ export default function CustomScreen({ screenId, files, entry = "index.tsx", doo
   const fileUpload = useStudioFileUploadOn();
   // Task 6001: a file upload reaches the outside, so the test view has no picker and no file method.
   const uploads = codeFirst && fileUpload && !isTestDoor(door);
+  // STU-L1e (task 6191): a real click on Save stores a create or an update at once, for an org on
+  // STUDIO_SCREEN_CLICK_WRITES_ORGS. A test door writes on memory anyway, so it takes no click path.
+  const clickWrites = useStudioScreenClickWritesOn() && !isTestDoor(door);
   const job = useMemo<ScreenJob>(() => ({ files, entry, screenId, nonce, me: frameMe, codeFirst, uploads, attempt, walk: walkViews }),
     [files, entry, screenId, nonce, frameMe, codeFirst, uploads, attempt, walkViews]);
   // STU-LAND (task 5554): off the code-first fact the bridge gets the door with no `vet`, so an unknown action takes
@@ -291,9 +294,9 @@ export default function CustomScreen({ screenId, files, entry = "index.tsx", doo
   useLayoutEffect(() => {
     if (!frameJob) return;
     const ask: ScreenAskHandler | undefined = canAsk
-      ? (action, args, gone) => {
+      ? (action, args, gone, clicked) => {
           const handler = askRef.current;
-          return handler ? handler(action, args, gone) : Promise.reject(new BridgeCallError("door_refused", NO_ASK_REASON));
+          return handler ? handler(action, args, gone, clicked) : Promise.reject(new BridgeCallError("door_refused", NO_ASK_REASON));
         }
       : undefined;
     // Task 6001: a write of a test door runs on memory at once, so the count of asks for each frame does not apply.
@@ -307,14 +310,14 @@ export default function CustomScreen({ screenId, files, entry = "index.tsx", doo
           words: () => wordsRef.current,
         })
       : undefined;
-    const d = screenDispatcher({ door: bridgeDoor, navigate: (href) => navRef.current(href), ask, picker, limits });
+    const d = screenDispatcher({ door: bridgeDoor, navigate: (href) => navRef.current(href), ask, picker, limits, clickWrites });
     slot.set(d);
     return () => {
       d.dispose();
       slot.clear(d);
       setOffer(null);
     };
-  }, [bridgeDoor, frameJob, slot, canAsk, uploads]);
+  }, [bridgeDoor, frameJob, slot, canAsk, uploads, clickWrites]);
   const die = () => {
     slot.dispose();
     setDeadJob(job);

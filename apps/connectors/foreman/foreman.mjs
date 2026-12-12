@@ -15,6 +15,7 @@ import { watchCommand } from './src/watch.mjs';
 import { addAddon, addonList, removeAddon } from './src/screen/addons.mjs';
 import { appStatus, hasScreen, installApp, openScreen, runScreen, stopScreen, uninstallApp } from './src/screen/desktop.mjs';
 import { updateCommand } from './src/screen/update.mjs';
+import { offerApp } from './src/screen/offer.mjs';
 
 const HELP = `foreman agents                          Show each known coding agent and what it can do.
 foreman allow <folder> [--commands] | --list
@@ -31,7 +32,8 @@ foreman connect | disconnect            Sign this machine in to Metorite at a hi
 foreman watch [--once] [--agent <id>] [--folder <path>]
                                         Start an agent here when you press "Ask an agent" in Metorite.
 foreman watch --status | --off | --on   Show the watcher, or stop or allow new agents here.
-foreman open                            Show the Foreman screen. On a PC with a screen, plain "foreman" does the same.
+foreman open                            Show the Foreman screen in your browser. On a PC with a screen, plain "foreman" does the same.
+foreman help | --help | -h              Show this help.
 foreman screen [--stop]                 Run the server of the screen with no window, or stop it.
 foreman app install | uninstall | status
                                         Set up (or remove) the Start menu or desktop entry and the start at sign-in.
@@ -55,17 +57,20 @@ export async function main(argv) {
     options: {
       json: { type: 'boolean' }, force: { type: 'boolean' }, all: { type: 'boolean' }, list: { type: 'boolean' }, agent: { type: 'string' }, folder: { type: 'string' },
       name: { type: 'string' }, model: { type: 'string' }, task: { type: 'string' }, job: { type: 'string' }, tail: { type: 'string' }, timeout: { type: 'string' },
-      once: { type: 'boolean' }, status: { type: 'boolean' }, off: { type: 'boolean' }, on: { type: 'boolean' }, commands: { type: 'boolean' }, from: { type: 'string' }, stop: { type: 'boolean' },
+      help: { type: 'boolean' }, h: { type: 'boolean', short: 'h' }, app: { type: 'boolean' }, once: { type: 'boolean' }, status: { type: 'boolean' }, off: { type: 'boolean' }, on: { type: 'boolean' }, commands: { type: 'boolean' }, from: { type: 'string' }, stop: { type: 'boolean' },
     },
   });
   const [cmd, ...rest] = positionals;
   const out = (data, text) => console.log(values.json ? JSON.stringify(data) : text);
   const line = (j) => `${j.id}  ${String(j.status).padEnd(8)} ${j.agent}${j.name ? ` "${j.name}"` : ''}${j.task ? ` task ${j.task}` : ''}  ${j.folder}`;
 
+  // `--help` and `-h` print the help, also on a PC with a screen (FORGE-W12). Nothing else runs.
+  if (values.help === true || values.h === true) { console.log(HELP); return 0; }
+
   switch (cmd) {
-    case undefined: if (hasScreen()) { const r = await openScreen(); out(r, `The screen is at ${r.url}`); return 0; } console.log(HELP); return 0;
+    case undefined: if (hasScreen()) { await offerApp({ json: values.json === true }); const r = await openScreen(); out(r, `The screen is at ${r.url}`); return 0; } console.log(HELP); return 0;
     case 'help': console.log(HELP); return 0;
-    case 'open': { const r = await openScreen(); out(r, `The screen is at ${r.url}`); return 0; }
+    case 'open': { await offerApp({ json: values.json === true }); const r = await openScreen({ app: values.app === true }); out(r, `The screen is at ${r.url}`); return 0; }
     case 'screen': {
       if (values.stop) { const s = await stopScreen(); out({ stopped: s }, s ? 'The screen is stopped.' : 'No screen runs.'); return 0; }
       return runScreen({ log: (t) => { if (!values.json) console.log(t); } });

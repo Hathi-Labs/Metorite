@@ -29,10 +29,10 @@ import { useState } from "react";
 import Icon from "@/components/Icon";
 import { OrglessAccounts } from "@/components/AccountSwitcher";
 import { OnboardingAct } from "@/components/onboarding/OnboardingAct";
-import { OnboardingFrame, OnboardingNotice } from "@/components/onboarding/OnboardingFrame";
+import { OnboardingFrame } from "@/components/onboarding/OnboardingFrame";
 import Button from "@/components/ui/Button";
 import { addAccount, fetchAccounts, readAccounts, signOutAll, signOutThis, type Accounts } from "@/lib/accountSwitch";
-import { arohLook, productName } from "@/lib/brand";
+import { productName } from "@/lib/brand";
 import { onboardingFrameOn } from "@/lib/designRefresh";
 
 export const NO_MEMBERSHIP_TITLE = "This address is not a member of any company here";
@@ -216,16 +216,6 @@ export function NoMembership({ email, onCheckAgain }: { email: string; onCheckAg
     </>
   );
   const acts = <NoMembershipActs email={email} onCheckAgain={onCheckAgain} />;
-  if (arohLook()) {
-    return (
-      <OnboardingFrame full scene="welcome" heading={`Welcome to ${productName()}`} lead={lead}>
-        <div className="mb-5">
-          <OnboardingNotice>{NO_MEMBERSHIP_TITLE}.</OnboardingNotice>
-        </div>
-        {acts}
-      </OnboardingFrame>
-    );
-  }
   if (onboardingFrameOn()) {
     return (
       <OnboardingFrame full scene="welcome" heading={NO_MEMBERSHIP_TITLE} lead={lead}>
