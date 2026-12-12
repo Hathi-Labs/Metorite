@@ -282,6 +282,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # credits, so only the operator writes it. The `CRM_` prefix covers it
     # too, and the exact name keeps the fence if that prefix ever narrows.
     "CRM_MODULE_REREAD_ORGS",
+    # proactive_agent.md §13.10, MAP-2 and MAP-3 (tasks 5811 and 5812): the orgs
+    # that get the sales stretch of the Company map. It changes what members of
+    # the org read, so only the operator writes it (gate enforcement-flip).
+    "COMPANY_MAP_ORGS",
     # api_connections.md API-1 (D-API-8): the orgs whose chat may call an
     # outside API through a connection. It opens an egress path for the org,
     # so only the operator writes it.

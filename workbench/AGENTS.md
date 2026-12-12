@@ -83,6 +83,13 @@ The native CRM (spec `crm_app.md` §5). Everything server-shaped is pure and liv
 - The value groups of the lead source (CRX 2b, `crm_complete.md` §5). `lib/valueGroups.ts` holds the calls, the words and the Undo of each write, and `components/ValueGroupsCard.tsx` draws them in CRM settings. `value_groups` of `GET /crm/mode` turns them on. ⚠️ `lead_source` is a fixed column, so `withLeadSource` adds it to the definitions that `pruneFilters` checks. ⚠️ The URL and a saved view hold a token (`groupToken`, `valueToken`) and never a name alone, because an admin can rename a group. `leadSourceDef` keeps each choice that the view holds, and it says when a group is gone. A token holds no comma, because the URL reads one as "or". A group keeps its id through a delete and its Undo (`restoreGroup`). Fence: `components/crmValueGroups.test.ts`.
 - Fences: the `components/crm*.test.ts` files. `components/crmX4.test.ts` fails a raw `<input>`, `<textarea>` or `<select>`.
 
+### Company map (`app/company-map/`)
+The sales stretch of the Company map (MAP-2, `proactive_agent.md` §13.10). The pane is `preview`, and the gateway gates it on `COMPANY_MAP_ORGS`.
+- `lib/companyMap.ts` holds the spec of the canvas, the order of "Where to look first" and each word. The page computes no figure. `lib/api.ts` is the one client, through `call`, the one seam of the CRM client.
+- The canvas draws through the app kind `valueflow` of `lib/charts/kinds.mjs`, and never through an SVG of its own. A part takes its colour from `hashSlot` of its key, never from its rank.
+- ⚠️ A leak of a count has no value field, and it draws no band (MAP-Q3). "Ask Mira about this" calls `openAssistant` with a `draft`, so nothing sends.
+- Fences: `lib/companyMap.test.ts`, `components/CompanyMap.test.tsx` and the `valueflow` cases of `lib/charts/charts.test.ts`.
+
 ### Knowledge (`app/knowledge/`)
 The Knowledge app (spec `knowledge_base.md` §11.1 and §21). Only the first `GET /knowledge/spaces` decides the phase.
 - `highlight` returns text parts and never HTML. Each write calls `invalidate("knowledge/")`.
