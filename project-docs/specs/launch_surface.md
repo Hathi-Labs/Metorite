@@ -627,8 +627,8 @@ The commands of the usage report are in §12.10.
 
 **Status: 📐 SPEC ONLY, nothing built. Written on 2026-12-12 and verified against
 code on 2026-12-12, at `origin/main` `b29e18ae20`.** Metorite task 6237. Owner
-decision **D273**. The four slices have no board task yet. Re-verify each anchor
-at dispatch.
+decision **D273**. The four slices are board tasks 6259 to 6262 (§12.8).
+Re-verify each anchor at dispatch.
 
 ### 12.1 The owner's words
 
@@ -759,14 +759,14 @@ The report is for admins only. The gate is the capability `admin:audit:read`,
 which exists today.
 
 - **It exists.** It is in the closed list `CAPABILITIES`
-  (`acb_auth/permissions.py:167`). So the report mints no grant word
+  (`packages/acb_auth/acb_auth/permissions.py:167`). So the report mints no grant word
   (`user_management_contract.md` §3).
 - **Admins hold it, and managers do not.** Migration 130 gives it to `admin`
   (`130_org_access_control.sql:202`). So does `provision_org_roles`
   (`200_provision_org_roles_tenancy.sql:101`), and each later rewrite keeps it
   (413 anchors on it). `owner` holds `*`. The `manager` role lists
-  `admin:members:read` and not this one (130 lines 216 to 222, 200 lines 116 to
-  122).
+  `admin:members:read` and not this one (`130_org_access_control.sql:221`,
+  `200_provision_org_roles_tenancy.sql:121`).
 - **Its meaning fits.** It is the right to read the record of what members did.
   A usage count is that record.
 - **It widens nothing.** No route checks it today (grep on 2026-12-12).
@@ -847,10 +847,10 @@ it here.
 
 | Slice | Rung | Tier | Demo | Task |
 |---|---|---|---|---|
-| ORG-USAGE-1 | 1 | HIGH: it reads the tenant data of every member under an admin grant | An admin opens Organisation, then Usage, and sorts by Questions to find the least active member this week | Not made yet |
-| ORG-USAGE-2 | 2 | HIGH: a migration on `chat_message`, and the range rules of the Console door | An admin picks 1 to 30 November, downloads the CSV and opens it in Excel | Not made yet |
-| ORG-USAGE-3 | 3 | HIGH: a tenancy write | A member opens Your usage and sees their own counts and the notice line | Not made yet |
-| ORG-USAGE-4 | 4 | STANDARD | On Monday the My Day of an admin shows the totals of last week, with a link to the tab | Not made yet |
+| ORG-USAGE-1 | 1 | HIGH: it reads the tenant data of every member under an admin grant | An admin opens Organisation, then Usage, and sorts by Questions to find the least active member this week | 6259 |
+| ORG-USAGE-2 | 2 | HIGH: a migration on `chat_message`, and the range rules of the Console door | An admin picks 1 to 30 November, downloads the CSV and opens it in Excel | 6260 |
+| ORG-USAGE-3 | 3 | HIGH: a tenancy write | A member opens Your usage and sees their own counts and the notice line | 6261 |
+| ORG-USAGE-4 | 4 | STANDARD | On Monday the My Day of an admin shows the totals of last week, with a link to the tab | 6262 |
 
 #### ORG-USAGE-1 · The Usage tab, one week — **AGENT-SAFE** · 📐 SPEC ONLY
 
@@ -895,17 +895,34 @@ What it builds:
 - (j) The captures show the tab in light and dark mode, at compact density, under
   a changed accent, and beside the Seats tab. They show four states: loading,
   error, Console out, and an org with no activity.
+- (k) The `owner` role gets 200. The owner holds `*`
+  (`130_org_access_control.sql:189`), so the test proves that `has()` honours the
+  wildcard. A read of org A never shows a row or a count of org B. The test runs
+  as the app role under FORCE RLS.
+- (l) A test reads the plan of the `chat_message` window read with `EXPLAIN`, as
+  the app role. The scan of `chat_message` carries the `created_at` window and
+  the org. No index on `created_at` exists until ORG-USAGE-2. So the cost is
+  bounded by the org and the `created_at` window. The flag stays empty for each
+  customer org until a person measures the read on production.
+- (m) The join on email is lower-cased. A test proves that a mixed-case
+  `author_email` matches the roster row.
+- (n) The Console door takes the org from the session and the acting member, as
+  `_billing_member_context` does. A body that names `org_slug` gets 400 or 422.
+- (o) Advisory. Before the flip, a person measures again on production the
+  member rows of `chat_message` with `member_typed` NULL, and the NULL
+  `app_user.last_active_at`.
 
 **Fences (R7):**
 
 - `tests/unit/test_org_usage_r8.py` (new, R8). It runs as the app role under
-  FORCE RLS and seeds two orgs. It pins (a), (b), (d) and (g). The 403 cases use
-  a manager and a member.
+  FORCE RLS and seeds two orgs. It pins (a), (b), (d), (g), (k), (l) and (m).
+  The 403 cases use a manager and a member.
 - `tests/unit/test_org_usage_sql.py` (new). It reads the SQL of the read module
   and fails on each column that §12.5 rule 1 names, in the shape of
   `TestNoModelReachesTheCustomer`. It pins (e).
-- `tests/unit/test_customer_console_spend_reads.py` (extended). It pins (f). The check of the
-  `model` column stays green.
+- `tests/unit/test_customer_console_spend_reads.py` (extended). It pins (f) and
+  (n). The check of the `model` column stays green.
+- (o) has no fence. It is advisory (R7).
 - `src/app/settings/organization/lib/orgTab.test.ts` (extended) and a new
   `usageTable.test.ts`. They pin (h), the sort, the absence of a rank column,
   and the rupee value on the company line only.
@@ -1033,7 +1050,7 @@ What it builds:
 | Id | Question | Recommended |
 |---|---|---|
 | Q-USAGE-1 | The Billing page shows the credits of each person to a holder of `admin:members:read` (`routes/billing.py:240`), and managers hold it. Keep it, or move it to `admin:audit:read`? | Move it, so one rule decides who sees the numbers of each person |
-| Q-USAGE-2 | For an org with staff in the EU or in Germany, does the flip wait for a staff notice and a works agreement, as `people_intelligence.md` §7 asks for tiers B and S? | Yes. The first customers are in India |
+| Q-USAGE-2 | For an org with staff in the EU or in Germany, does the flip wait for a staff notice and a works agreement, as `people_intelligence.md` §7 asks for tiers B and S? | Yes. The first customers are in India. In India, the DPDP Act binds the FLIP and not the build: the org states the purpose, and gives each member the notice, before the flip |
 | Q-USAGE-3 | A day is a day in India, so an org outside India sees India days. Keep that? | Keep it until an org setting for the time zone exists |
 | Q-USAGE-4 | For a customer org, does the flip wait until ORG-USAGE-3 is live, so each member can read the notice before an admin reads the counts? | Yes. Our own org can turn on at ORG-USAGE-1, for the demo |
 
