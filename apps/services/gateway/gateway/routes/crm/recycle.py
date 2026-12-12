@@ -39,6 +39,9 @@ It sends no event, so no automation and no bell hears it.
 newest first, and :data:`MAX_LINKS` links. The answer and the list say how many rows
 were left out. A record of more than :data:`MAX_RECORD` is deleted as it is today.
 
+**The tags** (CRX 6e). They stay while the record is in the bin, so a restore has them.
+The delete for good and the daily clean-up remove them.
+
 **Not kept.** The labels and the vectors of the notes (they are made again), and the
 values that an added app holds for a record. The delete of today drops both.
 
@@ -49,12 +52,13 @@ from __future__ import annotations
 
 import json
 from collections import defaultdict
+from collections.abc import Iterable
 from typing import Annotated, Any
 
 from acb_auth import UserContext, get_current_user, require_permission
 from acb_common import get_logger
 from fastapi import Depends, HTTPException, Query, Response
-from gateway.routes.crm import flags
+from gateway.routes.crm import change_log, flags
 from gateway.routes.crm.access import ADMIN_PERMISSION
 from gateway.routes.crm.core import (
     CONTACTS,
@@ -221,7 +225,7 @@ def _keep_sql(entity: Entity) -> str:
         f"link AS (SELECT * FROM all_links LIMIT {MAX_LINKS}) "
         "INSERT INTO crm_deleted_records (organization_id, entity, record_id, title, deleted_by, "
         "batch_id, record, timeline, pairs, links, names, timeline_count, left_out, "
-        "links_left_out) SELECT CAST(:org AS uuid), CAST(:entity AS text), CAST(:record AS uuid), "
+        "links_left_out, merged) SELECT CAST(:org AS uuid), CAST(:entity AS text), CAST(:record AS uuid), "
         "CAST(:title AS text), CAST(:who AS text), "
         "CAST(:batch AS uuid), rec.j, COALESCE(line.j, '[]'::jsonb), "
         f"COALESCE({pairs}, '[]'::jsonb), "
@@ -230,29 +234,41 @@ def _keep_sql(entity: Entity) -> str:
         "FROM link), '[]'::jsonb), "
         f"jsonb_strip_nulls(jsonb_build_object({', '.join(names)})), "
         "line.n, (SELECT count(*) FROM acts) - line.n, "
-        f"{gone} FROM rec, line "
+        f"{gone}, CAST(:merged AS jsonb) FROM rec, line "
         f"WHERE octet_length(rec.j::text) <= {MAX_RECORD} RETURNING id"
     )
 
 
 async def keep(
     db: Any, entity: Entity, record: Any, *, who: str, batch_id: str | None = None,
+    merged: dict[str, Any] | None = None,
 ) -> str | None:
     """Copy *record* into the bin, before its delete, in the same transaction.
 
     It gives the id of the new row, or None when nothing was kept: an org off the
     flag (no SQL), a Mirror CRM, or a record that is too large. The caller read the
     record ``FOR UPDATE``, so no new timeline row or link comes in before the
-    delete."""
+    delete. *merged* is what a merge must know for its Undo (6b)."""
     org = _org()
     if not flags.recycle_bin_allowed(org) or await is_mirror_mode(db, org):
         return None
     made = (await db.execute(text(_keep_sql(entity)), {
         "org": org, "entity": entity.slug, "record": str(record.id),
         "title": _title(entity, record), "who": (who or "").strip().lower()[:320],
-        "batch": batch_id,
+        "batch": batch_id, "merged": json.dumps(merged) if merged is not None else None,
     })).scalar()
+    if not made:
+        # It goes for good, so the old values that a merge into it kept go too.
+        await _forget_merges(db, str(record.id))
     return str(made) if made else None
+
+
+async def _forget_merges(db: Any, record_id: str) -> None:
+    """A merge into this record kept its old values for an Undo. Clear them."""
+    await db.execute(text(
+        "UPDATE crm_deleted_records SET merged = NULL WHERE organization_id = "
+        "CAST(:org AS uuid) AND merged ->> 'kept' = :record"),
+        {"org": _org(), "record": record_id})
 
 
 async def forget_touches(db: Any, lead_id: str) -> None:
@@ -268,9 +284,29 @@ async def clean_up(org: str) -> None:
     """Remove each row that is too old. ``import_job.py`` calls it each day for each
     company, dark ones too, because the rows are personal data."""
     async with _tenant_session(org) as db:
-        await db.execute(text(
+        gone = (await db.execute(text(
             "DELETE FROM crm_deleted_records WHERE organization_id = CAST(:org AS uuid) "
-            f"AND NOT ({_FRESH})"), {"org": org})
+            f"AND NOT ({_FRESH}) RETURNING entity, record_id"), {"org": org})).fetchall()
+        ids: dict[str, list[str]] = defaultdict(list)
+        for row in gone:
+            ids[row.entity].append(str(row.record_id))
+        for slug, some in ids.items():
+            await _forget_tags(db, org, slug, some)
+
+
+async def _forget_tags(db: Any, org: str | None, slug: str, record_ids: list[str]) -> None:
+    """Remove the tags (CRX 6e) of records that left the bin for good. A record that is
+    there again, or that has another row in the bin, keeps them."""
+    # ``tags`` imports ``records``, and that imports this module.
+    from gateway.routes.crm import tags
+
+    dead = (await db.execute(text(
+        "SELECT x.id FROM unnest(CAST(:ids AS uuid[])) AS x(id) WHERE NOT EXISTS "
+        f"(SELECT 1 FROM {ENTITIES[slug].table} r WHERE r.id = x.id) AND NOT EXISTS "
+        "(SELECT 1 FROM crm_deleted_records d WHERE d.organization_id = CAST(:org AS uuid) "
+        "AND d.entity = :entity AND d.record_id = x.id)"),
+        {"ids": record_ids, "org": org, "entity": slug})).fetchall()
+    await tags.forget(db, slug, [str(r.id) for r in dead], org=org)
 
 
 # ── The restore ─────────────────────────────────────────────────────────────
@@ -318,6 +354,143 @@ async def _hand_over(db: Any, slug: str, record_id: str, column: str,
          "items": json.dumps(items)})).scalar()
 
 
+#: The merges that one read follows from a record to the one that stayed.
+_MAX_HOPS = 20
+
+
+async def _merged_into(db: Any, slug: str, record_id: str, table: str, column: str,
+                       ids: list[str]) -> str | None:
+    """The live record that a merge (6b) put in the place of a record that is gone, or
+    None. *ids* are the rows of *table* that name it now. Each merge on the way
+    remembers them as moved, so its Undo gives them back."""
+    hops: list[str] = []
+    now = str(record_id)
+    while len(hops) < _MAX_HOPS:
+        row = (await db.execute(text(
+            "SELECT id, merged ->> 'kept' AS kept FROM crm_deleted_records "
+            "WHERE organization_id = CAST(:org AS uuid) AND entity = :entity "
+            f"AND record_id = CAST(:record AS uuid) AND {_FRESH} AND merged IS NOT NULL "
+            "ORDER BY deleted_at DESC NULLS LAST LIMIT 1 FOR UPDATE"),
+            {"org": _org(), "entity": slug, "record": now})).first()
+        if row is None:
+            return None
+        hops.append(str(row.id))
+        now = row.kept
+        if await _there(db, slug, now):
+            await db.execute(text(
+                "UPDATE crm_deleted_records SET merged = jsonb_set(merged, '{moved}', "
+                "COALESCE(merged -> 'moved', '[]'::jsonb) || CAST(:item AS jsonb)) "
+                "WHERE organization_id = CAST(:org AS uuid) AND id = ANY(CAST(:ids AS uuid[]))"),
+                {"org": _org(), "ids": hops,
+                 "item": json.dumps([{"t": table, "c": column, "ids": ids}])})
+            return now
+    return None
+
+
+async def pass_on(db: Any, entry_id: str, merged: dict[str, Any]) -> set[str]:
+    """A merge leaves the bin, by its Undo or by an erase: tell the later merges into
+    the same record. It gives the keys of the values that a later merge set too.
+
+    A later merge kept the value that this one wrote, as the value before it. From now
+    on it keeps the value before this one. Without that, its own Undo would bring back
+    a value of a record that is out again. ``at`` is the clock under the turn lock, so it
+    is the order of the merges. The caller holds that lock."""
+    later = [(str(r.id), from_jsonb(r.merged)) for r in (await db.execute(text(
+        "SELECT id, merged FROM crm_deleted_records WHERE organization_id = "
+        "CAST(:org AS uuid) AND merged ->> 'kept' = :kept AND id <> CAST(:id AS uuid) "
+        "ORDER BY id FOR UPDATE"),
+        {"org": _org(), "kept": merged["kept"], "id": entry_id}))]
+    later = sorted((x for x in later if x[1]["at"] > merged["at"]), key=lambda x: x[1]["at"])
+    held: set[str] = set()
+    changed: dict[str, dict[str, Any]] = {}
+    for key, value in merged["after"].items():
+        for ident, one in later:
+            if key not in one["after"]:
+                continue
+            held.add(key)
+            if one["before"].get(key) == value:
+                one["before"][key] = merged["before"].get(key)
+                changed[ident] = one
+            break
+    for ident, one in changed.items():
+        await db.execute(text(
+            f"UPDATE crm_deleted_records SET merged = CAST(:merged AS jsonb) WHERE {_MINE}"),
+            {"org": _org(), "id": ident, "merged": json.dumps(one)})
+    return held
+
+
+_TAG = "crm_record_tags"
+
+
+def _copied(merged: dict[str, Any]) -> list[str]:
+    """The tags that a merge copied to the record that stayed."""
+    return [i for m in merged.get("moved") or [] if m["t"] == _TAG for i in m["ids"]]
+
+
+async def _merges_into(db: Any, slug: str, entry_id: str, merged: dict[str, Any],
+                       later: bool) -> list[tuple[str, str, dict[str, Any]]]:
+    """The other merges into the same record, held, in the order that they were made:
+    ``(entry, record that went, merged)``. *later*: the ones after *merged*, else before."""
+    rows = [(str(r.id), str(r.record_id), from_jsonb(r.merged)) for r in (await db.execute(text(
+        "SELECT id, record_id, merged FROM crm_deleted_records WHERE organization_id = "
+        "CAST(:org AS uuid) AND entity = :entity AND merged ->> 'kept' = :kept "
+        "AND id <> CAST(:id AS uuid) ORDER BY id FOR UPDATE"),
+        {"org": _org(), "entity": slug, "kept": merged["kept"], "id": entry_id}))]
+    at = merged.get("at") or ""
+    return sorted((r for r in rows if ((r[2].get("at") or "") > at) == later),
+                  key=lambda r: r[2].get("at") or "")
+
+
+async def _held_tags(db: Any, slug: str, record_id: str, ids: Iterable[str]) -> set[str]:
+    return {str(i) for i, in await db.execute(text(
+        "SELECT tag_id FROM crm_record_tags WHERE organization_id = CAST(:org AS uuid) "
+        "AND entity = :entity AND record_id = CAST(:record AS uuid) "
+        "AND tag_id = ANY(CAST(:ids AS uuid[]))"),
+        {"org": _org(), "entity": slug, "record": record_id, "ids": sorted(ids)})}
+
+
+async def _save_merged(db: Any, entry_id: str, merged: dict[str, Any]) -> None:
+    await db.execute(text(
+        f"UPDATE crm_deleted_records SET merged = CAST(:merged AS jsonb) WHERE {_MINE}"),
+        {"org": _org(), "id": entry_id, "merged": json.dumps(merged)})
+
+
+async def pass_tags_on(db: Any, slug: str, entry_id: str, merged: dict[str, Any]) -> set[str]:
+    """The Undo of a merge: the tags that it copied, and that stay on the kept record.
+
+    A later merge into the same record copied no tag that the record had already. So
+    when the record that went in that later merge holds a tag of this merge, the tag
+    stays, and the later merge takes it off at its own Undo. The caller holds the turn
+    lock, as for :func:`pass_on`."""
+    left = set(_copied(merged))
+    stay: set[str] = set()
+    for ident, record, one in (await _merges_into(db, slug, entry_id, merged, True)
+                               if left else []):
+        give = await _held_tags(db, slug, record, left)
+        if not give:
+            continue
+        mine = next((m for m in one["moved"] if m["t"] == _TAG), None)
+        if mine is None:
+            one["moved"].append(mine := {"t": _TAG, "c": "tag_id", "ids": []})
+        mine["ids"] = sorted(set(mine["ids"]) | give)
+        await _save_merged(db, ident, one)
+        stay |= give
+        left -= give
+    return stay
+
+
+async def _keep_tags(db: Any, slug: str, entry_id: str, merged: dict[str, Any],
+                     record_id: str) -> None:
+    """The erase of a record that a merge took away. A tag that it held stays on the kept
+    record for good, so the Undo of an earlier merge does not take it off."""
+    for ident, _record, one in await _merges_into(db, slug, entry_id, merged, False):
+        mine = next((m for m in one["moved"] if m["t"] == _TAG), None)
+        held = await _held_tags(db, slug, record_id, mine["ids"]) if mine else set()
+        if held:
+            mine["ids"] = [i for i in mine["ids"] if i not in held]
+            await _save_merged(db, ident, one)
+
+
 def _gone(noun: str, title: str | None) -> str:
     if title:
         return (f"Its {noun}, {title}, is in the Recycle bin too. Put it back, and the two "
@@ -334,15 +507,21 @@ async def _plan(db: Any, entity: Entity, entry: Any, old: dict[str, Any], who: s
     for column, slug in REFS[entity.slug].items():
         target = old.get(column)
         if target and not await _there(db, slug, target):
-            over[column] = None
+            over[column] = await _merged_into(
+                db, slug, target, entity.table, column, [str(entry.record_id)])
+            if over[column]:
+                said.append(f"Its {_NOUNS[slug]} was merged, so it is with the one that stayed.")
+                continue
             items = [{"t": entity.table, "c": column, "id": str(entry.record_id)}]
             if column == "lead_id" and old.get("first_touch"):
                 # DPDP: a deal keeps no copy of the touch of a lead that is gone.
                 over["first_touch"] = None
                 items.append({"t": entity.table, "c": "first_touch",
                               "id": str(entry.record_id), "v": old["first_touch"]})
-            said.append(_gone(_NOUNS[slug], await _hand_over(
-                db, slug, target, "links", items)))
+            title = await _hand_over(db, slug, target, "links", items)
+            # The Undo of a merge goes to the Change history, which keeps no name.
+            said.append(_gone(_NOUNS[slug], title) if entry.merged is None or not title else
+                        f"Its {_NOUNS[slug]} is in the Recycle bin too.")
     await _owner(db, old, names, who, over, said)
     if entity.status_table:
         await _place(db, entity, old, names, over, said)
@@ -459,19 +638,28 @@ async def _put_timeline(db: Any, entity: Entity, entry: Any, said: list[str]) ->
                "ext_id": "CASE WHEN NOT EXISTS (SELECT 1 FROM crm_activities x WHERE "
                          "x.ext_source = r.ext_source AND x.ext_id = r.ext_id) THEN r.ext_id END"}
     lost = 0
+    args["into"] = "{}"
+    into: dict[str, str] = {}
     for column, slug in TIMELINE_REFS.items():
         if column == entity.activity_column:
             continue
         table = ENTITIES[slug].table
-        special[column] = f"(SELECT x.id FROM {table} x WHERE x.id = r.{column})"
+        special[column] = (f"COALESCE((SELECT x.id FROM {table} x WHERE x.id = r.{column}), "
+                           f"CAST(CAST(:into AS jsonb) ->> CAST(r.{column} AS text) AS uuid))")
         for miss in (await db.execute(text(
                 f"SELECT r.{column} AS target, jsonb_agg(r.id) AS ids FROM {rows} "
                 f"AND r.{column} IS NOT NULL AND NOT EXISTS (SELECT 1 FROM {table} x "
                 f"WHERE x.id = r.{column}) GROUP BY 1"), args)).fetchall():
             ids = from_jsonb(miss.ids)
+            kept_by = await _merged_into(
+                db, slug, str(miss.target), "crm_activities", column, ids)
+            if kept_by:
+                into[str(miss.target)] = kept_by
+                continue
             lost += len(ids)
             await _hand_over(db, slug, str(miss.target), "links",
                              [{"t": "crm_activities", "c": column, "id": i} for i in ids])
+    args["into"] = json.dumps(into)
     columns, values = await _columns(db, "crm_activities", kept, special)
     await db.execute(text(
         f"INSERT INTO crm_activities ({columns}) SELECT {values} FROM {rows} "
@@ -493,12 +681,27 @@ async def _put_pairs(db: Any, entity: Entity, entry: Any, said: list[str]) -> No
     there = {str(i) for i, in await db.execute(text(
         f"SELECT id FROM {ENTITIES[other].table} WHERE id = ANY(CAST(:ids AS uuid[]))"),
         {"ids": sorted({p[column] for p in pairs})})}
-    missing = [p for p in pairs if p[column] not in there]
-    for p in missing:
-        await _hand_over(db, other, p[column], "pairs", [p])
+    missing = []
+    used = {p[column] for p in pairs} & there
+    into: dict[str, str] = {}
+    for p in (p for p in pairs if p[column] not in there):
+        target = p[column]
+        kept_by = into.get(target) or await _merged_into(
+            db, other, target, "crm_deal_contacts", column, [])
+        if kept_by and kept_by not in used:
+            # A contact that a merge took away: the deal has the one that stayed.
+            used.add(kept_by)
+            into[target] = kept_by
+            await _merged_into(db, other, target, "crm_deal_contacts", column, [p["deal_id"]])
+            continue
+        await _hand_over(db, other, target, "pairs", [p])
+        if not kept_by:
+            missing.append(p)
     columns, values = await _columns(
         db, "crm_deal_contacts", {k for p in pairs for k in p},
         {"organization_id": "d.organization_id",
+         column: f"COALESCE(CAST(CAST(:into AS jsonb) ->> CAST(r.{column} AS text) AS uuid), "
+                 f"r.{column})",
          # A deal keeps the main contact that it has now.
          "is_primary": "COALESCE(r.is_primary, false) AND NOT EXISTS (SELECT 1 FROM "
                        "crm_deal_contacts x WHERE x.deal_id = r.deal_id AND x.is_primary)"})
@@ -508,7 +711,7 @@ async def _put_pairs(db: Any, entity: Entity, entry: Any, said: list[str]) -> No
         "jsonb_populate_record(NULL::crm_deal_contacts, e.j) r WHERE d.id = CAST(:id AS uuid) "
         f"AND r.{_PAIR_COLUMN[entity.slug]} = d.record_id "
         f"AND r.{column} = ANY(CAST(:there AS uuid[])) ON CONFLICT DO NOTHING"),
-        {"id": str(entry.id), "there": sorted(there)})
+        {"id": str(entry.id), "there": sorted(there | set(into)), "into": json.dumps(into)})
     if missing:
         noun = _NOUNS[other]
         said.append(f"{len(missing):,} {noun}{'' if len(missing) == 1 else 's'} of it "
@@ -586,18 +789,31 @@ async def _entry(db: Any, entry_id: str) -> Any:
     if await load_row(db, "crm_deleted_records", entry_id) is not None:
         row = (await db.execute(text(
             "SELECT id, entity, record_id, title, deleted_by, record, names, left_out, "
-            f"links_left_out, pairs, links FROM crm_deleted_records WHERE {_MINE} AND {_FRESH} FOR UPDATE"),
+            f"links_left_out, pairs, links, merged FROM crm_deleted_records "
+            f"WHERE {_MINE} AND {_FRESH} FOR UPDATE"),
             {"org": _org(), "id": entry_id})).first()
         if row is not None:
             return row
     raise _refuse(404, "not_in_bin", "This record is not in the Recycle bin now.")
 
 
-async def restore_in(db: Any, entry_id: str, user: UserContext) -> RestoreOut:
+async def merged_row(db: Any, entry_id: str) -> Any | None:
+    """The row that a merge put in the bin, held to the end of the transaction, or
+    None when it is gone (``merge.py``)."""
+    return (await db.execute(text(
+        f"SELECT entity, record_id, merged FROM crm_deleted_records WHERE {_MINE} "
+        f"AND {_FRESH} AND merged IS NOT NULL FOR UPDATE"),
+        {"org": _org(), "id": entry_id})).first()
+
+
+async def restore_in(
+    db: Any, entry_id: str, user: UserContext, *, merge: bool = False,
+) -> RestoreOut:
     """Put one record back, in the open session *db*. A row of the bin that does not
-    hold a record gives 409, and the caller's transaction rolls back."""
+    hold a record gives 409, and the caller's transaction rolls back. *merge*: the Undo
+    of a merge calls, so a merged record comes back too."""
     try:
-        return await _restore(db, entry_id, user)
+        return await _restore(db, entry_id, user, merge)
     except (DBAPIError, AttributeError, KeyError, TypeError, ValueError) as exc:
         # The class only. The text of a database error can hold a value.
         _log.warning("crm.recycle.restore_failed",
@@ -606,13 +822,16 @@ async def restore_in(db: Any, entry_id: str, user: UserContext) -> RestoreOut:
                       "changed.") from None
 
 
-async def _restore(db: Any, entry_id: str, user: UserContext) -> RestoreOut:
+async def _restore(db: Any, entry_id: str, user: UserContext, merge: bool) -> RestoreOut:
     await refuse_in_mirror_mode(db, "mirror_mode_recycle", _MIRROR)
     entry = await _entry(db, entry_id)
     who = actor(user).lower()
     if not user.has_permission(ADMIN_PERMISSION) and (
             entry.deleted_by != who or not user.email):
         raise _refuse(404, "not_in_bin", "This record is not in the Recycle bin now.")
+    if entry.merged is not None and not merge:
+        raise _refuse(409, "merged", "This record was merged into another one. Undo that "
+                      "merge in the Recycle bin.")
     entity = ENTITIES[entry.entity]
     await assert_writable(db, _org(), entity, creating=True)
     if await _there(db, entity.slug, entry.record_id):
@@ -637,6 +856,7 @@ async def _restore(db: Any, entry_id: str, user: UserContext) -> RestoreOut:
 class RecycleRow(BaseModel):
     id: str
     entity: str
+    record_id: str
     title: str
     deleted_by: str
     deleted_at: str
@@ -645,6 +865,9 @@ class RecycleRow(BaseModel):
     timeline_count: int
     left_out: int
     links_left_out: int
+    #: The change of the Change history that merged it into another record. The Undo of
+    #: that change brings it back.
+    merge_id: str | None = None
 
 
 class RecycleOut(BaseModel):
@@ -680,17 +903,20 @@ async def list_recycle_bin(
         total = (await db.execute(text(
             f"SELECT count(*) FROM crm_deleted_records WHERE {where}"), args)).scalar()
         rows = (await db.execute(text(
-            "SELECT id, entity, title, deleted_by, deleted_at, timeline_count, left_out, "
-            f"links_left_out, deleted_at + interval '{KEEP_DAYS} days' AS goes_at FROM crm_deleted_records "
+            "SELECT id, entity, record_id, title, deleted_by, deleted_at, timeline_count, left_out, "
+            f"links_left_out, merged IS NOT NULL AS merged, "
+            f"deleted_at + interval '{KEEP_DAYS} days' AS goes_at FROM crm_deleted_records "
             f"WHERE {where} ORDER BY deleted_at DESC NULLS LAST, id "
             f"LIMIT {PAGE_SIZE} OFFSET :skip"),
             {**args, "skip": (page - 1) * PAGE_SIZE})).fetchall()
+        merges = {str(r.id): await change_log.open_change(
+            db, "merge", change_log.CHANGE, str(r.id)) for r in rows if r.merged}
     can_restore = can_restore and flags.recycle_bin_allowed(_org())
     return RecycleOut(total=int(total or 0), can_restore=can_restore, page=page, page_size=PAGE_SIZE, rows=[
-        RecycleRow(id=str(r.id), entity=r.entity, title=r.title, deleted_by=r.deleted_by,
+        RecycleRow(id=str(r.id), entity=r.entity, record_id=str(r.record_id), title=r.title, deleted_by=r.deleted_by,
                    deleted_at=wire(r.deleted_at), goes_at=wire(r.goes_at),
                    timeline_count=r.timeline_count, left_out=r.left_out,
-                   links_left_out=r.links_left_out) for r in rows])
+                   links_left_out=r.links_left_out, merge_id=merges.get(str(r.id))) for r in rows])
 
 
 @router.post("/recycle/{entry_id}/restore", response_model=RestoreOut,
@@ -711,9 +937,21 @@ async def erase_record(
 ) -> Response:
     """Remove one record from the bin for good."""
     async with _tenant_session() as db:
-        await _entry(db, entry_id)
+        # In turn with a merge and with its Undo, so `pass_on` reads the last state.
+        from gateway.routes.crm.imports import _TURN_SQL
+
+        await db.execute(text(_TURN_SQL), {"key": f"crm:import:{_org()}"})
+        entry = await _entry(db, entry_id)
+        if entry.merged is not None:
+            # No later merge brings a value of this record back.
+            await pass_on(db, entry_id, from_jsonb(entry.merged))
+            await _keep_tags(db, entry.entity, entry_id, from_jsonb(entry.merged),
+                             str(entry.record_id))
+        # A merge into this record kept its old values for an Undo. They go too.
+        await _forget_merges(db, str(entry.record_id))
         await db.execute(text(f"DELETE FROM crm_deleted_records WHERE {_MINE}"),
                          {"org": _org(), "id": entry_id})
+        await _forget_tags(db, _org(), entry.entity, [str(entry.record_id)])
     _log.info("crm.recycle.erased", entry_id=entry_id)
     return Response(status_code=204)
 

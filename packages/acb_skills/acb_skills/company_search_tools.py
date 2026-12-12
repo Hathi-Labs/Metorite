@@ -632,6 +632,34 @@ def _near_line(body: dict[str, Any]) -> str:
     return " ".join(clauses)
 
 
+#: The sentence of each source whose read by meaning did not answer, for each
+#: reason of the route's ``meaning_why`` (task 6027). It prints only with the
+#: mark of FIND-4 (``skipped_why``), and only when ``meaning`` reads ``ran``:
+#: another source answered, and this one did not. The route sends the key
+#: only with ``MAIL_SEARCH_VECTOR_ORGS``. A closed list: a value that is not
+#: here prints nothing.
+MEANING_WHY_WORDS: dict[str, str] = {
+    "timed_out": "The meaning search of {app} did not finish in time.",
+    "failed": "The meaning search of {app} failed.",
+}
+
+
+def _meaning_why_sentence(body: dict[str, Any]) -> str:
+    """The sentences of the route's ``meaning_why``, or ``""`` (task 6027).
+
+    Each names an app of :data:`APP_KEYS` and a reason of
+    :data:`MEANING_WHY_WORDS`, and only with ``meaning`` ``ran``. With
+    ``failed`` or ``timed_out`` the sentence of ``meaning`` says it already.
+    """
+    why = body.get("meaning_why")
+    if body.get("meaning") != "ran" or not isinstance(why, dict):
+        return ""
+    return " ".join(
+        MEANING_WHY_WORDS[reason].format(app=app) for app, reason in why.items()
+        if isinstance(app, str) and app in APP_KEYS
+        and isinstance(reason, str) and reason in MEANING_WHY_WORDS)
+
+
 def _meaning_sentence(value: Any, *, marked: bool = False) -> str:
     """The sentence of the route's ``meaning``, or ``""``. With ``FIND_ORGS``
     on (*marked*), ``off`` gives :data:`MEANING_NOT_RUN`."""
@@ -651,6 +679,11 @@ def _tried_parts(body: dict[str, Any], *, marked: bool = False) -> tuple[str, st
     if body.get("broadened"):
         tried += ", then each word alone"
     meaning = _meaning_sentence(body.get("meaning"), marked=marked)
+    # Task 6027: only with the mark of FIND-4. With no mark, the text is the
+    # text of KR-ZERO, byte for byte.
+    why = _meaning_why_sentence(body) if marked else ""
+    if why:
+        meaning = f"{meaning} {why}".strip()
     if body.get("broadened"):
         step = ("Try other words, such as a full name or an email address, "
                 "before you tell the member that no record exists.")

@@ -98,6 +98,9 @@ class _Embed:
     read_ok: bool = False
     #: The worst end of a vector read: ``None``, ``failed`` or ``timed_out``.
     read_fault: str | None = None
+    #: The end of each source whose vector read did not answer: ``failed`` or
+    #: ``timed_out`` (task 6027). Empty when every read answered.
+    read_faults: dict[str, str] | None = None
 
 
 _EMBED: ContextVar[_Embed | None] = ContextVar("company_search_turn_embed", default=None)
@@ -227,13 +230,13 @@ async def wait(org: str | None, words: str, budget_s: float | None = None) -> li
     return vector
 
 
-def note_read(ms: int | None, fault: str | None = None) -> None:
+def note_read(ms: int | None, fault: str | None = None, *, source: str | None = None) -> None:
     """Keep how one vector read of this turn ended (task 6027).
 
     *ms* is its time from the vector to its end, or ``None`` when no vector
     came to it. *fault* is ``None`` for a read that answered,
     :data:`MEANING_TIMED_OUT` for a late one and :data:`MEANING_FAILED` for
-    any other.
+    any other. *source* names the source of a fault for :func:`read_faults`.
     """
     state = _EMBED.get()
     if state is None:
@@ -242,14 +245,28 @@ def note_read(ms: int | None, fault: str | None = None) -> None:
         state.read_ms = max(ms, state.read_ms or 0)
     if fault is None:
         state.read_ok = True
-    elif state.read_fault != MEANING_TIMED_OUT:
+        return
+    if state.read_fault != MEANING_TIMED_OUT:
         state.read_fault = fault
+    if source:
+        if state.read_faults is None:
+            state.read_faults = {}
+        state.read_faults[source] = fault
 
 
 def read_ms() -> int | None:
     """The milliseconds of the slowest vector read, or ``None`` with none."""
     state = _EMBED.get()
     return None if state is None else state.read_ms
+
+
+def read_faults() -> dict[str, str]:
+    """The end of each source whose vector read did not answer (task 6027).
+
+    ``{"email": "failed"}`` with an :func:`outcome` of ``ran`` says that the
+    read of another source answered and the read of Email did not."""
+    state = _EMBED.get()
+    return dict(state.read_faults or {}) if state is not None else {}
 
 
 def read_fault() -> str | None:

@@ -115,6 +115,10 @@ HOSTILE_COLORS = ("red", "#fff", "#12345", "#1234567", "#12345g", "#1a7f5a;", "#
     {"look": "neon"}, {"look": ""}, {"look": XSS}, {"corners": "999px"}, {"columns": 3},
     {"columns": "2"}, {"background": "url(x)"}, {"logo": "yes"}, {"logo": 1},
     {"headline": "x" * 81}, {"intro": "x" * 241}, {"button": "x" * 31},
+    {"layout": "popup"}, {"layout": XSS}, {"picture": "https://evil.test/x.png"},
+    {"picture": "data:image/png;base64,aaaa"}, {"picture": XSS}, {"picture": 3},
+    {"picture": "11111111-1111-4111-8111-111111111111\n"}, {"picture_alt": "x" * 161},
+    {"picture_alt": "a\x00"},
     {"headline": "a\x00b"}, {"button": "a\ud800"}, {"headline": 3}, {"css": "body{}"},
 ])
 def test_the_model_refuses(bad: dict[str, Any]) -> None:
@@ -245,10 +249,13 @@ def test_each_look_keeps_the_form_whole(look: str) -> None:
     assert set(re.findall(r"var\(--(\w+)\)", css)) <= set(_vars(css))
 
 
-def test_the_five_looks_are_five() -> None:
+def test_the_looks_are_six() -> None:
+    """``picture`` has the colours of ``clean``: the photo is its difference
+    (``test_crm_form_layout.py``)."""
     seen = {json.dumps(form_design.page_vars({"look": k}), sort_keys=True)
             for k in form_design.LOOKS}
-    assert len(seen) == 5 == len(form_design.LOOKS)
+    assert len(seen) == 5 == len(form_design.LOOKS) - 1
+    assert form_design.page_vars({"look": "picture"}) == form_design.page_vars({})
     v = {k: form_design.page_vars({"look": k}) for k in form_design.LOOKS}
     assert (v["clean"]["bg"], v["clean"]["fbw"], v["clean"]["fr"]) == ("#ffffff", "1px", "10px")
     assert (v["soft"]["bw"], v["soft"]["br"], v["soft"]["fbg"]) == ("100%", "999px", "#ffffff")

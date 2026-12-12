@@ -163,7 +163,8 @@ miss is 422 ``reload``.
 value stores no marketing consent, and it is not an error. A row holds the
 text and the version that the server rendered, never a value of the client.
 ``confirmed_at`` stays NULL: a tick is a record, not a permission to send.
-This module is the ONE writer of ``crm_consents``, and it only inserts.
+This module is the ONE writer of a new ``crm_consents`` row. A merge of two CRM
+records, and its Undo, point a row at the other record (``routes/crm/merge.py``).
 
 **The targets.** ``lead`` (``form_lead.py``, S3) and ``deal``
 (``form_deal.py``, S7, task 4940). The :class:`SubmitContext` carries the
@@ -181,6 +182,11 @@ earliest active member of the org who holds ``admin:access:manage``
 (:func:`_first_admin`). The post derives it and no column stores it. The
 fallback never moves ``rr_cursor``. With no active admin, no owner and no task.
 A failed read of the fallback gives no owner and never fails the post.
+CRX 10b: for a NEW lead of an org on ``CRM_LEAD_ASSIGN_ORGS``, the rules of its
+lead list (``assign.pick_owner``) come after the member of a WF-2b rule and before
+the form's own rule. A rule that fits takes the lead, ``rr_cursor`` stays, and the
+lead keeps the reason in ``owner_reason``. With no rule that fits, the form's own
+rule decides as before. The round robin steps with ``assign.next_in_turn``.
 
 **The fill-time token.** ``ft`` is ``<issued>.<mac>``. The mac is an
 HMAC-SHA256 of the door id and the issue time, keyed with
@@ -225,11 +231,13 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from gateway import core_events, form_targets, public_door
 from gateway.jobs import queue, worker
 from gateway.routes.crm import (
+    assign,
     flags,
     form_consent,
     form_design,
     form_kit,
     form_landing,
+    form_layout,
     form_mail,
     form_module,
     form_page,
@@ -240,7 +248,7 @@ from gateway.routes.crm import (
 )
 from gateway.routes.crm.access import ADMIN_PERMISSION
 from gateway.routes.crm.core import is_mirror_mode
-from gateway.routes.crm.form_lead import phone_key
+from gateway.routes.crm.form_lead import lead_status, phone_key
 from gateway.routes.crm.forms import (
     DOOR_KIND,
     RETRY_STUCK_SECONDS,
@@ -728,7 +736,8 @@ _IDEM_SQL = (
     "SELECT 1 FROM crm_form_submissions WHERE organization_id = CAST(:org AS uuid) "
     "AND form_id = CAST(:f AS uuid) AND idem_key = :k LIMIT 1"
 )
-#: The one INSERT of ``crm_consents`` (S4). No code updates or deletes a row.
+#: The one INSERT of ``crm_consents`` (S4). No code changes what a person agreed to.
+#: A merge points ``record_id`` at the record that stays (``routes/crm/merge.py``).
 _CONSENT_SQL = (
     "INSERT INTO crm_consents (form_id, submission_id, purpose, wording_version, "
     "wording_text, email, phone_key, record_kind, record_id) VALUES (CAST(:form AS uuid), "
@@ -876,11 +885,16 @@ async def _first_admin(db: Any, org: str) -> str | None:
 
 class _Owner:
     """The owner callbacks of one post (see the module docstring). *first* is
-    the owner of the rule that the post matched (WF-2b)."""
+    the owner of the rule that the post matched (WF-2b). *lead* is
+    ``(pipeline_id, values)`` of a post that makes a lead, for the rules of the
+    lead list (CRX 10b), and None for each other target."""
 
     def __init__(self, db: Any, org: str, form: Any, first: str | None = None) -> None:
         self.db, self.org, self.form = db, org, form
         self.first = str(first or "").strip().lower()
+        self.lead: tuple[str | None, dict[str, Any]] | None = None
+        #: Why a rule of the lead list gave the last owner, or None (CRX 10b).
+        self.reason: str | None = None
         rule = _json(form.owner_rule) or {}
         if rule.get("kind") == "round_robin":
             self.emails = [str(e).strip().lower() for e in rule.get("emails") or [] if e]
@@ -900,21 +914,37 @@ class _Owner:
         who = str(email or "").strip().lower()
         return bool(who) and who in await self._active_set([who])
 
+    def owner_reason(self) -> str | None:
+        return self.reason
+
+    async def _by_rules(self) -> assign.Pick | None:
+        """CRX 10b: the rules of the lead list of a NEW lead, as for a typed lead.
+        An org off ``CRM_LEAD_ASSIGN_ORGS`` runs no statement here."""
+        if self.lead is None or not flags.lead_assign_allowed(self.org):
+            return None
+        pipeline, _status = await lead_status(self.db, self.lead[0])
+        return await assign.pick_owner(self.db, self.org, pipeline_id=pipeline, lead=self.lead[1])
+
     async def owner(self, advance: bool) -> str | None:
+        self.reason = None
         fallback = str(self.form.created_by or "").strip().lower()
         live = await self._active_set([self.first, *self.emails, fallback])
         if self.first and self.first in live:
             return self.first  # WF-2b: the rule names a member. The cursor stays.
+        if advance:
+            pick = await self._by_rules()
+            if pick is not None:
+                self.reason = pick.reason
+                return pick.email
         if self.round_robin and self.emails:
             n = len(self.emails)
             cursor = int((await self.db.execute(text(_CURSOR_SQL), {"f": str(self.form.id)})).scalar_one() or 0)
-            for step in range(n):
-                index = (cursor + step) % n
-                if self.emails[index] in live:
-                    if advance:
-                        await self.db.execute(text(_MOVE_CURSOR_SQL),
-                                              {"c": (index + 1) % n, "f": str(self.form.id)})
-                    return self.emails[index]
+            index = assign.next_in_turn(self.emails, cursor, live)
+            if index is not None:
+                if advance:
+                    await self.db.execute(text(_MOVE_CURSOR_SQL),
+                                          {"c": (index + 1) % n, "f": str(self.form.id)})
+                return self.emails[index]
         elif self.emails and self.emails[0] in live:
             return self.emails[0]
         if fallback in live:
@@ -992,6 +1022,10 @@ class FormSurface:
         }
         if form_kit.uses_kit(fields):
             config.update(kit=True, rules=form_kit.rules(fields))  # WF-3d
+        if form_layout.steps(design, fields):  # WF-3e: one question at a time
+            config["s"] = form_layout.steps_config(fields, FIELD_TEXT["required"])
+        if embedded and req.query.get("popup") == "1":
+            config["popup"] = True  # WF-3e: the form is in the dialog of a website
         if flags.form_retry_allowed(org):
             config["again"] = True  # task 6096: the page sends a post again after a 503
         box = wording.box if form_consent.box_shows(fields, form.show_marketing_box) else None
@@ -1000,13 +1034,17 @@ class FormSurface:
             logo = await form_design.read_logo(db, org, await form_consent.org_name(db, org),
                                                design)
         landing = await _landing(db, org, form, embedded)
+        # A landing page has pictures of its own, so the one of the look is for
+        # the plain form (WF-3e).
+        picture = await form_pictures.of_look(db, org, design) if landing is None else None
         page = _page(form_page.render_form(form.name, fields, nonce, config,
                                            notice=wording.notice, box=box, design=design,
                                            embedded=embedded,
-                                           landing=landing,
+                                           landing=landing, picture=picture,
                                            logo=logo),
                      form_page.page_csp(nonce, origins, script=True,
-                                        image=logo is not None or _has_pictures(landing)))
+                                        image=logo is not None or picture is not None
+                                        or _has_pictures(landing)))
         # UX-5: last, so a sighting holds the form row for the commit only.
         await form_seen.record(req, form)
         return page
@@ -1451,6 +1489,16 @@ async def _create(db: Any, org: str, form: Any, target: form_targets.FormTarget 
                     continue
                 values[str(place_key)] = target_field.stored(form_kit.text_of(answers[key]))
 
+        seen_touch = touch.of_post(org, str(form.id), tag, seen,
+                                   at=twin_of[1] if twin_of is not None else None)
+        if target.target_id == "lead":
+            # CRX 10b: what the rules of the lead list read. The source of a lead
+            # is the tag when the post gave none, as ``touch.of_new_lead`` writes.
+            given = values.get("lead_source")
+            owner.lead = (place.pipeline_id, {
+                "source": "form",
+                "lead_source": given or (seen_touch or {}).get("tag")})
+
         async def recent(kind: str, record_id: str) -> bool:
             params = {"f": str(form.id), "k": kind, "r": record_id, "a": _answers_json(answers)}
             if twin_of is None:
@@ -1474,8 +1522,7 @@ async def _create(db: Any, org: str, form: Any, target: form_targets.FormTarget 
             deal_stage_id=place.stage_id, place_note=place.note,
             window_since=twin_of[1] if twin_of is not None else None,
             twins=twins,
-            touch=touch.of_post(org, str(form.id), tag, seen,
-                                at=twin_of[1] if twin_of is not None else None),
+            touch=seen_touch, owner_reason=owner.owner_reason,
         )
         async with db.begin_nested():
             made = await target.create(ctx)

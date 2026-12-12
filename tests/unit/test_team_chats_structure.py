@@ -32,7 +32,8 @@ def _sources() -> Iterator[tuple[Path, str]]:
 @pytest.mark.parametrize(("table", "writer"), [
     ("team_channels", "store.py"), ("team_channel_readers", "store.py"),
     ("team_channel_messages", "ingest.py"), ("team_channel_imports", "ingest.py"),
-    ("team_channel_insights", "insights.py"), ("team_channel_insight_marks", "my_day.py")])
+    ("team_channel_insights", "insights.py"), ("team_channel_insight_marks", "my_day.py"),
+    ("team_channel_forgotten_senders", "chat_admin.py")])
 def test_each_table_has_one_writer(table: str, writer: str) -> None:
     """One module adds a row. A second one is a second seam."""
     pattern = re.compile(rf"INSERT\s+INTO\s+{table}\b", re.I)

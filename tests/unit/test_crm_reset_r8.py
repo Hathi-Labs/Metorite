@@ -94,6 +94,10 @@ EMPTIED = (
     "crm_value_group_members", "crm_value_groups",
     # CRX 6a: an import holds the rows of a file of the old account.
     "crm_import_rows", "crm_import_runs",
+    # CRX 6e: the tags name the records of the old account.
+    "crm_record_tags", "crm_tags",
+    # CRX 10b: the owner rules name the lead pipelines of the old account.
+    "crm_lead_assign_rules",
     # CRX 6d: the bin holds deleted records of the old account.
     "crm_deleted_records",
 )
@@ -331,6 +335,15 @@ def _seed(p: Any, org: str, *, tag: str, deals: int, status: str = "disconnected
             "'[]'::jsonb, '[]'::jsonb, 1, 'a@x.test') RETURNING id) "
             "INSERT INTO crm_import_rows (organization_id, run_id, n, cells) "
             "SELECT CAST(:o AS uuid), id, 1, '[]'::jsonb FROM r"), o)
+        c.execute(text(
+            "WITH t AS (INSERT INTO crm_tags (organization_id, name, name_fold, created_by) "
+            "VALUES (CAST(:o AS uuid), 'Expo', 'expo', 'a@x.test') RETURNING id) "
+            "INSERT INTO crm_record_tags (organization_id, entity, tag_id, record_id) "
+            "SELECT CAST(:o AS uuid), 'deals', id, gen_random_uuid() FROM t"), o)
+        # CRX 10b: an owner rule of the default lead list. The start over takes it.
+        c.execute(text(
+            "INSERT INTO crm_lead_assign_rules (organization_id, kind, emails, created_by) "
+            "VALUES (CAST(:o AS uuid), 'member', ARRAY['a@x.test'], 'a@x.test')"), o)
         c.execute(text(
             "INSERT INTO crm_deleted_records (organization_id, entity, record_id, title, "
             "deleted_by, record) VALUES (CAST(:o AS uuid), 'leads', gen_random_uuid(), 'A', "

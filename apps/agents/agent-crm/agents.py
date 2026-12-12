@@ -1151,6 +1151,15 @@ async def get_timeline(entity: str, record_id: str, limit: int = 20,
                 f"{_email_line(entry.get('email_thread') or {})}"
             )
             continue
+        if entry.get("kind") == "meeting":
+            # CRX 8c: a meeting of the Calendar. The title is the member's own text.
+            meeting = entry.get("meeting") or {}
+            out.append(
+                f"• {when}{inherited} — meeting: "
+                f"{(meeting.get('title') or '(no title)')!s:.200}"
+                + (f" at {meeting['location']!s:.100}" if meeting.get("location") else "")
+            )
+            continue
         act = entry.get("activity") or {}
         body = (act.get("body") or "").strip().replace("\n", " ")
         subject = act.get("subject") or "(no subject)"
@@ -1380,8 +1389,8 @@ async def create_lead(
 
     The person you are acting for is asked to approve before anything is
     created, and nothing is created if they decline. The new lead is OWNED by
-    them — you cannot create a lead on somebody else's behalf; if it should be
-    somebody else's, say so and let them reassign it in the CRM.
+    them, or by the member that a lead rule of the CRM names. You cannot pick
+    the owner; if it should be somebody else's, say so and let them reassign it.
 
     Use search_crm first: creating a second row for a lead the CRM already has
     is the single most common way a CRM gets worse."""
@@ -1425,10 +1434,14 @@ async def create_lead(
     except _MirrorBlocked as blocked:
         return _mirror_message(blocked)
     created = row if isinstance(row, dict) else {}
+    # CRX 10b: a lead rule of the CRM can give the lead to another member, and
+    # the lead then says which rule did it.
+    why = created.get("owner_reason")
     return (
         f"Created lead {created.get('lead_name') or name} "
         f"(id={created.get('id')}), owned by "
-        f"{created.get('owner_email') or 'you'}."
+        f"{created.get('owner_email') or 'you'}"
+        + (f" ({why})." if why else ".")
     )
 
 
@@ -8553,7 +8566,8 @@ async def crm_create_module(
 #: The refusal of a company that is off ``CRM_FUNNEL_ORGS``. The route answers 404.
 _FUNNEL_OFF = "The funnel is not on for this organization. Nothing was read."
 
-#: The refusal of a Mirror CRM (``mirror_mode_funnel``).
+#: The refusal of a Mirror CRM (``mirror_mode_funnel``). CRX 7b: a Mirror CRM that may
+#: read its moves gets ``funnel`` in ``GET /crm/mode``, and then the numbers.
 _FUNNEL_MIRROR = (
     "Your CRM shows a copy of Zoho, so it keeps no history of moves for a funnel. "
     "Nothing was read."
@@ -8644,6 +8658,9 @@ def _funnel_text(got: dict[str, Any], source: str) -> str:
         lines.append(f"{got.get('entered')} records entered, and {got.get('won')} reached Won.")
         idle = int(got.get("idle_after_days") or 14)
         lines.extend(_funnel_step_line(s, idle) for s in steps)
+    if got.get("moves_from"):
+        lines.append(f"The moves of this CRM count from {got['moves_from']}. Before that day, "
+                     "the steps of a record are estimates.")
     if int(got.get("estimated") or 0):
         lines.append(f"{got['estimated']} records are estimates, because no move was recorded for them.")
     if int(got.get("estimates_left_out") or 0):
@@ -8794,10 +8811,8 @@ async def crm_funnel(
     as the answer gives it."""
     mode = await _get("/crm/mode")
     mode = mode if isinstance(mode, dict) else {}
-    if mode.get("mode") == "mirror":
-        return _FUNNEL_MIRROR
     if mode.get("funnel") is not True:
-        return _FUNNEL_OFF
+        return _FUNNEL_MIRROR if mode.get("mode") == "mirror" else _FUNNEL_OFF
     if str(by or "").strip():
         if mode.get("cohorts") is not True:
             return _COHORTS_OFF
@@ -10332,7 +10347,8 @@ def _thank_words(thank: Any) -> str:
 _FORM_LOOK_WORDS: dict[str, str] = {
     "headline": "headline", "intro": "line under it", "button": "button words",
     "look": "look", "columns": "columns", "corners": "corners", "color": "colour",
-    "background": "background", "logo": "logo",
+    "background": "background", "logo": "logo", "layout": "layout", "picture": "picture",
+    "picture_alt": "words of the picture",
 }
 
 
@@ -10341,7 +10357,9 @@ def _look_words(design: Any) -> str:
     not a key of a look shows too, so a card hides nothing."""
     if not isinstance(design, dict):
         return _form_value(design)
-    bits = [f"{_FORM_LOOK_WORDS.get(k) or 'other key ' + data(k)} {_form_value(v)}"
+    # The id of a picture tells a person nothing. ``_look_line`` names its file.
+    bits = ["a picture" if k == "picture" and _is_uuid(v) else
+            f"{_FORM_LOOK_WORDS.get(k) or 'other key ' + data(k)} {_form_value(v)}"
             for k, v in design.items()]
     return ", ".join(bits) or "the plain look"
 
@@ -10437,6 +10455,8 @@ async def crm_get_form(form: str) -> str:
                         "form with these changes. Visitors still see the values at the end.")
     files = await _picture_lines(None, form_.get("landing"), words=False)
     lines += [f"The picture in part {n} of the page is {file}." for n, file in files.items()]
+    if beside := await _look_line(None, form_.get("design"), words=False):
+        lines.append(f"The picture beside the form is {beside}.")
     if _form_keeps_a_draft(got):
         lines += await _form_waiting_lines(got, record)
     return "\n".join(lines)
@@ -10688,6 +10708,9 @@ async def crm_form_embed(form: str) -> str:
         "the token of the form.",
         "QR images (the member must be signed in to open one):",
     ]
+    if got.get("popup_snippet"):
+        out.insert(2, "There the member also picks how the form shows: in the page, as a popup or as "
+                      "a side tab. The last two show a button, and nothing opens by itself.")
     for qr in _rows_of(got.get("qr")):
         tag = qr.get("tag")
         if not tag:
@@ -10783,8 +10806,8 @@ _FORM_CODE_WORDS: dict[str, str] = {
         "multiselect field, and one of its options. The field that picks the pipeline always "
         "shows."),
     "kit_off": (
-        "Choose-many fields, ratings and fields that show only for an answer are not on for "
-        "this company yet."),
+        "Choose-many fields, ratings, fields that show only for an answer, form layouts and the "
+        "picture look are not on for this company yet."),
     "unknown_target": "This kind of record is not available for forms. Pick another one.",
     "unknown_field_key": (
         "A field saves to a CRM field that does not exist. Pick another CRM field."),
@@ -10820,7 +10843,7 @@ _FORM_CODE_WORDS: dict[str, str] = {
         "The company holds 100 pictures, the most that it can. Take a picture out of a form "
         "that nobody uses, and save that form. A picture that no form uses makes room 12 hours "
         "after it was added."),
-    "unknown_picture": "A picture of this page is gone. Ask the member to attach it again.",
+    "unknown_picture": "A picture of this form is gone. Ask the member to attach it again.",
     "mail_off": "The thank-you mail is off for this company. Ask the owner of the company.",
     "not_mailbox_owner": (
         "Only a CRM admin who owns that private mailbox can pick it for the "
@@ -11090,6 +11113,48 @@ async def _landing_upload(landing: Any, files: dict[str, bytes]) -> Any:
     return {**landing, "parts": parts}
 
 
+async def _look_files(design: Any) -> tuple[Any, dict[str, bytes], str]:
+    """:func:`_landing_files` for the picture of the look (WF-3e): a file that the
+    member attached. The id of a stored picture stays as it is."""
+    name = design.get("picture") if isinstance(design, dict) else None
+    if not name or _is_uuid(name):
+        return design, {}, ""
+    page, files, refusal = await _landing_files(
+        {"parts": [{"kind": "picture", "file": str(name)}]})
+    if refusal:
+        return design, {}, refusal
+    return {**design, "picture": page["parts"][0]["file"]}, files, ""
+
+
+async def _look_upload(design: Any, files: dict[str, bytes]) -> Any:
+    """:func:`_landing_upload` for the picture of the look."""
+    if not files:
+        return design
+    page = await _landing_upload(
+        {"parts": [{"kind": "picture", "file": design["picture"]}]}, files)
+    return {**design, "picture": page["parts"][0]["id"]}
+
+
+def _look_picture(design: Any) -> dict[str, Any] | None:
+    """The picture of a look as a part of a page, or None. A picture that the page
+    does not draw, because the look is another one, is none."""
+    if not isinstance(design, dict) or design.get("look") != "picture" or not design.get("picture"):
+        return None
+    name = str(design["picture"])
+    return {"kind": "picture", "id" if _is_uuid(name) else "file": name,
+            "alt": design.get("picture_alt")}
+
+
+async def _look_line(before: Any, after: Any, *, words: bool = True) -> str:
+    """The picture of the look *after* in words, or "" when *before* has it too."""
+    old, new = _look_picture(before), _look_picture(after)
+    if new is None or (old and old.get("id") and old.get("id") == new.get("id")):
+        return ""
+    said = data(new["alt"]) if new.get("alt") else "nothing"
+    return _picture_file(new, await _picture_rows([new])) + (
+        f". The page says of it: {said}" if words else "")
+
+
 async def _picture_rows(parts: list[dict[str, Any]]) -> dict[str, Any] | None:
     """The file name of each stored picture of *parts* that the company holds,
     by the id of the picture. None when the chat cannot read them."""
@@ -11134,24 +11199,31 @@ async def _picture_lines(before: Any, after: Any, *, words: bool = True) -> dict
     return out
 
 
-async def _picture_card(before: Any, after: Any, look: str) -> dict[str, Any]:
+async def _picture_card(before: Any, after: Any, look: str, *,
+                        looks: tuple[Any, Any] = (None, None)) -> dict[str, Any]:
     """The lines of a card that puts pictures in public: the publish, and a
     change of a form that is not a draft. A card draws no picture, so it names
-    each one and says how to see it (*look*). Empty with no new picture."""
-    lines = await _picture_lines(before, after)
+    each one and says how to see it (*look*). Empty with no new picture. *looks*
+    are the design before and after (WF-3e)."""
+    lines = {f"field Picture in part {n}": words
+             for n, words in (await _picture_lines(before, after)).items()}
+    if beside := await _look_line(*looks):
+        lines["field Picture beside the form"] = beside
     if not lines:
         return {}
-    return {"field Pictures": f"This card cannot show a picture. {look}",
-            **{f"field Picture in part {n}": words for n, words in lines.items()}}
+    return {"field Pictures": f"This card cannot show a picture. {look}", **lines}
 
 
-async def _picture_said(before: Any, after: Any) -> str:
+async def _picture_said(before: Any, after: Any, *,
+                        looks: tuple[Any, Any] = (None, None)) -> str:
     """What the answer of a draft write says of its new pictures, so the member
     knows which file went on the draft. "" with none."""
-    lines = await _picture_lines(before, after, words=False)
+    lines = list((await _picture_lines(before, after, words=False)).values())
+    if beside := await _look_line(*looks, words=False):
+        lines.append(beside)
     if not lines:
         return ""
-    return (" New on the draft: " + "; ".join(lines.values())
+    return (" New on the draft: " + "; ".join(lines)
             + ". Tell the member the name of each file that is on the draft now.")
 
 
@@ -11492,10 +11564,12 @@ async def _form_change_card(row: dict[str, Any], sent: dict[str, Any], title: st
         saves = ", ".join(_FORM_KEY_WORDS[k].lower() for k in sent)
         card["what changes"] = f"The draft saves: {saves}."
     else:
-        if "landing" in sent:
-            card.update(await _picture_card(row.get("landing"), sent["landing"], (
+        if {"landing", "design"} & set(sent):
+            card.update(await _picture_card(
+                row.get("landing"), sent.get("landing", row.get("landing")),
                 "To see each one first, say no here and add it in the editor: "
-                f"{_form_link(str(row.get('id') or ''))}")))
+                f"{_form_link(str(row.get('id') or ''))}",
+                looks=(row.get("design"), sent.get("design", row.get("design")))))
         for key, value in sent.items():
             if key == "thank_you":
                 card.update(_form_redirect_card(value))
@@ -11777,8 +11851,10 @@ async def _form_live_card(row: dict[str, Any], form: str, waits: str = "") -> di
     look = _form_card_key("design")
     if page and look in rest:
         page = {look: rest.pop(look), **page}
-    page = {**await _picture_card(None, row.get("landing"), (
-        f"Look at the page in the editor first: {_form_link(str(row.get('id') or ''))}")), **page}
+    page = {**await _picture_card(
+        None, row.get("landing"),
+        f"Look at the page in the editor first: {_form_link(str(row.get('id') or ''))}",
+        looks=(None, row.get("design"))), **page}
     fields = _rows_of(row.get("fields"))
     loose = [str(n) for n, f in enumerate(fields, start=1) if not isinstance(f.get("maps_to"), dict)]
     if loose:
@@ -11849,8 +11925,10 @@ async def crm_create_form(
     A publish needs ``privacy_contact``, the email that takes privacy
     requests. ``closes_at`` is an ISO time. ``design`` is what visitors see:
     headline (with none, they read ``name``), intro, button, look (clean,
-    soft, bold, quiet, night), columns (1, 2), corners (square, soft, round),
-    color (#rrggbb), background (auto, clear) and logo (true).
+    soft, bold, quiet, night, picture), columns (1, 2), corners (square, soft, round),
+    color (#rrggbb), background (auto, clear), logo (true), layout (whole, line,
+    steps: one question at a time), picture (a file attached to this chat, for the
+    look picture) and picture_alt (what it shows).
 
     ``landing`` makes the form a landing page, for a launch, an event or an ad:
     ``{"parts": [...]}``, 1 to 8 parts from the top down. One part is the form,
@@ -11882,6 +11960,8 @@ async def crm_create_form(
     if refusal:
         return refusal
     landing, files, refusal = await _landing_files(landing)
+    if not refusal:
+        design, shots, refusal = await _look_files(design)
     if refusal:
         return refusal
     body: dict[str, Any] = {"name": name, "target": target, "fields": fields,
@@ -11926,6 +12006,8 @@ async def crm_create_form(
     try:
         if files:
             body["landing"] = await _landing_upload(landing, files)
+        if shots:
+            body["design"] = await _look_upload(design, shots)
         made = await _post("/crm/forms", body)
     except GatewayRefusal as refused:
         return _form_write_refusal(refused)
@@ -11934,7 +12016,7 @@ async def crm_create_form(
     await _show_form_in_page(record)
     await _show_form_card(record)
     page = " " + _LANDING_NOTE.format(count=len(_landing_parts(landing))) if landing else ""
-    page += await _picture_said(None, landing)
+    page += await _picture_said(None, landing, looks=(None, design))
     return _form_done(made, record, f"Made the draft form {data(made.get('name') or name)} "
                                     f"(id={record}). {_FORM_DRAFT_NOTE}{page}")
 
@@ -12004,10 +12086,14 @@ async def crm_update_form(form: str, changes: dict[str, Any]) -> str:
     if refusal:
         return refusal
     page_given, files, refusal = await _landing_files(sent.get("landing"))
+    if not refusal:
+        look_given, shots, refusal = await _look_files(sent.get("design"))
     if refusal:
         return refusal
     if files:
         sent["landing"] = page_given
+    if shots:
+        sent["design"] = look_given
     changed = ", ".join(_FORM_KEY_WORDS[k].lower() for k in sent)
     before = _form_draft_change(row, sent)
     # WF-6a: a draft in a clear chat needs no card, except for the lines of
@@ -12035,6 +12121,8 @@ async def crm_update_form(form: str, changes: dict[str, Any]) -> str:
     try:
         if files:
             sent["landing"] = await _landing_upload(sent["landing"], files)
+        if shots:
+            sent["design"] = await _look_upload(sent["design"], shots)
         if waits:
             # The route keeps the whole draft, so the changes that wait go back with it.
             done = await _put(f"/crm/forms/{record}/pending",
@@ -12047,7 +12135,8 @@ async def crm_update_form(form: str, changes: dict[str, Any]) -> str:
         said = before or f"{changed}. The values before are too long to show, so it has no undo."
         page = (" " + _LANDING_NOTE.format(count=len(_landing_parts(sent["landing"])))
                 if sent.get("landing") else "")
-        page += await _picture_said(row.get("landing"), page_given)
+        page += await _picture_said(row.get("landing"), page_given,
+                                    looks=(row.get("design"), look_given))
         kind, note = (("live", _FORM_WAITS_NOTE) if waits and row.get("status") == "live" else
                       ("paused", _FORM_WAITS_NOTE) if waits else ("draft", _FORM_DRAFT_NOTE))
         return _form_done(done, record, f"Changed the {kind} form {data(title)}: {said} "

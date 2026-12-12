@@ -61,7 +61,8 @@ export function pickOf(el: Element | null): Found | null {
     const details = el.closest("summary")?.closest("details") ?? undefined;
     return { pick: { kind: "page", part: place }, box: part, details };
   }
-  return { pick: { kind: "look" }, box: null };
+  const shot = el.closest(".shot");
+  return { pick: { kind: "look" }, box: shot };
 }
 
 /** The element of `pick` in the page, to outline it. */
