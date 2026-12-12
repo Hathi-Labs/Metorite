@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { boundsOf, clampHeight, decodeLine, encodeLine, MAX_CLUSTERED, MAX_POINTS, splitMarkers, splitNote, viewMoved } from "./geo";
+import { boundsOf, clampHeight, decodeLine, encodeLine, MAX_CLUSTERED, MAX_POINTS, placeCard, splitMarkers, splitNote, viewMoved } from "./geo";
 import { canvasResolver, parseColor, toHex } from "./paint";
 import { parseMapUrl, requestPath, validTile } from "./requests";
 
@@ -101,6 +101,28 @@ describe("the geometry of the part", () => {
     expect(clampHeight(5000)).toBe(960);
     expect(viewMoved({ lat: 1, lng: 2, zoom: 3 }, { lat: 1, lng: 2, zoom: 3 })).toBe(false);
     expect(viewMoved({ lat: 1, lng: 2, zoom: 3 }, { lat: 1, lng: 2.001, zoom: 3 })).toBe(true);
+  });
+
+  it("the card stays inside the map box: above, below near the top, and never past a side", () => {
+    const box = { width: 800, height: 400 };
+    const card = { width: 288, height: 120 };
+    const inside = (p: { left: number; top: number }) =>
+      p.left >= 8 && p.top >= 8 && p.left + card.width <= box.width - 8 && p.top + card.height <= box.height - 8;
+    // The middle: above the point, centred on it.
+    expect(placeCard({ x: 400, y: 300 }, card, box)).toEqual({ left: 256, top: 164, below: false });
+    // Near the top edge: below the point.
+    const top = placeCard({ x: 400, y: 30 }, card, box);
+    expect(top.below).toBe(true);
+    expect(top.top).toBe(46);
+    // Near each side edge: the card stays in, and still covers no part outside.
+    for (const x of [5, 40, 760, 795]) {
+      for (const y of [12, 200, 390]) {
+        const p = placeCard({ x, y }, card, box);
+        expect(inside(p), `${x},${y} -> ${JSON.stringify(p)}`).toBe(true);
+      }
+    }
+    // A card larger than the box keeps its top left corner, so its title and close button show.
+    expect(placeCard({ x: 50, y: 20 }, { width: 900, height: 500 }, box)).toMatchObject({ left: 8, top: 8 });
   });
 
   it("parses the token syntax of globals.css", () => {

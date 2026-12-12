@@ -14,7 +14,8 @@
    "tiles": [
     "cc-map://tiles/{z}/{x}/{y}"
    ],
-   "maxzoom": 15
+   "maxzoom": 15,
+   "sparse": true
   }
  },
  "layers": [

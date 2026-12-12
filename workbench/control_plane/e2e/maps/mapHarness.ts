@@ -121,6 +121,8 @@ export interface ServeOptions {
   hold?: boolean;
   /** Answer the India outline with 500 the first time (the failed state). */
   failOnce?: boolean;
+  /** Answer the countries file with 500 the first time (a failure after the map is ready). */
+  failCountriesOnce?: boolean;
 }
 
 export async function serveHarness(p: Page, harness: Harness, opts: ServeOptions = {}): Promise<Served> {
@@ -130,6 +132,7 @@ export async function serveHarness(p: Page, harness: Harness, opts: ServeOptions
   const gate = new Promise<void>((r) => (released = r));
   served.release = () => released();
   let failed = false;
+  let countriesFailed = false;
   p.on("request", (r: Request) => served.requests.push(r.url()));
 
   await p.route(/.*/, async (route: Route) => {
@@ -157,6 +160,10 @@ export async function serveHarness(p: Page, harness: Harness, opts: ServeOptions
           return route.fulfill({ status: 500, contentType: "application/json", body: '{"error":"test"}' });
         }
         if (opts.hold) await gate;
+      }
+      if (boundary[1] === "countries" && opts.failCountriesOnce && !countriesFailed) {
+        countriesFailed = true;
+        return route.fulfill({ status: 500, contentType: "application/json", body: '{"error":"test"}' });
       }
       return route.fulfill({ status: 200, contentType: "application/geo+json", body: readFileSync(path.join(BOUNDARIES, `${boundary[1]}.geojson`)) });
     }

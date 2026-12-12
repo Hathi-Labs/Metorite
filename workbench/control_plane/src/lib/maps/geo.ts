@@ -141,3 +141,34 @@ export function clampHeight(height: number | undefined): number {
 export function viewMoved(a: MapViewState, b: MapViewState): boolean {
   return Math.abs(a.lat - b.lat) > 1e-6 || Math.abs(a.lng - b.lng) > 1e-6 || Math.abs(a.zoom - b.zoom) > 1e-4;
 }
+
+export interface CardPlace {
+  /** The top left corner of the card, in the px of the map box. */
+  left: number;
+  top: number;
+  /** True when the card sits below its point. */
+  below: boolean;
+}
+
+/**
+ * Where the card of a clicked point goes, so the map box never cuts it. The card sits above its
+ * point. Near the top edge it goes below, and it never passes a side edge. A card larger than the
+ * box keeps its top left corner in the box, so its title and its close button stay in view.
+ */
+export function placeCard(
+  point: { x: number; y: number },
+  card: { width: number; height: number },
+  box: { width: number; height: number },
+  gap = 16,
+  margin = 8,
+): CardPlace {
+  const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+  const left = clamp(point.x - card.width / 2, margin, Math.max(margin, box.width - card.width - margin));
+  const aboveTop = point.y - gap - card.height;
+  const belowTop = point.y + gap;
+  const aboveFits = aboveTop >= margin;
+  const belowFits = belowTop + card.height <= box.height - margin;
+  const below = !aboveFits && (belowFits || box.height - point.y > point.y);
+  const top = clamp(below ? belowTop : aboveTop, margin, Math.max(margin, box.height - card.height - margin));
+  return { left, top, below };
+}

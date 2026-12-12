@@ -1278,7 +1278,9 @@ These bind every slice of this rung. A reviewer refuses a slice that breaks one.
    wait for our own router (MAPS-6).
 7. **The official outline of India.** Every map that shows India draws its outline
    from DataMeet `india-composite` (CC0). A basemap's own country lines are hidden.
-   The map credits each source (DataMeet, Natural Earth, OpenStreetMap).
+   The map credits each source (DataMeet, Natural Earth, OpenStreetMap). The official
+   outline draws to zoom 8. Above it, no border is drawn: the outline file is too
+   coarse for a street zoom (STU-MAPS 11c).
 8. **Records with no place are never lost.** Each map shows "N have no place" as a chip.
    The chip opens the list of those records, with "Fill them".
 9. **Every state of the screen is drawn.** Each slice draws these states:

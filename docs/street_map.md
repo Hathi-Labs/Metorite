@@ -19,13 +19,16 @@ The map part credits DataMeet, Natural Earth and OpenStreetMap on each map, alwa
 ## Build it
 
 The build reads the Protomaps build with HTTP range requests. It never downloads the whole
-build (about 140 GB). It needs `npm install` in `workbench/control_plane`.
+build (about 140 GB). It takes only a 206 answer with the exact range, so a host that ignores the
+range stops the run. It checks the size of the build against the list of Protomaps, and it stops
+when the size or the ETag changes during the run. It needs `npm install` in
+`workbench/control_plane`.
 
 ```bash
 bash scripts/maps/build_street_map.sh full --dry-run              # the sizes only
 bash scripts/maps/build_street_map.sh full /path/street_map.pmtiles
 bash scripts/maps/build_street_map.sh local /path/street_map_local.pmtiles   # about 13 MB
-bash scripts/maps/build_street_map.sh fixture                     # the test fixture, 7 tiles
+bash scripts/maps/build_street_map.sh fixture                     # the test fixture, 8 tiles
 ```
 
 The last line of a build prints the size and the sha256. Keep them: they are the deploy evidence.
@@ -37,7 +40,10 @@ lists them. A new build can move a layer, so run `node scripts/maps-styles.mjs -
 ## Put it on the box
 
 This step needs the grant `deploy-write` (`.claude/OWNER_GRANTS.md`). The target is
-`/opt/acb/data/maps/street_map.pmtiles`. Git ignores `data/`, so a deploy never touches it.
+`/opt/acb/data/maps/street_map.pmtiles`. That folder is outside the checkout of the box
+(`/opt/acb/app`, the `WorkingDirectory` of `acb-gateway.service`), so a deploy never touches it.
+`scripts/vps_apply.sh` runs `npm ci` in `/opt/acb/app/workbench/control_plane` with the dev
+dependencies, so `node` and the `pmtiles` package are there.
 
 1. Check the disk. The file needs 4.1 GB, and the copy needs the same again while it moves.
 
@@ -48,7 +54,7 @@ This step needs the grant `deploy-write` (`.claude/OWNER_GRANTS.md`). The target
 2. Build the file on the box, so 4 GB does not cross the network twice.
 
    ```bash
-   ssh metorite 'mkdir -p /opt/acb/data/maps && cd /opt/acb/workbench/control_plane && \
+   ssh metorite 'mkdir -p /opt/acb/data/maps && cd /opt/acb/app/workbench/control_plane && \
      node scripts/maps-street-map.mjs --preset full --out /opt/acb/data/maps/street_map.pmtiles'
    ```
 

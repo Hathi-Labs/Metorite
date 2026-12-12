@@ -13,6 +13,7 @@ import { resolveHue } from "@/lib/statusAccent";
 import { THEME } from "@/lib/theme/themes";
 
 import {
+  BORDER_MAX_ZOOM,
   CLUSTER_STEPS,
   clusterCountLayer,
   clusterLayer,
@@ -179,6 +180,32 @@ describe("item 5: regions by feature state", () => {
     const style = composeStyle(mapStyle("light"), { palette: palette(), markers: [], cluster: true, ring: null, routes: [], regionMax: null });
     expect(style.sources[SOURCES.countries]).toBeUndefined();
     expect(style.layers.some((l) => l.id === LAYERS.statesFill)).toBe(false);
+  });
+});
+
+describe("borders draw only to a regional zoom (CRX rule 7)", () => {
+  it("the outline, the state lines and the region fills stop at BORDER_MAX_ZOOM", () => {
+    const style = composeStyle(mapStyle("light"), { palette: palette(), markers: [], cluster: true, ring: null, routes: [], regionMax: 9 });
+    const borders = [LAYERS.outline, LAYERS.statesLine, LAYERS.statesFill, LAYERS.countriesFarFill];
+    for (const id of borders) {
+      const layer = style.layers.find((l) => l.id === id)!;
+      expect(layer.maxzoom, id).toBe(BORDER_MAX_ZOOM);
+    }
+    expect(style.layers.find((l) => l.id === LAYERS.countriesFill)!.maxzoom).toBeLessThanOrEqual(BORDER_MAX_ZOOM);
+  });
+
+  it("the limit keeps the simplified line within a few pixels of the true border", () => {
+    // 0.03 degrees of tolerance is about 3,340 m. At 20 degrees north, a pixel just below zoom N is
+    // about 156,543 * cos(20) / 2^N m wide, the smallest pixel at which a border still draws.
+    const worstPx = 3340 / ((156543 * Math.cos((20 * Math.PI) / 180)) / 2 ** BORDER_MAX_ZOOM);
+    expect(BORDER_MAX_ZOOM).toBeLessThanOrEqual(8);
+    expect(worstPx).toBeLessThan(6);
+  });
+
+  it("no layer of the street map draws a border at any zoom", () => {
+    for (const mode of ["light", "dark"] as const) {
+      expect(mapStyle(mode).layers.filter((l) => l["source-layer"] === "boundaries")).toEqual([]);
+    }
   });
 });
 

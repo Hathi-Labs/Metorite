@@ -12,8 +12,8 @@
  * 5. Regions: the states of India at India zoom and the countries at world zoom. The value of each
  *    region goes in by feature state (`v`), keyed by the feature property `key` (`promoteId`).
  *
- * The India outline is always on top of the street map, below the labels (CRX rule 7). The base
- * style draws no border line of its own (`scripts/maps-styles.mjs`).
+ * The India outline is on top of the street map, below the labels, up to BORDER_MAX_ZOOM (CRX
+ * rule 7). The base style draws no border line of its own (`scripts/maps-styles.mjs`).
  */
 import { routePoints } from "./geo";
 import type { MapPalette } from "./paint";
@@ -53,6 +53,14 @@ export const CLUSTER_MAX_ZOOM = 11;
 export const COUNT_FONT = ["Noto Sans Medium"];
 /** At this zoom and past it, the states of India show in place of India the country. */
 export const STATES_MIN_ZOOM = 3.5;
+/**
+ * The borders draw below this zoom, and never at it or past it (CRX rule 7). The boundary files are
+ * simplified at 0.03 degrees, about 3.3 km. At 20 degrees north a pixel is about 575 m at zoom 8,
+ * so below zoom 8 the line stays within about 6 px of the true border, and a state fills the view
+ * at zoom 6 to 7. Past it the line could put a border village on the wrong side. So at a street
+ * zoom no country line and no state line draws: the street map hides its own borders too.
+ */
+export const BORDER_MAX_ZOOM = 8;
 
 const VALUE: Expression = ["coalesce", ["feature-state", "v"], 0];
 
@@ -220,10 +228,11 @@ export function regionLayers(p: MapPalette, max: number): LayerSpec[] {
       type: "fill",
       source: SOURCES.countries,
       minzoom: STATES_MIN_ZOOM,
+      maxzoom: BORDER_MAX_ZOOM,
       filter: ["!=", ["get", "key"], "IN"],
       paint,
     },
-    { id: LAYERS.statesFill, type: "fill", source: SOURCES.states, minzoom: STATES_MIN_ZOOM, paint },
+    { id: LAYERS.statesFill, type: "fill", source: SOURCES.states, minzoom: STATES_MIN_ZOOM, maxzoom: BORDER_MAX_ZOOM, paint },
   ];
 }
 
@@ -233,6 +242,7 @@ export function statesLineLayer(p: MapPalette): LayerSpec {
     type: "line",
     source: SOURCES.states,
     minzoom: 2.5,
+    maxzoom: BORDER_MAX_ZOOM,
     paint: {
       "line-color": p.stateLine,
       "line-opacity": 0.45,
@@ -246,6 +256,7 @@ export function outlineLayer(p: MapPalette): LayerSpec {
     id: LAYERS.outline,
     type: "line",
     source: SOURCES.outline,
+    maxzoom: BORDER_MAX_ZOOM,
     paint: {
       "line-color": p.outline,
       "line-width": ["interpolate", ["linear"], ["zoom"], 2, 0.6, 7, 1.6],

@@ -23,11 +23,11 @@
 import "maplibre-gl/dist/maplibre-gl.css";
 
 import type * as MapLibre from "maplibre-gl";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import Button from "@/components/ui/Button";
 import { Skeleton } from "@/components/ui/Skeleton";
-import { boundsOf, clampHeight, INDIA_VIEW, splitMarkers, splitNote, viewMoved } from "@/lib/maps/geo";
+import { boundsOf, clampHeight, INDIA_VIEW, placeCard as cardPlace, splitMarkers, splitNote, viewMoved } from "@/lib/maps/geo";
 import { composeStyle, LAYERS, SOURCES } from "@/lib/maps/layers";
 import { canvasResolver, mapPalette, type MapPalette } from "@/lib/maps/paint";
 import { MAP_SCHEME, PAGE_WORKER_PATH, parseMapUrl } from "@/lib/maps/requests";
@@ -83,6 +83,7 @@ type Phase = "loading" | "ready" | "failed";
 /** One transport for each document: the protocol of MapLibre is global. */
 let documentTransport: MapTransport | null = null;
 let enginePromise: Promise<Engine> | null = null;
+let loadedEngine: Engine | null = null;
 
 async function protocolLoad(params: MapLibre.RequestParameters, abort: AbortController) {
   const request = parseMapUrl(params.url);
@@ -90,7 +91,16 @@ async function protocolLoad(params: MapLibre.RequestParameters, abort: AbortCont
   const transport = documentTransport;
   if (!transport) throw new Error("MapView has no transport");
   const bytes = await transport(request, abort.signal);
-  if (bytes === null) return { data: new ArrayBuffer(0) };
+  if (bytes === null) {
+    // A tile that the street map file does not hold (204) is a 404 for MapLibre, never an empty
+    // tile. On a 404 MapLibre asks for the parent tile, and the next one up, until one holds data:
+    // past zoom 6 the world outside India comes from the tiles of zoom 6. An empty tile would count
+    // as data and paint the land with the colour of the water. A 404 also fires no error event.
+    if (request.kind === "tile" && loadedEngine) {
+      throw new loadedEngine.AJAXError(404, "Not Found", params.url, new Blob());
+    }
+    return { data: new ArrayBuffer(0) };
+  }
   if (params.type === "json") return { data: JSON.parse(new TextDecoder().decode(bytes)) as object };
   if (params.type === "string") return { data: new TextDecoder().decode(bytes) };
   return { data: bytes };
@@ -104,6 +114,7 @@ function loadEngine(): Promise<Engine> {
       if (!ml.getWorkerUrl()) {
         ml.setWorkerUrl(new URL(`${PAGE_WORKER_PATH}?v=${ml.getVersion()}`, window.location.href).href);
       }
+      loadedEngine = ml;
       ml.addProtocol(MAP_SCHEME, protocolLoad);
       return ml;
     })
@@ -172,6 +183,10 @@ export default function MapView({
   label,
 }: MapViewProps) {
   const box = useRef<HTMLDivElement>(null);
+  const frame = useRef<HTMLDivElement>(null);
+  const cardRef = useRef<HTMLDivElement>(null);
+  /** True once the map fitted its markers. Each new map (Try again) fits again. */
+  const fitted = useRef(false);
   const mapRef = useRef<MapLibre.Map | null>(null);
   /** The recent views that the map reported through `onViewChange`. */
   const reported = useRef<MapViewState[]>([]);
@@ -246,6 +261,7 @@ export default function MapView({
     let gone = false;
     let failed = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    fitted.current = false;
     const fail = (why: unknown) => {
       if (gone || failed) return;
       failed = true;
@@ -360,7 +376,6 @@ export default function MapView({
   }, [view, phase]);
 
   // The fit, once the map is ready, when no view is set.
-  const fitted = useRef(false);
   useEffect(() => {
     const map = mapRef.current;
     if (!map || phase !== "ready" || view || fitted.current || fit === "none") return;
@@ -389,8 +404,22 @@ export default function MapView({
   const empty = phase === "ready" && split.drawn.length === 0 && !regions && !(routes && routes.length);
   const card = openId && renderCard && cardAt ? renderCard(openId) : null;
 
+  // The card stays inside the map box: above its point, below it near the top edge, and never past
+  // a side edge (`placeCard` of lib/maps/geo.ts). It shows once it has its place.
+  useLayoutEffect(() => {
+    const el = cardRef.current;
+    const outer = frame.current;
+    if (!el || !outer || !cardAt) return;
+    const at = cardPlace(cardAt, { width: el.offsetWidth, height: el.offsetHeight }, { width: outer.clientWidth, height: outer.clientHeight });
+    el.style.left = `${at.left}px`;
+    el.style.top = `${at.top}px`;
+    el.dataset.side = at.below ? "below" : "above";
+    el.style.visibility = "visible";
+  }, [cardAt, card]);
+
   return (
     <div
+      ref={frame}
       role="region"
       aria-label={label}
       className="relative w-full overflow-hidden rounded-lg border border-border bg-muted"
@@ -411,7 +440,8 @@ export default function MapView({
         <div
           role="group"
           className="absolute z-20 w-72 max-w-[calc(100%-1rem)] rounded-xl border border-border bg-card p-3 text-sm text-foreground shadow-lg"
-          style={{ left: cardAt.x, top: cardAt.y, transform: "translate(-50%, calc(-100% - 16px))" }}
+          ref={cardRef}
+          style={{ left: 0, top: 0, visibility: "hidden" }}
           data-map-card=""
         >
           <div className="absolute right-1 top-1">

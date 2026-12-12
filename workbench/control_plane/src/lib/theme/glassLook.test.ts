@@ -256,10 +256,18 @@ function utilityOf(token: string): string {
  * goes here only when its component is never mounted in classic, and the
  * comment says where that is decided.
  */
-const GLASS_ONLY_FILES: string[] = [
-  // STU-MAPS 11c: `text-field` there is a layout key of MapLibre, not a class. The file holds no class.
-  "lib/maps/layers.ts",
-];
+const GLASS_ONLY_FILES: string[] = [];
+
+/**
+ * A token that looks like a glass-only class but is not a class, by file and with its reason. Only
+ * the named token in the named file is skipped. Every other token of that file is still read.
+ */
+const NOT_A_CLASS: Record<string, { tokens: string[]; reason: string }> = {
+  "lib/maps/layers.ts": {
+    tokens: ["text-field"],
+    reason: "the layout key of a MapLibre label (STU-MAPS 11c). The file builds map layers and holds no class.",
+  },
+};
 
 // ── The colour edge and the scrollbars (GL-10) ───────────────────────────────
 
@@ -344,12 +352,25 @@ describe("glass-only classes", () => {
       // A class token: variants joined by ':' and then the utility.
       for (const m of text.matchAll(/[!\w:/\[\].-]+/g)) {
         const token = m[0];
+        if (NOT_A_CLASS[rel]?.tokens.includes(token)) continue;
         if (!GLASS_ONLY_CLASS.test(utilityOf(token))) continue;
         if (token.split(":").slice(0, -1).includes("glass")) continue;
         offenders.push(`${rel}: ${token}`);
       }
     }
     expect(offenders).toEqual([]);
+  });
+
+  it("each token that is not a class is still in its file, and has a reason", () => {
+    for (const [rel, entry] of Object.entries(NOT_A_CLASS)) {
+      const text = readFileSync(join(SRC, rel), "utf8");
+      expect(entry.reason.length, rel).toBeGreaterThan(20);
+      for (const token of entry.tokens) {
+        expect(text.includes(`"${token}"`), `${rel} no longer holds ${token}: drop it from NOT_A_CLASS`).toBe(true);
+        // The token is a glass-only class form, so the skip is what keeps the file clean.
+        expect(GLASS_ONLY_CLASS.test(utilityOf(token)), token).toBe(true);
+      }
+    }
   });
 
   it("recognise the forms a later slice could slip past it", () => {

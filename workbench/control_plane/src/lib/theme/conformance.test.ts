@@ -61,7 +61,8 @@
  *    rule — *the primitive layer is real where it claims to be* — not a ninth.
  * 9. **One map engine, imported in one file.** CRX §18 rule 5 and STU-MAPS 11c
  *    (task 6242): `components/ui/MapView.tsx` is the one file that imports
- *    `maplibre-gl`, its types and its CSS included. A CRM layout, the chat card
+ *    `maplibre-gl`, its types and its CSS included. The rule reads each script
+ *    file under `src/` (.js and .mjs too), and each form of an import. A CRM layout, the chat card
  *    and the screen kit draw a map through that part, so the map keeps one
  *    look, one credit line and one transport to our own host. The vendor build
  *    of a screen frame (MAPS-1a) reads `node_modules` from a script, outside
@@ -1381,16 +1382,35 @@ describe("the headless substrate is wrapped, not imported", () => {
 
 describe("the map engine is imported by the map part alone", () => {
   /**
-   * `maplibre-gl` and every subpath (`maplibre-gl/dist/maplibre-gl.css`), in the
-   * `from` form, the side-effect form, the type form and the `import()` form.
-   * ⚠️ No `g` flag, for the reason that rule 8 gives.
+   * `maplibre-gl` and every subpath (`maplibre-gl/dist/maplibre-gl.css`), in the `from` form, the
+   * side-effect form, the type form, the `import()` form with any quote (a backtick too) and the
+   * `require()` form. ⚠️ No `g` flag, for the reason that rule 8 gives.
    */
-  const ENGINE =
-    /from\s+["']maplibre-gl(?:\/[^"']*)?["']|import\s+["']maplibre-gl(?:\/[^"']*)?["']|import\(\s*["']maplibre-gl(?:\/[^"']*)?["']|require\(\s*["']maplibre-gl(?:\/[^"']*)?["']/;
+  const Q = "[\"'`]";
+  const SPEC = `maplibre-gl(?:/[^"'\`]*)?${Q}`;
+  const ENGINE = new RegExp(
+    `from\\s+${Q}${SPEC}|import\\s+${Q}${SPEC}|import\\(\\s*${Q}${SPEC}|require\\(\\s*${Q}${SPEC}`,
+  );
   const MAP_PART = "components/ui/MapView.tsx";
 
+  /** Every script file under `src/`: .ts, .tsx, .js, .jsx, .mjs and .cjs, tests left out. */
+  function scriptFiles(): string[] {
+    const out: string[] = [];
+    const walk = (dir: string) => {
+      for (const entry of readdirSync(dir)) {
+        const full = join(dir, entry);
+        if (statSync(full).isDirectory()) walk(full);
+        else if (/\.(?:[mc]?[jt]sx?)$/.test(entry) && !/\.test\.[mc]?[jt]sx?$/.test(entry)) {
+          out.push(relative(SRC, full).split(sep).join("/"));
+        }
+      }
+    };
+    walk(SRC);
+    return out.sort();
+  }
+
   it("no file other than components/ui/MapView.tsx imports maplibre-gl", () => {
-    const offenders = sourceFiles().filter((f) => f !== MAP_PART && ENGINE.test(strip(read(f))));
+    const offenders = scriptFiles().filter((f) => f !== MAP_PART && ENGINE.test(strip(read(f))));
     expect(
       offenders,
       "Draw a map with `components/ui/MapView.tsx`, and never import MapLibre " +
@@ -1400,12 +1420,29 @@ describe("the map engine is imported by the map part alone", () => {
     ).toEqual([]);
   });
 
-  it("the map part does import it, so the rule fences something", () => {
+  it("the rule reads .js and .mjs files too", () => {
+    const files = scriptFiles();
+    expect(files.some((f) => f.endsWith(".mjs")), "no .mjs file found: the scan broke").toBe(true);
+    expect(files).toContain(MAP_PART);
+    expect(files.filter((f) => f.endsWith(".test.ts"))).toEqual([]);
+  });
+
+  it("the map part does import it, and each form of an import is caught", () => {
     expect(ENGINE.test(strip(read(MAP_PART))), "MapView.tsx no longer imports maplibre-gl").toBe(true);
-    expect(ENGINE.test('import type { Map } from "maplibre-gl";')).toBe(true);
-    expect(ENGINE.test('import "maplibre-gl/dist/maplibre-gl.css";')).toBe(true);
-    expect(ENGINE.test('const ml = await import("maplibre-gl");')).toBe(true);
+    for (const line of [
+      'import type { Map } from "maplibre-gl";',
+      "import * as ml from 'maplibre-gl';",
+      'import "maplibre-gl/dist/maplibre-gl.css";',
+      'const ml = await import("maplibre-gl");',
+      "const ml = await import(`maplibre-gl`);",
+      "const css = import( `maplibre-gl/dist/maplibre-gl.css` );",
+      'const ml = require("maplibre-gl");',
+      'export { Map } from "maplibre-gl";',
+    ]) {
+      expect(ENGINE.test(line), line).toBe(true);
+    }
     expect(ENGINE.test('import x from "maplibre-gl-extra";')).toBe(false);
+    expect(ENGINE.test("const name = `maplibre-gl`;")).toBe(false);
   });
 });
 

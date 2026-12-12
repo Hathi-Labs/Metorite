@@ -104,17 +104,55 @@ const ROUTE: [number, number][] = [[77.59, 12.97], [77.2, 12.8], [76.95, 12.55],
 
 function Harness() {
   const [view, setView] = useState<MapViewState>(
-    CASE === "single" ? { lat: 12.97, lng: 77.59, zoom: 11 } : CASE === "kashmir" ? { lat: 34.5, lng: 75.0, zoom: 4.6 } : CASE === "route" ? { lat: 12.65, lng: 77.1, zoom: 8 } : { lat: 21.5, lng: 78.9, zoom: 3.7 },
+    CASE === "single"
+      ? { lat: 12.97, lng: 77.59, zoom: 11 }
+      : CASE === "kashmir"
+        ? { lat: 34.5, lng: 75.0, zoom: 4.6 }
+        : CASE === "route"
+          ? { lat: 12.65, lng: 77.1, zoom: 8 }
+          : CASE === "dubai"
+            ? { lat: 25.2, lng: 55.27, zoom: 11 }
+            : CASE === "mumbai"
+              ? { lat: 19.07, lng: 72.87, zoom: Number(params.get("zoom") ?? 11) }
+              : { lat: 21.5, lng: 78.9, zoom: 3.7 },
   );
+  const [withRegions, setWithRegions] = useState(false);
   useEffect(() => {
     window.__setView = setView;
   }, []);
   const [shown, setShown] = useState(CASE !== "lazy");
+  const city = (name: string, n: number) => RECORDS.filter((r) => r.city === name).slice(0, n);
   const markers =
-    CASE === "empty" || CASE === "regions" || CASE === "kashmir" || CASE === "route" ? [] : CASE === "single" ? RECORDS.filter((r) => r.city === "Bengaluru").slice(0, 15) : RECORDS;
+    CASE === "empty" || CASE === "regions" || CASE === "kashmir" || CASE === "route"
+      ? []
+      : CASE === "single" || CASE === "fit"
+        ? city("Bengaluru", 15)
+        : CASE === "dubai"
+          ? city("Dubai", 22)
+          : CASE === "mumbai"
+            ? city("Mumbai", 70)
+            : RECORDS;
   if (!shown) {
     return (
       <Button onClick={() => void watchMaps().then(() => setShown(true))}>Show the map</Button>
+    );
+  }
+  if (CASE === "fit") {
+    // A failure past ready: the regions load the countries file after the map is ready.
+    return (
+      <div className="space-y-2">
+        <Button onClick={() => setWithRegions(true)}>Add regions</Button>
+        <MapView
+          transport={fetchTransport}
+          tokens={shellTokens}
+          markers={markers}
+          cluster={false}
+          regions={withRegions ? { key: "Deals", values: byState } : undefined}
+          onMoveEnd={(e) => log("moveend", e)}
+          height={480}
+          label="Deals on the map"
+        />
+      </div>
     );
   }
   return (
@@ -122,7 +160,7 @@ function Harness() {
       transport={fetchTransport}
       tokens={shellTokens}
       markers={markers}
-      cluster={CASE !== "single"}
+      cluster={CASE !== "single" && CASE !== "dubai"}
       colorBy={{ key: "stage", scale: "status" }}
       renderCard={(id) => <Card id={id} />}
       onMarkerClick={(id) => log("marker", id)}

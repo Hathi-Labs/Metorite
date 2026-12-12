@@ -25,109 +25,23 @@
  *
  * `--check` also reads the layer list of the street map fixture
  * (`tests/fixtures/maps/street_map_fixture.pmtiles`) and fails when a style names another layer.
+ * The build of the styles is `scripts/mapsStyleBuild.mjs`, a module with no shebang.
  * Fences: `src/lib/maps/styles.test.ts` and this `--check` (11c done-when 3).
  */
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { gunzipSync } from "node:zlib";
+
+import { ASSETS_COMMIT, buildStyles, fileLayers, fontStacks, SPRITE_VERSION, SPRITES } from "./mapsStyleBuild.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const REPO = path.resolve(ROOT, "..", "..");
 const STYLES = path.join(ROOT, "src", "lib", "maps", "styles");
 const PUBLIC = path.join(ROOT, "public", "maps");
 const FIXTURE = path.join(REPO, "tests", "fixtures", "maps", "street_map_fixture.pmtiles");
-
-/** The commit of `protomaps/basemaps-assets` that the glyphs and the sprites come from. */
-export const ASSETS_COMMIT = "028c18f713baecad011301ff7a69acc39bcc2ae7";
 const ASSETS_URL = `https://raw.githubusercontent.com/protomaps/basemaps-assets/${ASSETS_COMMIT}`;
-/** The sprite set of basemaps 5.x. */
-const SPRITE_VERSION = "v4";
-export const SPRITES = ["light", "dark"];
-/** The zoom range of the street map file. MapView over-zooms past it. */
-export const TILE_MAX_ZOOM = 15;
 
-/** The land and the water of the approved look, for the light flavor only. */
-const LIGHT_LOOK = { background: "#dde8f2", water: "#dde8f2", earth: "#f5f4f0" };
-
-/** `#rrggbb` or `rgba(r, g, b, a)` to [r, g, b]. */
-function channels(css) {
-  const hex = /^#([0-9a-f]{6})$/i.exec(css);
-  if (hex) return [0, 2, 4].map((i) => parseInt(hex[1].slice(i, i + 2), 16));
-  const fn = /\(([^)]*)\)/.exec(css);
-  return fn[1].split(",").slice(0, 3).map((v) => Number(v.trim()));
-}
-/** Mix a colour toward another by `t`, as `#rrggbb`. */
-function toward(css, to, t) {
-  const [a, b] = [channels(css), channels(to)];
-  return `#${a.map((v, i) => Math.round(v + (b[i] - v) * t).toString(16).padStart(2, "0")).join("")}`;
-}
-
-/**
- * The light flavor, calmed toward the land of the approved look: the land cover and the parks keep
- * a hint of their hue, so the points of the CRM stay the loudest thing on the map.
- */
-function lightFlavor(base) {
-  const earth = LIGHT_LOOK.earth;
-  const landcover = Object.fromEntries(Object.entries(base.landcover).map(([k, v]) => [k, toward(v, earth, 0.7)]));
-  const calm = Object.fromEntries(
-    ["park_a", "park_b", "wood_a", "wood_b", "scrub_a", "scrub_b"].map((k) => [k, toward(base[k], earth, 0.45)]),
-  );
-  return { ...base, ...LIGHT_LOOK, ...calm, landcover };
-}
-
-/** The two styles, as objects. */
-export async function buildStyles() {
-  const basemaps = await import("@protomaps/basemaps");
-  const version = JSON.parse(readFileSync(path.join(ROOT, "node_modules", "@protomaps", "basemaps", "package.json"), "utf8")).version;
-  const out = {};
-  for (const mode of SPRITES) {
-    const flavor = mode === "light" ? lightFlavor(basemaps.namedFlavor(mode)) : basemaps.namedFlavor(mode);
-    const layers = basemaps
-      .layers("protomaps", flavor, { lang: "en" })
-      // Rule 7: no line of the street map may stand for a border. MapView draws the official outline.
-      .filter((l) => l["source-layer"] !== "boundaries");
-    out[mode] = {
-      version: 8,
-      name: `cc-map-${mode}`,
-      metadata: { "cc:generator": "scripts/maps-styles.mjs", "cc:basemaps": version, "cc:assets": ASSETS_COMMIT },
-      glyphs: "cc-map://glyphs/{fontstack}/{range}.pbf",
-      sprite: `cc-map://sprites/${mode}`,
-      sources: {
-        protomaps: { type: "vector", tiles: ["cc-map://tiles/{z}/{x}/{y}"], maxzoom: TILE_MAX_ZOOM },
-      },
-      layers,
-    };
-  }
-  return out;
-}
-
-/** Each font stack that a style names, one font in each. */
-export function fontStacks(style) {
-  const found = new Set();
-  const walk = (v) => {
-    if (Array.isArray(v)) {
-      if (v.length > 0 && v.every((x) => typeof x === "string") && v.some((x) => /^Noto /.test(x))) {
-        for (const x of v) if (/^Noto /.test(x)) found.add(x);
-      }
-      v.forEach(walk);
-    } else if (v && typeof v === "object") Object.values(v).forEach(walk);
-  };
-  for (const layer of style.layers) walk(layer.layout ?? {});
-  return [...found].sort();
-}
-
-/** The `vector_layers` of a PMTiles v3 file. */
-export function fileLayers(file) {
-  const b = readFileSync(file);
-  if (b.toString("ascii", 0, 7) !== "PMTiles" || b[7] !== 3) throw new Error(`${file} is not a PMTiles v3 file`);
-  const off = Number(b.readBigUInt64LE(24));
-  const len = Number(b.readBigUInt64LE(32));
-  const raw = b.subarray(off, off + len);
-  const meta = JSON.parse((b[97] === 2 ? gunzipSync(raw) : raw).toString("utf8"));
-  return meta.vector_layers.map((l) => l.id).sort();
-}
 
 function render(obj) {
   return `${JSON.stringify(obj, null, 1)}\n`;

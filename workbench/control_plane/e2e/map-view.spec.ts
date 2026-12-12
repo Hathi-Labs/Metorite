@@ -220,3 +220,69 @@ test("a failed load shows Try again, and Try again loads the map", async ({ page
   expect(await withMap<number>(page, `(map) => map.queryRenderedFeatures({ layers: ["cc-outline"] }).length`)).toBeGreaterThan(0);
   onlyOurHost(served);
 });
+
+test("past zoom 6, a tile that the file does not hold draws its parent, never an empty tile", async ({ page }) => {
+  // The fixture holds Dubai at zoom 6 only. At zoom 11 each tile of 7 to 11 is missing (204).
+  const served = await open(page, "case=dubai");
+  await ready(page);
+  expect(served.requests.some((u) => /\/api\/maps\/tiles\/11\//.test(u))).toBe(true);
+  const land = await withMap<number>(page, `(map) => map.queryRenderedFeatures({ layers: ["earth"] }).length`);
+  expect(land, "no land drawn: a missing tile drew as an empty tile").toBeGreaterThan(0);
+  onlyOurHost(served);
+});
+
+test("at a street zoom no border draws, and at a regional zoom the outline does", async ({ page }) => {
+  const outline = `(map) => map.queryRenderedFeatures({ layers: ["cc-outline", "cc-states-line"] }).length`;
+  let served = await open(page, "case=mumbai&zoom=11");
+  await ready(page);
+  expect(await withMap<number>(page, outline)).toBe(0);
+  onlyOurHost(served);
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+  served = await open(page, "case=mumbai&zoom=6.5");
+  await ready(page);
+  expect(await withMap<number>(page, outline)).toBeGreaterThan(0);
+  onlyOurHost(served);
+});
+
+for (const edge of ["top", "left", "right"] as const) {
+  test(`a card of a point near the ${edge} edge stays inside the map`, async ({ page }) => {
+    const served = await open(page, "case=single");
+    await ready(page);
+    const rb = (await page.locator("[data-map-phase]").boundingBox())!;
+    const canvas = (await page.locator("canvas.maplibregl-canvas").boundingBox())!;
+    const want = edge === "top" ? { x: canvas.width / 2, y: 18 } : edge === "left" ? { x: 16, y: canvas.height / 2 } : { x: canvas.width - 16, y: canvas.height / 2 };
+    // Move the map so one point sits at `want`, then click it there.
+    const id = await withMap<string>(
+      page,
+      `(map) => { const f = map.queryRenderedFeatures({ layers: ["cc-points"] })[0]; const p = map.project(f.geometry.coordinates);
+         map.panBy([p.x - ${want.x}, p.y - ${want.y}], { duration: 0 }); return f.properties.id; }`,
+    );
+    await page.waitForFunction(() => !(window.__maps.at(-1) as { isMoving(): boolean }).isMoving());
+    await page.mouse.click(canvas.x + want.x, canvas.y + want.y);
+    const card = page.locator("[data-map-card]");
+    await expect(card).toBeVisible();
+    expect(await page.evaluate(() => window.__log.filter((l) => l.kind === "marker").map((l) => l.data))).toContain(id);
+    const cb = (await card.boundingBox())!;
+    expect(cb.x).toBeGreaterThanOrEqual(rb.x);
+    expect(cb.y).toBeGreaterThanOrEqual(rb.y);
+    expect(cb.x + cb.width).toBeLessThanOrEqual(rb.x + rb.width);
+    expect(cb.y + cb.height).toBeLessThanOrEqual(rb.y + rb.height);
+    await expect(card.getByRole("button", { name: "Close the card" })).toBeInViewport();
+    await expect(card.getByText("Open the deal")).toBeVisible();
+    if (edge === "top") await expect(card).toHaveAttribute("data-side", "below");
+    onlyOurHost(served);
+  });
+}
+
+test("Try again after a failure past ready fits the markers again", async ({ page }) => {
+  const served = await open(page, "case=fit", { failCountriesOnce: true });
+  await ready(page);
+  await expect.poll(() => withMap<number>(page, "(map) => map.getZoom()")).toBeGreaterThan(9);
+  await page.getByRole("button", { name: "Add regions" }).click();
+  const alert = page.getByRole("alert");
+  await expect(alert).toContainText("The map did not load", { timeout: 30_000 });
+  await alert.getByRole("button", { name: "Try again" }).click();
+  await ready(page);
+  await expect.poll(() => withMap<number>(page, "(map) => map.getZoom()"), { timeout: 10_000 }).toBeGreaterThan(9);
+  onlyOurHost(served);
+});

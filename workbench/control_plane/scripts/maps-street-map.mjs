@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 /**
  * Cut our street map file from a Protomaps build (STU-MAPS 11c, task 6242).
  *
@@ -19,11 +18,13 @@
  *            at zoom 10. This is the file of the box (`MAPS_PMTILES_PATH`, MAPS-1a D6).
  *   local    the world at zoom 0 to 4, and central Bengaluru at zoom 5 to 14. For the local stack.
  *   fixture  a tiny file for the tests: the world at zoom 0 to 1, the tile of zoom 4 over Kashmir (it
- *            holds a country line, so the test of the hidden lines can fail), and one block of
- *            Bengaluru at zoom 12. It is `tests/fixtures/maps/street_map_fixture.pmtiles`.
+ *            holds a country line, so the test of the hidden lines can fail), one block of
+ *            Bengaluru at zoom 12, and the tile of zoom 6 over Dubai (the test of the parent tile).
+ *            It is `tests/fixtures/maps/street_map_fixture.pmtiles`.
  *
  * The tiles stay as the build wrote them (MVT, gzip). The gateway unzips a tile (MAPS-1a D6).
- * A test never runs this script: it needs the network, and `full` downloads gigabytes.
+ * A test never runs this script: it needs the network, and `full` downloads gigabytes. It has no
+ * shebang, so `src/lib/maps/streetMap.test.ts` can import `range` (the shell entry runs `node`).
  */
 import { closeSync, createReadStream, fsyncSync, openSync, readFileSync, renameSync, writeSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -59,6 +60,8 @@ export const PRESETS = {
     { name: "world", box: [-180, -85.0511, 180, 85.0511], minzoom: 0, maxzoom: 1 },
     { name: "kashmir", box: [74.5, 34.0, 75.5, 35.0], minzoom: 4, maxzoom: 4 },
     { name: "bengaluru", box: [77.58, 12.96, 77.6, 12.98], minzoom: 12, maxzoom: 12 },
+    // One tile of zoom 6 over Dubai: past zoom 6 the map must draw this parent, never an empty tile.
+    { name: "dubai", box: [55.25, 25.18, 55.3, 25.22], minzoom: 6, maxzoom: 6 },
   ],
 };
 
@@ -157,19 +160,79 @@ export function wantedIds(preset) {
 
 // ── Reading the build ────────────────────────────────────────────────────────
 
-async function range(url, offset, length, tries = 4) {
+/** The total size and the ETag of the build, from its first answer. Each later answer must match. */
+let SOURCE = null;
+
+/** Forget the build of an earlier run (a test runs several). */
+export function resetSource() {
+  SOURCE = null;
+}
+
+class Fatal extends Error {}
+
+/**
+ * Read `length` bytes at `offset`. The host must answer 206 with the exact range: a 200 would send
+ * the whole build (about 140 GB), so the read stops at once. The body streams into a buffer of the
+ * asked size, and a byte past it stops the read. A change of size or ETag mid-run means that the
+ * build moved under the run, and the run stops with no retry.
+ */
+export async function range(url, offset, length, tries = 4) {
   for (let i = 1; ; i++) {
+    const ctl = new AbortController();
     try {
-      const res = await fetch(url, { headers: { Range: `bytes=${offset}-${offset + length - 1}` } });
-      if (res.status !== 206 && res.status !== 200) throw new Error(`HTTP ${res.status}`);
-      const buf = new Uint8Array(await res.arrayBuffer());
-      if (buf.length !== length) throw new Error(`asked ${length} bytes, got ${buf.length}`);
-      return buf;
+      const res = await fetch(url, { headers: { Range: `bytes=${offset}-${offset + length - 1}` }, signal: ctl.signal });
+      if (res.status !== 206) {
+        ctl.abort();
+        throw new Fatal(`street map: the host answered ${res.status} to a range request, not 206`);
+      }
+      const cr = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(res.headers.get("content-range") ?? "");
+      if (!cr || Number(cr[1]) !== offset || Number(cr[2]) !== offset + length - 1) {
+        ctl.abort();
+        throw new Fatal(`street map: the host sent the range ${res.headers.get("content-range")}, not ${offset}+${length}`);
+      }
+      const seen = { total: Number(cr[3]), etag: res.headers.get("etag") ?? "" };
+      if (SOURCE && (SOURCE.total !== seen.total || SOURCE.etag !== seen.etag)) {
+        ctl.abort();
+        throw new Fatal(`street map: the build changed during the run (${SOURCE.total} ${SOURCE.etag} -> ${seen.total} ${seen.etag})`);
+      }
+      SOURCE ??= seen;
+      const out = new Uint8Array(length);
+      let at = 0;
+      for await (const chunk of res.body) {
+        if (at + chunk.length > length) {
+          ctl.abort();
+          throw new Fatal(`street map: the host sent more than ${length} bytes`);
+        }
+        out.set(chunk, at);
+        at += chunk.length;
+      }
+      if (at !== length) throw new Error(`asked ${length} bytes, got ${at}`);
+      return out;
     } catch (err) {
+      if (err instanceof Fatal) throw err;
       if (i >= tries) throw new Error(`street map: range ${offset}+${length} failed: ${err.message}`);
       await new Promise((r) => setTimeout(r, 1000 * i));
     }
   }
+}
+
+/**
+ * Check the build before the run uses it. A daily build must be in the list of Protomaps with the
+ * size that the host answers. Another URL is used as it is, and the run prints its size and ETag.
+ */
+async function checkBuild(build) {
+  if (/^https:/.test(build)) {
+    console.log(`  source ${SOURCE.total} bytes, etag ${SOURCE.etag} (a URL, not checked against the list)`);
+    return;
+  }
+  const res = await fetch("https://build-metadata.protomaps.dev/builds.json");
+  if (!res.ok) throw new Error(`street map: the list of builds answered ${res.status}`);
+  const entry = (await res.json()).find((b) => b.key === `${build}.pmtiles`);
+  if (!entry) throw new Error(`street map: the build ${build} is not in the list of Protomaps`);
+  if (entry.size !== SOURCE.total) {
+    throw new Error(`street map: the build ${build} has ${SOURCE.total} bytes, and the list says ${entry.size}`);
+  }
+  console.log(`  source ${SOURCE.total} bytes, the size of the list, etag ${SOURCE.etag}`);
 }
 
 function readHeader(b) {
@@ -390,6 +453,7 @@ async function main(argv) {
 
   const stats = { directoryBytes: 0 };
   const header = readHeader(await range(url, 0, 127));
+  await checkBuild(build);
   const ids = wantedIds(preset);
   const found = await locate(url, header, ids, stats);
   const plan = layout(found);
@@ -406,7 +470,7 @@ async function main(argv) {
   }
   const dirs = directories(plan.entries);
   const meta = JSON.parse(new TextDecoder().decode(unzip(await range(url, header.metaOffset, header.metaLength), header.internalCompression)));
-  meta["cc:extract"] = { build: url, preset, regions: PRESETS[preset].map((r) => r.name) };
+  meta["cc:extract"] = { build: url, bytes: SOURCE.total, etag: SOURCE.etag, preset, regions: PRESETS[preset].map((r) => r.name) };
   const metaBytes = gzipSync(Buffer.from(JSON.stringify(meta)), { level: 9 });
   const total = 127 + dirs.root.length + metaBytes.length + dirs.leaves.length + plan.dataLength;
   console.log(`street map: preset ${preset}, build ${build}`);

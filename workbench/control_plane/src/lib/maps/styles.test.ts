@@ -26,11 +26,16 @@ const FIXTURE = path.resolve(ROOT, "..", "..", "tests", "fixtures", "maps", "str
 const PROTOMAPS_LAYERS = ["boundaries", "buildings", "earth", "landcover", "landuse", "places", "pois", "roads", "water"];
 
 interface Script {
+  DARK_HALO_WIDTH: number;
   buildStyles(): Promise<Record<string, StyleSpec>>;
   fileLayers(file: string): string[];
   fontStacks(style: StyleSpec): string[];
 }
-const script = () => import(/* @vite-ignore */ path.join(ROOT, "scripts", "maps-styles.mjs")) as Promise<Script>;
+/**
+ * The build module, not `maps-styles.mjs`: a shebang line breaks the import of the test runner
+ * ("SyntaxError: Invalid or unexpected token"). So the script has the shebang, and the module has none.
+ */
+const script = () => import(/* @vite-ignore */ path.join(ROOT, "scripts", "mapsStyleBuild.mjs")) as Promise<Script>;
 
 describe("the styles of the street map", () => {
   it("equal a fresh build from @protomaps/basemaps", async () => {
@@ -52,8 +57,11 @@ describe("the styles of the street map", () => {
         const url = style.glyphs!.replace("{fontstack}", encodeURIComponent(stack)).replace("{range}", "256-511");
         expect(parseMapUrl(url)).toEqual({ kind: "glyph", stack, start: 256 });
       }
-      const tiles = (style.sources.protomaps as unknown as { tiles: string[] }).tiles;
+      const source = style.sources.protomaps as unknown as { tiles: string[]; sparse: boolean };
+      const tiles = source.tiles;
       expect(tiles).toEqual(["cc-map://tiles/{z}/{x}/{y}"]);
+      // A tile that the file does not hold draws from its nearest ancestor (MapLibre 6, `sparse`).
+      expect(source.sparse).toBe(true);
       expect(parseMapUrl(tiles[0].replace("{z}", "4").replace("{x}", "11").replace("{y}", "6"))).toEqual({ kind: "tile", z: 4, x: 11, y: 6 });
     });
 
@@ -70,6 +78,19 @@ describe("the styles of the street map", () => {
       expect((await script()).fontStacks(style)).toEqual([...FONT_STACKS]);
     });
   }
+
+  it("the build module has no shebang, so a test can import it", () => {
+    const text = readFileSync(path.join(ROOT, "scripts", "mapsStyleBuild.mjs"), "utf8");
+    expect(text.startsWith("#!")).toBe(false);
+  });
+
+  it("a dark label has a wide halo, so it reads over a pale region fill", async () => {
+    const { DARK_HALO_WIDTH } = await script();
+    const halos = mapStyle("dark").layers.filter((l) => l.type === "symbol" && l.paint?.["text-halo-width"] !== undefined);
+    expect(halos.length).toBeGreaterThan(5);
+    for (const l of halos) expect(l.paint?.["text-halo-width"], l.id).toBeGreaterThanOrEqual(DARK_HALO_WIDTH);
+    expect(DARK_HALO_WIDTH).toBeGreaterThanOrEqual(2);
+  });
 
   it("the fixture street map file holds the pinned layer list", async () => {
     expect(existsSync(FIXTURE)).toBe(true);
