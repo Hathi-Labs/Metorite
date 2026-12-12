@@ -1217,3 +1217,179 @@ The library slice AM-2a (`artifact_management.md` §11a) runs beside 7a, in its 
 - "Custom objects as Studio objects" are built (CRX-1a and CRX-1b).
 - "Send to a web address" exists as a workflow action. Only the stored key is missing (8g).
 - "Forecast categories" meet D-CRM-10, so §15 leaves them out.
+
+## 18. Rung 11: places and the map
+
+**The owner approved it on 2026-12-12** (task 6236, in chat): "I love the maps.
+Just ensure that it's properly woven into the UI/UX of the CRM application in the
+best way possible." The intent page is
+`project-docs/research/crm_map_2026-12/index.html`, and the working sample is
+`prototype/index.html` beside it. The defaults of that page stand:
+- our own hosted street map.
+- a point at the middle of a PIN code or a city.
+- the official outline of India.
+- places only from what people type, PIN codes and GSTINs.
+
+**What exists.** No place column on a lead, a contact or a company. A company has an
+`address` JSON with `city`, `state` and `country`. A Zoho copy keeps `Mailing_City`
+and other keys in `custom`.
+
+Measured on production on 2026-12-12, in the largest CRM:
+- leads: 0% have a city or a state.
+- contacts: 6%.
+- companies: 4%.
+- deals: 522 of 575 name their company.
+
+The layouts are `CrmLayout = "list" | "board"` (`lib/urlState.ts:122`). The chart
+engine is ECharts 5.6 (`lib/charts/echarts.ts`), with no map series and no
+geo component. The product has no map code.
+
+**What does not exist.** A place on a record, a lookup from a PIN code to a point,
+a moving map, and a map chart.
+
+### 18.1 Rules that weave the map into the CRM
+
+These bind every slice of this rung. A reviewer refuses a slice that breaks one.
+
+1. **The map is a layout, not an app.** Leads, contacts, companies and deals get
+   a third layout, `map`, beside `list` and `board`. It uses the same `CrmLayout` and
+   the same address (`layout=map`). The rung adds no new nav entry, no new pane and no new app bar.
+2. **One filter bar.** The map reads the filters of the list (`FilterBar`,
+   `exportQuery`). A filter set on the list stays on the map, and the other way
+   round. Place filters (country, state, city, "no place") join the same grammar.
+3. **One record language.** The card of a pin shows the fields of the record list.
+   These are the name, the stage pill, the value, the owner and the acts. A stage colour comes from
+   `statusAccent.ts`. An owner colour or a source colour comes from `categorical.ts`
+   (`hashSlot`). A bubble uses one colour family that gets darker as it holds more.
+   It never uses green, amber or red, because those colours mean status.
+4. **The same records everywhere.** A bubble, a region and the list behind them
+   hold the same records with the same filters. Explore follows this rule too. The
+   chat answers "how many in Karnataka" with the same count.
+5. **One map part.** `src/components/ui/MapView.tsx` is the only file that imports
+   the map engine (MapLibre). It takes the theme tokens. So the map follows light
+   mode, dark mode, compact density and the accent. A region map in Reports, Explore
+   or the chat is a chart kind in `kinds.mjs`. The one chart engine (ECharts) draws it.
+6. **No place leaves the product.** The street map comes from our own server. A
+   PIN code or a city becomes a point through a lookup table that ships with the
+   app. A paid map service or an outside geocoder is an owner decision.
+7. **The official outline of India.** Every map that shows India draws its outline
+   from DataMeet `india-composite` (CC0). A basemap's own country lines are hidden.
+   The map credits each source (DataMeet, Natural Earth, OpenStreetMap).
+8. **Records with no place are never lost.** Each map shows "N have no place" as a chip.
+   The chip opens the list of those records, with "Fill them".
+9. **Every state of the screen is drawn.** Each slice draws these states:
+   - loading.
+   - empty, with "No record has a place yet".
+   - failed, with Try again.
+   - a phone, where the list becomes a sheet.
+   - a keyboard, where the in-view list is the accessible version of the map.
+
+| Slice | Tier | Flag (new, default OFF) | OWNER? |
+|---|---|---|---|
+| 11a. A place on each record (task 6240) | HIGH, migration, R8 | `CRM_PLACES_ORGS` | No |
+| 11b. Fill and tidy the places (task 6241) | STANDARD | `CRM_PLACES_ORGS` | No |
+| 11c. The map part and our street map (task 6242) | HIGH (new dependency, deploy path) | `CRM_MAP_ORGS` | No |
+| 11d. The Map layout (task 6243) | STANDARD | `CRM_MAP_ORGS` | The flip, after a preview |
+| 11e. The place on a record page (task 6244) | STANDARD | `CRM_MAP_ORGS` | No |
+| 11f. States and countries (task 6245) | STANDARD | `CRM_MAP_ORGS` | No |
+| 11g. Places that need you (task 6246) | STANDARD | `CRM_MAP_ORGS` | Territories: who covers what |
+| 11h. Places from Zoho, Books, Tally and mail (task 6247) | HIGH | not named yet | **Yes.** Each source |
+
+### 11a. A place on each record. HIGH, migration, R8
+- **A member can then:** type the PIN code of a lead, a contact or a company. The
+  city, the district and the state then fill in. A deal shows the place of its company.
+- **Change:**
+  - Leads, contacts and companies get place columns: `country_code`, `state_code`, `city`,
+    `pin`, `lat`, `lng`, `place_precision` (`pin`, `city`, `state` or `country`) and
+    `place_source` (`typed`, `pin`, `gstin`, `form` or `import`). The migration is expand only.
+  - A lookup table ships with the gateway as a data file: India's PIN codes, from India Post's
+    directory (GODL-India), with district, state and centre point; the cities of the world from GeoNames
+    (CC BY); and the 37 state codes of a GSTIN. The table is reference data. It holds no
+    tenant row.
+  - The record form gets one Place group (country, state, city and PIN). A PIN fills the rest.
+  - The list gets a Place column, and the filter grammar gets `place.country`,
+    `place.state`, `place.city` and `place=none`.
+- **Acceptance (R8):** a PIN fills the city, the state and the point. A GSTIN fills the state.
+  A typed place wins over a filled one. Off the flag, every answer equals main's.
+- **Files:** a new `routes/crm/places.py`, `records.py`, `core.py` (list params), the record form,
+  `RecordList.tsx` and `FilterBar`. **Fence:** `test_crm_places_r8.py` (new).
+
+### 11b. Fill and tidy the places. STANDARD
+- **A member can then:** read "312 of 763 companies have a place" on the CRM Home.
+  One press, after a preview, fills the state of each company that has a GSTIN.
+- **Change:**
+  - A "Places filled" line on the CRM Home.
+  - A "Places" section in CRM settings, with the fill by GSTIN and the fill by PIN. Each
+    fill shows its changes before it writes. Change history keeps each fill, with Undo.
+  - Value groups (5a) tidy the spellings of a city, such as "Bangalore" and "Bengaluru".
+  - A web form question "PIN code" fills the place of the new lead.
+- **Files:** `home.py`, `settingsSections.ts`, `value_groups.py` and the form builder.
+  **Fence:** `test_crm_places_fill_r8.py` (new).
+
+### 11c. The map part and our street map. HIGH
+- **Change:**
+  - `src/components/ui/MapView.tsx` wraps MapLibre and loads it only on first use. It takes the
+    theme tokens.
+  - A conformance rule refuses any other import of the engine. Fence:
+    `src/lib/theme/conformance.test.ts`.
+  - The street map is one Protomaps file built from OpenStreetMap: the world at low zoom and India in
+    full. Our server sends it by range requests.
+  - The boundary files (DataMeet India states and outline, Natural Earth countries from India's point
+    of view) ship as static files with their credit line.
+- **Acceptance:** the map draws in light, dark, compact and a changed accent. Its network
+  calls reach only our own host. India's official outline is on top.
+- **OWNER:** none for the build. The street map file is a deploy step (grant `deploy-write`).
+
+### 11d. The Map layout. STANDARD
+- **A member can then:** open Deals, press Map, see bubbles and pins, press a pin, read its
+  card, and call or email from it. They can move the map and read the records in view beside it,
+  and select the records in view for a bulk edit (6c).
+- **Change:**
+  - `CrmLayout` gains `map`.
+  - One read gives the points of the filtered list: id, point, stage kind and owner. It uses the
+    list's own query (`records.list_query`), so the records are the same.
+  - The browser joins points into bubbles. Past 20,000 points the server sends bubbles for the view.
+  - The view (centre and zoom) is in the address, so a link holds it.
+  - The page has "Go to a place", and the chip "N have no place".
+  - On a phone, the list becomes a bottom sheet.
+- **Acceptance:** a bubble's count equals the list with the same filters and the same map view.
+  Two currencies are never added. Off the flag, the layout is not offered.
+- **Files:** `urlState.ts`, `page.tsx`, a new `components/MapLayout.tsx` and `lib/map.ts`.
+  **Fence:** `crmMap.test.ts` (new) and `test_crm_map_points_r8.py` (new).
+- **OWNER:** the flip, after a preview with captures.
+
+### 11e. The place on a record page. STANDARD
+- **A member can then:** read "Whitefield, Bengaluru, Karnataka 560066" under the name, with a
+  small map, and press "Customers nearby".
+- **Files:** `RecordSheet.tsx` and `RecordShell.tsx`. **Fence:** a case in `crmMap.test.ts`.
+
+### 11f. States and countries. STANDARD
+- **A member can then:**
+  - Switch the map to "States and countries". Countries show at world zoom, and the
+    states of India show at India zoom.
+  - Draw any "by state" or "by country" number as a map in Reports and Explore.
+  - Ask the chat "where did this quarter's leads come from?" and get the same map.
+- **Change:** a `regionmap` kind in `kinds.mjs`, with ECharts `MapChart` and `GeoComponent`
+  added to `echarts.ts`. The aggregate groups by `place.state` and `place.country`. A click on a
+  region opens its list.
+- **Fence:** `charts.test.ts` and `crmExplore.test.ts`, with the same records for a region and its
+  list.
+
+### 11g. Places that need you. STANDARD
+- **A member can then:**
+  - Read "Gujarat: 88 leads and 2 won" at the top of "Where to look first".
+  - Split the Company map by region.
+  - Give the leads of a state to an owner, as a rule of 10b.
+- **OWNER:** who covers which state. The safe default is no rule.
+
+### 11h. Places from Zoho, Books, Tally and mail. HIGH
+- **OWNER:** each source needs the owner's OK.
+  - Read the addresses again from Zoho.
+  - Take the customer addresses of Zoho Books or Tally.
+  - Let Mira suggest a place from an email signature. A person then accepts it.
+
+**Order.** 11a, then 11b and 11c side by side, then 11d (the demo of the rung), 11e, 11f and 11g.
+11h waits for the owner.
+
+**Close of rung 11:** the owner opens Deals and presses Map. The owner sees where
+the customers are, and one press calls any of them.
