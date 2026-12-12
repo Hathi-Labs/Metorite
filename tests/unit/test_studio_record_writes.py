@@ -579,7 +579,7 @@ def test_each_refusal_code_of_the_door_has_a_sentence() -> None:
     assert invoke.NO_PERSON not in st.WRITE_REFUSALS
     assert {c for _s, c, _t in invoke.SPEND_REFUSALS.values()} == {
         "request_not_found", "request_declined", "request_awaiting", "request_spent",
-        "request_expired", "request_mismatch"}
+        "request_expired", "request_mismatch", "request_closed"}
 
 
 @pytest.mark.parametrize("code", sorted(st.WRITE_REFUSALS))

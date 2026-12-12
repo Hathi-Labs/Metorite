@@ -182,6 +182,11 @@ earliest active member of the org who holds ``admin:access:manage``
 (:func:`_first_admin`). The post derives it and no column stores it. The
 fallback never moves ``rr_cursor``. With no active admin, no owner and no task.
 A failed read of the fallback gives no owner and never fails the post.
+CRX 10b: for a NEW lead of an org on ``CRM_LEAD_ASSIGN_ORGS``, the rules of its
+lead list (``assign.pick_owner``) come after the member of a WF-2b rule and before
+the form's own rule. A rule that fits takes the lead, ``rr_cursor`` stays, and the
+lead keeps the reason in ``owner_reason``. With no rule that fits, the form's own
+rule decides as before. The round robin steps with ``assign.next_in_turn``.
 
 **The fill-time token.** ``ft`` is ``<issued>.<mac>``. The mac is an
 HMAC-SHA256 of the door id and the issue time, keyed with
@@ -226,6 +231,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from gateway import core_events, form_targets, public_door
 from gateway.jobs import queue, worker
 from gateway.routes.crm import (
+    assign,
     flags,
     form_consent,
     form_design,
@@ -242,7 +248,7 @@ from gateway.routes.crm import (
 )
 from gateway.routes.crm.access import ADMIN_PERMISSION
 from gateway.routes.crm.core import is_mirror_mode
-from gateway.routes.crm.form_lead import phone_key
+from gateway.routes.crm.form_lead import lead_status, phone_key
 from gateway.routes.crm.forms import (
     DOOR_KIND,
     RETRY_STUCK_SECONDS,
@@ -879,11 +885,16 @@ async def _first_admin(db: Any, org: str) -> str | None:
 
 class _Owner:
     """The owner callbacks of one post (see the module docstring). *first* is
-    the owner of the rule that the post matched (WF-2b)."""
+    the owner of the rule that the post matched (WF-2b). *lead* is
+    ``(pipeline_id, values)`` of a post that makes a lead, for the rules of the
+    lead list (CRX 10b), and None for each other target."""
 
     def __init__(self, db: Any, org: str, form: Any, first: str | None = None) -> None:
         self.db, self.org, self.form = db, org, form
         self.first = str(first or "").strip().lower()
+        self.lead: tuple[str | None, dict[str, Any]] | None = None
+        #: Why a rule of the lead list gave the last owner, or None (CRX 10b).
+        self.reason: str | None = None
         rule = _json(form.owner_rule) or {}
         if rule.get("kind") == "round_robin":
             self.emails = [str(e).strip().lower() for e in rule.get("emails") or [] if e]
@@ -903,21 +914,37 @@ class _Owner:
         who = str(email or "").strip().lower()
         return bool(who) and who in await self._active_set([who])
 
+    def owner_reason(self) -> str | None:
+        return self.reason
+
+    async def _by_rules(self) -> assign.Pick | None:
+        """CRX 10b: the rules of the lead list of a NEW lead, as for a typed lead.
+        An org off ``CRM_LEAD_ASSIGN_ORGS`` runs no statement here."""
+        if self.lead is None or not flags.lead_assign_allowed(self.org):
+            return None
+        pipeline, _status = await lead_status(self.db, self.lead[0])
+        return await assign.pick_owner(self.db, self.org, pipeline_id=pipeline, lead=self.lead[1])
+
     async def owner(self, advance: bool) -> str | None:
+        self.reason = None
         fallback = str(self.form.created_by or "").strip().lower()
         live = await self._active_set([self.first, *self.emails, fallback])
         if self.first and self.first in live:
             return self.first  # WF-2b: the rule names a member. The cursor stays.
+        if advance:
+            pick = await self._by_rules()
+            if pick is not None:
+                self.reason = pick.reason
+                return pick.email
         if self.round_robin and self.emails:
             n = len(self.emails)
             cursor = int((await self.db.execute(text(_CURSOR_SQL), {"f": str(self.form.id)})).scalar_one() or 0)
-            for step in range(n):
-                index = (cursor + step) % n
-                if self.emails[index] in live:
-                    if advance:
-                        await self.db.execute(text(_MOVE_CURSOR_SQL),
-                                              {"c": (index + 1) % n, "f": str(self.form.id)})
-                    return self.emails[index]
+            index = assign.next_in_turn(self.emails, cursor, live)
+            if index is not None:
+                if advance:
+                    await self.db.execute(text(_MOVE_CURSOR_SQL),
+                                          {"c": (index + 1) % n, "f": str(self.form.id)})
+                return self.emails[index]
         elif self.emails and self.emails[0] in live:
             return self.emails[0]
         if fallback in live:
@@ -1462,6 +1489,16 @@ async def _create(db: Any, org: str, form: Any, target: form_targets.FormTarget 
                     continue
                 values[str(place_key)] = target_field.stored(form_kit.text_of(answers[key]))
 
+        seen_touch = touch.of_post(org, str(form.id), tag, seen,
+                                   at=twin_of[1] if twin_of is not None else None)
+        if target.target_id == "lead":
+            # CRX 10b: what the rules of the lead list read. The source of a lead
+            # is the tag when the post gave none, as ``touch.of_new_lead`` writes.
+            given = values.get("lead_source")
+            owner.lead = (place.pipeline_id, {
+                "source": "form",
+                "lead_source": given or (seen_touch or {}).get("tag")})
+
         async def recent(kind: str, record_id: str) -> bool:
             params = {"f": str(form.id), "k": kind, "r": record_id, "a": _answers_json(answers)}
             if twin_of is None:
@@ -1485,8 +1522,7 @@ async def _create(db: Any, org: str, form: Any, target: form_targets.FormTarget 
             deal_stage_id=place.stage_id, place_note=place.note,
             window_since=twin_of[1] if twin_of is not None else None,
             twins=twins,
-            touch=touch.of_post(org, str(form.id), tag, seen,
-                                at=twin_of[1] if twin_of is not None else None),
+            touch=seen_touch, owner_reason=owner.owner_reason,
         )
         async with db.begin_nested():
             made = await target.create(ctx)

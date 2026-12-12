@@ -209,6 +209,10 @@ class SubmitContext:
     #: What the post says of where the person came from (CRX 2a,
     #: ``routes/crm/touch.py``), or None for an org off ``CRM_TOUCH_ORGS``.
     touch: Mapping[str, Any] | None = None
+    #: CRX 10b: ``owner_reason()``, why a rule of the lead list gave the last
+    #: ``owner(True)`` its member ("Rule 1: source Expo"), or None. None, or a
+    #: None answer, writes no reason, so the row is as before.
+    owner_reason: Callable[[], str | None] | None = None
 
 
 _TARGETS: dict[str, FormTarget] = {}

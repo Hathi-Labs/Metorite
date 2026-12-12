@@ -186,6 +186,9 @@ PENDING: dict[str, str] = {
     # chances. The legacy import makes stages (import_zoho.ensure_status).
     "POST /crm/import/zoho/stages": "the Zoho stage import: apply=true writes the stages",
     "POST /crm/import/zoho": "the legacy Zoho import: it makes stages (ensure_status)",
+    # CRX 10b (task 6195): the rules of who gets a new lead. They are dark behind
+    # CRM_LEAD_ASSIGN_ORGS, and the Change history row is not built yet.
+    "PUT /crm/lead-assign": "the rules of who gets a new lead (CRX 10b)",
 }
 
 #: Write routes that CRM-M1 never logs, each with the reason.

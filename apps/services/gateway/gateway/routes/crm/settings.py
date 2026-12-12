@@ -147,6 +147,7 @@ from gateway.routes.crm.flags import (
     funnel_allowed,
     import_allowed,
     journey_strip_allowed,
+    lead_assign_allowed,
     lead_points_allowed,
     merge_allowed,
     modules_allowed,
@@ -229,6 +230,8 @@ _RESET_DELETES: tuple[str, ...] = (
     "crm_value_group_members", "crm_value_groups",
     # CRX 6e (task 6132): the tags of the old records.
     "crm_record_tags", "crm_tags",
+    # CRX 10b (task 6195): the owner rules name the old lead pipelines.
+    "crm_lead_assign_rules",
 )
 
 #: MIR-1b (``crm_connectors.md`` §4.8): the setup check and the setup change
@@ -594,6 +597,12 @@ class CrmModeModel(BaseModel):
     task_links: bool | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
+    #: CRX 10b (task 6195): ``true`` when ``CRM_LEAD_ASSIGN_ORGS`` lets the admins
+    #: of this Native CRM set the rules of a new lead's owner. Each other CRM
+    #: leaves it OUT. Each route checks the flag and the admin again.
+    lead_assign: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
     #: CRM-FORMS WF-3a (task 6089): ``true`` when ``CRM_FORM_STUDIO_ORGS`` lets
     #: the Forms tab of this Native CRM show the start box and the four steps.
     #: Each other CRM leaves it OUT. It changes the screen only.
@@ -685,6 +694,7 @@ async def get_crm_mode(
         prices=(True if mode == "native" and prices_allowed(org) and products_allowed(org)
                 else None),
         task_links=True if task_links_allowed(org) else None,
+        lead_assign=True if mode == "native" and lead_assign_allowed(org) else None,
         form_studio=True if mode == "native" and form_studio_allowed(org) else None,
         form_retry=True if mode == "native" and form_retry_allowed(org) else None,
         form_draft=True if mode == "native" and form_draft_allowed(org) else None,

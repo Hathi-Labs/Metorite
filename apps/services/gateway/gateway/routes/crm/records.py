@@ -525,6 +525,19 @@ async def _resolve_status(
     return status
 
 
+async def _rule_owner(db: Any, values: dict[str, Any]) -> None:
+    """CRX 10b: the owner of a new lead by the rules of its lead list, and why.
+    With the org off ``CRM_LEAD_ASSIGN_ORGS``, or no rule that fits, the values
+    stay as they are. The import is here, because ``assign`` imports this module."""
+    from gateway.routes.crm.assign import pick_owner
+
+    pick = await pick_owner(db, current_tenant(), pipeline_id=values.get("pipeline_id"),
+                            lead=values)
+    if pick is not None:
+        values["owner_email"] = pick.email
+        values["owner_reason"] = pick.reason
+
+
 async def create_record(
     entity: Entity, payload: BaseModel, user: UserContext, *, system: bool = False,
 ) -> dict:
@@ -554,6 +567,9 @@ async def create_record(
     # only an ABSENT owner defaults to the person creating the record, because
     # an unassigned record is nobody's follow-up and the `owner` filter would
     # have nothing to match.
+    # CRX 10b: an owner that the maker named always wins, so only a lead with
+    # no owner in the body asks the rules (`assign.pick_owner`).
+    owner_named = "owner_email" in values
     values.setdefault("owner_email", actor(user))
     staged = Staged("system" if system else "member")
 
@@ -563,6 +579,8 @@ async def create_record(
         )
         chosen_stage = values.get("status_id")
         await _resolve_pipeline(db, entity, values)
+        if entity is LEADS and not owner_named:
+            await _rule_owner(db, values)
         if entity is DEALS and chosen_stage:
             await _check_stage_in_pipeline(db, values.get("pipeline_id"), chosen_stage)
         if entity is LEADS and chosen_stage:
