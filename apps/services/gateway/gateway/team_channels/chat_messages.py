@@ -410,3 +410,46 @@ async def search(
     back = (await db.execute(text(read_back_sql(**shape)), base)).scalar_one()
     more = len(rows) > SEARCH_ROWS or (bool(rows) and rows[0]._mapping["matched"] >= _MATCHES)
     return Found(tuple(_message(r) for r in rows[:SEARCH_ROWS]), back, more)
+
+
+# ── The senders of one group (TC-L3) ────────────────────────────────────────
+
+#: The most senders that one answer gives.
+MAX_SENDERS = 500
+
+
+@dataclass(frozen=True)
+class Sender:
+    """One person who wrote in a group, and how many messages the store holds
+    of that person. ``label`` is the name that the source shows, or the phone
+    when it shows none. ``address`` is the phone with a ``+``, or None. The
+    ``repr`` hides both."""
+
+    count: int
+    label: str = field(repr=False)
+    address: str | None = field(default=None, repr=False)
+
+
+_SENDERS_SQL = f"""
+SELECT m.sender_label, m.sender_address, count(*) AS n
+  FROM team_channel_messages m
+ WHERE m.organization_id = {_BOUND_ORG}
+   AND m.channel_id = CAST(:cid AS uuid)
+   AND m.kind <> 'system'
+   AND (m.sender_label IS NOT NULL OR m.sender_address IS NOT NULL)
+ GROUP BY m.sender_label, m.sender_address
+ ORDER BY n DESC, m.sender_label NULLS LAST, m.sender_address NULLS LAST
+ LIMIT {MAX_SENDERS}
+"""
+
+
+async def senders(db: Any, channel: ReadableChannel) -> tuple[Sender, ...]:
+    """The people who wrote in *channel*, most messages first, with no notice
+    of the group. One label with two phones is two rows (§5.1)."""
+    rows = (await db.execute(text(_SENDERS_SQL), {"cid": channel.id})).all()
+    out: list[Sender] = []
+    for row in rows:
+        m = row._mapping
+        address = f"+{m['sender_address']}" if m["sender_address"] else None
+        out.append(Sender(int(m["n"]), m["sender_label"] or address or "", address))
+    return tuple(out)

@@ -1,6 +1,6 @@
 # Team chats: the messages of a company's groups, kept, searched and acted on (TC)
 
-**Status: ACTIVE, 2026-12-10 (D271, task 6030). TC-1 is on `main` (PR 4306). TC-2a (task 6036) is built dark: migration 693, fences `tests/unit/test_team_chats_r8.py` and `tests/unit/test_team_chats_structure.py`. TC-2b (task 6043) is built dark: the seven routes, the sweep and the browser proxy, fence `tests/unit/test_team_chats_routes_r8.py`. TC-3a (task 6044) is built: its holds of a run follow the flag, and its share and save doors do not (§6.1). TC-4 (task 6038) is built dark: the page `/team-chats` and the dialog, as a `preview` pane. Its fences are the tests in `src/app/team-chats/lib/`. TC-3b (task 6037) is built dark: the pack `team-chats` with its three read tools (§6, §7.4). TC-5a (task 6077) is built dark: migration 709 and the job, fences `tests/unit/test_team_chats_insights_r8.py` and `tests/unit/test_team_chats_insights.py`. It ran no real model. TC-7 (task 6079) is built dark: the rows of a group in the chat tool `search_company` (§6.4), fence `tests/unit/test_team_chats_search_company_r8.py`.**
+**Status: ACTIVE, 2026-12-10 (D271, task 6030). TC-1 is on `main` (PR 4306). TC-2a (task 6036) is built dark: migration 693, fences `tests/unit/test_team_chats_r8.py` and `tests/unit/test_team_chats_structure.py`. TC-2b (task 6043) is built dark: the seven routes, the sweep and the browser proxy, fence `tests/unit/test_team_chats_routes_r8.py`. TC-3a (task 6044) is built: its holds of a run follow the flag, and its share and save doors do not (§6.1). TC-4 (task 6038) is built dark: the page `/team-chats` and the dialog, as a `preview` pane. Its fences are the tests in `src/app/team-chats/lib/`. TC-3b (task 6037) is built dark: the pack `team-chats` with its three read tools (§6, §7.4). TC-5a (task 6077) is built dark: migration 709 and the job, fences `tests/unit/test_team_chats_insights_r8.py` and `tests/unit/test_team_chats_insights.py`. It ran no real model. TC-7 (task 6079) is built dark: the rows of a group in the chat tool `search_company` (§6.4), fence `tests/unit/test_team_chats_search_company_r8.py`. TC-L3 (task 6163) is built: the remove of the messages of one person (§5.1), migration 732, fence `tests/unit/test_team_chats_forget_r8.py`. It has no page button yet.**
 
 Each slice ships dark behind `TEAM_CHATS_ORGS`, default empty. Verified against code on 2026-12-10 at `origin/main` `fc308bf703`, with an Opus audit of the same day.
 
@@ -129,6 +129,10 @@ The index is `(organization_id, channel_id, sent_at DESC, seq DESC)`.
 
 One message gives one row of each kind at most. The table holds no quote, no sender and no time of the message. Each read joins the message.
 
+**`team_channel_forgotten_senders`** (TC-L3), one row for each person whose messages an admin removed from a group: the org, the channel, `sender_hash` and `forgotten_at`. The key is `(organization_id, channel_id, sender_hash)`. `(organization_id, channel_id)` references `team_channels` `ON DELETE CASCADE`. The remove of a group archives the channel, so `store.archive_channel` deletes the rows.
+
+`sender_hash` is the hex sha256 of `l:` and the label, or of `a:` and the digits of the phone. So the table holds no name and no phone. It names no member, and the audit row says who removed the messages. `team_channels/chat_admin.py` is its one writer. §5.1 owns the rules.
+
 **`team_channel_insight_marks`** (TC-6), what one member did with one insight: the org, the insight (`ON DELETE CASCADE`), `user_id` (`ON DELETE CASCADE`), `state` (`not_needed` or `task`) and the id of the task. "Not needed" hides the item for that member only. TC-5a makes the table. `team_channels/my_day.py` (TC-6) is its one writer. The id of the task has no foreign key, so a task that the member deletes keeps its mark, and the item does not come back. A member purge takes the marks with the `app_user` row. `_PURGE_DELETES` does not list them, because the purge shows a count of each table there (§6.2).
 
 **`team_channels.insight_seq`** and **`team_channels.insight_tries`** (TC-5a): the `seq` up to which the job read the group, and the failed tries at the next batch. `store.py` writes both.
@@ -138,8 +142,8 @@ One message gives one row of each kind at most. The table holds no quote, no sen
 **The writer.** `team_channels/store.py` stays the one writer of `team_channels`. It gains `create_channel`, `rename_channel`, `set_keep_days`, `set_readers`, `add_readers`, `remove_readers` and `archive_channel`. `ingest.record_import` writes the row of an import.
 
 - **No policy row.** This spec writes no `team_channel_policies` row. A policy rebinds a group for posts, and it must never open the history.
-- **Remove a group.** One transaction deletes its messages, its imports and its readers, and archives the channel. The `provider_id` becomes `removed:<channel id>`, so an admin can add the same group again.
-- **The copy for a developer.** The nightly reduced copy of production (`infra/staging/minimise.sql`) deletes each row of the three tables, and of the two tables of TC-5a.
+- **Remove a group.** One transaction deletes its messages, its imports, its readers and its forgotten senders, and archives the channel. The `provider_id` becomes `removed:<channel id>`, so an admin can add the same group again.
+- **The copy for a developer.** The nightly reduced copy of production (`infra/staging/minimise.sql`) deletes each row of the three tables, and of the tables of TC-5a and TC-L3.
 - **A member purge** keeps the messages, because a group's history belongs to the org. An UPDATE in the purge clears `imported_by` of that member.
 
 ---
@@ -167,6 +171,7 @@ No role, no `data:org:read` and no admin right widens it. The function reads the
 `ingest_messages(db, channel_id, source, messages)` in `gateway/team_channels/ingest.py` is the ONE writer of `team_channel_messages`.
 
 - A repeat of a `source_key` changes nothing and counts as `skipped`.
+- A message of a person whom an admin removed (§5.1) goes nowhere and counts as `skipped`.
 - A message older than `keep_days` goes nowhere and counts as `too_old`. Else each import after a sweep adds it again.
 - An export message with `repeat_edge` counts as `skipped` when the group held an equal message before the call: the same minute, kind and text. It is better to miss a second "ok" than to double it.
 - It writes in batches of 1,000, in the caller's session, in one transaction.
@@ -188,6 +193,19 @@ No role, no `data:org:read` and no admin right widens it. The function reads the
 **An edited message.** It has a new key in a later export, so it adds one row.
 
 **The same message from two sources.** An export and the trial give the same message two keys. The read shows one row when the minute, the kind and the text are equal. The store keeps both.
+
+### 5.1 Remove the messages of one person (TC-L3)
+
+A person in a group can ask that their messages be deleted (right of erasure). That person is often not a member of Metorite. An admin removes the messages of that one person, and the group stays.
+
+- **Who.** A member who holds `admin:access:manage` and who reads the group (§4). An admin who is not a reader gets the bytes of an unknown id. Such an admin must not learn who writes in the group. An admin may name themselves first, and that leaves an audit row.
+- **The list.** `POST /team-chats/{id}/senders` gives each person who wrote in the group, with a count, most messages first, 500 at most. A notice of the group is not a person. It is a POST, so no name stands in a URL. It is a read.
+- **The remove.** `POST /team-chats/{id}/forget-sender` deletes each message whose label is the label, without case and outer spaces. One rule in Python (`ingest.label_key`) decides this for the delete, the insights and the hash. When the request gives a phone, it also deletes each message of that phone.
+- **The insights.** An insight goes with its message (D-TCH-9). An insight of the group whose label holds the label also goes. The model can name a person in an item of another person's message. A label of fewer than 3 characters removes no insight by its words.
+- **It stays out.** The store keeps the hash of the label and of the phone (§3). `ingest_messages` skips each later message of that label or that phone, and counts it as `skipped`. So a later file and the live source of rung 3 do not bring the messages back.
+- **The order.** The remove locks the row of the group, as an import does. So an import that runs ends first, and the next one reads the new hashes. The insight job writes a batch under the same lock. A batch that it read before a remove writes nothing, and a later run reads the group again.
+- **No name in a record.** The answer gives the count only. The audit row holds the id of the group and the count, and never the name or the phone. An admin who does not read the group reads the audit log. No log line and no refusal holds a name or a phone.
+- **The page.** This slice adds no button. A later slice adds it, with its row in `acb_skills/chat_parity.py`.
 
 ---
 
@@ -361,8 +379,9 @@ Each slice is AGENT-SAFE to build, dark. The flip of `TEAM_CHATS_ORGS` is an OWN
 | **TC-6** | 2 | Three items at most in My Day, with Make a task and Not needed (§6.3). **Built dark.** The owner approved the captures on 2026-12-11 | STANDARD, UI | TC-5a, TC-4 | 6078 |
 | **TC-7** | 2 | Groups in the chat tool `search_company` (§6.4). Not in the graph, and not for an outside agent. **Built dark** | HIGH | TC-3b | 6079 |
 | **Demo 2** | 2 | A promise in the real group reaches My Day, and one tap makes the task | | TC-5, TC-6 | at rung 2 |
-| FO-70a, FO-71a | 3 | The live SIM gives its messages to `ingest_messages` (`front_office_apps.md` §10) | HIGH | TC-2a | 4484, 4485 |
-| **TC-8** | 3 | Voice notes as text, and a hole that shows on the page | HIGH | FO-71a | at rung 3 |
+| **TC-L3** | 1 | An admin who reads a group removes the messages of one person, and a later import keeps them out (§5.1). **Built**, no page button | HIGH, migration 732 | TC-2b, TC-5a | 6163 |
+| FO-70a, FO-71a | 3 | The live SIM gives its messages to `ingest_messages` (`front_office_apps.md` §10, §7.10 here) | HIGH | TC-2a | 4484, 4485 |
+| **TC-8** | 3 | Voice notes as text, and a hole that shows on the page (§7.11) | HIGH | FO-71a | 6167 |
 | **Demo 3** | 3 | A message in a real group shows in Metorite within a minute | | TC-8 | at rung 3 |
 
 The tag and the answer in the group stay on CH-TEAM and FO-76 (rung 4). The confirm belongs to FO-43c-2.
@@ -398,6 +417,8 @@ Fence: `tests/unit/test_team_chats_routes_r8.py`, R8.
 | `POST /team-chats/search` | A reader | JSON: `q`, `chat`, `sender`, `after`, `before`, `before_id` | `{"messages": [message], "read_back_to": time or null, "more": bool}` |
 | `PATCH /team-chats/{id}` | Admin | JSON: `title` and `keep_days`, or `add_readers` and `remove_readers` | `{"chat": chat}` |
 | `DELETE /team-chats/{id}` | Admin | | `{"status": "removed", "id": id}` |
+| `POST /team-chats/{id}/senders` | An admin who reads the group (TC-L3) | | `{"senders": [{"sender", "address", "count"}]}` |
+| `POST /team-chats/{id}/forget-sender` | An admin who reads the group (TC-L3) | JSON: `sender`, 1 to 200 characters, and `address`, a phone or null | `{"removed": n}` |
 
 **The shapes.**
 
@@ -425,7 +446,7 @@ Fence: `tests/unit/test_team_chats_routes_r8.py`, R8.
 - `read_back_to` is null when the search read every message that its dates let in. Else it read every message after that time.
 - 409: `busy` (try again), `title_taken`, `date_order_unknown`.
 - 403: `not_allowed`. 404: `not_found` (the flag), `no_chat`, `no_message`. 413: `too_large`, `too_many_messages`.
-- 422: `bad_title`, `bad_keep_days`, `bad_timezone`, `bad_date_order`, `no_readers`, `unknown_reader`, `inactive_reader`, `no_file`, `no_messages`, `bad_change`, `bad_page`, `bad_search`, `bad_time`, `bad_request`, `no_words`, and a `zip_` code of the parser. The two reader codes add `emails`.
+- 422: `bad_sender` (TC-L3), `bad_title`, `bad_keep_days`, `bad_timezone`, `bad_date_order`, `no_readers`, `unknown_reader`, `inactive_reader`, `no_file`, `no_messages`, `bad_change`, `bad_page`, `bad_search`, `bad_time`, `bad_request`, `no_words`, and a `zip_` code of the parser. The two reader codes add `emails`.
 - 400: `bad_form`. 500: `import_failed`. 503: `search_timeout`, `import_timeout`, `db_busy`, `store_failed`.
 
 **The browser.** The proxy is `/api/team-chats`, with the same paths. It adds 411 `bad_form`, 502 `no_answer` and 504 `timeout`. After a 504 or an `import_timeout`, look at the list before a second try.
@@ -465,7 +486,7 @@ Fences: `tests/unit/test_team_chats_pack_r8.py` (R8) and `tests/unit/test_team_c
 2. The last step shows the notice for the group, with a Copy button.
 3. The page lists the groups and shows the messages of one. A link to a message opens at that message.
 4. A member with no group sees one sentence that says what Team chats is, and who to ask.
-5. The pane is `preview`, with the feature `chat`.
+5. The pane is `live` since 2026-12-11 (owner decision, task 6039, TC-L1), with the feature `chat`.
 6. Captures in dark and light, at a phone width, stand beside the Email app. `npx tsc --noEmit` and `npx vitest run` pass.
 7. Each call of the page has its row in `acb_skills/chat_parity.py`. The two uploads are EXEMPT. The GETs and the search are DEBT until TC-3b. The PATCH and the DELETE have a reason. The fence refuses a row that no page sends, so TC-2b adds none.
 
@@ -536,6 +557,36 @@ Fence: `tests/unit/test_team_chats_search_company_r8.py` (R8).
 
 ---
 
+### 7.10 FO-71a, done when
+
+FO-71a (task 4485) is the door of the gateway for the live SIM. `front_office_apps.md` §10 owns the row. The wire contract is the README of `apps/services/wa_group_trial`. Fence: `tests/unit/test_wa_trial_ingest_r8.py`, R8, with two members and a second org. A SIM is not needed: each test sends a signed request.
+
+1. `POST /internal/team-chats/ingest` answers only a request from a loopback address. Caddy does not route `/internal/*`.
+2. With `WA_GROUP_TRIAL_ORG` empty, the route answers 404. A value of `*` or of two orgs refuses the start. An org that `TEAM_CHATS_ORGS` does not hold gets a 404 too.
+3. A bad signature, or a time more than 300 seconds away, gets a 401. The check runs on the raw bytes.
+4. The route binds the tenant from the setting, never from the body (R5).
+5. Each 2xx and each 404 carries `X-Metorite-Answer`, as the README says. A 401 and a 422 carry none.
+6. A group that no admin linked, a removed group and a group of another org store nothing. They answer 404.
+7. An admin links a group by its id, with the notice of TR7 confirmed. The link writes the channel with its readers, through `store.py`. With no confirmed notice, there is no link.
+8. A new message goes through `ingest_messages` with the source `trial`. The same id again adds nothing.
+9. An edit applies only when its sender is the sender of the target. A delete applies from the sender of the target, or with `by_admin` true. The row then has the kind `deleted` and an empty body.
+10. A LID is never stored as a phone.
+11. A message that fits the schema gets a 2xx. When the store cannot take it, the route counts it, and never answers a 4xx. One 4xx holds each message of each group behind it, so a test names this case.
+12. A gap writes one row of `team_channel_gaps` (a new table, FORCE RLS, its own migration). A gap with no group covers each trial group of the org. A message with the id of an `undecryptable` gap closes that gap.
+13. No log line holds a text, a name, a phone or a group id.
+
+### 7.11 TC-8, done when
+
+TC-8 (task 6167) makes a voice note text, and shows a hole on the page. Fence: `tests/unit/test_team_chats_voice_r8.py` and `voice_test.go` of the service. A SIM is not needed: the Go side uses the fake device, and the gateway side uses a fake transcriber. Only the real download of a voice note is LIVE.
+
+1. The service fetches a voice note only after the gateway took its message (a signed 2xx). A group that no admin linked never has a voice note fetched.
+2. The service fetches only a voice note (PTT) of 10 minutes and 16 MB at most. It fetches no other file. The README and `listen_test.go` name this one exception to "no file is downloaded".
+3. The audio goes to the gateway on the same signed door, and it is never written to a disk. The gateway turns it into text through the one transcribe seam (`chat_transcribe.py`), and it keeps no audio.
+4. The text becomes the body of the same row, through a writer in `ingest.py`. A second try changes nothing.
+5. The text costs AI credits of the org, through the one meter path. With no credits left, the voice note stays a label, and the page says why.
+6. The page of a group shows each open hole as "Messages may be missing from X to Y". Only a reader of the group sees it (§4). A closed hole shows nothing.
+7. No log line holds a text, a name, a phone or a group id. The audio never reaches a log.
+
 ## 8. The page and the Shell manifest (R9)
 
 Rung 1 holds the list, the messages and the dialog. Rung 2 adds "What happened" (TC-5b).
@@ -544,7 +595,7 @@ Rung 1 holds the list, the messages and the dialog. Rung 2 adds "What happened" 
 |---|---|
 | Team | `across` |
 | Purpose | Read and ask about the company's group chats |
-| Pane | `/team-chats`, `preview`, feature `chat` |
+| Pane | `/team-chats`, `live`, feature `chat` |
 | Jobs | "Add a group" (an admin). "Ask about a group". Both are built dark. They show only where the pane shows. The first opens the add form for an admin only, and the page decides that. The job is not an admin job of the coordinator. The second puts a start text in the composer and sends nothing. |
 | Search | None. TC-7 is a chat tool, and the Shell search never names a group (D-TCH-12) |
 | Needs you | None. My Day holds a block of its own (D-TCH-10, §6.3) |
@@ -569,6 +620,8 @@ cd workbench/control_plane && npx tsc --noEmit && npx vitest run
 ```
 
 A SKIP is not a pass.
+
+The runbook for support is `docs/team_chats_runbook.md`: remove a group, turn the flag off, the log lines and Mira's demo check (TC-L4, task 6164).
 
 ## 10. Owner acts
 

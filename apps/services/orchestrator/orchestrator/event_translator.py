@@ -56,6 +56,28 @@ _log = get_logger("orchestrator.event_translator")
 RESULT_CAP = 2000       # chars of tool result forwarded to the stream
 PARTIAL_CAP = 2000      # chars of live partial tool output per frame
 PROGRESS_CAP = 200      # chars of a progress header line
+#: Task 6157: the head that the cut of a FAILED result keeps (:func:`capped_result`).
+FAILED_HEAD = 600
+#: Task 6157: the mark between the head and the tail of a cut failed result.
+FAILED_CUT_MARK = "\n[… cut …]\n"
+
+
+def capped_result(text: str, success: bool = True) -> str:
+    """*text* cut to :data:`RESULT_CAP` for the stream event. The gateway
+    stores that event as ``chat_message.tool_events[].result``.
+
+    A result that succeeded keeps its first characters, as before. Task 6157:
+    a FAILED result that is too long keeps its first :data:`FAILED_HEAD`
+    characters and its tail, with :data:`FAILED_CUT_MARK` between them. The
+    words that say why a call failed stand at the end: the block of an MCP
+    server's error (``_maf_mcp.server_error_text``) comes after a long note,
+    and the last line of a fault names the fault. The model never reads this
+    text, so its own text does not change. The result is never longer than
+    :data:`RESULT_CAP`."""
+    if success or len(text) <= RESULT_CAP:
+        return text[:RESULT_CAP]
+    tail = RESULT_CAP - FAILED_HEAD - len(FAILED_CUT_MARK)
+    return f"{text[:FAILED_HEAD]}{FAILED_CUT_MARK}{text[-tail:]}"
 
 
 #: Bidi marks and zero-width characters never reach a label.
@@ -449,7 +471,7 @@ def translate_update(
             events.append({
                 "type": "TOOL_CALL_RESULT",
                 "toolCallId": tc_id,
-                "content": text[:RESULT_CAP],
+                "content": capped_result(text, success),
                 "success": success,
             })
             if hooks and hooks.on_function_result:

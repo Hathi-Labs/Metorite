@@ -185,6 +185,21 @@ describe("the shortcuts", () => {
 });
 
 describe("isTypingTarget", () => {
+  it("counts Monaco's native-edit-context, and not a plain div (task 5564)", () => {
+    const inMonaco = (cls: string) => ({
+      tagName: "DIV",
+      classList: { contains: (n: string) => n === cls },
+      closest: (sel: string) => (sel.includes(".monaco-editor") ? {} : null),
+    });
+    expect(isTypingTarget(inMonaco("native-edit-context"))).toBe(true);
+    expect(isTypingTarget(inMonaco("view-line"))).toBe(true);
+    const plain = { tagName: "DIV", classList: { contains: () => false }, closest: () => null };
+    expect(isTypingTarget(plain)).toBe(false);
+    expect(
+      isTypingTarget({ tagName: "DIV", classList: { contains: (n: string) => n === "native-edit-context" } }),
+    ).toBe(true);
+  });
+
   it("claims the fields a browser's own undo owns", () => {
     for (const tagName of ["INPUT", "TEXTAREA", "SELECT"]) {
       expect(isTypingTarget({ tagName })).toBe(true);

@@ -61,6 +61,8 @@ SELECT * FROM (
          r.merged_at, r.created_at
     FROM pm_task_refs r
    WHERE r.task_id = CAST(:tid AS uuid)
+     -- CRX 8a: a link to a CRM record is no result of an agent.
+     AND r.kind <> 'crm_record'
      AND (lower(r.created_by) = lower(:member)
           OR (CAST(:via AS text) IS NOT NULL AND r.via = CAST(:via AS text)))
      AND r.created_at >= CAST(:since AS timestamptz)

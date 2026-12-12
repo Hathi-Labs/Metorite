@@ -402,6 +402,15 @@ _CHILD_TABLES: tuple[str, ...] = (
     "team_channel_messages", "team_channel_imports", "team_channel_readers",
 )
 
+#: The hashes of the people whose messages an admin removed (TC-L3, §5.1). The
+#: channel stays as an archived row, so its foreign key takes none of them.
+#: The remove counts them nowhere: the audit row names the three tables above.
+_DROP_FORGOTTEN_SQL = f"""
+DELETE FROM team_channel_forgotten_senders
+ WHERE organization_id = {_BOUND_ORG}
+   AND channel_id = CAST(:cid AS uuid)
+"""
+
 #: ``app_user`` is read in the bound org by name. A foreign key to it does not
 #: name the org, so this statement is what keeps a reader in the org.
 #: FOR SHARE: a naming and a change of the member's status take turns. So the
@@ -684,8 +693,8 @@ async def drop_reader(db: Any, user_id: str) -> int:
 
 
 async def archive_channel(db: Any, channel_id: Any) -> RemovedChannel | None:
-    """Remove a group: its messages, its imports and its readers go, and the
-    channel reads ``archived``. All of it is in the caller's transaction. A new
+    """Remove a group: its messages, its imports, its readers and its
+    forgotten senders go, and the channel reads ``archived``. All of it is in the caller's transaction. A new
     channel can take the provider id of the group.
 
     The archive comes first, because it takes the row lock that an import
@@ -703,6 +712,7 @@ async def archive_channel(db: Any, channel_id: Any) -> RemovedChannel | None:
             f"DELETE FROM {table} WHERE organization_id = {_BOUND_ORG} "
             "AND channel_id = CAST(:cid AS uuid)"), {"cid": cid})
         gone.append(int(result.rowcount or 0))
+    await db.execute(text(_DROP_FORGOTTEN_SQL), {"cid": cid})
     return RemovedChannel(cid, *gone)
 
 

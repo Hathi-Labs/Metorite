@@ -189,6 +189,8 @@ const PAGES: Array<[string, string]> = [
   ["Integrations", "/integrations"],
   // Live since 2026-10-18 (WS-61 KB-12). It was preview from KB-0.
   ["Knowledge", "/knowledge"],
+  // Live since 2026-12-11 (TC-L1, task 6161). It was preview from TC-4.
+  ["Team chats", "/team-chats"],
   ["Teams", "/settings/groups"],
   ["Roles", "/settings/roles"],
   ["Billing", "/settings/billing"],

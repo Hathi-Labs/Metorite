@@ -112,7 +112,7 @@ APP_PAGE: dict[str, str | None] = {
     "admin": "/settings/organization",
     "integrations": "/integrations",
     "studio": "/studio",
-    "team_chats": None,  # preview in nav.ts (TC-4, task 6038)
+    "team_chats": "/team-chats",  # live in nav.ts since 2026-12-11 (TC-L1, task 6161)
 }
 
 #: A BFF path prefix -> its app. The longest prefix that matches wins.
@@ -1385,6 +1385,17 @@ EXEMPT: dict[str, tuple[str, str]] = {
         "chat",
         "The delete dialog of a chat counts the files that stay (lib/chatDelete.ts). The read has "
         "no click of its own. The member's act is the delete, and delete_chat sends it.",
+    ),
+    # WS-60 AM-2a (task 6146): the page of one kept file.
+    "GET /api/artifacts/{}": (
+        "chat",
+        "The page /artifacts/<id> reads the row that its address names, to draw the viewer. "
+        "The member's act is the click on a row of the library, and a link is its twin.",
+    ),
+    "GET /api/artifacts/{}/content": (
+        "chat",
+        "The viewer of a kept file reads its bytes to draw them. No member act of its own: "
+        "the open is the click on a row of the library.",
     ),
     # PAR-11 part a (task 4012): three requests that the chat sends by itself.
     "GET /api/chat/pending-asks": (
