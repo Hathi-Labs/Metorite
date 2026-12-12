@@ -181,11 +181,8 @@ export default function MapView({
   const [cardAt, setCardAt] = useState<{ x: number; y: number } | null>(null);
   const themeTick = useThemeTick();
 
-  documentTransport = transport;
-
-  // The latest props, for the handlers that MapLibre holds.
+  // The latest props, for the handlers that MapLibre holds. The sync effect below fills them.
   const latest = useRef({ onMarkerClick, onViewChange, onMoveEnd, regions, renderCard });
-  latest.current = { onMarkerClick, onViewChange, onMoveEnd, regions, renderCard };
 
   const split = useMemo(() => splitMarkers(markers, cluster), [markers, cluster]);
   useEffect(() => {
@@ -213,7 +210,6 @@ export default function MapView({
     [palette, split, cluster, colorBy, ring, routes, regionMax],
   );
   const styleRef = useRef(style);
-  styleRef.current = style;
 
   const applyRegions = useCallback((map: MapLibre.Map) => {
     const values = latest.current.regions?.values ?? {};
@@ -233,16 +229,23 @@ export default function MapView({
     setCardAt({ x: p.x, y: p.y });
   }, [split]);
   const placeCardRef = useRef(placeCard);
-  placeCardRef.current = placeCard;
   const openRef = useRef(openId);
-  openRef.current = openId;
+
+  // Keep the transport of the document and the refs of the handlers current. This effect comes
+  // before the one that makes the map, so the map starts with the newest of each.
+  useEffect(() => {
+    documentTransport = transport;
+    latest.current = { onMarkerClick, onViewChange, onMoveEnd, regions, renderCard };
+    styleRef.current = style;
+    placeCardRef.current = placeCard;
+    openRef.current = openId;
+  });
 
   // Make the map. A retry makes it again.
   useEffect(() => {
     let gone = false;
     let failed = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    setPhase("loading");
     const fail = (why: unknown) => {
       if (gone || failed) return;
       failed = true;
@@ -438,7 +441,15 @@ export default function MapView({
       {phase === "failed" && (
         <div role="alert" className="absolute inset-0 z-30 flex flex-col items-center justify-center gap-3 bg-muted p-4 text-center">
           <p className="max-w-sm text-sm text-foreground">{MAP_WORDS.failed}</p>
-          <Button variant="secondary" size="sm" icon="RotateCw" onClick={() => setAttempt((a) => a + 1)}>
+          <Button
+            variant="secondary"
+            size="sm"
+            icon="RotateCw"
+            onClick={() => {
+              setPhase("loading");
+              setAttempt((a) => a + 1);
+            }}
+          >
             {MAP_WORDS.retry}
           </Button>
         </div>

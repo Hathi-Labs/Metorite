@@ -8,7 +8,7 @@
  *
  * Every company, person and number here is made up.
  */
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 
 import MapView from "@/components/ui/MapView";
@@ -106,7 +106,9 @@ function Harness() {
   const [view, setView] = useState<MapViewState>(
     CASE === "single" ? { lat: 12.97, lng: 77.59, zoom: 11 } : CASE === "kashmir" ? { lat: 34.5, lng: 75.0, zoom: 4.6 } : CASE === "route" ? { lat: 12.65, lng: 77.1, zoom: 8 } : { lat: 21.5, lng: 78.9, zoom: 3.7 },
   );
-  window.__setView = setView;
+  useEffect(() => {
+    window.__setView = setView;
+  }, []);
   const [shown, setShown] = useState(CASE !== "lazy");
   const markers =
     CASE === "empty" || CASE === "regions" || CASE === "kashmir" || CASE === "route" ? [] : CASE === "single" ? RECORDS.filter((r) => r.city === "Bengaluru").slice(0, 15) : RECORDS;
