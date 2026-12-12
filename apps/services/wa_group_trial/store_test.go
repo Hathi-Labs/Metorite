@@ -147,3 +147,52 @@ func TestAStoppedGroupStaysStopped(t *testing.T) {
 		t.Errorf("got %v, %v", got, err)
 	}
 }
+
+// testOrgStore opens the store of one org folder, and claims it for the org.
+func testOrgStore(t *testing.T, dir, org string) *sessionStore {
+	t.Helper()
+	s, err := openDeviceStore(context.Background(), filepath.Join(dir, storeFile), org, testKey, true, waLog.Noop)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	return s
+}
+
+// Done-when 6: each store opens only with the key, and only for its org.
+func TestAStoreOpensForItsOwnOrgOnly(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), storeFile)
+	s, err := openDeviceStore(ctx, path, testOrg, testKey, true, waLog.Noop)
+	if err != nil {
+		t.Fatal(err)
+	}
+	testDevice(t, s, "15550000001", "100000000000001")
+	_ = s.Close()
+	for name, c := range map[string]struct {
+		org, key string
+		claim    bool
+		want     error
+	}{
+		"its own org":              {testOrg, testKey, false, nil},
+		"its own org with a claim": {testOrg, testKey, true, nil},
+		"another org":              {otherOrg, testKey, false, errStoreOrg},
+		"another org with a claim": {otherOrg, testKey, true, errStoreOrg},
+		"a folder name of no org":  {"../" + testOrg, testKey, false, errStoreOrg},
+		"another key":              {testOrg, otherKey, false, errStoreKey},
+	} {
+		s, err := openDeviceStore(ctx, path, c.org, c.key, c.claim, waLog.Noop)
+		if !errors.Is(err, c.want) {
+			t.Errorf("%s: got %v", name, err)
+		}
+		if err == nil {
+			_ = s.Close()
+		}
+	}
+	// A store that records no org opens only with a claim.
+	bare := filepath.Join(t.TempDir(), storeFile)
+	_ = testStore(t, bare, testKey).Close()
+	if _, err := openDeviceStore(ctx, bare, testOrg, testKey, false, waLog.Noop); !errors.Is(err, errStoreOrg) {
+		t.Errorf("a store with no org opened: %v", err)
+	}
+}

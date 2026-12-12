@@ -1934,6 +1934,31 @@ else
 fi
 # <<< ea10 edge restart
 
+echo "==> The WhatsApp link service (systemd, TC-WA-2)"
+# One linked device for each org (team_chats.md section 7.12, D272). The
+# owner's first `systemctl enable --now` is the last TR10 act. After it, each
+# release builds the binary of this commit and restarts the unit.
+#
+# 🔴 **ONLY WHEN THE UNIT IS ENABLED.** On a box where the owner has not
+# enabled it, this step builds nothing and starts nothing, and the BO-23 loop
+# below copies the unit file only. `release` checks the same thing again.
+#
+# A failure here does not fail the deploy: the service is a side door of
+# Team chats, and its devices hold each message until it is back. The line
+# below says it loudly. Fence: tests/unit/test_wa_trial_isolation.py.
+# >>> tc-wa release
+wa_unit="acb-wa-group-trial"
+if systemctl is-enabled --quiet "$wa_unit" 2>/dev/null; then
+  if sudo env APP_DIR="$APP_DIR" bash "$APP_DIR/deploy/hostinger/wa_group_trial.sh" release; then
+    echo "    $wa_unit restarted with this commit"
+  else
+    echo "!! $wa_unit FAILED to build or start: sudo journalctl -u $wa_unit -n 40"
+  fi
+else
+  echo "    $wa_unit is not enabled here — skipping (the owner enables it once)"
+fi
+# <<< tc-wa release
+
 echo "==> Restarting the Customer Console (systemd)"
 # The unit FILE arrives via the BO-23 sync loop below, which deliberately does
 # not restart services. That is correct for the loop and wrong for the Console:

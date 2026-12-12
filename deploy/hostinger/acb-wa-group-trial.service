@@ -1,10 +1,14 @@
 [Unit]
-Description=Metorite WhatsApp group trial (listens only, FO-70a)
-# Spec: project-docs/specs/front_office_apps.md section 2.7, TR1 to TR10.
-# One bounded internal trial of an unofficial WhatsApp client (D241.15).
+Description=Metorite WhatsApp link service (one linked device for each org, listens only)
+# Spec: project-docs/specs/team_chats.md section 7.12 (D272). Each org connects
+# its company number from the page Team chats. The pairing is in the app, and
+# the gateway calls the control address of this service on 127.0.0.1:8096.
 #
-# ⚠️ The deploy copies this file to the box, as it copies each unit (BO-23),
-# and starts NOTHING. The pairing and the first start are owner acts (TR10).
+# The unit starts at boot and stays up with no device. The owner's first
+# `systemctl enable --now` is the last TR10 act. After it, each release builds
+# the binary and restarts the unit, and only when the unit is enabled
+# (scripts/vps_apply.sh, `wa_group_trial.sh release`). A box where the unit is
+# not enabled gets the file only (BO-23), and nothing starts.
 # apps/services/wa_group_trial/README.md holds the steps.
 #
 # A start with no binary, no user, no key or no env file fails at once. It
@@ -23,24 +27,27 @@ User=acb-wa-trial
 # Root owns the binary, outside the checkout that acb can write.
 ExecStart=/usr/local/lib/acb-wa-group-trial/wa_group_trial run
 # Its own two files, root:root 0600. systemd reads both as root. The env file
-# holds WA_GROUP_TRIAL_GATEWAY and WA_GROUP_TRIAL_SECRET.
+# holds WA_GROUP_TRIAL_GATEWAY and WA_GROUP_TRIAL_SECRET. The control address
+# and the cap have defaults: 127.0.0.1:8096 and 20 devices.
 EnvironmentFile=/etc/acb-wa-group-trial/env
 LoadCredential=store-key:/etc/acb-wa-group-trial/store.key
 Environment=WA_GROUP_TRIAL_KEY_FILE=%d/store-key
 StateDirectory=acb-wa-group-trial
 StateDirectoryMode=0700
 UMask=0077
-MemoryMax=256M
+# 20 idle devices measured 35 MiB RSS (README.md "The cap"). A connected
+# device holds more, and only a live SIM shows how much. So the cap leaves room.
+MemoryMax=512M
 # The keys of the session store sit in the memory of the process. They must
 # never reach swap or a core file, where no key protects them (TR6).
 MemorySwapMax=0
 LimitCORE=0
-Environment=GOMEMLIMIT=200MiB
+Environment=GOMEMLIMIT=400MiB
 Restart=on-failure
 RestartSec=60
-# 77: WhatsApp ended the link (a logout, a ban, an old client).
-# 78: a missing or unsafe setting, or no paired device.
-RestartPreventExitStatus=77 78
+# 78: a missing or unsafe setting. The end of one device never ends the
+# process, so no other code stops a restart.
+RestartPreventExitStatus=78
 
 # The sandbox. The shape is acb-agent-edge.service.d/50-hardening.conf.
 # Fence: tests/unit/test_unit_hardening.py.

@@ -38,6 +38,7 @@ type fakeDevice struct {
 	codes        chan whatsmeow.QRChannelItem
 	secret       *waE2E.Message
 	afterConnect func()
+	logoutErr    error
 }
 
 func (f *fakeDevice) note(call string) {
@@ -62,6 +63,11 @@ func (f *fakeDevice) Connect() error {
 
 func (f *fakeDevice) Disconnect() { f.note("disconnect") }
 
+func (f *fakeDevice) Logout(context.Context) error {
+	f.note("logout")
+	return f.logoutErr
+}
+
 func (f *fakeDevice) GetQRChannel(context.Context) (<-chan whatsmeow.QRChannelItem, error) {
 	return f.codes, nil
 }
@@ -80,31 +86,77 @@ func (f *fakeDevice) DecryptSecretEncryptedMessage(context.Context, *events.Mess
 	return f.secret, nil
 }
 
-// door is a fake gateway. It answers each request with the status `answer`.
+// door is a fake gateway of version 2. It opens each request as the gateway
+// does, and answers an ingest with the status `answer` and an event with the
+// status `eventAnswer`. Each answer is sealed and signed.
 type door struct {
 	*httptest.Server
-	answer atomic.Int64
-	mu     sync.Mutex
-	taken  []batch
+	answer      atomic.Int64
+	eventAnswer atomic.Int64
+	mu          sync.Mutex
+	taken       []batch
+	orgs        []string // the org header of each ingest, in order
+	events      []deviceEvent
+	eventOrgs   []string
+	refused     map[string]int // an ingest of this org gets this status
+}
+
+// refuse makes the door answer each ingest of one org with one status.
+func (d *door) refuse(org string, status int) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.refused == nil {
+		d.refused = map[string]int{}
+	}
+	d.refused[org] = status
 }
 
 func newDoor(t *testing.T, answer int) *door {
 	t.Helper()
+	k := testKeys(t)
 	d := &door{}
 	d.answer.Store(int64(answer))
+	d.eventAnswer.Store(200)
 	d.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		raw, _ := io.ReadAll(req.Body)
-		var b batch
-		if err := json.Unmarshal(raw, &b); err != nil {
+		org, signature := req.Header.Get("X-Metorite-Org"), req.Header.Get("X-Metorite-Signature")
+		plain, err := k.checkRequest(time.Now(), req.Header.Get("X-Metorite-Time"), req.URL.Path, org, signature, raw)
+		if err != nil {
+			t.Errorf("the door did not open a request: %v", err)
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		status := int(d.answer.Load())
+		d.mu.Lock()
+		switch req.URL.Path {
+		case ingestPath:
+			var b batch
+			if err := json.Unmarshal(plain, &b); err != nil {
+				t.Error(err)
+			}
+			d.taken, d.orgs = append(d.taken, b), append(d.orgs, org)
+			if refused, ok := d.refused[org]; ok {
+				status = refused
+			}
+		case eventPath:
+			var e deviceEvent
+			if err := json.Unmarshal(plain, &e); err != nil {
+				t.Error(err)
+			}
+			d.events, d.eventOrgs = append(d.events, e), append(d.eventOrgs, org)
+			status = int(d.eventAnswer.Load())
+		default:
+			t.Errorf("the door got %s", req.URL.Path)
+		}
+		d.mu.Unlock()
+		text := answerText(status, signature)
+		env, err := k.sealBody([]byte(`{"stored":[]}`), text)
+		if err != nil {
 			t.Error(err)
 		}
-		d.mu.Lock()
-		d.taken = append(d.taken, b)
-		d.mu.Unlock()
-		status := int(d.answer.Load())
-		w.Header().Set("X-Metorite-Answer", signAnswer(testSecret, status, req.Header.Get("X-Metorite-Signature")))
+		w.Header().Set("X-Metorite-Answer", k.signText(text))
 		w.WriteHeader(status)
-		_, _ = w.Write(raw) // the answer shows the message again
+		_, _ = w.Write(env)
 	}))
 	t.Cleanup(d.Close)
 	return d
@@ -115,6 +167,27 @@ func (d *door) got() []batch {
 	defer d.mu.Unlock()
 	return slices.Clone(d.taken)
 }
+
+func (d *door) heard() []deviceEvent {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return slices.Clone(d.events)
+}
+
+func testKeys(t *testing.T) *keys {
+	t.Helper()
+	k, err := newKeys(testSecret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return k
+}
+
+const (
+	testOrg   = "00000000-0000-4000-8000-000000000aaa"
+	otherOrg  = "00000000-0000-4000-8000-000000000bbb"
+	testOwnID = "15550000001:12@s.whatsapp.net"
+)
 
 type syncBuffer struct {
 	mu  sync.Mutex
@@ -133,24 +206,25 @@ func (b *syncBuffer) String() string {
 	return b.buf.String()
 }
 
-// bench is a relay with a fake WhatsApp, a fake gateway and a real store.
+// bench is the relay of one paired device, with a fake WhatsApp, a fake
+// gateway and a real store.
 type bench struct {
 	*relay
 	device *fakeDevice
 	out    *syncBuffer
-	ended  chan int
+	ended  chan string
 }
 
 func newBench(t *testing.T, gatewayURL string) *bench {
 	t.Helper()
 	dir := t.TempDir()
 	ctx, cancel := context.WithCancel(context.Background())
-	b := &bench{device: &fakeDevice{}, out: &syncBuffer{}, ended: make(chan int, 8)}
+	b := &bench{device: &fakeDevice{}, out: &syncBuffer{}, ended: make(chan string, 8)}
 	b.relay = &relay{
-		ctx: ctx, device: b.device, gateway: testGateway(gatewayURL),
+		ctx: ctx, org: testOrg, jid: testOwnID, device: b.device, gateway: testGateway(t, gatewayURL),
 		store: testStore(t, filepath.Join(dir, storeFile), testKey),
 		state: newState(filepath.Join(dir, stateFile)), log: log.New(b.out, "", 0),
-		end: func(code int) { b.ended <- code }, stopped: map[string]bool{},
+		end: func(why string) { b.ended <- why }, stopped: map[string]bool{},
 		pause: func(int) time.Duration { return time.Millisecond },
 	}
 	t.Cleanup(cancel)
@@ -179,8 +253,8 @@ func eventually(t *testing.T, what string, is func() bool) {
 
 func TestAFailedDeliveryIsNotAcknowledged(t *testing.T) {
 	for status, acknowledged := range map[int]bool{
-		200: true, 204: true, 404: true,
-		400: false, 401: false, 403: false, 422: false, 500: false, 503: false,
+		200: true, 404: true,
+		204: false, 400: false, 401: false, 403: false, 422: false, 500: false, 503: false,
 	} {
 		t.Run(strconv.Itoa(status), func(t *testing.T) {
 			b := newBench(t, newDoor(t, status).URL)
@@ -393,33 +467,42 @@ func TestASecretEditIsAnEdit(t *testing.T) {
 	}
 }
 
-func TestTheProcessEndsWithTheLink(t *testing.T) {
-	for code, evt := range map[string]events.PermanentDisconnect{
-		"whatsapp_logged_out":      &events.LoggedOut{Reason: events.ConnectFailureLoggedOut},
-		"whatsapp_banned":          &events.TemporaryBan{Code: events.TempBanBlockedByUsers},
-		"whatsapp_replaced":        &events.StreamReplaced{},
-		"whatsapp_client_outdated": &events.ClientOutdated{},
-		"whatsapp_refused_409":     &events.ConnectFailure{Reason: events.ConnectFailureBadUserAgent, Message: "CANARY"},
+// The end of the link stops this device. devices_test.go proves that it
+// stops no other device and not the process.
+func TestTheLinkEndsTheDevice(t *testing.T) {
+	for code, c := range map[string]struct {
+		evt events.PermanentDisconnect
+		why string
+	}{
+		"whatsapp_logged_out":      {&events.LoggedOut{Reason: events.ConnectFailureLoggedOut}, "logged_out"},
+		"whatsapp_banned":          {&events.TemporaryBan{Code: events.TempBanBlockedByUsers}, "banned"},
+		"whatsapp_replaced":        {&events.StreamReplaced{}, "disconnected"},
+		"whatsapp_client_outdated": {&events.ClientOutdated{}, "disconnected"},
+		"whatsapp_refused_409":     {&events.ConnectFailure{Reason: events.ConnectFailureBadUserAgent, Message: "CANARY"}, "disconnected"},
 	} {
 		b := newBench(t, "http://127.0.0.1:1")
-		b.onEvent(evt)
-		if exit := <-b.ended; exit != exitEnded || b.counts().LastError != code {
-			t.Errorf("exit %d with %q, want %q", exit, b.counts().LastError, code)
+		b.onEvent(c.evt)
+		if why := <-b.ended; why != c.why || b.counts().LastError != code {
+			t.Errorf("end %q with %q, want %q and %q", why, b.counts().LastError, c.why, code)
 		}
 	}
 }
 
-func TestAConnectionThatBreaksAgainAndAgainEndsTheProcess(t *testing.T) {
+func TestAConnectionThatBreaksAgainAndAgainStopsTheDevice(t *testing.T) {
 	b := newBench(t, "http://127.0.0.1:1")
 	for range maxBreaks {
 		b.onEvent(&events.Disconnected{})
 	}
 	if len(b.ended) != 0 {
-		t.Fatal("the process ended too soon")
+		t.Fatal("the device stopped too soon")
 	}
 	b.onEvent(&events.Disconnected{})
-	if exit := <-b.ended; exit != exitFailed {
-		t.Errorf("exit %d", exit)
+	if why := <-b.ended; why != "disconnected" {
+		t.Errorf("end %q", why)
+	}
+	b.onEvent(&events.Disconnected{})
+	if len(b.ended) != 0 {
+		t.Error("the device stopped twice")
 	}
 }
 
@@ -475,7 +558,7 @@ func TestNothingReadableLeavesExceptToTheGateway(t *testing.T) {
 	signalLog.Error(text)
 	log.Print(text)
 	b.state.save()
-	if !strings.Contains(b.out.String(), "whatsmeow: a warning about %s in %s: %v") {
+	if !strings.Contains(b.out.String(), "whatsmeow: a warning about <x> in <x>: <x>") {
 		t.Error("the pattern of a warning is lost")
 	}
 	if got := d.got()[0].Messages[0]; got.Body != text || got.SenderPhone != phone {
@@ -498,65 +581,6 @@ func TestNothingReadableLeavesExceptToTheGateway(t *testing.T) {
 	}
 	if info, err := os.Stat(b.state.path); err != nil || info.Mode().Perm() != 0o600 {
 		t.Errorf("the state file: %v", err)
-	}
-}
-
-// `pair` and `groups` connect too. A group message that comes then is for `run`.
-func TestThePairingTakesNoGroupMessage(t *testing.T) {
-	connected := make(chan struct{}, 1)
-	handler := leaveForRun(connected)
-	private := groupEvent(textOf("hello"))
-	private.Info.Chat = testPhone
-	if handler(groupEvent(textOf("hello"))) || !handler(private) || !handler(&events.Connected{}) || len(connected) != 1 {
-		t.Error("the handler of `pair` took a group message")
-	}
-}
-
-func TestThePairingShowsTheCode(t *testing.T) {
-	handOver = time.Millisecond
-	run := func(items ...whatsmeow.QRChannelItem) (string, error) {
-		device := &fakeDevice{codes: make(chan whatsmeow.QRChannelItem, len(items))}
-		for _, i := range items {
-			device.codes <- i
-		}
-		close(device.codes)
-		connected := make(chan struct{}, 1)
-		connected <- struct{}{}
-		var screen bytes.Buffer
-		err := pair(context.Background(), device, connected, &screen)
-		if device.did() != "connect disconnect" {
-			t.Errorf("the device did %q", device.did())
-		}
-		return screen.String(), err
-	}
-	code := whatsmeow.QRChannelItem{Event: whatsmeow.QRChannelEventCode, Code: "2@abc,def,ghi", Timeout: time.Minute}
-	if out, err := run(code, whatsmeow.QRChannelSuccess); err != nil || !strings.Contains(out, "█") || !strings.HasSuffix(out, "Paired.\n") {
-		t.Errorf("%v\n%s", err, out)
-	}
-	if _, err := run(code, whatsmeow.QRChannelTimeout); err == nil {
-		t.Error("a timeout passed for a pairing")
-	}
-	if _, err := run(whatsmeow.QRChannelItem{Event: whatsmeow.QRChannelEventPasskeyRequest}); err == nil || !strings.Contains(err.Error(), "passkey") {
-		t.Errorf("got %v", err)
-	}
-}
-
-func TestTheListOfGroups(t *testing.T) {
-	connected := make(chan struct{}, 1)
-	device := &fakeDevice{afterConnect: func() { connected <- struct{}{} }, groups: []*types.GroupInfo{
-		{JID: testGroup, GroupName: types.GroupName{Name: "Factory floor"}},
-		{JID: types.NewJID("2", types.GroupServer), GroupName: types.GroupName{Name: "Secrets"}, GroupEphemeral: types.GroupEphemeral{IsEphemeral: true}},
-		{JID: types.NewJID("3", types.GroupServer), GroupName: types.GroupName{Name: "Quiet"}},
-	}}
-	var screen bytes.Buffer
-	if err := listGroups(context.Background(), device, map[string]bool{"3@g.us": true}, connected, &screen); err != nil {
-		t.Fatal(err)
-	}
-	const want = "120363000000000001@g.us  Factory floor\n" +
-		"2@g.us  Secrets  (not read: disappearing messages)\n" +
-		"3@g.us  Quiet  (not read: Advanced Chat Privacy)\n"
-	if screen.String() != want || device.did() != "connect disconnect" {
-		t.Errorf("%s\n%s", device.did(), screen.String())
 	}
 }
 
@@ -749,8 +773,8 @@ func TestByAdminComesFromTheListOfTheGroup(t *testing.T) {
 	}
 }
 
-// Fix 6: a list of the groups that never comes ends the process.
-func TestAListThatNeverComesEndsTheProcess(t *testing.T) {
+// Fix 6: a list of the groups that never comes stops the device.
+func TestAListThatNeverComesStopsTheDevice(t *testing.T) {
 	b := newBench(t, newDoor(t, 200).URL)
 	b.stay()
 	b.device.groupsErr = errors.New("no answer")
@@ -760,12 +784,12 @@ func TestAListThatNeverComesEndsTheProcess(t *testing.T) {
 		}
 	}
 	select {
-	case exit := <-b.ended:
-		if exit != exitFailed {
-			t.Errorf("exit %d", exit)
+	case why := <-b.ended:
+		if why != "disconnected" {
+			t.Errorf("end %q", why)
 		}
 	default:
-		t.Error("the process goes on")
+		t.Error("the device goes on")
 	}
 }
 
@@ -849,16 +873,20 @@ func TestNoHoleForAMessageThatNeverComes(t *testing.T) {
 func TestTwoRestartsKeepTheStartOfTheTimeAway(t *testing.T) {
 	path := filepath.Join(t.TempDir(), stateFile)
 	const from = "2026-12-01T00:00:00Z"
-	if err := os.WriteFile(path, []byte(`{"updated_at": "2026-12-01T06:00:00Z", "away_since": "`+from+`"}`), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(`{"updated_at": "2026-12-01T06:00:00Z", "away_since": "`+from+`", "announced": true}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	st, away := runState(path)
-	if away.Format(time.RFC3339) != from {
+	st := runState(path)
+	if away := lastAway(st); away.Format(time.RFC3339) != from {
 		t.Fatalf("the first restart reads %s", away)
 	}
 	st.save() // the ticker of the new run
-	if _, again := runState(path); again.Format(time.RFC3339) != from {
-		t.Errorf("the second restart reads %s", again)
+	again := runState(path)
+	if away := lastAway(again); away.Format(time.RFC3339) != from {
+		t.Errorf("the second restart reads %s", away)
+	}
+	if !again.isAnnounced() {
+		t.Error("a restart forgot that the gateway took `paired`")
 	}
 }
 

@@ -38,6 +38,7 @@ const (
 const (
 	maxBody  = 65536
 	maxLabel = 200
+	maxName  = 100 // the name of a number in a wa-event or a status
 )
 
 // readMessage maps one WhatsApp message to the wire, or says why not.
