@@ -145,6 +145,7 @@ from gateway.routes.crm.flags import (
     funnel_allowed,
     import_allowed,
     journey_strip_allowed,
+    lead_points_allowed,
     modules_allowed,
     pipelines_allowed,
     recycle_bin_allowed,
@@ -543,6 +544,11 @@ class CrmModeModel(BaseModel):
     bulk: bool | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
+    #: CRX 10c (task 6190): ``true`` when ``CRM_LEAD_POINTS_ORGS`` lets this Native
+    #: CRM sort leads by "Best first". Each other CRM leaves it OUT.
+    lead_points: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
     #: CRX 6d (task 6114): ``true`` when ``CRM_RECYCLE_BIN_ORGS`` gives this Native
     #: CRM a Recycle bin. Each other CRM leaves it OUT. The routes check it again.
     recycle: bool | None = Field(
@@ -635,6 +641,7 @@ async def get_crm_mode(
         imports=True if mode == "native" and import_allowed(org) else None,
         bulk=True if mode == "native" and bulk_edit_allowed(org) else None,
         recycle=True if mode == "native" and recycle_bin_allowed(org) else None,
+        lead_points=True if mode == "native" and lead_points_allowed(org) else None,
         task_links=True if task_links_allowed(org) else None,
         form_studio=True if mode == "native" and form_studio_allowed(org) else None,
         form_retry=True if mode == "native" and form_retry_allowed(org) else None,

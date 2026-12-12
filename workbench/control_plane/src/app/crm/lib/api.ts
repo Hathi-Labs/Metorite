@@ -915,6 +915,11 @@ export type CrmModeBody = {
    */
   bulk?: boolean;
   /**
+   * CRX 10c (task 6190): true when `CRM_LEAD_POINTS_ORGS` lets this Native CRM sort
+   * leads by "Best first". Each other CRM leaves it out.
+   */
+  lead_points?: boolean;
+  /**
    * CRX 6d (task 6114): true when `CRM_RECYCLE_BIN_ORGS` gives this Native CRM a
    * Recycle bin. Each other CRM leaves it out.
    */

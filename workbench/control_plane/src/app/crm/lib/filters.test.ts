@@ -3,6 +3,7 @@ import {
   activeChip,
   applyChip,
   canSortBy,
+  POINTS_SORT,
   exportQuery,
   chipsFor,
   hasPipeline,
@@ -153,6 +154,19 @@ describe("applyChip", () => {
   it("leaves the lane selection alone when converted is toggled", () => {
     const view = { ...DEFAULT_VIEW, statusId: "s1" };
     expect(applyChip(view, "converted").statusId).toBe("s1");
+  });
+});
+
+describe("POINTS_SORT (CRX 10c)", () => {
+  it("is a sort of the Leads list only, and it is not in SORTS", () => {
+    expect(canSortBy("leads", POINTS_SORT)).toBe(true);
+    expect(canSortBy("deals", POINTS_SORT)).toBe(false);
+    expect(SORTS.leads.map((s) => s.key)).not.toContain(POINTS_SORT);
+  });
+
+  it("goes on the wire as best_first", () => {
+    const query = listQuery("leads", { ...DEFAULT_VIEW, sort: POINTS_SORT, dir: "desc" });
+    expect(query.sort).toBe("best_first");
   });
 });
 

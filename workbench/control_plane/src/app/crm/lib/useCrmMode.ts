@@ -291,6 +291,14 @@ export function useBulkFlag(enabled: boolean): boolean {
 }
 
 /**
+ * CRX 10c (task 6190): true when the Leads list may sort by "Best first"
+ * (`lead_points` of `GET /crm/mode`, behind `CRM_LEAD_POINTS_ORGS`).
+ */
+export function useLeadPointsFlag(): boolean {
+  return useModeBody(true)?.lead_points === true;
+}
+
+/**
  * CRX 6d (task 6114): true when a delete of this Native CRM goes to the Recycle bin
  * (`recycle` of `GET /crm/mode`, behind `CRM_RECYCLE_BIN_ORGS`). Each route checks it.
  */

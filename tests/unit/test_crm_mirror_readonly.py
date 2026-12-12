@@ -106,6 +106,9 @@ _EXEMPT = {
     # CRM-FORMS WF-1a (task 5891): the preview of a form. It is a POST because
     # a form does not fit in a URL. It is a read, and it writes nothing.
     "form_preview.py",
+    # CRX 10c (task 6190): the points of a lead. A save writes one row of
+    # `org_settings` and no record table, so it works in Mirror mode too.
+    "lead_points.py",
     # CRM-Q8: saved views. A view is a member's saved list, not a CRM record, so
     # it works in Mirror mode. It writes `crm_views` and no record table.
     "views.py",

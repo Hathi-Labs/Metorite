@@ -211,6 +211,9 @@ export function exportQuery(entity: EntitySlug, view: CrmView): ListQuery {
  * shared URL — `?tab=leads&sort=amount` is one paste away.
  */
 export function canSortBy(entity: EntitySlug, key: string): boolean {
+  // CRX 10c: "Best first" is not in `SORTS`, because the gateway allows it only
+  // for an org on CRM_LEAD_POINTS_ORGS. The Leads list draws its header then.
+  if (entity === "leads" && key === POINTS_SORT) return true;
   return SORTS[entity].some((option) => option.key === key);
 }
 
@@ -274,6 +277,9 @@ export function applyChip(view: CrmView, chipId: string): CrmView {
   if (chipId === "all") return { ...view, statusId: null };
   return { ...view, statusId: chipId };
 }
+
+/** The sort of the points of a lead (CRX 10c). Not an entry of `SORTS`: it is behind a flag. */
+export const POINTS_SORT = "best_first";
 
 /** Sort keys the gateway allowlists per entity (an unknown one is a 422, not
  *  a silent fall back to the default), mirrored so the column headers can
