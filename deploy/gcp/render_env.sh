@@ -111,9 +111,6 @@ if [ -n "$gmail_members" ]; then gmail_connect=true; else gmail_connect=false; f
 # and each AI call fails as it does with the hop off.
 router_serving="$(md_key instance/attributes/aroh-router-serving)" || exit 1
 case "${router_serving:-off}" in on) router_serving=true ;; off) router_serving=false ;; *) fail "aroh-router-serving must be on or off" ;; esac
-# CRM and Knowledge (task 5936): ON only for the org ids that the metadata
-# names. No list is OFF. The gateway reads "*" as every org, and org_ids
-# refuses it, so this path never turns either on for every org.
 # The Outlook connect (task 6209): ON only when the metadata says `on`. A
 # missing key is OFF. The code has no member list for Outlook, so with the
 # secrets every member of every org on the box may connect. OFF pins both
@@ -124,6 +121,9 @@ outlook_connect="$(md_key instance/attributes/aroh-outlook-connect)" || exit 1
 case "${outlook_connect:-off}" in on) outlook_connect=true ;; off) outlook_connect=false ;; *) fail "aroh-outlook-connect must be on or off" ;; esac
 if [ "$outlook_connect" != true ]; then cache[outlook-oauth-id]=""; cache[outlook-oauth-secret]=""; fi
 if [ "$gmail_connect" = true ] || [ "$outlook_connect" = true ]; then email_sync=true; else email_sync=false; fi
+# CRM and Knowledge (task 5936): ON only for the org ids that the metadata
+# names. No list is OFF. The gateway reads "*" as every org, and org_ids
+# refuses it, so this path never turns either on for every org.
 crm_orgs="$(org_ids aroh-crm-orgs)" || exit 1
 if [ -n "$crm_orgs" ]; then crm_enabled=true; else crm_enabled=false; fi
 knowledge_orgs="$(org_ids aroh-knowledge-orgs)" || exit 1
