@@ -64,37 +64,64 @@ def load_modules(names: Sequence[str],
 
 # ── The foundation ───────────────────────────────────────────────────────
 
-def _owner_elsewhere(conn: Any) -> list[str]:
-    """The slugs of the other organizations that hold the OWNER.
+def _held_elsewhere(conn: Any, emails: Sequence[str]) -> dict[str, list[str]]:
+    """For each address that another organization holds: the slugs of those orgs.
 
     Two reads. ``org_membership`` joined to ``user_identity`` is RLS-exempt, so
     one read sees every organization. ``app_user`` is FORCE-RLS'd, so the
     second read binds each other organization in turn, then binds Kaveri back.
     """
-    email = world.OWNER.email
     org = str(world.ORG_ID)
-    slugs = {r[0] for r in conn.execute(
-        "SELECT o.slug FROM user_identity ui "
+    keys = [e.lower() for e in emails]
+    held: dict[str, set[str]] = {}
+    for email, slug in conn.execute(
+        "SELECT lower(ui.email), o.slug FROM user_identity ui "
         "JOIN org_membership m ON m.user_id = ui.id "
         "JOIN organization o ON o.id = m.organization_id "
-        "WHERE lower(ui.email) = lower(%s) AND m.organization_id <> %s "
+        "WHERE lower(ui.email) = ANY(%s) AND m.organization_id <> %s "
         "AND m.status <> 'removed'",
-        (email, org),
-    ).fetchall()}
+        (keys, org),
+    ).fetchall():
+        held.setdefault(email, set()).add(slug)
     others = conn.execute(
         "SELECT id::text, slug FROM organization WHERE id <> %s", (org,)
     ).fetchall()
     try:
         for oid, slug in others:
             conn.execute("SELECT set_config('app.tenant_id', %s, false)", (oid,))
-            if conn.execute(
-                "SELECT 1 FROM app_user WHERE lower(email) = lower(%s) "
-                "AND organization_id = %s", (email, oid),
-            ).fetchone():
-                slugs.add(slug)
+            for (email,) in conn.execute(
+                "SELECT lower(email) FROM app_user WHERE lower(email) = ANY(%s) "
+                "AND organization_id = %s", (keys, oid),
+            ).fetchall():
+                held.setdefault(email, set()).add(slug)
     finally:
         conn.execute("SELECT set_config('app.tenant_id', %s, false)", (org,))
-    return sorted(slugs)
+    return {e: sorted(v) for e, v in held.items()}
+
+
+def _owner_elsewhere(conn: Any) -> list[str]:
+    """The slugs of the other organizations that hold the OWNER."""
+    return _held_elsewhere(conn, [world.OWNER.email]).get(world.OWNER.email.lower(), [])
+
+
+def _members_elsewhere(conn: Any) -> None:
+    """Raise when another organization holds a PEOPLE address. Writes nothing."""
+    held = _held_elsewhere(conn, [p.email for p in world.PEOPLE])
+    if held:
+        first = sorted(held)[0]
+        raise FoundationError(
+            f"member {first} already belongs to org {', '.join(held[first])}; "
+            f"not moving {len(held)} member(s)")
+
+
+def _bridge_role(conn: Any, user_id: Any, ident: Any) -> None:
+    """Set user_role.user_identity_id where it is NULL, as provisioning.py's
+    identity mirror does, so the role leg finds the roles after IDENTITY_CUTOVER."""
+    conn.execute(
+        "UPDATE user_role SET user_identity_id = %s "
+        "WHERE user_id = %s AND user_identity_id IS NULL",
+        (ident, user_id),
+    )
 
 
 def _identity(conn: Any, email: str, name: str, key: str, rename: bool) -> Any:
@@ -122,6 +149,7 @@ def ensure_org(ctx: Ctx) -> bool:
     if elsewhere:
         raise FoundationError(
             f"owner already belongs to org {', '.join(elsewhere)}; not moving him")
+    _members_elsewhere(conn)
 
     row = conn.execute(
         "SELECT id::text FROM organization WHERE slug = %s", (c.slug,)
@@ -129,8 +157,11 @@ def ensure_org(ctx: Ctx) -> bool:
     if row and row[0] != str(c.org_id):
         raise FoundationError(
             f"org {c.slug!r} exists with id {row[0]}, not the fixed id {c.org_id}")
+    # Only an ACTIVE owner row counts. A removed or suspended one goes back
+    # through provisioning, which sets it active again.
     has_owner = bool(row) and bool(conn.execute(
-        "SELECT 1 FROM app_user WHERE lower(email) = lower(%s) AND organization_id = %s",
+        "SELECT 1 FROM app_user WHERE lower(email) = lower(%s) AND organization_id = %s "
+        "AND status = 'active'",
         (world.OWNER.email, str(c.org_id)),
     ).fetchone())
     created = not row
@@ -157,11 +188,14 @@ def ensure_org(ctx: Ctx) -> bool:
                 raise
     ctx.bind()
     ident = _identity(conn, world.OWNER.email, world.OWNER.name, "owner", rename=False)
-    conn.execute(
-        "UPDATE app_user SET display_name = %s WHERE lower(email) = lower(%s) "
-        "AND organization_id = %s",
+    owner = conn.execute(
+        "UPDATE app_user SET display_name = %s, status = 'active' "
+        "WHERE lower(email) = lower(%s) AND organization_id = %s RETURNING id",
         (world.OWNER.name, world.OWNER.email, str(c.org_id)),
-    )
+    ).fetchone()
+    if not owner:
+        raise FoundationError("provisioning made no owner row in the org")
+    _bridge_role(conn, owner[0], ident)
     # With IDENTITY_CUTOVER on, the gateway finds the org through this row.
     conn.execute(
         "INSERT INTO org_membership (organization_id, user_id, status, joined_at) "
@@ -183,11 +217,16 @@ def seed_members(ctx: Ctx) -> int:
     if not member_role:
         raise FoundationError("the org has no 'member' role: provisioning failed")
     member_role = member_role[0]
+    _members_elsewhere(conn)
     for p in world.PEOPLE:
-        ident = _identity(conn, p.email, p.name, p.key, rename=True)
         existing = conn.execute(
-            "SELECT id FROM app_user WHERE lower(email) = lower(%s)", (p.email,)
+            "SELECT id, organization_id::text FROM app_user WHERE lower(email) = lower(%s)",
+            (p.email,),
         ).fetchone()
+        if existing and existing[1] != org:
+            raise FoundationError(
+                f"member {p.email} already belongs to org {existing[1]}; not moving them")
+        ident = _identity(conn, p.email, p.name, p.key, rename=True)
         if existing:
             user_id = existing[0]
             conn.execute(
@@ -206,6 +245,7 @@ def seed_members(ctx: Ctx) -> int:
             "VALUES (%s, %s, 'aroh-demo-seed', %s) ON CONFLICT DO NOTHING",
             (user_id, member_role, ident),
         )
+        _bridge_role(conn, user_id, ident)
         conn.execute(
             "INSERT INTO org_membership (organization_id, user_id, status, joined_at) "
             "VALUES (%s, %s, 'active', now()) "
@@ -240,6 +280,13 @@ def verify_foundation(ctx: Ctx) -> dict[str, int]:
     if mine != [org]:
         raise FoundationError(
             f"the owner must have exactly ONE active membership, in {org}; has {mine}")
+    owner_active = conn.execute(
+        "SELECT count(*) FROM app_user WHERE lower(email) = lower(%s) "
+        "AND organization_id = %s AND status = 'active'",
+        (world.OWNER.email, org),
+    ).fetchone()[0]
+    if owner_active != 1:
+        raise FoundationError("the owner's app_user row in the org is not active")
     want = len(emails)
     if members != want:
         raise FoundationError(f"{members} seeded members are active, want {want}")
