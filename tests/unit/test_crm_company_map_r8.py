@@ -510,6 +510,7 @@ async def test_a_list_of_more_than_one_page_has_its_second_page(m) -> None:
     assert (len(first["rows"]), len(second["rows"])) == (50, 10)
     ids = [r["id"] for r in first["rows"] + second["rows"]]
     assert len(set(ids)) == 60
+    assert set(ids) == by_hand(m, "lost"), "the two pages hold each lost quote once"
     days = [r["entered_at"] for r in first["rows"] + second["rows"]]
     assert days == sorted(days), "the one that came in first comes first"
     assert (await read(m, _RECORDS, leak="lost", page=3))["rows"] == []

@@ -8,7 +8,8 @@
  * Orders won, and reads "Where to look first" beside it. A press on a stage or
  * a leak (on the canvas, or on its button below it) opens that stage's panel.
  * A row's act opens the records behind the leak, and "Ask Mira about this"
- * puts the leak in the chat. The canvas has no act of its own.
+ * puts the leak in the chat. The canvas has no act of its own. On a phone the
+ * stages are a list, and "Where to look first" follows it with the same acts.
  *
  * ⚠️ This file computes nothing. Each figure comes from the route, and
  * `../lib/companyMap.ts` holds the spec, the order of the panel and the words.
@@ -43,6 +44,8 @@ import {
   phoneStages,
   pickOf,
   recordHref,
+  recordsEmpty,
+  recordsKey,
   slotOf,
   SPLITS,
   stagePanel,
@@ -93,7 +96,7 @@ export default function CompanyMap() {
     <div className="flex h-full min-h-0 flex-col" data-company-map="">
       <AppTopBar
         title="Company map"
-        subtitle={report ? `Sales · last 12 months · ${report.scope === "owner" ? "your enquiries" : "all deals"}` : "Sales · last 12 months"}
+        subtitle={report ? `Sales · last 12 months · ${report.scope === "owner" ? "the enquiries you own" : "every enquiry"}` : "Sales · last 12 months"}
         compact={isMobile}
       />
       {read.data && !read.data.on ? null : (
@@ -170,7 +173,7 @@ function Body({ read, report, pick, phone, system, mine, onPick }: {
         <EmptyState
           icon="Network"
           message="No enquiries came in during the last 12 months."
-          hint={mine ? "Your own enquiries show here. Turn off Only mine to see every deal." : "A lead or a deal that comes in shows here as an enquiry."}
+          hint={mine ? "Only the enquiries you own show here. Turn off Only mine to see each enquiry." : "A lead or a deal that comes in shows here as an enquiry."}
         />
       </div>
     );
@@ -284,9 +287,21 @@ function Panel({ report, pick, system, mine, onPick }: {
   if (pick?.kind === "stage") {
     return <StagePanel report={report} stage={pick.key} system={system} mine={mine} onClose={() => onPick(null)} />;
   }
+  return <LeakOrLook report={report} pick={pick} system={system} mine={mine} onPick={onPick} />;
+}
+
+/** The records of the picked leak, or the list of leaks: on a desktop and on a phone. */
+function LeakOrLook({ report, pick, system, mine, onPick }: {
+  report: CompanyMapReport; pick: MapPick | null; system?: "indian" | "international"; mine: boolean;
+  onPick: (p: MapPick | null) => void;
+}) {
   if (pick?.kind === "leak") {
     const row = panelRows(report, system).find((r) => r.key === pick.key);
-    if (row) return <LeakRecords report={report} row={row} mine={mine} system={system} onClose={() => onPick(null)} />;
+    // The key opens a new list, at page 1, for another leak, scope or split.
+    if (row) {
+      return <LeakRecords key={recordsKey(row.key, mine, report.split)} report={report} row={row} mine={mine}
+        system={system} onClose={() => onPick(null)} />;
+    }
   }
   return <LookFirst report={report} system={system} onOpen={(key) => onPick({ kind: "leak", key })} />;
 }
@@ -370,6 +385,7 @@ function LeakRecords({ report, row, mine, system, onClose }: {
         <h2 className="text-sm font-semibold text-foreground">{row.label}</h2>
         <p className="text-xs text-muted-foreground">{row.figure} · last 12 months</p>
         {row.why ? <p className="mt-1 text-xs text-muted-foreground">{row.why}</p> : null}
+        {row.key === "lost" ? <p className="mt-1 text-[11px] text-muted-foreground">Each quote shows the owner of its deal.</p> : null}
       </div>
       <AskMira text={askText(report, row.key, system)} />
       {state.key === want && state.failed ? (
@@ -381,19 +397,7 @@ function LeakRecords({ report, row, mine, system, onClose }: {
         <SkeletonRows count={5} label="Reading the records" />
       ) : (
         <>
-          <ul className="divide-y divide-border rounded-lg border border-border" aria-label={`The records of ${row.label}`}>
-            {data.rows.map((r) => (
-              <li key={r.id} className="px-3 py-2">
-                <a href={recordHref(r)} className="block min-w-0 truncate text-sm font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-                  {r.name || "Unnamed record"}
-                </a>
-                <p className="truncate text-xs text-muted-foreground">
-                  {[r.stage, r.amount !== null ? money(r.amount, r.currency ?? report.currency, system) : null, r.owner_email]
-                    .filter(Boolean).join(" · ")}
-                </p>
-              </li>
-            ))}
-          </ul>
+          <RecordList data={data} report={report} label={row.label} mine={mine} system={system} />
           {pages > 1 ? (
             <div className="flex items-center justify-between text-xs text-muted-foreground">
               <Button variant="secondary" size="sm" disabled={page <= 1} onClick={() => setPage((p) => p - 1)}>Back</Button>
@@ -404,6 +408,30 @@ function LeakRecords({ report, row, mine, system, onClose }: {
         </>
       )}
     </div>
+  );
+}
+
+/** One page of the records of a leak, or the words of an empty list. */
+export function RecordList({ data, report, label, mine, system }: {
+  data: MapRecords; report: CompanyMapReport; label: string; mine: boolean; system?: "indian" | "international";
+}) {
+  if (data.rows.length === 0) {
+    return <p className="rounded-lg border border-border px-3 py-2 text-xs text-muted-foreground" data-records-empty="">{recordsEmpty(mine)}</p>;
+  }
+  return (
+    <ul className="divide-y divide-border rounded-lg border border-border" aria-label={`The records of ${label}`}>
+      {data.rows.map((r) => (
+        <li key={`${r.kind}:${r.id}`} className="px-3 py-2">
+          <a href={recordHref(r)} className="block min-w-0 truncate text-sm font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+            {r.name || "Unnamed record"}
+          </a>
+          <p className="truncate text-xs text-muted-foreground">
+            {[r.stage, r.amount !== null ? money(r.amount, r.currency ?? report.currency, system) : null, r.owner_email]
+              .filter(Boolean).join(" · ")}
+          </p>
+        </li>
+      ))}
+    </ul>
   );
 }
 
@@ -421,6 +449,7 @@ function StagePanel({ report, stage, system, onClose, closeLabel = "Where to loo
       <div>
         <h2 className="text-sm font-semibold text-foreground">{p.title}</h2>
         <p className="text-xs text-muted-foreground">{p.sub}</p>
+        {p.fate ? <p className="mt-1 text-xs text-foreground" data-stage-fate="">{p.fate}</p> : null}
       </div>
       <section aria-label="Where it leaks">
         <h3 className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Where it leaks</h3>
@@ -450,7 +479,7 @@ function StagePanel({ report, stage, system, onClose, closeLabel = "Where to loo
 
 // ── The phone: the stages as a list ────────────────────────────────────────
 
-function PhoneList({ report, system, pick, onPick, mine }: {
+export function PhoneList({ report, system, pick, onPick, mine }: {
   report: CompanyMapReport; system?: "indian" | "international"; pick: MapPick | null;
   onPick: (p: MapPick | null) => void; mine: boolean;
 }) {
@@ -494,6 +523,9 @@ function PhoneList({ report, system, pick, onPick, mine }: {
           );
         })}
       </ol>
+      <section className="rounded-xl border border-border bg-card p-3" aria-label="Where to look first" data-phone-look="">
+        <LeakOrLook report={report} pick={pick} system={system} mine={mine} onPick={onPick} />
+      </section>
       <Notes report={report} />
     </div>
   );

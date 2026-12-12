@@ -1,0 +1,56 @@
+/**
+ * The Company map screen, drawn to markup (MAP-2, task 5811).
+ *
+ * R7 fences named here:
+ *   • a list of records with no row says so, and draws no empty list;
+ *   • on a phone, "Where to look first" follows the stages, each row with its act.
+ */
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+
+import { recordsEmpty, type CompanyMapReport, type MapRecords } from "../lib/companyMap";
+import { FIXTURE } from "../lib/fixture";
+import { PhoneList, RecordList } from "./CompanyMap";
+
+const report = (): CompanyMapReport => structuredClone(FIXTURE);
+const none: MapRecords = { total: 0, page: 1, page_size: 50, rows: [] };
+const one: MapRecords = {
+  total: 1, page: 1, page_size: 50,
+  rows: [{ id: "d1", kind: "deal", name: "Lathe for Unit 4", owner_email: "ae@example.com", stage: "Lost", entered_at: null, amount: 50_000, currency: "INR" }],
+};
+
+describe("the records of a leak", () => {
+  it("a list with no row says so, and draws no list", () => {
+    for (const mine of [false, true]) {
+      const html = renderToStaticMarkup(<RecordList data={none} report={report()} label="Quotes lost" mine={mine} />);
+      expect(html).toContain("data-records-empty");
+      expect(html).toContain(recordsEmpty(mine).replace(/'/g, "&#x27;"));
+      expect(html).not.toContain("<ul");
+    }
+  });
+  it("a row links to its record and names the owner of the deal", () => {
+    const html = renderToStaticMarkup(<RecordList data={one} report={report()} label="Quotes lost" mine={false} />);
+    expect(html).toContain('href="/crm?deal=d1"');
+    expect(html).toContain("ae@example.com");
+    expect(html).not.toContain("data-records-empty");
+  });
+});
+
+describe("the phone", () => {
+  it("follows the stages with the rows of Where to look first, each with its act", () => {
+    const html = renderToStaticMarkup(<PhoneList report={report()} pick={null} onPick={() => {}} mine={false} />);
+    const look = html.indexOf("data-phone-look");
+    expect(look).toBeGreaterThan(html.indexOf("Orders won"));
+    const rows = html.slice(look);
+    for (const key of ["lost", "lost_before_quote", "not_answered"]) expect(rows).toContain(`data-leak-row="${key}"`);
+    expect(rows).toContain("See the 104 records");
+    expect(rows).toContain("See the 61 records");
+  });
+  it("a picked leak opens its records in place of the rows", () => {
+    const html = renderToStaticMarkup(<PhoneList report={report()} pick={{ kind: "leak", key: "lost" }} onPick={() => {}} mine={false} />);
+    const rows = html.slice(html.indexOf("data-phone-look"));
+    expect(rows).not.toContain("data-leak-row");
+    expect(rows).toContain("Ask Mira about this");
+    expect(rows).toContain("Each quote shows the owner of its deal.");
+  });
+});

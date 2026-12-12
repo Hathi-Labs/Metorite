@@ -7,7 +7,9 @@
  *   • a leak of a count draws no band (MAP-Q3);
  *   • the stages of the books stand grey, with no figure and no band;
  *   • on a phone the stages are a list;
- *   • the canvas spec draws through the one chart renderer.
+ *   • the canvas spec draws through the one chart renderer;
+ *   • the fixture is a state that the route can give: each stage adds up;
+ *   • a new leak, scope or split opens a new list of records.
  */
 import { describe, expect, it } from "vitest";
 
@@ -15,7 +17,9 @@ import { pickedIndex } from "@/components/LiveChart";
 import { hashSlot } from "@/lib/categorical";
 import { chartOption } from "@/lib/charts/kinds.mjs";
 import {
+  allLeaks,
   askText,
+  fateLine,
   LATER_LINE,
   mapError,
   mapNotes,
@@ -23,6 +27,8 @@ import {
   panelRows,
   phoneStages,
   pickOf,
+  recordsEmpty,
+  recordsKey,
   slotOf,
   stageLines,
   stagePanel,
@@ -33,6 +39,65 @@ import {
 import { FIXTURE } from "./fixture";
 
 const copy = (): CompanyMapReport => structuredClone(FIXTURE);
+
+describe("the fixture: a state that the route can give", () => {
+  const [enq, quo, won] = FIXTURE.stages;
+  const leak = (key: string) => allLeaks(FIXTURE).find((l) => l.key === key)!;
+  const sum = (xs: { records: number; value: number }[]) =>
+    xs.reduce((n, p) => ({ records: n.records + p.records, value: n.value + p.value }), { records: 0, value: 0 });
+  it("each enquiry of the period went on, leaked or waits (rule 4)", () => {
+    expect(enq.went_on + leak("not_answered").records + leak("lost_before_quote").records + enq.waiting_records)
+      .toBe(enq.records);
+  });
+  it("each quote of the period is won, lost or open, in records and in money (rule 4)", () => {
+    expect(won.records + leak("lost").records + quo.waiting_records).toBe(quo.records);
+    expect(won.value + (leak("lost") as { value: number }).value + (quo.waiting_value ?? 0)).toBe(quo.value);
+    expect(quo.went_on).toBe(won.records);
+  });
+  it("a quote is a deal, so an enquiry with a quote has one quote or more", () => {
+    expect(enq.went_on).toBeLessThanOrEqual(quo.records);
+    // An enquiry has no value of its own: it carries the value of its quotes.
+    expect(enq.value).toBe(quo.value);
+  });
+  it("the parts add up to their stage and their leak", () => {
+    for (const s of FIXTURE.stages) expect(sum(s.parts)).toEqual({ records: s.records, value: s.value });
+    for (const l of FIXTURE.money_leaks) expect(sum(l.parts)).toEqual({ records: l.records, value: l.value });
+    for (const l of FIXTURE.count_leaks) expect(sum(l.parts).records).toBe(l.records);
+  });
+  it("no part of a stage holds less than its leaks", () => {
+    const of = (parts: { key: string; records: number; value: number }[], key: string) =>
+      parts.find((p) => p.key === key) ?? { records: 0, value: 0 };
+    for (const p of quo.parts) {
+      const out = sum([of(won.parts, p.key), of(leak("lost").parts, p.key)]);
+      expect(out.records).toBeLessThanOrEqual(p.records);
+      expect(out.value).toBeLessThanOrEqual(p.value);
+    }
+    for (const p of enq.parts) {
+      const out = sum([of(leak("not_answered").parts, p.key), of(leak("lost_before_quote").parts, p.key)]);
+      expect(out.records).toBeLessThanOrEqual(p.records);
+    }
+  });
+  it("each why names the largest named part of its leak, as the route picks it (`_why`)", () => {
+    const base = { lost: quo.parts, not_answered: enq.parts, lost_before_quote: enq.parts } as Record<string, typeof quo.parts>;
+    for (const l of allLeaks(FIXTURE)) {
+      const size = (p: { records: number; value: number }) => ("value" in l ? p.value : p.records);
+      const named = l.parts.filter((p) => p.key !== "none" && p.key !== "other");
+      const top = named.reduce((a, b) => (size(b) > size(a) ? b : a));
+      const whole = size(base[l.key].find((p) => p.key === top.key)!);
+      // The route rounds to one decimal, so a figure is within half of 0.1.
+      const near = (got: number | null | undefined, want: number) => Math.abs((got ?? NaN) - want) <= 0.05 + 1e-9;
+      const total = sum(l.parts as { records: number; value: number }[])["value" in l ? "value" : "records"];
+      expect(l.why?.key).toBe(top.key);
+      expect(near(l.why?.share, (100 * size(top)) / total), `${l.key} share`).toBe(true);
+      expect(near(l.why?.rate, (100 * size(top)) / whole), `${l.key} rate`).toBe(true);
+    }
+  });
+  it("now holds each record that waits in the period, and the ones of older days", () => {
+    expect(enq.now_records).toBeGreaterThanOrEqual(enq.waiting_records + leak("not_answered").records);
+    expect(quo.now_records).toBeGreaterThanOrEqual(quo.waiting_records);
+    expect(quo.now_value ?? 0).toBeGreaterThanOrEqual(quo.waiting_value ?? 0);
+  });
+});
 /** The formatter puts a no-break space before "Cr" and "L". */
 const nb = (s: string) => s.replace(/ (Cr|L)\b/g, "\u00a0$1");
 
@@ -69,7 +134,7 @@ describe("the panel: where to look first", () => {
   });
   it("says why in one line, from the figures of the route", () => {
     const report = copy();
-    expect(whyLine(report.money_leaks[0])).toBe("Medical loses 57% of its quotes by value.");
+    expect(whyLine(report.money_leaks[0])).toBe("Auto parts loses 37% of its quotes by value.");
     expect(whyLine(report.count_leaks[0])).toBe("13% of the enquiries of Auto parts wait with no answer.");
     expect(whyLine({ ...report.count_leaks[0], why: null })).toBeNull();
   });
@@ -147,8 +212,8 @@ describe("the canvas", () => {
   });
   it("each stage says its money a year, what waits now and its days", () => {
     const report = copy();
-    expect(stageLines(report.stages[0], report)).toEqual([nb("₹18.4 Cr a year"), "412 enquiries", "now 38 waiting · 3 days"]);
-    expect(stageLines(report.stages[1], report)).toEqual([nb("₹18.4 Cr a year"), "236 quotes", nb("now ₹3.1 Cr open · 40 days")]);
+    expect(stageLines(report.stages[0], report)).toEqual([nb("₹18.4 Cr a year"), "412 enquiries", "now 131 waiting · 3 days"]);
+    expect(stageLines(report.stages[1], report)).toEqual([nb("₹18.4 Cr a year"), "236 quotes", nb("now ₹3.3 Cr open · 40 days")]);
     expect(stageLines(report.stages[2], report)).toEqual([nb("₹7.9 Cr a year"), "88 orders"]);
     expect(stageLines(report.stages[1], report, "international")[0]).toBe("₹184M a year");
   });
@@ -160,8 +225,19 @@ describe("the stage panel", () => {
     expect(p.title).toBe("Quotes");
     expect(p.leaks.map((l) => l.label)).toEqual([
       "Quotes lost: Price", "Quotes lost: No decision", "Quotes lost: Not recorded"]);
-    expect(p.moves[0]).toBe("37% of quotes reach orders won.");
+    expect(p.moves[0]).toBe("37% of quotes (by count) reach orders won.");
     expect(p.moves[1]).toBe("The median time to orders won is 40 days, over 61 records.");
+  });
+  it("the rate of Enquiries counts enquiries, never the quotes of their deals", () => {
+    // 236 quotes came from 220 enquiries: the rate is 220 / 412, not 236 / 412.
+    expect(stagePanel(copy(), "enquiries").moves[0]).toBe("53% of enquiries (by count) reach quotes.");
+  });
+  it("says what became of the records of the stage, and the figures add up", () => {
+    const report = copy();
+    expect(stagePanel(report, "enquiries").fate).toBe(
+      "Of 412 enquiries: 220 went on to a quote, 61 not answered, 77 lost before a quote, 54 still wait.");
+    expect(fateLine(report, report.stages[1])).toBe(nb("Of 236 quotes: 88 won, 104 lost, 44 still open (₹3.1 Cr)."));
+    expect(stagePanel(report, "won").fate).toBeNull();
   });
   it("says so when too few dates give a median", () => {
     const report = copy();
@@ -202,13 +278,28 @@ describe("the words", () => {
     expect(mapNotes({ ...copy(), converted_apart: 2 })).toContain(
       "2 converted leads count as their deals, because no deal names them.");
     const mine = { ...copy(), scope: "owner" as const, discounts_known: true, undated: 0 };
-    expect(mapNotes(mine)[0]).toBe("Only your enquiries and deals.");
+    expect(mapNotes(mine)[0]).toBe("Only the enquiries you own, with each of their deals.");
     expect(mapNotes(mine).some((n) => n.startsWith("Discounts"))).toBe(false);
+  });
+  it("the split by team names the owner of the enquiry", () => {
+    expect(mapNotes(copy()).some((n) => n.startsWith("Team is"))).toBe(false);
+    expect(mapNotes({ ...copy(), split: "team" })).toContain(
+      "Team is the owner of the enquiry. A deal counts in the part of its enquiry, also when another person owns the deal.");
+  });
+  it("a new leak, scope or split opens a new list of records", () => {
+    const keys = new Set([
+      recordsKey("lost", false, "segment"), recordsKey("not_answered", false, "segment"),
+      recordsKey("lost", true, "segment"), recordsKey("lost", false, "team"),
+    ]);
+    expect(keys.size).toBe(4);
+    expect(recordsKey("lost", true, "segment")).toBe(recordsKey("lost", true, "segment"));
+    expect(recordsEmpty(true)).toMatch(/Only mine/);
+    expect(recordsEmpty(false)).toMatch(/^No record/);
   });
   it("Ask Mira names the leak, its figure and its period", () => {
     expect(askText(copy(), "lost")).toBe(nb(
       'On the Company map, "Quotes lost" is ₹7.4 Cr a year over the last 12 months (2025-12-13 to 2026-12-12). '
-      + "Medical loses 57% of its quotes by value. Look at these records in the CRM and tell me why they leak, and what to do first."));
+      + "Auto parts loses 37% of its quotes by value. Look at these records in the CRM and tell me why they leak, and what to do first."));
     expect(askText(copy(), "nothing")).toBe("");
   });
   it("each refusal says what it means", () => {

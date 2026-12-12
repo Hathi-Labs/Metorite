@@ -12,6 +12,9 @@
 import { hashSlot } from "@/lib/categorical";
 import { compactMoney } from "@/app/crm/lib/format";
 
+/** The link of one record: the one helper of the CRM reports. */
+export { recordHref } from "@/app/crm/lib/funnel";
+
 export type Split = "segment" | "channel" | "team";
 export type NumberSystem = "indian" | "international";
 
@@ -23,6 +26,13 @@ export type MapStage = {
   records: number;
   value: number;
   parts: MapPart[];
+  /** The records of the stage that went on: the enquiries with a quote, or the won quotes. */
+  went_on: number;
+  /** The records of the period that still wait in the stage. */
+  waiting_records: number;
+  /** Their money. Null for Enquiries and Orders won. */
+  waiting_value: number | null;
+  /** What waits in the stage now, of any entry day. Another figure than the period. */
   now_records: number;
   now_value: number | null;
   median_days: number | null;
@@ -68,7 +78,6 @@ export type CompanyMapReport = {
   converted_apart: number;
   estimated: number;
   answer_days: number;
-  answer_grace_hours: number;
 };
 
 export type MapRecord = {
@@ -264,7 +273,7 @@ export function whyLine(leak: MoneyLeak | CountLeak): string | null {
 
 /** Where one stage leaks, and what moves it, in words. */
 export function stagePanel(report: CompanyMapReport, key: MapStage["key"], system?: NumberSystem): {
-  title: string; sub: string; leaks: { label: string; figure: string }[]; moves: string[];
+  title: string; sub: string; fate: string | null; leaks: { label: string; figure: string }[]; moves: string[];
 } {
   const stage = report.stages.find((s) => s.key === key) ?? report.stages[0];
   const cur = report.currency;
@@ -276,8 +285,10 @@ export function stagePanel(report: CompanyMapReport, key: MapStage["key"], syste
       : [{ label: l.label, figure: leakLines(l, report, system)[0] }]));
   const moves: string[] = [];
   const next = report.stages[report.stages.findIndex((s) => s.key === key) + 1];
+  // `went_on` counts the records of THIS stage that went on. A lead with two
+  // deals is one enquiry and two quotes, so the next stage's count is no rate.
   if (next && stage.records > 0) {
-    moves.push(`${Math.round((100 * next.records) / stage.records)}% of ${stage.label.toLowerCase()} reach ${next.label.toLowerCase()}.`);
+    moves.push(`${Math.round((100 * stage.went_on) / stage.records)}% of ${stage.label.toLowerCase()} (by count) reach ${next.label.toLowerCase()}.`);
   }
   if (stage.median_days !== null) {
     moves.push(`${next ? `The median time to ${next.label.toLowerCase()} is` : "The median time is"} ${stage.median_days} days, over ${plural(stage.median_samples, "record", "records")}.`);
@@ -285,7 +296,25 @@ export function stagePanel(report: CompanyMapReport, key: MapStage["key"], syste
     moves.push(`Too few records show their dates to give a median time to ${next.label.toLowerCase()}.`);
   }
   if (stage.key === "won") moves.push(LATER_LINE + ".");
-  return { title: stage.label, sub: lines.join(" · "), leaks, moves };
+  return { title: stage.label, sub: lines.join(" · "), fate: fateLine(report, stage, system), leaks, moves };
+}
+
+/**
+ * What became of the records of a stage in the period. The parts add up to
+ * the stage, as the route gives them (rule 4 of `company_map.py`).
+ */
+export function fateLine(report: CompanyMapReport, stage: MapStage, system?: NumberSystem): string | null {
+  const n = (x: number) => x.toLocaleString("en-IN");
+  const leak = (key: string) => allLeaks(report).find((l) => l.key === key)?.records ?? 0;
+  if (stage.key === "enquiries") {
+    return `Of ${plural(stage.records, "enquiry", "enquiries")}: ${n(stage.went_on)} went on to a quote, `
+      + `${n(leak("not_answered"))} not answered, ${n(leak("lost_before_quote"))} lost before a quote, ${n(stage.waiting_records)} still wait.`;
+  }
+  if (stage.key === "quotes") {
+    const open = stage.waiting_value !== null ? ` (${money(stage.waiting_value, report.currency, system)})` : "";
+    return `Of ${plural(stage.records, "quote", "quotes")}: ${n(stage.went_on)} won, ${n(leak("lost"))} lost, ${n(stage.waiting_records)} still open${open}.`;
+  }
+  return null;
 }
 
 // ── The phone ──────────────────────────────────────────────────────────────
@@ -337,11 +366,15 @@ export function stripLine(report: CompanyMapReport, system?: NumberSystem): stri
 export function mapNotes(report: CompanyMapReport): string[] {
   const out: string[] = [
     report.scope === "owner"
-      ? "Only your enquiries and deals."
+      ? "Only the enquiries you own, with each of their deals."
       : "Every enquiry and deal of the CRM that you can open.",
-    "A quote is worth the amount of its deal: the CRM keeps no quote record.",
-    `An enquiry is not answered when it waits in its first stage with no move and no activity for more than ${report.answer_days} days.`,
+    "A quote is worth the amount of its deal: the CRM keeps no quote record. A lead with two deals is one enquiry and two quotes.",
+    `An enquiry is not answered when it waits in its first stage for more than ${report.answer_days} days, with no move and no activity that a person logged.`,
+    "A reply by mail that nobody logged in the CRM counts as no answer.",
   ];
+  if (report.split === "team") {
+    out.push("Team is the owner of the enquiry. A deal counts in the part of its enquiry, also when another person owns the deal.");
+  }
   if (!report.discounts_known) out.push("Discounts do not show: the CRM keeps no history of a deal amount.");
   if (report.undated > 0) {
     out.push(`${plural(report.undated, "record has", "records have")} no entry date, so the 12 months leave ${report.undated === 1 ? "it" : "them"} out.`);
@@ -380,7 +413,17 @@ export function mapError(status: number | undefined): string {
   return "The map did not load. Try again.";
 }
 
-/** The link of one record of a leak. */
-export function recordHref(r: Pick<MapRecord, "id" | "kind">): string {
-  return `/crm?${r.kind}=${encodeURIComponent(r.id)}`;
+/**
+ * The key of the list of one leak. A new leak, scope or split opens a new
+ * list at page 1, so no page and no row of the old list stays on screen.
+ */
+export function recordsKey(leak: string, mine: boolean, split: Split): string {
+  return `${leak}|${mine ? "mine" : "all"}|${split}`;
+}
+
+/** The words of a list with no record: the map and the list read at two times. */
+export function recordsEmpty(mine: boolean): string {
+  return mine
+    ? "None of the enquiries you own is in this list now. Turn off Only mine to see each one."
+    : "No record is in this list now. The CRM changed after the map was read.";
 }
