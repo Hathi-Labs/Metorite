@@ -1818,6 +1818,7 @@ UI_EXEMPT: dict[str, str] = {
     ),
     "agentRunsApi.takeQuestion": _x_reason(
         "POST", "/projects/agent-runs/{run_id}/questions/{question_id}/take"),
+    "agentRunsApi.markSeen": _x_reason("POST", "/projects/agent-runs/{run_id}/seen"),
     "projectsApi.setViewState": (
         "The member's own overlay on a saved view (WS-27ae). "
         + _x_reason("PUT", "/projects/views/{view_id}/state")
