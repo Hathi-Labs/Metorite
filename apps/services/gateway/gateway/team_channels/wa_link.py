@@ -193,6 +193,21 @@ UPDATE team_chat_wa_devices
 RETURNING id
 """
 
+#: The end of a pairing that runs: the cancel of its admin, a failed start, or
+#: a pairing that the service ended and whose time ran out. The row then reads
+#: ``disconnected``, with no JID, so another admin may start one.
+_END_PAIRING_SQL = f"""
+UPDATE team_chat_wa_devices
+   SET state = 'disconnected', device_jid = NULL, started_by = NULL,
+       state_changed_at = now()
+ WHERE organization_id = {_BOUND_ORG}
+   AND state = 'pairing'
+   AND (CAST(:uid AS uuid) IS NULL OR started_by = CAST(:uid AS uuid))
+   AND (NOT CAST(:stale AS boolean)
+        OR (now() - state_changed_at) > make_interval(secs => CAST(:secs AS integer)))
+RETURNING id
+"""
+
 _DEVICE_IS_SQL = f"""
 SELECT 1
   FROM team_chat_wa_devices
@@ -308,6 +323,21 @@ async def start_pairing(db: Any, member_email: str) -> str:
     return "pairing"
 
 
+async def end_pairing(db: Any, member_email: str | None = None, *,
+                      stale_only: bool = False) -> bool:
+    """End the pairing of the member *member_email* that runs. With no member
+    and *stale_only*, end a pairing of any member that is older than
+    :data:`PAIRING_STALE_S` seconds. True when a row changed.
+
+    The page calls it after the service ended the pairing: a cancel, a start
+    that the service refused, or a pairing whose time ran out (TC-WA-3)."""
+    uid = await _member(db, member_email) if member_email is not None else None
+    if uid is None and not stale_only:
+        raise WaLinkError("not_member", "name the member, or end a stale pairing only")
+    return (await _execute(db, _END_PAIRING_SQL, {
+        "uid": uid, "stale": stale_only, "secs": PAIRING_STALE_S})).first() is not None
+
+
 async def apply_event(db: Any, device: str, event: str, name: str | None = None) -> bool:
     """Apply one event of the service to the device row of the bound org.
     True when a row changed.
@@ -386,6 +416,13 @@ async def linked_channel(db: Any, jid: str) -> str | None:
         return None
     row = (await db.execute(text(_LINKED_SQL + " AND l.group_jid = :jid"), {"jid": jid})).first()
     return str(row[0]) if row is not None else None
+
+
+async def linked_groups(db: Any) -> set[str]:
+    """The group JID of each open link of the bound org whose channel is
+    active, for the list of groups of the page (TC-WA-3)."""
+    sql = _LINKED_SQL.replace("SELECT l.channel_id::text", "SELECT l.group_jid", 1)
+    return {str(r[0]) for r in (await db.execute(text(sql))).all()}
 
 
 async def linked_channels(db: Any) -> list[str]:

@@ -1,0 +1,191 @@
+/**
+ * Connect WhatsApp: what the dialog shows for each answer (TC-WA-3,
+ * `team_chats.md` §7.12.6).
+ *
+ * Who does what: an admin opens Connect WhatsApp, reads the words of the
+ * risk, ticks "I read this" and gets the QR code. The admin scans it with the
+ * phone of the company, and the dialog then shows "Connected", the groups of
+ * the number and a Pick for each one.
+ *
+ * Every decision is here, so a test can reach it. The component only draws
+ * what these functions give.
+ *
+ * The QR code stays in memory. It never goes in a URL, a log, local storage
+ * or an error report.
+ */
+
+import type { WaHole, WaState, WaStatus } from "./api";
+import { joinNames, shortDate, timeOf } from "./words";
+
+/** How often the dialog asks for the state while a pairing runs (§7.12.2 rule 13). */
+export const POLL_MS = 2_000;
+
+/** What the dialog shows. */
+export type Screen =
+  | "loading"
+  | "risk"
+  | "starting"
+  | "qr"
+  | "by_other"
+  | "connected"
+  | "lost"
+  | "none"
+  | "logged_out"
+  | "banned";
+
+/** The states from which the admin can start a new connection. */
+const MAY_START: ReadonlySet<WaState> = new Set(["none", "logged_out", "banned"]);
+
+/**
+ * The screen for an answer. `askedRisk` is true after the admin pressed
+ * Connect: the words of the risk come before any QR code.
+ */
+export function screenOf(status: WaStatus | null, askedRisk: boolean): Screen {
+  if (status === null) return "loading";
+  if (askedRisk && MAY_START.has(status.state)) return "risk";
+  switch (status.state) {
+    case "pairing":
+      if (status.pairing_by_other) return "by_other";
+      return status.qr ? "qr" : "starting";
+    case "connected":
+      return "connected";
+    case "disconnected":
+      return "lost";
+    case "logged_out":
+      return "logged_out";
+    case "banned":
+      return "banned";
+    default:
+      return "none";
+  }
+}
+
+/** True while the dialog asks for the state each `POLL_MS`. */
+export function polls(screen: Screen): boolean {
+  return screen === "starting" || screen === "qr" || screen === "by_other";
+}
+
+/** True when the QR code on the screen must be drawn again. */
+export function qrChanged(shown: string | null, next: WaStatus | null): boolean {
+  return (next?.qr ?? null) !== shown;
+}
+
+/** True when the screen may start a connection: the admin may press Connect. */
+export function mayStart(screen: Screen): boolean {
+  return screen === "none" || screen === "logged_out" || screen === "banned";
+}
+
+/**
+ * The codes of a first read that hide the entry. The flag is off, or the
+ * member is no admin. Each other answer shows the entry, and the dialog
+ * says what went wrong.
+ */
+const HIDES = new Set(["off", "not_found", "not_allowed", "signed_out", "no_access"]);
+
+export function entryShows(code: string | null): boolean {
+  return code === null || !HIDES.has(code);
+}
+
+/** The words of the entry next to "Add a group". */
+export function entryLabel(state: WaState | null): string {
+  return state === "connected" ? "WhatsApp" : "Connect WhatsApp";
+}
+
+// ── The words ───────────────────────────────────────────────────────────────
+
+/** The words of the risk (§7.12). The page shows them before the first QR code. */
+export const RISK_WORDS: readonly string[] = [
+  "This is not WhatsApp's official connection.",
+  "WhatsApp can block a number that uses it.",
+  "Use a company number that has been in normal use for one to two weeks. Never use the number of a person.",
+  "Ask the people in each group first, and post the notice in the group.",
+];
+
+/** The steps on the phone, next to the QR code. */
+export const SCAN_STEPS: readonly string[] = [
+  "Open WhatsApp on the phone of the company.",
+  "Tap Settings, then Linked devices, then Link a device.",
+  "Point the phone at this code.",
+];
+
+/** A day and a time: "11 Dec, 10:05". */
+function moment(iso: string, now: Date): string {
+  return `${shortDate(iso, now)}, ${timeOf(iso)}`;
+}
+
+/** "Last message 11 Dec, 10:05." or "No message yet." */
+export function lastMessageLine(iso: string | null, now: Date = new Date()): string {
+  return iso ? `Last message ${moment(iso, now)}.` : "No message yet.";
+}
+
+/** "Messages may be missing from 11 Dec, 05:00 to 11 Dec, 06:00." */
+export function holeLine(hole: WaHole, now: Date = new Date()): string {
+  return `Messages may be missing from ${moment(hole.from, now)} to ${moment(hole.to, now)}.`;
+}
+
+/** One line for each hole that the server shows, and a count of the others. */
+export function holeLines(holes: WaStatus["holes"], now: Date = new Date()): string[] {
+  const lines = holes.shown.map((h) => holeLine(h, now));
+  const more = holes.count - holes.shown.length;
+  if (more > 0) lines.push(`${more} more ${more === 1 ? "time" : "times"} may have missing messages.`);
+  return lines;
+}
+
+/** "3 people", "1 person". */
+export function groupSize(n: number): string {
+  return `${n.toLocaleString()} ${n === 1 ? "person" : "people"}`;
+}
+
+/** The title of a state, for its badge. */
+export function stateTitle(screen: Screen): string {
+  switch (screen) {
+    case "connected":
+      return "Connected";
+    case "logged_out":
+      return "WhatsApp logged this device out";
+    case "banned":
+      return "WhatsApp blocked or banned this number";
+    case "qr":
+    case "starting":
+    case "by_other":
+      return "Connecting";
+    default:
+      return "Not connected";
+  }
+}
+
+/** The badge tone of a state. A status colour, never the accent. */
+export function stateTone(screen: Screen): "success" | "warning" | "destructive" | "neutral" | "info" {
+  if (screen === "connected") return "success";
+  if (screen === "banned") return "destructive";
+  if (screen === "logged_out" || screen === "lost") return "warning";
+  if (screen === "qr" || screen === "starting" || screen === "by_other") return "info";
+  return "neutral";
+}
+
+/** The line under a state that is not connected: what happened, and what to do. */
+export function stateLine(screen: Screen): string | null {
+  switch (screen) {
+    case "none":
+      return "Connect the WhatsApp number of the company to bring in the messages of its groups.";
+    case "lost":
+      return "The phone lost its connection. It connects again by itself when the phone is online.";
+    case "logged_out":
+      return "Connect again to bring in new messages. The messages that are here stay.";
+    case "banned":
+      return "WhatsApp stopped this number. Connect another company number to go on. The messages that are here stay.";
+    case "by_other":
+      return "A connection is in progress. Another admin is connecting the number now.";
+    default:
+      return null;
+  }
+}
+
+/** The words of the confirm of Disconnect. */
+export const DISCONNECT_WORDS =
+  "The number stops bringing in new messages. The messages that are here stay. You can connect again later.";
+
+/** The people of a group, for the toast after a link. */
+export function linkedLine(title: string, names: readonly string[]): string {
+  return `${title} is linked. ${joinNames([...names])} can read it.`;
+}

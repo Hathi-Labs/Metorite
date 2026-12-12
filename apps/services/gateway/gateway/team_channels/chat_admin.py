@@ -30,7 +30,13 @@ from sqlalchemy import text
 
 from gateway.team_channels.chat_read import ReadableChannel
 from gateway.team_channels.ingest import _digits, label_key, sender_hashes
-from gateway.team_channels.store import _BOUND_ORG, TeamChannelError, _channel_uuid, _title
+from gateway.team_channels.store import (
+    _BOUND_ORG,
+    IMPORT_PREFIX,
+    TeamChannelError,
+    _channel_uuid,
+    _title,
+)
 
 
 @dataclass(frozen=True)
@@ -177,6 +183,30 @@ async def org_channels(db: Any) -> tuple[OrgChannel, ...]:
     rows = (await db.execute(text(_CHANNELS_SQL))).all()
     return tuple(OrgChannel(m["id"], m["title"], m["kind"], m["keep_days"])
                  for m in (r._mapping for r in rows))
+
+
+_FILE_GROUPS_SQL = f"""
+SELECT id::text AS id, title
+  FROM team_channels
+ WHERE organization_id = {_BOUND_ORG}
+   AND kind = 'whatsapp_group'
+   AND state = 'active'
+   AND provider_id LIKE '{IMPORT_PREFIX}%'
+"""
+
+
+def title_key(title: str) -> str:
+    """The key that two titles share when they name one group: no case and
+    no outer space, as :func:`title_taken` compares them."""
+    return str(title or "").strip().casefold()
+
+
+async def file_groups(db: Any) -> dict[str, str]:
+    """Each active group from a file of the org, by :func:`title_key`. The
+    page offers "Join the history from the file" for a live group with the
+    same title (TC-WA-3). It opens no message."""
+    rows = (await db.execute(text(_FILE_GROUPS_SQL))).all()
+    return {title_key(r._mapping["title"]): r._mapping["id"] for r in rows}
 
 
 async def readers_of(db: Any, ids: Sequence[str]) -> dict[str, list[Reader]]:

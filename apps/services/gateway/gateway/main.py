@@ -2821,6 +2821,17 @@ except Exception:  # pragma: no cover
     pass
 
 try:
+    # TC-WA-3 (task 6218): Connect WhatsApp, the routes of the page
+    # (team_chats.md §7.12.6). Before the router of /team-chats, so no
+    # `/{chat_id}` route meets its paths. Dark behind TEAM_CHATS_CONNECT_ORGS.
+    # `test_wa_connect_routes_r8.py` fails if this mount is lost.
+    from gateway.routes.team_chats.whatsapp import router as _team_chats_whatsapp_router
+
+    app.include_router(_team_chats_whatsapp_router)
+except Exception:  # pragma: no cover
+    pass
+
+try:
     # TC-2b (task 6043): Team chats, the history of a company's groups
     # (team_chats.md §7.2). Dark behind TEAM_CHATS_ORGS: off gives 404 on each
     # route. `test_team_chats_routes_r8.py` fails if this mount is lost,

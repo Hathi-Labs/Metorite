@@ -1,0 +1,580 @@
+"""TC-WA-3: the routes of Connect WhatsApp (task 6218, D272).
+
+Spec: ``project-docs/specs/team_chats.md`` §7.12.6, with §7.12.2 rules 12
+to 14. Code: ``gateway/routes/team_chats/whatsapp.py``, ``wa_link.py``,
+``wa_control.py`` and ``chat_admin.file_groups``.
+
+Two halves.
+
+* **Hermetic**: the seven routes that the gateway serves, their order of
+  dependencies, and the rows of the parity table.
+* **R8** (a REAL Postgres): the world of ``test_team_chats_routes_r8.py``, two
+  orgs and the real gateway app under FORCE RLS. The link service is a local
+  fake that speaks the wire of ``contract/v2`` with the crypto of
+  ``_wa_door_kit``, and it keeps one device for each org of the signed
+  header.
+
+Mutation table (R7). Each row names a mutation and the test that it breaks.
+
+| # | Mutation | Test that fails |
+|---|---|---|
+| M1 | the router drops ``require_connect`` | ``test_each_route_is_404_while_the_connect_flag_leaves_the_org_out`` |
+| M2 | the router drops ``MANAGE`` | ``test_each_route_is_403_for_a_member_who_is_not_an_admin`` |
+| M3 | ``NoStoreRoute`` sets no header on a refusal | ``test_each_route_is_403_for_a_member_who_is_not_an_admin`` |
+| M4 | ``_status`` gives the QR to each admin | ``test_the_qr_goes_to_the_admin_who_started_only`` |
+| M5 | the control client signs for an org of the request | ``test_an_admin_of_b_never_gets_the_status_or_the_qr_of_a`` |
+| M6 | ``linked_groups`` reads each org | ``test_a_group_linked_in_a_is_not_linked_in_b`` |
+| M7 | ``_link`` skips the notice | ``test_a_link_needs_a_reader_and_the_notice`` |
+| M8 | the join makes a new channel | ``test_join_binds_the_group_from_a_file`` |
+| M9 | the disconnect deletes the channels | ``test_disconnect_and_unlink_keep_the_history`` |
+| M10 | the status names the group of a hole | ``test_the_status_shows_the_holes_and_names_no_group`` |
+| M11 | a failed start keeps the pairing of the row | ``test_a_start_that_the_service_refuses_holds_no_pairing`` |
+
+Run (real Postgres)::
+
+    bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
+    uv run pytest tests/unit/test_wa_connect_routes_r8.py -v -rs
+
+Without the database each R8 test SKIPS, and the run reads green. A skip is
+not a pass.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import threading
+import time
+import uuid
+from collections.abc import Iterator
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any
+
+import pytest
+
+pytest.importorskip("sqlalchemy")
+pytest.importorskip("gateway.routes.team_chats", reason="gateway not installed")
+
+import structlog
+from acb_common import get_settings
+from gateway.routes.team_chats import core, whatsapp
+from gateway.team_channels import wa_control, wa_link
+
+from tests.unit import _r8_lists as r8_lists
+from tests.unit import _wa_door_kit as kit
+from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
+    _DB_GATE,
+    app_engine,
+    promoted,
+)
+from tests.unit.test_team_chats_routes_r8 import (  # noqa: F401 - the fixtures too
+    _admin,
+    _as,
+    _code,
+    _count,
+    _email,
+    _fill,
+    _group,
+    _http,
+    _msg,
+    _rows,
+    ns,
+    world,
+)
+
+BASE = "/team-chats/whatsapp"
+ROUTES = {
+    ("GET", BASE), ("POST", f"{BASE}/connect"), ("POST", f"{BASE}/cancel"),
+    ("GET", f"{BASE}/groups"), ("POST", f"{BASE}/link"), ("POST", f"{BASE}/unlink"),
+    ("POST", f"{BASE}/disconnect"),
+}
+GROUP_A = "120363000000000101@g.us"
+GROUP_B = "120363000000000102@g.us"
+TITLE = "Pune sales"
+QR_PREFIX = "2@NOT-A-REAL-QR-"
+
+
+def test_this_suite_is_named_in_the_ci_skip_guard() -> None:
+    assert "tests/unit/test_wa_connect_routes_r8.py" in r8_lists.must_run()
+
+
+# ── Hermetic ────────────────────────────────────────────────────────────────
+
+def test_the_gateway_serves_the_seven_routes_in_their_order() -> None:
+    from fastapi.routing import APIRoute, iter_route_contexts
+    from gateway.main import app
+
+    served = {(m, ctx.path) for ctx in iter_route_contexts(app.routes)
+              if isinstance(getattr(ctx, "original_route", None), APIRoute)
+              for m in ctx.methods if ctx.path.startswith(BASE)}
+    assert served == ROUTES
+    # The router of this page comes first, so no `/{chat_id}` route meets a path.
+    paths = [ctx.path for ctx in iter_route_contexts(app.routes)
+             if isinstance(getattr(ctx, "original_route", None), APIRoute)]
+    assert paths.index(BASE) < paths.index("/team-chats")
+    deps = [d.dependency for d in whatsapp.router.dependencies]
+    assert deps[0] is core.require_team_chats
+    assert deps.index(whatsapp.require_connect) < deps.index(core.MANAGE.dependency)
+    for route in whatsapp.router.routes:
+        assert route.body_field is None, route.path
+        assert not route.dependant.query_params, route.path
+
+
+def test_the_routes_are_page_only_in_the_parity_table() -> None:
+    from acb_skills import chat_parity as cp
+
+    for method, path in ROUTES:
+        key = f"{method} /api{path}"
+        assert cp.DEBT.get(key) == "P-10", key
+        assert key not in cp.COVERED and key not in cp.EXEMPT, key
+
+
+# ── The fake link service ───────────────────────────────────────────────────
+
+class _Service:
+    """A local link service of version 2 with one device for each org of the
+    signed header. ``seen`` holds each (path, org)."""
+
+    def __init__(self) -> None:
+        self.devices: dict[str, dict[str, Any]] = {}
+        self.seen: list[tuple[str, str]] = []
+        self.full = False
+        self.store_down = False
+        me = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_a: Any) -> None:
+                return
+
+            def do_POST(self) -> None:
+                raw = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+                t = self.headers.get("X-Metorite-Time", "")
+                org = self.headers.get("X-Metorite-Org", "")
+                sig = self.headers.get("X-Metorite-Signature", "")
+                aad = f"{t}.{self.path}.{org}".encode()
+                ok = sig == kit.mac(aad + b"." + raw) and abs(int(t or 0) - time.time()) <= 300
+                if ok:
+                    try:
+                        ok = kit.unseal(raw, aad) == b"{}"
+                    except Exception:
+                        ok = False
+                if not ok:
+                    self.send_response(401)
+                    self.end_headers()
+                    return
+                me.seen.append((self.path, org))
+                status, body = me.answer(self.path, org)
+                text = f"answer.{status}.{sig}".encode()
+                out = kit.seal(json.dumps(body).encode(), text)
+                self.send_response(status)
+                self.send_header("X-Metorite-Answer", kit.mac(text))
+                self.send_header("Content-Length", str(len(out)))
+                self.end_headers()
+                self.wfile.write(out)
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def device(self, org: str) -> dict[str, Any]:
+        return self.devices.setdefault(org, {"state": "none", "groups": []})
+
+    def connect(self, org: str, name: str, *groups: tuple[str, str]) -> None:
+        self.devices[org] = {"state": "connected", "name": name,
+                             "groups": [{"id": g, "title": t, "size": 3} for g, t in groups]}
+
+    def answer(self, path: str, org: str) -> tuple[int, dict[str, Any]]:
+        d = self.device(org)
+        if path == "/v2/pair":
+            if self.store_down:
+                return 503, {"state": "none"}
+            if d["state"] == "connected":
+                return 409, {"error": "exists"}
+            if self.full:
+                return 429, {"error": "full"}
+            d.update(state="pairing", qr=f"{QR_PREFIX}{org}",
+                     qr_expires_at="2026-12-12T05:48:40Z")
+            return 200, {"state": "pairing"}
+        if path == "/v2/status":
+            body = {"state": d["state"]}
+            if d["state"] == "pairing":
+                body.update(qr=d["qr"], qr_expires_at=d["qr_expires_at"])
+            if d["state"] == "connected":
+                body["name"] = d.get("name", "")
+            return 200, body
+        if path == "/v2/groups":
+            if d["state"] != "connected":
+                return 409, {"error": "not_connected"}
+            return 200, {"groups": d["groups"]}
+        if path == "/v2/cancel":
+            if d["state"] == "pairing":
+                d.update(state="none", qr=None)
+            return 200, {"state": d["state"]}
+        if path == "/v2/logout":
+            self.devices[org] = {"state": "none", "groups": []}
+            return 200, {"state": "none"}
+        return 404, {}
+
+    def close(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+
+@pytest.fixture
+def wa(ns, monkeypatch) -> Iterator[Any]:  # noqa: F811 - a fixture
+    """Both orgs on both flags, the fake service, and no device."""
+    service = _Service()
+    s = get_settings()
+    monkeypatch.setattr(s, "team_chats_connect_orgs", f"{ns.a},{ns.b}", raising=False)
+    monkeypatch.setattr(s, "wa_group_trial_secret", kit.SECRET, raising=False)
+    monkeypatch.setattr(s, "wa_group_trial_control", service.url, raising=False)
+    ns.svc = service
+
+    def clear() -> None:
+        for org in (ns.a, ns.b):
+            _admin(ns.p, org, "DELETE FROM team_chat_wa_devices "
+                              "WHERE organization_id = CAST(:o AS uuid)")
+            _admin(ns.p, org, "DELETE FROM team_channels WHERE organization_id = CAST(:o AS uuid)")
+
+    clear()
+    try:
+        yield ns
+    finally:
+        service.close()
+        clear()
+
+
+async def _get(w: Any, who: str, path: str = "") -> Any:
+    return await _http(w, who, "GET", f"{BASE}{path}")
+
+
+async def _post(w: Any, who: str, path: str, body: Any = None) -> Any:
+    return await _http(w, who, "POST", f"{BASE}{path}", json={} if body is None else body)
+
+
+def _link_body(group: str = GROUP_A, readers: tuple[str, ...] = ("asha",), **over: Any) -> dict:
+    return {"group_id": group, "title": TITLE, "readers": [_email(r) for r in readers],
+            "keep_days": 90, "notice_confirmed": True, **over}
+
+
+async def _every(w: Any, who: str) -> dict[str, Any]:
+    return {
+        "status": await _get(w, who),
+        "connect": await _post(w, who, "/connect", {"risk_read": True}),
+        "cancel": await _post(w, who, "/cancel"),
+        "groups": await _get(w, who, "/groups"),
+        "link": await _post(w, who, "/link", _link_body()),
+        "unlink": await _post(w, who, "/unlink", {"group_id": GROUP_A}),
+        "disconnect": await _post(w, who, "/disconnect"),
+    }
+
+
+def _devices(w: Any, org: str) -> list[tuple[Any, ...]]:
+    return _rows(w.p, org, "SELECT state, started_by::text FROM team_chat_wa_devices"
+                 " WHERE organization_id = CAST(:o AS uuid)")
+
+
+# ── R8: the flag and the right ──────────────────────────────────────────────
+
+@_DB_GATE
+async def test_each_route_is_404_while_the_connect_flag_leaves_the_org_out(
+        wa, monkeypatch) -> None:
+    for chats, connect in ((f"{wa.a},{wa.b}", wa.b), (wa.b, wa.a), (f"{wa.a},{wa.b}", "")):
+        monkeypatch.setattr(get_settings(), "team_chats_orgs", chats, raising=False)
+        monkeypatch.setattr(get_settings(), "team_chats_connect_orgs", connect, raising=False)
+        for who in ("admin", "asha"):
+            for name, r in (await _every(wa, who)).items():
+                assert (r.status_code, _code(r)) == (404, "not_found"), (connect, who, name)
+                assert r.headers.get("cache-control") == "no-store", name
+    assert wa.svc.seen == [] and _devices(wa, wa.a) == []
+
+
+@_DB_GATE
+async def test_each_route_is_403_for_a_member_who_is_not_an_admin(wa) -> None:
+    for who in ("asha", "nochat"):
+        for name, r in (await _every(wa, who)).items():
+            assert (r.status_code, _code(r)) == (403, "not_allowed"), (who, name)
+            assert r.headers.get("cache-control") == "no-store", name
+    assert wa.svc.seen == [] and _devices(wa, wa.a) == []
+    # The positive control: an admin reads the status.
+    r = await _get(wa, "admin")
+    assert (r.status_code, r.json()["state"], r.headers["cache-control"]) == (
+        200, "none", "no-store")
+
+
+# ── R8: connect, the QR and a second admin ──────────────────────────────────
+
+@_DB_GATE
+async def test_connect_needs_the_words_of_the_risk(wa) -> None:
+    for body in ({}, {"risk_read": False}, {"risk_read": "yes"}, {"risk_read": True, "x": 1}):
+        r = await _post(wa, "admin", "/connect", body)
+        assert (r.status_code, _code(r)) == (422, "risk_not_read"), body
+    assert _devices(wa, wa.a) == [] and wa.svc.seen == []
+
+
+@_DB_GATE
+async def test_the_qr_goes_to_the_admin_who_started_only(wa) -> None:
+    started = await _post(wa, "admin", "/connect", {"risk_read": True})
+    assert started.status_code == 200, started.text
+    body = started.json()
+    assert (body["state"], body["qr"], body["pairing_by_other"]) == (
+        "pairing", f"{QR_PREFIX}{wa.a}", False)
+    assert started.headers["cache-control"] == "no-store"
+    again = (await _get(wa, "admin")).json()
+    assert again["qr"] == f"{QR_PREFIX}{wa.a}" and again["qr_expires_at"]
+    # A second admin of the same org: no QR, and no start and no cancel.
+    other = await _get(wa, "owner")
+    assert other.json()["pairing_by_other"] is True and other.json()["state"] == "pairing"
+    assert QR_PREFIX not in other.text and "qr" not in other.json()
+    for path in ("/connect", "/cancel"):
+        r = await _post(wa, "owner", path, {"risk_read": True} if path == "/connect" else None)
+        assert (r.status_code, _code(r)) == (409, "pairing_by_other"), path
+        assert QR_PREFIX not in r.text
+    assert _devices(wa, wa.a) == [("pairing", wa.uid["admin"])]
+    # The starter cancels, and the row holds no pairing then.
+    done = await _post(wa, "admin", "/cancel")
+    assert done.json()["state"] == "none" and "qr" not in done.json()
+    assert _devices(wa, wa.a) == [("disconnected", None)]
+    assert {o for _p, o in wa.svc.seen} == {wa.a}
+
+
+@_DB_GATE
+@pytest.mark.parametrize("refusal", ["exists", "full", "try_again", "unavailable"])
+async def test_a_start_that_the_service_refuses_holds_no_pairing(
+        wa, monkeypatch, refusal: str) -> None:
+    want = {"exists": (409, "exists"), "full": (429, "full"),
+            "try_again": (503, "try_again"), "unavailable": (503, "wa_unavailable")}[refusal]
+    if refusal == "exists":
+        wa.svc.connect(wa.a, "Shop")
+    wa.svc.full = refusal == "full"
+    wa.svc.store_down = refusal == "try_again"
+    if refusal == "unavailable":
+        monkeypatch.setattr(get_settings(), "wa_group_trial_control", "http://127.0.0.1:9",
+                            raising=False)
+    r = await _post(wa, "admin", "/connect", {"risk_read": True})
+    assert (r.status_code, _code(r)) == want
+    assert r.headers["cache-control"] == "no-store"
+    assert _devices(wa, wa.a) == [("disconnected", None)]
+    # So the second admin may start one now.
+    if refusal != "exists":
+        wa.svc.full = wa.svc.store_down = False
+        monkeypatch.setattr(get_settings(), "wa_group_trial_control", wa.svc.url, raising=False)
+        r = await _post(wa, "owner", "/connect", {"risk_read": True})
+        assert r.status_code == 200 and r.json()["qr"] == f"{QR_PREFIX}{wa.a}"
+
+
+@_DB_GATE
+async def test_a_stale_pairing_ends_when_the_service_holds_none(wa) -> None:
+    await _post(wa, "admin", "/connect", {"risk_read": True})
+    wa.svc.device(wa.a)["state"] = "none"
+    _admin(wa.p, wa.a, "UPDATE team_chat_wa_devices SET state_changed_at = now() - "
+                       "make_interval(secs => :s) WHERE organization_id = CAST(:o AS uuid)",
+           s=wa_link.PAIRING_STALE_S + 5)
+    r = (await _get(wa, "owner")).json()
+    assert (r["state"], r["pairing_by_other"]) == ("none", False)
+    assert _devices(wa, wa.a) == [("disconnected", None)]
+
+
+@_DB_GATE
+async def test_an_admin_of_b_never_gets_the_status_or_the_qr_of_a(wa) -> None:
+    await _post(wa, "admin", "/connect", {"risk_read": True})
+    wa.svc.seen.clear()
+    for path in ("", "/groups"):
+        r = await _get(wa, "bea", path)
+        assert QR_PREFIX not in r.text and wa.a not in r.text, path
+    assert (await _get(wa, "bea")).json()["state"] == "none"
+    assert {o for _p, o in wa.svc.seen} == {wa.b}
+    assert _devices(wa, wa.b) == []
+    # Bea's cancel and disconnect touch the device of org B only.
+    await _post(wa, "bea", "/cancel")
+    await _post(wa, "bea", "/disconnect")
+    assert wa.svc.device(wa.a)["state"] == "pairing"
+    assert _devices(wa, wa.a) == [("pairing", wa.uid["admin"])]
+
+
+# ── R8: the groups and a link ───────────────────────────────────────────────
+
+@_DB_GATE
+async def test_the_groups_need_a_connected_number(wa) -> None:
+    r = await _get(wa, "admin", "/groups")
+    assert (r.status_code, _code(r)) == (409, "not_connected")
+
+
+@_DB_GATE
+async def test_a_link_needs_a_reader_and_the_notice(wa) -> None:
+    wa.svc.connect(wa.a, "Shop", (GROUP_A, TITLE))
+    cases = {
+        "no_readers": _link_body(readers=()),
+        "no_notice": _link_body(notice_confirmed=False),
+        "unknown_reader": _link_body(readers=("bea",)),
+        "bad_group": _link_body(group="not-a-group"),
+        "bad_request": {**_link_body(), "org": wa.b},
+    }
+    for code, body in cases.items():
+        r = await _post(wa, "admin", "/link", body)
+        assert r.status_code == 422 and _code(r) == code, (code, r.text)
+    assert _count(wa, "team_chat_wa_links") == 0 and _count(wa, "team_channels") == 0
+    r = await _post(wa, "admin", "/link", _link_body())
+    assert r.status_code == 200, r.text
+    assert r.json()["chat"]["title"] == TITLE and r.json()["joined"] is False
+    assert _count(wa, "team_chat_wa_links") == 1
+    groups = (await _get(wa, "admin", "/groups")).json()["groups"]
+    assert groups == [{"id": GROUP_A, "title": TITLE, "size": 3, "linked": True,
+                       "file_channel_id": None}]
+    again = await _post(wa, "admin", "/link", _link_body())
+    assert (again.status_code, _code(again)) == (409, "linked")
+    audit = [e for e in wa.audit if e.action == "org.team_chat_linked"]
+    assert len(audit) == 1
+    assert TITLE not in repr(audit[0]) and GROUP_A not in repr(audit[0])
+    assert audit[0].payload["readers"] == 1 and audit[0].payload["keep_days"] == 90
+
+
+@_DB_GATE
+async def test_a_group_linked_in_a_is_not_linked_in_b(wa) -> None:
+    wa.svc.connect(wa.a, "Shop A", (GROUP_A, TITLE))
+    wa.svc.connect(wa.b, "Shop B", (GROUP_A, TITLE))
+    assert (await _post(wa, "admin", "/link", _link_body())).status_code == 200
+    seen_b = (await _get(wa, "bea", "/groups")).json()["groups"]
+    assert [g["linked"] for g in seen_b] == [False]
+    r = await _post(wa, "bea", "/link", _link_body(readers=("bea",)))
+    assert r.status_code == 200, r.text
+    assert _count(wa, "team_channels", wa.b) == 1 and _count(wa, "team_channels", wa.a) == 1
+
+
+@_DB_GATE
+async def test_join_binds_the_group_from_a_file(wa) -> None:
+    file_chat = await _group(wa, "asha", title=TITLE)
+    from datetime import UTC, datetime
+
+    await _fill(wa, file_chat, [_msg("f1", datetime(2026, 12, 1, 10, tzinfo=UTC))])
+    other_b = await _group(wa, "bea", org=wa.b, title=TITLE)
+    wa.svc.connect(wa.a, "Shop", (GROUP_A, f"  {TITLE.upper()} "), (GROUP_B, "Other"))
+    groups = {g["id"]: g for g in (await _get(wa, "admin", "/groups")).json()["groups"]}
+    assert groups[GROUP_A]["file_channel_id"] == file_chat
+    assert groups[GROUP_B]["file_channel_id"] is None
+    # A group of another org is no group from a file here.
+    r = await _post(wa, "admin", "/link", _link_body(join_channel_id=other_b))
+    assert (r.status_code, _code(r)) == (422, "no_channel")
+    r = await _post(wa, "admin", "/link", _link_body(join_channel_id=file_chat))
+    assert r.status_code == 200, r.text
+    assert (r.json()["chat"]["id"], r.json()["joined"]) == (file_chat, True)
+    assert _rows(wa.p, wa.a, "SELECT provider_id FROM team_channels WHERE id = CAST(:c AS uuid)",
+                 c=file_chat) == [(f"wal:{wa.a}:{GROUP_A}",)]
+    assert _count(wa, "team_channels") == 1 and _count(wa) == 1
+    assert _rows(wa.p, wa.b, "SELECT provider_id LIKE 'import:%' FROM team_channels"
+                 " WHERE organization_id = CAST(:o AS uuid)") == [(True,)]
+
+
+@_DB_GATE
+async def test_a_title_of_another_group_is_refused_for_a_new_link(wa) -> None:
+    await _group(wa, "asha", title=TITLE)
+    wa.svc.connect(wa.a, "Shop", (GROUP_A, TITLE))
+    r = await _post(wa, "admin", "/link", _link_body())
+    assert (r.status_code, _code(r)) == (409, "title_taken")
+    assert _count(wa, "team_chat_wa_links") == 0 and _count(wa, "team_channels") == 1
+
+
+@_DB_GATE
+async def test_disconnect_and_unlink_keep_the_history(wa) -> None:
+    from datetime import UTC, datetime
+
+    wa.svc.connect(wa.a, "Shop", (GROUP_A, TITLE))
+    _admin(wa.p, wa.a, "INSERT INTO team_chat_wa_devices (organization_id, state, device_jid) "
+                       "VALUES (CAST(:o AS uuid), 'connected', :d)", d=kit.DEVICE_A)
+    chat = (await _post(wa, "admin", "/link", _link_body())).json()["chat"]["id"]
+    await _fill(wa, chat, [_msg("w1", datetime(2026, 12, 11, 9, tzinfo=UTC))], source="trial")
+    r = await _post(wa, "admin", "/unlink", {"group_id": GROUP_A})
+    assert r.status_code == 200 and r.headers["cache-control"] == "no-store"
+    assert (await _post(wa, "admin", "/unlink", {"group_id": GROUP_A})).status_code == 404
+    assert _count(wa) == 1 and _count(wa, "team_channels", where="state = 'active'") == 1
+    groups = (await _get(wa, "admin", "/groups")).json()["groups"]
+    assert groups[0]["linked"] is False
+    r = await _post(wa, "admin", "/disconnect")
+    assert r.status_code == 200 and r.json()["state"] == "none"
+    assert ("/v2/logout", wa.a) in wa.svc.seen
+    assert _rows(wa.p, wa.a, "SELECT state, device_jid FROM team_chat_wa_devices"
+                 " WHERE organization_id = CAST(:o AS uuid)") == [
+        ("disconnected", None)]
+    assert _count(wa) == 1 and _count(wa, "team_channels", where="state = 'active'") == 1
+    assert [e.action for e in wa.audit if e.action.startswith("org.team_chat_")] == [
+        "org.team_chat_linked", "org.team_chat_unlinked", "org.team_chat_wa_disconnected"]
+
+
+@_DB_GATE
+async def test_an_admin_who_is_not_named_reads_no_message_of_a_linked_group(wa) -> None:
+    """D271: the link names Asha. The admin who linked it reads nothing."""
+    from datetime import UTC, datetime
+
+    wa.svc.connect(wa.a, "Shop", (GROUP_A, TITLE))
+    chat = (await _post(wa, "admin", "/link", _link_body())).json()["chat"]["id"]
+    await _fill(wa, chat, [_msg("w1", datetime(2026, 12, 11, 9, tzinfo=UTC), kit.SECRET_TEXT)],
+                source="trial")
+    for who in ("admin", "owner"):
+        r = await _http(wa, who, "GET", f"/team-chats/{chat}/messages")
+        assert (r.status_code, _code(r)) == (404, "no_chat"), who
+        assert kit.SECRET_TEXT not in r.text
+    r = await _http(wa, "asha", "GET", f"/team-chats/{chat}/messages")
+    assert r.status_code == 200 and kit.SECRET_TEXT in r.text
+
+
+@_DB_GATE
+async def test_the_status_shows_the_holes_and_names_no_group(wa) -> None:
+    wa.svc.connect(wa.a, "Shop", (GROUP_A, TITLE), (GROUP_B, "Other"))
+    _admin(wa.p, wa.a, "INSERT INTO team_chat_wa_devices (organization_id, state, device_jid, "
+                       "display_name) VALUES (CAST(:o AS uuid), 'connected', :d, 'Shop')",
+           d=kit.DEVICE_A)
+    chats = [(await _post(wa, "admin", "/link", _link_body(g, title=t))).json()["chat"]["id"]
+             for g, t in ((GROUP_A, TITLE), (GROUP_B, "Other"))]
+    async with _as(wa) as db:
+        from datetime import UTC, datetime
+
+        from gateway.team_channels import ingest
+
+        await ingest.record_gaps(db, chats, reason="offline",
+                                 from_at=datetime(2026, 12, 11, 5, tzinfo=UTC),
+                                 to_at=datetime(2026, 12, 11, 6, tzinfo=UTC))
+    r = await _get(wa, "admin")
+    body = r.json()
+    assert (body["state"], body["name"]) == ("connected", "Shop")
+    assert body["holes"]["count"] == 1 and len(body["holes"]["shown"]) == 1
+    assert body["holes"]["oldest_from"].startswith("2026-12-11T05:00")
+    for word in (*chats, TITLE, "Other", GROUP_A, GROUP_B, kit.DEVICE_A):
+        assert word not in r.text, word
+
+
+@_DB_GATE
+async def test_a_logged_out_or_banned_number_shows_why(wa) -> None:
+    for state in ("logged_out", "banned"):
+        _admin(wa.p, wa.a, "DELETE FROM team_chat_wa_devices"
+                           " WHERE organization_id = CAST(:o AS uuid)")
+        _admin(wa.p, wa.a, "INSERT INTO team_chat_wa_devices (organization_id, state) "
+                           "VALUES (CAST(:o AS uuid), :s)", s=state)
+        assert (await _get(wa, "admin")).json()["state"] == state
+
+
+@_DB_GATE
+async def test_no_log_line_holds_a_qr_a_title_a_name_or_a_jid(wa, monkeypatch, caplog) -> None:
+    monkeypatch.setattr(whatsapp, "_log", structlog.get_logger(f"kit-{uuid.uuid4().hex[:6]}"))
+    caplog.set_level(logging.DEBUG)
+    with kit.captured(monkeypatch, caplog) as shown:
+        await _post(wa, "admin", "/connect", {"risk_read": True})
+        await _get(wa, "admin")
+        wa.svc.connect(wa.a, kit.SECRET_NUMBER_NAME, (GROUP_A, TITLE))
+        await _get(wa, "admin")
+        await _get(wa, "admin", "/groups")
+        await _post(wa, "admin", "/link", _link_body())
+        await _post(wa, "admin", "/unlink", {"group_id": GROUP_A})
+        monkeypatch.setattr(get_settings(), "wa_group_trial_control", "http://127.0.0.1:9",
+                            raising=False)
+        await _get(wa, "admin")
+        text = shown()
+    assert "team_chats.wa_control" in text and "wa_page_control" in text
+    assert kit.leaks(text, QR_PREFIX, TITLE, GROUP_A) == []
+
+
+def test_the_control_error_codes_are_fixed() -> None:
+    """A refusal of the service gives one of two codes, and never a value."""
+    for code in ("closed", "not_loopback", "unbound", "unavailable", "refused", "bad_answer",
+                 "try_again"):
+        got = whatsapp._control_refusal(wa_control.ControlError(code))
+        assert got.detail["code"] in ("wa_unavailable", "try_again")
