@@ -2282,6 +2282,17 @@ Its one reader is `gateway.team_channels.flags.team_chats_allowed`. A reload
 applies a change. Any value other than empty is OWNER-ONLY (`work_plan.md` §6
 D4), because the store holds the words of real people.
 
+`TEAM_CHATS_CONNECT_ORGS` opens Connect WhatsApp for each listed org
+(`team_chats.md` §7.12, D272). It needs `TEAM_CHATS_ORGS` too. On, an admin
+connects the company number from the page Team chats, and the door
+`/internal/team-chats/*` takes the messages of the linked groups. Off, the door
+answers a signed 404 and changes nothing. `*` lists every org, and the default
+is empty.
+
+Its one reader is `gateway.team_channels.flags.team_chats_connect_allowed`.
+Each request asks it, so a reload applies at once. Any value other than empty
+is OWNER-ONLY (`work_plan.md` §6 D4).
+
 `TODAY_RULE_ORGS` moves the Today chip of My work and its count to the one
 Today rule (`my_day_command_centre.md` §9.2). A reload applies it, and the flip
 stays OWNER-GATE (`enforcement-flip`).

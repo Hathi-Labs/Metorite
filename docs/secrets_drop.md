@@ -364,6 +364,7 @@ Each other secret-like setting of `Settings` is optional. `OPTIONAL` in
 | `agent_edge_signing_key_previous` | It is set only during a key rotation |
 | `studio_direct_key` | `acb_auth.direct_proof` makes no write direct with no usable key |
 | `release_record_secret` | `POST /releases` answers 404 when the value is empty (SW-72, §7) |
+| `wa_group_trial_secret` | `/internal/team-chats/*` answers 404, and the control client of the WhatsApp link service calls nothing, when the value is empty (TC-WA-1) |
 | `vapid_public_key`, `object_store_access_key_id`, `zoho_token_expiry`, `github_app_private_key_path`, `secret_startup_check` | Not secrets. The name matches, and the value is public |
 
 ### Secrets that the check does not see

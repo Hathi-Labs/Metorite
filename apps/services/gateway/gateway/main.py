@@ -1362,6 +1362,15 @@ PUBLIC_ROUTES: frozenset[str] = frozenset({
     # tenant_session(box org) and never writes. routes/releases.py.
     "/releases/last",
 
+    # D272 TC-WA-1 (task 4485) — the door of the WhatsApp link service
+    # (team_chats.md §7.12.2). Each body is sealed and signed with the keys of
+    # WA_GROUP_TRIAL_SECRET, and the door refuses a peer that is not loopback
+    # or that a proxy forwarded. Caddy routes no `/internal/*` path. The org
+    # comes from the signed header and the device row, never from the body.
+    # With no secret it answers 404. routes/team_chats/wa_door.py.
+    "/internal/team-chats/ingest",
+    "/internal/team-chats/wa-event",
+
     # Agent dispatch — HMAC-SHA256 over the raw body (X-CC-Signature), and it
     # fails closed when unconfigured. See routes/agent.verify_webhook_signature.
     "/agent/webhook/{source}",
@@ -2819,6 +2828,16 @@ try:
     from gateway.routes.team_chats import router as _team_chats_router
 
     app.include_router(_team_chats_router)
+except Exception:  # pragma: no cover
+    pass
+
+try:
+    # D272 TC-WA-1 (task 4485): the door of the WhatsApp link service, in
+    # PUBLIC_ROUTES above (team_chats.md §7.12.2). `test_wa_trial_ingest_r8.py`
+    # fails if this mount is lost.
+    from gateway.routes.team_chats.wa_door import door_router as _team_chats_door_router
+
+    app.include_router(_team_chats_door_router)
 except Exception:  # pragma: no cover
     pass
 

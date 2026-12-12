@@ -9,7 +9,9 @@ writer of the ``team_channels`` row too, and of ``team_channel_readers``:
 :func:`set_readers`, :func:`add_readers`, :func:`remove_readers` and
 :func:`archive_channel`. TC-5a (task 6077, §6.2) adds how far the job of
 the insights read a group: :func:`move_insight_cursor` and
-:func:`fail_insight_batch`. A reader list names people,
+:func:`fail_insight_batch`. TC-WA-1 (task 4485, D272, §7.12.1) adds the
+record of a linked WhatsApp group: :func:`link_whatsapp_group` and
+:func:`bind_provider`. A reader list names people,
 and never a group (D-TCH-3). Nothing here writes a ``team_channel_policies``
 row: a policy rebinds a group for posts, and it must never open the history.
 The one read rule of the history is ``chat_read.readable_channels``.
@@ -72,6 +74,12 @@ DEFAULT_KEEP_DAYS = 365
 IMPORT_PREFIX = "import:"
 #: The provider id of a removed group: this and the id of the channel.
 REMOVED_PREFIX = "removed:"
+#: The provider id of a group that an admin linked from the live device
+#: (TC-WA-1, §7.12.1): this, the org and the group JID. The index
+#: ``uq_team_channels_provider`` holds across tenants, so the org is in the id.
+#: Two companies in one group then get two channels, and no error of one names
+#: the other.
+WAL_PREFIX = "wal:"
 
 _MAX_TITLE = 120
 
@@ -157,6 +165,8 @@ class RemovedChannel:
     messages: int
     imports: int
     readers: int
+    links: int = 0
+    gaps: int = 0
 
 
 @dataclass(frozen=True)
@@ -366,6 +376,42 @@ VALUES ({_BOUND_ORG}, 'whatsapp_group', :provider, :title, :by, CAST(:keep AS in
 RETURNING {_COLUMNS}
 """
 
+#: The ``wal:`` id of a group JID in the bound org. The SQL builds it from the
+#: bound org, so no caller gives the org (R5).
+_WAL_ID = f"'{WAL_PREFIX}' || {_BOUND_ORG}::text || ':' || CAST(:jid AS text)"
+
+#: The active channel of a group JID, under a row lock, so two links of one
+#: group take turns.
+_WAL_CHANNEL_SQL = f"""
+SELECT {_COLUMNS}
+  FROM team_channels
+ WHERE organization_id = {_BOUND_ORG}
+   AND kind = 'whatsapp_group'
+   AND provider_id = {_WAL_ID}
+   AND state = 'active'
+   FOR UPDATE
+"""
+
+_INSERT_WAL_CHANNEL_SQL = f"""
+INSERT INTO team_channels
+       (organization_id, kind, provider_id, title, created_by, keep_days)
+VALUES ({_BOUND_ORG}, 'whatsapp_group', {_WAL_ID}, :title, :by, CAST(:keep AS integer))
+RETURNING {_COLUMNS}
+"""
+
+#: Only a group from a file moves to the live id. A removed group, a group of
+#: the live device and a channel of another kind keep their id.
+_BIND_SQL = f"""
+UPDATE team_channels
+   SET provider_id = {_WAL_ID}, updated_at = now()
+ WHERE id = CAST(:cid AS uuid)
+   AND organization_id = {_BOUND_ORG}
+   AND kind = 'whatsapp_group'
+   AND state = 'active'
+   AND provider_id LIKE '{IMPORT_PREFIX}%'
+RETURNING {_COLUMNS}
+"""
+
 _RENAME_SQL = f"""
 UPDATE team_channels
    SET title = :title, updated_at = now()
@@ -397,9 +443,12 @@ UPDATE team_channels
 RETURNING id
 """
 
-#: What a remove takes, in the transaction of the archive.
+#: What a remove takes, in the transaction of the archive. The order is the
+#: order of the counts of :class:`RemovedChannel`. TC-WA-1: the links of the
+#: live device and the holes go too (§7.12.4 item 13).
 _CHILD_TABLES: tuple[str, ...] = (
     "team_channel_messages", "team_channel_imports", "team_channel_readers",
+    "team_chat_wa_links", "team_channel_gaps",
 )
 
 #: The hashes of the people whose messages an admin removed (TC-L3, §5.1). The
@@ -593,6 +642,78 @@ async def create_channel(
     return channel
 
 
+#: A group JID, as the wire gives it (``contract/v2``). 200 characters at most,
+#: so the ``wal:`` id stays under the 255 of migration 647.
+_GROUP_JID = re.compile(r"^[^@\s]+@g\.us$")
+_MAX_GROUP_JID = 200
+
+
+def group_jid(value: str) -> str:
+    """*value* when it is a group JID. Raises ``bad_group``."""
+    raw = value if isinstance(value, str) else ""
+    if not _GROUP_JID.match(raw) or len(raw) > _MAX_GROUP_JID:
+        raise TeamChannelError("bad_group", "a group id ends in @g.us")
+    return raw
+
+
+async def link_whatsapp_group(
+    db: Any,
+    *,
+    jid: str,
+    title: str,
+    created_by: str,
+    readers: Iterable[str],
+    keep_days: int | None = DEFAULT_KEEP_DAYS,
+) -> tuple[TeamChannel, bool]:
+    """The channel of the group *jid* of the live device, with its readers.
+
+    When an active channel of the group exists (a link again after an
+    unlink), it uses that channel, keeps its history, its title and its
+    period, and names the new *readers* too. Else it makes the channel with
+    the ``wal:`` id. Gives the channel, and True when it is new.
+
+    Raises ``bad_group``, ``bad_title``, ``bad_keep_days``, ``bad_actor`` and
+    :class:`ReaderError` before the first write. A link always names one
+    reader or more (D271).
+    """
+    jid, name, keep, by = group_jid(jid), _title(title), _keep(keep_days), _actor(created_by)
+    people = await _people(db, readers)
+    row = (await _execute(db, _WAL_CHANNEL_SQL, {"jid": jid})).first()
+    made = row is None
+    if made:
+        row = (await _execute(db, _INSERT_WAL_CHANNEL_SQL, {
+            "jid": jid, "title": name, "by": by, "keep": keep})).one()
+    channel = _channel(row)
+    await _execute(db, _ADD_READERS_SQL, {"cid": channel.id, "ids": list(people), "by": by})
+    return channel, made
+
+
+async def bind_provider(
+    db: Any, channel_id: Any, *, jid: str, readers: Iterable[str], changed_by: str,
+) -> TeamChannel | None:
+    """Move a group from a file to the live id of the group *jid*: "Join the
+    history from the file" (TC-WA-3). The two sources then fill one record.
+
+    None when the channel is not an active group from a file of the bound org.
+    Raises ``linked_elsewhere`` when an active channel holds the live id of
+    the group already, and :class:`ReaderError` as :func:`link_whatsapp_group`
+    does. The *readers* join the readers of the group.
+    """
+    jid, by = group_jid(jid), _actor(changed_by)
+    cid = _channel_uuid(channel_id)
+    if cid is None:
+        return None
+    people = await _people(db, readers)
+    if (await _execute(db, _WAL_CHANNEL_SQL, {"jid": jid})).first() is not None:
+        raise TeamChannelError("linked_elsewhere", "another team chat holds the group")
+    row = (await _execute(db, _BIND_SQL, {"cid": cid, "jid": jid})).first()
+    if row is None:
+        return None
+    channel = _channel(row)
+    await _execute(db, _ADD_READERS_SQL, {"cid": channel.id, "ids": list(people), "by": by})
+    return channel
+
+
 async def _change(db: Any, sql: str, channel_id: Any, **params: Any) -> TeamChannel | None:
     cid = _channel_uuid(channel_id)
     if cid is None:
@@ -693,8 +814,9 @@ async def drop_reader(db: Any, user_id: str) -> int:
 
 
 async def archive_channel(db: Any, channel_id: Any) -> RemovedChannel | None:
-    """Remove a group: its messages, its imports, its readers and its
-    forgotten senders go, and the channel reads ``archived``. All of it is in the caller's transaction. A new
+    """Remove a group: its messages, its imports, its readers, its links of
+    the live device, its holes and its forgotten senders go, and the channel
+    reads ``archived``. All of it is in the caller's transaction. A new
     channel can take the provider id of the group.
 
     The archive comes first, because it takes the row lock that an import

@@ -62,6 +62,10 @@ KEPT = {
     "routes/workflows/tools.py": "the User-Agent of a workflow HTTP step",
     "routes/apps/durability.py": "the git identity of an app checkpoint",
     "routes/monorepo_pr.py": "a pull request on our own monorepo, for our engineers",
+    "team_channels/wa_wire.py": (
+        "the header names of the wire with the WhatsApp link service: the bytes of"
+        " contract/v2, which the service reads too (team_chats.md §7.12.2)"
+    ),
     "routes/projects/importer/bundle.py": (
         "LOSS_PRODUCT: the D80 fence allows no repo import in the importer, so"
         " build_plan puts the brand in its place"

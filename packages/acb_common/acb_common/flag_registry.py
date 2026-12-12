@@ -3006,6 +3006,20 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_flag_reload.py.
     team_channels_orgs: str = ""
 
+    # ── Connect WhatsApp from the app (D272, TC-WA-1, task 4485) ────────────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. On, and with TEAM_CHATS_ORGS on too, an admin of the org may
+    # connect the company's WhatsApp number from the page Team chats, and the
+    # door `/internal/team-chats/*` takes the messages of the org's linked
+    # groups. Off, the door answers a signed 404 and changes nothing. The one
+    # reader is `gateway.team_channels.flags.team_chats_connect_allowed`, and
+    # it takes the org of the session or of the signed header. A SIGHUP reload
+    # applies a change (`docs/flag_reload.md`). Only the owner flips it
+    # (`work_plan.md` §6 D4). Fences: tests/unit/test_wa_connect_r8.py,
+    # tests/unit/test_flag_reload.py.
+    team_chats_connect_orgs: str = ""
+
     # ── Team chats (D271, TC-2a, task 6036) ─────────────────────────────────
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,
@@ -3362,6 +3376,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     studio_skill_tests_orgs
     subagent_data_tools_orgs
     team_channels_orgs
+    team_chats_connect_orgs
     team_chats_orgs
     teams_orgs
     today_rule_orgs
