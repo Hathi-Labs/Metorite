@@ -264,9 +264,20 @@ describe("1. one frame for both brands", () => {
     expect(noCompany).not.toContain("data-onboarding-notice");
   });
 
-  it("the signup-off page and the no-company screen have no branch of the brand", () => {
-    expect(read("../../app/signup/page.tsx")).not.toMatch(/arohLook|OnboardingNotice|Back to start/);
-    expect(read("./NoMembership.tsx")).not.toMatch(/Welcome to \$\{productName\(\)\}|OnboardingNotice/);
+  it("no onboarding view has a branch of the brand", () => {
+    // The skin lives in OnboardingFrame (the brand key) and OnboardingAct (the pill).
+    // A view that reads the look again is a fork (task 6217).
+    for (const f of [
+      "../../app/signin/SignInForm.tsx",
+      "../../app/signin/code/CodeForm.tsx",
+      "../../app/signup/SignUpForm.tsx",
+      "../../app/signup/page.tsx",
+      "./NoMembership.tsx",
+    ]) {
+      expect(read(f), f).not.toMatch(/arohLook|NEXT_PUBLIC_BRAND|brand\(\)|OnboardingNotice/);
+    }
+    expect(read("../../app/signup/page.tsx")).not.toContain("Back to start");
+    expect(read("./NoMembership.tsx")).not.toMatch(/Welcome to \$\{productName\(\)\}/);
   });
 });
 

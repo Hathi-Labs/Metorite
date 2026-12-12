@@ -58,4 +58,30 @@ describe("the signup-off page", () => {
     expect(aroh).not.toContain("Back to start");
     expect(aroh).not.toMatch(/<(a|button)\b/);
   });
+
+  it("with the refresh flag on: the same frame page in both brands, with no act", async () => {
+    // The Aroh test stack and app.aroh.si build with the flag on
+    // (`deploy/gcp/env/workbench.env.local.template`), so this is the page that Aroh ships.
+    vi.resetModules();
+    vi.doMock("@/lib/designRefresh", async (original) => ({
+      ...(await original<typeof import("@/lib/designRefresh")>()),
+      DESIGN_REFRESH: true,
+      onboardingFrameOn: () => true,
+    }));
+    const { default: FramedSignUp } = await import("./page");
+    const render = async (brand: "" | "aroh") => {
+      vi.stubEnv("NEXT_PUBLIC_BRAND", brand);
+      vi.stubEnv("SELF_SERVE_SIGNUP_ENABLED", "");
+      return renderToStaticMarkup(await FramedSignUp());
+    };
+    const metorite = await render("");
+    const aroh = await render("aroh");
+    expect(headingOf(aroh)).toBe("Signup is off here");
+    expect(headingOf(metorite)).toBe("Signup is off here");
+    expect(aroh).toContain('class="rf-frame');
+    expect(aroh).not.toContain("data-onboarding-notice");
+    expect(aroh).not.toMatch(/<(a|button)\b/);
+    expect(metorite).not.toMatch(/<(a|button)\b/);
+    vi.doUnmock("@/lib/designRefresh");
+  });
 });
