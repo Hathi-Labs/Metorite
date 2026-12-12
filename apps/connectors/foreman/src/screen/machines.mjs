@@ -34,7 +34,7 @@ const same = (a, b) => a !== '' && a.toLowerCase() === b.toLowerCase();
 const gb = (mb) => Math.round(mb / 1024);
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 /** The real value of an address or a name, for a comparison only. It never reaches the page. @param {unknown} v */
-const rawText = (v) => { const x = v && typeof v === 'object' && !Array.isArray(v) ? /** @type {any} */ (v).untrusted_text : v; return typeof x === 'string' ? x.trim().toLowerCase().slice(0, 200) : ''; };
+const rawText = (v) => { let x = v; if (v && typeof v === 'object' && !Array.isArray(v)) x = /** @type {any} */ (v).untrusted_text; return typeof x === 'string' ? x.trim().toLowerCase().slice(0, 200) : ''; };
 /** The word that the door of Metorite writes for the signed-in member (W12a). */
 const YOU = 'you';
 const sentence = (t) => t.charAt(0).toUpperCase() + t.slice(1);

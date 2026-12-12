@@ -36,7 +36,8 @@ export function maskAddress(text) {
  * @param {unknown} v @param {number} [n]
  */
 export function plain(v, n = 120) {
-  const x = v && typeof v === 'object' && !Array.isArray(v) ? /** @type {any} */ (v).untrusted_text : v;
+  let x = v;
+  if (v && typeof v === 'object' && !Array.isArray(v)) x = /** @type {any} */ (v).untrusted_text;
   if (typeof x !== 'string') return '';
   let t = x.slice(0, 2000);
   // A cut at the limit can split an address: drop the last word of a text that was cut, so that no half address stays.
