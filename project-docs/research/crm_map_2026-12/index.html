@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CRM map — where leads come in and where customers are</title>
+<style>
+  :root{--bg:#fbfbfa;--card:#fff;--ink:#1f2328;--muted:#6a6f76;--line:#e6e6e3;--accent:#2f5fd0;--accent-soft:#eaf0fd;--warn:#b26b00;--ok:#1f7a4d;--bad:#b42318}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+  main{max-width:1060px;margin:0 auto;padding:36px 24px 80px}
+  h1{font-size:26px;margin:0 0 6px}
+  h2{font-size:19px;margin:38px 0 10px;padding-top:8px;border-top:1px solid var(--line)}
+  h3{font-size:15px;margin:22px 0 6px}
+  p{margin:8px 0}
+  .muted{color:var(--muted)}
+  .lede{font-size:16.5px;background:var(--card);border:1px solid var(--line);border-left:4px solid var(--accent);border-radius:10px;padding:14px 18px}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:18px}
+  @media (max-width:860px){.grid2{grid-template-columns:1fr}}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px}
+  .mock{background:var(--card);border:1px solid var(--line);border-radius:12px;overflow:hidden;box-shadow:0 1px 2px rgba(0,0,0,.04)}
+  .mockbar{display:flex;gap:8px;align-items:center;padding:10px 14px;border-bottom:1px solid var(--line);font-size:13px}
+  .mockbar b{font-size:14px}
+  .chip{display:inline-block;border:1px solid var(--line);border-radius:999px;padding:2px 10px;font-size:12.5px;color:var(--ink);background:#fff}
+  .chip.on{background:var(--accent-soft);border-color:#c9d6f7;color:var(--accent)}
+  .mockbody{padding:14px}
+  table{border-collapse:collapse;width:100%;font-size:13.5px}
+  th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+  th{font-weight:600;color:var(--muted);font-size:12.5px}
+  td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
+  .tag{display:inline-block;font-size:11.5px;font-weight:600;border-radius:6px;padding:1px 7px}
+  .t1{background:#eaf0fd;color:#2f5fd0}.t2{background:#e8f5ee;color:#1f7a4d}.t3{background:#fdf2e3;color:#8a5300}.t4{background:#f1ecfb;color:#5b3aa8}
+  .rung{display:grid;grid-template-columns:120px 1fr;gap:14px;padding:14px 0;border-bottom:1px solid var(--line)}
+  .rung:last-child{border-bottom:0}
+  .rung .r{font-weight:700}
+  .demo{font-size:13.5px;background:#f6f8fb;border-radius:8px;padding:6px 10px;margin-top:6px}
+  .meter{height:10px;border-radius:6px;background:#eef0f2;overflow:hidden}
+  .meter i{display:block;height:100%;background:var(--accent)}
+  .q{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin:10px 0}
+  .q b.d{color:var(--ok)}
+  svg text{font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+  .legend{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);margin-top:8px}
+  .legend span.sw{width:18px;height:10px;border-radius:2px;display:inline-block}
+  .note{font-size:12.5px;color:var(--muted)}
+  ul{margin:6px 0 6px 20px;padding:0}
+  li{margin:3px 0}
+  code{font-size:12.5px;background:#f2f2f0;padding:1px 5px;border-radius:4px}
+</style>
+</head>
+<body>
+<main>
+
+<h1>A map in the CRM: where leads come in, and where customers are</h1>
+<p class="muted">For the owner · 12 December 2026 · task 6236 · every company, name and number in the pictures is made up.</p>
+
+<p class="lede"><strong>Yes, and it fits the CRM with almost nothing new.</strong> A map is one more way to draw the numbers that the CRM already counts: leads, deals, won money and win rate, grouped by place. The hard part is not the map, it is the data. <strong>Today the CRM knows the place of almost none of your records</strong> (see the numbers below). So step 1 collects and tidies the place of each lead, contact and company. The map comes straight after, and each step ends in something you can use on production.</p>
+
+<h2>0. The map you asked for: a working sample</h2>
+<p><strong>Open <a href="prototype/index.html">the working sample</a></strong>. It is a real map you can move and zoom, with 780 made-up deals in 36 cities, 24 in India and 12 abroad. It has the same parts as your picture: number bubbles that split as you zoom in, a pin for each record, and a card on a click. These are pictures of it:</p>
+<div class="grid2">
+  <figure style="margin:0"><a href="shots/p1-india-records.png"><img src="shots/p1-india-records.png" alt="Bubbles over India" style="width:100%;border:1px solid var(--line);border-radius:10px"></a><figcaption class="note">Records: a bubble joins the records that sit close. Its colour gets darker as it holds more. The list on the right follows the map.</figcaption></figure>
+  <figure style="margin:0"><a href="shots/p3-card.png"><img src="shots/p3-card.png" alt="A record card in Pune" style="width:100%;border:1px solid var(--line);border-radius:10px"></a><figcaption class="note">Zoomed into Pune: each pin is a deal, coloured by its stage. A click opens its card, with Open the deal, Call and Email.</figcaption></figure>
+  <figure style="margin:0"><a href="shots/p5-world.png"><img src="shots/p5-world.png" alt="Countries shaded by deals" style="width:100%;border:1px solid var(--line);border-radius:10px"></a><figcaption class="note">States and countries: the world, with each country shaded by its deals. Zoom into India and the states take over.</figcaption></figure>
+  <figure style="margin:0"><a href="shots/p6-street.png"><img src="shots/p6-street.png" alt="The street map look" style="width:100%;border:1px solid var(--line);border-radius:10px"></a><figcaption class="note">The street map look, as in your picture. This demo borrows OpenStreetMap's tiles. The product would host its own street map (section 3b).</figcaption></figure>
+</div>
+
+<h3>The screen, piece by piece</h3>
+<table>
+  <tr><th>Piece</th><th>What it does</th></tr>
+  <tr><td><b>List · Board · Map</b></td><td>Map is a third layout of Leads, Deals, Contacts and Companies, not a new app. The filter bar is the same, so a filter you set on the list stays on the map.</td></tr>
+  <tr><td><b>Bubbles</b></td><td>Records that sit close join into one bubble with their number. The bubble's colour gets darker as it holds more. A click zooms in until it splits. One colour family is used on purpose, because green, amber and red already mean "on time", "at risk" and "late" in the product.</td></tr>
+  <tr><td><b>Pins</b></td><td>One record each, coloured by its stage (open, won or lost) or by its owner. Records at the same PIN code fan out when you click them.</td></tr>
+  <tr><td><b>The card</b></td><td>Name, company, place, stage, value, owner, phone and email. Then Open, Call and Email, plus WhatsApp where the WhatsApp app is on. It shows only what the member can see in the list.</td></tr>
+  <tr><td><b>"In view" list</b></td><td>The right panel lists the records inside the map. Hover a row and its pin shows a ring. Press a row and the map flies there and opens the card. It gives the total in each currency, and never adds two currencies.</td></tr>
+  <tr><td><b>Select the records in view</b></td><td>Picks every record the map shows. Then you can assign an owner, add a tag or export them, using the bulk edit already built. A drawn area comes later.</td></tr>
+  <tr><td><b>Records / States and countries</b></td><td>Switches between pins and shaded regions. Countries show at world zoom and states at India zoom. A click on a region opens its list.</td></tr>
+  <tr><td><b>Go to a place</b></td><td>Type "Pune", "Karnataka" or "Dubai" and the map flies there.</td></tr>
+  <tr><td><b>"1,840 have no place"</b></td><td>Records without a place cannot be on a map. The chip says how many, and opens them so you can fill them in (rung 1).</td></tr>
+  <tr><td><b>Phone</b></td><td>The map fills the screen, and the list becomes a sheet you pull up from the bottom.</td></tr>
+</table>
+
+<h2>1. What you will be able to see</h2>
+
+<div class="grid2">
+  <div class="mock">
+    <div class="mockbar"><b>Reports · Map</b><span class="chip on">Leads</span><span class="chip">Deals</span><span class="chip">Won ₹</span><span class="chip">Win rate</span><span style="margin-left:auto" class="chip">This quarter ▾</span></div>
+    <div class="mockbody">
+      <div id="tilemap"></div>
+      <div class="legend">Fewer <span class="sw" style="background:#eef3fc"></span><span class="sw" style="background:#c7d7f5"></span><span class="sw" style="background:#8fb0eb"></span><span class="sw" style="background:#4f7fdc"></span><span class="sw" style="background:#2a4fa8"></span> more leads · grey: none</div>
+      <p class="note" style="margin-top:6px"><b>1,840 leads have no place yet</b>, so they are not on the map. Press it to see them and fill them in.</p>
+    </div>
+  </div>
+  <div class="card">
+    <h3 style="margin-top:0">"Where do my leads come from?"</h3>
+    <p>Each state is shaded by how many leads came in. Press <b>Karnataka</b> and the list opens with exactly those 164 leads, with the same filters, the same way a bar of a report opens its list.</p>
+    <p>Switch the measure at the top: <b>deals</b>, <b>won money</b> (rupees and dollars stay apart, never added), or <b>win rate</b>, where a state is coloured from "loses most" to "wins most".</p>
+    <p>The date control at the top turns the map into a short film: <b>this month, this quarter, this year</b>, so you see a new region warming up.</p>
+    <p class="note">This map is drawn from real, free outline files: the states of India from DataMeet, inside India's official outline (the boundary as the Survey of India shows it). Section 4b names the files and their licences. The numbers are made up.</p>
+  </div>
+</div>
+
+<h3>"Where exactly are our customers?" — the map layout on Deals and Companies</h3>
+<div class="grid2">
+  <div class="mock">
+    <div class="mockbar"><b>Deals</b><span class="chip">List</span><span class="chip">Board</span><span class="chip on">Map</span><span style="margin-left:auto" class="chip">Stage: Won</span></div>
+    <div class="mockbody">
+      <div id="citymap"></div>
+      <p class="note" style="margin-top:4px">Circles by city · size = won money this year · grey lines: state outlines</p>
+    </div>
+  </div>
+  <div class="card">
+    <p>Leads, deals and companies get a third layout beside <b>List</b> and <b>Board</b>: <b>Map</b>. Every record with a city or a PIN code becomes a dot. Close dots join into one circle that shows the number, and the circle splits as you zoom in.</p>
+    <ul>
+      <li><b>Colour</b> means what it means everywhere else in the CRM: the kind of the stage (open, won, lost). You can also colour by owner or by lead source.</li>
+      <li><b>The filter bar is the same</b> as on the list. A filter you set on the list stays when you switch to Map.</li>
+      <li><b>A deal sits where its company is.</b> 522 of the 575 deals in the largest CRM already name their company.</li>
+      <li>Press a circle to open its records. Press a dot to open the record.</li>
+    </ul>
+  </div>
+</div>
+
+<h3>"Where should we look first?" — places with a story</h3>
+<div class="mock">
+  <div class="mockbar"><b>Where to look first · by place</b><span class="muted" style="margin-left:6px">the most money first · last 12 months</span></div>
+  <div class="mockbody">
+    <table>
+      <tr><th>Place</th><th>What the numbers say</th><th class="n">Money at stake</th><th>Act</th></tr>
+      <tr><td><b>Gujarat</b></td><td>88 leads came in, and 2 were won. The other states win 1 in 9.</td><td class="n">₹1.4 Cr quoted, lost</td><td><span class="chip">See the 88 leads</span></td></tr>
+      <tr><td><b>Pune</b></td><td>14 customers bought last year and nobody has spoken to them for 90 days.</td><td class="n">₹62 L last year</td><td><span class="chip">See the 14 customers</span></td></tr>
+      <tr><td><b>Kerala</b></td><td>27 leads in the last 3 months and no owner in that state. They wait 6 days for a first reply.</td><td class="n">27 leads</td><td><span class="chip">Assign them</span></td></tr>
+      <tr><td><b>Telangana</b></td><td>New this quarter: 74 leads, up from 12. The fastest-growing state.</td><td class="n">74 leads</td><td><span class="chip">Ask Mira about this</span></td></tr>
+    </table>
+    <p class="note" style="margin-top:8px">The same panel already ranks the leaks on the Company map. Here it ranks places. The Company map also gets <b>"Split by: Region"</b> beside Segment, Channel and Team.</p>
+  </div>
+</div>
+
+<h3>Elsewhere in the product</h3>
+<ul>
+  <li><b>In the chat:</b> "Show my customers in Maharashtra on a map", or "Where did the leads of the expo come from?", gives a map card. It draws through the same report renderer as every other chart, and it gives the same numbers as the screen.</li>
+  <li><b>On a record:</b> one line under the name, "Whitefield, Bengaluru, Karnataka 560066", with a small map. Press it to see the other customers nearby.</li>
+  <li><b>Who gets a new lead</b> (rung 10b, already built): one more rule, "leads from Karnataka and Kerala go to Ravi". The map then shows each owner's territory.</li>
+  <li><b>Web forms:</b> a form can ask for the PIN code, and the place fills in by itself.</li>
+</ul>
+
+<h2>2. Why step 1 is the data</h2>
+<p>I counted on production today, in the largest CRM, counting how many records have a place. I read no values.</p>
+<div class="card">
+  <table>
+    <tr><th>Records</th><th class="n">How many</th><th class="n">With a city or state</th><th style="width:38%"></th></tr>
+    <tr><td>Leads</td><td class="n">2,047</td><td class="n">0 (0%)</td><td><div class="meter"><i style="width:0%"></i></div></td></tr>
+    <tr><td>Contacts</td><td class="n">1,220</td><td class="n">75 (6%)</td><td><div class="meter"><i style="width:6%"></i></div></td></tr>
+    <tr><td>Companies</td><td class="n">763</td><td class="n">31 (4%)</td><td><div class="meter"><i style="width:4%"></i></div></td></tr>
+    <tr><td>Deals</td><td class="n">575</td><td class="n">through the company: 522 name one</td><td></td></tr>
+  </table>
+  <p class="note" style="margin-top:8px">The copy from Zoho brought the contact mailing address and the company address, but most of them are empty. 95% of leads have a phone number, but a mobile number says nothing about a place. The CRM has no place column of its own yet, and the product has no map code yet.</p>
+</div>
+<p>So a map today would be nearly empty. Rung 1 gives each record a place, and makes it easy to keep:</p>
+<ul>
+  <li><b>One place field</b> on leads, contacts and companies: country, state, city and PIN code. It is a real field, not a free text box, so "Bangalore", "Bengaluru" and "BLR" are one city. Spellings are tidied the way <b>value groups</b> already tidy lead sources: the CRM proposes, and an admin approves.</li>
+  <li><b>A PIN code fills the rest.</b> Type 560066, and the city, district and state come from a table that ships with the app. No address leaves the product.</li>
+  <li><b>A GSTIN gives the state.</b> Its first two digits are the state code, so every business customer with a GSTIN gets its state for free.</li>
+  <li><b>Fill from what you already have</b>, each one only with your OK:
+    <ul>
+      <li>read the addresses again from Zoho;</li>
+      <li>take the customer address and GSTIN from Zoho Books or Tally, which is where the customers who paid are;</li>
+      <li>let Mira suggest a place from an email signature, which a person then accepts.</li>
+    </ul>
+  </li>
+  <li><b>A "places filled" meter</b> on the CRM Home, with a list of the records that have none: "1,840 leads have no place. Fill them."</li>
+</ul>
+
+<h2>3. How it fits what exists</h2>
+<ul>
+  <li><b>No second chart engine.</b> The charts of the product already run on one engine, and it can draw a map from a boundary file that ships with the app. The map is one more chart kind in the one renderer, in the same colours, light and dark, and with your accent.</li>
+  <li><b>No new way to count.</b> "Leads by state" is the same count as "leads by owner" in Explore, grouped by a place. So the chat and the screen give one number. A region and the list it opens hold the same records, as Explore does after this week's fixes.</li>
+  <li><b>No outside service by default.</b> No map tiles, and no address sent out to find a point. The map draws state and district outlines, and dots at the middle of a PIN code or a city. That is enough to see where customers are. Street-level precision is your decision, below.</li>
+  <li><b>Who sees what does not change.</b> Members see on the map exactly the records they see in the list.</li>
+</ul>
+
+<h2>3b. How we would build it</h2>
+<div class="card">
+  <table>
+    <tr><th>Part</th><th>How</th><th>Why</th></tr>
+    <tr><td><b>Map engine</b></td><td>MapLibre, an open-source map engine (free, BSD licence), loaded only when someone opens a Map layout. It does the bubbles, the zoom and the cards. The sample uses it.</td><td>A moving street map is not a chart, so it needs its own engine. It is added once, as one shared map part of the design system: every screen that shows a map uses that part, and no screen imports the engine directly. Reports, Explore and the chat keep the one chart engine for state and country maps.</td></tr>
+    <tr><td><b>Street map underneath</b></td><td>One street-map file built from OpenStreetMap (Protomaps, free). We host it ourselves, the way we host images. The map asks our own server for the parts it shows.</td><td>No cost for each view, and no outside company sees where people look. Its colours come from our design tokens, so it follows light and dark mode and the accent.</td></tr>
+    <tr><td><b>India's border</b></td><td>The street map's own country lines are hidden. India's official outline (DataMeet, CC0) is drawn on top.</td><td>OpenStreetMap draws borders as they are held on the ground, not as India claims them.</td></tr>
+    <tr><td><b>A place for each record</b></td><td>Each lead, contact and company stores its country, state, city and PIN code, plus a point (latitude and longitude) and how exact that point is: PIN, city or state. A deal uses its company's point.</td><td>The map reads stored points, so it is fast, and the same point is used everywhere.</td></tr>
+    <tr><td><b>From PIN or city to a point</b></td><td>A lookup table that ships with the app: India's PIN codes (India Post's directory, open government licence), and cities of the world (GeoNames, CC BY).</td><td>No address leaves the product. A PIN code is accurate to a few kilometres, which is enough to see where customers are.</td></tr>
+    <tr><td><b>Many records</b></td><td>Up to some tens of thousands, the browser joins the pins into bubbles. Past that, the server sends only bubbles for the part of the map in view.</td><td>The largest CRM has about 4,000 records, so the browser is enough for now.</td></tr>
+    <tr><td><b>The same numbers everywhere</b></td><td>A bubble, a state and the list behind them read the same records with the same filters, as Explore does. The chat's "show my customers in Maharashtra" gives the same count.</td><td>The lesson of this week's Explore review.</td></tr>
+  </table>
+</div>
+
+<h2>4. The steps, each with something you can use</h2>
+<div class="card">
+  <div class="rung"><div class="r"><span class="tag t1">Rung 1</span><br>Places in</div><div>The place field on leads, contacts and companies, PIN and GSTIN fill-in, tidy spellings, forms that ask for the PIN, and the "places filled" meter.<div class="demo"><b>You see:</b> the CRM Home says "312 of 763 companies have a place", and one press fills the state of every company with a GSTIN.</div></div></div>
+  <div class="rung"><div class="r"><span class="tag t2">Rung 2</span><br>The map of records</div><div>The Map layout on Leads, Deals, Contacts and Companies, as in the working sample: our own street map, bubbles, pins coloured by stage or owner, the card with Open, Call and Email, the "in view" list, "select the records in view", and Go to a place. A small map on each record.<div class="demo"><b>You see:</b> your won customers of the year on a street map, Pune and Bengaluru the biggest bubbles, and one click to call any of them.</div></div></div>
+  <div class="rung"><div class="r"><span class="tag t3">Rung 3</span><br>States and countries</div><div>Shaded states and countries, on the map layout and in Reports and Explore: leads, deals, won money or win rate, with the date control, and the same answer in the chat. A click on a region opens its list.<div class="demo"><b>You see:</b> "Where did this quarter's leads come from?" as one shaded map of India and the world.</div></div></div>
+  <div class="rung"><div class="r"><span class="tag t4">Rung 4</span><br>Places that need you</div><div>"Where to look first" by place, the Company map split by region, territories in "who gets a new lead", and the map card in the chat.<div class="demo"><b>You see:</b> "Gujarat: 88 leads and 2 won" at the top of the list, with the 88 records one press away.</div></div></div>
+  <p class="note">Later, only if you want it: a route for a day of visits in one city. It needs an outside routing service. We will not track where your people are. That is not part of this plan.</p>
+</div>
+
+<h2>4b. Where the map outlines come from</h2>
+<p>Free outline files exist for every country, and for the states and districts inside it. The app ships them, so no map service is called. I downloaded the India files below and drew the maps on this page from them.</p>
+<div class="card">
+  <table>
+    <tr><th>What</th><th>Source</th><th>Licence</th><th>Use it?</th></tr>
+    <tr><td><b>India, outer outline</b></td><td>DataMeet <code>india-composite</code>. It follows the official boundary of India as the Survey of India shows it, Aksai Chin and Pakistan-occupied Kashmir included.</td><td>CC0 (free for any use)</td><td><span class="tag t2">yes</span></td></tr>
+    <tr><td><b>India, states and union territories</b> (36, with Ladakh and Telangana)</td><td>DataMeet state boundaries</td><td>CC BY 2.5 India (credit DataMeet)</td><td><span class="tag t2">yes</span></td></tr>
+    <tr><td><b>India, districts</b></td><td>DataMeet districts (Census 2011, and newer files in the community)</td><td>CC BY (check the file)</td><td><span class="tag t3">yes, check first</span></td></tr>
+    <tr><td><b>World, countries</b></td><td>Natural Earth. Its "India point of view" version draws India's borders as India does.</td><td>Public domain</td><td><span class="tag t2">yes</span></td></tr>
+    <tr><td><b>States of other countries</b> (US states, UAE emirates and so on)</td><td>Natural Earth states and provinces, or geoBoundaries</td><td>Public domain, or a licence that differs by country</td><td><span class="tag t3">yes, check each</span></td></tr>
+    <tr><td>GADM</td><td>Very detailed, all countries</td><td>No commercial use</td><td><span class="tag" style="background:#fdecec;color:#b42318">no</span></td></tr>
+  </table>
+  <p class="note" style="margin-top:8px">The India file on this page is 155 KB for all 36 states and the outline, small enough to load with the first map. Districts load only when you open a state.</p>
+</div>
+
+<h2>5. Decisions for you</h2>
+<p>Each one has a safe default. The work follows the default until you say otherwise.</p>
+<div class="q"><b>A. Which part of the world first?</b> <span class="muted">Default:</span> <b class="d">India by state and district, and the rest of the world by country.</b> City dots work anywhere.</div>
+<div class="q"><b>B. How exact is a place?</b> <span class="muted">Default:</span> <b class="d">the middle of the PIN code or the city, from a table in the app.</b> Street-level dots need an outside service (for example Google Maps). That service gets each customer address, and it costs money per address.</div>
+<div class="q"><b>C. Whose street map?</b> <span class="muted">Default:</span> <b class="d">our own, hosted on our servers (OpenStreetMap data through Protomaps). It is free per view, it keeps our look, and no outside company sees where your people look.</b> The other choice is a paid map service such as Google Maps or MapTiler: it is quicker to start, costs money per map view, and that company sees each view. Either way, India's official outline is drawn on top.</div>
+<div class="q"><b>D. Which map of India?</b> <span class="muted">Default:</span> <b class="d">the DataMeet files of section 4b: India's official outline (CC0) and the state lines (CC BY), with a small credit line under the map.</b> A map with the wrong boundary is a legal risk for a company in India, so every map of India in the product draws this outline. The world map uses Natural Earth's "India point of view" version.</div>
+<div class="q"><b>E. Whose place is it?</b> <span class="muted">Default:</span> <b class="d">a lead has its own place; a contact its own, else its company's; a deal takes its company's.</b></div>
+<div class="q"><b>F. Where may we fill places from?</b> <span class="muted">Default:</span> <b class="d">only from what people type, PIN codes and GSTINs.</b> Each of these needs your OK:
+  <ul>
+    <li>reading the addresses again from Zoho;</li>
+    <li>taking customer addresses from Zoho Books or Tally;</li>
+    <li>letting Mira suggest a place from an email signature.</li>
+  </ul>
+</div>
+
+<h2>6. What I need from you</h2>
+<p>Approve the plan on <b>task 6236</b>, or say what to change. Then the four rungs become slices in the CRM plan (<code>crm_complete.md</code>), with a task each. Rung 1 starts first.</p>
+
+</main>
+
+<script src="india-states.js"></script>
+<script>
+// Real outlines (DataMeet): states of India inside India's official outline. Made-up numbers.
+const FC = window.INDIA_STATES;
+const LEADS = {"Maharashtra":182,"Karnataka":164,"Tamil Nadu":121,"Delhi":96,"Gujarat":88,"Telangana":74,
+ "Uttar Pradesh":61,"West Bengal":40,"Haryana":38,"Rajasthan":30,"Kerala":27,"Madhya Pradesh":22,"Andhra Pradesh":19,
+ "Punjab":15,"Goa":13,"Odisha":12,"Uttarakhand":11,"Assam":10,"Jammu & Kashmir":9,"Bihar":9,"Chhattisgarh":8,
+ "Jharkhand":7,"Himachal Pradesh":6,"Puducherry":4,"Chandigarh":5,"Meghalaya":2,"Tripura":1};
+const ramp=["#eef3fc","#c7d7f5","#8fb0eb","#4f7fdc","#2a4fa8"];
+function col(v){if(!v)return"#eceeef";if(v<10)return ramp[0];if(v<30)return ramp[1];if(v<70)return ramp[2];if(v<120)return ramp[3];return ramp[4];}
+// A plain projection is enough for one country: longitude scaled by cos(22 deg).
+const K=Math.cos(22*Math.PI/180);
+function bounds(){let a=[1e9,1e9,-1e9,-1e9];const walk=c=>{if(typeof c[0]==="number"){const x=c[0]*K,y=-c[1];a=[Math.min(a[0],x),Math.min(a[1],y),Math.max(a[2],x),Math.max(a[3],y)];}else c.forEach(walk)};
+ FC.features.filter(f=>f.properties.kind==="outline").forEach(f=>walk(f.geometry.coordinates));return a;}
+function makeProj(W,H,pad){const b=bounds();const sc=Math.min((W-2*pad)/(b[2]-b[0]),(H-2*pad)/(b[3]-b[1]));
+ const ox=pad+((W-2*pad)-(b[2]-b[0])*sc)/2, oy=pad+((H-2*pad)-(b[3]-b[1])*sc)/2;
+ return (lon,lat)=>[ox+(lon*K-b[0])*sc, oy+(-lat-b[1])*sc];}
+function pathOf(geom,P){const ring=r=>r.map((p,i)=>{const [x,y]=P(p[0],p[1]);return (i?"L":"M")+x.toFixed(1)+" "+y.toFixed(1)}).join("")+"Z";
+ const polys=geom.type==="Polygon"?[geom.coordinates]:geom.coordinates;return polys.map(pl=>pl.map(ring).join("")).join("");}
+function drawMap(el,W,H,opt){const P=makeProj(W,H,opt.pad||10);let s=`<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="${opt.label}">`;
+ const out=FC.features.find(f=>f.properties.kind==="outline");
+ s+=`<path d="${pathOf(out.geometry,P)}" fill="#eceeef" stroke="none"/>`;
+ for(const f of FC.features){if(f.properties.kind!=="state")continue;const n=f.properties.name;const v=opt.value?opt.value(n):0;
+  const fill=opt.value?col(v):"#f3f4f5";const sel=opt.sel===n;
+  s+=`<path d="${pathOf(f.geometry,P)}" fill="${fill}" stroke="${sel?"#1f2328":"#ffffff"}" stroke-width="${sel?1.6:0.7}" stroke-linejoin="round"><title>${n}${opt.value?": "+v+" leads":""}</title></path>`;}
+ s+=`<path d="${pathOf(out.geometry,P)}" fill="none" stroke="#9aa1a9" stroke-width="0.9" stroke-linejoin="round"/>`;
+ if(opt.after)s+=opt.after(P);s+=`</svg>`;el.innerHTML=s;}
+drawMap(document.getElementById("tilemap"),460,500,{label:"Leads by state",value:n=>LEADS[n]||0,sel:"Karnataka",
+ after:P=>{const [x,y]=P(76.5,14.6);return `<line x1="${x}" y1="${y}" x2="${x+70}" y2="${y+40}" stroke="#1f2328" stroke-width="1"/>`+
+ `<g transform="translate(${x+70},${y+28})"><rect width="178" height="40" rx="8" fill="#fff" stroke="#d8dadd"/><text x="10" y="17" font-size="11.5" font-weight="600" fill="#1f2328">Karnataka · 164 leads</text><text x="10" y="32" font-size="11" fill="#2f5fd0">Press to open the 164 leads →</text></g>`;}});
+const CITIES=[["Mumbai",72.88,19.08,48],["Pune",73.86,18.42,62],["Hyderabad",78.49,17.39,24],["Bengaluru",77.59,12.97,55],["Chennai",80.27,13.08,31],
+ ["Kochi",76.27,9.93,6],["Delhi NCR",77.21,28.61,38],["Ahmedabad",72.57,23.02,9],["Kolkata",88.36,22.57,14]];
+drawMap(document.getElementById("citymap"),460,500,{label:"Won deals by city",pad:70,
+ after:P=>CITIES.map(([n,lon,lat,v])=>{const [x,y]=P(lon,lat);const r=3+Math.sqrt(v)*1.5;const left=["Mumbai","Ahmedabad","Kochi","Bengaluru"].includes(n);
+  return `<g><title>${n}: ₹${v} L won</title><circle cx="${x}" cy="${y}" r="${r}" fill="#1f7a4d" fill-opacity=".25" stroke="#1f7a4d" stroke-width="1.3"/>`+
+  `<text x="${left?x-r-4:x+r+4}" y="${y+4}" text-anchor="${left?"end":"start"}" font-size="10.5" fill="#1f2328"><tspan font-weight="600">₹${v} L</tspan> <tspan fill="#6a6f76">${n}</tspan></text></g>`;}).join("")});
+</script>
+</body>
+</html>
