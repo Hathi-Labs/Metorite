@@ -231,8 +231,8 @@ async def main() -> None:
             {"g": str(grp.id), "u": str(ravi_user.id)})
         await db.commit()
         # Another tenant's identically-shaped group must NOT reach the legend:
-        # org_group is EXEMPT from generated RLS, so the predicate is the
-        # endpoint's own — measured here, since the fake cannot see it.
+        # org_group has RLS since migration 734, and a role that bypasses RLS reads
+        # every company, so the predicate is the endpoint's own — measured here, since the fake cannot see it.
         other = (await db.execute(text(
             "INSERT INTO organization (slug, display_name) "
             "VALUES ('ws28ml-other', 'WS28ML Other') RETURNING id"))).fetchone()

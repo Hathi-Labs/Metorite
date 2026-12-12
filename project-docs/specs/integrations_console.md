@@ -2248,7 +2248,7 @@ UPDATE organization SET settings = jsonb_set(settings, '{integration_access}',
 
 The route checks that one row changed, and it reads the rule back. A removal deletes the key.
 
-**The read.** The read is a separate statement, and never a part of `_ACCESS_SQL`. A failure in `_ACCESS_SQL` removes all access, and it can mark the access tables as missing until a restart. The statement returns the raw JSON and the member's group slugs. It joins `org_group` with `g.organization_id = u.organization_id`, because `org_group` has no row security. `org_group_member` has the same row policy as `user_role`, so the group read agrees with the role read.
+**The read.** The read is a separate statement, and never a part of `_ACCESS_SQL`. A failure in `_ACCESS_SQL` removes all access, and it can mark the access tables as missing until a restart. The statement returns the raw JSON and the member's group slugs. It joins `org_group` with `g.organization_id = u.organization_id`, because `org_group` has row security since migration 734, and a role that bypasses RLS reads every company. `org_group_member` has the same row policy as `user_role`, so the group read agrees with the role read.
 
 - One pure function parses the rules and narrows the access. It never raises, because an exception in the run authorizer means "no filter".
 - A failed read refuses `integrations:use:*` to each member who holds no `integrations:manage`. It changes no other permission.

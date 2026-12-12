@@ -1323,6 +1323,8 @@ ALTER TABLE notes_glossary ADD CONSTRAINT notes_glossary_org_fk
     FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
 CREATE INDEX IF NOT EXISTS notes_glossary_org_idx ON notes_glossary (organization_id);
 
+-- org_group: none here, migration 138 holds NOT NULL, the FK and UNIQUE (organization_id, slug).
+
 -- org_group_member
 DO $$
 BEGIN

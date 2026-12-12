@@ -767,9 +767,8 @@ def _seed_shared_room(admin_engine, *, org_id: str, actor_email: str,
     ``group:<slug>`` subject — so ``resolve_session_access``'s expansion touches
     ``chat_session_participant`` (the participant read), ``org_group_member`` and
     ``app_user`` (the ``_GROUP_MEMBER_SQL`` group leg), ALL FORCE-RLS'd after
-    phases 3+4. ``org_group`` itself is RLS-EXEMPT (``gen_tenant_migration``:
-    "carries organization_id since 138"), so the group ROW is readable unbound —
-    the members are not. Every INSERT stamps ``organization_id`` explicitly: the
+    phases 3+4. ``org_group`` itself has had RLS since migration 734 (it was EXEMPT
+    before), so a bound read is needed for the group ROW too, and the members. Every INSERT stamps ``organization_id`` explicitly: the
     phase-1 DEFAULT reads the unset GUC (NULL) as the admin, and these tables are
     NOT NULL / FORCE-RLS'd after promotion."""
     _seed_active_member(admin_engine, org_id=org_id, email=actor_email,

@@ -820,6 +820,13 @@ CREATE POLICY notes_glossary_tenant_isolation ON notes_glossary
     USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
     WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
 
+ALTER TABLE org_group ENABLE ROW LEVEL SECURITY;
+ALTER TABLE org_group FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS org_group_tenant_isolation ON org_group;
+CREATE POLICY org_group_tenant_isolation ON org_group
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
 ALTER TABLE org_group_member ENABLE ROW LEVEL SECURITY;
 ALTER TABLE org_group_member FORCE  ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS org_group_member_tenant_isolation ON org_group_member;

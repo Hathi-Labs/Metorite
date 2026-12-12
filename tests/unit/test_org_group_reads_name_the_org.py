@@ -1,26 +1,36 @@
 """Each SQL statement on ``org_group`` names the organization (task 6042).
 
-``org_group`` holds no row level security: it is on the ``EXEMPT`` list of
-``scripts/gen_tenant_migration.py``. A slug is unique only inside one
-organization. So a statement that names no organization reads the groups of
-every company. Two did. The share picker (``GET /chat/directory``) showed each
-member the group names of every company, and the room page took the group name
-of another company for a participant ``group:<slug>``.
+A slug of ``org_group`` is unique only inside one organization. So a statement
+that names no organization reads the groups of every company. Two did. The
+share picker (``GET /chat/directory``) showed each member the group names of
+every company, and the room page took the group name of another company for a
+participant ``group:<slug>``.
+
+Since migration 734 (task 6061b) the table has the tenant policy and FORCE row
+level security. This fence still binds: a superuser or a role with BYPASSRLS
+(a dev stack, a migration, a maintenance script) sees every row, and then the
+statement is the only thing that holds one organization.
 
 The rule, for each string in ``apps/`` and ``packages/`` that names the table:
 
 * a read, an update or a delete compares ``organization_id`` of the GROUP. The
   ``organization_id`` of another table in the statement does not count;
-* no ``OR`` stands beside that test at the same bracket level, because ``org
-  AND a OR b`` reads every company through ``b``;
+* that test stands in a WHERE or an ON clause. A test in the select list, in
+  ORDER BY or in a CASE keeps no row out;
+* no ``OR`` stands beside that test at its bracket level, or at the level of
+  any bracket round it, up to its own query. ``org AND a OR b`` and
+  ``(org) OR b`` read every company through ``b``;
+* no ``NOT`` stands before that test or before a bracket round it;
+* the other side of the test is not the same column. ``g.organization_id =
+  g.organization_id`` is true for each row;
 * an insert writes ``organization_id``.
 
 A statement that is safe for another reason goes in :data:`ALLOWED`, with the
 reason. The key is the statement itself, so a change of the statement asks for
-the reason again.
+the reason again. Task 6061b closed the last three, so the map is empty.
 
-The fence reads the source and needs no database. Its R8 half is
-``test_rooms_group_names_r8.py``.
+The fence reads the source and needs no database. Its R8 halves are
+``test_rooms_group_names_r8.py`` and ``test_org_group_rls_r8.py``.
 """
 
 from __future__ import annotations
@@ -40,25 +50,9 @@ _PROJECTS_CORE = "apps/services/gateway/gateway/routes/projects/core.py"
 _ADMIN_GROUPS = "apps/services/gateway/gateway/routes/admin/groups.py"
 _ROOM_ROUTES = "apps/services/gateway/gateway/routes/rooms.py"
 
-#: (file, statement) to the reason it may name no organization.
-ALLOWED: dict[tuple[str, str], str] = {
-    (_PROJECTS_CORE,
-     "SELECT 'group:' || g.slug AS subject FROM org_group g "
-     "JOIN org_group_member m ON m.group_id = g.id "
-     "JOIN app_user au ON au.id = m.user_id "
-     "WHERE lower(au.email) = :email AND au.status = 'active'"):
-        "The groups of ONE member. It reaches a group only through a row of "
-        "org_group_member, which has FORCE row level security, as app_user has.",
-    (_ADMIN_GROUPS,
-     "UPDATE org_group SET display_name = COALESCE(:name, display_name), "
-     "description = COALESCE(:desc, description), updated_at = now() "
-     "WHERE id = CAST(:gid AS uuid)"):
-        "update_group takes the id from _get_group(db, org_id, slug) in the same "
-        "transaction, and that read names the organization.",
-    (_ADMIN_GROUPS, "DELETE FROM org_group WHERE id = CAST(:gid AS uuid)"):
-        "delete_group takes the id from _get_group(db, org_id, slug) in the same "
-        "transaction, and that read names the organization.",
-}
+#: (file, statement) to the reason it may name no organization. Empty since
+#: task 6061b: each statement names the organization of the group.
+ALLOWED: dict[tuple[str, str], str] = {}
 
 #: The table, and the alias after it. ``\b`` keeps ``org_group_member`` out.
 _TABLE = re.compile(
@@ -70,6 +64,17 @@ _TABLE = re.compile(
 )
 _INSERT = re.compile(r"\bINSERT\s+INTO\s+$", re.I)
 _OR = re.compile(r"\bOR\b", re.I)
+_NOT_BEFORE = re.compile(r"\bNOT\s*$", re.I)
+#: The clause words. The last one before a test says where the test stands.
+_CLAUSE = re.compile(
+    r"\b(SELECT|FROM|WHERE|ON|JOIN|USING|GROUP\s+BY|ORDER\s+BY|HAVING|LIMIT|OFFSET|"
+    r"RETURNING|SET|VALUES|CASE|WHEN|THEN|ELSE|END|UNION|EXCEPT|INTERSECT|WINDOW)\b",
+    re.I,
+)
+#: The two clauses where a test of the organization keeps rows out.
+_FILTERS = {"WHERE", "ON"}
+#: The left operand of ``x = column``, at the end of the text before ``=``.
+_LEFT_OPERAND = re.compile(r"(?:[\w.:']+\s*(?:\(\))?|\(\))\s*$")
 
 
 @dataclass(frozen=True)
@@ -87,38 +92,94 @@ def _flat(sql: str) -> str:
     return " ".join(re.sub(r"--[^\n]*", " ", sql).split())
 
 
-def _level(sql: str, at: int) -> str:
-    """The text at the bracket level of *at*, with each deeper bracket left out."""
-    def walk(text: str, opens: str, closes: str) -> str:
-        depth, kept = 0, []
-        for ch in text:
-            if ch == opens:
-                depth += 1
-            elif ch == closes:
-                if depth == 0:
-                    break
-                depth -= 1
-            elif depth == 0:
+def _depth0(text: str) -> str:
+    """*text* with the inside of each bracket left out. The brackets stay."""
+    depth, kept = 0, []
+    for ch in text:
+        if ch == "(":
+            if depth == 0:
                 kept.append(ch)
-        return "".join(kept)
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                kept.append(ch)
+        elif depth == 0:
+            kept.append(ch)
+    return "".join(kept)
 
-    before = walk(sql[:at][::-1], ")", "(")[::-1]
-    return before + walk(sql[at:], "(", ")")
+
+def _enclosing(sql: str, at: int) -> tuple[int, int]:
+    """``(lo, hi)``: the inside of the nearest bracket round *at*, or the
+    whole statement."""
+    depth, lo = 0, 0
+    for i in range(at - 1, -1, -1):
+        if sql[i] == ")":
+            depth += 1
+        elif sql[i] == "(":
+            if depth == 0:
+                lo = i + 1
+                break
+            depth -= 1
+    else:
+        return 0, len(sql)
+    depth = 0
+    for i in range(at, len(sql)):
+        if sql[i] == "(":
+            depth += 1
+        elif sql[i] == ")":
+            if depth == 0:
+                return lo, i
+            depth -= 1
+    return lo, len(sql)
+
+
+def _filters(sql: str, start: int, *, reversed_form: bool) -> bool:
+    """True when the test that starts at *start* keeps the rows of other
+    organizations out of its query.
+
+    The walk goes out one bracket at a time, up to the query of the test. At
+    each level it refuses an ``OR``, and a ``NOT`` just before the test or
+    its bracket. The last clause word before the test must be WHERE or ON.
+    """
+    at = start
+    lo, hi = _enclosing(sql, at)
+    while True:
+        level = _depth0(sql[lo:hi])
+        if _OR.search(level):
+            return False
+        before = _depth0(sql[lo:at])
+        if reversed_form and at == start:
+            before = _LEFT_OPERAND.sub("", before)
+        if _NOT_BEFORE.search(before):
+            return False
+        clauses = _CLAUSE.findall(before)
+        if clauses:
+            return " ".join(clauses[-1].upper().split()) in _FILTERS
+        if (lo, hi) == (0, len(sql)) or re.match(r"\s*(?:SELECT|WITH)\b", sql[lo:hi], re.I):
+            return False  # a query with no clause word before the test
+        at = lo - 1  # the bracket round this level
+        lo, hi = _enclosing(sql, at)
 
 
 def _tests_of_the_org(sql: str, alias: str) -> int:
-    """How many tests of ``organization_id`` of the group *alias* stand in *sql*."""
+    """How many tests of ``organization_id`` of the group *alias* in *sql*
+    keep the rows of other organizations out."""
     # `SET organization_id = ...` writes the column and bounds no row.
     sql = re.sub(r"\bSET\b.*?(?=\bWHERE\b|\bFROM\b|$)", " ", sql, flags=re.I)
     if alias:
         column = rf"\b{alias}\.organization_id\b"
-        test = rf"{column}\s*=|(?<![<>!])=\s*{column}"
     else:
-        test = (r"(?<![\w.])(?:org_group\.)?organization_id\s*="
-                r"|(?<![<>!])=\s*org_group\.organization_id\b")
-    return sum(
-        1 for m in re.finditer(test, sql, re.I) if not _OR.search(_level(sql, m.start()))
-    )
+        column = r"(?<![\w.])(?:org_group\.)?organization_id\b"
+    forward = re.compile(rf"{column}\s*=(?!\s*{column})", re.I)
+    backward = re.compile(rf"(?<![<>!])=\s*{column}", re.I)
+    same_before = re.compile(rf"{column}\s*$", re.I)
+    found = [m.start() for m in forward.finditer(sql)
+             if _filters(sql, m.start(), reversed_form=False)]
+    found += [m.start() for m in backward.finditer(sql)
+              if not same_before.search(sql[:m.start()])
+              and _filters(sql, m.start(), reversed_form=True)]
+    return len(found)
 
 
 def names_the_org(sql: str) -> bool:
@@ -195,8 +256,9 @@ def test_each_statement_on_org_group_names_the_organization() -> None:
         if not names_the_org(s.sql) and (s.path, _flat(s.sql)) not in ALLOWED
     ]
     assert not open_ones, (
-        "org_group has no row level security, so a statement on it must test "
-        "organization_id of the group, with no OR beside the test. These do not:\n"
+        "A statement on org_group must test organization_id of the group in a "
+        "WHERE or an ON, with no OR beside it and no NOT before it. A role that "
+        "bypasses row level security sees every company. These do not:\n"
         + "\n".join(f"  {s.path}:{s.line}  {_flat(s.sql)}" for s in open_ones)
     )
 
@@ -232,6 +294,18 @@ def test_the_scan_finds_the_statements() -> None:
     "WHERE p.id = :id",
     "INSERT INTO org_group (organization_id, slug) VALUES (:org, :slug)",
     "SELECT 1 FROM org_group_member WHERE group_id = :gid",
+    # Task 6061b: a bracket with no OR, a subquery beside an OR of its outer
+    # query, a call round the value, and the two writes of the admin route.
+    "SELECT g.slug FROM org_group g WHERE (g.organization_id = :org AND g.slug = :s)",
+    "SELECT 1 FROM t WHERE t.x IN (SELECT g.id FROM org_group g "
+    "WHERE g.organization_id = CAST(:org AS uuid)) OR t.y",
+    "SELECT g.slug FROM org_group g WHERE CAST(:org AS uuid) = g.organization_id",
+    "UPDATE org_group SET display_name = :n "
+    "WHERE id = CAST(:gid AS uuid) AND organization_id = CAST(:org AS uuid)",
+    "DELETE FROM org_group WHERE id = CAST(:gid AS uuid) AND organization_id = CAST(:org AS uuid)",
+    "SELECT 'group:' || g.slug FROM org_group g JOIN org_group_member m ON m.group_id = g.id "
+    "JOIN app_user au ON au.id = m.user_id WHERE lower(au.email) = :email "
+    "AND au.status = 'active' AND g.organization_id = au.organization_id",
 ])
 def test_a_statement_that_names_the_organization_passes(sql: str) -> None:
     assert names_the_org(sql)
@@ -262,6 +336,26 @@ def test_a_statement_that_names_the_organization_passes(sql: str) -> None:
     "INSERT INTO org_group (slug) VALUES (:slug)",
     # A table name that a caller puts into a statement.
     "org_group",
+    # Task 6061b, shape 1: an OR outside the bracket round the test.
+    "SELECT g.slug FROM org_group g WHERE (g.organization_id = :org) OR true",
+    "SELECT g.slug FROM org_group g WHERE (g.organization_id = :org AND g.slug = :s) "
+    "OR g.slug = :t",
+    "SELECT g.slug FROM org_group g WHERE ((g.organization_id = :org)) OR g.slug = :t",
+    # Shape 2: a NOT before the test, or before a bracket round it.
+    "SELECT g.slug FROM org_group g WHERE NOT g.organization_id = :org",
+    "SELECT g.slug FROM org_group g WHERE NOT (g.organization_id = :org)",
+    "SELECT g.slug FROM org_group g WHERE NOT (g.slug = :s AND g.organization_id = :org)",
+    "SELECT g.slug FROM org_group g WHERE NOT :org = g.organization_id",
+    # Shape 3: a test that is not in a WHERE or an ON keeps no row out.
+    "SELECT g.organization_id = :org AS mine, g.slug FROM org_group g",
+    "SELECT g.slug FROM org_group g ORDER BY g.organization_id = :org DESC",
+    "SELECT CASE WHEN g.organization_id = :org THEN g.slug END FROM org_group g",
+    "SELECT g.slug FROM org_group g WHERE CASE WHEN g.organization_id = :org "
+    "THEN true ELSE true END",
+    # Shape 4: the column against itself is true for each row.
+    "SELECT g.slug FROM org_group g WHERE g.organization_id = g.organization_id",
+    "SELECT slug FROM org_group WHERE organization_id = organization_id",
+    "SELECT slug FROM org_group WHERE org_group.organization_id = organization_id",
 ])
 def test_a_statement_that_names_no_organization_fails(sql: str) -> None:
     assert not names_the_org(sql)

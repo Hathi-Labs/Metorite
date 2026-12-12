@@ -78,8 +78,8 @@ async def get_chart(
             "  FROM people "
             " WHERE status IS NULL OR status <> 'alumni' "
             " ORDER BY lower(name)"))).fetchall()
-        # ⚠️ `org_group` is in the tenancy ratchet's EXEMPT list (it carries
-        # organization_id since 138) so NO RLS policy covers it — the tenant
+        # ⚠️ `org_group` has row level security since migration 734. A role that
+        # bypasses RLS reads every company, so the tenant
         # predicate must be explicit here, exactly as `routes/admin/groups.py`
         # and `rooms.py` do, or this legend lists every customer's groups.
         # `NULLIF(current_setting(…), '')` fails CLOSED when the GUC is

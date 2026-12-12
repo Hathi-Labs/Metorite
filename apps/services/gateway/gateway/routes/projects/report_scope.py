@@ -27,8 +27,8 @@ Analytics panels would then disagree about one reader.
 
 ⚠️ **A team is an `org_group`, expanded by the one helper in
 ``routes/admin/groups.py``** (:func:`~gateway.routes.admin.groups.active_memberships`).
-`org_group` has no row security, so that helper states the organization in
-its SQL. The Center groups (``sales``, ``company`` and the others) are
+`org_group` has row security since migration 734. A role that bypasses RLS
+reads every company, so that helper states the organization in its SQL. The Center groups (``sales``, ``company`` and the others) are
 `org_group` rows too, so a lead of a company-wide group may report on
 everybody in it.
 """
@@ -184,8 +184,9 @@ async def check_in_directory(db: Any, vis: Any, subject: dict[str, str]) -> None
 
     A person must be an active `app_user` of that organization, and a team an
     `org_group` slug of it. ⚠️ Both statements name the organization, because
-    `org_group` has no row security and `app_user.email` is unique across
-    every organization. A NULL organization matches nothing.
+    `org_group` has row security since migration 734 (a role that bypasses RLS
+    reads every company) and `app_user.email` is unique across every
+    organization. A NULL organization matches nothing.
     """
     org = getattr(vis, "organization_id", None)
     if subject["kind"] == "person":

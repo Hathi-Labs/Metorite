@@ -41,8 +41,8 @@ The column "Run" says if the build ran the mutation on 2026-12-07.
 | M10 | ``_READ_SQL`` drops ``organization_id = <bound org>`` (RLS still hides it, so the org predicate is defence in depth) | none: RLS alone keeps it out. Recorded here so no one reads the gap as a test | no |
 | M11 | ``crm_core_fields`` keeps the fields of ``MirrorFields`` | ``test_dw17_a_custom_field_is_refused``, ``test_dw17_a_save_with_a_custom_field_is_refused`` | yes |
 | M12 | ``ACTIONS`` gains a second name, or ``check_actions`` drops the app check of ``ACTION_APPS`` (FO-43c-2a: ``create_task`` is the one name, and it needs ``projects``) | ``test_dw5_any_action_is_refused``, ``test_dw5_a_save_with_an_action_is_refused`` | yes, 2026-12-11 |
-| V3 | ``_GROUP_ORG_SQL`` drops ``organization_id = <bound org>`` (``org_group`` has no RLS) | ``test_v3_the_group_read_names_the_bound_org_and_not_a_twin_of_org_b`` | yes |
-| V4 | ``_GROUP_LOCK_SQL`` drops ``organization_id = <bound org>`` (``org_group`` has no RLS) | ``test_v4_the_group_lock_takes_the_row_of_the_bound_org_only`` | yes |
+| V3 | ``_GROUP_ORG_SQL`` drops ``organization_id = <bound org>`` (a role that bypasses RLS reads every company) | ``test_v3_the_group_read_names_the_bound_org_and_not_a_twin_of_org_b`` | yes |
+| V4 | ``_GROUP_LOCK_SQL`` drops ``organization_id = <bound org>`` (a role that bypasses RLS reads every company) | ``test_v4_the_group_lock_takes_the_row_of_the_bound_org_only`` | yes |
 
 Run (real Postgres)::
 
@@ -679,7 +679,8 @@ async def test_dw3_a_group_that_is_not_in_the_org_is_refused(ns) -> None:
 
 # ── R8: the org predicate of the two group reads (V3, V4) ─────────────────
 #
-# ``org_group`` has no row security. So in ``_GROUP_ORG_SQL`` and in
+# ``org_group`` has row security since migration 734, and a bypass role reads
+# every company. So in ``_GROUP_ORG_SQL`` and in
 # ``_GROUP_LOCK_SQL`` the predicate ``organization_id = <bound org>`` is the
 # only tenant guard. Org B inserts its twin row FIRST, so a ``.first()``
 # without the predicate reads B. A slug that only org B holds makes each

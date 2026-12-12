@@ -1,7 +1,8 @@
 """R8: the rooms routes show the groups of the caller's own company (task 6042).
 
-Module: ``gateway/routes/rooms.py``. ``org_group`` holds no row level
-security, so each statement on it must name the organization. Two did not:
+Module: ``gateway/routes/rooms.py``. ``org_group`` has row level
+security since migration 734, and a role that bypasses RLS reads every
+company, so each statement on it must name the organization. Two did not:
 
 * ``GET /chat/directory``, the share picker, listed the groups of every
   company;
