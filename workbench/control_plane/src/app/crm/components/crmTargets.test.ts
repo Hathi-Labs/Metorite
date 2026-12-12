@@ -16,7 +16,7 @@ import { visibleSections } from "../lib/settingsSections";
 import {
   NO_TARGET,
   apartText,
-  homeTargetTiles,
+  homeTargetWords,
   ownerTargetCell,
   parseAmount,
   periodLabel,
@@ -150,22 +150,21 @@ describe("the CRM Home", () => {
     month_start: "2026-12-01", quarter_start: "2026-10-01", month, quarter,
   });
 
-  it("draws no tile without the key, as before the flag", () => {
-    expect(homeTargetTiles(undefined, money)).toEqual([]);
+  it("says nothing without the key, as before the flag", () => {
+    expect(homeTargetWords(undefined, money)).toBeNull();
   });
 
-  it("shows the company target of this month, and mine when I have one", () => {
-    const tiles = homeTargetTiles(home([company, asha]), money);
-    expect(tiles).toEqual([
-      { key: "target", label: "Company target", value: "62%", unit: "₹310000 of ₹500000, this month", icon: "Target" },
-      { key: "my-target", label: "My target", value: "0%", unit: "₹0 of ₹100000, this month", icon: "Target" },
-    ]);
+  it("says the company target of this month, and mine when I have one", () => {
+    expect(homeTargetWords(home([company, asha]), money)).toBe(
+      "62% of target, ₹310000 of ₹500000, this month. Yours: 0% of ₹100000, this month.",
+    );
   });
 
   it("takes the quarter when the month has no target, and says No target, never 0%", () => {
-    expect(homeTargetTiles(home([], [company]), money)[0].unit).toBe("₹310000 of ₹500000, this quarter");
-    const empty = homeTargetTiles(home([]), money);
-    expect(empty).toEqual([{ key: "target", label: "Company target", value: NO_TARGET, unit: "this month", icon: "Target" }]);
+    expect(homeTargetWords(home([], [company]), money)).toBe("62% of target, ₹310000 of ₹500000, this quarter.");
+    const empty = homeTargetWords(home([]), money);
+    expect(empty).toBe(`${NO_TARGET} this month.`);
+    expect(empty).not.toContain("%");
   });
 });
 

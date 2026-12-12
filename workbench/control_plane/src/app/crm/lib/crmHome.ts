@@ -25,8 +25,8 @@
  *   every pipeline (`listOnly`), as the tile does.
  * - **The names are the CRM's names** (`crm_settings.labels`, D238.6). A CRM
  *   that calls its contacts "Patients" reads "Patients" here too.
- * - **A target is the server's line** (CRX 9c, `lib/targets.ts`). "Company
- *   target" reads "No target" when no line is set, never 0%.
+ * - **A target is the server's line** (CRX 9c, `lib/targets.ts`). The sentence
+ *   says it, so the number tiles stay four. No line reads "No target", never 0%.
  *
  * Fence: `crmHome.test.ts`.
  */
@@ -34,7 +34,7 @@ import { HOME_LIMITS, type HomeNumber, type HomeRow } from "@/components/appHome
 import { relativeTime } from "@/lib/taskCard";
 
 import { CrmError, call } from "./api";
-import { homeTargetTiles, type HomeTargets } from "./targets";
+import { homeTargetWords, type HomeTargets } from "./targets";
 import type { EntitySlug } from "./types";
 import {
   DEFAULT_VIEW,
@@ -366,10 +366,14 @@ export function homeSentence(body: CrmHomeBody, words: HomeWords): string {
   if (closing && !isHidden(body, "numbers.closing_this_month")) {
     parts.push(closing.count === 0 ? "None close this month." : `${closing.count} ${closing.count === 1 ? "closes" : "close"} this month.`);
   }
+  // CRX 9c: the targets, as one more sentence. None without the key.
+  const target = homeTargetWords(body.targets, words.money);
   if (parts.length === 0) {
     const due = body.numbers.my_overdue_followups;
-    return due > 0 ? `${due} of your follow-ups ${due === 1 ? "is" : "are"} overdue.` : "Your CRM, at a glance.";
+    const base = due > 0 ? `${due} of your follow-ups ${due === 1 ? "is" : "are"} overdue.` : "Your CRM, at a glance.";
+    return target ? `${base} ${target}` : base;
   }
+  if (target) parts.push(target);
   return parts.join(" ");
 }
 
@@ -423,8 +427,6 @@ export function homeNumbers(body: CrmHomeBody, words: HomeWords): HomeNumber[] {
       href: wonHref(body) ?? undefined,
     });
   }
-  // CRX 9c: the target tiles, after "Won this month". None without the key.
-  out.push(...homeTargetTiles(body.targets, words.money));
   out.push({
     key: "followups",
     label: NUMBER_LABELS.followups,

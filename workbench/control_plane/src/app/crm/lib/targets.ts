@@ -13,7 +13,6 @@
 //
 // Fence: `components/crmTargets.test.ts`.
 
-import type { HomeNumber } from "@/components/appHome/model";
 import { invalidate } from "@/lib/dataCache";
 import type { ActionSpec } from "@/lib/useAction";
 
@@ -176,16 +175,18 @@ export function wonDealsText(count: number): string {
 // ── The CRM Home ───────────────────────────────────────────────────────────
 
 /**
- * The target tiles of the CRM Home, after "Won this month". The server sends
- * the company line and the member's own line only, for each pipeline.
+ * The words of the targets in the sentence of the CRM Home, or null with no
+ * `targets` key (the flag is off), so the Home is the one of before. The
+ * server sends the company line and the member's own line only, for each
+ * pipeline. The number tiles stay four (`HOME_LIMITS.numbers`).
  *
- * "Company target" always shows while the flag is on: the line of this month,
- * else the line of this quarter, else "No target", never 0%. "My target" shows
- * only when the member has one. With no `targets` key (the flag is off) there
- * is no tile, so the Home is the one of before.
+ * The company line of this month, else of this quarter: "62% of target, ₹3.1 L
+ * of ₹5 L, this month." With no company line: "No target this month.", never
+ * 0%. Then the member's own line, when there is one: "Yours: 0% of ₹2 L, this
+ * month."
  */
-export function homeTargetTiles(targets: HomeTargets | undefined, money: Money): HomeNumber[] {
-  if (!targets) return [];
+export function homeTargetWords(targets: HomeTargets | undefined, money: Money): string | null {
+  if (!targets) return null;
   const pick = (mine: boolean): { line: TargetLine; period: TargetPeriod } | null => {
     const of = (lines: TargetLine[]) => lines.find((l) => Boolean(l.owner_email) === mine) ?? null;
     const month = of(targets.month);
@@ -193,22 +194,17 @@ export function homeTargetTiles(targets: HomeTargets | undefined, money: Money):
     const quarter = of(targets.quarter);
     return quarter ? { line: quarter, period: "quarter" } : null;
   };
-  const tile = (key: string, label: string, found: { line: TargetLine; period: TargetPeriod }): HomeNumber => ({
-    key,
-    label,
-    value: `${found.line.percent}%`,
-    unit: `${money(found.line.won_amount, found.line.currency)} of ${money(found.line.amount, found.line.currency)}, ${periodWords(found.period)}`,
-    icon: "Target",
-  });
   const company = pick(false);
-  const out: HomeNumber[] = [
+  const words = [
     company
-      ? tile("target", "Company target", company)
-      : { key: "target", label: "Company target", value: NO_TARGET, unit: periodWords("month"), icon: "Target" },
+      ? `${targetSentence(company.line, money)}, ${periodWords(company.period)}.`
+      : `${NO_TARGET} ${periodWords("month")}.`,
   ];
   const mine = pick(true);
-  if (mine) out.push(tile("my-target", "My target", mine));
-  return out;
+  if (mine) {
+    words.push(`Yours: ${mine.line.percent}% of ${money(mine.line.amount, mine.line.currency)}, ${periodWords(mine.period)}.`);
+  }
+  return words.join(" ");
 }
 
 // ── The Owners report ──────────────────────────────────────────────────────
