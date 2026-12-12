@@ -17,6 +17,9 @@ import {
   CLUSTER_STEPS,
   clusterCountLayer,
   LABEL_FONT,
+  LABEL_OFFSET_EM,
+  POINT_BOX_SIZE,
+  pointBoxLayer,
   pointLabelLayer,
   clusterLayer,
   composeStyle,
@@ -158,6 +161,22 @@ describe("the name of a point", () => {
     expect((layer.layout?.["text-offset"] as number[])[1] * 11).toBeGreaterThan(11 + 2.2 / 2);
   });
 
+  it("a hidden box at each point, above the names, so no name covers another point", () => {
+    const box = pointBoxLayer();
+    expect(box.type).toBe("symbol");
+    expect(box.filter).toEqual(["!", ["has", "point_count"]]);
+    expect(box.paint?.["text-opacity"]).toBe(0);
+    // The box always holds its place, and it blocks each name that MapLibre places after it.
+    expect(box.layout?.["text-allow-overlap"]).toBe(true);
+    expect(box.layout?.["text-ignore-placement"]).toBe(false);
+    expect(FONT_STACKS).toContain((box.layout?.["text-font"] as string[])[0]);
+    // MapLibre places the higher layer first, so the box goes above the names.
+    const ids = composeStyle(mapStyle("dark"), { palette: palette("dark"), markers: MARKERS, cluster: false, ring: null, routes: [], regionMax: null }).layers.map((l) => l.id);
+    expect(ids.indexOf(LAYERS.pointBoxes)).toBeGreaterThan(ids.indexOf(LAYERS.pointLabels));
+    // The box of a point clears its own name: half a line of the glyph, and the padding.
+    expect((POINT_BOX_SIZE * 1.2) / 2 + 1).toBeLessThan(LABEL_OFFSET_EM * 11);
+  });
+
   it("a marker with no label carries no label, so it draws no empty name", () => {
     const data = markerData([{ id: "a", lat: 1, lng: 2, label: "Kite Labs" }, { id: "b", lat: 1, lng: 2 }], undefined, palette());
     expect(data.features[0].properties.label).toBe("Kite Labs");
@@ -252,7 +271,7 @@ describe("one style", () => {
     expect(ids.indexOf(LAYERS.outline)).toBeLessThan(firstLabel);
     expect(ids.indexOf(LAYERS.statesFill)).toBeLessThan(ids.indexOf(LAYERS.outline));
     expect(ids.indexOf(LAYERS.clusters)).toBeGreaterThan(firstLabel);
-    expect(ids.slice(-6)).toEqual([LAYERS.route, LAYERS.points, LAYERS.pointLabels, LAYERS.clusters, LAYERS.clusterCount, LAYERS.ring]);
+    expect(ids.slice(-7)).toEqual([LAYERS.route, LAYERS.points, LAYERS.pointLabels, LAYERS.pointBoxes, LAYERS.clusters, LAYERS.clusterCount, LAYERS.ring]);
     expect(style.sources[SOURCES.outline]).toMatchObject({ data: "cc-map://boundary/india-outline" });
   });
 

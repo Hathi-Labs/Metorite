@@ -126,7 +126,7 @@ export interface ServeOptions {
   failOnce?: boolean;
   /** Answer the countries file with 500 the first time (a failure after the map is ready). */
   failCountriesOnce?: boolean;
-  /** Answer every tile with this status (503: the street map file is missing, 404: no map flag). */
+  /** Answer every tile with this status (503: the street map file is missing, 404: no map flag, 204: no tile). */
   tileStatus?: number;
   /** Hold each tile answer this long, in ms: a slow street map. */
   tileDelayMs?: number;
@@ -159,6 +159,7 @@ export async function serveHarness(p: Page, harness: Harness, opts: ServeOptions
       if (opts.tileDelayMs) await new Promise((r) => setTimeout(r, opts.tileDelayMs));
       // The page may have aborted the request while it waited: then the answer goes nowhere.
       const answer = (o: Parameters<Route["fulfill"]>[0]) => route.fulfill(o).catch(() => undefined);
+      if (opts.tileStatus === 204) return answer({ status: 204 });
       if (opts.tileStatus) return answer({ status: opts.tileStatus, contentType: "application/json", body: '{"error":"street_map_missing"}' });
       const got = await tiles.getZxy(Number(tile[1]), Number(tile[2]), Number(tile[3]));
       if (!got) return answer({ status: 204 });

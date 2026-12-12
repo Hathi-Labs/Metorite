@@ -446,6 +446,28 @@ test("when the tiles fail after the first draw, the map says so and does not sho
   onlyOurHost(served);
 });
 
+test("Try again forgets the missing tiles, so a tile that is back draws", async ({ page }) => {
+  // Every tile is missing (204), and the loader keeps each miss, the Dubai tile of zoom 6 included.
+  const opts: ServeOptions = { tileStatus: 204 };
+  const served = await open(page, "case=dubai", opts);
+  await ready(page);
+  const land = `(map) => map.queryRenderedFeatures({ layers: ["earth"] }).length`;
+  expect(await withMap<number>(page, land)).toBe(0);
+  // An outage at another place, then Try again with the street map back.
+  opts.tileStatus = 503;
+  await page.evaluate(() => window.__setView({ lat: 12.97, lng: 77.59, zoom: 9 }));
+  const alert = page.getByRole("alert");
+  await expect(alert).toContainText("The street map did not load", { timeout: 30_000 });
+  opts.tileStatus = undefined;
+  await alert.getByRole("button", { name: "Try again" }).click();
+  await ready(page);
+  // Back at Dubai, the tile of zoom 6 comes from the server again, not from a kept miss.
+  await page.evaluate(() => window.__setView({ lat: 25.2, lng: 55.27, zoom: 11 }));
+  await ready(page);
+  expect(await withMap<number>(page, land), "a kept miss hid a tile that is back").toBeGreaterThan(0);
+  onlyOurHost(served);
+});
+
 test("on a small map that asks for few tiles, every tile at 503 still shows the failed state", async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 700 });
   const served = await open(page, "case=single&height=160", { tileStatus: 503 });

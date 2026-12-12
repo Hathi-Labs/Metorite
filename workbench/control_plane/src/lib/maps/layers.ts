@@ -41,6 +41,7 @@ export const LAYERS = {
   clusters: "cc-clusters",
   clusterCount: "cc-cluster-count",
   pointLabels: "cc-point-labels",
+  pointBoxes: "cc-point-boxes",
   points: "cc-points",
   ring: "cc-ring",
 } as const;
@@ -58,6 +59,8 @@ export const LABEL_FONT = ["Noto Sans Regular"];
 export const COUNT_PADDING = 8;
 /** The gap from a point to the top of its name, in em. The name then clears the ring of its point. */
 export const LABEL_OFFSET_EM = 1.2;
+/** The size of the hidden glyph that keeps a box at each point, in px: about the circle of a point. */
+export const POINT_BOX_SIZE = 14;
 /** At this zoom and past it, the states of India show in place of India the country. */
 export const STATES_MIN_ZOOM = 3.5;
 /**
@@ -179,6 +182,30 @@ export function pointLabelLayer(p: MapPalette): LayerSpec {
       "text-halo-color": p.halo,
       "text-halo-width": 1.5,
     },
+  };
+}
+
+/**
+ * A box at each point that no name may cover. It draws nothing (`text-opacity` 0). MapLibre places
+ * the higher layer first, and this layer is above the names. So a name of a point, or a name of the
+ * street map, that would cover another point does not draw. The box of a point clears its own name
+ * (`LABEL_OFFSET_EM`).
+ */
+export function pointBoxLayer(): LayerSpec {
+  return {
+    id: LAYERS.pointBoxes,
+    type: "symbol",
+    source: SOURCES.markers,
+    filter: ["!", ["has", "point_count"]],
+    layout: {
+      "text-field": "\u25CF",
+      "text-font": LABEL_FONT,
+      "text-size": POINT_BOX_SIZE,
+      "text-allow-overlap": true,
+      "text-ignore-placement": false,
+      "text-padding": 1,
+    },
+    paint: { "text-opacity": 0 },
   };
 }
 
@@ -324,8 +351,9 @@ export interface OverlayInput {
 /**
  * The base style with the layers of the part. The fills and the lines of the part go below the
  * first label of the base map, so a place name stays readable. The layers of the points go on top
- * of everything, in this order from the bottom: the points, their names, the clusters with their
- * counts, and the ring. So no circle of a point covers a name, and the ring shows on a cluster.
+ * of everything, in this order from the bottom: the points, their names, the hidden boxes of the
+ * points, the clusters with their counts, and the ring. So no circle of a point covers a name, no
+ * name covers another point, and the ring shows on a cluster.
  */
 export function composeStyle(base: StyleSpec, input: OverlayInput): StyleSpec {
   const p = input.palette;
@@ -345,7 +373,7 @@ export function composeStyle(base: StyleSpec, input: OverlayInput): StyleSpec {
     below.push(...regionLayers(p, input.regionMax));
   }
   below.push(statesLineLayer(p), outlineLayer(p));
-  const top: LayerSpec[] = [...routeLayers(p), pointLayer(p), pointLabelLayer(p)];
+  const top: LayerSpec[] = [...routeLayers(p), pointLayer(p), pointLabelLayer(p), pointBoxLayer()];
   if (input.cluster) top.push(clusterLayer(p), clusterCountLayer(p));
   top.push(ringLayer(p));
   return {
