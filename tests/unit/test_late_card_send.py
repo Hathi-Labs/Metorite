@@ -635,8 +635,9 @@ async def test_a_stale_card_never_resends_a_mail_that_a_newer_card_sent(world) -
     assert detail["outcome"] == late_card.NEWER_SENT
     y_at = world["rows"].rows["b" * 32]["answered_at"]
     assert detail["at"] == y_at
-    assert detail["message"] == (f"A newer card already sent this mail at "
-                                 f"{card_sent.clock_utc(y_at)}. It was not sent again.")
+    # Task 6226: the words claim an attempt or a schedule, never a delivery.
+    assert detail["message"] == late_card.WORDS[late_card.NEWER_SENT]
+    assert "already sent or scheduled" in detail["message"]
     assert world["sends"].mails == [], "the provider was called"
     # Review of 5b2c1cff19: a definitive refusal closes the row, so My Day
     # drops the card and a reload draws no Send.
