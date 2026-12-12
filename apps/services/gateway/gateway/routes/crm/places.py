@@ -29,8 +29,10 @@ gateway, holds no tenant row, and makes no outside call (§18.1 rule 6).
    file (precision ``city``). A city that the file does not know keeps no
    point.
 5. A GSTIN in a field of the record fills the state when the state is empty
-   (source ``gstin``). The field is the certified tax id of the companies
-   (SEM-22), or a custom field whose key names a tax id. The parse is
+   (source ``gstin``), and a state that a GSTIN filled follows a corrected
+   GSTIN. The order is typed, then a PIN of the same body, then a GSTIN.
+   The field is the certified tax id of the companies (SEM-22), or a custom
+   field whose key names a tax id. The parse is
    ``kb_entities.graph.tax_id_keys``, the one GSTIN rule of the product.
 6. A state of India is stored by its DataMeet name, so the filter by state and
    the regions of the map read the same text.
@@ -259,8 +261,11 @@ def plan_place(
             place["place_source"] = stored.get("place_source") or "typed"
         else:
             place["place_source"] = None
+    # The order: a typed state, then the state of a PIN of this body, then a
+    # GSTIN. So a PIN in the body sets the state, and no GSTIN moves it.
+    pin_now = india_pin and "pin" in typed
     follows = stored.get("place_source") == "gstin" and place["state_code"] != gstin_state
-    if (gstin_state and place["country_code"] in (None, pd.INDIA)
+    if (gstin_state and not pin_now and place["country_code"] in (None, pd.INDIA)
             and typed.get("state_name") is None
             and (not place["state_name"] or follows)):
         # Rule 5: the GSTIN fills an empty state, and a state that an older
@@ -567,6 +572,19 @@ _VIEW_PARTS = {"country", "state", "city", "none"}
 def on_for_view() -> bool:
     """True when a saved view of this org may keep a place filter."""
     return _on()
+
+
+async def view_place_on(db: Any) -> bool:
+    """True when a saved view of this org may keep and apply a place filter: on
+    the flag, and not for a Mirror CRM, as the list answers it."""
+    return _on() and not await is_mirror_mode(db, current_tenant())
+
+
+async def refuse_view_place(db: Any, filters: Mapping[str, Any]) -> None:
+    """The 422 of an unknown filter for a place of a view of a Mirror CRM. The
+    flag check is ``views._check_filters``; this one needs the session."""
+    if VIEW_KEY in filters and not await view_place_on(db):
+        raise HTTPException(status_code=422, detail=f"Unknown filter ['{VIEW_KEY}'].")
 
 
 def check_view_place(value: Any) -> None:

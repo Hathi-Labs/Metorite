@@ -706,11 +706,20 @@ async def _values_back(db: Any, entity: Entity, record: Any, before: dict[str, A
     """Give the kept record its old values. It returns the label of each one that a
     person changed since, or that a merge after this one set (*later*), so it stayed."""
     mine = [k for k in after if k not in later and _value(record, k) == after[k]]
+    # CRX 11a: the ten place columns are one value. All go back, or none when
+    # the record changed its place since the merge.
+    from gateway.routes.crm.places import PLACE_COLUMNS
+
+    placed = [k for k in after if k in PLACE_COLUMNS]
+    place_kept = bool(placed) and not all(k in mine for k in placed)
+    if place_kept:
+        mine = [k for k in mine if k not in PLACE_COLUMNS]
     gone = [k for k in mine if k.startswith(ip.CUSTOM) and before.get(k) is None]
     values = {k: before.get(k) for k in mine if k not in gone}
     await update_row(db, entity.table, str(record.id), _as_row(values, gone))
     labels = await _fields(db, entity)
-    return [labels[k] for k in after if k not in mine and k in labels]
+    kept = [labels[k] for k in after if k not in mine and k in labels]
+    return [*kept, "Place"] if place_kept else kept
 
 
 def _few(labels: list[str]) -> str:

@@ -25,6 +25,8 @@ What this proves:
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 from fastapi import HTTPException
 from gateway import places_data as pd
@@ -135,6 +137,37 @@ def test_known_pins_sit_at_their_place() -> None:
     pune = pd.find_city("IN", "Pune")
     assert _km((pins["411001"].lat, pins["411001"].lng), (pune.lat, pune.lng)) < 5
     assert pins["560066"].exact and pins["411001"].exact
+
+
+def test_each_exact_point_lies_near_its_district() -> None:
+    """Round 3 S2: a village of the same name far away gave PINs their point
+    (416801 sat near Nagpur). Each exact point now lies within 50 km of the
+    median of the exact points of its district."""
+    import statistics
+    from collections import defaultdict
+
+    groups: dict[tuple[str, str], list[tuple[float, float]]] = defaultdict(list)
+    exact = [p for p in pd.pins().values() if p.exact]
+    for p in exact:
+        groups[(p.state_code, p.district)].append((p.lat, p.lng))
+    middle = {k: (statistics.median(x[0] for x in v), statistics.median(x[1] for x in v))
+              for k, v in groups.items()}
+    far = [(p.pin, round(_km((p.lat, p.lng), middle[(p.state_code, p.district)])))
+           for p in exact if _km((p.lat, p.lng), middle[(p.state_code, p.district)]) > 50]
+    assert not far, f"{len(far)} exact points lie more than 50 km from their district: {far[:5]}"
+
+
+@pytest.mark.parametrize(("pin", "place", "within"), [
+    ("416801", (16.40, 73.43), 30),   # Sindhudurg coast, Maharashtra
+    ("744101", (11.62, 92.73), 30),   # Port Blair, Andaman
+    ("403001", (15.49, 73.83), 10),   # Panaji, Goa
+    ("194107", (34.16, 77.58), 50),   # Leh district, Ladakh
+])
+def test_a_remote_pin_with_no_city_sits_at_its_place(pin: str, place: tuple[float, float],
+                                                    within: int) -> None:
+    found = pd.pins()[pin]
+    assert found.city == "", "these PINs have no city, so no city anchors them"
+    assert _km((found.lat, found.lng), place) < within
 
 
 def test_a_placeholder_takes_the_point_of_its_city_and_no_pin_precision() -> None:
@@ -393,3 +426,35 @@ def test_a_mirror_crm_takes_no_pair(monkeypatch) -> None:
 def test_off_the_flag_no_pair_is_taken(monkeypatch) -> None:
     monkeypatch.setattr(places, "_on", lambda org=None: False)
     assert places.list_filters(LEADS, [("place.zip", "bad")]) == ([], {})
+
+
+# ── Round 3: what the screen shows is what the gateway stores (B2 gap) ─────
+
+SCREEN = Path(__file__).resolve().parents[1] / "fixtures" / "crm_places_screen_saves.json"
+
+
+def _screen_cases() -> list[dict]:
+    import json
+
+    return json.loads(SCREEN.read_text(encoding="utf-8"))["cases"]
+
+
+@pytest.mark.parametrize("case", _screen_cases(), ids=lambda c: c["name"])
+def test_what_the_screen_shows_is_what_is_stored(case: dict) -> None:
+    """`components/crmPlaces.test.ts` makes `shown` and `body` from the edits;
+    here the gateway stores the body over the stored place."""
+    if case["lookup"]:
+        assert case["lookup"] == places._pin_wire(pd.pins()[case["lookup"]["pin"]])
+    stored = {**EMPTY, **case["stored"]}
+    out = places.plan_place(places.clean_typed(case["body"]), stored) or stored
+    shown = {k: (v or None) for k, v in case["shown"].items()}
+    assert {k: out[k] for k in shown} == shown
+
+
+def test_a_pin_of_the_body_beats_a_gstin() -> None:
+    """Round 3 S1: typed, then a PIN of the same body, then a GSTIN."""
+    filled = _plan({}, gstin="KA")
+    moved = _plan({"pin": "411001"}, filled, "KA")
+    assert (moved["state_name"], moved["place_source"]) == ("Maharashtra", "pin")
+    both = _plan({"pin": "560066"}, filled, "MH")
+    assert both["state_name"] == "Karnataka"

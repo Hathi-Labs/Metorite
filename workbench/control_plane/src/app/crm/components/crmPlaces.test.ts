@@ -1,6 +1,7 @@
 // A place on each record (CRX rung 11a, task 6240, `crm_complete.md` section 18).
 // The runner has no DOM, so the Place group and the record page are rendered to
 // a string, and the rules are pure functions.
+import { readFileSync } from "node:fs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
@@ -29,7 +30,7 @@ import type { EntitySlug } from "../lib/types";
 import { DEFAULT_VIEW, parseView, selectTab, serializeView } from "../lib/urlState";
 import { applyView, captureFilters, isFiltered, type SavedView } from "../lib/savedViews";
 import { activeCount } from "../lib/filterBar";
-import { PLACES_CREDIT, typedKeys, withPlaces } from "../lib/places";
+import { PLACES_CREDIT, formOf, placeBodyAll, typedKeys, withPlaces, type PlaceKey } from "../lib/places";
 import PlaceGroup, { PlaceNote } from "./PlaceGroup";
 import { withPlaceColumn } from "./RecordList";
 import RecordPlace from "./RecordPlace";
@@ -311,5 +312,34 @@ describe("the place filter of a list (the one filter grammar)", () => {
     const columns = [{ key: "name", label: "Deal" }, { key: "owner_email", label: "Owner" }];
     expect(withPlaceColumn(columns).map((c) => c.key)).toEqual(["name", "place", "owner_email"]);
     expect(withPlaceColumn([{ key: "name", label: "Deal" }]).map((c) => c.key)).toEqual(["name", "place"]);
+  });
+});
+
+
+type ScreenCase = {
+  name: string;
+  stored: Record<string, string | number | null>;
+  edits: Partial<Record<PlaceKey, string>>;
+  lookup: PinPlace | null;
+  shown: Record<PlaceKey, string>;
+  body: Record<PlaceKey, string | null>;
+};
+
+const SCREEN: ScreenCase[] = JSON.parse(
+  readFileSync(new URL("../../../../../../tests/fixtures/crm_places_screen_saves.json", import.meta.url), "utf-8"),
+).cases;
+
+describe("the record page sends what it shows (fix round 3, B2 gap)", () => {
+  it.each(SCREEN.map((c) => [c.name, c] as const))("%s", (_name, c) => {
+    const stored = placeOf({
+      place: { ...c.stored, precision: c.stored.place_precision, source: c.stored.place_source },
+    });
+    // The editor: the stored form, the typed inputs of a typed place, the edits.
+    const typed = new Set<PlaceKey>([...typedKeys(stored), ...(Object.keys(c.edits) as PlaceKey[])]);
+    const edited = { ...formOf(stored), ...c.edits };
+    const shown = c.lookup ? fillFromPin(edited, typed, c.lookup) : edited;
+    expect(shown).toEqual(c.shown);
+    // tests/unit/test_crm_places_data.py stores this body, and finds `shown`.
+    expect(placeBodyAll(shown)).toEqual(c.body);
   });
 });

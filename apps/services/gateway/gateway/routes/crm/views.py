@@ -477,12 +477,16 @@ async def list_views(
         # CRM-UI-1g: the words of a core list, for an org on the flag only.
         # One read of the defs checks each word of each view.
         words = await word_check(db, entity) if words_on(entity, user) else None
+        # CRX 11a: off the flag, or in Mirror mode, the list takes no place, so
+        # the view opens without it and says so.
+        place_off = not await places.view_place_on(db)
     # P-3f (task 3956): the admin fact, once for the whole answer. The body
     # is a JSON array that the client and the sandbox door read, so the fact
     # goes in a header, and the body keeps its shape. It is a fact for the
     # chat card. The 403 of each write stays the guard.
     response.headers[ADMIN_HEADER] = "1" if _is_admin(user) else "0"
-    return [_without_retired(_wire(r, me), retired, words=words) for r in rows]
+    return [_without_retired(_wire(r, me), retired, words=words, place_off=place_off)
+            for r in rows]
 
 
 async def _retired_keys(db: Any, entity: str) -> frozenset[str]:
@@ -498,7 +502,7 @@ async def _retired_keys(db: Any, entity: str) -> frozenset[str]:
 
 
 def _without_retired(view: ViewOut, retired: frozenset[str], *,
-                     words: WordCheck | None = None) -> ViewOut:
+                     words: WordCheck | None = None, place_off: bool = False) -> ViewOut:
     """*view* with each custom filter on a retired key left out, and named.
 
     The custom filter of the list refuses a retired key with 422 (§20.7 item
@@ -531,10 +535,16 @@ def _without_retired(view: ViewOut, retired: frozenset[str], *,
         if gone:
             update["custom_words"] = {k: v for k, v in worded.items() if _served(k)}
             skipped.extend(gone)
+    if place_off and places.VIEW_KEY in view.filters:
+        # CRX 11a: the list takes no place now, so the view opens wider and says so.
+        skipped.append(places.VIEW_KEY)
     if not skipped:
         return view
+    filters = {**view.filters, **update}
+    if place_off:
+        filters.pop(places.VIEW_KEY, None)
     return view.model_copy(update={
-        "filters": {**view.filters, **update},
+        "filters": filters,
         "skipped_filters": skipped,
     })
 
@@ -577,6 +587,7 @@ async def create_view(
         if payload.entity == FUNNEL:
             await saved_funnels.refuse_in_mirror(db)
         await _check_words_now(db, user, payload.entity, payload.filters)
+        await places.refuse_view_place(db, payload.filters)  # CRX 11a: not in Mirror mode
         filters = await _pinned(db, payload.entity, payload.filters)
         if pipeline:
             # CRM-M4a repair 1: the board of a wrong kind answers 404, so the
@@ -702,6 +713,7 @@ async def patch_view_in(
         bound["name"] = _clean_name(payload.name or "")
     if "filters" in given and payload.filters is not None:
         _check_view_filters(row.entity, payload.filters)
+        await places.refuse_view_place(db, payload.filters)  # CRX 11a: not in Mirror mode
         if undoes is None:
             # CRM-UI-1g: a PATCH checks its words on the fields of today. An
             # Undo puts back a stored state, and the read leaves out each
@@ -892,6 +904,7 @@ async def _undo_view(db: Any, user: Any, logged: Logged) -> None:
     name = _clean_name(str(before.get("name") or ""))
     filters = before.get("filters") or {}
     _check_view_filters(entity, filters)
+    await places.refuse_view_place(db, filters)  # CRX 11a: not in Mirror mode
     pipeline = _check_shape(
         entity, before.get("layout"), before.get("sort"), before.get("columns"),
         before.get("pipeline_id"),

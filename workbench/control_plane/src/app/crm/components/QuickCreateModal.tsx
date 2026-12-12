@@ -174,6 +174,8 @@ export function QuickCreateForm({
   // only. A deal reads the place of its company.
   const takesPlace = usePlacesFlag(!locked) && entity !== "deals";
   const [place, setPlace] = useState<PlaceForm>(EMPTY_FORM);
+  // False while a typed PIN waits for its lookup: Create waits too.
+  const [placeReady, setPlaceReady] = useState(true);
 
   const pipes = entity === "leads" && !locked && leadPipelines?.length ? leadPipelines : null;
   const [pipe, setPipe] = useState(leadPipelineId ?? DEFAULT_LEAD_LIST);
@@ -209,7 +211,7 @@ export function QuickCreateForm({
   }
 
   function submit() {
-    if (missing.length) return;
+    if (missing.length || (takesPlace && !placeReady)) return;
     const body: Record<string, unknown> = {};
     for (const field of form.fields) {
       const value = (values[field.key] ?? "").trim();
@@ -313,7 +315,9 @@ export function QuickCreateForm({
             />
           </PickerRow>
         )}
-        {takesPlace && <PlaceGroup value={place} onChange={setPlace} disabled={saving} />}
+        {takesPlace && (
+          <PlaceGroup value={place} onChange={setPlace} disabled={saving} onReady={setPlaceReady} />
+        )}
         {groups.length > 0 && (
           <CustomFieldGroups
             groups={groups}
@@ -341,7 +345,7 @@ export function QuickCreateForm({
         <Button
           size="sm"
           loading={saving}
-          disabled={saving || missing.length > 0}
+          disabled={saving || missing.length > 0 || (takesPlace && !placeReady)}
           onClick={submit}
         >
           Create

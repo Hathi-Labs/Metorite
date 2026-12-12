@@ -546,6 +546,20 @@ async def test_r8_a_saved_view_keeps_the_place_filter_on_the_flag_only(
     _flag(monkeypatch, "")
     off = await _call(pl, _member(pl.org_a), "POST", "/crm/views", {**body, "name": "Off"})
     assert off.status_code == 422 and "Unknown filter ['place']" in off.text
+    # Off the flag the view opens wider, and it says so (the tag pattern).
+    read = await _ok(pl, pl.org_a, "GET", "/crm/views?entity=leads")
+    rows = read if isinstance(read, list) else read.get("views", read.get("rows", []))
+    mine = next(v for v in rows if v["id"] == made["id"])
+    assert "place" not in mine["filters"] and mine["skipped_filters"] == ["place"]
+
+
+async def test_r8_a_mirror_crm_keeps_no_place_in_a_view(pl, app_engine) -> None:
+    with pl.admin_engine.begin() as c:
+        c.execute(text("UPDATE crm_settings SET mode = 'mirror' WHERE organization_id = "
+                       "CAST(:o AS uuid)"), {"o": pl.org_a})
+    res = await _call(pl, _member(pl.org_a), "POST", "/crm/views", {
+        "entity": "leads", "name": "Mirror", "filters": {"place": {"state": "Goa"}}})
+    assert res.status_code == 422 and "Unknown filter ['place']" in res.text
 
 
 # ── Convert and merge ───────────────────────────────────────────────────────
@@ -598,3 +612,62 @@ async def test_r8_a_merge_keeps_the_place_of_the_record_that_has_one(
                       {"other": theirs["id"], "picks": [], "seen": compare.json()["seen"]})
     assert res.status_code == 200, res.text
     assert _row(pl, "crm_leads", mine["id"]).pin == "560066"
+
+
+
+# ── Round 3 ─────────────────────────────────────────────────────────────────
+
+
+async def test_r8_a_pin_of_the_body_beats_a_gstin(pl, app_engine) -> None:
+    """S1: the order is typed, then a PIN of the same body, then a GSTIN."""
+    company = await _ok(pl, pl.org_a, "POST", "/crm/organizations", {
+        "name": "GSTIN then PIN", "custom": {"gstin": _gstin("29")}}, code=201)
+    assert company["place"]["state_name"] == "Karnataka"
+    moved = await _ok(pl, pl.org_a, "PATCH", f"/crm/organizations/{company['id']}",
+                      {"place": {"pin": "411001"}})
+    assert (moved["place"]["state_name"], moved["place"]["city"]) == ("Maharashtra", "Pune")
+    assert _row(pl, "crm_companies", company["id"]).state_name == "Maharashtra"
+    both = await _ok(pl, pl.org_a, "PATCH", f"/crm/organizations/{company['id']}", {
+        "place": {"pin": "560066"}, "custom": {"gstin": _gstin("33")}})
+    assert both["place"]["state_name"] == "Karnataka"
+
+
+async def test_r8_a_merge_undo_puts_the_place_back_as_one_unit(pl, app_engine, monkeypatch) -> None:
+    monkeypatch.setattr(get_settings(), "crm_merge_orgs", "*", raising=False)
+    monkeypatch.setattr(get_settings(), "crm_recycle_bin_orgs", "*", raising=False)
+
+    async def merge(keep: str, other: str) -> str:
+        compare = await _call(pl, _admin(pl.org_a), "GET",
+                              f"/crm/duplicates/leads/compare?keep={keep}&other={other}")
+        res = await _call(pl, _admin(pl.org_a), "POST", f"/crm/leads/{keep}/merge",
+                          {"other": other, "picks": [], "seen": compare.json()["seen"]})
+        assert res.status_code == 200, res.text
+        return res.json()["change_id"]
+
+    # A merge, a new PIN, then the Undo: the place of now stays whole.
+    kept = await _lead(pl, pl.org_a, "Kept")
+    change = await merge(kept["id"], (await _lead(pl, pl.org_a, "Other", {"pin": "411001"}))["id"])
+    await _ok(pl, pl.org_a, "PATCH", f"/crm/leads/{kept['id']}", {"place": {"pin": "560066"}})
+    undo = await _call(pl, _admin(pl.org_a), "POST", f"/crm/merges/{change}/undo")
+    assert undo.status_code == 200, undo.text
+    row = _row(pl, "crm_leads", kept["id"])
+    assert (row.country_code, row.state_name, row.pin, row.place_precision, row.place_source) == (
+        "IN", "Karnataka", "560066", "pin", "pin")
+    # A merge and an Undo with no change since: the whole place goes back to none.
+    plain = await _lead(pl, pl.org_a, "Plain")
+    change = await merge(plain["id"], (await _lead(pl, pl.org_a, "Placed", {"pin": "411001"}))["id"])
+    undo = await _call(pl, _admin(pl.org_a), "POST", f"/crm/merges/{change}/undo")
+    assert undo.status_code == 200, undo.text
+    row = _row(pl, "crm_leads", plain["id"])
+    assert all(getattr(row, col) is None for col in _COLUMNS)
+
+
+async def test_r8_a_convert_into_a_company_with_no_place_gives_it_the_place(
+        pl, app_engine) -> None:
+    company = await _ok(pl, pl.org_a, "POST", "/crm/organizations", {"name": "Bare Co"}, code=201)
+    lead = await _lead(pl, pl.org_a, "Third", {"pin": "416801"})
+    made = await _ok(pl, pl.org_a, "POST", f"/crm/leads/{lead['id']}/convert",
+                     {"company_id": company["id"]})
+    assert made["organization"]["id"] == company["id"]
+    row = _row(pl, "crm_companies", company["id"])
+    assert (row.pin, row.district, row.place_source) == ("416801", "Sindhudurg", "pin")

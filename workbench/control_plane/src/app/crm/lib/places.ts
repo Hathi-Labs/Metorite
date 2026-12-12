@@ -267,6 +267,21 @@ export function placeBody(form: PlaceForm, before: PlaceForm = EMPTY_FORM): Part
   return out;
 }
 
+/**
+ * The `place` of an edit: each of the four inputs as the screen shows it, with
+ * an empty one as null. Each key reads as typed, so the gateway stores what the
+ * screen shows, also a typed city beside a new PIN. The gateway fills only the
+ * district and the point. Fence: `tests/fixtures/crm_places_screen_saves.json`.
+ */
+export function placeBodyAll(form: PlaceForm): Record<PlaceKey, string | null> {
+  const out = {} as Record<PlaceKey, string | null>;
+  for (const key of PLACE_KEYS) {
+    const value = key === "pin" ? pinDigits(form[key]) : form[key].trim();
+    out[key] = value || null;
+  }
+  return out;
+}
+
 /** True when the member changed an input of the group. */
 export function formChanged(before: PlaceForm, after: PlaceForm): boolean {
   return PLACE_KEYS.some((key) => before[key].trim() !== after[key].trim());

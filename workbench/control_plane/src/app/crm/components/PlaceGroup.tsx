@@ -64,6 +64,7 @@ export default function PlaceGroup({
   initialNote = null,
   showLegend = true,
   initialTyped = [],
+  onReady,
 }: {
   value: PlaceForm;
   onChange: (next: PlaceForm) => void;
@@ -77,6 +78,12 @@ export default function PlaceGroup({
   showLegend?: boolean;
   /** The inputs that hold a typed value already: a PIN fill keeps them. */
   initialTyped?: readonly PlaceKey[];
+  /**
+   * False while a typed PIN waits for its lookup, or its lookup failed or was
+   * refused. A save then waits, so the screen never sends a place that it does
+   * not show.
+   */
+  onReady?: (ready: boolean) => void;
 }) {
   const id = useId();
   const [typed, setTyped] = useState<ReadonlySet<PlaceKey>>(() => new Set(initialTyped));
@@ -123,6 +130,14 @@ export default function PlaceGroup({
     // `onChange` is the caller's setter. The lookup runs again for a new PIN only.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [asks, pin, retry]);
+
+  // A typed PIN is ready once its own lookup filled the group.
+  const ready = !asks || (lookup.kind === "filled" && lookup.pin === pin);
+  useEffect(() => {
+    onReady?.(ready);
+    // `onReady` is the caller's setter. The flag is what changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ready]);
 
   const set = (key: PlaceKey, next: string) => {
     setTyped((was) => new Set(was).add(key));

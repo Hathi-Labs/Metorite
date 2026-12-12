@@ -23,7 +23,7 @@ import {
   PLACES_CREDIT,
   formChanged,
   formOf,
-  placeBody,
+  placeBodyAll,
   placeLine,
   placeOf,
   typedKeys,
@@ -61,6 +61,8 @@ export default function RecordPlace({
   const place = placeOf(record);
   const [editing, setEditing] = useState(startEditing);
   const [form, setForm] = useState<PlaceForm>(() => formOf(place));
+  // False while a typed PIN waits for its lookup (`PlaceGroup`).
+  const [ready, setReady] = useState(true);
   const ofCompany = entity === "deals";
   const line = placeLine(place);
   const detail = [
@@ -73,8 +75,8 @@ export default function RecordPlace({
     setEditing(true);
   };
   const save = async () => {
-    // Only the inputs that changed: an unchanged one would read as typed.
-    const ok = await onPatch({ place: placeBody(form, formOf(place)) });
+    // What the screen shows, each input as typed: the gateway stores the same.
+    const ok = await onPatch({ place: placeBodyAll(form) });
     // A refusal keeps the editor open with the typed values (the 422 rule).
     if (ok !== false) setEditing(false);
   };
@@ -99,6 +101,7 @@ export default function RecordPlace({
             disabled={saving}
             showLegend={false}
             initialTyped={typedKeys(place)}
+            onReady={setReady}
             initialNote={place?.pin && place.source === "pin" ? `Filled from PIN ${place.pin}` : null}
           />
           <div className="flex flex-wrap justify-end gap-2">
@@ -108,7 +111,7 @@ export default function RecordPlace({
             <Button
               size="sm"
               loading={saving}
-              disabled={saving || !formChanged(formOf(place), form)}
+              disabled={saving || !ready || !formChanged(formOf(place), form)}
               onClick={() => void save()}
             >
               {saving ? "Saving…" : "Save place"}
