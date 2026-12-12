@@ -20,12 +20,12 @@ export const DESIGN_REFRESH = process.env.NEXT_PUBLIC_DESIGN_REFRESH === "1";
 
 /**
  * True when onboarding draws in `OnboardingFrame`, and not in the classic
- * card: with the refresh flag on, or in a build with the Aroh look (AROH-10f,
- * task 6050, `aroh_look.md` §8.3). The look comes from `arohLook()`, the one
- * helper. This module makes no check of the brand of its own.
+ * card. The refresh flag alone decides it, for both brands (AROH-11d, task
+ * 6222): an Aroh build runs the Metorite flow, and the brand changes only the
+ * skin of the frame.
  */
 export function onboardingFrameOn(): boolean {
-  return DESIGN_REFRESH || arohLook();
+  return DESIGN_REFRESH;
 }
 
 /** The signed-out onboarding routes, which the refresh shows in light mode. */

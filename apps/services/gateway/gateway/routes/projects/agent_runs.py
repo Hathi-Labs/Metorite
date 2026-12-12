@@ -182,6 +182,7 @@ from gateway.routes.projects.filters import (
     addressed_answer_sql,
     addressee_sql,
     agent_questions_allowed,
+    agent_ready_allowed,
     agent_run_lease_s,
     agent_run_waiting_cap_min,
     agent_runs_enabled,
@@ -6225,6 +6226,61 @@ async def get_agent_run(
         await _sleep(max(0.0, min(POLL_S, deadline - time.monotonic())))
     cursor = max((a["seq"] for a in activities), default=after)
     return {"run": run, "activities": activities, "cursor": cursor}
+
+
+#: FORGE-W8. The one write of ``pm_agent_run_seen`` (migration 763). ONE
+#: statement reads the run under the tenant session (FORCE RLS on both tables)
+#: and stores its ``ended_at`` as ``seen_at``. So the mark hides exactly the
+#: end that the caller's read saw, and never an end that commits later. An
+#: open run (``ended_at`` NULL) gets no row. A second mark updates only the
+#: caller's own row, through the key (org, run, member), to the end it read.
+#: The org of a new row comes from the DEFAULT, the bound tenant, and the run
+#: must be of the same org (the org arm, and the same-org guard of 491).
+_MARK_SEEN_SQL = (
+    "INSERT INTO pm_agent_run_seen (run_id, member_email, seen_at)"
+    " SELECT r.id, :me, r.ended_at FROM pm_agent_runs r"
+    " WHERE r.id = CAST(:rid AS uuid) AND r.task_id IS NOT NULL"
+    f"   AND r.organization_id = {BOUND_ORG_SQL}"
+    "   AND r.ended_at IS NOT NULL"
+    " ON CONFLICT ON CONSTRAINT pm_agent_run_seen_one"
+    " DO UPDATE SET seen_at = EXCLUDED.seen_at"
+    " RETURNING seen_at"
+)
+
+
+@router.post("/agent-runs/{run_id}/seen", dependencies=_ENABLED)
+async def mark_agent_run_seen(
+    run_id: str, user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """The caller saw the result of this run (FORGE-W8, ``metorite_forge.md``
+    §11.6a). The board card then stops saying Ready for this caller only.
+
+    * Dark: ``AGENT_READY_ORGS`` (:func:`agent_ready_allowed`) must hold the
+      org, or the route answers 404 before any read, as the other dark routes
+      of this module do.
+    * A person only. A signed agent gets 403, because the mark says that a
+      person looked.
+    * A run that does not exist and a run whose task the caller cannot see
+      get the same 404 (:func:`_load_visible_run`).
+    * The address is the signed session's, in lower case. No body, query or
+      header value names the member (R5).
+    * The mark stores the ``ended_at`` that it read, so it hides that end
+      only, and the run reads Ready again when it ends again. A second mark
+      updates the caller's own row only, and the table keeps one row.
+    * An open run gets no row. The answer is still 200, with ``seen: false``.
+      For an ended run the answer is ``{run_id, seen: true}``.
+    """
+    if not agent_ready_allowed(getattr(user, "organization_id", None)):
+        raise HTTPException(status_code=404, detail="Not Found")
+    run_id = _parse_uuid(run_id, "Agent run")
+    if _agent_via(user) is not None:
+        raise HTTPException(status_code=403, detail="Only a member marks a run seen.")
+    me = _member(user)
+    async with _tenant_session() as db:
+        await _load_visible_run(db, user, run_id)
+        stored = (await db.execute(
+            text(_MARK_SEEN_SQL), {"rid": run_id, "me": me})).fetchone()
+    return {"run_id": run_id, "seen": stored is not None}
 
 
 @router.post("/agent-runs/{run_id}/activities", status_code=201, dependencies=_ENABLED)

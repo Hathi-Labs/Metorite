@@ -536,11 +536,12 @@ describe("images on a question (CIV-14b, external_agent_access.md §12.9)", () =
     expect(html).toContain('aria-label="Show the picture at 100%"');
     expect(html).toContain('aria-label="Next picture"');
     expect(html).toMatch(/<button[^>]*disabled=""[^>]*aria-label="Back to the previous picture"|aria-label="Back to the previous picture"[^>]*disabled=""/);
-    const src = readFileSync(`${dir}AttachmentViewer.tsx`, "utf8");
+    // The picture viewer body is the shared `components/ImageStage.tsx` (task 6230).
+    const src = readFileSync(new URL("../../../components/ImageStage.tsx", import.meta.url), "utf8");
     expect(src).toContain('"ArrowLeft"');
     expect(src).toContain('"ArrowRight"');
     expect(src).toContain("onTouchEnd");
-    expect(src).toContain("if (zoomed) return;"); // at 100% the arrow keys scroll
+    expect(src).toContain("if (isZoomed) return;"); // zoomed, the arrow keys scroll
     expect(src).toContain('addEventListener("keydown", onKey, true)'); // capture: the dialog may stop the key
   });
 

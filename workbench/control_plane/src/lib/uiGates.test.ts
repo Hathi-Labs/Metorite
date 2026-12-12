@@ -176,7 +176,6 @@ const SIZELESS_IMG_DEBT: Record<string, number> = {
   "app/people/components/Avatar.tsx": 1,
   "app/whatsapp/page.tsx": 1,
   "components/ArtifactCard.tsx": 1,
-  "components/ArtifactViewerModal.tsx": 1,
   "components/DocumentPane.tsx": 1,
 };
 

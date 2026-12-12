@@ -159,6 +159,18 @@ the gateway reads it. A reload applies a change. The flip stays OWNER-GATE
 it does not change who may flip it. The flip stays OWNER-GATE
 (`enforcement-flip`).
 
+`AGENT_READY_ORGS` turns on Ready on a board card for each org
+(`metorite_forge.md` §11.6a, FORGE-W8). For a listed org, a list row gets
+`agent_ready` when the newest run of its task completed and the viewer has not
+seen that run. `POST /projects/agent-runs/{run_id}/seen` marks a run seen for
+the caller. Off, the default, no row gets the key, no Ready statement runs, and
+the route answers 404 and writes no row.
+
+`*` lists every org. Its one reader is
+`gateway.routes.projects.filters.agent_ready_allowed`, and only the gateway
+reads it. A reload applies a change. The flip stays OWNER-GATE
+(`enforcement-flip`).
+
 `AGENT_WRITE_CAP`, `AGENT_WRITE_ROW_CAP` and `AGENT_WRITE_WINDOW_S` set the
 write cap of each agent connection (`external_agent_access.md` §9.2, MCP-G20
 and MCP-G28a, D209). The cap has two counters. The defaults are 120 write
@@ -708,6 +720,16 @@ so a reload applies at the next request. With both lists empty, no claim
 reads the query of the gate. Each flip is OWNER-GATE (`enforcement-flip`):
 the shadow for Hathi Labs first, then the gate, then `*` (§7b.2 "The flip").
 
+`COMPANY_MAP_ORGS` turns on the sales stretch of the Company map
+(`proactive_agent.md` §13.10, MAP-2 and MAP-3). For each listed org,
+`GET /crm/reports/company-map` and its `/records` answer. The page
+`/company-map` then draws the map. `*` lists every org, and the default is
+empty. Empty gives 404 on both routes, and the page says that the map is not on.
+
+Its one reader is `gateway.routes.crm.flags.company_map_allowed`. Each request
+asks it, so a reload applies a change. The routes only read, so the flip is
+`enforcement-flip`.
+
 `COMPUTE_RUN_ORGS` is the kill switch of the `compute` target of the sandbox
 broker (`agent_sandbox.md` §0c rung 6a', SBX-18). It does not turn compute on.
 Compute needs `compute:<org>` in `MAF_CODING_SCOPE`. That is a sealed owner
@@ -1147,6 +1169,19 @@ Its one reader is `gateway.routes.crm.flags.stage_edit_allowed`. Each route asks
 it on each call. A reload applies a change. A name in the list spends nothing, so
 the flip is `enforcement-flip`.
 
+`CRM_STAGE_RULES_ORGS` turns on the rules of a stage of the CRM (`crm_complete.md`
+§15, slice 9d, task 6150). For each listed org, the stage editor gets a Needs
+picker for a deal stage and for a lead status. A stage can then need a field that
+the company made. A move into a stage with an empty needed field opens a dialog
+that asks for each missing value. `*` lists every org, and the default is empty.
+Empty keeps the stage editor, the move and each answer as before. A flip back
+deletes no rule. The rules of a lead status and of a company field then stop
+acting.
+
+Its one reader is `gateway.routes.crm.flags.stage_rules_allowed`. Each request
+asks it, so a reload applies a change. A name in the list spends nothing, so the
+flip is `enforcement-flip`.
+
 `CRM_STAGE_TIME_ORGS` turns on the time in a stage of the CRM
 (`crm_complete.md` §7a, slice 5b). For each listed org, the stage of now on the
 journey strip shows the usual time, the Reports tab lists each stage, and the chat
@@ -1331,6 +1366,16 @@ The flip is owner-only.
 (`my_day_command_centre.md` §9.3). With the org off the list, each
 `/projects/my/focus-sessions` route answers 404 before any database work. A
 reload applies it. The flip stays OWNER-GATE (`enforcement-flip`).
+
+`FOREMAN_MAP_ORGS` turns on the read of the Foreman screen for each org
+(`metorite_forge.md` §4.2 and §14.2, FORGE-W12a). For a listed org, or for
+each org with `*`, a Foreman reads the Agents map and the own machines of its
+member (`GET /foreman/map`). Empty, the default, makes the edge door and the
+gateway route answer 404 before any read. Its one reader is
+`acb_auth.agent_oauth.foreman_map_allowed`, and a reload applies a change on
+the gateway. The edge restarts through `scripts/flag_flip.py` (`EDGE_FLAGS`).
+On, the token of a machine reads the titles of tasks, so the flip is owner-only
+(`enforcement-flip`).
 
 `FORGE_ORGS` turns on the start order of Metorite Forge for each org
 (`metorite_forge.md` §4 and §14.2, FORGE-3). For a listed org, a member orders
@@ -2168,6 +2213,17 @@ Its one reader is `gateway.routes.studio.flags.run_as_consent_allowed`, and
 each request asks it. It also needs `STUDIO_ORGS` and `PACKAGE_HOST_ORGS`, and
 the screen needs `NEXT_PUBLIC_STUDIO_RUN_AS_CONSENT`. A reload applies a
 change, and the flip stays OWNER-GATE (`enforcement-flip`).
+
+`STUDIO_SCREEN_CLICK_WRITES_ORGS` opens the click write of a custom screen
+(`ai_studio_rows/L1.md` L1e, task 6191). For each listed org, a real click on
+Save stores a create or an update at once, with no card. A delete still asks.
+`*` lists every org, and the default is empty. Empty means each screen write
+draws the card of L1c, and the action door refuses a call with the `click` key.
+
+Its one reader is `gateway.routes.studio.flags.screen_click_writes_allowed`.
+The shell read and each door call ask it, and it also needs `STUDIO_ORGS`. The
+page reads the fact `studio_screen_click_writes` at the next shell read. A
+reload applies a change, and the flip stays OWNER-GATE (`enforcement-flip`).
 
 `STUDIO_SEARCH_ORGS` opens the `studio` source of company search
 (`ai_studio.md` §14 C5a). For each listed org, `search_company` reads the
