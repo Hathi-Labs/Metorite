@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { HOST, PORT, refusal, url } from './guard.mjs';
 import { loadAddons } from './addons.mjs';
 import { screenState } from './state.mjs';
+import { maskDeep } from './words.mjs';
 import { createFeed, defaultMapReader } from './machines.mjs';
 import { connectionInfo } from '../connection.mjs';
 import { homeDir, readJson, writeJson } from '../store.mjs';
@@ -104,7 +105,8 @@ export async function startScreen(o = {}) {
         const st = await screenState(addons);
         const c = connectionInfo();
         const machines = feed.snapshot(c ? { machine: c.machine, email: c.email, stamp: c.stamp } : null, { account: st.account, maxRunning: st.maxRunning, running: st.running, noTask: st.noTask });
-        return sendJson(res, 200, { ...st, machines, problems: loaded.problems });
+        // ONE pass masks each address in each string of the final object.
+        return sendJson(res, 200, maskDeep({ ...st, machines, problems: loaded.problems }));
       }
       const m = /^\/addon\/([a-z][a-z0-9-]{0,30})(\/.*)?$/.exec(u.pathname);
       if (m && (method === 'GET' || method === 'POST')) {

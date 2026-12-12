@@ -49,5 +49,5 @@ export function maskDeep(v, depth = 0) {
   if (typeof v === 'string') return maskAddress(v);
   if (depth >= 6 || !v || typeof v !== 'object') return v;
   if (Array.isArray(v)) return v.map((x) => maskDeep(x, depth + 1));
-  return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, k === 'folder' ? x : maskDeep(x, depth + 1)]));
+  return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, k === 'folder' || k === 'tabs' ? x : maskDeep(x, depth + 1)]));
 }
