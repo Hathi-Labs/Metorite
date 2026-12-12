@@ -290,7 +290,7 @@ POST
   // no `ask` or `request_id`, so the proxy signs the proof and forwards the key. The case fails if
   // `askedCall` counts `click`.
   it("signs a POST whose query holds a click key, and forwards the key (STU-L1e)", async () => {
-    const key = "11111111-1111-4111-8111-111111111111";
+    const key = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
     await POST(req(`http://x/api/studio/a?click=${key}`, { method: "POST", body: "{}", headers: SAME_ORIGIN }),
       ctx(["apps", APP, "actions", "add"]));
     expect(seen).toHaveLength(1);

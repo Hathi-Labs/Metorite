@@ -405,7 +405,7 @@ describe("a write", () => {
 // `click=<key>`, no `ask`, no `request_id` and no view. The delete case fails if `clickRun` drops its
 // `isClickAction` test, and the header case fails if a click write sends the view.
 describe("a click write (STU-L1e)", () => {
-  const KEY = "11111111-1111-4111-8111-111111111111";
+  const KEY = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
   it("posts a create or an update with click=<key> and no other query", async () => {
     const { impl, calls, spy } = fakeFetch(200, { record: { id: "r1", data: { site: "A" } } });
     const door = createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: impl });
@@ -1004,7 +1004,7 @@ describe("STU-D14b-1: the rows keep who and when as record meta", () => {
 //   - drop `ask=1` from the query -> "posts ask=1".
 //   - send the args in a spend -> "a spend posts no body".
 describe("the ask and the spend of a custom screen (STU-L1c D3)", () => {
-  const RID = "11111111-1111-4111-8111-111111111111";
+  const RID = "0b9f1c2e-6a4d-4e8f-9b1a-2c3d4e5f6a7b";
   const ASK_ACTIONS = [
     ...ACTIONS,
     { id: "pdf", uses: "object:visit.render" },
@@ -1239,7 +1239,7 @@ describe("the live preview door (STU-I11b)", () => {
 // STU-CF-R3 (task 5554). A screen of Mira passes a bare row. The server takes {data}, {id, data} and {id} only
 // (`_write_input`). Mutation: send `args` as they are in `run` or in `ask` -> the next two cases turn red.
 describe("STU-CF-R3: the write body that the server takes", () => {
-  const RID = "11111111-1111-4111-8111-111111111111";
+  const RID = "0b9f1c2e-6a4d-4e8f-9b1a-2c3d4e5f6a7b";
   it("run sends a bare row as {data}, {id, ...fields} as {id, data} and a delete as {id}", async () => {
     const { impl, calls } = fakeFetch(200, { record: { id: "a" } });
     const door = createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: impl, codeFirst: true });
@@ -1286,7 +1286,7 @@ describe("STU-FILE Q6: the file methods of the real door (slice 6, task 5774)", 
   // turns red. Drop the `Content-Disposition` check of `file` and "refuses an answer with no
   // Content-Disposition" turns red. Build the upload URL without `uploadPath` and "refuses an object or a
   // field outside its grammar" turns red.
-  const FID = "11111111-1111-4111-8111-111111111111";
+  const FID = "0b9f1c2e-6a4d-4e8f-9b1a-2c3d4e5f6a7b";
   const RID = "7d4c3b2a-1f0e-4d9c-8b7a-6f5e4d3c2b1a";
   const REF = { object: "expense", record: RID, field: "receipt", id: FID };
   function rawFetch(make: () => Response) {

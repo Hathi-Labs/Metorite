@@ -26,7 +26,7 @@ import {
   runClickWrite,
 } from "./screenAskModel";
 
-const RID = "11111111-1111-4111-8111-111111111111";
+const RID = "0b9f1c2e-6a4d-4e8f-9b1a-2c3d4e5f6a7b";
 
 function request(id = RID): AppRequest {
   return {
@@ -462,7 +462,7 @@ describe("an approved request that did not run (task 5937)", () => {
 // STU-L1e (task 6191). A click write runs `run` of the door with its key and no card. The first case fails if
 // the key is dropped, and the second if a refusal resolves.
 describe("a click write of a screen (STU-L1e)", () => {
-  const KEY = "11111111-1111-4111-8111-111111111111";
+  const KEY = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
   function runDoor(answer: { ok: boolean; message?: string; data?: unknown }) {
     const runs: [string, unknown, unknown][] = [];
     let asks = 0;

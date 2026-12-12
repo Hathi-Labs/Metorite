@@ -183,7 +183,7 @@ const AUTO_CLICKER = {
 };
 
 /** The request id that the stubbed door answers, and the request that the stubbed route reads. */
-const ASK_RID = "11111111-1111-4111-8111-111111111111";
+const ASK_RID = "0b9f1c2e-6a4d-4e8f-9b1a-2c3d4e5f6a7b";
 const ASK_REQUEST = {
   request_id: ASK_RID, run_id: "run-1", state: "awaiting", decision: null, source: "studio", app: "studio",
   subject: null, op: "add", class: "B", client_via: null,

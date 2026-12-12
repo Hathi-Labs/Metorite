@@ -1321,7 +1321,7 @@ describe("the click write of the screen dispatcher (STU-L1e)", () => {
     const { ask, calls } = recordingAsk();
     const d = screenDispatcher({ door: door(), navigate: () => undefined, ask, clickWrites: true, clickGate: gate, limits: many });
     await d(RUN());
-    await d(RUN("object:visit.create", { data: { site: "A" }, clicked: true, isTrusted: true, click: "11111111-1111-4111-8111-111111111111" }));
+    await d(RUN("object:visit.create", { data: { site: "A" }, clicked: true, isTrusted: true, click: "0b9f1c2e-6a4d-4e8f-9b1a-2c3d4e5f6a7b" }));
     expect(calls.map((c) => c.clicked)).toEqual([undefined, undefined]);
     // A third value names no click either: the frame names an action and its args only.
     expect(await codeOf(d({ method: "door.run", args: ["object:visit.create", {}, { clicked: true }] }))).toBe("door_refused");
@@ -1636,7 +1636,7 @@ describe("the walk flag of the screen SDK (task 5761)", () => {
 //   - post the reply with no transfer list -> "moves the buffers of a file answer to the frame".
 describe("the file methods of a screen (STU-FILE Q6)", () => {
   const PKG = "123e4567-e89b-12d3-a456-426614174000";
-  const FID = "11111111-1111-4111-8111-111111111111";
+  const FID = "0b9f1c2e-6a4d-4e8f-9b1a-2c3d4e5f6a7b";
   const RID = "7d4c3b2a-1f0e-4d9c-8b7a-6f5e4d3c2b1a";
   const REF = { object: "expense", record: RID, field: "receipt", id: FID };
   const PNG = new File([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])], "r.png", { type: "image/png" });
@@ -1912,7 +1912,7 @@ describe("saveBytes (STU-FILE Q6)", () => {
 // Blobs" turns red.
 describe("door.download is bounded (STU-FILE Q6)", () => {
   const RID = "7d4c3b2a-1f0e-4d9c-8b7a-6f5e4d3c2b1a";
-  const FID = "11111111-1111-4111-8111-111111111111";
+  const FID = "0b9f1c2e-6a4d-4e8f-9b1a-2c3d4e5f6a7b";
   const REF = { object: "expense", record: RID, field: "receipt", id: FID };
   const file = { name: "a.pdf", mime: "application/pdf", size: 1, bytes: new ArrayBuffer(1) };
   const picker: ScreenFilePicker = { pick: async () => null };
