@@ -128,11 +128,13 @@ export default function MoveModal({
   }
 
   const asked = needs ? needs.length : missing.length;
+  // Off the flag (no `needs`), the words of before, which say "deal" for both kinds.
+  const who = needs ? noun : "deal";
   const summary =
     needsReason && asked > 0
-      ? `This stage needs a reason and a few details before a ${noun} can enter it.`
+      ? `This stage needs a reason and a few details before a ${who} can enter it.`
       : needsReason
-        ? `A lost ${noun} needs a reason — it is what the funnel report is for.`
+        ? `A lost ${who} needs a reason — it is what the funnel report is for.`
         : needs
           ? `${statusName} needs these before a ${noun} can enter it.`
           : `${statusName} does not accept a deal without these.`;

@@ -283,6 +283,16 @@ describe("the move dialog", () => {
     expect(html).not.toContain('role="alert"');
   });
 
+  it("says the words of before for a lead off the flag, also with a noun", () => {
+    // The page passes `noun` for each move. Off the flag there is no `needs`,
+    // so a lost lead reads "A lost deal", as on main.
+    const html = renderToStaticMarkup(
+      createElement(MoveModal, { ...base, statusName: "Lost", needsReason: true, missing: [], noun: "lead" }),
+    );
+    expect(html).toContain("A lost deal needs a reason — it is what the funnel report is for.");
+    expect(html).not.toContain("A lost lead");
+  });
+
   it("asks for each need with the input of its type, and waits for each answer", () => {
     const html = renderToStaticMarkup(createElement(MoveModal, { ...base, missing: [], needs }));
     expect(html).toContain("Proposal needs these before a deal can enter it.");
