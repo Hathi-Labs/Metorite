@@ -396,6 +396,8 @@ _INSERTS_BEFORE_THE_FENCE: frozenset[str] = frozenset({
     "131_integration_memory_permissions.sql",
     "138_groups_and_session_participants.sql",
     "139_room_authorship_and_agents.sql",
+    # org_group got RLS in 734, after 141 runs on every ladder.
+    "141_seed_center_groups.sql",
     "156_projects_tags.sql",
     "165_projects_watchers.sql",
     "196_projects_status_sets.sql",

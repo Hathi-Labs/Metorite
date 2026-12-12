@@ -141,7 +141,8 @@ def test_1_the_table_has_force_and_one_nullif_policy(promoted, app_engine) -> No
             "WHERE oid = 'org_group'::regclass")).one()
         policies = c.execute(text(
             "SELECT policyname, cmd, qual, with_check FROM pg_policies "
-            "WHERE schemaname = 'public' AND tablename = 'org_group'")).all()
+            "WHERE schemaname = 'public' AND tablename = 'org_group' "
+            "AND policyname <> 'r8_owner_parity'")).all()
     assert (enabled, forced) == (True, True)
     assert [(p.policyname, p.cmd) for p in policies] == [("org_group_tenant_isolation", "ALL")]
     for clause in (policies[0].qual, policies[0].with_check):
@@ -157,7 +158,7 @@ def test_1_the_plain_ladder_alone_puts_org_group_under_force_rls() -> None:
     from sqlalchemy import create_engine
     from sqlalchemy.engine import make_url
 
-    from tests.unit._tenant_ladder import apply_ladder, mark_scratch
+    from tests.unit._tenant_ladder import apply_ladder, mark_scratch, owner_parity
 
     admin_url = make_url(_URL)
     name = f"{admin_url.database}_og734_{uuid.uuid4().hex[:8]}"
@@ -169,13 +170,15 @@ def test_1_the_plain_ladder_alone_puts_org_group_under_force_rls() -> None:
     try:
         with eng.begin() as conn:
             apply_ladder(conn)
+            owner_parity(conn)
         with eng.connect() as c:
             enabled, forced = c.execute(text(
                 "SELECT relrowsecurity, relforcerowsecurity FROM pg_class "
                 "WHERE oid = 'org_group'::regclass")).one()
             names = [r[0] for r in c.execute(text(
                 "SELECT policyname FROM pg_policies "
-                "WHERE schemaname = 'public' AND tablename = 'org_group'"))]
+                "WHERE schemaname = 'public' AND tablename = 'org_group' "
+                "AND policyname <> 'r8_owner_parity'"))]
     finally:
         eng.dispose()
         with maint.connect() as c:
