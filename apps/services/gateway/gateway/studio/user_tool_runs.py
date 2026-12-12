@@ -37,6 +37,13 @@ gives the 5 newest rows of one package of the bound org. It names no member.
 ``packages_store.tool_version_for_review`` is its one caller, after the
 check of ``studio:publish``.
 
+**The read of the usage report (ORG-USAGE-1, ``launch_surface.md`` §12.3).**
+:func:`builds_by_member` counts the ``build`` rows of each member of the bound
+org in one window, by lower-cased email. It selects a count only, never a
+text. ``routes/admin/usage.py`` is its one caller, for the column "Apps
+used" (AI Studio). It is a read, and this module stays the one module with
+SQL on the table (``test_user_tool_build.py``).
+
 **The claim of a repair (SBX-12a, §12.12 decision 2).** :func:`claim_repair`
 is the ONE writer of ``signal``. One UPDATE in the bound org sets the signal
 on the ``run`` row of a failed run of the member. It sets it only when the
@@ -144,6 +151,15 @@ _LAST_RUNS_SQL = (
 )
 #: The most rows that :func:`last_runs` gives (§12.7 decision 11).
 LAST_RUNS = 5
+
+#: The ``build`` rows of each member of the bound org in a window
+#: (ORG-USAGE-1). A count only, keyed by the lower-cased email.
+_BUILDS_BY_MEMBER_SQL = (
+    "SELECT lower(member_email) AS member, COUNT(*) AS builds "
+    f"FROM user_tool_runs WHERE organization_id = {_BOUND_ORG} "
+    "AND phase = 'build' AND started_at >= :lo AND started_at < :hi "
+    "GROUP BY lower(member_email)"
+)
 
 
 class ToolRunError(ValueError):
@@ -364,6 +380,16 @@ async def last_runs(db: Any, app_id: str, limit: int = LAST_RUNS) -> list[ToolRu
                     started_at=r[10], ended_at=r[11]) for r in rows]
 
 
+async def builds_by_member(db: Any, lo: datetime, hi: datetime) -> dict[str, int]:
+    """The count of ``build`` rows of each member of the bound org, started in
+    ``[lo, hi)``, keyed by the lower-cased email (ORG-USAGE-1).
+
+    *db* is a session that the caller opened with ``tenant_session()``, so
+    RLS binds the statement. The read takes no lock and writes nothing."""
+    rows = (await db.execute(text(_BUILDS_BY_MEMBER_SQL), {"lo": lo, "hi": hi})).all()
+    return {str(r[0]): int(r[1]) for r in rows}
+
+
 __all__ = [
     "BACKENDS",
     "LAST_RUNS",
@@ -372,6 +398,7 @@ __all__ = [
     "SIGNALS",
     "ToolRun",
     "ToolRunError",
+    "builds_by_member",
     "check_row",
     "claim_repair",
     "has_build_row",
