@@ -1786,13 +1786,16 @@ async def _custom_filters(
     # CRX 2b (task 6056): a field with value groups, such as the lead source.
     # It is a fixed column, so it is no custom key. Off the flag, no pair is
     # taken and no statement runs.
+    # CRX 6e (task 6132): the tag filter, on the same terms.
+    from gateway.routes.crm import tags
     from gateway.routes.crm.value_groups import list_filters
 
-    left, group_clauses, group_bound = await list_filters(db, entity, custom, known)
+    left, tag_clauses, tag_bound = await tags.list_filters(db, entity, custom)
+    left, group_clauses, group_bound = await list_filters(db, entity, left, known)
     grouped, worded = _parse_custom(entity, tuple(left), known, retired)
     clauses, bound = custom_value_clauses("custom", grouped)
-    clauses.extend(group_clauses)
-    bound.update(group_bound)
+    clauses.extend([*tag_clauses, *group_clauses])
+    bound.update({**tag_bound, **group_bound})
     if worded:
         more, more_bound = await _word_clauses(db, entity, worded, zoned=zoned)
         clauses.extend(more)
@@ -4039,6 +4042,8 @@ RESET_TABLES: tuple[str, ...] = (
     # CRX 6a (task 2735): an import names the records above, and it holds the
     # rows of a file of the old account.
     "crm_import_rows", "crm_import_runs",
+    # CRX 6e (task 6132): the tags name the records above.
+    "crm_record_tags", "crm_tags",
     # CRX 6d (task 6114): the Recycle bin holds deleted records of the old account.
     "crm_deleted_records",
 )

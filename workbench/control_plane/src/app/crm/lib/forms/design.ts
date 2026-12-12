@@ -9,6 +9,7 @@ import type { FormDesign, FormLook } from "./types";
 export const HEADLINE_MAX = 80;
 export const INTRO_MAX = 240;
 export const BUTTON_MAX = 30;
+export const PICTURE_ALT_MAX = 160;
 /** A main colour, as the server's `COLOR_RE`. */
 export const COLOR_PATTERN = /^#[0-9a-f]{6}$/i;
 export const COLOR_RULE = "A colour is # and six of 0 to 9 and a to f.";
@@ -19,16 +20,42 @@ export const LOOKS: { id: FormLook; label: string; note: string }[] = [
   { id: "bold", label: "Bold", note: "For launches and events" },
   { id: "quiet", label: "Quiet", note: "Lines, and a lot of space" },
   { id: "night", label: "Night", note: "For dark websites" },
+  { id: "picture", label: "Picture", note: "Your photo beside the form" },
 ];
 
 export const CORNERS: { id: "auto" | "square" | "soft" | "round"; label: string }[] = [
-  { id: "auto", label: "Automatic" },
+  { id: "auto", label: "Auto" },
   { id: "square", label: "Square" },
   { id: "soft", label: "Soft" },
   { id: "round", label: "Round" },
 ];
 
 export const lookOf = (d: FormDesign | null | undefined): FormLook => d?.look ?? "clean";
+
+/** The looks that the editor offers. Picture needs `form_kit` of `GET /crm/mode`, or a form that has it (WF-3e). */
+export const looksFor = (d: FormDesign | null | undefined, kit: boolean) => LOOKS.filter((l) => l.id !== "picture" || kit || lookOf(d) === "picture");
+
+/** The layouts of WF-3e, with the columns of WF-1a: one choice for a member. */
+export const LAYOUTS = [
+  { id: "one", label: "One column", note: "The questions, one under the other" },
+  { id: "two", label: "Two columns", note: "A phone always shows one" },
+  { id: "steps", label: "One at a time", note: "One question at a time, with Next and Back" },
+  { id: "line", label: "One line", note: "Best for one or two short questions. A phone shows them one under the other" },
+] as const;
+export type LayoutId = (typeof LAYOUTS)[number]["id"];
+
+export function layoutOf(d: FormDesign | null | undefined): LayoutId {
+  if (d?.layout === "steps" || d?.layout === "line") return d.layout;
+  return d?.columns === 2 ? "two" : "one";
+}
+
+export const layoutPatch = (id: LayoutId): Pick<FormDesign, "layout" | "columns"> => ({
+  layout: id === "steps" || id === "line" ? id : null,
+  columns: id === "two" ? 2 : null,
+});
+
+/** Does the editor offer the layouts, and not the columns alone? */
+export const hasLayouts = (d: FormDesign | null | undefined, kit: boolean): boolean => kit || d?.layout === "steps" || d?.layout === "line";
 
 /** Quiet draws lines and no boxes, so it has no corner to choose. */
 export const hasCorners = (d: FormDesign | null | undefined): boolean => lookOf(d) !== "quiet";
@@ -63,5 +90,10 @@ export function cleanDesign(d: FormDesign | null | undefined): FormDesign {
   if (color) out.color = color;
   if (d?.background === "clear") out.background = "clear";
   if (d?.logo) out.logo = true;
+  if (d?.layout === "line" || d?.layout === "steps") out.layout = d.layout;
+  const picture = d?.picture?.trim();
+  const alt = words(d?.picture_alt);
+  if (picture) out.picture = picture;
+  if (picture && alt) out.picture_alt = alt;
   return out;
 }

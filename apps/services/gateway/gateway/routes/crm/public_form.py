@@ -163,7 +163,8 @@ miss is 422 ``reload``.
 value stores no marketing consent, and it is not an error. A row holds the
 text and the version that the server rendered, never a value of the client.
 ``confirmed_at`` stays NULL: a tick is a record, not a permission to send.
-This module is the ONE writer of ``crm_consents``, and it only inserts.
+This module is the ONE writer of a new ``crm_consents`` row. A merge of two CRM
+records, and its Undo, point a row at the other record (``routes/crm/merge.py``).
 
 **The targets.** ``lead`` (``form_lead.py``, S3) and ``deal``
 (``form_deal.py``, S7, task 4940). The :class:`SubmitContext` carries the
@@ -230,6 +231,7 @@ from gateway.routes.crm import (
     form_design,
     form_kit,
     form_landing,
+    form_layout,
     form_mail,
     form_module,
     form_page,
@@ -728,7 +730,8 @@ _IDEM_SQL = (
     "SELECT 1 FROM crm_form_submissions WHERE organization_id = CAST(:org AS uuid) "
     "AND form_id = CAST(:f AS uuid) AND idem_key = :k LIMIT 1"
 )
-#: The one INSERT of ``crm_consents`` (S4). No code updates or deletes a row.
+#: The one INSERT of ``crm_consents`` (S4). No code changes what a person agreed to.
+#: A merge points ``record_id`` at the record that stays (``routes/crm/merge.py``).
 _CONSENT_SQL = (
     "INSERT INTO crm_consents (form_id, submission_id, purpose, wording_version, "
     "wording_text, email, phone_key, record_kind, record_id) VALUES (CAST(:form AS uuid), "
@@ -992,6 +995,10 @@ class FormSurface:
         }
         if form_kit.uses_kit(fields):
             config.update(kit=True, rules=form_kit.rules(fields))  # WF-3d
+        if form_layout.steps(design, fields):  # WF-3e: one question at a time
+            config["s"] = form_layout.steps_config(fields, FIELD_TEXT["required"])
+        if embedded and req.query.get("popup") == "1":
+            config["popup"] = True  # WF-3e: the form is in the dialog of a website
         if flags.form_retry_allowed(org):
             config["again"] = True  # task 6096: the page sends a post again after a 503
         box = wording.box if form_consent.box_shows(fields, form.show_marketing_box) else None
@@ -1000,13 +1007,17 @@ class FormSurface:
             logo = await form_design.read_logo(db, org, await form_consent.org_name(db, org),
                                                design)
         landing = await _landing(db, org, form, embedded)
+        # A landing page has pictures of its own, so the one of the look is for
+        # the plain form (WF-3e).
+        picture = await form_pictures.of_look(db, org, design) if landing is None else None
         page = _page(form_page.render_form(form.name, fields, nonce, config,
                                            notice=wording.notice, box=box, design=design,
                                            embedded=embedded,
-                                           landing=landing,
+                                           landing=landing, picture=picture,
                                            logo=logo),
                      form_page.page_csp(nonce, origins, script=True,
-                                        image=logo is not None or _has_pictures(landing)))
+                                        image=logo is not None or picture is not None
+                                        or _has_pictures(landing)))
         # UX-5: last, so a sighting holds the form row for the commit only.
         await form_seen.record(req, form)
         return page

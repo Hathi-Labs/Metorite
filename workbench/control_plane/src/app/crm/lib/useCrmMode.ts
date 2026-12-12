@@ -299,6 +299,14 @@ export function useRecycleFlag(): boolean {
 }
 
 /**
+ * CRX 6b (task 6131): true when an admin of this Native CRM may merge two records
+ * (`merge` of `GET /crm/mode`, behind `CRM_MERGE_ORGS`). Each route checks it again.
+ */
+export function useMergeFlag(enabled: boolean): boolean {
+  return useModeBody(enabled)?.merge === true;
+}
+
+/**
  * CRX 6d: true while the bin of this CRM is off and it still holds records. An admin
  * can then delete one for good. The list says 404 when it holds none.
  */
@@ -322,6 +330,15 @@ export function useFlowFlag(enabled: boolean): boolean {
  */
 export function useLeadReportsFlag(enabled: boolean): boolean {
   return useModeBody(enabled)?.cohorts === true;
+}
+
+/**
+ * CRX 9a (task 6149): true when this Native CRM gets the Explore screen under Reports
+ * (`explore` of `GET /crm/mode`, behind `CRM_EXPLORE_ORGS`). The same one read as the
+ * labels. The screen reads `GET /crm/aggregate`, which each member reads.
+ */
+export function useExploreFlag(enabled: boolean): boolean {
+  return useModeBody(enabled)?.explore === true;
 }
 
 /**

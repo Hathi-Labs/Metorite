@@ -116,6 +116,13 @@ gateway reads them.
   shows a checkbox, and a run pauses. :func:`bulk_edit_allowed` is the one
   check. A name in the list spends nothing, so its flip is gate
   ``enforcement-flip``. Fence: ``tests/unit/test_crm_bulk_edit_r8.py``.
+* ``CRM_TAGS_ORGS`` — the organization ids whose members may tag the records of
+  their CRM (CRX rung 6e, task 6132, ``crm_complete.md`` §12). The grammar is
+  the one of ``CRM_ORGS``. An empty list allows no organization: each
+  ``/crm/tags`` path answers 404, ``GET /crm/mode`` leaves out ``tags``, and a
+  list refuses a tag filter. :func:`tags_allowed` is the one check. A name in
+  the list spends nothing, so its flip is gate ``enforcement-flip``. Fence:
+  ``tests/unit/test_crm_tags_r8.py``.
 * ``CRM_IMPORT_ORGS`` — the organization ids whose admins may import a CSV or an
   Excel file (CRX rung 6a, task 2735, ``crm_complete.md`` §12). The grammar is
   the one of ``CRM_ORGS``. An empty list allows no organization: each
@@ -130,6 +137,13 @@ gateway reads them.
   The daily clean-up still runs. :func:`recycle_bin_allowed` is the one check. A
   name in the list spends nothing, so its flip is gate ``enforcement-flip``.
   Fence: ``tests/unit/test_crm_recycle_r8.py``.
+* ``CRM_MERGE_ORGS`` — the organization ids whose admins find and merge duplicate
+  records (CRX rung 6b, task 6131, ``crm_complete.md`` §12). The grammar is the one of
+  ``CRM_ORGS``. An org needs a place on ``CRM_RECYCLE_BIN_ORGS`` too, because the
+  record that goes is in the bin. An empty list allows no organization: the duplicates
+  and the merge answer 404, and ``GET /crm/mode`` leaves out ``merge``. An Undo of an
+  earlier merge still works. :func:`merge_allowed` is the one check. Its flip is gate
+  ``enforcement-flip``. Fence: ``tests/unit/test_crm_merge_r8.py``.
 * ``CRM_TASK_LINKS_ORGS`` — the organization ids whose tasks may name a CRM record
   (CRX rung 8a, task 6141, ``crm_complete.md`` §14). The grammar is the one of
   ``CRM_ORGS``. An empty list allows no organization: a CRM link on a task is the
@@ -324,10 +338,10 @@ gateway reads them.
   :func:`forms_allowed` too. 🔴 The flip is the owner's act. Fences:
   ``tests/unit/test_crm_forms.py``, ``tests/unit/test_crm_form_versions_r8.py``.
 * ``CRM_FORM_KIT_ORGS`` — the organization ids whose members may put a
-  choose-many question, a rating or a "show only if" rule in a web form
-  (CRM-FORMS WF-3d, task 6093, ``crm_conversational.md`` CRM-M10). The grammar
-  is the one of ``CRM_ORGS``. An empty list allows no organization: a save that
-  adds one is 409 ``kit_off``, and ``GET /crm/mode`` leaves out ``form_kit``. A
+  choose-many question, a rating, a "show only if" rule, the look ``picture``
+  or a layout in a web form (CRM-FORMS WF-3d and WF-3e, tasks 6093 and 6094,
+  ``crm_conversational.md`` CRM-M10). The grammar is the one of ``CRM_ORGS``.
+  An empty list allows no organization: a save that adds one is 409 ``kit_off``, and ``GET /crm/mode`` leaves out ``form_kit``. A
   form that holds one already keeps its page. :func:`form_kit_allowed` is the
   one check, and it needs :func:`forms_allowed` too. 🔴 The flip is the owner's
   act, after the release is final, because an older gateway refuses a stored
@@ -612,7 +626,7 @@ def crm_form_kit_orgs() -> frozenset[str]:
 
 def form_kit_allowed(organization_id: str | None) -> bool:
     """True when a member of this org may save a choose-many question, a rating
-    or a "show only if" rule (task 6093).
+    or a "show only if" rule (task 6093), or a layout (task 6094).
 
     It needs :func:`forms_allowed` AND a place on ``CRM_FORM_KIT_ORGS``, or ``*``
     there. It reads the settings on each call, so a reload applies a flip.
@@ -709,6 +723,26 @@ def cohorts_allowed(organization_id: str | None) -> bool:
         return False
     org = str(organization_id).strip().lower()
     orgs = crm_cohorts_orgs()
+    return ALL_ORGS in orgs or org in orgs
+
+
+def crm_explore_orgs() -> frozenset[str]:
+    """The organization ids that get the Explore screen (CRX 9a). Empty means none."""
+    return _parse_orgs(str(get_settings().crm_explore_orgs or ""))
+
+
+def explore_allowed(organization_id: str | None) -> bool:
+    """True when this org gets the Explore screen under Reports (CRX 9a).
+
+    It needs a place on ``CRM_EXPLORE_ORGS``, or ``*`` there. The screen adds
+    no route: it reads ``GET /crm/aggregate``, so this flag only says whether
+    ``GET /crm/mode`` shows it. It reads the settings on each call, so a SIGHUP
+    reload applies a flip (``docs/flag_reload.md``).
+    """
+    if not organization_id:
+        return False
+    org = str(organization_id).strip().lower()
+    orgs = crm_explore_orgs()
     return ALL_ORGS in orgs or org in orgs
 
 
@@ -876,6 +910,24 @@ def recycle_bin_allowed(organization_id: str | None) -> bool:
     return ALL_ORGS in orgs or org in orgs
 
 
+def crm_merge_orgs() -> frozenset[str]:
+    """The organization ids that merge duplicates (CRX 6b). Empty means none."""
+    return _parse_orgs(str(get_settings().crm_merge_orgs or ""))
+
+
+def merge_allowed(organization_id: str | None) -> bool:
+    """True when the admins of this org may merge two records (CRX 6b, task 6131).
+
+    It needs the Recycle bin (:func:`recycle_bin_allowed`), where the record that goes
+    waits for the Undo, AND a place on ``CRM_MERGE_ORGS``, or ``*`` there. It reads the
+    settings and nothing else, so a SIGHUP reload applies a flip."""
+    if not recycle_bin_allowed(organization_id):
+        return False
+    org = str(organization_id).strip().lower()
+    orgs = crm_merge_orgs()
+    return ALL_ORGS in orgs or org in orgs
+
+
 def crm_task_links_orgs() -> frozenset[str]:
     """The organization ids whose tasks may name a CRM record (CRX 8a). Empty means none."""
     return _parse_orgs(str(get_settings().crm_task_links_orgs or ""))
@@ -969,6 +1021,23 @@ def bulk_edit_allowed(organization_id: str | None) -> bool:
         return False
     org = str(organization_id).strip().lower()
     orgs = crm_bulk_edit_orgs()
+    return ALL_ORGS in orgs or org in orgs
+
+
+def crm_tags_orgs() -> frozenset[str]:
+    """The organizations whose members may tag a record, lower-cased."""
+    return _parse_orgs(str(get_settings().crm_tags_orgs or ""))
+
+
+def tags_allowed(organization_id: str | None) -> bool:
+    """True when the members of this org may tag records (CRX 6e, task 6132). It
+    needs the CRM switch with the CRM list (:func:`crm_org_allowed`) AND a place
+    on ``CRM_TAGS_ORGS``, or ``*`` there. It reads the settings and nothing else,
+    so a SIGHUP reload applies a flip (``docs/flag_reload.md``)."""
+    if not crm_org_allowed(organization_id):
+        return False
+    org = str(organization_id).strip().lower()
+    orgs = crm_tags_orgs()
     return ALL_ORGS in orgs or org in orgs
 
 
@@ -1393,6 +1462,16 @@ async def require_form_landing(
         raise HTTPException(status_code=404, detail="Not Found")
 
 
+async def require_form_pictures(
+    user: Annotated[UserContext, Depends(get_current_user)],
+) -> None:
+    """404 unless a form of the caller's organization may show a picture: on a
+    landing page (WF-4), or in the look ``picture`` (WF-3e). A dark org gets the
+    same 404 as with no forms."""
+    if not (form_landing_allowed(user.organization_id) or form_kit_allowed(user.organization_id)):
+        raise HTTPException(status_code=404, detail="Not Found")
+
+
 async def require_form_retry(
     user: Annotated[UserContext, Depends(get_current_user)],
 ) -> None:
@@ -1478,12 +1557,31 @@ async def require_crm_bulk_edit(
         raise HTTPException(status_code=404, detail="Not Found")
 
 
+async def require_crm_tags(
+    user: Annotated[UserContext, Depends(get_current_user)],
+) -> None:
+    """404 unless the caller's organization may tag records (CRX 6e). It runs
+    before the admin check (403) and before the handler reads the body. It reads
+    ``user.organization_id`` and nothing else from the request."""
+    if not tags_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail="Not Found")
+
+
 async def require_crm_recycle_bin(
     user: Annotated[UserContext, Depends(get_current_user)],
 ) -> None:
     """404 unless the caller's organization has a Recycle bin (CRX 6d). It runs
     before the admin check. It reads ``user.organization_id`` and nothing else."""
     if not recycle_bin_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail="Not Found")
+
+
+async def require_crm_merge(
+    user: Annotated[UserContext, Depends(get_current_user)],
+) -> None:
+    """404 unless the caller's organization merges records (CRX 6b). It runs before
+    the admin check. It reads ``user.organization_id`` and nothing else."""
+    if not merge_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail="Not Found")
 
 

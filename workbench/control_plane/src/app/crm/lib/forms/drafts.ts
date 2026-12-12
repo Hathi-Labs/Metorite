@@ -82,7 +82,7 @@ function turns(a: unknown, b: unknown): string {
 }
 
 const WORDS: Record<string, string> = { headline: "Headline", intro: "Line under it", button: "Button" };
-const LOOKS: Record<string, string> = { look: "look", columns: "columns", corners: "corners", color: "colour", background: "background", logo: "logo" };
+const LOOKS: Record<string, string> = { look: "look", columns: "columns", corners: "corners", color: "colour", background: "background", logo: "logo", layout: "layout", picture: "picture", picture_alt: "words of the picture" };
 
 function designLines(a: FormModel, b: FormModel): string[] {
   const was = (a.design ?? {}) as Record<string, unknown>;

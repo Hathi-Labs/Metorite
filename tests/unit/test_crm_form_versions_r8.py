@@ -156,6 +156,19 @@ def test_the_public_door_names_no_draft_and_no_version() -> None:
     assert "crm_form_versions" not in door and ".pending" not in door
 
 
+def test_a_summary_names_the_parts_of_a_form_and_no_key() -> None:
+    from gateway.routes.crm import form_versions
+    from gateway.routes.crm.forms import FORM_KEYS
+
+    assert set(FORM_KEYS) <= set(form_versions.PART_WORDS)
+    assert form_versions.parts_of(["fields", "target", "routing", "later_key"]) == [
+        "Questions", "Where answers go", "later key"]
+    # The same words as ``partsOfKeys`` of the workbench.
+    words = (Path(__file__).resolve().parents[2] / "workbench/control_plane/src/app/crm/lib/forms"
+             / "drafts.ts").read_text(encoding="utf-8")
+    assert all(f'"{w}"' in words for w in form_versions.PART_WORDS.values())
+
+
 def test_the_migration_is_one_file_and_expands_only() -> None:
     assert len(_HITS) == 1, _HITS
     sql = "\n".join(line for line in _HITS[0].read_text(encoding="utf-8").splitlines()
@@ -893,6 +906,7 @@ async def test_each_write_logs_one_row(on) -> None:
                       ({"pending": None}, {"pending": {"name": "Contact us"}}),
                       ({"pending": {"name": "Contact us"}}, {"pending": None})))
     assert all(form["token"] not in r.summary for r in rows)
+    assert any(r.summary.endswith("that are not published: Form name") for r in rows)
 
 
 # ── 9. The flag off ─────────────────────────────────────────────────────────

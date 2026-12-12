@@ -1,4 +1,4 @@
-"""CRM · the pictures of a landing page (CRM-FORMS WF-4, slice LP-3, task 5900).
+"""CRM · the pictures of a web form (CRM-FORMS WF-4, slice LP-3, task 5900).
 
 Spec: ``project-docs/specs/crm_conversational.md`` CRM-M10, "WF-4 build notes".
 Table: ``crm_form_pictures`` (migration 702). Epic 4933.
@@ -7,7 +7,8 @@ Table: ``crm_form_pictures`` (migration 702). Epic 4933.
     GET    /crm/forms/pictures    {items: [{id, name}]}, ?ids=<id>,<id>
 
 This module is the one writer and the one reader of the table. A part of a
-landing page (``form_landing``, the kind ``picture``) names a row by its id.
+landing page (``form_landing``, the kind ``picture``) names a row by its id. So
+does the look ``picture`` of a form (``form_design``, WF-3e).
 
 **What is stored is what the confined child wrote, never what came in.** The
 body is ``{"data": "<base64>", "name": "<file name>"}``, of at most
@@ -66,7 +67,7 @@ from acb_common import get_logger
 from fastapi import Depends, HTTPException, Query, Request
 from gateway import signature_image
 from gateway.avatar import AvatarError, sniff
-from gateway.routes.crm import flags, form_landing
+from gateway.routes.crm import flags, form_design, form_landing
 from gateway.routes.crm.core import _tenant_session, current_tenant, router
 from sqlalchemy import text
 
@@ -295,6 +296,9 @@ _SWEEP_SQL = (
     "AND NOT EXISTS (SELECT 1 FROM crm_forms f WHERE f.organization_id = p.organization_id "
     "  AND f.deleted_at IS NULL AND f.landing IS NOT NULL "
     "  AND strpos(f.landing::text, p.id::text) > 0)"
+    # WF-3e: so does the picture of the look of a form.
+    " AND NOT EXISTS (SELECT 1 FROM crm_forms f WHERE f.organization_id = p.organization_id "
+    "  AND f.deleted_at IS NULL AND strpos(f.design::text, p.id::text) > 0)"
     # WF-3c: so does a picture that the draft of a live form names. The flag does not
     # count here, because a flip off and on again must find the draft whole.
     " AND NOT EXISTS (SELECT 1 FROM crm_forms f WHERE f.organization_id = p.organization_id "
@@ -328,7 +332,7 @@ async def _count(db: Any, org: str) -> int:
     return int((await db.execute(text(_COUNT_SQL), {"org": org})).scalar_one())
 
 
-_GATE = [Depends(flags.require_crm_forms), Depends(flags.require_form_landing)]
+_GATE = [Depends(flags.require_crm_forms), Depends(flags.require_form_pictures)]
 
 
 @router.post("/forms/pictures", status_code=201, dependencies=_GATE)
@@ -391,11 +395,21 @@ async def check(db: Any, landing: Any, stored: Any) -> None:
     """422 ``unknown_picture`` when a save names a picture that the org does not
     hold. A picture that the stored page names already passes, so a row that is
     gone never stops another change of the form."""
-    new = sorted(set(form_landing.picture_ids(landing)) - set(form_landing.picture_ids(stored)))
+    await _check(db, set(form_landing.picture_ids(landing)) - set(form_landing.picture_ids(stored)))
+
+
+async def check_look(db: Any, picture: Any, stored: Any) -> None:
+    """:func:`check` for *picture*, the id in the look of a save (WF-3e), and
+    *stored*, the one of the form of before."""
+    await _check(db, {picture} - {None, stored})
+
+
+async def _check(db: Any, ids: set[str]) -> None:
+    new = sorted(ids)
     if not new:
         return
     if await missing(db, new):
-        raise _refuse("unknown_picture", ("A picture of this page is gone. Add it again.", 422))
+        raise _refuse("unknown_picture", ("A picture of this form is gone. Add it again.", 422))
 
 
 # ── The draw ────────────────────────────────────────────────────────────────
@@ -446,10 +460,20 @@ CACHE = _Cache()
 
 
 async def read(db: Any, org: str | None, landing: Any) -> dict[str, Picture]:
-    """The pictures of *landing* by id. *db* is the session that binds *org*.
+    """The pictures of *landing* by id (:func:`_read`)."""
+    return await _read(db, org, form_landing.picture_ids(landing))
+
+
+async def of_look(db: Any, org: str | None, design: Mapping[str, Any]) -> Picture | None:
+    """The picture of the look of *design* (WF-3e), or None."""
+    picture = form_design.picture_id(design)
+    return (await _read(db, org, [picture])).get(picture) if picture else None
+
+
+async def _read(db: Any, org: str | None, ids: list[str]) -> dict[str, Picture]:
+    """The pictures of *ids* by id. *db* is the session that binds *org*.
     It reads in a savepoint and never raises. A picture that is gone is left
     out."""
-    ids = form_landing.picture_ids(landing)
     if not ids or not org:
         return {}
     try:
@@ -490,7 +514,9 @@ __all__ = [
     "Picture",
     "add_picture",
     "check",
+    "check_look",
     "keep",
     "make",
+    "of_look",
     "read",
 ]

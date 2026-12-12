@@ -28,6 +28,7 @@ The R8 half (the states, company B and the QR answer on a real database) is
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import re
@@ -112,8 +113,9 @@ def test_the_script_route_is_public_and_touches_no_database() -> None:
 
 
 def test_form_js_is_small_and_checks_origin_and_source() -> None:
-    src = _FORM_JS.read_text(encoding="utf-8")
-    assert len(src.encode("utf-8")) < 3072
+    assert len(_FORM_JS.read_bytes()) < 3072
+    # The served file is this source made small (``embedScript.test.ts`` proves it).
+    src = _FORM_JS.parents[2].joinpath("embed", "form.js").read_text(encoding="utf-8")
     assert "e.origin !== origin" in src and "e.source !== f.contentWindow" in src
 
 
@@ -344,6 +346,51 @@ def test_the_embed_answer() -> None:
                             {"tag": "stall", "url": f"{url}?tag=stall"}]
     assert [q["tag"] for q in out["qr"]] == [None, "website", "stall"]
     assert out["qr"][2]["svg_url"] == f"/crm/forms/{_row().id}/qr.svg?tag=stall"
+
+
+def test_the_codes_of_a_popup_and_a_side_tab() -> None:
+    base = "https://forms.shop.test"
+    plain = form_embed.embed_out(_row(), base)
+    assert not {"popup_snippet", "tab_snippet"} & set(plain)
+    out = form_embed.embed_out(_row(design={"headline": 'Book "now"', "color": "#8a3b1f"}), base,
+                               popups=True)
+    assert out["popup_snippet"] == (
+        f'<script src="{base}/f/embed.js" data-form="{_TOKEN}" data-show="popup" '
+        'data-title="Book &quot;now&quot;" data-color="#8a3b1f" data-ink="#ffffff" async></script>')
+    assert out["tab_snippet"] == out["popup_snippet"].replace('"popup"', '"tab"')
+    assert {k: v for k, v in out.items() if k not in ("popup_snippet", "tab_snippet")} == \
+        form_embed.embed_out(_row(design={"headline": 'Book "now"', "color": "#8a3b1f"}), base)
+
+
+def test_the_words_and_the_colours_of_the_button() -> None:
+    def code(name: str, **design: Any) -> str:
+        return form_embed.popup_snippet("https://f.test", _TOKEN, "tab", design, name)
+
+    assert 'data-title="Contact us"' in code("Contact us") and "data-color" not in code("Contact us")
+    assert 'data-title="Open the form"' in code("x" * 33) and 'data-title="Open the form"' in code(" ")
+    assert 'data-title="Send it"' in code("x" * 33, button="Send it")
+    assert 'data-ink="#000000"' in code("F", color="#ffee00")
+
+
+@pytest.mark.parametrize("on", [True, False])
+def test_the_flag_gates_the_codes_of_a_popup(monkeypatch, on: bool) -> None:
+    import contextlib
+
+    @contextlib.asynccontextmanager
+    async def session() -> Any:
+        yield None
+
+    async def load(_db: Any, _id: str) -> Any:
+        return _row()
+
+    monkeypatch.setattr(form_embed, "_tenant_session", session)
+    monkeypatch.setattr(form_embed, "_load", load)
+    monkeypatch.setattr(form_embed, "_base", lambda: "https://f.test")
+    monkeypatch.setattr(form_embed.flags, "form_kit_allowed", lambda org: on and org == "org-1")
+    from types import SimpleNamespace
+
+    out = asyncio.run(form_embed.form_embed(_row().id, SimpleNamespace(organization_id="org-1")))
+    assert ("popup_snippet" in out, "tab_snippet" in out) == (on, on)
 
 
 def test_each_attribute_value_of_a_code_is_escaped() -> None:

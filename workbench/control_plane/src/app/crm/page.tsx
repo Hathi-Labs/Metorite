@@ -78,16 +78,22 @@ import ConversionStrip from "./components/ConversionStrip";
 import { stripDealPipeline } from "./lib/funnelStrip";
 import StageTime from "./components/StageTime";
 import FunnelScreen from "./components/FunnelScreen";
+import ExploreScreen from "./components/ExploreScreen";
 import LeadReports from "./components/LeadReports";
 import Reports from "./components/Reports";
 import RecordSheet from "./components/RecordSheet";
 import ModuleList from "./components/ModuleList";
 import ModuleRecordSheet from "./components/ModuleRecordSheet";
-import BulkDialog, { BulkBar } from "./components/BulkEdit";
+import BulkDialog, { BulkBar, type BulkWhat } from "./components/BulkEdit";
+import RecordTags from "./components/RecordTags";
+import TagsCard from "./components/TagsCard";
 import DeleteRecord, { type DeleteAsk } from "./components/DeleteRecord";
 import ImportCard from "./components/ImportCard";
+import DuplicatesCard from "./components/DuplicatesCard";
 import RecycleBinCard from "./components/RecycleBinCard";
 import ValueGroupsCard from "./components/ValueGroupsCard";
+import { TAG, tagFilters, withTags } from "./lib/tags";
+import { useTags } from "./lib/useTags";
 import { LEAD_SOURCE, leadSourceFilters, withLeadSource } from "./lib/valueGroups";
 import { isImportEntity, type ImportEntity } from "./lib/importData";
 import { useValueGroups } from "./lib/useValueGroups";
@@ -98,7 +104,7 @@ import type { FieldDef } from "./lib/fields";
 import { isOwn, makeModuleOffered } from "./lib/ownModules";
 import { moduleLabel, type ModuleLink } from "./lib/modules";
 import { openModuleRecord, selectModule } from "./lib/urlState";
-import { NO_PICK, isPicked, pickScreen, togglePick, type Picked } from "./lib/bulkEdit";
+import { NO_PICK, filterWords, isPicked, pickScreen, togglePick, type Picked } from "./lib/bulkEdit";
 import { useCoreStates, useModules, useOverlays, useSourceLabels } from "./lib/useCrmMode";
 import { SlotSuggestionArea, useSuggestions } from "./components/Suggestions";
 import OpenQuestionsCard, { useQuestions } from "./components/OpenQuestions";
@@ -140,8 +146,11 @@ import { useBoardShape } from "./lib/useBoardShape";
 import { readCardSort, writeCardSort, type CardSort } from "./lib/nextActivity";
 import { chatScope } from "@/lib/sessions";
 import { chipsFor, exportQuery, queryString } from "./lib/filters";
+import { EXPLORE_START } from "./lib/exploreUrl";
+import { exploreHoldsReports, openExplore, reloadReportsTab } from "./lib/explore";
 import { pickable, readColumns } from "./lib/fields";
-import { pruneFilters } from "./lib/filterBar";
+import { customFilters, pruneFilters } from "./lib/filterBar";
+import { filterFields } from "./lib/filterFields";
 import {
   clearFilters,
   isFiltered,
@@ -204,9 +213,11 @@ import {
   useFunnelFlag,
   useImportFlag,
   useLeadReportsFlag,
+  useExploreFlag,
   useSavedFunnelsFlag,
   useJourneyFlag,
   useBinLeft,
+  useMergeFlag,
   useRecycleFlag,
   useStageTimeFlag,
   useTaskLinksFlag,
@@ -306,9 +317,11 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   // CRX 6c (task 6130): the ticks of a list, for an admin of a Native CRM.
   const bulkFlag = useBulkFlag(ctx.mode === "native") && ctx.isAdmin;
   const [bulkPick, setBulkPick] = useState<{ on: string; picked: Picked }>({ on: "", picked: NO_PICK });
-  const [bulkEdit, setBulkEdit] = useState<"owner" | "field" | null>(null);
+  const [bulkEditing, setBulkEdit] = useState<{ on: string; what: BulkWhat } | null>(null);
   // CRX 6d (task 6114): a delete with an Undo, and the Recycle bin of an admin.
   const recycleFlag = useRecycleFlag();
+  // CRX 6b (task 6131): the duplicates, for an admin.
+  const mergeFlag = useMergeFlag(ctx.isAdmin);
   // The bin is off and it still holds records: an admin can delete one for good.
   const binLeft = useBinLeft(ctx.isAdmin && !recycleFlag && view.tab === "settings");
   const [deleting, setDeleting] = useState<DeleteAsk | null>(null);
@@ -327,6 +340,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   const stageTimeFlag = useStageTimeFlag(true);
   // CRX 5d (task 6126): "Leads by month" and "Which source pays", under the Funnel.
   const leadReportsFlag = useLeadReportsFlag(ctx.mode === "native");
+  // CRX 9a: Explore, under the Reports tab, on `CRM_EXPLORE_ORGS`.
+  const exploreFlag = useExploreFlag(ctx.mode === "native");
   const canMakeModule = makeModuleOffered({ mode: ctx.mode, flag: modulesFlag, isAdmin: ctx.isAdmin });
   const [makingModule, setMakingModule] = useState(false);
   const [makingRecord, setMakingRecord] = useState(false);
@@ -380,9 +395,11 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   const { defs: filterDefs, loading: defsLoading } = useFieldDefs(filterEntity);
   // CRX 2b (task 6056): the groups of the lead sources. Off the flag there is none.
   const valueGroups = useValueGroups(filterEntity === "leads");
+  // CRX 6e (task 6132): the tags of the company. Off the flag there is none.
+  const tags = useTags();
   const checkDefs = useMemo(
-    () => withLeadSource(filterEntity, filterDefs, valueGroups.on),
-    [filterEntity, filterDefs, valueGroups.on],
+    () => withTags(withLeadSource(filterEntity, filterDefs, valueGroups.on), tags.on),
+    [filterEntity, filterDefs, valueGroups.on, tags.on],
   );
   /** The owner filter's choices: every member and record owner (CRM-X1). */
   // Always read: every surface names an owner by the name of this list.
@@ -405,6 +422,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   );
   const cardSort: CardSort =
     pickedSort && pickedSort.scope === memberScope ? pickedSort.sort : savedSort;
+  const exploring = exploreHoldsReports(view, exploreFlag);
   const loadView = useMemo(
     () => ({ ...pruned.view, pipelineId: listPipelineId, cardSort }),
     [pruned.view, listPipelineId, cardSort],
@@ -412,7 +430,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   /** Custom filters wait for the definitions that check them. */
   const hasCustom = Object.keys(view.custom).length > 0;
   const waitingForDefs =
-    (defsLoading && hasCustom) || (valueGroups.unknown && LEAD_SOURCE in view.custom);
+    (defsLoading && hasCustom) || (valueGroups.unknown && LEAD_SOURCE in view.custom) ||
+    (tags.unknown && TAG in view.custom);
   /** The definitions failed: the custom filters cannot be checked, so nothing is fetched. */
   const unchecked = !defsLoading && pruned.unchecked;
   const boardOn = isBoardView(view);
@@ -572,6 +591,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     // Reports waits too, so a link with `?pipeline=` reads once (CRM-M3f).
     if (view.tab === "reports" && pipelinesLoading) return;
     if (waitingForDefs || unchecked) return;
+    // CRX 9a: Explore holds the Reports tab, and its filters are not the filters of the reports. Reading them would waste reads and could put a banner over Explore.
+    if (exploring) return;
     if (boardOn) {
       if (view.tab === "leads") store.loadLeadBoard(loadView);
       else store.loadBoard(loadView);
@@ -593,6 +614,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   }, [
     view.tab,
     view.layout,
+    exploring,
     listPipelineId,
     reportPipeline,
     pipelinesLoading,
@@ -633,6 +655,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   const picked = bulkFlag && bulkPick.on === bulkOn ? bulkPick.picked : NO_PICK;
   const setPicked = (next: Picked) => setBulkPick({ on: bulkOn, picked: next });
   const anyPicked = picked.all || picked.ids.length > 0;
+  // The dialog belongs to that list too, so another list never opens it again.
+  const bulkEdit = bulkEditing?.on === bulkOn ? bulkEditing.what : null;
   // How many fields the Columns dialog would offer. The button hides at 0.
   const { layout: columnLayout } = useFieldLayout(filterEntity);
   const columnChoices = pickable(
@@ -683,9 +707,12 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     // from, so its re-read is the same call the page makes on mount.
     else if (view.tab === "settings") void store.loadVocabulary();
     else if (view.tab === "reports") {
-      setReportNotice(null);
+      // The funnel, and Explore when it is open, read again by this token.
       setFunnelReload((n) => n + 1);
-      void store.loadReports(loadView, reportPipeline);
+      reloadReportsTab(view, exploreFlag, {
+        clearNotice: () => setReportNotice(null),
+        loadReports: () => void store.loadReports(loadView, reportPipeline),
+      });
     }
     else if (view.tab === "module") setModuleReload((n) => n + 1);
     else if (view.tab === "forms") setFormsReload((n) => n + 1);
@@ -1001,9 +1028,11 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
       rules: rules.gate,
       valueGroups: valueGroups.on,
       imports: importFlag,
+      tags: tags.on,
       recycle: recycleFlag || binLeft,
+      merge: mergeFlag,
     }),
-    [ctx.isAdmin, ctx.mode, studioAdmin, questions.gate, questionsOpen, rules.gate, valueGroups.on, importFlag, recycleFlag, binLeft],
+    [ctx.isAdmin, ctx.mode, studioAdmin, questions.gate, questionsOpen, rules.gate, valueGroups.on, importFlag, tags.on, recycleFlag, binLeft, mergeFlag],
   );
   const settingsSection = shownSection(view.section, sectionCtx);
   // CRM-U17b-2a and U17b-3: the ONE undo scope of the CRM. It follows the tab
@@ -1420,7 +1449,10 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                 search={!boardOn || view.tab === "deals" || view.tab === "leads"}
                 stages={boardOn ? [] : chips}
                 fieldDefs={barDefs}
-                extra={leadSourceFilters(filterEntity, valueGroups, view, filterDefs)}
+                extra={[
+                  ...leadSourceFilters(filterEntity, valueGroups, view, filterDefs),
+                  ...tagFilters(tags.on, tags.tags, view),
+                ]}
                 mirror={ctx.mode === "mirror"}
                 removed={waitingForDefs ? [] : pruned.removed}
                 unchecked={unchecked}
@@ -1551,6 +1583,18 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
               own={ownModule}
               onNew={ownModule && mayCreate ? () => setMakingRecord(true) : undefined}
             />
+          ) : exploring && view.explore ? (
+            <ExploreScreen
+              view={view}
+              choice={view.explore}
+              onChange={go}
+              owners={owners}
+              mirror={ctx.mode === "mirror"}
+              reloadToken={funnelReload}
+              pipelines={pipelines}
+              pipelinesLoading={pipelinesLoading}
+              statuses={{ leads: store.leadStatuses, deals: store.dealStatuses }}
+            />
           ) : view.tab === "reports" ? (
             <Reports
               reports={store.reports}
@@ -1566,6 +1610,13 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
               stageTime={stageTimeFlag ? <StageTime pipelineId={reportPipeline} /> : null}
               funnelScreen={funnelFlag ? <FunnelScreen pipelines={pipelines} pipelineId={reportPipeline} reloadToken={funnelReload} flow={flowFlag} saved={savedFunnelsFlag ? { id: view.funnelId ?? null, isAdmin: ctx.isAdmin, me: access.email || null, onOpen: (id) => go({ ...view, funnelId: id }) } : null} /> : null}
               leadReports={leadReportsFlag ? <LeadReports reloadToken={funnelReload} /> : null}
+              exploreEntry={
+                exploreFlag ? (
+                  <Button variant="secondary" size="sm" icon="ChartColumn" onClick={() => go(openExplore(view, EXPLORE_START))}>
+                    Explore
+                  </Button>
+                ) : null
+              }
             />
           ) : view.tab === "forms" ? (
             // CRM-FORMS-UI (task 4934): its own loads and writes, through `FormsApi`.
@@ -1590,9 +1641,20 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
           ) : view.tab === "settings" && settingsSection === "value-groups" ? (
             // CRX 2b: an admin section of its own, as the Change history is.
             <ValueGroupsCard />
+          ) : view.tab === "settings" && settingsSection === "tags" ? (
+            // CRX 6e: an admin section of its own, as the value groups are.
+            <TagsCard />
           ) : view.tab === "settings" && settingsSection === "import" ? (
             // CRX 6a: an admin section of its own, as the value groups are.
             <ImportCard startWith={importEntity} />
+          ) : view.tab === "settings" && settingsSection === "duplicates" ? (
+            // CRX 6b: an admin section of its own, as the import is.
+            <DuplicatesCard
+              onOpen={(entity, id) => {
+                const param = SHEET_PARAMS.find((p) => SHEET_ENTITY[p] === entity);
+                if (param) go(openRecord(view, param, id));
+              }}
+            />
           ) : view.tab === "settings" && settingsSection === "recycle-bin" ? (
             // CRX 6d: an admin section of its own, as the import is.
             <RecycleBinCard
@@ -1671,7 +1733,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                   filtered={isFiltered(view)}
                   onAll={() => setPicked({ all: true, ids: [] })}
                   onClear={() => setPicked(NO_PICK)}
-                  onEdit={setBulkEdit}
+                  tags={(tags.tags ?? []).length > 0}
+                  onEdit={(what) => setBulkEdit({ on: bulkOn, what })}
                 />
               )}
               {anyPicked && bulkEdit && (
@@ -1681,6 +1744,15 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                   picked={picked}
                   total={store.total}
                   query={bulkQuery}
+                  filters={filterWords(
+                    view,
+                    filterFields(listEntity, [
+                      ...leadSourceFilters(listEntity, valueGroups, view, filterDefs),
+                      ...tagFilters(tags.on, tags.tags, view),
+                      ...customFilters(columnLayout?.studio === true ? columnLayout.fields : barDefs, true),
+                    ]),
+                    { statuses: statusesFor(listEntity), owners },
+                  )}
                   owners={owners}
                   onClose={(changed) => {
                     setBulkEdit(null);
@@ -1750,6 +1822,17 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
             statuses={statusesFor(view.record.entity)}
             places={recordPlaces}
             journey={journeyFlag}
+            tags={
+              tags.on ? (
+                <RecordTags
+                  key={`${view.record.entity}:${view.record.id}`}
+                  entity={view.record.entity}
+                  id={view.record.id}
+                  all={tags.tags ?? []}
+                  onChanged={() => TAG in view.custom && reload()}
+                />
+              ) : null
+            }
             tasks={taskLinksFlag}
             timeline={store.timeline}
             dealContacts={store.dealContacts}
