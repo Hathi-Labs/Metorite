@@ -1,0 +1,197 @@
+import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
+
+import { RUPEES_PER_CREDIT } from "@/app/settings/billing/lib/billing";
+
+import {
+  DEFAULT_SORT,
+  USAGE_CAPABILITY,
+  USAGE_COLUMNS,
+  USAGE_URL,
+  appNames,
+  companyLine,
+  creditCell,
+  lastActiveCell,
+  nextSort,
+  notActive,
+  readUsageReport,
+  restLine,
+  sortUsageRows,
+  type UsageReport,
+  type UsageRow,
+} from "./usageTable";
+
+/**
+ * ORG-USAGE-1 (`launch_surface.md` §12.8, items (h), (i) and (g)): the sort,
+ * the absence of a rank column, "Not available", and the rupee value on the
+ * company line only.
+ */
+
+function row(over: Partial<UsageRow>): UsageRow {
+  return {
+    email: "a@x.test",
+    name: "A",
+    status: "active",
+    days_active: 0,
+    questions: 0,
+    credits: "0.0000",
+    apps: [],
+    last_active: null,
+    ...over,
+  };
+}
+
+const ROWS: UsageRow[] = [
+  row({ email: "c@x.test", name: "Chitra", questions: 9, days_active: 3, credits: "4.5000", apps: ["chat"] }),
+  row({ email: "a@x.test", name: "anil", questions: 2, days_active: 1, credits: "12.0000", apps: ["chat", "projects"] }),
+  row({ email: "b@x.test", name: "Bala", questions: 0, days_active: 0, credits: null }),
+  row({ email: "d@x.test", name: "", questions: 0, days_active: 0, credits: "0.0000", last_active: "2026-12-01T10:00:00Z" }),
+];
+
+function report(over: Partial<UsageReport> = {}): UsageReport {
+  return {
+    window: { start: "2026-12-07", end: "2026-12-13", days: 7, tz: "Asia/Kolkata" },
+    rows: ROWS,
+    company: { members: 4, active: 2, questions: 11, credits: "17.5000" },
+    rest: { credits: "1.0000" },
+    ai: { available: true },
+    ...over,
+  };
+}
+
+describe("the sort", () => {
+  it("opens sorted by name, A to Z, with the email for a blank name", () => {
+    expect(DEFAULT_SORT).toEqual({ key: "name", direction: "asc" });
+    const names = sortUsageRows(ROWS, "name", "asc").map((r) => r.email);
+    expect(names).toEqual(["a@x.test", "b@x.test", "c@x.test", "d@x.test"]);
+  });
+
+  it("sorts by questions, and a second click turns the order round", () => {
+    const up = sortUsageRows(ROWS, "questions", "asc").map((r) => r.questions);
+    expect(up).toEqual([0, 0, 2, 9]);
+    const turned = nextSort({ key: "questions", direction: "asc" }, "questions");
+    expect(turned).toEqual({ key: "questions", direction: "desc" });
+    const down = sortUsageRows(ROWS, turned.key, turned.direction).map((r) => r.questions);
+    expect(down).toEqual([9, 2, 0, 0]);
+    // A new column starts A to Z, low to high.
+    expect(nextSort(turned, "credits")).toEqual({ key: "credits", direction: "asc" });
+  });
+
+  it("puts a credit that is not available after every number, in both directions", () => {
+    const up = sortUsageRows(ROWS, "credits", "asc").map((r) => r.credits);
+    expect(up).toEqual(["0.0000", "4.5000", "12.0000", null]);
+    const down = sortUsageRows(ROWS, "credits", "desc").map((r) => r.credits);
+    expect(down).toEqual(["12.0000", "4.5000", "0.0000", null]);
+  });
+
+  it("sorts never-active members last by last active", () => {
+    const rows = [row({ email: "x@x.test", name: "X", last_active: "2026-12-12T00:00:00Z" }), ...ROWS];
+    const order = sortUsageRows(rows, "last_active", "desc").map((r) => r.email);
+    expect(order.slice(0, 2)).toEqual(["x@x.test", "d@x.test"]);
+  });
+
+  it("keeps the input order unchanged", () => {
+    const before = ROWS.map((r) => r.email);
+    sortUsageRows(ROWS, "questions", "desc");
+    expect(ROWS.map((r) => r.email)).toEqual(before);
+  });
+});
+
+describe("no rank and no score", () => {
+  it("has the five counts and the member, and no rank column", () => {
+    expect(USAGE_COLUMNS.map((c) => c.key)).toEqual([
+      "name", "days_active", "questions", "credits", "apps", "last_active",
+    ]);
+    const words = USAGE_COLUMNS.map((c) => c.label.toLowerCase()).join(" ");
+    for (const banned of ["rank", "score", "#", "position", "top", "least"]) {
+      expect(words).not.toContain(banned);
+    }
+  });
+
+  it("the tab draws no rank number and no colour for a low or a high person", () => {
+    // The code only: the header comment states the rule in words.
+    const tab = readFileSync(`${__dirname}/../UsageTab.tsx`, "utf8")
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .replace(/^\s*\/\/.*$/gm, "");
+    expect(tab).not.toMatch(/rank|score/i);
+    // A row never takes a status colour from its counts.
+    expect(tab).not.toMatch(/text-(success|warning|destructive)[^"]*\}\s*>\s*\{row\.(questions|days_active)/);
+  });
+
+  it("filters the members with 0 days active", () => {
+    expect(notActive(ROWS).map((r) => r.email)).toEqual(["b@x.test", "d@x.test"]);
+  });
+});
+
+describe("credits and the rupee value", () => {
+  it("a row shows credits, never rupees", () => {
+    expect(creditCell("12.0000")).toBe("12");
+    expect(creditCell("4.5000")).toBe("4.5");
+    expect(creditCell("12.0000")).not.toMatch(/₹|rs|inr/i);
+  });
+
+  it("a credit that the Console did not give reads Not available", () => {
+    expect(creditCell(null)).toBe("Not available");
+  });
+
+  it("the company line is the one place with a rupee value", () => {
+    const line = companyLine(report());
+    expect(line.active).toBe("2 of 4 members active");
+    expect(line.questions).toBe("11 questions");
+    expect(line.credits).toContain("17.5 credits");
+    expect(line.credits).toContain("₹");
+    expect(line.credits).toContain(String(17.5 * RUPEES_PER_CREDIT));
+    expect(restLine(report())).not.toContain("₹");
+  });
+
+  it("with the Console out, the company line says Not available and the rest line goes", () => {
+    const out = report({ company: { members: 4, active: 2, questions: 11, credits: null }, rest: { credits: null } });
+    expect(companyLine(out).credits).toBe("AI used: Not available");
+    expect(restLine(out)).toBeNull();
+  });
+});
+
+describe("the cells", () => {
+  it("last active is a day in India, or Never", () => {
+    expect(lastActiveCell(null)).toBe("Never");
+    // 20:00 UTC on 13 Dec is 14 Dec in India.
+    expect(lastActiveCell("2026-12-13T20:00:00Z")).toContain("14");
+  });
+
+  it("the apps show their names on hover", () => {
+    expect(appNames(["chat", "projects", "studio"])).toBe("Chat, Projects, AI Studio");
+  });
+});
+
+describe("the read", () => {
+  it("reads a 200 answer and refuses a shape it cannot draw", () => {
+    expect(readUsageReport(report())).not.toBeNull();
+    expect(readUsageReport(null)).toBeNull();
+    expect(readUsageReport({ rows: "x" })).toBeNull();
+    expect(readUsageReport({ rows: [] })).toBeNull();
+  });
+
+  it("the hook reads the literal path, so the chat parity fence sees it", () => {
+    const hook = readFileSync(`${__dirname}/useUsageReport.ts`, "utf8");
+    expect(USAGE_URL).toBe("/api/admin/usage/members");
+    expect(hook).toContain('fetch("/api/admin/usage/members"');
+  });
+});
+
+describe("who sees the tab (h)", () => {
+  it("the page reads the usage only for a holder of admin:audit:read", () => {
+    expect(USAGE_CAPABILITY).toBe("admin:audit:read");
+    const page = readFileSync(`${__dirname}/../OrganizationAdmin.tsx`, "utf8");
+    expect(page).toContain("hasCapability(access, USAGE_CAPABILITY)");
+    expect(page).toContain("useUsageReport(canReadUsage)");
+    // The tab draws only on a 200 answer of the read (§12.7).
+    expect(page).toMatch(/\.\.\.\(usage\.report\s*\?\s*\[/);
+    // Never keyed on is_admin: a manager is an admin of the roster.
+    expect(page).not.toMatch(/is_admin[^\n]*usage|usage[^\n]*is_admin/);
+  });
+
+  it("a 404 of the read takes the report away", () => {
+    const hook = readFileSync(`${__dirname}/useUsageReport.ts`, "utf8");
+    expect(hook).toMatch(/res\.status === 404 \|\| !hasReport\.current/);
+  });
+});

@@ -1,0 +1,231 @@
+/**
+ * usageTable: the rules of the Usage tab of Organisation (ORG-USAGE-1).
+ *
+ * Owning spec: `project-docs/specs/launch_surface.md` §12 (D273). The read
+ * is `GET /api/admin/usage/members`, which the gateway answers from the
+ * session (`routes/admin/usage.py`).
+ *
+ * The rules that live here, so a test can reach them:
+ *
+ * 1. **A sortable table is the only order** (§12.2). No rank column, no score,
+ *    and no mark on a person. The table opens sorted by name (§12.5 rule 4).
+ * 2. **A credit that the Console did not give is not a zero.** It reads
+ *    "Not available", and it sorts after every number in both directions.
+ * 3. **The rupee value shows only on the company line** (D273 point 5). The
+ *    rows show credits. `RUPEES_PER_CREDIT` is the one rate, from Billing.
+ *
+ * Fence: `usageTable.test.ts`.
+ */
+
+import {
+  creditsToRupees,
+  formatCredits,
+  formatRupees,
+} from "@/app/settings/billing/lib/billing";
+
+/** The capability that opens the Usage tab (§12.4). No new grant word. */
+export const USAGE_CAPABILITY = "admin:audit:read";
+
+/** The browser read. A literal path, so the chat parity fence can read it. */
+export const USAGE_URL = "/api/admin/usage/members";
+
+export interface UsageRow {
+  email: string;
+  name: string;
+  status: string;
+  days_active: number;
+  questions: number;
+  /** Credits as a decimal string, or null when the Console gave no answer. */
+  credits: string | null;
+  apps: string[];
+  /** ISO time of the latest question or task made by hand, or null. */
+  last_active: string | null;
+}
+
+export interface UsageReport {
+  window: { start: string; end: string; days: number; tz: string };
+  rows: UsageRow[];
+  company: { members: number; active: number; questions: number; credits: string | null };
+  rest: { credits: string | null };
+  ai: { available: boolean };
+}
+
+export type UsageSortKey =
+  | "name"
+  | "days_active"
+  | "questions"
+  | "credits"
+  | "apps"
+  | "last_active";
+
+export type SortDirection = "asc" | "desc";
+
+export interface UsageColumn {
+  key: UsageSortKey;
+  label: string;
+  /** A number column aligns right. */
+  numeric: boolean;
+}
+
+/** The columns, in order. No rank and no score column (§12.2). */
+export const USAGE_COLUMNS: readonly UsageColumn[] = [
+  { key: "name", label: "Member", numeric: false },
+  { key: "days_active", label: "Days active", numeric: true },
+  { key: "questions", label: "Questions", numeric: true },
+  { key: "credits", label: "AI used", numeric: true },
+  { key: "apps", label: "Apps used", numeric: true },
+  { key: "last_active", label: "Last active", numeric: false },
+];
+
+/** The words of an app that the report counts. */
+const APP_NAMES: Record<string, string> = {
+  chat: "Chat",
+  projects: "Projects",
+  studio: "AI Studio",
+};
+
+export function appNames(apps: readonly string[]): string {
+  return apps.map((a) => APP_NAMES[a] ?? a).join(", ");
+}
+
+/** The name a row shows, and sorts by: the display name, else the email. */
+export function displayName(row: UsageRow): string {
+  return row.name.trim() || row.email;
+}
+
+function sortValue(row: UsageRow, key: UsageSortKey): number | string | null {
+  switch (key) {
+    case "name":
+      return displayName(row).toLocaleLowerCase();
+    case "days_active":
+      return row.days_active;
+    case "questions":
+      return row.questions;
+    case "credits":
+      return row.credits === null ? null : Number(row.credits);
+    case "apps":
+      return row.apps.length;
+    case "last_active":
+      return row.last_active === null ? null : Date.parse(row.last_active);
+  }
+}
+
+/**
+ * The rows in the order of one column. A second click turns the order round.
+ * A null value (no credit answer, never active) sorts last in both
+ * directions, so "Not available" never reads as the least AI used. Ties
+ * fall back to the name, so the order is stable.
+ */
+export function sortUsageRows(
+  rows: readonly UsageRow[],
+  key: UsageSortKey,
+  direction: SortDirection,
+): UsageRow[] {
+  const sign = direction === "asc" ? 1 : -1;
+  const byName = (a: UsageRow, b: UsageRow) =>
+    displayName(a).localeCompare(displayName(b), undefined, { sensitivity: "base" });
+  return [...rows].sort((a, b) => {
+    const va = sortValue(a, key);
+    const vb = sortValue(b, key);
+    if (va === null && vb === null) return byName(a, b);
+    if (va === null) return 1;
+    if (vb === null) return -1;
+    if (key === "name") return sign * byName(a, b);
+    if (va < vb) return -sign;
+    if (va > vb) return sign;
+    return byName(a, b);
+  });
+}
+
+/** The next sort after a click on a header: the same column turns round. */
+export function nextSort(
+  current: { key: UsageSortKey; direction: SortDirection },
+  clicked: UsageSortKey,
+): { key: UsageSortKey; direction: SortDirection } {
+  if (current.key === clicked) {
+    return { key: clicked, direction: current.direction === "asc" ? "desc" : "asc" };
+  }
+  return { key: clicked, direction: "asc" };
+}
+
+/** The default order: by name, A to Z (§12.5 rule 4). */
+export const DEFAULT_SORT = { key: "name" as UsageSortKey, direction: "asc" as SortDirection };
+
+/** "Not active this week": a member with 0 days active in the window. */
+export function notActive(rows: readonly UsageRow[]): UsageRow[] {
+  return rows.filter((r) => r.days_active === 0);
+}
+
+/** A credit cell. Never a rupee value (D273 point 5). */
+export function creditCell(credits: string | null): string {
+  if (credits === null) return "Not available";
+  return formatCredits(Number(credits));
+}
+
+/**
+ * The parts of the company line: "N of M members active", the questions, and
+ * the credits with their rupee value. The ONLY place a rupee value shows.
+ */
+export function companyLine(report: UsageReport): {
+  active: string;
+  questions: string;
+  credits: string;
+} {
+  const { company } = report;
+  const questions = new Intl.NumberFormat("en-IN").format(company.questions);
+  let credits = "AI used: Not available";
+  if (company.credits !== null) {
+    const n = Number(company.credits);
+    credits = `${formatCredits(n)} credits (${formatRupees(creditsToRupees(n))})`;
+  }
+  return {
+    active: `${company.active} of ${company.members} members active`,
+    questions: `${questions} ${company.questions === 1 ? "question" : "questions"}`,
+    credits,
+  };
+}
+
+/** The rest line under the table, or null when the Console gave no answer. */
+export function restLine(report: UsageReport): string | null {
+  if (report.rest.credits === null) return null;
+  return (
+    `${formatCredits(Number(report.rest.credits))} credits with no member, ` +
+    "or of people who are not on the roster"
+  );
+}
+
+/** A date that a reader in India and in the US read as the same day. */
+export function windowLabel(report: UsageReport): string {
+  const fmt = (iso: string) =>
+    new Date(`${iso}T12:00:00+05:30`).toLocaleDateString("en-IN", {
+      day: "numeric",
+      month: "short",
+      year: "numeric",
+      timeZone: "Asia/Kolkata",
+    });
+  return `${fmt(report.window.start)} to ${fmt(report.window.end)}, India time`;
+}
+
+/** Last active, as a day in India. "Never" when there is none. */
+export function lastActiveCell(iso: string | null): string {
+  if (iso === null) return "Never";
+  const at = new Date(iso);
+  if (Number.isNaN(at.getTime())) return "Never";
+  return at.toLocaleDateString("en-IN", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    timeZone: "Asia/Kolkata",
+  });
+}
+
+/**
+ * Read a 200 answer into a report, or null for a shape the tab cannot draw.
+ * A malformed answer must not white-screen the page.
+ */
+export function readUsageReport(body: unknown): UsageReport | null {
+  if (!body || typeof body !== "object") return null;
+  const b = body as Partial<UsageReport>;
+  if (!Array.isArray(b.rows) || !b.company || !b.window || !b.rest || !b.ai) return null;
+  return b as UsageReport;
+}

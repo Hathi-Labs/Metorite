@@ -162,18 +162,20 @@ describe("the container's wiring (EM-T3d)", () => {
   });
 });
 
-describe("Organisation has five tabs (EM-T3d)", () => {
+describe("Organisation has six tabs (EM-T3d, ORG-USAGE-1)", () => {
   const admin = read("OrganizationAdmin.tsx");
   const code = codeOnly(admin);
 
   it("the strip carries an Email tab that draws EmailTab", () => {
     expect(code).toMatch(/id:\s*"email"/);
     expect(code).toMatch(/label:\s*"Email"/);
-    expect(code).toMatch(/tab === "email"\s*\?\s*\(?\s*<EmailTab\s*\/>/);
+    // ORG-USAGE-1: the page draws by `shownTab`, which a `?tab=usage` link
+    // waits on (`orgTab.test.ts`).
+    expect(code).toMatch(/shownTab === "email"\s*\?\s*\(?\s*<EmailTab\s*\/>/);
   });
 
-  it("the header comment says five tabs", () => {
-    expect(admin).toContain("Five tabs, one surface");
-    expect(admin).not.toContain("Four tabs");
+  it("the header comment says six tabs", () => {
+    expect(admin).toContain("Six tabs, one surface");
+    expect(admin).not.toContain("Five tabs");
   });
 });

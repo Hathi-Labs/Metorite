@@ -6,7 +6,7 @@
  * Owning spec: `project-docs/specs/launch_surface.md` §6.2 · LS-6 · LS-8.
  * Also: org_access_control.md §6 · colleague_onboarding.md §6 (Requests).
  *
- * Five tabs, one surface:
+ * Six tabs, one surface:
  *
  *   • **Members** — the roster. Invite, suspend, change roles, drill into one
  *     person's access (the per-person editor at `/settings/members/[email]` is
@@ -16,6 +16,10 @@
  *   • **Branding** — the company's own mark inside the product.
  *   • **Email**    — the Microsoft 365 pre-approval link, and how many members
  *     connected a mailbox (`email_app_master_plan.md` §10.4.3, EM-T3d).
+ *   • **Usage**    — the counts of each member for the last 7 days
+ *     (`launch_surface.md` §12, ORG-USAGE-1). It draws only for a holder of
+ *     `admin:audit:read`, and only on a 200 answer of its read, so an org that
+ *     `MEMBER_USAGE_ORGS` does not hold sees no tab.
  *
  * This was `/settings/members`, which now redirects here. The owner asked for
  * "Members & Roles, Seat assignments become tabs in Organisation"; ONE tab strip
@@ -70,7 +74,11 @@ import {
 import BrandingTab from "./BrandingTab";
 import EmailTab from "./EmailTab";
 import SeatsTab from "./SeatsTab";
+import UsageTab from "./UsageTab";
 import { orgTabFromSearch } from "./lib/orgTab";
+import { USAGE_CAPABILITY } from "./lib/usageTable";
+import { useUsageReport } from "./lib/useUsageReport";
+import { hasCapability } from "@/lib/access";
 import type {
   AccessRequest,
   Member,
@@ -286,15 +294,31 @@ export default function OrganizationAdmin() {
   }, [search]);
   const [filter, setFilter] = useState("all");
   const [inviting, setInviting] = useState(false);
+  // ORG-USAGE-1: the Usage tab reads only for a holder of `admin:audit:read`,
+  // and draws only on a 200 answer (§12.7). A link to `?tab=usage` waits on
+  // the read, and falls back to Members when the read draws no tab.
+  const canReadUsage = hasCapability(access, USAGE_CAPABILITY);
+  const usage = useUsageReport(canReadUsage);
+  const shownTab =
+    tab === "usage" && !usage.report
+      ? canReadUsage && usage.available
+        ? "usage"
+        : "members"
+      : tab;
   // The phone bar (MOB-12) holds Members, Requests and Invite. The page keeps
   // the other tabs in its strip, and the top Invite tool leaves. Invite hides
-  // where the page hides it: above the branding, seats and email forms.
+  // where the page hides it: above the branding, seats, email and usage tabs.
   const { isMobile } = useViewMode();
-  const rosterTab = !(tab === "branding" || tab === "seats" || tab === "email");
+  const rosterTab = !(
+    shownTab === "branding" ||
+    shownTab === "seats" ||
+    shownTab === "email" ||
+    shownTab === "usage"
+  );
   // A member who is not an admin sees the admin-only card, so no tab shows.
   const notAdmin = !access.is_admin && !loading;
   usePhoneBar({
-    active: tab === "members" ? "org-members" : tab === "requests" ? "org-requests" : null,
+    active: shownTab === "members" ? "org-members" : shownTab === "requests" ? "org-requests" : null,
     hide: notAdmin
       ? ["org-members", "org-requests", "org-invite"]
       : rosterTab ? [] : ["org-invite"],
@@ -613,7 +637,7 @@ export default function OrganizationAdmin() {
 
       <Tabs
         variant="underline"
-        activeTab={tab}
+        activeTab={shownTab}
         onTabChange={setTab}
         tabs={[
           {
@@ -651,10 +675,21 @@ export default function OrganizationAdmin() {
             icon: "Mail",
             note: "Approve Microsoft 365 for all members, and see how many connected a mailbox",
           },
+          // ORG-USAGE-1: only on a 200 answer of the usage read (§12.7).
+          ...(usage.report
+            ? [
+                {
+                  id: "usage",
+                  label: "Usage",
+                  icon: "Activity",
+                  note: "The counts of each member for the last 7 days",
+                },
+              ]
+            : []),
         ].filter((t) => !(isMobile && (t.id === "members" || t.id === "requests")))}
       />
 
-      {tab === "members" && (
+      {shownTab === "members" && (
         <div className="border-b border-border px-4 py-2.5 sm:px-6">
           <FilterPills
             items={[
@@ -702,12 +737,20 @@ export default function OrganizationAdmin() {
       )}
 
       <div className="flex-1 overflow-y-auto px-4 py-4 sm:px-6">
-        {tab === "branding" ? (
+        {shownTab === "branding" ? (
           <BrandingTab />
-        ) : tab === "email" ? (
+        ) : shownTab === "email" ? (
           // Its own reads, so it does not wait on the roster below.
           <EmailTab />
-        ) : tab === "seats" ? (
+        ) : shownTab === "usage" ? (
+          // Its own read, so it does not wait on the roster below.
+          <UsageTab
+            report={usage.report}
+            loading={usage.loading}
+            error={usage.error}
+            onRefresh={usage.refresh}
+          />
+        ) : shownTab === "seats" ? (
           // The seat tab reads the ROSTER (`members`) this page already loaded,
           // so the two tabs cannot show different people, and refetches it after
           // a write via `load` — an assign that changed nothing visible would be
@@ -717,7 +760,7 @@ export default function OrganizationAdmin() {
           <div className="flex items-center gap-2 text-xs text-muted-foreground">
             <Icon name="Loader2" size={14} className="animate-spin" /> Loading members…
           </div>
-        ) : tab === "requests" ? (
+        ) : shownTab === "requests" ? (
           <RequestsTab
             requests={requests}
             roles={roles}
