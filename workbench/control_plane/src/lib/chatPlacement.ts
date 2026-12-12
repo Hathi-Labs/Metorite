@@ -510,6 +510,9 @@ const WRITE: readonly string[] = [
   // WF-3c (task 6092): the changes of a live form.
   "crm_publish_form_changes",
   "crm_restore_form",
+  // CRX 10f-1 (task 6199): a price of a catalog product.
+  "crm_add_price",
+  "crm_change_price",
   // ── The assistant profile (WS-63 PZ-6a): each acts at once, with Undo ──
   "profile_remember",
   "profile_forget",

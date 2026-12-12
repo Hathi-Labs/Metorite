@@ -18,6 +18,9 @@ phase-4 rehearsal (no superuser, no BYPASSRLS), through the real ``/crm`` router
    and ``GET /crm/mode`` and ``GET /crm/products`` answer as before the slice.
 5. An Excel price list comes in, all or nothing.
 6. A Mirror org gets 409 ``mirror_mode_create`` on each write, and reads.
+7. The review of 10f-1: with ``CRM_PRICES_ORGS`` off, the products make no
+   ``price`` object. An org with no room for the price keeps its products,
+   and each price route answers 409 ``catalog_no_room``.
 
 "Today" is a fixed day (``prices._today``), so no test reads the clock.
 
@@ -300,6 +303,131 @@ async def test_r8_with_the_flag_off_each_route_is_404_and_the_answers_are_as_bef
     assert (await _price(ns, ns.org_b, product)).status_code == 404
     assert "prices" not in (await _call(ns, _member(ns.org_b), "GET", "/crm/mode")).json()
     assert _anchor_rows(ns, ns.org_b) == 0
+
+
+def _object_names(p: Any, org: str) -> list[str]:
+    """The names of the objects of the system package ``crm`` of *org*."""
+    return [str(n) for (n,) in _rows(
+        p, "SELECT o.name FROM studio_objects o JOIN apps a ON a.id = o.package_id "
+           "WHERE a.organization_id = CAST(:o AS uuid) AND a.owner_email = :w "
+           "ORDER BY o.name", o=org, w=OWNER)]
+
+
+def _drop_anchor(p: Any, org: str) -> None:
+    with p.admin_engine.begin() as c:
+        c.execute(text("DELETE FROM apps WHERE organization_id = CAST(:o AS uuid) "
+                       "AND owner_email = :w"), {"o": org, "w": OWNER})
+
+
+async def test_r8_with_the_flag_off_the_products_make_no_price_object(
+        ns, app_engine, monkeypatch) -> None:  # noqa: F811
+    """The review of 10f-1: a dark price is never made while CRM_PRICES_ORGS is off.
+
+    Mutation: let ``ensure_system_package`` sync each object of the manifest
+    (drop ``want``) -> the products read makes ``price`` -> red."""
+    _drop_anchor(ns, ns.org_a)
+    monkeypatch.setattr(get_settings(), "crm_prices_orgs", "", raising=False)
+    product = await _product(ns, ns.org_a)
+    assert (await _call(ns, _member(ns.org_a), "GET", "/crm/products")).status_code == 200
+    assert _object_names(ns, ns.org_a) == ["product"], "no price object with the flag off"
+    # The flag on: the first price route makes the object.
+    monkeypatch.setattr(get_settings(), "crm_prices_orgs", "*", raising=False)
+    listed = await _call(ns, _member(ns.org_a), "GET", f"/crm/prices?product={product}")
+    assert listed.status_code == 200, listed.text
+    assert _object_names(ns, ns.org_a) == ["price", "product"]
+    assert (await _price(ns, ns.org_a, product)).status_code == 201
+    # The flag off again: the products still answer, and the price stays as it is.
+    before = _prices(ns, ns.org_a)
+    monkeypatch.setattr(get_settings(), "crm_prices_orgs", "", raising=False)
+    assert (await _call(ns, _member(ns.org_a), "GET", "/crm/products")).status_code == 200
+    assert _object_names(ns, ns.org_a) == ["price", "product"] and _prices(ns, ns.org_a) == before
+
+
+async def test_r8_an_org_with_no_room_keeps_its_products_and_the_prices_say_409(
+        ns, app_engine, monkeypatch) -> None:  # noqa: F811
+    """The review of 10f-1 (P2): the price takes 3 hot fields. An org with room
+    for the product and not for the price keeps each product route, and each
+    price route answers 409 ``catalog_no_room``. Room later lets the price in.
+
+    Mutation: drop ``_fitting`` from ``_sync_system`` -> the products read
+    answers 409 ``catalog_no_room`` -> red."""
+    from acb_common.app_manifests import crm_objects
+    from gateway.studio import objects_store
+
+    _drop_anchor(ns, ns.org_a)
+    held = int(_rows(ns, "SELECT count(*) FROM studio_object_fields WHERE "
+                         "organization_id = CAST(:o AS uuid) AND hot", o=ns.org_a)[0][0])
+    product_hot = sum(1 for f in crm_objects.PRODUCT_OBJECT["fields"] if f.get("hot"))
+    price_hot = sum(1 for f in crm_objects.PRICE_OBJECT["fields"] if f.get("hot"))
+    assert price_hot == 3, "non-vacuity: the cost that the spec names"
+    monkeypatch.setattr(objects_store, "MAX_HOT_PER_ORG", held + product_hot + price_hot - 1)
+    product = await _product(ns, ns.org_a)
+    assert (await _call(ns, _member(ns.org_a), "GET", "/crm/products")).status_code == 200
+    for r in (await _call(ns, _member(ns.org_a), "GET", f"/crm/prices?product={product}"),
+              await _price(ns, ns.org_a, product)):
+        assert r.status_code == 409, r.text
+        body = r.json()["detail"]
+        assert body["code"] == "catalog_no_room" and "takes 3 hot fields" in body["message"]
+    assert _object_names(ns, ns.org_a) == ["product"] and _prices(ns, ns.org_a) == []
+    # A second product still comes in: the dark price refuses nothing of before.
+    assert (await _product(ns, ns.org_a, "SCN"))
+    # With room, the next price route makes the object.
+    monkeypatch.setattr(objects_store, "MAX_HOT_PER_ORG", held + product_hot + price_hot)
+    assert (await _price(ns, ns.org_a, product)).status_code == 201
+    assert _object_names(ns, ns.org_a) == ["price", "product"]
+
+
+async def test_r8_the_chat_tools_send_the_routes_of_the_screen(
+        ns, app_engine, monkeypatch) -> None:  # noqa: F811
+    """The review of 10f-1 (chat parity): the price tools reach the real
+    routes, with the same refusals. A started price stays as it is, a Mirror
+    org writes nothing, and company B reads no price of company A.
+
+    Mutation: let ``crm_change_price`` skip its read of ``started`` and the
+    route its check -> the stored price changes -> red."""
+    from tests.unit._crm_agent_fakes import approve, load_agent_module
+    from tests.unit.test_crm_answer_first_r8 import _through_the_crm
+
+    agent = load_agent_module("crm_assistant_price_tools_r8")
+    member = _member(ns.org_a)
+
+    async def tool(fn: Any, who: Any = member) -> Any:
+        monkeypatch.setattr(agent, "_current_user_email", lambda: who.email)
+        monkeypatch.setenv("GATEWAY_INTERNAL_TOKEN", "t6199-test-internal-token-0123456789")
+        return await _through_the_crm(ns, who, monkeypatch, fn)
+
+    approve(monkeypatch)
+    product = await _product(ns, ns.org_a)
+    sku = f"PRN-{TAG}"
+    listed = await tool(lambda: agent.crm_list_products(sku.lower()))
+    assert sku in listed and product in listed
+    added = await tool(lambda: agent.crm_add_price(sku, "1250.50"))
+    assert "Added the price" in added, added
+    later = await tool(lambda: agent.crm_add_price(sku, "1300", valid_from="2027-04-01"))
+    assert "Added the price" in later, later
+    rows = {json.loads(d)["valid_from"]: i for i, d in _prices(ns, ns.org_a)}
+    started, waiting = rows["2027-03-10"], rows["2027-04-01"]
+    before = _prices(ns, ns.org_a)
+    refused = await tool(lambda: agent.crm_change_price(sku, started, amount="1"))
+    assert "never changes" in refused and _prices(ns, ns.org_a) == before
+    past = await tool(lambda: agent.crm_add_price(sku, "9", valid_from="2027-03-01"))
+    assert "price_in_past" in past and _prices(ns, ns.org_a) == before
+    changed = await tool(lambda: agent.crm_change_price(sku, waiting, amount="1350"))
+    assert "Changed the price" in changed, changed
+    assert json.loads(dict(_prices(ns, ns.org_a))[waiting])["amount"]["minor"] == 135000
+    said = await tool(lambda: agent.crm_list_prices(sku))
+    assert "the price of today" in said and "1350.00" in said
+    # Company B reads no price of company A, by the SKU or by the id.
+    other = _member(ns.org_b)
+    assert "No product has the SKU" in await tool(lambda: agent.crm_list_prices(sku), other)
+    assert "product_not_found" in await tool(
+        lambda: agent.crm_change_price(product, waiting, amount="1"), other)
+    assert "product_not_found" in await tool(lambda: agent.crm_list_prices(product), other)
+    # Mirror mode: the route refuses the write, and the tool says so.
+    _set_mode(ns, ns.org_a, "mirror")
+    before = _prices(ns, ns.org_a)
+    blocked = await tool(lambda: agent.crm_add_price(sku, "2000", valid_from="2027-05-01"))
+    assert "Added" not in blocked and _prices(ns, ns.org_a) == before
 
 
 # ── 5. The Excel price list ─────────────────────────────────────────────────

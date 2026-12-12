@@ -122,6 +122,14 @@ PRICE_OBJECT: dict = {
 #: nothing to the target lists of the Studio, and those stay as before 10f-1.
 LINK_TARGETS: tuple[str, ...] = (PRODUCT,)
 
+#: The objects of this package that join an org only when a route asks for
+#: them and the hot budget holds them (CRX 10f-1). The price is dark behind
+#: ``CRM_PRICES_ORGS``: only the prices routes ask for it, so no org off the
+#: flag gets it. It must never refuse the product or a module of an org near
+#: the cap of 96 hot fields. ``packages_store._sync_system`` leaves it out
+#: until both hold, and the prices routes then answer 409 ``catalog_no_room``.
+WAIT_FOR_ROOM: tuple[str, ...] = (PRICE,)
+
 #: The manifest of the Studio objects of the system package ``crm``.
 MANIFEST: dict = {
     "studio": 1,

@@ -82,7 +82,13 @@ from gateway.routes.crm.core import (
     current_tenant,
     router,
 )
-from gateway.routes.crm.products import _REFUSALS, _store_error, _viewer, read_products
+from gateway.routes.crm.products import (
+    _REFUSALS,
+    NO_ROOM_TEXT,
+    _store_error,
+    _viewer,
+    read_products,
+)
 from gateway.studio import objects_store, packages_store
 from pydantic import BaseModel, ConfigDict, ValidationError
 
@@ -115,6 +121,10 @@ NO_PRODUCT_TEXT = "No product of your organization has this id."
 NO_PRICE_TEXT = "No price of your organization has this id."
 CHANGED_TEXT = "Somebody changed this price a moment ago. Read it again."
 NOT_READY_TEXT = "The catalog is not ready. Try again in a moment."
+#: The cap that keeps the price out of an org with no room (CRX 10f-1).
+PRICE_ROOM_TEXT = (f"A price takes {sum(1 for f in crm_objects.PRICE_OBJECT['fields'] if f.get('hot'))} "
+                   f"hot fields, and an organization holds at most {objects_store.MAX_HOT_PER_ORG}. "
+                   "An admin turns a hot field cold first.")
 
 #: The names of each column of a price list, as files call it.
 IMPORT_NAMES: dict[str, tuple[str, ...]] = {
@@ -302,12 +312,21 @@ class _Catalog:
 async def _catalog(db: Any) -> _Catalog:
     """The anchor row of the system package ``crm`` and its two objects, in the
     bound org. The first call of an org makes them."""
-    package = await packages_store.ensure_system_package(db, crm_objects.PACKAGE)
+    # The price joins the org only here, behind CRM_PRICES_ORGS (`want`), and
+    # only when the hot budget of the org holds it (SYSTEM_WAIT_FOR_ROOM).
+    package = await packages_store.ensure_system_package(
+        db, crm_objects.PACKAGE, want=frozenset({crm_objects.PRICE}))
     product = await objects_store.get_object_by_name(db, crm_objects.PRODUCT, package_id=package.id)
     price = await objects_store.get_object_by_name(db, crm_objects.PRICE, package_id=package.id)
-    if product is None or price is None:
+    if product is None:
         raise HTTPException(status_code=503, detail={
             "code": "catalog_not_ready", "message": NOT_READY_TEXT})
+    if price is None:
+        # The price waits for room in the hot budget of the org
+        # (packages_store.SYSTEM_WAIT_FOR_ROOM). A retry cannot help until an
+        # admin turns a hot field cold, so the answer is 409, as for products.
+        _log.warning("crm.prices.no_room")
+        raise _refused(409, "catalog_no_room", NO_ROOM_TEXT.format(cap=PRICE_ROOM_TEXT))
     return _Catalog(package.id, product, price)
 
 

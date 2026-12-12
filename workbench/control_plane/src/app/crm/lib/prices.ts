@@ -58,8 +58,52 @@ export type PriceChange = {
 /** One row of a price list that the gateway refused. */
 export type PriceProblem = { row: number; reason: string };
 
-export async function listCatalog(): Promise<CatalogProduct[]> {
-  return (await call<{ products: CatalogProduct[] }>("/products?limit=100")).products;
+/**
+ * True when the address names the Products tab, the read of the flag is done, and
+ * the flag is off (or the CRM is in Mirror mode). The page then goes to the default tab.
+ */
+export function productsTabGone(tab: string, read: { on: boolean; settled: boolean }): boolean {
+  return tab === "products" && read.settled && !read.on;
+}
+
+/** The products on one page of the Products tab. */
+export const CATALOG_PAGE = 50;
+
+/** One page of `GET /crm/products`. `total` is null past the count cap, and `total_at_least` then holds the cap. */
+export type CatalogPage = {
+  products: CatalogProduct[];
+  total: number | null;
+  total_at_least: number | null;
+  offset: number;
+  limit: number;
+};
+
+/** The path of one page of products, by SKU. *query* keeps the SKUs that hold it, in any case. */
+export function catalogPath(query: string, offset: number): string {
+  const params = new URLSearchParams({ limit: String(CATALOG_PAGE), offset: String(Math.max(0, offset)) });
+  const q = query.trim();
+  if (q) params.set("q", q);
+  return `/products?${params}`;
+}
+
+export function listCatalog(query = "", offset = 0): Promise<CatalogPage> {
+  return call<CatalogPage>(catalogPath(query, offset));
+}
+
+/** "1–50 of 230", or "1–50 of 10,000+" past the count cap. "" when the page is empty. */
+export function catalogCountText(page: Pick<CatalogPage, "offset" | "total" | "total_at_least">, shown: number): string {
+  if (shown <= 0) return "";
+  const n = (v: number) => v.toLocaleString("en-IN");
+  const all =
+    page.total !== null ? n(page.total) : page.total_at_least !== null ? `${n(page.total_at_least)}+` : "";
+  const range = `${n(page.offset + 1)}–${n(page.offset + shown)}`;
+  return all ? `${range} of ${all}` : range;
+}
+
+/** True when a later page can hold more products. */
+export function catalogHasNext(page: Pick<CatalogPage, "offset" | "total" | "total_at_least">, shown: number): boolean {
+  if (shown < CATALOG_PAGE) return false;
+  return page.total === null || page.offset + shown < page.total;
 }
 
 export function listPrices(productId: string): Promise<{ prices: Price[]; today: string }> {

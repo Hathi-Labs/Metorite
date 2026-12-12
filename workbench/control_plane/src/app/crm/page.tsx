@@ -80,6 +80,7 @@ import StageTime from "./components/StageTime";
 import FunnelScreen from "./components/FunnelScreen";
 import ExploreScreen from "./components/ExploreScreen";
 import ProductsScreen from "./components/ProductsScreen";
+import { productsTabGone } from "./lib/prices";
 import LeadReports from "./components/LeadReports";
 import Reports from "./components/Reports";
 import RecordSheet from "./components/RecordSheet";
@@ -215,7 +216,7 @@ import {
   useImportFlag,
   useLeadReportsFlag,
   useExploreFlag,
-  usePricesFlag,
+  usePricesRead,
   useSavedFunnelsFlag,
   useJourneyFlag,
   useBinLeft,
@@ -380,7 +381,14 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   const { gate: formsGate, flagOn: formsFlag, landing: formsLanding, studio: formsStudio, retry: formsRetry, draft: formsDraft, kit: formsKit } = useFormsGate(ctx.mode);
   const formsRow = showFormsRow(ctx.mode, formsFlag);
   // CRX 10f-1 (task 6199): the Products tab, while `prices` of `GET /crm/mode` is true.
-  const productsRow = usePricesFlag(ctx.mode === "native");
+  const pricesRead = usePricesRead(ctx.mode === "native");
+  const productsRow = pricesRead.on;
+  // A `?tab=products` with the flag off, or in Mirror mode, goes to the default tab.
+  // `replaceView` leaves no bad link for Back to return to.
+  const productsGone = productsTabGone(view.tab, pricesRead);
+  useEffect(() => {
+    if (productsGone) replaceView(viewHref(parseView("")));
+  }, [productsGone]);
   const [formsReload, setFormsReload] = useState(0);
   // The rail row that a member clicked while the editor held edits (asks through ConfirmDialog).
   const [leaveTab, setLeaveTab] = useState<CrmView["tab"] | null>(null);

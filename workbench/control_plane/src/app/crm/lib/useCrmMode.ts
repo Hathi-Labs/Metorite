@@ -303,7 +303,16 @@ export function useBulkFlag(enabled: boolean): boolean {
  * `GET /crm/mode`, behind `CRM_PRICES_ORGS` and `CRM_PRODUCTS_ORGS`).
  */
 export function usePricesFlag(enabled: boolean): boolean {
-  return useModeBody(enabled)?.prices === true;
+  return usePricesRead(enabled).on;
+}
+
+/**
+ * CRX 10f-1: the Products flag, and whether its read is still open. The page reads
+ * `settled` to send `?tab=products` back to the default tab when the flag is off.
+ */
+export function usePricesRead(enabled: boolean): { on: boolean; settled: boolean } {
+  const { body, loading } = useModeRead(enabled);
+  return { on: body?.prices === true, settled: !enabled || !loading };
 }
 
 /**

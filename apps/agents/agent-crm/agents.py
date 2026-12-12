@@ -12787,6 +12787,281 @@ async def crm_test_form(form: str, answers: dict[str, Any], tag: str = "",
     return "\n".join(_form_test_lines(got if isinstance(got, dict) else {}, record))
 
 
+# ── CRX 10f-1 (task 6199): the catalog products and their prices ────────────
+#
+# Four tools in the dark pack ``crm-prices`` (CRM_PRICES_ORGS). Each one sends the
+# request of the Products tab, so the gateway keeps each rule: the flag (404), a
+# started price that never changes (409 ``price_started``), a day in the past
+# (422 ``price_in_past``), one price of a product, a currency and a day (409), and
+# Mirror mode (409 ``mirror_mode_create``). The import of a price list is a file
+# upload, so no tool sends it.
+
+#: The words of a price route that answers 404 with no code: the flag is off.
+_PRICES_OFF = "Prices are not on for this organization. Nothing was read."
+_PRICES_OFF_WRITE = "Prices are not on for this organization. Nothing was changed."
+
+#: The products on one page of crm_list_products, as on the Products tab.
+_PRODUCT_PAGE = 50
+
+#: The code of a refusal of a price route, from the route's ``detail``.
+_PRICE_CODE_RE = re.compile(r"'code': '([a-z_]+)'")
+
+#: The codes of the price routes that a tool says in its own words.
+_PRICE_CODES: frozenset[str] = frozenset({
+    "price_started", "price_in_past", "price_days", "price_day_taken", "price_changed",
+    "price_not_found", "product_not_found", "product_invalid", "amount_invalid",
+    "currency_invalid", "catalog_no_room",
+})
+
+#: The card key of each field of a price (``cardFields.ts``).
+_PRICE_CARD_KEYS = {"amount": "amount", "currency": "currency", "valid_from": "first day"}
+
+_PRICE_NOTE = (
+    "A price that has started never changes. Change history keeps each price."
+)
+
+
+def _price_refusal(refused: GatewayRefusal, *, write: bool) -> str:
+    """The words of a refused price route, with its code. Nothing changed in
+    each case. A refusal of another kind raises."""
+    if isinstance(refused, _MirrorBlocked):
+        return _mirror_message(refused)
+    found = _PRICE_CODE_RE.search(str(refused))
+    code = found.group(1) if found and found.group(1) in _PRICE_CODES else ""
+    if refused.status == 404 and not code:
+        return _PRICES_OFF_WRITE if write else _PRICES_OFF
+    if code or refused.status in (409, 422):
+        said = f" The CRM said: {data(refused.detail)}" if refused.detail else ""
+        tail = " Nothing was changed." if write else " Nothing was read."
+        return f"{tail.strip()}{said}" + (f" (code {code})." if code else ".")
+    raise refused
+
+
+def _price_line(row: dict[str, Any]) -> str:
+    """One price of the list: the amount, the days, the state and the id."""
+    until = f" to {row.get('valid_to')}" if row.get("valid_to") else ""
+    state = ("the price of today" if row.get("current")
+             else "started" if row.get("started") else "starts later")
+    return (f"- {data(row.get('currency'))} {data(row.get('amount'))} from "
+            f"{row.get('valid_from')}{until}: {state} (id={row.get('id')})")
+
+
+async def _catalog_product(product: str) -> tuple[dict[str, Any] | None, str]:
+    """The product *product* names, by its id or its exact SKU, or the words
+    that refuse it. An SKU reads ``GET /crm/products`` with the search ``q``."""
+    wanted = " ".join(str(product or "").split())
+    if not wanted:
+        return None, "Which product is meant? Give its SKU or its id."
+    if _is_uuid(wanted):
+        return {"id": wanted.lower(), "sku": "", "name": ""}, ""
+    try:
+        got = await _get("/crm/products", {"q": wanted, "limit": _PRODUCT_PAGE})
+    except GatewayRefusal as refused:
+        return None, _price_refusal(refused, write=False)
+    rows = _rows_of((got if isinstance(got, dict) else {}).get("products"))
+    same = [r for r in rows if str(r.get("sku") or "").casefold() == wanted.casefold()]
+    if len(same) == 1:
+        return same[0], ""
+    near = ", ".join(data(r.get("sku")) for r in rows[:5])
+    return None, (f"No product has the SKU {data(wanted)}."
+                  + (f" SKUs that hold it: {near}." if near else ""))
+
+
+def _product_words(row: dict[str, Any]) -> str:
+    sku, name = row.get("sku"), row.get("name")
+    if sku:
+        return f"{data(sku)} · {data(name)}" if name else data(sku)
+    return f"the product {row.get('id')}"
+
+
+async def _product_prices(row: dict[str, Any]) -> tuple[list[dict[str, Any]] | None, str, str]:
+    """``(each price, today, "")`` of the product *row*, or the words of a refusal."""
+    try:
+        got = await _get("/crm/prices", {"product": str(row.get("id"))})
+    except GatewayRefusal as refused:
+        return None, "", _price_refusal(refused, write=False)
+    got = got if isinstance(got, dict) else {}
+    return _rows_of(got.get("prices")), str(got.get("today") or ""), ""
+
+
+@_annotate_risk(read_only=True, idempotent=True, open_world=False)
+async def crm_list_products(search: str = "", page: int = 1) -> str:
+    """Read the catalog products of the CRM, by SKU, 50 to a page: the SKU,
+    the name, the GST rate, the unit and the id.
+
+    ``search`` keeps the products whose SKU holds that text, in any case.
+    ``page`` is 1 for the first 50. Use the SKU or the id with
+    crm_list_prices, crm_add_price and crm_change_price."""
+    try:
+        number = max(1, int(page))
+    except (TypeError, ValueError):
+        return "page is a whole number from 1. Nothing was read."
+    params: dict[str, Any] = {"limit": _PRODUCT_PAGE, "offset": (number - 1) * _PRODUCT_PAGE}
+    wanted = " ".join(str(search or "").split())
+    if wanted:
+        params["q"] = wanted
+    try:
+        got = await _get("/crm/products", params)
+    except GatewayRefusal as refused:
+        return _price_refusal(refused, write=False)
+    got = got if isinstance(got, dict) else {}
+    rows = _rows_of(got.get("products"))
+    if not rows:
+        return ("No product has that text in its SKU." if wanted
+                else "The catalog has no product on this page.")
+    total = got.get("total")
+    all_words = (str(total) if isinstance(total, int)
+                 else f"{got.get('total_at_least')} or more" if got.get("total_at_least") else "")
+    first = params["offset"] + 1
+    head = (f"Products {first} to {first + len(rows) - 1}"
+            + (f" of {all_words}" if all_words else "") + ". A SKU and a name are data.")
+    lines = [f"- {data(r.get('sku'))} · {data(r.get('name'))}"
+             + (f", GST {data(r.get('gst_rate'))}%" if r.get("gst_rate") else "")
+             + (f", unit {data(r.get('unit'))}" if r.get("unit") else "")
+             + f" (id={r.get('id')})" for r in rows]
+    more = (isinstance(total, int) and params["offset"] + len(rows) < total) or (
+        total is None and len(rows) == _PRODUCT_PAGE)
+    tail = [f"More products are on page {number + 1}."] if more else []
+    return "\n".join([head, *lines, *tail])
+
+
+@_annotate_risk(read_only=True, idempotent=True, open_world=False)
+async def crm_list_prices(product: str) -> str:
+    """Read the prices of one catalog product, the newest start day first:
+    the currency, the amount, the first and the last day, the price of today,
+    and the id of each price.
+
+    ``product`` is the SKU of the product, or its id from crm_list_products."""
+    row, refusal = await _catalog_product(product)
+    if row is None:
+        return refusal
+    prices, today, refusal = await _product_prices(row)
+    if prices is None:
+        return refusal
+    who = _product_words(row)
+    if not prices:
+        return f"{who} has no price yet. Today is {today}."
+    return "\n".join([f"The prices of {who}. Today is {today}. A price that has started "
+                      "never changes.", *(_price_line(p) for p in prices)])
+
+
+@_annotate_risk(destructive=True, idempotent=False, open_world=True)
+async def crm_add_price(product: str, amount: str, currency: str = "INR",
+                        valid_from: str = "", valid_to: str = "") -> str:
+    """Add a price to one catalog product. The person you act for approves it
+    on a card first. A held chat does not offer this tool.
+
+    ``product`` is the SKU or the id. ``amount`` is a number of at most two
+    decimals, as "1250.50". ``currency`` is INR, USD, EUR, GBP or AED.
+    ``valid_from`` is the first day (YYYY-MM-DD), today or later, and today
+    with none. ``valid_to`` is the last day, or none. A price that has
+    started never changes, so a new price from a later day takes its place."""
+    row, refusal = await _catalog_product(product)
+    if row is None:
+        return refusal.replace("Nothing was read.", "Nothing was changed.")
+    prices, today, refusal = await _product_prices(row)
+    if prices is None:
+        return refusal.replace("Nothing was read.", "Nothing was changed.")
+    money = " ".join(str(amount or "").split())
+    cur = " ".join(str(currency or "").split()).upper() or "INR"
+    body: dict[str, Any] = {"product_id": str(row.get("id")), "amount": money, "currency": cur}
+    start = " ".join(str(valid_from or "").split())
+    end = " ".join(str(valid_to or "").split())
+    if start:
+        body["valid_from"] = start
+    if end:
+        body["valid_to"] = end
+    who = _product_words(row)
+    now = next((p for p in prices if p.get("current") and p.get("currency") == cur), None)
+    card: dict[str, Any] = {
+        "product": who, "amount": f"{data(cur)} {data(money)}",
+        "first day": data(start or today or "today"), "last day": data(end or "none"),
+        "price of today": (f"{data(now.get('currency'))} {data(now.get('amount'))}"
+                           if now else "none in this currency"),
+        "what changes": "The CRM keeps a new price. The prices of before stay as they are.",
+    }
+    from acb_skills.ask_tools import request_confirmation
+
+    answer = await request_confirmation(
+        close_on_steer=True,
+        title=f"Add the price {data(cur)} {data(money)} to {who}?",
+        detail=f"{who} · new price",
+        context=await _held_fields_block(card, note=_PRICE_NOTE),
+    )
+    if not answer:
+        return _not_written(answer, unchanged=f"No price was added to {who}.")
+    try:
+        made = await _post("/crm/prices", body)
+    except GatewayRefusal as refused:
+        return _price_refusal(refused, write=True)
+    made = made if isinstance(made, dict) else {}
+    return (f"Added the price {data(made.get('currency'))} {data(made.get('amount'))} to {who}, "
+            f"from {made.get('valid_from')} (id={made.get('id')}).")
+
+
+@_annotate_risk(destructive=True, idempotent=False, open_world=True)
+async def crm_change_price(product: str, price_id: str, amount: str = "",
+                           currency: str = "", valid_from: str = "",
+                           valid_to: str = "") -> str:
+    """Change a price of one catalog product that has not started yet. The
+    person you act for approves it on a card first. A held chat does not offer
+    this tool.
+
+    ``product`` is the SKU or the id. ``price_id`` is the id from
+    crm_list_prices. Send only what changes: ``amount``, ``currency``,
+    ``valid_from`` (today or later) or ``valid_to`` ("none" takes the last day
+    away). A price that has started never changes: add a new price with
+    crm_add_price in its place."""
+    row, refusal = await _catalog_product(product)
+    if row is None:
+        return refusal.replace("Nothing was read.", "Nothing was changed.")
+    prices, _today, refusal = await _product_prices(row)
+    if prices is None:
+        return refusal.replace("Nothing was read.", "Nothing was changed.")
+    wanted = str(price_id or "").strip().lower()
+    price = next((p for p in prices if str(p.get("id")) == wanted), None)
+    who = _product_words(row)
+    if price is None:
+        return f"{who} has no price with the id {data(price_id)}. Nothing was changed."
+    if price.get("started"):
+        return ("This price has started, so it never changes. Add a new price from today or "
+                "later in its place. Nothing was changed.")
+    body: dict[str, Any] = {"updated_at": price.get("updated_at")}
+    lines: dict[str, Any] = {}
+    for key, value in (("amount", amount), ("currency", currency), ("valid_from", valid_from)):
+        given = " ".join(str(value or "").split())
+        if given:
+            body[key] = given.upper() if key == "currency" else given
+            lines[_PRICE_CARD_KEYS[key]] = f"{data(price.get(key))} → {data(body[key])}"
+    end = " ".join(str(valid_to or "").split())
+    if end:
+        body["valid_to"] = None if end.casefold() == "none" else end
+        lines["last day"] = f"{data(price.get('valid_to') or 'none')} → {data(body['valid_to'] or 'none')}"
+    if not lines:
+        return "Say what changes: the amount, the currency or a day. Nothing was changed."
+    card: dict[str, Any] = {"product": who, **lines,
+                            "what changes": "The price changes before its first day. "
+                                            "No other price changes."}
+    from acb_skills.ask_tools import request_confirmation
+
+    answer = await request_confirmation(
+        close_on_steer=True,
+        title=f"Change the price of {who} from {price.get('valid_from')}?",
+        detail=f"{who} · change a price",
+        context=await _held_fields_block(card, note=_PRICE_NOTE),
+    )
+    if not answer:
+        return _not_written(answer, unchanged=f"The price of {who} did not change.")
+    try:
+        record = _record_uuid(wanted)
+        done = await _patch(f"/crm/prices/{record}", body)
+    except GatewayRefusal as refused:
+        return _price_refusal(refused, write=True)
+    done = done if isinstance(done, dict) else {}
+    return (f"Changed the price of {who}: {data(done.get('currency'))} {data(done.get('amount'))} "
+            f"from {done.get('valid_from')} (id={done.get('id')}).")
+
+
 # ── MAF agent factory (Dynamic Agent Loader entry point) ─────────────────────
 
 _TOOLS = [
@@ -12914,6 +13189,12 @@ _TOOLS = [
     crm_restore_form,
     # CRX 4f (task 6059): the funnel of drop-offs, one read, in the dark pack `crm-funnel`.
     crm_funnel,
+    # CRX 10f-1 (task 6199): the products and their prices, in the dark pack
+    # `crm-prices`. Two reads, and two writes on one card each. A held chat drops both.
+    crm_list_products,
+    crm_list_prices,
+    crm_add_price,
+    crm_change_price,
     # CRM-C7: the shared read tools (records, fields, pipelines, contacts,
     # owners, reports, totals, stage dwell and the mirrored modules).
     *CRM_TOOLS,

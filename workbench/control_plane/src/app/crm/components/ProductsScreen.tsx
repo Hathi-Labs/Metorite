@@ -6,7 +6,8 @@
  * from today or later, changes a price that has not started, or sends one Excel
  * price list. A price that has started stays as it is: its "New price" opens the
  * form to add one in its place. The page mounts it while `prices` of
- * `GET /crm/mode` is true.
+ * `GET /crm/mode` is true. The product list reads 50 products a page, by SKU,
+ * and a search keeps the SKUs that hold its text.
  */
 
 import { useCallback, useEffect, useState } from "react";
@@ -19,7 +20,7 @@ import { failureWords } from "@/lib/failureWords";
 
 import { CrmError, TRY_AGAIN } from "../lib/api";
 import * as pr from "../lib/prices";
-import type { CatalogProduct, Price, PriceProblem } from "../lib/prices";
+import type { CatalogPage, CatalogProduct, Price, PriceProblem } from "../lib/prices";
 import { FileButton } from "./ImportCard";
 import { Card, STATE_ROW } from "./SettingsCards";
 
@@ -252,9 +253,11 @@ function ImportPart({ busy, onFile, done, problems }: { busy: boolean; onFile: (
 }
 
 export default function ProductsScreen() {
-  const [products, setProducts] = useState<CatalogProduct[] | null>(null);
+  const [page, setPage] = useState<CatalogPage | null>(null);
   const [readError, setReadError] = useState<string | null>(null);
-  const [picked, setPicked] = useState<string | null>(null);
+  const [search, setSearch] = useState("");
+  const [asked, setAsked] = useState({ query: "", offset: 0 });
+  const [product, setProduct] = useState<CatalogProduct | null>(null);
   const [prices, setPrices] = useState<Price[] | null>(null);
   const [today, setToday] = useState("");
   const [draft, setDraft] = useState<PriceDraft | null>(null);
@@ -265,14 +268,14 @@ export default function ProductsScreen() {
 
   // Each state change is in a callback of the read, so no effect sets state at once.
   const readProducts = useCallback(() => {
-    pr.listCatalog()
-      .then((list) => {
+    pr.listCatalog(asked.query, asked.offset)
+      .then((got) => {
         setReadError(null);
-        setProducts(list);
-        setPicked((now) => now ?? list[0]?.id ?? null);
+        setPage(got);
+        setProduct((now) => now ?? got.products[0] ?? null);
       })
       .catch((exc) => setReadError(failureWords(exc, TRY_AGAIN)));
-  }, []);
+  }, [asked]);
 
   const readPrices = useCallback((id: string) => {
     pr.listPrices(id)
@@ -284,11 +287,19 @@ export default function ProductsScreen() {
   }, []);
 
   useEffect(readProducts, [readProducts]);
+  const picked = product?.id ?? null;
   useEffect(() => {
     if (picked) readPrices(picked);
   }, [picked, readPrices]);
 
-  const product = products?.find((p) => p.id === picked) ?? null;
+  const products = page?.products ?? null;
+  const shown = products?.length ?? 0;
+  const count = page ? pr.catalogCountText(page, shown) : "";
+  const hasNext = page ? pr.catalogHasNext(page, shown) : false;
+  const go = (query: string, offset: number) => {
+    setPage(null);
+    setAsked({ query: query.trim(), offset: Math.max(0, offset) });
+  };
 
   const save = async () => {
     if (!draft || !product) return;
@@ -341,6 +352,40 @@ export default function ProductsScreen() {
   return (
     <div className="flex-1 space-y-6 overflow-y-auto p-4 sm:p-6">
       <Card title="Products" note="Pick a product to read and change its prices.">
+        <form
+          role="search"
+          className="flex flex-wrap items-center gap-2 px-4 pt-3"
+          onSubmit={(e) => {
+            e.preventDefault();
+            go(search, 0);
+          }}
+        >
+          <Input
+            inputSize="sm"
+            className="w-full sm:w-64"
+            value={search}
+            maxLength={64}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search by SKU"
+            aria-label="Search products by SKU"
+          />
+          <Button size="sm" variant="secondary" type="submit">
+            Search
+          </Button>
+          {asked.query && (
+            <Button
+              size="sm"
+              variant="ghost"
+              type="button"
+              onClick={() => {
+                setSearch("");
+                go("", 0);
+              }}
+            >
+              Clear
+            </Button>
+          )}
+        </form>
         {readError ? (
           <div className={STATE_ROW} role="alert">
             <span className="text-destructive">{readError}</span>
@@ -353,27 +398,58 @@ export default function ProductsScreen() {
             Loading…
           </p>
         ) : products.length === 0 ? (
-          <p className="px-4 py-3 text-xs text-muted-foreground">No products yet.</p>
+          <p className="px-4 py-3 text-xs text-muted-foreground">
+            {asked.query ? "No product has that text in its SKU." : "No products yet."}
+          </p>
         ) : (
-          <ul className="flex flex-wrap gap-2 px-4 py-3" aria-label="Products">
-            {products.map((p) => (
-              <li key={p.id}>
-                <Button
-                  size="sm"
-                  variant={p.id === picked ? "primary" : "secondary"}
-                  aria-pressed={p.id === picked}
-                  onClick={() => {
-                    setDraft(null);
-                    setError(null);
-                    if (p.id !== picked) setPrices(null);
-                    setPicked(p.id);
-                  }}
-                >
-                  {p.sku} · {p.name}
-                </Button>
-              </li>
-            ))}
-          </ul>
+          <>
+            <ul className="flex flex-wrap gap-2 px-4 py-3" aria-label="Products">
+              {products.map((p) => (
+                <li key={p.id} className="min-w-0 max-w-full">
+                  <Button
+                    size="sm"
+                    className="max-w-full"
+                    variant={p.id === picked ? "primary" : "secondary"}
+                    aria-pressed={p.id === picked}
+                    title={`${p.sku} · ${p.name}`}
+                    onClick={() => {
+                      setDraft(null);
+                      setError(null);
+                      if (p.id !== picked) setPrices(null);
+                      setProduct(p);
+                    }}
+                  >
+                    <span className="truncate">
+                      {p.sku} · {p.name}
+                    </span>
+                  </Button>
+                </li>
+              ))}
+            </ul>
+            <div className="flex flex-wrap items-center gap-2 px-4 pb-3 text-xs text-muted-foreground">
+              <span aria-live="polite">{count}</span>
+              {(asked.offset > 0 || hasNext) && (
+                <span className="ml-auto flex gap-2">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={asked.offset === 0}
+                    onClick={() => go(asked.query, asked.offset - pr.CATALOG_PAGE)}
+                  >
+                    Previous
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={!hasNext}
+                    onClick={() => go(asked.query, asked.offset + pr.CATALOG_PAGE)}
+                  >
+                    Next
+                  </Button>
+                </span>
+              )}
+            </div>
+          </>
         )}
       </Card>
       {product && (

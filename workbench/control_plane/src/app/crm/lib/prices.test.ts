@@ -67,3 +67,33 @@ describe("CRX 10f-1: the prices of the products", () => {
     expect(pr.PRICE_CURRENCIES).toEqual(["INR", "USD", "EUR", "GBP", "AED"]);
   });
 });
+
+describe("CRX 10f-1 review: the Products tab reaches each product", () => {
+  it("reads 50 products a page, by SKU, with the search text", () => {
+    expect(pr.catalogPath("", 0)).toBe("/products?limit=50&offset=0");
+    expect(pr.catalogPath("  prn-1 ", 100)).toBe("/products?limit=50&offset=100&q=prn-1");
+    expect(pr.catalogPath("a&b", -5)).toBe("/products?limit=50&offset=0&q=a%26b");
+  });
+
+  it("says N of M from total, and M+ from total_at_least", () => {
+    expect(pr.catalogCountText({ offset: 0, total: 230, total_at_least: null }, 50)).toBe("1–50 of 230");
+    expect(pr.catalogCountText({ offset: 200, total: 230, total_at_least: null }, 30)).toBe("201–230 of 230");
+    expect(pr.catalogCountText({ offset: 0, total: null, total_at_least: 10000 }, 50)).toBe("1–50 of 10,000+");
+    expect(pr.catalogCountText({ offset: 0, total: 0, total_at_least: null }, 0)).toBe("");
+  });
+
+  it("offers a next page only while more products can come", () => {
+    expect(pr.catalogHasNext({ offset: 0, total: 230, total_at_least: null }, 50)).toBe(true);
+    expect(pr.catalogHasNext({ offset: 200, total: 230, total_at_least: null }, 30)).toBe(false);
+    expect(pr.catalogHasNext({ offset: 50, total: 100, total_at_least: null }, 50)).toBe(false);
+    expect(pr.catalogHasNext({ offset: 0, total: null, total_at_least: 10000 }, 50)).toBe(true);
+  });
+
+  it("sends a Products address with the flag off to the default tab, after the read", () => {
+    expect(pr.productsTabGone("products", { on: false, settled: true })).toBe(true);
+    expect(pr.productsTabGone("products", { on: false, settled: false })).toBe(false);
+    expect(pr.productsTabGone("products", { on: true, settled: true })).toBe(false);
+    expect(pr.productsTabGone("deals", { on: false, settled: true })).toBe(false);
+    expect(parseView(new URLSearchParams("")).tab).toBe("deals");
+  });
+});

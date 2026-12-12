@@ -1154,8 +1154,10 @@ A product list with no price (`app_manifests/crm_objects.py:66`). `wa_contacts.c
   - **The start-day rule.** A price has started when its start day is today or earlier, in UTC. A new price starts today or later (422 `price_in_past`). A change of a started price is 409 `price_started`, with no write. The member adds a new price in its place. The price of a day is the price with the latest start day on or before that day.
   - **Mirror.** Each write gives 409 `mirror_mode_create`, because Zoho owns the products of a Mirror org. The read works in each mode.
   - **The import.** `gateway/table_file.py` reads the file, and the cell rules of `import_plan.py` read each number and day. One bad row refuses the whole file and adds nothing.
-  - **No chat tool yet.** The four routes are class X in `app_manifests/crm.py`, as the product routes are. The tools of the products and the prices come with 10f-2.
-  - **Fences:** `test_crm_product_owner.py` (section 8) and `test_crm_prices_r8.py`.
+  - **The chat tools.** The dark pack `crm-prices` holds `crm_list_products`, `crm_list_prices`, `crm_add_price` and `crm_change_price`. Each one sends the route of the Products tab, so each rule holds. Each write shows one card first. The import stays class X, because it is a file upload. A new product has no screen yet, so `POST /crm/products` stays class X.
+  - **The flag and the room.** Only the prices routes ask for the object `price` (`packages_store.SYSTEM_WAIT_FOR_ROOM`). So no org off `CRM_PRICES_ORGS` gets it. A price takes 3 hot fields of the 96 of an org. An org with no room for them keeps each product and module route, and each price route answers 409 `catalog_no_room`.
+  - **The Products tab.** It reads 50 products a page, by SKU, and says "1–50 of M". A search keeps the SKUs that hold its text. With the flag off, `?tab=products` goes to the default tab.
+  - **Fences:** `test_crm_product_owner.py` (section 8), `test_crm_price_tools.py` and `test_crm_prices_r8.py`.
 - **10f-2 (open).** The cost, a field that only named people read (D263). It uses the `hide` grants of C8a (`studio_access.py`) on the object `price`. It waits for the role map of C8b (task 1416, after J2, task 1200). The chat and script paths need C8c to C8e. **Acceptance (R8):** a member with no right to the cost gets no cost from the screen, the export, the chat or a script.
 - **10g needs only 10f-1.** A quote takes the price, and not the cost.
 - **Why:** A quote needs a price that a person set, and not one that the AI wrote.
