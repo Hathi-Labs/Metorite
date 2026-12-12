@@ -484,6 +484,7 @@
       "tests/unit/test_crm_stage_time_r8.py",
       "tests/unit/test_crm_suppression.py",
       "tests/unit/test_crm_tags_r8.py",
+      "tests/unit/test_crm_targets_r8.py",
       "tests/unit/test_crm_task_links_r8.py",
       "tests/unit/test_crm_tax_id_term_r8.py",
       "tests/unit/test_crm_thank_you_queue.py",

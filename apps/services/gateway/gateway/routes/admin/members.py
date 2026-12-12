@@ -1174,6 +1174,12 @@ _PURGE_KEEPS: tuple[_PersonRows, ...] = (
     _PersonRows("studio_shared_skills", "studio_skills",
                 f"{_SHARED_SKILL} AND lower(owner_email) = :email"
                 f" AND organization_id = {_BOUND_ORG}"),
+    # CRX 9c (task 6151): the targets of the member, in this organization. A
+    # target is a figure of the plan of the company, so it keeps the address,
+    # as a deal that the member owns does. The owner decides before the flip of
+    # `CRM_TARGETS_ORGS` whether a purge deletes them (`crm_complete.md` §8).
+    _PersonRows("crm_member_targets", "crm_targets",
+                f"lower(owner_email) = :email AND organization_id = {_BOUND_ORG}"),
 )
 
 
