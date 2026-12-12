@@ -447,6 +447,37 @@ async def test_a_live_approve_leaves_nothing_that_a_late_press_can_send(world) -
     assert world["sends"].mails == []
 
 
+@pytest.mark.parametrize("slow", ["peek", "take"])
+async def test_a_redis_that_hangs_never_holds_the_spend_route(world, monkeypatch, slow) -> None:
+    """Review of 8967bc7b, P2: the tool waits for this route before its live
+    send. A slow read or a slow take answers ``spent: False`` in time. A slow
+    take keeps the live mark, which comes first. A later press of the answered
+    card sends nothing. Mutation: drop a ``wait_for`` of ``_in_time``."""
+    import time
+
+    from gateway.routes.email.transport import sent_mark
+
+    card_id = await _parked_plain(world)
+    world["rows"].rows[card_id].update(state="answered", answer="APPROVE")
+    monkeypatch.setattr(sent_mark, "NOTE_TIMEOUT_S", 0.2)
+    real = nm.peek_plain if slow == "peek" else nm.take_record
+
+    async def hang(*a: Any, **k: Any) -> Any:
+        await asyncio.sleep(5)
+        return await real(*a, **k)
+
+    monkeypatch.setattr(nm, "peek_plain" if slow == "peek" else "take_record", hang)
+    start = time.monotonic()
+    out = await nm.spend_plain_mail_card(card_id, THREAD, True, F.user())
+    assert time.monotonic() - start < 1.5
+    assert out == {"ok": True, "spent": False}
+    live = await card_sent.read_live(F.user(), card_id)
+    assert (live is not None) is (slow == "take")
+    assert _record_keys(world, card_id), "the record is gone"
+    assert await _press(card_id) is None
+    assert world["sends"].mails == []
+
+
 @pytest.mark.parametrize("who,thread", [(F.OTHER, THREAD), (F.MEMBER, "chat-thread-2")])
 async def test_the_spend_route_leaves_a_record_of_another_member_or_thread(
     world, who: str, thread: str,
@@ -754,8 +785,13 @@ async def test_the_take_after_the_claim_fails_closed(world, monkeypatch, step: s
     else:
         monkeypatch.setattr(sent_mark, "claim_late", lost if step == "claim_lost" else broken)
     detail = await _refused(a)
-    want = late_card.NOT_SENT if step == "claim_fault" else late_card.NEWER_SENT
+    want = late_card.NEWER_SENT if step == "sent_after_claim" else late_card.NOT_SENT
     assert detail["outcome"] == want
+    if step == "claim_lost":
+        # Review of 8967bc7b, P3: the holder of the claim can fail before its
+        # send, so the words claim no send. Mutation: answer NEWER_SENT.
+        assert detail["message"] == late_card.TAKE_LOST
+        assert "already sent" not in detail["message"]
     assert world["sends"].mails == []
     assert (await card_sent.read(F.user(), a))["state"] == card_sent.NOT_SENT
 
@@ -880,6 +916,58 @@ async def test_a_record_that_fails_draws_the_card_of_before(monkeypatch, record)
     assert "request_id" not in cards[0], "a card with no record took an id"
     assert [(v, p) for v, p, _ in gw.calls] == [
         ("POST", "/email/new-card/plain"), ("CARD", ""), ("POST", "/email/send")]
+
+
+class _SlowGw(_Gw):
+    """A gateway that hangs on the record or on the spend of a plain card."""
+
+    def __init__(self, slow: str) -> None:
+        super().__init__()
+        self.slow = slow
+
+    async def post(self, path: str, body: dict[str, Any] | None = None, **k: Any) -> Any:
+        if self.slow == "record" and path == "/email/new-card/plain":
+            self.calls.append(("POST", path, dict(body or {})))
+            await asyncio.sleep(5)
+        return await super().post(path, body, **k)
+
+    async def request(self, method: str, path: str, **kw: Any) -> Any:
+        if self.slow == "spend":
+            self.calls.append(("DELETE", path, dict(kw.get("params") or {})))
+            await asyncio.sleep(5)
+        return await super().request(method, path, **kw)
+
+
+@pytest.mark.parametrize("slow", ["record", "spend"])
+async def test_a_gateway_that_hangs_never_holds_the_card_or_the_live_send(
+    monkeypatch, slow: str,
+) -> None:
+    """Review of 8967bc7b, P2. A record that hangs draws the card of before
+    with no id. A spend that hangs lets the live send go on. Each waits
+    ``_PLAIN_CARD_TIMEOUT_S`` at most. Mutation: drop either ``wait_for``."""
+    import time
+
+    gw = _SlowGw(slow)
+    agents, cards = _agent(monkeypatch, gw)
+    monkeypatch.setattr(agents, "_PLAIN_CARD_TIMEOUT_S", 0.3)
+    start = time.monotonic()
+    out = await agents.send_email(F.BOX, body=TEXT, to=TO, subject=SUBJECT)
+    assert time.monotonic() - start < 2.5
+    assert out.startswith("Sent email to ")
+    assert [v for v, _p, _b in gw.calls][-1] == "POST"
+    assert gw.calls[-1][1] == "/email/send"
+    if slow == "record":
+        assert "request_id" not in cards[0], "a card with no record took an id"
+        assert [v for v, _p, _b in gw.calls] == ["POST", "CARD", "POST"]
+    else:
+        assert cards[0]["request_id"] == "ab" * 16
+        assert [v for v, _p, _b in gw.calls] == ["POST", "CARD", "DELETE", "POST"]
+
+
+def test_the_tool_limit_is_short() -> None:
+    """The limit of the record and of the spend stays about 2 seconds."""
+    agents = F.load_email_agent("ea_late_plain_limit")
+    assert 0 < agents._PLAIN_CARD_TIMEOUT_S <= 2.0
 
 
 @pytest.mark.parametrize("case", ["no_thread", "no_channel", "whatsapp", "flag_off",

@@ -36,7 +36,9 @@ exactly the record through :func:`act_new_mail`, the one act
 """
 from __future__ import annotations
 
+import asyncio
 import base64
+from collections.abc import Awaitable
 from typing import Any
 
 from acb_auth import UserContext, get_current_user
@@ -386,20 +388,39 @@ async def spend_plain_mail_card(
     *approved*: the run took APPROVE. Then the mail key of the record goes
     into the live mark of the card (``card_sent.note_live``) BEFORE the spend,
     so the late act of an older card of the same mail refuses (review P1).
-    The record is the mail that the live card shows and sends."""
+    The record is the mail that the live card shows and sends.
+
+    Review of 8967bc7b, P2: the tool waits for this route before its live
+    send. So each Redis step waits :data:`sent_mark.NOTE_TIMEOUT_S` at most,
+    and a slow step answers ``spent: False``. The live mark comes before the
+    take, so a slow take keeps it. The record can stay, but the ask row no
+    longer waits, so no late press can claim the card."""
     from gateway.routes.email.automation import card_sent
 
     if len(card_id) != 32 or any(c not in "0123456789abcdef" for c in card_id):
         raise HTTPException(status_code=422, detail="Not a card id.")
-    rec = await peek_plain(user, card_id, card_thread_id)
-    if rec is None:
+    done, rec = await _in_time("peek", peek_plain(user, card_id, card_thread_id))
+    if not done or rec is None:
         return {"ok": True, "spent": False}
     if approved:
         await card_sent.note_live(user, card_id, mail_digests(
             str(rec.get("subject") or ""),
             [*(rec.get("to") or []), *(rec.get("cc") or [])]))
-    taken = await take_record(user, card_id, namespace=RECORD_NAMESPACE, strict=True)
-    return {"ok": True, "spent": taken is not None}
+    done, taken = await _in_time(
+        "take", take_record(user, card_id, namespace=RECORD_NAMESPACE, strict=True))
+    return {"ok": True, "spent": done and taken is not None}
+
+
+async def _in_time(step: str, work: Awaitable[Any]) -> tuple[bool, Any]:
+    """``(True, value)`` of *work*, or ``(False, None)`` when it takes longer
+    than ``sent_mark.NOTE_TIMEOUT_S``. Each other fault raises, as before."""
+    from gateway.routes.email.transport.sent_mark import NOTE_TIMEOUT_S
+
+    try:
+        return True, await asyncio.wait_for(work, NOTE_TIMEOUT_S)
+    except TimeoutError:
+        _log.warning("email.plain_card_spend_slow", step=step)
+        return False, None
 
 
 def mail_digests(subject: str, people: list[str]) -> dict[str, Any]:

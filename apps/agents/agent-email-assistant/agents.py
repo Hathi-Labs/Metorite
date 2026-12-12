@@ -8899,6 +8899,10 @@ async def send_email(
 
 #: The shape of a card id that the gateway mints (``uuid4().hex``).
 _CARD_ID_RE = re.compile(r"^[0-9a-f]{32}$")
+#: The most time that the record or the spend of a plain card may take
+#: (review of 8967bc7b, P2). Past it, the card of before draws, and the live
+#: send goes on. A gateway or a Redis that hangs then never holds the card.
+_PLAIN_CARD_TIMEOUT_S = 2.0
 
 
 async def _record_plain_card(payload: dict[str, Any], detail: str, context: str, *,
@@ -8929,7 +8933,10 @@ async def _record_plain_card(payload: dict[str, Any], detail: str, context: str,
     * the card does not show the whole mail: each person, the subject and
       the text (:func:`_card_shows_mail`).
 
-    Each fault gives None too. It never sends."""
+    Each fault gives None too, and so does an answer slower than
+    :data:`_PLAIN_CARD_TIMEOUT_S`. A record that the gateway writes after
+    that time has an id that no ask row takes, so no press can send it. It
+    never sends."""
     try:
         from acb_skills.ask_tools import rows_card_channel_open
         from acb_skills.reply_card import late_plain_send_on
@@ -8942,14 +8949,14 @@ async def _record_plain_card(payload: dict[str, Any], detail: str, context: str,
     if not thread or payload.get("artifacts") or not _card_shows_mail(payload, detail, context):
         return None
     try:
-        out = await _post("/email/new-card/plain", {
+        out = await asyncio.wait_for(_post("/email/new-card/plain", {
             "account_id": payload["account_id"], "to": list(payload.get("to") or []),
             "cc": list(payload.get("cc") or []), "bcc": list(payload.get("bcc") or []),
             "subject": str(payload.get("subject") or ""),
             "body": str(payload.get("body_text") or ""),
             "metorite_files": list(payload.get("metorite_files") or []),
             "card_thread_id": thread,
-        })
+        }), _PLAIN_CARD_TIMEOUT_S)
     except Exception as exc:  # the class only: the mail stays out of the log
         _log.info("email.plain_card_unrecorded", error=type(exc).__name__)
         return None
@@ -8983,15 +8990,19 @@ async def _spend_plain_card(plain: tuple[str, str] | None, *, approved: bool) ->
     no later press may send the record. On an Approve the gateway first keeps
     the mail key of the record as the card's live mark, so the late act of an
     older card of the same mail refuses (review P1). None (no record) does
-    nothing. A fault only logs: the card's ask row no longer waits, so a late
-    press finds no card to claim, and an older card with no live mark to read
-    refuses."""
+    nothing. A fault, or an answer slower than :data:`_PLAIN_CARD_TIMEOUT_S`,
+    only logs, and the live send goes on. The record can stay, but the card's
+    ask row no longer waits (``pending_ask.read_ask`` reads only ``open`` and
+    ``parked``), so a late press finds no card to claim. An older card with no
+    live mark to read refuses."""
     if not plain:
         return
     card_id, thread = plain
     try:
-        await _request("DELETE", f"/email/new-card/plain/{card_id}",
-                       params={"card_thread_id": thread, "approved": str(approved).lower()})
+        await asyncio.wait_for(_request(
+            "DELETE", f"/email/new-card/plain/{card_id}", timeout=_PLAIN_CARD_TIMEOUT_S,
+            params={"card_thread_id": thread, "approved": str(approved).lower()}),
+            _PLAIN_CARD_TIMEOUT_S)
     except Exception as exc:  # the class only
         _log.warning("email.plain_card_unspent", error=type(exc).__name__)
 

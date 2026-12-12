@@ -108,6 +108,11 @@ WORDS = {
 #: The words when the sending mark cannot be written. Nothing was sent.
 NOT_RECORDED = ("This card could not be recorded, so nothing was sent. "
                 "Ask the assistant to draft it again.")
+#: The words when another card of the same mail holds the late claim (review
+#: of 8967bc7b, P3). That card can still fail before its send, so the words
+#: claim no send. The browser draws them in its ``not_sent`` line.
+TAKE_LOST = ("Another card of this mail took the send first, so this card sent nothing. "
+             "Check Sent in a few minutes.")
 #: The 503 when the card cannot be checked before any claim. The card stays.
 UNCHECKED = "The card could not be checked, so nothing was sent. Try again."
 
@@ -465,7 +470,7 @@ async def _take_mail(org: str, me: str, row: dict[str, Any], answer: str,
     if not took:
         _log.info("email.card_late_refused", reason="sent_mark" if sent else "take_lost")
         await card_sent.settle(user, request_id, card_sent.NOT_SENT)
-        raise refusal(NEWER_SENT)
+        raise refusal(NEWER_SENT) if sent else refusal(NOT_SENT, TAKE_LOST)
 
 
 async def _close_spent(org: str, me: str, request_id: str) -> None:

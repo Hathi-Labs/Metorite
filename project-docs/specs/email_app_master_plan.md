@@ -22268,6 +22268,8 @@ and a late Approve sends that exact mail once, through the same act as 5642".
     character, and a subject with extra spaces, with a 422. The tool records nothing when
     the card clips a field: the text, the subject or a person. A run with no chat card or
     no chat thread records nothing. A fault draws the card of before, with no late path.
+    The tool waits 2 seconds at most for the record, and a slower answer counts as a
+    fault. A record that the gateway writes after that has an id that no ask row takes.
     It never sends. The route answers 404 when `CHAT_LATE_PLAIN_SEND_ORGS` leaves the
     session's org out, or `CHAT_DURABLE_ASKS` is off.
 12. **The late Approve.** A bare `APPROVE` on a parked card reads the mark first, then the
@@ -22284,7 +22286,10 @@ and a late Approve sends that exact mail once, through the same act as 5642".
     record first, and spends only a plain record of the session's member in the card's
     thread. On an Approve it first writes the live mark of the card
     (`card_sent.note_live`): the digests of the subject and of each person of To and Cc.
-    The mark holds no address and no text.
+    The mark holds no address and no text. The tool waits 2 seconds at most for the spend,
+    and then sends. Each Redis step of the route waits 0.5 seconds at most, and a slower
+    step answers `spent: false`. The record can then stay, but the row no longer waits, so
+    no press can claim the card.
 14. **The sent-mail mark, at the send seam.** No card row can say that a mail went: a row
     can hold a bare `APPROVE`, stay `open` when its settle failed, or live in another
     chat. So each outbound send of the email app writes the member's sent-mail mark first
@@ -22306,7 +22311,9 @@ and a late Approve sends that exact mail once, through the same act as 5642".
     `NEWER_SENT` and closes the row. A fault is a 503, and the row stays parked. After THE
     claim and the `sending` mark, the act reads the mark again. It then takes the one late
     send of the mail with `SET NX` (`email-late-claim`). A mark, a lost claim and a fault
-    each settle `not_sent`, and nothing goes. The late send goes through
+    each settle `not_sent`, and nothing goes. A lost claim answers `not_sent` with its own
+    words, because the card that holds the claim can still fail before its send. The late
+    send goes through
     `POST /email/send`, so it writes the mark of its own send.
 
     The claim covers the race of two presses only. Its value holds the time of the claim
