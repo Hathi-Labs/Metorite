@@ -234,22 +234,20 @@ A gradient never sits behind body text at less than the contrast of §3.2.
 
 ### 8.1 The shell: sidebar and header
 
-**Sidebar** (decision 5):
+**Sidebar** (AROH-11b, task 6220, Ishaan 2026-12-12 on task 6217: "Aroh is
+Metorite with a skin"):
 
-- The top: the lockup and the fold control.
-- Below it: the member's avatar, name and an Online dot. Its menu holds **My
-  Profile** and **Sign Out**, plus the colour mode.
-- Three groups with caps, and clear space between them:
-  - **Personal:** Home, My Email, Calendar, Artifacts
-  - **Apps:** Projects, CRM, People, Knowledge
-  - **AI Studio:** Chat, Studio
-- The foot: **Settings** (it opens the Settings area of §8.4), above a faint
-  hill shape.
-- The active row has a soft emerald fill, an emerald icon and a 3 px emerald
-  bar on the left (as in the light mockup).
-- The live set of apps still comes from `launch_surface.md` §2 and `nav.ts`.
-  This list orders and groups them. It does not add or remove an app. When
-  the live set and this list differ, say so on the task.
+- An Aroh build draws the Metorite sidebar, with the same rows, order and
+  flags. The rows are My Day, Chat, the starred apps with their badges, and
+  the Admin group. Add apps, All apps and the account row follow them.
+- Decision 5 is withdrawn: the three Aroh groups, the member row at the head
+  and the Settings foot.
+- The skin stays: the Aroh lockup, the brand tokens, and the open row. The
+  open row has a soft emerald fill, an emerald icon and a 3 px emerald bar.
+  Its weight is 600 (`AROH_ACTIVE_ROW` in `Sidebar.tsx`). It is the one brand
+  read of the sidebar.
+- Fence: `src/lib/shell/arohShell.test.ts`, "the nav of an Aroh build is the
+  Metorite nav".
 
 **Header** (the header must not waste space):
 
@@ -270,9 +268,8 @@ A gradient never sits behind body text at less than the contrast of §3.2.
   foot of the page ("Ask or search…"). It asks, searches and opens, as in
   Metorite. So an Aroh desktop has two ways to search until AROH-11 (task
   6221) moves the Aroh header to Metorite's one field (D102).
-- Phone: the drawer foot has a door to the assistant, beside the door to the
-  run panel. The door and the bottom bar's Ask tab open the same full-height
-  sheet.
+- Phone: the bottom bar's Ask tab opens the full-height sheet. The Menu
+  drawer is the Metorite drawer (AROH-11b), so it has no Aroh door of its own.
 - With the flag off, the shell has no assistant, as before.
 - Fence: `src/lib/shell/arohShell.test.ts`.
 
@@ -323,9 +320,10 @@ aroh.si:
 
 ### 8.5 Phone (decision 16)
 
-Below tablet width, the sidebar becomes a drawer, the cards stack in one
-column, the banner gets shorter, and the search becomes an icon that opens
-the palette.
+Below tablet width, the cards stack in one column and the banner gets
+shorter. The Menu drawer is the Metorite drawer, a sheet from the bottom with
+the account header, the search, the apps and the account foot (AROH-11b). The
+open row takes the Metorite tint of the accent, so it is emerald.
 
 ## 9. The problems this look fixes
 
@@ -365,6 +363,7 @@ the palette.
 | AROH-10h | Phosphor icons through the icon seam (§6, decision 17) | 10b | 6080 |
 | 10b amend | The light-mode values of decision 18 | 10b | 6046 |
 | AROH-10j | The assistant panel: §8.1, with the chat flag on | 10d | 6216 |
+| AROH-11b | The sidebar and the phone drawer are the Metorite nav, with the skin of §8.1 | 10j | 6220 |
 
 ## Appendix A. Ishaan's brief, verbatim (2026-12-11)
 
