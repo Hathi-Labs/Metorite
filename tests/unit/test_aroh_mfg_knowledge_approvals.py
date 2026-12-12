@@ -438,3 +438,86 @@ def test_payload_dates_follow_the_anchor():
     assert a.keys() == b.keys()
     leave = next(k for k in a if k.startswith("leave:"))
     assert a[leave].args["from"] != b[leave].args["from"]
+
+
+# ── R8: the SQL of both slices on a real Postgres ────────────────────────
+
+from tests.unit._projects_clone import clone_url, module_clone  # noqa: E402
+
+_TENANT_URL = clone_url("aroh_mfg_s4")
+_s4_clone = module_clone("aroh_mfg_s4")
+_r8 = pytest.mark.skipif(
+    not _TENANT_URL, reason="TENANT_LADDER_DATABASE_URL unset — R8 requires a REAL Postgres.")
+
+
+@_r8
+def test_r8_approvals_and_knowledge_sql_on_a_real_schema():
+    import psycopg
+
+    from scripts.demo_seed.aroh_mfg import run
+
+    dsn = re.sub(r"^postgresql\+\w+://", "postgresql://", _TENANT_URL)
+    conn = psycopg.connect(dsn, autocommit=True)
+    try:
+        ctx = Ctx.open(env={}, today=ANCHOR, conn=conn, api=None)
+        run.seed_foundation(ctx)
+        ctx.bind()
+
+        # Approvals: reset on an empty org, seed twice, the same counts.
+        approvals.reset(ctx)
+        first = approvals.seed(ctx)
+        counts = approvals.verify(ctx)
+        approvals.seed(ctx)
+        assert approvals.verify(ctx) == counts
+        assert counts["approvals"] == first["approvals"] >= 36
+        rows = conn.execute(
+            "SELECT DISTINCT action, authority, disposition, destructive "
+            "FROM pending_actions WHERE organization_id = %s AND status = 'pending'",
+            (ORG,)).fetchall()
+        assert rows == [("approval.record", "suggest", "needs_approval", True)]
+        kinds = {r[0] for r in conn.execute(
+            "SELECT payload->>'kind' FROM pending_actions WHERE organization_id = %s",
+            (ORG,)).fetchall()}
+        assert kinds <= set(approvals.PREFIX)
+
+        # A row of another proposer in the same org outlives the reset.
+        other = str(uuid.uuid4())
+        conn.execute(
+            "INSERT INTO pending_actions (id, organization_id, actor, action, target, "
+            "authority, disposition) VALUES (%s, %s, 'agent:x', 'x.y', 't', "
+            "'suggest', 'needs_approval')", (other, ORG))
+        approvals.reset(ctx)
+        assert approvals.verify(ctx)["approvals"] == 0
+        assert conn.execute("SELECT 1 FROM pending_actions WHERE id = %s",
+                            (other,)).fetchone()
+
+        # Knowledge: the rows the API would make, then the reset.
+        def space(slug):
+            return conn.execute(
+                "INSERT INTO kb_spaces (organization_id, slug, name, kind, owner_email) "
+                "VALUES (%s, %s, %s, 'team', %s) RETURNING id",
+                (ORG, slug, slug, world.OWNER.email)).fetchone()[0]
+
+        def page(space_id, parent=None):
+            return conn.execute(
+                "INSERT INTO kb_pages (organization_id, space_id, parent_id, title, "
+                "body_md, state, author_email) VALUES (%s, %s, %s, 'T', 'B', "
+                "'published', %s) RETURNING id",
+                (ORG, space_id, parent, world.OWNER.email)).fetchone()[0]
+
+        ours = space(knowledge.SPACE_SLUGS[0])
+        conn.execute("INSERT INTO kb_space_grants (organization_id, space_id, subject, "
+                     "level, created_by) VALUES (%s, %s, 'org', 'read', 'system')",
+                     (ORG, ours))
+        page(ours, page(ours))
+        theirs = space("team-someone-else")
+        kept = page(theirs)
+        assert knowledge.verify(ctx) == {"kb_spaces": 1, "kb_pages": 2,
+                                         "kb_pages_published": 2, "kb_pages_nested": 1}
+        knowledge.reset(ctx)
+        knowledge.reset(ctx)  # safe when nothing is left
+        assert knowledge.verify(ctx) == {"kb_spaces": 0, "kb_pages": 0,
+                                         "kb_pages_published": 0, "kb_pages_nested": 0}
+        assert conn.execute("SELECT 1 FROM kb_pages WHERE id = %s", (kept,)).fetchone()
+    finally:
+        conn.close()
