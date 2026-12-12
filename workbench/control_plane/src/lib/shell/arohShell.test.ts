@@ -322,17 +322,31 @@ describe("the phone (§8.5)", () => {
     const drawer = APP_SHELL.slice(APP_SHELL.indexOf("const arohMenu = ("), APP_SHELL.indexOf("const menuContent = "));
     expect(drawer).toMatch(/<MemberRow collapsed=\{false\} sections=\{navSections\} \/>/);
     expect(drawer).toMatch(/<NavSectionBlock\b[\s\S]*?\baroh\b/);
-    expect(drawer).toMatch(/<ArohSettingsFoot collapsed=\{false\} active=\{inSettingsArea\(pathname\)\}/);
+    expect(drawer).toMatch(/<ArohSettingsFoot\s+collapsed=\{false\}\s+active=\{inSettingsArea\(pathname\)\}/);
     expect(APP_SHELL).toMatch(/aroh\s*\? arohSidebar\(navSections, home\)/);
   });
 
   // Review of AROH-10d: `activityControl.test.ts` rule 7 reads the Metorite
   // drawer only. The Aroh drawer keeps the same door to the run panel.
-  it("the drawer keeps the activity control, and the bell when the phone has no header", () => {
+  // Task 6144 (Vijay, 2026-12-12): the door sits flat beside Settings in the
+  // foot, so the head row keeps its width for the organization name.
+  it("the drawer keeps the activity control in the foot, and the bell when the phone has no header", () => {
     const drawer = APP_SHELL.slice(APP_SHELL.indexOf("const arohMenu = ("), APP_SHELL.indexOf("const menuContent = "));
-    expect(drawer.indexOf("<ActivityControl onBeforeOpen={close}")).toBeGreaterThan(-1);
-    expect(drawer.indexOf("<ActivityControl")).toBeLessThan(drawer.indexOf("<nav"));
+    expect(drawer.split("<ActivityControl").length - 1).toBe(1);
+    expect(drawer).toMatch(/aside=\{<ActivityControl onBeforeOpen=\{close\} className=\{AROH_FOOT_DOOR\} \/>\}/);
+    expect(drawer.indexOf("<ActivityControl")).toBeGreaterThan(drawer.indexOf("<ArohSettingsFoot"));
+    expect(drawer.indexOf("<ActivityControl")).toBeGreaterThan(drawer.indexOf("</nav>"));
     expect(drawer).toMatch(/\{dockOn && !shellBarOn\(\) \? <ShellBell onBeforeOpen=\{close\}/);
+    // The door is flat: no raised disc of the glass chrome.
+    expect(APP_SHELL).toMatch(/const AROH_FOOT_DOOR =\s*"h-10 w-10 shrink-0 glass:bg-transparent! glass:shadow-none! glass:backdrop-blur-none!";/);
+  });
+
+  // Task 6144: the desktop sidebar draws the foot with no aside, so its
+  // Settings row keeps the markup it had.
+  it("the foot draws the aside only when a caller passes one", () => {
+    const foot = SIDEBAR.slice(SIDEBAR.indexOf("export function ArohSettingsFoot"), SIDEBAR.indexOf("function AddAppsRow"));
+    expect(foot).toMatch(/\{aside \? \(\s*<div className="flex items-center gap-2">\s*<div className="min-w-0 flex-1">\{settings\}<\/div>\s*\{aside\}\s*<\/div>\s*\) : \(\s*settings\s*\)\}/);
+    expect(SIDEBAR).toMatch(/<ArohSettingsFoot collapsed=\{collapsed\} active=\{inSettingsArea\(pathname\)\} onNavigate=\{armFold\} \/>/);
   });
 
   it("the page change closes the Menu drawer with no ref write in render", () => {
