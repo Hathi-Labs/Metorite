@@ -1703,6 +1703,19 @@ after 180 days. The profile must also be on for the org:
 `ASSISTANT_PROFILE_ENABLED` on, and `ASSISTANT_PROFILE_ORGS` empty or with the
 org in it. Without the profile, the member cannot see or turn off `learning`.
 
+`MEMBER_USAGE_ORGS` turns on the usage report of Organisation for each listed
+org (`launch_surface.md` §12, ORG-USAGE, D273). A holder of `admin:audit:read`
+then sees the Usage tab, with the counts of each member for the last 7 days.
+The report shows no message text and no title. `*` lists every org, and the
+default is empty. Empty: `GET /admin/usage/members` answers 404, and the tab
+does not draw.
+
+Its one reader is `gateway.routes.admin._common.member_usage_allowed`, on the
+org of the session. A reload applies a change. Only the owner flips it, by
+gate `enforcement-flip`. Before the flip for a customer org, the org gives each
+member the notice, and a person measures the read on production
+(`launch_surface.md` §12.8, item (o), and §12.9, Q-USAGE-2).
+
 `MY_DAY_LEARN_ORGS` lets the My Day feed of each listed org learn from the
 member (`proactive_loop.md` §7.2, LOOP-4a). The feed reads the kind mutes of
 the member, and it adds the affinity of each kind to the score. A needs card

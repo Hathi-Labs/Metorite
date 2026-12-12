@@ -1,0 +1,235 @@
+"""ORG-USAGE-1, the hermetic half: the read SQL selects no content (§12.5).
+
+Spec: ``project-docs/specs/launch_surface.md`` §12.5 rule 1 and §12.8, slice
+ORG-USAGE-1, item (e). D273. Metorite task 6259. The R8 half is
+``test_org_usage_r8.py``.
+
+⚠️ **Hermetic on purpose.** This rule must never skip: it is the rule that a
+well-meaning agent breaks by adding one useful column, such as a chat title.
+
+⚠️ **The check reads the AST, never the raw file text**, in the shape of
+``test_customer_console_spend_reads.py::TestNoModelReachesTheCustomer``. A
+docstring that says "never select ``content``" must not satisfy a check of
+the SQL, so the extractor takes the string literals of the module and drops
+each docstring.
+
+It also pins three facts that the R8 half cannot see:
+
+* The day of the report is the Console's day: ``REPORT_TZ`` equals
+  ``store.RANGE_TZ``, and the word for credits with no member equals
+  ``store.UNATTRIBUTED_ACTIVITY``.
+* The route declares the flag, the admin floor and ``admin:audit:read``, and
+  the capability is in the closed list (§12.4: no new grant word).
+* The Console client sends the window to the per-member door only, so the
+  Billing page's ``/billing/usage/members`` sends none.
+"""
+
+from __future__ import annotations
+
+import ast
+import asyncio
+import pathlib
+import re
+from datetime import date
+from typing import Any
+
+import pytest
+
+_ROOT = pathlib.Path(__file__).resolve().parents[2]
+USAGE = _ROOT / "apps/services/gateway/gateway/routes/admin/usage.py"
+STORE = _ROOT / "apps/services/customer_console/customer_console/store.py"
+
+#: The columns that §12.5 rule 1 names. The text of a message, of its
+#: reasoning and of its tool events, a title, a description or a body of any
+#: table, and the model or the tier of a usage row (D66).
+FORBIDDEN = (
+    "content", "reasoning", "tool_events", "custom_events", "agent_state",
+    "progress_lines", "title", "description", "body", "model", "tier",
+)
+
+
+def _docstring_nodes(tree: ast.Module) -> set[int]:
+    """The ids of each docstring node of the module, a class or a function."""
+    out: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef):
+            body = node.body
+            if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) \
+                    and isinstance(body[0].value.value, str):
+                out.add(id(body[0].value))
+    return out
+
+
+def _sql_literals(tree: ast.Module) -> str:
+    """Every string literal of the module EXCEPT the docstrings."""
+    skip = _docstring_nodes(tree)
+    return " ".join(
+        node.value for node in ast.walk(tree)
+        if isinstance(node, ast.Constant) and isinstance(node.value, str)
+        and id(node) not in skip
+    )
+
+
+def _constants(tree: ast.Module) -> dict[str, Any]:
+    """The module-level ``NAME = <literal>`` assignments."""
+    out: dict[str, Any] = {}
+    for node in tree.body:
+        targets: list[ast.expr] = []
+        value: ast.expr | None = None
+        if isinstance(node, ast.Assign):
+            targets, value = node.targets, node.value
+        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+            targets, value = [node.target], node.value
+        for target in targets:
+            if isinstance(target, ast.Name) and isinstance(value, ast.Constant):
+                out[target.id] = value.value
+    return out
+
+
+@pytest.fixture(scope="module")
+def usage_tree() -> ast.Module:
+    return ast.parse(USAGE.read_text(encoding="utf-8"))
+
+
+class TestNoContentInTheRead:
+    @pytest.mark.parametrize("column", FORBIDDEN)
+    def test_the_read_sql_selects_no_content(self, usage_tree, column) -> None:
+        """🔴 §12.5 rule 1 and D273 point 2: counts only, never content."""
+        sql = _sql_literals(usage_tree)
+        assert not re.search(rf"\b{column}\b", sql, re.IGNORECASE), (
+            f"routes/admin/usage.py names {column!r} in a string literal. The "
+            "usage report counts; it never reads the text of a message, a task "
+            "or a tool run, and never a model or a tier (§12.5, D66)."
+        )
+
+    def test_the_read_statements_are_the_sql_the_fence_reads(self, usage_tree) -> None:
+        """Non-vacuity. The five statements of the read are module constants,
+        so the extractor above reads each one."""
+        consts = _constants(usage_tree)
+        names = ("ROSTER_SQL", "QUESTIONS_SQL", "TASKS_SQL", "BUILDS_SQL", "LAST_ACTIVE_SQL")
+        sql = _sql_literals(usage_tree)
+        for name in names:
+            assert name in consts, f"{name} is gone from usage.py"
+            assert consts[name] in sql
+        assert "chat_message" in sql and "pm_tasks" in sql and "user_tool_runs" in sql
+
+    def test_the_extractor_reads_sql_and_ignores_prose(self) -> None:
+        """The fence of the fence: it must fail on a real column, and pass on
+        prose about one."""
+        clean = ast.parse(
+            '"""This module never selects content or a title."""\n'
+            'Q = "SELECT COUNT(*) FROM chat_message"\n'
+        )
+        dirty = ast.parse(
+            '"""Innocent prose."""\n'
+            'Q = "SELECT m.content FROM chat_message m"\n'
+        )
+        assert not re.search(r"\bcontent\b", _sql_literals(clean))
+        assert re.search(r"\bcontent\b", _sql_literals(dirty))
+
+    def test_each_window_statement_carries_the_org_and_the_window(self, usage_tree) -> None:
+        consts = _constants(usage_tree)
+        for name in ("QUESTIONS_SQL", "TASKS_SQL", "BUILDS_SQL"):
+            sql = consts[name]
+            assert "organization_id = CAST(:org AS uuid)" in sql, name
+            assert ">= :lo" in sql and "< :hi" in sql, name
+        # The last-active read is "at any time" (§12.3), so the org alone bounds it.
+        assert "organization_id = CAST(:org AS uuid)" in consts["LAST_ACTIVE_SQL"]
+        assert consts["ROSTER_SQL"].count("organization_id = CAST(:org AS uuid)") == 1
+
+    def test_each_email_key_is_lower_cased(self, usage_tree) -> None:
+        """§12.8 item (m): the join on email ignores case."""
+        consts = _constants(usage_tree)
+        for name in ("QUESTIONS_SQL", "TASKS_SQL", "BUILDS_SQL", "LAST_ACTIVE_SQL", "ROSTER_SQL"):
+            assert "lower(" in consts[name], name
+            for column in ("author_email", "created_by", "member_email"):
+                for hit in re.finditer(rf"GROUP BY ([^\n]*\b{column}\b[^\n]*)", consts[name]):
+                    assert "lower(" in hit.group(1), (name, hit.group(0))
+
+
+class TestOneDayOneWord:
+    def test_the_day_is_the_consoles_day(self, usage_tree) -> None:
+        store = _constants(ast.parse(STORE.read_text(encoding="utf-8")))
+        mine = _constants(usage_tree)
+        assert mine["REPORT_TZ"] == store["RANGE_TZ"] == "Asia/Kolkata"
+        assert mine["_UNATTRIBUTED"] == store["UNATTRIBUTED_ACTIVITY"]
+        assert mine["USAGE_WINDOW_DAYS"] == 7
+
+    def test_the_window_is_seven_india_days_today_included(self) -> None:
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+
+        pytest.importorskip("gateway.routes.admin", reason="gateway not installed")
+        from gateway.routes.admin.usage import report_window
+
+        # 20:00 UTC on 13 December is 01:30 on 14 December in India.
+        start, end, lo, hi = report_window(datetime(2026, 12, 13, 20, 0, tzinfo=ZoneInfo("UTC")))
+        assert (start, end) == (date(2026, 12, 8), date(2026, 12, 14))
+        assert lo.isoformat() == "2026-12-08T00:00:00+05:30"
+        assert hi.isoformat() == "2026-12-15T00:00:00+05:30"
+
+
+class TestTheGate:
+    def test_the_route_declares_the_flag_the_floor_and_the_audit_read(self, usage_tree) -> None:
+        src = USAGE.read_text(encoding="utf-8")
+        assert "Depends(require_member_usage_flag)" in src
+        assert "require_permission(AUDIT_READ)" in src
+        assert "Depends(require_admin_user)" in src
+        assert _constants(usage_tree)["AUDIT_READ"] == "admin:audit:read"
+
+    def test_the_capability_is_in_the_closed_list(self) -> None:
+        """§12.4: the report mints no grant word."""
+        from acb_auth.permissions import CAPABILITIES
+
+        assert "admin:audit:read" in CAPABILITIES
+
+    def test_no_route_parameter_names_an_org_or_a_person(self) -> None:
+        """R5 and R11: the route takes no query, path or body parameter."""
+        pytest.importorskip("gateway.routes.admin", reason="gateway not installed")
+        from gateway.routes.admin import router
+
+        route = next(r for r in router.routes if getattr(r, "path", "") == "/admin/usage/members")
+        params = route.dependant.query_params + route.dependant.path_params
+        assert params == [] and route.dependant.body_params == []
+
+
+class TestTheConsoleClientWindow:
+    def _capture(self, monkeypatch) -> list[tuple[str, dict[str, Any]]]:
+        import acb_auth.console_resolve as cr
+
+        sent: list[tuple[str, dict[str, Any]]] = []
+
+        async def _door(endpoint: str, payload: dict[str, Any], *, unavailable: Any) -> Any:
+            sent.append((endpoint, payload))
+            return 200, {"rows": [], "windowDays": 7}
+
+        monkeypatch.setattr(cr, "is_wired", lambda: True)
+        monkeypatch.setattr(cr, "_post_deployment_door", _door)
+        return sent
+
+    def test_the_window_goes_to_the_member_door_as_iso_days(self, monkeypatch) -> None:
+        from acb_auth.console_resolve import billing_read_on_console
+
+        sent = self._capture(monkeypatch)
+        asyncio.run(billing_read_on_console(
+            "usage_members", actor_email="a@x.test",
+            window=(date(2026, 12, 7), date(2026, 12, 13))))
+        assert sent == [("/registry/usage/members", {
+            "actor_email": "a@x.test", "start": "2026-12-07", "end": "2026-12-13"})]
+
+    def test_the_billing_page_sends_no_window(self, monkeypatch) -> None:
+        from acb_auth.console_resolve import billing_read_on_console
+
+        sent = self._capture(monkeypatch)
+        asyncio.run(billing_read_on_console("usage_members", actor_email="a@x.test"))
+        assert sent == [("/registry/usage/members", {"actor_email": "a@x.test"})]
+
+    def test_a_window_on_another_door_raises_before_any_hop(self, monkeypatch) -> None:
+        from acb_auth.console_resolve import billing_read_on_console
+
+        sent = self._capture(monkeypatch)
+        with pytest.raises(ValueError):
+            asyncio.run(billing_read_on_console(
+                "usage_activity", actor_email="a@x.test", scope="org",
+                window=(date(2026, 12, 7), date(2026, 12, 13))))
+        assert sent == []

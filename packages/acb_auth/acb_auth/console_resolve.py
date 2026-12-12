@@ -148,7 +148,7 @@ import re
 import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 
 from acb_common import get_logger, get_settings
@@ -1118,6 +1118,11 @@ BILLING_READ_DOORS: dict[str, str] = {
 #: (``extra: forbid`` on the Console), so it is sent to these two alone.
 _SCOPED_BILLING_DOORS = frozenset({"usage_activity", "usage_apps"})
 
+#: The one door that takes a window of India days (ORG-USAGE-1,
+#: ``launch_surface.md`` §12.8). Only the usage report sends one. The Billing
+#: page sends none, so its answer does not change.
+_WINDOWED_BILLING_DOORS = frozenset({"usage_members"})
+
 #: The words the Console's ``deployment_or_operator`` opens a capability
 #: refusal with. The gateway reads a 403 that starts with them as "this box is
 #: not configured for billing", never as "you may not". Fence:
@@ -1130,12 +1135,17 @@ async def billing_read_on_console(
     *,
     actor_email: str,
     scope: str | None = None,
+    window: tuple[date, date] | None = None,
 ) -> tuple[int, dict[str, Any]]:
     """Read one billing door for the acting member's organization.
 
     ``door`` is a key of :data:`BILLING_READ_DOORS`. ``scope`` is ``"self"`` or
     ``"org"`` and is sent only to the two spend doors that take it; the
     gateway route decides it from the TENANT plane's ``is_admin``.
+
+    ``window`` is ``(start, end)``, two inclusive India days. It goes only to
+    the per-member door (ORG-USAGE-1), as ISO dates. Any other door raises
+    ``ValueError`` before any hop, because the Console would refuse the field.
 
     Returns the Console's ``(status_code, body)`` verbatim. Raises
     :class:`ConsoleBillingUnavailable` on an unwired box or a no-answer status.
@@ -1145,6 +1155,8 @@ async def billing_read_on_console(
             raised before any hop.
     """
     endpoint = BILLING_READ_DOORS[door]
+    if window is not None and door not in _WINDOWED_BILLING_DOORS:
+        raise ValueError(f"the billing door {door!r} takes no window")
     if not is_wired():
         raise ConsoleBillingUnavailable("unwired")
     payload: dict[str, Any] = {"actor_email": actor_email}
@@ -1152,6 +1164,9 @@ async def billing_read_on_console(
         # The narrow reading unless the caller asked for the wide one. The
         # Console defaults the same way, so a dropped field fails closed.
         payload["scope"] = "org" if scope == "org" else "self"
+    if window is not None:
+        payload["start"] = window[0].isoformat()
+        payload["end"] = window[1].isoformat()
     return await _post_deployment_door(
         endpoint, payload, unavailable=ConsoleBillingUnavailable
     )

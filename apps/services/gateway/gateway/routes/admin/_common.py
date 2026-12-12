@@ -859,6 +859,28 @@ async def org_integration_rules(db: Any, org_id: str, *, lock: str | None = None
     return None if row is None else row["rules"]
 
 
+def member_usage_allowed(organization_id: str | None) -> bool:
+    """True when ``MEMBER_USAGE_ORGS`` holds the org, or holds ``*``.
+
+    The one reader of the flag (ORG-USAGE, ``launch_surface.md`` §12.7). Off,
+    ``GET /admin/usage/members`` answers 404 (``usage.py``). The org comes from
+    the session, never from request input (R5). It reads ``get_settings()`` on
+    each call, so a flag reload applies a change. A fault reads as off.
+    Default empty, so OFF.
+    """
+    org = str(organization_id or "").strip().lower()
+    if not org:
+        return False
+    try:
+        from acb_common import get_settings
+
+        raw = str(getattr(get_settings(), "member_usage_orgs", "") or "")
+    except Exception:
+        return False
+    listed = {p.strip().lower() for p in raw.split(",") if p.strip()}
+    return "*" in listed or org in listed
+
+
 def integration_access_allowed(organization_id: str | None) -> bool:
     """True when ``INTEGRATION_ACCESS_ORGS`` holds the org, or holds ``*``.
 

@@ -187,3 +187,133 @@ class TestRefusals:
     def test_an_unanswerable_range_is_a_422(self, client, params):
         r = client.get("/admin/usage/orgs", headers=OP, params=params)
         assert r.status_code == 422, r.text
+
+
+# ── ORG-USAGE-1: the window of the per-member door (launch_surface.md §12.8) ──
+#
+# The usage report reads `POST /registry/usage/members` with `start` and `end`
+# (India days) under the deployment key. It must keep a call of day 8 out of a
+# 7-day window, return every member with no page cut, answer as before with no
+# window, and take the org from the key and the acting member only.
+
+
+def _member_door_key() -> str:
+    from customer_console.auth import BILLING_READ_CAPABILITY, RESOLVE_CAPABILITY
+
+    from tests.unit._customer_console_ladder import mint_deployment_key
+
+    eng = create_engine(_URL, future=True)
+    with eng.begin() as c:
+        dep = ensure_deployment(c)
+        key = mint_deployment_key(
+            c, deployment_id=dep,
+            capabilities=[RESOLVE_CAPABILITY, BILLING_READ_CAPABILITY],
+        )
+    eng.dispose()
+    return key
+
+
+def _spend(slug: str, email: str, at: datetime, credits: str) -> None:
+    eng = create_engine(_URL, future=True)
+    with eng.begin() as c:
+        c.execute(
+            text(
+                "INSERT INTO usage_event (organization_id, request_id, billed_credits, "
+                "user_email, created_at) "
+                "SELECT id, :r, :b, :e, :at FROM organization WHERE slug = :s"
+            ),
+            {"r": f"om-{uuid.uuid4().hex}", "b": credits, "e": email, "at": at, "s": slug},
+        )
+    eng.dispose()
+
+
+def _members_door(client, key: str, slug: str, **body):
+    return client.post(
+        "/registry/usage/members",
+        headers={"Authorization": f"Bearer {key}"},
+        json={"actor_email": f"o@{slug}.com", **body},
+    )
+
+
+@pytest.fixture
+def member_door(client, monkeypatch):
+    monkeypatch.setenv("CUSTOMER_CONSOLE_INTERNAL_TOKEN", "test-internal-token")
+    return _member_door_key()
+
+
+class TestTheMemberDoorWindow:
+    def test_a_call_of_day_8_is_out_of_a_7_day_window(self, client, org, member_door):
+        today = datetime.now(IST).date()
+        owner = f"o@{org}.com"
+        _spend(org, owner, datetime.now(IST) - timedelta(minutes=5), "2")
+        _spend(org, owner, datetime.combine(today - timedelta(days=7),
+                                            datetime.min.time(), tzinfo=IST)
+               + timedelta(hours=12), "5")
+        r = _members_door(client, member_door, org,
+                          start=(today - timedelta(days=6)).isoformat(),
+                          end=today.isoformat())
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["windowDays"] == 7
+        assert [(x["member"], Decimal(x["credits"])) for x in body["rows"]] == [
+            (owner, Decimal(2))]
+
+    def test_the_window_cuts_at_midnight_in_India(self, client, org, member_door):
+        today = datetime.now(IST).date()
+        last = today - timedelta(days=7)
+        first = last - timedelta(days=6)
+        owner = f"o@{org}.com"
+        _spend(org, owner, datetime.combine(last, datetime.min.time(), tzinfo=IST)
+               + timedelta(hours=23, minutes=30), "3")  # inside: 23:30 on the last day
+        _spend(org, owner, datetime.combine(last + timedelta(days=1), datetime.min.time(),
+                                            tzinfo=IST) + timedelta(minutes=10), "40")
+        r = _members_door(client, member_door, org,
+                          start=first.isoformat(), end=last.isoformat())
+        assert r.status_code == 200, r.text
+        assert [Decimal(x["credits"]) for x in r.json()["rows"]] == [Decimal(3)]
+
+    def test_a_window_returns_every_member_with_no_page_cut(self, client, org, member_door):
+        now = datetime.now(IST) - timedelta(minutes=5)
+        for i in range(101):
+            _spend(org, f"p{i:03d}@{org}.com", now, "1")
+        today = datetime.now(IST).date()
+        windowed = _members_door(client, member_door, org,
+                                 start=(today - timedelta(days=6)).isoformat(),
+                                 end=today.isoformat())
+        assert windowed.status_code == 200, windowed.text
+        assert len(windowed.json()["rows"]) == 101
+        # With no window, the Billing page keeps its page of 100, as before.
+        plain = _members_door(client, member_door, org)
+        assert plain.status_code == 200, plain.text
+        assert len(plain.json()["rows"]) == 100
+        assert plain.json()["windowDays"] == 30
+
+    def test_no_window_answers_what_the_org_key_twin_answers(self, client, org, member_door):
+        _spend(org, f"o@{org}.com", datetime.now(IST) - timedelta(days=2), "7")
+        r = client.post("/keys", headers=OP, json={"org_slug": org})
+        assert r.status_code == 200, r.text
+        twin = client.get("/my/usage/members",
+                          headers={"Authorization": f"Bearer {r.json()['token']}"})
+        door = _members_door(client, member_door, org)
+        assert door.status_code == 200, door.text
+        assert door.json() == twin.json()
+
+    def test_naming_an_org_slug_is_400_also_with_a_window(self, client, org, member_door):
+        today = datetime.now(IST).date().isoformat()
+        r = _members_door(client, member_door, org, start=today, end=today, org_slug=org)
+        assert r.status_code == 400, r.text
+        assert "may not name an organization" in r.json()["detail"]
+
+    @pytest.mark.parametrize("field", ["scope", "member", "organization_id"])
+    def test_an_extra_field_is_422(self, client, org, member_door, field):
+        r = _members_door(client, member_door, org, **{field: "org"})
+        assert r.status_code == 422, r.text
+
+    @pytest.mark.parametrize("window", [
+        {"start": "2026-08-31", "end": "2026-08-01"},  # backwards
+        {"end": "2026-08-31"},  # an end with no start
+        {"start": "2024-01-01", "end": "2026-08-31"},  # over a year
+    ])
+    def test_an_unanswerable_window_is_422(self, client, org, member_door, window):
+        r = _members_door(client, member_door, org, **window)
+        assert r.status_code == 422, r.text

@@ -1537,6 +1537,7 @@ def usage_by_member(
     days: int = SPEND_WINDOW_DAYS,
     start: datetime | None = None,
     end: datetime | None = None,
+    every_member: bool = False,
 ) -> list[dict[str, Any]]:
     """Per-member cost for one organization — D66 (b), the admin's read.
 
@@ -1548,6 +1549,12 @@ def usage_by_member(
     :data:`UNATTRIBUTED_ACTIVITY` rather than dropped. Dropping it would make
     the per-member figures silently fail to add up to the organization total,
     and the admin would have no way to see that they did not.
+
+    ``every_member`` (ORG-USAGE-1, ``launch_surface.md`` §12) drops the
+    :data:`SPEND_PAGE_SIZE` cut, so the usage report gets one row for each
+    person who spent. ``LIMIT NULL`` is ``LIMIT ALL`` in Postgres. One org and
+    the window bound the rows, and the one caller always sends a window. The
+    Billing page keeps its page of 100.
     """
     rows = conn.execute(
         text(
@@ -1575,14 +1582,14 @@ def usage_by_member(
               AND refusal_reason IS NULL
             GROUP BY user_email
             ORDER BY credits DESC, calls DESC, member ASC
-            LIMIT :lim
+            LIMIT CAST(:lim AS bigint)
             """
         ),
         {
             "org": org_id,
             "days": days, "start": start, "end": end,
             "unattributed": UNATTRIBUTED_ACTIVITY,
-            "lim": SPEND_PAGE_SIZE,
+            "lim": None if every_member else SPEND_PAGE_SIZE,
         },
     )
     return [

@@ -599,6 +599,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # WS-AGA AGA-6: AGENTS_VIEW_ORGS opens the member view of agents for an
     # org. The view reads the agent runs of the org, so only the owner writes it.
     "AGENTS_VIEW_ORGS",
+    # ORG-USAGE-1 (D273): MEMBER_USAGE_ORGS opens the usage report of an org.
+    # The report shows the counts of each member to the admins, so only the
+    # owner writes it.
+    "MEMBER_USAGE_ORGS",
     # WS-MCP SW-102: AGENT_MAP_ORGS opens the map read of the agent runs for
     # an org. The map reads the runs of the org, so only the owner writes it.
     "AGENT_MAP_ORGS",

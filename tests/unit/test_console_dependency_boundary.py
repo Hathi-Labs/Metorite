@@ -480,6 +480,24 @@ _THE_PROVIDER_ALERT_CALLER = "apps/services/gateway/gateway/provider_alerts.py"
 #: and the org is compared by slug with the bound org (R5). The entry is
 #: NARROWED by ``test_the_sandbox_meter_touches_only_its_doors`` below.
 _THE_SANDBOX_METER_CALLER = "packages/acb_skills/acb_skills/sandbox_meter.py"
+#: ⚠️ **The SEVENTEENTH entry — the usage report, ORG-USAGE-1, 2026-12-13 —
+#: and the argument.**
+#:
+#: ``GET /admin/usage/members`` (``routes/admin/usage.py``,
+#: ``launch_surface.md`` §12) reads the credits of each member for 7 India
+#: days through ``billing_read_on_console("usage_members", window=…)``. It is a
+#: READ, it **allocates no seat**, and it never touches ``resolve_for_signin``.
+#:
+#: **Why it had to be added.** The credits live in the Console's
+#: ``usage_event``, and ``console_resolve`` is the ONE Console client. The
+#: report joins them to the counts of the tenant plane in one answer, so the
+#: admin route asks the Console itself, the way the billing proxy does.
+#:
+#: 📌 It is a **session-email-only** route: the actor is ``admin.email`` from
+#: the authenticated context (R11), and the Console derives the org from
+#: placement and membership. The entry is NARROWED by
+#: ``test_the_usage_report_touches_only_the_billing_read`` below.
+_THE_USAGE_REPORT_CALLER = "apps/services/gateway/gateway/routes/admin/usage.py"
 _ALLOWED_CALLERS = (
     _THE_IN_PRODUCT_AI_CALLER,
     _THE_ONE_CALLER,
@@ -497,6 +515,7 @@ _ALLOWED_CALLERS = (
     _THE_RUN_SPEND_CALLER,
     _THE_PROVIDER_ALERT_CALLER,
     _THE_SANDBOX_METER_CALLER,
+    _THE_USAGE_REPORT_CALLER,
 )
 
 #: The ONLY names ``jobs/headless_turn.py`` may read from ``console_resolve``:
@@ -521,6 +540,12 @@ _SANDBOX_METER_ALLOWED_NAMES = frozenset({
 #: ``console_resolve``: the rename client and the wiring question. The mirror
 #: asks ``is_wired`` first, so an unwired box makes no call and logs nothing.
 _RENAME_ALLOWED_NAMES = frozenset({"rename_org_on_console", "is_wired"})
+
+#: The ONLY names ``routes/admin/usage.py`` may read from ``console_resolve``:
+#: the billing read, its outage type and the wiring question (ORG-USAGE-1).
+_USAGE_REPORT_ALLOWED_NAMES = frozenset(
+    {"billing_read_on_console", "ConsoleBillingUnavailable", "is_wired"}
+)
 
 #: The ONLY names ``acb_llm/decide.py`` may read from ``console_resolve``.
 _DECIDE_ALLOWED_NAMES = frozenset({"decide_on_console", "ConsoleRouterUnavailable"})
@@ -735,6 +760,22 @@ def test_the_rename_mirror_touches_only_the_rename_client() -> None:
         f"routes/admin/organization.py reads "
         f"{sorted((used | imported) - _RENAME_ALLOWED_NAMES)} from "
         "console_resolve. It may read only the rename client and is_wired."
+    )
+
+
+def test_the_usage_report_touches_only_the_billing_read() -> None:
+    """``routes/admin/usage.py`` is on the list for THREE names (ORG-USAGE-1).
+
+    The list admits the FILE. This admits only the billing read, its outage
+    type and the wiring question, so a later edit cannot call
+    ``resolve_for_signin`` or a seat write from the usage report.
+    """
+    used, imported = _console_resolve_names(_tree(_REPO / _THE_USAGE_REPORT_CALLER))
+    assert used or imported, "the usage report no longer reaches console_resolve"
+    assert (used | imported) <= _USAGE_REPORT_ALLOWED_NAMES, (
+        f"routes/admin/usage.py reads "
+        f"{sorted((used | imported) - _USAGE_REPORT_ALLOWED_NAMES)} from "
+        f"console_resolve, beyond {sorted(_USAGE_REPORT_ALLOWED_NAMES)}"
     )
 
 
