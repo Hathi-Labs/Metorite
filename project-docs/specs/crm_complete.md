@@ -1104,7 +1104,7 @@ A product list with no price (`app_manifests/crm_objects.py:66`). `wa_contacts.c
 |---|---|---|---|
 | 10a. Stuck deals ask for action (CRM-M7) | STANDARD | `MY_DAY_PROVIDERS` (exists) | The flip |
 | 10b. Who gets the new lead | HIGH, migration, R8 | `CRM_ASSIGN_ORGS` | No |
-| 10c. Which lead first | STANDARD | `CRM_LEAD_SCORE_ORGS` | No |
+| 10c. Which lead first | STANDARD | `CRM_LEAD_POINTS_ORGS` | No |
 | 10d. The customer card (CRM-SIG-1, task 2435) | HIGH | owned by `crm_conversational.md` §14 | No |
 | 10e. WhatsApp on the record | HIGH, R8 | `CRM_RECORD_WHATSAPP_ORGS` | Whose chats, with a safe default |
 | 10f. Prices on products (CRX-3a) | HIGH, migration, R8 (money) | `CRM_PRICES_ORGS` | Where the prices are, with a safe default |
@@ -1126,7 +1126,8 @@ A product list with no price (`app_manifests/crm_objects.py:66`). `wa_contacts.c
 - **Acceptance (R8):** 9 leads at the same moment go 3, 3 and 3. A member who left gets none. With no rule, the owner is as today. The card and the chat say why.
 - **Files:** a new `routes/crm/assign.py`, `pipeline.py`, `form_routing.py`. **Fence:** `test_crm_assign_r8.py` (new). **Must not:** change the owner of a record that exists.
 
-### 10c. Which lead first. STANDARD
+### 10c. Which lead first. STANDARD. **Built, dark (task 6190, 2026-12-12)**
+- **Status:** built behind `CRM_LEAD_POINTS_ORGS`, default empty. `routes/crm/lead_points.py` holds the rule. The sort `best_first` is read in `records._list`, and the Leads list draws a "Best first" column. The admin points are one row of `org_settings` (key `crm_lead_points`), so no migration. The flag stays off until the owner approves the flip (D218).
 - **Why:** 500 open leads are in the order of their date.
 - **A member can then:** sort the Leads list by "Best first", and read the reason on each lead: "Asked for a quote, 2 days ago".
 - **Change:** points by code, from five facts that exist: the source, a form answer, an open mail thread, the age and the next step. The admin changes the points. No model gives a number, and no person gets a score (`crm_conversational.md` §14.2).

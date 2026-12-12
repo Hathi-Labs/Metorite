@@ -975,6 +975,16 @@ Its one reader is `gateway.routes.crm.flags.journey_strip_allowed`. Each request
 asks it, so a reload applies a change. The routes only read, so the flip is
 `enforcement-flip`. It shows more when `CRM_JOURNEY_LOG_ORGS` is on too.
 
+`CRM_LEAD_POINTS_ORGS` lets a member sort the Leads list by "Best first" and read
+the points of each lead (`crm_complete.md` §12, slice 10c). For each listed org,
+the sort key `best_first` works, a lead row says `lead_points`, and `GET /crm/mode`
+says `lead_points`. `*` lists every org, and the default is empty. Empty answers as
+before the slice: `best_first` is a 422, as for any unknown key.
+
+Its one reader is `gateway.routes.crm.flags.lead_points_allowed`. Each request
+asks it, so a reload applies a change. A name in the list spends nothing, so the
+flip is `enforcement-flip`.
+
 `CRM_MEETINGS_ORGS` turns on the meetings on the timeline of the CRM
 (`crm_complete.md` §14, slice 8c). For each listed org, the timeline of a deal
 and of a contact shows the past and next meetings. Each member sees only the

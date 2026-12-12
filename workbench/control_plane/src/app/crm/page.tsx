@@ -145,7 +145,7 @@ import { groupsClosed, shownLanes } from "./lib/boardShape";
 import { useBoardShape } from "./lib/useBoardShape";
 import { readCardSort, writeCardSort, type CardSort } from "./lib/nextActivity";
 import { chatScope } from "@/lib/sessions";
-import { chipsFor, exportQuery, queryString } from "./lib/filters";
+import { chipsFor, exportQuery, pointsLoadKey, queryString } from "./lib/filters";
 import { EXPLORE_START } from "./lib/exploreUrl";
 import { exploreHoldsReports, openExplore, reloadReportsTab } from "./lib/explore";
 import { pickable, readColumns } from "./lib/fields";
@@ -217,6 +217,7 @@ import {
   useSavedFunnelsFlag,
   useJourneyFlag,
   useBinLeft,
+  useLeadPointsFlag,
   useMergeFlag,
   useRecycleFlag,
   useStageTimeFlag,
@@ -326,6 +327,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   const recycleFlag = useRecycleFlag();
   // CRX 6b (task 6131): the duplicates, for an admin.
   const mergeFlag = useMergeFlag(ctx.isAdmin);
+  // CRX 10c: the mode read can come after the first list read. The effect below reads again then.
+  const pointsLoad = pointsLoadKey(useLeadPointsFlag(), view.sort);
   // The bin is off and it still holds records: an admin can delete one for good.
   const binLeft = useBinLeft(ctx.isAdmin && !recycleFlag && view.tab === "settings");
   const [deleting, setDeleting] = useState<DeleteAsk | null>(null);
@@ -643,6 +646,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     cardSort,
     landingPending,
     showHome,
+    pointsLoad,
   ]);
 
   useEffect(() => {
@@ -1785,6 +1789,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                 onChooserClose={() => setChoosingColumns(false)}
                 rows={store.rows}
                 total={store.total}
+                rankedCap={store.rankedCap}
                 loading={store.loading}
                 statuses={statusesFor(listEntity)}
                 onLoadMore={() => void store.loadMore()}
