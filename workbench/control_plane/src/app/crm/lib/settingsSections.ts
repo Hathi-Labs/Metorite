@@ -92,6 +92,9 @@ export const SETTINGS_SECTIONS = [
   // CRX 6d (task 6114): the deleted records, while the server says that the bin is on
   // (`SectionContext.recycle`). The page draws its card (`RecycleBinCard.tsx`).
   { id: "recycle-bin", label: "Recycle bin", icon: "Trash2", audience: "admin", modes: ["native", "mirror"] },
+  // CRX 9c (task 6151): the targets, while the server says that they are on
+  // (`SectionContext.targets`). The page draws its card (`TargetsCard.tsx`).
+  { id: "targets", label: "Targets", icon: "Target", audience: "admin", modes: ["native"] },
   // WS-CRM CRM-M1: each change of the CRM set-up, with before and after. The
   // page draws its card (`ChangeHistory.tsx`), not `PipelineSettings`.
   { id: "change-history", label: "Change history", icon: "History", audience: "admin", modes: ["native", "mirror"] },
@@ -129,6 +132,8 @@ export type SectionContext = {
    * can then delete one for good. Absent, the section hides.
    */
   recycle?: boolean;
+  /** CRX 9c: `targets` of `GET /crm/mode`. Absent, the section hides. */
+  targets?: boolean;
   /** CRX 6b: `merge` of `GET /crm/mode`. Absent, the section hides. */
   merge?: boolean;
   /** CRX 10b: `lead_assign` of `GET /crm/mode`. Absent, the section hides. */
@@ -165,7 +170,8 @@ export function visibleSections(ctx: SectionContext): SettingsSection[] {
       (section.id !== "lead-assign" || ctx.leadAssign === true) &&
       (section.id !== "import" || ctx.imports === true) &&
       (section.id !== "duplicates" || ctx.merge === true) &&
-      (section.id !== "recycle-bin" || ctx.recycle === true),
+      (section.id !== "recycle-bin" || ctx.recycle === true) &&
+      (section.id !== "targets" || ctx.targets === true),
   );
 }
 

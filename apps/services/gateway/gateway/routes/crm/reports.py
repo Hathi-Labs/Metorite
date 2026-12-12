@@ -829,6 +829,50 @@ def _unmatched(changes: list[Any], known: set[str]) -> list[UnmatchedStage]:
 
 # ── 3 · Win / loss ──────────────────────────────────────────────────────────
 
+async def closed_in(
+    db: Any,
+    *,
+    since: Any,
+    until: Any,
+    scope: _Scope | None = None,
+    owner: str | None = None,
+    lanes: list[Any] | None = None,
+) -> tuple[list[Any], list[Any], list[Any]]:
+    """The deal lanes, and the won and the lost deals whose ``closed_at`` is in
+    ``[since, until]``, both ends in. THE one rule of "won" and "lost" in a
+    window (module docstring fact 4).
+
+    Win/loss reads it with the trailing window, and the targets (CRX 9c,
+    ``targets.py``) read it with the dates of a month or a quarter. So a target
+    and Win/loss give one won amount for the same dates
+    (``tests/unit/test_crm_targets_r8.py``).
+
+    ``scope`` is the pipeline of :func:`_deal_scope`. ``owner`` narrows the
+    deals to one owner with the predicate of the leaderboard
+    (:func:`_owner_scope`), so a target of one owner counts as "By owner"
+    groups. ``lanes`` lets a caller that reads many windows read the lanes
+    once. The type of a stage is one fact of the stage row, so the type map
+    reads every stage whatever the pipeline.
+    """
+    if lanes is None:
+        lanes = await _deal_stages(db)
+    types = {str(lane.id): getattr(lane, "type", "open") for lane in lanes}
+    where, params = _owner_scope(owner) if owner is not None else ((), {})
+    closed = (await db.execute(
+        text(
+            "SELECT id, status_id, amount, currency, created_at, closed_at, "
+            "lost_reason_id FROM crm_deals "
+            "WHERE closed_at >= :since AND closed_at <= :until"
+            + (f" AND {scope.where}" if scope else "")
+            + "".join(f" AND {clause}" for clause in where)
+        ),
+        {"since": since, "until": until, **(scope.params if scope else {}), **params},
+    )).fetchall()
+    won = [d for d in closed if types.get(str(d.status_id)) == "won"]
+    lost = [d for d in closed if types.get(str(d.status_id)) == "lost"]
+    return lanes, won, lost
+
+
 @router.get("/reports/win-loss", response_model=WinLossReport)
 async def win_loss_report(
     pipeline_id: str | None = None,
@@ -856,22 +900,9 @@ async def win_loss_report(
     """
     async with _tenant_session() as db:
         scope = await _deal_scope(db, pipeline_id)
-        lanes = await _deal_stages(db)
-        types = {str(lane.id): getattr(lane, "type", "open") for lane in lanes}
         until = now()
         since = until - timedelta(days=WINDOW_DAYS)
-        closed = (await db.execute(
-            text(
-                "SELECT id, status_id, amount, currency, created_at, closed_at, "
-                "lost_reason_id FROM crm_deals "
-                "WHERE closed_at >= :since AND closed_at <= :until"
-                + (f" AND {scope.where}" if scope else "")
-            ),
-            {"since": since, "until": until, **(scope.params if scope else {})},
-        )).fetchall()
-
-        won = [d for d in closed if types.get(str(d.status_id)) == "won"]
-        lost = [d for d in closed if types.get(str(d.status_id)) == "lost"]
+        lanes, won, lost = await closed_in(db, since=since, until=until, scope=scope)
         cycles = [c for c in (_cycle_days(d) for d in won + lost) if c is not None]
         codes = ordered_currencies(
             getattr(d, "currency", None) for d in won + lost
