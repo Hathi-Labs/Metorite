@@ -554,7 +554,7 @@ class TestTwoOrganizations:
         assert {sid: c["kind"] for sid, c in _crm_cards(answer).items()} == _expected(seeded)
 
 
-# ── CRM-M7 items 2 and 3 (task 6194): the bell row and the p95 ──────────────
+# ── CRM-M7 items 2 and 3 (task 6194): the stuck-deal row and the p95 ──────────────
 
 #: A member with a big book of deals, of which 50 are stuck.
 BIG = f"crm-big-{TAG}@md3e.test"
@@ -593,7 +593,7 @@ def big_book(promoted, seeded):  # noqa: F811
 
 
 class TestStuckDealsRow:
-    async def test_two_stuck_deals_give_one_row_in_the_bell_group(
+    async def test_two_stuck_deals_give_one_row_in_needs_you(
         self, promoted, seeded, big_book, monkeypatch,  # noqa: F811
     ):
         """The real SQL: BIG owns 50 stuck deals, so the feed gives 15 cards

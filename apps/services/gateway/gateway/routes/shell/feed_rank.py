@@ -135,9 +135,8 @@ BASE: dict[str, int] = {
     "no_answer": 35,
     "deal_close_passed": 34,
     "deal_quiet": 33,
-    # CRM-M7 item 3: the one row "N deals wait too long", for the bell and
-    # Needs you. It sits above the single cards it sums, so the cap of 15
-    # never cuts the row for a card of it.
+    # CRM-M7 item 3: the one row "N deals wait too long", for Needs you. It sits
+    # above the single cards it sums, so the cap of 15 never cuts the row.
     "deals_waiting": 34,
     "day_overbooked": 32,
     "stale_next": 30,

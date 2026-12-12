@@ -328,7 +328,7 @@ class TestTheCards:
         # and 37 since CRM-FORMS S8 added `form_record`.
         # 38 since LCJ-5 added `connection_attention`, and 39 since PW-1 added
         # `followup_offer`.
-        assert prefs.MAX_KINDS == 39 == len(prefs.feed_kinds())
+        assert prefs.MAX_KINDS == 40 == len(prefs.feed_kinds())
 
 
 # ── The bump after the commit (A6) ──────────────────────────────────────────

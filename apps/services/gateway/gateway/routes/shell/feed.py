@@ -756,7 +756,7 @@ register(Provider("email_followups", ("email",), _email_followups, MAIL_FOLLOWUP
 #: admin. It keys on `crm:questions:<UTC date of new_at>`, so one day gives
 #: one card, and its one act opens CRM settings at Open questions. Only an
 #: org on `CRM_QUESTIONS_ORGS` reads it (`aggregate.my_day_rows`).
-#: CRM-M7 item 3 (task 6194) adds `deals_waiting`: ONE row for the bell and
+#: CRM-M7 item 3 (task 6194) adds `deals_waiting`: ONE row for
 #: Needs you, "N deals wait too long", when two or more of my open deals are
 #: past the limit of their stage. Its one act opens the oldest of them,
 #: through `sources.crm_href`, the one builder of a CRM link.

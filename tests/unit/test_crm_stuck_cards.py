@@ -1,6 +1,6 @@
 """CRM-M7 items 2 and 3 (task 6194): stuck deals ask for action.
 
-My open deals past the limit of their stage give one row for the bell and
+My open deals past the limit of their stage give one row for
 Needs you, "N deals wait too long", with the next step: open the oldest one.
 The row is the kind ``deals_waiting`` of the ``crm`` source, so it stays dark
 until ``crm`` is in ``MY_DAY_PROVIDERS`` (an owner act). A Mirror org gets
