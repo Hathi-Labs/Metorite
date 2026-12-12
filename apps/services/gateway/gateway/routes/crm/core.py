@@ -278,6 +278,9 @@ class LeadModel(MirrorFields):
     status_name: str | None = None
     lead_source: str | None = None
     owner_email: str | None = None
+    #: CRX 10b: why a rule gave the lead its owner ("Rule 1: source Expo"). Left
+    #: out for each lead that no rule placed, so its body is as before.
+    owner_reason: str | None = Field(default=None, exclude_if=lambda value: value is None)
     description: str | None = None
     lost_reason_id: str | None = None
     lost_note: str | None = None
@@ -4044,6 +4047,8 @@ RESET_TABLES: tuple[str, ...] = (
     "crm_import_rows", "crm_import_runs",
     # CRX 6e (task 6132): the tags name the records above.
     "crm_record_tags", "crm_tags",
+    # CRX 10b (task 6195): the owner rules name the lead pipelines above.
+    "crm_lead_assign_rules",
     # CRX 6d (task 6114): the Recycle bin holds deleted records of the old account.
     "crm_deleted_records",
 )

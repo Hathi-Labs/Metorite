@@ -1091,7 +1091,7 @@ A product list with no price (`app_manifests/crm_objects.py:66`). `wa_contacts.c
 | Slice | Tier | Flag (new ones default OFF) | OWNER? |
 |---|---|---|---|
 | 10a. Stuck deals ask for action (CRM-M7) | STANDARD | `MY_DAY_PROVIDERS` (exists) | The flip |
-| 10b. Who gets the new lead | HIGH, migration, R8 | `CRM_ASSIGN_ORGS` | No |
+| 10b. Who gets the new lead (task 6195, BUILT, dark) | HIGH, migration, R8 | `CRM_LEAD_ASSIGN_ORGS` | The flip |
 | 10c. Which lead first | STANDARD | `CRM_LEAD_SCORE_ORGS` | No |
 | 10d. The customer card (CRM-SIG-1, task 2435) | HIGH | owned by `crm_conversational.md` §14 | No |
 | 10e. WhatsApp on the record | HIGH, R8 | `CRM_RECORD_WHATSAPP_ORGS` | Whose chats, with a safe default |
@@ -1106,7 +1106,17 @@ A product list with no price (`app_manifests/crm_objects.py:66`). `wa_contacts.c
 - **Change:** items 5 to 8 of CRM-M7 wait. Item 1 (the Mirror guard) waits for 7a. **Fence:** `test_feed_crm_kinds_r8.py`.
 - **Owner question:** none. The flip of `MY_DAY_PROVIDERS` is an owner act.
 
-### 10b. Who gets the new lead. HIGH, migration, R8
+### 10b. Who gets the new lead. Task 6195. HIGH, migration, R8. BUILT 2026-12-12 (branch `crm-lead-assign`, dark, awaiting merge)
+- **Built.** Code: `routes/crm/assign.py`, and its module docstring owns the rules. Settings shows "Who gets new leads" (`LeadAssignCard.tsx`). The rules:
+  - **A1. One list for each lead list.** `crm_lead_assign_rules` holds the rules in order. NULL `pipeline_id` is the default lead list. A rule reads `lead_source` (case and spaces do not count), or `source` (how the lead came in), or nothing ("all other leads"). It gives the lead to one member, or to members in turn. A rule for all other leads is the last one.
+  - **A2. One pick.** `assign.pick_owner` runs for a NEW lead only. `records.create_record` calls it for a typed lead, a chat lead and a mail lead. `public_form._Owner` calls it for a form lead, and the round robin of a form uses `assign.next_in_turn`. A rule member of a form choice (WF-2b) still wins.
+  - **A3. The lock.** `pick_owner` locks the row of the rule (`FOR UPDATE`) and reads its cursor again. 9 leads at the same moment go 3, 3 and 3. A lead that fails rolls the move back.
+  - **A4. Who wins.** An owner that the maker named wins, and so does an explicit null. A member who is not active gets none: a turn skips them, and a member rule falls through to the next rule. With no rule that fits, the owner is the owner of before.
+  - **A5. Why.** `crm_leads.owner_reason` holds "Rule 1: source Expo". The card shows it beside the owner. The chat reads it on the lead, and `create_lead` says it. A new owner clears it.
+  - **A6. A Mirror org.** A save is 409 `mirror_mode_settings`, because Zoho owns the owner. A read still answers. No lead is made there, so no pick runs.
+- **Migration:** `760_crm_lead_assign.sql`, expand only. **Flag:** `CRM_LEAD_ASSIGN_ORGS` (default OFF, 404). Off, each new lead gets its owner as before, and its body is the body of before. **Flip task:** an owner act, after the preview.
+- **Fence:** `tests/unit/test_crm_assign_r8.py` (R8), `crmLeadAssign.test.ts`.
+- **Not built:** the import (`imports._make`) does not ask the rules yet. Its note "you are the owner" would then be wrong, so it needs its own words. A rule save writes no Change history row yet. `test_crm_change_history.py` holds the route in `PENDING`.
 - **Why:** Only a web form shares leads in turn. An imported, typed or mail lead has no owner rule.
 - **A CRM admin can then:** set rules in order, such as "source Expo goes to Priya" and "the rest in turn".
 - **What exists:** the owner rule and the cursor of a form (`form_routing.py`, `public_form.py:177`).

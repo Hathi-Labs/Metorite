@@ -224,6 +224,12 @@ _BULK = (
     "CRX 6c: a CRM admin ticks the rows of a list and changes one field of all of them. One "
     "run changes up to 10,000 records, so the chat has no tool for it, and no door reaches it."
 )
+#: CRX 10b (task 6195): the rules of a new lead's owner, behind CRM_LEAD_ASSIGN_ORGS.
+_LEAD_ASSIGN = (
+    "CRX 10b: a CRM admin sets the rules that give a new lead its owner, in CRM settings. "
+    "The chat reads why a lead has its owner on the lead itself, and writes no rule. No "
+    "door reaches this route."
+)
 #: CRX 6e (task 6132): the tags of the records, behind CRM_TAGS_ORGS.
 _TAGS = (
     "CRX 6e: a member tags a record on its page, and an admin renames a tag on the Settings "
@@ -490,6 +496,9 @@ CRM = App(
         Route("POST", "/crm/bulk/{run_id}/start", "", "X", reason=_BULK),
         Route("POST", "/crm/bulk/{run_id}/stop", "", "X", reason=_BULK),
         Route("POST", "/crm/bulk/{run_id}/undo", "", "X", reason=_BULK),
+        # ── assign.py (CRX 10b, dark behind CRM_LEAD_ASSIGN_ORGS) ──
+        Route("GET", "/crm/lead-assign", "", "X", reason=_LEAD_ASSIGN),
+        Route("PUT", "/crm/lead-assign", "", "X", reason=_LEAD_ASSIGN),
         # ── tags.py (CRX 6e, dark behind CRM_TAGS_ORGS) ──
         Route("GET", "/crm/tags", "", "X", reason=_TAGS),
         Route("POST", "/crm/tags", "", "X", reason=_TAGS),

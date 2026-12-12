@@ -1360,6 +1360,18 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_crm_journey_strip_r8.py.
     crm_journey_strip_orgs: str = ""
 
+    # `crm_lead_assign_orgs` (CRX rung 10b, task 6195, 2026-12-12) lists the
+    # organization ids whose CRM admins set the rules that give a new lead its
+    # owner (`crm_complete.md` §16 10b), in the grammar of `crm_orgs`, or `*`.
+    # Default empty means NO organization (fail closed): each
+    # `/crm/lead-assign` path answers 404, `GET /crm/mode` leaves out
+    # `lead_assign`, and a new lead gets its owner as before. The stored rules
+    # stay. The one reader is `gateway.routes.crm.flags.lead_assign_allowed`.
+    # A `*_ORGS` key, so a SIGHUP reload applies it (`docs/flag_reload.md`). A
+    # name in the list spends nothing and sends nothing, so a flip on a box is
+    # gate `enforcement-flip`. Fence: tests/unit/test_crm_assign_r8.py.
+    crm_lead_assign_orgs: str = ""
+
     # `crm_long_read_orgs` (WS-53 CRM-Q25e part 5, task 2985 HRD-6,
     # 2026-11-13) lists the organization ids whose CRM totals may take a
     # long read of up to 180 s (`crm_platform.md` §18.11, CRM-Q25e), in the

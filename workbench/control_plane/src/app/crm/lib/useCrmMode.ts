@@ -307,6 +307,15 @@ export function useMergeFlag(enabled: boolean): boolean {
 }
 
 /**
+ * CRX 10b (task 6195): true when an admin of this Native CRM may set the rules of a
+ * new lead's owner (`lead_assign` of `GET /crm/mode`, behind `CRM_LEAD_ASSIGN_ORGS`).
+ * Each route checks the flag and the admin again.
+ */
+export function useLeadAssignFlag(enabled: boolean): boolean {
+  return useModeBody(enabled)?.lead_assign === true;
+}
+
+/**
  * CRX 6d: true while the bin of this CRM is off and it still holds records. An admin
  * can then delete one for good. The list says 404 when it holds none.
  */

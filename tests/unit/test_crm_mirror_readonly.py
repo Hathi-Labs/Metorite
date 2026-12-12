@@ -86,7 +86,10 @@ _MODULE_GUARDS = {"forms.py": {"_refuse_mirror"}, "form_test.py": {"_refuse_mirr
                   "form_versions.py": {"_refuse_mirror"},
                   # CRX 6b (task 6131): a merge and its Undo, proven in
                   # ``test_crm_merge_r8.py``.
-                  "merge.py": {"_gate"}}
+                  "merge.py": {"_gate"},
+                  # CRX 10b (task 6195): the save of the lead rules, proven in
+                  # ``test_crm_assign_r8.py``.
+                  "assign.py": {"refuse_in_mirror_mode"}}
 
 #: Write routes that may skip the guard, each with the reason.
 #: ⚠️ The legacy Zoho sync must be OFF in Mirror mode, and CRM-Z5 replaces it.

@@ -268,6 +268,10 @@ sends the answers of the form to it, in one transaction.
 its Update and its old versions (``crm_forms.pending`` and the table
 ``crm_form_versions``). An org outside ``CRM_FORM_DRAFT_ORGS`` gets 404.
 
+``assign.py`` is CRX rung 10b (task 6195) — ``/crm/lead-assign``, the rules that
+give a new lead its owner, and ``pick_owner``, the one pick of a typed, chat, mail
+and form lead (migration 760). An org outside ``CRM_LEAD_ASSIGN_ORGS`` gets 404.
+
 ``form_consent.py`` is CRM-FORMS S4 (task 1439): the one home of the consent
 wording, each version word for word. ``public_form.py`` makes each row of
 ``crm_consents``. A merge of two records (``merge.py``) points a row at the one that stays.
@@ -282,6 +286,7 @@ from gateway.routes.crm import activities as _activities  # noqa: F401
 from gateway.routes.crm import admin as _admin  # noqa: F401
 from gateway.routes.crm import aggregate as _aggregate  # noqa: F401
 from gateway.routes.crm import analysis as _analysis  # noqa: F401
+from gateway.routes.crm import assign as _assign  # noqa: F401
 from gateway.routes.crm import bulk_edit as _bulk_edit  # noqa: F401
 from gateway.routes.crm import catalogue as _catalogue  # noqa: F401
 from gateway.routes.crm import change_log as _change_log  # noqa: F401

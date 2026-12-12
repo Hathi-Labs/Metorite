@@ -36,6 +36,8 @@ _SWITCHES = frozenset({
     "crm_recycle_bin_orgs",
     # CRX rung 6b: the list of the merge of two records.
     "crm_merge_orgs",
+    # CRX rung 10b: the list of the rules of a new lead's owner.
+    "crm_lead_assign_orgs",
     # CRX rung 8a: the list of the links of a task to a record.
     "crm_task_links_orgs",
     # CRX rung 7a: the moves of a mirror, and the read of its old history.

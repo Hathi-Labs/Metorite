@@ -1380,8 +1380,8 @@ async def create_lead(
 
     The person you are acting for is asked to approve before anything is
     created, and nothing is created if they decline. The new lead is OWNED by
-    them — you cannot create a lead on somebody else's behalf; if it should be
-    somebody else's, say so and let them reassign it in the CRM.
+    them, or by the member that a lead rule of the CRM names. You cannot pick
+    the owner; if it should be somebody else's, say so and let them reassign it.
 
     Use search_crm first: creating a second row for a lead the CRM already has
     is the single most common way a CRM gets worse."""
@@ -1425,10 +1425,14 @@ async def create_lead(
     except _MirrorBlocked as blocked:
         return _mirror_message(blocked)
     created = row if isinstance(row, dict) else {}
+    # CRX 10b: a lead rule of the CRM can give the lead to another member, and
+    # the lead then says which rule did it.
+    why = created.get("owner_reason")
     return (
         f"Created lead {created.get('lead_name') or name} "
         f"(id={created.get('id')}), owned by "
-        f"{created.get('owner_email') or 'you'}."
+        f"{created.get('owner_email') or 'you'}"
+        + (f" ({why})." if why else ".")
     )
 
 
