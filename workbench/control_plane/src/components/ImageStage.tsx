@@ -110,7 +110,6 @@ export function ImageStage<T extends StageImage>({
   const img = useRef<HTMLImageElement | null>(null);
   const zoomed = zoom !== null;
   const live = useRef({ prev, next, onNavigate, zoomed, zoom, fitScale });
-  live.current = { prev, next, onNavigate, zoomed, zoom, fitScale };
   // Keep the centre of the view fixed while the scale changes.
   const anchor = useRef<{ fx: number; fy: number } | null>(null);
 
@@ -150,7 +149,11 @@ export function ImageStage<T extends StageImage>({
     }
   };
   const liveActions = useRef({ zoomBy, toggle });
-  liveActions.current = { zoomBy, toggle };
+  // Refresh both after each render, so the key, wheel and pointer handlers read the latest.
+  useEffect(() => {
+    live.current = { prev, next, onNavigate, zoomed, zoom, fitScale };
+    liveActions.current = { zoomBy, toggle };
+  });
 
   useLayoutEffect(() => {
     const el = box.current;
