@@ -213,6 +213,11 @@ describe("the nav of an Aroh build is the Metorite nav, with a skin (AROH-11b)",
     // Aroh groups, no landmark name and no roving list of its own.
     expect(SIDEBAR).not.toMatch(/MemberRow|ArohSettingsFoot|arohSidebar|data-sidebar-look|data-aroh-cap|useRovingRows|AROH_NAV/);
     expect(SIDEBAR).toMatch(/const navOn = shellNav;/);
+    // My Day and Chat drop the glass ink on the open row, or it would win
+    // over the active ink of the skin (review of AROH-11b).
+    expect(
+      SIDEBAR.match(/arohOpen \? "flex items-center gap-2\.5 px-3 py-2 text-sm" : "flex items-center gap-2\.5 px-3 py-2 text-sm glass:text-sidebar-foreground\/85"/g) ?? [],
+    ).toHaveLength(2);
     expect(SIDEBAR).toMatch(/folded=\{isFolded\(foldedSections, section\.id, holdsCurrent\)\}/);
   });
 

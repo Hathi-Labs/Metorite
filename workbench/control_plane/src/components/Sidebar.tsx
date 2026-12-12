@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode, type RefObject } from "react";
+import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode, type RefObject } from "react";
 import { useSession, signOut } from "next-auth/react";
 import { forgetThisDevice } from "@/lib/push";
 import { clearOutbox } from "@/lib/chatOutbox";
@@ -892,7 +892,7 @@ function ChatRow({
           : active
             ? "bg-primary/15 text-primary glass:bg-sidebar-accent glass:text-sidebar-foreground"
             : "text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground"
-      } ${collapsed ? "relative flex items-center justify-center p-2.5" : "flex items-center gap-2.5 px-3 py-2 text-sm glass:text-sidebar-foreground/85"}`}
+      } ${collapsed ? "relative flex items-center justify-center p-2.5" : arohOpen ? "flex items-center gap-2.5 px-3 py-2 text-sm" : "flex items-center gap-2.5 px-3 py-2 text-sm glass:text-sidebar-foreground/85"}`}
     >
       <Icon name="Sparkles" size={collapsed ? 18 : 16} className={arohOpen ? `shrink-0 ${AROH_ACTIVE_ICON}` : "shrink-0 glass:text-muted-foreground"} />
       {collapsed ? (
@@ -1497,7 +1497,7 @@ function MyDayRow({
           : active
             ? "bg-primary/15 text-primary glass:bg-sidebar-accent glass:text-sidebar-foreground"
             : "text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground"
-      } ${collapsed ? "relative flex items-center justify-center p-2.5" : "flex items-center gap-2.5 px-3 py-2 text-sm glass:text-sidebar-foreground/85"}`}
+      } ${collapsed ? "relative flex items-center justify-center p-2.5" : arohOpen ? "flex items-center gap-2.5 px-3 py-2 text-sm" : "flex items-center gap-2.5 px-3 py-2 text-sm glass:text-sidebar-foreground/85"}`}
     >
       <Icon name={pane.icon} size={collapsed ? 18 : 16} className={arohOpen ? `shrink-0 ${AROH_ACTIVE_ICON}` : "shrink-0 glass:text-muted-foreground"} />
       {collapsed ? (
