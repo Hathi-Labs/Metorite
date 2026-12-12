@@ -9,6 +9,8 @@ import {
   CHART_BARS,
   NO_SCOPE,
   NO_LINK_NONE,
+  NO_LINK_UNKNOWN,
+  clearForEmpty,
   clearRecordFilters,
   fitBucket,
   reloadReportsTab,
@@ -63,7 +65,7 @@ const DEFS = [
   def("Region", "select"), def("Budget", "currency"), def("Score", "number"), def("Signed_On", "date"),
   def("Notes", "textarea"), def("Tags", "multiselect"), def("Old", "select", { retired: true }),
 ];
-const MANY: DrillScope = { many: true, unsetIn: null };
+const MANY: DrillScope = { many: true, unsetIn: null, unknown: false };
 const viewOf = (over: Partial<CrmView> = {}): CrmView => ({ ...DEFAULT_VIEW, tab: "reports", ...over });
 
 // ── Point 3: each choice is a parameter that the route takes ───────────────
@@ -498,7 +500,7 @@ describe("a bar and its list hold the same records", () => {
       entity: "deals", measure: "count", group_by: "pipeline", total: 9, groups: keys.map((k) => ({ key: k, label: String(k), value: 3 })),
     });
     const withNone = drillScope(choice, viewOf(), pipes, body(["p1", "p2", null]));
-    expect(withNone).toEqual({ many: true, unsetIn: "p1" });
+    expect(withNone).toEqual({ many: true, unsetIn: "p1", unknown: false });
     const view = viewOf({ explore: choice });
     const def = drill(choice, view, "p1", FIELDS, withNone);
     expect(def.view).toBeNull();
@@ -509,16 +511,16 @@ describe("a bar and its list hold the same records", () => {
     expect(drill(choice, view, "p1", FIELDS, clean).view?.pipelineId).toBe("p1");
     // One pipeline and some deals with no pipeline: the list holds every deal, so the bar of p1 opens no list.
     const one = drillScope(choice, viewOf(), [pipes[0]], body(["p1", null]));
-    expect(one).toEqual({ many: false, unsetIn: "p1" });
+    expect(one).toEqual({ many: false, unsetIn: "p1", unknown: false });
     expect(drill(choice, view, "p1", FIELDS, one).view).toBeNull();
     // Two pipelines, the default picked: the list of p1 still holds the deals with no pipeline.
     const picked = drillScope(choice, viewOf({ pipelineId: "p1" }), pipes, body(["p1", null]));
-    expect(picked).toEqual({ many: false, unsetIn: "p1" });
+    expect(picked).toEqual({ many: false, unsetIn: "p1", unknown: false });
     expect(drill(choice, viewOf({ pipelineId: "p1" }), "p1", FIELDS, picked).why).toBe(NO_LINK_UNSET);
     // The "(none)" row says it is the deals with no pipeline, whatever the scope.
     expect(drill(choice, view, null, FIELDS, withNone).why).toBe(NO_LINK_NONE);
     // No deal without a pipeline: one pipeline opens as the bar counts it.
-    expect(drillScope(choice, viewOf(), [pipes[0]], body(["p1"]))).toEqual({ many: false, unsetIn: null });
+    expect(drillScope(choice, viewOf(), [pipes[0]], body(["p1"]))).toEqual({ many: false, unsetIn: null, unknown: false });
   });
 });
 
@@ -567,9 +569,9 @@ describe("the filters of Explore never reach the Reports tab", () => {
     expect(again).toMatchObject({ q: "" });
     expect(again.custom).toEqual({});
     expect(again.ranges).toEqual({});
-    expect(hasFilters(clearRecordFilters({ ...again, pipelineId: null }))).toBe(false);
+    expect(hasFilters(clearForEmpty(again, again.explore!), "deals")).toBe(false);
     // A picked pipeline is a filter: the empty answer offers to clear it.
-    expect(hasFilters(viewOf({ pipelineId: "p1" }))).toBe(true);
+    expect(hasFilters(viewOf({ pipelineId: "p1" }), "deals")).toBe(true);
   });
 
   it("names the number column after the measure", () => {
@@ -695,5 +697,47 @@ describe("the bucket of a group field", () => {
     expect(exploreQuery(fitBucket({ ...base, groupField: "Region", bucket: "month" }, fields), viewOf())).not.toHaveProperty("bucket");
     // Without definitions nothing is guessed.
     expect(fitBucket({ ...base, groupField: "Signed_On", bucket: null }, null).bucket).toBeNull();
+  });
+});
+
+// ── The empty state, and a failed read of the pipelines ────────────────────
+
+describe("the empty state", () => {
+  const picked = viewOf({ pipelineId: "p2", explore: EXPLORE_START });
+  it("names no filter for leads, because a pipeline filters deals only", () => {
+    expect(hasFilters(picked, "leads")).toBe(false);
+    expect(hasFilters(picked, "deals")).toBe(true);
+    expect(hasFilters(viewOf({ q: "x" }), "leads")).toBe(true);
+  });
+  it("changes the view on Clear, so the button is never dead (a deal report over a pipeline with no deal)", () => {
+    const deals: ExploreChoice = { ...EXPLORE_START, entity: "deals" };
+    const view = viewOf({ pipelineId: "p2", explore: deals });
+    expect(hasFilters(view, "deals")).toBe(true);
+    const next = clearForEmpty(view, deals);
+    expect(viewHref(next)).not.toBe(viewHref(view));
+    expect(next.pipelineId).toBeNull();
+    expect(hasFilters(next, "deals")).toBe(false);
+  });
+  it("keeps the pipeline on Back and on Start again", () => {
+    expect(backToReports(picked).pipelineId).toBe("p2");
+    expect(startAgain(picked, EXPLORE_START).pipelineId).toBe("p2");
+  });
+});
+
+describe("a failed read of the pipelines", () => {
+  const choice: ExploreChoice = { ...EXPLORE_START, entity: "deals", group: "pipeline" };
+  const body: AggregateBody = { entity: "deals", measure: "count", total: 3, groups: [{ key: "p1", label: "p1", value: 3 }] };
+  it("opens no list from any row of a deal report, and says why", () => {
+    const view = viewOf({ explore: choice });
+    const scope = drillScope(choice, view, null, body);
+    expect(scope.unknown).toBe(true);
+    for (const key of ["p1", undefined, null]) {
+      const out = drill(choice, view, key, FIELDS, scope);
+      expect(out.view).toBeNull();
+      expect(out.why).toBe(NO_LINK_UNKNOWN);
+    }
+    // A report of another kind has no pipeline to know.
+    expect(drillScope({ ...choice, entity: "leads", group: "status" }, view, null, body).unknown).toBe(false);
+    expect(drillScope(choice, view, [PIPE("p1", true)], body).unknown).toBe(false);
   });
 });
