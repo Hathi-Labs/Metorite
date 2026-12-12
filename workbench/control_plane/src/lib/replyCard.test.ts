@@ -172,7 +172,7 @@ describe("nothing on the card hides (security review of #1191)", () => {
     const field = read("components/email/MailBodyField.tsx");
     expect(src).toContain("<MailBodyField");
     expect(field).toMatch(/el\.style\.height = `\$\{el\.scrollHeight/);
-    expect(field).toContain("resize-none overflow-hidden");
+    expect(field).toContain("resize-none! overflow-hidden");
     expect(field).not.toMatch(/max-h-|overflow-y-auto/);
     expect(src).not.toMatch(/max-h-|overflow-y-auto/);
     expect(src).toContain("form.notices.map");

@@ -242,6 +242,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
 from tests.unit._tenant_ladder import tenant_engine_scope
+from tests.unit.test_studio_draft_live_r8 import go_live
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _DB_GATE,
     app_engine,
@@ -369,6 +370,7 @@ def _run(world: Any, fn: Callable[[], Awaitable[Any]]) -> Any:
 async def _package(org: str, member: str, manifest: dict[str, Any]) -> str:
     async with tenant_session(org) as db:
         made = await packages_store.create_package(db, member, manifest, author=packages_store.NO_HISTORY)
+        await go_live(db, member, made.id)
     return made.id
 
 
@@ -907,8 +909,8 @@ def test_r8_the_switch_off_reads_no_byte(world, monkeypatch) -> None:
 
 
 async def _set_action(world: Any, action: str, uses: str | None) -> None:
-    """Replace or remove *action* in the draft manifest, through the store, in
-    a session of its own."""
+    """Replace or remove *action* in the manifest, through the store, and put it
+    live, in a session of its own."""
     async with tenant_session(world.a) as db:
         package = await packages_store.get_package(db, ANA, world.pkg)
         assert package is not None
@@ -916,6 +918,7 @@ async def _set_action(world: Any, action: str, uses: str | None) -> None:
         kept = [a for a in manifest["actions"] if a["id"] != action]
         manifest["actions"] = kept + ([{"id": action, "uses": uses}] if uses else [])
         assert await packages_store.update_manifest(db, ANA, world.pkg, manifest, author=packages_store.NO_HISTORY) is not None
+        await go_live(db, ANA, world.pkg)
 
 
 async def _change(world: Any, change: str, action: str) -> None:
@@ -1684,26 +1687,59 @@ def test_r8_a_failed_audit_rolls_the_spend_and_the_write_back(
     assert [r["outcome"] for r in _ran(w, w.pkg, action)] == ["asked", "ran"]
 
 
-def test_r8_a_refused_write_rolls_the_spend_back(rworld) -> None:
-    """The store checks a field at the write, not at the ask. The refused write
-    keeps its audit row, and the request stays approved."""
+def test_r8_a_refused_write_rolls_the_spend_back_and_closes_the_request(rworld) -> None:
+    """Task 5937. The store checks a field at the write, not at the ask. The
+    refused write keeps its audit row and writes nothing. A second try gives
+    the same 422, so the request closes. The next ask of the same change opens
+    a NEW request, never the approved one that has no Approve."""
+    w = rworld
+    count = _record_count(w, w.obj)
+    bad = {"data": {"status": "no such option"}}
+
+    async def go() -> tuple[Any, Any, Any, Any]:
+        asked = await _delegated(w.a, ANA, w.pkg, "add", bad)
+        rid = asked[1]["request_id"]
+        await _decide(w, rid, "approve")
+        refused = await _delegated(w.a, ANA, w.pkg, "add", None, rid)
+        state = await _state(w, rid)
+        again = await _delegated(w.a, ANA, w.pkg, "add", bad)
+        spent_again = await _delegated(w.a, ANA, w.pkg, "add", None, rid)
+        return rid, (refused, state), again, spent_again
+
+    rid, (refused, state), again, spent_again = _run(w, go)
+    status, (detail, _) = refused
+    assert (status, detail["code"]) == (422, "field_invalid")
+    assert detail["fieldErrors"][0]["field"] == "status"
+    assert state == "refused", "a refused write must read as not saved, never as done"
+    assert again[0] == 202 and again[1]["state"] == "awaiting"
+    assert again[1]["request_id"] != rid, "the next try drew the dead request"
+    assert spent_again[0] == 409 and spent_again[1][0]["code"] == "request_closed"
+    assert _record_count(w, w.obj) == count
+    rows = _ran(w, w.pkg, "add")
+    assert [(r["outcome"], r.get("reason")) for r in rows][:2] == [
+        ("asked", None), ("refused", "field_invalid")]
+
+
+def test_r8_a_request_runs_once_when_two_try_agains_race(rworld) -> None:
+    """Task 5937. Two presses of "Try again" spend ONE request. One wins and
+    writes one record. The other gets 409 ``request_spent``, and a press after
+    the success gets it too."""
     w = rworld
     count = _record_count(w, w.obj)
 
-    async def go() -> tuple[Any, Any]:
-        asked = await _delegated(w.a, ANA, w.pkg, "add", {"data": {"status": "no such option"}})
-        rid = asked[1]["request_id"]
+    async def go() -> tuple[Any, Any, Any]:
+        rid = (await _delegated(w.a, ANA, w.pkg, "add", {"data": _DATA}))[1]["request_id"]
         await _decide(w, rid, "approve")
-        return await _delegated(w.a, ANA, w.pkg, "add", None, rid), await _state(w, rid)
+        pair = await asyncio.gather(
+            _delegated(w.a, ANA, w.pkg, "add", None, rid),
+            _delegated(w.a, ANA, w.pkg, "add", None, rid))
+        return pair, await _delegated(w.a, ANA, w.pkg, "add", None, rid), await _state(w, rid)
 
-    (status, (detail, _)), state = _run(w, go)
-    assert (status, detail["code"]) == (422, "field_invalid")
-    assert detail["fieldErrors"][0]["field"] == "status"
-    assert state == "approved", "a write that did not run spent the request"
-    assert _record_count(w, w.obj) == count
-    rows = _ran(w, w.pkg, "add")
-    assert [(r["outcome"], r.get("reason")) for r in rows] == [
-        ("asked", None), ("refused", "field_invalid")]
+    pair, late, state = _run(w, go)
+    assert sorted(p[0] for p in pair) == [200, 409], pair
+    assert late[0] == 409 and late[1][0]["code"] == "request_spent"
+    assert state == "done"
+    assert _record_count(w, w.obj) == count + 1
 
 
 def test_r8_a_busy_store_rolls_the_spend_back_and_a_retry_runs(rworld) -> None:
@@ -1725,6 +1761,10 @@ def test_r8_a_busy_store_rolls_the_spend_back_and_a_retry_runs(rworld) -> None:
     assert (status, detail["code"], headers) == (503, "store_busy", {"Retry-After": "1"})
     assert _run(w, lambda: _state(w, rid)) == "approved"
     assert _record_row(w, w.rec) is not None
+    # Task 5937. The same change asked again gives the same request, in the state
+    # "approved". The card draws "Try again" for it, and a 503 never closes it.
+    again = _run(w, lambda: _delegated(w.a, ANA, w.pkg, "remove", {"id": w.rec}))
+    assert again[0] == 202 and again[1]["request_id"] == rid and again[1]["state"] == "approved"
     status, ran = _run(w, lambda: _delegated(w.a, ANA, w.pkg, "remove", None, rid))
     assert (status, ran) == (200, {"deleted": True, "id": w.rec})
     assert _run(w, lambda: _state(w, rid)) == "done" and invoke._IN_FLIGHT == {}
@@ -2822,11 +2862,12 @@ TALLY = f"mcp:tally-{TAG}"
 
 
 def _needs_tally(world: Any, pid: str) -> None:
-    """Add ``connections`` to the draft of *pid*, as the superuser."""
+    """Add ``connections`` to the published version of *pid*, as the superuser.
+    The door runs that version for the owner (STU-RUN-2)."""
     with world.p.admin_engine.begin() as c:
         c.execute(text(
-            "UPDATE apps SET manifest = manifest || CAST(:m AS jsonb) "
-            "WHERE id = CAST(:p AS uuid)"), {"m": json.dumps({"connections": [{"name": TALLY, "as": "member"}]}), "p": pid})
+            "UPDATE app_versions SET manifest = manifest || CAST(:m AS jsonb) "
+            "WHERE app_id = CAST(:p AS uuid)"), {"m": json.dumps({"connections": [{"name": TALLY, "as": "member"}]}), "p": pid})
 
 
 def _connect(world: Any, org: str, *, member: str | None = None,
@@ -3084,6 +3125,7 @@ async def _rel_world(world: Any, reads_team: bool) -> SimpleNamespace:
         manifest["actions"] = [a for a in manifest["actions"]
                                if a["id"] not in ("peek", "find")] + reads
         assert await packages_store.update_manifest(db, ANA, world.pkg, manifest, author=packages_store.NO_HISTORY) is not None
+        await go_live(db, ANA, world.pkg)
     return SimpleNamespace(t1=t1.id, r1=r1.id, core=core, gone=gone)
 
 
@@ -3161,12 +3203,12 @@ def _preview_request(pid: str, action: str, payload: Any) -> _Request:
 
 
 async def _add_stored_action(w: Any, entry: dict[str, Any]) -> None:
-    """Add *entry* to the stored draft of ``w.pkg`` as the superuser. The
+    """Add *entry* to the published version of ``w.pkg`` as the superuser. The
     validator never sees it, as for a package that an older validator passed."""
     with w.p.admin_engine.begin() as c:
         c.execute(text(
-            "UPDATE apps SET manifest = jsonb_set(manifest, '{actions}', "
-            "(manifest->'actions') || CAST(:a AS jsonb)) WHERE id = CAST(:p AS uuid)"),
+            "UPDATE app_versions SET manifest = jsonb_set(manifest, '{actions}', "
+            "(manifest->'actions') || CAST(:a AS jsonb)) WHERE app_id = CAST(:p AS uuid)"),
             {"a": json.dumps([entry]), "p": w.pkg})
 
 

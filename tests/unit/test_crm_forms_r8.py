@@ -25,8 +25,9 @@ router:
    the 422. ``GET /crm/mode`` leaves out ``forms``.
 7. A delete is soft: the form leaves each read, the submissions stay, and the
    door row closes. A live form gives 409 ``form_live``.
-8. A stale ``version`` is 409 ``version_conflict``. A change of target after
-   a submission or on a live form is 409 ``form_live`` (FX-15).
+8. A stale ``version`` is 409 ``version_conflict``. A rep cannot move a draft
+   that has an answer (409 ``form_live``), and a CRM admin can (WF-2a). The
+   moves of a live form are in ``test_crm_form_routing_r8.py``.
 9. The save codes: an owner who is no member, a pipeline of company B, a
    stage of another pipeline, a duplicate mapping, an unknown field key, a
    bad field spec, a bad origin, a bad redirect and an unknown target.
@@ -51,6 +52,9 @@ router:
     changes after the save refuses the publish, the resume and the next
     PATCH, and pause and close still work. The list is the list of the
     caller's org only.
+18. The look (WF-1a, task 5891, migration 679): a save, a PATCH and a clear of
+    ``design``, the CHECK of the column, the preview of unsaved edits that
+    stores nothing, and the logo of the caller's org only.
 
 Without the database every test here SKIPS, and the run reads green. A skip
 is not a pass.
@@ -58,6 +62,7 @@ is not a pass.
 
 from __future__ import annotations
 
+import base64
 import json
 import uuid
 from pathlib import Path
@@ -460,6 +465,7 @@ async def test_the_flag_off_is_404_on_every_route_before_403_and_422(ns, monkeyp
         ("GET", "/forms?status=nope", None),
         ("GET", "/forms/targets", None),
         ("POST", "/forms", {"bad": True}),
+        ("POST", "/forms/preview", {"bad": True}),
         ("GET", f"/forms/{fid}", None),
         ("PATCH", f"/forms/{fid}", {"name": ""}),
         ("POST", f"/forms/{fid}/publish", None),
@@ -535,7 +541,7 @@ class TestThePatch:
         missing = await _call(ns, rep, "PATCH", f"/forms/{form['id']}", {"name": "X"})
         assert missing.status_code == 422
 
-    async def test_a_target_change_after_a_submission_or_on_a_live_form_is_409(self, ns) -> None:
+    async def test_a_rep_cannot_move_a_draft_that_has_an_answer_and_an_admin_can(self, ns) -> None:
         rep = _rep(ns.org_a)
         pipe = _exec(ns, "INSERT INTO crm_pipelines (organization_id, name, kind) VALUES "
                          "(CAST(:o AS uuid), 'Trade show', 'lead') RETURNING id",
@@ -552,10 +558,14 @@ class TestThePatch:
         assert (res.status_code, _code(res)) == (409, "form_live")
         named = await _call(ns, rep, "PATCH", f"/forms/{draft['id']}", {"version": 2, "name": "Ok"})
         assert named.status_code == 200
+        res = await _call(ns, _admin(ns.org_a), "PATCH", f"/forms/{draft['id']}",
+                          {"version": 3, "lead_pipeline_id": None})
+        assert res.status_code == 200 and res.json()["lead_pipeline_id"] is None
         live = await _live(ns, ns.org_a)
         res = await _call(ns, _admin(ns.org_a), "PATCH", f"/forms/{live['id']}",
-                          {"version": live["version"], "target": "deal", "fields": []})
-        assert (res.status_code, _code(res)) == (409, "form_live")
+                          {"version": live["version"], "target": "deal"})
+        assert (res.status_code, _code(res)) == (422, "unknown_field_key"), \
+            "the questions still save to a lead, and the live form says so"
 
     async def test_new_origins_on_a_live_form_reach_the_door(self, ns) -> None:
         live = await _live(ns, ns.org_a)
@@ -846,6 +856,199 @@ async def test_the_submissions_read_newest_first_in_this_org_only(ns) -> None:
     assert listed[0]["submissions_7d"] == 3
 
 
+@_DB_GATE
+async def test_the_detail_read_adds_answers_and_whole_form_counts_for_this_org_only(ns) -> None:
+    form = await _live(ns, ns.org_a)
+    other = await _live(ns, ns.org_b)
+    for tag, org, fid in (("fair", ns.org_a, form["id"]), ("fair", ns.org_a, form["id"]),
+                          (None, ns.org_a, form["id"]), ("fair", ns.org_b, other["id"])):
+        _exec(ns, "INSERT INTO crm_form_submissions (organization_id, form_id, outcome, tag, "
+                  "page_url, answers) VALUES (CAST(:o AS uuid), CAST(:f AS uuid), 'created', :t, "
+                  "'https://shop.example/a', CAST(:a AS jsonb))",
+              o=org, f=fid, t=tag, a=json.dumps({"f1": "Rohan"}))
+    plain = (await _call(ns, _rep(ns.org_a), "GET", f"/forms/{form['id']}/submissions")).json()
+    assert "answers" not in plain["items"][0] and "counts" not in plain
+    res = await _call(ns, _rep(ns.org_a), "GET", f"/forms/{form['id']}/submissions?detail=1")
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["items"][0]["answers"] == {"f1": "Rohan"}
+    assert body["items"][0]["page_url"] == "https://shop.example/a"
+    assert body["counts"] == {"total": 3, "by_tag": [{"tag": "fair", "count": 2},
+                                                      {"tag": None, "count": 1}]}
+
+
+# ── WF-5a. The answers that became deals (task 6091, CRM_FORM_RESULTS_ORGS) ──
+
+
+def _status(p: Any, table: str, org: str, kind: str) -> str:
+    sid = str(uuid.uuid4())
+    _exec(p, f"INSERT INTO {table} (id, organization_id, name, position, type) VALUES "
+             "(CAST(:i AS uuid), CAST(:o AS uuid), :n, 1, :t)",
+          i=sid, o=org, n=f"wf5a {kind} {sid[:8]}", t=kind)
+    return sid
+
+
+def _deal(p: Any, org: str, status: str) -> str:
+    did = str(uuid.uuid4())
+    _exec(p, "INSERT INTO crm_deals (id, organization_id, name, status_id) VALUES "
+             "(CAST(:i AS uuid), CAST(:o AS uuid), :n, CAST(:s AS uuid))",
+          i=did, o=org, n=f"wf5a deal {did[:8]}", s=status)
+    return did
+
+
+def _lead_to(p: Any, org: str, status: str, deal: str | None) -> str:
+    lid = str(uuid.uuid4())
+    _exec(p, "INSERT INTO crm_leads (id, organization_id, lead_name, status_id, "
+             "converted_deal_id) VALUES (CAST(:i AS uuid), CAST(:o AS uuid), :n, "
+             "CAST(:s AS uuid), CAST(:d AS uuid))",
+          i=lid, o=org, n=f"wf5a lead {lid[:8]}", s=status, d=deal)
+    return lid
+
+
+def _answer(p: Any, org: str, form: str, tag: str | None, kind: str | None, rid: str | None,
+            at: str | None = None) -> None:
+    _exec(p, "INSERT INTO crm_form_submissions (organization_id, form_id, outcome, tag, "
+             "record_kind, record_id, answers, created_at) VALUES (CAST(:o AS uuid), "
+             "CAST(:f AS uuid), 'created', :t, :k, CAST(:r AS uuid), CAST(:a AS jsonb), "
+             "COALESCE(CAST(:at AS timestamptz), now()))",
+          o=org, f=form, t=tag, k=kind, r=rid, at=at, a=json.dumps({"f1": "SECRET-ANSWER"}))
+
+
+@_DB_GATE
+async def test_the_results_count_distinct_live_deals_for_each_tag_in_this_org_only(ns, monkeypatch) -> None:
+    """A deal counts once, however many answers made it. A deleted deal, a
+    module record, a contact and a lead with no deal count for nothing. The
+    total is the distinct count, so it is less than the sum of the tags when
+    one deal has two tags. Org B reads none of org A, even with a record id of
+    org A in its own answer."""
+    monkeypatch.setattr(get_settings(), "crm_form_results_orgs", "*", raising=False)
+    a, b = ns.org_a, ns.org_b
+    form, other = await _live(ns, a), await _live(ns, b)
+    open_a, won_a = _status(ns, "crm_deal_statuses", a, "open"), _status(ns, "crm_deal_statuses", a, "won")
+    lead_status = _status(ns, "crm_lead_statuses", a, "open")
+    x, w, gone = _deal(ns, a, open_a), _deal(ns, a, won_a), _deal(ns, a, open_a)
+    try:
+        _answer(ns, a, form["id"], "fair", "deal", x)
+        _answer(ns, a, form["id"], "fair", "lead", _lead_to(ns, a, lead_status, x))
+        _answer(ns, a, form["id"], "stall", "lead", _lead_to(ns, a, lead_status, w))
+        _answer(ns, a, form["id"], "stall", "deal", gone)
+        _answer(ns, a, form["id"], "stall", "contact", str(uuid.uuid4()))
+        _answer(ns, a, form["id"], None, "lead", _lead_to(ns, a, lead_status, None))
+        _answer(ns, a, form["id"], "fair", "quote", str(uuid.uuid4()))
+        _answer(ns, a, form["id"], "stall", "deal", x)
+        _answer(ns, b, other["id"], "fair", "deal", x)
+        _exec(ns, "DELETE FROM crm_deals WHERE id = CAST(:i AS uuid)", i=gone)
+        res = await _call(ns, _rep(a), "GET", f"/forms/{form['id']}/submissions?detail=1")
+        assert res.status_code == 200, res.text
+        assert res.json()["counts"] == {
+            "total": 8, "deals": 2, "won": 1,
+            "by_tag": [{"tag": "stall", "count": 4, "deals": 2, "won": 1},
+                       {"tag": "fair", "count": 3, "deals": 1, "won": 0},
+                       {"tag": None, "count": 1, "deals": 0, "won": 0}]}
+        short = (await _call(ns, _rep(a), "GET", f"/forms/{form['id']}/submissions?counts=1")).json()
+        assert short["counts"]["deals"] == 2 and "answers" not in short["items"][0]
+        assert "SECRET-ANSWER" not in json.dumps(short)
+        mine = (await _call(ns, _rep(b), "GET", f"/forms/{other['id']}/submissions?detail=1")).json()
+        assert mine["counts"] == {"total": 1, "deals": 0, "won": 0,
+                                  "by_tag": [{"tag": "fair", "count": 1, "deals": 0, "won": 0}]}
+    finally:
+        _exec(ns, "DELETE FROM crm_form_submissions WHERE form_id IN "
+                  "(CAST(:f AS uuid), CAST(:g AS uuid))", f=form["id"], g=other["id"])
+        for sql in ("DELETE FROM crm_leads WHERE lead_name LIKE 'wf5a %'",
+                    "DELETE FROM crm_deals WHERE name LIKE 'wf5a %'",
+                    "DELETE FROM crm_deal_statuses WHERE name LIKE 'wf5a %'",
+                    "DELETE FROM crm_lead_statuses WHERE name LIKE 'wf5a %'"):
+            _exec(ns, sql)
+
+
+@_DB_GATE
+async def test_a_range_counts_the_answers_from_its_first_utc_day_on(ns, monkeypatch) -> None:
+    """Task 6103. The list, the total, each tag and the deals take one range. An
+    answer at 00:00 UTC of the first day is in, and one second earlier is out. A
+    deal counts by its answer: an old answer is out, also when its deal is won
+    now. Mutation: take ``_SINCE_SQL`` out of one of the three statements."""
+    monkeypatch.setattr(get_settings(), "crm_form_results_orgs", "*", raising=False)
+    a = ns.org_a
+    form, other = await _live(ns, a), await _live(ns, ns.org_b)
+    won = _status(ns, "crm_deal_statuses", a, "won")
+    old, new = _deal(ns, a, won), _deal(ns, a, won)
+    try:
+        _answer(ns, a, form["id"], "fair", "deal", old, "2026-12-04T23:59:59+00:00")
+        _answer(ns, a, form["id"], "old", "deal", old, "2026-11-01T10:00:00+00:00")
+        _answer(ns, a, form["id"], "fair", "deal", new, "2026-12-05T00:00:00+00:00")
+        _answer(ns, a, form["id"], None, None, None, "2026-12-06T09:00:00+00:00")
+        _answer(ns, ns.org_b, other["id"], "fair", None, None, "2026-12-06T09:00:00+00:00")
+        path = f"/forms/{form['id']}/submissions"
+
+        async def ask(query: str) -> dict[str, Any]:
+            res = await _call(ns, _rep(a), "GET", f"{path}?{query}")
+            assert res.status_code == 200, res.text
+            return res.json()
+
+        whole = await ask("detail=1")
+        assert len(whole["items"]) == 4 and "since" not in whole["counts"]
+        assert (whole["counts"]["total"], whole["counts"]["deals"]) == (4, 2)
+        wanted = {"total": 2, "deals": 1, "won": 1, "since": "2026-12-05T00:00:00+00:00",
+                  "by_tag": [{"tag": None, "count": 1, "deals": 0, "won": 0},
+                             {"tag": "fair", "count": 1, "deals": 1, "won": 1}]}
+        # A date, the same instant in another zone, and the chat with no answer text.
+        for query in ("detail=1&since=2026-12-05", "counts=1&since=2026-12-05",
+                      "detail=1&since=2026-12-05T05:30:00%2B05:30"):
+            got = await ask(query)
+            assert got["counts"] == wanted and len(got["items"]) == 2, query
+        # 4 December, 23:59:59 UTC is 5 December in India. A date is a day in UTC.
+        assert (await ask("detail=1&since=2026-12-05T00:00:00%2B05:30"))["counts"]["total"] == 3
+        none = await ask("detail=1&since=2027-01-01")
+        assert none["items"] == [] and none["counts"]["total"] == none["counts"]["deals"] == 0
+        for bad in ("today", "2026-13-01", "0001-01-01T00:00%2B14:00", "a%00b"):
+            res = await _call(ns, _rep(a), "GET", f"{path}?detail=1&since={bad}")
+            assert res.status_code == 422, bad
+        # The failed answers only (task 5568) and the range hold together, and the
+        # counts stay of the whole range. Each needs its own flag.
+        monkeypatch.setattr(get_settings(), "crm_form_retry_orgs", "*", raising=False)
+        _exec(ns, "UPDATE crm_form_submissions SET outcome = 'failed' WHERE form_id = "
+                  "CAST(:f AS uuid) AND (tag = 'old' OR tag IS NULL)", f=form["id"])
+        assert len((await ask("detail=1&failed=1"))["items"]) == 2
+        got = await ask("detail=1&failed=1&since=2026-12-05")
+        assert [i["outcome"] for i in got["items"]] == ["failed"] and got["items"][0]["tag"] is None
+        assert got["counts"] == wanted and got["can_retry"] is False
+        # A page after the first keeps the range.
+        from gateway.routes.crm import forms
+
+        monkeypatch.setattr(forms, "PAGE_SIZE", 1)
+        first = await ask("detail=1&since=2026-12-05")
+        second = await ask(f"detail=1&since=2026-12-05&cursor={first['next_cursor']}")
+        assert len(first["items"]) == len(second["items"]) == 1 and second["next_cursor"] is None
+        # Off the flag, the range changes nothing, not even for a bad value.
+        monkeypatch.setattr(forms, "PAGE_SIZE", 50)
+        monkeypatch.setattr(get_settings(), "crm_form_results_orgs", "", raising=False)
+        for value in ("2026-12-05", "today"):
+            off = await ask(f"detail=1&since={value}")
+            assert len(off["items"]) == off["counts"]["total"] == 4 and "since" not in off["counts"]
+    finally:
+        _exec(ns, "DELETE FROM crm_form_submissions WHERE form_id IN "
+                  "(CAST(:f AS uuid), CAST(:g AS uuid))", f=form["id"], g=other["id"])
+        _exec(ns, "DELETE FROM crm_deals WHERE name LIKE 'wf5a %'")
+        _exec(ns, "DELETE FROM crm_deal_statuses WHERE name LIKE 'wf5a %'")
+
+
+@_DB_GATE
+async def test_with_the_flag_off_the_body_is_as_before_and_no_deal_query_runs(ns, monkeypatch) -> None:
+    """Mutation: drop the flag test in ``list_submissions`` -> the sentinel SQL
+    runs -> 500, and ``deals`` shows in the body."""
+    from gateway.routes.crm import forms
+
+    monkeypatch.setattr(get_settings(), "crm_form_results_orgs", "", raising=False)
+    monkeypatch.setattr(forms, "_SUBMISSION_DEALS_SQL", "SELECT no_such_column FROM crm_deals")
+    form = await _live(ns, ns.org_a)
+    _answer(ns, ns.org_a, form["id"], "fair", None, None)
+    res = await _call(ns, _rep(ns.org_a), "GET", f"/forms/{form['id']}/submissions?detail=1")
+    assert res.status_code == 200, res.text
+    assert res.json()["counts"] == {"total": 1, "by_tag": [{"tag": "fair", "count": 1}]}
+    short = await _call(ns, _rep(ns.org_a), "GET", f"/forms/{form['id']}/submissions?counts=1")
+    assert "counts" not in short.json()
+
+
 # ── 11. The source CHECK ────────────────────────────────────────────────────
 
 
@@ -888,7 +1091,7 @@ class TestTheEmbed:
         assert out["hosted_url"] == url
         assert out["script_snippet"] == (
             f'<script src="{_BASE}/f/embed.js" data-form="{token}" async></script>')
-        assert f'src="{url}"' in out["iframe_snippet"] and 'height="' in out["iframe_snippet"]
+        assert f'src="{url}?embed=1"' in out["iframe_snippet"] and 'height="' in out["iframe_snippet"]
         assert out["links"] == [{"tag": None, "url": url},
                                 {"tag": "website", "url": f"{url}?tag=website"},
                                 {"tag": "stall", "url": f"{url}?tag=stall"}]
@@ -1049,3 +1252,85 @@ class TestThePicklist:
         free = {**field, "maps_to": {"target_id": "lead", "field_key": "industry"}}
         res = await _call(ns, _rep(ns.org_a), "POST", "/forms", _body(fields=[free]))
         assert res.status_code == 201, res.text
+
+
+# ── 18. The look (WF-1a, task 5891) ─────────────────────────────────────────
+
+#: The first bytes of a PNG of 64 by 32, which is all that the probe reads.
+_PNG_URI = "data:image/png;base64," + base64.b64encode(
+    b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x40\x00\x00\x00\x20\x08\x06" + b"\x00" * 64
+).decode()
+
+
+@_DB_GATE
+class TestTheDesign:
+
+    async def test_a_save_a_patch_and_a_clear(self, ns) -> None:
+        rep = _rep(ns.org_a)
+        look = {"headline": "Get a quote", "look": "bold", "color": "#1A7F5A", "columns": 2}
+        form = await _draft(ns, ns.org_a, design=look)
+        want = {**look, "color": "#1a7f5a"}
+        assert form["design"] == want
+        got = (await _call(ns, rep, "GET", f"/forms/{form['id']}")).json()
+        assert got["design"] == want
+        # A change of another key keeps the look.
+        res = await _call(ns, rep, "PATCH", f"/forms/{form['id']}", {"version": 1, "name": "Two"})
+        assert (res.status_code, res.json()["design"]) == (200, want), res.text
+        res = await _call(ns, rep, "PATCH", f"/forms/{form['id']}",
+                          {"version": 2, "design": {"color": "red"}})
+        assert res.status_code == 422, res.text
+        assert (await _call(ns, rep, "GET", f"/forms/{form['id']}")).json()["version"] == 2
+        version = 2
+        for clear in ({}, None):
+            res = await _call(ns, rep, "PATCH", f"/forms/{form['id']}",
+                              {"version": version, "design": clear})
+            assert (res.status_code, res.json()["design"]) == (200, {}), res.text
+            version = res.json()["version"]
+
+    async def test_an_old_insert_gets_the_plain_page_and_the_check_holds(self, ns) -> None:
+        form = await _draft(ns, ns.org_a)
+        assert form["design"] == {}
+        _exec(ns, "INSERT INTO crm_forms (organization_id, name, owner_rule, thank_you, "
+                  "created_by) VALUES (CAST(:o AS uuid), 'Old', "
+                  "CAST(:r AS jsonb), CAST(:t AS jsonb), 'a@b.test')", o=ns.org_a,
+              r='{"kind":"member","email":"a@b.test"}', t='{"kind":"message","text":"T"}')
+        [row] = _q(ns, "SELECT design FROM crm_forms WHERE name = 'Old' "
+                       "AND organization_id = CAST(:o AS uuid)", o=ns.org_a)
+        assert row.design == {}
+        for bad in ("[]", '"x"', json.dumps({"headline": "x" * 5000})):
+            with pytest.raises(DBAPIError):
+                _exec(ns, "UPDATE crm_forms SET design = CAST(:d AS jsonb) "
+                          "WHERE id = CAST(:f AS uuid)", d=bad, f=form["id"])
+
+    async def test_the_preview_of_unsaved_edits_stores_nothing(self, ns) -> None:
+        before = _q(ns, "SELECT count(*) AS n FROM crm_forms")[0].n
+        res = await _call(ns, _rep(ns.org_a), "POST", "/forms/preview",
+                          _body(name="Inside name", design={"headline": "Get a quote"}))
+        assert res.status_code == 200, res.text
+        assert ">Get a quote</h1>" in res.text and "Inside name" not in res.text
+        assert "<script" not in res.text
+        assert _q(ns, "SELECT count(*) AS n FROM crm_forms")[0].n == before
+        # A Mirror org reads the preview too, as it reads the preview of a form.
+        _set_mode(ns, ns.org_a, "mirror")
+        res = await _call(ns, _rep(ns.org_a), "POST", "/forms/preview", _body())
+        assert res.status_code == 200, res.text
+
+    async def test_a_logo_is_the_logo_of_the_callers_org(self, ns) -> None:
+        """R5: the branding row of company A is on a form of A, never of B."""
+        _exec(ns, "INSERT INTO org_settings (organization_id, key, value) VALUES "
+                  "(CAST(:o AS uuid), 'branding', CAST(:v AS jsonb)) "
+                  "ON CONFLICT (organization_id, key) DO UPDATE SET value = EXCLUDED.value",
+              o=ns.org_a, v=json.dumps({"logo": {"dataUri": _PNG_URI}}))
+        try:
+            for org, shows in ((ns.org_a, True), (ns.org_b, False)):
+                form = await _draft(ns, org, design={"logo": True})
+                for method, path, body in (("POST", "/forms/preview", _body(design={"logo": True})),
+                                           ("GET", f"/forms/{form['id']}/preview", None)):
+                    res = await _call(ns, _rep(org), method, path, body)
+                    assert res.status_code == 200, res.text
+                    assert ("<img" in res.text) is shows, (org, path)
+                    csp = res.headers["content-security-policy"]
+                    assert ("img-src data:" in csp) is shows
+        finally:
+            _exec(ns, "DELETE FROM org_settings WHERE organization_id = CAST(:o AS uuid) "
+                      "AND key = 'branding'", o=ns.org_a)

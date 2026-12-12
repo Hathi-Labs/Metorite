@@ -15,7 +15,7 @@
 export const CONNECTOR_NOTICE_VERSION = "lnk-q2-draft";
 
 /** The marker beside the heading while the text is a draft (LNK-Q2). Remove it with the draft. */
-export const CONNECTOR_NOTICE_DRAFT_MARK = "Draft text, waits on the owner";
+export const CONNECTOR_NOTICE_DRAFT_MARK = "Draft text, not final yet";
 
 /** The title of the tick box. */
 export const CONNECTOR_NOTICE_TICK = "I have read this notice and I accept it";

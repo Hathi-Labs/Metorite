@@ -4,24 +4,31 @@
  * The shape of the one Studio IDE (STU-CF-R2, task 5548, mockup 5B), behind
  * `NEXT_PUBLIC_STUDIO_ONE_IDE`.
  *
- * Reading this as: a developer tool for one app. The bar names the app and holds Run, Tests, History
- * and Share. The files are on the left, the running app is the first tab in the middle, a status strip
- * is under it, and Mira is the shell's dock on the right (D87 to D89).
+ * Reading this as: a developer tool for one app. The bar names the app, says whether it runs, and holds History
+ * and Share (and Tests, once the app has a test). The files are on the left, the running app is the first tab in the
+ * middle, a status strip is under it, and Mira is the shell's dock on the right (D87 to D89).
  *
- * Interaction: the member opens an app, sees it run, picks a file or a part of the app, and asks Mira.
- * The files then read "new" or "changed", the app runs the new files, and the strip says whether the
- * console is clean, how many problems wait and how long the compile took.
+ * Interaction: the member opens an app, and it already runs. The bar says "Running", "Updating…" while a save
+ * compiles, or "Stopped" with one plain sentence and a Restart button. The member presses the buttons of the app on
+ * test data, picks a file or a part of the app, and asks Mira. The files then read "new" or "changed", the app runs
+ * the new files, and the strip says whether the console is clean, how many problems wait and how long the compile took.
+ * There is no Run button (task 6001): the app always runs, and Restart is in the "…" menu too.
+ *
+ * STU-RUN-2 (task 6019): the switch over the app picks Draft, the newest code on test data, or Live, the published
+ * version on the real data (`AppViewBar`, `lib/studio/draftLive.ts`). The state of the run is about the app on the
+ * screen. The console, the compile and Select are about the draft, so Live shows none of them.
  *
  * On a phone, App and Files are tabs of the shell's phone bar, Mira is the shell's own tab there, and
- * History and Share are in the "…" menu.
+ * Restart, History and Share are in the "…" menu.
  *
  * The page (`../page.tsx`) holds the draft, the editor and the saves. This file draws them. It makes no
  * call that writes, mounts no chat and binds no key.
  */
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type { CcConsoleEvent } from "@/app/build/apps/lib/ccBridge";
 import { AppTopBar } from "@/components/AppTopBar";
+import LogoMenu from "@/components/studio/LogoMenu";
 import Tabs from "@/components/Tabs";
 import CardMenu, { type CardMenuItem } from "@/components/studio/CardMenu";
 import { CODE_SCREENS_ON } from "@/components/studio/CodeScreenCell";
@@ -30,12 +37,15 @@ import Button from "@/components/ui/Button";
 import SelectButton from "@/components/ui/SelectButton";
 import { openAssistant } from "@/lib/shell/assistant";
 import { usePhoneBar } from "@/lib/shell/phoneBarEvent";
-import { useStudioCodeFirstOn } from "@/lib/shell/shellPrefs";
+import { useStudioCodeFirstOn, useStudioLogoOn } from "@/lib/shell/shellPrefs";
 import { fileOutline, settingsNode, type OutlineNode } from "@/lib/studio/buildOutline";
 import {
-  FILES_FAILED, FILES_LOADING, FILES_WAITING, NO_TESTS, NO_TESTS_HINT, cleanAppName, compileWords, consoleLine, filesRead,
-  ideScreens, problemsWords, selectDraft, stagePage, stagePages, stageState, stateLabel, treeLine, versionKey, APP_PAGE,
+  EMPTY_AFTER_MS, FILES_FAILED, FILES_LOADING, FILES_WAITING, NO_FRAME, blankLate, NO_TESTS, NO_TESTS_HINT, cleanAppName, compileWords, consoleLine, filesRead,
+  hasTests, ideScreens, problemsWords, runState, selectDraft, stagePage, stagePages, stageState, stateLabel, treeLine, versionKey, withFact,
+  APP_PAGE, type FrameFacts,
 } from "@/lib/studio/ideShell";
+import { accentForHue } from "@/lib/statusAccent";
+import type { ScreenFact } from "@/components/studio/screenFact";
 import {
   APP_TAB, JSON_TAB, PHONE_APP_EVENT, PHONE_FILES_EVENT, tabFile, tabForm, tabList,
   type IdeTabs, type PhoneView,
@@ -49,7 +59,10 @@ import { useTurnMarks } from "@/lib/studio/useTurnMarks";
 import Explorer, { type ExplorerProps } from "./Explorer";
 import ProblemsPanel, { type ProblemsPanelProps } from "./ProblemsPanel";
 import { HistorySheet, ShareSheet } from "./ShellSheets";
+import type { LiveRead } from "./LiveApp";
 import Stage, { type StageDevice } from "./Stage";
+import { draftDiffers, draftHashes, getVersionHashes, pickFor, shownView, type AppView, type ViewPick } from "@/lib/studio/draftLive";
+import { useCachedResource } from "@/lib/useCachedResource";
 
 export interface OneShellProps {
   pkg: string;
@@ -89,6 +102,10 @@ export interface OneShellProps {
   publishBlock: string | null;
   onPublish: () => void;
   onRun: () => void;
+  /** STU-RUN-2: the Draft / Live switch moved. The page drops the record and the filters of the other view. */
+  onAppView: () => void;
+  /** A logo was kept: read the draft again, because the logo key moves its hash. */
+  onLogoChanged: () => void;
   menu: readonly CardMenuItem[];
   menuBusy: boolean;
   rail: { open: boolean; onToggle: () => void; noun: string };
@@ -97,6 +114,9 @@ export interface OneShellProps {
   onView: (view: PhoneView) => void;
   dialogs: React.ReactNode;
 }
+
+/** What the Live view said about itself, for one version and one start. */
+interface LiveSeen { key: string; read: LiveRead; frame: FrameFacts }
 
 /** The count of the versions for the History button: "6", or "20+" with more to load. Null: none to show. */
 function useVersionCount(pkg: string, key: string): string | null {
@@ -122,6 +142,10 @@ const NO_LOGS: readonly CcConsoleEvent[] = [];
 export default function OneShell(p: OneShellProps) {
   const { pkg, draft, files, tabs, phone } = p;
   const name = cleanAppName(draft.name, draft.manifest);
+  const stamped = (draft.manifest as { logo?: unknown } | null)?.logo;
+  const logoStamp = typeof stamped === "string" ? stamped : null;
+  // STU-LOGO: the menu shows only for an org on STUDIO_LOGO_ORGS. Off, the bar is main's: no Generate, no Upload.
+  const logoOn = useStudioLogoOn();
 
   // The running app draws the STORED files, so typing in a file does not restart it.
   const stored = files.state.loaded?.files;
@@ -139,6 +163,23 @@ export default function OneShell(p: OneShellProps) {
 
   const [device, setDevice] = useState<StageDevice>("desktop");
   const [selecting, setSelecting] = useState(false);
+  // STU-RUN-2: Draft at first. A version never changes, so one read of its hashes is enough.
+  const [heldPick, setHeldPick] = useState<ViewPick>({ pkg, view: "draft" });
+  // The page keeps this part when the address moves to another app, so the pick of the old app goes here.
+  const viewPick = pickFor(heldPick, pkg);
+  if (viewPick !== heldPick) setHeldPick(viewPick);
+  const appView = shownView(viewPick.view, draft.liveVersion);
+  const onView = (next: AppView) => {
+    if (next === appView) return;
+    setSelecting(false);
+    setHeldPick({ pkg, view: next });
+    p.onAppView();
+  };
+  const liveHashes = useCachedResource(
+    draft.liveVersion === null ? null : `studio:version-hashes:${pkg}:${draft.liveVersion}`,
+    () => getVersionHashes(pkg, draft.liveVersion as number), { revalidateOnFocus: false },
+  );
+  const differs = draftDiffers(draftHashes(draft.manifestHash, p.filesOn, files.state.loaded), liveHashes.data ?? null);
   const [runKey, setRunKey] = useState(0);
   const [sheet, setSheet] = useState<"history" | "share" | null>(null);
   const versionCount = useVersionCount(pkg, versionKey(draft.manifestHash, draft.liveVersion, files.state.loaded?.sha ?? null, p.restores));
@@ -150,7 +191,10 @@ export default function OneShell(p: OneShellProps) {
   const onConsole = (e: CcConsoleEvent) =>
     setLogs((l) => ({ key: logKey, list: [...(l.key === logKey ? l.list : []), e].slice(-100) }));
   const [consoleOpen, setConsoleOpen] = useState(false);
-  const listening = stage === "run" && page !== APP_PAGE && CODE_SCREENS_ON;
+  const inDraft = appView === "draft";
+  // The live app is in front: the tab of the app, on Live. An open file is always of the draft.
+  const onLive = tabs.active === APP_TAB && !inDraft;
+  const listening = !onLive && stage === "run" && page !== APP_PAGE && CODE_SCREENS_ON;
   const consoleText = listening ? consoleLine(entries.length, compile.phase) : null;
 
   const compileProblems = useMemo(
@@ -162,7 +206,46 @@ export default function OneShell(p: OneShellProps) {
 
   const active = tabs.active;
   const onApp = active === APP_TAB;
-  const run = () => { setRunKey((k) => k + 1); setSelecting(false); setLogs({ key: "", list: [] }); p.onRun(); };
+  // Task 6001: what the frame on the stage told the page. A new screen, new files or a restart start it empty.
+  const [facts, setFacts] = useState<{ key: string; list: FrameFacts }>({ key: "", list: NO_FRAME });
+  const onFact = useCallback((fact: ScreenFact) => {
+    setFacts((cur) => ({ key: logKey, list: withFact(cur.key === logKey ? cur.list : NO_FRAME, fact, Date.now()) }));
+  }, [logKey]);
+  const frameNow = facts.key === logKey ? facts.list : NO_FRAME;
+  // Task 6001: a frame that drew nothing stays "Running". After a while, a quiet line says so. A later paint ends it.
+  const [clock, setClock] = useState(0);
+  const waitingBlank = frameNow.painted === false && frameNow.blankAt != null;
+  useEffect(() => {
+    if (!waitingBlank) return;
+    const t = setTimeout(() => setClock(Date.now()), EMPTY_AFTER_MS + 50);
+    return () => clearTimeout(t);
+  }, [waitingBlank, frameNow.blankAt]);
+  // STU-RUN-2: the same question about the live app, so the bar always answers "does it run" for the app on screen.
+  const liveKey = `${pkg}:${draft.liveVersion}:${runKey}`;
+  const [liveSeen, setLiveSeen] = useState<LiveSeen>({ key: "", read: "loading", frame: NO_FRAME });
+  const liveNow = liveSeen.key === liveKey ? liveSeen : { key: liveKey, read: "loading" as const, frame: NO_FRAME };
+  const onLiveRead = useCallback((read: LiveRead) => {
+    setLiveSeen((cur) => ({ key: liveKey, read, frame: cur.key === liveKey ? cur.frame : NO_FRAME }));
+  }, [liveKey]);
+  const onLiveFact = useCallback((fact: ScreenFact) => {
+    setLiveSeen((cur) => ({ key: liveKey, read: cur.key === liveKey ? cur.read : "loading", frame: withFact(cur.key === liveKey ? cur.frame : NO_FRAME, fact, Date.now()) }));
+  }, [liveKey]);
+  const running = !inDraft ? runState({
+    stage: liveNow.read === "ready" ? "run" : liveNow.read, compile: "off", frame: liveNow.frame, onScreen: false,
+  }) : runState({
+    stage, compile: compile.phase, frame: frameNow,
+    onScreen: page !== null && page !== APP_PAGE && CODE_SCREENS_ON,
+    blankLate: blankLate(frameNow.painted, frameNow.blankAt ?? null, clock),
+  });
+  // Task 6001: the state of the app, with a dot in the colour of the state. The words say it too, so colour is no lone signal.
+  const dot = running.kind ? accentForHue(running.kind === "running" ? "green" : running.kind === "updating" ? "amber" : "red").dot : "";
+  const runBadge = running.kind ? (
+    <span role="status" data-run-state={running.kind} className="inline-flex items-center gap-1.5 text-xs text-foreground">
+      <span aria-hidden className={`inline-block h-2 w-2 shrink-0 rounded-full ${dot}`} />
+      {running.label}
+    </span>
+  ) : null;
+  const restart = () => { setRunKey((k) => k + 1); setSelecting(false); setLogs({ key: "", list: [] }); p.onRun(); };
   const pickPart = (label: string) => {
     setSelecting(false);
     // The shell's one seam for words that wait in the composer (D89). Nothing is sent.
@@ -200,6 +283,8 @@ export default function OneShell(p: OneShellProps) {
   const startClosed = useMemo(() => ["settings"], []);
 
   const line = treeLine(read, paths.length);
+  // Task 6001: "No tests yet" shows only for an app that has a test. With none, it told the member nothing to do.
+  const testsShown = hasTests(paths);
 
   const tree = (
     <div className="flex min-h-0 flex-1 flex-col" data-files-pane>
@@ -224,9 +309,9 @@ export default function OneShell(p: OneShellProps) {
     </div>
   );
 
-  const stageControls = onApp && stage === "run" && page !== null ? (
+  const stageControls = onApp && (!inDraft || (stage === "run" && page !== null)) ? (
     <div className="flex shrink-0 items-center gap-0.5" role="group" aria-label="Preview">
-      {pages.length > 1 ? (
+      {inDraft && page !== null && pages.length > 1 ? (
         <SelectButton label="Screen" value={page} widthClass="w-36" options={pages.map((x) => ({ value: x.id, label: x.label }))}
           onChange={setPickedPage} />
       ) : null}
@@ -236,28 +321,34 @@ export default function OneShell(p: OneShellProps) {
           {d.label}
         </Button>
       ))}
-      <Button variant="ghost" size={phone ? "icon-sm" : "sm"} icon="MousePointerClick" selected={selecting} aria-pressed={selecting}
-        aria-label="Select a part of the app" title="Select a part of the app, then ask Mira about it"
-        onClick={() => setSelecting((s) => !s)}>
-        {phone ? null : "Select"}
-      </Button>
+      {inDraft ? (
+        <Button variant="ghost" size={phone ? "icon-sm" : "sm"} icon="MousePointerClick" selected={selecting} aria-pressed={selecting}
+          aria-label="Select a part of the app" title="Select a part of the app, then ask Mira about it"
+          onClick={() => setSelecting((s) => !s)}>
+          {phone ? null : "Select"}
+        </Button>
+      ) : null}
     </div>
   ) : null;
 
   const closeName = tabForm(active)?.name ?? tabFile(active) ?? (active === JSON_TAB ? "app.json" : "Files");
-  const compiled = compileWords(compile);
-  const strip = (
+  const compiled = onLive ? null : compileWords(compile);
+  // Live says nothing of the draft: no console, no problems and no compile. With nothing to say, the strip goes.
+  const strip = onLive && !phone && !building ? null : (
     <div className="flex shrink-0 flex-wrap items-center gap-1 border-t border-border bg-card/40 px-2 py-0.5" data-status-strip>
+      {phone && runBadge ? <span className="px-2">{runBadge}</span> : null}
       {consoleText ? (
         <Button variant="ghost" size="sm" icon={entries.length ? "CircleAlert" : "CircleCheck"} aria-expanded={consoleOpen}
           onClick={() => setConsoleOpen((o) => !o)}>
           <span className={entries.length ? "text-destructive" : "text-success"}>{consoleText}</span>
         </Button>
       ) : null}
-      <Button variant="ghost" size="sm" aria-expanded={p.problemsOpen && problemCount > 0} disabled={problemCount === 0 && !p.panel.failure}
-        onClick={() => p.onProblemsOpen(!p.problemsOpen)}>
-        <span className={problemCount ? "text-warning" : undefined}>{problemsWords(problemCount)}</span>
-      </Button>
+      {onLive ? null : (
+        <Button variant="ghost" size="sm" aria-expanded={p.problemsOpen && problemCount > 0} disabled={problemCount === 0 && !p.panel.failure}
+          onClick={() => p.onProblemsOpen(!p.problemsOpen)}>
+          <span className={problemCount ? "text-warning" : undefined}>{problemsWords(problemCount)}</span>
+        </Button>
+      )}
       {compiled ? (
         <span role="status" className={`px-2 text-[11px] ${compile.phase === "failed" ? "text-destructive" : "text-muted-foreground"}`}>
           {compiled}
@@ -281,12 +372,23 @@ export default function OneShell(p: OneShellProps) {
         </div>
       </div>
       {p.bars}
+      {running.kind === "stopped" && onApp ? (
+        <div role="alert" data-run-stopped className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border bg-card px-3 py-1.5 text-sm text-foreground">
+          <span className="min-w-0 flex-1">{running.reason}</span>
+          <Button variant="secondary" size="sm" icon="RotateCcw" onClick={restart}>Restart</Button>
+        </div>
+      ) : null}
+      {running.note && onApp ? (
+        <p role="status" data-run-empty className="shrink-0 border-b border-border px-3 py-1 text-xs text-muted-foreground">{running.note}</p>
+      ) : null}
       {/* The app stays mounted while a file is open, so its state is there on the way back. */}
       <div className={onApp ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
         <Stage pkg={pkg} manifest={p.manifest} hash={p.hash} filesKey={files.state.loaded?.sha ?? null} live={p.live} object={p.object} onObject={p.onObject}
           page={stage === "run" ? page : null} status={stage === "loading" || stage === "failed" ? stage : null} onRetry={files.reload}
           screens={screens} screensOn={CODE_SCREENS_ON} device={phone ? "desktop" : device} runKey={runKey}
-          selecting={selecting} onSelected={pickPart} onConsole={onConsole} />
+          selecting={selecting} onSelected={pickPart} onConsole={onConsole} onFact={onFact}
+          view={appView} onView={onView} liveVersion={draft.liveVersion} differs={differs}
+          publishBlock={p.publishBlock} onPublish={p.onPublish} onLiveRead={onLiveRead} onLiveFact={onLiveFact} />
       </div>
       {onApp ? null : <div className="flex min-h-0 flex-1 flex-col">{p.editor}</div>}
       {consoleOpen && consoleText ? (
@@ -298,7 +400,7 @@ export default function OneShell(p: OneShellProps) {
           ))}
         </div>
       ) : null}
-      {p.problemsOpen && (problemCount > 0 || p.panel.failure) ? (
+      {!onLive && p.problemsOpen && (problemCount > 0 || p.panel.failure) ? (
         <ProblemsPanel {...p.panel} problems={problems} open onToggle={() => p.onProblemsOpen(false)} />
       ) : null}
       {strip}
@@ -307,26 +409,33 @@ export default function OneShell(p: OneShellProps) {
 
   const title = (
     <>
+      {logoOn ? <LogoMenu pkg={pkg} name={name} stamp={logoStamp} onChanged={p.onLogoChanged} /> : null}
       {name}
     </>
   );
+  const published = draft.liveVersion !== null;
+  // The switch over the app names the version. One name on the screen: the badge shows where the switch does not.
+  const switchShown = onApp && !(phone && p.view === "files") && (published || (stage === "run" && page !== null));
   const state = (
-    <Badge tone={draft.liveVersion === null ? "neutral" : "success"} size="xs">{stateLabel(draft.liveVersion)}</Badge>
+    <span className="inline-flex items-center gap-2">
+      {phone ? null : runBadge}
+      {switchShown ? null : <Badge tone={published ? "success" : "neutral"} size="xs">{stateLabel(draft.liveVersion)}</Badge>}
+    </span>
   );
   const historyWords = versionCount ? `History · ${versionCount}` : "History";
+  const restartItem: CardMenuItem = { label: "Restart", icon: "RotateCcw", onSelect: restart };
   const items: CardMenuItem[] = phone
     ? [
-      { label: "Run", icon: "Play", onSelect: run },
+      restartItem,
       { label: historyWords, icon: "History", onSelect: () => setSheet("history") },
       { label: "Share", icon: "Share2", onSelect: () => setSheet("share") },
       ...p.menu,
     ]
-    : [...p.menu];
+    : [restartItem, ...p.menu];
   const more = <CardMenu name={name} busy={p.menuBusy} items={items} />;
   const tools = phone ? more : (
     <>
-      <Button variant="secondary" size="sm" icon="Play" title="Start the app again with the saved files" onClick={run}>Run</Button>
-      <Badge tone="neutral" size="sm" icon="FlaskConical" title={NO_TESTS_HINT}>{NO_TESTS}</Badge>
+      {testsShown ? <Badge tone="neutral" size="sm" icon="FlaskConical" title={NO_TESTS_HINT}>{NO_TESTS}</Badge> : null}
       <Button variant="secondary" size="sm" icon="History" aria-haspopup="dialog" onClick={() => setSheet("history")}
         title={p.changed ? "A change landed. See it, and undo it." : "The versions of this app"}>
         {historyWords}

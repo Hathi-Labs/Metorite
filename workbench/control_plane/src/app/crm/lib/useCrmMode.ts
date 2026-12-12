@@ -11,10 +11,11 @@ import { useEffect, useRef } from "react";
 import { invalidate } from "@/lib/dataCache";
 import { useCachedResource } from "@/lib/useCachedResource";
 import * as api from "./api";
+import { setPointsSort } from "./filters";
 import { denialOf, isNotFound, type Denial } from "./access";
 import { startPoller } from "./poller";
 import { isRunning, type SyncHealth } from "./syncHealth";
-import type { FieldDef } from "./fields";
+import { OWNERS_KEY, type FieldDef } from "./fields";
 import type { FieldLayout } from "./fieldLayout";
 import type { CrmOwner } from "./filterBar";
 import type { RecordCounts } from "./setup";
@@ -35,6 +36,7 @@ import type { CrmModule } from "./modules";
 import { coreStatesOf, type CoreStates, type SourceLabels } from "./views";
 import { overlaysBySlug } from "./suggestions";
 import type { CrmModeBody } from "./api";
+import { listBin, type BinPage } from "./recycle";
 
 const KEY_CONNECTION = "crm:connection";
 const KEY_SETTINGS = "crm:settings";
@@ -213,7 +215,14 @@ export function useSyncHealth(enabled: boolean): SyncHealthState {
 export function useModeRead(enabled: boolean): { body: CrmModeBody | null; loading: boolean } {
   const res = useCachedResource<CrmModeBody | null>(
     enabled ? "crm:mode" : null,
-    () => api.getCrmMode().catch(() => null),
+    () =>
+      api
+        .getCrmMode()
+        .catch(() => null)
+        .then((body) => {
+          setPointsSort(body?.lead_points === true);
+          return body;
+        }),
   );
   return { body: enabled ? (res.data ?? null) : null, loading: enabled && res.loading };
 }
@@ -241,6 +250,175 @@ export function useCutoverDone(enabled: boolean): boolean {
  */
 export function usePipelineCreate(enabled: boolean): boolean {
   return useModeBody(enabled)?.pipeline_create === true;
+}
+
+/**
+ * CRM-M3c (task 2042): true when this Native org may edit the stages of each
+ * pipeline (`stage_edit` of `GET /crm/mode`, behind `CRM_STAGE_EDIT_ORGS`).
+ * Each member reads it, because each pipeline then has its own column order.
+ */
+export function useStageEdit(enabled: boolean): boolean {
+  return useModeBody(enabled)?.stage_edit === true;
+}
+
+/**
+ * CRX-1b (task 2734): true when this Native CRM may make modules of its own
+ * (`modules` of `GET /crm/mode`, behind `CRM_MODULES_ORGS`). It is the same one
+ * read as the labels. The route checks the flag again, so a stale true gets a
+ * 404 and never a module.
+ */
+export function useModulesFlag(enabled: boolean): boolean {
+  return useModeBody(enabled)?.modules === true;
+}
+
+/**
+ * CRX 4c (task 6059): true when this Native CRM gets the funnel of drop-offs
+ * (`funnel` of `GET /crm/mode`, behind `CRM_FUNNEL_ORGS`). The same one read as
+ * the labels. The route checks the flag again, so a stale true gets a 404.
+ */
+export function useFunnelFlag(enabled: boolean): boolean {
+  return useModeBody(enabled)?.funnel === true;
+}
+
+/**
+ * CRX 6a (task 2735): true when an admin of this Native CRM may import a file
+ * (`imports` of `GET /crm/mode`, behind `CRM_IMPORT_ORGS`). The same one read as
+ * the labels. Each route checks the flag and the admin again.
+ */
+export function useImportFlag(enabled: boolean): boolean {
+  return useModeBody(enabled)?.imports === true;
+}
+
+/**
+ * CRX 6c (task 6130): true when an admin of this Native CRM may change many
+ * records at once (`bulk` of `GET /crm/mode`, behind `CRM_BULK_EDIT_ORGS`). Each
+ * route checks the flag and the admin again.
+ */
+export function useBulkFlag(enabled: boolean): boolean {
+  return useModeBody(enabled)?.bulk === true;
+}
+
+/**
+ * CRX 10f-1 (task 6199): true when the Products tab shows (`prices` of
+ * `GET /crm/mode`, behind `CRM_PRICES_ORGS` and `CRM_PRODUCTS_ORGS`).
+ */
+export function usePricesFlag(enabled: boolean): boolean {
+  return usePricesRead(enabled).on;
+}
+
+/**
+ * CRX 10f-1: the Products flag, and whether its read is still open. The page reads
+ * `settled` to send `?tab=products` back to the default tab when the flag is off.
+ */
+export function usePricesRead(enabled: boolean): { on: boolean; settled: boolean } {
+  const { body, loading } = useModeRead(enabled);
+  return { on: body?.prices === true, settled: !enabled || !loading };
+}
+
+/**
+ * CRX 10c (task 6190): true when the Leads list may sort by "Best first"
+ * (`lead_points` of `GET /crm/mode`, behind `CRM_LEAD_POINTS_ORGS`).
+ */
+export function useLeadPointsFlag(): boolean {
+  return useModeBody(true)?.lead_points === true;
+}
+
+/**
+ * CRX 6d (task 6114): true when a delete of this Native CRM goes to the Recycle bin
+ * (`recycle` of `GET /crm/mode`, behind `CRM_RECYCLE_BIN_ORGS`). Each route checks it.
+ */
+export function useRecycleFlag(): boolean {
+  return useModeBody(true)?.recycle === true;
+}
+
+/**
+ * CRX 6b (task 6131): true when an admin of this Native CRM may merge two records
+ * (`merge` of `GET /crm/mode`, behind `CRM_MERGE_ORGS`). Each route checks it again.
+ */
+export function useMergeFlag(enabled: boolean): boolean {
+  return useModeBody(enabled)?.merge === true;
+}
+
+/**
+ * CRX 10b (task 6195): true when an admin of this Native CRM may set the rules of a
+ * new lead's owner (`lead_assign` of `GET /crm/mode`, behind `CRM_LEAD_ASSIGN_ORGS`).
+ * Each route checks the flag and the admin again.
+ */
+export function useLeadAssignFlag(enabled: boolean): boolean {
+  return useModeBody(enabled)?.lead_assign === true;
+}
+
+/**
+ * CRX 6d: true while the bin of this CRM is off and it still holds records. An admin
+ * can then delete one for good. The list says 404 when it holds none.
+ */
+export function useBinLeft(enabled: boolean): boolean {
+  const left = useCachedResource<BinPage>(enabled ? "crm:recycle-left" : null, () => listBin(""));
+  return (left.data?.total ?? 0) > 0;
+}
+
+/**
+ * CRX 5c (task 6113): true when this Native CRM gets the flow charts (`flow` of
+ * `GET /crm/mode`, behind `CRM_FLOW_ORGS`). Each route checks the flag again.
+ */
+export function useFlowFlag(enabled: boolean): boolean {
+  return useModeBody(enabled)?.flow === true;
+}
+
+/**
+ * CRX 5d (task 6126): true when this Native CRM shows "Leads by month" and "Which
+ * source pays" (`cohorts` of `GET /crm/mode`, behind `CRM_COHORTS_ORGS`). The same
+ * one read as the labels. The routes check the flag again.
+ */
+export function useLeadReportsFlag(enabled: boolean): boolean {
+  return useModeBody(enabled)?.cohorts === true;
+}
+
+/**
+ * CRX 9a (task 6149): true when this Native CRM gets the Explore screen under Reports
+ * (`explore` of `GET /crm/mode`, behind `CRM_EXPLORE_ORGS`). The same one read as the
+ * labels. The screen reads `GET /crm/aggregate`, which each member reads.
+ */
+export function useExploreFlag(enabled: boolean): boolean {
+  return useModeBody(enabled)?.explore === true;
+}
+
+/**
+ * CRX 5e: true when this Native CRM saves a funnel and pins it to the CRM Home
+ * (`saved_funnels` of `GET /crm/mode`, behind `CRM_SAVED_FUNNELS_ORGS`). The same
+ * one read as the labels. Each route checks the flag again.
+ */
+export function useSavedFunnelsFlag(enabled: boolean): boolean {
+  return useModeBody(enabled)?.saved_funnels === true;
+}
+
+/**
+ * CRX 5a (task 6105): true when this Native CRM shows the journey strip of a
+ * record (`journey` of `GET /crm/mode`, behind `CRM_JOURNEY_STRIP_ORGS`). The same
+ * one read as the labels. The route checks the flag again.
+ */
+export function useJourneyFlag(enabled: boolean): boolean {
+  return useModeBody(enabled)?.journey === true;
+}
+
+/** CRX 8a (task 6141): true when a task may name a record of this CRM. Each route checks the flag again. */
+export function useTaskLinksFlag(): boolean {
+  return useModeBody(true)?.task_links === true;
+}
+
+/** CRX 5b (task 6112): true when this Native CRM shows the time-in-stage card. */
+export function useStageTimeFlag(enabled: boolean): boolean {
+  return useModeBody(enabled)?.stage_time === true;
+}
+
+/**
+ * CRX 9d (task 6150): true when this Native CRM shows the rules of a stage on the
+ * screen (`stage_rules` of `GET /crm/mode`, behind `CRM_STAGE_RULES_ORGS`). The
+ * same one read as the labels. The admin write and the move check read the flag
+ * again, so the gateway stays the boundary.
+ */
+export function useStageRulesFlag(enabled: boolean): boolean {
+  return useModeBody(enabled)?.stage_rules === true;
 }
 
 export type CoreStatesState = {
@@ -380,13 +558,20 @@ export function useLeadPipelines(enabled: boolean): PipelinesState {
  */
 export function useOwners(enabled: boolean): CrmOwner[] | null {
   const res = useCachedResource<CrmOwner[] | null>(
-    enabled ? "crm:owners" : null,
+    enabled ? OWNERS_KEY : null,
     () => api.listOwners().catch(() => null),
   );
   return res.data ?? null;
 }
 
-export type FieldDefsState = { defs: FieldDef[] | null; loading: boolean };
+export type FieldDefsState = {
+  defs: FieldDef[] | null;
+  loading: boolean;
+  /** Read the definitions again (CRX 9d: "Try again" of the Needs picker). */
+  refresh: () => void;
+  /** A read again runs over the answer on screen (a `null` after a failure too). */
+  refreshing: boolean;
+};
 
 /**
  * The field definitions of one entity (CRM-Q4). Every failure reads as "no
@@ -398,7 +583,12 @@ export function useFieldDefs(entity: EntitySlug | null): FieldDefsState {
     entity ? `crm:fields:${entity}` : null,
     () => api.listFields(entity!).catch(() => null),
   );
-  return { defs: res.data ?? null, loading: entity !== null && res.loading };
+  return {
+    defs: res.data ?? null,
+    loading: entity !== null && res.loading,
+    refresh: res.refresh,
+    refreshing: entity !== null && res.refreshing,
+  };
 }
 
 export type FieldLayoutState = {

@@ -12,6 +12,7 @@ export const GENERATED_HREF_FEATURES: ReadonlyArray<readonly [string, string]> =
   ["/artifacts", "artifacts"],
   ["/calendar", "tasks"],
   ["/chat", "chat"],
+  ["/company-map", "crm"],
   ["/crm", "crm"],
   ["/dashboard", "dashboard"],
   ["/email", "email"],
@@ -31,6 +32,7 @@ export const GENERATED_HREF_FEATURES: ReadonlyArray<readonly [string, string]> =
   ["/build/agents", "build.agents"],
   ["/apps", "studio"],
   ["/tasks", "tasks"],
+  ["/team-chats", "chat"],
   ["/whatsapp", "whatsapp"],
   ["/workflows", "workflows"],
 ];

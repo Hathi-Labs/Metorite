@@ -23,7 +23,7 @@ STU-STORE-3 (task 5574) adds the runtime of a code-first screen:
   ``kitFiles.test.ts`` fails on ``screen_imports.json``, and
   ``test_the_libraries_of_agents_md_equal_screen_imports_json`` holds AGENTS.md to the file.
 * O8. ``studio_package`` drops a type package: ``test_the_kit_package_pins_each_library``.
-* O9. ``studio_examples`` copies a folder by hand: ``test_each_example_is_the_split_of_its_draft``.
+* O9. ``studio_examples`` copies a folder by hand, or drops a reference app: ``test_each_example_is_the_split_of_its_draft``.
 * O10. An example screen imports ``lodash``: ``test_each_example_passes_the_import_check``.
 * O11. The topic says "Prebuilt first" again: ``test_agents_md_teaches_code_first_and_no_stale_rule``.
 
@@ -256,6 +256,21 @@ def test_each_kit_part_that_agents_md_names_is_an_export_of_the_kit():
     assert names <= _kit_exports(), sorted(names - _kit_exports())
 
 
+def test_the_kit_parts_of_agents_md_name_each_part_of_mira():
+    """Mira's rules and the kit name the same parts, so the two never teach two kits."""
+    from acb_skills.tool_packs import _STUDIO_CODE_FIRST_RULES
+
+    rules = _STUDIO_CODE_FIRST_RULES[_STUDIO_CODE_FIRST_RULES.index("- THE KIT"):_STUDIO_CODE_FIRST_RULES.index("- HOUSE PATTERN")]
+    # The rules are the code-first rules, so the kit is the kit of a code-first org (PR 4172 review P1-2).
+    agents = build_studio_files(code_first=True)["AGENTS.md"].decode("utf-8")
+    roots = {n for n in re.findall(r"\b([A-Z][A-Za-z]+|useToast|chartTheme)\b", rules) if n in _kit_exports()}
+    # A part such as CardHeader belongs to Card, so AGENTS.md names its root.
+    missing = {n for n in roots if f"`{n}`" not in agents and not any(
+        n.startswith(r) and f"`{r}`" in agents for r in ("Card", "Table", "Dialog", "Sheet", "Select", "Tabs",
+                                                        "Alert", "Avatar", "DropdownMenu", "Tooltip"))}
+    assert not missing, sorted(missing)
+
+
 # ── (v) the libraries and the package (STU-STORE-3) ───────────────────────
 
 
@@ -308,9 +323,13 @@ def _examples() -> dict[str, dict[str, str]]:
     return out
 
 
-def test_the_zip_holds_two_or_three_examples_with_a_code_screen():
+def test_the_zip_holds_the_examples_with_a_code_screen():
+    """The two first examples, and each reference app of task 5554 (ten at most, so twelve in all)."""
+    from acb_common import studio_templates
+
     examples = _examples()
-    assert 2 <= len(examples) <= 3, sorted(examples)
+    assert 2 <= len(examples) <= 12, sorted(examples)
+    assert set(studio_templates.CODE_TEMPLATE_IDS) <= set(examples), sorted(examples)
     with zipfile.ZipFile(BytesIO(build_studio_kit_zip(code_first=True))) as zf:
         names = set(zf.namelist())
     for slug, folder in examples.items():
@@ -325,15 +344,24 @@ def test_the_zip_holds_two_or_three_examples_with_a_code_screen():
 
 
 def test_each_example_is_the_split_of_its_draft():
+    from acb_common import studio_templates
+
     examples = _examples()
+    drafts: dict[str, tuple[dict, dict[str, str]]] = {}
     for root in sorted(p for p in STUDIO_EXAMPLES_DIR.iterdir() if p.is_dir()):
         manifest = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
         files = {p.relative_to(root).as_posix(): p.read_text(encoding="utf-8")
                  for p in (root / "screens").rglob("*") if p.is_file()}
-        assert examples[root.name] == split_folder(manifest, files), root.name
-        joined, stored, problems = join_folder(examples[root.name])
-        assert problems == [], (root.name, problems)
-        assert stored == files and joined == manifest, root.name
+        drafts[root.name] = (manifest, files)
+    # Task 5554: a reference app is the draft that the template install saves, with no copy in the kit folder.
+    for tid in sorted(studio_templates.CODE_TEMPLATE_IDS):
+        drafts[tid] = (studio_templates.get_template(tid), studio_templates.get_template_files(tid))
+    assert set(drafts) == set(examples)
+    for name, (manifest, files) in drafts.items():
+        assert examples[name] == split_folder(manifest, files), name
+        joined, stored, problems = join_folder(examples[name])
+        assert problems == [], (name, problems)
+        assert stored == files and joined == manifest, name
 
 
 def test_each_example_validates_against_the_kit_schemas():

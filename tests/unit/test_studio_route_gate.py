@@ -148,11 +148,17 @@ EXPECTED_ROUTES: tuple[tuple[str, str], ...] = (
     # WS-STU LOOK-4c-1, the layout report of the first page of a draft.
     ("GET", "/studio/packages/{package_id}/layout-report"),
     ("PUT", "/studio/packages/{package_id}/layout-report"),
+    # STU-LOGO (task 5588): the logo of an app.
+    ("GET", "/studio/packages/{package_id}/logo"),
+    ("POST", "/studio/packages/{package_id}/logo"),
+    ("PUT", "/studio/packages/{package_id}/logo"),
     # C11b, the CSV import of an object.
     ("POST", "/studio/packages/{package_id}/objects/{object_name}/import"),
     ("POST", "/studio/packages/{package_id}/objects/{object_name}/import/preview"),
     # WS-STU D13b, the file of one record.
     ("GET", "/studio/packages/{package_id}/objects/{object_name}/records/{record_id}/files/{file_id}"),
+    # STU-FILE slice 2, the upload of a file to a file field.
+    ("POST", "/studio/packages/{package_id}/objects/{object_name}/files"),
     ("POST", "/studio/packages/{package_id}/versions"),
     ("GET", "/studio/packages/{package_id}/versions"),
     ("GET", "/studio/packages/{package_id}/versions/{version}"),
@@ -183,6 +189,8 @@ EXPECTED_ROUTES: tuple[tuple[str, str], ...] = (
     # WS-PKG PKG-10d, Keep and Restore of the private install.
     ("POST", "/studio/packages/{package_id}/keep"),
     ("POST", "/studio/packages/{package_id}/restore"),
+    # SBX-12d, a member removes their own repair pin.
+    ("DELETE", "/studio/packages/{package_id}/pin"),
     # WS-PKG PKG-10e-1, the lifetime read of the private install.
     ("GET", "/studio/packages/{package_id}/lifetime"),
     # WS-STU J2b-1, the approval for the org.

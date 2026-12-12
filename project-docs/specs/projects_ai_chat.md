@@ -52,7 +52,8 @@ item 9 (the org keyword and the holder first, task 5003, slice 2b-2a of task
 org, task 4923, slice 2b-2b of task 4348) was built 2026-12-08, on a
 branch. §24.13 (the step lines of a long turn, task 5843) was built
 2026-12-09 on branch `chat-narration-5843`, dark behind
-`CHAT_STEP_NARRATION_ORGS`.** §10 says which
+`CHAT_STEP_NARRATION_ORGS`. §21.20 (a new chat is not a chat of
+another org, task 5635) was built 2026-12-08, on a branch.** §10 says which
 slice each part belongs to. §4.4 lists what the chat reuses, file by file.
 
 The design was verified against the tree on 2026-09-22. Every "already
@@ -3964,11 +3965,11 @@ attach rows to B's session id. The unique index on `chat_session.id` and the
    `authenticated` and `service_role` by name. Supabase gives a new function
    to those three, and PostgREST publishes it as an RPC. It grants EXECUTE to
    `acb_app` only.
-4. `rooms.session_exists_elsewhere` calls the function in the caller's
+4. `rooms.session_exists_anywhere` calls the function in the caller's
    bound session. `_load_room` asks it when the bound read finds no row. An
-   id that exists elsewhere, or that the function cannot place, gets no role
-   and no capability. Only an id that exists nowhere is the caller's new
-   thread.
+   id that exists elsewhere gets no role and no capability, and the answer
+   is 403. An id that the function cannot place (NULL) also gets nothing.
+   That answer is 503 with `Retry-After` (task 5635, §21.20). Only an id that exists nowhere is the caller's new thread.
 5. `_ensure_session` and `_upsert_session` raise `SessionOfAnotherTenant`
    before any write. `POST /chat/sessions` then answers 404.
    `_upsert_messages` declines every id. So the mint and the fold also write
@@ -3984,7 +3985,8 @@ attach rows to B's session id. The unique index on `chat_session.id` and the
   the fold write no row of org A. B's rows stay as they were.
 - A truly new id is still the member's own thread, with the owner role.
 - With the function owned by a role that cannot bypass RLS, even a new id
-  is refused. The check fails closed.
+  is refused. The check fails closed. The refusal is 503, not 403 (task
+  5635).
 - The ACL of the function has no PUBLIC entry, and it names the app role.
 - Mutation: `_load_room` without the check gives Alice owner on B's id and
   fails 3 tests. The write guard off fails 2 tests.
@@ -4239,6 +4241,14 @@ as the app role under FORCE RLS.
 4. `POST /agent/respond-input` checks `resolve_room_access(...).can_send`
    in the caller's tenant before it resolves or relays an answer. Fix round
    1 made the thread required, and the thread must own the request.
+5. Task 6063, built 2026-12-11, no flag. `query_history` answers from a
+   member's chats only in that member's own chat. The run boundary says which
+   run that is (`executor.run_is_solo`), and no input of the model does.
+   - A delegated run has the answer of its parent.
+   - The web chat and WhatsApp name the member's own chat as before.
+   - Each other run gets one sentence, `NOT_OWN_CHAT`, and reads nothing. That
+     is a room, a workflow, a project task run, a background run, a headless
+     turn and `POST /agent/run`.
 
 **Two faults that R8 found in `query_history`.** The join named a
 `thread_id` column that neither chat table has. Also, psycopg 3 sends a NULL
@@ -4274,6 +4284,7 @@ shows the following:
 | `query_history` back to `get_session()` | 2 |
 | `_member_graph_session` back to `get_session()` | 4 |
 | the room check removed from `respond-input` | 1 |
+| the own-chat check of `query_history` removed (task 6063) | 3 |
 
 **Fix round 1.** The review found that the bind made three dormant holes
 live. Each one blocked the merge.
@@ -5368,6 +5379,59 @@ state of a thread, and none leaks another org's run:
   A Stop of the member's own run then answers `cancelled: false`, or 404
   on a thread with no row. This slice does not change the order.
 
+### 21.20 A new chat's first run is not a chat of another org (task 5635)
+
+**AGENT-SAFE.** Rung 0, HIGH tier (tenancy). No flag: it is a fix.
+
+**The defect.** On production, the first `POST /agent/run/stream` of a new
+chat answered 403. The log line was `rooms.session_of_another_tenant`. The
+browser sends `POST /chat/sessions` and does not wait
+(`lib/sessions.ts` `_syncSessionToDb`), so the run races the create.
+
+The create holds the advisory lock `'chat_new:' || id` and inserts the row at
+the end of its transaction (`routes/chat.py` `_open_new_session_locked`).
+Under READ COMMITTED, the bound read of `_load_room` found no row. Then the
+create committed. Then `chat_session_exists` took a new snapshot and saw the
+row. So the room resolve answered "another tenant" for the member's own
+chat. A NULL from `chat_session_exists` gave the same 403.
+
+**The rule.**
+
+1. When the bound read finds no row, `_load_room` takes the same advisory
+   lock, with the same 10 s wait. The lock waits for a create in flight to
+   commit. Then `_load_room` reads the row again.
+2. Only when the row is still absent does it ask
+   `rooms.session_exists_anywhere`. True gives `_ELSEWHERE` and a 403. The
+   403 says nothing about the other org. False is the caller's new thread.
+3. NULL raises `SessionExistenceUnknown`. A lock wait that runs out raises
+   too. Both answer `_undecidable()`: 503 with `Retry-After: 2` and
+   `X-Refusal: room_check`.
+4. `RoomAccess.refusal_headers` holds the hint and the marker. The two run
+   doors of `routes/agent.py` and the save, edit and continue routes of
+   `routes/chat.py` pass them. A 403 has neither.
+4a. The chat keys a room refusal on the marker, never on `Retry-After`.
+   Caddy's deploy page and the `db_busy` 503 also send `Retry-After`, and
+   they stay an app update. `roomCheckRetryAfter` in `runErrors.ts` reads
+   each chat answer. The Next proxies of `/api/agent/chat` and of
+   `/messages` pass the marker on.
+4b. The save line stops only for a refusal that shows a row with Retry. A
+   403 that names the member's role shows no row, so it does not stop it.
+5. `session_exists_elsewhere` keeps its bool for the write helpers
+   (`_refuse_if_elsewhere`). There, NULL still counts as "elsewhere".
+
+**Fence (R7).** The R8 cases are in `tests/unit/test_chat_new_race_r8.py`,
+and the hermetic cases are in `tests/unit/test_chat_new_race.py`. On the old
+code, each of the two race cases fails. The first gets `_ELSEWHERE`, and the second
+never waits on the lock.
+
+    eval "$(bash scripts/dev_db.sh --export)"
+    uv run pytest tests/unit/test_chat_new_race_r8.py tests/unit/test_chat_new_race.py tests/unit/test_chat_write_under_rls.py
+
+**Not in this slice.** `GET /chat/sessions/{id}/messages` still returns
+`[]` when the room resolve fails. The routes of `chat_brief.py`,
+`chat_reminder.py`, `workspace.py` and `rooms.py` send no `Retry-After` on
+their 503. `POST /agent/respond-input` still answers 403 on any refusal.
+
 ## 22. Chat attachments, read on the platform (H-229)
 
 **Status: BUILT 2026-10-04.** HANDOFF H-229. D85 (`maf_coding_engine.md`
@@ -5420,7 +5484,8 @@ it in its `tool_scope`.
 
 ### 22.4 Rules
 
-1. **No code runs.** The tool parses bytes, and it starts no process. The
+1. **No code runs.** The tool parses bytes. Since task 6072 the parse runs in
+   one confined child for each read (`one_assistant_context.md` §4.1.3). The
    one subprocess in `pypdf` runs `jbig2dec` for a JBIG2 stream. Each parse
    sets `jbig2dec_binary=None`, so that path is off.
 2. **The caps.** A file has at most 25 MB, the upload cap. A `.docx` reads
@@ -5440,7 +5505,9 @@ it in its `tool_scope`.
    operator. A Word part checks the deadline between 64 KB chunks and every
    1,024 elements. The proof is a real slow page, the reviewer's one-page PDF
    (`test_a_slow_single_page_pdf_stops_at_the_deadline`).
-3a. **Why not a child process.** A child process with a hard kill was the
+3a. **Why not a child process.** Task 6072 (2026-12-11) reversed this rule: a
+   time limit bounds no memory. `one_assistant_context.md` §4.1.3 is the rule
+   now. The old reason was this. A child process with a hard kill was the
    other choice. The in-thread hook bounds the time, so the parse stays in
    the process, and the "no process" rule and its trap test hold as they are.
 3b. **A Word part is UTF-8, and has no DTD** (fix round 1). A UTF-16 part
@@ -5633,7 +5700,8 @@ at the timeout" is the mutation that turns red.
 - A `.docx` read covers the main body, its tables included. It does not read
   the headers, the footers, the footnotes or the comments.
 - A scanned PDF has no text layer, so it reads as pages with no text. The
-  tool runs no OCR.
+  tool runs no OCR. Since 2026-12-11 it does: OCR is on by default
+  (`one_assistant_context.md` §4.1, task 6040).
 - ✅ H-227 closed this gap on 2026-10-04 (§22.9). Before it, only this tool
   kept to the thread folder of `inputs/`. The workspace routes, the sandbox
   file store and the container mount reached the `inputs/` folder of another
@@ -6651,6 +6719,14 @@ pass. A card fails the first test, so it goes in the thread.
   (`lib/typedAnswer.ts`). *Amended 2026-11-27 (§24.11):* with the dock on,
   typed text follows WD-D4 from slice WD-3. This fast path stays first, and
   typed text never approves a card.
+  *Amended 2026-12-10 (ASK-2, task 5888, owner).* Each question of a card takes
+  a typed answer in the card too. "Something else…" is its last option, and it
+  opens one text line. A closed line answers nothing. A CRM question keeps its
+  picks only. On a question with several choices, the ticks and the typed
+  words both go. A digit in the message box is text, and it picks nothing.
+  While a question waits, the line over the box reads "Answering:"
+  and the question, and Send is named "Answer". Fence:
+  `e2e/chat-question-own-answer.spec.ts`.
 - **C7 — A card that sends shows all that it sends.** Each recipient and the
   whole text are in the thread, with no box that hides the end. This
   carries the §21 rule of the email plan ("a send card never shows less
@@ -6924,6 +7000,24 @@ write. A generative-UI card that is the answer keeps its place (§24.2 rule 4).
 Code: `lib/receiptPlace.ts`, `genUiFlow` in `lib/chatPlacement.ts` and
 `MessageBubble.tsx`. Fences: `lib/receiptPlace.test.ts` and
 `e2e/chat-receipt-order.spec.ts`.
+
+**Amended 2026-12-10 (ASK-1b, task 5887, owner).** The owner saw an approval
+card above the answered questions that came before it. Two rules now hold:
+
+1. **The order is the order of time.** A card that came first stands above a
+   card that came later. An answered question card stands where the run asked
+   it. In a Studio build chat, that place is after the step that asked it. The
+   order is the same in the live run, after a reload and in a second tab.
+2. **An answered approval card never comes back as waiting.** A card goes only
+   on PROOF: the server says that the row of that card is answered or closed.
+   A card that no list names proves nothing, because the row of a live card
+   can fail to write or come late. A failed read is an error and proves
+   nothing. The chat sends no answer. Typed words never approve a card.
+
+Code: `lib/cardSlots.ts`, `turnRecords` in `lib/receiptPlace.ts`,
+`fetchSettledAsks` in `lib/pendingAsks.ts` and `pending_ask.settled_asks`.
+Fences: `e2e/chat-card-order.spec.ts`, `lib/cardSlots.test.ts`,
+`lib/pendingAsks.test.ts` and `tests/unit/test_pending_ask_flow.py`.
 
 ### 24.13 The step lines of a long turn (owner, 2026-12-09, task 5843)
 
@@ -7585,7 +7679,8 @@ The audit read `origin/main` at `15895c1be`.
    adds the file to the drawer.
 3. **The model gets the name and the path only.** The chat request carries
    text (`useAgentChat.ts`, `message: userMsg.content`). `read_attachment`
-   refuses an image unless `ATTACHMENT_OCR` is on, and it is off.
+   refused an image, because `ATTACHMENT_OCR` was off. Since 2026-12-11 the
+   flag is on by default, so it reads the text of an image (task 6040).
 4. **A task with an image takes two cards.** `create_task`
    (`skill_projects/writes.py`) takes no file. `attach_to_task`
    (`skill_projects/guarded.py`, WS-64 OP-6c) attaches one chat file to a
@@ -7844,7 +7939,7 @@ follows PST-4 (pull request 1834), because both change `writes.py`. IMG-4 is rep
 - **No upload over the MCP.** Task 413 keeps it, behind the base64 and
   signed-link decisions.
 - **No change to the 10 MB task budget**, or to the 25 MB chat upload cap.
-- **No OCR flip.** `ATTACHMENT_OCR` stays as it is.
+- **No OCR flip.** Task 6040 turned `ATTACHMENT_OCR` on, on 2026-12-11.
 - **No delete on remove.** A removed chip leaves the file in the thread.
 
 ## 31. Voice input and image analysis in the chat (VOX, 2026-11-08)
@@ -8287,6 +8382,12 @@ the metered door. A Sonnet builder, because Opus was rate-limited until 2026-11-
 migration, no flag and no new route. BUILT 2026-11-09 on branch
 `mt-ae7b5305-wave`, and it waits for the pull request.
 
+> **REPLACED IN PART by VOX-9 (task 5641, owner 2026-12-08).** The control
+> model of VOX-7 is gone. That is the Stop button, the "Tap ■ to finish" hint
+> and the hold to talk of 2026-11-21. VOX-9 below is the control model now.
+> The wave, the timer, the reduced-motion meter, the box kept mounted and the
+> words at the caret stay as VOX-7 says.
+
 - **Why:** the owner asked for a better recording state than a bar, on
   2026-11-09: "can you think of a better animation for the voice input mode
   instead of just a bar? Maybe like a sound wave … do something a little bit
@@ -8404,6 +8505,46 @@ stays deferred. VLANG adds its own member preference.
   `tests/unit/test_chat_transcribe.py` (the VLANG cases),
   `tests/unit/test_profile_write_tools.py` (`TestVoiceLanguage`) and
   `tests/unit/test_assistant_profile_r8.py`.
+
+**VOX-9 (task 5641). Tap to talk.** STANDARD. A front-end slice with no
+migration, no flag and no new route. Rung 0: the hold button stuck on.
+
+- **Why:** the owner asked for it in chat on 2026-12-08. Hold to talk did not
+  always work. The browser's mic prompt took the `pointerup` of the press, so
+  the button stayed in the recording state, and no press turned it off. The
+  owner wants to tap, talk and stop talking, as other apps do. The owner also
+  wants to say "send" to send. The owner decided this, so do not reopen hold to
+  talk.
+- **Files:** `lib/tapToTalk.ts` (it was `lib/holdToTalk.ts`),
+  `components/VoiceInputButton.tsx`, `hooks/useVoiceDictation.ts` and
+  `components/AgentChat.tsx`.
+- **Do:**
+  - A tap starts listening after the browser grants the mic. A second tap stops
+    it and transcribes. Space and Enter click the focused button. One `onClick`
+    handler maps a tap to `tapAction(phase)`. No state waits on a `pointerup`.
+  - A tap while the browser asks for the mic cancels. A refused or closed
+    prompt sets the button to idle and shows the refusal notice. Escape
+    discards.
+  - The meter feeds `listenStep`. A block at or above `SPEECH_LEVEL` (0.08) is
+    loud. After 250 ms of loud blocks, a silence of `SILENCE_MS` (1.5 s) stops
+    the recording, and the text goes in at the caret.
+  - With no speech for `NOTHING_HEARD_MS` (8 s), the recording stops. No clip
+    goes to the transcribe door. The box says "I didn't hear anything. Tap the
+    mic to try again."
+  - `parseSendWord` reads the end of the transcript. When the last words are
+    "send", "send it", "send message", "send now", "bhejo" or "bhej do", with
+    any case and any closing mark, it removes them. The Devanagari forms count
+    too. The composer puts the rest in the box and sends it through its one
+    `handleSubmit`. When no other words are left, nothing is sent.
+  - The labels: idle "Tap to talk", recording "Listening. Tap to stop". The
+    "Hold to talk" popover is gone.
+  - Keep the 120 s cap, the layered wave, the timer, the reduced-motion meter,
+    the box kept mounted and the words at the caret.
+- **Fence (R7):** `src/lib/tapToTalk.test.ts` tests the silence rule, the
+  nothing-heard rule, the tap map and the send-word parser. Its source fence
+  refuses an `onPointerUp` in `VoiceInputButton.tsx`. `voiceWave.test.ts`,
+  `voiceDictation.test.ts`, `audioCapture.test.ts` and `chatAttachments.test.ts`
+  stay green.
 
 ### 31.6 Owner calls
 

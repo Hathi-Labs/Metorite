@@ -19,9 +19,9 @@
         "say": "Open Connections."
       },
       {
-        "kind": "point",
-        "anchor": "integrations.add",
-        "say": "Click Add. Then pick Connect Tally. A dialog lists the steps for your computer."
+        "kind": "open",
+        "path": "/integrations?view=connections&do=connect-tally",
+        "say": "Connect Tally opens. Do its steps on the computer that runs TallyPrime."
       }
     ],
     "do_tool": null

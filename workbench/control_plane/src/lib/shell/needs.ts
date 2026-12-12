@@ -30,6 +30,7 @@ export type NeedsKind =
   | "approval"
   | "connection_ask"
   | "connection_broken"
+  | "connection_attention"
   | "server_down"
   | "due_today"
   | "notification"
@@ -83,7 +84,8 @@ export const NEEDS_SOURCE_KINDS: Readonly<Record<NeedsSource, readonly NeedsKind
   projects: ["notification"],
   email: ["needs_reply"],
   reminders: ["reminder_due", "reminder_check", "reminder_unconfirmed"],
-  integrations: ["connection_ask"],
+  // LCJ-5: the same source gives the link rows that need an admin, so they join the count of the app.
+  integrations: ["connection_ask", "connection_attention"],
   crm_forms: ["form_record"],
 };
 
@@ -92,6 +94,8 @@ export interface NeedsItem {
   id: string;
   app: NeedsApp;
   kind: NeedsKind;
+  /** A `form_record` row that is no new record names its group (task 5567). `FORM_GROUP_LABELS` has the words. */
+  group?: string;
   title: string;
   detail: string | null;
   href: string;
@@ -270,10 +274,14 @@ export const KIND_ORDER: readonly NeedsKind[] = [
   // `NEEDS_SOURCE_APP`: `countsByApp` writes one count for each app, so a second source on
   // `integrations` would overwrite the count of the asks.
   "connection_broken",
+  // LCJ-5 (`needs.py` `KIND_ORDER`): a connection of the org that needs an admin, such as a Tally
+  // computer that needs a new code. The bell drops an unknown kind while the badge counts it, so this
+  // line ships with the server kind, before CONNECT_GUIDE_ORGS goes on for a real org.
+  "connection_attention",
   // CSY-12 (`needs.py` `KIND_ORDER`): an MCP server that stopped answering the chat, for the admin who
-  // connected it. The bell drops an unknown kind while the badge counts it, so this line ships in the
-  // same change as the server kind. Its source `mcp_health` stays out of `NEEDS_SOURCE_APP`, for the
-  // reason of `studio_connections` above.
+  // connected it. It comes after `connection_attention`. The bell drops an unknown kind while the badge
+  // counts it, so this line ships in the same change as the server kind. Its source `mcp_health` stays
+  // out of `NEEDS_SOURCE_APP`, for the reason of `studio_connections` above.
   "server_down",
   "due_today",
   "notification",

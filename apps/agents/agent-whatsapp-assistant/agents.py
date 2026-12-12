@@ -302,7 +302,30 @@ def _fmt_message(m: dict[str, Any]) -> str:
         body = f"🎙 “{m['transcript_text']}”"
     elif m.get("kind") not in ("text", None) and not body:
         body = f"[{m.get('kind')}]"
-    return f"{who}: {body[:200]}"
+    if len(body) > _MSG_CHARS:
+        body = (f"{body[:_MSG_CHARS]} [Cut at {_MSG_CHARS} of {len(body)} "
+                "characters of this message.]")
+    return f"{who}: {body}"
+
+
+#: The characters of one message, and of one whole result (task 5890,
+#: 2026-12-10). Before, each message was cut at 200 characters with no mark.
+_MSG_CHARS = 4000
+_RESULT_CHARS = 55000  # 56,000 less room for the notes and the paging line
+
+
+def _newest_within(lines: list[str]) -> tuple[list[str], int]:
+    """The NEWEST of *lines* (oldest first) that fit :data:`_RESULT_CHARS`,
+    and how many older lines were left out. The newest line always stays."""
+    kept: list[str] = []
+    used = 0
+    for line in reversed(lines):
+        if kept and used + len(line) + 1 > _RESULT_CHARS:
+            break
+        kept.append(line)
+        used += len(line) + 1
+    kept.reverse()
+    return kept, len(lines) - len(kept)
 
 
 @_annotate_risk(open_world=False)
@@ -321,8 +344,12 @@ async def read_whatsapp_chat(chat_id: str, limit: int = 20, offset: int = 0) -> 
                        noun="messages")
     if not page.items:
         return page.line
-    lines = [_fmt_message(m) for m in reversed(page.items)]
-    if page.line:
+    lines, dropped = _newest_within([_fmt_message(m) for m in reversed(page.items)])
+    if dropped:
+        note = (f"[Left out the {dropped} oldest of these messages, for length. "
+                f"Call again with offset={start + len(lines)} to read them.]")
+        lines.insert(0, note)
+    elif page.line:
         lines.append(page.line)
     return "\n".join(lines)
 
@@ -348,13 +375,24 @@ async def search_whatsapp(query: str, account_id: str | None = None,
                        rest="Other matches", narrow="Use more exact words to reach them.")
     if not page.items:
         return page.line
-    lines = [f"Matches for '{query}':"]
-    for m in page.items:
-        lines.append(
-            f"• {_fmt_message(m)} (chat_id={m.get('chat_id')}, "
-            f"message_id={m.get('id')})"
-        )
-    if page.line:
+    found = [
+        f"• {_fmt_message(m)} (chat_id={m.get('chat_id')}, "
+        f"message_id={m.get('id')})"
+        for m in page.items
+    ]
+    # Ranked: keep the FIRST matches, and say what was left out.
+    shown: list[str] = []
+    used = 0
+    for line in found:
+        if shown and used + len(line) + 1 > _RESULT_CHARS:
+            break
+        shown.append(line)
+        used += len(line) + 1
+    lines = [f"Matches for '{query}':", *shown]
+    if len(shown) < len(found):
+        lines.append(f"[Left out {len(found) - len(shown)} later matches, for "
+                     f"length. Call again with offset={start + len(shown)}.]")
+    if len(shown) == len(found) and page.line:
         lines.append(page.line)
     return "\n".join(lines)
 

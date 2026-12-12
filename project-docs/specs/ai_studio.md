@@ -2,7 +2,11 @@
 
 > **Dated 2026-11-11, price (D204.9).** Seat tiers are final. The flat ₹500 seat ends when PLN-0 merges. Until then the code sells the flat seat. Read each line that says the flat seat as the seat of D152 after PLN-0. Line: 783 (STU-Q7).
 
-> **Product:** Metorite · **Feature:** AI Studio (`/studio`) · **Updated:** 2026-12-05 · **Owner:** vjvarada
+> **Changed 2026-12-10 (owner, task 6019, STU-RUN-2):** a switch over the app in the Studio IDE picks Draft, on test data, or Live, the published app on real data. A draft never runs on real records: each real door reads the published version, for the owner too. §6.3 ("Draft and Live"), §5.5 rule 10 and §8.1 rule 7 say it. Before, the door read the draft manifest for the owner, and the page of the owner drew the draft files.
+>
+> **Changed 2026-12-10 (owner, task 6001, STU-RUN):** the app pane of the Studio IDE always runs, and its test data works. A create, an update and a delete change sample rows in memory. A send, a connection, a workflow, AI and a file upload stay refused. §6.3, §6.7 (ONE-2) and §8.1 rule 7 say it. They said before that the pane refuses every write.
+
+> **Product:** Metorite · **Feature:** AI Studio (`/studio`) · **Updated:** 2026-12-12 · **Owner:** vjvarada
 > **Status:** 🔨 **In build.** §14 holds the state of each slice, and a built row starts with 🔨 **BUILT**. Every built slice is dark behind `STUDIO_ORGS`, which is empty on every box, and no org has the `studio` tool pack. The `/studio` pane (A1, E1) is live in the nav for the beta since 2026-11-05 (D179), and its routes still need `STUDIO_ORGS`. An org that the flag does not list sees a "not open yet" state. §15 holds the stages, and §20 holds the plan for apps that serve people outside the org. A slice never edits this line.
 > **Verified against code on 2026-11-08 at `4439b200f`** (main). A script checked that each of the 114 paths that §16 names exists on that commit.
 > **Board:** WS-STU in `work_plan.md` §2. **Decisions:** D127 (one app, three kinds) and D139 (one coding harness). **D141**: Studio starts now, and a skill creator replaces the agent creator. **D146**: the owner's answers of 2026-10-31, with layered apps, a typed object store and first-party templates. **D193**: the Studio IDE. **D202**: the full web IDE, the UI kit, the sandbox for each org and person, and the new blocks. **D219**: the app frame, with a left sidebar, tabs and record pages (§5.5). **D220**: build on a connection, with a guided connect (§8.1). **D245**: the coding engine, one engine for chat tools and Studio, prebuilt first (§6.6). **D255**: One Studio, with an app as a folder, one IDE with three panes, the server join and the outside push (§6.3, §6.5, §6.7, ONE-0 on 2026-12-05). D124, D130, D131 and D136 bind it too.
@@ -482,6 +486,8 @@ The owner asked for this on 2026-11-14 (task 3146). A Studio app opens in the sa
 8. **Mira writes the frame.** `studio_describe` knows `nav`, `pages` and the view parts. The G1 skeleton leaves `nav` and `pages` absent, so the defaults apply. `record` is not yet a manifest key. The IDE edits them in `app.json` and `pages/` of the Files pane (D255). AF-8 built a Pages branch of the Explorer, and ONE-4 moves it into the form of a page file.
 9. **It looks like the CRM.** The visual review of each frame slice puts the app beside the CRM. The rail width, the toggle, the app bar and the drawer match at 1440, 1024, 768 and 390 px. The review uses light mode, compact density and a changed accent.
 
+10. **The page of an app draws the published version (owner, 2026-12-10, task 6019).** That holds for the owner too. The page reads its manifest, its tables and its screens from the version that is live, and it runs on the real data. An app that was never published shows its draft on sample rows. The draft of a live app draws in the Studio IDE only (§6.3). Fences: `page.test.ts` of the app page, `screenFiles.test.ts` and `test_studio_draft_live_r8.py` (R8).
+
 **The caps.** 8 pages (D11a), 4 rail sections, 12 rows in a section, 8 tabs on a page, 6 tabs on a record, 4 related lists on a record, and 8 counts on a rail. `pageModel.ts` and the `maxItems` of the schema hold the same numbers.
 
 **Standard page layouts.** `studio_layouts.md` (draft, task 3312) owns the layout presets of a page, the manifest keys `layout` and `regions`, and the shared states. This section keeps the frame.
@@ -546,14 +552,14 @@ The Data, Views, Pages and Code tabs go. An object, a view or a page opens as a 
 
 **The shape (STU-CF-R2, task 5548).** 🔨 **BUILT** (2026-12-07), dark behind `NEXT_PUBLIC_STUDIO_ONE_IDE`. The owner approved the shape on task 5545. It is on branch `stu-local-ide` and waits for the owner preview. `app/studio/build/components/OneShell.tsx` draws it, and `lib/studio/ideShell.ts` holds its rules.
 
-- **The bar** holds the icon, the name, "Draft · only you", Run, a tests pill, History and Share. The tests pill says "No tests yet" until G10. "Build outside Studio", "Open app" and "Delete app" are in the "…" menu.
+- **The bar** holds the name, the state of the app, History and Share. The switch over the app names the version ("Draft and Live", below). Where the switch does not show, the bar says "Draft · only you" or "Live v1". The state is a dot and one word: "Running", "Updating…" while a save compiles, or "Stopped" with one plain sentence and a Restart button. "Stopped" means only a failed compile, files that did not load, or a dead frame. A blank frame stays "Running", and after 6 seconds a quiet line says "The screen is empty. Ask Mira to look at it." There is no Run button, because the app always runs (owner, 2026-12-10, task 6001). The tests pill says "No tests yet" only for an app that has a test file. "Restart", "Build outside Studio", "Open the live app" and "Delete app" are in the "…" menu. Before the first publish, that item says "Open app".
 - **History** holds the newest change with its Undo, and the versions of G17 with "Undo last step".
 - **Share** publishes through the G5 dialog. For a live app it shows the install card of the organization.
 - **Files** is a folder tree of the draft files. `app.json` follows. The manifest model is in one "Settings" node that starts closed and shows no empty branch. A group under it only opens and closes.
 - **Marks** ("new" and "changed") and "Mira is working" follow a run of a build thread of THIS app. A save of the member makes no mark. A new file of Mira shows while another file is unsaved.
 - **A save beside Mira.** She can change other files while the member edits, and the save of the member then keeps her files. If both changed one file, the page warns and keeps the copy of the member as it is. The server refuses a save over the newer draft. Revert then shows the new files.
 - **Reads** say "loading" or "failed" with a Retry. The new-app words show only after a good read of an empty draft. An old read never replaces newer text (`lib/studio/draftFilesIo.ts`).
-- **The app** runs the saved screens in the sandboxed frame, or the declared app frame, on sample rows. The switch has Desktop, Phone and Select. Select puts the name of the clicked part in the composer of the dock, unsent.
+- **The app** runs the saved screens in the sandboxed frame, or the declared app frame, on test data. One line over the app says "Draft · test data. Try anything, nothing is saved." and has a Reset that puts the sample rows back. The "Screen" select shows only when the app has more than one real choice. The switch has Desktop, Phone and Select. Select puts the name of the clicked part in the composer of the dock, unsent.
 - **The strip** under the app says the console, the problem count and the compile time. A draft with no object is no problem here. "Console clean" shows only after a good compile. The strip compiles in the browser on its own, apart from the check that Mira reads.
 
 The screen runs need `NEXT_PUBLIC_STUDIO_CODE_SCREENS`, and the tree needs `NEXT_PUBLIC_STUDIO_FILES`. The declared app frame needs `NEXT_PUBLIC_STUDIO_IDE_APP`. The dock needs the three shell flags of `navigation_shell.md`. A phone with no shell chat gets the page as before, with the versions and no App or Files tab. With the one IDE on, a new app takes a short title from the brief. Not built: the tests (G10), the build log in the dock (CF-6e) and a Select that reads inside the screen frame.
@@ -564,7 +570,48 @@ The screen runs need `NEXT_PUBLIC_STUDIO_CODE_SCREENS`, and the tree needs `NEXT
 
 **Files** will be the tree of the folder that the server splits from the draft (ONE-3, §6.5). Today it is the tree of the draft files, with the manifest model under "Settings" (STU-CF-R2). A member adds, renames and deletes a file in the tree. Only a member that the code right admits (J7) edits a code file, and each other member reads it. For an org on `STUDIO_CODE_OPEN_ORGS` (D258), the code right admits each Studio member until an admin restricts it.
 
-**The middle pane** draws `components/studio/StudioAppFrame.tsx` with the draft (ONE-2). The rows are SAMPLE rows from the `sampleRows` module, and a door refuses every write. The page says "Sample data. Nothing is saved." The switch sets the frame to the desktop width or to 390 px.
+**The middle pane** draws `components/studio/StudioAppFrame.tsx` with the draft (ONE-2). The rows are SAMPLE rows from the `sampleRows` module. The switch sets the frame to the desktop width or to 390 px.
+
+**Owner change, 2026-12-10 (task 6001):** the pane no longer refuses every write. `makeTestDoor` keeps a create, an update and a delete of the draft objects in memory. So the app reacts to a press of its own button. The rows live in the closure of the door. The door calls no network and uses no browser storage.
+
+A save of new code keeps the changed rows while the fields of the objects stay. A save that changes the fields starts again from the sample rows. A send, a connection, a workflow, AI and a file upload stay refused. The member reads "Not sent. This is the test view."
+
+`DraftScreenChecker`, the draft page of `/studio/screen-preview` and the app page of an app that was never published keep `makeRefusingDoor`. A check must never depend on what a person typed.
+
+**Draft and Live (STU-RUN-2).** 🔨 **BUILT** (2026-12-10, task 6019). The owner looked at the editor and asked: "What is a mockup? What is the actual app? We need to be clear about all of these things." A switch over the app now answers it, and Draft comes first.
+
+| | Draft | Live |
+|---|---|---|
+| **What runs** | The newest code and the newest manifest | The published version, which people use |
+| **The data** | Test rows in memory | The real records |
+| **The mark** | "Test copy" | "The real app", in the warning colour, with a frame of that colour around the app |
+| **The line** | "Draft · test data. Try anything, nothing is saved." and Reset | "Live v1 · real data. What you do here is saved." and "Open the live app" |
+| **A write** | Changes a test row. Nothing goes out | Is saved. A custom screen asks with its card first, as on the app page |
+
+- With nothing published, Live is off and the bar says "Not published yet".
+- The state of the bar ("Running", "Updating…", "Stopped") is about the view that shows.
+- The strip under the app holds the problems, the console and the compile of the draft. Live shows none of them.
+- A change of the switch keeps the unsaved code and the test rows. It drops an open record and a filter, because the two views hold different rows.
+- "Publish changes" shows beside the switch while the draft differs from the live version. It opens the G5 dialog. `draftDiffers` (`lib/studio/draftLive.ts`) compares the `manifest_hash` and the files hash of the two. While one hash is not known, the button does not show.
+
+`AppViewBar.tsx`, `LiveApp.tsx` and `Stage.tsx` of `app/studio/build/components/` draw it.
+
+**The rule of the two (owner, 2026-12-10).** A draft never runs on real records. The gateway holds this rule, and no client value changes it. Each real door reads the PUBLISHED version, for the owner too:
+
+| Door | What it read before for the owner | What it reads now |
+|---|---|---|
+| The action door, a direct call, a card and a workflow write (`invoke._check`) | The draft manifest | The published manifest (`reach.live_package`) |
+| The files of a record, and an upload (`routes/studio/files.py`) | The draft manifest | The published manifest |
+| The CSV import (`routes/studio/csv_import.py`) | The draft manifest | The published manifest |
+| Company search (`studio/search.py`) | The draft manifest | The published manifest (`list_live_packages`) |
+| The screens of the app page (`GET /packages/{id}/screen`) | The draft files, from `/files` | The published files |
+
+- `GET /packages/{id}?live=1` gives the owner the published version. The query names no version, because the gateway reads `apps.live_version` itself. Without it, the owner reads the draft, for the IDE and for Mira.
+- A package with no published version runs nothing: 409 `not_published`. An action that only the draft holds is 403 `not_declared`, and the sentence says to publish first.
+- A paused app is 423 for its owner and 404 for a member. A paused organization, and a version that an admin rejected, run no screen for anybody.
+- The Draft view sends no call to a record, a connection or a workflow. The live read of I11b (§8.1 rule 7) stays in the older IDE only (`NEXT_PUBLIC_STUDIO_ONE_IDE` off), behind `STUDIO_LIVE_PREVIEW_ORGS`. The gateway still takes that one `preview=1` read from the draft, and it reads no record and sends nothing.
+
+Fences: `test_studio_draft_live_r8.py` (R8, with 15 mutations), `draftLive.test.ts`, `draftLiveView.test.tsx` and `e2e/studio-draft-live.spec.ts`.
 
 **The Problems panel** opens from the strip, only when a problem exists, with a count of errors and warnings. Each problem names its file and its line, and a click opens the file at that line. The browser checks of `lib/studio/draftProblems.ts` stay as a fast hint. The save answers the errors of the one validator, `validate_manifest`, at their file (ONE-3). That answer is the authority.
 
@@ -620,7 +667,22 @@ At publish, `sync_objects` refuses a published object or field that the manifest
 
 The Workshop checkpoints (`/api/apps/{slug}/checkpoints`) are git commits of files. They do not fit the manifest draft. G5 undo can reuse the 409 hash check and the `adopt` step of the draft watch.
 
-**Publish** is in the top bar of the IDE since G5. Its dialog lists what changes in the live app, in plain words, and then sends the stored draft with its hash. Mira still publishes from chat after the member approves the plan card. Both use the same route. A change bar above the tabs shows the newest change in the draft, with a one-step Undo through the G3c save. Undo is off when it would drop a live record type or field.
+**Publish** is in the top bar of the IDE since G5. Its dialog lists what changes in the live app, in plain words, and then sends the stored draft with its hash. Mira publishes from chat after the member approves a card. Both use the same route. A change bar above the tabs shows the newest change in the draft, with a one-step Undo through the G3c save. Undo is off when it would drop a live record type or field.
+
+**The cards of a chat build (owner report, 2026-12-10).** 🔨 BUILT for an org on `STUDIO_CODE_FIRST_ORGS`. The member saw the same plan card before each publish of a live app. Now each card has one job:
+
+| When | What the member sees |
+|---|---|
+| A new app starts | ONE plan card. Approve starts the build and publishes nothing. An Approve hours later counts too (task 6012) |
+| Mira saves a draft | No card. A chat that read outside mail keeps the card of `studio_save` (D169). There, the first file save of a live app shows one card too |
+| An app that is live changes | No plan card |
+| Mira publishes, with the edits and the check done | ONE publish card, from `studio_publish` itself |
+
+The publish card asks "Publish version 3 of STL cost calculator?", with Publish and Not yet. It says what changed since the live version, in plain words. The rows are the screens with the lines that changed, the pages, the data, the actions, the new access and the new libraries. Then it says "This replaces version 2." It offers no way back, because no route puts an old version live. It shows no id and no hash.
+
+The approval binds the exact draft: the hash of the manifest and the hash of the files. A draft that changes after the card is not published. The next card then starts with "You approved an earlier version. Since then". The design and the fences are in `ai_studio_rows/G16.md`, "The publish card".
+
+**The open app page follows a publish.** The screen of a live app is keyed by the published version. A publish from the chat or the IDE reads it again, with no reload. A save of the draft does not, so a member who types in the app keeps the screen. The page of the owner reads the published version too, since task 6019. Fences: `AppFrame.test.ts`, `screenFiles.test.ts` and `assistantWrites.test.ts`.
 
 **Code in the IDE (D202.1).** The owner's goal of 2026-11-08 makes the IDE a full web IDE. Blocks stay first, and code files become a first-class part. The D193 route, layout and dock stay as they are.
 
@@ -746,7 +808,7 @@ The fence commands of ONE-5:
 - **One compile policy.** `npm run check` runs `tsc -p .`, then `check/screen-compile.mjs`. That file is `outsideKit/screenCheck.ts`, bundled with `compileWithEsbuild` and the compile map of `draftScreens.ts`. Each problem prints as `file:line:column message`.
 - **The server half.** The two check routes of a folder run `gateway/studio/screen_imports.py` over each `screens/` file. It reads the same JSON file, and its text equals the text of `resolveScreenImport`. The gateway has no compiler. A save does not run the check. The check runs only after the join takes the folder, in a thread, and its lexer takes linear time (PR 4172 review P1-1).
 - **The contract of the org (PR 4172 review P1-2).** The curated libraries and the bare-row write are for an org on `STUDIO_CODE_FIRST_ORGS` (`acb_common.studio_flags.code_first_on`, PR 4138). The two check routes pass `code_first_on` of the session org, so an org off the flag gets main's refusal of each library. The kit route stamps `kit.json` with `{"codeFirst": ...}`. `npm run check` reads it, and a missing stamp reads as off. A preview passes it to the mock door, which takes a bare row only when it is on.
-- **Examples.** `examples/` holds two apps, purchase requests and field visits. `split_folder` makes each one from a stored draft under `acb_playbook/studio_examples/`. Task 5554 replaces them with the reference apps of Mira.
+- **Examples.** `examples/` holds the purchase requests and field visits apps, and each reference app of STU-CF-EX (task 5554). `split_folder` makes each one from a stored draft. The first two sit under `acb_playbook/studio_examples/`. A reference app is the template of `acb_common/studio_templates/` itself, so the library holds no second copy of it.
 - **Plug it in.** `AGENTS.md` names `studio_check`, then `studio_push` into a private draft, then the member opens `studio_url` in Studio. The zip upload of STORE-2 is named as coming.
 
 Fences: `tests/unit/test_studio_outside_kit.py`, `tests/unit/test_studio_screen_imports.py`, `tests/unit/test_studio_screen_imports_r8.py` (R8), `src/lib/studio/outsideKit/kitFiles.test.ts` and `screenCheck.test.ts`.
@@ -921,7 +983,7 @@ The owner chose One Studio on 2026-12-05 (D255). §6.3 holds the IDE, and §6.5 
 |---|---|---|---|---|---|
 | ONE-0 | 5272 | This spec and D255. Docs only | STANDARD | None | `tests/unit/test_doc_names_resolve.py` |
 | ONE-1 | 5273 | The IDE with three panes (§6.3). It lifts the Workshop parts into shared components, and it folds in task 4795 (STU-IDE-UX) | STANDARD, UI | ONE-0 | `src/app/studio/build/idePanes.test.ts` (new): the fold, the editor tabs, and Problems only with a problem. `src/lib/shell/seams.test.ts`: no `AgentChat` |
-| ONE-2 | 5274 | The middle pane is the real app frame on sample rows, with a desktop and phone switch | STANDARD, UI | ONE-0 | `src/app/studio/build/previewFrame.test.ts` (new): `StudioAppFrame` draws the draft, and the door refuses each write. `StudioAppFrame.test.ts` |
+| ONE-2 | 5274 | The middle pane is the real app frame on sample rows, with a desktop and phone switch | STANDARD, UI | ONE-0 | `src/app/studio/build/previewFrame.test.ts` (new): `StudioAppFrame` draws the draft, and the refusing door refuses each write. `StudioAppFrame.test.ts`. Task 6001 changed the pane to the test door: `src/lib/studio/testView.test.ts` and `e2e/studio-run-test-data.spec.ts` |
 | ONE-3 | 5275 | 🔨 BUILT, dark behind `STUDIO_FOLDER_ORGS` (2026-12-05). The draft as a folder: the one join and split on the server (§6.5) | HIGH, it writes a draft | ONE-0 | `tests/unit/test_studio_folder.py` (new): the round trip keeps `manifest_hash`, and a test fails when a second join exists. `tests/unit/test_studio_folder_r8.py` (new, R8): a folder save writes one revision in the org of the member. `tests/unit/test_studio_file_path_cases.py` |
 | ONE-4 | 5276 | 🔨 BUILT, dark behind `NEXT_PUBLIC_STUDIO_ONE_IDE` (2026-12-05). The captures are open. Edit visually. An object, a view or a page opens as a form tab, with the switch "Visual \| Code". It reuses `DataTab`, `ViewsTab` and `PagesTab`. A TSX file opens in code only. A workflow form is not built | STANDARD, UI | ONE-1, ONE-3 | `src/app/studio/build/fileForms.test.ts` (new): each form and its code switch give the same file text |
 | ONE-5 | 5277 | 🔨 BUILT (2026-12-05, dark behind `STUDIO_FOLDER_ORGS` and the scope `studio:write`). The MCP tools `studio_pull`, `studio_check` and `studio_push`. They never publish | HIGH, an outside write | ONE-3 | `tests/unit/test_mcp_edge_studio_folder.py` (new): no tool publishes, and a stale hash writes nothing. `tests/unit/test_mcp_edge_studio_folder_r8.py` (new, R8): a push makes one revision and no version, and org A cannot push to org B. `tests/unit/test_mcp_edge_coverage.py` |
@@ -1035,7 +1097,7 @@ The owner asked on 2026-11-14 (task 3164). Studio apps, workflows and skills bui
 4. **Least access.** A need names the scopes that it uses. The connect step asks only for them. A new version that widens them asks again (J6).
 5. **A build starts from a job, not from the API (I2).** Mira first asks what the app is for. She proposes up to three starters from the actions of the connection, such as "Overdue invoices" or "Stock below reorder". She then makes the views. A list and a form for each tool is the fallback, not the default.
 6. **Live first, and a copy by choice.** A remote object (O12) reads live. A copy (the O12 mirror) is a stated choice: "Keep a copy, so that Mira can search it and the app works when <provider> is down." The choice shows the refresh and how long the copy stays.
-7. **A preview sends nothing (I11).** The preview of the IDE reads the class A actions of a connection live, at most 50 rows, kept for 60 s. Each other action of the connection goes to the preview store of G4. One line says "Live data from <provider>. Nothing is sent." Fence: the I11 test that counts the calls of the connection client.
+7. **A preview sends nothing (I11).** The preview of the older IDE reads the class A actions of a connection live, at most 50 rows, kept for 60 s. **The Draft view of the one IDE reads none (owner, 2026-12-10, task 6019)**, because a draft is always on test data (§6.3, "Draft and Live"). Each other `preview=1` call takes the published version, as a real call does. Each other action of the connection goes to the preview store of G4 (since task 6001, the test door of the IDE, which keeps rows in memory and refuses each outside act). One line says "Live data from <provider>. Nothing is sent." Fence: the I11 test that counts the calls of the connection client.
 8. **A break is visible (I10).** An expired, revoked or removed connection puts each install that needs it in `needs_setup`, with one Reconnect card. It pauses each trigger that needs it, with a reason. A skill that needs it tells the chat "Reconnect <provider>". The owner of the connection and each app owner get a Needs-you item.
 9. **Every shape of package.** An app, a workflow and a skill name their connections in the same way. A workflow whose trigger needs a missing connection cannot publish.
 10. **Registry connections only, until IN-3.** The integration actions of `acb_skills/integrations.py` still read the process environment (`integrations_console.md` IN-D7). Until IN-3 (task 3176) lands, a package names only registry connections: an MCP server, Zoho, GitHub, a payment account or a mailbox.
@@ -1436,7 +1498,7 @@ This is the manifest of the Studio pane itself, in the shape of `navigation_shel
 | **D23b** | open | HIGH | OWNER-GATE | [row](ai_studio_rows/D23b.md) |
 | **D24a** | 🔨 BUILT, dark (2026-11-15, task 3343) | STD | AGENT-SAFE | [row](ai_studio_rows/D24a.md) |
 | **D24b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/D24b.md) |
-| **STU-FILE** | 🔨 PART BUILT, dark: slices 1, 3 and 4 (2026-12-10, tasks 5769, 5771, 5772) | HIGH | AGENT-SAFE, prereq OWNER-GATE | [row](ai_studio_rows/STU-FILE.md) |
+| **STU-FILE** | 🔨 PART BUILT, dark: slices 1 to 4 and 6 to 9 (2026-12-10, tasks 5769 to 5772 and 5774 to 5777) | HIGH | AGENT-SAFE, prereq OWNER-GATE | [row](ai_studio_rows/STU-FILE.md) |
 | **D24c** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/D24c.md) |
 | **D24d** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/D24d.md) |
 | **D25** | open | STD | AGENT-SAFE | [row](ai_studio_rows/D25.md) |
@@ -1713,6 +1775,7 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **K9a** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/K9a.md) |
 | **K10** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/K10.md) |
 | **L1** | 🔨 L1a, L1b, L1b-2, L1c and L1d BUILT, dark | HIGH | AGENT-SAFE | [row](ai_studio_rows/L1.md) |
+| **L1e** | 🔨 BUILT, dark (2026-12-12, task 6191) | HIGH | AGENT-SAFE | [row](ai_studio_rows/L1e.md) |
 | **L2** | open | STD | AGENT-SAFE | [row](ai_studio_rows/L2.md) |
 | **L3** | ✅ DONE: PASS (2026-12-01, task 4783) | LOW | AGENT-SAFE | [row](ai_studio_rows/L3.md) |
 | **L4** | 🔨 L4a to L4d-1 BUILT, dark (4784, 4882, 5070, 4883, 5076, 4884). L4d-2 open | STD | AGENT-SAFE | [row](ai_studio_rows/L4.md) |
@@ -1738,6 +1801,41 @@ Epic: task 4790. §6.6.8 holds the ladder and the demo of each rung. CE-2 is the
 ### Group ONE — One Studio (D255, §6.7)
 
 Epic: task 5271. §6.7 holds the slices ONE-0 to ONE-8, Demo A and Demo B, with the task, the tier, the needs and the fence of each. They have no row files.
+
+### Group LOGO — The logo of an app (task 5588)
+
+**STU-LOGO.** 🔨 **BUILT**, dark behind `STUDIO_ORGS` and `STUDIO_LOGO_ORGS` (task 5588, STU-LAND task 5554). An app gets a logo from the Console tier `tier-image`, which bills one picture.
+
+**STU-PLAN-CARD.** 🔨 **BUILT**, dark behind `STUDIO_CODE_FIRST_ORGS` (task 5554). The plan card of a code-first org reads in five seconds. It has one title, "Build <name>?", the purpose, and a row each for screens, data, connections and audience. Connections, workflows, a skill, server code and each warning stay in view, and `Details` holds the rest in plain words. The buttons read "Build it" and "Not now". Fence: `StudioPlanBody.test.tsx` and `test_studio_plan_card.py`.
+
+- **Store.** The gateway keeps a 256 px and a 64 px PNG in `studio_package_logos` (migration 675). The table is tenant-scoped with FORCE RLS. Migration 672 also adds the partial index `app_audit_logo_generates` on `app_audit (at)`, for the daily cap.
+- **Manifest.** The optional key `logo` holds a 12-digit stamp. It never holds a URL. `manifest_hash` leaves the key out, so a logo voids no plan card. A save of the manifest or of the folder that names no logo keeps the stamp. A revert and a rollback keep the stamp of the draft (`packages_store._keep_logo`), because the store holds only the logo of now.
+- **Routes.** `GET`, `POST` and `PUT` on `/studio/packages/{id}/logo` (`routes/studio/logo.py`). Only the owner writes.
+- **The bounds of a generate** (PR 4187 review).
+  - The owner check comes before the one picture call.
+  - One generate of a package runs at a time, and a cooldown of 15 s follows it. After an outage or a timeout the cooldown starts again, because the Console can have billed the picture. Only a refusal of the Console, which billed nothing, clears it.
+  - A member makes at most 20 logos in 24 h in one org (`DAILY_GENERATE_CAP`). The cap counts the `app_audit` rows with the op `package.logo.generate` of the member in the org, for each package, also a deleted one. The route takes an advisory lock of the member first, then counts, then writes one row, in one transaction before the picture call.
+  - The client waits 750 s (`console_resolve.IMAGES_TIMEOUT_SECONDS`), longer than the worst case of the Console: 3 steps, 2 tries each, 120 s each.
+  - The fetch of the BFF stops at 300 s with no headers. Then the BFF answers `logo_pending`, the menu says "Still making the logo. It shows here when it is ready.", and the draft poll shows the new logo.
+  - A refusal shows words, never the text of the Console. A 402 says that the org is out of AI credits. Each other refusal says that the logo could not be made now.
+- **Tool.** `studio_logo` is the one tool of the dark pack `studio-logo`. The pack follows no other pack, because a Studio turn is at its tool budget. The owner adds `studio-logo` to `TOOL_PACKS` to turn it on.
+- **Flag.** `STUDIO_LOGO_ORGS` is empty by default. Off, each logo route answers 404, and the run drops the pack and its tool (`_tool_injection._without_closed_logo`). The reader is `gateway.routes.studio.flags.logo_allowed`. The shell read answers it as `studio_logo` (`routes/admin/me.py`), and the IDE bar shows the logo menu only when it is true.
+- **Screens.** The IDE bar logo opens a menu to generate, regenerate or upload. Regenerate, and an upload over a logo, ask first in `ConfirmDialog`, because the old logo cannot come back. Regenerate also names its cost. While a write runs, a spinner and its verb show beside the logo. The package card shows the logo, the name on two lines and the purpose on two lines. `PackageLogo` is the one component that draws a logo.
+- **Fences.** `test_studio_logo.py`, `test_studio_logo_tool.py` and `test_studio_logo_r8.py` (R8).
+- **Open gap.** Production needs the Console binding of `tier-image` and a vendor key. The Console refuses an org with no credits only when `CUSTOMER_CONSOLE_SPEND_GATE` is set. The owner sets it before the flip of `STUDIO_LOGO_ORGS`.
+
+### Group CF-EX — The reference apps (task 5554)
+
+The owner (2026-12-07): the ready apps of the gallery are not good enough. Ten reference apps, built to the bar of an app that a good designer builds with Claude Code, replace the template gallery. They are also the example library of Mira.
+
+**STU-CF-EX slice 1.** 🔨 **BUILT** (2026-12-12, branch `stu-ref-apps-1`), dark behind `STUDIO_CODE_FIRST_ORGS`. Two reference apps: the quote builder and the team leave planner.
+
+- **The seam.** A template stays `<id>.json`, the one manifest shape (D205). `CODE_TEMPLATE_IDS` names a reference app. Its folder `<id with _>/` beside the manifest holds its draft files: `screens/<name>/`, with the tests in `screens/<name>/tests/`. `get_template_files` reads them. The install route saves them with the package in one session, through `store.save_draft_files`, so the code-right gate and the draft checks apply. Then it publishes with their hash. A resumed draft with other files gets 409 `package_exists`. `_template_served` serves a reference app to an org on `STUDIO_CODE_FIRST_ORGS` only. No table and no migration.
+- **The gallery.** The two reference apps come first. The nine block templates stay until a later slice replaces each one.
+- **Mira.** `kit_zip.studio_examples()` reads each reference app from the registry, so the kit and Mira read the files that a member installs.
+- **The limits of the frame that the apps work around.** Each screen write asks for its own approval card, under the frame, and a frame takes at most 5 writes for each page load. A dialog and a toast of the kit draw in a frame as tall as its content, so they can be out of sight. The frame maps each `--cat-*` slot to the muted ink. So each app saves in one write, and it counts its 5 changes and warns before the last one. Each app shows each result and each form in the page, and fills by status hues.
+
+Fences: `tests/unit/test_studio_templates.py`, `tests/unit/test_studio_templates_r8.py` (R8), `tests/unit/test_studio_outside_kit.py`, `tests/unit/test_ops_listings.py` and `src/lib/studio/referenceApps.test.ts`. The last one runs the tests of each app, compiles each screen as Studio does, and checks the types against the kit.
 
 ### Group O — Apps for the outside world, and apps over any system (§20)
 
@@ -1968,6 +2066,7 @@ A slice that changes UI also runs the `visual-review` skill in light mode, at co
 | A skill names its connections in its body, with the grammar of I1a. In an org that `STUDIO_CONNECTION_GATE_ORGS` lists, a skill with a missing connection of the member of the turn does not load. An `org` connection fails closed until I9b-2 | New with I1c: `tests/unit/test_studio_skills_routes.py` and `tests/unit/test_skill_packs_r8.py` (R8) |
 | Studio copies no connect flow. It sends the browser to the server's `setup_href`, and a return goes only to a path of this site under `/studio/` | New with I8a: `src/components/studio/ConnectSheet.test.ts`, `src/lib/studio/connect.test.ts`, `src/app/integrations/components/mcpConnect.test.ts` and `tests/unit/test_studio_connect_in_place.py`. R8: `tests/unit/test_studio_connect_in_place_r8.py` |
 | One module runs SQL on `integration_attention`, and it names no credential column. Each of the six registry writers clears the asks of a provider only for a `connected` org row, in a savepoint, and only while the gate holds the org. An ask of org A never reaches org B | New with I8b-1a: `tests/unit/test_studio_connection_ask.py` and `tests/unit/test_studio_connection_ask_r8.py` (R8) |
+| A draft never runs on real records: each real door reads the published version, for the owner too (§6.3, "Draft and Live") | New with STU-RUN-2: `tests/unit/test_studio_draft_live_r8.py` (R8) |
 | A package reaches data only through a declared catalog action | New with B2a: `tests/unit/test_studio_action_door_r8.py` (R8) and `tests/unit/test_studio_action_door.py` |
 | The class of an object action has one source, and its verbs are the verbs of the A2 grammar | New with B2a: `OBJECT_OP_CLASSES`, pinned by `test_the_object_verb_table_holds_the_five_verbs_of_the_grammar` in `tests/unit/test_studio_action_door.py` |
 | The door opens only the object get, the object list and, behind `STUDIO_DOOR_OPS_ORGS`, a class A door op | New with B2b-1, and B2b-2b adds the door op: `test_the_door_opens_the_object_get_the_object_list_and_the_door_op` in `tests/unit/test_studio_action_door.py` |
@@ -2161,7 +2260,7 @@ A member installs nothing to use these. A change to this list is a Metorite PR w
 | **New data** | A typed object (D146.4). A member sees a new table. Each record is a row of shared tables under FORCE RLS. No tenant gets DDL, now or later | C1 built, no route (A5) |
 | **Another package** | Off by default. A package names what it `exports`, and a reader needs its install and the viewer's rights (C12) | Not built |
 | **An outside database** | An HTTP MCP server in front of it, after B1b, read-only by default. Metorite ships no direct Postgres or MySQL connector, and stdio MCP stays refused | Not built |
-| **A file** | A `file` field holds a `studio_record_files` id (migration 523). A member upload stages the bytes in the one object store, and the write claims them (`ai_studio_rows/STU-FILE.md`, task 5760) | Part built, dark: the store, the claim and the serve route (STU-FILE slices 1, 3 and 4). The upload route (slice 2) is not built |
+| **A file** | A `file` field holds a `studio_record_files` id (migration 523). A member upload stages the bytes in the one object store, and the write claims them (`ai_studio_rows/STU-FILE.md`, task 5760) | Part built, dark: the store, the upload route, the claim, the serve route, the picker and the card (STU-FILE slices 1 to 4 and 6 to 9) |
 
 **Search by meaning.** An object opts in:
 

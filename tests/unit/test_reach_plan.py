@@ -292,6 +292,11 @@ class TestTheLearnerLowers:
         assert "connection_broken" in NEEDS_KINDS
         assert classes.reach_class({"kind": "connection_broken"},
                                    frozenset({"connection_broken"})) == "none"
+        # The kind of LCJ-5 is a needs kind at none too (§8.2).
+        assert classes.REACH_CLASS["connection_attention"] == "none"
+        assert "connection_attention" in NEEDS_KINDS
+        assert classes.reach_class({"kind": "connection_attention"},
+                                   frozenset({"connection_attention"})) == "none"
         # The kind of CSY-12 is a needs kind at none too: no mail, no push.
         assert classes.REACH_CLASS["server_down"] == "none"
         assert "server_down" in NEEDS_KINDS

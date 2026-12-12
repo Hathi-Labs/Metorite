@@ -13,7 +13,7 @@ web_search(query, max_results=5, source="web") -> str
     Returns up to *max_results* results as a plain-text block with title,
     URL, and a snippet for each hit; failures name each provider tried.
 
-fetch_page(url, max_chars=8000, render=False) -> str
+fetch_page(url, max_chars=40000, render=False) -> str
     Read one public web page and return its text, marked as outside text.
     WEB-1 (spec ``project-docs/specs/web_research.md`` section 3.1) puts each
     read behind ONE guard. The rules, in order:
@@ -220,11 +220,11 @@ async def web_search(query: str, max_results: int = 5, source: str = "web") -> s
             )
 
     def _sync_search() -> list[dict]:
-        # backend="auto" rotates across ddgs' engines (duckduckgo, bing,
-        # brave, google, …) so one engine blocking the server's egress IP
-        # doesn't take the tool down.
-        with DDGS() as ddgs:
-            return list(ddgs.text(query, max_results=max_results, backend="auto"))
+        # The one shared helper (web_search_providers rule 7): pass one is
+        # backend="auto", pass two a fixed engine list, ad redirects dropped.
+        from acb_skills.web_search_providers import ddgs_text
+
+        return ddgs_text(DDGS, query, max_results)
 
     ddgs_error: str | None = None
     results: list[dict] = []
@@ -325,7 +325,7 @@ FRAME_LABEL = "WEB PAGE"
 #: The fewest characters that a caller can ask for, the default and the most.
 #: The ceiling keeps the frame's pass over the text short on the event loop.
 MIN_CHARS = 500
-DEFAULT_CHARS = 8000
+DEFAULT_CHARS = 40_000
 MAX_CHARS = 100_000
 #: The most bytes of HTML that the direct read decodes and strips. The strip
 #: runs on the event loop, so this bound is the bound of its stall.
@@ -835,12 +835,47 @@ _SPACE_RE = re.compile(r"[ \t]+")
 _BLANK_RE = re.compile(r"\n\s*\n+")
 
 
+def _strip_block(text: str) -> str:
+    return _BLOCK_RE.sub(" ", text)
+
+
+def _strip_tag(text: str) -> str:
+    return _TAG_RE.sub(" ", text)
+
+
+def _strip_space(text: str) -> str:
+    return _SPACE_RE.sub(" ", text)
+
+
+def _strip_blank(text: str) -> str:
+    return _BLANK_RE.sub("\n\n", text).strip()
+
+
+#: The ONE list of the passes of the strip, in order. :func:`_strip_html` runs
+#: them in one call, and :func:`_strip_steps` runs the same list with a turn
+#: of the event loop after each pass (task 6053). A new pass goes here.
+_STRIP_PASSES = (_strip_block, _strip_tag, _strip_space, _strip_blank)
+
+
 def _strip_html(raw: str) -> str:
     """Plain text of ``raw``, with each script, style and tag removed."""
-    text = _BLOCK_RE.sub(" ", raw)
-    text = _TAG_RE.sub(" ", text)
-    text = _SPACE_RE.sub(" ", text)
-    return _BLANK_RE.sub("\n\n", text).strip()
+    text = raw
+    for step in _STRIP_PASSES:
+        text = step(text)
+    return text
+
+
+async def _strip_steps(raw: str) -> str:
+    """:func:`_strip_html`, with a turn of the event loop after each pass.
+
+    One pass over 512 KB of ``<`` costs 8 to 34 ms of CPU, and the four
+    together cost about 60 ms. A pass holds the GIL, so a worker thread would
+    not help. The turns keep each stall to one pass (task 6053)."""
+    text = raw
+    for step in _STRIP_PASSES:
+        text = step(text)
+        await asyncio.sleep(0)
+    return text
 
 
 def _html_bytes(answer: _Answer, limit: int) -> bytes:
@@ -861,6 +896,11 @@ async def _direct_text(walk: _Walk, charset: str | None = None) -> tuple[str, st
     loop, so that bound keeps its stall short. A worker thread would not
     help, because a regex pass holds the GIL for the whole pass.
 
+    The strip is :func:`_strip_steps`: the loop gets a turn after each of its
+    four passes, so one stall is one pass and not the sum. The sum was about
+    60 ms of CPU for 512 KB of ``<``, and a slow CI core stretched it past
+    the bound of the test (task 6053).
+
     ``charset`` is the choice of the local reader. With none, the header of
     the answer decides, so the WEB-1 read keeps its output."""
     answer = walk.answer
@@ -870,7 +910,7 @@ async def _direct_text(walk: _Walk, charset: str | None = None) -> tuple[str, st
         return "", f"HTTP {answer.status}"
     try:
         body = _html_bytes(answer, MAX_HTML_BYTES)
-        text = _strip_html(await _decode(body, charset or answer.charset))
+        text = await _strip_steps(await _decode(body, charset or answer.charset))
     except Exception as exc:  # a fault of the strip is not a raise of the tool
         return "", _fault(exc)
     if len(answer.body) <= MAX_HTML_BYTES:
@@ -1505,7 +1545,7 @@ def frame_page(text: str, url: object, content_type: str = "",
     return out
 
 
-async def fetch_page(url: str, max_chars: int = 8000, render: bool = False) -> str:
+async def fetch_page(url: str, max_chars: int = DEFAULT_CHARS, render: bool = False) -> str:
     """Fetch a public web page and return its text.
 
     A reader gives Markdown. If it fails, the page's HTML is stripped
@@ -1518,7 +1558,7 @@ async def fetch_page(url: str, max_chars: int = 8000, render: bool = False) -> s
 
     Args:
         url:       The full URL (must include https:// or http://).
-        max_chars: Truncate to this many characters. Default 8000, 500 to 100000.
+        max_chars: Truncate to this many characters. Default 40000, 500 to 100000.
         render:    True draws the page in a browser first, for a page that
                    builds its text with JavaScript. Slower.
 

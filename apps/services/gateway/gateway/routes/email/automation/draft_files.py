@@ -29,6 +29,7 @@ from __future__ import annotations
 import asyncio
 import base64
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 from typing import Any
 
 from acb_auth import UserContext
@@ -40,9 +41,13 @@ _log = get_logger("gateway.email.draft_files")
 #: The most files of one mail that the drafter reads.
 MAX_FILES = 6
 #: The characters of one file that the drafter sees.
-MAX_FILE_CHARS = 10_000
+MAX_FILE_CHARS = 60_000
 #: The characters of all files together.
-MAX_TOTAL_CHARS = 30_000
+MAX_TOTAL_CHARS = 200_000
+#: The caps of a RULE draft (an outside sender sets the size of the mail and
+#: no member waits or pays by choice), as before task 5890.
+RULE_FILE_CHARS = 10_000
+RULE_TOTAL_CHARS = 30_000
 #: The seconds that all reads of one draft may take. The reply card waits
 #: for them, then for the drafter, inside the 60 s of ``compose_reply``.
 READ_BUDGET_S = 10.0
@@ -161,7 +166,8 @@ async def _list_files(db: Any, message_id: str) -> list[Any]:
         return []
 
 
-async def _read_text(aid: str, user: UserContext) -> Any:
+async def _read_text(aid: str, user: UserContext, *,
+                     max_chars: int = MAX_FILE_CHARS) -> Any:
     """The text of one file, with NO OCR (WS-67 OA-3 fix round 2).
 
     The drafter reads up to six files inside one budget of 8 to 20 s
@@ -176,7 +182,27 @@ async def _read_text(aid: str, user: UserContext) -> Any:
     """
     from gateway.routes.email.transport.attachments import attachment_text  # noqa: PLC0415
 
-    return await attachment_text(aid, user, ocr=False)
+    first = await attachment_text(aid, user, ocr=False)
+    # One page is 48,000 characters, and a file may take MAX_FILE_CHARS, so
+    # read on while the file has more and the room is not full (task 5890).
+    text = str(getattr(first, "text", "") or "")
+    last = first
+    partial = False
+    while (len(text) < max_chars and getattr(last, "next_offset", None)
+           and isinstance(last.next_offset, int)):
+        try:
+            last = await attachment_text(aid, user, ocr=False, offset=last.next_offset)
+        except Exception:  # noqa: BLE001 - keep the pages already read
+            partial = True
+            break
+        more = str(getattr(last, "text", "") or "")
+        if not more:
+            break
+        text += more
+    if last is first and not partial:
+        return first
+    return SimpleNamespace(text=text, kind=getattr(first, "kind", ""),
+                           truncated=partial or bool(getattr(last, "truncated", False)))
 
 
 async def _read_image(aid: str, user: UserContext, mime: str) -> str | None:
@@ -185,9 +211,11 @@ async def _read_image(aid: str, user: UserContext, mime: str) -> str | None:
     from gateway.routes.email.transport.attachments import (  # noqa: PLC0415
         _fetch_owned_attachment,
     )
+    from gateway.routes.email.transport.imap_files import read_pending
 
     async with _tenant_session() as db:
         got = await _fetch_owned_attachment(db, aid, user, max_bytes=MAX_IMAGE_BYTES)
+    got = await read_pending(got)
     if not got.content or len(got.content) > MAX_IMAGE_BYTES:
         return None
     return f"data:{mime};base64,{base64.b64encode(got.content).decode('ascii')}"
@@ -196,6 +224,7 @@ async def _read_image(aid: str, user: UserContext, mime: str) -> str | None:
 async def load_draft_files(
     db: Any, message_id: str, user: UserContext | None, *,
     budget_s: float = READ_BUDGET_S, vision: bool | None = None,
+    max_file_chars: int = MAX_FILE_CHARS, max_total_chars: int = MAX_TOTAL_CHARS,
 ) -> DraftFiles:
     """Read the files of *message_id* for the drafter, within *budget_s*.
 
@@ -222,8 +251,8 @@ async def load_draft_files(
     see_images = images_on() if vision is None else vision
     loop = asyncio.get_running_loop()
     deadline = loop.time() + budget_s
-    total = 0
-    for i, row in enumerate(rows):
+    total = taken = 0
+    for row in rows:
         name = str(getattr(row, "filename", "") or "file").strip() or "file"
         mime = str(getattr(row, "mime_type", "") or "")
         size = int(getattr(row, "size_bytes", 0) or 0)
@@ -231,27 +260,32 @@ async def load_draft_files(
         image = _is_image(name, mime)
         if image and 0 < size < MIN_IMAGE_BYTES:
             continue  # a logo in a signature: never named, never read
-        if i >= MAX_FILES:
+        vmime = _VISION_MIME.get(_suffix(name, mime))
+        if image and not (see_images and vmime and len(out.images) < MAX_IMAGES
+                          and size <= MAX_IMAGE_BYTES):
+            # It takes no place of a file that the draft reads: six pasted
+            # pictures once hid the PDF after them (task 6040).
+            out.unread.append((name, UNREAD_IMAGE))
+            continue
+        if taken >= MAX_FILES:
             out.unread.append((name, UNREAD_LIMIT))
             continue
+        taken += 1
         left = deadline - loop.time()
         if user is None or left <= 0:
             out.unread.append((name, UNREAD_IMAGE if image else UNREAD_SLOW))
             continue
         try:
             if image:
-                vmime = _VISION_MIME.get(_suffix(name, mime))
-                if not (see_images and vmime and len(out.images) < MAX_IMAGES
-                        and size <= MAX_IMAGE_BYTES):
-                    out.unread.append((name, UNREAD_IMAGE))
-                    continue
                 url = await asyncio.wait_for(_read_image(aid, user, vmime), timeout=left)
                 if url:
                     out.images.append((name, url))
                 else:
                     out.unread.append((name, UNREAD_IMAGE))
                 continue
-            answer = await asyncio.wait_for(_read_text(aid, user), timeout=left)
+            reading = (_read_text(aid, user) if max_file_chars == MAX_FILE_CHARS
+                       else _read_text(aid, user, max_chars=max_file_chars))
+            answer = await asyncio.wait_for(reading, timeout=left)
         except TimeoutError:
             out.unread.append((name, UNREAD_SLOW))
             continue
@@ -265,7 +299,7 @@ async def load_draft_files(
             why = {"no_text": UNREAD_NO_TEXT, "busy": UNREAD_BUSY}.get(kind, UNREAD_KIND)
             out.unread.append((name, why))
             continue
-        room = min(MAX_FILE_CHARS, MAX_TOTAL_CHARS - total)
+        room = min(max_file_chars, max_total_chars - total)
         if room <= 0:
             out.unread.append((name, UNREAD_LIMIT))
             continue

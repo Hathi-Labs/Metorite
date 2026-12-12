@@ -339,6 +339,24 @@ def test_r8_off_code_first_a_save_may_not_add_samples(world, monkeypatch) -> Non
     assert status == 200, got
 
 
+def test_r8_off_the_logo_flag_a_save_may_not_add_a_logo(world, monkeypatch) -> None:
+    """STU-LAND (task 5554), item 7 of the verifier, on the real store: off STUDIO_LOGO_ORGS a create or a save
+    that adds ``logo`` gets main's refusal of an unknown key and writes nothing."""
+    monkeypatch.setattr(get_settings(), "studio_logo_orgs", "")
+    plain = _manifest(_mid())
+    logo = {**plain, "id": _mid(), "logo": "abcdefabcdef"}
+
+    async def off() -> tuple[Any, Any]:
+        b = await _call("create_package", world.a, ANA, payload=logo)
+        pid = await _new(world.a, ANA, plain)
+        c = await _call("save_draft", world.a, ANA, pid, payload={**plain, "logo": "abcdefabcdef"})
+        return b, c
+
+    b, c = _run(world, off)
+    assert b[0] == 422 and b[1]["errors"] == [
+        {"path": "$.logo", "message": "`logo` is not a v1 manifest key. Remove it."}], b
+    assert c[0] == 422 and [e["path"] for e in c[1]["errors"]] == ["$.logo"], c
+
 # ── 2. A later publish moves the same install ──────────────────────────────
 
 

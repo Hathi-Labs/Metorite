@@ -23,7 +23,7 @@ import { describe, expect, it, vi } from "vitest";
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }) }));
 
-import { questionActivity, questionsPage } from "../lib/agentQuestions";
+import { goneOfRow, questionActivity, questionsPage } from "../lib/agentQuestions";
 import {
   AGENT_IMAGES_MAX,
   type AgentActivity,
@@ -40,8 +40,9 @@ import {
   REMOVED_TEXT,
   REMOVED_TIP,
 } from "./AgentImageStrip";
+import { AgentPill } from "./AgentPill";
 import { AgentQuestionCard, type AgentQuestionCardProps } from "./AgentQuestionCard";
-import { AttachmentViewer } from "./AttachmentViewer";
+import { AttachmentViewer, ImageStage, SWIPE_MIN_PX, neighbours } from "./AttachmentViewer";
 
 const ELICITATION: AgentActivity = {
   id: "e1",
@@ -103,7 +104,9 @@ describe("an open question", () => {
   });
 
   it("offers a free-text field beside the options", () => {
-    expect(html).toContain("<textarea");
+    // ASK-2 (task 5888): "Something else…" opens the line.
+    expect(html).toContain("data-elicitation-other");
+    expect(html).toContain("Something else…");
   });
 
   it("names the agent in the line beside Submit", () => {
@@ -126,6 +129,115 @@ describe("an open question", () => {
 
   it("draws nothing once the question no longer waits", () => {
     expect(draw({ open: false })).toBe("");
+  });
+});
+
+describe("a question that nobody can answer (SW-121e2)", () => {
+  it("draws the gone line in place of the read-only line, with no option and no field", () => {
+    for (const canAnswer of [false, true]) {
+      const html = draw({ canAnswer, addresseeGone: "Lena" });
+      expect(html).toContain('data-agent-question="readonly"');
+      expect(html).toContain("data-agent-question-gone");
+      expect(html).toContain("Lena can no longer open this task. The agent must ask again.");
+      expect(html).not.toContain("can answer this");
+      expect(html).not.toContain("<textarea");
+      expect(html).not.toContain('data-elicitation-card="open"');
+    }
+  });
+
+  it("draws as before with no prop", () => {
+    expect(draw({ canAnswer: false })).not.toContain("data-agent-question-gone");
+    expect(draw({ addresseeGone: null })).toContain('data-elicitation-card="open"');
+  });
+
+  it("is read by the run panel from the server's key only", () => {
+    const panel = readFileSync(
+      fileURLToPath(new URL("./AgentRunPanel.tsx", import.meta.url)),
+      "utf8",
+    );
+    expect(panel).toContain("goneAddressee(live.open_elicitation, elicitation, activities)");
+    expect(panel).toContain("addresseeGone={");
+  });
+});
+
+describe("the Questions list is the second host of the gone line (SW-121e3)", () => {
+  const source = (name: string) =>
+    readFileSync(fileURLToPath(new URL(name, import.meta.url)), "utf8");
+
+  it("passes the server's key to the card, and draws the gone line with no control", () => {
+    const view = source("./QuestionsView.tsx");
+    expect(view).toContain("addresseeGone={goneOfRow(row)}");
+    expect(view).toContain("whyTag(row.why, row.addressee, row.addressee_gone === true)");
+    const [row] = questionsPage({
+      rows: [{
+        run_id: "r1", activity_id: "a1", task_id: "t1", task_title: "T",
+        question: { body: "Which database?", options: [{ label: "pg" }] },
+        can_answer: true, why: "asked_you", addressee_gone: true,
+        addressee: { name: "Lena Berg", is_you: false },
+      }],
+    }).rows;
+    const html = draw({ canAnswer: row.can_answer, addresseeGone: goneOfRow(row) });
+    expect(html).toContain("data-agent-question-gone");
+    expect(html).toContain("Lena can no longer open this task. The agent must ask again.");
+    expect(html).not.toContain('data-elicitation-card="open"');
+    expect(html).not.toContain("<textarea");
+  });
+
+  it("the pill of the task panel reads the run's key, and the run panel merges it", () => {
+    const pill = (task: Record<string, unknown>) =>
+      renderToStaticMarkup(
+        createElement(AgentPill, {
+          state: task.agent_state as string,
+          size: "sm",
+          memberEmail: task.agent_member_email as string,
+          viewerEmail: "ravi@example.com",
+          gone: task.agent_addressee_gone === true,
+        }),
+      );
+    const row = { agent_state: "awaiting", agent_member_email: "ravi@example.com" };
+    // A gone run: neither "Needs you" nor "Waiting for".
+    for (const viewer of ["ravi@example.com", "other@example.com"]) {
+      const html = renderToStaticMarkup(
+        createElement(AgentPill, {
+          state: "awaiting", memberEmail: "ravi@example.com", viewerEmail: viewer, gone: true,
+        }),
+      );
+      expect(html).toContain("Ask again");
+      expect(html).not.toContain("Needs you");
+      expect(html).not.toContain("Waiting for");
+    }
+    // Flag off, no key: the pill reads as on main.
+    expect(pill(row)).toContain("Needs you");
+    expect(pill({ ...row, agent_addressee_gone: false })).toContain("Needs you");
+    expect(pill({ ...row, agent_member_email: "lena@example.com" })).toContain("Waiting for");
+    // The hosts: the run panel reports the fact, the task panel keeps it in
+    // its own state, and the task row (a save replaces it) never holds it.
+    const panel = source("./TaskPanel.tsx");
+    expect(panel).toContain("gone={gone.id === task.id && gone.gone}");
+    expect(panel).toContain("onRunGone={(id, g) => setGone({ id, gone: g })}");
+    expect(source("./TaskBody.tsx")).toContain("onRunGone={onRunGone}");
+    const run = source("./AgentRunPanel.tsx");
+    expect(run).toContain("useRunGone(run, task.id, enabled === true, onRunGone)");
+    const hook = source("./useRunGone.ts");
+    expect(hook).toContain("goneReport(() => callback.current, taskId, gone)");
+    // No DOM test tool runs an effect here, so the wiring is pinned: the task
+    // id is a dependency, and an effect (never a render) writes the ref.
+    expect(hook).toContain("[gone, taskId]);");
+    expect(hook).toMatch(/useEffect\(\(\) => \{\s*callback\.current = onRunGone;\s*\}, \[onRunGone\]\);/);
+    expect(hook.match(/callback\.current = /g)).toHaveLength(1);
+    // The longer gone title wraps. The live title keeps its one line.
+    expect(run).toContain("wrap={asking && gone !== null}");
+    expect(run).toContain("BLOCK_COPY.asksAgain(who)");
+    for (const text of [panel, run, source("../lib/api.ts")]) {
+      expect(text).not.toContain("agent_addressee_gone");
+    }
+  });
+
+  it("offers no stand-in button on a gone question", () => {
+    const onStandIn = vi.fn();
+    expect(draw({ onStandIn })).toContain("data-stand-in-card-action");
+    expect(draw({ onStandIn, addresseeGone: "Lena" })).not.toContain("data-stand-in-card-action");
+    expect(draw({ onStandIn, addresseeGone: "" })).not.toContain("data-stand-in-card-action");
   });
 });
 
@@ -235,7 +347,7 @@ describe("one component, no copy", () => {
   });
 
   it("the run panel reads can_answer off the run, and reads an absent flag as true", () => {
-    expect(panel).toContain("run.can_answer !== false");
+    expect(panel).toContain("live.can_answer !== false");
   });
 
   it("a failed send resets the exit gate and never remounts the card", () => {
@@ -323,7 +435,13 @@ describe("images on a question (CIV-14b, external_agent_access.md §12.9)", () =
     expect(html).toContain('aria-label="Open image 2 of 2 at full size: after.webp"');
     expect(html).toContain('aria-label="Images from Claude Code"');
     // G8: the picture keeps its space while it loads.
-    expect(html).toMatch(/<img[^>]*class="[^"]*\bh-16 w-16\b/);
+    // The owner (2026-12-10): at least 160 px high, the whole picture, its name under it.
+    expect(html).toMatch(/<img[^>]*class="[^"]*\bh-40\b[^"]*\bobject-contain\b/);
+    expect(html).not.toMatch(/<img[^>]*object-cover/);
+    expect(html).toContain(">layout one.png</span>");
+    expect(html).toContain("overflow-x-auto");
+    // The row scrolls, so no picture shrinks to fit: each item holds its size.
+    expect(html).toMatch(/<li class="shrink-0"/);
   });
 
   // Fix round 1, item 6. The runner has no DOM, and `Modal` draws nothing on
@@ -382,12 +500,49 @@ describe("images on a question (CIV-14b, external_agent_access.md §12.9)", () =
     // The viewer draws that image at full size, from its served path.
     const full = nodes(AttachmentViewer({ file: rows[1], onClose: noop }));
     const img = full.find((n) => n.type === "img");
-    expect(img?.props.src).toBe(`/api/projects/attachments/${B}/after.webp`);
-    expect(String(img?.props.className)).toContain("max-h-[60vh] w-auto max-w-full");
+    expect(img).toBeUndefined(); // the picture is drawn by `ImageStage`, a child component
+    const stage = full.find((n) => n.type === ImageStage);
+    expect(stage?.props.file).toBe(rows[1]);
+    const drawn = renderToStaticMarkup(createElement(ImageStage, { file: rows[1], prev: null, next: null }));
+    expect(drawn).toContain(`src="/api/projects/attachments/${B}/after.webp"`);
     for (const row of rows) expect(previewKind(row.mime)).toBe("image");
     // The strip keeps the state that the view asks for.
     expect(strip).toContain("onOpen={setOpened}");
     expect(strip).toContain("onClose={() => setOpened(null)}");
+  });
+
+  it("the viewer opens near full window, fits the picture, and moves between the pictures", () => {
+    const viewer = AttachmentViewer({ file: rows[0], onClose: noop, siblings: rows, onNavigate: noop }) as unknown as Node;
+    expect(viewer.props.size).toBe("6xl");
+    expect(String(viewer.props.className)).toContain("max-w-[96vw]!");
+    expect(String(viewer.props.className)).toContain("h-[92dvh]");
+    expect(String(viewer.props.className)).toContain("max-sm:h-full"); // fills the screen on a phone
+    expect(String(viewer.props.className)).toContain("max-sm:max-h-full"); // Modal caps the height unless the caller sets one
+    // The strip hands the viewer the pictures of the question, and the open call to move.
+    const tree = view({ opened: rows[0] });
+    expect(viewerOf(tree)?.props.siblings).toEqual(rows);
+    expect(viewerOf(tree)?.props.onNavigate).toBe(noop);
+    // A removed picture is not a stop on the way.
+    expect(viewerOf(view({ opened: rows[1], broken: new Set([A]) }))?.props.siblings).toEqual([rows[1]]);
+    expect(neighbours(rows[0], rows)).toMatchObject({ index: 0, total: 2, prev: null, next: rows[1] });
+    expect(neighbours(rows[1], rows)).toMatchObject({ index: 1, prev: rows[0], next: null });
+    expect(neighbours(rows[0], [rows[0]]).total).toBe(1); // one picture: no Back or Next
+    expect(SWIPE_MIN_PX).toBeGreaterThanOrEqual(40);
+    const html = renderToStaticMarkup(
+      createElement(ImageStage, { file: rows[0], prev: null, next: rows[1], onNavigate: noop }),
+    );
+    expect(html).toContain('data-image-zoom="fit"');
+    expect(html).toMatch(/<img[^>]*class="[^"]*\bobject-contain\b/);
+    expect(html).toContain('aria-label="Show the picture at 100%"');
+    expect(html).toContain('aria-label="Next picture"');
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*aria-label="Back to the previous picture"|aria-label="Back to the previous picture"[^>]*disabled=""/);
+    // The picture viewer body is the shared `components/ImageStage.tsx` (task 6230).
+    const src = readFileSync(new URL("../../../components/ImageStage.tsx", import.meta.url), "utf8");
+    expect(src).toContain('"ArrowLeft"');
+    expect(src).toContain('"ArrowRight"');
+    expect(src).toContain("onTouchEnd");
+    expect(src).toContain("if (isZoomed) return;"); // zoomed, the arrow keys scroll
+    expect(src).toContain('addEventListener("keydown", onKey, true)'); // capture: the dialog may stop the key
   });
 
   it("a picture that fails to load draws a Removed tile, and that button does nothing", () => {
@@ -421,7 +576,7 @@ describe("images on a question (CIV-14b, external_agent_access.md §12.9)", () =
     expect(html).toContain('aria-label="Image 1 of 2 was removed from the task: layout one.png"');
     expect(html).toContain(`title="${REMOVED_TIP}"`);
     expect(html).toMatch(/<button[^>]*disabled=""[^>]*data-agent-image-removed=/);
-    expect(html).toMatch(/class="[^"]*\bh-16 w-16\b[^"]*\bborder-border bg-muted text-muted-foreground\b/);
+    expect(html).toMatch(/class="[^"]*\bh-40 w-40\b[^"]*\bborder-border bg-muted text-muted-foreground\b/);
     expect([...html.matchAll(/<img/g)]).toHaveLength(1);
     // The strip keeps the ids that failed, and the set only grows.
     expect(strip).toMatch(/onBroken=\{\(id\) => setBroken\(/);

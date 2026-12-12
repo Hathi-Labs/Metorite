@@ -77,7 +77,7 @@ import type { LiveObject } from "@/lib/studio/draftEdit";
 import { applyRestored, filesBasedOnFor } from "@/lib/studio/revisions";
 import { useDraftWatch } from "@/lib/studio/draftWatch";
 import { useLandedChange } from "@/lib/studio/useLandedChange";
-import { publishBlock } from "@/lib/studio/publish";
+import { filesSeenFor, publishBlock } from "@/lib/studio/publish";
 import { ideFacts } from "@/lib/studio/ideFacts";
 import { cleanAppName, isEmptyHint, versionsOffLine } from "@/lib/studio/ideShell";
 import { clearFoldMark, foldMarked, foldOnOpen, markFolded, restoreOnLeave } from "@/lib/studio/ideFold";
@@ -89,6 +89,7 @@ import { heldPart } from "@/lib/studio/draftEditor";
 import { useFoldKeyLabel, useIdeFoldKey } from "@/lib/studio/useIdeFoldKey";
 import { monacoLanguage } from "@/lib/code/monacoLanguage";
 import { buildHref, draftHash, type PackageDraft } from "@/lib/studio/packageDraft";
+import { OPEN_LIVE_APP, switchedQuery } from "@/lib/studio/draftLive";
 import { previewHref } from "@/lib/studio/packagePreview";
 import { OUTSIDE_KIT_HREF, OUTSIDE_KIT_LABEL, OUTSIDE_KIT_TITLE, outsideKitFileName } from "@/lib/studio/outsideKit/download";
 
@@ -375,9 +376,11 @@ function Ide({ pkg }: { pkg: string }) {
     if (isMobile) setPhoneTab("editor");
   };
   const live = draft.liveVersion !== null;
+  const filesSeen = filesSeenFor(FILES_ON, files.state.load, files.state.loaded);
   const block = publishBlock({
-    dirty: editor.dirty, saving: editor.state.saving, undoing: change.undoing, fault: editor.state.fault !== null,
+    dirty: editor.dirty || files.dirty, saving: editor.state.saving || files.state.saving, undoing: change.undoing, fault: editor.state.fault !== null,
     errors: checked.filter((x) => x.severity === "error").length, hash: draft.manifestHash,
+    filesUnknown: !filesSeen.known,
   });
   const actions = (
     <>
@@ -481,9 +484,10 @@ function Ide({ pkg }: { pkg: string }) {
   // STU-LAND (task 5554): only for an org on STUDIO_CODE_FIRST_ORGS. Off, no hidden check runs, as on main.
   const checker = CODE_SCREENS_ON && codeFirst ? <DraftScreenChecker pkg={pkg} /> : null;
   const dialog = (
-    <PublishDialog open={publishOpen} pkg={pkg} name={draft.name} manifest={draft.manifest} hash={draft.manifestHash}
+    <PublishDialog open={publishOpen} pkg={pkg} name={draft.name} manifest={draft.manifest} hash={draft.manifestHash} files={filesSeen}
       liveVersion={draft.liveVersion} onClose={() => setPublishOpen(false)} onPublished={watch.refresh}
-      onProblems={(ps) => { setPublishProblems(ps); setProblemsOpen(true); setPhoneProblemsOpen(true); }} onReload={editor.reload} />
+      onProblems={(ps) => { setPublishProblems(ps); setProblemsOpen(true); setPhoneProblemsOpen(true); }}
+      onReload={() => { editor.reload(); if (FILES_ON) files.reload(); }} />
   );
 
   // The problems, the missing connections and a failed read of the connections, as one count.
@@ -514,9 +518,15 @@ function Ide({ pkg }: { pkg: string }) {
         change={changeBar} changed={change.landed !== null} versions={versions}
         publishBlock={block} onPublish={() => { setPublishProblems([]); setPublishOpen(true); }}
         onRun={() => { void files.refresh(); watch.refresh(); setIdeTabs((s) => showTab(s, APP_TAB)); }}
+        onAppView={() => {
+          const qs = switchedQuery(params.toString());
+          if (qs !== params.toString()) router.replace(`/studio/build?${qs}`, { scroll: false });
+        }}
+        onLogoChanged={watch.refresh}
         menu={[
           // A menu item is no link, so the leave guard cannot see it: the page asks first.
-          { label: "Open app", icon: "ExternalLink", onSelect: () => { if (mayLeave(editor.dirty || files.dirty)) router.push(previewHref(pkg, object ?? undefined)); } },
+          // STU-RUN-2: the page of an app draws the published version, so the item says so. With none, it draws the draft.
+          { label: live ? OPEN_LIVE_APP : "Open app", icon: "ExternalLink", onSelect: () => { if (mayLeave(editor.dirty || files.dirty)) router.push(previewHref(pkg, object ?? undefined)); } },
           { label: OUTSIDE_KIT_LABEL, icon: "Download", onSelect: saveOutsideKit },
           { label: "Delete app", icon: "Trash2", onSelect: () => void remove.ask(), danger: true },
         ]}

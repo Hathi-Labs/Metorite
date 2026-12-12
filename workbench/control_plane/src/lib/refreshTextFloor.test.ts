@@ -10,7 +10,8 @@
  *    take it below 12 px.
  * 3. The second ink (`--rf-ink-3`) of the Aroh shell passes 4.5 : 1 on each
  *    surface it sits on, in light and dark. The values come from the brand
- *    layer, not from this file.
+ *    layer, not from this file. Since AROH-10b (task 6046) the shell reads
+ *    the look blocks: its second ink is their `--muted-foreground`.
  */
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -83,19 +84,29 @@ describe("THEME-1f: small text under the refresh", () => {
     for (const c of ["/50", "/60", "/70"]) expect(RULES).toContain(`text-muted-foreground\\${c}`);
   });
 
+  it("the second ink of the Aroh shell is the second text of the look", () => {
+    expect(tokens(`html[data-refresh]${AROH}`)["--rf-ink-3"]).toBe("var(--muted-foreground)");
+    // The shell palette reads the shared tokens, so each surface below is the look's.
+    const shell = tokens("html[data-refresh]");
+    expect(shell["--rf-canvas"]).toBe("var(--background)");
+    expect(shell["--rf-card"]).toBe("var(--card)");
+    expect(shell["--rf-sidebar"]).toBe("var(--sidebar-background)");
+  });
+
   it("the second ink of the Aroh shell passes 4.5 : 1 on the canvas, the card and the sidebar, in light", () => {
-    const t = tokens(`html[data-refresh]${AROH}.light`);
-    for (const bg of ["--rf-canvas", "--rf-card", "--rf-sidebar"]) {
-      const ratio = contrast(t["--rf-ink-3"], t[bg]);
+    // The dark block also matches in light mode, so light is dark with the light block over it.
+    const t = { ...tokens(`html[data-look="glass"]${AROH}`), ...tokens(`html[data-look="glass"]${AROH}.light`) };
+    for (const bg of ["--background", "--card", "--sidebar-background"]) {
+      const ratio = contrast(t["--muted-foreground"], t[bg]);
       expect(ratio, `${bg} light`).not.toBeNull();
       expect(ratio!, `${bg} light`).toBeGreaterThanOrEqual(AA_NORMAL_TEXT);
     }
   });
 
   it("the second ink of the Aroh shell passes 4.5 : 1 on the canvas, the card and the sidebar, in dark", () => {
-    const t = tokens(`html[data-refresh]${AROH}:not(.light)`);
-    for (const bg of ["--rf-canvas", "--rf-card", "--rf-sidebar"]) {
-      const ratio = contrast(t["--rf-ink-3"], t[bg]);
+    const t = tokens(`html[data-look="glass"]${AROH}`);
+    for (const bg of ["--background", "--card", "--sidebar-background"]) {
+      const ratio = contrast(t["--muted-foreground"], t[bg]);
       expect(ratio, `${bg} dark`).not.toBeNull();
       expect(ratio!, `${bg} dark`).toBeGreaterThanOrEqual(AA_NORMAL_TEXT);
     }

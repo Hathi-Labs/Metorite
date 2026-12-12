@@ -51,6 +51,7 @@ from acb_common.studio_access import Viewer
 from fastapi import HTTPException, Response
 from fastapi.responses import JSONResponse
 from gateway import app_requests
+from gateway.package_host import store as host_store
 from gateway.routes.studio import invoke, packages
 from gateway.routes.studio.actions import NOT_FOUND
 from gateway.studio import code_right, objects_store
@@ -281,17 +282,26 @@ def test_r8_a_paused_org_gives_403_code_paused_and_names_no_writer_code(
 def test_r8_an_auto_or_pending_installed_version_gives_403_not_approved(
         world, flags_on) -> None:  # noqa: F811
     ana = _user("ana", world.a, publish_right=True)
+    bob = _user("bob", world.a)
 
     async def go() -> Any:
         pid = await _screen_package(ana, SCREEN)
-        auto = await _screen(ana, pid)
+        # A viewer sees an install of this version. The org install needs an
+        # approval, so Bob gets a private install of his own.
+        async with _tenant_session(world.a) as db:
+            await host_store.install(
+                db, app_id=pid, version=1, scope_subject=bob.email, scope_kind="private",
+                installed_by=bob.email, ends_at=None, contributions=())
+        auto = await _screen(bob, pid)
         asked = await _ask(ana, pid)
         assert not isinstance(asked, HTTPException), asked.detail
-        pending = await _screen(ana, pid)
-        return pid, auto, pending
+        pending = await _screen(bob, pid)
+        # STU-RUN-2 (task 6019): the owner runs their own published version.
+        return pid, auto, pending, await _screen(ana, pid)
 
-    pid, auto, pending = _run(world, go)
+    pid, auto, pending, owner = _run(world, go)
     assert _versions(world, pid)[0][3] == "pending"
+    assert owner == {"files": SCREEN, "files_sha256": _sha(SCREEN)}
     for got in (auto, pending):
         assert _is_http(got, 403, "not_approved"), got
         assert got.detail == {"code": "not_approved",
@@ -575,3 +585,214 @@ def test_a_screen_call_runs_as_the_viewer(world, app_engine, asks_on) -> None:  
     assert [r["id"] for r in body["records"]] == [got["bobs"]], "the row rule of the viewer binds"
     status, body = got["owner_read"]
     assert status == 200 and len(body["records"]) == 2
+
+
+# ── STU-L1e. A real click on Save stores at once (task 6191) ──────────────
+#
+# Spec: ``ai_studio_rows/L1.md``, section L1e (owner answer 106acb63). The
+# parent page posts a click write with the BFF's direct proof and the query
+# key ``click=<uuid>``. These named fences drive the real door
+# (``invoke.invoke_action``) on two orgs under FORCE RLS, as the
+# non-privileged app role. Redis is an in-memory store behind the real
+# tenant wrapper (``acb_common.tenant_redis``), as in
+# ``test_public_door_r8.py``.
+#
+# Mutations run on 2026-12-12, each turned this case red:
+#   - ``click_write.refusal`` ignores the flag -> case a.
+#   - ``click_write.EXECUTORS`` holds the delete -> case e.
+# ``test_studio_click_write.py`` holds the mutations of ``admit`` (nx, the cap, an outage).
+
+from acb_auth import direct_proof  # noqa: E402
+from acb_common import tenant_redis  # noqa: E402
+from acb_common.tenant_redis import TenantRedis  # noqa: E402
+from gateway.routes.studio import click_write  # noqa: E402
+
+from tests.unit.test_studio_click_write import _Raw  # noqa: E402
+
+CLICK_KEY = "r8-click-direct-key-" + "k" * 30
+
+
+def _click_manifest(mid: str) -> dict[str, Any]:
+    """The kiosk of L1c with an update and a delete too."""
+    m = _code_manifest(mid)
+    m["actions"] = [*m["actions"], {"id": "edit", "uses": "object:visit.update"},
+                    {"id": "drop", "uses": "object:visit.delete"}]
+    return m
+
+
+class _ClickRequest(_DoorRequest):
+    """A door request that carries the direct proof of the BFF for *email*."""
+
+    def __init__(self, pid: str, action: str, payload: Any, query: dict[str, str],
+                 email: str | None) -> None:
+        super().__init__(pid, action, payload, query)
+        if email is not None:
+            self.headers = {direct_proof.HEADER: direct_proof.sign(
+                CLICK_KEY, email, "POST", f"/studio/apps/{pid}/actions/{action}")}
+
+
+async def _click(user: Any, pid: str, action: str, payload: Any, key: str | None,
+                 *, signed: bool = True) -> tuple[int, Any]:
+    """The real door with the proof of *user* and the click key *key*."""
+    query = {} if key is None else {"click": key}
+    token = bind_tenant(user.organization_id)
+    try:
+        got = await invoke.invoke_action(pid, action, user=user, request=_ClickRequest(
+            pid, action, payload, query, user.email if signed else None))
+    except HTTPException as exc:
+        return exc.status_code, (exc.detail, dict(exc.headers or {}))
+    finally:
+        release_tenant(token)
+    if isinstance(got, JSONResponse):
+        return got.status_code, json.loads(got.body)
+    return 200, got
+
+
+def _audits(world: Any, pid: str) -> list[dict[str, Any]]:  # noqa: F811
+    with world.p.admin_engine.connect() as c:
+        rows = c.execute(text(
+            "SELECT detail FROM app_audit WHERE app_id = CAST(:p AS uuid) AND kind = 'action' "
+            "ORDER BY id"), {"p": pid}).all()
+    return [r[0] if isinstance(r[0], dict) else json.loads(r[0]) for r in rows]
+
+
+@pytest.fixture
+def clicks_on(world: Any, flags_on: None, monkeypatch: pytest.MonkeyPatch) -> Any:  # noqa: F811
+    """The flag holds both orgs, the BFF key signs the proof, and Redis is in memory."""
+    monkeypatch.setattr(get_settings(), "studio_orgs", f"{world.a},{world.b}", raising=False)
+    monkeypatch.setattr(get_settings(), "studio_screen_click_writes_orgs",
+                        f"{world.a},{world.b}", raising=False)
+    monkeypatch.setattr(get_settings(), "studio_direct_key", CLICK_KEY)
+    monkeypatch.setattr(invoke, "_row_viewer",
+                        lambda member: Viewer(member, roles=frozenset({"staff"})))
+    raw = _Raw()
+    monkeypatch.setattr(tenant_redis, "get_tenant_redis", lambda **_: TenantRedis(raw))
+    invoke._IN_FLIGHT.clear()
+    yield SimpleNamespace(world=world, raw=raw)
+    invoke._IN_FLIGHT.clear()
+
+
+def test_a_click_write_runs_once_as_the_member(world, app_engine, clicks_on,  # noqa: F811
+                                               monkeypatch) -> None:
+    """L1e done-when 1, 2, 3 (server half), 5 (the key) and 6."""
+    _assert_non_priv(app_engine)
+    ana = _user("ana", world.a, publish_right=True)
+    admin = _user("admin", world.a, publish_right=True)
+    bob = _user("bob", world.a)
+    outsider = _user("ana", world.b, publish_right=True)
+    card = {"data": {"site": "By a click", "assignee": ana.email}}
+
+    async def go() -> dict[str, Any]:
+        made = await _call(ana, packages.create_package,
+                           request=_Request(_click_manifest(f"l1e{uuid.uuid4().hex[:8]}")))
+        assert not isinstance(made, HTTPException), made.detail
+        pid = str(made["package"]["id"])
+        saved = await _put(ana, pid, SCREEN)
+        assert not isinstance(saved, HTTPException), saved.detail
+        published = await _publish(ana, pid, files_based_on=saved["draft_files_sha256"])
+        assert not isinstance(published, HTTPException), published.detail
+        await _approved_and_installed(ana, admin, pid)
+        got: dict[str, Any] = {"pid": pid, "rows0": len(_visit_rows(world, pid))}
+        # a. The flag leaves the org out: approval_required, and no row.
+        monkeypatch.setattr(get_settings(), "studio_screen_click_writes_orgs", world.b)
+        got["off"] = await _click(ana, pid, "add", card, str(uuid.uuid4()))
+        got["rows_off"] = len(_visit_rows(world, pid))
+        monkeypatch.setattr(get_settings(), "studio_screen_click_writes_orgs", f"{world.a},{world.b}")
+        # b. A click write of the owner: one row and one audit row with click: true.
+        key = str(uuid.uuid4())
+        audits0 = len(_audits(world, pid))
+        got["ran"] = await _click(ana, pid, "add", card, key)
+        got["rows_ran"] = _visit_rows(world, pid)
+        got["audits_ran"] = _audits(world, pid)[audits0:]
+        # c. The same key again writes nothing.
+        got["again"] = await _click(ana, pid, "add", card, key)
+        got["rows_again"] = len(_visit_rows(world, pid))
+        rid = got["ran"][1]["record"]["id"] if got["ran"][0] == 200 else None
+        # d. An update by a click.
+        got["edit"] = await _click(ana, pid, "edit", {"id": rid, "data": {"site": "Edited"}},
+                                   str(uuid.uuid4()))
+        # e. A delete with a click key: approval_required, and the row stays.
+        got["drop"] = await _click(ana, pid, "drop", {"id": rid}, str(uuid.uuid4()))
+        got["rows_drop"] = len(_visit_rows(world, pid))
+        # f. No proof: approval_required, and no row.
+        got["unsigned"] = await _click(ana, pid, "add", card, str(uuid.uuid4()), signed=False)
+        # g. A viewer of the install: read_only, before any count or slot.
+        slots0 = len(clicks_on.raw.data)
+        got["viewer"] = await _click(bob, pid, "add", card, str(uuid.uuid4()))
+        got["viewer_slots"] = len(clicks_on.raw.data) - slots0
+        # h. Another org: the one 404 body, before any count or slot.
+        got["other"] = await _click(outsider, pid, "add", card, str(uuid.uuid4()))
+        got["other_slots"] = len(clicks_on.raw.data) - slots0
+        # i. A bad key is 422 before any read.
+        got["bad"] = await _click(ana, pid, "add", card, "not-a-uuid")
+        got["rows_end"] = _visit_rows(world, pid)
+        return got
+
+    got = _run(world, go)
+    rows0 = got["rows0"]
+    status, (detail, _) = got["off"]
+    assert (status, detail["code"]) == (403, "approval_required"), got["off"]
+    assert got["rows_off"] == rows0
+    status, body = got["ran"]
+    assert status == 200, got["ran"]
+    assert body["record"]["data"]["site"] == "By a click"
+    assert len(got["rows_ran"]) == rows0 + 1
+    assert got["rows_ran"][-1] == {"data": card["data"], "by": ana.email, "org": world.a}
+    ran = [a for a in got["audits_ran"] if a.get("click")]
+    assert len(ran) == 1 and ran[0]["outcome"] == "ran" and ran[0]["action"] == "add", got["audits_ran"]
+    assert ran[0]["record_id"] == body["record"]["id"]
+    assert "click_key" not in json.dumps(got["audits_ran"])
+    status, (detail, _) = got["again"]
+    assert (status, detail["code"]) == (409, "click_repeated"), got["again"]
+    assert got["rows_again"] == rows0 + 1
+    status, body = got["edit"]
+    assert status == 200 and body["record"]["data"]["site"] == "Edited", got["edit"]
+    status, (detail, _) = got["drop"]
+    assert (status, detail["code"]) == (403, "approval_required"), got["drop"]
+    assert got["rows_drop"] == rows0 + 1
+    status, (detail, _) = got["unsigned"]
+    assert (status, detail["code"]) == (403, "approval_required"), got["unsigned"]
+    status, (detail, _) = got["viewer"]
+    assert (status, detail["code"]) == (403, "read_only"), got["viewer"]
+    assert got["viewer_slots"] == 0
+    status, (detail, _) = got["other"]
+    assert (status, detail) == (404, NOT_FOUND), got["other"]
+    assert got["other_slots"] == 0
+    status, (detail, _) = got["bad"]
+    assert (status, detail["code"]) == (422, "bad_click"), got["bad"]
+    assert len(got["rows_end"]) == rows0 + 1
+    assert [r["data"]["site"] for r in got["rows_end"]][-1] == "Edited"
+    for k in clicks_on.raw.data:
+        assert k.startswith((f"cc:{world.a}:", f"cc:{world.b}:")), k
+
+
+def test_the_cap_of_a_member_refuses_a_click_write(world, app_engine, clicks_on,  # noqa: F811
+                                                   monkeypatch) -> None:
+    """L1e done-when 5 (the cap): past the cap of the member, 429 and no row.
+    A write that the cap refused claims no key."""
+    _assert_non_priv(app_engine)
+    ana = _user("ana", world.a, publish_right=True)
+    monkeypatch.setattr(click_write, "WINDOWS", (click_write.door_limiter.Window("minute", 60, 1),))
+    card = {"data": {"site": "Capped", "assignee": ana.email}}
+
+    async def go() -> dict[str, Any]:
+        made = await _call(ana, packages.create_package,
+                           request=_Request(_click_manifest(f"l1e{uuid.uuid4().hex[:8]}")))
+        assert not isinstance(made, HTTPException), made.detail
+        pid = str(made["package"]["id"])
+        saved = await _put(ana, pid, SCREEN)
+        assert not isinstance(saved, HTTPException), saved.detail
+        published = await _publish(ana, pid, files_based_on=saved["draft_files_sha256"])
+        assert not isinstance(published, HTTPException), published.detail
+        got: dict[str, Any] = {"rows0": len(_visit_rows(world, pid))}
+        got["first"] = await _click(ana, pid, "add", card, str(uuid.uuid4()))
+        got["second"] = await _click(ana, pid, "add", card, str(uuid.uuid4()))
+        got["rows"] = len(_visit_rows(world, pid))
+        return got
+
+    got = _run(world, go)
+    assert got["first"][0] == 200, got["first"]
+    status, (detail, headers) = got["second"]
+    assert (status, detail["code"]) == (429, "click_capped"), got["second"]
+    assert int(headers["Retry-After"]) >= 1
+    assert got["rows"] == got["rows0"] + 1

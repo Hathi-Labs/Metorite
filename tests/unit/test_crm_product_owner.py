@@ -86,7 +86,7 @@ def test_a_second_product_fails_the_fence(tmp_path: Path) -> None:
 def test_the_crm_system_manifest_declares_the_product() -> None:
     assert crm_objects.MANIFEST["kind"] == "system"
     assert crm_objects.MANIFEST["id"] == "crm"
-    assert _object_names(crm_objects.MANIFEST) == {crm_objects.PRODUCT}
+    assert _object_names(crm_objects.MANIFEST) == {crm_objects.PRODUCT, crm_objects.PRICE}
     assert validate_manifest(crm_objects.MANIFEST) == []
 
 
@@ -396,3 +396,168 @@ def test_a_dark_org_answers_404_for_a_body_that_is_not_utf8(monkeypatch: pytest.
     r = _client(monkeypatch, "").post("/crm/products", content=NOT_UTF8,
                                       headers={"content-type": "application/json"})
     assert r.status_code == 404, r.text
+
+
+# ── 8. CRX 10f-1 (task 6199): the price ─────────────────────────────────────
+
+from datetime import date  # noqa: E402
+
+DAY = date(2027, 3, 10)
+
+
+def test_the_price_has_the_fields_of_the_spec_and_no_cost() -> None:
+    fields = {f["key"]: f for f in crm_objects.PRICE_OBJECT["fields"]}
+    assert list(fields) == ["product", "amount", "currency", "valid_from", "valid_to", "slot"]
+    assert fields["product"]["type"] == "relation" and fields["product"]["to"] == "product"
+    assert fields["amount"]["type"] == "money"
+    assert fields["currency"]["options"] == list(crm_objects.PRICE_CURRENCIES)
+    assert not any("cost" in key for key in fields), "the cost is 10f-2, after C8b"
+    assert "access" not in crm_objects.PRICE_OBJECT, "every member reads a price, as a product"
+    assert crm_objects.PRICE_OBJECT["rules"] == [
+        {"name": "one_start", "kind": "unique", "fields": ["slot"]}]
+
+
+def test_the_price_currencies_are_pinned() -> None:
+    assert crm_objects.PRICE_CURRENCIES == ("INR", "USD", "EUR", "GBP", "AED"), (
+        "A change of this list fails the sync of every listed org after a deploy.")
+
+
+def test_the_prices_flag_ships_empty_and_needs_the_crm_list(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    from acb_common.settings import Settings
+    from gateway.routes.crm import flags
+
+    from tests.unit._crm_fakes import crm_switch_on
+
+    assert Settings.model_fields["crm_prices_orgs"].default == ""
+    crm_switch_on(monkeypatch, "*")
+    monkeypatch.setattr(get_settings(), "crm_prices_orgs", "acme", raising=False)
+    assert flags.prices_allowed("acme") and not flags.prices_allowed("globex")
+    monkeypatch.setattr(get_settings(), "crm_enabled", False, raising=False)
+    assert not flags.prices_allowed("acme")
+
+
+@pytest.mark.parametrize(("products", "prices"), [("", "*"), ("*", ""), ("", "")])
+def test_with_a_flag_off_each_price_route_answers_404(
+        monkeypatch: pytest.MonkeyPatch, products: str, prices: str) -> None:
+    client = _client(monkeypatch, products)
+    monkeypatch.setattr(get_settings(), "crm_prices_orgs", prices, raising=False)
+    pid = str(uuid.uuid4())
+    assert client.get(f"/crm/prices?product={pid}").status_code == 404
+    assert client.get("/crm/prices").status_code == 404, "404 before the query check"
+    assert client.post("/crm/prices", json={"bogus": 1}).status_code == 404
+    assert client.patch(f"/crm/prices/{pid}", json={}).status_code == 404
+    assert client.post("/crm/prices/import", content=b"x").status_code == 404
+
+
+def test_with_both_flags_on_a_bad_body_is_422(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = _client(monkeypatch, "*")
+    monkeypatch.setattr(get_settings(), "crm_prices_orgs", "*", raising=False)
+    assert client.post("/crm/prices", json={"bogus": 1}).status_code == 422
+    assert client.get("/crm/prices").status_code == 422
+
+
+@pytest.mark.parametrize(("raw", "minor"), [("1250", 125000), ("1250.5", 125050),
+                                            ("0.01", 1), (7, 700), ("0", 0)])
+def test_a_price_reads_to_minor_units(raw: Any, minor: int) -> None:
+    from gateway.routes.crm import prices
+
+    assert prices.to_minor(raw) == minor
+    assert prices.amount_text(minor) == f"{minor // 100}.{minor % 100:02d}"
+
+
+@pytest.mark.parametrize("raw", ["-1", "1.234", "1e3", "", " ", "1,250", 1.5, True, None, "١٢"])
+def test_each_other_price_is_refused(raw: Any) -> None:
+    from fastapi import HTTPException
+    from gateway.routes.crm import prices
+
+    with pytest.raises(HTTPException) as got:
+        prices.to_minor(raw)
+    assert got.value.detail["code"] == "amount_invalid"
+
+
+def test_the_start_day_rule() -> None:
+    """A new price starts today or later. A started price is one whose start
+    day is today or earlier."""
+    from fastapi import HTTPException
+    from gateway.routes.crm import prices
+
+    pid = str(uuid.uuid4())
+    made = prices.price_data(pid, 100, "INR", DAY, None, DAY)
+    assert made["slot"] == f"{pid}|INR|2027-03-10"
+    assert made["amount"] == {"minor": 100, "currency": "INR"}
+    with pytest.raises(HTTPException) as past:
+        prices.price_data(pid, 100, "INR", date(2027, 3, 9), None, DAY)
+    assert past.value.detail["code"] == "price_in_past"
+    with pytest.raises(HTTPException) as days:
+        prices.price_data(pid, 100, "INR", DAY, date(2027, 3, 9), DAY)
+    assert days.value.detail["code"] == "price_days"
+    assert prices.started({"valid_from": "2027-03-10"}, DAY)
+    assert prices.started({"valid_from": "2027-01-01"}, DAY)
+    assert not prices.started({"valid_from": "2027-03-11"}, DAY)
+    assert prices.started({"valid_from": None}, DAY), "an unread day counts as started"
+
+
+def _rec(rid: str, start: str, end: str | None = None, cur: str = "INR") -> Any:
+    from datetime import UTC, datetime
+
+    from gateway.studio import objects_store
+
+    at = datetime(2027, 1, 1, tzinfo=UTC)
+    data = {"valid_from": start, "currency": cur, **({"valid_to": end} if end else {})}
+    return objects_store.Record(id=rid, object_id="o", data=data, created_by="a@b.test",
+                                updated_by="a@b.test", created_at=at, updated_at=at)
+
+
+def test_the_price_of_today_is_the_latest_start_that_has_not_ended() -> None:
+    from gateway.routes.crm import prices
+
+    recs = [_rec("next", "2027-04-01"), _rec("now", "2027-03-01"), _rec("old", "2027-01-01"),
+            _rec("ended", "2027-03-05", "2027-03-09"), _rec("usd", "2027-02-01", cur="USD")]
+    assert prices.current_ids(recs, DAY) == {"now", "usd"}
+    assert prices.current_ids([_rec("ended", "2027-03-01", "2027-03-09")], DAY) == set()
+
+
+def _table(headers: tuple[str, ...], *rows: tuple[Any, ...]) -> Any:
+    from gateway import table_file
+
+    return table_file.Table(headers=headers, rows=tuple(rows),
+                            numbers=tuple(range(2, len(rows) + 2)))
+
+
+def test_a_price_list_plans_each_row() -> None:
+    from gateway.routes.crm import prices
+
+    skus = {"A1": "p-a", "B2": "p-b"}
+    table = _table(("Item code", "Rate", "Currency", "Effective from", "Valid until"),
+                   ("A1", 1250.5, "", "2027-03-12", ""),
+                   ("B2", "₹ 99", "inr", "", "2027-12-31"),
+                   ("", "", "", "", ""))
+    rows, problems, missing = prices.plan_prices(table, skus, DAY)
+    assert (problems, missing) == ([], [])
+    assert [(n, d["amount"], d["valid_from"], d.get("valid_to")) for n, d in rows] == [
+        (2, {"minor": 125050, "currency": "INR"}, "2027-03-12", None),
+        (3, {"minor": 9900, "currency": "INR"}, "2027-03-10", "2027-12-31"),
+    ]
+
+
+def test_a_price_list_names_each_bad_row_and_each_missing_column() -> None:
+    from gateway.routes.crm import prices
+
+    skus = {"A1": "p-a"}
+    table = _table(("SKU", "Price", "Currency", "From"),
+                   ("ZZ", "10", "", ""),
+                   ("A1", "ten", "", ""),
+                   ("A1", "10", "JPY", ""),
+                   ("A1", "10", "", "2020-01-01"),
+                   ("A1", "10", "", "03/04/2027"),
+                   ("A1", "10", "", ""),
+                   ("A1", "11", "", ""))
+    rows, problems, _ = prices.plan_prices(table, skus, DAY)
+    assert [p.row for p in problems] == [2, 3, 4, 5, 6, 8]
+    assert "SKU" in problems[0].reason and "two decimals" in problems[1].reason
+    assert "past" in problems[3].reason and "two ways" in problems[4].reason
+    assert "Row 7" in problems[5].reason
+    assert [n for n, _ in rows] == [7]
+    _, _, missing = prices.plan_prices(_table(("Name", "Price"), ("x", "1")), skus, DAY)
+    assert missing == ["sku"]

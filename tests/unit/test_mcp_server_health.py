@@ -822,7 +822,7 @@ class TestTheServerDownSource:
         assert provider.permission == "integrations:manage"
         assert provider.features == ("integrations",) and provider.needs
         order = list(needs.KIND_ORDER)
-        assert order.index("server_down") == order.index("connection_broken") + 1
+        assert order.index("server_down") == order.index("connection_attention") + 1
         assert "server_down" not in needs.YIELDING_KINDS
         assert classes.REACH_CLASS["server_down"] == "none"
 

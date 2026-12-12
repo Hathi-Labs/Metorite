@@ -110,6 +110,17 @@ export function appBarIcon(pathname: string | null): string | null {
   return appBarPane(pathname)?.icon ?? null;
 }
 
+/**
+ * The heading element of an app: the one place that writes it
+ * (`pageHeading.test.ts`). The bar below draws the name with it. A page with
+ * no bar may draw its own first heading with it, and pass its own class. No
+ * page does so now. A page takes one of these, never two, and never one
+ * beside a bar.
+ */
+export function AppHeading({ className, children }: { className: string; children: ReactNode }) {
+  return <h1 className={className}>{children}</h1>;
+}
+
 export function AppTopBar({
   title,
   subtitle,
@@ -135,7 +146,7 @@ export function AppTopBar({
   // it never paints over the control beside it.
   const name = (
     <div className="flex min-w-0 items-baseline">
-      <h1 className="max-w-full shrink-0 truncate text-sm font-medium text-foreground">{title}</h1>
+      <AppHeading className="max-w-full shrink-0 truncate text-sm font-medium text-foreground">{title}</AppHeading>
       {subtitle ? (
         <span className="ml-2 min-w-0 truncate text-xs text-muted-foreground">{subtitle}</span>
       ) : null}

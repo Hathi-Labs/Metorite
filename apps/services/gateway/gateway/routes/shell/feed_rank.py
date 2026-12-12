@@ -93,10 +93,14 @@ BASE: dict[str, int] = {
     # between `connection_ask` and `due_today`, as in KIND_ORDER. It gives no
     # feed signal, so no card holds it today.
     "connection_broken": 56,
-    # CSY-12: an MCP server that stopped answering the chat. It sits between
-    # `connection_broken` and `due_today`, as in KIND_ORDER. It gives no feed
-    # signal, so no card holds it today. The rank of `due_today` is 55, so it
-    # shares 56 with `connection_broken`, and KIND_ORDER keeps the order.
+    # LCJ-5: a connection of the org that needs an admin. It sits right after
+    # `connection_broken` in KIND_ORDER, and it ties at 56, so the stable sort
+    # keeps that order. It gives no feed signal, so no card holds it today.
+    "connection_attention": 56,
+    # CSY-12: an MCP server that stopped answering the chat. It sits after
+    # `connection_attention` and before `due_today`, as in KIND_ORDER. It gives
+    # no feed signal, so no card holds it today. It ties at 56 too, and the
+    # stable sort keeps the order of KIND_ORDER.
     "server_down": 56,
     "due_today": 55,
     "notification": 51,
@@ -136,10 +140,17 @@ BASE: dict[str, int] = {
     "no_answer": 35,
     "deal_close_passed": 34,
     "deal_quiet": 33,
+    # CRM-M7 item 3: the one row "N deals wait too long", for Needs you. It sits
+    # above the single cards it sums, so the cap of 15 never cuts the row.
+    "deals_waiting": 34,
     "day_overbooked": 32,
     "stale_next": 30,
     "no_plan_yet": 28,
     "colleague_out": 26,
+    # PW-1 (proactive_agent.md §13.6): the one offer "Draft follow-ups for
+    # me". A suggestion, so it sits below every MD-3 kind and above the
+    # digest.
+    "followup_offer": 25,
     # WS-53 CRM-Q28 item 14: the weekly CRM digest is ready. A thing to
     # know, so it sits below every MD-3 kind.
     "digest_ready": 24,
@@ -292,7 +303,8 @@ def group(kind: str, facts: dict[str, Any], now: datetime, today: date) -> str:
                 "waiting_quiet", "source_sync_failed", "absent_on_due", "no_answer",
                 "deal_close_passed", "agent_asks", "decision", "agent_questions",
                 "provider_alert", "connection_ask", "idle_work", "timer_soon",
-                "connection_broken", "server_down", "form_record"):
+                "connection_broken", "form_record", "connection_attention",
+                "server_down"):
         # A due date is a day, so no hour moves a due task into Now (RX-5).
         # AO-2: an AI vendor alert waits on an admin of the operator org.
         # WS-STU I8b-1b: a connection ask waits on an admin of the org.
@@ -301,12 +313,16 @@ def group(kind: str, facts: dict[str, Any], now: datetime, today: date) -> str:
         # WS-STU I10a-2b: a broken connection waits on its owner and the app owners.
         # CSY-12: an MCP server that stopped answering waits on its admin.
         # CRM-FORMS S8: a form task waits on the owner of the post.
+        # LCJ-5: a connection that needs an admin waits on an admin of the org.
         return "needs_you"
-    if kind == "unblocked":
+    if kind in ("unblocked", "followup_offer"):
+        # PW-1: the offer is work that Mira can prepare, so it is ready.
         return "ready"
     if kind in ("stale_next", "deal_quiet", "colleague_out", "digest_ready", "kb_gap",
                 "doc_needs_review", "doc_shared_with_me"):
         return "fyi"
+    if kind == "deals_waiting":
+        return "needs_you"  # CRM-M7 item 3: the member sets the next steps.
     if kind == "crm_open_questions":
         # CRM-Q32-4: needs you while a question about money is open.
         return "needs_you" if facts.get("money") is True else "fyi"

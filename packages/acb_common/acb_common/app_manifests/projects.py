@@ -367,6 +367,20 @@ _NOTICE = (
     "SW-86 owns the steer act, and SW-65 owns agent notices. The chat has no "
     "run of its own to steer, and the route refuses an agent caller."
 )
+#: FORGE-3 (task 5956). The start order of Metorite Forge. FORGE-9 builds its
+#: chat twin and its MCP tools, and then moves the two routes out of class X.
+_FORGE_START = (
+    "FORGE-3 (task 5956): a member orders a start of a coding agent at an own "
+    "seat, dark behind FORGE_ORGS. FORGE-9 (task 5962) builds the chat twin "
+    "and the MCP tools start_job and stop_job. The route refuses an agent caller."
+)
+#: FORGE-W8 (task 6065). The seen mark of the board card.
+_RUN_SEEN = (
+    "FORGE-W8 (task 6065): a member marks the end of an agent run as seen, so "
+    "the board card stops saying Ready for that member. Only the card of a "
+    "person sends it, dark behind AGENT_READY_ORGS. The route refuses an agent "
+    "caller, and the chat has no card to mark."
+)
 #: WS-MCP SW-108b-1.
 _DISPATCH_RECORD = (
     "The typed tool dispatch_task of §9 serves this route (SW-108b). Only a "
@@ -876,12 +890,15 @@ PROJECTS_DOOR = App(
         Route("POST", "/projects/reservations/{reservation_id}/mark", "", "X", reason=_MARK),
         # ── agent_runs.py — agent runs on a task (WS-55 EA-12a, EA12-9) ──────
         # The routes serve an OUTSIDE agent over MCP (external_agent_access.md
-        # §12.1). The in-product chat gets them in EA-12e.
+        # §12.1). The in-product chat gets the rest in EA-12e.
         Route("GET", "/projects/tasks/{task_id}/agent-runs", "agent_runs", "A", off_door=TYPED),
         # WS-64 OP-6e (D-OP-13): the chat lists the member's waiting requests.
         Route("GET", "/projects/agent-runs", "waiting_agent_requests", "A", off_door=TYPED),
         Route("GET", "/projects/agent-runs/{run_id}", "agent_runs", "A", off_door=TYPED),
-        Route("POST", "/projects/tasks/{task_id}/agent-runs", "start_agent_run", "B",
+        # FORGE-W4 (metorite_forge.md §11.5): the chat starts an agent of the
+        # member with `start_agent`, after one card. The same route is "Ask an
+        # agent" of the app, and the start of an outside agent over MCP.
+        Route("POST", "/projects/tasks/{task_id}/agent-runs", "start_agent", "B",
               off_door=TYPED),
         Route("POST", "/projects/agent-runs/{run_id}/activities", "post_agent_activity", "B",
               off_door=TYPED),
@@ -961,6 +978,12 @@ PROJECTS_DOOR = App(
         Route("POST", "/projects/agent-runs/{run_id}/notices", "", "X", reason=_NOTICE),
         # WS-MCP EOS-3 (task 5463): one steer or pause to each run of a target.
         Route("POST", "/projects/agent-notices", "", "X", reason=_NOTICE),
+        # FORGE-3 (task 5956): the start order of Metorite Forge. FORGE-9 adds
+        # the chat tools.
+        Route("POST", "/projects/tasks/{task_id}/starts", "", "X", reason=_FORGE_START),
+        Route("GET", "/projects/tasks/{task_id}/starts", "", "X", reason=_FORGE_START),
+        # FORGE-W8 (task 6065): a member marks the end of a run as seen.
+        Route("POST", "/projects/agent-runs/{run_id}/seen", "", "X", reason=_RUN_SEEN),
         # WS-55 EA-6h (EA3-51). The ONE destructive pair of MCP_WRITE_ROUTES. It
         # is class X: the chat never reaches it. `test_mcp_edge_coverage.py`
         # names it as the one class X pair that the edge may hold (§9.5).
@@ -990,6 +1013,7 @@ PROJECTS_DOOR = App(
         # The agent questions that wait on the reader. A read, so class A. The chat
         # reads it through `agent_questions` (WS-55 EA-18d). The member answers
         # through `answer_agent_question`, a composite of `post_agent_activity`.
+        # FORGE-W4: `stop_agent` is the second one, and it sends a stop only.
         Route("GET", "/projects/agent-questions", "agent_questions", "A", off_door=LATER),
         # ── watchers.py ──────────────────────────────────────────────────────
         Route("PUT", "/projects/tasks/{task_id}/watch", "watch", "B", off_door=LATER),

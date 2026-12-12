@@ -252,6 +252,14 @@ def _remove_token(text: str, token: str) -> str:
     each character costs at most one compare of ``len(token)`` characters."""
     want = token.lower()
     size = len(want)
+    # Fast path (task 6053). A removal needs a window of the folded text that
+    # equals ``want``, and with no removal yet that window is a substring of
+    # it. So a text with no copy has nothing to remove. ``lower`` of the whole
+    # text equals the fold of each character below when no character changes
+    # its length. The token is hex, so a final-sigma rule cannot matter.
+    folded_text = text.lower()
+    if len(folded_text) == len(text) and want not in folded_text:
+        return text
     out: list[str] = []
     low: list[str] = []
     for ch in text:
@@ -457,7 +465,7 @@ FRAME_LABELS: frozenset[str] = frozenset({
     "STUDIO RECORDS",
     "STUDIO TOOL GAPS", "STUDIO VIEW", "STUDIO VIEW CARD", "STUDIO VIEWS",
     "CONNECTION USERS", "STUDIO WORKFLOW", "STUDIO WORKFLOW CARD", "STUDIO WORKFLOWS",
-    "SUB AGENT ITEMS", "THREAD", "TOOL DATA", "TOOL RESULT", "WEB PAGE",
+    "SUB AGENT ITEMS", "TEAM CHAT", "THREAD", "TOOL DATA", "TOOL RESULT", "WEB PAGE",
     "WORK SCHEDULE", "WORKFLOW CARD", "WORKFLOW HELPER", "WORKFLOW MODULE",
     "WORKFLOW PARTS", "WORKFLOW PROBLEMS", "WORKFLOW RUN", "WORKFLOW RUNS",
     "WORKFLOW STEPS",

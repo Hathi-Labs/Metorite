@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from typing import Any
 from uuid import uuid4
 
@@ -128,7 +129,16 @@ _SYNCED_COLUMNS: tuple[tuple[str, str], ...] = (
                   "email_messages.body_text) END"),
     ("body_html", "COALESCE(NULLIF(EXCLUDED.body_html, ''), email_messages.body_html)"),
     ("snippet", "COALESCE(NULLIF(EXCLUDED.snippet, ''), email_messages.snippet)"),
-    ("has_attachments", "EXCLUDED.has_attachments"),
+    # Task 6040: a list of Graph gives ``hasAttachments`` false for a mail whose
+    # only file is an inline PDF. So a stored file keeps the flag. A draft can
+    # lose a file, so its flag follows the provider. The look at the files runs
+    # only when the flag would go from true to false.
+    ("has_attachments",
+     "CASE WHEN email_messages.has_attachments AND NOT EXCLUDED.has_attachments "
+     "AND LOWER(EXCLUDED.folder) NOT IN ('drafts', 'draft') "
+     "THEN EXISTS (SELECT 1 FROM email_attachments f"
+     " WHERE f.message_id = email_messages.id) "
+     "ELSE EXCLUDED.has_attachments END"),
     ("is_read", "EXCLUDED.is_read"),
     ("is_starred", "EXCLUDED.is_starred"),
     ("is_flagged", "EXCLUDED.is_flagged"),
@@ -177,6 +187,61 @@ _ON_CONFLICT_UPDATE = "".join((
     ")\n",
 ))
 
+# ── A provider id that names another mail now (task 6029) ───────────────────
+# An IMAP server that builds a folder again gives the UIDs to other mails. The
+# upsert keeps what a re-sync left empty, so the row of the UID then held the
+# NEW mail's subject with the OLD mail's HTML, and a forward sent it out.
+#
+# So a row with another Message-ID is emptied first. The upsert after it, in
+# the same transaction, then writes the new mail and keeps nothing. Only a mail
+# with ``provider_id_reusable`` comes here, so Gmail and Outlook never do.
+#
+# ⚠️ `rules_processed_at` stays. Without it, the rules run again on each mail
+# of the rebuilt folder, and a rule can send mail out. Fence: the R8 tests of
+# tests/unit/test_email_row_of_another_mail_r8.py.
+
+#: Only two ids of this form say that two mails differ. Python cuts an odd id.
+_USABLE_MESSAGE_ID = re.compile(r"<[^<>]+>")
+
+_EMPTY_OTHER_MAIL = """UPDATE email_messages
+   SET internet_message_id = NULL, body_text = NULL, body_html = NULL,
+       snippet = NULL, unsubscribe_link = NULL, received_at = NULL,
+       categories = '{}', snoozed_until = NULL, invite_tries = NULL,
+       insights_at = NULL, insights_tries = 0, insights_busy_since = NULL
+ WHERE account_id = :account_id AND provider_message_id = :provider_id
+   AND internet_message_id ~ '<[^<>]+>' AND internet_message_id <> :imid
+ RETURNING id"""
+
+#: What the old mail left on the id of the row. The approve and the undo of a
+#: rule run act on the PROVIDER id that the run holds, which names the new mail
+#: now. So the run keeps neither id, and one that waits for an answer is closed.
+_DROP_OTHER_MAIL = (
+    *(f"DELETE FROM {table} WHERE message_id = :id"
+      for table in ("email_insights", "email_attachments", "email_embeddings")),
+    "UPDATE email_executed_rules SET message_id = NULL, provider_message_id = NULL,"
+    " status = CASE WHEN status = 'PENDING' THEN 'SKIPPED' ELSE status END"
+    " WHERE message_id = :id",
+)
+
+
+async def _empty_row_of_another_mail(db: Any, account_id: str, msg: Any) -> None:
+    """Empty the stored row of *msg*'s provider id when it holds another mail."""
+    imid = strip_nul(getattr(msg, "internet_message_id", None) or "")
+    if not _USABLE_MESSAGE_ID.search(imid):
+        return
+    res = await db.execute(text(_EMPTY_OTHER_MAIL), {
+        "account_id": account_id, "provider_id": strip_nul(msg.provider_message_id),
+        "imid": imid})
+    try:
+        ids = [row.id for row in res.fetchall()]
+    except Exception:  # a test fake with no rows API
+        ids = []
+    for row_id in ids:
+        logger.info("email.row_of_another_mail account=%s", account_id)
+        for sql in _DROP_OTHER_MAIL:
+            await db.execute(text(sql), {"id": row_id})
+
+
 # Insert-only: never touch an existing row (inbound SMTP/webhook — the message is
 # authoritative on first arrival and later reconciled by the sync paths).
 _ON_CONFLICT_NOTHING = (
@@ -199,7 +264,11 @@ _RETURNING = "\n   RETURNING id"
 #:
 #: 1. ``hit`` finds the row of this part: a row with this part id, else a
 #:    legacy row (NULL part id, from before migration 660) with this handle,
-#:    or with this file name and size.
+#:    or with this file name and size. ⚠️ An inline file never takes a legacy
+#:    row by its name and size (task 6040): that row is an attachment of the
+#:    same name and size, and a stored id would then serve other bytes. A file
+#:    with no part id at all still does. Else each fetch of it adds a row,
+#:    because Gmail gives a new handle each time.
 #: 2. ``upd`` writes the part id and the newest handle on that row. It skips
 #:    the write when another row of the mail holds the handle, so the 88
 #:    index never refuses the statement.
@@ -213,7 +282,9 @@ hit AS (
      AND (x.provider_part_id = CAST(:provider_part_id AS text)
           OR (x.provider_part_id IS NULL
               AND (x.provider_attachment_id = CAST(:provider_attachment_id AS text)
-                   OR (x.filename = CAST(:filename AS text)
+                   OR ((NOT CAST(:inline AS boolean)
+                        OR CAST(:provider_part_id AS text) IS NULL)
+                       AND x.filename = CAST(:filename AS text)
                        AND x.size_bytes IS NOT DISTINCT FROM
                            CAST(:size_bytes AS bigint)))))
    ORDER BY (x.provider_part_id IS NULL),
@@ -275,6 +346,7 @@ def attachment_params(att: Any) -> dict[str, Any]:
         "size_bytes": att.size_bytes,
         "provider_attachment_id": strip_nul(att.provider_attachment_id),
         "provider_part_id": strip_nul(part) if part is not None else None,
+        "inline": bool(getattr(att, "inline", False)),
     }
 
 
@@ -512,6 +584,9 @@ async def upsert_message(
             "          AND c.internet_message_id = :imid) = 1"),
             {"new_pmid": strip_nul(msg.provider_message_id), "aid": account_id,
              "imid": strip_nul(imid)})
+
+    if on_conflict == "update" and getattr(msg, "provider_id_reusable", False) is True:
+        await _empty_row_of_another_mail(db, account_id, msg)
 
     conflict = _ON_CONFLICT_UPDATE if on_conflict == "update" else _ON_CONFLICT_NOTHING
     res = await db.execute(text(_INSERT + conflict + _RETURNING),

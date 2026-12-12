@@ -86,9 +86,9 @@ describe("the recorder states", () => {
   });
 
   it("each phase has an accessible name", () => {
-    expect(voiceLabel("idle")).toBe("Hold to talk");
-    expect(voiceLabel("asking")).toBe("Waiting for the microphone");
-    expect(voiceLabel("recording")).toBe("Hold to talk. Release to send");
+    expect(voiceLabel("idle")).toBe("Tap to talk");
+    expect(voiceLabel("asking")).toBe("Waiting for the microphone. Tap to cancel");
+    expect(voiceLabel("recording")).toBe("Listening. Tap to stop");
     expect(voiceLabel("transcribing")).toBe("Transcribing");
   });
 });

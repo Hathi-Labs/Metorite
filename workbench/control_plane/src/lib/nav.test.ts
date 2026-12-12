@@ -78,6 +78,10 @@ const LIVE_SET: ReadonlyArray<[string, string]> = [
   // the live set from FOURTEEN to FIFTEEN. Knowledge sits after People, in
   // nav order.
   ["apps", "/knowledge"],
+  // Added 2026-12-11 by owner decision on task 6039 (TC-L1, task 6161), taking
+  // the live set from FOURTEEN to FIFTEEN. Team chats sits after Knowledge, in
+  // nav order.
+  ["apps", "/team-chats"],
   ["ai-studio", "/chat"],
   // Added 2026-11-05 by owner decision in chat (D179, task 1795), taking
   // the live set from FOURTEEN to FIFTEEN. Studio sits after Chat, in nav
@@ -139,7 +143,7 @@ describe("chromeless onboarding routes (CP-2c onboarding UX)", () => {
 });
 
 describe("the launch allowlist (LS-1)", () => {
-  it("ships exactly the fourteen panes launch_surface.md §2 names", () => {
+  it("ships exactly the fifteen panes launch_surface.md §2 names", () => {
     const live = panesWithSection()
       .filter(([, p]) => p.launch === "live")
       .map(([section, p]): [string, string] => [section, p.href]);
@@ -182,6 +186,31 @@ describe("the launch allowlist (LS-1)", () => {
     expect(pane?.launch).toBe("preview");
     expect(pane?.feature).toBe("whatsapp");
     expect(featureForPath("/whatsapp")).toBe("whatsapp");
+  });
+
+  it("keeps Team chats a live pane of the feature chat (TC-L1, team_chats.md §8)", () => {
+    const pane = panesWithSection().find(([, p]) => p.href === "/team-chats")!;
+    expect(pane[0]).toBe("apps");
+    expect(pane[1].launch).toBe("live");
+    expect(pane[1].team).toBe("across");
+    expect(pane[1].feature).toBe("chat");
+    expect(pane[1].blurb).toBe("Read the company's group chats in one place");
+    expect(featureForPath("/team-chats")).toBe("chat");
+    expect(featureForPath("/team-chats/3f2a9c1e-0000-4000-8000-000000000000")).toBe("chat");
+  });
+
+  it("keeps the Company map a preview pane of the feature crm, out of the nav (MAP-2, D145)", () => {
+    const pane = panesWithSection().find(([, p]) => p.href === "/company-map")!;
+    expect(pane[0]).toBe("apps");
+    expect(pane[1].launch).toBe("preview");
+    expect(pane[1].team).toBe("across");
+    expect(pane[1].feature).toBe("crm");
+    expect(featureForPath("/company-map")).toBe("crm");
+    // A member with the CRM does not see it while the preview flag is off.
+    const hrefs = visibleSections(["crm"], true, false).flatMap((s) => s.items.map((p) => p.href));
+    expect(hrefs).toContain("/crm");
+    expect(hrefs).not.toContain("/company-map");
+    expect(LIVE_PANES.map((p) => p.href)).not.toContain("/company-map");
   });
 
   it("has no Centers section — D49 withdrew the surface", () => {

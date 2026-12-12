@@ -1,0 +1,532 @@
+/**
+ * The Aroh skin of onboarding. AROH-10f (task 6050, `aroh_look.md` §8.3)
+ * made the look. AROH-11d (task 6222) made it a skin: Aroh is Metorite with
+ * a skin (Ishaan, task 6217, comments 102a275b and 640cbed9). This is the R7
+ * fence of both slices.
+ *
+ * 1. One frame. Both brands draw `OnboardingFrame`, with one layout, one
+ *    heading, the same words and the same acts. The Metorite frame is the
+ *    frame of before, byte for byte.
+ * 2. The skin of Aroh: its lockup, its photographs of the scene in the light
+ *    and the dark mode, its tokens and its pill acts. Nothing else differs.
+ * 3. The colours of the acts sit in the brand layer of `globals.css`, under
+ *    the brand attribute. The shape sits below the layer, and it holds no
+ *    colour. Only `OnboardingAct` renders an `ao-` class.
+ * 4. The motion of the acts stops for a member who asked for less motion.
+ *
+ * ⚠️ This file spells no brand colour. It reads each value from the block,
+ * because `lib/brandLayer.test.ts` scans this file too.
+ */
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import Image from "next/image";
+import { createElement, type ReactNode } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { ProductMark } from "@/components/ProductMark";
+import Button from "@/components/ui/Button";
+import { BRAND_ATTRIBUTE } from "@/lib/brand";
+import { AA_NORMAL_TEXT } from "@/lib/theme/contrast";
+
+import SignInForm from "../../app/signin/SignInForm";
+import CodeForm from "../../app/signin/code/CodeForm";
+import SignUpForm from "../../app/signup/SignUpForm";
+import { OnboardingFrame, onboardingPictures, type OnboardingScene } from "./OnboardingFrame";
+import { OnboardingAct } from "./OnboardingAct";
+import { NO_MEMBERSHIP_TITLE, NoMembership } from "./NoMembership";
+
+// The frame is on in this file: the refresh flag is the one gate of the frame,
+// for both brands. `lib/designRefresh.test.ts` holds the flag itself.
+vi.mock("@/lib/designRefresh", async (original) => ({
+  ...(await original<typeof import("@/lib/designRefresh")>()),
+  DESIGN_REFRESH: true,
+  onboardingFrameOn: () => true,
+}));
+// The views render with no router, no session provider and no account list.
+vi.mock("next/navigation", () => ({
+  useSearchParams: () => new URLSearchParams("email=dana%40example.com"),
+  useRouter: () => ({ push() {}, replace() {}, refresh() {} }),
+  usePathname: () => "/signin",
+}));
+vi.mock("next-auth/react", () => ({
+  signIn: () => undefined,
+  signOut: () => undefined,
+  useSession: () => ({ data: { user: { email: "dana@example.com" } }, status: "authenticated" }),
+}));
+// Its buttons are ghost rows of the shared list. `AccountSwitcher` owns them.
+vi.mock("@/components/AccountSwitcher", () => ({ OrglessAccounts: () => null }));
+
+const read = (relative: string) => readFileSync(fileURLToPath(new URL(relative, import.meta.url)), "utf8");
+const CSS = read("../../app/globals.css");
+const PUBLIC = fileURLToPath(new URL("../../../public", import.meta.url));
+
+const LAYER = CSS.slice(CSS.indexOf("BRAND-LAYER-START"), CSS.indexOf("BRAND-LAYER-END"));
+const START = "AROH-ONBOARDING-START";
+const END = "AROH-ONBOARDING-END";
+const LAYOUT_START = "AROH-ONBOARDING-LAYOUT-START";
+const LAYOUT_END = "AROH-ONBOARDING-LAYOUT-END";
+/** A block of the stylesheet, with its comments taken out. */
+const blockOf = (start: string, end: string) =>
+  CSS.slice(CSS.indexOf(start), CSS.indexOf(end)).replace(/^[\s\S]*?\*\//, "").replace(/\/\*[\s\S]*?\*\//g, "");
+/** The colours: the block of the brand layer. */
+const COLOURS = blockOf(START, END);
+/** The shape and the motion: the block below the layer. */
+const LAYOUT = blockOf(LAYOUT_START, LAYOUT_END);
+
+// Built from the attribute name: the brand layer fence lets no other file
+// spell the brand selector.
+const BRAND = `html[${BRAND_ATTRIBUTE}="aroh"]`;
+const HEADS = { light: `${BRAND}.light .rf-frame`, dark: `${BRAND} .rf-frame` } as const;
+
+/** The custom properties of the colour rule whose head is exactly `head`. */
+function tokens(head: string): Record<string, string> {
+  const start = COLOURS.indexOf(`\n${head} {`);
+  if (start === -1) throw new Error(`no \`${head}\` rule`);
+  const body = COLOURS.slice(COLOURS.indexOf("{", start) + 1, COLOURS.indexOf("}", start));
+  const out: Record<string, string> = {};
+  for (const m of body.matchAll(/(--[\w-]+)\s*:\s*([^;]+);/g)) out[m[1]] = m[2].trim();
+  return out;
+}
+
+/** Each rule of a block: its selectors and its body. At-rule lines are dropped. */
+function rules(css: string): { selectors: string[]; body: string }[] {
+  const flat = css.replace(/@(container|media)[^{]*\{/g, "");
+  return [...flat.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => ({
+    // A comma inside parentheses, as in `:is(button, a)`, does not split a list.
+    selectors: m[1].split(/,(?![^(]*\))/).map((s) => s.trim()).filter(Boolean),
+    body: m[2],
+  }));
+}
+/** The body of the first layout rule whose one selector is `selector`. */
+const layoutRule = (selector: string) =>
+  rules(LAYOUT).find((r) => r.selectors.length === 1 && r.selectors[0] === selector)?.body ?? "";
+
+const ACT = ".rf-frame .ao-act.cc-button:is(button, a)";
+const MOTION = "@media (prefers-reduced-motion: no-preference) {";
+/** The layout block without its motion block, and the motion block alone. It is the last rule. */
+const STILL = LAYOUT.slice(0, LAYOUT.indexOf(MOTION));
+const MOVING = LAYOUT.slice(LAYOUT.indexOf(MOTION));
+
+/** Each source file of the app that is not a test. */
+function sources(dir: string): string[] {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
+    const path = join(dir, e.name);
+    if (e.isDirectory()) return sources(path);
+    return /\.tsx?$/.test(e.name) && !/\.test\.tsx?$/.test(e.name) ? [path] : [];
+  });
+}
+
+// ── Colour maths, in sRGB ───────────────────────────────────────────────────
+type Rgb = [number, number, number];
+function hexRgb(value: string): Rgb {
+  let h = value.replace("#", "");
+  if (h.length === 3) h = [...h].map((c) => c + c).join("");
+  return [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16)) as Rgb;
+}
+const linear = (c: number) => (c / 255 <= 0.04045 ? c / 255 / 12.92 : ((c / 255 + 0.055) / 1.055) ** 2.4);
+const luminance = ([r, g, b]: Rgb) => 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
+function ratio(a: Rgb, b: Rgb): number {
+  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+const SCENES: OnboardingScene[] = ["signin", "welcome", "setup"];
+
+/**
+ * The Metorite frame as it was before AROH-11d (origin/main 602c357e89),
+ * copied here, so the test proves that the Metorite frame did not change.
+ */
+function MetoriteFrameBefore({
+  heading,
+  lead,
+  children,
+  full = false,
+}: {
+  heading: string;
+  lead?: string;
+  children?: ReactNode;
+  full?: boolean;
+}) {
+  const picture = "/onboarding/metorite.webp";
+  return (
+    <div data-design-refresh="" className={`rf-frame flex ${full ? "min-h-dvh" : "min-h-full"} lg:gap-4 lg:p-4`}>
+      <div className="flex w-full flex-col lg:w-1/2">
+        <div className="relative h-36 overflow-hidden lg:hidden" aria-hidden="true">
+          <Image src={picture} alt="" fill priority sizes="100vw" className="object-cover" />
+          <div className="rf-band-fade absolute inset-0" />
+        </div>
+        <div className="flex items-center gap-2.5 px-6 pt-6 sm:px-10">
+          <span className="rf-tile" aria-hidden="true">
+            <ProductMark size={18} mode="dark" />
+          </span>
+          <span className="rf-wordmark">Metorite</span>
+        </div>
+        <div className="flex flex-1 items-center px-6 pb-12 pt-10 sm:px-10">
+          <div className="mx-auto w-full max-w-[380px]">
+            {createElement("h1", { className: "rf-display" }, heading)}
+            {lead && <p className="rf-lead">{lead}</p>}
+            {children && <div className="mt-8">{children}</div>}
+          </div>
+        </div>
+      </div>
+      <div className="rf-panel relative hidden overflow-hidden lg:block lg:w-1/2" aria-hidden="true">
+        <Image src={picture} alt="" fill priority sizes="50vw" className="object-cover" />
+      </div>
+    </div>
+  );
+}
+
+/** The frame of a brand, in a scene. */
+function frameOf(brand: "" | "aroh", scene: OnboardingScene = "welcome") {
+  vi.stubEnv("NEXT_PUBLIC_BRAND", brand);
+  return renderToStaticMarkup(
+    <OnboardingFrame full scene={scene} heading="Set up your company" lead="Signed in">
+      <p>form</p>
+    </OnboardingFrame>,
+  );
+}
+
+const BRAND_ROW = '<div class="flex items-center gap-2.5 px-6 pt-6 sm:px-10">';
+/** The markup without the brand row of the frame: the lockup of a brand is skin. */
+function withoutBrandRow(html: string): string {
+  const head = html.indexOf(BRAND_ROW);
+  if (head === -1) return html;
+  return html.slice(0, head) + html.slice(html.indexOf('<div class="flex flex-1', head));
+}
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
+
+describe("1. one frame for both brands", () => {
+  it("Metorite: the frame of before, byte for byte, in each scene", () => {
+    const before = renderToStaticMarkup(
+      <MetoriteFrameBefore full heading="Set up your company" lead="Signed in">
+        <p>form</p>
+      </MetoriteFrameBefore>,
+    );
+    for (const scene of SCENES) expect(frameOf("", scene), scene).toBe(before);
+  });
+
+  it("Aroh: the same layout, with only the brand row and the pictures changed", () => {
+    // Take out the two skin parts. What is left is the same markup.
+    const shape = (html: string) => {
+      return withoutBrandRow(html)
+        .replace(/(<img[^>]*>)+/g, "PICTURE")
+        .replace(/(<link rel="preload"[^>]*>)+/g, "PRELOAD");
+    };
+    expect(frameOf("aroh").indexOf(BRAND_ROW)).toBeGreaterThan(-1);
+    expect(shape(frameOf("aroh"))).toBe(shape(frameOf("")));
+  });
+
+  it("is the one frame: no second onboarding frame, and no check of the look in it", () => {
+    expect(existsSync(fileURLToPath(new URL("./ArohOnboardingFrame.tsx", import.meta.url)))).toBe(false);
+    const SRC = fileURLToPath(new URL("../..", import.meta.url));
+    for (const path of sources(SRC)) expect(readFileSync(path, "utf8"), path).not.toMatch(/ArohOnboardingFrame|data-aroh-onboarding/);
+    // The frame reads the brand key for the skin only: the lockup and the pictures.
+    expect(read("./OnboardingFrame.tsx")).not.toContain("arohLook");
+  });
+
+  it("Aroh: each view has the words and the acts of Metorite", () => {
+    const google = { id: "google", label: "Continue with Google" } as const;
+    const microsoft = { id: "microsoft-entra-id", label: "Continue with Microsoft" } as const;
+    const email = { id: "resend", label: "Email me a sign-in code", kind: "email" } as const;
+    const views = {
+      signin: () => <SignInForm providers={[google, microsoft, email]} />,
+      code: () => <CodeForm />,
+      setup: () => <SignUpForm providers={[google, microsoft]} />,
+      noCompany: () => <NoMembership email="dana@example.com" onCheckAgain={async () => undefined} />,
+    };
+    /** The visible text of a view: its words, in order, with the markup taken out. */
+    const words = (html: string) =>
+      withoutBrandRow(html)
+        .replace(/<svg[\s\S]*?<\/svg>/g, " ")
+        .replace(/<[^>]+>/g, " ")
+        .replace(/\b(Aroh|Metorite)\b/g, "BRAND")
+        .replace(/\s+/g, " ")
+        .trim();
+    const controls = (html: string) => html.match(/<(button|a|input|select|textarea)\b/g)?.length ?? 0;
+    for (const [name, view] of Object.entries(views)) {
+      vi.stubEnv("NEXT_PUBLIC_BRAND", "");
+      const metorite = renderToStaticMarkup(view());
+      vi.stubEnv("NEXT_PUBLIC_BRAND", "aroh");
+      const aroh = renderToStaticMarkup(view());
+      expect(words(aroh), name).toBe(words(metorite));
+      expect(controls(aroh), name).toBe(controls(metorite));
+      expect(aroh, name).toContain('class="rf-frame');
+    }
+    // The no-company heading is the fact, in both brands. No notice, no other title.
+    vi.stubEnv("NEXT_PUBLIC_BRAND", "aroh");
+    const noCompany = renderToStaticMarkup(views.noCompany());
+    expect(noCompany.split(/<h1\b[^>]*>/)[1]?.split("</h1>")[0]).toBe(NO_MEMBERSHIP_TITLE);
+    expect(noCompany).not.toContain("data-onboarding-notice");
+  });
+
+  it("no onboarding view has a branch of the brand", () => {
+    // The skin lives in OnboardingFrame (the brand key) and OnboardingAct (the pill).
+    // A view that reads the look again is a fork (task 6217).
+    for (const f of [
+      "../../app/signin/SignInForm.tsx",
+      "../../app/signin/code/CodeForm.tsx",
+      "../../app/signup/SignUpForm.tsx",
+      "../../app/signup/page.tsx",
+      "./NoMembership.tsx",
+    ]) {
+      expect(read(f), f).not.toMatch(/arohLook|NEXT_PUBLIC_BRAND|brand\(\)|OnboardingNotice/);
+    }
+    expect(read("../../app/signup/page.tsx")).not.toContain("Back to start");
+    expect(read("./NoMembership.tsx")).not.toMatch(/Welcome to \$\{productName\(\)\}/);
+  });
+});
+
+describe("2. the skin of Aroh", () => {
+  it("draws the Aroh lockup, named for assistive technology, and no tile", () => {
+    const html = frameOf("aroh");
+    const brandRow = html.split(BRAND_ROW)[1]?.split('<div class="flex flex-1')[0] ?? "";
+    expect(brandRow).toMatch(/<svg[^>]*role="img"[^>]*aria-label="Aroh"[^>]*data-aroh-lockup=""/);
+    expect(brandRow).not.toContain("rf-tile");
+    expect(brandRow).not.toContain("rf-wordmark");
+  });
+
+  it("shows the photograph of the scene, and the night field in dark mode, in the band and the panel", () => {
+    const photos = { signin: "sky", welcome: "meadow", setup: "aura" } as const;
+    for (const scene of SCENES) {
+      const imgs = frameOf("aroh", scene).match(/<img[^>]*>/g) ?? [];
+      // Two for the band, two for the panel: one of each mode.
+      expect(imgs, scene).toHaveLength(4);
+      expect(imgs.filter((i) => i.includes("rf-pic-light") && i.includes(`aroh%2F${photos[scene]}.webp`)), scene).toHaveLength(2);
+      expect(imgs.filter((i) => i.includes("rf-pic-dark") && i.includes("aroh%2Fnight.webp")), scene).toHaveLength(2);
+    }
+    // Light, the default mode of Aroh, loads first. The dark picture loads lazily.
+    const welcome = frameOf("aroh");
+    expect(welcome.match(/<link rel="preload"[^>]*meadow\.webp/g)).toHaveLength(2);
+    expect(welcome).not.toMatch(/<link rel="preload"[^>]*night\.webp/);
+    // The stylesheet hides the picture of the other mode.
+    expect(CSS).toMatch(/html\.light \.rf-pic-dark,\s*html:not\(\.light\) \.rf-pic-light \{\s*display: none;/);
+  });
+
+  it("keeps a photograph for each scene and mode under public/, and a person with no session can load it", () => {
+    const proxy = read("../../proxy.ts");
+    for (const scene of SCENES) {
+      const p = onboardingPictures("aroh", scene);
+      for (const path of [p.light, p.dark]) {
+        expect(existsSync(`${PUBLIC}${path}`), path).toBe(true);
+        expect(proxy, path).toContain(`"${path}",`);
+      }
+    }
+    expect(new Set(SCENES.map((s) => onboardingPictures("aroh", s).light)).size).toBe(3);
+    // Metorite: one picture for every scene and both modes.
+    const one = "/onboarding/metorite.webp";
+    for (const scene of SCENES) expect(onboardingPictures("", scene)).toEqual({ light: one, dark: one });
+  });
+});
+
+describe("3. the colours of the acts stay in the brand layer, and the shape holds no colour", () => {
+  it("keeps the colour block in the brand layer and the shape block below it, each once", () => {
+    expect(LAYER).toContain(START);
+    expect(LAYER).toContain(END);
+    expect(LAYER).not.toContain(LAYOUT_START);
+    expect(CSS.split(START).length).toBe(2);
+    expect(CSS.split(LAYOUT_START).length).toBe(2);
+    expect(CSS.indexOf(LAYOUT_START)).toBeGreaterThan(CSS.indexOf("BRAND-LAYER-END"));
+  });
+
+  it("the colour block is two rules, dark and light, each with the same --ao- values", () => {
+    const all = rules(COLOURS);
+    expect(all.map((r) => r.selectors)).toEqual([[HEADS.dark], [HEADS.light]]);
+    for (const rule of all) {
+      const props = [...rule.body.matchAll(/(?<![\w-])([\w-]+)\s*:/g)].map((m) => m[1]);
+      expect(props.length).toBeGreaterThan(10);
+      for (const p of props) expect(p.startsWith("--ao-"), p).toBe(true);
+    }
+    expect(Object.keys(tokens(HEADS.light)).sort()).toEqual(Object.keys(tokens(HEADS.dark)).sort());
+  });
+
+  it("the shape block holds no colour: each one is a value of the colour block", () => {
+    expect(LAYOUT).not.toMatch(/#[0-9a-f]{3,8}\b|\b(rgba?|hsla?|oklch|oklab|color-mix)\(/i);
+    for (const m of LAYOUT.matchAll(/var\((--ao-[\w-]+)\)/g)) {
+      expect(Object.keys(tokens(HEADS.dark)), m[1]).toContain(m[1]);
+    }
+  });
+
+  it("starts each shape selector with the frame and an ao- class, so it matches only an act in the frame", () => {
+    const all = rules(LAYOUT);
+    expect(all.length).toBeGreaterThan(8);
+    for (const rule of all) for (const s of rule.selectors) expect(s, s).toMatch(/^(\.rf-frame \.ao-(act|seed)\b|\.ao-act-label$)/);
+  });
+
+  it("only OnboardingAct renders an ao- class, and only in the frame, so a Metorite page has none", () => {
+    const SRC = fileURLToPath(new URL("../..", import.meta.url));
+    const hits = sources(SRC)
+      .filter((path) => /(?<![\w-])ao-(frame|photo|veil|grid|brand|copy|display|lead|card|act|seed)\b/.test(readFileSync(path, "utf8")))
+      .map((path) => path.slice(SRC.length).replaceAll("\\", "/"))
+      .sort();
+    expect(hits).toEqual(["components/onboarding/OnboardingAct.tsx"]);
+    expect(read("./OnboardingAct.tsx")).toMatch(/if \(!arohLook\(\) \|\| !onboardingFrameOn\(\)\) \{\s+return \(\s+<Button \{\.\.\.rest\}/);
+  });
+
+  it("sets no accent token, so a member's accent still wins", () => {
+    for (const t of ["--primary", "--primary-fill", "--primary-foreground", "--primary-text", "--ring", "--sidebar-primary"]) {
+      expect(COLOURS + LAYOUT, t).not.toMatch(new RegExp(`${t}\\s*:`));
+    }
+  });
+
+  it("an act is a pill, 52 px tall, that wraps its label and grows", () => {
+    const act = layoutRule(ACT);
+    expect(act).toContain("--button-radius: 999px;");
+    expect(act).toContain("min-height: 3.25rem;");
+    expect(act).toContain("height: auto;");
+    expect(act).toContain("white-space: normal;");
+    expect(LAYOUT).not.toMatch(/white-space:\s*nowrap|text-overflow\s*:/);
+    const seed = layoutRule(".rf-frame .ao-seed");
+    expect(seed).toContain("border-radius: 50%;");
+    expect(seed).toContain("width: 2.25rem;");
+    // The pill comes after the 48 px act rule of the frame, with the same weight, so it wins.
+    expect(CSS.indexOf(`${ACT} {`)).toBeGreaterThan(CSS.indexOf(".rf-frame button.w-full:not("));
+  });
+
+  it("the text of each solid act passes 4.5 : 1, in both modes", () => {
+    for (const mode of ["light", "dark"] as const) {
+      const t = tokens(HEADS[mode]);
+      const pair = (fg: string, bg: string) => ratio(hexRgb(t[fg]), hexRgb(t[bg]));
+      expect(pair("--ao-pill-ink", "--ao-pill"), mode).toBeGreaterThanOrEqual(AA_NORMAL_TEXT);
+      expect(pair("--ao-seed-ink", "--ao-seed"), mode).toBeGreaterThanOrEqual(AA_NORMAL_TEXT);
+      expect(pair("--ao-off-ink", "--ao-off"), mode).toBeGreaterThanOrEqual(AA_NORMAL_TEXT);
+    }
+  });
+
+  it("forced colours: each act gets a real edge", () => {
+    const start = LAYOUT.indexOf("@media (forced-colors: active) {");
+    expect(start).toBeGreaterThan(-1);
+    const block = LAYOUT.slice(start, LAYOUT.indexOf(MOTION));
+    expect(block).toContain(`${ACT} {\n    border: 1px solid ButtonText;`);
+    expect(block).toMatch(/:disabled \.ao-seed \{\s+border-color: GrayText;/);
+    expect([...LAYOUT.matchAll(/@media ([^{]+)\{/g)].map((m) => m[1].trim()).sort()).toEqual([
+      "(forced-colors: active)",
+      "(prefers-reduced-motion: no-preference)",
+    ]);
+    expect(LAYOUT.slice(0, start) + MOVING).not.toMatch(/\b(CanvasText|ButtonText|Highlight|GrayText)\b/);
+  });
+});
+
+describe("4. the motion stops for a member who asked for less", () => {
+  it("keeps each transition, and each transform of a hover or a press, in the no-preference block", () => {
+    expect(LAYOUT.split(MOTION).length).toBe(2);
+    expect(COLOURS + STILL).not.toMatch(/(?<![\w-])(animation|transition)(-[\w-]+)?\s*:/);
+    for (const rule of rules(STILL)) {
+      if (rule.selectors.some((s) => /:hover|:active/.test(s))) expect(rule.body, rule.selectors[0]).not.toMatch(/(?<![\w-])transform\s*:/);
+    }
+    expect(MOVING).toMatch(/transform: translateX\(3px\);/);
+    expect(MOVING).toMatch(/transform: translateY\(1px\) scale\(0\.985\);/);
+    const moved = [...MOVING.matchAll(/transition:\s*([^;]+);/g)].map((m) => m[1].trim().split(/\s+/)[0]);
+    expect(moved.length).toBeGreaterThan(0);
+    for (const p of moved) expect(p).toBe("transform");
+    expect(COLOURS + LAYOUT).not.toContain("@keyframes");
+  });
+});
+
+describe("5. one control, one main act", () => {
+  it("default brand: an act is the shared Button, byte for byte", () => {
+    vi.stubEnv("NEXT_PUBLIC_BRAND", "");
+    expect(renderToStaticMarkup(<OnboardingAct>x</OnboardingAct>)).not.toContain("ao-");
+    expect(renderToStaticMarkup(<OnboardingAct type="submit">Verify code</OnboardingAct>)).toBe(
+      renderToStaticMarkup(
+        <Button type="submit" size="lg" className="w-full">
+          Verify code
+        </Button>,
+      ),
+    );
+    expect(
+      renderToStaticMarkup(
+        <OnboardingAct rank="second" variant="ghost" className="mt-2 w-full" title="t">
+          Check again
+        </OnboardingAct>,
+      ),
+    ).toBe(
+      renderToStaticMarkup(
+        <Button variant="ghost" size="lg" className="mt-2 w-full" title="t">
+          Check again
+        </Button>,
+      ),
+    );
+  });
+
+  it("Aroh: the main act is the primary with the seed, and a second act has none", () => {
+    vi.stubEnv("NEXT_PUBLIC_BRAND", "aroh");
+    const main = renderToStaticMarkup(<OnboardingAct>Continue</OnboardingAct>);
+    expect(main).toContain('data-variant="primary"');
+    expect(main).toMatch(/class="[^"]*\bw-full ao-act"/);
+    expect(main).toMatch(/class="ao-seed" aria-hidden="true"/);
+    const second = renderToStaticMarkup(
+      <OnboardingAct rank="second" variant="ghost">
+        Check again
+      </OnboardingAct>,
+    );
+    expect(second).toContain('data-variant="secondary"');
+    expect(second).not.toContain("ao-seed");
+    expect(second).toMatch(/class="[^"]*\bao-act"/);
+  });
+
+  it("Aroh: a loading main act keeps its label in place and spins in the seed", () => {
+    vi.stubEnv("NEXT_PUBLIC_BRAND", "aroh");
+    const html = renderToStaticMarkup(<OnboardingAct loading>Continue</OnboardingAct>);
+    expect(html).toMatch(/^<button[^>]*><span class="ao-act-label">Continue<\/span><span class="ao-seed"/);
+    expect(html.match(/animate-spin/g)?.length).toBe(1);
+    expect(html).toMatch(/<button[^>]*\sdisabled=""/);
+    expect(html).toContain('aria-busy="true"');
+    vi.stubEnv("NEXT_PUBLIC_BRAND", "");
+    expect(renderToStaticMarkup(<OnboardingAct loading>Continue</OnboardingAct>)).toBe(
+      renderToStaticMarkup(
+        <Button loading size="lg" className="w-full">
+          Continue
+        </Button>,
+      ),
+    );
+  });
+
+  it("Aroh: the main act draws one glyph, the seed, and no icon of the caller", () => {
+    vi.stubEnv("NEXT_PUBLIC_BRAND", "aroh");
+    for (const loading of [false, true]) {
+      const plain = renderToStaticMarkup(<OnboardingAct loading={loading}>Go</OnboardingAct>);
+      const iconed = renderToStaticMarkup(<OnboardingAct icon="UserPlus" loading={loading}>Go</OnboardingAct>);
+      expect(iconed).toBe(plain);
+    }
+    vi.stubEnv("NEXT_PUBLIC_BRAND", "");
+    expect(renderToStaticMarkup(<OnboardingAct icon="UserPlus">Go</OnboardingAct>)).not.toBe(renderToStaticMarkup(<OnboardingAct>Go</OnboardingAct>));
+  });
+
+  it("Aroh: each rendered view has one main act", () => {
+    vi.stubEnv("NEXT_PUBLIC_BRAND", "aroh");
+    const mains = (html: string) => html.match(/data-variant="primary"/g)?.length ?? 0;
+    const google = { id: "google", label: "Continue with Google" } as const;
+    const microsoft = { id: "microsoft-entra-id", label: "Continue with Microsoft" } as const;
+    const email = { id: "resend", label: "Email me a sign-in code", kind: "email" } as const;
+    for (const providers of [[google], [google, microsoft], [google, microsoft, email], [email], [microsoft, email]]) {
+      expect(mains(renderToStaticMarkup(<SignInForm providers={providers} />)), providers.map((p) => p.id).join()).toBe(1);
+    }
+    expect(mains(renderToStaticMarkup(<CodeForm />))).toBe(1);
+    expect(renderToStaticMarkup(<SignInForm providers={[email]} />)).toContain('aria-label="Work email"');
+    expect(renderToStaticMarkup(<CodeForm />)).toContain('aria-label="Sign-in code"');
+    const noCompany = renderToStaticMarkup(<NoMembership email="dana@example.com" onCheckAgain={async () => undefined} />);
+    expect(mains(noCompany)).toBe(1);
+    const mainAct = noCompany.split("<button").find((part) => part.includes('data-variant="primary"')) ?? "";
+    expect(mainAct.split("</button>")[0]).toContain("Sign in with another address");
+    expect(mains(renderToStaticMarkup(<SignUpForm providers={[google, microsoft]} />))).toBe(1);
+  });
+
+  it("each view gives the main rank to one act, in the source too", () => {
+    for (const f of ["../../app/signin/SignInForm.tsx", "../../app/signup/SignUpForm.tsx"]) {
+      const src = read(f);
+      const ranked = src.match(/rank=\{i === 0 \? "main" : "second"\}/g) ?? [];
+      const acts = src.match(/<OnboardingAct\b/g) ?? [];
+      expect(ranked.length, f).toBeGreaterThan(0);
+      expect(acts.length - ranked.length, f).toBeLessThanOrEqual(1);
+    }
+    const welcome = read("./NoMembership.tsx");
+    expect(welcome.match(/<OnboardingAct\b/g)?.length).toBe(3);
+    expect(welcome.match(/rank="second"/g)?.length).toBe(2);
+    expect(read("../../app/signin/code/CodeForm.tsx").match(/<OnboardingAct\b/g)?.length).toBe(1);
+  });
+});

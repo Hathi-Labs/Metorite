@@ -8,6 +8,7 @@ import {
   toggleInline,
   toggleList,
 } from "./mailBody";
+import { hasMailMarks } from "./mailBody";
 
 describe("toggleInline (task 5536)", () => {
   it("wraps the selection in bold, and takes it off again", () => {
@@ -107,5 +108,16 @@ describe("the held flag of a card form (task 5536)", () => {
     expect(replyFromEvent({ ...base, held: true })!.held).toBe(true);
     expect(replyFromEvent({ ...base, held: "yes" })!.held).toBeUndefined();
     expect(replyFromEvent(base)!.held).toBeUndefined();
+  });
+});
+
+describe("hasMailMarks (task 5909)", () => {
+  it("finds the marks that the converter draws", () => {
+    for (const t of ["**Hi**", "a *b* c", "- one\n- two", "1. one", "# Head", "[x](https://a.test)", "`code`", "> quote", "| a | b |"])
+      expect(hasMailMarks(t), t).toBe(true);
+  });
+  it("reads a plain email as plain", () => {
+    for (const t of ["Hi Kim,\n\nThe rates are attached.", "Call me at 3 * 4 pm", "snake_case_name", "a - b", ""])
+      expect(hasMailMarks(t), t).toBe(false);
   });
 });

@@ -49,6 +49,12 @@ const INVENTORY: Record<string, { count: number; verdict: string; mustContain?: 
       "The preview of a chat mail card: the gateway converter's HTML, sanitized there (clean_signature_html), then DOMPurify with the converter's tags, https/mailto/tel links only, and no style that loads.",
     mustContain: ["previewHtml(preview.html)", "ALLOWED_TAGS: PREVIEW_TAGS", "ALLOWED_URI_REGEXP: LINK_SCHEMES"],
   },
+  "app/crm/components/forms/FormPreview.tsx": {
+    count: 1,
+    verdict:
+      "The preview of a web form: the server's page (form_page.py escapes each value), in a sandbox with no right at all, so no script runs and no form posts. The page also says its CSP in a tag.",
+    mustContain: ['sandbox=""', "getFormsApi().preview("],
+  },
   "app/email/lib/signature.ts": {
     count: 1,
     verdict: "Decodes entities in a <textarea>, which parses as text. Tags are stripped first.",

@@ -19,6 +19,7 @@ people work around for months instead of reporting.
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import re
@@ -1287,10 +1288,18 @@ AGENT_RUN_STATE_SQL = (
 
 # ── WS-55 SW-10a: stranded runs (external_agent_access.md §12.6) ───────────
 
-#: The two reasons of a strand. ``answer_unread``: a member answered and no
-#: agent read it. ``agent_quiet``: the agent sent nothing. The CHECK of the
-#: ``pm_agent_run_strands`` migration lists the same two.
+#: The two reasons of a strand of ONE run. ``answer_unread``: a member
+#: answered and no agent read it. ``agent_quiet``: the agent sent nothing.
 STRAND_REASONS: tuple[str, ...] = ("agent_quiet", "answer_unread")
+
+#: SW-62 item 1. The kind of the ONE strand row that holds many runs of one
+#: org: the digest of a backlog. It is not a reason of a run, so it is not in
+#: :data:`STRAND_REASONS`, and the edge never sends it.
+DIGEST_REASON = "digest"
+
+#: Every value of ``pm_agent_run_strands.reason``. The last CHECK of the
+#: ladder lists the same three (``test_agent_run_sweep_r8.py`` reads it).
+STRAND_KINDS: tuple[str, ...] = (*STRAND_REASONS, DIGEST_REASON)
 
 #: The reason of a stranded run, in SQL, over the alias ``r``.
 STRAND_REASON_SQL = (
@@ -1407,6 +1416,50 @@ def open_recovery_sql(strand: str, run: str) -> str:
     of the sweep writes ``cleared_at``.
     """
     return f"({strand}.recovered_at IS NOT NULL AND {strand_fits_sql(strand, run)})"
+
+
+# ── SW-62 items 1 to 3: the digest of a backlog ────────────────────────────
+# Spec: ``agent_coordination.md`` SW-62. ONE strand row of the kind
+# :data:`DIGEST_REASON` holds many runs of one org. ``evidence -> 'runs'``
+# holds one entry for each run: ``run_id``, ``reason`` and
+# ``seen_activity_at``, the life clock of the run when it joined.
+
+
+def digest_entry_fits_sql(entry: str, run: str) -> str:
+    """True in SQL when the digest entry *entry* (a jsonb element) still fits
+    the run *run*: the same run, the run is still ``in_progress``, and its
+    life clock did not move since it joined. The rule of
+    :func:`strand_fits_sql`, for an entry. So a run that a session takes
+    again, a run that ends and a run of a new activity leave the digest at
+    once, before the next tick prunes the entry."""
+    return (
+        f"(CAST({entry} ->> 'run_id' AS uuid) = {run}.id AND {run}.status = 'in_progress'"
+        f" AND CAST({entry} ->> 'seen_activity_at' AS timestamptz) = {run_life_at_sql(run)})"
+    )
+
+
+def open_digest_from_sql(digest: str, entry: str) -> str:
+    """The FROM part of a read of the entries of the open digest of the
+    bound org: the strand *digest* of the kind :data:`DIGEST_REASON`, not
+    cleared, and one row for each entry *entry*. The tenant session binds
+    the org, so RLS shows only that org's digest."""
+    return (
+        f"pm_agent_run_strands {digest}"
+        f" CROSS JOIN LATERAL jsonb_array_elements("
+        f"coalesce({digest}.evidence -> 'runs', '[]'::jsonb)) {entry}"
+    )
+
+
+def in_open_digest_sql(run: str) -> str:
+    """True in SQL when an open digest holds the run *run* and still fits it
+    (:func:`digest_entry_fits_sql`). ONE text for the sweep, which never
+    nudges such a run, and for Needs attention, which never lists it twice."""
+    return (
+        f"EXISTS (SELECT 1 FROM {open_digest_from_sql('dg', 'de')}"
+        f" WHERE dg.reason = '{DIGEST_REASON}' AND dg.cleared_at IS NULL"
+        f" AND dg.organization_id = {run}.organization_id"
+        f" AND {digest_entry_fits_sql('de', run)})"
+    )
 
 
 # ── EOS-5 (task 5465): an early nudge for a quiet run that blocks open work ─
@@ -2113,6 +2166,134 @@ async def attach_agent_state(db: Any, rows: list[dict[str, Any]]) -> list[dict[s
         await _attach_paused(db, rows, by_task)
     await attach_pr_chip(db, rows)
     await attach_agent_worked(db, rows)
+    return rows
+
+
+# ── FORGE-W8: Ready on a board card (``metorite_forge.md`` §11.6a) ──────────
+
+
+def agent_ready_allowed(organization_id: str | None) -> bool:
+    """True when ``AGENT_READY_ORGS`` holds the org, or holds ``*``. Default
+    OFF (FORGE-W8, task 6065).
+
+    The one reader of the flag. :func:`attach_agent_ready` and the route
+    ``POST /projects/agent-runs/{run_id}/seen`` each ask here, so a flip moves
+    both. The org comes from the session, never from request input (R5). It
+    reads ``get_settings()`` on each call, so a flag reload applies a change
+    with no restart.
+    """
+    org = str(organization_id or "").strip().lower()
+    if not org:
+        return False
+    raw = str(getattr(get_settings(), "agent_ready_orgs", "") or "")
+    listed = {p.strip().lower() for p in raw.split(",") if p.strip()}
+    return "*" in listed or org in listed
+
+
+#: The key that :func:`attach_agent_ready` adds to a list row.
+AGENT_READY_KEY = "agent_ready"
+
+@functools.cache
+def agent_ready_sql() -> str:
+    """ONE statement for a page of task ids (``:ids``) and one viewer (``:me``).
+
+    For each task it takes the NEWEST task run (by ``created_at`` then
+    ``id``). A child run has no ``task_id`` (migration 475), so
+    ``task_id IS NOT NULL`` leaves it out. It uses ``DISTINCT ON`` over the
+    index ``pm_agent_runs_task``. It keeps that run only when all of these
+    hold:
+
+    * the run ended (``ended_at``) with the status ``completed``. So a failed
+      newest run, an open newest run and a reopened run (``ended_at`` NULL)
+      never read Ready;
+    * no run of the task is open (:data:`_OPEN_LIST`, the open statuses of
+      the pill). So Ready and the pill never disagree;
+    * the viewer has no mark for the run that is as new as its end
+      (``s.seen_at >= n.ended_at``). A mark hides the run only until it ends
+      again, and a mark taken while the run was open hides nothing.
+
+    The counts of files and links read the ONE window text of the card tiles
+    (``agent_results.file_in_window_sql`` and ``link_in_window_sql``). Same
+    window, no limit: a tile list stops at ``agent_results.MAX_RESULTS``, and
+    a count does not. The org arm (:data:`BOUND_ORG_SQL`) is defence in depth
+    beside FORCE RLS.
+
+    Built on first use, because ``agent_results`` imports the attachments
+    module, and that module imports ``core``.
+    """
+    from gateway.routes.projects.agent_results import (
+        file_in_window_sql,
+        link_in_window_sql,
+    )
+
+    files = file_in_window_sql("ta", "n.task_id", "n.member_email",
+                               "n.created_at", "n.ended_at")
+    links = link_in_window_sql("l", "n.task_id", "n.member_email", "n.client_via",
+                               "n.created_at", "n.ended_at")
+    return f"""
+WITH newest AS (
+  SELECT DISTINCT ON (r.task_id) r.task_id, r.id, r.status, r.created_at, r.ended_at,
+         r.member_email, r.client_via, r.organization_id
+    FROM pm_agent_runs r
+   WHERE r.task_id = ANY(CAST(:ids AS uuid[]))
+     AND r.task_id IS NOT NULL
+     AND r.organization_id = {BOUND_ORG_SQL}
+   ORDER BY r.task_id, r.created_at DESC, r.id DESC
+)
+SELECT n.task_id, n.id AS run_id, n.ended_at,
+       (SELECT count(*) FROM pm_task_attachments ta
+         WHERE {files}
+           AND EXISTS (SELECT 1 FROM attachments a WHERE a.id = ta.attachment_id)) AS files,
+       (SELECT count(*) FROM pm_task_refs l
+         WHERE {links}) AS links
+  FROM newest n
+ WHERE n.status = 'completed'
+   AND n.ended_at IS NOT NULL
+   AND NOT EXISTS (SELECT 1 FROM pm_agent_runs o
+                    WHERE o.task_id = n.task_id
+                      AND o.task_id IS NOT NULL
+                      AND o.organization_id = n.organization_id
+                      AND o.status IN ({_OPEN_LIST}))
+   AND NOT EXISTS (SELECT 1 FROM pm_agent_run_seen s
+                    WHERE s.organization_id = n.organization_id
+                      AND s.run_id = n.id
+                      AND s.member_email = :me
+                      AND s.seen_at >= n.ended_at)
+"""
+
+
+async def attach_agent_ready(db: Any, rows: list[dict[str, Any]], user: Any) -> list[dict[str, Any]]:
+    """FORGE-W8. Give each row ``agent_ready``: ``{run_id, ended_at, files,
+    links}`` when :func:`agent_ready_sql` finds its task Ready for the viewer,
+    else ``None``. Mutates and returns *rows*.
+
+    Off (:func:`agent_ready_allowed`), no row gets the key and no statement
+    runs. On, ONE statement reads the whole page. Each row with the flag on
+    gets the key, ``None`` included, because the client merges a row over its
+    own copy, and a missing key would keep an old Ready on the card. The
+    viewer is the address of the signed session, in lower case, never a value
+    of the request (R5). The caller has already limited *rows* to the tasks
+    that the viewer sees. Display data only: no gate reads it.
+    """
+    if not agent_ready_allowed(getattr(user, "organization_id", None)):
+        return rows
+    for row in rows:
+        row[AGENT_READY_KEY] = None
+    ids = [str(r["id"]) for r in rows if r.get("id")]
+    me = str(getattr(user, "email", None) or "").strip().lower()
+    if not ids or not me:
+        return rows
+    found = (await db.execute(text(agent_ready_sql()), {"ids": ids, "me": me})).fetchall()
+    by_task = {str(f.task_id): f for f in found}
+    for row in rows:
+        hit = by_task.get(str(row.get("id")))
+        if hit is not None:
+            row[AGENT_READY_KEY] = {
+                "run_id": str(hit.run_id),
+                "ended_at": wire(hit.ended_at),
+                "files": int(hit.files or 0),
+                "links": int(hit.links or 0),
+            }
     return rows
 
 

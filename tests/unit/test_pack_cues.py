@@ -39,6 +39,11 @@ WHEN = {
     "crm-records": (
         "Load to change deals, leads and contacts, or to read a timeline or CRM change history. "
         "Plain reads of the pipeline need no load."),
+    # CRM-FORMS WF-6a (task 5905): the web forms, of the same owner. WF-4 (task
+    # 5900): a landing page is a form with parts around it.
+    "crm-forms": (
+        "Load to make, change, publish, embed or read a web form or a landing page that "
+        "captures leads, or its submissions."),
     "projects": (
         "Load for tasks, projects and my work: find, create, update, assign and complete. "
         "Also for a question on a named project or task."),
@@ -55,7 +60,10 @@ WHEN = {
     "projects-authority": "Load for agents at work, their runs and questions, a project's authority page or update, an epic contract or a known bug.",
     # WS-39 SP-5a: the cycles pack.
     "projects-cycles": "Load for cycles (sprints): to list them, plan one, add or remove tasks, start one or close one.",
-    "projects-waiting": "Load to ask a member a question about a task, to wait on someone, or to withdraw an ask.",
+    # SW-18d: the waiting pack holds approve_agent_work, so its line names it.
+    "projects-waiting": "Load to ask a member about a task, wait on someone, withdraw an ask, or approve or send back agent work that waits for review.",
+    # FORGE-W4: the coding agents of the member. Hidden off AGENT_CHAT_START_ORGS.
+    "projects-agents": "Load to start a coding agent on a machine of the member, to see the agents that work, or to stop one.",
     # CAL-1a: the day planner pack.
     "calendar-day": (
         "Load to rebuild the day, start or close it, block time, set the One Thing, roll over, or change calendar settings and day rules."),
@@ -85,6 +93,8 @@ WHEN = {
     # WS-STU LOOK-4c-1 (task 5074): the one-tool pack of the look check, of the studio owner.
     "studio-look": (
         "Load to check the look of the first page of a Studio app against the look rubric."),
+    # WS-STU STU-LOGO (task 5588): the one-tool pack of the app logo, of the studio owner.
+    "studio-logo": "Load to make or replace the logo of a Studio app.",
     # TOF-3a F12c: the small pack of the repair of a skill, of the studio owner.
     "studio-repair": "Load to fix a skill that failed, or to undo the newest version of a skill.",
     # WS-STU J2d: the small pack of the share of a skill, of the studio owner.
@@ -120,6 +130,10 @@ WHEN = {
     "notes": (
         "Load for your meetings, transcripts, notes, actions, agenda or notetaker, "
         "or Note Taker settings, copilot instructions, glossary."),
+    # TC-3b (task 6037): the team-chats pack of the same owner.
+    "team-chats": (
+        "Load for what people said, promised, asked or decided in a WhatsApp group or "
+        "team chat of the company, or for a message of one."),
     # PAR-11 part a (task 4012): the dark chat-threads pack of the same owner.
     # PAR-11 part b (task 4013): and who is in a chat.
     "chat-threads": (
@@ -133,6 +147,15 @@ WHEN = {
     "agent-registry": (
         "Load for the Agent Registry, the mutation queue, the office roster, the AI cost, "
         "the run history, the machines or an agent avatar."),
+    # CRX-1b (task 2734): the dark pack of the modules that a company makes. The catalog
+    # names it only to an org on CRM_MODULES_ORGS (``hidden_packs``, ``packs_on``).
+    "crm-modules": "Load to make a module of the company's own in the CRM, or to add a record to one.",
+    "crm-funnel": "Load to read where leads or deals drop off in the CRM, step by step.",
+    # WF-3c (task 6092): dark, off CRM_FORM_DRAFT_ORGS.
+    "crm-form-drafts": (
+        "Load to publish the changes of a live web form, or to go back to an old version of one."),
+    # CRX 10f-1 (task 6199): dark, off CRM_PRICES_ORGS.
+    "crm-prices": "Load to read the catalog products, or to read, add or change the price of one.",
 }
 
 

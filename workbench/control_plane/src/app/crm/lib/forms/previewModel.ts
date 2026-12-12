@@ -1,12 +1,13 @@
 // ── The view model of a form, as the page shows it (CRM-FORMS-UI, task 4934) ─
 //
-// One pure function from a form to the things a visitor sees. The live preview
-// draws it, and the hosted page can draw the same model later, so the two never
-// disagree. The preview is inert: it never submits.
+// One pure function from a form to the things a visitor sees. The editor draws
+// it only when the page of the server does not load (`FormPreview.tsx`).
 
+import { takesExample } from "./editorState";
+import { choicesOf, hasChoices, RATING_HINT, SCALE } from "./kit";
 import type { ConsentWording, FormField, FormFieldType, FormIn, ThankYou } from "./types";
 
-export type PreviewInputType = "text" | "email" | "tel" | "number" | "date" | "textarea" | "select" | "checkbox";
+export type PreviewInputType = "text" | "email" | "tel" | "number" | "date" | "textarea" | "select" | "checkbox" | "many";
 
 export type PreviewField = {
   key: string;
@@ -39,6 +40,8 @@ export const INPUT_OF_TYPE: Record<FormFieldType, PreviewInputType> = {
   checkbox: "checkbox",
   number: "number",
   date: "date",
+  multiselect: "many",
+  rating: "select",
 };
 
 export const PREVIEW_NOTICE = "Your privacy notice shows here. It names your company and your privacy contact.";
@@ -52,8 +55,8 @@ export function previewField(f: FormField): PreviewField {
     required: f.required,
     type: f.type,
     input: INPUT_OF_TYPE[f.type],
-    placeholder: f.type === "checkbox" ? "" : (f.placeholder ?? ""),
-    options: f.type === "select" ? (f.options ?? []).map((o) => o.trim()).filter(Boolean) : [],
+    placeholder: takesExample(f.type) ? (f.placeholder ?? "") : f.type === "rating" ? RATING_HINT : "",
+    options: hasChoices(f.type) ? choicesOf(f) : f.type === "rating" ? [...SCALE] : [],
   };
 }
 
@@ -63,17 +66,17 @@ export function showsMarketingBox(form: Pick<FormIn, "fields" | "show_marketing_
 }
 
 export function previewModel(
-  form: Pick<FormIn, "name" | "fields" | "show_marketing_box" | "thank_you">,
+  form: Pick<FormIn, "name" | "fields" | "show_marketing_box" | "thank_you" | "design">,
   wording?: ConsentWording | null,
 ): PreviewModel {
   // The box shows only with the switch on and an Email field (S4 build notes, B5).
   const box = showsMarketingBox(form);
   return {
-    title: form.name.trim() || "Untitled form",
+    title: form.design?.headline?.trim() || form.name.trim() || "Untitled form",
     fields: form.fields.map(previewField),
     notice: wording?.notice || PREVIEW_NOTICE,
     marketing: box ? { label: wording?.box || PREVIEW_MARKETING } : null,
-    submit: SUBMIT_WORD,
+    submit: form.design?.button?.trim() || SUBMIT_WORD,
     thanks: form.thank_you,
   };
 }

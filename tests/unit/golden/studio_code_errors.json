@@ -18,8 +18,11 @@
       "door_calls_per_second": 20,
       "input_bytes": 1048576,
       "output_bytes": 4194304,
+      "pick_seconds": 300,
       "source_bytes": 262144,
-      "source_files": 100
+      "source_files": 100,
+      "upload_bytes": 15728640,
+      "uploads_per_mount": 20
     },
     "server": {
       "build_seconds": 180,

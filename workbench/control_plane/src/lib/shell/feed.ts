@@ -152,7 +152,29 @@ export interface FeedCard {
    * an org that learns gets it. Absent, the card has no such menu item.
    */
   why_seen?: string[];
+  /**
+   * PW-1 (`proactive_agent.md` §13.6). The start of the follow-up draft of a
+   * `no_answer` thread, read only (`facts.draft`). The card draws it with
+   * `DraftPreview`, and its one act opens the draft. Absent: no draft.
+   */
+  draft?: string;
 }
+
+/**
+ * PW-1 (`proactive_agent.md` §13.6, Metorite task 5787). The kind of the one
+ * offer "Draft follow-ups for me", and the act of its tap. The tap runs the
+ * email app's own settings write (`followUpOffer.ts`), never a needs act. The
+ * gateway sends the same two names (`feed.py`).
+ */
+export const FOLLOW_UP_OFFER_KIND = "followup_offer";
+export const FOLLOW_UP_OFFER_ACT = "follow_up_drafts";
+
+/** True for the card of the offer. Its why line states the cost, so the card draws it in full. */
+export const isOfferCard = (card: Pick<FeedCard, "kind">): boolean => card.kind === FOLLOW_UP_OFFER_KIND;
+
+/** True for the tap of the offer: it names its mailbox in `act_ref`. */
+export const isOfferAct = (act: Pick<FeedAct, "way" | "act" | "act_ref">): boolean =>
+  act.way === "tap" && act.act === FOLLOW_UP_OFFER_ACT && !!act.act_ref;
 
 /**
  * The card of the agent questions that wait on the member (WS-55 EA-18c,
@@ -368,7 +390,16 @@ function readCard(raw: unknown): FeedCard | null {
     acts: Array.isArray(c.acts) ? c.acts.map(readAct).filter((a): a is FeedAct => a !== null) : [],
     ...readState(c),
     ...readWhy(c.why_seen),
+    ...readDraft(c),
   };
+}
+
+/** PW-1: the draft of a `no_answer` card, only as a text that is not empty. */
+function readDraft(c: Record<string, unknown>): Pick<FeedCard, "draft"> {
+  const facts = c.facts as Record<string, unknown> | null;
+  if (c.kind !== "no_answer" || !facts || typeof facts !== "object") return {};
+  const draft = typeof facts.draft === "string" ? facts.draft.trim() : "";
+  return draft ? { draft } : {};
 }
 
 const BY_KINDS: ReadonlySet<string> = new Set<HandledByKind>(["you", "person", "agent", "system", "rules"]);
@@ -768,6 +799,9 @@ export function columnView(
   opts: { shown: number; marked: ReadonlySet<string>; hidden: ReadonlySet<string> },
 ): { visit: Visit | null; groups: ShownGroup[]; hidden: number; fresh: number } {
   if (!answer) return { visit: held, groups: [], hidden: 0, fresh: 0 };
+  // PW-1: drafted follow-ups take the first follow-up slots BEFORE the visit
+  // and the cut, so no cut hides a drafted card while an undrafted one shows.
+  answer = { ...answer, cards: draftsFirst(answer.cards) };
   const visit = held ?? startVisit(answer.cards);
   const live = (cards: readonly FeedCard[]) => cards.filter((c) => !opts.hidden.has(c.signal_id));
   const placed = visitCards(visit, answer.cards);
@@ -865,8 +899,91 @@ const TAP_ACTS = new Set(["done", "read"]);
  */
 export function drawnActs(card: Pick<FeedCard, "acts">): FeedAct[] {
   return card.acts.filter((a) =>
-    a.way === "tap" ? !!a.act && TAP_ACTS.has(a.act) && actRows(a).length > 0 : a.way === "open" ? !!a.href : false,
+    a.way === "tap"
+      ? isOfferAct(a) || (!!a.act && TAP_ACTS.has(a.act) && actRows(a).length > 0)
+      : a.way === "open"
+        ? !!a.href
+        : false,
   );
+}
+
+/** The icon of a `tap` act. */
+export function tapIcon(act: Pick<FeedAct, "act">): string {
+  if (act.act === "done") return "Check";
+  if (act.act === FOLLOW_UP_OFFER_ACT) return "Sparkles";
+  return "CheckCheck";
+}
+
+// ── PW-1: the fold of the follow-ups ────────────────────────────────────────
+
+/** The kind that folds: a mail of mine that waits for an answer. */
+export const FOLLOW_UP_KIND = "no_answer";
+
+/**
+ * The `no_answer` cards that show at once (PW-1, `proactive_agent.md` §13.6).
+ * The pilot holds 403 threads that wait. The rest fold into "Show more".
+ */
+export const FOLLOW_UPS_SHOWN = 5;
+
+/**
+ * Keep `FOLLOW_UPS_SHOWN` `no_answer` cards, and fold the rest. A card with a
+ * draft is kept first, so the fold never hides a drafted card while one with
+ * no draft shows (PW-1 review). Then the order of the groups and of the
+ * server (by weight) picks. The kept cards keep their places. `open` keeps
+ * them all. A group that loses cards keeps its full count in `total`, so its
+ * header says the truth. `at` names the group that draws "Show more". Pure,
+ * so `feedFollowUps.test.ts` fences it.
+ */
+export function foldFollowUps<
+  C extends { kind: string; draft?: string },
+  G extends { id: string; cards: C[]; total?: number },
+>(groups: readonly G[], open: boolean, shown: number = FOLLOW_UPS_SHOWN): { groups: G[]; folded: number; at: string | null } {
+  const all = groups.flatMap((g) => g.cards.filter((c) => c.kind === FOLLOW_UP_KIND));
+  const drafted = all.filter((c) => !!c.draft);
+  const kept = new Set([...drafted, ...all.filter((c) => !c.draft)].slice(0, Math.max(0, shown)));
+  let folded = 0;
+  let at: string | null = null;
+  const out = groups.map((g) => {
+    const cards = g.cards.filter((c) => c.kind !== FOLLOW_UP_KIND || kept.has(c));
+    if (cards.length === g.cards.length) return g;
+    folded += g.cards.length - cards.length;
+    at ??= g.id;
+    return { ...g, cards, total: g.total ?? g.cards.length };
+  });
+  return open ? { groups: [...groups], folded: 0, at: null } : { groups: out, folded, at };
+}
+
+/**
+ * PW-1 (live review of task 5787). Inside each group, the `no_answer` cards
+ * fill the places that `no_answer` cards hold, the drafted cards first, and
+ * each set in the server's order. Every other card keeps its place. So the
+ * first follow-up slot of a group holds a drafted card, and a cut that keeps
+ * only the first slots (`feedGroups`, `topGroups`, `foldFollowUps`) shows the
+ * drafts. The scores do not change (`feed_rank.py`). Pure: the same array
+ * comes back when nothing moves.
+ */
+export function draftsFirst<C extends { kind: string; group: string; draft?: string }>(cards: readonly C[]): C[] {
+  let out: C[] | null = null;
+  const groups = new Set(cards.filter((c) => c.kind === FOLLOW_UP_KIND).map((c) => c.group));
+  for (const group of groups) {
+    const slots: number[] = [];
+    cards.forEach((c, i) => {
+      if (c.kind === FOLLOW_UP_KIND && c.group === group) slots.push(i);
+    });
+    const now = slots.map((i) => cards[i]);
+    const ranked = [...now.filter((c) => !!c.draft), ...now.filter((c) => !c.draft)];
+    if (ranked.every((c, i) => c === now[i])) continue;
+    out ??= [...cards];
+    slots.forEach((slot, i) => {
+      out![slot] = ranked[i];
+    });
+  }
+  return out ?? (cards as C[]);
+}
+
+/** "Show more · 2 follow-ups": the words of the fold. */
+export function followUpsMoreLabel(n: number): string {
+  return `Show more · ${n} follow-up${n === 1 ? "" : "s"}`;
 }
 
 /** The refs of a `tap` act: `act_refs` for a merged read, else `[act_ref]`. */
@@ -1102,8 +1219,12 @@ export const FEED_KIND_LABELS: Readonly<Record<string, string>> = {
   absent_on_due: "Due while you are away",
   promise_due: "You promised",
   no_answer: "No answer yet",
+  // PW-1: the one offer "Draft follow-ups for me".
+  followup_offer: "Follow-up drafts",
   crm_followup_due: "Follow-up due",
   deal_quiet: "Quiet deal",
+  // CRM-M7 item 3: "N deals wait too long", one row for Needs you.
+  deals_waiting: "Deals waiting",
   deal_close_passed: "Close date passed",
   colleague_out: "Colleague away",
   agent_asks: "Waiting for your answer",
@@ -1132,6 +1253,8 @@ export const FEED_KIND_LABELS: Readonly<Record<string, string>> = {
   connection_ask: "Connection ask",
   // WS-STU I10a-2b: an org connection that an app needs broke. No card holds it yet.
   connection_broken: "Connection broken",
+  // LCJ-5: a connection of the org that needs an admin. No card holds it yet.
+  connection_attention: "Connection needs you",
   // CSY-12: an MCP server that stopped answering the chat. No card holds it yet.
   server_down: "Server not answering",
   // IDLE-6d: the work that the machines I may see would do when idle.

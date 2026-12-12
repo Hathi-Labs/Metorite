@@ -680,6 +680,9 @@ async def _deliver(
     if isinstance(placed, dict):
         return placed
     root, rel = placed
+    reason = await team_chat_write_refusal(rel, dest)
+    if reason:
+        return {"error": f"Path '{path}' was refused: {reason}."}
     try:
         # The same lock as the chat's own file tools and every container on
         # its dir, and the same quota rule (TenantFileStore.write).
@@ -753,6 +756,79 @@ def _thread_scoped(rel: str, ctx: Mapping[str, Any]) -> str | None:
         return None
 
 
+#: Why a chat that read a team chat may not write a file there (TC-3a).
+TEAM_CHAT_FILE_REFUSED = (
+    "this chat used a team chat, and other people or a later chat can read that "
+    "folder"
+)
+#: The same, when nobody could say whether the chat read one.
+CHAT_NOT_CHECKED = "this chat could not be checked. Try again"
+
+
+async def team_chat_write_refusal(
+    rel: str, ctx: Mapping[str, Any], *, own_slug: str | None = None,
+) -> str | None:
+    """Why the chat of this run may not write *rel*, or ``None`` (TC-3a,
+    ``team_chats.md`` §6.1).
+
+    Only a person whom the admin names may read a group. So a chat that read
+    one writes only where no other person reads:
+
+    * ``agent-data/`` is refused in EVERY dir. It is the memory of the agent:
+      a later run reads it (``recall_notes``), and in a shared dir a later run
+      of any member of the organization.
+    * In a dir that more than one member uses (``agent_paths.is_shared_instance``:
+      a tenant dir, a team dir and the key ``''``), only this chat's own
+      ``inputs/`` and ``outputs/`` folders are free. Each other path is
+      refused: the flat folders, another thread's folder and the root.
+    * In a personal dir (``u:<email>``), each other path is free.
+
+    *rel* is the RESOLVED path, so ``outputs/../agent-data/x`` and a link read
+    as the folder that they reach. *ctx* names the dir that the file goes to:
+    its ``instance`` and ``session_id``. *own_slug* is this chat's folder name,
+    for a caller that holds it. The chat is the one of the run on this frame
+    (``egress.team_chat_state``), and a fault of that read refuses. The read
+    comes last, so a file in the chat's own folder costs nothing.
+
+    Each writer of a working dir asks it: :func:`write_artifact`,
+    :func:`_deliver`, ``documents.save_outputs`` and ``TenantFileStore.write``.
+    ``save_note`` needs no call, because ``egress.STORE_WRITES`` holds it.
+    Fence: ``tests/unit/test_team_chats_files.py``.
+    """
+    from acb_skills.agent_paths import (
+        THREAD_HEADS,
+        is_personal_instance,
+        is_shared_instance,
+        is_tenant_instance,
+        thread_slug,
+    )
+
+    instance = ctx.get("instance") or ""
+    try:
+        own = own_slug or thread_slug(ctx.get("session_id"))
+    except ValueError:
+        own = ""
+    parts = [p for p in str(rel or "").replace("\\", "/").split("/") if p not in ("", ".")]
+    if not parts or parts[0] != "agent-data":
+        if not is_shared_instance(instance):
+            return None
+        if len(parts) >= 3 and parts[0] in THREAD_HEADS and own and parts[1] == own:
+            return None
+    from acb_skills import egress
+
+    state = await egress.team_chat_state()
+    if state is egress.TeamChatState.CLEAR:
+        return None
+    if state is not egress.TeamChatState.READ:
+        return CHAT_NOT_CHECKED
+    # A tenant dir sends `outputs/` to this chat's own folder, and a personal dir
+    # has one reader. In each other dir only the chat's own folder is free.
+    free = "" if is_tenant_instance(instance) or is_personal_instance(instance) else own
+    if not (free or own):
+        return TEAM_CHAT_FILE_REFUSED
+    return f"{TEAM_CHAT_FILE_REFUSED}. Save it in outputs/{free + '/' if free else ''} instead"
+
+
 def resolve_in_workspace(root: str | Path, rel: str) -> Path | None:
     """Resolve *rel* under *root*, returning it ONLY if it stays inside the root.
 
@@ -772,6 +848,27 @@ def resolve_in_workspace(root: str | Path, rel: str) -> Path | None:
     except ValueError:
         return None
     return target
+
+
+async def _refused_place(
+    root: Path, rel: str, path: str, ctx: Mapping[str, Any],
+) -> str | None:
+    """Why a run may not write *rel* in its own working dir *root*, or ``None``.
+
+    *path* is what the model sent, for the text. The chat's own folder can hold
+    a link, so *rel* resolves again first.
+    """
+    # WS-43d (review P1, fix round 1): never another chat's output folder,
+    # another member's skill folder, or the skill author marker.
+    from acb_skills.agent_paths import refused_write
+
+    real = resolve_in_workspace(root, rel)
+    if real is None:
+        return f"Path '{path}' escapes the workspace and was refused."
+    reason = refused_write(
+        root, rel, member=ctx.get("member"), thread_id=ctx.get("session_id"),
+    ) or await team_chat_write_refusal(real.relative_to(root).as_posix(), ctx)
+    return f"Path '{path}' was refused: {reason}." if reason else None
 
 
 async def write_artifact(
@@ -853,15 +950,9 @@ async def write_artifact(
             return scoped
         if scoped != clean_path:
             clean_path, target = scoped, root_r / scoped
-    # WS-43d (review P1, fix round 1): never another chat's output folder,
-    # another member's skill folder, or the skill author marker.
-    from acb_skills.agent_paths import refused_write
-
-    reason = refused_write(
-        root_r, clean_path, member=ctx.get("member"), thread_id=session_id,
-    )
-    if reason:
-        return {"error": f"Path '{path}' was refused: {reason}."}
+    refused = await _refused_place(root_r, clean_path, path, ctx)
+    if refused:
+        return {"error": refused}
 
     # Ensure parent directory exists
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -1353,7 +1444,7 @@ GENUI_TEMPLATES: frozenset[str] = frozenset({
     "weatherCard", "statDashboard", "barChart", "sparkTrend", "comparison",
     "progressTracker", "recipeCard", "flightStatus", "trainStatus", "formCard",
     "optionPicker", "timeline", "taskBoard", "dataGrid", "reportCard",
-    "planCard", "chart", "report", "reminderCard", "buddyHello",
+    "planCard", "chart", "report", "reminderCard", "buddyHello", "formPreview",
 })
 
 #: The renderer drops a node deeper than this (``Node``'s depth guard).
@@ -1640,6 +1731,7 @@ GENUI_TEMPLATE_SHAPES: Mapping[str, str] = MappingProxyType({
     "report": "{ kind?('metorite.report'), path?, pdf?, title, subtitle?, for?, date?, period?, summary?(bold, italic, lists), kpis?:[{label,value,unit?,delta?,good?('up'|'down')}](8), sections:[{ heading?, text?, bullets?:[string], visual?:{ kind('chart'|'stats'|'table'|'board'|'timeline'|'gantt'|'agenda'), title?, ... } }](1-30), sources?:[string] }",
     "reminderCard": "{ reminderId, title, when?, zone?, state('scheduled'|'due'|'unconfirmed'|'done'|'dropped'|'cancelled'), resolution?, kind?('action'|'notice'), link? }",
     "buddyHello": "{ chips:[{ id('tour'|'ask'|'look'), label }] }",
+    "formPreview": "{ form_id }",
 })
 
 #: The templates that collect the member's input. Each one pairs with
@@ -1845,7 +1937,7 @@ async def emit_generative_ui(ui: str) -> dict:
        statDashboard, barChart, sparkTrend, comparison, progressTracker,
        recipeCard, flightStatus, trainStatus, formCard, optionPicker,
        timeline, taskBoard, dataGrid, reportCard, planCard, chart, report,
-       reminderCard, buddyHello. To get
+       reminderCard, buddyHello, formPreview. To get
        the data shape of a template, call with its name and no ``data``. Nothing is
        drawn. An empty or unknown name returns the shape of each template.
 
@@ -1946,6 +2038,12 @@ async def emit_generative_ui(ui: str) -> dict:
                 from orchestrator.executor import _pending_user_input
                 _pending_user_input.pop(_request_id, None)
             return {"ok": False, "error": "no active run stream to render into"}
+        # ASK-1 (task 5887): read the steers BEFORE the card reaches the
+        # member. A new steer then closes a blocking card.
+        _baseline = None
+        if _blocking and _fut is not None:
+            from acb_skills.ask_tools import question_baseline
+            _baseline = question_baseline()
         await queue.put({
             "type": "CUSTOM",
             "name": "generative_ui",
@@ -1960,10 +2058,41 @@ async def emit_generative_ui(ui: str) -> dict:
                 _pending_user_input,
                 wait_user_future,
             )
+
+            from acb_skills.ask_tools import (
+                QUESTION_CLOSED_TEXT,
+                question_closed_by_message,
+                question_outcome,
+                question_resolved_event,
+                question_was_parked,
+                stop_question_watch,
+                watch_question,
+            )
+            _watch = watch_question(_fut, _baseline, _request_id or "")
+            _outcome = "CANCELLED"
             try:
                 _result = await wait_user_future(_fut, 3600)
+                _outcome = question_outcome(_result)
+            except TimeoutError:
+                _outcome = "TIMEOUT"
+                raise
             finally:
                 _pending_user_input.pop(_request_id, None)
+                stop_question_watch(_watch)
+                # The card closes in each tab. A parked card stays open.
+                with contextlib.suppress(Exception):
+                    if _request_id and not question_was_parked(_request_id):
+                        await queue.put(question_resolved_event(_request_id, _outcome))
+            if question_closed_by_message(_result):
+                # ASK-1: the member wrote in the chat. Their words come next.
+                return {
+                    "ok": True,
+                    "closed_by_message": True,
+                    "response": None,
+                    "note": QUESTION_CLOSED_TEXT,
+                    "request_id": _request_id,
+                    **_warn_fields(_ui_warnings),
+                }
             # The member's "Not now" (owner request, 2026-10-18): the run
             # goes on, and the note says what to do without the answer. The
             # ``declined`` key lets the chat draw the card as "Not answered"

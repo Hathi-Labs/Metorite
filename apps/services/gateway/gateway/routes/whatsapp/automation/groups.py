@@ -31,8 +31,8 @@ _log = get_logger("gateway.whatsapp.groups")
 
 _SUMMARY_MODEL = "tier-balanced"
 _FALLBACK_MODEL = "tier-fast"
-_MSG_LIMIT = 60
-_MSG_MAX_CHARS = 300
+_MSG_LIMIT = 200
+_MSG_MAX_CHARS = 1000
 _MAX_KEY_POINTS = 5
 _SENTIMENTS = {"positive", "neutral", "negative", "mixed"}
 # Cap how many stale groups one scheduled pass will summarize (LLM cost bound).

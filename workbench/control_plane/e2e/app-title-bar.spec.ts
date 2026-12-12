@@ -189,6 +189,8 @@ const PAGES: Array<[string, string]> = [
   ["Integrations", "/integrations"],
   // Live since 2026-10-18 (WS-61 KB-12). It was preview from KB-0.
   ["Knowledge", "/knowledge"],
+  // Live since 2026-12-11 (TC-L1, task 6161). It was preview from TC-4.
+  ["Team chats", "/team-chats"],
   ["Teams", "/settings/groups"],
   ["Roles", "/settings/roles"],
   ["Billing", "/settings/billing"],
@@ -292,15 +294,14 @@ test.describe("at 1024 with the sidebar open, nothing leaves the bar", () => {
       await expect(bar.getByRole("heading", { level: 1, name: "Calendar" })).toBeVisible();
       // The sidebar is open, as the member left it.
       await expect(page.locator("aside[data-collapsed]")).toHaveAttribute("data-collapsed", "false");
-      // The maximal state was reached: each of these is in the bar.
-      await expect(bar.locator('[title*="due within 2 weeks"]')).toBeVisible();
-      for (const name of ["Start day", "Review", "Fit what's left", "Calendar settings", "Previous", "Next"]) {
+      // The bar (CAL-UX-2): two menus, the switch and Settings, each with words.
+      for (const name of ["Plan my day", "New", "Calendar settings", "Previous", "Next"]) {
         await expect(bar.getByRole("button", { name }), name).toBeVisible();
       }
       await expect(bar.getByRole("button", { name: "Month" })).toBeVisible();
       const fit = await barFits(page, width);
       expect(fit.problems).toEqual([]);
-      expect(fit.controls).toBeGreaterThan(8);
+      expect(fit.controls).toBeGreaterThan(5);
     });
   }
 

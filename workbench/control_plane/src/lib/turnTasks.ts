@@ -33,10 +33,13 @@ export const OTHER_PROJECT_TOOLS: readonly string[] = [
   // SW-121c (task 5039): who answers for the member. No row of the three
   // stand-in tools prints a task number.
   "add_answer_stand_in",
+  // FORGE-W4: the machines and the sessions of the member's own agents.
+  "agent_places",
   "agent_questions",
   // WS-AGA AGA-11: the agents at work and the runs of one agent. Neither
   // prints a task number.
   "agent_recent_runs",
+  "agent_sessions",
   "agents_list",
   "answer_agent_question",
   "answer_stand_ins",
@@ -47,6 +50,8 @@ export const OTHER_PROJECT_TOOLS: readonly string[] = [
   "needs_attention",
   "remove_answer_stand_in",
   "set_project_github_repo",
+  "start_agent",
+  "stop_agent",
   "triage_verdict",
 ];
 

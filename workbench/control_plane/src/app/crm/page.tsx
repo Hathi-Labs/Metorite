@@ -71,14 +71,43 @@ import KanbanBoard from "./components/KanbanBoard";
 import MoveModal from "./components/MoveModal";
 import ChangeHistoryCard from "./components/ChangeHistory";
 import PipelineSettings from "./components/PipelineSettings";
+import PipelineStages from "./components/PipelineStages";
 import QuickCreateModal from "./components/QuickCreateModal";
 import RecordList from "./components/RecordList";
+import ConversionStrip from "./components/ConversionStrip";
+import { stripDealPipeline } from "./lib/funnelStrip";
+import StageTime from "./components/StageTime";
+import FunnelScreen from "./components/FunnelScreen";
+import ExploreScreen from "./components/ExploreScreen";
+import ProductsScreen from "./components/ProductsScreen";
+import { productsTabGone } from "./lib/prices";
+import LeadReports from "./components/LeadReports";
 import Reports from "./components/Reports";
 import RecordSheet from "./components/RecordSheet";
 import ModuleList from "./components/ModuleList";
 import ModuleRecordSheet from "./components/ModuleRecordSheet";
+import BulkDialog, { BulkBar, type BulkWhat } from "./components/BulkEdit";
+import RecordTags from "./components/RecordTags";
+import TagsCard from "./components/TagsCard";
+import LeadAssignCard from "./components/LeadAssignCard";
+import DeleteRecord, { type DeleteAsk } from "./components/DeleteRecord";
+import ImportCard from "./components/ImportCard";
+import DuplicatesCard from "./components/DuplicatesCard";
+import RecycleBinCard from "./components/RecycleBinCard";
+import ValueGroupsCard from "./components/ValueGroupsCard";
+import { TAG, tagFilters, withTags } from "./lib/tags";
+import { useTags } from "./lib/useTags";
+import { LEAD_SOURCE, leadSourceFilters, withLeadSource } from "./lib/valueGroups";
+import { isImportEntity, type ImportEntity } from "./lib/importData";
+import { useValueGroups } from "./lib/useValueGroups";
+import NewModuleDialog from "./components/NewModuleDialog";
+import NewModuleRecordDialog from "./components/NewModuleRecordDialog";
+import { useCachedResource } from "@/lib/useCachedResource";
+import type { FieldDef } from "./lib/fields";
+import { isOwn, makeModuleOffered } from "./lib/ownModules";
 import { moduleLabel, type ModuleLink } from "./lib/modules";
 import { openModuleRecord, selectModule } from "./lib/urlState";
+import { NO_PICK, filterWords, isPicked, pickScreen, togglePick, type Picked } from "./lib/bulkEdit";
 import { useCoreStates, useModules, useOverlays, useSourceLabels } from "./lib/useCrmMode";
 import { SlotSuggestionArea, useSuggestions } from "./components/Suggestions";
 import OpenQuestionsCard, { useQuestions } from "./components/OpenQuestions";
@@ -106,6 +135,7 @@ import {
 } from "./lib/connect";
 import {
   boardTotals,
+  leadLanesOf,
   orderLanes,
   missingRequiredFields,
   needsLostReason,
@@ -113,14 +143,18 @@ import {
   type RequireableField,
 } from "./lib/board";
 import { railOpenFor, readBoardRail, writeBoardRail } from "./lib/boardRail";
+import { needsOfRefusal, saveNeeds, stageNeeds, type StageNeed } from "./lib/stageRules";
 import { readShowEmpty, showEmptyStages, writeShowEmpty } from "./lib/emptyStages";
-import { shownLanes } from "./lib/boardShape";
+import { groupsClosed, shownLanes } from "./lib/boardShape";
 import { useBoardShape } from "./lib/useBoardShape";
 import { readCardSort, writeCardSort, type CardSort } from "./lib/nextActivity";
 import { chatScope } from "@/lib/sessions";
-import { chipsFor } from "./lib/filters";
+import { chipsFor, exportQuery, pointsLoadKey, queryString } from "./lib/filters";
+import { EXPLORE_START } from "./lib/exploreUrl";
+import { exploreHoldsReports, openExplore, reloadReportsTab } from "./lib/explore";
 import { pickable, readColumns } from "./lib/fields";
-import { pruneFilters } from "./lib/filterBar";
+import { customFilters, pruneFilters } from "./lib/filterBar";
+import { filterFields } from "./lib/filterFields";
 import {
   clearFilters,
   isFiltered,
@@ -132,20 +166,25 @@ import { useAllSavedViews } from "./lib/useSavedViews";
 import { useViewActions } from "./lib/useViewActions";
 import { useCrmViewCounts } from "./lib/useCrmViewCounts";
 import {
+  convertTarget,
+  leadPipelineOptions,
   orderedPipelines,
+  ownOrder,
   placesOf,
   readRemembered,
   remember,
+  resolveLeadPipeline,
   resolvePipeline,
   showPicker,
 } from "./lib/pipelines";
 import { plusLabel } from "./lib/reports";
+import { PIPELINE_GONE_NOTE, reportPipelineId } from "./lib/reportPipeline";
 import { useCompactMoney } from "./lib/useCompactMoney";
-import { setRefusalSink, useCrmStore } from "./lib/store";
+import { sameId, setRefusalSink, useCrmStore } from "./lib/store";
 import { invalidate } from "@/lib/dataCache";
 import { dropCounts } from "@/lib/savedViews/counts";
 import { useLiveRefresh } from "@/lib/liveRefresh";
-import type { EntitySlug, Lead, Status } from "./lib/types";
+import type { Deal, EntitySlug, Lead, Status } from "./lib/types";
 import {
   applySort,
   closeRecord,
@@ -155,6 +194,8 @@ import {
   isBoardView,
   isEntity,
   openRecord,
+  SHEET_ENTITY,
+  SHEET_PARAMS,
   parseView,
   selectLayout,
   selectPipeline,
@@ -167,12 +208,31 @@ import {
 } from "./lib/urlState";
 import {
   invalidateCrmMode,
+  useBulkFlag,
   useCrmMode,
   useFieldDefs,
   useFieldLayout,
+  useModulesFlag,
+  useFlowFlag,
+  useFunnelFlag,
+  useImportFlag,
+  useLeadReportsFlag,
+  useExploreFlag,
+  usePricesRead,
+  useSavedFunnelsFlag,
+  useJourneyFlag,
+  useBinLeft,
+  useLeadPointsFlag,
+  useMergeFlag,
+  useLeadAssignFlag,
+  useRecycleFlag,
+  useStageTimeFlag,
+  useStageRulesFlag,
+  useTaskLinksFlag,
   useOwners,
   useLeadPipelines,
   usePipelineCreate,
+  useStageEdit,
   usePipelines,
   useSyncStatus,
 } from "./lib/useCrmMode";
@@ -253,38 +313,136 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   const { list: suggestionList } = useSuggestions(ctx.isAdmin && ctx.mode === "mirror");
   /** The Refresh button of a module list reads page 1 again. */
   const [moduleReload, setModuleReload] = useState(0);
+  /** The Refresh button of the Reports tab reads the Funnel card again too (task 6059). */
+  const [funnelReload, setFunnelReload] = useState(0);
+  // CRX-1b (task 2734): the modules that the company makes. "New module" is for
+  // an admin of a Native CRM on `CRM_MODULES_ORGS`.
+  const modulesFlag = useModulesFlag(ctx.mode === "native");
+  // CRX 4d (task 6059): the Funnel screen of the Reports tab, with `CRM_FUNNEL_ORGS` on. The
+  // server says it for a Native CRM, and for a Mirror CRM that may read its moves (CRX 7b).
+  const funnelFlag = useFunnelFlag(true);
+  // CRX 7b: the conversion strip of the board stays Native. Its window is the last 90
+  // days, and each record of a Mirror CRM is undated, so it would always be empty.
+  const stripFlag = funnelFlag && ctx.mode === "native";
+  // CRX 6a (task 2735): the import of a file, for an admin of a Native CRM.
+  const importFlag = useImportFlag(ctx.mode === "native") && ctx.isAdmin;
+  // CRX 6c (task 6130): the ticks of a list, for an admin of a Native CRM.
+  const bulkFlag = useBulkFlag(ctx.mode === "native") && ctx.isAdmin;
+  const [bulkPick, setBulkPick] = useState<{ on: string; picked: Picked }>({ on: "", picked: NO_PICK });
+  const [bulkEditing, setBulkEdit] = useState<{ on: string; what: BulkWhat } | null>(null);
+  // CRX 6d (task 6114): a delete with an Undo, and the Recycle bin of an admin.
+  const recycleFlag = useRecycleFlag();
+  // CRX 6b (task 6131): the duplicates, for an admin.
+  const mergeFlag = useMergeFlag(ctx.isAdmin);
+  // CRX 10c: the mode read can come after the first list read. The effect below reads again then.
+  const pointsLoad = pointsLoadKey(useLeadPointsFlag(), view.sort);
+  // CRX 10b: the rules that give a new lead its owner, for an admin.
+  const leadAssignFlag = useLeadAssignFlag(ctx.isAdmin);
+  // The bin is off and it still holds records: an admin can delete one for good.
+  const binLeft = useBinLeft(ctx.isAdmin && !recycleFlag && view.tab === "settings");
+  const [deleting, setDeleting] = useState<DeleteAsk | null>(null);
+  // The list that the Import button was pressed on says what the file holds.
+  const [importEntity, setImportEntity] = useState<ImportEntity>("leads");
+  // CRX 5c (task 6113): the flow charts under the funnel, with `CRM_FLOW_ORGS` on. The server
+  // decides the mode, as for the funnel (CRX 7b).
+  const flowFlag = useFlowFlag(true);
+  // CRX 5e: a funnel with a name, and its pin on the CRM Home.
+  const savedFunnelsFlag = useSavedFunnelsFlag(ctx.mode === "native");
+  // CRX 5a (task 6105): the journey strip on a lead and a deal. The server says it for a
+  // Native CRM on `CRM_JOURNEY_STRIP_ORGS` only, so `ctx.mode` adds nothing (see `labels`).
+  const journeyFlag = useJourneyFlag(true);
+  // CRX 8a (task 6141): the tasks of a record, on its Overview.
+  const taskLinksFlag = useTaskLinksFlag();
+  // CRX 5b (task 6112): the time-in-stage card of the Reports tab.
+  const stageTimeFlag = useStageTimeFlag(true);
+  // CRX 9d (task 6150): the rules of a stage on the screen. Native and
+  // `CRM_STAGE_RULES_ORGS` on. The fields that the company made give a need
+  // its words and its input. Off the flag, no field read starts here.
+  const stageRulesFlag = useStageRulesFlag(ctx.mode === "native");
+  const { defs: dealRuleDefs } = useFieldDefs(stageRulesFlag ? "deals" : null);
+  const { defs: leadRuleDefs } = useFieldDefs(stageRulesFlag ? "leads" : null);
+  // CRX 5d (task 6126): "Leads by month" and "Which source pays", under the Funnel. Native
+  // only (CRX 7b): a Mirror record has no entry date, so it is in no month, and both are empty.
+  const leadReportsFlag = useLeadReportsFlag(ctx.mode === "native");
+  // CRX 9a: Explore, under the Reports tab, on `CRM_EXPLORE_ORGS`.
+  const exploreFlag = useExploreFlag(ctx.mode === "native");
+  const canMakeModule = makeModuleOffered({ mode: ctx.mode, flag: modulesFlag, isAdmin: ctx.isAdmin });
+  const [makingModule, setMakingModule] = useState(false);
+  const [makingRecord, setMakingRecord] = useState(false);
+  const [moduleSaving, setModuleSaving] = useState(false);
+  // The module on screen is one that the company made (it has a board and its own New).
+  const ownModule = view.tab === "module" && isOwn(modules, view.module);
+  // The fields of that module, for the "New" dialog. The list read gives them, and one row is enough.
+  const ownDefs = useCachedResource<FieldDef[] | null>(
+    makingRecord && ownModule && view.module ? `crm:module-defs:${view.module}` : null,
+    () =>
+      api
+        .listModuleRecords(view.module!, { page: 1, page_size: 1 })
+        .then((res) => res.field_defs ?? null),
+  );
   const { isMobile } = useViewMode();
   // The deal pipelines (CRM-Q3). Null until read, and null when the gateway
   // has no pipelines route: then there is one implicit pipeline and no picker.
   const { pipelines, loading: pipelinesLoading } = usePipelines(true);
   // CRM-M3a: "New pipeline" for an admin of a Native CRM on the flag.
   const pipelineCreate = usePipelineCreate(ctx.isAdmin && ctx.mode === "native");
+  // CRM-M3c: the stage editor, and the own column order of each pipeline.
+  const stageEdit = useStageEdit(ctx.mode === "native");
+  const ownPlaces = ownOrder(stageEdit, pipelines);
   // CRM-FORMS-UI (task 4934): the Forms tab. Native and `CRM_FORMS_ORGS` on.
-  const { gate: formsGate, flagOn: formsFlag } = useFormsGate(ctx.mode);
+  const { gate: formsGate, flagOn: formsFlag, landing: formsLanding, studio: formsStudio, retry: formsRetry, draft: formsDraft, kit: formsKit } = useFormsGate(ctx.mode);
   const formsRow = showFormsRow(ctx.mode, formsFlag);
+  // CRX 10f-1 (task 6199): the Products tab, while `prices` of `GET /crm/mode` is true.
+  const pricesRead = usePricesRead(ctx.mode === "native");
+  const productsRow = pricesRead.on;
+  // A `?tab=products` with the flag off, or in Mirror mode, goes to the default tab.
+  // `replaceView` leaves no bad link for Back to return to.
+  const productsGone = productsTabGone(view.tab, pricesRead);
+  useEffect(() => {
+    if (productsGone) replaceView(viewHref(parseView("")));
+  }, [productsGone]);
   const [formsReload, setFormsReload] = useState(0);
   // The rail row that a member clicked while the editor held edits (asks through ConfirmDialog).
   const [leaveTab, setLeaveTab] = useState<CrmView["tab"] | null>(null);
-  // CRM-M4a: the lead pipelines of a Native CRM, for the Lead statuses card
-  // of CRM settings. No other tab reads them yet.
-  const { pipelines: leadPipelines } = useLeadPipelines(
-    ctx.mode === "native" && view.tab === "settings",
+  // CRM-M4a: the lead pipelines of a Native CRM, for CRM settings. CRM-M4b: for
+  // the Leads picker, a new lead and the convert dialog too.
+  const { pipelines: leadPipelines, loading: leadPipelinesLoading } = useLeadPipelines(
+    ctx.mode === "native",
   );
   const [remembered, setRemembered] = useState<string | null>(() => readRemembered());
   /** The pipeline a request filters by, or null for "no filter". */
   const pipelineId = resolvePipeline(pipelines, view.pipelineId, remembered);
+  /** CRM-M4b: the lead pipeline on the Leads tab, `none` for the default list, or null for all. */
+  const leadPipelineId =
+    view.tab === "leads" ? resolveLeadPipeline(leadPipelines, view.pipelineId) : null;
+  const shownLeadPipeline = leadPipelines?.find((p) => p.id === leadPipelineId) ?? null;
+  /** The pipeline of the list on screen: of the deals, or of the leads. */
+  const listPipelineId = view.tab === "leads" ? leadPipelineId : pipelineId;
+  /** The Leads tab waits only when the link names a lead pipeline (CRM-M4b). */
+  const leadsWait = view.tab === "leads" && Boolean(view.pipelineId) && leadPipelinesLoading;
+  /** The Reports tab reads one pipeline only when the link names a known one (CRM-M3f). */
+  const reportPipeline = view.tab === "reports" ? reportPipelineId(pipelines, view.pipelineId) : null;
   /** The view the loaders read: the URL's view plus the pipeline in effect. */
   /** The collection whose records the filters narrow: a list or a board. */
   const filterEntity: EntitySlug | null = isEntity(view.tab) ? view.tab : null;
   const { defs: filterDefs, loading: defsLoading } = useFieldDefs(filterEntity);
+  // CRX 2b (task 6056): the groups of the lead sources. Off the flag there is none.
+  const valueGroups = useValueGroups(filterEntity === "leads");
+  // CRX 6e (task 6132): the tags of the company. Off the flag there is none.
+  const tags = useTags();
+  const checkDefs = useMemo(
+    () => withTags(withLeadSource(filterEntity, filterDefs, valueGroups.on), tags.on),
+    [filterEntity, filterDefs, valueGroups.on, tags.on],
+  );
   /** The owner filter's choices: every member and record owner (CRM-X1). */
-  const owners = useOwners(filterEntity !== null);
+  // Always read: every surface names an owner by the name of this list.
+  const owners = useOwners(true);
   // A filter the gateway would refuse is dropped before the fetch (CRM-Q8):
   // a saved view can name a custom field that is gone, and one 422 would
   // empty the whole list.
   const pruned = useMemo(
-    () => pruneFilters(view, filterDefs, ctx.mode === "mirror"),
-    [view, filterDefs, ctx.mode],
+    () => pruneFilters(view, checkDefs, ctx.mode === "mirror"),
+    [view, checkDefs, ctx.mode],
   );
   // The member, for the choices this browser keeps (`lib/emptyStages.ts`,
   // `lib/nextActivity.ts`). Each is kept per member and organization.
@@ -297,13 +455,16 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   );
   const cardSort: CardSort =
     pickedSort && pickedSort.scope === memberScope ? pickedSort.sort : savedSort;
+  const exploring = exploreHoldsReports(view, exploreFlag);
   const loadView = useMemo(
-    () => ({ ...pruned.view, pipelineId, cardSort }),
-    [pruned.view, pipelineId, cardSort],
+    () => ({ ...pruned.view, pipelineId: listPipelineId, cardSort }),
+    [pruned.view, listPipelineId, cardSort],
   );
   /** Custom filters wait for the definitions that check them. */
   const hasCustom = Object.keys(view.custom).length > 0;
-  const waitingForDefs = defsLoading && hasCustom;
+  const waitingForDefs =
+    (defsLoading && hasCustom) || (valueGroups.unknown && LEAD_SOURCE in view.custom) ||
+    (tags.unknown && TAG in view.custom);
   /** The definitions failed: the custom filters cannot be checked, so nothing is fetched. */
   const unchecked = !defsLoading && pruned.unchecked;
   const boardOn = isBoardView(view);
@@ -343,6 +504,12 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     status: Status;
     needsReason: boolean;
     missing: RequireableField[];
+    /** A lead move from the record page: one `patchRecord`, and no record reload. */
+    fromRecord?: boolean;
+    /** CRX 9d: what the stage needs, on `CRM_STAGE_RULES_ORGS`. It replaces `missing`. */
+    needs?: StageNeed[];
+    /** CRX 9d: why the last save was refused. The dialog stays open with it. */
+    error?: string | null;
   } | null>(null);
 
   /**
@@ -367,6 +534,26 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
    *  request before the view changes, and a held request left the rail dead
    *  (`lib/history.ts`). */
   const go = useCallback((next: CrmView) => pushView(viewHref(next)), []);
+  // CRM-M3f: a chosen pipeline that the server answers with a 404 (it was deleted,
+  // say) falls back to all pipelines, with one plain line, so the picker stays and
+  // Retry does not send the same id again. Only a 404 of THIS pipeline counts: a
+  // 502 keeps a valid choice. `replaceView` leaves no bad link for Back to return to.
+  const [reportNotice, setReportNotice] = useState<string | null>(null);
+  /** Set by the picker, read once by the next read of the tab (CRM-M3f). */
+  const reportPick = useRef(false);
+  const reportFailure = store.reportsFailure;
+  useEffect(() => {
+    if (view.tab !== "reports" || !reportPipeline || store.loading) return;
+    if (reportFailure && reportFailure.status === 404 && reportFailure.pipelineId === reportPipeline) {
+      setReportNotice(PIPELINE_GONE_NOTE);
+      replaceView(viewHref(selectPipeline(view, null)));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view.tab, reportPipeline, reportFailure, store.loading]);
+  // The line explains the fall back and no more: it goes when the member leaves the tab.
+  useEffect(() => {
+    if (view.tab !== "reports") setReportNotice(null);
+  }, [view.tab]);
   // A click on the board or the list while a card is open shows that record in
   // the same card. It replaces the URL, so Back closes the card, as a step of
   // `j` or `k` does (ORC-1, D181).
@@ -437,7 +624,12 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     if (showHome) return;
     // Deals waits for the pipeline list, so the board loads once and not twice.
     if (view.tab === "deals" && pipelinesLoading) return;
+    if (leadsWait) return;
+    // Reports waits too, so a link with `?pipeline=` reads once (CRM-M3f).
+    if (view.tab === "reports" && pipelinesLoading) return;
     if (waitingForDefs || unchecked) return;
+    // CRX 9a: Explore holds the Reports tab, and its filters are not the filters of the reports. Reading them would waste reads and could put a banner over Explore.
+    if (exploring) return;
     if (boardOn) {
       if (view.tab === "leads") store.loadLeadBoard(loadView);
       else store.loadBoard(loadView);
@@ -446,7 +638,11 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     // `loadList("settings", …)` would request `/crm/settings` and empty the
     // screen with a 404. The vocabulary settings edits is loaded once, above;
     // reports has four reads of its own.
-    else if (view.tab === "reports") store.loadReports(loadView);
+    else if (view.tab === "reports") {
+      const picked = reportPick.current;
+      reportPick.current = false;
+      store.loadReports(loadView, reportPipeline, picked);
+    }
     else if (isEntity(view.tab)) store.loadList(view.tab, loadView);
     // ⚠️ Every field `listQuery` reads has to be in this list, `sort`/`dir`
     // included: a filter the effect does not watch is a control that changes
@@ -455,8 +651,11 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   }, [
     view.tab,
     view.layout,
-    pipelineId,
+    exploring,
+    listPipelineId,
+    reportPipeline,
     pipelinesLoading,
+    leadsWait,
     view.q,
     view.statusId,
     view.includeConverted,
@@ -475,6 +674,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     cardSort,
     landingPending,
     showHome,
+    pointsLoad,
   ]);
 
   useEffect(() => {
@@ -485,6 +685,16 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   /** The collection a LIST is showing. A board is not a list, so it is null there. */
   const listEntity: EntitySlug | null = isEntity(view.tab) && !boardOn ? view.tab : null;
   const listFieldDefs = filterDefs;
+  // CRX 6c: the ticks belong to one list with one filter. Another one starts with none.
+  const bulkQuery = listEntity
+    ? queryString({ ...exportQuery(listEntity, loadView), sort: undefined, dir: undefined })
+    : "";
+  const bulkOn = `${listEntity}${bulkQuery}`;
+  const picked = bulkFlag && bulkPick.on === bulkOn ? bulkPick.picked : NO_PICK;
+  const setPicked = (next: Picked) => setBulkPick({ on: bulkOn, picked: next });
+  const anyPicked = picked.all || picked.ids.length > 0;
+  // The dialog belongs to that list too, so another list never opens it again.
+  const bulkEdit = bulkEditing?.on === bulkOn ? bulkEditing.what : null;
   // How many fields the Columns dialog would offer. The button hides at 0.
   const { layout: columnLayout } = useFieldLayout(filterEntity);
   const columnChoices = pickable(
@@ -534,7 +744,14 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     // The settings tab's collection IS the vocabulary the whole app renders
     // from, so its re-read is the same call the page makes on mount.
     else if (view.tab === "settings") void store.loadVocabulary();
-    else if (view.tab === "reports") void store.loadReports(loadView);
+    else if (view.tab === "reports") {
+      // The funnel, and Explore when it is open, read again by this token.
+      setFunnelReload((n) => n + 1);
+      reloadReportsTab(view, exploreFlag, {
+        clearNotice: () => setReportNotice(null),
+        loadReports: () => void store.loadReports(loadView, reportPipeline),
+      });
+    }
     else if (view.tab === "module") setModuleReload((n) => n + 1);
     else if (view.tab === "forms") setFormsReload((n) => n + 1);
     else if (listEntity) void store.loadList(listEntity, loadView);
@@ -568,7 +785,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   const viewActions = useViewActions({
     scope: viewScope,
     view,
-    pipelineId,
+    // A link that names a lead pipeline keeps it while the list loads (CRM-M4b).
+    pipelineId: leadsWait ? view.pipelineId : listPipelineId,
     defaultColumns: viewScope ? readColumns(viewScope) : null,
     go,
     onError: store.setError,
@@ -592,11 +810,13 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     me: access.email,
     ctx: {
       mirror: ctx.mode === "mirror",
-      defs: filterDefs,
+      defs: checkDefs,
       defsLoading,
       pipelines,
       pipelinesLoading,
       remembered,
+      leadPipelines,
+      leadPipelinesLoading,
     },
   });
 
@@ -608,6 +828,14 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
       go(selectModule(view, module));
       if (isMobile) closeDrawer();
     },
+    make: canMakeModule
+      ? {
+          onNew: () => {
+            setMakingModule(true);
+            if (isMobile) closeDrawer();
+          },
+        }
+      : null,
   };
   function openLink(link: ModuleLink): void {
     if (link.kind === "record") openAlone(openRecord(view, PARAM_FOR[link.entity], link.id));
@@ -616,7 +844,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
 
   // The places of the pipeline on screen. The chips, the stage menu and the
   // board all read them (task #838).
-  const places = useMemo(() => placesOf(pipelines, pipelineId), [pipelines, pipelineId]);
+  const places = useMemo(() => placesOf(pipelines, pipelineId, ownPlaces), [pipelines, pipelineId, ownPlaces]);
   // A deal sits in its own pipeline. One with none gets the default one.
   const recordPipeline =
     view.record?.entity === "deals"
@@ -624,8 +852,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
       : null;
   const recordPlaces = useMemo(
     // A deal with no pipeline is in the default one, not in the board's (CRM-M3).
-    () => placesOf(pipelines, view.record?.entity === "deals" ? recordPipeline : pipelineId),
-    [pipelines, recordPipeline, pipelineId, view.record?.entity],
+    () => placesOf(pipelines, view.record?.entity === "deals" ? recordPipeline : pipelineId, ownPlaces),
+    [pipelines, recordPipeline, pipelineId, view.record?.entity, ownPlaces],
   );
   const chips = listEntity
     ? chipsFor(listEntity, statusesFor(listEntity), view, ctx.mode, places)
@@ -636,7 +864,9 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     isEntity(view.tab) && !linked ? suggestionFor(suggestionList, view.tab) : null;
 
   const totals = boardTotals(store.lanes);
-  const leadCount = store.leadLanes.reduce((n, lane) => n + lane.count, 0);
+  // CRM-M4b: the lanes of the lead pipeline on screen.
+  const leadLanes = leadLanesOf(store.leadLanes, shownLeadPipeline);
+  const leadCount = leadLanes.reduce((n, lane) => n + lane.count, 0);
   /** Every deal on the board, won and lost too, under the filters on screen. */
   const dealCount = store.lanes.reduce((n, lane) => n + lane.count, 0);
 
@@ -671,8 +901,9 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   const dealLanes = shownLanes(
     orderLanes(store.lanes, ctx.mode, places),
     showEmpty,
-    // A merged board where a card moves keeps each won and lost stage, to drop on.
-    boardShape.shape.mergeClosed && ctx.mode !== "mirror",
+    // With "Won and Lost at the end", a board where a card moves keeps each
+    // of them, to drop on (CRM tidy 3a). Off, the saved order rules (D137).
+    groupsClosed(boardShape.shape) && ctx.mode !== "mirror",
   );
   // AH-6: the dashboard is no board, so its rail follows `rail`, as on a list.
   const dealBoard = !showHome && boardOn && view.tab === "deals";
@@ -705,10 +936,64 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     document.querySelector<HTMLElement>(`[aria-label="${label}"]`)?.focus();
   }, [railOpen]);
   const mayCreate = canCreate(ctx.mode);
+  // The second lock (task 6070): the record page never draws a record whose id is
+  // not the id in the address. It shows its loading state until the right one lands.
+  const shownRecord =
+    view.record && store.record && sameId(store.record.id, view.record.id) ? store.record : null;
 
   /** A board drop, or the status pill in the sheet. Same request either way. */
   async function moveDeal(move: DealMove, target: Status) {
     await moveCard("deals", move, target);
+  }
+
+  /**
+   * A stage change from the record page: ONE save with no blank record. After a
+   * good save the record is read again, so the Timeline has its stage line and
+   * the link to Zoho (`ext_url`, which only the GET adds) stays. The re-read
+   * runs only while the sheet still names this record.
+   */
+  async function saveStage(entity: "deals" | "leads", id: string, body: Record<string, unknown>) {
+    if (await store.patchRecord(entity, id, body)) await store.refreshRecord(entity, id);
+  }
+
+  /** CRX 9d: the fields that the company made, for the needs of a stage of `entity`. */
+  function ruleDefsOf(entity: "deals" | "leads"): FieldDef[] | null {
+    return entity === "deals" ? dealRuleDefs : leadRuleDefs;
+  }
+
+  /**
+   * CRX 9d: the save of the move dialog on `CRM_STAGE_RULES_ORGS`. ONE PATCH
+   * carries the values and the stage, so a refused value moves nothing. The
+   * dialog stays open while it saves. A refusal keeps it open with the words of
+   * the gateway, and the card stays in its lane. Cancel leaves it there too.
+   */
+  async function confirmNeeds(
+    pending: NonNullable<typeof pendingMove>,
+    payload: Record<string, unknown>,
+  ) {
+    const { entity, move } = pending;
+    const kind = entity === "deals" ? "deal" : "lead";
+    // The one request of the move: the record page patches the record, and the
+    // board moves the card. Each gives null when the record moved.
+    const save = pending.fromRecord
+      ? async (body: Record<string, unknown>) => {
+          if (await store.patchRecord(entity, move.dealId, { status_id: move.toStatusId, ...body })) return null;
+          const refusal = useCrmStore.getState().refusal;
+          return { message: refusal?.message ?? null, detail: refusal?.detail };
+        }
+      : (body: Record<string, unknown>) =>
+          entity === "leads" ? store.moveLead(move, body) : store.moveDeal(move, body);
+    const result = await saveNeeds(pending.needs ?? [], payload, kind, ruleDefsOf(entity), save);
+    if (result.moved) {
+      setPendingMove(null);
+      if (pending.fromRecord) await store.refreshRecord(entity, move.dealId);
+      else if (view.record) void store.refreshRecord(view.record.entity, view.record.id);
+      return;
+    }
+    // The dialog says it, so the page banner does not say it twice.
+    if (!pending.fromRecord) store.setError(null);
+    // The held needs stay, with their answers, and the refusal adds the ones it names.
+    setPendingMove({ ...pending, needs: result.needs, error: result.error ?? api.TRY_AGAIN });
   }
 
   /** The same move for a lead on the Leads board. `move.dealId` holds the lead id. */
@@ -716,30 +1001,43 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     const onBoard: Array<Record<string, unknown>> =
       entity === "deals"
         ? store.lanes.flatMap((l) => l.rows)
-        : store.leadLanes.flatMap((l) => l.rows);
+        : leadLanes.flatMap((l) => l.rows);
     const deal =
       onBoard.find((d) => d.id === move.dealId) ??
-      (store.record as Record<string, unknown> | null);
+      (shownRecord && shownRecord.id === move.dealId ? (shownRecord as Record<string, unknown>) : null);
     // Both gates read forward, in the gateway's own order. It refuses either
     // one BEFORE writing any of the transition's three effects, so a board
     // that discovered them from an error toast would have already animated the
     // card into the lane it is not allowed to be in.
     const needsReason = Boolean(deal && needsLostReason(deal, target));
+    // CRX 9d: on `CRM_STAGE_RULES_ORGS`, a lead status has needs too, and a
+    // stage may need a field that the company made.
+    const kind = entity === "deals" ? "deal" : "lead";
+    const needs = stageRulesFlag && deal ? stageNeeds(deal, target, kind, ruleDefsOf(entity)) : null;
     // Entry requirements belong to deal stages. A lead status requires nothing.
-    const missing = deal && entity === "deals" ? missingRequiredFields(deal, target) : [];
-    if (needsReason || missing.length > 0) {
+    const missing = !needs && deal && entity === "deals" ? missingRequiredFields(deal, target) : [];
+    if (needsReason || missing.length > 0 || (needs?.length ?? 0) > 0) {
       // The picker the organization requirement needs. Requested here rather
       // than on mount because the directory is a picker, not a mirror — and
       // unconditionally rather than only for that one field, because the call
       // is idempotent and a branch on which field is missing is a branch that
       // gets it wrong once.
       store.loadDirectories();
-      setPendingMove({ entity, move, status: target, needsReason, missing });
+      setPendingMove({ entity, move, status: target, needsReason, missing, needs: needs ?? undefined });
       return;
     }
-    if (entity === "leads") await store.moveLead(move);
-    else await store.moveDeal(move);
-    if (view.record) store.loadRecord(view.record.entity, view.record.id);
+    const refused = entity === "leads" ? await store.moveLead(move) : await store.moveDeal(move);
+    // CRX 9d: the gateway saw a need that the board did not (a value the card
+    // row does not carry). The card is back in its lane, and the dialog asks.
+    const asked = stageRulesFlag && refused ? needsOfRefusal(refused.detail, kind, ruleDefsOf(entity)) : null;
+    if (asked) {
+      store.setError(null);
+      store.loadDirectories();
+      setPendingMove({ entity, move, status: target, needsReason: false, missing: [], needs: asked });
+      return;
+    }
+    // Guarded in the store: it reads only while the sheet still names this record.
+    if (view.record) void store.refreshRecord(view.record.entity, view.record.id);
   }
 
   /**
@@ -752,7 +1050,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     const rows: Array<Record<string, unknown>> =
       cameFrom.lane === null
         ? store.rows
-        : ((view.tab === "leads" ? store.leadLanes : dealLanes).find(
+        : ((view.tab === "leads" ? leadLanes : dealLanes).find(
             (lane) => lane.status.id === cameFrom.lane,
           )?.rows ?? []);
     const ids = rows.map((row) => String(row.id));
@@ -765,12 +1063,16 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     go(next);
   }
 
+  /** CRM-M4b: where the deal of the lead in the convert dialog opens. */
+  const convertsTo = convertTarget(converting ?? {}, leadPipelines, pipelines, pipelineId);
+
   async function convert(body: Record<string, unknown>) {
     if (!converting) return;
     const result = await store.convertLead(
       converting.id,
-      // The deal joins the pipeline on screen (CRM-M3). None: the default one.
-      pipelineId ? { ...body, pipeline_id: pipelineId } : body,
+      // The deal joins the pipeline on screen (CRM-M3). None: the one that the
+      // lead's pipeline feeds (CRM-M4b), else the default one.
+      convertsTo.send ? { ...body, pipeline_id: convertsTo.send } : body,
     );
     const dealId = result?.deal.id ?? null;
     setConverting(null);
@@ -814,8 +1116,14 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
       questions: questions.gate,
       openQuestions: questionsOpen,
       rules: rules.gate,
+      valueGroups: valueGroups.on,
+      imports: importFlag,
+      tags: tags.on,
+      recycle: recycleFlag || binLeft,
+      merge: mergeFlag,
+      leadAssign: leadAssignFlag,
     }),
-    [ctx.isAdmin, ctx.mode, studioAdmin, questions.gate, questionsOpen, rules.gate],
+    [ctx.isAdmin, ctx.mode, studioAdmin, questions.gate, questionsOpen, rules.gate, valueGroups.on, importFlag, tags.on, recycleFlag, binLeft, mergeFlag, leadAssignFlag],
   );
   const settingsSection = shownSection(view.section, sectionCtx);
   // CRM-U17b-2a and U17b-3: the ONE undo scope of the CRM. It follows the tab
@@ -864,6 +1172,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
             ? "Forecast, funnel, win rate and who is carrying what"
             : view.tab === "forms"
             ? "Lead capture forms for your website"
+            : view.tab === "products"
+            ? "The prices of your products"
             : view.tab === "module"
               ? moduleLabel(modules, view.module)
               : // A list view names itself. With the rail folded, the four
@@ -938,6 +1248,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
           overlays={overlays}
           states={coreStates}
           forms={formsRow}
+          products={productsRow}
           home={homeEntry}
         />
       </nav>
@@ -987,9 +1298,23 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   // the quick-create entry the old header held, at the bar's size.
   // In Mirror mode a record is made in Zoho. The verb stays, greyed out, and
   // says why (spec §3.3, CRM-U15).
-  const actions =
+  const actions = ownModule && !showHome ? (
+    // CRX-1b: a module that the company made has its own New verb, as a deal list has.
+    <Button
+      variant="secondary"
+      size="sm"
+      icon="Plus"
+      data-guide="crm.new"
+      disabled={!mayCreate}
+      title={mayCreate ? undefined : NEW_DISABLED_REASON}
+      onClick={() => setMakingRecord(true)}
+    >
+      New
+    </Button>
+  ) :
     !showHome &&
-    view.tab !== "settings" && view.tab !== "reports" && view.tab !== "module" && view.tab !== "forms" ? (
+    view.tab !== "settings" && view.tab !== "reports" && view.tab !== "module" && view.tab !== "forms" &&
+    view.tab !== "products" ? (
       <Button
         variant="secondary"
         size="sm"
@@ -1015,6 +1340,16 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
           setRemembered(id);
           go(selectPipeline(view, id));
         }}
+        widthClass="w-40"
+      />
+    ) : view.tab === "leads" && leadPipelines?.length ? (
+      // CRM-M4b: one lead pipeline, the default list, or all leads.
+      <SelectButton
+        label="Lead pipeline"
+        value={leadPipelineId ?? ""}
+        options={leadPipelineOptions(leadPipelines)}
+        defaultValue=""
+        onChange={(id) => go(selectPipeline(view, id || null))}
         widthClass="w-40"
       />
     ) : null;
@@ -1102,6 +1437,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
               overlays={overlays}
               states={coreStates}
               forms={formsRow}
+              products={productsRow}
               home={homeEntry}
             />
           </nav>
@@ -1170,6 +1506,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                     : null
                 }
                 shape={boardOn ? boardShape : null}
+                strip={boardOn && stripFlag}
                 cardDefs={filterDefs}
                 onColumns={
                   listEntity && columnChoices > 0 ? () => setChoosingColumns(true) : null
@@ -1190,6 +1527,14 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                     : null
                 }
                 exporting={exporting}
+                onImport={
+                  importFlag && isImportEntity(filterEntity)
+                    ? () => {
+                        setImportEntity(filterEntity);
+                        go(selectSection(view, "import"));
+                      }
+                    : null
+                }
               />
               <FilterBar
                 entity={filterEntity}
@@ -1200,6 +1545,10 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                 search={!boardOn || view.tab === "deals" || view.tab === "leads"}
                 stages={boardOn ? [] : chips}
                 fieldDefs={barDefs}
+                extra={[
+                  ...leadSourceFilters(filterEntity, valueGroups, view, filterDefs),
+                  ...tagFilters(tags.on, tags.tags, view),
+                ]}
                 mirror={ctx.mode === "mirror"}
                 removed={waitingForDefs ? [] : pruned.removed}
                 unchecked={unchecked}
@@ -1245,7 +1594,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
           {/* One boundary around the view. A throw ends on a sentence and a
               Reload button, and the rail stays. The key clears it when the
               member picks another view (CRM-Q3, spec section 18.6). */}
-          <CrmBoundary key={boundaryKey(withShownSection(view, sectionCtx), pipelineId)}>
+          <CrmBoundary key={boundaryKey(withShownSection(view, sectionCtx), listPipelineId)}>
           {showHome ? (
             // AH-6: the CRM dashboard, in the canvas, beside the rail.
             <AppHomeCanvas>
@@ -1263,9 +1612,18 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
               labelOf={(slug) => viewLabel(slug, labels)}
             />
           ) : boardOn ? (
+            <>
+            {stripFlag && boardShape.shape.conversionStrip && !leadsWait && (
+              <ConversionStrip
+                entity={view.tab === "leads" ? "leads" : "deals"}
+                dealPipelineId={stripDealPipeline(pipelineId, pipelines)}
+                leadPipelineId={leadPipelineId}
+                owner={view.owner ?? ""}
+              />
+            )}
             <KanbanBoard
               entity={view.tab === "leads" ? "leads" : "deals"}
-              lanes={view.tab === "leads" ? store.leadLanes : dealLanes}
+              lanes={view.tab === "leads" ? leadLanes : dealLanes}
               hiddenEmpty={view.tab === "leads" ? 0 : store.lanes.length - dealLanes.length}
               loading={store.loading}
               // CRM-Q17b item 4: a board with no record says why.
@@ -1286,7 +1644,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
               }
               onOpen={(id) => {
                 // `j` and `k` walk the cards of this lane (CRM-X4 item 5).
-                const lanes = view.tab === "leads" ? store.leadLanes : dealLanes;
+                const lanes = view.tab === "leads" ? leadLanes : dealLanes;
                 const lane = lanes.find((l) => l.rows.some((row) => row.id === id));
                 const param = view.tab === "leads" ? "lead" : "deal";
                 setCameFrom({ param, lane: lane?.status.id ?? null });
@@ -1298,6 +1656,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
               fieldDefs={filterDefs}
               failed={store.error !== null}
             />
+            </>
           ) : view.tab === "module" && view.module ? (
             // A generic Zoho module (CRM-Q6b): the shared list, read only.
             <ModuleList
@@ -1317,13 +1676,59 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
               me={access.email}
               onColumnsPicked={onColumnsPicked}
               counts={viewCounts}
+              own={ownModule}
+              onNew={ownModule && mayCreate ? () => setMakingRecord(true) : undefined}
+            />
+          ) : exploring && view.explore ? (
+            <ExploreScreen
+              view={view}
+              choice={view.explore}
+              onChange={go}
+              owners={owners}
+              mirror={ctx.mode === "mirror"}
+              reloadToken={funnelReload}
+              pipelines={pipelines}
+              pipelinesLoading={pipelinesLoading}
+              statuses={{ leads: store.leadStatuses, deals: store.dealStatuses }}
             />
           ) : view.tab === "reports" ? (
-            <Reports reports={store.reports} loading={store.loading} />
+            <Reports
+              reports={store.reports}
+              loading={store.loading}
+              pipelines={pipelines}
+              pipelineId={reportPipeline}
+              onPipeline={(id) => {
+                setReportNotice(null);
+                reportPick.current = true;
+                go(selectPipeline(view, id));
+              }}
+              notice={reportNotice}
+              stageTime={stageTimeFlag ? <StageTime pipelineId={reportPipeline} /> : null}
+              funnelScreen={funnelFlag ? <FunnelScreen pipelines={pipelines} pipelineId={reportPipeline} reloadToken={funnelReload} flow={flowFlag} mirror={ctx.mode === "mirror"} saved={savedFunnelsFlag ? { id: view.funnelId ?? null, isAdmin: ctx.isAdmin, me: access.email || null, onOpen: (id) => go({ ...view, funnelId: id }) } : null} /> : null}
+              leadReports={leadReportsFlag ? <LeadReports reloadToken={funnelReload} /> : null}
+              exploreEntry={
+                exploreFlag ? (
+                  <Button variant="secondary" size="sm" icon="ChartColumn" onClick={() => go(openExplore(view, EXPLORE_START))}>
+                    Explore
+                  </Button>
+                ) : null
+              }
+            />
+          ) : view.tab === "products" && productsRow ? (
+            // CRX 10f-1 (task 6199): its own loads and writes, through `lib/prices.ts`.
+            <ProductsScreen />
           ) : view.tab === "forms" ? (
             // CRM-FORMS-UI (task 4934): its own loads and writes, through `FormsApi`.
             <FormsSection
               gate={formsGate}
+              landing={formsLanding}
+              studio={formsStudio}
+              banners={formsRetry}
+              drafts={formsDraft}
+              kit={formsKit}
+              admin={ctx.isAdmin}
+              memberEmail={access.email || null}
+              canMakeModule={canMakeModule}
               view={view}
               reloadToken={formsReload}
               onNavigate={(next, replace) => (replace ? replaceView(viewHref(next)) : go(next))}
@@ -1332,9 +1737,38 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
             // WS-CRM CRM-M1: an admin section of its own. `shownSection` sends
             // a member to the default, so only an admin reaches this card.
             <ChangeHistoryCard />
+          ) : view.tab === "settings" && settingsSection === "value-groups" ? (
+            // CRX 2b: an admin section of its own, as the Change history is.
+            <ValueGroupsCard />
+          ) : view.tab === "settings" && settingsSection === "tags" ? (
+            // CRX 6e: an admin section of its own, as the value groups are.
+            <TagsCard />
+          ) : view.tab === "settings" && settingsSection === "lead-assign" ? (
+            // CRX 10b: an admin section of its own, as the tags are.
+            <LeadAssignCard />
+          ) : view.tab === "settings" && settingsSection === "import" ? (
+            // CRX 6a: an admin section of its own, as the value groups are.
+            <ImportCard startWith={importEntity} />
+          ) : view.tab === "settings" && settingsSection === "duplicates" ? (
+            // CRX 6b: an admin section of its own, as the import is.
+            <DuplicatesCard
+              onOpen={(entity, id) => {
+                const param = SHEET_PARAMS.find((p) => SHEET_ENTITY[p] === entity);
+                if (param) go(openRecord(view, param, id));
+              }}
+            />
+          ) : view.tab === "settings" && settingsSection === "recycle-bin" ? (
+            // CRX 6d: an admin section of its own, as the import is.
+            <RecycleBinCard
+              onOpen={(back) => {
+                const param = SHEET_PARAMS.find((p) => SHEET_ENTITY[p] === back.entity);
+                if (param) go(openRecord(view, param, back.record_id));
+              }}
+            />
           ) : view.tab === "settings" ? (
             <PipelineSettings
               section={settingsSection}
+              memberScope={memberScope}
               setup={
                 // CRM-X0: the one setup hub. It holds the connection too.
                 ctx.isAdmin ? (
@@ -1358,6 +1792,20 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
               pipelineId={pipelineId}
               showAdminCards={ctx.isAdmin}
               pipelineCreate={ctx.isAdmin && pipelineCreate}
+              stageEditor={
+                // CRM-M3c: an admin of a Native org on the flag.
+                ctx.isAdmin && stageEdit && pipelines
+                  ? (action) => (
+                      <PipelineStages
+                        pipelines={pipelines}
+                        pipelineId={pipelineId}
+                        statuses={store.dealStatuses}
+                        saving={store.saving}
+                        action={action}
+                      />
+                    )
+                  : undefined
+              }
               dealStatuses={store.dealStatuses}
               leadStatuses={store.leadStatuses}
               lostReasons={store.lostReasons}
@@ -1378,7 +1826,53 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
             // through the guard rather than cast, because the cast is what made
             // `?tab=settings` render a list of nothing on the way in.
             listEntity && (
+              <>
+              {anyPicked && (
+                <BulkBar
+                  entity={listEntity}
+                  picked={picked}
+                  total={store.total}
+                  filtered={isFiltered(view)}
+                  onAll={() => setPicked({ all: true, ids: [] })}
+                  onClear={() => setPicked(NO_PICK)}
+                  tags={(tags.tags ?? []).length > 0}
+                  onEdit={(what) => setBulkEdit({ on: bulkOn, what })}
+                />
+              )}
+              {anyPicked && bulkEdit && (
+                <BulkDialog
+                  entity={listEntity}
+                  what={bulkEdit}
+                  picked={picked}
+                  total={store.total}
+                  query={bulkQuery}
+                  filters={filterWords(
+                    view,
+                    filterFields(listEntity, [
+                      ...leadSourceFilters(listEntity, valueGroups, view, filterDefs),
+                      ...tagFilters(tags.on, tags.tags, view),
+                      ...customFilters(columnLayout?.studio === true ? columnLayout.fields : barDefs, true),
+                    ]),
+                    { statuses: statusesFor(listEntity), owners },
+                  )}
+                  owners={owners}
+                  onClose={(changed) => {
+                    setBulkEdit(null);
+                    if (changed) setPicked(NO_PICK);
+                  }}
+                  onChanged={reload}
+                />
+              )}
               <RecordList
+                pick={
+                  bulkFlag
+                    ? {
+                        has: (id) => isPicked(picked, id),
+                        onToggle: (id) => setPicked(togglePick(picked, id, store.rows.map((r) => String(r.id)))),
+                        onAll: (on) => setPicked(pickScreen(on, store.rows.map((r) => String(r.id)))),
+                      }
+                    : undefined
+                }
                 entity={listEntity}
                 fieldDefs={listFieldDefs}
                 columnKeys={activeSaved ? viewActions.columns : undefined}
@@ -1387,6 +1881,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                 onChooserClose={() => setChoosingColumns(false)}
                 rows={store.rows}
                 total={store.total}
+                rankedCap={store.rankedCap}
                 loading={store.loading}
                 statuses={statusesFor(listEntity)}
                 onLoadMore={() => void store.loadMore()}
@@ -1409,6 +1904,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                   openInCard(openRecord(view, PARAM_FOR[listEntity], id));
                 }}
               />
+              </>
             )
           )}
           </CrmBoundary>
@@ -1425,9 +1921,22 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
             entity={view.record.entity}
             id={view.record.id}
             labels={labels}
-            record={store.record}
+            record={shownRecord}
             statuses={statusesFor(view.record.entity)}
             places={recordPlaces}
+            journey={journeyFlag}
+            tags={
+              tags.on ? (
+                <RecordTags
+                  key={`${view.record.entity}:${view.record.id}`}
+                  entity={view.record.entity}
+                  id={view.record.id}
+                  all={tags.tags ?? []}
+                  onChanged={() => TAG in view.custom && reload()}
+                />
+              ) : null
+            }
+            tasks={taskLinksFlag}
             timeline={store.timeline}
             dealContacts={store.dealContacts}
             saving={store.saving}
@@ -1436,7 +1945,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
               // is its own `Modal`. Both hear one Escape, so the sheet keeps
               // still while a dialog above it is up: that key, or a click on
               // that dialog, closes the dialog and not the record.
-              if (converting || pendingMove) return;
+              if (converting || pendingMove || deleting) return;
               setCameFrom(null);
               setCallAsk(null);
               go(closeRecord(view));
@@ -1447,34 +1956,58 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
               replaceView(viewHref(selectRecordTab(view, tab)))
             }
             // No step while a dialog is open over the sheet.
-            order={converting || pendingMove ? null : recordOrder()}
+            order={converting || pendingMove || deleting ? null : recordOrder()}
             // The step replaces the URL too: Back closes the sheet, and does not
             // walk back through every record the keys passed.
             onStep={(id) =>
               replaceView(viewHref(openRecord(view, view.record!.param, id)))
             }
+            onDelete={
+              recycleFlag
+                ? (title) => setDeleting({ entity: view.record!.entity, id: view.record!.id, title })
+                : undefined
+            }
             onPatch={(body) =>
               store.patchRecord(view.record!.entity, view.record!.id, body)
             }
             onMoveStatus={(statusId) => {
-              const target = statusesFor(view.record!.entity).find(
-                (s) => s.id === statusId
-              );
+              const entity = view.record!.entity;
+              const id = view.record!.id;
+              const target = statusesFor(entity).find((s) => s.id === statusId);
               if (!target) return;
-              if (view.record!.entity === "deals") {
-                moveDeal(
-                  {
-                    dealId: view.record!.id,
-                    fromStatusId: (store.record?.status_id as string) ?? null,
+              if (entity !== "deals" && entity !== "leads") {
+                store.patchRecord(entity, id, { status_id: statusId });
+                return;
+              }
+              // One save with no blank between (CRM record race, task 6070).
+              // `moveCard` reloads the record, which unmounts the sheet and
+              // loses a half-typed note, so the record page asks first for a
+              // lost reason or a required field, and then sends ONE `patchRecord`.
+              const now = (shownRecord ?? {}) as Record<string, unknown>;
+              const needsReason = needsLostReason(now as { lost_reason_id?: string | null }, target);
+              // CRX 9d: the needs of the stage, on `CRM_STAGE_RULES_ORGS`.
+              const needs = stageRulesFlag
+                ? stageNeeds(now, target, entity === "deals" ? "deal" : "lead", ruleDefsOf(entity))
+                : null;
+              const missing = !needs && entity === "deals" ? missingRequiredFields(now as unknown as Deal, target) : [];
+              if (needsReason || missing.length > 0 || (needs?.length ?? 0) > 0) {
+                store.loadDirectories();
+                setPendingMove({
+                  entity,
+                  move: {
+                    dealId: id,
+                    fromStatusId: (shownRecord?.status_id as string) ?? null,
                     toStatusId: statusId,
                   },
-                  target
-                );
-              } else {
-                store.patchRecord(view.record!.entity, view.record!.id, {
-                  status_id: statusId,
+                  status: target,
+                  needsReason,
+                  missing,
+                  fromRecord: true,
+                  needs: needs ?? undefined,
                 });
+                return;
               }
+              void saveStage(entity, id, { status_id: statusId });
             }}
             onLog={(body) =>
               store.logActivity(view.record!.entity, view.record!.id, body)
@@ -1489,7 +2022,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
             }
             onConvert={() => {
               store.loadDirectories();
-              setConverting(store.record as unknown as Lead);
+              setConverting(shownRecord as unknown as Lead);
             }}
             onSetPrimary={(contactId) =>
               store.setPrimaryContact(view.record!.id, contactId)
@@ -1521,6 +2054,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
             onClose={() => go(closeRecord(view))}
             onOpenLink={openLink}
             onSaved={() => setModuleReload((n) => n + 1)}
+            own={isOwn(modules, view.moduleRecord.module)}
           />
         )}
         </SidePanelMotion>
@@ -1553,6 +2087,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
           entity={creating}
           saving={store.saving}
           refusal={store.refusal}
+          leadPipelines={leadPipelines}
+          leadPipelineId={leadPipelineId}
           onClose={() => setCreating(null)}
           onCreate={async (body) => {
             const entity = creating;
@@ -1570,8 +2106,65 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
         />
       )}
 
+      {/* CRX-1b (task 2734): the modules that the company makes. */}
+      {canMakeModule && (
+        <NewModuleDialog
+          open={makingModule}
+          saving={moduleSaving}
+          onClose={() => setMakingModule(false)}
+          onCreate={async (body) => {
+            setModuleSaving(true);
+            try {
+              const made = await api.createModule(body);
+              setMakingModule(false);
+              go(selectModule(view, made.api_name));
+              return null;
+            } catch (err) {
+              const refusal =
+                err instanceof api.CrmError
+                  ? { message: err.message, field: err.field ?? null }
+                  : { message: api.TRY_AGAIN, field: null };
+              return refusal;
+            } finally {
+              setModuleSaving(false);
+            }
+          }}
+        />
+      )}
+      {ownModule && view.module && (
+        <NewModuleRecordDialog
+          open={makingRecord}
+          noun={moduleLabel(modules, view.module)}
+          defs={ownDefs.data ?? null}
+          loadFailed={ownDefs.error !== null && ownDefs.error !== undefined}
+          onRetry={ownDefs.refresh}
+          owners={owners}
+          me={access.email}
+          saving={moduleSaving}
+          onClose={() => setMakingRecord(false)}
+          onCreate={async (body) => {
+            const target = view.module!;
+            setModuleSaving(true);
+            try {
+              const made = await api.createModuleRecord(target, body);
+              setMakingRecord(false);
+              setModuleReload((n) => n + 1);
+              openAlone(openModuleRecord(view, target, made.record.id));
+              return null;
+            } catch (err) {
+              return err instanceof api.CrmError
+                ? { message: err.message, field: err.field ?? null }
+                : { message: api.TRY_AGAIN, field: null };
+            } finally {
+              setModuleSaving(false);
+            }
+          }}
+        />
+      )}
+
       {converting && (
         <ConvertModal
+          dealPipeline={convertsTo.name}
           lead={converting}
           contacts={store.contacts}
           organizations={store.organizations}
@@ -1581,6 +2174,19 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
         />
       )}
 
+      {/* CRX 6d: the delete of the open record, with its Undo. */}
+      <DeleteRecord
+        ask={deleting}
+        onCancel={() => setDeleting(null)}
+        onDeleted={() => {
+          setDeleting(null);
+          setCameFrom(null);
+          setCallAsk(null);
+          go(closeRecord(view));
+        }}
+        onChanged={reload}
+      />
+
       {pendingMove && (
         <MoveModal
           statusName={pendingMove.status.name}
@@ -1589,17 +2195,28 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
           reasons={store.lostReasons}
           organizations={store.organizations}
           saving={store.saving}
+          needs={pendingMove.needs}
+          noun={pendingMove.entity === "leads" ? "lead" : "deal"}
+          error={pendingMove.error ?? null}
           onCancel={() => setPendingMove(null)}
           onConfirm={async (payload) => {
+            if (pendingMove.needs) {
+              await confirmNeeds(pendingMove, payload);
+              return;
+            }
             const { move } = pendingMove;
             setPendingMove(null);
             // The reason and the required fields travel WITH the move — one
             // PATCH that either lands or does not, rather than two that can
             // half-apply, where the half that lands is the one that moved the
             // deal.
+            if (pendingMove.fromRecord) {
+              await saveStage(pendingMove.entity, move.dealId, { status_id: move.toStatusId, ...payload });
+              return;
+            }
             if (pendingMove.entity === "leads") await store.moveLead(move, payload);
             else await store.moveDeal(move, payload);
-            if (view.record) store.loadRecord(view.record.entity, view.record.id);
+            if (view.record) void store.refreshRecord(view.record.entity, view.record.id);
           }}
         />
       )}

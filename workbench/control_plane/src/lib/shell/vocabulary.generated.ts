@@ -9,6 +9,7 @@ export const GENERATED_PANE_HREFS: readonly string[] = [
   "/artifacts",
   "/calendar",
   "/chat",
+  "/company-map",
   "/crm",
   "/dashboard",
   "/email",
@@ -23,6 +24,7 @@ export const GENERATED_PANE_HREFS: readonly string[] = [
   "/projects",
   "/studio",
   "/tasks",
+  "/team-chats",
   "/waiting",
   "/whatsapp",
 ];

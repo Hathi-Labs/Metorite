@@ -47,6 +47,25 @@ describe("the package card", () => {
   });
 });
 
+describe("the logo and the purpose on the card (STU-LOGO)", () => {
+  it("carries the purpose and the logo stamp of the summary", () => {
+    expect(packageCard(pkg({ description: "  Track purchase requests.  ", logo: "0123456789ab" })))
+      .toMatchObject({ purpose: "Track purchase requests.", logo: "0123456789ab" });
+    expect(packageCard(pkg())).toMatchObject({ purpose: "", logo: "" });
+  });
+
+  it("draws the logo, the name wrapped and never cut, and a purpose of two lines", () => {
+    const card = gallery.slice(gallery.indexOf("function PackageCard"), gallery.indexOf("function OrgPackageCard"));
+    expect(card).toContain("<PackageLogo");
+    expect(card).toMatch(/data-package-name[^>]*break-words/);
+    expect(card).not.toMatch(/data-package-name[^>]*truncate/);
+    expect(card).toMatch(/data-package-purpose[^>]*line-clamp-2/);
+    // The app stays the owner of its name and its two buttons: Live or Draft, and Open in Studio IDE.
+    expect(card).toContain("Open in Studio IDE");
+    expect(card).toContain("Live");
+  });
+});
+
 describe("the merged list", () => {
   it("lists the packages beside the Workshop apps, the newest change first", () => {
     const items = mergeLibrary([app("a")], [pkg()]);

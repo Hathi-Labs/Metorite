@@ -106,6 +106,9 @@ def db(monkeypatch: pytest.MonkeyPatch) -> _FakeDB:
     fake.seed_rows("user_permission_override", {"user_id": "u-priya"})
     fake.seed_rows("org_group_member", {"user_id": "u-priya"},
                    {"user_id": "u-priya"})
+    # TC-2a: an admin named Priya and Ravi for one team chat.
+    fake.seed_rows("team_channel_readers", {"user_id": "u-priya"},
+                   {"user_id": "u-ravi"})
     # Her own grant on the app of her unshared private install. It is not a
     # share, so the install still goes (WS-PKG PKG-4).
     fake.seed_rows("app_grants",
@@ -370,6 +373,10 @@ async def test_the_identity_and_every_grant_and_credential_are_gone(
     assert "u-priya" not in db.user_roles
     assert db.rows["user_permission_override"] == []
     assert db.rows["org_group_member"] == []
+    # TC-2a: she reads no team chat any more, and Ravi still reads his.
+    assert db.rows["team_channel_readers"] == [{"user_id": "u-ravi"}]
+    # The imports of the team chats name her no more.
+    assert [who for _s, who in db.importer_clears] == [PRIYA]
     # Her grants are gone. Ravi's grant on the app she shared is his own.
     assert db.rows["app_grants"] == [RAVI_GRANT]
     assert db.rows["chat_session_participant"] == []
@@ -516,6 +523,8 @@ async def test_the_response_says_what_happened_table_by_table(
         "role_grants": 1,
         "permission_overrides": 1,
         "group_memberships": 2,
+        # TC-2a: her one named read of a team chat. The chat stays.
+        "team_chat_readers": 1,
         "room_participations": 1,
         "app_grants": 1,
         "app_tool_grants": 1,
@@ -603,6 +612,10 @@ async def test_the_response_says_what_happened_table_by_table(
         "knowledge_proposals": 0,
         # WS-55 SW-10a: the fake holds no strand of her agent runs. They stay.
         "agent_run_strands": 0,
+        # FORGE-3: the fake holds no start order of hers. They stay.
+        "agent_run_starts": 0,
+        # FORGE-W8: the fake holds no seen mark of hers. They stay.
+        "agent_run_seen": 0,
         # WS-39 SP-1: the fake holds no cycle capacity row of hers. It stays.
         "cycle_capacity": 0,
         # WS-PKG PKG-4: the org install and the group install she made.
@@ -1526,6 +1539,20 @@ def test_no_keep_clause_survives_a_cascade_on_the_delete_side() -> None:
         )
 
 
+#: TC-5a (``team_chats.md`` §6.2). The marks of a member on what happened in a
+#: team chat. No count, no audit row and no list may say that an insight
+#: exists, and the purge shows the count of each table on its lists. So the
+#: marks are on no list, and they go with the ``app_user`` row in the same
+#: transaction. The R8 proof is ``test_team_chats_insights_r8.py``.
+_PURGED_WITH_NO_COUNT = frozenset({"team_channel_insight_marks"})
+
+
+def test_a_table_that_is_purged_with_no_count_goes_with_the_member() -> None:
+    from tests.unit._schema_cascade import cascade_closure
+
+    assert cascade_closure("app_user") >= _PURGED_WITH_NO_COUNT
+
+
 def test_every_person_keyed_cascade_child_is_reported_on_one_side_or_other(
 ) -> None:
     """The rule that forces `gtd_projects` onto the list at all.
@@ -1555,7 +1582,7 @@ def test_every_person_keyed_cascade_child_is_reported_on_one_side_or_other(
 
     from tests.unit._schema_cascade import columns_of
 
-    listed = {r.table for r in (*_PURGE_DELETES, *_PURGE_KEEPS)}
+    listed = {r.table for r in (*_PURGE_DELETES, *_PURGE_KEEPS)} | _PURGED_WITH_NO_COUNT
     person_columns = {"user_id", "owner_email", "user_email"}
 
     unreported = sorted(
@@ -1680,7 +1707,7 @@ def test_every_table_with_a_person_column_is_on_a_list() -> None:
 
     keyed = {t for t in tables() if columns_of(t) & _PERSON_COLUMNS}
     sorted_out = {r.table for r in (*_PURGE_DELETES, *_PURGE_KEEPS)} | set(
-        _PURGED_THROUGH_THE_REGISTRY) | set(_PURGED_THROUGH_A_STORE)
+        _PURGED_THROUGH_THE_REGISTRY) | set(_PURGED_THROUGH_A_STORE) | _PURGED_WITH_NO_COUNT
     unsorted = sorted(keyed - sorted_out - _PERSON_TABLES_NOT_YET_SORTED)
     assert not unsorted, (
         f"these tables carry a person column and are on no list: {unsorted}. "

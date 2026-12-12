@@ -17,6 +17,7 @@ these helpers in the order of §2.3.
 * :func:`plain_number` is the strict number rule of the gateway total
   (§2.3a, decision d). :class:`Adder` adds the pages.
 * :func:`daily_budget` is the budget of §2.3a, decision c.
+* :func:`limit_kind` says which limit of the API a 429 names (task 6024).
 * :func:`project` keeps the fields of a projection of each row, and
   :func:`table` gives the projected rows as columns and rows, the form that
   the chat gets and that the size check measures (API-10c-P).
@@ -96,6 +97,19 @@ MAX_DEPTH = 32
 
 #: The longest error message of the API that a refusal passes on.
 MAX_MESSAGE = 200
+
+#: The two limits that a 429 of an API can name (task 6024). ``busy`` ends in
+#: minutes, and ``daily_limit`` ends tomorrow.
+LIMIT_BUSY = "busy"
+LIMIT_DAILY = "daily_limit"
+
+#: The CLOSED list of the error codes that name the limit of the day, by the
+#: id of the template. Zoho Books names 45 for its plan's limit of the day,
+#: 44 for each minute and 1070 for the calls at the same time
+#: (https://www.zoho.com/books/api/v3/introduction/, read 2026-12-10). Each
+#: other code of a 429 is :data:`LIMIT_BUSY`. This map is not a field of the
+#: template, so ``connect.ops_hash`` never reads it.
+DAILY_LIMIT_CODES: Mapping[str, frozenset[str]] = {"zoho_books": frozenset({"45"})}
 
 #: The strict shape of a number in text: ASCII digits, an optional minus and
 #: an optional decimal part. No leading zero, no comma, no exponent, no space.
@@ -327,6 +341,22 @@ def error_message(body: bytes, forms: Iterable[str], strip: Strip) -> str:
     if not isinstance(data, dict) or not isinstance(data.get("message"), str):
         return ""
     return clean_text(data["message"], forms, strip)
+
+
+def limit_kind(template_id: str, body: bytes) -> str:
+    """:data:`LIMIT_DAILY` when the ``code`` of a 429 answer is in
+    :data:`DAILY_LIMIT_CODES`, else :data:`LIMIT_BUSY` (task 6024).
+
+    It reads the code only, and it answers one of two fixed words. No text of
+    the API leaves this function."""
+    codes = DAILY_LIMIT_CODES.get(template_id, frozenset())
+    try:
+        data = json.loads(body) if codes else None
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        data = None
+    code = data.get("code") if isinstance(data, dict) else None
+    named = isinstance(code, int | str) and not isinstance(code, bool) and str(code) in codes
+    return LIMIT_DAILY if named else LIMIT_BUSY
 
 
 # ── The gateway total ───────────────────────────────────────────────────────
@@ -738,7 +768,10 @@ __all__ = [
     "AGE_BUCKETS",
     "AGE_RULE",
     "CONTEXT_VALUE",
+    "DAILY_LIMIT_CODES",
     "DEFAULT_DAILY_BUDGET",
+    "LIMIT_BUSY",
+    "LIMIT_DAILY",
     "MAX_DEPTH",
     "MAX_EXPONENT",
     "MAX_FIGURE",
@@ -759,6 +792,7 @@ __all__ = [
     "currency_of",
     "daily_budget",
     "error_message",
+    "limit_kind",
     "parse",
     "plain_number",
     "project",

@@ -786,6 +786,13 @@ def _altered_not_null_defaults(bare: str, table: str) -> set[str]:
     }
 
 
+def _journey_bare() -> str:
+    """The migration of the journey log (CRX 4a), found by content, with no comment."""
+    from tests.unit.test_crm_journey_log import migration
+
+    return re.sub(r"--.*$", "", migration().read_text(encoding="utf-8"), flags=re.M)
+
+
 def test_the_defaulted_not_null_map_matches_the_migration(
     bare: str, discipline_bare: str, overlay_bare: str,
 ) -> None:
@@ -798,6 +805,10 @@ def test_the_defaulted_not_null_map_matches_the_migration(
             | _overlay_added(overlay_bare, table, not_null_default=True)
             # Migration 288 (CRM-U6): `probability` on the lead statuses.
             | _overlay_added(_lead_probability_bare(), table, not_null_default=True)
+            # The journey log (CRX 4a): `event` on the stage log.
+            | _altered_not_null_defaults(_journey_bare(), table)
+            # CRX 9d (migration 762): `required_fields` on the lead statuses.
+            | _altered_not_null_defaults(_lead_rules_bare(), table)
         ) - _PLATFORM_STAMPED
         assert declared == set(declared_map), (
             f"{table}: the migration declares NOT NULL DEFAULT on "
@@ -833,17 +844,58 @@ def test_every_crm_table_with_such_a_column_is_in_the_map(bare: str) -> None:
 # migration here, so a renumber in review costs nothing (R1).
 
 
-def _discipline_migration() -> Path:
+#: The ALTER that adds ``required_fields`` to one status table. CRX 9d
+#: (migration 762) adds the column to ``crm_lead_statuses`` too, so the finder
+#: of each migration names its table.
+def _adds_required_fields(table: str) -> re.Pattern[str]:
+    return re.compile(
+        rf"ALTER\s+TABLE\s+{table}\s+ADD\s+COLUMN\s+IF\s+NOT\s+EXISTS\s+required_fields\b",
+        re.I,
+    )
+
+
+def _migration_adding_required_fields(table: str) -> Path:
+    pattern = _adds_required_fields(table)
     found = [
         path for path in sorted(MIGRATIONS.glob("*.sql"))
         if path.name != "schema.generated.sql"
-        and "ADD COLUMN IF NOT EXISTS required_fields" in path.read_text(encoding="utf-8")
+        and pattern.search(path.read_text(encoding="utf-8"))
     ]
     assert len(found) == 1, (
-        f"expected exactly one migration adding required_fields, found "
+        f"expected exactly one migration adding {table}.required_fields, found "
         f"{[p.name for p in found]}"
     )
     return found[0]
+
+
+def _discipline_migration() -> Path:
+    return _migration_adding_required_fields("crm_deal_statuses")
+
+
+def _lead_rules_bare() -> str:
+    """CRX 9d: the migration that adds ``required_fields`` to the lead statuses,
+    found by CONTENT (R1), with no comment."""
+    path = _migration_adding_required_fields("crm_lead_statuses")
+    return "\n".join(
+        re.sub(r"--.*$", "", line)
+        for line in path.read_text(encoding="utf-8").splitlines()
+    )
+
+
+def test_the_lead_rules_migration_is_expand_only() -> None:
+    """R6, CRX 9d (task 6150): one column on `crm_lead_statuses`, NOT NULL with
+    an empty default, so each status of today needs nothing. Nothing dropped,
+    renamed or tightened, and the lock wait is bounded."""
+    bare = _lead_rules_bare()
+    added = re.findall(r"ADD\s+COLUMN(?:\s+IF\s+NOT\s+EXISTS)?\s+(\w+)", bare, re.I)
+    assert added == ["required_fields"]
+    assert re.findall(r"ALTER\s+TABLE\s+(\w+)", bare, re.I) == ["crm_lead_statuses"]
+    assert _altered_not_null_defaults(bare, "crm_lead_statuses") == {"required_fields"}
+    assert re.search(r"required_fields\s+TEXT\[\]\s+NOT\s+NULL\s+DEFAULT\s+'\{\}'", bare)
+    assert "IF NOT EXISTS" in bare
+    assert re.search(r"SET\s+lock_timeout", bare, re.I)
+    for forbidden in ("DROP", "RENAME", "SET NOT NULL", "UPDATE ", "DELETE "):
+        assert forbidden not in bare.upper(), forbidden
 
 
 @pytest.fixture(scope="module")
@@ -1018,9 +1070,11 @@ def test_rot_never_defaults_to_a_threshold(discipline_bare: str) -> None:
 
 
 def test_lead_statuses_gain_nothing(discipline_bare: str) -> None:
-    """Both columns are deal-only, the same asymmetry `probability` has: the
-    allowlist is deal columns, and rot is measured off `status_changed_at`,
-    which migration 144 gave deals and withheld from leads."""
+    """The WS-26h migration touches the deal stages only: rot is measured off
+    `status_changed_at`, which migration 144 gave deals and withheld from
+    leads. CRX 9d gives the lead statuses `required_fields` in its own
+    migration (762), and `test_the_lead_rules_migration_is_expand_only`
+    holds that one."""
     assert "crm_lead_statuses" not in discipline_bare
 
 
@@ -1085,7 +1139,15 @@ def test_the_deal_only_field_set_matches_the_schema(
     } | _overlay_added(overlay_bare, "crm_deal_statuses")
     lead = _declared_columns(bare, "crm_lead_statuses") | _overlay_added(
         overlay_bare, "crm_lead_statuses",
-    ) | _lead_probability_added()
+    ) | _lead_probability_added() | {
+        # CRX 9d (migration 762): `required_fields` on the lead statuses.
+        column for altered, column in re.findall(
+            r"ALTER\s+TABLE\s+(\w+)\s+ADD\s+COLUMN(?:\s+IF\s+NOT\s+EXISTS)?\s+(\w+)",
+            _lead_rules_bare(),
+            re.I,
+        )
+        if altered == "crm_lead_statuses"
+    }
     # Intersected with the payload model: a deal-only column no request body
     # can name needs no refusal, because no request can offer it.
     expected = (deal - lead) & set(StatusIn.model_fields)

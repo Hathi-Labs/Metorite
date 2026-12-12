@@ -32,6 +32,14 @@ The rules, in order:
    is an empty answer and marks nothing. A ``DDGSException`` that holds an
    engine fault counts as a refusal. A timeout and each other fault keep the
    long mark.
+   The ddgs engines fail often on plain queries, so one shared helper
+   (:func:`ddgs_text`, used by this list and by the old chain in
+   ``web_tools``) runs a second key-less pass when ``backend="auto"`` gives no
+   hit. The second pass names ``DDGS_SECOND_BACKEND``. It runs inside the same
+   turn and the same try, so the turn and spacing rules above stay true. The
+   helper drops an ad redirect from each hit list (Bing ``aclick`` and
+   ``ck/a``, DuckDuckGo ``y.js``). It logs ``web_search.empty`` with
+   ``provider`` and ``pass`` (``first`` or ``second``), and never the query.
 
 Every provider call has its own timeout. A fault in one provider is a mark and a
 log line, never an exception to the caller.
@@ -68,13 +76,16 @@ DDGS_BACKOFF_S = 1.5
 DDGS_REFUSED_TTL_S = 45.0
 #: The most time that one call waits for its turn, and the time of one try.
 DDGS_QUEUE_WAIT_S = 30.0
-DDGS_ATTEMPT_S = PROVIDER_TIMEOUT_S + 2
+#: One try holds two passes (the second pass runs when the first is empty).
+DDGS_ATTEMPT_S = 2 * PROVIDER_TIMEOUT_S + 2
+#: The fixed engine list of the second pass. ddgs reads a comma list.
+DDGS_SECOND_BACKEND = "brave,mojeek,duckduckgo"
 #: The outer limit of one ddgs call. Each inner limit fires before it.
 DDGS_TOTAL_S = DDGS_QUEUE_WAIT_S + 2 * DDGS_ATTEMPT_S + DDGS_BACKOFF_S + DDGS_SPACING_S + 2
 _DDGS_POLL_S = 0.05
 #: Caps on the text of one hit.
 TITLE_CHARS = 200
-SNIPPET_CHARS = 300
+SNIPPET_CHARS = 1000
 URL_CHARS = 500
 
 SOURCE_WEB = "web"
@@ -375,6 +386,64 @@ def _ddgs_empty(exc: BaseException) -> bool:
     return _ddgs_refused(exc) and exc.args == ("No results found.",)
 
 
+#: A hit whose URL is an ad redirect, never a page (host, path prefix).
+_AD_REDIRECTS: tuple[tuple[str, str], ...] = (
+    ("bing.com", "/aclick"),
+    ("bing.com", "/ck/a"),
+    ("duckduckgo.com", "/y.js"),
+)
+
+
+def is_ad_redirect(url: str | None) -> bool:
+    """True for a Bing click redirect or a DuckDuckGo ad link."""
+    try:
+        parts = urlsplit((url or "").strip())
+    except ValueError:
+        return False
+    host = (parts.hostname or "").lower()
+    path = parts.path.lower()
+    return any(
+        (host == h or host.endswith("." + h)) and path.startswith(prefix)
+        for h, prefix in _AD_REDIRECTS
+    )
+
+
+def ddgs_text(ddgs_cls: type, query: str, n: int) -> list[dict]:
+    """The one ddgs text search of both chains (rule 7). It runs in a thread.
+
+    Pass one is ``backend="auto"``. When it gives no hit, pass two names
+    ``DDGS_SECOND_BACKEND``. Each empty pass logs ``web_search.empty``, with no
+    query text. Pass two runs for an empty answer only. Any other fault of pass one is
+    raised at once. An empty text that pass two does not clear is raised
+    again, so the caller keeps its retry. Ad redirects leave the rows.
+    """
+    first_exc: Exception | None = None
+    rows: list[dict] = []
+    try:
+        with ddgs_cls() as ddgs:
+            rows = [r for r in ddgs.text(query, max_results=n, backend="auto")
+                    if not is_ad_redirect(r.get("href"))]
+    except Exception as exc:
+        first_exc = exc
+    if rows:
+        return rows
+    if first_exc is not None and not _ddgs_empty(first_exc):
+        raise first_exc  # a real fault: pass two would only hide it
+    _log.info("web_search.empty", provider="ddgs", **{"pass": "first"})
+    try:
+        with ddgs_cls() as ddgs:
+            rows = [r for r in ddgs.text(query, max_results=n, backend=DDGS_SECOND_BACKEND)
+                    if not is_ad_redirect(r.get("href"))]
+    except Exception:
+        rows = []
+    if rows:
+        return rows
+    _log.info("web_search.empty", provider="ddgs", **{"pass": "second"})
+    if first_exc is not None:
+        raise first_exc
+    return []
+
+
 async def _ddgs(query: str, n: int) -> list[Hit]:
     try:
         from ddgs import DDGS
@@ -382,8 +451,7 @@ async def _ddgs(query: str, n: int) -> list[Hit]:
         from duckduckgo_search import DDGS  # legacy name
 
     def _sync() -> list[dict]:
-        with DDGS() as ddgs:
-            return list(ddgs.text(query, max_results=n, backend="auto"))
+        return ddgs_text(DDGS, query, n)
 
     async def _attempt() -> list[dict]:
         # A thread cannot be stopped. After a timeout or a cancel, the turn

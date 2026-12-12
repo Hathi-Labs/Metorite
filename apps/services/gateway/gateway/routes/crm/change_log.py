@@ -3,6 +3,7 @@
 Spec: ``project-docs/specs/crm_conversational.md`` §8 CRM-M1 and §4 (D164).
 
     GET   /crm/change-history                     the changes, newest first
+                                                  (?since, until, area, actor, entity)
     POST  /crm/change-history/{change_id}/undo    undo one change
 
 **The one seam.** :func:`log_change` is the ONE writer of ``crm_change_log``
@@ -56,6 +57,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from acb_auth import UserContext, get_current_user, require_internal_auth
+from acb_common.brand import branded
 from fastapi import Depends, HTTPException, Query, Request
 from gateway.routes.crm.access import ADMIN_PERMISSION
 from gateway.routes.crm.core import (
@@ -80,6 +82,13 @@ VIA_UI = "ui"
 VIA_CHAT = "chat"
 VIA_WHATSAPP = "whatsapp"
 VIAS: tuple[str, ...] = (VIA_UI, VIA_CHAT, VIA_WHATSAPP, "ai_proposal", "system")
+
+#: The actor of a change that our own staff made (task 5900). It is no address,
+#: so no member has it. The company reads the name of the product instead.
+STAFF_ACTOR = "operator"
+#: The key of ``after`` that names the person. It is for us: :func:`_row_out`
+#: is the one shape of a row on the wire, and it takes the key out.
+STAFF_KEY = "staff"
 
 #: The header in which an in-product agent names itself (``chat:crm-assistant``).
 #: The Projects skill sends the same header (``routes/projects/core.ACTOR_VIA``).
@@ -121,16 +130,74 @@ AREAS: dict[str, str] = {
     # undo route, and a started analysis cannot stop.
     "mapping_suggestion": "Field map suggestion",
     "analysis": "AI analysis",
+    # CRM-M10-UX-7a (task 5670, FX-55): each write of a web form. A member
+    # drafts a form, so the area is not in ADMIN_AREAS. No Undo reverses a
+    # form change, so each row says ``reversible: false``. ``entity_id`` is
+    # the form id, and ``GET /change-history?area=form&entity=<id>`` reads
+    # the history of one form.
+    "form": "Web form",
+    # CRX-1a (task 2734): a module that the company makes. Only an admin makes
+    # one. Nothing deletes a module yet, so no Undo reverses the row, and it
+    # says ``reversible: false``. ``entity_id`` is the id of the module.
+    "module": "Module",
+    # CRX 2b (task 6056): a group of the values of a field. ``entity_id`` is the
+    # id of the group. An Undo reverses each write of one.
+    "value_group": "Value group",
+    # CRX 6a (task 2735): an import of a file. ``entity_id`` is the id of the
+    # import. Its Undo takes back the records that it made.
+    "import": "Import",
+    # CRX 6b (task 6131): a merge of two records. ``entity_id`` is the id of the row
+    # in the Recycle bin. Its Undo gives both records back.
+    "merge": "Merge",
+    # CRX 6c (task 6130): one change of many records. ``entity_id`` is the id of
+    # the run. Its Undo puts the old values back.
+    "bulk_edit": "Bulk edit",
+    # CRX 6e (task 6132): the rename and the delete of a tag. ``entity_id`` is the
+    # id of the tag. The Undo puts an old name back, and a delete has none.
+    "tag": "Tag",
 }
 
 #: The areas whose routes need ``admin:access:manage``. Their Undo needs it too.
 ADMIN_AREAS: frozenset[str] = frozenset({
     "access", "setup", "record_names", "deal_stage", "lead_status",
     "lost_reason", "pipeline", "pipeline_stage", "mapping_suggestion", "analysis",
+    "module", "value_group", "import", "merge", "bulk_edit", "tag",
 })
 
 #: The longest summary. The CHECK of migration 341 holds the same number.
 SUMMARY_MAX = 500
+
+#: The largest ``before`` or ``after`` that :func:`bounded` keeps, in bytes of
+#: UTF-8 JSON. The CHECK of migration 341 refuses a value over 65536 bytes,
+#: so this leaves room for the spaces of the ``jsonb`` text form.
+VALUE_MAX_BYTES = 60 * 1024
+
+
+def _json_bytes(values: dict[str, Any] | None) -> int:
+    if values is None:
+        return 0
+    return len(json.dumps(plain(values), ensure_ascii=False).encode("utf-8"))
+
+
+def bounded(
+    before: dict[str, Any] | None, after: dict[str, Any] | None,
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """*before* and *after*, or ``{"changed_keys": [...]}`` in place of each
+    one that is not None, when either passes :data:`VALUE_MAX_BYTES`.
+
+    A write that calls it never fails on the size CHECK of migration 341
+    (CRM-M10-UX-7a). The keys are the keys of both values, in order. Opt
+    in: :func:`log_change` does not call it, so an area keeps its values
+    unless its route asks."""
+    if max(_json_bytes(before), _json_bytes(after)) <= VALUE_MAX_BYTES:
+        return before, after
+    keys: list[str] = []
+    for key in (*(after or {}), *(before or {})):
+        if str(key) not in keys:
+            keys.append(str(key))
+    short = {"changed_keys": keys}
+    return (dict(short) if before is not None else None,
+            dict(short) if after is not None else None)
 
 
 @dataclass(frozen=True)
@@ -170,10 +237,13 @@ AfterCommit = Callable[[], Awaitable[None]]
 UndoFn = Callable[[Any, UserContext, Logged], Awaitable[AfterCommit | None]]
 
 _UNDO: dict[str, UndoFn] = {}
+#: The areas whose Undo function checks the mode itself.
+_ANY_MODE: set[str] = set()
 
 
-def undoes(*areas: str) -> Callable[[UndoFn], UndoFn]:
-    """Register the Undo function of *areas*. One function for each area."""
+def undoes(*areas: str, any_mode: bool = False) -> Callable[[UndoFn], UndoFn]:
+    """Register the Undo function of *areas*. One function for each area. *any_mode*:
+    the function checks the CRM mode, so a mode that changed since is no refusal."""
     def register(fn: UndoFn) -> UndoFn:
         for area in areas:
             if area not in AREAS:
@@ -181,6 +251,8 @@ def undoes(*areas: str) -> Callable[[UndoFn], UndoFn]:
             if area in _UNDO:
                 raise ValueError(f"the area {area!r} has an Undo already")
             _UNDO[area] = fn
+            if any_mode:
+                _ANY_MODE.add(area)
         return fn
     return register
 
@@ -537,16 +609,21 @@ def _row_out(row: Any, names: dict[str, str], *, admin: bool, me: str,
     area = str(row.area)
     allowed = admin if area in ADMIN_AREAS else (str(row.actor_email) == me or admin)
     undone = row.undone_by is not None
+    after = from_jsonb(row.after)
+    who, name, approver = str(row.actor_email), names.get(str(row.actor_email)), row.approved_by
+    if who == STAFF_ACTOR:
+        who = name = approver = branded("Metorite")
+        after = {k: v for k, v in (after or {}).items() if k != STAFF_KEY}
     return ChangeOut(
         id=str(row.id),
         at=(
             row.at.astimezone(UTC).isoformat() if isinstance(row.at, datetime)
             else str(row.at)
         ),
-        actor_email=str(row.actor_email),
-        actor_name=names.get(str(row.actor_email)),
+        actor_email=who,
+        actor_name=name,
         via=str(row.via),
-        approved_by=row.approved_by,
+        approved_by=approver,
         ladder_level=str(row.ladder_level),
         area=area,
         area_label=AREAS.get(area, area),
@@ -554,13 +631,14 @@ def _row_out(row: Any, names: dict[str, str], *, admin: bool, me: str,
         entity_id=row.entity_id,
         summary=str(row.summary),
         before=from_jsonb(row.before),
-        after=from_jsonb(row.after),
+        after=after,
         mode=row.mode,
         reversible=bool(row.reversible),
         undoes_id=str(row.undoes_id) if row.undoes_id else None,
         undone_by=str(row.undone_by) if row.undone_by else None,
         can_undo=bool(
-            row.reversible and not undone and row.mode == mode
+            row.reversible and not undone
+            and (row.mode == mode or row.area in _ANY_MODE)
             and area in _UNDO and allowed
         ),
     )
@@ -578,6 +656,8 @@ async def list_changes(
     until: str | None = Query(None, description="Up to this date or instant."),
     area: str | None = Query(None, description="One area of AREAS."),
     actor_email: str | None = Query(None, alias="actor", description="One member's email."),
+    entity: str | None = Query(
+        None, max_length=200, description="The id of one thing, as a row names it."),
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=MAX_PAGE_SIZE),
     user: UserContext = Depends(get_current_user),
@@ -606,6 +686,11 @@ async def list_changes(
     if actor_email is not None and actor_email.strip():
         clauses.append("actor_email = :actor")
         params["actor"] = actor_email.strip().lower()
+    if entity is not None and entity.strip():
+        # CRM-M10-UX-7a: the rows of one thing, such as one form. The reader
+        # rule of _VISIBLE_SQL still binds, so a member reads only their own.
+        clauses.append("entity_id = :entity")
+        params["entity"] = entity.strip()
     where = " AND ".join(clauses)
     async with _tenant_session() as db:
         total = int((await db.execute(
@@ -682,7 +767,7 @@ async def undo_change(
             raise _refuse(409, "already_undone", "This change is undone already.")
         if not row.reversible:
             raise _refuse(409, "not_reversible", "This change cannot be undone.")
-        if row.mode != await current_mode(db):
+        if row.area not in _ANY_MODE and row.mode != await current_mode(db):
             raise _refuse(409, "mode_changed", (
                 "The CRM setup changed after this change, so it cannot be undone now."
             ))
@@ -734,6 +819,7 @@ __all__ = [
     "LADDER",
     "OWN",
     "TEAM",
+    "VALUE_MAX_BYTES",
     "VIAS",
     "VIA_CHAT",
     "VIA_UI",
@@ -743,6 +829,7 @@ __all__ = [
     "ChangesOut",
     "Logged",
     "UndoOut",
+    "bounded",
     "changed_since",
     "current_mode",
     "diff",
