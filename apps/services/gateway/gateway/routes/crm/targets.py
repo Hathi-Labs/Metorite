@@ -86,7 +86,7 @@ AREA = "target"
 PERIODS: tuple[str, ...] = ("month", "quarter")
 #: The most targets of one period. A write past it is 409.
 LINES_MAX = 200
-#: The largest amount. ``NUMERIC(16, 2)`` of migration 732 holds less than 10**14.
+#: The largest amount. ``NUMERIC(16, 2)`` of migration 734 holds less than 10**14.
 AMOUNT_MAX = Decimal("10000000000000")
 #: The words of a member who is no CRM admin.
 ADMIN_TEXT = "Only a CRM admin can set a target. Ask a CRM admin."

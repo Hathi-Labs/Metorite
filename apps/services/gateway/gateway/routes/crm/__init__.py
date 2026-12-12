@@ -204,7 +204,7 @@ deleted record for 30 days (migration 727, ``crm_deleted_records``). An org outs
 ``CRM_RECYCLE_BIN_ORGS`` gets 404, and its deletes keep nothing.
 
 ``targets.py`` is CRX rung 9c (task 6151) — ``/crm/targets``, a won amount for a
-month or a quarter, for the company or one owner (migration 732, ``crm_targets``).
+month or a quarter, for the company or one owner (migration 734, ``crm_targets``).
 A CRM admin sets one, and each member reads the company line and their own. An
 org outside ``CRM_TARGETS_ORGS`` gets 404.
 
