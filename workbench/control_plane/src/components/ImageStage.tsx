@@ -290,18 +290,18 @@ export function ImageStage<T extends StageImage>({
           alt={file.name}
           draggable={false}
           data-image-zoom={zoomed ? "full" : "fit"}
-          onLoad={(e) => {
-            const el = e.currentTarget;
-            setNatural({ w: el.naturalWidth, h: el.naturalHeight });
-            const drawn = containScale(el);
-            if (drawn > 0) setFitScale(drawn);
-          }}
           style={style}
           className={
             zoomed
               ? "m-auto max-w-none shrink-0 select-none rounded-md border border-border"
               : "mx-auto h-full w-full cursor-zoom-in select-none rounded-md border border-border object-contain"
           }
+          onLoad={(e) => {
+            const el = e.currentTarget;
+            setNatural({ w: el.naturalWidth, h: el.naturalHeight });
+            const drawn = containScale(el);
+            if (drawn > 0) setFitScale(drawn);
+          }}
         />
       </div>
       <div
