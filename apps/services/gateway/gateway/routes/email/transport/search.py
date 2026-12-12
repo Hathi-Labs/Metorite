@@ -49,6 +49,7 @@ from gateway.routes.email.core import (
     NOT_OUTBOUND_SQL,
     UNCATEGORIZED_SQL,
     _account_scope,
+    _owned_accounts_sql,
     _row_to_message,
     _tenant_session,
     folder_scope,
@@ -509,6 +510,270 @@ async def search_messages(
 #: the unrelated out. A default, tuned by the eval after the KG-2 backfill.
 VECTOR_MIN_SIM = 0.30
 
+# ── How the vector read finds its rows (task 6027) ──────────────────────────
+#
+# Behind ``MAIL_SEARCH_VECTOR_ORGS`` (default OFF). With the flag off,
+# :func:`semantic_messages` sends the SQL of before, byte for byte
+# (:func:`_semantic_messages_before`).
+#
+# Production, 2026-12-12, one mailbox of 57,000 vectors (153,000 in the
+# table), read under the tenant policy. The old read joined the mail to its
+# vectors and ordered by distance. The planner thought the mailbox held 566
+# rows, so it computed the distance of all 57,366 and sorted them: 10.9 s.
+# The read has about 2.4 s. The ivfflat index of migration 73 does not help:
+# it was built on an empty table, so its lists are uneven. One probe read
+# 6,274 pages (4.8 s cold, 0.5 s from the OS cache) and another read 21,948
+# pages (11.3 s, on two runs).
+#
+# With the flag on, the read has two paths. Each keeps the whole scope of the
+# search (the mailboxes, the folders and the date) INSIDE a MATERIALIZED CTE
+# over `email_embeddings` joined to `email_messages`. No filter runs after a
+# cut, so a search with `after` never loses the mail of its range to older
+# mail that is nearer.
+#
+# * EXACT: a scope of at most VECTOR_EXACT_MAX vectors. The CTE computes each
+#   distance. No index can serve a CTE scan, so the answer is always exact.
+# * INDEX: a larger scope. The CTE orders by the Hamming distance of the
+#   binary-quantized vectors. The HNSW index of migration 733 serves that
+#   order. The scope filters each row that the index gives, and the iterative
+#   scan goes on until VECTOR_CANDIDATES rows pass, or until it has read
+#   VECTOR_MAX_SCAN rows. The candidates then get their exact cosine
+#   distance. A scan that finds no row raises VectorScanShort, so company
+#   search counts a failed read of Email (`meaning_why`, with this flag on).
+#
+# The path follows the size of the scope. One count reads the vectors of the
+# member's mailboxes (12 ms on the large mailbox). With `after`, and more than
+# VECTOR_EXACT_MAX of them, a second count reads the scope with the date and
+# the folders, so a narrow range takes the EXACT path.
+#
+# ⚠️ The undated count has no folder filter, and the embed job embeds junk and
+# trash. A large mailbox that is mostly junk or trash takes the INDEX path,
+# and its scan can give fewer than k hits while `meaning` reads `ran`.
+# Measure the share of junk and trash before a flip (the PR of task 6027).
+
+#: A scope with at most this many vectors takes the EXACT path. Each vector
+#: costs one TOAST read. Production, 2026-12-12, the EXACT CTE on the large
+#: mailbox, on the first read of each date range: 5,000 vectors in 0.81 s
+#: (5,202 pages read), 10,000 in 0.66 s (10,450 pages read). The read has
+#: about 2.4 s. A fully cold disk is slower: at the random-read rate of the
+#: ivfflat probes (1,300 to 2,000 pages a second), 4,000 to 5,000 vectors can
+#: take 2 to 4 s. Then the meaning half reads `timed_out`, which is no worse
+#: than the read before task 6027.
+VECTOR_EXACT_MAX = 5000
+#: The candidates of the INDEX path that get their exact distance.
+#: Production, 2026-12-12, at the scope of 57,366 vectors, 12 queries: the 80
+#: nearest by Hamming distance held 119 of the 120 exact top-10 hits, and the
+#: 40 nearest held 114.
+VECTOR_CANDIDATES = 80
+#: ``hnsw.ef_search`` of the INDEX path. It must be at least VECTOR_CANDIDATES,
+#: or the index gives fewer candidates than the read asks for.
+VECTOR_EF_SEARCH = 100
+#: ``hnsw.max_scan_tuples`` of the INDEX path: the most rows that the
+#: iterative scan reads to fill VECTOR_CANDIDATES (the pgvector default).
+VECTOR_MAX_SCAN = 20000
+#: The limit of the vector read, in ms, set LOCAL. Company search stops its
+#: wait for the meaning half before 4 s (``TOTAL_BUDGET_S`` less
+#: ``MEANING_RESERVE_S``), so its wait ends first and names the end
+#: ``timed_out``. This limit stops a statement that nobody waits for.
+VECTOR_STATEMENT_MS = 4000
+#: The limit of each count of :func:`vector_scope_size`, in ms, set LOCAL in
+#: the session of the counts. Production, 2026-12-12: the mailbox count took
+#: 12 ms and the full-scope count 59 ms on the largest mailbox.
+VECTOR_COUNT_MS = 1000
+#: The dimension of ``email_embeddings.embedding``. The index expression of
+#: migration 733 names it, and the INDEX path must name the same expression.
+VECTOR_DIM = 1536
+
+#: The binary-quantized form of a vector, as the index of migration 733 holds it.
+_QUANTIZED = "binary_quantize({vector})::bit(" + str(VECTOR_DIM) + ")"
+
+#: The settings of the vector read, LOCAL to its transaction. ``set_config``
+#: takes a bind, and ``SET`` does not (``_RELATED_LIMIT_SQL``).
+#: * ``enable_sort`` off: a sort of the whole scope by Hamming distance is the
+#:   only other plan of the INDEX path, and it costs seconds. The planner
+#:   cannot price that, because it does not see the cost of a large vector.
+#:   The sort of the few rows of the outer query still runs.
+#: * ``jit`` off: ``enable_sort`` off adds a large cost to the plan, and that
+#:   cost starts JIT where it is on. JIT then adds about 200 ms to a read of
+#:   about 5 ms (Postgres 16, 2026-12-12). Production has JIT off.
+#: * ``hnsw.iterative_scan``: the tenant policy and the scope filter the rows
+#:   that the index gives. The scan goes on until it has enough rows, up to
+#:   ``hnsw.max_scan_tuples`` (pgvector 0.8).
+_VECTOR_LIMIT_SQL = "SELECT set_config('statement_timeout', :ms, true)"
+_VECTOR_INDEX_SQL = (
+    "SELECT set_config('statement_timeout', :ms, true),"
+    " set_config('enable_sort', 'off', true),"
+    " set_config('jit', 'off', true),"
+    " set_config('hnsw.ef_search', :ef, true),"
+    " set_config('hnsw.iterative_scan', 'relaxed_order', true),"
+    " set_config('hnsw.max_scan_tuples', :scan, true)"
+)
+
+#: The columns of a hit, as :func:`search_messages` selects them.
+_VECTOR_HIT_COLUMNS = """em.id, em.provider_message_id, em.thread_id,
+       em.account_id, em.folder, em.labels,
+       em.from_address, em.to_addresses,
+       em.cc_addresses, em.bcc_addresses,
+       em.subject, '' AS body_text, NULL AS body_html,
+       em.snippet, em.has_attachments,
+       em.is_read, em.is_starred, em.is_flagged,
+       em.importance, em.categories,
+       em.received_at, em.synced_at,
+       0.0 AS rank,
+       1 - top.dist AS sim"""
+
+
+class VectorScanShort(RuntimeError):
+    """The INDEX path found no row in a scope that holds some (task 6027).
+
+    The iterative scan read ``VECTOR_MAX_SCAN`` rows and none passed the
+    scope. Company search takes it as a failed read, so ``meaning`` does not
+    read ``ran``. The text holds no word and no id.
+    """
+
+
+def vector_read_allowed(organization_id: str | None) -> bool:
+    """True when ``MAIL_SEARCH_VECTOR_ORGS`` holds the org, or holds ``*``.
+
+    Default OFF. The ONE reader of the flag. The org comes from the session,
+    never from request input (R5). A SIGHUP reload applies a change
+    (``docs/flag_reload.md``).
+    """
+    if not organization_id:
+        return False
+    from acb_common import get_settings
+
+    raw = str(getattr(get_settings(), "mail_search_vector_orgs", "") or "")
+    listed = {p.strip().lower() for p in raw.split(",") if p.strip()}
+    return "*" in listed or str(organization_id).strip().lower() in listed
+
+
+def vector_count_sql(owned_sql: str, where_sql: str | None = None) -> str:
+    """The SQL that counts the vectors of a scope, up to ``:cap``. Pure.
+
+    With no *where_sql*, it counts the vectors of the member's mailboxes
+    (*owned_sql*) and reads no mail. With *where_sql*, it counts the vectors
+    of the full scope of the search.
+    """
+    if where_sql is None:
+        inner = ("SELECT 1 FROM email_embeddings ee"
+                 f" WHERE ee.account_id IN ({owned_sql}) LIMIT :cap")
+    else:
+        inner = ("SELECT 1 FROM email_embeddings ee"
+                 " JOIN email_messages em ON em.id = ee.message_id"
+                 f" WHERE ee.account_id IN ({owned_sql}) AND {where_sql} LIMIT :cap")
+    return f"SELECT count(*) FROM ({inner}) AS s"
+
+
+def vector_read_sql(where_sql: str, owned_sql: str, *, indexed: bool) -> str:
+    """The SQL of the vector read (task 6027). Pure.
+
+    *owned_sql* is the subquery of the member's mailboxes
+    (``core._owned_accounts_sql``), and *where_sql* is the full scope of the
+    search on ``em``. Both filter INSIDE the CTE. *indexed* picks the INDEX
+    path, else the EXACT path. Binds ``:qvec`` and ``:limit``, and ``:pool``
+    with *indexed*. The outer query reads the mail of the ``:limit`` nearest
+    only, and applies *where_sql* again.
+    """
+    near = (
+        "SELECT ee.message_id, ee.embedding <=> CAST(:qvec AS vector) AS dist"
+        " FROM email_embeddings ee"
+        " JOIN email_messages em ON em.id = ee.message_id"
+        f" WHERE ee.account_id IN ({owned_sql}) AND {where_sql}"
+    )
+    if indexed:
+        near += (
+            " ORDER BY " + _QUANTIZED.format(vector="ee.embedding")
+            + " <~> " + _QUANTIZED.format(vector="CAST(:qvec AS vector)")
+            + " LIMIT :pool"
+        )
+    return (
+        f"WITH near AS MATERIALIZED ({near})"
+        f" SELECT {_VECTOR_HIT_COLUMNS}"
+        " FROM (SELECT near.message_id, near.dist FROM near"
+        " ORDER BY near.dist LIMIT :limit) AS top"
+        " JOIN email_messages em ON em.id = top.message_id"
+        f" WHERE {where_sql}"
+        " ORDER BY top.dist"
+    )
+
+
+async def vector_scope(
+    db: Any, uid: str, received_after: str | None,
+) -> tuple[str, str, dict[str, Any]]:
+    """The scope of the vector read of *uid* (task 6027).
+
+    It returns the full scope of the search on ``em`` (the account scope, the
+    folder scope and the date filter of :func:`search_messages` with
+    ``folder="all"``), the subquery of the member's mailboxes, and the binds
+    of both.
+    """
+    account_id = await resolve_account_filter(db, None, uid)
+    params: dict[str, Any] = {"uid": uid}
+    where = [_account_scope(account_id, params, pooled_only=True, level="read")]
+    folder_sql = folder_scope("all", params, include_sent=True)
+    if folder_sql:
+        where.append(folder_sql)
+    _state_filters(where, params, {"received_after": received_after})
+    owned = _owned_accounts_sql(account_id, params, pooled_only=True, level="read")
+    return " AND ".join(where), owned, params
+
+
+async def vector_settings(db: Any, *, indexed: bool) -> None:
+    """Set the LOCAL settings of the vector read on *db* (task 6027)."""
+    if indexed:
+        await db.execute(text(_VECTOR_INDEX_SQL), {
+            "ms": str(VECTOR_STATEMENT_MS), "ef": str(VECTOR_EF_SEARCH),
+            "scan": str(VECTOR_MAX_SCAN)})
+    else:
+        await db.execute(text(_VECTOR_LIMIT_SQL), {"ms": str(VECTOR_STATEMENT_MS)})
+
+
+async def vector_scope_size(
+    db: Any, owned_sql: str, where_sql: str, params: dict[str, Any], *, dated: bool,
+) -> int:
+    """The vectors of the scope, up to ``VECTOR_EXACT_MAX + 1`` (task 6027).
+
+    The first count reads the member's mailboxes only. With *dated* (an
+    ``after``) and more than ``VECTOR_EXACT_MAX`` of them, a second count
+    reads the full scope. With no date, the folders leave out junk and
+    trash only, so the first count stands for the scope.
+
+    It sets the LOCAL limit :data:`VECTOR_COUNT_MS` on *db* first, so a slow
+    count ends at that limit.
+    """
+    await db.execute(text(_VECTOR_LIMIT_SQL), {"ms": str(VECTOR_COUNT_MS)})
+    params["cap"] = VECTOR_EXACT_MAX + 1
+    count = (await db.execute(text(vector_count_sql(owned_sql)), params)).scalar() or 0
+    if count > VECTOR_EXACT_MAX and dated:
+        count = (await db.execute(
+            text(vector_count_sql(owned_sql, where_sql)), params)).scalar() or 0
+    return int(count)
+
+
+def _vector_hits(rows: Any) -> list[dict[str, Any]]:
+    """The hits at or above :data:`VECTOR_MIN_SIM`, nearest first.
+
+    The floor and the tie-break run here, on the few rows of the answer: a
+    second sort key or a WHERE on the distance would stop Postgres from using
+    an ordering scan.
+    """
+    rows = sorted(
+        (r for r in rows if float(getattr(r, "sim", 0.0) or 0.0) >= VECTOR_MIN_SIM),
+        key=lambda r: (-float(r.sim), -(r.received_at.timestamp() if r.received_at else 0.0),
+                       str(r.id)),
+    )
+    out = []
+    for row in rows:
+        m = _row_to_message(row)
+        m.html_remote = False
+        d = m.model_dump()
+        d["rank"] = 0.0
+        d["sim"] = float(getattr(row, "sim", 0.0) or 0.0)
+        d["highlight"] = ""
+        out.append(d)
+    return out
+
 
 async def semantic_messages(
     *, user: UserContext, words: str, k: int, received_after: str | None,
@@ -519,6 +784,81 @@ async def semantic_messages(
     The same account scope, folder scope and date filter as
     :func:`search_messages` with ``folder="all"``: the vector half adds no read
     path around the gate. FORCE RLS binds both reads (the tenant session).
+
+    With ``MAIL_SEARCH_VECTOR_ORGS`` off for the org, this is
+    :func:`_semantic_messages_before`. With it on:
+
+    1. A first read counts the vectors of the scope, up to
+       :data:`VECTOR_EXACT_MAX` + 1 (:func:`vector_scope_size`). With none,
+       this returns ``[]`` and *embed* is NOT called: an org that was never
+       backfilled costs no model call.
+    2. *embed* (``async (words) -> vector | None``) runs with no session open.
+       ``None`` gives ``[]``.
+    3. A second read finds the nearest mail by cosine distance, on the EXACT
+       or the INDEX path (see the note above :data:`VECTOR_EXACT_MAX`), and
+       keeps the hits at or above :data:`VECTOR_MIN_SIM`. An INDEX scan that
+       finds no row raises :class:`VectorScanShort`.
+
+    A count or a read that Postgres cancels at its LOCAL limit
+    (:data:`VECTOR_COUNT_MS`, :data:`VECTOR_STATEMENT_MS`) raises
+    ``TimeoutError``, so company search reads it as ``timed_out``.
+    """
+    if not vector_read_allowed(getattr(user, "organization_id", None)):
+        return await _semantic_messages_before(
+            user=user, words=words, k=k, received_after=received_after, embed=embed)
+    text_q = (words or "").strip()
+    if not text_q:
+        return []
+    try:
+        return await _vector_read(user, text_q, k, received_after, embed)
+    except Exception as exc:
+        # The one detector of a statement that Postgres cancelled (SQLSTATE
+        # 57014), the one that the names read uses. A count or a read past
+        # its LOCAL limit then ends as a late read does: `timed_out`.
+        from gateway.retrieval.names import _cancelled
+
+        if _cancelled(exc):
+            raise TimeoutError("a vector read passed its statement limit") from exc
+        raise
+
+
+async def _vector_read(
+    user: UserContext, text_q: str, k: int, received_after: str | None, embed: Any,
+) -> list[dict[str, Any]]:
+    """The two paths of :func:`semantic_messages` with the flag on (task 6027)."""
+    uid = user.email or "anonymous"
+
+    async with _tenant_session() as db:
+        where_sql, owned, params = await vector_scope(db, uid, received_after)
+        count = await vector_scope_size(
+            db, owned, where_sql, params, dated="received_after" in params)
+    if count == 0:
+        return []
+    qvec = await embed(text_q)
+    if qvec is None:
+        return []
+    indexed = count > VECTOR_EXACT_MAX
+    async with _tenant_session() as db:
+        where_sql, owned, params = await vector_scope(db, uid, received_after)
+        await vector_settings(db, indexed=indexed)
+        params["qvec"] = "[" + ",".join(f"{x:.7f}" for x in qvec) + "]"
+        params["limit"] = max(1, int(k))
+        if indexed:
+            params["pool"] = max(VECTOR_CANDIDATES, int(k))
+        rows = (await db.execute(
+            text(vector_read_sql(where_sql, owned, indexed=indexed)), params)).fetchall()
+    if indexed and not rows:
+        raise VectorScanShort("the vector index gave no row of the scope")
+    return _vector_hits(rows)
+
+
+async def _semantic_messages_before(
+    *, user: UserContext, words: str, k: int, received_after: str | None,
+    embed: Any,
+) -> list[dict[str, Any]]:
+    """The vector read of before task 6027, with ``MAIL_SEARCH_VECTOR_ORGS`` off.
+
+    Its SQL is the SQL of before, byte for byte.
 
     1. A first read asks whether any vector of this member's scope exists. With
        none, this returns ``[]`` and *embed* is NOT called: an org that was
@@ -577,23 +917,7 @@ async def semantic_messages(
                  ORDER BY ee.embedding <=> CAST(:qvec AS vector)
                  LIMIT :limit"""
         ), params)).fetchall()
-    # The floor and the tie-break run here: a second sort key or a WHERE on the
-    # distance would stop Postgres from using the ivfflat ordering scan.
-    rows = sorted(
-        (r for r in rows if float(getattr(r, "sim", 0.0) or 0.0) >= VECTOR_MIN_SIM),
-        key=lambda r: (-float(r.sim), -(r.received_at.timestamp() if r.received_at else 0.0),
-                       str(r.id)),
-    )
-    out = []
-    for row in rows:
-        m = _row_to_message(row)
-        m.html_remote = False
-        d = m.model_dump()
-        d["rank"] = 0.0
-        d["sim"] = float(getattr(row, "sim", 0.0) or 0.0)
-        d["highlight"] = ""
-        out.append(d)
-    return out
+    return _vector_hits(rows)
 
 
 # ── The related mail of company search (WS-FIND FIND-3) ─────────────────────

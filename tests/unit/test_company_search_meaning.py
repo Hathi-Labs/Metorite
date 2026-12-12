@@ -188,6 +188,103 @@ class TestASlowEmbed:
         assert {"m-word", "k-word"} <= _ids(answer)
         assert answer["skipped"] == []
 
+    @pytest.mark.parametrize(("knowledge", "flag"), [(False, True), (True, True), (True, False)])
+    def test_an_index_scan_with_no_row_is_named(self, world, monkeypatch, knowledge, flag):
+        """Task 6027: the INDEX path of Email raises ``VectorScanShort`` when
+        its scan finds no row of the scope. With ``MAIL_SEARCH_VECTOR_ORGS``
+        on, ``meaning_why`` names Email. With it off, the answer has no such
+        key. With Email the one source by meaning, ``meaning`` reads
+        ``failed``. With Knowledge, which answered, it reads ``ran``. The
+        word hits stay."""
+        import gateway.routes.email.transport.search as email_search
+        from acb_common import get_settings
+
+        monkeypatch.setattr(get_settings(), "mail_search_vector_orgs", "*" if flag else "",
+                            raising=False)
+        if not knowledge:
+            monkeypatch.setattr(get_settings(), "knowledge_embed", "", raising=False)
+
+        async def semantic(*, embed: Any, words: str, **_kw: Any) -> list[dict[str, Any]]:
+            await embed(words)
+            raise email_search.VectorScanShort("the vector index gave no row of the scope")
+
+        monkeypatch.setattr(email_search, "semantic_messages", semantic)
+        answer, _took = _timed()
+        assert answer["meaning"] == ("ran" if knowledge else "failed")
+        if flag:
+            assert answer["meaning_why"] == {"email": "failed"}
+        else:
+            assert "meaning_why" not in answer
+        assert "m-word" in _ids(answer) and "m-near" not in _ids(answer)
+        assert ("k-near" in _ids(answer)) is knowledge
+        assert answer["skipped"] == []
+
+    def test_a_read_past_its_statement_limit_reads_timed_out(self, world, monkeypatch):
+        """Task 6027: ``semantic_messages`` raises ``TimeoutError`` for a count
+        or a read that Postgres cancelled at its LOCAL limit. With Email the
+        one source by meaning, ``meaning`` reads ``timed_out``."""
+        import gateway.routes.email.transport.search as email_search
+        from acb_common import get_settings
+
+        monkeypatch.setattr(get_settings(), "mail_search_vector_orgs", "*", raising=False)
+        monkeypatch.setattr(get_settings(), "knowledge_embed", "", raising=False)
+
+        async def semantic(*, embed: Any, words: str, **_kw: Any) -> list[dict[str, Any]]:
+            await embed(words)
+            raise TimeoutError("a vector read passed its statement limit")
+
+        monkeypatch.setattr(email_search, "semantic_messages", semantic)
+        answer, _took = _timed()
+        assert answer["meaning"] == "timed_out"
+        assert answer["meaning_why"] == {"email": "timed_out"}
+        assert "m-word" in _ids(answer)
+
+    @pytest.mark.parametrize("flag", [False, True])
+    def test_a_zero_with_a_late_mail_read_keeps_the_kr_zero_text(self, world, monkeypatch, flag):
+        """Task 6027, review of 2026-12-12: Knowledge answers by meaning with
+        no hit, and the read of Email runs out of time, so ``meaning`` reads
+        ``ran``. With no mark of FIND-4, the zero text of the search tool is
+        the text of KR-ZERO, byte for byte, with the flag off and on
+        (``packages/acb_skills/AGENTS.md`` item 5n)."""
+        import gateway.routes.email.transport.search as email_search
+        import gateway.routes.knowledge.search as kb_search
+        from acb_common import get_settings
+        from acb_skills import company_search_tools as cst
+
+        monkeypatch.setattr(get_settings(), "mail_search_vector_orgs", "*" if flag else "",
+                            raising=False)
+        monkeypatch.setattr(company, "TOTAL_BUDGET_S", 1.5)
+        world.read_delay = 10.0
+
+        async def no_mail(**_kw: Any) -> dict[str, Any]:
+            return {"emails": [], "total": None}
+
+        async def no_pages(*, q: str, hybrid: bool, user: Any, **_kw: Any) -> dict[str, Any]:
+            if hybrid:
+                await kb_query.embed_query(user.organization_id, q)
+            return {"query": q, "degraded": False, "hits": []}
+
+        monkeypatch.setattr(email_search, "search_messages", no_mail)
+        monkeypatch.setattr(kb_search, "search_pages", no_pages)
+        # A member who holds Email and Knowledge only, so no other app answers.
+        answer, _took = _timed(user=member("email", "knowledge"))
+        assert answer["hits"] == [] and answer["meaning"] == "ran"
+        assert "skipped_why" not in answer
+        if flag:
+            assert answer["meaning_why"] == {"email": "timed_out"}
+        else:
+            assert "meaning_why" not in answer
+        text = cst.format_answer(answer, dated=True)
+        kr_zero = cst.format_answer(
+            {key: value for key, value in answer.items() if key != "meaning_why"}, dated=True)
+        assert text == kr_zero
+        assert cst.MEANING_WORDS["ran"] in text and "The meaning search of" not in text
+
+    def test_reads_that_answer_leave_no_meaning_why(self, world):
+        answer, _took = _timed()
+        assert answer["meaning"] == "ran"
+        assert "meaning_why" not in answer
+
     def test_vector_reads_that_are_all_late_do_not_say_ran(self, world, monkeypatch):
         monkeypatch.setattr(company, "TOTAL_BUDGET_S", 1.5)
         world.read_delay = world.page_delay = 10.0
