@@ -30,13 +30,14 @@ export const redact = (text) => String(text).replace(/mbt_[A-Za-z0-9_-]+/gi, 'mb
 const METORITE_URL = 'https://mcp.metorite.com/mcp';
 /**
  * The fixed paths of Metorite. `sync` is `agent_oauth.FOREMAN_SYNC_ROUTE` of
- * FORGE-4a (metorite_forge.md §4.2). No path comes from input.
+ * FORGE-4a (metorite_forge.md §4.2). `map` is the one read of the Machines view
+ * (FORGE-W12): a GET on the same host as the sync. No path comes from input.
  */
-export const ROUTES = Object.freeze({ mcp: '/mcp', sync: '/foreman/sync' });
+export const ROUTES = Object.freeze({ mcp: '/mcp', sync: '/foreman/sync', map: '/foreman/map' });
 /**
  * The one address of Metorite, for one fixed route. A test never gets it: it
  * can name an address on this computer only, or none.
- * @param {'mcp'|'sync'} [route]
+ * @param {'mcp'|'sync'|'map'} [route]
  */
 export function metoriteUrl(route = 'mcp') {
   if (!Object.hasOwn(ROUTES, route)) throw new Error('Foreman knows no such address of Metorite.');
@@ -45,6 +46,17 @@ export function metoriteUrl(route = 'mcp') {
   const base = /^http:\/\/127\.0\.0\.1:\d{1,5}\/[a-z]*$/.test(other) ? other : 'http://127.0.0.1:9/none';
   return route === 'mcp' ? base : new URL(ROUTES[route], base).href;
 }
+
+/** The address of the Metorite app (the pages that a person opens). A link is built from this and a checked id, never from data of a map. */
+const APP_URL = 'https://app.metorite.com';
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+/** The link to a task in Metorite, or null when the id is not a UUID. @param {unknown} id */
+export function appTaskUrl(id) {
+  const t = typeof id === 'string' ? id.toLowerCase() : '';
+  return UUID.test(t) ? `${APP_URL}/projects?task=${t}` : null;
+}
+/** The link to the page of the agents (the map) in Metorite. */
+export const appMapUrl = () => `${APP_URL}/agents`;
 
 export const NOT_CONNECTED = 'This machine is not connected to Metorite. Run: foreman connect';
 const BAD_STORE = 'The saved sign-in of this machine is not safe to use or does not open. Run: foreman connect';
