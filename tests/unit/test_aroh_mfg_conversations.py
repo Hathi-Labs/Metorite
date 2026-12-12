@@ -165,6 +165,51 @@ def test_whatsapp_ties_every_hero_customer() -> None:
         assert world.customer(s.customer).contact.name in names
 
 
+def test_whatsapp_times_never_pass_now() -> None:
+    """The +1 minute chain of one chat must stop at now, at any hour."""
+    for hh, mm in ((9, 1), (9, 40), (12, 0), (15, 20), (18, 45), (20, 59)):
+        now = datetime(2026, 12, 14, hh, mm, tzinfo=IST)
+        for c in whatsapp.build_chats(now):
+            assert all(m.at <= now for m in c.messages), (hh, mm, c.key)
+
+
+def test_a_chat_claims_only_a_file_that_is_in_that_chat() -> None:
+    files = artifacts.build_files(NOW)
+    held = {(f.session_id, f.path.rsplit("/", 1)[1]) for f in files}
+    claims = 0
+    for s in chat.build_sessions(NOW):
+        for m in s.messages:
+            for name in re.findall(r"I saved it as \*\*([^*]+)\*\*", m.content):
+                claims += 1
+                assert (s.id, name) in held, (s.key, name)
+    assert claims > 0
+
+
+def test_no_answer_claims_an_action_that_the_seed_did_not_do() -> None:
+    claims = re.compile(r"\b(I added|I made|I asked|I prepared|I also put|Done\.)")
+    for s in chat.build_sessions(NOW):
+        for m in s.messages:
+            if m.role == "assistant":
+                assert not claims.search(m.content), (s.key, m.content[:80])
+
+
+def test_registry_on_puts_the_settings_back_after_an_error() -> None:
+    from acb_common import settings as acb_settings
+    from acb_memory import artifacts as reg
+
+    original = acb_settings.get_settings()
+    off = original.model_copy(update={"artifact_registry_enabled": False})
+    acb_settings.install_settings(off)
+    try:
+        with pytest.raises(RuntimeError, match="boom"), artifacts.registry_on():
+            assert reg.enabled() is True
+            raise RuntimeError("boom")
+        assert reg.enabled() is False
+        assert acb_settings.get_settings() is off
+    finally:
+        acb_settings.install_settings(original)
+
+
 def test_files_counts_paths_and_kinds() -> None:
     from acb_memory import artifacts as reg
 
@@ -252,6 +297,43 @@ def _verify_all(ctx: Ctx) -> dict[str, int]:
     return out
 
 
+def _assert_nothing_can_send_or_call_a_model(ctx: Ctx) -> None:
+    """The fences of the seeded rows: no send waits, no auto reply, and no
+    chat is open to the summary job."""
+    from gateway import assistant_summaries
+
+    q = ctx.conn.execute
+    accounts = whatsapp._account_ids()
+    sessions = chat._ids(ctx)
+    for table in ("wa_event", "wa_ai_drafts"):
+        n = q(f"SELECT count(*) FROM {table} WHERE account_id = ANY(%s::uuid[])",
+              (accounts,)).fetchone()[0]
+        assert n == 0, table
+    assert q("SELECT count(*) FROM whatsapp_pending_acts WHERE chat_session_id = ANY(%s)",
+             (sessions,)).fetchone()[0] == 0
+    policies = {r[0] for r in q(
+        "SELECT DISTINCT auto_reply_policy FROM wa_categories "
+        "WHERE account_id = ANY(%s::uuid[])", (accounts,)).fetchall()}
+    assert policies == {"never"}
+    out_states = {r[0] for r in q(
+        "SELECT DISTINCT delivery_status FROM wa_messages "
+        "WHERE account_id = ANY(%s::uuid[]) AND direction = 'out'", (accounts,)).fetchall()}
+    assert out_states == {"read"}
+
+    # Every seeded chat holds the summary guard `off`...
+    off = q("SELECT count(*) FROM chat_session WHERE id = ANY(%s) "
+            "AND member_summary = %s::jsonb", (sessions, chat.SUMMARY_OFF)).fetchone()[0]
+    assert off == len(sessions)
+    # ...so the job's own rule takes none of them. Mutation: take the guard off
+    # one chat, and the same rule takes it (then roll back).
+    eligible = (f"SELECT count(*) FROM chat_session s WHERE s.id = ANY(%s) AND "
+                f"{assistant_summaries.ELIGIBLE_SQL.replace('%', '%%')}")
+    assert q(eligible, (sessions,)).fetchone()[0] == 0
+    with ctx.conn.transaction(force_rollback=True):
+        q("UPDATE chat_session SET member_summary = NULL WHERE id = %s", (sessions[0],))
+        assert q(eligible, (sessions,)).fetchone()[0] == 1
+
+
 @_DB_GATE
 def test_r8_seed_twice_then_reset(kaveri, promoted) -> None:  # noqa: F811
     for mod in MODULES:
@@ -267,6 +349,7 @@ def test_r8_seed_twice_then_reset(kaveri, promoted) -> None:  # noqa: F811
     assert 600 <= first["wa_messages"] <= 1000
     assert first["wa_chat_status"] > 0 and first["wa_commitments"] > 0
     assert first["artifacts"] == first["agent_blob"] == len(artifacts.FILES)
+    _assert_nothing_can_send_or_call_a_model(kaveri)
 
     for mod in MODULES:
         mod.seed(kaveri)

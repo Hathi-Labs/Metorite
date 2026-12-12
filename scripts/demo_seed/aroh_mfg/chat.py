@@ -15,6 +15,12 @@ The rows match what the app writes:
 * ``chat_message``: a ``user`` row (author_kind ``human``, member_typed) and an
   ``assistant`` row (author_kind ``agent``, run_member_email, run_final_at).
 
+Each chat holds the summary guard ``off`` (:data:`SUMMARY_OFF`), so the
+background summary job never calls a model for it. No other background job
+reads these rows: the memory pass and the title come from a live run only,
+the chat search runs only on a query of the member, and no code calls the
+automatic topic pass (``chat_session_member.set_auto_topic``).
+
 No SQL names ``organization_id``. The column defaults to the bound
 ``app.tenant_id`` (``infra/postgres/generated/01_add_columns.sql``), and FORCE
 RLS refuses a row for another tenant.
@@ -32,6 +38,13 @@ from typing import Any
 IST = timezone(timedelta(hours=5, minutes=30))
 WINDOW_DAYS = 90
 AGENT = "orchestrator"
+
+#: The summary guard ``off`` of a chat: the value that
+#: ``gateway/assistant_summaries.py`` ``OFF_SQL`` (line 775, ``turn_off``)
+#: writes. ``ELIGIBLE_SQL`` (line 1030) skips a chat that holds it, so the
+#: chat-summary job (``chat_summary_job.py``) never makes a model call for a
+#: seeded chat. No mark and no write of the job changes it.
+SUMMARY_OFF = '{"v": 1, "off": true}'
 
 #: The OWNER's chats and the chats of the other members.
 N_OWNER_CHATS = 40
@@ -155,8 +168,8 @@ def _deal_status(w, n: int) -> tuple[str, list[Exchange]]:
          "confirm and we will book the slot.\n\nI did not send it. Open the chat "
          "in WhatsApp to send it yourself."),
         ("Remind me to follow up on Thursday.",
-         f"Done. I added a task for Thursday: *Follow up with {contact.name} on "
-         f"{d.key}*."),
+         f"I can add a task for Thursday: *Follow up with {contact.name} on "
+         f"{d.key}*. Shall I add it?"),
     ]
 
 
@@ -185,9 +198,10 @@ def _story_brief(w, n: int) -> tuple[str, list[Exchange]]:
          "1. Which date is fixed on your side, and which one can move?\n"
          "2. Who signs the PO, and what does that person still need from us?\n"
          "3. What would make you give us the next order without a tender?"),
-        ("Note that I spoke to them today and they agreed to a weekly call.",
-         f"Noted on {d.key}: *weekly status call agreed with {cust.name}*. I also "
-         "put a 30-minute block on your calendar for Monday mornings."),
+        ("They agreed to a weekly call. What should I record?",
+         f"Record it on {d.key} as *weekly status call agreed with {cust.name}*. "
+         "I can add that note to the deal, and a 30-minute block on your calendar "
+         "for Monday mornings. Shall I do both?"),
     ]
 
 
@@ -207,9 +221,9 @@ def _capacity(w, n: int) -> tuple[str, list[Exchange]]:
          f"Two operators and a setter for 8 Saturdays cost about {inr(96_000)} in "
          f"overtime. The order brings about {inr(p.price_inr * qty)} a month, so "
          "the shift pays for itself in the first week."),
-        ("Ask Suresh to plan it.",
-         f"I made a task for {w.person('suresh').name}: *Plan Saturday shifts for "
-         f"{p.name.lower()}*, due Friday. He gets a notice in the app."),
+        ("Who should plan it?",
+         f"{w.person('suresh').name} plans the shifts. I can make a task for him: "
+         f"*Plan Saturday shifts for {p.name.lower()}*, due Friday. Shall I?"),
     ]
 
 
@@ -257,11 +271,17 @@ def _trading_stock(w, n: int) -> tuple[str, list[Exchange]]:
         ("Who supplies these, and how long does it take?",
          f"{sup.name} in {sup.city} supplies them. The usual lead time is 7 to 10 "
          f"days. {sup.contact.name} is the contact."),
-        ("Raise a draft PO for the short items.",
-         f"I prepared a draft PO for {sup.name}. It waits in Approvals for "
-         f"{w.person('harish').name} to check the rates. Nothing goes out until "
-         "it is approved."),
+        ("Can you raise a draft PO for the short items?",
+         f"Yes. I can prepare a draft PO for {sup.name}. It would wait in "
+         f"Approvals for {w.person('harish').name} to check the rates, and "
+         "nothing goes out until it is approved. Shall I prepare it?"),
     ]
+
+
+#: The file that ``artifacts.py`` saves in a price-list chat, by category.
+PRICE_LIST_FILES = {"motor": "price-list-motors.csv",
+                    "traded bearing": "price-list-bearings.csv",
+                    "valve": "price-list-valves.csv"}
 
 
 def _pricing(w, n: int) -> tuple[str, list[Exchange]]:
@@ -277,7 +297,8 @@ def _pricing(w, n: int) -> tuple[str, list[Exchange]]:
          f"| SKU | Item | List | Their price |\n|---|---|---|---|\n{rows}\n\n"
          "Valid for 30 days. Freight at actuals."),
         ("Save it as a file I can send.",
-         "I saved it as a CSV in your files. It is in the Files panel of this chat."),
+         f"I saved it as **{PRICE_LIST_FILES[cat]}** in this chat. It is in the "
+         "Files panel."),
     ]
 
 
@@ -295,9 +316,9 @@ def _collections(w, n: int) -> tuple[str, list[Exchange]]:
          f"Call {custs[-1].name}. It is the oldest, and their buyer answers you "
          "faster than the accounts team."),
         ("Hold new dispatches to them until they pay half.",
-         f"I made a note for {w.person('manjunath').name} and "
+         f"I can leave a note for {w.person('manjunath').name} and "
          f"{w.person('anita').name}: *hold new dispatches to {custs[-1].name} "
-         "until 50% of the dues are paid*. Stores sees it on the dispatch board."),
+         "until 50% of the dues are paid*. Shall I send it to them?"),
     ]
 
 
@@ -383,9 +404,10 @@ def _dispatch(w, n: int) -> tuple[str, list[Exchange]]:
          f"| Order | Customer | To | Day |\n|---|---|---|---|\n{rows}\n\n"
          f"{w.supplier('swift-cargo').name} has two trucks booked. The Saturday "
          "load still needs a truck."),
-        ("Book the Saturday truck.",
-         f"I asked {w.person('manjunath').name} to book it with "
-         f"{w.supplier('swift-cargo').name}. He confirms in the dispatch group."),
+        ("Who books the Saturday truck?",
+         f"{w.person('manjunath').name} books the trucks with "
+         f"{w.supplier('swift-cargo').name}. I can ask him in the dispatch group, "
+         "or you can call him."),
     ]
 
 
@@ -413,8 +435,8 @@ def _review_agenda(w, n: int) -> tuple[str, list[Exchange]]:
          "4. Nilgiri PPAP sample run (10 min)\n"
          "5. Commissioning of the 5-axis VMC (5 min)\n6. Any other item (5 min)"),
         ("Add the Deccan shutdown kit to it.",
-         "Added as item 5: *Deccan kiln seal frame and bearings: on track for the "
-         "January shutdown?* (5 min). The others move down by one."),
+         "Here is the new item 5: *Deccan kiln seal frame and bearings: on track "
+         "for the January shutdown?* (5 min). The items after it move down by one."),
     ]
 
 
@@ -442,15 +464,16 @@ def _follow_ups(w, n: int, title: str) -> list[Exchange]:
     return [
         ("Summarise this in two lines for my notes.",
          f"**{title}.** The facts are above, and the next step is with the owner "
-         "named in the chat. I added the summary to your notes for today."),
+         "named in the chat."),
         (f"Should {_first(head.name)} know about this?",
          f"Yes. {head.name} ({head.title}) owns the budget that this touches. "
          "I can share this chat with them, or send a short summary."),
-        ("Send the short summary.",
-         f"Done. {_first(head.name)} has a summary in the app, with a link to "
-         "this chat. Nothing went outside the company."),
+        ("Draft the short summary for them.",
+         f"> {_first(head.name)}, a short note on *{title}*. The facts are in my "
+         "chat with the assistant, and I will share it with you. Please tell me "
+         "if this changes your plan.\n\nI did not send it."),
         ("Thanks. That is all for now.",
-         "You are welcome. I will remind you if the next step slips."),
+         "You are welcome."),
     ]
 
 
@@ -570,10 +593,10 @@ def seed(ctx: Any) -> None:
     with conn.cursor() as cur:
         cur.executemany(
             "INSERT INTO chat_session (id, user_id, agent_name, title, last_preview, "
-            "message_count, visibility, created_at, updated_at) "
-            "VALUES (%s, %s, %s, %s, %s, %s, 'private', %s, %s)",
+            "message_count, visibility, created_at, updated_at, member_summary) "
+            "VALUES (%s, %s, %s, %s, %s, %s, 'private', %s, %s, %s::jsonb)",
             [(s.id, s.owner_email, AGENT, s.title, s.preview, len(s.messages),
-              s.created_at, s.updated_at) for s in sessions])
+              s.created_at, s.updated_at, SUMMARY_OFF) for s in sessions])
         cur.executemany(
             "INSERT INTO chat_session_participant (session_id, subject, role, added_at) "
             "VALUES (%s, %s, 'owner', %s) ON CONFLICT DO NOTHING",

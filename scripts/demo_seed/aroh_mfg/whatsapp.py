@@ -435,6 +435,8 @@ def build_chats(now: datetime) -> tuple[ChatRow, ...]:
                     at = _at(now, days_ago, minute + m * rng.randint(2, 40))
                     if msgs and at <= msgs[-1].at:
                         at = msgs[-1].at + timedelta(minutes=1)
+                    # The chain of +1 minute can step past now. Clamp it.
+                    at = min(at, now)
                     msgs.append(MessageRow(
                         id=_sid("wa_msg", f"{acct_key}:{ckey}:{n}"),
                         wa_message_id="wamid.kpi." + hashlib.sha256(
