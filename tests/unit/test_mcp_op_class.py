@@ -631,3 +631,28 @@ async def test_a_describe_answer_must_name_the_asked_operation(cache, field) -> 
 
 def test_the_cache_lives_one_hour() -> None:
     assert mcp_op_class.CACHE_TTL_SECONDS == 3600
+
+
+async def test_the_attach_stamps_the_registry_row_on_each_tool(monkeypatch) -> None:
+    """The attach writes the row id of each server on its tool (verifier of
+    fix round 1). Two ``link`` rows share one fixed URL, so without the stamp
+    they share one cache identity. This test fails if the stamp goes."""
+    from tests.unit._maf_mcp_fakes import install_offline, native_agent
+
+    install_offline(monkeypatch)
+    agent = native_agent()
+    opened: list[Any] = []
+    url = "https://link.example.com/mcp"
+    await _maf_mcp.attach_mcp_tools(agent, [
+        _maf_mcp.McpServer(name="erp-a", url=url, connection_id="conn-a"),
+        _maf_mcp.McpServer(name="erp-b", url=url, connection_id="conn-b"),
+        _maf_mcp.McpServer(name="plain", url="https://b.example.com/mcp"),
+    ], opened, member_present=True)
+    try:
+        stamps = {t.name: t.__dict__.get(mcp_op_class.CONNECTION_ID_KEY)
+                  for t in agent.mcp_tools}
+        assert stamps == {"erp-a": "conn-a", "erp-b": "conn-b", "plain": ""}
+        ids = {t.name: mcp_op_class._identity(t) for t in agent.mcp_tools}
+        assert ids["erp-a"] != ids["erp-b"]
+    finally:
+        await _maf_mcp.close_mcp_tools(opened)
