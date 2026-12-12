@@ -99,53 +99,90 @@ def test_guard_refuses_a_remote_database_or_gateway(key, url):
         guard.check_loopback(env)
 
 
-def test_guard_container_host_only_for_local():
+def test_guard_refuses_the_container_host_even_for_local():
     env = {**GOOD_ENV, "DEV_UP_IN_CONTAINER": "1",
            "DEMO_DATABASE_URL": "postgresql://acb:acb@host.docker.internal:5436/acb"}
-    with pytest.raises(guard.GuardRefused):
-        guard.check_loopback(env, local=False)
-    guard.check_loopback(env, local=True)
+    for local in (False, True):
+        with pytest.raises(guard.GuardRefused, match="not on loopback"):
+            guard.check_loopback(env, local=local)
 
 
-@pytest.mark.parametrize("dsn", [
-    "postgresql://acb@127.0.0.1/db?host=evil.com",
-    "postgresql://acb@127.0.0.1/db?hostaddr=10.0.0.5",
-    "postgresql://acb@127.0.0.1,evil.com/db",
-    "postgresql://acb@127.0.0.1/db?host=127.0.0.1,db.example.org",
-    "postgresql://acb@127.0.0.1/db?service=prod",
-    "postgresql://acb@/db",
-    "host=10.1.2.3 dbname=acb",
-    "service=prod dbname=acb",
-    "not a dsn ===",
-])
+# Fix round 1, item 1: one named case for each bypass.
+_DSN_BYPASSES = [
+    pytest.param("postgresql://acb@127.0.0.1/db?host=evil.com", id="query-host"),
+    pytest.param("postgresql://acb@127.0.0.1/db?hostaddr=10.0.0.5", id="query-hostaddr"),
+    pytest.param("postgresql://acb@127.0.0.1,evil.com/db", id="multi-host-netloc-one-remote"),
+    pytest.param("postgresql://acb@127.0.0.1/db?host=127.0.0.1,db.example.org",
+                 id="multi-host-query-one-remote"),
+    pytest.param("postgresql://acb@127.0.0.1/db?hostaddr=127.0.0.1,10.0.0.5",
+                 id="multi-hostaddr-one-remote"),
+    pytest.param("postgresql://acb@127.0.0.1/db?host=127.0.0.1,", id="empty-element-is-socket"),
+    pytest.param("host=/var/run/postgresql dbname=acb", id="socket-path-keyword"),
+    pytest.param("postgresql://acb@127.0.0.1/db?host=/var/run/postgresql",
+                 id="socket-path-query"),
+    pytest.param("postgresql://acb@%2Fvar%2Frun%2Fpostgresql/db", id="socket-path-netloc"),
+    pytest.param("postgresql://acb@127.0.0.2/db", id="127.0.0.2"),
+    pytest.param("postgresql://acb@127.9.8.7/db", id="other-127-address"),
+    pytest.param("postgresql://acb@localhost./db", id="localhost-trailing-dot"),
+    pytest.param("postgresql://acb@127.0.0.1/db?service=prod", id="query-service"),
+    pytest.param("service=prod dbname=acb", id="keyword-service"),
+    pytest.param("postgresql://acb@/db", id="no-host"),
+    pytest.param("host=10.1.2.3 dbname=acb", id="keyword-remote-host"),
+    pytest.param("not a dsn ===", id="unparsable"),
+]
+
+
+@pytest.mark.parametrize("dsn", _DSN_BYPASSES)
 def test_guard_refuses_a_dsn_that_libpq_sends_elsewhere(dsn):
     with pytest.raises(guard.GuardRefused):
         guard.check_loopback({**GOOD_ENV, "DEMO_DATABASE_URL": dsn})
 
 
 @pytest.mark.parametrize("dsn", [
-    "postgresql://acb@127.0.0.1:5436/db",
-    "postgresql://acb@127.9.8.7/db",
-    "postgresql://acb@[::1]:5432/db",
-    "postgresql://acb@localhost/db?hostaddr=127.0.0.1",
-    "postgresql://acb@127.0.0.1,localhost/db",
-    "host=/var/run/postgresql dbname=acb",
+    pytest.param("postgresql://acb:pw@127.0.0.1:15432/acb?sslmode=require", id="test-vm-8b"),
+    pytest.param("postgresql://acb:acb@127.0.0.1:5436/acb_dev", id="dev-up"),
+    pytest.param("postgresql+psycopg://acb@localhost/db", id="sqlalchemy-localhost"),
+    pytest.param("postgresql://acb@[::1]:5432/db", id="ipv6-loopback"),
+    pytest.param("postgresql://acb@localhost/db?hostaddr=127.0.0.1", id="host-and-hostaddr"),
+    pytest.param("postgresql://acb@127.0.0.1,localhost/db", id="two-allowed-hosts"),
 ])
-def test_guard_passes_a_loopback_or_socket_dsn(dsn):
+def test_guard_passes_an_allowed_dsn(dsn):
     guard.check_loopback({**GOOD_ENV, "DEMO_DATABASE_URL": dsn})
 
 
 @pytest.mark.parametrize("key,value", [
-    ("PGHOST", "evil.com"), ("PGHOST", "127.0.0.1,evil.com"),
-    ("PGHOSTADDR", "10.0.0.5"), ("PGSERVICE", "prod"),
+    pytest.param("PGHOST", "evil.com", id="PGHOST-remote"),
+    pytest.param("PGHOST", "127.0.0.1,evil.com", id="PGHOST-multi-one-remote"),
+    pytest.param("PGHOST", "/var/run/postgresql", id="PGHOST-socket"),
+    pytest.param("PGHOST", "127.0.0.2", id="PGHOST-127.0.0.2"),
+    pytest.param("PGHOSTADDR", "10.0.0.5", id="PGHOSTADDR-remote"),
+    pytest.param("PGHOSTADDR", "127.0.0.1,10.0.0.5", id="PGHOSTADDR-multi-one-remote"),
+    pytest.param("PGSERVICE", "prod", id="PGSERVICE"),
 ])
 def test_guard_refuses_a_remote_libpq_env(key, value):
     with pytest.raises(guard.GuardRefused, match=key):
         guard.check_loopback({**GOOD_ENV, key: value})
 
 
-def test_guard_passes_a_loopback_libpq_env():
+def test_guard_passes_an_allowed_libpq_env():
     guard.check_loopback({**GOOD_ENV, "PGHOST": "localhost", "PGHOSTADDR": "127.0.0.1"})
+    guard.check_loopback({**GOOD_ENV, "PGHOST": "", "PGSERVICE": ""})
+
+
+@pytest.mark.parametrize("url", [
+    pytest.param("http://127.0.0.2:8080", id="gateway-127.0.0.2"),
+    pytest.param("http://host.docker.internal:8080", id="gateway-container-host"),
+    pytest.param("http://localhost.:8080", id="gateway-localhost-dot"),
+])
+def test_guard_refuses_a_gateway_outside_the_allow_list(url):
+    with pytest.raises(guard.GuardRefused, match="gateway"):
+        guard.check_loopback({**GOOD_ENV, "DEMO_GATEWAY_URL": url})
+
+
+@pytest.mark.parametrize("url", ["http://127.0.0.1:8080", "http://localhost:8011",
+                                 "http://[::1]:8011"])
+def test_guard_passes_an_allowed_gateway(url):
+    guard.check_loopback({**GOOD_ENV, "DEMO_GATEWAY_URL": url})
 
 
 @pytest.mark.parametrize("value", [None, "", "aroh-prod", "aroh-app-test "])
@@ -204,8 +241,14 @@ def test_guard_passes_a_lookalike_domain():
 @pytest.mark.parametrize("value", [
     "https://app.aroh.si", "https://api.aroh.si/version", "operator.aroh.si",
     "https://metorite.com/x", "http://app.metorite.com", "a,https://mcp.aroh.si",
-    "app.aroh.si/x", "app.aroh.si:443", "//app.aroh.si/x", "https://metorite.com./x",
-    "APP.AROH.SI:443/login", "x https://user@api.aroh.si/v",
+    pytest.param("app.aroh.si/x", id="schemeless-host-path"),
+    pytest.param("app.aroh.si:443", id="schemeless-host-port"),
+    pytest.param("app.aroh.si", id="schemeless-bare-host"),
+    pytest.param("app.aroh.si.", id="schemeless-trailing-dot"),
+    pytest.param("//app.aroh.si/x", id="scheme-relative"),
+    pytest.param("https://metorite.com./x", id="url-trailing-dot"),
+    pytest.param("APP.AROH.SI:443/login", id="schemeless-upper-case-port-path"),
+    pytest.param("x https://user@api.aroh.si/v", id="url-with-userinfo-in-list"),
 ])
 def test_guard_refuses_a_production_url_in_env(value):
     with pytest.raises(guard.GuardRefused, match="production host"):

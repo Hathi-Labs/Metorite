@@ -18,7 +18,6 @@ check below holds. Each check is its own function, so a test can hit each one.
 
 from __future__ import annotations
 
-import ipaddress
 import re
 from collections.abc import Callable, Mapping
 from typing import Any
@@ -46,24 +45,29 @@ def _host(url: str) -> str | None:
 
 # ── 1. Loopback ──────────────────────────────────────────────────────────
 #
+# An EXACT allow-list: every host is "127.0.0.1", "::1" ("[::1]" in a URL) or
+# "localhost". Nothing else passes: no other 127.x address, no unix-socket
+# path, no empty element (libpq reads it as the default socket), and no
+# container host name. Both callers use TCP to 127.0.0.1: deploy/gcp/deploy.sh
+# step 8b (a socat forward) and scripts/dev_up.sh (DB_HOST defaults to it).
+#
 # The database DSN goes through libpq's own parser, because a query parameter
-# (`?host=`, `?hostaddr=`) overrides the netloc, and a `service` reads its
-# host from a file this guard cannot see. Every `host` and `hostaddr` element
-# (libpq splits them on commas) must be loopback. A unix-socket path (it
-# starts with "/") is accepted: a socket reaches only a server on this machine.
-# A DSN with no host refuses, because libpq then takes PGHOST or a default.
+# (`?host=`, `?hostaddr=`) overrides the netloc, and a `service` reads its host
+# from a file this guard cannot see. libpq splits host and hostaddr on commas,
+# so each element must pass. A DSN with no host refuses, because libpq then
+# takes PGHOST or the default socket.
 
+ALLOWED_HOSTS = frozenset({"127.0.0.1", "::1", "[::1]", "localhost"})
 _ENV_HOST_KEYS = ("PGHOST", "PGHOSTADDR")
 
 
 def is_loopback(host: str) -> bool:
-    h = host.strip().lower().rstrip(".")
-    if h == "localhost" or h.startswith("/"):
-        return True
-    try:
-        return ipaddress.ip_address(h.strip("[]")).is_loopback
-    except ValueError:
-        return False
+    """True only for an exact allow-listed host (case-insensitive)."""
+    return host.lower() in ALLOWED_HOSTS
+
+
+def _elements(value: str) -> list[str]:
+    return [h.strip() for h in value.split(",")]
 
 
 def _db_hosts(dsn: str) -> list[str]:
@@ -73,36 +77,32 @@ def _db_hosts(dsn: str) -> list[str]:
         params = conninfo_to_dict(dsn.replace("postgresql+psycopg://", "postgresql://"))
     except Exception as exc:
         raise GuardRefused(f"the database DSN does not parse: {exc}") from exc
-    if params.get("service"):
+    if "service" in params:
         raise GuardRefused("the database DSN names a service")
-    hosts = []
+    hosts: list[str] = []
     for key in ("host", "hostaddr"):
-        # An empty element means the default socket on this machine.
-        hosts.extend(h.strip() for h in str(params.get(key) or "").split(",") if h.strip())
+        if key in params:
+            hosts.extend(_elements(str(params[key])))
     if not hosts:
         raise GuardRefused("the database DSN names no host")
     return hosts
 
 
 def check_loopback(env: Mapping[str, str], local: bool = False) -> None:
-    # The seed_demo.py exception: inside the dev container (task 5638) the
-    # host's Docker publishes the database. Only for a --local run.
-    container = local and env.get("DEV_UP_IN_CONTAINER") == "1"
-
-    def ok(host: str) -> bool:
-        return is_loopback(host) or (container and host == "host.docker.internal")
-
+    """``local`` is accepted for one call shape. It widens nothing here."""
     if env.get("PGSERVICE"):
         raise GuardRefused("PGSERVICE is set")
     for key in _ENV_HOST_KEYS:
-        for h in str(env.get(key) or "").split(","):
-            if h.strip() and not ok(h.strip()):
-                raise GuardRefused(f"{key} is not on loopback ({h.strip()})")
+        value = env.get(key)
+        if value:
+            for h in _elements(value):
+                if not is_loopback(h):
+                    raise GuardRefused(f"{key} is not on loopback ({h or 'empty'})")
     for h in _db_hosts(env.get("DEMO_DATABASE_URL", DEFAULT_DSN)):
-        if not ok(h.strip()):
-            raise GuardRefused(f"the database URL is not on loopback ({h.strip() or 'empty'})")
+        if not is_loopback(h):
+            raise GuardRefused(f"the database URL is not on loopback ({h or 'empty'})")
     gateway = _host(env.get("DEMO_GATEWAY_URL", DEFAULT_GATEWAY))
-    if not gateway or not ok(gateway):
+    if not gateway or not is_loopback(gateway):
         raise GuardRefused(f"the gateway URL is not on loopback ({gateway})")
 
 
