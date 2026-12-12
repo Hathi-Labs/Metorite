@@ -98,7 +98,7 @@ import logging
 import math
 import re
 from dataclasses import dataclass
-from datetime import date, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
@@ -756,8 +756,12 @@ register(Provider("email_followups", ("email",), _email_followups, MAIL_FOLLOWUP
 #: admin. It keys on `crm:questions:<UTC date of new_at>`, so one day gives
 #: one card, and its one act opens CRM settings at Open questions. Only an
 #: org on `CRM_QUESTIONS_ORGS` reads it (`aggregate.my_day_rows`).
+#: CRM-M7 item 3 (task 6194) adds `deals_waiting`: ONE row for the bell and
+#: Needs you, "N deals wait too long", when two or more of my open deals are
+#: past the limit of their stage. Its one act opens the oldest of them,
+#: through `sources.crm_href`, the one builder of a CRM link.
 CRM_KINDS = frozenset({"crm_followup_due", "deal_quiet", "deal_close_passed",
-                       "digest_ready", "crm_open_questions"})
+                       "digest_ready", "crm_open_questions", "deals_waiting"})
 #: The record word of a signal id → the kind of ``sources.CRM_KINDS``.
 _CRM_RECORDS = {"deal": "deal", "lead": "lead", "contact": "contact",
                 "organization": "company"}
@@ -821,6 +825,34 @@ def _quiet_deal_signal(row: dict[str, Any], now: datetime) -> Signal:
         facts={"stage": row.get("stage"), "stage_days": days,
                "stage_limit": row.get("limit_days"), "waiting_since": _iso(since)},
         act=("log-call", "Log a call"), at=since)
+
+
+def _waiting_deals_signal(rows: list[dict[str, Any]], today: date, now: datetime,
+                          *, more: bool) -> Signal:
+    """``deals_waiting``: my open deals past their stage limit, as one row
+    (CRM-M7 item 3). ``rows`` is the read of ``deal_quiet``. The deal longest in
+    its stage is the one to open. The id holds my
+    local day, so a dismiss holds for this day only. ``more`` says that the
+    read hit its cap, so the count is a floor. The facts are a count and
+    the oldest deal, never a note of the deal."""
+    from gateway.retrieval.sources import crm_href
+
+    first = min(rows, key=lambda r: _instant(r.get("status_changed_at"))
+                or datetime.max.replace(tzinfo=UTC))
+    href = crm_href("deal", str(first["id"]))
+    n = len(rows)
+    title = f"{n}{'+' if more else ''} deals wait too long"
+    since = _instant(first.get("status_changed_at"))
+    return Signal(
+        signal_id=f"crm:waiting:{today.isoformat()}", app="crm", kind="deals_waiting",
+        entity={"type": "deals", "id": today.isoformat(), "label": title}, title=title,
+        facts={"count": n, "more": more, "oldest": first.get("name"),
+               "stage": first.get("stage"),
+               "stage_days": 0 if since is None else max(
+                   0, math.ceil((now - since).total_seconds() / 86400))},
+        href=href, acts=(link("open-deal", "Open the oldest deal", href),),
+        at=_iso(since),
+    )
 
 
 def _close_passed_signal(row: dict[str, Any], tz: ZoneInfo) -> Signal:
@@ -920,6 +952,8 @@ async def _crm(user: UserContext) -> Found:
     signals: list[Signal] = [_followup_signal(r, tz) for r in due]
     signals += [_quiet_deal_signal(r, now) for r in quiet]
     signals += [_close_passed_signal(r, tz) for r in passed]
+    if len(quiet) >= 2:
+        signals.append(_waiting_deals_signal(quiet, today, now, more=len(quiet) >= size))
     if rows.get("digest"):
         signals.append(_digest_signal(rows["digest"]))
     if rows.get("questions"):
@@ -1520,6 +1554,18 @@ def _digest_line(facts: dict[str, Any]) -> str:
             "is ready in Reports.")
 
 
+def _waiting_line(facts: dict[str, Any]) -> str:
+    """The why line of ``deals_waiting`` (CRM-M7 item 3): a code template
+    over a count, the oldest deal and its days. It shows no note."""
+    n = facts.get("count")
+    n = n if isinstance(n, int) and not isinstance(n, bool) and n > 0 else 0
+    days = _days(facts.get("stage_days"))
+    stage = facts.get("stage") or "its stage"
+    oldest = facts.get("oldest") or "The oldest deal"
+    return (f"{n} of your open deals passed the limit of their stage. "
+            f"{oldest} has been in {stage} for {days}. Set a next step to clear it.")
+
+
 def _questions_line(facts: dict[str, Any]) -> str:
     """The why line of ``crm_open_questions`` (CRM-Q32-4). A code template
     over a count: it shows no question and no model text. CRM-Q32-8: it
@@ -1623,6 +1669,8 @@ def _shared_line(facts: dict[str, Any]) -> str:
 _ORG_CARD_LINES: dict[str, tuple[str, Any]] = {
     "digest_ready": ("digest_ready", lambda f, _tz, _today: _digest_line(f)),
     "crm_open_questions": ("open_questions", lambda f, _tz, _today: _questions_line(f)),
+    # CRM-M7 item 3: the one row "N deals wait too long".
+    "deals_waiting": ("deals_waiting", lambda f, _tz, _today: _waiting_line(f)),
     "kb_gap": ("gap", lambda f, _tz, _today: _gap_line(f)),
     # WS-55 EA-18c: the agent questions that wait on the member.
     "agent_questions": ("agent_questions", lambda f, _tz, _today: _questions_card_line(f)),

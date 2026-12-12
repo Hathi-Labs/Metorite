@@ -32,6 +32,9 @@ lost deal, and one that is today.
 from __future__ import annotations
 
 import contextlib
+import math
+import os
+import time as _clock
 import uuid
 from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
@@ -549,3 +552,124 @@ class TestTwoOrganizations:
             answer = await feed.shell_feed(limit=80, user=_member(ME, p.org_b))
         assert answer["sources"]["crm"] == "ok"
         assert {sid: c["kind"] for sid, c in _crm_cards(answer).items()} == _expected(seeded)
+
+
+# ── CRM-M7 items 2 and 3 (task 6194): the bell row and the p95 ──────────────
+
+#: A member with a big book of deals, of which 50 are stuck.
+BIG = f"crm-big-{TAG}@md3e.test"
+#: The budget of ``my_day_feed.md`` §5.9 item 12: 0.5 s at the p95 for one new
+#: provider. A box can pass its own number, to check a bigger or slower box.
+P95_BUDGET_S = float(os.environ.get("METORITE_CRM_P95_BUDGET_S", "0.5"))
+P95_RUNS = int(os.environ.get("METORITE_CRM_P95_RUNS", "20"))
+
+
+@pytest.fixture()
+def big_book(promoted, seeded):  # noqa: F811
+    """2,000 deals in org B. The member BIG owns 300 of them, and 50 of those
+    passed the limit of their stage. The other 1,700 belong to 20 others."""
+    p = promoted
+    with p.admin_engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO user_settings (user_id, timezone, organization_id) VALUES "
+            "(:e, 'UTC', CAST(:o AS uuid))"), {"e": BIG, "o": p.org_b})
+        stage = c.execute(text(
+            "SELECT id FROM crm_deal_statuses WHERE organization_id = CAST(:o AS uuid) "
+            "AND name = 'Proposal'"), {"o": p.org_b}).scalar_one()
+        c.execute(text(
+            "INSERT INTO crm_deals (organization_id, name, status_id, owner_email, "
+            "status_changed_at) SELECT CAST(:o AS uuid), 'Big ' || n, CAST(:s AS uuid), "
+            "CASE WHEN n <= 300 THEN CAST(:me AS text) "
+            "ELSE 'other-' || (n % 20) || :tag END, "
+            "CAST(:now AS timestamptz) - (CASE WHEN n <= 50 THEN 40 ELSE 2 END "
+            "|| ' days')::interval FROM generate_series(1, 2000) n"),
+            {"o": p.org_b, "s": str(stage), "me": BIG, "tag": f"-{TAG}@md3e.test",
+             "now": NOW})
+    yield
+    with p.admin_engine.begin() as c:
+        c.execute(text("DELETE FROM crm_deals WHERE organization_id = CAST(:o AS uuid) "
+                       "AND name LIKE 'Big %'"), {"o": p.org_b})
+        c.execute(text("DELETE FROM user_settings WHERE user_id = :e"), {"e": BIG})
+
+
+class TestStuckDealsRow:
+    async def test_two_stuck_deals_give_one_row_in_the_bell_group(
+        self, promoted, seeded, big_book, monkeypatch,  # noqa: F811
+    ):
+        """The real SQL: BIG owns 50 stuck deals, so the feed gives 15 cards
+        at most and ONE row that opens the oldest deal."""
+        answer = await _feed(promoted, monkeypatch, _member(BIG, promoted.org_b))
+        assert answer["sources"]["crm"] == "ok"
+        rows = [c for c in answer["cards"] if c["kind"] == "deals_waiting"]
+        assert len(rows) == 1
+        row = rows[0]
+        assert row["title"].endswith("deals wait too long")
+        assert row["facts"]["count"] >= 2
+        assert row["href"].startswith("/crm?tab=deals&deal=")
+        assert [a["id"] for a in row["acts"]] == ["open-deal"]
+
+    async def test_one_stuck_deal_gives_no_row(self, promoted, seeded, monkeypatch):  # noqa: F811
+        answer = await _feed(promoted, monkeypatch, _member(ME, promoted.org_b))
+        assert not [c for c in answer["cards"] if c["kind"] == "deals_waiting"]
+
+    async def test_a_mirror_org_gets_no_row(
+        self, promoted, seeded, big_book, monkeypatch,  # noqa: F811
+    ):
+        p = promoted
+        with p.admin_engine.begin() as c:
+            c.execute(text("UPDATE crm_settings SET mode = 'mirror' "
+                           "WHERE organization_id = CAST(:o AS uuid)"), {"o": p.org_b})
+        try:
+            answer = await _feed(p, monkeypatch, _member(BIG, p.org_b))
+        finally:
+            with p.admin_engine.begin() as c:
+                c.execute(text("UPDATE crm_settings SET mode = 'native' "
+                               "WHERE organization_id = CAST(:o AS uuid)"), {"o": p.org_b})
+        assert not [c for c in answer["cards"] if c["kind"] == "deals_waiting"]
+
+    async def test_with_the_list_empty_no_row_shows(
+        self, promoted, seeded, big_book, monkeypatch,  # noqa: F811
+    ):
+        _roomy(monkeypatch)
+        _list(monkeypatch, "")
+        async with _as_member(promoted, promoted.org_b):
+            dark = await feed.shell_feed(limit=80, user=_member(BIG, promoted.org_b))
+        assert not [c for c in dark["cards"] if c["kind"] == "deals_waiting"]
+
+
+class TestTheP95OfTheProvider:
+    """``my_day_feed.md`` §5.9 item 12, the rule for the flip: before ``crm``
+    joins ``MY_DAY_PROVIDERS`` on a box, the p95 of the provider is 0.5 s or
+    less. This test measures ``feed._crm`` on a real database with 2,000
+    deals, 300 of them mine and 50 of those stuck.
+
+    **How a person runs it on a box** (before the flip, on a copy of the
+    box's database, never on live data)::
+
+        eval "$(bash scripts/dev_db.sh --export)"
+        METORITE_CRM_P95_RUNS=50 uv run pytest -q \\
+            tests/unit/test_feed_crm_kinds_r8.py -k TheP95
+
+    The flip message records the printed p95. On the live box, the
+    ``elapsed_ms`` of the provider log line (``needs._attempt``) is the
+    second measure.
+    """
+
+    async def test_the_p95_is_inside_the_budget(
+        self, promoted, seeded, big_book, capsys,  # noqa: F811
+    ):
+        user = _member(BIG, promoted.org_b)
+        samples: list[float] = []
+        async with _as_member(promoted, promoted.org_b):
+            await feed._crm(user)  # one warm-up read: the plan and the pool
+            for _ in range(P95_RUNS):
+                t0 = _clock.perf_counter()
+                found = await feed._crm(user)
+                samples.append(_clock.perf_counter() - t0)
+        assert any(s.kind == "deals_waiting" for s in found.signals())
+        samples.sort()
+        p95 = samples[max(0, math.ceil(0.95 * len(samples)) - 1)]
+        with capsys.disabled():
+            print(f"\nCRM provider p95: {p95 * 1000:.0f} ms over {len(samples)} runs "
+                  f"(budget {P95_BUDGET_S * 1000:.0f} ms)")
+        assert p95 <= P95_BUDGET_S, f"p95 {p95:.3f} s is over {P95_BUDGET_S} s"
