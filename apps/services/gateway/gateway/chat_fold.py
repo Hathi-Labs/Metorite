@@ -841,6 +841,14 @@ async def persist_final_assistant_message(
                 total_events=len(events),
             )
         folded = fold_run_events(events)
+        # Task 6226: a reply that parked with no answer text is never saved
+        # empty. Where a late Approve can go on in this same reply, the park
+        # sends no line into the stream (RESUME-2b, case A), so the save adds
+        # it here, to the row only. A resumed fold writes the row again from
+        # the events, and the line goes. Fence: test_chat_stopped_line.py.
+        from orchestrator.run_end_line import with_waiting_line
+
+        folded = with_waiting_line(folded, events)
 
         from gateway import chat_deleted
 

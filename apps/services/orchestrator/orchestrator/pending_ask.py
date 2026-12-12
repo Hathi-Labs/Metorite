@@ -1333,6 +1333,19 @@ async def park(request_id: str, thread_id: str, fut: Any = None) -> bool:
         for event in closed_card_text_events(take_park_line(str(row.get("question") or ""))):
             await stream_relay.push_event(thread_id, event, organization_id=org)
     with contextlib.suppress(Exception):
+        # Task 6226: a parked reply with no answer text says that it waits.
+        # Only where no late Approve goes on in this same reply (RESUME-2b,
+        # case A): there the line would stay in the middle of the resumed
+        # answer, so the save adds it to the row only
+        # (`gateway.chat_fold.persist_final_assistant_message`).
+        from acb_skills.late_approve import late_approve_on
+        from acb_skills.stored_call import chat_resume_on
+
+        from orchestrator.run_end_line import push_waiting_line
+
+        if not (chat_resume_on(org) and late_approve_on(org)):
+            await push_waiting_line(thread_id, organization_id=org)
+    with contextlib.suppress(Exception):
         await stream_relay.push_event(thread_id, {
             "type": "RUN_FINISHED", "threadId": thread_id, "parked": True,
         }, organization_id=org)

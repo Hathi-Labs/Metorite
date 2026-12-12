@@ -177,7 +177,7 @@ describe("a refused edit changes nothing (review of #795)", () => {
     expect(route).toMatch(/\.\.\.\(userMessageId\s*\?\s*\{\s*user_message_id: userMessageId,/);
     expect(route).not.toMatch(/supersedes, user_message_id/);
     // The stop resolves with the reason of a failed cancel (UXD-4).
-    expect(src).toMatch(/stopGeneration = useCallback\(\(\): Promise<string \| null> =>/);
+    expect(src).toMatch(/stopGeneration = useCallback\(\(source\?: CancelSource\): Promise<string \| null> =>/);
     // A stale poll must not resurrect a superseded row.
     expect(src).toMatch(/if \(isSuperseded\(threadId, rm\.id\)\) continue;/);
   });
