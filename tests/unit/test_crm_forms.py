@@ -78,6 +78,8 @@ S6_ROUTES = {("GET", "/crm/forms/{form_id}/embed"), ("GET", "/crm/forms/{form_id
 S13B_ROUTES = {("POST", "/crm/forms/{form_id}/confirmation-mail/approve")}
 #: CRM-M10-UX-4 (task 5014): the test submit, in ``form_test.py``.
 UX4_ROUTES = {("POST", "/crm/forms/{form_id}/test")}
+#: CRM-M10-UX-7b (task 5017): the delete of one submission, in ``form_erase.py``.
+UX7B_ROUTES = {("DELETE", "/crm/forms/{form_id}/submissions/{submission_id}")}
 #: WF-1a (task 5891): the preview of edits that are not saved.
 WF1A_ROUTES = {("POST", "/crm/forms/preview")}
 #: WF-4 LP-3 (task 5900): the picture of a landing page, in ``form_pictures.py``.
@@ -100,7 +102,17 @@ WF3C_ROUTES = {("PUT", "/crm/forms/{form_id}/pending"), ("DELETE", "/crm/forms/{
 def test_the_router_serves_the_routes_of_each_slice_and_no_other() -> None:
     served = {(m, r.path) for r in _form_routes() for m in r.methods if m not in ("HEAD",)}
     assert served == (S2_ROUTES | S3_ROUTES | S6_ROUTES | S13B_ROUTES | UX4_ROUTES
-                      | WF1A_ROUTES | LP3_ROUTES | WF2D_ROUTES | UX1B2_ROUTES | WF3C_ROUTES)
+                      | WF1A_ROUTES | LP3_ROUTES | WF2D_ROUTES | UX1B2_ROUTES | WF3C_ROUTES
+                      | UX7B_ROUTES)
+
+
+def test_the_submission_delete_checks_the_admin_before_any_session() -> None:
+    """UX-7b (D5): only a CRM admin deletes a submission, and the check runs
+    before the route opens a session."""
+    from gateway.routes.crm import form_erase
+
+    src = inspect.getsource(form_erase.delete_submission)
+    assert src.index("forms._require_admin(user)") < src.index("_tenant_session()")
 
 
 def test_the_targets_route_comes_before_the_form_id_route() -> None:
