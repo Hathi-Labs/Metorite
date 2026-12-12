@@ -7682,6 +7682,15 @@ and one thing that cannot be written until a second person exists.
 > the authority. No plan-guard rule names this flag, so this text is the only
 > fence.
 >
+> **Forge — `AGENT_READY_ORGS`, Ready on a board card.**
+> *(Registered 2026-12-12 with FORGE-W8, task 6065. Gate id `enforcement-flip`.)*
+> With the flag on, a list row says Ready when the newest run of its task
+> completed and the viewer has not seen it. `POST /projects/agent-runs/{run_id}/seen`
+> marks the run seen for the caller only. Off, the default, no row gets the key
+> and the route answers 404.
+> The flip changes what each member of the org sees on the board, so it is an
+> owner act under `specs/metorite_forge.md` §11.6a, fenced by `tests/unit/test_agent_ready_r8.py`.
+>
 > **WS-MCP — `MCP_FILE_UPLOAD_ORGS`, an agent attaches a file to a task.**
 > *(Registered 2026-12-10 with FORGE-W6, task 5995. Gate id `enforcement-flip`.)*
 > With the flag on, an outside agent may put a file of a closed list on a task
