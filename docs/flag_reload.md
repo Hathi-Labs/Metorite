@@ -1428,6 +1428,18 @@ Apply migrations 670 and 671 before a flip. The role of the gateway must hold
 EXECUTE on the function. A reload applies a change. The flip stays OWNER-GATE
 (`enforcement-flip`).
 
+`MAIL_SEARCH_VECTOR_ORGS` turns on the new vector read of company search
+(task 6027). For each listed org, `semantic_messages` keeps the mailboxes,
+the folders and the date inside the read. A scope of up to 5,000 vectors is
+read exactly. A larger scope reads the HNSW index of migration 733 and
+re-ranks its candidates by the exact distance. `*` lists every org, and the
+default is empty. Empty keeps the old read, with the same SQL text.
+
+Its one reader is `gateway.routes.email.transport.search.vector_read_allowed`.
+Apply migration 733 before a flip. With no index, the read sorts the whole
+scope, and company search names the meaning half `timed_out`. A reload
+applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
+
 `MAIL_SEARCH_WINDOWS_ORGS` turns on the windowed full-text mail read of the
 chat (`FS-2`, task 5829). For each listed org, `query_inbox` with `query` reads
 mail in windows of `received_at`, newest first: 30 days, 90 days, 365 days,
