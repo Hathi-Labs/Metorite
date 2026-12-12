@@ -701,7 +701,10 @@ The drawing is `project-docs/research/forge_task_card_2026-12/index.html`. **One
 
 ### 11.6a Ready on a board card (FORGE-W8, task 6065)
 
-**Status: slice 1 BUILT in this PR (the store, the route and the read), dark behind `AGENT_READY_ORGS`. Slice 2 (the card) NOT BUILT.**
+**Status: slice 1 BUILT and merged (PR #4520: the store, the route and the read), dark behind `AGENT_READY_ORGS`. Slice 2 (the card) BUILT, dark behind the same flag, not merged. Completed runs only, until the owner decides the open question below.**
+
+- **Slice 2, the card.** `components/AgentReady.tsx` draws the chip "Ready · 1 link, 2 files" beside `AgentPill` on the List row, the Board card and the Calendar item. The words are `agentReadyText` in `lib/agentRuns.ts`. The look is the Done state of the agent vocabulary (`AGENT_DONE_KEY` in `statusAccent.ts`), so no colour is new. A link is any row of Related that the run added, so the chip says "link" and not "pull request". The task detail does not draw the chip, because to open the detail is the act that clears it.
+- **Slice 2, the mark.** When a member opens a task whose row has `agent_ready`, the page sends ONE `POST /projects/agent-runs/{run_id}/seen` for that end (`lib/agentReady.ts`, `markReadyOnOpen`). On success the page sets the key of the row to null, and the tab keeps the end as seen. So a late read with the old key does not draw Ready again. A failed mark keeps the chip and is not tried again until the page loads again. With the key absent, nothing draws and no POST goes out. The card does not send the end it showed. Fence: `src/app/projects/lib/agentReady.test.ts`.
 
 - **Scope.** The table `pm_agent_run_seen` (migration 763, FORCE RLS), the route `POST /projects/agent-runs/{run_id}/seen`, and the key `agent_ready` on the list rows of `GET /projects/tasks` and of the delta feed.
 - **Non-goals.** No UI, no notice, and no change to the pill.
@@ -880,7 +883,7 @@ The instructions for an agent say: attach each file that you made for a person, 
 | FORGE-W4 (5993) | Start, see and stop an agent from the chat (§11.5) | 2 | HIGH | AGENT-SAFE, OWNER-GATE for the flip | `AGENT_CHAT_START_ORGS` | FORGE-W3 | EA-12e, the start, the read and the stop |
 | FORGE-W5 (5994) | The agent block of the task card, and its results (§11.6) | 2 | STANDARD | AGENT-SAFE | none | FORGE-W3 | The screen part of FORGE-9 |
 | FORGE-W6 (5995) | An agent attaches any file to a task (§11.7) | 2 | HIGH | AGENT-SAFE, OWNER-GATE for the flip | `MCP_FILE_UPLOAD_ORGS` | none | The outside-agent half of task 168 |
-| FORGE-W8 (6065) | Ready on a board card: the seen mark, its route and `agent_ready` on the list rows (§11.6a). Slice 2 draws the card | 2 | HIGH | AGENT-SAFE to build, OWNER-GATE to flip | `AGENT_READY_ORGS` | FORGE-W5 | none |
+| FORGE-W8 (6065) | Ready on a board card: the seen mark, its route and `agent_ready` on the list rows (§11.6a). Slice 1 merged (PR #4520). Slice 2 draws the card and sends the mark on open: BUILT, dark, not merged | 2 | HIGH | AGENT-SAFE to build, OWNER-GATE to flip | `AGENT_READY_ORGS` | FORGE-W5 | none |
 | FORGE-3 (5956) | The start order: the store, its routes, the person check and the project check | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-0 | none |
 | FORGE-4 (5957) | The call of the Foreman: the report up, the orders down | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-3 | none |
 | FORGE-5 (5958) | The claim with a start order, and one starter for each run | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-3 | none |
