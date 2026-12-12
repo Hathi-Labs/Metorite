@@ -2159,6 +2159,17 @@ each request asks it. It also needs `STUDIO_ORGS` and `PACKAGE_HOST_ORGS`, and
 the screen needs `NEXT_PUBLIC_STUDIO_RUN_AS_CONSENT`. A reload applies a
 change, and the flip stays OWNER-GATE (`enforcement-flip`).
 
+`STUDIO_SCREEN_CLICK_WRITES_ORGS` opens the click write of a custom screen
+(`ai_studio_rows/L1.md` L1e, task 6191). For each listed org, a real click on
+Save stores a create or an update at once, with no card. A delete still asks.
+`*` lists every org, and the default is empty. Empty means each screen write
+draws the card of L1c, and the action door refuses a call with the `click` key.
+
+Its one reader is `gateway.routes.studio.flags.screen_click_writes_allowed`.
+The shell read and each door call ask it, and it also needs `STUDIO_ORGS`. The
+page reads the fact `studio_screen_click_writes` at the next shell read. A
+reload applies a change, and the flip stays OWNER-GATE (`enforcement-flip`).
+
 `STUDIO_SEARCH_ORGS` opens the `studio` source of company search
 (`ai_studio.md` §14 C5a). For each listed org, `search_company` reads the
 objects that a package names in `shell.search`, for the packages that the

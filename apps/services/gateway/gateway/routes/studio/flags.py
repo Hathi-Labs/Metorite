@@ -168,6 +168,16 @@ the list, each route answers 404, and the run drops the ``studio-logo`` pack
 and its tool. :func:`logo_allowed` is its one reader, and it also needs
 ``STUDIO_ORGS``. A flip in production is the gate ``enforcement-flip``.
 
+``STUDIO_SCREEN_CLICK_WRITES_ORGS`` (STU-L1e, task 6191, ``ai_studio_rows/L1.md``)
+has the same grammar and the same default. For each listed org, a real click
+on Save in a custom screen stores a create or an update at once, with no card.
+A delete still asks. With the org off the list, each screen write draws the
+card of L1c, and the action door refuses a call with the ``click`` key.
+:func:`screen_click_writes_allowed` is its one reader, and it also needs
+``STUDIO_ORGS``. The shell read gives it to the parent as the fact
+``studio_screen_click_writes``. A flip in production is the gate
+``enforcement-flip``.
+
 ``STUDIO_SKILL_TESTS_CAP_CREDITS`` (TOF-3b F4b) is the credit cap of one test
 run. It has no default value. :func:`skill_tests_cap` is its one reader, and
 it answers None for an unset or a bad value. The runner then refuses with
@@ -372,6 +382,19 @@ def code_open_allowed(organization_id: str | None) -> bool:
     if not organization_id or not studio_allowed(organization_id):
         return False
     listed = _parse_orgs(str(getattr(get_settings(), "studio_code_open_orgs", "") or ""))
+    return "*" in listed or str(organization_id).strip().lower() in listed
+
+
+def screen_click_writes_allowed(organization_id: str | None) -> bool:
+    """True when ``STUDIO_SCREEN_CLICK_WRITES_ORGS`` holds the org, or holds
+    ``*``, and ``STUDIO_ORGS`` holds it too (STU-L1e, task 6191). Default OFF.
+    The one reader of the setting: the shell fact
+    ``studio_screen_click_writes`` and the ``click`` key of the action door
+    both ask it. The org comes from the session, never from request input
+    (R5)."""
+    if not organization_id or not studio_allowed(organization_id):
+        return False
+    listed = _parse_orgs(str(getattr(get_settings(), "studio_screen_click_writes_orgs", "") or ""))
     return "*" in listed or str(organization_id).strip().lower() in listed
 
 
