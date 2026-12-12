@@ -1,11 +1,9 @@
 /**
- * The signup-off page in an Aroh build (task 6142, `aroh_look.md` §8.3).
+ * The signup-off page in an Aroh build (task 6142, AROH-11d task 6222).
  *
- * This test RENDERS the page. A source regex only held the order of the
- * branches in `SignupOff` before. The Aroh branch must come before the branch
- * of the onboarding frame: in an Aroh build `onboardingFrameOn()` is true too,
- * so with the two branches swapped the page gets the heading "Signup is off
- * here" and loses its notice and its act. This test then fails.
+ * This test RENDERS the page. Aroh is Metorite with a skin (task 6217): an
+ * Aroh build draws the page of Metorite, with the same words and acts. Only
+ * the brand name differs. The refresh flag alone picks the frame or the card.
  */
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -44,26 +42,20 @@ afterEach(() => {
 });
 
 describe("the signup-off page", () => {
-  it("Aroh: the title of the page, then the notice, then one act", async () => {
-    const html = await signupOffPage("aroh");
-    expect(html).toContain('data-aroh-onboarding="welcome"');
-    expect(headingOf(html)).toBe("Create your organization");
-    // The fact is a notice in the card, not the heading.
-    const card = html.split('class="ao-card"')[1] ?? "";
-    const notice = card.indexOf("data-onboarding-notice");
-    expect(notice).toBeGreaterThan(-1);
-    expect(card).toContain("Signup is off here. Ask your admin to invite you, then sign in.");
-    // One act after the notice: it goes back to the start page.
-    const act = card.indexOf('href="/"');
-    expect(act).toBeGreaterThan(notice);
-    expect(card.match(/\bao-act(?![-\w])/g)?.length).toBe(1);
-    expect(card).toContain("Back to start");
-  });
-
   it("Metorite: the card of before, with no Aroh class", async () => {
     const html = await signupOffPage("");
     expect(headingOf(html)).toBe("Self-serve signup is turned off here");
     expect(html).not.toContain("ao-");
     expect(html).not.toContain("data-onboarding-notice");
+  });
+
+  it("Aroh: the page of Metorite, with only the product name changed", async () => {
+    const metorite = await signupOffPage("");
+    const aroh = await signupOffPage("aroh");
+    expect(aroh).toContain("If your company already uses Aroh");
+    expect(aroh.replaceAll("Aroh", "Metorite")).toBe(metorite);
+    // No act leads back to the start page: the page has no act, as in Metorite.
+    expect(aroh).not.toContain("Back to start");
+    expect(aroh).not.toMatch(/<(a|button)\b/);
   });
 });

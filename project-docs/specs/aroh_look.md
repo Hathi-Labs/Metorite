@@ -58,7 +58,7 @@ copy the word from the pictures.
 | 8 | Approvals | **On Home and in the bell.** The full list stays in the Settings area |
 | 9 | Gradients | **Strong in the banner and onboarding, soft on cards, none on inner pages** |
 | 10 | Icon colour | **All icons emerald** |
-| 11 | Onboarding | **The same as aroh.si:** its photographs, glass cards and pill buttons |
+| 11 | Onboarding | **The same as aroh.si:** its photographs, glass cards and pill buttons. **Replaced 2026-12-12** (task 6217, AROH-11d): the Metorite flow and frame, with the Aroh photographs, lockup, tokens and pill buttons as skin (§8.3) |
 | 12 | Logo | **Lockup: the mark + "aroh"** in the open sidebar. The mark alone in the folded rail and the tab |
 | 13 | First wave | **Shell, Home, onboarding, Settings area** |
 | 14 | Review | **Captures on the task, and the Aroh test stack** |
@@ -275,22 +275,29 @@ Top to bottom:
 Home holds **no Admin section** (decision 4). The sidebar is for navigation,
 and Home is for discovery. A card on Home describes. A sidebar row only names.
 
-### 8.3 Onboarding (decision 11)
+### 8.3 Onboarding (decision 11, replaced 2026-12-12)
 
-Sign-in, the first-run welcome and the organisation set-up take the look of
-aroh.si:
+**Aroh is Metorite with a skin** (Ishaan, task 6217, comments 102a275b and
+640cbed9). Onboarding is the Metorite flow in one frame,
+`components/onboarding/OnboardingFrame.tsx` (AROH-11d, task 6222). The refresh
+flag `NEXT_PUBLIC_DESIGN_REFRESH` alone picks the frame or the classic card,
+for both brands. An Aroh build changes only these skin parts:
 
-- **Photographs** from `aroh-web/brand/backgrounds/` (meadow, sky, night
-  field, green aura), as the full-bleed ground.
-- **Glass cards:** `linear-gradient(160deg, rgba(252,250,244,.86),
-  rgba(252,250,244,.66))`, `backdrop-filter: blur(22px) saturate(170%)`,
-  with the edge `inset 0 1px 0 rgba(255,255,255,.75), inset 0 0 0 1px
-  rgba(255,255,255,.45)`.
-- **Buttons:** `aroh-web/brand/components/buttons.css`. The primary is the
-  evergreen pill with the round lime "seed" that holds the arrow. One primary
-  per view. `.btn-ghost` is the second choice. `.btn-glass` sits on a photo.
-- Copy the values into the brand layer. Do not link the aroh.si files at run
-  time.
+- **The lockup** of §5 in place of the tile and the name.
+- **The photographs** from `aroh-web/brand/backgrounds/`, in the picture
+  panel on a wide screen and in the band on a phone. Sign-in shows the sky,
+  the welcome shows the meadow, and the set-up shows the green aura. Dark mode
+  shows the night field.
+- **The colour tokens** of §3, and the member's colour mode. The frame of
+  Metorite is always light.
+- **The pill buttons** of `aroh-web/brand/components/buttons.css`. The main
+  act is the evergreen pill with the round lime "seed" that holds the arrow.
+  A view has one main act. The ghost pill is the second act. The pills show
+  only inside the frame.
+
+The glass card and the text on a full-bleed photograph are gone. Copy the
+values into the brand layer. Do not link the aroh.si files at run time.
+Fence: `components/onboarding/arohOnboarding.test.tsx`.
 
 ### 8.4 The Settings area (decision 4)
 
