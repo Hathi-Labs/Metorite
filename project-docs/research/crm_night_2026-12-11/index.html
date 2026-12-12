@@ -18,13 +18,14 @@ code{font:13px ui-monospace,Consolas,monospace;background:#efefe9;border-radius:
 
 <h2>The answer</h2>
 <p><b>Production does not run any of tonight's work.</b> Production serves <code>606b698590</code>, applied at 12:33 UTC on 2026-12-11. Nothing that merged after that is live. The 21:30 UTC release started and failed its R8 gate, and its re-run failed too. I did not read <code>/version</code> since, so this is the last state known from here.</p>
-<p>Tonight 4 pull requests merged to main, all dark: batch 6 (#4451), the library page (#4470), the mirror journey (#4483) and task links (#4466). Batch 7 (#4480) is merging. Three more are approved and verified: #4488, #4494 and #4496. Each waits for batch 7 and then takes main.</p>
+<p>Tonight 5 pull requests merged to main, all dark: batch 6 (#4451), the library page (#4470), the mirror journey (#4483), task links (#4466) and batch 7 (#4480). Three more are approved and verified: #4488, #4494 and #4496. They are joined into one branch, batch 8, and it is merging.</p>
 <p>Four decisions wait for you. They are in "Questions" below. Questions (a), (b) and (c) are new tonight.</p>
 
 <h2>Live now</h2>
 <p>Nothing new. Main holds the work, and production does not serve main. The flags below are all off. A flip needs your word and a dated grant.</p>
 
 <h2>On main, dark, ready to look at</h2>
+<p>Batch 7 (merge of duplicates, tags, popup button and side tab) is in the table in the next section.</p>
 <div class="tb"><table><tr><th>What</th><th>Pull request</th><th>Flag</th><th>Flip task</th></tr>
 <tr><td>Form history: "Go back to this version"</td><td>#4451 (batch 6)</td><td>no flag of its own. The History panel follows the studio switch <code>CRM_FORM_STUDIO_ORGS</code> (batch 4)</td><td>none yet</td></tr>
 <tr><td>Bulk edit (migration 726)</td><td>#4451</td><td><code>CRM_BULK_EDIT_ORGS</code></td><td>6148</td></tr>
@@ -40,14 +41,17 @@ code{font:13px ui-monospace,Consolas,monospace;background:#efefe9;border-radius:
 <figure><img src="shots/task-links-light-1280.png" alt="A task linked to a record"><figcaption>A task linked to a CRM record (#4466).</figcaption></figure>
 </div>
 
-<h2>Merging or waiting for batch 7</h2>
-<div class="tb"><table><tr><th>What</th><th>Pull request</th><th>State</th></tr>
-<tr><td>Merge of duplicates, tags, popup button and side tab (migrations 740 and 741)</td><td>#4480 (batch 7)</td><td><span class="p wa">merging</span> It is in its last CI run.</td></tr>
-<tr><td>Meetings on the record, flag <code>CRM_MEETINGS_ORGS</code></td><td>#4488 (8c)</td><td><span class="p ok">approved, verified</span> Waits for batch 7.</td></tr>
-<tr><td>"Best first" order of leads, flag <code>CRM_LEAD_POINTS_ORGS</code></td><td>#4494 (10c)</td><td><span class="p ok">approved, verified</span> Waits for batch 7.</td></tr>
-<tr><td>The funnel for a Mirror org (reuses <code>CRM_MIRROR_JOURNEY_ORGS</code>)</td><td>#4496 (7b)</td><td><span class="p ok">approved, verified</span> Waits for batch 7.</td></tr>
+<h2>Batch 7 is on main. Batch 8 is merging.</h2>
+<div class="tb"><table><tr><th>What</th><th>Pull request</th><th>Flag</th><th>State</th></tr>
+<tr><td>Merge of duplicates (migration 741)</td><td>#4480 (batch 7)</td><td><code>CRM_MERGE_ORGS</code></td><td><span class="p ok">dark on main</span> Flip task 6192.</td></tr>
+<tr><td>Tags (migration 740)</td><td>#4480</td><td><code>CRM_TAGS_ORGS</code></td><td><span class="p ok">dark on main</span> Flip task 6193.</td></tr>
+<tr><td>Form popup button and side tab</td><td>#4480</td><td><code>CRM_FORM_KIT_ORGS</code></td><td><span class="p ok">dark on main</span> Flip task 6124.</td></tr>
+<tr><td>Meetings on the record</td><td>#4488 (8c)</td><td><code>CRM_MEETINGS_ORGS</code></td><td><span class="p wa">merging</span> Approved and verified, joined into batch 8.</td></tr>
+<tr><td>"Best first" order of leads</td><td>#4494 (10c)</td><td><code>CRM_LEAD_POINTS_ORGS</code></td><td><span class="p wa">merging</span> Approved and verified, joined into batch 8.</td></tr>
+<tr><td>The funnel for a Mirror org</td><td>#4496 (7b)</td><td>reuses <code>CRM_MIRROR_JOURNEY_ORGS</code></td><td><span class="p wa">merging</span> Approved and verified, joined into batch 8.</td></tr>
 </table></div>
-<p>More flip tasks come when these merge: merge of duplicates, tags, meetings and lead points. All are in Backlog.</p>
+<p>Batch 7 merged at 01:49 UTC on 2026-12-12 (squash <code>7f8e157633</code>). The three pull requests of batch 8 each conflicted with main in the flag lists. So they now form one branch, <code>crm-batch8</code>.</p>
+<p>More flip tasks come when batch 8 merges: meetings and lead points. All flip tasks are in Backlog.</p>
 <div class="g2">
 <figure><img src="shots/8c-calendar.png" alt="Meetings in the calendar"><figcaption>Meetings on a record, calendar view (#4488).</figcaption></figure>
 <figure><img src="shots/8c-timeline.png" alt="Meetings in the timeline"><figcaption>Meetings on a record, timeline (#4488).</figcaption></figure>
