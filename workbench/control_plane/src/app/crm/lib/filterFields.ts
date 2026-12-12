@@ -18,6 +18,10 @@ import {
   type DateFilter,
 } from "./filterBar";
 import { fillLabel, fillOf, type FieldDef } from "./fields";
+import { placeChip } from "./places";
+
+/** The id of the place field and of its chip (CRX 11a). */
+export const PLACE_CHIP = "place";
 import type { EntitySlug } from "./types";
 import {
   LINKED_PARAMS,
@@ -41,7 +45,7 @@ export const FILTER_GROUPS: readonly FilterGroup[] = [
 ];
 
 /** How the editor of a field is drawn. */
-export type FilterFieldKind = "range" | "source" | "converted" | CustomFilterKind;
+export type FilterFieldKind = "range" | "source" | "converted" | "place" | CustomFilterKind;
 
 export type FilterField = {
   /** `range:created`, `source`, `converted` or `custom:<key>`. */
@@ -85,6 +89,7 @@ export function filterFields(
   entity: EntitySlug | null,
   custom: readonly CustomFilter[],
   mirror = false,
+  places = false,
 ): FilterField[] {
   const out: FilterField[] = [];
   for (const range of dateFilters(entity, mirror)) {
@@ -114,6 +119,10 @@ export function filterFields(
   }
   if (entity === "leads") {
     out.push({ id: "converted", label: "Converted", group: "Other", kind: "converted", fill: null });
+  }
+  // CRX 11a: the place of the record, on the flag only. A deal filters by its company.
+  if (entity !== null && places) {
+    out.push({ id: PLACE_CHIP, label: "Place", group: "Other", kind: "place", fill: null });
   }
   // Stable by group. Inside a group the order above holds.
   return FILTER_GROUPS.flatMap((group) => out.filter((f) => f.group === group));
@@ -240,6 +249,9 @@ export function activeFilterChips(
     chips.push({ id: "source", label: `Source: ${name}` });
   }
   if (view.includeConverted) chips.push({ id: "converted", label: "Converted" });
+  // CRX 11a: only a list that offers the place filter draws its chip.
+  const place = fields.some((f) => f.id === PLACE_CHIP) ? placeChip(view.place) : null;
+  if (place) chips.push({ id: PLACE_CHIP, label: place });
   for (const [key, items] of Object.entries(view.custom)) {
     if (items.length === 0) continue;
     const field = fields.find((f) => f.id === `custom:${key}`);
@@ -271,6 +283,7 @@ export function removeFilter(view: CrmView, chipId: string): CrmView {
   }
   if (chipId === "source") return { ...view, source: null };
   if (chipId === "converted") return { ...view, includeConverted: false };
+  if (chipId === PLACE_CHIP) return { ...view, place: undefined };
   if (chipId.startsWith("custom:")) return setCustom(view, chipId.slice("custom:".length), ANY);
   return view;
 }

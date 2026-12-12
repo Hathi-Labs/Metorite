@@ -165,7 +165,11 @@ def _unprocessable(code: str, message: str, **extra: Any) -> HTTPException:
 def fixed_columns(slug: str) -> frozenset[str]:
     """Every name that a record of *slug* holds outside ``custom``."""
     entity = ENTITIES[slug]
-    return frozenset(entity.model.model_fields) | frozenset(entity.payload.model_fields) | {
+    # CRX 11a: `place` of an input model is a group of the place columns, and a
+    # read nests it under its own key, never beside a custom key. So a custom
+    # key `place` stays free, as it was before the slice, for every org.
+    return (frozenset(entity.model.model_fields)
+            | frozenset(entity.payload.model_fields) - {"place"}) | {
         "id", "organization_id", "custom", "zoho_dirty", "zoho_synced_at",
     }
 

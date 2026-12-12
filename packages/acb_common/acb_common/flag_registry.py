@@ -1556,6 +1556,21 @@ class FlagRegistry(BaseSettings):
     # `enforcement-flip`. Fence: tests/unit/test_crm_pipelines_native.py.
     crm_pipelines_orgs: str = ""
 
+    # `crm_places_orgs` (CRX rung 11a, task 6240, 2026-12-12) lists the
+    # organization ids whose leads, contacts and companies get a place
+    # (`crm_complete.md` §18, 11a), in the grammar of `crm_orgs`. On the list,
+    # a write takes a PIN, a city, a state and a country, and fills the rest
+    # from the lookup files of `gateway/places_data`. A read of a record holds
+    # `place`, and the lists take `place.country`, `place.state`,
+    # `place.city` and `place=none`. Default empty means NO organization:
+    # `GET /crm/mode` leaves out `places`, `/crm/places/lookup` answers 404,
+    # and a place field or filter is left out as before. The one reader is
+    # `gateway.routes.crm.flags.places_allowed`. A `*_ORGS` key, so a SIGHUP
+    # reload applies it (`docs/flag_reload.md`). A name in the list spends
+    # nothing, so a flip on a box is gate `enforcement-flip`. Fence:
+    # tests/unit/test_crm_places_r8.py.
+    crm_places_orgs: str = ""
+
     # `crm_prices_orgs` (CRX rung 10f-1, task 6199, 2026-12-12) lists the
     # organization ids whose members read and change the prices of the catalog
     # products (`crm_complete.md` 10f), in the grammar of `crm_orgs`. Default

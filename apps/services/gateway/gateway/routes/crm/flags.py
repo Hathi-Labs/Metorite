@@ -1014,6 +1014,33 @@ def lead_points_allowed(organization_id: str | None) -> bool:
     return ALL_ORGS in orgs or org in orgs
 
 
+def crm_places_orgs() -> frozenset[str]:
+    """The organization ids that get a place on each record (CRX 11a). Empty
+    means none."""
+    return _parse_orgs(str(get_settings().crm_places_orgs or ""))
+
+
+def places_allowed(organization_id: str | None) -> bool:
+    """True when this org gets a place on each lead, contact and company (CRX
+    11a, ``crm_complete.md`` §18).
+
+    On the list, a write takes the place fields and fills them from a PIN, a
+    city or a GSTIN, a read of a record holds ``place``, the lists take the
+    place filters, and ``GET /crm/places/lookup`` answers. Off the list, each
+    answer is the answer of before: a place field of a body and a place filter
+    of a query are left out, as an unknown name was before.
+
+    It needs the CRM switch with the CRM list (:func:`crm_org_allowed`) AND a
+    place on ``CRM_PLACES_ORGS``, or ``*`` there. It reads the settings on
+    each call, so a SIGHUP reload applies a flip (``docs/flag_reload.md``).
+    """
+    if not crm_org_allowed(organization_id):
+        return False
+    org = str(organization_id).strip().lower()
+    orgs = crm_places_orgs()
+    return ALL_ORGS in orgs or org in orgs
+
+
 def crm_prices_orgs() -> frozenset[str]:
     """The organization ids with the prices of the products (CRX 10f-1). Empty means none."""
     return _parse_orgs(str(get_settings().crm_prices_orgs or ""))
@@ -1793,6 +1820,16 @@ async def require_crm_merge(
     """404 unless the caller's organization merges records (CRX 6b). It runs before
     the admin check. It reads ``user.organization_id`` and nothing else."""
     if not merge_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail="Not Found")
+
+
+async def require_crm_places(
+    user: Annotated[UserContext, Depends(get_current_user)],
+) -> None:
+    """404 unless the caller's organization has a place on each record (CRX
+    11a). It runs before FastAPI checks a query value. It reads
+    ``user.organization_id`` and nothing else."""
+    if not places_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail="Not Found")
 
 

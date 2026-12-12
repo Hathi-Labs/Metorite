@@ -47,8 +47,10 @@ import {
 import type { CrmRefusal } from "../lib/store";
 import { DEFAULT_LEAD_LIST, leadPipelineOptions } from "../lib/pipelines";
 import type { DealPipeline, EntitySlug } from "../lib/types";
-import { useFieldLayout, useSourceLabels } from "../lib/useCrmMode";
+import { useFieldLayout, usePlacesFlag, useSourceLabels } from "../lib/useCrmMode";
+import { EMPTY_FORM, formEmpty, placeBody, type PlaceForm } from "../lib/places";
 import FieldInput from "./FieldInput";
+import PlaceGroup from "./PlaceGroup";
 import RecordPicker from "./RecordPicker";
 
 type FixedField = {
@@ -168,6 +170,11 @@ export function QuickCreateForm({
   const [company, setCompany] = useState<Pick | null>(null);
   const [contact, setContact] = useState<Pick | null>(null);
 
+  // CRX 11a: the Place group of a lead, a contact and a company, on the flag
+  // only. A deal reads the place of its company.
+  const takesPlace = usePlacesFlag(!locked) && entity !== "deals";
+  const [place, setPlace] = useState<PlaceForm>(EMPTY_FORM);
+
   const pipes = entity === "leads" && !locked && leadPipelines?.length ? leadPipelines : null;
   const [pipe, setPipe] = useState(leadPipelineId ?? DEFAULT_LEAD_LIST);
 
@@ -219,6 +226,7 @@ export function QuickCreateForm({
     setChecked(errors);
     if (Object.keys(errors).length > 0) return;
     if (custom) body.custom = custom;
+    if (takesPlace && !formEmpty(place)) body.place = placeBody(place);
     setSent(true);
     setChangedSince([]);
     void onCreate(body);
@@ -305,6 +313,7 @@ export function QuickCreateForm({
             />
           </PickerRow>
         )}
+        {takesPlace && <PlaceGroup value={place} onChange={setPlace} disabled={saving} />}
         {groups.length > 0 && (
           <CustomFieldGroups
             groups={groups}

@@ -1,0 +1,278 @@
+// A place on each record (CRX rung 11a, task 6240, `crm_complete.md` section 18).
+// The runner has no DOM, so the Place group and the record page are rendered to
+// a string, and the rules are pure functions.
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+
+import { extraQuery, exportQuery, listQuery } from "../lib/filters";
+import { activeFilterChips, filterFields, removeFilter } from "../lib/filterFields";
+import {
+  EMPTY_FORM,
+  fillFromPin,
+  formChanged,
+  formEmpty,
+  hasPlaceKey,
+  isPin,
+  parsePlaceFilter,
+  pinNote,
+  placeBody,
+  placeCell,
+  placeChip,
+  placeLine,
+  placeOf,
+  placeQuery,
+  wantsLookup,
+  type PinPlace,
+} from "../lib/places";
+import type { EntitySlug } from "../lib/types";
+import { DEFAULT_VIEW, parseView, selectTab, serializeView } from "../lib/urlState";
+import PlaceGroup, { PlaceNote } from "./PlaceGroup";
+import { withPlaceColumn } from "./RecordList";
+import RecordPlace from "./RecordPlace";
+import { RecordPage } from "./RecordSheet";
+
+const noop = () => undefined;
+
+const BENGALURU = {
+  country_code: "IN",
+  state_code: "KA",
+  state_name: "Karnataka",
+  district: "Bengaluru Urban",
+  city: "Bengaluru",
+  pin: "560066",
+  lat: 13.2257,
+  lng: 77.575,
+  precision: "pin",
+  source: "pin",
+};
+
+const FOUND: PinPlace = {
+  pin: "560066",
+  district: "Bengaluru Urban",
+  state_name: "Karnataka",
+  state_code: "KA",
+  country_code: "IN",
+  city: "Bengaluru",
+  lat: 13.2257,
+  lng: 77.575,
+};
+
+const page = (entity: EntitySlug, record: Record<string, unknown>) =>
+  renderToStaticMarkup(
+    createElement(RecordPage, {
+      entity,
+      record: { id: "1", name: "Pump", lead_name: "Asha", owner_email: "a@b.test", ...record },
+      statuses: [],
+      timeline: [],
+      dealContacts: [],
+      saving: false,
+      fieldDefs: null,
+      tab: "overview",
+      onTab: noop,
+      companyName: null,
+      onPatch: noop,
+      onMoveStatus: noop,
+      onLog: noop,
+      onToggleTask: noop,
+      onConvert: noop,
+      onSetPrimary: noop,
+      onDetach: noop,
+      onOpenContact: noop,
+      now: new Date("2026-12-12T10:00:00Z"),
+    }),
+  );
+
+const group = (value = EMPTY_FORM) =>
+  renderToStaticMarkup(createElement(PlaceGroup, { value, onChange: noop }));
+
+describe("the place of a read (CRX 11a)", () => {
+  it("reads a place, and reads none for each other shape", () => {
+    expect(placeOf({ place: BENGALURU })?.state_name).toBe("Karnataka");
+    for (const place of [undefined, null, {}, [], "x", { city: "  " }, { lat: 1 }]) {
+      expect(placeOf({ place })).toBeNull();
+    }
+  });
+
+  it("says the place in one line, and the city and state in the column", () => {
+    expect(placeLine(placeOf({ place: BENGALURU }))).toBe("Bengaluru, Karnataka 560066");
+    expect(placeCell(placeOf({ place: BENGALURU }))).toBe("Bengaluru, Karnataka");
+    expect(placeCell(placeOf({ place: { city: "Austin", state_name: "Texas", country_code: "US" } }))).toBe(
+      "Austin, Texas, United States",
+    );
+    expect(placeLine(placeOf({ place: { country_code: "DE", city: "Berlin" } }))).toBe("Berlin, Germany");
+    expect(placeLine(placeOf({ place: { state_name: "Goa", country_code: "IN" } }))).toBe("Goa");
+    expect(placeLine(null)).toBe("");
+  });
+
+  it("knows the key of the flag from the read", () => {
+    expect(hasPlaceKey({ place: null })).toBe(true);
+    expect(hasPlaceKey({ id: "1" })).toBe(false);
+  });
+});
+
+describe("the form of the Place group", () => {
+  it("asks for a lookup with six digits in India or no country", () => {
+    expect(isPin("560 066")).toBe(true);
+    expect(isPin("060066")).toBe(false);
+    expect(wantsLookup({ ...EMPTY_FORM, pin: "560066" })).toBe(true);
+    expect(wantsLookup({ ...EMPTY_FORM, pin: "560066", country_code: "US" })).toBe(false);
+    expect(wantsLookup({ ...EMPTY_FORM, pin: "5600" })).toBe(false);
+  });
+
+  it("fills the rest from a PIN, and keeps what the member typed", () => {
+    const filled = fillFromPin({ ...EMPTY_FORM, pin: "560 066" }, new Set(["pin"]), FOUND);
+    expect(filled).toEqual({ pin: "560066", country_code: "IN", state_name: "Karnataka", city: "Bengaluru" });
+    const kept = fillFromPin(
+      { ...EMPTY_FORM, pin: "560066", city: "Whitefield" },
+      new Set(["pin", "city"]),
+      FOUND,
+    );
+    expect(kept.city).toBe("Whitefield");
+    expect(kept.state_name).toBe("Karnataka");
+    // An input that the member typed and then emptied takes the PIN's value.
+    const emptied = fillFromPin({ ...EMPTY_FORM, pin: "560066" }, new Set(["pin", "city"]), FOUND);
+    expect(emptied.city).toBe("Bengaluru");
+    // A PIN with no city empties a city that the member did not type.
+    const leh = fillFromPin({ ...EMPTY_FORM, pin: "194101", city: "Bengaluru" }, new Set(["pin"]), {
+      ...FOUND, pin: "194101", state_name: "Ladakh", city: null,
+    });
+    expect(leh.city).toBe("");
+  });
+
+  it("sends each input, with an empty one as null", () => {
+    expect(placeBody({ ...EMPTY_FORM, pin: "560 066", city: " Pune " })).toEqual({
+      city: "Pune",
+      pin: "560066",
+    });
+    // An edit sends only what changed, so a new PIN fills each other input.
+    const stored = { country_code: "IN", state_name: "Karnataka", city: "Bengaluru", pin: "560066" };
+    expect(placeBody({ ...stored, pin: "194101" }, stored)).toEqual({ pin: "194101" });
+    expect(placeBody({ ...stored, city: "" }, stored)).toEqual({ city: null });
+    expect(formEmpty(EMPTY_FORM)).toBe(true);
+    expect(formChanged(EMPTY_FORM, { ...EMPTY_FORM, city: "Pune" })).toBe(true);
+    expect(pinNote("560 066")).toBe("Filled from PIN 560066");
+  });
+
+  it("draws Country, State, City and PIN in one group, one column on a phone", () => {
+    const html = group();
+    expect(html).toContain("data-place-group");
+    expect(html).toContain("<legend");
+    for (const label of ["Country", "State", "City", "PIN code"]) expect(html).toContain(label);
+    // One column at 390 px, two from `sm`.
+    expect(html).toContain("grid-cols-1");
+    expect(html).toContain("sm:grid-cols-2");
+    expect(html).toContain('inputMode="numeric"');
+    expect(html).not.toMatch(/#[0-9a-f]{3,6}\b|rgb\(/i);
+  });
+
+  it("asks for a postal code with a text box for a state outside India", () => {
+    const html = group({ country_code: "DE", state_name: "Bavaria", city: "", pin: "" });
+    expect(html).toContain("Postal code");
+    expect(html).toContain('value="Bavaria"');
+  });
+
+  it("draws each state of the lookup in one note line", () => {
+    const note = (state: Parameters<typeof PlaceNote>[0]["state"]) =>
+      renderToStaticMarkup(createElement(PlaceNote, { state, onRetry: noop }));
+    expect(note({ kind: "idle" })).toContain('role="status"');
+    expect(note({ kind: "loading", pin: "560066" })).toContain("Looking up PIN 560066…");
+    expect(note({ kind: "filled", pin: "560066" })).toContain("Filled from PIN 560066");
+    const refused = note({ kind: "refused", text: "We do not know the PIN code 999999. Check the six digits, or type the city." });
+    expect(refused).toContain("text-destructive");
+    expect(refused).toContain("type the city");
+    const failed = note({ kind: "failed", pin: "560066" });
+    expect(failed).toContain("Could not look up the PIN.");
+    expect(failed).toContain("Try again");
+  });
+});
+
+describe("the Place group of the record page", () => {
+  it("draws the place of a lead, with Edit place", () => {
+    const html = page("leads", { place: BENGALURU });
+    expect(html).toContain("data-record-place");
+    expect(html).toContain("Bengaluru, Karnataka 560066");
+    expect(html).toContain("District: Bengaluru Urban");
+    expect(html).toContain("Edit place");
+  });
+
+  it("says no place yet, with Add a place", () => {
+    const html = page("contacts", { place: null });
+    expect(html).toContain("No place yet.");
+    expect(html).toContain("Add a place");
+  });
+
+  it("draws the place of a deal's company, with no editor", () => {
+    const html = page("deals", { place: BENGALURU, company_id: "c1" });
+    expect(html).toContain("Place of the company");
+    expect(html).not.toContain("Edit place");
+    expect(page("deals", { place: null })).toContain("The deal names no company");
+  });
+
+  it("draws nothing off the flag: the read has no place key", () => {
+    expect(page("leads", {})).not.toContain("data-record-place");
+    expect(page("deals", {})).not.toContain("Place of the company");
+  });
+
+  it("opens the editor with the stored place, and a mirrored record reads only", () => {
+    const html = renderToStaticMarkup(
+      createElement(RecordPlace, {
+        entity: "organizations",
+        record: { id: "1", place: BENGALURU },
+        saving: false,
+        startEditing: true,
+        onPatch: noop,
+      }),
+    );
+    expect(html).toContain("data-place-group");
+    expect(html).toContain('value="Bengaluru"');
+    // The page has its own heading, so the legend is for a screen reader only.
+    expect(html).toContain('<legend class="sr-only">Place</legend>');
+    expect(html).toContain("Save place");
+    const locked = renderToStaticMarkup(
+      createElement(RecordPlace, { entity: "leads", record: { id: "1", place: BENGALURU }, saving: false, locked: true, onPatch: noop }),
+    );
+    expect(locked).not.toContain("Edit place");
+  });
+});
+
+describe("the place filter of a list (the one filter grammar)", () => {
+  it("reads and writes the gateway's own names in the URL", () => {
+    const view = parseView("tab=leads&place.state=Karnataka&place.city=Pune&place.country=in");
+    expect(view.place).toEqual({ country: "IN", state: "Karnataka", city: "Pune" });
+    expect(serializeView(view)).toContain("place.state=Karnataka");
+    expect(parseView("tab=leads&place=none").place).toEqual({ none: true });
+    // A view with no place has no key, as before the slice.
+    expect("place" in parseView("tab=leads")).toBe(false);
+    expect(selectTab(view, "contacts").place).toBeUndefined();
+  });
+
+  it("sends the filter to the list, the board and the export alike", () => {
+    const view = { ...DEFAULT_VIEW, tab: "leads" as const, place: { state: "Karnataka" } };
+    expect(extraQuery("leads", view)["place.state"]).toBe("Karnataka");
+    expect(listQuery("leads", view)["place.state"]).toBe("Karnataka");
+    expect(exportQuery("leads", view)["place.state"]).toBe("Karnataka");
+    expect(placeQuery({ none: true })).toEqual({ place: "none" });
+    const plain = listQuery("leads", { ...DEFAULT_VIEW, tab: "leads" });
+    expect(Object.keys(plain).some((k) => k.startsWith("place"))).toBe(false);
+  });
+
+  it("offers the field and its chip on the flag only", () => {
+    const view = { ...DEFAULT_VIEW, tab: "leads" as const, place: { city: "Pune", state: "Maharashtra" } };
+    const on = filterFields("leads", [], false, true);
+    expect(on.some((f) => f.kind === "place")).toBe(true);
+    expect(activeFilterChips(view, on).map((c) => c.label)).toContain("Place: Pune, Maharashtra");
+    expect(removeFilter(view, "place").place).toBeUndefined();
+    const off = filterFields("leads", [], false, false);
+    expect(off.some((f) => f.kind === "place")).toBe(false);
+    expect(activeFilterChips(view, off).some((c) => c.id === "place")).toBe(false);
+    expect(placeChip({ none: true })).toBe("No place");
+    expect(parsePlaceFilter(new URLSearchParams("place.country=India")).country).toBeUndefined();
+  });
+
+  it("puts the Place column before the owner", () => {
+    const columns = [{ key: "name", label: "Deal" }, { key: "owner_email", label: "Owner" }];
+    expect(withPlaceColumn(columns).map((c) => c.key)).toEqual(["name", "place", "owner_email"]);
+    expect(withPlaceColumn([{ key: "name", label: "Deal" }]).map((c) => c.key)).toEqual(["name", "place"]);
+  });
+});

@@ -291,6 +291,11 @@ and form lead (migration 760). An org outside ``CRM_LEAD_ASSIGN_ORGS`` gets 404.
 wording, each version word for word. ``public_form.py`` makes each row of
 ``crm_consents``. A merge of two records (``merge.py``) points a row at the one that stays.
 
+``places.py`` is CRX rung 11a (task 6240) — ``GET /crm/places/lookup``, and
+the one writer, reader and filter of the place of a lead, a contact and a
+company (migration 773). The lookup files are ``gateway/places_data``. An org
+outside ``CRM_PLACES_ORGS`` gets 404, and each other answer is as before.
+
 ``change_log.py`` is WS-CRM CRM-M1 — ``GET /crm/change-history`` and
 ``POST /crm/change-history/{id}/undo`` (table ``crm_change_log``), and
 ``log_change``, the one writer of a Change history row. Each feature module
@@ -339,6 +344,7 @@ from gateway.routes.crm import own_modules as _own_modules  # noqa: F401
 from gateway.routes.crm import package_fields as _package_fields  # noqa: F401
 from gateway.routes.crm import pipeline as _pipeline  # noqa: F401
 from gateway.routes.crm import pipelines as _pipelines  # noqa: F401
+from gateway.routes.crm import places as _places  # noqa: F401
 from gateway.routes.crm import prices as _prices  # noqa: F401
 from gateway.routes.crm import products as _products  # noqa: F401
 from gateway.routes.crm import public_form as _public_form  # noqa: F401

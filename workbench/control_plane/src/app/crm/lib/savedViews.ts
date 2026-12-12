@@ -272,6 +272,8 @@ export function clearFilters(view: CrmView): CrmView {
     source: null,
     ranges: {},
     custom: {},
+    // CRX 11a: the place filter.
+    place: undefined,
     linked: {},
     // AH-5: the deal filters of a CRM Home link.
     state: null,

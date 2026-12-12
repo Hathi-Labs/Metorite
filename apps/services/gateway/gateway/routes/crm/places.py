@@ -1,0 +1,570 @@
+"""CRM · places — a place on each lead, contact and company (CRX rung 11a).
+
+Spec: ``project-docs/specs/crm_complete.md`` §18, slice 11a (task 6240). Dark
+behind ``CRM_PLACES_ORGS`` (one reader, ``flags.places_allowed``).
+
+    GET /crm/places/lookup?pin=560066         → {place}
+    GET /crm/places/lookup?q=pun&country=IN   → {cities}
+
+This module is the ONE writer of the ten place columns of migration 773 on
+``crm_leads``, ``crm_contacts`` and ``crm_companies``. ``records.create_record``
+and ``records.patch_record`` call :func:`resolve`, so a place goes through the
+write path of a record and nothing else. It is also the one reader of the
+place filters (:func:`list_filters`, through ``core.extra_filters``) and the one
+builder of ``place`` on a read (:func:`attach`).
+
+**The lookup is reference data** (``gateway/places_data``). It ships with the
+gateway, holds no tenant row, and makes no outside call (§18.1 rule 6).
+
+**The rules of a write** (:func:`plan_place`, pure):
+
+1. A key of ``place`` in the body is a TYPED value. A typed value that is not
+   empty always wins over a filled one.
+2. A new PIN of India fills each of the district, the state, the country and
+   the city that the body leaves empty, and the point. A PIN that the lookup
+   does not know is a 422 with a next step. ``place_precision`` and
+   ``place_source`` are then ``pin``.
+3. A PIN that the body does not change keeps its point.
+4. With no PIN point, a city with a country takes the point of the cities
+   file (precision ``city``). A city that the file does not know keeps no
+   point.
+5. A GSTIN in a field of the record fills the state when the state is empty
+   (source ``gstin``). The field is the certified tax id of the companies
+   (SEM-22), or a custom field whose key names a tax id. The parse is
+   ``kb_entities.graph.tax_id_keys``, the one GSTIN rule of the product.
+6. A state of India is stored by its DataMeet name, so the filter by state and
+   the regions of the map read the same text.
+
+**Off the flag** a place field of a body is dropped, no filter pair is taken,
+no read holds ``place``, and the lookup route answers 404. **A Mirror CRM** is
+off too: Zoho owns its records, so ``GET /crm/mode`` says no ``places`` and no
+read or write holds one (slice 11h brings the places of Zoho).
+"""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+from collections.abc import Iterable, Mapping
+from typing import Any
+
+from acb_auth import UserContext, get_current_user
+from fastapi import Depends, HTTPException, Query
+from gateway import places_data as pd
+from gateway.routes.crm import flags
+from gateway.routes.crm.core import (
+    CONTACTS,
+    DEALS,
+    LEADS,
+    ORGANIZATIONS,
+    Entity,
+    current_tenant,
+    is_mirror_mode,
+    router,
+)
+from sqlalchemy import text
+
+#: The ten columns of migration 773, in the order of the migration.
+PLACE_COLUMNS: tuple[str, ...] = (
+    "country_code", "state_code", "state_name", "district", "city", "pin",
+    "lat", "lng", "place_precision", "place_source",
+)
+#: The fields that a person types (``place`` of a body of ``records.py``).
+TYPED_FIELDS: tuple[str, ...] = ("country_code", "state_name", "district", "city", "pin")
+#: The entities with place columns. A deal reads the place of its company.
+PLACE_TABLES: frozenset[str] = frozenset({
+    LEADS.table, CONTACTS.table, ORGANIZATIONS.table,
+})
+#: The longest typed text, in characters.
+TEXT_MAX = 100
+#: The most cities of one lookup.
+CITY_LIMIT = 10
+#: The shortest and the longest ``q`` of a city lookup.
+Q_MIN, Q_MAX = 2, 60
+
+_PIN_IN = re.compile(r"[1-9][0-9]{5}")
+_POSTAL = re.compile(r"[A-Za-z0-9][A-Za-z0-9 -]{1,11}")
+_COUNTRY = re.compile(r"[A-Za-z]{2}")
+
+
+def _refused(code: str, message: str, field: str | None = None) -> HTTPException:
+    detail: dict[str, Any] = {"code": code, "message": message}
+    if field:
+        detail["field"] = f"place.{field}"
+    return HTTPException(status_code=422, detail=detail)
+
+
+def _on(org: str | None = None) -> bool:
+    return flags.places_allowed(org if org is not None else current_tenant())
+
+
+# ── The typed values ────────────────────────────────────────────────────────
+
+
+def _text(field: str, value: Any) -> str | None:
+    """One typed text: trimmed, with one space between words. Empty is None."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise _refused("place_text", f"Type the {field.replace('_', ' ')} as text.", field)
+    if any(unicodedata.category(ch) == "Cc" for ch in value):
+        raise _refused("place_text", "Remove the control characters, then save again.", field)
+    clean = " ".join(value.split())
+    if len(clean) > TEXT_MAX:
+        raise _refused("place_text", f"Use {TEXT_MAX} characters or fewer.", field)
+    return clean or None
+
+
+def clean_typed(given: Any) -> dict[str, str | None]:
+    """The keys of *given* that a person typed, each checked. A key that the
+    body does not name is absent. The PIN is checked in :func:`plan_place`,
+    because its shape needs the country. A PIN sent as a number is its digits."""
+    if not isinstance(given, Mapping):
+        raise _refused("place_shape", "Send the place as an object with country_code, "
+                       "state_name, city and pin.")
+    typed: dict[str, str | None] = {}
+    for field in TYPED_FIELDS:
+        if field in given:
+            value = given[field]
+            if field == "pin" and isinstance(value, int) and not isinstance(value, bool):
+                value = str(value)
+            typed[field] = _text(field, value)
+    country = typed.get("country_code")
+    if country is not None:
+        if not _COUNTRY.fullmatch(country):
+            raise _refused("country_code",
+                           "Pick a country from the list. A country code has two "
+                           "letters, such as IN.", "country_code")
+        typed["country_code"] = country.upper()
+    pin = typed.get("pin")
+    if pin is not None:
+        typed["pin"] = pin.replace(" ", "")
+    return typed
+
+
+def stored_place(row: Any) -> dict[str, Any]:
+    """The ten place columns of a stored row. A row with none reads all None."""
+    if row is None:
+        return dict.fromkeys(PLACE_COLUMNS)
+    if isinstance(row, Mapping):
+        return {c: row.get(c) for c in PLACE_COLUMNS}
+    return {c: getattr(row, c, None) for c in PLACE_COLUMNS}
+
+
+# ── The plan of a write (pure) ──────────────────────────────────────────────
+
+
+def _pin_place(place: dict[str, Any], typed: Mapping[str, Any]) -> None:
+    """Rule 2: fill from a new PIN of India. A typed value that is not empty wins."""
+    pin = place["pin"]
+    if not _PIN_IN.fullmatch(pin):
+        raise _refused("pin_shape",
+                       "A PIN code has six digits and does not start with 0, such as "
+                       "560066. Check the PIN, or leave it empty and type the city.", "pin")
+    found = pd.pins().get(pin)
+    if found is None:
+        raise _refused("pin_unknown",
+                       f"We do not know the PIN code {pin}. Check the six digits, or "
+                       "leave the PIN empty and type the city.", "pin")
+    fills = {
+        "country_code": pd.INDIA, "state_name": found.state_name,
+        "district": found.district, "city": found.city or None,
+    }
+    for key, value in fills.items():
+        # A PIN with no city clears the city of an older place, unless typed.
+        if typed.get(key) is None:
+            place[key] = value
+    place["lat"], place["lng"] = found.lat, found.lng
+    place["place_precision"] = place["place_source"] = "pin"
+
+
+def _india_state(place: dict[str, Any]) -> None:
+    """Rule 6: a state of India by its DataMeet name and its ISO code. A state
+    of India with no country makes the country India. A state of another
+    country stays as typed, with no code."""
+    state, country = place["state_name"], place["country_code"]
+    code = pd.india_state(state) if state else None
+    if country is None and code is not None:
+        place["country_code"] = country = pd.INDIA
+    if country == pd.INDIA and state:
+        if code is None:
+            raise _refused("state_unknown",
+                           f"{state} is not a state of India. Pick a state from the "
+                           "list, such as Karnataka.", "state_name")
+        place["state_name"], place["state_code"] = pd.STATE_NAME[code], code
+    else:
+        place["state_code"] = None
+
+
+def _finest(place: Mapping[str, Any]) -> str | None:
+    for key, word in (("city", "city"), ("state_name", "state"), ("country_code", "country")):
+        if place[key]:
+            return word
+    return None
+
+
+def plan_place(
+    typed: Mapping[str, str | None], stored: Mapping[str, Any],
+    gstin_state: str | None = None, *, clear: bool = False,
+) -> dict[str, Any]:
+    """The ten place columns after one write, or ``{}`` when nothing changes.
+
+    *typed* is :func:`clean_typed` of the body. *stored* is
+    :func:`stored_place` of the row before the write (all None for a new
+    record). *gstin_state* is the ISO code that a GSTIN of the record names,
+    or None. *clear* is a body of ``place: null``: every column goes empty.
+    The rules are the docstring of this module.
+    """
+    if clear:
+        empty = dict.fromkeys(PLACE_COLUMNS)
+        return empty if any(stored.get(c) is not None for c in PLACE_COLUMNS) else {}
+    place: dict[str, Any] = {c: stored.get(c) for c in PLACE_COLUMNS}
+    place.update(typed)
+    if "pin" in typed and typed["pin"] is None and "district" not in typed:
+        # A cleared PIN takes its district with it: no form types a district.
+        place["district"] = None
+    country = place["country_code"]
+    pin = place["pin"]
+    india_pin = pin is not None and country in (None, pd.INDIA)
+    if pin is not None and not india_pin and not _POSTAL.fullmatch(pin):
+        raise _refused("pin_shape", "Type the postal code with letters and digits only, "
+                       "2 to 12 characters.", "pin")
+    if india_pin and "pin" in typed:
+        _pin_place(place, typed)
+    _india_state(place)
+    kept_pin_point = (
+        india_pin and "pin" not in typed and stored.get("place_precision") == "pin"
+        and stored.get("lat") is not None and stored.get("pin") == pin
+    )
+    if kept_pin_point:
+        # Rule 3: the PIN did not change, so its point stays.
+        place["lat"], place["lng"] = stored.get("lat"), stored.get("lng")
+        place["place_precision"] = "pin"
+        place["place_source"] = stored.get("place_source") or "pin"
+    elif not (india_pin and "pin" in typed):
+        # Rule 4: no PIN point. A known city gives the point.
+        city = None
+        if place["city"] and place["country_code"]:
+            city = pd.find_city(place["country_code"], place["city"], place["state_code"])
+        place["lat"], place["lng"] = (city.lat, city.lng) if city else (None, None)
+        place["place_precision"] = _finest(place)
+        # A value typed in this body makes the place typed. A body that types
+        # nothing keeps the source of before, so a GSTIN place stays one.
+        if any(typed.values()):
+            place["place_source"] = "typed"
+        elif any(place[k] for k in TYPED_FIELDS):
+            place["place_source"] = stored.get("place_source") or "typed"
+        else:
+            place["place_source"] = None
+    if not place["state_name"] and gstin_state and place["country_code"] in (None, pd.INDIA):
+        # Rule 5: the GSTIN fills an empty state, and never a typed one.
+        place["state_name"] = pd.STATE_NAME[gstin_state]
+        place["state_code"] = gstin_state
+        place["country_code"] = pd.INDIA
+        if place["place_precision"] in (None, "country"):
+            place["place_precision"] = "state"
+        if not (place["city"] or place["pin"] or place["district"]):
+            place["place_source"] = "gstin"
+    same = all(_same(place[c], stored.get(c)) for c in PLACE_COLUMNS)
+    return {} if same else place
+
+
+def _same(a: Any, b: Any) -> bool:
+    if isinstance(a, float) or isinstance(b, float):
+        return a is not None and b is not None and abs(float(a) - float(b)) < 1e-9
+    return a == b
+
+
+# ── The GSTIN of a record (rule 5) ──────────────────────────────────────────
+
+
+def gstin_state_of(custom: Mapping[str, Any] | None, certified: str | None = None) -> str | None:
+    """The ISO code of the state that a GSTIN of *custom* names, or None.
+
+    The fields read are *certified* (the certified tax id of the companies)
+    and each key that names a tax id word (``terms.TAX_ID_HINTS``). Each value
+    goes through ``kb_entities.graph.tax_id_keys``: a GSTIN of the standard
+    form with a correct check character. Two states, or none, give None."""
+    if not custom:
+        return None
+    from gateway.crm_sync.terms import Candidate, tax_id_hinted
+    from gateway.kb_entities.graph import tax_id_keys
+
+    states: set[str] = set()
+    for key, value in custom.items():
+        if not isinstance(value, str):
+            continue
+        if key != certified and not tax_id_hinted(Candidate(key=str(key), label=str(key))):
+            continue
+        for gstin in tax_id_keys(value):
+            code = pd.GSTIN_STATES.get(gstin[:2])
+            if code:
+                states.add(code)
+    return states.pop() if len(states) == 1 else None
+
+
+async def _certified(db: Any, entity: Entity) -> str | None:
+    """The key of the certified tax id field of the companies, or None. It
+    sends no SQL with the tax id term off (``questions.certified_tax_id_field``)."""
+    if entity is not ORGANIZATIONS:
+        return None
+    from gateway.routes.crm.questions import certified_tax_id_field
+
+    return await certified_tax_id_field(db, current_tenant())
+
+
+# ── The write (rules 1 to 6) ────────────────────────────────────────────────
+
+
+#: The body named no ``place``.
+NOT_SENT: Any = object()
+
+
+def take(values: dict[str, Any]) -> Any:
+    """POP ``place`` from the values of a write, before any check reads them.
+    So for each org the other checks and the SQL see the keys of before the
+    slice. :data:`NOT_SENT` when the body named none."""
+    return values.pop("place", NOT_SENT)
+
+
+async def resolve(
+    db: Any, entity: Entity, given: Any, *, row: Any = None,
+    custom: Mapping[str, Any] | None = None, custom_changed: bool = False,
+) -> dict[str, Any]:
+    """The place columns that one write sets, for ``records.create_record``
+    and ``records.patch_record``. Off the flag it returns ``{}``, so the
+    write is the write of before the slice.
+
+    *given* is :func:`take` of the values. *row* is the stored row of a
+    PATCH, or None for a new record. *custom* is the custom map of the record
+    after the write, and *custom_changed* says that this write changed it.
+    Returns ``{}`` when no column changes.
+    """
+    sent = given is not NOT_SENT
+    if entity.table not in PLACE_TABLES or not _on():
+        return {}
+    if not sent and not custom_changed and row is not None:
+        return {}
+    if await is_mirror_mode(db, current_tenant()):
+        # 11a is a Native feature, as `GET /crm/mode` says. Zoho owns a mirror.
+        return {}
+    if sent and given is None:
+        return plan_place({}, stored_place(row), clear=True)
+    typed = clean_typed(given if sent else {})
+    certified = await _certified(db, entity) if custom else None
+    gstin = gstin_state_of(custom, certified)
+    if not sent and gstin is None:
+        return {}
+    return plan_place(typed, stored_place(row), gstin)
+
+
+# ── The read ────────────────────────────────────────────────────────────────
+
+
+def wire_place(row: Any) -> dict[str, Any] | None:
+    """``place`` of a read: the columns, with ``precision`` and ``source``.
+    None for a row with no place."""
+    stored = stored_place(row)
+    if not any(stored[c] for c in ("country_code", "state_name", "city", "pin")):
+        return None
+    out = {c: stored[c] for c in PLACE_COLUMNS if not c.startswith("place_")}
+    for key in ("lat", "lng"):
+        out[key] = float(out[key]) if out[key] is not None else None
+    out["precision"] = stored["place_precision"]
+    out["source"] = stored["place_source"]
+    return out
+
+
+_COLUMNS_SQL = ", ".join(PLACE_COLUMNS)
+
+
+async def attach(db: Any, entity: Entity, rows: list[dict[str, Any]]) -> None:
+    """Put ``place`` on each row of a read, in ONE statement, on the flag only.
+
+    A lead, a contact and a company read their own columns. A deal reads the
+    place of its company at query time (§18, 11a), so a move of the company
+    moves its deals. Off the flag no key is added and no SQL runs."""
+    if not rows or not _on() or await is_mirror_mode(db, current_tenant()):
+        return
+    if entity is DEALS:
+        ids = sorted({str(r["company_id"]) for r in rows if r.get("company_id")})
+        found = await _read(db, ORGANIZATIONS.table, ids)
+        for r in rows:
+            r["place"] = wire_place(found.get(str(r.get("company_id") or "")))
+        return
+    if entity.table not in PLACE_TABLES:
+        return
+    found = await _read(db, entity.table, [str(r["id"]) for r in rows if r.get("id")])
+    for r in rows:
+        r["place"] = wire_place(found.get(str(r.get("id"))))
+
+
+async def _read(db: Any, table: str, ids: list[str]) -> dict[str, Any]:
+    if not ids:
+        return {}
+    # `table` is a constant of `PLACE_TABLES`, never caller text.
+    result = await db.execute(
+        text(f"SELECT id, {_COLUMNS_SQL} FROM {table} WHERE id = ANY(CAST(:ids AS uuid[]))"),
+        {"ids": ids},
+    )
+    return {str(r.id): r for r in result.fetchall()}
+
+
+def hidden_columns(org: str | None, table: str) -> frozenset[str]:
+    """The place columns of *table* that the full export leaves out: each of
+    them for an org off the flag, so its file is the file of before."""
+    if table in PLACE_TABLES and not _on(org):
+        return frozenset(PLACE_COLUMNS)
+    return frozenset()
+
+
+async def attach_written(db: Any, entity: Entity, row: Any, out: dict[str, Any]) -> None:
+    """``place`` on the answer of a write, so it equals the read: the row that
+    the write returned, or the place of a deal's company (one read). The page
+    puts the answer in place of the record, so a key that the answer lacked
+    would leave the screen. Off the flag no key and no SQL."""
+    if not _on() or await is_mirror_mode(db, current_tenant()):
+        return
+    if entity is DEALS:
+        await attach(db, DEALS, [out])
+    elif entity.table in PLACE_TABLES:
+        out["place"] = wire_place(row)
+
+
+# ── The filters (the ONE filter grammar) ────────────────────────────────────
+
+#: The parts of ``place.<part>``, and the column of each.
+_PARTS = {"place.country": "country_code", "place.state": "state_name", "place.city": "city"}
+_NONE_SQL = "({p}country_code IS NULL AND {p}state_name IS NULL AND {p}city IS NULL AND {p}pin IS NULL)"
+
+
+def _parse_filters(pairs: Iterable[tuple[str, str]]) -> tuple[bool, dict[str, list[str]]]:
+    """``(none, wanted)`` of the place pairs of a query, or a 422 in plain words."""
+    wanted: dict[str, list[str]] = {}
+    none = False
+    for name, raw in pairs:
+        value = " ".join(str(raw).split())
+        if name == "place":
+            if value.lower() != "none":
+                raise _refused("place_filter", "Use place=none for the records with no place.")
+            none = True
+        elif name not in _PARTS:
+            raise _refused("place_filter",
+                           "Filter by place.country, place.state, place.city or place=none.")
+        elif value:
+            wanted.setdefault(name, []).append(value)
+    if none and wanted:
+        raise _refused("place_filter", "Pick the records with no place, or a place, not both.")
+    if "place.country" in wanted and not all(
+            _COUNTRY.fullmatch(v) for v in wanted["place.country"]):
+        raise _refused("place_filter", "A country code has two letters, such as IN.")
+    return none, wanted
+
+
+def _part_clause(name: str, values: list[str], prefix: str) -> tuple[str, str, list[str]]:
+    """The clause of one part, its bound name and its bound values."""
+    column = _PARTS[name]
+    if name == "place.country":
+        return (f"{prefix}{column} = ANY(CAST(:pl_country AS text[]))", "pl_country",
+                [v.upper() for v in values])
+    if name == "place.state":
+        states = [pd.STATE_NAME[c] if (c := pd.india_state(v)) else v for v in values]
+        return f"{prefix}{column} = ANY(CAST(:pl_state AS text[]))", "pl_state", states
+    return (f"lower({prefix}{column}) = ANY(CAST(:pl_city AS text[]))", "pl_city",
+            [v.casefold() for v in values])
+
+
+def list_filters(
+    entity: Entity, pairs: Iterable[tuple[str, str]],
+) -> tuple[list[str], dict[str, Any]]:
+    """The place filters of a list, an export, an aggregate and the board.
+
+    ``place.country=IN``, ``place.state=Karnataka`` and ``place.city=Pune``
+    each match one value, and a name given twice matches either value.
+    ``place=none`` keeps the records with no place. A deal filters by the
+    place of its company. Off the flag no pair is taken, as an unknown name
+    was before the slice. Every value is bound."""
+    pairs = list(pairs)
+    if not pairs or not _on():
+        return [], {}
+    none, wanted = _parse_filters(pairs)
+    if not none and not wanted:
+        return [], {}
+    if entity is not DEALS and entity.table not in PLACE_TABLES:
+        return [], {}
+    prefix = "pc." if entity is DEALS else ""
+    clauses = [_NONE_SQL.format(p=prefix)] if none else []
+    bound: dict[str, Any] = {}
+    for name, values in wanted.items():
+        clause, key, value = _part_clause(name, values, prefix)
+        clauses.append(clause)
+        bound[key] = value
+    inner = " AND ".join(clauses)
+    if entity is not DEALS:
+        return [inner], bound
+    sub = f"company_id IN (SELECT pc.id FROM crm_companies pc WHERE {inner})"
+    return [f"(company_id IS NULL OR {sub})" if none else sub], bound
+
+
+# ── The lookup route ────────────────────────────────────────────────────────
+
+
+def _pin_wire(found: pd.PinPlace) -> dict[str, Any]:
+    return {
+        "pin": found.pin, "district": found.district, "state_name": found.state_name,
+        "state_code": found.state_code, "country_code": pd.INDIA,
+        "city": found.city or None, "lat": found.lat, "lng": found.lng,
+    }
+
+
+def _city_wire(city: pd.City) -> dict[str, Any]:
+    return {
+        "name": city.name, "country_code": city.country_code,
+        "state_name": pd.STATE_NAME.get(city.state_code) if city.state_code else None,
+        "lat": city.lat, "lng": city.lng,
+    }
+
+
+@router.get("/places/lookup", dependencies=[Depends(flags.require_crm_places)])
+async def lookup_place(
+    pin: str | None = Query(None, max_length=20),
+    q: str | None = Query(None, max_length=Q_MAX),
+    country: str | None = Query(None, max_length=2),
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """The place of one PIN code, or the cities that start with ``q``, for the
+    autofill of the record form. It reads the lookup files only: no session,
+    no tenant row and no outside call."""
+    if pin is not None and pin.strip():
+        clean = pin.replace(" ", "").strip()
+        if not _PIN_IN.fullmatch(clean):
+            raise _refused("pin_shape", "A PIN code has six digits and does not start "
+                           "with 0, such as 560066.", "pin")
+        found = pd.pins().get(clean)
+        if found is None:
+            raise _refused("pin_unknown", f"We do not know the PIN code {clean}. Check the "
+                           "six digits, or type the city.", "pin")
+        return {"place": _pin_wire(found)}
+    words = " ".join((q or "").split())
+    if len(words) < Q_MIN:
+        raise _refused("place_lookup", "Give a PIN code (pin=560066), or two letters or more "
+                       "of a city (q=pun).")
+    if country is not None and not _COUNTRY.fullmatch(country):
+        raise _refused("place_lookup", "A country code has two letters, such as IN.")
+    return {"cities": [_city_wire(c) for c in pd.search_cities(country, words, CITY_LIMIT)]}
+
+
+__all__ = [
+    "PLACE_COLUMNS",
+    "attach",
+    "attach_written",
+    "clean_typed",
+    "gstin_state_of",
+    "hidden_columns",
+    "list_filters",
+    "lookup_place",
+    "plan_place",
+    "resolve",
+    "stored_place",
+    "wire_place",
+]

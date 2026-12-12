@@ -262,6 +262,10 @@ class OrganizationIn(BaseModel):
     source: str | None = None
     #: CRM-C4a: a partial map of custom key to value. See :class:`CustomMerge`.
     custom: dict[str, Any] | None = None
+    #: CRX 11a: the place, an object of ``country_code``, ``state_name``,
+    #: ``district``, ``city`` and ``pin``. Any value passes here, as an unknown
+    #: key did before the slice. ``places.resolve`` checks it, on the flag only.
+    place: Any = None
 
 
 class ContactModel(MirrorFields):
@@ -297,6 +301,10 @@ class ContactIn(BaseModel):
     source: str | None = None
     #: CRM-C4a: a partial map of custom key to value. See :class:`CustomMerge`.
     custom: dict[str, Any] | None = None
+    #: CRX 11a: the place, an object of ``country_code``, ``state_name``,
+    #: ``district``, ``city`` and ``pin``. Any value passes here, as an unknown
+    #: key did before the slice. ``places.resolve`` checks it, on the flag only.
+    place: Any = None
 
 
 class LeadModel(MirrorFields):
@@ -361,6 +369,10 @@ class LeadIn(BaseModel):
     source: str | None = None
     #: CRM-C4a: a partial map of custom key to value. See :class:`CustomMerge`.
     custom: dict[str, Any] | None = None
+    #: CRX 11a: the place, an object of ``country_code``, ``state_name``,
+    #: ``district``, ``city`` and ``pin``. Any value passes here, as an unknown
+    #: key did before the slice. ``places.resolve`` checks it, on the flag only.
+    place: Any = None
 
 
 class DealModel(MirrorFields):
@@ -1595,6 +1607,22 @@ def custom_pairs(query_params: Any) -> list[tuple[str, str]]:
     ]
 
 
+#: The query name of the place filters (CRX 11a): ``place.country``,
+#: ``place.state``, ``place.city`` and ``place=none``.
+PLACE_PARAM = "place"
+
+
+def place_pairs(query_params: Any) -> list[tuple[str, str]]:
+    """Every ``place`` and ``place.<part>`` pair of a query string, in order
+    (CRX 11a). ``places.list_filters`` checks them, on the flag only."""
+    if query_params is None:
+        return []
+    return [
+        (key, value) for key, value in query_params.multi_items()
+        if key == PLACE_PARAM or key.startswith(PLACE_PARAM + ".")
+    ]
+
+
 def resolve_owner(owner: str | None, user: Any) -> str | None:
     """``me`` is the caller. The identity comes from the session (R5), never
     from the request."""
@@ -1618,6 +1646,8 @@ class ExtraFilterInput:
     closed_from: str | None = None
     closed_to: str | None = None
     custom: tuple[tuple[str, str], ...] = ()
+    #: CRX 11a: the ``place`` pairs of :func:`place_pairs`.
+    place: tuple[tuple[str, str], ...] = ()
 
 
 #: ``?state=`` of the deal list (AH-4, ``navigation_shell.md`` §4.6.9a): the
@@ -1810,6 +1840,15 @@ async def extra_filters(
     if given.custom:
         more, more_bound = await _custom_filters(
             db, entity, given.custom, zoned=ZONE_PARAM in bound)
+        clauses.extend(more)
+        bound.update(more_bound)
+    if given.place:
+        # CRX 11a: the place filters. Off the flag, no pair is taken and no
+        # clause is added, as an unknown name was before. `places` imports
+        # this module, so the import is here.
+        from gateway.routes.crm import places
+
+        more, more_bound = places.list_filters(entity, given.place)
         clauses.extend(more)
         bound.update(more_bound)
     return tuple(clauses), bound

@@ -32,6 +32,7 @@ import { NO_RELATED, type RelatedLists } from "../lib/related";
 import { navLabel, navStep, neighbour, RECORD_PAGE_ATTR } from "../lib/recordNav";
 import { nextOpenActivities } from "../lib/timeline";
 import { hasJourney } from "../lib/journey";
+import { hasPlaceKey } from "../lib/places";
 import type { FieldLayout } from "../lib/fieldLayout";
 import { recordKey, useCrmStore, type CrmRefusal } from "../lib/store";
 import { recordTabsFor, shownRecordTab, type CrmView, type RecordTab } from "../lib/urlState";
@@ -46,6 +47,7 @@ import { RecordCard, RecordFacts, RecordLoadFailed, RecordTabBar } from "./Recor
 import OwnRecordMenu from "./OwnRecordMenu";
 import RecordTasks from "./RecordTasks";
 import RecordTouch from "./RecordTouch";
+import RecordPlace from "./RecordPlace";
 import StatusPill from "./StatusPill";
 import Timeline, { TimelineItem } from "./Timeline";
 import type { DealContact, EntitySlug, Status, TimelineEntry } from "../lib/types";
@@ -503,6 +505,17 @@ export function RecordPage({
         ) : (
           <>
             {journey}
+            {/* CRX 11a: the place. The gateway adds the key on the flag only. */}
+            {hasPlaceKey(record) && (
+              <RecordPlace
+                key={String(record.id)}
+                entity={entity}
+                record={record}
+                saving={saving}
+                locked={mirrored}
+                onPatch={onPatch}
+              />
+            )}
             <FieldsPanel part="overview" {...panel} />
             {/* The next three open activities (CRM-X4 item 2), by the rule
                 of section 19.7. The Timeline tab holds the rest. */}
