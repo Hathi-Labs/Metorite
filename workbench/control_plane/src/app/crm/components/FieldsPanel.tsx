@@ -116,6 +116,12 @@ function ownerShow(row: Row): string {
   return ownerName(row);
 }
 
+/** CRX 10b: the owner of a lead, and the rule that gave it, when a rule did. */
+function leadOwnerShow(row: Row): string {
+  const reason = typeof row.owner_reason === "string" ? row.owner_reason.trim() : "";
+  return reason ? `${ownerName(row)} · ${reason}` : ownerName(row);
+}
+
 /** The owner of the layout's Fields tab, when Zoho names one who is not a member. */
 function zohoOwnerValue(def: FieldDef, record: Row): Value | null {
   if (!def.is_system || def.key !== "owner_email") return null;
@@ -171,7 +177,7 @@ const FIELDS: Record<EntitySlug, Field[]> = {
     { key: "email", label: "Email", link: "email" },
     { key: "phone", label: "Phone", link: "phone" },
     { key: "lead_source", label: "Source" },
-    { key: "owner_email", label: "Owner", show: ownerShow },
+    { key: "owner_email", label: "Owner", show: leadOwnerShow },
     { key: "description", label: "Notes" },
   ],
   contacts: [

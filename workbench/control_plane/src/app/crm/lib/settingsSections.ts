@@ -76,6 +76,10 @@ export const SETTINGS_SECTIONS = [
   // that they are on (`SectionContext.valueGroups`). The page draws its card
   // (`ValueGroupsCard.tsx`), not `PipelineSettings`.
   { id: "value-groups", label: "Group values", icon: "Group", audience: "admin", modes: ["native", "mirror"] },
+  // CRX 10b (task 6195): the rules that give a new lead its owner, while the server
+  // says that they are on (`SectionContext.leadAssign`). The page draws its card
+  // (`LeadAssignCard.tsx`).
+  { id: "lead-assign", label: "Who gets new leads", icon: "UserCheck", audience: "admin", modes: ["native"] },
   // CRX 6e (task 6132): the tags of the records, while the server says that they
   // are on (`SectionContext.tags`). The page draws its card (`TagsCard.tsx`).
   { id: "tags", label: "Tags", icon: "Tag", audience: "admin", modes: ["native"] },
@@ -132,6 +136,8 @@ export type SectionContext = {
   targets?: boolean;
   /** CRX 6b: `merge` of `GET /crm/mode`. Absent, the section hides. */
   merge?: boolean;
+  /** CRX 10b: `lead_assign` of `GET /crm/mode`. Absent, the section hides. */
+  leadAssign?: boolean;
 };
 
 /** Is this a section id at all? An unknown `?section=` parses as `null`. */
@@ -161,6 +167,7 @@ export function visibleSections(ctx: SectionContext): SettingsSection[] {
       (section.id !== "rules" || ctx.rules === "on") &&
       (section.id !== "value-groups" || ctx.valueGroups === true) &&
       (section.id !== "tags" || ctx.tags === true) &&
+      (section.id !== "lead-assign" || ctx.leadAssign === true) &&
       (section.id !== "import" || ctx.imports === true) &&
       (section.id !== "duplicates" || ctx.merge === true) &&
       (section.id !== "recycle-bin" || ctx.recycle === true) &&

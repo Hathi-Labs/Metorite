@@ -282,6 +282,9 @@ class LeadModel(MirrorFields):
     status_name: str | None = None
     lead_source: str | None = None
     owner_email: str | None = None
+    #: CRX 10b: why a rule gave the lead its owner ("Rule 1: source Expo"). Left
+    #: out for each lead that no rule placed, so its body is as before.
+    owner_reason: str | None = Field(default=None, exclude_if=lambda value: value is None)
     description: str | None = None
     lost_reason_id: str | None = None
     lost_note: str | None = None
@@ -3264,6 +3267,19 @@ CUSTOM_MERGE_SQL = (
 )
 
 
+#: CRX 10b: a new owner of a lead clears the reason of the rule that gave the
+#: old one. This is the ONE place for it, so the patch, the import, the merge,
+#: the bulk edit and the chat cannot miss it. The right side of SET reads the
+#: old row. A lead with no reason keeps its NULL, and the case and the spaces
+#: of an address do not count as a new owner. Fence: ``test_crm_assign_r8.py``.
+OWNER_REASON_CLEAR_SQL = (
+    "owner_reason = CASE WHEN owner_reason IS NOT NULL "
+    "AND lower(btrim(COALESCE(owner_email, ''))) IS DISTINCT FROM "
+    "lower(btrim(COALESCE(CAST(:owner_email AS text), ''))) "
+    "THEN NULL ELSE owner_reason END"
+)
+
+
 async def update_row(
     db: Any, table: str, record_id: str, values: dict[str, Any],
     *, touch: bool = True,
@@ -3282,6 +3298,8 @@ async def update_row(
         assignments.append(CUSTOM_MERGE_SQL)
         bound["custom"] = json.dumps(merge.put)
         bound["custom_drop"] = list(merge.drop)
+    if table == "crm_leads" and "owner_email" in plain and "owner_reason" not in plain:
+        assignments.append(OWNER_REASON_CLEAR_SQL)
     if touch:
         assignments.append("updated_at = now()")
     return (await db.execute(
@@ -4105,6 +4123,8 @@ RESET_TABLES: tuple[str, ...] = (
     "crm_import_rows", "crm_import_runs",
     # CRX 6e (task 6132): the tags name the records above.
     "crm_record_tags", "crm_tags",
+    # CRX 10b (task 6195): the owner rules name the lead pipelines above.
+    "crm_lead_assign_rules",
     # CRX 6d (task 6114): the Recycle bin holds deleted records of the old account.
     "crm_deleted_records",
     # CRX 9c (task 6151): a target names the pipelines and the owners of the old

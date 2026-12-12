@@ -235,6 +235,7 @@ Two Metorite tasks come before the slices that name them. Neither is a slice of 
 2. A Mirror org gets no stuck-deal card (`routes/crm/aggregate.py:1152`). CRM-U14 made the stage clock known.
 3. A chat task has no due date. `log_activity` sends no `due_at` (`apps/agents/agent-crm/agents.py:944`). No chat tool completes a task.
 4. "My follow-up" means the creator and not the deal owner (`routes/crm/activities.py`, `_MY_DUE_SQL` at line 687).
+   **BUILT, 2026-12-12 (task 6198, no migration, dark behind `CRM_FOLLOWUP_OWNER_ORGS`).** For a listed org, "my follow-up" means the owner of its record: the deal, lead, contact or organization that the row shows. `crm_activities` has no assignee column, so the record owner is the only owner. A record with no owner keeps the creator. My Day, the feed kind `crm_followup_due` and the overdue count of the CRM Home all read it. A Mirror org uses the same rule, because the Zoho sync writes `owner_email`. With the flag off, the SQL is the same as before. Fence: `test_crm_followup_owner_r8.py`. **OWNER-GATE:** the flag flip.
 5. A deal in a second pipeline can start outside it (`routes/crm/records.py:338`, `routes/crm/core.py:2878`).
 6. The record stage menu lists every stage (`components/StatusPill.tsx:57`). A wrong pick gets a 422.
 7. New deal and lead convert ignore the pipeline (`components/QuickCreateModal.tsx`, `routes/crm/pipeline.py:678`).

@@ -951,6 +951,11 @@ export type CrmModeBody = {
    */
   targets?: boolean;
   /**
+   * CRX 10b (task 6195): true when `CRM_LEAD_ASSIGN_ORGS` lets an admin of this Native
+   * CRM set the rules that give a new lead its owner. Each other CRM leaves it out.
+   */
+  lead_assign?: boolean;
+  /**
    * CRX 8a (task 6141): true when `CRM_TASK_LINKS_ORGS` lets a task name a record of
    * this CRM. Each other CRM leaves it out.
    */
