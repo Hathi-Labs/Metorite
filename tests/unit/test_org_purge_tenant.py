@@ -658,7 +658,9 @@ _GROUP_TABLES = ("crm_value_groups", "crm_value_group_members",
                  # CRX 6e (task 6132): a tag and one record with it.
                  "crm_tags", "crm_record_tags",
                  # CRX 6d (task 6114): the Recycle bin.
-                 "crm_deleted_records")
+                 "crm_deleted_records",
+                 # CRX 10b (task 6195): an owner rule of a lead list.
+                 "crm_lead_assign_rules")
 
 
 def _seed_value_group(conn, org: str) -> None:
@@ -685,6 +687,9 @@ def _seed_value_group(conn, org: str) -> None:
         "INSERT INTO crm_deleted_records (organization_id, entity, record_id, title, deleted_by, "
         "record) VALUES (CAST(:o AS uuid), 'leads', gen_random_uuid(), 'A', 'a@x.test', "
         "'{}'::jsonb)"), {"o": org})
+    conn.execute(text(
+        "INSERT INTO crm_lead_assign_rules (organization_id, kind, emails, created_by) VALUES "
+        "(CAST(:o AS uuid), 'member', ARRAY['a@x.test'], 'a@x.test')"), {"o": org})
 
 
 class TestTheValueGroupPurge:
@@ -804,6 +809,8 @@ class TestTheExclusionCannotGoStale:
             "crm_import_rows", "crm_import_runs",
             # CRX 6d (task 6114): the Recycle bin.
             "crm_deleted_records",
+            # CRX 10b (task 6195): the rules of a new lead's owner.
+            "crm_lead_assign_rules",
             "crm_lead_pipeline_stages",
             "crm_lead_statuses",
             "crm_leads",
