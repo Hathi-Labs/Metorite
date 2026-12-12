@@ -158,7 +158,7 @@ STAGE_REQUIREABLE_FIELDS: tuple[str, ...] = (
 )
 
 #: The lead columns a lead status may demand before a lead may ENTER it (CRX
-#: 9d, task 6150, migration 733). The same rule as the deal list above: each
+#: 9d, task 6150, migration 761). The same rule as the deal list above: each
 #: one is a nullable column of ``crm_leads`` that a person fills in. The name
 #: of the lead is not here (it is never empty), nor is ``status_id`` (the move
 #: sets it). Only an org on ``CRM_STAGE_RULES_ORGS`` may store one.
@@ -455,7 +455,7 @@ class StatusModel(BaseModel):
     #: Deal statuses only — a lead status has no win probability.
     probability: int | None = None
     #: WS-26h — the fields a record must carry before it may ENTER this stage,
-    #: drawn from :data:`STAGE_REQUIREABLE_FIELDS`. CRX 9d (migration 733): a
+    #: drawn from :data:`STAGE_REQUIREABLE_FIELDS`. CRX 9d (migration 761): a
     #: lead status has the column too, drawn from
     #: :data:`LEAD_STAGE_REQUIREABLE_FIELDS`, and a name may be
     #: ``custom.<key>``. Only an org on ``CRM_STAGE_RULES_ORGS`` stores one of
@@ -1001,7 +1001,7 @@ def _effective_columns(table: str, *, deal: bool, membership: str | None = None)
             "s.required_fields", f"{dwell} AS max_dwell_days", "s.forecast_category",
         ]
     else:
-        # CRX 9d (migration 733): a lead status has the rules of a stage too.
+        # CRX 9d (migration 761): a lead status has the rules of a stage too.
         # It holds `[]` until an org on `CRM_STAGE_RULES_ORGS` sets one, so the
         # wire is the wire of before for each other org.
         columns.append("s.required_fields")
@@ -2911,7 +2911,7 @@ NOT_NULL_DEFAULTED: dict[str, frozenset[str]] = {
     "crm_deals": frozenset({"source", "currency", "status_changed_at"}),
     # CRM-C3 (migration 257): `hidden` on the three settings tables. An admin
     # PATCHes it from the settings grid, in both modes.
-    # CRX 9d (migration 733): `required_fields` arrives by ALTER, as on the deal
+    # CRX 9d (migration 761): `required_fields` arrives by ALTER, as on the deal
     # stages below.
     "crm_lead_statuses": frozenset({
         "color", "is_default", "hidden", "probability", "required_fields",

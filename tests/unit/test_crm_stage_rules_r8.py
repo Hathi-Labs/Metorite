@@ -7,7 +7,7 @@ Spec: ``project-docs/specs/crm_complete.md`` §15, slice 9d. Code:
 What this proves against a REAL Postgres, as the NON-privileged role under
 FORCE RLS, through the real ``/crm`` router, with two organizations:
 
-1. Migration 733 runs again, and it gives the lead statuses the column.
+1. Migration 761 runs again, and it gives the lead statuses the column.
 2. ``GET /crm/mode`` says ``stage_rules`` only on the flag.
 3. The admin write takes ``custom.<key>`` of a field of THIS org only. A field
    of the other org is invisible under RLS, so it is a 422.

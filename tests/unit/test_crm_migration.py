@@ -807,7 +807,7 @@ def test_the_defaulted_not_null_map_matches_the_migration(
             | _overlay_added(_lead_probability_bare(), table, not_null_default=True)
             # The journey log (CRX 4a): `event` on the stage log.
             | _altered_not_null_defaults(_journey_bare(), table)
-            # CRX 9d (migration 733): `required_fields` on the lead statuses.
+            # CRX 9d (migration 761): `required_fields` on the lead statuses.
             | _altered_not_null_defaults(_lead_rules_bare(), table)
         ) - _PLATFORM_STAMPED
         assert declared == set(declared_map), (
@@ -845,7 +845,7 @@ def test_every_crm_table_with_such_a_column_is_in_the_map(bare: str) -> None:
 
 
 #: The ALTER that adds ``required_fields`` to one status table. CRX 9d
-#: (migration 733) adds the column to ``crm_lead_statuses`` too, so the finder
+#: (migration 761) adds the column to ``crm_lead_statuses`` too, so the finder
 #: of each migration names its table.
 def _adds_required_fields(table: str) -> re.Pattern[str]:
     return re.compile(
@@ -1073,7 +1073,7 @@ def test_lead_statuses_gain_nothing(discipline_bare: str) -> None:
     """The WS-26h migration touches the deal stages only: rot is measured off
     `status_changed_at`, which migration 144 gave deals and withheld from
     leads. CRX 9d gives the lead statuses `required_fields` in its own
-    migration (733), and `test_the_lead_rules_migration_is_expand_only`
+    migration (761), and `test_the_lead_rules_migration_is_expand_only`
     holds that one."""
     assert "crm_lead_statuses" not in discipline_bare
 
@@ -1140,7 +1140,7 @@ def test_the_deal_only_field_set_matches_the_schema(
     lead = _declared_columns(bare, "crm_lead_statuses") | _overlay_added(
         overlay_bare, "crm_lead_statuses",
     ) | _lead_probability_added() | {
-        # CRX 9d (migration 733): `required_fields` on the lead statuses.
+        # CRX 9d (migration 761): `required_fields` on the lead statuses.
         column for altered, column in re.findall(
             r"ALTER\s+TABLE\s+(\w+)\s+ADD\s+COLUMN(?:\s+IF\s+NOT\s+EXISTS)?\s+(\w+)",
             _lead_rules_bare(),
