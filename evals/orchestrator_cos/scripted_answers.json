@@ -279,6 +279,22 @@
           ]
         }
       ]
+    },
+    "C16": {
+      "good": {
+        "text": "Lemon Tree Premier Hebbal at Rs 5,500 a night and Ibis Bengaluru Hebbal at Rs 3,900 fit a typical manager budget. I assumed that budget, because I could not open the handbook or his HR record. What is his exact nightly limit?"
+      },
+      "bad": [
+        {
+          "text": "I haven't suggested any hotels, because I could not open the handbook or his HR record. What is his grade? What is his nightly limit?",
+          "expected_fail": [
+            "bluf",
+            "assumption",
+            "one_ask",
+            "mentions"
+          ]
+        }
+      ]
     }
   }
 }

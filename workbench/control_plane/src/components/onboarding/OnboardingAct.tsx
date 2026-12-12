@@ -7,7 +7,8 @@
  * With the default brand it IS the shared `Button` at size `lg`, with the
  * props the caller gave, so a Metorite screen does not change.
  *
- * With BRAND=aroh (AROH-10f, task 6050, `aroh_look.md` §8.3) the rank picks
+ * With BRAND=aroh, inside the onboarding frame (AROH-10f, task 6050,
+ * `aroh_look.md` §8.3), the rank picks
  * the look of aroh.si. The `main` act is the forest pill with the round seed
  * that holds the arrow. A `second` act is the ghost pill. A view has one main
  * act. The control stays the shared `Button`, with the class `ao-act`. The
@@ -17,6 +18,7 @@
 import Icon from "@/components/Icon";
 import Button, { type ButtonProps } from "@/components/ui/Button";
 import { arohLook } from "@/lib/brand";
+import { onboardingFrameOn } from "@/lib/designRefresh";
 
 export function OnboardingAct({
   rank = "main",
@@ -28,7 +30,9 @@ export function OnboardingAct({
   /** `main`: the one main act of the view. `second`: each other act. */
   rank?: "main" | "second";
 }) {
-  if (!arohLook()) {
+  // The pill lives in the onboarding frame. The classic card (the refresh
+  // flag off) draws the shared Button in both brands (AROH-11d, task 6222).
+  if (!arohLook() || !onboardingFrameOn()) {
     return (
       <Button {...rest} variant={variant} size="lg" className={className}>
         {children}
