@@ -12,6 +12,9 @@ import { redact } from './src/connection.mjs';
 import { agentsReport, listJobs, readJob, startJob, stopAll, stopJob, tellJob, waitJobs } from './src/jobs.mjs';
 import { allowFolder, allowedFolders, commandFolders, disallowFolder, settings, setSetting } from './src/store.mjs';
 import { watchCommand } from './src/watch.mjs';
+import { addAddon, addonList, removeAddon } from './src/screen/addons.mjs';
+import { appStatus, hasScreen, installApp, openScreen, runScreen, stopScreen, uninstallApp } from './src/screen/desktop.mjs';
+import { updateCommand } from './src/screen/update.mjs';
 
 const HELP = `foreman agents                          Show each known coding agent and what it can do.
 foreman allow <folder> [--commands] | --list
@@ -28,6 +31,13 @@ foreman connect | disconnect            Sign this machine in to Metorite at a hi
 foreman watch [--once] [--agent <id>] [--folder <path>]
                                         Start an agent here when you press "Ask an agent" in Metorite.
 foreman watch --status | --off | --on   Show the watcher, or stop or allow new agents here.
+foreman open                            Show the Foreman screen. On a PC with a screen, plain "foreman" does the same.
+foreman screen [--stop]                 Run the server of the screen with no window, or stop it.
+foreman app install | uninstall | status
+                                        Set up (or remove) the Start menu or desktop entry and the start at sign-in.
+foreman addon add <folder> | remove <id> | list
+                                        Load a tab and its routes into the screen.
+foreman update [--from <folder|.tgz>]   Install a new Foreman over this one.
 Add --json to any command for machine output.`;
 
 /** One plain sentence for any error. A file error names the file. */
@@ -45,7 +55,7 @@ export async function main(argv) {
     options: {
       json: { type: 'boolean' }, force: { type: 'boolean' }, all: { type: 'boolean' }, list: { type: 'boolean' }, agent: { type: 'string' }, folder: { type: 'string' },
       name: { type: 'string' }, model: { type: 'string' }, task: { type: 'string' }, job: { type: 'string' }, tail: { type: 'string' }, timeout: { type: 'string' },
-      once: { type: 'boolean' }, status: { type: 'boolean' }, off: { type: 'boolean' }, on: { type: 'boolean' }, commands: { type: 'boolean' },
+      once: { type: 'boolean' }, status: { type: 'boolean' }, off: { type: 'boolean' }, on: { type: 'boolean' }, commands: { type: 'boolean' }, from: { type: 'string' }, stop: { type: 'boolean' },
     },
   });
   const [cmd, ...rest] = positionals;
@@ -53,7 +63,28 @@ export async function main(argv) {
   const line = (j) => `${j.id}  ${String(j.status).padEnd(8)} ${j.agent}${j.name ? ` "${j.name}"` : ''}${j.task ? ` task ${j.task}` : ''}  ${j.folder}`;
 
   switch (cmd) {
-    case undefined: case 'help': console.log(HELP); return 0;
+    case undefined: if (hasScreen()) { const r = await openScreen(); out(r, `The screen is at ${r.url}`); return 0; } console.log(HELP); return 0;
+    case 'help': console.log(HELP); return 0;
+    case 'open': { const r = await openScreen(); out(r, `The screen is at ${r.url}`); return 0; }
+    case 'screen': {
+      if (values.stop) { const s = await stopScreen(); out({ stopped: s }, s ? 'The screen is stopped.' : 'No screen runs.'); return 0; }
+      return runScreen({ log: (t) => { if (!values.json) console.log(t); } });
+    }
+    case 'app': {
+      const sub = rest[0];
+      if (sub === 'install') { const r = installApp(); out(r, `Set up: ${r.files.join('\n')}\nForeman now starts at sign-in, and a Start menu or desktop entry opens the screen.`); return 0; }
+      if (sub === 'uninstall') { const r = uninstallApp(); out(r, r.removed.length ? `Removed:\n${r.removed.join('\n')}` : 'Nothing was set up.'); return 0; }
+      if (sub === 'status') { const r = appStatus(); out(r, r.installed ? `Set up:\n${r.files.join('\n')}` : 'Not set up. Run: foreman app install'); return 0; }
+      throw new Error('Run: foreman app install, uninstall or status');
+    }
+    case 'addon': {
+      const [sub, arg] = rest;
+      if (sub === 'add' && arg) { const id = await addAddon(arg); out({ id }, `Added the add-on "${id}". It shows in the screen at the next start. Run: foreman screen --stop, then foreman open`); return 0; }
+      if (sub === 'remove' && arg) { const had = removeAddon(arg); out({ removed: had }, had ? `Removed the add-on "${arg}".` : `No add-on "${arg}".`); return 0; }
+      if (sub === 'list') { const l = addonList(); out({ addons: l }, l.length ? l.map((a) => `${a.id}  ${a.folder}`).join('\n') : 'No add-on.'); return 0; }
+      throw new Error('Run: foreman addon add <folder>, remove <id> or list');
+    }
+    case 'update': return updateCommand(values, out);
     case 'agents': {
       const r = agentsReport();
       out(r, r.agents.map((a) => `${a.id.padEnd(12)} ${a.found ? 'found' : 'not found'}${a.version ? `  ${a.version}` : ''}  signed in: ${a.signedIn}  start: ${a.can.start ? 'yes' : 'no'} message: ${a.can.message ? 'yes' : 'no'}  proof: start ${a.proof.start}, resume ${a.proof.resume}, read ${a.proof.parse}${a.path ? `\n             ${a.path}` : ''}`).concat(r.problems.map((p) => `PROBLEM: ${p}`)).join('\n'));

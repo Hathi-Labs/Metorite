@@ -255,8 +255,22 @@ A gradient never sits behind body text at less than the contrast of §3.2.
 
 - A wide search field with the hint "Search anything… (⌘ + K)". It opens the
   one palette of the shell. No second handler.
-- At the right: the notification bell (with a live emerald dot) and the colour
-  mode switch. Nothing else.
+- At the right: the assistant button, the notification bell (with a live
+  emerald dot) and the colour mode switch. Nothing else. The assistant button
+  shows only when the chat flag `NEXT_PUBLIC_SHELL_CHAT` is on.
+
+**Assistant panel** (AROH-10j, task 6216, Ishaan 2026-12-12):
+
+- With the chat flag on, an Aroh build has the one assistant of Metorite
+  (D99): `AssistantDock` in `AssistantWorkArea`. It is not a second assistant.
+  It takes the Aroh tokens, so the accent is emerald.
+- Desktop: the panel sits beside the page. The header button and ⌘J (Ctrl+J)
+  open and close it. The wide search still opens the one palette.
+- Phone: the drawer foot has a door to the assistant, beside the door to the
+  run panel. The door and the bottom bar's Ask tab open the same full-height
+  sheet.
+- With the flag off, the shell has no assistant, as before.
+- Fence: `src/lib/shell/arohShell.test.ts`.
 
 ### 8.2 Home (decisions 3, 6, 8)
 
