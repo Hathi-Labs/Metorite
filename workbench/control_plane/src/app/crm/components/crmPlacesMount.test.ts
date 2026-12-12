@@ -52,6 +52,32 @@ vi.mock("@/components/ui/SelectButton", async () => {
   };
 });
 
+/** The handlers of the inputs and buttons of the last render, by their role. */
+const handlers = vi.hoisted(() => ({
+  inputs: {} as Record<string, (event: { target: { value: string } }) => void>,
+  buttons: {} as Record<string, { onClick?: () => void; disabled?: boolean }>,
+}));
+
+vi.mock("@/components/ui/Input", async () => {
+  const { createElement: h } = await vi.importActual<typeof import("react")>("react");
+  const Input = (props: Record<string, unknown>) => {
+    const key = String(props.autoComplete ?? props["aria-labelledby"] ?? "input");
+    handlers.inputs[key] = props.onChange as (event: { target: { value: string } }) => void;
+    return h("input", { value: props.value as string, readOnly: true, "data-key": key });
+  };
+  return { Input, default: Input };
+});
+
+vi.mock("@/components/ui/Button", async () => {
+  const { createElement: h } = await vi.importActual<typeof import("react")>("react");
+  return {
+    default: (props: { children?: unknown; onClick?: () => void; disabled?: boolean }) => {
+      handlers.buttons[String(props.children)] = { onClick: props.onClick, disabled: props.disabled };
+      return h("button", { disabled: props.disabled }, props.children as string);
+    },
+  };
+});
+
 const lookupPin = vi.hoisted(() => vi.fn());
 vi.mock("../lib/api", async (orig) => ({
   ...(await orig<typeof import("../lib/api")>()),
@@ -157,5 +183,44 @@ describe("Edit place on a stored place (fix round B2)", () => {
     expect(html).toContain('value="Whitefield"');
     expect(html).not.toContain('value="Bengaluru"');
     expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Save place<\/button>/);
+  });
+});
+
+
+describe("a save sends what the editor shows (fix round 3, B2 gap)", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    lookupPin.mockReset();
+    lookupPin.mockResolvedValue(OTHER_PLACE);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("keeps a typed city beside a new PIN, and sends it as typed", async () => {
+    const onPatch = vi.fn(async () => true);
+    const record = {
+      id: "3",
+      place: { ...TYPED_LEH.place, state_code: "KA", state_name: "Karnataka", district: null,
+               city: "Whitefield", pin: null, lat: null, lng: null, precision: "city" },
+    };
+    hooks.slots = [];
+    const element = createElement(RecordPlace, {
+      entity: "leads", record, saving: false, startEditing: true, onPatch,
+    });
+    render(element);
+    // The member types the PIN, and the editor asks its lookup.
+    handlers.inputs["postal-code"]({ target: { value: "560066" } });
+    render(element);
+    await vi.advanceTimersByTimeAsync(1000);
+    render(element);
+    const html = render(element);
+    expect(lookupPin).toHaveBeenCalledTimes(1);
+    expect(html).toContain('value="Whitefield"');
+    expect(handlers.buttons["Save place"].disabled).toBeFalsy();
+    handlers.buttons["Save place"].onClick?.();
+    expect(onPatch).toHaveBeenCalledWith({
+      place: { country_code: "IN", state_name: "Karnataka", city: "Whitefield", pin: "560066" },
+    });
   });
 });
