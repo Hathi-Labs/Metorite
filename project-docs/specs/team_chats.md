@@ -608,7 +608,7 @@ D272 (task 6218) replaces the pairing in a server terminal. An admin of any org 
 | A hole | `team_channel_gaps` holds one row for each hole of one channel (§7.10 item 12) |
 | Each new table | FORCE ROW LEVEL SECURITY, on the pattern of migration 647. Migration 771 makes all three |
 | The cap | The service holds 20 devices at most (`WA_GROUP_TRIAL_MAX_DEVICES`). TC-WA-2 measures one idle device and 20, and sets the number and the memory of the unit |
-| The flood cap | The door takes 1,200 messages for each org in each minute. Past it, the door answers a signed 503. The service then holds the line of that device and tries again later. Nothing is lost |
+| The flood cap | The door takes 1,200 messages for each org in each minute. Past it, the door answers a signed 503. The service then holds the line of that device and tries again later. Nothing is lost. The counter is a Redis key through the prefix wrapper (R5), so each worker counts the same. When Redis does not answer, the door takes the message |
 
 **The store writers.** `store.py` stays the one writer of `team_channels`. TC-WA-1 adds two functions there:
 
@@ -630,13 +630,14 @@ A remove of the group (§3) sets `removed:<channel id>`, so a later link makes a
 7. **Each request is signed.** The headers are `X-Metorite-Time`, `X-Metorite-Org` and `X-Metorite-Signature`. The signature is an HMAC-SHA256 under the sign key, over `<time>.<path>.<org>.` and the raw bytes of the envelope. A time more than 300 seconds away gets a 401. So does a bad signature or an envelope that does not open. A 401 has no answer header.
 8. **Each answer is sealed and signed.** The answer body is an envelope with the additional data `answer.<status>.<signature of the request>`. `X-Metorite-Answer` is the HMAC under the sign key over the same text. So an answer fits one request and one status only. A side acts on an answer only when its header is good.
 9. **The org comes from the signed header and a row.** The gateway takes a message only when all three are true. The flag holds the org of the header. That org has a device row. The `device` of the body is the device JID of that row. The body never names an org. For a call to the service, the gateway uses the bound org of the session, and never an org from the browser (R5). The bind is `acb_common.db.tenant_session(org)`.
-10. **The order of a new device.** The service sends `paired` with the new JID first. It sends no message of that device before a signed 2xx to `paired`. The gateway stores the JID on `paired`, and only for a row in the state `pairing`. A `connected` event of an org with no row makes the row (the move of §7.12.5 item 8).
+10. **The order of a new device.** The service sends `paired` with the new JID first. It sends no message of that device before a signed 2xx to `paired`. The gateway stores the JID on `paired`, and only for a row in the state `pairing`. A `connected` event of an org with no row makes the row, and it stores the `device` JID of the body (the move of §7.12.5 item 9).
 11. **What the door answers.**
 
 | Case | Status | Body |
 |---|---|---|
 | The message is stored, or it was there already | 200 | `{"stored":[<ids>]}` |
-| A group that this org did not link, a device JID that is not the JID of the row, or a store fault | 200 | `{"stored":[]}`. The door counts it and stores nothing (§7.10 item 11) |
+| A group that this org did not link, a device JID that is not the JID of the row, or a fault of one row | 200 | `{"stored":[]}`. The door counts it and stores nothing (§7.10 item 11) |
+| The database does not answer, or a time-out | 503 | `{}`. The service holds the line of that device, so nothing is lost |
 | The flag does not hold the org | 404 | `{}`. The service drops the message and acknowledges it |
 | The flood cap | 503 | `{}`. The service holds the line of that device |
 | A bad time, signature or envelope | 401 | No answer header |
