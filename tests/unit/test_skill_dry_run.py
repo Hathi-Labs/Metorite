@@ -311,6 +311,73 @@ def test_a_wrong_type_names_the_key_never_the_value() -> None:
     assert valid is False and keys == ("company",)
 
 
+# -- task 6156: a call that the real floor tool refuses never passes ------------
+#
+# With ``TOOL_ARG_SHAPES`` on, MAF's check of a floor tool puts an empty value
+# in place of an object string that does not read, and passes. The gate wrapper
+# of the real tool then refuses the call. The door must agree.
+
+#: The production shape of ``make_document``: a ``}`` left out inside.
+_BAD_SPEC = '{"format": "pdf", "slides": [{"type": "title"]}'
+
+
+def _floor_make_document(monkeypatch: pytest.MonkeyPatch, ran: list[Any]) -> FunctionTool:
+    """A ``make_document`` with the floor shapes of the injection, as MAF
+    makes it. Its body records each call."""
+    from acb_common import get_settings
+    from agent_framework._tools import normalize_tools
+    from orchestrator import _tool_injection as ti
+
+    monkeypatch.setattr(get_settings(), "tool_arg_shapes", True, raising=False)
+
+    async def make_document(spec: dict[str, Any]) -> str:
+        ran.append(spec)
+        return "made"
+
+    gated = ti._gate_injected_tool(make_document)
+    ti._install_floor_shapes([gated])
+    return normalize_tools([gated])[0]
+
+
+def test_a_held_floor_call_with_a_spec_that_does_not_read_is_not_valid(monkeypatch) -> None:
+    """Through MAF with its default configuration: MAF prepares the arguments
+    before the door, so the door gets ``{"spec": {}}``. The record is not
+    valid, names ``spec``, and never holds ``{}``. The model reads the refusal
+    of the real tool, and the body never runs. Mutation: drop the
+    ``shape_problem`` check of ``HoldAndRecord`` → ``valid=True`` with
+    ``spec={}`` → red."""
+    from agent_framework import Content
+    from agent_framework._middleware import FunctionMiddlewarePipeline
+    from agent_framework._tools import (
+        _auto_invoke_function,
+        normalize_function_invocation_configuration,
+    )
+
+    ran: list[Any] = []
+    tool = _floor_make_document(monkeypatch, ran)
+    record = _armed("make_document")
+    call = Content.from_function_call(call_id="c-1", name="make_document",
+                                      arguments={"spec": _BAD_SPEC})
+    out = asyncio.run(_auto_invoke_function(
+        call, config=normalize_function_invocation_configuration(None),
+        tool_map={"make_document": tool},
+        middleware_pipeline=FunctionMiddlewarePipeline(HoldAndRecord(record))))
+    [held] = record.calls
+    assert held.valid is False and held.invalid_keys == ("spec",)
+    assert held.held is True and "spec" not in held.args, "the record holds the empty value"
+    assert "spec must be a JSON object" in str(out.result) and ran == []
+
+
+def test_check_args_refuses_a_floor_spec_that_does_not_read(monkeypatch) -> None:
+    """A direct caller of ``check_args`` sees the refusal too, and a spec that
+    reads stays valid. Mutation: drop ``unread_params`` from ``check_args``
+    → ``(True, ())`` → red."""
+    tool = _floor_make_document(monkeypatch, [])
+    assert check_args(tool, {"spec": _BAD_SPEC}) == (False, ("spec",))
+    assert check_args(tool, {"spec": '{"format": "pdf"}'}) == (True, ())
+    assert check_args(tool, {"spec": {"format": "pdf"}}) == (True, ())
+
+
 def test_a_tool_with_no_schema_fails_closed() -> None:
     assert check_args(SimpleNamespace(name="x"), {"a": 1}) == (False, ())
 
