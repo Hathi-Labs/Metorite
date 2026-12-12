@@ -166,4 +166,10 @@ describe("the conversion strip", () => {
     expect(page).toContain('const stripFlag = funnelFlag && ctx.mode === "native";');
     expect(page).not.toMatch(/strip=\{boardOn && funnelFlag\}|\{funnelFlag && boardShape/);
   });
+
+  it("keeps the lead reports Native, because a Mirror record is in no month (CRX 7b)", () => {
+    const page = readFileSync(new URL("../page.tsx", import.meta.url), "utf-8");
+    expect(page).toContain('const leadReportsFlag = useLeadReportsFlag(ctx.mode === "native");');
+    expect(page).not.toContain("useLeadReportsFlag(true)");
+  });
 });

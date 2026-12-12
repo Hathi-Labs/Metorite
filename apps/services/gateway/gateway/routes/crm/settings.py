@@ -493,8 +493,9 @@ class CrmModeModel(BaseModel):
     #: CRX 4c (task 6059): ``true`` when ``CRM_FUNNEL_ORGS`` gives this Native CRM
     #: the funnel of drop-offs. Each other CRM leaves it OUT. Each funnel route
     #: checks the flag again (404). CRX 7b: a Mirror CRM that may read its moves
-    #: (``core.mirror_moves_since``) gets ``funnel``, ``flow``, ``cohorts`` and
-    #: ``journey`` as a Native one does.
+    #: (``core.mirror_moves_since``) gets ``funnel``, ``flow`` and ``journey`` as a
+    #: Native one does. ``cohorts`` stays Native: a Mirror record has no entry
+    #: date, so it is in no month, and the card would always be empty.
     funnel: bool | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
@@ -633,7 +634,7 @@ async def get_crm_mode(
         form_landing=True if mode == "native" and form_landing_allowed(org) else None,
         funnel=True if moves and funnel_allowed(org) else None,
         flow=True if moves and flow_allowed(org) else None,
-        cohorts=True if moves and cohorts_allowed(org) else None,
+        cohorts=True if mode == "native" and cohorts_allowed(org) else None,
         saved_funnels=True if mode == "native" and saved_funnels_allowed(org) else None,
         journey=True if moves and journey_strip_allowed(org) else None,
         stage_time=True if mode == "native" and stage_time_allowed(org) else None,

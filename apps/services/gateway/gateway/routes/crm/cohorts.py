@@ -12,8 +12,7 @@ revenue".
 ``feature:crm`` (403) and the access rule (403), as for Win/loss. So a member
 sees this money only when the member sees the money there. Then
 ``flags.require_crm_cohorts`` gives 404 to an org off ``CRM_COHORTS_ORGS`` or off
-``CRM_FUNNEL_ORGS``, before any input is checked. A Mirror organization gets 409,
-unless it may read its moves (CRX 7b, ``core.refuse_unread_moves``).
+``CRM_FUNNEL_ORGS``, before any input is checked. A Mirror organization gets 409.
 
 The rules
 =========
@@ -61,7 +60,7 @@ from gateway.routes.crm import flags, reports
 from gateway.routes.crm.core import (
     _tenant_session,
     current_tenant,
-    refuse_unread_moves,
+    refuse_in_mirror_mode,
     router,
     wire,
 )
@@ -328,7 +327,7 @@ async def _lead_half(db: Any, pipeline: str) -> _Half:
 
 async def _open(db: Any, ask: FunnelAsk, user: Any) -> _Plan:
     """The checks and the plan of each read."""
-    await refuse_unread_moves(
+    await refuse_in_mirror_mode(
         db, "mirror_mode_cohorts",
         "This report reads the stage moves that this CRM logs. Another system owns "
         "the stages here, so there is no move to read.",

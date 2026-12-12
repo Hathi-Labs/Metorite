@@ -3120,7 +3120,8 @@ async def mirror_moves_since(db: Any, organization_id: str | None) -> datetime |
 
 async def refuse_unread_moves(db: Any, code: str, message: str) -> datetime | None:
     """The ONE gate of each read of the stage moves (CRX 7b, task 6189): the
-    funnel, the flow, the cohorts and the journey strip.
+    funnel, the flow and the journey strip. The cohorts (5d) keep the 409 of a
+    Mirror org, because a Mirror record has no entry date and is in no month.
 
     A Native org reads, and gets None. A Mirror org reads when
     :func:`mirror_moves_since` gives a time, and gets that time: the moves count

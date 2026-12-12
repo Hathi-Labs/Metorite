@@ -330,9 +330,9 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   const taskLinksFlag = useTaskLinksFlag();
   // CRX 5b (task 6112): the time-in-stage card of the Reports tab.
   const stageTimeFlag = useStageTimeFlag(true);
-  // CRX 5d (task 6126): "Leads by month" and "Which source pays", under the Funnel. The server
-  // decides the mode, as for the funnel (CRX 7b).
-  const leadReportsFlag = useLeadReportsFlag(true);
+  // CRX 5d (task 6126): "Leads by month" and "Which source pays", under the Funnel. Native
+  // only (CRX 7b): a Mirror record has no entry date, so it is in no month, and both are empty.
+  const leadReportsFlag = useLeadReportsFlag(ctx.mode === "native");
   const canMakeModule = makeModuleOffered({ mode: ctx.mode, flag: modulesFlag, isAdmin: ctx.isAdmin });
   const [makingModule, setMakingModule] = useState(false);
   const [makingRecord, setMakingRecord] = useState(false);

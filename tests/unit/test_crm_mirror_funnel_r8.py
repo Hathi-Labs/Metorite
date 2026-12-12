@@ -1,9 +1,11 @@
 """R8 — the funnel and the journey of a Mirror org (CRX rung 7b, task 6189).
 
 Spec: ``project-docs/specs/crm_complete.md`` §13, "7b". Code: the one gate
-``core.refuse_unread_moves`` (with ``core.mirror_moves_since``), and its four
-readers: ``funnel.py``, ``flow.py`` (through ``funnel._open``), ``cohorts.py`` and
-``journey.py``. ``GET /crm/mode`` and the chat tool ``crm_funnel`` follow it.
+``core.refuse_unread_moves`` (with ``core.mirror_moves_since``), and its three
+readers: ``funnel.py``, ``flow.py`` (through ``funnel._open``) and ``journey.py``.
+``GET /crm/mode`` and the chat tool ``crm_funnel`` follow it. The cohorts (5d) stay
+Native: a Mirror record has no entry date, so it is in no month, and the cohorts
+route keeps its 409.
 
 Against a REAL Postgres, through the real ``/crm`` router, as the role with no
 BYPASSRLS, with two organizations. The seed is the one of
@@ -231,14 +233,18 @@ async def test_the_chain_starts_at_the_zoho_lead_statuses(m) -> None:
     assert (got["Entered"], got["Called"], got["Deal created"], got["Won"]) == (5, 4, 2, 2)
 
 
-async def test_the_flow_the_cohorts_and_the_journey_read_too(m) -> None:
+async def test_the_flow_and_the_journey_read_too_and_the_cohorts_stay_native(m) -> None:
     ids = seed_machines(m)
     _set_mode(m.p, m.a, "mirror")
     flow = await flow_of(m, m.machines)
     assert flow["entered"] == 7
-    for path in ("/reports/cumulative", "/reports/cohorts", "/reports/sources"):
+    res = await ask(m, "/reports/cumulative", m.machines)
+    assert res.status_code == 200, res.text
+    # The cohorts keep the 409 of before, until a Mirror record has an entry date.
+    for path in ("/reports/cohorts", "/reports/sources"):
         res = await ask(m, path, m.machines)
-        assert res.status_code == 200, (path, res.text)
+        assert res.status_code == 409, (path, res.text)
+        assert res.json()["detail"]["code"] == "mirror_mode_cohorts"
     journey = await m.get(f"/deals/{ids['D3']}/journey")
     assert journey.status_code == 200, journey.text
     # A move that the sync saw is an estimate of its time (7a).
@@ -247,7 +253,8 @@ async def test_the_flow_the_cohorts_and_the_journey_read_too(m) -> None:
         ("Quote", "estimated"), ("Trial", "estimated"), ("Closed Won", "estimated")]
     mode = (await m.get("/mode")).json()
     assert {k: mode.get(k) for k in ("mode", "funnel", "flow", "cohorts", "journey")} == {
-        "mode": "mirror", "funnel": True, "flow": True, "cohorts": True, "journey": True}
+        "mode": "mirror", "funnel": True, "flow": True, "cohorts": None, "journey": True}
+    assert "cohorts" not in mode
 
 
 async def test_the_chat_tool_gives_the_numbers_of_the_route(m, monkeypatch) -> None:
@@ -340,7 +347,7 @@ async def test_the_moves_of_another_org_never_count(m, monkeypatch) -> None:
 async def test_a_native_org_gets_byte_equal_answers(m, monkeypatch) -> None:
     """Each read of a Native org, with the gate of before and with the new one,
     with the flag off and on. Mirror rows in its log change nothing either."""
-    from gateway.routes.crm import cohorts, funnel, journey
+    from gateway.routes.crm import funnel, journey
     from gateway.routes.crm.core import refuse_in_mirror_mode
 
     lead = m.lead("L1", "Enquiry 1 > Called 2 > Won 3", m.website)
@@ -374,7 +381,7 @@ async def test_a_native_org_gets_byte_equal_answers(m, monkeypatch) -> None:
     async def before(db: Any, code: str, message: str) -> None:
         await refuse_in_mirror_mode(db, code, message)
 
-    for module in (funnel, cohorts, journey):
+    for module in (funnel, journey):
         monkeypatch.setattr(module, "refuse_unread_moves", before)
     assert await every() == new
 

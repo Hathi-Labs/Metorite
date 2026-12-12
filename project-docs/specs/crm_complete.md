@@ -893,10 +893,11 @@ It needed no migration: `origin` has no CHECK, and the basis comes from it (`mir
 
 **Status: BUILT, dark** (2026-12-12, task 6189, branch `crm-mirror-funnel`). It needed no migration and no new flag.
 
-The one gate is `core.refuse_unread_moves`. `GET /crm/mode` gives `funnel`, `flow`, `cohorts` and `journey` by the same rule, and the chat tool reads that.
+The one gate is `core.refuse_unread_moves`. `GET /crm/mode` gives `funnel`, `flow` and `journey` by the same rule, and the chat tool reads that.
 The funnel answer of a Mirror org holds `moves_from`: the first move of the sync, never of the Zoho history. The Funnel screen shows it in one line. A Native answer has no such key.
 
 A Mirror record has no entry row, so it has no entry date (rule 1 of 4c). So the screen of a Mirror org opens at "All time", and the conversion strip of the board stays Native.
+The cohorts (5d) stay Native until a Mirror record has an entry date. Their route gives a Mirror org the 409 of before, because each record is in no month.
 
 Not in this slice: the record timeline and the old funnel (`GET /crm/reports/funnel`) still leave the rows of the mirror out (`core.SHOWN_MOVES_SQL`).
 
