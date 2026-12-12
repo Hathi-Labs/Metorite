@@ -2,7 +2,7 @@
 
 Spec: ``project-docs/specs/whatsapp_assistant_channel.md`` §19.3 CH-TEAM-2
 decision 6 and CH-TEAM-2b. ``front_office_apps.md`` §2.7 rule 9 (the audit
-row). Migration 731 (``team_channel_posts``).
+row). Migration 772 (``team_channel_posts``).
 
 A workflow step ``channel_post`` sends one post to a team channel after the
 workflow owner approves it (``routes/workflows/channel_post.py``). This
@@ -56,7 +56,7 @@ from sqlalchemy import text
 
 from gateway.team_channels.store import _BOUND_ORG, _channel_uuid, _lock_channel
 
-#: The states of a post (the CHECK of migration 731).
+#: The states of a post (the CHECK of migration 772).
 SENDING, SENT, UNSURE = "sending", "sent", "unsure"
 REFUSED, FAILED = "refused", "failed"
 STATES: tuple[str, ...] = (SENDING, SENT, UNSURE, REFUSED, FAILED)
@@ -82,7 +82,7 @@ PAUSED = "paused"
 CAP_REACHED = "daily_cap"
 #: A row for the same ``(run, node)`` exists. The claim writes nothing.
 DUPLICATE = "duplicate"
-#: The longest reason (the CHECK of migration 731).
+#: The longest reason (the CHECK of migration 772).
 REASON_MAX = 200
 
 _BOUND_ORG_SQL = f"SELECT {_BOUND_ORG}::text AS org"

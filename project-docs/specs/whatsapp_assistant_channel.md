@@ -2,7 +2,7 @@
 
 **CH-TEAM-1a is built (2026-12-04, task 2442).** Migration 647 adds the team channel record and its participants. `gateway/team_channels/` maps each participant to a member. **FO-43b is built (2026-12-07, task 5512)**, and **CH-TEAM-1b is built (2026-12-10, task 5124)**, both dark behind `TEAM_CHANNELS_ORGS`. **FO-43c is built at the seam (2026-12-10, task 5513)**: rules 3b and 7, dark. The other CH-TEAM slices are not built.
 
-**CH-TEAM-2a is built (2026-12-10, task 6007).** **CH-TEAM-2b is built on its branch (2026-12-11, task 6008)**: the workflow step `channel_post`, with migration 731, dark.
+**CH-TEAM-2a is built (2026-12-10, task 6007).** **CH-TEAM-2b is built on its branch (2026-12-11, task 6008)**: the workflow step `channel_post`, with migration 772, dark.
 
 **§19 specifies CH-TEAM (2026-11-09, epic task 2431).** Mira in team channels: the audience check, a post step, the daily standup, a WhatsApp group, Mira's email address and Slack later. D115 still binds its WhatsApp parts.
 
@@ -2217,7 +2217,7 @@ with no text does not park.
 
 > `front_office_apps.md` §2.7 holds the rules and their tests. FO-43 rewrites this section, and it brings §19.2 fact 6 up to date.
 
-**Status: CH-TEAM-1a BUILT (2026-12-04, task 2442). FO-43b BUILT (2026-12-07, task 5512). CH-TEAM-1b BUILT (2026-12-10, task 5124), dark behind `TEAM_CHANNELS_ORGS`. CH-TEAM-2b BUILT on branch `ch-team-2b` (2026-12-11, task 6008, migration 731), dark. The rest is SPEC.**
+**Status: CH-TEAM-1a BUILT (2026-12-04, task 2442). FO-43b BUILT (2026-12-07, task 5512). CH-TEAM-1b BUILT (2026-12-10, task 5124), dark behind `TEAM_CHANNELS_ORGS`. CH-TEAM-2b BUILT on branch `ch-team-2b` (2026-12-11, task 6008, migration 772), dark. The rest is SPEC.**
 
 Migration 647 holds `team_channels` and `team_channel_participants`. `gateway/team_channels/` resolves a channel and computes its audience. The fences are `tests/unit/test_team_channel_audience.py`, `tests/unit/test_team_channel_policy_r8.py` and `tests/unit/test_team_channel_read_scope_r8.py`.
 
@@ -2326,7 +2326,7 @@ Each slice ships dark behind `TEAM_CHANNELS_ORGS`, off by default. The name of t
 | **CH-TEAM-1b** | 5124 | The read rule `channel_read_scope`, the named tool list and the send check. | HIGH. | AGENT-SAFE. Do not dispatch before FO-43b merges (D-CHT-1). | CH-TEAM-1a (task 2442, merged as 23e9c5e518), FO-43b. | `tests/unit/test_team_channel_audience.py` and `tests/unit/test_team_channel_read_scope_r8.py` (built 2026-12-10, dark). |
 | **FO-43b** | 5512 | The policy store `team_channel_policies`, its admin API, the helper `bound_group_read` and the channel case of `assert_group_rule_gate`. Rules 1 and 2 of `front_office_apps.md` §2.7. | HIGH. | AGENT-SAFE. No UI. | CH-TEAM-1a (task 2442, merged as 23e9c5e518). | `tests/unit/test_team_channel_policy_r8.py` (built 2026-12-07, dark). |
 | **CH-TEAM-2a** | 6007 | The email adapter at the seam: one mail from the reader's private mailbox to the member addresses. `deliver_checked` carries the sender. | HIGH. | AGENT-SAFE. No migration. A fake provider only. | CH-TEAM-1b. | `tests/unit/test_team_channel_email_adapter_r8.py` (planned). |
-| **CH-TEAM-2b** | 6008 | The step `channel.post` at Ask each run: the owner park, the post ledger, the cap, the pause, the palette gate and the text rule. | HIGH. | AGENT-SAFE. A migration. | CH-TEAM-2a. | `tests/unit/test_workflow_channel_post.py` and `tests/unit/test_workflow_channel_post_r8.py` (built 2026-12-11 on branch `ch-team-2b`, dark, migration 731). |
+| **CH-TEAM-2b** | 6008 | The step `channel.post` at Ask each run: the owner park, the post ledger, the cap, the pause, the palette gate and the text rule. | HIGH. | AGENT-SAFE. A migration. | CH-TEAM-2a. | `tests/unit/test_workflow_channel_post.py` and `tests/unit/test_workflow_channel_post_r8.py` (built 2026-12-11 on branch `ch-team-2b`, dark, migration 772). |
 | **CH-TEAM-2c** | 6009 | The climb to Act and report: the stored level and a route to move it (D131.3, D131.6, D131.8). | HIGH. | AGENT-SAFE. A migration. Waits on owner question Q2 of task 2443. | CH-TEAM-2b, Q2. | `tests/unit/test_workflow_channel_post_ladder.py` (planned). |
 | **FO-43c** | 5513 | The run-time guards at the seam: rules 3b and 7 of `front_office_apps.md` §2.7, and the fence of the defaults. | HIGH. | AGENT-SAFE. No live send. | CH-TEAM-1b, FO-43b. | `tests/unit/test_team_channel_private_part_r8.py`, `tests/unit/test_team_channel_outsider_pause_r8.py` and `tests/unit/test_team_channel_write_as_asker_r8.py` (built 2026-12-10, dark). |
 | **FO-43c-2** | 6067 | Rule 3a: a write that a tag asks for runs with the asker's own rights. The owner chose the park (answer 364a50ac, 2026-12-11). The slice splits into FO-43c-2a and FO-43c-2b. | HIGH. | AGENT-SAFE build, dark. HIGH. | FO-43c. | `tests/unit/test_team_channel_write_as_asker_r8.py` (the write half, planned). |
@@ -2718,7 +2718,7 @@ The owner answered on 2026-12-11 (answer 364a50ac, task 5513). The write parks f
 
 #### CH-TEAM-2. Post to a team channel (task 2443)
 
-**Status: three slices. CH-TEAM-2a BUILT (2026-12-10). CH-TEAM-2b BUILT on branch `ch-team-2b` (2026-12-11), dark, migration 731. CH-TEAM-2c is SPEC.**
+**Status: three slices. CH-TEAM-2a BUILT (2026-12-10). CH-TEAM-2b BUILT on branch `ch-team-2b` (2026-12-11), dark, migration 772. CH-TEAM-2c is SPEC.**
 
 An Opus audit gave the first draft NO-GO on 2026-12-10. This block answers its findings. It splits the work into CH-TEAM-2a (task 6007), CH-TEAM-2b (task 6008) and CH-TEAM-2c (task 6009). Verified against code on 2026-12-10 at branch `ch-team-1b` `db001d8a32`.
 
@@ -2826,7 +2826,7 @@ An Opus audit gave the first draft NO-GO on 2026-12-10. This block answers its f
 
 #### CH-TEAM-2b. The step `channel.post` at Ask each run (task 6008)
 
-**Status.** BUILT on branch `ch-team-2b` (2026-12-11), dark behind `TEAM_CHANNELS_ORGS`. Migration 731 adds `team_channel_posts`. The code is `routes/workflows/channel_post.py`, `team_channels/posts.py` and `routes/admin/team_channel_posts.py`. No flag is flipped, and no live mail goes.
+**Status.** BUILT on branch `ch-team-2b` (2026-12-11), dark behind `TEAM_CHANNELS_ORGS`. Migration 772 adds `team_channel_posts`. The code is `routes/workflows/channel_post.py`, `team_channels/posts.py` and `routes/admin/team_channel_posts.py`. No flag is flipped, and no live mail goes.
 
 **Build decisions.** Each one is a fail-closed default, and the owner may change it.
 

@@ -1,5 +1,5 @@
 -- ============================================================================
--- 731_team_channel_posts.sql — the post ledger of a team channel (CH-TEAM-2b,
+-- 772_team_channel_posts.sql — the post ledger of a team channel (CH-TEAM-2b,
 -- task 6008).
 --
 -- What:

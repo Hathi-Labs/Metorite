@@ -759,7 +759,7 @@ def test_the_team_channel_act_table_is_tenant_scoped() -> None:
 
 def test_the_team_channel_post_table_is_tenant_scoped() -> None:
     """CH-TEAM-2b (task 6008, ``whatsapp_assistant_channel.md`` §19.3
-    CH-TEAM-2 decision 6, migration 731). A post row names a channel, a run
+    CH-TEAM-2 decision 6, migration 772). A post row names a channel, a run
     and a member of one organization. It may not be exempt, and the
     committed policy phase must carry it (R5). Mutation: remove the table
     from ``generated/04``, and this fails."""
