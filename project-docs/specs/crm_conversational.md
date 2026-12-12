@@ -3745,7 +3745,7 @@ Later, the same chat does one thing at a time, such as "add a pipeline for AMC r
 | Make a pipeline, stages, fields | `crm_create_pipeline`, `crm_edit_status` and `crm_edit_field` in `apps/agents/agent-crm/agents.py` | Each tool makes one change on its own card. SET-1a adds one tool that applies a whole plan on one card |
 | A write waits for the member | `request_confirmation` (`acb_skills.ask_tools`) | None |
 | Cards in the chat | `emit_generative_ui`, `genUITemplates.tsx` and `write_artifact.py` | SET-1b adds two templates |
-| Undo | `crm_change_log` (migration 341), `log_change` and `@undoes` in `gateway/routes/crm/change_log.py` | No group Undo and no time limit. SET-1a adds a change set |
+| Undo | `crm_change_log` (migration 341), `log_change` and `@undoes` in `gateway/routes/crm/change_log.py` | No group Undo and no time limit. SET-1a adds a change set. The field studio writes no Change history row and has no Undo (`test_crm_change_history.py` lists its create route as PENDING). SET-1c adds a `field` area |
 | Open the dock with a first message | `openAssistant` in `src/lib/shell/assistant.ts` | SET-2 adds the entry points |
 | Files and Knowledge | Chat attachments (H-229) and `company_context.md` §16 | SET-3 cites and files them |
 | Presets by industry | `building_blocks.md` §4.2, spec only | None in v1. Mira gets the stages from the chat. A preset file is a later slice |
@@ -3754,27 +3754,40 @@ CRM-SET adds no second assistant, no second Undo and no second card system.
 
 ### 15.4 The change set
 
-- **The column.** `crm_change_log.change_set_id uuid NULL`, with an index on `(organization_id, change_set_id)`. The migration is expand-only (R6). The builder books the number at build time (R1).
-- **The apply.** `crm_apply_setup` checks the whole plan first. Then it makes every change in one transaction. Each `log_change` row carries the same `change_set_id`. A failure writes nothing.
-- **The Undo.** `POST /crm/change-history/sets/{id}/undo` undoes the rows of the set in reverse order, in one transaction, through the `@undoes` function of each area. One refusal undoes nothing, and the answer names the row. After 7 days the route refuses with 410 `expired`. A row that a later change touched gives 409 `changed_since`. The route skips a row that is already undone.
-- **The scope.** A change set belongs to one organization. FORCE ROW LEVEL SECURITY binds it at `get_db()` (R5). The tool and the route need `CRM_SETUP_CHAT_ORGS`, and also the pipelines, stage-edit and field-studio flags.
+- **The column.** Migration 777 (booked 2026-12-12) adds `crm_change_log.change_set_id uuid NULL`, with a partial index on `(organization_id, change_set_id)`. The migration is expand-only (R6). It also replaces `crm_change_log_guard_update`, so that an UPDATE cannot change `change_set_id`.
+- **The apply.** A new route `POST /crm/setup/apply` in `routes/crm/setup.py` checks the whole plan first. Then it calls the `*_in` helpers (`create_pipeline_in`, `add_stage_in`, `set_stage_values_in`, `admin.create_status_in`) on one session. A context variable carries the set id to `log_change`, so each row carries the same `change_set_id`. A failure writes nothing. The chat tool `crm_apply_setup` shows one `request_confirmation` card, then calls the route.
+- **The Undo.** `POST /crm/change-history/sets/{id}/undo` takes `lock_pipeline_creates`, locks the rows of the set, and calls the `@undoes` function of each area, newest first, in one transaction. One refusal undoes nothing, and the answer names the row. The route skips a row that is already undone. When every row is undone, it answers 409 `already_undone`. After 7 days it answers 410 `expired`. A test replaces its clock function, because the guard trigger refuses a change of `at`. When an open row outside the set names an entity of the set after the set time, it answers 409 `changed_since`.
+- **The scope.** A change set belongs to one organization. FORCE ROW LEVEL SECURITY binds it at `get_db()` (R5). The tool and the routes need `CRM_SETUP_CHAT_ORGS`, `CRM_PIPELINES_ORGS`, `CRM_STAGE_EDIT_ORGS` and an admin. The orchestrator drops the tool for an org that is off the flag (`_tool_injection.py`).
+- **Fields.** SET-1c adds them. It factors `create_field_in` out of `field_studio.create_field` and adds a `field` area. Its Undo deletes the definition when no record has a value in the field, and otherwise answers 409 `in_use`.
 
 ### 15.5 The slices
 
 | Slice | Task | Tier | What | Done when |
 |---|---|---|---|---|
-| **SET-1a** | 6263 | HIGH (migration) | The change set, `crm_apply_setup`, the set Undo and the flag | 1. One plan of 2 pipelines, 11 stages and 3 fields applies on one card. 2. Every row has one `change_set_id`. 3. A failure in the 10th change leaves nothing. 4. The set Undo removes all of it, and a second Undo gives 409. 5. Day 8 gives 410 `expired`, and a later edit of a stage gives 409 `changed_since`. 6. Another org cannot read or undo the set (R5, R8) |
+| **SET-1a** | 6263 | HIGH (migration 777) | The change set, `POST /crm/setup/apply`, `crm_apply_setup`, the set Undo and the flag. Pipelines and stages only | 1. One plan of 2 pipelines and 11 stages applies after one card. 2. Every row has one `change_set_id`. 3. A forced failure at the 10th change leaves no row and no stage. 4. The set Undo removes all of it, and a second Undo gives 409. 5. Day 8 gives 410 `expired`, and a later rename of a new stage gives 409 `changed_since`. 6. Another org gets 404 on the read and on the Undo (R5, R8). 7. With the flag off, the route gives 404 and no run offers the tool |
+| **SET-1c** | 6267 | HIGH | Fields in a setup: `create_field_in`, a `field` area and its Undo | 1. A plan with 3 fields applies in the same set. 2. The set Undo deletes a field with no values. 3. A field with a value gives 409 `in_use`, and the set Undo changes nothing. 4. The field-create route leaves `PENDING` in `test_crm_change_history.py` |
 | **SET-1b** | 6264 | STANDARD | The setup conversation and the cards `crm_setup_understood` and `crm_setup_path` | 1. A description gives the two cards. 2. An edit on a card changes the plan. 3. "Create my CRM" calls `crm_apply_setup` once. 4. The board beside the dock shows the result with no reload. 5. The result card shows "Undo this setup" and the end date |
 | **SET-2** | 6265 | STANDARD | The start panel, the entry points and Next steps on CRM Home | 1. An empty CRM shows the panel, and "I'll set it up myself" closes it for good. 2. Each entry point opens the same setup thread. 3. Next steps cards are optional and show no score |
 | **SET-3** | 6266 | STANDARD | Read an upload, cite its pages, and file it to Knowledge on a press | 1. A brochure line cites its page. 2. Nothing files before "Save it to Knowledge". 3. Mira never reads a file of the thread of another member |
 
 **Fences.** `tests/unit/test_crm_setup_change_set.py` (SET-1a, R8), `tests/unit/test_genui_catalog_lockstep.py` (SET-1b) and `src/app/crm/__tests__/setupStart.test.tsx` (SET-2). SET-1a and SET-2 add their own test. The lockstep test exists today.
 
+**Verify SET-1a and SET-1c with.**
+
+```
+bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
+timeout 900 uv run pytest tests/unit/test_crm_setup_change_set.py tests/unit/test_crm_change_history.py tests/unit/test_crm_ui_actions.py tests/unit/test_crm_agent.py tests/unit/test_crm_agent_write.py tests/unit/test_crm_pipelines_native.py tests/unit/test_crm_stage_edit.py tests/unit/test_pack_guards.py tests/unit/test_held_card_writes.py tests/unit/test_chat_parity.py -q
+uv run ruff check apps/services/gateway/gateway/routes/crm apps/agents/agent-crm apps/services/orchestrator/orchestrator/_tool_injection.py
+uv run python scripts/affected_tests.py --run
+```
+
+**Rung.** CRM-SET is one rung. Its demo is SET-1b on production for one org: a member describes a business, and gets a CRM with Undo.
+
 **Flag.** `CRM_SETUP_CHAT_ORGS`, default OFF. The flip waits until the owner sees the captures (D218). A dated flip task follows SET-1b (D265).
 
 ### 15.6 Order
 
-SET-1a comes first, then SET-1b. Then SET-2 and SET-3 can go in parallel. Products from a price list and presets by industry are later slices.
+SET-1a comes first, then SET-1b and SET-1c in parallel. Then SET-2 and SET-3 can go in parallel. Products from a price list and presets by industry are later slices.
 
 ### 15.7 Single owner
 
