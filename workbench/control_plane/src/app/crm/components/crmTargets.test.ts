@@ -260,7 +260,7 @@ describe("the column of By owner", () => {
 
   it("keeps the four columns of before while the flag is off", () => {
     const source = read("./Reports.tsx");
-    expect(source).toContain('{targets && <th className="pb-2 pl-3 text-right font-normal">Target</th>}');
+    expect(source).toContain("{targets && <th className={`${TARGET_WIDTH} pb-2 pl-3 text-right font-normal`}>Target</th>}");
     expect(read("../page.tsx")).toContain("targets={targetsFlag ? monthTargets : null}");
   });
 });
@@ -290,6 +290,17 @@ describe("the Target column while it reads", () => {
     expect(page).toContain(">Target</th>");
     expect(page).toContain(`${TARGETS_FAILED} The connection dropped.`);
     expect(page).toContain("Try again");
+  });
+
+  it("gives the Target column one fixed width while it loads, after a failure and when it lands", () => {
+    // Should-fix 2: the columns of before never move when the read lands.
+    const th = '<th class="w-28 sm:w-36 pb-2 pl-3 text-right font-normal">Target</th>';
+    for (const targets of [state({ loading: true }), state({ error: "No." }), state({ body: body([asha], false) })]) {
+      const page = draw(targets);
+      expect(page).toContain(th);
+      expect(page).toContain('<th class="pb-2 pl-2 text-right font-normal">Open</th>');
+    }
+    expect(draw(state({ body: body([asha], false) }))).toContain('class="inline-block max-w-[6.25rem] sm:max-w-[8.25rem]"');
   });
 
   it("draws the cell when the read lands, and no column off the flag", () => {

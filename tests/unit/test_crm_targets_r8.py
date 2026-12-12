@@ -502,6 +502,7 @@ async def test_r8_the_write_checks_its_values_in_words(ns) -> None:
         ({"pipeline_id": other}, 404, None),
         ({"currency": "RUPEES"}, 422, "currency"),
         ({"amount": -5}, 422, "amount"),
+        ({"expect": -5}, 422, "expect"),
         ({"period": "week"}, 422, None),
     ):
         sent = {"period": "month", "start": DEC, "currency": "INR", "amount": 10, **body}
@@ -704,6 +705,38 @@ async def test_r8_two_admins_a_stale_write_and_a_stale_undo_are_refused(
     await _undo_here(ns, _admin(ns.org_b), made["change_id"], 404)
 
 
+async def test_r8_a_retry_after_a_lost_answer_saves_once_and_keeps_its_undo(ns) -> None:
+    """Should-fix 1. The answer of a write got lost, and "Try again" sends the
+    same PUT with the same ``expect``. It answers 200, writes no second row, and
+    names the row of the first write, so the screen keeps its Undo. Mutation:
+    the same-amount answer after the stale check, so the retry reads "Nothing
+    was saved" for a write that landed."""
+    org = ns.org_a
+    one = _admin(org)
+    two = _principal(_email(org, "chief"), org, "feature:crm", "admin:access:manage")
+    await _put(ns, one, 1000, expect=None)
+    first = await _put(ns, one, 2000, expect=1000)
+    rows = len(await _history(ns, org))
+    again = await _put(ns, one, 2000, expect=1000)
+    assert (again["change_id"], again["action"]) == (first["change_id"], "change")
+    assert len(await _history(ns, org)) == rows
+    assert _line(again)["amount"] == 2000
+    # The Undo of the screen still reaches the write that landed.
+    await _undo_here(ns, one, again["change_id"])
+    assert _line(await _read(ns, one))["amount"] == 1000
+    # A clear and its retry: one row, and the retry names it.
+    cleared = await _put(ns, one, None, expect=1000)
+    rows = len(await _history(ns, org))
+    retry = await _put(ns, one, 0, expect=1000)
+    assert (retry["change_id"], retry["action"]) == (cleared["change_id"], "delete")
+    assert retry["lines"] == [] and len(await _history(ns, org)) == rows
+    # Another admin put the amount there: 200 and no Undo, never a false 409.
+    await _put(ns, two, 4000, expect=None)
+    same = await _put(ns, one, 4000, expect=1000)
+    assert same.get("change_id") is None and _line(same)["amount"] == 4000
+    assert len(await _history(ns, org)) == rows + 1
+
+
 async def test_r8_the_month_is_the_month_of_the_crm_zone(ns, monkeypatch) -> None:
     """S5. A CRM in Asia/Kolkata starts December at 18:30 UTC on 30 November.
     Mutation: a ``window_of`` that reads the days in UTC."""
@@ -754,6 +787,9 @@ async def test_r8_with_the_flag_off_each_answer_is_the_one_of_main(ns, monkeypat
     org = ns.org_a
     _deal(ns, org, amount=500, closed=datetime(2026, 12, 2, tzinfo=UTC))
     made = (await _set(ns, org, 1000))["change_id"]
+    # A row that an Undo reached already. Off the flag it is 404 too, never 409.
+    changed = (await _set(ns, org, 1500))["change_id"]
+    await _undo(ns, org, changed)
     admin, rep = _admin(org), _rep(org)
     on_home = await _ok(ns, rep, "GET", "/crm/home")
     assert (await _ok(ns, rep, "GET", "/crm/mode"))["targets"] is True
@@ -778,8 +814,10 @@ async def test_r8_with_the_flag_off_each_answer_is_the_one_of_main(ns, monkeypat
     # Undo. Mutation: no ``area_on`` check in ``change_log.undo_change``.
     got = await _ok(ns, admin, "GET", "/crm/change-history?area=target", status=422)
     assert "target" not in str(got["detail"]).split("One of:")[1]
-    for path in (f"/crm/change-history/{made}/undo", f"{PATH}/{made}/undo"):
+    for path in (f"/crm/change-history/{made}/undo", f"{PATH}/{made}/undo",
+                 f"/crm/change-history/{changed}/undo"):
         got = await _ok(ns, admin, "POST", path, {}, 404)
+    assert got["detail"]["code"] == "no_change", got
     assert _scalar(ns, "SELECT amount FROM crm_targets WHERE organization_id = "
                        "CAST(:o AS uuid)", o=org) == 1000
     rows = (await _ok(ns, admin, "GET", "/crm/change-history"))["rows"]

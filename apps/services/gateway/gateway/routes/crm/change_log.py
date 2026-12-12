@@ -785,7 +785,9 @@ async def undo_change(
         row = (await db.execute(
             text(_LOAD_SQL + _VISIBLE_SQL + " FOR UPDATE"), params,
         )).first()
-        if row is None:
+        if row is None or not area_on(str(row.area), org):
+            # Off its flag, an area is not there. Its rows answer as an unknown
+            # change, before any other refusal names them.
             raise _refuse(404, "no_change", "There is no such change.")
         if row.undone_by is not None:
             raise _refuse(409, "already_undone", "This change is undone already.")
@@ -795,10 +797,6 @@ async def undo_change(
             raise _refuse(409, "mode_changed", (
                 "The CRM setup changed after this change, so it cannot be undone now."
             ))
-        if not area_on(str(row.area), org):
-            # Off its flag, the area is not there: the Undo answers as for an
-            # unknown change.
-            raise _refuse(404, "no_change", "There is no such change.")
         handler = _UNDO.get(str(row.area))
         if handler is None:
             raise _refuse(409, "not_reversible", "This change cannot be undone.")

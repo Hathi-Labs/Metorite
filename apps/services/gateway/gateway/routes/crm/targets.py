@@ -618,8 +618,9 @@ def _require_admin(user: Any) -> None:
                                                      "message": ADMIN_TEXT})
 
 
-def _checked_amount(raw: Decimal | None) -> Decimal | None:
-    """The amount with two places, or None to clear. A bad amount is 422."""
+def _checked_amount(raw: Decimal | None, name: str = "amount") -> Decimal | None:
+    """The amount with two places, or None to clear. A bad amount is 422 that
+    names the key *name* of the body."""
     if raw is None:
         return None
     try:
@@ -627,8 +628,8 @@ def _checked_amount(raw: Decimal | None) -> Decimal | None:
             raise InvalidOperation
         value = raw.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
     except InvalidOperation:
-        raise _refused(422, "amount", "Give an amount of 0 or more, with two places at most.",
-                       "amount") from None
+        raise _refused(422, name, "Give an amount of 0 or more, with two places at most.",
+                       name) from None
     return value if value > 0 else None
 
 
@@ -637,12 +638,48 @@ STALE_TEXT = ("Someone changed this target after you read it. Nothing was saved.
               "Read the targets again, and then make your change.")
 
 
+def _held(found: Target | None) -> str | None:
+    """The stored amount of a key, or None for no target."""
+    return _money(found.amount) if found is not None else None
+
+
 def _stale(found: Target | None, expect: Decimal | None) -> bool:
-    """True when the stored amount is not the amount that the screen read. None
-    on both sides means "no target"."""
-    now = _money(found.amount) if found is not None else None
-    want = _checked_amount(expect)
-    return now != (_money(want) if want is not None else None)
+    """True when the stored amount is not the amount that the screen read
+    (*expect*, checked). None on both sides means "no target"."""
+    return _held(found) != (_money(expect) if expect is not None else None)
+
+
+#: The newest history row of the targets that one member wrote.
+_LAST_WRITE_SQL = (
+    "SELECT id, action, entity_id, before, after, undone_by, undoes_id FROM crm_change_log "
+    "WHERE organization_id = CAST(:org AS uuid) AND area = :area "
+    "AND lower(actor_email) = lower(:who) ORDER BY at DESC, id DESC LIMIT 1"
+)
+
+
+def _key(target: Target) -> tuple[Any, ...]:
+    return (target.kind, target.start, target.owner, target.pipeline, target.currency)
+
+
+async def _landed(db: Any, user: Any, wanted: Target,
+                  found: Target | None) -> tuple[str | None, str]:
+    """The id and the action of the caller's newest write, when that write
+    already holds what this one asks for. That is a retry after an answer got
+    lost, so the screen can still undo the write. ``(None, "")`` otherwise."""
+    row = (await db.execute(text(_LAST_WRITE_SQL), {
+        "org": _org(), "area": AREA, "who": actor(user)})).first()
+    if row is None or row.undone_by is not None or row.undoes_id is not None:
+        return None, ""
+    action = str(row.action)
+    if found is not None:
+        after = change_log.from_jsonb(row.after) or {}
+        same = (action in (change_log.CREATE, change_log.CHANGE)
+                and str(row.entity_id) == found.id and after.get("amount") == _held(found))
+    else:
+        before = change_log.from_jsonb(row.before) or {}
+        same = action == change_log.DELETE and _key(
+            _from_snapshot(str(row.entity_id), dict(before))) == _key(wanted)
+    return (str(row.id), action) if same else (None, "")
 
 
 def _checked_currency(raw: str) -> str:
@@ -664,11 +701,17 @@ async def set_target(
 
     With ``expect`` in the body, a write whose key holds another amount than the
     one that the screen read is 409 ``changed_since`` and changes nothing. The
-    screen sends it on each write, its redo included."""
+    screen sends it on each write, its redo included.
+
+    A write that asks for what the key holds now writes nothing and answers
+    200, before that check. When the caller's newest write is the one that put
+    it there, the answer names that row: a retry after a lost answer keeps its
+    Undo, and never reads "Nothing was saved"."""
     _require_admin(user)
     body = await _read_body(request, TargetIn)
     _in_years(body.start)
     checks = "expect" in body.model_fields_set
+    expect = _checked_amount(body.expect, "expect")
     amount = _checked_amount(body.amount)
     currency = _checked_currency(body.currency)
     owner = (body.owner_email or "").strip().lower() or None
@@ -682,11 +725,16 @@ async def set_target(
                         owner=owner, pipeline=pipeline, currency=currency,
                         amount=amount or Decimal(0))
         found = await _find(db, wanted)
-        if checks and _stale(found, body.expect):
+        if _held(found) == (_money(amount) if amount is not None else None):
+            # Nothing to write: the key holds this amount, or no target, now.
+            # This comes BEFORE the stale check, so a retry after a lost answer
+            # never reads "Nothing was saved" for a write that landed. The
+            # answer names that write, so the screen still offers its Undo.
+            change, action = await _landed(db, user, wanted, found)
+            return _logged(await _answer(db, user, window), change, action)
+        if checks and _stale(found, expect):
             raise _refused(409, "changed_since", STALE_TEXT)
         if amount is None:
-            if found is None:
-                return await _answer(db, user, window)
             # The write first: the answer is the read after it.
             removed = await _remove(db, user, found, via=via)
             return _logged(await _answer(db, user, window), removed, change_log.DELETE)

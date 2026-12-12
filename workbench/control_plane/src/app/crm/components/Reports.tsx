@@ -577,7 +577,7 @@ function Leaderboard({
               <th className={`pb-2${gap} text-right font-normal`}>Open</th>
               <th className={`pb-2${gap} text-right font-normal`}>Weighted</th>
               <th className={`pb-2${gap} text-right font-normal`}>Won</th>
-              {targets && <th className="pb-2 pl-3 text-right font-normal">Target</th>}
+              {targets && <th className={`${TARGET_WIDTH} pb-2 pl-3 text-right font-normal`}>Target</th>}
             </tr>
           </thead>
           <tbody>
@@ -630,6 +630,15 @@ function Leaderboard({
 }
 
 /**
+ * The width of the Target column (CRX 9c). It is fixed, so the placeholder, a
+ * loaded cell and a failed read take the same room, and the columns of before
+ * never move when the read lands. The text inside wraps at the width less the
+ * padding of the cell (`pl-3`, 0.75rem).
+ */
+const TARGET_WIDTH = "w-28 sm:w-36";
+const TARGET_TEXT_WIDTH = "max-w-[6.25rem] sm:max-w-[8.25rem]";
+
+/**
  * One cell of the Target column (CRX 9c). The words come from `lib/targets.ts`.
  * While the read runs, the cell of an owner holds a placeholder, so the column
  * never jumps in. A failed read leaves the cell empty, and the words under the
@@ -657,7 +666,7 @@ function TargetCell({
   return (
     <td className="py-1.5 pl-3 text-right tabular-nums text-muted-foreground" title={cell?.title}>
       {/* A long cell wraps, so the four columns of before keep their room. */}
-      <span className="inline-block max-w-[8.5rem]">
+      <span className={`inline-block ${TARGET_TEXT_WIDTH}`}>
         {cell?.text ?? ""}
         {cell?.note && <span className="block">{cell.note}</span>}
       </span>
