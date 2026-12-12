@@ -701,7 +701,7 @@ KIND_FIX = "fix"
 #: the id of the OLD run, and no other text (§4.9 item 5).
 HANDOFF_MARKER = "ANSWER WATCHER HAND-OFF for run"
 #: The fixed system line on the old run (§14.2 FORGE-6b item 6).
-ANSWER_MOVED_TEXT = "The answer went to a new run. Metorite closed this run."
+ANSWER_MOVED_TEXT = branded("The answer went to a new run. Metorite closed this run.")
 
 #: FORGE-6b, "nobody read the answer" with no flag: an activity of an agent
 #: (``actor_via`` set) on the run after the answer :aid. The rule of
