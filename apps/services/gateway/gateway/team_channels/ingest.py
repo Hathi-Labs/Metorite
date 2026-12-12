@@ -21,6 +21,11 @@ Rules that must stay true:
   an equal message before the call: the same minute, kind and text. An export
   that starts inside a minute cannot tell which of three equal messages it
   holds. It is better to miss a second "ok" than to double it.
+* A message of a sender that an admin removed (``chat_admin.forget_sender``)
+  goes nowhere and counts as ``skipped``. The table
+  ``team_channel_forgotten_senders`` holds the hash of the label or of the
+  phone (:func:`sender_hashes`). So a later import, and the live source of
+  rung 3, do not bring the messages back (§5.1).
 * A long body and a long name are cut, and never refused. A NUL character
   goes, because Postgres cannot store it.
 * **No text, name or phone reaches a log.** A log line holds counts and ids.
@@ -33,6 +38,7 @@ Fence: ``tests/unit/test_team_chats_r8.py``.
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -71,6 +77,32 @@ _MAX_KEY = 255
 _MAX_ID = 255
 _MAX_TZ = 64
 _MAX_DIGITS = 20
+
+
+def label_key(label: str | None) -> str:
+    """The ONE rule that says two labels name one person (§5.1): the label as
+    the store cuts it, with no outer space of any kind, casefolded. "Strauß"
+    and "STRAUSS" are one key. Only Python computes it, so the delete, the
+    insight sweep and the hash cannot differ. An empty key names nobody."""
+    return (_opt(label, MAX_LABEL) or "").strip().casefold()
+
+
+def sender_hashes(label: str | None, address: str | None) -> tuple[str, ...]:
+    """The hashes that name a sender in ``team_channel_forgotten_senders``.
+
+    The label part is :func:`label_key`. The
+    address is the digits of a phone, as :func:`_digits` gives them. Each part
+    has its own prefix, so a label that is all digits never names a phone. The
+    table holds a hash, so it holds no name and no phone that a person reads.
+    """
+    out: list[str] = []
+    name = label_key(label)
+    if name:
+        out.append(f"l:{name}")
+    digits = _digits(address)
+    if digits:
+        out.append(f"a:{digits}")
+    return tuple(hashlib.sha256(v.encode("utf-8")).hexdigest() for v in out)
 
 
 class IngestError(TeamChannelError):
@@ -186,6 +218,14 @@ SELECT e.n
           AND m.body = e.body)
 """
 
+#: The senders of the channel that an admin removed (§5.1).
+_FORGOTTEN_SQL = f"""
+SELECT sender_hash
+  FROM team_channel_forgotten_senders
+ WHERE organization_id = {_BOUND_ORG}
+   AND channel_id = CAST(:cid AS uuid)
+"""
+
 _RECORD_SQL = f"""
 INSERT INTO team_channel_imports
        (id, organization_id, channel_id, imported_by, tz, read, added, skipped,
@@ -265,8 +305,9 @@ _FIELDS: tuple[str, ...] = (
 class _Tally:
     """The counts of one call while it runs."""
 
-    def __init__(self) -> None:
-        self.read = self.too_old = self.added = 0
+    def __init__(self, forgotten: frozenset[str] = frozenset()) -> None:
+        self.read = self.too_old = self.added = self.forgotten = 0
+        self._hashes = forgotten
         self.first_sent_at: datetime | None = None
         self.last_sent_at: datetime | None = None
 
@@ -278,6 +319,11 @@ class _Tally:
             at = row["sent_at"]
             if cutoff is not None and at < cutoff:
                 self.too_old += 1
+                continue
+            if self._hashes and not self._hashes.isdisjoint(
+                    sender_hashes(row["sender_label"], row["sender_address"])):
+                # It counts as skipped: read = added + skipped + too_old.
+                self.forgotten += 1
                 continue
             if self.first_sent_at is None or at < self.first_sent_at:
                 self.first_sent_at = at
@@ -362,7 +408,8 @@ async def ingest_messages(
     keep, now = opened._mapping["keep_days"], opened._mapping["now"]
     cutoff = None if keep is None else now - timedelta(days=int(keep))
 
-    tally = _Tally()
+    forgotten = frozenset((await db.execute(text(_FORGOTTEN_SQL), {"cid": cid})).scalars().all())
+    tally = _Tally(forgotten)
     held: dict[_Edge, bool] = {}
     failed: str | None = None
     try:
@@ -384,7 +431,7 @@ async def ingest_messages(
     counts = tally.counts()
     _log.info("team_chats.ingested", channel_id=cid, import_id=iid, source=source,
               read=counts.read, added=counts.added, skipped=counts.skipped,
-              too_old=counts.too_old)
+              too_old=counts.too_old, forgotten=tally.forgotten)
     return counts
 
 

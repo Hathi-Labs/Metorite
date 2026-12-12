@@ -572,7 +572,7 @@ class TestTheTeamChannelPolicyPurge:
 
 _CHAT_TABLES = ("team_channels", "team_channel_messages", "team_channel_readers",
                 "team_channel_imports", "team_channel_insights",
-                "team_channel_insight_marks")
+                "team_channel_insight_marks", "team_channel_forgotten_senders")
 
 
 def _seed_team_chat(conn, org: str) -> None:
@@ -607,6 +607,10 @@ def _seed_team_chat(conn, org: str) -> None:
         "SELECT i.organization_id, i.id, r.user_id, 'not_needed' FROM team_channel_insights i "
         "JOIN team_channel_readers r ON r.channel_id = i.channel_id "
         "WHERE i.channel_id = CAST(:c AS uuid)"), {"c": cid})
+    # TC-L3 (task 6163): the hash of a person whose messages an admin removed.
+    conn.execute(text(
+        "INSERT INTO team_channel_forgotten_senders (organization_id, channel_id, sender_hash) "
+        "VALUES (CAST(:o AS uuid), CAST(:c AS uuid), repeat('a', 64))"), {"o": org, "c": cid})
 
 
 def _chat_counts(conn, org: str) -> dict[str, int]:
