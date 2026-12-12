@@ -288,7 +288,11 @@ function NeedInput({
     <section className="space-y-1.5">
       <label className="block text-xs font-medium text-foreground">{need.label}</label>
       {need.input === "custom" ? (
-        <FieldInput def={need.def} value={value ?? null} onChange={onChange} error={problem} />
+        <>
+          <FieldInput def={need.def} value={value ?? null} onChange={onChange} error={problem} />
+          {/* The space of the error line, so a message does not move the dialog. */}
+          {problem ? null : <p aria-hidden="true" className="text-[11px]">{"\u00a0"}</p>}
+        </>
       ) : need.input === "company" ? (
         <OrganizationPicker
           organizations={organizations}
@@ -299,16 +303,16 @@ function NeedInput({
         <>
           <Input
             inputSize="sm"
+            // The amount is a text box with a number keypad, as `FieldInput`
+            // draws a number: no spin box of the browser, in either mode.
             type={
               need.input === "date"
                 ? "date"
-                : need.input === "amount"
-                  ? "number"
-                  : need.input === "email"
-                    ? "email"
-                    : need.input === "phone"
-                      ? "tel"
-                      : "text"
+                : need.input === "email"
+                  ? "email"
+                  : need.input === "phone"
+                    ? "tel"
+                    : "text"
             }
             inputMode={need.input === "amount" ? "decimal" : undefined}
             value={typeof value === "string" ? value : ""}
@@ -326,7 +330,10 @@ function NeedInput({
             }
             className="w-full"
           />
-          {problem ? <p className="text-[11px] text-destructive">{problem}</p> : null}
+          {/* One line kept for the message, so it does not move the dialog. */}
+          <p aria-hidden={problem ? undefined : true} className={problem ? "text-[11px] text-destructive" : "text-[11px]"}>
+            {problem ?? "\u00a0"}
+          </p>
         </>
       )}
     </section>

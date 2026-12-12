@@ -90,7 +90,8 @@ function ownFields(defs: readonly FieldDef[] | null): FieldDef[] {
  * What the Needs picker of a stage offers: the fixed columns of the kind, then
  * each field that the company made. A name that the stage holds and that the
  * list does not offer (a field that was retired since) shows last, ticked, so
- * an admin can clear it.
+ * an admin can clear it. With `defs` null (the read has not answered), only
+ * the fixed fields: nothing is called retired before the read says so.
  */
 export function needOptions(
   kind: StatusKind,
@@ -98,6 +99,10 @@ export function needOptions(
   held: readonly string[] = []
 ): NeedOption[] {
   const fixed = fixedNeeds(kind).map((key) => ({ key, label: fixedLabel(kind, key), own: false }));
+  // No answer from the read of the company fields yet (in flight, or failed):
+  // offer the fixed fields only. A held name is neither shown nor called
+  // retired, and `orderedNeeds` keeps it as it is.
+  if (defs === null) return fixed;
   const own = ownFields(defs).map((def) => ({
     key: `${CUSTOM_RULE_PREFIX}${def.key}`,
     label: def.label,
@@ -114,9 +119,16 @@ export function needOptions(
   return [...fixed, ...own, ...gone];
 }
 
-/** The chosen names in the order of the picker, so the stored order is the order on screen. */
+/**
+ * The chosen names in the order of the picker, so the stored order is the order
+ * on screen. A chosen name that the picker does not show keeps its place at the
+ * end: a field whose definition did not load yet is never dropped by a tick of
+ * another box.
+ */
 export function orderedNeeds(options: readonly NeedOption[], chosen: readonly string[]): string[] {
-  return options.filter((option) => chosen.includes(option.key)).map((option) => option.key);
+  const shown = options.filter((option) => chosen.includes(option.key)).map((option) => option.key);
+  const kept = chosen.filter((name) => !options.some((option) => option.key === name));
+  return [...shown, ...kept];
 }
 
 /** `pipeline._is_blank`: `0` is a value, a blank text box is not. */
@@ -197,6 +209,54 @@ export function needsOfRefusal(
     }
   }
   return needs.length > 0 ? needs : null;
+}
+
+/**
+ * The needs of the dialog after a refusal: each need that it holds, in its
+ * place, then each need of the refusal that it did not hold, matched by key.
+ * The gateway names only the fields that are still empty after the request.
+ * So the needs of a refusal never replace the held ones: a held answer stays
+ * on screen, and the next save sends it again.
+ */
+export function joinNeeds(
+  held: readonly StageNeed[] | undefined,
+  asked: readonly StageNeed[] | null,
+): StageNeed[] {
+  const out = [...(held ?? [])];
+  for (const need of asked ?? []) {
+    if (!out.some((have) => have.key === need.key)) out.push(need);
+  }
+  return out;
+}
+
+/** A refused save of the dialog: the words of the gateway and its object `detail`. */
+export type NeedsRefusal = { message: string | null; detail?: Record<string, unknown> };
+
+/** What the dialog shows after one save. */
+export type NeedsSaveResult =
+  | { moved: true }
+  | { moved: false; needs: StageNeed[]; error: string | null };
+
+/**
+ * One save of the move dialog (CRX 9d): ONE request with the stage and every
+ * answer that the dialog holds. `save` is that request, and it gives null when
+ * the record moved. On a refusal, the dialog keeps its needs and adds each need
+ * of the refusal (`joinNeeds`), so a refusal never loops.
+ */
+export async function saveNeeds(
+  held: readonly StageNeed[],
+  payload: Record<string, unknown>,
+  kind: StatusKind,
+  defs: readonly FieldDef[] | null,
+  save: (payload: Record<string, unknown>) => Promise<NeedsRefusal | null>,
+): Promise<NeedsSaveResult> {
+  const refused = await save(payload);
+  if (!refused) return { moved: true };
+  return {
+    moved: false,
+    needs: joinNeeds(held, needsOfRefusal(refused.detail, kind, defs)),
+    error: refused.message,
+  };
 }
 
 /** The answer to one need, as the dialog keeps it: text for a column, the JSON value for a company field. */

@@ -29,7 +29,7 @@ export type Status = {
   probability?: number | null;
   /**
    * WS-26h — the fields a record must carry before it may ENTER this stage.
-   * CRX 9d (migration 733): a lead status has them too, and a name may be
+   * CRX 9d (migration 762): a lead status has them too, and a name may be
    * `custom.<key>`, for an org on `CRM_STAGE_RULES_ORGS` only. The gateway
    * always sends it, and it is optional here only for the R6 window in which a
    * newer browser bundle meets an older gateway.

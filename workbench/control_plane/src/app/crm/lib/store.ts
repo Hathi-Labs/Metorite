@@ -427,12 +427,23 @@ function moveRefusal(err: unknown): MoveRefusal {
  * `detail.field` names, or null. A form shows the message beside that field,
  * or at its top when the field is null or not in the form.
  */
-export type CrmRefusal = { message: string; field: string | null };
+export type CrmRefusal = {
+  message: string;
+  field: string | null;
+  /**
+   * CRX 9d: the object `detail` of a move that a stage refused
+   * (`stage_needs_fields`). The move dialog of the record page reads its
+   * fields. Each other refusal has no `detail`, as before.
+   */
+  detail?: Record<string, unknown>;
+};
 
 /** The refusal of a create or an edit, or null when the toast said it already. */
 function refusalOf(err: unknown, text: string | null): CrmRefusal | null {
   if (text === null) return null;
-  return { message: text, field: err instanceof CrmError ? (err.field ?? null) : null };
+  if (!(err instanceof CrmError)) return { message: text, field: null };
+  const needs = err.detail?.code === "stage_needs_fields" ? { detail: err.detail } : {};
+  return { message: text, field: err.field ?? null, ...needs };
 }
 
 export const useCrmStore = create<CrmState>((set, get) => ({

@@ -614,3 +614,31 @@ async def test_on_a_conversion_is_not_stopped_by_a_rule_of_the_won_status(db, ru
                  converted_at=None)
     result = await convert_lead(str(lead.id), ConvertRequest(), USER)
     assert result.lead["status_id"] == str(won.id)
+
+
+async def test_on_a_custom_value_of_the_same_patch_meets_the_rule_through_patch_record(
+    db, rules_on, monkeypatch,
+) -> None:
+    """F1: the PATCH pops ``custom`` before the gate, and ``records.patch_record``
+    hands its merge to ``apply_status_transition`` (``custom=merge``). The fake
+    session has no jsonb merge, so this test checks the value with a stand-in
+    ``custom_for_patch`` and drops the merge before the fake UPDATE. If the
+    merge does not reach the gate, the move is a 422 for Budget."""
+    stages = _stages(db)
+    _gate(db, "crm_deal_statuses", stages["Proposal"], "custom.budget")
+    deal = _deal(db, stages["Qualification"])
+
+    async def checked(_db, _slug, given, _stored, **_kw):
+        return dict(given), ()
+
+    real_update = crm_records.update_row
+
+    async def update_without_merge(session, table, record_id, values, **kw):
+        values = {k: v for k, v in values.items() if k != "custom"}
+        return await real_update(session, table, record_id, values, **kw)
+
+    monkeypatch.setattr(crm_records, "custom_for_patch", checked)
+    monkeypatch.setattr(crm_records, "update_row", update_without_merge)
+
+    out = await _move_deal(deal, stages["Proposal"], custom={"budget": 5000})
+    assert out["status_id"] == str(stages["Proposal"].id)

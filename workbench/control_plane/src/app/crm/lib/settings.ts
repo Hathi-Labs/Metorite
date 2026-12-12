@@ -189,7 +189,8 @@ export type StatusDraft = {
 export function validateStatusDraft(
   draft: StatusDraft,
   kind: "deal" | "lead",
-  needs?: readonly string[]
+  needs?: readonly string[],
+  held: readonly string[] = []
 ): string | null {
   if (!draft.name.trim()) return "A status needs a name.";
 
@@ -212,7 +213,10 @@ export function validateStatusDraft(
 
   // CRX 9d: on `CRM_STAGE_RULES_ORGS`, `needs` is what the Needs picker offers,
   // for a deal stage and a lead status. Off it, the list of the deal fields.
-  const allowed: readonly string[] = needs ?? REQUIREABLE_FIELDS;
+  // A name that the stage holds already (`held`) always passes: a save never
+  // fails for a rule that the form does not show, such as a `custom.<key>`
+  // after the flag goes off, or one whose field did not load yet.
+  const allowed: readonly string[] = [...(needs ?? REQUIREABLE_FIELDS), ...held];
   if (needs && kind !== "deal") return unknownNeeds(draft, allowed);
 
   // The two checks below are for deal stages. A lead status has neither.
@@ -246,6 +250,56 @@ function unknownNeeds(draft: StatusDraft, allowed: readonly string[]): string | 
   const unknown = (draft.required_fields ?? []).filter((field) => !allowed.includes(field));
   if (unknown.length === 0) return null;
   return `${unknown.map((field) => humanizeKey(field)).join(", ")} cannot be required on a stage.`;
+}
+
+/**
+ * The box list of the deal fields, off `CRM_STAGE_RULES_ORGS` (WS-26h): the
+ * names after a tick of `field`. The boxes come in the order of the allowlist.
+ * A held name that no box shows (a `custom.<key>` stored on the flag) stays
+ * at the end, unchanged: a tick never deletes a rule that the form cannot show.
+ */
+export function toggleRequirement(value: readonly string[], field: string): string[] {
+  const on = value.includes(field);
+  const shown = REQUIREABLE_FIELDS.filter((name) => (name === field ? !on : value.includes(name)));
+  const hidden = value.filter((name) => !(REQUIREABLE_FIELDS as readonly string[]).includes(name));
+  return [...shown, ...hidden];
+}
+
+/**
+ * The save of the Edit dialog of a stage (CRM-U11): the reason to refuse, or
+ * the PATCH of only what moved. `needs` is what the Needs picker offers
+ * (CRX 9d), or undefined off the flag. The names that the stage holds always
+ * pass, so a rename keeps each stored rule as it is.
+ */
+export function planStatusEdit(
+  kind: "deal" | "lead",
+  status: Status,
+  draft: Status,
+  needs?: readonly string[]
+): { invalid: string } | { patch: Record<string, unknown> } {
+  const pinned = CLAMPED_PROBABILITY[draft.type];
+  const invalid = validateStatusDraft(
+    {
+      name: draft.name,
+      type: draft.type,
+      probability: pinned ?? draft.probability,
+      color: draft.color,
+      required_fields: draft.required_fields,
+      max_dwell_days: draft.max_dwell_days,
+    },
+    kind,
+    needs,
+    status.required_fields ?? []
+  );
+  if (invalid) return { invalid };
+  // Only what moved. `type` and `probability` are judged TOGETHER by the
+  // server's clamp, so an unchanged one is never sent with a changed one.
+  const patch = changedFields(
+    status as unknown as Record<string, unknown>,
+    draft as unknown as Record<string, unknown>
+  );
+  if (typeof patch.name === "string") patch.name = patch.name.trim();
+  return { patch };
 }
 
 /** The lost-reason grid's one rule. */

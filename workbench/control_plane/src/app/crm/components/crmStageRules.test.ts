@@ -19,8 +19,10 @@ vi.mock("@/components/ui/Modal", () => ({
 }));
 
 import type { FieldDef } from "../lib/fields";
-import { validateStatusDraft } from "../lib/settings";
+import { isEmptyValue } from "../lib/fieldLayout";
+import { planStatusEdit, toggleRequirement, validateStatusDraft } from "../lib/settings";
 import {
+  joinNeeds,
   needError,
   needMessage,
   needOptions,
@@ -28,13 +30,16 @@ import {
   needsOfRefusal,
   needsPayload,
   orderedNeeds,
+  saveNeeds,
   stageNeeds,
+  type NeedAnswers,
+  type NeedsRefusal,
   type StageNeed,
 } from "../lib/stageRules";
 import { useCrmStore } from "../lib/store";
 import type { Status } from "../lib/types";
 import MoveModal from "./MoveModal";
-import { NativeStageForm } from "./PipelineSettings";
+import { NativeStageForm, NeedsField } from "./PipelineSettings";
 
 const read = (rel: string) =>
   readFileSync(new URL(rel, import.meta.url), "utf-8").split("\r\n").join("\n");
@@ -257,7 +262,7 @@ describe("the Needs picker of the stage editor", () => {
   it("reads the flag and the fields in the dialog, and sends lead needs on a create", () => {
     const source = read("./PipelineSettings.tsx");
     expect(source).toContain('const rulesOn = useStageRulesFlag(mode === "native");');
-    expect(source).toContain("rules={rulesOn ? { defs } : undefined}");
+    expect(source).toContain("rules={rulesOn ? { defs, loading, retry: refresh } : undefined}");
     expect(source).toContain("} else if (rules && (draft.required_fields ?? []).length > 0) {");
   });
 });
@@ -326,8 +331,227 @@ describe("the move dialog", () => {
     expect(page).toContain("const needs = stageRulesFlag && deal ? stageNeeds(");
     // The save of the needs is one PATCH, and a refusal keeps the dialog open.
     expect(page).toContain("await confirmNeeds(pendingMove, payload);");
-    expect(page).toContain("setPendingMove({ ...pending, needs: asked ?? pending.needs, error: refused.message ?? api.TRY_AGAIN });");
+    expect(page).toContain("setPendingMove({ ...pending, needs: result.needs, error: result.error ?? api.TRY_AGAIN });");
     // A need that the board did not see opens the dialog from the refusal.
     expect(page).toContain("needsOfRefusal(refused.detail, kind, ruleDefsOf(entity))");
+  });
+});
+
+
+// ── Fix round: S1, the dialog never loops ───────────────────────────────────
+
+describe("the move dialog after a refusal (S1)", () => {
+  /**
+   * A fake gateway with the rule of `pipeline._require_entry_fields`: it names
+   * each field that is still empty after the request, and it writes nothing
+   * on a refusal. `rules` can grow between two saves, as when another admin
+   * adds a need while the dialog is open.
+   */
+  function gateway(rules: string[]) {
+    const deal = { stage: "Qualification", amount: null as unknown, custom: {} as Record<string, unknown> };
+    const sent: Array<Record<string, unknown>> = [];
+    const labels: Record<string, string> = { amount: "Amount", "custom.budget": "Budget", "custom.po_number": "PO number" };
+    async function save(body: Record<string, unknown>): Promise<NeedsRefusal | null> {
+      sent.push(body);
+      const after = {
+        amount: "amount" in body ? body.amount : deal.amount,
+        custom: { ...deal.custom, ...((body.custom as Record<string, unknown>) ?? {}) },
+      };
+      const missing = rules.filter((name) =>
+        name.startsWith("custom.") ? isEmptyValue(after.custom[name.slice(7)]) : isEmptyValue(after.amount)
+      );
+      if (missing.length > 0) {
+        return {
+          message: `Proposal needs ${missing.map((m) => labels[m]).join(" and ")} before a deal can enter it.`,
+          detail: {
+            code: "stage_needs_fields",
+            fields: missing.map((key) => ({ name: labels[key], key, type: key === "amount" ? "number" : "text" })),
+          },
+        };
+      }
+      Object.assign(deal, after, { stage: "Proposal" });
+      return null;
+    }
+    return { deal, sent, save, rules };
+  }
+
+  it("joins the needs of a refusal to the held ones, by key", () => {
+    const held = stageNeeds({ custom: {} }, { required_fields: ["amount"] }, "deal", DEAL_DEFS);
+    const asked = stageNeeds({ custom: {} }, { required_fields: ["amount", "custom.budget"] }, "deal", DEAL_DEFS);
+    expect(joinNeeds(held, asked).map((n) => n.key)).toEqual(["amount", "custom.budget"]);
+    expect(joinNeeds(undefined, asked).map((n) => n.key)).toEqual(["amount", "custom.budget"]);
+    expect(joinNeeds(held, null)).toEqual(held);
+  });
+
+  it("survives two refusals in a row, and one save then moves the deal with every answer", async () => {
+    // The board knew only Amount: the field list had not loaded.
+    const g = gateway(["amount", "custom.budget"]);
+    let needs: StageNeed[] = stageNeeds({ custom: {} }, { required_fields: ["amount"] }, "deal", null);
+    const answers: NeedAnswers = { amount: "400000" };
+
+    // Save 1: Amount only. The gateway names Budget, and writes nothing.
+    let result = await saveNeeds(needs, needsPayload(needs, answers), "deal", DEAL_DEFS, g.save);
+    expect(result.moved).toBe(false);
+    if (result.moved) return;
+    needs = result.needs;
+    expect(needs.map((n) => n.key)).toEqual(["amount", "custom.budget"]);
+    expect(g.deal).toMatchObject({ stage: "Qualification", amount: null, custom: {} });
+
+    // Another admin adds PO number while the dialog is open.
+    g.rules.push("custom.po_number");
+    answers["custom.budget"] = 5000;
+
+    // Save 2: Amount AND Budget. The gateway names PO number only.
+    result = await saveNeeds(needs, needsPayload(needs, answers), "deal", DEAL_DEFS, g.save);
+    expect(result.moved).toBe(false);
+    if (result.moved) return;
+    needs = result.needs;
+    expect(needs.map((n) => n.key)).toEqual(["amount", "custom.budget", "custom.po_number"]);
+    expect(g.deal.stage).toBe("Qualification");
+
+    // Save 3: every answer. The deal moves, with each value.
+    answers["custom.po_number"] = "PO-2026-118";
+    result = await saveNeeds(needs, needsPayload(needs, answers), "deal", DEAL_DEFS, g.save);
+    expect(result).toEqual({ moved: true });
+    expect(g.deal).toEqual({
+      stage: "Proposal",
+      amount: 400000,
+      custom: { budget: 5000, po_number: "PO-2026-118" },
+    });
+    // Each save after the first one sent Amount again.
+    expect(g.sent.map((body) => "amount" in body)).toEqual([true, true, true]);
+  });
+
+  it("drives the board and the record page through the same save (page wiring)", () => {
+    const page = read("../page.tsx");
+    expect(page).toContain("const result = await saveNeeds(pending.needs ?? [], payload, kind, ruleDefsOf(entity), save);");
+    expect(page).toContain("return { message: refusal?.message ?? null, detail: refusal?.detail };");
+    expect(page).toContain("setPendingMove({ ...pending, needs: result.needs, error: result.error ?? api.TRY_AGAIN });");
+    expect(page).not.toContain("needs: asked ?? pending.needs");
+  });
+});
+
+// ── Fix round: S2, the picker before the read of the fields answers ─────────
+
+describe("the Needs picker while the company fields load (S2)", () => {
+  const initial = useCrmStore.getInitialState();
+  afterEach(() => {
+    initial.settingsDrafts = {};
+  });
+  const held = { ...PROPOSAL, required_fields: ["amount", "custom.budget"] };
+  const form = (rules: { defs: FieldDef[] | null; loading?: boolean; retry?: () => void }) =>
+    renderToStaticMarkup(
+      createElement(NativeStageForm, {
+        kind: "deal",
+        status: held,
+        saving: false,
+        onSave: noop,
+        onAdd: noop,
+        onRemove: () => undefined,
+        onCancel: () => undefined,
+        rules,
+      }),
+    );
+
+  it("calls no field retired before the read answers, and keeps the held rule", () => {
+    expect(needOptions("deal", null, ["amount", "custom.budget"]).map((o) => o.key)).toEqual([
+      "amount",
+      "expected_close_date",
+      "company_id",
+      "owner_email",
+    ]);
+    const options = needOptions("deal", null, ["amount", "custom.budget"]);
+    // A tick of another box keeps the rule that the list cannot show yet.
+    expect(orderedNeeds(options, ["amount", "custom.budget", "owner_email"])).toEqual([
+      "amount",
+      "owner_email",
+      "custom.budget",
+    ]);
+  });
+
+  it("says that it loads while the read runs", () => {
+    const html = form({ defs: null, loading: true });
+    expect(html).toContain("Loading the fields your company added…");
+    expect(html).not.toContain("(retired)");
+    expect(html).not.toContain("budget");
+  });
+
+  it("says that the read failed, with a way to try again", () => {
+    const html = form({ defs: null, loading: false, retry: () => undefined });
+    expect(html).toContain('role="alert"');
+    expect(html).toContain("The fields your company added did not load. Each rule on them stays as it is.");
+    expect(html).toContain("Try again");
+    expect(html).not.toContain("(retired)");
+  });
+
+  it("lets a stage that holds a rule of an unloaded field save a rename", () => {
+    const needs = needOptions("deal", null, held.required_fields).map((o) => o.key);
+    expect(planStatusEdit("deal", held, { ...held, name: "Proposal sent" }, needs)).toEqual({
+      patch: { name: "Proposal sent" },
+    });
+  });
+
+  it("draws the three states of the list of company fields", () => {
+    const options = needOptions("deal", DEAL_DEFS);
+    const draw = (fields: "ready" | "loading" | "failed") =>
+      renderToStaticMarkup(
+        createElement(NeedsField, { kind: "deal", options, value: [], onChange: () => undefined, fields, onRetry: () => undefined }),
+      );
+    expect(draw("ready")).toContain("Fields your company added");
+    expect(draw("loading")).not.toContain("Fields your company added");
+    expect(draw("failed")).toContain("Try again");
+  });
+});
+
+// ── Fix round: S3, a stage saves after the flag goes off ────────────────────
+
+describe("a stage that holds a company rule, off the flag (S3)", () => {
+  const held = { ...PROPOSAL, required_fields: ["amount", "custom.budget"] };
+
+  it("saves a rename and keeps custom.budget", () => {
+    // No `needs`: the flag is off, and the form shows the box list of before.
+    const plan = planStatusEdit("deal", held, { ...held, name: "Proposal sent" });
+    expect(plan).toEqual({ patch: { name: "Proposal sent" } });
+    expect(validateStatusDraft({ name: "Proposal sent", type: "ongoing", probability: 50, required_fields: held.required_fields }, "deal", undefined, held.required_fields)).toBeNull();
+  });
+
+  it("keeps custom.budget when the admin ticks a box", () => {
+    expect(toggleRequirement(["amount", "custom.budget"], "owner_email")).toEqual([
+      "amount",
+      "owner_email",
+      "custom.budget",
+    ]);
+    expect(toggleRequirement(["amount", "custom.budget"], "amount")).toEqual(["custom.budget"]);
+  });
+
+  it("still refuses a name that the stage does not hold", () => {
+    expect(planStatusEdit("deal", PROPOSAL, { ...PROPOSAL, required_fields: ["amount", "custom.ghost"] })).toMatchObject({
+      invalid: expect.stringContaining("cannot be required on a stage"),
+    });
+  });
+});
+
+// ── Fix round: N3, the amount box ───────────────────────────────────────────
+
+describe("the amount box of the dialog (N3)", () => {
+  it("is a text box with a number keypad, with no spin box, and keeps the error line", () => {
+    const needs = stageNeeds({ custom: {} }, PROPOSAL, "deal", DEAL_DEFS);
+    const html = renderToStaticMarkup(
+      createElement(MoveModal, {
+        statusName: "Proposal",
+        needsReason: false,
+        reasons: [],
+        organizations: [],
+        saving: false,
+        onCancel: () => undefined,
+        onConfirm: () => undefined,
+        missing: [],
+        needs,
+      }),
+    );
+    expect(html).toMatch(/<input[^>]*type="text"[^>]*inputMode="decimal"|<input[^>]*inputMode="decimal"[^>]*type="text"/i);
+    expect(html).not.toContain('type="number"');
+    // One line is kept under each answer, so a message does not move the dialog.
+    expect((html.match(/aria-hidden="true" class="text-\[11px\]"/g) ?? []).length).toBe(2);
   });
 });

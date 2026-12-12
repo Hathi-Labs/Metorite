@@ -778,8 +778,9 @@ async def apply_status_transition(
     if status.type in CLOSING_TYPES and has_column(entity, "closed_at"):
         updates["closed_at"] = changed_at
     if has_column(entity, "probability"):
-        chosen = patch.get("probability", getattr(record, "probability", None))
-        if chosen is None:
+        # Not `chosen`: that name is the parameter of a server move (CRX 9d).
+        stated_probability = patch.get("probability", getattr(record, "probability", None))
+        if stated_probability is None:
             # CRM-M3b: the win chance of the stage in the deal's pipeline.
             inherited = await entry_probability(
                 db, status, patch.get("pipeline_id", getattr(record, "pipeline_id", None)),

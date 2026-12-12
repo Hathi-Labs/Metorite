@@ -547,7 +547,12 @@ export function useOwners(enabled: boolean): CrmOwner[] | null {
   return res.data ?? null;
 }
 
-export type FieldDefsState = { defs: FieldDef[] | null; loading: boolean };
+export type FieldDefsState = {
+  defs: FieldDef[] | null;
+  loading: boolean;
+  /** Read the definitions again (CRX 9d: "Try again" of the Needs picker). */
+  refresh: () => void;
+};
 
 /**
  * The field definitions of one entity (CRM-Q4). Every failure reads as "no
@@ -559,7 +564,7 @@ export function useFieldDefs(entity: EntitySlug | null): FieldDefsState {
     entity ? `crm:fields:${entity}` : null,
     () => api.listFields(entity!).catch(() => null),
   );
-  return { defs: res.data ?? null, loading: entity !== null && res.loading };
+  return { defs: res.data ?? null, loading: entity !== null && res.loading, refresh: res.refresh };
 }
 
 export type FieldLayoutState = {

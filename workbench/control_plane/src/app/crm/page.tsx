@@ -141,7 +141,7 @@ import {
   type RequireableField,
 } from "./lib/board";
 import { railOpenFor, readBoardRail, writeBoardRail } from "./lib/boardRail";
-import { needsOfRefusal, stageNeeds, type StageNeed } from "./lib/stageRules";
+import { needsOfRefusal, saveNeeds, stageNeeds, type StageNeed } from "./lib/stageRules";
 import { readShowEmpty, showEmptyStages, writeShowEmpty } from "./lib/emptyStages";
 import { groupsClosed, shownLanes } from "./lib/boardShape";
 import { useBoardShape } from "./lib/useBoardShape";
@@ -961,26 +961,27 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   ) {
     const { entity, move } = pending;
     const kind = entity === "deals" ? "deal" : "lead";
-    if (pending.fromRecord) {
-      if (await store.patchRecord(entity, move.dealId, { status_id: move.toStatusId, ...payload })) {
-        setPendingMove(null);
-        await store.refreshRecord(entity, move.dealId);
-        return;
-      }
-      setPendingMove({ ...pending, error: useCrmStore.getState().refusal?.message ?? api.TRY_AGAIN });
-      return;
-    }
-    const refused =
-      entity === "leads" ? await store.moveLead(move, payload) : await store.moveDeal(move, payload);
-    if (!refused) {
+    // The one request of the move: the record page patches the record, and the
+    // board moves the card. Each gives null when the record moved.
+    const save = pending.fromRecord
+      ? async (body: Record<string, unknown>) => {
+          if (await store.patchRecord(entity, move.dealId, { status_id: move.toStatusId, ...body })) return null;
+          const refusal = useCrmStore.getState().refusal;
+          return { message: refusal?.message ?? null, detail: refusal?.detail };
+        }
+      : (body: Record<string, unknown>) =>
+          entity === "leads" ? store.moveLead(move, body) : store.moveDeal(move, body);
+    const result = await saveNeeds(pending.needs ?? [], payload, kind, ruleDefsOf(entity), save);
+    if (result.moved) {
       setPendingMove(null);
-      if (view.record) void store.refreshRecord(view.record.entity, view.record.id);
+      if (pending.fromRecord) await store.refreshRecord(entity, move.dealId);
+      else if (view.record) void store.refreshRecord(view.record.entity, view.record.id);
       return;
     }
     // The dialog says it, so the page banner does not say it twice.
-    store.setError(null);
-    const asked = needsOfRefusal(refused.detail, kind, ruleDefsOf(entity));
-    setPendingMove({ ...pending, needs: asked ?? pending.needs, error: refused.message ?? api.TRY_AGAIN });
+    if (!pending.fromRecord) store.setError(null);
+    // The held needs stay, with their answers, and the refusal adds the ones it names.
+    setPendingMove({ ...pending, needs: result.needs, error: result.error ?? api.TRY_AGAIN });
   }
 
   /** The same move for a lead on the Leads board. `move.dealId` holds the lead id. */
