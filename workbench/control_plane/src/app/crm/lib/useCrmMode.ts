@@ -411,6 +411,16 @@ export function useStageTimeFlag(enabled: boolean): boolean {
   return useModeBody(enabled)?.stage_time === true;
 }
 
+/**
+ * CRX 9d (task 6150): true when this Native CRM shows the rules of a stage on the
+ * screen (`stage_rules` of `GET /crm/mode`, behind `CRM_STAGE_RULES_ORGS`). The
+ * same one read as the labels. The admin write and the move check read the flag
+ * again, so the gateway stays the boundary.
+ */
+export function useStageRulesFlag(enabled: boolean): boolean {
+  return useModeBody(enabled)?.stage_rules === true;
+}
+
 export type CoreStatesState = {
   /** `null` with no `entities` block: the rail and `/crm` draw as before. */
   states: CoreStates | null;
@@ -554,7 +564,14 @@ export function useOwners(enabled: boolean): CrmOwner[] | null {
   return res.data ?? null;
 }
 
-export type FieldDefsState = { defs: FieldDef[] | null; loading: boolean };
+export type FieldDefsState = {
+  defs: FieldDef[] | null;
+  loading: boolean;
+  /** Read the definitions again (CRX 9d: "Try again" of the Needs picker). */
+  refresh: () => void;
+  /** A read again runs over the answer on screen (a `null` after a failure too). */
+  refreshing: boolean;
+};
 
 /**
  * The field definitions of one entity (CRM-Q4). Every failure reads as "no
@@ -566,7 +583,12 @@ export function useFieldDefs(entity: EntitySlug | null): FieldDefsState {
     entity ? `crm:fields:${entity}` : null,
     () => api.listFields(entity!).catch(() => null),
   );
-  return { defs: res.data ?? null, loading: entity !== null && res.loading };
+  return {
+    defs: res.data ?? null,
+    loading: entity !== null && res.loading,
+    refresh: res.refresh,
+    refreshing: entity !== null && res.refreshing,
+  };
 }
 
 export type FieldLayoutState = {

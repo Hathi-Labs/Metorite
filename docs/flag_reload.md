@@ -708,6 +708,16 @@ so a reload applies at the next request. With both lists empty, no claim
 reads the query of the gate. Each flip is OWNER-GATE (`enforcement-flip`):
 the shadow for Hathi Labs first, then the gate, then `*` (§7b.2 "The flip").
 
+`COMPANY_MAP_ORGS` turns on the sales stretch of the Company map
+(`proactive_agent.md` §13.10, MAP-2 and MAP-3). For each listed org,
+`GET /crm/reports/company-map` and its `/records` answer. The page
+`/company-map` then draws the map. `*` lists every org, and the default is
+empty. Empty gives 404 on both routes, and the page says that the map is not on.
+
+Its one reader is `gateway.routes.crm.flags.company_map_allowed`. Each request
+asks it, so a reload applies a change. The routes only read, so the flip is
+`enforcement-flip`.
+
 `COMPUTE_RUN_ORGS` is the kill switch of the `compute` target of the sandbox
 broker (`agent_sandbox.md` §0c rung 6a', SBX-18). It does not turn compute on.
 Compute needs `compute:<org>` in `MAF_CODING_SCOPE`. That is a sealed owner
@@ -1146,6 +1156,19 @@ Deal stages card, the board and each answer as before. It acts only where
 Its one reader is `gateway.routes.crm.flags.stage_edit_allowed`. Each route asks
 it on each call. A reload applies a change. A name in the list spends nothing, so
 the flip is `enforcement-flip`.
+
+`CRM_STAGE_RULES_ORGS` turns on the rules of a stage of the CRM (`crm_complete.md`
+§15, slice 9d, task 6150). For each listed org, the stage editor gets a Needs
+picker for a deal stage and for a lead status. A stage can then need a field that
+the company made. A move into a stage with an empty needed field opens a dialog
+that asks for each missing value. `*` lists every org, and the default is empty.
+Empty keeps the stage editor, the move and each answer as before. A flip back
+deletes no rule. The rules of a lead status and of a company field then stop
+acting.
+
+Its one reader is `gateway.routes.crm.flags.stage_rules_allowed`. Each request
+asks it, so a reload applies a change. A name in the list spends nothing, so the
+flip is `enforcement-flip`.
 
 `CRM_STAGE_TIME_ORGS` turns on the time in a stage of the CRM
 (`crm_complete.md` §7a, slice 5b). For each listed org, the stage of now on the
