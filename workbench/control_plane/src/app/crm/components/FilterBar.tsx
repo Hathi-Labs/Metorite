@@ -721,6 +721,10 @@ function PlaceFilterEditor({
   onDone: () => void;
 }) {
   const india = !filter.country || filter.country === INDIA;
+  // A typed city or state goes to the list on blur or Enter, as `EqualsFilter`
+  // does, so each key does not read the list again.
+  const [city, setCity] = useState(filter.city ?? "");
+  const [state, setState] = useState(filter.state ?? "");
   const set = (next: PlaceFilter) => {
     const clean: PlaceFilter = {};
     if (next.country) clean.country = next.country;
@@ -744,7 +748,10 @@ function PlaceFilterEditor({
             label="Country"
             value={filter.country ?? ANY}
             options={[{ value: ANY, label: "Any country" }, ...countryOptions()]}
-            onChange={(country) => set({ ...filter, country: country || undefined, state: undefined })}
+            onChange={(country) => {
+              setState("");
+              set({ ...filter, country: country || undefined, state: undefined });
+            }}
             widthClass="w-full"
             filterAbove={10}
           />
@@ -762,20 +769,34 @@ function PlaceFilterEditor({
               inputSize="sm"
               aria-label="State"
               placeholder="State"
-              value={filter.state ?? ""}
-              onChange={(e) => set({ ...filter, state: e.target.value })}
+              value={state}
+              onChange={(e) => setState(e.target.value)}
+              onBlur={() => set({ ...filter, state })}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") set({ ...filter, state });
+              }}
             />
           )}
           <Input
             inputSize="sm"
             aria-label="City"
             placeholder="City"
-            value={filter.city ?? ""}
-            onChange={(e) => set({ ...filter, city: e.target.value })}
+            value={city}
+            onChange={(e) => setCity(e.target.value)}
+            onBlur={() => set({ ...filter, city })}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") set({ ...filter, city });
+            }}
           />
         </>
       )}
-      <Button size="sm" onClick={onDone}>
+      <Button
+        size="sm"
+        onClick={() => {
+          if (!filter.none) set({ ...filter, city, state: india ? filter.state : state });
+          onDone();
+        }}
+      >
         Done
       </Button>
     </div>
