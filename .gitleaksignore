@@ -1,3 +1,6 @@
 # A test value of the WhatsApp group trial (task 4484): the hex digits 0 to f, twice.
 # A later commit replaced it. The PR scan reads each commit, so the old one stays here.
 44996e000b0d864e192f81d32f70c011e821fa6f:apps/services/wa_group_trial/config_test.go:generic-api-key:13
+# The wire vectors of TC-WA-0 (task 6218): the two keys come from the public example secret "example-example-example-example-". They are test values, and no box uses them.
+ab94c71d3a1e37daa3a780c387c8f06ecde8ed79:apps/services/wa_group_trial/contract/v2/vectors.json:generic-api-key:4
+ab94c71d3a1e37daa3a780c387c8f06ecde8ed79:apps/services/wa_group_trial/contract/v2/vectors.json:generic-api-key:5

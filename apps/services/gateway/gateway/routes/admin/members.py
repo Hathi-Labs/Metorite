@@ -1518,6 +1518,11 @@ async def purge_member_rows(
     # went above (`team_chat_readers`).
     from gateway.team_channels import ingest as team_chats
     await team_chats.forget_importer(db, addr)
+    # TC-WA-1 (team_chats.md §7.12.4 item 13): the device of the org and each
+    # link of a group stay, and they name the member no more. The member row
+    # goes last, and its key would clear them too.
+    from gateway.team_channels import wa_link
+    await wa_link.forget_member(db, uid)
     if knowledge_revokes is not None:
         knowledge_revokes.extend(revokes)
     # WS-63 PZ-9: the settings row went above, so the executor must read the
