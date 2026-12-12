@@ -400,3 +400,36 @@ async def test_r8_off_the_flag_each_answer_is_the_answer_of_before(
     # The lookup route is a 404.
     res = await _call(pl, _member(pl.org_a), "GET", "/crm/places/lookup?pin=560066")
     assert res.status_code == 404
+
+
+async def _zip_heads(p: Any, org: str) -> dict[str, list[str]]:
+    """The header row of each record file of the full export of *org*."""
+    import zipfile
+
+    from acb_common.db import bind_tenant, release_tenant
+    from gateway.routes.crm import export
+
+    from tests.unit._tenant_ladder import tenant_engine_scope
+
+    token = bind_tenant(org)
+    try:
+        async with tenant_engine_scope(p.app_url.render_as_string(hide_password=False)):
+            data = b"".join([part async for part in export.zip_stream(org)])
+    finally:
+        release_tenant(token)
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        files = {n.split(".")[0]: n for n in archive.namelist()}
+        return {name: next(csv.reader(io.StringIO(
+            archive.read(files[name]).decode("utf-8-sig"))))
+            for name in ("leads", "contacts", "companies") if name in files}
+
+
+async def test_r8_off_the_flag_the_full_export_is_the_file_of_before(
+        pl, app_engine, monkeypatch) -> None:
+    await _lead(pl, pl.org_a, "Zipped", {"pin": "560066"})
+    on = await _zip_heads(pl, pl.org_a)
+    assert set(_COLUMNS) <= set(on["leads"])
+    _flag(monkeypatch, "")
+    off = await _zip_heads(pl, pl.org_a)
+    assert off["leads"] == [c for c in on["leads"] if c not in _COLUMNS]
+    assert not set(_COLUMNS) & set(off.get("companies", []))

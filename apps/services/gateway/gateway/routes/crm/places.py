@@ -391,6 +391,14 @@ async def _read(db: Any, table: str, ids: list[str]) -> dict[str, Any]:
     return {str(r.id): r for r in result.fetchall()}
 
 
+def hidden_columns(org: str | None, table: str) -> frozenset[str]:
+    """The place columns of *table* that the full export leaves out: each of
+    them for an org off the flag, so its file is the file of before."""
+    if table in PLACE_TABLES and not _on(org):
+        return frozenset(PLACE_COLUMNS)
+    return frozenset()
+
+
 def attach_written(entity: Entity, row: Any, out: dict[str, Any]) -> None:
     """``place`` on the answer of a write, from the row that it returned."""
     if entity.table in PLACE_TABLES and _on():
@@ -526,6 +534,7 @@ __all__ = [
     "attach_written",
     "clean_typed",
     "gstin_state_of",
+    "hidden_columns",
     "list_filters",
     "lookup_place",
     "plan_place",

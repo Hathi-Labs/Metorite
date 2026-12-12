@@ -106,7 +106,7 @@ export default function RecordPlace({
       ) : line ? (
         <div className="mt-1 min-w-0">
           <p className="break-words text-xs text-foreground">{line}</p>
-          {detail && <p className="break-words text-[11px] text-muted-foreground">{detail}</p>}
+          {detail && <p className="break-words text-xs text-muted-foreground">{detail}</p>}
         </div>
       ) : (
         <p className="mt-1 text-xs text-muted-foreground">

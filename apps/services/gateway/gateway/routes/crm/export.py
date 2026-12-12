@@ -117,7 +117,7 @@ from fastapi import Depends, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from gateway import xlsx_export
 from gateway.csv_export import csv_cell, csv_document, csv_lines
-from gateway.routes.crm import touch
+from gateway.routes.crm import places, touch
 from gateway.routes.crm.access import ADMIN_PERMISSION
 from gateway.routes.crm.core import (
     CONTACTS,
@@ -629,8 +629,9 @@ class _Sink(io.RawIOBase):
 
 
 async def _columns(db: Any, table: str, org: str) -> list[str]:
-    # CRX 2a: an org off the flag gets the file of before.
-    hidden = _HIDDEN_COLUMNS | touch.hidden_columns(org, table)
+    # CRX 2a and 11a: an org off the flag gets the file of before.
+    hidden = (_HIDDEN_COLUMNS | touch.hidden_columns(org, table)
+              | places.hidden_columns(org, table))
     result = await db.execute(text(f"SELECT * FROM {table} WHERE false"))
     return [c for c in result.keys() if c not in hidden]  # noqa: SIM118 - a Result, not a dict
 
