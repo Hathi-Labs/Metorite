@@ -8,9 +8,11 @@ and its reply saved empty too (task 6226).
 
 The rules, each with a test here (R7):
 
-* A Stop of a run with no answer text ends the stream with ``Stopped.`` and
-  one line of the tool steps so far (``orchestrator.run_end_line``). The
-  line goes before the cancel's ``RUN_FINISHED`` and before the save.
+* A Stop of a run with no answer text ends the stream with ``Stopped.``, or
+  ``Stopped after N steps.`` (``orchestrator.run_end_line``). The line only
+  counts the steps, and names no kind. The line goes before the cancel's
+  ``RUN_FINISHED`` and before the save.
+* A run that lost the thread, or a push past the 2 s cap, sends no more events.
 * A run with answer text, and a run that no Stop ended, get no line.
 * A park with no answer text sends ``Waiting for your OK on the card
   above.`` where no late Approve goes on in the same reply. Where one can
@@ -28,6 +30,10 @@ Mutations, each red, then restored:
   ``test_a_park_where_case_a_can_go_on_sends_no_line`` goes red.
 * M4. ``chat_fold`` drops ``with_waiting_line``:
   ``test_the_save_of_a_case_a_park_adds_the_waiting_line`` goes red.
+
+* M5. ``run_end_line._push_line`` drops the ``may_push`` check:
+  ``test_a_run_that_lost_the_thread_during_the_push_sends_nothing_more``
+  goes red.
 
 Run::
 
@@ -76,13 +82,13 @@ _INCIDENT_TOOLS = [
     *_tool("c1", "search_mail"), *_tool("c2", "read_email"),
     *_tool("c3", "web_search"), *_tool("c4", "fetch_page"),
 ]
-_INCIDENT_LINE = "Stopped. So far: read 2 emails, searched the web, opened a page."
+_INCIDENT_LINE = "Stopped after 4 steps."
 
 
 # ── The words ────────────────────────────────────────────────────────────────
 
 
-def test_the_line_counts_the_steps_by_kind():
+def test_the_line_counts_the_steps_of_the_fold():
     folded = fold_run_events([{"type": "RUN_STARTED", "runId": "r"}, *_INCIDENT_TOOLS])
     assert folded is not None
     assert stopped_line(folded["tool_events"]) == _INCIDENT_LINE
@@ -93,23 +99,26 @@ def test_a_run_with_no_tool_step_says_only_stopped():
     assert stopped_line(None) == "Stopped."
 
 
-@pytest.mark.parametrize(("names", "line"), [
-    (["web_search", "web_search"], "Stopped. So far: searched the web 2 times."),
-    (["fetch_page", "fetch_page", "fetch_page"], "Stopped. So far: opened 3 pages."),
-    (["create_task"], "Stopped. So far: ran 1 step."),
-    (["read_email", "create_task", "list_projects"],
-     "Stopped. So far: read 1 email, ran 2 other steps."),
-    # A mail write is no read.
-    (["send_email"], "Stopped. So far: ran 1 step."),
+#: The shared parity cases. ``chatStopLine.test.ts`` holds the same ones.
+@pytest.mark.parametrize(("count", "line"), [
+    (0, "Stopped."), (1, "Stopped after 1 step."), (4, "Stopped after 4 steps."),
 ])
-def test_the_words_of_each_kind(names, line):
-    events = [{"id": f"c{i}", "name": n} for i, n in enumerate(names)]
+def test_the_line_only_counts(count, line):
+    events = [{"id": f"c{i}", "name": f"tool_{i}"} for i in range(count)]
     assert stopped_line(events) == line
 
 
 def test_a_step_counts_once_by_its_id():
-    assert stopped_line([{"id": "c1", "name": "web_search"}] * 2) == (
-        "Stopped. So far: searched the web.")
+    assert stopped_line([{"id": "c1", "name": "web_search"}] * 2) == "Stopped after 1 step."
+
+
+def test_the_line_names_no_kind_of_step():
+    """The step header (``lib/toolSteps.ts``) says what each step did. The
+    line has no second step vocabulary."""
+    assert not hasattr(run_end_line, "tool_kind")
+    src = (_ROOT / "apps/services/orchestrator/orchestrator/run_end_line.py").read_text(
+        encoding="utf-8")
+    assert "web_search" not in src and "fetch_page" not in src
 
 
 # ── A Stop of a live detached run ────────────────────────────────────────────
@@ -203,7 +212,7 @@ def test_a_stopped_run_with_answer_text_is_unchanged(relay):
         {"type": "TEXT_MESSAGE_CONTENT", "messageId": "m1", "delta": "Here is half"},
     ], stop=True))
     assert saved is not None and saved["content"] == "Here is half"
-    assert not any(STOPPED in str(e.get("delta") or "") for e in _stream(relay, tid))
+    assert not any("Stopped" in str(e.get("delta") or "") for e in _stream(relay, tid))
 
 
 def test_a_cancel_with_no_stop_mark_sends_no_line(relay):
@@ -235,6 +244,61 @@ def test_the_line_goes_before_the_run_reads_inactive_and_before_the_save():
     assert push < body.index("await asyncio.shield(on_complete())")
     # Only while this run holds the thread.
     assert "if _RUN_TOKENS.get(thread_id) is _run_token:" in body[push - 400:push]
+    # And again before each event (the shielded push outlives a cancel).
+    assert "holds_thread=lambda: _RUN_TOKENS.get(thread_id) is _run_token" in body[push:push + 300]
+
+
+def test_a_run_that_lost_the_thread_during_the_push_sends_nothing_more(monkeypatch):
+    """A new run takes the thread (a new token) while the line goes out. The
+    check before each event stops the push, so the new run's stream gets no
+    ``Stopped.`` events. A push past the 2 s cap sends nothing either."""
+    pushed: list[dict[str, Any]] = []
+    holds = {"yes": True}
+
+    async def _stopped(*_a, **_k):
+        return True
+
+    async def _replay(*_a, **_k):
+        return [{"type": "RUN_STARTED", "runId": "r1"}]
+
+    async def _push(_tid, event, *, organization_id):
+        pushed.append(event)
+        holds["yes"] = False  # a new start set its own token here
+
+    monkeypatch.setattr(steer, "was_stopped", _stopped)
+    monkeypatch.setattr(stream_relay, "replay_events", _replay)
+    monkeypatch.setattr(stream_relay, "push_event", _push)
+    sent = asyncio.run(run_end_line.push_stopped_line(
+        "t-6228-lost", organization_id=_ORG, holds_thread=lambda: holds["yes"]))
+    assert sent is False
+    assert [e["type"] for e in pushed] == ["TEXT_MESSAGE_START"], "no text after the loss"
+    assert not any(e.get("delta") for e in pushed)
+
+    # Past the cap: nothing goes.
+    pushed.clear()
+    holds["yes"] = True
+    monkeypatch.setattr(run_end_line, "PUSH_TIMEOUT_S", 0.0)
+    asyncio.run(run_end_line.push_stopped_line(
+        "t-6228-late", organization_id=_ORG, holds_thread=lambda: True))
+    assert pushed == []
+
+
+def test_a_new_run_token_during_the_push_keeps_the_new_stream_clean(relay, monkeypatch):
+    """The real drain: the Stop mark is set, and a new start takes the
+    thread token while the line goes out. No ``Stopped.`` lands."""
+    tid = "t-6228-token"
+    real_push = stream_relay.push_event
+
+    async def _push(t, event, *, organization_id):
+        if event.get("type") == "TEXT_MESSAGE_START" and str(
+                event.get("messageId", "")).startswith(run_end_line.LINE_ID_PREFIX):
+            stream_relay._RUN_TOKENS[t] = object()  # a new run's token
+        return await real_push(t, event, organization_id=organization_id)
+
+    monkeypatch.setattr(stream_relay, "push_event", _push)
+    asyncio.run(_run_then_end(
+        tid, [{"type": "RUN_STARTED", "runId": "r1"}, *_tool("c1", "web_search")], stop=True))
+    assert not any("Stopped" in str(e.get("delta") or "") for e in _stream(relay, tid))
 
 
 # ── A park ───────────────────────────────────────────────────────────────────

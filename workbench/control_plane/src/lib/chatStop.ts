@@ -14,7 +14,11 @@
 import type { SessionStreamState } from "@/lib/chatStore";
 import { productName } from "@/lib/brand";
 
-export type CancelOutcome = { ok: true } | { ok: false; reason: string };
+/**
+ * `cancelled` is the gateway's answer: true when a run was found and
+ * stopped. An ok answer with no live run (it had ended) reads false.
+ */
+export type CancelOutcome = { ok: true; cancelled: boolean } | { ok: false; reason: string };
 
 /** Why a cancel did not land, in words the member can act on. */
 export function stopFailureText(status: number | undefined, body = ""): string {
@@ -67,7 +71,10 @@ export async function cancelRun(
   } catch {
     return { ok: false, reason: stopFailureText(undefined) };
   }
-  if (res.ok) return { ok: true };
+  if (res.ok) {
+    const body = await res.json().catch(() => null) as { cancelled?: unknown } | null;
+    return { ok: true, cancelled: body?.cancelled === true };
+  }
   const body = await res.text().catch(() => "");
   return { ok: false, reason: stopFailureText(res.status, body) };
 }
@@ -104,59 +111,41 @@ export function stopConfirmed(prev: SessionStreamState): SessionStreamState {
 }
 
 // ── The line of a stopped reply (task 6228) ─────────────────────────────────
-// A run that the member stopped before any answer text ends with one line of
-// what it did so far. The server sends it into the run's stream, so a reload
-// shows it (`orchestrator/run_end_line.py`). The Stop aborts this tab's
-// stream when the server answers, so the line can miss this tab. Then the
-// tab writes the same words into the empty reply. `stoppedLine` is the twin
-// of `run_end_line.stopped_line`: change both together.
-
-type ToolKind = "mail" | "web" | "page" | "other";
-const MAIL_WRITES = ["send", "draft", "reply", "forward", "delete", "move", "archive"];
-
-/** The kind of a tool by its name. The twin of `run_end_line.tool_kind`. */
-export function toolKind(name: string): ToolKind {
-  const n = (name || "").toLowerCase();
-  if (n.includes("web_search") || n.includes("search_web")) return "web";
-  if (n.includes("fetch_page") || n.includes("fetch_url") || n.includes("open_page")) return "page";
-  if ((n.includes("mail") || n.includes("inbox")) && !MAIL_WRITES.some((w) => n.includes(w))) return "mail";
-  return "other";
-}
-
-function phrase(kind: ToolKind, count: number, afterNamed: boolean): string {
-  if (kind === "mail") return count === 1 ? "read 1 email" : `read ${count} emails`;
-  if (kind === "web") return count === 1 ? "searched the web" : `searched the web ${count} times`;
-  if (kind === "page") return count === 1 ? "opened a page" : `opened ${count} pages`;
-  const other = afterNamed ? "other " : "";
-  return count === 1 ? `ran 1 ${other}step` : `ran ${count} ${other}steps`;
-}
+// A run that the member stopped before any answer text ends with one line.
+// The server sends it into the run's stream, so a reload shows it
+// (`orchestrator/run_end_line.py`). The Stop aborts this tab's stream when the
+// server answers, so the line can miss this tab. Then the tab writes the same
+// words into the empty reply. The line only counts the steps: the step header
+// (`lib/toolSteps.ts`) already says what each step did. `stoppedLine` is the
+// twin of `run_end_line.stopped_line`: change both together.
 
 /** The lead of the line of a stopped reply. */
 export const STOPPED = "Stopped.";
 
 /**
- * The line of a stopped reply with no answer text: `Stopped.`, and the steps
- * that ended, counted by kind. A step still running does not count, as the
- * server's fold keeps only ended steps.
+ * The line of a stopped reply with no answer text: `Stopped.`, or
+ * `Stopped after N steps.` A step counts once by its id. A step still running
+ * does not count, as the server's fold keeps only ended steps.
  */
 export function stoppedLine(
-  toolEvents: readonly { id?: string; name?: string; status?: string }[] | undefined,
+  toolEvents: readonly { id?: string; status?: string }[] | undefined,
 ): string {
-  const counts = new Map<ToolKind, number>();
   const seen = new Set<string>();
+  let count = 0;
   for (const ev of toolEvents ?? []) {
     if (ev.status === "running") continue;
     const id = ev.id ?? "";
     if (id && seen.has(id)) continue;
     if (id) seen.add(id);
-    const kind = toolKind(ev.name ?? "");
-    counts.set(kind, (counts.get(kind) ?? 0) + 1);
+    count += 1;
   }
-  if (counts.size === 0) return STOPPED;
-  const named = [...counts.keys()].filter((k) => k !== "other");
-  const parts = named.map((k) => phrase(k, counts.get(k) ?? 0, false));
-  if (counts.has("other")) parts.push(phrase("other", counts.get("other") ?? 0, named.length > 0));
-  return `${STOPPED} So far: ${parts.join(", ")}.`;
+  if (count === 0) return STOPPED;
+  return `Stopped after ${count} step${count === 1 ? "" : "s"}.`;
+}
+
+/** True when a reply holds no answer text, in its content or its segments. */
+export function hasNoAnswerText(m: { content: string; segments?: { text: string }[] }): boolean {
+  return !m.content.trim() && !(m.segments ?? []).some((s) => s.text.trim());
 }
 
 /**
@@ -168,11 +157,30 @@ export function withStoppedLine<
     role: string;
     content: string;
     segments?: { text: string }[];
-    toolEvents?: { id?: string; name?: string; status?: string }[];
+    toolEvents?: { id?: string; status?: string }[];
   },
 >(messages: M[]): M[] {
   const last = messages[messages.length - 1];
-  if (!last || last.role !== "assistant" || last.content.trim()) return messages;
-  if ((last.segments ?? []).some((s) => s.text.trim())) return messages;
+  if (!last || last.role !== "assistant" || !hasNoAnswerText(last)) return messages;
   return [...messages.slice(0, -1), { ...last, content: stoppedLine(last.toolEvents) }];
+}
+
+// ── The line of a parked reply (task 6226) ──────────────────────────────────
+// Where a late Approve goes on in the same reply (RESUME-2b, case A), the
+// server sends no waiting line into the stream, and only the saved row holds
+// it. So the tab shows the same words at a parked `done` of a reply with no
+// answer text. The `run_resumed` frame of the continuation takes them away,
+// so a resumed reply never shows them. Twin of `run_end_line.WAITING_LINE`.
+
+/** The line of a parked reply with no answer text. */
+export const WAITING_LINE = "Waiting for your OK on the card above.";
+
+/** The reply at a parked end: the waiting line when it has no answer text. */
+export function withWaitingLine<M extends { content: string; segments?: { text: string }[] }>(m: M): M {
+  return hasNoAnswerText(m) ? { ...m, content: WAITING_LINE } : m;
+}
+
+/** The reply when its run goes on: no waiting line. Any other text stays. */
+export function withoutWaitingLine<M extends { content: string }>(m: M): M {
+  return m.content === WAITING_LINE ? { ...m, content: "" } : m;
 }

@@ -2569,7 +2569,8 @@ async def start_detached(  # noqa: C901 — the body of run_detached before RESU
                         from orchestrator.run_end_line import push_stopped_line
 
                         await asyncio.shield(push_stopped_line(
-                            thread_id, organization_id=organization_id))
+                            thread_id, organization_id=organization_id,
+                            holds_thread=lambda: _RUN_TOKENS.get(thread_id) is _run_token))
                 try:
                     await mark_inactive(thread_id, organization_id=organization_id)
                 except Exception:  # noqa: BLE001

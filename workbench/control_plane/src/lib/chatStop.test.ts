@@ -51,7 +51,7 @@ describe("chat-stop-waits-for-server", () => {
   });
 
   it("only an ok answer stops the run in the UI", async () => {
-    expect(await cancelRun("t1", answer(200, '{"ok":true}'))).toEqual({ ok: true });
+    expect(await cancelRun("t1", answer(200, '{"ok":true,"cancelled":true}'))).toEqual({ ok: true, cancelled: true });
     const s = stopConfirmed(stopStarted(live));
     expect(s).toMatchObject({
       isLoading: false,

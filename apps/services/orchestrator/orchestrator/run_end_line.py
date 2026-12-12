@@ -8,8 +8,8 @@ whose card waited too long parked, and its reply saved empty too.
 So the server ends such a reply with one line of its own:
 
 * A Stop (``stream_relay.cancel_run`` wrote the Stop mark) of a run with no
-  answer text: ``Stopped.``, and what the run did so far, counted by the kind
-  of its tool steps (:func:`stopped_line`). The drain's ``finally`` of
+  answer text: ``Stopped.``, or ``Stopped after N steps.`` with the count of
+  its tool steps (:func:`stopped_line`). The drain's ``finally`` of
   ``stream_relay.start_detached`` sends it (:func:`push_stopped_line`).
 * A park (``pending_ask.park``) of a run with no answer text:
   :data:`WAITING_LINE`. The park sends it (:func:`push_waiting_line`) only
@@ -25,15 +25,17 @@ before the fold. So the live chat, the chat proxy's checkpoint and the
 gateway's fold all read the same words, and no fold changes. A reply that
 already holds answer text gets no line.
 
-Fence: ``tests/unit/test_chat_stopped_line.py``. The browser's twin of
-:func:`stopped_line` is ``stoppedLine`` in
+Fence: ``tests/unit/test_chat_stopped_line.py``. The browser's twins are
+``stoppedLine`` and ``WAITING_LINE`` in
 ``workbench/control_plane/src/lib/chatStop.ts``. Change both together.
 """
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import time
 import uuid
+from collections.abc import Callable
 from typing import Any
 
 from acb_common import get_logger
@@ -53,58 +55,26 @@ LINE_ID_PREFIX = "run-end-"
 #: hold the end of the run, and the save after it.
 PUSH_TIMEOUT_S = 2.0
 
-# The kinds of tool step, in the words of the line. A closed list.
-_MAIL, _WEB, _PAGE, _OTHER = "mail", "web", "page", "other"
-_MAIL_WRITES = ("send", "draft", "reply", "forward", "delete", "move", "archive")
-
-
-def tool_kind(name: str) -> str:
-    """The kind of the tool *name*: mail read, web search, page open, or other."""
-    n = str(name or "").lower()
-    if "web_search" in n or "search_web" in n:
-        return _WEB
-    if "fetch_page" in n or "fetch_url" in n or "open_page" in n:
-        return _PAGE
-    if ("mail" in n or "inbox" in n) and not any(w in n for w in _MAIL_WRITES):
-        return _MAIL
-    return _OTHER
-
-
-def _phrase(kind: str, count: int, after_named: bool) -> str:
-    if kind == _MAIL:
-        return "read 1 email" if count == 1 else f"read {count} emails"
-    if kind == _WEB:
-        return "searched the web" if count == 1 else f"searched the web {count} times"
-    if kind == _PAGE:
-        return "opened a page" if count == 1 else f"opened {count} pages"
-    other = "other " if after_named else ""
-    return f"ran 1 {other}step" if count == 1 else f"ran {count} {other}steps"
-
-
 def stopped_line(tool_events: list[dict[str, Any]] | None) -> str:
     """The line of a stopped run with no answer text.
 
     *tool_events* are the tool steps of the fold (``tool_events`` of
     ``gateway.chat_fold.fold_run_events``). A step counts once by its id.
-    The named kinds come in the order of their first step, and the other
-    steps come last. No step gives :data:`STOPPED` alone."""
-    counts: dict[str, int] = {}
+    The line only counts them. The step header of the reply already says
+    what each step did (``lib/toolSteps.ts``), so the line names no kind.
+    No step gives :data:`STOPPED` alone."""
     seen: set[str] = set()
+    count = 0
     for ev in tool_events or []:
         tid = str(ev.get("id") or "")
         if tid and tid in seen:
             continue
         if tid:
             seen.add(tid)
-        kind = tool_kind(str(ev.get("name") or ""))
-        counts[kind] = counts.get(kind, 0) + 1
-    if not counts:
+        count += 1
+    if not count:
         return STOPPED
-    named = [k for k in counts if k != _OTHER]
-    parts = [_phrase(k, counts[k], False) for k in named]
-    if _OTHER in counts:
-        parts.append(_phrase(_OTHER, counts[_OTHER], bool(named)))
-    return f"{STOPPED} So far: {', '.join(parts)}."
+    return f"Stopped after {count} step{'' if count == 1 else 's'}."
 
 
 def line_events(line: str) -> list[dict[str, Any]]:
@@ -140,11 +110,20 @@ async def _stream_fold(thread_id: str, organization_id: str) -> dict[str, Any] |
     return _fold(events)
 
 
-async def _push_line(thread_id: str, line: str, organization_id: str) -> None:
+async def _push_line(
+    thread_id: str, line: str, organization_id: str,
+    may_push: Callable[[], bool] | None = None,
+) -> bool:
+    """Push the events of *line*. Before each event, *may_push* must still
+    answer True, else nothing more goes. True when every event went."""
     from orchestrator.stream_relay import push_event
 
     for event in line_events(line):
+        if may_push is not None and not may_push():
+            _log.info("run_end_line.push_dropped", thread_id=thread_id[:12])
+            return False
         await push_event(thread_id, event, organization_id=organization_id)
+    return True
 
 
 async def _stopped_line_now(thread_id: str, organization_id: str) -> str:
@@ -158,23 +137,36 @@ async def _stopped_line_now(thread_id: str, organization_id: str) -> str:
     return stopped_line((folded or {}).get("tool_events"))
 
 
-async def push_stopped_line(thread_id: str, *, organization_id: str | None) -> bool:
+async def push_stopped_line(
+    thread_id: str, *, organization_id: str | None,
+    holds_thread: Callable[[], bool] | None = None,
+) -> bool:
     """Send the line of a stopped run into its stream. True when sent.
 
     The drain's ``finally`` of ``stream_relay.start_detached`` calls it,
     before the run reads as inactive and before the save. It sends only when
     the Stop mark of the thread is set and the fold of the stream has no
-    answer text. Never raises, and never waits longer than
-    :data:`PUSH_TIMEOUT_S`."""
+    answer text. Never raises.
+
+    *holds_thread* answers True while this run still holds the thread (the
+    run token of ``stream_relay``). The shielded work goes on after a cancel
+    or a time-out of the wait. So before each event it checks again that the
+    run holds the thread, and that :data:`PUSH_TIMEOUT_S` has not passed.
+    Then no event of this run lands in the stream of the next run."""
     if not thread_id or not organization_id:
         return False
+    deadline = time.monotonic() + PUSH_TIMEOUT_S
+
+    def _may_push() -> bool:
+        if time.monotonic() >= deadline:
+            return False
+        return holds_thread is None or bool(holds_thread())
 
     async def _go() -> bool:
         line = await _stopped_line_now(thread_id, organization_id)
         if not line:
             return False
-        await _push_line(thread_id, line, organization_id)
-        return True
+        return await _push_line(thread_id, line, organization_id, _may_push)
 
     try:
         sent = await asyncio.wait_for(asyncio.shield(_go()), timeout=PUSH_TIMEOUT_S)

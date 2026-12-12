@@ -96,7 +96,7 @@ import {
 import { cardAnswerFrom, cardAnswerMarker, CARD_ANSWER_EVENT, type CardAnswer } from "@/lib/cardAnswer";
 import type { CardDraft } from "@/lib/redraftCard";
 import { isQuietArtifact } from "@/lib/artifactCards";
-import { cancelRun, stopConfirmed, stopFailed, stopStarted, withStoppedLine, type CancelSource } from "@/lib/chatStop";
+import { cancelRun, stopConfirmed, stopFailed, stopStarted, withStoppedLine, withWaitingLine, withoutWaitingLine, type CancelSource } from "@/lib/chatStop";
 
 // Re-export types for backward compatibility with AgentChat.tsx imports.
 export type { ChatMessage, ToolEvent };
@@ -873,6 +873,9 @@ export function useAgentChat({
                 // A slot of a redraft still ends (C3).
                 if (evt.parked === true) {
                   sawPark = true;
+                  // Task 6226: a parked reply with no answer text says that it
+                  // waits, with the words of the saved row (`lib/chatStop.ts`).
+                  upd(withWaitingLine);
                   emitAgentEvent("onRunRested", { threadId });
                   break;
                 }
@@ -1595,12 +1598,17 @@ export function useAgentChat({
                 updLast((m) => applyStreamEvent(m, evt, fold));
                 // RESUME-3a: a park, as in the live loop. The card stays, and
                 // a slot of a redraft ends (C3).
+                // Task 6226: the waiting line, as in the live loop.
+                if (end.parked) updLast(withWaitingLine);
                 if (end.parked) emitAgentEvent("onRunRested", { threadId });
                 withheldEnd = evt.withheld === true;
                 break;
               case RUN_RESUMED_FRAME:
                 // RESUME-3b, case A: the parked run goes on in this reply, so
                 // the reply streams again after a `done` in the middle.
+                // Task 6226: the waiting line of the park goes, so the
+                // resumed reply never shows it.
+                updLast(withoutWaitingLine);
                 updLast((m) => ({ ...m, streaming: true, isThinkingActive: true }));
                 break;
               case "error":
@@ -1874,10 +1882,14 @@ export function useAgentChat({
       cancelFollowUp(threadId);
       // Task 6228: a reply with no answer text says that it stopped, with
       // the words that the server saves (`lib/chatStop.ts` stoppedLine).
-      setSessionState(threadId, (prev) => {
-        const messages = withStoppedLine(prev.messages);
-        return messages === prev.messages ? prev : { ...prev, messages };
-      });
+      // Only when the gateway stopped a run: a run that had already ended
+      // keeps its reply as it is.
+      if (out.cancelled) {
+        setSessionState(threadId, (prev) => {
+          const messages = withStoppedLine(prev.messages);
+          return messages === prev.messages ? prev : { ...prev, messages };
+        });
+      }
       dispatchRun(threadId, { type: "stop", at: Date.now() });
       clearCardLog(threadId);
       return null;
