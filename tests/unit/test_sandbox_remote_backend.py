@@ -2257,6 +2257,570 @@ async def test_a_run_that_fails_in_time_records_no_late_start(
     await broker.stop()
 
 
+# ── SBX-MULTI: free the idle containers of another org (D227 item 6) ───────
+#
+# Every test here runs on ``OneOrgDaemon``. At each ``docker run`` of a
+# sandbox it records a violation when a container or an egress network of
+# another org is on the box, and the fixture fails the test on any one. So
+# "two orgs never hold the box at the same instant" holds at every run.
+
+ORG_C = "33333333-0000-0000-0000-000000000003"
+
+#: The limit of each wait that a mutation can block. The fakes answer in
+#: milliseconds, so only a blocked step reaches it.
+WAIT_S = 10.0
+
+
+class OneOrgDaemon(RemoteEgressDocker):
+    """``RemoteEgressDocker`` that checks the one-org rule at each run.
+
+    ``hidden`` ids do not show in the admit read, as a lagging listing.
+    ``rm_lies`` answers that many ``rm -f`` calls with success and keeps the
+    container, as an unconfirmed removal. ``net_ls_rc`` is the exit code of
+    the network read.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.violations: list[str] = []
+        self.hidden: set[str] = set()
+        self.rm_lies = 0
+        self.net_ls_rc = 0
+
+    async def run(
+        self, args: Sequence[str], *, timeout: float, stdin: bytes | None = None,
+    ) -> sb.DockerResult:
+        argv = list(args)
+        if argv[0] == "run" and sb.EGRESS_PROXY_NAME not in argv:
+            labels = dict(v.split("=", 1) for v in flag_values(argv, "--label"))
+            org = labels.get(sb.LABEL_ORG, "")
+            held = {*self.box.values(), *self.unknown_orgs}
+            held |= {net["org"] for net in self.networks.values()}
+            if held - {org}:
+                self.violations.append(f"run of {org[:8]} while the box held {sorted(held)}")
+        if argv[:2] == ["network", "ls"] and "--format" in argv:
+            self.calls.append(argv)
+            if self.net_ls_rc:
+                return sb.DockerResult(self.net_ls_rc, "", "error during connect")
+            orgs = "".join(f"{net['org']}\n" for net in self.networks.values())
+            return sb.DockerResult(0, orgs, "")
+        if argv[:2] == ["rm", "-f"] and self.rm_lies:
+            self.calls.append(argv)
+            self.rm_lies -= 1
+            return sb.DockerResult(0, "", "")
+        if argv[:1] == ["ps"] and "--format" in argv and sb.LABEL_START not in argv[-1]:
+            self.calls.append(argv)
+            lines = [f"{org}|c|" for cid, org in self.box.items() if cid not in self.hidden]
+            lines += list(self.unknown_orgs)
+            if self.proxy_argv is not None:
+                lines.append(f"|{sb.EGRESS_PROXY_NAME}|proxy")
+            return sb.DockerResult(0, "".join(f"{line}\n" for line in lines), "")
+        return await super().run(args, timeout=timeout, stdin=stdin)
+
+
+@pytest.fixture
+def daemon() -> Any:
+    box = OneOrgDaemon()
+    yield box
+    assert box.violations == [], "two orgs held the box at one docker run"
+
+
+@pytest.fixture
+def multi(
+    daemon: OneOrgDaemon, remote_tools: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+) -> sb.SandboxBroker:
+    """A remote broker with the flag on for ORG, ORG_B and ORG_C."""
+    s = remote_tools["settings"]
+    monkeypatch.setattr(s, "sandbox_idle_evict_orgs", f"{ORG},{ORG_B} {ORG_C}")
+    return sb.SandboxBroker(docker=daemon)  # type: ignore[arg-type]
+
+
+async def _idle_a(broker: sb.SandboxBroker, thread: str = "t-a") -> tuple[sb.SandboxHandle, Path]:
+    """Org A runs one command and releases its container: it is idle."""
+    with bound_run(ORG, thread=thread) as workspace:
+        (workspace / "keep.txt").write_text("from A", encoding="utf-8")
+        handle = await broker.acquire()
+        await broker.exec(handle, "true", 5)
+        await broker.release(handle)
+    return handle, workspace
+
+
+def _has_file(fs: dict[str, bytes], name: str, body: bytes) -> bool:
+    return any(key.rsplit("/", 1)[-1] == name and value == body for key, value in fs.items())
+
+
+def test_the_eviction_flag_defaults_off_and_needs_an_org(monkeypatch: pytest.MonkeyPatch) -> None:
+    """SBX-MULTI point 1. Empty is off for all, ``*`` is all, and no empty org
+    is ever named. Mutation: return True on an empty list -> red."""
+    from acb_common import get_settings
+
+    s = get_settings()
+    assert s.sandbox_idle_evict_orgs == ""
+    monkeypatch.setattr(s, "sandbox_idle_evict_orgs", "")
+    assert not sb.idle_evict_enabled(ORG)
+    monkeypatch.setattr(s, "sandbox_idle_evict_orgs", f"{ORG}")
+    assert sb.idle_evict_enabled(ORG) and not sb.idle_evict_enabled(ORG_B)
+    monkeypatch.setattr(s, "sandbox_idle_evict_orgs", "*")
+    assert sb.idle_evict_enabled(ORG_B)
+    assert not sb.idle_evict_enabled("") and not sb.idle_evict_enabled(None)
+    assert not sb.idle_evict_enabled("*")
+
+
+@pytest.mark.parametrize("listed", ["", "a", "b"])
+async def test_without_both_orgs_on_the_flag_the_box_refuses_as_before(
+    daemon: OneOrgDaemon, remote_tools: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+    listed: str,
+) -> None:
+    """SBX-MULTI point 1. With the flag off, or naming one org of the two,
+    org B gets the refusal of before, and the broker sends no removal and no
+    network read. Mutation: read the flag of org B only, or skip the flag in
+    ``_evict_idle_others`` -> red."""
+    names = {"": "", "a": ORG, "b": ORG_B}
+    monkeypatch.setattr(remote_tools["settings"], "sandbox_idle_evict_orgs", names[listed])
+    broker = sb.SandboxBroker(docker=daemon)  # type: ignore[arg-type]
+    a, _ws = await _idle_a(broker)
+    calls = len(daemon.calls)
+    with bound_run(ORG_B, thread="t-b"), pytest.raises(sb.SandboxBusy, match="one organization"):
+        await broker.acquire()
+    assert daemon.calls[calls:] == [], "the refusal sends no docker call, as before"
+    assert not a.removed and set(daemon.box.values()) == {ORG}
+    await broker.stop()
+
+
+async def test_an_idle_container_of_another_org_goes_and_the_new_org_starts(
+    multi: sb.SandboxBroker, daemon: OneOrgDaemon,
+) -> None:
+    """SBX-MULTI points 2 and 3. Org A is idle, so org B's start removes A's
+    container, and the daemon holds only B at B's run. A's files stay on the
+    host. A's next step refuses while B holds the box, never runs on the
+    removed container, and later starts a fresh container that holds A's
+    files again. Mutation: keep the raise of ``ONE_ORG_BUSY`` in ``_claim``
+    -> red (B is busy)."""
+    a, ws_a = await _idle_a(multi)
+    with bound_run(ORG_B, thread="t-b"):
+        b = await multi.acquire()
+    assert b.org == ORG_B and a.removed
+    assert a.container_id in daemon.removals()
+    assert set(daemon.box.values()) == {ORG_B}
+    assert (ws_a / "keep.txt").read_text(encoding="utf-8") == "from A"
+    with bound_run(ORG, thread="t-a"):
+        with pytest.raises(sb.SandboxRefused, match="stopped"):
+            await multi.exec(a, "true", 5)
+        with pytest.raises(sb.SandboxBusy, match="one organization"):
+            await multi.acquire()
+    await multi.release(b)
+    with bound_run(ORG, thread="t-a"):
+        again = await multi.acquire()
+        await multi.exec(again, "true", 5)
+    assert again is not a and again.container_id != a.container_id
+    assert _has_file(daemon.fs[again.name], "keep.txt", b"from A")
+    assert set(daemon.box.values()) == {ORG}
+    await multi.stop()
+
+
+async def test_a_compute_start_frees_the_box_of_idle_containers(
+    multi: sb.SandboxBroker, daemon: OneOrgDaemon, monkeypatch: pytest.MonkeyPatch,
+    remote_tools: dict[str, Any],
+) -> None:
+    """SBX-MULTI point 2, the compute target. Mutation: keep the raise of
+    ``ONE_ORG_BUSY`` in ``_compute_claim`` -> red."""
+    s = remote_tools["settings"]
+    monkeypatch.setattr(s, "maf_coding_scope", "code_task:*,tools:*,compute:*")
+    monkeypatch.setattr(s, "compute_run_orgs", f"{ORG},{ORG_B}")
+    a, _ws = await _idle_a(multi)
+    handle = await _compute_started(multi, ORG_B, "t-compute")
+    assert handle.remote and a.removed
+    assert set(daemon.box.values()) == {ORG_B}
+    await multi.stop()
+
+
+async def test_a_tools_start_frees_the_box_of_an_idle_tools_container(
+    multi: sb.SandboxBroker, daemon: OneOrgDaemon,
+) -> None:
+    """SBX-MULTI point 2, the hard case: a warm ``tools`` container of org A,
+    between two steps, with no grant. Its ``<tool-data>`` stays on the host.
+    Mutation: drop ``TOOLS_TARGET`` handles from the eviction -> red."""
+    with bound_run(ORG, thread=_tool_thread()):
+        data = _seed_tool_data(sb.read_tool_binding())
+        a = await multi.acquire_tool()
+        await multi.exec(a, "true", 5)
+        await multi.release_tool(a)
+    with bound_run(ORG_B, thread=_tool_thread()):
+        b = await multi.acquire_tool()
+    assert b.org == ORG_B and a.removed
+    assert (data / "pkg" / "main.py").read_bytes() == b"print('tool')\n"
+    await multi.release_tool(b)
+    await multi.stop()
+
+
+async def test_a_tools_container_that_holds_a_grant_is_not_idle(
+    multi: sb.SandboxBroker, daemon: OneOrgDaemon,
+) -> None:
+    """SBX-MULTI point 2. A grant lives until the run ends, so a container
+    that holds one is not idle, and org B refuses. The grant, its network and
+    the proxy file stay. Two clauses refuse here: ``handle.egress is None`` of
+    ``_evictable``, and the live grant clause of ``_eviction_blocked``.
+    Mutation: drop both -> red. One of the two alone stays green here. The
+    next two tests each fence one clause."""
+    with bound_run(ORG, thread=_tool_thread()):
+        a, grant = await _granted_tool(multi)
+        await multi.release_tool(a)
+    with bound_run(ORG_B, thread=_tool_thread()), pytest.raises(sb.SandboxBusy):
+        await multi.acquire_tool()
+    assert not a.removed and a.egress is grant
+    assert daemon.networks[grant.network]["org"] == ORG
+    assert list(daemon.grants_in_proxy()) == [grant.key]
+    await multi.stop()
+
+
+@pytest.mark.parametrize("mark", ["grant", "starting", "socket", "removed", "unregistered"])
+async def test_each_other_mark_alone_makes_a_handle_not_idle(
+    multi: sb.SandboxBroker, daemon: OneOrgDaemon, mark: str,
+) -> None:
+    """SBX-MULTI point 2. The broker sets and clears these marks together with
+    another mark that also refuses. So no flow of the broker shows one of them
+    alone, and this test asks ``_evictable`` directly. Mutation, one for each
+    case, in ``_evictable``: drop ``handle.egress is None`` (grant), ``not
+    handle.starting`` (starting), ``not handle.lease`` (socket), ``not
+    handle.removed`` (removed) or the ``_live`` check (unregistered) -> that
+    case is red."""
+    a, _ws = await _idle_a(multi)
+    assert multi._evictable(a), "the handle is idle before the mark"
+    if mark == "grant":
+        a.egress = _grant_of(ORG)
+    elif mark == "starting":
+        a.starting = True
+    elif mark == "socket":
+        a.lease = "lease-1"
+    elif mark == "removed":
+        a.removed = True
+    else:
+        del multi._live[a.name]
+    assert not multi._evictable(a)
+    await multi.stop()
+
+
+def _grant_of(org: str) -> sb.EgressGrant:
+    """A grant of *org* that no flow of the broker made."""
+    return sb.EgressGrant(
+        token="t", org=org, run="r-old", agent="agent", approver="a@example.test",
+        hosts=(sb.DOOR_HOST,), expires_at=0.0, network="mtr-egress-old",
+    )
+
+
+async def test_a_live_grant_of_another_org_alone_blocks_the_eviction(
+    multi: sb.SandboxBroker, daemon: OneOrgDaemon,
+) -> None:
+    """SBX-MULTI point 3. The broker holds a grant of org A that no handle
+    carries, and the handle of A is idle. Org B refuses and removes nothing.
+    Mutation: drop the ``self._grants`` clause of ``_eviction_blocked`` ->
+    red."""
+    a, _ws = await _idle_a(multi)
+    grant = _grant_of(ORG)
+    multi._grants[grant.key] = grant
+    with bound_run(ORG_B, thread="t-b"), pytest.raises(sb.SandboxBusy, match="one organization"):
+        await multi.acquire()
+    assert not a.removed and daemon.removals() == []
+    multi._grants.clear()
+    await multi.stop()
+
+
+@pytest.mark.parametrize("state", ["lease", "lock", "build", "failed"])
+async def test_a_container_that_is_not_idle_keeps_the_box(
+    multi: sb.SandboxBroker, daemon: OneOrgDaemon, state: str,
+) -> None:
+    """SBX-MULTI points 2 and 5. A lease, the dir lock (an exec, a copy or a
+    host file call), a tool build that holds the container, or a failed
+    start: each keeps org A's container, and org B refuses as today, with no
+    removal. Mutation, one for each case, in ``_evictable``: drop
+    ``handle.leases == 0`` (lease), ``not handle.lock.locked()`` (lock), the
+    ``_tool_builds`` check (build) or ``not handle.failed`` (failed) -> that
+    case is red."""
+    thread = _tool_thread()
+    with bound_run(ORG, thread=thread):
+        if state == "build":
+            a = await multi.acquire_tool()
+            await multi.release(a)  # the lease goes, the build stays
+        else:
+            a = await multi.acquire()
+            if state != "lease":
+                await multi.release(a)
+    if state == "lock":
+        await a.lock.acquire()
+    if state == "failed":
+        a.failed = True
+    with bound_run(ORG_B, thread="t-b"), pytest.raises(sb.SandboxBusy, match="one organization"):
+        await asyncio.wait_for(multi.acquire(), WAIT_S)
+    assert daemon.removals() == [] and not a.removed
+    if state == "lock":
+        a.lock.release()
+    await multi.stop()
+
+
+async def test_an_unconfirmed_removal_refuses_at_the_admit(
+    multi: sb.SandboxBroker, daemon: OneOrgDaemon,
+) -> None:
+    """SBX-MULTI point 3. The daemon answers the ``rm -f`` with success and
+    keeps the container. The daemon read of ``_remote_org_admit`` stays the
+    last gate, so org B refuses and never runs. Mutation: skip the daemon
+    read of ``_remote_org_admit`` -> red (a violation at B's run)."""
+    a, _ws = await _idle_a(multi)
+    daemon.rm_lies = 1
+    with bound_run(ORG_B, thread="t-b"), pytest.raises(sb.SandboxBusy, match="one organization"):
+        await multi.acquire()
+    assert set(daemon.box.values()) == {ORG} and a.removed
+    assert len(daemon.sandbox_runs()) == 1
+    await multi.stop()
+
+
+async def test_a_failed_removal_refuses_even_when_the_listing_lags(
+    multi: sb.SandboxBroker, daemon: OneOrgDaemon,
+) -> None:
+    """SBX-MULTI point 3. The ``rm -f`` fails, and the admit read does not
+    show the container yet. The orphan record refuses the start. The reaper
+    then removes the orphan, and org B starts. Mutation: drop both
+    ``_eviction_blocked`` checks of the start -> red (a violation)."""
+    a, _ws = await _idle_a(multi)
+    daemon.fail_rm = 1
+    daemon.hidden.add(a.container_id)
+    with bound_run(ORG_B, thread="t-b"), pytest.raises(sb.SandboxBusy, match="one organization"):
+        await multi.acquire()
+    assert multi._remote_orphans and set(daemon.box.values()) == {ORG}
+    assert len(daemon.sandbox_runs()) == 1
+    await multi.reap_once()
+    with bound_run(ORG_B, thread="t-b"):
+        b = await multi.acquire()
+    assert set(daemon.box.values()) == {ORG_B} and b.org == ORG_B
+    await multi.stop()
+
+
+@pytest.mark.parametrize("leak", ["network", "read"])
+async def test_an_egress_network_of_the_old_org_refuses_the_start(
+    multi: sb.SandboxBroker, daemon: OneOrgDaemon, leak: str,
+) -> None:
+    """SBX-MULTI point 3. An egress network of org A that no grant of this
+    broker knows is still on the box, or the network read fails. Org B
+    refuses, so the proxy never serves B while it holds a network of A.
+    Mutation: drop the network read of ``_confirm_eviction`` -> red."""
+    a, _ws = await _idle_a(multi)
+    if leak == "network":
+        daemon.networks["mtr-egress-old"] = {"org": ORG, "run": "r-old"}
+    else:
+        daemon.net_ls_rc = 1
+    with bound_run(ORG_B, thread="t-b"), pytest.raises(sb.SandboxBusy, match="one organization"):
+        await multi.acquire()
+    assert a.removed and daemon.box == {}
+    assert len(daemon.sandbox_runs()) == 1
+    await multi.stop()
+
+
+async def test_a_stale_grant_or_a_network_orphan_blocks_the_eviction(
+    multi: sb.SandboxBroker, daemon: OneOrgDaemon,
+) -> None:
+    """SBX-MULTI point 3. A network orphan, a late start or a remote orphan
+    may hold data of org A that no handle shows. The claim then drops
+    nothing. Mutation: return False from ``_eviction_blocked`` -> red."""
+    a, _ws = await _idle_a(multi)
+    for name, value in (
+        ("_network_orphans", {"mtr-egress-x"}), ("_remote_orphans", {"cid-x"}),
+        ("_late_starts", {"start:x": 1e12}),
+    ):
+        saved = getattr(multi, name)
+        setattr(multi, name, value)
+        with bound_run(ORG_B, thread="t-b"), pytest.raises(sb.SandboxBusy):
+            await multi.acquire()
+        setattr(multi, name, saved)
+        assert not a.removed, name
+    await multi.stop()
+
+
+async def test_a_step_of_the_old_org_during_the_removal_refuses(
+    multi: sb.SandboxBroker, daemon: OneOrgDaemon,
+) -> None:
+    """SBX-MULTI point 4. Org A's exec and A's new start arrive while A's
+    container is being removed. The exec refuses on the removed handle, and
+    the start refuses, because B's start is in flight. Mutation: let
+    ``_require_live`` pass a removed handle -> red."""
+    a, _ws = await _idle_a(multi)
+    daemon.block_rm = asyncio.Event()
+
+    async def start_b() -> sb.SandboxHandle:
+        with bound_run(ORG_B, thread="t-b"):
+            return await multi.acquire()
+
+    started = asyncio.create_task(start_b())
+    await asyncio.wait_for(
+        until(lambda: daemon.removals(), "the removal of A must be in flight"), WAIT_S,
+    )
+    with bound_run(ORG, thread="t-a"):
+        with pytest.raises(sb.SandboxRefused):
+            await asyncio.wait_for(multi.exec(a, "true", 5), WAIT_S)
+        with pytest.raises(sb.SandboxBusy, match="one organization"):
+            await asyncio.wait_for(multi.acquire(), WAIT_S)
+    daemon.block_rm.set()
+    b = await asyncio.wait_for(started, WAIT_S)
+    assert b.org == ORG_B and set(daemon.box.values()) == {ORG_B}
+    assert len(daemon.sandbox_runs()) == 2
+    await multi.stop()
+
+
+async def test_two_orgs_that_evict_at_once_give_one_start(
+    multi: sb.SandboxBroker, daemon: OneOrgDaemon,
+) -> None:
+    """SBX-MULTI point 4. Org B and org C both find org A idle. One claim
+    takes the box. The other claim sees a start in flight, and it refuses
+    while the removal of A still waits. Either org can claim first. Mutation:
+    drop both ``handle.leases == 0`` and ``not handle.starting`` from
+    ``_evictable`` -> red, because the second claim then drops the first
+    start and waits too. One of the two alone stays green, because a start in
+    flight has both marks."""
+    await _idle_a(multi)
+    gate = daemon.block_rm = asyncio.Event()
+
+    async def start(org: str) -> Any:
+        with bound_run(org, thread=f"t-{org[:2]}"):
+            return await multi.acquire()
+
+    tasks = [asyncio.create_task(start(ORG_B)), asyncio.create_task(start(ORG_C))]
+    try:
+        await asyncio.wait_for(
+            until(lambda: daemon.removals(), "a removal must be in flight"), WAIT_S,
+        )
+        refused, waiting = await asyncio.wait(
+            tasks, timeout=WAIT_S, return_when=asyncio.FIRST_COMPLETED,
+        )
+        assert len(refused) == 1, "one start must refuse at its claim"
+        assert isinstance(refused.pop().exception(), sb.SandboxBusy)
+        gate.set()
+        won = await asyncio.wait_for(waiting.pop(), WAIT_S)
+        assert won.org in {ORG_B, ORG_C} and not won.removed
+        assert len(daemon.sandbox_runs()) == 2
+        assert set(daemon.box.values()) == {won.org}
+    finally:
+        gate.set()
+        await asyncio.wait(tasks, timeout=WAIT_S)
+        await asyncio.wait_for(multi.stop(), WAIT_S)
+
+
+async def test_a_start_in_flight_is_never_evicted(
+    multi: sb.SandboxBroker, daemon: OneOrgDaemon,
+) -> None:
+    """SBX-MULTI point 4. Org A's ``docker run`` is in flight. Org B refuses
+    and removes nothing. Mutation: drop both ``handle.leases == 0`` and ``not
+    handle.starting`` from ``_evictable`` -> red. One of the two alone stays
+    green here, because a start in flight has both marks.
+    ``test_each_other_mark_alone_makes_a_handle_not_idle[starting]`` fences
+    ``not handle.starting`` alone. Each wait has a limit, so a mutation fails
+    and does not hang."""
+    gate = daemon.block_run = asyncio.Event()
+
+    async def start_a() -> sb.SandboxHandle:
+        with bound_run(ORG, thread="t-a"):
+            return await multi.acquire()
+
+    started = asyncio.create_task(start_a())
+    try:
+        await asyncio.wait_for(
+            until(lambda: daemon.sandbox_runs(), "A's docker run must be in flight"), WAIT_S,
+        )
+        with bound_run(ORG_B, thread="t-b"), pytest.raises(
+            sb.SandboxBusy, match="one organization",
+        ):
+            await asyncio.wait_for(multi.acquire(), WAIT_S)
+        gate.set()
+        a = await asyncio.wait_for(started, WAIT_S)
+        assert not a.removed and daemon.removals() == []
+    finally:
+        gate.set()
+        await asyncio.wait([started], timeout=WAIT_S)
+        await asyncio.wait_for(multi.stop(), WAIT_S)
+
+
+@pytest.mark.parametrize("path", ["mounted", "compute"])
+async def test_a_start_that_fails_before_the_confirm_still_removes_the_evicted(
+    multi: sb.SandboxBroker, daemon: OneOrgDaemon, monkeypatch: pytest.MonkeyPatch,
+    remote_tools: dict[str, Any], path: str,
+) -> None:
+    """SBX-MULTI point 3. The claim of org B drops the idle handle of org A.
+    Then B's start fails before ``_confirm_eviction``. The failure path still
+    removes A's container, because no registry holds it now. Mutation: remove
+    the ``_remove_evicted`` call from ``_abandon`` (mounted) or from
+    ``_compute_drop`` (compute) -> that case is red."""
+    s = remote_tools["settings"]
+    monkeypatch.setattr(s, "maf_coding_scope", "code_task:*,tools:*,compute:*")
+    monkeypatch.setattr(s, "compute_run_orgs", f"{ORG},{ORG_B}")
+    a, _ws = await _idle_a(multi)
+
+    def boom(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError("the start fails here")
+
+    if path == "mounted":
+        monkeypatch.setattr(multi, "_record_dir", boom)
+    else:
+        monkeypatch.setattr(sb, "build_run_argv", boom)
+    with bound_run(ORG_B, thread="t-b"), pytest.raises(RuntimeError, match="fails here"):
+        if path == "mounted":
+            await asyncio.wait_for(multi.acquire(), WAIT_S)
+        else:
+            await asyncio.wait_for(
+                multi.run_compute({"main.py": b"print(1)"}, timeout_s=5), WAIT_S,
+            )
+    await asyncio.wait_for(multi.settle(), WAIT_S)
+    assert a.removed and a.container_id in daemon.removals()
+    assert daemon.box == {} and len(daemon.sandbox_runs()) == 1
+    await multi.stop()
+
+
+@pytest.mark.parametrize("path", ["mounted", "compute"])
+async def test_a_grant_of_another_org_after_the_confirm_still_refuses_at_the_gate(
+    multi: sb.SandboxBroker, daemon: OneOrgDaemon, monkeypatch: pytest.MonkeyPatch,
+    remote_tools: dict[str, Any], path: str,
+) -> None:
+    """SBX-MULTI point 3 (review P2, 2026-12-10). The eviction is confirmed,
+    and then, before the start gate, a grant of org A appears. The second
+    ``_eviction_blocked`` check under the gate refuses B, and no ``docker
+    run`` of B goes. Mutation: delete that check in ``_start`` (mounted) or in
+    ``_compute_start`` (compute) -> that case is red."""
+    s = remote_tools["settings"]
+    monkeypatch.setattr(s, "maf_coding_scope", "code_task:*,tools:*,compute:*")
+    monkeypatch.setattr(s, "compute_run_orgs", f"{ORG},{ORG_B}")
+    await _idle_a(multi)
+    runs_before = len(daemon.sandbox_runs())
+    confirm = multi._confirm_eviction
+    grant = _grant_of(ORG)
+
+    async def confirm_then_grant(handle: Any) -> None:
+        await confirm(handle)
+        multi._grants[grant.key] = grant
+
+    monkeypatch.setattr(multi, "_confirm_eviction", confirm_then_grant)
+    with bound_run(ORG_B, thread="t-b"), pytest.raises(sb.SandboxBusy, match="one organization"):
+        if path == "mounted":
+            await asyncio.wait_for(multi.acquire(), WAIT_S)
+        else:
+            await asyncio.wait_for(
+                multi.run_compute({"main.py": b"print(1)"}, timeout_s=5), WAIT_S,
+            )
+    assert len(daemon.sandbox_runs()) == runs_before
+    multi._grants.clear()
+    await asyncio.wait_for(multi.settle(), WAIT_S)
+    await asyncio.wait_for(multi.stop(), WAIT_S)
+
+
+async def test_after_a_restart_a_container_no_registry_knows_still_refuses(
+    multi: sb.SandboxBroker, daemon: OneOrgDaemon,
+) -> None:
+    """SBX-MULTI point 4. A new broker finds a container of org A on the box
+    that no registry knows. The eviction never removes it, and the admit
+    refuses org B. Mutation: let the eviction remove labelled containers by
+    a daemon read -> red (a removal)."""
+    daemon.box["cid-before-restart"] = ORG
+    with bound_run(ORG_B, thread="t-b"), pytest.raises(sb.SandboxBusy, match="one organization"):
+        await multi.acquire()
+    assert daemon.removals() == [] and daemon.sandbox_runs() == []
+    await multi.stop()
+
+
 # ═════════════════════════ the real-Docker half ═════════════════════════════
 
 DOCKER_ORG = f"eeeeeeee-0000-0000-0000-{uuid.uuid4().hex[:12]}"
