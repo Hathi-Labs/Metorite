@@ -228,12 +228,12 @@ describe("the heading comes from a component", () => {
   });
 });
 
-describe("AppHeading writes the heading element, for the bar and for one page with no bar", () => {
+describe("AppHeading writes the heading element, for the bar only", () => {
   // Task 6143. `AppTopBar.tsx` exports `AppHeading`, and the `<h1>` scan
   // above cannot see a file that uses it. So this list names each file that
-  // may. The Home of an Aroh build has no bar, and its banner holds the
-  // heading. A new page takes a bar or a heading component, not this list.
-  const MAY_USE_APP_HEADING = ["lib/shell/ArohHome.tsx"];
+  // may. It is empty since AROH-11a (task 6219): the Aroh Home is gone, and
+  // every page takes a bar. A new page takes a bar or a heading component.
+  const MAY_USE_APP_HEADING: string[] = [];
   const USES = /<AppHeading[\s>]/g;
   const code = (rel: string) => stripComments(fs.readFileSync(path.join(SRC, rel), "utf8"));
   function sourceFiles(dir: string, out: string[] = []): string[] {

@@ -160,6 +160,7 @@ from gateway.routes.crm.flags import (
     stage_rules_allowed,
     stage_time_allowed,
     tags_allowed,
+    targets_allowed,
     task_links_allowed,
     value_groups_allowed,
 )
@@ -229,6 +230,9 @@ _RESET_DELETES: tuple[str, ...] = (
     "crm_digests",
     # CRX 2b (task 6056): the value groups hold the values of the old records.
     "crm_value_group_members", "crm_value_groups",
+    # CRX 9c (task 6151): a target names the pipelines and the owners of the old
+    # setup.
+    "crm_targets",
     # CRX 6e (task 6132): the tags of the old records.
     "crm_record_tags", "crm_tags",
     # CRX 10b (task 6195): the owner rules name the old lead pipelines.
@@ -595,6 +599,12 @@ class CrmModeModel(BaseModel):
     recycle: bool | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
+    #: CRX 9c (task 6151): ``true`` when ``CRM_TARGETS_ORGS`` gives this Native CRM
+    #: the targets. Each other CRM leaves it OUT, so its body is as before. Each
+    #: route checks the flag again (404).
+    targets: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
     #: CRX 6b (task 6131): ``true`` when ``CRM_MERGE_ORGS`` lets the admins of this
     #: Native CRM merge two records. Each other CRM leaves it OUT.
     merge: bool | None = Field(
@@ -699,6 +709,7 @@ async def get_crm_mode(
         bulk=True if mode == "native" and bulk_edit_allowed(org) else None,
         tags=True if mode == "native" and tags_allowed(org) else None,
         recycle=True if mode == "native" and recycle_bin_allowed(org) else None,
+        targets=True if mode == "native" and targets_allowed(org) else None,
         merge=True if mode == "native" and merge_allowed(org) else None,
         lead_points=True if mode == "native" and lead_points_allowed(org) else None,
         prices=(True if mode == "native" and prices_allowed(org) and products_allowed(org)

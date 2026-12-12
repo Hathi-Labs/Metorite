@@ -114,7 +114,8 @@ def _one_instant(monkeypatch):
 SOURCES = {"tasks": "ok", "reminders": "absent", "studio": "absent", "approvals": "absent",
            "projects": "ok", "email": "ok", "providers": "absent",
            "integrations": "absent", "studio_timers": "absent",
-           "studio_connections": "absent", "crm_forms": "absent"}
+           "studio_connections": "absent", "mcp_health": "absent",
+           "crm_forms": "absent"}
 
 
 def _member(email: str, *extra: str, is_admin: bool = False) -> UserContext:
