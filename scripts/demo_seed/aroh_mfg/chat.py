@@ -197,7 +197,7 @@ def _capacity(w, n: int) -> tuple[str, list[Exchange]]:
     qty = (4000, 600, 240, 150)[n % 4]
     return f"Capacity check: {p.name}", [
         (f"Can we take {qty:,} {p.name.lower()} a month on the current machines?",
-         f"Yes, with one change. Here is the load at the current cycle times:\n\n"
+         "Yes, with one change. Here is the load at the current cycle times:\n\n"
          "| Machine | Free hours / month | Hours this order needs |\n|---|---|---|\n"
          "| VMC-01 (Fanuc) | 210 | 160 |\n| VMC-02 (Fanuc) | 120 | 95 |\n"
          "| HMC-01 | 60 | 40 |\n| New 5-axis VMC | 300 (from next month) | 0 |\n\n"
@@ -254,7 +254,7 @@ def _trading_stock(w, n: int) -> tuple[str, list[Exchange]]:
          f"Here is the {cat} stock against the reorder level:\n\n"
          f"| SKU | Item | On hand | Reorder at |\n|---|---|---|---|\n{rows}\n\n"
          "The items with stock under the reorder level need a PO this week."),
-        (f"Who supplies these, and how long does it take?",
+        ("Who supplies these, and how long does it take?",
          f"{sup.name} in {sup.city} supplies them. The usual lead time is 7 to 10 "
          f"days. {sup.contact.name} is the contact."),
         ("Raise a draft PO for the short items.",
@@ -319,8 +319,17 @@ def _compare(w, n: int) -> tuple[str, list[Exchange]]:
     ]
 
 
+def story_of(w, customer_key: str):
+    """The storyline of a hero customer. It looks up by the customer key, so
+    a rename of the storyline key changes nothing here."""
+    for s in w.STORYLINES:
+        if s.customer == customer_key:
+            return s
+    raise KeyError(customer_key)
+
+
 def _iot(w, n: int) -> tuple[str, list[Exchange]]:
-    s = w.storyline("sahyadri-iot")
+    s = story_of(w, "sahyadri")
     lead = w.person("arvind")
     return "Sahyadri spindle pilot status", [
         ("How is the Sahyadri spindle monitoring pilot going?",
@@ -334,7 +343,7 @@ def _iot(w, n: int) -> tuple[str, list[Exchange]]:
          "loose sensor mount. Their team changed the S-07 bearing in a planned stop. "
          "That is the story they will tell their other two plants."),
         ("Write three lines for my update to Nandini.",
-         f"> Nandini, 8 of 12 spindles are live. The system found a bearing issue "
+         "> Nandini, 8 of 12 spindles are live. The system found a bearing issue "
          "on S-07 before it failed, and your team fixed it in a planned stop. We "
          "fit the last 4 next week and then share the first monthly report."),
     ]
@@ -476,6 +485,10 @@ class SessionRow:
     owner_email: str
     title: str
     messages: tuple[MessageRow, ...]
+    topic: str = ""
+    #: The how-many-th chat of its topic. A storyline chat names
+    #: ``STORYLINES[topic_n % 4]``.
+    topic_n: int = 0
 
     @property
     def created_at(self) -> datetime:
@@ -504,9 +517,9 @@ def _sid(kind: str, key: str) -> str:
 
 
 def _session(key: str, email: str, topic: str, n: int, days_ago: int, hh: int,
-             exchanges: int, now: datetime) -> SessionRow:
+             exchanges: int, now: datetime, topic_n: int) -> SessionRow:
     w = _world()
-    title, pairs = TOPICS[topic](w, n)
+    title, pairs = TOPICS[topic](w, topic_n)
     pairs = [*pairs, *_follow_ups(w, n, title)][:max(2, exchanges)]
     sid = _sid("chat", key)
     start = stamp(now, days_ago, hh, (n * 7) % 50)
@@ -516,21 +529,25 @@ def _session(key: str, email: str, topic: str, n: int, days_ago: int, hh: int,
         a_at = q_at + timedelta(seconds=20 + (n + i) % 25)
         msgs.append(MessageRow(_sid("chat_msg", f"{key}:{2 * i}"), "user", q, q_at))
         msgs.append(MessageRow(_sid("chat_msg", f"{key}:{2 * i + 1}"), "assistant", a, a_at))
-    return SessionRow(sid, key, email.lower(), title, tuple(msgs))
+    return SessionRow(sid, key, email.lower(), title, tuple(msgs), topic, topic_n)
 
 
 def build_sessions(now: datetime) -> tuple[SessionRow, ...]:
     """Every chat of the demo, from the world and *now*. Pure."""
     out: list[SessionRow] = []
     owner = _owner().email
+    seen: dict[str, int] = {}
     for i in range(N_OWNER_CHATS):
         topic = _OWNER_CYCLE[i % len(_OWNER_CYCLE)]
+        k = seen.get(topic, 0)
+        seen[topic] = k + 1
+        # The newest chats come first, and the storyline chats stay recent.
         days_ago = (i * (WINDOW_DAYS - 2)) // (N_OWNER_CHATS - 1)
         out.append(_session(f"owner-{i:02d}", owner, topic, i, days_ago,
-                            9 + (i * 5) % 9, 2 + (i * 3) % 5, now))
+                            9 + (i * 5) % 9, 2 + (i * 3) % 5, now, k))
     for j, (pkey, topic) in enumerate(OTHER_CHATS):
         out.append(_session(f"{pkey}-{j:02d}", _person(pkey).email, topic, j + 3,
-                            1 + (j * 11) % 60, 10 + j % 7, 3, now))
+                            1 + (j * 11) % 60, 10 + j % 7, 3, now, j + 3))
     return tuple(out)
 
 
