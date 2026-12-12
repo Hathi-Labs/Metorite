@@ -40,6 +40,7 @@ Fence: ``tests/unit/test_late_plain_card_send.py``,
 from __future__ import annotations
 
 import hashlib
+import json
 from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -51,6 +52,8 @@ NAMESPACE = "email-sent-mail"
 #: The one late send of one mail (``SET NX``): two late presses of two cards
 #: of one mail never both send.
 CLAIM_NAMESPACE = "email-late-claim"
+#: The life of a late claim. It only needs to cover the race of two presses.
+CLAIM_TTL_S = 900
 #: A send counts against a parked card when it went after the card was asked,
 #: less this margin for the clocks of the gateway and of Postgres.
 SINCE_MARGIN_S = 30
@@ -159,14 +162,38 @@ async def sent_since(org: str, member: str, *, subject: str, people: Iterable[An
 
 
 async def claim_late(org: str, member: str, *, subject: str, people: Iterable[Any],
-                     card_id: str) -> bool:
-    """Take the one late send of this mail (``SET NX``). True when this call
-    took it. It RAISES on a fault."""
+                     card_id: str, since: str) -> bool:
+    """Take the one late send of this mail for the card *card_id*, asked at
+    *since*. True when this call took it. It RAISES on a fault.
+
+    The claim covers the race window only (review of a2d71d65, P1). Its value
+    holds the time of the claim and the card id, and it lives
+    :data:`CLAIM_TTL_S`. A claim older than the floor of this card (*since*
+    less :data:`SINCE_MARGIN_S`, as :func:`sent_since` reads) is no claim:
+    this call takes it over in one atomic step (``replace_if``). So a mail
+    that went late on Monday never locks the card of Tuesday out, and a late
+    act that took the claim and then failed locks out no later card."""
     from acb_common.tenant_redis import key, organization_scope
 
+    start = _when(since)
+    if start is None:
+        raise ValueError("no time of the card")
+    floor = start - timedelta(seconds=SINCE_MARGIN_S)
     mail = _h("|".join(people_digests(people)))
+    value = json.dumps({"at": _now(), "card": str(card_id)})
     with organization_scope(org):
-        took = await _tenant_redis().set(
-            key(CLAIM_NAMESPACE, _member(member), subject_digest(subject), mail),
-            str(card_id), nx=True, ex=_ttl_s())
-    return bool(took)
+        r = _tenant_redis()
+        k = key(CLAIM_NAMESPACE, _member(member), subject_digest(subject), mail)
+        if await r.set(k, value, nx=True, ex=CLAIM_TTL_S):
+            return True
+        raw = await r.get(k)
+        if raw is None:  # it ended between the two calls: one more try
+            return bool(await r.set(k, value, nx=True, ex=CLAIM_TTL_S))
+        held = raw.decode() if isinstance(raw, bytes) else str(raw)
+        try:
+            when = _when(json.loads(held).get("at"))
+        except (ValueError, AttributeError):
+            when = None
+        if when is not None and when >= floor:
+            return False  # a claim of this race window
+        return bool(await r.replace_if(k, held, value, CLAIM_TTL_S))

@@ -125,10 +125,26 @@ async def test_the_read_counts_a_send_after_the_card_and_a_shared_person(flag, r
         await sent_mark.sent_since(F.ORG, F.MEMBER, subject="Rates", people=TO, since="")
 
 
-async def test_the_late_claim_is_taken_once(flag, redis) -> None:
-    kw = {"subject": "Rates", "people": TO, "card_id": "a" * 32}
-    assert await sent_mark.claim_late(F.ORG, F.MEMBER, **kw)
-    assert not await sent_mark.claim_late(F.ORG, F.MEMBER, **{**kw, "card_id": "b" * 32})
+async def test_the_late_claim_covers_the_race_window_only(flag, redis) -> None:
+    """Review of a2d71d65, P1. Two presses of two cards of one mail in the
+    same window: one claim. A card asked AFTER an earlier claim takes it over,
+    so a late send on Monday never locks out the card of Tuesday. Mutation:
+    drop the time test, or the takeover."""
+    from datetime import UTC, datetime, timedelta
+
+    now = datetime.now(UTC)
+    asked = (now - timedelta(minutes=5)).isoformat()
+    kw = {"subject": "Rates", "people": TO}
+    assert await sent_mark.claim_late(F.ORG, F.MEMBER, card_id="a" * 32, since=asked, **kw)
+    assert not await sent_mark.claim_late(F.ORG, F.MEMBER, card_id="b" * 32, since=asked, **kw)
+    [(k, value)] = [(k, v) for k, v in redis.keys.items() if sent_mark.CLAIM_NAMESPACE in k]
+    assert json.loads(value)["card"] == "a" * 32
+    assert redis.ttls[k] == sent_mark.CLAIM_TTL_S <= 900
+    later = (now + timedelta(minutes=2)).isoformat()
+    assert await sent_mark.claim_late(F.ORG, F.MEMBER, card_id="c" * 32, since=later, **kw)
+    assert json.loads(redis.keys[k])["card"] == "c" * 32
+    redis.keys[k] = "not json"  # a value that does not parse is no claim
+    assert await sent_mark.claim_late(F.ORG, F.MEMBER, card_id="d" * 32, since=asked, **kw)
 
 
 # ── 2. POST /email/send: the real route ─────────────────────────────────────
@@ -266,19 +282,28 @@ async def test_with_the_flag_off_the_draft_send_touches_no_mark(flag, monkeypatc
 # ── 4. The other send paths ─────────────────────────────────────────────────
 
 
-@pytest.mark.parametrize("fn,provider_call", [
-    (fwd._send_forward, "provider_session("),
+@pytest.mark.parametrize("fn,first_slow_step", [
+    (fwd.forward_email, "signature_forms("),
     (snd.send_plain_as_owner, "provider_session("),
     (snd.send_plain_to_many_as_owner, "provider_session("),
-    (snd.send_email, ".send_message("),
-    (d.send_draft_endpoint, ".send_message("),
+    (snd.send_email, "_bodies_of("),
+    (d.send_draft_endpoint, "check_draft_files("),
 ], ids=["forward", "plain_one", "plain_many", "send", "draft"])
-def test_each_send_path_writes_the_mark_before_its_provider(fn: Any, provider_call: str) -> None:
-    """A structural fence over each send path of the email app. Mutation:
-    drop one ``note_send`` or move it after the provider call."""
+def test_each_send_path_writes_the_mark_first(fn: Any, first_slow_step: str) -> None:
+    """A structural fence over each send path of the email app (review of
+    a2d71d65, P3). The mark comes before the first read of files, of the
+    signature, and of the provider sign-in, so the race window stays short.
+    Mutation: drop one ``note_send``, or move it back above the provider."""
     src = inspect.getsource(fn)
-    assert "sent_mark.note_send(" in src
-    assert src.index("sent_mark.note_send(") < src.index(provider_call)
+    call = "_note_draft_send(" if fn is d.send_draft_endpoint else "sent_mark.note_send("
+    assert call in src
+    mark = src.index(call)
+    assert mark < src.index(first_slow_step)
+    if "provider_session(" in src:
+        assert mark < src.index("provider_session(")
+    if fn is d.send_draft_endpoint:
+        assert "await sent_mark.note_send(" in inspect.getsource(d._note_draft_send)
+    assert "sent_mark.note_send(" not in inspect.getsource(fwd._send_forward)
 
 
 async def test_a_schedule_writes_the_mark_and_the_flag_off_reads_nothing(

@@ -253,6 +253,20 @@ class FakeRedis:
     def pipeline(self, transaction: bool = False) -> _FakePipeline:
         return _FakePipeline(self)
 
+    async def eval(self, script: str, numkeys: int, *args: Any) -> int:
+        """``replace_if`` only (``tenant_redis._REPLACE_IF_LUA``): set the key
+        to a new value when it holds the expected one (task 6226)."""
+        from acb_common import tenant_redis as tr
+
+        if script != tr._REPLACE_IF_LUA or numkeys != 1:
+            raise NotImplementedError("the fake runs replace_if only")
+        k, expected, value, seconds = args
+        if self.keys.get(k) != expected:
+            return 0
+        self.keys[k] = value
+        self.ttls[k] = int(seconds)
+        return 1
+
 
 class _FakePipeline:
     """A buffer of commands that :meth:`execute` runs on the fake, in order."""

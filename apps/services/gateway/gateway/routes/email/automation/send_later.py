@@ -153,9 +153,15 @@ async def schedule_draft(
     when = _when(req.send_at)
     async with _tenant_session() as db:
         await _assert_account_owner(db, req.account_id, user.email or "anonymous", level="send")
+        # Task 6226: the address columns only while the sent-mail mark is on,
+        # so with CHAT_LATE_PLAIN_SEND_ORGS off the statement is as before.
+        from gateway.routes.email.transport import sent_mark
+
+        people = (", to_addresses, cc_addresses, bcc_addresses"
+                  if sent_mark.mark_on(str(getattr(user, "organization_id", None) or ""))
+                  else "")
         draft = (await db.execute(text(
-            "SELECT id, subject, to_addresses, cc_addresses, bcc_addresses "
-            "FROM email_messages WHERE id = CAST(:id AS uuid) "
+            f"SELECT id, subject{people} FROM email_messages WHERE id = CAST(:id AS uuid) "
             "AND account_id = CAST(:aid AS uuid) AND LOWER(folder) IN ('drafts', 'draft')"
         ), {"id": req.draft_id, "aid": req.account_id})).fetchone()
         if draft is None:

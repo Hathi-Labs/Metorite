@@ -22287,8 +22287,9 @@ and a late Approve sends that exact mail once, through the same act as 5642".
     The mark holds no address and no text.
 14. **The sent-mail mark, at the send seam.** No card row can say that a mail went: a row
     can hold a bare `APPROVE`, stay `open` when its settle failed, or live in another
-    chat. So each outbound send of the email app writes the member's sent-mail mark before
-    its provider call (`transport/sent_mark.note_send`). The send paths are
+    chat. So each outbound send of the email app writes the member's sent-mail mark first
+    (`transport/sent_mark.note_send`). It writes the mark as soon as it knows the mail,
+    before the file reads, the signature read and the provider sign-in. The send paths are
     `POST /email/send`, `POST /email/drafts/send`, `POST /email/drafts/schedule` (at the
     time of the schedule), `POST /email/forward`, and the two job sends of
     `send_plain_as_owner`. The chat tools, `act_new_mail`, the reply card, the held card
@@ -22306,6 +22307,12 @@ and a late Approve sends that exact mail once, through the same act as 5642".
     send of the mail with `SET NX` (`email-late-claim`). A mark, a lost claim and a fault
     each settle `not_sent`, and nothing goes. The late send goes through
     `POST /email/send`, so it writes the mark of its own send.
+
+    The claim covers the race of two presses only. Its value holds the time of the claim
+    and the card id, and it lives 15 minutes. A claim older than the time this card asked,
+    less 30 seconds, is no claim, and the act takes it over in one atomic step. So a late
+    send on Monday never locks out the card of Tuesday. A late act that took the claim and
+    then failed locks out no later card.
 16. **Each newer approved card of the chat.** The second fence reads each card of the
     member in the thread approved after this card was asked, with a bare `APPROVE` or an
     `APPROVE <payload>`, whatever its title (`pending_ask.approvals_since`). Each one
@@ -22331,8 +22338,9 @@ Known gaps. Each one stays open, and the first one waits for an owner decision.
    live path sends its own payload, and it never reads the sent-mail mark. Task 5642 has
    the same gap on main. This change does not touch the live path.
 2. One race stays. A live send in another chat can write its mark just after the second
-   read of rule 15. Then the late send and the live send can both go.
-   The window is a few milliseconds.
+   read of rule 15. Then the late send and the live send can both go. Each send path
+   writes its mark first. On `POST /email/send`, the window is some milliseconds. On a
+   draft send or a forward, it also holds the database read of the draft or of the mail.
 3. A failed write of the sent-mail mark hides that send from the late act. Only rule 16
    can then see its card, and only in the same chat.
 4. A send outside Metorite, such as in Gmail itself, writes no mark.

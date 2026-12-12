@@ -34,9 +34,9 @@ export type CardActOutcome =
   | "expired"
   | "unknown"
   | "answered"
-  /** A newer card of the chat already sent this mail (`late_card.NEWER_SENT`). */
+  /** The member already sent or scheduled this mail another way (`late_card.NEWER_SENT`). */
   | "newer_sent"
-  /** A twin of this card was already answered (`late_card.NEWER_ANSWERED`). */
+  /** The member approved a newer card, so this one closed (`late_card.NEWER_ANSWERED`). */
   | "newer_answered";
 
 const OUTCOMES: ReadonlySet<string> = new Set<CardActOutcome>([
@@ -134,12 +134,12 @@ export function cardActText(r: CardActResult, label: string): string {
       return `Not confirmed · ${label}. The mail server did not confirm the send. Check Sent before you draft it again.`;
     case "answered":
       return `Not sent · ${label}. Someone already answered this card. Check Sent before you ask again.`;
+    // Task 6226: the evidence is an attempt or a schedule, never a delivered
+    // mail, and any newer approved card closes this one. The words say so.
     case "newer_sent":
-      return hhmm
-        ? `Not sent · ${label}. A newer card already sent this mail at ${hhmm}. Check Sent.`
-        : `Not sent · ${label}. A newer card already sent this mail. Check Sent.`;
+      return `Not sent · ${label}. You already sent or scheduled this mail from another card or from Email. Check Sent.`;
     case "newer_answered":
-      return `Not sent · ${label}. A newer card of this mail was already answered. Check Sent before you ask again.`;
+      return `Not sent · ${label}. You approved a newer card, so this card closed. Check Sent before you send again.`;
     case "not_sent":
       return `Not sent · ${label}. ${r.message ?? "Nothing was sent. Ask the assistant to draft it again."}`;
   }

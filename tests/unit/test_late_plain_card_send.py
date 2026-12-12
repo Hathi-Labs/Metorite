@@ -649,6 +649,56 @@ async def test_a_mail_sent_before_the_card_was_asked_lets_it_send(world) -> None
     assert (await _press(a))["card"]["action"] == "send"
 
 
+def _age_marks(world: dict[str, Any], days: int = 1) -> None:
+    """Move each sent-mail mark and each late claim back by *days*: the late
+    send of card A then happened on an earlier day."""
+    from datetime import UTC, datetime, timedelta
+
+    from gateway.routes.email.transport import sent_mark
+
+    old = (datetime.now(UTC) - timedelta(days=days)).isoformat()
+    for k, fields in world["redis"].hashes.items():
+        if sent_mark.NAMESPACE in k:
+            world["redis"].hashes[k] = {p: old for p in fields}
+    for k, value in list(world["redis"].keys.items()):
+        if sent_mark.CLAIM_NAMESPACE in k:
+            world["redis"].keys[k] = json.dumps({**json.loads(value), "at": old})
+
+
+async def test_a_mail_sent_late_yesterday_never_locks_out_a_new_card(world) -> None:
+    """Review of a2d71d65, P1. Monday: card A of "Plant visit" sends late.
+    Tuesday: card B of the same mail parks, and the member presses it late.
+    B sends once. Mutation: give the late claim the life of a card with no
+    time test, and B refuses with NEWER_SENT."""
+    a = await _parked_plain(world)
+    assert (await _press(a))["card"]["action"] == "send"
+    _age_marks(world)
+    b = await _parked_plain(world, detail="From Work · Plant visit (Tuesday)")
+    assert (await _press(b))["card"]["action"] == "send"
+    assert len(world["sends"].mails) == 2
+
+
+async def test_a_claim_of_a_late_act_that_failed_never_locks_out_a_later_card(
+    world, monkeypatch,
+) -> None:
+    """Card A takes the late claim, then its act fails before the provider.
+    A card asked after that sends. Mutation: no takeover of an old claim."""
+    a = await _parked_plain(world)
+
+    async def broken(*_a: Any, **_k: Any) -> Any:
+        raise HTTPException(status_code=422, detail="refused before the provider")
+
+    real = nm.act_new_mail
+    monkeypatch.setattr(nm, "act_new_mail", broken)
+    detail = await _refused(a)
+    assert detail["outcome"] == late_card.NOT_SENT and world["sends"].mails == []
+    monkeypatch.setattr(nm, "act_new_mail", real)
+    _age_marks(world)
+    b = await _parked_plain(world, detail="From Work · Plant visit (again)")
+    assert (await _press(b))["card"]["action"] == "send"
+    assert len(world["sends"].mails) == 1
+
+
 async def test_the_late_send_writes_the_mark_so_a_second_card_stops(world) -> None:
     """The late send goes through ``POST /email/send``, so it writes the mark.
     A third card of the mail, in another thread, then sends nothing."""

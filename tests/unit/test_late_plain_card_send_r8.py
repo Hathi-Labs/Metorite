@@ -60,7 +60,7 @@ from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: E402, F401
     app_engine,
     promoted,
 )
-from tests.unit.test_late_plain_card_send import seam_sends  # noqa: E402
+from tests.unit.test_late_plain_card_send import _age_marks, seam_sends  # noqa: E402
 from tests.unit.test_pending_ask_store import (  # noqa: E402, F401
     _ALICE,
     _CAROL,
@@ -466,3 +466,16 @@ async def test_a_press_whose_mark_is_taken_sends_nothing(email, monkeypatch) -> 
         await _press(email, rid)
     assert exc.value.detail["outcome"] == late_card.NOT_SENT
     assert email["sends"].mails == []
+
+
+async def test_a_mail_sent_late_yesterday_never_locks_out_a_new_card(email) -> None:
+    """Review of a2d71d65, P1, on the real rows: card A sends late on Monday.
+    On Tuesday card B of the same mail parks and is pressed late. B sends
+    once. Mutation: no takeover of an old late claim."""
+    a = await _parked_plain(email)
+    assert (await _press(email, a))["card"]["action"] == "send"
+    _age_marks(email)
+    b = await _parked_plain(email, detail="From Work · Plant visit (Tuesday)")
+    out = await _press(email, b)
+    assert out is not None and out["card"]["action"] == "send"
+    assert len(email["sends"].mails) == 2

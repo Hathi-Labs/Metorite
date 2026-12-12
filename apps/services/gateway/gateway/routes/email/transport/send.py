@@ -326,6 +326,13 @@ async def send_email(
     the provider id here, so a chat reply threads (MB-5).
     """
     owner = user.email or "anonymous"
+    # Task 6226: the sent-mail mark, first, before any read, the provider
+    # sign-in and the provider call, so the window of a late press is short.
+    # Off unless CHAT_LATE_PLAIN_SEND_ORGS names the org. It never fails the
+    # send, and it never refuses or changes it.
+    await sent_mark.note_send(
+        str(getattr(user, "organization_id", None) or ""), owner,
+        subject=req.subject, to=req.to, cc=req.cc, bcc=req.bcc)
     # Task 3605: a Markdown body becomes the two parts here, before any read.
     body_text, body_html = _bodies_of(req)
     async with _tenant_session() as db:
@@ -426,12 +433,6 @@ async def send_email(
             from gateway.routes.email.automation.drafting import (
                 _mail_too_large,
             )
-            # Task 6226: the sent-mail mark, before the provider call. Off
-            # unless CHAT_LATE_PLAIN_SEND_ORGS names the org, and it never
-            # fails the send.
-            await sent_mark.note_send(
-                str(getattr(user, "organization_id", None) or ""), owner,
-                subject=req.subject, to=req.to, cc=req.cc, bcc=req.bcc)
             with _mail_too_large(), _mail_server_refused(sess.provider):
                 msg_id = await sess.provider.send_message(
                     to=req.to,

@@ -4612,6 +4612,24 @@ async def _lock_draft_send(db: Any, draft_id: str) -> None:
         raise HTTPException(status_code=409, detail=DRAFT_SENDING_DETAIL)
 
 
+async def _note_draft_send(user: UserContext, drow: Any) -> None:
+    """The sent-mail mark of a draft send (task 6226, ``transport/sent_mark``).
+    Off unless ``CHAT_LATE_PLAIN_SEND_ORGS`` names the org: then it reads no
+    address column. It never raises, so it never fails the send."""
+    from gateway.routes.email.transport import sent_mark
+
+    org = str(getattr(user, "organization_id", None) or "")
+    if not sent_mark.mark_on(org):
+        return
+    try:
+        people = {c: _draft_addresses(getattr(drow, f"{c}_addresses"))
+                  for c in ("to", "cc", "bcc")}
+    except Exception as exc:  # the class only: the send goes on
+        _log.warning("email.sent_mark_failed", error=type(exc).__name__)
+        return
+    await sent_mark.note_send(org, user.email or "", subject=drow.subject or "", **people)
+
+
 @router.post("/drafts/send")
 async def send_draft_endpoint(
     req: DraftSendRequest,
@@ -4633,6 +4651,9 @@ async def send_draft_endpoint(
         ), {"id": req.draft_id, "aid": req.account_id})).fetchone()
         if not drow:
             raise HTTPException(status_code=404, detail="Draft not found")
+        # Task 6226: the sent-mail mark, as soon as the draft is known and
+        # before the provider sign-in. It never fails, refuses or changes it.
+        await _note_draft_send(user, drow)
         # Send only what the card of the email assistant showed. A changed
         # row answers 409 before any provider call (EM-T13b-1).
         if req.expect is not None and not _draft_matches(drow, req.expect):
@@ -4672,14 +4693,6 @@ async def send_draft_endpoint(
             to = _draft_addresses(drow.to_addresses)
             cc = _draft_addresses(drow.cc_addresses)
             bcc = _draft_addresses(drow.bcc_addresses)
-            # Task 6226: the sent-mail mark, before each provider write. Off
-            # unless CHAT_LATE_PLAIN_SEND_ORGS names the org, and it never
-            # fails the send.
-            from gateway.routes.email.transport import sent_mark
-
-            await sent_mark.note_send(
-                str(getattr(user, "organization_id", None) or ""), user.email or "",
-                subject=drow.subject or "", to=to, cc=cc, bcc=bcc)
 
             async def _send_new_and_trash() -> None:
                 # Fallback (e.g. IMAP): send a fresh message threaded via the

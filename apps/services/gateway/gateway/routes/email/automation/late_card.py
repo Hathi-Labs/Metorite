@@ -97,9 +97,13 @@ WORDS = {
     EXPIRED: "This card expired, so nothing was sent. Ask the assistant to draft it again.",
     UNKNOWN: "The mail server did not confirm the send. Check Sent before you draft it again.",
     ANSWERED: "Someone already answered this card. Check Sent before you ask again.",
-    NEWER_SENT: "A newer card already sent this mail at {at}. It was not sent again.",
-    NEWER_ANSWERED: ("A newer card of this mail was already answered, so nothing was sent. "
-                     "Check Sent before you ask again."),
+    # Task 6226 (review of a2d71d65, P3): the words claim only what the
+    # evidence shows. A mark or a newer answer records an attempt or a
+    # schedule, not a delivered mail.
+    NEWER_SENT: ("You already sent or scheduled this mail from another card or from "
+                 "Email, so nothing was sent. Check Sent."),
+    NEWER_ANSWERED: ("You approved a newer card, so this card closed and nothing was sent. "
+                     "Check Sent before you send again."),
 }
 #: The words when the sending mark cannot be written. Nothing was sent.
 NOT_RECORDED = ("This card could not be recorded, so nothing was sent. "
@@ -451,7 +455,8 @@ async def _take_mail(org: str, me: str, row: dict[str, Any], answer: str,
         sent = await sent_mark.sent_since(org, me, subject=subject, people=people,
                                           since=str(row.get("asked_at") or ""))
         took = not sent and await sent_mark.claim_late(
-            org, me, subject=subject, people=people, card_id=request_id)
+            org, me, subject=subject, people=people, card_id=request_id,
+            since=str(row.get("asked_at") or ""))
     except Exception as exc:  # the class only
         _log.warning("email.card_late_refused", reason="take_failed",
                      error=type(exc).__name__)
