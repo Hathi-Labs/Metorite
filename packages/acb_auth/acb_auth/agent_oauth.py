@@ -901,6 +901,23 @@ def box_health_allowed(organization_id: object) -> bool:
     return ALL_ORGS in orgs or org in orgs
 
 
+def foreman_map_allowed(organization_id: object) -> bool:
+    """True when ``foreman_map_orgs`` allows *organization_id* (FORGE-W12a).
+
+    The ONE reader of ``FOREMAN_MAP_ORGS``, for both units. It keeps the read
+    of the Foreman screen (:data:`FOREMAN_MAP_ROUTE`) dark: the edge door and
+    the gateway route answer 404 for an organization that it refuses. The
+    shape and the parser are those of ``agent_box_health_orgs``, and the
+    default is empty. The caller passes the organization of the session or
+    of the token row, never request input.
+    """
+    org = _canonical_org(organization_id)
+    if org is None:
+        return False
+    orgs = _parse_orgs(str(get_settings().foreman_map_orgs or ""))
+    return ALL_ORGS in orgs or org in orgs
+
+
 def limit_alerts_allowed(organization_id: object) -> bool:
     """True when ``agent_limit_alerts_orgs`` allows *organization_id*
     (LIMIT-1b, ``agent_coordination.md`` §3.12.20 rule 9).
@@ -2901,6 +2918,7 @@ __all__ = [
     "file_upload_allowed",
     "file_upload_any",
     "fleet_playbook_allowed",
+    "foreman_map_allowed",
     "forge_playbook_allowed",
     "granted_scope",
     "image_upload_allowed",

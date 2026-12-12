@@ -24,8 +24,8 @@ at branch 0 (``agent_oauth.BOX_READ_ROUTES``) and again here
 **The answer.** ``map``, ``machines`` and ``me``, the address of the member
 of the box. The edge reads ``me`` to mark the own values, and drops it.
 
-**Dark.** 404 while ``AGENT_BOX_HEALTH_ORGS`` does not hold the org (the
-router gate). Then the ONE 404 of the map while ``AGENTS_VIEW_ORGS`` or
+**Dark.** 404 while ``AGENT_BOX_HEALTH_ORGS`` or ``FOREMAN_MAP_ORGS`` does
+not hold the org (the two router gates). Then the ONE 404 of the map while ``AGENTS_VIEW_ORGS`` or
 ``AGENT_MAP_ORGS`` leaves the org out. Fences:
 ``tests/unit/test_foreman_map_door.py`` and
 ``tests/unit/test_foreman_map_door_r8.py``.
@@ -37,7 +37,7 @@ import dataclasses
 from typing import Any
 
 from acb_auth import UserContext, agent_oauth, get_current_user, require_feature_router
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from gateway.routes.box_health import _box_caller, list_agent_machines, require_box_health
 from gateway.routes.projects.agent_summary import agents_overview
 
@@ -45,9 +45,22 @@ from gateway.routes.projects.agent_summary import agents_overview
 #: of this route never takes it.
 _ORG_READ = "data:org:read"
 
+
+
+async def require_foreman_map(user: UserContext = Depends(get_current_user)) -> None:
+    """404 while ``FOREMAN_MAP_ORGS`` does not hold the caller's org. The
+    body is the one 404 of each dark cause. The org is the one of the
+    session, never request input (R5)."""
+    if not agent_oauth.foreman_map_allowed(getattr(user, "organization_id", None)):
+        raise HTTPException(status_code=404, detail="Not Found")
+
+
+#: The two flags first, so a dark route answers 404 for every caller and
+#: reads nothing. Then the feature gate of the Projects router.
 router = APIRouter(
     prefix=agent_oauth.FOREMAN_MAP_ROUTE, tags=["foreman"],
-    dependencies=[Depends(require_box_health), require_feature_router("projects")],
+    dependencies=[Depends(require_box_health), Depends(require_foreman_map),
+                  require_feature_router("projects")],
 )
 
 
@@ -75,4 +88,4 @@ async def foreman_map(user: UserContext = Depends(get_current_user)) -> dict[str
     return {"map": found, "machines": machines, "me": member}
 
 
-__all__ = ["foreman_map", "own_boxes_only", "router"]
+__all__ = ["foreman_map", "own_boxes_only", "require_foreman_map", "router"]

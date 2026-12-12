@@ -1823,6 +1823,20 @@ class FlagRegistry(BaseSettings):
     # section 9.3.
     focus_log_orgs: str = ""
 
+    # ── Metorite Forge: the read of the Foreman screen (FORGE-W12a, task 6204,
+    #    metorite_forge.md §4.2 and §14.2) ─────────────────────────────────────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. On, a Foreman with a `box:runner` token reads the Agents map
+    # of its member and the member's own machines through `GET /foreman/map`.
+    # Off, the edge door and the gateway route answer the one 404 before any
+    # read. The one reader is `acb_auth.agent_oauth.foreman_map_allowed`. The
+    # gateway and the edge both read it, so both units need the same value. A
+    # SIGHUP reload applies a change in the gateway. On, the token of a machine
+    # reads task titles (a widening of Q18), so the flip is owner-only
+    # (`enforcement-flip`). Fence: tests/unit/test_foreman_map_door.py.
+    foreman_map_orgs: str = ""
+
     # ── Metorite Forge: the start order (FORGE-3, task 5956,
     #    metorite_forge.md §4 and §14.2) ─────────────────────────────────────
     #
@@ -3329,6 +3343,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     decide_feature_modes
     due_push_orgs
     fleet_playbook_orgs
+    foreman_map_orgs
     forge_orgs
     forge_playbook_orgs
     github_app_orgs

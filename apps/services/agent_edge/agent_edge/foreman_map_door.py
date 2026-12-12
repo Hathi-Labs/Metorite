@@ -30,8 +30,8 @@ A value that is the word ``you`` already stays as it is. The screen reads
 those fields only from addresses. Only this door masks. The two tools are
 not changed.
 
-**The order of the checks.** The token, the dark flag
-``AGENT_BOX_HEALTH_ORGS``, the scope ``box:runner``, the request shape, the
+**The order of the checks.** The token, the dark flags
+``AGENT_BOX_HEALTH_ORGS`` and ``FOREMAN_MAP_ORGS``, the scope ``box:runner``, the request shape, the
 signing key, then the call. The token check is :func:`foreman_door._caller`,
 so a token answers here as it answers at the sync door. The gateway gives the
 ONE 404 of the map while ``AGENTS_VIEW_ORGS`` or ``AGENT_MAP_ORGS`` leaves the
@@ -66,14 +66,29 @@ ANSWER_KEYS: tuple[str, ...] = ("map", "machines")
 #: The word of each value that is the address of the member of the box.
 YOU = "you"
 
-#: An address in a text: a local part, ``@`` or the percent form ``%40``,
-#: and a domain. A domain can hold letters outside ASCII (an IDN), and it
-#: can be one bare host with no dot (``localhost``). The sign and the domain
-#: stay, and the local part keeps its first character. A ``@`` with a space
-#: or nothing before it (``use @mentions``, ``5 @ 3``) is no address.
+#: The longest text that the mask reads. The door cuts each string to this
+#: length before the match, with no mark, so the cost of a string has a hard
+#: ceiling. A title or a name of the map is far shorter.
+TEXT_MAX = 2000
+
+#: One character of a local part.
+_LOCAL_CHAR = r"[^\s@\"'<>(),;:\[\]{}]"
+#: One label of a domain: letters and digits (an IDN too), a hyphen inside.
+_LABEL = r"[^\W_](?:[\w-]{0,60}[^\W_])?"
+
+#: An address in a text: a local part, ``@`` or the percent form ``%40``, and
+#: a domain. The domain holds 1 to 7 labels and a dot each, and then a last
+#: label of 2 or more letters (an IDN too, or its ``xn--`` form). So
+#: ``react@18.2.0``, ``build@main`` and ``user@localhost`` are no address.
+#: A local part of more than 64 characters is no address either. The local part
+#: starts at the start of the text or after a character that cannot be in
+#: it, and it holds 1 to 64 characters. So the match tries one start for
+#: each word, and each quantifier has a bound. The sign and the domain stay,
+#: and the local part keeps its first character. A ``@`` with a space or
+#: nothing before it (``use @mentions``, ``5 @ 3``) is no address.
 _ADDRESS = re.compile(
-    r"([^\s@\"'<>(),;:\[\]{}]+)(@|%40)"
-    r"([^\W_](?:[\w-]*[^\W_])?(?:\.[^\W_](?:[\w-]*[^\W_])?)*)",
+    rf"(?<!{_LOCAL_CHAR})({_LOCAL_CHAR}{{1,64}})(@|%40)"
+    rf"((?:{_LABEL}\.){{1,7}}(?:[^\W\d_]{{2,63}}|xn--[a-z0-9-]{{1,59}}))(?![\w-])",
     re.IGNORECASE)
 
 
@@ -89,14 +104,14 @@ def _own(me: Any) -> str | None:
 
 
 def masked(value: Any, me: str | None = None) -> Any:
-    """*value* with each address in each string masked. A string that is the
-    address *me* alone (after trim, in any case) becomes :data:`YOU`. Keys
+    """*value* with each address in each string masked, and each string cut to
+    :data:`TEXT_MAX` characters. A string that is the address *me* alone (after trim, in any case) becomes :data:`YOU`. Keys
     stay, because each key of the two shapes is a fixed word or a pattern
     with no ``@``."""
     if isinstance(value, str):
         if me is not None and value.strip().lower() == me:
             return YOU
-        return _ADDRESS.sub(_mask_one, value)
+        return _ADDRESS.sub(_mask_one, value[:TEXT_MAX])
     if isinstance(value, list):
         return [masked(item, me) for item in value]
     if isinstance(value, dict):
@@ -142,7 +157,8 @@ def _mapped(answer: Answer) -> Response:
 
 async def _serve(request: Request) -> Response:
     caller = await _caller(request)
-    if not agent_oauth.box_health_allowed(caller.lookup.organization_id):
+    org = caller.lookup.organization_id
+    if not (agent_oauth.box_health_allowed(org) and agent_oauth.foreman_map_allowed(org)):
         return _not_found()
     if not tools.is_box_runner(caller):
         raise _Refused(403, agent_oauth.BOX_ONLY_CODE)

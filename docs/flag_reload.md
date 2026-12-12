@@ -1332,6 +1332,16 @@ The flip is owner-only.
 `/projects/my/focus-sessions` route answers 404 before any database work. A
 reload applies it. The flip stays OWNER-GATE (`enforcement-flip`).
 
+`FOREMAN_MAP_ORGS` turns on the read of the Foreman screen for each org
+(`metorite_forge.md` §4.2 and §14.2, FORGE-W12a). For a listed org, or for
+each org with `*`, a Foreman reads the Agents map and the own machines of its
+member (`GET /foreman/map`). Empty, the default, makes the edge door and the
+gateway route answer 404 before any read. Its one reader is
+`acb_auth.agent_oauth.foreman_map_allowed`, and a reload applies a change on
+the gateway. The edge restarts through `scripts/flag_flip.py` (`EDGE_FLAGS`).
+On, the token of a machine reads the titles of tasks, so the flip is owner-only
+(`enforcement-flip`).
+
 `FORGE_ORGS` turns on the start order of Metorite Forge for each org
 (`metorite_forge.md` §4 and §14.2, FORGE-3). For a listed org, a member orders
 a start of a coding agent at one of their own seats through

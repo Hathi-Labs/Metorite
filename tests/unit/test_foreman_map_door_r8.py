@@ -147,7 +147,7 @@ def _run(ws: Any, task: str, member: str, seat: str) -> str:
 async def fm(live, monkeypatch):  # noqa: F811 (a fixture)
     """The live app with the map on, three runs and three machines."""
     for name, value in (("agent_runs_enabled", True), ("agents_view_orgs", "*"),
-                        ("agent_map_orgs", "*")):
+                        ("agent_map_orgs", "*"), ("foreman_map_orgs", "*")):
         monkeypatch.setattr(get_settings(), name, value, raising=False)
     with live.admin.begin() as c:
         c.execute(text("DELETE FROM pm_agent_runs"))
@@ -266,7 +266,21 @@ class TestTheRead:
         assert await read(fm, "unknown") == (401, {"error": "invalid_token"})
 
     @pytest.mark.parametrize("flag", ["agent_box_health_orgs", "agents_view_orgs",
-                                      "agent_map_orgs"])
+                                      "agent_map_orgs", "foreman_map_orgs"])
     async def test_each_flag_off_is_the_one_404(self, fm, monkeypatch, flag) -> None:
         monkeypatch.setattr(get_settings(), flag, fm.org_b)
         assert await read(fm) == NOT_FOUND
+
+    @pytest.mark.parametrize("value", ["", "org_b"])
+    async def test_the_gateway_route_is_dark_without_the_map_flag(
+            self, fm, monkeypatch, value) -> None:
+        """The gateway checks ``FOREMAN_MAP_ORGS`` too, past the edge."""
+        from tests.unit.test_agent_box_health_r8 import _signed
+
+        monkeypatch.setattr(get_settings(), "foreman_map_orgs",
+                            fm.org_b if value else "")
+        r = await _signed(fm, "seat_a", "GET", agent_oauth.FOREMAN_MAP_ROUTE)
+        assert (r.status_code, r.json()) == NOT_FOUND
+        monkeypatch.setattr(get_settings(), "foreman_map_orgs", fm.org_a)
+        r = await _signed(fm, "seat_a", "GET", agent_oauth.FOREMAN_MAP_ROUTE)
+        assert r.status_code == 200 and set(r.json()) == {"map", "machines", "me"}

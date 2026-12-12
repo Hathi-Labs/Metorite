@@ -102,7 +102,8 @@ async def call(token: str | None = TOKEN, *, query: str = "",
 
 
 @pytest.fixture
-def mapped(door):  # noqa: F811 (a fixture)
+def mapped(door, monkeypatch):  # noqa: F811 (a fixture)
+    monkeypatch.setattr(get_settings(), "foreman_map_orgs", ORG, raising=False)
     door.answer = httpx.Response(200, json=GOOD)
     return door
 
@@ -288,10 +289,11 @@ async def test_a_time_out_is_503(mapped, monkeypatch) -> None:
     ("to bob@example.com and amy@x.io", "to b...@example.com and a...@x.io"),
     ("a...@example.com", "a...@example.com"),
     ("no address", "no address"),
-    # Review round 1: a domain outside ASCII, a bare host, the percent form.
+    ("user@localhost", "user@localhost"),
+    # Review round 1: a domain outside ASCII and the percent form.
     ("bob@exämple.com", "b...@exämple.com"),
     ("mail bob@例え.jp now", "mail b...@例え.jp now"),
-    ("user@localhost", "u...@localhost"),
+    ("bob@ex.xn--p1ai", "b...@ex.xn--p1ai"),
     ("bob%40ex.com", "b...%40ex.com"),
     ("BOB%40EX.COM", "B...%40EX.COM"),
     ("a%b@x.com", "a...@x.com"),
@@ -303,6 +305,10 @@ def test_the_mask(raw, want) -> None:
 @pytest.mark.parametrize("raw", [
     "use @mentions", "5 @ 3", "@ the end", "price @ 5 each", "me@", "x@-y",
     "a 100% match", "50%40 off", "no sign at all",
+    # Review round 2: a version or a branch is no address.
+    "react@18.2.0", "build@main", "pin node@20", "a@b.c1",
+    # A local part of more than 64 characters is no address.
+    "x" * 65 + "@example.com",
 ])
 def test_a_text_with_no_address_stays(raw) -> None:
     """A ``@`` with no local part before it, or with no domain after it, is
@@ -330,6 +336,83 @@ def test_the_mask_walks_lists_and_dicts_and_keeps_keys() -> None:
     value = {"k": [{"untrusted_text": "bob@example.com"}, 3, None, True]}
     assert foreman_map_door.masked(value) == {
         "k": [{"untrusted_text": "b...@example.com"}, 3, None, True]}
+
+
+# ── The cost of the mask has a ceiling (review round 2) ─────────────────────
+
+#: A string of about 1 MB for each shape that made the first mask slow.
+_MB = 1_000_000
+_SLOW = {
+    "a": "a" * _MB,
+    "a@": "a@" * (_MB // 2),
+    "%40": "%40" * (_MB // 3),
+    "a@a.": "a@a." * (_MB // 4),
+    "local": "x" * (_MB - 12) + "@example.com",
+}
+
+
+@pytest.mark.parametrize("name", sorted(_SLOW))
+def test_a_long_string_is_masked_fast(name) -> None:
+    import time
+
+    started = time.perf_counter()
+    out = foreman_map_door.masked(_SLOW[name], "a@example.com")
+    assert time.perf_counter() - started < 0.5, name
+    assert len(out) <= foreman_map_door.TEXT_MAX
+
+
+def test_the_cut_drops_the_rest_with_no_mark() -> None:
+    raw = "t" * foreman_map_door.TEXT_MAX + "bob@example.com"
+    assert foreman_map_door.masked(raw) == "t" * foreman_map_door.TEXT_MAX
+
+
+def test_the_pattern_has_a_bound_on_each_repeat() -> None:
+    """No ``+`` and no ``*`` outside a class: each repeat has a bound."""
+    pattern = foreman_map_door._ADDRESS.pattern
+    outside = re.sub(r"\[(?:\\.|[^\]])*\]", "", pattern)
+    assert "+" not in outside and "*" not in outside, outside
+
+
+def test_the_walk_of_300_long_strings_is_fast() -> None:
+    import time
+
+    rows = [{"title": {"untrusted_text": _SLOW[name]}} for name in sorted(_SLOW)] * 60
+    started = time.perf_counter()
+    foreman_map_door.masked({"runs": rows}, "a@example.com")
+    assert time.perf_counter() - started < 2.0
+
+
+# ── The flag of the read (review round 2, FOREMAN_MAP_ORGS) ─────────────────
+
+
+async def test_the_map_flag_off_is_404_and_sends_nothing(mapped, monkeypatch) -> None:
+    monkeypatch.setattr(get_settings(), "foreman_map_orgs", OTHER_ORG)
+    r = await call()
+    assert (r.status_code, r.json()) == (404, NOT_FOUND)
+    assert mapped.sent == []
+    monkeypatch.setattr(get_settings(), "foreman_map_orgs", "")
+    assert (await call()).status_code == 404
+    assert mapped.sent == []
+
+
+async def test_the_map_flag_off_still_checks_the_token_first(mapped, monkeypatch) -> None:
+    monkeypatch.setattr(get_settings(), "foreman_map_orgs", "")
+    assert (await call(None)).json() == PLAIN
+
+
+async def test_an_org_in_the_map_flag_gets_the_answer(mapped, monkeypatch) -> None:
+    monkeypatch.setattr(get_settings(), "foreman_map_orgs", "*")
+    assert (await call()).status_code == 200
+    monkeypatch.setattr(get_settings(), "foreman_map_orgs", ORG)
+    assert (await call()).status_code == 200
+
+
+def test_the_map_flag_reader(monkeypatch) -> None:
+    monkeypatch.setattr(get_settings(), "foreman_map_orgs", "", raising=False)
+    assert not agent_oauth.foreman_map_allowed(ORG)
+    monkeypatch.setattr(get_settings(), "foreman_map_orgs", ORG, raising=False)
+    assert agent_oauth.foreman_map_allowed(ORG)
+    assert not agent_oauth.foreman_map_allowed("acme")
 
 
 # ── The two locks of the gateway side ───────────────────────────────────────
