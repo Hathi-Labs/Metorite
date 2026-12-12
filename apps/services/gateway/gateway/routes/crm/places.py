@@ -248,8 +248,14 @@ def plan_place(
             city = pd.find_city(place["country_code"], place["city"], place["state_code"])
         place["lat"], place["lng"] = (city.lat, city.lng) if city else (None, None)
         place["place_precision"] = _finest(place)
-        typed_any = any(place[k] for k in TYPED_FIELDS)
-        place["place_source"] = "typed" if typed_any else None
+        # A value typed in this body makes the place typed. A body that types
+        # nothing keeps the source of before, so a GSTIN place stays one.
+        if any(typed.values()):
+            place["place_source"] = "typed"
+        elif any(place[k] for k in TYPED_FIELDS):
+            place["place_source"] = stored.get("place_source") or "typed"
+        else:
+            place["place_source"] = None
     if not place["state_name"] and gstin_state and place["country_code"] in (None, pd.INDIA):
         # Rule 5: the GSTIN fills an empty state, and never a typed one.
         place["state_name"] = pd.STATE_NAME[gstin_state]

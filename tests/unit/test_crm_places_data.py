@@ -227,6 +227,16 @@ def test_a_gstin_fills_an_empty_state_only() -> None:
                       "place_precision": "state", "place_source": "typed"}, "KA") == {}
 
 
+def test_a_write_that_types_nothing_keeps_the_source() -> None:
+    filled = _plan({}, gstin="KA")
+    assert filled["place_source"] == "gstin"
+    # A later write of the record that names no place changes nothing.
+    assert _plan({}, filled, "KA") == {}
+    assert _plan({}, filled) == {}
+    # A typed city makes the place typed.
+    assert _plan({"city": "Mysuru"}, filled)["place_source"] == "typed"
+
+
 def test_a_new_pin_moves_the_place_and_an_unchanged_one_keeps_its_point() -> None:
     first = _plan({"pin": "560066"})
     assert _plan({}, first) == {}, "nothing changes"
