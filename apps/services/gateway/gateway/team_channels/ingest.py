@@ -33,7 +33,18 @@ Rules that must stay true:
   failure raises :class:`IngestError`, which carries none of them, and no
   link to the first error.
 
-Fence: ``tests/unit/test_team_chats_r8.py``.
+TC-WA-1 (task 4485, D272, §7.10 and §7.12) adds the live source:
+
+* :func:`apply_change` applies an edit or a delete of the live device to its
+  target. An edit applies only when its sender is the sender of the target. A
+  delete applies from that sender, or with ``by_admin``
+  (:func:`admin_delete_erases`). A deleted row has the kind ``deleted`` and
+  an empty body.
+* This module is the ONE writer of ``team_channel_gaps`` (migration 771):
+  :func:`record_gaps` and :func:`close_gaps`.
+
+Fences: ``tests/unit/test_team_chats_r8.py``,
+``tests/unit/test_wa_trial_ingest_r8.py``.
 """
 
 from __future__ import annotations
@@ -106,7 +117,30 @@ def sender_hashes(label: str | None, address: str | None) -> tuple[str, ...]:
 
 
 class IngestError(TeamChannelError):
-    """The database refused an import. It holds no value of any message."""
+    """The database refused an import. It holds no value of any message.
+
+    ``failure`` is the class and the SQLSTATE of the database error, such as
+    ``OperationalError:57014``. It holds no value of the statement.
+    """
+
+    def __init__(self, code: str, message: str, failure: str = "") -> None:
+        super().__init__(code, message)
+        self.failure = failure
+
+
+#: The SQLSTATE classes of a fault of the data of one row: a data exception
+#: (22) and an integrity rule (23). Each other failure is a fault of the
+#: database, and a caller may try again later.
+_ROW_FAULTS: tuple[str, ...] = ("22", "23")
+
+
+def row_fault(failure: str) -> bool:
+    """True when *failure* (``IngestError.failure``) is a fault of the data of
+    one row, and not of the database. The door of the live source answers a
+    fault of a row with a 200 and an empty ``stored``, and a fault of the
+    database with a 503 (``team_chats.md`` §7.12.2 rule 11)."""
+    _, _, state = (failure or "").partition(":")
+    return state[:2] in _ROW_FAULTS
 
 
 @dataclass(frozen=True)
@@ -270,16 +304,21 @@ def _digits(address: str | None) -> str | None:
     return digits if 0 < len(digits) <= _MAX_DIGITS else None
 
 
+#: The ``failure`` of a message that the store cannot hold: a fault of the
+#: data of one row (SQLSTATE class 22), never of the database.
+ROW_INVALID = "InvalidRow:22023"
+
+
 def _row(m: SourceMessage) -> dict[str, Any]:
     """The columns of one message. A key, a kind or a time that the store
     cannot hold is a fault of the source, and it stops the import."""
     key = clean_text(m.source_key or "", _MAX_KEY + 1)
     if not key or len(key) > _MAX_KEY:
-        raise IngestError("bad_key", "a message key has 1 to 255 characters")
+        raise IngestError("bad_key", "a message key has 1 to 255 characters", ROW_INVALID)
     if m.kind not in KINDS:
-        raise IngestError("bad_kind", "unknown message kind")
+        raise IngestError("bad_kind", "unknown message kind", ROW_INVALID)
     if m.sent_at.tzinfo is None:
-        raise IngestError("bad_time", "a message time needs a time zone")
+        raise IngestError("bad_time", "a message time needs a time zone", ROW_INVALID)
     return {
         "source_key": key,
         "sent_at": m.sent_at,
@@ -427,7 +466,7 @@ async def ingest_messages(
         # A traceback of the old one prints the text of the messages.
         _log.warning("team_chats.ingest_failed", channel_id=cid, import_id=iid,
                      source=source, read=tally.read, error=failed)
-        raise IngestError("ingest_failed", "the messages could not be stored")
+        raise IngestError("ingest_failed", "the messages could not be stored", failed)
     counts = tally.counts()
     _log.info("team_chats.ingested", channel_id=cid, import_id=iid, source=source,
               read=counts.read, added=counts.added, skipped=counts.skipped,
@@ -471,3 +510,220 @@ async def forget_importer(db: Any, email: str) -> int:
     if not who:
         return 0
     return int((await _execute(db, _FORGET_SQL, {"email": who})).rowcount or 0)
+
+
+# ── The live source: an edit, a delete and the holes (TC-WA-1) ─────────────
+
+#: What happened in a group goes with its message (D-TCH-9). An UPDATE fires
+#: no cascade, so an edit and a delete drop the insights of the old text in
+#: the same statement, and the marks go by their cascade. The statement gives
+#: the count of the changed rows.
+_DROP_INSIGHTS = f""",
+dropped AS (
+    DELETE FROM team_channel_insights
+     WHERE organization_id = {_BOUND_ORG}
+       AND channel_id = CAST(:cid AS uuid)
+       AND message_id IN (SELECT id FROM changed)
+)
+SELECT count(*) FROM changed"""
+
+#: The edit of one message of the live source. Only the sender of the target
+#: edits it: the same id at the provider, or the same digits of a phone. One
+#: person shows as a LID in one message and as a phone in the next. A deleted
+#: row stays deleted.
+_EDIT_SQL = f"""
+WITH changed AS (
+UPDATE team_channel_messages
+   SET body = CAST(:body AS text), media_name = CAST(:media AS text), edited = true
+ WHERE organization_id = {_BOUND_ORG}
+   AND channel_id = CAST(:cid AS uuid)
+   AND source = CAST(:source AS text)
+   AND source_key = CAST(:target AS text)
+   AND kind <> 'deleted'
+   AND ((CAST(:sid AS text) IS NOT NULL AND sender_id = CAST(:sid AS text))
+        OR (CAST(:phone AS text) IS NOT NULL AND sender_address = CAST(:phone AS text)))
+RETURNING id
+){_DROP_INSIGHTS}
+"""
+
+#: The delete of one message of the live source: the text goes, and the row
+#: stays as a mark. ``:admin`` is the rule of :func:`admin_delete_erases`.
+_DELETE_SQL = f"""
+WITH changed AS (
+UPDATE team_channel_messages
+   SET kind = 'deleted', body = '', media_name = NULL
+ WHERE organization_id = {_BOUND_ORG}
+   AND channel_id = CAST(:cid AS uuid)
+   AND source = CAST(:source AS text)
+   AND source_key = CAST(:target AS text)
+   AND (CAST(:admin AS boolean)
+        OR (CAST(:sid AS text) IS NOT NULL AND sender_id = CAST(:sid AS text))
+        OR (CAST(:phone AS text) IS NOT NULL AND sender_address = CAST(:phone AS text)))
+RETURNING id
+){_DROP_INSIGHTS}
+"""
+
+#: The keys of the source that the channel holds, out of *keys*.
+_HELD_KEYS_SQL = f"""
+SELECT source_key
+  FROM team_channel_messages
+ WHERE organization_id = {_BOUND_ORG}
+   AND channel_id = CAST(:cid AS uuid)
+   AND source = CAST(:source AS text)
+   AND source_key = ANY(CAST(:keys AS text[]))
+"""
+
+#: One hole for each active channel of the list, in the bound org. A repeat of
+#: the same hole changes nothing (``uq_team_channel_gaps_once``).
+_GAPS_SQL = f"""
+WITH added AS (
+    INSERT INTO team_channel_gaps
+           (organization_id, channel_id, reason, from_at, to_at, message_key)
+    SELECT {_BOUND_ORG}, c.id, CAST(:reason AS text), CAST(:from_at AS timestamptz),
+           CAST(:to_at AS timestamptz), CAST(:key AS text)
+      FROM team_channels c
+     WHERE c.organization_id = {_BOUND_ORG}
+       AND c.state = 'active'
+       AND c.id = ANY(CAST(:cids AS uuid[]))
+    ON CONFLICT (organization_id, channel_id, reason, from_at, to_at, message_key) DO NOTHING
+    RETURNING 1
+)
+SELECT count(*) FROM added
+"""
+
+#: A message with the id of an undecryptable hole closes that hole.
+_CLOSE_GAPS_SQL = f"""
+UPDATE team_channel_gaps
+   SET closed_at = now()
+ WHERE organization_id = {_BOUND_ORG}
+   AND channel_id = CAST(:cid AS uuid)
+   AND reason = 'undecryptable'
+   AND closed_at IS NULL
+   AND message_key = ANY(CAST(:keys AS text[]))
+"""
+
+GAP_REASONS: tuple[str, ...] = ("offline", "undecryptable")
+_MAX_GAP_KEY = 200
+
+
+def admin_delete_erases() -> bool:
+    """The rule of a delete with ``by_admin``: a group admin deleted the
+    message of another person. Today the text goes, as for a delete of the
+    sender (``team_chats.md`` §7.10 item 9). The owner is asked. A change of
+    the rule is the one line below."""
+    return True
+
+
+async def _open_live(db: Any, channel_id: Any) -> str:
+    """The id of the active channel, under the row lock of an import."""
+    cid = _channel_uuid(channel_id)
+    if cid is None or (await db.execute(text(_OPEN_SQL), {"cid": cid})).first() is None:
+        raise TeamChannelError("no_channel", "the org holds no such active channel")
+    return cid
+
+
+async def _run(db: Any, sql: str, params: dict[str, Any], what: str) -> Any:
+    """Run one statement of the live source. A failure raises
+    :class:`IngestError`, with no value of the statement."""
+    try:
+        return await db.execute(text(sql), params)
+    except SQLAlchemyError as exc:
+        failed = _failure(exc)
+    _log.warning("team_chats.live_write_failed", what=what, error=failed)
+    raise IngestError("ingest_failed", "the change could not be stored", failed)
+
+
+async def apply_change(
+    db: Any,
+    channel_id: Any,
+    source: str,
+    *,
+    op: str,
+    target_key: str,
+    sender_id: str | None,
+    sender_address: str | None,
+    by_admin: bool = False,
+    body: str = "",
+    media_name: str | None = None,
+) -> bool:
+    """Apply an edit or a delete of the live source to the message
+    *target_key* of the channel. True when a row changed.
+
+    An edit applies only when its sender is the sender of the target. A delete
+    applies from that sender, or with *by_admin* while
+    :func:`admin_delete_erases` holds. The insights of the old text go in the
+    same statement (D-TCH-9). ``sender_address`` is a phone: only its
+    digits count, and a LID gives none. Raises ``bad_source``, ``bad_op``,
+    ``no_channel`` and :class:`IngestError`.
+    """
+    if source not in SOURCES:
+        raise TeamChannelError("bad_source", f"unknown source {source!r}")
+    if op not in ("edit", "delete"):
+        raise TeamChannelError("bad_op", "a change is an edit or a delete")
+    target = clean_text(target_key or "", _MAX_KEY + 1)
+    if not target or len(target) > _MAX_KEY:
+        return False
+    cid = await _open_live(db, channel_id)
+    params: dict[str, Any] = {
+        "cid": cid, "source": source, "target": target,
+        "sid": _opt(sender_id, _MAX_ID), "phone": _digits(sender_address),
+    }
+    if op == "edit":
+        params.update(body=clean_text(body or "", MAX_BODY),
+                      media=_opt(media_name, MAX_MEDIA_NAME))
+        sql = _EDIT_SQL
+    else:
+        params["admin"] = bool(by_admin) and admin_delete_erases()
+        sql = _DELETE_SQL
+    return int((await _run(db, sql, params, op)).scalar_one()) > 0
+
+
+async def held_keys(db: Any, channel_id: Any, source: str, keys: Iterable[str]) -> set[str]:
+    """The keys of *keys* that the channel holds for *source*: what the door
+    of the live source answers as ``stored``."""
+    wanted = [k for k in dict.fromkeys(keys) if k]
+    cid = _channel_uuid(channel_id)
+    if not wanted or cid is None:
+        return set()
+    rows = await _run(db, _HELD_KEYS_SQL, {"cid": cid, "source": source, "keys": wanted}, "held")
+    return set(rows.scalars().all())
+
+
+async def record_gaps(
+    db: Any,
+    channel_ids: Iterable[Any],
+    *,
+    reason: str,
+    from_at: datetime,
+    to_at: datetime,
+    message_key: str = "",
+) -> int:
+    """Write one hole for each active channel of *channel_ids* in the bound org.
+    A repeat of the same hole changes nothing. Gives the count of new rows.
+
+    ``offline`` has an empty key. ``undecryptable`` names the message that did
+    not decrypt. Raises ``bad_gap`` and :class:`IngestError`.
+    """
+    key = message_key or ""
+    if reason not in GAP_REASONS or (reason == "offline") != (key == ""):
+        raise TeamChannelError("bad_gap", "unknown hole")
+    if from_at.tzinfo is None or to_at.tzinfo is None or len(key) > _MAX_GAP_KEY:
+        raise TeamChannelError("bad_gap", "a hole has two times with a zone")
+    cids = [c for c in (_channel_uuid(x) for x in channel_ids) if c is not None]
+    if not cids:
+        return 0
+    result = await _run(db, _GAPS_SQL, {
+        "reason": reason, "from_at": from_at, "to_at": to_at,
+        "key": clean_text(key, _MAX_GAP_KEY), "cids": cids}, "gap")
+    return int(result.scalar_one())
+
+
+async def close_gaps(db: Any, channel_id: Any, keys: Iterable[str]) -> int:
+    """Close each open ``undecryptable`` hole of the channel whose message is
+    in *keys*: the message came after all. Gives the count."""
+    wanted = [k for k in dict.fromkeys(keys) if k]
+    cid = _channel_uuid(channel_id)
+    if not wanted or cid is None:
+        return 0
+    result = await _run(db, _CLOSE_GAPS_SQL, {"cid": cid, "keys": wanted}, "close_gap")
+    return int(result.rowcount or 0)

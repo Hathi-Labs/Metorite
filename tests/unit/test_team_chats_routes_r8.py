@@ -171,6 +171,9 @@ def test_the_gateway_serves_the_thirteen_routes() -> None:
         (method, ctx.path) for ctx in iter_route_contexts(app.routes)
         if isinstance(getattr(ctx, "original_route", None), APIRoute)
         for method in ctx.methods if ctx.path.startswith("/team-chats")
+        # TC-WA-3: Connect WhatsApp has its own router and its own fence,
+        # `test_wa_connect_routes_r8.py`.
+        and not ctx.path.startswith("/team-chats/whatsapp")
     }
     assert served == PAIRS
 

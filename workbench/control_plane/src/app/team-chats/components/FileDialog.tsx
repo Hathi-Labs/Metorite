@@ -469,7 +469,7 @@ function Sending() {
 /** How long "Copied" stays on the button (§4b, Confirm). */
 const COPIED_MS = 1_500;
 
-function Notice({ text }: { text: string }) {
+export function Notice({ text }: { text: string }) {
   const [copied, setCopied] = useState<"idle" | "yes" | "no">("idle");
   useEffect(() => {
     if (copied !== "yes") return;

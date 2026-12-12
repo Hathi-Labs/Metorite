@@ -15,7 +15,7 @@
  */
 
 import { useParams, useRouter, useSearchParams } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 import { useAccess } from "@/components/AccessProvider";
 import { AppTopBar } from "@/components/AppTopBar";
@@ -30,7 +30,17 @@ import { ShellJob } from "@/lib/shell/doJob";
 import { fetchDirectory } from "@/lib/rooms";
 import { useCachedResource } from "@/lib/useCachedResource";
 
-import { LIST_KEY, listTeamChats, newestFirst, type ChatList, type TeamChat } from "../lib/api";
+import {
+  LIST_KEY,
+  asTeamChatError,
+  listTeamChats,
+  newestFirst,
+  readWhatsApp,
+  type ChatList,
+  type TeamChat,
+  type WaStatus,
+} from "../lib/api";
+import { entryLabel, entryShows } from "../lib/connect";
 import { startListPoll } from "../lib/listPoll";
 import type { Person } from "../lib/words";
 import { useLate } from "../lib/useLate";
@@ -39,6 +49,7 @@ import { KeepDialog, PeopleDialog, RemoveDialog, RenameDialog } from "./GroupDia
 import GroupList from "./GroupList";
 import type { GroupAct } from "./GroupMenu";
 import GroupPane, { NoGroup, groupHref } from "./GroupPane";
+import WhatsAppDialog from "./WhatsAppDialog";
 
 /**
  * The start text of the job "Ask about a group". It waits in the composer as a
@@ -50,7 +61,37 @@ export const ASK_ABOUT_GROUP = "What happened in my team chats this week?";
 const WHAT_IT_IS =
   "Team chats keeps the messages of your work groups, so that you can read and search them here.";
 
-type Dialog = { act: "add" } | { act: GroupAct; chat: TeamChat };
+type Dialog = { act: "add" } | { act: "whatsapp" } | { act: GroupAct; chat: TeamChat };
+
+/**
+ * Connect WhatsApp, for an admin (TC-WA-3, `team_chats.md` §7.12.6). The
+ * entry shows only when the first read answers: the flag is on, and the
+ * member is an admin. A 404 or a 403 draws nothing.
+ */
+function useWhatsApp(wanted: boolean): {
+  shows: boolean;
+  status: WaStatus | null;
+  setStatus: (status: WaStatus) => void;
+} {
+  const [found, setFound] = useState<{ shows: boolean; status: WaStatus | null }>({
+    shows: false,
+    status: null,
+  });
+  useEffect(() => {
+    if (!wanted) return;
+    const stop = new AbortController();
+    readWhatsApp(stop.signal).then(
+      (status) => setFound({ shows: true, status }),
+      (err) => {
+        const error = asTeamChatError(err);
+        if (!stop.signal.aborted) setFound({ shows: entryShows(error.code), status: null });
+      },
+    );
+    return () => stop.abort();
+  }, [wanted]);
+  const setStatus = useCallback((status: WaStatus) => setFound({ shows: true, status }), []);
+  return { shows: wanted && found.shows, status: found.status, setStatus };
+}
 
 /** My email and my name. The name comes from the directory, for an admin only. */
 function useMe(email: string, wanted: boolean): Person {
@@ -106,6 +147,7 @@ export default function TeamChats() {
   );
   const canManage = list.data?.on === true && list.data.canManage;
   const me = useMe(access.email, canManage);
+  const whatsapp = useWhatsApp(canManage);
   const late = useLate(list.loading);
 
   const [dialog, setDialog] = useState<Dialog | null>(null);
@@ -154,10 +196,27 @@ export default function TeamChats() {
     toast.show({ key: `team-chat:${chat.id}`, variant: "success", title: said });
   };
 
+  // Below the sm width the WhatsApp entry shows its icon only, so the title
+  // "Team chats" reads in full at 390 px. The name stays in aria-label and title.
+  const waLabel = entryLabel(whatsapp.status?.state ?? null);
   const addButton = canManage ? (
-    <Button variant="secondary" size="sm" icon="Plus" onClick={() => setDialog({ act: "add" })}>
-      Add a group
-    </Button>
+    <div className="flex items-center gap-2">
+      {whatsapp.shows ? (
+        <Button
+          variant="secondary"
+          size="sm"
+          icon="MessageCircle"
+          aria-label={waLabel}
+          title={waLabel}
+          onClick={() => setDialog({ act: "whatsapp" })}
+        >
+          <span className="hidden sm:inline">{waLabel}</span>
+        </Button>
+      ) : null}
+      <Button variant="secondary" size="sm" icon="Plus" onClick={() => setDialog({ act: "add" })}>
+        Add a group
+      </Button>
+    </div>
   ) : null;
 
   // ── What the body shows ──────────────────────────────────────────────────
@@ -255,6 +314,18 @@ export default function TeamChats() {
             if (dialog.act === "file" && isNew) setOpened((n) => n + 1);
           }}
           onOpen={(id) => router.push(groupHref(id), { scroll: false })}
+        />
+      ) : null}
+      {dialog?.act === "whatsapp" ? (
+        <WhatsAppDialog
+          me={me}
+          first={whatsapp.status}
+          onClose={close}
+          onStatus={whatsapp.setStatus}
+          onLinked={(chat, title) => {
+            showChat(chat);
+            toast.show({ key: `team-chat:${chat.id}`, variant: "success", title: `Linked ${title}` });
+          }}
         />
       ) : null}
       {dialog?.act === "rename" ? <RenameDialog chat={dialog.chat} onClose={close} onSaved={saved} /> : null}

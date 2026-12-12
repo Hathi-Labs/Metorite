@@ -76,7 +76,8 @@ class Insight:
 
 
 #: FOR KEY SHARE waits for a delete of the message that runs, and then finds no
-#: message. Without it, the foreign key check fails and the batch is lost.
+#: message. Without it, the foreign key check fails and the batch is lost. A
+#: message that a live delete marked ``deleted`` gets no insight (TC-WA-3).
 _ADD_SQL = f"""
 INSERT INTO team_channel_insights
        (organization_id, channel_id, message_id, kind, label, due_on, sure)
@@ -88,6 +89,7 @@ SELECT m.organization_id, m.channel_id, m.id, n.kind, n.label, n.due_on, n.sure
     ON m.organization_id = {_BOUND_ORG}
    AND m.channel_id = CAST(:cid AS uuid)
    AND m.id = n.message_id
+   AND m.kind <> 'deleted'
    FOR KEY SHARE OF m
 ON CONFLICT (organization_id, channel_id, message_id, kind) DO NOTHING
 """

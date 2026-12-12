@@ -13,6 +13,7 @@ import type { Insight } from "../lib/api";
 import { MAX_FILE_BYTES, refuseFile } from "../lib/fileName";
 import { CREDITS_LINE } from "../lib/words";
 import PeoplePicker, { keepEnter } from "./PeoplePicker";
+import { PickForm, RiskStep, StateBlock } from "./WhatsAppDialog";
 import { Item } from "./WhatHappened";
 
 const read = (file: string) =>
@@ -151,5 +152,60 @@ describe("the cost of What happened (TC-L5, task 6165)", () => {
     expect(refuseFile({ name: "a.zip", size: MAX_FILE_BYTES + 1 })).toBe("too_large");
     expect(read("FileDialog.tsx")).toMatch(/const code = refuseFile\(picked\);\s*if \(code\) \{\s*dispatch\(\{ type: "refused", code \}\)/);
     expect(read("../lib/words.ts")).toContain("Export the chat again, and choose Without media.");
+  });
+});
+
+describe("Connect WhatsApp (team_chats.md §7.12.6)", () => {
+  const wa = {
+    state: "pairing" as const, name: "", last_message_at: null, pairing_by_other: true,
+    holes: { count: 0, oldest_from: null, shown: [] },
+  };
+
+  it("a second admin sees that a connection is in progress, and no QR code", () => {
+    const html = renderToStaticMarkup(<StateBlock screen="by_other" status={wa} />);
+    expect(html).toContain("A connection is in progress");
+    expect(html).not.toContain("<canvas");
+  });
+
+  it("the risk step shows the words and the box before any code", () => {
+    const html = renderToStaticMarkup(<RiskStep read={false} onRead={() => {}} />);
+    for (const part of ["not WhatsApp&#x27;s official connection", "Never use the number of a person", "I read this"]) {
+      expect(html).toContain(part);
+    }
+    expect(html).toContain('type="checkbox"');
+    expect(html).not.toContain("<canvas");
+  });
+
+  it("a connected number shows its name, the last message and each hole", () => {
+    const html = renderToStaticMarkup(
+      <StateBlock
+        screen="connected"
+        status={{
+          ...wa, state: "connected", pairing_by_other: false, name: "Shop front",
+          holes: { count: 1, oldest_from: "2026-12-11T05:00:00Z", shown: [{ from: "2026-12-11T05:00:00Z", to: "2026-12-11T06:00:00Z" }] },
+        }}
+      />,
+    );
+    for (const part of ["Connected", "Shop front", "No message yet.", "Messages may be missing from"]) {
+      expect(html).toContain(part);
+    }
+  });
+});
+
+describe("the pick form of a WhatsApp group (TC-WA-3)", () => {
+  it("shows the short line, no notice, and a Link group that is off, with no reader", () => {
+    const html = renderToStaticMarkup(
+      <PickForm
+        group={{ id: "g1@g.us", title: "Dispatch team", size: 4, linked: false, file_channel_id: null }}
+        me={{ email: "asha@x.test", name: "Asha Rao" }}
+        onBack={() => {}}
+        onLinked={() => {}}
+      />,
+    );
+    expect(html).toContain("Pick at least one reader first");
+    expect(html).not.toContain("These people can look it up");
+    expect(html).not.toContain("I posted this notice");
+    const link = html.slice(html.lastIndexOf("<button", html.indexOf("Link group")), html.indexOf("Link group"));
+    expect(link).toContain('disabled=""');
   });
 });

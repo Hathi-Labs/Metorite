@@ -764,13 +764,19 @@ def test_par13c_the_upload_rows_are_exempt_as_file_upload(monkeypatch: pytest.Mo
 MEMBER_ONLY_ROWS = {
     "PUT /api/auth/me/agent-access": "settings",
     "POST /api/me/whatsapp-link/code": "whatsapp",
+    # TC-WA-3 (task 6218, team_chats.md section 7.12.6): the pairing of the company
+    # number makes and ends a linked-device credential. Only the admin who scans does it.
+    "GET /api/team-chats/whatsapp": "team_chats",
+    "POST /api/team-chats/whatsapp/connect": "team_chats",
+    "POST /api/team-chats/whatsapp/cancel": "team_chats",
+    "POST /api/team-chats/whatsapp/disconnect": "team_chats",
 }
 
 
 def test_par13b_the_member_only_rows_are_exempt(monkeypatch: pytest.MonkeyPatch) -> None:
     """Mutation: drop ``member-only`` from EXEMPT_KINDS -> the two rows fail by name."""
     assert "member-only" in cp.EXEMPT_KINDS
-    # A policy word fits many writes, so the owner's two rows are the only ones.
+    # A policy word fits many writes, so these rows are the only ones.
     assert {k for k, v in cp.EXEMPT.items() if v[0] == "member-only"} == set(MEMBER_ONLY_ROWS)
     for key, app in MEMBER_ONLY_ROWS.items():
         assert cp.EXEMPT[key][0] == "member-only" and key not in cp.DEBT, key

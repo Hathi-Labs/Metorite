@@ -196,6 +196,7 @@ taken_at
 team_chat_read_at
 trashed_at
 unblocked_at
+unlinked_at
 unreadable_since
 until_at
 used_at

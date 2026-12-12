@@ -627,12 +627,15 @@ def test_the_team_channel_tables_are_tenant_scoped(table: str) -> None:
 @pytest.mark.parametrize("table", ["team_channel_messages", "team_channel_readers",
                                    "team_channel_imports", "team_channel_insights",
                                    "team_channel_insight_marks",
-                                   "team_channel_forgotten_senders"])
+                                   "team_channel_forgotten_senders",
+                                   "team_chat_wa_devices", "team_chat_wa_links",
+                                   "team_channel_gaps"])
 def test_the_team_chat_tables_are_tenant_scoped(table: str) -> None:
     """TC-2a (task 6036, ``team_chats.md`` §3). A message of a work group, the
     people who may read it and the file that it came from hold the data of
     one organization. So does what happened in the group (TC-5a, task 6077), and
-    the hash of a person whose messages an admin removed (TC-L3, task 6163). None may be exempt, and the committed policy phase must
+    the hash of a person whose messages an admin removed (TC-L3, task 6163). So do the
+    linked WhatsApp device of an org, its links and the holes (TC-WA-1, task 4485). None may be exempt, and the committed policy phase must
     carry each (R5). Mutation: remove one from ``generated/04``, and this
     fails."""
     gen = _generator()

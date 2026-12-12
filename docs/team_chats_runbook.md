@@ -103,6 +103,65 @@ What to tell the admin for each `code` of `team_chats.import_refused`. These wor
 | `unknown_reader`, `inactive_reader`, `no_readers` | 422 | A person on the list is not an active member, or the list is empty. |
 | `store_failed` | 503 | "That did not save. Try again in a minute." |
 
+## 6a. Connect WhatsApp: the settings and the door (TC-WA-1)
+
+`project-docs/specs/team_chats.md` §7.12 owns the design. The link service `apps/services/wa_group_trial` holds one linked device for each org. It calls the gateway on loopback, and the gateway calls it on loopback.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `TEAM_CHATS_CONNECT_ORGS` | empty | The flag. A comma list of org ids, or `*`. An org needs `TEAM_CHATS_ORGS` too. A reload applies a change. Only the owner flips it (`work_plan.md` §6 D4). |
+| `WA_GROUP_TRIAL_SECRET` | empty | The key of the wire. The service holds the same value. Empty closes the door, and the control client calls nothing. |
+| `WA_GROUP_TRIAL_CONTROL` | `http://127.0.0.1:8096` | The control address of the service. The client refuses an address that is not loopback. |
+
+To turn Connect WhatsApp off for one company, take its org id out of `TEAM_CHATS_CONNECT_ORGS`. The door then answers a signed 404, and the service drops the messages of that org. The history stays.
+
+The door writes one line for each request: `team_chats.wa_door`. Its fields are `path`, `status`, `code`, `organization_id` and counts. No line holds a message, a name, a phone, a group id, a device id or a QR code.
+
+| `code` | Status | Meaning |
+|---|---|---|
+| `stored` | 200 | The door stored the messages, or held them already. |
+| `not_linked` | 200 | No admin of the org linked the group. The door stored nothing. |
+| `device_mismatch` | 200 | The device of the request is not the device of the org. The door stored nothing. |
+| `row_fault` | 200 | The store refused one row. The door stored nothing. |
+| `gap` | 200 | The service reported a hole. Field `gaps` is the count of new rows. |
+| `event_paired`, `event_connected`, `event_disconnected`, `event_logged_out`, `event_banned` | 200 | A change of the device. Field `changed` is 1 when a row changed. |
+| `closed` | 404 | The flags do not hold the org. Nothing changed. |
+| `flood` | 503 | The org sent more than 1,200 messages in one minute. The service tries again later. |
+| `db_fault` | 503 | The database did not answer. The service tries again later. Look for `team_chats.wa_door_db_fault`. |
+| `bad_signature`, `bad_envelope` | 401 | The time, the signature or the seal is wrong. Check that both sides hold the same secret, and that the clocks agree. |
+| `bad_body` | 422 | The body does not fit the schema of `contract/v2`. |
+| `too_large` | 413 | The body is larger than 1 MiB. |
+| `not_loopback`, `no_secret` | 404 | The peer is not loopback, or the secret is empty. |
+
+Two more lines can show. `team_chats.wa_door_cap_unavailable` says that Redis did not answer, and the door took the message with no count. `team_chats.wa_control` is one call of the control client, with `path`, `status` and `code` (`ok`, `refused`, `bad_answer`, `unavailable` or `try_again`). `try_again` says that the store of the service did not open for a pairing. Ask the admin to try again in a minute.
+
+## 6b. Connect WhatsApp: the page (TC-WA-3)
+
+An admin of an org on both flags sees **Connect WhatsApp** next to **Add a group**. A member who is not an admin sees nothing. These are the steps of the admin:
+
+1. Click **Connect WhatsApp**. The dialog shows the state of the number.
+2. Click **Connect WhatsApp** again. Read the words of the risk, and tick **I read this**.
+3. Click **Show the QR code**. On the phone of the company, open WhatsApp. Tap **Settings**, then **Linked devices**, then **Link a device**. Scan the code. The page asks for the state each 2 seconds, and a new code replaces the old one.
+4. The dialog shows **Connected** and the name of the number, then the groups of the number.
+5. Click **Pick** on a group. Name who can read it, and choose how long to keep the messages. Post the notice in the group, and tick **I posted this notice in the group**. Click **Link group**.
+6. A group whose name matches a group from a file offers **Join the history from the file**. Then the new messages go to that group, and it keeps its time.
+
+A second admin who opens the dialog while a pairing runs sees "A connection is in progress", and no QR code. A pairing that the service ended frees the number after 10 minutes.
+
+**Unlink** stops the new messages of one group. **Disconnect** logs the number out. In both cases the messages that are here stay until an admin removes the group.
+
+| State on the page | What the admin does |
+|---|---|
+| Not connected | Click **Connect WhatsApp**. |
+| Connecting | Scan the code, or click **Cancel**. |
+| Connected | Pick the groups. |
+| "WhatsApp logged this device out" | Click **Connect again**, and scan a new code. |
+| "WhatsApp blocked or banned this number" | Use another company number. Read the words of the risk again. |
+
+The routes are `/team-chats/whatsapp` and its six sub-paths (`team_chats.md` §7.12.6). Each answer holds `Cache-Control: no-store`. The page writes the line `team_chats.wa_page_control` when the service gave no good answer. It holds the `code` only. The page then says "We cannot reach WhatsApp now" (`wa_unavailable`) or "WhatsApp did not start" (`try_again`). Check that the service runs and that both sides hold the same `WA_GROUP_TRIAL_SECRET`.
+
+The audit rows are `org.team_chat_wa_pairing`, `org.team_chat_linked`, `org.team_chat_unlinked` and `org.team_chat_wa_disconnected`. No row holds a title, a group id or a QR code.
+
 ## 7. Common questions from an admin
 
 **The file is too big.** Export the chat again and choose **Without media**. The limit is 30 MiB.

@@ -1,5 +1,7 @@
 # wa_group_trial: the listen-only WhatsApp group service
 
+> **Superseded wire.** D272 (2026-12-12) makes this service hold one device for each org. `project-docs/specs/team_chats.md` §7.12 and `contract/v2/` own the wire of version 2. The text below describes version 1 until TC-WA-2 rewrites it. Nothing runs version 1.
+
 This service sits in the WhatsApp groups of one company number. It gives each group message to the gateway, and it sends nothing.
 
 It uses whatsmeow, an unofficial WhatsApp client. D241.15 allows it as one bounded internal trial of Hathi Labs. **Never run it for a customer.** The rules are TR1 to TR10 in `project-docs/specs/front_office_apps.md` §2.7. The slice is FO-70a (task 4484).

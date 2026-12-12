@@ -289,8 +289,9 @@ async def test_dw12_no_session_is_open_during_the_call(wired) -> None:
 
 async def test_a_remove_of_a_person_after_the_read_writes_nothing(wired, monkeypatch) -> None:
     """TC-L3 (§5.1). The check comes after the lease and before the cursor."""
-    async def _stale(db: Any, channel_id: str, read_at: Any) -> bool:
+    async def _stale(db: Any, channel_id: str, read_at: Any, stamps: Any = ()) -> bool:
         assert read_at == wired.batch.read_at
+        assert stamps == wired.batch.stamps
         wired.steps.append("check")
         return False
 

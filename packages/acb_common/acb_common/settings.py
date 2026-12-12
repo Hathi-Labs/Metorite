@@ -1452,6 +1452,21 @@ class Settings(FlagRegistry):
     release_record_secret: str = ""
     release_record_org: str = ""
 
+    # ── The WhatsApp link service (D272, TC-WA-1, team_chats.md §7.12) ──────
+    #
+    # OPERATOR settings. They live in /opt/acb/app/.env. The service holds the
+    # same secret in its own env file. `wa_group_trial_secret` is the key of
+    # the wire, version 2: HKDF takes the seal key and the sign key from it.
+    # Empty is the default, and then the door `/internal/team-chats/*`
+    # answers 404 and the control client calls nothing.
+    # `wa_group_trial_control` is the control address of the service. Only a
+    # loopback address works, and the client refuses each other one. The
+    # org list is TEAM_CHATS_CONNECT_ORGS (`flag_registry.py`). `env_guard`
+    # lists both names, so no tenant write can set one. Fences:
+    # tests/unit/test_wa_wire.py, tests/unit/test_wa_connect_r8.py.
+    wa_group_trial_secret: str = ""
+    wa_group_trial_control: str = "http://127.0.0.1:8096"
+
     github_org: str = "FracktalWorks"         # org that owns agent-* and skill-* repos
     # Persistent clone root for agent workspaces + generated artifacts.
     # MUST NOT live under /tmp: systemd-tmpfiles wipes /tmp on every reboot,

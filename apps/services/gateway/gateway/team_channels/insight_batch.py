@@ -71,6 +71,10 @@ class Batch:
     #: The database time of the read, under the row lock of the group. A
     #: remove of a person after it makes the batch stale (§5.1).
     read_at: datetime
+    #: The id and the row version (``xmin``) of each message that the call
+    #: shows, read under the same lock. A live edit or delete after the read
+    #: makes a new version, and the batch is then stale (TC-WA-3).
+    stamps: tuple[tuple[str, str], ...] = field(default=(), repr=False)
 
 
 #: The kinds that the model sees. The cursor passes the others too.
@@ -156,6 +160,16 @@ SELECT {chat_messages._COLUMNS}
  LIMIT {CONTEXT}
 """
 
+#: The row version of each message of a batch. An UPDATE always writes a new
+#: ``xmin``, and a lock of the row does not.
+_STAMPS_SQL = f"""
+SELECT m.id::text, m.xmin::text
+  FROM team_channel_messages m
+ WHERE m.organization_id = {_BOUND_ORG}
+   AND m.channel_id = CAST(:cid AS uuid)
+   AND m.id = ANY(CAST(:ids AS uuid[]))
+"""
+
 #: An import can bring old messages late. They never close a newer item.
 _OPEN_SQL = f"""
 SELECT i.id AS insight_id, i.kind AS insight_kind, i.label, {chat_messages._COLUMNS}
@@ -206,10 +220,15 @@ async def read_batch(db: Any, channel_id: str) -> Batch | None:
             "cid": channel_id, "at": first["sent_at"], "seq": first["seq"]})).all())
         held = list((await db.execute(text(_OPEN_SQL), {
             "cid": channel_id, "newest": rows[-1]._mapping["sent_at"]})).all())
+    shown = [str(r._mapping["id"]) for r in (*rows, *context)]
+    stamps: tuple[tuple[str, str], ...] = ()
+    if shown:
+        stamps = tuple((str(r[0]), str(r[1])) for r in (await db.execute(
+            text(_STAMPS_SQL), {"cid": channel_id, "ids": shown})).all())
     return Batch(
         member=member, tz=tz, was=was, to=to, more=more,
         messages=tuple(chat_messages._message(r) for r in rows),
         context=tuple(chat_messages._message(r) for r in reversed(context)),
         open=tuple(OpenInsight(str(r._mapping["insight_id"]), r._mapping["insight_kind"],
                                r._mapping["label"], chat_messages._message(r)) for r in held),
-        read_at=read_at)
+        read_at=read_at, stamps=stamps)
