@@ -215,6 +215,19 @@ export function needError(need: StageNeed, value: unknown): string | null {
   return null;
 }
 
+/**
+ * The words under one answer in the dialog, or null. An empty answer says
+ * nothing: the Move button waits for it. A value that the gateway would refuse
+ * says why, and what to do next (`UX_RUBRIC.md` U6).
+ */
+export function needMessage(need: StageNeed, value: unknown): string | null {
+  const empty =
+    need.input === "custom" ? isEmptyValue(value) : !(typeof value === "string" && value.trim());
+  if (empty) return null;
+  const said = needError(need, value);
+  return said ? `${said} Fix it to go on.` : null;
+}
+
 /** True when each need has an answer that the gateway takes. */
 export function needsAnswered(needs: readonly StageNeed[], answers: NeedAnswers): boolean {
   return needs.every((need) => needError(need, answers[need.key]) === null);

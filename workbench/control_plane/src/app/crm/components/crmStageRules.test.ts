@@ -22,6 +22,7 @@ import type { FieldDef } from "../lib/fields";
 import { validateStatusDraft } from "../lib/settings";
 import {
   needError,
+  needMessage,
   needOptions,
   needsAnswered,
   needsOfRefusal,
@@ -167,6 +168,14 @@ describe("what a move still needs", () => {
     expect(needsAnswered([amount, budget], { amount: "12" })).toBe(false);
     expect(needsAnswered([amount, budget], { amount: "12", "custom.budget": 3 })).toBe(true);
   });
+
+  it("says nothing under an empty answer, and names the next step under a bad one", () => {
+    const [amount, budget] = stageNeeds({ custom: {} }, PROPOSAL, "deal", DEAL_DEFS) as [StageNeed, StageNeed];
+    expect(needMessage(budget, null)).toBeNull();
+    expect(needMessage(amount, "  ")).toBeNull();
+    expect(needMessage(budget, "lots")).toBe("Give a number. Fix it to go on.");
+    expect(needMessage(budget, 12.5)).toBeNull();
+  });
 });
 
 describe("the client check of a stage draft", () => {
@@ -277,7 +286,7 @@ describe("the move dialog", () => {
   it("asks for each need with the input of its type, and waits for each answer", () => {
     const html = renderToStaticMarkup(createElement(MoveModal, { ...base, missing: [], needs }));
     expect(html).toContain("Proposal needs these before a deal can enter it.");
-    expect(html).toContain(">Amount<");
+    expect(html).toContain('<label class="block text-xs font-medium text-foreground">Amount</label>');
     expect(html).toContain(">Budget<");
     expect(html).toContain('aria-label="Budget"');
     expect(html).toMatch(/<button[^>]*disabled=""[^>]*>[^<]*Move/);

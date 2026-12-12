@@ -41,7 +41,7 @@ import {
   type RequireableField,
 } from "../lib/board";
 import {
-  needError,
+  needMessage,
   needsAnswered,
   needsPayload,
   type NeedAnswers,
@@ -281,13 +281,10 @@ function NeedInput({
   organizations: Organization[];
   onChange: (next: unknown) => void;
 }) {
-  const typed = need.input === "custom" ? value !== undefined : typeof value === "string" && value !== "";
-  const problem = typed ? needError(need, value) : null;
+  const problem = needMessage(need, value);
   return (
     <section className="space-y-1.5">
-      <label className="text-[10px] uppercase tracking-wide text-muted-foreground">
-        {need.label}
-      </label>
+      <label className="block text-xs font-medium text-foreground">{need.label}</label>
       {need.input === "custom" ? (
         <FieldInput def={need.def} value={value ?? null} onChange={onChange} error={problem} />
       ) : need.input === "company" ? (
