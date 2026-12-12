@@ -6,7 +6,7 @@ import { connectionInfo } from '../connection.mjs';
 import { listJobs } from '../jobs.mjs';
 import { allowedFolders, commandFolders, homeDir, readJson, settings } from '../store.mjs';
 import { claudeAccount } from './account.mjs';
-import { plain, relTime } from './words.mjs';
+import { maskDeep, plain, relTime } from './words.mjs';
 
 const VERSION = (() => {
   try { return JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version; } catch { return null; }
@@ -47,7 +47,8 @@ export async function screenState(addons = []) {
   }
   if (account.limit && account.limit.reached) account = { ...account, limit: { ...account.limit, sinceText: relTime(account.limit.since, now, { ago: true }) } };
   const running = listJobs();
-  return {
+  // ONE pass masks each address in each string that goes to the page (the keys of an add-on too). A folder path is not an address.
+  return maskDeep({
     version: VERSION,
     at: new Date().toISOString(),
     metorite: { connected: Boolean(c), email: c ? plain(c.email, 160) : null, machine: c ? clean(c.machine) : null },
@@ -59,5 +60,5 @@ export async function screenState(addons = []) {
     noTask: running.filter((j) => !j.task).length,
     account,
     tabs: addons.filter(/** @param {any} a */ (a) => a.tab).map(/** @param {any} a */ (a) => ({ id: a.id, title: a.title, src: `/addon/${a.id}${a.tab}` })),
-  };
+  });
 }

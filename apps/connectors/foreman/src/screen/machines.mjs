@@ -10,6 +10,7 @@
  *  - Every value is plain text (words.mjs). No value is HTML, and no full address leaves this file.
  *  - A link to a task is built from the address of the app (connection.mjs) and a checked id.
  */
+import crypto from 'node:crypto';
 import os from 'node:os';
 import { appMapUrl, appTaskUrl, connectionInfo, loadToken } from '../connection.mjs';
 import { MetoriteError, createMapReader } from '../metorite.mjs';
@@ -19,6 +20,7 @@ export const REFRESH_MS = 15000;
 export const OLD_AFTER_MS = 120000;
 const MAX_GROUPS = 40;
 const MAX_ROWS = 60;
+const MAX_MACHINES = 200;
 const NODE = /^[0-9a-f]{24}$/;
 const HOST_KINDS = { computer: 'your PC', server: 'home server', cloud: 'cloud server' };
 const ROLES = { orchestrator: 'Orchestrator', builder: 'Builder', verifier: 'Verifier', reviewer: 'Reviewer', merger: 'Merger' };
@@ -31,6 +33,8 @@ const pct = (v) => (Number.isFinite(v) ? Math.max(0, Math.min(100, Math.round(v)
 const same = (a, b) => a !== '' && a.toLowerCase() === b.toLowerCase();
 const gb = (mb) => Math.round(mb / 1024);
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+/** The real value of an address or a name, for a comparison only. It never reaches the page. @param {unknown} v */
+const rawText = (v) => { const x = v && typeof v === 'object' && !Array.isArray(v) ? /** @type {any} */ (v).untrusted_text : v; return typeof x === 'string' ? x.trim().toLowerCase().slice(0, 200) : ''; };
 const sentence = (t) => t.charAt(0).toUpperCase() + t.slice(1);
 
 /**
@@ -84,7 +88,7 @@ function localAccount(acc, now) {
 }
 
 /**
- * @typedef {{machine:string,email:string}|null} Here
+ * @typedef {{machine:string,email:string,stamp?:string}|null} Here
  * @typedef {{account:any,maxRunning:number,running:number,noTask:number}} Local
  */
 
@@ -94,13 +98,18 @@ function localAccount(acc, now) {
  */
 export function buildView(answer, here, local, now = Date.now()) {
   const map = answer.map || {};
-  const machines = list((answer.machines || {}).machines);
+  const rawMachines = (answer.machines || {}).machines;
+  const machines = list(Array.isArray(rawMachines) ? rawMachines.slice(0, MAX_MACHINES) : []);
   const sessions = list(map.sessions).filter((s) => typeof s.id === 'string' && NODE.test(s.id)).slice(0, 300);
   const runs = list(map.runs).slice(0, 300);
+  /** @type {Map<string,any[]>} */ const runsOf = new Map();
+  for (const r of runs) { if (typeof r.session_id !== 'string') continue; if (!runsOf.has(r.session_id)) runsOf.set(r.session_id, []); /** @type {any[]} */ (runsOf.get(r.session_id)).push(r); }
   const byId = new Map(sessions.map((s) => [s.id, s]));
   const hereName = plain(here && here.machine, 80);
-  const own = plain(here && here.email, 120).toLowerCase();
+  // The identity is compared on the real values, before any mask. A name alone never makes a machine "This PC".
+  const own = rawText(here && here.email);
   const isHere = (name) => hereName !== '' && same(name, hereName);
+  const isHereSession = (s) => own !== '' && isHere(plain(s.host, 80)) && rawText(s.person) === own;
 
   // Who leads whom: the lines of the map, between two sessions that this answer holds.
   /** @type {Map<string,Set<string>>} */ const leads = new Map();
@@ -111,25 +120,52 @@ export function buildView(answer, here, local, now = Date.now()) {
     /** @type {Set<string>} */ (leads.get(l.from)).add(l.to);
     if (!ledBy.has(l.to)) ledBy.set(l.to, l.from);
   }
-  const hostOf = (s) => { const h = plain(s.host, 80); return h === '' ? UNKNOWN : isHere(h) ? 'This PC' : h; };
+  const hostOf = (s) => { const h = plain(s.host, 80); return h === '' ? UNKNOWN : isHereSession(s) ? 'This PC' : h; };
   const nameOf = (s) => plain(s.name, 60) || 'Unnamed session';
 
   // The run to show for a session: one that asks you, else the newest that is not quiet.
   const rank = (r) => (r.state === 'awaiting' ? 2 : r.quiet === true ? 0 : 1);
   /** @param {string} id */
-  const runOf = (id) => runs.filter((r) => r.session_id === id).sort((a, b) => rank(b) - rank(a) || (Date.parse(b.last_at) || 0) - (Date.parse(a.last_at) || 0))[0] || null;
+  const runOf = (id) => (runsOf.get(id) || []).slice().sort((a, b) => rank(b) - rank(a) || (Date.parse(b.last_at) || 0) - (Date.parse(a.last_at) || 0))[0] || null;
 
-  // Machine records, by the name that the box reports.
-  const record = (name) => machines.find((m) => same(plain(m.host_label, 80), name)) || null;
+  // Machine records, indexed ONE time by the label that the box reports. A record belongs to one member.
+  /** @type {Map<string,any[]>} */ const byLabel = new Map();
+  for (const m of machines) {
+    const k = plain(m.host_label, 80).toLowerCase();
+    if (k === '') continue;
+    if (!byLabel.has(k)) byLabel.set(k, []);
+    /** @type {any[]} */ (byLabel.get(k)).push(m);
+  }
+  const labelRecords = (name) => byLabel.get(name.toLowerCase()) || [];
+  // Two members whose machines have the same name never merge: such a label splits into one group for each member.
+  const splitLabel = (name) => new Set(labelRecords(name).map((m) => rawText(m.member)).filter(Boolean)).size > 1;
 
-  /** @type {Map<string, {name:string,kind:string,sessions:any[]}>} */
+  /** @type {Map<string, {name:string,kind:string,here:boolean,label:string,person:string,persons:Set<string>,sessions:any[]}>} */
   const groups = new Map();
-  const group = (name, kind) => {
-    const key = (name === 'This PC' ? hereName : name).toLowerCase();
-    if (!groups.has(key)) groups.set(key, { name, kind, sessions: [] });
-    return /** @type {any} */ (groups.get(key));
+  /** @param {any} s */
+  const group = (s) => {
+    const host = hostOf(s);
+    const person = rawText(s.person);
+    if (host === 'This PC') {
+      if (!groups.has('\0here')) groups.set('\0here', { name: 'This PC', kind: 'your PC', here: true, label: hereName, person: own, persons: new Set([own]), sessions: [] });
+      return /** @type {any} */ (groups.get('\0here'));
+    }
+    const key = host === UNKNOWN ? '\0unknown' : splitLabel(host) ? `${host.toLowerCase()}\0${person}` : host.toLowerCase();
+    if (!groups.has(key)) groups.set(key, { name: host, kind: HOST_KINDS[s.host_kind] || '', here: false, label: host === UNKNOWN ? '' : host, person: splitLabel(host) ? person : '', persons: new Set(), sessions: [] });
+    const g = /** @type {any} */ (groups.get(key));
+    if (person) g.persons.add(person);
+    if (!g.kind && HOST_KINDS[s.host_kind]) g.kind = HOST_KINDS[s.host_kind];
+    return g;
   };
-  if (here) group('This PC', 'your PC');
+  /** The one record of a group, or null. It must be of the member of the group. */
+  const recordOf = (g) => {
+    if (g.label === '') return null;
+    const recs = labelRecords(g.label);
+    if (g.here) return recs.find((m) => { const mm = rawText(m.member); return mm === '' || mm === own; }) || null;
+    if (g.person) return recs.find((m) => rawText(m.member) === g.person) || null;
+    return recs.find((m) => { const mm = rawText(m.member); return mm === '' || g.persons.has(mm); }) || null;
+  };
+  if (here) groups.set('\0here', { name: 'This PC', kind: 'your PC', here: true, label: hereName, person: own, persons: new Set([own]), sessions: [] });
 
   let asks = 0;
   /** @type {string|null} */ let answerUrl = null;
@@ -139,9 +175,8 @@ export function buildView(answer, here, local, now = Date.now()) {
 
   const rows = new Map();
   for (const s of sessions) {
-    const host = hostOf(s);
-    const g = group(host, host === 'This PC' ? 'your PC' : HOST_KINDS[s.host_kind] || '');
-    const rec = host === UNKNOWN ? null : record(host === 'This PC' ? hereName : host);
+    const g = group(s);
+    const rec = recordOf(g);
     const run = runOf(s.id);
     const limited = Boolean(rec && rec.quota_state === 'limited');
     const st = stateWords(plain(run ? run.state : s.state, 30), plain(run && run.waiting_on, 20), limited);
@@ -154,7 +189,7 @@ export function buildView(answer, here, local, now = Date.now()) {
       name: nameOf(s),
       role: ROLES[plain(s.role, 20)] || null,
       orchestrator: s.role === 'orchestrator',
-      person: person && person.toLowerCase() !== own ? person : null,
+      person: person && rawText(s.person) !== own ? person : null,
       number,
       title: run ? plain(run.title, 140) : '',
       taskUrl: run ? appTaskUrl(run.task_id) : null,
@@ -171,8 +206,8 @@ export function buildView(answer, here, local, now = Date.now()) {
 
   const out = [];
   for (const [key, g] of groups) {
-    const here_ = g.name === 'This PC';
-    const rec = here_ ? record(hereName) : record(g.name);
+    const here_ = g.here;
+    const rec = recordOf(g);
     g.sessions.sort((a, b) => Number(b._asks) - Number(a._asks) || b._last - a._last);
     const acc = rec && !here_ ? reportedAccount(rec, now) : localAccount(here_ ? local.account : null, now);
     if (here_ && rec) { const r = reportedAccount(rec, now); if (!acc.name && r.name) acc.name = r.name; if (!acc.state) acc.state = r.state; if (acc.percent === null) { acc.percent = r.percent; acc.resets = r.resets; } }
@@ -181,7 +216,7 @@ export function buildView(answer, here, local, now = Date.now()) {
     const room = rec && int(rec.room_for) !== null ? int(rec.room_for) : here_ ? Math.max(0, local.maxRunning - local.running) : null;
     const offline = Boolean(rec && rec.offline === true);
     out.push({
-      key, name: g.name, kind: g.kind, here: here_, account: acc,
+      key: crypto.createHash('sha1').update(key).digest('hex').slice(0, 12), name: g.name, kind: g.kind, here: here_, account: acc,
       memory: free === null ? null : total ? `${gb(free)} of ${gb(total)} GB free` : `${gb(free)} GB free`,
       room: room === null ? null : room === 0 ? 'No room for more jobs' : `Room for ${room} more ${room === 1 ? 'job' : 'jobs'}`,
       offline: offline ? `Not reporting${relTime(rec.reported_at, now) ? `, last seen ${relTime(rec.reported_at, now, { ago: true })}` : ''}` : null,
@@ -194,7 +229,7 @@ export function buildView(answer, here, local, now = Date.now()) {
 
   // The top line: where the orchestrator is, and who asks you.
   const leaders = sessions.filter((s) => s.role === 'orchestrator').map((s) => ({ s, n: (leads.get(s.id) || new Set()).size, row: rows.get(s.id) }));
-  leaders.sort((a, b) => Number(b.row.state !== 'Done') - Number(a.row.state !== 'Done') || Number(isHere(plain(b.s.host, 80))) - Number(isHere(plain(a.s.host, 80))) || b.n - a.n);
+  leaders.sort((a, b) => Number(b.row.state !== 'Done') - Number(a.row.state !== 'Done') || Number(isHereSession(b.s)) - Number(isHereSession(a.s)) || b.n - a.n);
   const top = leaders[0];
   const lead = top ? `${nameOf(top.s)} on ${hostOf(top.s)} ${top.n ? `leads ${plural(top.n, 'session', 'sessions')}` : 'leads no session'}` : null;
   return {
@@ -225,18 +260,25 @@ export function defaultMapReader() {
 export function createFeed({ read, now = Date.now, gapMs = REFRESH_MS, oldAfterMs = OLD_AFTER_MS }) {
   /** @type {{answer:{map:any,machines:any},at:number}|null} */ let good = null;
   /** @type {{kind:string,message:string}|null} */ let fail = null;
+  /** @type {{sig:string,view:any}|null} */ let built = null;
+  /** @type {string|null} */ let bound = null;
+  let gen = 0;
   let nextAt = 0;
   let busy = false;
+  // The answer of one sign-in never shows under another one, and never after Metorite refused the token.
+  const CLEARS = new Set(['notyet', 'signin', 'revoked', 'refused']);
   const poke = () => {
     if (busy || now() < nextAt) return;
+    const mine = gen;
     busy = true; nextAt = now() + gapMs;
-    Promise.resolve().then(read).then((a) => { good = { answer: a, at: now() }; fail = null; }, (e) => {
+    Promise.resolve().then(read).then((a) => { if (mine !== gen) return; good = { answer: a, at: now() }; fail = null; built = null; }, (e) => {
+      if (mine !== gen) return;
       if (e instanceof MetoriteError) {
         fail = { kind: e.kind, message: e.message };
-        if (e.kind === 'notyet') good = null;
+        if (CLEARS.has(e.kind)) { good = null; built = null; }
         if (e.retryAfterS) nextAt = Math.max(nextAt, now() + e.retryAfterS * 1000);
       } else fail = { kind: 'down', message: 'Foreman could not read the saved sign-in. Run: foreman connect' };
-    }).finally(() => { busy = false; });
+    }).finally(() => { if (mine === gen) busy = false; });
   };
   const api = {
     /** @param {Here} here @param {Local} local */
@@ -244,23 +286,28 @@ export function createFeed({ read, now = Date.now, gapMs = REFRESH_MS, oldAfterM
   };
   /** @param {Here} here @param {Local} local */
   function answerOf(here, local) {
-      const t = now();
-      if (!here) return { status: 'notconnected', message: 'This PC is not connected to Metorite. In a terminal, run: foreman connect', updated: null, view: null };
-      poke();
-      if (fail && fail.kind === 'notyet') return { status: 'notyet', message: fail.message, updated: null, view: null };
-      if (good) {
-        const old = t - good.at > oldAfterMs;
-        let view = null;
-        try { view = buildView(good.answer, here, local, t); } catch { return { status: 'error', message: 'Metorite sent a list that Foreman cannot read.', updated: null, view: null }; }
-        return {
-          status: old ? 'old' : 'ok',
-          message: old ? `${fail ? fail.message : 'Metorite did not answer in time.'} This list is old.` : '',
-          updated: `Updated ${relTime(good.at, t, { ago: true })}`,
-          view,
-        };
+    const t = now();
+    const key = here ? `${here.stamp || ''}|${String(here.email || '').toLowerCase()}|${here.machine}` : null;
+    if (key !== bound) { bound = key; gen += 1; good = null; fail = null; built = null; nextAt = 0; busy = false; }
+    if (!here) return { status: 'notconnected', message: 'This PC is not connected to Metorite. In a terminal, run: foreman connect', updated: null, view: null };
+    poke();
+    if (fail && fail.kind === 'notyet') return { status: 'notyet', message: fail.message, updated: null, view: null };
+    if (good) {
+      const old = t - good.at > oldAfterMs;
+      // The view is built ONE time for a good read. It is built again only when the read, the own state or the half minute changes.
+      const sig = JSON.stringify([good.at, here.machine, here.email, local, Math.floor(t / 30000)]);
+      if (!built || built.sig !== sig) {
+        try { built = { sig, view: buildView(good.answer, here, local, t) }; } catch { return { status: 'error', message: 'Metorite sent a list that Foreman cannot read.', updated: null, view: null }; }
       }
-      if (fail) return { status: 'error', message: fail.message, updated: null, view: null };
-      return { status: 'loading', message: 'Foreman reads the machines from Metorite.', updated: null, view: null };
+      return {
+        status: old ? 'old' : 'ok',
+        message: old ? `${fail ? fail.message : 'Metorite did not answer in time.'} This list is old.` : '',
+        updated: `Updated ${relTime(good.at, t, { ago: true })}`,
+        view: built.view,
+      };
+    }
+    if (fail) return { status: 'error', message: fail.message, updated: null, view: null };
+    return { status: 'loading', message: 'Foreman reads the machines from Metorite.', updated: null, view: null };
   }
   return api;
 }

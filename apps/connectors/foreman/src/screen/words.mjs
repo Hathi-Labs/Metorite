@@ -31,11 +31,23 @@ export function maskAddress(text) {
 
 /**
  * One value of Metorite as a short plain text: a string, or the object {untrusted_text} of the edge.
- * Control characters go, white space folds, the text is capped, and an address is masked.
+ * Control characters go, white space folds, an address is masked, and THEN the text is cut to `n`.
+ * (A cut before the mask would leave the start of a local part with no "@" to find.)
  * @param {unknown} v @param {number} [n]
  */
 export function plain(v, n = 120) {
   const x = v && typeof v === 'object' && !Array.isArray(v) ? /** @type {any} */ (v).untrusted_text : v;
   if (typeof x !== 'string') return '';
-  return maskAddress(x.slice(0, 600).replace(/[\p{C}]/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, n));
+  let t = x.slice(0, 2000);
+  // A cut at the limit can split an address: drop the last word of a text that was cut, so that no half address stays.
+  if (x.length > 2000) t = t.replace(/\S*$/, '');
+  return maskAddress(t.replace(/[\p{C}]/gu, ' ').replace(/\s+/g, ' ').trim()).slice(0, n);
+}
+
+/** Mask each address in each string of a value. Strings only, to a depth of 6. @param {any} v @param {number} [depth] @returns {any} */
+export function maskDeep(v, depth = 0) {
+  if (typeof v === 'string') return maskAddress(v);
+  if (depth >= 6 || !v || typeof v !== 'object') return v;
+  if (Array.isArray(v)) return v.map((x) => maskDeep(x, depth + 1));
+  return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, k === 'folder' ? x : maskDeep(x, depth + 1)]));
 }

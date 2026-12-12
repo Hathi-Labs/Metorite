@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sandbox } from './helpers.mjs';
-import { maskAddress, plain, relTime } from '../src/screen/words.mjs';
+import { maskAddress, maskDeep, plain, relTime } from '../src/screen/words.mjs';
 import { buildView, createFeed, stateWords } from '../src/screen/machines.mjs';
 import { startScreen } from '../src/screen/server.mjs';
 import { forgetAccount } from '../src/screen/account.mjs';
@@ -258,13 +258,13 @@ test('createMapReader: 404 reads notyet, 401 signin, 500 down, a redirect is not
 
 // ---- The server: state, injected reader, the bare page ----
 
-async function withScreen(body, { mapReader, connect = true } = {}) {
+async function withScreen(body, { mapReader, connect = true, addons = [] } = {}) {
   const sb = sandbox();
   const keep = { ...process.env };
   Object.assign(process.env, sb.env);
   forgetAccount();
   if (connect) saveConnection({ token: TOKEN, email: 'alice@example.com', machine: 'dev-pc' });
-  const s = await startScreen({ port: 0, addons: [], mapReader });
+  const s = await startScreen({ port: 0, addons, mapReader });
   const raw = (p, { method = 'GET', headers = {} } = {}) => new Promise((resolve, reject) => {
     const r = http.request({ host: '127.0.0.1', port: s.port, path: p, method, headers: { host: `127.0.0.1:${s.port}`, ...headers } }, (res) => {
       let t = ''; res.on('data', (d) => { t += d; }); res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, text: t }));
@@ -453,4 +453,140 @@ test('fix d: the entry files run "open --app", and the one-time code flow is unc
     assert.match(src, /const code = await launchCode\(up\);/);
     assert.match(src, /\$\{url\(\)\}\?c=\$\{code\}/);
   } finally { d.done(); }
+});
+
+// ---- Review round: identity of a machine, cost, the sign-in of the cache, the mask ----
+
+const sess = (id, name, host, person, extra = {}) => ({ id: id.repeat(24).slice(0, 24), person, name, state: 'working', last_at: new Date(NOW - 60000).toISOString(), role: null, host, host_kind: 'computer', ...extra });
+const rec = (label, member, free, extra = {}) => ({ host_label: label, member, offline: false, mem_free_mb: free, mem_total_mb: free * 2, room_for: 9, accounts: [{ id: `acct-${member}`, live: true, plan: 'Max', weekly_pct: 99 }], ...extra });
+
+test('P1-1: a machine of another member with the same name is not This PC, and shows nothing of This PC', () => {
+  const a = { map: { sessions: [sess('1', 'mine', 'laptop', 'alice@example.com'), sess('2', 'theirs', 'LAPTOP', 'bob@example.com')], runs: [], lines: [] }, machines: { machines: [rec('laptop', 'bob@example.com', 1024)] } };
+  const v = buildView(a, { machine: 'laptop', email: 'Alice@Example.com' }, local({ noTask: 0 }), NOW);
+  assert.deepEqual(v.groups.map((g) => [g.name, g.here]), [['This PC', true], ['LAPTOP', false]]);
+  const [pc, other] = v.groups;
+  assert.equal(pc.sessions.length, 1); assert.equal(pc.sessions[0].name, 'mine');
+  assert.notEqual(pc.memory, '1 of 2 GB free', 'the record of the other member does not replace the memory of this PC');
+  assert.equal(pc.room, 'Room for 3 more jobs', 'the room comes from the own jobs, not from the other record');
+  assert.equal(pc.account.name, 'a...@example.com');
+  assert.notEqual(pc.account.percent, 99);
+  assert.equal(other.sessions[0].name, 'theirs');
+  assert.equal(other.memory, '1 of 2 GB free', 'a record belongs to the group of its member');
+  assert.equal(JSON.stringify(v).includes('Alice'), false);
+  // With no record at all, the other group shows no memory and no local value.
+  const b = { ...a, machines: { machines: [] } };
+  const w = buildView(b, { machine: 'laptop', email: 'alice@example.com' }, local(), NOW);
+  assert.deepEqual([w.groups[1].memory, w.groups[1].room, w.groups[1].here], [null, null, false]);
+  assert.equal(w.top.lead, null);
+});
+
+test('P1-1: a record of the own member attaches to This PC, and the own sessions of a person with another case', () => {
+  const a = { map: { sessions: [sess('1', 'mine', 'Laptop', 'ALICE@example.com')], runs: [], lines: [] }, machines: { machines: [rec('LAPTOP', 'alice@example.com', 4096, { room_for: 2 })] } };
+  const [pc] = buildView(a, { machine: 'laptop', email: 'alice@example.com' }, local(), NOW).groups;
+  assert.deepEqual([pc.name, pc.memory, pc.room], ['This PC', '4 of 8 GB free', 'Room for 2 more jobs']);
+});
+
+test('P1-1: two members whose machines have the same name never merge into one record', () => {
+  const a = { map: { sessions: [sess('1', 'carol-s', 'laptop', 'carol@example.com'), sess('2', 'dan-s', 'LAPTOP', 'dan@example.com')], runs: [], lines: [] },
+    machines: { machines: [rec('laptop', 'carol@example.com', 1024), rec('laptop', 'dan@example.com', 4096)] } };
+  const v = buildView(a, { machine: 'my-pc', email: 'alice@example.com' }, local(), NOW);
+  const others = v.groups.filter((g) => !g.here);
+  assert.equal(others.length, 2, 'two groups');
+  const byName = Object.fromEntries(others.map((g) => [g.sessions[0].name, g]));
+  assert.equal(byName['carol-s'].memory, '1 of 2 GB free');
+  assert.equal(byName['dan-s'].memory, '4 of 8 GB free');
+  assert.doesNotMatch(JSON.stringify(v), /\w\w@/);
+});
+
+test('P1-2: 3000 machine rows and 300 sessions build fast, and a 60000-row body is cut', () => {
+  const sessions = Array.from({ length: 300 }, (_, i) => sess(i.toString(16).padStart(2, '0'), `s${i}`, `host-${i}`, 'alice@example.com'));
+  const machines = Array.from({ length: 3000 }, (_, i) => rec(`host-${i}`, 'alice@example.com', 1024));
+  let t0 = Date.now();
+  const v = buildView({ map: { sessions, runs: [], lines: [] }, machines: { machines } }, { machine: 'my-pc', email: 'alice@example.com' }, local(), NOW);
+  assert.ok(Date.now() - t0 < 1500, `took ${Date.now() - t0} ms`);
+  assert.equal(v.groups.length, 40);
+  const huge = Array.from({ length: 60000 }, (_, i) => ({ host_label: `h${i}`, member: 'alice@example.com' }));
+  t0 = Date.now();
+  buildView({ map: { sessions, runs: [], lines: [] }, machines: { machines: huge } }, { machine: 'my-pc', email: 'alice@example.com' }, local(), NOW);
+  assert.ok(Date.now() - t0 < 1500, `took ${Date.now() - t0} ms`);
+});
+
+test('P1-2: the view is built one time for a good read, not at each poll', async () => {
+  let builds = 0;
+  const reads = { map: new Proxy({ sessions: fx.map.sessions, runs: fx.map.runs, lines: fx.map.lines }, { get(o, k) { if (k === 'sessions') builds += 1; return o[k]; } }), machines: fx.machines };
+  const feed = createFeed({ now: () => NOW, read: async () => reads });
+  const h = { machine: 'dev-pc', email: 'alice@example.com', stamp: '1' };
+  feed.snapshot(h, local()); await new Promise((r) => setImmediate(r));
+  for (let i = 0; i < 6; i++) feed.snapshot(h, local());
+  assert.equal(builds, 1);
+});
+
+test('P2-3: the cached answer goes when Metorite refuses the token, and when the sign-in changes', async () => {
+  const settle = () => new Promise((r) => setImmediate(r));
+  for (const kind of ['revoked', 'signin', 'refused', 'notyet']) {
+    let t = NOW; let fail = false;
+    const feed = createFeed({ now: () => t, read: async () => { if (fail) throw new MetoriteError(kind); return answer(); } });
+    const h = { machine: 'dev-pc', email: 'alice@example.com', stamp: '1' };
+    feed.snapshot(h, local()); await settle();
+    assert.equal(feed.snapshot(h, local()).status, 'ok');
+    fail = true; t += 16000; feed.snapshot(h, local()); await settle();
+    const s = feed.snapshot(h, local());
+    assert.equal(s.view, null, kind); assert.notEqual(s.status, 'ok', kind);
+  }
+  let t = NOW; let calls = 0; let release;
+  const gate = new Promise((r) => { release = r; });
+  const feed = createFeed({ now: () => t, read: async () => { calls += 1; if (calls === 3) await gate; return answer(); } });
+  const a = { machine: 'dev-pc', email: 'alice@example.com', stamp: '1' };
+  feed.snapshot(a, local()); await settle();
+  assert.equal(feed.snapshot(a, local()).status, 'ok');
+  const b = { ...a, email: 'bob@example.com', stamp: '2' };
+  assert.deepEqual([feed.snapshot(b, local()).status, feed.snapshot(b, local()).view], ['loading', null], 'the old map is gone');
+  await settle();
+  assert.equal(feed.snapshot(b, local()).status, 'ok');
+  assert.equal(feed.snapshot(null, local()).status, 'notconnected');
+  assert.equal(feed.snapshot(a, local()).view, null, 'after a disconnect and a connect, no old answer');
+  t += 16000; release();
+});
+
+test('P2-3: through the screen, the old map is gone after a refusal and after the connection changes', { timeout: 60000 }, async () => {
+  let mode = 'ok';
+  await withScreen(async ({ state }) => {
+    await state(); await new Promise((r) => setTimeout(r, 100));
+    assert.equal((await state()).machines.status, 'ok');
+    saveConnection({ token: TOKEN, email: 'bob@example.com', machine: 'dev-pc' });
+    const st = await state();
+    assert.deepEqual([st.machines.status, st.machines.view], ['loading', null]);
+  }, { mapReader: async () => { if (mode === 'down') throw new MetoriteError('revoked'); return answer(); } });
+  mode = 'down';
+  await withScreen(async ({ state }) => {
+    await state(); await new Promise((r) => setTimeout(r, 100));
+    const st = await state();
+    assert.equal(st.machines.view, null);
+    assert.doesNotMatch(JSON.stringify(st.machines), /metorite-78/);
+  }, { mapReader: async () => { throw new MetoriteError('revoked'); } });
+});
+
+test('P3-4: plain masks first and cuts after, so no start of a local part is left', () => {
+  const raw = 'T'.repeat(115) + ' alice@corp.example';
+  assert.equal(raw.slice(0, 120).endsWith(' alic'), true);
+  const out = plain(raw, 120);
+  assert.doesNotMatch(out, /alic/);
+  assert.match(out, / a\.\.\.$/);
+  const a = answer(); a.map.runs[0].title = raw;
+  assert.doesNotMatch(JSON.stringify(view(a)), /alic/);
+  // A very long text that is cut at the hard limit leaves no half address.
+  assert.doesNotMatch(plain('x '.repeat(999) + 'alice@corp.example', 5000), /alic/);
+  assert.equal(maskDeep({ a: ['x@y.zz', { b: 'q@r.ss' }], folder: '/x/@types/y' }).a[1].b, 'q...@r.ss');
+  assert.equal(maskDeep({ folder: '/x/@types/y' }).folder, '/x/@types/y');
+});
+
+test('the mask is applied once to the whole state: a limit text and a key of an add-on', { timeout: 60000 }, () => {
+  const addon = { id: 'demo', title: 'Demo', routes: {}, account: async () => ({ limit: { reached: true, since: new Date().toISOString(), text: 'hit by carol@corp.example' }, note: 'for dave@corp.example', deep: { list: ['erin@corp.example'] } }) };
+  return withScreen(async ({ state }) => {
+    const st = await state();
+    assert.equal(st.account.limit.text, 'hit by c...@corp.example');
+    assert.equal(st.account.note, 'for d...@corp.example');
+    assert.equal(st.account.deep.list[0], 'e...@corp.example');
+    assert.doesNotMatch(JSON.stringify(st), /\w\w@/);
+  }, { addons: [addon], mapReader: async () => answer() });
 });

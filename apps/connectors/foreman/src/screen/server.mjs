@@ -103,7 +103,7 @@ export async function startScreen(o = {}) {
       if (method === 'GET' && u.pathname === '/api/state') {
         const st = await screenState(addons);
         const c = connectionInfo();
-        const machines = feed.snapshot(c ? { machine: c.machine, email: c.email } : null, { account: st.account, maxRunning: st.maxRunning, running: st.running, noTask: st.noTask });
+        const machines = feed.snapshot(c ? { machine: c.machine, email: c.email, stamp: c.stamp } : null, { account: st.account, maxRunning: st.maxRunning, running: st.running, noTask: st.noTask });
         return sendJson(res, 200, { ...st, machines, problems: loaded.problems });
       }
       const m = /^\/addon\/([a-z][a-z0-9-]{0,30})(\/.*)?$/.exec(u.pathname);
