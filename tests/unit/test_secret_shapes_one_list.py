@@ -522,8 +522,9 @@ _JSON_BODY = "lQOYBF0abcdEFGHijklMNOP\nZYXWvutsRQPonmlk0123==\n"
             "---- END SSH2 ENCRYPTED PRIVATE KEY ----",
         ),
     ],
+    ids=["pgp-email-comment", "pgp-digit-name", "pgp-no-space", "ssh2-quoted-comment"],
 )
-@pytest.mark.parametrize("as_json", [False, True])
+@pytest.mark.parametrize("as_json", [False, True], ids=["text", "json"])
 def test_an_armor_header_in_any_form_does_not_stop_the_block(
     begin: str, header: str, end: str, as_json: bool
 ) -> None:
