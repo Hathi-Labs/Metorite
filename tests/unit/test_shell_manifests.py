@@ -72,7 +72,7 @@ PRE_SLICE_PY = [
     ('whatsapp-reply', 'Reply on WhatsApp', 'answer the customers who wrote to the business on WhatsApp', 'whatsapp', '/whatsapp', {}, False, (None, None)),
     ('find-chat-file', 'Find a file from a chat', 'find a file, report or document the assistant made in a chat', 'artifacts', '/artifacts', {}, False, (None, None)),
     ('review-approvals', 'Review pending approvals', 'check and approve what the AI wants to send before it goes out', 'approvals', '/approvals', {}, False, (None, None)),
-    # TC-4 (task 6038): the two jobs of the preview page Team chats.
+    # TC-4 (task 6038): the two jobs of the page Team chats.
     ('add-group', 'Add a group', 'add a group chat of the company to Team chats, so that the company can read it', 'chat', '/team-chats?do=add-group', {}, False, (None, None)),
     ('ask-group', 'Ask about a group', "ask the assistant what happened in one of the company's group chats", 'chat', '/team-chats?do=ask-group', {}, False, (None, None)),
 ]
@@ -220,7 +220,7 @@ def test_vocabulary_ts_is_current():
 
 def test_vocabulary_counts():
     vocab = load_vocabulary()
-    assert len(vocab.panes) == 23  # WS-AP AP-2a added /waiting. TC-4 added /team-chats
+    assert len(vocab.panes) == 24  # WS-AP AP-2a added /waiting. TC-4 added /team-chats. MAP-2 added /company-map
     assert len(vocab.presets) == 8
     assert len(vocab.cards) == 5
     assert vocab.cards == ("needs", "today", "next", "team-pulse", "out-today")
@@ -402,7 +402,8 @@ FROZEN_HREF_FEATURES = {
     # WS-AGA AGA-6 added this pair: the member view of agents, a part of Projects
     # with no nav entry. No role holds `agents_view` yet, so the route is dark.
     "/projects/agents": "agents_view",
-    "/team-chats": "chat",  # TC-4 added this pair: the preview page Team chats
+    "/team-chats": "chat",  # TC-4 added this pair: the page Team chats
+    "/company-map": "crm",  # MAP-2 added this pair: the preview page Company map
 }
 #: ALWAYS_ALLOWED as it stood at acc5188d9, FROZEN. EXACT match. A wrong entry widens access.
 FROZEN_ALWAYS_ALLOWED = {
@@ -413,7 +414,7 @@ FROZEN_ALWAYS_ALLOWED = {
 
 def test_href_features_equal_the_pre_slice_pairs():
     gates = load_gates()
-    assert len(gates.href_features) == 27
+    assert len(gates.href_features) == 28
     assert dict(gates.href_features) == FROZEN_HREF_FEATURES
     assert set(gates.href_features) == set(FROZEN_HREF_FEATURES.items())
 

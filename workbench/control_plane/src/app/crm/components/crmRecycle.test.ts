@@ -17,7 +17,7 @@ import { RecycleBinView } from "./RecycleBinCard";
 const read = (path: string) => readFileSync(join(__dirname, path), "utf-8");
 
 const row: BinRow = {
-  id: "1", entity: "organizations", title: "Asha Traders", deleted_by: "asha@x.test",
+  id: "1", entity: "organizations", record_id: "9", title: "Asha Traders", deleted_by: "asha@x.test",
   deleted_at: "2026-12-11T00:00:00Z", goes_at: "2027-01-10T00:00:00Z", timeline_count: 3,
   left_out: 0, links_left_out: 0,
 };

@@ -1,0 +1,54 @@
+{
+  "_why": "One list of questions, read by crmExplore.test.ts and by tests/unit/test_crm_explore.py. The screen sends `wire` for `choice` and `view`. The chat tool crm_aggregate sends the same `wire` for `chat`. Each key of `wire` is a parameter of GET /crm/aggregate.",
+  "cases": [
+    {
+      "name": "leads by stage",
+      "choice": { "entity": "leads", "measure": "count", "field": null, "group": "status", "groupField": null, "bucket": null },
+      "view": {},
+      "wire": { "entity": "leads", "measure": "count", "group_by": "status" },
+      "chat": { "entity": "leads", "group_by": "status", "measure": "count" }
+    },
+    {
+      "name": "deal amount by owner, in a month, for a word",
+      "choice": { "entity": "deals", "measure": "sum_amount", "field": null, "group": "owner", "groupField": null, "bucket": null },
+      "view": { "q": "Acme", "owner": "me", "ranges": { "created_from": "2026-11-01", "created_to": "2026-11-30" } },
+      "wire": { "entity": "deals", "measure": "sum_amount", "group_by": "owner", "q": "Acme", "owner": "me", "created_from": "2026-11-01", "created_to": "2026-11-30" },
+      "chat": { "entity": "deals", "measure": "sum_amount", "group_by": "owner", "q": "Acme", "owner": "me", "created_from": "2026-11-01", "created_to": "2026-11-30" }
+    },
+    {
+      "name": "average of a number field by pipeline, in one stage",
+      "choice": { "entity": "deals", "measure": "avg", "field": "Score", "group": "pipeline", "groupField": null, "bucket": null },
+      "view": { "statusId": "3f2b8f0e-6a1c-4d57-9a55-1c5a7f0f9b11" },
+      "wire": { "entity": "deals", "measure": "avg", "field": "Score", "group_by": "pipeline", "status_id": "3f2b8f0e-6a1c-4d57-9a55-1c5a7f0f9b11" },
+      "chat": { "entity": "deals", "measure": "avg", "field": "Score", "group_by": "pipeline", "status": "3f2b8f0e-6a1c-4d57-9a55-1c5a7f0f9b11" }
+    },
+    {
+      "name": "contacts by month created",
+      "choice": { "entity": "contacts", "measure": "count", "field": null, "group": "created_month", "groupField": null, "bucket": null },
+      "view": { "ranges": { "updated_from": "2026-01-01" } },
+      "wire": { "entity": "contacts", "measure": "count", "group_by": "created_month", "updated_from": "2026-01-01" },
+      "chat": { "entity": "contacts", "measure": "count", "group_by": "created_month", "updated_from": "2026-01-01" }
+    },
+    {
+      "name": "companies by a picklist field",
+      "choice": { "entity": "organizations", "measure": "count", "field": null, "group": null, "groupField": "Region", "bucket": null },
+      "view": {},
+      "wire": { "entity": "organizations", "measure": "count", "group_field": "Region" },
+      "chat": { "entity": "organizations", "measure": "count", "group_field": "Region" }
+    },
+    {
+      "name": "total of a number field by a date field, by quarter",
+      "choice": { "entity": "deals", "measure": "sum", "field": "Budget", "group": null, "groupField": "Signed_On", "bucket": "quarter" },
+      "view": {},
+      "wire": { "entity": "deals", "measure": "sum", "field": "Budget", "group_field": "Signed_On", "bucket": "quarter" },
+      "chat": { "entity": "deals", "measure": "sum", "field": "Budget", "group_field": "Signed_On", "bucket": "quarter" }
+    },
+    {
+      "name": "one number over every lead",
+      "choice": { "entity": "leads", "measure": "count", "field": null, "group": null, "groupField": null, "bucket": null },
+      "view": {},
+      "wire": { "entity": "leads", "measure": "count" },
+      "chat": { "entity": "leads", "measure": "count" }
+    }
+  ]
+}

@@ -17,6 +17,17 @@ is a listing. ``bundles.py`` reads the store files, and
 that the per-org flag ``OPS_APPS_ORGS`` gates. The registry serves every id,
 and the routes ``list_app_templates`` and ``create_from_template`` leave out a
 gated id for an org off the flag. ``tests/unit/test_ops_listings.py`` holds it.
+
+**A reference app (task 5554, STU-CF-EX).** :data:`CODE_TEMPLATE_IDS` names the
+templates that carry code. The manifest stays ``<id>.json``. The folder
+``<id with _>/`` beside it holds the draft files of the app, in the stored
+shape of a draft: each screen under ``screens/<name>/``, and its tests in
+``screens/<name>/tests/``. :func:`get_template_files` reads them. The install
+route saves them as the draft files of the new package, then publishes, on the
+one publish path. Only an org on ``STUDIO_CODE_FIRST_ORGS`` sees and installs a
+reference app. ``acb_playbook.kit_zip.studio_examples`` reads the same files,
+so Mira's example library holds no second copy.
+``tests/unit/test_studio_templates.py`` holds the files to the draft rules.
 """
 
 from __future__ import annotations
@@ -26,10 +37,12 @@ from pathlib import Path
 from typing import Any
 
 __all__ = [
+    "CODE_TEMPLATE_IDS",
     "OPS_TEMPLATE_IDS",
     "TEMPLATE_IDS",
     "TemplateInfo",
     "get_template",
+    "get_template_files",
     "list_listings",
     "list_templates",
 ]
@@ -38,7 +51,11 @@ _DIR = Path(__file__).resolve().parent
 
 #: The ids of the templates, in the order of the gallery. A file with no id
 #: here is not served. ``test_studio_templates`` holds the files equal to it.
+#: The reference apps come first (task 5554). The block templates after them
+#: stay until a later slice of task 5554 replaces each one.
 TEMPLATE_IDS: tuple[str, ...] = (
+    "quote-builder",
+    "leave-planner",
     "field-visits",
     "support-desk",
     "purchase-requests",
@@ -55,15 +72,39 @@ TEMPLATE_IDS: tuple[str, ...] = (
 #: one reader is ``gateway.routes.studio.flags.ops_apps_allowed``.
 OPS_TEMPLATE_IDS: frozenset[str] = frozenset({"operations"})
 
+#: The reference apps (task 5554, STU-CF-EX): the templates whose folder holds
+#: draft files. The flag ``STUDIO_CODE_FIRST_ORGS`` gates each of them in the
+#: routes, and the one reader is ``acb_common.studio_flags.code_first_on``.
+#: ``test_studio_templates`` holds this set equal to the folders on disk.
+CODE_TEMPLATE_IDS: frozenset[str] = frozenset({"quote-builder", "leave-planner"})
+
 
 class TemplateInfo(dict[str, Any]):
     """The gallery header of one template: ``id``, ``name`` and ``purpose``."""
 
 
+def _stem(template_id: str) -> str:
+    return template_id.replace("-", "_")
+
+
 def _load(template_id: str) -> dict[str, Any]:
     from acb_common.studio_templates.bundles import read_json  # refuses a duplicate key
 
-    return read_json(_DIR / f"{template_id.replace('-', '_')}.json")
+    return read_json(_DIR / f"{_stem(template_id)}.json")
+
+
+def get_template_files(template_id: object) -> dict[str, str] | None:
+    """The draft files of the reference app *template_id*: each path of its
+    folder, relative and POSIX, to its UTF-8 text, in path order. None for an
+    id that is not in :data:`CODE_TEMPLATE_IDS`. A CR LF line end reads as LF,
+    so a checkout on Windows gives the same text and the same hash."""
+    if not isinstance(template_id, str) or template_id not in CODE_TEMPLATE_IDS:
+        return None
+    root = _DIR / _stem(template_id)
+    out: dict[str, str] = {}
+    for path in sorted(p for p in root.rglob("*") if p.is_file()):
+        out[path.relative_to(root).as_posix()] = path.read_text(encoding="utf-8").replace("\r\n", "\n")
+    return out
 
 
 def get_template(template_id: object) -> dict[str, Any] | None:

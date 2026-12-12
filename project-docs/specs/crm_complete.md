@@ -631,7 +631,7 @@ recorded says so in words. No slice needs a migration. A slice that finds that i
 - **Not built:** the mail counts of the picture, and the median (5b). 5d adds the first touch.
 - **Owner question, with the default:** show one visit for each time that a deal goes back to a stage? Default: yes.
 
-### 5b. Time in stage. Task 6112. STANDARD. BUILT 2026-12-11 (branch `crm-stage-time`, awaiting merge)
+### 5b. Time in stage. Task 6112. STANDARD. MERGED 2026-12-11 (#4444), dark
 - **Why:** "12 days" means nothing with no measure beside it.
 - **A member can then:** see "median here is 9 days" on the stage of now, and a mark when a deal stays too long.
 - **Today:** `aggregate.py` `GET /crm/aggregate/stage-dwell` gives the median of each deal stage, with samples. It gives none for leads, and it counts moves of all pipelines. The warning days are `max_dwell_days`, for each pipeline (CRM-M3b).
@@ -642,7 +642,7 @@ recorded says so in words. No slice needs a migration. A slice that finds that i
 - **Done when:** the median on the strip equals the one of `stage-dwell` for the same stage and pipeline. The median of 4c is another number: the days from the step before.
 - **Owner question, with the default:** the mark when there are no warning days? Default: no mark.
 
-### 5c. The flow chart and the cumulative flow. Task 6113. HIGH, R8. BUILT 2026-12-11 (branch `crm-flow`, awaiting merge)
+### 5c. The flow chart and the cumulative flow. Task 6113. HIGH, R8. MERGED 2026-12-11 (#4444), dark
 - **Why:** The funnel shows one way. Leads end in three ways, and a queue grows with no one seeing it.
 - **A member can then:** see source to lead outcome to deal outcome, with a count for each band. And see the records in each stage, week by week. A press on a band opens those records.
 - **Today:** `lib/charts/kinds.mjs` has no `sankey` kind and `funnel.py` `_cohort` holds the cohort, the dates, the source and the owner.
@@ -656,7 +656,7 @@ recorded says so in words. No slice needs a migration. A slice that finds that i
 - **Done when:** the two charts match a hand count on a seeded org, at 1280 and at 390 px.
 - **Owner question, with the default:** weeks or months? Default: weeks up to 26, then months.
 
-### 5d. Cohorts and source to revenue. Task 6126. HIGH, R8 (money). BUILT 2026-12-11 (branch `crm-cohorts`, awaiting merge)
+### 5d. Cohorts and source to revenue. Task 6126. HIGH, R8 (money). MERGED 2026-12-11 (#4444), dark
 - **Why:** "Which source pays?" has no answer.
 - **A member can then:** read, for each month of entry, how many became a deal and were won, and after how long. And for each source: leads, deals, won and the won amount.
 - **Today:** 2a stores the first and the latest touch. 2b groups the sources. `reports.MoneyTotals` never adds two currencies.
@@ -672,7 +672,7 @@ recorded says so in words. No slice needs a migration. A slice that finds that i
 - **Not built:** a source from a `utm_source` with no tag, and a picker of the pipeline on the cards.
 - **Owner question, with the default:** which touch opens first? Default: the first touch.
 
-### 5e. Saved funnels on the CRM Home. STANDARD. BUILT 2026-12-11 (branch `crm-saved-funnels`, awaiting merge)
+### 5e. Saved funnels on the CRM Home. STANDARD. MERGED 2026-12-11 (#4444), dark
 - **Why:** The owner picks the same pipeline, dates and source each Monday.
 - **A member can then:** save a funnel with a name, share it, and pin it to the CRM Home as a tile with its numbers.
 - **Today:** `crm_views` saves a list for a core entity or a module. Its `filters` is JSON. A tile of the Home has its own read (`home.py`).
@@ -688,7 +688,7 @@ recorded says so in words. No slice needs a migration. A slice that finds that i
 - **Not built:** a chat tool. The chat lists no saved funnel.
 - **Owner question, with the default:** how many pins? Default: 4 for each member.
 
-### 5f. The CRM reads for the chat's scripts. HIGH (the door), R8. BUILT 2026-12-11 (branch `crm-door-reads`, awaiting merge)
+### 5f. The CRM reads for the chat's scripts. HIGH (the door), R8. MERGED 2026-12-11 (#4444), dark
 - **Why:** A question that no report answers needs a script. The script can read records now, and not these reports.
 - **A member can then:** ask "which of our lost deals stayed over 30 days in Proposal?", and the chat writes a script that answers it.
 - **Before:** 34 CRM reads were on the sandbox door (`sandbox=True` in `app_manifests/crm.py`, SBX-2 and SBX-2b-1). The funnel of 4c, the lead pipelines, the journey routes of 5a and the aggregate route were not. The list is pinned by hand (`agent_sandbox.md` §12.2).
@@ -772,7 +772,7 @@ dry run, approve, Undo. There is **one mapping engine** (`building_blocks.md`, "
 mapping"). The file reader and the header match are in `gateway/table_file.py`. The Studio
 import (`studio/csv_import.py`) and the CRM import both use them. MIR-3 extends them.
 
-### 6a. Import a CSV or Excel file. Task 6107. HIGH, migration. BUILT 2026-12-11 (branch `crm-import`, awaiting merge)
+### 6a. Import a CSV or Excel file. Task 6107. HIGH, migration. MERGED 2026-12-11 (#4444), dark
 - **Why:** A company starts with a spreadsheet. Today it can type records one at a time, or connect Zoho.
 - **A CRM admin can then:** pick a file, check the columns, see the duplicates, import 5,000 rows, and take the import back.
 - **What existed:** an Excel export (`spreadsheet.py`, `export.py`), never an import. `import_zoho.py` reads the Zoho API, and it takes no file. The AI mapper (`crm_sync/map_pipeline.py`) maps Zoho fields, and it is dark. The Studio has a CSV planner of its own (2 MB, a batch of rows). Projects has a file import of its own source.
@@ -792,16 +792,30 @@ import (`studio/csv_import.py`) and the CRM import both use them. MIR-3 extends 
 - **Done when:** on a seeded org an admin imports 5,000 leads, a second run of the same file makes no record, and Undo gives the old counts.
 - **Not built:** deals (6a-2, the same path, with a pipeline and a stage for each row). The AI mapper for a header that no rule knows. A saved map for the next file. **Retention:** the rows of a file go after 30 days, and a draft after 7. A daily job deletes them, for each company.
 
-### 6b. Duplicates and merge, with Undo. HIGH, migration
+### 6b. Duplicates and merge, with Undo. Task 6131. HIGH, migration. BUILT 2026-12-11 (branch `crm-merge-records`, awaiting merge)
 - **Why:** An import, a form and a mail can each make the same person.
 - **A CRM admin can then:** open a list of likely duplicates, pick the value of each field, merge two records, and undo it.
 - **What exists:** a match on arrival only. `form_lead.find_match` and `form_deal.find_contact` (email, then phone), `_resolve_organization` in `pipeline.py` (name), and the matcher of 6a. No route merges two records. `merge_status_from_source` merges stages, not records.
-- **Change:** one `GET /crm/duplicates/{entity}` that uses the matcher of 6a. One `POST /crm/{entity}/{id}/merge` that moves the timeline, the deals, the contacts of deals, the form entries and the journey rows to the kept record. The record that goes is written to the recycle bin (6d), so Undo puts each moved row back.
+- **Change:** one `GET /crm/duplicates/{entity}` that uses the matcher of 6a. One `POST /crm/{entity}/{id}/merge` that moves the timeline, the deals, the contacts of deals, the people, the form entries and the consents to the kept record. The record that goes is written to the recycle bin (6d), so Undo puts each moved row back.
+- **The rules, as built:**
+  - **R1. The stage log does not move.** The rows of `crm_status_changes` stay under the id of the record that goes. Each report joins that log to a live record, so the pair counts once. Two logs under one id make a stay in a stage that nobody made. This differs from the first text of this slice, which named the journey rows.
+  - **R2. The kept record keeps its stage and its date.** Of two first visits, the older one stays. Of two latest visits, the newer one stays.
+  - **R3. The Undo overwrites nothing.** A row that names another record now stays, and so does a value that changed since. The sentence of the Undo counts the rows and names the values. The Undo works while the bin holds the record, 30 days. It is one row of the Change history, and the result line and the Recycle bin offer it. The Undo of one of two merges into one record changes no value that the later merge set. The later merge then remembers the value from before both, so each order of the Undos ends at the first state. Between the two, the kept record holds its own old value where only the undone merge set it.
+  - **R4. One matcher.** The list asks `import_plan.Index`, so it agrees with the import. It leaves out a converted lead, and a key that more than 50 records share. It leaves out a key that the matcher cannot use. One read compares at most 4,000 records, and it cuts no pair in two. The screen says when there are more, in an empty list too. On 50,000 made-up records the read takes 0.6 to 0.9 seconds.
+  - **R5. One lock order:** the turn lock of the imports, then the two records in the order of their ids. A merge of a record that changed on the way gets 409.
+  - **R6. A copy in Zoho** follows the rule of the delete, and the screen says so. A value of an added app does not move, and the screen says that too.
+  - **R7. An erase of the kept record** takes its old values out of the bin row of the merge. An erase of the record that went takes its values out of the later merges too.
+  - **R8. The bin follows a merge.** A deal in the bin that names a merged company, lead or person comes back with the one that stayed. The Undo of the merge gives it back.
+  - **R9. The Change history holds no name** and no title of a record, because an erase does not reach it.
+  - **R10. The mode of the CRM** does not end the Undo. A Mirror CRM refuses it, and a Native CRM takes it again.
+- **Migration:** `741_crm_merges.sql`, one nullable column on `crm_deleted_records`.
+- **Fences:** `tests/unit/test_crm_merge_r8.py`, `crmMerge.test.ts`.
+- **Not built:** a merge of deals. "These are not the same", which hides a pair for good. The chat has no tool (class X).
 - **Acceptance (R8):** no timeline row is lost. The funnel counts the pair once. Undo gives both records back with their own rows. A record of another org gives 404. A Mirror org gives 409.
 - **Flag:** `CRM_MERGE_ORGS`. **Files:** a new `routes/crm/merge.py`, `RecordSheet.tsx`. **After:** 6a and 6d.
-- **Owner question:** who may merge? Safe default: a CRM admin only.
+- **Owner questions:** who may merge? Safe default, as built: a CRM admin only. May an admin hide a pair that is not the same, for good? It needs one small table.
 
-### 6c. Bulk edit and bulk assign. Task 6130. HIGH, migration. BUILT 2026-12-11 (branch `crm-bulk`, awaiting merge)
+### 6c. Bulk edit and bulk assign. Task 6130. HIGH, migration. MERGED 2026-12-11 (#4451), dark
 - **Why:** An admin moves 200 leads of a person who left, one at a time.
 - **A CRM admin can then:** tick rows of a list, or "Select all 214 leads of this filter". Then change the owner or one field, see how many will change, run it, and undo it.
 - **What existed:** no route changed records in bulk. The list had no checkbox. `records.patch_record` is the one write, with its rules.
@@ -820,7 +834,7 @@ import (`studio/csv_import.py`) and the CRM import both use them. MIR-3 extends 
 - **Owner question:** may each member edit in bulk? Built with the safe default: a CRM admin only. The cap follows 6a.
 - **Not built:** a bulk edit of the company of a deal or a person, a bulk clear, a bulk stage move, and the bulk edit of a module of the company.
 
-### 6d. Recycle bin. Task 6114. HIGH, migration. BUILT 2026-12-11 (branch `crm-recycle`, awaiting merge)
+### 6d. Recycle bin. Task 6114. HIGH, migration. MERGED 2026-12-11 (#4451), dark
 - **Why:** A delete was final. Its activities and links went with it (`records.delete_record`).
 - **A member can then:** delete a record on its page, and press Undo. **A CRM admin can then:** open Recycle bin in CRM settings, and put a record back within 30 days.
 - **What existed:** a hard delete that counts what it took. The Undo of the Change history covers settings, and no record. `crm_zoho_tombstones` is for the sync, and it holds no values.
@@ -838,9 +852,19 @@ import (`studio/csv_import.py`) and the CRM import both use them. MIR-3 extends 
 - **Zoho.** A delete still leaves its note for Zoho. A restore takes back a note that Zoho has not heard. After that, the record comes back with no copy in Zoho.
 - **Acceptance (R8):** restore gives the same id, the same timeline and the same links. A link to a record that is gone is dropped and named. A purge of the org takes the bin. The bin of one org never shows in another. Fence: `test_crm_recycle_r8.py`.
 - **Flag:** `CRM_RECYCLE_BIN_ORGS`.
-- **Owner question:** how long does a deleted record stay, for a request to erase a person? Safe default, as built: 30 days, and an admin can empty one record at once.
+- **Owner question:** how long does a deleted record stay, for a request to erase a person? Safe default, as built: 30 days, and an admin can empty one record at once. The admin can do that after the flag goes off too, while the bin holds a record.
 
-### 6e. Tags and saved lists. STANDARD, migration
+### 6e. Tags and saved lists. Task 6132. STANDARD, migration. BUILT 2026-12-11 (branch `crm-tags`, awaiting merge)
+- **Built.** Code: `routes/crm/tags.py` and `RecordTags.tsx`. The rules:
+  - **G1. One filter.** A tag filter has the key `~tag`, in the place of a custom field. `core.extra_filters` reads it. So the list, the board, the export, a total of the chat and the bulk edit count the same. A name that no tag has is a 422, and a deleted tag matches no record.
+  - **G2. One tag for one name.** Two names that differ by case or spaces are one tag (`import_plan.fold`). A rename keeps the id. A company has 200 tags at most, and a record has 20.
+  - **G3. Who.** Each member makes a tag and tags a record. A CRM admin renames, colours and deletes one. A delete asks first, with the count of the records.
+  - **G4. Quiet.** A tag changes no column of a record. It starts no automation and sends nothing.
+  - **G5. Import and bulk edit.** An import tags the records that it adds, and the ones that it updates. A bulk edit adds or removes one tag. Both use the one Undo.
+  - **G6. The life of a record.** A link holds the id of its record with no foreign key. So a restore of 6d gets its tags back. A final delete calls `tags.forget`, and a merge of 6b calls `tags.copy`. The Undo of the merge takes off what it copied, but a tag that a later merge into the same record brought too stays.
+- **Migration:** `740_crm_tags.sql`, expand only. **Flag:** `CRM_TAGS_ORGS` (default OFF, 404). A Mirror org reads its tags, each write is 409, and its screen shows none.
+- **Fence:** `tests/unit/test_crm_tags_r8.py`, `crmTags.test.ts`.
+- **Not built:** tags on a row of a list, and tags that move from a lead to its deal.
 - **Why:** A team wants its own short lists, such as "Expo 2026".
 - **A member can then:** tag a record, filter by a tag, and keep a fixed list of records.
 - **What exists:** saved views (`crm_views`) hold a filter, and no chosen records. A form tag is the source of a lead, and no tag of a record. Projects has task tags of its own.
@@ -865,13 +889,21 @@ One job for the history of a Native org (`routes/crm/zoho_history.py`). The Sale
 
 | Slice | Tier | Flag (new ones default OFF) | OWNER? |
 |---|---|---|---|
-| 7a. The mirror keeps the moves | HIGH, migration, R8 | `CRM_MIRROR_JOURNEY_ORGS` | The flip and the first real run |
-| 7b. Funnel and journey for a Mirror org | HIGH, R8 | `CRM_MIRROR_JOURNEY_ORGS` | No |
+| 7a. The mirror keeps the moves. **BUILT, dark** | HIGH, R8 | `CRM_MIRROR_JOURNEY_ORGS`, `CRM_MIRROR_HISTORY_ORGS` | The flip and the first real run |
+| 7b. Funnel and journey for a Mirror org. **BUILT, dark** | HIGH, R8 | `CRM_MIRROR_JOURNEY_ORGS` | No |
 | 7c. Form leads go to their CRM | HIGH, migration, R8 | `CRM_MIRROR_LEADS_ORGS` | The consent and the first real write |
 | 7d. Salesforce on the CRM boards (MIR-3) | HIGH | owned by `crm_connectors.md` | The flip |
 | 7e. The sales team sees the Salesforce copy | HIGH | `SALESFORCE_MIRROR_ORGS` (exists) | **Yes.** The rule |
 
-### 7a. The mirror keeps the moves. HIGH, migration, R8
+### 7a. The mirror keeps the moves. HIGH, R8. MERGED 2026-12-11 (#4483), dark
+
+**Status: BUILT, dark** (2026-12-11, task 6145, branch `crm-mirror-journey`). The owner flips the flag, then starts the history job.
+It needed no migration: `origin` has no CHECK, and the basis comes from it (`mirror` is `estimated`, `zoho_history` is `recorded`).
+
+- **The sync:** a first sight is no move. Only a newer `Modified_Time` of Zoho makes one, so a full read or our own repair makes none. A rename of a stage takes its false moves back.
+- **The history:** `scripts/crm_zoho_history.py --mirror` (`docs/crm_zoho_history.md` §6). It opens with `CRM_MIRROR_HISTORY_ORGS` too, for one customer. The recorded moves of a deal take the place of what the sync saw.
+- **No screen changes:** the two reads of the log that a Mirror org has leave these rows out (`core.SHOWN_MOVES_SQL`). 7b removes that.
+
 - **Why:** A Zoho customer has stage history, and our funnel cannot read it.
 - **A member can then:** nothing new yet. 7b shows it. The done-when is a count.
 - **What exists:** `crm_status_changes` with `origin` (migration 701). `pipeline.py:212` writes no entry row in Mirror mode, and the sync writes no move.
@@ -882,12 +914,23 @@ One job for the history of a Native org (`routes/crm/zoho_history.py`). The Sale
 - **Owner question:** may the history job use the Zoho credits of the customer? Safe default: no. The moves of now need no extra call.
 
 ### 7b. Funnel and journey for a Mirror org. HIGH, R8
+
+**Status: BUILT, dark** (2026-12-12, task 6189, branch `crm-mirror-funnel`). It needed no migration and no new flag.
+
+The one gate is `core.refuse_unread_moves`. `GET /crm/mode` gives `funnel`, `flow` and `journey` by the same rule, and the chat tool reads that.
+The funnel answer of a Mirror org holds `moves_from`: the first move of the sync, never of the Zoho history. The Funnel screen shows it in one line. A Native answer has no such key.
+
+A Mirror record has no entry row, so it has no entry date (rule 1 of 4c). So the screen of a Mirror org opens at "All time", and the conversion strip of the board stays Native.
+The cohorts (5d) stay Native until a Mirror record has an entry date. Their route gives a Mirror org the 409 of before, because each record is in no month.
+
+Not in this slice: the record timeline and the old funnel (`GET /crm/reports/funnel`) still leave the rows of the mirror out (`core.SHOWN_MOVES_SQL`).
+
 - **Why:** The funnel, the journey strip, the flow and the cohorts refuse a Mirror org.
 - **A member can then:** see where their Zoho deals drop off, with a line that says from which day the moves count.
 - **What exists:** one call of `refuse_in_mirror_mode` in each read (`funnel.py:1089`, `journey.py:457`). The rules of 4c.
 - **Change:** one helper in `core.py` decides: Native reads, a Mirror org with the flag and 10 moves reads, and each other org gets the 409 of today. A Mirror org has no lead pipeline, so the chain starts at the Zoho lead statuses.
 - **Acceptance (R8):** a Native org gets byte-equal answers. The sum of the steps equals the records of the board. The chat tool `crm_funnel` gives the same numbers.
-- **Files:** `funnel.py`, `flow.py`, `cohorts.py`, `journey.py`, `FunnelScreen.tsx`. **Fence:** the R8 files of 4c to 5d, with a Mirror org. **After:** 7a.
+- **Files:** `funnel.py`, `flow.py`, `cohorts.py`, `journey.py`, `FunnelScreen.tsx`. **Fence:** the R8 files of 4c to 5d, and `test_crm_mirror_funnel_r8.py` (new). **After:** 7a.
 - **Owner question:** none.
 
 ### 7c. Form leads go to their CRM. HIGH, migration, R8 (Q5 A)
@@ -931,13 +974,21 @@ A workflow can call a web address (`http.request`, `routes/workflows/tools.py:25
 | 8f. Tabs of a Studio app on a deal | HIGH | owned by `package_host.md` | No |
 | 8g. "Send it to a web address", a ready workflow | LOW | `CORE_EVENTS_ORGS` (exists) | A stored key waits on task 4403 |
 
-### 8a. A task names its customer. HIGH, migration, R8
-- **Why:** A task about a deal does not know the deal. CRM-SIG-1 and the customer card wait on this link (`crm_conversational.md` §14.3).
-- **A member can then:** link a task to a deal, and see it on the deal as "Tasks".
-- **What exists:** `pm_task_refs`, whose CHECK allows seven kinds (`infra/postgres/255_pm_task_refs.sql:47`). `task_references.md` owns it. No kind names a CRM record.
-- **Change:** one kind, `crm_record`, with the record kinds of `HOST_RECORD_KINDS` (`package_host/field_values.py:97`). The record reads its tasks through the read rule of Projects.
-- **Acceptance (R8):** a member who cannot see the task sees no row and no count of hidden tasks. A record of another org gives 404. A deleted record leaves the task whole. The chat does both acts.
-- **Files:** `routes/projects/` (the reference route), `routes/crm/activities.py`, `RecordSheet.tsx`. **Fence:** `test_crm_task_links_r8.py` (new).
+### 8a. A task names its customer. Task 6141. HIGH, migration, R8. MERGED 2026-12-11 (#4466), dark
+- **Why:** A task about a deal did not know the deal. CRM-SIG-1 and the customer card wait on this link (`crm_conversational.md` §14.3).
+- **A member can then:** link a task to a lead, a deal, a contact or a company, from the task or from the record. The record shows the task under "Tasks", on its Overview.
+- **What existed:** `pm_task_refs`, whose CHECK allowed seven kinds. `task_references.md` owns it. No kind named a CRM record.
+- **Change:** migration 730 gives the CHECK one more kind, `crm_record`, for the four CRM kinds of `HOST_RECORD_KINDS`. The code is `routes/crm/task_links.py`. `routes/projects/refs.py` stays the one writer.
+- **Rules.**
+  - **R1. No name is stored.** A link holds a kind and an id. The timeline line of the task holds no id of the record. The name is read when a member looks. So an erased person leaves no name on a task or in its timeline.
+  - **R2. The name is for a member with the CRM.** Any other member sees "CRM deal". That member adds no link, and the refusal does not say if the record exists.
+  - **R3. Only a person links.** An outside agent, a dispatched run and a script get the answer of an org off the flag. The chat of a member is that member.
+  - **R4. The tasks are the tasks of Projects.** The list uses the read rule of Projects, and its bound comes after that rule. So no row and no count says that a hidden task exists. A member with no Projects sees no section.
+  - **R4a. The unlink follows the list.** A caller to whom the list hides the link gets 404. A member with no CRM gets 403.
+  - **R5. A deleted record leaves the task whole.** The task says "Deleted CRM deal". A record that comes back from the Recycle bin has its link again. There is no foreign key.
+- **The chat.** `add_task_ref` takes `/crm?deal=<id>`, and `get_timeline` lists the tasks of the record. There is no new tool.
+- **Acceptance (R8):** a member who cannot see the task sees no row and no count of hidden tasks. A record of another org gives 404. A deleted record leaves the task whole. The chat does both acts. Fences: `test_crm_task_links_r8.py`, `test_crm_task_links_tool.py` and `crmTaskLinks.test.ts`.
+- **Flag:** `CRM_TASK_LINKS_ORGS`. Both a Native and a Mirror CRM can have it, because a link writes nothing in the CRM.
 
 ### 8b. A follow-up is a task. Task 663. HIGH, R8. After 8a
 - **Why:** A member has two to-do lists. A CRM follow-up is not in Tasks.
@@ -948,13 +999,14 @@ A workflow can call a web address (`http.request`, `routes/workflows/tools.py:25
 - **Files:** `activities.py`, `form_lead.py`, `routes/shell/feed.py`. **Fence:** `test_crm_followup_tasks_r8.py` (new), `test_feed_crm_kinds_r8.py`.
 - **Owner question:** where do the follow-ups live? Safe default: one team project that a CRM admin picks in CRM settings. With no pick, follow-ups stay as today. A private project would hide them from the team.
 
-### 8c. Meetings on the record. STANDARD, R8
+### 8c. Meetings on the record. Task 6175. STANDARD, R8. BUILT 2026-12-11, dark (branch `crm-meetings`, awaiting merge)
 - **Why:** A meeting with a customer does not show on the deal.
 - **A member can then:** see the past and the next meetings of a deal, and open one.
 - **What exists:** `calendar_entries.crm_deal_id` and `crm_contact_id` (migration 331), which `routes/tasks/entries.py:607` writes. No CRM code reads them.
 - **Change:** one timeline source in `activities.py`, through the Calendar read rule of the viewer. A guest whose address is a contact of the record counts too.
 - **Acceptance (R8):** a private entry of another member never shows, and no line counts it. The timeline stays one read for each page.
 - **Files:** `activities.py`, `Timeline.tsx`. **Fence:** `test_crm_meetings_r8.py` (new).
+- **Built:** `activities.py::_meeting_entries` calls `tasks/entries.py::read_record_entries`, which holds the Calendar rule (`_visible_ids`) once. Only a deal and a contact read it. A Mirror org reads none. An org off `CRM_MEETINGS_ORGS` gets the answer of before, byte for byte. A press on a line opens the Calendar at the day and hour of the meeting (`/calendar?date=&at=`).
 
 ### 8d. Workflow steps that write the CRM. HIGH, R8 (CRM-M14)
 - **Why:** A rule can hear a won deal, and it can change nothing in the CRM.
@@ -1004,6 +1056,7 @@ Saved views with a pin (`crm_views`, 5e). The weekly digest (`crm_sync/digest.py
 - **Acceptance:** the screen and the chat give one number for one question. Two currencies never add up. A field that cannot group says why.
 - **Files:** a new `ExploreScreen.tsx`, `lib/explore.ts`. No new route. **Fence:** `crmExplore.test.ts` (new): each choice maps to a parameter that `aggregate.py` takes.
 - **Must not:** add a second query grammar or a second chart renderer.
+- **Built (2026-12-12, task 6149, no migration, no route).** `ExploreScreen.tsx` opens from an "Explore" button on the Reports tab, for an org on `CRM_EXPLORE_ORGS`. `GET /crm/mode` then says `explore`. `lib/explore.ts` turns each choice into a parameter of `GET /crm/aggregate`. The filters come from `exportQuery`, the builder of the list. The choice is `ExploreChoice` in `lib/exploreUrl.ts`. It sits in the address as `x`, `xm`, `xf`, `xg`, `xgf` and `xb`. It holds keys, so 9b can store it as it is. The chart is `LiveChart`, with one chart for each currency. A press opens the list with the same filters. A date group narrows a date filter of the same kind and never replaces it. A deal report over two pipelines has a Pipeline picker, because the deals list shows one pipeline at a time. A row that the list cannot show as the bar counts it has no link and says why. The Reports tab reads nothing while Explore is open, and Back leaves no Explore filter in the address. **Left out, with the reason:** a week bucket, because the route has month, quarter and year. Also `weighted`, `min` and `max`. Also the modules of a company: a module aggregate refuses the list filters of the bar, so it needs its own filter map. Fence: `crmExplore.test.ts` and `test_crm_explore.py`.
 
 ### 9b. Your number on the CRM Home. STANDARD, migration. After 9a and 5e
 - **A member can then:** save an Explore report with a name, share it, and pin it as a tile.
@@ -1027,6 +1080,7 @@ Saved views with a pin (`crm_views`, 5e). The weekly digest (`crm_sync/digest.py
 - **Change:** a "Needs" picker in the stage editor. Then the same rule for a lead stage and for the fields that a company made. The move dialog asks for the missing value.
 - **Acceptance:** a drag with a missing value opens the dialog, and one save moves the deal. A bulk edit (6c) and an import (6a) never move a stage, so the rule does not stop them.
 - **Files:** `PipelineStages.tsx`, `MoveModal.tsx`, `admin.py`, `pipeline.py`. **Fence:** a new case in the tests of `required_fields`.
+- **Built (2026-12-12, task 6150, migration 762, dark behind `CRM_STAGE_RULES_ORGS`):** the code differed from "What exists". A box list of the four deal columns and `MoveModal` were live already, so the flag only adds. The Needs picker is in `PipelineSettings.tsx`, for a deal stage and a lead status. `pipeline.entry_rules` reads what a stage needs. A move with a missing value opens `MoveModal`, and one PATCH moves the record. A retired field is no rule. The lead list is email, phone, company, lead source and owner. ⚠️ An import still starts a new lead in the stage that its file names, and the rule does not stop it (D-CRM-13). That is an owner question. Fences: `test_crm_stage_rules.py`, `test_crm_stage_rules_r8.py` and `crmStageRules.test.ts`.
 
 ### 9e. A report each Monday. STANDARD, migration. After 9b
 - **A member can then:** say "show me this report each Monday", and get it as a card in My Day.
@@ -1034,6 +1088,10 @@ Saved views with a pin (`crm_views`, 5e). The weekly digest (`crm_sync/digest.py
 - **Change:** a saved report gets a day and the members who asked for it. The digest job reads it as that member and makes one card.
 - **OWNER:** a mail to a person. **The part without it:** the My Day card, for the member who asked.
 - **Files:** `digest.py`, `routes/shell/feed.py`. **Fence:** `test_crm_digest_r8.py`.
+
+### 9f. The Company map, sales stretch. Tasks 5811 and 5812 (MAP-2, MAP-3). HIGH. BUILT 2026-12-12 (branch `company-map`, awaiting the preview)
+- **Owner of the slice:** `proactive_agent.md` §13.10. It holds the rules, the definition of "not answered" and the deviations.
+- **Built:** `GET /crm/reports/company-map` and its `/records` (`routes/crm/company_map.py`), over the records of 5d. The page `/company-map` is a `preview` pane. Both are dark behind `COMPANY_MAP_ORGS`. Fence: `test_crm_company_map_r8.py` (R8).
 
 **Left out, with the reason.** Forecast categories (commit, best case): D-CRM-10 allows no second forecast word beside the stage. CRM-M5 (phases) owns the next step.
 
@@ -1050,22 +1108,34 @@ A product list with no price (`app_manifests/crm_objects.py:66`). `wa_contacts.c
 | Slice | Tier | Flag (new ones default OFF) | OWNER? |
 |---|---|---|---|
 | 10a. Stuck deals ask for action (CRM-M7) | STANDARD | `MY_DAY_PROVIDERS` (exists) | The flip |
-| 10b. Who gets the new lead | HIGH, migration, R8 | `CRM_ASSIGN_ORGS` | No |
-| 10c. Which lead first | STANDARD | `CRM_LEAD_SCORE_ORGS` | No |
+| 10b. Who gets the new lead (task 6195, BUILT, dark) | HIGH, migration, R8 | `CRM_LEAD_ASSIGN_ORGS` | The flip |
+| 10c. Which lead first | STANDARD | `CRM_LEAD_POINTS_ORGS` | No |
 | 10d. The customer card (CRM-SIG-1, task 2435) | HIGH | owned by `crm_conversational.md` §14 | No |
 | 10e. WhatsApp on the record | HIGH, R8 | `CRM_RECORD_WHATSAPP_ORGS` | Whose chats, with a safe default |
-| 10f. Prices on products (CRX-3a) | HIGH, migration, R8 (money) | `CRM_PRICES_ORGS` | Where the prices are, with a safe default |
+| 10f-1. Prices on products (CRX-3a), no cost. **Built, dark** | HIGH, R8 (money), no migration | `CRM_PRICES_ORGS` | Where the prices are, with a safe default |
+| 10f-2. The cost that named people read | HIGH, R8 (money) | `CRM_PRICES_ORGS` | No. It waits for C8b |
 | 10g. A quote, as a draft (CRX-3b) | HIGH, migration, R8 (money) | `CRM_QUOTES_ORGS` | The tax rules |
 | 10h. Send a quote, and "I accept" | HIGH | not named yet | **Yes.** Mail to a customer, a public page |
 | 10i. Campaigns (CRM-M8) and scopes (CRM-M6) | HIGH | owned by `crm_conversational.md` | Scopes: the word of each org |
 
 ### 10a. Stuck deals ask for action. STANDARD (CRM-M7, first part)
-- **Owner of the slice:** `crm_conversational.md` CRM-M7. It builds items 2 and 3 only: the p95 check of the provider, and the bell row.
+- **Owner of the slice:** `crm_conversational.md` CRM-M7. It builds items 2 and 3 only: the p95 check of the provider, and the row "N deals wait too long" in My Day. The bell half of item 3 stays open for an owner decision.
 - **A member can then:** open My Day and see "2 deals wait too long", with the next step.
 - **Change:** items 5 to 8 of CRM-M7 wait. Item 1 (the Mirror guard) waits for 7a. **Fence:** `test_feed_crm_kinds_r8.py`.
 - **Owner question:** none. The flip of `MY_DAY_PROVIDERS` is an owner act.
+- **Status: BUILT 2026-12-12 (task 6194, branch `crm-stuck-deals`, in review, no migration, dark).** The `deals_waiting` row and the p95 test are in. The row is a My Day card only, because the `crm` provider is feed-only. It does not reach the bell, and that half of item 3 needs an owner decision. #1443 item 4 (the creator, not the deal owner) is still open and needs its own slice.
 
-### 10b. Who gets the new lead. HIGH, migration, R8
+### 10b. Who gets the new lead. Task 6195. HIGH, migration, R8. BUILT 2026-12-12 (branch `crm-lead-assign`, dark, awaiting merge)
+- **Built.** Code: `routes/crm/assign.py`, and its module docstring owns the rules. Settings shows "Who gets new leads" (`LeadAssignCard.tsx`). The rules:
+  - **A1. One list for each lead list.** `crm_lead_assign_rules` holds the rules in order. NULL `pipeline_id` is the default lead list. A rule reads `lead_source` (case and spaces do not count), or `source` (how the lead came in), or nothing ("all other leads"). It gives the lead to one member, or to members in turn. A rule for all other leads is the last one.
+  - **A2. One pick.** `assign.pick_owner` runs for a NEW lead only. `records.create_record` calls it for a typed lead, a chat lead and a mail lead. `public_form._Owner` calls it for a form lead, and the round robin of a form uses `assign.next_in_turn`. A rule member of a form choice (WF-2b) still wins.
+  - **A3. The lock.** `pick_owner` locks the row of the rule (`FOR UPDATE`) and reads its cursor again. 9 leads at the same moment go 3, 3 and 3. A lead that fails rolls the move back. A save locks the rows of its list in `(position, id)` order before its DELETE, as a pick does.
+  - **A4. Who wins.** An owner that the maker named wins, and so does an explicit null. A member who is not active gets none: a turn skips them, and a member rule falls through to the next rule. A member who is only a guest gets none either, and a save that names one is 422. With no rule that fits, the owner is the owner of before.
+  - **A5. Why.** `crm_leads.owner_reason` holds "Rule 1: source Expo". The card shows it beside the owner. The chat reads it on the lead, and `create_lead` says it. A new owner clears it in `core.update_row`, so a patch, the chat, a bulk edit, an import and a merge all clear it.
+  - **A6. A Mirror org.** A save is 409 `mirror_mode_settings`, because Zoho owns the owner. A read still answers. No lead is made there, so no pick runs.
+- **Migration:** `760_crm_lead_assign.sql`, expand only. **Flag:** `CRM_LEAD_ASSIGN_ORGS` (default OFF, 404). Off, each new lead gets its owner as before, and its body is the body of before. **Flip task:** an owner act, after the preview.
+- **Fence:** `tests/unit/test_crm_assign_r8.py` (R8), `crmLeadAssign.test.ts`.
+- **Not built:** the import (`imports._make`) does not ask the rules yet. Its note "you are the owner" would then be wrong, so it needs its own words. A rule save writes no Change history row yet. `test_crm_change_history.py` holds the route in `PENDING`.
 - **Why:** Only a web form shares leads in turn. An imported, typed or mail lead has no owner rule.
 - **A CRM admin can then:** set rules in order, such as "source Expo goes to Priya" and "the rest in turn".
 - **What exists:** the owner rule and the cursor of a form (`form_routing.py`, `public_form.py:177`).
@@ -1073,7 +1143,8 @@ A product list with no price (`app_manifests/crm_objects.py:66`). `wa_contacts.c
 - **Acceptance (R8):** 9 leads at the same moment go 3, 3 and 3. A member who left gets none. With no rule, the owner is as today. The card and the chat say why.
 - **Files:** a new `routes/crm/assign.py`, `pipeline.py`, `form_routing.py`. **Fence:** `test_crm_assign_r8.py` (new). **Must not:** change the owner of a record that exists.
 
-### 10c. Which lead first. STANDARD
+### 10c. Which lead first. STANDARD. **Built, dark (task 6190, 2026-12-12)**
+- **Status:** built behind `CRM_LEAD_POINTS_ORGS`, default empty. `routes/crm/lead_points.py` holds the rule. The sort `best_first` is read in `records._list`, and the Leads list draws a "Best first" column. The admin points are one row of `org_settings` (key `crm_lead_points`), so no migration. The flag stays off until the owner approves the flip (D218).
 - **Why:** 500 open leads are in the order of their date.
 - **A member can then:** sort the Leads list by "Best first", and read the reason on each lead: "Asked for a quote, 2 days ago".
 - **Change:** points by code, from five facts that exist: the source, a form answer, an open mail thread, the age and the next step. The admin changes the points. No model gives a number, and no person gets a score (`crm_conversational.md` §14.2).
@@ -1092,7 +1163,18 @@ A product list with no price (`app_manifests/crm_objects.py:66`). `wa_contacts.c
 - **Files:** `activities.py`, `routes/whatsapp/`, `Timeline.tsx`. **Fence:** `test_crm_whatsapp_timeline_r8.py` (new).
 - **Owner question:** may the sales team see the chats of the company number on a deal? Safe default: no. A member sees their own chats only.
 
-### 10f. Prices on products (CRX-3a). HIGH, migration, R8
+### 10f. Prices on products (CRX-3a). HIGH, R8
+- **Status: 10f-1 BUILT 2026-12-12 (task 6199, branch `crm-prices`, dark, no migration). 10f-2 waits for C8b.** The owner split 10f in two on 2026-12-12, because no seam yet lets named people read one field.
+- **10f-1 (built).** The object `price` of the system package `crm`: product, amount, currency, valid from, valid to. It has no cost field and no `access` list, so each member who passes the CRM gates reads each price, as a product. `routes/crm/prices.py` holds four routes: the list of one product, a new price, a change, and the import of a price list. The flag is `CRM_PRICES_ORGS`, and the routes need `CRM_PRODUCTS_ORGS` too. The Products tab of the CRM shows while both are on. A price is a Studio record, so it needs no migration.
+  - **The start-day rule.** A price has started when its start day is today or earlier, in UTC. A new price starts today or later (422 `price_in_past`). A change of a started price is 409 `price_started`, with no write. The member adds a new price in its place. The price of a day is the price with the latest start day on or before that day.
+  - **Mirror.** Each write gives 409 `mirror_mode_create`, because Zoho owns the products of a Mirror org. The read works in each mode.
+  - **The import.** `gateway/table_file.py` reads the file, and the cell rules of `import_plan.py` read each number and day. One bad row refuses the whole file and adds nothing.
+  - **The chat tools.** The dark pack `crm-prices` holds `crm_list_products`, `crm_list_prices`, `crm_add_price` and `crm_change_price`. Each one sends the route of the Products tab, so each rule holds. Each write shows one card first. The import stays class X, because it is a file upload. A new product has no screen yet, so `POST /crm/products` stays class X.
+  - **The flag and the room.** Only the prices routes ask for the object `price` (`packages_store.SYSTEM_WAIT_FOR_ROOM`). So no org off `CRM_PRICES_ORGS` gets it. A price takes 3 hot fields of the 96 of an org. An org with no room for them keeps each product and module route, and each price route answers 409 `catalog_no_room`.
+  - **The Products tab.** It reads 50 products a page, by SKU, and says "1–50 of M". A search keeps the SKUs that hold its text. With the flag off, `?tab=products` goes to the default tab.
+  - **Fences:** `test_crm_product_owner.py` (section 8), `test_crm_price_tools.py` and `test_crm_prices_r8.py`.
+- **10f-2 (open).** The cost, a field that only named people read (D263). It uses the `hide` grants of C8a (`studio_access.py`) on the object `price`. It waits for the role map of C8b (task 1416, after J2, task 1200). The chat and script paths need C8c to C8e. **Acceptance (R8):** a member with no right to the cost gets no cost from the screen, the export, the chat or a script.
+- **10g needs only 10f-1.** A quote takes the price, and not the cost.
 - **Why:** A quote needs a price that a person set, and not one that the AI wrote.
 - **A member can then:** open Products, and read and change the price, the currency and the day it starts.
 - **What exists:** the Studio object `product` with SKU, name, HSN code, GST rate and unit (`crm_objects.py:66`). D205.7: one source of price. FO-30 asks for a price for each currency and region.
@@ -1101,7 +1183,7 @@ A product list with no price (`app_manifests/crm_objects.py:66`). `wa_contacts.c
 - **Files:** `crm_objects.py`, `products.py`, a Products screen. **Fence:** `test_crm_product_owner.py`, `test_crm_prices_r8.py` (new).
 - **Owner question:** where is the price list today: Zoho Books, a spreadsheet, Drive or sent mail? Safe default: a person types the prices or uploads one Excel file. We connect nothing.
 
-### 10g. A quote, as a draft (CRX-3b). HIGH, migration, R8. After 10f
+### 10g. A quote, as a draft (CRX-3b). HIGH, migration, R8. After 10f-1
 - **Why:** This is step 4 of the plan page `project-docs/research/brand_and_proposals_2026-12/index.html`.
 - **A member can then:** press Make a quote on a deal, change the lines, and download a PDF marked DRAFT.
 - **Change:** `crm_quotes` and `crm_quote_lines`. Code takes each price from 10f and works out the tax and the total. The AI writes no number. A line with no price says "Needs a price", and the total waits. The page opens in the document editor (`artifact_management.md` AM-12), and the PDF comes from the one seam `gateway/pdf_render.py`.
@@ -1118,7 +1200,7 @@ A product list with no price (`app_manifests/crm_objects.py:66`). `wa_contacts.c
 ### 10i. Campaigns and scopes
 - **CRM-M8** (task 1436) and **CRM-M6** (task 1434) keep their slices in `crm_conversational.md`. CRM-M6 goes before a company with more than one sales team. The nudges of WS-CH get their own cut in SLH-0 (task 2770).
 
-**Order.** 10a, 10b and 10c first, then 8a feeds 10d. 10f, then 10g. **In parallel:** 10b with 10f, because they share no file.
+**Order.** 10a, 10b and 10c first, then 8a feeds 10d. 10f-1, then 10g. 10f-2 after C8b. **In parallel:** 10b with 10f, because they share no file.
 
 **Close of rung 10:** a new lead gets an owner. The member opens the best lead and makes a draft quote.
 

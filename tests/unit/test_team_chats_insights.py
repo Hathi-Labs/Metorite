@@ -66,7 +66,7 @@ def _message(n: int, body: str | None = None, **over: Any) -> ChatMessage:
 def _batch(*messages: ChatMessage, **over: Any) -> Batch:
     return Batch(**{"member": "a@x.test", "tz": "Asia/Kolkata", "was": None, "to": 9,
                     "more": False, "messages": messages or (_message(1), _message(2)),
-                    "context": (), "open": (), **over})
+                    "context": (), "open": (), "read_at": NOW, **over})
 
 
 def _item(**over: Any) -> dict[str, Any]:
@@ -266,6 +266,7 @@ def wired(monkeypatch) -> SimpleNamespace:
     monkeypatch.setattr(queue, "hold", _step("hold", True))
     monkeypatch.setattr(queue, "complete", _step("complete", 1))
     monkeypatch.setattr(queue, "enqueue", _step("enqueue", None))
+    monkeypatch.setattr(job.chat_admin, "batch_still_good", _step("check", True))
     monkeypatch.setattr(job.store, "move_insight_cursor", _step("move", True))
     monkeypatch.setattr(job.store, "fail_insight_batch", _step("fail", None))
     monkeypatch.setattr(insights, "add", _step("add", 0))
@@ -282,7 +283,20 @@ async def _go(payload: Any = None) -> None:
 async def test_dw12_no_session_is_open_during_the_call(wired) -> None:
     await _go()
     assert wired.during == [0]
-    assert wired.steps == ["read", "reserve", "hold", "move", "add", "close", "hold", "complete"]
+    assert wired.steps == ["read", "reserve", "hold", "check", "move", "add", "close", "hold",
+                           "complete"]
+
+
+async def test_a_remove_of_a_person_after_the_read_writes_nothing(wired, monkeypatch) -> None:
+    """TC-L3 (§5.1). The check comes after the lease and before the cursor."""
+    async def _stale(db: Any, channel_id: str, read_at: Any) -> bool:
+        assert read_at == wired.batch.read_at
+        wired.steps.append("check")
+        return False
+
+    monkeypatch.setattr(job.chat_admin, "batch_still_good", _stale)
+    await _go()
+    assert wired.steps == ["read", "reserve", "hold", "check", "hold", "complete"]
 
 
 async def test_a_bad_answer_writes_no_row_and_ends_the_job(wired) -> None:

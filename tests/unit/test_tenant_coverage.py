@@ -626,11 +626,13 @@ def test_the_team_channel_tables_are_tenant_scoped(table: str) -> None:
 
 @pytest.mark.parametrize("table", ["team_channel_messages", "team_channel_readers",
                                    "team_channel_imports", "team_channel_insights",
-                                   "team_channel_insight_marks"])
+                                   "team_channel_insight_marks",
+                                   "team_channel_forgotten_senders"])
 def test_the_team_chat_tables_are_tenant_scoped(table: str) -> None:
     """TC-2a (task 6036, ``team_chats.md`` §3). A message of a work group, the
     people who may read it and the file that it came from hold the data of
-    one organization. So does what happened in the group (TC-5a, task 6077). None may be exempt, and the committed policy phase must
+    one organization. So does what happened in the group (TC-5a, task 6077), and
+    the hash of a person whose messages an admin removed (TC-L3, task 6163). None may be exempt, and the committed policy phase must
     carry each (R5). Mutation: remove one from ``generated/04``, and this
     fails."""
     gen = _generator()
@@ -649,6 +651,38 @@ def test_the_crm_import_tables_are_tenant_scoped(table: str) -> None:
     customer file: names, emails and phones. Neither table may be exempt, and the
     committed policy phase must carry both (R5). Mutation: remove one from
     ``generated/04``, and this fails."""
+    gen = _generator()
+    assert table in gen.discover_tables()
+    assert table not in gen.EXEMPT
+    assert table not in gen.HOMONYM_BLOCKED
+    policies = (_REPO / "infra" / "postgres" / "generated" / "04_policies.sql").read_text(
+        encoding="utf-8",
+    )
+    assert f"ALTER TABLE {table} FORCE  ROW LEVEL SECURITY" in policies
+
+
+@pytest.mark.parametrize("table", ["crm_tags", "crm_record_tags"])
+def test_the_crm_tag_tables_are_tenant_scoped(table: str) -> None:
+    """CRX 6e (task 6132, ``crm_complete.md`` §12). A tag names the records of one
+    organization. Neither table may be exempt, and the committed policy phase
+    must carry both (R5). Mutation: remove one from ``generated/04``, and this
+    fails."""
+    gen = _generator()
+    assert table in gen.discover_tables()
+    assert table not in gen.EXEMPT
+    assert table not in gen.HOMONYM_BLOCKED
+    policies = (_REPO / "infra" / "postgres" / "generated" / "04_policies.sql").read_text(
+        encoding="utf-8",
+    )
+    assert f"ALTER TABLE {table} FORCE  ROW LEVEL SECURITY" in policies
+
+
+@pytest.mark.parametrize("table", ["crm_lead_assign_rules"])
+def test_the_crm_lead_assign_rules_are_tenant_scoped(table: str) -> None:
+    """CRX 10b (task 6195, ``crm_complete.md`` §16). A rule names the members and
+    the lead lists of one organization. It may not be exempt, and the committed
+    policy phase must carry it (R5). Mutation: remove it from ``generated/04``,
+    and this fails."""
     gen = _generator()
     assert table in gen.discover_tables()
     assert table not in gen.EXEMPT

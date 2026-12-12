@@ -143,6 +143,8 @@ PAIRS = {
     ("POST", "/team-chats/insights/{insight_id}/task"),
     ("POST", "/team-chats/{chat_id}/import"),
     ("PATCH", "/team-chats/{chat_id}"), ("DELETE", "/team-chats/{chat_id}"),
+    # TC-L3 (task 6163): an admin who reads a group removes one person.
+    ("POST", "/team-chats/{chat_id}/senders"), ("POST", "/team-chats/{chat_id}/forget-sender"),
 }
 #: Each route with a body. The search is one of them, and it is a read.
 BODIES = [p for p in sorted(PAIRS) if p[0] != "GET"]
@@ -159,7 +161,7 @@ def test_this_suite_is_named_in_the_ci_skip_guard() -> None:
     assert "tests/unit/test_team_chats_routes_r8.py" in r8_lists.must_run()
 
 
-def test_the_gateway_serves_the_eleven_routes() -> None:
+def test_the_gateway_serves_the_thirteen_routes() -> None:
     """``main.py`` swallows a failed import, and a lost mount answers 404 as a
     dark flag does. So this is the check that tells the two apart."""
     from fastapi.routing import APIRoute, iter_route_contexts
@@ -230,7 +232,8 @@ def test_each_message_read_takes_a_readable_channel() -> None:
             "Sequence[ReadableChannel]")
     # And no other module of the app makes one, or reads a message's text.
     for path in (_GATEWAY / "routes" / "team_chats" / f"{n}.py"
-                 for n in ("core", "imports", "reads", "changes", "upload", "my_day")):
+                 for n in ("core", "imports", "reads", "changes", "upload", "my_day",
+                           "forget")):
         src = path.read_text(encoding="utf-8")
         assert "ReadableChannel(" not in src, path.name
         assert "team_channel_messages" not in src, path.name

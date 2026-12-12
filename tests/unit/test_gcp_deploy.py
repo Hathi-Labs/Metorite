@@ -1411,7 +1411,9 @@ def test_gmail_connect_is_on_only_with_a_list():
     assert 'if [ -n "$gmail_members" ]; then gmail_connect=true; else gmail_connect=false; fi' in render
     assert '[EMAIL_GMAIL_CONNECT]="$gmail_connect"' in render
     assert '[EMAIL_GMAIL_CONNECT_MEMBERS]="$gmail_members"' in render
-    assert '[EMAIL_SYNC_ENABLED]="$gmail_connect"' in render
+    # The sync sweep follows the Gmail list, or the Outlook connect (task 6209,
+    # test_outlook_connect_is_on_only_when_the_metadata_says_on).
+    assert '[EMAIL_SYNC_ENABLED]="$email_sync"' in render
     assert render.index("gmail_members=") < render.index("\ndeclare -A var=(")
     lib = _read(GCP / "lib.sh")
     body = lib[lib.index("gmail_connect_members() {"):]
@@ -1653,3 +1655,71 @@ def test_org_ids_renders_a_comma_list(tmp_path: Path, value: str, want: str):
                        env={**os.environ, "VAL": value}, timeout=30)
     assert r.returncode == 0, r.stderr
     assert r.stdout == want
+
+
+# ── Task 6209: the Outlook connect ───────────────────────────────────────────
+# Two optional operator secrets render MSFT_OAUTH_*. A missing secret renders
+# blank, and the gateway then offers no Outlook connect.
+
+
+def test_outlook_connect_secrets_are_operator_secrets():
+    infra = _read(GCP / "infra.sh")
+    for sid in ("outlook-oauth-id", "outlook-oauth-secret"):
+        assert f'"{sid}:operator"' in infra, f"{sid} must be an operator secret, never generated"
+    readme = _read(GCP / "README.md")
+    assert "| `outlook-oauth-id` | operator, optional |" in readme
+    assert "| `outlook-oauth-secret` | operator, optional |" in readme
+    assert "https://app.<base>/api/email/oauth/microsoft/callback" in readme
+
+
+def test_outlook_connect_readme_names_every_graph_scope():
+    # The README tells the person which permissions to add to the Entra app.
+    # It must name each scope that the connect asks for, or the consent fails.
+    from email_ingestion.providers.outlook import GRAPH_SCOPES
+
+    readme = _read(GCP / "README.md")
+    row = next(line for line in readme.splitlines() if line.startswith("| `outlook-oauth-id`"))
+    for scope in GRAPH_SCOPES:
+        assert f"`{scope.rsplit('/', 1)[-1]}`" in row, scope
+
+
+def test_outlook_connect_template_lines():
+    app = _names(_read(ENV / "app.env.template"), commented=False)
+    # The names that the gateway reads (acb_common settings, app_credentials.py).
+    assert app["MSFT_OAUTH_CLIENT_ID"] == "{{secret?:outlook-oauth-id}}"
+    assert app["MSFT_OAUTH_CLIENT_SECRET"] == "{{secret?:outlook-oauth-secret}}"
+
+
+def test_outlook_connect_is_on_only_when_the_metadata_says_on():
+    render = _read(GCP / "render_env.sh")
+    assert 'outlook_connect="$(md_key instance/attributes/aroh-outlook-connect)" || exit 1' in render
+    assert ('case "${outlook_connect:-off}" in on) outlook_connect=true ;; '
+            'off) outlook_connect=false ;; *) fail') in render
+    # OFF pins both secrets blank before any template renders, so a secret in
+    # Secret Manager alone never turns Outlook on for every member.
+    pin = 'if [ "$outlook_connect" != true ]; then cache[outlook-oauth-id]=""; cache[outlook-oauth-secret]=""; fi'
+    assert pin in render
+    assert render.index(pin) < render.index('\nrender "$GCP_DIR/env/app.env.template"')
+    assert render.index("declare -A cache=()") < render.index(pin)
+    # The sync sweep at start runs with either connect on.
+    assert '[EMAIL_SYNC_ENABLED]="$email_sync"' in render
+    assert ('if [ "$gmail_connect" = true ] || [ "$outlook_connect" = true ]; '
+            'then email_sync=true; else email_sync=false; fi') in render
+    readme = _read(GCP / "README.md")
+    assert "| `aroh-outlook-connect` | `off` (always written) |" in readme
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+@pytest.mark.parametrize("conf", ["gcp.prod.conf", "gcp.conf"])
+def test_outlook_connect_reaches_the_metadata_only_from_the_conf(tmp_path: Path, conf: str):
+    """Both confs keep Outlook off today. An exported AROH_OUTLOOK_CONNECT
+    never reaches the metadata, and the key is always written."""
+    bin_dir = _fake_gcloud(tmp_path)
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "AROH_CONF": conf,
+           "AROH_OUTLOOK_CONNECT": "on"}
+    r = subprocess.run(["bash", str(GCP / "infra.sh"), "plan"], capture_output=True, text=True,
+                       encoding="utf-8", env=env, timeout=60)
+    assert r.returncode == 0, r.stderr
+    out = r.stdout.replace("\\,", ",")
+    assert "aroh-outlook-connect=off" in out
+    assert "aroh-outlook-connect=on" not in out

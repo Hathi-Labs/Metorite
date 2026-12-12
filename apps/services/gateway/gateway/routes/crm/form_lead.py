@@ -252,6 +252,10 @@ async def _insert_lead(ctx: SubmitContext, values: dict[str, Any], custom: dict[
     row_values["status_id"] = status_id
     row_values["source"] = "form"
     row_values["owner_email"] = owner
+    # CRX 10b: why a rule of the lead list gave this owner. None writes nothing.
+    reason = ctx.owner_reason() if ctx.owner_reason is not None else None
+    if reason and owner:
+        row_values["owner_reason"] = reason
     if pipeline_id:
         row_values["pipeline_id"] = pipeline_id
     if ctx.touch is not None:

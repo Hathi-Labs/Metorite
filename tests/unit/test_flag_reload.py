@@ -307,6 +307,7 @@ _READERS = {
     "CHAT_GUIDANCE_ORGS": ("gateway.routes.agent_guidance", "chat_guidance_allowed"),
     "CHAT_MOVE_OFFER_ORGS": ("acb_common.chat_continue_flag", "move_offer_allowed"),
     "CHAT_MOVE_ORGS": ("acb_common.chat_continue_flag", "move_allowed"),
+    "COMPANY_MAP_ORGS": ("gateway.routes.crm.flags", "company_map_allowed"),
     "CONNECT_GUIDE_ORGS": (
         "gateway.routes.integrations_connections", "connect_guide_allowed",
     ),
@@ -314,15 +315,26 @@ _READERS = {
     "CRM_BULK_EDIT_ORGS": ("gateway.routes.crm.flags", "bulk_edit_allowed"),
     "CRM_COHORTS_ORGS": ("gateway.routes.crm.flags", "cohorts_allowed"),
     "CRM_CORE_FILTER_WORDS_ORGS": ("gateway.routes.crm.flags", "core_filter_words_allowed"),
+    "CRM_EXPLORE_ORGS": ("gateway.routes.crm.flags", "explore_allowed"),
+    "CRM_FOLLOWUP_OWNER_ORGS": ("gateway.routes.crm.flags", "followup_owner_allowed"),
     "CRM_FORMS_ORGS": ("gateway.routes.crm.flags", "forms_allowed"),
     "CRM_FUNNEL_ORGS": ("gateway.routes.crm.flags", "funnel_allowed"),
     "CRM_IMPORT_ORGS": ("gateway.routes.crm.flags", "import_allowed"),
     "CRM_JOURNEY_LOG_ORGS": ("gateway.routes.crm.flags", "journey_log_allowed"),
     "CRM_JOURNEY_STRIP_ORGS": ("gateway.routes.crm.flags", "journey_strip_allowed"),
+    "CRM_LEAD_ASSIGN_ORGS": ("gateway.routes.crm.flags", "lead_assign_allowed"),
+    "CRM_LEAD_POINTS_ORGS": ("gateway.routes.crm.flags", "lead_points_allowed"),
+    "CRM_MEETINGS_ORGS": ("gateway.routes.crm.flags", "meetings_allowed"),
+    "CRM_MERGE_ORGS": ("gateway.routes.crm.flags", "merge_allowed"),
+    "CRM_MIRROR_JOURNEY_ORGS": ("gateway.routes.crm.flags", "mirror_journey_allowed"),
     "CRM_MODULES_ORGS": ("gateway.routes.crm.flags", "modules_allowed"),
+    "CRM_PRICES_ORGS": ("gateway.routes.crm.flags", "prices_allowed"),
     "CRM_PRODUCTS_ORGS": ("gateway.routes.crm.flags", "products_allowed"),
     "CRM_RECYCLE_BIN_ORGS": ("gateway.routes.crm.flags", "recycle_bin_allowed"),
+    "CRM_STAGE_RULES_ORGS": ("gateway.routes.crm.flags", "stage_rules_allowed"),
     "CRM_STAGE_TIME_ORGS": ("gateway.routes.crm.flags", "stage_time_allowed"),
+    "CRM_TAGS_ORGS": ("gateway.routes.crm.flags", "tags_allowed"),
+    "CRM_TASK_LINKS_ORGS": ("gateway.routes.crm.flags", "task_links_allowed"),
     "CRM_TAX_ID_TERM_ORGS": ("gateway.routes.crm.flags", "tax_id_term_allowed"),
     "CRM_TOUCH_ORGS": ("gateway.routes.crm.flags", "touch_allowed"),
     "CRM_VALUE_GROUPS_ORGS": ("gateway.routes.crm.flags", "value_groups_allowed"),
@@ -359,6 +371,7 @@ _READERS = {
     "STUDIO_PRESS_ORGS": ("gateway.routes.studio.flags", "press_allowed"),
     "STUDIO_REVISIONS_ORGS": ("gateway.routes.studio.flags", "revisions_allowed"),
     "STUDIO_RUN_AS_CONSENT_ORGS": ("gateway.routes.studio.flags", "run_as_consent_allowed"),
+    "STUDIO_SCREEN_CLICK_WRITES_ORGS": ("gateway.routes.studio.flags", "screen_click_writes_allowed"),
     "STUDIO_SEARCH_ORGS": ("gateway.routes.studio.flags", "search_allowed"),
     "STUDIO_TIMER_BELL_ORGS": ("gateway.routes.studio.flags", "timer_bell_allowed"),
     "SUBAGENT_DATA_TOOLS_ORGS": ("gateway.datasets.store", "subagent_data_tools_allowed"),
@@ -384,7 +397,7 @@ _READERS = {
 
 
 #: A flag → the flag that its reader needs too.
-_NEEDS = {"CRM_COHORTS_ORGS": "CRM_FUNNEL_ORGS"}
+_NEEDS = {"CRM_COHORTS_ORGS": "CRM_FUNNEL_ORGS", "CRM_MERGE_ORGS": "CRM_RECYCLE_BIN_ORGS"}
 
 
 @pytest.mark.parametrize("flag", sorted(_READERS))
@@ -478,6 +491,23 @@ def test_forge_playbook_orgs_reload_and_the_reader_follows(env, monkeypatch) -> 
     assert "FORGE_PLAYBOOK_ORGS" in fr.reload_flags().applied
     assert forge_playbook_allowed(org)
     assert not forge_playbook_allowed(other)
+
+
+def test_foreman_map_orgs_reload_and_the_reader_follows(env, monkeypatch) -> None:
+    """FORGE-W12a. The reader takes an organization id, so it is not in
+    ``_READERS``."""
+    from acb_auth.agent_oauth import foreman_map_allowed
+
+    org = "00000000-0000-4000-8000-00000000000a"
+    other = "00000000-0000-4000-8000-00000000000b"
+    assert fr.reloadable("FOREMAN_MAP_ORGS")
+    monkeypatch.setenv("FOREMAN_MAP_ORGS", "")
+    get_settings.cache_clear()
+    assert not foreman_map_allowed(org)
+    env(**{**_START, "FOREMAN_MAP_ORGS": org})
+    assert "FOREMAN_MAP_ORGS" in fr.reload_flags().applied
+    assert foreman_map_allowed(org)
+    assert not foreman_map_allowed(other)
 
 
 def test_chat_no_shrink_orgs_reload_and_their_reader_follows(env, monkeypatch) -> None:

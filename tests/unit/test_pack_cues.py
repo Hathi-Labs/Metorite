@@ -154,6 +154,8 @@ WHEN = {
     # WF-3c (task 6092): dark, off CRM_FORM_DRAFT_ORGS.
     "crm-form-drafts": (
         "Load to publish the changes of a live web form, or to go back to an old version of one."),
+    # CRX 10f-1 (task 6199): dark, off CRM_PRICES_ORGS.
+    "crm-prices": "Load to read the catalog products, or to read, add or change the price of one.",
 }
 
 

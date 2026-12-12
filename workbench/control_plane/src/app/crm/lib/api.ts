@@ -27,6 +27,7 @@ import type {
 } from "./fieldMap";
 import type { CrmOwner } from "./filterBar";
 import type { FunnelChoices, SavedFunnel } from "./savedFunnels";
+import type { AggregateBody } from "./explore";
 import type { SavedView, SavedViewBody, ViewEntity } from "./savedViews";
 import type { SyncHealth, SyncHold } from "./syncHealth";
 import type { SourceLabels } from "./views";
@@ -50,6 +51,7 @@ import type { PipelinePlan } from "./newPipeline";
 import { funnelParams, type FunnelDropped, type FunnelQuery, type FunnelReportV2 } from "./funnel";
 import type { CumulativeReport, FlowPick, FlowRecords, FlowReport } from "./flow";
 import type { Journey, JourneyEntity } from "./journey";
+import type { RecordTasksPage } from "./recordTasks";
 import type { StageTimeBody, StageTimeQuery } from "./stageTime";
 import {
   reportParams,
@@ -270,6 +272,17 @@ export function deleteRecord(
   recycle_id?: string;
 }> {
   return call(`/${entity}/${id}`, { method: "DELETE" });
+}
+
+// ── Explore (CRX 9a) ───────────────────────────────────────────────────────
+
+/**
+ * One aggregate read. `query` holds the parameters of `GET /crm/aggregate`, built
+ * by `exploreQuery` (`lib/explore.ts`). `signal` stops a read that a newer choice
+ * replaced.
+ */
+export function getAggregate(query: Record<string, string>, signal?: AbortSignal): Promise<AggregateBody> {
+  return call<AggregateBody>(`/aggregate${reportParams(query)}`, { signal });
 }
 
 // ── Field definitions (CRM-Q4) ────────────────────────────────────────────
@@ -676,6 +689,11 @@ export function getJourney(entity: JourneyEntity, id: string): Promise<Journey> 
   return call<Journey>(`/${entity}/${encodeURIComponent(id)}/journey`);
 }
 
+/** The tasks that name one record (CRX 8a, task 6141). Behind `CRM_TASK_LINKS_ORGS`. */
+export function getRecordTasks(entity: EntitySlug, id: string): Promise<RecordTasksPage> {
+  return call<RecordTasksPage>(`/${entity}/${encodeURIComponent(id)}/tasks`);
+}
+
 /** The time in each stage, from recorded stays (CRX 5b, task 6112). Behind `CRM_STAGE_TIME_ORGS`. */
 export function getStageTime(query: StageTimeQuery): Promise<StageTimeBody> {
   const params = new URLSearchParams({ entity: query.entity });
@@ -898,6 +916,8 @@ export type CrmModeBody = {
   funnel?: boolean;
   /** CRX 5e: true when `CRM_SAVED_FUNNELS_ORGS` lets this Native org save a funnel and pin it. */
   saved_funnels?: boolean;
+  /** CRX 9a: true when `CRM_EXPLORE_ORGS` gives this Native org the Explore screen under Reports. */
+  explore?: boolean;
   /**
    * CRX 6a (task 2735): true when `CRM_IMPORT_ORGS` lets an admin of this Native
    * CRM import a file. Each other CRM leaves it out.
@@ -909,10 +929,37 @@ export type CrmModeBody = {
    */
   bulk?: boolean;
   /**
+   * CRX 6e (task 6132): true when `CRM_TAGS_ORGS` lets the members of this Native
+   * CRM tag records. Each other CRM leaves it out.
+   */
+  tags?: boolean;
+  /**
+   * CRX 10c (task 6190): true when `CRM_LEAD_POINTS_ORGS` lets this Native CRM sort
+   * leads by "Best first". Each other CRM leaves it out.
+   */
+  lead_points?: boolean;
+  /**
+   * CRX 10f-1 (task 6199): true when `CRM_PRICES_ORGS` and `CRM_PRODUCTS_ORGS` let
+   * the members of this Native CRM read and change prices. Each other CRM leaves it out.
+   */
+  prices?: boolean;
+  /**
    * CRX 6d (task 6114): true when `CRM_RECYCLE_BIN_ORGS` gives this Native CRM a
    * Recycle bin. Each other CRM leaves it out.
    */
   recycle?: boolean;
+  /** CRX 6b (task 6131): true when `CRM_MERGE_ORGS` lets an admin merge two records. */
+  merge?: boolean;
+  /**
+   * CRX 10b (task 6195): true when `CRM_LEAD_ASSIGN_ORGS` lets an admin of this Native
+   * CRM set the rules that give a new lead its owner. Each other CRM leaves it out.
+   */
+  lead_assign?: boolean;
+  /**
+   * CRX 8a (task 6141): true when `CRM_TASK_LINKS_ORGS` lets a task name a record of
+   * this CRM. Each other CRM leaves it out.
+   */
+  task_links?: boolean;
   /**
    * CRX 5c (task 6113): true when `CRM_FLOW_ORGS` gives this Native org the flow
    * charts under the funnel. Each other CRM leaves it out.
@@ -933,6 +980,13 @@ export type CrmModeBody = {
    * time-in-stage card. Each other CRM leaves it out.
    */
   stage_time?: boolean;
+  /**
+   * CRX 9d (task 6150): true when `CRM_STAGE_RULES_ORGS` gives this Native org the
+   * rules of a stage on the screen: the Needs picker of a deal stage and a lead
+   * status, and the move dialog that asks for each missing value. Each other CRM
+   * leaves it out.
+   */
+  stage_rules?: boolean;
 };
 
 /**

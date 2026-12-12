@@ -1059,6 +1059,25 @@ def _journey_text(journey: Any) -> str:
     return "\n".join([line, *(f"  {note}" for note in notes)])
 
 
+def _tasks_text(tasks: Any) -> str:
+    """The tasks that name a record (CRX 8a, task 6141), or "" when the route sent
+    none of it. It says how to link one, so the words reach only an org with links."""
+    if not isinstance(tasks, dict):
+        return ""
+    rows = [r for r in tasks.get("rows") or [] if isinstance(r, dict)]
+    how = ("add_task_ref links a task to this record: its url is /crm?lead=<id>, "
+           "/crm?deal=<id>, /crm?contact=<id> or /crm?organization=<id>.")
+    if not rows:
+        return f"Tasks: no task that you can see names this record. {how}"
+    out = [f"Tasks that name this record ({len(rows)}"
+           f"{', and there are more' if tasks.get('has_more') else ''}):"]
+    for row in rows:
+        due = f", due {row['due_at']}" if row.get("due_at") else ""
+        out.append(f"• #{row.get('number')} {data(row.get('title'))} — {data(row.get('status'))}, "
+                   f"{data(row.get('project'))}{due} (task id {row.get('id')})")
+    return "\n".join([*out, how])
+
+
 @_annotate_risk(read_only=True, idempotent=True, open_world=False)
 async def get_timeline(entity: str, record_id: str, limit: int = 20,
                        offset: int = 0) -> str:
@@ -1095,7 +1114,9 @@ async def get_timeline(entity: str, record_id: str, limit: int = 20,
                      f"so this page starts at offset={_TIMELINE_OFFSET_MAX}. ")
         line = f"{deep_note}{line}".strip()
     # CRX 5a: the first page holds the journey, for an org on CRM_JOURNEY_STRIP_ORGS.
-    journey = _journey_text((data or {}).get("journey"))
+    # CRX 8a: and the tasks that name it, for an org on CRM_TASK_LINKS_ORGS.
+    journey = "\n".join(filter(None, (
+        _journey_text((data or {}).get("journey")), _tasks_text((data or {}).get("tasks")))))
     if not entries:
         none = line or f"No activity recorded on this {ENTITY_LABELS[slug].lower()} yet."
         return f"{journey}\n{none}" if journey else none
@@ -1128,6 +1149,15 @@ async def get_timeline(entity: str, record_id: str, limit: int = 20,
             out.append(
                 f"• {when}{inherited} — "
                 f"{_email_line(entry.get('email_thread') or {})}"
+            )
+            continue
+        if entry.get("kind") == "meeting":
+            # CRX 8c: a meeting of the Calendar. The title is the member's own text.
+            meeting = entry.get("meeting") or {}
+            out.append(
+                f"• {when}{inherited} — meeting: "
+                f"{(meeting.get('title') or '(no title)')!s:.200}"
+                + (f" at {meeting['location']!s:.100}" if meeting.get("location") else "")
             )
             continue
         act = entry.get("activity") or {}
@@ -1359,8 +1389,8 @@ async def create_lead(
 
     The person you are acting for is asked to approve before anything is
     created, and nothing is created if they decline. The new lead is OWNED by
-    them — you cannot create a lead on somebody else's behalf; if it should be
-    somebody else's, say so and let them reassign it in the CRM.
+    them, or by the member that a lead rule of the CRM names. You cannot pick
+    the owner; if it should be somebody else's, say so and let them reassign it.
 
     Use search_crm first: creating a second row for a lead the CRM already has
     is the single most common way a CRM gets worse."""
@@ -1404,10 +1434,14 @@ async def create_lead(
     except _MirrorBlocked as blocked:
         return _mirror_message(blocked)
     created = row if isinstance(row, dict) else {}
+    # CRX 10b: a lead rule of the CRM can give the lead to another member, and
+    # the lead then says which rule did it.
+    why = created.get("owner_reason")
     return (
         f"Created lead {created.get('lead_name') or name} "
         f"(id={created.get('id')}), owned by "
-        f"{created.get('owner_email') or 'you'}."
+        f"{created.get('owner_email') or 'you'}"
+        + (f" ({why})." if why else ".")
     )
 
 
@@ -8532,7 +8566,8 @@ async def crm_create_module(
 #: The refusal of a company that is off ``CRM_FUNNEL_ORGS``. The route answers 404.
 _FUNNEL_OFF = "The funnel is not on for this organization. Nothing was read."
 
-#: The refusal of a Mirror CRM (``mirror_mode_funnel``).
+#: The refusal of a Mirror CRM (``mirror_mode_funnel``). CRX 7b: a Mirror CRM that may
+#: read its moves gets ``funnel`` in ``GET /crm/mode``, and then the numbers.
 _FUNNEL_MIRROR = (
     "Your CRM shows a copy of Zoho, so it keeps no history of moves for a funnel. "
     "Nothing was read."
@@ -8623,6 +8658,9 @@ def _funnel_text(got: dict[str, Any], source: str) -> str:
         lines.append(f"{got.get('entered')} records entered, and {got.get('won')} reached Won.")
         idle = int(got.get("idle_after_days") or 14)
         lines.extend(_funnel_step_line(s, idle) for s in steps)
+    if got.get("moves_from"):
+        lines.append(f"The moves of this CRM count from {got['moves_from']}. Before that day, "
+                     "the steps of a record are estimates.")
     if int(got.get("estimated") or 0):
         lines.append(f"{got['estimated']} records are estimates, because no move was recorded for them.")
     if int(got.get("estimates_left_out") or 0):
@@ -8773,10 +8811,8 @@ async def crm_funnel(
     as the answer gives it."""
     mode = await _get("/crm/mode")
     mode = mode if isinstance(mode, dict) else {}
-    if mode.get("mode") == "mirror":
-        return _FUNNEL_MIRROR
     if mode.get("funnel") is not True:
-        return _FUNNEL_OFF
+        return _FUNNEL_MIRROR if mode.get("mode") == "mirror" else _FUNNEL_OFF
     if str(by or "").strip():
         if mode.get("cohorts") is not True:
             return _COHORTS_OFF
@@ -10311,7 +10347,8 @@ def _thank_words(thank: Any) -> str:
 _FORM_LOOK_WORDS: dict[str, str] = {
     "headline": "headline", "intro": "line under it", "button": "button words",
     "look": "look", "columns": "columns", "corners": "corners", "color": "colour",
-    "background": "background", "logo": "logo",
+    "background": "background", "logo": "logo", "layout": "layout", "picture": "picture",
+    "picture_alt": "words of the picture",
 }
 
 
@@ -10320,7 +10357,9 @@ def _look_words(design: Any) -> str:
     not a key of a look shows too, so a card hides nothing."""
     if not isinstance(design, dict):
         return _form_value(design)
-    bits = [f"{_FORM_LOOK_WORDS.get(k) or 'other key ' + data(k)} {_form_value(v)}"
+    # The id of a picture tells a person nothing. ``_look_line`` names its file.
+    bits = ["a picture" if k == "picture" and _is_uuid(v) else
+            f"{_FORM_LOOK_WORDS.get(k) or 'other key ' + data(k)} {_form_value(v)}"
             for k, v in design.items()]
     return ", ".join(bits) or "the plain look"
 
@@ -10416,6 +10455,8 @@ async def crm_get_form(form: str) -> str:
                         "form with these changes. Visitors still see the values at the end.")
     files = await _picture_lines(None, form_.get("landing"), words=False)
     lines += [f"The picture in part {n} of the page is {file}." for n, file in files.items()]
+    if beside := await _look_line(None, form_.get("design"), words=False):
+        lines.append(f"The picture beside the form is {beside}.")
     if _form_keeps_a_draft(got):
         lines += await _form_waiting_lines(got, record)
     return "\n".join(lines)
@@ -10667,6 +10708,9 @@ async def crm_form_embed(form: str) -> str:
         "the token of the form.",
         "QR images (the member must be signed in to open one):",
     ]
+    if got.get("popup_snippet"):
+        out.insert(2, "There the member also picks how the form shows: in the page, as a popup or as "
+                      "a side tab. The last two show a button, and nothing opens by itself.")
     for qr in _rows_of(got.get("qr")):
         tag = qr.get("tag")
         if not tag:
@@ -10762,8 +10806,8 @@ _FORM_CODE_WORDS: dict[str, str] = {
         "multiselect field, and one of its options. The field that picks the pipeline always "
         "shows."),
     "kit_off": (
-        "Choose-many fields, ratings and fields that show only for an answer are not on for "
-        "this company yet."),
+        "Choose-many fields, ratings, fields that show only for an answer, form layouts and the "
+        "picture look are not on for this company yet."),
     "unknown_target": "This kind of record is not available for forms. Pick another one.",
     "unknown_field_key": (
         "A field saves to a CRM field that does not exist. Pick another CRM field."),
@@ -10799,7 +10843,7 @@ _FORM_CODE_WORDS: dict[str, str] = {
         "The company holds 100 pictures, the most that it can. Take a picture out of a form "
         "that nobody uses, and save that form. A picture that no form uses makes room 12 hours "
         "after it was added."),
-    "unknown_picture": "A picture of this page is gone. Ask the member to attach it again.",
+    "unknown_picture": "A picture of this form is gone. Ask the member to attach it again.",
     "mail_off": "The thank-you mail is off for this company. Ask the owner of the company.",
     "not_mailbox_owner": (
         "Only a CRM admin who owns that private mailbox can pick it for the "
@@ -11069,6 +11113,48 @@ async def _landing_upload(landing: Any, files: dict[str, bytes]) -> Any:
     return {**landing, "parts": parts}
 
 
+async def _look_files(design: Any) -> tuple[Any, dict[str, bytes], str]:
+    """:func:`_landing_files` for the picture of the look (WF-3e): a file that the
+    member attached. The id of a stored picture stays as it is."""
+    name = design.get("picture") if isinstance(design, dict) else None
+    if not name or _is_uuid(name):
+        return design, {}, ""
+    page, files, refusal = await _landing_files(
+        {"parts": [{"kind": "picture", "file": str(name)}]})
+    if refusal:
+        return design, {}, refusal
+    return {**design, "picture": page["parts"][0]["file"]}, files, ""
+
+
+async def _look_upload(design: Any, files: dict[str, bytes]) -> Any:
+    """:func:`_landing_upload` for the picture of the look."""
+    if not files:
+        return design
+    page = await _landing_upload(
+        {"parts": [{"kind": "picture", "file": design["picture"]}]}, files)
+    return {**design, "picture": page["parts"][0]["id"]}
+
+
+def _look_picture(design: Any) -> dict[str, Any] | None:
+    """The picture of a look as a part of a page, or None. A picture that the page
+    does not draw, because the look is another one, is none."""
+    if not isinstance(design, dict) or design.get("look") != "picture" or not design.get("picture"):
+        return None
+    name = str(design["picture"])
+    return {"kind": "picture", "id" if _is_uuid(name) else "file": name,
+            "alt": design.get("picture_alt")}
+
+
+async def _look_line(before: Any, after: Any, *, words: bool = True) -> str:
+    """The picture of the look *after* in words, or "" when *before* has it too."""
+    old, new = _look_picture(before), _look_picture(after)
+    if new is None or (old and old.get("id") and old.get("id") == new.get("id")):
+        return ""
+    said = data(new["alt"]) if new.get("alt") else "nothing"
+    return _picture_file(new, await _picture_rows([new])) + (
+        f". The page says of it: {said}" if words else "")
+
+
 async def _picture_rows(parts: list[dict[str, Any]]) -> dict[str, Any] | None:
     """The file name of each stored picture of *parts* that the company holds,
     by the id of the picture. None when the chat cannot read them."""
@@ -11113,24 +11199,31 @@ async def _picture_lines(before: Any, after: Any, *, words: bool = True) -> dict
     return out
 
 
-async def _picture_card(before: Any, after: Any, look: str) -> dict[str, Any]:
+async def _picture_card(before: Any, after: Any, look: str, *,
+                        looks: tuple[Any, Any] = (None, None)) -> dict[str, Any]:
     """The lines of a card that puts pictures in public: the publish, and a
     change of a form that is not a draft. A card draws no picture, so it names
-    each one and says how to see it (*look*). Empty with no new picture."""
-    lines = await _picture_lines(before, after)
+    each one and says how to see it (*look*). Empty with no new picture. *looks*
+    are the design before and after (WF-3e)."""
+    lines = {f"field Picture in part {n}": words
+             for n, words in (await _picture_lines(before, after)).items()}
+    if beside := await _look_line(*looks):
+        lines["field Picture beside the form"] = beside
     if not lines:
         return {}
-    return {"field Pictures": f"This card cannot show a picture. {look}",
-            **{f"field Picture in part {n}": words for n, words in lines.items()}}
+    return {"field Pictures": f"This card cannot show a picture. {look}", **lines}
 
 
-async def _picture_said(before: Any, after: Any) -> str:
+async def _picture_said(before: Any, after: Any, *,
+                        looks: tuple[Any, Any] = (None, None)) -> str:
     """What the answer of a draft write says of its new pictures, so the member
     knows which file went on the draft. "" with none."""
-    lines = await _picture_lines(before, after, words=False)
+    lines = list((await _picture_lines(before, after, words=False)).values())
+    if beside := await _look_line(*looks, words=False):
+        lines.append(beside)
     if not lines:
         return ""
-    return (" New on the draft: " + "; ".join(lines.values())
+    return (" New on the draft: " + "; ".join(lines)
             + ". Tell the member the name of each file that is on the draft now.")
 
 
@@ -11471,10 +11564,12 @@ async def _form_change_card(row: dict[str, Any], sent: dict[str, Any], title: st
         saves = ", ".join(_FORM_KEY_WORDS[k].lower() for k in sent)
         card["what changes"] = f"The draft saves: {saves}."
     else:
-        if "landing" in sent:
-            card.update(await _picture_card(row.get("landing"), sent["landing"], (
+        if {"landing", "design"} & set(sent):
+            card.update(await _picture_card(
+                row.get("landing"), sent.get("landing", row.get("landing")),
                 "To see each one first, say no here and add it in the editor: "
-                f"{_form_link(str(row.get('id') or ''))}")))
+                f"{_form_link(str(row.get('id') or ''))}",
+                looks=(row.get("design"), sent.get("design", row.get("design")))))
         for key, value in sent.items():
             if key == "thank_you":
                 card.update(_form_redirect_card(value))
@@ -11756,8 +11851,10 @@ async def _form_live_card(row: dict[str, Any], form: str, waits: str = "") -> di
     look = _form_card_key("design")
     if page and look in rest:
         page = {look: rest.pop(look), **page}
-    page = {**await _picture_card(None, row.get("landing"), (
-        f"Look at the page in the editor first: {_form_link(str(row.get('id') or ''))}")), **page}
+    page = {**await _picture_card(
+        None, row.get("landing"),
+        f"Look at the page in the editor first: {_form_link(str(row.get('id') or ''))}",
+        looks=(None, row.get("design"))), **page}
     fields = _rows_of(row.get("fields"))
     loose = [str(n) for n, f in enumerate(fields, start=1) if not isinstance(f.get("maps_to"), dict)]
     if loose:
@@ -11828,8 +11925,10 @@ async def crm_create_form(
     A publish needs ``privacy_contact``, the email that takes privacy
     requests. ``closes_at`` is an ISO time. ``design`` is what visitors see:
     headline (with none, they read ``name``), intro, button, look (clean,
-    soft, bold, quiet, night), columns (1, 2), corners (square, soft, round),
-    color (#rrggbb), background (auto, clear) and logo (true).
+    soft, bold, quiet, night, picture), columns (1, 2), corners (square, soft, round),
+    color (#rrggbb), background (auto, clear), logo (true), layout (whole, line,
+    steps: one question at a time), picture (a file attached to this chat, for the
+    look picture) and picture_alt (what it shows).
 
     ``landing`` makes the form a landing page, for a launch, an event or an ad:
     ``{"parts": [...]}``, 1 to 8 parts from the top down. One part is the form,
@@ -11861,6 +11960,8 @@ async def crm_create_form(
     if refusal:
         return refusal
     landing, files, refusal = await _landing_files(landing)
+    if not refusal:
+        design, shots, refusal = await _look_files(design)
     if refusal:
         return refusal
     body: dict[str, Any] = {"name": name, "target": target, "fields": fields,
@@ -11905,6 +12006,8 @@ async def crm_create_form(
     try:
         if files:
             body["landing"] = await _landing_upload(landing, files)
+        if shots:
+            body["design"] = await _look_upload(design, shots)
         made = await _post("/crm/forms", body)
     except GatewayRefusal as refused:
         return _form_write_refusal(refused)
@@ -11913,7 +12016,7 @@ async def crm_create_form(
     await _show_form_in_page(record)
     await _show_form_card(record)
     page = " " + _LANDING_NOTE.format(count=len(_landing_parts(landing))) if landing else ""
-    page += await _picture_said(None, landing)
+    page += await _picture_said(None, landing, looks=(None, design))
     return _form_done(made, record, f"Made the draft form {data(made.get('name') or name)} "
                                     f"(id={record}). {_FORM_DRAFT_NOTE}{page}")
 
@@ -11983,10 +12086,14 @@ async def crm_update_form(form: str, changes: dict[str, Any]) -> str:
     if refusal:
         return refusal
     page_given, files, refusal = await _landing_files(sent.get("landing"))
+    if not refusal:
+        look_given, shots, refusal = await _look_files(sent.get("design"))
     if refusal:
         return refusal
     if files:
         sent["landing"] = page_given
+    if shots:
+        sent["design"] = look_given
     changed = ", ".join(_FORM_KEY_WORDS[k].lower() for k in sent)
     before = _form_draft_change(row, sent)
     # WF-6a: a draft in a clear chat needs no card, except for the lines of
@@ -12014,6 +12121,8 @@ async def crm_update_form(form: str, changes: dict[str, Any]) -> str:
     try:
         if files:
             sent["landing"] = await _landing_upload(sent["landing"], files)
+        if shots:
+            sent["design"] = await _look_upload(sent["design"], shots)
         if waits:
             # The route keeps the whole draft, so the changes that wait go back with it.
             done = await _put(f"/crm/forms/{record}/pending",
@@ -12026,7 +12135,8 @@ async def crm_update_form(form: str, changes: dict[str, Any]) -> str:
         said = before or f"{changed}. The values before are too long to show, so it has no undo."
         page = (" " + _LANDING_NOTE.format(count=len(_landing_parts(sent["landing"])))
                 if sent.get("landing") else "")
-        page += await _picture_said(row.get("landing"), page_given)
+        page += await _picture_said(row.get("landing"), page_given,
+                                    looks=(row.get("design"), look_given))
         kind, note = (("live", _FORM_WAITS_NOTE) if waits and row.get("status") == "live" else
                       ("paused", _FORM_WAITS_NOTE) if waits else ("draft", _FORM_DRAFT_NOTE))
         return _form_done(done, record, f"Changed the {kind} form {data(title)}: {said} "
@@ -12681,6 +12791,282 @@ async def crm_test_form(form: str, answers: dict[str, Any], tag: str = "",
     return "\n".join(_form_test_lines(got if isinstance(got, dict) else {}, record))
 
 
+# ── CRX 10f-1 (task 6199): the catalog products and their prices ────────────
+#
+# Four tools in the dark pack ``crm-prices`` (CRM_PRICES_ORGS). Each one sends the
+# request of the Products tab, so the gateway keeps each rule: the flag (404), a
+# started price that never changes (409 ``price_started``), a day in the past
+# (422 ``price_in_past``), one price of a product, a currency and a day (409), and
+# Mirror mode (409 ``mirror_mode_create``). The import of a price list is a file
+# upload, so no tool sends it.
+
+#: The words of a price route that answers 404 with no code: the flag is off.
+_PRICES_OFF = "Prices are not on for this organization. Nothing was read."
+_PRICES_OFF_WRITE = "Prices are not on for this organization. Nothing was changed."
+
+#: The products on one page of crm_list_products, as on the Products tab.
+_PRODUCT_PAGE = 50
+
+#: The code of a refusal of a price route, from the route's ``detail``.
+_PRICE_CODE_RE = re.compile(r"'code': '([a-z_]+)'")
+
+#: The codes of the price routes that a tool says in its own words.
+_PRICE_CODES: frozenset[str] = frozenset({
+    "price_started", "price_in_past", "price_days", "price_day_taken", "price_changed",
+    "price_not_found", "product_not_found", "product_invalid", "amount_invalid",
+    "currency_invalid", "catalog_no_room",
+})
+
+#: The card key of each field of a price (``cardFields.ts``).
+_PRICE_CARD_KEYS = {"amount": "amount", "currency": "currency", "valid_from": "first day"}
+
+_PRICE_NOTE = (
+    "A price that has started never changes. Change history keeps each price."
+)
+
+
+def _price_refusal(refused: GatewayRefusal, *, write: bool) -> str:
+    """The words of a refused price route, with its code. Nothing changed in
+    each case. A refusal of another kind raises."""
+    if isinstance(refused, _MirrorBlocked):
+        return _mirror_message(refused)
+    found = _PRICE_CODE_RE.search(str(refused))
+    code = found.group(1) if found and found.group(1) in _PRICE_CODES else ""
+    if refused.status == 404 and not code:
+        return _PRICES_OFF_WRITE if write else _PRICES_OFF
+    if code or refused.status in (409, 422):
+        said = f" The CRM said: {data(refused.detail)}" if refused.detail else ""
+        tail = " Nothing was changed." if write else " Nothing was read."
+        return f"{tail.strip()}{said}" + (f" (code {code})." if code else ".")
+    raise refused
+
+
+def _price_line(row: dict[str, Any]) -> str:
+    """One price of the list: the amount, the days, the state and the id."""
+    until = f" to {row.get('valid_to')}" if row.get("valid_to") else ""
+    state = ("the price of today" if row.get("current")
+             else "started" if row.get("started") else "starts later")
+    return (f"- {data(row.get('currency'))} {data(row.get('amount'))} from "
+            f"{row.get('valid_from')}{until}: {state} (id={row.get('id')})")
+
+
+async def _catalog_product(product: str) -> tuple[dict[str, Any] | None, str]:
+    """The product *product* names, by its id or its exact SKU, or the words
+    that refuse it. An SKU reads ``GET /crm/products`` with the search ``q``."""
+    wanted = " ".join(str(product or "").split())
+    if not wanted:
+        return None, "Which product is meant? Give its SKU or its id."
+    if _is_uuid(wanted):
+        return {"id": wanted.lower(), "sku": "", "name": ""}, ""
+    try:
+        got = await _get("/crm/products", {"q": wanted, "limit": _PRODUCT_PAGE})
+    except GatewayRefusal as refused:
+        return None, _price_refusal(refused, write=False)
+    rows = _rows_of((got if isinstance(got, dict) else {}).get("products"))
+    same = [r for r in rows if str(r.get("sku") or "").casefold() == wanted.casefold()]
+    if len(same) == 1:
+        return same[0], ""
+    # No list here: the count and the read that pages them (crm_list_products).
+    return None, (f"No product has the SKU {data(wanted)}."
+                  + (f" {len(rows)} SKUs hold that text. Read them with crm_list_products "
+                     "and that text as the search." if rows else ""))
+
+
+def _product_words(row: dict[str, Any]) -> str:
+    sku, name = row.get("sku"), row.get("name")
+    if sku:
+        return f"{data(sku)} · {data(name)}" if name else data(sku)
+    return f"the product {row.get('id')}"
+
+
+async def _product_prices(row: dict[str, Any]) -> tuple[list[dict[str, Any]] | None, str, str]:
+    """``(each price, today, "")`` of the product *row*, or the words of a refusal."""
+    try:
+        got = await _get("/crm/prices", {"product": str(row.get("id"))})
+    except GatewayRefusal as refused:
+        return None, "", _price_refusal(refused, write=False)
+    got = got if isinstance(got, dict) else {}
+    return _rows_of(got.get("prices")), str(got.get("today") or ""), ""
+
+
+@_annotate_risk(read_only=True, idempotent=True, open_world=False)
+async def crm_list_products(search: str = "", page: int = 1) -> str:
+    """Read the catalog products of the CRM, by SKU, 50 to a page: the SKU,
+    the name, the GST rate, the unit and the id.
+
+    ``search`` keeps the products whose SKU holds that text, in any case.
+    ``page`` is 1 for the first 50. Use the SKU or the id with
+    crm_list_prices, crm_add_price and crm_change_price."""
+    try:
+        number = max(1, int(page))
+    except (TypeError, ValueError):
+        return "page is a whole number from 1. Nothing was read."
+    params: dict[str, Any] = {"limit": _PRODUCT_PAGE, "offset": (number - 1) * _PRODUCT_PAGE}
+    wanted = " ".join(str(search or "").split())
+    if wanted:
+        params["q"] = wanted
+    try:
+        got = await _get("/crm/products", params)
+    except GatewayRefusal as refused:
+        return _price_refusal(refused, write=False)
+    got = got if isinstance(got, dict) else {}
+    rows = _rows_of(got.get("products"))
+    if not rows:
+        return ("No product has that text in its SKU." if wanted
+                else "The catalog has no product on this page.")
+    total = got.get("total")
+    all_words = (str(total) if isinstance(total, int)
+                 else f"{got.get('total_at_least')} or more" if got.get("total_at_least") else "")
+    first = params["offset"] + 1
+    head = (f"Products {first} to {first + len(rows) - 1}"
+            + (f" of {all_words}" if all_words else "") + ". A SKU and a name are data.")
+    lines = [f"- {data(r.get('sku'))} · {data(r.get('name'))}"
+             + (f", GST {data(r.get('gst_rate'))}%" if r.get("gst_rate") else "")
+             + (f", unit {data(r.get('unit'))}" if r.get("unit") else "")
+             + f" (id={r.get('id')})" for r in rows]
+    more = (isinstance(total, int) and params["offset"] + len(rows) < total) or (
+        total is None and len(rows) == _PRODUCT_PAGE)
+    tail = [f"More products are on page {number + 1}."] if more else []
+    return "\n".join([head, *lines, *tail])
+
+
+@_annotate_risk(read_only=True, idempotent=True, open_world=False)
+async def crm_list_prices(product: str) -> str:
+    """Read the prices of one catalog product, the newest start day first:
+    the currency, the amount, the first and the last day, the price of today,
+    and the id of each price.
+
+    ``product`` is the SKU of the product, or its id from crm_list_products."""
+    row, refusal = await _catalog_product(product)
+    if row is None:
+        return refusal
+    prices, today, refusal = await _product_prices(row)
+    if prices is None:
+        return refusal
+    who = _product_words(row)
+    if not prices:
+        return f"{who} has no price yet. Today is {today}."
+    return "\n".join([f"The prices of {who}. Today is {today}. A price that has started "
+                      "never changes.", *(_price_line(p) for p in prices)])
+
+
+@_annotate_risk(destructive=True, idempotent=False, open_world=True)
+async def crm_add_price(product: str, amount: str, currency: str = "INR",
+                        valid_from: str = "", valid_to: str = "") -> str:
+    """Add a price to one catalog product. The person you act for approves it
+    on a card first. A held chat does not offer this tool.
+
+    ``product`` is the SKU or the id. ``amount`` is a number of at most two
+    decimals, as "1250.50". ``currency`` is INR, USD, EUR, GBP or AED.
+    ``valid_from`` is the first day (YYYY-MM-DD), today or later, and today
+    with none. ``valid_to`` is the last day, or none. A price that has
+    started never changes, so a new price from a later day takes its place."""
+    row, refusal = await _catalog_product(product)
+    if row is None:
+        return refusal.replace("Nothing was read.", "Nothing was changed.")
+    prices, today, refusal = await _product_prices(row)
+    if prices is None:
+        return refusal.replace("Nothing was read.", "Nothing was changed.")
+    money = " ".join(str(amount or "").split())
+    cur = " ".join(str(currency or "").split()).upper() or "INR"
+    body: dict[str, Any] = {"product_id": str(row.get("id")), "amount": money, "currency": cur}
+    start = " ".join(str(valid_from or "").split())
+    end = " ".join(str(valid_to or "").split())
+    if start:
+        body["valid_from"] = start
+    if end:
+        body["valid_to"] = end
+    who = _product_words(row)
+    now = next((p for p in prices if p.get("current") and p.get("currency") == cur), None)
+    card: dict[str, Any] = {
+        "product": who, "amount": f"{data(cur)} {data(money)}",
+        "first day": data(start or today or "today"), "last day": data(end or "none"),
+        "price of today": (f"{data(now.get('currency'))} {data(now.get('amount'))}"
+                           if now else "none in this currency"),
+        "what changes": "The CRM keeps a new price. The prices of before stay as they are.",
+    }
+    from acb_skills.ask_tools import request_confirmation
+
+    answer = await request_confirmation(
+        close_on_steer=True,
+        title=f"Add the price {data(cur)} {data(money)} to {who}?",
+        detail=f"{who} · new price",
+        context=await _held_fields_block(card, note=_PRICE_NOTE),
+    )
+    if not answer:
+        return _not_written(answer, unchanged=f"No price was added to {who}.")
+    try:
+        made = await _post("/crm/prices", body)
+    except GatewayRefusal as refused:
+        return _price_refusal(refused, write=True)
+    made = made if isinstance(made, dict) else {}
+    return (f"Added the price {data(made.get('currency'))} {data(made.get('amount'))} to {who}, "
+            f"from {made.get('valid_from')} (id={made.get('id')}).")
+
+
+@_annotate_risk(destructive=True, idempotent=False, open_world=True)
+async def crm_change_price(product: str, price_id: str, amount: str = "",
+                           currency: str = "", valid_from: str = "",
+                           valid_to: str = "") -> str:
+    """Change a price of one catalog product that has not started yet. The
+    person you act for approves it on a card first. A held chat does not offer
+    this tool.
+
+    ``product`` is the SKU or the id. ``price_id`` is the id from
+    crm_list_prices. Send only what changes: ``amount``, ``currency``,
+    ``valid_from`` (today or later) or ``valid_to`` ("none" takes the last day
+    away). A price that has started never changes: add a new price with
+    crm_add_price in its place."""
+    row, refusal = await _catalog_product(product)
+    if row is None:
+        return refusal.replace("Nothing was read.", "Nothing was changed.")
+    prices, _today, refusal = await _product_prices(row)
+    if prices is None:
+        return refusal.replace("Nothing was read.", "Nothing was changed.")
+    wanted = str(price_id or "").strip().lower()
+    price = next((p for p in prices if str(p.get("id")) == wanted), None)
+    who = _product_words(row)
+    if price is None:
+        return f"{who} has no price with the id {data(price_id)}. Nothing was changed."
+    if price.get("started"):
+        return ("This price has started, so it never changes. Add a new price from today or "
+                "later in its place. Nothing was changed.")
+    body: dict[str, Any] = {"updated_at": price.get("updated_at")}
+    lines: dict[str, Any] = {}
+    for key, value in (("amount", amount), ("currency", currency), ("valid_from", valid_from)):
+        given = " ".join(str(value or "").split())
+        if given:
+            body[key] = given.upper() if key == "currency" else given
+            lines[_PRICE_CARD_KEYS[key]] = f"{data(price.get(key))} → {data(body[key])}"
+    end = " ".join(str(valid_to or "").split())
+    if end:
+        body["valid_to"] = None if end.casefold() == "none" else end
+        lines["last day"] = f"{data(price.get('valid_to') or 'none')} → {data(body['valid_to'] or 'none')}"
+    if not lines:
+        return "Say what changes: the amount, the currency or a day. Nothing was changed."
+    card: dict[str, Any] = {"product": who, **lines,
+                            "what changes": "The price changes before its first day. "
+                                            "No other price changes."}
+    from acb_skills.ask_tools import request_confirmation
+
+    answer = await request_confirmation(
+        close_on_steer=True,
+        title=f"Change the price of {who} from {price.get('valid_from')}?",
+        detail=f"{who} · change a price",
+        context=await _held_fields_block(card, note=_PRICE_NOTE),
+    )
+    if not answer:
+        return _not_written(answer, unchanged=f"The price of {who} did not change.")
+    try:
+        record = _record_uuid(wanted)
+        done = await _patch(f"/crm/prices/{record}", body)
+    except GatewayRefusal as refused:
+        return _price_refusal(refused, write=True)
+    done = done if isinstance(done, dict) else {}
+    return (f"Changed the price of {who}: {data(done.get('currency'))} {data(done.get('amount'))} "
+            f"from {done.get('valid_from')} (id={done.get('id')}).")
+
+
 # ── MAF agent factory (Dynamic Agent Loader entry point) ─────────────────────
 
 _TOOLS = [
@@ -12808,6 +13194,12 @@ _TOOLS = [
     crm_restore_form,
     # CRX 4f (task 6059): the funnel of drop-offs, one read, in the dark pack `crm-funnel`.
     crm_funnel,
+    # CRX 10f-1 (task 6199): the products and their prices, in the dark pack
+    # `crm-prices`. Two reads, and two writes on one card each. A held chat drops both.
+    crm_list_products,
+    crm_list_prices,
+    crm_add_price,
+    crm_change_price,
     # CRM-C7: the shared read tools (records, fields, pipelines, contacts,
     # owners, reports, totals, stage dwell and the mirrored modules).
     *CRM_TOOLS,

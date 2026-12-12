@@ -14,6 +14,8 @@
 
 **Task 6093 (CRM-M10 WF-3d, built 2026-12-11, in review, HIGH, no migration, dark behind `CRM_FORM_KIT_ORGS`).** A form can ask a choose-many question and a rating, and it can show a question only for one earlier answer. The server decides which question shows. **OWNER-GATE:** the owner flips the flag, after the release is final. See "WF-3d build notes" under CRM-M10.
 
+**Task 6094 (CRM-M10 WF-3e, both parts built 2026-12-11, in review, HIGH, no migration, dark behind `CRM_FORM_KIT_ORGS`).** A form can show a picture beside its questions, in the sixth look. Its questions can stand in one line, or show one at a time. On a website, a form can open from a button or from a side tab. **OWNER-GATE:** the owner flips the flag, after the release is final. See "WF-3e build notes" under CRM-M10.
+
 **Task 6089 (CRM-M10 WF-3a, built 2026-12-11, in review, no migration, dark behind `CRM_FORM_STUDIO_ORGS`).** The Forms tab has a start box: one sentence for Mira, six templates and a copy of a form. The editor has four steps, Design, Answers, Publish and Results, and one Publish button. With the flag off, the tab draws as before. **OWNER-GATE:** the owner flips the flag after a preview. See "WF-3, WF-5 and WF-6b: the slices" and "WF-3a build notes" under CRM-M10.
 
 **Task 5905 (CRM-M10 WF-6a, built 2026-12-10, in review, no migration, dark behind `CRM_FORMS_ORGS`).** A person builds a web form by talking to Mira. The `crm-forms` tool pack gives the normal chat the 13 form tools. The chat makes and changes a DRAFT form with no card, except for five things that can steer the public. The publish card shows all that goes live. The open editor follows the chat, and the chat knows which form is open. **OWNER-GATE:** the merge turns the pack on in production. See "WF-6a build notes" under CRM-M10.
@@ -233,6 +235,7 @@ Two Metorite tasks come before the slices that name them. Neither is a slice of 
 2. A Mirror org gets no stuck-deal card (`routes/crm/aggregate.py:1152`). CRM-U14 made the stage clock known.
 3. A chat task has no due date. `log_activity` sends no `due_at` (`apps/agents/agent-crm/agents.py:944`). No chat tool completes a task.
 4. "My follow-up" means the creator and not the deal owner (`routes/crm/activities.py`, `_MY_DUE_SQL` at line 687).
+   **BUILT, 2026-12-12 (task 6198, no migration, dark behind `CRM_FOLLOWUP_OWNER_ORGS`).** For a listed org, "my follow-up" means the owner of its record: the deal, lead, contact or organization that the row shows. `crm_activities` has no assignee column, so the record owner is the only owner. A record with no owner keeps the creator. My Day, the feed kind `crm_followup_due` and the overdue count of the CRM Home all read it. A Mirror org uses the same rule, because the Zoho sync writes `owner_email`. With the flag off, the SQL is the same as before. Fence: `test_crm_followup_owner_r8.py`. **OWNER-GATE:** the flag flip.
 5. A deal in a second pipeline can start outside it (`routes/crm/records.py:338`, `routes/crm/core.py:2878`).
 6. The record stage menu lists every stage (`components/StatusPill.tsx:57`). A wrong pick gets a 422.
 7. New deal and lead convert ignore the pipeline (`components/QuickCreateModal.tsx`, `routes/crm/pipeline.py:678`).
@@ -651,7 +654,17 @@ Task 2045, 2026-12-11, in review, no migration. It closes done-when 2, 3 and 6.
 4. "Remind me if this deal sits past Friday" makes a reminder on that deal.
 5. The card sends no message to anyone but the member.
 
-**Fence.** `tests/unit/test_crm_stuck_cards.py` (planned).
+**Fence.** `tests/unit/test_crm_stuck_cards.py`.
+
+**Build notes: items 2 and 3 (task 6194, built 2026-12-12, no migration, dark behind `MY_DAY_PROVIDERS`).** The `crm` provider gives one more row, the kind `deals_waiting`. It reads "2 deals wait too long" in My Day. It shows when two or more of my open deals pass their stage limit.
+
+Its one act opens the oldest deal through `sources.crm_href`. It ranks at 34, above `deal_quiet`. It sits in Needs you, and its reach class is `brief`. A Mirror org gets none, because the Mirror guard of `my_overdue_deals` stays (item 1 waits for 7a).
+
+The p95 check is `TestTheP95OfTheProvider` in `test_feed_crm_kinds_r8.py`. It uses 2,000 deals, 300 mine and 50 stuck, with a budget of 0.5 s. Before the flip, a person runs `METORITE_CRM_P95_RUNS=50 uv run pytest -q tests/unit/test_feed_crm_kinds_r8.py -k TheP95`.
+
+**Not done.** The bell half of item 3 stays open. The `crm` provider is feed-only, so the row never reaches the bell. A needs path would change the needs contract of `navigation_shell.md`, so the owner decides it.
+
+#1443 item 4 ("My follow-up" means the creator, `activities._MY_OPEN_FOLLOWUPS`) also stays open. It needs its own slice, because it matters for "setting a next step clears the card". Items 1 and 4 to 8 wait. The flip of `MY_DAY_PROVIDERS` is an owner act.
 
 ### CRM-M8. Campaigns (#1436) — Wave 4
 
@@ -2822,7 +2835,7 @@ The slices below finish the screens of the intent page `project-docs/research/we
 | 4 | WF-3c A live form keeps a draft. SERVER, CHAT AND SCREEN BUILT 2026-12-11, in review, migration 715 | 6092 | HIGH | Yes | New `CRM_FORM_DRAFT_ORGS` | 3a |
 | 5 | WF-6b The form in the chat (built, in review) | 5906 | STANDARD | No | `CRM_FORM_STUDIO_ORGS` | None |
 | 6 | WF-3d Choose many, rating, "show only if". BUILT 2026-12-11, in review | 6093 | HIGH (public page) | No | New `CRM_FORM_KIT_ORGS` | 3b |
-| 7 | WF-3e The sixth look and the layouts | 6094 | HIGH (public page) | No | `CRM_FORM_KIT_ORGS` | 3d |
+| 7 | WF-3e The sixth look and the layouts. BUILT 2026-12-11, both parts, in review | 6094 | HIGH (public page) | No | `CRM_FORM_KIT_ORGS` | 3d |
 | 8 | WF-5b Saw and started | 6095 | HIGH (public door) | Yes | New `CRM_FORM_STATS_ORGS` | 5a. OWNER |
 | 9 | WF-3f The file question | 6095 | HIGH (public upload) | Yes | New `CRM_FORM_FILES_ORGS` | 3d. OWNER |
 
@@ -2900,6 +2913,7 @@ Each new flag needs these places: `flag_registry.py`, `flags.py`, `docs/flag_rel
 - **Watch.** The embed script stays under 3,072 bytes. An old pasted line keeps its result. The picture is a `form_pictures` id, and it goes into the page as `data:`.
 - **Fences.** `test_crm_form_design.py`, `test_crm_form_pictures.py`, `test_crm_form_embed.py`, `embedScript.test.ts` and `design.test.ts`.
 - **Done when.** Each layout passes at 320 px, by keyboard and in an iframe. Focus goes into the popup and back out.
+- **Both parts built 2026-12-11.** See "WF-3e build notes".
 
 ##### WF-5b. Saw and started (task 6095). OWNER first
 
@@ -3078,6 +3092,32 @@ Before each send, the queue checks the org switch, the suppression list and a na
 10. **Not built.** A CRM field of the type `multiselect` is not a place for an answer yet. An optional rating cannot be cleared after a pick.
 
 Fences: `test_crm_form_kit.py`, `test_crm_form_kit_r8.py` (R8), `kit.test.ts`, `kit.test.tsx` and `e2e/crm-form-kit.spec.ts`. The browser test draws `tests/fixtures/crm_form_kit_page.html`, and `test_crm_form_kit.py` fails when the page differs.
+
+#### WF-3e build notes (task 6094, 2026-12-11)
+
+1. **The keys.** The design takes `layout` (`line` or `steps`), `picture` and `picture_alt`, and the look `picture`. A whole form stores no `layout`. `G/form_layout.py` holds the CSS and the script. `embed.js` does not change.
+2. **The picture.** `picture` is the id of a row of `crm_form_pictures`. A save refuses an id that the org does not hold (422 `unknown_picture`), when the page draws it. It goes into the page as `data:`. Only such a page gets `img-src data:`. A picture that is gone draws the plain form. Another look keeps the id and draws no picture.
+3. **Where no picture shows.** A closed or paused page, and a landing page, because it holds pictures of its own. A landing form inside an iframe shows it.
+4. **One line.** A wide screen draws the marketing box and the notice under the row. The HTML keeps them before Send. So Tab, a screen reader and a phone meet them first.
+5. **One at a time.** The HTML is the whole form, and the script of the page makes the steps. So the page with no script shows each question. Next checks the required rule only. Send, the marketing box and the notice show on the last question. A refused post goes to the first question that the server marks. A form with a rule shows the bar and no number, because an answer changes the count. Focus does not move at the start, so the website around an iframe does not scroll.
+6. **The preview.** It runs no script, so it shows each question with its number.
+7. **The flag.** A save that adds a layout or the look `picture` without `CRM_FORM_KIT_ORGS` gets 409 `kit_off`. A stored one keeps its page and its saves, as in WF-3d. The routes of `crm/forms/pictures` open for `CRM_FORM_KIT_ORGS` or `CRM_FORM_LANDING_ORGS`.
+8. **⚠️ After a roll-back of the release.** An older gateway drops the new keys on its next save of the design. That is why the flip waits until the release is final.
+9. **The chat.** `crm_create_form` and `crm_update_form` take the keys. `picture` takes the workspace path of a photo in the chat. A card says the layout in words.
+
+Fences: `test_crm_form_layout.py`, `test_crm_form_kit_r8.py` (R8), `test_crm_form_design.py`, `test_crm_form_pictures.py`, `design.test.ts`, `forms.test.tsx` and `e2e/crm-form-layouts.spec.ts`.
+
+**Part 2, the popup and the side tab.**
+
+1. **The line.** `data-show="popup"` or `data-show="tab"` joins the one line of the script, with `data-title`, `data-color` and `data-ink`. `GET /crm/forms/{id}/embed` gives `popup_snippet` and `tab_snippet` for an org on `CRM_FORM_KIT_ORGS`. The flag gates the codes only, so a line on a website still works after a flip back. The script has no new route.
+2. **The size.** `workbench/control_plane/embed/form.js` is the source. `node scripts/build-embed.mjs` makes it small, as `public/embed/form.js`, with 3,071 bytes. The served file must stay under 3,072. A test compares it with the source, and another compares an old line with the first script.
+3. **The dialog.** It is a native `<dialog>` in a shadow root, opened with `showModal`. So the browser traps the focus and hides the page from a screen reader. Escape closes it, and the focus goes back. The page behind gets `overflow: hidden` while the dialog has a size. So a router that takes the popup away unlocks the page too. Back closes the dialog. A browser with no `<dialog>` shows the form where the line stands.
+4. **Escape in the form.** A key in the frame does not reach the website. So the script sends `popup=1`, and the form then posts `form:close` to the same origin as its height. A closed or paused form has no script, so there Escape works on Close only.
+5. **A strict CSP.** The website must allow the forms host in `script-src` and `frame-src`, as for the inline form. Nothing else: each style goes through the style object of an element, and there is no eval.
+6. **What loads.** The script alone. The form loads on the first click, so "Connected" waits for a click. Closing keeps the answers. Only a person opens it or closes it.
+7. **Limits.** An iframe code and a link always show the form in the page. A website with `overflow` set as `!important` in its own style attribute can lose that mark after a close. Three side tabs fit on one page. A side tab stays when a router moves with no `popstate`, so the person closes it. No test ran in Safari, because the box lacks the libraries of WebKit.
+
+Fences: `embedScript.test.ts`, `test_crm_form_embed.py`, `test_crm_form_layout.py` and `e2e/crm-form-popup.spec.ts`.
 
 #### S13 build notes (tasks 5348 to 5351, 2026-12-05, after the Opus audit)
 

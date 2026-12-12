@@ -50,6 +50,8 @@ REACH_CLASS: dict[str, str] = {
     # The planned CRM and sales kinds.
     "crm_followup_due": "interrupt",
     "deal_quiet": "interrupt",
+    # CRM-M7 item 3: one row for the member, in the brief. It goes to nobody else.
+    "deals_waiting": "brief",
     "lead_replied": "interrupt",
     "deal_stage_changed": "brief",
     "deal_close_passed": "brief",

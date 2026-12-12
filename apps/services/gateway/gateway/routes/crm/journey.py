@@ -8,8 +8,10 @@ Spec: ``project-docs/specs/crm_complete.md`` §7a, "5a. The journey strip".
 **Read only, and dark.** The CRM router runs the kill switch (404),
 ``feature:crm`` (403) and the access rule (403), as for the record itself. Then
 ``flags.require_journey_strip`` gives 404 to an org off
-``CRM_JOURNEY_STRIP_ORGS``. A Mirror organization gets 409, because the sync
-writes no stage move. A record that this organization does not hold is a 404.
+``CRM_JOURNEY_STRIP_ORGS``. A Mirror organization gets 409, unless it may read
+its moves (CRX 7b, ``core.refuse_unread_moves``). Then a move that the sync saw
+is an estimate (``pipeline.ESTIMATED_ORIGINS``). A record that this organization
+does not hold is a 404.
 
 ``pipeline.stage_log`` reads the log, because ``pipeline.py`` owns
 ``crm_status_changes``. Nothing here writes.
@@ -80,7 +82,7 @@ from gateway.routes.crm.core import (
     load_row,
     now,
     read_statuses,
-    refuse_in_mirror_mode,
+    refuse_unread_moves,
     require_row,
     router,
     wire,
@@ -88,6 +90,7 @@ from gateway.routes.crm.core import (
 from gateway.routes.crm.flags import require_journey_strip, stage_time_allowed
 from gateway.routes.crm.pipeline import (
     ENTITY_TYPES,
+    ESTIMATED_ORIGINS,
     ORIGIN_BACKFILL,
     ORIGIN_LIVE,
     STAGE_LOG_MOST,
@@ -106,6 +109,7 @@ NOTE_IMPORT = (
     "it came to this stage."
 )
 NOTE_GAP = "Time not known. A change of stage was not recorded."
+NOTE_SYNC = "An estimate. The sync with Zoho saw the change at about this time."
 NOTE_CUT = f"Only the last {STAGE_LOG_MOST} changes of stage show."
 NOTE_DEAL_GONE = "The deal was deleted, so this lead is open again."
 NOTE_DEAL_ELSEWHERE = "The deal is not in this CRM."
@@ -279,10 +283,11 @@ def _visits(record: Any, rows: list[Any], stages: _Stages,
                    if born is not None
                    else _Visit(first, None, UNKNOWN, NOTE_CUT if cut else NOTE_IMPORT))
 
-    def come(stage: _Stage, at: datetime | None) -> None:
+    def come(stage: _Stage, at: datetime | None, basis: str = RECORDED) -> None:
         back = bool(out) and stages.outcome(out[-1].stage.kind) is not None
         out.append(_Visit(
-            stage, at, RECORDED if at else UNKNOWN, None if at else NOTE_GAP,
+            stage, at, basis if at else UNKNOWN,
+            NOTE_GAP if not at else NOTE_SYNC if basis == ESTIMATED else None,
             reopened=back and stages.outcome(stage.kind) is None,
         ))
 
@@ -292,7 +297,8 @@ def _visits(record: Any, rows: list[Any], stages: _Stages,
             come(left, None)
         to = stages.find(move.to_status_id, move.to_status, move.to_kind)
         if to is not None:
-            come(to, move.changed_at)
+            come(to, move.changed_at,
+                 ESTIMATED if getattr(move, "origin", None) in ESTIMATED_ORIGINS else RECORDED)
     if here is not None:
         if not out or not _same(out[-1].stage, here):
             come(here, None)
@@ -454,7 +460,7 @@ async def journey_of(db: Any, entity: Entity, record_id: str) -> Journey:
 
 async def _read(entity: Entity, record_id: str) -> Journey:
     async with _tenant_session() as db:
-        await refuse_in_mirror_mode(
+        await refuse_unread_moves(
             db, "mirror_mode_journey",
             "The journey reads the stage moves that this CRM logs. Another system owns "
             "the stages here, so there is no move to read.",

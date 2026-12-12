@@ -686,7 +686,8 @@ def test_path_refused() -> None:
 
 
 @pytest.mark.parametrize("text", ["const k = 'sk-" + "a" * 40 + "';\n",
-                                  "-----BEGIN PRIVATE KEY-----\nMIIE\n"])
+                                  "-----BEGIN PRIVATE KEY-----\nMIIE\n"],
+                         ids=["api-key", "private-key"])
 def test_key_shape_in_a_file(text: str) -> None:
     files = {**_golden_files(), "lib/key.ts": text.encode()}
     _refused("key_shape", ar.check_folder, _release(), files, _TODAY)

@@ -51,6 +51,7 @@ export type LiveApp =
  * reads this so a new write tool for one of them has to leave the list.
  */
 export const APPS_WITHOUT_WRITE_TOOLS: Readonly<Record<string, string>> = {
+  "team-chats": "the three tools of the pack `team-chats` only read. The add-group job opens the form and saves nothing.",
   people: "no assistant tool writes a person. `people_for` is a read, and the profile tools write the settings page.",
 };
 
@@ -114,6 +115,8 @@ const CRM_WRITES: ReadonlySet<string> = new Set([
   "crm_module_from_form",
   // WF-3c (task 6092): the changes of a live form.
   "crm_publish_form_changes", "crm_restore_form",
+  // CRX 10f-1 (task 6199): a price of a catalog product.
+  "crm_add_price", "crm_change_price",
 ]);
 
 /** Knowledge write tools: a proposal lands in the review queue. */

@@ -180,9 +180,16 @@ _PACKAGE_FIELDS = (
 
 #: WS-OPS OPM-1b: the dark catalog product, behind CRM_PRODUCTS_ORGS.
 _PRODUCTS = (
-    "WS-OPS OPM-1b: the dark catalog product (operations_apps.md §5.1), with "
-    "no UI. No chat tool reaches it yet. The slice that adds the UI adds the "
-    "tool, and moves this row."
+    "WS-OPS OPM-1b: the dark catalog product (operations_apps.md §5.1). CRX 10f-1 "
+    "gives the list a screen (the Products tab) and the chat tool crm_list_products. "
+    "No screen makes a product yet, so no chat tool does. The slice that adds that "
+    "screen adds the tool, and moves this row."
+)
+#: CRX 10f-1 (task 6199): the price list file, dark behind CRM_PRICES_ORGS.
+_PRICE_IMPORT = (
+    "CRX 10f-1: an Excel price list is a file upload on the Products tab "
+    "(crm_complete.md 10f). A chat tool sends no file, as for the CSV import. A "
+    "member adds one price in the chat with crm_add_price."
 )
 
 #: CRX-1a (task 2734): the dark modules that a company makes, behind
@@ -204,6 +211,13 @@ _COHORTS = (
     "source pays (crm_complete.md §7a). The screen opens it. The chat tool crm_funnel says "
     "the numbers of the two reports and reads no record of them."
 )
+#: MAP-3 (task 5812): the sales stretch of the Company map, behind COMPANY_MAP_ORGS.
+_COMPANY_MAP = (
+    "MAP-3: the dark sales stretch of the Company map and the records behind one leak "
+    "(proactive_agent.md §13.10). The Company map page reads it. It adds no chat tool: "
+    "'Ask Mira about this' opens the chat with the leak named, and the chat reads the same "
+    "deals and leads through crm_funnel and crm_aggregate."
+)
 #: CRX 2b (task 6056): the value groups of a field, behind CRM_VALUE_GROUPS_ORGS.
 #: An approved group changes each count of the company, so an admin sets it up
 #: on the screen. The chat reads the approved groups in ``crm_aggregate``,
@@ -224,12 +238,37 @@ _BULK = (
     "CRX 6c: a CRM admin ticks the rows of a list and changes one field of all of them. One "
     "run changes up to 10,000 records, so the chat has no tool for it, and no door reaches it."
 )
+#: CRX 10b (task 6195): the rules of a new lead's owner, behind CRM_LEAD_ASSIGN_ORGS.
+_LEAD_ASSIGN = (
+    "CRX 10b: a CRM admin sets the rules that give a new lead its owner, in CRM settings. "
+    "The chat reads why a lead has its owner on the lead itself, and writes no rule. No "
+    "door reaches this route."
+)
+#: CRX 6e (task 6132): the tags of the records, behind CRM_TAGS_ORGS.
+_TAGS = (
+    "CRX 6e: a member tags a record on its page, and an admin renames a tag on the Settings "
+    "screen. The chat filters a list and a total by a tag, with the custom filter `~tag` of "
+    "the field list, and it writes none. No door reaches this route."
+)
+#: CRX 10c (task 6190): the points of a lead, behind CRM_LEAD_POINTS_ORGS. The list of the
+#: chat reads the same sort through the Leads list, so these two routes are the screen's.
+_LEAD_POINTS = (
+    "CRX 10c: a CRM admin reads and sets the points of a lead on the screen. The act is of "
+    "one person, so the chat has no tool for it, and no door reaches this route."
+)
 #: CRX 6d (task 6114): the Recycle bin, behind CRM_RECYCLE_BIN_ORGS. The chat deletes a
 #: record on a card. A person puts one back, or removes it for good, on the screen.
 _RECYCLE = (
     "CRX 6d: a CRM admin lists the deleted records, puts one back, or removes it for good in "
     "CRM settings. Each act is of one person on the screen, so the chat has no tool for it, "
     "and no door reaches this route."
+)
+#: CRX 6b (task 6131): duplicates and merge, behind CRM_MERGE_ORGS. An admin reads the
+#: two records side by side first, so it is an act on the screen.
+_MERGE = (
+    "CRX 6b: a CRM admin compares two records in CRM settings and merges them. A merge moves "
+    "each row of one record to the other, so the chat has no tool for it in this slice, and "
+    "no door reaches this route."
 )
 CRM = App(
     id="crm",
@@ -247,6 +286,10 @@ CRM = App(
         # SBX-2b-1 (task 6104): the member's own mail, counted at the door.
         Route("GET", "/crm/leads/{record_id}/timeline", "get_timeline", "A",
               off_door=_DOOR_READ, sandbox=True),
+        # CRX 8a (task 6141): the chat reads the same tasks through get_timeline, whose
+        # handler runs the one function ``tasks_of``. A script reads none of them.
+        Route("GET", "/crm/leads/{record_id}/tasks", "get_timeline", "A",
+              off_door=_DOOR_READ),
         # CRX 5f (task 6105 built the route): the chat reads the same journey
         # through get_timeline, whose handler runs the one function ``journey_of``.
         Route("GET", "/crm/leads/{record_id}/journey", "get_timeline", "A",
@@ -268,6 +311,8 @@ CRM = App(
         # SBX-2b-1 (task 6104): the member's own mail, counted at the door.
         Route("GET", "/crm/deals/{record_id}/timeline", "get_timeline", "A",
               off_door=_DOOR_READ, sandbox=True),
+        Route("GET", "/crm/deals/{record_id}/tasks", "get_timeline", "A",
+              off_door=_DOOR_READ),
         Route("GET", "/crm/deals/{record_id}/journey", "get_timeline", "A",
               off_door=_DOOR_READ, sandbox=True),
         Route("POST", "/crm/deals/{record_id}/activities", "log_activity", "B",
@@ -288,6 +333,8 @@ CRM = App(
         # SBX-2b-1 (task 6104): the member's own mail, counted at the door.
         Route("GET", "/crm/contacts/{record_id}/timeline", "get_timeline", "A",
               off_door=_DOOR_READ, sandbox=True),
+        Route("GET", "/crm/contacts/{record_id}/tasks", "get_timeline", "A",
+              off_door=_DOOR_READ),
         Route("POST", "/crm/contacts/{record_id}/activities", "log_activity", "B",
               off_door=_DOOR_WRITE, sandbox_write=True),
         Route("PATCH", "/crm/contacts/{record_id}", "crm_update_record", "B", off_door=_DOOR_WRITE,
@@ -306,6 +353,8 @@ CRM = App(
         # SBX-2b-1 (task 6104): the member's own mail, counted at the door.
         Route("GET", "/crm/organizations/{record_id}/timeline", "get_timeline", "A",
               off_door=_DOOR_READ, sandbox=True),
+        Route("GET", "/crm/organizations/{record_id}/tasks", "get_timeline", "A",
+              off_door=_DOOR_READ),
         Route("POST", "/crm/organizations/{record_id}/activities", "log_activity", "B",
               off_door=_DOOR_WRITE, sandbox_write=True),
         Route("PATCH", "/crm/organizations/{record_id}", "crm_update_record", "B",
@@ -333,8 +382,14 @@ CRM = App(
         Route("PUT", "/crm/organizations/{record_id}/package-fields/{install_id}/{field_key}", "",
               "X", reason=_PACKAGE_FIELDS),
         # ── products.py (WS-OPS OPM-1b, dark behind CRM_PRODUCTS_ORGS) ──
-        Route("GET", "/crm/products", "", "X", reason=_PRODUCTS),
+        # CRX 10f-1: the Products tab reads the list, so crm_list_products reaches it.
+        Route("GET", "/crm/products", "crm_list_products", "A", off_door=_DOOR_READ),
         Route("POST", "/crm/products", "", "X", reason=_PRODUCTS),
+        # ── prices.py (CRX 10f-1, dark behind CRM_PRICES_ORGS, the pack crm-prices) ──
+        Route("GET", "/crm/prices", "crm_list_prices", "A", off_door=_DOOR_READ),
+        Route("POST", "/crm/prices", "crm_add_price", "B", off_door=_DOOR_WRITE),
+        Route("PATCH", "/crm/prices/{price_id}", "crm_change_price", "B", off_door=_DOOR_WRITE),
+        Route("POST", "/crm/prices/import", "", "X", reason=_PRICE_IMPORT),
         # ── owners ──
         Route("GET", "/crm/owners", "crm_list_owners", "A", off_door=_DOOR_READ, sandbox=True),
         # ── activities ──
@@ -438,6 +493,9 @@ CRM = App(
         Route("GET", "/crm/reports/cohorts/records", "", "X", reason=_COHORTS),
         Route("GET", "/crm/reports/sources", "crm_funnel", "A", off_door=_DOOR_READ),
         Route("GET", "/crm/reports/sources/records", "", "X", reason=_COHORTS),
+        # MAP-3 (task 5812), dark behind COMPANY_MAP_ORGS. No chat tool.
+        Route("GET", "/crm/reports/company-map", "", "X", reason=_COMPANY_MAP),
+        Route("GET", "/crm/reports/company-map/records", "", "X", reason=_COMPANY_MAP),
         # AH-4 (task 5135, navigation_shell.md §4.6.9a rule 10): the CRM Home
         # read. The chat reads it through the `home` kind of crm_report.
         Route("GET", "/crm/home", "crm_report", "A", off_door=_DOOR_READ),
@@ -467,6 +525,17 @@ CRM = App(
         Route("POST", "/crm/bulk/{run_id}/start", "", "X", reason=_BULK),
         Route("POST", "/crm/bulk/{run_id}/stop", "", "X", reason=_BULK),
         Route("POST", "/crm/bulk/{run_id}/undo", "", "X", reason=_BULK),
+        # ── assign.py (CRX 10b, dark behind CRM_LEAD_ASSIGN_ORGS) ──
+        Route("GET", "/crm/lead-assign", "", "X", reason=_LEAD_ASSIGN),
+        Route("PUT", "/crm/lead-assign", "", "X", reason=_LEAD_ASSIGN),
+        # ── tags.py (CRX 6e, dark behind CRM_TAGS_ORGS) ──
+        Route("GET", "/crm/tags", "", "X", reason=_TAGS),
+        Route("POST", "/crm/tags", "", "X", reason=_TAGS),
+        Route("PATCH", "/crm/tags/{tag_id}", "", "X", reason=_TAGS),
+        Route("DELETE", "/crm/tags/{tag_id}", "", "X", reason=_TAGS),
+        Route("GET", "/crm/tags/on/{entity}/{record_id}", "", "X", reason=_TAGS),
+        Route("POST", "/crm/tags/on/{entity}/{record_id}", "", "X", reason=_TAGS),
+        Route("DELETE", "/crm/tags/on/{entity}/{record_id}/{tag_id}", "", "X", reason=_TAGS),
         # ── imports.py (CRX 6a, dark behind CRM_IMPORT_ORGS) ──
         Route("POST", "/crm/imports", "", "X", reason=_IMPORTS),
         Route("GET", "/crm/imports", "", "X", reason=_IMPORTS),
@@ -477,10 +546,18 @@ CRM = App(
         Route("POST", "/crm/imports/{import_id}/stop", "", "X", reason=_IMPORTS),
         Route("POST", "/crm/imports/{import_id}/undo", "", "X", reason=_IMPORTS),
         Route("GET", "/crm/imports/{import_id}/report.csv", "", "X", reason=_IMPORTS),
+        # ── lead_points.py (CRX 10c, dark behind CRM_LEAD_POINTS_ORGS) ──
+        Route("GET", "/crm/lead-points", "", "X", reason=_LEAD_POINTS),
+        Route("PUT", "/crm/lead-points", "", "X", reason=_LEAD_POINTS),
         # ── recycle.py (CRX 6d, dark behind CRM_RECYCLE_BIN_ORGS) ──
         Route("GET", "/crm/recycle", "", "X", reason=_RECYCLE),
         Route("POST", "/crm/recycle/{entry_id}/restore", "", "X", reason=_RECYCLE),
         Route("DELETE", "/crm/recycle/{entry_id}", "", "X", reason=_RECYCLE),
+        # ── merge.py (CRX 6b, dark behind CRM_MERGE_ORGS) ──
+        Route("GET", "/crm/duplicates/{entity}", "", "X", reason=_MERGE),
+        Route("GET", "/crm/duplicates/{entity}/compare", "", "X", reason=_MERGE),
+        Route("POST", "/crm/{entity}/{record_id}/merge", "", "X", reason=_MERGE),
+        Route("POST", "/crm/merges/{change_id}/undo", "", "X", reason=_MERGE),
         # ── own_modules.py (CRX-1a, dark behind CRM_MODULES_ORGS) ──
         # CRX-1b (task 2734): the create and the add have a chat tool, on one card.
         Route("POST", "/crm/modules", "crm_create_module", "B", off_door=_DOOR_WRITE),

@@ -572,7 +572,7 @@ class TestTheTeamChannelPolicyPurge:
 
 _CHAT_TABLES = ("team_channels", "team_channel_messages", "team_channel_readers",
                 "team_channel_imports", "team_channel_insights",
-                "team_channel_insight_marks")
+                "team_channel_insight_marks", "team_channel_forgotten_senders")
 
 
 def _seed_team_chat(conn, org: str) -> None:
@@ -607,6 +607,10 @@ def _seed_team_chat(conn, org: str) -> None:
         "SELECT i.organization_id, i.id, r.user_id, 'not_needed' FROM team_channel_insights i "
         "JOIN team_channel_readers r ON r.channel_id = i.channel_id "
         "WHERE i.channel_id = CAST(:c AS uuid)"), {"c": cid})
+    # TC-L3 (task 6163): the hash of a person whose messages an admin removed.
+    conn.execute(text(
+        "INSERT INTO team_channel_forgotten_senders (organization_id, channel_id, sender_hash) "
+        "VALUES (CAST(:o AS uuid), CAST(:c AS uuid), repeat('a', 64))"), {"o": org, "c": cid})
 
 
 def _chat_counts(conn, org: str) -> dict[str, int]:
@@ -651,8 +655,12 @@ class TestTheTeamChatPurge:
 _GROUP_TABLES = ("crm_value_groups", "crm_value_group_members",
                  # CRX 6a (task 2735): an import and its rows.
                  "crm_import_runs", "crm_import_rows",
+                 # CRX 6e (task 6132): a tag and one record with it.
+                 "crm_tags", "crm_record_tags",
                  # CRX 6d (task 6114): the Recycle bin.
-                 "crm_deleted_records")
+                 "crm_deleted_records",
+                 # CRX 10b (task 6195): an owner rule of a lead list.
+                 "crm_lead_assign_rules")
 
 
 def _seed_value_group(conn, org: str) -> None:
@@ -671,9 +679,17 @@ def _seed_value_group(conn, org: str) -> None:
         "INSERT INTO crm_import_rows (organization_id, run_id, n, cells) "
         "SELECT CAST(:o AS uuid), id, 1, '[]'::jsonb FROM r"), {"o": org})
     conn.execute(text(
+        "WITH t AS (INSERT INTO crm_tags (organization_id, name, name_fold, created_by) VALUES "
+        "(CAST(:o AS uuid), 'Expo', 'expo', 'a@x.test') RETURNING id) "
+        "INSERT INTO crm_record_tags (organization_id, entity, tag_id, record_id) "
+        "SELECT CAST(:o AS uuid), 'leads', id, gen_random_uuid() FROM t"), {"o": org})
+    conn.execute(text(
         "INSERT INTO crm_deleted_records (organization_id, entity, record_id, title, deleted_by, "
         "record) VALUES (CAST(:o AS uuid), 'leads', gen_random_uuid(), 'A', 'a@x.test', "
         "'{}'::jsonb)"), {"o": org})
+    conn.execute(text(
+        "INSERT INTO crm_lead_assign_rules (organization_id, kind, emails, created_by) VALUES "
+        "(CAST(:o AS uuid), 'member', ARRAY['a@x.test'], 'a@x.test')"), {"o": org})
 
 
 class TestTheValueGroupPurge:
@@ -793,12 +809,16 @@ class TestTheExclusionCannotGoStale:
             "crm_import_rows", "crm_import_runs",
             # CRX 6d (task 6114): the Recycle bin.
             "crm_deleted_records",
+            # CRX 10b (task 6195): the rules of a new lead's owner.
+            "crm_lead_assign_rules",
             "crm_lead_pipeline_stages",
             "crm_lead_statuses",
             "crm_leads",
             "crm_lost_reasons", "crm_mapping_plans", "crm_module_records",
             "crm_note_labels", "crm_note_vectors", "crm_pipeline_stages",
             "crm_pipelines",
+            # CRX 6e (task 6132): the tags of the records.
+            "crm_record_tags", "crm_tags",
             "crm_settings", "crm_source_profiles", "crm_status_changes",
             "crm_sync_cursors", "crm_sync_runs",
             # CRX 2b (task 6056): the value groups of a field.

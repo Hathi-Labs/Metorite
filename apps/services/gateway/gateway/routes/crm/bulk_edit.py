@@ -48,7 +48,7 @@ from typing import Any, Literal
 from acb_auth import UserContext, get_current_user, require_permission
 from acb_common import get_logger
 from fastapi import Depends, HTTPException, Query, Request, Response
-from gateway.routes.crm import change_log, flags, imports, records
+from gateway.routes.crm import change_log, flags, imports, records, tags
 from gateway.routes.crm.access import ADMIN_PERMISSION
 from gateway.routes.crm.core import (
     ENTITIES,
@@ -96,6 +96,9 @@ _NAMES = {
     "leads": "lead_name", "deals": "name", "organizations": "name",
     "contacts": "concat_ws(' ', NULLIF(btrim(first_name), ''), NULLIF(btrim(last_name), ''))",
 }
+#: The two changes of a tag (CRX 6e). The value is the id of the tag.
+TAG_ADD = tags.KEY + ".add"
+TAG_DROP = tags.KEY + ".drop"
 _ADMIN = [Depends(flags.require_crm_bulk_edit), require_permission(ADMIN_PERMISSION)]
 _MIRROR = "Your CRM shows a copy of Zoho. Change the records in Zoho."
 _GONE = "This record was deleted."
@@ -109,7 +112,11 @@ _INSERT_RUN_SQL = (
 )
 _START_SQL = (
     "UPDATE crm_import_runs SET state = 'running', started_at = now(), beat_at = now(), "
-    "counts = NULL WHERE organization_id = CAST(:org AS uuid) AND id = CAST(:id AS uuid)"
+    "counts = NULL, created_by = :who WHERE organization_id = CAST(:org AS uuid) AND id = CAST(:id AS uuid)"
+)
+_GO_ON_SQL = (
+    "UPDATE crm_import_runs SET beat_at = now(), created_by = :who "
+    "WHERE organization_id = CAST(:org AS uuid) AND id = CAST(:id AS uuid)"
 )
 _LEFT_SQL = (
     "SELECT cells->>'name' AS name, note, count(*) OVER () AS total FROM crm_import_rows "
@@ -193,7 +200,14 @@ async def _field_defs(db: Any, slug: str) -> list[FieldDef]:
         elif f.key in FIELDS[slug]:
             out[f.key] = f
     order = {key: n for n, key in enumerate(FIELDS[slug])}
-    return sorted(out.values(), key=lambda f: order.get(f.key, len(order)))
+    found = sorted(out.values(), key=lambda f: order.get(f.key, len(order)))
+    named = await tags.read_tags(db) if flags.tags_allowed(imports._org()) else []
+    if named:
+        options = [{"value": t.id, "label": t.name} for t in named]
+        found += [FieldDef(key=key, label=label, type="select", position=0, visible=True,
+                           source="native", options=options)
+                  for key, label in ((TAG_ADD, "Add a tag"), (TAG_DROP, "Remove a tag"))]
+    return found
 
 
 def _payload(entity: Entity, key: str, value: Any) -> BaseModel:
@@ -212,6 +226,26 @@ async def _member(db: Any, email: Any) -> tuple[str, str]:
     if row is None:
         raise imports._refuse(422, "owner", "Pick an owner who is a member of your company.")
     return row.email, (row.name or "").strip() or row.email
+
+
+async def held_back(db: Any, run: Any) -> str | None:
+    """``owner`` when the run gives records to a person who is no member now."""
+    change = from_jsonb(run.mapping)
+    if change["field"] == "owner_email":
+        try:
+            await _member(db, change["value"])
+        except HTTPException:
+            return "owner"
+    return None
+
+
+async def is_admin(org: str, email: str) -> bool:
+    """True while the admin of a run still is one. A batch runs with no request,
+    so nothing else asks. A read fault raises, and the run pauses."""
+    from acb_auth.access import resolve_access_in_org
+
+    access = await resolve_access_in_org(email, org, strict=True)
+    return bool(access.is_active and access.has(ADMIN_PERMISSION))
 
 
 def _words(field: FieldDef, value: Any) -> str:
@@ -237,6 +271,12 @@ async def _checked(db: Any, entity: Entity, body: BulkIn) -> tuple[dict[str, Any
         raise imports._refuse(422, "value", f"Give a value for {field.label}.")
     said = None
     records.refuse_nul_tree(value)
+    if field.key in (TAG_ADD, TAG_DROP):
+        tag = await tags.live(db, value)
+        if tag is None:
+            raise imports._refuse(422, "value", "Pick one of your tags.")
+        act = "added" if field.key == TAG_ADD else "removed"
+        return {"field": field.key, "value": str(tag.id)}, f"Tag {tag.name} {act}"
     if field.key == "owner_email":
         value, said = await _member(db, value)
     elif field.key.startswith(CUSTOM):
@@ -259,6 +299,8 @@ async def _checked(db: Any, entity: Entity, body: BulkIn) -> tuple[dict[str, Any
 
 def _holds(key: str, stored: Any, value: Any) -> bool:
     """True when the record holds the value already, so nothing changes."""
+    if key in (TAG_ADD, TAG_DROP):
+        return bool(stored) == (key == TAG_ADD)
     if key == "owner_email":
         return str(stored or "").strip().lower() == value
     return wire(stored) == value
@@ -281,6 +323,11 @@ async def _freeze(db: Any, entity: Entity, body: BulkIn, params: records.ListPar
         args.update(query.params)
     custom = key.removeprefix(CUSTOM) if key.startswith(CUSTOM) else None
     held = "custom" if custom else key
+    if key in (TAG_ADD, TAG_DROP):
+        held = ("EXISTS (SELECT 1 FROM crm_record_tags r WHERE r.organization_id = "
+                "CAST(:bulk_org AS uuid) AND r.entity = :bulk_entity "
+                f"AND r.tag_id = CAST(:bulk_tag AS uuid) AND r.record_id = {entity.table}.id)")
+        args.update(bulk_org=imports._org(), bulk_entity=entity.slug, bulk_tag=change["value"])
     found = (await db.execute(text(
         f"SELECT id, {_NAMES[entity.slug]} AS bulk_name, {held} AS bulk_held "
         f"FROM {entity.table}{where} ORDER BY id LIMIT :bulk_limit"), args)).fetchall()
@@ -308,7 +355,9 @@ class _Tried(Exception):
 async def _try_one(db: Any, entity: Entity, rows: Sequence[Mapping[str, Any]],
                    change: Mapping[str, Any], user: UserContext) -> None:
     """Write one record and take it back. A value that the database refuses is a
-    422 now, and not ten thousand refusals later."""
+    422 now, and not ten thousand refusals later. A tag has no value to refuse."""
+    if change["field"] in (TAG_ADD, TAG_DROP):
+        return
     try:
         async with savepoint(db):
             await records.patch_record(
@@ -335,6 +384,8 @@ async def _write_one(db: Any, entity: Entity, rid: str, change: Mapping[str, Any
     record = await load_row(db, entity.table, rid, lock=True)
     if record is None:
         return "bad", _GONE, None
+    if key in (TAG_ADD, TAG_DROP):
+        return await _tag_one(db, entity, record, key, value)
     old = row_to_dict(record, entity.model)
     custom = key.removeprefix(CUSTOM) if key.startswith(CUSTOM) else None
     if _holds(key, old["custom"].get(custom) if custom else old.get(key), value):
@@ -342,14 +393,36 @@ async def _write_one(db: Any, entity: Entity, rid: str, change: Mapping[str, Any
     new = await records.patch_record(
         entity, rid, _payload(entity, key, value), user, within=db)
     # A lead can take its name from its company, so the diff reads each column.
+    # A key that the answer leaves out when it is None (``owner_reason``, CRX 10b)
+    # reads as None.
     moved = [k for k in old if k not in ("custom", "updated_at") and old[k] != new.get(k)]
     return "changed", None, [{
         "e": entity.slug, "id": rid, "a": "changed", "at": new["updated_at"],
         "was": old["updated_at"], "before": {k: old[k] for k in moved},
-        "after": {k: new[k] for k in moved},
+        "after": {k: new.get(k) for k in moved},
         "custom_before": {k: old["custom"][k] for k in [custom] if k in old["custom"]},
         "custom_after": {custom: new["custom"][custom]} if custom else {},
     }]
+
+
+async def _tag_one(db: Any, entity: Entity, record: Any, key: str, tag: str,
+                   ) -> tuple[str, str | None, list[dict[str, Any]] | None]:
+    """The tag change of one record, which the caller holds."""
+    rid = str(record.id)
+    if key == TAG_ADD:
+        if await tags.live(db, tag, hold=True) is None:
+            return "bad", "The tag was deleted.", None
+        done = await tags.put(db, entity.slug, rid, tag)
+        if done == "full":
+            return "bad", f"It has {tags.MAX_ON_RECORD} tags, which is the most.", None
+        changed = done == "put"
+    else:
+        changed = bool(await tags.take_off(db, entity.slug, [rid], tag))
+    if not changed:
+        return "skipped", None, None
+    return "changed", None, [{"e": entity.slug, "id": rid, "tag": tag,
+                              "a": "tagged" if key == TAG_ADD else "untagged",
+                              "at": wire(record.updated_at)}]
 
 
 def _why(exc: HTTPException) -> str:
@@ -454,20 +527,22 @@ async def remove_bulk(
 
 
 @router.post("/bulk/{run_id}/start", response_model=BulkOut, dependencies=_ADMIN)
-async def start_bulk(
-    run_id: str, _user: UserContext = Depends(get_current_user),
-) -> BulkOut:
-    """Start a draft, or go on with one that paused. A second call changes nothing."""
+async def start_bulk(run_id: str, user: UserContext = Depends(get_current_user)) -> BulkOut:
+    """Start a draft, or go on with one that paused. The run then answers to the
+    admin who started it, and each batch checks that right again (:func:`is_admin`)."""
     async with _tenant_session() as db:
         await _no_mirror(db)
         run = await _run(db, run_id, lock=True)
-        args = {"org": imports._org(), "id": run_id}
+        args = {"org": imports._org(), "id": run_id, "who": actor(user).lower()}
+        if run.state in ("draft", "running") and await held_back(db, run):
+            raise imports._refuse(422, "owner", "The new owner is not a member of your "
+                                                "company now. Pick another one.")
         if run.state == "draft":
             if not (from_jsonb(run.counts) or {}).get("change"):
                 raise imports._refuse(409, "nothing", "No record would change.")
             await db.execute(text(_START_SQL), args)
         elif run.state == "running":
-            await db.execute(text(imports._BEAT_SQL), {**args, "n": 0})
+            await db.execute(text(_GO_ON_SQL), args)
         else:
             raise imports._refuse(409, "ended", "This bulk edit ended already.")
         out = await _out(db, await _run(db, run_id))

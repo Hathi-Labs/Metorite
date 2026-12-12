@@ -26,6 +26,7 @@ a record that an Undo takes out. This module is the only writer of ``crm_status_
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
@@ -50,8 +51,11 @@ from gateway.routes.crm.core import (
     NEXT_AT_SQL,
     ORGANIZATIONS,
     PIPELINE_STAGE_COLUMNS,
+    REQUIREABLE_FIELD_WORDS,
+    REQUIRED_CUSTOM_PREFIX,
     WEIGHTED_SQL,
     WEIGHTED_TYPES,
+    CustomMerge,
     DealModel,
     Entity,
     ExtraFilterInput,
@@ -68,6 +72,7 @@ from gateway.routes.crm.core import (
     entry_probability,
     extra_filters,
     fed_pipeline_id,
+    from_jsonb,
     has_column,
     insert_row,
     is_mirror_mode,
@@ -98,8 +103,8 @@ from gateway.routes.crm.currency import (
     normalise_currency,
     ordered_currencies,
 )
-from gateway.routes.crm.field_studio import custom_for_create
-from gateway.routes.crm.flags import journey_log_allowed
+from gateway.routes.crm.field_studio import custom_for_create, is_empty, load_custom_fields
+from gateway.routes.crm.flags import journey_log_allowed, stage_rules_allowed
 from gateway.routes.crm.record_events import Staged
 from gateway.routes.crm.reports import MoneyTotals
 from pydantic import BaseModel
@@ -125,7 +130,14 @@ ORIGIN_LIVE = "live"
 ORIGIN_BACKFILL = "backfill_current"
 #: A move that Zoho recorded before the import (task 5884).
 ORIGIN_ZOHO = "zoho_history"
-ORIGINS: frozenset[str] = frozenset({ORIGIN_LIVE, ORIGIN_BACKFILL, ORIGIN_ZOHO})
+#: A move that the sync of a Mirror org saw (CRX 7a, task 6145).
+ORIGIN_MIRROR = "mirror"
+ORIGINS: frozenset[str] = frozenset({
+    ORIGIN_LIVE, ORIGIN_BACKFILL, ORIGIN_ZOHO, ORIGIN_MIRROR})
+#: The origins whose time is near the move, and not the time of it. The sync
+#: looks from time to time, so it knows that a stage changed, and about when.
+#: The basis of such a row is ``estimated``, and of each other one ``recorded``.
+ESTIMATED_ORIGINS: frozenset[str] = frozenset({ORIGIN_BACKFILL, ORIGIN_MIRROR})
 
 #: ``changed_by`` of an entry row with no member behind it. The column is NOT
 #: NULL, and a visitor of a form is nobody's account.
@@ -359,13 +371,14 @@ ZohoMove = tuple[str, str, str, datetime, int]
 
 
 async def zoho_moves_state(
-    db: Any, organization_id: str, moves: list[ZohoMove],
+    db: Any, organization_id: str, moves: list[ZohoMove], *, mirror: bool = False,
 ) -> list[str]:
     """For each of *moves*: ``new``, ``already`` or ``late``.
 
     ``already``: the log holds it. ``late``: a move in this CRM is as old or
     older, so from there the log of this CRM is the truth. Two logs of one
-    time would count a stage twice.
+    time would count a stage twice. *mirror*: a move that the sync saw makes
+    none late, because the history takes its place (:func:`drop_mirror_moves`).
     """
     if not moves:
         return []
@@ -378,10 +391,12 @@ async def zoho_moves_state(
         ") AS already, EXISTS (SELECT 1 FROM crm_status_changes c "
         " WHERE c.organization_id = CAST(:org AS uuid) AND c.entity_type = 'deal' "
         " AND c.entity_id = m.id AND c.event = 'move' AND c.changed_at <= m.at "
-        " AND c.changed_by <> :actor) AS late "
+        " AND c.changed_by <> ALL(CAST(:source AS text[]))) AS late "
         "FROM unnest(CAST(:ids AS uuid[]), CAST(:olds AS text[]), CAST(:news AS text[]), "
         "CAST(:ats AS timestamptz[])) WITH ORDINALITY AS m(id, old, new, at, n) ORDER BY m.n"
-    ), {"org": organization_id, "actor": ZOHO_HISTORY_ACTOR, "ids": list(ids),
+    ), {"org": organization_id, "actor": ZOHO_HISTORY_ACTOR,
+        "source": [ZOHO_HISTORY_ACTOR, *([MIRROR_ACTOR] if mirror else [])],
+        "ids": list(ids),
         "olds": list(olds), "news": list(news), "ats": list(ats)})).fetchall()
     return ["already" if r.already else "late" if r.late else "new" for r in rows]
 
@@ -459,6 +474,143 @@ async def delete_zoho_history(db: Any, organization_id: str) -> int:
     ), {"org": organization_id, "actor": ZOHO_HISTORY_ACTOR})).fetchall())
 
 
+# ── The moves of a Mirror org (CRX rung 7a, task 6145) ──────────────────────
+#
+# Spec: ``project-docs/specs/crm_complete.md`` §13, "7a". The sync
+# (``crm_sync/engine.py``) calls the first two, and the job of the history
+# (``zoho_history.py``) the others. Dark behind ``CRM_MIRROR_JOURNEY_ORGS``.
+
+#: ``changed_by`` of a move that the sync saw.
+MIRROR_ACTOR = "zoho-mirror"
+
+
+async def record_mirror_move(
+    db: Any, entity: Entity, organization_id: str, *, record_id: str,
+    pipeline_id: str | None, old_status_id: str, new_status_id: str, at: Any,
+    no_stage: str,
+) -> bool:
+    """Write the move that the sync saw, in the transaction of the record. True
+    when it wrote one.
+
+    *no_stage* is the name of the stage of a record with none. Into it or out
+    of it is no move. A row of the same record, time and stage is the same
+    move, so it stays alone. The dwell is the time since the row before.
+
+    ⚠️ **A log that fails never stops the sync of the record.** It runs in a
+    savepoint of its own, and it logs the kind, the id and the class of the
+    error. The history job finds the move later.
+    """
+    try:
+        async with savepoint(db):
+            row = (await db.execute(text(
+                "INSERT INTO crm_status_changes (organization_id, entity_type, entity_id, "
+                "from_status, to_status, changed_by, changed_at, dwell_seconds, event, "
+                "pipeline_id, from_status_id, to_status_id, to_kind, origin) "
+                "SELECT n.organization_id, :kind, CAST(:id AS uuid), o.name, n.name, :actor, "
+                "CAST(:at AS timestamptz), "
+                # GREATEST ignores a NULL, so a record with no row before needs the CASE.
+                "(SELECT CASE WHEN max(c.changed_at) IS NOT NULL THEN GREATEST(0, "
+                " EXTRACT(EPOCH FROM CAST(:at AS timestamptz) - max(c.changed_at))::bigint) "
+                " END FROM crm_status_changes c "
+                " WHERE c.organization_id = n.organization_id AND c.entity_type = :kind "
+                " AND c.entity_id = CAST(:id AS uuid)), "
+                "'move', CAST(:pipeline AS uuid), o.id, n.id, n.type, :origin "
+                f"FROM {entity.status_table} o JOIN {entity.status_table} n "
+                "ON n.organization_id = o.organization_id AND n.id = CAST(:new AS uuid) "
+                "WHERE o.organization_id = CAST(:org AS uuid) AND o.id = CAST(:old AS uuid) "
+                "AND o.id <> n.id AND o.name <> :none AND n.name <> :none "
+                "AND NOT EXISTS (SELECT 1 FROM crm_status_changes c "
+                " WHERE c.organization_id = n.organization_id AND c.entity_type = :kind "
+                " AND c.entity_id = CAST(:id AS uuid) AND c.event = 'move' "
+                " AND c.changed_at = CAST(:at AS timestamptz) AND c.to_status_id = n.id) "
+                "RETURNING id"
+            ), {
+                "org": organization_id, "kind": ENTITY_TYPES[entity.slug], "id": record_id,
+                "actor": MIRROR_ACTOR, "at": at, "pipeline": pipeline_id,
+                "old": old_status_id, "new": new_status_id, "origin": ORIGIN_MIRROR,
+                "none": no_stage,
+            })).fetchone()
+            return row is not None
+    except Exception as exc:  # the record matters more than its log
+        _log.warning("crm.journey.mirror_move_failed", entity_type=ENTITY_TYPES[entity.slug],
+                     record_id=record_id, error_class=type(exc).__name__)
+        return False
+
+
+async def fold_mirror_stage(
+    db: Any, entity: Entity, organization_id: str, keep_id: str, drop_id: str,
+) -> None:
+    """Take back the moves that the rename of a stage made.
+
+    A record can carry the new name of a stage before the sync reads the new
+    list. The record then goes to a stage of its own, and the sync saw a move.
+    The list later folds that stage into the old one
+    (``core.merge_status_from_source``), and this does the same to the log. A
+    move of a stage to itself goes. Only the rows of the sync change.
+    """
+    await assert_writable(db, organization_id, "crm_status_changes")
+    bound = {"org": organization_id, "kind": ENTITY_TYPES[entity.slug],
+             "origin": ORIGIN_MIRROR, "keep": keep_id, "drop": drop_id}
+    mine = ("organization_id = CAST(:org AS uuid) AND entity_type = :kind "
+            "AND origin = :origin")
+    await db.execute(text(
+        "UPDATE crm_status_changes SET from_status_id = CASE WHEN from_status_id = "
+        "CAST(:drop AS uuid) THEN CAST(:keep AS uuid) ELSE from_status_id END, "
+        "to_status_id = CASE WHEN to_status_id = CAST(:drop AS uuid) "
+        "THEN CAST(:keep AS uuid) ELSE to_status_id END "
+        f"WHERE {mine} AND CAST(:drop AS uuid) IN (from_status_id, to_status_id)"
+    ), bound)
+    await db.execute(text(
+        f"DELETE FROM crm_status_changes WHERE {mine} "
+        "AND from_status_id = CAST(:keep AS uuid) AND to_status_id = CAST(:keep AS uuid)"
+    ), bound)
+
+
+async def mirror_moves_of(db: Any, organization_id: str, deal_ids: list[str]) -> dict[str, list[str]]:
+    """The ids of the moves that the sync saw, for each deal that has one."""
+    out: dict[str, list[str]] = {}
+    for row in (await db.execute(text(
+        "SELECT id, entity_id FROM crm_status_changes "
+        "WHERE organization_id = CAST(:org AS uuid) AND entity_type = 'deal' "
+        "AND origin = :origin AND entity_id = ANY(CAST(:ids AS uuid[])) ORDER BY id"
+    ), {"org": organization_id, "origin": ORIGIN_MIRROR, "ids": deal_ids})).fetchall():
+        out.setdefault(str(row.entity_id), []).append(str(row.id))
+    return out
+
+
+async def lock_mirror_deals(
+    db: Any, organization_id: str, seen: dict[str, tuple[str, list[str]]],
+) -> set[str]:
+    """Of the deals of *seen* (id to its stage and its moves of the sync, before
+    the call to Zoho): the ones that are the same now. It locks them until the
+    commit, so the sync writes no move of them in between. It waits for no lock,
+    so a deal that the sync holds is not in the answer.
+    """
+    rows = (await db.execute(text(
+        "SELECT r.id, s.name AS stage FROM crm_deals r "
+        "JOIN crm_deal_statuses s ON s.id = r.status_id "
+        "WHERE r.organization_id = CAST(:org AS uuid) AND r.id = ANY(CAST(:ids AS uuid[])) "
+        "FOR UPDATE OF r SKIP LOCKED"
+    ), {"org": organization_id, "ids": list(seen)})).fetchall()
+    # Not in the statement above: its snapshot is older than its lock.
+    moves = await mirror_moves_of(db, organization_id, [str(r.id) for r in rows])
+    return {str(r.id) for r in rows
+            if (r.stage, moves.get(str(r.id), [])) == seen[str(r.id)]}
+
+
+async def drop_mirror_moves(db: Any, organization_id: str, deal_ids: list[str]) -> int:
+    """Delete the moves that the sync saw, of deals whose whole Zoho history
+    takes their place in this transaction. One real move is one row."""
+    if not deal_ids:
+        return 0
+    await assert_writable(db, organization_id, "crm_status_changes")
+    return len((await db.execute(text(
+        "DELETE FROM crm_status_changes WHERE organization_id = CAST(:org AS uuid) "
+        "AND entity_type = 'deal' AND origin = :origin "
+        "AND entity_id = ANY(CAST(:ids AS uuid[])) RETURNING id"
+    ), {"org": organization_id, "origin": ORIGIN_MIRROR, "ids": deal_ids})).fetchall())
+
+
 #: The most rows of the stage log that :func:`stage_log` reads for one record.
 STAGE_LOG_MOST = 500
 
@@ -523,6 +675,8 @@ async def apply_status_transition(
     patch: dict[str, Any],
     actor_email: str,
     moved: list[dict[str, Any]] | None = None,
+    custom: CustomMerge | None = None,
+    chosen: bool = True,
 ) -> dict[str, Any]:
     """Move a lead or deal into a new status. Returns the column updates to apply.
 
@@ -551,6 +705,17 @@ async def apply_status_transition(
     ``to_stage_id``, ``to_kind``), whatever the journey-log flag says. The
     caller gives it to ``record_events.Staged.moves`` and sends after the
     commit. This function sends nothing. A lead move adds nothing.
+
+    **CRX 9d (task 6150).** *custom* is the change of ``custom`` that the same
+    PATCH makes. The entry rules read it, so a value of a field that the
+    company made, sent with the move, meets the rule of the stage.
+
+    *chosen* is False for a move that the server makes and no member chose:
+    the conversion of a lead moves it to its won status (:func:`_stamp_converted`).
+    D-CRM-13 gates the stage a caller CHOSE, so that move meets no entry rule.
+    Before CRX 9d a lead status had no rule, so that conversion is the
+    conversion of before. A rule on the won status would otherwise refuse every
+    conversion of a lead that lacks the field.
     """
     if not entity.status_table:
         raise HTTPException(
@@ -567,7 +732,11 @@ async def apply_status_transition(
                 "required to move a record into it."
             ),
         )
-    _require_entry_fields(status, record, patch)
+    if chosen:
+        _require_entry_fields(
+            status, record, patch,
+            rules=await entry_rules(db, entity, status), custom=custom,
+        )
 
     previous_id = getattr(record, "status_id", None)
     previous = (
@@ -609,8 +778,9 @@ async def apply_status_transition(
     if status.type in CLOSING_TYPES and has_column(entity, "closed_at"):
         updates["closed_at"] = changed_at
     if has_column(entity, "probability"):
-        chosen = patch.get("probability", getattr(record, "probability", None))
-        if chosen is None:
+        # Not `chosen`: that name is the parameter of a server move (CRX 9d).
+        stated_probability = patch.get("probability", getattr(record, "probability", None))
+        if stated_probability is None:
             # CRM-M3b: the win chance of the stage in the deal's pipeline.
             inherited = await entry_probability(
                 db, status, patch.get("pipeline_id", getattr(record, "pipeline_id", None)),
@@ -644,8 +814,121 @@ class _NoExistingRecord:
 NO_EXISTING_RECORD = _NoExistingRecord()
 
 
+@dataclass(frozen=True)
+class EntryRule:
+    """One field that a stage needs before a record may enter it (CRX 9d).
+
+    *name* is what ``required_fields`` holds: a column, or ``custom.<key>``.
+    *label* and *type* are the words and the input of a person. *default* is
+    the default value of a field that the company made: a create fills an
+    absent key with it, as ``field_studio.custom_for_create`` does.
+    """
+
+    name: str
+    label: str
+    type: str = "text"
+    default: Any = None
+
+    @property
+    def custom_key(self) -> str | None:
+        """The key in ``custom``, or None for a column."""
+        if self.name.startswith(REQUIRED_CUSTOM_PREFIX):
+            return self.name[len(REQUIRED_CUSTOM_PREFIX):]
+        return None
+
+
+@dataclass(frozen=True)
+class EntryRules:
+    """What one stage needs, as :func:`_require_entry_fields` reads it (CRX 9d).
+
+    *words* is True for an org on ``CRM_STAGE_RULES_ORGS``: the refusal is then
+    an object that names each field in plain words. Off the list, it is the
+    sentence of before. *noun* is ``deal`` or ``lead``.
+    """
+
+    rules: tuple[EntryRule, ...]
+    words: bool = False
+    noun: str = "deal"
+
+
+def _rules_of_before(status: Any) -> EntryRules:
+    """The rule of before CRX 9d: the names of the stage row, with no
+    ``custom.<key>``. Such a name is stored only on the flag, and off it the
+    name stops acting, so a flip back gives each answer of before."""
+    names = getattr(status, "required_fields", None) or []
+    return EntryRules(tuple(
+        EntryRule(name, name) for name in names
+        if not str(name).startswith(REQUIRED_CUSTOM_PREFIX)
+    ))
+
+
+async def entry_rules(db: Any, entity: Entity, status: Any) -> EntryRules:
+    """The fields that *status* needs before a record of *entity* enters it.
+
+    The one reader of the rules for both call sites of the gate (CRX 9d). Off
+    ``CRM_STAGE_RULES_ORGS`` it runs no SQL. A deal stage then needs its plain
+    columns, as before, and a lead status needs nothing, as before.
+
+    On the list, each name gets its words. A ``custom.<key>`` reads the fields
+    of this org, once, and only when the stage names one. ⚠️ A field that is
+    gone or retired is no rule: no write can fill it (``custom_for_patch``
+    refuses a retired key), so a rule on it would close the lane for ever. The
+    admin write refuses such a name, and this keeps an older rule from
+    blocking a lane after its field was retired.
+    """
+    lead = entity.status_table == "crm_lead_statuses"
+    if not stage_rules_allowed(current_tenant()):
+        return EntryRules(()) if lead else _rules_of_before(status)
+    names = [str(n) for n in (getattr(status, "required_fields", None) or [])]
+    if not names:
+        return EntryRules((), words=True, noun="lead" if lead else "deal")
+    words = REQUIREABLE_FIELD_WORDS.get(entity.status_table or "", {})
+    fields = (
+        await load_custom_fields(db, entity.slug)
+        if any(n.startswith(REQUIRED_CUSTOM_PREFIX) for n in names) else {}
+    )
+    rules: list[EntryRule] = []
+    for name in names:
+        if name.startswith(REQUIRED_CUSTOM_PREFIX):
+            field = fields.get(name[len(REQUIRED_CUSTOM_PREFIX):])
+            if field is None or field.retired:
+                continue
+            rules.append(EntryRule(name, field.label, field.type, field.default_value))
+        else:
+            label, kind = words.get(name, (name, "text"))
+            rules.append(EntryRule(name, label, kind))
+    return EntryRules(tuple(rules), words=True, noun="lead" if lead else "deal")
+
+
+def _custom_after(record: Any, custom: Any) -> dict[str, Any]:
+    """The ``custom`` object that the write LEAVES (CRX 9d): the stored object,
+    then the change of the same request. A :class:`CustomMerge` is a PATCH
+    (``put`` and ``drop``). A plain dict is the body of a create, which has no
+    stored object."""
+    stored = (
+        {} if record is NO_EXISTING_RECORD
+        else from_jsonb(getattr(record, "custom", None))
+    )
+    after = dict(stored) if isinstance(stored, dict) else {}
+    if isinstance(custom, CustomMerge):
+        after.update(custom.put)
+        for key in custom.drop:
+            after.pop(key, None)
+    elif isinstance(custom, dict):
+        after.update(custom)
+    return after
+
+
+def _joined(words: list[str]) -> str:
+    """``A``, ``A and B``, ``A, B and C``."""
+    if len(words) < 2:
+        return "".join(words)
+    return f"{', '.join(words[:-1])} and {words[-1]}"
+
+
 def _require_entry_fields(
     status: Any, record: Any | _NoExistingRecord, patch: dict[str, Any],
+    *, rules: EntryRules | None = None, custom: Any = None,
 ) -> None:
     """WS-26h — 422 unless the deal carries everything the TARGET stage demands.
 
@@ -677,8 +960,22 @@ def _require_entry_fields(
     genuine zero ``amount`` is a number somebody typed. Only ``None`` and
     blank/whitespace text count as absent.
 
-    Stages with no requirements — every stage until somebody sets one, and
-    every LEAD status, whose table has no such column — return immediately.
+    Stages with no requirements — every stage until somebody sets one —
+    return immediately.
+
+    **CRX 9d (task 6150).** *rules* comes from :func:`entry_rules`, the one
+    reader of what a stage needs. None is the rule of before, read off the
+    stage row (a direct call, as the tests make). On ``CRM_STAGE_RULES_ORGS`` a
+    lead status needs fields too, a name may be ``custom.<key>``, and the
+    refusal is ``{"code": "stage_needs_fields", "message", "fields"}``: the
+    message names each field in plain words, and each row of ``fields`` holds
+    ``name`` (the words), ``key`` and ``type``. A chat reads the message and
+    the names (``acb_common.tool_refusals.safe_detail``), and the move dialog
+    reads the rows. *custom* is the change of ``custom`` of the same request
+    (a :class:`CustomMerge` on a PATCH, the body dict on a create), so a value
+    sent with the move counts. On a create, a key that the body leaves out
+    takes the default of its field. Off the list, each refusal is the
+    sentence of before.
 
     ⚠️ **CREATE reaches this gate from ONE of its THREE paths, and the other
     two must stay open** (WS-26h2, and the rule is **D-CRM-13**: entry
@@ -738,16 +1035,53 @@ def _require_entry_fields(
             return None
         return getattr(record, field, None)
 
-    required = getattr(status, "required_fields", None) or []
-    missing = [field for field in required if _is_blank(stated(field))]
-    if missing:
+    checked = rules if rules is not None else _rules_of_before(status)
+    if not checked.rules:
+        return
+    after: dict[str, Any] | None = None
+
+    def blank(rule: EntryRule) -> bool:
+        nonlocal after
+        key = rule.custom_key
+        if key is None:
+            return _is_blank(stated(rule.name))
+        if after is None:
+            after = _custom_after(record, custom)
+        if key in after:
+            return is_empty(after[key])
+        # A create fills an absent key with the default of its field.
+        return record is not NO_EXISTING_RECORD or is_empty(rule.default)
+
+    missing = [rule for rule in checked.rules if blank(rule)]
+    if not missing:
+        return
+    if not checked.words:
         raise HTTPException(
             status_code=422,
             detail=(
-                f"'{status.name}' requires {missing} before a deal can enter "
-                "it. Send the missing field(s) in the same request."
+                f"'{status.name}' requires {[rule.name for rule in missing]} "
+                "before a deal can enter it. Send the missing field(s) in the "
+                "same request."
             ),
         )
+    noun = checked.noun
+    raise HTTPException(status_code=422, detail={
+        "code": STAGE_NEEDS_FIELDS,
+        "message": (
+            f"{status.name} needs {_joined([rule.label for rule in missing])} "
+            f"before a {noun} can enter it. Fill them in, then move the {noun} "
+            "again."
+        ),
+        "fields": [
+            {"name": rule.label, "key": rule.name, "type": rule.type}
+            for rule in missing
+        ],
+    })
+
+
+#: The code of a refused move whose stage needs a field (CRX 9d). The move
+#: dialog of the board opens on it.
+STAGE_NEEDS_FIELDS = "stage_needs_fields"
 
 
 def _is_blank(value: Any) -> bool:
@@ -1413,5 +1747,7 @@ async def _stamp_converted(
         updates.update(await apply_status_transition(
             db, LEADS, lead,
             new_status_id=str(won.id), patch={}, actor_email=who,
+            # CRX 9d: the server picks this status, so its rules do not apply.
+            chosen=False,
         ))
     return await update_row(db, LEADS.table, str(lead.id), updates)

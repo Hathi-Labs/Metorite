@@ -65,7 +65,11 @@ from fastapi import APIRouter, Depends, HTTPException
 from gateway.db import get_db as _get_db  # noqa: F401
 from gateway.db import tenant_session as _tenant_session  # noqa: F401
 from gateway.routes.crm.access import require_crm_access
-from gateway.routes.crm.flags import require_crm_enabled, stage_edit_allowed
+from gateway.routes.crm.flags import (
+    mirror_journey_allowed,
+    require_crm_enabled,
+    stage_edit_allowed,
+)
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 
@@ -152,6 +156,42 @@ WEIGHTED_SQL = (
 STAGE_REQUIREABLE_FIELDS: tuple[str, ...] = (
     "amount", "expected_close_date", "company_id", "owner_email",
 )
+
+#: The lead columns a lead status may demand before a lead may ENTER it (CRX
+#: 9d, task 6150, migration 762). The same rule as the deal list above: each
+#: one is a nullable column of ``crm_leads`` that a person fills in. The name
+#: of the lead is not here (it is never empty), nor is ``status_id`` (the move
+#: sets it). Only an org on ``CRM_STAGE_RULES_ORGS`` may store one.
+#:
+#: Cross-language twin: ``lib/board.ts::LEAD_REQUIREABLE_FIELDS``. Fence:
+#: ``tests/unit/test_crm_stage_discipline_parity.py``.
+LEAD_STAGE_REQUIREABLE_FIELDS: tuple[str, ...] = (
+    "email", "phone", "organization_name", "lead_source", "owner_email",
+)
+
+#: The prefix of a field that the company made, in ``required_fields`` (CRX
+#: 9d): ``custom.<key>`` names the key of a ``crm_field_defs`` row of the
+#: entity. Only an org on ``CRM_STAGE_RULES_ORGS`` may store one.
+REQUIRED_CUSTOM_PREFIX = "custom."
+
+#: Each fixed field that a stage may need, in the words a person reads, with
+#: the kind of input that a dialog asks it with (CRX 9d). The labels of
+#: ``lib/board.ts`` say the same words.
+REQUIREABLE_FIELD_WORDS: dict[str, dict[str, tuple[str, str]]] = {
+    "crm_deal_statuses": {
+        "amount": ("Amount", "number"),
+        "expected_close_date": ("Expected close date", "date"),
+        "company_id": ("Company", "company"),
+        "owner_email": ("Owner", "email"),
+    },
+    "crm_lead_statuses": {
+        "email": ("Email", "email"),
+        "phone": ("Phone", "phone"),
+        "organization_name": ("Company", "text"),
+        "lead_source": ("Lead source", "text"),
+        "owner_email": ("Owner", "email"),
+    },
+}
 
 #: `crm_activities.type`, mirrored from the same migration.
 ACTIVITY_TYPES: tuple[str, ...] = (
@@ -278,6 +318,9 @@ class LeadModel(MirrorFields):
     status_name: str | None = None
     lead_source: str | None = None
     owner_email: str | None = None
+    #: CRX 10b: why a rule gave the lead its owner ("Rule 1: source Expo"). Left
+    #: out for each lead that no rule placed, so its body is as before.
+    owner_reason: str | None = Field(default=None, exclude_if=lambda value: value is None)
     description: str | None = None
     lost_reason_id: str | None = None
     lost_note: str | None = None
@@ -414,10 +457,12 @@ class StatusModel(BaseModel):
     is_default: bool = False
     #: Deal statuses only — a lead status has no win probability.
     probability: int | None = None
-    #: Deal statuses only (WS-26h) — the deal columns a deal must carry before
-    #: it may ENTER this stage, drawn from :data:`STAGE_REQUIREABLE_FIELDS`.
-    #: Empty on a lead status, which is the honest answer rather than a
-    #: convenient one: leads have no entry requirements.
+    #: WS-26h — the fields a record must carry before it may ENTER this stage,
+    #: drawn from :data:`STAGE_REQUIREABLE_FIELDS`. CRX 9d (migration 762): a
+    #: lead status has the column too, drawn from
+    #: :data:`LEAD_STAGE_REQUIREABLE_FIELDS`, and a name may be
+    #: ``custom.<key>``. Only an org on ``CRM_STAGE_RULES_ORGS`` stores one of
+    #: those, so for each other org a lead status holds ``[]``, as before.
     required_fields: list[str] = []
     #: Deal statuses only (WS-26h) — days a deal may sit here before its card
     #: wears an age badge. ``None`` = this stage never rots.
@@ -463,6 +508,10 @@ class ListResponse(BaseModel):
     #: CRX 2b (task 6056): the key of a filter on a value group or on one value
     #: of it → the stored values that it counted. Absent without such a filter.
     matched: dict[str, list[str]] | None = Field(
+        default=None, exclude_if=lambda value: value is None)
+    #: CRX 10c (task 6190): set only when "Best first" ranked the newest
+    #: ``lead_points.MAX_RANKED`` leads and the filters match more. Absent otherwise.
+    ranked_cap: int | None = Field(
         default=None, exclude_if=lambda value: value is None)
 
 
@@ -705,6 +754,15 @@ ENTITIES: dict[str, Entity] = {
 #: that names no event writes a move.
 EVENT_ENTERED = "entered"
 
+#: The log rows of a Mirror org that no screen shows yet (CRX 7a): the moves of
+#: the sync and of the Zoho history. Slice 7b shows them. A read of the log that
+#: answers in Mirror mode puts this in its WHERE. Native rows always pass.
+SHOWN_MOVES_SQL = (
+    "NOT (COALESCE(crm_status_changes.origin, '') IN "
+    "('mirror', 'zoho_history') AND EXISTS (SELECT 1 FROM crm_settings t "
+    "WHERE t.organization_id = crm_status_changes.organization_id AND t.mode = 'mirror'))"
+)
+
 #: Activity target column → the table whose recency that target drives.
 #: :func:`record_activity` bumps through this, so no caller can forget to.
 TABLE_BY_ACTIVITY_TARGET: dict[str, str] = {
@@ -945,6 +1003,11 @@ def _effective_columns(table: str, *, deal: bool, membership: str | None = None)
         columns += [
             "s.required_fields", f"{dwell} AS max_dwell_days", "s.forecast_category",
         ]
+    else:
+        # CRX 9d (migration 762): a lead status has the rules of a stage too.
+        # It holds `[]` until an org on `CRM_STAGE_RULES_ORGS` sets one, so the
+        # wire is the wire of before for each other org.
+        columns.append("s.required_fields")
     return ", ".join(columns)
 
 
@@ -1777,13 +1840,16 @@ async def _custom_filters(
     # CRX 2b (task 6056): a field with value groups, such as the lead source.
     # It is a fixed column, so it is no custom key. Off the flag, no pair is
     # taken and no statement runs.
+    # CRX 6e (task 6132): the tag filter, on the same terms.
+    from gateway.routes.crm import tags
     from gateway.routes.crm.value_groups import list_filters
 
-    left, group_clauses, group_bound = await list_filters(db, entity, custom, known)
+    left, tag_clauses, tag_bound = await tags.list_filters(db, entity, custom)
+    left, group_clauses, group_bound = await list_filters(db, entity, left, known)
     grouped, worded = _parse_custom(entity, tuple(left), known, retired)
     clauses, bound = custom_value_clauses("custom", grouped)
-    clauses.extend(group_clauses)
-    bound.update(group_bound)
+    clauses.extend([*tag_clauses, *group_clauses])
+    bound.update({**tag_bound, **group_bound})
     if worded:
         more, more_bound = await _word_clauses(db, entity, worded, zoned=zoned)
         clauses.extend(more)
@@ -2848,7 +2914,11 @@ NOT_NULL_DEFAULTED: dict[str, frozenset[str]] = {
     "crm_deals": frozenset({"source", "currency", "status_changed_at"}),
     # CRM-C3 (migration 257): `hidden` on the three settings tables. An admin
     # PATCHes it from the settings grid, in both modes.
-    "crm_lead_statuses": frozenset({"color", "is_default", "hidden", "probability"}),
+    # CRX 9d (migration 762): `required_fields` arrives by ALTER, as on the deal
+    # stages below.
+    "crm_lead_statuses": frozenset({
+        "color", "is_default", "hidden", "probability", "required_fields",
+    }),
     # `required_fields` arrives by ALTER in the WS-26h migration rather than in
     # 144's CREATE TABLE, and it is here for the same reason the others are: the
     # settings grid PATCHes it, so an explicit `null` is a request a client can
@@ -2971,7 +3041,12 @@ MIRROR_RECORD_TABLES: frozenset[str] = frozenset({
 #: ``Products`` module into ``crm_module_records``. So a new product is made in
 #: Zoho, and ``POST /crm/products`` gives 409 ``mirror_mode_create``.
 CATALOG_PRODUCT = "studio:crm.product"
-MIRROR_CREATE_ONLY: frozenset[str] = frozenset({CATALOG_PRODUCT})
+#: CRX 10f-1 (task 6199): the price of a catalog product. Zoho owns the products of
+#: a Mirror org, and so their prices. ``routes/crm/prices.py`` passes
+#: ``creating=True`` on each write of a price, so a Mirror org gets 409
+#: ``mirror_mode_create`` for a new price and for a change alike.
+CATALOG_PRICE = "studio:crm.price"
+MIRROR_CREATE_ONLY: frozenset[str] = frozenset({CATALOG_PRODUCT, CATALOG_PRICE})
 
 #: Targets that the guard refuses on each write (CRX-1a). They are no table. A
 #: module that the org makes is a Studio object of the system package ``crm``,
@@ -3067,6 +3142,59 @@ async def refuse_in_mirror_mode(db: Any, code: str, message: str) -> None:
     """409 ``code`` when the organization is in Mirror mode. For whole routes."""
     if await is_mirror_mode(db, current_tenant()):
         raise _conflict(code, message)
+
+
+#: The fewest moves of the log that let a Mirror org read its stage moves (CRX
+#: 7b). With fewer, a funnel of estimates only would look like a finding.
+MIRROR_MOVES_MIN = 10
+
+#: The moves of a Mirror org: the ones that the sync saw and the ones of the
+#: Zoho history (CRX 7a). ``n`` counts both. ``since`` is the first move of the
+#: SYNC only: one old history row of one deal must not move the day of the org.
+#: With no move of the sync, it is the first move of the history.
+_MIRROR_MOVES_SQL = (
+    "SELECT count(*) AS n, COALESCE(min(changed_at) FILTER (WHERE origin = 'mirror'), "
+    "min(changed_at)) AS since FROM crm_status_changes "
+    "WHERE organization_id = CAST(:org AS uuid) AND event = 'move' "
+    "AND origin IN ('mirror', 'zoho_history')"
+)
+
+
+async def mirror_moves_since(db: Any, organization_id: str | None) -> datetime | None:
+    """The time of the first move that the sync saw, for a Mirror org that may
+    read its moves, else None (CRX 7b, task 6189).
+
+    The org needs ``CRM_MIRROR_JOURNEY_ORGS`` (``flags.mirror_journey_allowed``)
+    AND :data:`MIRROR_MOVES_MIN` moves. The gate counts the moves of the sync AND
+    of the Zoho history. The time is the first move of the sync only (origin
+    ``mirror``), because the history of one deal can go back years. With no move
+    of the sync, it is the first move of the history. An org off the flag sends no
+    SQL. The caller knows that the org is in Mirror mode."""
+    if not organization_id or not mirror_journey_allowed(organization_id):
+        return None
+    row = (await db.execute(
+        text(_MIRROR_MOVES_SQL), {"org": str(organization_id)},
+    )).first()
+    if row is None or int(row.n or 0) < MIRROR_MOVES_MIN:
+        return None
+    return row.since
+
+
+async def refuse_unread_moves(db: Any, code: str, message: str) -> datetime | None:
+    """The ONE gate of each read of the stage moves (CRX 7b, task 6189): the
+    funnel, the flow and the journey strip. The cohorts (5d) keep the 409 of a
+    Mirror org, because a Mirror record has no entry date and is in no month.
+
+    A Native org reads, and gets None. A Mirror org reads when
+    :func:`mirror_moves_since` gives a time, and gets that time: the moves count
+    from then. Each other org gets the 409 ``code`` of before."""
+    org = current_tenant()
+    if not await is_mirror_mode(db, org):
+        return None
+    since = await mirror_moves_since(db, org)
+    if since is None:
+        raise _conflict(code, message)
+    return since
 
 
 async def assert_writable(
@@ -3191,6 +3319,19 @@ CUSTOM_MERGE_SQL = (
 )
 
 
+#: CRX 10b: a new owner of a lead clears the reason of the rule that gave the
+#: old one. This is the ONE place for it, so the patch, the import, the merge,
+#: the bulk edit and the chat cannot miss it. The right side of SET reads the
+#: old row. A lead with no reason keeps its NULL, and the case and the spaces
+#: of an address do not count as a new owner. Fence: ``test_crm_assign_r8.py``.
+OWNER_REASON_CLEAR_SQL = (
+    "owner_reason = CASE WHEN owner_reason IS NOT NULL "
+    "AND lower(btrim(COALESCE(owner_email, ''))) IS DISTINCT FROM "
+    "lower(btrim(COALESCE(CAST(:owner_email AS text), ''))) "
+    "THEN NULL ELSE owner_reason END"
+)
+
+
 async def update_row(
     db: Any, table: str, record_id: str, values: dict[str, Any],
     *, touch: bool = True,
@@ -3209,6 +3350,8 @@ async def update_row(
         assignments.append(CUSTOM_MERGE_SQL)
         bound["custom"] = json.dumps(merge.put)
         bound["custom_drop"] = list(merge.drop)
+    if table == "crm_leads" and "owner_email" in plain and "owner_reason" not in plain:
+        assignments.append(OWNER_REASON_CLEAR_SQL)
     if touch:
         assignments.append("updated_at = now()")
     return (await db.execute(
@@ -4030,6 +4173,10 @@ RESET_TABLES: tuple[str, ...] = (
     # CRX 6a (task 2735): an import names the records above, and it holds the
     # rows of a file of the old account.
     "crm_import_rows", "crm_import_runs",
+    # CRX 6e (task 6132): the tags name the records above.
+    "crm_record_tags", "crm_tags",
+    # CRX 10b (task 6195): the owner rules name the lead pipelines above.
+    "crm_lead_assign_rules",
     # CRX 6d (task 6114): the Recycle bin holds deleted records of the old account.
     "crm_deleted_records",
 )

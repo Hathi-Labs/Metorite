@@ -12,7 +12,8 @@ cumulative flow".
 ``feature:crm`` (403) and the access rule (403). Then ``flags.require_crm_flow``
 gives 404 to an org off ``CRM_FLOW_ORGS``, or off ``CRM_FUNNEL_ORGS``: the two
 charts stand under the funnel and share its choices. A Mirror organization gets
-409, because the sync writes no stage move.
+409, unless it may read its moves (CRX 7b): ``funnel._open`` asks
+``core.refuse_unread_moves``, so the charts and the funnel always agree.
 
 The inputs are the ones of the funnel (``funnel.FunnelAsk``), and each rule that
 this module names by number is a rule of ``funnel.py``.
@@ -343,8 +344,8 @@ async def flow_report(
     """Where the records of one pipeline came from, and how they ended.
 
     The module docstring holds the rules. 404: the flag is off, or the pipeline
-    is not one of this organization. 409: a Mirror CRM. 422: an input that does
-    not fit."""
+    is not one of this organization. 409: a Mirror CRM that may not read its
+    moves. 422: an input that does not fit."""
     ask.check()
     async with _tenant_session() as db:
         await _flow_ask(db, ask)

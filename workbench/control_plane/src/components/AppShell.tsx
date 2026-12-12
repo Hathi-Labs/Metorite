@@ -66,7 +66,7 @@ import { AssistantWorkArea } from "@/lib/shell/ChatBar";
 import { DESIGN_REFRESH } from "@/lib/designRefresh";
 import { usePinOpenCount } from "@/lib/shell/usePinOpenCount";
 import { ChatNudge, useChatFirstLanding } from "@/lib/shell/ChatNudge";
-import { closeAssistant, openAssistant, useAssistant } from "@/lib/shell/assistant";
+import { ASSISTANT_NAME, closeAssistant, openAssistant, useAssistant } from "@/lib/shell/assistant";
 // D99: the one assistant, loaded on demand, so a shell with the flag off
 // never carries the chat in its bundle.
 const AssistantDock = dynamic(() => import("@/lib/shell/AssistantDock"), { ssr: false });
@@ -156,6 +156,15 @@ export function useMobileDrawer(): MobileDrawerCtx {
  */
 const FULL_MAIN =
   "min-h-0 min-w-0 flex-1 overflow-auto glass:mt-2 glass:mr-2 glass:mb-2 glass:rounded-2xl glass:bg-card glass:shadow-card";
+
+/**
+ * The door to the run panel in the foot of the Aroh phone drawer (task 6144).
+ * It is flat, as the Settings row beside it is: the glass chrome of the
+ * control draws a raised disc, and in the drawer that disc read as a button
+ * that floats over it. The `!` beats the chrome's own shadow, fill and blur.
+ */
+const AROH_FOOT_DOOR =
+  "h-10 w-10 shrink-0 glass:bg-transparent! glass:shadow-none! glass:backdrop-blur-none!";
 
 /**
  * The host of the page (task 4807). The shell makes it once, and the page
@@ -248,8 +257,9 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   const [navOn] = useState(() => shellNavOn() && !arohLook());
   // NS-6: the one bell, behind its own flag. Read once, as above.
   const [dockOn] = useState(() => shellDockOn());
-  // D99: the chat bar and the one assistant, behind their own flag.
-  const [chatOn] = useState(() => shellChatOn() && !arohLook());
+  // D99: the chat bar and the one assistant, behind their own flag. An Aroh
+  // build carries the same assistant (AROH-10j, task 6216, `aroh_look.md` §8.1).
+  const [chatOn] = useState(() => shellChatOn());
 
   // Task 4807: the one host of the page, and the ref that puts it in a frame's `<main>`.
   const [pageHost] = useState(makePageHost);
@@ -462,9 +472,22 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
         {frame === "column" ? (
           <div className="flex min-w-0 flex-1 flex-col">
             <ShellFrame>
-              <main ref={holdPage} className="min-h-0 min-w-0 flex-1 overflow-auto" {...mainMark}>
-                {inMain}
-              </main>
+              {/* AROH-10j (task 6216, `aroh_look.md` §8.1): an Aroh build takes
+                  this frame, and the one assistant sits beside its page, as in
+                  the `full` frame. A Metorite build in this frame is as before. */}
+              {chatOn && aroh ? (
+                <div className="flex min-h-0 min-w-0 flex-1">
+                  <AssistantWorkArea assistant={<AssistantDock />}>
+                    <main ref={holdPage} className="min-h-0 min-w-0 flex-1 overflow-auto" {...mainMark}>
+                      {inMain}
+                    </main>
+                  </AssistantWorkArea>
+                </div>
+              ) : (
+                <main ref={holdPage} className="min-h-0 min-w-0 flex-1 overflow-auto" {...mainMark}>
+                  {inMain}
+                </main>
+              )}
             </ShellFrame>
           </div>
         ) : frame === "classic" ? (
@@ -652,8 +675,9 @@ function MobileBottomNavInner({
   const [home] = useState(() => homePane());
   // NS-6: the one bell sits beside the activity control here, as on the bar.
   const [dockOn] = useState(() => shellDockOn());
-  // D99: the chat bar replaces each app's own assistant tab.
-  const [chatOn] = useState(() => shellChatOn() && !arohLook());
+  // D99: the chat bar replaces each app's own assistant tab. An Aroh build
+  // carries it too (AROH-10j, task 6216).
+  const [chatOn] = useState(() => shellChatOn());
   const [launcherOpen, setLauncherOpen] = useState(false);
   const [launcherHint, setLauncherHint] = useState<string | undefined>(undefined);
   // STORE-1: the phone half of the store's open request (the Sidebar holds the desktop half).
@@ -719,11 +743,9 @@ function MobileBottomNavInner({
         <div className="min-w-0 flex-1">
           <OrgBrandLockup fallbackCaption="Control Plane" height={24} maxWidth={176} compact />
         </div>
-        {/* The run panel has no other steady door on a phone: the Aroh header
-            holds the search, the bell and the mode only (§8.1). With the bar
-            flag off the phone has no header, so the one bell sits here. */}
+        {/* With the bar flag off the phone has no header, so the one bell
+            sits here. */}
         {dockOn && !shellBarOn() ? <ShellBell onBeforeOpen={close} className="h-10 w-10 shrink-0" /> : null}
-        <ActivityControl onBeforeOpen={close} className="h-10 w-10 shrink-0" />
         <Button variant="ghost" size="icon-sm" icon="X" aria-label="Close the menu" title="Close" onClick={close} />
       </div>
       <MemberRow collapsed={false} sections={navSections} />
@@ -759,7 +781,39 @@ function MobileBottomNavInner({
         )}
       </nav>
       <div className="mt-auto pt-4">
-        <ArohSettingsFoot collapsed={false} active={inSettingsArea(pathname)} onNavigate={close}>
+        {/* The run panel has no other steady door on a phone: the Aroh header
+            holds the search, the bell and the mode only (§8.1). The door sits
+            flat beside Settings, so the head row keeps its width for the
+            organization name (task 6144, Vijay's answer of 2026-12-12). */}
+        <ArohSettingsFoot
+          collapsed={false}
+          active={inSettingsArea(pathname)}
+          onNavigate={close}
+          aside={
+            <>
+              {/* AROH-10j (task 6216): the one assistant's door, beside the run
+                  panel's. It opens the same full-height sheet as the Ask tab. */}
+              {chatOn ? (
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  layout=""
+                  onClick={() => {
+                    close();
+                    openAssistant({ mode: "full" });
+                  }}
+                  aria-label={`Open ${ASSISTANT_NAME}`}
+                  title={`Open ${ASSISTANT_NAME}`}
+                  data-aroh-assistant-door=""
+                  className={AROH_FOOT_DOOR}
+                >
+                  <AppIcon name="Sparkles" size={20} strokeWidth={1.75} className="text-primary" />
+                </Button>
+              ) : null}
+              <ActivityControl onBeforeOpen={close} className={AROH_FOOT_DOOR} />
+            </>
+          }
+        >
           <Button variant="ghost" size="none" layout="flex items-center" onClick={() => { toggleView(); close(); }} className="mt-1 w-full gap-3 rounded-xl px-3 py-2.5 text-[15px] font-medium text-sidebar-foreground">
             <AppIcon name="Monitor" size={20} strokeWidth={1.75} className="shrink-0 text-sidebar-foreground/80" />
             Desktop view

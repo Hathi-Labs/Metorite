@@ -41,6 +41,7 @@ from gateway.routes.crm.core import (
     DEALS,
     LEADS,
     ORGANIZATIONS,
+    SHOWN_MOVES_SQL,
     TABLE_BY_ACTIVITY_TARGET,
     ActivityModel,
     Entity,
@@ -103,6 +104,10 @@ class TimelineEntry(BaseModel):
     #: by `EmailThread` in `src/app/crm/lib/types.ts`, whose union is closed
     #: so tsc fails if only one side of this pair is updated.
     email_thread: dict | None = None
+    #: CRX 8c (task 6175): a meeting of the Calendar. An org off
+    #: ``CRM_MEETINGS_ORGS`` has no such entry, and the key stays OUT of every
+    #: entry, so its answer is the one of before, byte for byte.
+    meeting: dict | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class TimelineResponse(BaseModel):
@@ -114,6 +119,10 @@ class TimelineResponse(BaseModel):
     #: the first page of a paged read, so ``get_timeline`` of the chat says it. An org
     #: off ``CRM_JOURNEY_STRIP_ORGS`` leaves it OUT, and it costs no SQL there.
     journey: dict | None = Field(default=None, exclude_if=lambda value: value is None)
+    #: CRX 8a (task 6141): the tasks that name the record (``task_links.RecordTasks``),
+    #: on the first page of a paged read, so ``get_timeline`` of the chat says them.
+    #: An org off ``CRM_TASK_LINKS_ORGS`` leaves it OUT, and it costs no SQL there.
+    tasks: dict | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 #: The deepest ``offset`` a timeline page may start at. Each source reads
@@ -122,7 +131,7 @@ MAX_TIMELINE_OFFSET = 5000
 
 #: The tie-break between two sources at the same instant. Any fixed order
 #: works. It only has to be the same on every page.
-_KIND_RANK = {"activity": 0, "status_change": 1, "email_thread": 2}
+_KIND_RANK = {"activity": 0, "status_change": 1, "email_thread": 2, "meeting": 3}
 
 
 def _entry_key(entry: TimelineEntry) -> tuple[bool, datetime | str, int, str]:
@@ -133,7 +142,8 @@ def _entry_key(entry: TimelineEntry) -> tuple[bool, datetime | str, int, str]:
     first ``n`` merged rows always come from the first ``n`` rows of each
     source. ``at`` is None last.
     """
-    payload = entry.activity or entry.status_change or entry.email_thread or {}
+    payload = (entry.activity or entry.status_change or entry.email_thread
+               or entry.meeting or {})
     row_id = str(payload.get("message_id") or payload.get("id") or "")
     if not entry.at:
         return (False, "", _KIND_RANK.get(entry.kind, 9), row_id)
@@ -190,19 +200,34 @@ async def _timeline(
         # Email is resolved ONCE for the whole record rather than per source:
         # a deal's addresses already include its originating lead's, so running
         # it per source would return every inherited thread twice.
+        origins = await _record_addresses(db, entity, record_id, record)
+        # CRX 8c: mail and meetings SHARE the one budget that mail had (half of an
+        # unpaged read), so the record's own notes and tasks keep their half.
+        meetings_on = await _meetings_on(db, entity)
+        shared = _email_budget(limit)
+        meeting_budget = (shared + 1) // 2 if meetings_on else 0
         entries.extend(await _email_entries(
             db,
-            await _record_addresses(db, entity, record_id, record),
+            origins,
             user,
-            want if strict else _email_budget(limit),
+            want if strict else shared - meeting_budget,
             strict=strict,
         ))
+        # CRX 8c: the meetings of the Calendar, for an org on the flag. One more
+        # query for the page, and none for an org off it.
+        if meetings_on:
+            entries.extend(await _meeting_entries(
+                db, entity, record_id, origins, user,
+                want if strict else meeting_budget,
+            ))
         if strict:
             page, more = merge_page(entries, offset or 0, limit)
             return TimelineResponse(
                 entries=page, has_more=more,
                 journey=(await _journey(db, entity, record_id, user.email)
                          if offset == 0 else None),
+                tasks=(await _linked_tasks(db, entity, record_id, user)
+                       if offset == 0 else None),
             )
         # Newest first. `at` is None only for a row with no timestamp at all,
         # which sorts last rather than crashing the comparison.
@@ -240,6 +265,26 @@ async def _journey(
         _log.warning("crm.timeline.journey_failed", entity=entity.slug,
                      error_class=type(exc).__name__)
         return None
+
+
+async def _linked_tasks(
+    db: Any, entity: Entity, record_id: str, user: UserContext,
+) -> dict | None:
+    """The tasks that name this record (CRX 8a), or None for an org off the flag, for
+    a script, and for a member with no Projects. The timeline matters more, so a read
+    that fails is left out."""
+    from gateway.routes.crm import task_links
+
+    if not task_links.person_on(user):
+        return None
+    try:
+        async with db.begin_nested():  # so a failed read does not end the session
+            found = await task_links.tasks_of(db, user, entity, record_id, 20)
+    except Exception as exc:
+        _log.warning("crm.timeline.tasks_failed", entity=entity.slug,
+                     error_class=type(exc).__name__)
+        return None
+    return found.model_dump(exclude={"available"}) if found.available else None
 
 
 #: The column of ``crm_activities`` that names a generic module record
@@ -315,6 +360,7 @@ async def _status_entries(
             "SELECT * FROM crm_status_changes "
             "WHERE entity_type = :entity_type "
             "AND entity_id = CAST(:record_id AS uuid) AND event = 'move' "
+            f"AND {SHOWN_MOVES_SQL} "
             + ("ORDER BY changed_at DESC NULLS LAST, id DESC LIMIT :limit" if strict
                else "ORDER BY changed_at DESC LIMIT :limit")
         ),
@@ -526,6 +572,46 @@ async def _email_entries(
     ]
 
 
+async def _meetings_on(db: Any, entity: Entity) -> bool:
+    """True when this timeline reads meetings: a deal or a contact, an org on
+    ``CRM_MEETINGS_ORGS``, and not Mirror mode. An org off the flag runs no SQL."""
+    from gateway.routes.crm.flags import meetings_allowed
+
+    if entity not in (DEALS, CONTACTS) or not meetings_allowed(current_tenant()):
+        return False
+    return not await is_mirror_mode(db, current_tenant())
+
+
+async def _meeting_entries(
+    db: Any, entity: Entity, record_id: str, origins: dict[str, str],
+    user: UserContext, limit: int,
+) -> list[TimelineEntry]:
+    """The meetings of the Calendar that this record owns (CRX 8c, task 6175).
+
+    A deal or a contact, in an org on ``CRM_MEETINGS_ORGS`` and not in Mirror
+    mode. Nothing else reads here, and an org off the flag runs no SQL.
+
+    ⚠️ **Like email, the read is the VIEWER's.** The rule of who sees an entry
+    is the Calendar's (``tasks.entries``: the owner, or a member with a seat),
+    never a rule of the CRM. So the private entry of a colleague shows to no
+    one else, and ``has_more`` and the budget count only what the viewer reads.
+    A guest whose address is a contact of the record makes the entry the
+    record's too, and that is how a meeting that nobody linked still shows.
+    The deal's own addresses are those of its linked contacts. The ones of its
+    lead are not: the lead is no contact.
+    """
+    from gateway.routes.tasks.entries import read_record_entries
+
+    found = await read_record_entries(
+        db, str(user.email or "").strip().lower(),
+        column="crm_deal_id" if entity is DEALS else "crm_contact_id",
+        record_id=record_id,
+        addresses=tuple(a for a, origin in origins.items() if origin == "own"),
+        limit=limit,
+    )
+    return [TimelineEntry(kind="meeting", at=item["at"], meeting=item) for item in found]
+
+
 async def _log_activity(
     entity: Entity, record_id: str, payload: ActivityIn, user: UserContext,
 ) -> dict:
@@ -735,45 +821,70 @@ _MY_OPEN_FOLLOWUPS = (
     "   AND a.type <> ALL(CAST(:skip AS text[]))"
 )
 
+#: The same filter for an org on ``CRM_FOLLOWUP_OWNER_ORGS`` (#1443 item 4):
+#: "mine" is the owner of the record that the row shows, not the creator.
+#: ``crm_activities`` has no assignee column, so the record is the only
+#: owner. The record is the one that ``record_kind`` picks (deal, lead,
+#: contact, then organization). A record with no owner keeps the creator,
+#: so no follow-up falls out of every list. It reads the aliases ``d``,
+#: ``l``, ``c`` and ``co`` of :func:`_my_due_firsts`.
+_MY_OPEN_FOLLOWUPS_OWNER = (
+    " a.organization_id = CAST(:org AS uuid)"
+    "   AND lower(COALESCE(NULLIF(btrim(CASE"
+    "        WHEN a.deal_id IS NOT NULL THEN d.owner_email"
+    "        WHEN a.lead_id IS NOT NULL THEN l.owner_email"
+    "        WHEN a.contact_id IS NOT NULL THEN c.owner_email"
+    "        ELSE co.owner_email END), ''), a.created_by)) = :member"
+    "   AND a.completed_at IS NULL"
+    "   AND a.type <> ALL(CAST(:skip AS text[]))"
+)
+
 #: The first open follow-up of each record of mine, due by the end of my
 #: local today, with ``fresh``. :data:`_MY_DUE_SQL` and
 #: :data:`_MY_OVERDUE_COUNT_SQL` both read it, so the list and its count
 #: pick the same row of each record.
-_MY_DUE_FIRSTS = (
-    " SELECT DISTINCT ON (record_kind, record_id)"
-    "  record_kind, record_id, label, due_at, subject, all_day, fresh, activity_id"
-    "  FROM ("
-    "  SELECT"
-    "   CASE WHEN a.deal_id IS NOT NULL THEN 'deal'"
-    "        WHEN a.lead_id IS NOT NULL THEN 'lead'"
-    "        WHEN a.contact_id IS NOT NULL THEN 'contact'"
-    "        ELSE 'organization' END AS record_kind,"
-    "   COALESCE(a.deal_id, a.lead_id, a.contact_id, a.company_id) AS record_id,"
-    "   CASE WHEN a.deal_id IS NOT NULL THEN d.name"
-    "        WHEN a.lead_id IS NOT NULL THEN l.lead_name"
-    "        WHEN a.contact_id IS NOT NULL THEN"
-    "             concat_ws(' ', c.first_name, c.last_name)"
-    "        ELSE co.name END AS label,"
-    "   a.due_at, a.subject, a.id AS activity_id,"
-    "   (a.type = 'task') AS all_day,"
-    "   CASE WHEN a.type = 'task' THEN a.due_at >= CAST(:today_day AS timestamptz)"
-    "        ELSE a.due_at >= CAST(:today_start AS timestamptz) END AS fresh"
-    "  FROM crm_activities a"
-    "  LEFT JOIN crm_deals d ON d.id = a.deal_id"
-    "   AND d.organization_id = a.organization_id"
-    "  LEFT JOIN crm_leads l ON l.id = a.lead_id"
-    "   AND l.organization_id = a.organization_id"
-    "  LEFT JOIN crm_contacts c ON c.id = a.contact_id"
-    "   AND c.organization_id = a.organization_id"
-    "  LEFT JOIN crm_companies co ON co.id = a.company_id"
-    "   AND co.organization_id = a.organization_id"
-    f"  WHERE{_MY_OPEN_FOLLOWUPS}"
-    "   AND a.due_at < CAST(:upper AS timestamptz)"
-    "   AND a.due_at < CASE WHEN a.type = 'task' THEN CAST(:before_day AS timestamptz)"
-    "                       ELSE CAST(:before AS timestamptz) END"
-    " ) mine"
-    " ORDER BY record_kind, record_id, due_at, activity_id"
-)
+def _my_due_firsts(open_followups: str) -> str:
+    """The first open follow-up of each record, for one "mine" filter:
+    :data:`_MY_OPEN_FOLLOWUPS` or :data:`_MY_OPEN_FOLLOWUPS_OWNER`."""
+    return (
+        " SELECT DISTINCT ON (record_kind, record_id)"
+        "  record_kind, record_id, label, due_at, subject, all_day, fresh, activity_id"
+        "  FROM ("
+        "  SELECT"
+        "   CASE WHEN a.deal_id IS NOT NULL THEN 'deal'"
+        "        WHEN a.lead_id IS NOT NULL THEN 'lead'"
+        "        WHEN a.contact_id IS NOT NULL THEN 'contact'"
+        "        ELSE 'organization' END AS record_kind,"
+        "   COALESCE(a.deal_id, a.lead_id, a.contact_id, a.company_id) AS record_id,"
+        "   CASE WHEN a.deal_id IS NOT NULL THEN d.name"
+        "        WHEN a.lead_id IS NOT NULL THEN l.lead_name"
+        "        WHEN a.contact_id IS NOT NULL THEN"
+        "             concat_ws(' ', c.first_name, c.last_name)"
+        "        ELSE co.name END AS label,"
+        "   a.due_at, a.subject, a.id AS activity_id,"
+        "   (a.type = 'task') AS all_day,"
+        "   CASE WHEN a.type = 'task' THEN a.due_at >= CAST(:today_day AS timestamptz)"
+        "        ELSE a.due_at >= CAST(:today_start AS timestamptz) END AS fresh"
+        "  FROM crm_activities a"
+        "  LEFT JOIN crm_deals d ON d.id = a.deal_id"
+        "   AND d.organization_id = a.organization_id"
+        "  LEFT JOIN crm_leads l ON l.id = a.lead_id"
+        "   AND l.organization_id = a.organization_id"
+        "  LEFT JOIN crm_contacts c ON c.id = a.contact_id"
+        "   AND c.organization_id = a.organization_id"
+        "  LEFT JOIN crm_companies co ON co.id = a.company_id"
+        "   AND co.organization_id = a.organization_id"
+        f"  WHERE{open_followups}"
+        "   AND a.due_at < CAST(:upper AS timestamptz)"
+        "   AND a.due_at < CASE WHEN a.type = 'task' THEN CAST(:before_day AS timestamptz)"
+        "                       ELSE CAST(:before AS timestamptz) END"
+        " ) mine"
+        " ORDER BY record_kind, record_id, due_at, activity_id"
+    )
+
+
+_MY_DUE_FIRSTS = _my_due_firsts(_MY_OPEN_FOLLOWUPS)
+_MY_DUE_FIRSTS_OWNER = _my_due_firsts(_MY_OPEN_FOLLOWUPS_OWNER)
 
 #: My open activities that are due by the end of my local today, one row for
 #: each record, with the earliest due time of that record (``my_day_feed.md``
@@ -802,6 +913,13 @@ _MY_DUE_SQL = (
     ") firsts ORDER BY fresh DESC, due_at, record_kind, record_id LIMIT :limit"
 )
 
+#: :data:`_MY_DUE_SQL` for an org on ``CRM_FOLLOWUP_OWNER_ORGS``.
+_MY_DUE_SQL_OWNER = (
+    "SELECT record_kind, record_id, label, due_at, subject, all_day, fresh FROM ("
+    f"{_MY_DUE_FIRSTS_OWNER}"
+    ") firsts ORDER BY fresh DESC, due_at, record_kind, record_id LIMIT :limit"
+)
+
 
 #: The count form of :data:`_MY_DUE_SQL` for the CRM Home
 #: (``navigation_shell.md`` §4.6.9a, "My overdue follow-ups"): the records
@@ -812,6 +930,13 @@ _MY_DUE_SQL = (
 _MY_OVERDUE_COUNT_SQL = (
     "SELECT count(*) AS total FROM ("
     f"{_MY_DUE_FIRSTS}"
+    ") firsts WHERE NOT firsts.fresh"
+)
+
+#: :data:`_MY_OVERDUE_COUNT_SQL` for an org on ``CRM_FOLLOWUP_OWNER_ORGS``.
+_MY_OVERDUE_COUNT_SQL_OWNER = (
+    "SELECT count(*) AS total FROM ("
+    f"{_MY_DUE_FIRSTS_OWNER}"
     ") firsts WHERE NOT firsts.fresh"
 )
 
@@ -841,17 +966,22 @@ async def my_due_activities(
     each part. See ``_MY_DUE_SQL`` for the one CRM day rule.
 
     "My" is ``lower(created_by)``, and the Zoho sync writes the mapped
-    member there, so a mirrored follow-up counts too. The caller gives the
+    member there, so a mirrored follow-up counts too. For an org on
+    ``CRM_FOLLOWUP_OWNER_ORGS`` "my" is the owner of the record
+    (``_MY_OPEN_FOLLOWUPS_OWNER``). The caller gives the
     session, so the feed's three CRM reads share one. The tenant is the
     bound one (``current_tenant``), never a request value. Each row is
     ``{record_kind, record_id, label, due_at, subject, all_day, fresh}``, and
     ``record_kind`` is ``deal``, ``lead``, ``contact`` or ``organization``.
     """
+    from gateway.routes.crm.flags import followup_owner_allowed
+
     org = current_tenant()
     member = (getattr(user, "email", None) or "").strip().lower()
     if not org or not member:
         return []
-    rows = (await db.execute(text(_MY_DUE_SQL), {
+    sql = _MY_DUE_SQL_OWNER if followup_owner_allowed(str(org)) else _MY_DUE_SQL
+    rows = (await db.execute(text(sql), {
         "org": str(org), "member": member, **due_bounds(today, tz),
         "skip": list(NOT_FOLLOWUP_TYPES), "limit": max(1, int(limit)),
     })).fetchall()
@@ -871,11 +1001,17 @@ async def my_overdue_followup_count(
     :func:`my_due_activities`: the same rows, the same day rule
     (:func:`due_bounds`) and the same "my" (``lower(created_by)``). The
     tenant is the bound one, never a request value."""
+    from gateway.routes.crm.flags import followup_owner_allowed
+
     org = current_tenant()
     member = (getattr(user, "email", None) or "").strip().lower()
     if not org or not member:
         return 0
-    row = (await db.execute(text(_MY_OVERDUE_COUNT_SQL), {
+    sql = (
+        _MY_OVERDUE_COUNT_SQL_OWNER if followup_owner_allowed(str(org))
+        else _MY_OVERDUE_COUNT_SQL
+    )
+    row = (await db.execute(text(sql), {
         "org": str(org), "member": member, "skip": list(NOT_FOLLOWUP_TYPES),
         **due_bounds(today, tz),
     })).first()

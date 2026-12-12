@@ -133,6 +133,10 @@
     "crm_module_from_form",
     "crm_publish_form_changes",
     "crm_restore_form",
-    "crm_funnel"
+    "crm_funnel",
+    "crm_list_products",
+    "crm_list_prices",
+    "crm_add_price",
+    "crm_change_price"
   ]
 }

@@ -2483,6 +2483,15 @@ class ObjectCount:
     capped: bool
 
 
+async def hot_room(db: Any) -> int:
+    """The hot fields that the bound org can still add: :data:`MAX_HOT_PER_ORG`
+    less the hot fields that it holds. Never below 0. One statement.
+
+    ``packages_store._sync_system`` reads it under the org lock, so no other
+    write changes the count before the sync (CRX 10f-1)."""
+    return max(0, MAX_HOT_PER_ORG - await _org_hot(db))
+
+
 async def lock_org(db: Any, *, wait_ms: int | None = None) -> None:
     """Take the advisory lock of the org with the bound of :func:`_lock_org`.
 
