@@ -644,8 +644,8 @@ short:
 1. Company admins see the report. Managers do not.
 2. The report shows numbers only, for each person: days active, questions asked,
    AI used, apps used and last active.
-3. An admin can sort by any column. The report gives no score and no league
-   table.
+3. An admin can sort by any column, and one filter shows the members who were
+   not active this week. The report gives no score and no league table.
 4. Each person sees their own numbers, with the line "Admins can see your usage
    counts, never your messages."
 5. AI shows in credits. The rupee value shows only on the company total.
@@ -666,9 +666,12 @@ short:
 
 - **No content.** The report never shows a message text, a chat title, a tool
   text, a task title or a file name.
-- **No score and no rank.** No overall score, no rank number, no colour or badge
-  for a low or a high person, and no "least active" list. A sortable table is
-  the only order.
+- **No score and no rank.** No overall score, no rank number, no rank column,
+  no league table, and no colour or badge for a low or a high person. A
+  sortable table is the only order. The report has one filter: "Not active this
+  week" shows the members with 0 days active, in the order of the table. The
+  owner accepted that filter on 2026-12-12, in the recommendation of D273
+  ("It has a company total and a 'not active this week' filter").
 - **No member-to-member view.** A member sees only their own row (D12).
 - **No manager view** (D273 point 1).
 - **No unit below a day.** No hour, no minute, no time online and no idle time.
@@ -692,7 +695,9 @@ gets 422. The gateway never clamps it.
 (`routes/admin/members.py:202`), with each status but `removed`. So a member
 with no activity gets a row of zeros, and that row is the reason for the
 report. An `invited` or a `suspended` member gets a row with the status beside
-the name. The two tabs always list the same people.
+the name, under the rows of the `active` members. The company line, the filter
+and the empty notice count only the `active` members (one set of people on one
+screen). The two tabs always list the same people.
 
 | Column | What it counts | Source |
 |---|---|---|
@@ -700,14 +705,16 @@ the name. The two tabs always list the same people.
 | Days active | The India days in the window with one or more questions asked, or with one or more tasks that the member made by hand (`pm_tasks.created_by`, `source = 'manual'`) | `chat_message`, `pm_tasks` |
 | AI used | The credits that the Console attributed to the member in the window. Refusal rows do not count (`refusal_reason IS NULL`). It includes AI work that runs for the member in the background, such as the sorting of their mail (`decide_features.ask`, its `member` argument). So a member can show credits with 0 days active, and the footnote says so | `usage_event`, through `store.usage_by_member` (`store.py:1533`) |
 | Apps used | The number of distinct apps in which the member acted: `chat` for a question, `projects` for a task made by hand, and `studio` for a `build` step of a user tool (`user_tool_runs.member_email`, `phase = 'build'`). The names show on hover | `chat_message`, `pm_tasks`, `user_tool_runs` (FORCE RLS, `506_user_tool_runs.sql`) |
-| Last active | The latest question or task made by hand, at any time. From ORG-USAGE-3, also `app_user.last_active_at`. "Never" when there is none | `chat_message`, `pm_tasks`, `app_user` |
+| Last active | The latest question or task made by hand in the last 90 days. The 90-day bound keeps the read bounded by the org and a window. From ORG-USAGE-3, also `app_user.last_active_at`. "Not in 90 days" when there is none | `chat_message`, `pm_tasks`, `app_user` |
 
 **The company line.** One line above the table gives the totals: "N of M
-members active", the questions, and the credits with their rupee value. M
-counts the `active` members of the roster. N counts the `active` members with
-one or more days active in the window. The rupee value uses
-`RUPEES_PER_CREDIT` (`settings/billing/lib/billing.ts:30`). It shows only on
-this line (D273 point 5).
+members used the app this week", the questions of those M members, and the
+credits of the whole company with their rupee value. M counts the `active`
+members of the roster. N counts the `active` members with one or more days
+active in the window. The line does not say "active", so it never reads like
+the status count of the Members tab. The rupee value uses `RUPEES_PER_CREDIT`
+(`settings/billing/lib/billing.ts:30`). It shows only on this line (D273
+point 5).
 
 **The rest line.** Credits with no member (`store.UNATTRIBUTED_ACTIVITY`) and
 credits of a person who is not on the roster show as one line under the table.
@@ -830,7 +837,10 @@ report is on. It is empty by default, and `*` means each org. A reload applies
 a change with no restart (`docs/flag_reload.md`). Every slice reads it. When the
 flag does not hold the org:
 
-- Each of the two reads of the gateway answers 404.
+- Each read of the gateway answers 404. That includes
+  `GET /admin/usage/status`, the check that the tab asks on load. The check
+  has the gates of the report and runs no SQL. The report read runs only when
+  an admin opens the tab, or on Refresh.
 - The tab, the account link and the card do not draw. The web app draws each
   part only on a 200 answer of its read. A 404 or a fault draws nothing, so the
   web app fails closed.
@@ -1049,8 +1059,8 @@ What it builds:
 1. A feed-only provider of My Day. It is `gated`, with
    `permission = "admin:audit:read"`, and `MY_DAY_PROVIDERS` names its source id.
 2. The card covers Monday to Sunday of last week. It shows "N of M members
-   active", the questions, and the credits with their rupee value. It names no
-   member.
+   used the app", the questions, and the credits with their rupee value. It
+   names no member.
 3. The tap opens `/settings/organization?tab=usage` on that week.
 
 **Done when:**

@@ -7368,7 +7368,7 @@ The owner accepted six recommendations:
 
 1. **Who sees it.** Company admins only, and not managers. The gate is the capability `admin:audit:read`, which exists today. The spec says why in §12.4.
 2. **Numbers only.** For each person, the report shows days active, questions asked, AI used, apps used and last active. It never shows a message text, a chat title or a tool text.
-3. **Sort, and no score.** An admin can sort by any column to find the least active. The report has no overall score, no rank number and no league table.
+3. **Sort, and no score.** An admin can sort by any column to find the least active. One filter, "Not active this week", shows the members with 0 days active, because the accepted recommendation named it ("It has a company total and a 'not active this week' filter"). The report has no overall score, no rank number, no rank column and no league table.
 4. **Each person sees their own numbers.** Their Settings page says "Admins can see your usage counts, never your messages."
 5. **AI in credits.** The rupee value shows only on the company total.
 6. **The amendment.** D192.5 (ALN-Q5, "No report ranks people") no longer stops a report of usage counts for each member. It still binds each other surface. D273 builds on D66(b), the read of AI use for each member by an admin (`specs/customer_console.md`, "The admin's per-member read").
