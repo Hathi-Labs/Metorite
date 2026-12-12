@@ -60,7 +60,7 @@ import { isInAppPath } from "@/lib/inAppLink";
 import { STUDIO_CODE_ERRORS, type StudioCodeError } from "@/lib/studio/codeErrors";
 import { cleanMe, type ScreenMe } from "@/lib/studio/screenMe";
 import { DEV_REASON_SOURCE, memberWordsByCode } from "@/lib/studio/screenMemberWords";
-import type { Row, StudioDataDoor, StudioSource } from "@/lib/studio/dataDoor";
+import { isClickAction, type Row, type StudioDataDoor, type StudioSource } from "@/lib/studio/dataDoor";
 import { BEAT_CHECK_MS, BEAT_EVERY_MS, createFrameWatch, type FrameWatch } from "@/lib/studio/frameWatch";
 import { STUDIO_LIMITS } from "@/lib/studio/limits";
 import {
@@ -758,6 +758,11 @@ export const SCREEN_CALL_LIMITS = Object.freeze({
   approval_seconds: 300,
   /** STU-L1c D5. A frame opens at most 5 requests for each mount. The sixth `door.run` gets `runtime_busy`. */
   asks_per_mount: 5,
+  /**
+   * STU-L1e D6. A frame runs at most 30 click writes for each mount. After that, each `door.run` takes the
+   * card path of L1c, with its own limit of 5.
+   */
+  click_writes_per_mount: 30,
   /** At most 2 reads at once for each frame. The gateway allows 3 for each org (`READERS_PER_ORG`). */
   reads_at_once: 2,
   /** At most 8 reads wait for a slot. The next one gets `runtime_busy` at once. */
@@ -930,8 +935,14 @@ function runArgs(raw: unknown[]): { action: string; args: Record<string, unknown
  * member, spends the request on Approve and resolves with the answer of the spend. It throws a
  * {@link BridgeCallError} for each refusal. When `gone` aborts (the 300 s end, or the frame went),
  * it removes the card, spends nothing, declines the request and rejects with `gone.reason`.
+ *
+ * STU-L1e D4: `clicked` is true only when the dispatcher took a real click of the member for this call
+ * ({@link ClickGate}). The handler then stores the create or the update at once, through `run` of the
+ * door with a new key, and draws no card. The frame cannot set it.
  */
-export type ScreenAskHandler = (action: string, args: Record<string, unknown>, gone: AbortSignal) => Promise<unknown>;
+export type ScreenAskHandler = (
+  action: string, args: Record<string, unknown>, gone: AbortSignal, clicked?: boolean,
+) => Promise<unknown>;
 
 /** STU-L1c D6a. The reason of a `door.run` in a host with no ask handler. */
 export const NO_ASK_REASON = "This screen cannot ask for a change here.";
@@ -1004,6 +1015,77 @@ export function hasActivation(): boolean {
   return ua ? ua.isActive : true;
 }
 
+/**
+ * STU-L1e D3 (task 6191). The span of one activation of the page, in ms. It is longer than the transient
+ * activation of each browser (5 s in Chromium and Firefox), so a live activation started after a stamp that
+ * is older than the span.
+ */
+export const CLICK_SPAN_MS = 6_000;
+
+/**
+ * STU-L1e D2. True only while the PARENT page has the transient activation of a real input of the member, as
+ * `navigator.userActivation.isActive` says. A click in a frame gives it to the parent too, and screen code
+ * cannot make one (`el.click()` and `dispatchEvent` give none). A browser with no `navigator.userActivation`
+ * cannot tell, so it FAILS CLOSED. Never use {@link hasActivation} for a write: it allows such a browser.
+ */
+export function parentActivation(): boolean {
+  const ua = typeof navigator !== "undefined"
+    ? (navigator as { userActivation?: { isActive?: unknown } }).userActivation : undefined;
+  return !!ua && ua.isActive === true;
+}
+
+/**
+ * STU-L1e D3. One write for each activation of the page. The parent cannot consume an activation, so the gate
+ * keeps the time of its last use. `take` passes only while an activation is live AND at least the span has
+ * gone since that time, so that activation began after the last use.
+ */
+export interface ClickGate {
+  /** True once for each activation: it is live now, and it began after the last use. A true answer uses it. */
+  take(): boolean;
+  /** Use the activation that is live now, with no write: the mount of a frame, or the end of a card. */
+  stamp(): void;
+}
+
+export interface ClickGateOptions {
+  /** For a test. Default: {@link parentActivation}. */
+  activation?: () => boolean;
+  /** For a test. Default: `performance.now`, a clock that never goes back. */
+  now?: () => number;
+  /** For a test. Default: {@link CLICK_SPAN_MS}. */
+  spanMs?: number;
+}
+
+/** STU-L1e D3. A gate of its own. The page shares one, {@link pageClickGate}. */
+export function createClickGate(opts: ClickGateOptions = {}): ClickGate {
+  const active = opts.activation ?? parentActivation;
+  const now = opts.now ?? (() => performance.now());
+  const span = opts.spanMs ?? CLICK_SPAN_MS;
+  let usedAt = -Infinity;
+  return {
+    take() {
+      if (!active()) return false;
+      const t = now();
+      if (t - usedAt < span) return false;
+      usedAt = t;
+      return true;
+    },
+    stamp() {
+      if (active()) usedAt = now();
+    },
+  };
+}
+
+let pageGate: ClickGate | null = null;
+
+/**
+ * STU-L1e D3. The ONE gate of this page. Each screen frame of the page uses it, because one click activates the
+ * whole page: two cells on one page get one write from one click.
+ */
+export function pageClickGate(): ClickGate {
+  if (!pageGate) pageGate = createClickGate();
+  return pageGate;
+}
+
 /** The ref of a file call, or `door_refused` with the sentence of the path rule. */
 function refOf(raw: unknown): FileRef {
   try {
@@ -1034,6 +1116,14 @@ export interface ScreenDispatcherOptions {
   save?: (file: FileBytes) => (() => void) | void;
   /** STU-FILE Q6. True while the page has the activation of a click. Default: {@link hasActivation}. */
   activation?: () => boolean;
+  /**
+   * STU-L1e D1 and D4. True when the org is on STUDIO_SCREEN_CLICK_WRITES_ORGS (the `studio_screen_click_writes`
+   * fact). Then a `door.run` of a create or an update that a real click started goes to the ask handler with
+   * `clicked`, and the cell stores it at once. Absent or false: each `door.run` is as in L1c.
+   */
+  clickWrites?: boolean;
+  /** STU-L1e D3. The gate of one write for each activation. Default: {@link pageClickGate}. */
+  clickGate?: ClickGate;
   /** For a test. Default: `Date.now`. */
   now?: () => number;
   /** For a test. Default: {@link SCREEN_CALL_LIMITS}. */
@@ -1050,10 +1140,15 @@ export type ScreenDispatcher = BridgeDispatcher & {
 /**
  * The dispatcher of one screen frame (L1a D4). The methods table holds
  * `door.read`, `door.run` (STU-L1c D2) and `nav.open` only. A `door.run` goes to
- * the ask handler of the cell, never to `door.run` of the door, so no screen write
- * is direct. One ask runs at a time, at most `asks_per_mount` run for the frame, and
+ * the ask handler of the cell, never to `door.run` of the door. One ask runs at a time, at most `asks_per_mount` run for the frame, and
  * each waits at most `runSeconds` (D5). The ask handler holds the 300 s wait itself. `dispose` aborts an open ask, and the
- * handler then declines its request (D6). Each call passes the limits of §19.10:
+ * handler then declines its request (D6).
+ *
+ * STU-L1e D4 (task 6191): with `clickWrites`, a `door.run` of an object create or update goes to the handler
+ * with `clicked` only when no card is open, the mount has a click write left, and the gate takes a live
+ * activation of the parent. The gate reads the activation when the message comes, before any wait. Each other
+ * call keeps the card. The gate is stamped at the mount and at the end of each card, so the click that brought
+ * the member to the page, or a click on Approve or Decline, never stores a write. Each call passes the limits of §19.10:
  * 20 calls a second, arguments at most 1 MiB, an answer at most 4 MiB, 30 s,
  * and at most 2 reads at once. At most 8 reads wait, and a read that times out
  * leaves the queue and never runs (P1-2). Each refusal is a
@@ -1076,6 +1171,12 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
   // STU-L1c D5. One open ask at a time, and at most `asks_per_mount` for this frame.
   let asking = false;
   let asks = 0;
+  // STU-L1e D3 and D6. The gate of the page, and the click writes of this frame. The activation that is live at
+  // the mount (the click that opened the page) stores no write.
+  const clickWrites = opts.clickWrites === true;
+  const gate = clickWrites ? (opts.clickGate ?? pageClickGate()) : null;
+  gate?.stamp();
+  let clicks = 0;
   // STU-FILE Q6. One pick at a time, and at most `uploads_per_mount` for this frame.
   let picking = false;
   let picks = 0;
@@ -1107,16 +1208,26 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
       if (unknown) throw new BridgeCallError("door_refused", unknown);
       const ask = opts.ask;
       if (!ask) throw new BridgeCallError("door_refused", NO_ASK_REASON);
-      if (asking || asks >= lim.asks_per_mount) throw new BridgeCallError("runtime_busy");
-      asking = true;
-      asks += 1;
+      if (asking) throw new BridgeCallError("runtime_busy");
+      // STU-L1e D4. Read at once, before any wait: the gate asks the activation of the parent now.
+      const clicked = gate !== null && isClickAction(action) && clicks < lim.click_writes_per_mount && gate.take();
+      if (clicked) clicks += 1;
+      else if (asks >= lim.asks_per_mount) throw new BridgeCallError("runtime_busy");
+      else {
+        asking = true;
+        asks += 1;
+      }
       try {
-        const out = await ask(action, body, gone);
+        const out = await ask(action, body, gone, clicked || undefined);
         if (gone.aborted) throw gone.reason;
         if (jsonBytes(out) > lim.output_bytes) throw new BridgeCallError("limit_exceeded");
         return out;
       } finally {
-        asking = false;
+        if (!clicked) {
+          asking = false;
+          // STU-L1e D3: a click on Approve or Decline of the card is not a Save.
+          gate?.stamp();
+        }
       }
     },
     // STU-FILE Q6. The rate passed in `run`. The args come next, then the picker opens with NO wait before

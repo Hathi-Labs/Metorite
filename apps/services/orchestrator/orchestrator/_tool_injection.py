@@ -1173,7 +1173,9 @@ def _permission_gate(
     ``facts`` are fields that the CALLER knows and the arguments do not
     carry. The MCP gate passes ``mcp_tool``, the server's
     ``mcp_annotations`` (H-299) and ``mcp_member_present`` (MCP-NC1), so
-    ``decide()`` applies its MCP rule. They are set after the argument
+    ``decide()`` applies its MCP rule. Task 6229: it also passes
+    ``mcp_op_class``, which ``decide()`` reads only as the exact string
+    ``"read"``. They are set after the argument
     mapping, so a tool argument cannot write them. A caller that needs a
     fail-closed answer must not trust ``gate_error``: the MCP gate shows a
     card for every code but ``mcp_read_only``, ``mcp_read_only_key`` (MCP-C2),

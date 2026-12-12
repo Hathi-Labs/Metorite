@@ -246,6 +246,25 @@ describe("the figures (§4.6.3 rule 1)", () => {
     expect(sales.line).not.toContain("ongoing");
   });
 
+  it("CRX 9c: the sentence says the target, the four tiles stay, and no key says nothing", () => {
+    const line = {
+      id: "t1", owner_email: null, pipeline_id: null, currency: "INR", amount: 500,
+      won_amount: 310, won_deals: 2, percent: 62, apart: [],
+    };
+    const targets = { month_start: "2026-12-01", quarter_start: "2026-10-01", month: [line], quarter: [] };
+    expect(homeNumbers(body({ targets }), words).map((t) => t.key)).toEqual(["open", "closing", "won", "followups"]);
+    expect(homeSentence(body({ targets }), words)).toBe(
+      `${homeSentence(body(), words)} 62% of target, ₹310 of ₹500, this month.`,
+    );
+    const none = homeSentence(body({ targets: { ...targets, month: [] } }), words);
+    expect(none.endsWith("No target this month.")).toBe(true);
+    expect(homeSentence(body(), words)).not.toContain("target");
+    // S3: a win in another currency adds nothing to the percent, and the sentence says it.
+    const usd = { ...line, apart: [{ currency: "USD", amount: 40, deals: 1 }] };
+    const apart = homeSentence(body({ targets: { ...targets, month: [usd] } }), words);
+    expect(apart.endsWith("62% of target, ₹310 of ₹500, this month. Also won USD 40, not counted.")).toBe(true);
+  });
+
   it("the four tiles, each with the list of its set", () => {
     const tiles = homeNumbers(body(), words);
     expect(tiles.map((t) => t.key)).toEqual(["open", "closing", "won", "followups"]);
