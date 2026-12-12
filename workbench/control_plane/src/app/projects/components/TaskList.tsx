@@ -46,6 +46,7 @@ import {
   TaskMeta,
 } from "@/components/TaskMeta";
 import { AgentPill } from "./AgentPill";
+import { AgentReady } from "./AgentReady";
 import { PausedLimitChip } from "./AgentSessionCard";
 import { pausedLimitOf } from "../lib/agentRuns";
 import { useMemo, useRef, useState } from "react";
@@ -833,6 +834,8 @@ export function TaskList({
                         viewerEmail={me}
                         labels={personLabels}
                       />
+                      {/* FORGE-W8: the run ended and the viewer did not open the task since. */}
+                      <AgentReady state={task.agent_state} ready={task.agent_ready} />
                       {/* FLEET-4: the run waits on a limit. No key draws nothing. */}
                       <PausedLimitChip limit={pausedLimitOf(task.paused_limit)} onTask resetsAt={task.paused_resets_at} />
                       <TaskMeta

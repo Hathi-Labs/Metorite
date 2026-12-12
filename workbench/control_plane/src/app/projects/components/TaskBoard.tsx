@@ -45,6 +45,7 @@ import { AvatarStack, TaskMeta } from "@/components/TaskMeta";
 import { agentCardLook, splitPlanProgress } from "../lib/agentCardLook";
 import { holderLine } from "../lib/agentHolder";
 import { AgentPill } from "./AgentPill";
+import { AgentReady } from "./AgentReady";
 import { PausedLimitChip } from "./AgentSessionCard";
 import { pausedLimitOf } from "../lib/agentRuns";
 import { DropGap } from "@/components/DropGap";
@@ -1093,8 +1094,10 @@ export function TaskBoard({
             `shown_fields` has always asked for, and the tags by NAME in the
             colour their registry gives them, instead of a bare count. */}
         {/* WS-55 EA-12c — the agent run's state. Nothing without a run. */}
-        {task.agent_state ? (
-          <div className="mt-1 flex flex-wrap items-center gap-1">
+        {/* FORGE-W8: Ready shows in the same row. `empty:hidden` drops the row
+            when this tab already marked that end seen. */}
+        {task.agent_state || task.agent_ready ? (
+          <div className="mt-1 flex flex-wrap items-center gap-1 empty:hidden">
             <AgentPill
               state={task.agent_state}
               clientVia={task.agent_client_via}
@@ -1104,6 +1107,7 @@ export function TaskBoard({
               viewerEmail={me}
               labels={personLabels}
             />
+            <AgentReady state={task.agent_state} ready={task.agent_ready} />
             {/* FLEET-4: the run waits on a limit. No key draws nothing. */}
             <PausedLimitChip limit={pausedLimitOf(task.paused_limit)} onTask resetsAt={task.paused_resets_at} />
           </div>

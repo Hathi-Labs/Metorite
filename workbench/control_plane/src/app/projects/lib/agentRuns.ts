@@ -931,6 +931,37 @@ export function agentPillText(
   return note ? { ...answer, title: note } : answer;
 }
 
+/* ── Ready (FORGE-W8, `metorite_forge.md` §11.6a) ───────────────────────── */
+
+/** The word of a task whose agent session ended and that the viewer did not open since. */
+export const READY_TEXT = "Ready";
+export const READY_TITLE = "The agent finished. Open the task to see the results.";
+
+/** A count from the server, as a whole number that is not below zero. */
+function countOf(n: unknown): number {
+  return typeof n === "number" && Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+}
+
+/** "1 link" or "2 links". Zero gives an empty string. */
+function counted(n: number, one: string, many: string): string {
+  return n === 0 ? "" : `${n} ${n === 1 ? one : many}`;
+}
+
+/**
+ * The words of the Ready chip. A link is a row of Related that the session
+ * added: a pull request, a web address or a task link (`agent_results.py`).
+ * The server counts them together, so the chip says "link". A zero count is
+ * left out, and with no result the chip says "Ready" alone.
+ */
+export function agentReadyText(counts: { files?: unknown; links?: unknown }): AgentPillText {
+  const parts = [
+    counted(countOf(counts.links), "link", "links"),
+    counted(countOf(counts.files), "file", "files"),
+  ].filter(Boolean);
+  const text = parts.length ? `${READY_TEXT} · ${parts.join(", ")}` : READY_TEXT;
+  return { text, title: READY_TITLE };
+}
+
 /** Whether *viewer* is the member of the run (case-insensitive). */
 function isViewer(member?: string | null, viewer?: string | null): boolean {
   const who = (viewer ?? "").trim().toLowerCase();
