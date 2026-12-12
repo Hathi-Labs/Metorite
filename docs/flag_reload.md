@@ -1008,8 +1008,10 @@ for one customer at a time. `enforcement-flip` does not cover it.
 
 `CRM_MIRROR_JOURNEY_ORGS` makes the Zoho sync keep the stage moves of the leads and
 deals of a Mirror CRM (`crm_complete.md` §13, slice 7a). `*` lists every org, and
-the default is empty. Empty writes no move. No screen shows the moves yet. A flip
-back deletes nothing, and the sync writes no more moves.
+the default is empty. Empty writes no move. A listed org with 10 moves or more
+reads them in the funnel, the flow and the journey strip (slice 7b,
+`core.mirror_moves_since`). A flip back deletes nothing, and the sync writes no more
+moves. The screens then give the 409 of before.
 
 Its one reader is `gateway.routes.crm.flags.mirror_journey_allowed`. The sync asks
 it for each lead and deal, so a reload applies a change. A name in the list spends

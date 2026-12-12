@@ -310,8 +310,12 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   // CRX-1b (task 2734): the modules that the company makes. "New module" is for
   // an admin of a Native CRM on `CRM_MODULES_ORGS`.
   const modulesFlag = useModulesFlag(ctx.mode === "native");
-  // CRX 4d (task 6059): the Funnel screen of the Reports tab. Native and `CRM_FUNNEL_ORGS` on.
-  const funnelFlag = useFunnelFlag(ctx.mode === "native");
+  // CRX 4d (task 6059): the Funnel screen of the Reports tab, with `CRM_FUNNEL_ORGS` on. The
+  // server says it for a Native CRM, and for a Mirror CRM that may read its moves (CRX 7b).
+  const funnelFlag = useFunnelFlag(true);
+  // CRX 7b: the conversion strip of the board stays Native. Its window is the last 90
+  // days, and each record of a Mirror CRM is undated, so it would always be empty.
+  const stripFlag = funnelFlag && ctx.mode === "native";
   // CRX 6a (task 2735): the import of a file, for an admin of a Native CRM.
   const importFlag = useImportFlag(ctx.mode === "native") && ctx.isAdmin;
   // CRX 6c (task 6130): the ticks of a list, for an admin of a Native CRM.
@@ -327,8 +331,9 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   const [deleting, setDeleting] = useState<DeleteAsk | null>(null);
   // The list that the Import button was pressed on says what the file holds.
   const [importEntity, setImportEntity] = useState<ImportEntity>("leads");
-  // CRX 5c (task 6113): the flow charts under the funnel. Native and `CRM_FLOW_ORGS` on.
-  const flowFlag = useFlowFlag(ctx.mode === "native");
+  // CRX 5c (task 6113): the flow charts under the funnel, with `CRM_FLOW_ORGS` on. The server
+  // decides the mode, as for the funnel (CRX 7b).
+  const flowFlag = useFlowFlag(true);
   // CRX 5e: a funnel with a name, and its pin on the CRM Home.
   const savedFunnelsFlag = useSavedFunnelsFlag(ctx.mode === "native");
   // CRX 5a (task 6105): the journey strip on a lead and a deal. The server says it for a
@@ -338,7 +343,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   const taskLinksFlag = useTaskLinksFlag();
   // CRX 5b (task 6112): the time-in-stage card of the Reports tab.
   const stageTimeFlag = useStageTimeFlag(true);
-  // CRX 5d (task 6126): "Leads by month" and "Which source pays", under the Funnel.
+  // CRX 5d (task 6126): "Leads by month" and "Which source pays", under the Funnel. Native
+  // only (CRX 7b): a Mirror record has no entry date, so it is in no month, and both are empty.
   const leadReportsFlag = useLeadReportsFlag(ctx.mode === "native");
   // CRX 9a: Explore, under the Reports tab, on `CRM_EXPLORE_ORGS`.
   const exploreFlag = useExploreFlag(ctx.mode === "native");
@@ -1410,7 +1416,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                     : null
                 }
                 shape={boardOn ? boardShape : null}
-                strip={boardOn && funnelFlag}
+                strip={boardOn && stripFlag}
                 cardDefs={filterDefs}
                 onColumns={
                   listEntity && columnChoices > 0 ? () => setChoosingColumns(true) : null
@@ -1517,7 +1523,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
             />
           ) : boardOn ? (
             <>
-            {funnelFlag && boardShape.shape.conversionStrip && !leadsWait && (
+            {stripFlag && boardShape.shape.conversionStrip && !leadsWait && (
               <ConversionStrip
                 entity={view.tab === "leads" ? "leads" : "deals"}
                 dealPipelineId={stripDealPipeline(pipelineId, pipelines)}
@@ -1608,7 +1614,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
               }}
               notice={reportNotice}
               stageTime={stageTimeFlag ? <StageTime pipelineId={reportPipeline} /> : null}
-              funnelScreen={funnelFlag ? <FunnelScreen pipelines={pipelines} pipelineId={reportPipeline} reloadToken={funnelReload} flow={flowFlag} saved={savedFunnelsFlag ? { id: view.funnelId ?? null, isAdmin: ctx.isAdmin, me: access.email || null, onOpen: (id) => go({ ...view, funnelId: id }) } : null} /> : null}
+              funnelScreen={funnelFlag ? <FunnelScreen pipelines={pipelines} pipelineId={reportPipeline} reloadToken={funnelReload} flow={flowFlag} mirror={ctx.mode === "mirror"} saved={savedFunnelsFlag ? { id: view.funnelId ?? null, isAdmin: ctx.isAdmin, me: access.email || null, onOpen: (id) => go({ ...view, funnelId: id }) } : null} /> : null}
               leadReports={leadReportsFlag ? <LeadReports reloadToken={funnelReload} /> : null}
               exploreEntry={
                 exploreFlag ? (
