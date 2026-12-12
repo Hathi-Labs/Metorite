@@ -631,7 +631,7 @@ recorded says so in words. No slice needs a migration. A slice that finds that i
 - **Not built:** the mail counts of the picture, and the median (5b). 5d adds the first touch.
 - **Owner question, with the default:** show one visit for each time that a deal goes back to a stage? Default: yes.
 
-### 5b. Time in stage. Task 6112. STANDARD. BUILT 2026-12-11 (branch `crm-stage-time`, awaiting merge)
+### 5b. Time in stage. Task 6112. STANDARD. MERGED 2026-12-11 (#4444), dark
 - **Why:** "12 days" means nothing with no measure beside it.
 - **A member can then:** see "median here is 9 days" on the stage of now, and a mark when a deal stays too long.
 - **Today:** `aggregate.py` `GET /crm/aggregate/stage-dwell` gives the median of each deal stage, with samples. It gives none for leads, and it counts moves of all pipelines. The warning days are `max_dwell_days`, for each pipeline (CRM-M3b).
@@ -642,7 +642,7 @@ recorded says so in words. No slice needs a migration. A slice that finds that i
 - **Done when:** the median on the strip equals the one of `stage-dwell` for the same stage and pipeline. The median of 4c is another number: the days from the step before.
 - **Owner question, with the default:** the mark when there are no warning days? Default: no mark.
 
-### 5c. The flow chart and the cumulative flow. Task 6113. HIGH, R8. BUILT 2026-12-11 (branch `crm-flow`, awaiting merge)
+### 5c. The flow chart and the cumulative flow. Task 6113. HIGH, R8. MERGED 2026-12-11 (#4444), dark
 - **Why:** The funnel shows one way. Leads end in three ways, and a queue grows with no one seeing it.
 - **A member can then:** see source to lead outcome to deal outcome, with a count for each band. And see the records in each stage, week by week. A press on a band opens those records.
 - **Today:** `lib/charts/kinds.mjs` has no `sankey` kind and `funnel.py` `_cohort` holds the cohort, the dates, the source and the owner.
@@ -656,7 +656,7 @@ recorded says so in words. No slice needs a migration. A slice that finds that i
 - **Done when:** the two charts match a hand count on a seeded org, at 1280 and at 390 px.
 - **Owner question, with the default:** weeks or months? Default: weeks up to 26, then months.
 
-### 5d. Cohorts and source to revenue. Task 6126. HIGH, R8 (money). BUILT 2026-12-11 (branch `crm-cohorts`, awaiting merge)
+### 5d. Cohorts and source to revenue. Task 6126. HIGH, R8 (money). MERGED 2026-12-11 (#4444), dark
 - **Why:** "Which source pays?" has no answer.
 - **A member can then:** read, for each month of entry, how many became a deal and were won, and after how long. And for each source: leads, deals, won and the won amount.
 - **Today:** 2a stores the first and the latest touch. 2b groups the sources. `reports.MoneyTotals` never adds two currencies.
@@ -672,7 +672,7 @@ recorded says so in words. No slice needs a migration. A slice that finds that i
 - **Not built:** a source from a `utm_source` with no tag, and a picker of the pipeline on the cards.
 - **Owner question, with the default:** which touch opens first? Default: the first touch.
 
-### 5e. Saved funnels on the CRM Home. STANDARD. BUILT 2026-12-11 (branch `crm-saved-funnels`, awaiting merge)
+### 5e. Saved funnels on the CRM Home. STANDARD. MERGED 2026-12-11 (#4444), dark
 - **Why:** The owner picks the same pipeline, dates and source each Monday.
 - **A member can then:** save a funnel with a name, share it, and pin it to the CRM Home as a tile with its numbers.
 - **Today:** `crm_views` saves a list for a core entity or a module. Its `filters` is JSON. A tile of the Home has its own read (`home.py`).
@@ -688,7 +688,7 @@ recorded says so in words. No slice needs a migration. A slice that finds that i
 - **Not built:** a chat tool. The chat lists no saved funnel.
 - **Owner question, with the default:** how many pins? Default: 4 for each member.
 
-### 5f. The CRM reads for the chat's scripts. HIGH (the door), R8. BUILT 2026-12-11 (branch `crm-door-reads`, awaiting merge)
+### 5f. The CRM reads for the chat's scripts. HIGH (the door), R8. MERGED 2026-12-11 (#4444), dark
 - **Why:** A question that no report answers needs a script. The script can read records now, and not these reports.
 - **A member can then:** ask "which of our lost deals stayed over 30 days in Proposal?", and the chat writes a script that answers it.
 - **Before:** 34 CRM reads were on the sandbox door (`sandbox=True` in `app_manifests/crm.py`, SBX-2 and SBX-2b-1). The funnel of 4c, the lead pipelines, the journey routes of 5a and the aggregate route were not. The list is pinned by hand (`agent_sandbox.md` §12.2).
@@ -772,7 +772,7 @@ dry run, approve, Undo. There is **one mapping engine** (`building_blocks.md`, "
 mapping"). The file reader and the header match are in `gateway/table_file.py`. The Studio
 import (`studio/csv_import.py`) and the CRM import both use them. MIR-3 extends them.
 
-### 6a. Import a CSV or Excel file. Task 6107. HIGH, migration. BUILT 2026-12-11 (branch `crm-import`, awaiting merge)
+### 6a. Import a CSV or Excel file. Task 6107. HIGH, migration. MERGED 2026-12-11 (#4444), dark
 - **Why:** A company starts with a spreadsheet. Today it can type records one at a time, or connect Zoho.
 - **A CRM admin can then:** pick a file, check the columns, see the duplicates, import 5,000 rows, and take the import back.
 - **What existed:** an Excel export (`spreadsheet.py`, `export.py`), never an import. `import_zoho.py` reads the Zoho API, and it takes no file. The AI mapper (`crm_sync/map_pipeline.py`) maps Zoho fields, and it is dark. The Studio has a CSV planner of its own (2 MB, a batch of rows). Projects has a file import of its own source.
@@ -815,7 +815,7 @@ import (`studio/csv_import.py`) and the CRM import both use them. MIR-3 extends 
 - **Flag:** `CRM_MERGE_ORGS`. **Files:** a new `routes/crm/merge.py`, `RecordSheet.tsx`. **After:** 6a and 6d.
 - **Owner questions:** who may merge? Safe default, as built: a CRM admin only. May an admin hide a pair that is not the same, for good? It needs one small table.
 
-### 6c. Bulk edit and bulk assign. Task 6130. HIGH, migration. BUILT 2026-12-11 (branch `crm-bulk`, awaiting merge)
+### 6c. Bulk edit and bulk assign. Task 6130. HIGH, migration. MERGED 2026-12-11 (#4451), dark
 - **Why:** An admin moves 200 leads of a person who left, one at a time.
 - **A CRM admin can then:** tick rows of a list, or "Select all 214 leads of this filter". Then change the owner or one field, see how many will change, run it, and undo it.
 - **What existed:** no route changed records in bulk. The list had no checkbox. `records.patch_record` is the one write, with its rules.
@@ -834,7 +834,7 @@ import (`studio/csv_import.py`) and the CRM import both use them. MIR-3 extends 
 - **Owner question:** may each member edit in bulk? Built with the safe default: a CRM admin only. The cap follows 6a.
 - **Not built:** a bulk edit of the company of a deal or a person, a bulk clear, a bulk stage move, and the bulk edit of a module of the company.
 
-### 6d. Recycle bin. Task 6114. HIGH, migration. BUILT 2026-12-11 (branch `crm-recycle`, awaiting merge)
+### 6d. Recycle bin. Task 6114. HIGH, migration. MERGED 2026-12-11 (#4451), dark
 - **Why:** A delete was final. Its activities and links went with it (`records.delete_record`).
 - **A member can then:** delete a record on its page, and press Undo. **A CRM admin can then:** open Recycle bin in CRM settings, and put a record back within 30 days.
 - **What existed:** a hard delete that counts what it took. The Undo of the Change history covers settings, and no record. `crm_zoho_tombstones` is for the sync, and it holds no values.
@@ -895,7 +895,7 @@ One job for the history of a Native org (`routes/crm/zoho_history.py`). The Sale
 | 7d. Salesforce on the CRM boards (MIR-3) | HIGH | owned by `crm_connectors.md` | The flip |
 | 7e. The sales team sees the Salesforce copy | HIGH | `SALESFORCE_MIRROR_ORGS` (exists) | **Yes.** The rule |
 
-### 7a. The mirror keeps the moves. HIGH, R8
+### 7a. The mirror keeps the moves. HIGH, R8. MERGED 2026-12-11 (#4483), dark
 
 **Status: BUILT, dark** (2026-12-11, task 6145, branch `crm-mirror-journey`). The owner flips the flag, then starts the history job.
 It needed no migration: `origin` has no CHECK, and the basis comes from it (`mirror` is `estimated`, `zoho_history` is `recorded`).
@@ -963,7 +963,7 @@ A workflow can call a web address (`http.request`, `routes/workflows/tools.py:25
 | 8f. Tabs of a Studio app on a deal | HIGH | owned by `package_host.md` | No |
 | 8g. "Send it to a web address", a ready workflow | LOW | `CORE_EVENTS_ORGS` (exists) | A stored key waits on task 4403 |
 
-### 8a. A task names its customer. Task 6141. HIGH, migration, R8. BUILT 2026-12-11 (branch `crm-task-links`, awaiting merge)
+### 8a. A task names its customer. Task 6141. HIGH, migration, R8. MERGED 2026-12-11 (#4466), dark
 - **Why:** A task about a deal did not know the deal. CRM-SIG-1 and the customer card wait on this link (`crm_conversational.md` §14.3).
 - **A member can then:** link a task to a lead, a deal, a contact or a company, from the task or from the record. The record shows the task under "Tasks", on its Overview.
 - **What existed:** `pm_task_refs`, whose CHECK allowed seven kinds. `task_references.md` owns it. No kind named a CRM record.
