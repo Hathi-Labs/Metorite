@@ -196,6 +196,9 @@ export default function TeamChats() {
     toast.show({ key: `team-chat:${chat.id}`, variant: "success", title: said });
   };
 
+  // Below the sm width the WhatsApp entry shows its icon only, so the title
+  // "Team chats" reads in full at 390 px. The name stays in aria-label and title.
+  const waLabel = entryLabel(whatsapp.status?.state ?? null);
   const addButton = canManage ? (
     <div className="flex items-center gap-2">
       {whatsapp.shows ? (
@@ -203,9 +206,11 @@ export default function TeamChats() {
           variant="secondary"
           size="sm"
           icon="MessageCircle"
+          aria-label={waLabel}
+          title={waLabel}
           onClick={() => setDialog({ act: "whatsapp" })}
         >
-          {entryLabel(whatsapp.status?.state ?? null)}
+          <span className="hidden sm:inline">{waLabel}</span>
         </Button>
       ) : null}
       <Button variant="secondary" size="sm" icon="Plus" onClick={() => setDialog({ act: "add" })}>

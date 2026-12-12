@@ -122,13 +122,23 @@ def test_the_gateway_serves_the_seven_routes_in_their_order() -> None:
         assert not route.dependant.query_params, route.path
 
 
-def test_the_routes_are_page_only_in_the_parity_table() -> None:
+#: The pairing routes. They make and end a credential, so they are member-only.
+PAIRING = ("", "/connect", "/cancel", "/disconnect")
+
+
+def test_the_parity_table_holds_each_route() -> None:
     from acb_skills import chat_parity as cp
 
     for method, path in ROUTES:
         key = f"{method} /api{path}"
-        assert cp.DEBT.get(key) == "P-10", key
-        assert key not in cp.COVERED and key not in cp.EXEMPT, key
+        assert key not in cp.COVERED, key
+        if path.removeprefix(BASE) in PAIRING:
+            assert cp.EXEMPT[key][0] == "member-only", key
+            assert key not in cp.DEBT, key
+        else:
+            # Paid by task 6231 (TC-WA-3b).
+            assert cp.DEBT.get(key) == "P-10", key
+            assert key not in cp.EXEMPT, key
 
 
 # ── The fake link service ───────────────────────────────────────────────────
