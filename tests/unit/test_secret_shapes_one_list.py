@@ -421,6 +421,7 @@ _PGP_BODY = (
             "---- END SSH2 ENCRYPTED PRIVATE KEY ----",
         ),
     ],
+    ids=["pgp-email-comment", "pgp-apostrophe-comment", "ssh2-quoted-comment"],
 )
 def test_a_header_line_does_not_stop_the_block(begin: str, header: str, end: str) -> None:
     """Task 5381 round 3. An armor header can hold ``'``, ``(``, ``<``, ``@``
