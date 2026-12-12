@@ -154,7 +154,7 @@ Flag: none. 11c has no flag of its own. Its callers carry `CRM_MAP_ORGS` (CRX 11
   - The style hides the country lines of the base map (rule 7).
 - **The boundary files.** There are three:
   - the DataMeet `india-composite` outline (CC0).
-  - the DataMeet states (CC BY 2.5 India).
+  - the DataMeet states (CC BY 4.0, the default of the repository. projects.datameet.org lists CC BY 2.5 India).
   - the Natural Earth countries from the point of view of India (public domain).
   - `scripts/maps/build_boundaries.py` (new) makes them from their sources, with the tolerances of the research page: 0.03 for India and 0.08 for the world.
   - It does not copy the scratch files of `project-docs/research/crm_map_2026-12/`. The gateway ships the built files.
@@ -183,7 +183,7 @@ MapView({
   // the lines
   routes?,        // { id: string; line: string | [number, number][] }[]
   // the regions
-  regions?,       // { key: string; values: Record<string, number>; onRegionClick?: (key: string) => void }
+  regions?,       // { values, onRegionClick? }: values keyed IN-KA or FR, and a click gives the key
   // the view
   view?,          // { lat: number; lng: number; zoom: number }, a controlled view
   onViewChange?,  // (view) => void, on each move
@@ -253,7 +253,7 @@ timeout 300 uv run pytest -q tests/unit/test_maps_boundaries.py
 
 The branch is `stu-maps-11c`, cut from `stu-maps`. What the build added to the text above:
 
-- **The API as built.** `MapView` takes the props of the block above. `MapToken` is a closed set of 19 shell tokens (`src/lib/maps/types.ts`), so the frame reader of MAPS-1a maps each one to a `--cc-*` token. `regions.key` names the value, such as "Deals". The region keys are ISO codes: `IN-KA` for a state and `FR` for a country, the codes of CRX 11a.
+- **The API as built.** `MapView` takes the props of the block above. `MapToken` is a closed set of 19 shell tokens (`src/lib/maps/types.ts`), so the frame reader of MAPS-1a maps each one to a `--cc-*` token. `regions` has no `key`: no part read it, so round 2 took it out. The region keys are ISO codes: `IN-KA` for a state and `FR` for a country, the codes of CRX 11a.
 - **The colours.** An accent in a hue of green, amber or red gives the ramp of `--info`. So a cluster never takes a status hue (CRX rule 3).
 - **The worker of a page.** A page loads the MapLibre worker from `public/maps/maplibre-gl-worker.mjs`. `scripts/maps-styles.mjs` copies it from `node_modules`, and `--check` fails on a stale copy. MapView sets this URL only when the host set no worker, so the `blob:` worker of a frame (MAPS-1a D3) wins.
 - **The local files.** `public/maps/` holds about 14 MB from `protomaps/basemaps-assets` at a pinned commit. These are the four Noto font stacks that the styles name (1,024 glyph files), and the `light` and `dark` sprites. `public/maps/assets.json` holds one sha256 over them.
@@ -262,7 +262,15 @@ The branch is `stu-maps-11c`, cut from `stu-maps`. What the build added to the t
 - **The style.** It draws no line of the `boundaries` layer, the state lines of the street map included. MapView draws the DataMeet states and outline. The light style takes the land and the water of the approved look, and it calms the land cover toward that land. A dark label has a halo of 2 px, so it reads over a pale region fill.
 - **The borders stop at zoom 8** (`BORDER_MAX_ZOOM` in `lib/maps/layers.ts`). The outline, the state lines and the region fills draw below zoom 8 only. The files are simplified at 0.03 degrees, about 3.3 km, so a line at a street zoom could put a border village on the wrong side. Below zoom 8 the error stays under 6 px. At a street zoom, no country line and no state line draws, from either source.
 - **A missing tile draws its ancestor.** The style source is `sparse` (MapLibre 6). MapView answers each tile that the file does not hold with a 404, and MapLibre draws the nearest ancestor that exists. So past zoom 6 the land outside India comes from the tiles of zoom 6, and it does not draw as water.
-- **The card stays in the map.** It sits above its point, below it near the top edge, and never past a side edge (`placeCard` in `lib/maps/geo.ts`).
+- **The card stays in the map.** It sits above its point, below it near the top edge, and never past a side edge (`placeCard` in `lib/maps/geo.ts`). A card taller than the map gets the height of the map less the margins, and it scrolls.
+- **A controlled view (round 2).** `ViewEchoes` in `lib/maps/geo.ts` holds the rule. A prop equal to a move that the page has not echoed yet moves nothing. Any other new prop is a command, a view that the map showed before included (Back, "Go to a place" twice). A move that a command or the fit causes is no report.
+- **The names of the points.** A symbol layer draws `label` under each point, with a halo, in the local `Noto Sans Regular`. A name that collides with another does not draw.
+- **One call for each tile.** The tile loader (`lib/maps/tileLoader.ts`) joins the asks in flight, keeps 512 tiles in an LRU, and asks once more after a 429 or `runtime_busy`. The page transport answers a tile of 204 or 404 as missing, so the ancestor draws.
+- **When the street map is down.** When 3 tiles fail and none drew (a 503 `street_map_missing`, or a 429 twice), the map shows the failed state with Try again.
+- **The credit links.** DataMeet, Natural Earth, Protomaps and "© OpenStreetMap" are links. The last opens the copyright page of OpenStreetMap, as the attribution guidelines of the OSMF ask.
+- **The licences.** `gateway/maps/data/README.md` records the DataMeet licences as found. The sprites ship the MIT notice of `tangrams/icons`.
+- **The `local` preset** holds the world to zoom 5 (about 22 MB). Each preset that serves a map holds the world to zoom 15 less 10, the reach of the ancestor ladder of MapLibre.
+- **The runbook** builds the file on a dev machine and copies it to the box. The dry run of `full` peaked at 2,442 MB.
 - **The test page.** `e2e/maps/` serves a page with `MapView` at `http://maps.test/`, so the spec needs no dev server and no screen of the app.
 - **The parity table.** `chat_parity.py` names `/api/maps` as a path of the shell, and the two GET routes as `download` (the bytes that the part draws).
 - **The runbook** is `docs/street_map.md`. It holds the deploy step of done-when 6.
@@ -327,6 +335,7 @@ Gate: AGENT-SAFE. The build ships dark behind `MAPS_ORGS`. The flip of `MAPS_ORG
   - a bucket of 60 calls a second.
   - 6 calls in flight, and 64 that wait. The next call gets `runtime_busy`.
   - 3,000 calls for each mount. The next call gets `runtime_busy`.
+  - These limits count the ancestor ladder of a sparse source. Past zoom 6 outside India, MapLibre asks for each missing tile and then for each ancestor, up to 10 levels, for each child. The tile loader of 11c (`lib/maps/tileLoader.ts`) joins the asks in flight and keeps 512 tiles (32 MiB) for each page. So each z/x/y costs one call for each page, and a view of 12 tiles at zoom 14 over Dubai costs about 12 + 8 calls, not 90.
   - 512 KiB for each answer. A larger answer gets `limit_exceeded`.
 - The dispatcher checks each part of a request before any fetch. A bad part gets `door_refused`, and no fetch runs.
 - The parent replies with the bytes by transfer, as `door.file` does.
@@ -352,7 +361,7 @@ Gate: AGENT-SAFE. The build ships dark behind `MAPS_ORGS`. The flip of `MAPS_ORG
 - An answer holds `Cache-Control: private, max-age=86400` and an `ETag` of the file. No tile goes into Redis.
 - The boundary route serves the built files of 11c from disk, from `gateway/maps/data/`.
 - No route of this slice calls another host, so no call goes through `outbound_guard`.
-- Each member has a cap of 1,200 tile calls a minute, through the one limiter `acb_common.door_limiter.take`, as L1e uses it. Its key has the tenant prefix. Past the cap, the answer is 429 `maps_busy`.
+- Each member has a cap of 1,200 tile calls a minute, through the one limiter `acb_common.door_limiter.take`, as L1e uses it. Its key has the tenant prefix. Past the cap, the answer is 429 `maps_busy`. A missing tile is a call too, with the ancestors that the ladder asks for. The tile loader asks for each z/x/y once for each page, and it asks once more after a 429.
 
 **D7. The preview pane.** Tiles work in the preview pane of the IDE too. A tile holds no data of the org, so the sample door may serve it.
 

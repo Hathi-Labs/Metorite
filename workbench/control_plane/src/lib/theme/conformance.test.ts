@@ -1384,12 +1384,14 @@ describe("the map engine is imported by the map part alone", () => {
   /**
    * `maplibre-gl` and every subpath (`maplibre-gl/dist/maplibre-gl.css`), in the `from` form, the
    * side-effect form, the type form, the `import()` form with any quote (a backtick too) and the
-   * `require()` form. ⚠️ No `g` flag, for the reason that rule 8 gives.
+   * `require()` form, with a space or with none (`from"maplibre-gl"`). ⚠️ No `g` flag, for the
+   * reason that rule 8 gives. ⚠️ A name in a variable (`import(name)`) holds no literal, so no
+   * scan of the source can see it. That case is review only.
    */
   const Q = "[\"'`]";
   const SPEC = `maplibre-gl(?:/[^"'\`]*)?${Q}`;
   const ENGINE = new RegExp(
-    `from\\s+${Q}${SPEC}|import\\s+${Q}${SPEC}|import\\(\\s*${Q}${SPEC}|require\\(\\s*${Q}${SPEC}`,
+    `\\bfrom\\s*${Q}${SPEC}|\\bimport\\s*${Q}${SPEC}|\\bimport\\(\\s*${Q}${SPEC}|\\brequire\\(\\s*${Q}${SPEC}`,
   );
   const MAP_PART = "components/ui/MapView.tsx";
 
@@ -1438,6 +1440,8 @@ describe("the map engine is imported by the map part alone", () => {
       "const css = import( `maplibre-gl/dist/maplibre-gl.css` );",
       'const ml = require("maplibre-gl");',
       'export { Map } from "maplibre-gl";',
+      'import{Map}from"maplibre-gl";',
+      'import"maplibre-gl/dist/maplibre-gl.css";',
     ]) {
       expect(ENGINE.test(line), line).toBe(true);
     }

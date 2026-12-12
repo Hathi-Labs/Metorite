@@ -5,9 +5,10 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { boundsOf, clampHeight, decodeLine, encodeLine, MAX_CLUSTERED, MAX_POINTS, placeCard, splitMarkers, splitNote, viewMoved } from "./geo";
+import { boundsOf, clampHeight, decodeLine, encodeLine, MAX_CLUSTERED, MAX_POINTS, placeCard, splitMarkers, splitNote, viewMoved, ViewEchoes } from "./geo";
 import { canvasResolver, parseColor, toHex } from "./paint";
 import { parseMapUrl, requestPath, validTile } from "./requests";
+import type { MapRequest } from "./types";
 
 describe("the grammar of a map request", () => {
   it("parses each kind of the closed set to a path on our own host", () => {
@@ -109,7 +110,7 @@ describe("the geometry of the part", () => {
     const inside = (p: { left: number; top: number }) =>
       p.left >= 8 && p.top >= 8 && p.left + card.width <= box.width - 8 && p.top + card.height <= box.height - 8;
     // The middle: above the point, centred on it.
-    expect(placeCard({ x: 400, y: 300 }, card, box)).toEqual({ left: 256, top: 164, below: false });
+    expect(placeCard({ x: 400, y: 300 }, card, box)).toEqual({ left: 256, top: 164, below: false, maxHeight: 384 });
     // Near the top edge: below the point.
     const top = placeCard({ x: 400, y: 30 }, card, box);
     expect(top.below).toBe(true);
@@ -121,8 +122,54 @@ describe("the geometry of the part", () => {
         expect(inside(p), `${x},${y} -> ${JSON.stringify(p)}`).toBe(true);
       }
     }
-    // A card larger than the box keeps its top left corner, so its title and close button show.
-    expect(placeCard({ x: 50, y: 20 }, { width: 900, height: 500 }, box)).toMatchObject({ left: 8, top: 8 });
+    // A card taller than the box takes the height of the box less the margins, and scrolls inside
+    // it: no part of it is past an edge, so its title, its close button and its acts stay in reach.
+    for (const [cardH, boxH] of [[500, 400], [300, 160], [120, 160]]) {
+      const p = placeCard({ x: 400, y: 80 }, { width: 288, height: cardH }, { width: 800, height: boxH });
+      expect(p.maxHeight).toBe(boxH - 16);
+      expect(p.top).toBeGreaterThanOrEqual(8);
+      expect(p.top + Math.min(cardH, p.maxHeight)).toBeLessThanOrEqual(boxH - 8);
+    }
+  });
+
+  it("a view that the page sets is a command, and only an unechoed report is an echo", () => {
+    const X = { lat: 19.4, lng: 75.7, zoom: 5.6 };
+    const at = (lng: number, zoom = 5.6) => ({ lat: 19.4, lng, zoom });
+    // Set X, drag (the page echoes each report), set X again: the map must go back to X.
+    const a = new ViewEchoes();
+    expect(a.isCommand(X)).toBe(true);
+    for (const lng of [76, 76.5, 77]) a.report(at(lng));
+    for (const lng of [76, 76.5, 77]) expect(a.isCommand(at(lng))).toBe(false);
+    expect(a.isCommand(X)).toBe(true);
+    // Zoom in twice (the page echoes the end of each), then set the middle view: a command.
+    const b = new ViewEchoes();
+    b.report(at(75.7, 6.6));
+    expect(b.isCommand(at(75.7, 6.6))).toBe(false);
+    b.report(at(75.7, 7.6));
+    expect(b.isCommand(at(75.7, 7.6))).toBe(false);
+    expect(b.isCommand(at(75.7, 6.6))).toBe(true);
+    // During an animation the echo of an older frame moves nothing, and uses up the older reports.
+    const c = new ViewEchoes();
+    for (const z of [4, 4.5, 5, 5.5, 6]) c.report(at(75.7, z));
+    expect(c.isCommand(at(75.7, 4.5))).toBe(false);
+    expect(c.isCommand(at(75.7, 6))).toBe(false);
+    expect(c.isCommand(at(75.7, 4.5))).toBe(true);
+    // The same prop again is no change.
+    expect(c.isCommand(at(75.7, 4.5))).toBe(false);
+  });
+
+  it("requestPath checks the request itself: no traversal, no zoom past the file", () => {
+    const bad: MapRequest[] = [
+      { kind: "boundary", name: "../../etc/passwd" as never },
+      { kind: "tile", z: 16, x: 0, y: 0 },
+      { kind: "tile", z: 2, x: 4, y: 0 },
+      { kind: "tile", z: 2, x: -1, y: 0 },
+      { kind: "glyph", stack: "../Noto Sans Regular", start: 0 },
+      { kind: "glyph", stack: "Noto Sans Regular", start: 1 },
+      { kind: "sprite", name: "../light" as never, ratio: 1, ext: "json" },
+    ];
+    for (const r of bad) expect(() => requestPath(r), JSON.stringify(r)).toThrow(/outside the closed set/);
+    expect(requestPath({ kind: "tile", z: 2, x: 3, y: 3 })).toBe("/api/maps/tiles/2/3/3");
   });
 
   it("parses the token syntax of globals.css", () => {

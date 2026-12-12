@@ -126,8 +126,10 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
    each call goes to our own host. `src/lib/maps/` holds the pure code and
    imports no engine. `scripts/maps-styles.mjs` writes the styles, copies the
    worker to `public/maps/` and fetches the glyphs and sprites. Its `--check`
-   holds all three. Fences: conformance rule 9, `src/lib/maps/layers.test.ts`,
-   `styles.test.ts` and `e2e/map-view.spec.ts`.
+   holds all three, and `styles.test.ts` runs the same check. Each tile goes through
+   `src/lib/maps/tileLoader.ts`, the one tile loader: one call for each z/x/y.
+   Fences: conformance rule 9, `src/lib/maps/layers.test.ts`, `styles.test.ts`,
+   `tileLoader.test.ts` and `e2e/map-view.spec.ts`.
    **`src/components/ui/StatTile.tsx` is the one stat tile** (AH-1). The
    chat templates, the report card and the App Home draw it. Do not add a
    second tile. **`src/components/ui/CardTile.tsx` is the one place tile.**

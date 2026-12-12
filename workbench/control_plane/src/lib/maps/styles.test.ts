@@ -27,6 +27,7 @@ const PROTOMAPS_LAYERS = ["boundaries", "buildings", "earth", "landcover", "land
 
 interface Script {
   DARK_HALO_WIDTH: number;
+  checkMapFiles(): Promise<{ problems: string[] }>;
   buildStyles(): Promise<Record<string, StyleSpec>>;
   fileLayers(file: string): string[];
   fontStacks(style: StyleSpec): string[];
@@ -78,6 +79,12 @@ describe("the styles of the street map", () => {
       expect((await script()).fontStacks(style)).toEqual([...FONT_STACKS]);
     });
   }
+
+  it("the check of `maps-styles.mjs --check` finds no problem: styles, worker copy, assets, notices", async () => {
+    // The same function as the script, so CI fails on a maplibre-gl bump with a stale worker copy.
+    const { problems } = await (await script()).checkMapFiles();
+    expect(problems).toEqual([]);
+  }, 60_000);
 
   it("the build module has no shebang, so a test can import it", () => {
     const text = readFileSync(path.join(ROOT, "scripts", "mapsStyleBuild.mjs"), "utf8");

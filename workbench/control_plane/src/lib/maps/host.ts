@@ -5,14 +5,25 @@
 import { requestPath } from "./requests";
 import type { MapRequest, MapToken, MapTransport } from "./types";
 
+/** A failed map request. `status` is the HTTP answer, so MapView can tell a busy answer (429). */
+export class MapRequestError extends Error {
+  constructor(
+    readonly status: number,
+    readonly kind: MapRequest["kind"],
+  ) {
+    super(`map ${kind}: HTTP ${status}`);
+  }
+}
+
 /**
- * The transport of a page: one same-origin GET of the path of each request. 204 is "no tile here"
- * (MAPS-1a D6). Any other answer that is not 200 is a failed request.
+ * The transport of a page: one same-origin GET of the path of each request. For a tile, 204 and
+ * 404 are "no tile here" (MAPS-1a D6), and MapView draws its ancestor. Any other answer that is
+ * not 200 fails, with its status, so MapView retries a 429 once.
  */
 export const fetchTransport: MapTransport = async (request: MapRequest, signal: AbortSignal) => {
   const res = await fetch(requestPath(request), { signal, credentials: "same-origin" });
-  if (res.status === 204) return null;
-  if (!res.ok) throw new Error(`map ${request.kind}: HTTP ${res.status}`);
+  if (res.status === 204 || (request.kind === "tile" && res.status === 404)) return null;
+  if (!res.ok) throw new MapRequestError(res.status, request.kind);
   return res.arrayBuffer();
 };
 

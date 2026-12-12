@@ -16,7 +16,7 @@
  *   full     the world at zoom 0 to 6, and India in full (zoom 0 to 15). India is the DataMeet outline
  *            of `apps/services/gateway/gateway/maps/data/india-outline.geojson`, with one tile of margin
  *            at zoom 10. This is the file of the box (`MAPS_PMTILES_PATH`, MAPS-1a D6).
- *   local    the world at zoom 0 to 4, and central Bengaluru at zoom 5 to 14. For the local stack.
+ *   local    the world at zoom 0 to 5, and central Bengaluru at zoom 5 to 14. For the local stack.
  *   fixture  a tiny file for the tests: the world at zoom 0 to 1, the tile of zoom 4 over Kashmir (it
  *            holds a country line, so the test of the hidden lines can fail), one block of
  *            Bengaluru at zoom 12, and the tile of zoom 6 over Dubai (the test of the parent tile).
@@ -38,6 +38,13 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const REPO = path.resolve(ROOT, "..", "..");
 const OUTLINE = path.join(REPO, "apps", "services", "gateway", "gateway", "maps", "data", "india-outline.geojson");
 
+/**
+ * How many zoom levels up MapLibre looks for the ancestor of a missing tile (`maxUnderzooming`
+ * of MapLibre 6). So a file that serves a map to zoom MAX_ZOOM holds the world to zoom
+ * MAX_ZOOM - UNDERZOOM at least, or a deep view outside its regions draws water.
+ */
+export const UNDERZOOM = 10;
+
 /** The newest Protomaps build that this repo was measured on. `--build` names another day. */
 export const DEFAULT_BUILD = "20261212";
 export const MAX_ZOOM = 15;
@@ -53,7 +60,7 @@ export const PRESETS = {
     { name: "india", mask: "india", minzoom: 0, maxzoom: MAX_ZOOM },
   ],
   local: [
-    { name: "world", box: [-180, -85.0511, 180, 85.0511], minzoom: 0, maxzoom: 4 },
+    { name: "world", box: [-180, -85.0511, 180, 85.0511], minzoom: 0, maxzoom: 5 },
     { name: "bengaluru", box: BENGALURU, minzoom: 5, maxzoom: 14 },
   ],
   fixture: [
@@ -479,7 +486,10 @@ async function main(argv) {
   }
   console.log(`  ${found.length} tiles, ${plan.placed.size} contents, file ${(total / 1e6).toFixed(1)} MB (${total} bytes)`);
   console.log(`  read ${(stats.directoryBytes / 1e6).toFixed(1)} MB of directories`);
-  if (dry) return;
+  if (dry) {
+    console.log(`  peak memory ${Math.round(process.resourceUsage().maxRSS / 1024)} MB (the directories and the layout, no tile)`);
+    return;
+  }
 
   const tmp = `${out}.part`;
   const fd = openSync(tmp, "w");
@@ -525,6 +535,7 @@ async function main(argv) {
   const sha = await sha256File(out);
   console.log(`street map: wrote ${out}`);
   console.log(`  size ${total} bytes, sha256 ${sha}`);
+  console.log(`  peak memory ${Math.round(process.resourceUsage().maxRSS / 1024)} MB`);
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

@@ -3,7 +3,7 @@
 #
 # Usage:
 #   bash scripts/maps/build_street_map.sh full    OUT.pmtiles   # the file of the box, about 4.0 GB
-#   bash scripts/maps/build_street_map.sh local   OUT.pmtiles   # the local stack, about 13 MB
+#   bash scripts/maps/build_street_map.sh local   OUT.pmtiles   # the local stack, about 22 MB
 #   bash scripts/maps/build_street_map.sh fixture               # tests/fixtures/maps/street_map_fixture.pmtiles
 #   bash scripts/maps/build_street_map.sh full --dry-run        # print the sizes, download no tile
 #   ... --build 20261212                                        # another daily build of Protomaps
@@ -43,4 +43,5 @@ esac
 args=(--preset "$preset")
 [ -n "$out" ] && args+=(--out "$(cd "$(dirname "$out")" && pwd)/$(basename "$out")")
 cd "$CP"
-exec node scripts/maps-street-map.mjs "${args[@]}" "$@"
+# The full preset holds about 4.7 million entries: its dry run peaked at 2,442 MB (docs/street_map.md).
+exec node --max-old-space-size=8192 scripts/maps-street-map.mjs "${args[@]}" "$@"

@@ -16,6 +16,8 @@ import {
   BORDER_MAX_ZOOM,
   CLUSTER_STEPS,
   clusterCountLayer,
+  LABEL_FONT,
+  pointLabelLayer,
   clusterLayer,
   composeStyle,
   COUNT_FONT,
@@ -131,6 +133,28 @@ describe("item 2: the colour of a point", () => {
   });
 });
 
+describe("the name of a point", () => {
+  it("draws `label` under the point, with a halo, in a local font, and may hide on a collision", () => {
+    const layer = pointLabelLayer(palette());
+    expect(layer.layout?.["text-field"]).toEqual(["get", "label"]);
+    expect(layer.layout?.["text-anchor"]).toBe("top");
+    expect(layer.layout?.["text-allow-overlap"]).toBe(false);
+    expect(FONT_STACKS).toContain(LABEL_FONT[0]);
+    expect(layer.paint?.["text-halo-width"]).toBeGreaterThan(0);
+    expect(layer.filter).toEqual(["all", ["!", ["has", "point_count"]], ["has", "label"]]);
+    const style = composeStyle(mapStyle("light"), { palette: palette(), markers: MARKERS, cluster: true, ring: null, routes: [], regionMax: null });
+    const ids = style.layers.map((l) => l.id);
+    expect(ids.indexOf(LAYERS.pointLabels)).toBeGreaterThan(-1);
+    expect(ids.indexOf(LAYERS.pointLabels)).toBeLessThan(ids.indexOf(LAYERS.points));
+  });
+
+  it("a marker with no label carries no label, so it draws no empty name", () => {
+    const data = markerData([{ id: "a", lat: 1, lng: 2, label: "Kite Labs" }, { id: "b", lat: 1, lng: 2 }], undefined, palette());
+    expect(data.features[0].properties.label).toBe("Kite Labs");
+    expect("label" in data.features[1].properties).toBe(false);
+  });
+});
+
 describe("item 3: the ring", () => {
   it("is its own source, so it shows when its point is in a cluster", () => {
     expect(ringData(MARKERS[1]).features[0].geometry.coordinates).toEqual([73.86, 18.52]);
@@ -218,7 +242,7 @@ describe("one style", () => {
     expect(ids.indexOf(LAYERS.outline)).toBeLessThan(firstLabel);
     expect(ids.indexOf(LAYERS.statesFill)).toBeLessThan(ids.indexOf(LAYERS.outline));
     expect(ids.indexOf(LAYERS.clusters)).toBeGreaterThan(firstLabel);
-    expect(ids.slice(-5)).toEqual([LAYERS.route, LAYERS.clusters, LAYERS.clusterCount, LAYERS.points, LAYERS.ring]);
+    expect(ids.slice(-6)).toEqual([LAYERS.route, LAYERS.clusters, LAYERS.clusterCount, LAYERS.pointLabels, LAYERS.points, LAYERS.ring]);
     expect(style.sources[SOURCES.outline]).toMatchObject({ data: "cc-map://boundary/india-outline" });
   });
 

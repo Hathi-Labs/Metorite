@@ -55,6 +55,18 @@ const LIB = libToGlobal(rawLib);
 const WORKER_B64 = Buffer.from(workerToClassic(rawWorker), "utf-8").toString("base64");
 
 type WorkerMode = "blob" | "data" | "default";
+/** The result that the frame posts at the end of a variant. */
+type SpikeFinal = {
+  loadFired: boolean;
+  tilesLoaded: boolean;
+  tileReqs: number;
+  px: { red: number; blue: number; green: number };
+  fetchFrame: string;
+  fetchWorker: string;
+  viol: { dir: string; blocked: string }[];
+};
+/** One report that the frame posts to the page. */
+type Rep = { kind: string; data: SpikeFinal };
 type Variant = { name: string; csp: string; mode: WorkerMode; strict: boolean };
 
 const VARIANTS: Variant[] = [
@@ -208,9 +220,9 @@ for (const v of VARIANTS) {
     }, buildSrcdoc(v));
 
     await page
-      .waitForFunction(() => (window as any).__reps.some((r: any) => r.kind === "final"), null, { timeout: 40_000 })
+      .waitForFunction(() => (window as unknown as { __reps: Rep[] }).__reps.some((r) => r.kind === "final"), null, { timeout: 40_000 })
       .catch(() => undefined);
-    const reps = (await page.evaluate(() => (window as any).__reps)) as { kind: string; data: any }[];
+    const reps = (await page.evaluate(() => (window as unknown as { __reps: Rep[] }).__reps)) as Rep[];
     const final = reps.find((r) => r.kind === "final")?.data;
     const out = { browser: browserName, variant: v.name, maplibre: VERSION, final: final ?? "NO REPORT (frame script never ran or hung)", console: consoleMsgs.slice(0, 8) };
     console.log("SPIKE_RESULT " + JSON.stringify(out));
@@ -218,6 +230,7 @@ for (const v of VARIANTS) {
 
     if (v.strict) {
       expect(final, "frame reported").toBeTruthy();
+      if (!final) return;
       expect(final.loadFired, "map load event").toBe(true);
       expect(final.tileReqs, "tiles requested through cc://").toBeGreaterThan(0);
       expect(final.tilesLoaded, "areTilesLoaded").toBe(true);
@@ -226,7 +239,7 @@ for (const v of VARIANTS) {
       expect(final.px.green, "route pixels drawn").toBeGreaterThan(50);
       expect(final.fetchFrame, "frame fetch").toMatch(/^blocked/);
       expect(final.fetchWorker, "worker fetch").toMatch(/^blocked/);
-      expect(final.viol.some((x: any) => /connect-src/.test(x.dir))).toBe(true);
+      expect(final.viol.some((x: { dir: string }) => /connect-src/.test(x.dir))).toBe(true);
     }
   });
 }

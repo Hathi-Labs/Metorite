@@ -11,11 +11,22 @@ import { fileURLToPath } from "node:url";
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
+import { TILE_MAX_ZOOM } from "./requests";
+
 const ROOT = fileURLToPath(new URL("../../..", import.meta.url));
 
+interface Region {
+  name: string;
+  box?: number[];
+  minzoom: number;
+  maxzoom: number;
+}
 interface Script {
   range(url: string, offset: number, length: number, tries?: number): Promise<Uint8Array>;
   resetSource(): void;
+  PRESETS: Record<string, Region[]>;
+  MAX_ZOOM: number;
+  UNDERZOOM: number;
 }
 const script = () => import(/* @vite-ignore */ path.join(ROOT, "scripts", "maps-street-map.mjs")) as Promise<Script>;
 
@@ -78,6 +89,23 @@ describe("the range reader of the street map build", () => {
       mode = m;
       await range(url, 0, 10, 1);
       await expect(range(url, 10, 20, 1)).rejects.toThrow(/the build changed during the run/);
+    }
+  });
+});
+
+describe("the presets of the street map file", () => {
+  it("each preset that serves a map holds the world to MAX_ZOOM - UNDERZOOM, so a deep view never draws water", async () => {
+    const { PRESETS, MAX_ZOOM, UNDERZOOM } = await script();
+    expect(MAX_ZOOM).toBe(TILE_MAX_ZOOM);
+    // MapLibre 6 looks 10 levels up for the ancestor of a missing tile (maxUnderzooming).
+    expect(UNDERZOOM).toBe(10);
+    for (const [name, regions] of Object.entries(PRESETS)) {
+      // The fixture holds single tiles for the tests and never serves a member.
+      if (name === "fixture") continue;
+      const world = regions.find((r) => r.box && r.box[0] === -180 && r.box[2] === 180);
+      expect(world, `${name} has no world region`).toBeTruthy();
+      expect(world!.minzoom, name).toBe(0);
+      expect(world!.maxzoom, name).toBeGreaterThanOrEqual(MAX_ZOOM - UNDERZOOM);
     }
   });
 });

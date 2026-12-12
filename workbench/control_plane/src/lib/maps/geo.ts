@@ -148,12 +148,15 @@ export interface CardPlace {
   top: number;
   /** True when the card sits below its point. */
   below: boolean;
+  /** The most height that the card may take. A taller card scrolls inside it. */
+  maxHeight: number;
 }
 
 /**
  * Where the card of a clicked point goes, so the map box never cuts it. The card sits above its
- * point. Near the top edge it goes below, and it never passes a side edge. A card larger than the
- * box keeps its top left corner in the box, so its title and its close button stay in view.
+ * point. Near the top edge it goes below, and it never passes a side edge. A card taller than the
+ * box gets the height of the box less the margins, and it scrolls: its title, its close button and
+ * its acts stay in reach in a map of 160 px too.
  */
 export function placeCard(
   point: { x: number; y: number },
@@ -163,12 +166,54 @@ export function placeCard(
   margin = 8,
 ): CardPlace {
   const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+  const maxHeight = Math.max(0, box.height - 2 * margin);
+  const height = Math.min(card.height, maxHeight);
   const left = clamp(point.x - card.width / 2, margin, Math.max(margin, box.width - card.width - margin));
-  const aboveTop = point.y - gap - card.height;
+  const aboveTop = point.y - gap - height;
   const belowTop = point.y + gap;
   const aboveFits = aboveTop >= margin;
-  const belowFits = belowTop + card.height <= box.height - margin;
+  const belowFits = belowTop + height <= box.height - margin;
   const below = !aboveFits && (belowFits || box.height - point.y > point.y);
-  const top = clamp(below ? belowTop : aboveTop, margin, Math.max(margin, box.height - card.height - margin));
-  return { left, top, below };
+  const top = clamp(below ? belowTop : aboveTop, margin, Math.max(margin, box.height - height - margin));
+  return { left, top, below, maxHeight };
+}
+
+/**
+ * The rule of a controlled view: is a new `view` prop a command of the page, or an echo of a move
+ * that the map reported through `onViewChange`?
+ *
+ * - A prop with the value of the last prop is no change.
+ * - A prop equal to a report that the page has not echoed yet is an echo: it moves nothing, so
+ *   the echo of an older frame never pulls an animation back. The echo uses up that report and
+ *   each report before it.
+ * - Any other prop is a command, even a view that the map showed before: the page set it again
+ *   (Back, "Go to a place" twice), so the map goes there. A command clears the reports.
+ *
+ * MapView reports the moves of the member and of an animation. It does not report a move that a
+ * command or the fit causes, so a command never comes back as an echo of itself.
+ */
+export class ViewEchoes {
+  private pending: MapViewState[] = [];
+  private last: MapViewState | null = null;
+
+  constructor(private readonly max = 60) {}
+
+  /** A move of the member or of an animation, which the page may echo. */
+  report(v: MapViewState): void {
+    this.pending.push(v);
+    if (this.pending.length > this.max) this.pending.shift();
+  }
+
+  /** The page set `v`. True when the map must go there. */
+  isCommand(v: MapViewState): boolean {
+    if (this.last && !viewMoved(this.last, v)) return false;
+    this.last = v;
+    const i = this.pending.findIndex((r) => !viewMoved(r, v));
+    if (i >= 0) {
+      this.pending.splice(0, i + 1);
+      return false;
+    }
+    this.pending.length = 0;
+    return true;
+  }
 }

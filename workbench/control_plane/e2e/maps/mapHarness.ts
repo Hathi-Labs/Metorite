@@ -110,6 +110,8 @@ function fileSource(file: string): Source {
 export interface Served {
   /** Each URL that the page asked for. */
   requests: string[];
+  /** Each uncaught error of the page. A test expects none. */
+  pageErrors: string[];
   /** Each URL to another host. The route aborted it. */
   outside: string[];
   /** Let a held boundary answer go. */
@@ -123,11 +125,14 @@ export interface ServeOptions {
   failOnce?: boolean;
   /** Answer the countries file with 500 the first time (a failure after the map is ready). */
   failCountriesOnce?: boolean;
+  /** Answer every tile with this status (503: the street map file is missing). */
+  tileStatus?: number;
 }
 
 export async function serveHarness(p: Page, harness: Harness, opts: ServeOptions = {}): Promise<Served> {
   const tiles = new PMTiles(fileSource(process.env.MAPS_TILES || FIXTURE));
-  const served: Served = { requests: [], outside: [], release: () => undefined };
+  const served: Served = { requests: [], pageErrors: [], outside: [], release: () => undefined };
+  p.on("pageerror", (e) => served.pageErrors.push(e.message));
   let released: () => void = () => undefined;
   const gate = new Promise<void>((r) => (released = r));
   served.release = () => released();
@@ -148,6 +153,7 @@ export async function serveHarness(p: Page, harness: Harness, opts: ServeOptions
     }
     const tile = /^\/api\/maps\/tiles\/(\d+)\/(\d+)\/(\d+)$/.exec(url.pathname);
     if (tile) {
+      if (opts.tileStatus) return route.fulfill({ status: opts.tileStatus, contentType: "application/json", body: '{"error":"street_map_missing"}' });
       const got = await tiles.getZxy(Number(tile[1]), Number(tile[2]), Number(tile[3]));
       if (!got) return route.fulfill({ status: 204 });
       return route.fulfill({ status: 200, contentType: "application/x-protobuf", body: Buffer.from(got.data) });

@@ -10,7 +10,7 @@ It writes the one directory of the built files, ``apps/services/gateway/gateway/
 * ``india-outline.geojson``: the DataMeet ``india-composite`` outline, the official boundary
   of India (CC0). Each map that shows India draws it on top (CRX rule 7).
 * ``india-states.geojson``: the 36 states and union territories of DataMeet ``States/Admin2``
-  (CC BY 2.5 India).
+  (CC BY 4.0 by the default of the repository, CC BY 2.5 India by projects.datameet.org).
 * ``countries.geojson``: Natural Earth ``ne_10m_admin_0_countries_ind``, the countries from
   the point of view of India (public domain).
 
@@ -100,9 +100,13 @@ CREDITS: dict[str, tuple[str, str]] = {
         "India outline: DataMeet india-composite, the official boundary of India. CC0 1.0.",
         "CC0-1.0",
     ),
+    # As found at the pinned commit: `States/` has no README, and the README of the repository makes
+    # CC BY 4.0 the default of each dataset. projects.datameet.org lists CC BY 2.5 India for the states.
+    # Both ask for the credit of DataMeet, and each map gives it.
     "india-states": (
-        "States and union territories of India: DataMeet community, States/Admin2. CC BY 2.5 India.",
-        "CC-BY-2.5-IN",
+        "States and union territories of India: DataMeet community, States/Admin2. CC BY 4.0, the default "
+        "of the repository (projects.datameet.org lists CC BY 2.5 India).",
+        "CC-BY-4.0",
     ),
     "countries": (
         "Countries: Natural Earth, admin 0, the point of view of India. Public domain.",

@@ -40,6 +40,7 @@ export const LAYERS = {
   route: "cc-route",
   clusters: "cc-clusters",
   clusterCount: "cc-cluster-count",
+  pointLabels: "cc-point-labels",
   points: "cc-points",
   ring: "cc-ring",
 } as const;
@@ -51,6 +52,8 @@ export const CLUSTER_RADIUS = 46;
 export const CLUSTER_MAX_ZOOM = 11;
 /** One font of a stack of the style, so each glyph range is one local file. */
 export const COUNT_FONT = ["Noto Sans Medium"];
+/** The font of the name of a point: the regular stack of the style. */
+export const LABEL_FONT = ["Noto Sans Regular"];
 /** At this zoom and past it, the states of India show in place of India the country. */
 export const STATES_MIN_ZOOM = 3.5;
 /**
@@ -73,7 +76,7 @@ export function markerData(markers: readonly MapMarker[], colorBy: MapColorBy | 
     features: markers.map(
       (m): GeoFeature => ({
         type: "Feature",
-        properties: { id: m.id, c: pointColor(m, colorBy, palette), label: m.label ?? null },
+        properties: { id: m.id, c: pointColor(m, colorBy, palette), ...(m.label ? { label: m.label } : {}) },
         geometry: { type: "Point", coordinates: [m.lng, m.lat] },
       }),
     ),
@@ -136,6 +139,35 @@ export function pointLayer(p: MapPalette): LayerSpec {
       "circle-radius": ["interpolate", ["linear"], ["zoom"], 4, 4, 10, 7],
       "circle-stroke-color": p.halo,
       "circle-stroke-width": 1.5,
+    },
+  };
+}
+
+/**
+ * The name of a point (`MapMarker.label`), under the point, with a halo of the card colour. The
+ * names may hide each other: a name that collides with another does not draw, so a crowded view
+ * shows the points and some names, never a pile of text. A cluster draws no name.
+ */
+export function pointLabelLayer(p: MapPalette): LayerSpec {
+  return {
+    id: LAYERS.pointLabels,
+    type: "symbol",
+    source: SOURCES.markers,
+    filter: ["all", ["!", ["has", "point_count"]], ["has", "label"]],
+    layout: {
+      "text-field": ["get", "label"],
+      "text-font": LABEL_FONT,
+      "text-size": 11,
+      "text-anchor": "top",
+      "text-offset": [0, 0.9],
+      "text-max-width": 10,
+      "text-allow-overlap": false,
+      "text-optional": true,
+    },
+    paint: {
+      "text-color": p.ring,
+      "text-halo-color": p.halo,
+      "text-halo-width": 1.5,
     },
   };
 }
@@ -304,7 +336,7 @@ export function composeStyle(base: StyleSpec, input: OverlayInput): StyleSpec {
   below.push(statesLineLayer(p), outlineLayer(p));
   const top: LayerSpec[] = [...routeLayers(p)];
   if (input.cluster) top.push(clusterLayer(p), clusterCountLayer(p));
-  top.push(pointLayer(p), ringLayer(p));
+  top.push(pointLabelLayer(p), pointLayer(p), ringLayer(p));
   return {
     ...base,
     sources,

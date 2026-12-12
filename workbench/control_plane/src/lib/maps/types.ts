@@ -30,11 +30,9 @@ export interface MapRoute {
 
 /**
  * The value of each region. `values` is keyed by the feature property `key` of a boundary file
- * (`IN-KA` for a state, `FR` for a country). `key` names the value, such as "Deals", for the words
- * of the map.
+ * (`IN-KA` for a state, `FR` for a country).
  */
 export interface MapRegions {
-  key: string;
   values: Record<string, number>;
   onRegionClick?: (key: string) => void;
 }

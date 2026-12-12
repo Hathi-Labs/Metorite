@@ -32,6 +32,8 @@ const log = (kind: string, data: unknown) => window.__log.push({ kind, data });
 const params = new URLSearchParams(window.location.search);
 const CASE = params.get("case") ?? "points";
 if (params.get("mode") === "light") document.documentElement.classList.add("light");
+/** The card of the prototype: name, place, stage, owner, value, phone, email and an act. */
+const TALL_CARD = params.get("card") === "tall";
 
 /** Keep each map that MapLibre makes, so a test can read its features. Test code only. */
 async function watchMaps(): Promise<void> {
@@ -91,6 +93,14 @@ function Card({ id }: { id: string }) {
       <p className="text-sm font-semibold text-foreground">{r.label}</p>
       <p className="text-xs text-muted-foreground">{r.city}</p>
       <p className="text-xs text-foreground">Stage: {String(r.props?.stage)}</p>
+      {TALL_CARD && (
+        <>
+          <p className="text-xs text-foreground">Owner: {String(r.props?.owner)}</p>
+          <p className="text-xs text-foreground">Value: {String(r.props?.value)} L</p>
+          <p className="text-xs text-foreground">Phone: +91 98000 10151</p>
+          <p className="text-xs text-foreground">Email: sales@example.com</p>
+        </>
+      )}
       <div className="pt-1">
         <Button size="sm" variant="primary">
           Open the deal
@@ -147,7 +157,7 @@ function Harness() {
           tokens={shellTokens}
           markers={markers}
           cluster={false}
-          regions={withRegions ? { key: "Deals", values: byState } : undefined}
+          regions={withRegions ? { values: byState } : undefined}
           onMoveEnd={(e) => log("moveend", e)}
           height={480}
           label="Deals on the map"
@@ -165,7 +175,7 @@ function Harness() {
       renderCard={(id) => <Card id={id} />}
       onMarkerClick={(id) => log("marker", id)}
       routes={CASE === "route" ? [{ id: "r1", line: encodeLine(ROUTE) }] : undefined}
-      regions={CASE === "regions" ? { key: "Deals", values: byState, onRegionClick: (k) => log("region", k) } : undefined}
+      regions={CASE === "regions" ? { values: byState, onRegionClick: (k) => log("region", k) } : undefined}
       view={view}
       onViewChange={(v) => {
         log("view", v);

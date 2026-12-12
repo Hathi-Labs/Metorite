@@ -3,12 +3,19 @@
  * the files with it, and `src/lib/maps/styles.test.ts` compares the files with it. This module has
  * no shebang, so a test can import it (a shebang breaks the import of the test runner).
  */
-import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { gunzipSync } from "node:zlib";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const REPO = path.resolve(ROOT, "..", "..");
+export const STYLES_DIR = path.join(ROOT, "src", "lib", "maps", "styles");
+export const PUBLIC_DIR = path.join(ROOT, "public", "maps");
+export const FIXTURE = path.join(REPO, "tests", "fixtures", "maps", "street_map_fixture.pmtiles");
+/** The commit of `tangrams/icons`, the MIT icons that the sprites derive from. Its notice ships with them. */
+export const ICONS_COMMIT = "92510779634f4a006c61ea70e50cb8c52c765a81";
 
 /** The commit of `protomaps/basemaps-assets` that the glyphs and the sprites come from. */
 export const ASSETS_COMMIT = "028c18f713baecad011301ff7a69acc39bcc2ae7";
@@ -111,4 +118,75 @@ export function fileLayers(file) {
   const raw = b.subarray(off, off + len);
   const meta = JSON.parse((b[97] === 2 ? gunzipSync(raw) : raw).toString("utf8"));
   return meta.vector_layers.map((l) => l.id).sort();
+}
+
+/** The worker of the `maplibre-gl` in node_modules, which a page loads from public/maps/. */
+export function workerSource() {
+  return path.join(ROOT, "node_modules", "maplibre-gl", "dist", "maplibre-gl-worker.mjs");
+}
+
+/** Every asset path under public/maps (glyphs and sprites, their notices too), posix, sorted. */
+export function assetFiles() {
+  const out = [];
+  const walk = (dir) => {
+    if (!existsSync(dir)) return;
+    for (const name of readdirSync(dir)) {
+      const full = path.join(dir, name);
+      if (statSync(full).isDirectory()) walk(full);
+      else out.push(path.relative(PUBLIC_DIR, full).split(path.sep).join("/"));
+    }
+  };
+  walk(path.join(PUBLIC_DIR, "glyphs"));
+  walk(path.join(PUBLIC_DIR, "sprites"));
+  return out.sort();
+}
+
+/** One sha256 over the paths and the bytes of the asset files. */
+export function assetsDigest(files) {
+  const h = createHash("sha256");
+  for (const f of files) {
+    h.update(`${f}\n`);
+    h.update(createHash("sha256").update(readFileSync(path.join(PUBLIC_DIR, f))).digest("hex"));
+  }
+  return h.digest("hex");
+}
+
+/**
+ * Each problem of the map files, with no write and no network. `maps-styles.mjs --check` prints
+ * them, and `src/lib/maps/styles.test.ts` expects none, so a bump of maplibre-gl with a stale
+ * worker copy, or a stale style, fails in CI too.
+ */
+export async function checkMapFiles() {
+  const styles = await buildStyles();
+  const stacks = [...new Set(Object.values(styles).flatMap(fontStacks))].sort();
+  const problems = [];
+  for (const [mode, style] of Object.entries(styles)) {
+    const file = path.join(STYLES_DIR, `${mode}.json`);
+    const now = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : null;
+    if (JSON.stringify(now) !== JSON.stringify(style)) problems.push(`src/lib/maps/styles/${mode}.json differs from a fresh build`);
+  }
+  const worker = path.join(PUBLIC_DIR, "maplibre-gl-worker.mjs");
+  if (!existsSync(worker) || !readFileSync(worker).equals(readFileSync(workerSource()))) {
+    problems.push("public/maps/maplibre-gl-worker.mjs is not the worker of the maplibre-gl in node_modules");
+  }
+  const manifest = path.join(PUBLIC_DIR, "assets.json");
+  const want = existsSync(manifest) ? JSON.parse(readFileSync(manifest, "utf8")) : null;
+  const files = assetFiles();
+  if (!want) problems.push("public/maps/assets.json is missing: run with --assets");
+  else {
+    if (want.commit !== ASSETS_COMMIT) problems.push(`public/maps/assets.json names commit ${want.commit}`);
+    if (JSON.stringify(want.stacks) !== JSON.stringify(stacks)) problems.push(`the styles name the font stacks ${stacks.join(", ")}`);
+    if (want.files !== files.length || want.sha256 !== assetsDigest(files)) problems.push("a glyph or a sprite file changed or is missing");
+  }
+  for (const stack of stacks) {
+    if (!existsSync(path.join(PUBLIC_DIR, "glyphs", stack, "0-255.pbf"))) problems.push(`no glyphs for the font stack ${stack}`);
+  }
+  if (!existsSync(path.join(PUBLIC_DIR, "sprites", "LICENSE-tangrams-icons.txt"))) problems.push("the MIT notice of the sprite icons is missing");
+  const layers = fileLayers(FIXTURE);
+  for (const [mode, style] of Object.entries(styles)) {
+    for (const l of style.layers) {
+      if (l["source-layer"] && !layers.includes(l["source-layer"])) problems.push(`${mode}: ${l.id} names the layer ${l["source-layer"]}`);
+    }
+  }
+  return { styles, stacks, problems };
 }

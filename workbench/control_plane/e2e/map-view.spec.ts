@@ -36,8 +36,6 @@ test.beforeAll(async () => {
 
 async function open(page: Page, query: string, opts: ServeOptions = {}): Promise<Served> {
   const served = await serveHarness(page, harness, opts);
-  const errors: string[] = [];
-  page.on("pageerror", (e) => errors.push(e.message));
   await page.goto(`${HOST}/?${query}`);
   return served;
 }
@@ -60,6 +58,7 @@ function withMap<T>(page: Page, fn: string): Promise<T> {
 }
 
 function onlyOurHost(served: Served): void {
+  expect(served.pageErrors, "an uncaught error of the page").toEqual([]);
   expect(served.outside, "a call to another host").toEqual([]);
   const others = served.requests.filter((u) => !u.startsWith(`${HOST}/`) && !u.startsWith("data:") && !u.startsWith("blob:"));
   expect(others).toEqual([]);
@@ -179,7 +178,7 @@ test("the official outline is on top, no border of the street map shows, and the
   const order = await withMap<string[]>(page, "(map) => map.getStyle().layers.map((l) => l.id)");
   expect(order.indexOf("cc-outline")).toBeGreaterThan(order.indexOf("earth"));
   expect(order.indexOf("cc-outline")).toBeGreaterThan(order.indexOf("water"));
-  await expect(page.getByText("DataMeet · Natural Earth · © OpenStreetMap")).toBeVisible();
+  await expect(page.locator("[data-map-credit]")).toHaveText("DataMeet · Natural Earth · Protomaps · © OpenStreetMap");
   onlyOurHost(served);
 });
 
@@ -284,5 +283,91 @@ test("Try again after a failure past ready fits the markers again", async ({ pag
   await alert.getByRole("button", { name: "Try again" }).click();
   await ready(page);
   await expect.poll(() => withMap<number>(page, "(map) => map.getZoom()"), { timeout: 10_000 }).toBeGreaterThan(9);
+  onlyOurHost(served);
+});
+
+const viewOfMap = (page: Page) => withMap<{ lat: number; lng: number; zoom: number }>(page, "(map) => { const c = map.getCenter(); return { lat: c.lat, lng: c.lng, zoom: map.getZoom() }; }");
+
+test("a view that the page sets again moves the map, after a drag", async ({ page }) => {
+  const served = await open(page, "case=regions");
+  await ready(page);
+  const X = { lat: 19.4, lng: 75.7, zoom: 5.6 };
+  await page.evaluate((v) => window.__setView({ ...v }), X);
+  await expect.poll(async () => Math.round((await viewOfMap(page)).zoom * 10) / 10).toBe(5.6);
+  const box = (await page.locator("canvas.maplibregl-canvas").boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2 - 200, box.y + box.height / 2, { steps: 5 });
+  await page.mouse.up();
+  await page.waitForFunction(() => !(window.__maps.at(-1) as { isMoving(): boolean }).isMoving());
+  expect(Math.abs((await viewOfMap(page)).lng - X.lng)).toBeGreaterThan(0.5);
+  await page.evaluate((v) => window.__setView({ ...v }), X);
+  await expect.poll(async () => Math.abs((await viewOfMap(page)).lng - X.lng), { timeout: 5_000 }).toBeLessThan(0.001);
+  onlyOurHost(served);
+});
+
+test("a view that the map showed before is a command too: zoom in twice, then set the middle view", async ({ page }) => {
+  const served = await open(page, "case=regions");
+  await ready(page);
+  const zoomIn = page.getByRole("button", { name: "Zoom in" });
+  await zoomIn.click();
+  await page.waitForFunction(() => !(window.__maps.at(-1) as { isMoving(): boolean }).isMoving());
+  const middle = await viewOfMap(page);
+  await zoomIn.click();
+  await page.waitForFunction(() => !(window.__maps.at(-1) as { isMoving(): boolean }).isMoving());
+  expect((await viewOfMap(page)).zoom).toBeGreaterThan(middle.zoom + 0.5);
+  await page.evaluate((v) => window.__setView({ ...v }), middle);
+  await expect.poll(async () => Math.abs((await viewOfMap(page)).zoom - middle.zoom), { timeout: 5_000 }).toBeLessThan(0.001);
+  onlyOurHost(served);
+});
+
+test("each point draws its name under it", async ({ page }) => {
+  const served = await open(page, "case=single");
+  await ready(page);
+  const names = await withMap<string[]>(page, `(map) => map.queryRenderedFeatures({ layers: ["cc-point-labels"] }).map((f) => f.properties.label)`);
+  expect(names.length).toBeGreaterThan(2);
+  expect(names.every((n) => typeof n === "string" && n.length > 0)).toBe(true);
+  onlyOurHost(served);
+});
+
+test("when every tile fails, the map says so and offers Try again", async ({ page }) => {
+  const served = await open(page, "case=points", { tileStatus: 503 });
+  const alert = page.getByRole("alert");
+  await expect(alert).toContainText("The street map did not load", { timeout: 30_000 });
+  await expect(alert.getByRole("button", { name: "Try again" })).toBeVisible();
+  onlyOurHost(served);
+});
+
+test("the credit links each source, and © OpenStreetMap opens its copyright page", async ({ page }) => {
+  const served = await open(page, "case=empty");
+  await ready(page);
+  const credit = page.locator("[data-map-credit]");
+  const osm = credit.getByRole("link", { name: "© OpenStreetMap" });
+  await expect(osm).toBeVisible();
+  await expect(osm).toHaveAttribute("href", "https://www.openstreetmap.org/copyright");
+  for (const name of ["DataMeet", "Natural Earth", "Protomaps"]) await expect(credit.getByRole("link", { name })).toBeVisible();
+  expect(await credit.evaluate((el) => getComputedStyle(el).pointerEvents)).not.toBe("none");
+  onlyOurHost(served);
+});
+
+test("a card in a map of 160 px stays in the map, and its act is in reach", async ({ page }) => {
+  const served = await open(page, "case=single&height=160&card=tall");
+  await ready(page);
+  const pt = await withMap<{ x: number; y: number }>(page, `(map) => { const f = map.queryRenderedFeatures({ layers: ["cc-points"] })[0]; return map.project(f.geometry.coordinates); }`);
+  const canvas = (await page.locator("canvas.maplibregl-canvas").boundingBox())!;
+  await page.mouse.click(canvas.x + pt.x, canvas.y + pt.y);
+  const card = page.locator("[data-map-card]");
+  await expect(card).toBeVisible();
+  const rb = (await page.locator("[data-map-phase]").boundingBox())!;
+  const cb = (await card.boundingBox())!;
+  expect(cb.y).toBeGreaterThanOrEqual(rb.y);
+  expect(cb.y + cb.height).toBeLessThanOrEqual(rb.y + rb.height);
+  // The card is taller than the map, so it scrolls inside the map and never runs past its edge.
+  expect(await card.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
+  const act = card.getByRole("button", { name: "Open the deal" });
+  await act.scrollIntoViewIfNeeded();
+  const bb = (await act.boundingBox())!;
+  const hit = await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.textContent ?? "", [bb.x + bb.width / 2, bb.y + bb.height / 2]);
+  expect(hit).toContain("Open the deal");
   onlyOurHost(served);
 });

@@ -23,14 +23,15 @@
 import "maplibre-gl/dist/maplibre-gl.css";
 
 import type * as MapLibre from "maplibre-gl";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import Button from "@/components/ui/Button";
 import { Skeleton } from "@/components/ui/Skeleton";
-import { boundsOf, clampHeight, INDIA_VIEW, placeCard as cardPlace, splitMarkers, splitNote, viewMoved } from "@/lib/maps/geo";
+import { boundsOf, clampHeight, INDIA_VIEW, placeCard as cardPlace, splitMarkers, splitNote, viewMoved, ViewEchoes } from "@/lib/maps/geo";
 import { composeStyle, LAYERS, SOURCES } from "@/lib/maps/layers";
 import { canvasResolver, mapPalette, type MapPalette } from "@/lib/maps/paint";
 import { MAP_SCHEME, PAGE_WORKER_PATH, parseMapUrl } from "@/lib/maps/requests";
+import { createTileLoader, isBusy } from "@/lib/maps/tileLoader";
 import { mapStyle } from "@/lib/maps/styles";
 import type {
   MapBounds,
@@ -38,13 +39,14 @@ import type {
   MapFit,
   MapMarker,
   MapRegions,
+  MapRequest,
   MapRoute,
   MapTokens,
   MapTransport,
   MapViewState,
   StyleSpec,
 } from "@/lib/maps/types";
-import { MAP_WORDS } from "@/lib/maps/words";
+import { MAP_CREDITS, MAP_WORDS } from "@/lib/maps/words";
 
 export interface MapViewProps {
   /** Gets the bytes of each map request. A page passes `fetchTransport` (`lib/maps/host.ts`). */
@@ -85,15 +87,34 @@ let documentTransport: MapTransport | null = null;
 let enginePromise: Promise<Engine> | null = null;
 let loadedEngine: Engine | null = null;
 
+/** The tiles of the document: one call for each z/x/y, and one retry of a busy answer. */
+const tiles = createTileLoader(async (key) => {
+  const transport = documentTransport;
+  if (!transport) throw new Error("MapView has no transport");
+  const [z, x, y] = key.split("/").map(Number);
+  return transport({ kind: "tile", z, x, y }, new AbortController().signal);
+});
+
+/** One request of another kind, with the one retry of a busy answer that a tile gets too. */
+async function loadOnce(request: MapRequest, signal: AbortSignal): Promise<ArrayBuffer | null> {
+  const transport = documentTransport;
+  if (!transport) throw new Error("MapView has no transport");
+  try {
+    return await transport(request, signal);
+  } catch (err) {
+    if (!isBusy(err)) throw err;
+    await new Promise((r) => setTimeout(r, 400));
+    return transport(request, signal);
+  }
+}
+
 async function protocolLoad(params: MapLibre.RequestParameters, abort: AbortController) {
   const request = parseMapUrl(params.url);
   if (!request) throw new Error(`MapView refused a map URL outside the closed set: ${params.url}`);
-  const transport = documentTransport;
-  if (!transport) throw new Error("MapView has no transport");
-  const bytes = await transport(request, abort.signal);
+  const bytes = request.kind === "tile" ? await tiles.load(`${request.z}/${request.x}/${request.y}`) : await loadOnce(request, abort.signal);
   if (bytes === null) {
     // A tile that the street map file does not hold (204) is a 404 for MapLibre, never an empty
-    // tile. On a 404 MapLibre asks for the parent tile, and the next one up, until one holds data:
+    // tile. The source is sparse, so on a 404 MapLibre draws the nearest ancestor that holds data:
     // past zoom 6 the world outside India comes from the tiles of zoom 6. An empty tile would count
     // as data and paint the land with the colour of the water. A 404 also fires no error event.
     if (request.kind === "tile" && loadedEngine) {
@@ -139,10 +160,13 @@ function boundsOfMap(map: MapLibre.Map): MapBounds {
   return [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()];
 }
 
-/** A tile that fails is not a failed map. */
+/** An error of one tile of the street map. One tile that fails is not a failed map. */
 function isTileError(e: { tile?: unknown; sourceId?: string }): boolean {
   return Boolean(e.tile) || e.sourceId === "protomaps";
 }
+
+/** When this many tiles failed and none drew, the street map is down: the map shows the failed state. */
+const TILE_FAILURES_TO_FAIL = 3;
 
 /** Bump on each change of the mode, the density or the accent of the member. */
 function useThemeTick(): number {
@@ -188,8 +212,11 @@ export default function MapView({
   /** True once the map fitted its markers. Each new map (Try again) fits again. */
   const fitted = useRef(false);
   const mapRef = useRef<MapLibre.Map | null>(null);
-  /** The recent views that the map reported through `onViewChange`. */
-  const reported = useRef<MapViewState[]>([]);
+  /** The reports that the page may echo, and the last prop it sent (`ViewEchoes`). */
+  const [echoes] = useState(() => new ViewEchoes());
+  /** True while MapView itself moves the map (a command or the fit): such a move is no report. */
+  const selfMoving = useRef(false);
+  const [failKind, setFailKind] = useState<"load" | "tiles">("load");
   const [phase, setPhase] = useState<Phase>("loading");
   const [attempt, setAttempt] = useState(0);
   const [openId, setOpenId] = useState<string | null>(null);
@@ -261,11 +288,14 @@ export default function MapView({
     let gone = false;
     let failed = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let tileFailures = 0;
+    let tileDraws = 0;
     fitted.current = false;
-    const fail = (why: unknown) => {
+    const fail = (why: unknown, kind: "load" | "tiles" = "load") => {
       if (gone || failed) return;
       failed = true;
       console.warn("MapView: the map did not load", why);
+      setFailKind(kind);
       setPhase("failed");
     };
     loadEngine()
@@ -294,7 +324,12 @@ export default function MapView({
 
         map.on("error", (event) => {
           const e = event as unknown as { error?: Error; tile?: unknown; sourceId?: string };
-          if (isTileError(e)) return;
+          if (isTileError(e)) {
+            // The street map is down (503, or busy twice) when tiles fail and none drew.
+            tileFailures++;
+            if (tileDraws === 0 && tileFailures >= TILE_FAILURES_TO_FAIL) fail(e.error ?? e, "tiles");
+            return;
+          }
           if ((e.sourceId && BOUNDARY_SOURCES.includes(e.sourceId)) || !map.loaded()) fail(e.error ?? e);
         });
         map.on("load", () => {
@@ -304,13 +339,13 @@ export default function MapView({
           setPhase("ready");
           applyRegions(map);
         });
-        map.on("sourcedata", (e: { sourceId?: string; isSourceLoaded?: boolean }) => {
+        map.on("sourcedata", (e: { sourceId?: string; isSourceLoaded?: boolean; tile?: unknown }) => {
+          if (e.sourceId === "protomaps" && e.tile) tileDraws++;
           if (e.isSourceLoaded && (e.sourceId === SOURCES.states || e.sourceId === SOURCES.countries)) applyRegions(map);
         });
         map.on("move", () => {
           const now = viewOf(map);
-          reported.current.push(now);
-          if (reported.current.length > 60) reported.current.shift();
+          if (!selfMoving.current) echoes.report(now);
           latest.current.onViewChange?.(now);
           placeCardRef.current(map, openRef.current);
         });
@@ -366,14 +401,23 @@ export default function MapView({
     applyRegions(map);
   }, [style, phase, applyRegions]);
 
-  // The controlled view. A view that the map itself reported is an echo of a move, so it moves
-  // nothing: the echo of an older frame must not pull an animation back.
+  /** Move the map for a command or the fit. Such a move is no report, so it never comes back as an echo. */
+  const moveSelf = useCallback((map: MapLibre.Map, go: () => void) => {
+    selfMoving.current = true;
+    try {
+      go();
+    } finally {
+      selfMoving.current = false;
+    }
+  }, []);
+
+  // The controlled view: the map goes to each view that the page commands (`ViewEchoes`).
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !view || phase !== "ready") return;
-    if (reported.current.some((r) => !viewMoved(r, view))) return;
-    if (viewMoved(viewOf(map), view)) map.jumpTo({ center: [view.lng, view.lat], zoom: view.zoom });
-  }, [view, phase]);
+    if (!echoes.isCommand(view)) return;
+    if (viewMoved(viewOf(map), view)) moveSelf(map, () => map.jumpTo({ center: [view.lng, view.lat], zoom: view.zoom }));
+  }, [view, phase, echoes, moveSelf]);
 
   // The fit, once the map is ready, when no view is set.
   useEffect(() => {
@@ -383,9 +427,11 @@ export default function MapView({
     if (!box2) return;
     fitted.current = true;
     const [w, s, e, n] = box2;
-    if (w === e && s === n) map.jumpTo({ center: [w, s], zoom: 11 });
-    else map.fitBounds([[w, s], [e, n]], { padding: 48, maxZoom: 12, duration: 0 });
-  }, [phase, view, fit, split]);
+    moveSelf(map, () => {
+      if (w === e && s === n) map.jumpTo({ center: [w, s], zoom: 11 });
+      else map.fitBounds([[w, s], [e, n]], { padding: 48, maxZoom: 12, duration: 0 });
+    });
+  }, [phase, view, fit, split, moveSelf]);
 
   // The card follows its point, and closes on Escape.
   useEffect(() => {
@@ -413,6 +459,7 @@ export default function MapView({
     const at = cardPlace(cardAt, { width: el.offsetWidth, height: el.offsetHeight }, { width: outer.clientWidth, height: outer.clientHeight });
     el.style.left = `${at.left}px`;
     el.style.top = `${at.top}px`;
+    el.style.maxHeight = `${at.maxHeight}px`;
     el.dataset.side = at.below ? "below" : "above";
     el.style.visibility = "visible";
   }, [cardAt, card]);
@@ -439,7 +486,7 @@ export default function MapView({
       {card && cardAt && (
         <div
           role="group"
-          className="absolute z-20 w-72 max-w-[calc(100%-1rem)] rounded-xl border border-border bg-card p-3 text-sm text-foreground shadow-lg"
+          className="absolute z-20 w-72 max-w-[calc(100%-1rem)] overflow-auto rounded-xl border border-border bg-card p-3 text-sm text-foreground shadow-lg"
           ref={cardRef}
           style={{ left: 0, top: 0, visibility: "hidden" }}
           data-map-card=""
@@ -470,7 +517,7 @@ export default function MapView({
 
       {phase === "failed" && (
         <div role="alert" className="absolute inset-0 z-30 flex flex-col items-center justify-center gap-3 bg-muted p-4 text-center">
-          <p className="max-w-sm text-sm text-foreground">{MAP_WORDS.failed}</p>
+          <p className="max-w-sm text-sm text-foreground">{failKind === "tiles" ? MAP_WORDS.tilesFailed : MAP_WORDS.failed}</p>
           <Button
             variant="secondary"
             size="sm"
@@ -485,11 +532,15 @@ export default function MapView({
         </div>
       )}
 
-      <p
-        className="pointer-events-none absolute bottom-1 right-1 z-10 rounded bg-card/85 px-1.5 py-0.5 text-[10px] text-muted-foreground"
-      >
-        <span className="sr-only">{MAP_WORDS.creditLabel}</span>
-        <span aria-hidden="true">{MAP_WORDS.credit}</span>
+      <p className="absolute bottom-1 right-1 z-10 rounded bg-card/85 px-1.5 py-0.5 text-xs text-muted-foreground" data-map-credit="">
+        {MAP_CREDITS.map((c, i) => (
+          <Fragment key={c.name}>
+            {i > 0 && " · "}
+            <a href={c.href} target="_blank" rel="noopener noreferrer" className="hover:text-foreground hover:underline">
+              {c.name}
+            </a>
+          </Fragment>
+        ))}
       </p>
     </div>
   );

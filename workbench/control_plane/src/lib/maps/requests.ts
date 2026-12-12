@@ -71,8 +71,28 @@ export function parseMapUrl(url: string): MapRequest | null {
   return null;
 }
 
-/** The path on our own host that serves a request. */
+/** True for a request of the closed set, checked part by part (a request can come from a frame). */
+export function validRequest(r: MapRequest): boolean {
+  switch (r.kind) {
+    case "tile":
+      return validTile(r.z, r.x, r.y);
+    case "boundary":
+      return (BOUNDARY_NAMES as readonly string[]).includes(r.name);
+    case "glyph":
+      return (FONT_STACKS as readonly string[]).includes(r.stack) && Number.isInteger(r.start) && r.start % 256 === 0 && r.start >= 0 && r.start <= 65280;
+    case "sprite":
+      return (r.name === "light" || r.name === "dark") && (r.ratio === 1 || r.ratio === 2) && (r.ext === "json" || r.ext === "png");
+    default:
+      return false;
+  }
+}
+
+/**
+ * The path on our own host that serves a request. It checks the request itself, so a name or a
+ * number from outside the closed set never reaches a path: no `..`, no zoom past the file.
+ */
 export function requestPath(r: MapRequest): string {
+  if (!validRequest(r)) throw new Error(`MapView refused a map request outside the closed set: ${JSON.stringify(r)}`);
   switch (r.kind) {
     case "tile":
       return `/api/maps/tiles/${r.z}/${r.x}/${r.y}`;

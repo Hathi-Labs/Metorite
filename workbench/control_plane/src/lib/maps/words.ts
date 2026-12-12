@@ -11,7 +11,17 @@ export const MAP_WORDS = {
   zoomIn: "Zoom in",
   zoomOut: "Zoom out",
   closeCard: "Close the card",
-  /** The credit line. It is always on (CRX rule 7, the ODbL of OpenStreetMap). */
-  credit: "DataMeet · Natural Earth · © OpenStreetMap",
-  creditLabel: "Map data: DataMeet (India outline CC0, states CC BY 2.5 India), Natural Earth, © OpenStreetMap contributors (ODbL)",
+  tilesFailed: "The street map did not load. Its server did not answer. Try again in a minute.",
 } as const;
+
+/**
+ * The credit line, always on and always in view (CRX rule 7). Each source is a link. The link of
+ * OpenStreetMap says "© OpenStreetMap" and opens its copyright page, as the attribution guidelines
+ * of the OSMF ask for an ODbL map.
+ */
+export const MAP_CREDITS = [
+  { name: "DataMeet", href: "https://github.com/datameet/maps" },
+  { name: "Natural Earth", href: "https://www.naturalearthdata.com/" },
+  { name: "Protomaps", href: "https://protomaps.com/" },
+  { name: "© OpenStreetMap", href: "https://www.openstreetmap.org/copyright" },
+] as const;

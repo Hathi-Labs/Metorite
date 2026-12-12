@@ -24,7 +24,7 @@ RESEARCH = REPO / "project-docs" / "research" / "crm_map_2026-12"
 
 FILES = {
     "india-outline.geojson": ("india-outline", "outline", "CC0-1.0", "DataMeet"),
-    "india-states.geojson": ("india-states", "state", "CC-BY-2.5-IN", "DataMeet"),
+    "india-states.geojson": ("india-states", "state", "CC-BY-4.0", "DataMeet"),
     "countries.geojson": ("countries", "country", "public-domain", "Natural Earth"),
 }
 
