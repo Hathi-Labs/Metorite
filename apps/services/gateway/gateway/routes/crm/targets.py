@@ -59,8 +59,10 @@ from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
 from acb_auth import UserContext, get_current_user
+from acb_common.brand import branded
 from fastapi import Depends, HTTPException, Request
 from gateway.routes.crm import change_log, flags
+from gateway.routes.crm import reports as _reports
 from gateway.routes.crm.access import ADMIN_PERMISSION
 from gateway.routes.crm.change_log import Change, Logged, log_change
 from gateway.routes.crm.core import (
@@ -76,7 +78,7 @@ from gateway.routes.crm.currency import DEFAULT_CURRENCY, normalise_currency, or
 from gateway.routes.crm.field_sql import crm_zone
 from gateway.routes.crm.own_modules import _read_body, _refused
 from gateway.routes.crm.records import ACTIVE_MEMBER_RULE
-from gateway.routes.crm.reports import _amount, _deal_scope, _deal_stages, closed_in
+from gateway.routes.crm.reports import _deal_scope, _deal_stages, closed_in
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import text
 
@@ -90,11 +92,12 @@ LINES_MAX = 200
 AMOUNT_MAX = Decimal("10000000000000")
 #: The words of a member who is no CRM admin.
 ADMIN_TEXT = "Only a CRM admin can set a target. Ask a CRM admin."
-#: The words of a Mirror CRM.
-MIRROR_TEXT = (
-    "Targets need a CRM that Metorite keeps. A copy of Zoho has no close dates, "
-    "so each target would read 0%."
-)
+#: The words of a Mirror CRM, with the product name of this process.
+def _mirror_text() -> str:
+    return branded(
+        "Targets need a CRM that Metorite keeps. A copy of Zoho has no close dates, "
+        "so each target would read 0%."
+    )
 
 _GUARDS = [Depends(flags.require_crm_targets)]
 
@@ -306,7 +309,7 @@ async def _line(db: Any, row: Any, window: Window, lanes: list[Any],
         owner=row.owner_email, lanes=lanes)
     code = normalise_currency(row.currency)
     amount = Decimal(row.amount)
-    won_amount = _amount(won, code)
+    won_amount = _reports._amount(won, code)
     others = [c for c in ordered_currencies(getattr(d, "currency", None) for d in won)
               if c != code]
     return TargetLine(
@@ -321,7 +324,7 @@ async def _line(db: Any, row: Any, window: Window, lanes: list[Any],
         won_deals=sum(1 for d in won if normalise_currency(getattr(d, "currency", None)) == code),
         percent=_percent(won_amount, amount),
         apart=[
-            WonApart(currency=c, amount=_amount(won, c),
+            WonApart(currency=c, amount=_reports._amount(won, c),
                      deals=sum(1 for d in won
                                if normalise_currency(getattr(d, "currency", None)) == c))
             for c in others
@@ -383,7 +386,7 @@ async def list_targets(
     its won side. With no ``start``, the period of today in the CRM zone."""
     kind, day = _kind(period), _day(start)
     async with _tenant_session() as db:
-        await refuse_in_mirror_mode(db, "mirror_mode_targets", MIRROR_TEXT)
+        await refuse_in_mirror_mode(db, "mirror_mode_targets", _mirror_text())
         return await _answer(db, user, await window_of(db, kind, day))
 
 
@@ -600,7 +603,7 @@ async def set_target(
     pipeline = checked_uuid(body.pipeline_id, "pipeline_id") if body.pipeline_id else None
     via = await change_log.via_of(request)
     async with _tenant_session() as db:
-        await refuse_in_mirror_mode(db, "mirror_mode_targets", MIRROR_TEXT)
+        await refuse_in_mirror_mode(db, "mirror_mode_targets", _mirror_text())
         await _lock(db)
         window = await window_of(db, body.period, body.start)
         wanted = Target(id=str(uuid.uuid4()), kind=window.kind, start=window.start,

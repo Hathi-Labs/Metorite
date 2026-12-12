@@ -624,6 +624,8 @@ async def test_the_response_says_what_happened_table_by_table(
         "studio_shared_views": 1,
         # WS-STU J2d: her one skill that the org shares stays with the org.
         "studio_shared_skills": 1,
+        # CRX 9c: the fake holds no target of hers. A target stays with the plan.
+        "crm_member_targets": 0,
     }
 
 

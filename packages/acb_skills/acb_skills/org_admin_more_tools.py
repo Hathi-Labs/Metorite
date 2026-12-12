@@ -1629,7 +1629,7 @@ _PURGE_KEEPS: frozenset[str] = frozenset({
     "audit_entries", "audit_events", "agent_runs", "shared_rooms", "apps", "workflows",
     "meetings", "knowledge_proposals", "agent_run_strands", "agent_run_starts", "cycle_capacity",
     "shared_app_installs", "shared_private_app_installs", "studio_shared_views",
-    "studio_shared_skills",
+    "studio_shared_skills", "crm_member_targets",
 })
 #: The losses that ``purge_member_rows`` adds outside ``_PURGE_DELETES``.
 _PURGE_MORE_LOSSES = ("the Drive sources of the member, with their keys, and the calendar "
