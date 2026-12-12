@@ -1,7 +1,7 @@
 # Agent Architecture — how agents are declared, stored, and run
 
 **Status:** Active · **Date:** 2026-08-03 · verified against code on 2026-08-03 · **Owner:** vjvarada
-**Updated:** 2026-12-12. §12.2 WS-8c item 37 (task 6229, owner, 2026-12-12) amends item 34. A call of `call_operation` gets the class of its operation. A read then runs with no card. Item 37 is BUILT under the flag of item 34. 2026-12-10: §12.2 WS-8c item 36 (task 6023, owner order of 2026-12-10) completes items 34 and 35. The mail pack loads in a run that holds a connected system. A run that starts with mail keeps its systems whole. Each write keeps its card. Item 36 is BUILT under the same flag. 2026-12-07: §12.2 WS-8c item 35 (PERM-1b, task 5527, owner directive of about 08:20 UTC) extends item 34 across the app. A platform read runs with no card after outside content, and a member's `no_egress` run that outside content holds keeps its platform reads. A covered run (H-236) keeps its whole hold, and each write and send keeps the card. Item 35 is BUILT dark behind `PERM_READ_GRANT_ORGS`. Earlier on 2026-12-07: §12.2 WS-8c item 34 (PERM-1, task 5527, owner directive) adds one grant at connection. A read of a granted MCP server or API connection runs with no card in a member's chat, also after the chat read mail. Item 34 is BUILT dark behind `PERM_READ_GRANT_ORGS`, and the flip waits for the owner's preview. 2026-11-17: §12.2 WS-8c item 33 (MCP-NC1, task 3603, owner directive) amends H-299. A run that a verified member started in Metorite calls an MCP tool with no card. A run with no member, and a WhatsApp run, still refuse a tool that does not say read-only. A new server has "always confirm" off, and a re-register keeps the stored switch. Item 33 is BUILT on branch `mt-7b0b9e6d-mcp-cards-off`, and it waits for the verifier and the merge. 2026-11-04: §12.2 WS-8c adds the admin's read-only key for each MCP server (MCP-C2, item 32, owner request). Item 32 is built on branch `mcp-c2-read-only-key`, and it waits for the verifier and the merge. 2026-10-12: §12.2 WS-8c adds the admin's "always confirm" switch for each MCP server (H-300, item 31). It also adds on-demand MCP tools (items 22 to 30), merged in #922. Earlier the same day, it added the MCP confirmation card (H-299, items 13 to 17) and its hardening (items 18 to 21). 2026-10-11: §12.2 WS-8c is re-scoped: MAF agents get an MCP client behind `MAF_MCP_ORGS`, and the production flip is gate `enforcement-flip`. On 2026-10-03, `apis-config` moved to native MAF, and `task-manager` stays on the Copilot path until H-215 (§11.3.1).
+**Updated:** 2026-12-12. §12.2 WS-8c item 38 (task 6229, PR 2 of 2) adds "approved once". A card that a member approved for one operation holds for 30 days. The member can withdraw it in Settings. Item 38 is BUILT for all orgs. §12.2 WS-8c item 37 (task 6229, owner, 2026-12-12) amends item 34. A call of `call_operation` gets the class of its operation. A read then runs with no card. Item 37 is BUILT under the flag of item 34. 2026-12-10: §12.2 WS-8c item 36 (task 6023, owner order of 2026-12-10) completes items 34 and 35. The mail pack loads in a run that holds a connected system. A run that starts with mail keeps its systems whole. Each write keeps its card. Item 36 is BUILT under the same flag. 2026-12-07: §12.2 WS-8c item 35 (PERM-1b, task 5527, owner directive of about 08:20 UTC) extends item 34 across the app. A platform read runs with no card after outside content, and a member's `no_egress` run that outside content holds keeps its platform reads. A covered run (H-236) keeps its whole hold, and each write and send keeps the card. Item 35 is BUILT dark behind `PERM_READ_GRANT_ORGS`. Earlier on 2026-12-07: §12.2 WS-8c item 34 (PERM-1, task 5527, owner directive) adds one grant at connection. A read of a granted MCP server or API connection runs with no card in a member's chat, also after the chat read mail. Item 34 is BUILT dark behind `PERM_READ_GRANT_ORGS`, and the flip waits for the owner's preview. 2026-11-17: §12.2 WS-8c item 33 (MCP-NC1, task 3603, owner directive) amends H-299. A run that a verified member started in Metorite calls an MCP tool with no card. A run with no member, and a WhatsApp run, still refuse a tool that does not say read-only. A new server has "always confirm" off, and a re-register keeps the stored switch. Item 33 is BUILT on branch `mt-7b0b9e6d-mcp-cards-off`, and it waits for the verifier and the merge. 2026-11-04: §12.2 WS-8c adds the admin's read-only key for each MCP server (MCP-C2, item 32, owner request). Item 32 is built on branch `mcp-c2-read-only-key`, and it waits for the verifier and the merge. 2026-10-12: §12.2 WS-8c adds the admin's "always confirm" switch for each MCP server (H-300, item 31). It also adds on-demand MCP tools (items 22 to 30), merged in #922. Earlier the same day, it added the MCP confirmation card (H-299, items 13 to 17) and its hardening (items 18 to 21). 2026-10-11: §12.2 WS-8c is re-scoped: MAF agents get an MCP client behind `MAF_MCP_ORGS`, and the production flip is gate `enforcement-flip`. On 2026-10-03, `apis-config` moved to native MAF, and `task-manager` stays on the Copilot path until H-215 (§11.3.1).
 **Supersedes:** the distributed-repo framing in the 2026-07-26 first draft of this file.
 
 > **Read §12.1 before writing any code against this spec.** Roughly 60% of what §12 calls
@@ -1504,6 +1504,33 @@ Those kinds of restrictions should not be there across the app."
       operation replaces the generic description.
     - **Fences.** `test_mcp_op_class.py` (new), `test_perm_read_grant.py` and
       `test_maf_mcp_confirm.py`.
+
+38. **Approved once** (task 6229, PR 2 of 2, owner, 2026-12-12: "if the MCP was already
+    approved once, there is no need for continuously asking for reading approval. have this
+    for all orgs"). It extends item 37. Item 38 is BUILT for all orgs, with no flag.
+    - **The rule.** A member approves a card for one operation of one server. The same
+      member's later calls of that operation then run with no card for 30 days. The
+      operation is the `operation_id` of a `call_operation`, else the remote tool name. A
+      write of another operation still asks once. "Always confirm" on the server asks every
+      time, and it reads nothing and stores nothing. A denied card stores nothing.
+    - **The table.** `mcp_call_approvals` (migration 770, FORCE RLS). One row for each
+      organization, member, server identity and operation. The server identity is the SHA-256
+      of the server URL and the registry row id, so a server that moves asks again. A new
+      approval updates the row, resets the dates and clears `withdrawn_at`.
+    - **The gate.** `_McpPermissionGate._gate` reads the store before `_card_refusal`, only
+      for a verified member who can answer a card. A run with no member and a run that refuses
+      cards (WhatsApp) never read and never write. The org is the bound tenant. The member is
+      the verified member of the run. A tool argument names neither (R5). The read fails
+      closed: any fault asks the card. A fault of the write is logged and the call goes on.
+      The log lines `mcp.approval_remembered` and `mcp.approval_used` name the server and
+      the operation, cut to 100 characters, and never the label.
+    - **The routes.** `GET /me/mcp-approvals` lists the member's own active rows.
+      `POST /me/mcp-approvals/{id}/withdraw` sets `withdrawn_at`, only for a row of the same
+      organization and the same member, else 404. Settings, Assistant settings, "Apps you
+      approved" lists the rows with a Withdraw button.
+    - **Fences.** `test_mcp_approved_once.py` (the gate), `test_mcp_approvals_r8.py` (R8, the
+      SQL, RLS and the member filter), `test_tenant_coverage.py` and
+      `ApprovedApps.test.ts` with `api/me/mcp-approvals/route.test.ts`.
 
 **The pinned client.** `outbound_guard.mcp_client(url)` runs `check_url`. Then it sends each
 request to the address that the check resolved, with the host name as SNI. It allows `https` on

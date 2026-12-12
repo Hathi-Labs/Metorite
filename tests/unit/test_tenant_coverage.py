@@ -693,6 +693,22 @@ def test_the_crm_lead_assign_rules_are_tenant_scoped(table: str) -> None:
     assert f"ALTER TABLE {table} FORCE  ROW LEVEL SECURITY" in policies
 
 
+@pytest.mark.parametrize("table", ["mcp_call_approvals"])
+def test_the_mcp_call_approvals_table_is_tenant_scoped(table: str) -> None:
+    """Task 6229 (``agent_architecture.md`` §12.2, item 38). A row names a member and
+    an operation of one organization. It may not be exempt, and the committed policy
+    phase must carry it (R5). Mutation: remove it from ``generated/04``, and this
+    fails."""
+    gen = _generator()
+    assert table in gen.discover_tables()
+    assert table not in gen.EXEMPT
+    assert table not in gen.HOMONYM_BLOCKED
+    policies = (_REPO / "infra" / "postgres" / "generated" / "04_policies.sql").read_text(
+        encoding="utf-8",
+    )
+    assert f"ALTER TABLE {table} FORCE  ROW LEVEL SECURITY" in policies
+
+
 @pytest.mark.parametrize("table", ["crm_deleted_records"])
 def test_the_crm_recycle_bin_is_tenant_scoped(table: str) -> None:
     """CRX 6d (task 6114, ``crm_complete.md`` §12). The bin holds deleted records of a

@@ -1010,6 +1010,22 @@ def seed_approvals(conn: psycopg.Connection) -> None:
     print(f"  {len(APPROVALS)} pending approvals")
 
 
+def seed_mcp_approval(conn: psycopg.Connection, org: str) -> None:
+    """One approved-once row for the seeded member (task 6229, item 38), so that
+    Settings, Assistant settings, "Apps you approved" has a row to show. The
+    identity is a made-up server. No chat run ever matches it."""
+    conn.execute(
+        "INSERT INTO mcp_call_approvals (organization_id, member_email, server, "
+        "server_identity, operation, label, expires_at) VALUES "
+        "(%s::uuid, %s, 'Demo accounts app', repeat('0', 64), 'list_invoices', "
+        "'List the invoices of a client', now() + interval '30 days') "
+        "ON CONFLICT (organization_id, member_email, server_identity, operation) "
+        "DO UPDATE SET withdrawn_at = NULL, expires_at = EXCLUDED.expires_at",
+        (org, ME),
+    )
+    print("  1 approved MCP operation")
+
+
 # ── 8. A second organization, so a cross-tenant leak shows ────────────────
 #
 # One organization cannot show a tenancy bug: every row is "mine". This one is
@@ -1181,6 +1197,7 @@ def main() -> None:
     if "approvals" in todo:
         print("approvals:")
         seed_approvals(conn)
+        seed_mcp_approval(conn, org)
     if "second_org" in todo:
         print("second organization:")
         seed_second_org(conn, api, org)

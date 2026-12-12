@@ -1191,6 +1191,13 @@ CREATE POLICY crm_deleted_records_tenant_isolation ON crm_deleted_records
     USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
     WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
 
+ALTER TABLE mcp_call_approvals ENABLE ROW LEVEL SECURITY;
+ALTER TABLE mcp_call_approvals FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS mcp_call_approvals_tenant_isolation ON mcp_call_approvals;
+CREATE POLICY mcp_call_approvals_tenant_isolation ON mcp_call_approvals
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
 ALTER TABLE summary_run ENABLE ROW LEVEL SECURITY;
 ALTER TABLE summary_run FORCE  ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS summary_run_tenant_isolation ON summary_run;

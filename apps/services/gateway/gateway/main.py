@@ -3001,6 +3001,15 @@ except Exception:  # pragma: no cover
     pass
 
 try:
+    # Task 6229, WS-8c item 38 — the member's approved MCP operations and
+    # the withdraw (`agent_architecture.md` 12.2). Not dark: all orgs.
+    from gateway.routes.mcp_approvals import router as _mcp_approvals_router
+
+    app.include_router(_mcp_approvals_router)
+except Exception:  # pragma: no cover
+    pass
+
+try:
     # WS-MCP MCP-P1b-1 — the routes of an app request
     # (external_agent_access.md §19.5): the ask of an agent, the member's list,
     # one read and the member's decision. The store is

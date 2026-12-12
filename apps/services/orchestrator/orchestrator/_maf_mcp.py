@@ -251,7 +251,14 @@ from acb_common.url_mask import HELD_MIN as _SHARED_HELD_MIN
 from acb_common.url_mask import key_like as _key_like
 from acb_skills.permission_policy import MCP_HINT_NAMES
 
-from orchestrator.mcp_op_class import CONNECTION_ID_KEY, DESCRIBE_TOOL, GENERIC_TOOL, OpClass, OpClassifier
+from orchestrator.mcp_op_class import (
+    CONNECTION_ID_KEY,
+    DESCRIBE_TOOL,
+    GENERIC_TOOL,
+    OpClass,
+    OpClassifier,
+    op_id_of,
+)
 from orchestrator.mcp_op_class import READ as READ_CLASS
 
 if TYPE_CHECKING:
@@ -3961,6 +3968,16 @@ def _make_gate_class() -> type:
                 rec.update(read_only=True, outcome="ok")
                 await remote_call()
                 return
+            # Task 6229, item 38: "approved once". A member who approved this
+            # operation of this server in the last 30 days runs it with no
+            # card. "Always confirm" never reads and never writes the store.
+            # The read fails closed: a fault gives no approval, so the card asks.
+            memory = await self._approval_key(owner, always, api, remote, arguments)
+            if memory is not None and await self._remembered(memory, server):
+                _log.info("mcp.confirm", server=server, tool=name, outcome="remembered")
+                rec.update(outcome="ok")
+                await remote_call()
+                return
             refusal = _card_refusal(self.member_present)
             if refusal is not None:
                 text, code = refusal
@@ -3987,7 +4004,40 @@ def _make_gate_class() -> type:
                 return
             _log.info("mcp.confirm", server=server, tool=name, outcome="approved")
             rec["outcome"] = "card_approved"
+            if memory is not None:
+                from orchestrator import mcp_approvals
+
+                await mcp_approvals.remember(
+                    memory[0], memory[1], owner, server, memory[3],
+                    (op_class.summary if op_class is not None else "") or memory[3])
             await remote_call()
+
+        async def _approval_key(self, owner: Any, always: bool, api: Any, remote: str,
+                                arguments: dict[str, Any]) -> tuple[str, str, Any, str] | None:
+            """``(org, member, owner, operation)`` for the approved-once store, or None.
+
+            None unless a verified member runs this call and can answer a card,
+            the server is known, it does not always confirm, and the call is
+            no API tool. The org and the member come from the run binding (R5)."""
+            if api is not None or owner is None or always:
+                return None
+            if not self.member_present or _refuses_cards():
+                return None
+            from orchestrator import mcp_approvals
+
+            org, member = mcp_approvals.bound_org(), mcp_approvals.run_member()
+            operation = op_id_of(remote, arguments) or remote
+            if not (org and member and operation):
+                return None
+            return org, member, owner, operation
+
+        @staticmethod
+        async def _remembered(memory: tuple[str, str, Any, str], server: str) -> bool:
+            """True when the store holds an active approval for *memory*."""
+            from orchestrator import mcp_approvals
+
+            return await mcp_approvals.is_remembered(
+                memory[0], memory[1], memory[2], memory[3], server=server)
 
         async def _op_class(self, owner: Any, server: str, remote: str,
                             arguments: dict[str, Any]) -> OpClass | None:

@@ -15,6 +15,7 @@
 
 import { AppTopBar } from "@/components/AppTopBar";
 import { useAssistantProfileRead } from "@/lib/useAssistantProfileEnabled";
+import ApprovedAppsSection from "./ApprovedApps";
 import AssistantPane from "./AssistantPane";
 import { AssistantPageBody } from "./AssistantPageBody";
 
@@ -34,6 +35,10 @@ export default function AssistantSettingsPage() {
         <AssistantPageBody state={state} onRetry={refresh}>
           <AssistantPane />
         </AssistantPageBody>
+        {/* Task 6229: for all orgs, so it sits outside the profile switch. */}
+        <div className="mx-auto mt-8 max-w-3xl">
+          <ApprovedAppsSection />
+        </div>
       </div>
     </div>
   );
