@@ -253,7 +253,7 @@ class TestTheScopesBySource:
         "MBT_abcdEFGH",                          # the start, in any case
         "box mbt_abcd\u200befgh",               # split by a zero-width space
         "box mbt_abcd\u202eefgh",               # split by a bidi override
-    ])
+    ], ids=["whole", "after-words", "start-any-case", "zero-width-split", "bidi-split"])
     def test_a_name_that_holds_a_box_token_is_refused(self, name):
         """BOX-ON-3 (task 5302): the mint refuses a token, or its start, as a
         box name. The clean runs first, so a split token is whole again. The
