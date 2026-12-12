@@ -57,22 +57,36 @@ SHARED = [{"ref": "knowledge:page-1", "digest": DIGEST}]
 
 
 class PlainRows(Rows):
-    """The ask rows, with the question column and the read of the plain cards
-    that the member approved live (``pending_ask.plain_approved_since``)."""
+    """The ask rows, with the read of each card that the member approved
+    after a parked card was asked (``pending_ask.approvals_since``)."""
 
-    def park(self, rid: str, **kw: Any) -> None:  # type: ignore[override]
-        super().park(rid, **kw)
-        self.rows[rid]["question"] = self.rows[rid]["payload"]["title"]
-
-    def plain_approved_since(self, org: str, *, thread_id: str, member: str, since: str,
-                             request_id: str, titles: tuple[str, ...]) -> list[dict[str, Any]]:
-        return [{"request_id": r["request_id"], "answered_at": r["answered_at"]}
+    def approvals_since(self, org: str, *, thread_id: str, member: str, since: str,
+                        request_id: str) -> list[dict[str, Any]]:
+        return [{"request_id": r["request_id"], "answer": r["answer"],
+                 "answered_at": r["answered_at"]}
                 for r in self.rows.values()
                 if r["state"] == "answered" and r["thread_id"] == thread_id
                 and r["actor_email"] == member and r["request_id"] != request_id
                 and r.get("answered_at", "") > since
-                and str(r.get("answer") or "").strip().upper() == "APPROVE"
-                and r.get("question") in titles]
+                and (str(r.get("answer") or "").strip().upper() == "APPROVE"
+                     or str(r.get("answer") or "").startswith("APPROVE "))]
+
+
+def seam_sends(monkeypatch, sends: Any) -> None:
+    """``POST /email/send`` as the fake of ``install_sends``, with the one
+    step of the real route that the late act needs: the sent-mail mark
+    before the provider call (``test_email_sent_mark.py`` tests the route)."""
+    from gateway.routes.email.transport import send as snd
+    from gateway.routes.email.transport import sent_mark
+
+    fake = snd.send_email
+
+    async def send(req: Any, background: Any, user: Any) -> dict[str, Any]:
+        await sent_mark.note_send(user.organization_id, user.email, subject=req.subject,
+                                  to=req.to, cc=req.cc, bcc=req.bcc)
+        return await fake(req, background, user)
+
+    monkeypatch.setattr(snd, "send_email", send)
 
 
 @pytest.fixture()
@@ -91,9 +105,10 @@ def world(monkeypatch) -> dict[str, Any]:
     redis = F.install_redis(monkeypatch)
     db = F.install_db(monkeypatch)
     sends = F.install_sends(monkeypatch)
+    seam_sends(monkeypatch, sends)
     monkeypatch.setattr(nm, "_tenant_session", hc._tenant_session)
     rows = PlainRows()
-    monkeypatch.setattr(pending_ask, "plain_approved_since", rows.plain_approved_since)
+    monkeypatch.setattr(pending_ask, "approvals_since", rows.approvals_since)
     monkeypatch.setattr(pending_ask, "read_ask", rows.read_ask)
     monkeypatch.setattr(pending_ask, "move_ask", rows.move_ask)
     monkeypatch.setattr(pending_ask, "twin_approved_since", rows.twin_approved_since)
@@ -534,14 +549,165 @@ async def test_a_newer_plain_card_of_another_mail_lets_the_old_card_send(world) 
     assert len(world["sends"].mails) == 1
 
 
-async def test_a_newer_reply_card_does_not_stop_the_old_card(world) -> None:
-    """A reply card says "Send this reply?", and a reply is another mail."""
+def _reply_answer() -> str:
+    return "APPROVE " + json.dumps({"reply": {
+        "action": "send", "reply_all": True, "body": "Thanks.",
+        "to": [TO[0]], "cc": [], "message_id": F.MAIL}})
+
+
+async def test_a_newer_reply_form_does_not_stop_the_old_card(world) -> None:
+    """A reply form answers an email, so it is another mail."""
     a = await _parked_plain(world)
-    rid = "d" * 32
-    world["rows"].park(rid, title="Send this reply?", detail="From Work · Re: x")
-    world["rows"].rows[rid].update(state="answered", answer="APPROVE",
-                                   answered_at=late_card_now())
+    world["rows"].answered("d" * 32, _reply_answer(), title="Reply to p1?")
     assert (await _press(a))["card"]["action"] == "send"
+
+
+@pytest.mark.parametrize("title,answer", [
+    ("Send this draft?", "APPROVE"),
+    ("Send this draft at 09:00 UTC?", "APPROVE"),
+    ("Send this reply?", "APPROVE"),
+    ("Send this mail?", 'APPROVE {"rows": ["r1"]}'),
+], ids=["draft", "draft_at", "plain_reply", "held_rows"])
+async def test_any_newer_approved_card_of_the_chat_stops_the_old_card(
+    world, title: str, answer: str,
+) -> None:
+    """Review of 41961414, P1: no title list. A draft sent live, a scheduled
+    draft, a plain reply and the held rows card may each carry this mail.
+    Only a live mark or a form answer of another mail lets A go. Mutation:
+    bring back a title list, or let an answer that does not parse pass."""
+    a = await _parked_plain(world)
+    world["rows"].answered("d" * 32, answer, title=title)
+    detail = await _refused(a)
+    assert detail["outcome"] == late_card.NEWER_ANSWERED
+    assert world["sends"].mails == []
+    assert world["rows"].rows[a]["state"] == "closed"
+
+
+# ── 5c. The member's sent-mail mark (reviews of 41961414) ──────────────────
+
+
+async def _sent_elsewhere(**over: Any) -> None:
+    """The mail went another way: the seam of each send route wrote the mark
+    (a draft sent live, a schedule, the held rows card, another chat)."""
+    from gateway.routes.email.transport import sent_mark
+
+    mail: dict[str, Any] = {"subject": SUBJECT, "to": TO, "cc": CC, "bcc": []}
+    mail.update(over)
+    assert await sent_mark.note_send(F.ORG, F.MEMBER, **mail)
+
+
+@pytest.mark.parametrize("case", ["another_thread", "settle_failed", "draft_sent",
+                                  "one_person", "upper_case"])
+async def test_a_mail_sent_another_way_stops_the_old_card(world, case: str) -> None:
+    """Card A parks. The same mail then goes another way, and no row of A's
+    thread says so: B lives in another chat, or B's settle failed and its row
+    stays open, or the member sent a draft. A late press of A sends nothing.
+    Mutation: drop ``_refuse_sent_mail`` and ``_take_mail``."""
+    a = await _parked_plain(world)
+    if case == "another_thread":
+        world["rows"].answered("e" * 32, "APPROVE", thread="chat-thread-9")
+        await _sent_elsewhere()
+    elif case == "settle_failed":
+        world["rows"].park("e" * 32, state="open", title="Send this email?")
+        await _sent_elsewhere()
+    elif case == "draft_sent":
+        await _sent_elsewhere(to=TO[:3], cc=[], bcc=["records@contoso.test"])
+    elif case == "one_person":
+        await _sent_elsewhere(to=[CC[1]], cc=[])
+    else:
+        await _sent_elsewhere(subject="  PLANT visit  on friday ", to=[TO[0].upper()], cc=[])
+    detail = await _refused(a)
+    assert detail["outcome"] == late_card.NEWER_SENT
+    assert world["sends"].mails == []
+    assert world["rows"].rows[a]["state"] == "closed"
+
+
+@pytest.mark.parametrize("over", [{"subject": "Quarterly numbers"},
+                                  {"to": ["z@contoso.test"], "cc": []}],
+                         ids=["other_subject", "other_people"])
+async def test_another_mail_sent_another_way_lets_the_old_card_send(world, over) -> None:
+    """Mutation: key the mark by the member alone, or by the subject alone."""
+    a = await _parked_plain(world)
+    await _sent_elsewhere(**over)
+    assert (await _press(a))["card"]["action"] == "send"
+    assert len(world["sends"].mails) == 1
+
+
+async def test_a_mail_sent_before_the_card_was_asked_lets_it_send(world) -> None:
+    """The member sent the mail, then asked for it again, and the card of the
+    second send parked. Mutation: drop the time test of ``sent_since``."""
+    from acb_common.tenant_redis import key, organization_scope
+    from gateway.routes.email.transport import sent_mark
+
+    await _sent_elsewhere()
+    old = "2000-01-01T00:00:00+00:00"
+    with organization_scope(F.ORG):
+        k = key(sent_mark.NAMESPACE, sent_mark._member(F.MEMBER),
+                sent_mark.subject_digest(SUBJECT)).value
+    world["redis"].hashes[k] = {p: old for p in world["redis"].hashes[k]}
+    a = await _parked_plain(world)
+    assert (await _press(a))["card"]["action"] == "send"
+
+
+async def test_the_late_send_writes_the_mark_so_a_second_card_stops(world) -> None:
+    """The late send goes through ``POST /email/send``, so it writes the mark.
+    A third card of the mail, in another thread, then sends nothing."""
+    a = await _parked_plain(world)
+    assert (await _press(a))["card"]["action"] == "send"
+    out = await nm.plain_mail_card(_request(card_thread_id="chat-thread-9"), F.user())
+    world["rows"].park(out["card_id"], thread="chat-thread-9", title="Send this email?")
+    with pytest.raises(HTTPException) as exc:
+        await _press(out["card_id"], thread="chat-thread-9")
+    assert exc.value.detail["outcome"] == late_card.NEWER_SENT
+    assert len(world["sends"].mails) == 1
+
+
+async def test_a_fault_of_the_sent_mark_read_keeps_the_card(world, monkeypatch) -> None:
+    from gateway.routes.email.transport import sent_mark
+
+    a = await _parked_plain(world)
+
+    async def broken(*_a: Any, **_k: Any) -> Any:
+        raise ConnectionError("redis down")
+
+    monkeypatch.setattr(sent_mark, "sent_since", broken)
+    with pytest.raises(HTTPException) as exc:
+        await _press(a)
+    assert exc.value.status_code == 503
+    assert world["rows"].rows[a]["state"] == "parked"
+    assert world["sends"].mails == []
+
+
+@pytest.mark.parametrize("step", ["sent_after_claim", "claim_lost", "claim_fault"])
+async def test_the_take_after_the_claim_fails_closed(world, monkeypatch, step: str) -> None:
+    """A send that lands between the first read and THE claim, a lost
+    ``SET NX`` and a fault each send nothing, and the mark says not sent.
+    Mutation: drop ``_take_mail``."""
+    from gateway.routes.email.transport import sent_mark
+
+    a = await _parked_plain(world)
+    real = sent_mark.sent_since
+    reads: list[int] = []
+
+    async def second_read_sees_a_send(*args: Any, **kw: Any) -> bool:
+        reads.append(1)
+        return len(reads) > 1 or await real(*args, **kw)
+
+    async def lost(*_a: Any, **_k: Any) -> bool:
+        return False
+
+    async def broken(*_a: Any, **_k: Any) -> bool:
+        raise ConnectionError("redis down")
+
+    if step == "sent_after_claim":
+        monkeypatch.setattr(sent_mark, "sent_since", second_read_sees_a_send)
+    else:
+        monkeypatch.setattr(sent_mark, "claim_late", lost if step == "claim_lost" else broken)
+    detail = await _refused(a)
+    want = late_card.NOT_SENT if step == "claim_fault" else late_card.NEWER_SENT
+    assert detail["outcome"] == want
+    assert world["sends"].mails == []
+    assert (await card_sent.read(F.user(), a))["state"] == card_sent.NOT_SENT
 
 
 async def test_a_fault_of_the_live_read_keeps_the_card(world, monkeypatch) -> None:
@@ -612,6 +778,7 @@ def _agent(monkeypatch, gw: _Gw, answer: Any = True) -> tuple[Any, list[dict[str
     monkeypatch.setattr(agents, "_edit_card_open", lambda: False)
     monkeypatch.setattr(agents, "_run_thread", lambda: THREAD)
     monkeypatch.setattr("acb_skills.ask_tools.reply_card_channel_open", lambda: True)
+    monkeypatch.setattr("acb_skills.ask_tools.rows_card_channel_open", lambda: True)
     monkeypatch.setattr("acb_skills.ask_tools.confirmation_channel_open", lambda: True)
     monkeypatch.setattr("acb_skills.ask_tools.request_confirmation", card)
     return agents, cards
@@ -634,7 +801,6 @@ async def test_the_tool_records_the_card_then_a_live_approve_sends_as_before(
     send = gw.calls[3][2]
     assert gw.calls[2][2] == {"card_thread_id": THREAD, "approved": "true"}
     assert cards[0]["request_id"] == "ab" * 16
-    assert cards[0]["title"] == late_card.PLAIN_SEND_TITLES[0], "the live check reads this title"
     assert record["card_thread_id"] == THREAD
     assert (record["to"], record["cc"], record["subject"], record["body"]) == (
         send["to"], send["cc"], send["subject"], send["body_text"])
@@ -666,7 +832,8 @@ async def test_a_record_that_fails_draws_the_card_of_before(monkeypatch, record)
         ("POST", "/email/new-card/plain"), ("CARD", ""), ("POST", "/email/send")]
 
 
-@pytest.mark.parametrize("case", ["no_thread", "no_channel", "flag_off", "workspace_file",
+@pytest.mark.parametrize("case", ["no_thread", "no_channel", "whatsapp", "flag_off",
+                                  "workspace_file",
                                   "long_text", "long_subject", "many_people"])
 async def test_each_card_that_cannot_send_late_records_nothing(monkeypatch, case: str) -> None:
     """No record, no call and no id: the card of before. A run with no chat
@@ -681,6 +848,14 @@ async def test_each_card_that_cannot_send_late_records_nothing(monkeypatch, case
         monkeypatch.setattr(agents, "_run_thread", lambda: "")
     elif case == "no_channel":
         monkeypatch.setattr("acb_skills.ask_tools.reply_card_channel_open", lambda: False)
+        monkeypatch.setattr("acb_skills.ask_tools.rows_card_channel_open", lambda: False)
+    elif case == "whatsapp":
+        # H-391: a WhatsApp run with writes on opens the reply card channel,
+        # and its card parks for a reply code. Mutation: read
+        # ``reply_card_channel_open`` in ``_record_plain_card``.
+        monkeypatch.setattr("acb_skills.ask_tools._whatsapp_run", lambda: True)
+        monkeypatch.setattr("acb_skills.ask_tools.rows_card_channel_open",
+                            lambda: False)
     elif case == "flag_off":
         monkeypatch.setattr("acb_skills.reply_card.late_plain_send_on", lambda *_a: False)
     elif case == "workspace_file":

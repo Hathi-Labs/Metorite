@@ -21,6 +21,7 @@ from gateway.routes.email.core import (
     router,
 )
 from gateway.routes.email.mailbox_access import mailbox_predicate
+from gateway.routes.email.transport import sent_mark
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import text
 
@@ -425,6 +426,12 @@ async def send_email(
             from gateway.routes.email.automation.drafting import (
                 _mail_too_large,
             )
+            # Task 6226: the sent-mail mark, before the provider call. Off
+            # unless CHAT_LATE_PLAIN_SEND_ORGS names the org, and it never
+            # fails the send.
+            await sent_mark.note_send(
+                str(getattr(user, "organization_id", None) or ""), owner,
+                subject=req.subject, to=req.to, cc=req.cc, bcc=req.bcc)
             with _mail_too_large(), _mail_server_refused(sess.provider):
                 msg_id = await sess.provider.send_message(
                     to=req.to,
@@ -517,6 +524,17 @@ def _not_started_code(exc: BaseException) -> str:
     return "sign_in_failed"
 
 
+def _bound_org() -> str:
+    """The bound tenant of a job send, for its sent-mail mark (task 6226).
+    "" when none is bound: then no mark is written."""
+    try:
+        from acb_common.db import current_tenant
+
+        return str(current_tenant() or "")
+    except Exception:
+        return ""
+
+
 async def send_plain_as_owner(
     db: object, owner: str, account_id: str, to: str, subject: str, body_text: str,
 ) -> str:
@@ -537,6 +555,7 @@ async def send_plain_as_owner(
         raise ValueError("a plain send needs the mailbox owner")
     from gateway.routes.email.automation.drafting import _mail_too_large
 
+    await sent_mark.note_send(_bound_org(), owner, subject=subject, to=[to])
     started = False
     try:
         async with provider_session(db, owner, account_id=account_id) as sess:
@@ -577,6 +596,7 @@ async def send_plain_to_many_as_owner(
         raise ValueError("a plain send needs one address or more")
     from gateway.routes.email.automation.drafting import _mail_too_large
 
+    await sent_mark.note_send(_bound_org(), owner, subject=subject, to=addresses)
     started = False
     try:
         async with provider_session(db, owner, account_id=account_id) as sess:

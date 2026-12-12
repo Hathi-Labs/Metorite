@@ -22,7 +22,10 @@ What it holds (R7). Each test names the mutation that turns it red.
    even with the record still in Redis.
 6. Review P1: a NEWER plain card that the member approved LIVE, with a changed
    text, stops the old card. A newer card of another mail does not. The real
-   ``pending_ask.plain_approved_since`` runs under RLS.
+   ``pending_ask.approvals_since`` runs under RLS.
+7. Reviews of 41961414: any newer approved card of the chat (a draft, the
+   held rows card), and the member's sent-mail mark (another chat, a settle
+   that failed), each stop the old card.
 
 Redis and the provider are fakes. No test sends a mail. They skip without
 ``TENANT_LADDER_DATABASE_URL``, and a skip is not a pass::
@@ -57,6 +60,7 @@ from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: E402, F401
     app_engine,
     promoted,
 )
+from tests.unit.test_late_plain_card_send import seam_sends  # noqa: E402
 from tests.unit.test_pending_ask_store import (  # noqa: E402, F401
     _ALICE,
     _CAROL,
@@ -92,6 +96,7 @@ def email(as_app, monkeypatch) -> dict[str, Any]:
     redis = F.install_redis(monkeypatch)
     F.install_db(monkeypatch)
     sends = F.install_sends(monkeypatch)
+    seam_sends(monkeypatch, sends)
     monkeypatch.setattr(nm, "_tenant_session", hc._tenant_session)
 
     async def any_owner(*_a: Any, **_k: Any) -> None:
@@ -262,8 +267,8 @@ async def test_a_newer_plain_card_approved_live_stops_the_old_card(email, live_m
     """The order that the verifier ran on f1c2de29 (one send there): park A,
     park B with another text, answer B with a bare APPROVE, spend B's record,
     press A. A sends nothing, with a live mark of B and with none. Mutation:
-    drop ``_refuse_live_plain``, or the ``question`` or the bare-APPROVE
-    predicate of ``_PLAIN_APPROVED_SINCE_SQL``."""
+    drop ``_refuse_live_plain``, or the bare-APPROVE predicate of
+    ``_APPROVALS_SINCE_SQL``."""
     from gateway.routes.email.automation import late_card
 
     a = await _parked_plain(email)
@@ -284,26 +289,120 @@ async def test_a_newer_plain_card_of_another_mail_lets_the_old_card_send(email) 
     assert len(email["sends"].mails) == 1
 
 
-async def test_the_live_read_stays_in_its_thread_and_its_org(email) -> None:
-    """Mutation: drop the thread or the org predicate."""
+def _card_row(email: dict[str, Any], *, title: str, answer: str | None,
+              thread: str | None = None) -> str:
+    """A REAL ask row of another card of Alice, after A: answered with
+    *answer*, or left ``open`` when *answer* is None (its settle failed)."""
+    import uuid
+
+    w = email["w"]
+    rid = uuid.uuid4().hex
+    assert pending_ask.insert_ask(w.org_a, {
+        "request_id": rid, "thread_id": thread or w.t_alice, "actor_email": _ALICE,
+        "kind": "confirmation", "question": title,
+        "payload": {"request_id": rid, "title": title, "detail": "From Work"},
+    })
+    if answer is not None:
+        assert pending_ask.move_ask(w.org_a, rid, to="answered",
+                                    from_states=pending_ask.WAITING, answer=answer)
+    return rid
+
+
+async def _sent_elsewhere(email: dict[str, Any], **over: Any) -> None:
+    """The seam of a send route wrote the mark of Alice's mail."""
+    from gateway.routes.email.transport import sent_mark
+
+    mail: dict[str, Any] = {"subject": SUBJECT, "to": TO, "cc": CC, "bcc": []}
+    mail.update(over)
+    assert await sent_mark.note_send(email["w"].org_a, _ALICE, **mail)
+
+
+async def _refused_with(email: dict[str, Any], rid: str, outcome: str) -> None:
+    with pytest.raises(HTTPException) as exc:
+        await _press(email, rid)
+    assert exc.value.status_code == 409, exc.value.detail
+    assert exc.value.detail["outcome"] == outcome
+    assert email["sends"].mails == []
+    assert _row(email, rid)[0] == "closed"
+
+
+@pytest.mark.parametrize("title,answer", [
+    ("Send this draft?", "APPROVE"),
+    ("Send this draft at 09:00 UTC?", "APPROVE"),
+    ("Send this mail?", 'APPROVE {"rows": ["r1"]}'),
+], ids=["draft_live", "draft_at", "held_rows"])
+async def test_any_newer_approved_card_of_the_chat_stops_the_old_card(
+    email, title: str, answer: str,
+) -> None:
+    """Review of 41961414, P1: a draft sent live, a scheduled draft, and the
+    held rows card. Each row is real. Mutation: bring back a title list."""
+    from gateway.routes.email.automation import late_card
+
+    a = await _parked_plain(email)
+    _card_row(email, title=title, answer=answer)
+    await _refused_with(email, a, late_card.NEWER_ANSWERED)
+
+
+@pytest.mark.parametrize("case", ["another_thread", "settle_failed", "draft_live_marked"])
+async def test_a_mail_sent_another_way_stops_the_old_card(email, case: str) -> None:
+    """Review of 41961414, P2: B in another chat, B whose settle failed (its
+    row stays ``open``), and a draft sent live. The sent-mail mark stops A.
+    Mutation: drop ``_refuse_sent_mail`` and ``_take_mail``."""
+    from gateway.routes.email.automation import late_card
+
+    a = await _parked_plain(email)
+    if case == "another_thread":
+        _card_row(email, title="Send this email?", answer="APPROVE", thread="another-chat")
+    elif case == "settle_failed":
+        _card_row(email, title="Send this email?", answer=None)
+    await _sent_elsewhere(email)
+    await _refused_with(email, a, late_card.NEWER_SENT)
+
+
+async def test_another_mail_sent_another_way_lets_the_old_card_send(email) -> None:
+    a = await _parked_plain(email)
+    _card_row(email, title="Send this email?", answer="APPROVE", thread="another-chat")
+    await _sent_elsewhere(email, subject="Quarterly numbers", to=["z@contoso.test"], cc=[])
+    out = await _press(email, a)
+    assert out is not None and out["card"]["action"] == "send"
+    assert len(email["sends"].mails) == 1
+
+
+async def test_a_fault_of_the_sent_mark_read_keeps_the_card(email, monkeypatch) -> None:
+    from gateway.routes.email.transport import sent_mark
+
+    a = await _parked_plain(email)
+
+    async def broken(*_a: Any, **_k: Any) -> Any:
+        raise ConnectionError("redis down")
+
+    monkeypatch.setattr(sent_mark, "sent_since", broken)
+    with pytest.raises(HTTPException) as exc:
+        await _press(email, a)
+    assert exc.value.status_code == 503
+    assert _row(email, a)[0] == "parked"
+    assert email["sends"].mails == []
+
+
+async def test_the_approvals_read_stays_in_its_thread_and_its_org(email) -> None:
+    """Each approved card after A, bare or with a payload, whatever its title.
+    Mutation: drop the thread or the org predicate, or the payload arm."""
     w = email["w"]
     a = await _parked_plain(email)
     b = await _live_approved(email)
+    held = _card_row(email, title="Send this mail?", answer='APPROVE {"rows": ["r1"]}')
+    no = _card_row(email, title="Send this draft?", answer="REJECT")
     since = "2000-01-01T00:00:00+00:00"
-    titles = ("Send this email?",)
-    rows = pending_ask.plain_approved_since(w.org_a, thread_id=w.t_alice, member=_ALICE,
-                                            since=since, request_id=a, titles=titles)
+    rows = pending_ask.approvals_since(w.org_a, thread_id=w.t_alice, member=_ALICE,
+                                       since=since, request_id=a)
     # The module shares one thread, so the rows of earlier tests may stand too.
-    assert b in [r["request_id"] for r in rows] and a not in [r["request_id"] for r in rows]
-    assert pending_ask.plain_approved_since(
-        w.org_a, thread_id="another-thread", member=_ALICE, since=since, request_id=a,
-        titles=titles) == []
-    assert pending_ask.plain_approved_since(
-        w.org_b, thread_id=w.t_alice, member=_ALICE, since=since, request_id=a,
-        titles=titles) == []
-    assert pending_ask.plain_approved_since(
-        w.org_a, thread_id=w.t_alice, member=_ALICE, since=since, request_id=a,
-        titles=("Send this reply?",)) == []
+    ids = [r["request_id"] for r in rows]
+    assert b in ids and held in ids and a not in ids and no not in ids
+    assert all(set(r) == {"request_id", "answer", "answered_at"} for r in rows)
+    assert pending_ask.approvals_since(
+        w.org_a, thread_id="another-thread", member=_ALICE, since=since, request_id=a) == []
+    assert pending_ask.approvals_since(
+        w.org_b, thread_id=w.t_alice, member=_ALICE, since=since, request_id=a) == []
 
 
 async def test_with_the_flag_off_the_card_takes_the_old_path(email, monkeypatch) -> None:

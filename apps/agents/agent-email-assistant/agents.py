@@ -8918,9 +8918,11 @@ async def _record_plain_card(payload: dict[str, Any], detail: str, context: str,
       (``reply_card.late_plain_send_on``), so with the flag off the tool
       makes no call at all;
     * the mail is a reply;
-    * ``ask_tools.reply_card_channel_open`` is False: no chat card channel,
-      or a run that ``ask_tools._whatsapp_run`` reads as a WhatsApp run (a
-      fault there reads as WhatsApp);
+    * ``ask_tools.rows_card_channel_open`` is False: the run has no chat
+      card channel, or it is a WhatsApp run. A fault of the WhatsApp read
+      counts as WhatsApp. ``reply_card_channel_open`` would not do here: it
+      is True for a WhatsApp run with writes on (H-391), whose card parks for
+      a reply code and not for a late press in a chat;
     * the run has no chat thread (``_run_thread``);
     * the mail has a workspace file, which carries no digest, so a late send
       could not prove it unchanged (review P3);
@@ -8929,10 +8931,10 @@ async def _record_plain_card(payload: dict[str, Any], detail: str, context: str,
 
     Each fault gives None too. It never sends."""
     try:
-        from acb_skills.ask_tools import reply_card_channel_open
+        from acb_skills.ask_tools import rows_card_channel_open
         from acb_skills.reply_card import late_plain_send_on
 
-        if reply or not late_plain_send_on() or not reply_card_channel_open():
+        if reply or not late_plain_send_on() or not rows_card_channel_open():
             return None
     except Exception:
         return None

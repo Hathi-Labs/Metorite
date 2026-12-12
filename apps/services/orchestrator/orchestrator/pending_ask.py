@@ -537,44 +537,41 @@ def answered_since(organization_id: str, *, thread_id: str, member: str,
     return out
 
 
-#: Task 6226 (review P1): the plain cards of one thread and member that the
-#: member approved with a bare ``APPROVE`` after a parked card was asked, by
-#: the question of the card (its title). The question column holds the title
-#: even when a payload over 64 KB was cut. The org predicate stands beside
+#: Task 6226 (reviews of 41961414): each card of one thread and member that
+#: the member approved after a parked card was asked: a bare ``APPROVE`` or an
+#: ``APPROVE <payload>``, whatever its title. The org predicate stands beside
 #: RLS, as in ``move_ask``. It reads the short columns of ``answered_since``:
 #: no payload and no ``stored_call``.
-_PLAIN_APPROVED_SINCE_SQL = (
+_APPROVALS_SINCE_SQL = (
     f"SELECT {_ANSWERED_COLUMNS} FROM chat_pending_ask "
     "WHERE organization_id = CAST(:org AS uuid) AND thread_id = :tid "
     "  AND actor_email = :actor AND kind = 'confirmation' AND state = 'answered' "
     "  AND request_id <> :rid AND answered_at > CAST(:since AS timestamptz) "
-    "  AND upper(btrim(coalesce(answer, ''))) = 'APPROVE' "
-    "  AND question = ANY(:titles) "
+    "  AND (upper(btrim(coalesce(answer, ''))) = 'APPROVE' OR answer LIKE 'APPROVE %') "
     "ORDER BY answered_at LIMIT :lim"
 )
-#: The most rows that :func:`plain_approved_since` reads. A caller that gets
-#: this many cannot know that it saw each one, so it fails closed.
-PLAIN_APPROVED_MAX = 50
+#: The most rows that :func:`approvals_since` reads. A caller that gets this
+#: many cannot know that it saw each one, so it fails closed.
+APPROVALS_MAX = 50
 
 
-def plain_approved_since(organization_id: str, *, thread_id: str, member: str, since: str,
-                         request_id: str, titles: tuple[str, ...]) -> list[dict[str, Any]]:
-    """The other cards of *thread_id* whose title is one of *titles*, that
-    *member* approved with a bare ``APPROVE`` after *since*, oldest first:
-    ``request_id``, ``answer`` and ``answered_at``.
+def approvals_since(organization_id: str, *, thread_id: str, member: str, since: str,
+                    request_id: str) -> list[dict[str, Any]]:
+    """The other cards of *thread_id* that *member* approved after *since*,
+    oldest first: ``request_id``, ``answer`` and ``answered_at``.
 
     The late Send of a parked plain card (task 6226) reads it before its
-    claim. Such a card was approved live, so its row cannot say which mail it
-    sent. Sync: callers run it in a thread. R8 fence:
+    claim. A newer approved card may have sent the same mail, and no title
+    says which cards send. Sync: callers run it in a thread. R8 fence:
     ``tests/unit/test_late_plain_card_send_r8.py``."""
     from acb_graph import tenant_session  # type: ignore[import-untyped, unused-ignore]
     from sqlalchemy import text
 
     with tenant_session(organization_id) as s:
-        rows = s.execute(text(_PLAIN_APPROVED_SINCE_SQL), {
+        rows = s.execute(text(_APPROVALS_SINCE_SQL), {
             "org": organization_id, "tid": thread_id,
             "actor": (member or "").strip().lower(), "rid": request_id, "since": since,
-            "titles": list(titles), "lim": PLAIN_APPROVED_MAX,
+            "lim": APPROVALS_MAX,
         }).fetchall()
     out = []
     for r in rows:

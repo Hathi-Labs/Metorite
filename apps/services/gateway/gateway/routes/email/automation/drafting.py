@@ -4672,6 +4672,14 @@ async def send_draft_endpoint(
             to = _draft_addresses(drow.to_addresses)
             cc = _draft_addresses(drow.cc_addresses)
             bcc = _draft_addresses(drow.bcc_addresses)
+            # Task 6226: the sent-mail mark, before each provider write. Off
+            # unless CHAT_LATE_PLAIN_SEND_ORGS names the org, and it never
+            # fails the send.
+            from gateway.routes.email.transport import sent_mark
+
+            await sent_mark.note_send(
+                str(getattr(user, "organization_id", None) or ""), user.email or "",
+                subject=drow.subject or "", to=to, cc=cc, bcc=bcc)
 
             async def _send_new_and_trash() -> None:
                 # Fallback (e.g. IMAP): send a fresh message threaded via the

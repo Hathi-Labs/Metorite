@@ -379,6 +379,12 @@ async def _send_forward(
     row, chosen, subject = mail.row, mail.chosen, mail.subject
     account_id, mid = str(row.account_id), str(row.id)
     owner = user.email or "anonymous"
+    # Task 6226: the sent-mail mark, before the provider call. Off unless
+    # CHAT_LATE_PLAIN_SEND_ORGS names the org, and it never fails the send.
+    from gateway.routes.email.transport import sent_mark
+
+    await sent_mark.note_send(str(getattr(user, "organization_id", None) or ""), owner,
+                              subject=subject, to=req.to, cc=req.cc, bcc=req.bcc)
     async with provider_session(db, owner, account_id=account_id) as sess:
         native = bool(getattr(sess.provider, "forwards_natively", False))
         every_file = bool(chosen) and len(chosen) == len(mail.files)
