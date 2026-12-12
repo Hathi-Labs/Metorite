@@ -1,14 +1,14 @@
 /**
- * Task 6206: with signup off, the no-company screen of an Aroh build does not
- * offer "Create a new organization". That act led to the signup-off page, and
- * its one act led back here: a circle.
+ * Tasks 6206 and 6232: with signup off, the no-company screen does not offer
+ * "Create a new organization", in both brands. That act led to the signup-off
+ * page, which has no way back.
  *
- * - An Aroh build offers the act only when `GET /api/signup/status` says open.
+ * - The screen offers the act only when `GET /api/signup/status` says open.
  *   Until the answer comes, and on any error, the act stays hidden.
  * - The acts that still work stay: sign in with another address, ask an admin,
  *   sign out, and check again.
- * - The default brand never asks, and keeps the act (a Metorite build does not
- *   change).
+ * - No brand check (task 6217: Aroh is Metorite with a skin). Both brands ask,
+ *   and both follow the one rule.
  */
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -30,9 +30,8 @@ const noop = async () => {};
 
 afterEach(() => vi.unstubAllEnvs());
 
-describe("the act Create a new organization follows the signup flag (task 6206)", () => {
+describe("the act Create a new organization follows the signup flag (tasks 6206, 6232)", () => {
   it("is absent with signup off and present with signup on", () => {
-    vi.stubEnv("NEXT_PUBLIC_BRAND", "aroh");
     const off = renderToStaticMarkup(<NoMembershipActs email="dana@example.com" onCheckAgain={noop} offerSignup={false} />);
     const on = renderToStaticMarkup(<NoMembershipActs email="dana@example.com" onCheckAgain={noop} offerSignup />);
     expect(off).not.toMatch(CREATE);
@@ -46,44 +45,36 @@ describe("the act Create a new organization follows the signup flag (task 6206)"
     }
   });
 
-  it("an Aroh build hides the act until the server says signup is open", () => {
-    vi.stubEnv("NEXT_PUBLIC_BRAND", "aroh");
-    // The first render has no answer yet (an effect asks), so the act is hidden.
-    const html = renderToStaticMarkup(<NoMembership email="dana@example.com" onCheckAgain={noop} />);
-    expect(html).toContain("ao-frame");
-    expect(html).not.toContain('href="/signup"');
-    expect(html).toContain("Sign in with another address");
-  });
-
-  it("the default brand keeps the act and never asks", () => {
-    vi.stubEnv("NEXT_PUBLIC_BRAND", "");
-    const fetchSpy = vi.spyOn(globalThis, "fetch");
-    const html = renderToStaticMarkup(<NoMembership email="dana@example.com" onCheckAgain={noop} />);
-    expect(html).toMatch(CREATE);
-    expect(html).not.toContain("ao-frame");
-    expect(fetchSpy).not.toHaveBeenCalled();
-    fetchSpy.mockRestore();
-  });
+  for (const brand of ["", "aroh"]) {
+    it(`brand "${brand || "default"}": the act stays hidden until the server says signup is open`, () => {
+      vi.stubEnv("NEXT_PUBLIC_BRAND", brand);
+      // The first render has no answer yet (an effect asks), so the act is hidden.
+      const html = renderToStaticMarkup(<NoMembership email="dana@example.com" onCheckAgain={noop} />);
+      expect(html).not.toContain('href="/signup"');
+      expect(html).toContain("Sign in with another address");
+      expect(html).toContain("I was invited. Check again");
+    });
+  }
 });
 
 describe("offersSignup: the one rule from the answer to the act", () => {
-  it("an Aroh build offers the act only on open, and the default brand always", () => {
-    expect(offersSignup(true, true)).toBe(true);
-    expect(offersSignup(true, false)).toBe(false);
-    expect(offersSignup(true, null)).toBe(false);
-    expect(offersSignup(false, true)).toBe(true);
-    expect(offersSignup(false, false)).toBe(true);
-    expect(offersSignup(false, null)).toBe(true);
+  it("offers the act only on open", () => {
+    expect(offersSignup(true)).toBe(true);
+    expect(offersSignup(false)).toBe(false);
+    expect(offersSignup(null)).toBe(false);
   });
 
-  it("NoMembership passes the hook's answer through offersSignup, and no other rule", () => {
-    // The verifier of task 6206 proved that `offerSignup={!aroh}` passed every
-    // render test, because a static render never runs the effect. This pins the
+  it("NoMembership passes the hook's answer through offersSignup, with no brand check", () => {
+    // The verifier of task 6206 proved that a wrong wiring passed every render
+    // test, because a static render never runs the effect. This pins the
     // wiring to the rule tested above.
     const src = readFileSync(new URL("./NoMembership.tsx", import.meta.url), "utf8");
-    expect(src).toMatch(/const signupOpen = useSignupOpen\(aroh\);/);
-    expect(src).toMatch(/offerSignup=\{offersSignup\(aroh, signupOpen\)\}/);
+    expect(src).toMatch(/const signupOpen = useSignupOpen\(\);/);
+    expect(src).toMatch(/offerSignup=\{offersSignup\(signupOpen\)\}/);
     expect(src.match(/offerSignup=/g)?.length).toBe(1);
+    expect(src).not.toContain("arohLook");
+    const lib = readFileSync(new URL("../../lib/signupStatus.ts", import.meta.url), "utf8");
+    expect(lib).not.toMatch(/aroh/i);
   });
 });
 

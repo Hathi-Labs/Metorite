@@ -29,10 +29,10 @@ import { useState } from "react";
 import Icon from "@/components/Icon";
 import { OrglessAccounts } from "@/components/AccountSwitcher";
 import { OnboardingAct } from "@/components/onboarding/OnboardingAct";
-import { OnboardingFrame, OnboardingNotice } from "@/components/onboarding/OnboardingFrame";
+import { OnboardingFrame } from "@/components/onboarding/OnboardingFrame";
 import Button from "@/components/ui/Button";
 import { addAccount, fetchAccounts, readAccounts, signOutAll, signOutThis, type Accounts } from "@/lib/accountSwitch";
-import { arohLook, productName } from "@/lib/brand";
+import { productName } from "@/lib/brand";
 import { onboardingFrameOn } from "@/lib/designRefresh";
 import { offersSignup, useSignupOpen } from "@/lib/signupStatus";
 
@@ -69,7 +69,7 @@ export function NoMembershipActs({
 }: {
   email: string;
   onCheckAgain: () => Promise<void>;
-  /** Task 6206: false hides "Create a new organization". */
+  /** Tasks 6206 and 6232: false hides "Create a new organization". */
   offerSignup?: boolean;
 }) {
   const [busy, setBusy] = useState<Busy>(null);
@@ -227,24 +227,12 @@ export function NoMembership({ email, onCheckAgain }: { email: string; onCheckAg
       You signed in as <span className="break-words font-medium text-foreground">{email}</span>.
     </>
   );
-  // Task 6206: an Aroh build offers "Create a new organization" only when
-  // signup is open here. With signup off the act led to the signup-off page,
-  // whose one act led back to this screen. Until the answer comes, and on any
-  // error, the act stays hidden (`lib/signupStatus.ts`). The default brand
-  // does not ask, and keeps the act as before.
-  const aroh = arohLook();
-  const signupOpen = useSignupOpen(aroh);
-  const acts = <NoMembershipActs email={email} onCheckAgain={onCheckAgain} offerSignup={offersSignup(aroh, signupOpen)} />;
-  if (aroh) {
-    return (
-      <OnboardingFrame full scene="welcome" heading={`Welcome to ${productName()}`} lead={lead}>
-        <div className="mb-5">
-          <OnboardingNotice>{NO_MEMBERSHIP_TITLE}.</OnboardingNotice>
-        </div>
-        {acts}
-      </OnboardingFrame>
-    );
-  }
+  // Task 6232 (AROH-11f): the screen offers "Create a new organization" only
+  // when signup is open here, in both brands. With signup off the act led to
+  // the signup-off page, which has no way back. Until the answer comes, and on
+  // any error, the act stays hidden (`lib/signupStatus.ts`).
+  const signupOpen = useSignupOpen();
+  const acts = <NoMembershipActs email={email} onCheckAgain={onCheckAgain} offerSignup={offersSignup(signupOpen)} />;
   if (onboardingFrameOn()) {
     return (
       <OnboardingFrame full scene="welcome" heading={NO_MEMBERSHIP_TITLE} lead={lead}>

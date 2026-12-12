@@ -1,6 +1,6 @@
 /**
  * Is self-serve signup open here? The client side of `GET /api/signup/status`
- * (task 6206).
+ * (tasks 6206 and 6232).
  *
  * It fails closed: an error, a refusal or an odd answer reads as "not open".
  * The one caller hides an act on "not open", and a hidden act is the safe
@@ -24,19 +24,18 @@ export async function readSignupOpen(fetcher: typeof fetch = fetch): Promise<boo
 }
 
 /**
- * Does the no-company screen offer "Create a new organization"? The default
- * brand always does, as before. An Aroh build does only when the answer is
- * open: not while it waits (`null`), and not on "closed".
+ * Does the no-company screen offer "Create a new organization"? Only when the
+ * answer is open: not while it waits (`null`), and not on "closed". The rule
+ * is the same in both brands (task 6232).
  */
-export function offersSignup(aroh: boolean, open: boolean | null): boolean {
-  return !aroh || open === true;
+export function offersSignup(open: boolean | null): boolean {
+  return open === true;
 }
 
-/** `null` until the answer comes, then the answer. With `ask` false it never asks. */
-export function useSignupOpen(ask: boolean): boolean | null {
+/** `null` until the answer comes, then the answer. */
+export function useSignupOpen(): boolean | null {
   const [open, setOpen] = useState<boolean | null>(null);
   useEffect(() => {
-    if (!ask) return;
     let live = true;
     void readSignupOpen().then((value) => {
       if (live) setOpen(value);
@@ -44,6 +43,6 @@ export function useSignupOpen(ask: boolean): boolean | null {
     return () => {
       live = false;
     };
-  }, [ask]);
+  }, []);
   return open;
 }

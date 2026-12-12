@@ -88,12 +88,13 @@ import {
 } from "../lib/pipelineSaves";
 import {
   CLAMPED_PROBABILITY,
-  changedFields,
   draftOf,
   orderAfterMove,
   overlayPatch,
+  planStatusEdit,
   reorder,
   STATUS_TYPE_LABELS,
+  toggleRequirement,
   validateLostReasonDraft,
   validateOverlayProbability,
   validateStatusDraft,
@@ -101,7 +102,10 @@ import {
   type VocabularyState,
 } from "../lib/settings";
 import type { SettingsSectionId } from "../lib/settingsSections";
+import type { FieldDef } from "../lib/fields";
+import { needOptions, orderedNeeds, type NeedOption } from "../lib/stageRules";
 import { useCrmStore } from "../lib/store";
+import { useFieldDefs, useStageRulesFlag } from "../lib/useCrmMode";
 import ConvertMappingCard from "./ConvertMappingCard";
 import FieldMapCard from "./FieldMapCard";
 import MarkLine from "./MarkLine";
@@ -1065,6 +1069,12 @@ function StageEditModal({
   const status = editing && editing !== NEW ? (statuses.find((s) => s.id === editing) ?? null) : null;
   const adding = editing === NEW && mode === "native";
   const open = adding || status !== null;
+  // CRX 9d (task 6150): the Needs picker, on `CRM_STAGE_RULES_ORGS`. The fields
+  // that the company made are read only while the dialog is open.
+  const rulesOn = useStageRulesFlag(mode === "native");
+  const { defs, loading, refresh, refreshing } = useFieldDefs(
+    rulesOn && open ? (kind === "deal" ? "deals" : "leads") : null,
+  );
   return (
     <Modal
       open={open}
@@ -1091,6 +1101,7 @@ function StageEditModal({
           status={status}
           saving={saving}
           refused={refused}
+          rules={rulesOn ? { defs, loading, retry: refresh, retrying: refreshing } : undefined}
           onSave={(body) => (status ? onSave(status.id, body) : Promise.resolve(false))}
           onAdd={onAdd}
           onRemove={() => status && onAskRemove(status.id)}
@@ -1207,18 +1218,97 @@ function RequiredFieldsField({
                 size="sm"
                 checked={on}
                 // Rebuilt from the allowlist, so the stored order is always
-                // the allowlist's, whatever the order of the clicks.
-                onChange={() =>
-                  onChange(
-                    REQUIREABLE_FIELDS.filter((name) => (name === field ? !on : value.includes(name)))
-                  )
-                }
+                // the allowlist's, whatever the order of the clicks. A held
+                // name that no box shows stays (CRX 9d, `toggleRequirement`).
+                onChange={() => onChange(toggleRequirement(value, field))}
               />
               {REQUIREABLE_FIELD_LABELS[field]}
             </label>
           );
         })}
       </div>
+    </fieldset>
+  );
+}
+
+/**
+ * "Needs" (CRX 9d, task 6150): the fields a record must carry to enter this
+ * stage, on `CRM_STAGE_RULES_ORGS`. The fixed fields of the kind come first,
+ * then the fields that the company made. A field that the stage holds and that
+ * is retired shows last, ticked, so an admin can clear it. The stored order is
+ * the order of the list, whatever the order of the clicks.
+ */
+export function NeedsField({
+  kind,
+  options,
+  value,
+  onChange,
+  fields = "ready",
+  onRetry,
+  retrying = false,
+}: {
+  kind: StatusKind;
+  options: NeedOption[];
+  value: string[];
+  onChange: (fields: string[]) => void;
+  /**
+   * The read of the fields that the company made. Until it answers, the
+   * picker offers the fixed fields only, calls no field "retired", and keeps
+   * each stored rule as it is (`orderedNeeds`).
+   */
+  fields?: "ready" | "loading" | "failed";
+  onRetry?: () => void;
+  /** The read runs again after "Try again". The button waits, and says so. */
+  retrying?: boolean;
+}) {
+  const fixed = options.filter((option) => !option.own && !option.gone);
+  const own = options.filter((option) => option.own || option.gone);
+  const box = (option: NeedOption) => {
+    const on = value.includes(option.key);
+    return (
+      <label key={option.key} className="flex items-center gap-1.5 text-xs text-foreground">
+        <Checkbox
+          size="sm"
+          checked={on}
+          onChange={() =>
+            onChange(orderedNeeds(options, on ? value.filter((k) => k !== option.key) : [...value, option.key]))
+          }
+        />
+        {option.label}
+        {option.gone && <span className="text-muted-foreground">(retired)</span>}
+      </label>
+    );
+  };
+  return (
+    <fieldset className="space-y-2">
+      <legend className="text-xs font-medium text-foreground">Needs</legend>
+      <p className="text-xs text-muted-foreground">
+        {kind === "deal"
+          ? "A deal must have these before it can enter this stage."
+          : "A lead must have these before it can enter this status."}
+      </p>
+      <div className="flex flex-wrap gap-x-4 gap-y-1">{fixed.map(box)}</div>
+      {fields === "loading" && (
+        <p role="status" className="text-xs text-muted-foreground">
+          Loading the fields your company added…
+        </p>
+      )}
+      {fields === "failed" && (
+        <div role="alert" className="flex flex-wrap items-center gap-2 text-xs text-destructive">
+          The fields your company added did not load. Each rule on them stays as it is.
+          {onRetry && (
+            <Button type="button" size="sm" variant="secondary" loading={retrying} onClick={onRetry}>
+              {retrying ? "Loading…" : "Try again"}
+            </Button>
+          )}
+        </div>
+      )}
+      {fields === "ready" && own.length > 0 && (
+        <div className="space-y-1">
+          <p className="text-xs text-muted-foreground">Fields your company added</p>
+          <div className="flex flex-wrap gap-x-4 gap-y-1">{own.map(box)}</div>
+        </div>
+      )}
     </fieldset>
   );
 }
@@ -1279,8 +1369,11 @@ const NEW_STAGE: Status = {
   hidden: false,
 };
 
-/** The create body of "Add stage": the name, the type, and what was set. */
-function newStageBody(kind: StatusKind, draft: Status): Record<string, unknown> {
+/**
+ * The create body of "Add stage": the name, the type, and what was set. With
+ * `rules` (CRX 9d), a lead status sends its needs too.
+ */
+function newStageBody(kind: StatusKind, draft: Status, rules = false): Record<string, unknown> {
   const body: Record<string, unknown> = {
     name: draft.name.trim(),
     type: draft.type,
@@ -1292,6 +1385,8 @@ function newStageBody(kind: StatusKind, draft: Status): Record<string, unknown> 
   if (kind === "deal") {
     if ((draft.required_fields ?? []).length > 0) body.required_fields = draft.required_fields;
     if (draft.max_dwell_days != null) body.max_dwell_days = draft.max_dwell_days;
+  } else if (rules && (draft.required_fields ?? []).length > 0) {
+    body.required_fields = draft.required_fields;
   }
   return body;
 }
@@ -1310,6 +1405,7 @@ export function NativeStageForm({
   onAdd,
   onRemove,
   onCancel,
+  rules,
 }: {
   kind: StatusKind;
   /** Null for "Add stage". */
@@ -1317,6 +1413,12 @@ export function NativeStageForm({
   saving: boolean;
   /** The dialog opens on a refusal (a refused delete). */
   refused?: boolean;
+  /**
+   * CRX 9d: on `CRM_STAGE_RULES_ORGS`, the Needs picker replaces the box list of
+   * the deal fields, for a deal stage and a lead status. `defs` are the fields
+   * that the company made, or null while they load. Absent: the form of before.
+   */
+  rules?: { defs: FieldDef[] | null; loading?: boolean; retry?: () => void; retrying?: boolean };
   onSave: (body: Record<string, unknown>) => Promise<boolean>;
   onAdd: (body: Record<string, unknown>) => Promise<boolean>;
   /** Delete. The list confirms it, outside this dialog (CRM-U17a). */
@@ -1331,34 +1433,44 @@ export function NativeStageForm({
   const storeError = useCrmStore((state) => state.error);
   const id = useId();
   const pinned = CLAMPED_PROBABILITY[draft.type];
+  // CRX 9d: what the Needs picker offers, with each name the stage holds now.
+  const options = rules ? needOptions(kind, rules.defs, status?.required_fields ?? []) : null;
+  // The read of the company fields: answered, in flight, or failed (null after the read).
+  const fieldsState: "ready" | "loading" | "failed" | null = !rules
+    ? null
+    : rules.defs !== null
+      ? "ready"
+      : rules.loading
+        ? "loading"
+        : "failed";
 
   async function save() {
-    const message = validateStatusDraft(
-      {
-        name: draft.name,
-        type: draft.type,
-        probability: pinned ?? draft.probability,
-        color: draft.color,
-        required_fields: draft.required_fields,
-        max_dwell_days: draft.max_dwell_days,
-      },
-      kind
-    );
-    setInvalid(message);
+    const needs = options ? options.map((option) => option.key) : undefined;
     setFailed(false);
-    if (message) return;
     if (!status) {
-      if (await onAdd(newStageBody(kind, draft))) clearDraft();
+      const message = validateStatusDraft(
+        {
+          name: draft.name,
+          type: draft.type,
+          probability: pinned ?? draft.probability,
+          color: draft.color,
+          required_fields: draft.required_fields,
+          max_dwell_days: draft.max_dwell_days,
+        },
+        kind,
+        needs
+      );
+      setInvalid(message);
+      if (message) return;
+      if (await onAdd(newStageBody(kind, draft, Boolean(options)))) clearDraft();
       else setFailed(true);
       return;
     }
-    // Only what moved. `type` and `probability` are judged TOGETHER by the
-    // server's clamp, so an unchanged one is never sent with a changed one.
-    const patch = changedFields(
-      status as unknown as Record<string, unknown>,
-      draft as unknown as Record<string, unknown>
-    );
-    if (typeof patch.name === "string") patch.name = patch.name.trim();
+    // CRX 9d: each rule that the stage holds passes, so a rename keeps them all.
+    const plan = planStatusEdit(kind, status, draft, needs);
+    setInvalid("invalid" in plan ? plan.invalid : null);
+    if ("invalid" in plan) return;
+    const { patch } = plan;
     if (Object.keys(patch).length === 0) {
       onCancel();
       return;
@@ -1453,11 +1565,24 @@ export function NativeStageForm({
               days={draft.max_dwell_days}
               onChange={(days) => setDraft({ ...draft, max_dwell_days: days })}
             />
-            <RequiredFieldsField
-              value={draft.required_fields ?? []}
-              onChange={(fields) => setDraft({ ...draft, required_fields: fields })}
-            />
+            {!options && (
+              <RequiredFieldsField
+                value={draft.required_fields ?? []}
+                onChange={(fields) => setDraft({ ...draft, required_fields: fields })}
+              />
+            )}
           </>
+        )}
+        {options && (
+          <NeedsField
+            kind={kind}
+            options={options}
+            value={draft.required_fields ?? []}
+            onChange={(fields) => setDraft({ ...draft, required_fields: fields })}
+            fields={fieldsState ?? "ready"}
+            onRetry={rules?.retry}
+            retrying={rules?.retrying ?? false}
+          />
         )}
       </div>
       <FormError text={invalid ?? (failed ? (storeError ?? TRY_AGAIN) : null)} />

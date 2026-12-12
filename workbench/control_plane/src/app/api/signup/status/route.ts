@@ -1,8 +1,8 @@
 /**
  * GET /api/signup/status — is self-serve signup open on this deployment
- * (task 6206)?
+ * (tasks 6206 and 6232)?
  *
- * The no-company screen of an Aroh build asks, so it offers "Create a new
+ * The no-company screen asks, in both brands, so it offers "Create a new
  * organization" only where the act works. With signup off that act led to the
  * signup-off page, whose only way on led back: a circle.
  *

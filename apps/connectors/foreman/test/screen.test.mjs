@@ -1,0 +1,195 @@
+// FORGE-W9 (task 6153): the Foreman screen. Loopback only, a guard on each call, one seam for add-ons, one install command.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { sandbox, until } from './helpers.mjs';
+import { refusal } from '../src/screen/guard.mjs';
+import { startScreen } from '../src/screen/server.mjs';
+import { forgetAccount } from '../src/screen/account.mjs';
+import { appStatus, hasScreen, installApp, plan, uninstallApp } from '../src/screen/desktop.mjs';
+
+const P = 47821;
+const req = (h, method = 'GET') => ({ method, headers: h, socket: { remoteAddress: '127.0.0.1' } });
+
+test('the guard: Host and Origin, and a call that changes something needs its own origin and JSON', () => {
+  const ok = { host: `127.0.0.1:${P}` };
+  assert.equal(refusal(req(ok), P), null);
+  assert.equal(refusal(req({ host: `localhost:${P}` }), P), null);
+  assert.equal(refusal(req({ host: 'evil.example' }), P), 'bad host', 'a rebound name');
+  assert.equal(refusal(req({ host: `127.0.0.1:${P + 1}` }), P), 'bad host');
+  assert.equal(refusal(req({ ...ok, origin: 'http://evil.example' }), P), 'bad origin');
+  assert.equal(refusal(req({ ...ok, origin: `http://127.0.0.1:${P}` }), P), null);
+  assert.equal(refusal(req({ ...ok, 'sec-fetch-site': 'cross-site' }), P), 'cross site');
+  assert.equal(refusal(req(ok, 'POST'), P), 'no origin');
+  assert.equal(refusal(req({ ...ok, origin: `http://127.0.0.1:${P}`, 'content-type': 'text/plain' }, 'POST'), P), 'not json');
+  assert.equal(refusal(req({ ...ok, origin: `http://127.0.0.1:${P}`, 'content-type': 'application/json' }, 'POST'), P), null);
+  assert.equal(refusal({ method: 'GET', headers: ok, socket: { remoteAddress: '10.0.0.5' } }, P), 'not loopback');
+});
+
+/** Run the server in this process, with the sandbox home and the fake claude. */
+async function withScreen(body, { addons } = {}) {
+  const sb = sandbox();
+  const keep = { ...process.env };
+  Object.assign(process.env, sb.env);
+  forgetAccount();
+  const s = await startScreen({ port: 0, addons });
+  const raw = (p, { method = 'GET', headers = {}, body: b } = {}) => new Promise((resolve, reject) => {
+    const r = http.request({ host: '127.0.0.1', port: s.port, path: p, method, headers: { host: `127.0.0.1:${s.port}`, ...headers } }, (res) => {
+      let t = ''; res.on('data', (d) => { t += d; }); res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, text: t }));
+    });
+    r.on('error', reject); if (b) r.write(b); r.end();
+  });
+  // The person opens the page with a one-time code, and the cookie of that visit goes with each call.
+  const hello = await raw(`/?c=${s.newCode()}`);
+  const cookie = String(hello.headers['set-cookie'] || '').split(';')[0];
+  const call = (p, o = {}) => raw(p, { ...o, headers: { cookie, ...(o.headers || {}) } });
+  try { await body({ sb, s, call, raw }); } finally { await s.close(); for (const k of Object.keys(process.env)) if (!(k in keep)) delete process.env[k]; Object.assign(process.env, keep); forgetAccount(); sb.cleanup(); }
+}
+
+test('the page and the state: account from the status command, a folder, no token', { timeout: 60000 }, () => withScreen(async ({ sb, call }) => {
+  sb.run(['allow', sb.work]);
+  const page = await call('/');
+  assert.equal(page.status, 200);
+  assert.match(page.text, /Metorite Foreman/);
+  assert.match(page.headers['content-security-policy'], /frame-ancestors 'self'/);
+  const st = JSON.parse((await call('/api/state')).text);
+  assert.equal(st.account.signedIn, 'yes');
+  assert.equal(st.account.name, 's...@example.invalid', 'no full address on the screen');
+  assert.equal(st.account.usage, undefined, 'the customer Foreman has no use in percent');
+  assert.deepEqual(st.folders.map((f) => f.folder), [sb.work]);
+  assert.equal(st.metorite.connected, false);
+  assert.doesNotMatch(JSON.stringify(st), /mbt_/);
+}));
+
+test('another user of the machine has no cookie: no data, and a code works one time', { timeout: 60000 }, () => withScreen(async ({ s, raw }) => {
+  for (const p of ['/', '/api/state', '/screen.js']) assert.equal((await raw(p)).status, 403, p);
+  assert.equal((await raw('/api/state', { headers: { cookie: 'foreman_screen=' + 'a'.repeat(32) } })).status, 403, 'a guessed cookie');
+  assert.equal((await raw('/api/health')).text, '{"foreman":true}', 'the health call holds no pid');
+  const code = s.newCode();
+  assert.equal((await raw(`/?c=${code}`)).status, 302);
+  assert.equal((await raw(`/?c=${code}`)).status, 403, 'a code works one time');
+  assert.equal((await raw('/api/launch', { method: 'POST', headers: { origin: `http://127.0.0.1:${s.port}`, 'content-type': 'application/json', 'x-foreman-secret': 'x'.repeat(32) }, body: '{}' })).status, 403);
+}));
+
+test('a refused call gets 403 and no data', { timeout: 60000 }, () => withScreen(async ({ call }) => {
+  for (const h of [{ origin: 'http://evil.example' }, { host: 'evil.example' }, { 'sec-fetch-site': 'cross-site' }]) {
+    const r = await call('/api/state', { headers: h });
+    assert.equal(r.status, 403); assert.equal(r.text, 'Refused.');
+  }
+  assert.equal((await call('/api/nothing')).status, 404);
+}));
+
+test('the seam: an add-on gives a tab, routes and account fields, and each route has the guard', { timeout: 60000 }, () => {
+  const addon = {
+    id: 'demo', title: 'Demo', tab: '/tab',
+    routes: { 'GET /tab': () => ({ body: '<p>tab</p>' }), 'POST /do': ({ body }) => ({ json: { got: body } }) },
+    account: async () => ({ usage: { fiveHour: { percent: 42, resetsAt: '2026-12-12T00:00:00Z' } }, addonProblem: 'Run the build.' }),
+  };
+  return withScreen(async ({ s, call }) => {
+    const st = JSON.parse((await call('/api/state')).text);
+    assert.deepEqual(st.tabs, [{ id: 'demo', title: 'Demo', src: '/addon/demo/tab' }]);
+    assert.equal(st.account.usage.fiveHour.percent, 42);
+    assert.equal(st.account.addonProblem, 'Run the build.', 'an add-on can say why it does not work');
+    assert.equal((await call('/addon/demo/tab')).text, '<p>tab</p>');
+    const origin = `http://127.0.0.1:${s.port}`;
+    const hdr = { origin, 'content-type': 'application/json' };
+    assert.equal((await call('/addon/demo/do', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).status, 403, 'no origin');
+    assert.equal((await call('/addon/demo/do', { method: 'POST', headers: { ...hdr, origin: 'http://evil.example' }, body: '{}' })).status, 403);
+    assert.deepEqual(JSON.parse((await call('/addon/demo/do', { method: 'POST', headers: hdr, body: '{"a":1}' })).text), { got: { a: 1 } });
+    assert.equal((await call('/addon/demo/missing')).status, 404);
+    assert.equal((await call('/addon/other/tab')).status, 404);
+  }, { addons: [addon] });
+});
+
+test('an add-on of the list loads from its folder, and a broken one is named', { timeout: 60000 }, async () => {
+  const sb = sandbox();
+  const dir = path.join(sb.root, 'addon');
+  fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(dir, 'index.mjs'), "export default { id: 'demo', title: 'Demo', tab: '/tab', routes: { 'GET /tab': () => ({ body: 'x' }) } };\n");
+  try {
+    assert.match(sb.run(['addon', 'add', dir]).out, /Added the add-on "demo"/);
+    assert.match(sb.run(['addon', 'list']).out, /demo/);
+    fs.writeFileSync(path.join(dir, 'index.mjs'), 'export default { id: 3 };\n');
+    assert.match(sb.run(['addon', 'add', dir]).err, /no valid id and title/);
+    assert.match(sb.run(['addon', 'remove', 'demo']).out, /Removed/);
+  } finally { sb.cleanup(); }
+});
+
+test('hasScreen: a PC with a display, and a server with none', () => {
+  assert.equal(hasScreen({}, 'linux'), false);
+  assert.equal(hasScreen({ DISPLAY: ':0' }, 'linux'), true);
+  assert.equal(hasScreen({ DISPLAY: ':0', SSH_CONNECTION: 'x' }, 'linux'), false);
+  assert.equal(hasScreen({}, 'win32'), true);
+  assert.equal(hasScreen({ FOREMAN_SCREEN: '0' }, 'darwin'), false);
+});
+
+test('foreman with no word on a server stays headless: it prints the help', () => {
+  const sb = sandbox({ extraEnv: { FOREMAN_SCREEN: '0' } });
+  try { assert.match(sb.run([]).out, /foreman watch \[--once\]/); } finally { sb.cleanup(); }
+});
+
+for (const platform of ['linux', 'darwin', 'win32']) {
+  test(`one install command and one remove command on ${platform}`, () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'foreman-app-'));
+    fs.mkdirSync(path.join(home, 'Desktop'));
+    const calls = [];
+    const o = { platform, home, env: { APPDATA: path.join(home, 'AppData'), USERPROFILE: home }, node: '/opt/n ode/node', foreman: '/opt/f "x"/foreman.mjs', run: (cmd, args, env) => { calls.push({ cmd, args, env }); return { status: 0 }; } };
+    try {
+      assert.equal(appStatus(o).installed, false);
+      const r = installApp(o);
+      assert.ok(r.files.length >= 1);
+      assert.equal(appStatus(o).installed, true);
+      const all = r.files.map((f) => fs.readFileSync(f, 'utf8')).join('\n');
+      if (platform === 'win32') {
+        assert.match(all, /sh\.Run .* 0, False/, 'window style 0 hides the console');
+        assert.equal(calls.length, 3, 'start menu, desktop, startup');
+        assert.deepEqual(calls.map((c) => c.env.FM_ARG).sort(), ['open --app', 'open --app', 'screen']);
+        assert.match(calls[0].args.join(' '), /-WindowStyle Hidden/);
+      } else if (platform === 'linux') {
+        assert.match(all, /Terminal=false/); assert.match(all, /Exec="\/opt\/n ode\/node" "\/opt\/f \\"x\\"\/foreman\.mjs" screen/);
+      } else assert.match(all, /RunAtLoad/);
+      // Start at sign-in runs the server with no page. The menu entry opens the page.
+      assert.match(all, /screen/); assert.match(all, /open/);
+      assert.ok(uninstallApp(o).removed.length >= 1);
+      assert.equal(appStatus(o).installed, false);
+    } finally { fs.rmSync(home, { recursive: true, force: true }); }
+  });
+}
+
+test('the package: it holds the screen and no add-on, no login file, no switch', { timeout: 120000 }, () => {
+  const root = path.join(path.dirname(new URL(import.meta.url).pathname), '..');
+  const bin = path.dirname(process.execPath);
+  const npm = [path.join(bin, 'node_modules', 'npm', 'bin', 'npm-cli.js'), path.join(bin, '..', 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js'), '/usr/share/nodejs/npm/bin/npm-cli.js'].find((p) => fs.existsSync(p));
+  if (!npm) return;
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'foreman-pk-'));
+  try {
+    const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^npm_/i.test(k)));
+    const r = spawnSync(process.execPath, [npm, 'pack', '--json', '--pack-destination', tmp], { cwd: root, env: { ...env, npm_config_cache: path.join(tmp, 'c') }, encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    const files = JSON.parse(r.stdout)[0].files.map((f) => f.path);
+    assert.ok(files.includes('src/screen/server.mjs') && files.includes('src/screen/web/screen.js'));
+    for (const f of files.filter((n) => /\.(mjs|js|html|css)$/.test(n))) {
+      const t = fs.readFileSync(path.join(root, f), 'utf8');
+      assert.doesNotMatch(f, /switch|claude-hub|fleet/i, f);
+      assert.doesNotMatch(t, /claude-hub|\.credentials\.json|\.claude\.json|Claude Code-credentials|find-generic-password|account switch|switch the account/i, `${f} must not hold a login file or a switch`);
+    }
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
+
+test('foreman open starts the screen once, and foreman screen --stop ends only that screen', { timeout: 60000 }, async () => {
+  const sb = sandbox({ extraEnv: { FOREMAN_NO_BROWSER: '1', FOREMAN_SCREEN_PORT: String(48100 + (process.pid % 500)) } });
+  try {
+    const a = sb.run(['open', '--json']);
+    assert.equal(a.code, 0, a.out + a.err);
+    const pid = JSON.parse(fs.readFileSync(path.join(sb.home, 'screen.json'), 'utf8')).pid;
+    assert.equal(sb.run(['open', '--json']).json.pid, pid, 'the second open uses the same screen');
+    assert.equal(fs.statSync(path.join(sb.home, 'screen.json')).mode & 0o077, 0, 'only this person reads the secret');
+    assert.match(sb.run(['screen', '--stop']).out, /stopped/);
+    await until(() => { try { process.kill(pid, 0); return false; } catch { return true; } }, 5000);
+    assert.match(sb.run(['screen', '--stop']).out, /No screen runs/);
+  } finally { sb.run(['screen', '--stop']); sb.cleanup(); }
+});
