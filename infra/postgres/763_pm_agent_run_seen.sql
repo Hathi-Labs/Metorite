@@ -14,7 +14,7 @@
 --       Only gateway/routes/projects/agent_runs.py writes the table
 --       (`POST /projects/agent-runs/{run_id}/seen`). One statement reads the
 --       run and stores its `ended_at` as `seen_at`, so a mark hides exactly
---       the end that the member saw. An open run gets no row. A second mark
+--       the end that the mark read. An open run gets no row. A second mark
 --       updates the row of the caller (ON CONFLICT ... DO UPDATE) to the
 --       end it read, so the table keeps one row for each run and member.
 -- Why:  task 6065 (FORGE-W8), spec project-docs/specs/metorite_forge.md

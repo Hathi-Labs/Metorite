@@ -32,6 +32,10 @@ Mutations (R7). ``F`` is ``gateway/routes/projects/filters.py``.
   ``test_a_mark_while_the_run_is_open_hides_nothing``.
 * M8. ``agent_runs._MARK_SEEN_SQL``: store ``clock_timestamp()`` for
   ``r.ended_at``. ``test_a_mark_stores_the_end_it_read`` and its siblings.
+* M9. ``agent_runs._MARK_SEEN_SQL``: drop the org arm.
+  ``test_the_org_arm_holds_the_write_without_row_security``.
+* M10. ``agent_runs.mark_agent_run_seen``: take the address from the query.
+  ``test_the_address_comes_from_the_session_never_the_body``.
 """
 
 from __future__ import annotations
@@ -530,6 +534,94 @@ class TestTwoOrgs:
 
 
 @_DB_GATE
+class TestTheWriteOrgArm:
+    """The org arm of ``agent_runs._MARK_SEEN_SQL`` (review round 4, item 3).
+    The route loads the run first, so these cases run the write statement
+    directly, bound to org B, with a run id of org A."""
+
+    @staticmethod
+    def _write(conn: Any, run_id: str) -> Any:
+        from gateway.routes.projects.agent_runs import _MARK_SEEN_SQL
+
+        return conn.execute(text(_MARK_SEEN_SQL), {"rid": run_id, "me": BEA}).fetchone()
+
+    async def test_the_app_role_writes_no_mark_on_a_run_of_another_org(self, w, app_engine):  # noqa: F811
+        task = _task(w)
+        rid = _run(w, task, "completed")
+        with app_engine.begin() as c:
+            _bind(c, w.org_b)
+            stored = self._write(c, rid)
+        assert stored is None
+        assert _seen_rows(w, rid) == []
+
+    async def test_the_org_arm_holds_the_write_without_row_security(self, w):
+        """The admin of the test database bypasses row security. With the org
+        arm, the SELECT finds no run, and the write is a quiet no-op. Without
+        it, the same-org guard raises 23503, and this test goes red."""
+        task = _task(w)
+        rid = _run(w, task, "completed")
+        with w.p.admin_engine.begin() as c:
+            bypass = c.execute(text(
+                "SELECT rolsuper OR rolbypassrls FROM pg_roles"
+                " WHERE rolname = current_user")).scalar_one()
+            _bind(c, w.org_b)
+            stored = self._write(c, rid)
+        assert bypass, "the admin of the R8 database must bypass row security"
+        assert stored is None
+        assert _seen_rows(w, rid) == []
+
+
+@_DB_GATE
+class TestTwoMarksAtOnce:
+
+    async def test_two_posts_at_once_keep_one_row(self, w):
+        """Review round 4, item 4. Two requests of the same member run at the
+        same time, each in its own tenant session. Both answer 200, and the
+        table keeps one row with the end of the run."""
+        import asyncio
+
+        task = _task(w)
+        rid = _run(w, task, "completed")
+        async with _session(w.p) as call:
+            got = await asyncio.gather(*(
+                call(w.alice, "POST", f"/projects/agent-runs/{rid}/seen") for _ in range(2)))
+        assert [g.status_code for g in got] == [200, 200], [g.text for g in got]
+        assert all(g.json() == {"run_id": rid, "seen": True} for g in got)
+        assert len(_seen_rows(w, rid)) == 1
+        assert _seen_at(w, rid, ALICE) == _ended_at(w, rid)
+
+
+@_DB_GATE
+class TestOddEndTimes:
+    """Review round 4, item 5. The rule holds for an end at the start of the
+    run and for an end in the future."""
+
+    @staticmethod
+    def _set_end(w: Any, run_id: str, expr: str) -> None:
+        with w.p.admin_engine.begin() as c:
+            c.execute(text(f"UPDATE pm_agent_runs SET ended_at = {expr}"
+                           " WHERE id = CAST(:r AS uuid)"), {"r": run_id})
+
+    async def _check(self, w: Any, first: str, later: str) -> None:
+        task = _task(w)
+        rid = _run(w, task, "completed")
+        self._set_end(w, rid, first)
+        async with _session(w.p) as call:
+            await _mark(call, w.alice, rid)
+            seen = (await _listed(call, w, w.alice, task))["agent_ready"]
+            self._set_end(w, rid, later)
+            again = (await _listed(call, w, w.alice, task))["agent_ready"]
+        assert seen is None
+        assert again is not None and again["run_id"] == rid
+
+    async def test_an_end_equal_to_the_start(self, w):
+        await self._check(w, "created_at", "created_at + interval '1 millisecond'")
+
+    async def test_an_end_in_the_future(self, w):
+        await self._check(w, "now() + interval '1 hour'", "now() + interval '2 hours'")
+
+
+@_DB_GATE
 class TestAMarkEndsWithTheRun:
     """A mark hides the run only until it ends again (review P1)."""
 
@@ -719,9 +811,15 @@ class TestTheCallerAndThePlace:
         rid = _run(w, task, "completed")
         agent = _in_session(w.agent, secrets.token_urlsafe(16))
         async with _session(w.p) as call:
-            row = await _listed(call, w, agent, task)
-        assert row["agent_ready"] is not None
-        assert row["agent_ready"]["run_id"] == rid
+            before = (await _listed(call, w, agent, task))["agent_ready"]
+            await _mark(call, w.alice, rid)
+            after = (await _listed(call, w, agent, task))["agent_ready"]
+            bobs = (await _listed(call, w, w.bob, task))["agent_ready"]
+        # The agent acts as Alice, so it reads Alice's mark, and Bob's view
+        # stays apart.
+        assert before is not None and before["run_id"] == rid
+        assert after is None
+        assert bobs is not None and bobs["run_id"] == rid
 
     async def test_a_personal_task_is_ready_for_its_owner_only(self, w):
         task = _task(w)
