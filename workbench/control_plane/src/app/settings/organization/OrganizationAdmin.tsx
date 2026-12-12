@@ -294,17 +294,14 @@ export default function OrganizationAdmin() {
   }, [search]);
   const [filter, setFilter] = useState("all");
   const [inviting, setInviting] = useState(false);
-  // ORG-USAGE-1: the Usage tab reads only for a holder of `admin:audit:read`,
-  // and draws only on a 200 answer (§12.7). A link to `?tab=usage` waits on
-  // the read, and falls back to Members when the read draws no tab.
+  // ORG-USAGE-1: for a holder of `admin:audit:read` only, the page asks the
+  // check of the report, and draws the Usage tab only on its 200 (§12.7). The
+  // report itself reads only when the tab opens. A link to `?tab=usage` waits
+  // on the check, and falls back to Members when no tab draws.
   const canReadUsage = hasCapability(access, USAGE_CAPABILITY);
-  const usage = useUsageReport(canReadUsage);
+  const usage = useUsageReport(canReadUsage, tab === "usage");
   const shownTab =
-    tab === "usage" && !usage.report
-      ? canReadUsage && usage.available
-        ? "usage"
-        : "members"
-      : tab;
+    tab === "usage" && !usage.shown ? (usage.pending ? "usage" : "members") : tab;
   // The phone bar (MOB-12) holds Members, Requests and Invite. The page keeps
   // the other tabs in its strip, and the top Invite tool leaves. Invite hides
   // where the page hides it: above the branding, seats, email and usage tabs.
@@ -675,8 +672,8 @@ export default function OrganizationAdmin() {
             icon: "Mail",
             note: "Approve Microsoft 365 for all members, and see how many connected a mailbox",
           },
-          // ORG-USAGE-1: only on a 200 answer of the usage read (§12.7).
-          ...(usage.report
+          // ORG-USAGE-1: only on a 200 answer of the usage check (§12.7).
+          ...(usage.shown
             ? [
                 {
                   id: "usage",

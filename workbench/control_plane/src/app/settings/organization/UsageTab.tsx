@@ -13,15 +13,19 @@
  *
  * The interaction: an admin opens Organisation and picks Usage. They see the
  * counts of each member for the last 7 days. A click on a column header sorts
- * by that column, and a second click turns the order round.
+ * by that column, and a second click turns the order round. On a phone, each
+ * member is one stacked row, and the sort pills above the list do the same.
  *
  * ## Rules of this surface
  *
  * 1. **Counts only.** The read holds no message, no title and no tool text.
  * 2. **No mark on a person.** No colour, badge or rank marks a person as low
- *    or high (§12.5 rule 4). The table opens sorted by name. The status word
- *    of an invited or a suspended member is the Seats tab's word.
- * 3. **"Not available" is not a zero.** When the Console gives no answer, the
+ *    or high (§12.5 rule 4). The table opens sorted by name. The one filter,
+ *    "Not active this week", is the owner's (§12.2).
+ * 3. **One set of people.** The line, the filter and the empty notice count
+ *    the members with status `active`. An invited or a suspended member keeps
+ *    a row, under the set, muted and labelled, and no count holds it.
+ * 4. **"Not available" is not a zero.** When the Console gives no answer, the
  *    AI column reads "Not available", and the counts of the gateway still show.
  *
  * The rules live in `lib/usageTable.ts`, where a test reaches them.
@@ -36,6 +40,7 @@ import { Skeleton } from "@/components/ui/Skeleton";
 
 import {
   DEFAULT_SORT,
+  SORT_LABELS,
   USAGE_COLUMNS,
   appNames,
   companyLine,
@@ -46,6 +51,7 @@ import {
   notActive,
   restLine,
   sortUsageRows,
+  splitRows,
   windowLabel,
   type UsageReport,
   type UsageRow,
@@ -63,10 +69,15 @@ export default function UsageTab({ report, loading, error, onRefresh }: UsageTab
   const [sort, setSort] = useState(DEFAULT_SORT);
   const [filter, setFilter] = useState("all");
 
-  const rows = useMemo(() => {
-    if (!report) return [];
-    const base = filter === "inactive" ? notActive(report.rows) : report.rows;
-    return sortUsageRows(base, sort.key, sort.direction);
+  const groups = useMemo(() => {
+    if (!report) return { members: [], others: [] };
+    const { members, others } = splitRows(report.rows);
+    const shown = filter === "inactive" ? notActive(members) : members;
+    return {
+      members: sortUsageRows(shown, sort.key, sort.direction),
+      // The filter shows the set only. The rows outside it show under "All".
+      others: filter === "inactive" ? [] : sortUsageRows(others, sort.key, sort.direction),
+    };
   }, [report, filter, sort]);
 
   if (!report) {
@@ -88,7 +99,8 @@ export default function UsageTab({ report, loading, error, onRefresh }: UsageTab
   const line = companyLine(report);
   const rest = restLine(report);
   const idle = notActive(report.rows).length;
-  const nobody = report.company.active === 0;
+  const nobody = report.company.used === 0;
+  const onSort = (key: UsageSortKey) => setSort(nextSort(sort, key));
 
   return (
     <div className="flex flex-col gap-4">
@@ -109,7 +121,7 @@ export default function UsageTab({ report, loading, error, onRefresh }: UsageTab
           </div>
         </div>
         <p className="mt-2 text-sm text-foreground" role="status">
-          {line.active} · {line.questions} · {line.credits}
+          {line.used} · {line.questions} · {line.credits}
         </p>
       </div>
 
@@ -128,52 +140,97 @@ export default function UsageTab({ report, loading, error, onRefresh }: UsageTab
       )}
 
       <FilterPills
-        className="border-b-0 px-0 sm:px-0"
         items={[
-          { id: "all", label: "All members", count: report.rows.length },
+          { id: "all", label: "All members", count: report.company.members },
           { id: "inactive", label: "Not active this week", count: idle },
         ]}
         activeId={filter}
         onChange={setFilter}
       />
 
-      {rows.length === 0 ? (
+      {groups.members.length === 0 && groups.others.length === 0 ? (
         <p className="text-xs text-muted-foreground">
-          Each member was active on one or more days this week.
+          Each member used the app on one or more days this week.
         </p>
       ) : (
-        <div className="overflow-x-auto rounded-xl border border-border">
-          <table className="w-full min-w-[640px] text-xs">
-            <thead className="bg-card/40">
-              <tr className="border-b border-border">
-                {USAGE_COLUMNS.map((column) => (
-                  <HeaderCell
-                    key={column.key}
-                    label={column.label}
-                    numeric={column.numeric}
-                    active={sort.key === column.key}
-                    direction={sort.direction}
-                    onSort={() => setSort(nextSort(sort, column.key))}
-                    column={column.key}
-                  />
+        <>
+          {/* A phone: one stacked row per member, and the sort as pills. */}
+          <div className="flex flex-col gap-2 sm:hidden">
+            <FilterPills
+              items={USAGE_COLUMNS.map((c) => ({
+                id: c.key,
+                label:
+                  sort.key === c.key
+                    ? `${SORT_LABELS[c.key]} ${sort.direction === "asc" ? "↑" : "↓"}`
+                    : SORT_LABELS[c.key],
+              }))}
+              activeId={sort.key}
+              onChange={(id) => onSort(id as UsageSortKey)}
+            />
+            {groups.members.map((row) => (
+              <UsageCard key={row.email} row={row} />
+            ))}
+            {groups.others.length > 0 && (
+              <>
+                <p className="mt-2 text-[11px] text-muted-foreground">
+                  Invited or suspended. Not counted in the line above.
+                </p>
+                {groups.others.map((row) => (
+                  <UsageCard key={row.email} row={row} muted />
                 ))}
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((row) => (
-                <UsageRowView key={row.email} row={row} />
-              ))}
-            </tbody>
-          </table>
-        </div>
+              </>
+            )}
+          </div>
+
+          {/* A wider screen: the sortable table. */}
+          <div className="hidden overflow-x-auto rounded-xl border border-border sm:block">
+            <table className="w-full min-w-[640px] text-xs">
+              <thead className="bg-card/40">
+                <tr className="border-b border-border">
+                  {USAGE_COLUMNS.map((column) => (
+                    <HeaderCell
+                      key={column.key}
+                      label={column.label}
+                      numeric={column.numeric}
+                      active={sort.key === column.key}
+                      direction={sort.direction}
+                      onSort={() => onSort(column.key)}
+                      column={column.key}
+                    />
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {groups.members.map((row) => (
+                  <UsageRowView key={row.email} row={row} />
+                ))}
+                {groups.others.length > 0 && (
+                  <tr className="border-b border-border bg-card/40">
+                    <th
+                      scope="rowgroup"
+                      colSpan={USAGE_COLUMNS.length}
+                      className="px-3 py-1.5 text-left text-[11px] font-normal text-muted-foreground"
+                    >
+                      Invited or suspended. Not counted in the line above.
+                    </th>
+                  </tr>
+                )}
+                {groups.others.map((row) => (
+                  <UsageRowView key={row.email} row={row} muted />
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
       )}
 
       <div className="flex flex-col gap-1 text-[11px] text-muted-foreground">
         {rest !== null && <p>{rest}.</p>}
         <p>
-          A question is a message that a member wrote in a chat, also on
-          WhatsApp. A tap on a button is not a question. Days active counts the
-          days with a question or a task made by hand.
+          The line counts the members with status active. A question is a
+          message that a member wrote in a chat, also on WhatsApp. A tap on a
+          button is not a question. Days active counts the days with a question
+          or a task made by hand. Last active looks back 90 days.
         </p>
         <p>
           AI used includes AI work that runs for a member in the background,
@@ -226,30 +283,34 @@ function HeaderCell({
   );
 }
 
-function UsageRowView({ row }: { row: UsageRow }) {
-  const status = row.status === "active" ? "" : row.status;
+function statusNote(row: UsageRow): string {
+  return row.status === "active" ? "" : ` · ${row.status}`;
+}
+
+function UsageRowView({ row, muted = false }: { row: UsageRow; muted?: boolean }) {
+  const ink = muted ? "text-muted-foreground" : "text-foreground";
   return (
     <tr className="border-b border-border last:border-b-0">
-      <td className="max-w-[150px] px-3 py-2 sm:max-w-[280px]">
-        <div className="truncate text-sm font-medium text-foreground" title={displayName(row)}>
+      <td className="max-w-[280px] px-3 py-2">
+        <div className={`truncate text-sm font-medium ${ink}`} title={displayName(row)}>
           {displayName(row)}
         </div>
         <div className="truncate text-[11px] text-muted-foreground" title={row.email}>
           {row.email}
-          {status && ` · ${status}`}
+          {statusNote(row)}
         </div>
       </td>
-      <td className="px-3 py-2 text-right tabular-nums text-foreground">{row.days_active}</td>
-      <td className="px-3 py-2 text-right tabular-nums text-foreground">{row.questions}</td>
+      <td className={`px-3 py-2 text-right tabular-nums ${ink}`}>{row.days_active}</td>
+      <td className={`px-3 py-2 text-right tabular-nums ${ink}`}>{row.questions}</td>
       <td
         className={`px-3 py-2 text-right tabular-nums ${
-          row.credits === null ? "text-muted-foreground" : "text-foreground"
+          row.credits === null ? "text-muted-foreground" : ink
         }`}
       >
         {creditCell(row.credits)}
       </td>
       <td
-        className="px-3 py-2 text-right tabular-nums text-foreground"
+        className={`px-3 py-2 text-right tabular-nums ${ink}`}
         title={row.apps.length ? appNames(row.apps) : "No app this week"}
       >
         {row.apps.length}
@@ -258,5 +319,55 @@ function UsageRowView({ row }: { row: UsageRow }) {
         {lastActiveCell(row.last_active)}
       </td>
     </tr>
+  );
+}
+
+/** One member on a phone: the name, then the numbers on one line. */
+function UsageCard({ row, muted = false }: { row: UsageRow; muted?: boolean }) {
+  const ink = muted ? "text-muted-foreground" : "text-foreground";
+  return (
+    <div className="rounded-lg border border-border bg-card/40 px-3 py-2.5">
+      <div className={`truncate text-sm font-medium ${ink}`} title={displayName(row)}>
+        {displayName(row)}
+      </div>
+      <div className="truncate text-[11px] text-muted-foreground" title={row.email}>
+        {row.email}
+        {statusNote(row)}
+      </div>
+      <dl className="mt-2 grid grid-cols-3 gap-x-3 gap-y-1 text-[11px]">
+        <Stat label="Days active" value={String(row.days_active)} ink={ink} />
+        <Stat label="Questions" value={String(row.questions)} ink={ink} />
+        <Stat label="AI used" value={creditCell(row.credits)} ink={ink} />
+        <Stat
+          label="Apps used"
+          value={String(row.apps.length)}
+          ink={ink}
+          title={row.apps.length ? appNames(row.apps) : "No app this week"}
+        />
+        <div className="col-span-2">
+          <dt className="text-muted-foreground">Last active</dt>
+          <dd className="text-muted-foreground">{lastActiveCell(row.last_active)}</dd>
+        </div>
+      </dl>
+    </div>
+  );
+}
+
+function Stat({
+  label,
+  value,
+  ink,
+  title,
+}: {
+  label: string;
+  value: string;
+  ink: string;
+  title?: string;
+}) {
+  return (
+    <div title={title}>
+      <dt className="text-muted-foreground">{label}</dt>
+      <dd className={`tabular-nums ${ink}`}>{value}</dd>
+    </div>
   );
 }

@@ -9,6 +9,17 @@ the report. Above the rows, the company line. Under them, the rest line: the
 credits of no member, or of a person who is not on the roster. So the AI
 column adds up to the company total.
 
+**One set of people** (fix round 1). The company line counts the members with
+status ``active`` only: ``members`` is M, ``used`` is N (M members with one or
+more days active), and ``questions`` sums their rows. An ``invited`` or a
+``suspended`` member keeps a row, and the web app draws it under the set,
+not counted. ``credits`` is the total of the whole company, so the rows and
+the rest line add up to it.
+
+``GET /admin/usage/status`` is the check that the Organisation page asks on
+load. It has the gates of the report, runs no SQL, and answers
+``{"on": true}``. The report read runs only when an admin opens the tab.
+
 ## Who may read it
 
 * ``MEMBER_USAGE_ORGS`` must hold the org of the session, or the route
@@ -43,7 +54,8 @@ column adds up to the company total.
 The window statements carry the org and ``created_at``. No index on
 ``chat_message.created_at`` exists until ORG-USAGE-2, so the window read
 scans the rows of the org (``chat_message_org_idx``) and filters the window.
-The last-active statement reads at any time, so the org alone bounds it.
+The last-active statement reads the last ``LAST_ACTIVE_DAYS`` (90) days, so
+the org and that window bound it too.
 ``test_org_usage_r8.py`` reads the plan as the app role. The flag stays empty
 for each customer org until a person measures the read on production.
 """
@@ -78,6 +90,10 @@ AUDIT_READ = "admin:audit:read"
 
 #: The days of the report: the last 7 India days, today included.
 USAGE_WINDOW_DAYS = 7
+
+#: The days that the last-active read looks back, today included. A member
+#: with no act in them reads "Not in 90 days" (§12.3).
+LAST_ACTIVE_DAYS = 90
 
 #: A day is a calendar day in India. The Console's ``store.RANGE_TZ`` is the
 #: same name, and ``test_org_usage_sql.py`` holds the two equal.
@@ -151,7 +167,9 @@ SELECT lower(r.member_email) AS email_key,
  GROUP BY lower(r.member_email)
 """
 
-#: The latest question or task made by hand of each member, at any time.
+#: The latest question or task made by hand of each member, in the last
+#: ``LAST_ACTIVE_DAYS`` days. The bound keeps the read inside the org and a
+#: window, as the window statements are.
 LAST_ACTIVE_SQL = """
 SELECT a.email_key AS email_key, MAX(a.at) AS last_at
   FROM (
@@ -161,12 +179,14 @@ SELECT a.email_key AS email_key, MAX(a.at) AS last_at
            AND m.role = 'user'
            AND m.member_typed IS NOT FALSE
            AND m.author_email IS NOT NULL
+           AND m.created_at >= :since
          GROUP BY lower(m.author_email)
         UNION ALL
         SELECT lower(t.created_by) AS email_key, MAX(t.created_at) AS at
           FROM pm_tasks t
          WHERE t.organization_id = CAST(:org AS uuid)
            AND t.source = 'manual'
+           AND t.created_at >= :since
          GROUP BY lower(t.created_by)
        ) a
  GROUP BY a.email_key
@@ -194,6 +214,15 @@ def report_window(now: datetime | None = None) -> tuple[date, date, datetime, da
     lo = datetime.combine(start, day_time.min, tzinfo=tz)
     hi = datetime.combine(today + timedelta(days=1), day_time.min, tzinfo=tz)
     return start, today, lo, hi
+
+
+def last_active_since(now: datetime | None = None) -> datetime:
+    """Midnight in India at the start of the last ``LAST_ACTIVE_DAYS`` days."""
+    tz = ZoneInfo(REPORT_TZ)
+    today = (now or datetime.now(tz)).astimezone(tz).date()
+    return datetime.combine(
+        today - timedelta(days=LAST_ACTIVE_DAYS - 1), day_time.min, tzinfo=tz
+    )
 
 
 # ── The gates ────────────────────────────────────────────────────────────────
@@ -267,6 +296,26 @@ def _days(value: Any) -> set[str]:
 
 
 @router.get(
+    "/usage/status",
+    summary="The check of the usage report: on for this org and this admin",
+    dependencies=[
+        Depends(require_member_usage_flag),
+        require_permission(AUDIT_READ),
+    ],
+)
+async def usage_status(
+    admin: UserContext = Depends(require_admin_user),
+) -> dict[str, bool]:
+    """200 when the report is on for the org and the caller may read it.
+
+    The Organisation page asks this on load, and draws the Usage tab only on
+    the 200. It has the gates of the report and runs no SQL, so a page open
+    costs no read of the counts. 404 off the flag, 403 without the right.
+    """
+    return {"on": True}
+
+
+@router.get(
     "/usage/members",
     summary="The usage report: counts of each member over the last 7 days",
     dependencies=[
@@ -291,7 +340,9 @@ async def usage_members(
         builds = (
             await db.execute(text(BUILDS_SQL), {**org, "lo": lo, "hi": hi})
         ).mappings().all()
-        last = (await db.execute(text(LAST_ACTIVE_SQL), org)).mappings().all()
+        last = (
+            await db.execute(text(LAST_ACTIVE_SQL), {**org, "since": last_active_since()})
+        ).mappings().all()
 
     # The Console hop runs after the session closed.
     credits = await _console_credits(admin.email or "", start, end)
@@ -333,7 +384,9 @@ async def usage_members(
         })
 
     total = sum(credits.values(), Decimal(0)) if credits is not None else None
-    active = [r for r in rows if r["status"] == "active"]
+    # One set of people (fix round 1): the company line counts the members
+    # with status `active`. Each other row stays, not counted.
+    members = [r for r in rows if r["status"] == "active"]
     return {
         "window": {
             "start": start.isoformat(),
@@ -343,9 +396,9 @@ async def usage_members(
         },
         "rows": rows,
         "company": {
-            "members": len(active),
-            "active": sum(1 for r in active if r["days_active"] > 0),
-            "questions": sum(r["questions"] for r in rows),
+            "members": len(members),
+            "used": sum(1 for r in members if r["days_active"] > 0),
+            "questions": sum(r["questions"] for r in members),
             "credits": _money(total) if total is not None else None,
         },
         "rest": {

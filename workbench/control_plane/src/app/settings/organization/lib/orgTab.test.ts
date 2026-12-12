@@ -37,7 +37,7 @@ describe("orgTabFromSearch", () => {
     expect(orgTabFromSearch("?tab=usage")).toBe("usage");
     // The page falls back to Members when the usage read draws no tab.
     const source = readFileSync(`${__dirname}/../OrganizationAdmin.tsx`, "utf8");
-    expect(source).toMatch(/tab === "usage" && !usage\.report[\s\S]{0,120}"members"/);
+    expect(source).toMatch(/tab === "usage" && !usage\.shown[\s\S]{0,120}"members"/);
   });
 
   it("the route keeps a Suspense boundary for the query read", () => {

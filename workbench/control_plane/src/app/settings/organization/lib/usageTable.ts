@@ -13,6 +13,11 @@
  *    "Not available", and it sorts after every number in both directions.
  * 3. **The rupee value shows only on the company line** (D273 point 5). The
  *    rows show credits. `RUPEES_PER_CREDIT` is the one rate, from Billing.
+ * 4. **One set of people on one screen** (fix round 1). The company line, the
+ *    "Not active this week" filter and the empty notice count the members
+ *    with status `active` only. An invited or a suspended member keeps a row,
+ *    under the set, and no count holds it. The line says "used the app", so
+ *    it never reads like the status count of the Members tab.
  *
  * Fence: `usageTable.test.ts`.
  */
@@ -28,6 +33,12 @@ export const USAGE_CAPABILITY = "admin:audit:read";
 
 /** The browser read. A literal path, so the chat parity fence can read it. */
 export const USAGE_URL = "/api/admin/usage/members";
+
+/** The check that draws the tab. It runs no SQL on the gateway. */
+export const USAGE_STATUS_URL = "/api/admin/usage/status";
+
+/** The days that the last-active read looks back (`usage.py`). */
+export const LAST_ACTIVE_DAYS = 90;
 
 export interface UsageRow {
   email: string;
@@ -45,7 +56,12 @@ export interface UsageRow {
 export interface UsageReport {
   window: { start: string; end: string; days: number; tz: string };
   rows: UsageRow[];
-  company: { members: number; active: number; questions: number; credits: string | null };
+  /**
+   * The set of the line: the members with status `active`. `members` is M,
+   * `used` is N, and `questions` sums their rows. `credits` is the whole
+   * company, so the rows and the rest line add up to it.
+   */
+  company: { members: number; used: number; questions: number; credits: string | null };
   rest: { credits: string | null };
   ai: { available: boolean };
 }
@@ -148,12 +164,38 @@ export function nextSort(
   return { key: clicked, direction: "asc" };
 }
 
+/** The sort pills of a phone, where the table has no header row. */
+export const SORT_LABELS: Record<UsageSortKey, string> = {
+  name: "Name",
+  days_active: "Days active",
+  questions: "Questions",
+  credits: "AI used",
+  apps: "Apps used",
+  last_active: "Last active",
+};
+
 /** The default order: by name, A to Z (§12.5 rule 4). */
 export const DEFAULT_SORT = { key: "name" as UsageSortKey, direction: "asc" as SortDirection };
 
-/** "Not active this week": a member with 0 days active in the window. */
+/** A member of the set of the company line: status `active`. */
+export function counted(row: UsageRow): boolean {
+  return row.status === "active";
+}
+
+/** The rows of the set, and the rows that no count holds (invited, suspended). */
+export function splitRows(rows: readonly UsageRow[]): {
+  members: UsageRow[];
+  others: UsageRow[];
+} {
+  return {
+    members: rows.filter(counted),
+    others: rows.filter((r) => !counted(r)),
+  };
+}
+
+/** "Not active this week": a member of the set with 0 days active. */
 export function notActive(rows: readonly UsageRow[]): UsageRow[] {
-  return rows.filter((r) => r.days_active === 0);
+  return rows.filter((r) => counted(r) && r.days_active === 0);
 }
 
 /** A credit cell. Never a rupee value (D273 point 5). */
@@ -163,11 +205,12 @@ export function creditCell(credits: string | null): string {
 }
 
 /**
- * The parts of the company line: "N of M members active", the questions, and
- * the credits with their rupee value. The ONLY place a rupee value shows.
+ * The parts of the company line: "N of M members used the app this week",
+ * the questions of those members, and the credits of the whole company with
+ * their rupee value. The ONLY place a rupee value shows.
  */
 export function companyLine(report: UsageReport): {
-  active: string;
+  used: string;
   questions: string;
   credits: string;
 } {
@@ -176,11 +219,11 @@ export function companyLine(report: UsageReport): {
   let credits = "AI used: Not available";
   if (company.credits !== null) {
     const n = Number(company.credits);
-    credits = `${formatCredits(n)} credits (${formatRupees(creditsToRupees(n))})`;
+    credits = `${formatCredits(n)} credits for the whole company (${formatRupees(creditsToRupees(n))})`;
   }
   return {
-    active: `${company.active} of ${company.members} members active`,
-    questions: `${questions} ${company.questions === 1 ? "question" : "questions"}`,
+    used: `${company.used} of ${company.members} members used the app this week`,
+    questions: `${questions} ${company.questions === 1 ? "question" : "questions"} from them`,
     credits,
   };
 }
@@ -206,11 +249,12 @@ export function windowLabel(report: UsageReport): string {
   return `${fmt(report.window.start)} to ${fmt(report.window.end)}, India time`;
 }
 
-/** Last active, as a day in India. "Never" when there is none. */
+/** Last active, as a day in India, or "Not in 90 days" when the read found none. */
 export function lastActiveCell(iso: string | null): string {
-  if (iso === null) return "Never";
+  const none = `Not in ${LAST_ACTIVE_DAYS} days`;
+  if (iso === null) return none;
   const at = new Date(iso);
-  if (Number.isNaN(at.getTime())) return "Never";
+  if (Number.isNaN(at.getTime())) return none;
   return at.toLocaleDateString("en-IN", {
     day: "numeric",
     month: "short",

@@ -133,8 +133,12 @@ class TestNoContentInTheRead:
             sql = consts[name]
             assert "organization_id = CAST(:org AS uuid)" in sql, name
             assert ">= :lo" in sql and "< :hi" in sql, name
-        # The last-active read is "at any time" (§12.3), so the org alone bounds it.
-        assert "organization_id = CAST(:org AS uuid)" in consts["LAST_ACTIVE_SQL"]
+        # Fix round 1: the last-active read is bounded by the org and 90 days
+        # in both of its halves (§12.3).
+        last = consts["LAST_ACTIVE_SQL"]
+        assert last.count("organization_id = CAST(:org AS uuid)") == 2
+        assert last.count("created_at >= :since") == 2
+        assert consts["LAST_ACTIVE_DAYS"] == 90
         assert consts["ROSTER_SQL"].count("organization_id = CAST(:org AS uuid)") == 1
 
     def test_each_email_key_is_lower_cased(self, usage_tree) -> None:
@@ -168,14 +172,35 @@ class TestOneDayOneWord:
         assert lo.isoformat() == "2026-12-08T00:00:00+05:30"
         assert hi.isoformat() == "2026-12-15T00:00:00+05:30"
 
+    def test_last_active_reads_90_india_days_today_included(self) -> None:
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+
+        pytest.importorskip("gateway.routes.admin", reason="gateway not installed")
+        from gateway.routes.admin.usage import last_active_since
+
+        since = last_active_since(datetime(2026, 12, 13, 20, 0, tzinfo=ZoneInfo("UTC")))
+        # 14 December in India, less 89 days, at midnight in India.
+        assert since.isoformat() == "2026-09-16T00:00:00+05:30"
+
 
 class TestTheGate:
     def test_the_route_declares_the_flag_the_floor_and_the_audit_read(self, usage_tree) -> None:
+        """Both routes (the report and its status check) carry the same gates."""
         src = USAGE.read_text(encoding="utf-8")
-        assert "Depends(require_member_usage_flag)" in src
-        assert "require_permission(AUDIT_READ)" in src
-        assert "Depends(require_admin_user)" in src
+        assert src.count("Depends(require_member_usage_flag)") == 2
+        assert src.count("require_permission(AUDIT_READ)") == 2
+        assert src.count("Depends(require_admin_user)") == 2
         assert _constants(usage_tree)["AUDIT_READ"] == "admin:audit:read"
+
+    def test_the_status_check_runs_no_sql(self, usage_tree) -> None:
+        """Fix round 1 (cost): the page asks the check on load, so it opens
+        no session and reads no statement."""
+        fn = next(n for n in ast.walk(usage_tree)
+                  if isinstance(n, ast.AsyncFunctionDef) and n.name == "usage_status")
+        body = ast.unparse(fn)
+        assert "_tenant_session" not in body and "execute" not in body
+        assert "_console_credits" not in body
 
     def test_the_capability_is_in_the_closed_list(self) -> None:
         """§12.4: the report mints no grant word."""
@@ -188,9 +213,10 @@ class TestTheGate:
         pytest.importorskip("gateway.routes.admin", reason="gateway not installed")
         from gateway.routes.admin import router
 
-        route = next(r for r in router.routes if getattr(r, "path", "") == "/admin/usage/members")
-        params = route.dependant.query_params + route.dependant.path_params
-        assert params == [] and route.dependant.body_params == []
+        for path in ("/admin/usage/members", "/admin/usage/status"):
+            route = next(r for r in router.routes if getattr(r, "path", "") == path)
+            params = route.dependant.query_params + route.dependant.path_params
+            assert params == [] and route.dependant.body_params == [], path
 
 
 class TestTheConsoleClientWindow:

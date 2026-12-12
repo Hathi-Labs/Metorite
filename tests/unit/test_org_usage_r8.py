@@ -78,6 +78,10 @@ PEOPLE: dict[str, tuple[str, str]] = {
     "idle": ("member", "active"),
     "invited": ("member", "invited"),
     "gone": ("member", "removed"),
+    # Fix round 1: a member suspended this week, with a question of today.
+    "paused": ("member", "suspended"),
+    # Fix round 1: a member whose last act is 120 days old.
+    "old": ("member", "active"),
 }
 
 
@@ -181,6 +185,9 @@ def people(promoted):  # noqa: F811 - a fixture
     * ``idle``: one turn 30 days ago, so last active is set and the counts
       are zero.
     * ``invited``: nothing. ``gone`` is removed, so the roster leaves it out.
+    * ``paused``: suspended, with a question of today. Its row shows it, and
+      the company line does not count it.
+    * ``old``: one turn 120 days ago, past the 90-day last-active read.
 
     Org B: ``memberb`` asks two questions today, and one org B turn names the
     org A member as its author. No count of org A may read it.
@@ -203,6 +210,8 @@ def people(promoted):  # noqa: F811 - a fixture
         _turn(c, a, sa, MIXED_AUTHOR, _ist(1, 15), typed=True)
         _turn(c, a, sa, _email("idle"), _ist(30, 12), typed=True)
         _turn(c, a, sa, _email("gone"), _ist(1, 12), typed=True)
+        _turn(c, a, sa, _email("paused"), _ist(0, 9), typed=True)
+        _turn(c, a, sa, _email("old"), _ist(120, 12), typed=True)
 
         proj = _project(c, a, _email("admin"))
         _task(c, a, proj, _email("member"), _ist(0, 14))
@@ -377,10 +386,66 @@ async def test_a_the_counts_follow_section_12_3(ns) -> None:
     assert datetime.fromisoformat(member["last_active"]) == _ist(0, 14)
     # The company line: active members only.
     company = (await _get(ns, _email("admin"))).json()["company"]
-    # owner, admin, manager, member, mixed, idle, and the member of the fixture.
-    assert company["members"] == 7
-    assert company["active"] == 3  # admin, member, mixed
+    # One set: the members with status `active`. owner, admin, manager,
+    # member, mixed, idle, old, and the member of the fixture.
+    assert company["members"] == 8
+    assert company["used"] == 3  # admin, member, mixed
+    # The suspended member's question is on its row, and not in the line.
     assert company["questions"] == 3
+    assert rows[_email("paused")]["questions"] == 1
+
+
+async def test_one_set_the_company_line_counts_active_members_only(ns) -> None:
+    """Fix round 1 (P2): the line, the filter and the empty notice count one
+    set. A member suspended mid-week keeps a row, and adds to no total."""
+    body = (await _get(ns, _email("admin"))).json()
+    rows = _rows(body)
+    counted = [r for r in body["rows"] if r["status"] == "active"]
+    assert body["company"]["members"] == len(counted)
+    assert body["company"]["used"] == sum(1 for r in counted if r["days_active"] > 0)
+    assert body["company"]["questions"] == sum(r["questions"] for r in counted)
+    assert rows[_email("paused")]["status"] == "suspended"
+    assert rows[_email("paused")]["days_active"] == 1
+
+
+async def test_last_active_reads_the_last_90_days(ns) -> None:
+    """Fix round 1 (cost): last active is bounded by the org and 90 days."""
+    rows = _rows((await _get(ns, _email("admin"))).json())
+    assert datetime.fromisoformat(rows[_email("idle")]["last_active"]) == _ist(30, 12)
+    # The turn of 120 days ago is outside the bound.
+    assert rows[_email("old")]["last_active"] is None
+
+
+# ── The status check: the gates of the report, and no SQL ───────────────────
+
+
+async def test_the_status_check_answers_on_with_no_sql(ns, monkeypatch) -> None:
+    from gateway.routes.admin import usage
+
+    def _no_session() -> Any:
+        raise AssertionError("the status check opened a database session")
+
+    monkeypatch.setattr(usage, "_tenant_session", _no_session)
+    r = await _get(ns, _email("admin"), path="/admin/usage/status")
+    assert r.status_code == 200, r.text
+    assert r.json() == {"on": True}
+    assert ns.console.calls == []
+
+
+@pytest.mark.parametrize("key", ["manager", "member"])
+async def test_the_status_check_refuses_a_manager_and_a_member(ns, key) -> None:
+    r = await _get(ns, _email(key), path="/admin/usage/status")
+    assert r.status_code == 403, r.text
+
+
+async def test_the_status_check_is_404_off_the_flag(ns, monkeypatch) -> None:
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "member_usage_orgs", ns.b, raising=False)
+    r = await _get(ns, _email("admin"), path="/admin/usage/status")
+    assert r.status_code == 404, r.text
+    # An admin of an org that the flag holds gets 200.
+    assert (await _get(ns, ADMIN_B, org=ns.b, path="/admin/usage/status")).status_code == 200
 
 
 # ── (b) a manager and a member get 403, and the Console gets no call ─────────
@@ -510,6 +575,7 @@ async def test_k_two_orgs_never_leak(ns) -> None:
     # The org B turn that names the org A member counts in neither report.
     assert rows_a[_email("member")]["questions"] == 2
     assert body_b["company"]["questions"] == 2
+    assert body_b["company"]["used"] == 1
     assert MIXED_AUTHOR.lower() not in r_text(body_b) and _email("member") not in r_text(body_b)
 
 
@@ -532,18 +598,24 @@ def test_l_the_window_read_carries_the_org_and_the_window(ns, app_engine) -> Non
     from gateway.routes.admin import usage
 
     _, _, lo, hi = usage.report_window()
-    with app_engine.begin() as c:
-        c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": ns.a})
-        plan = c.execute(text("EXPLAIN (FORMAT JSON) " + usage.QUESTIONS_SQL),
-                         {"org": ns.a, "lo": lo, "hi": hi, "tz": usage.REPORT_TZ}).scalar()
-    plan = plan if isinstance(plan, list) else json.loads(plan)
-    scans = _scans(plan[0]["Plan"], "chat_message")
-    assert scans, plan
-    for scan in scans:
-        conditions = " ".join(
-            str(scan.get(k, "")) for k in ("Filter", "Index Cond", "Recheck Cond"))
-        assert "created_at" in conditions, scan
-        assert "organization_id" in conditions, scan
+    since = usage.last_active_since()
+    reads = (
+        (usage.QUESTIONS_SQL, {"org": ns.a, "lo": lo, "hi": hi, "tz": usage.REPORT_TZ}),
+        # Fix round 1: the last-active read is bounded by 90 days too.
+        (usage.LAST_ACTIVE_SQL, {"org": ns.a, "since": since}),
+    )
+    for sql, params in reads:
+        with app_engine.begin() as c:
+            c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": ns.a})
+            plan = c.execute(text("EXPLAIN (FORMAT JSON) " + sql), params).scalar()
+        plan = plan if isinstance(plan, list) else json.loads(plan)
+        scans = _scans(plan[0]["Plan"], "chat_message") + _scans(plan[0]["Plan"], "pm_tasks")
+        assert scans, plan
+        for scan in scans:
+            conditions = " ".join(
+                str(scan.get(k, "")) for k in ("Filter", "Index Cond", "Recheck Cond"))
+            assert "created_at" in conditions, scan
+            assert "organization_id" in conditions, scan
 
 
 # ── (m) the email join is lower-cased ───────────────────────────────────────

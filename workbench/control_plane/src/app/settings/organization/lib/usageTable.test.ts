@@ -7,6 +7,7 @@ import {
   DEFAULT_SORT,
   USAGE_CAPABILITY,
   USAGE_COLUMNS,
+  USAGE_STATUS_URL,
   USAGE_URL,
   appNames,
   companyLine,
@@ -17,6 +18,7 @@ import {
   readUsageReport,
   restLine,
   sortUsageRows,
+  splitRows,
   type UsageReport,
   type UsageRow,
 } from "./usageTable";
@@ -52,7 +54,7 @@ function report(over: Partial<UsageReport> = {}): UsageReport {
   return {
     window: { start: "2026-12-07", end: "2026-12-13", days: 7, tz: "Asia/Kolkata" },
     rows: ROWS,
-    company: { members: 4, active: 2, questions: 11, credits: "17.5000" },
+    company: { members: 4, used: 2, questions: 11, credits: "17.5000" },
     rest: { credits: "1.0000" },
     ai: { available: true },
     ...over,
@@ -121,6 +123,27 @@ describe("no rank and no score", () => {
   it("filters the members with 0 days active", () => {
     expect(notActive(ROWS).map((r) => r.email)).toEqual(["b@x.test", "d@x.test"]);
   });
+
+  it("counts one set of people: an invited or a suspended row is in no count", () => {
+    const rows = [
+      ...ROWS,
+      row({ email: "s@x.test", name: "Suri", status: "suspended", questions: 4, days_active: 1 }),
+      row({ email: "i@x.test", name: "Indu", status: "invited" }),
+    ];
+    const { members, others } = splitRows(rows);
+    expect(members.map((r) => r.email)).toEqual(ROWS.map((r) => r.email));
+    expect(others.map((r) => r.email)).toEqual(["s@x.test", "i@x.test"]);
+    // The invited member with 0 days is not "not active this week".
+    expect(notActive(rows).map((r) => r.email)).toEqual(["b@x.test", "d@x.test"]);
+  });
+
+  it("the tab counts the filter and the empty notice from the one set", () => {
+    const tab = readFileSync(`${__dirname}/../UsageTab.tsx`, "utf8");
+    expect(tab).toContain('count: report.company.members }');
+    expect(tab).toContain("const idle = notActive(report.rows).length;");
+    expect(tab).toContain("const nobody = report.company.used === 0;");
+    expect(tab).toContain("Invited or suspended. Not counted in the line above.");
+  });
 });
 
 describe("credits and the rupee value", () => {
@@ -136,8 +159,11 @@ describe("credits and the rupee value", () => {
 
   it("the company line is the one place with a rupee value", () => {
     const line = companyLine(report());
-    expect(line.active).toBe("2 of 4 members active");
-    expect(line.questions).toBe("11 questions");
+    // "used the app", so it never reads like the status count of Members.
+    expect(line.used).toBe("2 of 4 members used the app this week");
+    expect(line.used).not.toMatch(/\bactive\b/);
+    expect(line.questions).toBe("11 questions from them");
+    expect(line.credits).toContain("for the whole company");
     expect(line.credits).toContain("17.5 credits");
     expect(line.credits).toContain("₹");
     expect(line.credits).toContain(String(17.5 * RUPEES_PER_CREDIT));
@@ -145,15 +171,15 @@ describe("credits and the rupee value", () => {
   });
 
   it("with the Console out, the company line says Not available and the rest line goes", () => {
-    const out = report({ company: { members: 4, active: 2, questions: 11, credits: null }, rest: { credits: null } });
+    const out = report({ company: { members: 4, used: 2, questions: 11, credits: null }, rest: { credits: null } });
     expect(companyLine(out).credits).toBe("AI used: Not available");
     expect(restLine(out)).toBeNull();
   });
 });
 
 describe("the cells", () => {
-  it("last active is a day in India, or Never", () => {
-    expect(lastActiveCell(null)).toBe("Never");
+  it("last active is a day in India, or 'Not in 90 days'", () => {
+    expect(lastActiveCell(null)).toBe("Not in 90 days");
     // 20:00 UTC on 13 Dec is 14 Dec in India.
     expect(lastActiveCell("2026-12-13T20:00:00Z")).toContain("14");
   });
@@ -171,10 +197,21 @@ describe("the read", () => {
     expect(readUsageReport({ rows: [] })).toBeNull();
   });
 
-  it("the hook reads the literal path, so the chat parity fence sees it", () => {
+  it("the hook reads the literal paths, so the chat parity fence sees them", () => {
     const hook = readFileSync(`${__dirname}/useUsageReport.ts`, "utf8");
     expect(USAGE_URL).toBe("/api/admin/usage/members");
+    expect(USAGE_STATUS_URL).toBe("/api/admin/usage/status");
     expect(hook).toContain('fetch("/api/admin/usage/members"');
+    expect(hook).toContain('fetch("/api/admin/usage/status"');
+  });
+
+  it("a page open asks the check only, and the report reads when the tab opens", () => {
+    const hook = readFileSync(`${__dirname}/useUsageReport.ts`, "utf8");
+    // Mutation: a report read in the effect of the check, or with no `open` guard -> red.
+    expect(hook).toMatch(/if \(!enabled\) return;[\s\S]{0,120}await check\(\);/);
+    expect(hook).toContain("if (!enabled || !open || checked !== true || asked.current) return;");
+    const page = readFileSync(`${__dirname}/../OrganizationAdmin.tsx`, "utf8");
+    expect(page).toContain('useUsageReport(canReadUsage, tab === "usage")');
   });
 });
 
@@ -183,9 +220,8 @@ describe("who sees the tab (h)", () => {
     expect(USAGE_CAPABILITY).toBe("admin:audit:read");
     const page = readFileSync(`${__dirname}/../OrganizationAdmin.tsx`, "utf8");
     expect(page).toContain("hasCapability(access, USAGE_CAPABILITY)");
-    expect(page).toContain("useUsageReport(canReadUsage)");
-    // The tab draws only on a 200 answer of the read (§12.7).
-    expect(page).toMatch(/\.\.\.\(usage\.report\s*\?\s*\[/);
+    // The tab draws only on a 200 answer of the check (§12.7).
+    expect(page).toMatch(/\.\.\.\(usage\.shown\s*\?\s*\[/);
     // Never keyed on is_admin: a manager is an admin of the roster.
     expect(page).not.toMatch(/is_admin[^\n]*usage|usage[^\n]*is_admin/);
   });

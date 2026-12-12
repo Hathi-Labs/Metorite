@@ -1493,6 +1493,12 @@ EXEMPT: dict[str, tuple[str, str]] = {
         "health",
         "The probe that confirms a sign-out. It reads the browser's own session.",
     ),
+    # ORG-USAGE-1 fix round 1 (task 6259): the check that draws the Usage tab.
+    "GET /api/admin/usage/status": (
+        "health",
+        "A probe with no data: it says only whether the usage report is on for this org and this "
+        "admin, so the page draws the Usage tab. The report read itself is a DEBT row of P-8.",
+    ),
     "POST /api/accounts/{}": (
         "session",
         "Switches or signs out an account of this browser. The browser owns its session.",

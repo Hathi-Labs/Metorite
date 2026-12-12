@@ -871,13 +871,21 @@ Console door takes `UsageMembersRequest`, and `usage_by_member` takes
 `every_member`. `console_resolve.billing_read_on_console` sends a `window` to
 that door only. The tab is `UsageTab.tsx`, with `lib/usageTable.ts` and
 `lib/useUsageReport.ts`. The browser reads through `/api/admin/[...path]`, so
-the slice adds no BFF file. Three choices that the text below did not record:
+the slice adds no BFF file. The choices that the text below did not record:
 
-- The last-active read is "at any time" (§12.3), so it has no `created_at`
-  bound. The org alone bounds its cost. Item (l) holds for the window read.
+- The last-active read looks back 90 days (fix round 1, §12.3), so the org and
+  that window bound it too. Item (l) reads the plan of both statements.
+- On load, the page asks `GET /admin/usage/status`, a check with the gates of
+  the report and no SQL. The tab draws on its 200. The report read runs when
+  the tab opens, and on Refresh (fix round 1). Chat parity exempts the check
+  as a `health` probe.
+- One set of people (fix round 1): the company line, the filter and the empty
+  notice count the members with status `active`. Invited and suspended rows
+  show under them, muted, and in no count. The line says "used the app".
+- On a phone, each member is one stacked row, with the sort as pills.
 - A failed refresh over a report on screen keeps the report, with the error
-  above it. A 404 takes the report away. The error state of item (j) is that
-  failed refresh, because §12.7 draws the tab only on a 200 answer.
+  above it. A 401, a 403 or a 404 takes the tab away. The error state of item
+  (j) is that failed refresh, because §12.7 draws the tab only on a 200.
 - The usage report is the 17th caller of `console_resolve`
   (`test_console_dependency_boundary.py`), with three names only.
 
