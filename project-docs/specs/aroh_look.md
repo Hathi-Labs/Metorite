@@ -68,9 +68,9 @@ copy the word from the pictures.
 | 18 | Light-mode reading (2026-12-11, after the preview) | **Grey secondary text, faint card and field edges, and pale green icons and tiles were too weak.** §3.1 now holds stronger values |
 | 19 | Logo in the preview | The preview must hold 10c. The first preview left it out |
 | 20 | Icon tiles in light mode (accessibility review, 2026-12-11) | **A neutral tile, never a green tint.** `#087A50` on `#F0F4F1` (4.8:1). It replaces the `#DCECE6` tile of decision 18 |
-| 21 | Status not by colour alone | The active sidebar row also goes from weight 500 to 600. Online shows the word, not only the dot. Under `forced-colors: active`, the active bar and every focus ring use the `Highlight` system colour |
+| 21 | Status not by colour alone | The active sidebar row also goes from weight 500 to 600. Online shows the word, not only the dot (withdrawn with the member row, AROH-11b). Under `forced-colors: active`, the active bar and every focus ring use the `Highlight` system colour |
 | 22 | The search shortcut | ⌘K on macOS and iPadOS, Ctrl+K on Windows and Linux, from the platform. No badge on a touch-only phone. The `$$ + K` in the light mockup is a fault of the picture |
-| 23 | Landmarks and keyboard | A skip link to `#main-content`. Home's Needs you and Your apps are each a `<section aria-labelledby>`. The sidebar is one roving-tabindex list (arrow keys move, Tab leaves) |
+| 23 | Landmarks and keyboard | Home's Needs you and Your apps are each a `<section aria-labelledby>`. The skip link and the roving sidebar list are withdrawn: the shell is Metorite's (AROH-11b) |
 
 ## 3. Colour
 
@@ -190,20 +190,20 @@ and never a glow. Use dark neutral surfaces with restrained emerald.
 ## 6a. Accessibility rules (decisions 20 to 23)
 
 - **No state by colour alone.** The active sidebar row has the fill, the
-  3 px bar AND weight 600 (500 when not active). Online has the word and the
-  dot. A badge has a number or a word.
+  3 px bar AND weight 600 (500 when not active). A badge has a number or a
+  word. The Online word left with the Aroh member row (AROH-11b).
 - **Forced colours.** Under `@media (forced-colors: active)`, the active bar,
   the focus ring and each selected state use `Highlight` and `HighlightText`.
   Nothing that carries meaning is a background image or a box-shadow only.
 - **The search shortcut** reads the platform (`navigator.userAgentData`, then
   `navigator.platform`): ⌘K on macOS and iPadOS, Ctrl+K elsewhere. A
   touch-only phone shows no badge.
-- **Landmarks.** The first focus stop is a "Skip to content" link to
-  `#main-content`. Home's Needs you and Your apps are each a
-  `<section aria-labelledby>` with a real heading. The sidebar is a `<nav>`
-  with a label.
-- **Keyboard.** The sidebar is one roving-tabindex list: the arrow keys move,
-  Home and End jump, Tab leaves. The Settings area list works the same way.
+- **Landmarks.** Home's Needs you and Your apps are each a
+  `<section aria-labelledby>` with a real heading.
+- **Withdrawn by AROH-11b (task 6220).** An Aroh build draws the Metorite
+  shell, so it has no skip link, no labelled sidebar `<nav>` and no
+  roving-tabindex sidebar list of its own. A change to the landmarks or the
+  keyboard of the shell is a change for both builds.
 - **The fence.** An automatic check (axe-core) of each Aroh screen, in light
   and dark, shows no serious or critical finding.
 
@@ -217,7 +217,7 @@ and never a glow. Use dark neutral surfaces with restrained emerald.
 | Onboarding | The aroh.si photographs and glass (§9) |
 | Cards on Home | Soft. A faint emerald glow in one corner, and a slight top-to-bottom sheen. The text area stays calm |
 | The AI Studio cards | A soft decorative wave or shape on the right half, as in the mockups |
-| Sidebar foot | A low emerald hill or mountain shape, very faint |
+| Sidebar foot | Withdrawn by AROH-11b: the foot is the Metorite account row. The `.aroh-sidebar-hill` rule has no caller |
 | Inner pages (tables, forms, lists, settings) | **No gradient.** Flat, for reading |
 
 A gradient never sits behind body text at less than the contrast of §3.2.
@@ -243,9 +243,9 @@ Metorite with a skin"):
 - Decision 5 is withdrawn: the three Aroh groups, the member row at the head
   and the Settings foot.
 - The skin stays: the Aroh lockup, the brand tokens, and the open row. The
-  open row has a soft emerald fill, an emerald icon and a 3 px emerald bar.
-  Its weight is 600 (`AROH_ACTIVE_ROW` in `Sidebar.tsx`). It is the one brand
-  read of the sidebar.
+  open row has a soft emerald fill, an emerald icon and a 3 px emerald bar
+  (`AROH_ACTIVE_ROW` in `Sidebar.tsx`). Its weight is 600
+  (`AROH_ACTIVE_WEIGHT`). It is the one brand read of the sidebar.
 - Fence: `src/lib/shell/arohShell.test.ts`, "the nav of an Aroh build is the
   Metorite nav".
 
