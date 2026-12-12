@@ -245,8 +245,9 @@ WAVES: dict[str, tuple[str, tuple[str, ...], tuple[int, ...]]] = {
     "P-9": ("AI Studio", ("studio",), (3115, 4129, 4816, 4787, 5162)),
     # TC-3b (task 6037, team_chats.md section 6): the pack team-chats. Its three tools read,
     # so they cover three of the six rows. No task pays the change and the remove of a group, and
-    # no task pays the read of What happened (TC-5b).
-    "P-10": ("Team chats", ("team_chats",), (6037,)),
+    # no task pays the read of What happened (TC-5b). TC-WA-3b (task 6231) pays the groups, the
+    # link and the unlink of Connect WhatsApp (TC-WA-3, task 6218).
+    "P-10": ("Team chats", ("team_chats",), (6037, 6231)),
 }
 
 #: The kinds of a request that is not a member's act. An exemption names one.

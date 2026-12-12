@@ -144,6 +144,14 @@ UPDATE team_chat_wa_devices
  WHERE organization_id = {_BOUND_ORG}
 """
 
+_REFRESH_PAIRING_SQL = f"""
+UPDATE team_chat_wa_devices
+   SET state_changed_at = now()
+ WHERE organization_id = {_BOUND_ORG}
+   AND state = 'pairing'
+   AND started_by = CAST(:uid AS uuid)
+"""
+
 _INSERT_CONNECTED_SQL = f"""
 INSERT INTO team_chat_wa_devices (organization_id, state, display_name, device_jid)
 VALUES ({_BOUND_ORG}, 'connected', :name, :device)
@@ -322,6 +330,9 @@ async def start_pairing(db: Any, member_email: str) -> str:
     if row["state"] == "pairing" and row["started_by"] != uid and not row["stale"]:
         raise WaLinkError("pairing_by_other", "another admin connects the number now")
     if row["state"] == "pairing" and row["started_by"] == uid:
+        # The admin starts again: the row gets a new time, so the grace and
+        # the stale time count from this start.
+        await _execute(db, _REFRESH_PAIRING_SQL, {"uid": uid})
         return "pairing"
     await _execute(db, _RESTART_PAIRING_SQL, {"uid": uid})
     return "pairing"

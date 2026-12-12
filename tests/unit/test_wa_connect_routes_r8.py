@@ -31,6 +31,7 @@ Mutation table (R7). Each row names a mutation and the test that it breaks.
 | M11 | a failed start keeps the pairing of the row | ``test_a_start_that_the_service_refuses_holds_no_pairing`` |
 | M12 | ``_status`` ends a pairing only after ``PAIRING_STALE_S`` | ``test_a_pairing_past_the_grace_ends_when_the_service_holds_none`` |
 | M13 | the audit of a join holds the asked period | ``test_join_binds_the_group_from_a_file`` |
+| M14 | a new start of the same admin keeps the old time | ``test_a_new_start_of_the_same_admin_gives_the_row_a_new_time`` |
 
 Run (real Postgres)::
 
@@ -405,6 +406,20 @@ async def test_a_pairing_past_the_grace_ends_when_the_service_holds_none(wa) -> 
     # So the second admin starts a pairing, and gets no 409.
     r = await _post(wa, "owner", "/connect", {"risk_read": True})
     assert r.status_code == 200 and r.json()["qr"] == f"{QR_PREFIX}{wa.a}"
+
+
+@_DB_GATE
+async def test_a_new_start_of_the_same_admin_gives_the_row_a_new_time(wa) -> None:
+    await _post(wa, "admin", "/connect", {"risk_read": True})
+    _admin(wa.p, wa.a, "UPDATE team_chat_wa_devices SET state_changed_at = now() - "
+                       "make_interval(secs => :s) WHERE organization_id = CAST(:o AS uuid)",
+           s=wa_link.PAIRING_GRACE_S + 5)
+    assert (await _post(wa, "admin", "/connect", {"risk_read": True})).status_code == 200
+    wa.svc.device(wa.a)["state"] = "none"
+    # The grace counts from the new start, so the pairing stays.
+    r = (await _get(wa, "owner")).json()
+    assert (r["state"], r["pairing_by_other"]) == ("pairing", True)
+    assert _devices(wa, wa.a) == [("pairing", wa.uid["admin"])]
 
 
 @_DB_GATE
