@@ -9,7 +9,8 @@
  * `admin:audit:read`. The tab draws only on a 200 answer, so a 404 (the flag
  * is off for the org), a 403 or a fault draws nothing: the web app fails
  * closed. A failed refresh over a report already on screen keeps the report
- * and raises the error beside it. A 404 always takes the report away.
+ * and raises the error beside it. A 401, a 403 or a 404 always takes the
+ * report away.
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -27,6 +28,9 @@ export interface UsageReportState {
   available: boolean;
   refresh: () => void;
 }
+
+/** The answers that take a report off the screen (§12.7: fail closed). */
+const FAIL_CLOSED = new Set([401, 403, 404]);
 
 export function useUsageReport(enabled: boolean): UsageReportState {
   const [report, setReport] = useState<UsageReport | null>(null);
@@ -50,8 +54,10 @@ export function useUsageReport(enabled: boolean): UsageReportState {
         setAvailable(true);
         return;
       }
-      if (res.status === 404 || !hasReport.current) {
-        // Off for this org, refused, or no report yet: draw nothing.
+      // A 404 (the flag went off), a 401 or a 403 (the right went away) takes
+      // the report away, so the tab fails closed. So does a first read that
+      // gave no report.
+      if (FAIL_CLOSED.has(res.status) || !hasReport.current) {
         hasReport.current = false;
         setReport(null);
         setAvailable(false);

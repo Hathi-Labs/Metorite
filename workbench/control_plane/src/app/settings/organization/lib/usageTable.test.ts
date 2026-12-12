@@ -190,8 +190,9 @@ describe("who sees the tab (h)", () => {
     expect(page).not.toMatch(/is_admin[^\n]*usage|usage[^\n]*is_admin/);
   });
 
-  it("a 404 of the read takes the report away", () => {
+  it("a 401, a 403 or a 404 of the read takes the report away", () => {
     const hook = readFileSync(`${__dirname}/useUsageReport.ts`, "utf8");
-    expect(hook).toMatch(/res\.status === 404 \|\| !hasReport\.current/);
+    expect(hook).toContain("const FAIL_CLOSED = new Set([401, 403, 404]);");
+    expect(hook).toMatch(/FAIL_CLOSED\.has\(res\.status\) \|\| !hasReport\.current/);
   });
 });

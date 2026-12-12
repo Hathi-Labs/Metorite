@@ -22,16 +22,19 @@ fixture drops ``<db>_h3rls``)::
 Without the database every test here SKIPS, and the run reads green. A skip
 is not a pass.
 
-**Mutations (R7).**
+**Mutations (R7).** Each row was run on 2026-12-13, and its test went red.
 
 | # | Mutation | Test that fails |
 |---|---|---|
 | M1 | ``QUESTIONS_SQL`` uses ``member_typed IS TRUE`` | ``test_d_true_and_null_count_and_false_does_not`` |
-| M2 | a statement drops its org predicate and RLS is off | ``test_k_two_orgs_never_leak`` |
 | M3 | the email join is not lower-cased | ``test_m_a_mixed_case_author_matches_the_roster`` |
 | M4 | the route drops ``require_permission(AUDIT_READ)`` | ``test_b_a_manager_and_a_member_get_403_and_no_console_call`` |
-| M5 | the rest line forgets the unattributed credits | ``test_g_the_rows_and_the_rest_add_up_to_the_company_total`` |
+| M5 | the company total leaves out the unattributed credits | ``test_g_the_rows_and_the_rest_add_up_to_the_company_total`` |
 | M6 | the window statement loses its ``created_at`` bound | ``test_l_the_window_read_carries_the_org_and_the_window`` |
+
+``test_k_two_orgs_never_leak`` is a positive control of FORCE RLS and of the
+org predicates together. A drop of one predicate leaves the other guard, so
+no single mutation turns it red.
 """
 
 from __future__ import annotations
