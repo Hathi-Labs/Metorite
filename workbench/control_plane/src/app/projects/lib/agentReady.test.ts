@@ -208,7 +208,7 @@ describe("the wiring (source)", () => {
 
   it("the page marks on the open of the task, through the API helper", () => {
     const page = read("../page.tsx");
-    expect(page).toContain("markReadyOnOpen(openTask, agentRunsApi.markSeen");
+    expect(page).toContain("markReadyOnOpen(openReadyRow, agentRunsApi.markSeen");
     expect(page).toContain("clearReady(current, taskId, facts)");
   });
 
