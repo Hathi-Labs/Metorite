@@ -101,11 +101,13 @@ as_service() {
 }
 
 # backup_state writes a tar of the state folder before a change of it. The
-# stores in it are encrypted, and the key is not in it.
+# stores in it are encrypted, and the key is not in it. It keeps the mode of
+# /var/backups, and writes in a folder of its own (0700).
 backup_state() {
-  local to
-  to="$backups/acb-wa-group-trial-$(date -u +%Y%m%dT%H%M%SZ).tar"
-  install -d -m 0700 "$backups"
+  local own="$backups/acb-wa-group-trial" to
+  [ -d "$backups" ] || mkdir -p "$backups"
+  install -d -o root -g root -m 0700 "$own"
+  to="$own/state-$(date -u +%Y%m%dT%H%M%SZ).tar"
   (umask 077 && tar -C "$(dirname "$state")" -cf "$to" "$(basename "$state")")
   chmod 0600 "$to"
   echo "the state folder is backed up in $to"
@@ -139,15 +141,19 @@ case "${1:-}" in
       [ -f "$f" ] && cat "$f"
     done ;;
   release)
-    # The release of scripts/vps_apply.sh. It never enables and never starts a
-    # unit that the owner did not enable.
+    # The release of scripts/vps_apply.sh. It never enables a unit, and
+    # try-restart never starts a unit that the owner stopped.
     if ! systemctl is-enabled --quiet "$unit" 2>/dev/null; then
       echo "    $unit is not enabled here: the release builds and starts nothing"
       exit 0
     fi
     build_binary
     install_unit
-    systemctl restart "$unit"
+    if ! systemctl is-active --quiet "$unit"; then
+      echo "    $unit is stopped: it stays stopped, and it takes the new binary at its next start"
+      exit 0
+    fi
+    systemctl try-restart "$unit"
     sleep 3
     systemctl is-active --quiet "$unit" || die "it did not start: journalctl -u $unit -n 20"
     echo "    $unit is active with the binary of this commit" ;;

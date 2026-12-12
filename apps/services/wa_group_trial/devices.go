@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -27,11 +29,12 @@ const (
 type phase int
 
 const (
-	phaseQR      phase = iota // a QR code runs
-	phaseLinking              // the phone scanned it, and the first connection comes
-	phaseRunning              // paired. Connected, or connecting again
-	phaseStopped              // paired, and stopped until the next start of the service
-	phaseEnded                // WhatsApp logged it out or banned it. No store is left
+	phaseQR       phase = iota // a QR code runs
+	phaseLinking               // the phone scanned it, and the first connection comes
+	phaseRunning               // paired. Connected, or connecting again
+	phaseStopped               // paired, and stopped until the next start of the service
+	phaseEnded                 // WhatsApp logged it out or banned it. No store is left
+	phaseRemoving              // a logout runs. The folder goes, and then the entry
 )
 
 // device is the linked device of one org, in devices/<org>/.
@@ -113,6 +116,9 @@ func (f *fleet) load() int {
 	started, refused := 0, 0
 	for _, e := range entries {
 		org := e.Name()
+		if strings.HasPrefix(org, ".") {
+			continue // a folder that a pairing moved aside (newPairing)
+		}
 		if !e.IsDir() || !orgShape.MatchString(org) {
 			refused++
 			continue
@@ -250,7 +256,7 @@ func (f *fleet) endDevice(d *device, why string) {
 	}
 	d.mu.Lock()
 	switch d.phase {
-	case phaseEnded, phaseStopped:
+	case phaseEnded, phaseStopped, phaseRemoving:
 		d.mu.Unlock()
 		f.mu.Unlock()
 		return
@@ -382,7 +388,8 @@ func (f *fleet) pair(org string) (int, any) {
 		switch p {
 		case phaseQR, phaseLinking:
 			return http.StatusOK, statusBody{State: "pairing"}
-		case phaseRunning, phaseStopped:
+		case phaseRunning, phaseStopped, phaseRemoving:
+			// While a logout removes the folder, the client tries again later.
 			return http.StatusConflict, errorBody{Error: "exists"}
 		}
 		// A mark of a logout or a ban: a new pairing replaces it.
@@ -406,7 +413,18 @@ var errPairing = errors.New("the pairing did not start")
 // codes. The caller holds the lock of the map.
 func (f *fleet) newPairing(org string) (*device, error) {
 	dir := f.folder(org)
-	_ = os.RemoveAll(dir)
+	if _, err := os.Stat(storePath(dir)); err == nil {
+		// A store that the start did not open. It is never deleted: it moves
+		// aside, and the start skips a folder whose name starts with a dot.
+		aside := filepath.Join(f.cfg.stateDir, devicesDir, ".refused-"+org+"-"+strconv.FormatInt(f.now().Unix(), 10))
+		if err := os.Rename(dir, aside); err != nil {
+			return nil, errPairing
+		}
+		_ = os.Chmod(aside, 0o700)
+		f.log.Print("a device folder that did not open moved aside")
+	} else {
+		_ = os.RemoveAll(dir) // a mark of a logout or a ban, or an empty folder
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, errPairing
 	}
@@ -499,6 +517,8 @@ func (f *fleet) status(org string) (int, any) {
 		return http.StatusOK, out
 	case phaseEnded:
 		return http.StatusOK, statusBody{State: d.ended}
+	case phaseRemoving:
+		return http.StatusOK, statusBody{State: "none"}
 	}
 	out.State = "disconnected"
 	if d.relay != nil {
@@ -578,11 +598,18 @@ func (f *fleet) logout(org string) (int, any) {
 		f.mu.Unlock()
 		return http.StatusOK, statusBody{State: "none"}
 	}
-	delete(f.devices, org)
-	f.mu.Unlock()
+	// The entry stays until the folder is gone, so a pairing of the same org
+	// cannot start in a folder that this logout deletes.
 	d.mu.Lock()
 	client, p := d.client, d.phase
+	if p == phaseRemoving {
+		d.mu.Unlock()
+		f.mu.Unlock()
+		return http.StatusOK, statusBody{State: "none"}
+	}
+	d.phase = phaseRemoving
 	d.mu.Unlock()
+	f.mu.Unlock()
 	if client != nil && (p == phaseRunning || p == phaseLinking) {
 		ctx, cancel := context.WithTimeout(f.ctx, logoutWait)
 		if client.Logout(ctx) != nil {
@@ -592,5 +619,10 @@ func (f *fleet) logout(org string) (int, any) {
 	}
 	d.halt()
 	_ = os.RemoveAll(d.dir)
+	f.mu.Lock()
+	if f.devices[org] == d {
+		delete(f.devices, org)
+	}
+	f.mu.Unlock()
 	return http.StatusOK, statusBody{State: "none"}
 }

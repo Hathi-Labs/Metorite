@@ -1937,7 +1937,8 @@ fi
 echo "==> The WhatsApp link service (systemd, TC-WA-2)"
 # One linked device for each org (team_chats.md section 7.12, D272). The
 # owner's first `systemctl enable --now` is the last TR10 act. After it, each
-# release builds the binary of this commit and restarts the unit.
+# release builds the binary of this commit, and `systemctl try-restart` loads
+# it. A unit that the owner stopped stays stopped.
 #
 # 🔴 **ONLY WHEN THE UNIT IS ENABLED.** On a box where the owner has not
 # enabled it, this step builds nothing and starts nothing, and the BO-23 loop
@@ -1950,7 +1951,7 @@ echo "==> The WhatsApp link service (systemd, TC-WA-2)"
 wa_unit="acb-wa-group-trial"
 if systemctl is-enabled --quiet "$wa_unit" 2>/dev/null; then
   if sudo env APP_DIR="$APP_DIR" bash "$APP_DIR/deploy/hostinger/wa_group_trial.sh" release; then
-    echo "    $wa_unit restarted with this commit"
+    echo "    $wa_unit released with this commit (try-restart: a stopped unit stays stopped)"
   else
     echo "!! $wa_unit FAILED to build or start: sudo journalctl -u $wa_unit -n 40"
   fi

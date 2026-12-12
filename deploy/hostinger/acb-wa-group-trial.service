@@ -6,7 +6,7 @@ Description=Metorite WhatsApp link service (one linked device for each org, list
 #
 # The unit starts at boot and stays up with no device. The owner's first
 # `systemctl enable --now` is the last TR10 act. After it, each release builds
-# the binary and restarts the unit, and only when the unit is enabled
+# the binary and runs `systemctl try-restart`, and only when the unit is enabled
 # (scripts/vps_apply.sh, `wa_group_trial.sh release`). A box where the unit is
 # not enabled gets the file only (BO-23), and nothing starts.
 # apps/services/wa_group_trial/README.md holds the steps.

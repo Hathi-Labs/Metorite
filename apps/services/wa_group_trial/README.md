@@ -45,10 +45,10 @@ The control address is `WA_GROUP_TRIAL_CONTROL`, default `127.0.0.1:8096`. The s
 
 | Path | Answer |
 |---|---|
-| `/v2/pair` | 200 `{"state":"pairing"}`, also when a pairing runs already. 409 `{"error":"exists"}` when the org has a paired device. 429 `{"error":"full"}` past the cap |
+| `/v2/pair` | 200 `{"state":"pairing"}`, also when a pairing runs already. 409 `{"error":"exists"}` when the org has a paired device, or while a logout removes one. 429 `{"error":"full"}` past the cap. 503 `{"state":"none"}` when the store or the folder does not open |
 | `/v2/status` | 200 `{"state","qr","qr_expires_at","name","device"}`. The state is `none`, `pairing`, `connected`, `disconnected`, `logged_out` or `banned`. `qr` comes only while a code runs |
 | `/v2/groups` | 200 `{"groups":[{"id","title","size"}]}`. 409 `{"error":"not_connected"}` |
-| `/v2/cancel` | 200 `{"state":"none"}` when a pairing ended or no device exists. A paired device stays, and the answer gives its state |
+| `/v2/cancel` | 200 with the status body. `none` when the pairing ended. The current state when a device is paired, because a cancel never logs a paired device out |
 | `/v2/logout` | 200 `{"state":"none"}`. The service logs the device out at WhatsApp, stops it and deletes its folder. With no answer of WhatsApp, the folder goes all the same |
 | Each path | 401 for a bad time, signature or envelope, with no answer header |
 
@@ -73,6 +73,7 @@ The state folder holds one folder for each org:
 - **A logout or a ban of WhatsApp** deletes the session store of that device. Its `state.json` keeps the mark `ended`, so `/v2/status` says `logged_out` or `banned` until a new pairing.
 - **Another end**, such as a lost stream or a connection that breaks again and again, stops that device until the next start of the service. Its store stays.
 - **At each start** the service opens each device folder. A folder that does not open stays as it is, and the service goes on without it. With no device, the service starts idle and waits.
+- **A new pairing never deletes a store.** When the folder of the org holds a store that did not open, the pairing moves it to `devices/.refused-<org id>-<time>` (0700). The start skips each folder whose name starts with a dot.
 
 ## The cap
 
@@ -158,7 +159,7 @@ One number is paired on production already, in the old layout (`/var/lib/acb-wa-
 | Step | Command | What it does |
 |---|---|---|
 | 1 | `sudo bash deploy/hostinger/wa_group_trial.sh install` | Builds the binary, and makes the user, the key and the env file. It keeps a key and a secret that exist. It starts nothing |
-| 2 | `sudo bash deploy/hostinger/wa_group_trial.sh adopt 02cf1f16-10fe-4b99-8a22-7dfa7c2e5978` | Writes a tar of the state folder to `/var/backups/` (0600), then moves the old device into the folder of that org |
+| 2 | `sudo bash deploy/hostinger/wa_group_trial.sh adopt 02cf1f16-10fe-4b99-8a22-7dfa7c2e5978` | Writes a tar of the state folder to `/var/backups/acb-wa-group-trial/` (folder 0700, file 0600), then moves the old device into the folder of that org |
 | 3 | `sudo systemctl enable --now acb-wa-group-trial` | Starts the unit now and at each boot. This is the last TR10 act |
 | 4 | `sudo bash deploy/hostinger/wa_group_trial.sh status` | Shows that the unit is active, and the counts of each device |
 
@@ -172,7 +173,7 @@ The release runs `scripts/vps_apply.sh` on the box. Its step "The WhatsApp link 
 
 1. It asks `systemctl is-enabled acb-wa-group-trial`.
 2. When the unit is **not enabled**, it prints one line and does nothing more. It builds nothing, and it never enables or starts the unit.
-3. When the unit is **enabled**, it runs `wa_group_trial.sh release`. That command checks the same thing again. Then it builds the binary of this commit in `golang:1.26.12`, with Docker on the box. It installs the binary in `/usr/local/lib/acb-wa-group-trial/`, installs the unit file of this commit, reloads systemd and restarts the unit.
+3. When the unit is **enabled**, it runs `wa_group_trial.sh release`. That command checks the same thing again. Then it builds the binary of this commit in `golang:1.26.12`, with Docker on the box. It installs the binary in `/usr/local/lib/acb-wa-group-trial/`, installs the unit file of this commit and reloads systemd. Then `systemctl try-restart` loads the new binary. A unit that the owner stopped stays stopped.
 4. A failed build or start prints a line that starts with `!!`. It does not fail the deploy. Each device keeps its messages at WhatsApp until the service is back.
 
 Later in the same run, the BO-23 loop copies each unit file of the repo to `/etc/systemd/system/`. It starts no service.

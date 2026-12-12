@@ -630,7 +630,7 @@ A remove of the group (§3) sets `removed:<channel id>`, so a later link makes a
 7. **Each request is signed.** The headers are `X-Metorite-Time`, `X-Metorite-Org` and `X-Metorite-Signature`. The signature is an HMAC-SHA256 under the sign key, over `<time>.<path>.<org>.` and the raw bytes of the envelope. A time more than 300 seconds away gets a 401. So does a bad signature or an envelope that does not open. A 401 has no answer header.
 8. **Each answer is sealed and signed.** The answer body is an envelope with the additional data `answer.<status>.<signature of the request>`. `X-Metorite-Answer` is the HMAC under the sign key over the same text. So an answer fits one request and one status only. A side acts on an answer only when its header is good.
 9. **The org comes from the signed header and a row.** The gateway takes a message only when all three are true. The flag holds the org of the header. That org has a device row. The `device` of the body is the device JID of that row. The body never names an org. For a call to the service, the gateway uses the bound org of the session, and never an org from the browser (R5). The bind is `acb_common.db.tenant_session(org)`.
-10. **The order of a new device.** The service sends `paired` with the new JID first. It sends no message of that device before a signed 2xx to `paired`. The gateway stores the JID on `paired`, and only for a row in the state `pairing`. A `connected` event of an org with no row makes the row, and it stores the `device` JID of the body (the move of §7.12.5 item 9).
+10. **The order of a new device.** The service sends `paired` with the new JID first. It sends no message of that device before a signed 2xx to `paired`. The gateway stores the JID on `paired`, and only for a row in the state `pairing`. A `connected` event of an org with no row makes the row, and it stores the `device` JID of the body (the move of §7.12.5 item 9). The gateway answers `paired` with a signed 200 `{"stored":[]}` also when no row is in `pairing`. It then keeps no JID. The later `connected` carries the JID and makes or fixes the row.
 11. **What the door answers.**
 
 | Case | Status | Body |
@@ -648,10 +648,10 @@ TC-8 fetches a voice note only for an id in `stored`, and never for a 200 with a
 
 | Path | Status and body |
 |---|---|
-| `/v2/pair` | 200 `{"state":"pairing"}`, also when a pairing runs already. 409 `{"error":"exists"}` when a device is connected. 429 `{"error":"full"}` past the cap |
+| `/v2/pair` | 200 `{"state":"pairing"}`, also when a pairing runs already. 409 `{"error":"exists"}` when a device is connected, and while a device is removed. 429 `{"error":"full"}` past the cap. 503 `{"state":"none"}` when the store or the folder does not open |
 | `/v2/status` | 200 `{"state","qr","qr_expires_at","name","device"}`. The state is `none`, `pairing`, `connected`, `disconnected`, `logged_out` or `banned`. `qr` and `qr_expires_at` come only in `pairing` |
 | `/v2/groups` | 200 `{"groups":[...]}`. 409 `{"error":"not_connected"}` |
-| `/v2/cancel` | 200 `{"state":"none"}` |
+| `/v2/cancel` | 200 with the status body. `none` when the pairing ended. The current state when a device is paired, because cancel never logs a paired device out |
 | `/v2/logout` | 200 `{"state":"none"}`. The service logs the device out at WhatsApp and deletes its store |
 | Each path | 401 as rule 7 |
 

@@ -389,3 +389,70 @@ func fakeGroups() []*types.GroupInfo {
 		{JID: types.NewJID("120363000000000002", types.GroupServer), GroupName: types.GroupName{Name: "Quiet"}, ParticipantCount: 12},
 	}
 }
+
+// Review P1: a pairing that comes while a logout runs gets 409, and the logout
+// deletes no folder of a new pairing.
+func TestAPairingWaitsForALogout(t *testing.T) {
+	d := newDoor(t, 200)
+	f, _, _ := twoDevices(t, d)
+	fake := f.fake(t, testOrg)
+	gate := make(chan struct{})
+	fake.mu.Lock()
+	fake.logoutGate = gate
+	fake.mu.Unlock()
+	done := make(chan struct{})
+	go func() { f.logout(testOrg); close(done) }()
+	eventually(t, "the logout at WhatsApp", func() bool { return strings.Contains(fake.did(), "logout") })
+	if status, body := f.pair(testOrg); status != http.StatusConflict || body.(errorBody).Error != "exists" {
+		t.Errorf("a pairing during a logout got %d %v", status, body)
+	}
+	if _, err := os.Stat(storePath(f.folder(testOrg))); err != nil {
+		t.Error("the store went before the logout ended")
+	}
+	close(gate)
+	<-done
+	if _, err := os.Stat(f.folder(testOrg)); !os.IsNotExist(err) || f.state(testOrg) != "none" {
+		t.Fatal("the logout left the folder or the entry")
+	}
+	if status, _ := f.pair(testOrg); status != http.StatusOK {
+		t.Errorf("a pairing after the logout got %d", status)
+	}
+	if _, err := os.Stat(storePath(f.folder(testOrg))); err != nil {
+		t.Error("the new pairing has no store")
+	}
+	if f.state(otherOrg) != "connected" {
+		t.Error("B stopped")
+	}
+}
+
+// Review P2: a pairing never deletes a store that the start did not open. It
+// moves the folder aside, and the next start skips it.
+func TestAPairingMovesARefusedStoreAside(t *testing.T) {
+	d := newDoor(t, 200)
+	f := newTestFleet(t, d.URL, 20)
+	seedDevice(t, f.cfg.stateDir, testOrg, "15550000001")
+	if err := os.Rename(f.folder(testOrg), f.folder(otherOrg)); err != nil {
+		t.Fatal(err)
+	}
+	if n := f.load(); n != 0 {
+		t.Fatalf("%d devices started", n)
+	}
+	if status, _ := f.pair(otherOrg); status != http.StatusOK {
+		t.Fatalf("the pairing got %d", status)
+	}
+	aside, _ := filepath.Glob(filepath.Join(f.cfg.stateDir, devicesDir, ".refused-"+otherOrg+"-*"))
+	if len(aside) != 1 {
+		t.Fatalf("moved aside: %v", aside)
+	}
+	if info, err := os.Stat(aside[0]); err != nil || info.Mode().Perm() != 0o700 {
+		t.Errorf("the folder aside: %v", err)
+	}
+	if _, err := os.Stat(storePath(aside[0])); err != nil {
+		t.Error("the refused store is gone")
+	}
+	again := fleetOn(t, f.cfg.stateDir, d.URL, 20)
+	again.load()
+	if strings.Contains(again.out.String(), "did not open") {
+		t.Errorf("the start read the folder aside: %s", again.out)
+	}
+}

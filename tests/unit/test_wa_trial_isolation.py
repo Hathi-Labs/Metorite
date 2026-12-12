@@ -231,7 +231,9 @@ def test_the_release_starts_the_unit_only_when_it_is_enabled() -> None:
     owner = _code(_read(OWNER_SCRIPT), "#")
     release = owner[owner.index("  release)"):]
     assert release.index('systemctl is-enabled --quiet "$unit"') < release.index("build_binary")
-    assert release.index("exit 0") < release.index("systemctl restart")
+    # try-restart: a unit that the owner stopped stays stopped.
+    assert 'systemctl try-restart "$unit"' in release
+    assert not re.search(r"systemctl (?:restart|start|enable)\b", release)
 
 
 def test_the_owner_script_starts_only_on_purpose() -> None:
@@ -250,7 +252,10 @@ def test_the_owner_script_starts_only_on_purpose() -> None:
     assert adopt.index("systemctl is-active --quiet") < adopt.index("backup_state")
     backup = text[text.index("backup_state() {"):]
     backup = backup[: backup.index("\n}\n")]
-    assert "umask 077" in backup and 'chmod 0600 "$to"' in backup and '"$backups/' in backup
+    assert "umask 077" in backup and 'chmod 0600 "$to"' in backup
+    # It keeps the mode of /var/backups, and writes in a folder of its own.
+    assert 'install -d -o root -g root -m 0700 "$own"' in backup
+    assert not re.search(r'(?:install -d|chmod)[^\n]*"\$backups"', backup)
 
 
 # ── The wire contract, version 2 (team_chats.md §7.12.2) ─────────────────

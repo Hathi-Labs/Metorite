@@ -39,6 +39,7 @@ type fakeDevice struct {
 	secret       *waE2E.Message
 	afterConnect func()
 	logoutErr    error
+	logoutGate   chan struct{} // a logout waits for it when it is set
 }
 
 func (f *fakeDevice) note(call string) {
@@ -65,6 +66,12 @@ func (f *fakeDevice) Disconnect() { f.note("disconnect") }
 
 func (f *fakeDevice) Logout(context.Context) error {
 	f.note("logout")
+	f.mu.Lock()
+	gate := f.logoutGate
+	f.mu.Unlock()
+	if gate != nil {
+		<-gate
+	}
 	return f.logoutErr
 }
 
