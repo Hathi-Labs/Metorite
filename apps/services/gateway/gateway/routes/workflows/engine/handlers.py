@@ -44,6 +44,8 @@ NODE_TIMEOUTS: dict[str, float] = {
     "pm_lifecycle": 300.0,
     # One Studio record write in one transaction (STU-B2c-2d).
     "studio_write": 30.0,
+    # One post to a team channel: the ledger and one mail send (CH-TEAM-2b).
+    "channel_post": 90.0,
 }
 DEFAULT_NODE_TIMEOUT = 60.0
 
@@ -90,6 +92,12 @@ class NodeServices:
     studio_write: Callable[
         [str, dict[str, Any]], Awaitable[dict[str, Any]]
     ] | None = None
+    #: ``channel_post(node_id)`` → what the post did (CH-TEAM-2b). The wiring
+    #: (``service._channel_poster``) binds the run, its org, its pinned graph
+    #: and its parked decision, and it reads the config from the pinned graph.
+    #: The engine passes the node id only, so no node input names a channel,
+    #: a text, an org or a member.
+    channel_post: Callable[[str], Awaitable[dict[str, Any]]] | None = None
     actor: str = "workflow"
     #: Extra context merged into agent messages' metadata (reserved).
     context: dict[str, Any] = field(default_factory=dict)
@@ -344,6 +352,16 @@ async def _execute_studio_write(
     return await services.studio_write(str(block.get("id") or ""), dict(config))
 
 
+async def _execute_channel_post(
+    block: dict[str, Any], state: dict[str, Any], services: NodeServices,
+) -> dict[str, Any]:
+    """The channel post node (CH-TEAM-2b). Its config is literal, so nothing
+    resolves here. The seam decides whether the post may go at all."""
+    if services.channel_post is None:
+        raise NodeExecutionError("a channel post cannot run in this run")
+    return await services.channel_post(str(block.get("id") or ""))
+
+
 async def _execute_human_step(
     block: dict[str, Any], state: dict[str, Any], services: NodeServices,
 ) -> dict[str, Any]:
@@ -361,5 +379,6 @@ _INTERNAL_HANDLERS: dict[
     "pm_task": _execute_pm_task_block,
     "pm_lifecycle": _execute_pm_lifecycle,
     "studio_write": _execute_studio_write,
+    "channel_post": _execute_channel_post,
     "human_step": _execute_human_step,
 }

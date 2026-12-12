@@ -204,7 +204,9 @@ def test_ch_team_2a_nothing_registers_the_email_adapter_yet() -> None:
     """CH-TEAM-2a: no code of the gateway calls ``register_email_adapter``,
     and the module runs no call at import. The R8 fixture of
     ``test_team_channel_read_scope_r8.py`` registers a fake for ``email``,
-    and a second adapter for one kind raises. CH-TEAM-2b wires the startup."""
+    and a second adapter for one kind raises. CH-TEAM-2b registers the
+    adapter on first use through ``ensure_email_adapter``, which keeps a
+    fake (fence: ``test_workflow_channel_post.py``)."""
     adapter = _PACKAGE / "email_adapter.py"
     tree = ast.parse(adapter.read_text(encoding="utf-8"))
     assert not [n for n in tree.body if isinstance(n, ast.Expr) and isinstance(n.value, ast.Call)]

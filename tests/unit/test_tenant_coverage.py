@@ -773,6 +773,23 @@ def test_the_team_channel_act_table_is_tenant_scoped() -> None:
     assert f"ALTER TABLE {table} FORCE  ROW LEVEL SECURITY" in policies
 
 
+def test_the_team_channel_post_table_is_tenant_scoped() -> None:
+    """CH-TEAM-2b (task 6008, ``whatsapp_assistant_channel.md`` §19.3
+    CH-TEAM-2 decision 6, migration 772). A post row names a channel, a run
+    and a member of one organization. It may not be exempt, and the
+    committed policy phase must carry it (R5). Mutation: remove the table
+    from ``generated/04``, and this fails."""
+    table = "team_channel_posts"
+    gen = _generator()
+    assert table in gen.discover_tables()
+    assert table not in gen.EXEMPT
+    assert table not in gen.HOMONYM_BLOCKED
+    policies = (_REPO / "infra" / "postgres" / "generated" / "04_policies.sql").read_text(
+        encoding="utf-8",
+    )
+    assert f"ALTER TABLE {table} FORCE  ROW LEVEL SECURITY" in policies
+
+
 def test_the_crm_consents_table_is_tenant_scoped() -> None:
     """CRM-FORMS S4 (task 1439, ``crm_conversational.md`` S4 build notes,
     migration 622). A consent row holds what an outside person agreed to,

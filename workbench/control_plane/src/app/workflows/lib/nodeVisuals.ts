@@ -26,6 +26,7 @@ export const NODE_ICON: Record<NodeType, IconComponent> = {
   studio_write: themedIcon("SquarePen"),
   pm_task: themedIcon("ListTodo"),
   pm_lifecycle: themedIcon("Archive"),
+  channel_post: themedIcon("Send"),
 };
 
 /** The card's eyebrow — what kind of block this is, not what it is called. */
@@ -44,6 +45,7 @@ export const NODE_KIND_LABEL: Record<NodeType, string> = {
   studio_write: "Write a record",
   pm_task: "Update task",
   pm_lifecycle: "Task clean-up",
+  channel_post: "Post to a team channel",
 };
 
 export const CATEGORY_LABEL: Record<string, string> = {
