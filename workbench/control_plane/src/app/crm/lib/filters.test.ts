@@ -1,9 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import {
   activeChip,
   applyChip,
   canSortBy,
   POINTS_SORT,
+  setPointsSort,
   exportQuery,
   chipsFor,
   hasPipeline,
@@ -158,13 +159,34 @@ describe("applyChip", () => {
 });
 
 describe("POINTS_SORT (CRX 10c)", () => {
+  afterEach(() => setPointsSort(false));
+
+  it("passes only while the mode names lead_points", () => {
+    expect(canSortBy("leads", POINTS_SORT)).toBe(false);
+    const off = listQuery("leads", { ...DEFAULT_VIEW, sort: POINTS_SORT, dir: "desc" });
+    expect(off.sort).toBeUndefined();
+    setPointsSort(true);
+    expect(canSortBy("leads", POINTS_SORT)).toBe(true);
+  });
+
+  it("is dropped from the export, which keeps the default order", () => {
+    setPointsSort(true);
+    const query = exportQuery("leads", { ...DEFAULT_VIEW, sort: POINTS_SORT, dir: "desc" });
+    expect(query.sort).toBeUndefined();
+    expect(query.dir).toBeUndefined();
+    const other = exportQuery("leads", { ...DEFAULT_VIEW, sort: "lead_name", dir: "asc" });
+    expect(other.sort).toBe("lead_name");
+  });
+
   it("is a sort of the Leads list only, and it is not in SORTS", () => {
+    setPointsSort(true);
     expect(canSortBy("leads", POINTS_SORT)).toBe(true);
     expect(canSortBy("deals", POINTS_SORT)).toBe(false);
     expect(SORTS.leads.map((s) => s.key)).not.toContain(POINTS_SORT);
   });
 
   it("goes on the wire as best_first", () => {
+    setPointsSort(true);
     const query = listQuery("leads", { ...DEFAULT_VIEW, sort: POINTS_SORT, dir: "desc" });
     expect(query.sort).toBe("best_first");
   });

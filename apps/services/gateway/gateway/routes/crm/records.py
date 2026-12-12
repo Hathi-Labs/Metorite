@@ -311,7 +311,14 @@ async def _best_first(
     ))
     place = {i: n for n, i in enumerate(page)}
     found.rows.sort(key=lambda r: place.get(str(r["id"]), len(page)))
-    found.total = len(ids)
+    # The total is the true count, as the default sort gives it. Only the ranking is capped.
+    if len(ids) >= lead_points.MAX_RANKED:
+        found.total = int((await db.execute(
+            text(f"SELECT count(*) FROM crm_leads{query.where}"), query.params)).scalar() or 0)
+        if found.total > len(ids):
+            found.ranked_cap = lead_points.MAX_RANKED
+    else:
+        found.total = len(ids)
     return query, found
 
 

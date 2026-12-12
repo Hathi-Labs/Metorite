@@ -423,6 +423,8 @@ export type Deal = Provenance & {
 export type CrmRecord = Deal | Lead | Contact | Organization;
 
 export type ListResponse<T = Record<string, unknown>> = {
+  /** CRX 10c: set when "Best first" ranked the newest leads only. The number it ranks. */
+  ranked_cap?: number;
   rows: T[];
   total: number;
 };

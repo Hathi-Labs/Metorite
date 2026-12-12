@@ -11,6 +11,7 @@ import { useEffect, useRef } from "react";
 import { invalidate } from "@/lib/dataCache";
 import { useCachedResource } from "@/lib/useCachedResource";
 import * as api from "./api";
+import { setPointsSort } from "./filters";
 import { denialOf, isNotFound, type Denial } from "./access";
 import { startPoller } from "./poller";
 import { isRunning, type SyncHealth } from "./syncHealth";
@@ -214,7 +215,14 @@ export function useSyncHealth(enabled: boolean): SyncHealthState {
 export function useModeRead(enabled: boolean): { body: CrmModeBody | null; loading: boolean } {
   const res = useCachedResource<CrmModeBody | null>(
     enabled ? "crm:mode" : null,
-    () => api.getCrmMode().catch(() => null),
+    () =>
+      api
+        .getCrmMode()
+        .catch(() => null)
+        .then((body) => {
+          setPointsSort(body?.lead_points === true);
+          return body;
+        }),
   );
   return { body: enabled ? (res.data ?? null) : null, loading: enabled && res.loading };
 }

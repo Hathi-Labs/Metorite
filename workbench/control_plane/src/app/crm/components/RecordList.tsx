@@ -279,7 +279,10 @@ export default function RecordList({
   onClearFilters,
   onNew,
   pick,
+  rankedCap = null,
 }: {
+  /** CRX 10c: "Best first" ranked the newest this many leads. Absent: it ranked all. */
+  rankedCap?: number | null;
   /** The ticks of the rows, for the bulk edit (CRX 6c). Absent: no checkbox. */
   pick?: RowPick;
   /** The collection, or a generic module (`module:Products`, CRM-Q6b). */
@@ -661,6 +664,9 @@ export default function RecordList({
       </div>
       <footer className="shrink-0 border-t border-border px-4 py-2 text-[10px] text-muted-foreground">
         {loading ? "Loading…" : `${rows.length} of ${total}`}
+        {!loading && rankedCap && sort === POINTS_SORT
+          ? ` · Best first ranks the newest ${rankedCap.toLocaleString("en-US")} leads`
+          : ""}
       </footer>
     </div>
   );

@@ -464,6 +464,10 @@ class ListResponse(BaseModel):
     #: of it → the stored values that it counted. Absent without such a filter.
     matched: dict[str, list[str]] | None = Field(
         default=None, exclude_if=lambda value: value is None)
+    #: CRX 10c (task 6190): set only when "Best first" ranked the newest
+    #: ``lead_points.MAX_RANKED`` leads and the filters match more. Absent otherwise.
+    ranked_cap: int | None = Field(
+        default=None, exclude_if=lambda value: value is None)
 
 
 # ── Entity registry ─────────────────────────────────────────────────────────

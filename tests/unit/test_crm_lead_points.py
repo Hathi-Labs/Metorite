@@ -230,3 +230,47 @@ async def test_a_bad_save_is_a_422_before_any_sql(body) -> None:
 def test_the_age_is_whole_days_of_the_one_clock_that_the_caller_gives() -> None:
     made = _NOW - timedelta(days=2, hours=23)
     assert (_NOW - made).days == 2
+
+
+async def test_the_total_is_the_true_count_and_the_cap_is_said(monkeypatch) -> None:
+    """P2: the total of "Best first" is the count of the default sort. Only the
+    ranking is capped, and ``ranked_cap`` says so."""
+    from types import SimpleNamespace
+
+    from gateway.routes.crm import records
+    from gateway.routes.crm.core import ListQuery, ListResponse
+
+    monkeypatch.setattr(lead_points, "MAX_RANKED", 3)
+
+    async def fake_list_query(*_a, **_k):
+        return ListQuery(where="", order_by="id", limit=2, offset=0, params={})
+
+    async def fake_scores(_db, ids, _user):
+        return {i: None for i in ids}
+
+    async def fake_run_list(_db, _entity, _query):
+        return ListResponse(rows=[], total=0)
+
+    monkeypatch.setattr(records, "list_query", fake_list_query)
+    monkeypatch.setattr(lead_points, "score_leads", fake_scores)
+    monkeypatch.setattr(records, "run_list", fake_run_list)
+
+    class Db:
+        def __init__(self, ids, count):
+            self.ids, self.count = ids, count
+
+        async def execute(self, statement, _params=None):
+            sql = str(statement)
+            if "count(*)" in sql:
+                return SimpleNamespace(scalar=lambda: self.count)
+            return SimpleNamespace(
+                fetchall=lambda: [SimpleNamespace(id=i) for i in self.ids])
+
+    params = SimpleNamespace(sort="best_first", direction="desc")
+    _q, capped = await records._best_first(Db(["a", "b", "c"], 10), params, None)
+    assert capped.total == 10 and capped.ranked_cap == 3
+    _q, whole = await records._best_first(Db(["a", "b"], 2), params, None)
+    assert whole.total == 2 and whole.ranked_cap is None
+    # A set of exactly the cap is whole: no cap said.
+    _q, exact = await records._best_first(Db(["a", "b", "c"], 3), params, None)
+    assert exact.total == 3 and exact.ranked_cap is None

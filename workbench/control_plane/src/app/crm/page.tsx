@@ -1707,6 +1707,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                 onChooserClose={() => setChoosingColumns(false)}
                 rows={store.rows}
                 total={store.total}
+                rankedCap={store.rankedCap}
                 loading={store.loading}
                 statuses={statusesFor(listEntity)}
                 onLoadMore={() => void store.loadMore()}

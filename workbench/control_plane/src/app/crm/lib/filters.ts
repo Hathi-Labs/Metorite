@@ -198,6 +198,11 @@ export function appendPage<T extends { id?: unknown }>(shown: readonly T[], next
  */
 export function exportQuery(entity: EntitySlug, view: CrmView): ListQuery {
   const query = { ...listQuery(entity, view) };
+  // The export keeps the default order: the gateway reads no `best_first` there (CRX 10c).
+  if (query.sort === POINTS_SORT) {
+    delete query.sort;
+    delete query.dir;
+  }
   delete query.page;
   delete query.page_size;
   return query;
@@ -212,8 +217,9 @@ export function exportQuery(entity: EntitySlug, view: CrmView): ListQuery {
  */
 export function canSortBy(entity: EntitySlug, key: string): boolean {
   // CRX 10c: "Best first" is not in `SORTS`, because the gateway allows it only
-  // for an org on CRM_LEAD_POINTS_ORGS. The Leads list draws its header then.
-  if (entity === "leads" && key === POINTS_SORT) return true;
+  // for an org on CRM_LEAD_POINTS_ORGS. It passes only while the mode says so,
+  // so a shared URL or a saved view of another org is dropped, not a 422.
+  if (entity === "leads" && key === POINTS_SORT) return pointsSortOn;
   return SORTS[entity].some((option) => option.key === key);
 }
 
@@ -276,6 +282,17 @@ export function applyChip(view: CrmView, chipId: string): CrmView {
   }
   if (chipId === "all") return { ...view, statusId: null };
   return { ...view, statusId: chipId };
+}
+
+let pointsSortOn = false;
+
+/**
+ * Says whether `GET /crm/mode` named `lead_points` (CRX 10c). The mode read sets it, so
+ * each caller of `listQuery` agrees, with no flag argument. It is a module value, as
+ * the one mode of a signed-in member does not change within a page.
+ */
+export function setPointsSort(on: boolean): void {
+  pointsSortOn = on;
 }
 
 /** The sort of the points of a lead (CRX 10c). Not an entry of `SORTS`: it is behind a flag. */
