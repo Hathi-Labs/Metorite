@@ -33,8 +33,10 @@
 import { useEffect, useState } from "react";
 
 import Icon from "@/components/Icon";
+import Button from "@/components/ui/Button";
 import InfoTip from "@/components/ui/InfoTip";
 import SelectButton from "@/components/ui/SelectButton";
+import { Skeleton } from "@/components/ui/Skeleton";
 import { listDigests } from "../lib/api";
 import { stageAccent } from "../lib/board";
 import { useCrmModeValue } from "../lib/modeContext";
@@ -71,7 +73,7 @@ import {
   WEIGHTED_NOTE,
 } from "../lib/reportPipeline";
 import { showPicker } from "../lib/pipelines";
-import { ownerTargetCell, type TargetsBody } from "../lib/targets";
+import { TARGETS_FAILED, ownerTargetCell, type MonthTargets } from "../lib/targets";
 import type { CrmDigest, CrmReports, DealPipeline } from "../lib/types";
 
 export default function Reports({
@@ -103,8 +105,8 @@ export default function Reports({
   stageTime?: React.ReactNode;
   /** CRX 5d: "Leads by month" and "Which source pays", under the new Funnel. */
   leadReports?: React.ReactNode;
-  /** CRX 9c: the target lines of this month, for a column of "By owner". Null: no column. */
-  targets?: TargetsBody | null;
+  /** CRX 9c: the read of the targets of this month, for a column of "By owner". Null: no column. */
+  targets?: MonthTargets | null;
   /** The address of the caller, for the target of their own row. */
   me?: string | null;
   /** CRX 9a: the way into Explore, for an org on `CRM_EXPLORE_ORGS`. It sits in the head row, so every branch draws it. */
@@ -198,7 +200,7 @@ function ReportsTail({
 }: {
   reports: CrmReports;
   pipelineChosen: boolean;
-  targets: TargetsBody | null;
+  targets: MonthTargets | null;
   me: string | null;
 }) {
   return (
@@ -548,8 +550,8 @@ function Leaderboard({
 }: {
   reports: CrmReports;
   pipelineChosen?: boolean;
-  /** CRX 9c: the lines of this month. Null: no Target column, as before. */
-  targets?: TargetsBody | null;
+  /** CRX 9c: the read of this month. Null: no Target column, as before. */
+  targets?: MonthTargets | null;
   me?: string | null;
 }) {
   const { owners } = reports;
@@ -606,6 +608,14 @@ function Leaderboard({
           </tbody>
         </table>
       )}
+      {targets?.error && !targets.body && (
+        <p role="alert" className="mt-3 flex flex-wrap items-center gap-2 text-[11px] text-destructive">
+          {TARGETS_FAILED} {targets.error}
+          <Button size="sm" variant="secondary" onClick={targets.retry}>
+            Try again
+          </Button>
+        </p>
+      )}
       {owners.omitted > 0 && (
         <p className="mt-3 text-[11px] text-muted-foreground">
           {owners.omitted} more owner(s) not shown — the leaderboard is capped,
@@ -616,22 +626,34 @@ function Leaderboard({
   );
 }
 
-/** One cell of the Target column (CRX 9c). The words come from `lib/targets.ts`. */
+/**
+ * One cell of the Target column (CRX 9c). The words come from `lib/targets.ts`.
+ * While the read runs, the cell holds a placeholder, so the column never jumps
+ * in. A failed read leaves the cell empty, and the words under the table say why.
+ */
 function TargetCell({
   targets,
   row,
   me,
   money,
 }: {
-  targets: TargetsBody;
+  targets: MonthTargets;
   row: CrmReports["owners"]["owners"][number];
   me: string | null;
   money: ReturnType<typeof useCompactMoney>;
 }) {
-  const cell = ownerTargetCell(targets, row.owner_email, row.currency, me, money);
+  if (!targets.body && targets.loading) {
+    return (
+      <td className="py-1.5 text-right">
+        <Skeleton className="ml-auto h-3 w-12" />
+      </td>
+    );
+  }
+  const cell = ownerTargetCell(targets.body, row.owner_email, row.currency, me, money);
   return (
     <td className="py-1.5 text-right tabular-nums text-muted-foreground" title={cell?.title}>
       {cell?.text ?? ""}
+      {cell?.note && <span className="block text-[11px]">{cell.note}</span>}
     </td>
   );
 }

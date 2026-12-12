@@ -14,15 +14,19 @@ organizations:
    rule of "By owner"). It equals "Won this month" of the CRM Home too.
 3. A deal in another currency shows apart and adds nothing to the percent. A target
    with no win reads 0%. A period with no target sends no line. A deal that closes
-   after now is no win yet.
+   after now is no win yet. A month is the month of the CRM zone, and a day out of
+   range is 422.
 4. Who reads a line: a member reads the company line and their own, and an admin
    reads each line. The Home and the Owners read take the same rule.
 5. Only a CRM admin writes, and a member gets plain words. Organization A reads and
    writes nothing of B, through the routes and with SQL as the app role.
 6. Each write is a Change history row with Undo. An Undo after a newer change is
    refused in words, and so is the Undo of a clear when a newer target holds its key.
+   With two admins, a write from a stale screen and its Undo are refused. A pipeline
+   that holds a target stays.
 7. With the flag off, each answer is the one of main, and the Home reads no target.
-   A Mirror CRM gets 409. The statements of the old code work on the new schema.
+   The Change history knows no area "target", and its rows have no Undo. A Mirror
+   CRM gets 409. The statements of the old code work on the new schema.
 
 Without the database every test here SKIPS, and the run reads green. A skip is not
 a pass. The mutations that turn this file red are in the pull request.
@@ -598,12 +602,32 @@ async def test_r8_the_undo_of_a_clear_refuses_when_a_newer_target_holds_the_key(
     assert [ln["amount"] for ln in (await _read(ns, _admin(org)))["lines"]] == [3000]
 
 
-async def test_r8_a_target_goes_with_its_pipeline(ns) -> None:
-    """The old code deletes a pipeline as before (R6). Its target goes too, and the
-    Undo of its create says that it is gone."""
-    org = ns.org_a
-    await _set(ns, org, 1000, pipeline="Service")
-    made = _one(await _history(ns, org), "create")["id"]
+async def test_r8_a_pipeline_with_a_target_stays_and_the_old_delete_still_runs(
+        ns, monkeypatch) -> None:
+    """S4. The Undo of a pipeline create refuses while a target names the pipeline.
+    The CRM reset and the statements of the old code still delete it (R6).
+    Mutation: no target check in ``pipelines.delete_pipeline_in``."""
+    from gateway.routes.crm.pipelines import TARGETS_HELD_TEXT
+
+    org, admin = ns.org_a, _admin(ns.org_a)
+    monkeypatch.setattr(get_settings(), "crm_pipelines_orgs", "*", raising=False)
+    await _ok(ns, admin, "POST", "/crm/pipelines", {
+        "name": "Field", "copy_from": _id(ns, org, "crm_pipelines", "Sales")}, 201)
+    made = _one((await _ok(ns, admin, "GET", "/crm/change-history?area=pipeline"))["rows"],
+                "create")["id"]
+    await _set(ns, org, 1000, pipeline="Field")
+    got = await _undo(ns, org, made, 409)
+    assert got["detail"] == {"code": "in_use", "message": TARGETS_HELD_TEXT}
+    assert TARGETS_HELD_TEXT == "This pipeline has targets. Clear them first."
+    assert [ln["pipeline_name"] for ln in (await _read(ns, admin))["lines"]] == ["Field"]
+    # With the target cleared, the same Undo removes the pipeline.
+    await _set(ns, org, None, pipeline="Field")
+    await _undo(ns, org, made)
+    assert _scalar(ns, "SELECT count(*) FROM crm_pipelines WHERE name = 'Field'") == 0
+
+    # The old code deletes a pipeline as before. Its target goes too, and the
+    # Undo of the target create says that it is gone.
+    target = (await _set(ns, org, 1000, pipeline="Service"))["change_id"]
     service = _id(ns, org, "crm_pipelines", "Service")
 
     async def old(db: Any) -> None:
@@ -613,9 +637,110 @@ async def test_r8_a_target_goes_with_its_pipeline(ns) -> None:
                          {"p": service})
 
     await _in_org(ns, org, old)
-    assert (await _read(ns, _admin(org)))["lines"] == []
-    got = await _undo(ns, org, made, 409)
+    assert (await _read(ns, admin))["lines"] == []
+    got = await _undo(ns, org, target, 409)
     assert got["detail"]["code"] == "gone"
+
+
+async def _put(p: Any, user: Any, amount: float | None, status: int = 200, **more: Any) -> Any:
+    return await _ok(p, user, "PUT", PATH, {"period": "month", "start": DEC,
+                                            "currency": "INR", "amount": amount, **more}, status)
+
+
+async def _undo_here(p: Any, user: Any, change: str, status: int = 200) -> Any:
+    return await _ok(p, user, "POST", f"{PATH}/{change}/undo", {}, status)
+
+
+async def test_r8_two_admins_a_stale_write_and_a_stale_undo_are_refused(
+        ns, monkeypatch) -> None:
+    """S1. The screen sends the amount that it read, and its Undo is the one Undo
+    of the Change history. Mutations: no ``expect`` check in the PUT; a target
+    Undo route that runs a row of another area."""
+    from gateway.routes.crm.targets import STALE_TEXT
+
+    org = ns.org_a
+    one = _admin(org)
+    two = _principal(_email(org, "chief"), org, "feature:crm", "admin:access:manage")
+    made = await _put(ns, one, 1000, expect=None)
+    assert made["action"] == "create" and made["change_id"]
+    first = _line(made)["id"]
+    changed = await _put(ns, two, 2000, expect=1000)
+    assert changed["action"] == "change" and changed["change_id"] != made["change_id"]
+    # The first admin still shows 1000. A write from that screen is refused in
+    # words, and it changes nothing.
+    got = await _put(ns, one, 3000, 409, expect=1000)
+    assert (got["detail"]["code"], got["detail"]["message"]) == ("changed_since", STALE_TEXT)
+    got = await _put(ns, one, None, 409, expect=1000)
+    assert got["detail"]["code"] == "changed_since"
+    assert _line(await _read(ns, one))["amount"] == 2000
+    # The Undo of the screen of the first admin, after the newer change: 409.
+    got = await _undo_here(ns, one, made["change_id"], 409)
+    assert got["detail"]["code"] == "changed_since"
+    assert _line(await _read(ns, one))["amount"] == 2000
+    # A clear, and its Undo through the screen: the same target, with its id.
+    cleared = await _put(ns, two, 0, expect=2000)
+    assert cleared["action"] == "delete" and cleared["lines"] == []
+    back = await _undo_here(ns, two, cleared["change_id"])
+    assert back["change"]["action"] == "create"
+    assert _line(await _read(ns, one))["id"] == first
+    await _undo_here(ns, two, cleared["change_id"], 409)
+    # The redo of the screen sends the amount before the Undo: it writes again.
+    redo = await _put(ns, two, None, expect=2000)
+    assert redo["action"] == "delete"
+    # 0 or a same amount with no target writes nothing, and names no row.
+    none = await _put(ns, one, 0, expect=None)
+    assert none.get("change_id") is None and none.get("action") is None
+    # The route undoes a row of the target area only, for an admin only.
+    monkeypatch.setattr(get_settings(), "crm_pipelines_orgs", "*", raising=False)
+    await _ok(ns, one, "POST", "/crm/pipelines", {
+        "name": "Field", "copy_from": _id(ns, org, "crm_pipelines", "Sales")}, 201)
+    other = _one((await _ok(ns, one, "GET", "/crm/change-history?area=pipeline"))["rows"],
+                 "create")["id"]
+    got = await _undo_here(ns, one, other, 404)
+    assert got["detail"]["code"] == "no_change"
+    assert _scalar(ns, "SELECT count(*) FROM crm_pipelines WHERE name = 'Field'") == 1
+    await _undo_here(ns, _rep(org), str(uuid.uuid4()), 403)
+    # An admin of organization B finds no row of A.
+    await _undo_here(ns, _admin(ns.org_b), made["change_id"], 404)
+
+
+async def test_r8_the_month_is_the_month_of_the_crm_zone(ns, monkeypatch) -> None:
+    """S5. A CRM in Asia/Kolkata starts December at 18:30 UTC on 30 November.
+    Mutation: a ``window_of`` that reads the days in UTC."""
+    from gateway.routes.crm import targets
+
+    org = ns.org_a
+
+    async def kolkata(*_a: Any, **_k: Any) -> str:
+        return "Asia/Kolkata"
+
+    monkeypatch.setattr(targets, "crm_zone", kolkata)
+    _freeze(monkeypatch, datetime(2026, 12, 20, 12, 0, tzinfo=UTC))
+    # 30 November 23:30 in Kolkata: a win of November.
+    _deal(ns, org, amount=1000, closed=datetime(2026, 11, 30, 18, 0, tzinfo=UTC))
+    # 1 December 01:30 in Kolkata: a win of December.
+    _deal(ns, org, amount=100, closed=datetime(2026, 11, 30, 20, 0, tzinfo=UTC))
+    await _set(ns, org, 1000)
+    body = await _read(ns, _rep(org))
+    assert (body["start"], body["end"], body["zone"]) == ("2026-12-01", "2026-12-31",
+                                                          "Asia/Kolkata")
+    line = _line(body)
+    assert (line["won_amount"], line["won_deals"], line["percent"]) == (100, 1, 10)
+    # 5:29 on 1 December in Kolkata is still 30 November in UTC.
+    _freeze(monkeypatch, datetime(2026, 11, 30, 23, 59, tzinfo=UTC))
+    assert (await _read(ns, _rep(org)))["today"] == "2026-12-01"
+
+
+async def test_r8_a_day_out_of_range_is_422_and_never_500(ns) -> None:
+    """N2. Mutation: no year bound, so the end of 9999-12 overflows into a 500."""
+    org = ns.org_a
+    for start in ("9999-12-01", "0001-01-01"):
+        got = await _ok(ns, _rep(org), "GET", f"{PATH}?period=month&start={start}", status=422)
+        assert got["detail"]["code"] == "start"
+        got = await _set(ns, org, 1000, start=start, status=422)
+        assert got["detail"]["code"] == "start"
+    assert len((await _ok(ns, _rep(org), "GET",
+                          f"{PATH}?period=quarter&start=9998-12-31"))["lines"]) == 0
 
 
 # ── 7. The flag, Mirror mode and the old code ───────────────────────────────
@@ -628,7 +753,7 @@ async def test_r8_with_the_flag_off_each_answer_is_the_one_of_main(ns, monkeypat
 
     org = ns.org_a
     _deal(ns, org, amount=500, closed=datetime(2026, 12, 2, tzinfo=UTC))
-    await _set(ns, org, 1000)
+    made = (await _set(ns, org, 1000))["change_id"]
     admin, rep = _admin(org), _rep(org)
     on_home = await _ok(ns, rep, "GET", "/crm/home")
     assert (await _ok(ns, rep, "GET", "/crm/mode"))["targets"] is True
@@ -649,6 +774,16 @@ async def test_r8_with_the_flag_off_each_answer_is_the_one_of_main(ns, monkeypat
     # The reports read as on main.
     loss = await _ok(ns, admin, "GET", "/crm/reports/win-loss")
     assert (loss["won"], loss["won_amount"]) == (1, 500)
+    # The Change history knows no area "target", as on main, and its rows have no
+    # Undo. Mutation: no ``area_on`` check in ``change_log.undo_change``.
+    got = await _ok(ns, admin, "GET", "/crm/change-history?area=target", status=422)
+    assert "target" not in str(got["detail"]).split("One of:")[1]
+    for path in (f"/crm/change-history/{made}/undo", f"{PATH}/{made}/undo"):
+        got = await _ok(ns, admin, "POST", path, {}, 404)
+    assert _scalar(ns, "SELECT amount FROM crm_targets WHERE organization_id = "
+                       "CAST(:o AS uuid)", o=org) == 1000
+    rows = (await _ok(ns, admin, "GET", "/crm/change-history"))["rows"]
+    assert all(r["can_undo"] is False for r in rows if r["area"] == "target")
 
 
 async def test_r8_a_mirror_crm_gets_409_and_no_target(ns) -> None:

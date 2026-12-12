@@ -144,6 +144,8 @@ LOGGED: dict[str, str] = {
 HISTORY: dict[str, str] = {
     "POST /crm/change-history/{change_id}/undo": "the Undo of one change",
     "POST /crm/merges/{change_id}/undo": "the Undo of one merge, through the Undo of one change",
+    # CRX 9c (task 6151): the Undo of the targets screen, through the Undo of one change.
+    "POST /crm/targets/{change_id}/undo": "the Undo of one target write, through the one above",
     "POST /crm/imports/{import_id}/undo": "the Undo of one import, through the one above",
     # CRX 6c (task 6130): the job of the import ends a bulk edit, and ``imports._finish``
     # logs the one row. `test_crm_bulk_edit_r8.py` proves it.

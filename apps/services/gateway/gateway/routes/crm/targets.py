@@ -3,9 +3,12 @@
 Spec: ``project-docs/specs/crm_complete.md`` §15 9c. Why: "Are we on plan?" has
 no answer.
 
-    GET /crm/targets    the target lines of one month or quarter, each with its
-                        won side (``?period=month|quarter&start=YYYY-MM-DD``)
-    PUT /crm/targets    set, change or clear one target (a CRM admin)
+    GET  /crm/targets                    the target lines of one month or quarter,
+                                         each with its won side
+                                         (``?period=month|quarter&start=YYYY-MM-DD``)
+    PUT  /crm/targets                    set, change or clear one target (a CRM admin)
+    POST /crm/targets/{change_id}/undo   the Undo of the screen: the one Undo of
+                                         the Change history, for a target row
 
 **The gates.** The CRM router runs the kill switch (404), ``feature:crm`` (403)
 and the access rule (403). Then :func:`flags.require_crm_targets` gives 404 to
@@ -41,7 +44,11 @@ says "No target". A target with no won deal reads 0%.
 
 **The history.** Each write is one Change history row (area ``target``), with
 Undo. An Undo after a newer change is 409 ``changed_since`` with words, and so
-is the Undo of a delete when a newer target holds the same key.
+is the Undo of a delete when a newer target holds the same key. The screen never
+writes an Undo blind: its Undo is ``POST /crm/targets/{change_id}/undo``, which
+runs that same Undo, so a clear and its Undo keep one id. Its write and its redo
+send ``expect``, the amount that it read, and a newer change makes them 409.
+Off the flag, the Change history reads the area as unknown (``change_log.gated``).
 
 **Tenancy (R5).** The org is the bound session. No body key and no query names
 it. Each statement names the org too, and FORCE RLS holds the table.
@@ -157,9 +164,12 @@ _DELETE_SQL = (
     "DELETE FROM crm_targets WHERE organization_id = CAST(:org AS uuid) "
     "AND id = CAST(:id AS uuid)"
 )
+#: The deal pipeline of a target, read FOR KEY SHARE: the Undo of a pipeline
+#: create holds it FOR UPDATE and refuses while a target names it
+#: (``pipelines.delete_pipeline_in``), so the two never pass each other.
 _PIPELINE_SQL = (
     "SELECT name FROM crm_pipelines WHERE organization_id = CAST(:org AS uuid) "
-    "AND id = CAST(:id AS uuid) AND kind = 'deal'"
+    "AND id = CAST(:id AS uuid) AND kind = 'deal' FOR KEY SHARE"
 )
 _MEMBER_SQL = (
     "SELECT lower(email) AS email FROM app_user "
@@ -223,6 +233,12 @@ class TargetsOut(BaseModel):
     can_edit: bool
     #: The lines that the caller reads. Empty: no target in this period.
     lines: list[TargetLine]
+    #: The answer of ``PUT /crm/targets`` only: the Change history row that the
+    #: write logged, and its action (``create``, ``change`` or ``delete``). Both
+    #: None when the write changed nothing. The Undo of the screen sends the id
+    #: to ``POST /crm/targets/{change_id}/undo``.
+    change_id: str | None = None
+    action: str | None = None
 
 
 class TargetIn(BaseModel):
@@ -239,6 +255,10 @@ class TargetIn(BaseModel):
     pipeline_id: str | None = None
     currency: str = DEFAULT_CURRENCY
     amount: Decimal | None = None
+    #: The amount that the screen read for this key, or null for no target. When
+    #: the body names it and the stored amount differs, the write is 409
+    #: ``changed_since`` and changes nothing. With no key, the write is blind.
+    expect: Decimal | None = None
 
 
 # ── The dates ───────────────────────────────────────────────────────────────
@@ -299,11 +319,14 @@ def _percent(won: float, amount: Decimal) -> int:
 
 
 async def _line(db: Any, row: Any, window: Window, lanes: list[Any],
-                names: dict[str, str]) -> TargetLine:
+                names: dict[str, str], scopes: dict[str, Any]) -> TargetLine:
     """One line with its won side. The won deals are the ones of Win/loss for
-    the dates of the window, in the scope of the line."""
+    the dates of the window, in the scope of the line. *scopes* keeps the scope
+    of each pipeline, so the scope of one pipeline is read once."""
     pipeline = str(row.pipeline_id) if row.pipeline_id is not None else None
-    scope = await _deal_scope(db, pipeline) if pipeline else None
+    if pipeline and pipeline not in scopes:
+        scopes[pipeline] = await _deal_scope(db, pipeline)
+    scope = scopes[pipeline] if pipeline else None
     _lanes, won, _lost = await closed_in(
         db, since=window.since, until=window.until, scope=scope,
         owner=row.owner_email, lanes=lanes)
@@ -337,7 +360,13 @@ async def read_lines(db: Any, user: Any, window: Window, *, home: bool = False) 
 
     THE one read of the lines: the route, the Owners column and the CRM Home
     call it. :data:`VISIBLE_SQL` decides who reads a line, in the statement.
-    ``home`` narrows it to the company and the caller, for each pipeline."""
+    ``home`` narrows it to the company and the caller, for each pipeline.
+
+    The cost: one ``closed_in`` statement for each line, and three statements
+    once for each pipeline that a line names (``_deal_scope``). A period holds
+    :data:`LINES_MAX` lines at most, so a read runs about 200 statements at
+    most. Each one reads the deals that closed in one period, through an index
+    of ``closed_at``."""
     from gateway.routes.people.core import names_of
 
     rows = (await db.execute(text(_LINES_SQL.format(extra=_HOME_SQL if home else "")), {
@@ -348,7 +377,8 @@ async def read_lines(db: Any, user: Any, window: Window, *, home: bool = False) 
         return []
     lanes = await _deal_stages(db)
     names = await names_of(db, {r.owner_email for r in rows if r.owner_email})
-    return [await _line(db, r, window, lanes, names) for r in rows]
+    scopes: dict[str, Any] = {}
+    return [await _line(db, r, window, lanes, names, scopes) for r in rows]
 
 
 async def _answer(db: Any, user: Any, window: Window) -> TargetsOut:
@@ -366,14 +396,27 @@ def _kind(raw: str | None) -> str:
     return kind
 
 
+#: The years that a period may start in. The end of a period must be a date too.
+YEARS = (1900, 9998)
+
+
+def _in_years(day: date) -> date:
+    """*day*, or 422 when its year is outside :data:`YEARS`."""
+    if not YEARS[0] <= day.year <= YEARS[1]:
+        raise _refused(422, "start", f"Give a day from the year {YEARS[0]} to {YEARS[1]}.",
+                       "start")
+    return day
+
+
 def _day(raw: str | None) -> date | None:
     if raw is None or not raw.strip():
         return None
     try:
-        return date.fromisoformat(raw.strip())
+        day = date.fromisoformat(raw.strip())
     except ValueError:
         raise _refused(422, "start", "Give the day as YYYY-MM-DD, such as 2026-12-01.",
                        "start") from None
+    return _in_years(day)
 
 
 @router.get("/targets", response_model=TargetsOut, dependencies=_GUARDS)
@@ -479,13 +522,14 @@ async def _by_id(db: Any, target_id: str) -> Target | None:
 
 
 async def _create(db: Any, user: Any, target: Target, *, via: str,
-                  undoes: str | None = None) -> None:
-    """Write one new target with its history row. The caller holds the lock."""
+                  undoes: str | None = None) -> str:
+    """Write one new target with its history row, and give the id of the row.
+    The caller holds the lock."""
     await db.execute(text(_INSERT_SQL), {
         "id": target.id, "org": _org(), "kind": target.kind, "start": target.start,
         "owner": target.owner, "pipeline": target.pipeline, "amount": target.amount,
         "currency": target.currency, "who": actor(user).lower()})
-    await log_change(db, user, Change(
+    return await log_change(db, user, Change(
         area=AREA, action=change_log.CREATE, ladder=change_log.COMPANY, entity_id=target.id,
         summary=_summary("Brought back" if undoes else "Set", target),
         after=_snapshot(target),
@@ -493,15 +537,15 @@ async def _create(db: Any, user: Any, target: Target, *, via: str,
 
 
 async def _change(db: Any, user: Any, old: Target, amount: Decimal, *, via: str,
-                  undoes: str | None = None) -> None:
-    """Change the amount of one target, with its history row. The same amount
-    writes nothing."""
+                  undoes: str | None = None) -> str | None:
+    """Change the amount of one target, with its history row, and give the id of
+    the row. The same amount writes nothing and gives None."""
     new = replace(old, amount=amount)
     if _money(new.amount) == _money(old.amount):
-        return
+        return None
     await db.execute(text(_UPDATE_SQL), {
         "org": _org(), "id": old.id, "amount": amount, "who": actor(user).lower()})
-    await log_change(db, user, Change(
+    return await log_change(db, user, Change(
         area=AREA, action=change_log.CHANGE, ladder=change_log.COMPANY, entity_id=old.id,
         summary=_summary("Changed", new),
         before={"amount": _money(old.amount)}, after={"amount": _money(new.amount)},
@@ -509,11 +553,11 @@ async def _change(db: Any, user: Any, old: Target, amount: Decimal, *, via: str,
 
 
 async def _remove(db: Any, user: Any, target: Target, *, via: str,
-                  undoes: str | None = None) -> None:
-    """Delete one target, with its history row. The row holds the whole target,
-    so an Undo brings it back with the same id."""
+                  undoes: str | None = None) -> str:
+    """Delete one target, with its history row, and give the id of the row. The
+    row holds the whole target, so an Undo brings it back with the same id."""
     await db.execute(text(_DELETE_SQL), {"org": _org(), "id": target.id})
-    await log_change(db, user, Change(
+    return await log_change(db, user, Change(
         area=AREA, action=change_log.DELETE, ladder=change_log.COMPANY, entity_id=target.id,
         summary=_summary("Cleared", target), before=_snapshot(target),
     ), via=via, undoes=undoes)
@@ -526,6 +570,11 @@ def _from_snapshot(target_id: str, values: dict[str, Any]) -> Target:
         owner=values.get("owner"), pipeline=values.get("pipeline"),
         currency=str(values.get("currency")), amount=Decimal(str(values.get("amount"))),
     )
+
+
+#: Off ``CRM_TARGETS_ORGS``, the Change history reads the area as unknown and
+#: refuses the Undo of its rows, as main did before the area existed.
+change_log.gated(AREA, flags.targets_allowed)
 
 
 @change_log.undoes(AREA)
@@ -546,7 +595,7 @@ async def _undo_target(db: Any, user: Any, logged: Logged) -> None:
                 "org": _org(), "id": back.pipeline})).first() is None:
             raise change_log.gone(AREA)
         await _create(db, user, back, via=change_log.VIA_UI, undoes=logged.id)
-        return
+        return None
     if found is None:
         raise change_log.gone(AREA)
     left = {"amount": (logged.after or {}).get("amount")}
@@ -554,9 +603,10 @@ async def _undo_target(db: Any, user: Any, logged: Logged) -> None:
         raise change_log.changed_since()
     if logged.action == change_log.CREATE:
         await _remove(db, user, found, via=change_log.VIA_UI, undoes=logged.id)
-        return
+        return None
     await _change(db, user, found, Decimal(str((logged.before or {}).get("amount"))),
                   via=change_log.VIA_UI, undoes=logged.id)
+    return None
 
 
 def _require_admin(user: Any) -> None:
@@ -580,6 +630,19 @@ def _checked_amount(raw: Decimal | None) -> Decimal | None:
     return value if value > 0 else None
 
 
+#: The words of a write that met a newer change of the same target.
+STALE_TEXT = ("Someone changed this target after you read it. Nothing was saved. "
+              "Read the targets again, and then make your change.")
+
+
+def _stale(found: Target | None, expect: Decimal | None) -> bool:
+    """True when the stored amount is not the amount that the screen read. None
+    on both sides means "no target"."""
+    now = _money(found.amount) if found is not None else None
+    want = _checked_amount(expect)
+    return now != (_money(want) if want is not None else None)
+
+
 def _checked_currency(raw: str) -> str:
     code = normalise_currency(raw)
     if len(code) != 3 or not code.isascii() or not code.isalpha():
@@ -594,9 +657,16 @@ async def set_target(
 ) -> TargetsOut:
     """Set, change or clear the target of one key: the period, the owner, the
     pipeline and the currency. An amount of 0, or none, clears it. A CRM admin
-    only. The answer is the read of that period."""
+    only. The answer is the read of that period, with the id and the action of
+    the history row that the write logged.
+
+    With ``expect`` in the body, a write whose key holds another amount than the
+    one that the screen read is 409 ``changed_since`` and changes nothing. The
+    screen sends it on each write, its redo included."""
     _require_admin(user)
     body = await _read_body(request, TargetIn)
+    _in_years(body.start)
+    checks = "expect" in body.model_fields_set
     amount = _checked_amount(body.amount)
     currency = _checked_currency(body.currency)
     owner = (body.owner_email or "").strip().lower() or None
@@ -610,13 +680,18 @@ async def set_target(
                         owner=owner, pipeline=pipeline, currency=currency,
                         amount=amount or Decimal(0))
         found = await _find(db, wanted)
+        if checks and _stale(found, body.expect):
+            raise _refused(409, "changed_since", STALE_TEXT)
         if amount is None:
-            if found is not None:
-                await _remove(db, user, found, via=via)
-            return await _answer(db, user, window)
+            if found is None:
+                return await _answer(db, user, window)
+            # The write first: the answer is the read after it.
+            removed = await _remove(db, user, found, via=via)
+            return _logged(await _answer(db, user, window), removed, change_log.DELETE)
         if pipeline is not None:
             # A pipeline of another org reads as none (RLS), and a lead
             # pipeline is 422 with words: the rule of the reports.
+            await db.execute(text(_PIPELINE_SQL), {"org": _org(), "id": pipeline})
             await _deal_scope(db, pipeline)
         if owner is not None and (found is None or found.owner != owner) and (
                 await db.execute(text(_MEMBER_SQL), {"email": owner})).first() is None:
@@ -628,14 +703,46 @@ async def set_target(
             if held >= LINES_MAX:
                 raise _refused(409, "too_many_targets",
                                f"A period holds {LINES_MAX} targets at most.")
-            await _create(db, user, wanted, via=via)
+            change, action = await _create(db, user, wanted, via=via), change_log.CREATE
         else:
-            await _change(db, user, found, amount, via=via)
-        return await _answer(db, user, window)
+            change, action = await _change(db, user, found, amount, via=via), change_log.CHANGE
+        return _logged(await _answer(db, user, window), change, action)
+
+
+def _logged(out: TargetsOut, change: str | None, action: str) -> TargetsOut:
+    """*out* with the history row of the write. No row: nothing changed."""
+    if change is not None:
+        out.change_id, out.action = change, action
+    return out
+
+
+#: The area of one row of the Change history, in the bound org.
+_AREA_SQL = (
+    "SELECT area FROM crm_change_log WHERE organization_id = CAST(:org AS uuid) "
+    "AND id = CAST(:id AS uuid)"
+)
+
+
+@router.post("/targets/{change_id}/undo", response_model=change_log.UndoOut,
+             dependencies=_GUARDS)
+async def undo_target_change(
+    change_id: str, user: UserContext = Depends(get_current_user),
+) -> change_log.UndoOut:
+    """The Undo of the screen. It runs the one Undo of the Change history
+    (``change_log.undo_change``) for a row of the area ``target`` only, so it
+    meets each check of that Undo: a newer change is 409 ``changed_since``, and
+    a cleared target comes back with its id. A CRM admin only."""
+    _require_admin(user)
+    wanted = checked_uuid(change_id, "change_id")
+    async with _tenant_session() as db:
+        row = (await db.execute(text(_AREA_SQL), {"org": _org(), "id": wanted})).first()
+    if row is None or str(row.area) != AREA:
+        raise _refused(404, "no_change", "There is no such change of a target.")
+    return await change_log.undo_change(wanted, user)
 
 
 __all__ = [
     "AREA", "LINES_MAX", "PERIODS", "VISIBLE_SQL", "HomeTargets", "TargetLine", "TargetsOut",
     "Window", "home_targets", "list_targets", "period_bounds", "read_lines", "set_target",
-    "window_of",
+    "undo_target_change", "window_of",
 ]

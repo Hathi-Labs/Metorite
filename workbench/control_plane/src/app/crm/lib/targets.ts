@@ -16,7 +16,7 @@
 import { invalidate } from "@/lib/dataCache";
 import type { ActionSpec } from "@/lib/useAction";
 
-import { call } from "./api";
+import { CrmError, call } from "./api";
 import type { CrmOwner } from "./filterBar";
 import type { DealPipeline } from "./types";
 import { keepInScope } from "./undoScope";
@@ -55,6 +55,25 @@ export type TargetsBody = {
   can_edit: boolean;
   /** The lines that the caller reads. Empty: no target in this period. */
   lines: TargetLine[];
+  /** A write only: the Change history row that it logged. None: nothing changed. */
+  change_id?: string | null;
+  /** A write only: what the server did, for the Undo label. */
+  action?: TargetAction | null;
+};
+
+/** What one write did: `create` set a target, `change` changed it, `delete` cleared it. */
+export type TargetAction = "create" | "change" | "delete";
+
+/**
+ * The read of this month for the column of "By owner" (`useMonthTargets`).
+ * `body` is null until the first read lands. `error` holds the words of a
+ * failed read, and `retry` reads again.
+ */
+export type MonthTargets = {
+  body: TargetsBody | null;
+  loading: boolean;
+  error: string | null;
+  retry: () => void;
 };
 
 /** The `targets` key of `GET /crm/home`: the company and the member's own lines. */
@@ -89,13 +108,38 @@ export type TargetKey = {
   currency: string;
 };
 
-/** Set, change or clear one target. `null` clears it. It wakes each CRM read. */
-export async function putTarget(key: TargetKey, amount: number | null): Promise<TargetsBody> {
+/**
+ * Set, change or clear one target. `null` clears it. `expect` is the amount
+ * that the screen read (null: no target). When the server holds another
+ * amount, it changes nothing and answers 409 `changed_since`. It wakes each
+ * CRM read.
+ */
+export async function putTarget(
+  key: TargetKey,
+  amount: number | null,
+  expect: number | null,
+): Promise<TargetsBody> {
   try {
     return await call<TargetsBody>("/targets", {
       method: "PUT",
-      body: JSON.stringify({ ...key, amount }),
+      body: JSON.stringify({ ...key, amount, expect }),
     });
+  } finally {
+    invalidate("crm:");
+  }
+}
+
+/**
+ * The Undo of one write: the one Undo of the Change history, for a row of
+ * the targets only (`POST /crm/targets/{id}/undo`). A newer change of the
+ * target is 409 `changed_since`, in words. A row that is undone already is
+ * done: an Undo entry must be safe to run twice (`useAction` rule 6).
+ */
+export async function undoTarget(changeId: string): Promise<void> {
+  try {
+    await call(`/targets/${encodeURIComponent(changeId)}/undo`, { method: "POST" });
+  } catch (err) {
+    if (!(err instanceof CrmError && err.code === "already_undone")) throw err;
   } finally {
     invalidate("crm:");
   }
@@ -114,6 +158,8 @@ export const CLEAR_LABEL = "Clear";
 export const COMPANY = "Company";
 export const ALL_PIPELINES = "All pipelines";
 export const HIDDEN_TIP = "Only a CRM admin sees the target of another person.";
+/** The first words under "By owner" when the read of the targets failed. */
+export const TARGETS_FAILED = "The targets did not load.";
 export const PERIOD_OPTIONS: ReadonlyArray<{ value: TargetPeriod; label: string }> = [
   { value: "month", label: "Month" },
   { value: "quarter", label: "Quarter" },
@@ -160,11 +206,16 @@ export function targetSentence(line: TargetLine, money: Money): string {
   return `${line.percent}% of target, ${money(line.won_amount, line.currency)} of ${money(line.amount, line.currency)}`;
 }
 
-/** "Also won $5.3K in USD, not counted.", or null. A sum never adds two currencies. */
-export function apartText(line: Pick<TargetLine, "apart">, money: Money): string | null {
+/** "USD 5.3K and EUR 70": the wins in other currencies, or null. */
+function apartWords(line: Pick<TargetLine, "apart">, money: Money): string | null {
   if (line.apart.length === 0) return null;
-  const parts = line.apart.map((a) => `${money(a.amount, a.currency)} in ${a.currency}`);
-  return `Also won ${parts.join(" and ")}, not counted.`;
+  return line.apart.map((a) => money(a.amount, a.currency)).join(" and ");
+}
+
+/** "Also won USD 5.3K, not counted.", or null. A sum never adds two currencies. */
+export function apartText(line: Pick<TargetLine, "apart">, money: Money): string | null {
+  const words = apartWords(line, money);
+  return words ? `Also won ${words}, not counted.` : null;
 }
 
 /** "4 won deals" or "1 won deal". */
@@ -183,7 +234,8 @@ export function wonDealsText(count: number): string {
  * The company line of this month, else of this quarter: "62% of target, ₹3.1 L
  * of ₹5 L, this month." With no company line: "No target this month.", never
  * 0%. Then the member's own line, when there is one: "Yours: 0% of ₹2 L, this
- * month."
+ * month." The wins of a line in another currency follow it in words: "Also won
+ * USD 5.3K, not counted."
  */
 export function homeTargetWords(targets: HomeTargets | undefined, money: Money): string | null {
   if (!targets) return null;
@@ -200,23 +252,35 @@ export function homeTargetWords(targets: HomeTargets | undefined, money: Money):
       ? `${targetSentence(company.line, money)}, ${periodWords(company.period)}.`
       : `${NO_TARGET} ${periodWords("month")}.`,
   ];
+  const companyApart = company && apartText(company.line, money);
+  if (companyApart) words.push(companyApart);
   const mine = pick(true);
   if (mine) {
     words.push(`Yours: ${mine.line.percent}% of ${money(mine.line.amount, mine.line.currency)}, ${periodWords(mine.period)}.`);
+    const mineApart = apartWords(mine.line, money);
+    if (mineApart) words.push(`You also won ${mineApart}, not counted.`);
   }
   return words.join(" ");
 }
 
 // ── The Owners report ──────────────────────────────────────────────────────
 
-/** The cell of one owner in the "Target, this month" column, or null for no cell. */
-export type OwnerTargetCell = { text: string; title?: string; percent: number | null };
+/**
+ * The cell of one owner in the "Target, this month" column, or null for no
+ * cell. `note` is a second line: the wins in other currencies.
+ */
+export type OwnerTargetCell = { text: string; title?: string; note?: string; percent: number | null };
+
+/** The tip of an owner whose targets are each of one pipeline. */
+export const ONE_PIPELINE_TIP =
+  "This column shows the target of all pipelines. Open CRM settings, then Targets, to see the target of one pipeline.";
 
 /**
  * The target of one owner row of "By owner": the line of all pipelines in the
- * currency of the row, else in another currency. "No target" when the caller
- * may read the line and there is none. "—" when only an admin may read it.
- * The unassigned row has no target.
+ * currency of the row, else in another currency. With only a line of one
+ * pipeline: "Only for Sales", with a tip. "No target" when the caller may read
+ * the line and there is none. "—" when only an admin may read it. The
+ * unassigned row has no target.
  */
 export function ownerTargetCell(
   body: TargetsBody | null,
@@ -227,9 +291,20 @@ export function ownerTargetCell(
 ): OwnerTargetCell | null {
   const owner = (ownerEmail ?? "").trim().toLowerCase();
   if (!body || !owner) return null;
-  const lines = body.lines.filter((l) => l.pipeline_id === null && l.owner_email === owner);
+  const mine = body.lines.filter((l) => l.owner_email === owner);
+  const lines = mine.filter((l) => l.pipeline_id === null);
   const line = lines.find((l) => l.currency === currency) ?? lines[0];
-  if (line) return { text: `${line.percent}% of ${money(line.amount, line.currency)}`, percent: line.percent };
+  if (line) {
+    const cell: OwnerTargetCell = { text: `${line.percent}% of ${money(line.amount, line.currency)}`, percent: line.percent };
+    const note = apartWords(line, money);
+    if (note) cell.note = `${note} not counted`;
+    return cell;
+  }
+  const names = [...new Set(mine.map((l) => l.pipeline_name || "one pipeline"))];
+  if (names.length > 0) {
+    const text = names.length > 2 ? `Only for ${names.length} pipelines` : `Only for ${names.join(" and ")}`;
+    return { text, title: ONE_PIPELINE_TIP, percent: null };
+  }
   if (body.can_edit || owner === (me ?? "").trim().toLowerCase()) return { text: NO_TARGET, percent: null };
   return { text: "—", title: HIDDEN_TIP, percent: null };
 }
@@ -285,25 +360,45 @@ function keyWords(key: TargetKey, who: string): string {
   return `the target of ${periodLabel(key.period, key.start)} for ${who}`;
 }
 
+/** The verb of the Undo label, from what the server did. */
+const VERBS: Record<TargetAction, string> = { create: "set", change: "changed", delete: "cleared" };
+
+/** The two calls of one write and its Undo. Tests pass fakes. */
+export type TargetCalls = { put: typeof putTarget; undo: typeof undoTarget };
+export const TARGET_CALLS: TargetCalls = { put: putTarget, undo: undoTarget };
+
 /**
- * Set a target to `amount` (null clears it). Undo puts `before` back (null
- * clears again). Both are the same route, as each other CRM settings card does.
- * Each write is one row of the Change history.
+ * Set a target to `amount` (null or 0 clears it). The write sends `before`,
+ * the amount that the screen read, so a newer change by another admin is 409
+ * and changes nothing. The label of the Undo says what the server did. A write
+ * that changed nothing offers no Undo.
+ *
+ * Undo is the one Undo of the Change history, for the row that the write
+ * logged. So a newer change of the target refuses it in words, and a cleared
+ * target comes back with its id. Redo writes `amount` again, with `before` as
+ * the amount that it expects, and the next Undo takes the row of the redo.
  */
 export function setSpec(
-  put: typeof putTarget,
+  calls: TargetCalls,
   key: TargetKey,
   amount: number | null,
   before: number | null,
   who: string,
-): ActionSpec<void> {
-  const to = (value: number | null) => async () => {
-    await put(key, value);
-  };
-  const verb = amount === null ? "cleared" : before === null ? "set" : "changed";
-  return keepInScope({
-    write: to(amount),
-    undo: { label: `${verb} ${keyWords(key, who)}`, undo: to(before), redo: to(amount) },
+): ActionSpec<TargetsBody> {
+  return keepInScope<TargetsBody>({
+    write: () => calls.put(key, amount, before),
+    undo: (done) => {
+      if (!done?.change_id || !done.action) return null;
+      let row = done.change_id;
+      return {
+        label: `${VERBS[done.action]} ${keyWords(key, who)}`,
+        undo: () => calls.undo(row),
+        redo: async () => {
+          const again = await calls.put(key, amount, before);
+          if (again.change_id) row = again.change_id;
+        },
+      };
+    },
     failure: "Could not save the target. Try again.",
   });
 }

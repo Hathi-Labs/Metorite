@@ -265,6 +265,26 @@ def undo_areas() -> frozenset[str]:
     return frozenset(_UNDO)
 
 
+#: An area behind a flag → the one check of that flag. Off the flag, the area is
+#: unknown to the read and its rows have no Undo, as before the area shipped.
+#: ``targets.py`` registers ``target`` (CRX 9c). The tags, the value groups and
+#: the merge do not register yet.
+_GATES: dict[str, Callable[[str | None], bool]] = {}
+
+
+def gated(area: str, allowed: Callable[[str | None], bool]) -> None:
+    """Register the flag check of *area*. One check for each area."""
+    if area not in AREAS or area in _GATES:
+        raise ValueError(f"cannot gate the change area {area!r}")
+    _GATES[area] = allowed
+
+
+def area_on(area: str, org: str | None) -> bool:
+    """True when *area* has no flag, or when its flag holds *org*."""
+    gate = _GATES.get(area)
+    return gate is None or bool(gate(org))
+
+
 def plain(values: dict[str, Any] | None) -> dict[str, Any] | None:
     """*values* with each value in its JSON form (UUIDs and instants as text)."""
     if values is None:
@@ -608,9 +628,10 @@ def _instant(name: str, value: str | None, *, end: bool) -> datetime | None:
 
 
 def _row_out(row: Any, names: dict[str, str], *, admin: bool, me: str,
-             mode: str | None) -> ChangeOut:
+             mode: str | None, org: str | None = None) -> ChangeOut:
     area = str(row.area)
     allowed = admin if area in ADMIN_AREAS else (str(row.actor_email) == me or admin)
+    allowed = allowed and area_on(area, org)
     undone = row.undone_by is not None
     after = from_jsonb(row.after)
     who, name, approver = str(row.actor_email), names.get(str(row.actor_email)), row.approved_by
@@ -680,9 +701,9 @@ async def list_changes(
         clauses.append("at < :until")
         params["until"] = stop
     if area is not None:
-        if area not in AREAS:
+        if area not in AREAS or not area_on(area, org):
             raise HTTPException(status_code=422, detail=(
-                f"Unknown area '{area}'. One of: {list(AREAS)}."
+                f"Unknown area '{area}'. One of: {[a for a in AREAS if area_on(a, org)]}."
             ))
         clauses.append("area = :area")
         params["area"] = area
@@ -709,7 +730,7 @@ async def list_changes(
         names = await _names(db, list(rows))
         mode = await current_mode(db)
     return ChangesOut(
-        rows=[_row_out(r, names, admin=admin, me=me, mode=mode) for r in rows],
+        rows=[_row_out(r, names, admin=admin, me=me, mode=mode, org=org) for r in rows],
         total=total,
     )
 
@@ -774,6 +795,10 @@ async def undo_change(
             raise _refuse(409, "mode_changed", (
                 "The CRM setup changed after this change, so it cannot be undone now."
             ))
+        if not area_on(str(row.area), org):
+            # Off its flag, the area is not there: the Undo answers as for an
+            # unknown change.
+            raise _refuse(404, "no_change", "There is no such change.")
         handler = _UNDO.get(str(row.area))
         if handler is None:
             raise _refuse(409, "not_reversible", "This change cannot be undone.")
@@ -804,7 +829,7 @@ async def undo_change(
             raise RuntimeError("an Undo function wrote no change row")
         names = await _names(db, [undo])
         mode = await current_mode(db)
-        out = _row_out(undo, names, admin=admin, me=me, mode=mode)
+        out = _row_out(undo, names, admin=admin, me=me, mode=mode, org=org)
     if after_commit is not None:
         await after_commit()
     return UndoOut(change=out, undid=wanted)
@@ -832,10 +857,12 @@ __all__ = [
     "ChangesOut",
     "Logged",
     "UndoOut",
+    "area_on",
     "bounded",
     "changed_since",
     "current_mode",
     "diff",
+    "gated",
     "gone",
     "in_use",
     "list_changes",

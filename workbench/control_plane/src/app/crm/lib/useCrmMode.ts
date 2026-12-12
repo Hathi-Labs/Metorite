@@ -37,7 +37,7 @@ import { coreStatesOf, type CoreStates, type SourceLabels } from "./views";
 import { overlaysBySlug } from "./suggestions";
 import type { CrmModeBody } from "./api";
 import { listBin, type BinPage } from "./recycle";
-import { readTargets, targetsKey, type TargetsBody } from "./targets";
+import { readTargets, targetsKey, type MonthTargets, type TargetsBody } from "./targets";
 
 const KEY_CONNECTION = "crm:connection";
 const KEY_SETTINGS = "crm:settings";
@@ -326,15 +326,21 @@ export function useTargetsFlag(enabled: boolean): boolean {
 
 /**
  * CRX 9c: the target lines of this month that the caller reads, for the column
- * of "By owner". `null` while it loads, when it fails, or when `enabled` is
- * false. Then the column says nothing, and the four columns of before stay.
+ * of "By owner". The column shows while it loads, and a failed read keeps its
+ * words in `error`, with `retry`. The page passes it only with the flag on, so
+ * the four columns of before stay while the flag is off.
  */
-export function useMonthTargets(enabled: boolean): TargetsBody | null {
-  const res = useCachedResource<TargetsBody | null>(
+export function useMonthTargets(enabled: boolean): MonthTargets {
+  const res = useCachedResource<TargetsBody>(
     enabled ? targetsKey("month", null) : null,
-    () => readTargets("month", null).catch(() => null),
+    () => readTargets("month", null),
   );
-  return res.data ?? null;
+  return {
+    body: res.data ?? null,
+    loading: enabled && res.loading,
+    error: res.error,
+    retry: res.refresh,
+  };
 }
 
 /**

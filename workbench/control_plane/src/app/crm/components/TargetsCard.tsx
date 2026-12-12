@@ -39,8 +39,8 @@ import {
   periodLabel,
   pipelineOptions,
   pipelineText,
-  putTarget,
   readTargets,
+  TARGET_CALLS,
   setSpec,
   shiftPeriod,
   targetSentence,
@@ -368,7 +368,7 @@ export default function TargetsCard() {
           onShift: (step) => {
             if (body) setStart(shiftPeriod(body.period, body.start, step));
           },
-          onSet: (key, amount, before, who) => void save.run(setSpec(putTarget, key, amount, before, who)),
+          onSet: (key, amount, before, who) => void save.run(setSpec(TARGET_CALLS, key, amount, before, who)),
         }}
       />
     </div>

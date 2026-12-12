@@ -12,9 +12,12 @@ import { createElement, type ComponentProps } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
+import { CrmError } from "../lib/api";
 import { visibleSections } from "../lib/settingsSections";
 import {
   NO_TARGET,
+  ONE_PIPELINE_TIP,
+  TARGETS_FAILED,
   apartText,
   homeTargetWords,
   ownerTargetCell,
@@ -27,9 +30,14 @@ import {
   whoOptions,
   whoText,
   type HomeTargets,
+  type MonthTargets,
+  type TargetCalls,
   type TargetLine,
   type TargetsBody,
+  undoTarget,
 } from "../lib/targets";
+import type { CrmReports } from "../lib/types";
+import Reports from "./Reports";
 import { TargetsView } from "./TargetsCard";
 
 const read = (path: string) => readFileSync(join(__dirname, path), "utf-8");
@@ -83,8 +91,9 @@ describe("the words", () => {
     expect(whoText(asha)).toBe("Asha");
     expect(targetSentence(company, money)).toBe("62% of target, ₹310000 of ₹500000");
     expect(apartText(company, money)).toBeNull();
+    // N4: the currency shows once.
     expect(apartText({ apart: [{ currency: "USD", amount: 5300, deals: 2 }] }, money)).toBe(
-      "Also won USD 5300 in USD, not counted.",
+      "Also won USD 5300, not counted.",
     );
   });
 
@@ -128,20 +137,61 @@ describe("the settings card", () => {
     expect(html({ body: undefined, error: "The connection dropped." })).toContain("The connection dropped.");
   });
 
-  it("writes through one route, and Undo puts the amount of before back", async () => {
-    const put = vi.fn(async () => body([]));
-    const key = { period: "month" as const, start: "2026-12-01", owner_email: null, pipeline_id: null, currency: "INR" };
-    const spec = setSpec(put, key, 700, 500, "Company");
-    await spec.write();
-    const undo = typeof spec.undo === "function" ? spec.undo(undefined) : spec.undo;
-    expect(undo?.label).toBe("changed the target of December 2026 for Company");
-    await undo?.undo();
-    expect(put.mock.calls).toEqual([[key, 700], [key, 500]]);
-    const made = setSpec(put, key, 700, null, "Company");
-    const back = typeof made.undo === "function" ? made.undo(undefined) : made.undo;
-    expect(back?.label).toBe("set the target of December 2026 for Company");
-    await back?.undo();
-    expect(put).toHaveBeenLastCalledWith(key, null);
+  // S1 and N5: the write sends the amount that the screen read. The Undo is the
+  // one Undo of the Change history for the row that the write logged, and its
+  // label says what the server did.
+  const key = { period: "month" as const, start: "2026-12-01", owner_email: null, pipeline_id: null, currency: "INR" };
+  const wrote = (change_id: string | null, action: TargetsBody["action"]) => ({ ...body([]), change_id, action });
+  const calls = (answers: TargetsBody[]) => {
+    const put = vi.fn<TargetCalls["put"]>(async () => answers.shift() ?? body([]));
+    const undo = vi.fn<TargetCalls["undo"]>(async () => undefined);
+    return { put, undo };
+  };
+  const entryOf = async (spec: ReturnType<typeof setSpec>) => {
+    const done = await spec.write();
+    return typeof spec.undo === "function" ? spec.undo(done) : spec.undo;
+  };
+
+  it("sends the amount it read, and undoes the row that the write logged", async () => {
+    const api = calls([wrote("c1", "change"), wrote("c2", "change")]);
+    const entry = await entryOf(setSpec(api, key, 700, 500, "Company"));
+    expect(api.put).toHaveBeenCalledWith(key, 700, 500);
+    expect(entry?.label).toBe("changed the target of December 2026 for Company");
+    await entry?.undo();
+    expect(api.undo).toHaveBeenLastCalledWith("c1");
+    // Redo writes again with the same amount of before, and the next Undo takes its row.
+    await entry?.redo();
+    expect(api.put).toHaveBeenLastCalledWith(key, 700, 500);
+    await entry?.undo();
+    expect(api.undo).toHaveBeenLastCalledWith("c2");
+    // It never writes the amount of before as a blind PUT.
+    expect(api.put.mock.calls.every((c) => c[1] === 700)).toBe(true);
+  });
+
+  it("labels the Undo with what the server did, and offers none when nothing changed", async () => {
+    for (const [action, verb] of [["create", "set"], ["change", "changed"], ["delete", "cleared"]] as const) {
+      const entry = await entryOf(setSpec(calls([wrote("c", action)]), key, 0, 500, "Company"));
+      expect(entry?.label).toBe(`${verb} the target of December 2026 for Company`);
+    }
+    // Typing 0 on a target that the server holds is a clear, so the label says cleared.
+    const zero = await entryOf(setSpec(calls([wrote("c", "delete")]), key, 0, 500, "Company"));
+    expect(zero?.label.startsWith("cleared")).toBe(true);
+    expect(await entryOf(setSpec(calls([wrote(null, null)]), key, 0, null, "Company"))).toBeNull();
+  });
+
+  it("calls the Undo of the targets, and an Undo that ran already is done", async () => {
+    const fetch = vi.fn(async () => new Response(JSON.stringify({ detail: { code: "already_undone", message: "This change is undone already." } }), { status: 409 }));
+    vi.stubGlobal("fetch", fetch);
+    try {
+      await expect(undoTarget("c 1")).resolves.toBeUndefined();
+      expect(fetch).toHaveBeenCalledWith("/api/crm/targets/c%201/undo", expect.objectContaining({ method: "POST" }));
+      fetch.mockImplementation(async () => new Response(JSON.stringify({ detail: { code: "changed_since", message: "This changed again after this change. Undo the newer change first." } }), { status: 409 }));
+      const refused = await undoTarget("c1").catch((e: unknown) => e);
+      expect(refused).toBeInstanceOf(CrmError);
+      expect((refused as CrmError).message).toBe("This changed again after this change. Undo the newer change first.");
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 
@@ -157,6 +207,13 @@ describe("the CRM Home", () => {
   it("says the company target of this month, and mine when I have one", () => {
     expect(homeTargetWords(home([company, asha]), money)).toBe(
       "62% of target, ₹310000 of ₹500000, this month. Yours: 0% of ₹100000, this month.",
+    );
+  });
+
+  it("says the wins in other currencies in words, for the company and for me", () => {
+    const usd = [{ currency: "USD", amount: 5300, deals: 2 }];
+    expect(homeTargetWords(home([{ ...company, apart: usd }, { ...asha, apart: usd }]), money)).toBe(
+      "62% of target, ₹310000 of ₹500000, this month. Also won USD 5300, not counted. Yours: 0% of ₹100000, this month. You also won USD 5300, not counted.",
     );
   });
 
@@ -180,9 +237,58 @@ describe("the column of By owner", () => {
     expect(ownerTargetCell(null, "asha@x.test", "INR", "asha@x.test", money)).toBeNull();
   });
 
+  it("says the wins in other currencies under the cell, and the one pipeline of a target", () => {
+    const usd = [{ currency: "USD", amount: 5300, deals: 2 }];
+    const admin = body([{ ...asha, apart: usd }], true);
+    expect(ownerTargetCell(admin, "asha@x.test", "INR", "boss@x.test", money)).toEqual({
+      text: "0% of ₹100000", note: "USD 5300 not counted", percent: 0,
+    });
+    // P2: an owner with only a target of one pipeline is not "No target".
+    const sales = { ...asha, pipeline_id: "p1", pipeline_name: "Sales" };
+    const only = ownerTargetCell(body([sales], true), "asha@x.test", "INR", "boss@x.test", money);
+    expect(only).toEqual({ text: "Only for Sales", title: ONE_PIPELINE_TIP, percent: null });
+    const two = body([sales, { ...sales, id: "t3", pipeline_id: "p2", pipeline_name: "Service" }], true);
+    expect(ownerTargetCell(two, "asha@x.test", "INR", "boss@x.test", money)?.text).toBe("Only for Sales and Service");
+  });
+
   it("keeps the four columns of before while the flag is off", () => {
     const source = read("./Reports.tsx");
     expect(source).toContain('{targets && <th className="pb-2 text-right font-normal">Target</th>}');
     expect(read("../page.tsx")).toContain("targets={targetsFlag ? monthTargets : null}");
+  });
+});
+
+describe("the Target column while it reads", () => {
+  // S2: the column holds its place while the read runs, and a failed read says so.
+  const reports = {
+    pipeline: { stages: [], count: 0, amount: 0, weighted: 0, currency: "INR", others: [] },
+    funnel: { stages: [], deals: 0, transitions: 0, unmatched: [] },
+    winLoss: { won: 0, lost: 0, won_amount: 0, lost_amount: 0, win_rate: null, average_cycle_days: null, lost_reasons: [], window_days: 90, since: "2026-10-01T00:00:00Z", undated: 0, others: [] },
+    owners: { owners: [{ owner_email: "asha@x.test", open_deals: 2, weighted: 10, won_amount: 5, currency: "INR", others: [] }], omitted: 0, window_days: 90 },
+    leadPipelines: null,
+  } as unknown as CrmReports;
+  const draw = (targets: MonthTargets | null) =>
+    renderToStaticMarkup(createElement(Reports, { reports, loading: false, targets, me: "asha@x.test", funnelScreen: createElement("i") }));
+  const state = (more: Partial<MonthTargets>): MonthTargets => ({ body: null, loading: false, error: null, retry: none, ...more });
+
+  it("reserves the column with a placeholder while it loads", () => {
+    const page = draw(state({ loading: true }));
+    expect(page).toContain(">Target</th>");
+    expect(page).toContain("animate-pulse");
+    expect(page).not.toContain(TARGETS_FAILED);
+  });
+
+  it("says in words that the read failed, and offers Try again", () => {
+    const page = draw(state({ error: "The connection dropped." }));
+    expect(page).toContain(">Target</th>");
+    expect(page).toContain(`${TARGETS_FAILED} The connection dropped.`);
+    expect(page).toContain("Try again");
+  });
+
+  it("draws the cell when the read lands, and no column off the flag", () => {
+    expect(draw(state({ body: body([asha], false) }))).toMatch(/>0% of ₹1[^<]*</);
+    expect(draw(null)).not.toContain(">Target</th>");
+    expect(read("./Reports.tsx")).not.toContain(".catch(() => null)");
+    expect(read("../lib/useCrmMode.ts")).not.toContain('readTargets("month", null).catch');
   });
 });

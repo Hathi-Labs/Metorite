@@ -1051,6 +1051,9 @@ _FED_BY_SQL = (
     "SELECT name FROM crm_pipelines WHERE kind = 'lead' "
     "AND feeds_pipeline_id = CAST(:p AS uuid) ORDER BY position, name"
 )
+#: A target of one deal pipeline (CRX 9c, ``targets.py``).
+_TARGETS_OF_SQL = "SELECT 1 FROM crm_targets WHERE pipeline_id = CAST(:p AS uuid) LIMIT 1"
+TARGETS_HELD_TEXT = "This pipeline has targets. Clear them first."
 
 
 async def delete_pipeline_in(
@@ -1065,8 +1068,8 @@ async def delete_pipeline_in(
     a create removes the stages that the create made (:func:`_undo_pipeline`).
     A deal pipeline that a lead pipeline feeds stays (CRM-M4a): the feed of
     that lead pipeline would change with no row. A new lead pipeline that
-    names it reads it ``FOR SHARE``, so the two never pass each other. It
-    logs one row (CRM-M1)."""
+    names it reads it ``FOR SHARE``, so the two never pass each other. A deal
+    pipeline that holds a target stays too (CRX 9c). It logs one row (CRM-M1)."""
     await assert_writable(db, current_tenant(), "crm_pipelines")
     noun = kind.pipeline_noun
     held = int((await db.execute(text(
@@ -1090,7 +1093,11 @@ async def delete_pipeline_in(
                 f"{which} deals into the pipeline {quoted(row.name)}. Pick another "
                 "deal pipeline for its deals first, and then undo this change."
             )
-    stages = (await db.execute(text(_pipeline_stages_sql(kind)), {"p": str(row.id)})).fetchall()
+        # CRX 9c: a target of this pipeline stays. A target write reads the
+        # pipeline FOR KEY SHARE, so the two never pass each other.
+        if (await db.execute(text(_TARGETS_OF_SQL), {"p": str(row.id)})).first():
+            raise change_log.in_use(TARGETS_HELD_TEXT)
+    stages =(await db.execute(text(_pipeline_stages_sql(kind)), {"p": str(row.id)})).fetchall()
     await db.execute(text(
         "DELETE FROM crm_pipelines WHERE id = CAST(:p AS uuid)"
     ), {"p": str(row.id)})

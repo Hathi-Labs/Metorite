@@ -539,6 +539,7 @@ CRM = App(
         # ── targets.py (CRX 9c, dark behind CRM_TARGETS_ORGS) ──
         Route("GET", "/crm/targets", "", "X", reason=_TARGETS),
         Route("PUT", "/crm/targets", "", "X", reason=_TARGETS),
+        Route("POST", "/crm/targets/{change_id}/undo", "", "X", reason=_TARGETS),
         # ── merge.py (CRX 6b, dark behind CRM_MERGE_ORGS) ──
         Route("GET", "/crm/duplicates/{entity}", "", "X", reason=_MERGE),
         Route("GET", "/crm/duplicates/{entity}/compare", "", "X", reason=_MERGE),

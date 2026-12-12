@@ -259,6 +259,10 @@ describe("the figures (§4.6.3 rule 1)", () => {
     const none = homeSentence(body({ targets: { ...targets, month: [] } }), words);
     expect(none.endsWith("No target this month.")).toBe(true);
     expect(homeSentence(body(), words)).not.toContain("target");
+    // S3: a win in another currency adds nothing to the percent, and the sentence says it.
+    const usd = { ...line, apart: [{ currency: "USD", amount: 40, deals: 1 }] };
+    const apart = homeSentence(body({ targets: { ...targets, month: [usd] } }), words);
+    expect(apart.endsWith("62% of target, ₹310 of ₹500, this month. Also won USD 40, not counted.")).toBe(true);
   });
 
   it("the four tiles, each with the list of its set", () => {
