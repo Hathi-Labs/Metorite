@@ -712,6 +712,26 @@ def cohorts_allowed(organization_id: str | None) -> bool:
     return ALL_ORGS in orgs or org in orgs
 
 
+def crm_explore_orgs() -> frozenset[str]:
+    """The organization ids that get the Explore screen (CRX 9a). Empty means none."""
+    return _parse_orgs(str(get_settings().crm_explore_orgs or ""))
+
+
+def explore_allowed(organization_id: str | None) -> bool:
+    """True when this org gets the Explore screen under Reports (CRX 9a).
+
+    It needs a place on ``CRM_EXPLORE_ORGS``, or ``*`` there. The screen adds
+    no route: it reads ``GET /crm/aggregate``, so this flag only says whether
+    ``GET /crm/mode`` shows it. It reads the settings on each call, so a SIGHUP
+    reload applies a flip (``docs/flag_reload.md``).
+    """
+    if not organization_id:
+        return False
+    org = str(organization_id).strip().lower()
+    orgs = crm_explore_orgs()
+    return ALL_ORGS in orgs or org in orgs
+
+
 def crm_saved_funnels_orgs() -> frozenset[str]:
     """The organization ids that save a funnel (CRX 5e). Empty means none."""
     return _parse_orgs(str(get_settings().crm_saved_funnels_orgs or ""))

@@ -325,6 +325,15 @@ export function useLeadReportsFlag(enabled: boolean): boolean {
 }
 
 /**
+ * CRX 9a (task 6149): true when this Native CRM gets the Explore screen under Reports
+ * (`explore` of `GET /crm/mode`, behind `CRM_EXPLORE_ORGS`). The same one read as the
+ * labels. The screen reads `GET /crm/aggregate`, which each member reads.
+ */
+export function useExploreFlag(enabled: boolean): boolean {
+  return useModeBody(enabled)?.explore === true;
+}
+
+/**
  * CRX 5e: true when this Native CRM saves a funnel and pins it to the CRM Home
  * (`saved_funnels` of `GET /crm/mode`, behind `CRM_SAVED_FUNNELS_ORGS`). The same
  * one read as the labels. Each route checks the flag again.

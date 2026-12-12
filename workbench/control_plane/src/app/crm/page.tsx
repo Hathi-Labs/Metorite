@@ -78,6 +78,7 @@ import ConversionStrip from "./components/ConversionStrip";
 import { stripDealPipeline } from "./lib/funnelStrip";
 import StageTime from "./components/StageTime";
 import FunnelScreen from "./components/FunnelScreen";
+import ExploreScreen from "./components/ExploreScreen";
 import LeadReports from "./components/LeadReports";
 import Reports from "./components/Reports";
 import RecordSheet from "./components/RecordSheet";
@@ -140,6 +141,8 @@ import { useBoardShape } from "./lib/useBoardShape";
 import { readCardSort, writeCardSort, type CardSort } from "./lib/nextActivity";
 import { chatScope } from "@/lib/sessions";
 import { chipsFor, exportQuery, queryString } from "./lib/filters";
+import { EXPLORE_START } from "./lib/exploreUrl";
+import { exploreHoldsReports, openExplore, reloadReportsTab } from "./lib/explore";
 import { pickable, readColumns } from "./lib/fields";
 import { pruneFilters } from "./lib/filterBar";
 import {
@@ -204,6 +207,7 @@ import {
   useFunnelFlag,
   useImportFlag,
   useLeadReportsFlag,
+  useExploreFlag,
   useSavedFunnelsFlag,
   useJourneyFlag,
   useBinLeft,
@@ -327,6 +331,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   const stageTimeFlag = useStageTimeFlag(true);
   // CRX 5d (task 6126): "Leads by month" and "Which source pays", under the Funnel.
   const leadReportsFlag = useLeadReportsFlag(ctx.mode === "native");
+  // CRX 9a: Explore, under the Reports tab, on `CRM_EXPLORE_ORGS`.
+  const exploreFlag = useExploreFlag(ctx.mode === "native");
   const canMakeModule = makeModuleOffered({ mode: ctx.mode, flag: modulesFlag, isAdmin: ctx.isAdmin });
   const [makingModule, setMakingModule] = useState(false);
   const [makingRecord, setMakingRecord] = useState(false);
@@ -405,6 +411,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   );
   const cardSort: CardSort =
     pickedSort && pickedSort.scope === memberScope ? pickedSort.sort : savedSort;
+  const exploring = exploreHoldsReports(view, exploreFlag);
   const loadView = useMemo(
     () => ({ ...pruned.view, pipelineId: listPipelineId, cardSort }),
     [pruned.view, listPipelineId, cardSort],
@@ -572,6 +579,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     // Reports waits too, so a link with `?pipeline=` reads once (CRM-M3f).
     if (view.tab === "reports" && pipelinesLoading) return;
     if (waitingForDefs || unchecked) return;
+    // CRX 9a: Explore holds the Reports tab, and its filters are not the filters of the reports. Reading them would waste reads and could put a banner over Explore.
+    if (exploring) return;
     if (boardOn) {
       if (view.tab === "leads") store.loadLeadBoard(loadView);
       else store.loadBoard(loadView);
@@ -593,6 +602,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   }, [
     view.tab,
     view.layout,
+    exploring,
     listPipelineId,
     reportPipeline,
     pipelinesLoading,
@@ -683,9 +693,12 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     // from, so its re-read is the same call the page makes on mount.
     else if (view.tab === "settings") void store.loadVocabulary();
     else if (view.tab === "reports") {
-      setReportNotice(null);
+      // The funnel, and Explore when it is open, read again by this token.
       setFunnelReload((n) => n + 1);
-      void store.loadReports(loadView, reportPipeline);
+      reloadReportsTab(view, exploreFlag, {
+        clearNotice: () => setReportNotice(null),
+        loadReports: () => void store.loadReports(loadView, reportPipeline),
+      });
     }
     else if (view.tab === "module") setModuleReload((n) => n + 1);
     else if (view.tab === "forms") setFormsReload((n) => n + 1);
@@ -1551,6 +1564,18 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
               own={ownModule}
               onNew={ownModule && mayCreate ? () => setMakingRecord(true) : undefined}
             />
+          ) : exploring && view.explore ? (
+            <ExploreScreen
+              view={view}
+              choice={view.explore}
+              onChange={go}
+              owners={owners}
+              mirror={ctx.mode === "mirror"}
+              reloadToken={funnelReload}
+              pipelines={pipelines}
+              pipelinesLoading={pipelinesLoading}
+              statuses={{ leads: store.leadStatuses, deals: store.dealStatuses }}
+            />
           ) : view.tab === "reports" ? (
             <Reports
               reports={store.reports}
@@ -1566,6 +1591,13 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
               stageTime={stageTimeFlag ? <StageTime pipelineId={reportPipeline} /> : null}
               funnelScreen={funnelFlag ? <FunnelScreen pipelines={pipelines} pipelineId={reportPipeline} reloadToken={funnelReload} flow={flowFlag} saved={savedFunnelsFlag ? { id: view.funnelId ?? null, isAdmin: ctx.isAdmin, me: access.email || null, onOpen: (id) => go({ ...view, funnelId: id }) } : null} /> : null}
               leadReports={leadReportsFlag ? <LeadReports reloadToken={funnelReload} /> : null}
+              exploreEntry={
+                exploreFlag ? (
+                  <Button variant="secondary" size="sm" icon="ChartColumn" onClick={() => go(openExplore(view, EXPLORE_START))}>
+                    Explore
+                  </Button>
+                ) : null
+              }
             />
           ) : view.tab === "forms" ? (
             // CRM-FORMS-UI (task 4934): its own loads and writes, through `FormsApi`.

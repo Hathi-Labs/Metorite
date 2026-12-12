@@ -139,7 +139,7 @@ export function leadPipelineOptions(
 }
 
 /** The default deal pipeline: the flagged one, else the first in order. */
-function defaultDeal(pipelines: readonly DealPipeline[]): DealPipeline | undefined {
+export function defaultDeal(pipelines: readonly DealPipeline[]): DealPipeline | undefined {
   return pipelines.find((p) => p.is_default) ?? orderedPipelines(pipelines)[0];
 }
 
