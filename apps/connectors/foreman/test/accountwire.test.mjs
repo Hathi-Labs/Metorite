@@ -46,3 +46,9 @@ test('signed out gives an empty list, and an unknown answer gives no list', () =
   assert.equal(accountsOf({ found: false, signedIn: 'unknown' }), null);
   assert.equal(accountsOf(null), null);
 });
+
+test('a reset time with a year of more than 4 digits, or a number, becomes null', () => {
+  const l = accountsOf(signed({ usage: { fiveHour: { percent: 1, resetsAt: '+012000-01-01T00:00:00Z' }, weekly: { percent: 2, resetsAt: 1765620000 } } }));
+  assert.equal(l[0].session_resets_at, null);
+  assert.equal(l[0].weekly_resets_at, null);
+});

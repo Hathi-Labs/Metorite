@@ -28,10 +28,12 @@ export function accountId(name) {
 
 const pct = (v) => (typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.min(100, Math.round(v * 10) / 10)) : null);
 
-/** A reset time in the future or the past, as an ISO text, or null. */
+/** A reset time as an ISO text with a year of 4 digits (the rule of Metorite), or null. Only a text counts. */
 const when = (v) => {
-  const t = typeof v === 'string' || typeof v === 'number' ? Date.parse(String(v)) : NaN;
-  return Number.isFinite(t) ? new Date(t).toISOString() : null;
+  const t = typeof v === 'string' ? Date.parse(v) : NaN;
+  if (!Number.isFinite(t)) return null;
+  const iso = new Date(t).toISOString();
+  return /^\d{4}-/.test(iso) ? iso : null;
 };
 
 /**

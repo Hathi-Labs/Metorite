@@ -75,7 +75,9 @@ test('one order gives one process, and the same order again gives none, also aft
   // The report names the job as running, and holds no token, no path and no text of a run.
   const last = w.syncs().at(-1).body;
   assert.deepEqual(last.jobs, [{ start_id: o.start_id, state: 'running' }]);
-  assert.deepEqual(Object.keys(last).sort(), ['agents', 'folders', 'foreman_version', 'instance', 'jobs', 'machine']);
+  // FORGE-W10: a Foreman made with no option reads its own account, so the report holds `accounts` (the fake CLI says it is signed in).
+  assert.deepEqual(Object.keys(last).sort(), ['accounts', 'agents', 'folders', 'foreman_version', 'instance', 'jobs', 'machine']);
+  assert.ok(Array.isArray(last.accounts) && last.accounts.length <= 1);
   assert.deepEqual(last.folders, [{ label: 'work', project_id: PROJECT }]);
   assert.match(last.instance, /^[0-9a-f]{16}$/);
   assert.equal(last.machine, MACHINE);
@@ -604,7 +606,7 @@ const ACCOUNTS = [{ id: 'abcdef012345', provider: 'claude', plan: 'max', live: t
 
 test('a Foreman with an account provider adds `accounts` to the report, and one with none adds no key', T, () => world(async (w) => {
   w.answer({});
-  await w.m.cycle(w.make());
+  await w.m.cycle(w.make({ accounts: null }));
   assert.equal(Object.hasOwn(w.syncs().at(-1).body, 'accounts'), false, 'no provider, no key');
   await w.m.cycle(w.make({ accounts: async () => ACCOUNTS }));
   assert.deepEqual(w.syncs().at(-1).body.accounts, ACCOUNTS);
@@ -623,4 +625,21 @@ test('a provider that fails or answers null never stops the sync, and adds no ke
   assert.equal(s.length, n + 2, 'both reports went up');
   assert.equal(Object.hasOwn(s.at(-1).body, 'accounts'), false);
   assert.equal(Object.hasOwn(s.at(-2).body, 'accounts'), false);
+}));
+
+test('a provider that never answers is dropped after the timeout, and the sync goes on', T, () => world(async (w) => {
+  w.answer({});
+  const n = w.syncs().length;
+  const t0 = Date.now();
+  const r = await w.m.cycle(w.make({ accounts: () => new Promise(() => {}), accountsTimeoutMs: 80 }));
+  assert.equal(r.error, undefined);
+  assert.ok(Date.now() - t0 < 5000);
+  assert.equal(w.syncs().length, n + 1);
+  assert.equal(Object.hasOwn(w.syncs().at(-1).body, 'accounts'), false);
+}));
+
+test('a Foreman made with no option reads its own account', T, () => world(async (w) => {
+  const { reportedAccounts } = await import('../src/accountreport.mjs');
+  assert.equal(w.make().accounts, reportedAccounts);
+  assert.equal(w.make({ accounts: null }).accounts, null);
 }));

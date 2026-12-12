@@ -32,6 +32,7 @@ import { findProgram } from './resolve.mjs';
 import { homeDir, jobDir, jobFolder, politeStopMs, readJson, settings, writeFileAtomic } from './store.mjs';
 import { adminCheck, matchProcess, procStart } from './tree.mjs';
 import { floorMb, freeMb, placeFor, promptFor, uuid } from './watch.mjs';
+import { reportedAccounts } from './accountreport.mjs';
 
 // ---- The wire of FORGE-4a (pull request 4436). Pinned by test/forge-wire.test.mjs. ----
 
@@ -169,7 +170,7 @@ const journalCount = () => fs.readdirSync(journalDir()).length;
  * @typedef {{instance:string,machine:string,folders:Folder[],agents:AgentRow[],
  *   syncer:(token:string)=>{sync:(body:any)=>Promise<any>},token:()=>string,now:()=>number,random:()=>number,
  *   sleep:(ms:number,signal?:AbortSignal,changed?:()=>boolean)=>Promise<void>,say:(t:string)=>void,sys:any,
- *   accounts?:(()=>Promise<any[]|null>|any[]|null)|null,
+ *   accounts?:(()=>Promise<any[]|null>|any[]|null)|null,accountsTimeoutMs?:number,
  *   fails:number,revoked:number,saidFull?:boolean,admin?:{admin:boolean,cause:string|null}|null}} Foreman
  */
 
@@ -197,7 +198,7 @@ export async function pause(ms, signal, changed, mono = () => performance.now())
 /**
  * A Foreman for this machine.
  * @param {{machine:string,folders:Folder[],agents?:AgentRow[],instance?:string,syncer?:Foreman['syncer'],token?:()=>string,
- *   now?:()=>number,random?:()=>number,sleep?:Foreman['sleep'],say?:(t:string)=>void,sys?:any}} o
+ *   now?:()=>number,random?:()=>number,accounts?:Foreman['accounts'],accountsTimeoutMs?:number,sleep?:Foreman['sleep'],say?:(t:string)=>void,sys?:any}} o
  * @returns {Foreman}
  */
 export function newForeman(o) {
@@ -208,7 +209,7 @@ export function newForeman(o) {
   return {
     instance, machine: o.machine, folders, agents: o.agents ?? agentRows(),
     syncer: o.syncer ?? createSyncer, token: o.token ?? (() => loadToken()), now: o.now ?? Date.now, random: o.random ?? Math.random,
-    sleep: o.sleep ?? pause, say: o.say ?? ((t) => { log(t); }), sys: o.sys ?? {}, accounts: o.accounts ?? null, fails: 0, revoked: 0, saidFull: false,
+    sleep: o.sleep ?? pause, say: o.say ?? ((t) => { log(t); }), sys: o.sys ?? {}, accounts: o.accounts === undefined ? reportedAccounts : o.accounts, accountsTimeoutMs: o.accountsTimeoutMs ?? ACCOUNTS_TIMEOUT_MS, fails: 0, revoked: 0, saidFull: false,
   };
 }
 
@@ -277,10 +278,24 @@ export function bodyOf(f, entries, accounts = null) {
   };
 }
 
-/** The account list of one report. A failure is no list: the sync never waits on it or breaks on it. @param {Foreman} f */
+/** The most that one report waits for its account list. */
+export const ACCOUNTS_TIMEOUT_MS = 10000;
+
+/**
+ * The account list of one report. A failure or a late answer is no list: the sync goes on without the key.
+ * @param {Foreman} f
+ */
 async function accountsOf(f) {
   if (typeof f.accounts !== 'function') return null;
-  try { const a = await f.accounts(); return Array.isArray(a) ? a : null; } catch { return null; }
+  /** @type {any} */
+  let timer;
+  try {
+    const a = await Promise.race([
+      Promise.resolve().then(() => f.accounts?.()),
+      new Promise((resolve) => { timer = setTimeout(resolve, f.accountsTimeoutMs ?? ACCOUNTS_TIMEOUT_MS, null); }),
+    ]);
+    return Array.isArray(a) ? a : null;
+  } catch { return null; } finally { clearTimeout(timer); }
 }
 
 const sameKeys = (o, keys) => o && typeof o === 'object' && !Array.isArray(o) && Object.keys(o).length === keys.length && keys.every((k) => Object.hasOwn(o, k));
