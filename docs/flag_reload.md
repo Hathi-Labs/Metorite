@@ -1199,6 +1199,17 @@ filter by name. The stored tags stay.
 
 Its one reader is `gateway.routes.crm.flags.tags_allowed`. A reload applies a
 change. A name in the list spends nothing, so the flip is `enforcement-flip`.
+
+`CRM_TARGETS_ORGS` turns on the targets of the CRM (`crm_complete.md` §15,
+slice 9c). For each listed org with a Native CRM, a CRM admin sets a won amount
+for a month or a quarter in CRM settings. The CRM Home and the Owners report show
+"62% of target". `*` lists every org, and the default is empty. Empty answers 404
+on each `/crm/targets` path, and the Home reads no target.
+
+Its one reader is `gateway.routes.crm.flags.targets_allowed`. Each request asks
+it, so a reload applies a change. A name in the list spends nothing, so the flip
+is `enforcement-flip`.
+
 `CRM_TASK_LINKS_ORGS` lets a task name a record of the CRM (`crm_complete.md` §14,
 slice 8a). For each listed org, a member links a task to a lead, a deal, a contact
 or a company, and the record shows its tasks. `*` lists every org, and the default
@@ -1615,6 +1626,22 @@ Its one reader is `acb_skills.egress.mcp_mail_precedence_on`, which
 `tool_packs.choose` and `_tool_injection._with_server_words` ask on each turn,
 on the run's org. A reload applies a change. Any value other than empty is
 owner-only (`work_plan.md` §6 D4), and the §3a window does not open it.
+
+`MCP_SERVER_HEALTH_ORGS` turns on the health of each MCP server
+(`chat_connected_systems.md` §3.6 and §3.7, CSY-12). For each listed org, a
+turn writes the last answer and each failed connect of a server in the tenant
+Redis. After 3 failed turns in a row within 15 minutes, the breaker opens. A
+turn then skips the connect for 2 minutes, and one turn tries it again. The
+admin who connected the server gets one bell row for each outage.
+
+`*` lists every org, and the default is empty. Empty reads and writes nothing
+in Redis, and the Integrations row stays as before. The shell source is still
+registered, so its `sources.mcp_health` reads `"absent"`. Its kind counts in
+`MAX_KINDS` of the My Day settings in both states.
+
+Its one reader is `acb_common.mcp_health.health_org_allowed`. The chat asks it
+on the run's org, and the console and the bell ask it on the session's org. A
+reload applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
 
 `MCP_TEST_STATE_ORGS` lets the Integrations console show the last Test of an
 MCP row (`integrations_console.md` §7.2, INT-WALK-2). For a listed org, a

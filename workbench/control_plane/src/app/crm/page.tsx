@@ -94,6 +94,7 @@ import DeleteRecord, { type DeleteAsk } from "./components/DeleteRecord";
 import ImportCard from "./components/ImportCard";
 import DuplicatesCard from "./components/DuplicatesCard";
 import RecycleBinCard from "./components/RecycleBinCard";
+import TargetsCard from "./components/TargetsCard";
 import ValueGroupsCard from "./components/ValueGroupsCard";
 import { TAG, tagFilters, withTags } from "./lib/tags";
 import { useTags } from "./lib/useTags";
@@ -226,8 +227,10 @@ import {
   useMergeFlag,
   useLeadAssignFlag,
   useRecycleFlag,
+  useMonthTargets,
   useStageTimeFlag,
   useStageRulesFlag,
+  useTargetsFlag,
   useTaskLinksFlag,
   useOwners,
   useLeadPipelines,
@@ -340,6 +343,10 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   const leadAssignFlag = useLeadAssignFlag(ctx.isAdmin);
   // The bin is off and it still holds records: an admin can delete one for good.
   const binLeft = useBinLeft(ctx.isAdmin && !recycleFlag && view.tab === "settings");
+  // CRX 9c (task 6151): the targets of a Native CRM. The Reports tab reads the
+  // lines of this month for the column of "By owner", and an admin sets them.
+  const targetsFlag = useTargetsFlag(ctx.mode === "native");
+  const monthTargets = useMonthTargets(targetsFlag && view.tab === "reports");
   const [deleting, setDeleting] = useState<DeleteAsk | null>(null);
   // The list that the Import button was pressed on says what the file holds.
   const [importEntity, setImportEntity] = useState<ImportEntity>("leads");
@@ -1120,10 +1127,11 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
       imports: importFlag,
       tags: tags.on,
       recycle: recycleFlag || binLeft,
+      targets: targetsFlag,
       merge: mergeFlag,
       leadAssign: leadAssignFlag,
     }),
-    [ctx.isAdmin, ctx.mode, studioAdmin, questions.gate, questionsOpen, rules.gate, valueGroups.on, importFlag, tags.on, recycleFlag, binLeft, mergeFlag, leadAssignFlag],
+    [ctx.isAdmin, ctx.mode, studioAdmin, questions.gate, questionsOpen, rules.gate, valueGroups.on, importFlag, tags.on, recycleFlag, binLeft, mergeFlag, targetsFlag, leadAssignFlag],
   );
   const settingsSection = shownSection(view.section, sectionCtx);
   // CRM-U17b-2a and U17b-3: the ONE undo scope of the CRM. It follows the tab
@@ -1706,6 +1714,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
               stageTime={stageTimeFlag ? <StageTime pipelineId={reportPipeline} /> : null}
               funnelScreen={funnelFlag ? <FunnelScreen pipelines={pipelines} pipelineId={reportPipeline} reloadToken={funnelReload} flow={flowFlag} mirror={ctx.mode === "mirror"} saved={savedFunnelsFlag ? { id: view.funnelId ?? null, isAdmin: ctx.isAdmin, me: access.email || null, onOpen: (id) => go({ ...view, funnelId: id }) } : null} /> : null}
               leadReports={leadReportsFlag ? <LeadReports reloadToken={funnelReload} /> : null}
+              targets={targetsFlag ? monthTargets : null}
+              me={access.email || null}
               exploreEntry={
                 exploreFlag ? (
                   <Button variant="secondary" size="sm" icon="ChartColumn" onClick={() => go(openExplore(view, EXPLORE_START))}>
@@ -1749,6 +1759,9 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
           ) : view.tab === "settings" && settingsSection === "import" ? (
             // CRX 6a: an admin section of its own, as the value groups are.
             <ImportCard startWith={importEntity} />
+          ) : view.tab === "settings" && settingsSection === "targets" ? (
+            // CRX 9c: an admin section of its own, as the value groups are.
+            <TargetsCard />
           ) : view.tab === "settings" && settingsSection === "duplicates" ? (
             // CRX 6b: an admin section of its own, as the import is.
             <DuplicatesCard
