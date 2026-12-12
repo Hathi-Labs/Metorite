@@ -58,6 +58,8 @@ _SWITCHES = frozenset({
     "crm_flow_orgs",
     # CRX rung 5d: the list of the leads by month and of the sources.
     "crm_cohorts_orgs",
+    # MAP-3: the list of the Company map.
+    "company_map_orgs",
     # CRX rung 9a: the list of the Explore screen.
     "crm_explore_orgs",
     # CRX rung 5a: the list of the journey strip.

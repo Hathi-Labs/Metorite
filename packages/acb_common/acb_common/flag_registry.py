@@ -1001,6 +1001,17 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_claim_gate_r8.py and tests/unit/test_flag_reload.py.
     claim_gate_shadow_orgs: str = ""
 
+    # `company_map_orgs` (MAP-2 and MAP-3, tasks 5811 and 5812, 2026-12-12)
+    # lists the organization ids that get the sales stretch of the Company map
+    # (`proactive_agent.md` §13.10), in the grammar of `crm_orgs`. Default
+    # empty means NO organization: `GET /crm/reports/company-map` and its
+    # `/records` answer 404, and the page `/company-map` says that the map is
+    # not on. The one reader is `gateway.routes.crm.flags.company_map_allowed`.
+    # A `*_ORGS` key, so a SIGHUP reload applies it (`docs/flag_reload.md`).
+    # The routes read only, so a flip on a box is gate `enforcement-flip`.
+    # Fence: tests/unit/test_crm_company_map_r8.py.
+    company_map_orgs: str = ""
+
     # SBX-18 (agent_sandbox.md 0c, rung 6a'): the `compute` target runs Python
     # over data the chat holds, with no network, secret, mount or write. It
     # needs `compute:<org>` in MAF_CODING_SCOPE (sealed, restart) AND the org

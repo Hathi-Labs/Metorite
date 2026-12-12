@@ -103,8 +103,14 @@ describe("wac10g-every-kind-loads", () => {
   };
   const reg = readFileSync(join(SRC, "lib", "charts", "echarts.ts"), "utf8");
   it("registers the series of each app kind", () => {
-    expect(Object.keys(APP_KINDS)).toEqual(["sankey"]);
+    expect(Object.keys(APP_KINDS)).toEqual(["sankey", "valueflow"]);
     expect(reg.match(/SankeyChart/g)).toHaveLength(2);
+    // MAP-2: the value flow of the Company map draws on the custom series.
+    expect(reg.match(/CustomChart/g)).toHaveLength(2);
+  });
+  it("a click on a mark of a value flow picks its index in [...stages, ...leaks]", () => {
+    expect(pickedIndex({ type: "valueflow" }, { componentType: "series", dataIndex: 4 })).toBe(4);
+    expect(pickedIndex({ type: "valueflow" }, { componentType: "title" })).toBeNull();
   });
   it("a click on a band of a sankey picks it, and a click on a node picks nothing", () => {
     const e = { componentType: "series", dataIndex: 2 };
