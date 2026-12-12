@@ -173,7 +173,7 @@ export function withStoppedLine<
 // so a resumed reply never shows them. Twin of `run_end_line.WAITING_LINE`.
 
 /** The line of a parked reply with no answer text. */
-export const WAITING_LINE = "Waiting for your OK on the card above.";
+export const WAITING_LINE = "Waiting for your OK on the card.";
 
 /** The reply at a parked end: the waiting line when it has no answer text. */
 export function withWaitingLine<M extends { content: string; segments?: { text: string }[] }>(m: M): M {

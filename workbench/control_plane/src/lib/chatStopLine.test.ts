@@ -106,7 +106,7 @@ describe("chat-park-line", () => {
       "utf-8",
     );
     expect(py).toContain(`WAITING_LINE = "${WAITING_LINE}"`);
-    expect(WAITING_LINE).toBe("Waiting for your OK on the card above.");
+    expect(WAITING_LINE).toBe("Waiting for your OK on the card.");
   });
 
   it("shows the line at a park of a reply with no text, and the resume takes it away", () => {

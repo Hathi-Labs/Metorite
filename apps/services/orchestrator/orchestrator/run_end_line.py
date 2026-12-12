@@ -46,7 +46,7 @@ _log = get_logger("orchestrator.run_end_line")
 STOPPED = "Stopped."
 
 #: The line of a parked run with no answer text.
-WAITING_LINE = "Waiting for your OK on the card above."
+WAITING_LINE = "Waiting for your OK on the card."
 
 #: The prefix of the message id of a line. Each fold reads it as plain text.
 LINE_ID_PREFIX = "run-end-"

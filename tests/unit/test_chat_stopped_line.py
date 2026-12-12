@@ -14,8 +14,8 @@ The rules, each with a test here (R7):
   ``RUN_FINISHED`` and before the save.
 * A run that lost the thread, or a push past the 2 s cap, sends no more events.
 * A run with answer text, and a run that no Stop ended, get no line.
-* A park with no answer text sends ``Waiting for your OK on the card
-  above.`` where no late Approve goes on in the same reply. Where one can
+* A park with no answer text sends ``Waiting for your OK on the card.``
+  where no late Approve goes on in the same reply. Where one can
   (RESUME-2b, case A), the park sends no line. The save adds it to the row
   only, and a resumed same-reply fold does not keep it.
 * The cancel route logs ``source=`` from a closed list, else ``other``.
