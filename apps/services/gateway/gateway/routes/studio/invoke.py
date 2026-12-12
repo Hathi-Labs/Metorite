@@ -4131,12 +4131,7 @@ async def _run_executor(request: Request, user: UserContext, pid: str, action: s
         async with _tenant_session() as db:
             package, ref = await _check(db, member, pid, action, out, direct, delegated,
                                         preview, org=org, may_use=user.has_permission)
-            if out.refusal is not None or ref is None:
-                return
-            if out.click and (ref.source, ref.op) not in click_write.EXECUTORS:
-                # STU-L1e: the manifest changed between the checks to name a delete or
-                # another verb. A click opens a create or an update of an object only.
-                out.refusal = APPROVAL_REQUIRED
+            if out.refusal is not None or ref is None or _click_drifted(out, ref):
                 return
             if _view_refused(package, action, raw, out):
                 # E3-2a: the view check on the manifest of THIS check and the body.
@@ -4710,6 +4705,16 @@ async def _run_mode(request: Request, user: UserContext, pid: str, action: str,
         await _run_render(request, user, pid, action, out)
     else:
         out.refusal = APPROVAL_REQUIRED
+
+
+def _click_drifted(out: _Outcome, ref: UsesRef) -> bool:
+    """STU-L1e. True, with ``approval_required`` set, when a click call finds at the
+    second check an action that is no create or update of an object. The owner can
+    publish a version between the checks, and a click never runs a delete."""
+    if out.click and (ref.source, ref.op) not in click_write.EXECUTORS:
+        out.refusal = APPROVAL_REQUIRED
+        return True
+    return False
 
 
 def _mark_click(out: _Outcome, ref: UsesRef | None, click: str | None, direct: bool,
