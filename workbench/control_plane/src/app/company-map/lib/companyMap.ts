@@ -9,6 +9,7 @@
 //
 // Pure, so each rule has a test without a browser.
 
+import { productName } from "@/lib/brand";
 import { hashSlot } from "@/lib/categorical";
 import { compactMoney } from "@/app/crm/lib/format";
 
@@ -449,7 +450,7 @@ export function askText(report: CompanyMapReport, leakKey: string, system?: Numb
 export function mapError(status: number | undefined): string {
   if (status === 404) return "The Company map is not on for your company yet.";
   if (status === 403) return "You cannot open the CRM, so the map has nothing to show you. An admin can give you access.";
-  if (status === 409) return "The map needs a CRM that Metorite runs. A Mirror CRM keeps no history of stage moves here.";
+  if (status === 409) return `The map needs a CRM that ${productName()} runs. A Mirror CRM keeps no history of stage moves here.`;
   return "The map did not load. Try again.";
 }
 

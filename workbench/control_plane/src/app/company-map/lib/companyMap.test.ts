@@ -14,6 +14,7 @@
 import { describe, expect, it } from "vitest";
 
 import { pickedIndex } from "@/components/LiveChart";
+import { productName } from "@/lib/brand";
 import { hashSlot } from "@/lib/categorical";
 import { chartOption } from "@/lib/charts/kinds.mjs";
 import {
@@ -340,6 +341,8 @@ describe("the words", () => {
     expect(mapError(404)).toMatch(/not on/);
     expect(mapError(403)).toMatch(/cannot open the CRM/);
     expect(mapError(409)).toMatch(/Mirror CRM/);
+    // The product name comes from the brand seam, never a literal word.
+    expect(mapError(409)).toContain(`a CRM that ${productName()} runs`);
     expect(mapError(500)).toBe("The map did not load. Try again.");
   });
 });
