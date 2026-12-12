@@ -148,7 +148,6 @@ EXEMPT: dict[str, str] = {
     "model_config":            "keyed (organization_id, key) by MT-0d / 158",
     "mcp_servers":             "keyed (organization_id, name) by MT-0d / 158",
     "org_role":                "carries organization_id since 130",
-    "org_group":               "carries organization_id since 138",
     # ── Vendored schemas we do not own ─────────────────────────────────────
     "_prisma_migrations":      "LiteLLM's own schema",
 }

@@ -98,9 +98,13 @@ def test_exemptions_are_deliberate_and_few() -> None:
     door finds a link credential by its hash before it knows the tenant
     (``connector_link_credential``), as for ``agent_token``.
     ``test_the_connector_pairing_tables_are_exempt_with_their_reasons`` pins
-    both entries and their reasons."""
+    both entries and their reasons.
+
+    Lowered 22 → 21 by task 6061b (migration 734). ``org_group`` has the tenant
+    policy and FORCE row level security now, so it left the list.
+    ``test_the_org_group_table_is_tenant_scoped`` pins that."""
     gen = _generator()
-    assert len(gen.EXEMPT) <= 22, (
+    assert len(gen.EXEMPT) <= 21, (
         f"{len(gen.EXEMPT)} exempt tables. Each one is a table with no tenant "
         "isolation. Justify the growth explicitly."
     )
@@ -1524,3 +1528,23 @@ def test_the_dataset_tables_are_tenant_scoped(table: str) -> None:
         encoding="utf-8",
     )
     assert f"ALTER TABLE {table} FORCE  ROW LEVEL SECURITY" in policies
+
+
+def test_the_org_group_table_is_tenant_scoped() -> None:
+    """Task 6061b. ``org_group`` holds the teams of one organization, and a slug
+    is unique only inside it. So it must never be exempt again, and the
+    committed policy phase must carry it (R5). Migration 734 puts the policy
+    on a live box. Mutation: put the table back in ``EXEMPT``, or remove it
+    from ``generated/04``, and this fails."""
+    gen = _generator()
+    assert "org_group" in gen.discover_tables()
+    assert "org_group" not in gen.EXEMPT
+    assert "org_group" not in gen.HOMONYM_BLOCKED
+    policies = (_REPO / "infra" / "postgres" / "generated" / "04_policies.sql").read_text(
+        encoding="utf-8")
+    assert "ALTER TABLE org_group FORCE  ROW LEVEL SECURITY" in policies
+    assert "CREATE POLICY org_group_tenant_isolation ON org_group" in policies
+    migration = next((_REPO / "infra" / "postgres").glob("[0-9]*_org_group_force_rls.sql"))
+    sql = migration.read_text(encoding="utf-8")
+    assert "ALTER TABLE org_group FORCE  ROW LEVEL SECURITY" in sql
+    assert "CREATE POLICY org_group_tenant_isolation ON org_group" in sql

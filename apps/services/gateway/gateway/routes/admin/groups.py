@@ -182,8 +182,9 @@ async def active_memberships(
     to expand a team subject and to find the teams a reader leads. A second
     reader of `org_group_member` for reports is a defect.
 
-    ⚠️ **The organization is stated in the SQL.** `org_group` carries no row
-    security, so `g.organization_id = :org` is the tenant bound, not a hint.
+    ⚠️ **The organization is stated in the SQL.** `org_group` has row level
+    security since migration 734, and a role that bypasses it reads every
+    company. So `g.organization_id = :org` is the tenant bound, not a hint.
     A NULL ``org_id`` matches nothing.
 
     ⚠️ **Active members only.** `_members_of` above lists every member for
@@ -322,10 +323,10 @@ async def update_group(
                 "  display_name = COALESCE(:name, display_name), "
                 "  description  = COALESCE(:desc, description), "
                 "  updated_at   = now() "
-                " WHERE id = CAST(:gid AS uuid)"
+                " WHERE id = CAST(:gid AS uuid) AND organization_id = CAST(:org AS uuid)"
             ),
             {"name": patch.display_name, "desc": patch.description,
-             "gid": group["id"]},
+             "gid": group["id"], "org": org_id},
         )
         group = await _get_group(db, org_id, slug)
         entry = await _entry(db, group)
@@ -381,8 +382,9 @@ async def delete_group(
         # a rule of who can use an integration names.
         await assert_group_rule_gate(db, org_id, slug, admin, deleting=True)
         await db.execute(
-            text("DELETE FROM org_group WHERE id = CAST(:gid AS uuid)"),
-            {"gid": group["id"]},
+            text("DELETE FROM org_group "
+                 "WHERE id = CAST(:gid AS uuid) AND organization_id = CAST(:org AS uuid)"),
+            {"gid": group["id"], "org": org_id},
         )
 
     _log.info("group_deleted", slug=slug, by=admin.email)

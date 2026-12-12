@@ -607,6 +607,7 @@
       "tests/unit/test_ops_listings_r8.py",
       "tests/unit/test_ops_opening_load_r8.py",
       "tests/unit/test_ops_stock_post_r8.py",
+      "tests/unit/test_org_group_rls_r8.py",
       "tests/unit/test_org_provisioning.py",
       "tests/unit/test_org_provisioning_tenancy.py",
       "tests/unit/test_org_purge_console.py",

@@ -1538,12 +1538,19 @@ def clean_payload(payload: BaseModel) -> dict[str, Any]:
 #: The caller's `group:<slug>` subjects. Joined through `app_user` because the
 #: grant subject names a group and the session carries an email — and matched
 #: case-insensitively on both sides (R10).
+#:
+#: The last line holds the group to the org of the member (task 6061b). Row
+#: level security on `org_group` holds it too, and this line keeps the answer
+#: the same on a role that bypasses it. Five modules reuse the statement: they
+#: replace the ONE `:email` and append `AND ...` after the last line, so the
+#: WHERE clause stays last and `:email` stays single.
 _MY_GROUPS_SQL = """
 SELECT 'group:' || g.slug AS subject
 FROM org_group g
 JOIN org_group_member m ON m.group_id = g.id
 JOIN app_user au ON au.id = m.user_id
 WHERE lower(au.email) = :email AND au.status = 'active'
+  AND g.organization_id = au.organization_id
 """
 
 #: The caller's TENANT (WS-29a/b, D-MT-1 (a)). One person belongs to exactly one
