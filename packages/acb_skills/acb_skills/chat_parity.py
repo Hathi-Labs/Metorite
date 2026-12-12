@@ -1523,6 +1523,11 @@ EXEMPT: dict[str, tuple[str, str]] = {
         "session",
         "Creates an account and an organization. A person who signs up has no chat yet.",
     ),
+    # Task 6206: the no-company screen asks whether signup is open.
+    "GET /api/signup/status": (
+        "session",
+        "Tells the no-company screen whether signup is open. The person has no company, so no chat.",
+    ),
     # ── Integrations ──
     "GET /api/agent-access/requests/{}": (
         "chat",
