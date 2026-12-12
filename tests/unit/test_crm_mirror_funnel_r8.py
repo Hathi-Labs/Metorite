@@ -159,6 +159,40 @@ async def test_a_mirror_org_reads_its_funnel_by_the_rules_of_4c(m) -> None:
     await m.check_every_list(m.machines, body)
 
 
+async def test_a_window_leaves_each_mirror_record_out_and_says_so(m) -> None:
+    """Rule 1 holds for a Mirror org: a mirror writes no ``entered`` row, so each
+    record is undated, and a window leaves it out. The screen opens at "All time"
+    for that reason, and its footnote words ``undated`` with the dates."""
+    seed_machines(m)
+    _set_mode(m.p, m.a, "mirror")
+    body = await m.funnel(m.machines, from_="2026-10-01", to="2026-10-30")
+    assert (body["entered"], body["won"], body["undated"]) == (0, 0, 7)
+    assert (body["date_from"], body["date_to"]) == ("2026-10-01", "2026-10-30")
+    assert body["moves_from"] == "2026-10-02"
+    assert all(s["reached"] == 0 for s in body["steps"])
+
+
+async def test_moves_from_is_the_first_move_of_the_sync(m) -> None:
+    """One old Zoho history row of one deal counts for the gate of 10 moves, and
+    never moves the day of the line."""
+    ids = seed_machines(m)
+    for _ in range(2):
+        drop_one_move(m)
+    assert moves(m) == 9
+    m.row("deal", ids["D2"], "Quote", -2000, from_="Meet", pipeline=m.machines,
+          origin="zoho_history", to_id=m.stage_id("Quote"), from_id=m.stage_id("Meet"))
+    _set_mode(m.p, m.a, "mirror")
+    body = await m.funnel(m.machines)
+    assert body["moves_from"] == "2026-10-02"
+    # Only the history: its first move is the day of the line.
+    m.one("DELETE FROM crm_status_changes WHERE organization_id = CAST(:o AS uuid) "
+          "AND origin = 'mirror'", o=m.a)
+    for n in range(10):
+        m.row("deal", ids["D1"], "Quote", 3 + n, from_="Meet", pipeline=m.machines,
+              origin="zoho_history", to_id=m.stage_id("Quote"), from_id=m.stage_id("Meet"))
+    assert (await m.funnel(m.machines))["moves_from"] == day(-2000).date().isoformat()
+
+
 async def test_the_sum_of_the_steps_equals_the_records_of_the_board(m) -> None:
     seed_machines(m)
     _set_mode(m.p, m.a, "mirror")

@@ -16,6 +16,7 @@ import {
   funnelParams,
   funnelRows,
   funnelTotals,
+  firstRange,
   medianLine,
   movesFromLine,
   noSourceNotice,
@@ -139,6 +140,16 @@ describe("the words", () => {
       "Zoho stage moves count from 3 Dec 2026. Before that day, a step is an estimate.",
     );
     expect(read("./FunnelScreen.tsx")).toMatch(/movesFrom \? \(\s*<p className="text-xs text-muted-foreground" data-funnel-moves-from="">/);
+  });
+  it("opens a Mirror CRM at All time, and a Native one at the last 90 days (CRX 7b)", () => {
+    expect(firstRange(true)).toBe("all");
+    expect(firstRange(false)).toBe("90");
+    expect(read("./FunnelScreen.tsx")).toContain("useState<RangeKey>(() => firstRange(mirror))");
+    // The picker stays, so a member can still pick a window.
+    expect(read("./FunnelScreen.tsx")).toContain("options={RANGE_OPTIONS}");
+    // A window over a Mirror CRM: each record is undated, and the footnote says why.
+    const windowed = report({ entered: 0, undated: 7, date_from: "2026-10-01", date_to: "2026-10-30", moves_from: "2026-10-02" });
+    expect(footnoteLines(windowed)).toContain("7 records have no entry date, so the dates leave them out.");
   });
   it("words a Mirror 409 and links a record", () => {
     expect(funnelError(409, "mirror_mode_funnel", "x")).toMatch(/Native CRM/);
@@ -286,7 +297,7 @@ describe("the source picker", () => {
 
 describe("the wiring", () => {
   it("draws the new screen only with the flag, and the old funnel otherwise", () => {
-    expect(read("../page.tsx")).toMatch(/funnelScreen=\{funnelFlag \? <FunnelScreen pipelines=\{pipelines\} pipelineId=\{reportPipeline\} reloadToken=\{funnelReload\} flow=\{flowFlag\} saved=\{savedFunnelsFlag \? [^\n]* : null\} \/> : null\}/);
+    expect(read("../page.tsx")).toMatch(/funnelScreen=\{funnelFlag \? <FunnelScreen pipelines=\{pipelines\} pipelineId=\{reportPipeline\} reloadToken=\{funnelReload\} flow=\{flowFlag\} mirror=\{ctx\.mode === "mirror"\} saved=\{savedFunnelsFlag \? [^\n]* : null\} \/> : null\}/);
     const draw = (funnelScreen: ReactNode) =>
       renderToStaticMarkup(createElement(Reports, { reports: REPORTS, loading: false, funnelScreen }));
     const card = createElement("i", { "data-new-funnel": "" });

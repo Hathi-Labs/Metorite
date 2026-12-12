@@ -309,8 +309,8 @@ class FunnelReportV2(BaseModel):
     idle_after_days: int = IDLE_DAYS
     #: In order. The first is the entry, and the last is Won.
     steps: list[FunnelStepOut]
-    #: CRX 7b: a Mirror org only. The day of the first move of its log,
-    #: ``YYYY-MM-DD`` in ``zone``. Before it, the steps of a record are estimates.
+    #: CRX 7b: a Mirror org only. The day of the first move that the sync saw
+    #: (``core.mirror_moves_since``), ``YYYY-MM-DD`` in ``zone``. Before it, the steps of a record are estimates.
     #: A Native org gets no such key, so its answer is the one of before.
     moves_from: str | None = Field(default=None, exclude_if=lambda value: value is None)
 

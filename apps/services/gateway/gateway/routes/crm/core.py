@@ -3087,21 +3087,27 @@ async def refuse_in_mirror_mode(db: Any, code: str, message: str) -> None:
 MIRROR_MOVES_MIN = 10
 
 #: The moves of a Mirror org: the ones that the sync saw and the ones of the
-#: Zoho history (CRX 7a). The count and the time of the first one.
+#: Zoho history (CRX 7a). ``n`` counts both. ``since`` is the first move of the
+#: SYNC only: one old history row of one deal must not move the day of the org.
+#: With no move of the sync, it is the first move of the history.
 _MIRROR_MOVES_SQL = (
-    "SELECT count(*) AS n, min(changed_at) AS since FROM crm_status_changes "
+    "SELECT count(*) AS n, COALESCE(min(changed_at) FILTER (WHERE origin = 'mirror'), "
+    "min(changed_at)) AS since FROM crm_status_changes "
     "WHERE organization_id = CAST(:org AS uuid) AND event = 'move' "
     "AND origin IN ('mirror', 'zoho_history')"
 )
 
 
 async def mirror_moves_since(db: Any, organization_id: str | None) -> datetime | None:
-    """The time of the first move of a Mirror org that may read its moves, else
-    None (CRX 7b, task 6189).
+    """The time of the first move that the sync saw, for a Mirror org that may
+    read its moves, else None (CRX 7b, task 6189).
 
     The org needs ``CRM_MIRROR_JOURNEY_ORGS`` (``flags.mirror_journey_allowed``)
-    AND :data:`MIRROR_MOVES_MIN` moves. An org off the flag sends no SQL. The
-    caller knows that the org is in Mirror mode."""
+    AND :data:`MIRROR_MOVES_MIN` moves. The gate counts the moves of the sync AND
+    of the Zoho history. The time is the first move of the sync only (origin
+    ``mirror``), because the history of one deal can go back years. With no move
+    of the sync, it is the first move of the history. An org off the flag sends no
+    SQL. The caller knows that the org is in Mirror mode."""
     if not organization_id or not mirror_journey_allowed(organization_id):
         return None
     row = (await db.execute(

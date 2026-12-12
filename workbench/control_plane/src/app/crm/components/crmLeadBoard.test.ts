@@ -155,9 +155,15 @@ describe("the conversion strip", () => {
   it("says empty when no record entered, and the page shows it only when on", () => {
     expect(stripEmpty(rep([], 0))).toBe(true);
     const page = readFileSync(new URL("../page.tsx", import.meta.url), "utf-8");
-    expect(page).toContain("funnelFlag && boardShape.shape.conversionStrip && !leadsWait && (");
+    expect(page).toContain("stripFlag && boardShape.shape.conversionStrip && !leadsWait && (");
     const strip = page.slice(page.indexOf("<ConversionStrip"));
     expect(strip.slice(0, strip.indexOf("/>"))).toContain("leadPipelineId={leadPipelineId}");
-    expect(page).toContain("strip={boardOn && funnelFlag}");
+    expect(page).toContain("strip={boardOn && stripFlag}");
+  });
+
+  it("stays hidden for a Mirror CRM, whose records are all undated (CRX 7b)", () => {
+    const page = readFileSync(new URL("../page.tsx", import.meta.url), "utf-8");
+    expect(page).toContain('const stripFlag = funnelFlag && ctx.mode === "native";');
+    expect(page).not.toMatch(/strip=\{boardOn && funnelFlag\}|\{funnelFlag && boardShape/);
   });
 });

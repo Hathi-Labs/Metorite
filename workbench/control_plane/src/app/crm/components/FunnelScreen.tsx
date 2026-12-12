@@ -33,6 +33,7 @@ import {
   ANYONE,
   barPercent,
   dropLine,
+  firstRange,
   footnoteLines,
   funnelChoices,
   funnelError,
@@ -76,6 +77,7 @@ export default function FunnelScreen({
   reloadToken = 0,
   flow = false,
   saved = null,
+  mirror = false,
 }: {
   pipelines: DealPipeline[] | null;
   /** The pipeline at the top of the Reports tab, or null for all of them. */
@@ -92,6 +94,8 @@ export default function FunnelScreen({
     me: string | null;
     onOpen: (id: string | null) => void;
   } | null;
+  /** CRX 7b: a Mirror CRM that may read its moves. The screen opens at "All time". */
+  mirror?: boolean;
 }) {
   const { pipelines: leadPipelines, loading: leadsLoading } = useLeadPipelines(true);
   const owners = useOwners(true);
@@ -105,7 +109,7 @@ export default function FunnelScreen({
   // While the pick is the one of the saved funnel, a pipeline that is gone shows no funnel.
   const onSaved = active !== null && picked?.value === pickOf(active.filters) && picked.under === pipelineId;
   const choice = onSaved ? savedChoice(choices, active) : shownChoice(choices, picked, pipelineId);
-  const [range, setRange] = useState<RangeKey>("90");
+  const [range, setRange] = useState<RangeKey>(() => firstRange(mirror));
   const [sourceText, setSourceText] = useState("");
   const [source, setSource] = useState("");
   // CRX 2b: the known sources, the groups first. With no list, the source is free text.
