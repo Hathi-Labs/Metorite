@@ -1554,8 +1554,9 @@ _BRANCH_ZERO_DIGESTS: dict[tuple[int, int], str] = {
     # it were 3.12 ``8bb3faf2…c74b8122`` and 3.13 ``65de1677…c7799b85588``.
     # CPython 3.12.16 and 3.13.18 gave both new pins with this test's own
     # function, and the same function gives main's two pins on main's texts.
-    # ⚠️ Review PENDING: the diff-review and the independent verification
-    # must recompute both pins before the merge.
+    # Reviewed 2026-12-12 (task 6204, FORGE-W12a): an Opus diff-review, and a
+    # second agent recomputed both pins (3.12 and 3.13) from the test's own
+    # method at 0336db77b1.
     (3, 12): "c09642cec9e0eaeb856d99b9397af63a9f65e6d0b53935d4faeae04ab22ce682",
     (3, 13): "768930e93dfa151cacce0592625b520821d38e7223e008d00357c92efca9f0f6",
 }

@@ -288,10 +288,27 @@ async def test_a_time_out_is_503(mapped, monkeypatch) -> None:
     ("to bob@example.com and amy@x.io", "to b...@example.com and a...@x.io"),
     ("a...@example.com", "a...@example.com"),
     ("no address", "no address"),
-    ("user@localhost", "user@localhost"),
+    # Review round 1: a domain outside ASCII, a bare host, the percent form.
+    ("bob@exämple.com", "b...@exämple.com"),
+    ("mail bob@例え.jp now", "mail b...@例え.jp now"),
+    ("user@localhost", "u...@localhost"),
+    ("bob%40ex.com", "b...%40ex.com"),
+    ("BOB%40EX.COM", "B...%40EX.COM"),
+    ("a%b@x.com", "a...@x.com"),
 ])
 def test_the_mask(raw, want) -> None:
     assert foreman_map_door.masked(raw) == want
+
+
+@pytest.mark.parametrize("raw", [
+    "use @mentions", "5 @ 3", "@ the end", "price @ 5 each", "me@", "x@-y",
+    "a 100% match", "50%40 off", "no sign at all",
+])
+def test_a_text_with_no_address_stays(raw) -> None:
+    """A ``@`` with no local part before it, or with no domain after it, is
+    no address. The text stays as it is."""
+    assert foreman_map_door.masked(raw) == raw
+    assert foreman_map_door.masked(raw, "a@example.com") == raw
 
 
 @pytest.mark.parametrize(("raw", "want"), [
@@ -300,6 +317,10 @@ def test_the_mask(raw, want) -> None:
     ("amy@example.com", "a...@example.com"),
     ("to a@example.com", "to a...@example.com"),
     ("you", "you"),
+    # Only the address alone, with its own sign, is `you`.
+    ("a%40example.com", "a...%40example.com"),
+    ("a@example.com.", "a...@example.com."),
+    ("<a@example.com>", "<a...@example.com>"),
 ])
 def test_the_mask_of_the_own_address(raw, want) -> None:
     assert foreman_map_door.masked(raw, "a@example.com") == want

@@ -66,16 +66,19 @@ ANSWER_KEYS: tuple[str, ...] = ("map", "machines")
 #: The word of each value that is the address of the member of the box.
 YOU = "you"
 
-#: An address in a text: a local part, ``@`` and a domain with a dot. The
-#: domain stays, and the local part keeps its first character.
+#: An address in a text: a local part, ``@`` or the percent form ``%40``,
+#: and a domain. A domain can hold letters outside ASCII (an IDN), and it
+#: can be one bare host with no dot (``localhost``). The sign and the domain
+#: stay, and the local part keeps its first character. A ``@`` with a space
+#: or nothing before it (``use @mentions``, ``5 @ 3``) is no address.
 _ADDRESS = re.compile(
-    r"([^\s@\"'<>(),;:\[\]{}]+)@"
-    r"([A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
-    r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+)")
+    r"([^\s@\"'<>(),;:\[\]{}]+)(@|%40)"
+    r"([^\W_](?:[\w-]*[^\W_])?(?:\.[^\W_](?:[\w-]*[^\W_])?)*)",
+    re.IGNORECASE)
 
 
 def _mask_one(found: re.Match[str]) -> str:
-    return f"{found.group(1)[0]}...@{found.group(2)}"
+    return f"{found.group(1)[0]}...{found.group(2)}{found.group(3)}"
 
 
 def _own(me: Any) -> str | None:
