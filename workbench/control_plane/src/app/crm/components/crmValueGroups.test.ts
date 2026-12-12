@@ -420,6 +420,6 @@ describe("the filter of the leads", () => {
   it("sends no request while the server does not say that the groups are on", () => {
     const hook = read("../lib/useValueGroups.ts");
     expect(hook).toContain("mode.body?.value_groups === true");
-    expect(hook).toContain("on && wanted ? VALUE_GROUPS_KEY : null");
+    expect(hook).toContain("on && wanted ? (deals ? VALUE_GROUPS_DEALS_KEY : VALUE_GROUPS_KEY) : null");
   });
 });

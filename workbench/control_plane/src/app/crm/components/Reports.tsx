@@ -86,6 +86,7 @@ export default function Reports({
   leadReports = null,
   targets = null,
   me = null,
+  exploreEntry = null,
 }: {
   reports: CrmReports | null;
   loading: boolean;
@@ -106,11 +107,13 @@ export default function Reports({
   targets?: TargetsBody | null;
   /** The address of the caller, for the target of their own row. */
   me?: string | null;
+  /** CRX 9a: the way into Explore, for an org on `CRM_EXPLORE_ORGS`. It sits in the head row, so every branch draws it. */
+  exploreEntry?: React.ReactNode;
 }) {
   // The picker stays while a read fails or loads, so the member can go back.
-  const picker =
+  const pipelineRow =
     onPipeline && pipelines && showPicker(pipelines) ? (
-      <div className="flex flex-wrap items-center gap-3">
+      <>
         <SelectButton
           label="Pipeline"
           value={pipelineId ?? ""}
@@ -120,6 +123,13 @@ export default function Reports({
           widthClass="w-48"
         />
         {notice && <p className="text-xs text-muted-foreground">{notice}</p>}
+      </>
+    ) : null;
+  const picker =
+    pipelineRow || exploreEntry ? (
+      <div className="flex flex-wrap items-center gap-3">
+        {pipelineRow}
+        {exploreEntry}
       </div>
     ) : null;
   if (funnelScreen) {

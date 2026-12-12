@@ -30,7 +30,7 @@ Use this section when a person in a group asks for their messages to go. That pe
 
 The messages of the person go. The items of What happened that came from them, or that name them, go too. A later file keeps their messages out. The audit row `org.team_chat_sender_removed` holds the count only.
 
-If the admin removes the whole group and adds it again, the list of removed people is gone. Do step 3 again after the new import.
+If the admin removes the whole group and adds it again, the list of removed people is gone. Do steps 2 and 3 again after the new import.
 
 ## 4. Turn Team chats off for one company
 

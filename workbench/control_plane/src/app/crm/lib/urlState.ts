@@ -9,6 +9,7 @@
 // All of it is parse/serialize over URLSearchParams, so it is pure and the
 // deep-link behaviour is testable without a browser.
 
+import { parseExplore, writeExplore, type ExploreChoice } from "./exploreUrl";
 import { isSettingsSection, type SettingsSectionId } from "./settingsSections";
 import { ENTITIES, type EntitySlug } from "./types";
 
@@ -264,6 +265,11 @@ export type CrmView = {
   formRange?: FormRange;
   /** The saved funnel open on the Reports tab (`?funnel=<id>`, CRX 5e). Absent reads as none. */
   funnelId?: string | null;
+  /**
+   * The Explore report open on the Reports tab (`?x=`, `xm`, `xf`, `xg`, `xgf`, `xb`, CRX 9a). Its
+   * filters are the filters of this view. Absent reads as no Explore.
+   */
+  explore?: ExploreChoice | null;
   /** `?answers=failed` of the Results tab: the failed answers only (task 5568). The bell opens it. */
   failedAnswers?: boolean;
 };
@@ -297,6 +303,7 @@ export const DEFAULT_VIEW: CrmView = {
   formRange: "all",
   failedAnswers: false,
   funnelId: null,
+  explore: null,
 };
 
 export function isEntity(value: string | null): value is EntitySlug {
@@ -375,6 +382,7 @@ export function parseView(search: string | URLSearchParams): CrmView {
     formTab: tab === "forms" && params.get("form") ? parseNewTab(params.get("form"), params.get("ftab")) : "edit",
     formRange: tab === "forms" && params.get("form") ? (FORM_RANGES.find((r) => r === params.get("fdays")) ?? "all") : "all",
     funnelId: tab === "reports" ? params.get("funnel") || null : null,
+    explore: tab === "reports" ? parseExplore(params) : null,
     // Only the Results tab of an open form has answers.
     failedAnswers: tab === "forms" && !!params.get("form") && params.get("ftab") === "results" && params.get("answers") === "failed",
   };
@@ -519,6 +527,7 @@ export function serializeView(view: CrmView): string {
   if (view.tab === "module" && view.module) params.set("module", view.module);
   if (view.tab === "settings" && view.section) params.set("section", view.section);
   if (view.tab === "reports" && view.funnelId) params.set("funnel", view.funnelId);
+  if (view.tab === "reports" && view.explore) writeExplore(params, view.explore);
   if (view.tab === "forms" && view.form) {
     params.set("form", view.form);
     if (view.formTab && view.formTab !== "edit" && (view.form !== NEW_FORM || view.formTab === "answers")) params.set("ftab", view.formTab);
@@ -665,6 +674,7 @@ export function selectTab(view: CrmView, tab: CrmView["tab"]): CrmView {
     formRange: "all",
     failedAnswers: false,
     funnelId: null,
+    explore: null,
   };
 }
 

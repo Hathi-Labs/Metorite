@@ -1155,6 +1155,19 @@ class FlagRegistry(BaseSettings):
     # does not cover it. Fence: tests/unit/test_crm_digest.py.
     crm_digest_orgs: str = ""
 
+    # `crm_explore_orgs` (CRX rung 9a, task 6149, 2026-12-12) lists the
+    # organization ids whose CRM gets the "Explore" screen under Reports: a
+    # member picks a record kind, a measure, a group and the filters, and sees
+    # a chart with its table (`crm_complete.md` §15, 9a), in the grammar of
+    # `crm_orgs`. Default empty means NO organization: `GET /crm/mode` leaves
+    # out `explore`, and the screen does not show. It adds no route. The
+    # screen reads `GET /crm/aggregate`, which every member of the CRM can
+    # read. The one reader is `gateway.routes.crm.flags.explore_allowed`. A
+    # `*_ORGS` key, so a SIGHUP reload applies it (`docs/flag_reload.md`). The
+    # screen reads only, so a flip on a box is gate `enforcement-flip`. Fence:
+    # tests/unit/test_crm_explore.py and the vitest file crmExplore.test.ts.
+    crm_explore_orgs: str = ""
+
     # `crm_field_studio_orgs` (WS-53 CRM-C4a, 2026-10-13) lists the
     # organization ids that may use the field studio of a Native CRM, in the
     # grammar of `crm_orgs`. Default empty means NO organization (fail
@@ -1198,16 +1211,17 @@ class FlagRegistry(BaseSettings):
     crm_form_draft_orgs: str = ""
 
     # `crm_form_kit_orgs` (CRM-FORMS WF-3d, task 6093, 2026-12-11) lists the
-    # organization ids whose members may put a choose-many question, a rating or
-    # a "show only if" rule in a web form (`crm_conversational.md` CRM-M10), in
-    # the grammar of `crm_orgs`, or `*`. Default empty means NO organization: a
-    # save that adds one is 409, the editor draws as before, and `GET /crm/mode`
-    # leaves out `form_kit`. It acts only while `crm_forms_orgs` holds the org
-    # too. The one reader is `gateway.routes.crm.flags.form_kit_allowed`. A
-    # `*_ORGS` key, so a SIGHUP reload applies it (`docs/flag_reload.md`). The
-    # flip is the owner's act, after the release is final: an older gateway
-    # refuses a stored type. Fences: tests/unit/test_crm_form_kit.py,
-    # tests/unit/test_flag_reload.py.
+    # organization ids whose members may put a choose-many question, a rating
+    # or a "show only if" rule in a web form (`crm_conversational.md`
+    # CRM-M10), the look `picture` or a layout (WF-3e, task 6094), in the
+    # grammar of `crm_orgs`, or `*`. Default empty means NO organization: a
+    # save that adds one is 409, the editor draws as before, and `GET
+    # /crm/mode` leaves out `form_kit`. It acts only while `crm_forms_orgs`
+    # holds the org too. The one reader is
+    # `gateway.routes.crm.flags.form_kit_allowed`. A `*_ORGS` key, so a SIGHUP
+    # reload applies it (`docs/flag_reload.md`). The flip is the owner's act,
+    # after the release is final: an older gateway refuses a stored type.
+    # Fences: tests/unit/test_crm_form_kit.py, tests/unit/test_flag_reload.py.
     crm_form_kit_orgs: str = ""
 
     # `crm_form_landing_orgs` (CRM-FORMS WF-4 LP-1, task 5900, 2026-12-10)
@@ -1346,6 +1360,18 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_crm_journey_strip_r8.py.
     crm_journey_strip_orgs: str = ""
 
+    # `crm_lead_points_orgs` (CRX rung 10c, task 6190, 2026-12-11) lists the
+    # organization ids whose members sort the Leads list by "Best first" and
+    # read the points of each lead (`crm_complete.md` 10c), in the grammar of
+    # `crm_orgs`. Default empty means NO organization (fail closed): the sort
+    # key `best_first` is a 422 as for any unknown key, a lead row has no
+    # `lead_points`, and `GET /crm/mode` leaves out `lead_points`. The one
+    # reader is `gateway.routes.crm.flags.lead_points_allowed`. A `*_ORGS` key,
+    # so a SIGHUP reload applies it (`docs/flag_reload.md`). A name in the list
+    # spends nothing, so a flip on a box is gate `enforcement-flip`. Fence:
+    # tests/unit/test_crm_lead_points.py.
+    crm_lead_points_orgs: str = ""
+
     # `crm_long_read_orgs` (WS-53 CRM-Q25e part 5, task 2985 HRD-6,
     # 2026-11-13) lists the organization ids whose CRM totals may take a
     # long read of up to 180 s (`crm_platform.md` §18.11, CRM-Q25e), in the
@@ -1357,6 +1383,28 @@ class FlagRegistry(BaseSettings):
     # flip on a box is gate `enforcement-flip`. Fence:
     # tests/unit/test_crm_large_reads.py.
     crm_long_read_orgs: str = ""
+
+    # `crm_meetings_orgs` (CRX rung 8c, task 6175, 2026-12-11) lists the
+    # organization ids whose CRM timeline of a deal and of a contact holds the
+    # meetings of the Calendar (`crm_complete.md` §14, 8c), in the grammar of
+    # `crm_orgs`. Default empty means NO organization: the answer of a timeline
+    # is the one of before, byte for byte. The one reader is
+    # `gateway.routes.crm.flags.meetings_allowed`. A `*_ORGS` key, so a SIGHUP
+    # reload applies it (`docs/flag_reload.md`). The read spends nothing, so a
+    # flip on a box is gate `enforcement-flip`. Fence:
+    # tests/unit/test_crm_meetings_r8.py.
+    crm_meetings_orgs: str = ""
+
+    # `crm_merge_orgs` (CRX rung 6b, task 6131, 2026-12-11) lists the
+    # organization ids whose admins merge duplicate records (`crm_complete.md`
+    # §12 6b), in the grammar of `crm_orgs`. Default empty means NO organization
+    # (fail closed): the duplicates and the merge answer 404. It needs
+    # `crm_recycle_bin_orgs` too. The one reader is
+    # `gateway.routes.crm.flags.merge_allowed`. A `*_ORGS` key, so a SIGHUP
+    # reload applies it (`docs/flag_reload.md`). A name in the list spends
+    # nothing, so a flip on a box is gate `enforcement-flip`. Fence:
+    # tests/unit/test_crm_merge_r8.py.
+    crm_merge_orgs: str = ""
 
     # `crm_mirror_age_orgs` (WS-53 CRM-Q30c, task 3868, 2026-11-22) lists the
     # organization ids whose CRM read tools say how old the Zoho mirror of a
@@ -1385,8 +1433,10 @@ class FlagRegistry(BaseSettings):
     # empty means NO organization (fail closed): the sync writes no move. The
     # one reader is `gateway.routes.crm.flags.mirror_journey_allowed`. A `*_ORGS`
     # key, so a SIGHUP reload applies it (`docs/flag_reload.md`). A name in the
-    # list spends nothing, so a flip on a box is gate `enforcement-flip`. Fence:
-    # tests/unit/test_crm_mirror_journey_r8.py.
+    # list spends nothing, so a flip on a box is gate `enforcement-flip`. CRX 7b
+    # (task 6189): a listed Mirror org with 10 moves reads its funnel, flow and
+    # journey strip (`core.mirror_moves_since`). Fences:
+    # tests/unit/test_crm_mirror_journey_r8.py, tests/unit/test_crm_mirror_funnel_r8.py.
     crm_mirror_journey_orgs: str = ""
 
     # `crm_mirror_orgs` (WS-53 CRM-L2, 2026-10-11) lists the organization ids
@@ -1525,6 +1575,17 @@ class FlagRegistry(BaseSettings):
     # reload applies it (`docs/flag_reload.md`). It reads only, so a flip on a
     # box is gate `enforcement-flip`. Fence: tests/unit/test_crm_stage_time_r8.py.
     crm_stage_time_orgs: str = ""
+
+    # `crm_tags_orgs` (CRX rung 6e, task 6132, 2026-12-11) lists the
+    # organization ids whose members may tag the records of their CRM
+    # (`crm_complete.md` §12), in the grammar of `crm_orgs`, or `*`. Default
+    # empty means NO organization (fail closed): each tag path answers 404 and
+    # a list refuses a tag filter. The one reader is
+    # `gateway.routes.crm.flags.tags_allowed`. A `*_ORGS` key, so a SIGHUP
+    # reload applies it (`docs/flag_reload.md`). A name in the list spends
+    # nothing, so the flip is gate `enforcement-flip`. Fence:
+    # tests/unit/test_crm_tags_r8.py.
+    crm_tags_orgs: str = ""
 
     # `crm_targets_orgs` (CRX rung 9c, task 6151, 2026-12-12) lists the
     # organization ids whose CRM admins set a won amount for a month or a
@@ -2017,6 +2078,19 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_email_search_ids_source.py and
     # tests/unit/test_email_search_ids_r8.py.
     mail_search_index_orgs: str = ""
+
+    # `MAIL_SEARCH_VECTOR_ORGS` (task 6027) lists the organization ids whose
+    # vector read of company search (`semantic_messages`) keeps the whole
+    # scope inside the read and takes one of two paths: an exact read of a
+    # scope of up to 5,000 vectors, or the binary-quantized HNSW index of
+    # migration 733 for a larger one. `*` opens every org. Empty: off, the
+    # default, and the read sends the SQL of before. The one reader is
+    # `gateway.routes.email.transport.search.vector_read_allowed`. A SIGHUP
+    # reload applies a change. 🔴 A flip on a box is gate `enforcement-flip`,
+    # and it needs migration 733 applied first. Fences:
+    # tests/unit/test_company_search_vector_read.py and
+    # tests/unit/test_company_search_vector_read_r8.py.
+    mail_search_vector_orgs: str = ""
 
     # `MAIL_SEARCH_WINDOWS_ORGS` (FS-2, task 5829) lists the organization ids
     # whose chat full-text mail read goes in windows of `received_at`, newest

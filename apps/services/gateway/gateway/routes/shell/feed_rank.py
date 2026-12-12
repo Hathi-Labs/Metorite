@@ -135,6 +135,9 @@ BASE: dict[str, int] = {
     "no_answer": 35,
     "deal_close_passed": 34,
     "deal_quiet": 33,
+    # CRM-M7 item 3: the one row "N deals wait too long", for Needs you. It sits
+    # above the single cards it sums, so the cap of 15 never cuts the row.
+    "deals_waiting": 34,
     "day_overbooked": 32,
     "stale_next": 30,
     "no_plan_yet": 28,
@@ -311,6 +314,8 @@ def group(kind: str, facts: dict[str, Any], now: datetime, today: date) -> str:
     if kind in ("stale_next", "deal_quiet", "colleague_out", "digest_ready", "kb_gap",
                 "doc_needs_review", "doc_shared_with_me"):
         return "fyi"
+    if kind == "deals_waiting":
+        return "needs_you"  # CRM-M7 item 3: the member sets the next steps.
     if kind == "crm_open_questions":
         # CRM-Q32-4: needs you while a question about money is open.
         return "needs_you" if facts.get("money") is True else "fyi"

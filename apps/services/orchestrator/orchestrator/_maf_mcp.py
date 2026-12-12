@@ -1216,6 +1216,51 @@ def _holding_pins(load: Callable[..., Awaitable[None]]) -> Callable[..., Awaitab
     return _load_tools_locked
 
 
+def install_arg_shapes(tool: Any) -> int:
+    """Give each MCP function of *tool* the argument shapes of HRD-3 (task 6156).
+
+    A model sends an object or a list of a tool's schema as a JSON string,
+    and MAF refuses it ("Invalid type for 'body'"). With ``TOOL_ARG_SHAPES``
+    on, each function reads such a string before MAF checks it
+    (``pack_tool_guard.install_tool_shapes``, ``refuse=True``). MAF prepares
+    the arguments before its middleware runs, so :class:`McpPermissionGate`,
+    its card and the call of the server all read the one parsed value.
+
+    A string that does not read keeps MAF's own argument error, and the check
+    notes the parameter. :class:`McpPermissionGate` reads the note before its
+    card and answers with a text that names the shape and the next step, so
+    the model reads more than MAF's "Argument parsing failed.". The card never
+    shows, and the server never gets the call. A run with no gate gets MAF's
+    own refusal. A function that has its shapes does not change again. Returns
+    the number of functions it changed. Never raises: a fault leaves the
+    function as MAF made it. Fence: ``tests/unit/test_tool_argument_shapes.py``."""
+    from acb_skills import pack_tool_guard
+
+    if not pack_tool_guard.arg_shapes_enabled():
+        return 0
+    changed = 0
+    for fn in list(getattr(tool, "_functions", None) or []):
+        try:
+            if pack_tool_guard.install_tool_shapes(fn, refuse=True):
+                changed += 1
+        except Exception as exc:  # the function keeps the check of MAF
+            _log.warning("mcp.arg_shapes_failed", error_type=type(exc).__name__)
+    return changed
+
+
+def _shaping_args(load: Callable[..., Awaitable[None]]) -> Callable[..., Awaitable[None]]:
+    """Task 6156. *load* (the load of the list, with its pins), then
+    :func:`install_arg_shapes`. A reload keeps each function that it reuses,
+    and a reused function already has its shapes."""
+
+    @functools.wraps(load)
+    async def _load_tools_locked(self: Any, *args: Any, **kwargs: Any) -> None:
+        await load(self, *args, **kwargs)
+        install_arg_shapes(self)
+
+    return _load_tools_locked
+
+
 def _drop_skill_pins(tool: Any, reason: str) -> None:
     """B1b-6 S4 review P1. Drop each pinned function of *tool*, and log
     ``executor.skill_mcp_refused`` with *reason* for each. A function with
@@ -1441,8 +1486,10 @@ def _run_scoped_tool_class() -> type:
         call_tool = _noting_answer(MCPStreamableHTTPTool.call_tool)
 
         # B1b-6 S4: each load of the list (the connect, and a reload for
-        # ``tools/list_changed``) checks the skill tools again.
-        _load_tools_locked = _holding_pins(MCPStreamableHTTPTool._load_tools_locked)
+        # ``tools/list_changed``) checks the skill tools again. Task 6156:
+        # then each function reads a JSON string as its object or list.
+        _load_tools_locked = _shaping_args(
+            _holding_pins(MCPStreamableHTTPTool._load_tools_locked))
 
         @property
         def session(self) -> Any:
@@ -3838,6 +3885,22 @@ def _make_gate_class() -> type:
                 rec["outcome"] = "refused"
                 context.result = skips.answer(
                     f"[blocked by permission policy: {reason}]", SKIP_REFUSED)
+                return
+            # Task 6156: the check of MAF noted an object or list argument that
+            # does not read (``pack_tool_guard.install_tool_shapes``). The
+            # call gets the text of the shape here, BEFORE the card, so the
+            # member never approves a call that cannot run. MAF itself would
+            # show the model no detail. A refusal of the model's argument is
+            # no failure of a server, so it writes no failure row, and the
+            # ``mcp.call`` line has no ``failure`` (that field holds a kind of
+            # ``outside_failures.KINDS``). The ``mcp.confirm`` line names it.
+            from acb_skills.pack_tool_guard import bad_shape_text, take_bad
+
+            unread = take_bad(name)
+            if unread:
+                _log.info("mcp.confirm", server=server, tool=name, outcome="bad_arguments")
+                rec["outcome"] = "refused"
+                context.result = bad_shape_text(*unread[0])
                 return
             # Task 1444: each path that runs the remote tool frames its answer.
             # The server writes most of the local name too. Only its character

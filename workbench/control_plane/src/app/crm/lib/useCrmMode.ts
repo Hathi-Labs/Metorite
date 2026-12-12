@@ -11,6 +11,7 @@ import { useEffect, useRef } from "react";
 import { invalidate } from "@/lib/dataCache";
 import { useCachedResource } from "@/lib/useCachedResource";
 import * as api from "./api";
+import { setPointsSort } from "./filters";
 import { denialOf, isNotFound, type Denial } from "./access";
 import { startPoller } from "./poller";
 import { isRunning, type SyncHealth } from "./syncHealth";
@@ -215,7 +216,14 @@ export function useSyncHealth(enabled: boolean): SyncHealthState {
 export function useModeRead(enabled: boolean): { body: CrmModeBody | null; loading: boolean } {
   const res = useCachedResource<CrmModeBody | null>(
     enabled ? "crm:mode" : null,
-    () => api.getCrmMode().catch(() => null),
+    () =>
+      api
+        .getCrmMode()
+        .catch(() => null)
+        .then((body) => {
+          setPointsSort(body?.lead_points === true);
+          return body;
+        }),
   );
   return { body: enabled ? (res.data ?? null) : null, loading: enabled && res.loading };
 }
@@ -292,6 +300,14 @@ export function useBulkFlag(enabled: boolean): boolean {
 }
 
 /**
+ * CRX 10c (task 6190): true when the Leads list may sort by "Best first"
+ * (`lead_points` of `GET /crm/mode`, behind `CRM_LEAD_POINTS_ORGS`).
+ */
+export function useLeadPointsFlag(): boolean {
+  return useModeBody(true)?.lead_points === true;
+}
+
+/**
  * CRX 6d (task 6114): true when a delete of this Native CRM goes to the Recycle bin
  * (`recycle` of `GET /crm/mode`, behind `CRM_RECYCLE_BIN_ORGS`). Each route checks it.
  */
@@ -322,6 +338,14 @@ export function useMonthTargets(enabled: boolean): TargetsBody | null {
 }
 
 /**
+ * CRX 6b (task 6131): true when an admin of this Native CRM may merge two records
+ * (`merge` of `GET /crm/mode`, behind `CRM_MERGE_ORGS`). Each route checks it again.
+ */
+export function useMergeFlag(enabled: boolean): boolean {
+  return useModeBody(enabled)?.merge === true;
+}
+
+/**
  * CRX 6d: true while the bin of this CRM is off and it still holds records. An admin
  * can then delete one for good. The list says 404 when it holds none.
  */
@@ -345,6 +369,15 @@ export function useFlowFlag(enabled: boolean): boolean {
  */
 export function useLeadReportsFlag(enabled: boolean): boolean {
   return useModeBody(enabled)?.cohorts === true;
+}
+
+/**
+ * CRX 9a (task 6149): true when this Native CRM gets the Explore screen under Reports
+ * (`explore` of `GET /crm/mode`, behind `CRM_EXPLORE_ORGS`). The same one read as the
+ * labels. The screen reads `GET /crm/aggregate`, which each member reads.
+ */
+export function useExploreFlag(enabled: boolean): boolean {
+  return useModeBody(enabled)?.explore === true;
 }
 
 /**

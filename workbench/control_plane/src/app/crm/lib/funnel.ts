@@ -58,6 +58,8 @@ export type FunnelReportV2 = {
   unmatched: { records: number; stages: { name: string; records: number }[] };
   idle_after_days: number;
   steps: FunnelStep[];
+  /** CRX 7b: a Mirror CRM only. The day of its first move, `YYYY-MM-DD` in `zone`. */
+  moves_from?: string;
 };
 
 export type FunnelRecord = {
@@ -202,6 +204,15 @@ export const RANGE_OPTIONS: ReadonlyArray<{ value: RangeKey; label: string }> = 
   { value: "365", label: "Last 12 months" },
 ];
 
+/**
+ * CRX 7b: the range that the screen opens at. A Mirror CRM opens at "All time": the
+ * mirror writes no entry row, so each of its records is undated (rule 1 of the route),
+ * and a window leaves each one out. The picker stays, and its footnote says why.
+ */
+export function firstRange(mirror: boolean): RangeKey {
+  return mirror ? "all" : "90";
+}
+
 /** The day of `at` on the clock of `zone` (a browser zone with none), as YYYY-MM-DD. */
 function isoDay(at: Date, zone?: string): string {
   try {
@@ -234,6 +245,15 @@ export function dayText(d: string): string {
 export function dateLine(report: Pick<FunnelReportV2, "date_from" | "date_to" | "zone">): string {
   const span = report.date_from && report.date_to ? `${dayText(report.date_from)} to ${dayText(report.date_to)}` : "All dates";
   return `${span} · ${report.zone}`;
+}
+
+/**
+ * CRX 7b: the line of a Mirror CRM that says from which day its moves count. Null
+ * for a Native CRM, which has no `moves_from`.
+ */
+export function movesFromLine(report: Pick<FunnelReportV2, "moves_from">): string | null {
+  if (!report.moves_from) return null;
+  return `Zoho stage moves count from ${dayText(report.moves_from)}. Before that day, a step is an estimate.`;
 }
 
 // ── The owner ──────────────────────────────────────────────────────────────

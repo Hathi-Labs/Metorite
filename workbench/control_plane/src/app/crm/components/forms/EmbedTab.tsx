@@ -14,6 +14,7 @@
 
 import { useEffect, useRef, useState } from "react";
 
+import Tabs from "@/components/Tabs";
 import { StatusChip } from "@/components/StatusChip";
 import Button from "@/components/ui/Button";
 import ConfirmDialog from "@/components/ui/ConfirmDialog";
@@ -21,6 +22,7 @@ import { Input, Textarea } from "@/components/ui/Input";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { getFormsApi } from "../../lib/forms/formsApi";
 import { formsErrorMessage } from "../../lib/forms/formsErrors";
+import { embedAs, SHOW_HELP, SHOWS, type ShowId } from "../../lib/forms/platforms";
 import { STATUS_WORDS, statusAccentOf } from "../../lib/forms/listModel";
 import type { Form, FormEmbed, FormStatus, FormsLists, SeenOn } from "../../lib/forms/types";
 import { Card } from "../SettingsCards";
@@ -111,6 +113,27 @@ function YourLink({ url, waiting }: { url: string | null; waiting: boolean }) {
   );
 }
 
+/** Inline, a popup or a side tab (WF-3e, task 6094). It changes the script code of the cards under it. */
+export function ShowCard({ embed, show, onShow }: { embed: FormEmbed; show: ShowId; onShow: (show: ShowId) => void }) {
+  if (!embed.popup_snippet) return null;
+  const script = embedAs(embed, show).script_snippet;
+  return (
+    <Card title="How it shows on your website" note="In the page, or behind a button. It never opens by itself.">
+      <div className="space-y-2 p-4" data-forms-show={show}>
+        <Tabs tabs={SHOWS.map(({ id, label }) => ({ id, label }))} activeTab={show} onTabChange={(id) => onShow(id as ShowId)} variant="segmented" chrome="inline" />
+        <p className="text-sm text-foreground">{SHOWS.find((s) => s.id === show)?.note}</p>
+        {show !== "inline" ? (
+          <>
+            <CodeBox text={script} label="Script code" />
+            <CopyButton text={script} label="the line" caption="Copy the line" />
+            <p className="text-xs text-muted-foreground">{SHOW_HELP}</p>
+          </>
+        ) : null}
+      </div>
+    </Card>
+  );
+}
+
 /** The code cards of one embed answer. */
 export function EmbedCodes({ formId, name, embed }: { formId: string; name: string; embed: FormEmbed }) {
   const api = getFormsApi();
@@ -169,6 +192,7 @@ export default function EmbedTab({ form, dirty, onRotate, lists, onSeen, linkFir
   const [loaded, setLoaded] = useState<{ key: string; embed: FormEmbed | null; error: string | null } | null>(null);
   const [asking, setAsking] = useState(false);
   const [testing, setTesting] = useState(false);
+  const [show, setShow] = useState<ShowId>("inline");
   useEffect(() => {
     if (!hasCode) return;
     let live = true;
@@ -218,14 +242,15 @@ export default function EmbedTab({ form, dirty, onRotate, lists, onSeen, linkFir
         </div>
       ) : (
         <>
+          <ShowCard embed={current.embed} show={show} onShow={setShow} />
           <SharePicker
             formName={form.name}
-            embed={current.embed}
+            embed={embedAs(current.embed, show)}
             // A new code starts the wait again, so the key holds the token.
             top={form.status === "live" ? <ConnectedMark key={`${form.id}:${form.token ?? ""}`} form={form} embed={current.embed} onSeen={onSeen} /> : null}
           />
           <h3 className="pt-2 text-sm font-semibold text-foreground">Other ways</h3>
-          <EmbedCodes formId={form.id} name={form.name} embed={current.embed} />
+          <EmbedCodes formId={form.id} name={form.name} embed={embedAs(current.embed, show)} />
           <Card title="Replace the code" note="Use this when the form gets spam through an old link.">
             <div className="p-4">
               <Button variant="secondary" size="sm" icon="RefreshCw" disabled={dirty} onClick={() => setAsking(true)}>

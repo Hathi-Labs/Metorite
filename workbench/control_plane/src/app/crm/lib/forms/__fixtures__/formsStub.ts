@@ -382,6 +382,7 @@ export function createFormsStub(options: StubOptions = {}) {
     return {
       hosted_url: url,
       script_snippet: `<script src="${HOST}/f/embed.js" data-form="${esc(token)}" async></script>`,
+      ...Object.fromEntries((["popup", "tab"] as const).map((show) => [`${show}_snippet`, `<script src="${HOST}/f/embed.js" data-form="${esc(token)}" data-show="${show}" data-title="${esc(x.design?.headline || x.name)}" async></script>`])),
       iframe_snippet: `<iframe src="${url}" title="${esc(x.design?.headline || x.name)}" width="100%" height="640" style="border:0" loading="lazy"></iframe>`,
       links: tags.map((tag) => ({ tag, url: withTag(tag) })),
       qr: tags.map((tag) => ({ tag, svg_url: `/crm/forms/${x.id}/qr.svg${tag ? `?tag=${tag}` : ""}` })),

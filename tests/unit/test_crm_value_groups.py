@@ -642,7 +642,11 @@ async def test_the_field_list_of_the_chat_asks_for_the_groups_of_the_leads(monke
     assert "- Lead source (key lead_source, select) [group by value]: «Online»" in out
     calls = _gateway(monkeypatch, [])
     assert await crm_tools.crm_list_fields("deals") == "Deals have no custom fields."
-    assert calls == [("/crm/fields/deals", {})]
+    # CRX 6e: each entity can have the tag filter, so each one asks.
+    assert calls == [("/crm/fields/deals", {"groups": "1"})]
+    calls = _gateway(monkeypatch, [])
+    await crm_tools.crm_list_fields("module:Products")
+    assert calls[0][1] == {}
 
 
 def test_an_answer_with_no_group_reads_as_before() -> None:

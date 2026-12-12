@@ -33,6 +33,7 @@ import {
   ANYONE,
   barPercent,
   dropLine,
+  firstRange,
   footnoteLines,
   funnelChoices,
   funnelError,
@@ -41,6 +42,7 @@ import {
   funnelTotals,
   idleText,
   medianLine,
+  movesFromLine,
   noSourceNotice,
   percentText,
   rangeDays,
@@ -75,6 +77,7 @@ export default function FunnelScreen({
   reloadToken = 0,
   flow = false,
   saved = null,
+  mirror = false,
 }: {
   pipelines: DealPipeline[] | null;
   /** The pipeline at the top of the Reports tab, or null for all of them. */
@@ -91,6 +94,8 @@ export default function FunnelScreen({
     me: string | null;
     onOpen: (id: string | null) => void;
   } | null;
+  /** CRX 7b: a Mirror CRM that may read its moves. The screen opens at "All time". */
+  mirror?: boolean;
 }) {
   const { pipelines: leadPipelines, loading: leadsLoading } = useLeadPipelines(true);
   const owners = useOwners(true);
@@ -104,11 +109,11 @@ export default function FunnelScreen({
   // While the pick is the one of the saved funnel, a pipeline that is gone shows no funnel.
   const onSaved = active !== null && picked?.value === pickOf(active.filters) && picked.under === pipelineId;
   const choice = onSaved ? savedChoice(choices, active) : shownChoice(choices, picked, pipelineId);
-  const [range, setRange] = useState<RangeKey>("90");
+  const [range, setRange] = useState<RangeKey>(() => firstRange(mirror));
   const [sourceText, setSourceText] = useState("");
   const [source, setSource] = useState("");
   // CRX 2b: the known sources, the groups first. With no list, the source is free text.
-  const groups = useValueGroups(true);
+  const groups = useValueGroups(true, true);
   const sources = sourceChoices(groups.body, sourceText, choice !== null && choice.deal === choice.pipeline);
   const { refresh: refreshSources } = groups;
   useEffect(() => {
@@ -421,11 +426,17 @@ function FunnelBody({
   const [openKey, setOpenKey] = useState<string | null>(null);
   const noSource = noSourceNotice(report);
   const totals = funnelTotals(report);
+  const movesFrom = movesFromLine(report);
   return (
     <div className={`space-y-4 ${busy ? "pointer-events-none opacity-60" : ""}`} aria-busy={busy || undefined}>
       <p className="text-xs text-muted-foreground" data-funnel-dates="">
         {dateLine(report)}
       </p>
+      {movesFrom ? (
+        <p className="text-xs text-muted-foreground" data-funnel-moves-from="">
+          {movesFrom}
+        </p>
+      ) : null}
       {noSource ? (
         <Empty>{noSource}</Empty>
       ) : report.entered === 0 ? (
