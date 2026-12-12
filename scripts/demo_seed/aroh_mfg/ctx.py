@@ -60,7 +60,8 @@ class Api:
         if http is None:
             import httpx
 
-            http = httpx.Client(base_url=base_url, timeout=60)
+            # trust_env=False: no HTTP_PROXY or ALL_PROXY can send a call elsewhere.
+            http = httpx.Client(base_url=base_url, timeout=60, trust_env=False)
         self.http = http
         self.token = token
 

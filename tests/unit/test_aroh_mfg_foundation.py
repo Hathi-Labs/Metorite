@@ -14,6 +14,7 @@ from collections import Counter
 from contextlib import contextmanager
 from datetime import date, timedelta
 from types import SimpleNamespace
+from typing import ClassVar
 
 import pytest
 
@@ -102,9 +103,29 @@ def test_guard_refuses_a_remote_database_or_gateway(key, url):
 def test_guard_refuses_the_container_host_even_for_local():
     env = {**GOOD_ENV, "DEV_UP_IN_CONTAINER": "1",
            "DEMO_DATABASE_URL": "postgresql://acb:acb@host.docker.internal:5436/acb"}
-    for local in (False, True):
-        with pytest.raises(guard.GuardRefused, match="not on loopback"):
-            guard.check_loopback(env, local=local)
+    with pytest.raises(guard.GuardRefused, match="not on loopback"):
+        guard.check_loopback(env)
+    with pytest.raises(guard.GuardRefused, match="not on loopback"):
+        guard.check_env(env, local=True, health=ok_health)
+
+
+def test_check_loopback_has_no_local_parameter():
+    import inspect
+
+    assert list(inspect.signature(guard.check_loopback).parameters) == ["env"]
+
+
+# Fix round 2, item 3: a host element is compared RAW.
+@pytest.mark.parametrize("env", [
+    pytest.param({"PGHOST": "localhost "}, id="PGHOST-trailing-space"),
+    pytest.param({"PGHOST": " 127.0.0.1"}, id="PGHOST-leading-space"),
+    pytest.param({"PGHOSTADDR": "127.0.0.1, ::1"}, id="PGHOSTADDR-space-after-comma"),
+    pytest.param({"DEMO_DATABASE_URL": "host='localhost ' dbname=acb"}, id="dsn-trailing-space"),
+    pytest.param({"DEMO_DATABASE_URL": "host=' 127.0.0.1' dbname=acb"}, id="dsn-leading-space"),
+])
+def test_guard_refuses_a_host_with_whitespace(env):
+    with pytest.raises(guard.GuardRefused, match="not on loopback"):
+        guard.check_loopback({**GOOD_ENV, **env})
 
 
 # Fix round 1, item 1: one named case for each bypass.
@@ -249,6 +270,28 @@ def test_guard_passes_a_lookalike_domain():
     pytest.param("https://metorite.com./x", id="url-trailing-dot"),
     pytest.param("APP.AROH.SI:443/login", id="schemeless-upper-case-port-path"),
     pytest.param("x https://user@api.aroh.si/v", id="url-with-userinfo-in-list"),
+    # Fix round 2, item 1: a host wrapped in other text.
+    pytest.param("'https://app.aroh.si'", id="single-quoted"),
+    pytest.param('"https://app.aroh.si/x"', id="double-quoted-url"),
+    pytest.param('"app.aroh.si"', id="double-quoted-host"),
+    pytest.param("(https://app.aroh.si)", id="parentheses"),
+    pytest.param("<https://app.aroh.si>", id="angle-brackets"),
+    pytest.param("url=https://app.aroh.si", id="key-equals-url"),
+    pytest.param("X=app.aroh.si", id="key-equals-host"),
+    pytest.param("host=db.aroh.si", id="libpq-keyword-host"),
+    pytest.param('{"u":"https://app.aroh.si"}', id="json"),
+    pytest.param("https://app.aroh.si\\@x.com", id="backslash-userinfo-trick"),
+    pytest.param("https:app.aroh.si", id="scheme-no-slashes"),
+    pytest.param("https:/app.aroh.si", id="scheme-one-slash"),
+    pytest.param("u:p@db.aroh.si:5432/x", id="schemeless-userinfo"),
+    pytest.param("\uff4detorite.com", id="fullwidth-letter"),
+    pytest.param("app.aroh.si\u3002", id="ideographic-full-stop"),
+    pytest.param("app\uff0earoh\uff0esi", id="fullwidth-full-stop"),
+    pytest.param("app\uff61aroh.si", id="halfwidth-ideographic-full-stop"),
+    pytest.param("app%2Earoh.si", id="percent-encoded-dot"),
+    pytest.param("https://app.aroh.si", id="exact-prod-url"),
+    pytest.param("mailto:ops@aroh.si", id="email-with-colon"),
+    pytest.param("ops@aroh.si/x", id="email-with-slash"),
 ])
 def test_guard_refuses_a_production_url_in_env(value):
     with pytest.raises(guard.GuardRefused, match="production host"):
@@ -257,7 +300,8 @@ def test_guard_refuses_a_production_url_in_env(value):
 
 @pytest.mark.parametrize("value", [
     "someone@metorite.com", "user@aroh.si", "https://app.34-1-2-3.sslip.io", "https://aroh.si.example",
-    "3.12", "plain text",
+    "3.12", "plain text", "notaroh.si", "xaroh.si", "https://notmetorite.com/x",
+    "aroh.sixty.example", "metorite.community.example",
 ])
 def test_guard_passes_a_safe_env_value(value):
     guard.check_env_urls({**GOOD_ENV, "SOME_VALUE": value})
@@ -399,6 +443,47 @@ def test_ctx_open_binds_the_tenant_by_the_seed_idiom():
                            (str(world.ORG_ID),))]
     assert c.person("owner") is world.OWNER
     assert c.email_of("priya") == "priya@kaveri.example"
+
+
+# Fix round 2, item 2: no HTTP proxy.
+@pytest.mark.parametrize("key", ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy",
+                                 "https_proxy", "all_proxy", "Https_Proxy"])
+def test_guard_refuses_a_proxy_variable(key):
+    with pytest.raises(guard.GuardRefused, match=key):
+        guard.check_no_proxy({**GOOD_ENV, key: "http://127.0.0.1:3128"})
+    with pytest.raises(guard.GuardRefused, match=key):
+        guard.check_env({**GOOD_ENV, key: ""}, health=ok_health)
+
+
+def test_guard_passes_without_a_proxy_variable():
+    guard.check_no_proxy({**GOOD_ENV, "NO_PROXY": "*"})
+
+
+class _RecordingClient:
+    made: ClassVar[list] = []
+
+    def __init__(self, *args, **kw):
+        _RecordingClient.made.append(kw)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def get(self, url):
+        return SimpleNamespace(raise_for_status=lambda: None, json=lambda: {"env": "dev"})
+
+
+def test_health_and_api_clients_ignore_proxy_env(monkeypatch):
+    import httpx
+
+    _RecordingClient.made = []
+    monkeypatch.setattr(httpx, "Client", _RecordingClient)
+    assert guard.fetch_health("http://127.0.0.1:8011") == {"env": "dev"}
+    ctx_mod.Api("http://127.0.0.1:8011", "tok")
+    assert len(_RecordingClient.made) == 2
+    assert all(kw.get("trust_env") is False for kw in _RecordingClient.made)
 
 
 def test_api_acts_as_the_owner_by_default():
