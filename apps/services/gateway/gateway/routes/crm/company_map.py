@@ -79,9 +79,13 @@ their number there.
      the lead), a ``status_change`` row (a move, which the log term holds), or
      a row that a web form wrote (``meta.source = 'form'``). A call logged 20
      minutes after the entry is an answer. It reads only the records of the
-     CRM, never the mail of a member (D-EM-4). So a reply by mail that nobody
-     logged reads as no answer, and the count errs high in that one case. It is
-     a definition for the owner to confirm.
+     CRM, never the mail of a member (D-EM-4). So two cases read wrong. A reply
+     by mail, or a call, that nobody logged in the CRM reads as no answer: the
+     import of Zoho brings its Notes and Tasks only (``import_zoho.py``), so a
+     Zoho call that no Mirror sync brought is not here. And a task that an
+     import or a workflow made at the creation, with no ``meta``, reads as an
+     answer. It is a definition for the owner to confirm, with the question
+     "does an open task count as an answer?" (§13.10).
    * Lost before a quote, at Enquiries, a count of enquiries by lost reason.
    * Quotes lost, at Quotes, each lost deal with a quote, by lost reason, in
      money.

@@ -3,14 +3,15 @@
  *
  * R7 fences named here:
  *   • a list of records with no row says so, and draws no empty list;
- *   • on a phone, "Where to look first" follows the stages, each row with its act.
+ *   • on a phone, "Where to look first" follows the stages, each row with its act;
+ *   • a page turn keeps the old rows and the pager, dimmed and busy, with no skeleton.
  */
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
 import { recordsEmpty, type CompanyMapReport, type MapRecords } from "../lib/companyMap";
 import { FIXTURE } from "../lib/fixture";
-import { PhoneList, RecordList } from "./CompanyMap";
+import { PhoneList, RecordList, RecordsBody } from "./CompanyMap";
 
 const report = (): CompanyMapReport => structuredClone(FIXTURE);
 const none: MapRecords = { total: 0, page: 1, page_size: 50, rows: [] };
@@ -33,6 +34,29 @@ describe("the records of a leak", () => {
     expect(html).toContain('href="/crm?deal=d1"');
     expect(html).toContain("ae@example.com");
     expect(html).not.toContain("data-records-empty");
+  });
+});
+
+describe("a page turn", () => {
+  const page1: MapRecords = { ...one, total: 60 };
+  const draw = (view: Parameters<typeof RecordsBody>[0]["view"], page: number) => renderToStaticMarkup(
+    <RecordsBody view={view} page={page} report={report()} label="Quotes lost" mine={false} onPage={() => {}} onRetry={() => {}} />);
+  it("keeps the rows of the old page and the pager while the next page reads", () => {
+    const html = draw({ kind: "list", data: page1, busy: true }, 2);
+    expect(html).toContain('aria-busy="true"');
+    expect(html).toContain("opacity-60");
+    expect(html).toContain("Lathe for Unit 4");
+    expect(html).toContain("Reading page 2 of 2");
+    expect(html).toContain(">Back<");
+    expect(html).not.toContain("Reading the records");
+  });
+  it("draws the page plainly when it is here, and a skeleton only on the first read", () => {
+    const html = draw({ kind: "list", data: page1, busy: false }, 1);
+    expect(html).toContain('aria-busy="false"');
+    expect(html).not.toContain("opacity-60");
+    expect(html).toContain("Page 1 of 2");
+    expect(draw({ kind: "first" }, 1)).toContain("Reading the records");
+    expect(draw({ kind: "failed" }, 2)).toContain("The records did not load");
   });
 });
 

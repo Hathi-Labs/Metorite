@@ -26,9 +26,11 @@ import {
   mapSpec,
   panelRows,
   phoneStages,
+  pagerText,
   pickOf,
   recordsEmpty,
   recordsKey,
+  recordsView,
   slotOf,
   stageLines,
   stagePanel,
@@ -210,10 +212,16 @@ describe("the canvas", () => {
     expect(pickOf(report, 6)).toEqual({ kind: "leak", key: "lost" });
     expect(pickOf(report, 7)).toEqual({ kind: "leak", key: "not_answered" });
   });
-  it("each stage says its money a year, what waits now and its days", () => {
+  it("each stage says its money a year, what is open now and its median days, each with its noun", () => {
     const report = copy();
-    expect(stageLines(report.stages[0], report)).toEqual([nb("₹18.4 Cr a year"), "412 enquiries", "now 131 waiting · 3 days"]);
-    expect(stageLines(report.stages[1], report)).toEqual([nb("₹18.4 Cr a year"), "236 quotes", nb("now ₹3.3 Cr open · 40 days")]);
+    expect(stageLines(report.stages[0], report)).toEqual(
+      [nb("₹18.4 Cr a year"), "412 enquiries", "now 131 open with no quote", "median 3 days here"]);
+    expect(stageLines(report.stages[1], report)).toEqual(
+      [nb("₹18.4 Cr a year"), "236 quotes", nb("now ₹3.3 Cr open"), "median 40 days here"]);
+    // "Waiting" has one meaning nowhere: "now" holds the ones not answered too.
+    for (const s of report.stages) expect(stageLines(s, report).join(" ")).not.toMatch(/wait/);
+    report.stages[0].median_days = null;
+    expect(stageLines(report.stages[0], report)).toHaveLength(3);
     expect(stageLines(report.stages[2], report)).toEqual([nb("₹7.9 Cr a year"), "88 orders"]);
     expect(stageLines(report.stages[1], report, "international")[0]).toBe("₹184M a year");
   });
@@ -235,7 +243,7 @@ describe("the stage panel", () => {
   it("says what became of the records of the stage, and the figures add up", () => {
     const report = copy();
     expect(stagePanel(report, "enquiries").fate).toBe(
-      "Of 412 enquiries: 220 went on to a quote, 61 not answered, 77 lost before a quote, 54 still wait.");
+      "Of 412 enquiries: 220 went on to a quote, 61 not answered, 77 lost before a quote, 54 answered and still open.");
     expect(fateLine(report, report.stages[1])).toBe(nb("Of 236 quotes: 88 won, 104 lost, 44 still open (₹3.1 Cr)."));
     expect(stagePanel(report, "won").fate).toBeNull();
   });
@@ -275,6 +283,9 @@ describe("the words", () => {
     expect(notes.some((n) => n.startsWith("Discounts do not show"))).toBe(true);
     expect(notes.some((n) => n.startsWith("12 records have no entry date"))).toBe(true);
     expect(notes.some((n) => n.includes("converted lead"))).toBe(false);
+    // Both ways the rule of "not answered" can read wrong are named.
+    expect(notes).toContain("Two cases can read wrong. A reply by mail or a call that nobody logged in the CRM "
+      + "counts as no answer. A task that an import or a workflow made counts as an answer.");
     expect(mapNotes({ ...copy(), converted_apart: 2 })).toContain(
       "2 converted leads count as their deals, because no deal names them.");
     const mine = { ...copy(), scope: "owner" as const, discounts_known: true, undated: 0 };
@@ -295,6 +306,16 @@ describe("the words", () => {
     expect(recordsKey("lost", true, "segment")).toBe(recordsKey("lost", true, "segment"));
     expect(recordsEmpty(true)).toMatch(/Only mine/);
     expect(recordsEmpty(false)).toMatch(/^No record/);
+  });
+  it("a page turn keeps the old rows, busy, and only the first read shows a skeleton", () => {
+    const one = { total: 60, page: 1, page_size: 50, rows: [] };
+    expect(recordsView({ key: "", data: null, failed: false }, "lost|1")).toEqual({ kind: "first" });
+    expect(recordsView({ key: "lost|1", data: one, failed: false }, "lost|1")).toEqual({ kind: "list", data: one, busy: false });
+    // Next: the read of page 2 runs, and page 1 stays on screen.
+    expect(recordsView({ key: "lost|1", data: one, failed: false }, "lost|2")).toEqual({ kind: "list", data: one, busy: true });
+    expect(recordsView({ key: "lost|2", data: one, failed: true }, "lost|2")).toEqual({ kind: "failed" });
+    expect(pagerText(2, 60, 50, true)).toBe("Reading page 2 of 2");
+    expect(pagerText(2, 60, 50, false)).toBe("Page 2 of 2");
   });
   it("Ask Mira names the leak, its figure and its period", () => {
     expect(askText(copy(), "lost")).toBe(nb(

@@ -147,6 +147,12 @@ describe("the app kinds", () => {
     expect(() => chartOption({ ...valueflow, leaks: [{ at: 3, label: "x", parts: [] }] })).toThrow(/not grey/);
     expect(() => chartOption({ ...valueflow, labels: ["only one"] })).toThrow(/one label per part/);
   });
+  it("gives a stage with a fourth line a taller head, and refuses a fifth line", () => {
+    const four = { ...valueflow, stages: valueflow.stages.map((s, i) => (i === 0 ? { ...s, lines: ["a", "b", "c", "median 3 days here"] } : s)) };
+    expect(chartOption(four, { width: 1080 }).height).toBeGreaterThan(chartOption(valueflow, { width: 1080 }).height);
+    const five = { ...valueflow, stages: valueflow.stages.map((s, i) => (i === 0 ? { ...s, lines: ["a", "b", "c", "d", "e"] } : s)) };
+    expect(() => chartOption(five)).toThrow();
+  });
   it("draws an area with the colours of its screen, straight, with no legend of its own", () => {
     const { option } = chartOption({ type: "area", labels: ["a", "b"], slots: [2, 0], series: [{ name: "x", values: [1, 2] }, { name: "y", values: [0, 1] }] });
     expect(option.series.map((s: { itemStyle: { color: string } }) => s.itemStyle.color)).toEqual([theme("dark").series[2], theme("dark").series[0]]);

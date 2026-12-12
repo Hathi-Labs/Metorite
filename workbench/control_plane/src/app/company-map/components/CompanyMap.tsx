@@ -40,12 +40,14 @@ import {
   mapNotes,
   mapSpec,
   money,
+  pagerText,
   panelRows,
   phoneStages,
   pickOf,
   recordHref,
   recordsEmpty,
   recordsKey,
+  recordsView,
   slotOf,
   SPLITS,
   stagePanel,
@@ -54,6 +56,8 @@ import {
   type MapPick,
   type MapRecords,
   type PanelRow,
+  type RecordsState,
+  type RecordsView,
   type Split,
 } from "../lib/companyMap";
 
@@ -366,18 +370,17 @@ function LeakRecords({ report, row, mine, system, onClose }: {
   report: CompanyMapReport; row: PanelRow; mine: boolean; system?: "indian" | "international"; onClose: () => void;
 }) {
   const [page, setPage] = useState(1);
-  const [state, setState] = useState<{ key: string; data: MapRecords | null; failed: boolean }>({ key: "", data: null, failed: false });
+  const [state, setState] = useState<RecordsState>({ key: "", data: null, failed: false });
   const [attempt, setAttempt] = useState(0);
   const want = `${row.key}|${report.split}|${mine}|${page}|${attempt}`;
   useEffect(() => {
     const ctl = new AbortController();
     getLeakRecords(row.key, report.split, mine, page, undefined, ctl.signal)
       .then((data) => setState({ key: want, data, failed: false }))
-      .catch(() => { if (!ctl.signal.aborted) setState({ key: want, data: null, failed: true }); });
+      // The last page stays in the state, so a retry reads over it and not over a skeleton.
+      .catch(() => { if (!ctl.signal.aborted) setState((s) => ({ key: want, data: s.data, failed: true })); });
     return () => ctl.abort();
   }, [row.key, report.split, mine, page, want]);
-  const data = state.key === want ? state.data : null;
-  const pages = data ? Math.max(1, Math.ceil(data.total / data.page_size)) : 1;
   return (
     <div className="space-y-3">
       <Button variant="ghost" size="sm" icon="ArrowLeft" onClick={onClose}>Where to look first</Button>
@@ -388,25 +391,44 @@ function LeakRecords({ report, row, mine, system, onClose }: {
         {row.key === "lost" ? <p className="mt-1 text-[11px] text-muted-foreground">Each quote shows the owner of its deal.</p> : null}
       </div>
       <AskMira text={askText(report, row.key, system)} />
-      {state.key === want && state.failed ? (
-        <div role="alert" className="flex items-center gap-2 text-xs text-foreground">
-          <p className="flex-1">The records did not load. Try again.</p>
-          <Button variant="secondary" size="sm" onClick={() => setAttempt((n) => n + 1)}>Try again</Button>
+      <RecordsBody view={recordsView(state, want)} page={page} report={report} label={row.label} mine={mine}
+        system={system} onPage={setPage} onRetry={() => setAttempt((n) => n + 1)} />
+    </div>
+  );
+}
+
+/**
+ * The list of a leak in each of its states. The skeleton is for the first read
+ * only. On a page turn the old rows stay, dimmed and `aria-busy`, with the
+ * pager, until the next page arrives (DESIGN_SYSTEM.md §9).
+ */
+export function RecordsBody({ view, page, report, label, mine, system, onPage, onRetry }: {
+  view: RecordsView; page: number; report: CompanyMapReport; label: string; mine: boolean;
+  system?: "indian" | "international"; onPage: (page: number) => void; onRetry: () => void;
+}) {
+  if (view.kind === "failed") {
+    return (
+      <div role="alert" className="flex items-center gap-2 text-xs text-foreground">
+        <p className="flex-1">The records did not load. Try again.</p>
+        <Button variant="secondary" size="sm" onClick={onRetry}>Try again</Button>
+      </div>
+    );
+  }
+  if (view.kind === "first") return <SkeletonRows count={5} label="Reading the records" />;
+  const { data, busy } = view;
+  const pages = Math.max(1, Math.ceil(data.total / data.page_size));
+  return (
+    <div className="space-y-3" aria-busy={busy} data-records-busy={busy ? "" : undefined}>
+      <div className={`transition-opacity ${busy ? "opacity-60" : ""}`}>
+        <RecordList data={data} report={report} label={label} mine={mine} system={system} />
+      </div>
+      {pages > 1 ? (
+        <div className="flex items-center justify-between text-xs text-muted-foreground">
+          <Button variant="secondary" size="sm" disabled={page <= 1} onClick={() => onPage(page - 1)}>Back</Button>
+          <span role="status">{pagerText(page, data.total, data.page_size, busy)}</span>
+          <Button variant="secondary" size="sm" disabled={page >= pages} onClick={() => onPage(page + 1)}>Next</Button>
         </div>
-      ) : !data ? (
-        <SkeletonRows count={5} label="Reading the records" />
-      ) : (
-        <>
-          <RecordList data={data} report={report} label={row.label} mine={mine} system={system} />
-          {pages > 1 ? (
-            <div className="flex items-center justify-between text-xs text-muted-foreground">
-              <Button variant="secondary" size="sm" disabled={page <= 1} onClick={() => setPage((p) => p - 1)}>Back</Button>
-              <span>Page {page} of {pages}</span>
-              <Button variant="secondary" size="sm" disabled={page >= pages} onClick={() => setPage((p) => p + 1)}>Next</Button>
-            </div>
-          ) : null}
-        </>
-      )}
+      ) : null}
     </div>
   );
 }

@@ -125,20 +125,26 @@ export function slotOf(key: string): number | undefined {
 // ── The stages ─────────────────────────────────────────────────────────────
 
 /**
- * The words under the name of a stage: rupees a year, its records, then what
- * waits now and the days. Three short lines, so two stages never touch.
+ * The words under the name of a stage: rupees a year, its records, what is
+ * open now, and the median days in the stage. Short lines, so two stages
+ * never touch.
+ *
+ * "Now" is another figure than the period (rule 4 of `company_map.py`). For
+ * Enquiries it counts each enquiry of any entry day with no quote that is not
+ * lost, the ones not answered too. So its words say "open with no quote", and
+ * never "waiting".
  */
 export function stageLines(stage: MapStage, report: CompanyMapReport, system?: NumberSystem): string[] {
   const cur = report.currency;
   const year = `${money(stage.value, cur, system)} a year`;
-  const days = stage.median_days !== null ? `${stage.median_days} days` : null;
+  const days = stage.median_days !== null ? [`median ${stage.median_days} days here`] : [];
   if (stage.key === "enquiries") {
-    const now = `now ${stage.now_records.toLocaleString("en-IN")} waiting`;
-    return [year, plural(stage.records, "enquiry", "enquiries"), [now, days].filter(Boolean).join(" · ")];
+    const now = `now ${stage.now_records.toLocaleString("en-IN")} open with no quote`;
+    return [year, plural(stage.records, "enquiry", "enquiries"), now, ...days];
   }
   if (stage.key === "quotes") {
     const now = `now ${money(stage.now_value ?? 0, cur, system)} open`;
-    return [year, plural(stage.records, "quote", "quotes"), [now, days].filter(Boolean).join(" · ")];
+    return [year, plural(stage.records, "quote", "quotes"), now, ...days];
   }
   return [year, plural(stage.records, "order", "orders")];
 }
@@ -308,13 +314,41 @@ export function fateLine(report: CompanyMapReport, stage: MapStage, system?: Num
   const leak = (key: string) => allLeaks(report).find((l) => l.key === key)?.records ?? 0;
   if (stage.key === "enquiries") {
     return `Of ${plural(stage.records, "enquiry", "enquiries")}: ${n(stage.went_on)} went on to a quote, `
-      + `${n(leak("not_answered"))} not answered, ${n(leak("lost_before_quote"))} lost before a quote, ${n(stage.waiting_records)} still wait.`;
+      + `${n(leak("not_answered"))} not answered, ${n(leak("lost_before_quote"))} lost before a quote, ${n(stage.waiting_records)} answered and still open.`;
   }
   if (stage.key === "quotes") {
     const open = stage.waiting_value !== null ? ` (${money(stage.waiting_value, report.currency, system)})` : "";
     return `Of ${plural(stage.records, "quote", "quotes")}: ${n(stage.went_on)} won, ${n(leak("lost"))} lost, ${n(stage.waiting_records)} still open${open}.`;
   }
   return null;
+}
+
+// ── The records of a leak ──────────────────────────────────────────────────
+
+/** The last answer of the list of a leak, and the read that it answers. */
+export type RecordsState = { key: string; data: MapRecords | null; failed: boolean };
+
+/** What the list of a leak draws now. */
+export type RecordsView =
+  | { kind: "first" }
+  | { kind: "failed" }
+  | { kind: "list"; data: MapRecords; busy: boolean };
+
+/**
+ * The list of a leak while it reads (DESIGN_SYSTEM.md §9). The skeleton shows
+ * only on the first read. On a page turn the old rows and the pager stay,
+ * dimmed and busy, until the next page arrives, so the panel never jumps.
+ */
+export function recordsView(state: RecordsState, want: string): RecordsView {
+  if (state.key === want && state.failed) return { kind: "failed" };
+  if (state.data) return { kind: "list", data: state.data, busy: state.key !== want };
+  return { kind: "first" };
+}
+
+/** The words of the pager: what it shows, or what it reads now. */
+export function pagerText(page: number, total: number, size: number, busy: boolean): string {
+  const pages = Math.max(1, Math.ceil(total / size));
+  return busy ? `Reading page ${page} of ${pages}` : `Page ${page} of ${pages}`;
 }
 
 // ── The phone ──────────────────────────────────────────────────────────────
@@ -370,7 +404,7 @@ export function mapNotes(report: CompanyMapReport): string[] {
       : "Every enquiry and deal of the CRM that you can open.",
     "A quote is worth the amount of its deal: the CRM keeps no quote record. A lead with two deals is one enquiry and two quotes.",
     `An enquiry is not answered when it waits in its first stage for more than ${report.answer_days} days, with no move and no activity that a person logged.`,
-    "A reply by mail that nobody logged in the CRM counts as no answer.",
+    "Two cases can read wrong. A reply by mail or a call that nobody logged in the CRM counts as no answer. A task that an import or a workflow made counts as an answer.",
   ];
   if (report.split === "team") {
     out.push("Team is the owner of the enquiry. A deal counts in the part of its enquiry, also when another person owns the deal.");

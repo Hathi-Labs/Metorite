@@ -624,7 +624,7 @@ const BUILD = {
       value: Math.max(0, num(p?.value, `${what}.value`)),
       color: p?.slot === undefined || p?.slot === null ? c.t.faint : slotColour(c, p.slot, `${what}.slot`),
     });
-    const lines = (v, what) => list(v ?? [], what, { min: 0, max: 3 }).map((l, i) => text(l, `${what}[${i}]`, 48));
+    const lines = (v, what) => list(v ?? [], what, { min: 0, max: 4 }).map((l, i) => text(l, `${what}[${i}]`, 48));
     const stages = list(spec.stages, "stages", { min: 2, max: 8 }).map((s, i) => ({
       label: text(s?.label, `stages[${i}].label`, 24), lines: lines(s?.lines, `stages[${i}].lines`),
       value: Math.max(0, num(s?.value ?? 0, `stages[${i}].value`)), grey: Boolean(s?.grey), fade: Boolean(s?.fade),
@@ -650,7 +650,9 @@ const BUILD = {
 
     // The frame, in units of the drawing. The heads of a stage stand above it.
     // A gap to a grey stage is narrow, so the stages with figures get the room.
-    const W = c.wu, NODE = 16, HEAD = 138, FLOW = 380;
+    // The head holds a name and three lines. A fourth line of a stage makes it taller.
+    const W = c.wu, NODE = 16, FLOW = 380;
+    const HEAD = 138 + 31 * Math.max(0, ...stages.map((s) => s.lines.length - 3));
     const left = labels.length ? 280 : 40, right = 200;
     const gaps = stages.slice(1).map((s, i) => (s.grey ? (stages[i].grey ? 0.42 : 0.62) : 1));
     const step = (W - left - right) / Math.max(1, gaps.reduce((a, g) => a + g, 0));
