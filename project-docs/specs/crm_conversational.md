@@ -3715,3 +3715,67 @@ The owner answered all four on 2026-11-08 and accepted each recommendation. The 
 ### 14.7 Single owner
 
 This section owns CRM-SIG. `my_day_feed.md` keeps the card frame and the judge, and `proactive_reach.md` keeps delivery. `knowledge_base.md` keeps `propose_page`, and E21 (task 2202) keeps the ticket queue. Those documents link here and add nothing.
+
+## 15. Set up the CRM in a chat with Mira (CRM-SET, 2026-12-12)
+
+The owner asked in chat on 2026-12-12 (task 6248). The owner approved this shape on the task on 2026-12-12: "Approve: spec it and start S1". The clickable sample and its captures are on task 6248.
+
+### 15.1 The answer
+
+A new member finds the CRM hard to start. So Mira sets it up in a conversation, in the one assistant dock. Mira asks one thing at a time and shows three cards. The member edits each card in place. One press creates the setup, and one press undoes it for 7 days.
+
+The setup is not a wizard. It is a chat, so it reuses the one assistant (rule 10 of `workbench/control_plane/AGENTS.md`) and the CRM chat tools (CRM-M2). The CRM works without it. A member can always choose "I'll set it up myself".
+
+### 15.2 The flow
+
+1. **Mira asks one thing.** "What does your business sell, and to whom?" A link "New to CRMs? What a CRM does for you" explains the nouns of §3.
+2. **Card "What I understood".** Each line is one fact, with its source: "from your message", or a file and a page (SET-3). A pencil edits a line. "That's right" goes on.
+3. **Card "Your sales path".** It shows one or more pipelines. Each pipeline is a row of stage chips with a win chance. The member adds, removes or renames a chip. Mira asks a question only when she is unsure, such as "One path, or two?".
+4. **Card "Ready to create".** It lists the pipelines, stages and fields that it will make. "Create my CRM" applies them as one change set (§15.4).
+5. **The result.** The CRM page beside the dock shows the new board. The card shows "Undo this setup" and the date when Undo ends. Mira offers next steps: "Add my first lead", "Bring in my old customers" and "Add my products".
+
+Later, the same chat does one thing at a time, such as "add a pipeline for AMC renewals". "Improve my setup" shows a change as before and after. Each change uses the same change set and the same Undo.
+
+**Words.** Nothing is final. Every step can be undone. Nothing is red, and no score shows.
+
+### 15.3 The seams it reuses
+
+| Need | Seam | Gap that CRM-SET fills |
+|---|---|---|
+| Make a pipeline, stages, fields | `crm_create_pipeline`, `crm_edit_status` and `crm_edit_field` in `apps/agents/agent-crm/agents.py` | Each tool makes one change on its own card. SET-1a adds one tool that applies a whole plan on one card |
+| A write waits for the member | `request_confirmation` (`acb_skills.ask_tools`) | None |
+| Cards in the chat | `emit_generative_ui`, `genUITemplates.tsx` and `write_artifact.py` | SET-1b adds two templates |
+| Undo | `crm_change_log` (migration 341), `log_change` and `@undoes` in `gateway/routes/crm/change_log.py` | No group Undo and no time limit. SET-1a adds a change set |
+| Open the dock with a first message | `openAssistant` in `src/lib/shell/assistant.ts` | SET-2 adds the entry points |
+| Files and Knowledge | Chat attachments (H-229) and `company_context.md` §16 | SET-3 cites and files them |
+| Presets by industry | `building_blocks.md` §4.2, spec only | None in v1. Mira gets the stages from the chat. A preset file is a later slice |
+
+CRM-SET adds no second assistant, no second Undo and no second card system.
+
+### 15.4 The change set
+
+- **The column.** `crm_change_log.change_set_id uuid NULL`, with an index on `(organization_id, change_set_id)`. The migration is expand-only (R6). The builder books the number at build time (R1).
+- **The apply.** `crm_apply_setup` checks the whole plan first. Then it makes every change in one transaction. Each `log_change` row carries the same `change_set_id`. A failure writes nothing.
+- **The Undo.** `POST /crm/change-history/sets/{id}/undo` undoes the rows of the set in reverse order, in one transaction, through the `@undoes` function of each area. One refusal undoes nothing, and the answer names the row. After 7 days the route refuses with 410 `expired`. A row that a later change touched gives 409 `changed_since`. The route skips a row that is already undone.
+- **The scope.** A change set belongs to one organization. FORCE ROW LEVEL SECURITY binds it at `get_db()` (R5). The tool and the route need `CRM_SETUP_CHAT_ORGS`, and also the pipelines, stage-edit and field-studio flags.
+
+### 15.5 The slices
+
+| Slice | Task | Tier | What | Done when |
+|---|---|---|---|---|
+| **SET-1a** | 6263 | HIGH (migration) | The change set, `crm_apply_setup`, the set Undo and the flag | 1. One plan of 2 pipelines, 11 stages and 3 fields applies on one card. 2. Every row has one `change_set_id`. 3. A failure in the 10th change leaves nothing. 4. The set Undo removes all of it, and a second Undo gives 409. 5. Day 8 gives 410 `expired`, and a later edit of a stage gives 409 `changed_since`. 6. Another org cannot read or undo the set (R5, R8) |
+| **SET-1b** | 6264 | STANDARD | The setup conversation and the cards `crm_setup_understood` and `crm_setup_path` | 1. A description gives the two cards. 2. An edit on a card changes the plan. 3. "Create my CRM" calls `crm_apply_setup` once. 4. The board beside the dock shows the result with no reload. 5. The result card shows "Undo this setup" and the end date |
+| **SET-2** | 6265 | STANDARD | The start panel, the entry points and Next steps on CRM Home | 1. An empty CRM shows the panel, and "I'll set it up myself" closes it for good. 2. Each entry point opens the same setup thread. 3. Next steps cards are optional and show no score |
+| **SET-3** | 6266 | STANDARD | Read an upload, cite its pages, and file it to Knowledge on a press | 1. A brochure line cites its page. 2. Nothing files before "Save it to Knowledge". 3. Mira never reads a file of the thread of another member |
+
+**Fences.** `tests/unit/test_crm_setup_change_set.py` (SET-1a, R8), `tests/unit/test_genui_catalog_lockstep.py` (SET-1b) and `src/app/crm/__tests__/setupStart.test.tsx` (SET-2). SET-1a and SET-2 add their own test. The lockstep test exists today.
+
+**Flag.** `CRM_SETUP_CHAT_ORGS`, default OFF. The flip waits until the owner sees the captures (D218). A dated flip task follows SET-1b (D265).
+
+### 15.6 Order
+
+SET-1a comes first, then SET-1b. Then SET-2 and SET-3 can go in parallel. Products from a price list and presets by industry are later slices.
+
+### 15.7 Single owner
+
+This section owns CRM-SET. CRM-M keeps the pipelines and the Change history. `navigation_shell.md` keeps the dock. `company_context.md` §16 keeps the filing of company content. `personalization.md` §18 keeps setup health, and it may later list the CRM setup as one setup item.
