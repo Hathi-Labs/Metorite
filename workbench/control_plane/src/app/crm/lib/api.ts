@@ -939,6 +939,11 @@ export type CrmModeBody = {
    */
   lead_points?: boolean;
   /**
+   * CRX 10f-1 (task 6199): true when `CRM_PRICES_ORGS` and `CRM_PRODUCTS_ORGS` let
+   * the members of this Native CRM read and change prices. Each other CRM leaves it out.
+   */
+  prices?: boolean;
+  /**
    * CRX 6d (task 6114): true when `CRM_RECYCLE_BIN_ORGS` gives this Native CRM a
    * Recycle bin. Each other CRM leaves it out.
    */

@@ -325,7 +325,7 @@ async def test_r8_a_record_links_to_one_contact(ns, app_engine) -> None:
 async def test_r8_the_module_names_its_maker_and_writes_one_history_row(ns, app_engine) -> None:
     made = await _make(ns, ns.org_a, "Warranty")
     who = _stored_objects(ns, ns.org_a)
-    assert who == {"product": OWNER, made["api_name"]: _admin(ns.org_a).email}
+    assert who == {"product": OWNER, "price": OWNER, made["api_name"]: _admin(ns.org_a).email}
     with ns.admin_engine.connect() as c:
         rows = c.execute(text(
             "SELECT action, reversible, actor_email, summary, after->>'name' FROM crm_change_log "
@@ -369,7 +369,7 @@ async def test_r8_two_creates_that_wait_for_one_row_both_stay(
             held.rollback()
         await asyncio.wait_for(asyncio.gather(*tasks), 30)
     assert set(await _listed(ns, ns.org_a)) == {"First", "Second"}
-    assert len(_object_names(ns, ns.org_a)) == 3
+    assert len(_object_names(ns, ns.org_a)) == 4, "the product, the price and the two modules"
 
 
 async def test_r8_two_requests_at_once_give_two_modules(ns, app_engine) -> None:
@@ -445,9 +445,9 @@ async def test_r8_a_new_release_keeps_the_modules_and_the_products_answer(
                            "ON o.id = f.object_id JOIN apps a ON a.id = o.package_id "
                            "WHERE a.organization_id = CAST(:o AS uuid) AND f.key = 'brand'",
                        o=org) == 1, "the new release reached the org"
-    assert _object_names(ns, ns.org_a) == ["product", "price_list", first, second]
-    assert _object_names(ns, ns.org_b) == ["product", "price_list"]
-    assert set(_stored_objects(ns, ns.org_a)) == {"product", "price_list", first, second}
+    assert _object_names(ns, ns.org_a) == ["product", "price", "price_list", first, second]
+    assert _object_names(ns, ns.org_b) == ["product", "price", "price_list"]
+    assert set(_stored_objects(ns, ns.org_a)) == {"product", "price", "price_list", first, second}
     assert await _names(ns, ns.org_a, f"{MODULES}/{first}/records") == ["kept"]
     again = await _call(ns, _member(ns.org_a), "PATCH",
                         f"{MODULES}/{first}/records/{kept['id']}", {"name": "still kept"})
@@ -665,7 +665,7 @@ async def test_r8_a_mirror_org_reads_and_cannot_write(ns, app_engine) -> None:
         assert r.status_code == 409, (method, target, r.text)
         assert r.json()["detail"]["code"] == "mirror_mode_module"
     assert await _names(ns, ns.org_a, path) == ["kept"]
-    assert list(_stored_objects(ns, ns.org_a)) and len(_stored_objects(ns, ns.org_a)) == 2
+    assert list(_stored_objects(ns, ns.org_a)) and len(_stored_objects(ns, ns.org_a)) == 3
 
 
 async def test_r8_an_imported_module_takes_no_new_record(ns, app_engine) -> None:
@@ -978,7 +978,7 @@ async def test_r8_a_stricter_rule_never_takes_the_products_away(ns, app_engine, 
     monkeypatch.setattr(store, "SYSTEM_MANIFESTS", {"crm": _next_release()})
     r = await _call(ns, _member(ns.org_a), "GET", "/crm/products")
     assert r.status_code == 200, r.text
-    assert _object_names(ns, ns.org_a) == ["product", "price_list", module]
+    assert _object_names(ns, ns.org_a) == ["product", "price", "price_list", module]
     await _make(ns, ns.org_a, "New name")
     path = f"{MODULES}/{module}/records/{kept['id']}"
     again = await _call(ns, _member(ns.org_a), "PATCH", path, {"fields": {"stage": "Done"}})

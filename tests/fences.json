@@ -465,6 +465,7 @@
       "tests/unit/test_crm_module_from_form_r8.py",
       "tests/unit/test_crm_own_modules_r8.py",
       "tests/unit/test_crm_pipelines_native.py",
+      "tests/unit/test_crm_prices_r8.py",
       "tests/unit/test_crm_product_r8.py",
       "tests/unit/test_crm_public_form_deal.py",
       "tests/unit/test_crm_public_form_idem_r8.py",

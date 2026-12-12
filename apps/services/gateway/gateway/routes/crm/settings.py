@@ -151,6 +151,8 @@ from gateway.routes.crm.flags import (
     merge_allowed,
     modules_allowed,
     pipelines_allowed,
+    prices_allowed,
+    products_allowed,
     recycle_bin_allowed,
     saved_funnels_allowed,
     stage_edit_allowed,
@@ -570,6 +572,12 @@ class CrmModeModel(BaseModel):
     lead_points: bool | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
+    #: CRX 10f-1 (task 6199): ``true`` when ``CRM_PRICES_ORGS`` and
+    #: ``CRM_PRODUCTS_ORGS`` both hold the org of this Native CRM. The rail then
+    #: shows Products. Each other CRM leaves it OUT. Each route checks both again.
+    prices: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
     #: CRX 6d (task 6114): ``true`` when ``CRM_RECYCLE_BIN_ORGS`` gives this Native
     #: CRM a Recycle bin. Each other CRM leaves it OUT. The routes check it again.
     recycle: bool | None = Field(
@@ -674,6 +682,8 @@ async def get_crm_mode(
         recycle=True if mode == "native" and recycle_bin_allowed(org) else None,
         merge=True if mode == "native" and merge_allowed(org) else None,
         lead_points=True if mode == "native" and lead_points_allowed(org) else None,
+        prices=(True if mode == "native" and prices_allowed(org) and products_allowed(org)
+                else None),
         task_links=True if task_links_allowed(org) else None,
         form_studio=True if mode == "native" and form_studio_allowed(org) else None,
         form_retry=True if mode == "native" and form_retry_allowed(org) else None,

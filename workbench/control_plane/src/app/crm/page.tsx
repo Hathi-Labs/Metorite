@@ -79,6 +79,7 @@ import { stripDealPipeline } from "./lib/funnelStrip";
 import StageTime from "./components/StageTime";
 import FunnelScreen from "./components/FunnelScreen";
 import ExploreScreen from "./components/ExploreScreen";
+import ProductsScreen from "./components/ProductsScreen";
 import LeadReports from "./components/LeadReports";
 import Reports from "./components/Reports";
 import RecordSheet from "./components/RecordSheet";
@@ -214,6 +215,7 @@ import {
   useImportFlag,
   useLeadReportsFlag,
   useExploreFlag,
+  usePricesFlag,
   useSavedFunnelsFlag,
   useJourneyFlag,
   useBinLeft,
@@ -377,6 +379,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   // CRM-FORMS-UI (task 4934): the Forms tab. Native and `CRM_FORMS_ORGS` on.
   const { gate: formsGate, flagOn: formsFlag, landing: formsLanding, studio: formsStudio, retry: formsRetry, draft: formsDraft, kit: formsKit } = useFormsGate(ctx.mode);
   const formsRow = showFormsRow(ctx.mode, formsFlag);
+  // CRX 10f-1 (task 6199): the Products tab, while `prices` of `GET /crm/mode` is true.
+  const productsRow = usePricesFlag(ctx.mode === "native");
   const [formsReload, setFormsReload] = useState(0);
   // The rail row that a member clicked while the editor held edits (asks through ConfirmDialog).
   const [leaveTab, setLeaveTab] = useState<CrmView["tab"] | null>(null);
@@ -1091,6 +1095,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
             ? "Forecast, funnel, win rate and who is carrying what"
             : view.tab === "forms"
             ? "Lead capture forms for your website"
+            : view.tab === "products"
+            ? "The prices of your products"
             : view.tab === "module"
               ? moduleLabel(modules, view.module)
               : // A list view names itself. With the rail folded, the four
@@ -1165,6 +1171,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
           overlays={overlays}
           states={coreStates}
           forms={formsRow}
+          products={productsRow}
           home={homeEntry}
         />
       </nav>
@@ -1229,7 +1236,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     </Button>
   ) :
     !showHome &&
-    view.tab !== "settings" && view.tab !== "reports" && view.tab !== "module" && view.tab !== "forms" ? (
+    view.tab !== "settings" && view.tab !== "reports" && view.tab !== "module" && view.tab !== "forms" &&
+    view.tab !== "products" ? (
       <Button
         variant="secondary"
         size="sm"
@@ -1352,6 +1360,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
               overlays={overlays}
               states={coreStates}
               forms={formsRow}
+              products={productsRow}
               home={homeEntry}
             />
           </nav>
@@ -1628,6 +1637,9 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                 ) : null
               }
             />
+          ) : view.tab === "products" && productsRow ? (
+            // CRX 10f-1 (task 6199): its own loads and writes, through `lib/prices.ts`.
+            <ProductsScreen />
           ) : view.tab === "forms" ? (
             // CRM-FORMS-UI (task 4934): its own loads and writes, through `FormsApi`.
             <FormsSection

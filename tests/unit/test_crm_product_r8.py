@@ -234,7 +234,7 @@ def _objects_of(p: Any, pid: str) -> list[tuple[str, int]]:
     with p.admin_engine.connect() as c:
         return [(str(n), int(k)) for n, k in c.execute(text(
             "SELECT o.name, (SELECT count(*) FROM studio_object_fields f WHERE f.object_id = o.id) "
-            "FROM studio_objects o WHERE o.package_id = CAST(:p AS uuid)"), {"p": pid}).all()]
+            "FROM studio_objects o WHERE o.package_id = CAST(:p AS uuid) ORDER BY o.name"), {"p": pid}).all()]
 
 
 async def test_r8_two_ensure_calls_give_one_row_and_one_object(ns, app_engine) -> None:  # noqa: F811
@@ -244,7 +244,7 @@ async def test_r8_two_ensure_calls_give_one_row_and_one_object(ns, app_engine) -
     second = await _in_org(ns, ns.org_a, lambda db: store.ensure_system_package(db, "crm"))
     assert first == second
     assert _anchor_rows(ns, ns.org_a) == 1
-    assert _objects_of(ns, first.id) == [("product", 5)]
+    assert _objects_of(ns, first.id) == [("price", 6), ("product", 5)]
     row = _scalar(ns, "SELECT slug || '|' || format || '|' || status FROM apps "
                       "WHERE id = CAST(:i AS uuid)", i=first.id)
     assert row == "system:crm|manifest|draft"
@@ -266,7 +266,7 @@ async def test_r8_two_ensure_calls_at_once_give_one_row(ns, app_engine) -> None:
     for g in got:
         assert isinstance(g, store.SystemPackage) or type(g).__name__ == "StoreBusy", g
     assert _anchor_rows(ns, ns.org_b) == 1
-    assert _objects_of(ns, ok[0].id) == [("product", 5)]
+    assert _objects_of(ns, ok[0].id) == [("price", 6), ("product", 5)]
 
 
 async def test_r8_an_unknown_system_package_is_refused(ns, app_engine) -> None:  # noqa: F811
@@ -316,7 +316,7 @@ async def test_r8_the_studio_routes_give_no_admin_the_crm_package(ns, app_engine
     got = await _call(ns, admin, "GET", f"/studio/packages/{pkg.id}", studio=True)
     assert got.status_code == 404, got.text
     assert _anchor_rows(ns, ns.org_a) == 1
-    assert _objects_of(ns, pkg.id) == [("product", 5)]
+    assert _objects_of(ns, pkg.id) == [("price", 6), ("product", 5)]
 
 
 # ── 5. Company B reads no product of company A ──────────────────────────────

@@ -299,6 +299,14 @@ export function useBulkFlag(enabled: boolean): boolean {
 }
 
 /**
+ * CRX 10f-1 (task 6199): true when the Products tab shows (`prices` of
+ * `GET /crm/mode`, behind `CRM_PRICES_ORGS` and `CRM_PRODUCTS_ORGS`).
+ */
+export function usePricesFlag(enabled: boolean): boolean {
+  return useModeBody(enabled)?.prices === true;
+}
+
+/**
  * CRX 10c (task 6190): true when the Leads list may sort by "Best first"
  * (`lead_points` of `GET /crm/mode`, behind `CRM_LEAD_POINTS_ORGS`).
  */

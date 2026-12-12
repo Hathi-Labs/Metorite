@@ -184,6 +184,12 @@ _PRODUCTS = (
     "no UI. No chat tool reaches it yet. The slice that adds the UI adds the "
     "tool, and moves this row."
 )
+#: CRX 10f-1 (task 6199): the prices of the products, dark behind CRM_PRICES_ORGS.
+_PRICES = (
+    "CRX 10f-1: the dark prices of the catalog products (crm_complete.md 10f). "
+    "No chat tool reaches them yet. 10f-2 adds the cost, and the chat tools of "
+    "the products and the prices come with it, and move these rows."
+)
 
 #: CRX-1a (task 2734): the dark modules that a company makes, behind
 #: CRM_MODULES_ORGS. A row with this reason has no chat tool yet.
@@ -364,6 +370,11 @@ CRM = App(
         # ── products.py (WS-OPS OPM-1b, dark behind CRM_PRODUCTS_ORGS) ──
         Route("GET", "/crm/products", "", "X", reason=_PRODUCTS),
         Route("POST", "/crm/products", "", "X", reason=_PRODUCTS),
+        # ── prices.py (CRX 10f-1, dark behind CRM_PRICES_ORGS) ──
+        Route("GET", "/crm/prices", "", "X", reason=_PRICES),
+        Route("POST", "/crm/prices", "", "X", reason=_PRICES),
+        Route("PATCH", "/crm/prices/{price_id}", "", "X", reason=_PRICES),
+        Route("POST", "/crm/prices/import", "", "X", reason=_PRICES),
         # ── owners ──
         Route("GET", "/crm/owners", "crm_list_owners", "A", off_door=_DOOR_READ, sandbox=True),
         # ── activities ──

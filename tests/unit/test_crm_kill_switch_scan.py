@@ -38,6 +38,8 @@ _SWITCHES = frozenset({
     "crm_merge_orgs",
     # CRX rung 10c: the list of the points of a lead.
     "crm_lead_points_orgs",
+    # CRX rung 10f-1: the list of the prices of the products.
+    "crm_prices_orgs",
     # CRX rung 8a: the list of the links of a task to a record.
     "crm_task_links_orgs",
     # CRX rung 7a: the moves of a mirror, and the read of its old history.
