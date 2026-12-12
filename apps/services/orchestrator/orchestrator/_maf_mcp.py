@@ -87,6 +87,13 @@ The rules:
    With the flag on, each call that does not run in a member's run goes into
    the run's record (``ask_tools.note_skipped_call``), and the end of the
    answer names it. Off, nothing changes.
+   **The class of one operation** (task 6229, owner, 2026-12-12). A server
+   can hide many operations behind one destructive tool, such as
+   ``call_operation(operation_id=...)``. The gate asks the same server for
+   ``describe_operation`` of THIS operation (:mod:`orchestrator.mcp_op_class`),
+   and passes ``mcp_op_class`` to ``decide()``. A ``read`` runs as a granted
+   read, with no card. Any other answer keeps the card. The card says "This
+   can change data in <app>." and never "destructive".
 7. **No stdio.** Nothing here builds an ``MCPStdioTool`` (D85). Fence:
    ``tests/unit/test_no_mcp_stdio.py``.
 8. **Tools on demand** (WS-8c items 22 to 30). Each tool is built with MAF's
@@ -243,6 +250,9 @@ from acb_common.secret_shapes import REDACTION_SHAPES
 from acb_common.url_mask import HELD_MIN as _SHARED_HELD_MIN
 from acb_common.url_mask import key_like as _key_like
 from acb_skills.permission_policy import MCP_HINT_NAMES
+
+from orchestrator.mcp_op_class import DESCRIBE_TOOL, GENERIC_TOOL, OpClass, OpClassifier
+from orchestrator.mcp_op_class import READ as READ_CLASS
 
 if TYPE_CHECKING:
     from agent_framework import FunctionInvocationContext
@@ -3394,26 +3404,29 @@ def _hidden_line(hidden: list[str], partly: list[str] | None = None) -> str:
 
 #: The first sentence of the card of a server that is set to always confirm.
 ALWAYS_CONFIRM_LINE = "This server is set to always confirm."
+#: Task 6229: the card sentence of a call that can write, or that nobody can
+#: tell is a read. ``{app}`` is the shown name of the server.
+CHANGE_LINE = "This can change data in {app}."
 
 
-def _hint_line(hints: dict[str, bool] | None, always_confirm: bool = False) -> str:
-    """The first sentence of a card: what the server says about the tool.
+def _hint_line(hints: dict[str, bool] | None, always_confirm: bool = False,
+               server: str = "", op_class: str | None = None) -> str:
+    """The first sentence of a card, or "" when the call is a read.
 
     MCP-NC1: a card shows for "always confirm", for an untrusted answer and
-    for a gate fault, and each of them can show a read-only tool. So the
-    sentence says "read-only" whenever the hints say so, with or without the
-    switch line."""
+    for a gate fault, and each of them can show a read-only tool. Task 6229
+    (owner, 2026-12-12): the card says what it means in plain words. A tool
+    whose hints show a read, and a call whose class is ``read``
+    (:mod:`orchestrator.mcp_op_class`), add no sentence. Each other case says
+    "This can change data in <app>.", where *server* is the shown name. The
+    word "destructive" is not on the card."""
     from acb_skills.permission_policy import mcp_needs_confirmation
 
-    if not hints:
-        line = "The server sent no hints for this tool."
-    elif not mcp_needs_confirmation(hints):
-        line = "The server marks this tool as read-only."
-    elif hints.get("destructiveHint") is True:
-        line = "The server marks this tool as destructive."
-    else:
-        line = "The server does not mark this tool as read-only."
-    return f"{ALWAYS_CONFIRM_LINE} {line}" if always_confirm else line
+    reads = op_class == READ_CLASS or (bool(hints) and not mcp_needs_confirmation(hints))
+    line = "" if reads else CHANGE_LINE.format(app=_shown_name(server) if server else "this app")
+    if always_confirm:
+        return f"{ALWAYS_CONFIRM_LINE} {line}".strip()
+    return line
 
 
 def acts_as_line(acts_as: tuple[str, str] | None) -> str:
@@ -3431,7 +3444,8 @@ def acts_as_line(acts_as: tuple[str, str] | None) -> str:
 def card_text(server: str, tool: str, arguments: dict[str, Any],
               meta: ToolMeta | None, fallback_description: str = "",
               local: str = "", always_confirm: bool = False,
-              acts_as: tuple[str, str] | None = None) -> tuple[str, str, str]:
+              acts_as: tuple[str, str] | None = None,
+              op_class: str | None = None, op_summary: str = "") -> tuple[str, str, str]:
     """The title, detail and body of the card for one MCP call.
 
     The title names the LOCAL tool name of MAF (*local*), in
@@ -3457,6 +3471,9 @@ def card_text(server: str, tool: str, arguments: dict[str, Any],
         raise CardTooLong("size")
     head = f"Arguments:\n{shown}\n{_hidden_line(hidden, partly)}\n{DESCRIPTION_LABEL}\n"
     description = (meta.description if meta is not None else fallback_description) or ""
+    if op_summary.strip():
+        # Task 6229: the summary of THIS operation replaces the generic text.
+        description = op_summary
     description = _visible(description.strip()) or "(no description)"
     room = max(0, _BODY_CHARS - len(head))
     if len(description) > room:
@@ -3464,7 +3481,8 @@ def card_text(server: str, tool: str, arguments: dict[str, Any],
     shown_server, shown_tool = _shown_name(server), _shown_name(tool)
     title = f"Run the MCP tool {_local_name(local or tool)}?"
     acts = acts_as_line(acts_as)
-    detail = (f"{_hint_line(meta.hints if meta else None, always_confirm)} "
+    hint = _hint_line(meta.hints if meta else None, always_confirm, server, op_class)
+    detail = ((f"{hint} " if hint else "")
               + (f"{acts} " if acts else "")
               + f"Server: {shown_server} · Tool: {shown_tool}")
     return title, detail, head + description
@@ -3767,6 +3785,8 @@ def _make_gate_class() -> type:
             # Task 3896, fix round 1: the server-side errors of each
             # (server, tool) in this run. One gate serves one run.
             self.server_errors: dict[tuple[str, str], int] = {}
+            # Task 6229: the class of each operation of a generic tool, for one run.
+            self.op_classes = OpClassifier()
 
         def owner_of(self, function: Any) -> tuple[str, str, ToolMeta | None]:
             """The server name, the remote tool name and its hints (:func:`_owner_of`)."""
@@ -3804,7 +3824,7 @@ def _make_gate_class() -> type:
         async def _gate(self, context: Any, call_next: Callable[[], Any], rec: dict[str, Any]) -> None:
             from acb_skills.ask_tools import SKIP_NOT_APPROVED, SKIP_REFUSED
             from acb_skills.egress import _from_mcp
-            from acb_skills.permission_policy import MCP_NO_CARD_CODES
+            from acb_skills.permission_policy import MCP_NO_CARD_CODES, mcp_needs_confirmation
             from acb_skills.tool_guard import tool_name
 
             from orchestrator._tool_injection import _permission_gate
@@ -3870,6 +3890,15 @@ def _make_gate_class() -> type:
             # counts as marked from its start (:func:`server_after_mail`).
             from acb_skills.egress import session_is_marked
 
+            marked = await session_is_marked() or server_after_mail(owner)
+            op_class: OpClass | None = None
+            if (api is None and owner is not None and member_fact and granted and not always
+                    and not read_only_key and marked and _read_grant_on()
+                    and meta is not None and mcp_needs_confirmation(meta.hints)):
+                # Task 6229: a generic tool (``call_operation``) gets the class
+                # of THIS operation. It matters only where ``decide()`` can
+                # use it: step 3a of a member's run, on a granted server.
+                op_class = await self._op_class(owner, server, remote, arguments)
             allowed, reason = _permission_gate(
                 name, arguments, surface="mcp_tool",
                 facts={"mcp_tool": True,
@@ -3878,8 +3907,10 @@ def _make_gate_class() -> type:
                        "mcp_read_only_key": read_only_key,
                        "mcp_member_present": member_fact,
                        # PERM-1: only a real True counts (``_granted_read``).
-                       "mcp_granted": granted is True},
-                after_untrusted_answer=await session_is_marked() or server_after_mail(owner),
+                       "mcp_granted": granted is True,
+                       # Task 6229: only the exact string "read" counts.
+                       "mcp_op_class": op_class.kind if op_class is not None else None},
+                after_untrusted_answer=marked,
             )
             if not allowed:
                 rec["outcome"] = "refused"
@@ -3939,7 +3970,9 @@ def _make_gate_class() -> type:
                 card = card_text(server, remote, arguments, meta,
                                  str(getattr(function, "description", "") or ""),
                                  local=name, always_confirm=always,
-                                 acts_as=server_acts_as(owner))
+                                 acts_as=server_acts_as(owner),
+                                 op_class=op_class.kind if op_class is not None else None,
+                                 op_summary=op_class.summary if op_class is not None else "")
             except Exception:  # CardTooLong, or a fault: no whole card, no call
                 _log.info("mcp.confirm", server=server, tool=name, outcome="card_too_long")
                 rec["outcome"] = "card_refused"
@@ -3953,6 +3986,24 @@ def _make_gate_class() -> type:
             _log.info("mcp.confirm", server=server, tool=name, outcome="approved")
             rec["outcome"] = "card_approved"
             await remote_call()
+
+        async def _op_class(self, owner: Any, server: str, remote: str,
+                            arguments: dict[str, Any]) -> OpClass | None:
+            """The class of one call of a generic tool, or None (task 6229).
+
+            The SAME server must list ``describe_operation``. A fault gives
+            None, so the card asks as before."""
+            try:
+                if remote != GENERIC_TOOL:
+                    return None
+                described = tool_meta(owner, DESCRIBE_TOOL)
+                return await self.op_classes.classify(
+                    owner, server, remote, arguments,
+                    described.hints if described is not None else None)
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001
+                return None
 
         @staticmethod
         async def _confirmed(card: tuple[str, str, str]) -> bool:
