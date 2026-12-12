@@ -1,0 +1,142 @@
+"""The read door of the Foreman, ``GET /foreman/map`` (FORGE-W12a, task 6204).
+
+Spec: ``project-docs/specs/metorite_forge.md`` §4.2. The gateway half is
+``gateway/routes/foreman_map.py``. The sibling door is :mod:`foreman_door`.
+
+The Foreman screen needs the agent map and the machines of its member. The
+token of a Foreman holds ``box:runner`` and nothing else (Q18), so it cannot
+call ``get_agent_map`` or ``list_agent_machines``. This door signs ONE call to
+the gateway, and the gateway calls the same two reads. The edge adds no
+query, no store and no cache.
+
+**The answer.** ``{"map": ..., "machines": ...}`` and no other key. ``map`` is
+shaped by :func:`tools.agent_map`, and ``machines`` by
+:func:`tools.agent_machines`, the functions of the two MCP tools. So the pinned
+keys and the untrusted-text marks are the same.
+
+**No full address leaves.** The two reads hold the address of a person in
+some values. :func:`masked` keeps the first character, ``...`` and the domain
+of each address in each string of the answer, for example
+``a...@example.com``. Only this door masks. The two tools are not changed.
+
+**The order of the checks.** The token, the dark flag
+``AGENT_BOX_HEALTH_ORGS``, the scope ``box:runner``, the request shape, the
+signing key, then the call. The token check is :func:`foreman_door._caller`,
+so a token answers here as it answers at the sync door. The gateway gives the
+ONE 404 of the map while ``AGENTS_VIEW_ORGS`` or ``AGENT_MAP_ORGS`` leaves the
+organization out, and this door gives the same 404 body.
+
+**No second try, no limiter (edge rule 8).** An outage, a time-out or a 5xx
+gives 503 with the words of the sync door. A log line holds no value.
+"""
+from __future__ import annotations
+
+import re
+from typing import Any
+
+from acb_auth import agent_oauth, agent_signing
+from acb_common import get_logger
+from fastapi import Request
+from fastapi.responses import Response
+
+from agent_edge import tools
+from agent_edge.connector_link import OUTAGE_RETRY_AFTER_S, _answer, _not_found, _Refused
+from agent_edge.foreman_door import INVALID_TOKEN, UNAVAILABLE, _caller
+from agent_edge.gateway_client import Answer, GatewayUnreachable
+from agent_edge.gateway_client import get as gateway_get
+
+_log = get_logger("agent_edge.foreman_map_door")
+
+PATH = agent_oauth.FOREMAN_MAP_ROUTE
+
+#: The two keys of a good answer, and no other.
+ANSWER_KEYS: tuple[str, ...] = ("map", "machines")
+
+#: An address in a text: a local part, ``@`` and a domain with a dot. The
+#: domain stays, and the local part keeps its first character.
+_ADDRESS = re.compile(
+    r"([^\s@\"'<>(),;:\[\]{}]+)@"
+    r"([A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+    r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+)")
+
+
+def _mask_one(found: re.Match[str]) -> str:
+    return f"{found.group(1)[0]}...@{found.group(2)}"
+
+
+def masked(value: Any) -> Any:
+    """*value* with each address in each string masked. Keys stay, because
+    each key of the two shapes is a fixed word or a pattern with no ``@``."""
+    if isinstance(value, str):
+        return _ADDRESS.sub(_mask_one, value)
+    if isinstance(value, list):
+        return [masked(item) for item in value]
+    if isinstance(value, dict):
+        return {key: masked(item) for key, item in value.items()}
+    return value
+
+
+def _shaped(body: Any) -> dict[str, Any] | None:
+    """The two shaped keys of a good answer, or ``None`` for another shape."""
+    if not isinstance(body, dict):
+        return None
+    try:
+        out = {"map": tools.agent_map(body.get("map")),
+               "machines": tools.agent_machines(body.get("machines"))}
+    except tools.ToolError:
+        return None
+    return masked(out)
+
+
+def _mapped(answer: Answer) -> Response:
+    """The answer of the door for an answer of the gateway. No text of the
+    gateway goes out (edge rule 13)."""
+    status, body = answer.status, answer.body
+    if status == 200:
+        shaped = _shaped(body)
+        if shaped is not None:
+            return _answer(shaped)
+        _log.warning("agent_edge.foreman_map_answer_shape")
+    elif status == 401:
+        # Never `revoked`: a 401 of the gateway can mean a key or a clock.
+        return _answer({"error": INVALID_TOKEN}, 401)
+    elif status == 403:
+        code = body.get("detail") if isinstance(body, dict) else None
+        only = agent_oauth.BOX_ONLY_CODE
+        return _answer({"error": only if code == only else "not_allowed"}, 403)
+    elif status == 404:
+        return _not_found()
+    return _answer({"error": UNAVAILABLE}, 503, answer.retry_after or OUTAGE_RETRY_AFTER_S)
+
+
+async def _serve(request: Request) -> Response:
+    caller = await _caller(request)
+    if not agent_oauth.box_health_allowed(caller.lookup.organization_id):
+        return _not_found()
+    if not tools.is_box_runner(caller):
+        raise _Refused(403, agent_oauth.BOX_ONLY_CODE)
+    if request.url.query:
+        raise _Refused(400, "invalid_request")
+    key = agent_signing.signing_key()
+    if key is None:
+        raise _Refused(503, UNAVAILABLE)
+    try:
+        answer = await gateway_get(key, caller.lookup, PATH)
+    except GatewayUnreachable:
+        raise _Refused(503, UNAVAILABLE) from None
+    return _mapped(answer)
+
+
+async def read(request: Request) -> Response:
+    """``GET /foreman/map``."""
+    try:
+        return await _serve(request)
+    except _Refused as refused:
+        return _answer({"error": refused.error}, refused.status,
+                       OUTAGE_RETRY_AFTER_S if refused.status == 503 else None)
+    except Exception as exc:  # the class only: a message can echo a value
+        _log.warning("agent_edge.foreman_map_failed", error=type(exc).__name__)
+        return _answer({"error": UNAVAILABLE}, 503, OUTAGE_RETRY_AFTER_S)
+
+
+__all__ = ["ANSWER_KEYS", "PATH", "masked", "read"]
