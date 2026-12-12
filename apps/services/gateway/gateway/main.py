@@ -3060,6 +3060,14 @@ from gateway.routes.foreman_sync import router as _foreman_sync_router  # noqa: 
 
 app.include_router(_foreman_sync_router)
 
+# FORGE-W12a (metorite_forge.md §4.2): the read of the Foreman screen, for a
+# box token with `box:runner` only. It calls the map read and the machines
+# read. Dark: 404 while `AGENT_BOX_HEALTH_ORGS`, `AGENTS_VIEW_ORGS` or
+# `AGENT_MAP_ORGS` leaves the caller's org out.
+from gateway.routes.foreman_map import router as _foreman_map_router  # noqa: E402
+
+app.include_router(_foreman_map_router)
+
 try:
     # WS-MCP SW-94 — one policy store for agent work (agent_coordination.md
     # §3.11.5 and SW-94): the save of a policy row. Ships dark: 404 while
