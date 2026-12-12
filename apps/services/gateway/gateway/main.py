@@ -2835,9 +2835,11 @@ try:
     # D272 TC-WA-1 (task 4485): the door of the WhatsApp link service, in
     # PUBLIC_ROUTES above (team_chats.md §7.12.2). `test_wa_trial_ingest_r8.py`
     # fails if this mount is lost.
+    from gateway.routes.team_chats.wa_door import check_schemas as _check_wa_schemas
     from gateway.routes.team_chats.wa_door import door_router as _team_chats_door_router
 
     app.include_router(_team_chats_door_router)
+    _check_wa_schemas()
 except Exception:  # pragma: no cover
     pass
 

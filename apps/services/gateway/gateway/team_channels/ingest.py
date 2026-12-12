@@ -304,16 +304,21 @@ def _digits(address: str | None) -> str | None:
     return digits if 0 < len(digits) <= _MAX_DIGITS else None
 
 
+#: The ``failure`` of a message that the store cannot hold: a fault of the
+#: data of one row (SQLSTATE class 22), never of the database.
+ROW_INVALID = "InvalidRow:22023"
+
+
 def _row(m: SourceMessage) -> dict[str, Any]:
     """The columns of one message. A key, a kind or a time that the store
     cannot hold is a fault of the source, and it stops the import."""
     key = clean_text(m.source_key or "", _MAX_KEY + 1)
     if not key or len(key) > _MAX_KEY:
-        raise IngestError("bad_key", "a message key has 1 to 255 characters")
+        raise IngestError("bad_key", "a message key has 1 to 255 characters", ROW_INVALID)
     if m.kind not in KINDS:
-        raise IngestError("bad_kind", "unknown message kind")
+        raise IngestError("bad_kind", "unknown message kind", ROW_INVALID)
     if m.sent_at.tzinfo is None:
-        raise IngestError("bad_time", "a message time needs a time zone")
+        raise IngestError("bad_time", "a message time needs a time zone", ROW_INVALID)
     return {
         "source_key": key,
         "sent_at": m.sent_at,
@@ -509,11 +514,25 @@ async def forget_importer(db: Any, email: str) -> int:
 
 # ── The live source: an edit, a delete and the holes (TC-WA-1) ─────────────
 
+#: What happened in a group goes with its message (D-TCH-9). An UPDATE fires
+#: no cascade, so an edit and a delete drop the insights of the old text in
+#: the same statement, and the marks go by their cascade. The statement gives
+#: the count of the changed rows.
+_DROP_INSIGHTS = f""",
+dropped AS (
+    DELETE FROM team_channel_insights
+     WHERE organization_id = {_BOUND_ORG}
+       AND channel_id = CAST(:cid AS uuid)
+       AND message_id IN (SELECT id FROM changed)
+)
+SELECT count(*) FROM changed"""
+
 #: The edit of one message of the live source. Only the sender of the target
 #: edits it: the same id at the provider, or the same digits of a phone. One
 #: person shows as a LID in one message and as a phone in the next. A deleted
 #: row stays deleted.
 _EDIT_SQL = f"""
+WITH changed AS (
 UPDATE team_channel_messages
    SET body = CAST(:body AS text), media_name = CAST(:media AS text), edited = true
  WHERE organization_id = {_BOUND_ORG}
@@ -523,12 +542,14 @@ UPDATE team_channel_messages
    AND kind <> 'deleted'
    AND ((CAST(:sid AS text) IS NOT NULL AND sender_id = CAST(:sid AS text))
         OR (CAST(:phone AS text) IS NOT NULL AND sender_address = CAST(:phone AS text)))
-RETURNING 1
+RETURNING id
+){_DROP_INSIGHTS}
 """
 
 #: The delete of one message of the live source: the text goes, and the row
 #: stays as a mark. ``:admin`` is the rule of :func:`admin_delete_erases`.
 _DELETE_SQL = f"""
+WITH changed AS (
 UPDATE team_channel_messages
    SET kind = 'deleted', body = '', media_name = NULL
  WHERE organization_id = {_BOUND_ORG}
@@ -538,7 +559,8 @@ UPDATE team_channel_messages
    AND (CAST(:admin AS boolean)
         OR (CAST(:sid AS text) IS NOT NULL AND sender_id = CAST(:sid AS text))
         OR (CAST(:phone AS text) IS NOT NULL AND sender_address = CAST(:phone AS text)))
-RETURNING 1
+RETURNING id
+){_DROP_INSIGHTS}
 """
 
 #: The keys of the source that the channel holds, out of *keys*.
@@ -629,7 +651,8 @@ async def apply_change(
 
     An edit applies only when its sender is the sender of the target. A delete
     applies from that sender, or with *by_admin* while
-    :func:`admin_delete_erases` holds. ``sender_address`` is a phone: only its
+    :func:`admin_delete_erases` holds. The insights of the old text go in the
+    same statement (D-TCH-9). ``sender_address`` is a phone: only its
     digits count, and a LID gives none. Raises ``bad_source``, ``bad_op``,
     ``no_channel`` and :class:`IngestError`.
     """
@@ -652,8 +675,7 @@ async def apply_change(
     else:
         params["admin"] = bool(by_admin) and admin_delete_erases()
         sql = _DELETE_SQL
-    changed = (await _run(db, sql, params, op)).first() is not None
-    return changed
+    return int((await _run(db, sql, params, op)).scalar_one()) > 0
 
 
 async def held_keys(db: Any, channel_id: Any, source: str, keys: Iterable[str]) -> set[str]:

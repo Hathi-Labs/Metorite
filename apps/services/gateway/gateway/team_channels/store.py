@@ -106,7 +106,14 @@ class ReaderError(TeamChannelError):
 
 class TeamStoreError(TeamChannelError):
     """The database refused a statement that holds the address of a member. The
-    error holds no value of it, and no link to the error of the database."""
+    error holds no value of it, and no link to the error of the database.
+
+    ``failure`` is the class and the SQLSTATE, such as ``IntegrityError:23503``.
+    It holds no value of the statement."""
+
+    def __init__(self, code: str, message: str, failure: str = "") -> None:
+        super().__init__(code, message)
+        self.failure = failure
 
 
 def _failure(exc: SQLAlchemyError) -> str:
@@ -124,7 +131,8 @@ async def _execute(db: Any, sql: str, params: dict[str, Any]) -> Any:
     except SQLAlchemyError as exc:
         failed = _failure(exc)
     # Outside the `except`, so the new error keeps no link to the old one.
-    raise TeamStoreError("store_failed", f"the database refused the statement ({failed})")
+    raise TeamStoreError("store_failed", f"the database refused the statement ({failed})",
+                         failed)
 
 
 @dataclass(frozen=True)

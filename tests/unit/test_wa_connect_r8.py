@@ -34,6 +34,8 @@ Mutation table (R7). Each row names a mutation and the test that it breaks.
 | M10 | ``_CHILD_TABLES`` drops the links | ``test_item13_a_remove_of_the_group_takes_its_links_and_gaps`` |
 | M11 | the purge drops ``wa_link.forget_member`` | ``test_item13_the_purge_clears_started_by_and_linked_by`` |
 | M12 | ``start_pairing`` takes over a pairing of another admin | ``test_a_second_admin_gets_pairing_by_other`` |
+| M13 | a store fault of an event holds the line | ``test_an_event_that_the_database_refuses_is_a_row_fault`` |
+| M14 | the cap counts a group that no admin linked | ``test_item9_the_1201st_message_of_an_org_in_a_minute_gets_a_503`` |
 
 Run (real Postgres)::
 
@@ -114,6 +116,24 @@ def test_item14_the_flag_needs_both_lists(monkeypatch) -> None:
         monkeypatch.setattr(s, "team_chats_connect_orgs", connect, raising=False)
         assert team_chats_connect_allowed(org) is want, (chats, connect)
     assert team_chats_connect_allowed(None) is False
+
+
+def test_the_schemas_load_in_the_checkout_and_a_missing_one_logs_one_line(
+        monkeypatch, tmp_path, caplog) -> None:
+    from gateway.team_channels import wa_wire
+
+    assert wa_wire.schemas_present() and wa_door.check_schemas()
+    monkeypatch.setattr(wa_wire, "CONTRACT", tmp_path)
+    wa_wire._validator.cache_clear()
+    try:
+        with kit.captured(monkeypatch, caplog) as shown:
+            assert wa_door.check_schemas() is False
+            text = shown()
+        assert text.count("wa_door_schemas_missing") == 1
+    finally:
+        monkeypatch.undo()
+        wa_wire._validator.cache_clear()
+    assert wa_wire.schemas_present()
 
 
 def test_item13_the_purge_calls_the_forget_of_the_device_and_the_links() -> None:
@@ -604,6 +624,10 @@ async def test_item9_the_1201st_message_of_an_org_in_a_minute_gets_a_503(
     def hundred(n: int) -> list[dict[str, Any]]:
         return [kit.message(f"F{n}-{i}") for i in range(100)]
 
+    # A busy group that no admin linked counts nothing.
+    for n in range(13):
+        got = await _send(ns, ns.a, kit.batch(kit.DEVICE_A, kit.GROUP_2, *hundred(100 + n)))
+        assert (got.status, got.body) == (200, {"stored": []}), n
     for n in range(12):
         got = await _send(ns, ns.a, kit.batch(kit.DEVICE_A, kit.GROUP, *hundred(n)))
         assert got.status == 200, n
@@ -612,6 +636,19 @@ async def test_item9_the_1201st_message_of_an_org_in_a_minute_gets_a_503(
     other = await _send(ns, ns.b, kit.batch(kit.DEVICE_B, kit.GROUP, kit.message("B-1")))
     assert other.body == {"stored": ["B-1"]}
     assert _messages(ns, ns.a) == 1200
+
+
+@_DB_GATE
+async def test_an_event_that_the_database_refuses_is_a_row_fault(ns, monkeypatch) -> None:
+    """A ``connected`` for an org with no organization row fails the foreign
+    key (SQLSTATE 23503). A fault of one row never holds the line."""
+    from acb_common import get_settings
+
+    ghost = str(uuid.uuid4())
+    monkeypatch.setattr(get_settings(), "team_chats_orgs", "*", raising=False)
+    monkeypatch.setattr(get_settings(), "team_chats_connect_orgs", "*", raising=False)
+    got = await _send(ns, ghost, kit.event(kit.DEVICE_A, "connected", "X"), kit.EVENT)
+    assert (got.status, got.signed, got.body) == (200, True, {"stored": []})
 
 
 @_DB_GATE

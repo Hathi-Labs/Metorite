@@ -36,6 +36,8 @@ Mutation table (R7). Each row names a mutation and the test that it breaks.
 | M14 | an offline gap writes one row only | ``test_item12_an_offline_gap_covers_each_linked_group`` |
 | M15 | ``close_gaps`` closes nothing | ``test_item12_a_message_with_the_id_of_a_gap_closes_it`` |
 | M16 | the door logs the body | ``test_item13_no_log_line_holds_a_text_a_name_a_phone_or_a_group`` |
+| M17 | an edit or a delete keeps the insights | ``test_item9_a_delete_or_an_edit_takes_the_insights_of_the_old_text`` |
+| M18 | ``bad_key`` carries no row failure | ``test_item11_a_message_that_the_store_cannot_hold_is_a_row_fault`` |
 
 Run (real Postgres)::
 
@@ -405,6 +407,57 @@ async def test_item9_a_delete_applies_from_the_sender_or_with_by_admin(ns) -> No
     assert _rows(ns, cid)[0][1:3] == ("deleted", "")
 
 
+async def _insight_of(w: Any, cid: str, key: str) -> None:
+    """One insight of the message *key*, as the job writes it."""
+    from gateway.team_channels import insights
+
+    mid = kit.admin(w.p, w.a, "SELECT id::text FROM team_channel_messages "
+                              "WHERE channel_id = CAST(:c AS uuid) AND source_key = :k",
+                    c=cid, k=key)[0][0]
+    async with kit.bound(w.dsn, w.a) as db:
+        assert await insights.add(db, cid, [insights.NewInsight(
+            message_id=mid, kind="promise", label="Send the quote", due_on=None,
+            sure=True)]) == 1
+
+
+async def _seen(w: Any, who: str) -> tuple[int, int]:
+    """(insights, items of My Day) that *who* reads now."""
+    from gateway.team_channels import insights, my_day
+    from gateway.team_channels.chat_read import readable_channels
+
+    async with kit.bound(w.dsn, w.a) as db:
+        channels = await readable_channels(db, _email(who))
+        found = [i for c in channels for i in await insights.read(db, c)]
+        return len(found), len(await my_day.items(db, channels, _email(who)))
+
+
+@_DB_GATE
+@pytest.mark.parametrize("op", ["delete", "edit"])
+async def test_item9_a_delete_or_an_edit_takes_the_insights_of_the_old_text(
+        ns, op: str) -> None:
+    """D-TCH-9: an insight goes with its message. An UPDATE fires no cascade,
+    so the writer drops the insights itself. The marks go by their cascade."""
+    cid = await _link(ns)
+    await _send(ns, kit.batch(kit.DEVICE_A, kit.GROUP, kit.message("I1", body="I will send it"),
+                              kit.message("I2", body="other")))
+    await _insight_of(ns, cid, "I1")
+    await _insight_of(ns, cid, "I2")
+    kit.admin(ns.p, ns.a, "INSERT INTO team_channel_insight_marks (organization_id, "
+                          "insight_id, user_id, state) SELECT organization_id, id, "
+                          "CAST(:u AS uuid), 'not_needed' FROM team_channel_insights "
+                          "WHERE organization_id = CAST(:o AS uuid)", u=ns.uid["admin"])
+    assert await _seen(ns, "asha") == (2, 2)
+    got = await _send(ns, kit.batch(kit.DEVICE_A, kit.GROUP, kit.message(
+        "I3", op=op, target="I1", body="new words")))
+    assert got.body == {"stored": ["I3"]}
+    assert await _seen(ns, "asha") == (1, 1)
+    left = kit.admin(ns.p, ns.a, "SELECT m.source_key FROM team_channel_insights i "
+                                 "JOIN team_channel_messages m ON m.id = i.message_id "
+                                 "WHERE i.organization_id = CAST(:o AS uuid)")
+    assert [r[0] for r in left] == ["I2"]
+    assert kit.count(ns.p, ns.a, "team_channel_insight_marks") == 1
+
+
 def test_item9_the_rule_of_an_admin_delete_is_one_function() -> None:
     assert ingest.admin_delete_erases() is True
 
@@ -449,6 +502,17 @@ async def test_item11_a_database_fault_is_a_signed_503(ns, monkeypatch) -> None:
     monkeypatch.setattr(ingest, "ingest_messages", down)
     got = await _send(ns, kit.batch(kit.DEVICE_A, kit.GROUP, kit.message("S2")))
     assert (got.status, got.signed, got.body) == (503, True, {})
+    assert _rows(ns, cid) == []
+
+
+@_DB_GATE
+async def test_item11_a_message_that_the_store_cannot_hold_is_a_row_fault(ns) -> None:
+    """A key that is empty after the clean of the text fails the check of
+    ``ingest._row``. It must never hold the line: a signed 200, no row."""
+    cid = await _link(ns)
+    got = await _send(ns, kit.batch(kit.DEVICE_A, kit.GROUP, kit.message("\u0000"),
+                                    kit.message("OK1")))
+    assert (got.status, got.signed, got.body) == (200, True, {"stored": []})
     assert _rows(ns, cid) == []
 
 
