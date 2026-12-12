@@ -4,6 +4,10 @@
 code on 2026-08-24 · §2's `/calendar` GATE CORRECTED 2026-08-25** (anchors below
 were read from the tree that day; re-verify every path at dispatch, R4/§1.4).
 
+**2026-12-12, task 6237 (ORG-USAGE): §12 is the usage report of the Organisation
+app. It is SPEC ONLY, and nothing is built.** An agent verified it against code on
+2026-12-12. Owner decision D273.
+
 **2026-11-30, task 4535 (QW-4): My WhatsApp is `preview` again.** The live set of
 §2 held fourteen panes then. It holds fifteen since 2026-12-11. Owner decision D241.18.
 
@@ -71,6 +75,8 @@ wins and this file is the bug.
 6. **A nav that never lies** — one resolution contract shared by the sidebar,
    the mobile drawer and the home grid, with a defined answer for *unresolved*
    and for *transiently unreachable* (§8).
+7. **The usage report** — a Usage tab of Organisation with counts for each
+   member, for admins only (§12, D273).
 
 ### Non-goals — named so nobody builds them from this file
 
@@ -364,6 +370,8 @@ tabs:
    connected mailboxes. An admin sees the counts and never the mail (D-EM-4).
    `email_app_master_plan.md` §10.4.3, subsection EM-T3d, owns this tab.
 
+A sixth tab, **Usage**, is SPEC ONLY. §12 owns it (D273, task 6237).
+
 **Unassigned is a first-class state, not an absence.** A member whose seat was
 released stays on the roster, stays `active`, and shows as *Unassigned* with an
 enabled Assign control. That is the directive's second bullet and the reason the
@@ -563,6 +571,10 @@ slug.
 
 §4.4. An agent reports what is held and stops.
 
+### ORG-USAGE-1 to ORG-USAGE-4 · The usage report — **AGENT-SAFE** · 📐 SPEC ONLY
+
+§12.8 holds the four slices, with their done-when items and fences.
+
 ---
 
 ## 10. Verification commands
@@ -588,6 +600,8 @@ cd workbench/operator_console && npx tsc --noEmit && npx vitest run
 
 ⚠️ Never run `tests/unit/` as a bare directory (CLAUDE.md §6) — name the files.
 
+The commands of the usage report are in §12.10.
+
 ---
 
 ## 11. Owner gates, restated so they are refused by name
@@ -604,3 +618,450 @@ cd workbench/operator_console && npx tsc --noEmit && npx vitest run
    (D89).** The app's spec carries its "Shell manifest" section (R9).
    `src/lib/shell/seams.test.ts` names no debt for the app. An app that still
    mounts its own palette, bell, rail or ⌘K listener is not ready to sell.
+5. **Each flip of `MEMBER_USAGE_ORGS`** — §12.7 and §12.11. The order of §12.5
+   rule 4 binds each flip.
+
+---
+
+## 12. The usage report — ORG-USAGE (D273)
+
+**Status: 📐 SPEC ONLY, nothing built. Written on 2026-12-12 and verified against
+code on 2026-12-12, at `origin/main` `b29e18ae20`.** Metorite task 6237. Owner
+decision **D273**. The four slices have no board task yet. Re-verify each anchor
+at dispatch.
+
+### 12.1 The owner's words
+
+```text
+"In the organization app, I want to be able to generate a report of how many queries and how much AI everybody in a particular organization is using. This is so that admins can understand the usage levels of all the people within their organization for an entire day or week and be able to know how many people are actually using the app at what level. They can reprimand people who are not using the platform."
+"yes, build the usage report with your recommendations"
+```
+
+The owner accepted six recommendations on the same day. D273 records them. In
+short:
+
+1. Company admins see the report. Managers do not.
+2. The report shows numbers only, for each person: days active, questions asked,
+   AI used, apps used and last active.
+3. An admin can sort by any column. The report gives no score and no league
+   table.
+4. Each person sees their own numbers, with the line "Admins can see your usage
+   counts, never your messages."
+5. AI shows in credits. The rupee value shows only on the company total.
+6. D273 amends D192.5 (ALN-Q5) for usage counts only. It builds on D66(b).
+
+### 12.2 Scope and non-goals
+
+**In scope:**
+
+1. A sixth tab of Organisation, **Usage**. It shows one row for each member, with
+   five counts over a window (ORG-USAGE-1).
+2. Any date range, and a CSV file of the same table (ORG-USAGE-2).
+3. The member's own numbers, the notice line, and a record of the last visit
+   (ORG-USAGE-3).
+4. A weekly summary card for admins on My Day (ORG-USAGE-4).
+
+**Non-goals.** Nobody builds these from this section.
+
+- **No content.** The report never shows a message text, a chat title, a tool
+  text, a task title or a file name.
+- **No score and no rank.** No overall score, no rank number, no colour or badge
+  for a low or a high person, and no "least active" list. A sortable table is
+  the only order.
+- **No member-to-member view.** A member sees only their own row (D12).
+- **No manager view** (D273 point 1).
+- **No unit below a day.** No hour, no minute, no time online and no idle time.
+- **No new grant word.** §12.4 uses a capability that exists.
+- **No control.** The report blocks nothing and caps nothing. A cap rests on an
+  identity that H-73 has not fixed.
+- **No message to a member** about their usage. Reach (D103) is not used.
+- **No change to the Billing page.** Q-USAGE-1 holds the question about its
+  table of spend for each person.
+
+### 12.3 What each column counts
+
+**The window.** A day is a calendar day in India (`store.RANGE_TZ`,
+`customer_console/store.py:1798`). The operator ranges use the same rule, and
+`test_customer_console_usage_range.py` fences it. The start day and the end day
+are both inside. ORG-USAGE-1 reads the last 7 days, today included. ORG-USAGE-2
+adds any range up to `USAGE_MAX_DAYS` (365, `store.py:1793`). A longer range
+gets 422. The gateway never clamps it.
+
+**The rows.** The rows are the roster that the Members tab reads
+(`routes/admin/members.py:202`). So a member with no activity gets a row of
+zeros, and that row is the reason for the report. The two tabs always list the
+same people.
+
+| Column | What it counts | Source |
+|---|---|---|
+| Questions asked | Member turns in the window: `role = 'user'`, the member as `author_email` in any case, `created_at` in the window, and `member_typed IS NOT FALSE` | `chat_message`, under FORCE RLS (`generated/04_policies.sql:200`) |
+| Days active | The India days in the window with one or more questions asked, or with one or more tasks that the member made by hand (`pm_tasks.created_by`, `source = 'manual'`) | `chat_message`, `pm_tasks` |
+| AI used | The credits that the member's calls billed in the window. Refusal rows do not count (`refusal_reason IS NULL`) | `usage_event`, through `store.usage_by_member` (`store.py:1533`) |
+| Apps used | The number of distinct apps: `chat` for a question, `projects` for a task made by hand, and each `usage_event.module_slug` of the member that is not NULL. The names show on hover | `chat_message`, `pm_tasks`, `usage_event` |
+| Last active | The latest question or task made by hand, at any time. From ORG-USAGE-3, also `app_user.last_active_at`. "Never" when there is none | `chat_message`, `pm_tasks`, `app_user` |
+
+**The company line.** One line above the table gives the totals: "N of M
+members active", the questions, and the credits with their rupee value. The
+rupee value uses `RUPEES_PER_CREDIT` (`settings/billing/lib/billing.ts:30`). It
+shows only on this line (D273 point 5).
+
+**The rest line.** Credits with no member (`store.UNATTRIBUTED_ACTIVITY`) and
+credits of a person who is not on the roster show as one line under the table.
+So the AI column adds up to the company total.
+
+#### Why each rule is what it is
+
+- **`member_typed IS NOT FALSE`, and not `IS TRUE`.** Migration 337 says that
+  only TRUE counts, for the member's words (D-PZ-37). The report counts turns,
+  and that is a different question. A WhatsApp turn arrives through
+  `_write_turn` (`whatsapp_channel/bot_run.py:822`). It saves through
+  `_upsert_messages` with no mark, so each WhatsApp turn is NULL. Each row from
+  before migration 337 is NULL too. FALSE marks a tap, such as a pill, a choice
+  or a card action. A tap is not a question.
+- **No `whatsapp_bot_messages` on top.** The WhatsApp turns of a member are in
+  `chat_message` already. A second source would count them twice.
+- **`created_at`, and not `timestamp_ms`.** The server writes `created_at`
+  (`02_chat_history.sql:34`). The client can send `timestamp_ms`. The index of
+  ORG-USAGE-2 keys on `created_at` for the same reason.
+- **No `agent_run` in days active.** `agent_run.user_id` names the member that a
+  run acts for. A watch or a bot run (`run_as`) acts on a day when the member did
+  nothing.
+- **No `agent_run.agent_name` in apps used.** It names an agent, and the gateway
+  holds no map from an agent to an app. `usage_event.module_slug` names the app
+  of each AI call already.
+- **No visits in days active.** ORG-USAGE-3 keeps only the latest visit, and not
+  one for each day. So a visit can never feed a count of days. Days active means
+  the same thing before and after ORG-USAGE-3.
+
+**Measured by the planner on 2026-12-12, not read from the tree.** 612 member
+rows of `chat_message` in production have `member_typed` NULL.
+`app_user.last_login_at` and `app_user.last_active_at` are NULL for all 58
+members of production. No code writes either column (`members.py:224` only
+reads). ORG-USAGE-1 measures both facts again before it ships.
+
+**A deleted chat removes its rows.** `chat_message` cascades from
+`chat_session` (`02_chat_history.sql:25`). So a past count can go down. The tab
+says so in a footnote.
+
+### 12.4 Who may read it: `admin:audit:read`
+
+The report is for admins only. The gate is the capability `admin:audit:read`,
+which exists today.
+
+- **It exists.** It is in the closed list `CAPABILITIES`
+  (`acb_auth/permissions.py:167`). So the report mints no grant word
+  (`user_management_contract.md` §3).
+- **Admins hold it, and managers do not.** Migration 130 gives it to `admin`
+  (`130_org_access_control.sql:202`). So does `provision_org_roles`
+  (`200_provision_org_roles_tenancy.sql:101`), and each later rewrite keeps it
+  (413 anchors on it). `owner` holds `*`. The `manager` role lists
+  `admin:members:read` and not this one (130 lines 216 to 222, 200 lines 116 to
+  122).
+- **Its meaning fits.** It is the right to read the record of what members did.
+  A usage count is that record.
+- **It widens nothing.** No route checks it today (grep on 2026-12-12).
+
+**Rejected.** `admin:members:read` is the floor of the admin package
+(`require_admin_user`, `routes/admin/_common.py:132`) and the `is_admin` of
+`/auth/me` (`routes/admin/me.py:388`). Managers hold it. `admin:settings:manage`
+and `admin:members:manage` are write verbs.
+
+**What follows from the choice:**
+
+- The tab reads `access.capabilities` (`me.py:384`), and not `access.is_admin`.
+  A manager still opens Organisation, and sees no Usage tab.
+- The gateway route declares `require_admin_user` and
+  `require_permission("admin:audit:read")`. It refuses before it calls the
+  Console.
+- The 403 fences use a manager, and not only a plain member.
+
+### 12.5 Privacy rules
+
+1. **Counts only.** The read SQL selects counts, sums and the latest time. It
+   never selects `content`, `reasoning`, `tool_events`, `custom_events`,
+   `agent_state` or `progress_lines` of `chat_message`. It never selects a title,
+   a description or a body of any table. It never selects `usage_event.model` or
+   `usage_event.tier` (D66).
+2. **The tenant comes from the session.** The gateway reads through the
+   `get_db()` seam under FORCE RLS. No parameter names an org. The Console takes
+   the org from the acting member, as `_billing_member_context` does today.
+3. **The member's own read names no person.** It takes the member from the
+   session (`user_management_contract.md` R3 and R11). A parameter that names
+   another email changes nothing.
+4. **The notice comes first.** For a customer org, the owner turns on
+   `MEMBER_USAGE_ORGS` only after ORG-USAGE-3 is live. So each member can read
+   the notice before an admin reads the counts. Our own org may turn on at
+   ORG-USAGE-1, for the demo.
+5. **No mark on a person.** No colour, badge or label marks a person as low or
+   high. The table opens sorted by name.
+6. **The CSV holds the table and nothing more.**
+7. **The AI number is as recorded.** The Console attributes a call by
+   `X-CC-Member`, which the caller names (`store.py:1446`, H-73). The report
+   shows the number and decides nothing with it.
+
+### 12.6 Where each part lives
+
+| Part | Home | Anchor |
+|---|---|---|
+| The admin read | A new module of the admin package, `GET /admin/usage/members` | `apps/services/gateway/gateway/routes/admin/` |
+| The AI numbers | `store.usage_by_member`, extended. It gets no twin | `customer_console/store.py:1533` |
+| The Console door | `/registry/usage/members`, with an optional window | `customer_console/main.py:13758` |
+| The browser read | A BFF route under `/api/admin` | `workbench/control_plane/src/app/api/admin/` |
+| The tab | `UsageTab.tsx` beside `SeatsTab.tsx`. `ORG_TABS` gains `usage` | `settings/organization/lib/orgTab.ts:12`, `OrganizationAdmin.tsx:614` |
+| The member's own view | `/settings/usage`, a link of the account menu. The Settings area lists the same link | `lib/shell/shellNav.ts:229`, `lib/shell/useSettingsArea.ts` |
+| The weekly card | A feed-only provider of My Day, `gated`, with `permission = "admin:audit:read"` | `routes/shell/needs.py:1126` |
+
+The member's view adds no sidebar entry. So the live set of §2 does not change,
+and `nav.test.ts` keeps its count. The card joins the shell through the feed
+registry. It adds no bell and no palette (R9, D89).
+
+### 12.7 The flag
+
+`MEMBER_USAGE_ORGS` holds the org ids where the report is on. It is empty by
+default, and `*` means each org. It reloads with no restart
+(`docs/flag_reload.md`). Every slice reads it. When the flag does not hold the
+org:
+
+- Each of the two reads of the gateway answers 404.
+- The tab, the account link and the card do not draw. The web app asks the
+  gateway, as `useAssistantProfileEnabled.ts` does, and fails closed.
+- The visit writer of ORG-USAGE-3 writes nothing.
+
+The flip is **OWNER-GATE** (`enforcement-flip`). §12.5 rule 4 sets the order of
+the flips.
+
+### 12.8 Slices
+
+Every slice builds **AGENT-SAFE**, and each one ships dark. Each UI slice
+follows `DESIGN_SYSTEM.md` §9 to §11: one read, one stated interaction, and a
+look at each state. Take each migration number at build time (R1). Never write
+it here.
+
+| Slice | Rung | Tier | Demo | Task |
+|---|---|---|---|---|
+| ORG-USAGE-1 | 1 | HIGH: it reads the tenant data of every member under an admin grant | An admin opens Organisation, then Usage, and sorts by Questions to find the least active member this week | Not made yet |
+| ORG-USAGE-2 | 2 | HIGH: a migration and a Console door | An admin picks 1 to 30 November, downloads the CSV and opens it in Excel | Not made yet |
+| ORG-USAGE-3 | 3 | HIGH: a tenancy write | A member opens Your usage and sees their own counts and the notice line | Not made yet |
+| ORG-USAGE-4 | 4 | STANDARD | On Monday the My Day of an admin shows the totals of last week, with a link to the tab | Not made yet |
+
+#### ORG-USAGE-1 · The Usage tab, one week — **AGENT-SAFE** · 📐 SPEC ONLY
+
+**The interaction.** An admin opens Organisation and picks Usage. They see the
+counts of each member for the last 7 days. A click on a column header sorts by
+that column, and a second click turns the order round.
+
+What it builds:
+
+1. **The Console.** The door `/registry/usage/members` takes an optional `start`
+   and `end`, as India days. With no window, it answers as before, over 30 days.
+   `BillingReadRequest` refuses each extra field (`main.py:9023`), so the door
+   gets its own request model. `usage_by_member` gets a keyword that reads every
+   member, with no `SPEND_PAGE_SIZE` cut. The Billing page keeps its page of 100.
+   The same query also returns the set of `module_slug` values of each member.
+2. **The gateway.** `GET /admin/usage/members` reads the roster and the counts of
+   §12.3 in one tenant session. Then it calls the Console door and joins the two
+   answers by email. It answers the rows, the company line and the rest line.
+3. **The web app.** The BFF route, the Usage tab, the sortable table, the company
+   line and the footnote.
+4. **Chat parity.** The new browser read gets its decision in
+   `acb_skills/chat_parity.py`. That is a DEBT row in wave P-8 with the `admin`
+   ceiling raised by one, or a read tool that covers it.
+
+**Done when:**
+
+- (a) An admin of org A gets one row for each roster member, zeros included, for
+  the last 7 India days.
+- (b) A manager gets 403, and so does a plain member. The Console gets no call.
+- (c) An org that `MEMBER_USAGE_ORGS` does not hold gets 404.
+- (d) A TRUE row and a NULL row count as questions. A FALSE row does not. A row of
+  org B never counts.
+- (e) No SQL of the read selects a column that §12.5 rule 1 names.
+- (f) The Console door keeps a call of day 8 out of the window. It returns all 101
+  members of a test org. With no window, it answers as before.
+- (g) The credits of the rows plus the rest line equal the company total. The
+  rupee value shows only on the company line.
+- (h) The tab draws only for a holder of `admin:audit:read`, in an org that the
+  flag holds. `ORG_TABS` holds `usage`, so `?tab=usage` opens the tab.
+- (i) If the Console does not answer, the AI and apps columns read "Not
+  available". The counts of the gateway still show.
+- (j) The captures show the tab in light and dark mode, at compact density, under
+  a changed accent, and beside the Seats tab. They show four states: loading,
+  error, Console out, and an org with no activity.
+
+**Fences (R7):**
+
+- `tests/unit/test_org_usage_r8.py` (new, R8). It runs as the app role under
+  FORCE RLS and seeds two orgs. It pins (a), (b), (d) and (g). The 403 cases use
+  a manager and a member.
+- `tests/unit/test_org_usage_sql.py` (new). It reads the SQL of the read module
+  and fails on each column that §12.5 rule 1 names, in the shape of
+  `TestNoModelReachesTheCustomer`. It pins (e).
+- `tests/unit/test_customer_console_spend_reads.py` (extended). It pins (f). The check of the
+  `model` column stays green.
+- `src/app/settings/organization/lib/orgTab.test.ts` (extended) and a new
+  `usageTable.test.ts`. They pin (h), the sort, the absence of a rank column,
+  and the rupee value on the company line only.
+- `tests/unit/test_chat_parity.py`. It pins point 4.
+
+#### ORG-USAGE-2 · Any date range, and a CSV — **AGENT-SAFE** · 📐 SPEC ONLY
+
+**The interaction.** An admin picks a start day and an end day on the Usage tab.
+The table reads that range. Download gives a CSV file of the same table.
+
+What it builds:
+
+1. **The range.** Two dates on the tab. A range longer than `USAGE_MAX_DAYS`
+   gets 422 with the reason, and so does an end before the start. The gateway
+   never clamps a range.
+2. **The CSV.** A BFF route streams the file, so the browser never goes to the
+   gateway (`user_management_contract.md` R1). The file holds the columns of the
+   table and the company line, and nothing more. The file name holds the two
+   dates. Its chat parity decision is EXEMPT, kind `download`.
+3. **The index.** One migration, with its number taken at build time. It adds an
+   index on `chat_message` for the read of §12.3, keyed on `organization_id` and
+   `created_at`. It follows `684_pm_notifications_task_idx.sql`: CONCURRENTLY,
+   no BEGIN, the repair of an INVALID index, and expand only (R6). Its
+   conditions stay leakproof, so the app role can use it under FORCE RLS
+   (`docs/rls_and_indexes.md`).
+
+**Done when:**
+
+- (a) A range of 1 to 30 November returns the counts of those 30 days only. A call
+  at 23:30 India time on 30 November is inside. A call at 00:10 on 1 December is
+  outside.
+- (b) A range of 366 days gets 422. An end before the start gets 422.
+- (c) The CSV holds the same rows and numbers as the table, and no column outside
+  §12.3.
+- (d) The plan of the report query, read as the app role, uses the new index.
+- (e) The migration runs twice with no error.
+
+**Fences (R7):**
+
+- `tests/unit/test_org_usage_r8.py` (extended). It pins (a), (b) and (c).
+- `tests/unit/test_org_usage_index_r8.py` (new, R8). It reads the plan as the
+  app role, and pins (d) and (e). It finds the migration by its content, never
+  by its number.
+- `tests/unit/test_customer_console_usage_range.py` (extended). It pins the
+  India edges on the Console door.
+- `bash scripts/premerge.sh`. It checks the migration number at merge (R1).
+
+#### ORG-USAGE-3 · Each member's own numbers, and the notice — **AGENT-SAFE** · 📐 SPEC ONLY
+
+**The interaction.** A member opens the account menu and picks Your usage. They
+see their own counts for the last 7 days, and the line "Admins can see your
+usage counts, never your messages."
+
+What it builds:
+
+1. **The own read.** `GET /me/usage` answers `enabled` and the row of the member.
+   It takes the member from the session. The AI number comes from the `self`
+   scope of the Console (`UsageReadRequest`, `main.py:9033`), so no door can name
+   a colleague.
+2. **The page.** `/settings/usage` shows the five counts and the notice line. The
+   account menu shows the link "Your usage" when `enabled` is true.
+3. **The visit writer.** On the authenticated `/auth/me` read, one guarded
+   `UPDATE` sets `app_user.last_active_at`. Its `WHERE` clause matches no row
+   when the stamp falls on today in India already. So a member gets one write
+   each day at most. The write goes through the tenant session seam. It adds no
+   connection site and no Redis key. `org_membership.last_active_at`
+   (`159_control_plane.sql:91`) stays as it is, because the identity cutover
+   (D120) owns that table.
+4. **Last active.** The admin report takes the later of the last act and
+   `app_user.last_active_at`.
+
+**Done when:**
+
+- (a) A member gets only their own row. A query parameter or a body that names
+  another email changes nothing.
+- (b) Two loads on one India day give one write. A load on the next day gives a
+  second write. A write in org A never touches a row of org B.
+- (c) An org that the flag does not hold gets no link, a 404 on the read, and no
+  write.
+- (d) A test pins the exact text of the notice line.
+- (e) The admin report shows the stamp as last active when the stamp is the
+  latest.
+
+**Fences (R7):**
+
+- `tests/unit/test_org_usage_self_r8.py` (new, R8). It runs as the app role under
+  FORCE RLS, with two orgs. It pins (a), (b), (c) and (e).
+- `src/lib/shell/shellNav.test.ts` (extended). It pins the link and its
+  condition.
+- A page test of `/settings/usage`. It pins (d).
+- `tests/unit/test_tenant_coverage.py`. It stays green, because the slice adds
+  no table.
+
+#### ORG-USAGE-4 · A weekly summary card for admins — **AGENT-SAFE** · 📐 SPEC ONLY
+
+**The interaction.** On Monday an admin opens My Day and sees one card with the
+totals of last week. A tap opens the Usage tab on that week.
+
+What it builds:
+
+1. A feed-only provider of My Day. It is `gated`, with
+   `permission = "admin:audit:read"`, and `MY_DAY_PROVIDERS` names its source id.
+2. The card covers Monday to Sunday of last week. It shows "N of M members
+   active", the questions, and the credits with their rupee value. It names no
+   member.
+3. The tap opens `/settings/organization?tab=usage` on that week.
+
+**Done when:**
+
+- (a) A holder of `admin:audit:read` gets the card on Monday, in India time. A
+  manager and a member never get it.
+- (b) The text of the card holds no member name and no email.
+- (c) An org that the flag does not hold gets no card.
+
+**Fences (R7):**
+
+- `tests/unit/test_shell_feed.py` and `tests/unit/test_shell_feed_r8.py`
+  (extended). They pin (a), (c) and the one registry.
+- `tests/unit/test_org_usage_card.py` (new). It pins (b).
+
+### 12.9 Open questions for the owner
+
+| Id | Question | Recommended |
+|---|---|---|
+| Q-USAGE-1 | The Billing page shows the credits of each person to a holder of `admin:members:read` (`routes/billing.py:240`), and managers hold it. Keep it, or move it to `admin:audit:read`? | Move it, so one rule decides who sees the numbers of each person |
+| Q-USAGE-2 | For an org with staff in the EU or in Germany, does the flip wait for a staff notice and a works agreement, as `people_intelligence.md` §7 asks for tiers B and S? | Yes. The first customers are in India |
+| Q-USAGE-3 | A day is a day in India, so an org outside India sees India days. Keep that? | Keep it until an org setting for the time zone exists |
+
+None of the three blocks ORG-USAGE-1.
+
+### 12.10 Verification commands
+
+```bash
+# R8 needs a database. Without one, the R8 files SKIP and the run reads green.
+bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
+
+# ORG-USAGE-1
+uv run pytest tests/unit/test_org_usage_r8.py tests/unit/test_org_usage_sql.py \
+    tests/unit/test_customer_console_spend_reads.py tests/unit/test_chat_parity.py -q
+cd workbench/control_plane && npx tsc --noEmit && npx vitest run \
+    src/app/settings/organization/lib/orgTab.test.ts \
+    src/app/settings/organization/lib/usageTable.test.ts \
+    src/lib/shell/seams.test.ts
+
+# ORG-USAGE-2
+uv run pytest tests/unit/test_org_usage_index_r8.py \
+    tests/unit/test_customer_console_usage_range.py -q
+bash scripts/premerge.sh
+
+# ORG-USAGE-3
+uv run pytest tests/unit/test_org_usage_self_r8.py tests/unit/test_tenant_coverage.py -q
+cd workbench/control_plane && npx vitest run src/lib/shell/shellNav.test.ts
+
+# ORG-USAGE-4
+uv run pytest tests/unit/test_shell_feed.py tests/unit/test_shell_feed_r8.py \
+    tests/unit/test_org_usage_card.py -q
+
+# Each slice
+uv run ruff check . && uv run python scripts/affected_tests.py --run
+```
+
+### 12.11 Gates
+
+- **AGENT-SAFE:** the build of each slice, its tests and its migration file.
+- **OWNER-GATE:** each flip of `MEMBER_USAGE_ORGS` (`enforcement-flip`). Read
+  `.claude/OWNER_GRANTS.md` first (CLAUDE.md §3a). The order of §12.5 rule 4
+  binds each flip, and Q-USAGE-2 can add a condition.

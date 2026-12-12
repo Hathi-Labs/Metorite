@@ -5849,6 +5849,8 @@ Fence: none new. The fences of `project_alignment.md` §13 and `proactive_agent.
 
 ⚠️ *Amended by D240 (2026-11-30): point 5 holds for tier S and People Review only where D240.4 says so.*
 
+⚠️ *Amended for usage counts by D273 (2026-12-12): point 5 does not stop the usage report of `specs/launch_surface.md` §12.*
+
 ### D193 — AI Studio builds in a full-page IDE: "Build it" opens it, and Mira works on that one app (2026-11-06)
 
 The owner tried Studio → "Build it" on production on 2026-11-06. The owner expected a contained build experience, like VS Code or the old Command Center App Workshop, and not a chat in the side panel. The old Workshop agent no longer runs (D84, D92), so the IDE is built on the manifest packages of D146.1. Owner spec: `specs/ai_studio.md` §6.3 and rows G3a, G3b, G3c and G5. Metorite: task 1188.
@@ -7352,6 +7354,35 @@ D271 (2026-12-10, owner, in chat, recorded on task 6030). Owning spec: **`specs/
 5. **D115.** The freeze no longer stops the rows of `specs/team_chats.md` §7. Each flag flip stays an owner act.
 
 Fence: `tests/unit/test_team_chats_r8.py` (R8, TC-2a). **Re-check this number at merge.**
+
+### D273 — An admin sees a usage report that counts each member and never shows content. It amends D192.5 for usage counts (DECIDED, owner, 2026-12-12)
+
+D273 (2026-12-12, owner, in chat, recorded on task 6237). Owning spec: **`specs/launch_surface.md` §12** (ORG-USAGE).
+
+```text
+"In the organization app, I want to be able to generate a report of how many queries and how much AI everybody in a particular organization is using. This is so that admins can understand the usage levels of all the people within their organization for an entire day or week and be able to know how many people are actually using the app at what level. They can reprimand people who are not using the platform."
+"yes, build the usage report with your recommendations"
+```
+
+The owner accepted six recommendations:
+
+1. **Who sees it.** Company admins only, and not managers. The gate is the capability `admin:audit:read`, which exists today. The spec says why in §12.4.
+2. **Numbers only.** For each person, the report shows days active, questions asked, AI used, apps used and last active. It never shows a message text, a chat title or a tool text.
+3. **Sort, and no score.** An admin can sort by any column to find the least active. The report has no overall score, no rank number and no league table.
+4. **Each person sees their own numbers.** Their Settings page says "Admins can see your usage counts, never your messages."
+5. **AI in credits.** The rupee value shows only on the company total.
+6. **The amendment.** D192.5 (ALN-Q5, "No report ranks people") no longer stops a report of usage counts for each member. It still binds each other surface. D273 builds on D66(b), the read of AI use for each member by an admin (`specs/customer_console.md`, "The admin's per-member read").
+
+**What does not change.**
+
+- D240 and `specs/people_intelligence.md` §5.2. People intelligence still refuses message counts and app use as evidence of work. No PPL slice reads the usage report.
+- `specs/company_model.md` §1.2 item 4. The report gives no score for a person.
+- D12. A member never sees the numbers of another member.
+- D66. The report shows no model.
+
+**What stays open.** Q-USAGE-1 to Q-USAGE-3 of the spec (§12.9). Each flip of `MEMBER_USAGE_ORGS` stays an owner act.
+
+Fence: `tests/unit/test_decision_ids.py` fails when two D273 entries exist. Each slice of §12.8 names its own fences. **Re-check this number at merge.** Four open `wa-*` branches held D272 on 2026-12-12.
 
 ## 4. Single-owner registry (who owns duplicated work)
 
