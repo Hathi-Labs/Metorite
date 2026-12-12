@@ -618,8 +618,8 @@ The commands of the usage report are in §12.10.
    (D89).** The app's spec carries its "Shell manifest" section (R9).
    `src/lib/shell/seams.test.ts` names no debt for the app. An app that still
    mounts its own palette, bell, rail or ⌘K listener is not ready to sell.
-5. **Each flip of `MEMBER_USAGE_ORGS`** — §12.7 and §12.11. The order of §12.5
-   rule 4 binds each flip.
+5. **Each flip of `MEMBER_USAGE_ORGS`** — §12.7 and §12.11. Q-USAGE-4 asks the
+   owner about the order of the flips.
 
 ---
 
@@ -688,22 +688,25 @@ adds any range up to `USAGE_MAX_DAYS` (365, `store.py:1793`). A longer range
 gets 422. The gateway never clamps it.
 
 **The rows.** The rows are the roster that the Members tab reads
-(`routes/admin/members.py:202`). So a member with no activity gets a row of
-zeros, and that row is the reason for the report. The two tabs always list the
-same people.
+(`routes/admin/members.py:202`), with each status but `removed`. So a member
+with no activity gets a row of zeros, and that row is the reason for the
+report. An `invited` or a `suspended` member gets a row with the status beside
+the name. The two tabs always list the same people.
 
 | Column | What it counts | Source |
 |---|---|---|
 | Questions asked | Member turns in the window: `role = 'user'`, the member as `author_email` in any case, `created_at` in the window, and `member_typed IS NOT FALSE` | `chat_message`, under FORCE RLS (`generated/04_policies.sql:200`) |
 | Days active | The India days in the window with one or more questions asked, or with one or more tasks that the member made by hand (`pm_tasks.created_by`, `source = 'manual'`) | `chat_message`, `pm_tasks` |
-| AI used | The credits that the member's calls billed in the window. Refusal rows do not count (`refusal_reason IS NULL`) | `usage_event`, through `store.usage_by_member` (`store.py:1533`) |
-| Apps used | The number of distinct apps: `chat` for a question, `projects` for a task made by hand, and each `usage_event.module_slug` of the member that is not NULL. The names show on hover | `chat_message`, `pm_tasks`, `usage_event` |
+| AI used | The credits that the Console attributed to the member in the window. Refusal rows do not count (`refusal_reason IS NULL`). It includes AI work that runs for the member in the background, such as the sorting of their mail (`decide_features.ask`, its `member` argument). So a member can show credits with 0 days active, and the footnote says so | `usage_event`, through `store.usage_by_member` (`store.py:1533`) |
+| Apps used | The number of distinct apps in which the member acted: `chat` for a question, `projects` for a task made by hand, and `studio` for a `build` step of a user tool (`user_tool_runs.member_email`, `phase = 'build'`). The names show on hover | `chat_message`, `pm_tasks`, `user_tool_runs` (FORCE RLS, `506_user_tool_runs.sql`) |
 | Last active | The latest question or task made by hand, at any time. From ORG-USAGE-3, also `app_user.last_active_at`. "Never" when there is none | `chat_message`, `pm_tasks`, `app_user` |
 
 **The company line.** One line above the table gives the totals: "N of M
-members active", the questions, and the credits with their rupee value. The
-rupee value uses `RUPEES_PER_CREDIT` (`settings/billing/lib/billing.ts:30`). It
-shows only on this line (D273 point 5).
+members active", the questions, and the credits with their rupee value. M
+counts the `active` members of the roster. N counts the `active` members with
+one or more days active in the window. The rupee value uses
+`RUPEES_PER_CREDIT` (`settings/billing/lib/billing.ts:30`). It shows only on
+this line (D273 point 5).
 
 **The rest line.** Credits with no member (`store.UNATTRIBUTED_ACTIVITY`) and
 credits of a person who is not on the roster show as one line under the table.
@@ -726,9 +729,15 @@ So the AI column adds up to the company total.
 - **No `agent_run` in days active.** `agent_run.user_id` names the member that a
   run acts for. A watch or a bot run (`run_as`) acts on a day when the member did
   nothing.
-- **No `agent_run.agent_name` in apps used.** It names an agent, and the gateway
-  holds no map from an agent to an app. `usage_event.module_slug` names the app
-  of each AI call already.
+- **No `agent_run.agent_name` in apps used.** An agent is not an app, and this
+  spec adds no map from one to the other.
+- **No `usage_event.module_slug` in apps used.** Background AI work names the
+  member too (`align/verdict.py:716`, `crm_sync/note_labels.py:657`). So a
+  `module_slug` can name an app that the member never opened. Apps used counts
+  only an act of the member.
+- **Only a `build` step of a user tool.** A build starts from the chat of the
+  member. A `run` step can be part of a run that acts for the member, as with
+  `agent_run` above.
 - **No visits in days active.** ORG-USAGE-3 keeps only the latest visit, and not
   one for each day. So a visit can never feed a count of days. Days active means
   the same thing before and after ORG-USAGE-3.
@@ -736,8 +745,9 @@ So the AI column adds up to the company total.
 **Measured by the planner on 2026-12-12, not read from the tree.** 612 member
 rows of `chat_message` in production have `member_typed` NULL.
 `app_user.last_login_at` and `app_user.last_active_at` are NULL for all 58
-members of production. No code writes either column (`members.py:224` only
-reads). ORG-USAGE-1 measures both facts again before it ships.
+members of production. ORG-USAGE-1 measures both facts again before it ships.
+The tree agrees on one point: no code writes either column (grep on 2026-12-12).
+`members.py:224` only reads `last_login_at`.
 
 **A deleted chat removes its rows.** `chat_message` cascades from
 `chat_session` (`02_chat_history.sql:25`). So a past count can go down. The tab
@@ -788,14 +798,10 @@ and `admin:members:manage` are write verbs.
 3. **The member's own read names no person.** It takes the member from the
    session (`user_management_contract.md` R3 and R11). A parameter that names
    another email changes nothing.
-4. **The notice comes first.** For a customer org, the owner turns on
-   `MEMBER_USAGE_ORGS` only after ORG-USAGE-3 is live. So each member can read
-   the notice before an admin reads the counts. Our own org may turn on at
-   ORG-USAGE-1, for the demo.
-5. **No mark on a person.** No colour, badge or label marks a person as low or
+4. **No mark on a person.** No colour, badge or label marks a person as low or
    high. The table opens sorted by name.
-6. **The CSV holds the table and nothing more.**
-7. **The AI number is as recorded.** The Console attributes a call by
+5. **The CSV holds the table and nothing more.**
+6. **The AI number is as recorded.** The Console attributes a call by
    `X-CC-Member`, which the caller names (`store.py:1446`, H-73). The report
    shows the number and decides nothing with it.
 
@@ -817,18 +823,20 @@ registry. It adds no bell and no palette (R9, D89).
 
 ### 12.7 The flag
 
-`MEMBER_USAGE_ORGS` holds the org ids where the report is on. It is empty by
-default, and `*` means each org. It reloads with no restart
-(`docs/flag_reload.md`). Every slice reads it. When the flag does not hold the
-org:
+`MEMBER_USAGE_ORGS` is a `*_ORGS` field of `Settings`, as `AGENTS_VIEW_ORGS`
+is (`routes/projects/agent_summary.py:303`). It holds the org ids where the
+report is on. It is empty by default, and `*` means each org. A reload applies
+a change with no restart (`docs/flag_reload.md`). Every slice reads it. When the
+flag does not hold the org:
 
 - Each of the two reads of the gateway answers 404.
-- The tab, the account link and the card do not draw. The web app asks the
-  gateway, as `useAssistantProfileEnabled.ts` does, and fails closed.
+- The tab, the account link and the card do not draw. The web app draws each
+  part only on a 200 answer of its read. A 404 or a fault draws nothing, so the
+  web app fails closed.
 - The visit writer of ORG-USAGE-3 writes nothing.
 
-The flip is **OWNER-GATE** (`enforcement-flip`). §12.5 rule 4 sets the order of
-the flips.
+The flip is **OWNER-GATE** (`enforcement-flip`). Q-USAGE-4 asks the owner about
+the order of the flips.
 
 ### 12.8 Slices
 
@@ -840,7 +848,7 @@ it here.
 | Slice | Rung | Tier | Demo | Task |
 |---|---|---|---|---|
 | ORG-USAGE-1 | 1 | HIGH: it reads the tenant data of every member under an admin grant | An admin opens Organisation, then Usage, and sorts by Questions to find the least active member this week | Not made yet |
-| ORG-USAGE-2 | 2 | HIGH: a migration and a Console door | An admin picks 1 to 30 November, downloads the CSV and opens it in Excel | Not made yet |
+| ORG-USAGE-2 | 2 | HIGH: a migration on `chat_message`, and the range rules of the Console door | An admin picks 1 to 30 November, downloads the CSV and opens it in Excel | Not made yet |
 | ORG-USAGE-3 | 3 | HIGH: a tenancy write | A member opens Your usage and sees their own counts and the notice line | Not made yet |
 | ORG-USAGE-4 | 4 | STANDARD | On Monday the My Day of an admin shows the totals of last week, with a link to the tab | Not made yet |
 
@@ -857,12 +865,12 @@ What it builds:
    `BillingReadRequest` refuses each extra field (`main.py:9023`), so the door
    gets its own request model. `usage_by_member` gets a keyword that reads every
    member, with no `SPEND_PAGE_SIZE` cut. The Billing page keeps its page of 100.
-   The same query also returns the set of `module_slug` values of each member.
 2. **The gateway.** `GET /admin/usage/members` reads the roster and the counts of
    §12.3 in one tenant session. Then it calls the Console door and joins the two
    answers by email. It answers the rows, the company line and the rest line.
 3. **The web app.** The BFF route, the Usage tab, the sortable table, the company
-   line and the footnote.
+   line and the footnote. The page asks the read once on load, and draws the tab
+   only on a 200 answer (§12.7).
 4. **Chat parity.** The new browser read gets its decision in
    `acb_skills/chat_parity.py`. That is a DEBT row in wave P-8 with the `admin`
    ceiling raised by one, or a read tool that covers it.
@@ -882,8 +890,8 @@ What it builds:
   rupee value shows only on the company line.
 - (h) The tab draws only for a holder of `admin:audit:read`, in an org that the
   flag holds. `ORG_TABS` holds `usage`, so `?tab=usage` opens the tab.
-- (i) If the Console does not answer, the AI and apps columns read "Not
-  available". The counts of the gateway still show.
+- (i) If the Console does not answer, the AI column reads "Not available". The
+  counts of the gateway still show.
 - (j) The captures show the tab in light and dark mode, at compact density, under
   a changed accent, and beside the Seats tab. They show four states: loading,
   error, Console out, and an org with no activity.
@@ -953,12 +961,13 @@ usage counts, never your messages."
 
 What it builds:
 
-1. **The own read.** `GET /me/usage` answers `enabled` and the row of the member.
-   It takes the member from the session. The AI number comes from the `self`
+1. **The own read.** `GET /me/usage` answers the row of the member, or 404 when
+   the flag does not hold the org. It takes the member from the session. The AI number comes from the `self`
    scope of the Console (`UsageReadRequest`, `main.py:9033`), so no door can name
    a colleague.
 2. **The page.** `/settings/usage` shows the five counts and the notice line. The
-   account menu shows the link "Your usage" when `enabled` is true.
+   account menu shows the link "Your usage" only on a 200 answer of the own read.
+   The new browser read gets its chat parity decision, as in ORG-USAGE-1.
 3. **The visit writer.** On the authenticated `/auth/me` read, one guarded
    `UPDATE` sets `app_user.last_active_at`. Its `WHERE` clause matches no row
    when the stamp falls on today in India already. So a member gets one write
@@ -988,6 +997,7 @@ What it builds:
 - `src/lib/shell/shellNav.test.ts` (extended). It pins the link and its
   condition.
 - A page test of `/settings/usage`. It pins (d).
+- `tests/unit/test_chat_parity.py`. It pins the decision of item 2.
 - `tests/unit/test_tenant_coverage.py`. It stays green, because the slice adds
   no table.
 
@@ -1025,8 +1035,9 @@ What it builds:
 | Q-USAGE-1 | The Billing page shows the credits of each person to a holder of `admin:members:read` (`routes/billing.py:240`), and managers hold it. Keep it, or move it to `admin:audit:read`? | Move it, so one rule decides who sees the numbers of each person |
 | Q-USAGE-2 | For an org with staff in the EU or in Germany, does the flip wait for a staff notice and a works agreement, as `people_intelligence.md` §7 asks for tiers B and S? | Yes. The first customers are in India |
 | Q-USAGE-3 | A day is a day in India, so an org outside India sees India days. Keep that? | Keep it until an org setting for the time zone exists |
+| Q-USAGE-4 | For a customer org, does the flip wait until ORG-USAGE-3 is live, so each member can read the notice before an admin reads the counts? | Yes. Our own org can turn on at ORG-USAGE-1, for the demo |
 
-None of the three blocks ORG-USAGE-1.
+None of the four blocks the build of ORG-USAGE-1.
 
 ### 12.10 Verification commands
 
@@ -1063,5 +1074,5 @@ uv run ruff check . && uv run python scripts/affected_tests.py --run
 
 - **AGENT-SAFE:** the build of each slice, its tests and its migration file.
 - **OWNER-GATE:** each flip of `MEMBER_USAGE_ORGS` (`enforcement-flip`). Read
-  `.claude/OWNER_GRANTS.md` first (CLAUDE.md §3a). The order of §12.5 rule 4
-  binds each flip, and Q-USAGE-2 can add a condition.
+  `.claude/OWNER_GRANTS.md` first (CLAUDE.md §3a). Q-USAGE-2 and Q-USAGE-4 can
+  add a condition to a flip.
