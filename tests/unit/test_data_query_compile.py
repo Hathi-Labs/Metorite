@@ -39,7 +39,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from acb_common import get_settings, jsonb_casts
+from acb_common import get_settings, jsonb_casts, studio_query
 from acb_common.studio_fields import FieldSpec
 from acb_common.studio_query import FIELD_UNKNOWN, OP_NOT_ALLOWED, VALUE_INVALID, QueryError
 
@@ -719,3 +719,14 @@ def test_8_the_tool_schema_offers_age_with_its_edges() -> None:
     assert group["edges"]["maxItems"] == MAX_AGE_EDGES
     assert group["edges"]["items"]["maximum"] == MAX_AGE_DAYS
     assert "age" in query["description"] and "[30, 60, 90]" in query["description"]
+
+
+def test_a_dataset_query_refuses_a_second_group_key() -> None:
+    """C2d-b gave the one grammar a second key. This store reads one, so it
+    must refuse two. Mutation: drop the check, and the second key is lost."""
+    fields = _fields("k")
+    with pytest.raises(QueryError) as err:
+        dq.build(fields, {"group_by": [{"field": "k"}, {"field": "n"}]})
+    assert err.value.code == VALUE_INVALID and err.value.message == dq.ONE_GROUP_TEXT
+    forms = studio_query.aggregate_input_schema(dq.BUCKETS)["properties"]["group_by"]["anyOf"]
+    assert [f.get("type") for f in forms] == ["object", "null"]
