@@ -789,6 +789,24 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_late_approve_grant_r8.py.
     chat_late_approve_orgs: str = ""
 
+    # ── A late Approve of the plain send card (task 6226, email §18.9.2) ─────
+    #
+    # CHAT_LATE_PLAIN_SEND_ORGS: a comma list of organization ids, or `*`.
+    # Empty: off, the default, and the plain "Send this email?" card of a new
+    # mail is as before: the tool records nothing, and a late bare APPROVE
+    # takes the old path. On, the tool records the card's exact mail before
+    # the card (`POST /email/new-card/plain`), and a late APPROVE of the
+    # parked card sends that record once (`late_card.act_parked_card`). On,
+    # each send of the email app writes the member's sent-mail mark first
+    # (`gateway/routes/email/transport/sent_mark.py`). It
+    # also needs `CHAT_DURABLE_ASKS`. The one reader is
+    # `acb_skills.reply_card.late_plain_send_on`, and it fails closed. The name
+    # ends in `_orgs`, so a SIGHUP applies a change with no restart. A value
+    # on a box is the gate `enforcement-flip`: it sends mail.
+    # Fences: tests/unit/test_late_plain_card_send.py,
+    # tests/unit/test_late_plain_card_send_r8.py.
+    chat_late_plain_send_orgs: str = ""
+
     # ── Offer the move of a new request (chat_organization.md §7.4, CO-19b) ──
     #
     # `chat_move_offer_orgs` lists the organization ids where the chat shows
