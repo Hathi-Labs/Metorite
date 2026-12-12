@@ -1244,12 +1244,15 @@ export function useAgentChat({
   const steerOwed = !!sessionState.steerOwed;
   const outageNow = sessionState.outage;
   const recoveringNow = sessionState.recovering;
+  // Task 6228: a Stop in flight holds the follow-up (`followUpDue`). A failed
+  // Stop clears `stopping`, so the effect runs again then.
+  const stoppingNow = !!sessionState.stopping;
   useEffect(() => {
     const st = getSessionState(threadId);
     if (!followUpDue(st, modeRef.current)) return;
     setSessionState(threadId, (prev) => ({ ...prev, steerOwed: false }));
     void sendMessage("", { steerFollowUp: true });
-  }, [threadId, steerOwed, isLoading, outageNow, recoveringNow, sendMessage]);
+  }, [threadId, steerOwed, isLoading, outageNow, recoveringNow, stoppingNow, sendMessage]);
 
   const clearMessages = useCallback(() => {
     setSessionState(threadId, (prev) => ({ ...prev, messages: [], error: null }));

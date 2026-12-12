@@ -18,6 +18,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 
 import { submitEdit } from "./chatEdit";
+import { followUpDue } from "./chatSteer";
 import { cancelRun, stopConfirmed, stopFailed, stopStarted, stopFailureText } from "./chatStop";
 import type { SessionStreamState } from "./chatStore";
 import { IDLE_RUN } from "./runStatus";
@@ -140,5 +141,35 @@ describe("chat-stop-ui", () => {
     expect(chat).toMatch(/onClick=\{handleStop\}[^>]*>\s*Retry/);
     expect(chat).toMatch(/e\.key === "Escape"[\s\S]{0,200}handleStop\("esc"\)/);
     expect(chat).toMatch(/if \(stopping\) return;/);
+  });
+});
+
+// Task 6228: the cancel reads its JSON body now, so its answer comes later.
+// The run's stream can end first (the gateway ends it on the cancel). A
+// steer then Stop must still ask for no follow-up in that gap.
+describe("chat-stop-no-steer-follow-up", () => {
+  const read = (rel: string) => readFileSync(fileURLToPath(new URL(rel, import.meta.url)), "utf-8");
+  const ended = (s: SessionStreamState) => ({ ...s, isLoading: false });
+
+  it("a steer, then Stop: no follow-up while the cancel waits, and none after", () => {
+    // The run ended before the cancel answered: the steer is still owed.
+    const waiting = ended(stopStarted(live));
+    expect(waiting.steerOwed).toBe(true);
+    expect(followUpDue(waiting, "copilot")).toBe(false);
+    // The server stopped the run: nothing is owed.
+    expect(followUpDue(stopConfirmed(waiting), "copilot")).toBe(false);
+  });
+
+  it("a failed Stop owes the follow-up again once the run ends", () => {
+    const failed = ended(stopFailed(stopStarted(live), "no"));
+    expect(followUpDue(failed, "copilot")).toBe(true);
+  });
+
+  it("the hook asks the follow-up again when stopping changes", () => {
+    const hook = read("../hooks/useAgentChat.ts");
+    expect(hook).toContain("const stoppingNow = !!sessionState.stopping;");
+    expect(hook).toMatch(
+      /void sendMessage\("", \{ steerFollowUp: true \}\);\s*\}, \[[^\]]*\bstoppingNow\b[^\]]*\]\);/,
+    );
   });
 });
