@@ -224,6 +224,11 @@ export function ImageStage<T extends StageImage>({
   const onPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     const was = pointers.current.get(e.pointerId);
     if (!was) return;
+    // The button came up outside the box, so the drag is over.
+    if (e.pointerType === "mouse" && e.buttons === 0) {
+      pointers.current.delete(e.pointerId);
+      return;
+    }
     const now = { x: e.clientX, y: e.clientY };
     pointers.current.set(e.pointerId, now);
     const el = box.current;
