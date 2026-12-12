@@ -378,7 +378,7 @@ export function parseView(search: string | URLSearchParams): CrmView {
     custom: parseCustom(params),
     // CRX 11a: only a list of the four entities takes a place filter. The key
     // is absent with none, so a view of before reads the same.
-    ...placeOf(isEntity(tab) ? parsePlaceFilter(params) : {}),
+    ...placeEntry(isEntity(tab) ? parsePlaceFilter(params) : {}),
     viewId: params.get("view") || null,
     linked: isEntity(tab) ? parseLinked(params) : {},
     // AH-5: the deal filters of a Home link. Only the deal list takes them.
@@ -472,7 +472,7 @@ function parseRanges(params: URLSearchParams): Partial<Record<RangeKey, string>>
 }
 
 /** `{ place }` for a place filter, or nothing, so a view of before keeps its keys. */
-function placeOf(filter: PlaceFilter): { place?: PlaceFilter } {
+function placeEntry(filter: PlaceFilter): { place?: PlaceFilter } {
   return hasPlaceFilter(filter) ? { place: filter } : {};
 }
 
