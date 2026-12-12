@@ -181,64 +181,44 @@ def _city_of(tables: ModuleType, by_state: dict[str, list[list[str]]], state: st
     return None
 
 
-def build_pins(tables: ModuleType, rows: list[list[str]], cities: list[list[str]],
-               gazetteer: list[list[str]]) -> list[list[str]]:
-    """The PIN rows: pin, district, state, city, lat, lng, exact. GeoNames
-    postal columns: 1 postal code, 2 place name, 4 admin1 code, 5 admin2
-    name, 7 admin3 name, 9 latitude, 10 longitude. The rules are the
-    docstring of this module."""
-    offices: dict[str, list[list[str]]] = defaultdict(list)
-    for r in rows:
-        pin = r[1].strip()
-        if r[0] == "IN" and len(pin) == 6 and pin.isdigit() and r[9] and r[10]:
-            offices[pin].append(r)
-    by_state: dict[str, list[list[str]]] = defaultdict(list)
-    for c in cities:
-        if c[2] == "IN" and c[3]:
-            by_state[c[3]].append(c)
-    places = _gazetteer(tables, gazetteer)
-    postal: dict[str, tuple[float, float]] = {}
-    for pin, group in offices.items():
-        postal[pin] = (sum(float(r[9]) for r in group) / len(group),
-                       sum(float(r[10]) for r in group) / len(group))
-    shared = Counter((round(p[0], 4), round(p[1], 4)) for p in postal.values())
+def _plan_pin(tables: ModuleType, group: list[list[str]], point: tuple[float, float],
+              shared: Counter, by_state: dict[str, list[list[str]]],
+              places: dict[tuple[str, str], list[tuple[float, float]]]) -> dict:
+    """Rules 1 and 2 for one PIN: its state, district, city, point and ``exact``."""
+    state = tables.ADMIN1_STATE.get(_majority([r[4] for r in group]))
+    if state is None:
+        raise SystemExit(f"PIN {group[0][1]}: unknown admin1 code {group[0][4]!r}")
+    raw_district = _majority([r[5] for r in group])
+    if tables.fold(raw_district) in LADAKH_DISTRICTS:
+        state = "LA"
+    city = _city_of(tables, by_state, state, [_majority([r[7] for r in group]), raw_district],
+                    point)
+    anchor = (float(city[4]), float(city[5])) if city else None
+    # Rule 1: the places that carry the names of the post offices.
+    found: list[tuple[float, float]] = []
+    for name in {_office_name(tables, r[2]) for r in group} - {""}:
+        found.extend(places.get((state, name), ()))
+    if found:
+        middle = anchor or _median(found)
+        found = [p for p in found if _km(middle[0], middle[1], p[0], p[1]) <= CITY_RADIUS_KM]
+    exact = True
+    if found:
+        point = _median(found)
+    elif shared[(round(point[0], 4), round(point[1], 4))] >= SHARED_MAX or (
+            anchor and _km(point[0], point[1], anchor[0], anchor[1]) > POSTAL_RADIUS_KM):
+        exact = False  # rule 3, in _fall_back
+    return {"state": state, "raw_district": raw_district, "city": city, "point": point,
+            "exact": exact}
 
-    plan: dict[str, dict] = {}
-    for pin in sorted(offices):
-        group = offices[pin]
-        state = tables.ADMIN1_STATE.get(_majority([r[4] for r in group]))
-        if state is None:
-            raise SystemExit(f"PIN {pin}: unknown admin1 code {group[0][4]!r}")
-        raw_district = _majority([r[5] for r in group])
-        if tables.fold(raw_district) in LADAKH_DISTRICTS:
-            state = "LA"
-        point = postal[pin]
-        city = _city_of(tables, by_state, state, [_majority([r[7] for r in group]), raw_district],
-                        point)
-        anchor = (float(city[4]), float(city[5])) if city else None
-        # Rule 1: the places that carry the names of the post offices.
-        found: list[tuple[float, float]] = []
-        for name in {_office_name(tables, r[2]) for r in group} - {""}:
-            found.extend(places.get((state, name), ()))
-        if found:
-            middle = anchor or _median(found)
-            found = [p for p in found if _km(middle[0], middle[1], p[0], p[1]) <= CITY_RADIUS_KM]
-        exact = True
-        if found:
-            point = _median(found)
-        elif shared[(round(point[0], 4), round(point[1], 4))] >= SHARED_MAX or (
-                anchor and _km(point[0], point[1], anchor[0], anchor[1]) > POSTAL_RADIUS_KM):
-            exact = False  # rule 3, below
-        plan[pin] = {"state": state, "raw_district": raw_district, "city": city,
-                     "point": point, "exact": exact}
 
-    # An exact point that many PINs share is a placeholder too.
+def _fall_back(tables: ModuleType, plan: dict[str, dict],
+               by_state: dict[str, list[list[str]]]) -> None:
+    """A shared exact point is a placeholder too. Rule 3: the city, else the district."""
     counts = Counter((round(v["point"][0], 4), round(v["point"][1], 4))
                      for v in plan.values() if v["exact"])
     for v in plan.values():
         if v["exact"] and counts[(round(v["point"][0], 4), round(v["point"][1], 4))] >= SHARED_MAX:
             v["exact"] = False
-    # Rule 3: the city, else the district.
     district_points: dict[tuple[str, str], list[tuple[float, float]]] = defaultdict(list)
     for v in plan.values():
         if v["exact"]:
@@ -255,17 +235,41 @@ def build_pins(tables: ModuleType, rows: list[list[str]], cities: list[list[str]
         elif district_points.get((v["state"], v["raw_district"])):
             v["point"] = _median(district_points[(v["state"], v["raw_district"])])
 
-    out = []
-    for pin in sorted(plan):
-        v = plan[pin]
-        city = v["city"]
-        # A PIN far from the city that its district names is no part of it.
-        if city and _km(v["point"][0], v["point"][1], float(city[4]), float(city[5])) > POSTAL_RADIUS_KM:
-            city = None
-        district = DISTRICT_NAMES.get((v["state"], v["raw_district"]), v["raw_district"])
-        out.append([pin, district, v["state"], (city[1] or city[0]) if city else "",
-                    f"{v['point'][0]:.4f}", f"{v['point'][1]:.4f}", "1" if v["exact"] else "0"])
-    return out
+
+def _pin_row(pin: str, v: dict) -> list[str]:
+    city = v["city"]
+    # A PIN far from the city that its district names is no part of it.
+    if city and _km(v["point"][0], v["point"][1], float(city[4]), float(city[5])) > POSTAL_RADIUS_KM:
+        city = None
+    district = DISTRICT_NAMES.get((v["state"], v["raw_district"]), v["raw_district"])
+    return [pin, district, v["state"], (city[1] or city[0]) if city else "",
+            f"{v['point'][0]:.4f}", f"{v['point'][1]:.4f}", "1" if v["exact"] else "0"]
+
+
+def build_pins(tables: ModuleType, rows: list[list[str]], cities: list[list[str]],
+               gazetteer: list[list[str]]) -> list[list[str]]:
+    """The PIN rows: pin, district, state, city, lat, lng, exact. GeoNames
+    postal columns: 1 postal code, 2 place name, 4 admin1 code, 5 admin2
+    name, 7 admin3 name, 9 latitude, 10 longitude. The rules are the
+    docstring of this module."""
+    offices: dict[str, list[list[str]]] = defaultdict(list)
+    for r in rows:
+        pin = r[1].strip()
+        if r[0] == "IN" and len(pin) == 6 and pin.isdigit() and r[9] and r[10]:
+            offices[pin].append(r)
+    by_state: dict[str, list[list[str]]] = defaultdict(list)
+    for c in cities:
+        if c[2] == "IN" and c[3]:
+            by_state[c[3]].append(c)
+    places = _gazetteer(tables, gazetteer)
+    postal = {pin: (sum(float(r[9]) for r in group) / len(group),
+                    sum(float(r[10]) for r in group) / len(group))
+              for pin, group in offices.items()}
+    shared = Counter((round(p[0], 4), round(p[1], 4)) for p in postal.values())
+    plan = {pin: _plan_pin(tables, offices[pin], postal[pin], shared, by_state, places)
+            for pin in sorted(offices)}
+    _fall_back(tables, plan, by_state)
+    return [_pin_row(pin, plan[pin]) for pin in sorted(plan)]
 
 
 def _write(path: Path, header: list[str], rows: list[list[str]]) -> None:
