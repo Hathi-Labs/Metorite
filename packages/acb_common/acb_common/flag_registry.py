@@ -1812,6 +1812,20 @@ class FlagRegistry(BaseSettings):
     # section 9.3.
     focus_log_orgs: str = ""
 
+    # ── Metorite Forge: the fix of a bug (FORGE-12, task 5965,
+    #    metorite_forge.md §9 rule B4 and §14.3) ─────────────────────────────
+    #
+    # The flag of rung 3. A comma list of organization ids, or `*`. Empty, the
+    # default, keeps the claim as before. On, an agent claim of a task with an
+    # open start order of the kind `fix` must come from a box connection with
+    # `projects:read` and `projects:write` only. Its one pin is the project of
+    # the task, and it has no personal tasks. Else the claim is 403
+    # `fix_needs_pinned_connection`. The one reader is
+    # `gateway.routes.projects.forge_checks.forge_fix_allowed`. A SIGHUP
+    # reload applies a change. The flip is owner-only (`enforcement-flip`).
+    # Fence: tests/unit/test_forge_fix_r8.py.
+    forge_fix_orgs: str = ""
+
     # ── Metorite Forge: the start order (FORGE-3, task 5956,
     #    metorite_forge.md §4 and §14.2) ─────────────────────────────────────
     #
@@ -3318,6 +3332,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     decide_feature_modes
     due_push_orgs
     fleet_playbook_orgs
+    forge_fix_orgs
     forge_orgs
     forge_playbook_orgs
     github_app_orgs

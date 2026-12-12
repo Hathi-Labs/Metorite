@@ -523,7 +523,7 @@ D237 (`software_factory.md`) owns the report, the verdict, the count and the "fi
 | B5 | **The agent gets no secret.** The Foreman starts it in a new worktree, with a short list of environment variables, and with the one MCP connection of B4 only. A CLI that cannot do this cannot run a fix | A test of the Foreman (FORGE-13) | On the machine. Advisory on the server |
 | B6 | **An outside report also needs a sandbox.** If the CLI has no proven sandbox on that machine, the Foreman refuses with `no_sandbox`. A report of the team may run without it | Same | As B5 |
 | B7 | **A second agent verifies.** A verify job runs on a check subtask, so the rule "one run for each task" holds. The run of the fix can never be the run of the check | `test_forge_fix_r8.py` (new) | Yes |
-| B8 | **Nothing merges without a person.** No module of the Forge calls the merge of GitHub | A structural test (new) | Yes |
+| B8 | **Nothing merges without a person.** No module of the Forge calls the merge of GitHub | `tests/unit/test_forge_nomerge_fence.py`, a structural test | Yes |
 | B9 | **Two failures go to a person.** After two fix jobs that failed or that the check refused, the button needs a comment from a person first | `test_forge_fix_r8.py` (new) | Yes |
 
 **The residual risk, stated plainly.** On a personal PC, an agent runs as its person. Without a sandbox, it can read what that person can read. B6 exists for that reason. So the first demo of rung 3 uses a bug that the team reported.
@@ -1040,6 +1040,21 @@ The instructions for an agent say: attach each file that you made for a person, 
 - **Done when.** R8: an agent that calls the start of a fix gets 403. An item with an unknown source counts as outside. A claim of a fix from a connection with a mail scope, with two projects or with personal tasks gets 403. After two failed fixes, a start without a comment gets 409.
 - **Verify.** `uv run pytest tests/unit/test_forge_fix_r8.py tests/unit/test_projects_intake_attach_r8.py -q`
 - **Fence.** `test_forge_fix_r8.py` (new), with one case for each rule, red first.
+- **Status (2026-12-11).** B4 and B8 are built, dark behind `FORGE_FIX_ORGS` (empty by default), with no migration. The answer 1f941df0 on task 5965 narrowed the first slice to these two rules. The owner has not confirmed it yet. B1, B2 and B9 are still open.
+
+  `agent_run_starts.check_fix_claim` refuses an agent call on a task with an open fix order with 403 `fix_needs_pinned_connection`. Each door that gives an agent a run calls it. The doors are the claim, the agent self-add of `set_assignees`, the gate `agent_runs._gate_task` and `agent_runs.check_fix_run`. The gate holds a start, an adoption and a takeover after the lease. `check_fix_run` holds each agent write on one run, such as the activity, the plan, the finish and the release. A claim with no `start_order` gets the same check.
+
+  A person's call is as before, and the edge has a fixed text for the code.
+
+  The connection must be a box connection with `projects:read` and `projects:write` only. Its one pin must be the project of the task, and it must have no personal tasks. A pin of the parent project is outside the pin.
+
+  A pin also reaches each child project (`core._AGENT_REACH_SQL`). So each child project of the task's project must be in `left_out_projects` of the connection, else the call gets the 403. This choice fails closed, and the owner may relax it. The R8 fence of B4 is `test_forge_fix_r8.py`. The hermetic fence of B8 is `test_forge_nomerge_fence.py`.
+
+  An order is open by its derived state (`_STATE_SQL`). A `waiting` or `taken` fix order is open only while its run is open. So when a person releases or stops that run, B4 no longer binds the task, and the owner may change this. A `running` or `stopping` fix order stays open after its run ends. If its machine never reports again, the order stays open until FORGE-8 writes its end. This gap is latent, because no code writes the kind `fix` yet.
+
+  Two known limits stay for a later slice. First, a person can add a child project under the pinned project while the fix runs. Then each call of the pinned agent gets the 403, because the rule fails closed. Only a release by a person then gets the agent out of its fix run.
+
+  Second, B4 binds the claim, the self-add, the start and each write on a run. It does not bind a write on the task itself. So an agent with no pin can still change the fix task, for example close it.
 
 **FORGE-13 · The clean room.**
 - **Scope.** B5 and B6. First read the official page of each CLI for one hour. Find its sandbox, and its setting for one MCP connection. Then build the clean-room part of the adapter.
@@ -1103,7 +1118,7 @@ The instructions for an agent say: attach each file that you made for a person, 
 | No token and no login of a provider in the machine record | `tests/unit/test_agent_box_health_no_secret.py` | Binds now |
 | One writer of the machine record | `test_one_channel_writes_the_machine_record` in `test_agent_box_health_r8.py` | Binds now |
 | A person starts a fix, and its agent reaches one project | `tests/unit/test_forge_fix_r8.py` | New, FORGE-12 |
-| No part of the Forge merges | `tests/unit/test_forge_fix_r8.py`, a structural case | New, FORGE-12 |
+| No part of the Forge merges | `tests/unit/test_forge_nomerge_fence.py`, a structural case | New, FORGE-12 |
 | No start from the chat without the press of the member | `tests/unit/test_start_agent_tool.py` | Binds now (FORGE-W4) |
 | No new nav entry | `nav.test.ts` | Binds now |
 | The processes fit the database limit | `TestThePoolCeilingFitsThePoolerInFront` | Binds now |

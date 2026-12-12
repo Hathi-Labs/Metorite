@@ -175,6 +175,7 @@ from gateway.routes.projects.filters import (
     task_closed_sql,
     unheld_clause,
 )
+from gateway.routes.projects.forge_checks import FIX_NEEDS_PINNED_CONNECTION
 from gateway.routes.projects.landing import (
     completion_correction,
     land_custom_fields,
@@ -3123,6 +3124,14 @@ async def set_assignees(
         # the PUT picks the bucket. With none, the PRs bound to no label.
         if self_add:
             await check_claim_gate(db, user, task_id, vis, label)
+            # FORGE-12 (metorite_forge.md §9 rule B4): a self-add holds the
+            # task as a claim does, so a task with an open fix order takes it
+            # only from the pinned box connection. Before any write.
+            from gateway.routes.projects import agent_run_starts as forge_starts
+
+            await forge_starts.check_fix_claim(
+                db, task_id, connection=agent_runs._agent_connection(user),
+                organization_id=getattr(user, "organization_id", None))
         assigned = await _write_assignees(
             db, user, task_id=task_id, project_id=str(task.project_id),
             wanted=wanted, current=current,
@@ -3174,14 +3183,17 @@ async def set_assignees(
 #: own (``agent_edge.tools.CLAIM_TEXTS``) and never shows the message. A test
 #: pins the two sets equal. FORGE-5: :data:`CLAIM_START_ORDER_REFUSED` is the
 #: one code of a 409, not a 422 (``agent_run_starts.claim_with_order``).
+#: FORGE-12: :data:`CLAIM_FIX_NEEDS_PINNED` is the code of a 403
+#: (``agent_run_starts.check_fix_claim``, rule B4 of ``metorite_forge.md`` §9).
 CLAIM_CLOSED = "claim_closed"
 CLAIM_TRIAGE = "claim_triage"
 CLAIM_ARCHIVED = "claim_archived"
 CLAIM_NO_STARTED_STATUS = "claim_no_started_status"
 CLAIM_START_ORDER_REFUSED = "start_order_refused"
+CLAIM_FIX_NEEDS_PINNED = FIX_NEEDS_PINNED_CONNECTION
 CLAIM_REFUSALS: frozenset[str] = frozenset({
     CLAIM_CLOSED, CLAIM_TRIAGE, CLAIM_ARCHIVED, CLAIM_NO_STARTED_STATUS,
-    CLAIM_START_ORDER_REFUSED,
+    CLAIM_START_ORDER_REFUSED, CLAIM_FIX_NEEDS_PINNED,
 })
 
 
@@ -3480,6 +3492,9 @@ async def claim_task(
         # the stamp of its seat. It locks the run, then reads the order, all
         # before the task row. A refused order is 409 `start_order_refused`,
         # and the keys of step 2 roll back. With FORGE_ORGS off it does nothing.
+        # FORGE-12 (§9 rule B4): with FORGE_FIX_ORGS on, a claim of a task with
+        # an open fix order from a connection that reaches more than its one
+        # project is 403 `fix_needs_pinned_connection`, with or without an order.
         await forge_starts.claim_with_order(db, user, str(seen.id), payload.start_order)
         run_id = await agent_runs.open_run_for_claim(db, task_id, user, link, label,
                                                     place)
