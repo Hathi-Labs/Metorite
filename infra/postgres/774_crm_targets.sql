@@ -1,5 +1,5 @@
 -- ============================================================================
--- 763_crm_targets.sql — the targets of the CRM (CRX rung 9c, task 6151, part
+-- 774_crm_targets.sql — the targets of the CRM (CRX rung 9c, task 6151, part
 -- of task 2593, epic 2732).
 --
 -- What: `crm_targets`, one won amount that a CRM admin sets for one period: a

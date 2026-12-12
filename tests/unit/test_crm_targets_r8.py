@@ -7,7 +7,7 @@ What this proves against a REAL Postgres, as the NON-privileged role of the phas
 rehearsal (no superuser, no BYPASSRLS), through the real ``/crm`` router, with two
 organizations:
 
-1. Migration 763 runs twice with no change. The table holds FORCE RLS, and one key
+1. Migration 774 runs twice with no change. The table holds FORCE RLS, and one key
    holds one target: a NULL owner and a NULL pipeline are one value each.
 2. The won side equals Win/loss for the same dates, on random CRMs: for the company,
    for one pipeline (the rule of ``pipeline_takes_unset``) and for one owner (the
@@ -252,8 +252,8 @@ def _catalog(engine: Any) -> list[Any]:
         )]
 
 
-def test_r8_migration_763_runs_twice_and_holds_force_rls(promoted) -> None:
-    assert _migration().name.startswith("763_")
+def test_r8_migration_774_runs_twice_and_holds_force_rls(promoted) -> None:
+    assert _migration().name.startswith("774_")
     before = _catalog(promoted.admin_engine)
     for _ in range(2):
         with promoted.admin_engine.connect() as c:
