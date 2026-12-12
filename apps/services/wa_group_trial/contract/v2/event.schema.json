@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "POST /internal/team-chats/wa-event, the plain body",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "device",
+    "event"
+  ],
+  "properties": {
+    "device": {
+      "description": "The JID of the linked device that read the message. The gateway checks it against the device row of the org in the signed header.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255,
+      "pattern": "^[^@\\s]+@s\\.whatsapp\\.net$"
+    },
+    "event": {
+      "enum": [
+        "paired",
+        "connected",
+        "disconnected",
+        "logged_out",
+        "banned"
+      ]
+    },
+    "name": {
+      "description": "The name of the number, only for connected. Untrusted text.",
+      "type": "string",
+      "maxLength": 100
+    }
+  }
+}

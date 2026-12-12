@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "The plain answer of the gateway to an ingest or an event",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [],
+  "properties": {
+    "stored": {
+      "description": "The ids that the gateway stored or held already. Empty for a group that the org did not link.",
+      "type": "array",
+      "maxItems": 100,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 200
+      }
+    }
+  }
+}
