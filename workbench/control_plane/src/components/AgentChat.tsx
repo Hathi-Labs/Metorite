@@ -176,6 +176,7 @@ import { canRetry, retryPlan } from "@/lib/chatRetry";
 import { CHAT_SYNC_REFUSAL_ID, mergeCappedText } from "@/lib/chatTurnFailure";
 import { createHistoryHold, drainAssumesRun, type HistoryHold } from "@/lib/historyHold";
 import { EDIT_LOADING, editableLastUserId, submitEdit, withoutSuperseded, type EditOutcome } from "@/lib/chatEdit";
+import { cancelSourceOf } from "@/lib/chatStop";
 import { describeToolStep } from "@/lib/toolSteps";
 import { RoomHeader } from "@/components/room/RoomHeader";
 import { ShareSheet } from "@/components/room/ShareSheet";
@@ -2488,10 +2489,12 @@ export default function AgentChat({
   }, [att.items]);
 
   /** Stop: it halts the run. There is no "stop and send". */
-  const handleStop = useCallback(() => {
+  // Task 6228: the cancel names what asked for it, for the server's log. A
+  // click passes its event, which is no source, so it reads as the button.
+  const handleStop = useCallback((source?: unknown) => {
     // One cancel at a time: Esc during "Stopping" does not send a second.
     if (stopping) return;
-    void stopGeneration();
+    void stopGeneration(cancelSourceOf(source) ?? "stop_button");
   }, [stopGeneration, stopping]);
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -2613,7 +2616,7 @@ export default function AgentChat({
     // usual meaning and the words stay (owner, 2026-10-12).
     if (e.key === "Escape" && primaryAction({ runActive: isRunActive && !loadingHistory, hasText: !!input.trim() || hasReadyFiles }) === "stop") {
       e.preventDefault();
-      handleStop();
+      handleStop("esc");
     }
   };
 
@@ -2711,7 +2714,7 @@ export default function AgentChat({
         threadId: sessionId,
         getMessages: () => messagesRef.current,
         isRunning: () => runActiveRef.current,
-        stop: stopGeneration,
+        stop: () => stopGeneration("edit"),
         send: (text, opts) => new Promise<EditOutcome>((resolve) => {
           void sendMessage(text, { ...opts, onEditOutcome: resolve });
         }),

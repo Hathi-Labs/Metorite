@@ -236,7 +236,13 @@ def _parked_run(tid: str, ask_db: Any, liveness: Any, monkeypatch: Any,
 
 
 def _texts(events: list[dict[str, Any]]) -> list[str]:
-    return [e["delta"] for e in events if e.get("type") == "TEXT_MESSAGE_CONTENT"]
+    """The text of the reply, less the waiting line of a park with no answer
+    text (task 6226, ``orchestrator.run_end_line``). That line names no act,
+    and ``test_chat_stopped_line.py`` holds it."""
+    from orchestrator.run_end_line import WAITING_LINE
+
+    return [e["delta"] for e in events
+            if e.get("type") == "TEXT_MESSAGE_CONTENT" and e.get("delta") != WAITING_LINE]
 
 
 # ── (a) The line names each approved act, before RUN_FINISHED ───────────────

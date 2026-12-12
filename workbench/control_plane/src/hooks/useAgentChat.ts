@@ -96,7 +96,7 @@ import {
 import { cardAnswerFrom, cardAnswerMarker, CARD_ANSWER_EVENT, type CardAnswer } from "@/lib/cardAnswer";
 import type { CardDraft } from "@/lib/redraftCard";
 import { isQuietArtifact } from "@/lib/artifactCards";
-import { cancelRun, stopConfirmed, stopFailed, stopStarted } from "@/lib/chatStop";
+import { cancelRun, stopConfirmed, stopFailed, stopStarted, withStoppedLine, type CancelSource } from "@/lib/chatStop";
 
 // Re-export types for backward compatibility with AgentChat.tsx imports.
 export type { ChatMessage, ToolEvent };
@@ -307,7 +307,7 @@ interface UseAgentChatReturn {
   /** Resolves when the server has answered the cancel, so an edit can wait
    *  for the old run to stop before it starts the new one. It resolves with
    *  the reason of a failed cancel, else null (UXD-4). */
-  stopGeneration: () => Promise<string | null>;
+  stopGeneration: (source?: CancelSource) => Promise<string | null>;
   /** A Stop waits for the server's answer (UXD-4). */
   stopping: boolean;
   /** Why the last Stop did not stop the run, or null. */
@@ -1843,7 +1843,7 @@ export function useAgentChat({
     void attach(ctrl, () => ctrl.signal.aborted);
   }, [wantAttach, attach]);
 
-  const stopGeneration = useCallback((): Promise<string | null> => {
+  const stopGeneration = useCallback((source?: CancelSource): Promise<string | null> => {
     // 1. Tell the backend to ACTUALLY cancel the run.  Without this the agent
     //    keeps executing detached server-side (burning tokens, writing files)
     //    because it's decoupled from the HTTP response lifecycle. The chat
@@ -1855,7 +1855,7 @@ export function useAgentChat({
     // and a new send after it, must not be stopped by this late answer.
     const stoppedStream = getSessionState(threadId).abortController;
     setSessionState(threadId, stopStarted);
-    return cancelRun(threadId).then((out) => {
+    return cancelRun(threadId, undefined, source).then((out) => {
       if (!out.ok) {
         // The run stays live: its stream keeps reading, and Stop tries again.
         setSessionState(threadId, (prev) => stopFailed(prev, out.reason));
@@ -1872,6 +1872,12 @@ export function useAgentChat({
       //    for the next polling tick to clear the stale flag).
       setSessionState(threadId, stopConfirmed);
       cancelFollowUp(threadId);
+      // Task 6228: a reply with no answer text says that it stopped, with
+      // the words that the server saves (`lib/chatStop.ts` stoppedLine).
+      setSessionState(threadId, (prev) => {
+        const messages = withStoppedLine(prev.messages);
+        return messages === prev.messages ? prev : { ...prev, messages };
+      });
       dispatchRun(threadId, { type: "stop", at: Date.now() });
       clearCardLog(threadId);
       return null;

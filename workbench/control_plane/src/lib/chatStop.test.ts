@@ -121,7 +121,7 @@ describe("chat-stop-ui", () => {
     const hook = read("../hooks/useAgentChat.ts");
     const body = hook.slice(hook.indexOf("const stopGeneration = useCallback"));
     const started = body.indexOf("stopStarted");
-    const asked = body.indexOf("cancelRun(threadId)");
+    const asked = body.indexOf("cancelRun(threadId,");
     const idle = body.indexOf("stopConfirmed");
     expect(started).toBeGreaterThan(-1);
     expect(asked).toBeGreaterThan(started);
@@ -138,7 +138,7 @@ describe("chat-stop-ui", () => {
     expect(chat).toContain("loading={primary === \"stop\" ? stopping : uploadingFiles}");
     expect(chat).toContain("data-chat-stop-error");
     expect(chat).toMatch(/onClick=\{handleStop\}[^>]*>\s*Retry/);
-    expect(chat).toMatch(/e\.key === "Escape"[\s\S]{0,200}handleStop\(\)/);
+    expect(chat).toMatch(/e\.key === "Escape"[\s\S]{0,200}handleStop\("esc"\)/);
     expect(chat).toMatch(/if \(stopping\) return;/);
   });
 });
