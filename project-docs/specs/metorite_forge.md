@@ -703,14 +703,16 @@ The drawing is `project-docs/research/forge_task_card_2026-12/index.html`. **One
 
 - **Scope.** The table `pm_agent_run_seen` (migration 763, FORCE RLS), the route `POST /projects/agent-runs/{run_id}/seen`, and the key `agent_ready` on the list rows of `GET /projects/tasks` and of the delta feed.
 - **Non-goals.** No UI, no notice, and no change to the pill.
-- **Ready rule.** The newest task run of the task has `ended_at` and the status `completed`, and the viewer has no seen mark for that run. A failed run keeps its pill. A task whose newest run is open never shows Ready. A member prompt that reopens a run clears `ended_at`, so that run does not show Ready.
-- **The key.** With the flag on, each list row gets `agent_ready`. It is `{run_id, ended_at, files, links}` for a Ready task, else `null`. The counts use the window of `agent_results.py`, from one shared SQL text, so a count and a tile cannot disagree.
-- **The route.** A person marks a run seen for that person only. The address comes from the signed session. A second mark changes nothing. A run that the caller cannot see, and a missing run, get the same 404. A signed agent gets 403.
+- **Ready rule.** The newest task run of the task has `ended_at` and the status `completed`, and the viewer has no seen mark for that run. A failed run keeps its pill. A task with any open run never reads Ready, so Ready and the pill agree. A member prompt that reopens a run clears `ended_at`, so that run does not show Ready.
+- **The end of a mark.** A mark hides the run only until it ends again. The read counts a mark only when its `seen_at` is not older than the `ended_at` of the run. So a run that ends a second time reads Ready again, and a mark taken while the run was open hides nothing.
+- **The key.** With the flag on, each list row gets `agent_ready`. It is `{run_id, ended_at, files, links}` for a Ready task, else `null`. The counts use the window of `agent_results.py`, from one shared SQL text. Same window, no limit: the tiles stop at 20 (`MAX_RESULTS`), and a count does not.
+- **The route.** A person marks a run seen for that person only. The address comes from the signed session. A second mark moves `seen_at` of the caller's own row to now, and the table keeps one row. A run that the caller cannot see, and a missing run, get the same 404. A signed agent gets 403.
 - **Open decision for the owner.** Do a `stopped` or an `abandoned` run also show Ready? This slice shows `completed` only.
 - **Done when.**
   1. With `AGENT_READY_ORGS` off, no row has the key and no Ready statement runs.
-  2. With it on, a row gets `agent_ready` `{run_id, ended_at, files, links}`, and the counts use the window of `agent_results.py`.
-  3. A POST marks the run seen for that member only, and a second POST changes nothing.
+  2. With it on, a row gets `agent_ready` `{run_id, ended_at, files, links}`, and the counts use the window of `agent_results.py` with no limit.
+  3. A POST marks the run seen for that member only, and a second POST keeps one row.
+  3a. A run that ends again after a mark reads Ready again. A task with an open run never reads Ready.
   4. A run that the caller cannot see gives 404.
   5. Two organizations never meet (FORCE RLS, as the app role).
   6. A page of 50 tasks makes one statement.

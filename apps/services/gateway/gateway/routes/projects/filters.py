@@ -2199,15 +2199,24 @@ def agent_ready_sql() -> str:
 
     For each task it takes the NEWEST task run (by ``created_at`` then
     ``id``). A child run has no ``task_id`` (migration 475), so
-    ``task_id IS NOT NULL`` leaves it out. It uses ``DISTINCT ON`` over the index
-    ``pm_agent_runs_task``. It keeps that run only when the run ended
-    (``ended_at``) with the status ``completed`` and the viewer has no row in
-    ``pm_agent_run_seen`` for it. So a failed newest run, an open newest run
-    and a reopened run (``ended_at`` NULL) never read Ready. The counts of
-    files and links read the ONE window text of the card tiles
-    (``agent_results.file_in_window_sql`` and ``link_in_window_sql``), so a
-    count and a tile cannot disagree. The org arm (:data:`BOUND_ORG_SQL`) is
-    defence in depth beside FORCE RLS.
+    ``task_id IS NOT NULL`` leaves it out. It uses ``DISTINCT ON`` over the
+    index ``pm_agent_runs_task``. It keeps that run only when all of these
+    hold:
+
+    * the run ended (``ended_at``) with the status ``completed``. So a failed
+      newest run, an open newest run and a reopened run (``ended_at`` NULL)
+      never read Ready;
+    * no run of the task is open (:data:`_OPEN_LIST`, the open statuses of
+      the pill). So Ready and the pill never disagree;
+    * the viewer has no mark for the run that is as new as its end
+      (``s.seen_at >= n.ended_at``). A mark hides the run only until it ends
+      again, and a mark taken while the run was open hides nothing.
+
+    The counts of files and links read the ONE window text of the card tiles
+    (``agent_results.file_in_window_sql`` and ``link_in_window_sql``). Same
+    window, no limit: a tile list stops at ``agent_results.MAX_RESULTS``, and
+    a count does not. The org arm (:data:`BOUND_ORG_SQL`) is defence in depth
+    beside FORCE RLS.
 
     Built on first use, because ``agent_results`` imports the attachments
     module, and that module imports ``core``.
@@ -2240,10 +2249,16 @@ SELECT n.task_id, n.id AS run_id, n.ended_at,
   FROM newest n
  WHERE n.status = 'completed'
    AND n.ended_at IS NOT NULL
+   AND NOT EXISTS (SELECT 1 FROM pm_agent_runs o
+                    WHERE o.task_id = n.task_id
+                      AND o.task_id IS NOT NULL
+                      AND o.organization_id = n.organization_id
+                      AND o.status IN ({_OPEN_LIST}))
    AND NOT EXISTS (SELECT 1 FROM pm_agent_run_seen s
                     WHERE s.organization_id = n.organization_id
                       AND s.run_id = n.id
-                      AND s.member_email = :me)
+                      AND s.member_email = :me
+                      AND s.seen_at >= n.ended_at)
 """
 
 

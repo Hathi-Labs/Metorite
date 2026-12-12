@@ -24,6 +24,10 @@ Mutations (R7). ``F`` is ``gateway/routes/projects/filters.py``.
   ``test_flag_off_gives_no_key_and_no_statement``.
 * M4. ``F`` ``agent_ready_sql``: order the newest run by ``created_at ASC``.
   ``test_an_open_newest_run_is_not_ready``, ``test_a_failed_newest_run_is_not_ready``.
+* M5. ``F`` ``agent_ready_sql``: drop ``s.seen_at >= n.ended_at``.
+  ``test_a_run_that_ends_again_is_ready_again`` and its siblings.
+* M6. ``F`` ``agent_ready_sql``: drop the NOT EXISTS of an open run.
+  ``test_an_older_open_run_hides_a_newer_completed_one``.
 """
 
 from __future__ import annotations
@@ -150,6 +154,34 @@ def _seen_rows(w: Any, run_id: str) -> list[Any]:
         return list(c.execute(text(
             "SELECT organization_id, member_email FROM pm_agent_run_seen"
             " WHERE run_id = CAST(:r AS uuid) ORDER BY member_email"), {"r": run_id}))
+
+
+def _seen_at(w: Any, run_id: str, member: str) -> Any:
+    with w.p.admin_engine.begin() as c:
+        return c.execute(text(
+            "SELECT seen_at FROM pm_agent_run_seen WHERE run_id = CAST(:r AS uuid)"
+            " AND member_email = :m"), {"r": run_id, "m": member}).scalar_one()
+
+
+def _finish(w: Any, run_id: str) -> None:
+    """The run completes now, by the clock that ``agent_runs._clock`` uses."""
+    with w.p.admin_engine.begin() as c:
+        c.execute(text(
+            "UPDATE pm_agent_runs SET status = 'completed', ended_at = clock_timestamp()"
+            " WHERE id = CAST(:r AS uuid)"), {"r": run_id})
+
+
+async def _reopen(call: Any, user: Any, run_id: str) -> None:
+    """A member prompt on a completed run reopens it (``_move_run``)."""
+    got = await call(user, "POST", f"/projects/agent-runs/{run_id}/activities",
+                     {"type": "prompt", "body": "One more thing",
+                      "idempotency_key": secrets.token_urlsafe(16)})
+    assert got.status_code == 201, got.text
+
+
+async def _mark(call: Any, user: Any, run_id: str) -> None:
+    got = await call(user, "POST", f"/projects/agent-runs/{run_id}/seen")
+    assert got.status_code == 200, got.text
 
 
 class _Db:
@@ -347,23 +379,19 @@ class TestTheSeenMark:
         assert bobs["agent_ready"]["run_id"] == rid
         assert [r.member_email for r in _seen_rows(w, rid)] == [ALICE]
 
-    async def test_a_second_post_changes_nothing(self, w):
+    async def test_a_second_post_keeps_one_row(self, w):
+        """A second mark right after the first moves ``seen_at`` of the same
+        row. The table keeps one row, and the answer is the same."""
         task = _task(w)
         rid = _run(w, task, "completed")
         async with _session(w.p) as call:
             first = await call(w.alice, "POST", f"/projects/agent-runs/{rid}/seen")
-            with w.p.admin_engine.begin() as c:
-                at = c.execute(text("SELECT seen_at FROM pm_agent_run_seen"
-                                    " WHERE run_id = CAST(:r AS uuid)"), {"r": rid}).scalar_one()
+            at = _seen_at(w, rid, ALICE)
             second = await call(w.alice, "POST", f"/projects/agent-runs/{rid}/seen")
         assert (first.status_code, second.status_code) == (200, 200)
         assert first.json() == second.json()
-        rows = _seen_rows(w, rid)
-        assert len(rows) == 1
-        with w.p.admin_engine.begin() as c:
-            again = c.execute(text("SELECT seen_at FROM pm_agent_run_seen"
-                                   " WHERE run_id = CAST(:r AS uuid)"), {"r": rid}).scalar_one()
-        assert again == at
+        assert len(_seen_rows(w, rid)) == 1
+        assert _seen_at(w, rid, ALICE) >= at
 
     async def test_the_address_comes_from_the_session_never_the_body(self, w):
         task = _task(w)
@@ -487,6 +515,123 @@ class TestTwoOrgs:
             await attach_agent_ready(_Db(c), rows, w.bea)
         assert bypass, "the admin of the R8 database must bypass row security"
         assert rows[0]["agent_ready"] is None
+
+
+@_DB_GATE
+class TestAMarkEndsWithTheRun:
+    """A mark hides the run only until it ends again (review P1)."""
+
+    async def test_a_run_that_ends_again_is_ready_again(self, w):
+        task = _task(w)
+        rid = _run(w, task, "completed", ago_min=30)
+        _file(w, task, "first.pdf", "now() - interval '10 minutes'")
+        async with _session(w.p) as call:
+            before = (await _listed(call, w, w.alice, task))["agent_ready"]
+            await _mark(call, w.alice, rid)
+            assert (await _listed(call, w, w.alice, task))["agent_ready"] is None
+            await _reopen(call, w.alice, rid)
+            assert (await _listed(call, w, w.alice, task))["agent_ready"] is None
+            _file(w, task, "second.pdf", "now()")
+            _finish(w, rid)
+            again = (await _listed(call, w, w.alice, task))["agent_ready"]
+            await _mark(call, w.alice, rid)
+            last = (await _listed(call, w, w.alice, task))["agent_ready"]
+        assert before["files"] == 1
+        assert again is not None and again["run_id"] == rid
+        assert again["files"] == 2
+        assert again["ended_at"] != before["ended_at"]
+        assert last is None
+        assert len(_seen_rows(w, rid)) == 1
+
+    async def test_a_mark_while_the_run_is_open_hides_nothing(self, w):
+        task = _task(w)
+        rid = _run(w, task, "in_progress", ago_min=30)
+        async with _session(w.p) as call:
+            await _mark(call, w.alice, rid)
+            assert (await _listed(call, w, w.alice, task))["agent_ready"] is None
+            _finish(w, rid)
+            row = await _listed(call, w, w.alice, task)
+        assert row["agent_ready"] is not None
+        assert row["agent_ready"]["run_id"] == rid
+
+    async def test_two_members_stay_apart_through_a_reopen(self, w):
+        task = _task(w)
+        rid = _run(w, task, "completed", ago_min=30)
+        async with _session(w.p) as call:
+            await _mark(call, w.alice, rid)
+            await _mark(call, w.bob, rid)
+            await _reopen(call, w.alice, rid)
+            _finish(w, rid)
+            assert (await _listed(call, w, w.alice, task))["agent_ready"] is not None
+            assert (await _listed(call, w, w.bob, task))["agent_ready"] is not None
+            await _mark(call, w.alice, rid)
+            mine = (await _listed(call, w, w.alice, task))["agent_ready"]
+            bobs = (await _listed(call, w, w.bob, task))["agent_ready"]
+        assert mine is None
+        assert bobs is not None and bobs["run_id"] == rid
+        assert [r.member_email for r in _seen_rows(w, rid)] == sorted([ALICE, BOB])
+
+
+@_DB_GATE
+class TestTheReadyAndThePillAgree:
+
+    async def test_an_older_open_run_hides_a_newer_completed_one(self, w):
+        """Review P2a. Alice's older run is open, Bob's newer run completed.
+        The pill picks the open run, so the row must not read Ready."""
+        task = _task(w)
+        _run(w, task, "in_progress", ago_min=60)
+        _run(w, task, "completed", ago_min=5, member=BOB)
+        async with _session(w.p) as call:
+            row = await _listed(call, w, w.alice, task)
+        assert row["agent_state"] is not None
+        assert row["agent_ready"] is None
+
+
+@_DB_GATE
+class TestTheCountsHaveNoLimit:
+
+    async def test_25_files_count_25_while_the_tiles_stop_at_20(self, w, app_engine):  # noqa: F811
+        """Review P2b. Same window, no limit."""
+        from gateway.routes.projects.agent_results import MAX_RESULTS, results_of
+
+        task = _task(w)
+        rid = _run(w, task, "completed", ago_min=30)
+        for n in range(25):
+            _file(w, task, f"f{n:02d}.pdf", f"now() - interval '{20 - n % 10} minutes'")
+        rows, _ = await _ready_as_app(app_engine, w.alice, [task])
+        with app_engine.begin() as c:
+            _bind(c, w.org)
+            run = c.execute(text("SELECT * FROM pm_agent_runs WHERE id = CAST(:r AS uuid)"
+                                 " AND task_id IS NOT NULL"), {"r": rid}).one()
+            tiles = await results_of(_Db(c), run)
+        assert rows[0]["agent_ready"]["files"] == 25
+        assert len(tiles["files"]) == MAX_RESULTS == 20
+
+
+@_DB_GATE
+class TestTheDeltaFeed:
+
+    async def test_the_delta_row_carries_ready_and_clears_after_a_mark(self, w, monkeypatch):
+        from gateway.routes.projects import delta
+
+        # The feed skips the rows of the last 5 seconds (its horizon), and the
+        # task is new. The horizon is not what this test is about.
+        monkeypatch.setattr(delta, "HORIZON_LAG_SECONDS", 0)
+        task = _task(w)
+        rid = _run(w, task, "completed")
+        path = f"/projects/delta/tasks?project_id={_project_of(w, task)}"
+        async with _session(w.p) as call:
+            on = await call(w.alice, "GET", path)
+            await _mark(call, w.alice, rid)
+            seen = await call(w.alice, "GET", path)
+            monkeypatch.setattr(get_settings(), "agent_ready_orgs", "")
+            off = await call(w.alice, "GET", path)
+        for got in (on, seen, off):
+            assert got.status_code == 200, got.text
+        rows = [{r["id"]: r for r in got.json()["rows"]}[task] for got in (on, seen, off)]
+        assert rows[0]["agent_ready"]["run_id"] == rid
+        assert "agent_ready" in rows[1] and rows[1]["agent_ready"] is None
+        assert "agent_ready" not in rows[2]
 
 
 @_DB_GATE

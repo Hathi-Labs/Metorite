@@ -6229,12 +6229,16 @@ async def get_agent_run(
 
 
 #: FORGE-W8. The one write of ``pm_agent_run_seen`` (migration 763). The org
-#: comes from the DEFAULT, the bound tenant. A second mark finds the key and
-#: changes nothing.
+#: comes from the DEFAULT, the bound tenant. A second mark finds the key of
+#: the caller and moves ``seen_at`` to now, so the table keeps one row for
+#: each run and member. The read counts a mark only when it is as new as the
+#: end of the run, so a run that ends again reads Ready again. The time is
+#: ``clock_timestamp()``, the clock of ``_clock`` that stamps ``ended_at``.
 _MARK_SEEN_SQL = (
-    "INSERT INTO pm_agent_run_seen (run_id, member_email)"
-    " VALUES (CAST(:rid AS uuid), :me)"
-    " ON CONFLICT ON CONSTRAINT pm_agent_run_seen_one DO NOTHING"
+    "INSERT INTO pm_agent_run_seen (run_id, member_email, seen_at)"
+    " VALUES (CAST(:rid AS uuid), :me, clock_timestamp())"
+    " ON CONFLICT ON CONSTRAINT pm_agent_run_seen_one"
+    " DO UPDATE SET seen_at = clock_timestamp()"
 )
 
 
@@ -6254,8 +6258,9 @@ async def mark_agent_run_seen(
       get the same 404 (:func:`_load_visible_run`).
     * The address is the signed session's, in lower case. No body, query or
       header value names the member (R5).
-    * ``ON CONFLICT DO NOTHING``: a second mark writes nothing, and the
-      answer is the same.
+    * A second mark updates the caller's own row only (``seen_at``). The
+      table keeps one row, and the answer is the same. A mark hides the run
+      only until it ends again.
     """
     if not agent_ready_allowed(getattr(user, "organization_id", None)):
         raise HTTPException(status_code=404, detail="Not Found")
