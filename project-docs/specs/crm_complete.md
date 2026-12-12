@@ -1321,7 +1321,7 @@ These bind every slice of this rung. A reviewer refuses a slice that breaks one.
   A typed place wins over a filled one. Off the flag, every answer equals main's.
 - **Files:** a new `routes/crm/places.py`, `records.py`, `core.py` (list params), the record form,
   `RecordList.tsx` and `FilterBar`. **Fence:** `test_crm_places_r8.py` (new).
-- **Built (2026-12-12, dark behind `CRM_PLACES_ORGS`, migration 776).** `routes/crm/places.py`
+- **Built (2026-12-12, dark behind `CRM_PLACES_ORGS`, migration 779).** `routes/crm/places.py`
   is the one writer, reader and filter of a place. It holds the rules, and they are as above.
   - The columns add `state_name` and `district`.
   - The PIN codes come from GeoNames (CC BY 4.0): the postal codes and the gazetteer of India.
