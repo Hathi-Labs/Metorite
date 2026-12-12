@@ -1,5 +1,5 @@
 -- ============================================================================
--- 761_crm_lead_stage_rules.sql — the rules of a lead status (CRX rung 9d,
+-- 762_crm_lead_stage_rules.sql — the rules of a lead status (CRX rung 9d,
 -- task 6150, epic 2732).
 --
 -- What: `crm_lead_statuses.required_fields`, the lead fields that a lead must
@@ -24,8 +24,8 @@
 -- Idempotent: ADD COLUMN IF NOT EXISTS. A second run changes nothing.
 -- Never wait for the lock: the file sets `lock_timeout` first.
 -- Depends on: 144_crm.sql (creates crm_lead_statuses).
--- Renumbered from 733 on 2026-12-12, when main took 733 (R1). 761 was free on
--- main and on each open branch. Check it again at merge.
+-- Renumbered from 733 on 2026-12-12, when main took 733 (R1), and then to 762,
+-- the number booked on the home box (crm-laptop 6150). Check it again at merge.
 -- Fences: tests/unit/test_crm_migration.py (finds this file by CONTENT) and
 --   tests/unit/test_crm_stage_rules_r8.py (R8).
 -- ============================================================================

@@ -180,7 +180,7 @@ CLAMPED_FIELDS: frozenset[str] = frozenset({"type", "probability"})
 #: and fails if this one drifts from it.
 DEAL_ONLY_FIELDS: frozenset[str] = frozenset({"max_dwell_days"})
 
-#: CRX 9d (task 6150, migration 761): ``crm_lead_statuses`` has
+#: CRX 9d (task 6150, migration 762): ``crm_lead_statuses`` has
 #: ``required_fields`` too, so it left :data:`DEAL_ONLY_FIELDS`. A lead status
 #: takes it only for an org on ``CRM_STAGE_RULES_ORGS``. For each other org it
 #: is refused with the words of before, as if it were still deal-only.
