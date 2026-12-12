@@ -63,7 +63,7 @@ Each row was checked against the code on `origin/main` (`f9facba532`) and not ag
 | # | Case | State | Proof | Task |
 |---|---|---|---|---|
 | 5.1 | Remove the whole group | covered | `DELETE /team-chats/{id}`. `test_dw8_a_remove_deletes_the_rows_and_archives_the_channel` | |
-| 5.2 | Remove the messages of one person, who is often not a user | gap, built | An admin who reads the group removes one sender. The items of "What happened" that came from those messages go too. A later import keeps them out. The audit row holds the count and no name | 6163, PR 4476 |
+| 5.2 | Remove the messages of one person, who is often not a user | gap, fixed | An admin who reads the group removes one sender. The items of "What happened" that came from those messages, or that name the person, go too. A later import keeps them out. The audit row holds the count and no name. The page has no button yet. `docs/team_chats_runbook.md` §3 gives the two calls. `test_team_chats_forget_r8.py` | 6163, PR 4476 |
 | 5.3 | The answers that Mira gave before the remove | covered, known | They stay in the reader's own chats, as a copy that a person made stays (`team_chats.md` §6.1, "What stays open") | |
 
 ## 6. AI credits
@@ -102,4 +102,4 @@ Each row was checked against the code on `origin/main` (`f9facba532`) and not ag
 
 | # | Case | State | Proof | Task |
 |---|---|---|---|---|
-| 10.1 | My Day (PR 4414) is on production after 21:30 UTC | RELEASE_STATE | `https://api.metorite.com/version` | 6039 |
+| 10.1 | My Day (PR 4414) is on production after 21:30 UTC | not yet | At 00:02 UTC on 2026-12-12, `https://api.metorite.com/version` still gave 606b698590. The release run of 21:30 UTC was cancelled after a test group did not end. The run of 22:13 UTC (3caddea35c, which holds 4414) was still in its tests | 6039 |
