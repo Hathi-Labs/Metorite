@@ -32,6 +32,12 @@ result on the row (``mcp.record_test``), and the list returns it as
 ``MCP_TEST_STATE_ORGS`` holds the org. The flag comes with the rows in one
 read. Only with it does the console say "Not tested yet" or "Test failed".
 
+**The health (CSY-12, task 5300).** With ``MCP_SERVER_HEALTH_ORGS`` on for the
+org, each MCP row that a chat turn reached carries ``health``, from
+``acb_common.mcp_health``: up with the last answer, or down since the first
+failed turn, with a reason code. A Test that passes closes the breaker and the
+bell note of the server. Off, ``health`` is ``None`` and nothing reads Redis.
+
 **The connect guide (LCJ-1, task 5677).** ``connect_guide`` says whether
 ``CONNECT_GUIDE_ORGS`` holds the org. Only then does the Add menu show
 "Connect Tally" and "Connect Business Central (on-premises)".
@@ -66,6 +72,7 @@ who, what, when, which organization. Fence:
 from __future__ import annotations
 
 import uuid
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, replace
 from typing import Any
 from urllib.parse import urlsplit
@@ -184,6 +191,21 @@ class LastTestOut(BaseModel):
     at: str
 
 
+class HealthOut(BaseModel):
+    """CSY-12 (task 5300): the health of an MCP server, as the chat saw it.
+
+    ``state`` is ``up`` or ``down``. A down server names the first failed turn
+    of its outage (``since``) and a reason code of ``mcp_health.REASONS``.
+    Times are epoch seconds. No message, no URL and no member."""
+
+    state: str
+    since: int | None = None
+    reason: str | None = None
+    last_ok_at: int | None = None
+    fails_in_row: int = 0
+    breaker_open: bool = False
+
+
 class Row(BaseModel):
     """One connection. It holds no credential, ever (spec §3.2)."""
 
@@ -233,6 +255,10 @@ class Row(BaseModel):
     #: is a secret.
     connection_id: str | None = None
     consent_id: str | None = None
+    #: CSY-12 (task 5300): the health of an MCP row, from the chat's turns
+    #: (``acb_common.mcp_health``). Only while ``MCP_SERVER_HEALTH_ORGS`` holds
+    #: the org, and only for a server that a turn reached. ``None`` otherwise.
+    health: HealthOut | None = None
     #: FLOW-1 (§3.11.3): the state of an ``api:`` row, from
     #: ``connect.attention``. ``None`` on each other row. Never ``finishing``.
     attention: str | None = None
@@ -604,14 +630,19 @@ async def _link_live_facts(org: str, srv: Any, status: str,
 async def _mcp_rows(org: str, user: UserContext) -> list[Row]:
     """The MCP servers of *org*, from the registry (IN-4). Never a header."""
     from gateway.connections import mcp as mcp_registry
+    from gateway.connections import mcp_health_probe
 
     oauth_on = _mcp_oauth_on()
     test_on = mcp_test_state_allowed(org)
     guide_on = connect_guide_allowed(org)
     out: list[Row] = []
+    servers = await mcp_registry.list_servers(org)
+    # CSY-12: one read of the health of each server. Off, no read.
+    health = await _mcp_health(org, [srv.name for srv in servers],
+                               live={srv.name for srv in servers if mcp_health_probe.live(srv)})
     #: LCJ-5: ``(server, polled_at, first_poll)`` of each link row, for the one rule.
     down: list[tuple[Any, Any, bool]] = []
-    for srv in await mcp_registry.list_servers(org):
+    for srv in servers:
         detail = {
             "name": srv.name,
             "transport": srv.transport,
@@ -670,6 +701,7 @@ async def _mcp_rows(org: str, user: UserContext) -> list[Row]:
             test_state=test_on,
             connection_id=srv.connection_id or None,
             consent_id=srv.consent_id or None,
+            health=HealthOut(**health[srv.name]) if srv.name in health else None,
         ))
     if down:
         # LCJ-5: the one rule of the bell. It reads the working week once, and
@@ -680,6 +712,26 @@ async def _mcp_rows(org: str, user: UserContext) -> list[Row]:
                and row.detail.get("name") in states else row
                for row in out]
     return out
+
+
+async def _mcp_health(org: str, names: list[str], *,
+                      live: AbstractSet[str] = frozenset()) -> dict[str, dict[str, Any]]:
+    """CSY-12: the health of each server of *names*, for an org with
+    ``MCP_SERVER_HEALTH_ORGS`` on. Empty with the flag off, and on a fault
+    (``mcp_health.read_health`` never raises but a cancel). A server of
+    *live* (enabled and connected) with an open breaker gets one background
+    probe (``mcp_health_probe.schedule``). A disabled server gets none."""
+    from acb_common import mcp_health
+    from gateway.connections import mcp_health_probe
+
+    if not mcp_health.health_org_allowed(org):
+        return {}
+    health = await mcp_health.read_health(org, names)
+    # §3.6 rule 5: an open breaker starts one background probe. The list
+    # does not wait on it.
+    mcp_health_probe.schedule(
+        org, [n for n, h in health.items() if h["breaker_open"] and n in live])
+    return health
 
 
 #: The names of one org's stored keys. No ``encrypted`` column, so no value.
@@ -1132,7 +1184,14 @@ async def run_stored_mcp_test(
     if srv is None:
         raise HTTPException(status_code=404, detail=f"MCP server '{name}' not found.")
     if srv.transport == mcp_registry.LINK_TRANSPORT:
-        return await _link_test(org, srv)
+        out = await _link_test(org, srv)
+        if out.ok:
+            # CSY-12: a link row gets no read probe, so a Test that passes (a
+            # fresh poll) is how an admin closes its breaker and bell row.
+            from acb_common import mcp_health
+
+            await mcp_health.answered(org, srv.name)
+        return out
     url = srv.url
     if srv.transport == "stdio":
         return McpTestOut(ok=False, error="stdio_unsupported")
@@ -1163,6 +1222,11 @@ async def run_stored_mcp_test(
         await _record_test(org, srv, ok=False, code=code)
         return McpTestOut(ok=False, error=code)
     await _record_test(org, srv, ok=True)
+    # CSY-12: a Test that passed is an answer. It closes the breaker and the
+    # note of the server. With MCP_SERVER_HEALTH_ORGS off it writes nothing.
+    from acb_common import mcp_health
+
+    await mcp_health.answered(org, srv.name)
     return McpTestOut(ok=True, tools=tools)
 
 

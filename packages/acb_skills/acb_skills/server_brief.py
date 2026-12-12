@@ -342,6 +342,18 @@ MIRROR_LINE = (
 )
 
 
+#: CSY-12 (§3.6): the text of ``unreachable`` for a server whose breaker is open.
+#: ``{since}`` is the time of its first failed turn, ``HH:MM`` in UTC. It wins
+#: over the CSY-13 text (:func:`unanswered_text`), because this message made no
+#: try: "could not reach this system ... in this message" would be false. The
+#: CSY-13 rule of this message still holds in its breaker form: the outage
+#: started at ``{since}``, so it is no cause of a message before then
+#: without a tool result that shows it.
+NOT_ANSWERING_TEXT = ("This system has not answered since {since} UTC, so this message did not "
+                      "try it. Say so, and do not guess its data. Do not give it as the cause of "
+                      "a message before {since} UTC unless a tool result here shows that.")
+
+
 #: CSY-13 (task 5299, §3.6): the parts of the line of a server that did not
 #: answer, when the run knows when the connect failed. The last tool call comes
 #: from the CSY-8 counter (``mcp_use.read_use``). That counter keeps the last
@@ -466,11 +478,14 @@ TALLY_OFFER_LINE = (
 
 
 def reason_line(label: str, name: str, reason: str, detail: Unanswered | None = None,
-                *, reads_granted: bool = False, link: LinkNote | None = None) -> str:
+                *, reads_granted: bool = False, link: LinkNote | None = None,
+                since: int | None = None) -> str:
     """One line for a server that is out of reach: its label and the fixed text of
     its reason. An unknown reason gives no line. CSY-13: *detail* gives the
-    ``unreachable`` line the time and the last chat tool call. With no
-    *detail*, the bytes are those of CSY-5. PERM-1: *reads_granted* True picks
+    ``unreachable`` line the time and the last chat tool call. CSY-12: *since*,
+    the epoch seconds of the first failed turn of a server whose breaker is
+    open, gives :data:`NOT_ANSWERING_TEXT`, and it wins over *detail*. With
+    neither, the bytes are those of CSY-5. PERM-1: *reads_granted* True picks
     the text of :data:`PERM1_REASON_TEXT`. False, the default, keeps the bytes."""
     if reason == LINK_NO_POLL:
         shown = escape(" ".join(str(label or name or "").split())) or escape(name)
@@ -485,7 +500,9 @@ def reason_line(label: str, name: str, reason: str, detail: Unanswered | None = 
         from acb_skills.egress import in_words_of_mark
 
         text = in_words_of_mark(text)
-    if reason == "unreachable" and detail is not None:
+    if reason == "unreachable" and isinstance(since, int) and since > 0:
+        text = NOT_ANSWERING_TEXT.format(since=datetime.fromtimestamp(since, UTC).strftime("%H:%M"))
+    elif reason == "unreachable" and detail is not None:
         text = unanswered_text(detail)
     shown = escape(" ".join(str(label or name or "").split())) or escape(name)
     return f"- {shown} ({escape(name)}): {text}"
