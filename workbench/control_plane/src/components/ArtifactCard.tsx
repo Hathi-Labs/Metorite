@@ -240,15 +240,16 @@ export default function ArtifactCard({
           </button>
           {/* The actions show on hover and on focus, and always on a screen that cannot hover. */}
           <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-center justify-end gap-2 p-2 opacity-0 transition-opacity group-hover/card:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100">
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="sm"
+              icon="Maximize2"
               onClick={handleOpen}
-              className="pointer-events-auto rounded-lg bg-secondary/90 px-3 py-1.5 text-xs text-foreground hover:bg-secondary transition-colors flex items-center gap-1.5"
+              className="pointer-events-auto"
               title="Open full size"
             >
-              <Icon name="Maximize2" size={13} />
               Open
-            </button>
+            </Button>
             <a
               href={fileUrl}
               download={artifact.name}
