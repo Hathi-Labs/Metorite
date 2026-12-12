@@ -158,6 +158,15 @@ const FULL_MAIN =
   "min-h-0 min-w-0 flex-1 overflow-auto glass:mt-2 glass:mr-2 glass:mb-2 glass:rounded-2xl glass:bg-card glass:shadow-card";
 
 /**
+ * The door to the run panel in the foot of the Aroh phone drawer (task 6144).
+ * It is flat, as the Settings row beside it is: the glass chrome of the
+ * control draws a raised disc, and in the drawer that disc read as a button
+ * that floats over it. The `!` beats the chrome's own shadow, fill and blur.
+ */
+const AROH_FOOT_DOOR =
+  "h-10 w-10 shrink-0 glass:bg-transparent! glass:shadow-none! glass:backdrop-blur-none!";
+
+/**
  * The host of the page (task 4807). The shell makes it once, and the page
  * renders into it through a portal. Each frame's `<main>` takes it in its ref,
  * so the host moves to the new `<main>` and React keeps the page as it is.
@@ -719,11 +728,9 @@ function MobileBottomNavInner({
         <div className="min-w-0 flex-1">
           <OrgBrandLockup fallbackCaption="Control Plane" height={24} maxWidth={176} compact />
         </div>
-        {/* The run panel has no other steady door on a phone: the Aroh header
-            holds the search, the bell and the mode only (§8.1). With the bar
-            flag off the phone has no header, so the one bell sits here. */}
+        {/* With the bar flag off the phone has no header, so the one bell
+            sits here. */}
         {dockOn && !shellBarOn() ? <ShellBell onBeforeOpen={close} className="h-10 w-10 shrink-0" /> : null}
-        <ActivityControl onBeforeOpen={close} className="h-10 w-10 shrink-0" />
         <Button variant="ghost" size="icon-sm" icon="X" aria-label="Close the menu" title="Close" onClick={close} />
       </div>
       <MemberRow collapsed={false} sections={navSections} />
@@ -759,7 +766,16 @@ function MobileBottomNavInner({
         )}
       </nav>
       <div className="mt-auto pt-4">
-        <ArohSettingsFoot collapsed={false} active={inSettingsArea(pathname)} onNavigate={close}>
+        {/* The run panel has no other steady door on a phone: the Aroh header
+            holds the search, the bell and the mode only (§8.1). The door sits
+            flat beside Settings, so the head row keeps its width for the
+            organization name (task 6144, Vijay's answer of 2026-12-12). */}
+        <ArohSettingsFoot
+          collapsed={false}
+          active={inSettingsArea(pathname)}
+          onNavigate={close}
+          aside={<ActivityControl onBeforeOpen={close} className={AROH_FOOT_DOOR} />}
+        >
           <Button variant="ghost" size="none" layout="flex items-center" onClick={() => { toggleView(); close(); }} className="mt-1 w-full gap-3 rounded-xl px-3 py-2.5 text-[15px] font-medium text-sidebar-foreground">
             <AppIcon name="Monitor" size={20} strokeWidth={1.75} className="shrink-0 text-sidebar-foreground/80" />
             Desktop view
