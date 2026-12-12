@@ -28,6 +28,8 @@ describe("the no-company screen with the refresh on", () => {
       "Sign out",
       "I was invited. Check again",
     ]);
-    expect(html).toMatch(/<a [^>]*href="\/signup"/);
+    // The signup link waits for the answer of the server (task 6232).
+    // `noMembershipSignup.test.tsx` proves the open case.
+    expect(html).not.toContain('href="/signup"');
   });
 });

@@ -185,6 +185,10 @@ _EXEMPT = {
     # erases personal data, so it works in each mode, the same as the Recycle
     # bin. `test_crm_forms_erasure_r8.py` proves the delete in Mirror mode.
     "form_erase.py",
+    # CRX 9c (task 6151): the targets. They write `crm_targets` and no record
+    # table. The read and the write refuse a Mirror CRM with 409
+    # `mirror_mode_targets`, and `test_crm_targets_r8.py` proves it.
+    "targets.py",
 }
 
 

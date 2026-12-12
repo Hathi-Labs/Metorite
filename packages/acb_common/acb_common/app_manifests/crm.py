@@ -263,6 +263,12 @@ _RECYCLE = (
     "CRM settings. Each act is of one person on the screen, so the chat has no tool for it, "
     "and no door reaches this route."
 )
+#: CRX 9c (task 6151): the targets, behind CRM_TARGETS_ORGS. A CRM admin sets one in CRM
+#: settings, and a member reads the line on the CRM Home and in the Owners report.
+_TARGETS = (
+    "CRX 9c: a CRM admin sets a target in CRM settings, and a member reads it on the CRM Home "
+    "and in the Owners report. The slice builds no chat tool, so no door reaches this route."
+)
 #: CRX 6b (task 6131): duplicates and merge, behind CRM_MERGE_ORGS. An admin reads the
 #: two records side by side first, so it is an act on the screen.
 _MERGE = (
@@ -553,6 +559,10 @@ CRM = App(
         Route("GET", "/crm/recycle", "", "X", reason=_RECYCLE),
         Route("POST", "/crm/recycle/{entry_id}/restore", "", "X", reason=_RECYCLE),
         Route("DELETE", "/crm/recycle/{entry_id}", "", "X", reason=_RECYCLE),
+        # ── targets.py (CRX 9c, dark behind CRM_TARGETS_ORGS) ──
+        Route("GET", "/crm/targets", "", "X", reason=_TARGETS),
+        Route("PUT", "/crm/targets", "", "X", reason=_TARGETS),
+        Route("POST", "/crm/targets/{change_id}/undo", "", "X", reason=_TARGETS),
         # ── merge.py (CRX 6b, dark behind CRM_MERGE_ORGS) ──
         Route("GET", "/crm/duplicates/{entity}", "", "X", reason=_MERGE),
         Route("GET", "/crm/duplicates/{entity}/compare", "", "X", reason=_MERGE),

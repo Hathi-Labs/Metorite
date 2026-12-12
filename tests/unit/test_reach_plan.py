@@ -297,6 +297,11 @@ class TestTheLearnerLowers:
         assert "connection_attention" in NEEDS_KINDS
         assert classes.reach_class({"kind": "connection_attention"},
                                    frozenset({"connection_attention"})) == "none"
+        # The kind of CSY-12 is a needs kind at none too: no mail, no push.
+        assert classes.REACH_CLASS["server_down"] == "none"
+        assert "server_down" in NEEDS_KINDS
+        assert classes.reach_class({"kind": "server_down"},
+                                   frozenset({"server_down"})) == "none"
 
     def test_the_kinds_of_l3_never_move_and_a_needs_kind_stops_at_brief(self):
         want = {"notify_me", "reminder_due", "reminder_check", "reminder_unconfirmed"}
