@@ -253,7 +253,7 @@ describe("the Aroh header (§8.1)", () => {
   it("takes only the shell's own parts: no app can fill it", () => {
     const props = SHELL_BAR.match(/export function ArohBarRow\(\{([^}]*)\}/)?.[1] ?? "";
     expect(props.split(",").map((p) => p.trim()).filter(Boolean).sort()).toEqual([
-      "bell", "lead", "mode", "onOpen", "phone = false",
+      "assistant", "bell", "lead", "mode", "onOpen", "phone = false",
     ]);
   });
 
@@ -269,9 +269,14 @@ describe("the Aroh header (§8.1)", () => {
     for (const src of [SIDEBAR, APP_SHELL]) expect(src).not.toContain("ArohBarRow");
   });
 
-  it("draws no assistant button and no activity control", () => {
+  // AROH-10j (task 6216): the one assistant's button, with the chat flag on.
+  // Still no activity control and no one field: the search opens the palette.
+  it("draws the assistant button with the chat on, and no activity control or field", () => {
     const mount = SHELL_BAR.slice(SHELL_BAR.indexOf("<ArohBarRow"), SHELL_BAR.indexOf("{children}"));
-    expect(mount).not.toMatch(/ShellAssistantButton|ActivityControl|AskField/);
+    expect(mount).toMatch(/assistant=\{chatOn \? <ShellAssistantButton aroh \/> : null\}/);
+    expect(mount).not.toMatch(/ActivityControl|AskField/);
+    const row = SHELL_BAR.slice(SHELL_BAR.indexOf("export function ArohBarRow"));
+    expect(row).toMatch(/\{assistant\}\s*\{bell\}\s*\{mode\}/);
   });
 
   it("the bell shows a live dot in the accent, and its name still says the count", () => {
@@ -329,7 +334,7 @@ describe("the phone (§8.5)", () => {
   it("the drawer keeps the activity control in the foot, and the bell when the phone has no header", () => {
     const drawer = APP_SHELL.slice(APP_SHELL.indexOf("const arohMenu = ("), APP_SHELL.indexOf("const menuContent = "));
     expect(drawer.split("<ActivityControl").length - 1).toBe(1);
-    expect(drawer).toMatch(/aside=\{<ActivityControl onBeforeOpen=\{close\} className=\{AROH_FOOT_DOOR\} \/>\}/);
+    expect(drawer).toMatch(/<ActivityControl onBeforeOpen=\{close\} className=\{AROH_FOOT_DOOR\} \/>\s*<\/>\s*\}/);
     expect(drawer.indexOf("<ActivityControl")).toBeGreaterThan(drawer.indexOf("<ArohSettingsFoot"));
     expect(drawer.indexOf("<ActivityControl")).toBeGreaterThan(drawer.indexOf("</nav>"));
     expect(drawer).toMatch(/\{dockOn && !shellBarOn\(\) \? <ShellBell onBeforeOpen=\{close\}/);
@@ -356,15 +361,28 @@ describe("the frame", () => {
     expect(APP_SHELL).toMatch(/const \[navOn\] = useState\(\(\) => shellNavOn\(\) && !arohLook\(\)\);/);
   });
 
-  it("an Aroh frame has no chat key and no one field", () => {
-    expect(SHELL_BAR).toMatch(/const \[chatOn\] = useState\(\(\) => shellChatOn\(\) && !arohLook\(\)\);/);
+  // AROH-10j (task 6216, `aroh_look.md` §8.1): an Aroh build reads the chat
+  // flag as Metorite does. It has the ⌘J key, and no one field.
+  it("an Aroh frame reads the chat flag itself, and keeps the palette search", () => {
+    expect(SHELL_BAR).toMatch(/const \[chatOn\] = useState\(\(\) => shellChatOn\(\)\);/);
+    expect(SHELL_BAR).toContain("const unified = chatOn && bar && !aroh;");
+    expect(SHELL_BAR).not.toMatch(/shellChatOn\(\) && !arohLook\(\)/);
   });
 
-  // One answer on the desktop and on the phone: no frame of an Aroh build
-  // mounts the assistant dock.
-  it("the phone frame and the desktop frame mask the chat flag the same way", () => {
-    expect(APP_SHELL.match(/const \[chatOn\] = useState\(\(\) => shellChatOn\(\) && !arohLook\(\)\);/g) ?? []).toHaveLength(2);
-    expect(APP_SHELL).not.toMatch(/useState\(\(\) => shellChatOn\(\)\)/);
+  // One answer on the desktop and on the phone: both frames read the flag
+  // with no mask, and the Aroh `column` frame mounts the one dock.
+  it("the phone frame and the desktop frame read the chat flag the same way", () => {
+    expect(APP_SHELL.match(/const \[chatOn\] = useState\(\(\) => shellChatOn\(\)\);/g) ?? []).toHaveLength(2);
+    expect(APP_SHELL).not.toMatch(/shellChatOn\(\) && !arohLook\(\)/);
+    const column = APP_SHELL.slice(APP_SHELL.indexOf('frame === "column" ?'), APP_SHELL.indexOf('frame === "classic" ?'));
+    expect(column).toMatch(/\{chatOn && aroh \? \(\s*<div className="flex min-h-0 min-w-0 flex-1">\s*<AssistantWorkArea assistant=\{<AssistantDock \/>\}>/);
+    expect(APP_SHELL.match(/<AssistantWorkArea\b/g) ?? []).toHaveLength(2);
+  });
+
+  it("the Aroh drawer foot has the assistant's door, beside the run panel's", () => {
+    const drawer = APP_SHELL.slice(APP_SHELL.indexOf("const arohMenu = ("), APP_SHELL.indexOf("const menuContent = "));
+    expect(drawer).toMatch(/\{chatOn \? \(\s*<Button[\s\S]*?openAssistant\(\{ mode: "full" \}\)[\s\S]*?data-aroh-assistant-door=""\s*className=\{AROH_FOOT_DOOR\}/);
+    expect(drawer.indexOf("data-aroh-assistant-door")).toBeLessThan(drawer.indexOf("<ActivityControl"));
   });
 
   // `navNeeds.test.ts` pins the two calls. This case pins that both read the
@@ -561,7 +579,7 @@ describe("the accessibility rules of the Aroh shell (§6a, decisions 21 to 23)",
     // the focus on the body. The link lends one for the jump.
     expect(APP_SHELL).toContain("const mainMark = aroh ? { id: MAIN_CONTENT_ID } : undefined;");
     expect(code(read("lib/shell/skipLink.tsx"))).toContain("focusLandmark(main)");
-    expect(APP_SHELL.match(/<main ref=\{holdPage\} className="[^"]*" \{\.\.\.mainMark\}>/g) ?? []).toHaveLength(4);
+    expect(APP_SHELL.match(/<main ref=\{holdPage\} className="[^"]*" \{\.\.\.mainMark\}>/g) ?? []).toHaveLength(5);
   });
 
   it("leaves the weight of each icon to the icon seam (decision 17, Fill everywhere)", () => {
