@@ -13,17 +13,18 @@ check below holds. Each check is its own function, so a test can hit each one.
    exist. Production has no Northwind.
 5. No organization has a real domain (``dewin.in``, ``fracktal.in``,
    ``metorite.com``).
-6. No URL-like environment value names ``aroh.si`` or ``metorite.com``.
+6. No environment value names ``aroh.si`` or ``metorite.com``.
+7. No HTTP proxy variable is set.
 """
 
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Callable, Mapping
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
-LOOPBACK = frozenset({"127.0.0.1", "localhost", "::1"})
 STACK_NAME = "aroh-app-test"
 SEED_ORG_SLUGS = ("default", "northwind-demo")
 REAL_ORG_DOMAINS = ("dewin.in", "fracktal.in", "metorite.com")
@@ -38,22 +39,73 @@ class GuardRefused(RuntimeError):
 
 
 def _host(url: str) -> str | None:
-    return urlparse(url.replace("postgresql+psycopg", "postgresql")).hostname
+    try:
+        return urlparse(url.replace("postgresql+psycopg", "postgresql")).hostname
+    except ValueError:
+        return None
 
 
 # ── 1. Loopback ──────────────────────────────────────────────────────────
+#
+# An EXACT allow-list: every host is "127.0.0.1", "::1" ("[::1]" in a URL) or
+# "localhost". Nothing else passes: no other 127.x address, no unix-socket
+# path, no empty element (libpq reads it as the default socket), and no
+# container host name. Both callers use TCP to 127.0.0.1: deploy/gcp/deploy.sh
+# step 8b (a socat forward) and scripts/dev_up.sh (DB_HOST defaults to it).
+#
+# The database DSN goes through libpq's own parser, because a query parameter
+# (`?host=`, `?hostaddr=`) overrides the netloc, and a `service` reads its host
+# from a file this guard cannot see. libpq splits host and hostaddr on commas,
+# so each element must pass. A DSN with no host refuses, because libpq then
+# takes PGHOST or the default socket.
 
-def check_loopback(env: Mapping[str, str], local: bool = False) -> None:
-    dsn = env.get("DEMO_DATABASE_URL", DEFAULT_DSN)
-    gateway = env.get("DEMO_GATEWAY_URL", DEFAULT_GATEWAY)
-    for what, url in (("database", dsn), ("gateway", gateway)):
-        host = _host(url)
-        # The seed_demo.py exception: inside the dev container (task 5638) the
-        # host's Docker publishes the database. Only for a --local run.
-        container = (local and env.get("DEV_UP_IN_CONTAINER") == "1"
-                     and host == "host.docker.internal")
-        if host not in LOOPBACK and not container:
-            raise GuardRefused(f"the {what} URL is not on loopback ({host})")
+ALLOWED_HOSTS = frozenset({"127.0.0.1", "::1", "[::1]", "localhost"})
+_ENV_HOST_KEYS = ("PGHOST", "PGHOSTADDR")
+
+
+def is_loopback(host: str) -> bool:
+    """True only for an exact allow-listed host (case-insensitive)."""
+    return host.lower() in ALLOWED_HOSTS
+
+
+def _elements(value: str) -> list[str]:
+    """The comma-split elements, RAW: "localhost " is not "localhost"."""
+    return value.split(",")
+
+
+def _db_hosts(dsn: str) -> list[str]:
+    from psycopg.conninfo import conninfo_to_dict
+
+    try:
+        params = conninfo_to_dict(dsn.replace("postgresql+psycopg://", "postgresql://"))
+    except Exception as exc:
+        raise GuardRefused(f"the database DSN does not parse: {exc}") from exc
+    if "service" in params:
+        raise GuardRefused("the database DSN names a service")
+    hosts: list[str] = []
+    for key in ("host", "hostaddr"):
+        if key in params:
+            hosts.extend(_elements(str(params[key])))
+    if not hosts:
+        raise GuardRefused("the database DSN names no host")
+    return hosts
+
+
+def check_loopback(env: Mapping[str, str]) -> None:
+    if env.get("PGSERVICE"):
+        raise GuardRefused("PGSERVICE is set")
+    for key in _ENV_HOST_KEYS:
+        value = env.get(key)
+        if value:
+            for h in _elements(value):
+                if not is_loopback(h):
+                    raise GuardRefused(f"{key} is not on loopback ({h or 'empty'})")
+    for h in _db_hosts(env.get("DEMO_DATABASE_URL", DEFAULT_DSN)):
+        if not is_loopback(h):
+            raise GuardRefused(f"the database URL is not on loopback ({h or 'empty'})")
+    gateway = _host(env.get("DEMO_GATEWAY_URL", DEFAULT_GATEWAY))
+    if not gateway or not is_loopback(gateway):
+        raise GuardRefused(f"the gateway URL is not on loopback ({gateway})")
 
 
 # ── 2. The stack name ────────────────────────────────────────────────────
@@ -73,9 +125,11 @@ def check_stack(env: Mapping[str, str], local: bool = False) -> None:
 def fetch_health(gateway_url: str) -> dict[str, Any]:
     import httpx
 
-    r = httpx.get(gateway_url.rstrip("/") + "/health", timeout=10)
-    r.raise_for_status()
-    return r.json()
+    # trust_env=False: no HTTP_PROXY or ALL_PROXY can send this to another box.
+    with httpx.Client(timeout=10, trust_env=False) as client:
+        r = client.get(gateway_url.rstrip("/") + "/health")
+        r.raise_for_status()
+        return r.json()
 
 
 def check_gateway_env(env: Mapping[str, str],
@@ -122,30 +176,50 @@ def check_no_real_domains(conn: Any) -> None:
 
 
 # ── 6. No production URL in the environment ──────────────────────────────
+#
+# Each value is normalised (NFKC, one percent-decode, lower case, the
+# ideographic dots mapped to "."), then the WHOLE value is searched for a
+# production host name, wherever it sits: in quotes, brackets, JSON, after
+# "key=", with userinfo or with a broken scheme. A value that is exactly one
+# email address (no ":" and no "/") is not a URL, so it passes.
 
-_HOSTNAME = re.compile(r"^[a-z0-9-]+(\.[a-z0-9-]+)+\.?$", re.IGNORECASE)
+_IDEOGRAPHIC_DOTS = str.maketrans({"\u3002": ".", "\uff0e": ".", "\uff61": "."})
+_PROD_HOST = re.compile(
+    r"(?<![a-z0-9-])(?:[a-z0-9-]+\.)*(?:aroh\.si|metorite\.com)(?!\.?[a-z0-9-])")
+_ONE_EMAIL = re.compile(r"^[^\s:/@]+@[^\s:/@]+$")
 
 
-def _url_hosts(value: str) -> list[str]:
-    """The host names in a URL-like value: each ``scheme://host`` part, or the
-    whole value when it is a bare host name. An email address is not a URL."""
-    hosts = []
-    for part in re.split(r"[\s,;]+", value.strip()):
-        if "://" in part:
-            h = _host(part)
-            if h:
-                hosts.append(h.lower())
-        elif _HOSTNAME.match(part):
-            hosts.append(part.lower().rstrip("."))
-    return hosts
+def normalise(value: str) -> str:
+    v = unicodedata.normalize("NFKC", value)
+    v = unicodedata.normalize("NFKC", unquote(v))
+    return v.lower().translate(_IDEOGRAPHIC_DOTS)
+
+
+def prod_hosts(value: str) -> list[str]:
+    """The production host names that a value names, after normalising it."""
+    v = normalise(value)
+    if _ONE_EMAIL.match(v.strip()):
+        return []
+    return [m.group(0) for m in _PROD_HOST.finditer(v)]
 
 
 def check_env_urls(env: Mapping[str, str]) -> None:
     for name, value in env.items():
-        for host in _url_hosts(str(value)):
-            for prod in PROD_HOST_SUFFIXES:
-                if host == prod or host.endswith("." + prod):
-                    raise GuardRefused(f"env {name} names the production host {host}")
+        hosts = prod_hosts(str(value))
+        if hosts:
+            raise GuardRefused(f"env {name} names the production host {hosts[0]}")
+
+
+# ── 7. No HTTP proxy ─────────────────────────────────────────────────────
+
+PROXY_KEYS = frozenset({"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"})
+
+
+def check_no_proxy(env: Mapping[str, str]) -> None:
+    """Refuse when a proxy variable is present, in any case, even when empty."""
+    for name in env:
+        if name.upper() in PROXY_KEYS:
+            raise GuardRefused(f"env {name} is set: a proxy could reach another box")
 
 
 # ── All of them ──────────────────────────────────────────────────────────
@@ -153,7 +227,8 @@ def check_env_urls(env: Mapping[str, str]) -> None:
 def check_env(env: Mapping[str, str], local: bool = False,
               health: Callable[[str], Mapping[str, Any]] = fetch_health) -> None:
     """The checks that need no database. Run them BEFORE connecting."""
-    check_loopback(env, local)
+    check_loopback(env)
+    check_no_proxy(env)
     check_stack(env, local)
     check_env_urls(env)
     check_gateway_env(env, health)
