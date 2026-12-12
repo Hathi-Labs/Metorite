@@ -247,6 +247,16 @@ w.__spends = [];
 // STU-L1e: a click write runs \`run\` with its key. The fact of the org comes from the harness.
 w.__runs = [];
 if (H.click) __setStudioScreenClickWritesForTests(true);
+// STU-L1e: a log of the activation of this page, read with no gesture. A \`page.evaluate\` of Playwright is a user
+// gesture, so it would give the page an activation of its own.
+w.__act = [];
+{
+  let last = null;
+  setInterval(() => {
+    const a = !!(navigator.userActivation && navigator.userActivation.isActive);
+    if (a !== last) { w.__act.push([Math.round(performance.now()), a]); last = a; }
+  }, 20);
+}
 const writeDoor = {
   ...door,
   run: async (action, args, opts) => { w.__runs.push([action, args, opts]); w.__rows += 1; return { ok: true, data: { record: { id: "r-click" } } }; },
@@ -897,12 +907,28 @@ async function writes(page: Page): Promise<{ rows: number; runs: unknown[]; asks
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
+/** `CLICK_SPAN_MS` of `ccBridge.ts`, read from the source, so the spec needs no alias of the app. */
+const SPAN = Number(/export const CLICK_SPAN_MS = ([\d_]+);/
+  .exec(fs.readFileSync(path.join(ROOT, "src/app/build/apps/lib/ccBridge.ts"), "utf8"))?.[1].replace(/_/g, ""));
+
+/**
+ * Wait until the page has no live activation, and the span since the mount of the frame is over. The test calls
+ * nothing on the page meanwhile. A \`page.evaluate\` of Playwright is a user gesture, and the steps of a load can
+ * give the page an activation too. The gate stamps the activation that is live at the mount (L1e D3), as for a
+ * member who came to the page with a click.
+ */
+async function quiet(page: Page): Promise<void> {
+  expect(SPAN).toBeGreaterThan(0);
+  await page.waitForTimeout(SPAN + 1_000);
+}
+
 test("L1e 7: a real click on Save stores at once, with one key, and no card draws", async ({ page }) => {
   const seen = await open(page, "dark", 1100, [["clicker", CLICKER]], () => stubRequests(page), false, true);
   const cell = page.locator("#c-clicker");
   await expect(cell.locator("iframe")).toHaveCount(1, { timeout: 60_000 });
   const frame = await frameOf(page, "c-clicker");
   await expect(frame.locator("[data-clicker]")).toHaveAttribute("data-clicker", "idle", { timeout: 60_000 });
+  await quiet(page);
   await frame.locator("[data-save]").click();
   await expect(frame.locator("[data-clicker]")).toHaveAttribute("data-clicker", "saved", { timeout: 10_000 });
   const got = await writes(page);
@@ -922,6 +948,7 @@ test("L1e 5: one click gives one write, so the second write of the click draws t
   await expect(cell.locator("iframe")).toHaveCount(1, { timeout: 60_000 });
   const frame = await frameOf(page, "c-clicker");
   await expect(frame.locator("[data-clicker]")).toHaveAttribute("data-clicker", "idle", { timeout: 60_000 });
+  await quiet(page);
   await frame.locator("[data-twice]").click();
   await expect(cell.locator(`[data-app-request-card="${ASK_RID}"]`)).toBeVisible({ timeout: 30_000 });
   const got = await writes(page);
@@ -947,6 +974,7 @@ test("L1e 1: with the fact off, a real click on Save draws the card of L1c", asy
   await expect(cell.locator("iframe")).toHaveCount(1, { timeout: 60_000 });
   const frame = await frameOf(page, "c-clicker");
   await expect(frame.locator("[data-clicker]")).toHaveAttribute("data-clicker", "idle", { timeout: 60_000 });
+  await quiet(page);
   await frame.locator("[data-save]").click();
   await expect(cell.locator(`[data-app-request-card="${ASK_RID}"]`)).toBeVisible({ timeout: 30_000 });
   const got = await writes(page);
@@ -955,20 +983,23 @@ test("L1e 1: with the fact off, a real click on Save draws the card of L1c", asy
 });
 
 test("L1e D3: Chromium ends the activation of a click before CLICK_SPAN_MS", async ({ page }) => {
-  const source = fs.readFileSync(path.join(ROOT, "src/app/build/apps/lib/ccBridge.ts"), "utf8");
-  const span = Number(/export const CLICK_SPAN_MS = ([\d_]+);/.exec(source)?.[1].replace(/_/g, ""));
-  expect(span).toBeGreaterThan(0);
   await open(page, "dark", 1100, [["clicker", CLICKER]], () => stubRequests(page), false, true);
   const frame = await frameOf(page, "c-clicker");
   await expect(frame.locator("[data-clicker]")).toHaveAttribute("data-clicker", "idle", { timeout: 60_000 });
-  // A click in the frame gives the parent its activation too, and the activation ends by itself.
-  expect(await page.evaluate(() => navigator.userActivation.isActive)).toBe(false);
+  await quiet(page);
+  // A click in the frame gives the parent its activation too. The harness logs each change, with no gesture.
   await frame.locator("p[data-clicker]").click();
-  const start = Date.now();
-  expect(await page.evaluate(() => navigator.userActivation.isActive)).toBe(true);
-  await page.waitForFunction(() => !navigator.userActivation.isActive, null, { polling: 50, timeout: span + 2_000 });
-  const lived = Date.now() - start;
-  expect(lived).toBeLessThan(span);
+  await page.waitForTimeout(SPAN + 1_000);
+  // The harness logs a change at its next tick, so the gesture of this evaluate is not in the log it gives.
+  const log = await page.evaluate(() => (window as unknown as { __act: [number, boolean][] }).__act.slice());
+  // The last change: the click turned the activation on, then the browser turned it off.
+  const off = log.at(-1);
+  const on = log.at(-2);
+  expect([on?.[1], off?.[1]], JSON.stringify(log)).toEqual([true, false]);
+  const lived = (off?.[0] ?? 0) - (on?.[0] ?? 0);
+  expect(lived).toBeGreaterThan(1_000);
+  expect(lived).toBeLessThan(SPAN);
+  console.log(`L1e D3: the activation of a click lived ${lived} ms in this Chromium. CLICK_SPAN_MS is ${SPAN}.`);
 });
 
 test("captures for the visual review", async ({ page }) => {
