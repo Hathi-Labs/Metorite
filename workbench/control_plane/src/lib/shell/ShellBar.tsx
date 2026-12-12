@@ -156,19 +156,18 @@ export function ShellFrame({
   const { open, seed, openWith, close, toggle } = useCommandBarState();
 
   // D99: the chat bar's key. Read once, as the flags below are.
-  // AROH-10d (`aroh_look.md` §8.1): the Aroh header holds the wide search, the
-  // bell and the colour mode switch, and nothing else. An Aroh build has no
-  // assistant dock (`AppShell` gives it the `column` frame), so this frame
-  // has no chat key and no one field there: the search opens the one palette.
+  // AROH-10j (task 6216, `aroh_look.md` §8.1): an Aroh build carries the one
+  // assistant, with its button in the header and the same ⌘J. Its header keeps
+  // the wide search, which opens the one palette: no one field there.
   const aroh = arohLook();
-  const [chatOn] = useState(() => shellChatOn() && !arohLook());
+  const [chatOn] = useState(() => shellChatOn());
   // D102: with the chat on, a desktop has ONE field, in the middle of this
   // row (owner, 2026-10-14). ⌘K, `/` and "search everywhere for …" put the
   // cursor there with the results open. The row is above the assistant, so
   // the field shows in every form, and the modal never opens on a desktop.
   // It runs the same engine (`useBarResults`). The phone draws no row, so
   // the phone keeps the modal.
-  const unified = chatOn && bar;
+  const unified = chatOn && bar && !aroh;
   const search = useCallback(
     (query: string) => {
       if (unified) {
@@ -270,6 +269,7 @@ export function ShellFrame({
         <ArohBarRow
           onOpen={() => openWith("")}
           lead={lead}
+          assistant={chatOn ? <ShellAssistantButton aroh /> : null}
           bell={dockOn ? <ShellBell dot className={AROH_ROUND} /> : null}
           mode={<ThemeToggle iconSize={20} strokeWidth={AROH_STROKE} className={AROH_ROUND} />}
           phone={!bar}
@@ -353,10 +353,28 @@ function useShortcutLabel(): string {
  * press will do (owner, 2026-10-14: "I'm not sure when to expect the sidebar
  * or the full screen").
  */
-export function ShellAssistantButton() {
+export function ShellAssistantButton({ aroh = false }: { aroh?: boolean } = {}) {
   const st = useAssistant();
   const key = useBarKeyLabel().replace("K", "J");
   const label = st.open ? `Close ${ASSISTANT_NAME} (${key})` : `Open ${ASSISTANT_NAME} (${key})`;
+  // AROH-10j: the same button in the Aroh header's round, with its stroke (§5, §6).
+  if (aroh) {
+    return (
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        layout=""
+        data-assistant-toggle={st.open ? "open" : "closed"}
+        aria-label={label}
+        title={label}
+        aria-pressed={st.open}
+        onClick={() => (st.open ? closeAssistant() : openAssistant())}
+        className={AROH_ROUND}
+      >
+        <Icon name={st.open ? "PanelRightClose" : "PanelRightOpen"} size={20} strokeWidth={AROH_STROKE} />
+      </Button>
+    );
+  }
   return (
     <Button
       variant="ghost"
@@ -459,9 +477,9 @@ export function ShellBarRow({
  * `ShellFrame` mounts it, and only in an Aroh build, in place of
  * `ShellBarRow`.
  *
- * - **Desktop:** the wide search at the left, then the bell and the colour
- *   mode switch at the right. Nothing else: no lead zone, no scope chip, no
- *   assistant button and no activity control.
+ * - **Desktop:** the wide search at the left, then the assistant button
+ *   (with the chat flag on, AROH-10j), the bell and the colour mode switch at
+ *   the right. No lead zone, no scope chip and no activity control.
  * - **Phone:** the lockup (`lead`), a search icon, the bell and the switch.
  *
  * The search is a fake field, as in `ShellBarRow`: a press calls `onOpen`,
@@ -471,11 +489,14 @@ export function ShellBarRow({
 export function ArohBarRow({
   onOpen,
   lead,
+  assistant,
   bell,
   mode,
   phone = false,
 }: {
   onOpen: () => void;
+  /** The one assistant's button (AROH-10j). The desktop row only: a phone opens it from the drawer. */
+  assistant?: ReactNode;
   /** The phone's lockup. The desktop row has none: the sidebar holds it. */
   lead?: ReactNode;
   /** The shell's one bell (NS-6), in its dot form. */
@@ -535,6 +556,7 @@ export function ArohBarRow({
         ) : null}
       </button>
       <div className="ml-auto flex shrink-0 items-center gap-2">
+        {assistant}
         {bell}
         {mode}
       </div>
