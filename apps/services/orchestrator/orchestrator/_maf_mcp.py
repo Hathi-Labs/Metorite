@@ -251,7 +251,7 @@ from acb_common.url_mask import HELD_MIN as _SHARED_HELD_MIN
 from acb_common.url_mask import key_like as _key_like
 from acb_skills.permission_policy import MCP_HINT_NAMES
 
-from orchestrator.mcp_op_class import DESCRIBE_TOOL, GENERIC_TOOL, OpClass, OpClassifier
+from orchestrator.mcp_op_class import CONNECTION_ID_KEY, DESCRIBE_TOOL, GENERIC_TOOL, OpClass, OpClassifier
 from orchestrator.mcp_op_class import READ as READ_CLASS
 
 if TYPE_CHECKING:
@@ -1796,6 +1796,8 @@ async def _connect_server(
         tool.__dict__[_ALWAYS_CONFIRM_KEY] = server.always_confirm is True
         # MCP-C2: the admin's read-only key, as the registry parsed it.
         tool.__dict__[_READ_ONLY_KEY_KEY] = server.read_only_key is True
+        # Task 6229: the registry row, for the cache of the class of an operation.
+        tool.__dict__[CONNECTION_ID_KEY] = str(server.connection_id or "")
         # LNK-3c, rule d: each answer of a ``link`` row marks the session.
         tool.__dict__[_LINK_KEY] = guard.is_link_server(server)
         # Task 6024: a 429 in the middle of a call. The SDK drops its status.
@@ -3996,6 +3998,8 @@ def _make_gate_class() -> type:
             try:
                 if remote != GENERIC_TOOL:
                     return None
+                if self.server_errors.get((server, remote), 0) >= ERROR_RETRY_MAX:
+                    return None  # the call is refused later, so no describe call
                 described = tool_meta(owner, DESCRIBE_TOOL)
                 return await self.op_classes.classify(
                     owner, server, remote, arguments,

@@ -19,7 +19,7 @@ The pattern is narrow on purpose:
 
 Any other call has no class, and the card asks as before. A fault, a timeout
 and an answer that nobody can read also give no class. Only a real answer is
-cached: a ``read`` or a ``write``, for 24 hours, in Redis through the tenant
+cached: a ``read`` or a ``write``, for one hour, in Redis through the tenant
 prefix wrapper, and in a dict on the gate for one run.
 
 The one call that this module makes to the server has ONE argument, the
@@ -56,8 +56,12 @@ _OP_ID_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9_.:/-]*\Z")
 DESCRIBE_TIMEOUT_SECONDS = 10.0
 #: The most characters of the summary that the card shows.
 SUMMARY_MAX = 300
-#: How long Redis keeps a class, and its namespace (the tenant prefix adds ``cc:<org>:``).
-CACHE_TTL_SECONDS = 24 * 60 * 60
+#: The key on the tool's ``__dict__`` that holds the id of its registry row.
+#: Only the attach writes it. Every ``link`` row has the same fixed URL, so
+#: the id is part of the identity of the server (task 6229, fix round 1).
+CONNECTION_ID_KEY = "_t6229_connection_id"
+#: How long Redis keeps a class (one hour), and its namespace (the tenant prefix adds ``cc:<org>:``).
+CACHE_TTL_SECONDS = 60 * 60
 CACHE_NAMESPACE = "mcp-opclass"
 #: The methods of an operation that only read, when ``writes`` says nothing.
 _READ_METHODS = frozenset({"GET", "HEAD"})
@@ -132,16 +136,24 @@ def _document(result: Any) -> dict[str, Any] | None:
     return None
 
 
-def parse_describe(result: Any) -> tuple[OpClass | None, str, Any]:
+def parse_describe(result: Any, asked: str | None = None) -> tuple[OpClass | None, str, Any]:
     """``(class, method, writes)`` of one answer of ``describe_operation``.
 
     The class is None when the answer is not a JSON object, or when it names
     no way to tell a read from a write. ``writes`` as a real JSON boolean
-    decides. Else the method decides: GET and HEAD read, each other method
-    writes. *method* and *writes* are for the log line."""
+    decides. A ``writes`` that is present and is not a boolean gives no class.
+    With no ``writes``, the method decides: GET and HEAD read, each other
+    method writes. A document that names an operation id must name the asked
+    one, so pass *asked*. *method* and *writes* are for the log line."""
     doc = _document(result)
     if doc is None:
         return None, "", None
+    if asked is not None:
+        for field in ("operation_id", "operationId"):
+            if field in doc and doc[field] != asked:
+                return None, "", None
+    if "writes" in doc and not isinstance(doc["writes"], bool):
+        return None, "", doc["writes"]
     writes = doc.get("writes")
     method = doc.get("method")
     method_text = method.strip().upper() if isinstance(method, str) else ""
@@ -174,10 +186,19 @@ def _bound_org() -> str:
     return str(current_tenant() or "")
 
 
-def _cache_key(server: str, url: str, op: str) -> Any:
-    """The tenant key of one class: server name, a hash of its URL, a hash of the op.
+def _identity(owner: Any) -> str:
+    """The URL of the server and the id of its registry row ("" for a URL row)."""
+    conn = getattr(owner, "__dict__", {}).get(CONNECTION_ID_KEY)
+    return f"{getattr(owner, 'url', '') or ''}\n{conn if isinstance(conn, str) else ''}"
 
-    A changed URL changes the key, so a new server never reads an old class."""
+
+def _cache_key(server: str, url: str, op: str) -> Any:
+    """The tenant key of one class: server name, a hash of its identity, a hash of the op.
+
+    *url* is the identity of the server: its URL and the id of its registry
+    row (:func:`_identity`). A changed URL or row changes the key, so a new
+    server never reads an old class. A ``link`` row has a fixed URL, so its
+    row id is what tells two of them apart."""
     from acb_common.tenant_redis import key  # noqa: PLC0415
 
     safe = re.sub(r"[^A-Za-z0-9_.-]", "_", server)[:40] or "server"
@@ -246,7 +267,7 @@ class OpClassifier:
         op = op_id_of(remote, arguments)
         if op is None or not describe_hints or mcp_needs_confirmation(describe_hints):
             return None
-        url = str(getattr(owner, "url", "") or "")
+        url = _identity(owner)
         memo = (server, url, op)
         if memo in self._seen:
             found = self._seen[memo]
@@ -268,7 +289,7 @@ class OpClassifier:
         except Exception:  # noqa: BLE001 - an error, a timeout: unknown, so the card asks
             _log_class(server, op, UNKNOWN, "describe", "", None)
             return None
-        found, method, writes = parse_describe(result)
+        found, method, writes = parse_describe(result, op)
         if found is None:
             _log_class(server, op, UNKNOWN, "describe", method, writes)
             return None

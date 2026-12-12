@@ -145,7 +145,8 @@ def _json(**doc: Any) -> list[Any]:
 
 def _owner(describe: _Describe | None, *, name: str = "shaurrya-app", url: str = URL,
            describe_hints: Any = READ_HINTS, always: bool | None = None,
-           description: str = "Call any operation by operation_id") -> tuple[Any, Any]:
+           description: str = "Call any operation by operation_id",
+           connection_id: str | None = None) -> tuple[Any, Any]:
     call, desc = _fn(f"{name}_call_operation", "call_operation"), _fn(
         f"{name}_describe_operation", "describe_operation")
     meta = {"call_operation": _maf_mcp.ToolMeta(hints=WRITE_HINTS, description=description)}
@@ -156,6 +157,8 @@ def _owner(describe: _Describe | None, *, name: str = "shaurrya-app", url: str =
         extra["_ws8c_always_confirm"] = always
     if describe is not None:
         extra["call_tool"] = describe
+    if connection_id is not None:
+        extra[mcp_op_class.CONNECTION_ID_KEY] = connection_id
     return call, SimpleNamespace(name=name, url=url, _functions=[call, desc],
                                  _ws8c_tool_meta=meta, **extra)
 
@@ -463,7 +466,7 @@ async def test_f_the_redis_key_and_value(monkeypatch) -> None:
     ((key, (value, ttl)),) = store.items()
     assert key.startswith(f"cc:{ORG}:mcp-opclass:shaurrya-app:")
     assert "field_team_live" not in key and URL not in key
-    assert json.loads(value) == {"k": "read", "s": "S"} and ttl == 24 * 3600
+    assert json.loads(value) == {"k": "read", "s": "S"} and ttl == 3600
 
 
 # ── (g): the class never comes from an argument or a caller fact ────────────
@@ -558,3 +561,73 @@ async def test_i_the_card_of_a_write_shows_the_summary_at_the_gate(cache) -> Non
     assert cards[0]["detail"].startswith("This can change data in shaurrya-app. Server:")
     assert "Update one field team" in cards[0]["context"]
     assert "Call any operation" not in cards[0]["context"]
+
+
+# ── Fix round 1 (review of task 6229) ───────────────────────────────────────
+
+
+@pytest.mark.parametrize("writes", ["true", "false", 1, 0, None, [], {}],
+                         ids=["str-true", "str-false", "one", "zero", "null", "list", "dict"])
+async def test_a_writes_field_that_is_not_a_bool_gives_no_class(cache, writes) -> None:
+    """The method never stands in for a ``writes`` that is present and odd."""
+    assert mcp_op_class.parse_describe(_json(method="GET", writes=writes))[0] is None
+    call, owner = _owner(_Describe(_json(method="GET", writes=writes)))
+    ran, cards, logs = await _run(call, owner, {"operation_id": "field_team_live"})
+    assert len(cards) == 1 and _reasons(logs) == [UNTRUSTED_ANSWER_CONFIRM]
+    assert cache.rows == {}
+
+
+async def test_two_link_rows_with_one_name_do_not_share_a_class(cache) -> None:
+    """Each ``link`` row has the same fixed URL, so the registry row tells them apart."""
+    link = "https://link.invalid/mcp"
+    first = _Describe(_json(method="GET", writes=False))
+    call, owner = _owner(first, url=link, connection_id="conn-a")
+    ran, cards, _ = await _run(call, owner, {"operation_id": "field_team_live"})
+    assert (ran.count, cards) == (1, [])
+    second = _Describe(_json(method="POST", writes=True))
+    call2, other = _owner(second, url=link, connection_id="conn-b")
+    ran, cards, _ = await _run(call2, other, {"operation_id": "field_team_live"})
+    assert len(cards) == 1, "the second row read the class of the first"
+    assert len(second.calls) == 1
+    assert {k[1]: v.kind for k, v in cache.rows.items()} == {
+        f"{link}\nconn-a": "read", f"{link}\nconn-b": "write"}
+
+
+def test_the_redis_key_changes_with_the_connection_id(monkeypatch) -> None:
+    with _tenant(), __import__("acb_common.tenant_redis", fromlist=["x"]).organization_scope(ORG):
+        a = mcp_op_class._cache_key("s", mcp_op_class._identity(
+            SimpleNamespace(url=URL, **{mcp_op_class.CONNECTION_ID_KEY: "a"})), "op").value
+        b = mcp_op_class._cache_key("s", mcp_op_class._identity(
+            SimpleNamespace(url=URL, **{mcp_op_class.CONNECTION_ID_KEY: "b"})), "op").value
+        none = mcp_op_class._cache_key("s", mcp_op_class._identity(
+            SimpleNamespace(url=URL)), "op").value
+    assert len({a, b, none}) == 3
+
+
+async def test_no_describe_call_after_the_error_cap(cache) -> None:
+    describe = _Describe(_json(method="GET", writes=False))
+    call, owner = _owner(describe)
+    gate = _maf_mcp.McpPermissionGate(tools=[owner], member_present=True)
+    gate.server_errors[("shaurrya-app", "call_operation")] = _maf_mcp.ERROR_RETRY_MAX
+    ran, cards, _ = await _run(call, owner, {"operation_id": "field_team_live"}, gate=gate)
+    assert describe.calls == [] and ran.count == 0 and cards == []
+
+
+@pytest.mark.parametrize("field", ["operation_id", "operationId"])
+async def test_a_describe_answer_must_name_the_asked_operation(cache, field) -> None:
+    same = _json(method="GET", writes=False, **{field: "field_team_live"})
+    assert mcp_op_class.parse_describe(same, "field_team_live")[0] is not None
+    other = _json(method="GET", writes=False, **{field: "field_team_other"})
+    assert mcp_op_class.parse_describe(other, "field_team_live")[0] is None
+    call, owner = _owner(_Describe(other))
+    ran, cards, logs = await _run(call, owner, {"operation_id": "field_team_live"})
+    assert len(cards) == 1 and _reasons(logs) == [UNTRUSTED_ANSWER_CONFIRM]
+    call, owner = _owner(_Describe(same))
+    ran, cards, _ = await _run(call, owner, {"operation_id": "field_team_live"})
+    assert (ran.count, cards) == (1, [])
+    # An answer with no id field still reads.
+    assert mcp_op_class.parse_describe(_json(writes=False), "x")[0] is not None
+
+
+def test_the_cache_lives_one_hour() -> None:
+    assert mcp_op_class.CACHE_TTL_SECONDS == 3600
