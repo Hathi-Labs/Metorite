@@ -51,16 +51,16 @@ copy the word from the pictures.
 | 1 | Who gets the look | Aroh builds first. Metorite later, if Vijay agrees |
 | 2 | Font | **Geist Sans** |
 | 3 | What Home is for | **Work first, apps below** |
-| 4 | Where Admin lives | **A Settings area**, out of the sidebar and out of Home |
+| 4 | Where Admin lives | **A Settings area**, out of the sidebar and out of Home. Withdrawn: Admin is the Metorite group of the sidebar (AROH-11b), and Settings are the Metorite pages (AROH-11c) |
 | 5 | Sidebar | **Groups, fewer rows.** My Profile and Sign Out go into the menu under the name |
 | 6 | The welcome banner | **Full banner, like the mockup** |
 | 7 | First colour mode | **Light first** (a member may switch) |
-| 8 | Approvals | **On Home and in the bell.** The full list stays in the Settings area |
+| 8 | Approvals | **On Home and in the bell.** The full list is the Metorite Approvals page (AROH-11c) |
 | 9 | Gradients | **Strong in the banner and onboarding, soft on cards, none on inner pages** |
 | 10 | Icon colour | **All icons emerald** |
 | 11 | Onboarding | **The same as aroh.si:** its photographs, glass cards and pill buttons. **Replaced 2026-12-12** (task 6217, AROH-11d): the Metorite flow and frame, with the Aroh photographs, lockup, tokens and pill buttons as skin (§8.3) |
 | 12 | Logo | **Lockup: the mark + "aroh"** in the open sidebar. The mark alone in the folded rail and the tab |
-| 13 | First wave | **Shell, Home, onboarding, Settings area** |
+| 13 | First wave | **Shell, Home, onboarding, Settings area.** The Settings area is withdrawn (AROH-11c) |
 | 14 | Review | **Captures on the task, and the Aroh test stack** |
 | 15 | Motion | **Calm** |
 | 16 | Phone | **A full mobile layout** |
@@ -69,7 +69,7 @@ copy the word from the pictures.
 | 19 | Logo in the preview | The preview must hold 10c. The first preview left it out |
 | 20 | Icon tiles in light mode (accessibility review, 2026-12-11) | **A neutral tile, never a green tint.** `#087A50` on `#F0F4F1` (4.8:1). It replaces the `#DCECE6` tile of decision 18 |
 | 21 | Status not by colour alone | The active sidebar row also goes from weight 500 to 600. Online shows the word, not only the dot (withdrawn with the member row, AROH-11b). Under `forced-colors: active`, the active bar and every focus ring use the `Highlight` system colour |
-| 22 | The search shortcut | ⌘K on macOS and iPadOS, Ctrl+K on Windows and Linux, from the platform. No badge on a touch-only phone. The `$$ + K` in the light mockup is a fault of the picture |
+| 22 | The search shortcut | ⌘K on macOS and iPadOS, Ctrl+K on Windows and Linux, from the platform. No badge on a touch-only phone. The `$$ + K` in the light mockup is a fault of the picture. Withdrawn with the Aroh header: the shell bar is Metorite's (AROH-11c) |
 | 23 | Landmarks and keyboard | Home's Needs you and Your apps are each a `<section aria-labelledby>`. The skip link and the roving sidebar list are withdrawn: the shell is Metorite's (AROH-11b) |
 
 ## 3. Colour
@@ -249,25 +249,24 @@ Metorite with a skin"):
 - Fence: `src/lib/shell/arohShell.test.ts`, "the nav of an Aroh build is the
   Metorite nav".
 
-**Header** (the header must not waste space):
+**Header** (AROH-11c, task 6221, Ishaan 2026-12-12: Aroh is Metorite with a
+skin):
 
-- A wide search field with the hint "Search anything… (⌘ + K)". It opens the
-  one palette of the shell. No second handler.
-- At the right: the assistant button, the notification bell (with a live
-  emerald dot) and the colour mode switch. Nothing else. The assistant button
-  shows only when the chat flag `NEXT_PUBLIC_SHELL_CHAT` is on.
+- An Aroh build draws the Metorite shell bar (`ShellFrame`), in the frame
+  that the same flags give Metorite. With the shell nav flag on, the desktop
+  draws no header row. The one field (D102) is then the Ask bar at the foot
+  of the page. The Aroh header (`ArohBarRow`) is retired.
+- The bell, the mode switch and the dialogs at the end place have no Aroh
+  form.
 
 **Assistant panel** (AROH-10j, task 6216, Ishaan 2026-12-12):
 
 - With the chat flag on, an Aroh build has the one assistant of Metorite
   (D99): `AssistantDock` in `AssistantWorkArea`. It is not a second assistant.
   It takes the Aroh tokens, so the accent is emerald.
-- Desktop: the panel sits beside the page. The header button and ⌘J (Ctrl+J)
-  open and close it. The wide search and ⌘K still open the one palette.
-- Desktop: while the panel is closed, the Ask bar of Metorite floats at the
-  foot of the page ("Ask or search…"). It asks, searches and opens, as in
-  Metorite. So an Aroh desktop has two ways to search until AROH-11 (task
-  6221) moves the Aroh header to Metorite's one field (D102).
+- Desktop: the panel sits beside the page. The assistant button and ⌘J
+  (Ctrl+J) open and close it. ⌘K puts the cursor in the one field (D102), as
+  in Metorite.
 - Phone: the bottom bar's Ask tab opens the full-height sheet. The Menu
   drawer is the Metorite drawer (AROH-11b), so it has no Aroh door of its own.
 - With the flag off, the shell has no assistant, as before.
@@ -320,22 +319,21 @@ The glass card and the text on a full-bleed photograph are gone. Copy the
 values into the brand layer. Do not link the aroh.si files at run time.
 Fence: `components/onboarding/arohOnboarding.test.tsx`.
 
-### 8.4 The Settings area (decision 4)
+### 8.4 Settings (decision 4, replaced by AROH-11c)
 
-- The Settings row in the sidebar foot opens one area with its own left list:
-  **Organisation** (members and roles, seat assignments, branding),
-  **Appearance** (colour mode, density, accent), **Integrations** (AI agents,
-  connections, API keys) and **Approvals** (the full list).
-- It looks like a utility, not like an app: flat, dense lists and forms, no
-  gradient, the rows of the Admin section of the light mockup.
-- An item shows only to a member who may use it. Hiding is never a
-  permission (`CLAUDE.md` §2).
+- **Retired (AROH-11c, task 6221, Ishaan 2026-12-12).** An Aroh build draws
+  the Metorite Settings pages. `/settings` goes to Appearance. No left list,
+  frame or area page wraps the Settings, Integrations or Approvals pages.
+- The pages keep the Aroh tokens. An item shows only to a member who may use
+  it. Hiding is never a permission (`CLAUDE.md` §2).
+- Fence: `src/lib/shell/settingsArea.test.ts`.
 
 ### 8.5 Phone (decision 16)
 
 Below tablet width, the cards stack in one column and the banner gets
-shorter. The Menu drawer is the Metorite drawer, a sheet from the bottom with
-the account header, the search, the apps and the account foot (AROH-11b). The
+shorter. The phone has no header row, as in Metorite (AROH-11c). The Menu
+drawer is the Metorite drawer, a sheet from the bottom (AROH-11b). It holds
+the account header, the search, the bell, the apps and the account foot. The
 open row takes the Metorite tint of the accent, so it is emerald.
 
 ## 9. The problems this look fixes
@@ -348,7 +346,7 @@ open row takes the Metorite tint of the accent, so it is emerald.
 | Green | Too much green outline | Dark neutral surfaces with restrained emerald |
 | Spacing | Dense and tiring | More space between sections |
 | Navigation | The sidebar and Home repeat everything | The sidebar navigates, and Home is for discovery |
-| Admin | It looks like another app group | A separate Settings area, like a utility |
+| Admin | It looks like another app group | A separate Settings area, like a utility. Withdrawn (AROH-11c): Admin is the Metorite group |
 | Header | It wastes space | Search, notifications and profile controls (the profile menu sits at the top of the sidebar, §8.1) |
 
 ## 10. How a lane works on this look
@@ -377,6 +375,7 @@ open row takes the Metorite tint of the accent, so it is emerald.
 | 10b amend | The light-mode values of decision 18 | 10b | 6046 |
 | AROH-10j | The assistant panel: §8.1, with the chat flag on | 10d | 6216 |
 | AROH-11b | The sidebar and the phone drawer are the Metorite nav, with the skin of §8.1 | 10j | 6220 |
+| AROH-11c | Settings, the shell bar and the account indent are Metorite: §8.1, §8.4, §8.5 | 11b | 6221 |
 
 ## Appendix A. Ishaan's brief, verbatim (2026-12-11)
 

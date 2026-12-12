@@ -87,8 +87,10 @@ describe("a person who is a member of no company", () => {
       "I was invited. Check again",
     ]);
     expect(html.match(/[\w.+-]+@[\w-]+\.[\w.]+/g)).toEqual(["someone@example.com"]);
-    // The self-serve signup stays (D51), as a quiet link.
-    expect(html).toMatch(/<a [^>]*href="\/signup"/);
+    // The self-serve signup stays (D51), as a quiet link, but only where
+    // signup is open (task 6232). The first render has no answer yet, so the
+    // link waits. `noMembershipSignup.test.tsx` proves the open case.
+    expect(html).not.toContain('href="/signup"');
   });
 
   it("copies a message that names only the person's own address", () => {

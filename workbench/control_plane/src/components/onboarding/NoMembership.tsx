@@ -34,6 +34,7 @@ import Button from "@/components/ui/Button";
 import { addAccount, fetchAccounts, readAccounts, signOutAll, signOutThis, type Accounts } from "@/lib/accountSwitch";
 import { productName } from "@/lib/brand";
 import { onboardingFrameOn } from "@/lib/designRefresh";
+import { offersSignup, useSignupOpen } from "@/lib/signupStatus";
 
 export const NO_MEMBERSHIP_TITLE = "This address is not a member of any company here";
 
@@ -61,7 +62,16 @@ export const STILL_NO_ACCESS = "Still no access. If an admin invited you, sign o
 
 type Busy = "switch" | "signout" | "check" | null;
 
-export function NoMembershipActs({ email, onCheckAgain }: { email: string; onCheckAgain: () => Promise<void> }) {
+export function NoMembershipActs({
+  email,
+  onCheckAgain,
+  offerSignup = true,
+}: {
+  email: string;
+  onCheckAgain: () => Promise<void>;
+  /** Tasks 6206 and 6232: false hides "Create a new organization". */
+  offerSignup?: boolean;
+}) {
   const [busy, setBusy] = useState<Busy>(null);
   const [copied, setCopied] = useState<"no" | "yes" | "failed">("no");
   const [showHeld, setShowHeld] = useState(false);
@@ -201,9 +211,11 @@ export function NoMembershipActs({ email, onCheckAgain }: { email: string; onChe
             </Button>
           </div>
         )}
-        <Button variant="text" href="/signup">
-          Create a new organization
-        </Button>
+        {offerSignup && (
+          <Button variant="text" href="/signup">
+            Create a new organization
+          </Button>
+        )}
       </div>
     </div>
   );
@@ -215,7 +227,12 @@ export function NoMembership({ email, onCheckAgain }: { email: string; onCheckAg
       You signed in as <span className="break-words font-medium text-foreground">{email}</span>.
     </>
   );
-  const acts = <NoMembershipActs email={email} onCheckAgain={onCheckAgain} />;
+  // Task 6232 (AROH-11f): the screen offers "Create a new organization" only
+  // when signup is open here, in both brands. With signup off the act led to
+  // the signup-off page, which has no way back. Until the answer comes, and on
+  // any error, the act stays hidden (`lib/signupStatus.ts`).
+  const signupOpen = useSignupOpen();
+  const acts = <NoMembershipActs email={email} onCheckAgain={onCheckAgain} offerSignup={offersSignup(signupOpen)} />;
   if (onboardingFrameOn()) {
     return (
       <OnboardingFrame full scene="welcome" heading={NO_MEMBERSHIP_TITLE} lead={lead}>
