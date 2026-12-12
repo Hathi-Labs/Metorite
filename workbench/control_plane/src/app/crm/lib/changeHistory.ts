@@ -122,6 +122,8 @@ const FIELD_WORDS: Record<string, string> = {
   // CRX 2b: a group of the values of a field.
   values: "Values",
   state: "Use",
+  // CRX 9c: the won amount of a target. Its summary names the period and who.
+  amount: "Target",
 };
 
 /** The fields that a create or a delete shows: the name of the thing. */

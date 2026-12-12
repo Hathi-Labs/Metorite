@@ -731,6 +731,7 @@ for each flag, in Backlog under epic 2732:
 - `CRM_FLOW_ORGS` (5c, 5d).
 - `CORE_EVENTS_ORGS` and `WORKFLOW_UNATTENDED_ORGS` (4b). Check them first. D266.3 lists 16 ids, and task 5902 changes the `*` rule.
 - `CRM_PIPELINES_ORGS` and `APP_HOME_ORGS`, for each org where they are off.
+- `CRM_TARGETS_ORGS` (9c). Before the flip, the owner decides one question: does the purge of a member delete the targets of that member? Today the purge keeps them with the address (`crm_member_targets` of `_PURGE_KEEPS`), as it keeps a deal of the member.
 
 Each flip names the flag, the box and the evidence (§3a rule 2). All orgs are beta, so a
 flip goes to `*` unless the slice says otherwise.
@@ -1065,7 +1066,7 @@ Saved views with a pin (`crm_views`, 5e). The weekly digest (`crm_sync/digest.py
 - **Acceptance (R8):** a tile equals its screen. A shared report of a member who left still opens. A field that is gone is said in words.
 - **Files:** `saved_funnels.py`, `views.py`, `HomeFunnels.tsx`. **Fence:** `test_crm_saved_funnels_r8.py`.
 
-### 9c. Targets. Task 2593. HIGH, migration, R8
+### 9c. Targets. Task 2593. HIGH, migration, R8. Task 6151. BUILT 2026-12-12 (branch `crm-targets`, awaiting merge), dark
 - **Why:** "Are we on plan?" has no answer.
 - **A CRM admin can then:** set a won amount for a month or a quarter, for the company or one owner. A member sees "62% of target".
 - **What exists:** won amounts in `reports.MoneyTotals`. No target anywhere in `routes/crm`.
@@ -1073,6 +1074,8 @@ Saved views with a pin (`crm_views`, 5e). The weekly digest (`crm_sync/digest.py
 - **Acceptance (R8):** the won side equals Win/loss for the same dates. A deal in another currency shows apart and adds nothing. Change history holds each edit, with Undo.
 - **Files:** a new `routes/crm/targets.py`, `home.py`, `Reports.tsx`. **Fence:** `test_crm_targets_r8.py` (new).
 - **Owner question:** may each member see the target of another person? Safe default: no. A member sees the company and their own line, and an admin sees all.
+- **Built (2026-12-12).** Migration 774 adds `crm_targets`. `routes/crm/targets.py` holds `GET` and `PUT /crm/targets`, behind `CRM_TARGETS_ORGS`, Native only. `targets.VISIBLE_SQL` holds the safe default above. The won side is `reports.closed_in`, the read of Win/loss. A quarter is a calendar quarter, because the code holds no fiscal year. The days are days in the CRM zone. The sentence of the CRM Home says "62% of target, ₹X of ₹Y, this month", so the four number tiles stay. "By owner" shows a Target column, and CRM settings has "Targets". Each write is a Change history row with Undo. No chat tool. The flip is a dated task of §8.
+- **Fix round (2026-12-12).** A write sends `expect`, the amount that the screen read. A newer amount gives 409 `changed_since`, and nothing changes. A write that asks for what the key holds now answers 200 before that check. So a retry after a lost answer never reads "Nothing was saved". The Undo of the screen is `POST /crm/targets/{change_id}/undo`, which runs the one Undo of the Change history. The undo of a pipeline create refuses while a target names that pipeline. Off the flag, the Change history knows no area `target`, and its rows have no Undo (`change_log.gated`).
 
 ### 9d. Rules of a stage, on the screen. STANDARD, migration
 - **Why:** The rule "no Proposal without an amount" exists, and no screen sets it.
@@ -1272,6 +1275,10 @@ These bind every slice of this rung. A reviewer refuses a slice that breaks one.
 6. **No place leaves the product.** The street map comes from our own server. A
    PIN code or a city becomes a point through a lookup table that ships with the
    app. A paid map service or an outside geocoder is an owner decision.
+   **One exception waits for the owner.** A hosted router gets the coordinates of
+   the route points (`ai_studio_rows/STU-MAPS.md`, MAPS-2). It needs the explicit
+   yes of the owner (Q-MAPS-4, asked on 2026-12-12). If the answer is no, routes
+   wait for our own router (MAPS-6).
 7. **The official outline of India.** Every map that shows India draws its outline
    from DataMeet `india-composite` (CC0). A basemap's own country lines are hidden.
    The map credits each source (DataMeet, Natural Earth, OpenStreetMap).
@@ -1288,7 +1295,7 @@ These bind every slice of this rung. A reviewer refuses a slice that breaks one.
 |---|---|---|---|
 | 11a. A place on each record (task 6240) | HIGH, migration, R8 | `CRM_PLACES_ORGS` | No |
 | 11b. Fill and tidy the places (task 6241) | STANDARD | `CRM_PLACES_ORGS` | No |
-| 11c. The map part and our street map (task 6242) | HIGH (new dependency, deploy path) | `CRM_MAP_ORGS` | No |
+| 11c. The map part and our street map (task 6242) | HIGH (new dependency, deploy path) | none: its callers carry `CRM_MAP_ORGS` or `MAPS_ORGS` | No |
 | 11d. The Map layout (task 6243) | STANDARD | `CRM_MAP_ORGS` | The flip, after a preview |
 | 11e. The place on a record page (task 6244) | STANDARD | `CRM_MAP_ORGS` | No |
 | 11f. States and countries (task 6245) | STANDARD | `CRM_MAP_ORGS` | No |
@@ -1313,7 +1320,7 @@ These bind every slice of this rung. A reviewer refuses a slice that breaks one.
   A typed place wins over a filled one. Off the flag, every answer equals main's.
 - **Files:** a new `routes/crm/places.py`, `records.py`, `core.py` (list params), the record form,
   `RecordList.tsx` and `FilterBar`. **Fence:** `test_crm_places_r8.py` (new).
-- **Built (2026-12-12, dark behind `CRM_PLACES_ORGS`, migration 773).** `routes/crm/places.py`
+- **Built (2026-12-12, dark behind `CRM_PLACES_ORGS`, migration 776).** `routes/crm/places.py`
   is the one writer, reader and filter of a place. It holds the rules, and they are as above.
   - The columns add `state_name` and `district`.
   - The PIN codes come from GeoNames postal codes (CC BY), not from the India Post directory.
@@ -1342,9 +1349,16 @@ These bind every slice of this rung. A reviewer refuses a slice that breaks one.
   - A conformance rule refuses any other import of the engine. Fence:
     `src/lib/theme/conformance.test.ts`.
   - The street map is one Protomaps file built from OpenStreetMap: the world at low zoom and India in
-    full. Our server sends it by range requests.
+    full. The gateway reads the file and serves each tile at `/api/maps/tiles/{z}/{x}/{y}`
+    (STU-MAPS MAPS-1a). No browser makes a range request.
+  - `ai_studio_rows/STU-MAPS.md`, section "11c", holds the API of the part and the done-when of
+    this slice. It is one API for the CRM and Studio, and 11c is the first part of that row.
   - The boundary files (DataMeet India states and outline, Natural Earth countries from India's point
-    of view) ship as static files with their credit line.
+    of view) ship as built files in `apps/services/gateway/gateway/maps/data/`, with their credit line.
+    The gateway serves them (STU-MAPS MAPS-1a).
+  - 11c has no flag of its own. Its callers carry `CRM_MAP_ORGS` (11d to 11g) or `MAPS_ORGS`
+    (STU-MAPS MAPS-1a and MAPS-1b).
+  - The part draws each state of rule 9 that is its own: loading, empty, and failed with Try again.
 - **Acceptance:** the map draws in light, dark, compact and a changed accent. Its network
   calls reach only our own host. India's official outline is on top.
 - **OWNER:** none for the build. The street map file is a deploy step (grant `deploy-write`).

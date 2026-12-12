@@ -168,11 +168,15 @@ def test_the_row_model_has_no_field_that_can_hold_a_secret() -> None:
         "last_test", "test_state",
         # WS-STU I9b-2: the id and the consent of an org row. Two UUIDs, never a secret.
         "connection_id", "consent_id",
+        # CSY-12: the health of an MCP row. Times, counts and a reason code.
+        "health",
         # FLOW-1 (§3.11.3): a state word, codes of a closed list, and ids and
         # titles of the template. None can hold a secret.
         "attention", "reasons", "missing",
     }
     assert set(mod.LastTestOut.model_fields) == {"ok", "code", "at"}
+    assert set(mod.HealthOut.model_fields) == {
+        "state", "since", "reason", "last_ok_at", "fails_in_row", "breaker_open"}
     assert mod.Row.model_fields["attention"].annotation == str | None
     assert mod.Row.model_fields["reasons"].annotation == list[str]
     assert mod.Row.model_fields["missing"].annotation == dict[str, list[dict[str, str]]]

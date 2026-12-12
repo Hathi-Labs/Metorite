@@ -46,6 +46,11 @@ null, and names it in ``hidden``.
 
 No email timeline and no change log: Recent reads ``crm_status_changes`` and
 ``crm_leads`` only (rule 5).
+
+**Targets** (CRX 9c, task 6151). With ``CRM_TARGETS_ORGS`` on, in Native mode,
+``targets`` holds the lines of this month and this quarter that the member reads,
+from ``targets.home_targets``. Its won side is the one of Win/loss. Off the flag,
+the key is left out and no statement reads ``crm_targets``.
 """
 
 from __future__ import annotations
@@ -81,10 +86,12 @@ from gateway.routes.crm.currency import (
     ordered_currencies,
 )
 from gateway.routes.crm.field_sql import crm_zone
+from gateway.routes.crm.flags import targets_allowed
 from gateway.routes.crm.mapping_plans import approved_overlays
 from gateway.routes.crm.pipeline import _LANE_SQL, _board_lanes
 from gateway.routes.crm.records import list_query
 from gateway.routes.crm.reports import MoneyTotals, pipeline_totals
+from gateway.routes.crm.targets import HomeTargets, home_targets
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
 
@@ -287,6 +294,12 @@ class CrmHome(BaseModel):
     places: Places
     needs_me: NeedsMe
     recent: Recent
+    #: CRX 9c (task 6151): the target lines of this month and of this quarter that
+    #: the member reads on the Home: the company and their own, for each
+    #: pipeline (``targets.read_lines``). Left OUT while ``CRM_TARGETS_ORGS`` does
+    #: not hold the org, and in Mirror mode. Then the body is as before, and no
+    #: statement reads a target.
+    targets: HomeTargets | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 # ── New statements: each names organization_id on each side of each join ────
@@ -628,6 +641,8 @@ async def crm_home(user: UserContext = Depends(get_current_user)) -> CrmHome:
         needs = await _needs_me(db, user, org, today=today, tz=tz, mirror=mirror,
                                 since=since, member=member, overlays=overlays)
         recent = await _recent(db, org, since=since, mirror=mirror, overlays=overlays)
+        targets = (await home_targets(db, user)
+                   if not mirror and targets_allowed(org) else None)
     hidden = list(MIRROR_HIDDEN) if mirror else []
     for slot in overlays:
         hidden += [key for key in OVERLAY_HIDDEN[slot] if key not in hidden]
@@ -640,5 +655,5 @@ async def crm_home(user: UserContext = Depends(get_current_user)) -> CrmHome:
                       pipelines=places.pipelines_total),
         numbers=Numbers(open=open_number, closing_this_month=closing,
                         won_this_month=won, my_overdue_followups=overdue_followups),
-        places=places, needs_me=needs, recent=recent,
+        places=places, needs_me=needs, recent=recent, targets=targets,
     )

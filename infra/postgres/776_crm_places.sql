@@ -1,5 +1,5 @@
 -- ============================================================================
--- 773_crm_places.sql — a place on each lead, contact and company (CRX rung
+-- 776_crm_places.sql — a place on each lead, contact and company (CRX rung
 -- 11a, task 6240, epic 2732).
 --
 -- What: ten columns on `crm_leads`, `crm_contacts` and `crm_companies`:

@@ -269,6 +269,12 @@ _RECYCLE = (
     "CRM settings. Each act is of one person on the screen, so the chat has no tool for it, "
     "and no door reaches this route."
 )
+#: CRX 9c (task 6151): the targets, behind CRM_TARGETS_ORGS. A CRM admin sets one in CRM
+#: settings, and a member reads the line on the CRM Home and in the Owners report.
+_TARGETS = (
+    "CRX 9c: a CRM admin sets a target in CRM settings, and a member reads it on the CRM Home "
+    "and in the Owners report. The slice builds no chat tool, so no door reaches this route."
+)
 #: CRX 6b (task 6131): duplicates and merge, behind CRM_MERGE_ORGS. An admin reads the
 #: two records side by side first, so it is an act on the screen.
 _MERGE = (
@@ -561,6 +567,10 @@ CRM = App(
         Route("GET", "/crm/recycle", "", "X", reason=_RECYCLE),
         Route("POST", "/crm/recycle/{entry_id}/restore", "", "X", reason=_RECYCLE),
         Route("DELETE", "/crm/recycle/{entry_id}", "", "X", reason=_RECYCLE),
+        # ── targets.py (CRX 9c, dark behind CRM_TARGETS_ORGS) ──
+        Route("GET", "/crm/targets", "", "X", reason=_TARGETS),
+        Route("PUT", "/crm/targets", "", "X", reason=_TARGETS),
+        Route("POST", "/crm/targets/{change_id}/undo", "", "X", reason=_TARGETS),
         # ── merge.py (CRX 6b, dark behind CRM_MERGE_ORGS) ──
         Route("GET", "/crm/duplicates/{entity}", "", "X", reason=_MERGE),
         Route("GET", "/crm/duplicates/{entity}/compare", "", "X", reason=_MERGE),
@@ -681,6 +691,11 @@ CRM = App(
         Route("DELETE", "/crm/forms/{form_id}", "crm_delete_form", "C", off_door=_DOOR_WRITE),
         Route("GET", "/crm/forms/{form_id}/submissions", "crm_form_submissions", "A",
               off_door=_DOOR_READ),
+        # CRM-M10-UX-7b (task 5017): a CRM admin deletes one submission. The
+        # owner answer D5 gives the chat a tool with a card, in a later slice of
+        # the chat tools. The UX-7 build notes record the raise of the ceiling.
+        Route("DELETE", "/crm/forms/{form_id}/submissions/{submission_id}", "", "C",
+              planned="CRM-M10 S10", off_door=_DOOR_WRITE),
         # CRM-FORMS S3 (task 4937): the preview page of a form, from the renderer
         # of the hosted page. S10b (task 5352) makes it class X: crm_get_form
         # gives its link.

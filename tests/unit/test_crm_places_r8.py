@@ -2,12 +2,12 @@
 
 Spec: ``project-docs/specs/crm_complete.md`` §18, slice 11a. Code:
 ``routes/crm/places.py``, its callers in ``records.py``, ``core.extra_filters``
-and ``settings.py``, and migration 773 (found by CONTENT, never by number).
+and ``settings.py``, and migration 776 (found by CONTENT, never by number).
 
 What this proves against a REAL Postgres, as the NON-privileged role under
 FORCE RLS, through the real ``/crm`` router, with two organizations:
 
-1. Migration 773 runs again and changes nothing. The columns are nullable,
+1. Migration 776 runs again and changes nothing. The columns are nullable,
    the CHECKs are valid, and the two indexes of each table exist.
 2. ``GET /crm/mode`` says ``places`` only on the flag.
 3. A PIN fills the district, the state, the country and the point of a lead.
