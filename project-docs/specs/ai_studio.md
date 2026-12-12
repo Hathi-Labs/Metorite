@@ -404,7 +404,7 @@ A block is one data-agnostic view component. It takes rows from a `source`, a fi
 | **Process flow** | The workflow editor on `@xyflow/react` (coupled) | A read-only flow block that also shows run state (D8) |
 | **Mind map** | — | New, on `@xyflow/react` with a tree layout (D7) |
 | **Checklist** | — | New: playbook steps, each human step a task (D9) |
-| **Map** | — | New. MapLibre and OpenFreeMap tiles (STU-Q8 answered, `ai_studio_rows/STU-MAPS.md`) |
+| **Map** | — | New. MapLibre and our own street map (STU-Q8 answered, `ai_studio_rows/STU-MAPS.md`) |
 | **Markdown, document** | tiptap 3, the `markdown` primitive | Read-only first |
 
 **New blocks of D202.** The brainstorm of task 2326 and the clinic study of task 2327 add these rows. Each one reuses what exists before it adds code.
@@ -1273,7 +1273,7 @@ Each question has one recommendation. A slice that waits on a question says so i
 | **STU-Q5** | Where do app records live? | `app_data`, typed by C1, with a cap per app | ✅ **A typed object store now** (D146.4): launch plan E10 inside Studio (§3.1) |
 | **STU-Q6** | Which milestone? | Stage 1 dark in M1, Stage 2 to the pilots in M2 | ✅ **As recommended** (D146.5). Neither moves an M0 item |
 | **STU-Q7** | How is Studio priced? | **Inside the ₹500 seat.** Builds and runs spend AI credits through `usage_event`. No fee per app | Open |
-| **STU-Q8** | Which map tiles? | **MapLibre with an OpenStreetMap-based tile host**, and a paid key only at scale | ✅ **Answered 2026-12-12** (task 6235, decision 5ac5b73b): open maps first, with OpenFreeMap tiles and our own copy later. Google comes later, with the key of the org. Routes and road details are in scope. `ai_studio_rows/STU-MAPS.md` holds the plan, MAPS-1 to MAPS-6. Its Q-MAPS-0 asks how the tiles meet the own street map of CRX rung 11 |
+| **STU-Q8** | Which map tiles? | **MapLibre with an OpenStreetMap-based tile host**, and a paid key only at scale | ✅ **Answered 2026-12-12** (task 6235, decision 5ac5b73b, and task 6236): open maps on our own street map, the Protomaps file of CRX 11c (`crm_complete.md` §18). No outside tile host. Google comes later, with the key of the org. Routes and road details are in scope. `ai_studio_rows/STU-MAPS.md` holds the plan, 11c and MAPS-1a to MAPS-6 |
 | **STU-Q9** | Can Mira start a build from any chat? | **Yes.** Chat starts it, and Studio finishes it | ✅ **Yes** (owner, 2026-12-01, task 4786). Mira offers first. The `when` line of the `studio` pack names a plain need |
 | **STU-Q10** | Does Metorite ship first-party templates for inventory, procurement, MRP-lite and the production schedule, built on Studio? | Yes, in Stages 2 and 3 | ✅ **Yes** (D146.6): K3 and K4 |
 | **STU-Q11** | May real HR data (pay, bank details, ID numbers, punches) go into a Studio app? | **Only after C8, C9 and C10, and after a lawyer reads the design for WS-37 (DPDP).** Sample data until then | Open |
@@ -1510,13 +1510,15 @@ This is the manifest of the Studio pane itself, in the shape of `navigation_shel
 | **D31** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/D31.md) |
 | **D32** | 🔨 BUILT, dark (2026-12-02, task 4848) | STD | AGENT-SAFE | [row](ai_studio_rows/D32.md) |
 | **D33** | 🔨 BUILT, dark (2026-12-03, task 4849). The keys of task 5174 are built (2026-12-04) | STD | AGENT-SAFE | [row](ai_studio_rows/D33.md) |
-| **STU-MAPS** | open, spec (2026-12-12, task 6235) | HIGH | AGENT-SAFE, flips OWNER-GATE | [row](ai_studio_rows/STU-MAPS.md) |
-| **MAPS-1** | open (task 6249, rung 1) | HIGH | AGENT-SAFE, flip OWNER-GATE | [row](ai_studio_rows/MAPS-1.md) |
-| **MAPS-2** | open (task 6250, rung 1) | HIGH | AGENT-SAFE, key and flip OWNER-GATE | [row](ai_studio_rows/MAPS-2.md) |
+| **STU-MAPS** | open, spec (2026-12-12, task 6235). First part: CRX 11c (task 6242) | HIGH | AGENT-SAFE, flips OWNER-GATE | [row](ai_studio_rows/STU-MAPS.md) |
+| **MAPS-1** | split into MAPS-1a and MAPS-1b | HIGH | AGENT-SAFE, flip OWNER-GATE | [row](ai_studio_rows/MAPS-1.md) |
+| **MAPS-1a** | open (task 6249, rung 1) | HIGH | AGENT-SAFE, flip OWNER-GATE | [row](ai_studio_rows/MAPS-1a.md) |
+| **MAPS-1b** | open (no task yet, rung 1) | STD | AGENT-SAFE | [row](ai_studio_rows/MAPS-1b.md) |
+| **MAPS-2** | open (task 6250, rung 1) | HIGH | AGENT-SAFE, Q-MAPS-4, key and flip OWNER-GATE | [row](ai_studio_rows/MAPS-2.md) |
 | **MAPS-3** | open (task 6251, rung 2) | HIGH | AGENT-SAFE, provider and flip OWNER-GATE | [row](ai_studio_rows/MAPS-3.md) |
 | **MAPS-4** | open (task 6252, rung 3) | STD | AGENT-SAFE | [row](ai_studio_rows/MAPS-4.md) |
 | **MAPS-5** | open (task 6253, rung 4) | HIGH | AGENT-SAFE, flip OWNER-GATE | [row](ai_studio_rows/MAPS-5.md) |
-| **MAPS-6** | open (task 6254, rung 2) | HIGH | OWNER-GATE | [row](ai_studio_rows/MAPS-6.md) |
+| **MAPS-6** | open (task 6254, rung 2, or rung 1 if Q-MAPS-4 is no) | HIGH | OWNER-GATE | [row](ai_studio_rows/MAPS-6.md) |
 
 ### Group AF — The app frame (D219, §5.5)
 

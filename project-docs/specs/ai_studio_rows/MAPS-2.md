@@ -2,13 +2,13 @@
 
 Tier: HIGH
 
-Gate: AGENT-SAFE. The route key and the flip of `MAPS_ROUTE_ORGS` are OWNER-GATE
+Gate: AGENT-SAFE. The exception to CRX rule 6 (Q-MAPS-4), the route key and the flip of `MAPS_ROUTE_ORGS` are OWNER-GATE
 
 Task: 6250. Status (2026-12-12): open, spec only.
 
 ## What
 
-A road route between two or more points, with the road distance, the drive time, the turns and the road names. The app saves the result on a record. Rung 1, with MAPS-1.
+A road route between two or more points, with the road distance, the drive time, the turns and the road names. The app saves the result on a record. Rung 1, with 11c, MAPS-1a and MAPS-1b.
 
 ## Done when
 

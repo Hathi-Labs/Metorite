@@ -1272,6 +1272,10 @@ These bind every slice of this rung. A reviewer refuses a slice that breaks one.
 6. **No place leaves the product.** The street map comes from our own server. A
    PIN code or a city becomes a point through a lookup table that ships with the
    app. A paid map service or an outside geocoder is an owner decision.
+   **One exception waits for the owner.** A hosted router gets the coordinates of
+   the route points (`ai_studio_rows/STU-MAPS.md`, MAPS-2). It needs the explicit
+   yes of the owner (Q-MAPS-4, asked on 2026-12-12). If the answer is no, routes
+   wait for our own router (MAPS-6).
 7. **The official outline of India.** Every map that shows India draws its outline
    from DataMeet `india-composite` (CC0). A basemap's own country lines are hidden.
    The map credits each source (DataMeet, Natural Earth, OpenStreetMap).
@@ -1333,7 +1337,10 @@ These bind every slice of this rung. A reviewer refuses a slice that breaks one.
   - A conformance rule refuses any other import of the engine. Fence:
     `src/lib/theme/conformance.test.ts`.
   - The street map is one Protomaps file built from OpenStreetMap: the world at low zoom and India in
-    full. Our server sends it by range requests.
+    full. The gateway reads the file and serves each tile at `/api/maps/tiles/{z}/{x}/{y}`
+    (STU-MAPS MAPS-1a). No browser makes a range request.
+  - `ai_studio_rows/STU-MAPS.md`, section "11c", holds the API of the part and the done-when of
+    this slice. It is one API for the CRM and Studio, and 11c is the first part of that row.
   - The boundary files (DataMeet India states and outline, Natural Earth countries from India's point
     of view) ship as static files with their credit line.
 - **Acceptance:** the map draws in light, dark, compact and a changed accent. Its network
