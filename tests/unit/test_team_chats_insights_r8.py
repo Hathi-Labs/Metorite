@@ -37,6 +37,8 @@ Mutation table (R7). Each row names a mutation and the test that it breaks.
 | M18 | the rest of a group is due at once | ``test_a_long_group_goes_on_in_a_new_job`` |
 | M19 | ``_OPEN_SQL`` drops the newest time | ``test_dw15_an_old_message_that_comes_late_closes_no_newer_item`` |
 | M20 | ``RECENT`` drops the end | ``test_a_message_of_a_wrong_clock_shows_nowhere`` |
+| M21 | ``_ADD_SQL`` drops ``kind <> 'deleted'`` | ``test_a_message_that_a_live_delete_marked_gets_no_insight`` |
+| M22 | ``batch_still_good`` reads no stamp | ``test_a_live_change_during_the_call_writes_nothing`` |
 
 Run (real Postgres)::
 
@@ -521,6 +523,48 @@ async def test_dw8_a_delete_that_runs_fails_no_batch(ns) -> None:  # noqa: F811
         assert not task.done(), "it waits for the delete"
         tx.commit()
         assert await asyncio.wait_for(task, 20) == 1
+    assert _found(ns, chat) == [("m1", "promise", "open")]
+
+
+#: What a live edit and a live delete write (``ingest._EDIT_SQL`` and
+#: ``ingest._DELETE_SQL``), on the message ``m0``.
+_LIVE = {
+    "edit": "UPDATE team_channel_messages SET body = 'new words', edited = true "
+            "WHERE source_key = 'm0'",
+    "delete": "UPDATE team_channel_messages SET kind = 'deleted', body = '', media_name = NULL "
+              "WHERE source_key = 'm0'",
+}
+
+
+@_DB_GATE
+@pytest.mark.parametrize("change", ["edit", "delete"])
+async def test_a_live_change_during_the_call_writes_nothing(
+        ns, console, change: str) -> None:  # noqa: F811
+    """TC-WA-3 item 7. A live edit or delete between the read and the add
+    makes the batch stale. No insight comes from the old words, and the
+    cursor stays, so a later run reads the new words."""
+    chat = await _ready(ns)
+
+    def reply() -> str:
+        _admin(ns.p, ns.a, _LIVE[change])
+        return _items(_item(1), _item(2))
+
+    console.reply = reply
+    assert await _tick(ns) == {"done": 1}
+    assert len(console.calls) == 1
+    assert _found(ns, chat) == []
+    assert _state(ns, chat)[0] is None
+
+
+@_DB_GATE
+async def test_a_message_that_a_live_delete_marked_gets_no_insight(ns) -> None:  # noqa: F811
+    chat = await _ready(ns)
+    _admin(ns.p, ns.a, _LIVE["delete"])
+    mids = dict(_rows(ns.p, ns.a, "SELECT source_key, id::text FROM team_channel_messages"))
+    found = [insights.NewInsight(mids[k], "promise", "x", date(2026, 12, 12), True)
+             for k in ("m0", "m1")]
+    async with _as(ns) as db:
+        assert await insights.add(db, chat, found) == 1
     assert _found(ns, chat) == [("m1", "promise", "open")]
 
 
