@@ -231,6 +231,20 @@ store.
   (:data:`SPEND_REFUSALS`). A refused write answers 422 ``{code, message,
   rule, fieldErrors}``, as a direct write does.
 
+**A click write (STU-L1e, ``ai_studio_rows/L1.md``, task 6191).** The parent
+page of a custom screen posts a create or an update that a real click of the
+member started as a DIRECT call with the query key ``click=<uuid>``
+(``click_write.MARKER``). :func:`_mark_click` runs after the first check, so
+another org got the one 404 and a viewer got ``read_only`` first. The key opens
+only a direct, non-preview create or update of an object, for an org on
+``STUDIO_SCREEN_CLICK_WRITES_ORGS``. Each other such call gets 403
+``approval_required``, a delete and a door op too. :func:`_run_click` then
+counts the member (429 ``click_capped``) and claims the key (409
+``click_repeated``), with no session open, through ``click_write.admit``. A
+Redis fault is 503 ``store_busy``. The write is the direct write of B2c-1, and
+its audit row holds ``click: true`` and never the key. A write that did not run
+gives its key back. A direct call with no key runs as before.
+
 **The preview (G4, ``ai_studio.md`` §6.2 step 4).** A call with the query
 mark ``preview=1`` (:data:`PREVIEW_MARKER`) changes nothing outside its
 answer. Any other value of ``preview`` gets 422 ``bad_preview``, so a typo
