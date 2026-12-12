@@ -87,6 +87,7 @@ import ModuleRecordSheet from "./components/ModuleRecordSheet";
 import BulkDialog, { BulkBar, type BulkWhat } from "./components/BulkEdit";
 import RecordTags from "./components/RecordTags";
 import TagsCard from "./components/TagsCard";
+import LeadAssignCard from "./components/LeadAssignCard";
 import DeleteRecord, { type DeleteAsk } from "./components/DeleteRecord";
 import ImportCard from "./components/ImportCard";
 import DuplicatesCard from "./components/DuplicatesCard";
@@ -219,6 +220,7 @@ import {
   useBinLeft,
   useLeadPointsFlag,
   useMergeFlag,
+  useLeadAssignFlag,
   useRecycleFlag,
   useStageTimeFlag,
   useTaskLinksFlag,
@@ -329,6 +331,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   const mergeFlag = useMergeFlag(ctx.isAdmin);
   // CRX 10c: the mode read can come after the first list read. The effect below reads again then.
   const pointsLoad = pointsLoadKey(useLeadPointsFlag(), view.sort);
+  // CRX 10b: the rules that give a new lead its owner, for an admin.
+  const leadAssignFlag = useLeadAssignFlag(ctx.isAdmin);
   // The bin is off and it still holds records: an admin can delete one for good.
   const binLeft = useBinLeft(ctx.isAdmin && !recycleFlag && view.tab === "settings");
   const [deleting, setDeleting] = useState<DeleteAsk | null>(null);
@@ -1041,8 +1045,9 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
       tags: tags.on,
       recycle: recycleFlag || binLeft,
       merge: mergeFlag,
+      leadAssign: leadAssignFlag,
     }),
-    [ctx.isAdmin, ctx.mode, studioAdmin, questions.gate, questionsOpen, rules.gate, valueGroups.on, importFlag, tags.on, recycleFlag, binLeft, mergeFlag],
+    [ctx.isAdmin, ctx.mode, studioAdmin, questions.gate, questionsOpen, rules.gate, valueGroups.on, importFlag, tags.on, recycleFlag, binLeft, mergeFlag, leadAssignFlag],
   );
   const settingsSection = shownSection(view.section, sectionCtx);
   // CRM-U17b-2a and U17b-3: the ONE undo scope of the CRM. It follows the tab
@@ -1654,6 +1659,9 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
           ) : view.tab === "settings" && settingsSection === "tags" ? (
             // CRX 6e: an admin section of its own, as the value groups are.
             <TagsCard />
+          ) : view.tab === "settings" && settingsSection === "lead-assign" ? (
+            // CRX 10b: an admin section of its own, as the tags are.
+            <LeadAssignCard />
           ) : view.tab === "settings" && settingsSection === "import" ? (
             // CRX 6a: an admin section of its own, as the value groups are.
             <ImportCard startWith={importEntity} />

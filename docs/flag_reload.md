@@ -987,6 +987,16 @@ Its one reader is `gateway.routes.crm.flags.journey_strip_allowed`. Each request
 asks it, so a reload applies a change. The routes only read, so the flip is
 `enforcement-flip`. It shows more when `CRM_JOURNEY_LOG_ORGS` is on too.
 
+`CRM_LEAD_ASSIGN_ORGS` lets a CRM admin set the rules that give a new lead its
+owner (`crm_complete.md` §16, slice 10b). For each listed org, CRM settings shows
+"Who gets new leads". A typed, imported, mail, chat or form lead with no owner then
+goes to the first rule that fits it. `*` lists every org, and the default is empty.
+Empty answers 404 on the rule paths, and a new lead gets its owner as before. A flip
+back keeps the stored rules and changes no lead.
+
+Its one reader is `gateway.routes.crm.flags.lead_assign_allowed`. Each request asks
+it, so a reload applies a change. It sends nothing, so the flip is `enforcement-flip`.
+
 `CRM_LEAD_POINTS_ORGS` lets a member sort the Leads list by "Best first" and read
 the points of each lead (`crm_complete.md` §12, slice 10c). For each listed org,
 the sort key `best_first` works, a lead row says `lead_points`, and `GET /crm/mode`
