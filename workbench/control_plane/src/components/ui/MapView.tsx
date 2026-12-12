@@ -173,6 +173,8 @@ export default function MapView({
 }: MapViewProps) {
   const box = useRef<HTMLDivElement>(null);
   const mapRef = useRef<MapLibre.Map | null>(null);
+  /** The recent views that the map reported through `onViewChange`. */
+  const reported = useRef<MapViewState[]>([]);
   const [phase, setPhase] = useState<Phase>("loading");
   const [attempt, setAttempt] = useState(0);
   const [openId, setOpenId] = useState<string | null>(null);
@@ -238,10 +240,12 @@ export default function MapView({
   // Make the map. A retry makes it again.
   useEffect(() => {
     let gone = false;
+    let failed = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     setPhase("loading");
     const fail = (why: unknown) => {
-      if (gone) return;
+      if (gone || failed) return;
+      failed = true;
       console.warn("MapView: the map did not load", why);
       setPhase("failed");
     };
@@ -275,7 +279,8 @@ export default function MapView({
           if ((e.sourceId && BOUNDARY_SOURCES.includes(e.sourceId)) || !map.loaded()) fail(e.error ?? e);
         });
         map.on("load", () => {
-          if (gone) return;
+          // A boundary file that failed stays failed until Try again makes the map again.
+          if (gone || failed) return;
           clearTimeout(timer);
           setPhase("ready");
           applyRegions(map);
@@ -284,7 +289,10 @@ export default function MapView({
           if (e.isSourceLoaded && (e.sourceId === SOURCES.states || e.sourceId === SOURCES.countries)) applyRegions(map);
         });
         map.on("move", () => {
-          latest.current.onViewChange?.(viewOf(map));
+          const now = viewOf(map);
+          reported.current.push(now);
+          if (reported.current.length > 60) reported.current.shift();
+          latest.current.onViewChange?.(now);
           placeCardRef.current(map, openRef.current);
         });
         map.on("moveend", () => latest.current.onMoveEnd?.({ view: viewOf(map), bounds: boundsOfMap(map) }));
@@ -311,8 +319,9 @@ export default function MapView({
           if (key) latest.current.regions?.onRegionClick?.(key);
         });
         map.on("click", (e) => {
-          const hits = map.queryRenderedFeatures(e.point, { layers: [LAYERS.points, LAYERS.clusters] });
-          if (hits.length === 0) setOpenId(null);
+          // A layer that the style does not hold (no clusters) would make the query fail.
+          const layers = [LAYERS.points, LAYERS.clusters].filter((l) => map.getLayer(l));
+          if (layers.length === 0 || map.queryRenderedFeatures(e.point, { layers }).length === 0) setOpenId(null);
         });
         for (const layer of [LAYERS.clusters, LAYERS.points, ...REGION_LAYERS]) {
           map.on("mouseenter", layer, () => (map.getCanvas().style.cursor = "pointer"));
@@ -338,10 +347,12 @@ export default function MapView({
     applyRegions(map);
   }, [style, phase, applyRegions]);
 
-  // The controlled view.
+  // The controlled view. A view that the map itself reported is an echo of a move, so it moves
+  // nothing: the echo of an older frame must not pull an animation back.
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !view || phase !== "ready") return;
+    if (reported.current.some((r) => !viewMoved(r, view))) return;
     if (viewMoved(viewOf(map), view)) map.jumpTo({ center: [view.lng, view.lat], zoom: view.zoom });
   }, [view, phase]);
 
@@ -383,12 +394,13 @@ export default function MapView({
       style={{ height: clampHeight(height) }}
       data-map-phase={phase}
     >
-      <div ref={box} className="absolute inset-0" />
+      {/* MapLibre makes this box `position: relative`, so it takes its size from the full height. */}
+      <div ref={box} className="absolute inset-0 h-full w-full" />
 
       {phase === "ready" && (
-        <div className="absolute right-2 top-2 z-10 flex flex-col gap-1">
-          <Button variant="secondary" size="icon-sm" icon="Plus" aria-label={MAP_WORDS.zoomIn} onClick={() => mapRef.current?.zoomIn()} />
-          <Button variant="secondary" size="icon-sm" icon="Minus" aria-label={MAP_WORDS.zoomOut} onClick={() => mapRef.current?.zoomOut()} />
+        <div className="absolute right-2 top-2 z-10 flex flex-col gap-0.5 rounded-lg border border-border bg-card p-0.5 shadow-sm">
+          <Button variant="ghost" size="icon-sm" icon="Plus" aria-label={MAP_WORDS.zoomIn} onClick={() => mapRef.current?.zoomIn()} />
+          <Button variant="ghost" size="icon-sm" icon="Minus" aria-label={MAP_WORDS.zoomOut} onClick={() => mapRef.current?.zoomOut()} />
         </div>
       )}
 

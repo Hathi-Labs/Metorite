@@ -52,18 +52,18 @@
       "kind"
      ],
      "grassland",
-     "rgba(210, 239, 207, 1)",
+     "#ebf3e6",
      "barren",
-     "rgba(255, 243, 215, 1)",
+     "#f8f4e9",
      "urban_area",
-     "rgba(230, 230, 230, 1)",
+     "#f1f0ed",
      "farmland",
-     "rgba(216, 239, 210, 1)",
+     "#ecf3e7",
      "glacier",
-     "rgba(255, 255, 255, 1)",
+     "#f8f7f5",
      "scrub",
-     "rgba(234, 239, 210, 1)",
-     "rgba(196, 231, 210, 1)"
+     "#f2f3e7",
+     "#e6f0e7"
     ],
     "fill-opacity": [
      "interpolate",
@@ -140,7 +140,7 @@
        ]
       ]
      ],
-     "#9cd3b4",
+     "#c4e2cf",
      [
       "==",
       [
@@ -149,7 +149,7 @@
       ],
       "wood"
      ],
-     "#a0d9a0",
+     "#c6e5c4",
      [
       "in",
       [
@@ -165,7 +165,7 @@
        ]
       ]
      ],
-     "#99d2bb",
+     "#c2e1d3",
      [
       "==",
       [
@@ -217,7 +217,7 @@
     "playground"
    ],
    "paint": {
-    "fill-color": "#9cd3b4",
+    "fill-color": "#c4e2cf",
     "fill-opacity": 0.7
    }
   },

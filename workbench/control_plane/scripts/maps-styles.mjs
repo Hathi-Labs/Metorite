@@ -51,13 +51,39 @@ export const TILE_MAX_ZOOM = 15;
 /** The land and the water of the approved look, for the light flavor only. */
 const LIGHT_LOOK = { background: "#dde8f2", water: "#dde8f2", earth: "#f5f4f0" };
 
+/** `#rrggbb` or `rgba(r, g, b, a)` to [r, g, b]. */
+function channels(css) {
+  const hex = /^#([0-9a-f]{6})$/i.exec(css);
+  if (hex) return [0, 2, 4].map((i) => parseInt(hex[1].slice(i, i + 2), 16));
+  const fn = /\(([^)]*)\)/.exec(css);
+  return fn[1].split(",").slice(0, 3).map((v) => Number(v.trim()));
+}
+/** Mix a colour toward another by `t`, as `#rrggbb`. */
+function toward(css, to, t) {
+  const [a, b] = [channels(css), channels(to)];
+  return `#${a.map((v, i) => Math.round(v + (b[i] - v) * t).toString(16).padStart(2, "0")).join("")}`;
+}
+
+/**
+ * The light flavor, calmed toward the land of the approved look: the land cover and the parks keep
+ * a hint of their hue, so the points of the CRM stay the loudest thing on the map.
+ */
+function lightFlavor(base) {
+  const earth = LIGHT_LOOK.earth;
+  const landcover = Object.fromEntries(Object.entries(base.landcover).map(([k, v]) => [k, toward(v, earth, 0.7)]));
+  const calm = Object.fromEntries(
+    ["park_a", "park_b", "wood_a", "wood_b", "scrub_a", "scrub_b"].map((k) => [k, toward(base[k], earth, 0.45)]),
+  );
+  return { ...base, ...LIGHT_LOOK, ...calm, landcover };
+}
+
 /** The two styles, as objects. */
 export async function buildStyles() {
   const basemaps = await import("@protomaps/basemaps");
   const version = JSON.parse(readFileSync(path.join(ROOT, "node_modules", "@protomaps", "basemaps", "package.json"), "utf8")).version;
   const out = {};
   for (const mode of SPRITES) {
-    const flavor = { ...basemaps.namedFlavor(mode), ...(mode === "light" ? LIGHT_LOOK : {}) };
+    const flavor = mode === "light" ? lightFlavor(basemaps.namedFlavor(mode)) : basemaps.namedFlavor(mode);
     const layers = basemaps
       .layers("protomaps", flavor, { lang: "en" })
       // Rule 7: no line of the street map may stand for a border. MapView draws the official outline.

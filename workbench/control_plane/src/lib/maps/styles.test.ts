@@ -52,7 +52,7 @@ describe("the styles of the street map", () => {
         const url = style.glyphs!.replace("{fontstack}", encodeURIComponent(stack)).replace("{range}", "256-511");
         expect(parseMapUrl(url)).toEqual({ kind: "glyph", stack, start: 256 });
       }
-      const tiles = (style.sources.protomaps as { tiles: string[] }).tiles;
+      const tiles = (style.sources.protomaps as unknown as { tiles: string[] }).tiles;
       expect(tiles).toEqual(["cc-map://tiles/{z}/{x}/{y}"]);
       expect(parseMapUrl(tiles[0].replace("{z}", "4").replace("{x}", "11").replace("{y}", "6"))).toEqual({ kind: "tile", z: 4, x: 11, y: 6 });
     });
