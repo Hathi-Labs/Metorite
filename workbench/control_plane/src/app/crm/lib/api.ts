@@ -951,6 +951,11 @@ export type CrmModeBody = {
   /** CRX 6b (task 6131): true when `CRM_MERGE_ORGS` lets an admin merge two records. */
   merge?: boolean;
   /**
+   * CRX 9c (task 6151): true when `CRM_TARGETS_ORGS` gives this Native CRM the
+   * targets. Each other CRM leaves it out.
+   */
+  targets?: boolean;
+  /**
    * CRX 10b (task 6195): true when `CRM_LEAD_ASSIGN_ORGS` lets an admin of this Native
    * CRM set the rules that give a new lead its owner. Each other CRM leaves it out.
    */

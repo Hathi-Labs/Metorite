@@ -93,6 +93,9 @@ LOGGED: dict[str, str] = {
     "POST /crm/imports/{import_id}/start": "an import of a file (company); Undo takes it back",
     "POST /crm/{entity}/{record_id}/merge": "a merge of two records (company); Undo",
     "POST /crm/imports/{import_id}/stop": "an import that an admin ended (company)",
+    # CRX 9c (task 6151): one target (company). Undo reverses each write, and
+    # `test_crm_targets_r8.py` proves the rows.
+    "PUT /crm/targets": "a target set, changed or cleared (company); Undo reverses it",
     "POST /crm/pipelines/{pipeline_id}/stages": "a stage into a pipeline (team)",
     "PUT /crm/pipelines/{pipeline_id}/stages/order":
         "the stage order of one pipeline (team)",
@@ -134,6 +137,9 @@ LOGGED: dict[str, str] = {
     "POST /crm/forms/{form_id}/versions/{number}/restore":
         "an old version put in those changes (company)",
     "POST /crm/forms/{form_id}/confirmation-mail/approve": "the approval of the thank-you mail (always_ask)",
+    # CRM-M10-UX-7b (task 5017): the delete of one submission (always_ask). The
+    # row holds no visitor value. test_crm_forms_erasure_r8.py proves it.
+    "DELETE /crm/forms/{form_id}/submissions/{submission_id}": "a submission delete (always_ask)",
 }
 
 #: The Undo route. Each Undo function logs through the helper of its area,
@@ -141,6 +147,8 @@ LOGGED: dict[str, str] = {
 HISTORY: dict[str, str] = {
     "POST /crm/change-history/{change_id}/undo": "the Undo of one change",
     "POST /crm/merges/{change_id}/undo": "the Undo of one merge, through the Undo of one change",
+    # CRX 9c (task 6151): the Undo of the targets screen, through the Undo of one change.
+    "POST /crm/targets/{change_id}/undo": "the Undo of one target write, through the one above",
     "POST /crm/imports/{import_id}/undo": "the Undo of one import, through the one above",
     # CRX 6c (task 6130): the job of the import ends a bulk edit, and ``imports._finish``
     # logs the one row. `test_crm_bulk_edit_r8.py` proves it.

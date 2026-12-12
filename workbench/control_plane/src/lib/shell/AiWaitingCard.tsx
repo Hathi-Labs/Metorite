@@ -38,8 +38,7 @@ export function useAiWaiting(): ActivityRow[] {
 /**
  * What a page gives `ActivityList`: the hrefs the member holds, the clock,
  * and the chat opener. THE one wiring for a list on a page. My Day's group
- * and the agent card of the Aroh Home (`ArohHome.tsx`) both read it. The run
- * steps and the clock run only while `shown` is true.
+ * reads it. The run steps and the clock run only while `shown` is true.
  */
 export function useActivityListProps(shown: boolean): {
   now: number;

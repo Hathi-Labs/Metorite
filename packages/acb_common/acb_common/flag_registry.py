@@ -789,6 +789,24 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_late_approve_grant_r8.py.
     chat_late_approve_orgs: str = ""
 
+    # ── A late Approve of the plain send card (task 6226, email §18.9.2) ─────
+    #
+    # CHAT_LATE_PLAIN_SEND_ORGS: a comma list of organization ids, or `*`.
+    # Empty: off, the default, and the plain "Send this email?" card of a new
+    # mail is as before: the tool records nothing, and a late bare APPROVE
+    # takes the old path. On, the tool records the card's exact mail before
+    # the card (`POST /email/new-card/plain`), and a late APPROVE of the
+    # parked card sends that record once (`late_card.act_parked_card`). On,
+    # each send of the email app writes the member's sent-mail mark first
+    # (`gateway/routes/email/transport/sent_mark.py`). It
+    # also needs `CHAT_DURABLE_ASKS`. The one reader is
+    # `acb_skills.reply_card.late_plain_send_on`, and it fails closed. The name
+    # ends in `_orgs`, so a SIGHUP applies a change with no restart. A value
+    # on a box is the gate `enforcement-flip`: it sends mail.
+    # Fences: tests/unit/test_late_plain_card_send.py,
+    # tests/unit/test_late_plain_card_send_r8.py.
+    chat_late_plain_send_orgs: str = ""
+
     # ── Offer the move of a new request (chat_organization.md §7.4, CO-19b) ──
     #
     # `chat_move_offer_orgs` lists the organization ids where the chat shows
@@ -1662,6 +1680,18 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_crm_tags_r8.py.
     crm_tags_orgs: str = ""
 
+    # `crm_targets_orgs` (CRX rung 9c, task 6151, 2026-12-12) lists the
+    # organization ids whose CRM admins set a won amount for a month or a
+    # quarter, and whose members see "62% of target" (`crm_complete.md` §15
+    # 9c), in the grammar of `crm_orgs`. Default empty means NO organization:
+    # each `/crm/targets` path answers 404, `GET /crm/mode` leaves out
+    # `targets`, and `GET /crm/home` leaves out `targets` and reads no target.
+    # The one reader is `gateway.routes.crm.flags.targets_allowed`. A `*_ORGS`
+    # key, so a SIGHUP reload applies it (`docs/flag_reload.md`). A name in the
+    # list spends nothing, so a flip on a box is gate `enforcement-flip`.
+    # Fence: tests/unit/test_crm_targets_r8.py.
+    crm_targets_orgs: str = ""
+
     # `crm_task_links_orgs` (CRX rung 8a, task 6141, 2026-12-11) lists the
     # organization ids whose tasks may name a CRM record (`crm_complete.md` §14
     # 8a), in the grammar of `crm_orgs`. Default empty means NO organization
@@ -2238,6 +2268,20 @@ class FlagRegistry(BaseSettings):
     # D4), because it sends a customer's app secret to a third party. Fence:
     # tests/unit/test_mcp_oauth_own_client.py.
     mcp_oauth_own_client_orgs: str = ""
+
+    # `MCP_SERVER_HEALTH_ORGS` (CSY-12, task 5300, chat_connected_systems.md
+    # §3.6 and §3.7) lists the organization ids where the chat keeps the health
+    # of each MCP server in the tenant Redis: the last answer, the last failed
+    # turn and its reason, and the failed turns in a row. After 3 failed turns
+    # in a row within 15 minutes, the turn skips the connect for 2 minutes, and
+    # the admin who connected the server gets ONE bell row. Comma list, `*` for
+    # all, empty (default) for none. Empty writes and reads no health. The
+    # shell source stays registered, so it reads `absent` in both states.
+    # The one reader is `acb_common.mcp_health.health_org_allowed`, on the
+    # run's org or the session's org. A SIGHUP reload applies a change. A flip
+    # on a box is gate `enforcement-flip`. Fence:
+    # tests/unit/test_mcp_server_health.py.
+    mcp_server_health_orgs: str = ""
 
     # `MCP_TEST_STATE_ORGS` (INT-WALK-2, task 5187, integrations_console.md
     # §3.5) lists the organization ids where the console says "Not tested
