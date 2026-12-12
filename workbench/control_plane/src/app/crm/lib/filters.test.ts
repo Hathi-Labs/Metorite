@@ -4,6 +4,7 @@ import {
   applyChip,
   canSortBy,
   POINTS_SORT,
+  pointsLoadKey,
   setPointsSort,
   exportQuery,
   chipsFor,
@@ -167,6 +168,23 @@ describe("POINTS_SORT (CRX 10c)", () => {
     expect(off.sort).toBeUndefined();
     setPointsSort(true);
     expect(canSortBy("leads", POINTS_SORT)).toBe(true);
+  });
+
+  it("a late mode read makes one new read with sort=best_first", () => {
+    const view = { ...DEFAULT_VIEW, sort: POINTS_SORT, dir: "desc" as const };
+    // The first read: the mode is not in yet, so the sort is dropped and the key is false.
+    const keys = [pointsLoadKey(false, view.sort)];
+    const first = listQuery("leads", view);
+    expect(first.sort).toBeUndefined();
+    // The mode read sets the value, then the hook value turns true: the key changes ONCE.
+    setPointsSort(true);
+    keys.push(pointsLoadKey(true, view.sort));
+    expect(listQuery("leads", view).sort).toBe("best_first");
+    expect(keys).toEqual([false, true]);
+    // Each other sort, and each flag-off view, keeps the key false: no extra read.
+    expect(pointsLoadKey(true, "lead_name")).toBe(false);
+    expect(pointsLoadKey(true, null)).toBe(false);
+    expect(pointsLoadKey(false, POINTS_SORT)).toBe(false);
   });
 
   it("is dropped from the export, which keeps the default order", () => {

@@ -139,7 +139,7 @@ import { groupsClosed, shownLanes } from "./lib/boardShape";
 import { useBoardShape } from "./lib/useBoardShape";
 import { readCardSort, writeCardSort, type CardSort } from "./lib/nextActivity";
 import { chatScope } from "@/lib/sessions";
-import { chipsFor, exportQuery, queryString } from "./lib/filters";
+import { chipsFor, exportQuery, pointsLoadKey, queryString } from "./lib/filters";
 import { pickable, readColumns } from "./lib/fields";
 import { pruneFilters } from "./lib/filterBar";
 import {
@@ -207,6 +207,7 @@ import {
   useSavedFunnelsFlag,
   useJourneyFlag,
   useBinLeft,
+  useLeadPointsFlag,
   useRecycleFlag,
   useStageTimeFlag,
   useTaskLinksFlag,
@@ -309,6 +310,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   const [bulkEdit, setBulkEdit] = useState<"owner" | "field" | null>(null);
   // CRX 6d (task 6114): a delete with an Undo, and the Recycle bin of an admin.
   const recycleFlag = useRecycleFlag();
+  // CRX 10c: the mode read can come after the first list read. The effect below reads again then.
+  const pointsLoad = pointsLoadKey(useLeadPointsFlag(), view.sort);
   // The bin is off and it still holds records: an admin can delete one for good.
   const binLeft = useBinLeft(ctx.isAdmin && !recycleFlag && view.tab === "settings");
   const [deleting, setDeleting] = useState<DeleteAsk | null>(null);
@@ -615,6 +618,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     cardSort,
     landingPending,
     showHome,
+    pointsLoad,
   ]);
 
   useEffect(() => {

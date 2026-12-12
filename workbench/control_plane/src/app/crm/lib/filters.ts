@@ -295,6 +295,15 @@ export function setPointsSort(on: boolean): void {
   pointsSortOn = on;
 }
 
+/**
+ * The key that the load effect of the page watches for "Best first" (CRX 10c). It is true only
+ * when the view asks for the sort AND the mode allows it, so a late mode read makes ONE new
+ * read of the list, and a view with another sort makes none.
+ */
+export function pointsLoadKey(flag: boolean, sort: string | null | undefined): boolean {
+  return flag && sort === POINTS_SORT;
+}
+
 /** The sort of the points of a lead (CRX 10c). Not an entry of `SORTS`: it is behind a flag. */
 export const POINTS_SORT = "best_first";
 
