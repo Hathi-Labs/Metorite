@@ -92,7 +92,7 @@ def _submission_id(raw: str) -> str:
         raise HTTPException(status_code=404, detail=NOT_FOUND_TEXT) from None
 
 
-def history_before(row: Any, *, consents: int, mails: int) -> dict[str, Any]:
+def change_before(row: Any, *, consents: int, mails: int) -> dict[str, Any]:
     """The ``before`` of the history row. No answer, no page, no tag and no
     address hash: only ids, the time, the outcome and the counts."""
     return {
@@ -134,7 +134,7 @@ async def delete_submission(form_id: str, submission_id: str, request: Request,
             area=forms.HISTORY_AREA, action=change_log.DELETE,
             summary=f"Deleted a submission of the form {change_log.quoted(form.name)}",
             ladder=change_log.ALWAYS_ASK, entity_id=fid,
-            before=history_before(row, consents=consents, mails=mails), after=None,
+            before=change_before(row, consents=consents, mails=mails), after=None,
             reversible=False,
         ), via=via)
     _log.info("crm.forms.submission_deleted", form_id=fid, submission_id=sid,
@@ -142,4 +142,4 @@ async def delete_submission(form_id: str, submission_id: str, request: Request,
     return Response(status_code=204)
 
 
-__all__ = ["NOT_FOUND_TEXT", "delete_submission", "history_before"]
+__all__ = ["NOT_FOUND_TEXT", "change_before", "delete_submission"]
