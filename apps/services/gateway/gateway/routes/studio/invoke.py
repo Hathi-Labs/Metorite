@@ -830,6 +830,9 @@ SPEND_REFUSALS: dict[str, tuple[int, str, str]] = {
     "spent": (409, "request_spent",
               "This approval ran once already, so send the action again with ask=1 for a "
               "new approval."),
+    "refused": (409, "request_closed",
+                "The app refused this change when it ran, so nothing was saved, and a "
+                "new ask=1 opens a new approval."),
     "expired": (409, "request_expired",
                 "This approval expired, so send the action again with ask=1 for a new "
                 "approval."),
@@ -3240,6 +3243,18 @@ async def _run_ask(db: Any, org: str, member: str, package: packages_store.Packa
     out.audited = True
 
 
+def _closes_request(out: _Outcome) -> bool:
+    """Task 5937. True when the write of a spend did not run for a reason that
+    no second try changes: a rule or field refusal (422), a record that moved
+    (409) or a record or object that is gone (404). A busy or failed store
+    (5xx) and a limit (429) are not: the request stays approved, and "Try
+    again" runs it."""
+    if out.fail is not None:
+        status = out.fail.error.status_code
+        return 400 <= status < 500 and status != 429
+    return out.missing or out.object_missing
+
+
 async def _run_spend(db: Any, org: str, member: str, package: packages_store.Package,
                      ref: UsesRef, request_id: str, out: _Outcome) -> None:
     """Run the STORED call of an approved request, in ONE session *db*.
@@ -3281,6 +3296,13 @@ async def _run_spend(db: Any, org: str, member: str, package: packages_store.Pac
                 raise _Undo
     except _Undo:
         pass
+    if spent is not None and _closes_request(out):
+        # Task 5937. The write was refused for a reason that a second try keeps.
+        # The request closes, so the next ask of the change opens a new card.
+        await app_requests.close_unrun(
+            db, org=org, member=member, request_id=request_id,
+            code=out.fail.error.detail.get("code", "") if out.fail is not None
+            and isinstance(out.fail.error.detail, dict) else "write_refused")
     if spent is None:
         why = await store.classify_refusal(db, org=org, request_id=request_id, app=REQUEST_APP,
                                            member=member, binding=binding, digest=digest)
