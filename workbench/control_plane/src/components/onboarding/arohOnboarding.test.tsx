@@ -678,7 +678,8 @@ describe("6. the follow-up of AROH-10f (task 6142)", () => {
   it("the frame draws the lockup of AROH-10c, with the name for assistive technology", () => {
     vi.stubEnv("NEXT_PUBLIC_BRAND", "aroh");
     const html = renderToStaticMarkup(
-      <ArohOnboardingFrame title={(c) => <h1 className={c}>T</h1>} full scene="signin" />,
+      // An h2: the page heading budget counts each raw h1 (`pageHeading.test.ts`).
+      <ArohOnboardingFrame title={(c) => <h2 className={c}>T</h2>} full scene="signin" />,
     );
     const brandRow = html.split('class="ao-brand"')[1]?.split('class="ao-copy"')[0] ?? "";
     expect(brandRow).toContain("data-aroh-lockup");
