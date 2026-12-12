@@ -138,7 +138,14 @@ def _sync() -> Path:
 
 
 def _discipline() -> Path:
-    return _find("ADD COLUMN IF NOT EXISTS required_fields")
+    # Named with its table: CRX 9d (migration 762) adds `required_fields` to
+    # the lead statuses too, so the column name alone finds two files.
+    return _find("ALTER TABLE crm_deal_statuses\n    ADD COLUMN IF NOT EXISTS required_fields")
+
+
+def _lead_rules() -> Path:
+    """CRX 9d: `required_fields` on the lead statuses (task 6150)."""
+    return _find("ALTER TABLE crm_lead_statuses\n    ADD COLUMN IF NOT EXISTS required_fields")
 
 
 def _tenancy() -> Path:
@@ -751,7 +758,7 @@ def test_with_exactly_one_organization_it_owns_the_orphans(eng):
 
 @_DB_GATE
 def test_applying_the_crm_migrations_again_changes_nothing(eng):
-    files = [_spine(), _sync(), _discipline(), _tenancy()]
+    files = [_spine(), _sync(), _discipline(), _tenancy(), _lead_rules()]
     conn = eng.connect()
     trans = conn.begin()
     try:

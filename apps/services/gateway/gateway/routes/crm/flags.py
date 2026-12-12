@@ -895,6 +895,31 @@ def stage_time_allowed(organization_id: str | None) -> bool:
     return ALL_ORGS in orgs or org in orgs
 
 
+def crm_stage_rules_orgs() -> frozenset[str]:
+    """The organization ids that get the rules of a stage on the screen (CRX 9d).
+    Empty means none."""
+    return _parse_orgs(str(get_settings().crm_stage_rules_orgs or ""))
+
+
+def stage_rules_allowed(organization_id: str | None) -> bool:
+    """True when this org gets the rules of a stage of CRX 9d.
+
+    On the list, a stage may need a field that the company made
+    (``custom.<key>``), a lead status may need fields too, and a refused move
+    names the fields in plain words. Off the list, the rule is the rule of
+    before: a deal stage needs its plain deal columns only.
+
+    It needs the CRM switch with the CRM list (:func:`crm_org_allowed`) AND a
+    place on ``CRM_STAGE_RULES_ORGS``, or ``*`` there. It reads the settings on
+    each call, so a SIGHUP reload applies a flip (``docs/flag_reload.md``).
+    """
+    if not crm_org_allowed(organization_id):
+        return False
+    org = str(organization_id).strip().lower()
+    orgs = crm_stage_rules_orgs()
+    return ALL_ORGS in orgs or org in orgs
+
+
 def crm_products_orgs() -> frozenset[str]:
     """The organization ids that get the catalog product (OPM-1b). Empty means none."""
     return _parse_orgs(str(get_settings().crm_products_orgs or ""))

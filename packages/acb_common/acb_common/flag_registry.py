@@ -1601,6 +1601,21 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_crm_stage_edit.py.
     crm_stage_edit_orgs: str = ""
 
+    # `crm_stage_rules_orgs` (CRX rung 9d, task 6150, 2026-12-12) lists the
+    # organization ids whose CRM gets the rules of a stage on the screen
+    # (`crm_complete.md` §15, 9d), in the grammar of `crm_orgs`. On the list,
+    # the stage editor gets a "Needs" picker for a deal stage and a lead
+    # status, a stage may need a field that the company made (`custom.<key>`),
+    # and the move dialog asks for each missing value. Default empty means NO
+    # organization: `GET /crm/mode` leaves out `stage_rules`, a lead status
+    # refuses `required_fields`, and a deal stage needs its plain deal columns
+    # only, as before. The one reader is
+    # `gateway.routes.crm.flags.stage_rules_allowed`. A `*_ORGS` key, so a
+    # SIGHUP reload applies it (`docs/flag_reload.md`). A name in the list
+    # spends nothing, so a flip on a box is gate `enforcement-flip`. Fence:
+    # tests/unit/test_crm_stage_rules.py and test_crm_stage_rules_r8.py.
+    crm_stage_rules_orgs: str = ""
+
     # `crm_stage_time_orgs` (CRX rung 5b, task 6112, 2026-12-11) lists the
     # organization ids that get the time in a stage from recorded stays
     # (`crm_complete.md` §7a, 5b), in the grammar of `crm_orgs`. Default empty

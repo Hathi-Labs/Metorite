@@ -66,6 +66,8 @@ _SWITCHES = frozenset({
     "crm_meetings_orgs",
     # CRX rung 5b: the list of the time in a stage.
     "crm_stage_time_orgs",
+    # CRX rung 9d: the list of the rules of a stage on the screen.
+    "crm_stage_rules_orgs",
     # CRX rung 2b: the list of the value groups.
     "crm_value_groups_orgs",
     "crm_tags_orgs",
