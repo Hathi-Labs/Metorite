@@ -103,15 +103,16 @@ class TestNoContentInTheRead:
         )
 
     def test_the_read_statements_are_the_sql_the_fence_reads(self, usage_tree) -> None:
-        """Non-vacuity. The five statements of the read are module constants,
-        so the extractor above reads each one."""
+        """Non-vacuity. The four statements of the read are module constants,
+        so the extractor above reads each one. The build count is the owner
+        module's (``TestTheBuildCount``)."""
         consts = _constants(usage_tree)
-        names = ("ROSTER_SQL", "QUESTIONS_SQL", "TASKS_SQL", "BUILDS_SQL", "LAST_ACTIVE_SQL")
+        names = ("ROSTER_SQL", "QUESTIONS_SQL", "TASKS_SQL", "LAST_ACTIVE_SQL")
         sql = _sql_literals(usage_tree)
         for name in names:
             assert name in consts, f"{name} is gone from usage.py"
             assert consts[name] in sql
-        assert "chat_message" in sql and "pm_tasks" in sql and "user_tool_runs" in sql
+        assert "chat_message" in sql and "pm_tasks" in sql
 
     def test_the_extractor_reads_sql_and_ignores_prose(self) -> None:
         """The fence of the fence: it must fail on a real column, and pass on
@@ -129,7 +130,7 @@ class TestNoContentInTheRead:
 
     def test_each_window_statement_carries_the_org_and_the_window(self, usage_tree) -> None:
         consts = _constants(usage_tree)
-        for name in ("QUESTIONS_SQL", "TASKS_SQL", "BUILDS_SQL"):
+        for name in ("QUESTIONS_SQL", "TASKS_SQL"):
             sql = consts[name]
             assert "organization_id = CAST(:org AS uuid)" in sql, name
             assert ">= :lo" in sql and "< :hi" in sql, name
@@ -144,11 +145,45 @@ class TestNoContentInTheRead:
     def test_each_email_key_is_lower_cased(self, usage_tree) -> None:
         """§12.8 item (m): the join on email ignores case."""
         consts = _constants(usage_tree)
-        for name in ("QUESTIONS_SQL", "TASKS_SQL", "BUILDS_SQL", "LAST_ACTIVE_SQL", "ROSTER_SQL"):
+        for name in ("QUESTIONS_SQL", "TASKS_SQL", "LAST_ACTIVE_SQL", "ROSTER_SQL"):
             assert "lower(" in consts[name], name
             for column in ("author_email", "created_by", "member_email"):
                 for hit in re.finditer(rf"GROUP BY ([^\n]*\b{column}\b[^\n]*)", consts[name]):
                     assert "lower(" in hit.group(1), (name, hit.group(0))
+
+
+    def test_a_recurring_copy_is_left_out_of_both_task_reads(self, usage_tree) -> None:
+        """Fix round 2 (P1): only the first row of each ``recurrence_id`` is a
+        hand act, in the window read and in the last-active read."""
+        consts = _constants(usage_tree)
+        probe = "(f.created_at, f.id) < (t.created_at, t.id)"
+        for name in ("TASKS_SQL", "LAST_ACTIVE_SQL"):
+            sql = consts[name]
+            assert "t.recurrence_id IS NULL" in sql, name
+            assert "f.recurrence_id = t.recurrence_id" in sql, name
+            assert probe in sql, name
+
+
+class TestTheBuildCount:
+    """Fix round 2: the build count lives in the one owner of ``user_tool_runs``."""
+
+    def test_the_owner_reads_a_count_in_the_window_of_the_bound_org(self) -> None:
+        pytest.importorskip("gateway.studio.user_tool_runs", reason="gateway not installed")
+        from gateway.studio import user_tool_runs as owner
+
+        sql = owner._BUILDS_BY_MEMBER_SQL
+        for column in FORBIDDEN:
+            assert not re.search(rf"\b{column}\b", sql, re.IGNORECASE), column
+        assert "COUNT(*)" in sql and "phase = 'build'" in sql
+        assert "started_at >= :lo" in sql and "started_at < :hi" in sql
+        assert "GROUP BY lower(member_email)" in sql
+        assert "current_setting('app.tenant_id', true)" in sql
+
+    def test_the_report_calls_the_owner(self) -> None:
+        src = USAGE.read_text(encoding="utf-8")
+        assert "from gateway.studio.user_tool_runs import builds_by_member" in src
+        assert "await builds_by_member(db, lo, hi)" in src
+        assert not re.search(r"(?i)\b(?:from|join)\s+user_tool_runs\b", src)
 
 
 class TestOneDayOneWord:

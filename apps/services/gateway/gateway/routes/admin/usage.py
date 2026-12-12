@@ -83,6 +83,7 @@ from gateway.routes.admin._common import (
     require_admin_user,
     router,
 )
+from gateway.studio.user_tool_runs import builds_by_member
 from sqlalchemy import text
 
 #: The capability that opens the report (§12.4). It is in ``CAPABILITIES``.
@@ -171,17 +172,9 @@ SELECT lower(t.created_by) AS email_key,
  GROUP BY lower(t.created_by)
 """
 
-#: The ``build`` steps of a user tool that each member started in the window.
-BUILDS_SQL = """
-SELECT lower(r.member_email) AS email_key,
-       COUNT(*) AS builds
-  FROM user_tool_runs r
- WHERE r.organization_id = CAST(:org AS uuid)
-   AND r.phase = 'build'
-   AND r.started_at >= :lo
-   AND r.started_at < :hi
- GROUP BY lower(r.member_email)
-"""
+# The ``build`` steps of a user tool that each member started in the window
+# come from ``gateway.studio.user_tool_runs.builds_by_member``. That module is
+# the one module with SQL on its table (fix round 2, test_user_tool_build.py).
 
 #: The latest question or task made by hand of each member, in the last
 #: ``LAST_ACTIVE_DAYS`` days. The bound keeps the read inside the org and a
@@ -218,7 +211,7 @@ SELECT a.email_key AS email_key,
 
 #: Each statement of the read, for the source fence and the plan test.
 READ_STATEMENTS: tuple[str, ...] = (
-    ROSTER_SQL, QUESTIONS_SQL, TASKS_SQL, BUILDS_SQL, LAST_ACTIVE_SQL,
+    ROSTER_SQL, QUESTIONS_SQL, TASKS_SQL, LAST_ACTIVE_SQL,
 )
 
 
@@ -361,9 +354,7 @@ async def usage_members(
             await db.execute(text(QUESTIONS_SQL), {**org, **window})
         ).mappings().all()
         tasks = (await db.execute(text(TASKS_SQL), {**org, **window})).mappings().all()
-        builds = (
-            await db.execute(text(BUILDS_SQL), {**org, "lo": lo, "hi": hi})
-        ).mappings().all()
+        built = await builds_by_member(db, lo, hi)
         last = (
             await db.execute(
                 text(LAST_ACTIVE_SQL),
@@ -376,7 +367,6 @@ async def usage_members(
 
     asked = {r["email_key"]: r for r in questions}
     made = {r["email_key"]: r for r in tasks}
-    built = {r["email_key"]: int(r["builds"] or 0) for r in builds}
     latest = {r["email_key"]: r["last_on"] for r in last}
 
     rows: list[dict[str, Any]] = []
