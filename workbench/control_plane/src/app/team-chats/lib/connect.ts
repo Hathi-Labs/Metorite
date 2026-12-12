@@ -15,7 +15,7 @@
  */
 
 import type { WaHole, WaState, WaStatus } from "./api";
-import { joinNames, shortDate, timeOf } from "./words";
+import { groupNotice, joinNames, shortDate, timeOf, type Person } from "./words";
 
 /** How often the dialog asks for the state while a pairing runs (§7.12.2 rule 13). */
 export const POLL_MS = 2_000;
@@ -188,4 +188,19 @@ export const DISCONNECT_WORDS =
 /** The people of a group, for the toast after a link. */
 export function linkedLine(title: string, names: readonly string[]): string {
   return `${title} is linked. ${joinNames([...names])} can read it.`;
+}
+
+// ── The pick form ───────────────────────────────────────────────────────────
+
+/** The line in place of the notice while no reader is picked. */
+export const NO_READER_LINE = "Pick at least one reader first. The notice then names them.";
+
+/** The notice for the picked readers, or null while there is none. */
+export function pickNotice(readers: readonly Person[], admin: Person): string | null {
+  return readers.length === 0 ? null : groupNotice(readers, admin);
+}
+
+/** "Link group" works with one reader or more, the notice ticked, and no send in flight. */
+export function mayLink(readers: readonly Person[], posted: boolean, sending: boolean): boolean {
+  return readers.length > 0 && posted && !sending;
 }

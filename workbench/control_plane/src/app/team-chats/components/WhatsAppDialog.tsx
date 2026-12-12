@@ -39,13 +39,16 @@ import {
 } from "../lib/api";
 import {
   DISCONNECT_WORDS,
+  NO_READER_LINE,
   POLL_MS,
   RISK_WORDS,
   SCAN_STEPS,
   groupSize,
   holeLines,
   lastMessageLine,
+  mayLink,
   mayStart,
+  pickNotice,
   polls,
   screenOf,
   stateLine,
@@ -53,7 +56,7 @@ import {
   stateTone,
   type Screen,
 } from "../lib/connect";
-import { groupNotice, keepDays, type Keep, type Person } from "../lib/words";
+import { keepDays, type Keep, type Person } from "../lib/words";
 import { KeepSelect, Notice } from "./FileDialog";
 import PeoplePicker from "./PeoplePicker";
 
@@ -450,7 +453,7 @@ function Groups({ onPick }: { onPick: (group: WaGroup) => void }) {
 }
 
 /** The form of one group: who can read it, how long, the notice, and the join. */
-function PickForm({
+export function PickForm({
   group,
   me,
   onBack,
@@ -467,7 +470,7 @@ function PickForm({
   const [join, setJoin] = useState(group.file_channel_id !== null);
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
-  const notice = groupNotice(people, me);
+  const notice = pickNotice(people, me);
 
   async function send() {
     if (sending) return;
@@ -510,7 +513,16 @@ function PickForm({
         <p className="truncate text-sm font-medium text-foreground" title={group.title}>
           {group.title || "A group with no name"}
         </p>
-        <PeoplePicker people={people} me={me.email} onChange={setPeople} disabled={sending} />
+        <PeoplePicker
+          people={people}
+          me={me.email}
+          onChange={(next) => {
+            // A new list makes a new notice, so the admin posts it and ticks again.
+            setPeople(next);
+            setPosted(false);
+          }}
+          disabled={sending}
+        />
         {group.file_channel_id ? (
           <label className="flex items-start gap-2 text-sm text-foreground">
             <Checkbox checked={join} onChange={(e) => setJoin(e.target.checked)} className="mt-0.5" />
@@ -531,11 +543,17 @@ function PickForm({
             <KeepSelect id="wa-keep" value={keep} onChange={setKeep} disabled={sending} />
           </div>
         )}
-        <Notice text={notice} />
-        <label className="flex items-center gap-2 text-sm text-foreground">
-          <Checkbox checked={posted} onChange={(e) => setPosted(e.target.checked)} />I posted this notice in
-          the group
-        </label>
+        {notice === null ? (
+          <p className="rounded-lg bg-muted px-3 py-3 text-sm text-muted-foreground">{NO_READER_LINE}</p>
+        ) : (
+          <>
+            <Notice text={notice} />
+            <label className="flex items-center gap-2 text-sm text-foreground">
+              <Checkbox checked={posted} onChange={(e) => setPosted(e.target.checked)} />I posted this notice
+              in the group
+            </label>
+          </>
+        )}
         {error ? (
           <p role="alert" className="text-xs text-destructive">
             {error}
@@ -546,7 +564,7 @@ function PickForm({
         <Button type="button" variant="ghost" size="sm" onClick={onBack} disabled={sending}>
           Back
         </Button>
-        <Button type="submit" size="sm" loading={sending}>
+        <Button type="submit" size="sm" loading={sending} disabled={!mayLink(people, posted, sending)}>
           Link group
         </Button>
       </footer>

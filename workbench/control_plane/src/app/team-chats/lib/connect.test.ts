@@ -19,6 +19,7 @@ import {
   type WaStatus,
 } from "./api";
 import {
+  NO_READER_LINE,
   POLL_MS,
   RISK_WORDS,
   entryLabel,
@@ -27,7 +28,9 @@ import {
   holeLine,
   holeLines,
   lastMessageLine,
+  mayLink,
   mayStart,
+  pickNotice,
   polls,
   qrChanged,
   screenOf,
@@ -217,5 +220,38 @@ describe("the QR code stays in memory", () => {
 
   it("the dialog draws it on a canvas, from the string of the server", () => {
     expect(read("../components/WhatsAppDialog.tsx")).toMatch(/toCanvas\(canvas\.current, qr,/);
+  });
+});
+
+describe("the pick form", () => {
+  const admin = { email: "asha@x.test", name: "Asha Rao" };
+  const rohan = { email: "rohan@x.test", name: "Rohan Mehta" };
+  const neha = { email: "neha@x.test", name: "Neha Iyer" };
+
+  it("shows no notice, and a short line, while no reader is picked", () => {
+    expect(pickNotice([], admin)).toBeNull();
+    expect(NO_READER_LINE).toMatch(/^Pick at least one reader first/);
+  });
+
+  it("fills the notice from the picked readers as they change", () => {
+    expect(pickNotice([rohan], admin)).toContain("These people can look it up: Rohan Mehta.");
+    const two = pickNotice([rohan, neha], admin) ?? "";
+    expect(two).toContain("Rohan Mehta");
+    expect(two).toContain("Neha Iyer");
+    expect(two).toContain("Ask Asha Rao");
+    expect(two).not.toMatch(/: \./);
+  });
+
+  it("keeps Link group off with no reader", () => {
+    expect(mayLink([], true, false)).toBe(false);
+  });
+
+  it("keeps Link group off until the notice box is ticked", () => {
+    expect(mayLink([rohan], false, false)).toBe(false);
+    expect(mayLink([rohan], true, false)).toBe(true);
+  });
+
+  it("keeps Link group off while a link is in flight", () => {
+    expect(mayLink([rohan], true, true)).toBe(false);
   });
 });

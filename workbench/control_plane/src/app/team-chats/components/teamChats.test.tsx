@@ -13,7 +13,7 @@ import type { Insight } from "../lib/api";
 import { MAX_FILE_BYTES, refuseFile } from "../lib/fileName";
 import { CREDITS_LINE } from "../lib/words";
 import PeoplePicker, { keepEnter } from "./PeoplePicker";
-import { RiskStep, StateBlock } from "./WhatsAppDialog";
+import { PickForm, RiskStep, StateBlock } from "./WhatsAppDialog";
 import { Item } from "./WhatHappened";
 
 const read = (file: string) =>
@@ -189,5 +189,23 @@ describe("Connect WhatsApp (team_chats.md §7.12.6)", () => {
     for (const part of ["Connected", "Shop front", "No message yet.", "Messages may be missing from"]) {
       expect(html).toContain(part);
     }
+  });
+});
+
+describe("the pick form of a WhatsApp group (TC-WA-3)", () => {
+  it("shows the short line, no notice, and a Link group that is off, with no reader", () => {
+    const html = renderToStaticMarkup(
+      <PickForm
+        group={{ id: "g1@g.us", title: "Dispatch team", size: 4, linked: false, file_channel_id: null }}
+        me={{ email: "asha@x.test", name: "Asha Rao" }}
+        onBack={() => {}}
+        onLinked={() => {}}
+      />,
+    );
+    expect(html).toContain("Pick at least one reader first");
+    expect(html).not.toContain("These people can look it up");
+    expect(html).not.toContain("I posted this notice");
+    const link = html.slice(html.lastIndexOf("<button", html.indexOf("Link group")), html.indexOf("Link group"));
+    expect(link).toContain('disabled=""');
   });
 });
