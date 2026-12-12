@@ -6,7 +6,9 @@ Gate: AGENT-SAFE for each build. Each flag flip is OWNER-GATE (`enforcement-flip
 
 Verified against code at `b29e18ae20` (`origin/main`), 2026-12-12. That head holds `crm_complete.md` §18 (CRX rung 11, task 6236). Task 6235. The spike is commit `7f1ecaa7cd` on the branch `stu-maps-spike`.
 
-**Status (2026-12-12): spec, not built.** No slice is built. The order is CRX 11c (task 6242), then MAPS-1a, MAPS-1b and MAPS-2. Tasks 6249 to 6254 hold MAPS-1 to MAPS-6. MAPS-1 is split: MAPS-1a keeps task 6249, and MAPS-1b has no task yet. `ai_studio.md` §12 records the answer to STU-Q8, and §14 holds the index lines.
+**Status (2026-12-13): CRX 11c BUILT on the branch `stu-maps-11c`, awaiting review, dark.** The part has no flag and no caller yet. The street map file is not on the box yet (a `deploy-write` step, `docs/street_map.md`). MAPS-1a to MAPS-6 are not built.
+
+The order is CRX 11c (task 6242), then MAPS-1a, MAPS-1b and MAPS-2. Tasks 6249 to 6254 hold MAPS-1 to MAPS-6. MAPS-1 is split: MAPS-1a keeps task 6249, and MAPS-1b has no task yet. `ai_studio.md` §12 records the answer to STU-Q8, and §14 holds the index lines.
 
 ## What
 
@@ -217,7 +219,7 @@ Two more rules:
 Each item names its fence (R7). 11c has no SQL, so no item is R8.
 
 1. No source file other than `MapView.tsx` imports `maplibre-gl`. Fence: `src/lib/theme/conformance.test.ts`.
-2. The layer builders hold API items 1, 2, 3 and 5. They give the cluster and its expansion zoom, the count and a ramp with no status colour. They also give `colorBy`, the ring and the region fill by feature state. Fence: `src/lib/maps/layers.test.ts` (new). Item 4 fences the React part in a real browser. `vitest.config.ts` collects `src/**/*.test.tsx`, but its environment is `node`, with no DOM and no WebGL, so a vitest case cannot draw the map.
+2. The layer builders hold API items 1, 2, 3 and 5. They give the cluster and its expansion zoom, the count and a ramp with no status colour. They also give `colorBy`, the ring and the region fill by feature state. Fence: `src/lib/maps/layers.test.ts` (new). Item 4 fences the React part in a real browser. `vitest.config.ts` collects `src/**/*.test.tsx`. But its environment is `node`, with no DOM and no WebGL, so a vitest case cannot draw the map.
 3. The styles equal a fresh build from `@protomaps/basemaps`. They hold no `https:` URL, and they name only the local glyphs and sprite. They hide the country lines, and they name only the layers of the built file. Fence: `src/lib/maps/styles.test.ts` (new) and `node scripts/maps-styles.mjs --check`.
 4. In a real Chromium, a page with `MapView` and stubbed tiles shows these things:
    - clusters with counts, and a click on a cluster zooms in.
@@ -229,7 +231,7 @@ Each item names its fence (R7). 11c has no SQL, so no item is R8.
 
    Each request goes to our own host. Fence: `e2e/map-view.spec.ts` (new), in the `ci` project of pr-check.
 5. Each boundary file has its schema, its property keys and its credit line. Fence: `tests/unit/test_maps_boundaries.py` (new). A fresh build from the sources needs the network, so `scripts/maps/build_boundaries.py --check` is advisory.
-6. The street map file is on the box. The evidence is `ls -l` and `sha256sum` of the file on the box, equal to the size and the sha256 that the build script printed. Fence: advisory. It is the evidence of the deploy (CLAUDE.md §3 rule 8). 11c has no gateway code, so the log line of the sha256 at start is MAPS-1a D6.
+6. The street map file is on the box. The evidence is `ls -l` and `sha256sum` of the file on the box. They equal the size and the sha256 that the build script printed. Fence: advisory. It is the evidence of the deploy (CLAUDE.md §3 rule 8). 11c has no gateway code, so the log line of the sha256 at start is MAPS-1a D6.
 7. The UI gate of DESIGN_SYSTEM §11 passes, with four captures beside the pictures of the research page. Fence: advisory.
 
 ### Risks (11c)
@@ -246,6 +248,21 @@ cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/lib/maps sr
 cd workbench/control_plane && node scripts/maps-styles.mjs --check && npx playwright test e2e/map-view.spec.ts --project=ci
 timeout 300 uv run pytest -q tests/unit/test_maps_boundaries.py
 ```
+
+### Built (11c), 2026-12-13
+
+The branch is `stu-maps-11c`, cut from `stu-maps`. What the build added to the text above:
+
+- **The API as built.** `MapView` takes the props of the block above. `MapToken` is a closed set of 19 shell tokens (`src/lib/maps/types.ts`), so the frame reader of MAPS-1a maps each one to a `--cc-*` token. `regions.key` names the value, such as "Deals". The region keys are ISO codes: `IN-KA` for a state and `FR` for a country, the codes of CRX 11a.
+- **The colours.** An accent in a hue of green, amber or red gives the ramp of `--info`. So a cluster never takes a status hue (CRX rule 3).
+- **The worker of a page.** A page loads the MapLibre worker from `public/maps/maplibre-gl-worker.mjs`. `scripts/maps-styles.mjs` copies it from `node_modules`, and `--check` fails on a stale copy. MapView sets this URL only when the host set no worker, so the `blob:` worker of a frame (MAPS-1a D3) wins.
+- **The local files.** `public/maps/` holds about 14 MB from `protomaps/basemaps-assets` at a pinned commit. These are the four Noto font stacks that the styles name (1,024 glyph files), and the `light` and `dark` sprites. `public/maps/assets.json` holds one sha256 over them.
+- **The street map tool.** `scripts/maps/build_street_map.sh` calls `workbench/control_plane/scripts/maps-street-map.mjs`. It reads the Protomaps build with HTTP range requests and writes one PMTiles v3 file. The dry run on the build of 2026-12-12 measured 4,743,320 tiles and 4,016,832,839 bytes. The fixture is `tests/fixtures/maps/street_map_fixture.pmtiles` (7 tiles, 533,683 bytes). One of its tiles is over Kashmir and holds a country line, so the test of the hidden lines can fail.
+- **The boundary build.** `build_boundaries.py` reads the shapefile of DataMeet `States/Admin2` with a small reader of its own, so it adds no Python dependency. It leaves out seven areas with no ISO code, or with no area at the tolerance. These are Akrotiri, Bir Tawil, Dhekelia, Guantanamo Bay, Scarborough Reef, the Spratly Islands and Vatican City.
+- **The style.** It draws no line of the `boundaries` layer, the state lines of the street map included. MapView draws the DataMeet states and outline. The light style takes the land and the water of the approved look, and it calms the land cover toward that land.
+- **The test page.** `e2e/maps/` serves a page with `MapView` at `http://maps.test/`, so the spec needs no dev server and no screen of the app.
+- **The parity table.** `chat_parity.py` names `/api/maps` as a path of the shell, and the two GET routes as `download` (the bytes that the part draws).
+- **The runbook** is `docs/street_map.md`. It holds the deploy step of done-when 6.
 
 ---
 
@@ -745,7 +762,7 @@ The demo task of each rung is not made yet. A route that a workflow fills on the
 
 ## Files (all slices)
 
-- Gateway: `routes/maps.py` (new), `gateway/maps/` (new: `street_map.py`, `openrouteservice.py`, `places.py`), `gateway/maps/data/` (11c, the built boundary files), `gateway/main.py`, `connections/api_egress.py` (it owns `spend_day`, and MAPS-2 calls it with no change).
+- Gateway: `routes/maps.py` (new), `gateway/maps/` (new: `street_map.py`, `openrouteservice.py`, `places.py`), `gateway/maps/data/` (11c), `gateway/main.py`, `connections/api_egress.py` (it owns `spend_day`, and MAPS-2 calls it with no change).
 - Packages: `acb_common/maps_flag.py` (new), `acb_common/flag_registry.py`, `acb_common/studio_limits.py`, `acb_skills/map_tools.py` (new), `acb_skills/tool_packs.py`, `acb_skills/subagent_contract.py`, `acb_skills/whatsapp_ui.py`, `acb_skills/chat_parity.py`, and `uv.lock` (the PMTiles reader).
 - Control plane: `src/components/ui/MapView.tsx` (11c), `src/lib/maps/` (11c), `public/maps/` (11c), `e2e/map-view.spec.ts` and `e2e/maps-browsers.config.ts` (11c), `package.json`, the files of MAPS-1a and MAPS-1b, `src/lib/studio/sampleDoor.ts` (MAPS-2) and `src/lib/studio/outsideKit/` (MAPS-4).
 - Scripts: `scripts/maps/build_street_map.sh`, `scripts/maps/build_boundaries.py` and `workbench/control_plane/scripts/maps-styles.mjs` (11c).

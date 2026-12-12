@@ -118,6 +118,16 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
    for a member who chose the international system. The charts and the CRM's
    `compactMoney` use it. Do not write a second "k/M" formatter. Fence:
    `src/lib/numberFormat.test.ts`.
+   **`src/components/ui/MapView.tsx` is the one map part** (STU-MAPS 11c,
+   CRX §18 rule 5). It is the only file that imports `maplibre-gl`, and it
+   loads MapLibre on first use. A CRM layout, the chat card and the screen kit
+   draw a map with it. The host passes `transport` and `tokens`
+   (`src/lib/maps/host.ts` for a page). Each URL of the style is `cc-map:`, so
+   each call goes to our own host. `src/lib/maps/` holds the pure code and
+   imports no engine. `scripts/maps-styles.mjs` writes the styles, copies the
+   worker to `public/maps/` and fetches the glyphs and sprites. Its `--check`
+   holds all three. Fences: conformance rule 9, `src/lib/maps/layers.test.ts`,
+   `styles.test.ts` and `e2e/map-view.spec.ts`.
    **`src/components/ui/StatTile.tsx` is the one stat tile** (AH-1). The
    chat templates, the report card and the App Home draw it. Do not add a
    second tile. **`src/components/ui/CardTile.tsx` is the one place tile.**

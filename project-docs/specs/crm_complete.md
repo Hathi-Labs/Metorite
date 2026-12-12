@@ -1330,7 +1330,9 @@ These bind every slice of this rung. A reviewer refuses a slice that breaks one.
 - **Files:** `home.py`, `settingsSections.ts`, `value_groups.py` and the form builder.
   **Fence:** `test_crm_places_fill_r8.py` (new).
 
-### 11c. The map part and our street map. HIGH
+### 11c. The map part and our street map. HIGH. BUILT 2026-12-13 (branch `stu-maps-11c`, awaiting review), dark
+- **Built:** `ai_studio_rows/STU-MAPS.md`, section "Built (11c)", holds what the build added. The street
+  map file is not on the box yet (`docs/street_map.md`, grant `deploy-write`).
 - **Change:**
   - `src/components/ui/MapView.tsx` wraps MapLibre and loads it only on first use. It takes the
     theme tokens.
