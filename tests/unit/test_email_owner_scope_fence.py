@@ -153,6 +153,13 @@ OWNER_SCOPE_EXEMPT: dict[str, str] = {
         "calls _assert_account_owner with level send before any send or save. "
         "The late Send of a parked card calls the same act."
     ),
+    "spend_plain_mail_card": (
+        "Task 6226. Reads no email table and no mailbox, and sends nothing. "
+        "It spends the caller's own plain card record in tenant Redis "
+        "(take_record checks the owner of the record), so a late press of a "
+        "card that its run answered sends nothing. The record route "
+        "plain_mail_card calls _assert_account_owner (test_late_plain_card_send.py)."
+    ),
     "reply_card_draft_state": (
         "A thin wrapper (task 1526, 2026-11-03). draft_in_drafts reads the one "
         "draft row with _DRAFT_STATE_SQL, whose join holds mailbox_predicate("

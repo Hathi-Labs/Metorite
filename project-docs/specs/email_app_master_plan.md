@@ -1,5 +1,7 @@
 # Email App — Master Plan (single source of truth)
 
+> **Dated 2026-12-12, a late Approve of the plain send card sends its mail once (task 6226, Rung 0, §18.9.2).** Built on branch `chatfix-6226-parked-approve`, not merged. No migration and no new flag. It acts where `CHAT_DURABLE_ASKS` is on, and it needs no `EMAIL_EDIT_CARD_ORGS`. The plain card of a new mail records its exact mail, and a late `APPROVE` sends that record through `act_new_mail`, once. Fences: `tests/unit/test_late_plain_card_send.py`, `tests/unit/test_late_plain_card_send_r8.py` (R8).
+
 > **Dated 2026-12-11, no read shows or stores the text of another IMAP mail (task 6066, Rung 0, §10.4.12).** Built on branch `imap-uid-6066`, not merged. No flag and no migration. Fence: `tests/unit/test_email_imap_checked_read.py`.
 
 > **Dated 2026-12-11, a forward from an IMAP mailbox carries its files, and never another mail (task 6029, Rung 0, §15.1).** Built on branch `imap-forward-2`, not merged. No flag and no migration. Fence: `tests/unit/test_email_forward_imap.py`.
@@ -22239,6 +22241,42 @@ press sent nothing, and the old card read "Approved". The RESUME path of
 
 **Fences.** `tests/unit/test_late_card_send.py`, its R8 half
 `tests/unit/test_late_card_send_r8.py`, and `src/lib/cardSend.test.ts`.
+
+**2026-12-12, task 6226, owner answer cc21dfca: the plain send card too.**
+**Status:** 🔨 BUILT on branch `chatfix-6226-parked-approve`, not merged (Metorite task 6226).
+No migration and no new flag.
+
+The defect. An org off `EMAIL_EDIT_CARD_ORGS` gets the plain card "Send this email?" of
+`send_email` for a new mail. That card parked, and the member pressed Approve nine minutes
+later. No late path took a plain card, so the browser sent APPROVE as a message. The model
+drew a second card, and no mail went. The owner decided: "the plain card records its mail,
+and a late Approve sends that exact mail once, through the same act as 5642".
+
+11. **The record.** Before the card, `send_email` posts the exact mail of a new mail to
+    `POST /email/new-card/plain`: the mailbox, To, Cc, Bcc, the subject, the text and the
+    files with their digests. The gateway checks the mailbox (`_assert_account_owner`,
+    level send), and takes the org and the member from the session. It writes the record in
+    the `new-mail-card` namespace with `plain: true` and the life of the ask row. The card
+    takes the minted id as its `request_id`, so the ask row and the record share one key.
+    A run with no chat card or no chat thread records nothing. A fault draws the card of
+    before, with no late path. It never sends. The route answers 404 while
+    `CHAT_DURABLE_ASKS` is off.
+12. **The late Approve.** A bare `APPROVE` on a parked card reads the mark first, then the
+    plain record of the session's member in the request's thread (`peek_plain`). The record
+    turns the answer into its own new-mail answer (`plain_answer`), and each rule above runs
+    unchanged: the checks, the newer-card checks, THE claim, the mark, then `GETDEL` of the
+    record in `act_new_mail(plain=True)`. The act sends the record whole, or nothing. A
+    plain record takes no form answer, and a form record takes no bare `APPROVE`. A REJECT,
+    and an `APPROVE` with no record, keep the old path. A fault of Redis there keeps the old
+    path too, because it sends nothing.
+13. **The live Approve.** The tool still sends its own payload. After the card returns
+    with any answer, the tool spends the record (`DELETE /email/new-card/plain/{id}`), and
+    its ask row moved to `answered`. So a later press claims nothing.
+
+Limits of the plain card. A plain REPLY card records nothing, because it threads and
+checks the head of its thread. A record that is gone before the press, as after a loss of
+Redis, keeps the old path. A newer plain card that the member approved live stores a bare
+`APPROVE`, so only `twin_ran` sees it, and only with the same card text.
 
 ### 18.10 One email card for a new mail (2026-11-03, owner)
 

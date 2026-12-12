@@ -8839,6 +8839,10 @@ async def send_email(
         if head:
             payload["expect_thread"] = head
     _bind_thread_head(head)
+    # Task 6226 (§18.9.2): the gateway records the exact mail of a new mail's
+    # card under the card's id, so a late Approve of a parked card sends it
+    # once. With no record, the card is the card of before.
+    plain_id = None if reply_to_email_id else await _record_plain_card(payload)
     approved = await request_confirmation(
         title=f"Send this {verb}?",
         # A mail body can ask the model to add a hidden recipient or a file.
@@ -8860,7 +8864,11 @@ async def send_email(
             body,
         ),
         close_on_steer=True,
+        **({"request_id": plain_id} if plain_id else {}),
     )
+    # The run took the answer, so no late press may send this card. Only a
+    # card that parked keeps its record (it never returns here).
+    await _spend_plain_card(plain_id)
     if not approved:
         if _revised(approved):
             # HRD-8a: the act of this card is a send_email, never a reply card.
@@ -8883,6 +8891,64 @@ async def send_email(
     tail = f" {usual}" if usual else ""
     return (f"{lead} {', '.join(to)} from {sender}{note} "
             f"(id={res.get('id', '')}).{tail}")
+
+
+# ── The record of the plain card of a new mail (task 6226, §18.9.2) ─────────
+
+#: The shape of a card id that the gateway mints (``uuid4().hex``).
+_CARD_ID_RE = re.compile(r"^[0-9a-f]{32}$")
+
+
+async def _record_plain_card(payload: dict[str, Any]) -> str | None:
+    """The card id under which the gateway recorded this new mail, or None.
+
+    ``POST /email/new-card/plain`` records the exact mail of the plain card:
+    the mailbox, the people, the subject, the text and the files. The card
+    then takes the id as its ``request_id``, so its ask row and the record
+    share one key. A late Approve of the parked card sends exactly that
+    record, once (``late_card.act_parked_card``). Only a run with a chat card
+    and a chat thread records, so a WhatsApp run never does. Each fault gives
+    None, and the card shows as before, with no late path. It never sends."""
+    try:
+        from acb_skills.ask_tools import reply_card_channel_open
+
+        if not reply_card_channel_open():
+            return None
+    except Exception:
+        return None
+    thread = _run_thread()
+    if not thread:
+        return None
+    try:
+        out = await _post("/email/new-card/plain", {
+            "account_id": payload["account_id"], "to": list(payload.get("to") or []),
+            "cc": list(payload.get("cc") or []), "bcc": list(payload.get("bcc") or []),
+            "subject": str(payload.get("subject") or ""),
+            "body": str(payload.get("body_text") or ""),
+            "artifacts": list(payload.get("artifacts") or []),
+            "metorite_files": list(payload.get("metorite_files") or []),
+            "card_thread_id": thread,
+        })
+    except Exception as exc:  # the class only: the mail stays out of the log
+        _log.info("email.plain_card_unrecorded", error=type(exc).__name__)
+        return None
+    card_id = str((out or {}).get("card_id") or "") if isinstance(out, dict) else ""
+    return card_id if _CARD_ID_RE.fullmatch(card_id) else None
+
+
+async def _spend_plain_card(card_id: str | None) -> None:
+    """Spend the record of a plain card that this run answered (task 6226).
+
+    After an Approve, a decline or a close, the run acts or stops itself, so
+    no later press may send the record. None (no record) does nothing. A fault
+    only logs: the card's ask row no longer waits, so a late press finds no
+    card to claim."""
+    if not card_id:
+        return
+    try:
+        await _delete(f"/email/new-card/plain/{card_id}")
+    except Exception as exc:  # the class only
+        _log.warning("email.plain_card_unspent", error=type(exc).__name__)
 
 
 # ── The one email card of a new mail (§18.10, owner 2026-11-03) ──────────────

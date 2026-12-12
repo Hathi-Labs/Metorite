@@ -12,6 +12,14 @@ answer or a new-mail answer that no run took. It acts on the OLD card, with no
 model, through the one act of the card (``new_mail_card.act_new_mail``,
 ``reply_card.act_reply_card``). There is no second send path.
 
+Task 6226 (owner answer cc21dfca, 2026-12-12): the PLAIN card of a new mail
+too. ``send_email`` records the card's exact mail before the card
+(``new_mail_card.plain_mail_card``). A bare ``APPROVE`` on that parked card
+turns into the record's own new-mail answer (:func:`_plain_mail_answer`), and
+each step below runs as for a new-mail card. The act sends the record whole,
+or nothing (``act_new_mail(plain=True)``). A REJECT, and an ``APPROVE`` of a
+card with no such record, keep the old path.
+
 **Exactly once.** The steps run in this order, and each claim is one atomic
 statement, never a read and then a write:
 
@@ -376,12 +384,14 @@ def _is_expired(kind: str, exc: HTTPException) -> bool:
 
 async def _act(kind: str, card_id: str, answer: str, thread_id: str,
                background: BackgroundTasks, user: UserContext,
-               progress: dict[str, bool]) -> dict[str, Any]:
-    """The one act of the card, with the record strict."""
+               progress: dict[str, bool], *, plain: bool = False) -> dict[str, Any]:
+    """The one act of the card, with the record strict. A plain card (task
+    6226) takes the act of a new-mail card, with its record's own answer."""
     if kind == "new":
         from gateway.routes.email.automation.new_mail_card import act_new_mail
 
-        return await act_new_mail(card_id, answer, background, user, progress=progress)
+        return await act_new_mail(card_id, answer, background, user, progress=progress,
+                                  plain=plain)
     from acb_skills.reply_card import parse_reply_answer
     from gateway.routes.email.automation.reply_card import (
         ReplyCardActRequest,
@@ -422,6 +432,42 @@ async def _checked_row(org: str, me: str, request_id: str, thread_id: str, kind:
     return row
 
 
+#: The answer of a plain card's Approve (``ask_tools.request_confirmation``).
+#: The browser sends exactly this word.
+APPROVE = "APPROVE"
+
+
+async def _plain_mail_answer(user: UserContext, request_id: str, thread_id: str
+                             ) -> str | None:
+    """The answer of a late ``APPROVE`` on the plain card of a new mail (task
+    6226), or None for the old path.
+
+    The plain card of ``send_email`` records its exact mail under its card id
+    (``new_mail_card.plain_mail_card``). Only that record turns a bare
+    ``APPROVE`` into a late Send. Read-only, and it spends nothing:
+
+    1. A mark of an earlier press refuses, as for each email card. The record
+       of a card that sent is gone, so the mark must come first.
+    2. The record must name the session's member and the request's thread
+       (``new_mail_card.peek_plain``). Its answer sends each recorded person,
+       with the recorded subject and text (``new_mail_card.plain_answer``).
+
+    A bare ``APPROVE`` of each other plain card reaches here too, so a fault
+    of Redis takes the old path. That path sends nothing."""
+    from gateway.routes.email.automation.new_mail_card import peek_plain, plain_answer
+
+    try:
+        mark = await card_sent.read(user, request_id)
+        rec = None if mark is not None else await peek_plain(user, request_id, thread_id)
+    except Exception as exc:  # the class only
+        _log.warning("email.card_late_plain_unread", error=type(exc).__name__)
+        return None
+    if mark is not None:
+        _log.info("email.card_late_refused", reason="marked", state=mark.get("state", ""))
+        raise _from_mark(mark)
+    return plain_answer(rec) if rec is not None else None
+
+
 async def act_parked_card(
     *, request_id: str, answer: str, thread_id: str | None, user: UserContext,
     background: BackgroundTasks,
@@ -441,6 +487,14 @@ async def act_parked_card(
     if not org or not me or not thread_id or not request_id:
         return None
     kind = card_kind(answer, org)
+    # Task 6226: a bare APPROVE on the plain card of a new mail sends the
+    # card's recorded mail. The answer of the claim and of the act is the
+    # record's own, so each check below reads the recorded mail.
+    plain = False
+    if kind is None and answer.strip() == APPROVE:
+        recorded = await _plain_mail_answer(user, request_id, thread_id)
+        if recorded is not None:
+            kind, answer, plain = "new", recorded, True
     if kind is None:
         return None
     # 1. The read-only checks. None takes the old path.
@@ -479,7 +533,8 @@ async def act_parked_card(
     # 4. The one act of the card, which takes the record once.
     progress = {"sending": False}
     try:
-        out = await _act(kind, request_id, answer, thread_id, background, user, progress)
+        out = await _act(kind, request_id, answer, thread_id, background, user, progress,
+                         plain=plain)
     except HTTPException as exc:
         if progress["sending"] and exc.status_code >= 500:
             await card_sent.settle(user, request_id, card_sent.UNKNOWN)
