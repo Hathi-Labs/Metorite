@@ -787,7 +787,9 @@ then pauses, and the records that it changed stay.
 
 Its one reader is `gateway.routes.crm.flags.bulk_edit_allowed`. Each route and
 each batch asks it. A reload applies a change. A name in the list spends
-nothing, so the flip is `enforcement-flip`.
+nothing, so the flip is `enforcement-flip`. Flip it only after the release of
+the bulk edit is final. An older gateway knows no bulk run, so after a roll back
+it goes on with one as if it were the import of a file.
 
 `CRM_COHORTS_ORGS` turns on "Leads by month" and "Which source pays" in the CRM
 (`crm_complete.md` §7a, slice 5d). For each listed org, `GET /crm/reports/cohorts`
@@ -862,7 +864,8 @@ preview.
 
 `CRM_FORM_KIT_ORGS` lets a web form ask more kinds of question
 (`crm_conversational.md` CRM-M10 "WF-3d build notes", task 6093). For each listed
-org, a member adds a choose-many question, a rating or a "show only if" rule. `*`
+org, a member adds a choose-many question, a rating or a "show only if" rule. A
+member also picks the look `picture` or a layout (WF-3e, task 6094). `*`
 lists every org, and the default is empty. Empty gives 409 `kit_off` on a save
 that adds one, and the editor draws as before. `GET /crm/mode` leaves out
 `form_kit`. It acts only where `CRM_FORMS_ORGS` names the org too. A flip back
@@ -872,7 +875,8 @@ save and on Update. The way out is Discard, or the flag on again.
 
 Its one reader is `gateway.routes.crm.flags.form_kit_allowed`. Each save asks it.
 A reload applies a change. The flip is the owner's act. Flip it only after the
-release is final, because an older gateway refuses a stored question of the kit.
+release is final, because an older gateway refuses a stored question of the kit
+and drops a stored layout.
 
 `CRM_FORM_LANDING_ORGS` lets a web form be a landing page (`crm_conversational.md`
 CRM-M10 "WF-4 build notes", LP-1, task 5900). For each listed org, the public page
@@ -970,6 +974,16 @@ every org, and the default is empty. Empty gives 404 on both journey routes, and
 Its one reader is `gateway.routes.crm.flags.journey_strip_allowed`. Each request
 asks it, so a reload applies a change. The routes only read, so the flip is
 `enforcement-flip`. It shows more when `CRM_JOURNEY_LOG_ORGS` is on too.
+
+`CRM_MERGE_ORGS` lets a CRM admin find and merge duplicate records
+(`crm_complete.md` §12, slice 6b). For each listed org, CRM settings shows
+Duplicates. `*` lists every org, and the default is empty. Empty answers 404 on the
+duplicates and on the merge. An org needs a place on `CRM_RECYCLE_BIN_ORGS` too,
+because the record that goes waits in the bin. A flip back changes no record, and the
+Change history still undoes an earlier merge.
+
+Its one reader is `gateway.routes.crm.flags.merge_allowed`. Each request asks it, so
+a reload applies a change. The flip is `enforcement-flip`.
 
 `CRM_MIRROR_AGE_ORGS` turns on the age line of the CRM read tools
 (`crm_platform.md` §18.11.2, CRM-Q30c). For each listed org, a read of one
@@ -1088,6 +1102,14 @@ Its one reader is `gateway.routes.crm.flags.stage_time_allowed`. Each request as
 it, so a reload applies a change. It only reads, so the flip is `enforcement-flip`.
 The strip needs `CRM_JOURNEY_STRIP_ORGS` too.
 
+`CRM_TAGS_ORGS` turns on the tags of the CRM records (`crm_complete.md` §12,
+slice 6e). For each listed org, a member of a Native CRM tags a record and
+filters a list by a tag. `*` lists every org, and the default is empty. Empty
+answers 404 on the tag paths, no screen shows a tag, and a list refuses a tag
+filter by name. The stored tags stay.
+
+Its one reader is `gateway.routes.crm.flags.tags_allowed`. A reload applies a
+change. A name in the list spends nothing, so the flip is `enforcement-flip`.
 `CRM_TASK_LINKS_ORGS` lets a task name a record of the CRM (`crm_complete.md` §14,
 slice 8a). For each listed org, a member links a task to a lead, a deal, a contact
 or a company, and the record shows its tasks. `*` lists every org, and the default

@@ -25,13 +25,18 @@ import { TRY_AGAIN } from "../lib/api";
 import * as be from "../lib/bulkEdit";
 import type { BulkRun, Picked } from "../lib/bulkEdit";
 import { checkValue, formValue, isEmptyValue } from "../lib/fieldLayout";
-import type { FieldDef } from "../lib/fields";
+import { fieldOptions, type FieldDef } from "../lib/fields";
 import type { CrmOwner } from "../lib/filterBar";
 import type { EntitySlug } from "../lib/types";
 import FieldInput from "./FieldInput";
 
 const OWNER = "owner_email";
 const POLL_MS = 1000;
+
+/** What the dialog changes. */
+export type BulkWhat = "owner" | "field" | "tag";
+const TITLES: Record<BulkWhat, string> = { owner: "Assign owner", field: "Edit a field", tag: "Add or remove a tag" };
+const isTag = (key: string) => key.startsWith("~tag.");
 
 /** The bar over the list, while a row is ticked. */
 export function BulkBar({
@@ -42,6 +47,7 @@ export function BulkBar({
   onAll,
   onClear,
   onEdit,
+  tags = false,
 }: {
   entity: EntitySlug;
   picked: Picked;
@@ -49,7 +55,9 @@ export function BulkBar({
   filtered: boolean;
   onAll: () => void;
   onClear: () => void;
-  onEdit: (what: "owner" | "field") => void;
+  onEdit: (what: BulkWhat) => void;
+  /** The company has the tags on (CRX 6e). */
+  tags?: boolean;
 }) {
   return (
     <div
@@ -60,6 +68,7 @@ export function BulkBar({
       <p className="text-xs font-medium text-foreground" role="status">
         {be.selectedText(picked, total, entity)}
       </p>
+      {be.atCap(picked) && <p className="text-xs text-muted-foreground">{be.CAP_TEXT}</p>}
       {!picked.all && total > picked.ids.length && (
         <Button variant="ghost" size="sm" onClick={onAll}>
           {be.selectAllText(total, entity, filtered)}
@@ -72,6 +81,11 @@ export function BulkBar({
         <Button variant="secondary" size="sm" icon="Pencil" onClick={() => onEdit("field")}>
           Edit a field
         </Button>
+        {tags && (
+          <Button variant="secondary" size="sm" icon="Tag" onClick={() => onEdit("tag")}>
+            Tags
+          </Button>
+        )}
         <Button variant="ghost" size="sm" onClick={onClear}>
           Clear
         </Button>
@@ -83,12 +97,15 @@ export function BulkBar({
 /** One change, from the check to the Undo. Props only, so a test reads it. */
 export function BulkSteps({
   run,
+  owner,
   busy,
   onAct,
   onBack,
   onClose,
 }: {
   run: BulkRun;
+  /** It changes the owner. */
+  owner: boolean;
   busy: boolean;
   onAct: (act: "start" | "stop" | "undo") => void;
   onBack: () => void;
@@ -105,7 +122,7 @@ export function BulkSteps({
               <li key={line}>{line}</li>
             ))}
           </ul>
-          <p className="text-xs text-muted-foreground">{be.QUIET} You can undo it for 30 days.</p>
+          <p className="text-xs text-muted-foreground">{be.quietText(owner)} You can undo it for 30 days.</p>
           <div className="flex flex-wrap items-center gap-2">
             <Button size="sm" disabled={change === 0} loading={busy} onClick={() => onAct("start")}>
               {be.startText(run)}
@@ -182,17 +199,20 @@ export default function BulkDialog({
   picked,
   total,
   query,
+  filters = [],
   owners,
   onClose,
   onChanged,
 }: {
   entity: EntitySlug;
-  /** "owner" asks for the new owner at once. "field" asks which field first. */
-  what: "owner" | "field";
+  /** "owner" asks for the new owner at once. "field" and "tag" ask what to change first. */
+  what: BulkWhat;
   picked: Picked;
   total: number;
   /** The query string of the list on screen. */
   query: string;
+  /** The filters in force, in words (`filterWords`). */
+  filters?: readonly string[];
   owners: ReadonlyArray<CrmOwner> | null;
   /** `changed`: the records changed, so the ticks go. */
   onClose: (changed: boolean) => void;
@@ -204,7 +224,7 @@ export default function BulkDialog({
   const [value, setValue] = useState<unknown>(null);
   const [run, setRun] = useState<BulkRun | null>(null);
   // The list reads again after the change, so its total can move. This one stays.
-  const [chosen] = useState(() => be.selectedText(picked, total, entity));
+  const [chosen] = useState(() => be.selectedText(picked, total, entity, filters));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [wrong, setWrong] = useState<string | null>(null);
@@ -275,7 +295,10 @@ export default function BulkDialog({
     if (run?.state === "draft") await be.removeBulk(run.id).catch(() => undefined);
     return null;
   };
+  // A call is on its way. The dialog stays until it knows what came of it, so a
+  // run that started is never taken for a draft.
   const close = () => {
+    if (busy) return;
     if (run?.state === "draft") void drop();
     onClose(run !== null && run.state !== "draft");
   };
@@ -291,7 +314,7 @@ export default function BulkDialog({
     <Modal
       open
       onClose={close}
-      title={what === "owner" ? "Assign owner" : "Edit a field"}
+      title={run?.state === "undone" ? "Undone" : TITLES[what]}
       description={chosen}
       size="sm"
       closeLabel="Close"
@@ -306,6 +329,7 @@ export default function BulkDialog({
         {run ? (
           <BulkSteps
             run={run}
+            owner={key === OWNER}
             busy={busy}
             onAct={(act) => void work(() => be.bulkAct[act](run.id))}
             onBack={() => void work(drop)}
@@ -319,12 +343,14 @@ export default function BulkDialog({
           )
         ) : (
           <>
-            {what === "field" && (
+            {what !== "owner" && (
               <SelectButton
-                label="Field"
-                prompt="Pick a field"
+                label={what === "tag" ? "What to do" : "Field"}
+                prompt={what === "tag" ? "Add or remove" : "Pick a field"}
                 value={key}
-                options={fields.map((f) => ({ value: f.key, label: f.label }))}
+                options={fields
+                  .filter((f) => isTag(f.key) === (what === "tag"))
+                  .map((f) => ({ value: f.key, label: f.label }))}
                 filterAbove={10}
                 widthClass="w-full"
                 onChange={pick}
@@ -336,6 +362,16 @@ export default function BulkDialog({
                 prompt="Pick a member"
                 value={typeof value === "string" ? value : ""}
                 options={members.map((o) => ({ value: o.email, label: o.name || o.email, hint: o.name ? o.email : undefined }))}
+                filterAbove={8}
+                widthClass="w-full"
+                onChange={setValue}
+              />
+            ) : isTag(key) ? (
+              <SelectButton
+                label="Tag"
+                prompt="Pick a tag"
+                value={typeof value === "string" ? value : ""}
+                options={fieldOptions(def).map((o) => ({ value: o.value, label: o.label }))}
                 filterAbove={8}
                 widthClass="w-full"
                 onChange={setValue}

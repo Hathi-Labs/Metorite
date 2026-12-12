@@ -41,6 +41,7 @@ FORM_PATH: tuple[str, ...] = (
     "routes/crm/public_form.py",
     "routes/crm/forms.py",
     "routes/crm/form_page.py",
+    "routes/crm/form_layout.py",  # WF-3e: the layouts, constants and no SQL
     # WF-4 LP-1 (task 5900): the landing page of a form.
     "routes/crm/form_landing.py",
     "routes/crm/form_pictures.py",

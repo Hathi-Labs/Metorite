@@ -929,10 +929,17 @@ export type CrmModeBody = {
    */
   bulk?: boolean;
   /**
+   * CRX 6e (task 6132): true when `CRM_TAGS_ORGS` lets the members of this Native
+   * CRM tag records. Each other CRM leaves it out.
+   */
+  tags?: boolean;
+  /**
    * CRX 6d (task 6114): true when `CRM_RECYCLE_BIN_ORGS` gives this Native CRM a
    * Recycle bin. Each other CRM leaves it out.
    */
   recycle?: boolean;
+  /** CRX 6b (task 6131): true when `CRM_MERGE_ORGS` lets an admin merge two records. */
+  merge?: boolean;
   /**
    * CRX 8a (task 6141): true when `CRM_TASK_LINKS_ORGS` lets a task name a record of
    * this CRM. Each other CRM leaves it out.

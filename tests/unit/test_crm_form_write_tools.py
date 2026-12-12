@@ -2099,6 +2099,73 @@ async def test_a_read_names_the_file_of_each_picture(monkeypatch) -> None:
     assert not [c for c in calls if c["path"] == "/crm/forms/pictures"]
 
 
+async def test_a_photo_of_the_chat_becomes_the_look(folder, monkeypatch, page_calls) -> None:
+    """WF-3e: ``design.picture`` is the name of a file, and the form keeps its id.
+    Mutation: send the file name on -> red."""
+    cards = approve(monkeypatch)
+    calls = _upload_gateway(monkeypatch)
+    look = {"look": "picture", "picture": "printer.jpg", "picture_alt": "Our printer"}
+    with _chat():
+        out = await _M.crm_create_form("Launch", _FIELDS, design=look)
+    up, save = writes(calls)
+    assert (up["path"], up["json"]["name"]) == ("/crm/forms/pictures", "printer.jpg")
+    assert save["json"]["design"] == {**look, "picture": _PIC_ID}
+    assert "New on the draft: the file «printer.jpg» from this chat." in out and cards == []
+    # A change keeps the rest of the look, and a layout uploads nothing.
+    for given, want, files in (
+        ({"picture": "printer.jpg"}, {"look": "picture", "picture": _PIC_ID}, 1),
+        ({"layout": "steps"}, {"look": "picture", "layout": "steps"}, 0),
+    ):
+        calls = _upload_gateway(monkeypatch, design={"look": "picture"})
+        with _chat():
+            await _M.crm_update_form(FORM_ID, {"design": given})
+        assert writes(calls)[-1]["json"]["design"] == want and len(writes(calls)) == files + 1
+    # A file that is not of this chat writes nothing.
+    calls = _upload_gateway(monkeypatch)
+    with _chat():
+        for out in (await _M.crm_create_form("Launch", _FIELDS, design={**look, "picture": "x.jpg"}),
+                    await _M.crm_update_form(FORM_ID, {"design": {**look, "picture": "x.jpg"}})):
+            assert out.startswith("Nothing was changed.") and "No file named" in out, out
+    assert writes(calls) == []
+
+
+@pytest.mark.parametrize("status", ["live", "paused"])
+async def test_the_cards_name_the_picture_of_the_look(status: str, folder, monkeypatch) -> None:
+    """One yes makes a picture public, so each card names its file (WF-3e).
+    Mutation: no ``looks`` -> red."""
+    cards = deny(monkeypatch)
+    stored = {"look": "picture", "picture": _PIC_ID, "picture_alt": "Our printer"}
+    calls = _upload_gateway(monkeypatch, status, design={"look": "bold"})
+    with _chat():
+        await _M.crm_update_form(FORM_ID, {"design": {**stored, "picture": "printer.jpg"}})
+        await _M.crm_update_form(FORM_ID, {"design": stored})
+    for card, words in zip(cards, ("the file «printer.jpg» from this chat",
+                                   "the file «printer.jpg», which your company holds already"), strict=True):
+        shown = _card_text(card)
+        assert (f"field Picture beside the form: {words}. The page says of it: «Our printer»"
+                in shown), shown
+        assert "field Pictures: This card cannot show a picture." in shown and _PIC_ID not in shown
+    # The same picture with another word is not new. Neither is one that the page does not draw.
+    for before, given in ((stored, {"headline": "Hi"}), ({"look": "bold"}, {"picture": _PIC_ID})):
+        _upload_gateway(monkeypatch, status, design=before)
+        with _chat():
+            await _M.crm_update_form(FORM_ID, {"design": given})
+        assert "Picture beside" not in _card_text(cards[-1])
+    assert writes(calls) == []
+
+
+async def test_the_publish_card_and_a_read_name_the_picture_of_the_look(monkeypatch) -> None:
+    cards = approve(monkeypatch)
+    _upload_gateway(monkeypatch, design={"look": "picture", "picture": _PIC_ID, "layout": "line"})
+    with _chat():
+        await _M.crm_publish_form(FORM_ID)
+        said = await _M.crm_get_form(FORM_ID)
+    held = "the file «printer.jpg», which your company holds already."
+    assert f"field Picture beside the form: {held} The page says of it: nothing" in _card_text(cards[0])
+    assert f"The picture beside the form is {held}" in said
+    assert "layout «line»" in said and _PIC_ID not in _card_text(cards[0])
+
+
 def test_the_tools_teach_a_picture_of_the_chat() -> None:
     from acb_skills import tool_packs
 

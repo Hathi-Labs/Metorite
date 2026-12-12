@@ -72,7 +72,7 @@ from functools import partial
 from typing import Any
 
 from acb_common import get_logger, get_settings
-from gateway.routes.crm import flags, recycle, touch
+from gateway.routes.crm import flags, recycle, tags, touch
 from gateway.routes.crm.broker_handlers import broker_gate
 from gateway.routes.crm.core import (
     CONTACTS,
@@ -606,7 +606,7 @@ async def apply_zoho_deletes(
                 native = await load_row(db, entity.table, str(native.id), lock=True)
                 if native is None:
                     continue
-            await recycle.keep(db, entity, native, who="zoho")
+            kept = await recycle.keep(db, entity, native, who="zoho")
             if entity is LEADS:
                 # CRX 2a (DPDP): as in ``records.delete_record``.
                 await touch.clear_copies(db, native)
@@ -614,6 +614,9 @@ async def apply_zoho_deletes(
                 text(f"DELETE FROM {entity.table} WHERE id = CAST(:id AS uuid)"),
                 {"id": str(native.id)},
             )
+            if kept is None:
+                # After the delete, so no new tag comes in between (CRX 6e).
+                await tags.forget(db, entity.slug, [str(native.id)])
             applied += 1
         if applied:
             report.zoho_deletes.applied[module] = applied

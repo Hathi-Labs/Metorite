@@ -689,7 +689,10 @@ class Index:
 
     def find(self, row: Row) -> tuple[Known, str] | None:
         """The record that *row* repeats, and the key that says so."""
-        probe = known_of(self.entity, row, "")
+        return self.find_known(known_of(self.entity, row, ""))
+
+    def find_known(self, probe: Known) -> tuple[Known, str] | None:
+        """The same for an entry that is read already (the duplicates of 6b)."""
         keys = self._keys(probe)
         if self.entity != "organizations" and (probe.email or probe.phones):
             keys = [k for k in keys if k[0] != "name"]
@@ -722,20 +725,21 @@ def known_of(entity: str, row: Row, ident: str) -> Known:
                  row=row.n)
 
 
-_SAME = {"email": "Same email", "phone": "Same phone", "site": "Same web address",
-         "name": "Same name"}
+#: Why two are the same, in words.
+SAME = {"email": "Same email", "phone": "Same phone", "site": "Same web address",
+        "name": "Same name"}
 _NOUN = {"leads": "lead", "contacts": "person", "organizations": "company"}
 
 
 def match_words(hit: Known, how: str) -> str:
     """Why a row is a duplicate: 'Same email as the lead Asha Rao'."""
     if hit.row is not None:
-        return f"{_SAME[how]} as row {hit.row} of this file"
-    return f"{_SAME[how]} as the {_NOUN[hit.kind]} {short(hit.name)[1:-1]}"
+        return f"{SAME[how]} as row {hit.row} of this file"
+    return f"{SAME[how]} as the {_NOUN[hit.kind]} {short(hit.name)[1:-1]}"
 
 
 __all__ = [
-    "CUSTOM", "DATE_ORDERS", "FULL_NAME", "IMPORTABLE", "NUMBER_STYLES", "CellProblem",
+    "CUSTOM", "DATE_ORDERS", "FULL_NAME", "IMPORTABLE", "NUMBER_STYLES", "SAME", "CellProblem",
     "Context", "ImportField", "Index", "Known", "Question", "Row", "Stage", "cell_text",
     "clean_map", "coerce", "date_order_of", "display_name", "first_map", "fold",
     "import_fields", "known_of", "match_words", "money_marks",
