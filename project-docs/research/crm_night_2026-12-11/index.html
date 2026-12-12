@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CRM night report, 2026-12-11 to 2026-12-12</title>
+<style>
+:root{--bg:#f6f6f3;--card:#fff;--ink:#1d1d1f;--mut:#5f6368;--line:#e2e2dc;--acc:#0a6fc2;--ok:#15703a;--ok-s:#e5f4ea;--wa:#9a5a00;--wa-s:#fcf1dd;--bad:#a12626;--bad-s:#fbe7e7}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Segoe UI",system-ui,-apple-system,sans-serif}
+.w{max-width:1000px;margin:0 auto;padding:0 24px}header{padding:48px 0 18px}h1{font-size:36px;line-height:1.15;margin:0 0 12px;letter-spacing:-.02em}
+h2{font-size:25px;margin:40px 0 8px}p{max-width:760px}.lead{font-size:18px;color:var(--mut)}
+.tb{border:1px solid var(--line);border-radius:12px;overflow-x:auto;margin:14px 0}table{width:100%;border-collapse:collapse;background:var(--card);font-size:14.5px}
+th,td{text-align:left;vertical-align:top;padding:9px 13px;border-bottom:1px solid var(--line)}th{background:#f0f0ea;font-size:13px}tr:last-child td{border-bottom:0}
+.p{display:inline-block;font-size:12.5px;font-weight:600;padding:2px 9px;border-radius:99px;white-space:nowrap}.ok{background:var(--ok-s);color:var(--ok)}.wa{background:var(--wa-s);color:var(--wa)}.bad{background:var(--bad-s);color:var(--bad)}
+figure{margin:16px 0}figure img{width:100%;border:1px solid var(--line);border-radius:12px;display:block}figcaption{font-size:14px;color:var(--mut);margin-top:8px}
+.g2{display:grid;grid-template-columns:1fr 1fr;gap:16px}@media(max-width:760px){.g2{grid-template-columns:1fr}}
+code{font:13px ui-monospace,Consolas,monospace;background:#efefe9;border-radius:5px;padding:1px 5px}li{margin:4px 0;max-width:780px}
+</style></head><body><div class="w">
+<header><h1>CRM night report</h1>
+<p class="lead">From the evening of 2026-12-11 to the morning of 2026-12-12. Written for the owner. The answer comes first.</p></header>
+
+<h2>The answer</h2>
+<p><b>Production does not run any of tonight's work.</b> Production serves <code>606b698590</code>, applied at 12:33 UTC on 2026-12-11. Nothing that merged after that is live. The 13:30 and 21:30 UTC release runs did not move it. I do not know the cause.</p>
+<p>Tonight 4 pull requests merged to main, all dark: batch 6 (#4451), the library page (#4470), the mirror journey (#4483) and task links (#4466). Batch 7 (#4480) is merging. Three more are approved and verified: #4488, #4494 and #4496. Each waits for batch 7 and then takes main.</p>
+<p>Four decisions wait for you. They are in "Questions" below. Questions (a), (b) and (c) are new tonight.</p>
+
+<h2>Live now</h2>
+<p>Nothing new. Main holds the work, and production does not serve main. The flags below are all off. A flip needs your word and a dated grant.</p>
+
+<h2>On main, dark, ready to look at</h2>
+<div class="tb"><table><tr><th>What</th><th>Pull request</th><th>Flag</th><th>Flip task</th></tr>
+<tr><td>Form history: "Go back to this version"</td><td>#4451 (batch 6)</td><td>forms flags of batch 4</td><td>none yet</td></tr>
+<tr><td>Bulk edit (migration 726)</td><td>#4451</td><td><code>CRM_BULK_EDIT_ORGS</code></td><td>6148</td></tr>
+<tr><td>Recycle bin (migration 727)</td><td>#4451</td><td><code>CRM_RECYCLE_BIN_ORGS</code></td><td>6147</td></tr>
+<tr><td>The library page: find and open each kept file</td><td>#4470 (AM-2a)</td><td>library flag of AM-2a</td><td>none yet</td></tr>
+<tr><td>The mirror keeps the moves (Zoho history)</td><td>#4483 (7a)</td><td><code>CRM_MIRROR_JOURNEY_ORGS</code> and <code>CRM_MIRROR_HISTORY_ORGS</code> (owner only)</td><td>6182</td></tr>
+<tr><td>A task names its customer (migration 730)</td><td>#4466 (8a)</td><td><code>CRM_TASK_LINKS_ORGS</code></td><td>6185</td></tr>
+</table></div>
+<div class="g2">
+<figure><img src="shots/recycle-bin-light-1280.png" alt="The recycle bin"><figcaption>The recycle bin (#4451).</figcaption></figure>
+<figure><img src="shots/form-history-light-1280.png" alt="Form versions"><figcaption>Form versions and "Go back" (#4451).</figcaption></figure>
+<figure><img src="shots/am2a-library-1280.png" alt="The library page"><figcaption>The library page (#4470).</figcaption></figure>
+<figure><img src="shots/task-links-light-1280.png" alt="A task linked to a record"><figcaption>A task linked to a CRM record (#4466).</figcaption></figure>
+</div>
+
+<h2>Merging or waiting for batch 7</h2>
+<div class="tb"><table><tr><th>What</th><th>Pull request</th><th>State</th></tr>
+<tr><td>Merge of duplicates, tags, popup button and side tab (migrations 740 and 741)</td><td>#4480 (batch 7)</td><td><span class="p wa">merging</span> It is in its last CI run.</td></tr>
+<tr><td>Meetings on the record, flag <code>CRM_MEETINGS_ORGS</code></td><td>#4488 (8c)</td><td><span class="p ok">approved, verified</span> Waits for batch 7.</td></tr>
+<tr><td>"Best first" order of leads, flag <code>CRM_LEAD_POINTS_ORGS</code></td><td>#4494 (10c)</td><td><span class="p ok">approved, verified</span> Waits for batch 7.</td></tr>
+<tr><td>The funnel for a Mirror org (reuses <code>CRM_MIRROR_JOURNEY_ORGS</code>)</td><td>#4496 (7b)</td><td><span class="p ok">approved, verified</span> Waits for batch 7.</td></tr>
+</table></div>
+<p>More flip tasks come when these merge: merge of duplicates, tags, meetings and lead points. All are in Backlog.</p>
+<div class="g2">
+<figure><img src="shots/8c-calendar.png" alt="Meetings in the calendar"><figcaption>Meetings on a record, calendar view (#4488).</figcaption></figure>
+<figure><img src="shots/8c-timeline.png" alt="Meetings in the timeline"><figcaption>Meetings on a record, timeline (#4488).</figcaption></figure>
+<figure><img src="shots/10c-best-first-1280.png" alt="Best first order"><figcaption>"Best first" on the Leads list (#4494).</figcaption></figure>
+<figure><img src="shots/r2-funnel-light-1440.png" alt="Mirror funnel"><figcaption>The funnel for a Mirror org (#4496).</figcaption></figure>
+</div>
+<figure><img src="shots/r2-board-light-1440.png" alt="Mirror board"><figcaption>The deals board of a Mirror org (#4496). The strip stays Native only.</figcaption></figure>
+
+<h2>Questions for the owner</h2>
+<ol type="a">
+<li><b>7a, Zoho history.</b> May the history job spend the customer's Zoho API credits? It makes about 204 calls in a run. Also, Undo of the history does not restore the moves that the sync replaced. Is that OK?</li>
+<li><b>7b, the Mirror funnel.</b> A Mirror record has no entry date. So the Mirror funnel opens at "All time". The board strip, the lead reports and the cohorts stay Native only. The cumulative flow is flat at 0 for a Mirror org. Should a Mirror record take the Zoho <code>Created_Time</code> as its entry date? That is a rule change.</li>
+<li><b>8b, follow-ups.</b> Where do follow-ups live? The safe default is a team project that the CRM admin picks. 8b waits for your answer.</li>
+</ol>
+<p>Open since the handover, unless you answered them in chat:</p>
+<ol>
+<li>Two switches wait for your look: <code>CRM_MODULES_ORGS</code> (own modules) and <code>CRM_FORM_LANDING_ORGS</code> (landing pages). Both are complete. An operator can take one page down.</li>
+<li>Should "Won and Lost at the end of the board" be the default? It is an option, off, because D137 sets the order.</li>
+<li>Task 6071: should reading a web page mark a chat, so that a draft asks once?</li>
+<li>The two funnel choices: the first stage folds into "Entered", and a lead whose deal is in another pipeline stops at "Deal created" until 3e ships.</li>
+<li>The missing close dates on closed deals in the imported org, the Zoho history read, the change-history rule (task 2043) and the landing-page address.</li>
+<li>Where the prices, brochures and old quotations are. Whether to keep older versions of documents. Whether to rename Artifacts.</li>
+<li>Do not delete chats that hold needed files until the library is on.</li>
+</ol>
+
+<h2>Facts to know</h2>
+<ul>
+<li><b>Release.</b> Production serves <code>606b698590</code>. The release timer looks silent, and the deploy runs start on a push only. I did not dispatch <code>deploy.yml</code>, because the rules forbid it. A note of the laptop session in <code>STATE.md</code> says the 21:30 slot run (sha <code>3caddea35c</code>) did start and failed its R8 gate, shard 2 of 6 (<code>test_calendar_mail_invites</code>), and that its re-run failed the same way. The fix is PR 4490 (task 6183, another session). These two accounts disagree. Read the run list to settle it.</li>
+<li><b>A red test on main.</b> <code>pageHeading.test.ts</code> is red on <code>origin/main</code> (<code>lib/shell/ErrorScreen.tsx</code> has 27 where the limit is 26). It is not our change.</li>
+<li><b>Migration numbers.</b> Twice tonight another pull request took our migration number during CI (732, then 733). Batch 7 now uses 740 and 741. The board's <code>reserve_number</code> "migration" sequence is not used by the repo. It returned 18, so it cannot prevent this.</li>
+<li><b>A refused check.</b> The permission check refused the database test runs of the 10c builder twice. The verifier ran them instead, and 10 of 10 pass.</li>
+<li><b>A private script.</b> The 7b builder first ran R8 on slot 20 with a private copy of <code>dev_db.sh</code> that allows slot 20. The script allows slots 1 to 19. The builder removed that copy.</li>
+<li><b>A broad kill.</b> One builder ran one broad <code>pkill -f "affected_tests.py --gate"</code> on the shared machine at about 00:45 UTC on 2026-12-11. It checked that the other lanes lived.</li>
+<li><b>Two refused checks.</b> Two checks of the memory of the laptop and of this machine were refused by the permission check. Nothing was tried again.</li>
+<li><b>Not verified from here.</b> The smoke for AM-10: start one new chat on production, and see that old chats and files stay. It needs a person who is signed in.</li>
+</ul>
+
+<h2>Not ours</h2>
+<p>The session <code>crm-laptop</code> holds rung 9 (9a task 6149, 9c task 6151, 9d task 6150). It also holds task 6152, "turn on finished CRM features for every company", on your word of 2026-12-11 at 19:50 UTC. Do not read its flips as ours.</p>
+
+<h2>What is left</h2>
+<div class="tb"><table><tr><th>Slice</th><th>Waits for</th></tr>
+<tr><td>8b follow-ups in Tasks</td><td>Your answer to question (c)</td></tr>
+<tr><td>8d workflow steps that write the CRM</td><td>Nothing. It is next.</td></tr>
+<tr><td>10a stuck deals, 10b who gets the new lead, 10d the customer card</td><td>Nothing. They are next.</td></tr>
+<tr><td>7c form leads go to Zoho or Salesforce</td><td>Your scope and consent</td></tr>
+<tr><td>7d Salesforce on the CRM boards</td><td>A Salesforce account</td></tr>
+</table></div>
+<p>The full list of promises, row by row, is on the gap page: <a href="../crm_gaps_2026-12/README.md">crm_gaps_2026-12/README.md</a>.</p>
+</div></body></html>
