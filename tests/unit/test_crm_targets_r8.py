@@ -737,6 +737,41 @@ async def test_r8_a_retry_after_a_lost_answer_saves_once_and_keeps_its_undo(ns) 
     assert len(await _history(ns, org)) == rows + 1
 
 
+async def test_r8_a_save_that_is_no_retry_gets_no_undo_of_an_older_write(ns) -> None:
+    """The row of a same-amount answer must fit the ``expect`` of THIS request.
+    Mutation: ``_landed`` with no check of ``expect``, so a plain save of the
+    amount on screen gets the Undo of an older create, and that Undo deletes
+    the target."""
+    org = ns.org_a
+    one = _admin(org)
+    two = _principal(_email(org, "chief"), org, "feature:crm", "admin:access:manage")
+    asha, ravi = _email(org, "asha"), _email(org, "ravi")
+    # A plain save from the form of the amount that the target holds.
+    await _put(ns, one, 5000, expect=None)
+    rows = len(await _history(ns, org))
+    plain = await _put(ns, one, 5000, expect=5000)
+    assert plain.get("change_id") is None and plain.get("action") is None
+    assert len(await _history(ns, org)) == rows and _line(plain)["amount"] == 5000
+    # B moves A's target away and back. A's save then names no row of A's.
+    await _put(ns, one, 2000, expect=None, owner_email=asha)
+    await _put(ns, two, 3000, expect=2000, owner_email=asha)
+    await _put(ns, two, 2000, expect=3000, owner_email=asha)
+    rows = len(await _history(ns, org))
+    late = await _put(ns, one, 2000, expect=2000, owner_email=asha)
+    assert late.get("change_id") is None
+    assert len(await _history(ns, org)) == rows
+    assert _line(late, owner=asha)["amount"] == 2000
+    # A retry in another currency never names the row of the first currency.
+    await _put(ns, one, 1000, expect=None, owner_email=ravi)
+    await _put(ns, one, 1000, expect=None, owner_email=ravi, currency="USD")
+    await _put(ns, one, None, expect=1000, owner_email=ravi)
+    usd = await _put(ns, one, None, expect=1000, owner_email=ravi, currency="USD")
+    inr_retry = await _put(ns, one, 0, expect=1000, owner_email=ravi)
+    assert inr_retry.get("change_id") is None
+    usd_retry = await _put(ns, one, 0, expect=1000, owner_email=ravi, currency="USD")
+    assert (usd_retry["change_id"], usd_retry["action"]) == (usd["change_id"], "delete")
+
+
 async def test_r8_the_month_is_the_month_of_the_crm_zone(ns, monkeypatch) -> None:
     """S5. A CRM in Asia/Kolkata starts December at 18:30 UTC on 30 November.
     Mutation: a ``window_of`` that reads the days in UTC."""

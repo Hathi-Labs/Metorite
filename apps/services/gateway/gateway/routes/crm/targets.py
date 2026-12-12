@@ -649,11 +649,14 @@ def _stale(found: Target | None, expect: Decimal | None) -> bool:
     return _held(found) != (_money(expect) if expect is not None else None)
 
 
-#: The newest history row of the targets that one member wrote.
+#: The newest history row of the targets that one member wrote in the last
+#: day. A retry comes within minutes, and the time bound keeps the scan on the
+#: index of ``(organization_id, at DESC, id DESC)``.
 _LAST_WRITE_SQL = (
     "SELECT id, action, entity_id, before, after, undone_by, undoes_id FROM crm_change_log "
-    "WHERE organization_id = CAST(:org AS uuid) AND area = :area "
-    "AND lower(actor_email) = lower(:who) ORDER BY at DESC, id DESC LIMIT 1"
+    "WHERE organization_id = CAST(:org AS uuid) AND at > now() - interval '1 day' "
+    "AND area = :area AND lower(actor_email) = lower(:who) "
+    "ORDER BY at DESC, id DESC LIMIT 1"
 )
 
 
@@ -661,16 +664,32 @@ def _key(target: Target) -> tuple[Any, ...]:
     return (target.kind, target.start, target.owner, target.pipeline, target.currency)
 
 
-async def _landed(db: Any, user: Any, wanted: Target,
-                  found: Target | None) -> tuple[str | None, str]:
-    """The id and the action of the caller's newest write, when that write
-    already holds what this one asks for. That is a retry after an answer got
-    lost, so the screen can still undo the write. ``(None, "")`` otherwise."""
+async def _landed(db: Any, user: Any, wanted: Target, found: Target | None, *,
+                  checks: bool, expect: Decimal | None) -> tuple[str | None, str]:
+    """The id and the action of the caller's newest write, when this request is
+    a retry of it: a retry after an answer got lost, so the screen can still
+    undo the write. ``(None, "")`` otherwise.
+
+    A retry sends the ``expect`` of the first write, and that write passed the
+    stale check with it. So the row must fit this ``expect``: a create had no
+    target before (``expect`` None), and a change or a clear had ``expect`` as
+    its amount before. A plain save of the amount that the screen shows sends
+    that amount as ``expect``, so it fits no create or change that put it there,
+    and it gets no Undo of an older write."""
+    if not checks:
+        return None, ""
     row = (await db.execute(text(_LAST_WRITE_SQL), {
         "org": _org(), "area": AREA, "who": actor(user)})).first()
     if row is None or row.undone_by is not None or row.undoes_id is not None:
         return None, ""
     action = str(row.action)
+    before_amount = (change_log.from_jsonb(row.before) or {}).get("amount")
+    if action == change_log.CREATE:
+        fits = expect is None
+    else:
+        fits = expect is not None and before_amount == _money(expect)
+    if not fits:
+        return None, ""
     if found is not None:
         after = change_log.from_jsonb(row.after) or {}
         same = (action in (change_log.CREATE, change_log.CHANGE)
@@ -730,7 +749,8 @@ async def set_target(
             # This comes BEFORE the stale check, so a retry after a lost answer
             # never reads "Nothing was saved" for a write that landed. The
             # answer names that write, so the screen still offers its Undo.
-            change, action = await _landed(db, user, wanted, found)
+            change, action = await _landed(db, user, wanted, found,
+                                           checks=checks, expect=expect)
             return _logged(await _answer(db, user, window), change, action)
         if checks and _stale(found, expect):
             raise _refused(409, "changed_since", STALE_TEXT)
