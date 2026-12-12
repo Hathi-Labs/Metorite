@@ -295,6 +295,10 @@ describe("the Target column while it reads", () => {
   it("draws the cell when the read lands, and no column off the flag", () => {
     expect(draw(state({ body: body([asha], false) }))).toMatch(/>0% of ₹1[^<]*</);
     expect(draw(null)).not.toContain(">Target</th>");
+    // Off the flag, the number columns keep the classes of before.
+    expect(draw(null)).toContain('<th class="pb-2 text-right font-normal">Open</th>');
+    expect(draw(null)).toContain('<td class="py-1.5 text-right tabular-nums text-muted-foreground">2</td>');
+    expect(draw(state({ body: body([asha], false) }))).toContain('<th class="pb-2 pl-2 text-right font-normal">Open</th>');
     expect(read("./Reports.tsx")).not.toContain(".catch(() => null)");
     expect(read("../lib/useCrmMode.ts")).not.toContain('readTargets("month", null).catch');
   });

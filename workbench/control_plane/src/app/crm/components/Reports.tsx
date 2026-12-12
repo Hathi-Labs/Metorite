@@ -556,6 +556,9 @@ function Leaderboard({
 }) {
   const { owners } = reports;
   const compact = useCompactMoney();
+  // CRX 9c: with the Target column, the number columns keep a gap at 390 px.
+  // Off the flag, the table is the one of before.
+  const gap = targets ? " pl-2" : "";
   return (
     <Block
       title="By owner"
@@ -571,9 +574,9 @@ function Leaderboard({
           <thead>
             <tr className="text-muted-foreground">
               <th className="pb-2 text-left font-normal">Owner</th>
-              <th className="pb-2 pl-2 text-right font-normal">Open</th>
-              <th className="pb-2 pl-2 text-right font-normal">Weighted</th>
-              <th className="pb-2 pl-2 text-right font-normal">Won</th>
+              <th className={`pb-2${gap} text-right font-normal`}>Open</th>
+              <th className={`pb-2${gap} text-right font-normal`}>Weighted</th>
+              <th className={`pb-2${gap} text-right font-normal`}>Won</th>
               {targets && <th className="pb-2 pl-3 text-right font-normal">Target</th>}
             </tr>
           </thead>
@@ -583,10 +586,10 @@ function Leaderboard({
                 <td className="max-w-[10rem] truncate py-1.5 text-foreground" title={row.owner_email ?? undefined}>
                   {ownerLabel(row.owner_email)}
                 </td>
-                <td className="py-1.5 pl-2 text-right tabular-nums text-muted-foreground">
+                <td className={`py-1.5${gap} text-right tabular-nums text-muted-foreground`}>
                   {row.open_deals}
                 </td>
-                <td className="py-1.5 pl-2 text-right tabular-nums text-foreground">
+                <td className={`py-1.5${gap} text-right tabular-nums text-foreground`}>
                   {compact(row.weighted, row.currency)}
                   {(row.others?.length ?? 0) > 0 && (
                     <span className="block text-[11px] text-muted-foreground">
@@ -594,7 +597,7 @@ function Leaderboard({
                     </span>
                   )}
                 </td>
-                <td className="py-1.5 pl-2 text-right tabular-nums text-muted-foreground">
+                <td className={`py-1.5${gap} text-right tabular-nums text-muted-foreground`}>
                   {compact(row.won_amount, row.currency)}
                   {(row.others?.length ?? 0) > 0 && (
                     <span className="block text-[11px]">
