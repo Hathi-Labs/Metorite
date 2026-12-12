@@ -80,8 +80,8 @@
         "role": null,
         "team": null,
         "topology": null,
-        "host": "ishaan-pc",
-        "host_kind": "computer",
+        "host": "aroh-dev-1",
+        "host_kind": "cloud",
         "host_source": "checked",
         "model": "sonnet"
       },

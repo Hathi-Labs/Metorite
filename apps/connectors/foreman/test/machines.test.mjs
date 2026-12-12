@@ -74,8 +74,8 @@ test('the top line: where the orchestrator is, and who asks you, with the Answer
 
 test('one group for each machine: This PC first, the kind, the account, the memory, the room', () => {
   const v = view();
-  assert.deepEqual(v.groups.map((g) => g.name), ['This PC', 'aroh-dev-1', 'ishaan-pc', 'metorite-home', 'Unknown machine']);
-  const [pc, cloud, , home, unknown] = v.groups;
+  assert.deepEqual(v.groups.map((g) => g.name), ['This PC', 'aroh-dev-1', 'metorite-home', 'Unknown machine']);
+  const [pc, cloud, home, unknown] = v.groups;
   assert.equal(pc.kind, 'your PC'); assert.equal(cloud.kind, 'cloud server'); assert.equal(home.kind, 'home server');
   assert.equal(pc.here, true);
   assert.equal(pc.memory, '24 of 68 GB free');
@@ -90,15 +90,14 @@ test('one group for each machine: This PC first, the kind, the account, the memo
 });
 
 test('one row for each session: name, role, task, state in words, age, leads and led by', () => {
-  const [pc, cloud, ishaanGroup, home] = view().groups;
+  const [pc, cloud, home] = view().groups;
   const lead = pc.sessions[0];
   assert.equal(lead.name, 'metorite-78'); assert.equal(lead.role, 'Orchestrator'); assert.equal(lead.orchestrator, true);
   assert.equal(lead.number, 5929); assert.equal(lead.title, 'Metorite Forge: one session runs many coding agents');
   assert.equal(lead.leads, 'Leads 2 sessions, on aroh-dev-1 and metorite-home');
   assert.equal(lead.ledBy, null);
   assert.match(lead.taskUrl, /^https:\/\/app\.metorite\.com\/projects\?task=[0-9a-f-]{36}$/);
-  const [asks, forge] = cloud.sessions;
-  const ishaan = ishaanGroup.sessions[0];
+  const [asks, forge, ishaan] = cloud.sessions;
   assert.deepEqual([asks.name, asks.state, asks.tone], ['gcp-askcard', 'Asks you', 'ask'], 'the one that asks you is first');
   assert.deepEqual([forge.name, forge.state, forge.age, forge.ledBy], ['gcp-forge', 'Waits on CI', '6 min', 'Led by metorite-78 on This PC']);
   assert.equal(ishaan.person, 'i...@example.com', 'a person other than the viewer, masked');
@@ -158,7 +157,7 @@ test('a machine that does not report is marked, and a limit of its account shows
   a.machines.machines[2].limits = [{ kind: 'subscription', since: new Date(NOW - 600000).toISOString(), resets_at: new Date(NOW + 3 * 3600000).toISOString() }];
   const v = view(a);
   assert.match(v.groups[1].offline, /^Not reporting, last seen 1 min ago$/);
-  assert.match(v.groups[3].account.state, /^Limit reached, resets \d+ [A-Z][a-z]{2}$/);
+  assert.match(v.groups[2].account.state, /^Limit reached, resets \d+ [A-Z][a-z]{2}$/);
 });
 
 test('the view caps what it shows: 40 machines, 60 sessions for each', () => {
@@ -592,19 +591,14 @@ test('the mask is applied once to the whole state: a limit text and a key of an 
   }, { addons: [addon], mapReader: async () => answer() });
 });
 
-test('P2: two persons on one host label split into two groups, with only the own row in the map', () => {
-  // My box and a colleague's box are both named build-1. The map holds only my machine row.
+test('P2 (the known limit): two persons on one host label with one machine row read as ONE group, and the record shows', () => {
+  // Two machines with the same name read as one group, because the map holds no machine id.
   const a = { map: { sessions: [sess('1', 'my-session', 'build-1', 'alice@example.com'), sess('2', 'their-session', 'build-1', 'bob@example.com')], runs: [], lines: [] },
     machines: { machines: [rec('build-1', 'alice@example.com', 4096, { room_for: 2 })] } };
-  const v = buildView(a, { machine: 'my-pc', email: 'alice@example.com' }, local(), NOW);
-  const groups = v.groups.filter((g) => !g.here);
-  assert.equal(groups.length, 2, 'two groups, one for each person');
-  const mine = groups.find((g) => g.sessions[0].name === 'my-session');
-  const theirs = groups.find((g) => g.sessions[0].name === 'their-session');
-  assert.equal(mine.sessions.length, 1); assert.equal(theirs.sessions.length, 1);
-  assert.deepEqual([mine.memory, mine.room], ['4 of 8 GB free', 'Room for 2 more jobs']);
-  assert.deepEqual([theirs.memory, theirs.room, theirs.account.name], [null, null, ''], 'the colleague session shows nothing of my record');
-  assert.doesNotMatch(JSON.stringify(v), /\w\w@/);
+  const groups = buildView(a, { machine: 'my-pc', email: 'alice@example.com' }, local(), NOW).groups.filter((g) => !g.here);
+  assert.equal(groups.length, 1);
+  assert.deepEqual(groups[0].sessions.map((r) => r.name).sort(), ['my-session', 'their-session']);
+  assert.deepEqual([groups[0].memory, groups[0].room], ['4 of 8 GB free', 'Room for 2 more jobs']);
 });
 
 test('P3-a: maskDeep leaves the path of an add-on tab as it is', () => {

@@ -137,17 +137,10 @@ export function buildView(answer, here, local, now = Date.now()) {
     /** @type {any[]} */ (byLabel.get(k)).push(m);
   }
   const labelRecords = (name) => byLabel.get(name.toLowerCase()) || [];
-  // A host name is not an identity: two members can name two boxes alike, and the door may send only the own rows.
-  // So the sessions of one host label that name two or more persons split into one group for each person. The rows
-  // of two members under one label split it too. A record attaches only to the group of its own member.
-  /** @type {Map<string,Set<string>>} */ const personsOn = new Map();
-  for (const s of sessions) {
-    const h = plain(s.host, 80).toLowerCase(); const p = rawText(s.person);
-    if (h === '' || p === '') continue;
-    if (!personsOn.has(h)) personsOn.set(h, new Set());
-    /** @type {Set<string>} */ (personsOn.get(h)).add(p);
-  }
-  const splitLabel = (name) => new Set(labelRecords(name).map((m) => rawText(m.member)).filter(Boolean)).size > 1 || (personsOn.get(name.toLowerCase()) || new Set()).size > 1;
+  // Sessions group by the host label, so one shared server is one group, whoever the people are. A label splits into one
+  // group for each member only when the machine rows of that label name two or more different members.
+  // Known limit: two machines with the same name read as one group, because the map holds no machine id.
+  const splitLabel = (name) => new Set(labelRecords(name).map((m) => rawText(m.member)).filter(Boolean)).size > 1;
 
   /** @type {Map<string, {name:string,kind:string,here:boolean,label:string,person:string,persons:Set<string>,sessions:any[]}>} */
   const groups = new Map();

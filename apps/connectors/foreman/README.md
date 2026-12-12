@@ -207,6 +207,7 @@ The window opens on **Machines**. It has three tabs: **Machines**, **Accounts** 
 - **The top line** says where the orchestrator is ("metorite-78 on This PC leads 2 sessions"). It also says how many sessions ask you ("1 asks you"). The **Answer** button opens that task in Metorite.
 - **One group for each machine** shows its name and kind (`your PC`, `cloud server`, `home server`). It shows the Claude account, the use of the week, the free memory and the room for more jobs. **This PC** is the machine of this Foreman, and it is first.
 - **One row for each session** shows its name, its role and `#number`. The task title is a link to the task in Metorite. The state is in words: Working, Waits on CI, Asks you, Done or Stopped at the limit. The row also says "Leads N sessions, on A and B" and "Led by X on Y". The view draws no line and no graph.
+- Sessions group by the machine name, so one shared server is one group. Two machines with the same name read as one group, because the map holds no machine id.
 - A session of this PC with no task shows as one quiet line. The line comes from the jobs of Foreman itself.
 - **The data** is ONE read: `GET /foreman/map` on the host of the sync, with the token of this machine. Foreman reads it at most once in 15 seconds. The page shows the last good answer with "Updated N min ago". After 2 minutes the list reads as old.
 - Metorite can answer 404 (the read is not on for your organization yet). Foreman can be not connected, or the call can fail. In each case the tab shows one calm line, and the rest of the screen works.
