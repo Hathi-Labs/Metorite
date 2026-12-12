@@ -186,6 +186,11 @@ catalog product. The product is a Studio object of the system package
 ``crm``, read and written through ``gateway/studio``. An org outside
 ``CRM_PRODUCTS_ORGS`` gets 404.
 
+``prices.py`` is CRX rung 10f-1 (task 6199) — ``/crm/prices``, the price of a
+catalog product in a currency from a day, and the import of a price list. A
+price is a Studio object of the system package ``crm``. A started price is never
+written. An org outside ``CRM_PRODUCTS_ORGS`` or ``CRM_PRICES_ORGS`` gets 404.
+
 ``own_modules.py`` is CRX-1a (task 2734) — ``POST /crm/modules`` and ``POST
 /crm/modules/{module}/records``, the modules that a company makes. A module is
 a Studio object of the system package ``crm``. ``modules.py`` asks it first for
@@ -334,6 +339,7 @@ from gateway.routes.crm import own_modules as _own_modules  # noqa: F401
 from gateway.routes.crm import package_fields as _package_fields  # noqa: F401
 from gateway.routes.crm import pipeline as _pipeline  # noqa: F401
 from gateway.routes.crm import pipelines as _pipelines  # noqa: F401
+from gateway.routes.crm import prices as _prices  # noqa: F401
 from gateway.routes.crm import products as _products  # noqa: F401
 from gateway.routes.crm import public_form as _public_form  # noqa: F401
 from gateway.routes.crm import questions as _questions  # noqa: F401

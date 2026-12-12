@@ -2994,7 +2994,12 @@ MIRROR_RECORD_TABLES: frozenset[str] = frozenset({
 #: ``Products`` module into ``crm_module_records``. So a new product is made in
 #: Zoho, and ``POST /crm/products`` gives 409 ``mirror_mode_create``.
 CATALOG_PRODUCT = "studio:crm.product"
-MIRROR_CREATE_ONLY: frozenset[str] = frozenset({CATALOG_PRODUCT})
+#: CRX 10f-1 (task 6199): the price of a catalog product. Zoho owns the products of
+#: a Mirror org, and so their prices. ``routes/crm/prices.py`` passes
+#: ``creating=True`` on each write of a price, so a Mirror org gets 409
+#: ``mirror_mode_create`` for a new price and for a change alike.
+CATALOG_PRICE = "studio:crm.price"
+MIRROR_CREATE_ONLY: frozenset[str] = frozenset({CATALOG_PRODUCT, CATALOG_PRICE})
 
 #: Targets that the guard refuses on each write (CRX-1a). They are no table. A
 #: module that the org makes is a Studio object of the system package ``crm``,

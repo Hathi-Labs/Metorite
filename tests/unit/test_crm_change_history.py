@@ -247,6 +247,10 @@ OUT: dict[str, str] = {
     "POST /crm/leads/{lead_id}/convert": "a record write",
     # WS-OPS OPM-1b: a Studio record; the object store writes its own history row.
     "POST /crm/products": "a record write (a Studio record of the system package crm)",
+    # CRX 10f-1: a Studio record; the object store writes its own history row.
+    "POST /crm/prices": "a record write (a Studio record of the system package crm)",
+    "PATCH /crm/prices/{price_id}": "a record write (a Studio record of the system package crm)",
+    "POST /crm/prices/import": "a record write (Studio records of the system package crm)",
 }
 
 

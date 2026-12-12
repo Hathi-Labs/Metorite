@@ -22,7 +22,7 @@
  */
 import type { CSSProperties, ReactNode } from "react";
 
-import { ProductMark } from "@/components/ProductMark";
+import { ArohLockup } from "@/components/ArohLockup";
 import { productName } from "@/lib/brand";
 
 /** The three moments of onboarding. Each one has its own photograph. */
@@ -69,9 +69,10 @@ export function ArohOnboardingFrame({
       <div className="ao-photo" aria-hidden="true" />
       <div className="ao-veil" aria-hidden="true" />
       <div className="ao-grid">
+        {/* The lockup of AROH-10c: the mark and the word, as the brand draws
+            them (task 6142). It follows the colour mode. */}
         <div className="ao-brand">
-          <ProductMark size={28} />
-          <span>{productName()}</span>
+          <ArohLockup height={32} label={productName()} />
         </div>
         <div className="ao-copy">
           {title("ao-display")}

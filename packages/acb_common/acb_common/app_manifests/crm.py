@@ -180,9 +180,16 @@ _PACKAGE_FIELDS = (
 
 #: WS-OPS OPM-1b: the dark catalog product, behind CRM_PRODUCTS_ORGS.
 _PRODUCTS = (
-    "WS-OPS OPM-1b: the dark catalog product (operations_apps.md §5.1), with "
-    "no UI. No chat tool reaches it yet. The slice that adds the UI adds the "
-    "tool, and moves this row."
+    "WS-OPS OPM-1b: the dark catalog product (operations_apps.md §5.1). CRX 10f-1 "
+    "gives the list a screen (the Products tab) and the chat tool crm_list_products. "
+    "No screen makes a product yet, so no chat tool does. The slice that adds that "
+    "screen adds the tool, and moves this row."
+)
+#: CRX 10f-1 (task 6199): the price list file, dark behind CRM_PRICES_ORGS.
+_PRICE_IMPORT = (
+    "CRX 10f-1: an Excel price list is a file upload on the Products tab "
+    "(crm_complete.md 10f). A chat tool sends no file, as for the CSV import. A "
+    "member adds one price in the chat with crm_add_price."
 )
 
 #: CRX-1a (task 2734): the dark modules that a company makes, behind
@@ -375,8 +382,14 @@ CRM = App(
         Route("PUT", "/crm/organizations/{record_id}/package-fields/{install_id}/{field_key}", "",
               "X", reason=_PACKAGE_FIELDS),
         # ── products.py (WS-OPS OPM-1b, dark behind CRM_PRODUCTS_ORGS) ──
-        Route("GET", "/crm/products", "", "X", reason=_PRODUCTS),
+        # CRX 10f-1: the Products tab reads the list, so crm_list_products reaches it.
+        Route("GET", "/crm/products", "crm_list_products", "A", off_door=_DOOR_READ),
         Route("POST", "/crm/products", "", "X", reason=_PRODUCTS),
+        # ── prices.py (CRX 10f-1, dark behind CRM_PRICES_ORGS, the pack crm-prices) ──
+        Route("GET", "/crm/prices", "crm_list_prices", "A", off_door=_DOOR_READ),
+        Route("POST", "/crm/prices", "crm_add_price", "B", off_door=_DOOR_WRITE),
+        Route("PATCH", "/crm/prices/{price_id}", "crm_change_price", "B", off_door=_DOOR_WRITE),
+        Route("POST", "/crm/prices/import", "", "X", reason=_PRICE_IMPORT),
         # ── owners ──
         Route("GET", "/crm/owners", "crm_list_owners", "A", off_door=_DOOR_READ, sandbox=True),
         # ── activities ──

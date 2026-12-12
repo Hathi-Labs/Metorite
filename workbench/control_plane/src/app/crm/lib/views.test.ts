@@ -12,8 +12,11 @@ describe("the CRM rail (CRM-U1, CRM-Q3)", () => {
     // `railEntries`, fenced in `components/crmQ6b.test.ts`).
     const ids = CRM_RAIL.map((v) => v.id).sort();
     // `forms` has no fixed row either: it shows for a Native org with the flag on
-    // (`CRM_FORMS_VIEW`, fenced in `lib/forms/forms.test.ts`).
-    expect(ids).toEqual([...NON_ENTITY_TABS.filter((t) => t !== "module" && t !== "forms"), ...ENTITIES].sort());
+    // (`CRM_FORMS_VIEW`, fenced in `lib/forms/forms.test.ts`). Nor has `products`
+    // (`CRM_PRODUCTS_VIEW`, fenced in `lib/prices.test.ts`).
+    expect(ids).toEqual(
+      [...NON_ENTITY_TABS.filter((t) => t !== "module" && t !== "forms" && t !== "products"), ...ENTITIES].sort()
+    );
     expect(new Set(ids).size).toBe(ids.length);
   });
 

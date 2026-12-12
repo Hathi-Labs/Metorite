@@ -1543,6 +1543,17 @@ class FlagRegistry(BaseSettings):
     # `enforcement-flip`. Fence: tests/unit/test_crm_pipelines_native.py.
     crm_pipelines_orgs: str = ""
 
+    # `crm_prices_orgs` (CRX rung 10f-1, task 6199, 2026-12-12) lists the
+    # organization ids whose members read and change the prices of the catalog
+    # products (`crm_complete.md` 10f), in the grammar of `crm_orgs`. Default
+    # empty means NO organization (fail closed): each `/crm/prices` path
+    # answers 404, and `GET /crm/mode` leaves out `prices`. The one reader is
+    # `gateway.routes.crm.flags.prices_allowed`. A `*_ORGS` key, so a SIGHUP
+    # reload applies it (`docs/flag_reload.md`). A name in the list spends
+    # nothing, so a flip on a box is gate `enforcement-flip`. Fence:
+    # tests/unit/test_crm_product_owner.py and tests/unit/test_crm_prices_r8.py.
+    crm_prices_orgs: str = ""
+
     # `crm_products_orgs` (WS-OPS OPM-1b, task 4609, 2026-12-01) lists the
     # organization ids that get the catalog product, a Studio object of the
     # system package `crm` (`operations_apps.md` §5.1). The grammar is the

@@ -212,7 +212,7 @@ describe("the calls", () => {
     expect(init.headers["Content-Type"]).toBe("application/octet-stream");
     vi.unstubAllGlobals();
     const proxy = read("../../api/crm/[...path]/route.ts");
-    expect(proxy).toContain('const FILE_PATHS = new Set(["imports"])');
+    expect(proxy).toContain('const FILE_PATHS = new Set(["imports", "prices/import"])');
     expect(proxy).toMatch(/if \(file\) \{\s*init\.body = await req\.arrayBuffer\(\)/);
   });
 });

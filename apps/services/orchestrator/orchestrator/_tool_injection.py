@@ -2230,6 +2230,9 @@ MIRROR_RECORD_WRITES: frozenset[str] = frozenset({
     "crm_update_record",
     "crm_delete_record", "crm_update_module_record", "crm_add_deal_contact",
     "crm_remove_deal_contact",
+    # CRX 10f-1 (task 6199): Zoho owns the products of a Mirror org, so each price write
+    # is 409 `mirror_mode_create` there. A Mirror run keeps the two price reads.
+    "crm_add_price", "crm_change_price",
 })
 
 #: The CRM write that ``CRM_PIPELINES_ORGS`` keeps out of a run (WS-CRM
@@ -2253,6 +2256,26 @@ FUNNEL_READS: frozenset[str] = frozenset({"crm_funnel"})
 #: off the list gets 404 from the routes, so a flag-off run is the run of before.
 FORM_DRAFT_WRITES: frozenset[str] = frozenset({
     "crm_publish_form_changes", "crm_restore_form"})
+
+
+#: The CRM tools that ``CRM_PRICES_ORGS`` keeps out of a run (CRX 10f-1, task 6199). An org
+#: off the list gets 404 from the routes, so a flag-off run is the run of before.
+PRICE_TOOLS: frozenset[str] = frozenset({
+    "crm_list_products", "crm_list_prices", "crm_add_price", "crm_change_price"})
+
+
+def _crm_prices_open() -> bool:
+    """True when ``CRM_PRICES_ORGS`` and ``CRM_PRODUCTS_ORGS`` hold the org of this run
+    (CRX 10f-1). The readers are ``gateway.routes.crm.flags.prices_allowed`` and
+    ``products_allowed``. The org is the run's own, never an argument (R5). It fails
+    closed."""
+    try:
+        from gateway.routes.crm.flags import prices_allowed, products_allowed
+        org = _run_org_or_none()
+        return bool(prices_allowed(org) and products_allowed(org))
+    except Exception as exc:  # fail closed
+        _log.info("executor.crm_prices_flag_unread", error=str(exc)[:200])
+        return False
 
 
 def _crm_form_drafts_open() -> bool:
@@ -2350,6 +2373,10 @@ async def _drop_mirror_record_writes(agents: list[Any]) -> None:
     if held & FORM_DRAFT_WRITES and not _crm_form_drafts_open():
         _drop_own_tools(agents, FORM_DRAFT_WRITES)
         _log.info("executor.crm_form_draft_writes_dropped", tools=sorted(FORM_DRAFT_WRITES))
+    # CRX 10f-1: the same for the price tools, off CRM_PRICES_ORGS.
+    if held & PRICE_TOOLS and not _crm_prices_open():
+        _drop_own_tools(agents, PRICE_TOOLS)
+        _log.info("executor.crm_price_tools_dropped", tools=sorted(PRICE_TOOLS))
     if covered_chain() or (no_egress_for_this_run() and not held_card_writes_on()):
         return
     if not held & MIRROR_RECORD_WRITES:
@@ -4885,6 +4912,12 @@ async def _drop_pack_mirror_writes(
         tools = [t for t in tools if _tool_name(t) not in FORM_DRAFT_WRITES]
         dropped = [*dropped, *gone]
         _log.info("executor.crm_form_draft_writes_dropped", tools=gone, source="pack")
+    # CRX 10f-1: an org off `CRM_PRICES_ORGS` builds no price tool.
+    if any(_tool_name(t) in PRICE_TOOLS for t in tools) and not _crm_prices_open():
+        gone = [_tool_name(t) for t in tools if _tool_name(t) in PRICE_TOOLS]
+        tools = [t for t in tools if _tool_name(t) not in PRICE_TOOLS]
+        dropped = [*dropped, *gone]
+        _log.info("executor.crm_price_tools_dropped", tools=gone, source="pack")
     if ((held and not held_card_writes_on())
             or not any(_tool_name(t) in MIRROR_RECORD_WRITES for t in tools)):
         return tools, dropped

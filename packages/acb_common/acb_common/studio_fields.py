@@ -115,11 +115,12 @@ CORE_TARGET_ALIASES: Mapping[str, str] = MappingProxyType({"crm.account": "crm.c
 #: WS-OPS OPM-1 (``operations_apps.md`` §5.1, OPS-Q4). A relation may also name a
 #: Studio object of a system package, as ``crm.product``. It is no core target:
 #: :func:`core_kind_of` gives None for it, so the door gives it no CRM name. The
-#: list comes from the system manifest, and
+#: list comes from ``crm_objects.LINK_TARGETS``, the objects of the system
+#: manifest that an app may name (CRX 10f-1: not the price), and
 #: ``test_studio_core_names.py::test_the_system_objects_equal_the_system_manifests``
-#: holds it equal to ``packages_store.SYSTEM_MANIFESTS``.
+#: holds each of them in ``packages_store.SYSTEM_MANIFESTS``.
 SYSTEM_OBJECT_TARGETS: tuple[str, ...] = tuple(
-    f"{crm_objects.PACKAGE}.{o['name']}" for o in crm_objects.MANIFEST["objects"])
+    f"{crm_objects.PACKAGE}.{name}" for name in crm_objects.LINK_TARGETS)
 
 # --- the caps ---------------------------------------------------------------
 
