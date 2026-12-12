@@ -3,6 +3,7 @@
 // Pure, so the vitest setup (no DOM) tests every rule. `components/FilterBar.tsx`
 // draws what this file decides.
 
+import { hasPlaceFilter } from "./places";
 import { ANY, setCustom, setRange, toggleCustom } from "@/lib/filterModel";
 
 import { isDateValue, toWire } from "./fieldLayout";
@@ -275,7 +276,9 @@ export function activeCount(view: CrmView): number {
     (view.owner ? 1 : 0) +
     (view.source ? 1 : 0) +
     RANGE_KEYS.filter((k) => view.ranges[k]).length +
-    Object.values(view.custom).filter((items) => items.length > 0).length
+    Object.values(view.custom).filter((items) => items.length > 0).length +
+    // CRX 11a: the place filter is one filter.
+    (hasPlaceFilter(view.place) ? 1 : 0)
   );
 }
 

@@ -9,6 +9,7 @@
 // All of it is parse/serialize over URLSearchParams, so it is pure and the
 // deep-link behaviour is testable without a browser.
 
+import { hasPlaceFilter, parsePlaceFilter, placeQuery, type PlaceFilter } from "./places";
 import { parseExplore, writeExplore, type ExploreChoice } from "./exploreUrl";
 import { isSettingsSection, type SettingsSectionId } from "./settingsSections";
 import { ENTITIES, type EntitySlug } from "./types";
@@ -226,6 +227,12 @@ export type CrmView = {
   ranges: Partial<Record<RangeKey, string>>;
   /** Custom picklist filters (CRM-Q8): field key to the chosen options. */
   custom: Record<string, string[]>;
+  /**
+   * The place filter (CRX 11a): `place.country`, `place.state`, `place.city`
+   * or `place=none`, the gateway's own names. Optional, so a view built before
+   * the slice still type-checks: absent reads as no filter.
+   */
+  place?: PlaceFilter;
   /** The saved view in effect (`?view=`), or null. */
   viewId: string | null;
   /**
@@ -369,6 +376,9 @@ export function parseView(search: string | URLSearchParams): CrmView {
     source: params.get("source") || null,
     ranges: parseRanges(params),
     custom: parseCustom(params),
+    // CRX 11a: only a list of the four entities takes a place filter. The key
+    // is absent with none, so a view of before reads the same.
+    ...placeOf(isEntity(tab) ? parsePlaceFilter(params) : {}),
     viewId: params.get("view") || null,
     linked: isEntity(tab) ? parseLinked(params) : {},
     // AH-5: the deal filters of a Home link. Only the deal list takes them.
@@ -459,6 +469,11 @@ function parseRanges(params: URLSearchParams): Partial<Record<RangeKey, string>>
     if (value && ISO_DATE.test(value)) out[key] = value;
   }
   return out;
+}
+
+/** `{ place }` for a place filter, or nothing, so a view of before keeps its keys. */
+function placeOf(filter: PlaceFilter): { place?: PlaceFilter } {
+  return hasPlaceFilter(filter) ? { place: filter } : {};
 }
 
 function parseCustom(params: URLSearchParams): Record<string, string[]> {
@@ -570,6 +585,9 @@ export function serializeView(view: CrmView): string {
     if (items.length > 0) params.set(`${CUSTOM_PARAM}${key}`, items.join(","));
   }
   if (isEntity(view.tab)) {
+    for (const [key, value] of Object.entries(placeQuery(view.place))) params.set(key, value);
+  }
+  if (isEntity(view.tab)) {
     for (const key of LINKED_PARAMS) {
       const value = view.linked?.[key];
       if (value) params.set(key, value);
@@ -665,6 +683,7 @@ export function selectTab(view: CrmView, tab: CrmView["tab"]): CrmView {
     source: null,
     ranges: {},
     custom: {},
+    place: undefined,
     viewId: null,
     linked: {},
     state: null,

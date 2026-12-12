@@ -15,6 +15,7 @@ import { VIEW_COUNT_PREFIX } from "./viewCountPrefix";
 import { type ExportFormat, filenameFromDisposition, saveBlob, saveCsv } from "@/lib/export";
 import { moveRequest, type DealMove, type MoveExtras } from "./board";
 import { queryString, type ListQuery } from "./filters";
+import type { PinPlace } from "./places";
 import type { ConnectionInfo, CrmSettings, SyncStatus } from "./connect";
 import type { FieldDef } from "./fields";
 import { asFieldLayout, type FieldLayout } from "./fieldLayout";
@@ -259,6 +260,15 @@ export function patchRecord<T>(
     method: "PATCH",
     body: JSON.stringify(body),
   });
+}
+
+/**
+ * The place of one PIN code, for the autofill of the Place group (CRX 11a). A
+ * PIN that the gateway does not know is a 422 `pin_unknown`, whose words name
+ * the next step. `signal` stops a lookup that a newer PIN replaced (M17).
+ */
+export function lookupPin(pin: string, signal?: AbortSignal): Promise<{ place: PinPlace }> {
+  return call<{ place: PinPlace }>(`/places/lookup?pin=${encodeURIComponent(pin)}`, { signal });
 }
 
 export function deleteRecord(
@@ -987,6 +997,11 @@ export type CrmModeBody = {
    * leaves it out.
    */
   stage_rules?: boolean;
+  /**
+   * CRX 11a (task 6240): `true` when `CRM_PLACES_ORGS` gives this Native CRM a
+   * place on each lead, contact and company. Each other CRM leaves it out.
+   */
+  places?: boolean;
 };
 
 /**

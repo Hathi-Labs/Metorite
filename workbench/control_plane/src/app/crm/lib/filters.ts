@@ -10,6 +10,7 @@
 // offers are derived from the entity, and the query is built from the chips.
 
 import { orderStageList } from "./board";
+import { placeQuery } from "./places";
 import { pickable } from "./emptyStages";
 import type { CrmMode } from "./connect";
 import type { CardSort } from "./nextActivity";
@@ -64,6 +65,9 @@ export type ListQuery = {
   lane_offset?: number;
   /** CRM-Q8: `custom.<key>.in` = the chosen options, joined by commas. */
   [custom: `custom.${string}`]: string | undefined;
+  /** CRX 11a: `place.country`, `place.state`, `place.city`, and `place=none`. */
+  [place: `place.${string}`]: string | undefined;
+  place?: string;
 };
 
 /**
@@ -101,6 +105,9 @@ export function extraQuery(entity: EntitySlug, view: CrmView): ListQuery {
   for (const [key, items] of Object.entries(view.custom)) {
     if (items.length > 0) query[`custom.${key}.in`] = items.join(",");
   }
+  // CRX 11a: the place filter, by the gateway's own names. The list, the board
+  // and the export all read this one builder.
+  Object.assign(query, placeQuery(view.place));
   return query;
 }
 

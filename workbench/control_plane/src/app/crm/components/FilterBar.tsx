@@ -83,7 +83,8 @@ import type { Chip } from "../lib/filters";
 import { clearFilters } from "../lib/savedViews";
 import type { EntitySlug } from "../lib/types";
 import type { CrmView } from "../lib/urlState";
-import { useFieldLayout } from "../lib/useCrmMode";
+import { useFieldLayout, usePlacesFlag } from "../lib/useCrmMode";
+import { INDIA, INDIA_STATES, countryOptions, type PlaceFilter } from "../lib/places";
 import { useLinkedWords } from "../lib/useLinkedWords";
 import { viewLabel, type SourceLabels } from "../lib/views";
 
@@ -161,7 +162,9 @@ export default function FilterBar({
     : layout?.studio === true
       ? customFilters(layout.fields, true)
       : picklistDefs(fieldDefs).map((def) => ({ def, kind: "options" }));
-  const fields = filterFields(entity, [...extra, ...custom], entity === null ? true : mirror).filter(
+  // CRX 11a: the place filter of the four lists, on the flag only.
+  const placesOn = usePlacesFlag(entity !== null);
+  const fields = filterFields(entity, [...extra, ...custom], entity === null ? true : mirror, placesOn).filter(
     (field) => dates || field.kind !== "range",
   );
   const linkedWords = useLinkedWords(view.linked, labels);
@@ -615,6 +618,9 @@ function FieldEditor({
       </div>
     );
   }
+  if (field.kind === "place") {
+    return <PlaceFilterEditor filter={view.place ?? {}} onChange={(place) => onChange({ ...view, place })} onDone={onDone} />;
+  }
   if (field.kind === "source") {
     return (
       <Choices
@@ -695,6 +701,84 @@ function FieldEditor({
         </Button>
       </div>
     </>
+  );
+}
+
+/**
+ * The editor of the place filter (CRX 11a): a country, a state of India or of
+ * another country, a city, or "Only records with no place". The gateway reads
+ * `place.country`, `place.state`, `place.city` and `place=none`, so the list,
+ * the board and the export hold the same records. A place and "no place" never
+ * go together: the gateway refuses the pair.
+ */
+function PlaceFilterEditor({
+  filter,
+  onChange,
+  onDone,
+}: {
+  filter: PlaceFilter;
+  onChange: (next: PlaceFilter | undefined) => void;
+  onDone: () => void;
+}) {
+  const india = !filter.country || filter.country === INDIA;
+  const set = (next: PlaceFilter) => {
+    const clean: PlaceFilter = {};
+    if (next.country) clean.country = next.country;
+    if (next.state?.trim()) clean.state = next.state;
+    if (next.city?.trim()) clean.city = next.city;
+    onChange(Object.keys(clean).length > 0 ? clean : undefined);
+  };
+  return (
+    <div className="flex flex-col gap-2" role="group" aria-label="Place">
+      <label className="flex items-center gap-2 text-xs text-foreground">
+        <Checkbox
+          size="sm"
+          checked={filter.none === true}
+          onChange={(event) => onChange(event.target.checked ? { none: true } : undefined)}
+        />
+        Only records with no place
+      </label>
+      {!filter.none && (
+        <>
+          <SelectButton
+            label="Country"
+            value={filter.country ?? ANY}
+            options={[{ value: ANY, label: "Any country" }, ...countryOptions()]}
+            onChange={(country) => set({ ...filter, country: country || undefined, state: undefined })}
+            widthClass="w-full"
+            filterAbove={10}
+          />
+          {india ? (
+            <SelectButton
+              label="State"
+              value={filter.state ?? ANY}
+              options={[{ value: ANY, label: "Any state" }, ...INDIA_STATES.map((n) => ({ value: n, label: n }))]}
+              onChange={(state) => set({ ...filter, state: state || undefined })}
+              widthClass="w-full"
+              filterAbove={10}
+            />
+          ) : (
+            <Input
+              inputSize="sm"
+              aria-label="State"
+              placeholder="State"
+              value={filter.state ?? ""}
+              onChange={(e) => set({ ...filter, state: e.target.value })}
+            />
+          )}
+          <Input
+            inputSize="sm"
+            aria-label="City"
+            placeholder="City"
+            value={filter.city ?? ""}
+            onChange={(e) => set({ ...filter, city: e.target.value })}
+          />
+        </>
+      )}
+      <Button size="sm" onClick={onDone}>
+        Done
+      </Button>
+    </div>
   );
 }
 

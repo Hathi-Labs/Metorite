@@ -103,6 +103,17 @@ def test_the_states_are_the_datameet_names() -> None:
     assert len(pd.STATE_CODE) == 36 and len(pd.ADMIN1_STATE) == 36
 
 
+def test_the_screen_lists_the_same_states() -> None:
+    """`lib/places.ts::INDIA_STATES` is the twin of this list, read from its source."""
+    import re
+    from pathlib import Path
+
+    source = (Path(__file__).resolve().parents[2] / "workbench" / "control_plane" / "src"
+              / "app" / "crm" / "lib" / "places.ts").read_text(encoding="utf-8")
+    block = source.split("export const INDIA_STATES", 1)[1].split("];", 1)[0]
+    assert re.findall(r'"([^"]+)"', block) == [name for name, _, _ in pd.INDIA_STATES]
+
+
 def test_each_pin_names_a_state_of_the_list_and_each_state_has_a_pin() -> None:
     named = {p.state_name for p in pd.pins().values()}
     assert named == DATAMEET_STATES
