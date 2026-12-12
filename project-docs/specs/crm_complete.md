@@ -1113,10 +1113,11 @@ A product list with no price (`app_manifests/crm_objects.py:66`). `wa_contacts.c
 | 10i. Campaigns (CRM-M8) and scopes (CRM-M6) | HIGH | owned by `crm_conversational.md` | Scopes: the word of each org |
 
 ### 10a. Stuck deals ask for action. STANDARD (CRM-M7, first part)
-- **Owner of the slice:** `crm_conversational.md` CRM-M7. It builds items 2 and 3 only: the p95 check of the provider, and the bell row.
+- **Owner of the slice:** `crm_conversational.md` CRM-M7. It builds items 2 and 3 only: the p95 check of the provider, and the row "N deals wait too long" in My Day. The bell half of item 3 stays open for an owner decision.
 - **A member can then:** open My Day and see "2 deals wait too long", with the next step.
 - **Change:** items 5 to 8 of CRM-M7 wait. Item 1 (the Mirror guard) waits for 7a. **Fence:** `test_feed_crm_kinds_r8.py`.
 - **Owner question:** none. The flip of `MY_DAY_PROVIDERS` is an owner act.
+- **Status: BUILT 2026-12-12 (task 6194, branch `crm-stuck-deals`, in review, no migration, dark).** The `deals_waiting` row and the p95 test are in. The row is a My Day card only, because the `crm` provider is feed-only. It does not reach the bell, and that half of item 3 needs an owner decision. #1443 item 4 (the creator, not the deal owner) is still open and needs its own slice.
 
 ### 10b. Who gets the new lead. HIGH, migration, R8
 - **Why:** Only a web form shares leads in turn. An imported, typed or mail lead has no owner rule.

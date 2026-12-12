@@ -93,7 +93,7 @@ PREF_KEYS: tuple[str, ...] = ("mutes", "open_in_app", "corrections", "hide_push_
                               "push_prompt", "rule_mutes", "block_notify", "setup",
                               "calendar_offer_later")
 #: The longest list of kinds that ``mutes`` and ``open_in_app`` take.
-MAX_KINDS = 39
+MAX_KINDS = 40
 #: The most lines that ``corrections`` takes.
 MAX_CORRECTIONS = 10
 #: The longest correction line.
@@ -118,7 +118,7 @@ def feed_kinds() -> frozenset[str]:
     ``timer_soon``, 36 after WS-STU I10a-2b added ``connection_broken``,
     37 after CRM-FORMS S8 added ``form_record``, 38 after LCJ-5 added
     ``connection_attention``, and 39 after PW-1 added ``followup_offer``,
-    which is ``MAX_KINDS``
+    and 40 after CRM-M7 item 3 added ``deals_waiting``, which is ``MAX_KINDS``
     (§5.9 item 10.6: a ticket that adds a kind raises the cap)."""
     return frozenset(feed_rank.BASE)
 

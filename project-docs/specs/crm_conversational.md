@@ -653,7 +653,17 @@ Task 2045, 2026-12-11, in review, no migration. It closes done-when 2, 3 and 6.
 4. "Remind me if this deal sits past Friday" makes a reminder on that deal.
 5. The card sends no message to anyone but the member.
 
-**Fence.** `tests/unit/test_crm_stuck_cards.py` (planned).
+**Fence.** `tests/unit/test_crm_stuck_cards.py`.
+
+**Build notes: items 2 and 3 (task 6194, built 2026-12-12, no migration, dark behind `MY_DAY_PROVIDERS`).** The `crm` provider gives one more row, the kind `deals_waiting`. It reads "2 deals wait too long" in My Day. It shows when two or more of my open deals pass their stage limit.
+
+Its one act opens the oldest deal through `sources.crm_href`. It ranks at 34, above `deal_quiet`. It sits in Needs you, and its reach class is `brief`. A Mirror org gets none, because the Mirror guard of `my_overdue_deals` stays (item 1 waits for 7a).
+
+The p95 check is `TestTheP95OfTheProvider` in `test_feed_crm_kinds_r8.py`. It uses 2,000 deals, 300 mine and 50 stuck, with a budget of 0.5 s. Before the flip, a person runs `METORITE_CRM_P95_RUNS=50 uv run pytest -q tests/unit/test_feed_crm_kinds_r8.py -k TheP95`.
+
+**Not done.** The bell half of item 3 stays open. The `crm` provider is feed-only, so the row never reaches the bell. A needs path would change the needs contract of `navigation_shell.md`, so the owner decides it.
+
+#1443 item 4 ("My follow-up" means the creator, `activities._MY_OPEN_FOLLOWUPS`) also stays open. It needs its own slice, because it matters for "setting a next step clears the card". Items 1 and 4 to 8 wait. The flip of `MY_DAY_PROVIDERS` is an owner act.
 
 ### CRM-M8. Campaigns (#1436) — Wave 4
 
