@@ -638,7 +638,6 @@ async def patch_record(
             await staged.moves(db, record_id, moved)  # CRX 4b: sent after the commit
         if entity is LEADS:
             _recompute_lead_name(record, values)
-            _drop_owner_reason(record, values)
         if merge is not None and (merge.put or merge.drop):
             values["custom"] = merge
         if not values:
@@ -648,16 +647,6 @@ async def patch_record(
             out = row_to_dict(row, entity.model)
     await staged.send()
     return out
-
-
-def _drop_owner_reason(record: Any, values: dict[str, Any]) -> None:
-    """CRX 10b: a new owner clears the reason of the rule that gave the old one.
-    A lead with no reason writes nothing more, so its UPDATE is as before."""
-    if not getattr(record, "owner_reason", None) or "owner_email" not in values:
-        return
-    old = str(getattr(record, "owner_email", None) or "").strip().lower()
-    if str(values["owner_email"] or "").strip().lower() != old:
-        values["owner_reason"] = None
 
 
 def _keep_lead_pipeline(record: Any, values: dict[str, Any]) -> None:

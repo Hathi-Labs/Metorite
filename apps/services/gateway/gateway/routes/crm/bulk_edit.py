@@ -393,11 +393,13 @@ async def _write_one(db: Any, entity: Entity, rid: str, change: Mapping[str, Any
     new = await records.patch_record(
         entity, rid, _payload(entity, key, value), user, within=db)
     # A lead can take its name from its company, so the diff reads each column.
+    # A key that the answer leaves out when it is None (``owner_reason``, CRX 10b)
+    # reads as None.
     moved = [k for k in old if k not in ("custom", "updated_at") and old[k] != new.get(k)]
     return "changed", None, [{
         "e": entity.slug, "id": rid, "a": "changed", "at": new["updated_at"],
         "was": old["updated_at"], "before": {k: old[k] for k in moved},
-        "after": {k: new[k] for k in moved},
+        "after": {k: new.get(k) for k in moved},
         "custom_before": {k: old["custom"][k] for k in [custom] if k in old["custom"]},
         "custom_after": {custom: new["custom"][custom]} if custom else {},
     }]

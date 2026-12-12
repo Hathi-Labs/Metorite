@@ -22,6 +22,10 @@ real ``/crm`` router and the real form door, with two organizations:
 9. A web form lead goes through the same pick, and its own cursor stays.
 10. Org A reads no rule of org B, names no member of org B, and its leads never
     take a rule of org B.
+11. Each path that gives a lead a new owner clears the reason: an import row, a
+    merge and a bulk edit. A lead with no reason keeps its NULL.
+12. A member who is only a guest is no member of a rule, and a pick skips them.
+13. A save waits for a pick that holds a row of its list, and then it ends.
 
 Without the database every test here SKIPS, and the run reads green. A skip is
 not a pass.
@@ -72,8 +76,10 @@ def la(ns, monkeypatch):
     monkeypatch.setattr(get_settings(), "crm_lead_assign_orgs", "*", raising=False)
 
     def wipe() -> None:
-        _exec(ns, "DELETE FROM crm_lead_assign_rules WHERE organization_id = ANY("
-                  "CAST(:o AS uuid[]))", o=[ns.org_a, ns.org_b])
+        for table in ("crm_lead_assign_rules", "crm_import_rows", "crm_import_runs",
+                      "crm_deleted_records", "crm_change_log"):
+            _exec(ns, f"DELETE FROM {table} WHERE organization_id = ANY("
+                      "CAST(:o AS uuid[]))", o=[ns.org_a, ns.org_b])
         _exec(ns, "DELETE FROM app_user WHERE email LIKE :d", d=f"%{DOMAIN}")
 
     wipe()
@@ -378,3 +384,127 @@ async def test_r8_org_a_never_reads_or_takes_a_rule_of_org_b(la, app_engine) -> 
                         "(CAST(:o AS uuid), 'B', 'lead') RETURNING id", o=la.org_b).id)
     r = await _call(la, _admin(la.org_a), "GET", f"{PATH}?pipeline_id={pipe}")
     assert r.status_code == 404, r.text
+
+
+# ── 11. Each path that changes the owner clears the reason ──────────────────
+
+
+def _reason(p: Any, lead_id: str) -> tuple[Any, Any]:
+    row = _q(p, "SELECT owner_email, owner_reason FROM crm_leads WHERE id = CAST(:i AS uuid)",
+             i=lead_id)[0]
+    return row.owner_email, row.owner_reason
+
+
+async def _ruled(p: Any, **body: Any) -> dict[str, Any]:
+    """A lead that the one member rule gave to Priya, with its reason."""
+    await _rules(p, p.org_a, [{"kind": "member", "emails": [PRIYA]}])
+    lead = await _lead(p, p.org_a, **body)
+    assert (lead["owner_email"], lead["owner_reason"]) == (PRIYA, "Rule 1: the rest")
+    return lead
+
+
+async def test_r8_an_import_row_with_an_owner_clears_the_reason(
+        la, app_engine, monkeypatch) -> None:
+    """Mutation: drop the CASE of ``core.update_row`` and the reason stays."""
+    from gateway.routes.crm import imports
+
+    from tests.unit.test_crm_imports_r8 import _import
+
+    monkeypatch.setattr(get_settings(), "crm_import_orgs", "*", raising=False)
+    monkeypatch.setattr(imports, "_spawn", lambda _org, _run: None)
+    lead = await _ruled(la, email="imp@x.test")
+    other = await _ruled(la, email="same@x.test")
+    raw = f"Name,Email,Owner\nImp,imp@x.test,{SAM}\nSame,same@x.test,{PRIYA}\n"
+    done = await _import(la, la.org_a, raw, patch={"on_match": "update"})
+    assert done["counts"]["changed"] >= 1, done
+    assert _reason(la, lead["id"]) == (SAM, None)
+    # The same owner is no new owner, so the reason stays.
+    assert _reason(la, other["id"]) == (PRIYA, "Rule 1: the rest")
+
+
+async def test_r8_a_merge_that_takes_the_other_owner_clears_the_reason(
+        la, app_engine, monkeypatch) -> None:
+    from tests.unit.test_crm_merge_r8 import _merge
+
+    monkeypatch.setattr(get_settings(), "crm_merge_orgs", "*", raising=False)
+    monkeypatch.setattr(get_settings(), "crm_recycle_bin_orgs", "*", raising=False)
+    kept = await _ruled(la, email="m1@x.test")
+    other = await _ok(la, la.org_a, "POST", "/leads",
+                      {"lead_name": "Other", "email": "m2@x.test", "owner_email": SAM},
+                      status=201, user=_rep(la.org_a))
+    await _merge(la, la.org_a, "leads", kept["id"], other["id"], "owner_email")
+    assert _reason(la, kept["id"]) == (SAM, None)
+
+
+async def test_r8_a_bulk_edit_and_a_patch_clear_the_reason_and_keep_a_null(
+        la, app_engine, monkeypatch) -> None:
+    from gateway.routes.crm import bulk_edit
+
+    from tests.unit.test_crm_bulk_edit_r8 import _bulk, _yes
+
+    monkeypatch.setattr(get_settings(), "crm_bulk_edit_orgs", "*", raising=False)
+    monkeypatch.setattr(bulk_edit, "is_admin", _yes)
+    ruled = await _ruled(la)
+    named = await _ok(la, la.org_a, "POST", "/leads", {"lead_name": "Named", "owner_email": RAJ},
+                      status=201, user=_rep(la.org_a))
+    await _bulk(la, la.org_a, "leads", {"field": "owner_email", "value": SAM})
+    assert _reason(la, ruled["id"]) == (SAM, None)
+    assert _reason(la, named["id"]) == (SAM, None)
+    # The chat writes through the same PATCH: the case of an address is no new owner.
+    again = await _ruled(la)
+    await _ok(la, la.org_a, "PATCH", f"/leads/{again['id']}", {"owner_email": PRIYA.upper()},
+              user=_rep(la.org_a))
+    assert _reason(la, again["id"])[1] == "Rule 1: the rest"
+
+
+# ── 12. A guest ─────────────────────────────────────────────────────────────
+
+
+def _guest(p: Any, org: str, email: str) -> None:
+    """*email* holds the role guest of *org*, and no other role."""
+    with p.admin_engine.begin() as c:
+        c.execute(text("INSERT INTO org_role (organization_id, slug, display_name, is_system, "
+                       "rank) VALUES (CAST(:o AS uuid), 'guest', 'Guest', true, 40) "
+                       "ON CONFLICT (organization_id, slug) DO NOTHING"), {"o": org})
+        c.execute(text("DELETE FROM user_role WHERE user_id = (SELECT id FROM app_user "
+                       "WHERE email = :e)"), {"e": email})
+        c.execute(text("INSERT INTO user_role (user_id, role_id, organization_id) SELECT u.id, "
+                       "r.id, r.organization_id FROM "
+                       "app_user u, org_role r WHERE u.email = :e AND r.organization_id = "
+                       "CAST(:o AS uuid) AND r.slug = 'guest'"), {"e": email, "o": org})
+
+
+async def test_r8_a_guest_is_no_member_of_a_rule_and_a_pick_skips_one(la, app_engine) -> None:
+    await _rules(la, la.org_a, [TURN])
+    _guest(la, la.org_a, RAJ)
+    r = await _call(la, _admin(la.org_a), "PUT", PATH,
+                    {"rules": [{"kind": "member", "emails": [RAJ]}]})
+    assert r.status_code == 422 and r.json()["detail"]["code"] == "not_a_member"
+    owners = [(await _lead(la, la.org_a))["owner_email"] for _ in range(4)]
+    assert owners == [PRIYA, SAM, PRIYA, SAM]
+
+
+# ── 13. One lock order ──────────────────────────────────────────────────────
+
+
+async def test_r8_a_save_holds_the_rows_that_a_pick_holds(la, app_engine) -> None:
+    """A save waits for a pick that holds a row, and then it ends. The save locks
+    the rows in ``(position, id)`` order, as a pick does (``_SAVE_HOLD_SQL``), so
+    the two cannot deadlock. This test proves the wait and the end, not the order."""
+    await _rules(la, la.org_a, [TURN])
+    rule = _q(la, "SELECT id FROM crm_lead_assign_rules WHERE organization_id = "
+                  "CAST(:o AS uuid)", o=la.org_a)[0]
+    conn = la.admin_engine.connect()
+    tx = conn.begin()
+    try:
+        # The lock that a pick takes on the row of its turn.
+        conn.execute(text("SELECT turn FROM crm_lead_assign_rules WHERE id = CAST(:i AS uuid) "
+                          "FOR UPDATE"), {"i": str(rule.id)})
+        save = asyncio.create_task(_rules(la, la.org_a, [{"kind": "member", "emails": [SAM]}]))
+        await asyncio.sleep(1.0)
+        assert not save.done(), "the save did not wait for the row of the pick"
+    finally:
+        tx.commit()
+        conn.close()
+    out = await asyncio.wait_for(save, timeout=20)
+    assert [r["emails"] for r in out["rules"]] == [[SAM]]

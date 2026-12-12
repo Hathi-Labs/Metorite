@@ -24,26 +24,35 @@ and the spaces do not count) or ``source`` (how the lead came in), or nothing
 ("the rest"). A rule gives the lead to one member, or to a list in turn.
 
 **The one pick** (:func:`pick_owner`). ``records.create_record`` (a typed lead,
-the chat, a mail lead), the import (``imports._make``) and the web form
-(``public_form._Owner``) call it for a NEW lead only. So the rule never changes
-the owner of a lead that exists. It returns None, and the caller keeps the owner
-of before, when:
+the chat, a mail lead) and the web form (``public_form._Owner``) call it for a
+NEW lead only. So the rule never changes the owner of a lead that exists. The
+import (``imports._make``) does NOT call it yet: the spec lists it as not built.
+It returns None, and the caller keeps the owner of before, when:
 
 * the org is off the flag (no SQL runs),
 * the maker of the lead named an owner. The caller does not call it then, so
   the owner that a person set always wins,
 * no rule fits, or no member of a rule that fits is active.
 
+**A guest gets no lead.** A member who holds the role ``guest`` and no other
+role is not a member of a rule: a save that names one is 422 ``not_a_member``,
+and a pick skips one. The round robin of a web form does not check the role,
+as before, so an org off the flag sees no change.
+
 **The turn** moves under one lock. :func:`pick_owner` locks the row of the rule
 (``FOR UPDATE``) and reads its cursor again before it moves it. Two leads at the
 same moment wait for each other, so 9 leads go 3, 3 and 3. The lock holds to the
-commit of the lead, and a lead that fails rolls the move back. A member who is
+commit of the lead, and a lead that fails rolls the move back. A save locks the
+rows of its list ``FOR UPDATE`` in the order ``(position, id)`` before its
+DELETE. A pick locks the rows in that same order, so the two cannot deadlock. A member who is
 not active is skipped, and the cursor goes past them. ``next_in_turn`` is the one
 step of a turn: the round robin of a web form uses it too.
 
 **Why** (:attr:`Pick.reason`): "Rule 1: source Expo". The pick stores it in
 ``crm_leads.owner_reason``, and the card and the chat show it beside the owner.
-A later change of the owner clears it (``records.patch_record``).
+A later change of the owner clears it in ``core.update_row``
+(``OWNER_REASON_CLEAR_SQL``), so each path clears it: a patch, the chat, a bulk
+edit, an import and a merge.
 
 Fence: ``tests/unit/test_crm_assign_r8.py`` (R8).
 """
@@ -102,13 +111,24 @@ _MOVE_SQL = (
     "UPDATE crm_lead_assign_rules SET turn = :t "
     "WHERE organization_id = CAST(:org AS uuid) AND id = CAST(:id AS uuid)"
 )
+#: A member who holds the role ``guest`` and no other role.
+_GUEST_ONLY = (
+    "EXISTS (SELECT 1 FROM user_role ur JOIN org_role r ON r.id = ur.role_id "
+    "WHERE ur.user_id = u.id AND r.slug = 'guest') AND NOT EXISTS (SELECT 1 FROM "
+    "user_role ur JOIN org_role r ON r.id = ur.role_id WHERE ur.user_id = u.id "
+    "AND r.slug <> 'guest')"
+)
+#: The members that a rule may name and give a lead to: active, and no guest.
 _ACTIVE_SQL = (
-    "SELECT lower(email) AS email FROM app_user "
+    "SELECT lower(email) AS email FROM app_user u "
     f"WHERE {ACTIVE_MEMBER_RULE} AND organization_id = CAST(:org AS uuid) "
-    "AND lower(email) = ANY(CAST(:emails AS text[]))"
+    "AND lower(email) = ANY(CAST(:emails AS text[])) "
+    f"AND NOT ({_GUEST_ONLY})"
 )
 #: A save of one list waits for another save of the same list.
 _LOCK_SQL = "SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"
+#: The rows of one list, locked in the order that a pick locks them.
+_SAVE_HOLD_SQL = _RULES_SQL + " FOR UPDATE"
 _DELETE_SQL = f"DELETE FROM crm_lead_assign_rules WHERE {_LIST}"
 _INSERT_SQL = (
     "INSERT INTO crm_lead_assign_rules (organization_id, id, pipeline_id, position, "
@@ -328,10 +348,10 @@ async def put_lead_assign(
         gone = [e for e in named if e not in live]
         if gone:
             raise _refused("not_a_member", f"{', '.join(gone)} is not an active member of "
-                           "your company. Pick another member.")
+                           "your company, or is a guest. Pick another member.")
         await db.execute(text(_LOCK_SQL), {"key": f"crm.lead_assign:{org}:{wanted or 'default'}"})
         params = {"org": org, "p": wanted}
-        old = {str(r.id): r for r in (await db.execute(text(_RULES_SQL), params)).fetchall()}
+        old = {str(r.id): r for r in (await db.execute(text(_SAVE_HOLD_SQL), params)).fetchall()}
         await db.execute(text(_DELETE_SQL), params)
         for position, rule in enumerate(rules):
             kept = old.get(str(rule.id or ""))

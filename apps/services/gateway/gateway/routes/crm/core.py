@@ -3206,6 +3206,19 @@ CUSTOM_MERGE_SQL = (
 )
 
 
+#: CRX 10b: a new owner of a lead clears the reason of the rule that gave the
+#: old one. This is the ONE place for it, so the patch, the import, the merge,
+#: the bulk edit and the chat cannot miss it. The right side of SET reads the
+#: old row. A lead with no reason keeps its NULL, and the case and the spaces
+#: of an address do not count as a new owner. Fence: ``test_crm_assign_r8.py``.
+OWNER_REASON_CLEAR_SQL = (
+    "owner_reason = CASE WHEN owner_reason IS NOT NULL "
+    "AND lower(btrim(COALESCE(owner_email, ''))) IS DISTINCT FROM "
+    "lower(btrim(COALESCE(CAST(:owner_email AS text), ''))) "
+    "THEN NULL ELSE owner_reason END"
+)
+
+
 async def update_row(
     db: Any, table: str, record_id: str, values: dict[str, Any],
     *, touch: bool = True,
@@ -3224,6 +3237,8 @@ async def update_row(
         assignments.append(CUSTOM_MERGE_SQL)
         bound["custom"] = json.dumps(merge.put)
         bound["custom_drop"] = list(merge.drop)
+    if table == "crm_leads" and "owner_email" in plain and "owner_reason" not in plain:
+        assignments.append(OWNER_REASON_CLEAR_SQL)
     if touch:
         assignments.append("updated_at = now()")
     return (await db.execute(
