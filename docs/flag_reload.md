@@ -1097,6 +1097,16 @@ so the flip is `enforcement-flip`.
 The sync deletes a mirror row that two complete weekly reads missed, with the
 guards of the core walk. It deletes mirror rows only, never a Zoho record.
 
+`CRM_PRICES_ORGS` lets the members read and change the prices of the catalog
+products (`crm_complete.md` §16, slice 10f-1). For each listed org that is also on
+`CRM_PRODUCTS_ORGS`, the `/crm/prices` routes answer, and `GET /crm/mode` says
+`prices` in Native mode. `*` lists every org, and the default is empty. Empty
+answers 404 on each `/crm/prices` route, and `GET /crm/mode` leaves out `prices`.
+
+Its one reader is `gateway.routes.crm.flags.prices_allowed`. Each request asks
+it, so a reload applies a change. A name in the list spends nothing, so the flip
+is `enforcement-flip`. The owner approves the flip first (D218).
+
 `CRM_PRODUCTS_ORGS` turns on the catalog product of the CRM
 (`operations_apps.md` §5.1, OPM-1b). For each listed org, `GET /crm/products`
 and `POST /crm/products` read and add products. `*` lists every org, and the

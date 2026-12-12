@@ -628,10 +628,13 @@ def test_each_call_of_the_six_passes_a_viewer() -> None:
     # company makes: each read and write passes a Viewer of the session member.
     # WF-2c adds the post of a web form to such a module: no member makes that
     # record, so the Viewer is one fixed address that no member has.
+    # CRX 10f-1 (task 6199) adds the prices of a catalog product: each read,
+    # create, change and import passes a Viewer of the session member.
     assert readers == {"apps/services/gateway/gateway/routes/studio/invoke.py",
                        "apps/services/gateway/gateway/routes/studio/files.py",
                        "apps/services/gateway/gateway/routes/crm/form_module.py",
                        "apps/services/gateway/gateway/routes/crm/own_modules.py",
+                       "apps/services/gateway/gateway/routes/crm/prices.py",
                        "apps/services/gateway/gateway/routes/crm/products.py",
                        "apps/services/gateway/gateway/studio/ops_opening_load.py",
                        "apps/services/gateway/gateway/studio/batch_store.py",

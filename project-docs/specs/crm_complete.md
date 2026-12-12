@@ -1107,7 +1107,8 @@ A product list with no price (`app_manifests/crm_objects.py:66`). `wa_contacts.c
 | 10c. Which lead first | STANDARD | `CRM_LEAD_POINTS_ORGS` | No |
 | 10d. The customer card (CRM-SIG-1, task 2435) | HIGH | owned by `crm_conversational.md` §14 | No |
 | 10e. WhatsApp on the record | HIGH, R8 | `CRM_RECORD_WHATSAPP_ORGS` | Whose chats, with a safe default |
-| 10f. Prices on products (CRX-3a) | HIGH, migration, R8 (money) | `CRM_PRICES_ORGS` | Where the prices are, with a safe default |
+| 10f-1. Prices on products (CRX-3a), no cost. **Built, dark** | HIGH, R8 (money), no migration | `CRM_PRICES_ORGS` | Where the prices are, with a safe default |
+| 10f-2. The cost that named people read | HIGH, R8 (money) | `CRM_PRICES_ORGS` | No. It waits for C8b |
 | 10g. A quote, as a draft (CRX-3b) | HIGH, migration, R8 (money) | `CRM_QUOTES_ORGS` | The tax rules |
 | 10h. Send a quote, and "I accept" | HIGH | not named yet | **Yes.** Mail to a customer, a public page |
 | 10i. Campaigns (CRM-M8) and scopes (CRM-M6) | HIGH | owned by `crm_conversational.md` | Scopes: the word of each org |
@@ -1157,7 +1158,18 @@ A product list with no price (`app_manifests/crm_objects.py:66`). `wa_contacts.c
 - **Files:** `activities.py`, `routes/whatsapp/`, `Timeline.tsx`. **Fence:** `test_crm_whatsapp_timeline_r8.py` (new).
 - **Owner question:** may the sales team see the chats of the company number on a deal? Safe default: no. A member sees their own chats only.
 
-### 10f. Prices on products (CRX-3a). HIGH, migration, R8
+### 10f. Prices on products (CRX-3a). HIGH, R8
+- **Status: 10f-1 BUILT 2026-12-12 (task 6199, branch `crm-prices`, dark, no migration). 10f-2 waits for C8b.** The owner split 10f in two on 2026-12-12, because no seam yet lets named people read one field.
+- **10f-1 (built).** The object `price` of the system package `crm`: product, amount, currency, valid from, valid to. It has no cost field and no `access` list, so each member who passes the CRM gates reads each price, as a product. `routes/crm/prices.py` holds four routes: the list of one product, a new price, a change, and the import of a price list. The flag is `CRM_PRICES_ORGS`, and the routes need `CRM_PRODUCTS_ORGS` too. The Products tab of the CRM shows while both are on. A price is a Studio record, so it needs no migration.
+  - **The start-day rule.** A price has started when its start day is today or earlier, in UTC. A new price starts today or later (422 `price_in_past`). A change of a started price is 409 `price_started`, with no write. The member adds a new price in its place. The price of a day is the price with the latest start day on or before that day.
+  - **Mirror.** Each write gives 409 `mirror_mode_create`, because Zoho owns the products of a Mirror org. The read works in each mode.
+  - **The import.** `gateway/table_file.py` reads the file, and the cell rules of `import_plan.py` read each number and day. One bad row refuses the whole file and adds nothing.
+  - **The chat tools.** The dark pack `crm-prices` holds `crm_list_products`, `crm_list_prices`, `crm_add_price` and `crm_change_price`. Each one sends the route of the Products tab, so each rule holds. Each write shows one card first. The import stays class X, because it is a file upload. A new product has no screen yet, so `POST /crm/products` stays class X.
+  - **The flag and the room.** Only the prices routes ask for the object `price` (`packages_store.SYSTEM_WAIT_FOR_ROOM`). So no org off `CRM_PRICES_ORGS` gets it. A price takes 3 hot fields of the 96 of an org. An org with no room for them keeps each product and module route, and each price route answers 409 `catalog_no_room`.
+  - **The Products tab.** It reads 50 products a page, by SKU, and says "1–50 of M". A search keeps the SKUs that hold its text. With the flag off, `?tab=products` goes to the default tab.
+  - **Fences:** `test_crm_product_owner.py` (section 8), `test_crm_price_tools.py` and `test_crm_prices_r8.py`.
+- **10f-2 (open).** The cost, a field that only named people read (D263). It uses the `hide` grants of C8a (`studio_access.py`) on the object `price`. It waits for the role map of C8b (task 1416, after J2, task 1200). The chat and script paths need C8c to C8e. **Acceptance (R8):** a member with no right to the cost gets no cost from the screen, the export, the chat or a script.
+- **10g needs only 10f-1.** A quote takes the price, and not the cost.
 - **Why:** A quote needs a price that a person set, and not one that the AI wrote.
 - **A member can then:** open Products, and read and change the price, the currency and the day it starts.
 - **What exists:** the Studio object `product` with SKU, name, HSN code, GST rate and unit (`crm_objects.py:66`). D205.7: one source of price. FO-30 asks for a price for each currency and region.
@@ -1166,7 +1178,7 @@ A product list with no price (`app_manifests/crm_objects.py:66`). `wa_contacts.c
 - **Files:** `crm_objects.py`, `products.py`, a Products screen. **Fence:** `test_crm_product_owner.py`, `test_crm_prices_r8.py` (new).
 - **Owner question:** where is the price list today: Zoho Books, a spreadsheet, Drive or sent mail? Safe default: a person types the prices or uploads one Excel file. We connect nothing.
 
-### 10g. A quote, as a draft (CRX-3b). HIGH, migration, R8. After 10f
+### 10g. A quote, as a draft (CRX-3b). HIGH, migration, R8. After 10f-1
 - **Why:** This is step 4 of the plan page `project-docs/research/brand_and_proposals_2026-12/index.html`.
 - **A member can then:** press Make a quote on a deal, change the lines, and download a PDF marked DRAFT.
 - **Change:** `crm_quotes` and `crm_quote_lines`. Code takes each price from 10f and works out the tax and the total. The AI writes no number. A line with no price says "Needs a price", and the total waits. The page opens in the document editor (`artifact_management.md` AM-12), and the PDF comes from the one seam `gateway/pdf_render.py`.
@@ -1183,7 +1195,7 @@ A product list with no price (`app_manifests/crm_objects.py:66`). `wa_contacts.c
 ### 10i. Campaigns and scopes
 - **CRM-M8** (task 1436) and **CRM-M6** (task 1434) keep their slices in `crm_conversational.md`. CRM-M6 goes before a company with more than one sales team. The nudges of WS-CH get their own cut in SLH-0 (task 2770).
 
-**Order.** 10a, 10b and 10c first, then 8a feeds 10d. 10f, then 10g. **In parallel:** 10b with 10f, because they share no file.
+**Order.** 10a, 10b and 10c first, then 8a feeds 10d. 10f-1, then 10g. 10f-2 after C8b. **In parallel:** 10b with 10f, because they share no file.
 
 **Close of rung 10:** a new lead gets an owner. The member opens the best lead and makes a draft quote.
 

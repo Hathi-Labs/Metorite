@@ -1305,6 +1305,18 @@ SYSTEM_MANIFESTS: Mapping[str, Mapping[str, Any]] = {
     crm_objects.PACKAGE: crm_objects.MANIFEST,
 }
 
+#: The objects of each system package that join an org only on two terms
+#: (CRX 10f-1). A caller of :func:`ensure_system_package` names the object in
+#: *want*, which the route of a dark feature does only behind its flag. And
+#: the hot budget of the org holds it. :func:`_sync_system` leaves such an
+#: object out until both hold. So a dark object is never made while its flag
+#: is off, and it never refuses the objects of before. An object that the org
+#: holds already stays, because the sync never drops one. Fence:
+#: ``tests/unit/test_crm_prices_r8.py``.
+SYSTEM_WAIT_FOR_ROOM: Mapping[str, frozenset[str]] = {
+    crm_objects.PACKAGE: frozenset(crm_objects.WAIT_FOR_ROOM),
+}
+
 #: The display name of the anchor row of each system package.
 _SYSTEM_NAMES: Mapping[str, str] = {crm_objects.PACKAGE: "CRM"}
 
@@ -1429,7 +1441,8 @@ async def read_system_package(db: Any, package: str) -> SystemPackage | None:
     return None if row is None else SystemPackage(id=str(row[0]), owner=owner)
 
 
-async def ensure_system_package(db: Any, package: str) -> SystemPackage:
+async def ensure_system_package(db: Any, package: str, *,
+                                want: Collection[str] = ()) -> SystemPackage:
     """Make sure that the bound org holds the anchor row of the system
     package *package* and its objects, as :data:`SYSTEM_MANIFESTS` says.
 
@@ -1453,13 +1466,35 @@ async def ensure_system_package(db: Any, package: str) -> SystemPackage:
     refusal of the sync raises ``objects_store.ObjectsOutOfSync``, and the
     caller's transaction rolls back, so no row stays.
 
+    **The waiting objects** (CRX 10f-1). An object of
+    :data:`SYSTEM_WAIT_FOR_ROOM` joins only when *want* names it and the org
+    has room. Each other call keeps the fast path while the stored manifest
+    lacks only such objects that *want* does not name.
+
     Raises :class:`PackageStoreError` for an unknown package."""
     manifest = _system_manifest(package)
     owner = system_owner(package)
+    wanted = frozenset(want)
     row = (await db.execute(text(_SYSTEM_GET_SQL), {"owner": owner})).first()
-    if row is not None and _code_hash(_json_doc(row[1])) == _code_hash(manifest):
+    if row is not None and _in_step(package, _json_doc(row[1]), manifest, wanted):
         return SystemPackage(id=str(row[0]), owner=owner)
-    return await _sync_system(db, package, manifest)
+    return await _sync_system(db, package, manifest, want=wanted)
+
+
+def _in_step(package: str, stored: Mapping[str, Any], manifest: Mapping[str, Any],
+             wanted: frozenset[str]) -> bool:
+    """True when the code part of *stored* is *manifest*, or *manifest* less
+    some waiting objects that *wanted* does not name (CRX 10f-1). Reads
+    nothing, so the fast path stays one statement."""
+    if _code_hash(stored) == _code_hash(manifest):
+        return True
+    waiting = SYSTEM_WAIT_FOR_ROOM.get(package, frozenset()) - wanted
+    if not waiting:
+        return False
+    have = {o.get("name") for o in _objects_of(stored) if isinstance(o, Mapping)}
+    less = [o for o in _objects_of(manifest)
+            if not (isinstance(o, Mapping) and o.get("name") in waiting and o.get("name") not in have)]
+    return _code_hash(stored) == _code_hash({**manifest, "objects": less})
 
 
 async def add_org_object(db: Any, actor: str, package: str,
@@ -1520,7 +1555,8 @@ def _merged_text(doc: dict[str, Any], *, adding: bool) -> str:
 
 async def _sync_system(db: Any, package: str, manifest: dict[str, Any], *,
                        add: Mapping[str, Any] | None = None,
-                       actor: str | None = None) -> SystemPackage:
+                       actor: str | None = None,
+                       want: frozenset[str] = frozenset()) -> SystemPackage:
     """Bring the anchor row of *package* to *manifest* plus the objects of the
     org, and the stored objects to both. The one writer of that row.
 
@@ -1552,6 +1588,7 @@ async def _sync_system(db: Any, package: str, manifest: dict[str, Any], *,
         if add is not None:
             _check_org_room(own, add)
             own.append(dict(add))
+        manifest = await _fitting(db, package, manifest, pid, add, want)
         doc = {**manifest, "objects": [*_objects_of(manifest), *own]}
         if manifest_hash(stored) != manifest_hash(doc):
             encoded = _merged_text(doc, adding=add is not None)
@@ -1563,6 +1600,49 @@ async def _sync_system(db: Any, package: str, manifest: dict[str, Any], *,
             objects=[*_objects_of(manifest), *([dict(add)] if add is not None else [])],
             keep=frozenset(str(o["name"]) for o in _org_objects(stored)))
     return SystemPackage(id=pid, owner=owner)
+
+
+def _hot_of(obj: Any) -> int:
+    """The hot fields of one object of a manifest."""
+    fields = obj.get("fields") if isinstance(obj, Mapping) else None
+    return sum(1 for f in fields or [] if isinstance(f, Mapping) and f.get("hot"))
+
+
+async def _fitting(db: Any, package: str, manifest: dict[str, Any], pid: str,
+                   add: Mapping[str, Any] | None, want: frozenset[str]) -> dict[str, Any]:
+    """*manifest* with each new object of :data:`SYSTEM_WAIT_FOR_ROOM` left
+    out that *want* does not name, or that the hot budget of the org cannot
+    hold (CRX 10f-1).
+
+    The caller holds the ``apps`` row ``FOR UPDATE``, so this call takes the
+    org lock next: the one lock order. Each other new object, and *add*,
+    takes its room first. A waiting object that the org holds already stays,
+    because the sync never drops an object. The order of the manifest decides
+    between two waiting objects. A package with no waiting object reads
+    nothing and answers *manifest* as it is."""
+    waiting = SYSTEM_WAIT_FOR_ROOM.get(package, frozenset())
+    if not waiting:
+        return manifest
+    await objects_store.lock_org(db)
+    have = {o.name for o in await objects_store.list_objects(db, pid)}
+    fresh = [o for o in _objects_of(manifest)
+             if isinstance(o, Mapping) and o.get("name") not in have]
+    room = await objects_store.hot_room(db) - _hot_of(add)
+    room -= sum(_hot_of(o) for o in fresh if o.get("name") not in waiting)
+    left_out: set[str] = set()
+    for obj in fresh:
+        if obj.get("name") in waiting:
+            if obj.get("name") not in want or _hot_of(obj) > room:
+                left_out.add(str(obj.get("name")))
+            else:
+                room -= _hot_of(obj)
+    if not left_out:
+        return manifest
+    if left_out & want:
+        _log.warning("studio.system.waits_for_room", package=package,
+                     objects=sorted(left_out & want))
+    return {**manifest, "objects": [o for o in _objects_of(manifest)
+                                    if not (isinstance(o, Mapping) and o.get("name") in left_out)]}
 
 
 async def set_org_object_options(db: Any, package: str, name: str, key: str,

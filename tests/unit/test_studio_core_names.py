@@ -234,11 +234,14 @@ def test_a2_takes_an_object_of_a_system_package_and_names_no_crm_record() -> Non
 
 
 def test_the_system_objects_equal_the_system_manifests() -> None:
+    from acb_common.app_manifests import crm_objects
     from gateway.studio import packages_store
 
-    assert set(sf.SYSTEM_OBJECT_TARGETS) == {
-        f"{pkg}.{o['name']}" for pkg, m in packages_store.SYSTEM_MANIFESTS.items()
-        for o in m["objects"]}
+    declared = {f"{pkg}.{o['name']}" for pkg, m in packages_store.SYSTEM_MANIFESTS.items()
+                for o in m["objects"]}
+    # CRX 10f-1: each target is a declared object, and only the price is left out.
+    assert set(sf.SYSTEM_OBJECT_TARGETS) <= declared
+    assert declared - set(sf.SYSTEM_OBJECT_TARGETS) == {f"crm.{crm_objects.PRICE}"}
 
 
 def test_a_bare_name_that_is_no_core_name_still_needs_a_declared_object() -> None:

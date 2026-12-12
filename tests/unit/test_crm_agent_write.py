@@ -66,6 +66,9 @@ from tests.unit._crm_form_fakes import DRAFT_FORM_ID as _DRAFT_FORM_ID
 from tests.unit._crm_form_fakes import FORM_ID as _FORM_ID
 from tests.unit._crm_form_fakes import NOT_MINE as NOT_FORM
 from tests.unit._crm_form_fakes import form_answer
+from tests.unit._crm_price_fakes import LATER_ID as _LATER_PRICE
+from tests.unit._crm_price_fakes import NOT_MINE as NOT_PRICE
+from tests.unit._crm_price_fakes import price_answer
 from tests.unit._crm_module_fakes import NOT_MINE as NOT_MODULE
 from tests.unit._crm_module_fakes import module_answer
 from tests.unit._crm_record_fakes import NOT_MINE as NOT_RECORD
@@ -220,6 +223,10 @@ def _setup(call: dict) -> Any:
     module = module_answer(call)
     if module is not NOT_MODULE:
         return module
+    # CRX 10f-1 (task 6199): the products and their prices.
+    price = price_answer(call)
+    if price is not NOT_PRICE:
+        return price
     if path.startswith(("/crm/statuses/", "/crm/lost-reasons")) and method in ("POST", "PATCH"):
         # CRM-M2e (task 3951): the set-up writes answer the row they wrote.
         made = path.rsplit("/", 1)[-1] if method == "PATCH" else str(uuid4())
@@ -1910,3 +1917,11 @@ _CALLS["crm_publish_form_changes"] = lambda: _M.crm_publish_form_changes(_DRAFT_
 _CALLS["crm_restore_form"] = lambda: _M.crm_restore_form(_DRAFT_FORM_ID)
 _CARD_MUST_NAME["crm_publish_form_changes"] = "«Demo request» → «Demo today»"
 _CARD_MUST_NAME["crm_restore_form"] = "Visitors see nothing new until a CRM admin publishes them."
+
+# CRX 10f-1 (task 6199): a price of a catalog product. Each reads the product and
+# its prices first, so the card names the product and the price of today.
+_WRITE_TOOLS += ["crm_add_price", "crm_change_price"]
+_CALLS["crm_add_price"] = lambda: _M.crm_add_price("PRN-1", "1400", valid_from="2027-05-01")
+_CALLS["crm_change_price"] = lambda: _M.crm_change_price("PRN-1", _LATER_PRICE, amount="1350")
+_CARD_MUST_NAME["crm_add_price"] = "«PRN-1» · «3D printer»"
+_CARD_MUST_NAME["crm_change_price"] = "«1300.00» → «1350»"

@@ -115,6 +115,8 @@ const CRM_WRITES: ReadonlySet<string> = new Set([
   "crm_module_from_form",
   // WF-3c (task 6092): the changes of a live form.
   "crm_publish_form_changes", "crm_restore_form",
+  // CRX 10f-1 (task 6199): a price of a catalog product.
+  "crm_add_price", "crm_change_price",
 ]);
 
 /** Knowledge write tools: a proposal lands in the review queue. */
