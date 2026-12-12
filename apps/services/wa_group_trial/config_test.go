@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"log"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Not random, so that no scan takes it for a real secret.
@@ -26,7 +28,19 @@ func goodEnv(t *testing.T) map[string]string {
 		"WA_GROUP_TRIAL_SECRET":    testSecret,
 		"WA_GROUP_TRIAL_KEY_FILE":  key,
 		"WA_GROUP_TRIAL_STATE_DIR": filepath.Join(dir, "state"),
+		"WA_GROUP_TRIAL_CONTROL":   freePort(t),
 	}
+}
+
+// freePort is a loopback address that nothing holds now.
+func freePort(t *testing.T) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	return l.Addr().String()
 }
 
 func TestAGoodEnvironmentLoads(t *testing.T) {
@@ -36,6 +50,17 @@ func TestAGoodEnvironmentLoads(t *testing.T) {
 		if _, err := loadConfig(func(n string) string { return env[n] }); err != nil {
 			t.Errorf("%s: %v", address, err)
 		}
+	}
+	for _, address := range []string{"127.0.0.1:8096", "http://127.0.0.1:8096", "[::1]:8096", "127.0.0.2:8096"} {
+		env["WA_GROUP_TRIAL_CONTROL"] = address
+		if _, err := loadConfig(func(n string) string { return env[n] }); err != nil {
+			t.Errorf("%s: %v", address, err)
+		}
+	}
+	delete(env, "WA_GROUP_TRIAL_CONTROL")
+	c, err := loadConfig(func(n string) string { return env[n] })
+	if err != nil || c.control != "127.0.0.1:8096" || c.maxDevices != 20 {
+		t.Errorf("the defaults are %q and %d (%v)", c.control, c.maxDevices, err)
 	}
 }
 
@@ -76,12 +101,19 @@ func TestAMissingOrUnsafeSettingRefusesTheStart(t *testing.T) {
 		"a key open to the world":   keyFile(testKey, 0o604),
 		"a key the group may write": keyFile(testKey, 0o660),
 		"a state folder that moves": set("STATE_DIR", "state"),
+		"a control on 0.0.0.0":      set("CONTROL", "0.0.0.0:8096"),
+		"a control on the LAN":      set("CONTROL", "10.0.0.5:8096"),
+		"a control by a name":       set("CONTROL", "metorite.example.com:8096"),
+		"a control with no port":    set("CONTROL", "127.0.0.1"),
+		"a control with a path":     set("CONTROL", "http://127.0.0.1:8096/v2"),
+		"a cap of zero":             set("MAX_DEVICES", "0"),
+		"a cap that is no number":   set("MAX_DEVICES", "twenty"),
 	} {
 		t.Run(name, func(t *testing.T) {
 			env := goodEnv(t)
 			spoil(t, env)
 			var out bytes.Buffer
-			code := start(context.Background(), []string{"run"}, func(n string) string { return env[n] }, os.Stdout, log.New(&out, "", 0))
+			code := start(context.Background(), []string{"run"}, func(n string) string { return env[n] }, log.New(&out, "", 0))
 			if code != exitRefused || !strings.HasPrefix(out.String(), "refused to start: ") {
 				t.Errorf("exit %d, log %q", code, out.String())
 			}
@@ -107,37 +139,46 @@ func TestAKeyThatTheGroupMayReadIsGood(t *testing.T) {
 	}
 }
 
-func TestRunNeedsAPairedDevice(t *testing.T) {
+// Done-when 1: the service starts idle with no device, and it does not exit.
+// It ends only on a signal.
+func TestRunStartsIdle(t *testing.T) {
 	env := goodEnv(t)
-	getenv := func(n string) string { return env[n] }
-	var out bytes.Buffer
-	if code := start(context.Background(), []string{"run"}, getenv, os.Stdout, log.New(&out, "", 0)); code != exitRefused ||
-		!strings.Contains(out.String(), "no device is paired") {
-		t.Errorf("exit %d, log %q", code, out.String())
+	ctx, cancel := context.WithCancel(context.Background())
+	out := &syncBuffer{}
+	ended := make(chan int, 1)
+	go func() {
+		ended <- start(ctx, []string{"run"}, func(n string) string { return env[n] }, log.New(out, "", 0))
+	}()
+	eventually(t, "the control address", func() bool {
+		c, err := net.Dial("tcp", env["WA_GROUP_TRIAL_CONTROL"])
+		if err == nil {
+			_ = c.Close()
+		}
+		return err == nil
+	})
+	select {
+	case code := <-ended:
+		t.Fatalf("the service exited with %d: %s", code, out)
+	case <-time.After(200 * time.Millisecond):
 	}
-	// Now the store exists. A start with another key refuses, and says why.
-	out.Reset()
-	if err := os.Chmod(env["WA_GROUP_TRIAL_KEY_FILE"], 0o600); err != nil {
-		t.Fatal(err)
+	if !strings.Contains(out.String(), "with 0 devices") {
+		t.Errorf("log %q", out)
 	}
-	if err := os.WriteFile(env["WA_GROUP_TRIAL_KEY_FILE"], []byte(otherKey), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if code := start(context.Background(), []string{"run"}, getenv, os.Stdout, log.New(&out, "", 0)); code != exitRefused ||
-		!strings.Contains(out.String(), errStoreKey.Error()) {
-		t.Errorf("exit %d, log %q", code, out.String())
+	cancel()
+	if code := <-ended; code != exitDone {
+		t.Errorf("exit %d", code)
 	}
 }
 
-// A QR code and a group name go on a screen. A file or a pipe is not one.
-func TestTheScreenCommandsNeedATerminal(t *testing.T) {
-	pipe, err := os.CreateTemp(t.TempDir(), "screen")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, args := range [][]string{{"pair"}, {"groups"}, {}, {"send"}, {"run", "now"}} {
+// The pairing is in the app now: `pair` and `groups` are gone.
+func TestAWrongCommandIsRefused(t *testing.T) {
+	for _, args := range [][]string{
+		{"pair"}, {"groups"}, {}, {"send"}, {"run", "now"}, {"adopt"}, {"adopt", "../x"},
+		{"adopt", "00000000-0000-4000-8000-000000000AAA"}, {"resume", "120363000000000001@g.us"},
+		{"resume", testOrg, "x"}, {"resume", "x", "120363000000000001@g.us"},
+	} {
 		var out bytes.Buffer
-		if code := start(context.Background(), args, func(string) string { return "" }, pipe, log.New(&out, "", 0)); code != exitRefused {
+		if code := start(context.Background(), args, func(string) string { return "" }, log.New(&out, "", 0)); code != exitRefused {
 			t.Errorf("%v: exit %d", args, code)
 		}
 	}
@@ -168,33 +209,36 @@ func TestResumeReadsAStoppedGroupAgain(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	s := testStore(t, filepath.Join(dir, storeFile), testKey)
+	device := filepath.Join(dir, devicesDir, testOrg)
+	if err := os.MkdirAll(device, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	s := testOrgStore(t, device, testOrg)
 	for _, g := range []string{"120363000000000001@g.us", "120363000000000002@g.us"} {
 		if err := s.stopGroup(context.Background(), g); err != nil {
 			t.Fatal(err)
 		}
 	}
 	_ = s.Close()
-	pipe, err := os.CreateTemp(t.TempDir(), "screen")
-	if err != nil {
-		t.Fatal(err)
-	}
 	run := func(args ...string) (int, string) {
 		var out bytes.Buffer
-		return start(context.Background(), args, getenv, pipe, log.New(&out, "", 0)), out.String()
+		return start(context.Background(), args, getenv, log.New(&out, "", 0)), out.String()
 	}
-	if code, out := run("resume", "120363000000000001@g.us"); code != exitDone || !strings.Contains(out, "read again") {
+	if code, out := run("resume", testOrg, "120363000000000001@g.us"); code != exitDone || !strings.Contains(out, "read again") {
 		t.Errorf("exit %d, log %q", code, out)
 	}
-	if code, out := run("resume", "120363000000000001@g.us"); code != exitDone || !strings.Contains(out, "not stopped") {
+	if code, out := run("resume", testOrg, "120363000000000001@g.us"); code != exitDone || !strings.Contains(out, "not stopped") {
 		t.Errorf("exit %d, log %q", code, out)
 	}
-	for _, bad := range [][]string{{"resume"}, {"resume", "'; DROP TABLE x"}, {"resume", "919800000002@s.whatsapp.net"}, {"resume", "1@g.us", "2@g.us"}} {
+	for _, bad := range [][]string{
+		{"resume", testOrg}, {"resume", testOrg, "'; DROP TABLE x"}, {"resume", testOrg, "919800000002@s.whatsapp.net"},
+		{"resume", otherOrg, "120363000000000002@g.us"},
+	} {
 		if code, _ := run(bad...); code != exitRefused {
 			t.Errorf("%v: exit %d", bad, code)
 		}
 	}
-	got, err := testStore(t, filepath.Join(dir, storeFile), testKey).stoppedGroups(context.Background())
+	got, err := testOrgStore(t, device, testOrg).stoppedGroups(context.Background())
 	if err != nil || len(got) != 1 || !got["120363000000000002@g.us"] {
 		t.Errorf("stopped %v, %v", got, err)
 	}

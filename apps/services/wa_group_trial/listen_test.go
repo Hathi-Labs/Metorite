@@ -17,10 +17,11 @@ import (
 
 // allowed is each method of the whatsmeow client that this source may name.
 // None of them sends a message, a read receipt or a presence, or joins a
-// group. The pairing is the exception: GetQRChannel and Connect pair a device.
+// group. The pairing and the logout are the two exceptions: GetQRChannel and
+// Connect pair a device, and Logout ends one at WhatsApp (D272).
 var allowed = []string{
 	"AddEventHandlerWithSuccessStatus", "Connect", "DecryptSecretEncryptedMessage",
-	"Disconnect", "GetJoinedGroups", "GetQRChannel",
+	"Disconnect", "GetJoinedGroups", "GetQRChannel", "Logout",
 }
 
 func sources(t *testing.T) map[string]*ast.File {
@@ -122,8 +123,8 @@ func TestTheSourceReadsItsOwnEnvironment(t *testing.T) {
 			return true
 		})
 	}
-	if read != 4 {
-		t.Errorf("the source reads %d settings, not 4", read)
+	if read != 6 {
+		t.Errorf("the source reads %d settings, not 6", read)
 	}
 }
 

@@ -1,12 +1,13 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "POST /internal/team-chats/ingest, the body",
+  "title": "POST /internal/team-chats/ingest, the plain body of version 2 (team_chats.md 7.12.2)",
   "type": "object",
   "$defs": {
     "messages": {
       "type": "object",
       "additionalProperties": false,
       "required": [
+        "device",
         "group_id",
         "messages"
       ],
@@ -22,7 +23,15 @@
           "minItems": 1,
           "items": {
             "$ref": "#/$defs/message"
-          }
+          },
+          "maxItems": 100
+        },
+        "device": {
+          "description": "The JID of the linked device that read the message. The gateway checks it against the device row of the org in the signed header.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255,
+          "pattern": "^[^@\\s]+@s\\.whatsapp\\.net$"
         }
       }
     },
@@ -31,6 +40,7 @@
       "type": "object",
       "additionalProperties": false,
       "required": [
+        "device",
         "gap"
       ],
       "properties": {
@@ -97,6 +107,13 @@
               }
             }
           ]
+        },
+        "device": {
+          "description": "The JID of the linked device that read the message. The gateway checks it against the device row of the org in the signed header.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255,
+          "pattern": "^[^@\\s]+@s\\.whatsapp\\.net$"
         }
       },
       "allOf": [

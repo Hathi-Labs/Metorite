@@ -2,12 +2,8 @@ package main
 
 import (
 	"context"
-	"errors"
-	"fmt"
-	"io"
 	"time"
 
-	"github.com/skip2/go-qrcode"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/store"
@@ -19,8 +15,9 @@ import (
 
 // linkedDevice is every call that this service makes on the whatsmeow client,
 // and no other file imports that client. The service listens, so no method
-// here sends a message, a read receipt or a presence, or joins a group.
-// listen_test.go pins this list.
+// here sends a message, a read receipt or a presence, or joins a group. The
+// pairing (GetQRChannel and Connect) and the logout are its only acts that
+// change a state at WhatsApp. listen_test.go pins this list.
 //
 // The one exception is the protocol itself, which whatsmeow runs without a call
 // from us. It pairs, keeps the connection alive, uploads its keys, acknowledges
@@ -31,9 +28,13 @@ type linkedDevice interface {
 	GetQRChannel(ctx context.Context) (<-chan whatsmeow.QRChannelItem, error)
 	Connect() error
 	Disconnect()
+	Logout(ctx context.Context) error
 	GetJoinedGroups(ctx context.Context) ([]*types.GroupInfo, error)
 	DecryptSecretEncryptedMessage(ctx context.Context, e *events.Message) (*waE2E.Message, error)
 }
+
+// newClient makes the client of one device. A test gives a fake one.
+type newClient func(device *store.Device, log waLog.Logger, onEvent func(any) bool) linkedDevice
 
 func newLinkedDevice(device *store.Device, log waLog.Logger, onEvent func(any) bool) linkedDevice {
 	store.DeviceProps.Os = proto.String("Metorite") // the name in "Linked devices"
@@ -52,92 +53,43 @@ func newLinkedDevice(device *store.Device, log waLog.Logger, onEvent func(any) b
 	return client
 }
 
-// leaveForRun is the handler of `pair` and of `groups`. They connect, and only
-// `run` may take a group message. So the message is not acknowledged here.
-func leaveForRun(connected chan<- struct{}) func(any) bool {
-	return func(evt any) bool {
-		switch e := evt.(type) {
-		case *events.Connected:
+// qrStep is one step of a pairing: a new code, or the end. A code lives in
+// memory only. No log and no file gets it.
+type qrStep struct {
+	code  string
+	lasts time.Duration
+	end   string // "", "success", "timeout" or another short code of whatsmeow
+}
+
+const pairSuccess = "success"
+
+// startPairing asks whatsmeow for the codes of a new device. Connect starts
+// them. The steps end with the context.
+func startPairing(ctx context.Context, device linkedDevice) (<-chan qrStep, error) {
+	items, err := device.GetQRChannel(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make(chan qrStep, 1)
+	go func() {
+		defer close(out)
+		for item := range items {
+			step := qrStep{end: item.Event}
+			switch item.Event {
+			case whatsmeow.QRChannelEventCode:
+				step = qrStep{code: item.Code, lasts: item.Timeout}
+			case whatsmeow.QRChannelSuccess.Event:
+				step.end = pairSuccess
+			}
 			select {
-			case connected <- struct{}{}:
-			default:
+			case out <- step:
+			case <-ctx.Done():
+				return
 			}
-		case *events.Message:
-			return e.Info.Chat.Server != types.GroupServer
-		}
-		return true
-	}
-}
-
-// handOver is the time that the phone takes to give its keys after a pairing.
-var handOver = 10 * time.Second
-
-// pair shows a QR code. The owner scans it with the phone of the company SIM.
-func pair(ctx context.Context, device linkedDevice, connected <-chan struct{}, screen io.Writer) error {
-	codes, err := device.GetQRChannel(ctx)
-	if err != nil {
-		return errors.New("the pairing did not start")
-	}
-	if err := device.Connect(); err != nil {
-		return errors.New("WhatsApp did not answer")
-	}
-	defer device.Disconnect()
-	for item := range codes {
-		switch item.Event {
-		case whatsmeow.QRChannelEventCode:
-			qr, err := qrcode.New(item.Code, qrcode.Low)
-			if err != nil {
-				return errors.New("the QR code is not readable")
+			if step.end != "" {
+				return
 			}
-			fmt.Fprintf(screen, "%s\nOn the phone: Linked devices, Link a device. This code lasts %s.\n",
-				qr.ToSmallString(false), item.Timeout)
-		case whatsmeow.QRChannelSuccess.Event:
-			if !waitFor(ctx, connected, time.Minute) {
-				return errors.New("paired, but the first connection did not come. Run `groups` to try it")
-			}
-			waitFor(ctx, nil, handOver)
-			fmt.Fprintln(screen, "Paired.")
-			return nil
-		default:
-			return errors.New("the pairing ended: " + item.Event)
 		}
-	}
-	return errors.New("the pairing ended")
-}
-
-// listGroups writes the groups of this number on the screen, and nowhere else.
-func listGroups(ctx context.Context, device linkedDevice, stopped map[string]bool,
-	connected <-chan struct{}, screen io.Writer) error {
-	if err := device.Connect(); err != nil {
-		return errors.New("WhatsApp did not answer")
-	}
-	defer device.Disconnect()
-	if !waitFor(ctx, connected, time.Minute) {
-		return errors.New("no connection in one minute")
-	}
-	all, err := device.GetJoinedGroups(ctx)
-	if err != nil {
-		return errors.New("WhatsApp did not list the groups")
-	}
-	for _, g := range all {
-		note := ""
-		switch {
-		case stopped[g.JID.String()]:
-			note = "  (not read: Advanced Chat Privacy)"
-		case g.IsEphemeral:
-			note = "  (not read: disappearing messages)"
-		}
-		fmt.Fprintf(screen, "%s  %s%s\n", g.JID, g.Name, note)
-	}
-	return nil
-}
-
-func waitFor(ctx context.Context, ch <-chan struct{}, most time.Duration) bool {
-	select {
-	case <-ch:
-		return true
-	case <-ctx.Done():
-	case <-time.After(most):
-	}
-	return false
+	}()
+	return out, nil
 }

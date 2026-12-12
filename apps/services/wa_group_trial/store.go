@@ -22,12 +22,15 @@ var (
 	errStoreKey   = errors.New("the session store does not open with this key")
 	errStoreOpen  = errors.New("the session store does not open")
 	errStorePlain = errors.New("the session store is not encrypted")
+	errStoreOrg   = errors.New("the session store belongs to another org")
 )
 
-// sessionStore holds the keys of the linked device, and each message that the
-// gateway has not taken yet. The file is AES-256-XTS at rest (TR6): a copy of
+// sessionStore holds the keys of one linked device, and each message that the
+// gateway has not taken yet. Each org has its own store, in its own folder
+// (devices/<org>/session.db). The file is AES-256-XTS at rest (TR6): a copy of
 // it says nothing without the key. XTS does not prove that nobody changed the
-// file.
+// file. So the store also records its org, and openDeviceStore refuses a
+// store whose org is not the org of its folder.
 type sessionStore struct {
 	*sqlstore.Container
 	db *sql.DB
@@ -48,7 +51,9 @@ func openStore(ctx context.Context, path, key string, log waLog.Logger) (*sessio
 	if err != nil {
 		return nil, errStoreOpen
 	}
-	db.SetMaxOpenConns(8) // each connection holds its own memory, and the unit has 256 MB
+	// Each connection holds its own memory, and one process holds a store for
+	// each org. README.md gives the measured memory.
+	db.SetMaxOpenConns(4)
 	s := &sessionStore{Container: sqlstore.NewWithDB(db, "sqlite3", log), db: db}
 	if err := s.prepare(ctx); err != nil {
 		_ = s.Close()
@@ -71,8 +76,50 @@ func (s *sessionStore) prepare(ctx context.Context) error {
 	if err := s.Upgrade(ctx); err != nil {
 		return err
 	}
-	_, err := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS stopped_groups (group_id TEXT PRIMARY KEY)`)
+	if _, err := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS stopped_groups (group_id TEXT PRIMARY KEY)`); err != nil {
+		return err
+	}
+	_, err := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS device_org (one INTEGER PRIMARY KEY CHECK (one = 1), org TEXT NOT NULL)`)
 	return err
+}
+
+// openDeviceStore opens the store of one org. With claim, a store that names
+// no org yet takes this one: a new pairing and the move of `adopt` do that.
+// Else the store must name the org of its folder.
+func openDeviceStore(ctx context.Context, path, org, key string, claim bool, log waLog.Logger) (*sessionStore, error) {
+	if !orgShape.MatchString(org) {
+		return nil, errStoreOrg
+	}
+	s, err := openStore(ctx, path, key, log)
+	if err != nil {
+		return nil, err
+	}
+	have, err := s.org(ctx)
+	switch {
+	case err != nil:
+		err = errStoreOpen
+	case have == "" && claim:
+		if _, werr := s.db.ExecContext(ctx, `INSERT INTO device_org (one, org) VALUES (1, ?)`, org); werr != nil {
+			err = errStoreOpen
+		}
+	case have != org:
+		err = errStoreOrg
+	}
+	if err != nil {
+		_ = s.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+// org is the org that the store records, or empty.
+func (s *sessionStore) org(ctx context.Context) (string, error) {
+	var org string
+	err := s.db.QueryRowContext(ctx, `SELECT org FROM device_org WHERE one = 1`).Scan(&org)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return org, err
 }
 
 // stopGroup keeps a group that asked for privacy, so that a restart does not

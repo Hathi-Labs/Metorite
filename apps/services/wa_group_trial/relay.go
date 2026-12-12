@@ -22,18 +22,33 @@ const (
 	minGap = 5 * time.Minute
 )
 
-// relay takes the events of the linked device. It gives each group message to
-// the gateway, and it answers true only when the message needs no second try.
-// whatsmeow acknowledges a message only after that answer.
+// relay takes the events of one linked device, the device of one org. It
+// gives each group message to the gateway with the header of that org, and it
+// answers true only when the message needs no second try. whatsmeow
+// acknowledges a message only after that answer.
+//
+// Each device has its own relay, its own line and its own lock. A hold, a
+// panic or the end of one device touches no other device.
 type relay struct {
-	ctx     context.Context
+	ctx     context.Context // ends with the device
+	org     string
 	device  linkedDevice
 	gateway *gateway
 	store   *sessionStore
 	state   *state
 	log     *log.Logger
-	end     func(code int) // ends the process
+	end     func(why string) // stops this device: logged_out, banned or disconnected
 	pause   func(try int) time.Duration
+	// onConnected tells the owner of the device that it is connected. A
+	// pairing ends there.
+	onConnected func()
+	// nameOf reads the name of the number from the store of the device.
+	nameOf func() string
+
+	who     sync.Mutex
+	jid     string // the device JID, as "<phone>:<device>@s.whatsapp.net"
+	name    string
+	greeted bool // the gateway took `connected` of this connection
 
 	mu       sync.Mutex
 	held     []batch // deliveries that the gateway did not take, oldest first
@@ -89,9 +104,12 @@ func pauseFor(try int) time.Duration {
 
 func (r *relay) onEvent(evt any) (ok bool) {
 	// whatsmeow takes a panic here for a success, and acknowledges the message.
+	// The panic stays in this device: it counts as a break, and many breaks
+	// stop this device only.
 	defer func() {
 		if recover() != nil {
 			r.state.failed("handler_panic")
+			r.onBreak()
 			ok = false
 		}
 	}()
@@ -105,11 +123,25 @@ func (r *relay) onEvent(evt any) (ok bool) {
 		r.onGroupChange(e)
 	case *events.JoinedGroup:
 		r.setFacts(e.JID.String(), factsOf(&e.GroupInfo))
+	case *events.PairSuccess:
+		r.paired(e.ID.String())
 	case *events.Connected:
 		r.forgetGroups()
 		r.state.connected(true)
-		r.log.Print("connected")
+		r.log.Print("a device connected")
+		if r.onConnected != nil {
+			r.onConnected()
+		}
+		if r.nameOf != nil {
+			r.setName(r.nameOf())
+		}
+		r.greet()
 		r.onBack()
+	case *events.PushNameSetting:
+		r.setName(e.Action.GetName())
+		if r.state.isConnected() {
+			r.greet()
+		}
 	case *events.Disconnected:
 		r.state.connected(false)
 		r.markAway()
@@ -117,10 +149,99 @@ func (r *relay) onEvent(evt any) (ok bool) {
 	case events.PermanentDisconnect:
 		r.state.connected(false)
 		r.state.failed(endCode(e))
-		r.log.Print("WhatsApp ended the link: ", endCode(e))
-		r.end(exitEnded)
+		r.log.Print("WhatsApp ended the link of a device: ", endCode(e))
+		r.end(endKind(e))
 	}
 	return true
+}
+
+// endKind is the wa-event of a permanent end.
+func endKind(e events.PermanentDisconnect) string {
+	switch e.(type) {
+	case *events.LoggedOut:
+		return "logged_out"
+	case *events.TemporaryBan:
+		return "banned"
+	}
+	return "disconnected"
+}
+
+// paired keeps the JID of a new device, and tells the gateway first (rule 10).
+func (r *relay) paired(jid string) {
+	r.who.Lock()
+	r.jid, r.greeted = jid, false
+	r.who.Unlock()
+	r.state.announce(false)
+	// whatsmeow waits for this handler in the middle of the pairing, so the
+	// call to the gateway runs beside it. The greeting of the first message
+	// asks again when this one fails.
+	go safely(r.log, func() { r.announce() })
+}
+
+func (r *relay) deviceJID() string {
+	r.who.Lock()
+	defer r.who.Unlock()
+	return r.jid
+}
+
+// setName keeps the name of the number. A new name is sent again with
+// `connected`.
+func (r *relay) setName(name string) {
+	name = clean(name, maxName)
+	r.who.Lock()
+	defer r.who.Unlock()
+	if name != "" && name != r.name {
+		r.name, r.greeted = name, false
+	}
+}
+
+// announce sends `paired` once for each device. The gateway stores the JID of
+// the device then. A signed 404 says that the door is off for this org, and
+// the next message asks again.
+func (r *relay) announce() verdict {
+	jid := r.deviceJID()
+	if jid == "" {
+		return notTaken
+	}
+	if r.state.isAnnounced() {
+		return taken
+	}
+	answer, code := r.gateway.post(r.ctx, eventPath, r.org, deviceEvent{Device: jid, Event: "paired"})
+	switch answer {
+	case taken:
+		r.state.announce(true)
+	case notTaken:
+		r.state.notTaken(code)
+	}
+	return answer
+}
+
+// greet makes sure that the gateway knows this device and this connection
+// before a message of it goes (rule 10): `paired` first, then `connected`. A
+// `connected` of an org with no device row makes the row, so a device of the
+// old layout (`adopt`) passes the same way.
+func (r *relay) greet() verdict {
+	r.who.Lock()
+	jid, name, greeted := r.jid, r.name, r.greeted
+	r.who.Unlock()
+	if greeted {
+		return taken
+	}
+	if answer := r.announce(); answer != taken {
+		return answer
+	}
+	answer, code := r.gateway.post(r.ctx, eventPath, r.org, deviceEvent{Device: jid, Event: "connected", Name: name})
+	switch answer {
+	case taken:
+		r.who.Lock()
+		if r.jid == jid && r.name == name {
+			r.greeted = true
+		}
+		r.who.Unlock()
+	case notTaken:
+		r.state.notTaken(code)
+	}
+	return answer
 }
 
 func endCode(e events.PermanentDisconnect) string {
@@ -169,7 +290,7 @@ func (r *relay) onMessage(e *events.Message) bool {
 }
 
 // groupsUnknown keeps the message for WhatsApp to send again. It counts as a
-// break, so a list that never comes ends the process (TR8).
+// break, so a list that never comes stops this device (TR8).
 func (r *relay) groupsUnknown() bool {
 	r.state.notTaken("groups_unknown")
 	r.onBreak()
@@ -274,13 +395,23 @@ func (r *relay) report(b batch) {
 	if r.keptForLater(b) {
 		return
 	}
-	answer, code := r.gateway.post(r.ctx, b)
+	answer, code := r.send(b)
 	if answer == notTaken {
 		r.state.notTaken(code)
 		r.hold(&b)
 		return
 	}
 	r.took(b, answer)
+}
+
+// send gives one batch to the gateway, after the greeting of this device. A
+// gateway that has not taken the greeting takes no message of the device.
+func (r *relay) send(b batch) (verdict, string) {
+	if r.greet() == notTaken {
+		return notTaken, "not_greeted"
+	}
+	b.Device = r.deviceJID()
+	return r.gateway.post(r.ctx, ingestPath, r.org, b)
 }
 
 // openSecretEdit turns a secret edit into an ordinary one. Newer clients may
@@ -313,7 +444,7 @@ func (r *relay) deliver(b batch) bool {
 	if r.keptForLater(b) {
 		return false
 	}
-	answer, code := r.gateway.post(r.ctx, b)
+	answer, code := r.send(b)
 	if answer == notTaken {
 		r.state.notTaken(code)
 		r.hold(&b)
@@ -333,7 +464,8 @@ func (r *relay) count(answer verdict) {
 
 // hold keeps a batch and leaves WhatsApp until the gateway answers. WhatsApp
 // keeps each message that nobody acknowledged, and sends it again after the
-// next connect (LIVE). So a message may reach the gateway twice.
+// next connect (LIVE). So a message may reach the gateway twice. The hold is
+// of this device only: the line of each other org moves on.
 func (r *relay) hold(b *batch) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -347,7 +479,7 @@ func (r *relay) hold(b *batch) {
 	if time.Since(r.calmFrom) > calmAfter {
 		r.tries = 0
 	}
-	go r.waitForGateway()
+	go safely(r.log, r.waitForGateway)
 }
 
 // keptForLater adds a batch to a hold that runs already. One lock covers the
@@ -365,7 +497,7 @@ func (r *relay) waitForGateway() {
 	r.device.Disconnect()
 	r.markAway()
 	r.state.connected(false)
-	r.log.Print("the gateway did not take a message, so the service left WhatsApp and waits")
+	r.log.Print("the gateway did not take a message, so one device left WhatsApp and waits")
 	for {
 		wait := r.pause(r.tries)
 		r.tries++
@@ -378,9 +510,12 @@ func (r *relay) waitForGateway() {
 			break
 		}
 	}
+	if r.ctx.Err() != nil {
+		return
+	}
 	if err := r.device.Connect(); err != nil {
 		r.state.failed("whatsapp_connect")
-		r.end(exitFailed)
+		r.end("disconnected")
 	}
 }
 
@@ -396,7 +531,7 @@ func (r *relay) sendHeld() bool {
 		}
 		next := r.held[0]
 		r.mu.Unlock()
-		answer, code := r.gateway.post(r.ctx, next)
+		answer, code := r.send(next)
 		if answer == notTaken {
 			r.state.notTaken(code)
 			r.state.save()
@@ -409,8 +544,9 @@ func (r *relay) sendHeld() bool {
 	}
 }
 
-// onBreak ends the process when the connection breaks again and again. A
-// client that connects without end is a ban risk (TR8). systemd then waits.
+// onBreak stops this device when its connection breaks again and again. A
+// client that connects without end is a ban risk (TR8). The next start of the
+// service tries it again.
 func (r *relay) onBreak() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -420,9 +556,9 @@ func (r *relay) onBreak() {
 			recent = append(recent, at)
 		}
 	}
-	if r.breaks = recent; len(recent) > maxBreaks {
+	if r.breaks = recent; len(recent) == maxBreaks+1 {
 		r.state.failed("whatsapp_unstable")
-		r.end(exitFailed)
+		r.end("disconnected")
 	}
 }
 

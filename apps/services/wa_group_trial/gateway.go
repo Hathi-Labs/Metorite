@@ -3,9 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -17,19 +14,31 @@ import (
 	"time"
 )
 
-const ingestPath = "/internal/team-chats/ingest"
+const (
+	ingestPath = "/internal/team-chats/ingest"
+	eventPath  = "/internal/team-chats/wa-event"
+)
 
 var errNotLoopback = errors.New("the address is not loopback")
 
-// batch is the body of one request. README.md and contract/ hold the contract.
-// It names no organization: the gateway knows which one (TR1).
+// batch is the plain body of one ingest request. contract/v2/ingest.schema.json
+// holds its fields. The org is in the signed header only (rule 9).
 //
 // A batch holds either messages or a gap, never both. A gap of a lost
 // connection names no group, because it may hide a message of each group.
 type batch struct {
+	Device   string    `json:"device"`
 	GroupID  string    `json:"group_id,omitempty"`
 	Messages []message `json:"messages,omitempty"`
 	Gap      *gap      `json:"gap,omitempty"`
+}
+
+// deviceEvent is the plain body of a wa-event request
+// (contract/v2/event.schema.json).
+type deviceEvent struct {
+	Device string `json:"device"`
+	Event  string `json:"event"`
+	Name   string `json:"name,omitempty"`
 }
 
 // gap says that the record may miss messages (a hole). It is a claim of the
@@ -61,16 +70,17 @@ type verdict int
 const (
 	notTaken  verdict = iota // keep it, and do not acknowledge it
 	taken                    // the gateway has it
-	notWanted                // the door is off, or no admin linked the group
+	notWanted                // the door is off for this org
 )
 
 type gateway struct {
-	url    string
-	secret string
-	http   *http.Client
+	base string
+	keys *keys
+	http *http.Client
+	now  func() time.Time
 }
 
-func newGateway(c config) *gateway {
+func newGateway(c config, k *keys) *gateway {
 	dialer := &net.Dialer{
 		Timeout: 5 * time.Second,
 		// "localhost" is only a name. This reads the address that it dials.
@@ -82,8 +92,9 @@ func newGateway(c config) *gateway {
 		},
 	}
 	return &gateway{
-		url:    c.gateway + ingestPath,
-		secret: c.secret,
+		base: c.gateway,
+		keys: k,
+		now:  time.Now,
 		http: &http.Client{
 			// The handler queue of whatsmeow waits for this answer.
 			Timeout:       10 * time.Second,
@@ -93,28 +104,37 @@ func newGateway(c config) *gateway {
 	}
 }
 
-// post gives a batch to the gateway. The second answer is a short code for the
-// state file. It never holds a text from the gateway.
-func (g *gateway) post(ctx context.Context, b batch) (verdict, string) {
-	body, err := json.Marshal(b)
-	if err != nil {
+// post seals, signs and sends one body for one org. The second answer is a
+// short code for the state file. It never holds a text from the gateway.
+func (g *gateway) post(ctx context.Context, path, org string, body any) (verdict, string) {
+	plain, err := json.Marshal(body)
+	if err != nil || len(plain) > maxRequest {
 		return notTaken, "batch_unreadable"
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, g.url, bytes.NewReader(body))
+	at := g.now().Unix()
+	aad := requestText(at, path, org)
+	env, err := g.keys.sealBody(plain, aad)
+	if err != nil {
+		return notTaken, "seal_failed"
+	}
+	signature := g.keys.signRequest(aad, env)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, g.base+path, bytes.NewReader(env))
 	if err != nil {
 		return notTaken, "gateway_no_answer"
 	}
-	at := strconv.FormatInt(time.Now().Unix(), 10)
-	signature := sign(g.secret, at, body)
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Metorite-Time", at)
+	req.Header.Set("X-Metorite-Time", strconv.FormatInt(at, 10))
+	req.Header.Set("X-Metorite-Org", org)
 	req.Header.Set("X-Metorite-Signature", signature)
 	res, err := g.http.Do(req)
 	if err != nil {
 		return notTaken, "gateway_no_answer"
 	}
 	defer res.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 64<<10))
+	raw, err := io.ReadAll(io.LimitReader(res.Body, maxRequest))
+	if err != nil {
+		return notTaken, "gateway_no_answer"
+	}
 	var answer verdict
 	switch {
 	case res.StatusCode >= 200 && res.StatusCode < 300:
@@ -122,34 +142,19 @@ func (g *gateway) post(ctx context.Context, b batch) (verdict, string) {
 	case res.StatusCode == http.StatusNotFound:
 		answer = notWanted
 	default:
+		// A 503 of the flood cap or of a database fault lands here too: the
+		// line of this device waits (rule 11).
 		return notTaken, "gateway_" + strconv.Itoa(res.StatusCode)
 	}
 	// Each of these two answers lets WhatsApp forget the message. So only the
-	// gateway may give one: another process on the port cannot sign it.
-	if !answerSigned(g.secret, res.StatusCode, signature, res.Header.Get("X-Metorite-Answer")) {
+	// gateway may give one: another process on the port cannot sign it, and
+	// an answer of another request or status does not fit (rule 8).
+	text := answerText(res.StatusCode, signature)
+	if !sameSignature(res.Header.Get("X-Metorite-Answer"), g.keys.signText(text)) {
+		return notTaken, "gateway_unsigned"
+	}
+	if _, err := g.keys.openBody(raw, text); err != nil {
 		return notTaken, "gateway_unsigned"
 	}
 	return answer, ""
-}
-
-// answerSigned checks the signature of the answer: HMAC-SHA256 over "answer",
-// a dot, the status, a dot and the signature of the request. The signature of
-// the request names its time and its body, so an old answer does not fit.
-func answerSigned(secret string, status int, request, got string) bool {
-	want := signAnswer(secret, status, request)
-	return hmac.Equal([]byte(got), []byte(want))
-}
-
-func signAnswer(secret string, status int, request string) string {
-	mac := hmac.New(sha256.New, []byte(secret))
-	mac.Write([]byte("answer." + strconv.Itoa(status) + "." + request))
-	return "sha256=" + hex.EncodeToString(mac.Sum(nil))
-}
-
-// sign is HMAC-SHA256 over the time, a dot and the exact bytes of the body.
-func sign(secret, at string, body []byte) string {
-	mac := hmac.New(sha256.New, []byte(secret))
-	mac.Write([]byte(at + "."))
-	mac.Write(body)
-	return "sha256=" + hex.EncodeToString(mac.Sum(nil))
 }

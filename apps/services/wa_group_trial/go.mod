@@ -4,7 +4,6 @@ go 1.26.0
 
 require (
 	github.com/ncruces/go-sqlite3 v0.38.2
-	github.com/skip2/go-qrcode v0.0.0-20200617195104-da1b6568686e
 	go.mau.fi/libsignal v0.2.3
 	go.mau.fi/whatsmeow v0.0.0-20261209130540-c9d56b97bb4c
 	google.golang.org/protobuf v1.36.12

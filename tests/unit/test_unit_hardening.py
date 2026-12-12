@@ -584,7 +584,9 @@ def test_each_own_user_unit_has_the_full_sandbox(name: str) -> None:
               for p in ln.split("=", 1)[1].split()}
     assert {"/opt/acb", "/etc/acb", "/run/user", "/run/docker.sock", "/var/run/docker.sock", "/etc/sudoers.d"} <= hidden
     assert _last_value(unit, "ReadWritePaths") is None
-    assert _bytes(_last_value(unit, "MemoryMax")) == 256 * 1024 ** 2
+    # TC-WA-2: one device for each org, up to 20. README.md "The cap" of the
+    # service gives the measured numbers behind 512 MiB.
+    assert _bytes(_last_value(unit, "MemoryMax")) == 512 * 1024 ** 2
 
 
 def test_every_unit_has_a_scan() -> None:

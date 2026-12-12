@@ -31,6 +31,13 @@ type stateFields struct {
 	// a gap yet. A restart reads it, so the hole is not lost.
 	AwaySince string       `json:"away_since,omitempty"`
 	Dropped   map[drop]int `json:"dropped"`
+	// Announced is true once the gateway took the event `paired` of this
+	// device with a signed answer (rule 10). No message goes before it.
+	Announced bool `json:"announced"`
+	// Ended is logged_out or banned. WhatsApp ended the link, and the service
+	// deleted the session store. The file stays as the mark of that, until a
+	// new pairing.
+	Ended string `json:"ended,omitempty"`
 }
 
 func newState(path string) *state {
@@ -39,15 +46,24 @@ func newState(path string) *state {
 
 func stamp() string { return time.Now().UTC().Format(time.RFC3339) }
 
-// lastSaved is the last time that a run saved the state file, or zero. The
-// next run reports the time between as a hole.
-func lastSaved(path string) time.Time {
+// readState reads a state file that a run saved, or nothing.
+func readState(path string) (stateFields, bool) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return time.Time{}
+		return stateFields{}, false
 	}
 	var before stateFields
 	if json.Unmarshal(raw, &before) != nil {
+		return stateFields{}, false
+	}
+	return before, true
+}
+
+// lastSaved is the last time that a run saved the state file, or zero. The
+// next run reports the time between as a hole.
+func lastSaved(path string) time.Time {
+	before, ok := readState(path)
+	if !ok {
 		return time.Time{}
 	}
 	when := before.UpdatedAt
@@ -91,6 +107,33 @@ func (s *state) back(from string, next time.Time) {
 			s.now.AwaySince = next.UTC().Format(time.RFC3339)
 		}
 	}
+	s.mu.Unlock()
+	s.save()
+}
+
+func (s *state) isConnected() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.now.Connected
+}
+
+func (s *state) announce(done bool) {
+	s.mu.Lock()
+	s.now.Announced = done
+	s.mu.Unlock()
+	s.save()
+}
+
+func (s *state) isAnnounced() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.now.Announced
+}
+
+// end marks the end of the link. Nothing of the old run counts any more.
+func (s *state) end(code string) {
+	s.mu.Lock()
+	s.now.Ended, s.now.Connected, s.now.Announced, s.now.AwaySince = code, false, false, ""
 	s.mu.Unlock()
 	s.save()
 }
