@@ -22,7 +22,7 @@ import { APPROVAL_SENTENCE } from "@/lib/studio/realDoor";
 import { ACTION_FAILED } from "@/lib/studio/TypedActionButton";
 
 import {
-  DECLINED_SENTENCE, NO_CARD_SENTENCE, type OpenAskCard, STALE_SENTENCE, askRefusalSentence, nextCard, runScreenAsk,
+  DECLINED_SENTENCE, NO_CARD_SENTENCE, type OpenAskCard, RETRY_SENTENCE, STALE_SENTENCE, askRefusalSentence, nextCard, runScreenAsk,
 } from "./screenAskModel";
 
 const RID = "0b9f1c2e-6a4d-4e8f-9b1a-2c3d4e5f6a7b";
@@ -366,5 +366,94 @@ describe("one cell, two frames (STU-L1c fix round 2)", () => {
     expect(nextCard(a, null, "other")).toBe(a);
     expect(nextCard(a, null, RID)).toBeNull();
     expect(nextCard(a, null)).toBeNull();
+  });
+});
+
+describe("an approved request that did not run (task 5937)", () => {
+  const approved = (): AppRequest => ({ ...request(), state: "approved", decision: "approve" });
+  const busy: DoorAnswer = { ok: false, message: "busy", status: 503, code: "store_busy" };
+
+  it("draws Try again with no Approve, and a 503 keeps the card for the next press", async () => {
+    let n = 0;
+    const w = world({ read: approved(), spend: async () => (++n === 1 ? busy : { ok: true, data: { record: { id: "r1" } }, status: 200 }) });
+    const p = runScreenAsk(w.deps, "object:visit.create", {}, new AbortController().signal);
+    await tick();
+    expect(w.card()?.request.state).toBe("approved");
+    expect(w.card()?.retry).toBeTypeOf("function");
+    w.card()!.retry!();
+    await tick();
+    expect(w.card()?.error).toBe(RETRY_SENTENCE);
+    expect(w.card()?.retrying).toBe(false);
+    w.card()!.retry!();
+    await expect(p).resolves.toEqual({ ok: true, data: { record: { id: "r1" } } });
+    expect(w.log.filter((l) => l.startsWith("spend")).length).toBe(2);
+    expect(w.log.some((l) => l.startsWith("decide"))).toBe(false);
+    expect(w.card()).toBeNull();
+  });
+
+  it("a 422 refusal ends the call with its reason, and the next ask is a new card", async () => {
+    const w = world({ read: approved(), spend: { ok: false, message: "Status is not an option.", status: 422, code: "field_invalid" } });
+    const p = runScreenAsk(w.deps, "object:visit.create", {}, new AbortController().signal);
+    await tick();
+    w.card()!.retry!();
+    expect((await refusal(p)).reason).toBe("Status is not an option.");
+    expect(w.card()).toBeNull();
+    const fresh = world({ ask: { state: "awaiting", requestId: "11111111-2222-4333-8444-555555555555", expiresAt: null } });
+    const next = runScreenAsk(fresh.deps, "object:visit.create", {}, new AbortController().signal);
+    await tick();
+    expect(fresh.card()?.request.state).toBe("awaiting");
+    fresh.card()!.decide("decline");
+    await refusal(next);
+  });
+
+  it("two presses of Try again spend once", async () => {
+    let land: () => void = () => undefined;
+    const w = world({ read: approved(), spend: () => new Promise<DoorAnswer>((r) => { land = () => r({ ok: true, status: 200 }); }) });
+    const p = runScreenAsk(w.deps, "object:visit.create", {}, new AbortController().signal);
+    await tick();
+    const retry = w.card()!.retry!;
+    retry();
+    retry();
+    await tick();
+    land();
+    await p;
+    retry();
+    expect(w.log.filter((l) => l.startsWith("spend")).length).toBe(1);
+  });
+
+  it("a lost answer is read back, and a request that ran is a success", async () => {
+    let n = 0;
+    const reads: AppRequest[] = [approved(), approved(), { ...approved(), state: "done" }];
+    const w = world({
+      spend: async () => (++n === 1 ? { ok: false, message: ACTION_FAILED, status: 0 } : { ok: false, message: "x", status: 409, code: "request_spent" }),
+      read: () => Promise.resolve(reads.shift() ?? null),
+    });
+    const p = runScreenAsk(w.deps, "object:visit.create", {}, new AbortController().signal);
+    await tick();
+    w.card()!.retry!();
+    await tick();
+    // The first read-back still says approved, so the card stays for another press.
+    expect(w.card()?.error).toBe(RETRY_SENTENCE);
+    w.card()!.retry!();
+    await expect(p).resolves.toEqual({ ok: true });
+    expect(w.card()).toBeNull();
+  });
+
+  it("a request_spent after a press whose request is refused is not success", async () => {
+    const w = world({
+      spend: { ok: false, message: "The app refused this change when it ran.", status: 409, code: "request_closed" },
+      read: approved(),
+    });
+    const p = runScreenAsk(w.deps, "object:visit.create", {}, new AbortController().signal);
+    await tick();
+    w.card()!.retry!();
+    expect((await refusal(p)).code).toBe("door_refused");
+  });
+
+  it("the 300 s end removes the card and declines nothing", async () => {
+    const w = world({ read: approved(), approvalMs: 20 });
+    await refusal(runScreenAsk(w.deps, "object:visit.create", {}, new AbortController().signal));
+    expect(w.card()).toBeNull();
+    expect(w.log.some((l) => l.startsWith("decide"))).toBe(false);
   });
 });
