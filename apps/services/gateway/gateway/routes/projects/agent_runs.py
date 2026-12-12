@@ -182,6 +182,7 @@ from gateway.routes.projects.filters import (
     addressed_answer_sql,
     addressee_sql,
     agent_questions_allowed,
+    agent_ready_allowed,
     agent_run_lease_s,
     agent_run_waiting_cap_min,
     agent_runs_enabled,
@@ -6225,6 +6226,47 @@ async def get_agent_run(
         await _sleep(max(0.0, min(POLL_S, deadline - time.monotonic())))
     cursor = max((a["seq"] for a in activities), default=after)
     return {"run": run, "activities": activities, "cursor": cursor}
+
+
+#: FORGE-W8. The one write of ``pm_agent_run_seen`` (migration 763). The org
+#: comes from the DEFAULT, the bound tenant. A second mark finds the key and
+#: changes nothing.
+_MARK_SEEN_SQL = (
+    "INSERT INTO pm_agent_run_seen (run_id, member_email)"
+    " VALUES (CAST(:rid AS uuid), :me)"
+    " ON CONFLICT ON CONSTRAINT pm_agent_run_seen_one DO NOTHING"
+)
+
+
+@router.post("/agent-runs/{run_id}/seen", dependencies=_ENABLED)
+async def mark_agent_run_seen(
+    run_id: str, user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """The caller saw the result of this run (FORGE-W8, ``metorite_forge.md``
+    §11.6a). The board card then stops saying Ready for this caller only.
+
+    * Dark: ``AGENT_READY_ORGS`` (:func:`agent_ready_allowed`) must hold the
+      org, or the route answers 404 before any read, as the other dark routes
+      of this module do.
+    * A person only. A signed agent gets 403, because the mark says that a
+      person looked.
+    * A run that does not exist and a run whose task the caller cannot see
+      get the same 404 (:func:`_load_visible_run`).
+    * The address is the signed session's, in lower case. No body, query or
+      header value names the member (R5).
+    * ``ON CONFLICT DO NOTHING``: a second mark writes nothing, and the
+      answer is the same.
+    """
+    if not agent_ready_allowed(getattr(user, "organization_id", None)):
+        raise HTTPException(status_code=404, detail="Not Found")
+    run_id = _parse_uuid(run_id, "Agent run")
+    if _agent_via(user) is not None:
+        raise HTTPException(status_code=403, detail="Only a member marks a run seen.")
+    me = _member(user)
+    async with _tenant_session() as db:
+        await _load_visible_run(db, user, run_id)
+        await db.execute(text(_MARK_SEEN_SQL), {"rid": run_id, "me": me})
+    return {"run_id": run_id, "seen": True}
 
 
 @router.post("/agent-runs/{run_id}/activities", status_code=201, dependencies=_ENABLED)

@@ -1,0 +1,527 @@
+"""FORGE-W8 — Ready on a board card: the seen mark and ``agent_ready`` (R8).
+
+Spec: ``project-docs/specs/metorite_forge.md`` §11.6a. Metorite task 6065.
+
+A list row gets ``agent_ready`` ``{run_id, ended_at, files, links}`` when the
+NEWEST task run of its task completed (``ended_at`` set, status ``completed``)
+and the viewer has no row in ``pm_agent_run_seen`` for that run.
+``POST /projects/agent-runs/{run_id}/seen`` writes that row for the caller
+only. Both are dark behind ``AGENT_READY_ORGS``.
+
+Runs on a REAL Postgres, through the real ``/projects`` router and as the
+non-privileged app role (R8)::
+
+    eval "$(bash scripts/dev_db.sh --export)"
+    uv run pytest tests/unit/test_agent_ready_r8.py -v -rs
+
+Mutations (R7). ``F`` is ``gateway/routes/projects/filters.py``.
+
+* M1. ``F`` ``agent_ready_sql``: drop the ``NOT EXISTS`` of the seen mark.
+  ``test_a_seen_run_is_not_ready``, ``test_seen_is_for_one_member_only``.
+* M2. ``F`` ``agent_ready_sql``: drop ``r.organization_id = BOUND_ORG``.
+  ``test_the_org_arm_holds_without_row_security``.
+* M3. ``F`` ``attach_agent_ready``: drop the flag test.
+  ``test_flag_off_gives_no_key_and_no_statement``.
+* M4. ``F`` ``agent_ready_sql``: order the newest run by ``created_at ASC``.
+  ``test_an_open_newest_run_is_not_ready``, ``test_a_failed_newest_run_is_not_ready``.
+"""
+
+from __future__ import annotations
+
+import re
+import secrets
+import uuid
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+pytest.importorskip("sqlalchemy")
+pytest.importorskip("gateway.routes.projects", reason="gateway not installed")
+
+from acb_common import get_settings
+from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
+
+from tests.unit.test_agent_run_exclusive import (
+    _agent,
+    _connection,
+    _member_row,
+    _person,
+    _seed_task,
+)
+from tests.unit.test_agent_runs_r8 import CLIENT_ID, _session
+from tests.unit.test_agent_runs_r8 import VIA as R8_VIA
+from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
+    _DB_GATE,
+    app_engine,
+    promoted,
+)
+
+_REPO = Path(__file__).resolve().parents[2]
+_MIGRATIONS = _REPO / "infra" / "postgres"
+
+ALICE = "forgew8-alice@ready.test"
+BOB = "forgew8-bob@ready.test"
+STRANGER = "forgew8-stranger@ready.test"
+BEA = "forgew8-bea@ready.test"
+
+
+@pytest.fixture(scope="module")
+def world(promoted):  # noqa: F811
+    org = promoted.org_a
+    ns = SimpleNamespace(p=promoted, org=org, org_b=promoted.org_b)
+    with promoted.admin_engine.begin() as c:
+        for email, name in ((ALICE, "Alice Ready"), (BOB, "Bob Ready"),
+                            (STRANGER, "Stranger Ready")):
+            _member_row(c, org, email, name)
+        _member_row(c, promoted.org_b, BEA, "Bea Other")
+    ns.conn = _connection(promoted, org, ALICE, CLIENT_ID, "Claude Code")
+    ns.agent = _agent(ALICE, org, ns.conn, R8_VIA)
+    ns.alice = _person(ALICE, org)
+    ns.bob = _person(BOB, org)
+    # Not the creator, no grant and no `data:org:read`: sees no task of Alice.
+    ns.stranger = _person(STRANGER, org, sees_all=False)
+    ns.bea = _person(BEA, promoted.org_b)
+    return ns
+
+
+@pytest.fixture
+def w(world, monkeypatch):
+    monkeypatch.setattr(get_settings(), "agent_runs_enabled", True)
+    monkeypatch.setattr(get_settings(), "agent_ready_orgs", "*")
+    with world.p.admin_engine.begin() as c:
+        c.execute(text("DELETE FROM pm_agent_runs"))
+    return world
+
+
+_numbers = iter(range(181_000, 182_000))
+
+
+def _task(w: Any) -> str:
+    return _seed_task(w.p, w.org, ALICE, n=next(_numbers))
+
+
+def _run(w: Any, task: str, status: str, *, ago_min: int = 10, ended: bool | None = None,
+         member: str = ALICE, org: str | None = None) -> str:
+    """One task run, written as the admin. *ago_min* sets ``created_at``, so the
+    newest run of a task is the one with the smallest *ago_min*."""
+    if ended is None:
+        ended = status in ("completed", "failed", "stopped", "abandoned", "released")
+    with w.p.admin_engine.begin() as c:
+        return str(c.execute(text(
+            "INSERT INTO pm_agent_runs (organization_id, task_id, member_email, client_via,"
+            " status, started_by, created_at, started_at, ended_at)"
+            " VALUES (CAST(:o AS uuid), CAST(:t AS uuid), :m, :via, :s, :m,"
+            " now() - make_interval(mins => :ago), now() - make_interval(mins => :ago),"
+            " CASE WHEN :ended THEN now() - interval '1 minute' END) RETURNING id"),
+            {"o": org or w.org, "t": task, "m": member, "via": R8_VIA, "s": status,
+             "ago": ago_min, "ended": ended}).scalar_one())
+
+
+def _file(w: Any, task: str, name: str, at: str, by: str = ALICE) -> None:
+    with w.p.admin_engine.begin() as c:
+        aid = str(c.execute(text(
+            "INSERT INTO attachments (user_id, name, mime, size_bytes, path,"
+            " organization_id) VALUES (:u, :n, 'application/pdf', 10, :p,"
+            " CAST(:o AS uuid)) RETURNING id"),
+            {"u": by, "n": name, "p": f"/nowhere/{name}", "o": w.org}).scalar_one())
+        c.execute(text(
+            "INSERT INTO pm_task_attachments (task_id, attachment_id, added_by,"
+            " organization_id, created_at) VALUES (CAST(:t AS uuid),"
+            " CAST(:a AS uuid), :b, CAST(:o AS uuid), " + at + ")"),
+            {"t": task, "a": aid, "b": by, "o": w.org})
+
+
+def _pr(w: Any, task: str, number: int, at: str, by: str = ALICE, via: str = "ui") -> None:
+    with w.p.admin_engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO pm_task_refs (organization_id, task_id, kind, provider, ref,"
+            " url, title, state, checks_state, via, created_by, created_at)"
+            " VALUES (CAST(:o AS uuid), CAST(:t AS uuid), 'pull_request', 'github',"
+            " :r, :u, 'Demo', 'open', 'passing', :via, :by, " + at + ")"),
+            {"o": w.org, "t": task, "r": f"acme/widgets#{number}",
+             "u": f"https://github.com/acme/widgets/pull/{number}", "by": by, "via": via})
+
+
+def _seen_rows(w: Any, run_id: str) -> list[Any]:
+    with w.p.admin_engine.begin() as c:
+        return list(c.execute(text(
+            "SELECT organization_id, member_email FROM pm_agent_run_seen"
+            " WHERE run_id = CAST(:r AS uuid) ORDER BY member_email"), {"r": run_id}))
+
+
+class _Db:
+    """An async face over one sync connection, which counts each statement."""
+
+    def __init__(self, conn: Any) -> None:
+        self.conn = conn
+        self.statements: list[str] = []
+
+    async def execute(self, stmt: Any, params: dict | None = None) -> Any:
+        self.statements.append(str(stmt))
+        return self.conn.execute(stmt, params or {})
+
+
+def _bind(conn: Any, org: str) -> None:
+    conn.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": org})
+
+
+async def _ready_as_app(app_eng: Any, user: Any, task_ids: list[str]) -> tuple[list[dict], _Db]:
+    """``attach_agent_ready`` as the app role, bound to the org of *user*."""
+    from gateway.routes.projects.filters import attach_agent_ready
+
+    rows = [{"id": t} for t in task_ids]
+    with app_eng.begin() as c:
+        _bind(c, user.organization_id)
+        db = _Db(c)
+        await attach_agent_ready(db, rows, user)
+    return rows, db
+
+
+def _project_of(w: Any, task: str) -> str:
+    with w.p.admin_engine.begin() as c:
+        return str(c.execute(text(
+            "SELECT project_id FROM pm_tasks WHERE id = CAST(:t AS uuid)"),
+            {"t": task}).scalar_one())
+
+
+async def _listed(call: Any, w: Any, user: Any, task: str) -> dict:
+    """The row of *task* in ``GET /projects/tasks``, as *user* reads it."""
+    got = await call(user, "GET", f"/projects/tasks?project_id={_project_of(w, task)}")
+    assert got.status_code == 200, got.text
+    rows = {r["id"]: r for r in got.json()["rows"]}
+    return rows[task]
+
+
+@_DB_GATE
+class TestTheFlag:
+
+    async def test_flag_off_gives_no_key_and_no_statement(self, w, app_engine, monkeypatch):  # noqa: F811
+        task = _task(w)
+        _run(w, task, "completed")
+        monkeypatch.setattr(get_settings(), "agent_ready_orgs", "")
+        rows, db = await _ready_as_app(app_engine, w.alice, [task])
+        assert db.statements == []
+        assert "agent_ready" not in rows[0]
+        async with _session(w.p) as call:
+            row = await _listed(call, w, w.alice, task)
+        assert "agent_ready" not in row
+
+    async def test_flag_off_the_route_is_404_and_writes_no_row(self, w, monkeypatch):
+        task = _task(w)
+        rid = _run(w, task, "completed")
+        monkeypatch.setattr(get_settings(), "agent_ready_orgs", "")
+        async with _session(w.p) as call:
+            got = await call(w.alice, "POST", f"/projects/agent-runs/{rid}/seen")
+        assert got.status_code == 404, got.text
+        assert _seen_rows(w, rid) == []
+
+    async def test_another_org_on_the_list_does_not_open_this_one(self, w, monkeypatch):
+        task = _task(w)
+        _run(w, task, "completed")
+        monkeypatch.setattr(get_settings(), "agent_ready_orgs", w.org_b)
+        async with _session(w.p) as call:
+            row = await _listed(call, w, w.alice, task)
+        assert "agent_ready" not in row
+
+
+@_DB_GATE
+class TestTheReadyRule:
+
+    async def test_a_completed_unseen_run_is_ready_with_its_counts(self, w):
+        task = _task(w)
+        rid = _run(w, task, "completed")
+        _file(w, task, "deck.pdf", "now() - interval '5 minutes'")
+        _file(w, task, "bobs.pdf", "now() - interval '5 minutes'", by=BOB)
+        _file(w, task, "old.pdf", "now() - interval '2 days'")
+        _pr(w, task, 801, "now() - interval '5 minutes'")
+        _pr(w, task, 802, "now() - interval '3 minutes'", by="system:github", via=R8_VIA)
+        async with _session(w.p) as call:
+            row = await _listed(call, w, w.alice, task)
+        ready = row["agent_ready"]
+        assert ready is not None
+        assert ready["run_id"] == rid
+        assert ready["ended_at"]
+        assert (ready["files"], ready["links"]) == (1, 2)
+
+    async def test_a_task_with_no_run_has_the_key_as_null(self, w):
+        task = _task(w)
+        async with _session(w.p) as call:
+            row = await _listed(call, w, w.alice, task)
+        assert "agent_ready" in row
+        assert row["agent_ready"] is None
+
+    async def test_an_open_newest_run_is_not_ready(self, w, app_engine):  # noqa: F811
+        task = _task(w)
+        _run(w, task, "completed", ago_min=60)
+        _run(w, task, "in_progress", ago_min=5)
+        rows, _ = await _ready_as_app(app_engine, w.alice, [task])
+        assert rows[0]["agent_ready"] is None
+
+    async def test_a_failed_newest_run_is_not_ready(self, w, app_engine):  # noqa: F811
+        task = _task(w)
+        _run(w, task, "completed", ago_min=60)
+        _run(w, task, "failed", ago_min=5)
+        rows, _ = await _ready_as_app(app_engine, w.alice, [task])
+        assert rows[0]["agent_ready"] is None
+
+    async def test_the_newest_completed_run_wins_over_an_older_failed_one(self, w, app_engine):  # noqa: F811
+        task = _task(w)
+        _run(w, task, "failed", ago_min=60)
+        rid = _run(w, task, "completed", ago_min=5)
+        rows, _ = await _ready_as_app(app_engine, w.alice, [task])
+        assert rows[0]["agent_ready"]["run_id"] == rid
+
+    async def test_a_stopped_run_is_not_ready(self, w, app_engine):  # noqa: F811
+        """The open decision of §11.6a: this slice shows `completed` only."""
+        task = _task(w)
+        _run(w, task, "stopped")
+        rows, _ = await _ready_as_app(app_engine, w.alice, [task])
+        assert rows[0]["agent_ready"] is None
+
+    async def test_a_reopened_run_is_not_ready(self, w, app_engine):  # noqa: F811
+        """A member prompt on a completed run reopens it and clears
+        ``ended_at`` (``agent_runs._move_run``). It must not read Ready."""
+        task = _task(w)
+        rid = _run(w, task, "completed")
+        async with _session(w.p) as call:
+            got = await call(w.alice, "POST", f"/projects/agent-runs/{rid}/activities",
+                             {"type": "prompt", "body": "One more thing",
+                              "idempotency_key": secrets.token_urlsafe(16)})
+        assert got.status_code == 201, got.text
+        with w.p.admin_engine.begin() as c:
+            status, ended = c.execute(text(
+                "SELECT status, ended_at FROM pm_agent_runs WHERE id = CAST(:r AS uuid)"),
+                {"r": rid}).one()
+        assert ended is None, status
+        rows, _ = await _ready_as_app(app_engine, w.alice, [task])
+        assert rows[0]["agent_ready"] is None
+
+    async def test_the_counts_use_the_window_of_the_card_tiles(self, w, app_engine):  # noqa: F811
+        """The counts and ``results_of`` read ONE window text. Compare them on
+        the same run."""
+        from gateway.routes.projects.agent_results import results_of
+
+        task = _task(w)
+        rid = _run(w, task, "completed", ago_min=30)
+        _file(w, task, "in.pdf", "now() - interval '10 minutes'")
+        _file(w, task, "grace.pdf", "now() + interval '3 minutes'")
+        _file(w, task, "late.pdf", "now() + interval '20 minutes'")
+        _file(w, task, "before.pdf", "now() - interval '2 hours'")
+        _pr(w, task, 811, "now() - interval '10 minutes'")
+        _pr(w, task, 812, "now() + interval '30 minutes'")
+        rows, _ = await _ready_as_app(app_engine, w.alice, [task])
+        with app_engine.begin() as c:
+            _bind(c, w.org)
+            run = c.execute(text("SELECT * FROM pm_agent_runs WHERE id = CAST(:r AS uuid)"
+                                 " AND task_id IS NOT NULL"), {"r": rid}).one()
+            tiles = await results_of(_Db(c), run)
+        ready = rows[0]["agent_ready"]
+        assert (ready["files"], ready["links"]) == (len(tiles["files"]), len(tiles["links"]))
+        assert (ready["files"], ready["links"]) == (2, 1)
+
+
+@_DB_GATE
+class TestTheSeenMark:
+
+    async def test_a_seen_run_is_not_ready(self, w):
+        task = _task(w)
+        rid = _run(w, task, "completed")
+        async with _session(w.p) as call:
+            got = await call(w.alice, "POST", f"/projects/agent-runs/{rid}/seen")
+            assert got.status_code == 200, got.text
+            assert got.json() == {"run_id": rid, "seen": True}
+            row = await _listed(call, w, w.alice, task)
+        assert row["agent_ready"] is None
+
+    async def test_seen_is_for_one_member_only(self, w):
+        task = _task(w)
+        rid = _run(w, task, "completed")
+        async with _session(w.p) as call:
+            assert (await call(w.alice, "POST", f"/projects/agent-runs/{rid}/seen")).status_code == 200
+            mine = await _listed(call, w, w.alice, task)
+            bobs = await _listed(call, w, w.bob, task)
+        assert mine["agent_ready"] is None
+        assert bobs["agent_ready"]["run_id"] == rid
+        assert [r.member_email for r in _seen_rows(w, rid)] == [ALICE]
+
+    async def test_a_second_post_changes_nothing(self, w):
+        task = _task(w)
+        rid = _run(w, task, "completed")
+        async with _session(w.p) as call:
+            first = await call(w.alice, "POST", f"/projects/agent-runs/{rid}/seen")
+            with w.p.admin_engine.begin() as c:
+                at = c.execute(text("SELECT seen_at FROM pm_agent_run_seen"
+                                    " WHERE run_id = CAST(:r AS uuid)"), {"r": rid}).scalar_one()
+            second = await call(w.alice, "POST", f"/projects/agent-runs/{rid}/seen")
+        assert (first.status_code, second.status_code) == (200, 200)
+        assert first.json() == second.json()
+        rows = _seen_rows(w, rid)
+        assert len(rows) == 1
+        with w.p.admin_engine.begin() as c:
+            again = c.execute(text("SELECT seen_at FROM pm_agent_run_seen"
+                                   " WHERE run_id = CAST(:r AS uuid)"), {"r": rid}).scalar_one()
+        assert again == at
+
+    async def test_the_address_comes_from_the_session_never_the_body(self, w):
+        task = _task(w)
+        rid = _run(w, task, "completed")
+        async with _session(w.p) as call:
+            got = await call(w.alice, "POST", f"/projects/agent-runs/{rid}/seen?member_email={BOB}",
+                             {"member_email": BOB, "email": BOB})
+        assert got.status_code == 200, got.text
+        assert [r.member_email for r in _seen_rows(w, rid)] == [ALICE]
+
+    async def test_a_mixed_case_session_address_is_stored_in_lower_case(self, w):
+        task = _task(w)
+        rid = _run(w, task, "completed")
+        shouty = _person(ALICE.upper(), w.org)
+        async with _session(w.p) as call:
+            got = await call(shouty, "POST", f"/projects/agent-runs/{rid}/seen")
+            row = await _listed(call, w, w.alice, task)
+        assert got.status_code == 200, got.text
+        assert [r.member_email for r in _seen_rows(w, rid)] == [ALICE]
+        assert row["agent_ready"] is None
+
+    async def test_a_caller_who_cannot_see_the_run_gets_404(self, w):
+        task = _task(w)
+        rid = _run(w, task, "completed")
+        async with _session(w.p) as call:
+            hidden = await call(w.stranger, "POST", f"/projects/agent-runs/{rid}/seen")
+            missing = await call(w.stranger, "POST",
+                                 f"/projects/agent-runs/{uuid.uuid4()}/seen")
+        assert hidden.status_code == 404, hidden.text
+        assert (hidden.status_code, hidden.json()) == (missing.status_code, missing.json())
+        assert _seen_rows(w, rid) == []
+
+    async def test_a_missing_run_and_a_bad_id_get_404(self, w):
+        async with _session(w.p) as call:
+            missing = await call(w.alice, "POST", f"/projects/agent-runs/{uuid.uuid4()}/seen")
+            bad = await call(w.alice, "POST", "/projects/agent-runs/not-a-uuid/seen")
+        assert (missing.status_code, bad.status_code) == (404, 404)
+
+    async def test_a_signed_agent_gets_403_and_writes_no_row(self, w):
+        task = _task(w)
+        rid = _run(w, task, "completed")
+        async with _session(w.p) as call:
+            got = await call(w.agent, "POST", f"/projects/agent-runs/{rid}/seen")
+        assert got.status_code == 403, got.text
+        assert _seen_rows(w, rid) == []
+
+
+@_DB_GATE
+class TestTwoOrgs:
+
+    async def test_a_run_of_another_org_is_404(self, w):
+        task = _task(w)
+        rid = _run(w, task, "completed")
+        async with _session(w.p) as call:
+            got = await call(w.bea, "POST", f"/projects/agent-runs/{rid}/seen")
+        assert got.status_code == 404, got.text
+        assert _seen_rows(w, rid) == []
+
+    async def test_force_rls_keeps_the_seen_rows_of_each_org(self, w, app_engine):  # noqa: F811
+        task = _task(w)
+        rid = _run(w, task, "completed")
+        async with _session(w.p) as call:
+            assert (await call(w.alice, "POST", f"/projects/agent-runs/{rid}/seen")).status_code == 200
+        with app_engine.begin() as c:
+            _bind(c, w.org_b)
+            seen = c.execute(text("SELECT count(*) FROM pm_agent_run_seen")).scalar_one()
+            gone = c.execute(text("DELETE FROM pm_agent_run_seen"
+                                  " WHERE run_id = CAST(:r AS uuid)"), {"r": rid}).rowcount
+        assert (seen, gone) == (0, 0)
+        assert len(_seen_rows(w, rid)) == 1
+
+    async def test_an_insert_for_another_org_is_refused(self, w, app_engine):  # noqa: F811
+        task = _task(w)
+        rid = _run(w, task, "completed")
+        with pytest.raises(DBAPIError) as stamped, app_engine.begin() as c:
+            _bind(c, w.org_b)
+            c.execute(text("INSERT INTO pm_agent_run_seen (organization_id, run_id,"
+                           " member_email) VALUES (CAST(:o AS uuid), CAST(:r AS uuid), :m)"),
+                      {"o": w.org, "r": rid, "m": BEA})
+        # The same-org guard is a BEFORE trigger, so it refuses first. Row
+        # security (WITH CHECK) stands behind it, as the catalog shows below.
+        assert ("row-level security" in str(stamped.value)
+                or "names no pm_agent_runs row of this organization" in str(stamped.value))
+        with pytest.raises(DBAPIError), app_engine.begin() as c:
+            # The DEFAULT stamps org B, and the run is of org A: the same-org
+            # guard refuses it.
+            _bind(c, w.org_b)
+            c.execute(text("INSERT INTO pm_agent_run_seen (run_id, member_email)"
+                           " VALUES (CAST(:r AS uuid), :m)"), {"r": rid, "m": BEA})
+        assert _seen_rows(w, rid) == []
+        with w.p.admin_engine.begin() as c:
+            forced, policies = c.execute(text(
+                "SELECT c.relforcerowsecurity,"
+                " (SELECT count(*) FROM pg_policies p WHERE p.tablename = c.relname"
+                "   AND p.qual LIKE '%app.tenant_id%' AND p.with_check LIKE '%app.tenant_id%')"
+                " FROM pg_class c WHERE c.oid = to_regclass('pm_agent_run_seen')")).one()
+        assert (forced, policies) == (True, 1)
+
+    async def test_an_upper_case_address_is_refused_by_the_table(self, w, app_engine):  # noqa: F811
+        task = _task(w)
+        rid = _run(w, task, "completed")
+        with pytest.raises(DBAPIError), app_engine.begin() as c:
+            _bind(c, w.org)
+            c.execute(text("INSERT INTO pm_agent_run_seen (run_id, member_email)"
+                           " VALUES (CAST(:r AS uuid), :m)"), {"r": rid, "m": ALICE.upper()})
+
+    async def test_the_org_arm_holds_without_row_security(self, w):
+        """Defence in depth. The admin of the test database bypasses row
+        security, and it is bound to org B. The org arm alone keeps the run of
+        org A out of the read."""
+        from gateway.routes.projects.filters import attach_agent_ready
+
+        task = _task(w)
+        _run(w, task, "completed")
+        with w.p.admin_engine.begin() as c:
+            bypass = c.execute(text(
+                "SELECT rolsuper OR rolbypassrls FROM pg_roles"
+                " WHERE rolname = current_user")).scalar_one()
+            _bind(c, w.org_b)
+            rows = [{"id": task}]
+            await attach_agent_ready(_Db(c), rows, w.bea)
+        assert bypass, "the admin of the R8 database must bypass row security"
+        assert rows[0]["agent_ready"] is None
+
+
+@_DB_GATE
+class TestOneStatement:
+
+    async def test_a_page_of_50_tasks_makes_one_statement(self, w, app_engine):  # noqa: F811
+        tasks = [_task(w) for _ in range(50)]
+        ready = set(tasks[::2])
+        for t in tasks:
+            _run(w, t, "completed" if t in ready else "in_progress")
+        rows, db = await _ready_as_app(app_engine, w.alice, tasks)
+        assert len(db.statements) == 1
+        assert {r["id"] for r in rows if r["agent_ready"]} == ready
+
+
+def _migration() -> str:
+    hits = [p for p in sorted(_MIGRATIONS.glob("*.sql"))
+            if "CREATE TABLE IF NOT EXISTS pm_agent_run_seen" in p.read_text(encoding="utf-8")]
+    assert len(hits) == 1, hits
+    return hits[0].read_text(encoding="utf-8")
+
+
+def test_the_migration_is_expand_only() -> None:
+    """R6. One new table, its index, its policy and its trigger. No change to
+    an existing table. Found by CONTENT, never by number (R1)."""
+    sql = _migration()
+    body = "\n".join(line for line in sql.splitlines() if not line.lstrip().startswith("--"))
+    upper = body.upper()
+    for word in ("DROP TABLE", "DROP COLUMN", "RENAME", "TRUNCATE"):
+        assert word not in upper, word
+    assert not re.search(r"^\s*(UPDATE|DELETE)\b", body, re.M | re.I)
+    altered = {line.split()[2] for line in body.splitlines()
+               if line.strip().upper().startswith("ALTER TABLE")}
+    assert altered == {"pm_agent_run_seen"}, altered
+    assert "FORCE  ROW LEVEL SECURITY" in body
+    assert "NULLIF(current_setting('app.tenant_id', true), '')" in body
+    assert "pm_same_org_ref('pm_agent_runs', 'run_id')" in body
+    assert "UNIQUE (organization_id, run_id, member_email)" in body

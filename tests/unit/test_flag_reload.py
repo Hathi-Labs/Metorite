@@ -292,6 +292,7 @@ _READERS = {
     "AGENT_PERSON_REVIEW_ORGS": (
         "gateway.routes.projects.agent_summary", "agent_person_review_allowed",
     ),
+    "AGENT_READY_ORGS": ("gateway.routes.projects.filters", "agent_ready_allowed"),
     "AGENT_WRITE_FENCE_ORGS": (
         "gateway.routes.projects.write_fence", "fence_on",
     ),

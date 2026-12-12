@@ -609,6 +609,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # agent on a machine. A tenant must not open it for another org, so only
     # the owner writes it.
     "FORGE_ORGS",
+    # FORGE-W8: AGENT_READY_ORGS shows Ready on the board cards of an org and
+    # opens the write of a seen mark. A tenant must not open it for another
+    # org, so only the owner writes it.
+    "AGENT_READY_ORGS",
     # EOS-5: AGENT_BLOCKER_NUDGE_ORGS sends an early bell to the members of an
     # org and changes its Needs attention list, so only the owner writes it.
     "AGENT_BLOCKER_NUDGE_ORGS",
