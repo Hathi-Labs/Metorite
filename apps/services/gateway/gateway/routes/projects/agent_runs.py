@@ -3597,6 +3597,52 @@ async def _take_over(db: Any, holder: Any, *, me: str, via: str | None) -> bool:
     return True
 
 
+#: FORGE-6b (``metorite_forge.md`` §14.2 FORGE-6b item 6). The abandon of a
+#: run whose answer went to a new run. It is not :func:`_take_over`: the
+#: guard there tests ``last_activity_at``, and the answer changed it. It moves
+#: the run only while its status is open.
+_ANSWER_ABANDON_SQL = (
+    "UPDATE pm_agent_runs SET status = :to, ended_at = :ts, session_key = NULL"
+    " WHERE id = CAST(:rid AS uuid) AND task_id IS NOT NULL AND status = ANY(:open)"
+    " RETURNING id"
+)
+
+
+async def hand_run_to_seat(db: Any, run: Any, *, seat: str, via: str,
+                           body: str) -> str | None:
+    """FORGE-6b (``metorite_forge.md`` §4.9 item 2). On the LOCKED open
+    *run* of a task: move it to ``abandoned``, and open a new ``created``
+    run of the same task and member at *seat*, with the stamp *via*, no
+    session key and no act of an agent. The id of the new run, or ``None``
+    when the run was not open or the insert found another open run of the
+    task. The caller holds a savepoint and rolls it back on ``None``.
+
+    The abandon comes first, because the index
+    ``pm_agent_runs_one_open_per_task`` is not deferrable. As in
+    :func:`_take_over`, the open children end and the question bells close.
+    *body* is the fixed system line on the old run. Only
+    ``agent_run_starts.start_answer_run`` calls it."""
+    rid = str(run.id)
+    ts = await _clock(db)
+    to = transition(run.status, "abandon")
+    gone = (await db.execute(text(_ANSWER_ABANDON_SQL), {
+        "to": to, "ts": ts, "rid": rid, "open": list(AGENT_RUN_OPEN_STATUSES)})).fetchone()
+    if gone is None:
+        return None
+    await _end_children(db, rid, to, ts)
+    # The answer moved the run out of `awaiting`, so this marks no bell in the
+    # common case. A run that asked again keeps no bell that asks.
+    await _close_question_bells(db, run, to)
+    await _system_activity(db, run, actor_email=run.member_email, via=None, body=body)
+    made = (await db.execute(text(_INSERT_RUN_SQL), {
+        "tid": str(run.task_id), "me": run.member_email, "cid": seat, "via": via,
+        "status": "created", "by": run.member_email, "started": None, "link": None,
+        "ts": ts, "agent_ts": None, "key": None, "sk": None, "label": None, "own": None,
+        **_place_binds(None),
+    })).fetchone()
+    return str(made.id) if made is not None else None
+
+
 #: Task 4996. The caller's own connection as a row of the bound org, so
 #: ``filters.connection_gone_sql`` reads it as it reads the connection of a
 #: run. ONE text for the gate check (:data:`_OWN_CONNECTION_GONE_SQL`) and
@@ -4303,6 +4349,35 @@ def _refuse_stated_join(via: str | None, payload: StartIn) -> None:
         raise HTTPException(status_code=409, detail=STATED_START_JOINS)
 
 
+async def member_connection_stamp(db: Any, connection_id: str, me: str) -> tuple[Any, str]:
+    """``(row, client_via)`` of the live connection *connection_id* of the
+    member *me*, or ``(None, "")`` for a connection of another member, or
+    one that is revoked or expired. The ONE read of the stamp of a member's
+    connection: the member start, and the new run of an answer (FORGE-6b,
+    ``agent_run_starts.start_answer_run``). The caller tests the stamp with
+    ``ACTOR_VIA_PATTERN``.
+
+    EA-13a: the stamp of the connection's own client id, the one branch 0
+    gives the agent's calls on this connection."""
+    conn = (await db.execute(
+        text(
+            "SELECT id, client_origin, client_id, credential, client_name"
+            "  FROM agent_connection "
+            " WHERE id = CAST(:cid AS uuid) AND lower(member_email) = :me "
+            "   AND revoked_at IS NULL AND expires_at > now()"
+        ),
+        {"cid": connection_id, "me": str(me).strip().lower()},
+    )).fetchone()
+    if conn is None:
+        return None, ""
+    return conn, actor_via_for(
+        conn.client_origin, client_id=conn.client_id,
+        # EA-19b: the stamp of a box connection.
+        credential=conn.credential, connection_id=str(conn.id),
+        client_name=conn.client_name,
+    )
+
+
 @router.post("/tasks/{task_id}/agent-runs", status_code=201, dependencies=_ENABLED)
 async def start_agent_run(
     task_id: str, payload: StartIn, response: Response,
@@ -4366,28 +4441,7 @@ async def start_agent_run(
             place = await _box_place(db, user, place)
         else:
             cid = _parse_uuid(str(payload.connection_id), "Connection")
-            conn = (await db.execute(
-                text(
-                    "SELECT id, client_origin, client_id, credential, client_name"
-                    "  FROM agent_connection "
-                    " WHERE id = CAST(:cid AS uuid) AND lower(member_email) = :me "
-                    "   AND revoked_at IS NULL AND expires_at > now()"
-                ),
-                {"cid": cid, "me": me},
-            )).fetchone()
-            # EA-13a: the stamp of the connection's own client id, the one
-            # branch 0 gives the agent's calls on this connection.
-            origin = getattr(conn, "client_origin", None)
-            client_via = (
-                actor_via_for(
-                    origin, client_id=getattr(conn, "client_id", None),
-                    # EA-19b: the stamp of a box connection.
-                    credential=getattr(conn, "credential", None),
-                    connection_id=str(getattr(conn, "id", "")),
-                    client_name=getattr(conn, "client_name", None),
-                )
-                if conn else ""
-            )
+            conn, client_via = await member_connection_stamp(db, cid, me)
             if conn is None or not ACTOR_VIA_PATTERN.fullmatch(client_via):
                 raise HTTPException(
                     status_code=422, detail="Name one of your own live agent connections.",

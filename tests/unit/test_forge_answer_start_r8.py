@@ -73,25 +73,29 @@ FORGE-6b:
 
 * N1. ``S`` :func:`after_member_prompt` writes the 6a order on an ``ended``
   newest order again. ``test_an_answer_after_ended_starts_a_new_run``.
-* N2. ``S`` :func:`_hand_over` drops the abandon step, or calls it after the
-  insert. ``test_an_answer_after_ended_starts_a_new_run`` (the index
+* N2. ``R`` ``hand_run_to_seat`` drops the abandon step, or calls it after
+  the insert. ``test_an_answer_after_ended_starts_a_new_run`` (the index
   refuses the run, so no new run).
 * N3. ``S`` :func:`_hand_over` writes no server prompt, or adds the text of
   the answer. ``test_an_answer_after_ended_starts_a_new_run``.
 * N4. ``S`` :func:`_answer_after_end` drops the test of ``read_at``
   (``_live_unread``). ``test_a_read_answer_makes_no_new_run_at_ended``.
-* N5. ``S`` :func:`_answer_after_end` drops the member vet.
+* N5. ``S`` :func:`_answer_after_end` and :func:`start_answer_run` drop the
+  member vet.
   ``test_an_answer_of_another_person_makes_no_run_at_ended``.
-* N6. ``S`` :func:`_apply_job` drops the flag test. ``test_the_flag_of_another_org_makes_no_run_at_ended``.
+* N6. ``S`` :func:`_apply_job` and :func:`start_answer_run` drop the flag
+  test. ``test_the_flag_of_another_org_makes_no_run_at_ended``.
 * N7. ``S`` :func:`start_answer_run` drops the savepoint, or ignores a run
-  that the insert did not make. ``test_a_conflict_leaves_the_old_run_open``.
-* N8. ``S`` :func:`start_answer_run` drops the seat test (``_LIVE_SEAT_SQL``).
+  that the insert did not make (``R`` ``hand_run_to_seat``). ``test_a_conflict_leaves_the_old_run_open``.
+* N8. ``R`` ``member_connection_stamp`` drops the test of a revoked seat.
   ``test_a_revoked_seat_makes_no_new_run``.
-* N9. ``S`` :func:`_apply_job` updates the order before it locks the run, or
-  :func:`sync_orders` sorts the jobs by id only.
-  ``test_an_ended_report_and_an_answer_at_once_make_one_run`` and
-  ``test_a_mixed_report_and_a_take_at_once_do_not_deadlock``.
-* N10. ``S`` :func:`start_answer_run` drops the test of an open run.
+* N9. ``S`` :func:`_apply_job` updates the order before it locks the run.
+  ``test_an_ended_report_and_an_answer_at_once_make_one_run`` (a deadlock).
+  The sort of the ``ended`` jobs first in :func:`sync_orders` has no R8
+  mutation that turns red: the one-open-order index keeps the cycle out of
+  reach. ``test_the_ended_branch_locks_the_run_first`` holds its shape.
+* N10. ``S`` :func:`start_answer_run` and :func:`_answer_after_end` drop the
+  test of an open run.
   ``test_an_old_run_that_is_not_open_makes_no_new_run``.
 * N11. A second writer of a ``prompt`` row with ``content.system``.
   ``test_only_the_hand_over_writes_a_server_prompt``.
@@ -345,8 +349,8 @@ async def _sync(f: Any, *, jobs: list[dict[str, Any]] | None = None,
             jobs=jobs or [])
 
 
-async def _asked(f: Any, call: Any, *, work: str = ENDED,
-                 seat: str | None = None) -> tuple[str, str, str]:
+async def _asked(f: Any, call: Any, *, work: str = ENDED, seat: str | None = None,
+                 ask_for: str | None = None) -> tuple[str, str, str]:
     """Alice starts at her seat, the watcher at the seat claims, and the
     agent asks. Then the ``work`` order takes *work*. ``(run, order, question)``."""
     seat = seat or f.seat
@@ -358,9 +362,17 @@ async def _asked(f: Any, call: Any, *, work: str = ENDED,
     watcher = _in_session(_agent(ALICE, f.org, seat, VIA), secrets.token_urlsafe(16))
     claimed = await call(watcher, "POST", f"/projects/tasks/{task}/claim", {})
     assert claimed.status_code == 200, claimed.text
-    asked = await call(watcher, "POST", f"/projects/agent-runs/{run}/activities",
-                       {"type": "elicitation", "body": "Drop the old table?",
-                        "idempotency_key": _key()})
+    question: dict[str, Any] = {"type": "elicitation", "body": "Drop the old table?",
+                                "idempotency_key": _key()}
+    if ask_for is not None:
+        # The addressee of a question must also hold the task (AP-16).
+        with f.p.admin_engine.begin() as c:
+            c.execute(text(
+                "INSERT INTO pm_task_assignees (organization_id, task_id, assignee, assigned_by)"
+                " VALUES (CAST(:o AS uuid), CAST(:t AS uuid), :w, :a)"),
+                {"o": f.org, "t": task, "w": ask_for, "a": ALICE})
+        question["for"] = ask_for
+    asked = await call(watcher, "POST", f"/projects/agent-runs/{run}/activities", question)
     assert asked.status_code == 201, asked.text
     _order_set(f, order, work)
     f.watcher = watcher
@@ -668,10 +680,10 @@ class TestAnAnswerStartsANewRun:
         assert _orders_of(f, run)[0].state == "ended"
 
     async def test_an_answer_of_another_person_makes_no_run_at_ended(self, f) -> None:
-        """N5. Bob's answer is the live answer. The report ``ended`` makes
-        nothing (the vet of CIV-14f)."""
+        """N5. The question names Bob, so Bob's answer is the live answer of
+        the run. The report ``ended`` makes nothing (the vet of CIV-14f)."""
         async with _session(f.p) as call:
-            run, order, _ = await _asked(f, call, work=RUNNING)
+            run, order, _ = await _asked(f, call, work=RUNNING, ask_for=BOB)
             got = await _answer(call, f.bob, run)
             assert got.status_code == 201, got.text
             await _sync(f, jobs=[_job(order)])
@@ -731,8 +743,9 @@ class TestAnAnswerStartsANewRun:
         said: list[tuple[str, dict[str, Any]]] = []
         monkeypatch.setattr(starts, "_log", SimpleNamespace(
             info=lambda event, **kw: said.append((event, kw))))
-        monkeypatch.setattr(starts, "_ABANDON_SQL", starts._ABANDON_SQL.replace(
-            "SET status = :to,", "SET status = status, last_signal_at = last_signal_at,"))
+        monkeypatch.setattr(agent_runs, "_ANSWER_ABANDON_SQL",
+                            agent_runs._ANSWER_ABANDON_SQL.replace(
+                                "SET status = :to,", "SET status = status,"))
         async with _session(f.p) as call:
             run, _, _ = await _asked(f, call)
             got = await _answer(call, f.alice, run)

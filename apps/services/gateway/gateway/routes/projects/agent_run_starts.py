@@ -95,7 +95,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from acb_auth import UserContext, agent_oauth, get_current_user
-from acb_auth.agent_oauth import ACTOR_VIA_PATTERN, actor_via_for
+from acb_auth.agent_oauth import ACTOR_VIA_PATTERN
 from acb_common import get_logger
 from acb_common.brand import branded
 from fastapi import Depends, HTTPException, Response
@@ -703,26 +703,6 @@ HANDOFF_MARKER = "ANSWER WATCHER HAND-OFF for run"
 #: The fixed system line on the old run (§14.2 FORGE-6b item 6).
 ANSWER_MOVED_TEXT = "The answer went to a new run. Metorite closed this run."
 
-#: The seat connection of the new run, live and of the run's member, as the
-#: member start reads it (``agent_runs.start_agent_run``). A revoked or an
-#: expired seat gives no row.
-_LIVE_SEAT_SQL = (
-    "SELECT id, client_origin, client_id, credential, client_name FROM agent_connection"
-    " WHERE id = CAST(:cid AS uuid) AND lower(member_email) = lower(:me)"
-    "   AND revoked_at IS NULL AND expires_at > now()"
-)
-
-#: The abandon step (item 6). It is its own step, and not ``_take_over``:
-#: the guard of ``_take_over`` tests ``last_activity_at``, and the answer
-#: changed it. It moves the run only while its status is open.
-_ABANDON_SQL = (
-    "UPDATE pm_agent_runs SET status = :to, ended_at = :ts, session_key = NULL,"
-    " waiting_on = NULL, waiting_until = NULL,"
-    " waiting_ref_kind = NULL, waiting_ref_target = NULL"
-    " WHERE id = CAST(:rid AS uuid) AND task_id IS NOT NULL AND status = ANY(:open)"
-    " RETURNING id"
-)
-
 #: The server prompt of the new run (§4.9 item 5). A prompt of the run's
 #: member with no client, so each read treats it as the prompt of the person.
 #: ``content.system`` is a record only. No other code writes a ``prompt``
@@ -733,6 +713,7 @@ _SERVER_PROMPT_SQL = (
     " VALUES (CAST(:rid AS uuid), CAST(:tid AS uuid), 'prompt', CAST(:content AS jsonb),"
     "         false, 'continue', :actor, NULL)"
 )
+
 
 class _NoNewRun(Exception):
     """Rolls the savepoint of :func:`start_answer_run` back."""
@@ -774,12 +755,9 @@ async def start_answer_run(db: Any, run_id: str, *, member: str) -> str | None:
     if last is None or last.state != ORDER_ENDED or last.seat_connection_id is None:
         return None
     seat = str(last.seat_connection_id)
-    conn = (await db.execute(text(_LIVE_SEAT_SQL), {
-        "cid": seat, "me": run.member_email})).fetchone()
-    via = actor_via_for(
-        conn.client_origin, client_id=conn.client_id, credential=conn.credential,
-        connection_id=str(conn.id), client_name=conn.client_name,
-    ) if conn is not None else ""
+    # The seat, live and of the run's member, read as the member start reads
+    # it. A revoked or an expired seat gives no row.
+    conn, via = await agent_runs.member_connection_stamp(db, seat, run.member_email)
     if conn is None or not ACTOR_VIA_PATTERN.fullmatch(via):
         _log.info("forge.answer_run_skipped", run_id=run_id, reason="seat_gone")
         return None
@@ -797,31 +775,15 @@ async def start_answer_run(db: Any, run_id: str, *, member: str) -> str | None:
 async def _hand_over(db: Any, run: Any, *, seat: str, via: str, agent: str | None,
                      kind: str) -> str:
     """The writes of :func:`start_answer_run`, on the locked open *run*,
-    inside its savepoint. The abandon comes before the insert of the new
-    run, because the index ``pm_agent_runs_one_open_per_task`` is not
-    deferrable. :class:`_NoNewRun` rolls all of it back."""
+    inside its savepoint. ``agent_runs.hand_run_to_seat`` writes the runs:
+    the abandon, then the new run. This module writes no run. Then the server
+    prompt and the new order. :class:`_NoNewRun` rolls all of it back."""
     rid, tid = str(run.id), str(run.task_id)
-    ts = await agent_runs._clock(db)
-    to = agent_runs.transition(run.status, "abandon")
-    gone = (await db.execute(text(_ABANDON_SQL), {
-        "to": to, "ts": ts, "rid": rid, "open": list(AGENT_RUN_OPEN_STATUSES)})).fetchone()
-    if gone is None:
-        raise _NoNewRun
-    await agent_runs._end_children(db, rid, to, ts)
-    # The answer moved the run out of `awaiting`, so this marks no bell in
-    # the common case. A run that asked again keeps no bell that asks.
-    await agent_runs._close_question_bells(db, run, to)
-    await agent_runs._system_activity(db, run, actor_email=run.member_email, via=None,
-                                      body=ANSWER_MOVED_TEXT)
-    made = (await db.execute(text(agent_runs._INSERT_RUN_SQL), {
-        "tid": tid, "me": run.member_email, "cid": seat, "via": via, "status": "created",
-        "by": run.member_email, "started": None, "link": None, "ts": ts, "agent_ts": None,
-        "key": None, "sk": None, "label": None, "own": None,
-        **agent_runs._place_binds(None),
-    })).fetchone()
+    made = await agent_runs.hand_run_to_seat(db, run, seat=seat, via=via,
+                                             body=ANSWER_MOVED_TEXT)
     if made is None:
         raise _NoNewRun
-    new = str(made.id)
+    new = made
     await db.execute(text(_SERVER_PROMPT_SQL), {
         "rid": new, "tid": tid, "actor": run.member_email,
         "content": json.dumps({"body": f"{HANDOFF_MARKER} {rid}", "system": True}),
