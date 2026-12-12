@@ -1151,6 +1151,15 @@ async def get_timeline(entity: str, record_id: str, limit: int = 20,
                 f"{_email_line(entry.get('email_thread') or {})}"
             )
             continue
+        if entry.get("kind") == "meeting":
+            # CRX 8c: a meeting of the Calendar. The title is the member's own text.
+            meeting = entry.get("meeting") or {}
+            out.append(
+                f"• {when}{inherited} — meeting: "
+                f"{(meeting.get('title') or '(no title)')!s:.200}"
+                + (f" at {meeting['location']!s:.100}" if meeting.get("location") else "")
+            )
+            continue
         act = entry.get("activity") or {}
         body = (act.get("body") or "").strip().replace("\n", " ")
         subject = act.get("subject") or "(no subject)"

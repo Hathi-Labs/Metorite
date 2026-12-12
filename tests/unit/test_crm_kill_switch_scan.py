@@ -56,6 +56,8 @@ _SWITCHES = frozenset({
     "crm_explore_orgs",
     # CRX rung 5a: the list of the journey strip.
     "crm_journey_strip_orgs",
+    # CRX rung 8c: the list of the meetings on a timeline.
+    "crm_meetings_orgs",
     # CRX rung 5b: the list of the time in a stage.
     "crm_stage_time_orgs",
     # CRX rung 2b: the list of the value groups.

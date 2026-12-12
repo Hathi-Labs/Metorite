@@ -975,6 +975,16 @@ Its one reader is `gateway.routes.crm.flags.journey_strip_allowed`. Each request
 asks it, so a reload applies a change. The routes only read, so the flip is
 `enforcement-flip`. It shows more when `CRM_JOURNEY_LOG_ORGS` is on too.
 
+`CRM_MEETINGS_ORGS` turns on the meetings on the timeline of the CRM
+(`crm_complete.md` §14, slice 8c). For each listed org, the timeline of a deal
+and of a contact shows the past and next meetings. Each member sees only the
+meetings that the Calendar lets that member see. `*` lists every org. The default is empty. Empty keeps the
+answer of a timeline byte for byte.
+
+Its one reader is `gateway.routes.crm.flags.meetings_allowed`. Each request asks
+it, so a reload applies a change. The read changes nothing, so the flip is
+`enforcement-flip`.
+
 `CRM_MERGE_ORGS` lets a CRM admin find and merge duplicate records
 (`crm_complete.md` §12, slice 6b). For each listed org, CRM settings shows
 Duplicates. `*` lists every org, and the default is empty. Empty answers 404 on the

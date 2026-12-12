@@ -999,13 +999,14 @@ A workflow can call a web address (`http.request`, `routes/workflows/tools.py:25
 - **Files:** `activities.py`, `form_lead.py`, `routes/shell/feed.py`. **Fence:** `test_crm_followup_tasks_r8.py` (new), `test_feed_crm_kinds_r8.py`.
 - **Owner question:** where do the follow-ups live? Safe default: one team project that a CRM admin picks in CRM settings. With no pick, follow-ups stay as today. A private project would hide them from the team.
 
-### 8c. Meetings on the record. STANDARD, R8
+### 8c. Meetings on the record. Task 6175. STANDARD, R8. BUILT 2026-12-11, dark (branch `crm-meetings`, awaiting merge)
 - **Why:** A meeting with a customer does not show on the deal.
 - **A member can then:** see the past and the next meetings of a deal, and open one.
 - **What exists:** `calendar_entries.crm_deal_id` and `crm_contact_id` (migration 331), which `routes/tasks/entries.py:607` writes. No CRM code reads them.
 - **Change:** one timeline source in `activities.py`, through the Calendar read rule of the viewer. A guest whose address is a contact of the record counts too.
 - **Acceptance (R8):** a private entry of another member never shows, and no line counts it. The timeline stays one read for each page.
 - **Files:** `activities.py`, `Timeline.tsx`. **Fence:** `test_crm_meetings_r8.py` (new).
+- **Built:** `activities.py::_meeting_entries` calls `tasks/entries.py::read_record_entries`, which holds the Calendar rule (`_visible_ids`) once. Only a deal and a contact read it. A Mirror org reads none. An org off `CRM_MEETINGS_ORGS` gets the answer of before, byte for byte. A press on a line opens the Calendar at the day and hour of the meeting (`/calendar?date=&at=`).
 
 ### 8d. Workflow steps that write the CRM. HIGH, R8 (CRM-M14)
 - **Why:** A rule can hear a won deal, and it can change nothing in the CRM.
