@@ -1057,7 +1057,8 @@ def test_the_four_record_tables_take_the_source_form(ns) -> None:
     rows = _q(ns, "SELECT conrelid::regclass::text AS tbl, conname, convalidated "
                   "FROM pg_constraint WHERE contype = 'c' AND conrelid::regclass::text IN "
                   "('crm_companies', 'crm_contacts', 'crm_leads', 'crm_deals') "
-                  "AND pg_get_constraintdef(oid) LIKE '%source%'")
+                  # The whole word: the CHECK of `place_source` (CRX 11a) is no source.
+                  "AND pg_get_constraintdef(oid) ~ '\\msource\\M'")
     assert {(r.tbl, r.conname, r.convalidated) for r in rows} == {
         (t, f"{t}_source_known", True)
         for t in ("crm_companies", "crm_contacts", "crm_leads", "crm_deals")}
