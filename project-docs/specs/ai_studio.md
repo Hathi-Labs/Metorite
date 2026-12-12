@@ -404,7 +404,7 @@ A block is one data-agnostic view component. It takes rows from a `source`, a fi
 | **Process flow** | The workflow editor on `@xyflow/react` (coupled) | A read-only flow block that also shows run state (D8) |
 | **Mind map** | — | New, on `@xyflow/react` with a tree layout (D7) |
 | **Checklist** | — | New: playbook steps, each human step a task (D9) |
-| **Map** | — | New. MapLibre and OpenFreeMap tiles (STU-Q8 answered, `ai_studio_rows/STU-MAPS.md`). D10 draws through its `MapView` |
+| **Map** | — | New. MapLibre and OpenFreeMap tiles (STU-Q8 answered, `ai_studio_rows/STU-MAPS.md`) |
 | **Markdown, document** | tiptap 3, the `markdown` primitive | Read-only first |
 
 **New blocks of D202.** The brainstorm of task 2326 and the clinic study of task 2327 add these rows. Each one reuses what exists before it adds code.
@@ -1273,7 +1273,7 @@ Each question has one recommendation. A slice that waits on a question says so i
 | **STU-Q5** | Where do app records live? | `app_data`, typed by C1, with a cap per app | ✅ **A typed object store now** (D146.4): launch plan E10 inside Studio (§3.1) |
 | **STU-Q6** | Which milestone? | Stage 1 dark in M1, Stage 2 to the pilots in M2 | ✅ **As recommended** (D146.5). Neither moves an M0 item |
 | **STU-Q7** | How is Studio priced? | **Inside the ₹500 seat.** Builds and runs spend AI credits through `usage_event`. No fee per app | Open |
-| **STU-Q8** | Which map tiles? | **MapLibre with an OpenStreetMap-based tile host**, and a paid key only at scale | ✅ **Answered 2026-12-12** (task 6235, decision 5ac5b73b): open maps first, with OpenFreeMap tiles and our own copy later. Google comes later, with the key of the org. Routes and road details are in scope. `ai_studio_rows/STU-MAPS.md` holds the plan, MAPS-1 to MAPS-6 |
+| **STU-Q8** | Which map tiles? | **MapLibre with an OpenStreetMap-based tile host**, and a paid key only at scale | ✅ **Answered 2026-12-12** (task 6235, decision 5ac5b73b): open maps first, with OpenFreeMap tiles and our own copy later. Google comes later, with the key of the org. Routes and road details are in scope. `ai_studio_rows/STU-MAPS.md` holds the plan, MAPS-1 to MAPS-6. Its Q-MAPS-0 asks how the tiles meet the own street map of CRX rung 11 |
 | **STU-Q9** | Can Mira start a build from any chat? | **Yes.** Chat starts it, and Studio finishes it | ✅ **Yes** (owner, 2026-12-01, task 4786). Mira offers first. The `when` line of the `studio` pack names a plain need |
 | **STU-Q10** | Does Metorite ship first-party templates for inventory, procurement, MRP-lite and the production schedule, built on Studio? | Yes, in Stages 2 and 3 | ✅ **Yes** (D146.6): K3 and K4 |
 | **STU-Q11** | May real HR data (pay, bank details, ID numbers, punches) go into a Studio app? | **Only after C8, C9 and C10, and after a lawyer reads the design for WS-37 (DPDP).** Sample data until then | Open |
@@ -1462,7 +1462,7 @@ This is the manifest of the Studio pane itself, in the shape of `navigation_shel
 | **D7** | open | STD | AGENT-SAFE | [row](ai_studio_rows/D7.md) |
 | **D8** | 🔨 BUILT, dark (2026-11-14) | STD | AGENT-SAFE, with the UI gate | [row](ai_studio_rows/D8.md) |
 | **D9** | open | STD | AGENT-SAFE | [row](ai_studio_rows/D9.md) |
-| **D10** | open | STD | AGENT-SAFE | [row](ai_studio_rows/D10.md) |
+| **D10** | open | STD | OWNER-GATE | [row](ai_studio_rows/D10.md) |
 | **D11a** | 🔨 BUILT (2026-11-02) | STD | AGENT-SAFE | [row](ai_studio_rows/D11a.md) |
 | **D11b** | 🔨 BUILT, preview only (2026-11-03) | STD | AGENT-SAFE | [row](ai_studio_rows/D11b.md) |
 | **D12** | open | LOW | AGENT-SAFE | [row](ai_studio_rows/D12.md) |

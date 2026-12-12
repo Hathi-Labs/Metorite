@@ -8,7 +8,7 @@ Task: 6254. Status (2026-12-12): open, spec only.
 
 ## What
 
-Our own server for routes and place search, then our own copy of the tiles. Rung 2.
+Our own server for routes and place search. Our own tiles are the file of CRX 11c (Q-MAPS-0). Rung 2.
 
 ## Done when
 
