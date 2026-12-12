@@ -1,5 +1,5 @@
 -- ============================================================================
--- 732 — CRX rung 6b (task 6131): a merge of two CRM records remembers what it moved.
+-- 734 — CRX rung 6b (task 6131): a merge of two CRM records remembers what it moved.
 --
 -- Spec: project-docs/specs/crm_complete.md §12 6b. Code: routes/crm/merge.py.
 --
