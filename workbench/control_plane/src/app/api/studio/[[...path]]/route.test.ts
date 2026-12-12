@@ -287,8 +287,8 @@ POST
   });
 
   // STU-L1e (task 6191). A click write of a screen is a member's own Save: the query holds `click=<uuid>` and
-  // no `ask` or `request_id`, so the proxy signs the proof and forwards the key. Mutation: add `click` to
-  // `askedCall` -> red.
+  // no `ask` or `request_id`, so the proxy signs the proof and forwards the key. The case fails if
+  // `askedCall` counts `click`.
   it("signs a POST whose query holds a click key, and forwards the key (STU-L1e)", async () => {
     const key = "0b9f1c2e-6a4d-4e8f-9b1a-2c3d4e5f6a7b";
     await POST(req(`http://x/api/studio/a?click=${key}`, { method: "POST", body: "{}", headers: SAME_ORIGIN }),

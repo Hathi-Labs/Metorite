@@ -459,8 +459,8 @@ describe("an approved request that did not run (task 5937)", () => {
   });
 });
 
-// STU-L1e (task 6191). A click write runs `run` of the door with its key and no card. Mutations: drop the key
-// -> the first case turns red; resolve a refusal -> the second case turns red.
+// STU-L1e (task 6191). A click write runs `run` of the door with its key and no card. The first case fails if
+// the key is dropped, and the second if a refusal resolves.
 describe("a click write of a screen (STU-L1e)", () => {
   const KEY = "0b9f1c2e-6a4d-4e8f-9b1a-2c3d4e5f6a7b";
   function runDoor(answer: { ok: boolean; message?: string; data?: unknown }) {

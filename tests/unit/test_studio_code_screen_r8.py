@@ -597,11 +597,10 @@ def test_a_screen_call_runs_as_the_viewer(world, app_engine, asks_on) -> None:  
 # tenant wrapper (``acb_common.tenant_redis``), as in
 # ``test_public_door_r8.py``.
 #
-# Mutations (run 2026-12-12), each turns a named case red:
+# Mutations run on 2026-12-12, each turned this case red:
 #   - ``click_write.refusal`` ignores the flag -> case a.
-#   - ``click_write.refusal`` admits a delete -> case e.
-#   - ``admit`` drops ``nx`` -> case c.
-#   - ``_mark_click`` runs before the first check -> case g (the viewer).
+#   - ``click_write.EXECUTORS`` holds the delete -> case e.
+# ``test_studio_click_write.py`` holds the mutations of ``admit`` (nx, the cap, an outage).
 
 from acb_auth import direct_proof  # noqa: E402
 from acb_common import tenant_redis  # noqa: E402

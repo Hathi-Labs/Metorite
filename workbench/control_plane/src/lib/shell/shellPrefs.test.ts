@@ -578,7 +578,7 @@ describe("GD-5a: the tour mark and the guide's switch", () => {
     expect(studioFileUploadAllowed()).toBe(false);
   });
 
-  // STU-L1e (task 6191). Mutation: read the fact as truthy, or keep it after a failed read -> red.
+  // STU-L1e (task 6191). The case fails if the fact reads as truthy, or stays on after a failed read.
   it("the read sets the click write of a screen, a new member resets it, and a failed read is off (STU-L1e)", async () => {
     expect(studioScreenClickWritesOn({ ...NEVER, studio_screen_click_writes: true })).toBe(true);
     expect(studioScreenClickWritesOn({ ...NEVER, studio_screen_click_writes: "true" })).toBe(false);

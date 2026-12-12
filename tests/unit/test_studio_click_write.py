@@ -7,12 +7,12 @@ The R8 twin, on a real database, is the L1e part of
 ``tests/unit/test_studio_code_screen_r8.py``: the door writes one row for a
 click, refuses a repeated key, and keeps the 404 and ``read_only``.
 
-Mutations, each one turns a named case red:
+Mutations run on 2026-12-12, each one turned a named case red:
 
-* ``refusal`` answers False for a delete -> ``test_a_click_opens_only_a_direct_create_or_update``.
+* ``EXECUTORS`` holds the delete -> ``test_a_click_opens_only_a_direct_create_or_update``.
 * ``admit`` claims the slot with no ``nx`` -> ``test_a_repeated_key_is_refused_and_a_new_key_passes``.
-* ``admit`` skips ``door_limiter.take`` -> ``test_the_cap_of_the_member_refuses_with_a_wait``.
-* ``admit`` answers None on an outage -> ``test_an_outage_fails_closed``.
+* ``admit`` drops the refusal of the cap -> ``test_the_cap_of_the_member_refuses_with_a_wait``.
+* ``admit`` answers None on an outage of the slot -> ``test_an_outage_fails_closed``.
 """
 
 from __future__ import annotations

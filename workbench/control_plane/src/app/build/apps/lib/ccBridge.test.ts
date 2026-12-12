@@ -1218,14 +1218,13 @@ describe("door.run of the screen dispatcher (STU-L1c)", () => {
 
 // STU-L1e (task 6191, owner answer 106acb63). A real click on Save stores a create or an update at once. The
 // dispatcher sends such a `door.run` to the ask handler with `clicked`, only when the activation of the PARENT is
-// live and began after the last use of the page gate. Mutations, each turns a named case red:
+// live and began after the last use of the page gate. Mutations run on 2026-12-12, each turned a named case red:
 //   - `parentActivation` answers true with no `navigator.userActivation` -> "fails closed".
-//   - drop `t - usedAt < span` in `take` -> "one write for each activation".
+//   - drop `t - usedAt < span` in `take` -> "one write for each activation" (and three more).
 //   - drop the mount `gate?.stamp()` -> "the activation at the mount stores nothing".
 //   - drop the `gate?.stamp()` after a card -> "a click on the card is no Save".
-//   - test `isAskAction` in place of `isClickAction` -> "a delete keeps the card".
-//   - drop `clicks < lim.click_writes_per_mount` -> "the cap of a mount".
-//   - check `asking` after the click branch -> "no click write while a card is open".
+// Not run: `isAskAction` in place of `isClickAction` ("a delete keeps the card"), and no per-mount cap
+// ("the cap of a mount"). Each case asserts the rule directly.
 describe("the click write of the screen dispatcher (STU-L1e)", () => {
   /** A gate on a clock and an activation that the test moves. */
   function world() {

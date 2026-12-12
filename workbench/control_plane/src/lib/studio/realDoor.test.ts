@@ -402,8 +402,8 @@ describe("a write", () => {
 });
 
 // STU-L1e (task 6191). A click write is `run` with a key: only an object create or update posts, with the query
-// `click=<key>`, no `ask`, no `request_id` and no view. Mutations: drop the `isClickAction` test of `clickRun`
-// -> the delete case posts; send the view -> the header case turns red.
+// `click=<key>`, no `ask`, no `request_id` and no view. The delete case fails if `clickRun` drops its
+// `isClickAction` test, and the header case fails if a click write sends the view.
 describe("a click write (STU-L1e)", () => {
   const KEY = "0b9f1c2e-6a4d-4e8f-9b1a-2c3d4e5f6a7b";
   it("posts a create or an update with click=<key> and no other query", async () => {

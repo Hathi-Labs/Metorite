@@ -878,12 +878,10 @@ test("L1c 8: a screen that calls cc.door.run at load draws a card in the cell, a
 // ── STU-L1e (task 6191, owner answer 106acb63): a real click on Save stores at once ─────────────────
 //
 // A Playwright click is a real input of the browser, so it gives the page a user activation. Screen code
-// cannot make one: `el.click()` gives none. Mutations, each turns a named case red:
-//   - CustomScreen passes no `clickWrites` -> "L1e 7" draws a card.
-//   - the dispatcher reads `hasActivation` in place of `parentActivation` -> no change in Chromium, so the unit
-//     case "fails closed" in ccBridge.test.ts holds that rule.
-//   - the gate passes two writes for one activation -> "L1e 5" stores two rows.
-//   - the gate passes with no activation -> "L1e 4" stores at load.
+// cannot make one: `el.click()` gives none. "L1e 7" fails if CustomScreen passes no `clickWrites`, "L1e 5" if
+// the gate passes two writes for one activation, and "L1e 4" if it passes with no activation. Chromium has
+// `navigator.userActivation`, so the unit case "fails closed" in ccBridge.test.ts holds the rule for a browser
+// with none.
 
 /** The request routes of the card, as in "L1c 8". */
 async function stubRequests(page: Page): Promise<void> {
