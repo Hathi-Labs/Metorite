@@ -9,8 +9,12 @@ The contract of the answer, with one worked example, is there too.
 **Read only, and dark.** The CRM router runs the kill switch (404),
 ``feature:crm`` (403) and the access rule (403), as for each other report. Then
 ``flags.require_crm_funnel`` gives 404 to an org off ``CRM_FUNNEL_ORGS``, before
-any input is checked. A Mirror organization gets 409, because the sync writes no
-stage move. ``GET /crm/reports/funnel`` and its numbers do not change.
+any input is checked. A Mirror organization gets 409, unless it is on
+``CRM_MIRROR_JOURNEY_ORGS`` and its log holds 10 moves of the sync or of the Zoho
+history (CRX 7b, ``core.refuse_unread_moves``). Such an org reads its funnel by
+these rules, and ``moves_from`` says the day of its first move. A Mirror org has
+no lead pipeline, so its chain starts at the default lead list: the Zoho lead
+statuses. ``GET /crm/reports/funnel`` and its numbers do not change.
 
 The rules
 =========
@@ -125,10 +129,11 @@ Fences: ``tests/unit/test_crm_funnel_v2_r8.py`` (R8).
 from __future__ import annotations
 
 import unicodedata
-from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from dataclasses import dataclass, replace
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from uuid import UUID
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from acb_auth import UserContext, get_current_user
 from fastapi import Depends, HTTPException, Query
@@ -142,7 +147,7 @@ from gateway.routes.crm.core import (
     now,
     own_stage_order,
     parse_iso_date,
-    refuse_in_mirror_mode,
+    refuse_unread_moves,
     resolve_owner,
     router,
     wire,
@@ -152,7 +157,7 @@ from gateway.routes.crm.flags import require_crm_funnel
 from gateway.routes.crm.records import refuse_nul
 from gateway.routes.crm.reports import DEFAULT_LEAD_LIST, SECONDS_PER_DAY, UNATTRIBUTED_LOST
 from gateway.routes.crm.value_groups import counted_values, field_of, joined, short_forms
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import text
 
 #: The word of ``?pipeline=`` for the leads with no pipeline.
@@ -304,6 +309,10 @@ class FunnelReportV2(BaseModel):
     idle_after_days: int = IDLE_DAYS
     #: In order. The first is the entry, and the last is Won.
     steps: list[FunnelStepOut]
+    #: CRX 7b: a Mirror org only. The day of the first move of its log,
+    #: ``YYYY-MM-DD`` in ``zone``. Before it, the steps of a record are estimates.
+    #: A Native org gets no such key, so its answer is the one of before.
+    moves_from: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class FunnelRecord(BaseModel):
@@ -879,6 +888,8 @@ class _Cohort:
     recorded: str
     #: The stored sources of the question, or None when it names none.
     sources: list[str] | None
+    #: CRX 7b: the day of the first move of a Mirror org, else None.
+    moves_from: str | None = None
 
 
 async def _cohort(
@@ -1088,8 +1099,8 @@ def _steps_out(funnel: _Funnel, rows: list[Any]) -> list[FunnelStepOut]:
 
 
 async def _open(db: Any, ask: FunnelAsk, user: Any) -> tuple[_Funnel, _Cohort, str]:
-    """The checks and the plan of both routes."""
-    await refuse_in_mirror_mode(
+    """The checks and the plan of both routes, and of ``flow.py``."""
+    since = await refuse_unread_moves(
         db, "mirror_mode_funnel",
         "The funnel reads the stage moves that this CRM logs. Another system owns the "
         "stages here, so there is no move to read.",
@@ -1097,8 +1108,19 @@ async def _open(db: Any, ask: FunnelAsk, user: Any) -> tuple[_Funnel, _Cohort, s
     funnel = await _funnel(db, ask)
     zone = await crm_zone(db, current_tenant())
     cohort = await _cohort(db, funnel, ask, user, zone)
+    if since is not None:
+        cohort = replace(cohort, moves_from=day_in(since, zone))
     await db.execute(text(_NO_ROW_BY_ROW))
     return funnel, cohort, zone
+
+
+def day_in(at: datetime, zone: str) -> str:
+    """The day of *at* in the CRM zone, ``YYYY-MM-DD`` (CRX 7b)."""
+    try:
+        clock: Any = ZoneInfo(zone)
+    except (ValueError, ZoneInfoNotFoundError):
+        clock = UTC
+    return at.astimezone(clock).date().isoformat()
 
 
 def _idle_before(at: datetime) -> datetime:
@@ -1116,8 +1138,8 @@ async def funnel_v2(
     """How far the records of one pipeline came, and where they dropped off.
 
     The module docstring holds the rules. 404: the flag is off, or the pipeline
-    is not one of this organization. 409: a Mirror CRM. 422: an input that does
-    not fit."""
+    is not one of this organization. 409: a Mirror CRM that may not read its
+    moves (``core.refuse_unread_moves``). 422: an input that does not fit."""
     ask.check()
     async with _tenant_session() as db:
         funnel, cohort, zone = await _open(db, ask, user)
@@ -1153,6 +1175,7 @@ async def funnel_v2(
             stages=sorted(strays, key=lambda s: (-s.records, s.name)),
         ),
         steps=steps,
+        moves_from=cohort.moves_from,
     )
 
 

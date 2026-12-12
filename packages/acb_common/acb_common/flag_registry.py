@@ -1385,8 +1385,10 @@ class FlagRegistry(BaseSettings):
     # empty means NO organization (fail closed): the sync writes no move. The
     # one reader is `gateway.routes.crm.flags.mirror_journey_allowed`. A `*_ORGS`
     # key, so a SIGHUP reload applies it (`docs/flag_reload.md`). A name in the
-    # list spends nothing, so a flip on a box is gate `enforcement-flip`. Fence:
-    # tests/unit/test_crm_mirror_journey_r8.py.
+    # list spends nothing, so a flip on a box is gate `enforcement-flip`. CRX 7b
+    # (task 6189): a listed Mirror org with 10 moves reads its funnel, flow,
+    # cohorts and journey strip (`core.mirror_moves_since`). Fences:
+    # tests/unit/test_crm_mirror_journey_r8.py, tests/unit/test_crm_mirror_funnel_r8.py.
     crm_mirror_journey_orgs: str = ""
 
     # `crm_mirror_orgs` (WS-53 CRM-L2, 2026-10-11) lists the organization ids

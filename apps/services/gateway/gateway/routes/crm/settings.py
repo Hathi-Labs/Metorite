@@ -122,6 +122,7 @@ from gateway.routes.crm.core import (
     count_records,
     count_salesforce_records,
     from_jsonb,
+    mirror_moves_since,
     reset_crm_from_admin,
     router,
 )
@@ -491,7 +492,9 @@ class CrmModeModel(BaseModel):
     )
     #: CRX 4c (task 6059): ``true`` when ``CRM_FUNNEL_ORGS`` gives this Native CRM
     #: the funnel of drop-offs. Each other CRM leaves it OUT. Each funnel route
-    #: checks the flag again (404).
+    #: checks the flag again (404). CRX 7b: a Mirror CRM that may read its moves
+    #: (``core.mirror_moves_since``) gets ``funnel``, ``flow``, ``cohorts`` and
+    #: ``journey`` as a Native one does.
     funnel: bool | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
@@ -617,6 +620,9 @@ async def get_crm_mode(
         switched = mode == "native" and (
             await db.execute(text(_CUTOVER_DONE_SQL), {"o": org})
         ).first() is not None
+        # CRX 7b: the reads of the stage moves. An org off the flag sends no SQL.
+        moves = mode == "native" or (
+            mode == "mirror" and await mirror_moves_since(db, org) is not None)
     return CrmModeModel(
         mode=mode, labels=labels, overlays=overlays or None, entities=entities,
         cutover_done=True if switched else None,
@@ -625,11 +631,11 @@ async def get_crm_mode(
         forms=True if mode == "native" and forms_allowed(org) else None,
         modules=True if mode == "native" and modules_allowed(org) else None,
         form_landing=True if mode == "native" and form_landing_allowed(org) else None,
-        funnel=True if mode == "native" and funnel_allowed(org) else None,
-        flow=True if mode == "native" and flow_allowed(org) else None,
-        cohorts=True if mode == "native" and cohorts_allowed(org) else None,
+        funnel=True if moves and funnel_allowed(org) else None,
+        flow=True if moves and flow_allowed(org) else None,
+        cohorts=True if moves and cohorts_allowed(org) else None,
         saved_funnels=True if mode == "native" and saved_funnels_allowed(org) else None,
-        journey=True if mode == "native" and journey_strip_allowed(org) else None,
+        journey=True if moves and journey_strip_allowed(org) else None,
         stage_time=True if mode == "native" and stage_time_allowed(org) else None,
         value_groups=True if mode and value_groups_allowed(org) else None,
         imports=True if mode == "native" and import_allowed(org) else None,

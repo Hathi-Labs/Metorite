@@ -8,8 +8,10 @@ Spec: ``project-docs/specs/crm_complete.md`` §7a, "5a. The journey strip".
 **Read only, and dark.** The CRM router runs the kill switch (404),
 ``feature:crm`` (403) and the access rule (403), as for the record itself. Then
 ``flags.require_journey_strip`` gives 404 to an org off
-``CRM_JOURNEY_STRIP_ORGS``. A Mirror organization gets 409, because the sync
-writes no stage move. A record that this organization does not hold is a 404.
+``CRM_JOURNEY_STRIP_ORGS``. A Mirror organization gets 409, unless it may read
+its moves (CRX 7b, ``core.refuse_unread_moves``). Then a move that the sync saw
+is an estimate (``pipeline.ESTIMATED_ORIGINS``). A record that this organization
+does not hold is a 404.
 
 ``pipeline.stage_log`` reads the log, because ``pipeline.py`` owns
 ``crm_status_changes``. Nothing here writes.
@@ -80,7 +82,7 @@ from gateway.routes.crm.core import (
     load_row,
     now,
     read_statuses,
-    refuse_in_mirror_mode,
+    refuse_unread_moves,
     require_row,
     router,
     wire,
@@ -458,7 +460,7 @@ async def journey_of(db: Any, entity: Entity, record_id: str) -> Journey:
 
 async def _read(entity: Entity, record_id: str) -> Journey:
     async with _tenant_session() as db:
-        await refuse_in_mirror_mode(
+        await refuse_unread_moves(
             db, "mirror_mode_journey",
             "The journey reads the stage moves that this CRM logs. Another system owns "
             "the stages here, so there is no move to read.",

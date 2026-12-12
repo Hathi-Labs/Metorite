@@ -17,6 +17,7 @@ import {
   funnelRows,
   funnelTotals,
   medianLine,
+  movesFromLine,
   noSourceNotice,
   rangeDays,
   recordHref,
@@ -131,6 +132,13 @@ describe("the words", () => {
     expect(lines.join(" ")).toMatch(/2 estimated records are left out/);
     expect(lines.at(-1)).toBe("A day is a day in Asia/Kolkata.");
     expect(footnoteLines(report())).toEqual(["A day is a day in Asia/Kolkata."]);
+  });
+  it("says from which day the moves of a Mirror CRM count, and nothing for a Native one (CRX 7b)", () => {
+    expect(movesFromLine(report())).toBeNull();
+    expect(movesFromLine(report({ moves_from: "2026-12-03" }))).toBe(
+      "Zoho stage moves count from 3 Dec 2026. Before that day, a step is an estimate.",
+    );
+    expect(read("./FunnelScreen.tsx")).toMatch(/movesFrom \? \(\s*<p className="text-xs text-muted-foreground" data-funnel-moves-from="">/);
   });
   it("words a Mirror 409 and links a record", () => {
     expect(funnelError(409, "mirror_mode_funnel", "x")).toMatch(/Native CRM/);

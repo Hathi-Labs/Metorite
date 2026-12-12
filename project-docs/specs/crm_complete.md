@@ -866,7 +866,7 @@ One job for the history of a Native org (`routes/crm/zoho_history.py`). The Sale
 | Slice | Tier | Flag (new ones default OFF) | OWNER? |
 |---|---|---|---|
 | 7a. The mirror keeps the moves. **BUILT, dark** | HIGH, R8 | `CRM_MIRROR_JOURNEY_ORGS`, `CRM_MIRROR_HISTORY_ORGS` | The flip and the first real run |
-| 7b. Funnel and journey for a Mirror org | HIGH, R8 | `CRM_MIRROR_JOURNEY_ORGS` | No |
+| 7b. Funnel and journey for a Mirror org. **BUILT, dark** | HIGH, R8 | `CRM_MIRROR_JOURNEY_ORGS` | No |
 | 7c. Form leads go to their CRM | HIGH, migration, R8 | `CRM_MIRROR_LEADS_ORGS` | The consent and the first real write |
 | 7d. Salesforce on the CRM boards (MIR-3) | HIGH | owned by `crm_connectors.md` | The flip |
 | 7e. The sales team sees the Salesforce copy | HIGH | `SALESFORCE_MIRROR_ORGS` (exists) | **Yes.** The rule |
@@ -890,12 +890,19 @@ It needed no migration: `origin` has no CHECK, and the basis comes from it (`mir
 - **Owner question:** may the history job use the Zoho credits of the customer? Safe default: no. The moves of now need no extra call.
 
 ### 7b. Funnel and journey for a Mirror org. HIGH, R8
+
+**Status: BUILT, dark** (2026-12-12, task 6189, branch `crm-mirror-funnel`). It needed no migration and no new flag.
+The one gate is `core.refuse_unread_moves`. `GET /crm/mode` gives `funnel`, `flow`, `cohorts` and `journey` by the same rule, and the chat tool reads that.
+The funnel answer of a Mirror org holds `moves_from`, and the Funnel screen shows it in one line. A Native answer has no such key.
+
+Not in this slice: the record timeline and the old funnel (`GET /crm/reports/funnel`) still leave the rows of the mirror out (`core.SHOWN_MOVES_SQL`).
+
 - **Why:** The funnel, the journey strip, the flow and the cohorts refuse a Mirror org.
 - **A member can then:** see where their Zoho deals drop off, with a line that says from which day the moves count.
 - **What exists:** one call of `refuse_in_mirror_mode` in each read (`funnel.py:1089`, `journey.py:457`). The rules of 4c.
 - **Change:** one helper in `core.py` decides: Native reads, a Mirror org with the flag and 10 moves reads, and each other org gets the 409 of today. A Mirror org has no lead pipeline, so the chain starts at the Zoho lead statuses.
 - **Acceptance (R8):** a Native org gets byte-equal answers. The sum of the steps equals the records of the board. The chat tool `crm_funnel` gives the same numbers.
-- **Files:** `funnel.py`, `flow.py`, `cohorts.py`, `journey.py`, `FunnelScreen.tsx`. **Fence:** the R8 files of 4c to 5d, with a Mirror org. **After:** 7a.
+- **Files:** `funnel.py`, `flow.py`, `cohorts.py`, `journey.py`, `FunnelScreen.tsx`. **Fence:** the R8 files of 4c to 5d, and `test_crm_mirror_funnel_r8.py` (new). **After:** 7a.
 - **Owner question:** none.
 
 ### 7c. Form leads go to their CRM. HIGH, migration, R8 (Q5 A)

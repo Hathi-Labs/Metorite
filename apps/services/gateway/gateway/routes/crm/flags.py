@@ -143,6 +143,9 @@ gateway reads them.
   organization: the sync writes no move. :func:`mirror_journey_allowed` is the
   one check. A name in the list spends nothing, so its flip is gate
   ``enforcement-flip``. Fence: ``tests/unit/test_crm_mirror_journey_r8.py``.
+  CRX 7b (task 6189): a listed Mirror org with 10 moves reads its funnel, flow,
+  cohorts and journey strip (``core.mirror_moves_since``). Fence:
+  ``tests/unit/test_crm_mirror_funnel_r8.py``.
 * ``CRM_MIRROR_HISTORY_ORGS`` — the Mirror organizations whose old Zoho history
   the owner lets us read (CRX 7a). ``*`` counts for nothing.
   :func:`mirror_history_allowed` is the one check. 🔴 A name in the list is

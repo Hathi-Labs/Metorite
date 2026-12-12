@@ -299,8 +299,9 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   // CRX-1b (task 2734): the modules that the company makes. "New module" is for
   // an admin of a Native CRM on `CRM_MODULES_ORGS`.
   const modulesFlag = useModulesFlag(ctx.mode === "native");
-  // CRX 4d (task 6059): the Funnel screen of the Reports tab. Native and `CRM_FUNNEL_ORGS` on.
-  const funnelFlag = useFunnelFlag(ctx.mode === "native");
+  // CRX 4d (task 6059): the Funnel screen of the Reports tab, with `CRM_FUNNEL_ORGS` on. The
+  // server says it for a Native CRM, and for a Mirror CRM that may read its moves (CRX 7b).
+  const funnelFlag = useFunnelFlag(true);
   // CRX 6a (task 2735): the import of a file, for an admin of a Native CRM.
   const importFlag = useImportFlag(ctx.mode === "native") && ctx.isAdmin;
   // CRX 6c (task 6130): the ticks of a list, for an admin of a Native CRM.
@@ -314,8 +315,9 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   const [deleting, setDeleting] = useState<DeleteAsk | null>(null);
   // The list that the Import button was pressed on says what the file holds.
   const [importEntity, setImportEntity] = useState<ImportEntity>("leads");
-  // CRX 5c (task 6113): the flow charts under the funnel. Native and `CRM_FLOW_ORGS` on.
-  const flowFlag = useFlowFlag(ctx.mode === "native");
+  // CRX 5c (task 6113): the flow charts under the funnel, with `CRM_FLOW_ORGS` on. The server
+  // decides the mode, as for the funnel (CRX 7b).
+  const flowFlag = useFlowFlag(true);
   // CRX 5e: a funnel with a name, and its pin on the CRM Home.
   const savedFunnelsFlag = useSavedFunnelsFlag(ctx.mode === "native");
   // CRX 5a (task 6105): the journey strip on a lead and a deal. The server says it for a
@@ -325,8 +327,9 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   const taskLinksFlag = useTaskLinksFlag();
   // CRX 5b (task 6112): the time-in-stage card of the Reports tab.
   const stageTimeFlag = useStageTimeFlag(true);
-  // CRX 5d (task 6126): "Leads by month" and "Which source pays", under the Funnel.
-  const leadReportsFlag = useLeadReportsFlag(ctx.mode === "native");
+  // CRX 5d (task 6126): "Leads by month" and "Which source pays", under the Funnel. The server
+  // decides the mode, as for the funnel (CRX 7b).
+  const leadReportsFlag = useLeadReportsFlag(true);
   const canMakeModule = makeModuleOffered({ mode: ctx.mode, flag: modulesFlag, isAdmin: ctx.isAdmin });
   const [makingModule, setMakingModule] = useState(false);
   const [makingRecord, setMakingRecord] = useState(false);

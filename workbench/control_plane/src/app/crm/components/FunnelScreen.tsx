@@ -41,6 +41,7 @@ import {
   funnelTotals,
   idleText,
   medianLine,
+  movesFromLine,
   noSourceNotice,
   percentText,
   rangeDays,
@@ -421,11 +422,17 @@ function FunnelBody({
   const [openKey, setOpenKey] = useState<string | null>(null);
   const noSource = noSourceNotice(report);
   const totals = funnelTotals(report);
+  const movesFrom = movesFromLine(report);
   return (
     <div className={`space-y-4 ${busy ? "pointer-events-none opacity-60" : ""}`} aria-busy={busy || undefined}>
       <p className="text-xs text-muted-foreground" data-funnel-dates="">
         {dateLine(report)}
       </p>
+      {movesFrom ? (
+        <p className="text-xs text-muted-foreground" data-funnel-moves-from="">
+          {movesFrom}
+        </p>
+      ) : null}
       {noSource ? (
         <Empty>{noSource}</Empty>
       ) : report.entered === 0 ? (

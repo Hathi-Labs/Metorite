@@ -58,6 +58,8 @@ export type FunnelReportV2 = {
   unmatched: { records: number; stages: { name: string; records: number }[] };
   idle_after_days: number;
   steps: FunnelStep[];
+  /** CRX 7b: a Mirror CRM only. The day of its first move, `YYYY-MM-DD` in `zone`. */
+  moves_from?: string;
 };
 
 export type FunnelRecord = {
@@ -234,6 +236,15 @@ export function dayText(d: string): string {
 export function dateLine(report: Pick<FunnelReportV2, "date_from" | "date_to" | "zone">): string {
   const span = report.date_from && report.date_to ? `${dayText(report.date_from)} to ${dayText(report.date_to)}` : "All dates";
   return `${span} · ${report.zone}`;
+}
+
+/**
+ * CRX 7b: the line of a Mirror CRM that says from which day its moves count. Null
+ * for a Native CRM, which has no `moves_from`.
+ */
+export function movesFromLine(report: Pick<FunnelReportV2, "moves_from">): string | null {
+  if (!report.moves_from) return null;
+  return `Zoho stage moves count from ${dayText(report.moves_from)}. Before that day, a step is an estimate.`;
 }
 
 // ── The owner ──────────────────────────────────────────────────────────────
