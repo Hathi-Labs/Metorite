@@ -1197,6 +1197,19 @@ class FlagRegistry(BaseSettings):
     # is gate `enforcement-flip`. Fence: tests/unit/test_crm_flow_r8.py.
     crm_flow_orgs: str = ""
 
+    # `crm_followup_owner_orgs` (#1443 item 4, task 6198, 2026-12-12) lists the
+    # organization ids whose "my follow-up" means the owner of the record and
+    # not the creator of the activity, in the grammar of `crm_orgs`, or `*`.
+    # It changes My Day, its feed kind `crm_followup_due` and the overdue count
+    # of the CRM Home. The activity has no assignee, so the record owner is the
+    # only owner, and a record with no owner keeps the creator. Default empty
+    # means NO organization: every read keeps the creator and the bytes of
+    # before. The one reader is `gateway.routes.crm.flags.followup_owner_allowed`.
+    # A `*_ORGS` key, so a SIGHUP reload applies it (`docs/flag_reload.md`). A
+    # name in the list spends nothing, so a flip on a box is gate
+    # `enforcement-flip`. Fence: tests/unit/test_crm_followup_owner_r8.py.
+    crm_followup_owner_orgs: str = ""
+
     # `crm_form_draft_orgs` (CRM-FORMS WF-3c, task 6092, 2026-12-11) lists the
     # organization ids whose live web forms keep a draft and old versions
     # (`crm_conversational.md` CRM-M10), in the grammar of `crm_orgs`, or `*`.

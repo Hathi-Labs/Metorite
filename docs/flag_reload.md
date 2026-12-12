@@ -837,6 +837,18 @@ Its one reader is `gateway.routes.crm.flags.flow_allowed`. Each request asks it,
 so a reload applies a change. The routes only read, so the flip is
 `enforcement-flip`.
 
+`CRM_FOLLOWUP_OWNER_ORGS` turns on the owner meaning of "my follow-up" in the
+CRM (`crm_conversational.md` §6.1, item 4). For each listed org, My Day, its
+feed kind `crm_followup_due` and the overdue count of the CRM Home count the
+open follow-ups of the records that the member owns, and no longer the ones
+that the member created. A record with no owner keeps its creator. `*` lists
+every org, and the default is empty. Empty keeps the creator meaning, with
+the same SQL as before.
+
+Its one reader is `gateway.routes.crm.flags.followup_owner_allowed`. The two
+reads of `routes/crm/activities` ask it on each call. A reload applies a
+change. A name in the list spends nothing, so the flip is `enforcement-flip`.
+
 `CRM_FORMS_ORGS` turns on the web forms of a Native CRM (`crm_conversational.md`
 CRM-M10, CRM-FORMS S2). For each listed org, the `/crm/forms` routes list, save,
 publish, pause, close and delete forms. `*` lists every org, and the default is

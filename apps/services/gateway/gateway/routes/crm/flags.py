@@ -1367,6 +1367,27 @@ def core_filter_words_allowed(organization_id: str | None) -> bool:
     return ALL_ORGS in orgs or org in orgs
 
 
+def crm_followup_owner_orgs() -> frozenset[str]:
+    """The organization ids whose "my follow-up" means the record owner
+    (#1443 item 4). Empty means none."""
+    return _parse_orgs(str(get_settings().crm_followup_owner_orgs or ""))
+
+
+def followup_owner_allowed(organization_id: str | None) -> bool:
+    """True when "my follow-up" of this org means the owner of the record and
+    not the creator of the activity (#1443 item 4).
+
+    It needs the CRM switch with the CRM list (:func:`crm_org_allowed`) AND a
+    place on ``CRM_FOLLOWUP_OWNER_ORGS``, or ``*`` there. It reads the settings
+    on each call, so a SIGHUP reload applies a flip (``docs/flag_reload.md``).
+    Mirror mode needs no extra rule: the Zoho sync writes ``owner_email``."""
+    if not organization_id or not crm_org_allowed(organization_id):
+        return False
+    org = str(organization_id).strip().lower()
+    orgs = crm_followup_owner_orgs()
+    return ALL_ORGS in orgs or org in orgs
+
+
 def crm_tax_id_term_orgs() -> frozenset[str]:
     """The organization ids whose admin may certify the tax id term
     (SEM-22). Empty means none."""

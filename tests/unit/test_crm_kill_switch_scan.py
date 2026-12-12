@@ -70,6 +70,8 @@ _SWITCHES = frozenset({
     # CRM-FORMS WF-3c: the list of the draft of a live form.
     "crm_form_draft_orgs",
     "crm_form_kit_orgs",
+    # #1443 item 4: the list of the follow-up of the record owner.
+    "crm_followup_owner_orgs",
 })
 
 
