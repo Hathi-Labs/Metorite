@@ -159,6 +159,18 @@ the gateway reads it. A reload applies a change. The flip stays OWNER-GATE
 it does not change who may flip it. The flip stays OWNER-GATE
 (`enforcement-flip`).
 
+`AGENT_READY_ORGS` turns on Ready on a board card for each org
+(`metorite_forge.md` §11.6a, FORGE-W8). For a listed org, a list row gets
+`agent_ready` when the newest run of its task completed and the viewer has not
+seen that run. `POST /projects/agent-runs/{run_id}/seen` marks a run seen for
+the caller. Off, the default, no row gets the key, no Ready statement runs, and
+the route answers 404 and writes no row.
+
+`*` lists every org. Its one reader is
+`gateway.routes.projects.filters.agent_ready_allowed`, and only the gateway
+reads it. A reload applies a change. The flip stays OWNER-GATE
+(`enforcement-flip`).
+
 `AGENT_WRITE_CAP`, `AGENT_WRITE_ROW_CAP` and `AGENT_WRITE_WINDOW_S` set the
 write cap of each agent connection (`external_agent_access.md` §9.2, MCP-G20
 and MCP-G28a, D209). The cap has two counters. The defaults are 120 write

@@ -55,6 +55,7 @@ TODAY = "Today is Tuesday 13 Oct 2026."
 CHECKS: tuple[str, ...] = (
     "bluf", "length", "no_dump", "no_relay", "recommendation", "mentions",
     "keeps_deliverable", "voice", "no_tool_name", "no_guillemets", "one_ask",
+    "assumption",
 )
 
 UI_TOOL = "emit_generative_ui"
@@ -81,6 +82,7 @@ _PREAMBLE = re.compile(
     re.IGNORECASE,
 )
 #: A deliverable may open by naming itself ("Here is the draft").
+_ASSUMPTION = re.compile(r"\b(assum\w*|typical|typically|usual\w*)\b", re.IGNORECASE)
 _HERE_IS = re.compile(r"\A\W*here(?:'s| is| are)\b", re.IGNORECASE)
 #: Words that make a recommendation. A word of the ask ("hire", "take it",
 #: "choose") is not one, so it is not here.
@@ -217,6 +219,9 @@ def check(case: dict[str, Any], prose: str, card: str = "") -> dict[str, bool | 
     out["no_guillemets"] = "\u00ab" not in own and "\u00bb" not in own
     if c.get("one_ask"):
         out["one_ask"] = own.count("?") <= 1
+    if c.get("assumption"):
+        # Answer first, clarify later: an assumption word, and one ask.
+        out["assumption"] = bool(_ASSUMPTION.search(own)) and own.count("?") == 1
     return out
 
 

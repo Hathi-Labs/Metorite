@@ -1123,6 +1123,12 @@ _PURGE_KEEPS: tuple[_PersonRows, ...] = (
     # `pm_` row (D63). Kept whole, so the table is on one side only.
     _PersonRows("agent_run_starts", "pm_agent_run_starts",
                 "lower(member_email) = :email"),
+    # FORGE-W8 (task 6065, metorite_forge.md §11.6a): the marks that say the
+    # member saw an ended agent run. Kept and counted, not deleted: a purge
+    # deletes no `pm_` row (D63), and a mark names one run that stays. Kept
+    # whole, so the table is on one side only.
+    _PersonRows("agent_run_seen", "pm_agent_run_seen",
+                "lower(member_email) = :email"),
     # WS-39 SP-1 (project_management_app.md §13.2a): the member's review
     # minutes in the capacity snapshot of a started cycle. Kept and counted,
     # not deleted: a cycle's capacity snapshot is part of the record of the

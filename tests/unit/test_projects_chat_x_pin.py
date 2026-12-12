@@ -48,6 +48,7 @@ GROUPS = frozenset({
     "card-answer",    # the answer to an agent request, given on the task card only
     "map-dock",       # a member act in the dock of the Agents map, until its chat tool exists
     "map-read",       # a read of figures that only the Agents map draws
+    "card-mark",      # a member marks an agent run seen, from the board card only
 })
 
 #: Where OP-6 ends. 28 routes, WS-64 OP-11 adds the My tasks Overview,
@@ -130,6 +131,10 @@ STAYS_X: dict[str, str] = {
     # WS-SF SF-9 (task 4317): the stage entry times of a scope. Only the flow
     # figures of the Agents map read them (AMR-14).
     "GET /projects/analytics/stage-times": "map-read",
+    # FORGE-W8 (task 6065): a member marks the end of an agent run as seen, so
+    # the board card stops saying Ready. The route refuses an agent caller,
+    # and the chat has no card to mark. Dark behind AGENT_READY_ORGS.
+    "POST /projects/agent-runs/{run_id}/seen": "card-mark",
 }
 
 #: Routes that later slices of OP-6 move out of class X. Each value is the slice.
@@ -232,11 +237,12 @@ def test_the_counts_the_spec_states() -> None:
     batch path of the MCP tool update_tasks, a door for an outside agent:
     42 stay, and 47 in all. FORGE-3 (task 5956) added the two routes of the
     start order, which wait for the chat twin of FORGE-9: 42 stay, and 49 in
-    all."""
-    assert len(STAYS_X) == 42
+    all. FORGE-W8 (task 6065) added the seen mark of an agent run, a person
+    act on the board card: 43 stay, and 50 in all."""
+    assert len(STAYS_X) == 43
     assert len(PENDING_OP6) == 0
     assert len(PENDING_TOOL) == 7
-    assert len(_class_x()) == len(STAYS_X) + len(PENDING_TOOL) == 49
+    assert len(_class_x()) == len(STAYS_X) + len(PENDING_TOOL) == 50
 
 
 def test_the_area_routes_left_class_x_for_their_tools() -> None:

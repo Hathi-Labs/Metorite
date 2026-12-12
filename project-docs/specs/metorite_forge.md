@@ -699,6 +699,29 @@ The drawing is `project-docs/research/forge_task_card_2026-12/index.html`. **One
 - **The board.** A card with an ended session that nobody looked at says "Ready".
 - The dialog stays for the menu of a card and for the bulk bar. It uses the same list of places.
 
+### 11.6a Ready on a board card (FORGE-W8, task 6065)
+
+**Status: slice 1 BUILT in this PR (the store, the route and the read), dark behind `AGENT_READY_ORGS`. Slice 2 (the card) NOT BUILT.**
+
+- **Scope.** The table `pm_agent_run_seen` (migration 763, FORCE RLS), the route `POST /projects/agent-runs/{run_id}/seen`, and the key `agent_ready` on the list rows of `GET /projects/tasks` and of the delta feed.
+- **Non-goals.** No UI, no notice, and no change to the pill.
+- **Ready rule.** The newest task run of the task has `ended_at` and the status `completed`, and the viewer has no seen mark for that run. A failed run keeps its pill. A task with any open run never reads Ready, so Ready and the pill agree. A member prompt that reopens a run clears `ended_at`, so that run does not show Ready.
+- **The end of a mark.** A mark hides the run only until it ends again. The write reads the run and stores its `ended_at` as `seen_at`, in one statement. The read counts a mark only when its `seen_at` is not older than the `ended_at` of the run. So a mark hides the end that the mark read and no later end. The client sends no end. A run that ends a second time reads Ready again. A mark on an open run writes no row. For slice 2, the card may send the end it showed, and the route then checks that end.
+- **The key.** With the flag on, each list row gets `agent_ready`. It is `{run_id, ended_at, files, links}` for a Ready task, else `null`. The counts use the window of `agent_results.py`, from one shared SQL text. Same window, no limit: the tiles stop at 20 (`MAX_RESULTS`), and a count does not.
+- **The route.** A person marks a run seen for that person only. The address comes from the signed session. A second mark sets `seen_at` of the caller's own row to the end that it read, and the table keeps one row. On an open run the route writes no row and answers `{run_id, seen: false}`. A run that the caller cannot see, and a missing run, get the same 404. A signed agent gets 403.
+- **Open decision for the owner.** Do a `stopped` or an `abandoned` run also show Ready? This slice shows `completed` only.
+- **Done when.**
+  1. With `AGENT_READY_ORGS` off, no row has the key and no Ready statement runs.
+  2. With it on, a row gets `agent_ready` `{run_id, ended_at, files, links}`, and the counts use the window of `agent_results.py` with no limit.
+  3. A POST marks the run seen for that member only, and a second POST keeps one row.
+  3a. A run that ends again after a mark reads Ready again. A task with an open run never reads Ready.
+  4. A run that the caller cannot see gives 404.
+  5. Two organizations never meet (FORCE RLS, as the app role).
+  6. A page of 50 tasks makes one statement.
+- **Tier.** HIGH. **Gate.** AGENT-SAFE to build, OWNER-GATE to flip.
+- **Verify.** `uv run pytest tests/unit/test_agent_ready_r8.py tests/unit/test_agent_run_results_r8.py -q -rs` on a real database.
+- **Fence.** `tests/unit/test_agent_ready_r8.py` (R8).
+
 ### 11.7 A file from an agent (FORGE-W6)
 
 **The fault today.** The MCP has `upload_task_image` only: an image, at most 3.75 MB, as base64 inside the call. A model cannot write a PDF of 2 MB as text.
@@ -857,6 +880,7 @@ The instructions for an agent say: attach each file that you made for a person, 
 | FORGE-W4 (5993) | Start, see and stop an agent from the chat (§11.5) | 2 | HIGH | AGENT-SAFE, OWNER-GATE for the flip | `AGENT_CHAT_START_ORGS` | FORGE-W3 | EA-12e, the start, the read and the stop |
 | FORGE-W5 (5994) | The agent block of the task card, and its results (§11.6) | 2 | STANDARD | AGENT-SAFE | none | FORGE-W3 | The screen part of FORGE-9 |
 | FORGE-W6 (5995) | An agent attaches any file to a task (§11.7) | 2 | HIGH | AGENT-SAFE, OWNER-GATE for the flip | `MCP_FILE_UPLOAD_ORGS` | none | The outside-agent half of task 168 |
+| FORGE-W8 (6065) | Ready on a board card: the seen mark, its route and `agent_ready` on the list rows (§11.6a). Slice 2 draws the card | 2 | HIGH | AGENT-SAFE to build, OWNER-GATE to flip | `AGENT_READY_ORGS` | FORGE-W5 | none |
 | FORGE-3 (5956) | The start order: the store, its routes, the person check and the project check | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-0 | none |
 | FORGE-4 (5957) | The call of the Foreman: the report up, the orders down | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-3 | none |
 | FORGE-5 (5958) | The claim with a start order, and one starter for each run | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-3 | none |
