@@ -61,6 +61,22 @@ function onlyOurHost(served: Served): void {
 
 const tileCalls = (served: Served) => served.requests.filter((u) => u.includes("/api/maps/tiles/"));
 
+/**
+ * The share of the card, in its width or its height, that the box of the filled states takes, or 0
+ * when a part of the box is out of the card. A view that cuts a state off is no fit.
+ */
+const FILLED_SHARE = `async (map) => {
+  const data = await map.getSource("cc-states").getData();
+  const keys = new Set(Object.keys(window.__filled ?? {}));
+  let [w, s, e, n] = [180, 90, -180, -90];
+  const walk = (c) => { if (typeof c[0] === "number") { w = Math.min(w, c[0]); e = Math.max(e, c[0]); s = Math.min(s, c[1]); n = Math.max(n, c[1]); } else c.forEach(walk); };
+  for (const f of data.features) if (keys.has(f.properties.key)) walk(f.geometry.coordinates);
+  const a = map.project([w, n]), b = map.project([e, s]);
+  const c = map.getCanvas();
+  const inside = a.x >= -2 && a.y >= -2 && b.x <= c.clientWidth + 2 && b.y <= c.clientHeight + 2;
+  return inside ? Math.max((b.x - a.x) / c.clientWidth, (b.y - a.y) / c.clientHeight) : 0;
+}`;
+
 test("the card of a stubbed event draws three pins on the street map", async ({ page }) => {
   const served = await open(page, "kind=points");
   const card = page.locator("[data-map-tool-card]");
@@ -99,15 +115,59 @@ test("the outline card fills the states and asks for no tile", async ({ page }) 
   expect(sources).toEqual(expect.arrayContaining(["cc-outline", "cc-states", "cc-countries"]));
   const filled = await withMap<number>(page, `(map) => map.getFeatureState({ source: "cc-states", id: "IN-KA" }).v`);
   expect(filled).toBe(120);
-  // The fills draw at the zoom that fits India in a chat card (statesOnly), not only past zoom 3.5.
-  const zoom = await withMap<number>(page, "(map) => map.getZoom()");
-  expect(zoom).toBeLessThan(3.5);
+  // Fix round 1 (P2-4): the card fits the six filled states, not all of India. Their box fills
+  // most of the card, in its width or in its height.
+  await expect.poll(() => withMap<number>(page, FILLED_SHARE), { timeout: 10_000 }).toBeGreaterThan(0.7);
   const fills = await withMap<number>(page, `(map) => map.queryRenderedFeatures({ layers: ["cc-states-fill"] }).length`);
   expect(fills).toBeGreaterThan(0);
   const land = await withMap<number>(page, `(map) => map.queryRenderedFeatures({ layers: ["cc-land"] }).length`);
   expect(land).toBeGreaterThan(0);
   expect(tileCalls(served), "an outline map asks for no tile").toEqual([]);
   expect(served.requests.some((u) => u.endsWith("/api/maps/boundary/countries"))).toBe(true);
+  onlyOurHost(served);
+});
+
+test("states from the north to the south fill at the zoom that fits them in a card", async ({ page }) => {
+  // India does not fit a card of 320 px at zoom 3.5, the zoom of the states (statesOnly).
+  const served = await open(page, "kind=india");
+  await ready(page);
+  await expect.poll(() => withMap<number>(page, "(map) => map.getZoom()"), { timeout: 10_000 }).toBeLessThan(3.5);
+  const fills = await withMap<number>(page, `(map) => map.queryRenderedFeatures({ layers: ["cc-states-fill"] }).length`);
+  expect(fills).toBeGreaterThan(0);
+  onlyOurHost(served);
+});
+
+test("the legend shows the steps, a press reads a region, and the card lists each value", async ({ page }) => {
+  // Fix round 1 (P1-2): colour is never the only signal.
+  const served = await open(page, "kind=states");
+  await ready(page);
+  const legend = page.locator("[data-map-legend]");
+  await expect(legend).toBeVisible();
+  expect(await legend.locator("li").count()).toBeGreaterThan(1);
+  await expect(legend.locator("[data-map-readout]")).toHaveText("Press a region to read its value");
+  const at = await withMap<{ x: number; y: number }>(page, "(map) => map.project([76.2, 14.6])");
+  const box = (await page.locator("canvas.maplibregl-canvas").boundingBox())!;
+  await page.mouse.click(box.x + at.x, box.y + at.y);
+  await expect(legend.locator("[data-map-readout]")).toHaveText("Karnataka: 120");
+  const values = page.locator("[data-map-values]");
+  await expect(values.locator("li").first()).toHaveText("Karnataka 120");
+  await expect(values).toContainText("Kerala 12");
+  onlyOurHost(served);
+});
+
+test("a wheel over the card scrolls the page and never zooms the map", async ({ page }) => {
+  // Fix round 1 (P1-3): the card is a part of the chat thread (rule C3 of chatCardScroll.test.ts).
+  const served = await open(page, "kind=states&scroll=1");
+  await ready(page);
+  const before = await withMap<number>(page, "(map) => map.getZoom()");
+  const box = (await page.locator("canvas.maplibregl-canvas").boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  const scrollTop = () => page.evaluate(() => document.querySelector("[data-scroller]")!.scrollTop);
+  const top = await scrollTop();
+  await page.mouse.wheel(0, 400);
+  await expect.poll(scrollTop).toBeGreaterThan(top);
+  await page.waitForTimeout(500);
+  expect(await withMap<number>(page, "(map) => map.getZoom()")).toBeCloseTo(before, 5);
   onlyOurHost(served);
 });
 

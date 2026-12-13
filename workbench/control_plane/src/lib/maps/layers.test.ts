@@ -33,6 +33,7 @@ import {
   markerSource,
   regionFill,
   regionLayers,
+  regionLegend,
   regionStops,
   ringData,
   SOURCES,
@@ -363,5 +364,20 @@ describe("states of India fill at each zoom when they are the only regions (MAPS
       palette: palette(), markers: [], cluster: true, ring: null, routes: [], regionMax: 9, basemap: "outline", statesOnly: true,
     });
     expect(style.layers.find((l) => l.id === LAYERS.statesFill)!.minzoom).toBe(0);
+  });
+});
+
+describe("the legend of the regions reads the ramp of the fill (MAPS-1b-i fix round 1)", () => {
+  it("each step of the legend is a step of regionFill, with its colour and its lowest value", () => {
+    for (const max of [1, 9, 120, 5000]) {
+      const p = palette();
+      const legend = regionLegend(p, max);
+      const fill = regionFill(p, max);
+      expect(legend.map((s) => s.from)).toEqual(regionStops(max));
+      // regionFill is ["step", value, ramp[0], stop0, ramp[0], stop1, ramp[1], ...].
+      const pairs = fill.slice(3);
+      expect(legend.map((s) => [s.from, s.color])).toEqual(
+        Array.from({ length: pairs.length / 2 }, (_, i) => [pairs[2 * i], pairs[2 * i + 1]]));
+    }
   });
 });

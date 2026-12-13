@@ -15,14 +15,21 @@
  * 3. **The CRM look.** A card of CRM records takes `colorOf` of its entity
  *    (`records.ts`), the rule of the CRM Map layout. A card of points from the member's words
  *    takes the one colour of the accent, as any map does with no `colorBy`.
- * 4. **The view.** Points fit the map. Regions with no point fit India when each key is India or a
- *    state of India, and else the world.
+ * 4. **The view.** Points fit the map. Regions with no point fit the regions that hold a value, from
+ *    their boundary file (`fit="regions"` of MapView, fix round 1).
+ * 5. **The stage of a pin** (fix round 1). A pin of a lead or a deal takes the hue of its stage,
+ *    from the colour, the type and the name of the stage: `stageHue` of the CRM, the rule that the
+ *    Map layout reads for the statuses of its page.
+ * 6. **The values** (fix round 1). The card names each region with its value, in a list that a
+ *    keyboard reaches, beside the legend and the tap of MapView.
  *
  * Fence: `card.test.ts`.
  */
+import { stageHue } from "@/app/crm/lib/board";
+
 import { validPoint } from "./geo";
 import { colorOf, isRecordEntity, type RecordEntity } from "./records";
-import type { MapBasemap, MapBounds, MapColorBy, MapFit, MapMarker } from "./types";
+import type { MapBasemap, MapColorBy, MapFit, MapMarker } from "./types";
 
 /** The CUSTOM event of the card. It equals `EVENT` of `acb_skills/map_tools.py`. */
 export const MAP_CARD_EVENT = "map_card";
@@ -33,10 +40,6 @@ export const MAP_CARD_TOOLS: readonly string[] = [MAP_CARD_TOOL];
 export const MAX_CARD_MARKERS = 200;
 /** The longest label and title, as the tool cuts them. */
 export const MAX_LABEL = 80;
-
-/** India, and the inhabited world, as `[west, south, east, north]`. */
-export const INDIA_BOUNDS: MapBounds = [68, 6.5, 97.5, 37.1];
-export const WORLD_BOUNDS: MapBounds = [-170, -56, 180, 75];
 
 const REGION_KEY = /^(?:IN-[A-Z]{2}|[A-Z]{2})$/;
 
@@ -50,12 +53,14 @@ export interface MapCard {
   entity: RecordEntity | null;
   /** The records of the call that have no point. */
   notOnMap: number;
+  /** The name of each region with a value, from the tool (the names of the boundary files). */
+  regionNames: Record<string, string>;
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 const text = (v: unknown, most: number): string => (typeof v === "string" ? v.trim().slice(0, most) : "");
 
-function markerOf(raw: unknown): MapMarker | null {
+function markerOf(raw: unknown, entity: RecordEntity | null): MapMarker | null {
   if (!isObject(raw)) return null;
   const id = text(raw.id, 64);
   if (!id || !validPoint(raw.lat, raw.lng)) return null;
@@ -69,6 +74,13 @@ function markerOf(raw: unknown): MapMarker | null {
       const value = text(raw.props[key], 200);
       if (value) props[key] = value;
     }
+    // Rule 5: the hue of the stage of a lead or a deal, as the Map layout gives it.
+    if ((entity === "leads" || entity === "deals") && isObject(raw.stage)) {
+      props.kind = stageHue(
+        { color: text(raw.stage.color, 40) || "gray", type: (props.kind || "open") as never, name: text(raw.stage.name, MAX_LABEL) },
+        "native",
+      );
+    }
     if (Object.keys(props).length) out.props = props;
   }
   return out;
@@ -81,8 +93,9 @@ export function mapCardOf(value: unknown): MapCard | null {
   if (!id) return null;
   const seen = new Set<string>();
   const markers: MapMarker[] = [];
+  const entity = isRecordEntity(value.entity) ? value.entity : null;
   for (const raw of Array.isArray(value.markers) ? value.markers : []) {
-    const m = markerOf(raw);
+    const m = markerOf(raw, entity);
     if (!m || seen.has(m.id) || markers.length >= MAX_CARD_MARKERS) continue;
     seen.add(m.id);
     markers.push(m);
@@ -94,6 +107,9 @@ export function mapCardOf(value: unknown): MapCard | null {
     }
   }
   if (markers.length === 0 && Object.keys(regions).length === 0) return null;
+  const regionNames: Record<string, string> = {};
+  const names = isObject(value.region_names) ? value.region_names : {};
+  for (const key of Object.keys(regions)) regionNames[key] = text(names[key], MAX_LABEL) || key;
   const notOnMap = typeof value.notOnMap === "number" ? value.notOnMap : value.not_on_map;
   return {
     id,
@@ -101,8 +117,9 @@ export function mapCardOf(value: unknown): MapCard | null {
     basemap: value.basemap === "outline" ? "outline" : "street",
     markers,
     regions,
-    entity: isRecordEntity(value.entity) ? value.entity : null,
+    entity,
     notOnMap: typeof notOnMap === "number" && Number.isInteger(notOnMap) && notOnMap > 0 ? notOnMap : 0,
+    regionNames,
   };
 }
 
@@ -133,8 +150,14 @@ export function cardColorBy(card: Pick<MapCard, "entity">): MapColorBy | undefin
 /** How the map fits its content (rule 4). */
 export function cardFit(card: Pick<MapCard, "markers" | "regions">): MapFit {
   if (card.markers.length) return "markers";
-  const keys = Object.keys(card.regions);
-  return keys.length && keys.every((k) => k === "IN" || k.startsWith("IN-")) ? INDIA_BOUNDS : WORLD_BOUNDS;
+  return "regions";
+}
+
+/** The regions with their names and values, the highest first (rule 6). */
+export function cardValues(card: Pick<MapCard, "regions" | "regionNames">): { key: string; name: string; value: number }[] {
+  return Object.entries(card.regions)
+    .map(([key, value]) => ({ key, name: card.regionNames[key] ?? key, value }))
+    .sort((a, b) => b.value - a.value || a.name.localeCompare(b.name));
 }
 
 /** The title of the card: the tool's title, or the plain words of what it shows. */

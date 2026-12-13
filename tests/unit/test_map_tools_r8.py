@@ -106,6 +106,22 @@ async def test_r8_a_deal_takes_the_point_of_its_company(mp, app_engine) -> None:
     body = await _ok(mp, mp.org_a, "GET", _path("deals", [deal["id"]]))
     assert [p["id"] for p in body["points"]] == [deal["id"]]
     assert body["points"][0]["from"] == "company"
+    # Fix round 1 (P2-6): the stage of the deal, so the card gives the pin the hue of its stage.
+    assert body["points"][0]["status_name"] == "Open"
+    assert body["points"][0]["status_color"]
+
+
+async def test_r8_a_mirror_crm_names_itself(mp, app_engine) -> None:
+    """Fix round 1 (P2-7): a Mirror CRM answers 404 ``map_points_mirror``, never the bare
+    404 that the chat reads as a CRM that is off."""
+    from sqlalchemy import text
+
+    lead = await _lead(mp, mp.org_a, "Asha Pune", {"pin": PUNE})
+    with mp.admin_engine.begin() as c:
+        c.execute(text("UPDATE crm_settings SET mode = 'mirror' WHERE organization_id = CAST(:o AS uuid)"),
+                  {"o": mp.org_a})
+    res = await _call(mp, _member(mp.org_a), "GET", _path("leads", [lead["id"]]))
+    assert res.status_code == 404 and res.json()["detail"]["code"] == "map_points_mirror"
 
 
 # ── 3. The gates and the grammar ────────────────────────────────────────────

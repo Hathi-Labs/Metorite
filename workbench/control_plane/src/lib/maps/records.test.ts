@@ -82,7 +82,9 @@ describe("one home for the look of a record", () => {
 describe("the chat loads the map part only for a card (D2)", () => {
   it("MessageBubble imports the card with next/dynamic, never at the top", () => {
     const bubble = read("components/MessageBubble.tsx");
-    expect(bubble).toMatch(/dynamic\(\(\) => import\("@\/components\/maps\/MapToolCard"\), \{ ssr: false \}\)/);
+    expect(bubble).toMatch(/dynamic\(\(\) => import\("@\/components\/maps\/MapToolCard"\), \{\s*ssr: false,/);
+    // Fix round 1 (P2-8): a placeholder of the card's height while the code loads.
+    expect(bubble).toMatch(/loading: \(\) => \(\s*<div className="mt-3 min-w-0" data-map-card-loading="">\s*<Skeleton className="h-96 w-full" \/>/);
     expect(bubble).not.toMatch(/^import .*(MapToolCard|ui\/MapView)/m);
   });
 });
@@ -92,5 +94,24 @@ describe("the map card draws once (D2)", () => {
     const panel = read("components/GenerativeUIPanel.tsx");
     const hidden = panel.slice(panel.indexOf("const PANEL_HIDDEN_EVENTS"), panel.indexOf("]);", panel.indexOf("const PANEL_HIDDEN_EVENTS")));
     expect(hidden).toContain('"map_card"');
+  });
+});
+
+describe("a pin of a stage draws in the hue of its stage, in the card and in the CRM (fix round 1, P2-6)", () => {
+  it("one stage, one colour", async () => {
+    const { stageHue } = await import("@/app/crm/lib/board");
+    for (const mode of ["light", "dark"] as const) {
+      const p = palette(mode);
+      for (const stage of [{ color: "violet", type: "open", name: "Proposal" }, { color: "gray", type: "won", name: "Closed" }]) {
+        const point: MapPointWire = { ...POINT, kind: stage.type, status_id: "s1" };
+        const crm = toMarker(point, () => stageHue(stage as never, "native"))!;
+        const card = mapCardOf({
+          id: "c", entity: "deals",
+          markers: [{ id: "a", lat: 12.97, lng: 77.59, props: { kind: stage.type, owner: "x" }, stage: { color: stage.color, name: stage.name } }],
+        })!;
+        expect(pointColor(card.markers[0], cardColorBy(card), p), `${mode} ${stage.name}`)
+          .toBe(pointColor(crm, colorOf("deals"), p));
+      }
+    }
   });
 });

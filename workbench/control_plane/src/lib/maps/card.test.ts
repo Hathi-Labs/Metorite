@@ -11,19 +11,19 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 import {
-  INDIA_BOUNDS,
   MAP_CARD_EVENT,
   MAX_CARD_MARKERS,
-  WORLD_BOUNDS,
   cardColorBy,
   cardFit,
   cardLabel,
   cardNote,
   cardTitle,
+  cardValues,
   hasMapCard,
   mapCardOf,
   mapCardsOf,
 } from "./card";
+import { boundsOfGeometry, fitPadding, regionsBounds } from "./geo";
 import { colorOf } from "./records";
 
 const ROOT = fileURLToPath(new URL("../../../../..", import.meta.url));
@@ -104,10 +104,21 @@ describe("the basemap, the colour and the view (rules 2 to 4)", () => {
     expect(cardColorBy(mapCardOf(value({ entity: "tickets" }))!)).toBeUndefined();
   });
 
-  it("points fit the map, states fit India, and countries fit the world", () => {
+  it("points fit the map, and regions fit the regions that hold a value (fix round 1)", () => {
     expect(cardFit(mapCardOf(value())!)).toBe("markers");
-    expect(cardFit(mapCardOf(value({ markers: [], regions: { "IN-KA": 1, "IN-KL": 2 } }))!)).toEqual(INDIA_BOUNDS);
-    expect(cardFit(mapCardOf(value({ markers: [], regions: { "IN-KA": 1, FR: 2 } }))!)).toEqual(WORLD_BOUNDS);
+    expect(cardFit(mapCardOf(value({ markers: [], regions: { "IN-KA": 1, "IN-KL": 2 } }))!)).toBe("regions");
+  });
+
+  it("names each region with a value, from the names that the tool sent", () => {
+    const card = mapCardOf(value({ markers: [], regions: { "IN-KA": 1, "IN-KL": 2 }, region_names: { "IN-KA": "Karnataka" } }))!;
+    expect(card.regionNames).toEqual({ "IN-KA": "Karnataka", "IN-KL": "IN-KL" });
+  });
+
+  it("a pin of a deal takes the hue of its stage, and a pin of a company does not (fix round 1)", () => {
+    const deal = mapCardOf(value({ entity: "deals", markers: [{ id: "d", lat: 1, lng: 1, props: { kind: "open" }, stage: { color: "violet", name: "Proposal" } }] }))!;
+    expect(deal.markers[0].props?.kind).toBe("violet");
+    const company = mapCardOf(value({ entity: "organizations", markers: [{ id: "c", lat: 1, lng: 1, props: { owner: "a@x.test" }, stage: { color: "violet", name: "x" } }] }))!;
+    expect(company.markers[0].props).toEqual({ owner: "a@x.test" });
   });
 
   it("the words of the card", () => {
@@ -116,5 +127,26 @@ describe("the basemap, the colour and the view (rules 2 to 4)", () => {
     expect(cardNote({ notOnMap: 0 })).toBeNull();
     expect(cardNote({ notOnMap: 3 })).toMatch(/^3 records are not on the map\./);
     expect(cardLabel({ title: "Sales", markers: [], regions: { FR: 1 }, basemap: "outline" })).toBe("Sales, outline map");
+  });
+});
+
+describe("the fit of the filled regions (fix round 1, P2-4)", () => {
+  const square = (w: number, s: number, e: number, n: number) => ({ type: "Polygon", coordinates: [[[w, s], [e, s], [e, n], [w, n], [w, s]]] });
+  it("joins the boxes of the regions that hold a value, and none other", () => {
+    const features = [
+      { properties: { key: "IN-KA" }, geometry: square(74, 11.5, 78.6, 18.5) },
+      { properties: { key: "IN-KL" }, geometry: square(74.8, 8.2, 77.4, 12.8) },
+      { properties: { key: "IN-JK" }, geometry: square(73, 32, 80, 37) },
+    ];
+    expect(regionsBounds(features, new Set(["IN-KA", "IN-KL"]))).toEqual([74, 8.2, 78.6, 18.5]);
+    expect(regionsBounds(features, new Set(["FR"]))).toBeNull();
+    expect(boundsOfGeometry({ type: "MultiPolygon", coordinates: [[[[1, 2], [3, 4]]], [[[-1, 0], [0, 5]]]] })).toEqual([-1, 0, 3, 5]);
+  });
+  it("a short map keeps more of its height for the content", () => {
+    expect(fitPadding(320)).toBeLessThan(fitPadding(640));
+  });
+  it("lists each region with its name and value, the highest first", () => {
+    expect(cardValues({ regions: { "IN-KL": 12, "IN-KA": 120 }, regionNames: { "IN-KA": "Karnataka", "IN-KL": "Kerala" } }))
+      .toEqual([{ key: "IN-KA", name: "Karnataka", value: 120 }, { key: "IN-KL", name: "Kerala", value: 12 }]);
   });
 });

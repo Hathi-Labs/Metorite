@@ -9,6 +9,7 @@
 // The colour rule of a pin (`colorOf`) and the rule of an exact point (`isApproximate`) live in
 // `@/lib/maps/records.ts`, because the map card of the chat draws CRM records too (MAPS-1b-i).
 
+import { boundsOfGeometry } from "@/lib/maps/geo";
 import { isApproximate } from "@/lib/maps/records";
 import type { MapBounds, MapMarker, MapViewState } from "@/lib/maps/types";
 
@@ -266,27 +267,6 @@ export function boundsOfView(view: MapViewState, size: { width: number; height: 
   // A box that is wider than the world holds the whole of it.
   if (east - west >= 360) return [-180, lat(y - half), 180, lat(y + half)];
   return [wrap(west), lat(y - half), wrap(east), lat(y + half)];
-}
-
-type Ring = number[][];
-
-/** The box of a polygon or a multi polygon of a boundary file, or null. */
-export function boundsOfGeometry(geometry: { type: string; coordinates: unknown } | null | undefined): MapBounds | null {
-  if (!geometry) return null;
-  let [west, south, east, north] = [180, 90, -180, -90];
-  const walk = (node: unknown): void => {
-    if (!Array.isArray(node)) return;
-    if (typeof node[0] === "number" && typeof node[1] === "number") {
-      west = Math.min(west, node[0]);
-      east = Math.max(east, node[0]);
-      south = Math.min(south, node[1]);
-      north = Math.max(north, node[1]);
-      return;
-    }
-    for (const child of node as Ring[]) walk(child);
-  };
-  walk(geometry.coordinates);
-  return west > east ? null : [west, south, east, north];
 }
 
 /** The box of the state with this name in the text of the states boundary file, or null. */

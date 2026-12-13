@@ -359,6 +359,17 @@ export function regionStops(max: number): number[] {
 }
 
 /** The fill colour of a region: the step of its feature state `v` on the region ramp. */
+/**
+ * The legend of the region fill (MAPS-1b-i fix round 1): each step of `regionFill`, with its
+ * colour and the lowest value that takes it, from low to high. The fill and the legend read one
+ * ramp, so a step never shows a colour that the map does not draw.
+ */
+export function regionLegend(p: MapPalette, max: number): { color: string; from: number }[] {
+  const stops = regionStops(max);
+  const ramp = p.regionRamp.slice(p.regionRamp.length - stops.length);
+  return stops.map((from, i) => ({ color: ramp[i], from }));
+}
+
 export function regionFill(p: MapPalette, max: number): Expression {
   const stops = regionStops(max);
   // The first stop is 1, so the value below it (0, or none) takes the opacity of 0 anyway.

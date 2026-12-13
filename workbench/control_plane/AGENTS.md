@@ -156,7 +156,10 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
    tile 404 does. The map card of the chat is `src/components/maps/MapToolCard.tsx`,
    and `src/lib/maps/card.ts` holds its rules. It reads the `map_card` event of
    `show_map`. `src/lib/maps/records.ts` is the one home of `colorOf` and
-   `isApproximate`, so a CRM pin and a card pin draw alike. Fences:
+   `isApproximate`, so a CRM pin and a card pin draw alike. A map inside a
+   scrolling page sets `cooperative`, so a wheel scrolls the page. A map of
+   regions draws its legend (`regionLegend`) and reads a pressed region, and
+   `fit="regions"` fits the filled regions. Fences:
    `card.test.ts`, `records.test.ts` and `e2e/chat-map-card.spec.ts`.
    **`src/components/ui/StatTile.tsx` is the one stat tile** (AH-1). The
    chat templates, the report card and the App Home draw it. Do not add a

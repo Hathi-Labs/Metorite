@@ -13,6 +13,9 @@
  * - The title row is `RollupHeader` (`CollapsibleCardHeader`), the one look of a chat card.
  * - A card of CRM records takes the colour rule of the CRM Map layout (`lib/maps/records.ts`).
  * - Outline mode asks for no tile. The DataMeet outline, the states and the countries draw.
+ * - Fix round 1: the map is `cooperative`, so a wheel scrolls the thread and does not zoom the map.
+ *   A map of regions fits the filled regions, shows its legend and a readout of the pressed region
+ *   (MapView), and the card lists each region with its value, so a keyboard reaches each value.
  *
  * Every rule lives in `lib/maps/card.ts`, and this file only wires it. Fences:
  * `lib/maps/card.test.ts`, `lib/chatCardConformance.test.ts` and `e2e/chat-map-card.spec.ts`.
@@ -23,8 +26,10 @@ import { useMemo } from "react";
 import RollupCard, { RollupBody, RollupHeader } from "@/components/RollupCard";
 import { CARD_FRAME_CLASS } from "@/components/ui/Collapsible";
 import MapView from "@/components/ui/MapView";
-import { cardColorBy, cardFit, cardLabel, cardNote, cardTitle, mapCardsOf, type MapCard } from "@/lib/maps/card";
+import ShowMore from "@/components/ui/ShowMore";
+import { cardColorBy, cardFit, cardLabel, cardNote, cardTitle, cardValues, mapCardsOf, type MapCard } from "@/lib/maps/card";
 import { fetchTransport, shellTokens } from "@/lib/maps/host";
+import { compactNumber } from "@/lib/numberFormat.mjs";
 
 /** The space of one card in the turn, after the other tool cards. */
 const SLOT_CLASS = "mt-3 min-w-0";
@@ -43,6 +48,7 @@ export function MapToolCard({ card }: { card: MapCard }) {
   const colorBy = useMemo(() => cardColorBy(card), [card]);
   const fit = useMemo(() => cardFit(card), [card]);
   const note = cardNote(card);
+  const values = useMemo(() => cardValues(card), [card]);
   return (
     <div className={SLOT_CLASS} data-map-tool-card={card.id} data-basemap={card.basemap}>
       <RollupCard id={`map-card:${card.id}`} title={title} icon={ICON} header="own">
@@ -59,7 +65,19 @@ export function MapToolCard({ card }: { card: MapCard }) {
               basemap={card.basemap}
               height={HEIGHT}
               label={cardLabel(card)}
+              cooperative
             />
+            {values.length ? (
+              <ShowMore cap={64} className="mt-1.5">
+                <ul className="flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-foreground" aria-label="The value of each region" data-map-values="">
+                  {values.map((v) => (
+                    <li key={v.key}>
+                      <span className="text-muted-foreground">{v.name}</span> {compactNumber(v.value)}
+                    </li>
+                  ))}
+                </ul>
+              </ShowMore>
+            ) : null}
             {note ? <p className="mt-1.5 text-xs text-muted-foreground">{note}</p> : null}
           </RollupBody>
         </section>

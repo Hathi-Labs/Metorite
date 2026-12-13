@@ -219,11 +219,11 @@ def test_a_number_matches_only_to_the_decimals_of_the_member() -> None:
 async def test_an_unknown_region_is_left_out_and_named(gateway, cards) -> None:
     with _run("sales by state"):
         text = await mt.show_map(regions=json.dumps(
-            {"Karnataka": 120, "Atlantis": 5, "Kerala": "lots", "Jammu & Kashmir": 4, "fr": 2}))
+            {"Karnataka": 120, "Atlantis": 5, "Kerala": "lots", "Jammu & Kashmir": 4, "goa": 2}))
     assert text.startswith("Map shown"), text
     assert "«Atlantis» (not a state of India or a country)" in text
     assert "«Kerala» (the value is not a number)" in text
-    assert cards.all()[0]["value"]["regions"] == {"IN-KA": 120.0, "IN-JK": 4.0, "FR": 2.0}
+    assert cards.all()[0]["value"]["regions"] == {"IN-KA": 120.0, "IN-JK": 4.0, "IN-GA": 2.0}
 
 
 async def test_only_unknown_regions_is_a_refusal_that_names_them(gateway, cards) -> None:
@@ -325,6 +325,8 @@ async def test_a_bad_source_is_refused_before_any_read(gateway, cards, source) -
 
 @pytest.mark.parametrize(("answer", "words"), [
     ((404, {"detail": {"code": "map_points_off", "message": "off"}}), "not on for this company"),
+    # A Mirror CRM names itself, and never reads as a CRM that is off (fix round 1, P2-7).
+    ((404, {"detail": {"code": "map_points_mirror", "message": "mirror"}}), "mirror of Zoho"),
     ((404, {"detail": "Not Found"}), "The CRM is off"),
     ((403, {"detail": "no"}), "Refused:"),
     ((500, {"detail": "boom"}), "did not answer"),
@@ -373,7 +375,8 @@ async def test_the_card_is_one_custom_event_with_the_checked_points(gateway, car
     (event,) = cards.all()
     assert event["type"] == "CUSTOM" and event["name"] == mt.EVENT == "map_card"
     card = event["value"]
-    assert set(card) == {"id", "title", "basemap", "markers", "regions", "entity", "not_on_map"}
+    assert set(card) == {"id", "title", "basemap", "markers", "regions", "region_names", "entity",
+                         "not_on_map"}
     assert card["title"] == "Our depots"
     assert card["markers"] == [{"id": "m1", "lat": LAT, "lng": LNG, "label": "Depot one"}]
 
@@ -411,3 +414,57 @@ def test_the_pack_owner_builds_the_tool() -> None:
     assert [mt.show_map] == mt.MAP_TOOLS
     source = (ROOT / "apps" / "agents" / "agent-org-admin" / "agents.py").read_text(encoding="utf-8")
     assert "*MAP_TOOLS" in source
+
+
+# ── Fix round 1 (PR 4587): bare state codes, a mix, the names, the stage ─────
+
+
+async def test_bare_state_codes_of_the_crm_fill_the_states_of_india(gateway, cards) -> None:
+    """P1-1. The CRM stores ``MH``, ``TN`` and ``KA``. ISO gives ``MH`` to the Marshall
+    Islands and ``TN`` to Tunisia. Mutation: resolve each name alone -> red."""
+    with _run("sales by state"):
+        text = await mt.show_map(regions=json.dumps({"MH": 40, "TN": 20, "KA": 30}))
+    assert text.startswith("Map shown"), text
+    assert cards.all()[0]["value"]["regions"] == {"IN-MH": 40.0, "IN-TN": 20.0, "IN-KA": 30.0}
+    assert "- Filled: Maharashtra, Tamil Nadu, Karnataka." in text
+    assert cards.all()[0]["value"]["region_names"]["IN-MH"] == "Maharashtra"
+
+
+@pytest.mark.parametrize("codes", [["BR", "AS", "CH", "GA", "AR", "HR", "ML", "MN", "NL", "SK"],
+                                   ["TR", "PY", "LA", "CG", "MZ", "MP", "UK"]])
+def test_each_bare_state_code_among_states_reads_as_a_state(codes) -> None:
+    keys, mixed = mr.resolve_regions(codes)
+    assert not mixed and keys == {c: f"IN-{c}" for c in codes}
+
+
+def test_a_bare_code_among_countries_reads_as_a_country() -> None:
+    keys, mixed = mr.resolve_regions(["US", "BR", "NL", "TR"])
+    assert not mixed and keys == {"US": "US", "BR": "BR", "NL": "NL", "TR": "TR"}
+
+
+async def test_a_mix_of_states_and_countries_is_refused(gateway, cards) -> None:
+    """P1-1. Mutation: drop the mix refusal -> red."""
+    with _run():
+        text = await mt.show_map(regions=json.dumps({"Karnataka": 3, "France": 2}))
+    assert text.startswith("Refused:") and "mix states of India and countries" in text
+    assert cards.all() == []
+
+
+async def test_the_answer_names_each_filled_region(gateway, cards) -> None:
+    """P1-1. So the model sees which region a name became. Mutation: drop the line -> red."""
+    with _run():
+        text = await mt.show_map(regions=json.dumps({"US": 5, "France": 3}))
+    assert "- Filled: United States of America, France." in text
+
+
+async def test_a_pin_of_a_stage_carries_the_colour_and_name_of_its_stage(gateway, cards) -> None:
+    """P2-6. The card gives the pin the hue of its stage, as the Map layout does.
+    Mutation: drop the stage of the marker -> red."""
+    row = {**_point(A, LAT, LNG, kind="open"), "status_id": "s-1", "status_color": "violet",
+           "status_name": "Proposal"}
+    gateway.answer = (200, {"points": [row, _point(B, 18.52, 73.86)]})
+    with _run():
+        await mt.show_map(source=json.dumps({"entity": "deals", "ids": [A, B]}))
+    first, second = cards.all()[0]["value"]["markers"]
+    assert first["stage"] == {"color": "violet", "name": "Proposal"}
+    assert "stage" not in second

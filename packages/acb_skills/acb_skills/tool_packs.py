@@ -2584,28 +2584,37 @@ MAPS_RULES_MAX_WORDS = 80
 #: map. The owner (``org-admin``) has no persona text, and it never runs as an
 #: agent. Fence: ``tests/unit/test_map_pack_words.py``.
 _MAPS_RULES = """MAP TOOL. Use show_map yourself.
-- A question about places gets a map: sites, customers by place, a route, a region.
+- A question about places gets a map: sites, customers by place, a region.
 - A question with no place gets no map.
-- Figures by region: basemap outline, with regions.
-- Points or a route: basemap street. For CRM records, pass their ids in source.
+- Figures by region: basemap outline, with regions. Never mix states and countries.
+- Points: basemap street. For CRM records, pass their ids in source.
 - Never make up a coordinate.
 - After the map, say in one line what it shows.
 """
 
-#: The words of the ``maps`` pack (D5). A bare "map", "state" or "route" is out:
-#: "map the columns", "the state of the deal" and "route this ticket" name no
-#: place, and the Company map is another page. Fence: ``test_map_pack_words.py``.
+#: The things of a figure by place, such as "sales by state". A bare "by state" is out:
+#: "tasks by state" asks for the status of tasks.
+_MAP_NOUNS = ("sales", "revenue", "leads", "customers", "clients", "deals", "orders", "dealers",
+              "distributors", "sites", "offices", "stores", "branches", "suppliers", "vendors")
+_MAP_PLACES = ("state", "states", "region", "regions", "city", "cities", "country", "countries",
+               "district", "districts")
+#: The things that a member asks to see or plot on a map.
+_MAP_THINGS = ("customers", "customer", "clients", "dealers", "distributors", "sites", "offices",
+               "stores", "branches", "warehouses", "leads", "deals", "suppliers")
+
+#: The words of the ``maps`` pack (D5). A bare "map", "state", "map of", "heat map" or "plot" is
+#: out: "map the columns", "the state of the deal", "the field map of the import", a heat map
+#: chart and "plot the trend" name no place, and the Company map is another page. Route words
+#: wait for a route in the chat (task 6297). Fence: ``test_map_pack_words.py``.
 _MAPS_WORDS = (
-    "on a map", "on the map", "on map", "a map of", "map of", "show a map", "show me a map",
-    "show the map", "in a map", "map view", "heat map", "heatmap", "plot them", "plot these",
-    "plot on", "pin them", "by state", "by states", "state wise", "state-wise", "statewise",
-    "by region", "by regions", "region wise", "region-wise", "by city", "by cities", "city wise",
-    "city-wise", "by country", "by countries", "country wise", "country-wise", "by district",
-    "which cities", "which states", "which countries", "what cities", "where are our",
-    "where our", "our sites", "site locations", "office locations", "store locations",
-    "branch locations", "customer locations", "route from",
-    "road distance", "distance between", "how far is", "geography", "geographic",
-    "geographically",
+    "on a map", "on the map", "on map", "a map of", "show a map", "show me a map", "show the map",
+    "in a map", "map view", "state wise", "state-wise", "statewise", "region wise", "region-wise",
+    "city wise", "city-wise", "country wise", "country-wise", "which cities", "which countries",
+    "what cities", "our sites", "site locations", "office locations", "store locations",
+    "branch locations", "customer locations", "geography", "geographic", "geographically",
+    *(f"where are our {thing}" for thing in _MAP_THINGS),
+    *(f"{verb} our {thing}" for verb in ("map", "plot") for thing in _MAP_THINGS),
+    *(f"{noun} by {place}" for noun in _MAP_NOUNS for place in _MAP_PLACES),
 )
 
 #: A pair of coordinates in the member's words, such as ``12.9716, 77.5946``. Each

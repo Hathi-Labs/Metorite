@@ -52,6 +52,8 @@ export interface MapRoute {
 export interface MapRegions {
   values: Record<string, number>;
   onRegionClick?: (key: string) => void;
+  /** The words of a value in the legend and its readout (MAPS-1b-i). Default: `compactNumber`. */
+  format?: (value: number) => string;
 }
 
 export interface MapViewState {
@@ -63,7 +65,8 @@ export interface MapViewState {
 /** `[west, south, east, north]`, in degrees. */
 export type MapBounds = [number, number, number, number];
 
-export type MapFit = "markers" | "none" | MapBounds;
+/** `regions` (MAPS-1b-i fix round 1) fits the regions that hold a value, from their boundary file. */
+export type MapFit = "markers" | "none" | "regions" | MapBounds;
 
 export type MapMode = "light" | "dark";
 

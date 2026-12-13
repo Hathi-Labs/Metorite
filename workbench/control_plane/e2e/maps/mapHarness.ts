@@ -84,6 +84,7 @@ async function tailwindCss(): Promise<string> {
     "src/components/maps/MapToolCard.tsx",
     "src/components/RollupCard.tsx",
     "src/components/ui/Collapsible.tsx",
+    "src/components/ui/ShowMore.tsx",
     "e2e/maps/mapViewHarness.tsx",
   ]
     .map((f) => `@source ${JSON.stringify(path.join(ROOT, f))};`)

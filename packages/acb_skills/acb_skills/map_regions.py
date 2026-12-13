@@ -21,7 +21,10 @@ from __future__ import annotations
 import re
 import unicodedata
 
-__all__ = ["ALIASES", "COUNTRIES", "STATES", "plain_name", "region_key"]
+__all__ = [
+    "ALIASES", "BOTH", "COUNTRIES", "COUNTRY", "STATE", "STATES", "candidates", "kind_of",
+    "plain_name", "region_key", "region_name", "resolve_regions",
+]
 
 #: The states and union territories of India, keyed as ``india-states.geojson``.
 STATES: dict[str, str] = {
@@ -354,7 +357,6 @@ ALIASES: dict[str, str] = {
 }
 
 _SPACE = re.compile(r"[^a-z0-9]+")
-_KEY = re.compile(r"^(?:IN-[A-Z]{2}|[A-Z]{2})$")
 
 
 def plain_name(name: object) -> str:
@@ -367,29 +369,87 @@ def plain_name(name: object) -> str:
     return text[4:] if text.startswith("the ") else text
 
 
-def _index() -> dict[str, str]:
-    out: dict[str, str] = {}
-    for table in (COUNTRIES, STATES):
-        for key, name in table.items():
-            out[plain_name(name)] = key
-    out.update(ALIASES)
+def _index(table: dict[str, str], prefix: str) -> dict[str, str]:
+    out = {plain_name(name): key for key, name in table.items()}
+    out.update({k: v for k, v in ALIASES.items() if v.startswith("IN-") == (prefix == "IN-")})
     return out
 
 
-_BY_NAME = _index()
+#: The names of the states of India, and the names of the countries, kept apart, so a
+#: name of one kind never reads as a name of the other.
+_STATE_NAMES = _index(STATES, "IN-")
+_COUNTRY_NAMES = _index(COUNTRIES, "")
+
+#: The kinds of a name: a state of India, a country, or both (a bare code such as
+#: ``MH``, which the CRM stores for Maharashtra and which ISO gives to the Marshall
+#: Islands).
+STATE, COUNTRY, BOTH = "state", "country", "both"
+
+
+def candidates(name: object) -> tuple[str | None, str | None]:
+    """``(state key, country key)`` that *name* can name. Either can be None.
+
+    A state of India comes from a full key (``IN-KA``), a name or an other name of
+    a state, or a bare code that the CRM stores (``KA``, ``MH``). A country comes
+    from its code (``FR``), its name or an other name. A bare code that is both,
+    such as ``MH`` or ``TN``, gives both keys, and :func:`resolve_regions` decides."""
+    raw = str(name or "").strip()
+    if not raw or len(raw) > 80:
+        return None, None
+    upper = raw.upper()
+    plain = plain_name(raw)
+    state: str | None = None
+    country: str | None = None
+    if upper in STATES:
+        state = upper
+    elif re.fullmatch(r"[A-Z]{2}", upper) and f"IN-{upper}" in STATES:
+        state = f"IN-{upper}"
+    elif plain in _STATE_NAMES:
+        state = _STATE_NAMES[plain]
+    if re.fullmatch(r"[A-Z]{2}", upper) and upper in COUNTRIES:
+        country = upper
+    elif plain in _COUNTRY_NAMES:
+        country = _COUNTRY_NAMES[plain]
+    return state, country
+
+
+def kind_of(name: object) -> str | None:
+    """:data:`STATE`, :data:`COUNTRY`, :data:`BOTH`, or None for an unknown name."""
+    state, country = candidates(name)
+    if state and country:
+        return BOTH
+    return STATE if state else COUNTRY if country else None
+
+
+def resolve_regions(names: list[str]) -> tuple[dict[str, str], bool]:
+    """The key of each name of one map, and True when the names mix states and countries.
+
+    The other names of the map decide a bare code that is both. With a state of
+    India among them, it is a state. With a country among them, it is a country.
+    With neither, it is a state, because the CRM stores the bare code of a state.
+    An unknown name is not in the answer."""
+    kinds = {name: kind_of(name) for name in names}
+    has_state = STATE in kinds.values()
+    has_country = COUNTRY in kinds.values()
+    if has_state and has_country:
+        return {}, True
+    out: dict[str, str] = {}
+    for name, kind in kinds.items():
+        state, country = candidates(name)
+        if kind == STATE or (kind == BOTH and not has_country):
+            out[name] = state  # type: ignore[assignment]
+        elif kind in (COUNTRY, BOTH):
+            out[name] = country  # type: ignore[assignment]
+    return out, False
 
 
 def region_key(name: object) -> str | None:
-    """The key of the region that *name* names, or None.
+    """The key of the region that *name* names alone, or None. A bare code that is
+    both a state of India and a country reads as the state (:func:`resolve_regions`)."""
+    found, _mixed = resolve_regions([str(name or "")])
+    return next(iter(found.values()), None)
 
-    A key in any case (``in-ka``, ``fr``) gives itself when the files hold it. Else
-    the plain form of the name decides, through the names of the files and
-    :data:`ALIASES`."""
-    raw = str(name or "").strip()
-    if not raw or len(raw) > 80:
-        return None
-    upper = raw.upper()
-    if _KEY.match(upper) and (upper in STATES or upper in COUNTRIES):
-        return upper
-    found = _BY_NAME.get(plain_name(raw))
-    return found
+
+def region_name(key: str) -> str:
+    """The name of the region of *key*, from the boundary files."""
+    return STATES.get(key) or COUNTRIES.get(key) or key

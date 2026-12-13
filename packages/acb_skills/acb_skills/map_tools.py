@@ -52,7 +52,7 @@ from typing import Any
 from acb_common import get_logger
 
 from acb_skills.hidden_text import strip_hidden
-from acb_skills.map_regions import region_key
+from acb_skills.map_regions import region_name, resolve_regions
 from acb_skills.tool_annotations import annotate
 
 __all__ = [
@@ -109,10 +109,14 @@ REFUSALS: dict[str, str] = {
                    "leads, deals, contacts or companies, and each id is the id of a CRM record."),
     "bad_regions": ('Refused: regions is a JSON object of a name and a number, such as '
                     '{{"Karnataka": 120, "Kerala": 40}}.'),
+    "mixed_regions": ("Refused: regions mix states of India and countries. Show the states on one "
+                      "map and the countries on another."),
     "bad_basemap": "Refused: basemap is street or outline.",
     "no_member": "Refused: it is not clear who asks here, so no CRM record was read.",
     "points_off": ("Refused: the map of the chat or the places of the CRM are not on for this "
                    "company. Say the places in a text list."),
+    "points_mirror": ("Refused: this CRM is a mirror of Zoho, and the mirror holds no places yet. "
+                      "Say the places in a text list."),
     "no_answer": "Refused: the CRM did not answer. Call the same tool again, one time.",
 }
 
@@ -246,6 +250,8 @@ async def _read_source(slug: str, ids: list[str]) -> tuple[list[dict[str, Any]],
         _log.info("map_tools.refused", code="crm_refused")
         return f"Refused: {exc}"
     except GatewayRefusal as exc:
+        if exc.status == 404 and getattr(exc, "code", None) == "map_points_mirror":
+            return _refusal("points_mirror")
         if exc.status == 404:
             return _refusal("points_off")
         _log.info("map_tools.refused", code="crm_failed", status=exc.status)
@@ -263,16 +269,27 @@ async def _read_source(slug: str, ids: list[str]) -> tuple[list[dict[str, Any]],
         record = str(row.get("id") or "")
         if lat is None or lng is None or record not in ids:
             continue
-        markers.append({
+        marker: dict[str, Any] = {
             "id": record, "lat": lat, "lng": lng, "label": _clean(row.get("name"), LABEL_CHARS),
             "approximate": row.get("precision") != "pin",
             "props": {"kind": str(row.get("kind") or ""), "owner": str(row.get("owner") or "")},
-        })
+        }
+        # The stage of a lead or a deal: the card gives the pin the hue of its stage, as the
+        # Map layout of the CRM does (``stageHue``).
+        if row.get("status_id"):
+            marker["stage"] = {"color": _clean(row.get("status_color"), 40),
+                               "name": _clean(row.get("status_name"), LABEL_CHARS)}
+        markers.append(marker)
     return markers, len(ids) - len(markers)
 
 
 def _regions(raw: Any) -> tuple[dict[str, float], list[str]] | str:
-    """The regions by key, and the words of each name that was left out."""
+    """The regions by key, and the words of each name that was left out.
+
+    A bare code that is both a state of India and a country (``MH``, ``TN``) takes the
+    kind of the other names of the map (``map_regions.resolve_regions``). The CRM
+    stores the bare code of a state. A map of states and countries together is
+    refused."""
     values = _parsed(raw, dict)
     if values is None:
         return {}, []
@@ -280,11 +297,14 @@ def _regions(raw: Any) -> tuple[dict[str, float], list[str]] | str:
         return _refusal("bad_regions")
     if len(values) > MAX_REGIONS:
         return _refusal("bad_regions")
+    keys, mixed = resolve_regions([str(name) for name in values])
+    if mixed:
+        return _refusal("mixed_regions")
     out: dict[str, float] = {}
     left: list[str] = []
     for name, value in values.items():
         shown = _clean(name, 40)
-        key = region_key(name)
+        key = keys.get(str(name))
         number = None if isinstance(value, bool) else value
         try:
             number = float(number)  # type: ignore[arg-type]
@@ -297,6 +317,18 @@ def _regions(raw: Any) -> tuple[dict[str, float], list[str]] | str:
         else:
             out[key] = out.get(key, 0.0) + number
     return out, left
+
+
+#: The most names of filled regions that the answer lists.
+_FILLED_NAMES = 40
+
+
+def _filled_line(region_values: dict[str, float]) -> str:
+    """The names of the filled regions, so the model sees which region each name became."""
+    names = [region_name(key) for key in region_values]
+    shown = ", ".join(names[:_FILLED_NAMES])
+    more = len(names) - _FILLED_NAMES
+    return f"- Filled: {shown}" + (f", and {more} more." if more > 0 else ".")
 
 
 def _emit(card: dict[str, Any]) -> bool:
@@ -375,6 +407,7 @@ async def show_map(markers: str = "", title: str = "", basemap: str = "", region
         "basemap": chosen,
         "markers": points,
         "regions": region_values,
+        "region_names": {key: region_name(key) for key in region_values},
         "entity": entity,
         "not_on_map": missing,
     }
@@ -395,6 +428,7 @@ async def show_map(markers: str = "", title: str = "", basemap: str = "", region
             "point, or were not found. The tool finds no point from an address.")
     if region_values:
         lines.append(f"- Regions filled: {len(region_values)}.")
+        lines.append(_filled_line(region_values))
     if left:
         lines.append("- Left out: " + ", ".join(left) + ".")
     lines.append("Say in one line what the map shows. Never list the coordinates.")

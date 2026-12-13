@@ -399,14 +399,34 @@ const CARD_VALUES: Record<string, unknown> = {
       { id: "c", lat: 19.08, lng: 72.88, label: "Lotus Textiles", approximate: false, props: { kind: "", owner: "meera@example.test" } },
     ],
   },
+  // Six states of the south and the west (fix round 1): the card fits them, not all of India.
   states: {
     id: "card-states", title: "Sales by state", basemap: "outline", entity: "", not_on_map: 0, markers: [],
-    regions: { "IN-KA": 120, "IN-MH": 80, "IN-TN": 55, "IN-TS": 40, "IN-DL": 30, "IN-KL": 12 },
+    regions: { "IN-KA": 120, "IN-MH": 80, "IN-TN": 55, "IN-TS": 40, "IN-GA": 30, "IN-KL": 12 },
+    region_names: { "IN-KA": "Karnataka", "IN-MH": "Maharashtra", "IN-TN": "Tamil Nadu", "IN-TS": "Telangana", "IN-GA": "Goa", "IN-KL": "Kerala" },
+  },
+  // States from the north to the south: India does not fit a card at the zoom of the states.
+  india: {
+    id: "card-india", title: "Sales by state", basemap: "outline", entity: "", not_on_map: 0, markers: [],
+    regions: { "IN-JK": 20, "IN-DL": 30, "IN-TN": 55, "IN-KL": 12 },
   },
 };
 
+/** The regions of the card of the page, for the fit check of the spec. */
+(window as unknown as { __filled: Record<string, number> }).__filled = mapCardOf(CARD_VALUES[CARD_KIND])?.regions ?? {};
+
 function CardHarness() {
   const card = mapCardOf(CARD_VALUES[CARD_KIND]);
+  // `scroll=1`: the card sits in a box that scrolls, as a card sits in the chat thread.
+  if (params.get("scroll") === "1") {
+    return (
+      <div style={{ maxWidth: 720, height: 640, overflowY: "auto" }} data-scroller="">
+        <div style={{ height: 120 }} />
+        {card ? <MapToolCard card={card} /> : null}
+        <div style={{ height: 1600 }} />
+      </div>
+    );
+  }
   return <div style={{ maxWidth: 720 }}>{card ? <MapToolCard card={card} /> : null}</div>;
 }
 

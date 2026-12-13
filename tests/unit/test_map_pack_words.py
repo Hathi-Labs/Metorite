@@ -37,10 +37,11 @@ PLACE = (
     "which cities do our deals come from",
     "revenue by country for this year",
     "a map of our dealers in Maharashtra",
-    "show the route from Pune to Mumbai",
+    "map our customers",
+    "plot our dealers in the south",
     "leads state-wise please",
     "what is at 12.9716, 77.5946?",
-    "how far is our Chennai warehouse from the Bengaluru plant",
+    "where are our warehouses?",
     "show the branch locations of Kaveri Foods",
 )
 
@@ -58,6 +59,15 @@ NO_PLACE = (
     "show me the funnel by stage",
     "the totals were 12.50, 30.00 and 45.00",
     "where is the file located",
+    "tasks by state",
+    "plot the sales trend for this quarter",
+    "draw a heat map of the funnel",
+    "where are our invoices for March?",
+    "show the field map of the import",
+    "pin them to the top of the chat",
+    # MAPS-1b-i fix round 1: no route in the chat yet (task 6297), so route words load no map.
+    "show the route from Pune to Mumbai",
+    "how far is our Chennai warehouse from the Bengaluru plant",
 )
 
 

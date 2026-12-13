@@ -112,6 +112,54 @@ export function splitNote(split: MarkerSplit): string | null {
   return parts.length ? `MapView: ${parts.join(" and ")} did not draw` : null;
 }
 
+type Ring = number[][];
+
+/**
+ * The box of a polygon or a multi polygon of a boundary file, or null. It moved here from the CRM
+ * (MAPS-1b-i fix round 1), because the map card fits the regions that it fills with it.
+ */
+export function boundsOfGeometry(geometry: { type: string; coordinates: unknown } | null | undefined): MapBounds | null {
+  if (!geometry) return null;
+  let [west, south, east, north] = [180, 90, -180, -90];
+  const walk = (node: unknown): void => {
+    if (!Array.isArray(node)) return;
+    if (typeof node[0] === "number" && typeof node[1] === "number") {
+      west = Math.min(west, node[0]);
+      east = Math.max(east, node[0]);
+      south = Math.min(south, node[1]);
+      north = Math.max(north, node[1]);
+      return;
+    }
+    for (const child of node as Ring[]) walk(child);
+  };
+  walk(geometry.coordinates);
+  return west > east ? null : [west, south, east, north];
+}
+
+/**
+ * The box of the features of a boundary file whose `key` is in `keys`, or null when none is
+ * there. The map card fits the regions that it fills with it (`fit="regions"`).
+ */
+export function regionsBounds(
+  features: readonly { properties?: { key?: unknown } | null; geometry?: { type: string; coordinates: unknown } | null }[],
+  keys: ReadonlySet<string>,
+): MapBounds | null {
+  let out: MapBounds | null = null;
+  for (const f of features) {
+    const key = f.properties?.key;
+    if (typeof key !== "string" || !keys.has(key)) continue;
+    const b = boundsOfGeometry(f.geometry);
+    if (!b) continue;
+    out = out ? [Math.min(out[0], b[0]), Math.min(out[1], b[1]), Math.max(out[2], b[2]), Math.max(out[3], b[3])] : b;
+  }
+  return out;
+}
+
+/** The padding of a fit, in px: a short map (a chat card) keeps more of its height for the content. */
+export function fitPadding(height: number): number {
+  return height <= 400 ? 16 : 48;
+}
+
 /** The box around a set of `[lng, lat]` points, or `null` for none. */
 export function boundsOf(points: readonly [number, number][]): MapBounds | null {
   if (points.length === 0) return null;

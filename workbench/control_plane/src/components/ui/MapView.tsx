@@ -30,8 +30,11 @@ import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, use
 
 import Button from "@/components/ui/Button";
 import { Skeleton } from "@/components/ui/Skeleton";
-import { boundsOf, clampHeight, INDIA_VIEW, placeCard as cardPlace, splitMarkers, splitNote, ViewEchoes } from "@/lib/maps/geo";
-import { composeStyle, LAYERS, SOURCES, STREET_SOURCE } from "@/lib/maps/layers";
+import {
+  boundsOf, clampHeight, fitPadding, INDIA_VIEW, placeCard as cardPlace, regionsBounds, splitMarkers, splitNote, ViewEchoes,
+} from "@/lib/maps/geo";
+import { composeStyle, LAYERS, regionLegend, SOURCES, STREET_SOURCE } from "@/lib/maps/layers";
+import { compactNumber } from "@/lib/numberFormat.mjs";
 import { canvasResolver, mapPalette, type MapPalette } from "@/lib/maps/paint";
 import { MAP_SCHEME, PAGE_WORKER_PATH, parseMapUrl } from "@/lib/maps/requests";
 import { createTileLoader, probeVerdict, withRetry } from "@/lib/maps/tileLoader";
@@ -116,6 +119,13 @@ export interface MapViewProps {
    * (MAPS-1a D2). A page passes nothing, and each credit is a plain link.
    */
   openCredit?: (name: string) => void;
+  /**
+   * A map inside a scrolling page, such as a chat card (MAPS-1b-i fix round 1). A wheel scrolls the
+   * page, and only Ctrl or ⌘ with the wheel zooms the map (MapLibre `cooperativeGestures`). On a
+   * phone, one finger scrolls the page and two move the map. A full pane, such as the CRM map, keeps
+   * the wheel.
+   */
+  cooperative?: boolean;
 }
 
 type Engine = typeof MapLibre;
@@ -294,6 +304,7 @@ export default function MapView({
   label,
   basemap = "street",
   openCredit,
+  cooperative = false,
 }: MapViewProps) {
   const box = useRef<HTMLDivElement>(null);
   const frame = useRef<HTMLDivElement>(null);
@@ -318,7 +329,9 @@ export default function MapView({
   const themeTick = useThemeTick();
 
   // The latest props, for the handlers that MapLibre holds. The sync effect below fills them.
-  const latest = useRef({ onMarkerClick, onBubbleClick, onViewChange, onMoveEnd, regions, renderCard, basemap });
+  const latest = useRef({ onMarkerClick, onBubbleClick, onViewChange, onMoveEnd, regions, renderCard, basemap, cooperative });
+  /** The region that the member pressed, with its value: the readout of the legend (fix round 1). */
+  const [picked, setPicked] = useState<{ key: string; name: string } | null>(null);
 
   const split = useMemo(() => splitMarkers(markers, cluster), [markers, cluster]);
   useEffect(() => {
@@ -332,6 +345,9 @@ export default function MapView({
   const ring = useMemo(() => split.drawn.find((m) => m.id === ringId) ?? null, [split, ringId]);
   const regionMax = regions ? Math.max(0, ...Object.values(regions.values).filter(Number.isFinite)) : null;
   const regionKeys = regions ? Object.keys(regions.values) : [];
+  const legend = regionMax !== null && regionMax >= 1 ? regionLegend(palette, regionMax) : null;
+  const formatValue = regions?.format ?? ((v: number) => compactNumber(v));
+  const pickedValue = picked ? regions?.values[picked.key] : undefined;
   const statesOnly = regionKeys.length > 0 && regionKeys.every((k) => k.startsWith("IN-"));
 
   const style: StyleSpec = useMemo(
@@ -376,7 +392,7 @@ export default function MapView({
   // before the one that makes the map, so the map starts with the newest of each.
   useEffect(() => {
     documentTransport = transport;
-    latest.current = { onMarkerClick, onBubbleClick, onViewChange, onMoveEnd, regions, renderCard, basemap };
+    latest.current = { onMarkerClick, onBubbleClick, onViewChange, onMoveEnd, regions, renderCard, basemap, cooperative };
     styleRef.current = style;
     placeCardRef.current = placeCard;
     openRef.current = openId;
@@ -463,6 +479,12 @@ export default function MapView({
           dragRotate: false,
           pitchWithRotate: false,
           touchPitch: false,
+          cooperativeGestures: latest.current.cooperative,
+          locale: {
+            "CooperativeGesturesHandler.WindowsHelpText": MAP_WORDS.wheelHelp,
+            "CooperativeGesturesHandler.MacHelpText": MAP_WORDS.wheelHelpMac,
+            "CooperativeGesturesHandler.MobileHelpText": MAP_WORDS.touchHelp,
+          },
         });
         map.touchZoomRotate.disableRotation();
         map.keyboard.disableRotation();
@@ -537,8 +559,12 @@ export default function MapView({
           if (id) latest.current.onBubbleClick?.(id);
         });
         map.on("click", REGION_LAYERS, (e) => {
-          const key = e.features?.[0]?.properties?.key as string | undefined;
-          if (key) latest.current.regions?.onRegionClick?.(key);
+          const props = e.features?.[0]?.properties;
+          const key = props?.key as string | undefined;
+          if (!key) return;
+          // The readout of the legend names the region and its value (fix round 1).
+          if (latest.current.regions?.values[key] !== undefined) setPicked({ key, name: String(props?.name ?? key) });
+          latest.current.regions?.onRegionClick?.(key);
         });
         map.on("click", (e) => {
           // A layer that the style does not hold (no clusters) would make the query fail.
@@ -596,15 +622,36 @@ export default function MapView({
   useEffect(() => {
     const map = mapRef.current;
     if (!map || phase !== "ready" || view || fitted.current || fit === "none") return;
+    const padding = fitPadding(clampHeight(height));
+    const apply = (box2: MapBounds) => {
+      fitted.current = true;
+      const [w, s, e, n] = box2;
+      moveSelf(map, () => {
+        if (w === e && s === n) map.jumpTo({ center: [w, s], zoom: 11 });
+        else map.fitBounds([[w, s], [e, n]], { padding, maxZoom: 12, duration: 0 });
+      });
+    };
+    if (fit === "regions") {
+      // Fix round 1: the box of the regions that hold a value, from their boundary file. The states
+      // file holds a state of India, and the countries file a country.
+      const keys = new Set(Object.keys(latest.current.regions?.values ?? {}));
+      let cancelled = false;
+      void Promise.all([SOURCES.states, SOURCES.countries].map(async (id) => {
+        const source = map.getSource(id) as { getData?: () => Promise<unknown> } | undefined;
+        const data = (await source?.getData?.().catch(() => null)) as { features?: unknown[] } | null;
+        return (data?.features ?? []) as Parameters<typeof regionsBounds>[0];
+      })).then(([states, countries]) => {
+        if (cancelled || fitted.current) return;
+        const box2 = regionsBounds(states, keys) ?? regionsBounds(countries, keys);
+        if (box2) apply(box2);
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
     const box2: MapBounds | null = Array.isArray(fit) ? fit : boundsOf(split.drawn.map((m) => [m.lng, m.lat]));
-    if (!box2) return;
-    fitted.current = true;
-    const [w, s, e, n] = box2;
-    moveSelf(map, () => {
-      if (w === e && s === n) map.jumpTo({ center: [w, s], zoom: 11 });
-      else map.fitBounds([[w, s], [e, n]], { padding: 48, maxZoom: 12, duration: 0 });
-    });
-  }, [phase, view, fit, split, moveSelf]);
+    if (box2) apply(box2);
+  }, [phase, view, fit, split, moveSelf, height]);
 
   // The card follows its point, and closes on Escape.
   useEffect(() => {
@@ -664,6 +711,34 @@ export default function MapView({
     >
       {/* MapLibre makes this box `position: relative`, so it takes its size from the full height. */}
       <div ref={box} className="absolute inset-0 h-full w-full" />
+
+      {phase === "ready" && legend && (
+        // The legend of the regions (fix round 1): each step of the ramp with its lowest value, and
+        // the readout of the region that the member pressed. Colour is never the only signal.
+        <div
+          className="absolute left-2 top-2 z-10 max-w-[calc(100%-4rem)] rounded-lg border border-border bg-card px-2 py-1 text-xs text-foreground shadow-sm"
+          data-map-legend=""
+        >
+          <p className="text-muted-foreground">{MAP_WORDS.legend}</p>
+          <ul className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5" aria-label={MAP_WORDS.legend}>
+            {legend.map((step) => (
+              <li key={step.from} className="flex items-center gap-1">
+                <span aria-hidden="true" className="inline-block h-2.5 w-3 rounded-sm border border-border" style={{ backgroundColor: step.color }} />
+                <span>{formatValue(step.from)}+</span>
+              </li>
+            ))}
+          </ul>
+          <p role="status" className="mt-0.5 text-muted-foreground" data-map-readout="">
+            {picked && pickedValue !== undefined ? (
+              <span className="text-foreground">
+                {picked.name}: {formatValue(pickedValue)}
+              </span>
+            ) : (
+              MAP_WORDS.pressRegion
+            )}
+          </p>
+        </div>
+      )}
 
       {phase === "ready" && (
         <div className="absolute right-2 top-2 z-10 flex flex-col gap-0.5 rounded-lg border border-border bg-card p-0.5 shadow-sm">

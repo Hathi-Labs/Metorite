@@ -649,12 +649,12 @@ The spec-auditor gave GO-NARROWED on 2026-12-13. The owner's words give three as
 
 **D5. The chat rule (the `maps` pack).**
 
-- The `words` and the `references` of the pack load it for a question about places: a map, sites, customers by place, a route, a region. A question with no place does not load it. The words of the CRM ("company map", "map the columns") do not load it either.
+- The `words` and the `references` of the pack load it for a question about places: a map, sites, customers by place, figures by region. A question with no place does not load it. Route words wait for a route in the chat (task 6297). The words of the CRM ("company map", "map the columns") do not load it either.
 - The `rules` of the pack hold at most 80 words, and they pin four cases:
   - a question about places gets the map.
   - a question with no place gets no map.
   - figures by region get the outline map with filled regions.
-  - points and routes get the street map.
+  - points get the street map. A route gets its words and its line with task 6297.
 - The `when` line tells the loader to load the pack for a map.
 - The production list of `TOOL_PACKS` must name `maps`, or `*`, before the flip of `MAPS_ORGS` turns the map on. A line of `TOOL_PACKS` is OWNER-ONLY (`work_plan.md` §6 D4). `test_maps_pack_dark.py` holds that rule.
 
@@ -700,7 +700,15 @@ cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/lib/maps sr
   - `MessageBubble` loads the card with `next/dynamic`, only for a message with a `map_card` event.
 - **The helpers that moved.** `colorOf` and `isApproximate` moved from `app/crm/lib/map.ts` to `src/lib/maps/records.ts`. The CRM Map layout, its test and the card import them from there. `boundsOfView`, `viewForBounds`, `stateBounds`, `boundsOfGeometry` and `totalsByCurrency` stay in the CRM, because the card does not use them.
 - **The local run (2026-12-13).** The stack ran with `MAPS_ORGS`, the CRM places and our own street map, and Mira used the model of the developer. "Show our customers on a map" loaded the pack by its words. Mira read the companies and called `show_map` with `source`. The card drew 6 pins on the street map, with "1 record is not on the map". "Show sales by state on a map" with six figures drew the outline map with six filled states. After a reload both cards drew again from `chat_message.custom_events`. A search of the logs of the stack found none of the six points, at 3 decimals. The caplog case of `test_map_tools.py` is the fence of that rule.
-- **Known limits.** A card of states and countries together fits the world, and there a state fills only past zoom 3.5. The card draws no legend of the region values, because `MapView` has none. A region value under 1 draws no fill (`regionStops` of 11c). The number check of CRM-Q29 does not read the regions of a card yet.
+- **Fix round 1 (PR 4587, the review of 2026-12-13).**
+  - The CRM stores a bare code of a state (`MH`, `TN`). Such a code reads as a state when the other names of the map are states, or when no name is a country (`map_regions.resolve_regions`). A map of states and countries together is refused. The answer to the model names each filled region.
+  - `MapView` draws a legend of the region values, from `regionLegend`, the ramp of the fill. A press on a region reads its name and its value. The card lists each region with its value, so a keyboard reaches each value.
+  - `MapView` takes `cooperative`. The card sets it, so a wheel scrolls the thread, and only Ctrl or ⌘ with the wheel zooms the map. The CRM map keeps the wheel.
+  - A map of regions fits the filled regions (`fit="regions"`). `regionsBounds` and `boundsOfGeometry` are in `src/lib/maps/geo.ts`. A short map takes a padding of 16 px.
+  - A pin of a lead or a deal takes the hue of its stage (`stageHue`). The route now gives the colour and the name of the stage.
+  - A Mirror CRM answers 404 `map_points_mirror`, and the tool says that the mirror holds no places yet.
+  - The words load no map for "tasks by state", "plot the trend", a heat map or "where are our invoices". Route words wait for task 6297.
+- **Known limits.** A region value under 1 draws no fill (`regionStops` of 11c). The number check of CRM-Q29 does not read the regions of a card yet.
 
 ---
 

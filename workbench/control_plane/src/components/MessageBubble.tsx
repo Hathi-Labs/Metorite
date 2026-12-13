@@ -25,6 +25,7 @@ import ProfileToolCards from "@/components/profile/ProfileToolCards";
 import StudioToolCards from "@/components/studio/StudioToolCards";
 import dynamic from "next/dynamic";
 import { hasMapCard } from "@/lib/maps/card";
+import { Skeleton } from "@/components/ui/Skeleton";
 import SkillOfferCard from "@/components/studio/SkillOfferCard";
 import { crmEvidence } from "@/components/crm/CrmEvidence";
 import type { ToolEvent } from "@/components/MarkdownMessage";
@@ -75,7 +76,15 @@ import Button from "@/components/ui/Button";
  * The map card of the chat (STU-MAPS MAPS-1b-i). It loads on first use, so a chat with no map
  * loads no code of the map part, no map stylesheet and no map style.
  */
-const MapToolCards = dynamic(() => import("@/components/maps/MapToolCard"), { ssr: false });
+const MapToolCards = dynamic(() => import("@/components/maps/MapToolCard"), {
+  ssr: false,
+  // The space of the card while its code loads, so the turn does not jump (fix round 1, P2-8).
+  loading: () => (
+    <div className="mt-3 min-w-0" data-map-card-loading="">
+      <Skeleton className="h-96 w-full" />
+    </div>
+  ),
+});
 
 /** The only part of a room participant a message bubble needs: a face. */
 export type BubbleParticipant = Pick<
