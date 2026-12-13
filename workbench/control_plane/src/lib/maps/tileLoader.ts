@@ -10,9 +10,11 @@
  *   waiter of it has aborted, so a quick move does not wait for the tiles of the old view.
  * - **A retry only when the answer asks for one** (`retryDelay`). `runtime_busy` of the lane of a
  *   screen frame (MAPS-1a D4) is a full queue: the loader asks once more after a short wait. A 429
- *   of the gateway comes from `door_limiter`, which counts each refused call in fixed windows. So
- *   the loader asks once more only after the `Retry-After` of the answer, and with no `Retry-After`
- *   it does not ask again. A second refusal, or any other error, fails the tile.
+ *   of the gateway comes from the member or org cap of `door_limiter`, which counts each refused
+ *   call in fixed windows, or from a process budget of `process_cap` (MAPS-CAP: the calls, the
+ *   leaf parses or the leaf share of the org, each one second long). So the loader asks once more
+ *   only after the `Retry-After` of the answer, and with no `Retry-After` it does not ask again. A
+ *   second refusal, or any other error, fails the tile.
  *
  * It holds no engine and no DOM, so `tileLoader.test.ts` holds each rule.
  */
