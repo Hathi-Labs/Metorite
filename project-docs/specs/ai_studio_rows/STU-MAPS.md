@@ -846,6 +846,13 @@ Slice A is BUILT on the branch `maps-2a-mt-0b2e1ef4` (task 6250), dark behind `M
 - **The measure of the line (2026-12-13).** The road is dense and winding, and the tolerance is 50 m.
   - 1,000 km: 2,218 of 50,001 points stay, in 9,246 characters. One pass took 0.2 s.
   - 1,500 km: 3,361 of 75,001 points stay, in 13,963 characters. One pass took 0.3 s.
+- **The local run (2026-12-13, slot 47, the fixture street map).** `DEV_UP_ORGS_ON="MAPS_ORGS MAPS_ROUTE_ORGS STUDIO_CODE_FIRST_ORGS"`. A gateway with a fake of `request_https` served the route. No call left the PC.
+  - With no key, the route gave 503 `maps_route_unavailable`. The shell read said `studio_maps_route: true`.
+  - With the key, two points in Bengaluru gave 200 with `provider: "openrouteservice"` and the credit line. The second call gave the same answer from the cache, and the fake saw one lookup.
+  - Redis held `maps:lookups` at 1, one `maps-route` key with a TTL of about 24 hours, and one `door-rl:maps:route` key. Each key had the prefix of the org. No log line held a coordinate.
+  - A bad body gave 400, Bengaluru to London gave 422 `route_too_long`, and another site gave 403.
+  - With `MAPS_ROUTE_ORGS` empty, the route gave the one 404 body, and a tile still gave 200.
+- **The look.** `e2e/studio-map-route.spec.ts` writes the captures with `STUDIO_MAP_ROUTE_SHOTS`: the route in light and dark, the card of the save, and the saved distance after a reload. They are in `workbench/control_plane/ux-shots/maps-2a/`, which git ignores.
 - **Open.**
   - The owner puts `MAPS_ORS_API_KEY` in the drop folder and pushes `app-env`. Then the owner, or the verifier with the key, runs done-when 11.
   - The privacy notice names openrouteservice (HeiGIT) before the flip (done-when 13, OWNER-GATE).

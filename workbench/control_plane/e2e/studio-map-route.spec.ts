@@ -62,7 +62,9 @@ const ROUTE_SCREEN = {
     "",
     "type P = { lat: number; lng: number };",
     "type Saved = { id: string; length_m?: number; drive_s?: number; route_line?: string };",
-    "const VIEW = { lat: 12.963, lng: 77.596, zoom: 12.5 };",
+    "// The one tile of the fixture street map over Bengaluru (12/2930/1899) spans 77.52 to 77.61 east and",
+    "// 12.90 to 12.99 north. At zoom 14 the view stays on it, so no part of the map is blank.",
+    "const VIEW = { lat: 12.942, lng: 77.5635, zoom: 14 };",
     "",
     "export default function FibreRoute({ door }: { door: StudioDataDoor }) {",
     "  const [points, setPoints] = useState<P[]>([]);",
@@ -149,7 +151,7 @@ const ASK_REQUEST = {
   request_id: ASK_RID, run_id: "run-1", state: "awaiting", decision: null, source: "studio", app: "studio",
   subject: null, op: "change", class: "B", client_via: null,
   card: { app_name: "Fibre route length", title: "Change a fibre route", class_line: "This change writes a record." },
-  call: { method: "PATCH", body: {} },
+  call: { method: "PATCH", body: { id: "f1", data: { length_m: 4301, drive_s: 603 } } },
   expires_at: "2099-01-01T00:00:00Z", created_at: null, decided_at: null,
 };
 
