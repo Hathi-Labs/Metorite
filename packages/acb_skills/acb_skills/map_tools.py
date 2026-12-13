@@ -52,6 +52,7 @@ from typing import Any
 import httpx
 from acb_common import get_logger
 
+from acb_skills.ask_tools import clip_words
 from acb_skills.hidden_text import strip_hidden
 from acb_skills.map_regions import region_name, resolve_regions
 from acb_skills.tool_annotations import annotate
@@ -142,9 +143,9 @@ def _parsed(raw: Any, kind: type) -> Any:
 
 
 def _clean(text: Any, most: int) -> str:
-    """One line of plain text, with no hidden character, cut at *most*."""
-    words = " ".join(strip_hidden(str(text or "")).split())
-    return words if len(words) <= most else words[: most - 1].rstrip() + "…"
+    """One line of plain text, with no hidden character, cut at a word to *most*
+    characters (``ask_tools.clip_words``, the one clip of a label)."""
+    return clip_words(" ".join(strip_hidden(str(text or "")).split()), most)
 
 
 def _member_words() -> str:
@@ -324,16 +325,12 @@ def _regions(raw: Any) -> tuple[dict[str, float], list[str]] | str:
     return out, left
 
 
-#: The most names of filled regions that the answer lists.
-_FILLED_NAMES = 40
-
-
 def _named(label: str, keys: list[str]) -> str:
-    """One line of the answer that names the regions *keys*, at most ``_FILLED_NAMES``."""
-    names = [region_name(key) for key in keys]
-    shown = ", ".join(names[:_FILLED_NAMES])
-    more = len(names) - _FILLED_NAMES
-    return f"- {label}: {shown}" + (f", and {more} more." if more > 0 else ".")
+    """One line of the answer that names each of the regions *keys*.
+
+    Fix round 3: the line names every region, with no cut (``test_read_tool_paging.py``).
+    ``MAX_REGIONS`` bounds it, so the longest line holds 300 names."""
+    return f"- {label}: " + ", ".join(region_name(key) for key in keys) + "."
 
 
 def _filled_lines(region_values: dict[str, float]) -> list[str]:

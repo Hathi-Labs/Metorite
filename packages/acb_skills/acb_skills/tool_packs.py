@@ -63,6 +63,7 @@ from typing import Any
 
 from acb_common import get_logger
 from acb_common.brand import branded
+from acb_common.number_check import COORDINATE_PAIR as _COORDINATE_PAIR
 from agent_framework import ContextProvider, FunctionMiddleware, tool
 
 from acb_skills.skill_families import SKILL_FAMILIES, is_pack
@@ -2617,9 +2618,10 @@ _MAPS_WORDS = (
     *(f"{noun} by {place}" for noun in _MAP_NOUNS for place in _MAP_PLACES),
 )
 
-#: A pair of coordinates in the member's words, such as ``12.9716, 77.5946``. Each
-#: number needs 3 decimals or more, so a pair of sums of money ("12.50, 30.00") is none.
-_COORDINATE_PAIR = re.compile(r"(?<![\w.])-?\d{1,2}\.\d{3,8}\s*,\s*-?\d{1,3}\.\d{3,8}(?![\w.])")
+#: A pair of coordinates in the member's words loads the ``maps`` pack:
+#: ``acb_common.number_check.COORDINATE_PAIR``, imported above. The one number seam
+#: holds it, because this module also holds the words "lakh and crore"
+#: (``test_number_check.py``).
 
 #: The answer to a hand-off to the owner of the ``maps`` pack, modelled on
 #: :data:`_TEAM_CHATS_DELEGATION_REFUSED`.

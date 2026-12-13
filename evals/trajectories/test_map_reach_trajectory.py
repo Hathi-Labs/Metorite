@@ -91,8 +91,9 @@ def box(monkeypatch: pytest.MonkeyPatch) -> asyncio.Queue[dict[str, Any]]:
     from orchestrator import executor
 
     s = get_settings()
-    for name, value in (("tool_packs", "*"), ("tool_packs_orgs", "*"), ("maps_orgs", ORG),
-                        ("gateway_internal_token", "eval-token")):
+    # Fix round 3: no token. ``crm_tools`` sends ``internal_auth_headers()``, which is
+    # empty with no token, and the fake gateway checks none.
+    for name, value in (("tool_packs", "*"), ("tool_packs_orgs", "*"), ("maps_orgs", ORG)):
         monkeypatch.setattr(s, name, value, raising=False)
 
     def handler(request: httpx.Request) -> httpx.Response:

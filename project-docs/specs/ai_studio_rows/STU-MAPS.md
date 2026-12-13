@@ -727,6 +727,11 @@ cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/lib/maps sr
   - The card carries `left_out`, and its note names the regions that the tool left out.
   - A fit of points in a short map keeps room for each name and for the credit strip. A fit of regions keeps them clear of the legend and the credit strip. A new size fits the map again until the member moves it.
   - The chat keeps 356 px for a card while its code loads (`MAP_CARD_SLOT_PX`). The tool catches a gateway that is down or slow.
+- **Fix round 3 (PR 4587, the CI fences of 2026-12-13).**
+  - The answer names every filled region, with no cut. A label takes `ask_tools.clip_words`.
+  - The coordinate pattern of the pack is `COORDINATE_PAIR` of `acb_common.number_check`, the one number seam.
+  - `show_map` is in the table of the tools that a sub-agent cannot call. The eval reads no internal token.
+  - The tools of the Integrations pack stay last in the tools of `org-admin`.
 - **Known limits.** The number check of CRM-Q29 does not read the regions of a card yet.
 
 ---
