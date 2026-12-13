@@ -838,10 +838,8 @@ async def search_crm(
     matches, and says so: they are not matches. Converted leads are
     excluded, matching the app's own lead list.
 
-    To list or count by place, pass place_state ("Karnataka"), place_city
-    ("Pune"), place_country (two letters, "IN") or no_place true, and leave the
-    query empty. The count is the count of the list in the app with the same
-    place filter. It works only when the CRM has places."""
+    To count by place, pass place_state, place_city, place_country (IN) or
+    no_place, with no query. The count is the count of the list."""
     pairs = _place_filters(place_state, place_city, place_country, no_place)
     if pairs and not await _places_on():
         return _PLACES_OFF
@@ -1476,8 +1474,7 @@ async def create_lead(
     """Create a new lead in the CRM — a person or company somebody has just
     heard from and wants tracked. Pass their name, and whatever else is known:
     email, phone, the company they are from, and a description of what they
-    want. Pass place ({"city": "Pune", "state": "Maharashtra", "pin": "411001"})
-    when the CRM has places. A PIN fills the rest.
+    want. place is {city, state, pin} when the CRM has places.
 
     The person you are acting for is asked to approve before anything is
     created, and nothing is created if they decline. The new lead is OWNED by
@@ -3371,8 +3368,9 @@ async def crm_update_record(
     """Change fields on a CRM lead, deal, contact or company. entity is
     'leads', 'deals', 'contacts' or 'organizations'. fields maps a field name
     to its new value, for example {"amount": 50000, "expected_close_date":
-    "2026-12-31"}. A custom field goes in by its key. get_record shows the
-    current values.
+    "2026-12-31"}. A custom field goes in by its key. A place of a lead,
+    contact or company goes in as place {city, state, pin}. get_record shows
+    the current values.
 
     The person you are acting for sees ONE card with the old and the new value
     of each field, and nothing changes if they decline. Only the fields that
