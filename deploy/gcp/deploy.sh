@@ -18,8 +18,9 @@
 #      the deploy. Its checks run at step 4, before anything changes,
 #   8. the demo seed, once: two made-up organizations, as dev_up.sh seeds,
 #      and nothing at all when the metadata says aroh-seed=none (production),
-#      8e. the Kaveri demo playground (AROH-DEMO), on the test VM only, when
-#          the metadata says aroh-demo-playground=on. A failure stops it.
+#      8e. the Kaveri demo playground (AROH-DEMO), on the test VM when the
+#          metadata says aroh-demo-playground=on, or on aroh-prod-1 when it
+#          says aroh-demo-playground-prod=on (S11). A failure stops it.
 #          It sits before 8c, right after the seed of step 8 that it needs,
 #      8c. with no seed: the first org's name, domain and admins (AROH-ORG),
 #      8d. the row of this box in the Console registry, with no key
@@ -286,6 +287,11 @@ fi
 #   - the metadata key aroh-demo-playground is exactly `on`,
 #   - this VM is the test VM of gcp.conf in the test project, and not prod.
 #     A VM that fails this check with the key `on` stops the deploy.
+# Production has its own path (S11, task 6309, DEMO_PLAYGROUND.md
+# "Production"): seed mode none, its own key aroh-demo-playground-prod=on,
+# the VM aroh-prod-1 in aroh-prod, and an OWNER address. Only that path gives
+# the seed AROH_DEMO_PROD and AROH_DEMO_OWNER_EMAIL. Each path reads only its
+# own key.
 # The seed starts with a cleared environment. The acb shell reads the
 # password and the token from the env file into plain shell variables, then
 # unsets EVERY exported name (sudo's own too), then exports only the allowed
@@ -297,8 +303,45 @@ fi
 # failed demo seed does in step 8. The log masks each database password.
 say "8e. The Kaveri demo playground"
 demo_state=skipped
+demo_go=""
+demo_stack=""
+demo_prod=""
+demo_owner=""
 if [ "$SEED" != demo ]; then
-  note "no playground: this stack does not seed the demo (aroh-seed=$SEED)"
+  # The PRODUCTION path (AROH-DEMO S11, task 6309). It reads only its own
+  # key, aroh-demo-playground-prod, and never the key of the test stack. It
+  # runs only when ALL of these hold: the seed mode is none (no Kite and no
+  # Northwind), the key is exactly `on`, the VM is aroh-prod-1 in the
+  # project aroh-prod with ACB_ENV=prod, and the metadata key
+  # aroh-demo-prod-owner (AROH_DEMO_PROD_OWNER of the production settings,
+  # through infra.sh configure) names the OWNER of Kaveri.
+  playground="$(md_key instance/attributes/aroh-demo-playground-prod && printf x)" || exit 1
+  playground="${playground%x}"
+  if [ "$playground" != on ]; then
+    note "no playground: this stack does not seed the demo (aroh-seed=$SEED), and aroh-demo-playground-prod is not on"
+  else
+    vm_name="$(md_key instance/name)" || exit 1
+    vm_project="$(md_key project/project-id)" || exit 1
+    vm_env="$(acb_env)" || exit 1
+    [ "$SEED" = none ] || fail "8e: the production demo needs aroh-seed=none, not '$SEED'. Refusing."
+    [ "$vm_name" = aroh-prod-1 ] \
+      || fail "8e: this VM is '${vm_name:-none}', not aroh-prod-1. Refusing the production demo."
+    [ "$vm_project" = aroh-prod ] \
+      || fail "8e: this VM is in '${vm_project:-none}', not aroh-prod. Refusing the production demo."
+    [ "$vm_env" = prod ] || fail "8e: this stack is ACB_ENV=$vm_env, not prod. Refusing the production demo."
+    demo_owner="$(md_key instance/attributes/aroh-demo-prod-owner)" || exit 1
+    [ -n "$demo_owner" ] || fail "8e: AROH_DEMO_PROD_OWNER is not set"
+    [[ "$demo_owner" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+$ ]] || fail "8e: aroh-demo-prod-owner is not an address"
+    # The org id of world.py, from the test settings, in a subshell: no other
+    # name of those settings reaches this shell.
+    # shellcheck source=deploy/gcp/gcp.conf
+    AROH_DEMO_ORG_ID="$(. "$GCP_DIR/gcp.conf"; printf '%s' "$AROH_DEMO_ORG_ID")"
+    [[ "$AROH_DEMO_ORG_ID" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] \
+      || fail "8e: AROH_DEMO_ORG_ID is not an org id"
+    demo_stack=aroh-prod-1
+    demo_prod=aroh-prod-1
+    demo_go=1
+  fi
 else
   # The "x" keeps a trailing newline, so only the exact value `on` passes.
   playground="$(md_key instance/attributes/aroh-demo-playground && printf x)" || exit 1
@@ -306,7 +349,7 @@ else
   if [ "$playground" != on ]; then
     note "no playground: aroh-demo-playground is '${playground:-not set}', not on"
   else
-    # The settings of the TEST stack. gcp.prod.conf is never read on a VM.
+    # The settings of the TEST stack.
     # shellcheck source=deploy/gcp/gcp.conf
     . "$GCP_DIR/gcp.conf"
     vm_name="$(md_key instance/name)" || exit 1
@@ -320,13 +363,20 @@ else
     case "$APP_URL $API_URL" in
       *aroh.si*|*metorite.com*) fail "8e: this stack serves a production host ($APP_URL). Refusing the playground." ;;
     esac
+    demo_stack=aroh-app-test
+    demo_go=1
+  fi
+fi
+if [ -n "$demo_go" ]; then
     demo_port=15433
     socat "TCP-LISTEN:$demo_port,bind=127.0.0.1,reuseaddr,fork" "TCP:$(sql_host):5432" &
     demo_fwd=$!
     trap 'kill "$demo_fwd" 2>/dev/null || true' EXIT
     sleep 1
     demo_rc=0
-    # shellcheck disable=SC2016  # $1 to $3 and each name expand in the acb shell
+    # $4 is the stack name. $5 and $6 are set only on the production path:
+    # the second half of the guard's pair, and the OWNER's address.
+    # shellcheck disable=SC2016  # $1 to $6 and each name expand in the acb shell
     as_acb bash -c '
       . "$3"; export_names "$1/.env" PGUSER PGPASSWORD POSTGRES_DB PGSSLMODE PGSSLROOTCERT GATEWAY_INTERNAL_TOKEN
       demo_db="postgresql://$PGUSER:$PGPASSWORD@127.0.0.1:$2/$POSTGRES_DB?sslmode=$PGSSLMODE&sslrootcert=$PGSSLROOTCERT"
@@ -334,11 +384,12 @@ else
       app_dir="$1"
       for v in $(compgen -e); do unset "$v" 2>/dev/null || true; done
       export PATH=/home/acb/.local/bin:/usr/local/bin:/usr/bin:/bin HOME=/home/acb LANG=C.UTF-8
-      export PYTHONUTF8=1 PYTHONIOENCODING=utf-8 PYTHONUNBUFFERED=1 AROH_DEMO_STACK=aroh-app-test
+      export PYTHONUTF8=1 PYTHONIOENCODING=utf-8 PYTHONUNBUFFERED=1 AROH_DEMO_STACK="$4"
+      if [ -n "$5" ]; then export AROH_DEMO_PROD="$5" AROH_DEMO_OWNER_EMAIL="$6"; fi
       export DEMO_DATABASE_URL="$demo_db" DEMO_GATEWAY_URL=http://127.0.0.1:8080 DEMO_GATEWAY_TOKEN="$demo_token"
       unset demo_db demo_token
       cd "$app_dir" && exec timeout -k 30 1800 /home/acb/.local/bin/uv run python -m scripts.demo_seed.aroh_mfg.run' \
-      sh "$APP" "$demo_port" "$GCP_DIR/envfile.sh" </dev/null 2>&1 \
+      sh "$APP" "$demo_port" "$GCP_DIR/envfile.sh" "$demo_stack" "$demo_prod" "$demo_owner" </dev/null 2>&1 \
       | sed -u -E 's#://[^@[:space:]]*@#://***@#g' || demo_rc=$?
     kill "$demo_fwd" 2>/dev/null || true
     trap - EXIT
@@ -348,7 +399,6 @@ else
       printf 'AROH-DEMO org=%s state=failed rc=%s\n' "$AROH_DEMO_ORG_ID" "$demo_rc"
       fail "8e: the Kaveri demo seed failed (exit $demo_rc). Read the lines above."
     fi
-  fi
 fi
 printf 'AROH-DEMO org=%s state=%s\n' "${AROH_DEMO_ORG_ID:-none}" "$demo_state"
 

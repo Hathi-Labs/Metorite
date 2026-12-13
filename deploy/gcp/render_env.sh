@@ -132,7 +132,31 @@ if [ "$gmail_connect" = true ] || [ "$outlook_connect" = true ]; then email_sync
 # writes it as the only org of Team chats, Studio and the company map. It
 # also turns on the artifact registry and the calendar events of the box.
 # It never touches ASSISTANT_CHAT_SUMMARY_ORGS: that list spends model credits.
+# Production has its own path (AROH-DEMO S11, task 6309). With seed mode
+# none, the render reads only the key aroh-demo-playground-prod, never the
+# test key. Exactly `on`, on the VM aroh-prod-1 in the project aroh-prod
+# with ACB_ENV=prod, turns on the same Kaveri lines. The demo AI is never
+# read there. ARTIFACT_REGISTRY_ENABLED and CALENDAR_EVENTS have no org
+# list, so on production they reach every org of the box (Dewin too).
 demo_org=""
+demo_where=""
+if [ "$seed" = none ]; then
+  playground="$(md_key instance/attributes/aroh-demo-playground-prod && printf x)" || exit 1
+  playground="${playground%x}"
+  if [ "$playground" = on ]; then
+    vm_name="$(md_key instance/name)" || exit 1
+    vm_project="$(md_key project/project-id)" || exit 1
+    vm_env="$(acb_env)" || exit 1
+    if [ "$vm_name" = aroh-prod-1 ] && [ "$vm_project" = aroh-prod ] && [ "$vm_env" = prod ]; then
+      [[ "${AROH_DEMO_ORG_ID:-}" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] \
+        || fail "AROH_DEMO_ORG_ID in gcp.conf is not an org id"
+      demo_org="$AROH_DEMO_ORG_ID"
+      demo_where='prod'
+    else
+      note "no playground flags: this VM is '${vm_name:-none}' in '${vm_project:-none}', not aroh-prod-1 in aroh-prod with ACB_ENV=prod"
+    fi
+  fi
+fi
 if [ "$seed" = demo ]; then
   # The "x" keeps a trailing newline, so only the exact value `on` passes.
   playground="$(md_key instance/attributes/aroh-demo-playground && printf x)" || exit 1
@@ -145,6 +169,7 @@ if [ "$seed" = demo ]; then
       [[ "${AROH_DEMO_ORG_ID:-}" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] \
         || fail "AROH_DEMO_ORG_ID in gcp.conf is not an org id"
       demo_org="$AROH_DEMO_ORG_ID"
+      demo_where='test'
     else
       note "no playground flags: this VM is '${vm_name:-none}', not the test VM aroh-app-test"
     fi
@@ -181,7 +206,8 @@ env_name="$(acb_env)"
 # 🔴 OWNER ONLY: EMAIL_INSIGHTS and ASSISTANT_CHAT_SUMMARY_ORGS cost money.
 # A change from off needs a named approver on task 6305 first.
 demo_ai=off
-if [ -n "$demo_org" ]; then
+# The test path only: production never reads AROH_DEMO_AI (S11).
+if [ "$demo_where" = test ]; then
   case "${AROH_DEMO_AI:-off}" in
     off|vendor|vertex) demo_ai="${AROH_DEMO_AI:-off}" ;;
     *) fail "AROH_DEMO_AI in gcp.conf must be off, vendor or vertex" ;;
