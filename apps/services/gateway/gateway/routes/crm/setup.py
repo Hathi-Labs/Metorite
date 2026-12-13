@@ -353,7 +353,11 @@ async def _check_plans(db: Any, plan: SetupPlanIn) -> None:
 
 
 #: The labels of the fields of one record type, retired ones too.
-_FIELD_LABELS_SQL = "SELECT label FROM crm_field_defs WHERE entity = :entity"
+#: A field of the Salesforce mirror is not a field of the CRM (crm_connectors.md §4.7).
+_FIELD_LABELS_SQL = (
+    "SELECT label FROM crm_field_defs WHERE entity = :entity "
+    "AND source IS DISTINCT FROM 'salesforce'"
+)
 
 
 async def _check_fields(db: Any, plan: SetupPlanIn) -> None:

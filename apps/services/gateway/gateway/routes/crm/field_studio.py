@@ -1526,12 +1526,6 @@ _LAYOUT_ROWS_SQL = (
 
 # ── The Undo of a field create (CRM-SET SET-1c) ─────────────────────────────
 
-#: The field of a create row, locked until the end of the Undo.
-_FIELD_BY_ID_SQL = (
-    f"SELECT id, entity, {DEF_COLUMNS} FROM crm_field_defs "
-    "WHERE id = CAST(:id AS uuid) FOR UPDATE"
-)
-
 #: The value groups of one field (CRX 2b). Their ``entity`` is the API slug.
 _VALUE_GROUPS_SQL = (
     "SELECT count(*) FROM crm_value_groups WHERE entity = :slug AND field_key = :key"
@@ -1614,7 +1608,11 @@ async def _undo_field(db: Any, user: Any, logged: change_log.Logged) -> None:
     if slug not in ENTITY_BY_SLUG or not key or not logged.entity_id:
         raise change_log.gone(FIELD_AREA)
     await assert_writable(db, current_tenant(), "crm_field_defs", None)
-    row = (await db.execute(text(_FIELD_BY_ID_SQL), {
+    # The field row FOR UPDATE first, so each check below holds until the delete.
+    row = (await db.execute(text(
+        f"SELECT id, entity, {DEF_COLUMNS} FROM crm_field_defs "
+        "WHERE id = CAST(:id AS uuid) AND source IS DISTINCT FROM 'salesforce' FOR UPDATE"
+    ), {
         "id": checked_uuid(str(logged.entity_id), "entity_id"),
     })).first()
     if (row is None or str(row.key) != key or str(row.entity) != ENTITY_BY_SLUG[slug]
@@ -1634,7 +1632,8 @@ async def _undo_field(db: Any, user: Any, logged: change_log.Logged) -> None:
             "of them first, and then undo this change."
         )
     await db.execute(text(
-        "DELETE FROM crm_field_defs WHERE id = CAST(:id AS uuid) AND NOT is_system"
+        "DELETE FROM crm_field_defs WHERE id = CAST(:id AS uuid) AND NOT is_system "
+        "AND source IS DISTINCT FROM 'salesforce'"
     ), {"id": str(row.id)})
     await change_log.log_change(db, user, change_log.Change(
         area=FIELD_AREA, action=change_log.DELETE,
