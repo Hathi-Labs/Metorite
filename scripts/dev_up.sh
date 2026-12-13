@@ -196,8 +196,9 @@ orgs_on() {
 # two made-up orgs, so a fixed line here flips no box. APP_REQUESTS_ORGS=* is the
 # same for the list "Waiting for you" of MCP-P1b-1, so the owner can preview it.
 # CALENDAR_EVENTS=true (gateway) and NEXT_PUBLIC_CALENDAR_EVENTS=1 (web app) turn on the
-# calendar EVENT STORE only. Neither name is in the SWITCH pattern, so the flags file cannot
-# carry them, and production sets the web half in deploy/gcp/env/workbench.env.local.template.
+# calendar EVENT STORE only. CALENDAR_EVENTS is not in the SWITCH pattern, so the flags file
+# cannot carry it. The flags file has no NEXT_PUBLIC_CALENDAR_EVENTS line, so the fixed line
+# sets it. Production sets the web half in deploy/gcp/env/workbench.env.local.template.
 # Without them a local stack made no calendar event, and the demo seed printed "CALENDAR_EVENTS
 # is off". Calendar sync to Google and Outlook stays off: every CALENDAR_SYNC_* name is an org
 # list that defaults to empty, and no line here sets one. This stack holds made-up orgs, so
