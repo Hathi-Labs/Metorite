@@ -148,6 +148,22 @@ def test_every_thread_has_a_label_and_a_priority() -> None:
             assert email.STATUS_LABEL[t.status] in t.last.categories, t.key
 
 
+def test_no_inbound_mail_reads_as_uncategorized() -> None:
+    """The app's Uncategorized chip counts inbound mail with no rule label
+    (``core.UNCATEGORIZED_SQL``). The demo inbox shows none."""
+    known = {c.lower() for c in (*email.NOISE_LABELS, *email.STATUS_LABEL.values())}
+    for m in BOX.messages:
+        if m.inbound:
+            assert known & {c.lower() for c in m.categories}, m.key
+
+
+@pytest.mark.parametrize("hh", [9, 15, 2])
+def test_moved_threads_do_not_pile_up_on_one_minute(hh: int) -> None:
+    now = email.clock(TODAY, datetime(2026, 12, 14, hh, 5, tzinfo=IST))
+    ends = Counter(t.last.at for t in email.build_mailbox(now).threads)
+    assert max(ends.values()) <= 2, ends.most_common(3)
+
+
 def test_the_status_agrees_with_the_last_mail() -> None:
     for t in BOX.threads:
         if t.status == "AWAITING":

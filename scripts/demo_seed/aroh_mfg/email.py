@@ -62,6 +62,7 @@ from __future__ import annotations
 import base64
 import json
 import random
+import zlib
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
@@ -450,7 +451,9 @@ def _thread(key: str, kind: str, label: str, subject: str, steps: list[Step],
         times.append(t)
     cap = now - timedelta(minutes=7)
     if times[-1] > cap:
-        shift = times[-1] - cap
+        # A spread from the key, so two moved threads never share a minute.
+        spread = timedelta(minutes=zlib.crc32(key.encode()) % 420)
+        shift = times[-1] - cap + spread
         times = [x - shift for x in times]
     floor = now - timedelta(days=WINDOW_DAYS)
     if times[0] < floor:
@@ -475,8 +478,10 @@ def _thread(key: str, kind: str, label: str, subject: str, steps: list[Step],
         sent = m.sender.email == owner
         last = i == n - 1
         folder = "sent" if sent else ("archive" if archived else "inbox")
+        # Each mail of a thread carries its conversation label, so no
+        # business mail reads as "uncategorized".
         cats = (label,) if label else ()
-        if last and conv and kind != "noise":
+        if conv and kind != "noise":
             cats = (*cats, conv)
         msgs.append(Message(
             key=m.key, folder=folder, sender=m.sender, to=m.to, cc=m.cc,
