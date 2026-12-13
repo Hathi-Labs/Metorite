@@ -1265,7 +1265,8 @@ class TestTheWrite:
                               "app_home": False, "studio_code_first": False,
                               "studio_logo": False, "studio_file_upload": False,
                               "studio_screen_click_writes": False,
-                              "chat_files_stay": False, "studio_maps": False}
+                              "chat_files_stay": False, "studio_maps": False,
+                              "studio_maps_route": False}
         [(sql, params)] = _writes(fake)
         assert sql.startswith("UPDATE user_settings SET shell_prefs = NULL")
         assert params == {"uid": "ana@alpha.example"}
@@ -1335,7 +1336,8 @@ class TestTheRead:
                               "app_home": False, "studio_code_first": False,
                               "studio_logo": False, "studio_file_upload": False,
                               "studio_screen_click_writes": False,
-                              "chat_files_stay": False, "studio_maps": False}
+                              "chat_files_stay": False, "studio_maps": False,
+                              "studio_maps_route": False}
 
     def test_a_failed_read_is_503_never_the_empty_layout(self, fake: _FakeDB) -> None:
         fake.fail = True
@@ -1359,7 +1361,8 @@ class TestTheRead:
                               "app_home": False, "studio_code_first": False,
                               "studio_logo": False, "studio_file_upload": False,
                               "studio_screen_click_writes": False,
-                              "chat_files_stay": False, "studio_maps": False}
+                              "chat_files_stay": False, "studio_maps": False,
+                              "studio_maps_route": False}
 
     def test_a_stale_known_entry_is_dropped_not_refused(self, fake: _FakeDB) -> None:
         fake.stored = json.dumps({"answered": "answered", "preset": "engineer",
@@ -1604,6 +1607,44 @@ class TestTheStudioMapsFact:
         assert "studio_maps" in me.READ_ONLY_ANSWER_KEYS
         with pytest.raises(ValidationError, match="studio_maps"):
             me.ShellPrefs.model_validate({"studio_maps": True})
+
+
+class TestTheStudioMapsRouteFact:
+    """STU-MAPS MAPS-2 D1 (task 6250): the shell read says `studio_maps_route: true` only for
+    an org on MAPS_ROUTE_ORGS, MAPS_ORGS and STUDIO_CODE_FIRST_ORGS. The SDK of a screen has
+    `cc.maps.route` only then. CRM_MAP_ORGS opens the tiles of `route_on`, but never
+    `studio_maps`, so it never opens the fact. Mutation (2026-12-13): drop `maps_on(bound)`
+    from the fact -> the `crm` case turns red."""
+
+    @pytest.mark.parametrize(("route", "maps", "crm", "first", "org", "on"), [
+        ("*", "*", "", "*", "org-a", True),
+        ("org-b, ORG-A", "org-a", "", "org-a", "org-a", True),
+        ("", "*", "", "*", "org-a", False),
+        ("org-b", "*", "", "*", "org-a", False),
+        ("*", "", "", "*", "org-a", False),
+        ("*", "", "*", "*", "org-a", False),
+        ("*", "*", "", "", "org-a", False),
+        ("*", "*", "", "*", None, False),
+    ])
+    def test_the_read_needs_three_flags(
+        self, fake: _FakeDB, monkeypatch: pytest.MonkeyPatch, route: str, maps: str, crm: str,
+        first: str, org: str | None, on: bool,
+    ) -> None:
+        from acb_common import get_settings
+
+        _code_first_orgs(monkeypatch, first)
+        monkeypatch.setattr(get_settings(), "maps_route_orgs", route, raising=False)
+        monkeypatch.setattr(get_settings(), "maps_orgs", maps, raising=False)
+        monkeypatch.setattr(get_settings(), "crm_map_orgs", crm, raising=False)
+        body = _client(_in_org(org)).get("/auth/me/shell").json()
+        assert body["studio_maps_route"] is on
+
+    def test_the_layout_model_refuses_the_key(self) -> None:
+        from pydantic import ValidationError
+
+        assert "studio_maps_route" in me.READ_ONLY_ANSWER_KEYS
+        with pytest.raises(ValidationError, match="studio_maps_route"):
+            me.ShellPrefs.model_validate({"studio_maps_route": True})
 
 
 def _click_orgs(monkeypatch: pytest.MonkeyPatch, studio: str, click: str) -> None:

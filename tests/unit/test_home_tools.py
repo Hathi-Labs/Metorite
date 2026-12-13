@@ -882,6 +882,9 @@ DEVICE_ROWS = (
 #: WS-AP AP-2a: the two reads of /waiting. The chat tool ``my_waits`` of AP-10
 #: (task 1860) pays both.
 WAIT_FOR_AP10 = ("GET /api/shell/waiting", "GET /api/shell/waiting/count")
+#: STU-MAPS MAPS-2 slice A (task 6250): the road route of a screen. The chat
+#: route tool of MAPS-2b (task 6297) pays it.
+WAIT_FOR_MAPS_2B = ("POST /api/maps/route",)
 
 
 def test_the_shell_rows_are_paid_exempted_or_left_for_the_owner() -> None:
@@ -889,12 +892,12 @@ def test_the_shell_rows_are_paid_exempted_or_left_for_the_owner() -> None:
     for key, tool in PAID.items():
         assert cp.COVERED[key] == tool and key not in cp.DEBT, key
     shell_debt = [k for k in cp.DEBT if cp.app_of(k.split(" ", 1)[1]) == "shell"]
-    assert sorted(shell_debt) == sorted((*WAIT_FOR_OWNER, *WAIT_FOR_AP10)), shell_debt
-    for key in (*WAIT_FOR_OWNER, *WAIT_FOR_AP10):
+    assert sorted(shell_debt) == sorted((*WAIT_FOR_OWNER, *WAIT_FOR_AP10, *WAIT_FOR_MAPS_2B)), shell_debt
+    for key in (*WAIT_FOR_OWNER, *WAIT_FOR_AP10, *WAIT_FOR_MAPS_2B):
         assert cp.DEBT[key] == "P-7" and key not in cp.EXEMPT, key
     for key in DEVICE_ROWS:
         assert cp.EXEMPT[key][0] == "device" and key not in cp.DEBT, key
-    assert cp.DEBT_CEILING["shell"] == 5
+    assert cp.DEBT_CEILING["shell"] == 6
     assert "packages/acb_skills/acb_skills/home_tools.py" in cp.TOOL_SOURCES
 
 

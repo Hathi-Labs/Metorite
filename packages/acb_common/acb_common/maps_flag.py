@@ -2,7 +2,8 @@
 
 ``MAPS_ORGS`` opens the map of a Studio screen and of the chat.
 ``CRM_MAP_ORGS`` opens the map of the CRM (CRX 11d to 11g,
-``crm_complete.md`` §18). Each is a comma list of organization ids. ``*``
+``crm_complete.md`` §18). ``MAPS_ROUTE_ORGS`` opens the road route of a
+Studio screen (MAPS-2 D1, task 6250). Each is a comma list of organization ids. ``*``
 opens every org, and empty opens none. The default is OFF. The readers run on
 each call, so a reload of the settings (SIGHUP) takes effect with no restart
 (``docs/flag_reload.md``).
@@ -60,3 +61,15 @@ def tiles_on(organization_id: str | None) -> bool:
     """True when ``CRM_MAP_ORGS`` or ``MAPS_ORGS`` holds the org, or holds
     ``*``. Default OFF. The tile and boundary routes of ``/maps`` read it."""
     return crm_map_on(organization_id) or maps_on(organization_id)
+
+
+def route_on(organization_id: str | None) -> bool:
+    """True when ``MAPS_ROUTE_ORGS`` holds the org, or holds ``*``, AND the
+    tiles are on for it (:func:`tiles_on`). Default OFF (STU-MAPS MAPS-2 D1).
+
+    A route sends the coordinates of its points to a hosted router, so the
+    routes have their own flag, and its flip is the owner's. The route needs
+    the tiles too, so a route never shows on a map that cannot draw.
+    ``POST /maps/route`` reads it, and the shell fact ``studio_maps_route``
+    asks it beside ``maps_on`` and ``code_first_on``."""
+    return _listed("maps_route_orgs", organization_id) and tiles_on(organization_id)

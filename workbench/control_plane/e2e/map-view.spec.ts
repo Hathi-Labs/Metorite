@@ -127,6 +127,48 @@ test("a click on a point opens the card slot and draws the highlight ring", asyn
   onlyOurHost(served);
 });
 
+// STU-MAPS MAPS-2 D8 (task 6250). A call of `onMapClick` on each click would turn the first half red (a click on a
+// point gives no place), and no call would turn the second half red.
+test("a click off each point gives its place to onMapClick, and a click on a point does not", async ({ page }) => {
+  const served = await open(page, "case=single");
+  await ready(page);
+  const pt = await withMap<{ x: number; y: number }>(
+    page,
+    `(map) => { const f = map.queryRenderedFeatures({ layers: ["cc-points"] })[0]; const p = map.project(f.geometry.coordinates); return { x: p.x, y: p.y }; }`,
+  );
+  const box = (await page.locator("canvas.maplibregl-canvas").boundingBox())!;
+  await page.mouse.click(box.x + pt.x, box.y + pt.y);
+  await expect(page.locator("[data-map-card]")).toBeVisible();
+  const clicks = () => page.evaluate(() => window.__log.filter((l) => l.kind === "mapclick").map((l) => l.data as { lat: number; lng: number }));
+  expect(await clicks()).toEqual([]);
+  // A corner of the map holds no point at this zoom.
+  const at = { x: 40, y: box.height - 60 };
+  const want = await withMap<{ lat: number; lng: number }>(page, `(map) => { const l = map.unproject([${at.x}, ${at.y}]); return { lat: l.lat, lng: l.lng }; }`);
+  await page.mouse.click(box.x + at.x, box.y + at.y);
+  await expect.poll(async () => (await clicks()).length).toBe(1);
+  const [got] = await clicks();
+  expect(Math.abs(got.lat - want.lat)).toBeLessThan(1e-4);
+  expect(Math.abs(got.lng - want.lng)).toBeLessThan(1e-4);
+  expect(String(got.lat).split(".")[1]?.length ?? 0).toBeLessThanOrEqual(6);
+  // The click off the point closed the card too.
+  await expect(page.locator("[data-map-card]")).toBeHidden();
+  onlyOurHost(served);
+});
+
+// STU-MAPS MAPS-2 D8, fix round 1 (P2). Mutation run on 2026-12-13: drop the `dblclick` handler of MapView -> red.
+test("a double-click off each point zooms the map and gives onMapClick no place", async ({ page }) => {
+  const served = await open(page, "case=single");
+  await ready(page);
+  const box = (await page.locator("canvas.maplibregl-canvas").boundingBox())!;
+  const before = await withMap<number>(page, "(map) => map.getZoom()");
+  await page.mouse.dblclick(box.x + 40, box.y + box.height - 60);
+  await page.waitForTimeout(800);
+  const clicks = await page.evaluate(() => window.__log.filter((l) => l.kind === "mapclick").length);
+  expect(clicks, "a double-click places no point").toBe(0);
+  await expect.poll(() => withMap<number>(page, "(map) => map.getZoom()")).toBeGreaterThan(before + 0.5);
+  onlyOurHost(served);
+});
+
 test("regions fill by feature state, and a controlled view reports its moves and bounds", async ({ page }) => {
   const served = await open(page, "case=regions");
   await ready(page);

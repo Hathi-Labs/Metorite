@@ -11,6 +11,8 @@ two paths through it.
 * ``GET /maps/{rest}`` — each other path under ``/maps``. It gets 400
   ``bad_map_request`` for an org on a flag, so no path of ``/maps`` answers 404
   for such an org.
+* ``POST /maps/route`` — one road route from hosted openrouteservice (MAPS-2,
+  task 6250). :func:`route` holds its checks, its caps and its answers.
 
 **The checks, in this order (D10).**
 
@@ -53,17 +55,25 @@ Each key of the cap is ``cc:<org>:door-rl:maps:call:...`` for the member and
 ``acb_common.tenant_redis``. The routes run no SQL and call no other host.
 
 Fences: ``tests/unit/test_maps_routes.py``, ``tests/unit/test_maps_redis_keys.py``,
-``tests/unit/test_maps_process_cap.py``.
+``tests/unit/test_maps_route.py``, ``tests/unit/test_maps_process_cap.py``.
 """
 
 from __future__ import annotations
 
+import hashlib
+import itertools
+import json
+import math
+from datetime import UTC, datetime
+from typing import Any
+
 from acb_auth import UserContext, get_current_user
-from acb_common import door_limiter, get_logger
-from acb_common.maps_flag import tiles_on
-from fastapi import APIRouter, Depends, Header
+from acb_common import door_limiter, get_logger, tenant_redis
+from acb_common.maps_flag import route_on, tiles_on
+from fastapi import APIRouter, Depends, Header, Request
 from fastapi.responses import JSONResponse, Response
-from gateway.maps import process_cap, street_map
+from gateway.connections import api_egress
+from gateway.maps import openrouteservice, process_cap, street_map
 
 __all__ = [
     "BAD",
@@ -72,8 +82,13 @@ __all__ = [
     "DOOR_ID",
     "NOT_FOUND",
     "ORG_WINDOWS",
+    "ROUTE_CACHE_S",
+    "ROUTE_DAY_CAP",
+    "ROUTE_MAX_KM",
+    "ROUTE_WINDOWS",
     "STORE_BUSY",
     "WINDOWS",
+    "route_request",
     "router",
     "take_call",
 ]
@@ -128,16 +143,17 @@ def _org(user: UserContext) -> str | None:
     return str(org) if org else None
 
 
-def _process_busy(kind: str, wait: int) -> JSONResponse:
+def _process_busy(kind: str, wait: int, busy_text: str = BUSY_TEXT) -> JSONResponse:
     """The 429 of a process budget (MAPS-CAP). One line counts the refusals of
     *kind*, at most once a second. It names no org and no member."""
     count = process_cap.refused(kind)
     if count:
         _log.warning("maps.process_busy", kind=kind, refused=count)
-    return _refusal(429, BUSY, BUSY_TEXT, {"Retry-After": str(wait)})
+    return _refusal(429, BUSY, busy_text, {"Retry-After": str(wait)})
 
 
-async def take_call(organization_id: str, member: str) -> JSONResponse | None:
+async def take_call(organization_id: str, member: str, busy_text: str = BUSY_TEXT,
+                    store_text: str = STORE_BUSY_TEXT) -> JSONResponse | None:
     """Count one call against the cap of the member, then against the cap of
     the org. None when it may pass. A call that the member cap refuses does not
     count for the org.
@@ -151,12 +167,12 @@ async def take_call(organization_id: str, member: str) -> JSONResponse | None:
             verdict = await door_limiter.take(organization_id, DOOR_ID, _ORG_ACTION, _ORG_ADDR, ORG_WINDOWS)
     except door_limiter.LimiterUnavailable:
         _log.warning("maps.cap_unavailable")
-        return _refusal(503, STORE_BUSY, STORE_BUSY_TEXT)
+        return _refusal(503, STORE_BUSY, store_text)
     if not verdict.allowed:
-        return _refusal(429, BUSY, BUSY_TEXT, {"Retry-After": str(verdict.retry_after)})
+        return _refusal(429, BUSY, busy_text, {"Retry-After": str(verdict.retry_after)})
     wait, kind = process_cap.take(organization_id)
     if wait:
-        return _process_busy(kind, wait)
+        return _process_busy(kind, wait, busy_text)
     return None
 
 
@@ -224,3 +240,242 @@ async def outside(rest: str, user: UserContext = Depends(get_current_user)) -> R
     if not org or not tiles_on(org):
         return _not_found()
     return _refusal(400, BAD, BAD_TEXT)
+
+
+# ── POST /maps/route: one road route (STU-MAPS MAPS-2 D3 to D5, task 6250) ──────────────────────
+#
+# The checks run in this order: the session, the flag, the grammar, the call cap of ``/maps``
+# (``take_call``, the flood cap of the tiles), the longest route, the key, the cache, the lookup
+# cap of the member, the lookup cap of the org, and then the provider. So a cache hit and each
+# early refusal also count against the call cap, and none of them writes an audit row: only a
+# call past the lookup cap of the member writes one. The org is the session's (R5). Each Redis
+# key has the prefix of the org (``tenant_redis``). No log line, no audit row and no answer holds
+# a coordinate or the key.
+
+#: The action of the member cap in ``door_limiter``: ``cc:<org>:door-rl:maps:route:minute:...``.
+_ROUTE_ACTION = "route"
+#: The cap of one member: 20 lookups a minute, half of the 40 a minute of the key (D5).
+ROUTE_WINDOWS: tuple[door_limiter.Window, ...] = (door_limiter.Window("minute", 60, 20),)
+#: The cap of one org: 400 lookups a day (D5, fix round 1), through ``api_egress.spend_day``.
+#: The owner's 2,000 is the ceiling, but one key serves every org with 2,000 a day. So one org
+#: may take a fifth of it, and no org can empty the key for the others.
+ROUTE_DAY_CAP = 400
+_DAY_NAMESPACE = "maps"
+_DAY_COUNTER = "lookups"
+#: The cache of a route: ``cc:<org>:maps-route:<sha256>``, for 24 hours (D5).
+_CACHE_NAMESPACE = "maps-route"
+ROUTE_CACHE_S = 86_400
+#: The longest route: the sum of the great-circle legs (D3). The provider refuses more.
+ROUTE_MAX_KM = 6_000.0
+#: The points of a route (D3). The provider takes 50.
+_MIN_POINTS, _MAX_POINTS = 2, 25
+#: The largest body. 25 points need about 1 KiB.
+_MAX_BODY = 4_096
+_EARTH_KM = 6_371.0088
+
+TOO_LONG = "route_too_long"
+TOO_LONG_TEXT = ("The route is too long for the road map. Pick points that are less than "
+                 "6,000 km apart in all.")
+NO_ROUTE = "no_route"
+NO_ROUTE_TEXT = ("No road route joins these points. Move each point nearer to a road, then try again.")
+UNAVAILABLE = "maps_route_unavailable"
+UNAVAILABLE_TEXT = "Road routes are not available right now. Try again later."
+#: A 403 of the service, or its breaker: the day of the one key is spent.
+UNAVAILABLE_TODAY_TEXT = "Road routes are not available right now. Try again tomorrow."
+#: The day cap of the one key in this process (``openrouteservice.KEY_DAY_CAP``).
+USED_UP_TEXT = "Road routes are used up for today. Try again tomorrow."
+DAY_CAP = "maps_daily_cap"
+DAY_CAP_TEXT = "This company has used all of its road routes for today. Try again tomorrow."
+PROVIDER_BUSY = "maps_provider_busy"
+PROVIDER_BUSY_TEXT = "The route service is busy. Wait a minute, then try again."
+UPSTREAM = "maps_upstream"
+UPSTREAM_TEXT = "The route service did not give a route. Try again in a minute."
+ROUTE_BAD_TEXT = "A route needs 2 to 25 points on the map, each with a latitude and a longitude."
+ROUTE_BUSY_TEXT = "You asked for many routes in a short time. Wait a minute, then try again."
+ROUTE_STORE_TEXT = "The route service cannot count its lookups now. Try again in a moment."
+
+#: Each failure of the adapter to its answer.
+_FAILED: dict[str, tuple[int, str, str]] = {
+    "no_route": (422, NO_ROUTE, NO_ROUTE_TEXT),
+    "too_long": (422, TOO_LONG, TOO_LONG_TEXT),
+    "busy": (429, PROVIDER_BUSY, PROVIDER_BUSY_TEXT),
+    "used_up": (429, PROVIDER_BUSY, USED_UP_TEXT),
+    "unavailable": (503, UNAVAILABLE, UNAVAILABLE_TEXT),
+    "unavailable_today": (503, UNAVAILABLE, UNAVAILABLE_TODAY_TEXT),
+    "upstream": (502, UPSTREAM, UPSTREAM_TEXT),
+}
+
+
+def _coordinate(value: Any, limit: float) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    v = float(value)
+    if not math.isfinite(v) or abs(v) > limit:
+        return None
+    return round(v, 6)
+
+
+def route_request(raw: Any) -> tuple[list[tuple[float, float]], str] | None:
+    """The points as ``(lat, lng)`` at 6 decimals and the profile, or None for a body outside
+    the grammar of D3: ``{points, profile?}``, 2 to 25 points of ``{lat, lng}`` in range, and a
+    profile of :data:`openrouteservice.PROFILES` (``car`` when absent). No other key passes."""
+    if not isinstance(raw, dict) or not set(raw) <= {"points", "profile"}:
+        return None
+    profile = raw.get("profile", "car")
+    if not isinstance(profile, str) or profile not in openrouteservice.PROFILES:
+        return None
+    given = raw.get("points")
+    if not isinstance(given, list) or not _MIN_POINTS <= len(given) <= _MAX_POINTS:
+        return None
+    points: list[tuple[float, float]] = []
+    for p in given:
+        if not isinstance(p, dict) or set(p) != {"lat", "lng"}:
+            return None
+        lat = _coordinate(p["lat"], 90.0)
+        lng = _coordinate(p["lng"], 180.0)
+        if lat is None or lng is None:
+            return None
+        points.append((lat, lng))
+    return points, profile
+
+
+def _leg_km(a: tuple[float, float], b: tuple[float, float]) -> float:
+    lat1, lng1, lat2, lng2 = map(math.radians, (a[0], a[1], b[0], b[1]))
+    h = math.sin((lat2 - lat1) / 2) ** 2 + math.cos(lat1) * math.cos(lat2) * math.sin((lng2 - lng1) / 2) ** 2
+    return 2 * _EARTH_KM * math.asin(min(1.0, math.sqrt(h)))
+
+
+def _too_far(points: list[tuple[float, float]]) -> bool:
+    return sum(_leg_km(a, b) for a, b in itertools.pairwise(points)) > ROUTE_MAX_KM
+
+
+def _digest(points: list[tuple[float, float]], profile: str) -> str:
+    """The cache key of a route: the profile and each point at 6 decimals. The hash holds no
+    coordinate that a key listing could read."""
+    text = profile + "|" + "|".join(f"{lat:.6f},{lng:.6f}" for lat, lng in points)
+    return hashlib.sha256(text.encode("ascii")).hexdigest()
+
+
+def _redis() -> tenant_redis.TenantRedis:
+    return tenant_redis.get_tenant_redis()
+
+
+async def _cached(org: str, digest: str) -> dict[str, Any] | None:
+    """The cached route, or None. A Redis fault raises (the route fails closed). A value that
+    does not parse reads as no route."""
+    with tenant_redis.organization_scope(org):
+        client = _redis()
+        raw = await client.get(client.key(_CACHE_NAMESPACE, digest))
+    if raw is None:
+        return None
+    try:
+        found = json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    return found if isinstance(found, dict) and isinstance(found.get("line"), str) else None
+
+
+async def _keep(org: str, digest: str, result: dict[str, Any]) -> None:
+    """Keep a route for :data:`ROUTE_CACHE_S`. Best effort: the lookup is already spent, so a
+    fault logs its class and the member still gets the route."""
+    try:
+        with tenant_redis.organization_scope(org):
+            client = _redis()
+            await client.setex(client.key(_CACHE_NAMESPACE, digest), ROUTE_CACHE_S,
+                               json.dumps(result, separators=(",", ":")))
+    except Exception as exc:  # the class only
+        _log.warning("maps.route_cache_unwritten", error=type(exc).__name__)
+
+
+async def take_route(organization_id: str, member: str) -> JSONResponse | None:
+    """Count one lookup against the cap of the member (20 a minute). None when it may pass."""
+    addr = door_limiter.address_hash(DOOR_ID, member or "-")
+    try:
+        verdict = await door_limiter.take(organization_id, DOOR_ID, _ROUTE_ACTION, addr, ROUTE_WINDOWS)
+    except door_limiter.LimiterUnavailable:
+        _log.warning("maps.route_cap_unavailable")
+        return _refusal(503, STORE_BUSY, ROUTE_STORE_TEXT)
+    if not verdict.allowed:
+        return _refusal(429, BUSY, ROUTE_BUSY_TEXT, {"Retry-After": str(verdict.retry_after)})
+    return None
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _audit(org: str, member: str, points: int, profile: str, code: str) -> None:
+    """One audit row of a call past the lookup cap of the member: counts and codes only, never a
+    coordinate (D5). A cache hit and an early refusal write none, so no loop of them fills the
+    audit table."""
+    try:
+        from acb_audit import AuditEvent, record
+
+        record(AuditEvent(
+            actor=f"user:{member or '-'}", action="maps.route", target="maps:route",
+            payload={"points": points, "profile": profile, "code": code},
+            organization_id=org))
+    except Exception as exc:  # an audit fault never fails a route
+        _log.warning("maps.route_audit_failed", error=type(exc).__name__)
+
+
+@router.post("/route")
+async def route(request: Request, user: UserContext = Depends(get_current_user)) -> Response:
+    """One road route between 2 to 25 points (MAPS-2). The body is ``{points, profile?}``.
+
+    It answers the result of D4, or a refusal with a code and a plain sentence. The one 404
+    body means only that the org is off the route flag."""
+    org = _org(user)
+    if not org or not route_on(org):
+        return _not_found()
+    member = getattr(user, "email", None) or ""
+    body = await request.body()
+    try:
+        asked = route_request(json.loads(body)) if len(body) <= _MAX_BODY else None
+    except ValueError:
+        asked = None
+    if asked is None:
+        return _refusal(400, BAD, ROUTE_BAD_TEXT)
+    # The flood cap of /maps first: a cache hit costs a Redis read, so it counts too.
+    flooded = await take_call(org, member, ROUTE_BUSY_TEXT, ROUTE_STORE_TEXT)
+    if flooded is not None:
+        return flooded
+    points, profile = asked
+    if _too_far(points):
+        return _refusal(422, TOO_LONG, TOO_LONG_TEXT)
+    key = openrouteservice.api_key()
+    if not key:
+        _log.warning("maps.route_no_key")
+        return _refusal(503, UNAVAILABLE, UNAVAILABLE_TEXT)
+    digest = _digest(points, profile)
+    try:
+        hit = await _cached(org, digest)
+    except tenant_redis.OUTAGE_ERRORS as exc:
+        _log.warning("maps.route_cache_unavailable", error=type(exc).__name__)
+        return _refusal(503, STORE_BUSY, ROUTE_STORE_TEXT)
+    if hit is not None:
+        return JSONResponse(hit)
+    refused = await take_route(org, member)
+    if refused is not None:
+        return refused
+    now = _now()
+    try:
+        await api_egress.spend_day(org, _redis, now, namespace=_DAY_NAMESPACE, counter=_DAY_COUNTER,
+                                   cap=ROUTE_DAY_CAP, code=DAY_CAP)
+    except api_egress.Refused as exc:
+        if exc.status == 503:
+            return _refusal(503, STORE_BUSY, ROUTE_STORE_TEXT)
+        _audit(org, member, len(points), profile, DAY_CAP)
+        return _refusal(429, DAY_CAP, DAY_CAP_TEXT, {"Retry-After": str(max(1, exc.retry_after or 1))})
+    try:
+        result = await openrouteservice.lookup(points, profile, key, now)
+    except openrouteservice.RouteFailed as failed:
+        if failed.refund:
+            await api_egress.refund_day(org, _redis, now, namespace=_DAY_NAMESPACE, counter=_DAY_COUNTER)
+        status, code, text = _FAILED.get(failed.kind, _FAILED["upstream"])
+        _audit(org, member, len(points), profile, code)
+        headers = {"Retry-After": str(failed.retry_after)} if failed.retry_after else None
+        return _refusal(status, code, text, headers)
+    await _keep(org, digest, result)
+    _audit(org, member, len(points), profile, "ok")
+    return JSONResponse(result)

@@ -73,6 +73,8 @@ import { fetchTransport } from "@/lib/maps/host";
 import { MAP_FETCH_REASON, MAP_REQUEST_REASON, MapRequestError, requestPath, validRequest } from "@/lib/maps/requests";
 import type { BoundaryName, MapRequest, MapTransport } from "@/lib/maps/types";
 import { MAP_CREDITS } from "@/lib/maps/words";
+import { ROUTE_WORDS, routeRequestOf, type RouteDoor } from "@/lib/maps/route";
+import type { RouteRequest } from "@/lib/maps/types";
 
 // ─── In-frame SDK ─────────────────────────────────────────────────────────
 
@@ -566,8 +568,17 @@ const MAPS_SDK = `,
       // MAPS-1a D4: the lane of the map part. The parent checks the request, fetches it, and gives back the bytes.
       maps: Object.freeze({
         tile: function (r) { r = r || {}; return call("maps.tile", [{ kind: r.kind, z: r.z, x: r.x, y: r.y, name: r.name, stack: r.stack, start: r.start, ratio: r.ratio, ext: r.ext }]); },
-        openCredit: function (name) { return call("maps.openCredit", [String(name)]); }
+        openCredit: function (name) { return call("maps.openCredit", [String(name)]); }__SM_ROUTE__
       })`;
+
+/**
+ * STU-MAPS MAPS-2 D6 (task 6250). The road route of the SDK: `cc.maps.route({points, profile})`. It is in the script
+ * only with the `studio_maps_route` fact, through its own marker inside {@link MAPS_SDK}. Off, the marker is empty, so
+ * the script is the script of MAPS-1a, byte for byte. It posts only the two named keys, and the parent checks each
+ * point and keeps only its two numbers.
+ */
+const MAPS_ROUTE_SDK = `,
+        route: function (q) { q = q || {}; return call("maps.route", [{ points: q.points, profile: q.profile }], __ROUTE_TIMEOUT__); }`;
 
 /**
  * STU-LAND (task 5554). The four parts of the SDK that STU-CF-R3 and R4 added, for an org on
@@ -622,6 +633,11 @@ export interface BuildScreenSdkOpts {
    * false: `cc.maps` is absent ({@link MAPS_SDK}).
    */
   maps?: boolean;
+  /**
+   * STU-MAPS MAPS-2 D6. True for an org with the `studio_maps_route` fact. It does nothing without `maps`. Absent or
+   * false: `cc.maps.route` is absent ({@link MAPS_ROUTE_SDK}).
+   */
+  mapsRoute?: boolean;
 }
 
 /**
@@ -633,17 +649,20 @@ export function buildScreenSdk(opts: BuildScreenSdkOpts): string {
   const on = opts.codeFirst === true;
   const uploads = on && opts.uploads === true;
   const maps = on && opts.maps === true;
+  const route = maps && opts.mapsRoute === true;
   const template = SCREEN_SDK
     .replace(/__(CF_VIEWER|CF_WORDS|CF_FAIL|CF_CC)__/g,
       (_m, k: keyof typeof CODE_FIRST_SDK) => (on ? CODE_FIRST_SDK[k].on : CODE_FIRST_SDK[k].off))
     .replace(/__(SF_PICK|SF_FILES)__/g, (_m, k: keyof typeof FILE_SDK) => (uploads ? FILE_SDK[k] : ""))
-    .replace("__SM_MAPS__", maps ? MAPS_SDK : "");
+    .replace("__SM_MAPS__", maps ? MAPS_SDK : "")
+    .replace("__SM_ROUTE__", route ? MAPS_ROUTE_SDK : "");
   const values: Record<string, string> = {
     SLUG: safeScriptJson(opts.slug),
     NONCE: safeScriptJson(opts.nonce),
     TIMEOUT: String(SCREEN_CALL_LIMITS.call_seconds * 1000),
     APPROVAL_TIMEOUT: String(runSeconds(SCREEN_CALL_LIMITS) * 1000),
     PICK_TIMEOUT: String(SCREEN_CALL_LIMITS.pick_seconds * 1000),
+    ROUTE_TIMEOUT: String(SCREEN_CALL_LIMITS.route_seconds * 1000),
     BEAT_MS: String(BEAT_EVERY_MS),
     TIMEOUT_TEXT: safeScriptJson(STUDIO_CODE_ERRORS.timeout),
     MEMBER_WORDS: safeScriptJson(memberWordsByCode()),
@@ -651,7 +670,7 @@ export function buildScreenSdk(opts: BuildScreenSdkOpts): string {
     ME: safeScriptJson(cleanMe(opts.me)),
     WALK: opts.walk === true ? "true" : "false",
   };
-  return template.replace(/__(SLUG|NONCE|TIMEOUT|APPROVAL_TIMEOUT|PICK_TIMEOUT|BEAT_MS|TIMEOUT_TEXT|MEMBER_WORDS|DEV_REASON|ME|WALK)__/g, (_m, k: string) => values[k]);
+  return template.replace(/__(SLUG|NONCE|TIMEOUT|APPROVAL_TIMEOUT|PICK_TIMEOUT|ROUTE_TIMEOUT|BEAT_MS|TIMEOUT_TEXT|MEMBER_WORDS|DEV_REASON|ME|WALK)__/g, (_m, k: string) => values[k]);
 }
 
 // SandboxedHtml's `icons` prop pre-resolves Lucide icons into inline SVG
@@ -825,6 +844,18 @@ export const SCREEN_CALL_LIMITS = Object.freeze({
    * 1 MiB. `ccBridge.test.ts` holds each built file under it.
    */
   map_boundary_bytes: 1_048_576,
+  /**
+   * STU-MAPS MAPS-2 D6 (task 6250). The lane `maps.route` has its own small bucket of 2 calls a second, so a route
+   * never takes from the 20 calls a second of the door. One route runs at a time for each frame.
+   */
+  route_calls_per_second: 2,
+  /** At most 100 routes for each mount. The next one gets `runtime_busy`. The gateway caps each member and each org. */
+  routes_per_mount: 100,
+  /**
+   * The limit of one `maps.route`, in the SDK and the dispatcher (fix round 1). A route may wait in the one slot for
+   * the running route: 15 s at the gateway for each, and a margin.
+   */
+  route_seconds: 45,
 });
 
 /**
@@ -1151,6 +1182,12 @@ export { MAP_FETCH_REASON, MAP_REQUEST_REASON };
 export const CREDIT_REASON = "A map opens only one of its own credit links.";
 /** MAPS-1a D2. The reason of a credit that no click in the screen asked for. */
 export const CREDIT_CLICK_REASON = "A credit link opens only from a click in the screen.";
+/** MAPS-2 D6. The reason of a route request outside the grammar of D3. Plain words, so the screen shows them. */
+export const ROUTE_REQUEST_REASON = ROUTE_WORDS.bad;
+/** MAPS-2 D6. The reason of a route on a page whose door gives no route. */
+export const NO_ROUTE_REASON = ROUTE_WORDS.noRoute;
+/** MAPS-2 D6 (fix round 1). The answer of a waiting route that a newer route of the frame replaced. */
+export const ROUTE_REPLACED_REASON = ROUTE_WORDS.replaced;
 
 /**
  * MAPS-1a D4. One map request from a frame, checked part by part before any fetch. The kind names the keys that it
@@ -1223,8 +1260,11 @@ export function openNoOpener(href: string): void {
 }
 
 export interface ScreenDispatcherOptions {
-  /** The door of the viewer: `createRealDoor` on a page of an app, `makeSampleDoor` in a preview. */
-  door: StudioDataDoor;
+  /**
+   * The door of the viewer: `createRealDoor` on a page of an app, `makeSampleDoor` in a preview. STU-MAPS MAPS-2 D6:
+   * its `route` (`RouteDoor`) answers `maps.route`. Only the real door asks the route service.
+   */
+  door: StudioDataDoor & RouteDoor;
   /**
    * STU-L1c D6a. The ask handler of the cell. With none, `door.run` gets `door_refused` and opens no
    * request. Only `CodeScreenCell` passes one.
@@ -1262,6 +1302,12 @@ export interface ScreenDispatcherOptions {
   mapCache?: MapCache;
   /** MAPS-1a D2. Opens one fixed credit `href` with `noopener`. Default: {@link openNoOpener}. */
   openUrl?: (href: string) => void;
+  /**
+   * STU-MAPS MAPS-2 D6 (task 6250). True for an org with the `studio_maps_route` fact. It does nothing without `maps`.
+   * Then the frame may call `maps.route`, and the parent asks `door.route`. Absent or false: "A screen has no such
+   * method."
+   */
+  mapsRoute?: boolean;
   /** For a test. Default: `Date.now`. */
   now?: () => number;
   /** For a test. Default: {@link SCREEN_CALL_LIMITS}. */
@@ -1366,6 +1412,67 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
       cache.set(key, bytes);
       return new TransferAnswer({ status: 200, bytes }, [bytes]);
     }, gone);
+  };
+  // STU-MAPS MAPS-2 D6. The route lane: its own bucket, one route at a time with ONE waiting slot (fix round 1),
+  // and a count for the mount.
+  const mapsRoute = maps && opts.mapsRoute === true;
+  const routeTake = tokenBucket(lim.route_calls_per_second, now);
+  let routing = false;
+  let routes = 0;
+  /** The newest route request that waits for the running one. An older waiter gets {@link ROUTE_REPLACED_REASON}. */
+  let routeWaiter: {
+    request: RouteRequest;
+    gone: AbortSignal;
+    resolve: (value: unknown) => void;
+    reject: (err: unknown) => void;
+  } | null = null;
+  /** Run one route on the door. When it ends, the waiter of the slot runs next. */
+  const runRoute = async (request: RouteRequest, gone: AbortSignal): Promise<unknown> => {
+    const ask = opts.door.route;
+    if (!ask) throw new BridgeCallError("door_refused", NO_ROUTE_REASON);
+    if (routes >= lim.routes_per_mount) throw new BridgeCallError("runtime_busy");
+    routing = true;
+    routes += 1;
+    try {
+      let result: unknown;
+      try {
+        result = await ask.call(opts.door, request);
+      } catch (err) {
+        throw doorRefusal(err);
+      }
+      if (gone.aborted) throw gone.reason;
+      return result;
+    } finally {
+      routing = false;
+      const next = routeWaiter;
+      routeWaiter = null;
+      if (next) runRoute(next.request, next.gone).then(next.resolve, next.reject);
+    }
+  };
+  /**
+   * One `maps.route`. The request is checked before any call, and only the two numbers of each point go on
+   * (`routeRequestOf`). The door of the page answers it: the real door asks the BFF, and a preview door answers a
+   * straight sample line. A refusal keeps the plain sentence of the gateway as its reason.
+   *
+   * Fix round 1: while a route runs, the newest request waits in the one slot and runs next. So two maps on one
+   * screen, or a new profile or stop during a lookup, each get their answer. An older waiter gets the plain answer
+   * {@link ROUTE_REPLACED_REASON}, never `runtime_busy`, and it spends nothing.
+   */
+  const mapRoute = (args: unknown[], gone: AbortSignal): Promise<unknown> => {
+    const request = args.length === 1 ? routeRequestOf(args[0]) : null;
+    if (!request) throw new BridgeCallError("door_refused", ROUTE_REQUEST_REASON);
+    if (!opts.door.route) throw new BridgeCallError("door_refused", NO_ROUTE_REASON);
+    if (!routing) return runRoute(request, gone);
+    if (routes >= lim.routes_per_mount) throw new BridgeCallError("runtime_busy");
+    routeWaiter?.reject(new BridgeCallError("door_refused", ROUTE_REPLACED_REASON));
+    return new Promise((resolve, reject) => {
+      const entry = { request, gone, resolve, reject };
+      routeWaiter = entry;
+      gone.addEventListener("abort", () => {
+        if (routeWaiter === entry) routeWaiter = null;
+        reject(gone.reason);
+      }, { once: true });
+    });
   };
   const methods: Readonly<Record<string, (args: unknown[], gone: AbortSignal) => Promise<unknown>>> = {
     // STU-MAPS MAPS-1a D2. The frame names a credit, never a URL. The parent opens the fixed `href` of that credit
@@ -1541,9 +1648,11 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
     // STU-MAPS MAPS-1a D4: the map lane branches here, BEFORE the take of the shared bucket, so a map never takes from
     // the 20 calls a second of the door. It takes from its own bucket of 60.
     const lane = maps && call.method === "maps.tile";
-    const method = lane ? mapTile : Object.hasOwn(methods, call.method) ? methods[call.method] : undefined;
+    // STU-MAPS MAPS-2 D6: the route lane branches here too, and takes from its own small bucket.
+    const routeLane = mapsRoute && call.method === "maps.route";
+    const method = lane ? mapTile : routeLane ? mapRoute : Object.hasOwn(methods, call.method) ? methods[call.method] : undefined;
     if (!method) throw new BridgeCallError("door_refused", "A screen has no such method.");
-    if (!(lane ? mapTake() : take())) throw new BridgeCallError("runtime_busy");
+    if (!(lane ? mapTake() : routeLane ? routeTake() : take())) throw new BridgeCallError("runtime_busy");
     // STU-FILE Q6: no call carries bytes from the frame. A file goes up through `door.pickFile` only. A host with
     // no picker has no file method (STUDIO_FILE_UPLOAD_ORGS), so there the call goes on as before.
     // The size comes first (review P3-3), so a call over the cap costs no walk of its arguments.
@@ -1554,7 +1663,9 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
     let timer: ReturnType<typeof setTimeout> | undefined;
     // STU-L1c D5 (audit H3): a `door.run` waits for the member, so it has its own limit.
     // STU-FILE Q6: a pick waits for the member and the upload, so it has its own limit too.
-    const seconds = call.method === "door.run" ? runSeconds(lim) : call.method === "door.pickFile" ? lim.pick_seconds : lim.call_seconds;
+    // STU-MAPS MAPS-2 D6 (fix round 1): a route may wait for the running one, so it has a limit of its own too.
+    const seconds = call.method === "door.run" ? runSeconds(lim) : call.method === "door.pickFile" ? lim.pick_seconds
+      : call.method === "maps.route" ? lim.route_seconds : lim.call_seconds;
     const late = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
         const err = new BridgeCallError("timeout");
