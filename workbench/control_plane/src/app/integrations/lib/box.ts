@@ -24,7 +24,7 @@ import { OFFLINE_ACCESS, READ_SCOPE, scopeRows, type ScopeRow } from "@/app/conn
 
 import { type AgentConnection } from "./agents";
 import { brand, mcpUrl, productName, type Brand } from "@/lib/brand";
-import { MACHINE_HEALTH_MAC_LOGS, MACHINE_HEALTH_WIN_DIR, MACHINE_HEALTH_WIN_TASK } from "@/lib/machineHealthNames";
+import { MACHINE_HEALTH_WIN_DIR, machineHealthNames } from "@/lib/machineHealthNames";
 
 /** The default and the largest lifetime of a box token, in days (§10.9 q. 4). */
 export const BOX_DAYS_DEFAULT = 90;
@@ -323,8 +323,15 @@ export interface MachineCommandInput {
  * for the user alone) BEFORE the token is written to it. Each step follows the
  * install notes in `scripts/machine_health/`.
  */
-export function machineHealthCommand(os: MachineOs, input: MachineCommandInput): string | null {
+export function machineHealthCommand(
+  os: MachineOs,
+  input: MachineCommandInput,
+  b: Brand,
+): string | null {
   const { mcpUrl, token, sourceBase } = input;
+  // ONE branch on the brand: every name the member sees comes from here.
+  const n = machineHealthNames(b.key, b.product_name);
+  const sed = n.rewrite ? ` | sed '${n.rewrite}'` : "";
   const label = machineLabel(input.label);
   if (!RUNNER_TOKEN_RE.test(token)) return null;
   if (!/^https:\/\/[A-Za-z0-9.\-:]+(\/[A-Za-z0-9._~\-/]*)?$/.test(mcpUrl)) return null;
@@ -336,46 +343,46 @@ export function machineHealthCommand(os: MachineOs, input: MachineCommandInput):
   ];
   if (os === "windows") {
     return [
-      `$d="$env:APPDATA\\${MACHINE_HEALTH_WIN_DIR}"; $l="$env:LOCALAPPDATA\\${MACHINE_HEALTH_WIN_DIR}"`,
+      `$d="$env:APPDATA\\${MACHINE_HEALTH_WIN_DIR}"; $l="$env:LOCALAPPDATA\\${n.winLibDir}"`,
       "New-Item -ItemType Directory -Force $d,$l | Out-Null",
       'icacls $d /inheritance:r /grant:r "${env:USERDOMAIN}\\${env:USERNAME}:(OI)(CI)F" | Out-Null',
       `[IO.File]::WriteAllText("$d\\machine-health.env", (${env.map((l) => `'${l}'`).join(",")}) -join "\`n", (New-Object Text.UTF8Encoding $false))`,
       "$env:PIP_USER=1; py -3 -m pip install psutil",
       `Invoke-WebRequest ${sourceBase}/machine_health_report.py -OutFile "$l\\machine_health_report.py"`,
-      `$x=(Invoke-WebRequest ${sourceBase}/metorite-machine-health.xml).Content.Replace('METORITE_CURRENT_USER',"$env:USERDOMAIN\\$env:USERNAME")`,
-      `Register-ScheduledTask -TaskName "${MACHINE_HEALTH_WIN_TASK}" -Xml $x -Force`,
+      `$x=(Invoke-WebRequest ${sourceBase}/metorite-machine-health.xml).Content${n.winRewrite}.Replace('METORITE_CURRENT_USER',"$env:USERDOMAIN\\$env:USERNAME")`,
+      `Register-ScheduledTask -TaskName "${n.winTask}" -Xml $x -Force`,
       'py -3 "$l\\machine_health_report.py"',
     ].join("\n");
   }
   const lines = [
     "(",
     "set -e; umask 077",
-    'e="$HOME/.config/metorite"; b="$HOME/.local/lib/metorite"',
+    `e="$HOME/.config/metorite"; b="$HOME/${n.libDir}"`,
     'mkdir -p "$e" "$b"',
     // The token goes into the shell history of this user, as into the mode-600
     // env file. Its scope is box:runner only, so it reads no project.
-    'cat > "$e/machine-health.env" <<\'METORITE_ENV\'',
+    `cat > "$e/machine-health.env" <<'${n.heredoc}'`,
     ...env,
-    "METORITE_ENV",
+    n.heredoc,
     `curl -fsSL ${sourceBase}/machine_health_report.py -o "$b/machine_health_report.py"`,
   ];
   if (os === "linux") {
     lines.push(
       'u="$HOME/.config/systemd/user"; mkdir -p "$u"',
-      `curl -fsSL ${sourceBase}/metorite-machine-health.service -o "$u/metorite-machine-health.service"`,
-      `curl -fsSL ${sourceBase}/metorite-machine-health.timer -o "$u/metorite-machine-health.timer"`,
+      `curl -fsSL ${sourceBase}/metorite-machine-health.service${sed ? `${sed} >` : " -o"} "$u/${n.unit}.service"`,
+      `curl -fsSL ${sourceBase}/metorite-machine-health.timer${sed ? `${sed} >` : " -o"} "$u/${n.unit}.timer"`,
       "systemctl --user daemon-reload",
       'loginctl enable-linger "$USER" 2>/dev/null || echo "Run: sudo loginctl enable-linger $USER, so the reporter runs after you log out."',
-      "systemctl --user enable --now metorite-machine-health.timer",
+      `systemctl --user enable --now ${n.unit}.timer`,
       'python3 "$b/machine_health_report.py"',
     );
   } else {
     lines.push(
       "PIP_USER=1 /usr/bin/python3 -m pip install psutil",
-      `mkdir -p "$HOME/${MACHINE_HEALTH_MAC_LOGS}" "$HOME/Library/LaunchAgents"`,
-      `curl -fsSL ${sourceBase}/com.metorite.machine-health.plist | sed "s#METORITE_HOME#$HOME#g" > "$HOME/Library/LaunchAgents/com.metorite.machine-health.plist"`,
-      'launchctl unload "$HOME/Library/LaunchAgents/com.metorite.machine-health.plist" 2>/dev/null || true',
-      'launchctl load "$HOME/Library/LaunchAgents/com.metorite.machine-health.plist"',
+      `mkdir -p "$HOME/${n.macLogs}" "$HOME/Library/LaunchAgents"`,
+      `curl -fsSL ${sourceBase}/com.metorite.machine-health.plist${sed} | sed "s#METORITE_HOME#$HOME#g" > "$HOME/Library/LaunchAgents/${n.plist}.plist"`,
+      `launchctl unload "$HOME/Library/LaunchAgents/${n.plist}.plist" 2>/dev/null || true`,
+      `launchctl load "$HOME/Library/LaunchAgents/${n.plist}.plist"`,
       '/usr/bin/python3 "$b/machine_health_report.py"',
     );
   }
@@ -393,9 +400,9 @@ export function buildMachineCommands(
   if (!mcp) return null;
   const input = { mcpUrl: mcp, token, label: name, sourceBase: `https://${b.app_host}${MACHINE_HEALTH_SOURCE_PATH}` };
   return {
-    linux: machineHealthCommand("linux", input),
-    macos: machineHealthCommand("macos", input),
-    windows: machineHealthCommand("windows", input),
+    linux: machineHealthCommand("linux", input, b),
+    macos: machineHealthCommand("macos", input, b),
+    windows: machineHealthCommand("windows", input, b),
   };
 }
 
