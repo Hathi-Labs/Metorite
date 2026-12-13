@@ -44,6 +44,10 @@ from gateway.routes.admin import roles as _roles  # noqa: F401
 # (FO-43b, whatsapp_assistant_channel.md §19.3). Dark behind
 # `TEAM_CHANNELS_ORGS`.
 from gateway.routes.admin import team_channel_policy as _team_channel_policy  # noqa: F401
+
+# `usage` attaches `/admin/usage/members` (ORG-USAGE-1, launch_surface.md §12).
+# Dark behind `MEMBER_USAGE_ORGS`.
+from gateway.routes.admin import usage as _usage  # noqa: F401
 from gateway.routes.admin._common import router
 from gateway.routes.admin.me import me_router
 

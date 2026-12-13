@@ -39,6 +39,13 @@ copy the word from the pictures.
   mirror. A layout difference reads the brand from one helper, never from a
   second check. Icons come from the app's icon seam. Navigation stays one
   shell (`navigation_shell.md`).
+- **`arohLook()` changes only the skin** (AROH-11, task 6217, Ishaan
+  2026-12-12). An Aroh build runs the same screens, features and flows as
+  Metorite. The helper may pick a token, the colour mode, the lockup, an icon,
+  a photograph or a pill button. It never switches a screen, a panel, a
+  feature or a flow. Fence: `src/lib/arohLookFence.test.ts` (task 6268). It
+  counts each use against an allow-list, so a new use fails CI. A new row needs
+  the section of this spec that allows it and Ishaan's Approve on the task.
 - **Both modes share one layout.** Dark and light use the same layout,
   component sizes, type and spacing. Only the colour tokens, the shadows and
   the surface treatment change. A mode switch must never feel like a switch

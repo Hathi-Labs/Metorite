@@ -48,7 +48,12 @@ describe("ImageStage markup", () => {
     expect(modal).not.toContain("max-h-[70vh]");
     const card = read("./ArtifactCard.tsx");
     expect(card).toContain("data-chat-picture-open");
-    expect(card).toContain("[@media(hover:none)]:opacity-100"); // Open and Download show on a touch screen
+    // On a touch screen the picture itself opens the viewer, and the viewer has
+    // Download. The overlay uses `reveal-on-hover`, never the always-visible
+    // escape that `lib/revealOnHover.test.ts` refuses (task 6271).
+    expect(card).toContain("reveal-on-hover");
+    expect(card).not.toContain("[@media(hover:none)]");
+    expect(read("./ArtifactViewerModal.tsx")).toContain("download: true");
     const src = read("./ImageStage.tsx");
     expect(src).toContain("onDoubleClick={toggle}");
     expect(src).toContain('{ passive: false }'); // Ctrl plus the wheel, so the page does not zoom
