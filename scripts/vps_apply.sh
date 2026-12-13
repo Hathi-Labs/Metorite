@@ -2079,7 +2079,7 @@ fi
 # cap. The build process keeps its own memory while the check runs. So two
 # processes could each grow to 4096 MB on an 8 GB box with no swap.
 # The fix: the box build skips the type check (NEXT_SKIP_TYPECHECK=1 below).
-# The `lint` job of deploy.yml type-checks the same commit before `release`
+# The `workbench-types` job of deploy.yml type-checks the same commit before `release`
 # or `staging` can move to it. Then only one Node process builds. The cap
 # stays at 4096 MB, because the one build process needed more than 3072 MB.
 # `build_next_staged` logs MemAvailable before the build and after a failure.

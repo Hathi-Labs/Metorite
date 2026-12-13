@@ -99,7 +99,7 @@ const nextConfig: NextConfig = {
   // processes on the 8 GB box made the kernel kill the build (SIGKILL).
   // `scripts/vps_apply.sh` sets NEXT_SKIP_TYPECHECK=1 for the box build only.
   // The deploy workflow type-checks the same commit before the box gets it
-  // (`.github/workflows/deploy.yml`, job `lint`). Every other build keeps
+  // (`.github/workflows/deploy.yml`, job `workbench-types`). Every other build keeps
   // the check. Fence: `tests/unit/test_deploy_next_build_swap.py`.
   typescript: { ignoreBuildErrors: process.env.NEXT_SKIP_TYPECHECK === "1" },
   // esbuild (used by /api/artifacts/compile to bundle React artifacts) ships a

@@ -477,6 +477,8 @@ def _ctx(event: str, *, nightly: bool | None = None, skip_tests: bool | None = N
         "inputs.skip_tests": skip_tests,
         "vars.RELEASE_HOLD": hold,
         "needs.lint.result": "success",
+        # Task 6303: the type check gates every release, skip_tests too.
+        "needs.workbench-types.result": "success",
         "needs.test.result": test,
         "needs.r8-gate.result": test if r8 is None else r8,
         "needs.release-window.outputs.open": window_open,

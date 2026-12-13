@@ -535,10 +535,10 @@ class TestTheBoxBuildRunsOneNodeProcess:
 
     It died in "Running TypeScript". Next 16 runs that check in a second Node
     process with the same heap cap as the build. On the 8 GB box with no swap,
-    the kernel killed it. So the box build skips the check, and the `lint`
-    job of deploy.yml checks the release commit instead.
+    the kernel killed it. So the box build skips the check, and the
+    `workbench-types` job of deploy.yml checks the release commit instead.
 
-    ⚠️ The three tests are one claim. A skip with no CI check ships a type
+    ⚠️ These tests are one claim. A skip with no CI check ships a type
     error. A CI check with no skip keeps the kill. A config that skips by
     default turns off the check of every local and CI build.
     """
@@ -566,22 +566,46 @@ class TestTheBoxBuildRunsOneNodeProcess:
 
         wf = yaml.safe_load(_DEPLOY_WF.read_text(encoding="utf-8"))
         jobs = wf["jobs"]
-        steps = jobs["lint"]["steps"]
+        job = jobs["workbench-types"]
+        assert job["needs"] == "release-commit"
+        assert job.get("timeout-minutes"), "a hung npm ci must not hold the release"
+        steps = job["steps"]
+        assert steps[0].get("with", {}).get("ref") == (
+            "${{ needs.release-commit.outputs.sha }}"
+        ), "the check must read the commit that the release ships"
         check = [s for s in steps if "tsc --noEmit" in str(s.get("run", ""))]
-        assert len(check) == 1, "the lint job of deploy.yml must run tsc once"
+        assert len(check) == 1, "the workbench-types job must run tsc once"
         step = check[0]
-        assert not step.get("continue-on-error"), "the type check must gate"
         assert "next typegen" in step["run"], (
             "without `next typegen` tsc skips the route types that next build checked"
         )
         assert step.get("working-directory") == "workbench/control_plane"
-        checkout = steps[0]
-        assert checkout.get("with", {}).get("ref") == (
-            "${{ needs.release-commit.outputs.sha }}"
-        ), "the check must read the commit that the release ships"
-        for job in ("publish-release", "publish-staging"):
-            assert "lint" in jobs[job]["needs"], f"{job} must wait for the type check"
-            assert "needs.lint.result == 'success'" in jobs[job]["if"]
+        assert not any(s.get("continue-on-error") for s in steps), (
+            "the type check must gate"
+        )
+        for gated in ("publish-release", "publish-staging", "mark-green"):
+            needs = jobs[gated]["needs"]
+            assert "workbench-types" in needs, f"{gated} must wait for the type check"
+            cond = jobs[gated]["if"]
+            assert "needs.workbench-types.result == 'success'" in cond
+            # No `skip_tests` way past: the job result appears in one clause.
+            assert cond.count("needs.workbench-types.result") == 1
+
+    def test_a_type_error_stops_no_suite(self) -> None:
+        """The unit suite and the R8 suite still run on a type error.
+
+        So `test` and `r8-suite` do not wait for the type check, and the
+        `lint` job holds no Node step, as on main before task 6303.
+        """
+        import yaml
+
+        wf = yaml.safe_load(_DEPLOY_WF.read_text(encoding="utf-8"))
+        jobs = wf["jobs"]
+        for suite in ("test", "r8-suite"):
+            assert "workbench-types" not in jobs[suite]["needs"]
+        lint = str(jobs["lint"]["steps"])
+        for word in ("setup-node", "npm ", "tsc", "typegen"):
+            assert word not in lint, f"the lint job must not run {word!r}"
 
     def test_the_build_logs_free_memory(self) -> None:
         lines = _executable_lines(_APPLY)
