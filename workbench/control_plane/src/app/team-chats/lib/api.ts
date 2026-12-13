@@ -13,6 +13,7 @@
 
 import { personDisplayName } from "@/lib/personName";
 
+import { parseBrief, type BriefAnswer } from "./brief";
 import { errorWords, type CameIn, type InsightKind, type Keep } from "./words";
 
 export interface ChatReader {
@@ -196,6 +197,18 @@ export async function readInsights(chatId: string, signal?: AbortSignal): Promis
     fetch(`/api/team-chats/${chatId}/insights`, { cache: "no-store", signal }),
   )) as { insights?: Insight[] };
   return body.insights ?? [];
+}
+
+/**
+ * The day of my groups, with counts and items and no text of a message (TC-9c).
+ * `start` and `end` carry the offset of the browser (`lib/brief.ts`).
+ */
+export async function readDay(start: string, end: string, signal?: AbortSignal): Promise<BriefAnswer> {
+  const params = new URLSearchParams({ start, end });
+  const body = await send(() => fetch(`/api/team-chats/day?${params}`, { cache: "no-store", signal }));
+  const answer = parseBrief(body);
+  if (!answer) throw new TeamChatError("no_answer");
+  return answer;
 }
 
 /**
