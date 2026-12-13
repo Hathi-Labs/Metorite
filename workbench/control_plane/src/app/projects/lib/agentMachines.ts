@@ -81,6 +81,12 @@ export interface MachineAccount {
   weekly_pct: number | null;
   weekly_resets_at: string | null;
   usage_error: AccountUsageError | null;
+  /**
+   * FORGE-W10b (task 6154): the first character of the address, one
+   * lower-case letter or digit, else `null`. Never a name or a domain. An old
+   * report and a reader who is not the person of the machine get `null`.
+   */
+  initial: string | null;
 }
 
 /**
@@ -189,6 +195,8 @@ function parseLastSwitch(raw: unknown): LastSwitch | null {
 const ACCOUNT_PROVIDERS: readonly string[] = ["claude", "codex", "gemini"];
 const USAGE_ERRORS: readonly string[] = ["signed_out", "token_expired", "renewing", "unreachable", "unavailable"];
 const HUB_ID = /^[0-9a-f]{12}$/;
+/** FORGE-W10b: the initial of an account, `agent_oauth.BOX_ACCOUNT_INITIAL_PATTERN`. */
+const ACCOUNT_INITIAL = /^[a-z0-9]$/;
 
 const validTime = (v: unknown): string | null => {
   const t = str(v);
@@ -225,6 +233,7 @@ function parseAccounts(raw: unknown): MachineAccount[] | null {
       weekly_pct: usePct(r.weekly_pct),
       weekly_resets_at: validTime(r.weekly_resets_at),
       usage_error: error !== null && USAGE_ERRORS.includes(error) ? (error as AccountUsageError) : null,
+      initial: typeof r.initial === "string" && ACCOUNT_INITIAL.test(r.initial) ? r.initial : null,
     });
   }
   return out;

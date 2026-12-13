@@ -5,6 +5,7 @@ import {
   ACCOUNT_DOUBLE_USE_TEXT,
   accountRoom,
   accountRowView,
+  accountSummary,
   bestRoomAdvice,
   doubleUseIds,
 } from "./agentAccounts";
@@ -213,5 +214,46 @@ describe("bestRoomAdvice", () => {
   });
   it("uses the singular for room for 1", () => {
     expect(bestRoomAdvice([r("a", 1)])?.text).toBe("Most room: Box a, room for 1 more agent");
+  });
+});
+
+describe("the masked name of the live account (FORGE-W10b)", () => {
+  const view = (over: Record<string, unknown>, m: Record<string, unknown> = {}) =>
+    accountRowView(machine("a", { accounts: [acct(A, over)], ...m }), NOW, new Set(), "UTC");
+  it("draws the initial, the week and the reset day", () => {
+    expect(view({ initial: "v", weekly_pct: 47, weekly_resets_at: "2026-12-18T09:00:00Z" }).summary).toBe(
+      "Account v…@…, 47% of the week, resets 18 Dec",
+    );
+  });
+  it("drops a figure that the box did not send", () => {
+    expect(view({ initial: "v", weekly_pct: null, weekly_resets_at: null }).summary).toBe("Account v…@…");
+    expect(view({ initial: "7", weekly_pct: 46.6, weekly_resets_at: null }).summary).toBe("Account 7…@…, 47% of the week");
+  });
+  it("draws nothing new with no initial, an old report or a bad value", () => {
+    expect(view({}).summary).toBeNull();
+    for (const bad of [null, "vv", "V", "@", "", 7, "v@x.test"]) {
+      const v = view({ initial: bad });
+      expect(v.summary).toBeNull();
+      expect(v.state).toBe("live");
+    }
+  });
+  it("draws nothing new when the server holds back the accounts, or the list is old", () => {
+    const hidden = accountRowView(machine("a", { accounts: null, accounts_at: null }), NOW, new Set());
+    expect(hidden.state).toBe("not_reported");
+    expect(hidden.summary).toBeNull();
+    const none = accountRowView(machine("a", {}), NOW, new Set());
+    expect(none.summary).toBeNull();
+  });
+  it("names only the live account, never a saved one", () => {
+    const m = machine("a", { accounts: [acct(A, { live: false, initial: "s" }), acct(B, { initial: "l" })] });
+    expect(accountRowView(m, NOW, new Set(), "UTC").summary).toMatch(/^Account l…@…/);
+    const saved = machine("b", { accounts: [acct(A, { live: false, initial: "s" })] });
+    expect(accountRowView(saved, NOW, new Set()).summary).toBeNull();
+  });
+  it("keeps only one lower-case letter or digit from the wire", () => {
+    const m = machine("a", { accounts: [acct(A, { initial: "a@b.c" })] });
+    expect(m.accounts?.[0].initial).toBeNull();
+    expect(machine("b", { accounts: [acct(A, { initial: "q" })] }).accounts?.[0].initial).toBe("q");
+    expect(accountSummary({ ...m.accounts![0], initial: null })).toBeNull();
   });
 });

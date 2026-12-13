@@ -111,6 +111,21 @@ go stale as the limits do, and a box that stops to send the list must not
 show an old use as the use of now. The flag of the route gates it, with no
 flag of its own. A refused body is a 422 that never echoes its input.
 
+**The initial and the person-only gate (FORGE-W10b, task 6154,
+``metorite_forge.md`` §14.2).** An account item may hold ``initial``: one
+lower-case letter or digit, the first character of the address
+(``agent_oauth.BOX_ACCOUNT_INITIAL_PATTERN``). It is not a name and holds no
+domain. An old reporter sends no key, and the read gives null.
+``AGENT_ACCOUNT_PRIVACY_ORGS`` (``agent_oauth.account_privacy_allowed``)
+gates the person-only rule (owner, answer c6f2201f, 2026-12-13). On, the
+read sets ``accounts`` and ``accounts_at`` to null on each row whose
+``member_email`` is not the address of the caller (lower case, from the
+session, never from request input), also for a holder of ``data:org:read``.
+Each other key of the row stays. Off, the read does not change.
+:func:`list_agent_machines` is the one place that applies it, and each other
+reader calls it (``foreman_map``, ``capacity_advice_map``, ``shell/feed`` and
+the edge tool ``list_agent_machines``).
+
 **The Foreman (FORGE-4a, ``metorite_forge.md`` §4.2).** :func:`store_report`
 is the one write of the record. ``report_box_health`` and the call of the
 Foreman (``routes/foreman_sync.py``) both use it. Only the second passes a
@@ -323,6 +338,9 @@ class BoxAccountIn(BaseModel):
                                      allow_inf_nan=False)
     weekly_resets_at: StrictStr | None = None
     usage_error: StrictStr | None = None
+    # FORGE-W10b: one lower-case letter or digit, or null. The ``accounts``
+    # validator of the body checks it first (``box_accounts_ok``).
+    initial: StrictStr | None = None
 
     @field_validator(*agent_oauth.BOX_ACCOUNT_TIME_KEYS)
     @classmethod
@@ -1047,6 +1065,17 @@ def _last_switch(row: Any) -> dict[str, Any] | None:
     }
 
 
+def _person_only(machine: dict[str, Any], me: str) -> dict[str, Any]:
+    """FORGE-W10b. *machine* with ``accounts`` and ``accounts_at`` set to
+    ``None`` when its ``member_email`` is not *me*. *me* is the lower-case
+    address of the session. An empty *me* matches no row, so the rule fails
+    closed. Each other key stays, so the caller still sees the machine and
+    its stop state."""
+    if str(machine.get("member_email") or "").strip().lower() == me and me:
+        return machine
+    return {**machine, "accounts": None, "accounts_at": None}
+
+
 def _machine(row: Any, limits_on: bool = False) -> dict[str, Any]:
     """One row of the read. Each value is untrusted display data of the box.
     ``account_note`` stays out (see the module text). MCAP-1 adds the
@@ -1107,7 +1136,9 @@ async def list_agent_machines(
     """The machine record that the caller may see (SW-77b). A member sees the
     boxes of the member's own connections, and a holder of ``data:org:read``
     sees every box of the organization. The tenant and the member come from
-    the session, never from request input (R5)."""
+    the session, never from request input (R5). FORGE-W10b: while
+    ``AGENT_ACCOUNT_PRIVACY_ORGS`` holds the org, only the person of a
+    machine reads its ``accounts`` and ``accounts_at`` (:func:`_person_only`)."""
     member = str(user.email or "").strip().lower()
     everyone = bool(user.has_permission(_ORG_READ))
     if not member and not everyone:
@@ -1116,6 +1147,7 @@ async def list_agent_machines(
     cap = agent_oauth.BOX_MACHINES_MAX
     org = str(current_tenant())
     limits_on = agent_oauth.limit_alerts_allowed(org)
+    person_only = agent_oauth.account_privacy_allowed(org)
     async with _tenant_session() as db:
         rows = (await db.execute(text(_MACHINES_SQL), {
             "org": org,
@@ -1127,8 +1159,11 @@ async def list_agent_machines(
             "offline_s": agent_oauth.BOX_OFFLINE_AFTER_S,
             "cap": cap + 1,
         })).all()
+    machines = [_machine(r, limits_on) for r in rows[:cap]]
+    if person_only:
+        machines = [_person_only(m, member) for m in machines]
     return {
-        "machines": [_machine(r, limits_on) for r in rows[:cap]],
+        "machines": machines,
         "offline_after_s": agent_oauth.BOX_OFFLINE_AFTER_S,
         "truncated": len(rows) > cap,
     }

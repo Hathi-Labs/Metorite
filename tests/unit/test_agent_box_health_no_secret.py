@@ -27,6 +27,21 @@ Mutations (R7), each turns this file red:
   table: the same test.
 * Add a key to ``BOX_ACCOUNT_KEYS`` and not to the edge output schema:
   ``test_the_account_keys_are_one_list``.
+
+FORGE-W10b (task 6154, ``metorite_forge.md`` §14.2). The key ``initial`` is
+one lower-case letter or digit, never a name or a domain. Mutations (R7):
+
+* ``agent_oauth.BOX_ACCOUNT_INITIAL_PATTERN`` reads ``[a-z0-9]{1,2}``, so an
+  initial with 2 characters passes: ``test_a_bad_initial_is_refused_everywhere``.
+* The pattern reads ``[A-Za-z0-9]``, so an upper-case initial passes: the
+  same test.
+* The pattern reads ``.``, so ``@`` passes: the same test.
+* ``_box_account_ok`` drops the check of ``initial``: the same test.
+* The edge row ``tools._box_accounts`` passes ``initial`` with no check:
+  ``test_the_edge_row_keeps_only_a_good_initial``.
+* ``box_health._person_only`` keeps the accounts of another person, or
+  matches an empty address: ``test_person_only_blanks_the_accounts_of_another_person``.
+  The R8 twin is ``test_agent_box_health_r8.py::TestTheAccountPrivacy``.
 """
 
 from __future__ import annotations
@@ -144,7 +159,7 @@ def _dict_keys(value: Any) -> Iterator[str]:
 _ACCOUNT = {"id": "0123456789ab", "provider": "claude", "plan": "Max", "live": True,
             "session_pct": 1, "session_resets_at": "2026-12-06T00:00:00Z",
             "weekly_pct": 2, "weekly_resets_at": "2026-12-07T00:00:00Z",
-            "usage_error": None}
+            "usage_error": None, "initial": "v"}
 _LIMIT = {"kind": "signed_out", "since": "2026-12-06T00:00:00Z", "resets_at": None,
           "account_masked": "a***@example.com", "lanes": ["lane-1"], "sign_in": ["claude"]}
 
@@ -249,3 +264,72 @@ def test_each_form_of_add_column_is_read(statement, tmp_path, monkeypatch):
         encoding="utf-8")
     monkeypatch.setattr(sys.modules[__name__], "_MIGRATIONS", tmp_path)
     assert _columns() == {"session_token"}
+
+
+# ── FORGE-W10b: the initial and the person-only rule (task 6154) ────────────
+
+_BAD_INITIALS: tuple[object, ...] = ("vv", "V", "@", "", " ", ".", "v\n", "\u00e9", 7, True,
+                                     ["v"])
+
+
+@pytest.mark.parametrize("bad", _BAD_INITIALS)
+def test_a_bad_initial_is_refused_everywhere(bad: object) -> None:
+    """The one rule, the route model and the edge each refuse it. A name, a
+    second character, an upper case letter and ``@`` never pass."""
+    item = {**_ACCOUNT, "initial": bad}
+    assert not agent_oauth.box_accounts_ok([item])
+    with pytest.raises(ValueError):
+        box_health.BoxHealthIn.model_validate({"accounts": [item]})
+    with pytest.raises(tools.ToolError):
+        args = tools.check_input(tools.REPORT_BOX_HEALTH.input_schema, {"accounts": [item]})
+        if not agent_oauth.box_accounts_ok(args.get("accounts")):
+            raise tools.ToolError(tools.TEXT_BOX_ACCOUNTS_REFUSED)
+
+
+@pytest.mark.parametrize("good", ["v", "z", "0", "9", None])
+def test_a_good_initial_passes_and_is_optional(good: object) -> None:
+    item = {**_ACCOUNT, "initial": good}
+    assert agent_oauth.box_accounts_ok([item])
+    body = box_health.BoxHealthIn.model_validate({"accounts": [item]})
+    assert body.accounts is not None and body.accounts[0].initial == good
+    args = tools.check_input(tools.REPORT_BOX_HEALTH.input_schema, {"accounts": [item]})
+    assert agent_oauth.box_accounts_ok(args["accounts"])
+    # An old reporter sends no key. The read gives null.
+    old = {k: v for k, v in _ACCOUNT.items() if k != "initial"}
+    assert agent_oauth.box_accounts_ok([old])
+    assert box_health.BoxHealthIn.model_validate({"accounts": [old]}).accounts[0].initial is None
+    stale = SimpleNamespace(**{**vars(_full_row()), "accounts": [old]})
+    assert box_health._machine(stale)["accounts"][0]["initial"] is None
+
+
+def test_the_initial_is_not_a_required_key() -> None:
+    assert "initial" not in agent_oauth.BOX_ACCOUNT_REQUIRED
+    assert agent_oauth.BOX_ACCOUNT_KEYS[-1] == "initial"
+
+
+def test_the_edge_row_keeps_only_a_good_initial() -> None:
+    """A stored value out of its shape reads null at the edge."""
+    for stored, want in (("v", "v"), ("vv", None), ("V", None), ("@", None),
+                         ("a@b.c", None), (1, None), (None, None)):
+        read = box_health._machine(SimpleNamespace(**{
+            **vars(_full_row()), "accounts": [{**_ACCOUNT, "initial": stored}]}))
+        assert tools.machine(read)["accounts"][0]["initial"] == want, stored
+
+
+def _read(member: str) -> dict[str, Any]:
+    return box_health._machine(SimpleNamespace(**{**vars(_full_row()), "member_email": member}))
+
+
+def test_person_only_blanks_the_accounts_of_another_person() -> None:
+    """The person of the machine keeps both keys. Each other address, and an
+    empty one, gets null for both. Each other key of the row stays."""
+    upper = _read("M@x.test")
+    assert box_health._person_only(upper, "m@x.test") is upper
+    own = _read("m@x.test")
+    assert box_health._person_only(own, "m@x.test") is own
+    assert own["accounts"] and own["accounts_at"]
+    for me in ("other@x.test", "", "m@x.tes"):
+        out = box_health._person_only(_read("m@x.test"), me)
+        assert out["accounts"] is None and out["accounts_at"] is None, me
+        rest = {k: v for k, v in out.items() if k not in ("accounts", "accounts_at")}
+        assert rest == {k: v for k, v in own.items() if k not in ("accounts", "accounts_at")}

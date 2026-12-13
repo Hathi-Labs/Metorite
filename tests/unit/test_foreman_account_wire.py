@@ -10,6 +10,8 @@ feeds its output to the gateway model, so the two halves cannot drift.
 * A1. ``J`` adds a ``name`` key to the item. ``test_the_item_is_accepted_and_holds_no_name``.
 * A2. ``J`` puts the full address in the id. ``test_the_item_is_accepted_and_holds_no_name``.
 * A3. ``J`` stops mapping a signed-out CLI to an empty list. ``test_signed_out_is_an_empty_list``.
+* A4. FORGE-W10b: ``J`` sends two characters, the upper case or ``@`` as ``initial``.
+  ``test_the_initial_is_one_character_and_the_gateway_takes_it``.
 """
 
 from __future__ import annotations
@@ -80,3 +82,19 @@ def test_an_unknown_state_sends_no_list() -> None:
     assert _build(_signed(signedIn="unknown")) is None
     assert _build({"found": False, "signedIn": "unknown"}) is None
     assert _build(None) is None
+
+
+def test_the_initial_is_one_character_and_the_gateway_takes_it() -> None:
+    """FORGE-W10b (task 6154). ``initial`` is the first character of the
+    address in lower case, one letter or digit, else null. The gateway model
+    and the one rule take each value that the builder makes."""
+    cases = {_ADDRESS: "v", "Zed@x.example": "z", "9lives@x.example": "9",
+             "@x.example": None, "_a@x.example": None, "\u00c9l@x.example": None}
+    for name, want in cases.items():
+        accounts = _build(_signed(name=name))
+        assert accounts[0]["initial"] == want, name
+        assert agent_oauth.box_accounts_ok(accounts)
+        body = foreman_sync.ForemanSyncIn(**_GOOD, accounts=accounts)
+        assert body.accounts is not None and body.accounts[0].initial == want
+        for secret in ("vijay", "private-company", "x.example", "@"):
+            assert secret not in json.dumps(accounts), (name, secret)

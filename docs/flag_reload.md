@@ -20,6 +20,17 @@ the value again on each call.
 `gateway.routes.projects.agent_summary.agents_view_allowed`. A reload applies
 a change. The flip stays OWNER-GATE (`enforcement-flip`).
 
+`AGENT_ACCOUNT_PRIVACY_ORGS` keeps the accounts of a machine for the person of
+that machine (`metorite_forge.md` §14.2, FORGE-W10b). For a listed org,
+`GET /agent-machines` gives `accounts` and `accounts_at` only to the person of
+the machine. Each other caller, also a holder of `data:org:read`, gets null for
+both, and still sees the machine and its stop state.
+
+`*` lists every org, and the default is empty. Empty means the read does not
+change. The route still needs `AGENT_BOX_HEALTH_ORGS`. Its one reader is
+`acb_auth.agent_oauth.account_privacy_allowed`, and only the gateway reads it.
+A reload applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
+
 `AGENT_ANSWER_ADDRESSEE_ORGS` lets only the addressee answer an agent question
 that names a person in `for` (`agent_coordination.md` §5.13.8, SW-121). `*`
 lists every org, and the default is empty. It acts only where

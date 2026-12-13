@@ -783,7 +783,10 @@ def world():
             ("box_a2", a, MEMBER_A2, runner, "a2-box", "1 day"),
             ("read_a2", a, MEMBER_A2, ("projects:read",), None, "1 day"),
             ("read_admin_a", a, ADMIN_A, ("projects:read",), None, "1 day"),
-            ("read_b", b, MEMBER_B, ("projects:read",), None, "1 day")):
+            ("read_b", b, MEMBER_B, ("projects:read",), None, "1 day"),
+            # FORGE-W10b: a box of the admin of org A, so the admin reads one
+            # own machine and one machine of another person.
+            ("box_admin_a", a, ADMIN_A, runner, "admin-box", "1 day")):
         ws.c[name], ws.tok[name] = _connection(seeder, member, scopes, box=box, live=live)
         ws.org[name] = seeder.org
     with eng.begin() as c:
@@ -1755,6 +1758,11 @@ BAD_ACCOUNTS: list[Any] = [
     [_account(ACC_A, weekly_resets_at="2026-13-01T00:00:00Z")],
     [_account(ACC_A, session_resets_at="2026-12-06T10:00:00")],
     [_account(ACC_A, usage_error="Not signed in")], [_account(ACC_A, usage_error=CANARY)],
+    # FORGE-W10b: the initial is one lower-case letter or digit, never more.
+    [_account(ACC_A, initial="vv")], [_account(ACC_A, initial="V")],
+    [_account(ACC_A, initial="@")], [_account(ACC_A, initial="")],
+    [_account(ACC_A, initial=f"{CANARY}@example.com")], [_account(ACC_A, initial="v\n")],
+    [_account(ACC_A, initial=7)],
 ]
 
 #: Each ``accounts`` that the route and the edge take.
@@ -1766,6 +1774,9 @@ GOOD_ACCOUNTS: list[list[dict[str, Any]]] = [
     [_account(ACC_A, plan=None, session_pct=None, session_resets_at=None, weekly_pct=0,
               weekly_resets_at=None, usage_error="token_expired")],
     [_account(ACC_A, provider="gemini", session_pct=100, weekly_pct=0.5)],
+    # FORGE-W10b: a good initial, and null.
+    [_account(ACC_A, initial="v", live=True), _account(ACC_B, initial="0")],
+    [_account(ACC_A, initial=None)],
 ]
 
 
@@ -1971,7 +1982,123 @@ def test_the_edge_keeps_each_account_in_its_shape() -> None:
     assert good["session_pct"] == 42.5 and good["weekly_pct"] == 7
     assert bad == {"id": ACC_B, "provider": None, "plan": None, "live": False,
                    "session_pct": None, "session_resets_at": None, "weekly_pct": None,
-                   "weekly_resets_at": "2026-12-10T00:00:00Z", "usage_error": None}
+                   "weekly_resets_at": "2026-12-10T00:00:00Z", "usage_error": None,
+                   "initial": None}
     assert box["accounts_at"] == "2026-12-06T08:00:00+00:00"
     (empty,) = tools.agent_machines({"machines": [{}]})["machines"]
     assert empty["accounts"] is None and empty["accounts_at"] is None
+
+
+# ── FORGE-W10b: the initial and the person-only gate (task 6154) ────────────
+#
+# Owner, answer c6f2201f (2026-12-13): "person_only". While
+# ``AGENT_ACCOUNT_PRIVACY_ORGS`` holds the org, only the person of a machine
+# reads its ``accounts`` and ``accounts_at``. An admin (``data:org:read``)
+# still sees the machine and its stop state. Mutations (R7), each turns the
+# named test red. ``B`` is ``gateway/routes/box_health.py``.
+#
+# * M11. ``B`` ``list_agent_machines``: drop the call of ``_person_only``.
+#   ``test_flag_on_an_admin_reads_only_own_accounts``.
+# * M12. ``B``: apply ``_person_only`` with the flag off (``if True``).
+#   ``test_flag_off_an_admin_reads_every_account``.
+# * M13. ``B``: key the gate on request input (a query or a header) and not
+#   on the session address. ``test_a_query_cannot_name_the_person``.
+# * M14. ``agent_oauth.account_privacy_allowed`` reads another field, or
+#   answers true for an org that is not listed. ``test_the_privacy_flag_reader``.
+
+
+def test_the_privacy_flag_reader(monkeypatch) -> None:
+    from acb_common.env_guard import is_platform_env
+    from acb_common.flag_registry import FlagRegistry
+    from gateway import flag_reload as fr
+
+    org = str(uuid.uuid4())
+    assert FlagRegistry.model_fields["agent_account_privacy_orgs"].default == ""
+    assert fr.reloadable("AGENT_ACCOUNT_PRIVACY_ORGS")
+    assert is_platform_env("AGENT_ACCOUNT_PRIVACY_ORGS")
+    assert "\nAGENT_ACCOUNT_PRIVACY_ORGS=\n" in (_REPO / ".env.example").read_text(
+        encoding="utf-8")
+    monkeypatch.setattr(get_settings(), "agent_account_privacy_orgs", "")
+    assert not agent_oauth.account_privacy_allowed(org)
+    monkeypatch.setattr(get_settings(), "agent_account_privacy_orgs", f"x, {org.upper()}")
+    assert agent_oauth.account_privacy_allowed(org)
+    assert not agent_oauth.account_privacy_allowed(str(uuid.uuid4()))
+    monkeypatch.setattr(get_settings(), "agent_account_privacy_orgs", "*")
+    assert agent_oauth.account_privacy_allowed(org)
+    assert not agent_oauth.account_privacy_allowed(None)
+
+
+@pytest.fixture
+async def two_accounts(live):
+    """A box of OWNER_A and a box of ADMIN_A in org A, each with a stored
+    account list, written by the real route through the edge."""
+    _ok(await _call(live, "box_a", accounts=[_account(ACC_A, live=True, initial="o")]))
+    _ok(await _call(live, "box_admin_a", accounts=[_account(ACC_B, live=True, initial="a")]))
+    return live
+
+
+@_DB_GATE
+class TestTheAccountPrivacy:
+    """FORGE-W10b. The gate on the real route, two members, one machine each."""
+
+    async def test_the_initial_rides_the_report_to_the_read(self, two_accounts, monkeypatch):
+        live = two_accounts
+        monkeypatch.setattr(get_settings(), "agent_account_privacy_orgs", "")
+        row = _boxes(await _person_get(live, OWNER_A))[live.c["box_a"]]
+        assert row["accounts"][0]["initial"] == "o"
+        assert tuple(row["accounts"][0]) == agent_oauth.BOX_ACCOUNT_KEYS
+        stored = await _accounts_row(live)
+        assert stored.accounts[0]["initial"] == "o"
+        out = _ok(await _call(live, "oauth_a", "list_agent_machines"))
+        assert out["machines"][0]["accounts"][0]["initial"] == "o"
+
+    async def test_flag_off_an_admin_reads_every_account(self, two_accounts, monkeypatch):
+        live = two_accounts
+        monkeypatch.setattr(get_settings(), "agent_account_privacy_orgs", "")
+        rows = _boxes(await _person_get(live, ADMIN_A))
+        assert set(rows) == {live.c["box_a"], live.c["box_admin_a"]}
+        assert [a["id"] for a in rows[live.c["box_a"]]["accounts"]] == [ACC_A]
+        assert [a["id"] for a in rows[live.c["box_admin_a"]]["accounts"]] == [ACC_B]
+        assert all(rows[c]["accounts_at"] for c in rows)
+        out = _ok(await _call(live, "read_admin_a", "list_agent_machines"))
+        assert {m["connection_id"]: [a["id"] for a in m["accounts"]]
+                for m in out["machines"]} == {
+            live.c["box_a"]: [ACC_A], live.c["box_admin_a"]: [ACC_B]}
+
+    async def test_flag_on_an_admin_reads_only_own_accounts(self, two_accounts, monkeypatch):
+        live = two_accounts
+        off = _boxes(await _person_get(live, ADMIN_A))
+        monkeypatch.setattr(get_settings(), "agent_account_privacy_orgs", live.org_a)
+        rows = _boxes(await _person_get(live, ADMIN_A))
+        assert set(rows) == {live.c["box_a"], live.c["box_admin_a"]}
+        other, own = rows[live.c["box_a"]], rows[live.c["box_admin_a"]]
+        assert other["accounts"] is None and other["accounts_at"] is None
+        assert ACC_A not in json.dumps(rows)
+        assert [a["id"] for a in own["accounts"]] == [ACC_B] and own["accounts_at"]
+        # The machine and its stop state stay for the admin.
+        keep = {k: v for k, v in off[live.c["box_a"]].items()
+                if k not in ("accounts", "accounts_at")}
+        assert {k: v for k, v in other.items() if k not in ("accounts", "accounts_at")} == keep
+        # The edge tool reads the same route, so it gets the same answer.
+        out = _ok(await _call(live, "read_admin_a", "list_agent_machines"))
+        by = {m["connection_id"]: m for m in out["machines"]}
+        assert by[live.c["box_a"]]["accounts"] is None
+        assert by[live.c["box_a"]]["accounts_at"] is None
+        assert [a["id"] for a in by[live.c["box_admin_a"]]["accounts"]] == [ACC_B]
+        # The person of the other machine still reads its own accounts.
+        mine = _boxes(await _person_get(live, OWNER_A))[live.c["box_a"]]
+        assert [a["id"] for a in mine["accounts"]] == [ACC_A]
+        # A flag of another org does not change the read of org A.
+        monkeypatch.setattr(get_settings(), "agent_account_privacy_orgs", live.org_b)
+        again = _boxes(await _person_get(live, ADMIN_A))
+        assert [a["id"] for a in again[live.c["box_a"]]["accounts"]] == [ACC_A]
+
+    async def test_a_query_cannot_name_the_person(self, two_accounts, monkeypatch):
+        """R5: the gate reads the session address only. A query that names the
+        other person changes nothing."""
+        live = two_accounts
+        monkeypatch.setattr(get_settings(), "agent_account_privacy_orgs", "*")
+        path = f"{MACHINES}?member_email={OWNER_A}&me={OWNER_A}&email={OWNER_A}"
+        rows = _boxes(await _person_get(live, ADMIN_A, path))
+        assert rows[live.c["box_a"]]["accounts"] is None
+        assert [a["id"] for a in rows[live.c["box_admin_a"]]["accounts"]] == [ACC_B]

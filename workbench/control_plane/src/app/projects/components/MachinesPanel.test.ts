@@ -480,3 +480,26 @@ describe("the account part of the Machines panel (FLEET-11)", () => {
     expect(out).toContain("&lt;img");
   });
 });
+
+describe("the masked account name on a machine row (FORGE-W10b)", () => {
+  const acct = (over: Record<string, unknown> = {}) => ({
+    id: "0123456789ab", provider: "claude", plan: "Max 5x", live: true,
+    session_pct: 40, session_resets_at: "2026-11-30T15:00:00Z",
+    weekly_pct: 47, weekly_resets_at: "2026-12-18T09:00:00Z", usage_error: null, ...over,
+  });
+  it("draws the masked name and the week for the live account with an initial", () => {
+    const out = body(ready([row("a", { accounts: [acct({ initial: "v" })] })]));
+    expect(out).toContain('data-machine-account-name=""');
+    expect(out).toMatch(/Account v…@…, 47% of the week, resets 1[78] Dec/);
+  });
+  it("draws no name line with no initial, and the row stays as before", () => {
+    const old = body(ready([row("a", { accounts: [acct()] })]));
+    expect(old).not.toContain("data-machine-account-name");
+    expect(old).toContain("Claude, Max 5x, 0123456789ab");
+  });
+  it("draws no name line for a machine whose accounts the server held back", () => {
+    const out = body(ready([row("a", { accounts: null, accounts_at: null })]));
+    expect(out).not.toContain("data-machine-account-name");
+    expect(out).toMatch(/data-machine-account="not_reported"/);
+  });
+});

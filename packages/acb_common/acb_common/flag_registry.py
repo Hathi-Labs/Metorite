@@ -46,6 +46,21 @@ class FlagRegistry(BaseSettings):
     # on a box is gate `enforcement-flip`.
     agent_access_orgs: str = ""
 
+    # ── Agents: the accounts of a machine, person only (FORGE-W10b, task 6154,
+    #    metorite_forge.md §14.2) ─────────────────────────────────────────────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. On, `GET /agent-machines` gives `accounts` and
+    # `accounts_at` only to the person of the machine. Each other caller, also
+    # a holder of `data:org:read`, gets null for both and still sees the
+    # machine and its stop state (owner, answer c6f2201f, 2026-12-13). Off,
+    # the read does not change. The route still needs AGENT_BOX_HEALTH_ORGS.
+    # The one reader is `acb_auth.agent_oauth.account_privacy_allowed`, and
+    # only the gateway reads it. A SIGHUP reload applies a change. A flip is
+    # OWNER-GATE (`enforcement-flip`). Fence:
+    # tests/unit/test_agent_box_health_r8.py (TestTheAccountPrivacy).
+    agent_account_privacy_orgs: str = ""
+
     # ── Who may answer an addressed question (WS-MCP SW-121, D249) ───────────
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,

@@ -937,6 +937,26 @@ def limit_alerts_allowed(organization_id: object) -> bool:
     return ALL_ORGS in orgs or org in orgs
 
 
+def account_privacy_allowed(organization_id: object) -> bool:
+    """True when ``agent_account_privacy_orgs`` allows *organization_id*
+    (FORGE-W10b, task 6154, ``metorite_forge.md`` §14.2).
+
+    The ONE reader of ``AGENT_ACCOUNT_PRIVACY_ORGS``. On, the machines read
+    gives ``accounts`` and ``accounts_at`` only to the person of the machine.
+    Each other caller, also a holder of ``data:org:read``, gets null for both
+    (owner, answer c6f2201f, 2026-12-13: "person_only"). Only the gateway
+    reads it, at each call, so a reload applies a change. The shape and the
+    parser are those of ``agent_limit_alerts_orgs``, and the default is
+    empty. The caller passes the organization of the session, never request
+    input.
+    """
+    org = _canonical_org(organization_id)
+    if org is None:
+        return False
+    orgs = _parse_orgs(str(get_settings().agent_account_privacy_orgs or ""))
+    return ALL_ORGS in orgs or org in orgs
+
+
 def dispatch_record_allowed(organization_id: object) -> bool:
     """True when ``agent_dispatch_record_orgs`` allows *organization_id*
     (SW-108b-1).
@@ -1315,10 +1335,11 @@ BOX_LIMIT_FRESH_S = 1800
 # migration holds the shape of the column. No key holds a token or an address.
 
 #: The keys of one account item, in the order of the read. Fence:
-#: ``tests/unit/test_agent_box_health_no_secret.py``.
+#: ``tests/unit/test_agent_box_health_no_secret.py``. FORGE-W10b adds
+#: ``initial`` at the end (:data:`BOX_ACCOUNT_INITIAL_PATTERN`).
 BOX_ACCOUNT_KEYS: tuple[str, ...] = (
     "id", "provider", "plan", "live", "session_pct", "session_resets_at",
-    "weekly_pct", "weekly_resets_at", "usage_error")
+    "weekly_pct", "weekly_resets_at", "usage_error", "initial")
 #: The keys that each item must hold. Each other key takes null.
 BOX_ACCOUNT_REQUIRED: tuple[str, ...] = ("id", "provider", "live")
 #: At most this many items, each with a distinct id, and at most one live.
@@ -1338,8 +1359,14 @@ BOX_ACCOUNT_TIME_KEYS: tuple[str, ...] = ("session_resets_at", "weekly_resets_at
 #: one word, so no free text is stored.
 BOX_ACCOUNT_USAGE_ERRORS: tuple[str, ...] = (
     "signed_out", "token_expired", "renewing", "unreachable", "unavailable")
+#: FORGE-W10b (task 6154, ``metorite_forge.md`` §14.2). The optional key
+#: ``initial``: ONE lower-case letter or digit, the first character of the
+#: address of the account. It is not a name, and it holds no domain. The page
+#: draws "v…@…" from it. Old reporters send no key, and the read gives null.
+BOX_ACCOUNT_INITIAL_PATTERN = r"[a-z0-9]"
 _BOX_ACCOUNT_ID = re.compile(BOX_ACCOUNT_ID_PATTERN)
 _BOX_ACCOUNT_PLAN = re.compile(BOX_ACCOUNT_PLAN_PATTERN)
+_BOX_ACCOUNT_INITIAL = re.compile(BOX_ACCOUNT_INITIAL_PATTERN)
 
 
 def _box_account_ok(item: Any) -> bool:
@@ -1356,6 +1383,10 @@ def _box_account_ok(item: Any) -> bool:
     if plan is not None and not (isinstance(plan, str) and _BOX_ACCOUNT_PLAN.fullmatch(plan)):
         return False
     if error is not None and error not in BOX_ACCOUNT_USAGE_ERRORS:
+        return False
+    initial = item.get("initial")
+    if initial is not None and not (
+            isinstance(initial, str) and _BOX_ACCOUNT_INITIAL.fullmatch(initial)):
         return False
     for key in BOX_ACCOUNT_PCT_KEYS:
         pct = item.get(key)
