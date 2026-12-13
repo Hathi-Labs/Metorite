@@ -502,6 +502,20 @@ python3 scripts/ai_studio_rows.py check
 
 Then run `bash scripts/dev_up.sh` with the small extract of 11c, put the org on `MAPS_ORGS` in the local flags, and open a screen with a `MapView`. Check each state: no records, one record, 300 or more records, light and dark.
 
+### Built (1a-i), 2026-12-13
+
+1a-i is BUILT on the branch `maps-1a-i-mt-692e08de` (task 6249), dark. 1a-ii (task 6291) is not built.
+
+- **What is built.** D1, D5, D6 and D8 to D10. Done-when 6, 7, 8 and 14, and the fence of 10 (`map_tile_bytes` in the twins and the golden file).
+- **The flags.** `MAPS_ORGS` and `CRM_MAP_ORGS` are in `flag_registry.py`, and `acb_common/maps_flag.py` holds `maps_on` and `tiles_on`. Neither flag is in `OWNER_ONLY_FLAGS`, because a tile spends nothing. The flip of `MAPS_ORGS` stays an `enforcement-flip`, after the owner preview.
+- **The dependency.** `pmtiles` 3.8.1 of Protomaps (BSD 3-Clause, pure Python). The lock pins 3.8.1, because 3.8.2 is two days old and changes only the writer.
+- **What the build chose.**
+  - The cap counts each member, as D6 says, inside the key space of the org. It counts the tile route and the boundary route together.
+  - The gateway answers each other path under `/maps` with 400 `bad_map_request` for an org on a flag. So no path of `/maps` answers 404 for such an org.
+  - `dev_up.sh` gives the local gateway the fixture as `MAPS_PMTILES_PATH`, or the file of `DEV_UP_MAPS_PMTILES`.
+- **The local run (2026-12-13, fixture, `DEV_UP_ORGS_ON="MAPS_ORGS"`).** Through the BFF, `0/0/0` gave 200 with 93,230 plain bytes and `12/2930/1899` gave 251,504. `3/0/0` gave 204 with no body, and zoom 16 gave 400. With the flag off, each tile and boundary gave the one 404. The start line gave the sha256 that `sha256sum` gives for the fixture.
+- **Open.** The street map file is not on the box, and `MAPS_PMTILES_PATH` is not set there (`deploy-write`, `env-write`, `docs/street_map.md`).
+
 ---
 
 ## MAPS-1b — the map in the chat, and Mira's rule (STANDARD), no task yet
