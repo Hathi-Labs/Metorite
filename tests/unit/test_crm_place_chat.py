@@ -170,3 +170,13 @@ async def test_a_pin_only_edit_says_the_pin_fills_the_city(monkeypatch) -> None:
     context = asked[0]["context"]
     assert "→ 560066 (the PIN fills the city and the state" in context
     assert "Pune, Maharashtra 560066" not in context
+
+
+async def test_a_postal_code_abroad_fills_nothing_and_the_card_keeps_the_city(monkeypatch) -> None:
+    asked = approve(monkeypatch)
+    stored = {"city": "Dubai", "country_code": "AE", "pin": "12345", "state_name": None}
+    _gateway(monkeypatch, places=True, stored=stored)
+    await _M.crm_update_record("leads", _ID, {"place": {"pin": "54321"}})
+    context = asked[0]["context"]
+    assert "Dubai, AE 12345 → Dubai, AE 54321" in context
+    assert "the PIN fills" not in context

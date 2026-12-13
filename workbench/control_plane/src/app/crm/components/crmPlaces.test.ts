@@ -440,6 +440,16 @@ describe("the city lookup of the form (CRX 11a-c)", () => {
     expect(pickCity({ ...india, pin: "560066" }, { name: "Dubai", state_name: null, country_code: "AE" }).pin).toBe("");
   });
 
+  it("an empty country reads as India, so a state and a PIN do not follow a city abroad", () => {
+    const form = { ...EMPTY_FORM, state_name: "Karnataka", pin: "560066" };
+    const dubai = pickCity(form, { name: "Dubai", state_name: null, country_code: "AE" });
+    expect(dubai.state_name).toBe("");
+    expect(dubai.pin).toBe("");
+    const pune = pickCity(form, { name: "Pune", state_name: null, country_code: "IN" });
+    expect(pune.state_name).toBe("Karnataka");
+    expect(pune.pin).toBe("560066");
+  });
+
   it("the hint names the state and the country", () => {
     expect(cityHint({ name: "Pune", state_name: "Maharashtra", country_code: "IN" })).toBe("Maharashtra, India");
     expect(cityHint({ name: "X", state_name: null, country_code: "IN" })).toBe("India");

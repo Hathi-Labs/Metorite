@@ -3351,9 +3351,11 @@ def _place_changed(
         return {}
     if "pin" in changed:
         changed = dict(asked)
-    if "pin" in changed:
-        # The PIN fills each part that the change does not name, so the parts
-        # that the place held before are not the parts it holds after.
+    country = changed["country_code"] if "country_code" in changed else held.get("country_code")
+    if "pin" in changed and country in (None, "", "IN"):
+        # The PIN of India fills each part that the change does not name, so the
+        # parts that the place held before are not the parts it holds after. A
+        # postal code of another country fills nothing.
         new = _place_words({k: v for k, v in changed.items() if v}) + _PIN_FILLS
     else:
         new = _place_words({**held, **changed})
