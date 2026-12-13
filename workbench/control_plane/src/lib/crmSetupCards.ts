@@ -75,9 +75,25 @@ export function typeOf(name: string, given: unknown): StageType | null {
   return /\(won\)$/i.test(name) ? "won" : /\(lost\)$/i.test(name) ? "lost" : null;
 }
 
+const WON_WORDS = new Set(["won", "closed won", "converted"]);
+const LOST_WORDS = new Set(["lost", "closed lost", "junk"]);
+
+/**
+ * The type the card treats a stage as, for its place and its % field only.
+ * A stage with no type and a closing name closes, as the CRM reads it
+ * (`closing_words` in the gateway). The answer still sends no type.
+ */
+export function closingOf(s: { name: string; type: StageType | null }): "won" | "lost" | null {
+  if (s.type === "won" || s.type === "lost") return s.type;
+  if (s.type) return null;
+  const key = s.name.trim().toLowerCase().replace(/\s+/g, " ");
+  return WON_WORDS.has(key) ? "won" : LOST_WORDS.has(key) ? "lost" : null;
+}
+
 /** A won stage is 100 and a lost stage is 0, whatever the card says. */
-export function stageWin(s: { type: StageType | null; win: number | null }): number | null {
-  return s.type === "won" ? 100 : s.type === "lost" ? 0 : s.win;
+export function stageWin(s: { name: string; type: StageType | null; win: number | null }): number | null {
+  const c = closingOf(s);
+  return c === "won" ? 100 : c === "lost" ? 0 : s.win;
 }
 
 export function pipelinesFrom(raw: unknown): SetupPipeline[] {
@@ -96,7 +112,7 @@ export function pipelinesFrom(raw: unknown): SetupPipeline[] {
       const sn = suffix ? full.slice(0, suffix.index).trim() : full;
       if (!sn) continue;
       const type = typeOf(full, so.type);
-      stages.push({ name: sn, type, win: stageWin({ type, win: winOf(so.win_chance ?? so.win) }) });
+      stages.push({ name: sn, type, win: stageWin({ name: sn, type, win: winOf(so.win_chance ?? so.win) }) });
     }
     out.push({ name: name.slice(0, NAME_MAX), kind: text(o.kind) === "lead" ? "lead" : "deal", stages });
   }

@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 
 import { askOutcome, sentFormValues } from "@/lib/askOutcome";
 import {
-  factsFrom, pathAnswer, pathCount, pipelinesFrom, setupOutcome, understoodAnswer, winOf,
+  closingOf, factsFrom, pathAnswer, pathCount, pipelinesFrom, setupOutcome, understoodAnswer, winOf,
 } from "@/lib/crmSetupCards";
 
 const PIPES = [
@@ -45,6 +45,15 @@ describe("the path", () => {
   it("sends no type for a stage that has none, so the CRM reuses a stage it has", () => {
     const a = pathAnswer(pipelinesFrom([{ name: "S", stages: ["Proposal", { name: "Won" }] }]));
     expect(a).not.toContain("type");
+  });
+  it("reads a plain closing name as closing, for the card only", () => {
+    const [p] = pipelinesFrom([{ name: "S", stages: [{ name: "Proposal", win_chance: 40 }, "Closed Won", { name: "Lost", win_chance: 30 }] }]);
+    expect(p.stages.map((s) => [s.name, closingOf(s), s.win])).toEqual([
+      ["Proposal", null, 40], ["Closed Won", "won", 100], ["Lost", "lost", 0],
+    ]);
+    expect(sentFormValues(pathAnswer([p]))).toEqual({ pipelines: [{ name: "S", kind: "deal", stages: [
+      { name: "Proposal", win_chance: 40 }, { name: "Closed Won", win_chance: 100 }, { name: "Lost", win_chance: 0 },
+    ] }] });
   });
   it("clamps a win chance", () => {
     expect([winOf(150), winOf(-4), winOf("x"), winOf(null)]).toEqual([100, 0, null, null]);

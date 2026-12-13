@@ -24,7 +24,7 @@ import {
   CARD_BOX, G_BLOCK, G_FRAME, G_FRAME_ASK, MUTED, T_TEAL, TemplateBody, TemplateHead, str,
 } from "@/components/genui/templateFrame";
 import {
-  PATH_LABEL, UNDERSTOOD_LABEL, factsFrom, pathAnswer, pathCount, pipelinesFrom, stageWin,
+  PATH_LABEL, UNDERSTOOD_LABEL, closingOf, factsFrom, pathAnswer, pathCount, pipelinesFrom, stageWin,
   understoodAnswer, winOf,
   type SetupFact, type SetupPipeline, type SetupStage,
 } from "@/lib/crmSetupCards";
@@ -145,7 +145,7 @@ function StageChip({ stage, editing, locked, onEdit, onChange, onRemove }: {
   stage: SetupStage; editing: boolean; locked: boolean;
   onEdit: () => void; onChange: (s: SetupStage) => void; onRemove: () => void;
 }) {
-  const fixed = stage.type === "won" || stage.type === "lost";
+  const fixed = closingOf(stage) !== null;
   const win = stageWin(stage);
   if (editing && !locked) {
     return (
@@ -191,7 +191,7 @@ export function CrmSetupPath({ data, ctx }: { data: Data; ctx?: Ctx }) {
   const addStage = (pi: number) => {
     // A new stage goes before a closing (won or lost) stage, or at the end.
     const stages = pipes[pi]?.stages ?? [];
-    const closing = stages.findIndex((s) => s.type === "won" || s.type === "lost");
+    const closing = stages.findIndex((s) => closingOf(s) !== null);
     const at = closing < 0 ? stages.length : closing;
     setPipes((p) => p.map((pipe, i) => {
       if (i !== pi) return pipe;
