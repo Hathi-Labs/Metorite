@@ -30,6 +30,13 @@ def test_the_result_card_shows_counts_the_undo_pill_and_the_end_date() -> None:
     assert card["note"] == "You can undo this setup until 20 Dec 2026."
 
 
+def test_a_setup_of_fields_only_counts_fields_and_no_pipelines() -> None:
+    card = _M._setup_result_card({"pipelines": [], "fields": [{"label": "Region"}, {"label": "Size"}]}, 0)
+    assert [(s["label"], s["value"]) for s in card["stats"]] == [("Fields", 2)]
+    both = _M._setup_result_card({**MADE, "fields": [{"label": "Region"}]}, 10)
+    assert [s["label"] for s in both["stats"]] == ["Pipelines", "Stages", "Fields"]
+
+
 def test_a_missing_end_date_leaves_no_note() -> None:
     assert _M._setup_result_card({"pipelines": []}, 0)["note"] == ""
 

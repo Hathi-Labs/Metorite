@@ -36,8 +36,18 @@ where ``CRM_PIPELINES_ORGS`` and ``CRM_STAGE_EDIT_ORGS`` name the org too
 (``flags.setup_chat_allowed``). Mirror mode answers 409
 ``mirror_mode_settings``, because Zoho owns the pipelines.
 
-**v1 scope.** Pipelines and stages only. Fields are slice SET-1c. A lead
-status has no win chance in a pipeline, so a plan that gives one is a 422.
+**Fields** (SET-1c, task 6267). A plan may also name custom fields. Each one
+goes through ``field_studio.create_field_in``, the one create path of a field,
+after the pipelines and inside the same change set. So each field has its own
+``field`` row in the set, and the set Undo deletes it while no record holds a
+value in it (``field_studio._undo_field``), else 409 ``in_use`` and nothing
+changes. A plan with fields needs ``CRM_FIELD_STUDIO_ORGS`` too, because only
+the studio edits a field after the setup. A field whose label a field of the
+same record type has already is a 422, so a setup never makes a second
+"Industry".
+
+**v1 scope.** A lead status has no win chance in a pipeline, so a plan that
+gives one is a 422.
 
 The organization comes from the bound tenant (R5), never from the request,
 and so do the actor and ``via`` (R11, ``change_log.via_of``).
@@ -54,13 +64,22 @@ from gateway.routes.crm import change_log
 from gateway.routes.crm.core import (
     CLAMPED_PROBABILITY,
     STATUS_TYPES,
+    SYSTEM_FIELDS,
     _tenant_session,
     assert_writable,
     current_tenant,
     lock_pipeline_creates,
     router,
 )
-from gateway.routes.crm.flags import require_crm_setup_chat
+from gateway.routes.crm.field_studio import (
+    FieldIn,
+    FieldType,
+    OptionIn,
+    create_field_in,
+    key_taken,
+)
+from gateway.routes.crm.fields import ENTITY_BY_SLUG
+from gateway.routes.crm.flags import field_studio_allowed, require_crm_setup_chat
 from gateway.routes.crm.pipelines import (
     ADMIN_ONLY,
     MAX_NAME,
@@ -81,6 +100,12 @@ from sqlalchemy.exc import DBAPIError
 
 #: The most pipelines that one plan may make.
 MAX_PIPELINES = 10
+
+#: The most custom fields that one plan may make (SET-1c).
+MAX_FIELDS = 30
+
+#: The most options of one picklist field of a plan.
+MAX_FIELD_OPTIONS = 50
 
 
 class SetupStageIn(BaseModel):
@@ -111,6 +136,24 @@ class SetupPipelineIn(BaseModel):
     planned: list[str] | None = Field(default=None, max_length=MAX_STAGES + 2)
 
 
+class SetupFieldIn(BaseModel):
+    """One planned custom field (SET-1c): the record type, a label, a type,
+    and the options of a picklist. The studio checks the rest at the apply."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    #: ``leads``, ``contacts``, ``organizations`` or ``deals``.
+    entity: str
+    label: str = Field(min_length=1, max_length=80)
+    type: FieldType
+    #: The option labels of a ``select`` or a ``multiselect``, in order.
+    options: list[str] | None = Field(default=None, max_length=MAX_FIELD_OPTIONS)
+    required: bool = False
+    help_text: str | None = Field(default=None, max_length=500)
+    #: The record type that a ``lookup`` points at.
+    lookup_target: str | None = None
+
+
 class SetupPlanIn(BaseModel):
     """``POST /crm/setup/apply``. No other key: the actor, the tenant and
     ``via`` never come from the body (R11)."""
@@ -118,6 +161,8 @@ class SetupPlanIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     pipelines: list[SetupPipelineIn] = Field(default_factory=list, max_length=MAX_PIPELINES)
+    #: SET-1c: the custom fields, made after the pipelines in the same set.
+    fields: list[SetupFieldIn] = Field(default_factory=list, max_length=MAX_FIELDS)
 
 
 class SetupPipelineOut(BaseModel):
@@ -148,14 +193,28 @@ class SetupPipelinePlanOut(BaseModel):
     planned: list[str]
 
 
+class SetupFieldOut(BaseModel):
+    """One field as the apply makes it (SET-1c)."""
+
+    entity: str
+    #: The key that the CRM made from the label. It never changes.
+    key: str
+    label: str
+    type: str
+
+
 class SetupPreviewOut(BaseModel):
     pipelines: list[SetupPipelinePlanOut]
+    #: SET-1c: each field of the plan, as Apply makes it.
+    fields: list[SetupFieldOut] = Field(default_factory=list)
 
 
 class SetupAppliedOut(BaseModel):
     #: The change set. ``POST /crm/change-history/sets/{id}/undo`` reverses it.
     change_set_id: str
     pipelines: list[SetupPipelineOut]
+    #: SET-1c: the custom fields that this apply made.
+    fields: list[SetupFieldOut] = Field(default_factory=list)
     #: The stages in all the new pipelines.
     stages: int
     #: The stages that this apply made. A stage that the CRM held is reused.
@@ -177,12 +236,57 @@ def _create_body(pipeline: SetupPipelineIn) -> PipelineCreateIn:
     )
 
 
+def _fold_label(value: str) -> str:
+    return " ".join((value or "").split()).casefold()
+
+
+def _field_body(field: SetupFieldIn) -> FieldIn:
+    """The body of ``POST /crm/fields/{entity}`` for one planned field."""
+    return FieldIn(
+        label=field.label, type=field.type, required=field.required,
+        help_text=field.help_text, lookup_target=field.lookup_target,
+        options=(
+            [OptionIn(label=o) for o in field.options] if field.options is not None
+            else None
+        ),
+    )
+
+
+def _check_fields_shape(plan: SetupPlanIn) -> None:
+    """The checks of the fields that need no read (SET-1c)."""
+    seen: set[tuple[str, str]] = set()
+    for field in plan.fields:
+        if field.entity not in ENTITY_BY_SLUG:
+            raise HTTPException(status_code=422, detail=(
+                f"The record type of the field {change_log.quoted(field.label)} is one "
+                f"of: {', '.join(ENTITY_BY_SLUG)}."
+            ))
+        key = (field.entity, _fold_label(field.label))
+        if not key[1]:
+            raise HTTPException(status_code=422, detail="Each field needs a label.")
+        if key in seen:
+            raise HTTPException(status_code=422, detail=(
+                f"The plan names the field {change_log.quoted(field.label)} on "
+                f"{field.entity} twice. Keep it once."
+            ))
+        seen.add(key)
+        try:
+            _field_body(field)
+        except ValidationError as exc:
+            raise HTTPException(status_code=422, detail=(
+                f"Each option of the field {change_log.quoted(field.label)} needs a "
+                "label of 1 to 120 characters."
+            )) from exc
+
+
 def _check_shape(plan: SetupPlanIn) -> None:
     """The checks that need no read. Each refusal names what to change."""
-    if not plan.pipelines:
+    if not plan.pipelines and not plan.fields:
         raise HTTPException(status_code=422, detail=(
-            "A setup needs at least one pipeline. Add a pipeline with its stages."
+            "A setup needs at least one pipeline or one field. Add a pipeline with "
+            "its stages, or a field."
         ))
+    _check_fields_shape(plan)
     seen: set[tuple[str, str]] = set()
     for pipeline in plan.pipelines:
         kind = _kind_of(pipeline.kind)
@@ -245,6 +349,45 @@ async def _check_plans(db: Any, plan: SetupPlanIn) -> None:
                     f"'{types.get(_fold(stage.name))}' stage, so its win chance is "
                     f"{pinned}. Set {pinned}, or leave it out (D-CRM-10)."
                 ))
+    await _check_fields(db, plan)
+
+
+#: The labels of the fields of one record type, retired ones too.
+#: A field of the Salesforce mirror is not a field of the CRM (crm_connectors.md §4.7).
+_FIELD_LABELS_SQL = (
+    "SELECT label FROM crm_field_defs WHERE entity = :entity "
+    "AND source IS DISTINCT FROM 'salesforce'"
+)
+
+
+async def _check_fields(db: Any, plan: SetupPlanIn) -> None:
+    """The checks of the fields that read (SET-1c). A plan with fields needs
+    the field studio, and a label that a field of the same record type has
+    already is a 422: the setup never makes a second field of that name. The
+    studio checks the rest (type, options, lookup) at the apply."""
+    if not plan.fields:
+        return
+    if not field_studio_allowed(current_tenant()):
+        raise HTTPException(status_code=422, detail=(
+            "Custom fields are not on for this organization. Leave the fields out "
+            "of the setup."
+        ))
+    held: dict[str, set[str]] = {}
+    for field in plan.fields:
+        if field.entity not in held:
+            rows = (await db.execute(
+                text(_FIELD_LABELS_SQL), {"entity": ENTITY_BY_SLUG[field.entity]},
+            )).fetchall()
+            held[field.entity] = (
+                {_fold_label(str(r.label)) for r in rows}
+                | {_fold_label(f.label) for f in SYSTEM_FIELDS.get(field.entity, ())}
+            )
+        if _fold_label(field.label) in held[field.entity]:
+            raise HTTPException(status_code=422, detail=(
+                f"{field.entity.capitalize()} have a field named "
+                f"{change_log.quoted(field.label)} already. Use that field (restore it "
+                "in CRM settings when it is retired), or give the new field another name."
+            ))
 
 
 def _pin(stage: Any, made_here: set[str]) -> str:
@@ -263,12 +406,28 @@ def _plan_changed() -> HTTPException:
     ))
 
 
+async def _apply_fields(
+    db: Any, user: Any, plan: SetupPlanIn, *, via: str,
+) -> list[SetupFieldOut]:
+    """Make each field of the plan through the one create path of a field,
+    in the caller's transaction (SET-1c). Each logs its own ``field`` row."""
+    made: list[SetupFieldOut] = []
+    for field in plan.fields:
+        row = await create_field_in(db, user, field.entity, _field_body(field), via=via)
+        made.append(SetupFieldOut(
+            entity=field.entity, key=str(row.key), label=str(row.label),
+            type=str(row.type),
+        ))
+    return made
+
+
 async def _apply(
     db: Any, user: Any, plan: SetupPlanIn, *, via: str,
 ) -> tuple[list[SetupPipelineOut], int, list[SetupPipelinePlanOut]]:
     """Make each pipeline and set each win chance, in the caller's transaction.
     Returns the pipelines, the count of the stages that it made, and the plan
-    of each pipeline as it was made. A pin that differs is 409 ``plan_changed``."""
+    of each pipeline as it was made. A pin that differs is 409 ``plan_changed``.
+    The fields of the plan are :func:`_apply_fields`, after this."""
     made: list[SetupPipelineOut] = []
     plans: list[SetupPipelinePlanOut] = []
     new_stages = 0
@@ -333,6 +492,9 @@ class _DryRun(Exception):
 
 
 def _busy(exc: DBAPIError) -> HTTPException:
+    taken = key_taken(exc, strict=True)
+    if taken is not None:
+        return taken
     if not is_transient(exc):
         raise exc
     return _refuse(409, "try_again", (
@@ -360,7 +522,10 @@ async def preview_setup(
         payload = SetupPlanIn.model_validate_json(plan)
     except ValidationError as exc:
         raise HTTPException(status_code=422, detail=(
-            "The plan is a list of pipelines, each with a name, a kind and its stages."
+            "The plan is a list of pipelines, each with a name, a kind and its stages, "
+            f"and a list of at most {MAX_FIELDS} fields. A field has a record type, a "
+            "label of 1 to 80 characters, a type, and at most "
+            f"{MAX_FIELD_OPTIONS} options."
         )) from exc
     _check_shape(payload)
     via = await change_log.via_of(request)
@@ -370,7 +535,8 @@ async def preview_setup(
             await _check_plans(db, payload)
             with change_log.change_set():
                 _made, _new, plans = await _apply(db, user, payload, via=via)
-            raise _DryRun(SetupPreviewOut(pipelines=plans))
+                fields = await _apply_fields(db, user, payload, via=via)
+            raise _DryRun(SetupPreviewOut(pipelines=plans, fields=fields))
     except _DryRun as dry:
         return dry.out
     except DBAPIError as exc:
@@ -399,6 +565,7 @@ async def apply_setup(
             await _check_plans(db, payload)
             with change_log.change_set() as set_id:
                 made, new_stages, _plans = await _apply(db, user, payload, via=via)
+                fields = await _apply_fields(db, user, payload, via=via)
             counted = (await db.execute(text(_SET_COUNT_SQL), {"s": set_id})).first()
     except DBAPIError as exc:
         raise _busy(exc) from exc
@@ -409,6 +576,7 @@ async def apply_setup(
     return SetupAppliedOut(
         change_set_id=set_id,
         pipelines=made,
+        fields=fields,
         stages=sum(p.stages for p in made),
         new_stages=new_stages,
         changes=int(counted.n) if counted is not None else 0,
@@ -417,8 +585,11 @@ async def apply_setup(
 
 
 __all__ = [
+    "MAX_FIELDS",
     "MAX_PIPELINES",
     "SetupAppliedOut",
+    "SetupFieldIn",
+    "SetupFieldOut",
     "SetupPipelineIn",
     "SetupPipelineOut",
     "SetupPipelinePlanOut",

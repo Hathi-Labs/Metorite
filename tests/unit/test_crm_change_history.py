@@ -107,6 +107,9 @@ LOGGED: dict[str, str] = {
         "a stage value in one pipeline (team); Undo puts it back",
     "PATCH /crm/tags/{tag_id}": "a tag rename or colour (team); Undo puts it back",
     "DELETE /crm/tags/{tag_id}": "a tag delete (team); the screen asks first",
+    # CRM-SET SET-1c (task 6267): a custom field (company). ``field_studio.create_field_in``
+    # logs it, and its Undo deletes the field while no record holds a value.
+    "POST /crm/fields/{entity}": "a custom field (company); Undo deletes it while it holds no value",
     "POST /crm/views": "a saved view (own)",
     "PATCH /crm/views/{view_id}": "a saved view edit (own)",
     "DELETE /crm/views/{view_id}": "a saved view delete (own); Undo brings it back",
@@ -170,7 +173,6 @@ PENDING: dict[str, str] = {
     "POST /crm/field-rules": "field rules",
     "PATCH /crm/field-rules/{rule_id}": "field rules",
     "PUT /crm/conversion-mapping": "the conversion map",
-    "POST /crm/fields/{entity}": "the field studio",
     "PATCH /crm/fields/{entity}/{key}": "the field studio",
     "DELETE /crm/fields/{entity}/{key}": "the field studio: retire",
     "POST /crm/fields/{entity}/{key}/restore": "the field studio: restore",

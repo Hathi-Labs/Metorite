@@ -21,6 +21,21 @@ Spec: ``project-docs/specs/crm_conversational.md`` §15.4 and the SET-1a row of
 7. With the flag off, the routes answer 404 and no run offers the tool (three
    tests).
 
+SET-1c (task 6267) adds fields, each with its test at the end of this file:
+
+1. A plan with 3 fields applies in the same set
+   (``test_a_plan_with_three_fields_applies_in_the_same_set``).
+2. The set Undo deletes a field with no values
+   (``test_the_set_undo_deletes_each_field_with_no_value``).
+3. A field with a value gives 409 ``in_use``, and the set Undo changes nothing
+   (``test_a_field_with_a_value_refuses_the_whole_set_undo``).
+4. The field-create route leaves ``PENDING`` in ``test_crm_change_history.py``,
+   and its single Undo deletes the field
+   (``test_the_studio_create_logs_one_row_and_its_undo_deletes_the_field``).
+
+Another org never reads or undoes a field row, and with a flag off the fields
+are refused (two tests).
+
 The R8 part runs through the real ``/crm`` router, against a real Postgres, as
 the NON-privileged app role (``_DB_GATE``). The migration (783) is found by its
 content, never by its number (R1).
@@ -59,7 +74,7 @@ ADMIN = "admin@crm-set.test"
 _TABLES = (
     "crm_change_log", "crm_deals", "crm_leads", "crm_pipeline_stages",
     "crm_lead_pipeline_stages", "crm_pipelines", "crm_deal_statuses", "crm_lead_statuses",
-    "crm_settings",
+    "crm_field_defs", "crm_forms", "crm_settings",
 )
 
 #: One plan: 2 pipelines and 11 stages. Four deal stages get a win chance that
@@ -776,3 +791,434 @@ async def test_a_plan_with_a_lead_win_chance_is_a_422_and_writes_nothing(ns, app
     r = await _call(ns, _admin(ns.org_a), "POST", "/crm/setup/apply", bad)
     assert r.status_code == 422, r.text
     assert _org_counts(ns, ns.org_a)["crm_change_log"] == 0
+
+
+# ── SET-1c: fields in a setup (task 6267) ───────────────────────────────────
+
+#: Three fields on three record types. The picklist has two options.
+FIELDS: list[dict[str, Any]] = [
+    {"entity": "leads", "label": "Product line", "type": "select",
+     "options": ["Pharma", "Food"]},
+    {"entity": "deals", "label": "Site size", "type": "number"},
+    {"entity": "organizations", "label": "Region", "type": "text"},
+]
+
+#: PLAN with the three fields: 3 more rows in the same set.
+FIELD_PLAN: dict[str, Any] = {**PLAN, "fields": FIELDS}
+
+
+def _studio(monkeypatch: Any, orgs: str) -> None:
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "crm_field_studio_orgs", orgs, raising=False)
+
+
+@pytest.fixture
+def fs(ns, monkeypatch):
+    """The setup fixture, with the field studio on for each org."""
+    _studio(monkeypatch, "*")
+    return ns
+
+
+def _fields(p: Any, org: str) -> int:
+    return _count(p, "SELECT count(*) FROM crm_field_defs WHERE organization_id = "
+                     "CAST(:o AS uuid) AND NOT is_system", o=org)
+
+
+def _open_rows(p: Any, set_id: str) -> int:
+    return _count(p, "SELECT count(*) FROM crm_change_log WHERE change_set_id = "
+                     "CAST(:s AS uuid) AND undone_by IS NULL", s=set_id)
+
+
+async def _apply_fields(p: Any, plan: dict[str, Any] | None = None) -> dict[str, Any]:
+    r = await _call(p, _admin(p.org_a), "POST", "/crm/setup/apply", plan or FIELD_PLAN)
+    assert r.status_code == 201, r.text
+    return r.json()
+
+
+@_DB_GATE
+async def test_a_plan_with_three_fields_applies_in_the_same_set(fs, app_engine) -> None:  # noqa: F811
+    """SET-1c acceptance 1. Mutation: make the fields outside the change set ->
+    their rows hold no set id -> red."""
+    out = await _apply_fields(fs)
+    set_id = out["change_set_id"]
+    assert out["changes"] == PLAN_ROWS + 3
+    assert [(f["entity"], f["label"], f["type"]) for f in out["fields"]] == [
+        (f["entity"], f["label"], f["type"]) for f in FIELDS]
+    assert [f["key"] for f in out["fields"]] == ["product_line", "site_size", "region"]
+    with fs.admin_engine.begin() as c:
+        rows = c.execute(text(
+            "SELECT area, action, entity_id, change_set_id, after FROM crm_change_log "
+            "WHERE organization_id = CAST(:o AS uuid) AND area = 'field'"),
+            {"o": fs.org_a}).fetchall()
+        defs = c.execute(text(
+            "SELECT id, entity, key, source, options FROM crm_field_defs "
+            "WHERE organization_id = CAST(:o AS uuid) AND NOT is_system ORDER BY key"),
+            {"o": fs.org_a}).fetchall()
+    assert len(rows) == 3
+    assert {str(r.change_set_id) for r in rows} == {set_id}
+    assert {r.action for r in rows} == {"create"}
+    assert {str(d.id) for d in defs} == {r.entity_id for r in rows}
+    assert {d.source for d in defs} == {"metorite"}
+    assert [o["label"] for o in next(d for d in defs if d.key == "product_line").options] == [
+        "Pharma", "Food"]
+    r = await _call(fs, _admin(fs.org_a), "GET", f"/crm/change-history?change_set={set_id}")
+    assert r.status_code == 200, r.text
+    assert r.json()["total"] == PLAN_ROWS + 3
+    labels = {row["area_label"] for row in r.json()["rows"] if row["area"] == "field"}
+    assert labels == {"Field"}
+
+
+@_DB_GATE
+async def test_the_preview_shows_the_fields_and_writes_nothing(fs, app_engine) -> None:  # noqa: F811
+    r = await _preview_call(fs, FIELD_PLAN)
+    assert r.status_code == 200, r.text
+    assert [f["key"] for f in r.json()["fields"]] == ["product_line", "site_size", "region"]
+    assert _fields(fs, fs.org_a) == 0
+    assert _org_counts(fs, fs.org_a)["crm_change_log"] == 0
+
+
+@_DB_GATE
+async def test_a_plan_of_fields_only_applies_as_one_set(fs, app_engine) -> None:  # noqa: F811
+    """The later chat "add a field" is a set of its own, with no pipeline."""
+    out = await _apply_fields(fs, {"fields": FIELDS[:1]})
+    assert out["pipelines"] == [] and out["changes"] == 1
+    r = await _call(fs, _admin(fs.org_a), "POST",
+                    f"/crm/change-history/sets/{out['change_set_id']}/undo")
+    assert r.status_code == 200, r.text
+    assert _fields(fs, fs.org_a) == 0
+
+
+@_DB_GATE
+async def test_the_set_undo_deletes_each_field_with_no_value(fs, app_engine) -> None:  # noqa: F811
+    """SET-1c acceptance 2. Mutation: make the field Undo a no-op that logs ->
+    the definitions stay -> red."""
+    before = _org_counts(fs, fs.org_a)
+    out = await _apply_fields(fs)
+    assert _fields(fs, fs.org_a) == 3
+    r = await _call(fs, _admin(fs.org_a), "POST",
+                    f"/crm/change-history/sets/{out['change_set_id']}/undo")
+    assert r.status_code == 200, r.text
+    assert _fields(fs, fs.org_a) == 0
+    after = _org_counts(fs, fs.org_a)
+    for table in ("crm_pipelines", "crm_deal_statuses", "crm_lead_statuses"):
+        assert after[table] == before[table], table
+    assert _open_rows(fs, out["change_set_id"]) == 0
+    assert _count(fs, "SELECT count(*) FROM crm_change_log WHERE organization_id = "
+                      "CAST(:o AS uuid) AND area = 'field' AND action = 'delete' "
+                      "AND undoes_id IS NOT NULL", o=fs.org_a) == 3
+
+
+def _lead_with(p: Any, key: str, value: Any) -> str:
+    """One lead of org A in the status "New enquiry" of the plan, with *value*
+    in the custom field *key*."""
+    import json
+
+    status = _one_id(p, "SELECT id FROM crm_lead_statuses WHERE organization_id = "
+                        "CAST(:o AS uuid) AND name = 'New enquiry'", o=p.org_a)
+    with p.admin_engine.begin() as c:
+        return str(c.execute(text(
+            "INSERT INTO crm_leads (organization_id, lead_name, status_id, custom) VALUES "
+            "(CAST(:o AS uuid), 'Acme', CAST(:s AS uuid), CAST(:c AS jsonb)) RETURNING id"),
+            {"o": p.org_a, "s": status, "c": json.dumps({key: value})}).scalar_one())
+
+
+@_DB_GATE
+async def test_a_field_with_a_value_refuses_the_whole_set_undo(fs, app_engine) -> None:  # noqa: F811
+    """SET-1c acceptance 3: all or nothing. One lead holds a value in "Product line",
+    so the set Undo answers 409 ``in_use``, names the row, and every pipeline,
+    stage, field and open row stays. Then the value goes, and the Undo passes.
+    Mutation: skip the value check -> the field goes -> red."""
+    out = await _apply_fields(fs)
+    set_id = out["change_set_id"]
+    lead = _lead_with(fs, "product_line", "pharma")
+    after_apply = _org_counts(fs, fs.org_a)
+    r = await _call(fs, _admin(fs.org_a), "POST", f"/crm/change-history/sets/{set_id}/undo")
+    assert r.status_code == 409, r.text
+    detail = r.json()["detail"]
+    assert detail["code"] == "in_use"
+    assert "Product line" in detail["message"] and "1 record" in detail["message"]
+    assert "Product line" in detail["change"]["summary"]
+    assert _org_counts(fs, fs.org_a) == after_apply
+    assert _fields(fs, fs.org_a) == 3
+    assert _open_rows(fs, set_id) == PLAN_ROWS + 3
+    with fs.admin_engine.begin() as c:
+        c.execute(text("UPDATE crm_leads SET custom = '{}'::jsonb WHERE id = CAST(:i AS uuid)"),
+                  {"i": lead})
+        c.execute(text("DELETE FROM crm_leads WHERE id = CAST(:i AS uuid)"), {"i": lead})
+    r = await _call(fs, _admin(fs.org_a), "POST", f"/crm/change-history/sets/{set_id}/undo")
+    assert r.status_code == 200, r.text
+    assert _fields(fs, fs.org_a) == 0
+
+
+@_DB_GATE
+async def test_a_value_group_of_a_field_refuses_its_undo(fs, app_engine) -> None:  # noqa: F811
+    """A field that a value group names stays: 409 ``in_use`` with the reason."""
+    out = await _apply_fields(fs, {"fields": FIELDS[:1]})
+    with fs.admin_engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO crm_value_groups (organization_id, entity, field_key, label, label_norm, "
+            "created_by) "
+            "VALUES (CAST(:o AS uuid), 'leads', 'product_line', 'Life sciences', 'life sciences', "
+            "'admin@crm-set.test')"),
+            {"o": fs.org_a})
+    try:
+        r = await _call(fs, _admin(fs.org_a), "POST",
+                        f"/crm/change-history/sets/{out['change_set_id']}/undo")
+        assert r.status_code == 409, r.text
+        assert r.json()["detail"]["code"] == "in_use"
+        assert "value group" in r.json()["detail"]["message"]
+        assert _fields(fs, fs.org_a) == 1
+    finally:
+        with fs.admin_engine.begin() as c:
+            c.execute(text("DELETE FROM crm_value_groups WHERE organization_id = "
+                           "CAST(:o AS uuid)"), {"o": fs.org_a})
+
+
+@_DB_GATE
+@pytest.mark.parametrize(("target", "form_key", "slot"), [
+    ("lead", "custom.product_line", "field_key"),
+    ("lead", "custom.product_line", "also"),
+])
+async def test_a_web_form_that_fills_a_field_refuses_its_undo(
+    fs, target, form_key, slot, app_engine,  # noqa: F811
+) -> None:
+    """Review round 1 (P1): a form stores the key with its prefix. A question
+    that fills the field, through ``field_key`` or ``also``, keeps the field.
+    Mutation: compare with the bare key -> the field goes -> red."""
+    import json
+
+    out = await _apply_fields(fs, {"fields": FIELDS[:1]})
+    maps = {"target_id": target, "field_key": "email"}
+    maps[slot] = form_key
+    question = {"key": "q1", "label": "Line", "type": "text", "maps_to": maps}
+    with fs.admin_engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO crm_forms (organization_id, name, target, fields, owner_rule, "
+            "thank_you, created_by) VALUES (CAST(:o AS uuid), 'Quote', :t, "
+            "CAST(:f AS jsonb), '{\"kind\":\"member\",\"email\":\"a@b.test\"}'::jsonb, "
+            "'{\"kind\":\"message\",\"text\":\"T\"}'::jsonb, 'a@b.test')"),
+            {"o": fs.org_a, "t": target, "f": json.dumps([question])})
+    r = await _call(fs, _admin(fs.org_a), "POST",
+                    f"/crm/change-history/sets/{out['change_set_id']}/undo")
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"]["code"] == "in_use"
+    assert "web form question" in r.json()["detail"]["message"]
+    assert _fields(fs, fs.org_a) == 1
+
+
+@_DB_GATE
+async def test_a_form_of_another_target_does_not_hold_the_field(fs, app_engine) -> None:  # noqa: F811
+    """A deal form that fills ``deal.custom.product_line`` does not hold the lead
+    field ``product_line``."""
+    import json
+
+    out = await _apply_fields(fs, {"fields": FIELDS[:1]})
+    question = {"key": "q1", "label": "Line", "type": "text",
+                "maps_to": {"target_id": "deal", "field_key": "deal.custom.product_line"}}
+    with fs.admin_engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO crm_forms (organization_id, name, target, fields, owner_rule, "
+            "thank_you, created_by) VALUES (CAST(:o AS uuid), 'Deal', 'deal', "
+            "CAST(:f AS jsonb), '{\"kind\":\"member\",\"email\":\"a@b.test\"}'::jsonb, "
+            "'{\"kind\":\"message\",\"text\":\"T\"}'::jsonb, 'a@b.test')"),
+            {"o": fs.org_a, "f": json.dumps([question])})
+    r = await _call(fs, _admin(fs.org_a), "POST",
+                    f"/crm/change-history/sets/{out['change_set_id']}/undo")
+    assert r.status_code == 200, r.text
+    assert _fields(fs, fs.org_a) == 0
+
+
+@_DB_GATE
+async def test_the_key_of_an_undone_field_stays_taken(fs, app_engine) -> None:  # noqa: F811
+    """Review round 1 (P2): a value that a record write committed after the
+    Undo never shows under a new field of the same label. Mutation: build
+    ``taken`` from the definitions alone -> the key comes back -> red."""
+    out = await _apply_fields(fs, {"fields": FIELDS[:1]})
+    r = await _call(fs, _admin(fs.org_a), "POST",
+                    f"/crm/change-history/sets/{out['change_set_id']}/undo")
+    assert r.status_code == 200, r.text
+    again = await _apply_fields(fs, {"fields": [
+        {"entity": "leads", "label": "Product line", "type": "number"}]})
+    assert [f["key"] for f in again["fields"]] == ["product_line_2"]
+
+
+def test_a_unique_violation_of_a_stage_is_not_a_field_key_clash() -> None:
+    """Review round 1 (P2): the setup maps only the unique key of
+    ``crm_field_defs`` to ``field_key_taken``."""
+    from gateway.routes.crm.field_studio import key_taken
+    from sqlalchemy.exc import IntegrityError
+
+    class _Diag:
+        def __init__(self, name: str | None) -> None:
+            self.constraint_name = name
+
+    class _Orig(Exception):
+        sqlstate = "23505"
+
+        def __init__(self, name: str | None) -> None:
+            super().__init__("duplicate")
+            self.diag = _Diag(name)
+
+    def exc(name: str | None) -> Any:
+        return IntegrityError("INSERT", {}, _Orig(name))
+
+    field = "crm_field_defs_organization_id_entity_key_key"
+    stage = "uq_crm_deal_statuses_org_name"
+    assert key_taken(exc(field), strict=True) is not None
+    assert key_taken(exc(stage), strict=True) is None
+    assert key_taken(exc(None), strict=True) is None
+    assert key_taken(exc(stage)) is None
+    assert key_taken(exc(None)) is not None, "the studio route keeps its old answer"
+
+
+@_DB_GATE
+async def test_the_studio_create_logs_one_row_and_its_undo_deletes_the_field(
+    fs, app_engine,  # noqa: F811
+) -> None:
+    """SET-1c acceptance 4: ``POST /crm/fields/{entity}`` logs one ``field`` row
+    in no set, and the Undo of that one row deletes the field. Mutation: drop
+    the log call of ``create_field_in`` -> no row -> red."""
+    admin = _admin(fs.org_a)
+    r = await _call(fs, admin, "POST", "/crm/fields/deals",
+                    {"label": "PO number", "type": "text"})
+    assert r.status_code == 201, r.text
+    with fs.admin_engine.begin() as c:
+        row = c.execute(text(
+            "SELECT id, change_set_id, via, after FROM crm_change_log "
+            "WHERE organization_id = CAST(:o AS uuid) AND area = 'field'"),
+            {"o": fs.org_a}).one()
+    assert row.change_set_id is None and row.via == "ui"
+    assert row.after["key"] == "po_number" and row.after["entity"] == "deals"
+    r = await _call(fs, admin, "POST", f"/crm/change-history/{row.id}/undo")
+    assert r.status_code == 200, r.text
+    assert _fields(fs, fs.org_a) == 0
+    again = await _call(fs, admin, "POST", f"/crm/change-history/{row.id}/undo")
+    assert again.status_code == 409 and again.json()["detail"]["code"] == "already_undone"
+
+
+@_DB_GATE
+async def test_another_org_never_reads_or_undoes_a_field_row(fs, app_engine) -> None:  # noqa: F811
+    """R5: org B names the field row and the set of org A, and gets 404 each
+    time. Its own field list and history hold nothing of org A."""
+    out = await _apply_fields(fs)
+    row_id = _one_id(fs, "SELECT id FROM crm_change_log WHERE organization_id = "
+                         "CAST(:o AS uuid) AND area = 'field' LIMIT 1", o=fs.org_a)
+    other = _admin(fs.org_b)
+    r = await _call(fs, other, "POST", f"/crm/change-history/{row_id}/undo")
+    assert r.status_code == 404, r.text
+    r = await _call(fs, other, "POST", f"/crm/change-history/sets/{out['change_set_id']}/undo")
+    assert r.status_code == 404, r.text
+    r = await _call(fs, other, "GET", "/crm/change-history?area=field")
+    assert r.status_code == 200 and r.json()["total"] == 0, r.text
+    assert _fields(fs, fs.org_a) == 3 and _fields(fs, fs.org_b) == 0
+    assert _open_rows(fs, out["change_set_id"]) == PLAN_ROWS + 3
+    with app_engine.begin() as c:
+        c.execute(text("SELECT set_config('app.tenant_id', :t, true)"), {"t": fs.org_b})
+        assert c.execute(text("SELECT count(*) FROM crm_field_defs WHERE NOT is_system")
+                         ).scalar() == 0
+
+
+@_DB_GATE
+async def test_fields_need_the_setup_flag_and_the_field_studio(
+    fs, monkeypatch, app_engine,  # noqa: F811
+) -> None:
+    """With the setup flag off the apply is 404. With the field studio off, a
+    plan with fields is a 422. Neither writes anything."""
+    admin = _admin(fs.org_a)
+    _studio(monkeypatch, "")
+    r = await _call(fs, admin, "POST", "/crm/setup/apply", FIELD_PLAN)
+    assert r.status_code == 422, r.text
+    assert "not on" in r.text
+    _studio(monkeypatch, "*")
+    _flags(monkeypatch, "")
+    r = await _call(fs, admin, "POST", "/crm/setup/apply", FIELD_PLAN)
+    assert r.status_code == 404, r.text
+    assert _fields(fs, fs.org_a) == 0
+    assert _org_counts(fs, fs.org_a)["crm_change_log"] == 0
+
+
+@_DB_GATE
+@pytest.mark.parametrize("fields", [
+    [FIELDS[2], {**FIELDS[2], "label": " region "}],
+    [{"entity": "deals", "label": "Amount", "type": "currency"}],
+    [{"entity": "leads", "label": "industry", "type": "text"}],
+    [{"entity": "invoices", "label": "Ref", "type": "text"}],
+    [{"entity": "leads", "label": "Size", "type": "select", "options": [""]}],
+])
+async def test_a_bad_field_is_a_422_and_writes_nothing(fs, fields, app_engine) -> None:  # noqa: F811
+    """A label twice, the label of a system field, an unknown record type and an
+    empty option: each refuses before any write."""
+    r = await _call(fs, _admin(fs.org_a), "POST", "/crm/setup/apply",
+                    {**PLAN, "fields": fields})
+    assert r.status_code == 422, r.text
+    assert _fields(fs, fs.org_a) == 0
+    assert _org_counts(fs, fs.org_a)["crm_change_log"] == 0
+
+
+@_DB_GATE
+async def test_a_label_that_a_field_holds_is_a_422(fs, app_engine) -> None:  # noqa: F811
+    await _apply_fields(fs, {"fields": FIELDS[:1]})
+    r = await _call(fs, _admin(fs.org_a), "POST", "/crm/setup/apply",
+                    {"fields": [{**FIELDS[0], "label": "PRODUCT  LINE"}]})
+    assert r.status_code == 422, r.text
+    assert _fields(fs, fs.org_a) == 1
+
+
+async def test_the_tool_sends_the_fields_on_the_one_card(monkeypatch) -> None:
+    """SET-1c: the card lists each field, and the one POST carries them."""
+    from tests.unit._crm_agent_fakes import approve, fake_gateway, writes
+
+    def answer(call: dict) -> Any:
+        import json
+
+        if call["path"] == "/crm/setup/preview":
+            plan = json.loads(call["params"]["plan"])
+            out = _preview(call) if plan.get("pipelines") else {"pipelines": []}
+            out["fields"] = [{**f, "key": f["label"].lower()} for f in plan["fields"]]
+            return out
+        if call["path"] == "/crm/setup/apply":
+            return {"change_set_id": _SET, "pipelines": [], "stages": 0, "new_stages": 0,
+                    "fields": [{"entity": "leads", "key": "product_line", "label": "Product line",
+                                "type": "select"}],
+                    "changes": 1, "undo_until": "2026-12-19T10:00:00+00:00"}
+        return {}
+
+    module = _agent()
+    calls = fake_gateway(module, monkeypatch, answer)
+    cards = approve(monkeypatch)
+    out = await module.crm_apply_setup(fields=[
+        {"record_type": "lead", "label": "Product line", "type": "select",
+         "options": ["Pharma", "Food"]},
+        {"record_type": "company", "label": "Region"},
+    ])
+    assert len(cards) == 1
+    context = str(cards[0]["context"])
+    assert "Product line" in context and "Region" in context and "companies" in context
+    assert [(c["method"], c["path"]) for c in writes(calls)] == [("POST", "/crm/setup/apply")]
+    sent = calls[-1]["json"]
+    assert sent["pipelines"] == []
+    assert sent["fields"] == [
+        {"entity": "leads", "label": "Product line", "type": "select", "options": ["Pharma", "Food"]},
+        {"entity": "organizations", "label": "Region", "type": "text"},
+    ]
+    assert "Product line" in out and _SET in out
+    # Review round 1: the words of a fields-only setup name no pipeline.
+    assert "only while no record holds a value" in context
+    assert "pipeline" not in out.split("The setup id")[0]
+    assert "1 field («Product line»)" in out
+
+
+async def test_the_tool_refuses_a_bad_field_before_the_card(monkeypatch) -> None:
+    from tests.unit._crm_agent_fakes import approve, fake_gateway
+
+    module = _agent()
+    calls = fake_gateway(module, monkeypatch, lambda call: {})
+    cards = approve(monkeypatch)
+    out = await module.crm_apply_setup(fields=[
+        {"record_type": "invoice", "label": "Ref", "type": "text"}])
+    assert "Nothing was changed" in out
+    out = await module.crm_apply_setup(fields=[
+        {"record_type": "lead", "label": "Size", "type": "select"}])
+    assert "needs its options" in out
+    assert calls == [] and cards == []
