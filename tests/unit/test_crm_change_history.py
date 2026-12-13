@@ -1097,6 +1097,8 @@ _OTHER_VALUE: dict[str, str] = {
     "reversible": "NOT reversible",
     "private_to": "'other@crm-m1.test'",
     "undoes_id": "gen_random_uuid()",
+    # CRM-SET SET-1a (task 6263): a row never leaves its change set.
+    "change_set_id": "gen_random_uuid()",
 }
 
 

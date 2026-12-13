@@ -164,9 +164,9 @@ def _answer(call: dict) -> Any:
 async def test_the_tool_shows_one_card_and_then_posts_the_plan(monkeypatch) -> None:
     """Acceptance 1: ONE card lists each pipeline and each stage, and only then
     the one POST goes. Mutation: post before the card -> red."""
-    from tests.unit._crm_agent_fakes import approve, fake_gateway, writes
-
     import acb_skills.ask_tools as ask_tools
+
+    from tests.unit._crm_agent_fakes import approve, fake_gateway, writes
 
     module = _agent()
     order: list[str] = []
