@@ -1657,6 +1657,20 @@ them, so a reload applies a change. The flip stays OWNER-GATE
 The path of the street map file, `MAPS_PMTILES_PATH`, is not a per-org list. A
 change to it needs a restart.
 
+`MAPS_ROUTE_ORGS` turns on the road route of a Studio screen (STU-MAPS MAPS-2
+D1, task 6250). For each listed org that also has the tiles on, `POST
+/maps/route` answers. The shell read says `studio_maps_route: true` when
+`MAPS_ORGS` and `STUDIO_CODE_FIRST_ORGS` hold the org too. `*` lists every org,
+and the default is empty. Off, the route answers the one 404 body.
+
+Its one reader is `acb_common.maps_flag.route_on`. Each request asks it, so a
+reload applies a change. A route sends the coordinates of its points to
+openrouteservice (HeiGIT), a third party. So the flip is owner-only, and the
+privacy notice names the processor first.
+
+The key of the router, `MAPS_ORS_API_KEY`, is not a per-org list. It goes to the
+box through the secrets drop (`app-env`), and a change needs a restart.
+
 `MCP_CONNECT_RETRY_ORGS` changes how the chat connects its MCP servers
 (`chat_connected_systems.md` §3.6, CSY-11). For each listed org, the servers
 of a turn connect at the same time, 8 at a time in name order. The whole step

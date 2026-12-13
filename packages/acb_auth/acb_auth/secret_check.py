@@ -159,6 +159,7 @@ OPTIONAL: MappingProxyType[str, str] = MappingProxyType({
     "neo4j_password": "its reader refuses: Graphiti does not connect when empty",
     "agent_edge_signing_key_previous": "only set during a key rotation",
     "studio_direct_key": "its reader refuses: acb_auth.direct_proof writes nothing",
+    "maps_ors_api_key": "its reader refuses: POST /maps/route answers 503 when empty",
     # Not secrets: the name matches, the value is public.
     "vapid_public_key": "not a secret: the public half of the VAPID pair",
     "object_store_access_key_id": "not a secret: the project ref of the store",

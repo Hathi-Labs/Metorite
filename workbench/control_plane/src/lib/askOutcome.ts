@@ -13,6 +13,7 @@
  */
 
 import { planOutcome, planRowsFrom } from "@/app/projects/lib/planCard";
+import { setupOutcome } from "@/lib/crmSetupCards";
 import { isDeclinedAnswer } from "@/lib/declineAnswer";
 import { unfenced } from "@/lib/fencedText";
 
@@ -59,6 +60,9 @@ export function askOutcome(spec: unknown, answered: string | null | undefined): 
     }
     case "formCard":
       return "Sent";
+    case "crmSetupUnderstood":
+    case "crmSetupPath":
+      return setupOutcome(t.name, answered);
     default:
       return "Answered";
   }

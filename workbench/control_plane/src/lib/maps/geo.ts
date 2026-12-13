@@ -58,6 +58,16 @@ export function encodeLine(points: [number, number][]): string {
   return out;
 }
 
+/**
+ * The place of a click on the map (STU-MAPS MAPS-2 D8): 6 decimals, and a longitude in -180 to 180. MapLibre gives a
+ * longitude past 180 when the member pans across the date line.
+ */
+export function clickPoint(lng: number, lat: number): { lat: number; lng: number } {
+  const wrapped = ((((lng + 180) % 360) + 360) % 360) - 180;
+  const round = (v: number) => Math.round(v * 1e6) / 1e6;
+  return { lat: round(Math.max(-90, Math.min(90, lat))), lng: round(wrapped === -180 && lng > 0 ? 180 : wrapped) };
+}
+
 /** The points of a route, from either form. */
 export function routePoints(route: MapRoute): [number, number][] {
   return typeof route.line === "string" ? decodeLine(route.line) : route.line.filter(validPair);

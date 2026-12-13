@@ -54,9 +54,11 @@ in 10 seconds holds neither. So :func:`request_https` and :func:`send` take
 keyword-only ``max_bytes`` and ``total_s``. A value past
 :data:`MAX_ANSWER_CEILING` or :data:`TOTAL_CEILING_S` raises ``ValueError``
 before a lookup or a socket. With a cap, :func:`send` asks for
-``Accept-Encoding: identity``. Only files under ``crm_sources/salesforce/``
-and the document fetch ``connections/api_discovery.py`` (API-8a S4a) pass a
-cap. Fence: ``tests/unit/test_outbound_guard_cap.py``.
+``Accept-Encoding: identity``. Only files under ``crm_sources/salesforce/``,
+the document fetch ``connections/api_discovery.py`` (API-8a S4a), the egress
+seam ``connections/api_egress.py`` and the road route
+``maps/openrouteservice.py`` (STU-MAPS MAPS-2) pass a cap. Fence:
+``tests/unit/test_outbound_guard_cap.py``.
 
 ``_host_is_public`` and ``_is_safe_external_url`` keep the names that they had
 in ``senders.py``, which imports them again.

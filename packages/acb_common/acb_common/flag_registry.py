@@ -2280,6 +2280,18 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_auth_me_shell.py.
     maps_orgs: str = ""
 
+    # `maps_route_orgs` (STU-MAPS MAPS-2 D1, task 6250) lists the organization
+    # ids whose Studio screens may ask for a road route, with a comma between
+    # ids, or `*`. Default empty means NO organization. A route sends the
+    # coordinates of its points to a third party (openrouteservice of HeiGIT,
+    # Q-MAPS-4), so a flip on a box is owner-only. The one reader is
+    # `acb_common.maps_flag.route_on`, which also needs `tiles_on`. Off,
+    # `POST /maps/route` answers the one 404 body. The shell fact
+    # `studio_maps_route` also needs `maps_orgs` and `studio_code_first_orgs`.
+    # A SIGHUP reload applies a change (`docs/flag_reload.md`). Fences:
+    # tests/unit/test_maps_route.py and tests/unit/test_auth_me_shell.py.
+    maps_route_orgs: str = ""
+
     # `MCP_CONNECT_RETRY_ORGS` (CSY-11, chat_connected_systems.md §3.6) lists
     # the organization ids whose chat connects the MCP servers of a turn at
     # the same time, 8 at a time in name order, within 15 s for the whole
@@ -3557,6 +3569,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     integration_access_orgs
     link_connector_orgs
     integrations_catalog_orgs
+    maps_route_orgs
     mcp_mail_precedence_orgs
     mcp_oauth_own_client_orgs
     member_usage_orgs

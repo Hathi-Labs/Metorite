@@ -607,7 +607,9 @@ export function familyOf(name: string): CardFamily | undefined {
 // ── Generative UI: an ask or an answer ─────────────────────────────────────
 
 /** The templates the member fills in and submits. */
-export const ASK_TEMPLATES: ReadonlySet<string> = new Set(["formCard", "optionPicker", "planCard"]);
+export const ASK_TEMPLATES: ReadonlySet<string> = new Set([
+  "formCard", "optionPicker", "planCard", "crmSetupUnderstood", "crmSetupPath",
+]);
 
 const MAX_DEPTH = 20;
 

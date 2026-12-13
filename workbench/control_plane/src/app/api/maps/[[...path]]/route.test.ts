@@ -11,10 +11,16 @@
 //  - parse a 200 as JSON -> "passes the bytes of a 200".
 //  - drop the If-None-Match header (fix round 1) -> "forwards If-None-Match only, and passes a 304".
 //  - send the 304 with the body path -> "forwards If-None-Match only, and passes a 304".
+//
+// STU-MAPS MAPS-2 D6 (task 6250), the POST of a route. Mutations run on 2026-12-13:
+//  - drop the `sameOrigin` check of POST -> "a route from another site gets 403".
+//  - send the body as it came (`text`) -> "sends only the two numbers of each point".
+//  - drop `Retry-After` from the route headers -> "passes the answer of the gateway".
 import { beforeEach, describe, expect, it } from "vitest";
 import { vi } from "vitest";
 import { NextRequest, NextResponse } from "next/server";
 import { TILE_MAX_ZOOM } from "@/lib/maps/requests";
+import { ROUTE_WORDS } from "@/lib/maps/route";
 
 const state: { identity: unknown; fail: boolean } = { identity: { email: "a@example.com" }, fail: false };
 const seen: { url: string; init: RequestInit }[] = [];
@@ -34,7 +40,7 @@ vi.mock("@/lib/gateway", async (importActual) => ({
   },
 }));
 
-import { GET } from "./route";
+import { GET, POST } from "./route";
 
 const SAME_ORIGIN = { "sec-fetch-site": "same-origin" };
 const ctx = (path?: string[]) => ({ params: Promise.resolve({ path }) });
@@ -187,5 +193,67 @@ describe("/api/maps proxy", () => {
     state.fail = true;
     const res = await get(["tiles", "0", "0", "0"]);
     expect(res.status).toBe(502);
+  });
+});
+
+describe("POST /api/maps/route (STU-MAPS MAPS-2 D6)", () => {
+  const A = { lat: 12.975601, lng: 77.606543 };
+  const B = { lat: 12.950743, lng: 77.584777 };
+  const post = (path: string[], body: unknown, headers: Record<string, string> = SAME_ORIGIN) =>
+    POST(new NextRequest(`http://x/api/maps/${path.join("/")}`, {
+      method: "POST", headers: { ...headers, "content-type": "application/json" },
+      body: typeof body === "string" ? body : JSON.stringify(body),
+    }), ctx(path));
+
+  it("sends only the two numbers of each point and the profile to the gateway, with the session", async () => {
+    reply = () => new Response(JSON.stringify({ distance_m: 4301 }), { status: 200, headers: { "Content-Type": "application/json" } });
+    const res = await post(["route"], { points: [{ ...A, label: "Acme site", id: "r1" }, B], profile: "bike" });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ distance_m: 4301 });
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    expect(seen.map((s) => s.url)).toEqual(["http://gw.test/maps/route"]);
+    expect(seen[0].init.method).toBe("POST");
+    expect(seen[0].init.headers).toEqual({ Authorization: "Bearer internal", "Content-Type": "application/json" });
+    expect(JSON.parse(String(seen[0].init.body))).toEqual({ points: [A, B], profile: "bike" });
+  });
+
+  it("a route from another site gets 403, and no session gets 401, and no gateway call runs", async () => {
+    const others: Record<string, string>[] = [{}, { "sec-fetch-site": "cross-site" }];
+    for (const headers of others) {
+      expect((await post(["route"], { points: [A, B] }, headers)).status).toBe(403);
+    }
+    state.identity = null;
+    expect((await post(["route"], { points: [A, B] })).status).toBe(401);
+    expect(seen).toEqual([]);
+  });
+
+  it("a body outside the grammar, or past 4 KiB, gets 400 and never 404, and no gateway call runs", async () => {
+    const bad: unknown[] = [
+      "not json", { points: [A] }, { points: [A, { lat: 91, lng: 0 }] }, { points: [A, B], profile: "plane" },
+      { points: [A, B], pad: "x".repeat(5000) }, [A, B],
+    ];
+    for (const body of bad) {
+      const res = await post(["route"], body);
+      expect(res.status, JSON.stringify(body).slice(0, 40)).toBe(400);
+      expect((await res.json()).detail).toEqual({ code: "bad_map_request", message: ROUTE_WORDS.bad });
+    }
+    for (const path of [[], ["route", "x"], ["tiles"], ["routes"]]) expect((await post(path, { points: [A, B] })).status).toBe(400);
+    expect(seen).toEqual([]);
+  });
+
+  it("passes the answer of the gateway with its status, its body and Retry-After", async () => {
+    for (const [status, code] of [[404, null], [422, "no_route"], [429, "maps_daily_cap"], [502, "maps_upstream"], [503, "maps_route_unavailable"]] as const) {
+      const body = code ? { detail: { code, message: "words" } } : { detail: "Not Found" };
+      reply = () => new Response(JSON.stringify(body), {
+        status, headers: { "Content-Type": "application/json", "Retry-After": "60", "X-Other": "1" },
+      });
+      const res = await post(["route"], { points: [A, B] });
+      expect(res.status).toBe(status);
+      expect(await res.json()).toEqual(body);
+      expect(res.headers.get("retry-after")).toBe("60");
+      expect(res.headers.get("x-other")).toBeNull();
+    }
+    state.fail = true;
+    expect((await post(["route"], { points: [A, B] })).status).toBe(502);
   });
 });
