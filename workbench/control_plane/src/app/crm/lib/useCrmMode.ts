@@ -482,6 +482,15 @@ export function useMapFlagKnown(enabled: boolean): boolean | null {
   return body?.map === true;
 }
 
+/**
+ * CRM-SET SET-2 (task 6265): true when this Native CRM may be set up in a chat
+ * with Mira (`setup_chat` of `GET /crm/mode`, behind `CRM_SETUP_CHAT_ORGS`). The
+ * same one read as the labels. The apply route checks the flag again.
+ */
+export function useSetupChatFlag(enabled: boolean): boolean {
+  return useModeBody(enabled)?.setup_chat === true;
+}
+
 export type CoreStatesState = {
   /** `null` with no `entities` block: the rail and `/crm` draw as before. */
   states: CoreStates | null;

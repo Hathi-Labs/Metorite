@@ -233,6 +233,12 @@ export interface StoredShell {
    */
   buddy_hello_at: string | null;
   /**
+   * When the member chose "I'll set it up myself" on the empty CRM (CRM-SET
+   * SET-2, task 6265). ISO 8601, the server's time, first write wins. A layout
+   * save never sends it. `closeCrmStart` alone writes it.
+   */
+  crm_start_closed_at: string | null;
+  /**
    * "Open on" for each app with a Home (AH-1, `navigation_shell.md` §4.6.5):
    * pane href → `"home"` or `"last"`. A missing app opens on Home. `null`:
    * the member never chose. A layout save never sends it (`bodyFor`), and the
@@ -251,6 +257,7 @@ export const EMPTY_SHELL: StoredShell = {
   chat_first_message_at: null,
   tour_seen_at: null,
   buddy_hello_at: null,
+  crm_start_closed_at: null,
   openOn: null,
 };
 

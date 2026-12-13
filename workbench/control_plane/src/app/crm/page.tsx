@@ -59,6 +59,7 @@ import { hasCapability } from "@/lib/access";
 import { railClass, useRailFold } from "@/lib/railFold";
 import { AccessSection } from "./components/AccessPanel";
 import SetupHubSection from "./components/SetupHub";
+import { SetupStartPanel } from "./components/SetupStart";
 import CrmBoundary from "./components/CrmBoundary";
 import CrmHome from "./components/CrmHome";
 import ConvertModal from "./components/ConvertModal";
@@ -1570,6 +1571,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
               onDismiss={ctx.onDismissConnectCard}
             />
           ) : null}
+          {!showHome && <SetupStartPanel mode={ctx.mode} isAdmin={ctx.isAdmin} />}
           {ctx.mode === "mirror" && <MirrorNote />}
           {ctx.mode === "mirror" && mirrorStalled(ctx.connection) && (
             // CRM-X0: the banner leads to the setup hub, which offers the fix.
