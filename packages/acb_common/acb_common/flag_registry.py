@@ -1451,14 +1451,17 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_crm_large_reads.py.
     crm_long_read_orgs: str = ""
 
-    # `crm_map_orgs` (CRX rung 11, crm_complete.md §18, STU-MAPS MAPS-1a D1)
-    # lists the organization ids whose CRM draws the map of CRX 11d to 11g, in
-    # the grammar of `crm_orgs`. Default empty means NO organization. The tile
-    # and boundary routes of `/maps` also open for a listed org. The one reader
-    # is `acb_common.maps_flag.tiles_on`, which also reads `maps_orgs`. A
-    # `*_ORGS` key, so a SIGHUP reload applies it (`docs/flag_reload.md`). A
-    # tile holds no data of the org and spends nothing, so a flip on a box is
-    # gate `enforcement-flip`. Fence: tests/unit/test_maps_routes.py.
+    # `crm_map_orgs` (CRX rung 11d, task 6243, 2026-12-13) lists the
+    # organization ids that get the Map layout beside List and Board on the
+    # four lists (`crm_complete.md` §18, 11d), in the grammar of `crm_orgs`. An
+    # org needs `crm_places_orgs` too, because a map has nothing to draw with
+    # no place. Default empty means NO organization: `GET /crm/mode` leaves out
+    # `map`, `GET /crm/map/{entity}` answers 404, and no layout is offered. The
+    # one reader is `gateway.routes.crm.flags.map_allowed`. A `*_ORGS` key, so
+    # a SIGHUP reload applies it (`docs/flag_reload.md`). A name in the list
+    # spends nothing, so a flip on a box is gate `enforcement-flip`. Fence:
+    # tests/unit/test_crm_map_points_r8.py. The tile routes of `/maps` also
+    # open for a listed org (`acb_common.maps_flag.tiles_on`, STU-MAPS MAPS-1a).
     crm_map_orgs: str = ""
 
     # `crm_meetings_orgs` (CRX rung 8c, task 6175, 2026-12-11) lists the
@@ -1583,6 +1586,21 @@ class FlagRegistry(BaseSettings):
     # `gateway.routes.crm.flags`. 🔴 A flip on a box is gate
     # `enforcement-flip`. Fence: tests/unit/test_crm_pipelines_native.py.
     crm_pipelines_orgs: str = ""
+
+    # `crm_places_orgs` (CRX rung 11a, task 6240, 2026-12-12) lists the
+    # organization ids whose leads, contacts and companies get a place
+    # (`crm_complete.md` §18, 11a), in the grammar of `crm_orgs`. On the list,
+    # a write takes a PIN, a city, a state and a country, and fills the rest
+    # from the lookup files of `gateway/places_data`. A read of a record holds
+    # `place`, and the lists take `place.country`, `place.state`,
+    # `place.city` and `place=none`. Default empty means NO organization:
+    # `GET /crm/mode` leaves out `places`, `/crm/places/lookup` answers 404,
+    # and a place field or filter is left out as before. The one reader is
+    # `gateway.routes.crm.flags.places_allowed`. A `*_ORGS` key, so a SIGHUP
+    # reload applies it (`docs/flag_reload.md`). A name in the list spends
+    # nothing, so a flip on a box is gate `enforcement-flip`. Fence:
+    # tests/unit/test_crm_places_r8.py.
+    crm_places_orgs: str = ""
 
     # `crm_prices_orgs` (CRX rung 10f-1, task 6199, 2026-12-12) lists the
     # organization ids whose members read and change the prices of the catalog

@@ -450,6 +450,38 @@ export function useStageRulesFlag(enabled: boolean): boolean {
   return useModeBody(enabled)?.stage_rules === true;
 }
 
+/**
+ * CRX 11a (task 6240): true when this Native CRM gives each lead, contact and
+ * company a place (`places` of `GET /crm/mode`, behind `CRM_PLACES_ORGS`). The
+ * same one read as the labels. Each write, read and filter of the gateway reads
+ * the flag again.
+ */
+export function usePlacesFlag(enabled: boolean): boolean {
+  return useModeBody(enabled)?.places === true;
+}
+
+/**
+ * The same flag for the address of the page: `null` while the mode read runs,
+ * so a place filter of a link waits for the answer and is not dropped first.
+ */
+export function usePlacesFlagKnown(enabled: boolean): boolean | null {
+  const { body, loading } = useModeRead(enabled);
+  if (enabled && loading && body === null) return null;
+  return body?.places === true;
+}
+
+/**
+ * CRX 11d (task 6243): `null` while the mode read runs, then true when this Native CRM has the
+ * Map layout (`map` of `GET /crm/mode`, behind `CRM_MAP_ORGS` and `CRM_PLACES_ORGS`). The address
+ * waits for the answer, so a `?layout=map` link is not dropped first. The points read checks the
+ * flag again, so the gateway stays the boundary.
+ */
+export function useMapFlagKnown(enabled: boolean): boolean | null {
+  const { body, loading } = useModeRead(enabled);
+  if (enabled && loading && body === null) return null;
+  return body?.map === true;
+}
+
 export type CoreStatesState = {
   /** `null` with no `entities` block: the rail and `/crm` draw as before. */
   states: CoreStates | null;

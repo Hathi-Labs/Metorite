@@ -325,12 +325,12 @@ _READERS = {
     "CRM_JOURNEY_STRIP_ORGS": ("gateway.routes.crm.flags", "journey_strip_allowed"),
     "CRM_LEAD_ASSIGN_ORGS": ("gateway.routes.crm.flags", "lead_assign_allowed"),
     "CRM_LEAD_POINTS_ORGS": ("gateway.routes.crm.flags", "lead_points_allowed"),
-    # STU-MAPS MAPS-1a D1: the tile routes open for an org on either map flag.
-    "CRM_MAP_ORGS": ("acb_common.maps_flag", "tiles_on"),
+    "CRM_MAP_ORGS": ("gateway.routes.crm.flags", "map_allowed"),
     "CRM_MEETINGS_ORGS": ("gateway.routes.crm.flags", "meetings_allowed"),
     "CRM_MERGE_ORGS": ("gateway.routes.crm.flags", "merge_allowed"),
     "CRM_MIRROR_JOURNEY_ORGS": ("gateway.routes.crm.flags", "mirror_journey_allowed"),
     "CRM_MODULES_ORGS": ("gateway.routes.crm.flags", "modules_allowed"),
+    "CRM_PLACES_ORGS": ("gateway.routes.crm.flags", "places_allowed"),
     "CRM_PRICES_ORGS": ("gateway.routes.crm.flags", "prices_allowed"),
     "CRM_PRODUCTS_ORGS": ("gateway.routes.crm.flags", "products_allowed"),
     "CRM_RECYCLE_BIN_ORGS": ("gateway.routes.crm.flags", "recycle_bin_allowed"),
@@ -405,8 +405,12 @@ _READERS = {
 
 
 #: A flag → the flag that its reader needs too.
-_NEEDS = {"CRM_COHORTS_ORGS": "CRM_FUNNEL_ORGS", "CRM_MERGE_ORGS": "CRM_RECYCLE_BIN_ORGS",
-          "TEAM_CHATS_CONNECT_ORGS": "TEAM_CHATS_ORGS"}
+_NEEDS = {
+    "CRM_COHORTS_ORGS": "CRM_FUNNEL_ORGS",
+    "CRM_MAP_ORGS": "CRM_PLACES_ORGS",
+    "CRM_MERGE_ORGS": "CRM_RECYCLE_BIN_ORGS",
+    "TEAM_CHATS_CONNECT_ORGS": "TEAM_CHATS_ORGS",
+}
 
 
 @pytest.mark.parametrize("flag", sorted(_READERS))

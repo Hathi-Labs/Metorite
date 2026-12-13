@@ -6,7 +6,7 @@ Gate: AGENT-SAFE for each build. Each flag flip is OWNER-GATE (`enforcement-flip
 
 Verified against code at `b29e18ae20` (`origin/main`), 2026-12-12. That head holds `crm_complete.md` §18 (CRX rung 11, task 6236). Task 6235. The spike is commit `7f1ecaa7cd` on the branch `stu-maps-spike`.
 
-**Status (2026-12-13): `main` holds CRX 11c and 11c-b (PR 4545 and PR 4558). MAPS-1a-i is BUILT (PR 4561, task 6249), and MAPS-1a-ii is BUILT on the branch `maps-1a-ii-mt-217f0d18` (task 6291). Both are dark and wait for merge.** The street map file is not on the box yet (a `deploy-write` step, `docs/street_map.md`). MAPS-1b to MAPS-6 are not built.
+**Status (2026-12-13): `main` holds CRX 11c and 11c-b (PR 4545 and PR 4558). `main` holds MAPS-1a-i too (PR 4561, task 6249), dark. MAPS-1a-ii is BUILT on the branch `maps-1a-ii-mt-217f0d18` (PR 4570, task 6291), dark, and waits for merge.** The street map file is not on the box yet (a `deploy-write` step, `docs/street_map.md`). MAPS-1b to MAPS-6 are not built.
 
 The order is CRX 11c (task 6242), then MAPS-1a, MAPS-1b and MAPS-2. Tasks 6249 to 6254 hold MAPS-1 to MAPS-6. MAPS-1 is split: MAPS-1a keeps task 6249, and MAPS-1b has no task yet. `ai_studio.md` §12 records the answer to STU-Q8, and §14 holds the index lines.
 
@@ -190,6 +190,10 @@ MapView({
   onViewChange?,  // (view) => void, on each move
   onMoveEnd?,     // ({ view, bounds: [west, south, east, north] }) => void
   fit?,           // "markers" (default) | "none" | [west, south, east, north]
+  // added by CRX 11d: bubbles that the server counted, past MAX_CLUSTERED points
+  bubbles?,       // [{ id, lat, lng, count }], drawn as clusters with their count, never joined
+  onBubbleClick?, // (id) => void
+  // a marker also takes `approximate: true` (CRX 11d): the pin draws hollow, in its own colour
   // the frame
   height?,        // px, default 360, from 160 to 960
   emptyText?,     // the words of the "nothing to show" state
@@ -512,7 +516,7 @@ Then run `bash scripts/dev_up.sh` with the small extract of 11c, put the org on 
 1a-i is BUILT on the branch `maps-1a-i-mt-692e08de` (task 6249), dark. "Built (1a-ii)" below holds the frame half.
 
 - **What is built.** D1, D5, D6 and D8 to D10. Done-when 6, 7, 8 and 14, and the fence of 10 (`map_tile_bytes` in the twins and the golden file).
-- **The flags.** `MAPS_ORGS` and `CRM_MAP_ORGS` are in `flag_registry.py`, and `acb_common/maps_flag.py` holds `maps_on` and `tiles_on`. Neither flag is in `OWNER_ONLY_FLAGS`, because a tile spends nothing. The flip of `MAPS_ORGS` stays an `enforcement-flip`, after the owner preview.
+- **The flags.** `MAPS_ORGS` and `CRM_MAP_ORGS` are in `flag_registry.py`, and `acb_common/maps_flag.py` holds `maps_on` and `tiles_on`. CRX 11d (PR 4560) registered `CRM_MAP_ORGS` first, with its reader `crm.flags.map_allowed`. 1a-i keeps that entry, and `tiles_on` reads the same field. Neither flag is in `OWNER_ONLY_FLAGS`, because a tile spends nothing. The flip of `MAPS_ORGS` stays an `enforcement-flip`, after the owner preview.
 - **The dependency.** `pmtiles` 3.8.1 of Protomaps (BSD 3-Clause, pure Python). The lock pins 3.8.1, because 3.8.2 is two days old and changes only the writer.
 - **What the build chose.**
   - The cap counts each member, as D6 says, inside the key space of the org. It counts the tile route and the boundary route together.
@@ -523,7 +527,7 @@ Then run `bash scripts/dev_up.sh` with the small extract of 11c, put the org on 
 
 ### Built (1a-ii), 2026-12-13
 
-1a-ii is BUILT on the branch `maps-1a-ii-mt-217f0d18` (task 6291), dark. The branch starts from 1a-i (PR 4561).
+1a-ii is BUILT on the branch `maps-1a-ii-mt-217f0d18` (task 6291), dark. PR 4570 holds it, on top of 1a-i (PR 4561, merged).
 
 - **What is built.** D2, D3 and D4, and the credit opener of D2. Done-when 1 to 5, 9, 11, 12 and 13. D7 holds by construction, because the lane never reads the door.
 - **Done-when 3 holds in a real browser.** `e2e/studio-map-frame.spec.ts` runs the real `CustomScreen` on the fixture street map, in the `ci` project.
@@ -549,7 +553,7 @@ Then run `bash scripts/dev_up.sh` with the small extract of 11c, put the org on 
   - The strip of the IDE compiles with the map fact too (`compileStrip` of `useScreenCompile.ts`). So the strip and the Stage give one verdict and one cache entry for each screen.
   - The kit reads a refusal of the lane as a page answer (`laneError`): a full lane is a 429, which the probe shows as busy. A lane that cannot send is a fetch that threw, as on a page. `probeVerdict` of `tileLoader.ts` holds the one rule of the probe.
   - The probes of `e2e/studio-map-frame.spec.ts` are `no-cors` to paths with open CORS, and no probe request may reach the network. So only the CSP can make them pass.
-  - The branch holds 11c-b: `main` and 1a-i merged in on 2026-12-13.
+  - `main` holds 1a-i (squash `9e678ff022`), 11c-b and CRX 11d, and the branch merged `main` on 2026-12-13.
 - **The fences of done-when 1 and 9.** Done-when 1 is also in `screenCompile.test.ts`. The version pins of done-when 9 are in `screenVendors.test.ts`, where the pins of each library are, and not in `screenAssetBuild.test.ts`.
 - **The outside kit.** `screen_imports.json` gains two refusal cases and no library. The bundled check holds the dark list, and it never opens it.
 - **A category colour in a frame.** Each `--cat-N` reads the muted ink in a frame (task 4884). So `colorBy` with `category` draws one colour in a screen.

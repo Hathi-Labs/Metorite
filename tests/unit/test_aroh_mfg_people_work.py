@@ -25,6 +25,11 @@ ID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 PHONE_RE = re.compile(r"^\+91 98000 000\d\d$")
 
 
+TASK_A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+TASK_B = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+TASK_C = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+
+
 class FakeCursor:
     def __init__(self, rows=(), rowcount=1):
         self.rows = list(rows)
@@ -49,6 +54,10 @@ class FakeConn:
             return FakeCursor([("11111111-1111-4111-8111-111111111111",)])
         if "count(*)" in sql:
             return FakeCursor([(0,)])
+        if sql == work.DELETE_SPACE_TASKS:
+            return FakeCursor([(TASK_A,), (TASK_B,)])
+        if sql == work.DELETE_PERSONAL:
+            return FakeCursor([(TASK_C,)])
         return FakeCursor(rowcount=1)
 
     @contextmanager
@@ -197,15 +206,16 @@ def block_bodies(ctx):
     return out
 
 
-def test_calendar_covers_every_working_day_from_minus_28_to_plus_13(seeded):
+def test_calendar_covers_every_day_from_minus_28_to_plus_13(seeded):
     ctx, _ = seeded
     per_day = Counter(day_of(b["scheduled_start"]) for b in block_bodies(ctx))
-    want = {ctx.anchor + timedelta(days=o) for o in range(-28, 14)
-            if (ctx.anchor + timedelta(days=o)).weekday() != 6}
+    want = {ctx.anchor + timedelta(days=o) for o in range(-28, 14)}
     assert set(per_day) == want
     for d, n in per_day.items():
         if d.weekday() < 5:
             assert 4 <= n <= 6, (d, n)
+        else:
+            assert 1 <= n <= 2, (d, n)  # a lighter weekend, a Sunday included
 
 
 def test_blocks_are_ist_and_end_after_they_start(seeded):
@@ -389,7 +399,7 @@ def test_reset_deletes_only_inside_the_org():
     work.reset(ctx)
     people.reset(ctx)
     deletes = [(s, p) for s, p in ctx.conn.calls if s.startswith("DELETE")]
-    assert len(deletes) == 5
+    assert len(deletes) == 6
     for sql, params in deletes:
         assert "WHERE organization_id = %s" in sql
         assert params[0] == ORG
@@ -406,6 +416,54 @@ def test_reset_deletes_only_inside_the_org():
     assert set(events[2]) == work.event_titles(world)
     clear = next(p for s, p in ctx.conn.calls if s == people.CLEAR_SKILLS)
     assert clear == (ORG, people.MARK)
+
+
+def test_reset_removes_the_tombstones_of_its_own_tasks_only():
+    """Migration 168's trigger writes a tombstone for each deleted task. Reset
+    deletes exactly the tombstones of the task ids that its two task deletes
+    returned, inside the bound org, so the table stays flat across resets."""
+    ctx = make_ctx()
+    work.reset(ctx)
+    sqls = [s for s, _ in ctx.conn.calls]
+    assert work.DELETE_TOMBSTONES in sqls
+    params = next(p for s, p in ctx.conn.calls if s == work.DELETE_TOMBSTONES)
+    assert params[0] == ORG
+    assert sorted(params[1]) == sorted([TASK_A, TASK_B, TASK_C])
+    # The tombstones go after the tasks, and the statement is scoped.
+    assert sqls.index(work.DELETE_TOMBSTONES) > sqls.index(work.DELETE_PERSONAL)
+    sql = squash(work.DELETE_TOMBSTONES)
+    assert "WHERE organization_id = %s" in sql and "task_id = ANY(%s::uuid[])" in sql
+    assert sql.count("%s") == 2 and " OR " not in sql.upper()
+
+
+def test_a_reset_that_deletes_no_task_deletes_no_tombstone():
+    ctx = make_ctx()
+    ctx.conn.execute = lambda sql, params=(): (
+        ctx.conn.calls.append((sql, tuple(params))) or FakeCursor([]))
+    work.reset(ctx)
+    assert work.DELETE_TOMBSTONES not in [s for s, _ in ctx.conn.calls]
+
+
+def test_every_day_of_the_window_has_blocks_and_events_sunday_the_lightest():
+    """The demo may run on any day, so the Calendar Day view of a Sunday has
+    rows. A weekend has fewer and shorter blocks than a weekday."""
+    blocks = work.calendar_blocks(world, monday_of(date(2026, 12, 14)))
+    by_day = Counter(b.offset for b in blocks)
+    for off in range(work.CAL_FIRST, work.CAL_LAST + 1):
+        assert by_day[off] >= 1, off
+    sundays = [o for o in range(work.CAL_FIRST, work.CAL_LAST + 1) if o % 7 == 6]
+    assert len(sundays) == 6
+    for shift in (0, 6):
+        ev = Counter(e.offset for e in work.calendar_events(world, shift))
+        for o in sundays:
+            assert ev[o] >= 1, (shift, o)
+
+    def mins(b):
+        return (b.end[0] * 60 + b.end[1]) - (b.start[0] * 60 + b.start[1])
+    for o in sundays:
+        sun = [b for b in blocks if b.offset == o]
+        wk = [b for b in blocks if b.offset == o - 5]
+        assert len(sun) < len(wk) and sum(map(mins, sun)) < sum(map(mins, wk))
 
 
 def squash(sql: str) -> str:
@@ -426,6 +484,7 @@ RESET_CLAUSES = {
         "SELECT id FROM pm_projects WHERE organization_id = %s",
         "lower(personal_owner) = lower(%s)", "title = ANY(%s)",
         "lower(created_by) = lower(%s)", "source = %s"),
+    "DELETE_TOMBSTONES": ("WHERE organization_id = %s", "task_id = ANY(%s::uuid[])"),
     "DELETE_EVENTS": (
         "organization_id = %s", "lower(owner_email) = lower(%s)",
         "kind = 'event'", "source = 'metorite'", "title = ANY(%s)",
@@ -441,7 +500,7 @@ def test_each_reset_statement_keeps_every_scope_clause(name):
     # One placeholder for each parameter that reset passes.
     assert sql.count("%s") == {"SELECT_SPACES": 4, "DELETE_SPACE_TASKS": 2,
                                "DELETE_SPACES": 2, "DELETE_PERSONAL": 6,
-                               "DELETE_EVENTS": 4}[name]
+                               "DELETE_TOMBSTONES": 2, "DELETE_EVENTS": 4}[name]
     assert " OR " not in sql.upper()
 
 
@@ -588,14 +647,15 @@ def test_events_fill_the_past_weeks_and_lightly_the_next_two(seeded):
             continue
         if d.weekday() < 5:
             assert per_day[d] == 3, d
-        elif d.weekday() == 5:
+        elif d.weekday() >= 5:
             assert per_day[d] == 1, d
     ahead = sum(n for d, n in per_day.items() if d >= run)
     assert 1 <= ahead <= 8
     for d, n in per_day.items():
         if d >= run:
             assert n <= 1, d
-    assert all(d.weekday() != 6 for d in per_day)
+    sundays = [d for d in per_day if d.weekday() == 6]
+    assert len(sundays) == 6  # the Day view of a Sunday has a row
 
 
 def test_events_are_the_owners_own_and_invite_nobody(seeded):

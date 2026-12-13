@@ -210,6 +210,6 @@ export function pointColor(marker: MapMarker, colorBy: MapColorBy | undefined, p
   const raw = marker.props?.[colorBy.key];
   if (raw === undefined || raw === null || String(raw).trim() === "") return palette.token("muted-foreground");
   const value = String(raw);
-  if (colorBy.scale === "status") return palette.token(HUE_TOKENS[resolveHue({ stageType: value, name: value })]);
+  if (colorBy.scale === "status") return palette.token(HUE_TOKENS[resolveHue({ color: value, stageType: value, name: value })]);
   return palette.token(`cat-${hashSlot(value) + 1}` as MapToken);
 }

@@ -47,8 +47,10 @@ import {
 import type { CrmRefusal } from "../lib/store";
 import { DEFAULT_LEAD_LIST, leadPipelineOptions } from "../lib/pipelines";
 import type { DealPipeline, EntitySlug } from "../lib/types";
-import { useFieldLayout, useSourceLabels } from "../lib/useCrmMode";
+import { useFieldLayout, usePlacesFlag, useSourceLabels } from "../lib/useCrmMode";
+import { EMPTY_FORM, formEmpty, placeBodyNew, type PlaceForm } from "../lib/places";
 import FieldInput from "./FieldInput";
+import PlaceGroup from "./PlaceGroup";
 import RecordPicker from "./RecordPicker";
 
 type FixedField = {
@@ -168,6 +170,13 @@ export function QuickCreateForm({
   const [company, setCompany] = useState<Pick | null>(null);
   const [contact, setContact] = useState<Pick | null>(null);
 
+  // CRX 11a: the Place group of a lead, a contact and a company, on the flag
+  // only. A deal reads the place of its company.
+  const takesPlace = usePlacesFlag(!locked) && entity !== "deals";
+  const [place, setPlace] = useState<PlaceForm>(EMPTY_FORM);
+  // False while a typed PIN waits for its lookup: Create waits too.
+  const [placeReady, setPlaceReady] = useState(true);
+
   const pipes = entity === "leads" && !locked && leadPipelines?.length ? leadPipelines : null;
   const [pipe, setPipe] = useState(leadPipelineId ?? DEFAULT_LEAD_LIST);
 
@@ -202,7 +211,7 @@ export function QuickCreateForm({
   }
 
   function submit() {
-    if (missing.length) return;
+    if (missing.length || (takesPlace && !placeReady)) return;
     const body: Record<string, unknown> = {};
     for (const field of form.fields) {
       const value = (values[field.key] ?? "").trim();
@@ -219,6 +228,8 @@ export function QuickCreateForm({
     setChecked(errors);
     if (Object.keys(errors).length > 0) return;
     if (custom) body.custom = custom;
+    // What the group shows: an input cleared beside a PIN stays empty.
+    if (takesPlace && !formEmpty(place)) body.place = placeBodyNew(place);
     setSent(true);
     setChangedSince([]);
     void onCreate(body);
@@ -305,6 +316,9 @@ export function QuickCreateForm({
             />
           </PickerRow>
         )}
+        {takesPlace && (
+          <PlaceGroup value={place} onChange={setPlace} disabled={saving} onReady={setPlaceReady} />
+        )}
         {groups.length > 0 && (
           <CustomFieldGroups
             groups={groups}
@@ -332,7 +346,7 @@ export function QuickCreateForm({
         <Button
           size="sm"
           loading={saving}
-          disabled={saving || missing.length > 0}
+          disabled={saving || missing.length > 0 || (takesPlace && !placeReady)}
           onClick={submit}
         >
           Create
