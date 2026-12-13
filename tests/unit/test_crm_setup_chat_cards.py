@@ -58,5 +58,6 @@ async def test_a_card_that_fails_to_draw_never_fails_the_setup(monkeypatch: pyte
 def test_the_prompt_sends_mira_through_the_cards_and_never_writes_before_apply() -> None:
     text = (REPO / "apps/agents/agent-crm/instructions.md").read_text(encoding="utf-8")
     for needle in ("crmSetupUnderstood", "crmSetupPath", "crm_apply_setup", "Never call it before Apply",
-                   "I'll set it up myself"):
+                   "I'll set it up myself",
+                   "ONLY when `crm_apply_setup` is one of"):
         assert needle in text, needle

@@ -30,6 +30,7 @@ import {
 } from "@/lib/crmSetupCards";
 import { sentFormValues } from "@/lib/askOutcome";
 import { cardExit, isDeclinedAnswer } from "@/lib/declineAnswer";
+import { ANSWERED_IN_CHAT } from "@/lib/typedAnswer";
 import { TYPE } from "@/lib/typeScale";
 
 type Data = Record<string, unknown>;
@@ -39,9 +40,11 @@ interface Ctx { onAction?: (message: string) => void; answered?: string; onDecli
 function useAsk(ctx?: Ctx) {
   const declined = isDeclinedAnswer(ctx?.answered);
   const [sentHere, setSent] = useState(false);
-  const sent = sentHere || (!!ctx?.answered && !declined);
+  // An answer typed in the chat closes the card with no press. It is no "sent".
+  const inChat = ctx?.answered === ANSWERED_IN_CHAT;
+  const sent = sentHere || (!!ctx?.answered && !declined && !inChat);
   const inert = !ctx?.onAction && !sent && !declined;
-  const locked = sent || inert || declined;
+  const locked = sent || inert || declined || inChat;
   const exit = useRef(cardExit());
   useEffect(() => {
     if (!locked) exit.current = cardExit();
@@ -59,7 +62,7 @@ function useAsk(ctx?: Ctx) {
     if (!off || locked) return;
     exit.current.decline(off);
   };
-  return { declined, sent, inert, locked, submit, decline, canDecline: !!ctx?.onDecline && !locked };
+  return { declined, sent, inChat, inert, locked, submit, decline, canDecline: !!ctx?.onDecline && !locked };
 }
 
 const PENCIL = "Pencil";
@@ -122,6 +125,9 @@ export function CrmSetupUnderstood({ data, ctx }: { data: Data; ctx?: Ctx }) {
           </div>
         )}
         {ask.declined && <DeclinedNote className="mt-3" />}
+        {ask.inChat && (
+          <div role="status" className="mt-3" style={MUTED}>Answered in the chat. Nothing was made.</div>
+        )}
         {ask.sent && (
           <div role="status" className="mt-3 flex items-center gap-2">
             <Badge tone="success" icon="Check">Confirmed</Badge>
@@ -183,18 +189,17 @@ export function CrmSetupPath({ data, ctx }: { data: Data; ctx?: Ctx }) {
       stages: next ? pipe.stages.map((s, j) => (j === si ? next : s)) : pipe.stages.filter((_, j) => j !== si),
     })));
   const addStage = (pi: number) => {
-    setPipes((p) => p.map((pipe, i) => (i !== pi ? pipe : {
-      ...pipe,
-      // A new stage goes before a closing (won or lost) stage.
-      stages: (() => {
-        const at = pipe.stages.findIndex((s) => s.type === "won" || s.type === "lost");
-        const made: SetupStage = { name: "", type: "open", win: null };
-        const list = [...pipe.stages];
-        list.splice(at < 0 ? list.length : at, 0, made);
-        return list;
-      })(),
-    })));
-    setEditing(`${pi}:${pipes[pi]?.stages.findIndex((s) => s.type === "won" || s.type === "lost") ?? 0}`);
+    // A new stage goes before a closing (won or lost) stage, or at the end.
+    const stages = pipes[pi]?.stages ?? [];
+    const closing = stages.findIndex((s) => s.type === "won" || s.type === "lost");
+    const at = closing < 0 ? stages.length : closing;
+    setPipes((p) => p.map((pipe, i) => {
+      if (i !== pi) return pipe;
+      const list = [...pipe.stages];
+      list.splice(at, 0, { name: "", type: "open", win: null });
+      return { ...pipe, stages: list };
+    }));
+    setEditing(`${pi}:${at}`);
   };
   const rename = (pi: number, name: string) =>
     setPipes((p) => p.map((pipe, i) => (i === pi ? { ...pipe, name } : pipe)));
@@ -210,6 +215,7 @@ export function CrmSetupPath({ data, ctx }: { data: Data; ctx?: Ctx }) {
         {data.question != null && (
           <div className="mb-2" style={MUTED}><GenUiText text={str(data.question)} /></div>
         )}
+        <div className="mb-2" style={MUTED}>The % on a stage is the chance to win from there. Tap a stage to change it.</div>
         <div className="flex flex-col gap-2.5">
           {pipes.map((pipe, pi) => (
             <section key={pi} className={`${G_BLOCK} px-2.5 py-2`} data-setup-pipeline="">
@@ -249,6 +255,9 @@ export function CrmSetupPath({ data, ctx }: { data: Data; ctx?: Ctx }) {
           </div>
         )}
         {ask.declined && <DeclinedNote className="mt-3" />}
+        {ask.inChat && (
+          <div role="status" className="mt-3" style={MUTED}>Answered in the chat. Nothing was made.</div>
+        )}
         {ask.sent && (
           <div role="status" className="mt-3 flex items-center gap-2">
             <Badge tone="success" icon="Check">Plan sent</Badge>

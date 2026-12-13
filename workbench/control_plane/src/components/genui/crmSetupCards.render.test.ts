@@ -71,6 +71,12 @@ describe("Your sales path", () => {
     expect(html).not.toContain(">Apply<");
     expect(html).toContain("Plan sent");
   });
+  it("is no success when the member answered in the chat", () => {
+    const html = draw("crmSetupPath", PATH, { ...live, answered: "Answered in the chat" });
+    expect(html).not.toContain("Plan sent");
+    expect(html).not.toContain(">Apply<");
+    expect(html).toContain("Nothing was made");
+  });
   it("shows the decline note", () => {
     expect(draw("crmSetupPath", PATH, { ...live, answered: DECLINED_ANSWER })).toContain("Not answered");
   });

@@ -12,6 +12,8 @@
  * Pure, so the node-env vitest holds it. Fence: `crmSetupCards.test.ts`.
  */
 
+import { ANSWERED_IN_CHAT } from "@/lib/typedAnswer";
+
 export const UNDERSTOOD_LABEL = "That's right";
 export const PATH_LABEL = "Apply";
 
@@ -85,9 +87,13 @@ export function pipelinesFrom(raw: unknown): SetupPipeline[] {
     const stages: SetupStage[] = [];
     for (const s of list(o.stages)) {
       const so = rec(s);
-      const sn = (typeof s === "string" ? text(s) : text(so.name)).slice(0, NAME_MAX);
+      const full = (typeof s === "string" ? text(s) : text(so.name)).slice(0, NAME_MAX);
+      // "Contract signed (won)" is the stage "Contract signed", of type won. The
+      // CRM takes the name plain: it strips the suffix only from a string.
+      const suffix = /\s*\((won|lost)\)\s*$/i.exec(full);
+      const sn = suffix ? full.slice(0, suffix.index).trim() : full;
       if (!sn) continue;
-      const type = typeOf(sn, so.type);
+      const type = typeOf(full, so.type);
       stages.push({ name: sn, type, win: stageWin({ type, win: winOf(so.win_chance ?? so.win) }) });
     }
     out.push({ name: name.slice(0, NAME_MAX), kind: text(o.kind) === "lead" ? "lead" : "deal", stages });
@@ -130,6 +136,7 @@ export function pathCount(pipelines: SetupPipeline[]): string {
 
 /** The folded line of an answered card (`askOutcome`). */
 export function setupOutcome(name: string, answered: string): string {
+  if (answered === ANSWERED_IN_CHAT) return ANSWERED_IN_CHAT;
   const at = answered.indexOf(" — ");
   let body: Record<string, unknown> = {};
   try {

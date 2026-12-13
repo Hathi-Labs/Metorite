@@ -33,10 +33,14 @@ describe("the path", () => {
   it("reads stages, win chances and the won and lost rule", () => {
     const [sales, amc] = pipelinesFrom(PIPES);
     expect(sales.stages.map((s) => [s.name, s.type, s.win])).toEqual([
-      ["Enquiry", "open", null], ["Proposal", "open", 40], ["Won (won)", "won", 100], ["Lost (lost)", "lost", 0],
+      ["Enquiry", "open", null], ["Proposal", "open", 40], ["Won", "won", 100], ["Lost", "lost", 0],
     ]);
     expect(amc.stages[0].win).toBe(70);
     expect(pathCount([sales, amc])).toBe("2 pipelines · 5 stages");
+  });
+  it("takes the (won) and (lost) suffix off a name, also in an object", () => {
+    const [p] = pipelinesFrom([{ name: "S", stages: [{ name: "Contract signed (won)" }, "Dead (lost)"] }]);
+    expect(p.stages.map((s) => [s.name, s.type])).toEqual([["Contract signed", "won"], ["Dead", "lost"]]);
   });
   it("clamps a win chance", () => {
     expect([winOf(150), winOf(-4), winOf("x"), winOf(null)]).toEqual([100, 0, null, null]);
@@ -50,8 +54,8 @@ describe("the path", () => {
     expect(got.pipelines[0].stages).toEqual([
       { name: "Enquiry", type: "open" },
       { name: "Proposal", type: "open", win_chance: 40 },
-      { name: "Won (won)", type: "won", win_chance: 100 },
-      { name: "Lost (lost)", type: "lost", win_chance: 0 },
+      { name: "Won", type: "won", win_chance: 100 },
+      { name: "Lost", type: "lost", win_chance: 0 },
     ]);
   });
   it("leaves the win chance off a lead pipeline", () => {
@@ -67,5 +71,6 @@ describe("the folded line", () => {
     expect(setupOutcome("crmSetupUnderstood", understoodAnswer([{ text: "A", source: "" }])))
       .toBe("Confirmed · 1 line");
     expect(setupOutcome("crmSetupPath", "Apply")).toBe("Plan sent");
+    expect(setupOutcome("crmSetupPath", "Answered in the chat")).toBe("Answered in the chat");
   });
 });
