@@ -20,7 +20,7 @@ vi.mock("@/components/ui/MapView", () => ({
 }));
 
 import { PLACE_ZOOM } from "../lib/map";
-import { nearbyHref, placePoint } from "../lib/recordMap";
+import { followNearby, nearbyHref, placePoint } from "../lib/recordMap";
 import { placeOf } from "../lib/places";
 import { parseView } from "../lib/urlState";
 import RecordPlace from "./RecordPlace";
@@ -178,6 +178,31 @@ describe("Customers nearby", () => {
     const html = group({ id: "1", place: WHITEFIELD }, true);
     expect(html).toContain(`href="${HREF.replaceAll("&", "&amp;")}"`);
     expect(html.indexOf("Customers nearby")).toBeGreaterThan(html.indexOf("data-record-place-still"));
+  });
+
+  it("tells the page after a plain click, and after no other click", () => {
+    // The address is changed first, so the map that the page draws again reads it.
+    const order: string[] = [];
+    const history = { pushState: () => order.push("push"), replaceState: () => undefined };
+    const told = () => order.push("told");
+    const plain = { button: 0, metaKey: false, ctrlKey: false, shiftKey: false, altKey: false, preventDefault: () => undefined };
+    followNearby(plain, HREF, told, history);
+    expect(order).toEqual(["push", "told"]);
+    order.length = 0;
+    followNearby({ ...plain, ctrlKey: true }, HREF, told, history);
+    followNearby({ ...plain, button: 1 }, HREF, told, history);
+    expect(order).toEqual([]);
+  });
+
+  it("the page draws the map again on that press", () => {
+    // `MapLayout` reads its camera from the address once. Without a new key, a
+    // press from a record over the Companies map moves nothing.
+    const page = readFileSync(join(__dirname, "../page.tsx"), "utf-8");
+    expect(page).toContain("onNearby={() => setMapJump((was) => ({ ...was, pending: true }))}");
+    // In the render that closes the record, never in an effect: a later key
+    // lets the old map write its camera back.
+    expect(page).toContain("if (mapJump.pending && !view.record) setMapJump(");
+    expect(page).toMatch(/<MapLayout[\s\S]{0,200}key=\{mapJump\.key\}/);
   });
 
   it("reads a place with half a point as no point", () => {

@@ -84,6 +84,8 @@ type RecordActions = {
   onOpenContact: (contactId: string) => void;
   /** The related lists of a company or a contact (CRM-Q3). */
   related?: RelatedLists;
+  /** "Customers nearby" was pressed (CRX 11e): the page draws its map again. */
+  onNearby?: () => void;
   /** A related row opens that record. */
   onOpenRelated?: (entity: EntitySlug, id: string) => void;
   onRetryRelated?: () => void;
@@ -386,6 +388,7 @@ export function RecordPage({
   tags = null,
   tasks = null,
   map = false,
+  onNearby,
 }: {
   entity: EntitySlug;
   record: Row;
@@ -523,6 +526,7 @@ export function RecordPage({
                 saving={saving}
                 locked={mirrored}
                 map={map}
+                onNearby={onNearby}
                 onPatch={onPatch}
               />
             )}

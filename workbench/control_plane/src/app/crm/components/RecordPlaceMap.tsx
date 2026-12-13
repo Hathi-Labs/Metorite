@@ -11,51 +11,60 @@
  * - The box takes no pointer. The credit links of the part take it back by
  *   themselves, and the failed state takes it back here, for Try again.
  * - The zoom buttons of the part are hidden.
- * - A map key on the focused canvas stops before the engine reads it.
+ * - The canvas leaves the Tab order, so no key reaches the engine.
+ * - While the part loads or fails, the canvas is hidden. Else the pin shows
+ *   through the state, over its words.
  */
 
-import { useMemo, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useRef } from "react";
 
 import Button from "@/components/ui/Button";
 import MapView from "@/components/ui/MapView";
 import { fetchTransport, shellTokens } from "@/lib/maps/host";
 
-import { pushOnPlainClick } from "../lib/history";
 import { PLACE_ZOOM } from "../lib/map";
-import { nearbyHref, type MapPoint } from "../lib/recordMap";
+import { followNearby, nearbyHref, type MapPoint } from "../lib/recordMap";
 
 /** The height of the part, in px: its least one (`lib/maps/geo.ts`). */
 const HEIGHT = 160;
-
-/** The keys that the engine reads to move or zoom a map. `j` and `k` pass. */
-const MAP_KEYS = new Set(["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "+", "=", "-", "_"]);
-
-function stopMapKeys(event: KeyboardEvent) {
-  if (MAP_KEYS.has(event.key) && (event.target as HTMLElement).tagName === "CANVAS") event.stopPropagation();
-}
 
 export default function RecordPlaceMap({
   point,
   approximate,
   label,
+  onNearby,
 }: {
   point: MapPoint;
   /** True when the point is not the record's own: the pin draws hollow. */
   approximate: boolean;
   /** The place line, for the accessible name of the map. */
   label: string;
+  /** The member pressed "Customers nearby", and the address now holds that view. */
+  onNearby?: () => void;
 }) {
   const { lat, lng } = point;
   // Held stable, so a render of the sheet draws no new style.
   const markers = useMemo(() => [{ id: "record", lat, lng, approximate }], [lat, lng, approximate]);
   const href = nearbyHref(point);
 
+  // The engine makes its canvas after the first draw, and again on Try again.
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const leaveTabOrder = () => el.querySelectorAll("canvas").forEach((c) => (c.tabIndex = -1));
+    leaveTabOrder();
+    const watch = new MutationObserver(leaveTabOrder);
+    watch.observe(el, { childList: true, subtree: true });
+    return () => watch.disconnect();
+  }, []);
+
   return (
     <div data-record-place-map="" className="mt-2 space-y-1">
       <div
+        ref={box}
         data-record-place-still=""
-        onKeyDownCapture={stopMapKeys}
-        className="pointer-events-none [&_[role=alert]]:pointer-events-auto [&_div:has(>[aria-label='Zoom_in'])]:hidden"
+        className="pointer-events-none [&_[role=alert]]:pointer-events-auto [&_div:has(>[aria-label='Zoom_in'])]:hidden [&_[data-map-phase=failed]_canvas]:invisible [&_[data-map-phase=loading]_canvas]:invisible"
       >
         <MapView
           transport={fetchTransport}
@@ -75,7 +84,7 @@ export default function RecordPlaceMap({
         className="gap-1 text-xs"
         href={href}
         // A plain click changes the view with no server request (`history.ts`).
-        onClick={(event) => pushOnPlainClick(event, href)}
+        onClick={(event) => followNearby(event, href, onNearby)}
       >
         Customers nearby
       </Button>

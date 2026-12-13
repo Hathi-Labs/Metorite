@@ -5,6 +5,7 @@
 // `urlState.ts` and `map.ts` both import that file.
 // Fence: `components/recordPlaceMap.test.tsx`.
 
+import { pushOnPlainClick } from "./history";
 import { PLACE_ZOOM } from "./map";
 import type { Place } from "./places";
 import { parseView, viewHref } from "./urlState";
@@ -28,4 +29,19 @@ export function nearbyHref(point: MapPoint): string {
     layout: "map",
     mapView: { lat: point.lat, lng: point.lng, zoom: PLACE_ZOOM },
   });
+}
+
+/**
+ * The click of "Customers nearby". A plain click changes the view with no
+ * server request, and then tells the page. A map that is on screen reads its
+ * camera from the address once, so the page must draw it again (`onNearby`).
+ * A click with a modifier opens a new tab and tells nothing.
+ */
+export function followNearby(
+  event: Parameters<typeof pushOnPlainClick>[0],
+  href: string,
+  onNearby?: () => void,
+  history?: Parameters<typeof pushOnPlainClick>[2],
+): void {
+  if (pushOnPlainClick(event, href, history)) onNearby?.();
 }

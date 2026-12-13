@@ -56,6 +56,7 @@ export default function RecordPlace({
   locked = false,
   startEditing = false,
   map = false,
+  onNearby,
   onPatch,
 }: {
   entity: EntitySlug;
@@ -67,6 +68,8 @@ export default function RecordPlace({
   startEditing?: boolean;
   /** The org has the Map layout (`map` of `GET /crm/mode`). */
   map?: boolean;
+  /** "Customers nearby" was pressed (`RecordPlaceMap`). */
+  onNearby?: () => void;
   onPatch: (body: Record<string, unknown>) => void | Promise<boolean>;
 }) {
   const place = placeOf(record);
@@ -145,7 +148,12 @@ export default function RecordPlace({
           {detail && <p className="break-words text-xs text-muted-foreground">{detail}</p>}
           {point && (
             // Any precision but the PIN's own is approximate, as on the Map layout.
-            <RecordPlaceMap point={point} approximate={place?.precision !== "pin"} label={line} />
+            <RecordPlaceMap
+              point={point}
+              approximate={place?.precision !== "pin"}
+              label={line}
+              onNearby={onNearby}
+            />
           )}
           {place?.lat !== null && place?.lat !== undefined && (
             <p className="text-[10px] text-muted-foreground">{PLACES_CREDIT}</p>
