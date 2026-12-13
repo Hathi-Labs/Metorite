@@ -655,3 +655,37 @@ def test_an_open_past_block_meets_no_event(shift):
         for e in events:
             if e.offset == b.offset:
                 assert not (e.start < b.end and b.start < e.end), (b, e)
+
+
+@pytest.mark.parametrize("answer", [{"calendar_events": False}, {"env": "dev"}, {}])
+def test_events_on_is_false_only_on_a_clean_answer(answer):
+    ctx = make_ctx()
+    ctx.api.call = lambda method, path, as_=OWNER, **kw: answer
+    assert work.events_on(ctx) is False
+
+
+def test_events_on_raises_and_names_the_error(capsys):
+    ctx = make_ctx()
+
+    def boom(method, path, as_=OWNER, **kw):
+        raise RuntimeError("GET /version -> 500: down")
+
+    ctx.api.call = boom
+    with pytest.raises(RuntimeError, match="500"):
+        work.events_on(ctx)
+    out = capsys.readouterr().out
+    assert "RuntimeError: GET /version -> 500: down" in out
+    assert "is off" not in out
+    # In a whole seed, only /version fails, and the run fails with it.
+    full = make_ctx()
+    real = full.api.call
+
+    def version_down(method, path, as_=OWNER, **kw):
+        if path == "/version":
+            return boom(method, path, as_, **kw)
+        return real(method, path, as_=as_, **kw)
+
+    full.api.call = version_down
+    with pytest.raises(RuntimeError, match="500"):
+        work.seed(full)
+    assert not event_calls(full)

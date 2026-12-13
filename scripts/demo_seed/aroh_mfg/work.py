@@ -1341,11 +1341,16 @@ def events_on(ctx) -> bool:
 
     With the switch off, ``POST /tasks/calendar/entries`` answers 404. The
     seed then makes no event and says so, and the rest of the run goes on.
+
+    Only a clean answer with ``calendar_events`` false or absent gives False.
+    Any error (a network fault, a 500) prints its class and message, then
+    goes up, so a seed fault fails the run.
     """
     try:
         body = _call(ctx, "GET", "/version", _owner(_world()))
-    except Exception:
-        return False
+    except Exception as exc:
+        print(f"  calendar events: GET /version failed: {type(exc).__name__}: {exc}")
+        raise
     return bool((body or {}).get("calendar_events"))
 
 
