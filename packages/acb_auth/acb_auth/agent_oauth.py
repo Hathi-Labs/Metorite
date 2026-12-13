@@ -942,9 +942,11 @@ def account_privacy_allowed(organization_id: object) -> bool:
     (FORGE-W10b, task 6154, ``metorite_forge.md`` §14.2).
 
     The ONE reader of ``AGENT_ACCOUNT_PRIVACY_ORGS``. On, the machines read
-    gives ``accounts`` and ``accounts_at`` only to the person of the machine.
-    Each other caller, also a holder of ``data:org:read``, gets null for both
-    (owner, answer c6f2201f, 2026-12-13: "person_only"). Only the gateway
+    gives ``accounts``, ``accounts_at`` and the account names of
+    ``last_switch`` and ``limits`` only to the person of the machine. Each
+    other caller, also a holder of ``data:org:read``, gets null for each, and
+    keeps the stop state (owner, answer c6f2201f, 2026-12-13: "person_only").
+    The ``initial`` of an account is person-only with no flag. Only the gateway
     reads it, at each call, so a reload applies a change. The shape and the
     parser are those of ``agent_limit_alerts_orgs``, and the default is
     empty. The caller passes the organization of the session, never request

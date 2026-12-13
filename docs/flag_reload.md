@@ -22,12 +22,14 @@ a change. The flip stays OWNER-GATE (`enforcement-flip`).
 
 `AGENT_ACCOUNT_PRIVACY_ORGS` keeps the accounts of a machine for the person of
 that machine (`metorite_forge.md` §14.2, FORGE-W10b). For a listed org,
-`GET /agent-machines` gives `accounts` and `accounts_at` only to the person of
-the machine. Each other caller, also a holder of `data:org:read`, gets null for
-both, and still sees the machine and its stop state.
+`GET /agent-machines` gives `accounts`, `accounts_at` and the account names of
+`last_switch` and `limits` only to the person of the machine. Each other
+caller, also a holder of `data:org:read`, gets null for each, and still sees
+the machine and its stop state. The `initial` of an account is person-only
+with no flag.
 
-`*` lists every org, and the default is empty. Empty means the read does not
-change. The route still needs `AGENT_BOX_HEALTH_ORGS`. Its one reader is
+`*` lists every org, and the default is empty. Empty means that only the
+`initial` is person-only. The route still needs `AGENT_BOX_HEALTH_ORGS`. Its one reader is
 `acb_auth.agent_oauth.account_privacy_allowed`, and only the gateway reads it.
 A reload applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
 

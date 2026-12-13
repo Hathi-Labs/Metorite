@@ -115,13 +115,19 @@ flag of its own. A refused body is a 422 that never echoes its input.
 ``metorite_forge.md`` §14.2).** An account item may hold ``initial``: one
 lower-case letter or digit, the first character of the address
 (``agent_oauth.BOX_ACCOUNT_INITIAL_PATTERN``). It is not a name and holds no
-domain. An old reporter sends no key, and the read gives null.
-``AGENT_ACCOUNT_PRIVACY_ORGS`` (``agent_oauth.account_privacy_allowed``)
-gates the person-only rule (owner, answer c6f2201f, 2026-12-13). On, the
-read sets ``accounts`` and ``accounts_at`` to null on each row whose
-``member_email`` is not the address of the caller (lower case, from the
-session, never from request input), also for a holder of ``data:org:read``.
-Each other key of the row stays. Off, the read does not change.
+domain. An old reporter sends no key, and the read gives null. The
+``initial`` is person-only always: with no flag, the read sets it to null in
+each account item of a row whose ``member_email`` is not the address of the
+caller (lower case, from the session, never from request input). An empty
+address matches no row. ``AGENT_ACCOUNT_PRIVACY_ORGS``
+(``agent_oauth.account_privacy_allowed``) gates the rest of the person-only
+rule (owner, answer c6f2201f, 2026-12-13). On, the read also sets
+``accounts`` and ``accounts_at`` to null on such a row, and the masked names
+``from`` and ``to`` of ``last_switch`` and ``account_masked`` of each
+``limits`` item. This applies to a holder of ``data:org:read`` too. The time,
+the test and the state of the switch and the other keys of each limit stay,
+so the caller still sees the machine and its stop state. Off, only the
+``initial`` changes.
 :func:`list_agent_machines` is the one place that applies it, and each other
 reader calls it (``foreman_map``, ``capacity_advice_map``, ``shell/feed`` and
 the edge tool ``list_agent_machines``).
@@ -1065,15 +1071,40 @@ def _last_switch(row: Any) -> dict[str, Any] | None:
     }
 
 
-def _person_only(machine: dict[str, Any], me: str) -> dict[str, Any]:
-    """FORGE-W10b. *machine* with ``accounts`` and ``accounts_at`` set to
-    ``None`` when its ``member_email`` is not *me*. *me* is the lower-case
-    address of the session. An empty *me* matches no row, so the rule fails
-    closed. Each other key stays, so the caller still sees the machine and
-    its stop state."""
-    if str(machine.get("member_email") or "").strip().lower() == me and me:
+def _is_mine(machine: dict[str, Any], me: str) -> bool:
+    """FORGE-W10b. True when *machine* is of the person *me*, the lower-case
+    address of the session. An empty *me* matches no row, so each rule that
+    asks fails closed."""
+    return bool(me) and str(machine.get("member_email") or "").strip().lower() == me
+
+
+def _no_initial(machine: dict[str, Any], me: str) -> dict[str, Any]:
+    """FORGE-W10b. The rule with no flag: *machine* with ``initial`` set to
+    ``None`` in each account item when the machine is not of *me*. Each other
+    key of the row and of the item stays."""
+    accounts = machine.get("accounts")
+    if _is_mine(machine, me) or not isinstance(accounts, list):
         return machine
-    return {**machine, "accounts": None, "accounts_at": None}
+    return {**machine, "accounts": [{**item, "initial": None} for item in accounts]}
+
+
+def _person_only(machine: dict[str, Any], me: str) -> dict[str, Any]:
+    """FORGE-W10b. The rule of the flag: when *machine* is not of *me*, set
+    ``accounts`` and ``accounts_at`` to ``None``, ``from`` and ``to`` of
+    ``last_switch`` to ``None``, and ``account_masked`` of each ``limits``
+    item to ``None``. The time, the test and the state of the switch stay,
+    and so do the other keys of each limit, so the caller still sees the
+    machine and its stop state."""
+    if _is_mine(machine, me):
+        return machine
+    out = {**machine, "accounts": None, "accounts_at": None}
+    switch = machine.get("last_switch")
+    if isinstance(switch, dict):
+        out["last_switch"] = {**switch, "from": None, "to": None}
+    limits = machine.get("limits")
+    if isinstance(limits, list):
+        out["limits"] = [{**item, "account_masked": None} for item in limits]
+    return out
 
 
 def _machine(row: Any, limits_on: bool = False) -> dict[str, Any]:
@@ -1136,9 +1167,12 @@ async def list_agent_machines(
     """The machine record that the caller may see (SW-77b). A member sees the
     boxes of the member's own connections, and a holder of ``data:org:read``
     sees every box of the organization. The tenant and the member come from
-    the session, never from request input (R5). FORGE-W10b: while
-    ``AGENT_ACCOUNT_PRIVACY_ORGS`` holds the org, only the person of a
-    machine reads its ``accounts`` and ``accounts_at`` (:func:`_person_only`)."""
+    the session, never from request input (R5). FORGE-W10b: only the person
+    of a machine reads the ``initial`` of its accounts, with no flag
+    (:func:`_no_initial`). While ``AGENT_ACCOUNT_PRIVACY_ORGS`` holds the
+    org, only that person also reads its ``accounts``, ``accounts_at`` and
+    the account names of ``last_switch`` and ``limits``
+    (:func:`_person_only`)."""
     member = str(user.email or "").strip().lower()
     everyone = bool(user.has_permission(_ORG_READ))
     if not member and not everyone:
@@ -1159,7 +1193,7 @@ async def list_agent_machines(
             "offline_s": agent_oauth.BOX_OFFLINE_AFTER_S,
             "cap": cap + 1,
         })).all()
-    machines = [_machine(r, limits_on) for r in rows[:cap]]
+    machines = [_no_initial(_machine(r, limits_on), member) for r in rows[:cap]]
     if person_only:
         machines = [_person_only(m, member) for m in machines]
     return {

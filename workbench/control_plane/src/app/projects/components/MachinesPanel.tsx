@@ -135,6 +135,8 @@ function LastSwitchBlock({
   muted: boolean;
 }) {
   const state = switchStateBadge(last);
+  // FORGE-W10b: a reader who is not the person of the machine gets no names.
+  const names = switchAccountWords(last);
   return (
     <span
       data-machine-switch={last.state ?? "unknown"}
@@ -148,9 +150,11 @@ function LastSwitchBlock({
           {state.text}
         </Badge>
       </span>
-      <span className="min-w-0 whitespace-normal break-words text-foreground">
-        {switchAccountWords(last)}
-      </span>
+      {names !== null ? (
+        <span className="min-w-0 whitespace-normal break-words text-foreground">
+          {names}
+        </span>
+      ) : null}
       <span
         className={`whitespace-normal ${last.test === "failed" ? "text-destructive" : ""}`}
       >

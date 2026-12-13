@@ -50,11 +50,12 @@ class FlagRegistry(BaseSettings):
     #    metorite_forge.md §14.2) ─────────────────────────────────────────────
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,
-    # the default. On, `GET /agent-machines` gives `accounts` and
-    # `accounts_at` only to the person of the machine. Each other caller, also
-    # a holder of `data:org:read`, gets null for both and still sees the
-    # machine and its stop state (owner, answer c6f2201f, 2026-12-13). Off,
-    # the read does not change. The route still needs AGENT_BOX_HEALTH_ORGS.
+    # the default. On, `GET /agent-machines` gives `accounts`, `accounts_at`
+    # and the account names of `last_switch` and `limits` only to the person
+    # of the machine. Each other caller, also a holder of `data:org:read`,
+    # gets null for each and still sees the machine and its stop state
+    # (owner, answer c6f2201f, 2026-12-13). Off, only the `initial` of an
+    # account is person-only, as it is always. The route still needs AGENT_BOX_HEALTH_ORGS.
     # The one reader is `acb_auth.agent_oauth.account_privacy_allowed`, and
     # only the gateway reads it. A SIGHUP reload applies a change. A flip is
     # OWNER-GATE (`enforcement-flip`). Fence:

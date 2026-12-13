@@ -42,10 +42,17 @@ one lower-case letter or digit, never a name or a domain. Mutations (R7):
 * ``box_health._person_only`` keeps the accounts of another person, or
   matches an empty address: ``test_person_only_blanks_the_accounts_of_another_person``.
   The R8 twin is ``test_agent_box_health_r8.py::TestTheAccountPrivacy``.
+* ``_person_only`` keeps ``from`` or ``to`` of ``last_switch``, or
+  ``account_masked`` of a limit, on a row of another person: the same test.
+* ``_person_only`` drops the switch record or the list of limits, so the stop
+  state goes too: the same test.
+* ``box_health._no_initial`` keeps the initial of another person, or matches
+  an empty address: ``test_the_initial_is_person_only_with_no_flag``.
 """
 
 from __future__ import annotations
 
+import json
 import re
 import sys
 from collections.abc import Iterator, Mapping
@@ -317,19 +324,54 @@ def test_the_edge_row_keeps_only_a_good_initial() -> None:
 
 
 def _read(member: str) -> dict[str, Any]:
-    return box_health._machine(SimpleNamespace(**{**vars(_full_row()), "member_email": member}))
+    return box_health._machine(SimpleNamespace(**{**vars(_full_row()), "member_email": member}),
+                               limits_on=True)
+
+
+#: The keys that the gate of the flag changes on a row of another person.
+_GATED = ("accounts", "accounts_at", "last_switch", "limits")
 
 
 def test_person_only_blanks_the_accounts_of_another_person() -> None:
-    """The person of the machine keeps both keys. Each other address, and an
-    empty one, gets null for both. Each other key of the row stays."""
+    """The person of the machine keeps each key. Each other address, and an
+    empty one, gets null for the accounts, the time of the list, the two
+    names of the switch and the name of each limit. The time, the test and
+    the state of the switch, the other keys of each limit, and each other key
+    of the row stay."""
     upper = _read("M@x.test")
     assert box_health._person_only(upper, "m@x.test") is upper
     own = _read("m@x.test")
     assert box_health._person_only(own, "m@x.test") is own
     assert own["accounts"] and own["accounts_at"]
+    assert own["last_switch"]["from"] and own["last_switch"]["to"]
+    assert own["limits"][0]["account_masked"] == "a***@example.com"
     for me in ("other@x.test", "", "m@x.tes"):
         out = box_health._person_only(_read("m@x.test"), me)
         assert out["accounts"] is None and out["accounts_at"] is None, me
-        rest = {k: v for k, v in out.items() if k not in ("accounts", "accounts_at")}
-        assert rest == {k: v for k, v in own.items() if k not in ("accounts", "accounts_at")}
+        assert out["last_switch"] == {**own["last_switch"], "from": None, "to": None}, me
+        assert out["limits"] == [{**own["limits"][0], "account_masked": None}], me
+        assert "***@" not in json.dumps(out), me
+        rest = {k: v for k, v in out.items() if k not in _GATED}
+        assert rest == {k: v for k, v in own.items() if k not in _GATED}
+    # No switch, and limits that are null or absent, stay as they are.
+    bare = {**own, "last_switch": None, "limits": None}
+    assert box_health._person_only(bare, "x@x.test")["last_switch"] is None
+    assert box_health._person_only(bare, "x@x.test")["limits"] is None
+    off = {k: v for k, v in own.items() if k != "limits"}
+    assert "limits" not in box_health._person_only(off, "x@x.test")
+
+
+def test_the_initial_is_person_only_with_no_flag() -> None:
+    """``_no_initial`` sets ``initial`` to null in each account item of a row
+    of another person, and of each row for an empty address. Each other key
+    stays. The person keeps the initial."""
+    own = _read("M@x.test")
+    assert box_health._no_initial(own, "m@x.test") is own
+    assert own["accounts"][0]["initial"] == "v"
+    for me in ("other@x.test", "", "m@x.tes"):
+        out = box_health._no_initial(_read("M@x.test"), me)
+        assert out["accounts"] == [{**own["accounts"][0], "initial": None}], me
+        assert {k: v for k, v in out.items() if k != "accounts"} == {
+            k: v for k, v in own.items() if k != "accounts"}
+    gone = {**own, "accounts": None}
+    assert box_health._no_initial(gone, "x@x.test") is gone

@@ -50,11 +50,14 @@ export type SwitchTest = "passed" | "failed" | "not_run";
 /**
  * FLEET-9b (task 5157, §3.14 rule F7): the newest account switch of a machine.
  * The server masks `from` and `to`. The page shows them as they come.
+ * FORGE-W10b (task 6154): with the person-only rule on, a reader who is not
+ * the person of the machine gets `null` for both, and keeps the time, the
+ * test and the state.
  */
 export interface LastSwitch {
   at: string | null;
   from: string | null;
-  to: string;
+  to: string | null;
   /** `null`: a word that this page does not know. */
   test: SwitchTest | null;
   state: "passed" | "failed" | null;
@@ -175,20 +178,27 @@ function parseLimits(raw: unknown): MachineLimit[] | null {
 
 const SWITCH_TESTS: readonly string[] = ["passed", "failed", "not_run"];
 
-/** FLEET-9. The switch record of one row. A record with no `to` reads `null`. */
+/**
+ * FLEET-9. The switch record of one row. FORGE-W10b: a record with no names
+ * keeps its time, test and state. A record with no name, no time and no state
+ * reads `null`, because it has nothing to show.
+ */
 function parseLastSwitch(raw: unknown): LastSwitch | null {
-  if (typeof raw !== "object" || raw === null) return null;
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null;
   const r = raw as Record<string, unknown>;
-  const to = str(r.to);
-  if (to === null) return null;
-  const at = str(r.at);
+  const rawAt = str(r.at);
+  const at = rawAt !== null && !Number.isNaN(Date.parse(rawAt)) ? rawAt : null;
   const test = str(r.test);
+  const state = r.state === "passed" || r.state === "failed" ? r.state : null;
+  const from = str(r.from);
+  const to = str(r.to);
+  if (from === null && to === null && at === null && state === null) return null;
   return {
-    at: at !== null && !Number.isNaN(Date.parse(at)) ? at : null,
-    from: str(r.from),
+    at,
+    from,
     to,
     test: test !== null && SWITCH_TESTS.includes(test) ? (test as SwitchTest) : null,
-    state: r.state === "passed" || r.state === "failed" ? r.state : null,
+    state,
   };
 }
 
@@ -379,9 +389,14 @@ export function switchTimeWords(s: Pick<LastSwitch, "at">, nowMs: number, timeZo
   return at === null ? "Last switch, time not reported" : `Last switch at ${at}`;
 }
 
-/** The two account names, as the server masked them. */
-export function switchAccountWords(s: Pick<LastSwitch, "from" | "to">): string {
-  return `From ${s.from ?? "an account not reported"} to ${s.to}`;
+/**
+ * The two account names, as the server masked them. FORGE-W10b: with no name
+ * at all, the answer is `null`, and the row shows the state only.
+ */
+export function switchAccountWords(s: Pick<LastSwitch, "from" | "to">): string | null {
+  if (s.from === null && s.to === null) return null;
+  const none = "an account not reported";
+  return `From ${s.from ?? none} to ${s.to ?? none}`;
 }
 
 /** The words of the test call. */

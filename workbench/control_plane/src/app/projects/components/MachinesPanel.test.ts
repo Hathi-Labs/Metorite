@@ -2,7 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
-import { limitWords, limitsOfSessions, parseAgentMachines, resetClock } from "../lib/agentMachines";
+import { limitSpoken, limitWords, limitsOfSessions, parseAgentMachines, resetClock, switchAccountWords } from "../lib/agentMachines";
 import { buildLensModel } from "../lib/agentLenses";
 import { BEN, fleet, mapOf, session } from "../lib/agentLensesFixtures";
 import type { MachinesRead } from "../lib/useAgentMachines";
@@ -403,14 +403,31 @@ describe("the last switch of a machine row (FLEET-9b)", () => {
     expect(out).not.toMatch(/null|undefined|Invalid Date|maybe/);
     expect(words(switched({ at: "soon" }))).toContain("time not reported");
   });
-  it("leaves the card unchanged with no record, and reads a record with no `to` as none", () => {
+  it("leaves the card unchanged with no record, and reads a record with nothing to show as none", () => {
     const card = (over: Record<string, unknown>) => body(ready([row("s", over)]));
     expect(card({ last_switch: null })).toBe(card({}));
     expect(card({})).not.toContain("data-machine-switch");
-    for (const bad of [{ ...SWITCH, to: null }, { ...SWITCH, to: "" }, "x", 4]) {
+    const empty = { at: null, from: null, to: null, test: null, state: null };
+    for (const bad of [empty, { ...empty, to: "" }, { ...empty, at: "soon" }, "x", 4, [SWITCH]]) {
       expect(parseAgentMachines({ machines: [row("s", { last_switch: bad })] })!.machines[0].last_switch).toBeNull();
       expect(card({ last_switch: bad })).toBe(card({}));
     }
+  });
+  it("shows the state only when the server holds back both names (FORGE-W10b)", () => {
+    const raw = switched({ from: null, to: null });
+    const out = words(raw);
+    expect(raw).toContain('data-machine-switch="passed"');
+    expect(out).toContain(`Last switch at ${resetClock(SWITCH.at, NOW)}`);
+    expect(out).toContain("Switch passed");
+    expect(out).toContain("Test call passed");
+    expect(out).not.toMatch(/From |null|undefined|\*\*\*@/);
+    expect(switchAccountWords({ from: null, to: null })).toBeNull();
+    // One name alone never prints `null`.
+    expect(words(switched({ to: null }))).toContain("From a***@example.com to an account not reported");
+    expect(words(switched({ to: "" }))).not.toMatch(/null|undefined/);
+    // A limit with no name keeps its stop state and names no account.
+    const spoken = limitSpoken({ kind: "signed_out", resets_at: null, account_masked: null, sign_in: ["claude"] }, NOW);
+    expect(spoken).toBe("Needs a sign-in: Claude");
   });
   it("shows on an offline row, and keeps the row one button", () => {
     const out = switched({}, { offline: true });

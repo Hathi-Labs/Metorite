@@ -9,7 +9,9 @@
  *
  * FORGE-W10b (task 6154): the item also holds `initial`, the first character of the address, in lower
  * case. It is one letter or digit, else null. It is not a name, and it holds no domain. The page of
- * Metorite draws "v…@…" from it, and only the person of the machine sees it.
+ * Metorite draws "v…@…" from it. Only the person of the machine reads it, always: Metorite gives each
+ * other reader null, with no flag. With AGENT_ACCOUNT_PRIVACY_ORGS on, each other reader also gets no
+ * account list, no use, and no account name of a switch or a limit.
  *
  * The use in percent comes only from a private add-on (screen/addons.mjs). With no add-on, the item
  * leaves each percent null, and the page of Metorite draws "Not reported", never zero.
