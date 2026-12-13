@@ -318,6 +318,80 @@ def build_activities() -> tuple[Activity, ...]:
 ACTIVITIES: tuple[Activity, ...] = build_activities()
 
 
+@dataclass(frozen=True)
+class NextStep:
+    """The open task that the CRM board reads as the "next step" of a deal.
+
+    ``core.attach_next_activity`` (``NEXT_ACTIVITY_SQL``) gives each deal card
+    its open ``crm_activities`` row of type ``task`` with a ``due_at`` (or a
+    call or a meeting still ahead). The board draws it through
+    ``workbench/control_plane/src/app/crm/lib/nextActivity.ts``
+    ``nextActivityChip``. A deal with no such row shows "No next step". So the
+    seed gives each OPEN deal one task, written through the same
+    ``POST /crm/deals/{id}/activities`` route as its history.
+    """
+
+    deal: str  # deal key
+    subject: str
+    body: str
+    due: int  # days from the run day, always >= 0
+
+    @property
+    def key(self) -> str:
+        return f"{self.deal}:next"
+
+
+#: What each open stage asks for next: (subject, body, first due day, spread).
+#: The due day is ``first + deal number % spread``, so a board shows a spread
+#: of dates and no run changes it.
+_NEXT_BY_STAGE: dict[str, tuple[str, str, int, int]] = {
+    "Enquiry": ("Qualify requirement",
+                "Call {c}, confirm the drawing, the quantity and the buying date.", 1, 5),
+    "Qualified": ("Collect drawings and specifications",
+                  "Ask {c} for the drawings and the material grade.", 2, 5),
+    "Technical review": ("Close the technical review",
+                         "Clear the open technical points of {d} with {c}.", 2, 6),
+    "Quotation sent": ("Follow up on the quotation",
+                       "Ask {c} for a decision on the quotation of {v}.", 2, 7),
+    "Negotiation": ("Send the revised price",
+                    "Send {c} the revised price and the delivery date.", 1, 5),
+    "PO awaited": ("Chase the PO",
+                   "Chase {c} for the PO of {v}.", 1, 4),
+}
+
+#: The hero deals take a step from their storyline: (subject, body, due day).
+HERO_NEXT: dict[str, tuple[str, str, int]] = {
+    "DL-2041": ("Send the PPAP samples and the 3% counter-offer",
+                "Kavya sends the 50-piece sample report and the discount once approved.", 3),
+    "DL-2042": ("Send drawing rev C and the bearing date to Deccan",
+                "Vikram sends rev C of the seal frame and a firm date for the bearings.", 2),
+    "DL-2043": ("Send the first week of spindle data to Sahyadri",
+                "Arvind sends the data of the two pilot spindles to Nandini's team.", 4),
+    "DL-2044": ("Chase the Tungabhadra PO",
+                "Kavya chases Lalitha for the PO. It waits for the 60-day credit.", 1),
+}
+
+
+def build_next_steps() -> tuple[NextStep, ...]:
+    """One next step for each OPEN deal. A won or lost deal has none."""
+    out: list[NextStep] = []
+    for deal in world.DEALS:
+        if world.stage(deal.stage).kind != "open":
+            continue
+        if deal.key in HERO_NEXT:
+            subject, body, due = HERO_NEXT[deal.key]
+        else:
+            subject, body, first, spread = _NEXT_BY_STAGE[deal.stage]
+            due = first + int(deal.key.split("-")[1]) % spread
+            body = body.format(c=world.contact(deal.contact).name, d=deal.title,
+                               v=inr(deal.value_inr))
+        out.append(NextStep(deal.key, subject, body, due))
+    return tuple(out)
+
+
+NEXT_STEPS: tuple[NextStep, ...] = build_next_steps()
+
+
 # ── Small helpers ────────────────────────────────────────────────────────
 
 
@@ -535,6 +609,19 @@ def _activity_body(ctx: Any, a: Activity) -> dict:
             "meta": {MARK: str(ctx.sid("crm-activity", a.key))}}
 
 
+def today_offset(ctx: Any) -> int:
+    """Days from the anchor Monday to the run day (``ctx.today``)."""
+    return (ctx.today - ctx.anchor).days
+
+
+def _step_body(ctx: Any, step: NextStep) -> dict:
+    """A task, due on a date. The gateway keeps a task's day as 00:00 UTC."""
+    day = ctx.day(today_offset(ctx) + step.due)
+    return {"type": "task", "subject": step.subject, "body": step.body,
+            "due_at": f"{day.isoformat()}T00:00:00+00:00",
+            "meta": {MARK: str(ctx.sid("crm-activity", step.key))}}
+
+
 def _lead_statuses(ctx: Any) -> list[str]:
     rows = _call(ctx, "GET", "/crm/statuses/lead") or []
     open_rows = sorted((r for r in rows if r.get("type") not in ("lost", "won")),
@@ -595,6 +682,7 @@ def seed(ctx: Any) -> dict[str, int]:
     by_deal: dict[str, list[Activity]] = {}
     for a in ACTIVITIES:
         by_deal.setdefault(a.deal, []).append(a)
+    steps = {s.deal: s for s in NEXT_STEPS}
     for d in world.DEALS:
         existed = d.title in deals
         lost = lost_reason if world.stage(d.stage).kind == "lost" else None
@@ -602,7 +690,8 @@ def seed(ctx: Any) -> dict[str, int]:
                           _deal_body(ctx, d, org_ids[d.customer], stage_ids[d.stage], lost),
                           stats, "deals")
         _link_contacts(ctx, d, deal_id, contact_ids, existed, stats)
-        _log_activities(ctx, deal_id, by_deal.get(d.key, []), existed, stats)
+        _log_activities(ctx, deal_id, by_deal.get(d.key, []), existed, stats,
+                        steps.get(d.key))
     print(f"  crm: {len(world.CUSTOMERS)} accounts, {len(contact_ids)} contacts, "
           f"{len(LEADS)} leads, {len(world.DEALS)} deals, {len(ACTIVITIES)} activities "
           f"({stats['deals_created']} deals new, {stats['deals_updated']} changed)")
@@ -628,7 +717,7 @@ def _link_contacts(ctx: Any, d: world.Deal, deal_id: str, contact_ids: dict[str,
 
 
 def _log_activities(ctx: Any, deal_id: str, acts: list[Activity], existed: bool,
-                    stats: dict[str, int]) -> None:
+                    stats: dict[str, int], step: NextStep | None = None) -> None:
     held: dict[str, dict] = {}
     if existed:
         got = _call(ctx, "GET", f"/crm/deals/{deal_id}/timeline",
@@ -647,6 +736,20 @@ def _log_activities(ctx: Any, deal_id: str, acts: list[Activity], existed: bool,
             continue
         change = _differs_time(row, {k: v for k, v in body.items()
                                      if k not in ("meta", "type")})
+        if change:
+            _call(ctx, "PATCH", f"/crm/activities/{row['id']}", json=change)
+            stats["activities_updated"] += 1
+    if step is not None:
+        body = _step_body(ctx, step)
+        row = held.get(body["meta"][MARK])
+        if row is None:
+            _call(ctx, "POST", f"/crm/deals/{deal_id}/activities", json=body)
+            stats["activities_created"] += 1
+            return
+        want = {k: v for k, v in body.items() if k not in ("meta", "type")}
+        change = _differs(row, {k: v for k, v in want.items() if k != "due_at"})
+        if str(row.get("due_at") or "")[:10] != want["due_at"][:10]:
+            change["due_at"] = want["due_at"]
         if change:
             _call(ctx, "PATCH", f"/crm/activities/{row['id']}", json=change)
             stats["activities_updated"] += 1

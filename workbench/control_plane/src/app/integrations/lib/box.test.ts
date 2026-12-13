@@ -1,3 +1,6 @@
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 // The pure rules of the box UI (WS-55 EA-19d). No DOM: the runner is node.
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -323,6 +326,7 @@ describe("the connect command", () => {
 
 // ── MCAP-5a: the machine reporter ──────────────────────────────────────────
 
+const METORITE = brandFor("metorite");
 const RTOKEN = "mbt_" + "R".repeat(43);
 const RINPUT = {
   mcpUrl: "https://mcp.metorite.com/mcp",
@@ -398,7 +402,7 @@ describe("the machine command", () => {
   });
 
   it("makes the Linux command: umask 077, env file, script, timer, one report", () => {
-    const c = machineHealthCommand("linux", RINPUT)!;
+    const c = machineHealthCommand("linux", RINPUT, METORITE)!;
     expect(c.indexOf("umask 077")).toBeLessThan(c.indexOf("machine-health.env"));
     expect(c).toContain("METORITE_MCP_URL=https://mcp.metorite.com/mcp");
     expect(c).toContain("METORITE_BOX_TOKEN=" + RTOKEN);
@@ -414,24 +418,103 @@ describe("the machine command", () => {
   });
 
   it("makes the macOS and Windows commands", () => {
-    const mac = machineHealthCommand("macos", RINPUT)!;
+    const mac = machineHealthCommand("macos", RINPUT, METORITE)!;
     expect(mac).toContain("com.metorite.machine-health.plist");
     expect(mac).toContain("launchctl load");
     expect(mac.indexOf("launchctl unload")).toBeLessThan(mac.indexOf("launchctl load"));
     expect(mac).toMatch(/launchctl unload [^\n]*\|\| true/);
     expect(mac).not.toContain("systemctl");
-    const win = machineHealthCommand("windows", RINPUT)!;
+    const win = machineHealthCommand("windows", RINPUT, METORITE)!;
     expect(win.indexOf("icacls")).toBeLessThan(win.indexOf("WriteAllText"));
     expect(win).toContain("metorite-machine-health.xml");
     expect(win).toContain("Register-ScheduledTask");
     expect(win.split(RTOKEN).length - 1).toBe(1);
   });
 
+  // The command of main, before task 6277. A Metorite build stays byte-equal.
+  const METORITE_COMMANDS: Record<"linux" | "macos" | "windows", string> = {
+    "linux": "(\nset -e; umask 077\ne=\"$HOME/.config/metorite\"; b=\"$HOME/.local/lib/metorite\"\nmkdir -p \"$e\" \"$b\"\ncat > \"$e/machine-health.env\" <<'METORITE_ENV'\nMETORITE_MCP_URL=https://mcp.metorite.com/mcp\nMETORITE_BOX_TOKEN=" + RTOKEN + "\nMACHINE_LABEL=build-1\nMETORITE_ENV\ncurl -fsSL https://app.metorite.com/machine-health/machine_health_report.py -o \"$b/machine_health_report.py\"\nu=\"$HOME/.config/systemd/user\"; mkdir -p \"$u\"\ncurl -fsSL https://app.metorite.com/machine-health/metorite-machine-health.service -o \"$u/metorite-machine-health.service\"\ncurl -fsSL https://app.metorite.com/machine-health/metorite-machine-health.timer -o \"$u/metorite-machine-health.timer\"\nsystemctl --user daemon-reload\nloginctl enable-linger \"$USER\" 2>/dev/null || echo \"Run: sudo loginctl enable-linger $USER, so the reporter runs after you log out.\"\nsystemctl --user enable --now metorite-machine-health.timer\npython3 \"$b/machine_health_report.py\"\n)",
+    "macos": "(\nset -e; umask 077\ne=\"$HOME/.config/metorite\"; b=\"$HOME/.local/lib/metorite\"\nmkdir -p \"$e\" \"$b\"\ncat > \"$e/machine-health.env\" <<'METORITE_ENV'\nMETORITE_MCP_URL=https://mcp.metorite.com/mcp\nMETORITE_BOX_TOKEN=" + RTOKEN + "\nMACHINE_LABEL=build-1\nMETORITE_ENV\ncurl -fsSL https://app.metorite.com/machine-health/machine_health_report.py -o \"$b/machine_health_report.py\"\nPIP_USER=1 /usr/bin/python3 -m pip install psutil\nmkdir -p \"$HOME/Library/Logs/Metorite\" \"$HOME/Library/LaunchAgents\"\ncurl -fsSL https://app.metorite.com/machine-health/com.metorite.machine-health.plist | sed \"s#METORITE_HOME#$HOME#g\" > \"$HOME/Library/LaunchAgents/com.metorite.machine-health.plist\"\nlaunchctl unload \"$HOME/Library/LaunchAgents/com.metorite.machine-health.plist\" 2>/dev/null || true\nlaunchctl load \"$HOME/Library/LaunchAgents/com.metorite.machine-health.plist\"\n/usr/bin/python3 \"$b/machine_health_report.py\"\n)",
+    "windows": "$d=\"$env:APPDATA\\Metorite\"; $l=\"$env:LOCALAPPDATA\\Metorite\"\nNew-Item -ItemType Directory -Force $d,$l | Out-Null\nicacls $d /inheritance:r /grant:r \"${env:USERDOMAIN}\\${env:USERNAME}:(OI)(CI)F\" | Out-Null\n[IO.File]::WriteAllText(\"$d\\machine-health.env\", ('METORITE_MCP_URL=https://mcp.metorite.com/mcp','METORITE_BOX_TOKEN=" + RTOKEN + "','MACHINE_LABEL=build-1') -join \"`n\", (New-Object Text.UTF8Encoding $false))\n$env:PIP_USER=1; py -3 -m pip install psutil\nInvoke-WebRequest https://app.metorite.com/machine-health/machine_health_report.py -OutFile \"$l\\machine_health_report.py\"\n$x=(Invoke-WebRequest https://app.metorite.com/machine-health/metorite-machine-health.xml).Content.Replace('METORITE_CURRENT_USER',\"$env:USERDOMAIN\\$env:USERNAME\")\nRegister-ScheduledTask -TaskName \"Metorite machine health\" -Xml $x -Force\npy -3 \"$l\\machine_health_report.py\""
+  };
+
+  it("keeps the Metorite command byte-equal for every OS", () => {
+    for (const os of ["linux", "macos", "windows"] as const) {
+      expect(machineHealthCommand(os, RINPUT, METORITE)).toBe(METORITE_COMMANDS[os]);
+      expect(machineHealthCommand(os, RINPUT, METORITE)).toBe(METORITE_COMMANDS[os]);
+    }
+  });
+
+  describe("under the Aroh brand (AROH-11, task 6277)", () => {
+    const AINPUT = { ...RINPUT, mcpUrl: "https://mcp.aroh.si/mcp", sourceBase: "https://app.aroh.si/machine-health" };
+    const aroh = brandFor("aroh");
+    const sedOf = (c: string) => /sed '([^']*)'/.exec(c)![1];
+    // What stays Metorite on both brands: the env folder that
+    // machine_health_report.py reads, and the names of the served files.
+    const KEPT = [
+      /\.config\/metorite/g,
+      /\$env:APPDATA\\Metorite/g,
+      /\/metorite-machine-health\.(service|timer|xml)/g,
+      /\/com\.metorite\.machine-health\.plist/g,
+    ];
+    const visible = (c: string) => {
+      let t = c.replace(/sed '[^']*'/g, "sed ''").replace(".Replace('Metorite','Aroh')", "");
+      for (const k of KEPT) t = t.replace(k, "");
+      return t;
+    };
+
+    it("names Aroh, and not Metorite, in every folder, file, label and task name", () => {
+      for (const os of ["linux", "macos", "windows"] as const) {
+        const c = machineHealthCommand(os, AINPUT, aroh)!;
+        expect(visible(c)).not.toMatch(/metorite/);
+        expect(visible(c)).not.toMatch(/Metorite/);
+        expect(c).toContain("METORITE_MCP_URL=https://mcp.aroh.si/mcp");
+        expect(c).toContain("METORITE_BOX_TOKEN=" + RTOKEN);
+      }
+      const linux = machineHealthCommand("linux", AINPUT, aroh)!;
+      expect(linux).toContain('b="$HOME/.local/lib/aroh"');
+      expect(linux).toContain("<<'AROH_ENV'");
+      expect(linux).toContain('> "$u/aroh-machine-health.service"');
+      expect(linux).toContain("systemctl --user enable --now aroh-machine-health.timer");
+      const mac = machineHealthCommand("macos", AINPUT, aroh)!;
+      expect(mac).toContain("com.aroh.machine-health.plist");
+      expect(mac).toContain('"$HOME/Library/Logs/Aroh"');
+      expect(mac).toContain("s#METORITE_HOME#$HOME#g");
+      const win = machineHealthCommand("windows", AINPUT, aroh)!;
+      expect(win).toContain('$l="$env:LOCALAPPDATA\\Aroh"');
+      expect(win).toContain('-TaskName "Aroh machine health"');
+      expect(win).toContain(".Replace('Metorite','Aroh').Replace('METORITE_CURRENT_USER'");
+    });
+
+    it("rewrites the real served files with the real sed and leaves the env keys alone", () => {
+      const dir = resolve(__dirname, "../../../../../../scripts/machine_health");
+      const run = (expr: string, file: string) =>
+        execFileSync("sed", [expr], { input: readFileSync(resolve(dir, file), "utf-8") }).toString();
+      const expr = sedOf(machineHealthCommand("linux", AINPUT, aroh)!);
+      const service = run(expr, "metorite-machine-health.service");
+      expect(service).toContain("Description=Aroh machine health report");
+      expect(service).toContain("%h/.local/lib/aroh/machine_health_report.py");
+      expect(service).toContain("aroh-machine-health.timer");
+      expect(service).not.toMatch(/\.local\/lib\/metorite/);
+      expect(run(expr, "metorite-machine-health.timer")).toContain("Description=Aroh machine health report");
+      const plist = run(sedOf(machineHealthCommand("macos", AINPUT, aroh)!), "com.metorite.machine-health.plist");
+      expect(plist).toContain("<string>com.aroh.machine-health</string>");
+      expect(plist).toContain("$HOME/.local/lib/aroh/machine_health_report.py");
+      expect(plist).toContain("Library/Logs/Aroh/machine-health.log");
+      expect(plist).toContain("METORITE_HOME/Library/Logs/Aroh");
+      const xml = readFileSync(resolve(dir, "metorite-machine-health.xml"), "utf-8").replaceAll("Metorite", "Aroh");
+      expect(xml).toContain("%LOCALAPPDATA%\\Aroh\\machine_health_report.py");
+      // The sed touches no upper-case name: the env keys and placeholders stay.
+      const keys = "METORITE_MCP_URL=a\nMETORITE_BOX_TOKEN=b\nMETORITE_HOME METORITE_CURRENT_USER\n";
+      expect(execFileSync("sed", [expr], { input: keys }).toString()).toBe(keys);
+    });
+  });
+
   it("refuses a token or an address that is not safe in a shell line", () => {
     for (const os of ["linux", "macos", "windows"] as const) {
-      expect(machineHealthCommand(os, { ...RINPUT, token: "a'; id #aaaaaaaaaaaaaaaa" })).toBeNull();
-      expect(machineHealthCommand(os, { ...RINPUT, mcpUrl: "http://x" })).toBeNull();
-      expect(machineHealthCommand(os, { ...RINPUT, sourceBase: "https://x/$(id)" })).toBeNull();
+      expect(machineHealthCommand(os, { ...RINPUT, token: "a'; id #aaaaaaaaaaaaaaaa" }, METORITE)).toBeNull();
+      expect(machineHealthCommand(os, { ...RINPUT, mcpUrl: "http://x" }, METORITE)).toBeNull();
+      expect(machineHealthCommand(os, { ...RINPUT, sourceBase: "https://x/$(id)" }, METORITE)).toBeNull();
     }
   });
 
