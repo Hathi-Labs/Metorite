@@ -543,19 +543,23 @@ test("a command 8e-5 degrees away at zoom 18 moves the map", async ({ page }) =>
   onlyOurHost(served);
 });
 
-test("a page that echoes each move rounded, at a street zoom: a drag and Zoom in are not stopped", async ({ page }) => {
-  const served = await open(page, "case=mumbai&zoom=17&echo=rounded");
+test("a page that echoes each move rounded, at a street zoom: a drag and a slow zoom are not stopped", async ({ page }) => {
+  const served = await open(page, "case=mumbai&zoom=16.5&echo=rounded");
   await ready(page);
   const before = await viewOfMap(page);
-  expect(before.zoom).toBeGreaterThan(16.9);
+  expect(before.zoom).toBeGreaterThan(16.4);
+  // MapView calls `jumpTo` for a command only. An echo must never make one.
+  await withMap<void>(page, `(map) => { window.__jumps = 0; const jump = map.jumpTo.bind(map); map.jumpTo = (...a) => { window.__jumps++; return jump(...a); }; }`);
   await drag(page, -300, 0, 10);
   await page.waitForTimeout(500);
   expect(await pxBetween(page, before, await viewOfMap(page)), "the echo stopped the drag at a street zoom").toBeGreaterThan(250);
+  // A slow animation, as a cluster click makes: each frame of it is reported and echoed, rounded.
   const z0 = (await viewOfMap(page)).zoom;
-  await page.getByRole("button", { name: "Zoom in" }).click();
-  await page.waitForTimeout(300);
+  await withMap<void>(page, `(map) => map.easeTo({ zoom: ${z0} + 1, duration: 1500 })`);
+  await page.waitForTimeout(1800);
   await still(page);
-  expect((await viewOfMap(page)).zoom, "the echo stopped the zoom at a street zoom").toBeGreaterThan(z0 + 0.9);
+  expect((await viewOfMap(page)).zoom, "the echo stopped the zoom at a street zoom").toBeGreaterThan(z0 + 0.99);
+  expect(await page.evaluate(() => (window as unknown as { __jumps: number }).__jumps), "a rounded echo was read as a command").toBe(0);
   onlyOurHost(served);
 });
 
@@ -621,16 +625,22 @@ test("a credit link takes the house focus ring, as a button does", async ({ page
       const cs = getComputedStyle(el);
       return { tag: el.tagName, text: el.textContent, style: cs.outlineStyle, width: cs.outlineWidth, color: cs.outlineColor, offset: cs.outlineOffset };
     });
+  // Tab to the first credit link, with the keyboard, so that :focus-visible matches.
   await page.locator("body").press("Tab");
-  for (let i = 0; i < 4 && (await ring()).tag !== "BUTTON"; i++) await page.keyboard.press("Tab");
-  const house = await ring();
-  expect(house.style).toBe("solid");
-  // Tab on to the first credit link.
-  for (let i = 0; i < 4 && (await ring()).tag !== "A"; i++) await page.keyboard.press("Tab");
+  for (let i = 0; i < 6 && (await ring()).tag !== "A"; i++) await page.keyboard.press("Tab");
   const link = await ring();
   expect(link.tag).toBe("A");
+  // The house ring of `globals.css`: solid, `--control-focus-ring` wide, in `--ring`, 2px off the box.
+  const house = await page.evaluate(() => {
+    const probe = document.createElement("span");
+    probe.style.color = "var(--ring)";
+    document.body.append(probe);
+    const color = getComputedStyle(probe).color;
+    probe.remove();
+    return { width: getComputedStyle(document.documentElement).getPropertyValue("--control-focus-ring").trim(), color };
+  });
   expect(link.style, "a browser ring (auto), not the house ring").toBe("solid");
-  expect({ width: link.width, color: link.color, offset: link.offset }).toEqual({ width: house.width, color: house.color, offset: house.offset });
+  expect({ width: link.width, color: link.color, offset: link.offset }).toEqual({ width: house.width, color: house.color, offset: "2px" });
   onlyOurHost(served);
 });
 
