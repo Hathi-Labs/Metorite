@@ -166,3 +166,37 @@ def test_premerge_runs_the_exact_list_pins_on_the_trial_merge():
     for t in ("test_projects_chat_x_pin.py", "test_index_union.py", "test_chat_parity.py"):
         assert t in body
         assert (ROOT / "tests/unit" / t).is_file(), t
+
+
+# ── Task 6303: a red gate job stops the line ────────────────────────────────
+
+TYPES_JOB = "Workbench type check"
+
+
+def test_a_red_type_check_with_a_green_unit_batch_stops_the_line(tmp_path):
+    """Every slot needs the type check, so a red one ships nothing."""
+    jobs = {"2": [*batch("success"), {"name": TYPES_JOB, "conclusion": "failure"}]}
+    p = run([r(2, "failure")], tmp_path, jobs=jobs, failed_jobs=None)
+    assert p.returncode == 10, p.stdout + p.stderr
+    assert p.stdout.strip() == f"STOP 2 abcdef123 {TYPES_JOB}"
+
+
+def test_a_cancelled_type_check_stops_the_line_and_names_it(tmp_path):
+    """A job that hits its timeout ends `cancelled`."""
+    jobs = {"2": [*batch("success"), {"name": TYPES_JOB, "conclusion": "cancelled"}]}
+    p = run([r(2, "failure")], tmp_path, jobs=jobs, failed_jobs=None)
+    assert p.returncode == 10, p.stdout + p.stderr
+    assert p.stdout.strip() == f"STOP 2 abcdef123 {TYPES_JOB}"
+
+
+def test_a_green_type_check_and_a_green_unit_batch_go(tmp_path):
+    jobs = {"2": [*batch("success"), {"name": TYPES_JOB, "conclusion": "success"}]}
+    p = run([r(2, "success")], tmp_path, jobs=jobs)
+    assert p.returncode == 0, p.stderr
+    assert p.stdout.startswith("GO main is green at abcdef123 (run 2)")
+
+
+def test_a_red_type_check_lets_a_marked_fix_go(tmp_path):
+    jobs = {"2": [*batch("success"), {"name": TYPES_JOB, "conclusion": "failure"}]}
+    p = run([r(2, "failure")], tmp_path, jobs=jobs, title="Fix types [fixes-main]")
+    assert p.returncode == 0 and p.stdout.startswith("GO")

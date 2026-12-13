@@ -48,10 +48,19 @@ def maps_on(organization_id: str | None) -> bool:
     return _listed("maps_orgs", organization_id)
 
 
+def crm_map_on(organization_id: str | None) -> bool:
+    """True when ``CRM_MAP_ORGS`` holds the org, or holds ``*``. Default OFF.
+
+    The one reader of the field. ``gateway.routes.crm.flags.map_allowed`` asks
+    it, beside the places of the CRM (CRX 11d), and :func:`tiles_on` asks it
+    for the tile routes."""
+    return _listed("crm_map_orgs", organization_id)
+
+
 def tiles_on(organization_id: str | None) -> bool:
     """True when ``CRM_MAP_ORGS`` or ``MAPS_ORGS`` holds the org, or holds
     ``*``. Default OFF. The tile and boundary routes of ``/maps`` read it."""
-    return _listed("crm_map_orgs", organization_id) or maps_on(organization_id)
+    return crm_map_on(organization_id) or maps_on(organization_id)
 
 
 def route_on(organization_id: str | None) -> bool:

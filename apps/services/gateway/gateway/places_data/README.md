@@ -47,7 +47,9 @@ GeoNames lists each post office of a PIN code. The build makes one row of them:
   PINs of Bengaluru shared one point, 28 km north of the city. So the build
   takes the first of these that holds. Each rule needs an anchor: the city of
   the PIN, else its district point. The district point is the town of the
-  cities file that carries the name of the district. A district with no such
+  cities file that carries the name of the district. The town counts only when it lies 70 km or less from the postal
+  median of the district. Leh and Kargil have no limit (task 6296). The limit
+  moved no row of the current file, so the counts above stay. A district with no such
   town takes the median of the postal means that no other PIN shares. The town
   comes first, because GeoNames puts whole districts at wrong postal means:
   the PINs of Leh sit 190 km away, in Jammu & Kashmir.

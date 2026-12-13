@@ -2242,6 +2242,12 @@ MIRROR_RECORD_WRITES: frozenset[str] = frozenset({
 #: the run, and the model never offers it.
 PIPELINE_WRITES: frozenset[str] = frozenset({"crm_create_pipeline"})
 
+#: The CRM write that ``CRM_SETUP_CHAT_ORGS`` keeps out of a run (CRM-SET SET-1a,
+#: task 6263). An org off the list gets 404 from ``POST /crm/setup/apply`` and
+#: from the Undo of a change set, so the tool leaves the run, and the model never
+#: offers it. A flag-off run is the run of before.
+SETUP_WRITES: frozenset[str] = frozenset({"crm_apply_setup"})
+
 #: The CRM writes that ``CRM_MODULES_ORGS`` keeps out of a run (CRX-1b, task 2734, and WF-2d).
 #: An org off the list gets 404 from the routes, so the tools leave the run, and the
 #: model never offers them. A flag-off run is the run of before.
@@ -2333,6 +2339,19 @@ def _crm_pipelines_open() -> bool:
         return False
 
 
+def _crm_setup_chat_open() -> bool:
+    """True when ``CRM_SETUP_CHAT_ORGS`` holds the org of this run (CRM-SET SET-1a).
+    The reader is ``gateway.routes.crm.flags.setup_chat_allowed``, which needs
+    ``CRM_PIPELINES_ORGS`` and ``CRM_STAGE_EDIT_ORGS`` too. The org is the run's
+    own, never an argument (R5). It fails closed."""
+    try:
+        from gateway.routes.crm.flags import setup_chat_allowed
+        return bool(setup_chat_allowed(_run_org_or_none()))
+    except Exception as exc:  # fail closed
+        _log.info("executor.crm_setup_chat_flag_unread", error=str(exc)[:200])
+        return False
+
+
 async def _drop_mirror_record_writes(agents: list[Any]) -> None:
     """Take the CRM record writes from this run's agents in Mirror mode.
 
@@ -2364,6 +2383,10 @@ async def _drop_mirror_record_writes(agents: list[Any]) -> None:
     if held & PIPELINE_WRITES and not _crm_pipelines_open():
         _drop_own_tools(agents, PIPELINE_WRITES)
         _log.info("executor.crm_pipeline_writes_dropped", tools=sorted(PIPELINE_WRITES))
+    # CRM-SET SET-1a: an org off `CRM_SETUP_CHAT_ORGS` keeps no `crm_apply_setup`.
+    if held & SETUP_WRITES and not _crm_setup_chat_open():
+        _drop_own_tools(agents, SETUP_WRITES)
+        _log.info("executor.crm_setup_writes_dropped", tools=sorted(SETUP_WRITES))
     if held & MODULE_WRITES and not _crm_modules_open():
         _drop_own_tools(agents, MODULE_WRITES)
         _log.info("executor.crm_module_writes_dropped", tools=sorted(MODULE_WRITES))
@@ -4896,6 +4919,12 @@ async def _drop_pack_mirror_writes(
         tools = [t for t in tools if _tool_name(t) not in PIPELINE_WRITES]
         dropped = [*dropped, *gone]
         _log.info("executor.crm_pipeline_writes_dropped", tools=gone, source="pack")
+    # CRM-SET SET-1a: an org off `CRM_SETUP_CHAT_ORGS` builds no `crm_apply_setup`.
+    if any(_tool_name(t) in SETUP_WRITES for t in tools) and not _crm_setup_chat_open():
+        gone = [_tool_name(t) for t in tools if _tool_name(t) in SETUP_WRITES]
+        tools = [t for t in tools if _tool_name(t) not in SETUP_WRITES]
+        dropped = [*dropped, *gone]
+        _log.info("executor.crm_setup_writes_dropped", tools=gone, source="pack")
     # CRX-1b: an org off `CRM_MODULES_ORGS` builds no module tool.
     if any(_tool_name(t) in MODULE_WRITES for t in tools) and not _crm_modules_open():
         gone = [_tool_name(t) for t in tools if _tool_name(t) in MODULE_WRITES]

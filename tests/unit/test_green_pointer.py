@@ -69,6 +69,8 @@ BATCH = WORKFLOW.parent / "unit-batch.yml"
 RELEASE_JOBS = {
     "lint", "test", "r8-suite", "r8-gate", "publish-release",
     "deploy", "pull-delivery", "chat-smoke", "release-record",
+    # Task 6303: the workbench type check of the release commit.
+    "workbench-types",
 }
 #: The jobs of a push only. Neither builds nor ships a release.
 PUSH_ONLY = {"publish-staging", "mark-green"}

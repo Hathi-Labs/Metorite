@@ -38,6 +38,16 @@ each reset+seed added five audit rows for ever. Now ``seed`` finds each space
 by its slug in ``GET /knowledge/spaces`` (``_ensure_space``) and makes none, so
 a reseed adds no audit row. The pages still go, and ``seed`` writes them again.
 
+Company pages (S8b). ``seed`` also writes four company-wide pages (About
+Kaveri, Plant locations, Holiday list, Org chart) into the ``Company`` space
+that the app makes for every org (kind ``company``, slug ``company``, made by
+``GET /knowledge/spaces``). The slice never makes or archives that space.
+``reset`` deletes only the pages that the slice owns there. The page row has
+no seed marker, so the marker is the full triple: kind ``company`` space, the
+OWNER as author, a root page whose title is in ``COMPANY_TITLES``. A page that
+a member made, even one with the same title, has another author or another
+parent and stays.
+
 The flags. The gateway answers 404 on ``/knowledge`` unless
 ``KNOWLEDGE_ENABLED=true`` and ``KNOWLEDGE_ORGS`` names the org id (or ``*``).
 On a local ``dev_up`` stack, set both in the gateway environment. On the Aroh
@@ -919,6 +929,134 @@ _SW_REVIEW = """
 """
 
 
+# ── Company-wide pages (the app's own Company space) ──────────────────────
+
+#: The slug and the kind of the space that every org gets from the app.
+COMPANY_SLUG = "company"
+
+_ABOUT = """
+# About Kaveri Precision Industries
+
+{description}
+
+## What we do
+
+- **Machining and fabrication** at Hosur: CNC turned and milled parts,
+  welded assemblies and painted frames, made to the customer's drawing.
+- **Industrial trading** from Bengaluru: bearings, motors, valves and MRO
+  supplies for plants across South India.
+- **Software and IoT**: Spindle Watch, a machine monitoring product that runs on
+  our own CNC bay and at customer plants.
+
+## How we work
+
+- We hold ISO 9001:2015. The quality manual is in the Quality Manual space.
+- The plant runs two shifts, six days a week. The offices work Monday to Friday.
+- Each team has a space in Knowledge. This Company space holds what applies to
+  everyone: this page, the plant locations, the holiday list and the org chart.
+
+Our people: {people} members in {depts} departments, led by {owner}, {title}.
+"""
+
+
+def _about_page(ctx: Any) -> str:
+    return _ABOUT.format(
+        description=world.COMPANY.description, people=len(world.PEOPLE) + 1,
+        depts=len(world.DEPARTMENTS), owner=world.OWNER.name, title=world.OWNER.title)
+
+
+_LOCATIONS = """
+# Plant locations
+
+| Site | City | What happens there | Hours |
+|---|---|---|---|
+| Hosur plant | Hosur | CNC bay, fabrication bay, paint booth, quality lab, stores | Shifts 06:00 to 14:30 and 14:30 to 23:00, Monday to Saturday |
+| Bengaluru trading office and warehouse | Bengaluru | Trading desk, stock of bearings, motors, valves and MRO | 09:30 to 18:00, Monday to Saturday |
+| Head office | Hosur | Leadership, Finance, HR, Procurement | 09:30 to 17:30, Monday to Friday |
+| Software and IoT lab | Bengaluru | Spindle Watch development and testing | 10:00 to 18:30, Monday to Friday |
+
+## Who to call
+
+- A gate pass, a visitor or a vehicle: the Office Administrator.
+- A stores or dispatch question: the Stores & Logistics Lead.
+- A safety question at the plant: the shift supervisor on duty.
+
+Visitors sign in at the gate and wear safety shoes and glasses in the CNC and
+fabrication bays.
+"""
+
+#: (date, name, note). The festival dates follow the Hindu and Islamic
+#: calendars, so HR confirms each one by notice two weeks ahead.
+_HOLIDAYS: tuple[tuple[date, str, str], ...] = (
+    (date(2026, 4, 14), "Dr. Ambedkar Jayanti", ""),
+    (date(2026, 5, 1), "Labour Day", ""),
+    (date(2026, 8, 15), "Independence Day", ""),
+    (date(2026, 9, 14), "Ganesh Chaturthi", ""),
+    (date(2026, 10, 2), "Gandhi Jayanti", ""),
+    (date(2026, 10, 19), "Ayudha Puja", "Shop-floor puja, plant closed"),
+    (date(2026, 10, 20), "Vijayadashami", ""),
+    (date(2026, 11, 9), "Balipadyami (Diwali)", "Diwali day is a Sunday, so the plant closes on the Monday"),
+    (date(2026, 12, 25), "Christmas", ""),
+    (date(2027, 1, 14), "Makar Sankranti and Pongal", ""),
+    (date(2027, 1, 26), "Republic Day", ""),
+    (date(2027, 3, 26), "Good Friday", ""),
+)
+
+
+def _holiday_page(ctx: Any) -> str:
+    rows = [
+        "| Date | Day | Holiday | Note |",
+        "|---|---|---|---|",
+    ]
+    for d, name, note in _HOLIDAYS:
+        rows.append(f"| {day_label(d)} | {d:%A} | {name} | {note} |")
+    return (
+        "# Holiday list 2026-27\n\n"
+        "These are the paid company holidays for the financial year 2026-27, for "
+        "Hosur and Bengaluru. A holiday on a Saturday or a Sunday has no day in "
+        "lieu, except in the plant, where a worker on duty earns a compensatory "
+        "off (see *Leave policy* in the People and Policies space).\n\n"
+        + "\n".join(rows) + "\n\n"
+        "## Notes\n\n"
+        "- HR confirms the date of each festival by notice two weeks ahead, because "
+        "the date follows the moon.\n"
+        "- The plant may run on a holiday to meet a dispatch. The Production "
+        "Manager then asks for overtime in the approval queue.\n"
+    )
+
+
+def _org_chart_page(ctx: Any) -> str:
+    reports: dict[str, list[Any]] = {}
+    for p in world.PEOPLE:
+        reports.setdefault(p.manager or "owner", []).append(p)
+    depts = {d.key: d.name for d in world.DEPARTMENTS}
+    lines = [
+        "# Org chart\n",
+        "Each line is a person, the title and the department. A person sits under "
+        "their manager. The list reads from the Managing Director down.\n",
+        f"- **{world.OWNER.name}**, {world.OWNER.title}",
+    ]
+
+    def walk_down(key: str, depth: int) -> None:
+        for p in sorted(reports.get(key, ()), key=lambda x: (x.dept, x.name)):
+            lines.append(f"{'  ' * depth}- {p.name}, {p.title} ({depts[p.dept]})")
+            walk_down(p.key, depth + 1)
+
+    walk_down(world.OWNER.key, 1)
+    lines.append("")
+    return "\n".join(lines)
+
+
+#: The company pages, in order. Titles are the reset marker (see the docstring).
+COMPANY_PAGES: tuple[Page, ...] = (
+    Page("About Kaveri", _about_page),
+    Page("Plant locations", _LOCATIONS),
+    Page("Holiday list 2026-27", _holiday_page),
+    Page("Org chart", _org_chart_page),
+)
+COMPANY_TITLES: tuple[str, ...] = tuple(p.title for p in COMPANY_PAGES)
+
+
 # ── The spaces ───────────────────────────────────────────────────────────
 
 SPACES: tuple[Space, ...] = (
@@ -1088,7 +1226,16 @@ def seed(ctx: Any) -> dict[str, int]:
         for page, parent in walk(space.pages):
             parent_id = ids[id(parent)] if parent is not None else None
             ids[id(page)] = _ensure_page(ctx, space_id, parent_id, page, existing, stats)
-    print(f"  knowledge: {len(SPACES)} spaces, {page_count()} pages "
+    company = spaces.get(COMPANY_SLUG)
+    if company is None or company.get("kind") != "company":
+        raise RuntimeError("the Company space is missing: GET /knowledge/spaces makes it")
+    company_id = str(company["id"])
+    rows = (_call(ctx, "GET", f"/knowledge/pages?space={company_id}") or {}).get("pages", [])
+    existing = {(r.get("parent_id"), r["title"]): r for r in rows}
+    for page in COMPANY_PAGES:
+        _ensure_page(ctx, company_id, None, page, existing, stats)
+    print(f"  knowledge: {len(SPACES)} spaces, {page_count()} pages, "
+          f"{len(COMPANY_PAGES)} company pages "
           f"({stats['created']} new, {stats['updated']} changed)")
     return stats
 
@@ -1098,6 +1245,15 @@ def seed(ctx: Any) -> dict[str, int]:
 _OUR_SPACES = (
     "SELECT id FROM kb_spaces WHERE organization_id = %s AND kind = 'team' "
     "AND slug = ANY(%s)"
+)
+
+
+#: The page ids of the company pages, inside the bound org. The parameters are
+#: (org, owner email, titles) after the leading org of the outer statement.
+_OUR_COMPANY_PAGES = (
+    "SELECT p.id FROM kb_pages p JOIN kb_spaces s ON s.id = p.space_id "
+    "WHERE s.organization_id = %s AND s.kind = 'company' AND s.slug = 'company' "
+    "AND p.parent_id IS NULL AND p.author_email = %s AND p.title = ANY(%s)"
 )
 
 
@@ -1116,6 +1272,20 @@ def reset(ctx: Any) -> None:
         ctx.conn.execute(
             f"DELETE FROM kb_pages WHERE organization_id = %s "
             f"AND space_id IN ({_OUR_SPACES})", (org, org, slugs))
+        # The Company space stays. Only the root pages that the OWNER wrote
+        # with one of our titles go, so a member's page survives.
+        args = (org, org, world.OWNER.email, list(COMPANY_TITLES))
+        # A page chunk names its page in source_id. A file chunk names it in page_id.
+        ctx.conn.execute(
+            f"DELETE FROM kb_chunks WHERE organization_id = %s "
+            f"AND (source_id IN ({_OUR_COMPANY_PAGES}) "
+            f"OR page_id IN ({_OUR_COMPANY_PAGES}))", args + args[1:])
+        ctx.conn.execute(
+            f"DELETE FROM kb_entities WHERE organization_id = %s "
+            f"AND page_id IN ({_OUR_COMPANY_PAGES})", args)
+        ctx.conn.execute(
+            f"DELETE FROM kb_pages WHERE organization_id = %s "
+            f"AND id IN ({_OUR_COMPANY_PAGES})", args)
 
 
 def verify(ctx: Any) -> dict[str, int]:
@@ -1130,7 +1300,14 @@ def verify(ctx: Any) -> dict[str, int]:
         "count(*) FILTER (WHERE parent_id IS NOT NULL) "
         f"FROM kb_pages WHERE organization_id = %s AND state <> 'archived' "
         f"AND space_id IN ({_OUR_SPACES})", (org, org, slugs)).fetchone()
+    company = ctx.conn.execute(
+        "SELECT count(*) FROM kb_pages p JOIN kb_spaces s ON s.id = p.space_id "
+        "WHERE p.organization_id = %s AND p.state <> 'archived' "
+        "AND s.organization_id = %s AND s.kind = 'company' AND s.slug = 'company' "
+        "AND p.parent_id IS NULL AND p.author_email = %s AND p.title = ANY(%s)",
+        (org, org, world.OWNER.email, list(COMPANY_TITLES))).fetchone()[0]
     return {
+        "kb_company_pages": int(company),
         "kb_spaces": int(spaces),
         "kb_pages": int(pages),
         "kb_pages_published": int(published),
