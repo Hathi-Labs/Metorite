@@ -41,6 +41,7 @@ PLACE = (
     "leads state-wise please",
     "what is at 12.9716, 77.5946?",
     "how far is our Chennai warehouse from the Bengaluru plant",
+    "show the branch locations of Kaveri Foods",
 )
 
 #: Questions with no place. None may load the pack.
@@ -56,6 +57,7 @@ NO_PLACE = (
     "draft a reply to Priya about the invoice",
     "show me the funnel by stage",
     "the totals were 12.50, 30.00 and 45.00",
+    "where is the file located",
 )
 
 

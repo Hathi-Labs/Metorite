@@ -23,7 +23,8 @@ import ProjectToolCards, {
 } from "@/components/projects/ProjectToolCards";
 import ProfileToolCards from "@/components/profile/ProfileToolCards";
 import StudioToolCards from "@/components/studio/StudioToolCards";
-import MapToolCards from "@/components/maps/MapToolCard";
+import dynamic from "next/dynamic";
+import { hasMapCard } from "@/lib/maps/card";
 import SkillOfferCard from "@/components/studio/SkillOfferCard";
 import { crmEvidence } from "@/components/crm/CrmEvidence";
 import type { ToolEvent } from "@/components/MarkdownMessage";
@@ -69,6 +70,12 @@ import { canSend as canSendEdit, composeMessage, editStart } from "@/lib/chatAtt
 import type { PendingFile } from "@/lib/chatAttachments";
 import { parseUploadNote, wordsOfMessage } from "@/lib/chatUpload";
 import Button from "@/components/ui/Button";
+
+/**
+ * The map card of the chat (STU-MAPS MAPS-1b-i). It loads on first use, so a chat with no map
+ * loads no code of the map part, no map stylesheet and no map style.
+ */
+const MapToolCards = dynamic(() => import("@/components/maps/MapToolCard"), { ssr: false });
 
 /** The only part of a room participant a message bubble needs: a face. */
 export type BubbleParticipant = Pick<
@@ -1093,8 +1100,8 @@ function MessageBubble({
           unless the message holds an ask of a studio_record_* write tool. */}
       <StudioToolCards toolEvents={dedupedToolEvents} sessionId={sessionId} />
       {/* The map card of the chat (STU-MAPS MAPS-1b-i). Inert unless the message holds a
-          `map_card` event of show_map. */}
-      <MapToolCards customEvents={message.customEvents} />
+          `map_card` event of show_map. Its code loads only then (`MapToolCards` above). */}
+      {hasMapCard(message.customEvents) ? <MapToolCards customEvents={message.customEvents} /> : null}
       <GenerativeUIPanel
         agentState={message.agentState}
         customEvents={message.customEvents}

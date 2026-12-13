@@ -78,3 +78,11 @@ describe("one home for the look of a record", () => {
     }
   });
 });
+
+describe("the chat loads the map part only for a card (D2)", () => {
+  it("MessageBubble imports the card with next/dynamic, never at the top", () => {
+    const bubble = read("components/MessageBubble.tsx");
+    expect(bubble).toMatch(/dynamic\(\(\) => import\("@\/components\/maps\/MapToolCard"\), \{ ssr: false \}\)/);
+    expect(bubble).not.toMatch(/^import .*(MapToolCard|ui\/MapView)/m);
+  });
+});

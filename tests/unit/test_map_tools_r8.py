@@ -77,10 +77,13 @@ def test_this_suite_is_named_in_the_ci_skip_guard() -> None:
 async def test_r8_the_read_gives_the_named_points_of_the_own_org_only(mp, app_engine) -> None:
     a_pune = await _lead(mp, mp.org_a, "Asha Pune", {"pin": PUNE})
     a_none = await _lead(mp, mp.org_a, "Nobody", None)
+    # A placed lead of the same org that the call does not name stays out.
+    a_other = await _lead(mp, mp.org_a, "Meera Blr", {"pin": BENGALURU})
     b_blr = await _lead(mp, mp.org_b, "Ravi Blr", {"pin": BENGALURU})
     asked = [a_pune["id"], a_none["id"], b_blr["id"], GHOST]
     body = await _ok(mp, mp.org_a, "GET", _path("leads", asked))
     assert [p["id"] for p in body["points"]] == [a_pune["id"]]
+    assert a_other["id"] not in json.dumps(body)
     assert body["asked"] == 4 and body["not_on_map"] == 3
     point = body["points"][0]
     assert point["precision"] == "pin" and point["name"] == "Asha Pune"
@@ -90,6 +93,9 @@ async def test_r8_the_read_gives_the_named_points_of_the_own_org_only(mp, app_en
     # The other org reads its own point, and none of org A.
     other = await _ok(mp, mp.org_b, "GET", _path("leads", asked))
     assert [p["id"] for p in other["points"]] == [b_blr["id"]] and other["not_on_map"] == 3
+    # A call that names only the lead of the other org reads nothing of it.
+    only_b = await _ok(mp, mp.org_a, "GET", _path("leads", [b_blr["id"]]))
+    assert only_b["points"] == [] and only_b["not_on_map"] == 1
 
 
 async def test_r8_a_deal_takes_the_point_of_its_company(mp, app_engine) -> None:

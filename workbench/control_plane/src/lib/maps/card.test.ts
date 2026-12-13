@@ -20,6 +20,7 @@ import {
   cardLabel,
   cardNote,
   cardTitle,
+  hasMapCard,
   mapCardOf,
   mapCardsOf,
 } from "./card";
@@ -83,6 +84,9 @@ describe("which event draws a card (rule 1)", () => {
     ];
     expect(mapCardsOf(events).map((c) => c.id)).toEqual(["c1", "c3"]);
     expect(mapCardsOf(undefined)).toEqual([]);
+    expect(hasMapCard(events)).toBe(true);
+    expect(hasMapCard([{ name: "generative_ui" }])).toBe(false);
+    expect(hasMapCard(undefined)).toBe(false);
   });
 });
 

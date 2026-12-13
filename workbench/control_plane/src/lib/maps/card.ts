@@ -106,6 +106,11 @@ export function mapCardOf(value: unknown): MapCard | null {
   };
 }
 
+/** True when a message holds a `map_card` event, so the chat loads the card's code only then. */
+export function hasMapCard(events: readonly { name: string }[] | undefined): boolean {
+  return (events ?? []).some((e) => e?.name === MAP_CARD_EVENT);
+}
+
 /** The cards of one message, each once, in order. */
 export function mapCardsOf(events: readonly { name: string; value: unknown }[] | undefined): MapCard[] {
   const out: MapCard[] = [];

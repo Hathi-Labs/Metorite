@@ -2602,7 +2602,8 @@ _MAPS_WORDS = (
     "by region", "by regions", "region wise", "region-wise", "by city", "by cities", "city wise",
     "city-wise", "by country", "by countries", "country wise", "country-wise", "by district",
     "which cities", "which states", "which countries", "what cities", "where are our",
-    "where our", "located", "locations", "our sites", "site locations", "route from",
+    "where our", "our sites", "site locations", "office locations", "store locations",
+    "branch locations", "customer locations", "route from",
     "road distance", "distance between", "how far is", "geography", "geographic",
     "geographically",
 )
