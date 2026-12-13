@@ -528,6 +528,31 @@ async def test_r8_a_placeholder_pin_stores_the_city_point_as_city(pl, app_engine
     assert lead["place"]["city"] == "Gurugram"
 
 
+# ── Task 6296 (CRX 11a-b): a typed city beside a PIN, and the nulls of a create ──
+
+
+async def test_r8_a_typed_city_beside_a_pin_is_stored_as_typed(pl, app_engine) -> None:
+    lead = await _lead(pl, pl.org_a, "Manesar", {
+        "country_code": "IN", "state_name": "Haryana", "city": "Manesar", "pin": "122001"})
+    place = lead["place"]
+    assert place["city"] == "Manesar"
+    assert (place["precision"], place["source"]) == ("city", "typed")
+    row = _row(pl, "crm_leads", lead["id"])
+    assert row.place_source == "typed" and 28 < row.lat < 29, "the point of the PIN stays"
+
+
+async def test_r8_a_create_with_nulls_is_filled_by_the_pin_and_an_update_clears(pl, app_engine) -> None:
+    lead = await _lead(pl, pl.org_a, "Nulls", {
+        "country_code": None, "state_name": None, "district": None, "city": None, "pin": "560066"})
+    place = lead["place"]
+    assert (place["country_code"], place["state_code"], place["city"]) == ("IN", "KA", "Bengaluru")
+    row = _row(pl, "crm_leads", lead["id"])
+    assert row.lat is not None and row.place_source == "pin"
+    # An update keeps "a named null is a typed clear".
+    cleared = await _ok(pl, pl.org_a, "PATCH", f"/crm/leads/{lead['id']}", {"place": {"city": None}})
+    assert cleared["place"]["city"] is None and cleared["place"]["source"] == "typed"
+
+
 # ── B3. A saved view keeps the place filter ─────────────────────────────────
 
 

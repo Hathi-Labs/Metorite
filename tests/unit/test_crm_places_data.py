@@ -542,3 +542,67 @@ def test_a_pin_of_the_body_beats_a_gstin() -> None:
     assert (moved["state_name"], moved["place_source"]) == ("Maharashtra", "pin")
     both = _plan({"pin": "560066"}, filled, "MH")
     assert both["state_name"] == "Karnataka"
+
+
+# ── Task 6296 (CRX 11a-b): the words of a typed city, the null of a create, the town limit ──
+
+
+def test_a_typed_city_that_differs_from_the_pin_is_typed_not_a_pin_fill() -> None:
+    out = _plan({"pin": "122001", "city": "Manesar", "state_name": "Haryana"})
+    assert out["city"] == "Manesar"
+    assert out["lat"] == pd.pins()["122001"].lat, "the point stays the point of the PIN"
+    assert (out["place_precision"], out["place_source"]) == ("city", "typed")
+    # The city that the PIN gives (case apart) is still a PIN fill.
+    same = _plan({"pin": "122001", "city": "gurugram"})
+    assert same["place_source"] == "pin"
+
+
+def test_a_create_reads_a_null_as_not_given_and_an_update_as_a_typed_clear() -> None:
+    nulls = {"country_code": None, "state_name": None, "district": None, "city": None, "pin": "560066"}
+    # What `plan_for_write` hands to `plan_place` for a create: the nulls dropped.
+    created = _plan({k: v for k, v in places.clean_typed(nulls).items() if v is not None})
+    assert (created["country_code"], created["state_code"]) == ("IN", "KA")
+    assert created["lat"] is not None and created["place_source"] == "pin"
+    # An update keeps the rule: a named null clears the stored city.
+    stored = {**created}
+    cleared = _plan({"city": None}, stored)
+    assert cleared["city"] is None and cleared["place_source"] == "typed"
+
+
+def _build_script():
+    import importlib.util
+    import sys
+
+    path = Path(__file__).resolve().parents[2] / "scripts" / "build_place_data.py"
+    spec = importlib.util.spec_from_file_location("build_place_data_6296", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_the_district_town_has_a_distance_limit_with_leh_and_kargil_outside_it() -> None:
+    build = _build_script()
+    tables = build._tables()
+    row = lambda pin, state, district, lat, lng: [  # noqa: E731
+        "IN", pin, "Office", "State", state, district, "", "", "", str(lat), str(lng), "4"]
+    # Not used by `_district_key`: it reads admin1 (r[4]) and district (r[5]).
+    admin1 = next(code for code, st in tables.ADMIN1_STATE.items() if st == "KA")
+    leh_admin1 = next(code for code, st in tables.ADMIN1_STATE.items() if st == "JK")
+    offices = {
+        "560001": [row("560001", admin1, "Mysore", 12.0, 77.0)],
+        "194101": [row("194101", leh_admin1, "Leh", 34.0, 77.5)],
+    }
+    postal = {"560001": (12.0, 77.0), "194101": (34.0, 77.5)}
+    shared: build.Counter = build.Counter()
+    # A town named Mysore 200 km away, and a town named Leh 190 km away.
+    by_state = {
+        "KA": [["Mysore", "Mysore", "", "", "12.0", "79.0", "900000"]],
+        "LA": [["Leh", "Leh", "", "", "35.7", "77.5", "30000"]],
+    }
+    points = build._district_points(tables, offices, postal, shared, by_state)
+    assert points[("KA", "Mysore")] == (12.0, 77.0), "a town 200 km away is not the district town"
+    assert points[("LA", "Leh")] == (35.7, 77.5), "Leh keeps its town, 190 km away"
+    near = {"KA": [["Mysore", "Mysore", "", "", "12.3", "77.0", "900000"]]}
+    assert build._district_points(tables, offices, postal, shared, near)[("KA", "Mysore")] == (12.3, 77.0)

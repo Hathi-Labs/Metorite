@@ -21,10 +21,13 @@ gateway, holds no tenant row, and makes no outside call (§18.1 rule 6).
 1. A key of ``place`` in the body is a TYPED value, and a typed value always
    wins over a filled one. A key that the body names with null is a typed
    clear: the column stays empty, and the source of the place is ``typed``.
+   On a create, a null means "not given": nothing is stored to clear.
 2. A PIN of India in the body fills each of the district, the state, the
    country and the city that the body leaves out, and the point. A PIN that
    the lookup does not know is a 422 with a next step. ``place_source`` is
-   then ``pin``. ``place_precision`` is ``pin``, or ``city`` or ``district``
+   then ``pin``, unless a typed value differs from what the PIN gives (a typed
+   city of another name, or a typed clear): the source is then ``typed``.
+   ``place_precision`` is ``pin``, or ``city`` or ``district``
    for a placeholder point of GeoNames.
 3. A PIN that the body does not change keeps its point.
 4. With no PIN point, a city with a country takes the point of the cities
@@ -184,7 +187,9 @@ def _pin_place(place: dict[str, Any], typed: Mapping[str, Any]) -> None:
         if key not in typed:
             # A PIN with no city clears the city of an older place.
             place[key] = value
-        elif typed[key] is None and value is not None:
+        elif (typed[key] or "").casefold() != (value or "").casefold():
+            # A typed clear, or a typed city that is not the one of the PIN:
+            # the place is typed, not filled from the PIN.
             cleared = True
     place["lat"], place["lng"] = found.lat, found.lng
     # A placeholder of GeoNames got the point of its city, else of its district.
@@ -394,6 +399,10 @@ async def resolve(
     if sent and given is None:
         return plan_place({}, stored_place(row), clear=True)
     typed = clean_typed(given if sent else {})
+    if row is None:
+        # A create has no stored value, so a null clears nothing. It means "not
+        # given" (a tool call sends null for an unknown key), and the PIN fills it.
+        typed = {key: value for key, value in typed.items() if value is not None}
     certified = await _certified(db, entity) if custom else None
     gstin = gstin_state_of(custom, certified)
     if not sent and gstin is None:

@@ -355,6 +355,15 @@ describe("an approximate point and the credit (fix round 4)", () => {
     expect(district).toMatch(/<span data-place-approx="" class="text-muted-foreground"> · Approximate: Leh district<\/span>/);
     const city = show({ ...BENGALURU, district: "Gurgaon", city: "Gurugram", pin: "122001", precision: "city" });
     expect(city).toContain("Near Gurugram");
+    // Task 6296: a typed city beside the PIN is not the city of the point.
+    const typedCity = show({ ...BENGALURU, district: "Gurgaon", city: "Manesar", pin: "122001",
+                             precision: "city", source: "typed" });
+    expect(typedCity).not.toContain("Near Manesar");
+    expect(typedCity).toMatch(/<span data-place-approx="" class="text-muted-foreground"> · Approximate<\/span>/);
+    // The district shows once: in the hint, or in the detail line, never in both.
+    expect(district.match(/Leh/g)?.length).toBe(1);
+    expect(district).not.toContain("District: Leh");
+    expect(city).toContain("District: Gurgaon");
     // A PIN point, a typed city with no PIN, and a place with no point, show no hint.
     expect(show({ ...BENGALURU, precision: "pin" })).not.toContain("data-place-approx");
     expect(show({ ...BENGALURU, pin: null, precision: "city" })).not.toContain("data-place-approx");
