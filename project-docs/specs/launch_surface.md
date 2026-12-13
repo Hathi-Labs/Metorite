@@ -1059,7 +1059,8 @@ Nothing in 3a writes. The choices that the text below did not record:
   `scope = self` and the 7 days. With no window, the door answers as before.
 - The AI number reads "Not available" for a fault, another window, an answer
   that echoes another member, or a full page of 100 rows.
-- A removed member gets 403 from `get_org_id`, not 404, and no Console call.
+- A caller whose access is not active gets 403 and no Console call, as in
+  `my_integrations`. A removed or a suspended member gets that 403.
 - The link is in the You group, after My access. The retired Settings area
   (`useSettingsArea.ts`, AROH-11c) lists nothing.
 - `lib/useMyUsage.ts` holds the read. The menu and the page share one cache
