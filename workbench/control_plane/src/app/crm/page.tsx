@@ -1511,16 +1511,24 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                 // removes the chip.
                 picker={onlyList ? null : picker}
                 layout={
-                  (!onlyList && hasBoard(view.tab)) || (mapFlag === true && isEntity(view.tab))
+                  !onlyList && hasBoard(view.tab)
                     ? {
                         mode: view.layout,
                         label: `${viewLabel(view.tab, labels)} layout`,
                         onPick: (next) => go(selectLayout(view, next)),
-                        // CRX 11d: Map beside List and Board. Contacts and Companies have no board.
-                        board: !onlyList && hasBoard(view.tab),
-                        map: mapFlag === true && isEntity(view.tab),
+                        // CRX 11d: Map beside List and Board, for an org on `CRM_MAP_ORGS`.
+                        map: mapFlag === true,
                       }
-                    : null
+                    : mapFlag === true && isEntity(view.tab)
+                      ? {
+                          // Contacts, Companies, and a list that a relation filter holds: List and Map.
+                          mode: view.layout,
+                          label: `${viewLabel(view.tab, labels)} layout`,
+                          onPick: (next) => go(selectLayout(view, next)),
+                          board: false,
+                          map: true,
+                        }
+                      : null
                 }
                 board={
                   dealBoard

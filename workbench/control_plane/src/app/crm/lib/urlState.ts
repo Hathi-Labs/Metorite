@@ -703,7 +703,8 @@ export function selectTab(view: CrmView, tab: CrmView["tab"]): CrmView {
     ...view,
     tab,
     layout: defaultLayout(tab),
-    mapView: null,
+    // The view of the map belongs to one list: a view with none keeps its shape.
+    ...(view.mapView ? { mapView: null } : {}),
     record: null,
     recordTab: "overview",
     statusId: null,

@@ -264,13 +264,13 @@ export function stateBounds(geojson: string, name: string): MapBounds | null {
   }
 }
 
-/** "Call" and "Email" of a card: a link, or nothing when the record has none. */
+/** "Call" and "Email" of a card: the number and the address, or null when the record has none. The card builds the `tel:` and `mailto:` links. */
 export function actsOf(record: Record<string, unknown> | null | undefined): { call: string | null; email: string | null } {
   const text = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : null);
   const phone = text(record?.phone) ?? text(record?.mobile);
   const email = text(record?.email);
   return {
-    call: phone ? `tel:${phone.replace(/[^\d+]/g, "")}` : null,
-    email: email ? `mailto:${email}` : null,
+    call: phone ? phone.replace(/[^\d+]/g, "") : null,
+    email,
   };
 }

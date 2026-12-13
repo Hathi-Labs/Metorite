@@ -93,6 +93,7 @@ describe("the layout and the address (rule 1)", () => {
     const view = selectTab({ ...parseView("tab=leads&layout=map&mv=1,2,3"), mapView: { lat: 1, lng: 2, zoom: 3 } }, "deals");
     expect(view.layout).toBe("board");
     expect(view.mapView).toBeNull();
+    expect(serializeView(selectLayout(view, "map"))).not.toContain("mv=");
   });
 
   it("opens the list when the org is off the flag, and waits while the flag is not known", () => {
@@ -252,8 +253,8 @@ describe("Go to a place (item 7)", () => {
 
 describe("the card (item 4)", () => {
   it("offers Call and Email when the record has a phone or an email", () => {
-    expect(actsOf({ phone: "+91 98000 10151", email: "a@b.c" })).toEqual({ call: "tel:+919800010151", email: "mailto:a@b.c" });
-    expect(actsOf({ mobile: "98000 10151" }).call).toBe("tel:9800010151");
+    expect(actsOf({ phone: "+91 98000 10151", email: "a@b.c" })).toEqual({ call: "+919800010151", email: "a@b.c" });
+    expect(actsOf({ mobile: "98000 10151" }).call).toBe("9800010151");
     expect(actsOf({ phone: " ", email: null })).toEqual({ call: null, email: null });
     expect(actsOf(null)).toEqual({ call: null, email: null });
   });

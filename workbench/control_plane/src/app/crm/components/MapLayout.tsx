@@ -145,14 +145,14 @@ function PinCard({
           {MAP_WORDS.open}
         </Button>
         {acts.call ? (
-          <a className="cc-control inline-flex" href={acts.call} aria-label={`${MAP_WORDS.call} ${point.name}`}>
+          <a className="cc-control inline-flex" href={`tel:${acts.call}`} aria-label={`${MAP_WORDS.call} ${point.name}`}>
             <Button size="sm" variant="secondary" icon="Phone" tabIndex={-1}>
               {MAP_WORDS.call}
             </Button>
           </a>
         ) : null}
         {acts.email ? (
-          <a className="cc-control inline-flex" href={acts.email} aria-label={`${MAP_WORDS.email} ${point.name}`}>
+          <a className="cc-control inline-flex" href={`mailto:${acts.email}`} aria-label={`${MAP_WORDS.email} ${point.name}`}>
             <Button size="sm" variant="secondary" icon="Mail" tabIndex={-1}>
               {MAP_WORDS.email}
             </Button>
