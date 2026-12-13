@@ -8,6 +8,9 @@
  *   - change a `version` of the list -> "each version of the list is the pin in package.json".
  *   - build the Tailwind input with the default palette -> "a colour class reads a token, never a raw colour".
  *   - register a library into a frozen table -> "a library file registers into the frame table".
+ *   - drop the `dark` check of `vendorSpecsFor` -> "the two map imports are dark behind the studio_maps fact".
+ *   - drop the worker or the sheet of the maplibre-gl vendor file -> "the engine file holds its worker and its sheet".
+ *   - bundle the engine into the kit file -> "the kit file of the map reads the engine from the frame".
  */
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -19,7 +22,7 @@ import { describe, expect, it } from "vitest";
 
 import MAIN_SDK from "@/app/build/apps/lib/__fixtures__/mainScreenSdk.json";
 import { buildScreenSdk } from "@/app/build/apps/lib/ccBridge";
-import { buildScreenVendors, screenTailwindInput } from "./frameBuild";
+import { buildScreenVendors, kitSourceVersion, screenTailwindInput } from "./frameBuild";
 import { STUDIO_KIT_ICON_NAMES, frameMarkup, screenIconNames } from "./frameRuntime";
 import {
   SCREEN_VENDOR_IMPORTS,
@@ -29,30 +32,79 @@ import {
   resolveScreenImport,
   tailwindCandidates,
   vendorLoadOrder,
+  vendorSpecsFor,
   type ScreenFiles,
 } from "./screenCompile";
 
 const ROOT = path.resolve(__dirname, "../../..");
-const PKG = JSON.parse(readFileSync(path.join(ROOT, "package.json"), "utf8")) as { devDependencies: Record<string, string> };
+const PKG = JSON.parse(readFileSync(path.join(ROOT, "package.json"), "utf8")) as {
+  dependencies: Record<string, string>;
+  devDependencies: Record<string, string>;
+};
+/** The 12 libraries of STU-CF-R1, open to each code-first org. */
+const OPEN = [
+  "recharts", "date-fns", "zod", "react-hook-form", "@tanstack/react-table", "papaparse", "three",
+  "@react-three/fiber", "@react-three/drei", "mathjs", "@dnd-kit/core", "@dnd-kit/sortable",
+];
 const node = esbuild as unknown as Parameters<typeof compileWithEsbuild>[0];
 const screen = (index: string): ScreenFiles => ({ "index.tsx": index });
 const OK = "export default function S() { return null; }\n";
 
 describe("the curated libraries", () => {
-  it("lists the 12 libraries of the slice, and each version is the pin in package.json", () => {
+  it("lists the 12 libraries of the slice and the 2 dark map entries, and each package version is the pin in package.json", () => {
     // STU-LAND (task 5554): `xlsx` 0.18.5 left the list (CVE-2023-30533, CVE-2024-22363).
-    expect(SCREEN_VENDOR_SPECS).toEqual([
-      "recharts", "date-fns", "zod", "react-hook-form", "@tanstack/react-table", "papaparse", "three",
-      "@react-three/fiber", "@react-three/drei", "mathjs", "@dnd-kit/core", "@dnd-kit/sortable",
-    ]);
-    // An alias pins `npm:<spec>@<version>` under its own name (`zod4`).
+    // STU-MAPS MAPS-1a D3 (task 6291): the engine and the map part, dark behind the `studio_maps` fact.
+    expect(SCREEN_VENDOR_SPECS).toEqual([...OPEN, "maplibre-gl", "@cc/ui/maps"]);
+    expect(vendorSpecsFor(false)).toEqual(OPEN);
+    // An alias pins `npm:<spec>@<version>` under its own name (`zod4`). The app itself draws with `maplibre-gl`, so
+    // its pin is in `dependencies`. A kit source has no package: its version is the sha256 of its files (below).
     for (const v of SCREEN_VENDOR_IMPORTS) {
-      expect(PKG.devDependencies[v.pkg ?? v.spec], v.spec).toBe(v.pkg ? `npm:${v.spec}@${v.version}` : v.version);
+      if (v.source === "kit") continue;
+      const pin = PKG.devDependencies[v.pkg ?? v.spec] ?? PKG.dependencies[v.pkg ?? v.spec];
+      expect(pin, v.spec).toBe(v.pkg ? `npm:${v.spec}@${v.version}` : v.version);
     }
+    expect(SCREEN_VENDOR_IMPORTS.filter((v) => v.dark).map((v) => v.spec)).toEqual(["maplibre-gl", "@cc/ui/maps"]);
   });
 
   it("a listed library resolves", () => {
-    for (const spec of SCREEN_VENDOR_SPECS) expect(resolveScreenImport(spec, "index.tsx", {}), spec).toEqual({ kind: "vendor", spec });
+    for (const spec of OPEN) expect(resolveScreenImport(spec, "index.tsx", {}), spec).toEqual({ kind: "vendor", spec });
+    for (const spec of SCREEN_VENDOR_SPECS) expect(resolveScreenImport(spec, "index.tsx", {}, true, true), spec).toEqual({ kind: "vendor", spec });
+  });
+
+  // MAPS-1a done-when 1 and 11. Off the fact, the words name only the libraries that the org may import, so they are
+  // the words of the server port, which reads `screen_imports.json` with no dark entry.
+  it("the two map imports are dark behind the studio_maps fact", () => {
+    for (const spec of ["maplibre-gl", "@cc/ui/maps"]) {
+      const off = resolveScreenImport(spec, "index.tsx", {}, true, false);
+      expect(off.kind, spec).toBe("refused");
+      if (off.kind === "refused") {
+        expect(off.why).toBe(
+          `A screen may not import "${spec}". A screen imports a file of its own, react, react/jsx-runtime, react-dom/client, @cc/ui/blocks, ` +
+            `or one of these libraries: ${OPEN.join(", ")}.`,
+        );
+      }
+      // The fact needs the code-first fact: off it, main's words.
+      expect(resolveScreenImport(spec, "index.tsx", {}, false, true)).toEqual({
+        kind: "refused",
+        why: `A screen may not import "${spec}". A screen imports a file of its own, react, react/jsx-runtime, react-dom/client or @cc/ui/blocks.`,
+      });
+      expect(resolveScreenImport(spec, "index.tsx", {}, true, true)).toEqual({ kind: "vendor", spec });
+    }
+    const on = resolveScreenImport("lodash", "index.tsx", {}, true, true);
+    expect(on.kind === "refused" && on.why).toContain(", maplibre-gl, @cc/ui/maps.");
+  });
+
+  it("the compile refuses a map import off the fact, and lists the engine before the part with it", async () => {
+    const src = screen('import { MapView } from "@cc/ui/maps";\nvoid MapView;\n' + OK);
+    const off = await compileWithEsbuild(node, src, "index.tsx", undefined, true, false);
+    expect(off.ok).toBe(false);
+    if (!off.ok) expect(off.error.problems?.[0]?.text).toMatch(/may not import "@cc\/ui\/maps"/);
+    const on = await compileWithEsbuild(node, src, "index.tsx", undefined, true, true);
+    expect(on.ok, JSON.stringify(on)).toBe(true);
+    if (on.ok) {
+      expect(on.vendors).toEqual(["maplibre-gl", "@cc/ui/maps"]);
+      expect(on.js).toContain('__ccScreen.modules["@cc/ui/maps"]');
+    }
   });
 
   it("an unlisted library is refused, and the sentence names the list", async () => {
@@ -60,7 +112,8 @@ describe("the curated libraries", () => {
     expect(why.kind).toBe("refused");
     if (why.kind === "refused") {
       expect(why.why).toMatch(/may not import "lodash"/);
-      for (const spec of SCREEN_VENDOR_SPECS) expect(why.why).toContain(spec);
+      for (const spec of OPEN) expect(why.why).toContain(spec);
+      expect(why.why).not.toContain("maplibre-gl");
     }
     // A subpath is not on the list.
     expect(resolveScreenImport("three/examples/jsm/controls/OrbitControls.js", "index.tsx", {}).kind).toBe("refused");
@@ -252,7 +305,51 @@ describe("the compile off STUDIO_CODE_FIRST_ORGS keeps main's import rule (STU-L
     expect(worker).toContain("const tw = codeFirst ? await loadTailwind() : undefined;");
     expect(worker).toContain("const codeFirst = req.codeFirst === true;");
     const client = readFileSync(path.join(ROOT, "src/lib/studio/screenCompile.ts"), "utf8").replace(/\r\n/g, "\n");
-    expect(client).toContain("w.postMessage({ id, files, entry, codeFirst } satisfies WorkerRequest);");
-    expect(client).toContain('const key = await compileKey(files, runtimeVersion, entry) + (codeFirst ? ":cf" : "");');
+    // MAPS-1a: the message off the map fact is main's message, and the fact is part of the cache key.
+    expect(client).toContain("w.postMessage((maps ? { id, files, entry, codeFirst, maps } : { id, files, entry, codeFirst }) satisfies WorkerRequest);");
+    expect(client).toContain('const key = await compileKey(files, runtimeVersion, entry) + (codeFirst ? ":cf" : "") + (maps ? ":maps" : "");');
+    expect(client).toContain("const maps = codeFirst && mapsFact;");
+    expect(worker).toContain("const maps = codeFirst && req.maps === true;");
+  }, 120_000);
+});
+
+// ── STU-MAPS MAPS-1a D3 and done-when 9 (task 6291): the two vendor files of the map ──────────────────────────
+describe("the vendor files of the map", () => {
+  it("the engine file holds its worker and its sheet, and has the version of package.json", async () => {
+    const [engine] = await buildScreenVendors(ROOT, ["maplibre-gl"]);
+    // A file of 1.7 MB: each check reads a boolean, so a failure prints no file.
+    const has = (text: string) => engine.js.includes(text);
+    expect(engine.version).toBe(PKG.dependencies["maplibre-gl"]);
+    expect(has(`"${PKG.dependencies["maplibre-gl"]}"`)).toBe(true);
+    // The worker crosses as a blob: URL with the suffix of a classic worker (the spike of task 6235). Its last
+    // `export` came off, so it runs as a classic script.
+    expect(has("URL.createObjectURL(new Blob([")).toBe(true);
+    expect(has('"#.cjs"')).toBe(true);
+    expect(has("self.worker=new")).toBe(true);
+    expect(/export\s*\{[^}]*as default\}/.test(engine.js)).toBe(false);
+    // The sheet of the engine goes first in the head.
+    expect(has('data-cc-vendor","maplibre-gl"')).toBe(true);
+    expect(has(".maplibregl-map")).toBe(true);
+    expect(has("h.insertBefore(s,h.firstChild)")).toBe(true);
+    expect(engine.inputs.some((p) => p.startsWith("node_modules/maplibre-gl/"))).toBe(true);
+  }, 120_000);
+
+  it("the kit file of the map reads the engine from the frame, and its version is the sha256 of its files", async () => {
+    const [kit] = await buildScreenVendors(ROOT, ["@cc/ui/maps"]);
+    // One map part: MapView, through the kit source, and no second copy of the engine.
+    expect(kit.inputs).toEqual(expect.arrayContaining(["src/components/ui/MapView.tsx", "src/lib/studio/kit/maps.tsx", "src/lib/maps/requests.ts"]));
+    expect(kit.inputs.filter((p) => p.startsWith("node_modules/maplibre-gl/"))).toEqual([]);
+    expect(kit.inputs).not.toContain("src/lib/maps/host.ts");
+    expect(kit.js.includes('__ccScreen.modules["maplibre-gl"]')).toBe(true);
+    // The icon shim, never a copy of lucide-react.
+    expect(kit.inputs.filter((p) => p.includes("lucide-react"))).toEqual([]);
+    // Its sheet: the frame CSS of its own files, first in the head. It holds the classes of MapView.
+    expect(kit.js.includes('data-cc-vendor","@cc/ui/maps"')).toBe(true);
+    expect(/\.w-72\b/.test(kit.js)).toBe(true);
+    // The pin of a kit source, in place of a pin of package.json: the sha256 of the repo files that went in.
+    const own = kit.inputs.filter((p) => !p.includes("node_modules/") && !p.includes(":") && p.startsWith("src/"));
+    expect(kit.version).toMatch(/^kit-[0-9a-f]{12}$/);
+    expect(kit.version).toBe(kitSourceVersion(ROOT, own));
+    expect(kit.sha256).toMatch(/^[0-9a-f]{64}$/);
   }, 120_000);
 });

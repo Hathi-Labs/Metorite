@@ -37,6 +37,9 @@ export const LIBRARY_USE: Readonly<Record<string, string>> = Object.freeze({
   mathjs: "maths",
   "@dnd-kit/core": "drag and drop",
   "@dnd-kit/sortable": "sortable lists",
+  // STU-MAPS MAPS-1a D3: dark behind the `studio_maps` fact.
+  "maplibre-gl": "the map engine",
+  "@cc/ui/maps": "maps",
 });
 
 /** One library that a save added. */

@@ -6,7 +6,7 @@ Gate: AGENT-SAFE for each build. Each flag flip is OWNER-GATE (`enforcement-flip
 
 Verified against code at `b29e18ae20` (`origin/main`), 2026-12-12. That head holds `crm_complete.md` §18 (CRX rung 11, task 6236). Task 6235. The spike is commit `7f1ecaa7cd` on the branch `stu-maps-spike`.
 
-**Status (2026-12-13): CRX 11c BUILT on the branch `stu-maps-11c` (fix round 3), awaiting review, dark.** The part has no flag and no caller yet. The street map file is not on the box yet (a `deploy-write` step, `docs/street_map.md`). MAPS-1a to MAPS-6 are not built.
+**Status (2026-12-13): `main` holds CRX 11c and 11c-b (PR 4545 and PR 4558). MAPS-1a-i is BUILT (PR 4561, task 6249), and MAPS-1a-ii is BUILT on the branch `maps-1a-ii-mt-217f0d18` (task 6291). Both are dark and wait for merge.** The street map file is not on the box yet (a `deploy-write` step, `docs/street_map.md`). MAPS-1b to MAPS-6 are not built.
 
 The order is CRX 11c (task 6242), then MAPS-1a, MAPS-1b and MAPS-2. Tasks 6249 to 6254 hold MAPS-1 to MAPS-6. MAPS-1 is split: MAPS-1a keeps task 6249, and MAPS-1b has no task yet. `ai_studio.md` §12 records the answer to STU-Q8, and §14 holds the index lines.
 
@@ -508,7 +508,7 @@ Then run `bash scripts/dev_up.sh` with the small extract of 11c, put the org on 
 
 ### Built (1a-i), 2026-12-13
 
-1a-i is BUILT on the branch `maps-1a-i-mt-692e08de` (task 6249), dark. 1a-ii (task 6291) is not built.
+1a-i is BUILT on the branch `maps-1a-i-mt-692e08de` (task 6249), dark. "Built (1a-ii)" below holds the frame half.
 
 - **What is built.** D1, D5, D6 and D8 to D10. Done-when 6, 7, 8 and 14, and the fence of 10 (`map_tile_bytes` in the twins and the golden file).
 - **The flags.** `MAPS_ORGS` and `CRM_MAP_ORGS` are in `flag_registry.py`, and `acb_common/maps_flag.py` holds `maps_on` and `tiles_on`. Neither flag is in `OWNER_ONLY_FLAGS`, because a tile spends nothing. The flip of `MAPS_ORGS` stays an `enforcement-flip`, after the owner preview.
@@ -519,6 +519,34 @@ Then run `bash scripts/dev_up.sh` with the small extract of 11c, put the org on 
   - `dev_up.sh` gives the local gateway the fixture as `MAPS_PMTILES_PATH`, or the file of `DEV_UP_MAPS_PMTILES`.
 - **The local run (2026-12-13, fixture, `DEV_UP_ORGS_ON="MAPS_ORGS"`).** Through the BFF, `0/0/0` gave 200 with 93,230 plain bytes and `12/2930/1899` gave 251,504. `3/0/0` gave 204 with no body, and zoom 16 gave 400. With the flag off, each tile and boundary gave the one 404. The start line gave the sha256 that `sha256sum` gives for the fixture.
 - **Open.** The street map file is not on the box, and `MAPS_PMTILES_PATH` is not set there (`deploy-write`, `env-write`, `docs/street_map.md`).
+
+### Built (1a-ii), 2026-12-13
+
+1a-ii is BUILT on the branch `maps-1a-ii-mt-217f0d18` (task 6291), dark. The branch starts from 1a-i (PR 4561).
+
+- **What is built.** D2, D3 and D4, and the credit opener of D2. Done-when 1 to 5, 9, 11, 12 and 13. D7 holds by construction, because the lane never reads the door.
+- **Done-when 3 holds in a real browser.** `e2e/studio-map-frame.spec.ts` runs the real `CustomScreen` on the fixture street map, in the `ci` project.
+  - A vector tile, a glyph label, a sprite icon, the India outline, three markers, one route and the credit draw through `cc.maps.tile`.
+  - A fetch from the frame fails, and a fetch from a worker that the screen starts fails too.
+  - The same body passes in Firefox and WebKit (`e2e/maps/studio-map-frame.browsers.ts`, done-when 4).
+- **The CSP.** `SCREEN_MAP_CSP` is `FRAME_CSP` plus `; worker-src blob:`. `buildSrcDoc` gives it to the kind `screen` with the fact only.
+- **The two vendor files.**
+  - The `maplibre-gl` file holds the worker source and the sheet of the engine. It starts the worker from a `blob:` URL with the suffix `#.cjs`.
+  - The `@cc/ui/maps` file is a build of `kit/maps.tsx` over `MapView.tsx`, and it reads the engine from the frame.
+  - Each file puts its sheet first in the head of the frame. So the kit sheet and the screen sheet come later, and they keep the order of their own classes.
+  - The `version` of the kit file is the sha256 of its source files (`kitSourceVersion`). `screenVendors.test.ts` pins it.
+- **The lane.** It branches before the take of the shared bucket. Its limits are the limits of D4: 60 calls a second, 6 at once, 64 waiting and 3,000 for each mount. The 429 of the gateway is the real limit, and the lane gives it to the kit with its `Retry-After`.
+- **The status crosses as an answer.** The lane answers `{status, bytes?, retryAfterMs?}` from `fetchTransport` of the page. The kit throws the same `MapRequestError` as a page. So 204, 404, 400 and 429 mean the same in a frame.
+- **The file `countries.geojson`.** It is 703,308 bytes. The build gives the kind `boundary` a cap of its own, 1 MiB, in `SCREEN_CALL_LIMITS` only. A split would change the closed set of PR 4561, and a new simplification would change the built data of 11c. A tile, a glyph range and a sprite keep 512 KiB.
+- **The cache.** A page keeps 32 MiB of 200 answers, keyed by the path. It keeps no 204 and no 404.
+- **The credit opener.** `cc.maps.openCredit(name)` takes one of the 4 names of `MAP_CREDITS`. The parent opens the fixed `href` with `noopener`, and only during the activation of a click. MapView takes the new prop `openCredit`.
+- **The sparse ladder.** A view of 12 tiles at zoom 14 over Dubai costs one call for each z/x/y: 23 calls, not 108. Its ancestors are 4 tiles at zoom 13 and one at each zoom from 12 to 6. The number "12 + 8" above takes one chain, and a block of 4 by 3 tiles has 2 parents in each direction.
+- **The outside kit.** `screen_imports.json` gains two refusal cases and no library. The bundled check holds the dark list, and it never opens it.
+- **A category colour in a frame.** Each `--cat-N` reads the muted ink in a frame (task 4884). So `colorBy` with `category` draws one colour in a screen.
+- **Open.**
+  - Mira's rule, `show_map` and the chat card are MAPS-1b (task 6256).
+  - A merge with `main` conflicts in `MapView.tsx` and `e2e/maps/mapHarness.ts` with CRX 11c-b (PR 4558). The merge resolves it after PR 4561 merges.
+  - The lane has no cancel. A tile that MapLibre no longer needs keeps its slot until its fetch ends.
 
 ---
 

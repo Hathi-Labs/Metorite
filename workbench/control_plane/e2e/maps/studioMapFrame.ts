@@ -198,6 +198,8 @@ async function open(page: Page, mode: "light" | "dark", width: number, maps = tr
         `<link rel="stylesheet" href="/host.css"><style>:root{color-scheme:${mode};\n${appTokenCss(THEME, mode, "  ", "classic")}\n}</style></head>` +
         `<body class="bg-background text-foreground"><div id="root"></div>` +
         `<script>window.__harness = ${data};</script>` +
+        // MAPS-1a D2: the parent opens a credit with window.open. The stub keeps each open, and opens no tab.
+        `<script>window.__opened=[];window.open=function(u,t,f){window.__opened.push([String(u),String(t),String(f)]);return null;};</script>` +
         `<script>${harness.replace(/<\/(script)/gi, "<\\/$1")}</script></body></html>`;
       return route.fulfill({ status: 200, contentType: "text/html", body: html });
     }
@@ -326,7 +328,8 @@ export function defineStudioMapFrameTests(opts: { webgl: boolean }): void {
     expect(parent).toContain("/api/maps/boundary/india-outline");
     expect(parent.some((p) => p.startsWith("/maps/glyphs/Noto%20Sans%20Regular/")), "a glyph range through the lane").toBe(true);
     expect(parent.some((p) => /^\/maps\/sprites\/light(@2x)?\.png$/.test(p)), "the sprite through the lane").toBe(true);
-    const fromFrame = seen.filter((s) => s.fromFrame && !s.path.startsWith("/studio/screen/"));
+    // A `blob:` or `data:` URL names memory of the frame, not the network. WebKit reports the load of the blob: worker.
+    const fromFrame = seen.filter((s) => s.fromFrame && !s.path.startsWith("/studio/screen/") && !/^(blob|data):/.test(s.url));
     expect(fromFrame, "a request of the frame or of one of its workers").toEqual([]);
     expect(seen.filter((s) => s.path === "OUTSIDE")).toEqual([]);
 
@@ -334,6 +337,13 @@ export function defineStudioMapFrameTests(opts: { webgl: boolean }): void {
     const probe = frame.locator("[data-probe]");
     await expect(probe).toHaveAttribute("data-frame", "blocked", { timeout: 15_000 });
     await expect(probe).toHaveAttribute("data-worker", "blocked", { timeout: 15_000 });
+
+    // Done-when 13: a click on a credit link in the frame opens its fixed href in the parent, with noopener. The frame
+    // has no allow-popups, so the kit calls cc.maps.openCredit, and the click of the member lets the parent open it.
+    await frame.getByRole("link", { name: "© OpenStreetMap" }).click();
+    await expect
+      .poll(() => page.evaluate(() => (window as unknown as { __opened: string[][] }).__opened))
+      .toEqual([["https://www.openstreetmap.org/copyright", "_blank", "noopener,noreferrer"]]);
     expect(errors).toEqual([]);
 
     if (SHOTS) {
