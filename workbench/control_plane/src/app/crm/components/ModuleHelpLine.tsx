@@ -36,6 +36,7 @@ export function HelpLink({ help }: { help: ModuleHelp }) {
       <Button
         variant="text"
         size="sm"
+        className="text-primary"
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-controls={open ? panelId : undefined}
@@ -59,14 +60,6 @@ export function HelpLink({ help }: { help: ModuleHelp }) {
         <div className="space-y-3 p-3 text-xs text-foreground">
           <p className="text-sm font-semibold">{help.question}</p>
           <p className="text-muted-foreground">{help.what}</p>
-          <dl className="space-y-2">
-            {help.terms.map((term) => (
-              <div key={term.id}>
-                <dt className="font-semibold">{term.term}</dt>
-                <dd className="text-muted-foreground">{term.text}</dd>
-              </div>
-            ))}
-          </dl>
           <Button
             variant="secondary"
             size="sm"
@@ -78,6 +71,15 @@ export function HelpLink({ help }: { help: ModuleHelp }) {
           >
             Ask the assistant
           </Button>
+          <p className="border-t border-border pt-2 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Related terms</p>
+          <dl className="space-y-2">
+            {help.terms.map((term) => (
+              <div key={term.id}>
+                <dt className="font-semibold">{term.term}</dt>
+                <dd className="text-muted-foreground">{term.text}</dd>
+              </div>
+            ))}
+          </dl>
         </div>
       </AnchoredPanel>
     </span>

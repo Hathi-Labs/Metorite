@@ -669,7 +669,7 @@ export default function RecordList({
           <EmptyState
             icon="Search"
             message={emptyNote ?? "Nothing matches this view."}
-            hint={!filtered && help ? help.purpose : undefined}
+            hint={!filtered && help ? help.empty : undefined}
             action={
               filtered && onClearFilters
                 ? { label: "Clear filters", onClick: onClearFilters }

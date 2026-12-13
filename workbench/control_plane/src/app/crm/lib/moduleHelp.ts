@@ -80,6 +80,8 @@ export type ModuleHelp = {
   what: string;
   /** The words of the link: "What is a deal?". */
   question: string;
+  /** The first step, for an empty list. It never repeats the purpose line above it. */
+  empty: string;
   /** One record, for the add button: "deal" gives "New deal". */
   noun: string;
   /** The terms that bear on this module, with their words. */
@@ -174,34 +176,39 @@ export function moduleHelp(kind: HelpKind, names: HelpNames, own?: OwnHelp | nul
   let what: string;
   let question: string;
   let noun: string;
+  let empty: string;
   switch (kind) {
     case "leads":
       purpose = `Possible buyers that you have not checked yet. Qualify ${withArticle(names.leads.singular)}, then convert it.`;
       what = `${capital(withArticle(names.leads.singular))} is someone who might buy. You have not yet checked that they are a good fit. When you qualify ${withArticle(names.leads.singular)}, you convert it into ${withArticle(names.contacts.singular)}, ${withArticle(names.organizations.singular)} and ${withArticle(names.deals.singular)}. ${capital(withArticle(names.leads.singular))} that will not buy is marked lost, so it stays out of your way.`;
       question = `What is ${withArticle(names.leads.singular)}?`;
       noun = inSentence(names.leads.singular);
+      empty = `Add your first ${lead} by hand, or put a web form on your site and let ${leads} arrive on their own.`;
       break;
     case "contacts":
       purpose = `The people you talk to, at your customers and at businesses that may become customers.`;
       what = `${capital(withArticle(names.contacts.singular))} is one person, with an email, a phone number and a role. Each ${contact} can belong to ${withArticle(names.organizations.singular)}. One ${company} can have many ${contacts}, and one ${contact} can be on many ${deals}.`;
       question = `What is ${withArticle(names.contacts.singular)}?`;
       noun = inSentence(names.contacts.singular);
+      empty = `Add the people you talk to. You also get a ${contact} each time you convert ${withArticle(names.leads.singular)}.`;
       break;
     case "organizations":
       purpose = `The businesses you sell to. Each ${company} gathers its people and its ${deals} in one place.`;
       what = `${capital(withArticle(names.organizations.singular))} is a business. It holds the ${contacts} who work there and the ${deals} you run with it. You often get ${withArticle(names.organizations.singular)} when you convert ${withArticle(names.leads.singular)}. Open one to see everything about that business.`;
       question = `What is ${withArticle(names.organizations.singular)}?`;
       noun = inSentence(names.organizations.singular);
+      empty = `Add the businesses you sell to. You also get a ${company} each time you convert ${withArticle(names.leads.singular)}.`;
       break;
     case "deals":
       purpose = `The sales you are trying to win, with the amount and the stage of each one.`;
       what = `${capital(withArticle(names.deals.singular))} is one possible sale, with an amount and a close date. It moves along the stages of a pipeline, from the first talk to won or lost. It links to the ${contact} and the ${company} it is for. Most ${deals} start when you convert ${withArticle(names.leads.singular)}.`;
       question = `What is ${withArticle(names.deals.singular)}?`;
       noun = inSentence(names.deals.singular);
+      empty = `Add ${withArticle(names.deals.singular)} for each sale you are chasing. Then move it along the stages as it goes.`;
       break;
     case "module": {
       const plural = inSentence(own?.label ?? "records");
-      const singularName = own?.singular?.trim() || own?.label?.trim() || "record";
+      const singularName = ownSingular(own);
       const singular = inSentence(singularName);
       const description = own?.description?.trim() ?? "";
       purpose = description || `Your own list of ${plural}, with stages.`;
@@ -210,6 +217,7 @@ export function moduleHelp(kind: HelpKind, names: HelpNames, own?: OwnHelp | nul
         : `${capital(withArticle(singularName))} is one record in a list that your company made. Each ${singular} moves from stage to stage on the board. You can also see them as a list. Only your company has this module.`;
       question = `What is ${withArticle(singularName)}?`;
       noun = singular;
+      empty = `Add your first ${singular}, then move it from stage to stage.`;
       break;
     }
     case "reports":
@@ -217,18 +225,21 @@ export function moduleHelp(kind: HelpKind, names: HelpNames, own?: OwnHelp | nul
       what = `Reports add up your ${deals} so you do not have to. The forecast shows what the open ${deals} may bring, weighted by their win chance. The funnel shows how many ${leads} reach each step. Pick a pipeline to see its own numbers.`;
       question = "What are reports?";
       noun = "report";
+      empty = `Reports fill in as you add ${deals}.`;
       break;
     case "forms":
       purpose = `Forms for your website. Each answer becomes ${withArticle(names.leads.singular)} here.`;
       what = `A form collects the details of a visitor, such as a name and an email. Each answer arrives as a new ${lead}, so nobody has to type it in. Put a form on your site, then work the ${leads} that come in. Qualify the good ones and convert them.`;
       question = "What is a form?";
       noun = "form";
+      empty = "Make your first form, then put it on your website.";
       break;
     case "dashboard":
       purpose = `Where your sales stand today: ${deals}, ${leads} and what needs you next.`;
       what = `The dashboard is the first page of the CRM. It shows your open ${deals}, your new ${leads} and the work due next. Use it to see where to start. Open a module from the list on the left to go deeper.`;
       question = "What is the dashboard?";
       noun = "dashboard";
+      empty = `Add ${withArticle(names.leads.singular)} or ${withArticle(names.deals.singular)} to get started.`;
       break;
   }
   return {
@@ -237,9 +248,24 @@ export function moduleHelp(kind: HelpKind, names: HelpNames, own?: OwnHelp | nul
     what,
     question,
     noun,
+    empty,
     terms: KIND_TERMS[kind].map((id) => termOf(id, names)),
     ask: `${question.replace(/\?$/, "")} in the CRM, and how do I use it? Explain it in plain words.`,
   };
+}
+
+/**
+ * The singular name of a custom module. The gateway gives a new module the name
+ * you typed as both labels, so "Site surveys" has no singular of its own. Then
+ * the plural loses its last "s", so the link reads "What is a site survey?".
+ */
+export function ownSingular(own?: OwnHelp | null): string {
+  const label = own?.label?.trim() || "record";
+  const singular = own?.singular?.trim();
+  if (singular && singular.toLowerCase() !== label.toLowerCase()) return singular;
+  if (/[^aeiou]ies$/i.test(label)) return label.slice(0, -3) + "y";
+  if (/[^s]s$/i.test(label)) return label.slice(0, -1);
+  return singular || label;
 }
 
 function capital(text: string): string {

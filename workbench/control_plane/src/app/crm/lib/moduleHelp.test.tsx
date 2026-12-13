@@ -36,6 +36,9 @@ describe("the words of each module kind", () => {
     expect(sentences.length).toBeGreaterThanOrEqual(3);
     expect(sentences.length).toBeLessThanOrEqual(5);
     expect(help.question.endsWith("?")).toBe(true);
+    // The empty state names a first step, and never repeats the line above it.
+    expect(help.empty.length).toBeGreaterThan(10);
+    expect(help.empty).not.toBe(help.purpose);
     expect(help.terms.length).toBeGreaterThan(0);
     expect(help.ask).toContain(help.question.replace(/\?$/, ""));
   });
@@ -65,7 +68,7 @@ describe("the org's own names", () => {
     const deals = moduleHelp("deals", renamed);
     expect(deals.question).toBe("What is an opportunity?");
     expect(deals.noun).toBe("opportunity");
-    expect(deals.purpose + deals.what).not.toMatch(/\bdeals?\b/i);
+    expect(deals.purpose + deals.what + deals.empty).not.toMatch(/\bdeals?\b/i);
     expect(deals.what).toContain("opportunity");
     const leads = moduleHelp("leads", renamed);
     expect(leads.question).toBe("What is a prospect?");
@@ -93,8 +96,10 @@ describe("the org's own names", () => {
     expect(without.what).toContain("A site is one record");
     // A blank description counts as none.
     expect(moduleHelp("module", names, { label: "Sites", description: "   " }).purpose).toContain("sites");
-    // No singular label: the plural stands in.
-    expect(moduleHelp("module", names, { label: "Sites" }).question).toBe("What is a sites?");
+    // No singular label: the plural loses its last s.
+    expect(moduleHelp("module", names, { label: "Sites" }).question).toBe("What is a site?");
+    expect(moduleHelp("module", names, { label: "Site surveys", singular: "Site surveys" }).question).toBe("What is a site survey?");
+    expect(moduleHelp("module", names, { label: "Facilities", singular: "Facilities" }).question).toBe("What is a facility?");
   });
 
   it("reads the description of a module from the module list", () => {
@@ -121,12 +126,12 @@ describe("the line, the link and the empty state", () => {
 
   it("carries the add button and the link in an empty state", () => {
     const html = renderToStaticMarkup(
-      <EmptyState icon="Search" message="No records yet." hint={deals.purpose} action={{ label: "New deal", onClick: () => {} }}>
+      <EmptyState icon="Search" message="No records yet." hint={deals.empty} action={{ label: "New deal", onClick: () => {} }}>
         <HelpLink help={deals} />
       </EmptyState>,
     );
     expect(html).toContain("No records yet.");
-    expect(html).toContain(deals.purpose);
+    expect(html).toContain(deals.empty);
     expect(html).toContain("New deal");
     expect(html).toContain("What is a deal?");
   });

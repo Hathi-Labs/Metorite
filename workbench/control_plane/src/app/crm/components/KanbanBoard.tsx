@@ -452,7 +452,7 @@ export default function KanbanBoard({
         <span>{emptyNote}</span>
         {help ? (
           <>
-            <span>{help.purpose}</span>
+            <span>{help.empty}</span>
             <HelpLink help={help} />
             {onNew ? (
               <Button variant="secondary" size="sm" icon="Plus" onClick={onNew}>
