@@ -281,10 +281,11 @@ def _city_index() -> dict[tuple[str, str], tuple[City, ...]]:
 def find_city(country_code: str, name: str, state_code: str | None = None) -> City | None:
     """The city *name* of the country *country_code*, or None.
 
-    The largest city of that name wins. With *state_code* (India only), a city
-    of that state wins over a larger one of another state. A renamed Indian
-    city matches its old name too (:data:`CITY_ALIASES`), so "Baroda" finds
-    Vadodara and not the smaller town that GeoNames calls Baroda."""
+    The largest city of that name wins. With *state_code* (India only), only a
+    city of that state counts: "Pune" in Karnataka is None, never the Pune of
+    Maharashtra. A renamed Indian city matches its old name too
+    (:data:`CITY_ALIASES`), so "Baroda" finds Vadodara and not the smaller
+    town that GeoNames calls Baroda."""
     key = fold(name)
     country = country_code.upper()
     found = list(_city_index().get((country, key), ()))
@@ -292,13 +293,9 @@ def find_city(country_code: str, name: str, state_code: str | None = None) -> Ci
     if alias:
         found += _city_index().get((country, alias), ())
         found.sort(key=lambda c: -c.population)
-    if not found:
-        return None
     if state_code:
-        for city in found:
-            if city.state_code == state_code:
-                return city
-    return found[0]
+        found = [city for city in found if city.state_code == state_code]
+    return found[0] if found else None
 
 
 def search_cities(country_code: str | None, query: str, limit: int) -> list[City]:

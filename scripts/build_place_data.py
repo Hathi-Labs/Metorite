@@ -30,10 +30,12 @@ so the same input gives the same bytes.
 * the city: a city of ``cities15000`` in the same state, whose name is the
   sub-district (``admin3``) or the district of the PIN, or a new name of it
   (``places_data.CITY_ALIASES``). Its ASCII name is kept, so a filter needs no
-  accent. The city must lie 20 km or less from the point below.
+  accent. The city must lie :data:`DISTRICT_RADIUS_KM` or less from the
+  district point, and 20 km or less from the point below.
 * the point and ``exact``. Each rule needs an ANCHOR: the city of the PIN, else
-  its district point (the median of the postal means of the district that no
-  other PIN shares). The first rule that holds wins:
+  its district point. The district point is the town of ``cities15000`` that
+  carries the name of the district, else the median of the postal means of the
+  district that no other PIN shares. The first rule that holds wins:
 
   1. The places of the gazetteer that carry the name of a post office of the
      PIN, in the same state, 30 km or less from the anchor: their median
@@ -41,13 +43,16 @@ so the same input gives the same bytes.
   2. The mean point of the post offices, when fewer than :data:`SHARED_MAX`
      PINs share it, and it lies near the anchor: 20 km from a city, or
      :data:`ANCHOR_RADIUS_KM` from a district point. ``exact`` is 1.
-  3. Else the point of the city, or the district point. ``exact`` is 0, and a
-     write stores the precision ``city``.
+  3. Else the point of the city, when it lies :data:`DISTRICT_RADIUS_KM` or
+     less from the centre of the district, or else the centre, with no city.
+     The centre is the median of the exact points of the district, else its
+     district point. ``exact`` is 0, and a write stores the precision ``city``
+     or ``district``.
 
   An exact point that :data:`SHARED_MAX` or more PINs share is a placeholder
   too, and so is an exact point more than :data:`DISTRICT_RADIUS_KM` from the
   median of the exact points of its district. Both take rule 3. So no village
-  of the same name 700 km away gives a PIN its point.
+  or town of the same name 500 km away gives a PIN its point.
 """
 
 from __future__ import annotations
@@ -176,12 +181,15 @@ def _gazetteer(tables: ModuleType, rows: list[list[str]]) -> dict[tuple[str, str
 def _city_of(tables: ModuleType, by_state: dict[str, list[list[str]]], state: str,
              wants: list[str], near: tuple[float, float]) -> list[str] | None:
     """The city of ``cities15000`` that a PIN names (sub-district first, then
-    district), the nearest to *near* when two share the name."""
+    district), the nearest to *near* (the district point) when two share the
+    name. A city more than :data:`DISTRICT_RADIUS_KM` from *near* is a town of
+    the same name in another part of the state, so it does not count."""
     for want in wants:
         key = tables.fold(want)
         keys = {key, tables.CITY_ALIASES.get(key, key)} - {""}
         named = [c for c in by_state.get(state, ())
-                 if keys & {tables.fold(c[0]), tables.fold(c[1] or c[0])}]
+                 if keys & {tables.fold(c[0]), tables.fold(c[1] or c[0])}
+                 and _km(near[0], near[1], float(c[4]), float(c[5])) <= DISTRICT_RADIUS_KM]
         if named:
             return min(named, key=lambda c: (_km(near[0], near[1], float(c[4]), float(c[5])),
                                              -int(c[6])))
@@ -189,9 +197,15 @@ def _city_of(tables: ModuleType, by_state: dict[str, list[list[str]]], state: st
 
 
 def _district_points(tables: ModuleType, offices: dict[str, list[list[str]]],
-                     postal: dict[str, tuple[float, float]], shared: Counter) -> dict:
-    """(state, GeoNames district) → the district point: the median of the
-    postal means of its PINs that no other PIN shares (else of all its PINs)."""
+                     postal: dict[str, tuple[float, float]], shared: Counter,
+                     by_state: dict[str, list[list[str]]]) -> dict:
+    """(state, GeoNames district) → the district point: the town of
+    ``cities15000`` that carries the name of the district, in its state (the
+    nearest to the postal median, when two do). Else the median of the postal
+    means of its PINs that no other PIN shares (else of all its PINs).
+
+    The town comes first because GeoNames puts whole districts at wrong
+    postal means: the PINs of Leh sit 190 km away, in Jammu & Kashmir."""
     loose: dict[tuple[str, str], list[tuple[float, float]]] = defaultdict(list)
     alone: dict[tuple[str, str], list[tuple[float, float]]] = defaultdict(list)
     for pin, group in offices.items():
@@ -199,7 +213,19 @@ def _district_points(tables: ModuleType, offices: dict[str, list[list[str]]],
         loose[key].append(postal[pin])
         if shared[(round(postal[pin][0], 4), round(postal[pin][1], 4))] < SHARED_MAX:
             alone[key].append(postal[pin])
-    return {key: _median(alone.get(key) or points) for key, points in loose.items()}
+    points = {}
+    for key, found in loose.items():
+        median = _median(alone.get(key) or found)
+        state, raw = key
+        name = DISTRICT_NAMES.get(key, raw)
+        wants = {tables.fold(w) for w in (raw, name)} - {""}
+        wants |= {tables.CITY_ALIASES.get(w, w) for w in wants}
+        towns = [c for c in by_state.get(state, ())
+                 if wants & {tables.fold(c[0]), tables.fold(c[1] or c[0])}]
+        town = min(towns, key=lambda c: (_km(median[0], median[1], float(c[4]), float(c[5])),
+                                         -int(c[6])), default=None)
+        points[key] = (float(town[4]), float(town[5])) if town else median
+    return points
 
 
 def _district_key(tables: ModuleType, group: list[list[str]]) -> tuple[str, str]:
@@ -242,7 +268,10 @@ def _fall_back(tables: ModuleType, plan: dict[str, dict],
                districts: dict) -> None:
     """A shared exact point is a placeholder too, and so is an exact point more than
     :data:`DISTRICT_RADIUS_KM` from the median of the exact points of its district.
-    Rule 3: the city of a placeholder, else its district point, with ``exact`` 0."""
+    Rule 3: a placeholder takes its city, when the city lies within
+    :data:`DISTRICT_RADIUS_KM` of the centre of its district, else the centre,
+    with no city and ``exact`` 0. The centre is the median of the exact points
+    of the district, else (a district with no exact point) its district point."""
     counts = Counter((round(v["point"][0], 4), round(v["point"][1], 4))
                      for v in plan.values() if v["exact"])
     for v in plan.values():
@@ -260,10 +289,27 @@ def _fall_back(tables: ModuleType, plan: dict[str, dict],
             break
         for v in far:
             v["exact"] = False
+    centres = _centres(plan, districts)
     for v in plan.values():
-        if not v["exact"]:
-            v["point"] = ((float(v["city"][4]), float(v["city"][5])) if v["city"]
-                          else districts[(v["state"], v["raw_district"])])
+        if v["exact"]:
+            continue
+        centre = centres[(v["state"], v["raw_district"])]
+        city = v["city"]
+        if city and _km(*centre, float(city[4]), float(city[5])) <= DISTRICT_RADIUS_KM:
+            v["point"] = (float(city[4]), float(city[5]))
+        else:
+            v["city"], v["point"] = None, centre
+
+
+def _centres(plan: dict[str, dict], districts: dict) -> dict:
+    """(state, GeoNames district) → the centre of the district: the median of
+    its exact points, else its district point."""
+    exact: dict[tuple[str, str], list[tuple[float, float]]] = defaultdict(list)
+    for v in plan.values():
+        if v["exact"]:
+            exact[(v["state"], v["raw_district"])].append(v["point"])
+    return {key: (_median(exact[key]) if exact.get(key) else point)
+            for key, point in districts.items()}
 
 
 def _pin_row(pin: str, v: dict) -> list[str]:
@@ -296,7 +342,7 @@ def build_pins(tables: ModuleType, rows: list[list[str]], cities: list[list[str]
                     sum(float(r[10]) for r in group) / len(group))
               for pin, group in offices.items()}
     shared = Counter((round(p[0], 4), round(p[1], 4)) for p in postal.values())
-    districts = _district_points(tables, offices, postal, shared)
+    districts = _district_points(tables, offices, postal, shared, by_state)
     plan = {pin: _plan_pin(tables, offices[pin], postal[pin], shared, by_state, places, districts)
             for pin in sorted(offices)}
     _fall_back(tables, plan, districts)

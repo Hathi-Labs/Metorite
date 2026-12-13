@@ -69,7 +69,7 @@ import {
   type FieldGroup,
 } from "../lib/fields";
 import { useFieldLayout, useLeadPointsFlag, usePlacesFlag } from "../lib/useCrmMode";
-import { placeCell, placeOf } from "../lib/places";
+import { PLACES_CREDIT, placeCell, placeOf } from "../lib/places";
 import FieldValue from "./FieldValue";
 import { stageAccent } from "../lib/board";
 import type { CrmMode } from "../lib/connect";
@@ -686,6 +686,8 @@ export default function RecordList({
         {!loading && rankedCap && sort === POINTS_SORT
           ? ` · Best first ranks the newest ${rankedCap.toLocaleString("en-US")} leads`
           : ""}
+        {/* CRX 11a: the Place column shows GeoNames data, so the list gives the credit. */}
+        {placesOn ? ` · ${PLACES_CREDIT}` : ""}
       </footer>
     </div>
   );

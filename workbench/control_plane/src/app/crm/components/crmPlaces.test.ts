@@ -17,7 +17,6 @@ import {
   isPin,
   parsePlaceFilter,
   pinNote,
-  placeBody,
   placeCell,
   placeChip,
   placeLine,
@@ -145,14 +144,13 @@ describe("the form of the Place group", () => {
   });
 
   it("sends each input, with an empty one as null", () => {
-    expect(placeBody({ ...EMPTY_FORM, pin: "560 066", city: " Pune " })).toEqual({
+    // Each key reads as typed, and null is a typed clear (`places.plan_place`).
+    expect(placeBodyAll({ ...EMPTY_FORM, pin: "560 066", city: " Pune " })).toEqual({
+      country_code: null,
+      state_name: null,
       city: "Pune",
       pin: "560066",
     });
-    // An edit sends only what changed, so a new PIN fills each other input.
-    const stored = { country_code: "IN", state_name: "Karnataka", city: "Bengaluru", pin: "560066" };
-    expect(placeBody({ ...stored, pin: "194101" }, stored)).toEqual({ pin: "194101" });
-    expect(placeBody({ ...stored, city: "" }, stored)).toEqual({ city: null });
     expect(formEmpty(EMPTY_FORM)).toBe(true);
     expect(formChanged(EMPTY_FORM, { ...EMPTY_FORM, city: "Pune" })).toBe(true);
     expect(pinNote("560 066")).toBe("Filled from PIN 560066");
@@ -341,5 +339,32 @@ describe("the record page sends what it shows (fix round 3, B2 gap)", () => {
     expect(shown).toEqual(c.shown);
     // tests/unit/test_crm_places_data.py stores this body, and finds `shown`.
     expect(placeBodyAll(shown)).toEqual(c.body);
+  });
+});
+
+describe("an approximate point and the credit (fix round 4)", () => {
+  const show = (place: Record<string, unknown>) =>
+    renderToStaticMarkup(
+      createElement(RecordPlace, { entity: "leads", record: { id: "1", place }, saving: false, onPatch: noop }),
+    );
+
+  it("marks a point that is not the point of its PIN, beside the place", () => {
+    const district = show({ ...BENGALURU, state_name: "Ladakh", district: "Leh", city: null, pin: "194999",
+                            precision: "district" });
+    expect(district).toMatch(/<span data-place-approx="" class="text-muted-foreground"> · Approximate: Leh district<\/span>/);
+    const city = show({ ...BENGALURU, district: "Gurgaon", city: "Gurugram", pin: "122001", precision: "city" });
+    expect(city).toContain("Near Gurugram");
+    // A PIN point, and a place with no point, show no hint.
+    expect(show({ ...BENGALURU, precision: "pin" })).not.toContain("data-place-approx");
+    expect(show({ ...BENGALURU, lat: null, lng: null, precision: "state" })).not.toContain("data-place-approx");
+  });
+
+  it("credits GeoNames in the footer of a list with the Place column", () => {
+    // The list needs the flag of its org, which a string render does not read,
+    // so this reads the footer of its source.
+    const source = readFileSync(new URL("./RecordList.tsx", import.meta.url), "utf-8").replace(/\r\n/g, "\n");
+    const footer = source.slice(source.indexOf("<footer"), source.indexOf("</footer>"));
+    expect(footer).toContain("{placesOn ? ` · ${PLACES_CREDIT}` : \"\"}");
+    expect(PLACES_CREDIT).toBe("Places: GeoNames (CC BY 4.0)");
   });
 });

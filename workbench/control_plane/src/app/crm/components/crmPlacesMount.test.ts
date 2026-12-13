@@ -84,6 +84,7 @@ vi.mock("../lib/api", async (orig) => ({
   lookupPin,
 }));
 
+import { CrmError } from "../lib/api";
 import RecordPlace from "./RecordPlace";
 
 /** One render, then each effect that it asked for. */
@@ -222,5 +223,48 @@ describe("a save sends what the editor shows (fix round 3, B2 gap)", () => {
     expect(onPatch).toHaveBeenCalledWith({
       place: { country_code: "IN", state_name: "Karnataka", city: "Whitefield", pin: "560066" },
     });
+  });
+});
+
+
+describe("Save waits for the lookup of a typed PIN (fix round 4)", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    lookupPin.mockReset();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** The member types *pin* over a stored place, and the PIN box asks. */
+  async function typePin(pin: string): Promise<string> {
+    hooks.slots = [];
+    const element = createElement(RecordPlace, {
+      entity: "leads", record: TYPED_LEH, saving: false, startEditing: true, onPatch: vi.fn(),
+    });
+    render(element);
+    handlers.inputs["postal-code"]({ target: { value: pin } });
+    render(element);
+    await vi.advanceTimersByTimeAsync(1000);
+    // The effects of the answer, then the `onReady` of the group, then the page.
+    render(element);
+    render(element);
+    return render(element);
+  }
+
+  it("keeps Save off while the lookup runs", async () => {
+    lookupPin.mockReturnValue(new Promise(() => undefined));
+    const html = await typePin("560066");
+    expect(lookupPin).toHaveBeenCalledTimes(1);
+    expect(html).toContain("Looking up PIN 560066");
+    expect(handlers.buttons["Save place"].disabled).toBe(true);
+  });
+
+  it("keeps Save off after the lookup refuses the PIN", async () => {
+    lookupPin.mockRejectedValue(new CrmError("We do not know the PIN code 999999.", 422, "pin_unknown"));
+    const html = await typePin("999999");
+    expect(lookupPin).toHaveBeenCalledTimes(1);
+    expect(html).toContain("We do not know the PIN code 999999.");
+    expect(handlers.buttons["Save place"].disabled).toBe(true);
   });
 });

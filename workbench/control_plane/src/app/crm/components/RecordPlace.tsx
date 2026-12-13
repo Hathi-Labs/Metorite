@@ -13,6 +13,8 @@
  * - A deal shows the place of its company, read at query time. It has no
  *   editor: the place belongs to the company.
  * - No place: "No place yet." with "Add a place".
+ * - A point that is not the point of its PIN shows a muted hint beside the
+ *   place: "Near Gurugram", or "Approximate: Leh district" (`approxNote`).
  */
 
 import { useState } from "react";
@@ -21,6 +23,7 @@ import Button from "@/components/ui/Button";
 
 import {
   PLACES_CREDIT,
+  approxNote,
   formChanged,
   formOf,
   placeBodyAll,
@@ -65,6 +68,7 @@ export default function RecordPlace({
   const [ready, setReady] = useState(true);
   const ofCompany = entity === "deals";
   const line = placeLine(place);
+  const approx = approxNote(place);
   const detail = [
     place?.district ? `District: ${place.district}` : null,
     place?.source ? SOURCE_WORDS[place.source] ?? null : null,
@@ -120,7 +124,15 @@ export default function RecordPlace({
         </div>
       ) : line ? (
         <div className="mt-1 min-w-0">
-          <p className="break-words text-xs text-foreground">{line}</p>
+          <p className="break-words text-xs text-foreground">
+            {line}
+            {approx && (
+              <span data-place-approx="" className="text-muted-foreground">
+                {" · "}
+                {approx}
+              </span>
+            )}
+          </p>
           {detail && <p className="break-words text-xs text-muted-foreground">{detail}</p>}
           {place?.lat !== null && place?.lat !== undefined && (
             <p className="text-[10px] text-muted-foreground">{PLACES_CREDIT}</p>

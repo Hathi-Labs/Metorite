@@ -9,7 +9,8 @@
 --   * `district`      the district of a PIN code.
 --   * `city`, `pin`   as a person typed them, or as a PIN filled them.
 --   * `lat`, `lng`    the point: the middle of a PIN code or of a city.
---   * `place_precision`  pin, city, state or country: the finest part known.
+--   * `place_precision`  pin, district, city, state or country: the finest part
+--                        known. A placeholder PIN with no city is `district`.
 --   * `place_source`     typed, pin, gstin, form or import: where it came from.
 --   Two indexes per table: the state of an org, case-free (the place filter and the
 --   regions of the map), and the records that have a point (the map, 11d).
@@ -78,7 +79,7 @@ BEGIN
                    AND conrelid = 'crm_leads'::regclass) THEN
         ALTER TABLE crm_leads ADD CONSTRAINT crm_leads_place_precision CHECK (
             place_precision IS NULL
-            OR place_precision IN ('pin', 'city', 'state', 'country')) NOT VALID;
+            OR place_precision IN ('pin', 'district', 'city', 'state', 'country')) NOT VALID;
     END IF;
     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'crm_leads_place_source'
                    AND conrelid = 'crm_leads'::regclass) THEN
@@ -123,7 +124,7 @@ BEGIN
                    AND conrelid = 'crm_contacts'::regclass) THEN
         ALTER TABLE crm_contacts ADD CONSTRAINT crm_contacts_place_precision CHECK (
             place_precision IS NULL
-            OR place_precision IN ('pin', 'city', 'state', 'country')) NOT VALID;
+            OR place_precision IN ('pin', 'district', 'city', 'state', 'country')) NOT VALID;
     END IF;
     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'crm_contacts_place_source'
                    AND conrelid = 'crm_contacts'::regclass) THEN
@@ -168,7 +169,7 @@ BEGIN
                    AND conrelid = 'crm_companies'::regclass) THEN
         ALTER TABLE crm_companies ADD CONSTRAINT crm_companies_place_precision CHECK (
             place_precision IS NULL
-            OR place_precision IN ('pin', 'city', 'state', 'country')) NOT VALID;
+            OR place_precision IN ('pin', 'district', 'city', 'state', 'country')) NOT VALID;
     END IF;
     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'crm_companies_place_source'
                    AND conrelid = 'crm_companies'::regclass) THEN

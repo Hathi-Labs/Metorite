@@ -3,7 +3,8 @@
     "CRX 11a, fix round 3 (B2 gap): what the record page shows is what the gateway stores.",
     "components/crmPlaces.test.ts applies the edits and the lookup with fillFromPin, and checks shown and body (placeBodyAll).",
     "tests/unit/test_crm_places_data.py runs plan_place on the body over the stored place, and checks the four inputs equal shown.",
-    "Each lookup is the answer of GET /crm/places/lookup for its PIN, and the Python test checks that too."
+    "Each lookup is the answer of GET /crm/places/lookup for its PIN, and the Python test checks that too.",
+    "Round 4 (SHOULD-FIX 3): an input cleared beside a kept PIN stays empty. tests/unit/test_crm_places_r8.py sends each body through the real route too."
   ],
   "cases": [
     {
@@ -194,6 +195,99 @@
         "country_code": "IN",
         "state_name": "Karnataka",
         "city": "Whitefield",
+        "pin": "560066"
+      }
+    },
+    {
+      "name": "a cleared city beside a kept PIN stays empty",
+      "stored": {
+        "country_code": "IN",
+        "state_code": "KA",
+        "state_name": "Karnataka",
+        "district": "Bengaluru Urban",
+        "city": "Bengaluru",
+        "pin": "560066",
+        "lat": 12.9716,
+        "lng": 77.7473,
+        "place_precision": "pin",
+        "place_source": "pin"
+      },
+      "edits": {
+        "city": ""
+      },
+      "lookup": null,
+      "shown": {
+        "country_code": "IN",
+        "state_name": "Karnataka",
+        "city": "",
+        "pin": "560066"
+      },
+      "body": {
+        "country_code": "IN",
+        "state_name": "Karnataka",
+        "city": null,
+        "pin": "560066"
+      }
+    },
+    {
+      "name": "a cleared state beside a kept PIN stays empty",
+      "stored": {
+        "country_code": "IN",
+        "state_code": "KA",
+        "state_name": "Karnataka",
+        "district": "Bengaluru Urban",
+        "city": "Bengaluru",
+        "pin": "560066",
+        "lat": 12.9716,
+        "lng": 77.7473,
+        "place_precision": "pin",
+        "place_source": "pin"
+      },
+      "edits": {
+        "state_name": ""
+      },
+      "lookup": null,
+      "shown": {
+        "country_code": "IN",
+        "state_name": "",
+        "city": "Bengaluru",
+        "pin": "560066"
+      },
+      "body": {
+        "country_code": "IN",
+        "state_name": null,
+        "city": "Bengaluru",
+        "pin": "560066"
+      }
+    },
+    {
+      "name": "a cleared country beside a kept PIN stays empty",
+      "stored": {
+        "country_code": "IN",
+        "state_code": "KA",
+        "state_name": "Karnataka",
+        "district": "Bengaluru Urban",
+        "city": "Bengaluru",
+        "pin": "560066",
+        "lat": 12.9716,
+        "lng": 77.7473,
+        "place_precision": "pin",
+        "place_source": "pin"
+      },
+      "edits": {
+        "country_code": ""
+      },
+      "lookup": null,
+      "shown": {
+        "country_code": "",
+        "state_name": "Karnataka",
+        "city": "Bengaluru",
+        "pin": "560066"
+      },
+      "body": {
+        "country_code": null,
+        "state_name": "Karnataka",
+        "city": "Bengaluru",
         "pin": "560066"
       }
     }

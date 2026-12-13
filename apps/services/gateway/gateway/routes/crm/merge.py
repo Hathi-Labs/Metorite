@@ -563,7 +563,8 @@ def _take(kept: Any, other: Any, entity: Entity, offered: Iterable[str],
     # address. Off the flag, nothing.
     from gateway.routes.crm import places
 
-    out.update(places.merge_values(entity, kept, other))
+    place = places.merge_values(entity, kept, other)
+    out.update(place)
     mine = from_jsonb(kept.custom) or {}
     for key, value in (from_jsonb(other.custom) or {}).items():
         if ip.CUSTOM + key not in shown and _empty(mine.get(key)) and not _empty(value):
@@ -576,7 +577,9 @@ def _take(kept: Any, other: Any, entity: Entity, offered: Iterable[str],
     if other.last_activity_at and (
             kept.last_activity_at is None or other.last_activity_at > kept.last_activity_at):
         out["last_activity_at"] = wire(other.last_activity_at)
-    return {k: v for k, v in out.items() if v != _value(kept, k)}
+    # The ten place columns are one value: each one goes in `after` and so in
+    # `before`, also an empty one, so an Undo puts back all ten or none.
+    return {k: v for k, v in out.items() if k in place or v != _value(kept, k)}
 
 
 def _as_row(values: dict[str, Any], gone: Iterable[str] = ()) -> dict[str, Any]:

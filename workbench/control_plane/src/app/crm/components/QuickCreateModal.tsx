@@ -48,7 +48,7 @@ import type { CrmRefusal } from "../lib/store";
 import { DEFAULT_LEAD_LIST, leadPipelineOptions } from "../lib/pipelines";
 import type { DealPipeline, EntitySlug } from "../lib/types";
 import { useFieldLayout, usePlacesFlag, useSourceLabels } from "../lib/useCrmMode";
-import { EMPTY_FORM, formEmpty, placeBody, type PlaceForm } from "../lib/places";
+import { EMPTY_FORM, formEmpty, placeBodyAll, type PlaceForm } from "../lib/places";
 import FieldInput from "./FieldInput";
 import PlaceGroup from "./PlaceGroup";
 import RecordPicker from "./RecordPicker";
@@ -228,7 +228,8 @@ export function QuickCreateForm({
     setChecked(errors);
     if (Object.keys(errors).length > 0) return;
     if (custom) body.custom = custom;
-    if (takesPlace && !formEmpty(place)) body.place = placeBody(place);
+    // What the group shows, each input as typed: a cleared input stays empty.
+    if (takesPlace && !formEmpty(place)) body.place = placeBodyAll(place);
     setSent(true);
     setChangedSince([]);
     void onCreate(body);
