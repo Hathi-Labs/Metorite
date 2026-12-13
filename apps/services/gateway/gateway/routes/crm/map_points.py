@@ -39,6 +39,10 @@ and ``zoom``. With no ``bbox`` the view is the whole world. The same predicate
 bubbles add up to ``in_view``, and ``in_view`` is the count of the list with
 the same filters inside the box.
 
+**The list while bubbles show** (``inview=true``, with the box). The answer holds
+the records of the box, :data:`UNPLACED_LIMIT` at a time (``offset`` pages), with
+the predicate of the bubbles, so the count of the bubbles and the list agree.
+
 **Two currencies are never added.** A bubble of deals holds ``totals`` keyed by
 currency, and a bubble of anything else holds none.
 
@@ -108,6 +112,7 @@ class MapView:
         bbox: str | None = Query(None, max_length=80),
         zoom: float | None = Query(None),
         unplaced: bool = False,
+        inview: bool = False,
         offset: int = Query(0, ge=0, le=1_000_000),
     ) -> None:
         self.bbox = parse_bbox(bbox)
@@ -116,7 +121,9 @@ class MapView:
         self.zoom = 3.0 if zoom is None else float(zoom)
         #: The records with no point, for the chip "N have no place".
         self.unplaced = unplaced
-        #: The first record of the "no place" page.
+        #: The records of the box, a page at a time (CRX 11d-b), for the list while bubbles show.
+        self.inview = inview
+        #: The first record of a "no place" or an in-view page.
         self.offset = offset
 
 
@@ -159,8 +166,9 @@ def _source(entity: Entity, where: str) -> str:
     status_join = f" LEFT JOIN {status} st ON st.id = b.status_id" if status else ""
     status_id = "b.status_id::text" if status else "NULL::text"
     base = f"base AS (SELECT * FROM {entity.table}{where})"
+    lead_source = "NULLIF(trim(b.lead_source), '')" if entity in (LEADS, DEALS) else "NULL::text"
     head = (f"SELECT b.id, {name} AS name, {kind} AS kind, {status_id} AS status_id, "
-            "b.owner_email AS owner, ")
+            f"b.owner_email AS owner, {lead_source} AS lead_source, ")
     if entity is DEALS:
         co = "co.lat IS NOT NULL AND co.lng IS NOT NULL"
         return (
@@ -209,6 +217,8 @@ def _point(row: Any) -> dict[str, Any]:
         "precision": row.prec, "kind": row.kind, "status_id": row.status_id,
         "owner": row.owner,
     }
+    if row.lead_source:
+        out["lead_source"] = row.lead_source
     if row.amount is not None or row.currency:
         out["amount"] = _num(row.amount)
         out["currency"] = row.currency
@@ -254,6 +264,14 @@ async def read_points(
             "ORDER BY p.name, p.id LIMIT :cap OFFSET :off"),
             {**bound, "cap": UNPLACED_LIMIT, "off": view.offset})).fetchall()
         out.update(mode="unplaced", points=[_point(r) for r in rows], offset=view.offset)
+        return out
+    if view.inview:
+        # The same predicate as the bubbles (`shown`), so the pages hold exactly `in_view` records.
+        rows = (await db.execute(text(
+            f"{source} SELECT p.* FROM p WHERE {HAS_POINT} AND {shown} "
+            "ORDER BY p.name, p.id LIMIT :cap OFFSET :off"),
+            {**bound, "cap": UNPLACED_LIMIT, "off": view.offset})).fetchall()
+        out.update(mode="inview", points=[_point(r) for r in rows], offset=view.offset)
         return out
     if out["in_view"] <= limit:
         rows = (await db.execute(text(

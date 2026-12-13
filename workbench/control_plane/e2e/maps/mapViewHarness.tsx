@@ -285,6 +285,12 @@ const stubIo: MapIo = {
       return { ...countAnswer(0), mode: "unplaced", points: rows, bubbles: [] };
     }
     const seen = ask.bbox ? WIRE.filter((p) => inBounds(p.lat!, p.lng!, ask.bbox!)) : WIRE;
+    if (ask.inview) {
+      // The records of the box, a page of 40 at a time, in the order of the gateway (name, id).
+      const ordered = [...seen].sort((x, y) => x.name.localeCompare(y.name) || x.id.localeCompare(y.id));
+      const at = ask.offset ?? 0;
+      return { ...countAnswer(seen.length), mode: "inview", points: ordered.slice(at, at + 40), bubbles: [] };
+    }
     if (seen.length <= LIMIT) return { ...countAnswer(seen.length), mode: "points", points: seen, bubbles: [] };
     const cell = cellDegreesFor(ask.zoom ?? 3);
     const cells = new Map<string, MapBubbleWire & { sl: number; sg: number }>();
@@ -368,6 +374,8 @@ function LayoutHarness() {
           log("select", ids.length);
           setPicked(ids);
         }}
+        selectedIds={picked}
+        onLogCall={(id) => log("logcall", id)}
         mobile={params.get("mobile") === "1"}
       />
     </div>

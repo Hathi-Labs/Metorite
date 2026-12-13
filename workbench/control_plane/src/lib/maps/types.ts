@@ -19,6 +19,8 @@ export interface MapMarker {
    * place. It draws hollow, with its colour as the ring.
    */
   approximate?: boolean;
+  /** A point that the member ticked (CRX 11d-b): it draws larger, with a ring of the ink colour. */
+  selected?: boolean;
 }
 
 /**

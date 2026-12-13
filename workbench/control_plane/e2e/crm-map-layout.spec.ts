@@ -275,16 +275,48 @@ test("the chip says how many have no place, and a press lists them", async ({ pa
   await expect(page.getByTestId("map-list").locator("h2")).toHaveText(/in view/);
 });
 
-test("past the limit the map shows bubbles, and the list says to zoom in", async ({ page }) => {
+test("past the limit the map shows bubbles, and the list holds the records of the view a page at a time", async ({ page }) => {
   await open(page, "mode=light&bubbles=1");
   const counts = await page.evaluate(() => {
     const map = window.__maps.at(-1) as { queryRenderedFeatures(o: unknown): { properties: { n: number } }[] };
     return map.queryRenderedFeatures({ layers: ["cc-bubbles"] }).map((f) => f.properties.n);
   });
   expect(counts.length).toBeGreaterThan(3);
-  await expect(page.getByTestId("map-list")).toContainText("Zoom in to list them");
+  const list = page.getByTestId("map-list");
+  // The list holds the records of the view from the server, a page at a time.
+  await expect(list.getByRole("button", { name: /^Show .* on the map$/ })).toHaveCount(40);
+  await expect(list.getByTestId("map-view-more")).toBeVisible();
+  await list.getByTestId("map-view-more").click();
+  await expect(list.getByRole("button", { name: /^Show .* on the map$/ })).toHaveCount(80);
   await expect(page.getByRole("button", { name: "Select in view" })).toBeDisabled();
   await shot(page, "4-light-bubbles");
+});
+
+test("the legend names the pin colours and colours by owner or source", async ({ page }) => {
+  await open(page, "mode=light&mv=1");
+  const legend = page.getByTestId("map-legend");
+  await legend.getByRole("button", { name: "Pin colours" }).click();
+  await expect(legend.getByRole("list", { name: "Pin colours" }).getByRole("listitem").first()).toBeVisible();
+  const stages = await legend.getByRole("listitem").allInnerTexts();
+  await legend.getByRole("button", { name: "Owner" }).click();
+  const owners = await legend.getByRole("listitem").allInnerTexts();
+  expect(owners.length).toBeGreaterThan(0);
+  expect(owners).not.toEqual(stages);
+  await expect(legend.getByRole("button", { name: "Owner" })).toHaveAttribute("aria-pressed", "true");
+  await shot(page, "10-light-legend-owner");
+});
+
+test("the card logs a call, and Select in view marks the pins in the list", async ({ page }) => {
+  await open(page, "mode=light&mv=1");
+  await page.getByRole("button", { name: "Select in view" }).click();
+  await expect(page.getByTestId("map-picked")).toContainText("selected");
+  await page.getByRole("button", { name: /^Show .* on the map$/ }).first().click();
+  await page.waitForTimeout(1500);
+  const box = await page.locator("[data-map-phase]").boundingBox();
+  await page.mouse.click(box!.x + box!.width / 2, box!.y + box!.height / 2 - 4);
+  await page.getByTestId("map-card").getByRole("button", { name: /^Log call/ }).click();
+  expect((await log(page, "logcall")).length).toBe(1);
+  await shot(page, "11-light-selected");
 });
 
 test("light, compact, and a changed accent", async ({ page }) => {

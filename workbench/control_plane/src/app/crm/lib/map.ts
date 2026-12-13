@@ -9,9 +9,10 @@
 
 import type { MapBounds, MapMarker, MapViewState } from "@/lib/maps/types";
 
+import { categoricalAccent } from "@/lib/categorical";
 import { compactNumber } from "@/lib/numberFormat.mjs";
 
-import { contactValue } from "./fields";
+import { contactValue, ownerNameOf } from "./fields";
 import { INDIA_STATES, countryName, isPin, pinDigits, placeLine, type Place } from "./places";
 import type { EntitySlug } from "./types";
 
@@ -27,6 +28,8 @@ export type MapPointWire = {
   kind: string | null;
   status_id: string | null;
   owner: string | null;
+  /** Leads and deals: where the record came from (`lead_source`). Absent when blank. */
+  lead_source?: string;
   /** Deals only. */
   amount?: number | null;
   currency?: string | null;
@@ -48,7 +51,7 @@ export type MapBubbleWire = {
 
 export type MapAnswer = {
   entity: string;
-  mode: "points" | "bubbles" | "unplaced";
+  mode: "points" | "bubbles" | "unplaced" | "inview";
   /** The most points one answer holds. Past it the answer holds bubbles. */
   limit: number;
   /** Each record of the filtered list. */
@@ -70,7 +73,7 @@ export type PlaceLookup = {
 };
 
 /** What the browser asks of the gateway besides the filters of the list. */
-export type MapAsk = { bbox?: MapBounds | null; zoom?: number; unplaced?: boolean; offset?: number };
+export type MapAsk = { bbox?: MapBounds | null; zoom?: number; unplaced?: boolean; inview?: boolean; offset?: number };
 
 /**
  * The path of one points read. `filters` is the query string of the list, with a leading `?` or
@@ -83,6 +86,7 @@ export function mapPath(entity: EntitySlug, filters: string, ask: MapAsk = {}): 
   if (ask.bbox) params.set("bbox", ask.bbox.map((n) => String(Math.round(n * 1e4) / 1e4)).join(","));
   if (ask.zoom !== undefined) params.set("zoom", String(Math.round(ask.zoom * 100) / 100));
   if (ask.unplaced) params.set("unplaced", "true");
+  if (ask.inview) params.set("inview", "true");
   if (ask.offset) params.set("offset", String(ask.offset));
   const qs = params.toString();
   return `/map/${entity}${qs ? `?${qs}` : ""}`;
@@ -138,25 +142,92 @@ export function colorOf(entity: EntitySlug): { key: "kind" | "owner"; scale: "st
   return entity === "leads" || entity === "deals" ? { key: "kind", scale: "status" } : { key: "owner", scale: "category" };
 }
 
+/** What colours a pin: its stage, its owner, or (Leads and Deals) where the record came from. */
+export type MapColorMode = "stage" | "owner" | "source";
+
+/** The modes a list offers. Leads and deals have all three, contacts and companies colour by owner. */
+export function colorModes(entity: EntitySlug): MapColorMode[] {
+  return entity === "leads" || entity === "deals" ? ["stage", "owner", "source"] : ["owner"];
+}
+
+/** The `colorBy` of the map part for a mode. The map part reads the key of `props` of each marker. */
+export function colorByMode(mode: MapColorMode): { key: "kind" | "owner" | "source"; scale: "status" | "category" } {
+  if (mode === "stage") return { key: "kind", scale: "status" };
+  return { key: mode, scale: "category" };
+}
+
+/** One line of the legend: the dot class comes from `statusAccent` (stage) or `categorical` (owner, source). */
+export type LegendItem = { key: string; label: string; dot: string };
+
+/** The most lines a legend shows. The rest are "Other". */
+export const LEGEND_MAX = 8;
+
+/**
+ * The legend of the pins in view: one line for each stage, owner or source that a pin shows, the most
+ * common first. A pin with no value is "None" (the plain point colour). The colours are the ones of
+ * the pins: `stage` gives the dot of the stage (the one of the row), and a category uses the slot
+ * `hashSlot` gives, the slot that the map part paints.
+ */
+export function legendOf(
+  mode: MapColorMode,
+  points: readonly MapPointWire[],
+  stage: (statusId: string | null) => { name: string; dot: string } | null,
+): { items: LegendItem[]; other: number } {
+  const count = new Map<string, { n: number; label: string; dot: string }>();
+  for (const p of points) {
+    let key: string;
+    let label: string;
+    let dot: string;
+    if (mode === "stage") {
+      const look = stage(p.status_id);
+      key = p.status_id ?? "";
+      label = look?.name ?? MAP_WORDS.legendNone;
+      dot = look?.dot ?? "bg-muted-foreground";
+    } else {
+      const value = ((mode === "owner" ? p.owner : p.lead_source) ?? "").trim();
+      key = value.toLowerCase();
+      label = value ? (mode === "owner" ? ownerNameOf(value) : value) : MAP_WORDS.legendNone;
+      dot = value ? categoricalAccent(value).dot : "bg-muted-foreground";
+    }
+    const seen = count.get(key);
+    if (seen) seen.n += 1;
+    else count.set(key, { n: 1, label, dot });
+  }
+  const all = [...count.entries()].sort((a, b) => b[1].n - a[1].n || a[1].label.localeCompare(b[1].label));
+  return {
+    items: all.slice(0, LEGEND_MAX).map(([key, v]) => ({ key, label: v.label, dot: v.dot })),
+    other: Math.max(0, all.length - LEGEND_MAX),
+  };
+}
+
 /**
  * A point as a marker of the map part. The name labels the pin. `hueOf` gives the hue of its stage
  * (`stageHue`), so the pin has the colour of the dot of its row. With none, the pin takes its
  * stage type.
  */
-export function toMarker(point: MapPointWire, hueOf?: (statusId: string | null) => string | null): MapMarker | null {
+export function toMarker(
+  point: MapPointWire,
+  hueOf?: (statusId: string | null) => string | null,
+  selected?: ReadonlySet<string>,
+): MapMarker | null {
   if (point.lat === null || point.lng === null) return null;
   return {
     id: point.id,
     lat: point.lat,
     lng: point.lng,
     label: point.name,
-    props: { kind: hueOf?.(point.status_id) ?? point.kind ?? "", owner: point.owner ?? "" },
+    props: { kind: hueOf?.(point.status_id) ?? point.kind ?? "", owner: point.owner ?? "", source: point.lead_source ?? "" },
     approximate: isApproximate(point.precision),
+    ...(selected?.has(point.id) ? { selected: true } : {}),
   };
 }
 
-export function toMarkers(points: readonly MapPointWire[], hueOf?: (statusId: string | null) => string | null): MapMarker[] {
-  return points.map((p) => toMarker(p, hueOf)).filter((m): m is MapMarker => m !== null);
+export function toMarkers(
+  points: readonly MapPointWire[],
+  hueOf?: (statusId: string | null) => string | null,
+  selected?: ReadonlySet<string>,
+): MapMarker[] {
+  return points.map((p) => toMarker(p, hueOf, selected)).filter((m): m is MapMarker => m !== null);
 }
 
 /** Is the point inside the box? West past east is a box across the antimeridian. */
@@ -219,7 +290,16 @@ export const MAP_WORDS = {
   open: "Open record",
   call: "Call",
   email: "Email",
-  tooManyNote: "Past 20,000 records the map shows bubbles. Zoom in to list them.",
+  logCall: "Log call",
+  colorBy: "Colour by",
+  legend: "Pin colours",
+  legendNone: "None",
+  legendOther: (n: number) => `${n.toLocaleString("en-IN")} more`,
+  modeStage: "Stage",
+  modeOwner: "Owner",
+  modeSource: "Source",
+  selectedInView: (n: number) => `${n.toLocaleString("en-IN")} selected`,
+  tooManyNote: "Past 20,000 records the map shows bubbles. The list below holds the records of this view.",
 } as const;
 
 // ── Go to a place ──────────────────────────────────────────────────────────
