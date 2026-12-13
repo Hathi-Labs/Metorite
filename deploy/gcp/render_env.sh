@@ -124,9 +124,36 @@ if [ "$gmail_connect" = true ] || [ "$outlook_connect" = true ]; then email_sync
 # CRM and Knowledge (task 5936): ON only for the org ids that the metadata
 # names. No list is OFF. The gateway reads "*" as every org, and org_ids
 # refuses it, so this path never turns either on for every org.
+# The Kaveri demo playground (AROH-DEMO S7, task 6286): ON only on a demo
+# stack (seed_mode allows `demo` in the test project only) whose metadata key
+# aroh-demo-playground is exactly `on`. Any other value, or no key, is OFF.
+# The key is read only on a demo stack, so production reads nothing new.
+# ON adds the Kaveri org id of gcp.conf to the CRM and Knowledge lists, and
+# writes it as the only org of Team chats, Studio and the company map. It
+# also turns on the artifact registry and the calendar events of the box.
+# It never touches ASSISTANT_CHAT_SUMMARY_ORGS: that list spends model credits.
+demo_org=""
+if [ "$seed" = demo ]; then
+  # The "x" keeps a trailing newline, so only the exact value `on` passes.
+  playground="$(md_key instance/attributes/aroh-demo-playground && printf x)" || exit 1
+  playground="${playground%x}"
+  if [ "$playground" = on ]; then
+    [[ "${AROH_DEMO_ORG_ID:-}" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] \
+      || fail "AROH_DEMO_ORG_ID in gcp.conf is not an org id"
+    demo_org="$AROH_DEMO_ORG_ID"
+  fi
+fi
+if [ -n "$demo_org" ]; then demo_on=true; else demo_on=false; fi
+# with_org LIST ORG: the comma LIST with ORG added once. An empty ORG keeps LIST.
+with_org() {
+  [ -n "$2" ] || { printf '%s' "$1"; return 0; }
+  case ",$1," in *",$2,"*) printf '%s' "$1" ;; *) printf '%s' "${1:+$1,}$2" ;; esac
+}
 crm_orgs="$(org_ids aroh-crm-orgs)" || exit 1
+crm_orgs="$(with_org "$crm_orgs" "$demo_org")"
 if [ -n "$crm_orgs" ]; then crm_enabled=true; else crm_enabled=false; fi
 knowledge_orgs="$(org_ids aroh-knowledge-orgs)" || exit 1
+knowledge_orgs="$(with_org "$knowledge_orgs" "$demo_org")"
 if [ -n "$knowledge_orgs" ]; then knowledge_enabled=true; else knowledge_enabled=false; fi
 label="$(deployment_label)"
 env_name="$(acb_env)"
@@ -156,6 +183,8 @@ declare -A var=(
   [CRM_ORGS]="$crm_orgs"
   [KNOWLEDGE_ENABLED]="$knowledge_enabled"
   [KNOWLEDGE_ORGS]="$knowledge_orgs"
+  [DEMO_ORGS]="$demo_org"
+  [DEMO_ON]="$demo_on"
 )
 
 # render TEMPLATE TARGET: fill each placeholder, then write TARGET in place.

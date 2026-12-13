@@ -1,0 +1,388 @@
+"""AROH-DEMO S7 (task 6286): the Kaveri demo playground on the Aroh test stack.
+
+``deploy/gcp/DEMO_PLAYGROUND.md`` describes it. One metadata key,
+``aroh-demo-playground=on``, on a demo stack of the test project:
+
+1. ``render_env.sh`` turns on the flags of the Kaveri org. Production (seed
+   mode ``none``) renders as before and reads no new key.
+2. ``deploy.sh`` step 8e runs ``scripts/demo_seed/aroh_mfg`` with a cleared
+   environment: only the allowed names reach the seed, and its guard passes.
+3. The step does nothing unless both gates are on, and it refuses a box that
+   is not the test VM.
+
+Every value here is made up. The tests run bash against stubs. Nothing
+reaches Google, a database or a gateway.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import stat
+import subprocess
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+GCP = ROOT / "deploy" / "gcp"
+ENV = GCP / "env"
+NAME_LINE = re.compile(r"^\s*([A-Z_][A-Z0-9_]*)=(.*)$")
+
+KAVERI_ORG = "b16249a4-af33-5b33-be8a-cf793bb6cadb"
+OTHER_ORG = "11111111-2222-4333-8444-555555555555"
+# The exact environment of the seed process: the allowed names, and the
+# names that bash itself gives each child.
+ALLOWED_ENV = {"AROH_DEMO_STACK", "DEMO_DATABASE_URL", "DEMO_GATEWAY_URL", "DEMO_GATEWAY_TOKEN",
+               "PATH", "HOME", "LANG", "PYTHONUTF8", "PYTHONIOENCODING"}
+BASH_OWN_ENV = {"PWD", "SHLVL", "_"}
+FAKE_PASSWORD = "fake-pw-1234"
+FAKE_TOKEN = "fake-token-5678"
+
+needs_bash = pytest.mark.skipif(shutil.which("bash") is None or shutil.which("timeout") is None,
+                                reason="needs bash and timeout")
+
+
+def _read(p: Path) -> str:
+    return p.read_text(encoding="utf-8")
+
+
+def _names(text: str) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for line in text.splitlines():
+        if line.lstrip().startswith("#"):
+            continue
+        m = NAME_LINE.match(line)
+        if m:
+            out[m.group(1)] = m.group(2)
+    return out
+
+
+def _code(text: str) -> str:
+    return "\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith("#"))
+
+
+def _fake_gcloud(tmp_path: Path) -> Path:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    g = bin_dir / "gcloud"
+    g.write_text("#!/bin/sh\necho CALLED >> \"$(dirname \"$0\")/calls\"\nexit 1\n", encoding="utf-8")
+    g.chmod(g.stat().st_mode | stat.S_IEXEC)
+    return bin_dir
+
+
+def _plan(tmp_path: Path, conf: str) -> str:
+    bin_dir = _fake_gcloud(tmp_path)
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "AROH_CONF": conf,
+           "AROH_DEMO_ORG_ID": KAVERI_ORG, "AROH_ROUTER_SERVING": "on"}
+    r = subprocess.run(["bash", str(GCP / "infra.sh"), "plan"], capture_output=True, text=True,
+                       encoding="utf-8", env=env, timeout=60)
+    assert r.returncode == 0, r.stderr
+    assert not (bin_dir / "calls").exists(), "plan ran gcloud"
+    return r.stdout.replace("\\,", ",").replace(r"\;", ";")
+
+
+# ── The org id and the settings files ───────────────────────────────────────
+
+
+def test_the_demo_org_id_is_the_org_id_of_world():
+    from scripts.demo_seed.aroh_mfg import world
+
+    assert _names(_read(GCP / "gcp.conf"))["AROH_DEMO_ORG_ID"] == str(world.ORG_ID) == KAVERI_ORG
+
+
+def test_the_demo_org_id_is_in_gcp_conf_only():
+    """One literal. No template, script or production file names it."""
+    for p in sorted(GCP.rglob("*")):
+        if p.is_file() and p.suffix != ".md" and p.name != "gcp.conf":
+            assert KAVERI_ORG not in _read(p), p.name
+    prod = _read(GCP / "gcp.prod.conf")
+    assert "AROH_DEMO_ORG_ID" not in prod and "playground" not in prod
+
+
+def test_no_deploy_file_sets_the_chat_summary_list():
+    """ASSISTANT_CHAT_SUMMARY_ORGS spends model credits: never from this path."""
+    for p in sorted(GCP.rglob("*")):
+        if p.is_file() and p.suffix != ".md":
+            assert "ASSISTANT_CHAT_SUMMARY" not in _code(_read(p)), p.name
+
+
+def test_playground_template_lines():
+    app = _names(_read(ENV / "app.env.template"))
+    for name in ("TEAM_CHATS_ORGS", "STUDIO_ORGS", "COMPANY_MAP_ORGS"):
+        assert app[name] == "{{var:DEMO_ORGS}}", name
+    assert app["ARTIFACT_REGISTRY_ENABLED"] == "{{var:DEMO_ON}}"
+    assert app["CALENDAR_EVENTS"] == "{{var:DEMO_ON}}"
+    assert "ASSISTANT_CHAT_SUMMARY_ORGS" not in app
+    render = _read(GCP / "render_env.sh")
+    assert '[DEMO_ORGS]="$demo_org"' in render and '[DEMO_ON]="$demo_on"' in render
+    table = render[render.index("\ndeclare -A var=("):render.index(")\n\n# render TEMPLATE")]
+    assert "$(" not in table, "a fail inside $(...) of declare -A does not stop the script"
+    wb = _names(_read(ENV / "workbench.env.local.template"))
+    assert wb["NEXT_PUBLIC_CALENDAR_EVENTS"] == "1"
+
+
+def test_the_playground_key_is_not_written_by_infra():
+    """A person sets it with add-metadata. infra.sh never writes it, so no
+    settings file and no production `configure` can turn it on."""
+    assert "aroh-demo-playground" not in _read(GCP / "infra.sh")
+    doc = _read(GCP / "DEMO_PLAYGROUND.md")
+    assert "| `aroh-demo-playground` | not set (off) |" in doc
+    assert ("gcloud compute instances add-metadata aroh-app-test --project metorite-513907 "
+            "--metadata aroh-demo-playground=on") in doc
+    for word in ("Step 8e of `deploy.sh`", "ASSISTANT_CHAT_SUMMARY_ORGS", "# AROH_ROUTER_SERVING=on",
+                 "tests/unit/test_gcp_demo_playground.py", "a redeploy is the reset"):
+        assert word in doc, word
+
+
+@needs_bash
+def test_the_router_stays_off_on_the_test_stack(tmp_path: Path):
+    """Prepared, not armed: it waits on the decision on the model key. An
+    exported AROH_ROUTER_SERVING never reaches the metadata."""
+    assert "AROH_ROUTER_SERVING" not in _names(_read(GCP / "gcp.conf"))
+    assert "# AROH_ROUTER_SERVING=on" in _read(GCP / "gcp.conf")
+    out = _plan(tmp_path, "gcp.conf")
+    assert "aroh-router-serving=off" in out and "aroh-router-serving=on" not in out
+    assert "aroh-crm-orgs=none" in out and "aroh-knowledge-orgs=none" in out
+    assert KAVERI_ORG not in out and "playground" not in out
+
+
+@needs_bash
+def test_the_prod_plan_names_no_playground(tmp_path: Path):
+    out = _plan(tmp_path, "gcp.prod.conf")
+    assert KAVERI_ORG not in out and "playground" not in out
+
+
+# ── The render of the flags ─────────────────────────────────────────────────
+
+
+def _render_block() -> str:
+    render = _read(GCP / "render_env.sh")
+    return render[render.index("# The Kaveri demo playground (AROH-DEMO S7"):render.index('label="$(deployment_label)"')]
+
+
+def _render(tmp_path: Path, seed: str, play: str, crm: str, kb: str) -> subprocess.CompletedProcess[str]:
+    script = tmp_path / "render.sh"
+    script.write_text(
+        "set -euo pipefail\n"
+        f". '{(GCP / 'gcp.conf').as_posix()}'\n"
+        "fail() { printf 'FAIL %s\\n' \"$*\" >&2; exit 1; }\n"
+        f"md_key() {{ printf '%s\\n' \"$1\" >> '{(tmp_path / 'md_calls').as_posix()}'; printf '%s' \"$PLAY\"; }}\n"
+        "org_ids() { case \"$1\" in aroh-crm-orgs) printf '%s' \"$CRM\" ;; aroh-knowledge-orgs) printf '%s' \"$KB\" ;; esac; }\n"
+        f"seed='{seed}'\n"
+        + _render_block()
+        + "printf 'crm=%s|%s\\nkb=%s|%s\\ndemo=%s|%s\\n' \"$crm_orgs\" \"$crm_enabled\" "
+          "\"$knowledge_orgs\" \"$knowledge_enabled\" \"$demo_org\" \"$demo_on\"\n",
+        encoding="utf-8", newline="\n",
+    )
+    return subprocess.run(["bash", script.as_posix()], capture_output=True, text=True, encoding="utf-8",
+                          env={**os.environ, "PLAY": play, "CRM": crm, "KB": kb}, timeout=30)
+
+
+@needs_bash
+def test_production_renders_as_before(tmp_path: Path):
+    """Seed mode none: the key is never read, the lists of the metadata pass
+    unchanged, and each new line renders the default of the gateway."""
+    r = _render(tmp_path, "none", "on", OTHER_ORG, OTHER_ORG)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.splitlines() == [f"crm={OTHER_ORG}|true", f"kb={OTHER_ORG}|true", "demo=|false"]
+    assert not (tmp_path / "md_calls").exists(), "production reads no new metadata key"
+
+
+@needs_bash
+@pytest.mark.parametrize("play", ["", "off", "ON", " on", "on ", "on\n", "yes", "none"])
+def test_the_flags_are_off_unless_the_key_is_exactly_on(tmp_path: Path, play: str):
+    r = _render(tmp_path, "demo", play, "", "")
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.splitlines() == ["crm=|false", "kb=|false", "demo=|false"]
+    assert _read(tmp_path / "md_calls").split() == ["instance/attributes/aroh-demo-playground"]
+
+
+@needs_bash
+@pytest.mark.parametrize(("crm", "kb", "want_crm", "want_kb"), [
+    ("", "", KAVERI_ORG, KAVERI_ORG),
+    # The ids of the metadata stay, and Kaveri goes in once.
+    (OTHER_ORG, KAVERI_ORG, f"{OTHER_ORG},{KAVERI_ORG}", KAVERI_ORG),
+    (f"{KAVERI_ORG},{OTHER_ORG}", OTHER_ORG, f"{KAVERI_ORG},{OTHER_ORG}", f"{OTHER_ORG},{KAVERI_ORG}"),
+])
+def test_the_playground_adds_kaveri_once(tmp_path: Path, crm: str, kb: str, want_crm: str, want_kb: str):
+    r = _render(tmp_path, "demo", "on", crm, kb)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.splitlines() == [f"crm={want_crm}|true", f"kb={want_kb}|true", f"demo={KAVERI_ORG}|true"]
+
+
+# ── Step 8e of deploy.sh ────────────────────────────────────────────────────
+
+
+def _step() -> str:
+    deploy = _read(GCP / "deploy.sh")
+    return deploy[deploy.index("# ── 8e. The Kaveri demo playground"):deploy.index("# ── 8c. The first organization")]
+
+
+def test_deploy_holds_no_env_i():
+    """env -i puts each value on a command line, so deploy.sh never uses it."""
+    assert "env -i" not in _read(GCP / "deploy.sh")
+
+
+def test_step_8e_sits_after_the_first_seed_and_outside_step_8d():
+    deploy = _read(GCP / "deploy.sh")
+    step = deploy.index("# ── 8e. The Kaveri demo playground")
+    for earlier in ("wait_ready acb-gateway http://127.0.0.1:8080/health", "wait_up acb-workbench",
+                    "uv run python scripts/demo_seed/seed_demo.py"):
+        assert deploy.index(earlier) < step, earlier
+    assert step < deploy.index("# ── 8c.") < deploy.index("# ── 8d.") < deploy.index("AROH-DEPLOYED sha=")
+    body = _step()
+    assert "python -m scripts.demo_seed.aroh_mfg.run" in body and "--local" not in body
+    first_run = body.index("socat ")
+    for gate in ('if [ "$SEED" != demo ]; then', "md_key instance/attributes/aroh-demo-playground",
+                 'if [ "$playground" != on ]; then', '[ "$vm_name" = aroh-app-test ]',
+                 '[ "$vm_project" = "$AROH_DEMO_PROJECT" ]', '[ "$vm_env" != prod ]', "*aroh.si*|*metorite.com*"):
+        assert body.index(gate) < first_run, gate
+    assert "gcp.prod.conf" not in _code(body)
+    # The clearing comes after the secrets are read, and right before the exec.
+    clear = body.index("for v in $(compgen -e); do unset")
+    assert body.index("export_names") < clear < body.index("exec timeout")
+
+
+def _run_step(tmp_path: Path, *, seed: str = "demo", play: str = "on", vm: str = "aroh-app-test",
+              project: str = "metorite-513907", acb_env: str = "staging",
+              app_url: str = "https://app.10-0-0-1.sslip.io", rc: int = 0) -> subprocess.CompletedProcess[str]:
+    app = tmp_path / "app"
+    app.mkdir()
+    (app / ".env").write_text(
+        f"PGHOST=10.1.2.3\nPGPORT=5432\nPGUSER=acb\nPGPASSWORD={FAKE_PASSWORD}\nPOSTGRES_DB=acb\n"
+        "PGSSLMODE=verify-ca\nPGSSLROOTCERT=/etc/aroh/sql-server-ca.pem\n"
+        f"GATEWAY_INTERNAL_TOKEN={FAKE_TOKEN}\nHTTPS_PROXY=http://10.9.9.9:3128\n",
+        encoding="utf-8", newline="\n")
+    # The stand-in for uv: it dumps its environment, then prints a database
+    # URL with the password, as a failed connect would.
+    uv = tmp_path / "uv"
+    uv.write_text(
+        "#!/bin/bash\n"
+        f"pwd > '{tmp_path.as_posix()}/cwd'\n"
+        f"printf '%s\\n' \"$*\" > '{tmp_path.as_posix()}/args'\n"
+        f"env -0 > '{tmp_path.as_posix()}/env'\n"
+        f"echo 'connect to postgresql://acb:{FAKE_PASSWORD}@127.0.0.1:15433/acb failed'\n"
+        f"exit {rc}\n", encoding="utf-8", newline="\n")
+    uv.chmod(uv.stat().st_mode | stat.S_IEXEC)
+    t = tmp_path.as_posix()
+    script = tmp_path / "step.sh"
+    script.write_text(
+        "set -euo pipefail\n"
+        f"AROH_RUN='{t}' APP='{app.as_posix()}' GCP_DIR='{GCP.as_posix()}'\n"
+        f"SEED='{seed}' APP_URL='{app_url}' API_URL='{app_url.replace('app.', 'api.', 1)}'\n"
+        "AROH_DEMO_PROJECT=metorite-513907\n"
+        "say() { :; }\nnote() { printf 'NOTE %s\\n' \"$*\"; }\n"
+        "fail() { printf 'FAIL %s\\n' \"$*\" >&2; exit 1; }\n"
+        f"md_key() {{ printf '%s\\n' \"$1\" >> '{t}/md_calls'; case \"$1\" in\n"
+        "  instance/attributes/aroh-demo-playground) printf '%s' \"$PLAY\" ;;\n"
+        f"  instance/name) printf '%s' '{vm}' ;;\n"
+        f"  project/project-id) printf '%s' '{project}' ;;\n"
+        "  esac; }\n"
+        f"acb_env() {{ printf '%s' '{acb_env}'; }}\n"
+        "sql_host() { printf '10.1.2.3'; }\n"
+        f"socat() {{ echo socat >> '{t}/socat_calls'; exec sleep 30; }}\n"
+        f"as_acb() {{ echo as_acb >> '{t}/acb_calls'; \"$@\"; }}\n"
+        + _step().replace("/home/acb/.local/bin/uv", uv.as_posix())
+        + "\necho THE-DEPLOY-GOES-ON\n",
+        encoding="utf-8", newline="\n",
+    )
+    # A DIRTY deploy shell: none of this may reach the seed.
+    env = {**os.environ, "PLAY": play,
+           "PGHOST": "10.1.2.3", "PGHOSTADDR": "10.1.2.3", "PGSERVICE": "x",
+           "HTTPS_PROXY": "http://10.9.9.9:3128", "http_proxy": "http://10.9.9.9:3128",
+           "ALL_PROXY": "socks5://10.9.9.9:1080", "APP_URL": "https://app.aroh.si",
+           "OTHER_URL": "https://api.metorite.com", "SUDO_COMMAND": "/bin/bash -c seed",
+           "SUDO_USER": "root", "PGPASSWORD": "leaked-from-parent"}
+    return subprocess.run(["bash", script.as_posix()], capture_output=True, text=True,
+                          encoding="utf-8", timeout=120, env=env)
+
+
+def _seen_env(tmp_path: Path) -> dict[str, str]:
+    return dict(item.split("=", 1) for item in _read(tmp_path / "env").split("\0") if item)
+
+
+@needs_bash
+def test_step_8e_gives_the_seed_only_the_allowed_names(tmp_path: Path):
+    r = _run_step(tmp_path)
+    assert r.returncode == 0, r.stderr
+    assert f"AROH-DEMO org={KAVERI_ORG} state=seeded" in r.stdout.splitlines()
+    assert "THE-DEPLOY-GOES-ON" in r.stdout
+    assert Path(_read(tmp_path / "cwd").strip()).resolve() == (tmp_path / "app").resolve()
+    assert _read(tmp_path / "args").strip() == "run python -m scripts.demo_seed.aroh_mfg.run"
+    seen = _seen_env(tmp_path)
+    # Exactly the allowed names, and bash's own. Nothing else.
+    assert set(seen) == ALLOWED_ENV | BASH_OWN_ENV, sorted(set(seen) ^ (ALLOWED_ENV | BASH_OWN_ENV))
+    assert not [k for k in seen if k.startswith(("PG", "SUDO_")) or k.upper().endswith("_PROXY")]
+    assert not [v for v in seen.values() if "aroh.si" in v or "metorite.com" in v]
+    assert seen["AROH_DEMO_STACK"] == "aroh-app-test"
+    assert seen["PATH"] == "/home/acb/.local/bin:/usr/local/bin:/usr/bin:/bin"
+    assert seen["HOME"] == "/home/acb" and seen["LANG"] == "C.UTF-8"
+    assert seen["PYTHONUTF8"] == "1" and seen["PYTHONIOENCODING"] == "utf-8"
+    assert seen["DEMO_GATEWAY_URL"] == "http://127.0.0.1:8080"
+    assert seen["DEMO_GATEWAY_TOKEN"] == FAKE_TOKEN
+    assert seen["DEMO_DATABASE_URL"] == (
+        f"postgresql://acb:{FAKE_PASSWORD}@127.0.0.1:15433/acb"
+        "?sslmode=verify-ca&sslrootcert=/etc/aroh/sql-server-ca.pem")
+    # The guard of the seed takes this environment.
+    from scripts.demo_seed.aroh_mfg import guard
+
+    guard.check_env(seen, health=lambda url: {"env": "staging"})
+    # No secret reaches the log.
+    out = r.stdout + r.stderr
+    assert FAKE_PASSWORD not in out and FAKE_TOKEN not in out
+    assert "postgresql://***@127.0.0.1:15433/acb" in out
+
+
+@needs_bash
+def test_step_8e_stops_the_deploy_when_the_seed_fails(tmp_path: Path):
+    r = _run_step(tmp_path, rc=3)
+    assert r.returncode != 0
+    assert f"AROH-DEMO org={KAVERI_ORG} state=failed rc=3" in r.stdout.splitlines()
+    assert "FAIL 8e: the Kaveri demo seed failed (exit 3)" in r.stderr
+    assert "THE-DEPLOY-GOES-ON" not in r.stdout
+    assert FAKE_PASSWORD not in r.stdout + r.stderr
+
+
+def _assert_no_op(tmp_path: Path, r: subprocess.CompletedProcess[str]) -> None:
+    assert r.returncode == 0, r.stderr
+    assert "AROH-DEMO org=none state=skipped" in r.stdout.splitlines()
+    assert "THE-DEPLOY-GOES-ON" in r.stdout
+    for f in ("args", "env", "acb_calls", "socat_calls"):
+        assert not (tmp_path / f).exists(), f"{f}: the step read a secret, started a forward or ran the seed"
+
+
+@needs_bash
+@pytest.mark.parametrize("play", ["", "off", "ON", " on", "on\n", "on ", "yes"])
+def test_step_8e_is_a_no_op_unless_the_key_is_exactly_on(tmp_path: Path, play: str):
+    r = _run_step(tmp_path, play=play)
+    _assert_no_op(tmp_path, r)
+    assert _read(tmp_path / "md_calls").split() == ["instance/attributes/aroh-demo-playground"]
+
+
+@needs_bash
+def test_step_8e_is_a_no_op_without_the_demo_seed(tmp_path: Path):
+    """Seed mode none (production): no metadata read at all."""
+    r = _run_step(tmp_path, seed="none", play="on", vm="aroh-prod-1", project="aroh-prod",
+                  acb_env="prod", app_url="https://app.aroh.si")
+    _assert_no_op(tmp_path, r)
+    assert not (tmp_path / "md_calls").exists()
+
+
+@needs_bash
+@pytest.mark.parametrize(("kw", "why"), [
+    ({"vm": "aroh-prod-1"}, "not the test VM aroh-app-test"),
+    ({"vm": "aroh-app-test-2"}, "not the test VM aroh-app-test"),
+    ({"project": "aroh-prod"}, "not metorite-513907"),
+    ({"acb_env": "prod"}, "ACB_ENV=prod"),
+    ({"app_url": "https://app.aroh.si"}, "serves a production host"),
+    ({"app_url": "https://app.metorite.com"}, "serves a production host"),
+])
+def test_step_8e_refuses_a_box_that_is_not_the_test_vm(tmp_path: Path, kw: dict, why: str):
+    r = _run_step(tmp_path, **kw)
+    assert r.returncode != 0
+    assert why in r.stderr
+    for f in ("args", "acb_calls", "socat_calls"):
+        assert not (tmp_path / f).exists(), f
+    assert "state=seeded" not in r.stdout
