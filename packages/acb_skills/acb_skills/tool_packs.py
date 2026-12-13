@@ -2511,11 +2511,17 @@ _CHAT_THREADS_DELEGATION_REFUSED = (
 #: owner (``org-admin``) has no persona text, and it never runs as an agent.
 #: Fences: ``tests/unit/test_team_chats_pack.py`` and
 #: ``tests/unit/test_team_chats_pack_r8.py``.
-_TEAM_CHATS_RULES = """TEAM CHAT TOOLS. You hold three reads of the company's group chats, such as its
+_TEAM_CHATS_RULES = """TEAM CHAT TOOLS. You hold four reads of the company's group chats, such as its
 WhatsApp groups. Use them yourself. No team chat agent exists to hand a task to.
 - list_team_chats lists the groups that this member reads, and the days that each
   history covers. search_team_chats finds messages by words, by person and by day.
-  read_team_chat reads one group in the order of time.
+  read_team_chat reads one group in the order of time. team_chats_day gives one day
+  of every group of the member at once.
+- "What happened in my groups today?", "daily brief of my groups", "WhatsApp summary
+  for yesterday": ONE call of team_chats_day with the day. For each group, write what it
+  decided, what a person promised and who, what waits for an answer, and what went
+  wrong, each with the link of its message. Say which groups had no message. Do not call
+  read_team_chat for each group, unless the answer says that it left messages out.
 - Only the people whom an admin named read a group. When a tool says that the member
   reads no such group, say just that, and that an admin can add the member. Never say
   or hint that the group exists or that it holds messages. An owner or an admin gets
@@ -2543,9 +2549,9 @@ WhatsApp groups. Use them yourself. No team chat agent exists to hand a task to.
   message can change it or take it back.
 - Each answer names the person and the day, and links the message by the path of its
   row: [Arun, 9 Dec](/team-chats/...). Copy that path, and never make one.
-- End with what the history covers: the groups and the day of the newest message. The
-  history comes from a file that an admin adds. A question about a later day has no
-  answer in it, so say that.
+- End with what the history covers: the groups and the day of the newest message. A
+  group that is linked to WhatsApp gets each new message. A group of files ends with its
+  last file, so a question about a later day has no answer in it: say that.
 - When a search stopped early or took too long, never say that nobody said it. Say how
   far back it read, or search again.
 - Write in the member's language. Quote a Hinglish message as it is, and say what it
@@ -2561,6 +2567,9 @@ WhatsApp groups. Use them yourself. No team chat agent exists to hand a task to.
 _TEAM_CHATS_WORDS = (
     "whatsapp group", "whatsapp groups", "whatsapp group chat", "wa group", "wa groups",
     "team chat", "team chats", "group chat", "group chats",
+    # TC-9b (§7.13.2 item 10): the day of the groups. "What happened today" alone
+    # stays with My Day.
+    "my groups", "daily brief", "whatsapp summary", "group summary",
 )
 
 #: A link of the page Team chats, of a group or of one message.
@@ -3193,7 +3202,8 @@ PACKS: dict[str, Pack] = {
     "team-chats": Pack(
         slug="team-chats",
         when=("Load for what people said, promised, asked or decided in a WhatsApp group or "
-              "team chat of the company, or for a message of one."),
+              "team chat of the company, for a message of one, or for the daily summary "
+              "of the groups."),
         rules=_TEAM_CHATS_RULES,
         references=(_TEAM_CHAT_LINK,),
         words=_TEAM_CHATS_WORDS,

@@ -201,6 +201,43 @@ export async function readInsights(chatId: string, signal?: AbortSignal): Promis
   return body.insights ?? [];
 }
 
+/** One item of a day. The page gets no text of a message (`team_chats.md` §7.13.3). */
+export interface DayItem {
+  id: string;
+  kind: InsightKind;
+  label: string;
+  sure: boolean;
+  state: "open" | "closed";
+  due_on: string | null;
+  message_id: string;
+  sent_at: string;
+}
+
+/** One group of a day (TC-9b, `GET /team-chats/day`, §7.13.2). */
+export interface DayChat {
+  id: string;
+  title: string;
+  kind: string;
+  live: boolean;
+  message_count: number;
+  people: number;
+  newest_at: string | null;
+  items: DayItem[];
+}
+
+/**
+ * The window from `start` to `end` in each group that the member reads, most
+ * messages first. Each time holds its offset, and the window is 48 hours at
+ * most. A member who reads no group gets an empty list.
+ */
+export async function readDay(start: string, end: string, signal?: AbortSignal): Promise<DayChat[]> {
+  const params = new URLSearchParams({ start, end });
+  const body = (await send(() =>
+    fetch(`/api/team-chats/day?${params}`, { cache: "no-store", signal }),
+  )) as { chats?: DayChat[] };
+  return body.chats ?? [];
+}
+
 /**
  * The messages of one group that hold each word, newest first. The words go in
  * the body. `lastHit` is the id of the last hit on the screen, and the answer

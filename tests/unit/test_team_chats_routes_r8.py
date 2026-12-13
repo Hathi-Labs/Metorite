@@ -145,6 +145,8 @@ PAIRS = {
     ("PATCH", "/team-chats/{chat_id}"), ("DELETE", "/team-chats/{chat_id}"),
     # TC-L3 (task 6163): an admin who reads a group removes one person.
     ("POST", "/team-chats/{chat_id}/senders"), ("POST", "/team-chats/{chat_id}/forget-sender"),
+    # TC-9b (task 6321): the day of each group that the caller reads.
+    ("GET", "/team-chats/day"),
 }
 #: Each route with a body. The search is one of them, and it is a read.
 BODIES = [p for p in sorted(PAIRS) if p[0] != "GET"]
@@ -161,7 +163,7 @@ def test_this_suite_is_named_in_the_ci_skip_guard() -> None:
     assert "tests/unit/test_team_chats_routes_r8.py" in r8_lists.must_run()
 
 
-def test_the_gateway_serves_the_thirteen_routes() -> None:
+def test_the_gateway_serves_each_route_of_the_list() -> None:
     """``main.py`` swallows a failed import, and a lost mount answers 404 as a
     dark flag does. So this is the check that tells the two apart."""
     from fastapi.routing import APIRoute, iter_route_contexts
@@ -201,6 +203,8 @@ def test_no_route_takes_a_word_or_a_name_in_its_url() -> None:
              for route in team_chats_router.routes for method in route.methods}
     page = ("GET", "/team-chats/{chat_id}/messages")
     assert takes.pop(page) == {"around", "before", "after", "at", "limit"}
+    # TC-9b: two times and a switch, and no word.
+    assert takes.pop(("GET", "/team-chats/day")) == {"start", "end", "messages"}
     assert set().union(*takes.values()) == set()
 
 

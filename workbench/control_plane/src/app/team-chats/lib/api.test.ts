@@ -14,6 +14,7 @@ import {
   newGroupForm,
   newestFirst,
   peopleChange,
+  readDay,
   readInsights,
   readMessages,
   removeGroup,
@@ -67,6 +68,18 @@ describe("the requests", () => {
     answer = () => json({ detail: { code: "no_chat", message: "x" } }, 404);
     const err = await readInsights("c1").catch((e: unknown) => e as TeamChatError);
     expect(closesGroup(err as TeamChatError)).toBe(true);
+  });
+
+  it("the day is one read with its window and no messages, and no cache keeps it", async () => {
+    answer = () => json({ chats: [{ id: "c1" }] });
+    expect(await readDay("2026-12-14T00:00:00+05:30", "2026-12-15T00:00:00+05:30")).toEqual([{ id: "c1" }]);
+    expect(calls[0]).toMatchObject({
+      url: "/api/team-chats/day?start=2026-12-14T00%3A00%3A00%2B05%3A30&end=2026-12-15T00%3A00%3A00%2B05%3A30",
+      init: { cache: "no-store" },
+    });
+    expect(calls[0].url).not.toContain("messages");
+    answer = () => json({});
+    expect(await readDay("a", "b")).toEqual([]);
   });
 
   it("a new group sends one field for each person", () => {
