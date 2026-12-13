@@ -120,6 +120,8 @@ export default function DailyBrief() {
 
   useEffect(() => {
     const stop = new AbortController();
+    // The read sets the loading mark, and a new day starts a new read.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     read(day, stop.signal);
     return () => stop.abort();
   }, [day, read]);
