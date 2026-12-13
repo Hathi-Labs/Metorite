@@ -1920,6 +1920,26 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "scope_governed": True,
         "dynamic": False,
     },
+    # STU-MAPS MAPS-1b-i (task 6256): the map card of the chat, one tool. The owner is
+    # org-admin, which never runs as an agent. It is hidden for an org off MAPS_ORGS
+    # (tool_packs.hidden_packs). Fences: test_map_tools.py, test_maps_pack_dark.py and
+    # test_map_pack_words.py.
+    "maps": {
+        "label": "Maps",
+        "summary": "Show places on a map in the chat: CRM records as pins, or figures by region.",
+        "description": (
+            "A tool pack: the map card of the chat, for the main assistant to load when a "
+            "turn asks where things are, or for figures by state or by country. The one tool "
+            "reads the places of CRM records as the member and changes nothing. A run loads "
+            "a pack only where tool packs are on, and this one only for a company on the "
+            "maps switch."
+        ),
+        "tools": ("show_map",),
+        "owner": "org-admin",
+        "core": False,
+        "scope_governed": True,
+        "dynamic": False,
+    },
 }
 
 

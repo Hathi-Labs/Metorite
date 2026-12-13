@@ -6,11 +6,11 @@ Gate: AGENT-SAFE for each build. Each flag flip is OWNER-GATE (`enforcement-flip
 
 Verified against code at `b29e18ae20` (`origin/main`), 2026-12-12. That head holds `crm_complete.md` §18 (CRX rung 11, task 6236). Task 6235. The spike is commit `7f1ecaa7cd` on the branch `stu-maps-spike`.
 
-**Status (2026-12-13): `main` holds CRX 11c and 11c-b (PR 4545 and PR 4558), MAPS-1a-i (PR 4561, task 6249), MAPS-1a-ii (PR 4570, task 6291) and MAPS-CAP (PR 4579, task 6292), dark. MAPS-2 slice A (PR 4586, task 6250) merges with this text, dark, with no live call. MAPS-1b-i is BUILT on the branch `maps-1b-mt-914cca11` (PR 4587, task 6256), in review.**
+**Status (2026-12-13): `main` holds CRX 11c and 11c-b (PR 4545 and PR 4558), MAPS-1a-i (PR 4561, task 6249), MAPS-1a-ii (PR 4570, task 6291), MAPS-CAP (PR 4579, task 6292) and MAPS-2 slice A (PR 4586, task 6250), dark, with no live call. MAPS-1b-i (PR 4587, task 6256) merges with this text, dark.**
 
-The street map file is on the box, and the gateway reads it after `MAPS_PMTILES_PATH` is set (`docs/street_map.md`). The router key is not on the box yet (the owner, through the secrets drop). MAPS-2 slice B and MAPS-3 to MAPS-6 are not built.
+The street map file is on the box, and the gateway reads it after `MAPS_PMTILES_PATH` is set (`docs/street_map.md`). The router key is not on the box yet (the owner, through the secrets drop). MAPS-1b-ii, MAPS-2 slice B and MAPS-3 to MAPS-6 are not built.
 
-The order is CRX 11c (task 6242), then MAPS-1a, MAPS-1b and MAPS-2. Tasks 6249 to 6254 hold MAPS-1 to MAPS-6. MAPS-1 is split: MAPS-1a keeps task 6249, and MAPS-1b has no task yet. `ai_studio.md` §12 records the answer to STU-Q8, and §14 holds the index lines.
+The order is CRX 11c (task 6242), then MAPS-1a, MAPS-1b and MAPS-2. Tasks 6249 to 6254 hold MAPS-1 to MAPS-6. MAPS-1 is split: MAPS-1a keeps task 6249, and MAPS-1b has task 6256. `ai_studio.md` §12 records the answer to STU-Q8, and §14 holds the index lines.
 
 ## What
 
@@ -95,7 +95,7 @@ in conjunction with a non-Google map
 - No new field type in MAPS-1a to MAPS-3. A route saves into the field types that exist (MAPS-2 D7).
 - No live position, no fleet tracking and no offline map.
 - No route that a workflow computes on the server with no screen open. It is a candidate for rung 2, and it needs its own row.
-- No SQL and no migration in 11c and MAPS-1a to MAPS-5. So no R8 suite runs, and no tenant table is added. Each counter and each cache is a prefixed Redis key (R5).
+- No migration in 11c and MAPS-1a to MAPS-5, and no tenant table is added. Each counter and each cache is a prefixed Redis key (R5). MAPS-1b adds one read of the CRM places (`GET /crm/map/points`), with its R8 test. 11c, MAPS-1a and MAPS-2 to MAPS-5 have no SQL.
 - No change to the artifact frame. It keeps `FRAME_CSP` byte for byte.
 
 ## The shape (all slices)
@@ -576,28 +576,71 @@ Then run `bash scripts/dev_up.sh` with the small extract of 11c, put the org on 
 
 ---
 
-## MAPS-1b — the map in the chat, and Mira's rule (STANDARD), no task yet
+## MAPS-1b — the map in the chat, and Mira's rule (HIGH), task 6256 — 1b-i BUILT, 1b-ii and 1b-iii not built
 
 **Depends on 11c and MAPS-1a.** 11c brings `MapView.tsx`. MAPS-1a brings `MAPS_ORGS`, the routes and the kit that Mira's rule names.
 
-Gate: AGENT-SAFE, dark behind `MAPS_ORGS`. The flip is the flip of MAPS-1a.
+Gate: AGENT-SAFE, dark behind `MAPS_ORGS`. The flip is the flip of MAPS-1a. The tier is HIGH, because the chat tool reads CRM points under row level security.
 
-**The interaction.** In the chat, the member asks Mira to show the sites on a map. Mira calls `show_map`, and a map card with the pins shows under her answer.
+**The interaction.** In the chat, the member asks Mira to show the customers on a map. Mira calls `show_map`, and a map card with the pins shows under her answer. For "sales by state", the card shows the states filled by value, on an outline map with no streets.
+
+### The owner's words (2026-12-13)
+
+```text
+Ensure, when absolutely needed, the AI will actually reach for the map and plot things onto the map. Check out the map that even the CRM is used for. Maybe, again, those outlines also could be used in a different way in terms of map layers, or not only the OpenStreetMaps, but sometimes a regular state outline or city outline can also be used. I leave it up to you how to do that, and, appropriately, depending on the query, you're able to reach for the appropriate map.
+```
+
+The spec-auditor gave GO-NARROWED on 2026-12-13. The owner's words give three asks:
+
+1. **Reach for the map.** The words of a question about places load the `maps` pack. The rule of the pack tells Mira to call `show_map`. A question with no place loads no map (D5).
+2. **The right basemap for the query.** `show_map` takes `basemap`: `street` or `outline`. Figures by region get the outline map with filled regions. Points get the street map (D1, D2).
+3. **The CRM look.** The card draws with the one `MapView` and the layer builders of CRX 11d. Its colours come from `statusAccent.ts` and `categorical`. A pin of a CRM record takes the colour rule of the CRM Map layout (D2).
+
+### The slices
+
+| Slice | Rung | Task | What |
+|---|---|---|---|
+| 1b-i | 1 | 6256 | `show_map`, the coordinate source, the outline basemap, the card, the chat rule of the `maps` pack and the registries (D1 to D3, D5) |
+| 1b-ii | 2 | 6298 | The districts and the cities as regions, with their outlines (the owner's "city outline") |
+| 1b-iii | 1 | none yet | Mira's rule for a screen (D4). It waits on 1a-ii (task 6291), because `@cc/ui/maps` comes from that slice |
 
 ### Decisions
 
 **D1. The tool.**
 
-- `show_map` lives in `packages/acb_skills/acb_skills/map_tools.py` (new). It joins a new pack `maps` in `tool_packs.py`, with a `when` line. `hidden_packs` hides the pack from an org off `MAPS_ORGS`, as it hides `crm-modules`.
-- The arguments are `markers` (1 to 200, each with `lat`, `lng` and a `label` of at most 80 characters) and an optional `title`. The tool checks them and returns them. It makes no outside call.
-- The tool declares its risk annotations (`acb_skills/tool_annotations.py`, root `AGENTS.md` harness rule 1): read only, not destructive, idempotent, and not open world.
-- A golden trajectory in `evals/trajectories/` holds that Mira calls `show_map` to show sites on a map (harness rule 3). It is advisory, because pr-check does not run that folder.
+- `show_map` lives in `packages/acb_skills/acb_skills/map_tools.py` (new). It joins a new pack `maps` in `tool_packs.py`, with a `when` line. `hidden_packs` hides the pack from an org off `MAPS_ORGS`, as it hides `team-chats`.
+- The owner of the pack is `org-admin`, a pack-only owner with no specialist, as for `team-chats`. So the pack changes no hand-off.
+- The arguments:
+  - `markers`: 1 to 200 points, each with `lat`, `lng` and a `label` of at most 80 characters.
+  - `title`: optional.
+  - `basemap`: `street` or `outline`. With no value, it is `outline` when the call has regions and no points. Else it is `street`.
+  - `regions`: `{name: value}`. A name is a state of India or a country, or its key (`IN-KA`, `FR`). The tool changes each name to the key of the boundary files. It drops an unknown name and a value that is not a number, and its answer names each one.
+  - `source`: `{entity, ids}`, the CRM records whose points the map shows (D1a).
+- The tool makes no outside call, and it writes nothing. It declares its risk annotations (`acb_skills/tool_annotations.py`, root `AGENTS.md` harness rule 1): read only, not destructive, idempotent, and not open world.
+- The names of the regions have one home, `acb_skills/map_regions.py`. A test holds its keys equal to the keys of `gateway/maps/data/`, because `acb_skills` cannot import the gateway.
 - The pack holds 1 tool here, and MAPS-2 adds 1. `MAX_REQUEST_TOOLS` is 110, and the pack counts against it.
+
+**D1a. The source of the coordinates (option a, decided).**
+
+- `source: {entity, ids}` reads `lat` and `lng` from the CRM places of CRX 11a. The tool calls `GET /crm/map/points?entity=…&ids=…` (`routes/crm/map_points.py`, new) as the member, through `crm_tools._get`, the one CRM client.
+- The route reads in `_tenant_session()`, so row level security holds the org of the session. It reuses `_source` and `HAS_POINT` of CRX 11d, so a deal takes its company, else its contact.
+- The route needs `MAPS_ORGS` (`maps_flag.maps_on`) and the CRM places (`flags.places_allowed`). Off either, it answers 404 `map_points_off`. A Mirror CRM answers 404, as the Map layout does.
+- An id of another org, an id that does not exist and an id with no point give one count: "N not on the map". The answer never says which, so it tells no member that a record exists.
+- The tool never finds a point from an address. A record with an address and no point counts as not on the map. MAPS-3 brings the address lookup.
+- A point from the model needs its numbers in the member's own words of this turn (`member_message` of the run context). Else the tool refuses the call, so the model cannot invent a point. A point from a tool comes through `source`. MAPS-3 adds the place tools as a second source.
+- A shared room reads no CRM (`crm_tools.CRM_SHARED_ROOM`), so `source` refuses there too.
+
+**D1b. The cap.** More than 200 points is a clear refusal: "use regions, or narrow the list". The tool never cuts a list in silence. The card joins near points into clusters by default.
+
+**D1c. Privacy.** The org comes from the bound session, never from an argument. No log line holds a coordinate, and no coordinate goes into a URL. The answer to the model holds counts and keys, and no coordinate.
 
 **D2. The card.**
 
+- The tool puts one CUSTOM event `map_card` on the run stream. It holds the checked points, the regions, the basemap and the title. `chat_fold.py` keeps a CUSTOM event on the message, so the card draws again after a reload. The stream cuts the answer of a tool at 2,000 characters (`RESULT_CAP`), so the points do not go in it.
 - The card is `src/components/maps/MapToolCard.tsx` (new). `MessageBubble.tsx` mounts it beside `StudioToolCards`. It draws its title row through `CollapsibleCardHeader`, and each control is the shared `Button`.
-- The card draws with `src/components/ui/MapView.tsx`, which loads MapLibre on first use. So the chat bundle does not grow. Its tiles and its boundary files come from the paths of "The shape", through `fetch`.
+- The card draws with `src/components/ui/MapView.tsx`, which loads MapLibre on first use. `MessageBubble` loads the card with `next/dynamic`, and only for a message with a `map_card` event. So the chat bundle holds no code, stylesheet or style of the map. Its tiles and its boundary files come from the paths of "The shape", through `fetch`.
+- `MapView` takes `basemap?: "street" | "outline"`. In outline mode, `composeStyle` drops the street source and its layers. The part then asks for no tile, and it sends no probe of the street map. The DataMeet outline, the states and the countries still draw.
+- The card keeps the CRM look. A pin of a lead or a deal takes the colour of its stage type from `statusAccent.ts`. A pin of a contact or a company takes the colour of its owner from `categorical`. The rule is `colorOf`, and it moves to `src/lib/maps/` with `isApproximate`.
 - The chat page is not sandboxed. The CSP of the app sets only `frame-ancestors` (`next.config.ts`), so the card needs no CSP change.
 
 **D3. The registries.**
@@ -605,9 +648,9 @@ Gate: AGENT-SAFE, dark behind `MAPS_ORGS`. The flip is the flip of MAPS-1a.
 - `DISPLAY_TOOLS` in `subagent_contract.py`. Fence: `tests/unit/test_pack_guards.py`.
 - `WITHHELD_TOOLS` and the WhatsApp form in `whatsapp_ui.py`. WhatsApp gets the labels as a text list. Fence: `tests/unit/test_wac_channel_parity.py`.
 - `src/lib/chatPlacement.ts`, `src/lib/chatCardScroll.test.ts` and `src/lib/chatCardConformance.test.ts`.
-- `acb_skills/chat_parity.py`: an `APP_OF` row for the maps BFF, and an `EXEMPT` row of the kind `download` for each GET path. A tile is a picture stream. Fence: `tests/unit/test_chat_parity.py`.
+- `acb_skills/chat_parity.py`: 11c named `/api/maps` and its GET routes. The new CRM route gets its row in `acb_common/app_manifests/crm.py`. Fences: `tests/unit/test_chat_parity.py` and `tests/unit/test_crm_ui_actions.py`.
 
-**D4. Mira's rule.**
+**D4. Mira's rule for a screen (1b-iii).** It waits on 1a-ii (task 6291), because `@cc/ui/maps` and the two map imports of `SCREEN_VENDOR_IMPORTS` come from that slice. A rule that names an import that the compile refuses would break each screen that follows it. The text stays as written:
 
 - `_STUDIO_MAP_RULES` in `tool_packs.py` is a dark block, as `_STUDIO_FILE_RULES` is. `pack_rules` adds it to the `studio-code` rules for an org that is also on `MAPS_ORGS`. It holds at most 80 words.
 - `_STUDIO_CODE_FIRST_RULES` holds 1,314 of its 1,320 words. So no map word goes into it.
@@ -617,21 +660,81 @@ Gate: AGENT-SAFE, dark behind `MAPS_ORGS`. The flip is the flip of MAPS-1a.
   - The libraries that the rules do not name become exactly `["maplibre-gl", "@cc/ui/maps"]`, as `FileField` and `FileView` are for the kit.
   - A new case holds that `_STUDIO_MAP_RULES` names `MapView`, `@cc/ui/maps` and the props `markers`, `routes`, `fit`, `height` and `onMarkerClick`. It also holds that an org off the flag reads no map word.
 
+**D5. The chat rule (the `maps` pack).**
+
+- The `words` and the `references` of the pack load it for a question about places: a map, sites, customers by place, figures by region. A question with no place does not load it. Route words wait for a route in the chat (task 6297). The words of the CRM ("company map", "map the columns") do not load it either.
+- The `rules` of the pack hold at most 80 words, and they pin four cases:
+  - a question about places gets the map.
+  - a question with no place gets no map.
+  - figures by region get the outline map with filled regions.
+  - points get the street map. A route gets its words and its line with task 6297.
+- The `when` line tells the loader to load the pack for a map.
+- The production list of `TOOL_PACKS` must name `maps`, or `*`, before the flip of `MAPS_ORGS` turns the map on. A line of `TOOL_PACKS` is OWNER-ONLY (`work_plan.md` §6 D4). `test_maps_pack_dark.py` holds that rule.
+
 ### Done when (MAPS-1b)
+
+Items 1 to 6 bind 1b-i, except item 5, which binds 1b-iii. Items 7 to 12 are the acceptance of 1b-i.
 
 1. Off `MAPS_ORGS`, the `maps` pack is hidden. Fence: `tests/unit/test_maps_pack_dark.py` (new, in the shape of `test_crm_modules_pack_dark.py`).
 2. `show_map` checks and returns its markers, and it declares its annotations. Fence: `tests/unit/test_map_tools.py` (new).
 3. The chat card draws the markers with `MapView.tsx`, and each registry of D3 names the tool or the card. Fence: `test_pack_guards.py`, `test_wac_channel_parity.py`, `chatCardConformance.test.ts`, `chatCardScroll.test.ts` and `test_chat_parity.py`.
 4. The new pack passes the registry and the count. Fence: `tests/unit/test_tool_packs_registry.py` (one tool, one pack) and `tests/unit/test_exact_tool_count.py` (the count of the pack cap).
-5. Mira's rule holds D4. Fence: `test_studio_code_tools.py`.
+5. Mira's rule holds D4 (1b-iii). Fence: `test_studio_code_tools.py`.
 6. In a real Chromium, the card of a stubbed tool event draws three pins. Fence: `e2e/chat-map-card.spec.ts` (new), in the `ci` project.
+7. The words of the pack load `maps` for a place question, and not for a question with no place. Fence: `tests/unit/test_map_pack_words.py` (new). It is deterministic, and it blocks.
+8. The rules of the pack pin the four cases of D5 in at most 80 words. Fence: `test_map_pack_words.py`.
+9. A golden trajectory holds three place questions and three questions with no place, with a scripted model. Fence: `evals/trajectories/test_map_reach_trajectory.py` (new), advisory. A live model eval needs the owner, because it costs more than USD 0.50.
+10. `show_map` refuses more than 200 points, a bad point and an invented point. It names each unknown region. It takes the org from the session, and no log line holds a coordinate. Fence: `test_map_tools.py`. The `source` read stays in the org of the session under row level security. Fence: `tests/unit/test_map_tools_r8.py` (new, R8).
+11. `MapView` in outline mode asks for no tile. Fence: `src/lib/maps/layers.test.ts` and `e2e/chat-map-card.spec.ts`.
+12. The card and the CRM Map layout share the palette and the colour rule. Fence: `src/lib/maps/records.test.ts` (new).
 
 ### Verify (MAPS-1b)
 
 ```bash
 timeout 900 uv run pytest -q tests/unit/test_map_tools.py tests/unit/test_maps_pack_dark.py tests/unit/test_pack_guards.py tests/unit/test_wac_channel_parity.py tests/unit/test_chat_parity.py tests/unit/test_tool_packs_registry.py tests/unit/test_exact_tool_count.py tests/unit/test_studio_code_tools.py
-cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/lib/chatCardConformance.test.ts src/lib/chatCardScroll.test.ts && npx playwright test e2e/chat-map-card.spec.ts --project=ci
+timeout 900 uv run pytest -q tests/unit/test_map_pack_words.py tests/unit/test_map_tools_r8.py tests/unit/test_crm_ui_actions.py evals/trajectories/test_map_reach_trajectory.py
+cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/lib/maps src/lib/chatCardConformance.test.ts src/lib/chatCardScroll.test.ts && npx playwright test e2e/chat-map-card.spec.ts --project=ci
 ```
+
+### Built (1b-i), 2026-12-13
+
+1b-i is BUILT on the branch `maps-1b-mt-914cca11` (task 6256), dark behind `MAPS_ORGS`. 1b-ii (task 6298) and 1b-iii (D4) are not built.
+
+- **What is built.** D1, D1a to D1c, D2, D3 and D5. Done-when 1 to 4 and 6 to 12. Done-when 5 waits on 1a-ii (task 6291).
+- **The pack.** `maps` is the last pack of `PACKS`, so the cap of a turn drops it first. It is a web chat pack, so a WhatsApp turn or a batch run holds no map.
+- **What the build chose.**
+  - A pair of coordinates in the words of the member loads the pack. Each number needs 3 decimals or more, so a pair of sums of money loads nothing.
+  - The tool refuses the whole call when one point of the model is not in the words of the member. So the card draws only points that the tool checked.
+  - `map_regions.py` takes a key (`IN-KA`), a name of the boundary files, or a common other name (`Orissa`, `USA`, `UK`). It sums two names of one region.
+  - A boundary file that answers 404 now reads as "Maps are not turned on", as a tile 404 does. An outline map asks for no tile, so this is the way it learns it.
+  - The card fits its points. Regions with no point fit India when each key is of India, and else the world.
+  - India does not fit a chat card at the zoom of the states (3.5). So when each region is a state of India, `composeStyle` draws the states from zoom 0 (`statesOnly`). The CRM passes no regions, so its map does not change.
+  - The fold "Interactive view" of `GenerativeUIPanel` hides `map_card`. The local run showed the points there a second time, as raw data.
+  - `MessageBubble` loads the card with `next/dynamic`, only for a message with a `map_card` event.
+- **The helpers that moved.** `colorOf` and `isApproximate` moved from `app/crm/lib/map.ts` to `src/lib/maps/records.ts`. The CRM Map layout, its test and the card import them from there. `boundsOfView`, `viewForBounds`, `stateBounds`, `boundsOfGeometry` and `totalsByCurrency` stay in the CRM, because the card does not use them.
+- **The local run (2026-12-13).** The stack ran with `MAPS_ORGS`, the CRM places and our own street map, and Mira used the model of the developer. "Show our customers on a map" loaded the pack by its words. Mira read the companies and called `show_map` with `source`. The card drew 6 pins on the street map, with "1 record is not on the map". "Show sales by state on a map" with six figures drew the outline map with six filled states. After a reload both cards drew again from `chat_message.custom_events`. A search of the logs of the stack found none of the six points, at 3 decimals. The caplog case of `test_map_tools.py` is the fence of that rule.
+- **Fix round 1 (PR 4587, the review of 2026-12-13).**
+  - The CRM stores a bare code of a state (`MH`, `TN`). Such a code reads as a state when the other names of the map are states, or when no name is a country (`map_regions.resolve_regions`). A map of states and countries together is refused. The answer to the model names each filled region.
+  - `MapView` draws a legend of the region values, from `regionLegend`, the ramp of the fill. A press on a region reads its name and its value. The card lists each region with its value, so a keyboard reaches each value.
+  - `MapView` takes `cooperative`. The card sets it, so a wheel scrolls the thread, and only Ctrl or ⌘ with the wheel zooms the map. The CRM map keeps the wheel.
+  - A map of regions fits the filled regions (`fit="regions"`). `regionsBounds` and `boundsOfGeometry` are in `src/lib/maps/geo.ts`. A short map takes a padding of 16 px.
+  - A pin of a lead or a deal takes the hue of its stage (`stageHue`). The route now gives the colour and the name of the stage.
+  - A Mirror CRM answers 404 `map_points_mirror`, and the tool says that the mirror holds no places yet.
+  - The words load no map for "tasks by state", "plot the trend", a heat map or "where are our invoices". Route words wait for task 6297.
+- **Fix round 2 (PR 4587, the second review of 2026-12-13).**
+  - The `when` line of the pack names no route. `test_map_pack_words.py` checks the `when` line and the rules. Three suites that list each pack now hold `maps`.
+  - A fit of regions stops at `REGIONS_FIT_MAX_ZOOM`, half a step under `BORDER_MAX_ZOOM`. So one small region, such as Delhi or Singapore, fills.
+  - A country fits its main land (`mainLandBounds`). That is its largest polygon, and each polygon with a third of that area. So France and Germany fit Europe. A state of India keeps its whole box.
+  - Values under 1, such as a win rate, get a ramp and a legend. The answer names a region of 0 or less as "not filled".
+  - The card carries `left_out`, and its note counts the regions that the tool left out.
+  - A fit of points in a short map keeps room for each name and for the credit strip. A fit of regions keeps them clear of the legend and the credit strip. A new size fits the map again until the member moves it.
+  - The chat keeps 356 px for a card while its code loads (`MAP_CARD_SLOT_PX`). The tool catches a gateway that is down or slow.
+- **Fix round 3 (PR 4587, the CI fences of 2026-12-13).**
+  - The answer names every filled region, with no cut. A label takes `ask_tools.clip_words`.
+  - The coordinate pattern of the pack is `COORDINATE_PAIR` of `acb_common.number_check`, the one number seam.
+  - `show_map` is in the table of the tools that a sub-agent cannot call. The eval reads no internal token.
+  - The tools of the Integrations pack stay last in the tools of `org-admin`.
+- **Known limits.** The number check of CRM-Q29 does not read the regions of a card yet.
 
 ---
 
