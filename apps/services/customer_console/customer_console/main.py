@@ -9046,6 +9046,23 @@ class UsageReadRequest(AdminSchemeRequest):
     model_config = {"extra": "forbid"}
 
 
+class UsageActivityRequest(UsageReadRequest):
+    """The body of the activity read: the scope, and an optional window.
+
+    ORG-USAGE-3 (``launch_surface.md`` §12.8). ``start`` and ``end`` are
+    inclusive calendar days in India, parsed by ``_usage_window``, as in
+    ``UsageMembersRequest``. The member's own usage page sends the 7 days of
+    the report with ``scope = self``. With no window, the door answers as
+    before. Only the activity door takes a window. The by-app door keeps
+    ``UsageReadRequest``, so a window there is 422.
+    """
+
+    start: date | None = None
+    end: date | None = None
+
+    model_config = {"extra": "forbid"}
+
+
 class UsageMembersRequest(AdminSchemeRequest):
     """The body of the per-member spend read: the acting member and a window.
 
@@ -13655,12 +13672,27 @@ def my_usage_by_activity(
     return _activity_spend_view(caller.organization_id, member)
 
 
-def _activity_spend_view(org_id: str, member: str | None) -> ActivitySpendView:
-    """The activity read's body, shared by the org-key and deployment-key doors."""
+def _activity_spend_view(
+    org_id: str,
+    member: str | None,
+    *,
+    start: date | None = None,
+    end: date | None = None,
+) -> ActivitySpendView:
+    """The activity read's body, shared by the org-key and deployment-key doors.
+
+    With no ``start``, the last 30 days, as before. With a window (ORG-USAGE-3,
+    ``launch_surface.md`` §12.8), the India days of ``_usage_window``. So the
+    member's own usage page reads the same days as the usage report.
+    """
+    days, lo, hi = _usage_window(store.SPEND_WINDOW_DAYS, start, end)
     with get_engine().begin() as conn:
         rows = store.usage_by_activity(
             conn,
             org_id=org_id,
+            days=days,
+            start=lo,
+            end=hi,
             member=member,
         )
     return ActivitySpendView(
@@ -13672,7 +13704,7 @@ def _activity_spend_view(org_id: str, member: str | None) -> ActivitySpendView:
             )
             for r in rows
         ],
-        windowDays=store.SPEND_WINDOW_DAYS,
+        windowDays=days,
         member=member,
     )
 
@@ -13766,14 +13798,21 @@ def _usage_member(req: UsageReadRequest, actor: str) -> str | None:
 
 @app.post("/registry/usage/activity")
 def usage_activity_for_member(
-    req: UsageReadRequest, caller: BillingReadCaller
+    req: UsageActivityRequest, caller: BillingReadCaller
 ) -> ActivitySpendView:
-    """``GET /my/usage/activity`` under the deployment key (H-152). D66 (a)."""
+    """``GET /my/usage/activity`` under the deployment key (H-152). D66 (a).
+
+    ORG-USAGE-3: an optional ``start`` and ``end`` (India days). With none,
+    the answer is as before, over 30 days. The member's own usage page sends
+    the 7 days of the report, with ``scope = self``.
+    """
     with get_engine().begin() as conn:
         org_id, actor = _billing_member_context(
             conn, req, caller, permits=_can_use_ai
         )
-    return _activity_spend_view(org_id, _usage_member(req, actor))
+    return _activity_spend_view(
+        org_id, _usage_member(req, actor), start=req.start, end=req.end
+    )
 
 
 @app.post("/registry/usage/apps")

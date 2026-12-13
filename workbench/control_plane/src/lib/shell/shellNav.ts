@@ -219,16 +219,32 @@ export const AGENTS_LINK: AccountLink = {
 };
 
 /**
+ * "Your usage" opens `/settings/usage`: the member's own usage counts and the
+ * notice line (ORG-USAGE-3a, `launch_surface.md` §12). It is a page about the
+ * member, so the account menu draws it in You, after My access. It is a
+ * static link and NOT a pane in `PANES`, so the live set of
+ * `launch_surface.md` §2 stays as it is. It shows only when the own read
+ * answers 200 (`useMyUsageEnabled`). So an org off `MEMBER_USAGE_ORGS` gets
+ * no link.
+ */
+export const USAGE_LINK: AccountLink = {
+  href: "/settings/usage",
+  label: "Your usage",
+  icon: "BarChart3",
+};
+
+/**
  * The account menu's rows: the member's own pages, with "My access" after My
- * Profile, and "Assistant settings" after Appearance when `opts.assistant` is
- * true. That order puts Appearance first in the Settings group. A
+ * Profile, "Your usage" after My access when `opts.usage` is true, and
+ * "Assistant settings" after Appearance when `opts.assistant` is true. That
+ * order puts Appearance first in the Settings group. A
  * member sees only what `visibleSections` gave. An `account` pane of another
  * team would follow them, and none exists since Organisation became an app in
  * Admin (owner, 2026-10-09).
  */
 export function accountLinks(
   sections: readonly NavSection[],
-  opts: { assistant?: boolean; agents?: boolean } = {},
+  opts: { assistant?: boolean; agents?: boolean; usage?: boolean } = {},
 ): AccountLink[] {
   // No sections is an unresolved viewer (`visibleSections(null)`). A member
   // who holds nothing still gets My Profile and Appearance, which no grant
@@ -242,7 +258,9 @@ export function accountLinks(
   const at = mine.findIndex((l) => l.href === "/people/me") + 1;
   const assistant = opts.assistant === true ? [ASSISTANT_LINK] : [];
   const agents = opts.agents === true ? [AGENTS_LINK] : [];
-  return [...mine.slice(0, at), MY_ACCESS, ...mine.slice(at), APPEARANCE_LINK, ...assistant, ...agents, ...org];
+  // Right after My access: both tell the member about their own account.
+  const usage = opts.usage === true ? [USAGE_LINK] : [];
+  return [...mine.slice(0, at), MY_ACCESS, ...usage, ...mine.slice(at), APPEARANCE_LINK, ...assistant, ...agents, ...org];
 }
 
 /**
@@ -313,7 +331,8 @@ export const TAKE_TOUR_ITEM: Extract<AccountMenuItem, { kind: "action" }> = {
  * 1. **The current account**, marked "Signed in".
  * 2. **The other accounts**, each a switch, then "Add another account". Both
  *    need the switcher flag, so `switcher: false` drops the group.
- * 3. **You**: My Profile and My access.
+ * 3. **You**: My Profile, My access, and "Your usage" when `opts.usage` is
+ *    true (ORG-USAGE-3a).
  * 4. **Settings**: Appearance, "Assistant settings" when `opts.assistant` is
  *    true (PZ-25, PZ-28), "Agents" when `opts.agents` is true (SW-31b),
  *    the colour mode, and "Change my layout" while the
@@ -340,10 +359,11 @@ export function accountMenu(
     pages?: boolean;
     assistant?: boolean;
     agents?: boolean;
+    usage?: boolean;
     tour?: boolean;
   },
 ): AccountMenuGroup[] {
-  const links = accountLinks(sections, { assistant: opts.assistant, agents: opts.agents });
+  const links = accountLinks(sections, { assistant: opts.assistant, agents: opts.agents, usage: opts.usage });
   const link = (l: AccountLink): AccountMenuItem => ({ kind: "link", ...l });
   const others = opts.switcher ? opts.others : 0;
   const groups: AccountMenuGroup[] = [
