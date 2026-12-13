@@ -287,7 +287,7 @@ export function textBoxOf(el: Pick<HTMLElement, "matches" | "querySelector">): H
   return el.querySelector<HTMLElement>(TEXT_BOX);
 }
 
-type Reach = { closest?: (s: string) => unknown; contains?: (n: unknown) => boolean };
+type Reach = { closest?(s: string): unknown; contains?(n: unknown): boolean };
 
 /**
  * Tell the tour the member is done with the box. The member leaves it, and
