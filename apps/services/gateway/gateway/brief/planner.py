@@ -220,8 +220,8 @@ def _found(tz: ZoneInfo, m: Member, now: datetime,
 
 async def org_zone(db: Any) -> ZoneInfo:
     """The org's default zone: ``default_timezone`` of the work-schedule
-    policy of the bound org, UTC when it has none. The ONE reader of the
-    org's zone for a job: the insight job calls it too (TC-9a)."""
+    policy of the bound org, UTC when it has none. The insight job of team
+    chats calls it too (TC-9a). Call it, and do not write a second copy."""
     from gateway.routes.shell.state import zone_of
     from gateway.work_schedule import load_policy
 
