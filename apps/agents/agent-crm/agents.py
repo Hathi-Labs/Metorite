@@ -1949,6 +1949,9 @@ def _setup_card(planned: list[dict[str, Any]]) -> dict[str, Any]:
 #: the real route (review round 2).
 _SETUP_READ_PAGE = 100
 
+#: The changes that the Undo card names one by one. It counts the rest.
+_SETUP_CARD_LINES = 40
+
 #: The most pages of one set that the card reads: 10 pipelines of 30 stages
 #: give about 320 rows.
 _SETUP_READ_PAGES = 10
@@ -1973,10 +1976,13 @@ def _setup_summary(rows: list[Any]) -> dict[str, Any]:
     newest first, as Change history words it (review round 1)."""
     card: dict[str, Any] = {}
     shown = [r for r in rows if isinstance(r, dict) and not r.get("undone_by")]
-    for n, row in enumerate(shown[:40], start=1):
+    for n, row in enumerate(shown, start=1):
+        if n > _SETUP_CARD_LINES:
+            # The card names the count of the rest, so no change goes unsaid.
+            card["what changes"] = (
+                f"{len(shown) - _SETUP_CARD_LINES} more changes of the same setup go back too")
+            break
         card[f"setup change {n}"] = data(row.get("summary"))
-    if len(shown) > 40:
-        card["what changes"] = f"{len(shown) - 40} more changes of the same setup go back too"
     return card
 
 
@@ -2017,7 +2023,9 @@ async def _undo_setup(set_id: str) -> str:
     answer = await request_confirmation(
         close_on_steer=True,
         title="Undo this CRM setup?",
-        detail=f"Setup of {first[:10] or 'unknown date'} · {len(lines)} changes go back",
+        detail=(f"Setup of {first.split('T')[0] or 'unknown date'} · "
+                f"{sum(1 for r in rows if isinstance(r, dict) and not r.get('undone_by'))} "
+                "changes go back"),
         context=await _held_fields_block(lines, note=_SETUP_UNDO_NOTE),
     )
     if not answer:
