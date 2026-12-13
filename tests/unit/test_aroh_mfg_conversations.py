@@ -330,9 +330,7 @@ def _verify_all(ctx: Ctx) -> dict[str, int]:
 
 def _assert_nothing_can_send_or_call_a_model(ctx: Ctx) -> None:
     """The fences of the seeded rows: no send waits, no auto reply, and no
-    chat is open to the summary job."""
-    from gateway import assistant_summaries
-
+    chat summary is seeded."""
     q = ctx.conn.execute
     accounts = whatsapp._account_ids()
     sessions = chat._ids(ctx)
@@ -351,18 +349,10 @@ def _assert_nothing_can_send_or_call_a_model(ctx: Ctx) -> None:
         "WHERE account_id = ANY(%s::uuid[]) AND direction = 'out'", (accounts,)).fetchall()}
     assert out_states == {"read"}
 
-    # Every seeded chat holds the summary guard `off`...
-    off = q("SELECT count(*) FROM chat_session WHERE id = ANY(%s) "
-            "AND member_summary = %s::jsonb", (sessions, chat.SUMMARY_OFF)).fetchone()[0]
-    assert off == len(sessions)
-    # ...so the job's own rule takes none of them. Mutation: take the guard off
-    # one chat, and the same rule takes it (then roll back).
-    eligible = (f"SELECT count(*) FROM chat_session s WHERE s.id = ANY(%s) AND "
-                f"{assistant_summaries.ELIGIBLE_SQL.replace('%', '%%')}")
-    assert q(eligible, (sessions,)).fetchone()[0] == 0
-    with ctx.conn.transaction(force_rollback=True):
-        q("UPDATE chat_session SET member_summary = NULL WHERE id = %s", (sessions[0],))
-        assert q(eligible, (sessions,)).fetchone()[0] == 1
+    # The seed writes no summary: the column stays NULL on every seeded chat.
+    empty = q("SELECT count(*) FROM chat_session WHERE id = ANY(%s) "
+              "AND member_summary IS NULL", (sessions,)).fetchone()[0]
+    assert empty == len(sessions)
 
 
 @_DB_GATE

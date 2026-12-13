@@ -15,11 +15,11 @@ The rows match what the app writes:
 * ``chat_message``: a ``user`` row (author_kind ``human``, member_typed) and an
   ``assistant`` row (author_kind ``agent``, run_member_email, run_final_at).
 
-Each chat holds the summary guard ``off`` (:data:`SUMMARY_OFF`), so the
-background summary job never calls a model for it. No other background job
-reads these rows: the memory pass and the title come from a live run only,
-the chat search runs only on a query of the member, and no code calls the
-automatic topic pass (``chat_session_member.set_auto_topic``).
+The summary job can read these chats only when ``ASSISTANT_CHAT_SUMMARY_ORGS``
+holds the org, and the demo stack keeps that flag off for Kaveri. No other
+background job reads these rows: the memory pass and the title come from a
+live run only, the chat search runs only on a query of the member, and no
+code calls the automatic topic pass (``chat_session_member.set_auto_topic``).
 
 No SQL names ``organization_id``. The column defaults to the bound
 ``app.tenant_id`` (``infra/postgres/generated/01_add_columns.sql``), and FORCE
@@ -38,13 +38,6 @@ from typing import Any
 IST = timezone(timedelta(hours=5, minutes=30))
 WINDOW_DAYS = 90
 AGENT = "orchestrator"
-
-#: The summary guard ``off`` of a chat: the value that
-#: ``gateway/assistant_summaries.py`` ``OFF_SQL`` (line 775, ``turn_off``)
-#: writes. ``ELIGIBLE_SQL`` (line 1030) skips a chat that holds it, so the
-#: chat-summary job (``chat_summary_job.py``) never makes a model call for a
-#: seeded chat. No mark and no write of the job changes it.
-SUMMARY_OFF = '{"v": 1, "off": true}'
 
 #: The OWNER's chats and the chats of the other members.
 N_OWNER_CHATS = 40
@@ -594,10 +587,10 @@ def seed(ctx: Any) -> None:
     with conn.cursor() as cur:
         cur.executemany(
             "INSERT INTO chat_session (id, user_id, agent_name, title, last_preview, "
-            "message_count, visibility, created_at, updated_at, member_summary) "
-            "VALUES (%s, %s, %s, %s, %s, %s, 'private', %s, %s, %s::jsonb)",
+            "message_count, visibility, created_at, updated_at) "
+            "VALUES (%s, %s, %s, %s, %s, %s, 'private', %s, %s)",
             [(s.id, s.owner_email, AGENT, s.title, s.preview, len(s.messages),
-              s.created_at, s.updated_at, SUMMARY_OFF) for s in sessions])
+              s.created_at, s.updated_at) for s in sessions])
         cur.executemany(
             "INSERT INTO chat_session_participant (session_id, subject, role, added_at) "
             "VALUES (%s, %s, 'owner', %s) ON CONFLICT DO NOTHING",
