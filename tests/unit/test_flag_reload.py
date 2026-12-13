@@ -325,6 +325,8 @@ _READERS = {
     "CRM_JOURNEY_STRIP_ORGS": ("gateway.routes.crm.flags", "journey_strip_allowed"),
     "CRM_LEAD_ASSIGN_ORGS": ("gateway.routes.crm.flags", "lead_assign_allowed"),
     "CRM_LEAD_POINTS_ORGS": ("gateway.routes.crm.flags", "lead_points_allowed"),
+    # STU-MAPS MAPS-1a D1: the tile routes open for an org on either map flag.
+    "CRM_MAP_ORGS": ("acb_common.maps_flag", "tiles_on"),
     "CRM_MEETINGS_ORGS": ("gateway.routes.crm.flags", "meetings_allowed"),
     "CRM_MERGE_ORGS": ("gateway.routes.crm.flags", "merge_allowed"),
     "CRM_MIRROR_JOURNEY_ORGS": ("gateway.routes.crm.flags", "mirror_journey_allowed"),
@@ -347,6 +349,7 @@ _READERS = {
     "GRAPH_NAME_MATCH_ORGS": ("gateway.kb_entities.graph", "name_match_allowed"),
     "GRAPH_REVIEW_ORGS": ("gateway.kb_entities.graph", "review_allowed"),
     "GRAPH_SEARCH_ORGS": ("gateway.kb_entities.graph", "search_allowed"),
+    "MAPS_ORGS": ("acb_common.maps_flag", "maps_on"),
     "MCP_URL_MASK_ONLY_ORGS": ("gateway.connections.mcp", "mcp_url_mask_only_listed"),
     "MCP_URL_SEALED_ORGS": ("gateway.connections.mcp", "mcp_url_sealed_allowed"),
     "MEMBER_ACTIONS_ORGS": ("acb_common.member_actions", "enabled_for"),

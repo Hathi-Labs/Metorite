@@ -125,6 +125,16 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception:  # a missing log line only
         pass
 
+    # STU-MAPS MAPS-1a D6 (task 6249): one log line with the path, the size
+    # and the sha256 of the street map file, in a daemon thread, so the start
+    # never waits for the read. It is the deploy evidence of 11c. It runs with
+    # no condition. The routes of `/maps` read their flags themselves.
+    try:
+        from gateway.maps import street_map as _street_map
+        _street_map.start()
+    except Exception:  # a missing log line only
+        pass
+
     # A flag flip is a SIGHUP, not a restart (gateway/flag_reload.py). After
     # the logging set-up, so its lines are formatted. `/version` reports it.
     try:
@@ -3109,6 +3119,13 @@ try:
     app.include_router(_project_rules_propose_router)
 except Exception:  # pragma: no cover
     pass
+
+# STU-MAPS MAPS-1a D6 (task 6249): the tiles of our own street map and the
+# boundary files. Dark: the one 404 while neither `MAPS_ORGS` nor
+# `CRM_MAP_ORGS` holds the caller's org. The BFF `/api/maps` is the one caller.
+from gateway.routes.maps import router as _maps_router  # noqa: E402
+
+app.include_router(_maps_router)
 
 # ---------- Health ----------
 

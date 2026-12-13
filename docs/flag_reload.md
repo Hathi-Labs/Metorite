@@ -1045,6 +1045,15 @@ Its one reader is `gateway.routes.crm.flags.lead_points_allowed`. Each request
 asks it, so a reload applies a change. A name in the list spends nothing, so the
 flip is `enforcement-flip`.
 
+`CRM_MAP_ORGS` turns on the map of the CRM (`crm_complete.md` §18, CRX 11d to
+11g). For each listed org, the tile and boundary routes of `/maps` answer, so a
+CRM page can draw our own street map. `*` lists every org, and the default is
+empty. With it and `MAPS_ORGS` both empty, each route of `/maps` answers 404.
+
+Its one reader is `acb_common.maps_flag.tiles_on`, which also reads `MAPS_ORGS`.
+Each request asks it, so a reload applies a change. A tile holds no data of the
+org and spends nothing, so the flip is `enforcement-flip`.
+
 `CRM_MEETINGS_ORGS` turns on the meetings on the timeline of the CRM
 (`crm_complete.md` §14, slice 8c). For each listed org, the timeline of a deal
 and of a contact shows the past and next meetings. Each member sees only the
@@ -1589,6 +1598,20 @@ Empty keeps the old read.
 Its one reader is `gateway.routes.email.transport.windows.windows_allowed`. Only
 the chat sends `newest_first_budget_ms`, so the Mail UI list never changes. A
 reload applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
+
+`MAPS_ORGS` turns on the map of a Studio screen and of the chat (STU-MAPS
+MAPS-1a D1, task 6249). For each listed org, the tile and boundary routes of
+`/maps` answer, and the shell read says `studio_maps: true` when
+`STUDIO_CODE_FIRST_ORGS` holds the org too. `*` lists every org, and the default
+is empty. With it and `CRM_MAP_ORGS` both empty, each route of `/maps` answers
+404.
+
+Its readers are `acb_common.maps_flag.maps_on` and `tiles_on`. Each request asks
+them, so a reload applies a change. The flip stays OWNER-GATE
+(`enforcement-flip`), after the owner preview of MAPS-1a.
+
+The path of the street map file, `MAPS_PMTILES_PATH`, is not a per-org list. A
+change to it needs a restart.
 
 `MCP_CONNECT_RETRY_ORGS` changes how the chat connects its MCP servers
 (`chat_connected_systems.md` §3.6, CSY-11). For each listed org, the servers

@@ -64,6 +64,8 @@ import {
   studioFileUploadOn,
   studioScreenClickWritesAllowed,
   studioScreenClickWritesOn,
+  studioMapsAllowed,
+  studioMapsOn,
   openOnOf,
   saveOpenOn,
 } from "./shellPrefs";
@@ -323,6 +325,7 @@ describe("GD-5a: the tour mark and the guide's switch", () => {
       studio_logo?: boolean;
       studio_file_upload?: boolean;
       studio_screen_click_writes?: boolean;
+      studio_maps?: boolean;
     },
   ) =>
     vi.fn(async (_url: string, init?: RequestInit) => {
@@ -600,6 +603,31 @@ describe("GD-5a: the tour mark and the guide's switch", () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response("unavailable", { status: 503 })));
     await expect(readShellPrefs()).rejects.toThrow();
     expect(studioScreenClickWritesAllowed()).toBe(false);
+  });
+
+  // STU-MAPS MAPS-1a D1 (task 6249). Mutation (2026-12-13): read the fact as truthy, or leave out
+  // `setStudioMaps(false)` of the failed read, and this case turns red.
+  it("the read sets the map of a screen, a new member resets it, and a failed read is off (STU-MAPS)", async () => {
+    expect(studioMapsOn({ ...NEVER, studio_maps: true })).toBe(true);
+    expect(studioMapsOn({ ...NEVER, studio_maps: "true" })).toBe(false);
+    expect(studioMapsOn({ ...NEVER, studio_code_first: true })).toBe(false);
+    expect(studioMapsOn(null)).toBe(false);
+    vi.stubGlobal("fetch", server({ ...NEVER, studio_maps: true }));
+    await readShellPrefs();
+    expect(studioMapsAllowed()).toBe(true);
+    clearAll();
+    expect(studioMapsAllowed()).toBe(false);
+    expect(asLayout({ ...NEVER, studio_maps: true })).not.toHaveProperty("studio_maps");
+    await readShellPrefs();
+    expect(studioMapsAllowed()).toBe(true);
+    vi.stubGlobal("fetch", server({ ...NEVER }));
+    await readShellPrefs();
+    expect(studioMapsAllowed()).toBe(false);
+    vi.stubGlobal("fetch", server({ ...NEVER, studio_maps: true }));
+    await readShellPrefs();
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("unavailable", { status: 503 })));
+    await expect(readShellPrefs()).rejects.toThrow();
+    expect(studioMapsAllowed()).toBe(false);
   });
 
   it("the read sets Studio code first, a new member resets it, and a failed read is off (STU-LAND)", async () => {

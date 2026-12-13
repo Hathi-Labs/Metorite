@@ -1091,3 +1091,48 @@ async def test_a_failed_subscribe_closes_its_pubsub() -> None:
     with organization_scope(ORG_A), pytest.raises(ConnectionError):
         await client.subscribe(client.key("control", "t1"))
     assert closed == [True]
+
+
+async def test_the_maps_cap_sends_only_keys_with_the_prefix_of_the_org(monkeypatch) -> None:
+    """STU-MAPS MAPS-1a D6 and done-when 6 (task 6249): the cap of the tile routes
+    runs ``door_limiter.take`` through this wrapper. The case runs the limiter of
+    the route on a fake client and reads each raw key that the client gets. Each
+    key is ``cc:<org>:door-rl:maps:call:minute:...``, the two orgs never share a
+    key, and no key holds the address of the member. Red when the route counts
+    on a raw client, or with a key that has no org."""
+    from gateway.routes import maps as maps_routes
+
+    sent: list[str] = []
+
+    class _Pipe:
+        def __init__(self) -> None:
+            self.ops: list[str] = []
+
+        def incr(self, name: str, amount: int = 1) -> _Pipe:
+            sent.append(name)
+            self.ops.append("incr")
+            return self
+
+        def expireat(self, name: str, when: int) -> _Pipe:
+            sent.append(name)
+            self.ops.append("end")
+            return self
+
+        async def execute(self) -> list[Any]:
+            return [1 if op == "incr" else True for op in self.ops]
+
+    class _Client:
+        def pipeline(self, transaction: bool = False) -> _Pipe:
+            return _Pipe()
+
+    monkeypatch.setattr(tr, "get_tenant_redis", lambda **_: TenantRedis(_Client()))
+    assert await maps_routes.take_call(ORG_A, "ana@alpha.example") is None
+    first = list(sent)
+    sent.clear()
+    assert await maps_routes.take_call(ORG_B, "ana@alpha.example") is None
+    second = list(sent)
+    assert first and second
+    assert all(k.startswith(f"{KEY_ROOT}:{ORG_A}:door-rl:maps:call:minute:") for k in first)
+    assert all(k.startswith(f"{KEY_ROOT}:{ORG_B}:door-rl:maps:call:minute:") for k in second)
+    assert not set(first) & set(second)
+    assert not any("ana@alpha.example" in k for k in first + second)

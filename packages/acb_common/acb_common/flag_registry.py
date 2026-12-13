@@ -1451,6 +1451,16 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_crm_large_reads.py.
     crm_long_read_orgs: str = ""
 
+    # `crm_map_orgs` (CRX rung 11, crm_complete.md §18, STU-MAPS MAPS-1a D1)
+    # lists the organization ids whose CRM draws the map of CRX 11d to 11g, in
+    # the grammar of `crm_orgs`. Default empty means NO organization. The tile
+    # and boundary routes of `/maps` also open for a listed org. The one reader
+    # is `acb_common.maps_flag.tiles_on`, which also reads `maps_orgs`. A
+    # `*_ORGS` key, so a SIGHUP reload applies it (`docs/flag_reload.md`). A
+    # tile holds no data of the org and spends nothing, so a flip on a box is
+    # gate `enforcement-flip`. Fence: tests/unit/test_maps_routes.py.
+    crm_map_orgs: str = ""
+
     # `crm_meetings_orgs` (CRX rung 8c, task 6175, 2026-12-11) lists the
     # organization ids whose CRM timeline of a deal and of a contact holds the
     # meetings of the Calendar (`crm_complete.md` §14, 8c), in the grammar of
@@ -2209,6 +2219,18 @@ class FlagRegistry(BaseSettings):
     # applies a change. Fences: tests/unit/test_email_search_windows.py and
     # tests/unit/test_email_search_windows_r8.py.
     mail_search_windows_orgs: str = ""
+
+    # `maps_orgs` (STU-MAPS MAPS-1a D1, task 6249) lists the organization ids
+    # whose Studio screens and chat may draw a map, with a comma between ids,
+    # or `*`. Default empty means NO organization. With it and with
+    # `crm_map_orgs` empty, the tile and boundary routes of `/maps` answer the
+    # one 404 body. The readers are `acb_common.maps_flag.maps_on` and
+    # `tiles_on`. The shell fact `studio_maps` also needs
+    # `studio_code_first_orgs`. A SIGHUP reload applies a change
+    # (`docs/flag_reload.md`). A tile spends nothing, so a flip on a box is
+    # gate `enforcement-flip`. Fences: tests/unit/test_maps_routes.py and
+    # tests/unit/test_auth_me_shell.py.
+    maps_orgs: str = ""
 
     # `MCP_CONNECT_RETRY_ORGS` (CSY-11, chat_connected_systems.md §3.6) lists
     # the organization ids whose chat connects the MCP servers of a turn at

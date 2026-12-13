@@ -117,6 +117,8 @@ onClear(() => {
   setStudioFileUpload(false);
   // A new member: the click write of a Studio screen is off until their own read says so (STU-L1e).
   setStudioScreenClickWrites(false);
+  // A new member: the map of a Studio screen is off until their own read says so (STU-MAPS MAPS-1a).
+  setStudioMaps(false);
 });
 
 /** Tests only: start a new page. */
@@ -824,6 +826,51 @@ export function __setStudioScreenClickWritesForTests(on: boolean): void {
   setStudioScreenClickWrites(on);
 }
 
+// ── The map of a Studio screen (STU-MAPS MAPS-1a D1, task 6249, `ai_studio_rows/STU-MAPS.md`) ──
+//
+// `studio_maps` is a fact of the server, as `studio_file_upload` is:
+// `MAPS_ORGS` and `STUDIO_CODE_FIRST_ORGS` on the gateway hold the member's
+// org. On, the frame of a screen may draw a map (MAPS-1a D2 to D4). Before the
+// read answers, after a member change and after a FAILED read, it reads as off.
+
+let studioMapsHere = false;
+const studioMapsListeners = new Set<() => void>();
+
+function setStudioMaps(on: boolean): void {
+  if (studioMapsHere === on) return;
+  studioMapsHere = on;
+  studioMapsListeners.forEach((l) => l());
+}
+
+/** True only when the gateway says `studio_maps: true`. A missing field is off. */
+export function studioMapsOn(body: unknown): boolean {
+  return !!body && typeof body === "object" && (body as { studio_maps?: unknown }).studio_maps === true;
+}
+
+/** What the last shell read of this page said about the map of a screen. */
+export function studioMapsAllowed(): boolean {
+  return studioMapsHere;
+}
+
+/** Live: whether the frame of a Studio screen may draw a map (STU-MAPS MAPS-1a). */
+export function useStudioMapsOn(): boolean {
+  return useSyncExternalStore(
+    (l) => {
+      studioMapsListeners.add(l);
+      return () => {
+        studioMapsListeners.delete(l);
+      };
+    },
+    studioMapsAllowed,
+    () => false,
+  );
+}
+
+/** Tests only: set what the shell read said about the map of a screen. */
+export function __setStudioMapsForTests(on: boolean): void {
+  setStudioMaps(on);
+}
+
 /**
  * "Open on" of one app in a layout (§4.6.5). Home is the default, so a
  * missing layout, a missing map and a missing app all read as Home.
@@ -873,6 +920,7 @@ export async function readShellPrefs(): Promise<StoredShell> {
     setStudioLogo(false);
     setStudioFileUpload(false);
     setStudioScreenClickWrites(false);
+    setStudioMaps(false);
     throw new Error(`shell layout ${res.status}`);
   }
   const body: unknown = await res.json();
@@ -883,6 +931,7 @@ export async function readShellPrefs(): Promise<StoredShell> {
     setStudioLogo(false);
     setStudioFileUpload(false);
     setStudioScreenClickWrites(false);
+    setStudioMaps(false);
     throw new Error("shell layout: not a layout");
   }
   confirmed = layout;
@@ -919,6 +968,8 @@ export async function readShellPrefs(): Promise<StoredShell> {
   setStudioFileUpload(studioFileUploadOn(body));
   // And it tells a Studio screen whether a real click on Save stores at once (STU-L1e).
   setStudioScreenClickWrites(studioScreenClickWritesOn(body));
+  // And it tells the frame of a Studio screen whether it may draw a map (STU-MAPS MAPS-1a).
+  setStudioMaps(studioMapsOn(body));
   return layout;
 }
 
