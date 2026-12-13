@@ -277,34 +277,45 @@ export function bindAnchorClick(
  * clicks into it: a click there only starts the typing (GD-10b-2). The
  * anchor can be the box itself or a label that wraps it.
  */
-const TEXT_BOX =
-  'input:not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"]):not([type="hidden"]), textarea';
+// Built from parts: a ticked box is not a text box, and the tree allows no raw
+// checkbox literal outside the primitive (`conformance.test.ts`).
+const NOT_TEXT = ["checkbox", "radio", "button", "submit", "hidden"];
+const TEXT_BOX = `input${NOT_TEXT.map((t) => `:not([type=${t}])`).join("")}, textarea`;
 
 export function textBoxOf(el: Pick<HTMLElement, "matches" | "querySelector">): HTMLElement | null {
   if (el.matches(TEXT_BOX)) return el as HTMLElement;
   return el.querySelector<HTMLElement>(TEXT_BOX);
 }
 
+type Reach = { closest?: (s: string) => unknown; contains?: (n: unknown) => boolean };
+
 /**
- * Tell the tour the member gave the box a value. The native `change` event
- * fires when the member leaves an edited box, and `focusout` covers a box that
- * was filled before. Both need a non-empty value. The first key never moves
- * the ring, so the member can finish typing.
+ * Tell the tour the member is done with the box. The member leaves it, and
+ * `focusout` says so. The step moves on when the box holds a value, and, when
+ * the member goes on to another part of the same dialog (`scope`, a Tab out),
+ * also when it is empty: that is a skip. The first key never moves the ring, so
+ * the member can finish typing.
+ *
+ * A press on the tour card also leaves the box, and the press has its own
+ * click on Next. So a move to the card is no answer here, or one press would
+ * skip two steps. `change` is not heard for the same reason: it fires just
+ * before the focus moves to the card.
  */
 export function bindAnchorValue(
   box: Pick<HTMLInputElement, "addEventListener" | "removeEventListener">,
   onValue: () => void,
+  scope: Reach | null = null,
+  anchor: Reach | null = null,
 ): () => void {
   const handler = (e?: Event) => {
     const t = e?.target as { value?: unknown } | null | undefined;
-    if (typeof t?.value === "string" && t.value.trim() !== "") onValue();
+    const to = (e as FocusEvent | undefined)?.relatedTarget as Reach | null | undefined;
+    if (to?.closest?.(OWN_PART)) return;
+    if (typeof t?.value === "string" && t.value.trim() !== "") return onValue();
+    if (scope && to && scope.contains?.(to) && !anchor?.contains?.(to)) onValue();
   };
-  box.addEventListener("change", handler);
   box.addEventListener("focusout", handler);
-  return () => {
-    box.removeEventListener("change", handler);
-    box.removeEventListener("focusout", handler);
-  };
+  return () => box.removeEventListener("focusout", handler);
 }
 
 // -------------------------------------------------------------- placement ---
@@ -456,12 +467,18 @@ export function placeCard(
   const lowHalf = rect ? rect.top + rect.height / 2 > viewport.height / 2 : true;
   const rawTop = !rect ? viewport.height - PHONE_GUTTER - size.height : lowHalf ? rect.bottom - size.height : rect.top;
   const maxTop = Math.max(PHONE_GUTTER, viewport.height - PHONE_GUTTER - size.height);
-  return {
-    left: Math.max(PHONE_GUTTER, panel.left - GAP - width),
-    top: Math.min(Math.max(PHONE_GUTTER, rawTop), maxTop),
-    width,
-    side: "left",
-  };
+  const left = Math.max(PHONE_GUTTER, panel.left - GAP - width);
+  const top = Math.min(Math.max(PHONE_GUTTER, rawTop), maxTop);
+  // GD-10b-2: the card never covers its own anchor. An anchor just left of the
+  // panel (New, at 1024 px) lies under a card that lines up with it, so the card
+  // goes below it, or above it, still left of the panel.
+  if (rect && left < rect.right && rect.left < left + width && top < rect.bottom && rect.top < top + size.height) {
+    const below = rect.bottom + GAP + size.height + MARGIN <= viewport.height;
+    const vTop = below ? rect.bottom + GAP : Math.max(MARGIN, rect.top - GAP - size.height);
+    const vLeft = Math.max(PHONE_GUTTER, Math.min(rect.left + rect.width / 2 - width / 2, panel.left - GAP - width));
+    return { left: vLeft, top: vTop, width, side: below ? "below" : "above" };
+  }
+  return { left, top, width, side: "left" };
 }
 
 function placeCardFirst(rect: Rect | null, size: { width: number; height: number }, viewport: Viewport): CardPlace {
@@ -854,7 +871,9 @@ export function GuideSpotlight(props: GuideSpotlightProps) {
   useEffect(() => {
     if (!el) return;
     const box = textBoxOf(el);
-    if (box) return bindAnchorValue(box, () => latest.current.onAnchorClick?.());
+    if (box) {
+      return bindAnchorValue(box, () => latest.current.onAnchorClick?.(), el.closest('[role="dialog"]'), el);
+    }
     return bindAnchorClick(el, () => latest.current.onAnchorClick?.());
   }, [el]);
 

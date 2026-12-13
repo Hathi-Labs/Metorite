@@ -27,17 +27,17 @@
       {
         "kind": "point",
         "anchor": "crm.form-first-name",
-        "say": "Type the first name of the lead. Then click out of the box."
+        "say": "Type the first name of the lead. Then press Tab."
       },
       {
         "kind": "point",
         "anchor": "crm.form-company",
-        "say": "The company the lead works for. To skip a box, press Next on this card."
+        "say": "The company the lead works for. Type it, then press Tab. To skip a box, press Tab."
       },
       {
         "kind": "point",
         "anchor": "crm.form-email",
-        "say": "Their email address, if you know it."
+        "say": "Their email address, if you know it. Type it, then press Tab."
       },
       {
         "kind": "point",
@@ -45,7 +45,10 @@
         "say": "Press Create when it looks right. A lead needs nothing else to start."
       }
     ],
-    "do_tool": "create_lead"
+    "do_tool": "create_lead",
+    "needs": [
+      "crm_native"
+    ]
   },
   {
     "id": "crm.add-deal",
@@ -75,22 +78,22 @@
       {
         "kind": "point",
         "anchor": "crm.form-name",
-        "say": "Type the deal's name, for example 'Acme, 50 pumps'. Then click out of the box."
+        "say": "Type the deal's name, for example 'Acme, 50 pumps'. Then press Tab."
       },
       {
         "kind": "point",
         "anchor": "crm.form-amount",
-        "say": "What the deal is worth, in rupees. To skip a box, press Next on this card."
+        "say": "What the deal is worth, in rupees. Type it, then press Tab. To skip a box, press Tab."
       },
       {
         "kind": "point",
         "anchor": "crm.form-company",
-        "say": "Pick the company that the deal is with."
+        "say": "Pick the company that the deal is with. Then press Tab."
       },
       {
         "kind": "point",
         "anchor": "crm.form-contact",
-        "say": "Pick the person you deal with at that company."
+        "say": "Pick the person you deal with at that company. Then press Tab."
       },
       {
         "kind": "point",
@@ -98,7 +101,10 @@
         "say": "Press Create when it looks right. The deal then shows on the board."
       }
     ],
-    "do_tool": null
+    "do_tool": null,
+    "needs": [
+      "crm_native"
+    ]
   },
   {
     "id": "crm.move-deal-stage",
@@ -273,7 +279,10 @@
         "say": "Press Convert in the box to confirm. The lead then shows as a deal."
       }
     ],
-    "do_tool": null
+    "do_tool": null,
+    "needs": [
+      "crm_native"
+    ]
   },
   {
     "id": "crm.add-pipeline",
@@ -309,10 +318,13 @@
       },
       {
         "kind": "say",
-        "say": "Save it. The Pipeline box on the Deals tab then lists it."
+        "say": "Press Create pipeline. The Pipeline box on the Deals tab then lists it."
       }
     ],
-    "do_tool": null
+    "do_tool": null,
+    "needs": [
+      "crm_native"
+    ]
   },
   {
     "id": "crm.edit-stages",
@@ -354,7 +366,10 @@
         "say": "To add a stage to this pipeline, press Add stage."
       }
     ],
-    "do_tool": null
+    "do_tool": null,
+    "needs": [
+      "crm_native"
+    ]
   },
   {
     "id": "crm.make-web-form",
@@ -382,7 +397,7 @@
       },
       {
         "kind": "say",
-        "say": "Name the form and choose the list it fills, for example Leads."
+        "say": "Type a Form name, and choose the list that the form fills, for example Leads."
       },
       {
         "kind": "say",
@@ -393,13 +408,16 @@
         "say": "Press Publish. You then get a link and a code to put on your page."
       }
     ],
-    "do_tool": null
+    "do_tool": null,
+    "needs": [
+      "crm_native"
+    ]
   },
   {
     "id": "crm.import-leads",
     "app": "crm",
     "feature": "crm",
-    "admin_only": false,
+    "admin_only": true,
     "title": "Import leads from a file",
     "asks": [
       "import leads",
@@ -429,10 +447,13 @@
       },
       {
         "kind": "say",
-        "say": "Choose what to do with duplicates, then start the import."
+        "say": "Choose what to do with duplicates. Then press the Import button, for example Import 12 leads."
       }
     ],
-    "do_tool": null
+    "do_tool": null,
+    "needs": [
+      "crm_native"
+    ]
   },
   {
     "id": "crm.filter-save-view",
@@ -478,7 +499,7 @@
     "id": "crm.bulk-edit",
     "app": "crm",
     "feature": "crm",
-    "admin_only": false,
+    "admin_only": true,
     "title": "Select records and edit them together",
     "asks": [
       "bulk edit records",
@@ -508,9 +529,12 @@
       },
       {
         "kind": "say",
-        "say": "To pick all the rows of a filter, press the select all link in the bar."
+        "say": "To pick every row of the filter, press Select all in the bar."
       }
     ],
-    "do_tool": null
+    "do_tool": null,
+    "needs": [
+      "crm_native"
+    ]
   }
 ]

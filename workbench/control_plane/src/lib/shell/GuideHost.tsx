@@ -56,8 +56,9 @@ import {
 } from "./guide";
 import { assistantState, closeAssistant, onChatLink, openAssistant, setAssistantMode } from "./assistant";
 import { chatFirstOn } from "./chatFlag";
-import GuideSpotlight, { GuideDim, TourCard, bindEscape, type Rect } from "./GuideSpotlight";
+import GuideSpotlight, { GuideDim, TourCard, bindEscape, findAnchor, type Rect } from "./GuideSpotlight";
 import { useAnchorDialogRect, useDockRect } from "./guideDock";
+import { bindDialogEscape } from "./guideAnchor";
 import { starrableHeld } from "./presets";
 import { markTourSeen } from "./shellPrefs";
 
@@ -133,6 +134,22 @@ function GuideHostInner({ phone = false }: { phone?: boolean }) {
   useEffect(() => {
     if (active && g.guideId === TOUR_GUIDE_ID && g.source !== "resume") void markTourSeen();
   }, [active, g.guideId, g.source]);
+
+  // While the ring sits in a dialog, the first Escape ends the tour and leaves the form (GD-10b-2).
+  // Bound first, so it runs before the dialog's own key handler.
+  useEffect(
+    () =>
+      bindDialogEscape(
+        document,
+        () => {
+          const a = guideView()?.anchor;
+          const el = a ? findAnchor(a) : null;
+          return !!el?.closest('[role="dialog"]');
+        },
+        () => endGuide("escape"),
+      ),
+    [],
+  );
 
   // Escape ends the tour, with no timer and no exit move. Bound once, before
   // any spotlight, so the reason is Escape.
@@ -227,7 +244,7 @@ function GuideHostInner({ phone = false }: { phone?: boolean }) {
   const dockRect = useDockRect(!phone && !!view && !!view.anchor && !isChatAnchor(view.anchor));
   const dim =
     view && view.anchor && (missing || (g.phase === "pointing" && rect)) ? (
-      <GuideDim rect={missing ? null : rect} keep={dockRect} />
+      <GuideDim rect={missing ? null : (dialogRect ?? rect)} keep={dialogRect ? null : dockRect} />
     ) : null;
   // ONE card for the whole tour, on EVERY active step: pointing (with or
   // without an anchor), opening and missing. It has no per-step key, so the

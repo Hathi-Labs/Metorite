@@ -212,9 +212,6 @@ const CALLER_SETS_MAX_HEIGHT = /(?:^|\s)(?:[\w-]+:)*max-h-/;
  */
 export const LANDMARK = "main, [role='main']";
 
-/** The guide's tour card (`GuideSpotlight.tsx` `OWN_PART`). A press on it never dismisses a dialog. */
-export const GUIDE_CARD = "[data-guide-card]";
-
 /**
  * Focus a landmark that is not focusable, and leave the DOM as it was found.
  *
@@ -420,17 +417,8 @@ export default function Modal({
       open={open}
       // Every dismissal routes to the caller's `onClose`. `open` is never
       // stored here, so the caller's state and what is on screen cannot drift.
-      onOpenChange={(next, details) => {
-        if (next) return;
-        // GD-10b-2: the guide's tour card floats above a dialog, outside it. A
-        // press on the card is not a press outside the dialog, so it never
-        // closes the form that the tour points into. The card is `OWN_PART`
-        // of `GuideSpotlight.tsx`.
-        if (details?.reason === "outside-press") {
-          const t = (details.event as Event | undefined)?.target;
-          if (t instanceof Element && t.closest(GUIDE_CARD)) return;
-        }
-        onClose();
+      onOpenChange={(next) => {
+        if (!next) onClose();
       }}
       // `true`, not `'trap-focus'`: the second one traps focus but leaves the
       // page scrollable and outside pointer events live, which is a dialog you

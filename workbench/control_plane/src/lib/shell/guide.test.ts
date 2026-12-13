@@ -14,6 +14,7 @@ import { describe, expect, it } from "vitest";
 import { guideAct } from "./assistant";
 import { assistantFor } from "./GuideHost";
 import { GuideCardBody, OWN_PART, bindAnchorClick, bindAnchorValue, bindEscape, pickVisible } from "./GuideSpotlight";
+import { bindDialogEscape } from "./guideAnchor";
 import {
   ANCHOR_MISSING_NOTE,
   GUIDE_STORAGE_KEY,
@@ -557,20 +558,23 @@ describe("a text box moves on when it gets a value, not when the member clicks i
       },
     };
   }
-  const ev = (value: string) => ({ target: { value } }) as unknown as Event;
+  const ev = (value: string, relatedTarget: unknown = null) =>
+    ({ target: { value }, relatedTarget }) as unknown as Event;
+  const CARD = { closest: (s: string) => (s === OWN_PART ? {} : null) };
+  const inDialog = new Set<unknown>();
+  const scope = { contains: (n: unknown) => inDialog.has(n) };
+  const nextField = { closest: () => null };
+  inDialog.add(nextField);
 
-  it("moves on at change or at focus out with a value, and never at a click or a key", () => {
+  it("moves on at focus out with a value, and never at a click, a key or a change", () => {
     const { on, el } = box();
     let n = 0;
     const off = bindAnchorValue(el as unknown as HTMLElement, () => void n++);
-    expect([...on.keys()].sort()).toEqual(["change", "focusout"]);
-    // No `click` and no `input`: the first key must not move the ring.
-    expect(on.has("click")).toBe(false);
-    expect(on.has("input")).toBe(false);
-    on.get("change")!(ev("Acme, 50 pumps"));
+    // No `click`, no `input` (the first key must not move the ring) and no
+    // `change` (it fires just before the focus moves to the card).
+    expect([...on.keys()]).toEqual(["focusout"]);
+    on.get("focusout")!(ev("Acme, 50 pumps"));
     expect(n).toBe(1);
-    on.get("focusout")!(ev("5000"));
-    expect(n).toBe(2);
     off();
     expect(on.size).toBe(0);
   });
@@ -579,9 +583,58 @@ describe("a text box moves on when it gets a value, not when the member clicks i
     const { on, el } = box();
     let n = 0;
     bindAnchorValue(el as unknown as HTMLElement, () => void n++);
-    on.get("change")!(ev(""));
+    on.get("focusout")!(ev(""));
     on.get("focusout")!(ev("   "));
     expect(n).toBe(0);
+  });
+
+  it("one press on Next moves one step: a move of the focus to the card is no answer", () => {
+    const { on, el } = box();
+    let n = 0;
+    bindAnchorValue(el as unknown as HTMLElement, () => void n++, scope, null);
+    on.get("focusout")!(ev("Acme, 50 pumps", CARD));
+    on.get("focusout")!(ev("", CARD));
+    expect(n).toBe(0);
+  });
+
+  it("a Tab out of an empty box into the same dialog is a skip", () => {
+    const { on, el } = box();
+    let n = 0;
+    bindAnchorValue(el as unknown as HTMLElement, () => void n++, scope, null);
+    on.get("focusout")!(ev("", nextField));
+    expect(n).toBe(1);
+    // A move out of the dialog, or to nowhere, is not.
+    on.get("focusout")!(ev("", { closest: () => null }));
+    on.get("focusout")!(ev("", null));
+    expect(n).toBe(1);
+    // Without a dialog (no scope) an empty box never skips.
+    const other = box();
+    bindAnchorValue(other.el as unknown as HTMLElement, () => void n++);
+    other.on.get("focusout")!(ev("", nextField));
+    expect(n).toBe(1);
+  });
+
+  it("Escape is stopped in the capture phase while the ring sits in a dialog", () => {
+    const seen: { type: string; cap: unknown; h: (e: Event) => void }[] = [];
+    const doc = {
+      addEventListener: (type: string, h: (e: Event) => void, cap?: unknown) => void seen.push({ type, cap, h }),
+      removeEventListener: () => {},
+    };
+    let ended = 0;
+    let dlg = true;
+    bindDialogEscape(doc, () => dlg, () => void ended++);
+    expect(seen[0]).toMatchObject({ type: "keydown", cap: true });
+    let stopped = 0;
+    const key = (k: string) =>
+      ({ key: k, stopImmediatePropagation: () => void stopped++, preventDefault: () => {} }) as unknown as Event;
+    seen[0].h(key("Enter"));
+    expect([ended, stopped]).toEqual([0, 0]);
+    seen[0].h(key("Escape"));
+    expect([ended, stopped]).toEqual([1, 1]);
+    // Outside a dialog it leaves the key to the host's own Escape.
+    dlg = false;
+    seen[0].h(key("Escape"));
+    expect([ended, stopped]).toEqual([1, 1]);
   });
 });
 

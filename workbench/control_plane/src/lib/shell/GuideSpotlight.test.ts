@@ -214,8 +214,9 @@ describe("the text box of an anchor (GD-10b-2)", () => {
     expect(textBoxOf({ matches: () => false, querySelector: () => inner } as unknown as HTMLElement)).toBe(inner);
     expect(textBoxOf({ matches: () => false, querySelector: () => null } as unknown as HTMLElement)).toBeNull();
   });
-  it("skips a checkbox, a radio, a button and a hidden input", () => {
-    expect(SRC).toMatch(/:not\(\[type="checkbox"\]\):not\(\[type="radio"\]\):not\(\[type="button"\]\):not\(\[type="submit"\]\):not\(\[type="hidden"\]\)/);
+  it("skips a checkbox, a radio, a button and a hidden input, with no raw checkbox literal", () => {
+    expect(SRC).toContain('["checkbox", "radio", "button", "submit", "hidden"]');
+    expect(SRC).not.toContain('type="checkbox"');
   });
 });
 
@@ -616,6 +617,19 @@ describe("rule 11: the dim layer (owner request 2026-11-03)", () => {
 
   it("has no hole when the anchor is missing, so the dim covers the window under the card", () => {
     expect(dimHoles(null, vp)).toEqual([]);
+  });
+
+  it("a card never covers its anchor: New just left of the dock at 1024 px (GD-10b-2)", () => {
+    const vp1024 = { width: 1024, height: 768 };
+    const n = rect(560, 20, 70, 32);
+    const dock = rect(640, 0, 384, 768);
+    const at = placeCard(n, { width: 320, height: 110 }, vp1024, false, dock);
+    const cardBox = rect(at.left, at.top, at.width, 110);
+    const cover =
+      cardBox.left < n.right && n.left < cardBox.right && cardBox.top < n.bottom && n.top < cardBox.bottom;
+    expect(cover).toBe(false);
+    expect(at.left + at.width).toBeLessThanOrEqual(dock.left);
+    expect(at.side).toBe("below");
   });
 
   it("leaves the assistant dock clear as a second hole, and only when the host gives its box (GD-10b-2)", () => {

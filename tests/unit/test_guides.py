@@ -234,6 +234,8 @@ def test_loader_rejects_bad_files(tmp_path):
     _bad(tmp_path, lambda r: r.update(id="deal.add"), "must start with the app")
     _bad(tmp_path, lambda r: r.update(steps=[]), "non-empty list")
     _bad(tmp_path, lambda r: r.update(admin_only="no"), "true or false")
+    _bad(tmp_path, lambda r: r.update(needs=["a_fact_nobody_reads"]), "needs must be")
+    _bad(tmp_path, lambda r: r.update(needs="crm_native"), "needs must be")
     _bad(tmp_path, lambda r: r.update(steps=[{"kind": "click", "say": "x"}]), "step kind")
     _bad(tmp_path, lambda r: r.update(steps=[{"kind": "open", "say": "x"}]), "must hold exactly")
     _bad(

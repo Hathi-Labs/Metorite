@@ -12,8 +12,9 @@
  * dialog on purpose, so it would drop out of the reading order of a screen
  * reader and out of `getByRole`. This takes the two marks off the card, now
  * and each time they come back. It touches the card only, never the page and
- * never the dialog. A press on the card is a separate matter: `ui/Modal.tsx`
- * lets it pass. Returns the stop function.
+ * never the dialog. Without it, Base UI treats the card as a node of the
+ * page behind the dialog (e2e `guide-tour.spec.ts`, Next inside the form).
+ * Returns the stop function.
  */
 export function keepReachable(el: HTMLElement): () => void {
   const clear = () => {
@@ -24,6 +25,28 @@ export function keepReachable(el: HTMLElement): () => void {
   const mo = new MutationObserver(clear);
   mo.observe(el, { attributes: true, attributeFilter: ["aria-hidden", "data-base-ui-inert"] });
   return () => mo.disconnect();
+}
+
+/**
+ * Escape while the guide points inside a dialog ends the tour and nothing else
+ * (GD-10b-2). The dialog keeps its form, with the values that the member typed.
+ * The handler runs first, in the capture phase, and stops the key there, so the
+ * dialog never hears it. `inDialog` says whether the ringed part sits in one.
+ * Outside a dialog it does nothing, and the host's own Escape ends the tour.
+ */
+export function bindDialogEscape(
+  doc: Pick<Document, "addEventListener" | "removeEventListener">,
+  inDialog: () => boolean,
+  onEnd: () => void,
+): () => void {
+  const handler = (e: Event) => {
+    if ((e as KeyboardEvent).key !== "Escape" || !inDialog()) return;
+    e.stopImmediatePropagation();
+    e.preventDefault();
+    onEnd();
+  };
+  doc.addEventListener("keydown", handler, true);
+  return () => doc.removeEventListener("keydown", handler, true);
 }
 
 /**
