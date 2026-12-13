@@ -1275,10 +1275,10 @@ These bind every slice of this rung. A reviewer refuses a slice that breaks one.
 6. **No place leaves the product.** The street map comes from our own server. A
    PIN code or a city becomes a point through a lookup table that ships with the
    app. A paid map service or an outside geocoder is an owner decision.
-   **One exception waits for the owner.** A hosted router gets the coordinates of
-   the route points (`ai_studio_rows/STU-MAPS.md`, MAPS-2). It needs the explicit
-   yes of the owner (Q-MAPS-4, asked on 2026-12-12). If the answer is no, routes
-   wait for our own router (MAPS-6).
+   **One exception, with the yes of the owner.** A hosted router gets the
+   coordinates of the route points (`ai_studio_rows/STU-MAPS.md`, MAPS-2). The
+   owner said yes on 2026-12-12 (Q-MAPS-4, answer `1ea555df`): hosted
+   openrouteservice (HeiGIT), for coordinates only, until our own router (MAPS-6).
 7. **The official outline of India.** Every map that shows India draws its outline
    from DataMeet `india-composite` (CC0). A basemap's own country lines are hidden.
    The map credits each source (DataMeet, Natural Earth, OpenStreetMap). The official
