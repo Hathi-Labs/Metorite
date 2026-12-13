@@ -1063,16 +1063,26 @@ Nothing in 3a writes. The choices that the text below did not record:
   `my_integrations`. A removed or a suspended member gets that 403.
 - The link is in the You group, after My access. The retired Settings area
   (`useSettingsArea.ts`, AROH-11c) lists nothing.
-- `lib/useMyUsage.ts` holds the read. The menu and the page share one cache
-  key, and the menu keeps an answer fresh for 5 minutes.
+- **The menu asks a check, not the own read** (fix round 1). Item 2 below
+  says the link shows on a 200 of the own read. The link shows on a 200 of
+  `GET /auth/me/usage/status` instead. The check has the gates of the own
+  read: the flag and active access. It runs no SQL and makes no Console
+  call, as `GET /admin/usage/status` does. The own read runs only when the
+  member opens the page. `lib/useMyUsage.ts` holds both reads, and the menu
+  keeps the answer of the check fresh for 5 minutes in each tab.
+- The page gives a 401 and a 403 of the own read their own words. "Not on
+  for your company" is the words of a 404 only.
 - Chat parity: `GET /api/me/usage` is a DEBT row of wave P-8, in the app
   `admin`, beside the admin read of the same counts. The `admin` ceiling goes
-  from 13 to 14, and no task pays it yet.
-- **Cost.** The flag is `*`, so the link read runs for each member at each
-  load of the shell, once in 5 minutes at most. The member is fixed in the
-  SQL. But the index of ORG-USAGE-2 does not exist yet. So each scan of
-  `chat_message` reads the rows of the org in the window. The last-active
-  scan reads the rows of the org in 90 days.
+  from 13 to 14, and no task pays it yet. It is not in `settings`, because
+  three fences pin the `settings` ceiling at 0. The check
+  `GET /api/me/usage/status` is EXEMPT as a `health` probe.
+- **Cost.** A load of the shell costs the check only, with no SQL. An open of
+  the page runs the four statements, the build count and one Console call.
+  The member is fixed in the SQL. But `chat_message` has an index on
+  `organization_id` only, until the index of ORG-USAGE-2. So each of the two
+  statements on `chat_message` reads each row of the org, and then filters
+  the member and the window.
 
 **Fences of 3a:** `test_org_usage_self_r8.py` (R8) pins (a) and (c).
 `test_org_usage_sql.py` pins the one reader, the gates and the `self` scope.
@@ -1080,6 +1090,9 @@ Nothing in 3a writes. The choices that the text below did not record:
 window of the activity door. `shellNav.test.ts` pins the link and its
 condition. `src/app/settings/usage/myUsage.test.tsx` pins (d).
 `test_chat_parity.py` pins the DEBT row.
+
+`test_org_usage_sql.py` and `test_org_usage_self_r8.py` pin that the check
+runs no SQL.
 
 
 **The interaction.** A member opens the account menu and picks Your usage. They

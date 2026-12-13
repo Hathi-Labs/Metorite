@@ -99,11 +99,19 @@ describe("each state of the own read", () => {
     expect(html).not.toContain("Try again");
   });
 
-  it("pending: a skeleton with words, and no notice or count yet", () => {
+  it("pending: a skeleton of the notice, the heading and the tiles, with words", () => {
     const html = draw("pending", null);
     expect(html).toContain('data-testid="my-usage-loading"');
     expect(html).toContain("Loading your usage counts");
     expect(html).not.toContain(NOTICE);
+    // The heading and the box of the notice draw where the loaded page draws
+    // them, so the tiles do not move when the counts arrive (fix round 1).
+    expect(html).toContain("Your usage this week");
+    expect(html).toContain("rounded-xl border border-border bg-card/40 p-4");
+    const loaded = draw("on");
+    const grid = "grid grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-3";
+    expect(html).toContain(grid);
+    expect(loaded).toContain(grid);
   });
 
   it("error: what happened and Try again, never a count or the not-on line", () => {
@@ -127,6 +135,18 @@ describe("each state of the own read", () => {
     expect(html).not.toContain("Days active");
     expect(html).not.toContain(NOTICE);
   });
+
+  it("signed-out (401) and inactive (403): their own words, never the not-on line", () => {
+    const out = draw("signed-out", null);
+    expect(out).toContain("Your session has ended. Sign in again to see your usage counts.");
+    const inactive = draw("inactive", null);
+    expect(inactive).toContain("Your account is not active in this company");
+    expect(inactive).toContain("Ask an admin of your company.");
+    for (const html of [out, inactive]) {
+      expect(html).not.toContain("not on for your company");
+      expect(html).not.toContain("Days active");
+    }
+  });
 });
 
 describe("the tiles draw what the gateway counted", () => {
@@ -146,6 +166,10 @@ describe("the tiles draw what the gateway counted", () => {
     expect(ai.value).toBe("Not available");
     expect(ai.unit).toBe("");
     expect(draw("on", out)).toContain("Not available");
+  });
+
+  it("says plainly that AI used can be more than 0 with 0 days active", () => {
+    expect(draw("on")).toContain("So AI used can be more than 0 when Days");
   });
 
   it("says so when no app was used, and last active reads a day", () => {

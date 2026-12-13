@@ -134,9 +134,11 @@ APP_OF: tuple[tuple[str, str], ...] = (
     ("/api/me/reach", "people"),
     # ACC-3b (task 4093): the integrations of the My access tab of People.
     ("/api/me/integrations", "people"),
-    # ORG-USAGE-3a (task 6261): the member's own usage page, Your usage. It is
-    # the usage report of Organisation (launch_surface.md section 12), so its
-    # debt sits with the admin read of the same counts, and one tool pays both.
+    # ORG-USAGE-3a (task 6261): the member's own usage page, Your usage, and its
+    # check. It is the usage report of Organisation (launch_surface.md section
+    # 12), so its debt sits with the admin read of the same counts. It is not
+    # in `settings`, because three fences pin the settings ceiling at 0
+    # (test_chat_parity.py and test_guidance_chat_tools.py).
     ("/api/me/usage", "admin"),
     ("/api/knowledge", "knowledge"),
     ("/api/memory", "memory"),
@@ -1546,6 +1548,11 @@ EXEMPT: dict[str, tuple[str, str]] = {
         "A probe with no data: it says only whether the usage report is on for this org and this "
         "admin, so the page draws the Usage tab. The report read itself is a DEBT row of P-8.",
     ),
+    "GET /api/me/usage/status": (
+        "health",
+        "A probe with no data: it says only whether the own usage page is on for this org and "
+        "this member, so the account menu draws Your usage. The own read is a DEBT row of P-8.",
+    ),
     "POST /api/accounts/{}": (
         "session",
         "Switches or signs out an account of this browser. The browser owns its session.",
@@ -1891,8 +1898,9 @@ DEBT: dict[str, str] = {
     # read of the counts in the org-admin pack pays it in P-8.
     "GET /api/admin/usage/members": "P-8",
     # ORG-USAGE-3a (task 6261, launch_surface.md section 12): the member's own
-    # usage counts, dark behind MEMBER_USAGE_ORGS. No chat tool reads them yet.
-    # A read of the member's own counts in the settings pack pays it in P-8.
+    # usage counts, behind MEMBER_USAGE_ORGS, which is `*` since 2026-12-13. No
+    # chat tool reads them yet. A read of the member's own counts in the
+    # org-admin pack, beside the read of the report, pays it in P-8.
     "GET /api/me/usage": "P-8",
     # ── Integrations ──
     # PAR-6a (task 3109) paid 17 rows. The four left wait for an owner decision

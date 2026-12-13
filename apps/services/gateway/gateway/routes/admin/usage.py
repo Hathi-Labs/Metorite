@@ -35,8 +35,14 @@ own row. A caller whose access is not active gets 403, as in
 
 The AI number comes from the ``self`` scope of the Console activity door,
 with the window of the report (``_own_credits``). That door names only the
-acting member, so no request can read a colleague's number. The account
-menu shows "Your usage" only on a 200 of this read. Nothing here writes.
+acting member, so no request can read a colleague's number. Nothing here
+writes.
+
+``GET /auth/me/usage/status`` is the check that the account menu asks on
+each load of the shell (fix round 1). It has the gates of the own read, the
+flag and active access, and it runs no SQL and makes no Console call. The
+menu shows "Your usage" only on its 200. The own read runs only when the
+member opens the page.
 
 ## Who may read it
 
@@ -546,6 +552,37 @@ async def usage_members(
     }
 
 
+def _own_email(user: UserContext) -> str:
+    """The lower-cased email of the session member, or 403.
+
+    As ``my_integrations``: a caller with no address, or with access that is
+    not active, reads nothing.
+    """
+    email = str(user.email or "").strip().lower()
+    if "@" not in email or not user.access.is_active:
+        raise HTTPException(status_code=403, detail="Sign in to read your usage")
+    return email
+
+
+@me_router.get(
+    "/me/usage/status",
+    summary="The check of the own usage page: on for this org and this member",
+    dependencies=[Depends(require_member_usage_flag)],
+)
+async def my_usage_status(
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, bool]:
+    """200 when the own usage page is on for the org and the caller.
+
+    The account menu asks this on each load of the shell, and draws "Your
+    usage" only on the 200. It has the gates of the own read and runs no SQL
+    and no Console call, so a load of the shell costs no read of the counts
+    (fix round 1). 404 off the flag, 403 for access that is not active.
+    """
+    _own_email(user)
+    return {"on": True}
+
+
 @me_router.get(
     "/me/usage",
     summary="My own usage counts over the last 7 days (ORG-USAGE-3a)",
@@ -558,13 +595,10 @@ async def my_usage(
 
     It takes no query parameter and no body, so no request input names a
     person or an org (R5). 404 off the flag, before any session opens. 404
-    also when the roster holds no row for the caller. It writes nothing.
+    also when the roster holds no row for the caller. It writes nothing. Only
+    the page reads it. The menu asks ``my_usage_status``.
     """
-    email = str(user.email or "").strip().lower()
-    if "@" not in email or not user.access.is_active:
-        # As ``my_integrations``: a caller with no address, or with access
-        # that is not active, reads nothing.
-        raise HTTPException(status_code=403, detail="Sign in to read your usage")
+    email = _own_email(user)
     start, end, lo, hi = report_window()
     async with _tenant_session() as db:
         org_id = await get_org_id(db, user)

@@ -2,10 +2,13 @@
  * The body of `/settings/usage` for each state of the own read (ORG-USAGE-3a,
  * `launch_surface.md` §12). A pure view, so each state has a test.
  *
- * - "pending": a skeleton of the tiles, with words.
+ * - "pending": a skeleton of the notice, the heading and the tiles, in the
+ *   places where they draw, so nothing moves when the counts arrive.
  * - "error": the read failed, so the page cannot say yes or no. It says so,
  *   with Try again, and never "not available", which would be a claim.
- * - "off": the usage page is not on for this organization.
+ * - "off" (404): the usage page is not on for this organization.
+ * - "signed-out" (401) and "inactive" (403): each has its own words, because
+ *   "not on for your company" would be false there (fix round 1).
  * - "on": the notice line first, then the five tiles, the apps line and the
  *   rules of the counts.
  *
@@ -19,7 +22,15 @@ import { Skeleton } from "@/components/ui/Skeleton";
 import { StatTile } from "@/components/ui/StatTile";
 import type { MyUsage, MyUsageState } from "@/lib/useMyUsage";
 
-import { USAGE_NOTICE, appsLine, myUsageTiles, myWindowLabel } from "./lib/myUsage";
+import {
+  INACTIVE_LINE,
+  OFF_LINE,
+  SIGNED_OUT_LINE,
+  USAGE_NOTICE,
+  appsLine,
+  myUsageTiles,
+  myWindowLabel,
+} from "./lib/myUsage";
 
 export function MyUsageBody({
   state,
@@ -34,7 +45,14 @@ export function MyUsageBody({
   if (state === "pending") {
     return (
       <div className="mx-auto flex max-w-3xl flex-col gap-4" aria-busy="true" data-testid="my-usage-loading">
-        <p className="text-xs text-muted-foreground">Loading your usage counts…</p>
+        {/* The box of the notice, at its height, so the tiles do not move. */}
+        <div className="flex items-start gap-2 rounded-xl border border-border bg-card/40 p-4">
+          <Skeleton className="h-5 w-2/3" />
+        </div>
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <h2 className="text-sm font-semibold text-foreground">Your usage this week</h2>
+          <span className="text-xs text-muted-foreground">Loading your usage counts…</span>
+        </div>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-3">
           {[0, 1, 2, 3, 4].map((i) => (
             <Skeleton key={i} className="h-20 w-full" />
@@ -58,11 +76,8 @@ export function MyUsageBody({
       </div>
     );
   }
-  return (
-    <p className="mx-auto max-w-3xl text-xs text-muted-foreground">
-      Your usage counts are not on for your company.
-    </p>
-  );
+  const line = state === "signed-out" ? SIGNED_OUT_LINE : state === "inactive" ? INACTIVE_LINE : OFF_LINE;
+  return <p className="mx-auto max-w-3xl text-xs text-muted-foreground">{line}</p>;
 }
 
 function MyUsageView({ usage }: { usage: MyUsage }) {
@@ -101,7 +116,8 @@ function MyUsageView({ usage }: { usage: MyUsage }) {
         </p>
         <p>
           AI used includes AI work that runs for you in the background, such as
-          the sorting of your mail. So you can show credits with 0 days active.
+          the sorting of your mail. So AI used can be more than 0 when Days
+          active is 0.
           A deleted chat takes its questions out of the count.
         </p>
       </div>

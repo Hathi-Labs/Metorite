@@ -223,9 +223,10 @@ class TestTheGate:
     def test_the_route_declares_the_flag_the_floor_and_the_audit_read(self, usage_tree) -> None:
         """Both routes (the report and its status check) carry the same gates."""
         src = USAGE.read_text(encoding="utf-8")
-        # Three routes carry the flag: the report, its check and the own read
-        # (ORG-USAGE-3a). Only the two admin routes carry the admin gates.
-        assert src.count("Depends(require_member_usage_flag)") == 3
+        # Four routes carry the flag: the report, its check, the own read and
+        # its check (ORG-USAGE-3a). Only the two admin routes carry the admin
+        # gates.
+        assert src.count("Depends(require_member_usage_flag)") == 4
         assert src.count("require_permission(AUDIT_READ)") == 2
         assert src.count("Depends(require_admin_user)") == 2
         assert _constants(usage_tree)["AUDIT_READ"] == "admin:audit:read"
@@ -237,9 +238,10 @@ class TestTheGate:
         from gateway.routes.admin import me_router
         from gateway.routes.admin.usage import require_member_usage_flag
 
-        route = next(r for r in me_router.routes if getattr(r, "path", "") == "/auth/me/usage")
-        deps = [d.call for d in route.dependant.dependencies]
-        assert deps[0] is require_member_usage_flag
+        for path in ("/auth/me/usage", "/auth/me/usage/status"):
+            route = next(r for r in me_router.routes if getattr(r, "path", "") == path)
+            deps = [d.call for d in route.dependant.dependencies]
+            assert deps[0] is require_member_usage_flag, path
         fn = next(n for n in ast.walk(usage_tree)
                   if isinstance(n, ast.AsyncFunctionDef) and n.name == "my_usage")
         body = ast.unparse(fn)
@@ -256,6 +258,18 @@ class TestTheGate:
         assert "_tenant_session" not in body and "execute" not in body
         assert "_console_credits" not in body
 
+    def test_the_own_status_check_runs_no_sql(self, usage_tree) -> None:
+        """ORG-USAGE-3a fix round 1 (cost): the account menu asks the own check
+        on each load of the shell, so it opens no session, reads no statement
+        and makes no Console call."""
+        fn = next(n for n in ast.walk(usage_tree)
+                  if isinstance(n, ast.AsyncFunctionDef) and n.name == "my_usage_status")
+        body = ast.unparse(fn)
+        for name in ("_tenant_session", "execute", "_read_counts", "_own_credits",
+                     "builds_by_member", "billing_read_on_console"):
+            assert name not in body, name
+        assert "_own_email(user)" in body
+
     def test_the_capability_is_in_the_closed_list(self) -> None:
         """§12.4: the report mints no grant word."""
         from acb_auth.permissions import CAPABILITIES
@@ -268,7 +282,8 @@ class TestTheGate:
         from gateway.routes.admin import me_router, router
 
         routes = list(router.routes) + list(me_router.routes)
-        for path in ("/admin/usage/members", "/admin/usage/status", "/auth/me/usage"):
+        for path in ("/admin/usage/members", "/admin/usage/status", "/auth/me/usage",
+                     "/auth/me/usage/status"):
             route = next(r for r in routes if getattr(r, "path", "") == path)
             params = route.dependant.query_params + route.dependant.path_params
             assert params == [] and route.dependant.body_params == [], path
@@ -375,7 +390,7 @@ def test_the_r8_half_is_named_in_the_ci_skip_guard() -> None:
 
 
 @pytest.mark.parametrize("path", ["/admin/usage/members", "/admin/usage/status",
-                                  "/auth/me/usage"])
+                                  "/auth/me/usage", "/auth/me/usage/status"])
 def test_no_session_is_401(monkeypatch, path) -> None:
     """Fix round 2: a request with no session gets 401 from the app-wide
     guard, before the flag, the permission and any read."""

@@ -20,7 +20,8 @@ fixture drops ``<db>_h3rls``)::
 Without the database every test here SKIPS, and the run reads green. A skip
 is not a pass.
 
-**Mutations (R7).** Each row was run on 2026-12-13, and its test went red.
+**Mutations (R7).** Rows M1 to M4 were run on 2026-12-13, and M5 on
+2026-12-14. The test of each row went red.
 
 | # | Mutation | Test that fails |
 |---|---|---|
@@ -28,6 +29,7 @@ is not a pass.
 | M2 | ``my_usage`` drops ``Depends(require_member_usage_flag)`` | ``test_c_an_org_off_the_flag_gets_404_no_read_and_no_write`` |
 | M3 | ``_own_credits`` sends ``scope="org"`` | ``test_a_the_ai_number_is_the_self_scope_of_the_session_member`` |
 | M4 | ``_own_credits`` drops the check of the echoed member | ``test_the_console_out_shows_the_counts_and_no_credits[org]`` |
+| M5 | ``my_usage_status`` reads the counts (``_read_counts``) | ``test_the_status_check_answers_on_with_no_sql_and_no_console`` |
 """
 
 from __future__ import annotations
@@ -483,6 +485,40 @@ async def test_c_the_flag_on_reads_and_still_writes_nothing(ns, monkeypatch) -> 
     monkeypatch.setattr(get_settings(), "member_usage_orgs", "*", raising=False)
     assert (await _get(ns, _email("member"))).status_code == 200
     assert _stamps(ns) == before
+
+
+# ── The status check of the menu: the gates, and no SQL (fix round 1) ──────
+
+
+async def test_the_status_check_answers_on_with_no_sql_and_no_console(ns, monkeypatch) -> None:
+    """The account menu asks the check on each load of the shell, so it opens
+    no session and makes no Console call."""
+    from gateway.routes.admin import usage
+
+    def _no_session() -> Any:
+        raise AssertionError("the status check opened a database session")
+
+    monkeypatch.setattr(usage, "_tenant_session", _no_session)
+    r = await _get(ns, _email("member"), path=f"{PATH}/status")
+    assert r.status_code == 200, r.text
+    assert r.json() == {"on": True}
+    assert ns.console.calls == []
+
+
+async def test_the_status_check_is_404_off_the_flag(ns, monkeypatch) -> None:
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "member_usage_orgs", ns.b, raising=False)
+    r = await _get(ns, _email("member"), path=f"{PATH}/status")
+    assert r.status_code == 404, r.text
+    # A member of an org that the flag holds gets 200.
+    assert (await _get(ns, MEMBER_B, org=ns.b, path=f"{PATH}/status")).status_code == 200
+
+
+@pytest.mark.parametrize("key", ["paused", "gone"])
+async def test_the_status_check_refuses_access_that_is_not_active(ns, key) -> None:
+    r = await _get(ns, _email(key), path=f"{PATH}/status")
+    assert r.status_code == 403, r.text
 
 
 # ── The Console out: the counts still show, and no credit ──────────────────

@@ -1,16 +1,19 @@
 /**
- * The member's own usage read (ORG-USAGE-3a, `launch_surface.md` §12.8).
+ * The member's own usage reads (ORG-USAGE-3a, `launch_surface.md` §12.8).
  *
- * `GET /api/me/usage` answers the session member's own row of the five
- * counts for the last 7 days. The gateway answers 404 while
- * `MEMBER_USAGE_ORGS` does not hold the org of the session, and it takes the
- * member from the session only. So one read says two things: whether the
- * account menu shows "Your usage", and what `/settings/usage` draws.
+ * Two reads, as the admin Usage tab has (fix round 1):
  *
- * It fails closed. While the read is out, after a fault, or on any answer
- * but a 200 that parses, the menu shows no row. The read goes through the
- * data cache under one key, so the sidebar, the account foot and the page
- * share one request.
+ * 1. **The check.** `GET /api/me/usage/status` says only whether the own
+ *    usage page is on for this org and this member. The gateway runs no SQL
+ *    and makes no Console call for it. The account menu asks it on each load
+ *    of the shell, and shows "Your usage" only on its 200.
+ * 2. **The own read.** `GET /api/me/usage` answers the member's own row of
+ *    the five counts for the last 7 days. Only the page `/settings/usage`
+ *    asks it, when the member opens the page.
+ *
+ * Both take the member and the org from the session only. A 404 means that
+ * `MEMBER_USAGE_ORGS` does not hold the org. Both fail closed: while a read
+ * is out, after a fault, or on any answer but a 200, the menu shows no row.
  *
  * Fence: `useMyUsage.test.ts`.
  */
@@ -20,13 +23,17 @@ import { useCachedResource } from "./useCachedResource";
 
 /** The BFF route of the own read. A literal path, so the chat parity fence can read it. */
 export const MY_USAGE_URL = "/api/me/usage";
-/** The cache key of the read. Not the URL, so no other read shares the entry. */
+/** The BFF route of the check. A literal path, for the same reason. */
+export const MY_USAGE_STATUS_URL = "/api/me/usage/status";
+/** The cache key of the own read. Not the URL, so no other read shares the entry. */
 export const MY_USAGE_KEY = "me:usage";
+/** The cache key of the check. */
+export const MY_USAGE_STATUS_KEY = "me:usage:status";
 
 /**
- * How long the menu treats an answer as fresh. The flag changes rarely, and
- * each read runs the counts on the gateway, so a mount of the shell inside
- * this window asks again only behind the cached answer.
+ * How long the menu treats an answer of the check as fresh. The flag
+ * changes rarely, so a mount of the shell inside this window asks again only
+ * behind the cached answer.
  */
 export const MY_USAGE_MENU_TTL_MS = 5 * 60_000;
 
@@ -38,8 +45,22 @@ export interface MyUsage {
 }
 
 /**
+ * What the own read answered.
+ *
+ * - `on`: a 200 that parses.
+ * - `off`: a 404. The page is not on for this company.
+ * - `signed-out`: a 401. The session ended.
+ * - `inactive`: a 403. The access of the member is not active.
+ */
+export type MyUsageAnswer =
+  | { kind: "on"; usage: MyUsage }
+  | { kind: "off" }
+  | { kind: "signed-out" }
+  | { kind: "inactive" };
+
+/**
  * Read a 200 answer, or null for a shape the page cannot draw. A malformed
- * answer must not white-screen the page, and it shows no menu row.
+ * answer must not white-screen the page.
  */
 export function readMyUsage(body: unknown): MyUsage | null {
   if (!body || typeof body !== "object") return null;
@@ -52,48 +73,60 @@ export function readMyUsage(body: unknown): MyUsage | null {
 }
 
 /**
- * The read. A 200 that parses gives the answer. A 404, 401 or 403 gives
- * null: the flag is off, or the member has no row, so nothing draws. Any
- * other fault throws, so the cache keeps no wrong answer.
+ * The own read, for the page. 401, 403 and 404 each give their own answer.
+ * Any other fault throws, so the cache keeps no wrong answer.
  */
-export async function fetchMyUsage(fetchImpl: typeof fetch = fetch): Promise<MyUsage | null> {
+export async function fetchMyUsage(fetchImpl: typeof fetch = fetch): Promise<MyUsageAnswer> {
   // `fetchImpl`, a name that the chat parity reader follows (AGENTS.md rule 15).
   const res = await fetchImpl(MY_USAGE_URL, { cache: "no-store" });
-  if (res.status === 401 || res.status === 403 || res.status === 404) return null;
+  if (res.status === 401) return { kind: "signed-out" };
+  if (res.status === 403) return { kind: "inactive" };
+  if (res.status === 404) return { kind: "off" };
   if (!res.ok) throw new Error(`my usage ${res.status}`);
   const parsed = readMyUsage(await res.json().catch(() => null));
   if (parsed === null) throw new Error("my usage: an answer of the wrong shape");
-  return parsed;
+  return { kind: "on", usage: parsed };
 }
 
-/** What the web app knows: on, off, still asking, or the read failed. */
-export type MyUsageState = "on" | "off" | "pending" | "error";
+/**
+ * The check, for the menu. True only on a 200. A 401, 403 or 404 is false.
+ * A server fault throws, so the cache keeps no wrong yes.
+ */
+export async function fetchMyUsageOn(fetchImpl: typeof fetch = fetch): Promise<boolean> {
+  const res = await fetchImpl(MY_USAGE_STATUS_URL, { cache: "no-store" });
+  if (res.status >= 500) throw new Error(`my usage status ${res.status}`);
+  return res.ok;
+}
+
+/** What the page knows: each answer of the own read, still asking, or a fault. */
+export type MyUsageState = "on" | "off" | "signed-out" | "inactive" | "pending" | "error";
 
 /**
- * The pure rule. "on" needs a parsed 200. A fault is "error", also over an
- * earlier answer, so no caller keeps a stale yes. "pending" is a read that
- * is still out with no answer yet.
+ * The pure rule. A fault is "error", also over an earlier answer, so no
+ * caller keeps a stale yes. "pending" is a read that is still out with no
+ * answer yet.
  */
 export function myUsageState(
-  read: { data: MyUsage | null | undefined; loading: boolean; error: string | null },
+  read: { data: MyUsageAnswer | undefined; loading: boolean; error: string | null },
 ): MyUsageState {
   if (read.error) return "error";
-  if (read.data) return "on";
-  return read.data === undefined && read.loading ? "pending" : "off";
+  if (read.data) return read.data.kind;
+  return read.loading ? "pending" : "off";
 }
 
 /** The page's read: the state, the answer and a retry. */
 export function useMyUsageRead(): { state: MyUsageState; usage: MyUsage | null; refresh: () => void } {
-  const read = useCachedResource<MyUsage | null>(MY_USAGE_KEY, () => fetchMyUsage());
+  const read = useCachedResource<MyUsageAnswer>(MY_USAGE_KEY, () => fetchMyUsage());
   const state = myUsageState(read);
-  return { state, usage: state === "on" ? (read.data ?? null) : null, refresh: read.refresh };
+  const usage = state === "on" && read.data?.kind === "on" ? read.data.usage : null;
+  return { state, usage, refresh: read.refresh };
 }
 
-/** True only when the own read answered a 200. The account menu reads it. */
+/** True only when the check answered a 200. The account menu reads it. */
 export function useMyUsageEnabled(): boolean {
-  const read = useCachedResource<MyUsage | null>(MY_USAGE_KEY, () => fetchMyUsage(), {
+  const read = useCachedResource<boolean>(MY_USAGE_STATUS_KEY, () => fetchMyUsageOn(), {
     ttl: MY_USAGE_MENU_TTL_MS,
     revalidateOnFocus: false,
   });
-  return myUsageState(read) === "on";
+  return !read.error && read.data === true;
 }

@@ -26,6 +26,16 @@ import type { MyUsage } from "@/lib/useMyUsage";
  */
 export const USAGE_NOTICE = "Admins can see your usage counts, never your messages.";
 
+/** A 404 of the own read: the flag does not hold the org. */
+export const OFF_LINE = "Your usage counts are not on for your company.";
+
+/** A 401 of the own read: the session ended. */
+export const SIGNED_OUT_LINE = "Your session has ended. Sign in again to see your usage counts.";
+
+/** A 403 of the own read: the access of the member is not active. */
+export const INACTIVE_LINE =
+  "Your account is not active in this company, so this page cannot show your usage counts. Ask an admin of your company.";
+
 /** The five tiles, in the order of the admin table's columns. */
 export function myUsageTiles(usage: MyUsage): StatData[] {
   const { row, window } = usage;
