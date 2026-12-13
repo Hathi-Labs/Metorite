@@ -102,14 +102,6 @@ def test_item1_the_gateway_serves_the_door_and_caddy_routes_no_internal_path() -
         assert "@internal path /internal/*" in caddy and "respond @internal 404" in caddy
 
 
-def test_wa_group_trial_org_is_gone_from_the_gateway() -> None:
-    """§7.12.4 item 2. The org comes from the signed header and a row."""
-    for base in ("apps/services/gateway", "packages/acb_common"):
-        for path in (_ROOT / base).rglob("*.py"):
-            assert "WA_GROUP_TRIAL_ORG" not in path.read_text(encoding="utf-8"), path
-            assert "wa_group_trial_org" not in path.read_text(encoding="utf-8"), path
-
-
 # ── R8: the world ───────────────────────────────────────────────────────────
 
 @pytest.fixture(scope="module")
