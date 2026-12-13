@@ -1184,8 +1184,13 @@ jobs:
       - name: Install deps
         run: npm ci --no-audit --no-fund
 
+      # `next typegen` writes .next/types, which tsconfig.json includes. Without
+      # it the route types are absent here, and the box build (which still
+      # type-checks the console) is the first to see a bad route (task 6308).
       - name: Typecheck
-        run: npx tsc --noEmit -p tsconfig.json
+        run: |
+          npx next typegen
+          npx tsc --noEmit -p tsconfig.json
 
       - name: Unit tests
         run: npx vitest run $(python3 ../../scripts/fences.py vitest-exclude operator_console)
