@@ -642,6 +642,32 @@ class TestTheBoxBuildRunsOneNodeProcess:
             step["working-directory"] == "workbench/control_plane"
         )
 
+    def test_pr_check_types_the_console_routes_before_tsc(self) -> None:
+        """The operator console Typecheck also runs `next typegen` first (task 6308).
+
+        Its tsconfig.json includes .next/types, and the box build still
+        type-checks the console. Without typegen, a bad console route type
+        passes pr-check and first fails the release build.
+        """
+        import yaml
+
+        console = _ROOT / "workbench/operator_console"
+        tsconfig = (console / "tsconfig.json").read_text(encoding="utf-8")
+        assert ".next/types/**/*.ts" in tsconfig
+        wf = yaml.safe_load(
+            (_ROOT / ".github/workflows/pr-check.yml").read_text(encoding="utf-8")
+        )
+        job = wf["jobs"]["frontend-operator"]
+        assert job["defaults"]["run"]["working-directory"] == "workbench/operator_console"
+        check = [s for s in job["steps"] if s.get("name") == "Typecheck"]
+        assert len(check) == 1
+        step = check[0]
+        run = step["run"]
+        assert "next typegen" in run and "tsc --noEmit" in run
+        assert run.index("next typegen") < run.index("tsc --noEmit")
+        assert not step.get("continue-on-error")
+        assert "working-directory" not in step
+
     def test_a_type_error_stops_no_suite(self) -> None:
         """The unit suite and the R8 suite still run on a type error.
 
